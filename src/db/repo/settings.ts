@@ -1,3 +1,4 @@
+import { DEFAULT_WAKE_KEYWORDS } from "../../config";
 import type { Db } from "../client";
 
 export interface QuietHours {
@@ -102,20 +103,31 @@ export class SettingsRepo {
 
   // ---- chat_configs ------------------------------------------------------
 
-  /** Creates the chat row on first sight (with a fresh session UUID) and keeps title/type current. */
+  /**
+   * Creates the chat row on first sight (fresh session UUID; groups start with
+   * the default wake keywords) and keeps title/type current afterwards.
+   */
   ensureChat(chatId: number, chatType: string, title: string): ChatConfig {
     const now = Date.now();
+    const isGroup = chatType === "group" || chatType === "supergroup";
     this.db
       .query(
-        `INSERT INTO chat_configs (chat_id, chat_type, title, session_uuid, updated_at)
-         VALUES ($chat_id, $chat_type, $title, $session_uuid, $now)
+        `INSERT INTO chat_configs (chat_id, chat_type, title, session_uuid, wake_keywords_json, updated_at)
+         VALUES ($chat_id, $chat_type, $title, $session_uuid, $wake_keywords_json, $now)
          ON CONFLICT(chat_id) DO UPDATE SET
            chat_type = excluded.chat_type,
            title = excluded.title,
            updated_at = excluded.updated_at
          WHERE chat_configs.title IS NOT excluded.title OR chat_configs.chat_type IS NOT excluded.chat_type`,
       )
-      .run({ chat_id: chatId, chat_type: chatType, title, session_uuid: Bun.randomUUIDv7(), now });
+      .run({
+        chat_id: chatId,
+        chat_type: chatType,
+        title,
+        session_uuid: Bun.randomUUIDv7(),
+        wake_keywords_json: JSON.stringify(isGroup ? DEFAULT_WAKE_KEYWORDS : []),
+        now,
+      });
     const cfg = this.getChat(chatId);
     if (!cfg) throw new Error(`chat_configs row for ${chatId} vanished`);
     return cfg;

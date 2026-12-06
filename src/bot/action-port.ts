@@ -26,6 +26,8 @@ export type TelegramApi = Pick<
   | "getChatAdministrators"
   | "answerCallbackQuery"
   | "sendChatAction"
+  | "getStickerSet"
+  | "sendSticker"
 >;
 
 export interface SendOptions {
@@ -202,6 +204,28 @@ export class TelegramActionPort {
     return this.api.getChatAdministrators(chatId);
   }
 
+  getStickerSet(name: string) {
+    return this.api.getStickerSet(name);
+  }
+
+  /**
+   * Sends a sticker by `file_id` and records it as a media placeholder
+   * (`label`, e.g. "[贴纸 🍚 捧碗讨白饭]") so later context shows it was sent.
+   */
+  async sendSticker(
+    chatId: number,
+    fileId: string,
+    opts: { replyTo?: number; threadId?: number; label?: string } = {},
+  ): Promise<number> {
+    const msg = await this.api.sendSticker(chatId, fileId, {
+      ...(opts.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
+      ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
+    });
+    const label = opts.label ?? `[贴纸${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`;
+    this.recordOutgoing(chatId, msg.message_id, label, opts.replyTo, true, "media");
+    return msg.message_id;
+  }
+
   async answerCallback(callbackQueryId: string, text?: string, showAlert = false): Promise<void> {
     try {
       await this.api.answerCallbackQuery(callbackQueryId, {
@@ -233,7 +257,14 @@ export class TelegramActionPort {
     };
   }
 
-  private recordOutgoing(chatId: number, msgId: number, content: string, replyTo: number | undefined, plain = false): void {
+  private recordOutgoing(
+    chatId: number,
+    msgId: number,
+    content: string,
+    replyTo: number | undefined,
+    plain = false,
+    kind: "text" | "media" = "text",
+  ): void {
     try {
       const me = this.self();
       this.repos.messages.upsert({
@@ -242,7 +273,7 @@ export class TelegramActionPort {
         senderId: me.id,
         senderName: me.name,
         replyToMsgId: replyTo ?? null,
-        kind: "text",
+        kind,
         content: plain ? content : htmlToPlain(content),
         createdAt: Date.now(),
       });

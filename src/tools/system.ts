@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { SLOT_DEFAULTS } from "../config";
+import { PACK_NAME_RE } from "../bot/stickers";
+import { DEFAULT_STICKER_PACK, SLOT_DEFAULTS } from "../config";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import type { StoredSticker } from "../db/repo/stickers";
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import { registerSecret } from "../logger";
 import { formatLocal } from "../util/time";
@@ -204,11 +206,100 @@ export const sysInspectChats = defineTool({
   },
 });
 
+function stickerView(s: StoredSticker) {
+  return {
+    id: s.shortId,
+    emoji: s.emoji,
+    meaning: s.meaning || null,
+    enabled: s.enabled,
+    pack: s.packName,
+    fileUniqueId: s.fileUniqueId,
+  };
+}
+
+const MAX_LISTED_STICKERS = 200;
+
+export const sysStickerManage = defineTool({
+  name: "sys_sticker_manage",
+  description:
+    "管理本鲸贴纸库。action=sync：从 Telegram 同步贴纸包（默认 deepseek_whale_girl，已有语义不会被覆盖）；" +
+    "list：列出贴纸（unlabeledOnly=true 只看未标注语义的）；label：给贴纸绑定或修改语义（labels 数组，sticker 填编号如 s3 或 file_unique_id，meaning 传空字符串表示清除）；" +
+    "enable / disable：启用或停用 stickers 中列出的贴纸。主人发来或回复贴纸时，消息里会附带该贴纸的 file_unique_id。",
+  schema: z.object({
+    action: z.enum(["sync", "list", "label", "enable", "disable"]),
+    packName: z.string().regex(PACK_NAME_RE, "贴纸包名只能包含字母、数字和下划线").optional().describe("sync / list 使用的贴纸包名"),
+    unlabeledOnly: z.boolean().default(false).describe("list 时只返回尚未标注语义的贴纸"),
+    labels: z
+      .array(
+        z.object({
+          sticker: z.string().trim().min(1).max(64).describe("贴纸编号（如 s3）或 file_unique_id"),
+          meaning: z.string().trim().max(40).describe("简短语义，如「捧碗讨白饭」；空字符串表示清除"),
+        }),
+      )
+      .min(1)
+      .max(60)
+      .optional()
+      .describe("label 时必填"),
+    stickers: z.array(z.string().trim().min(1).max(64)).min(1).max(200).optional().describe("enable / disable 时必填：贴纸编号或 file_unique_id"),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    const repo = ctx.services.repos.stickers;
+    switch (args.action) {
+      case "sync": {
+        try {
+          return { ok: true, ...(await ctx.services.stickers.syncStickerPack(args.packName ?? DEFAULT_STICKER_PACK)) };
+        } catch (err) {
+          const e = err as { description?: string; message?: string };
+          throw new ToolError(`同步贴纸包失败：${e.description ?? e.message ?? String(err)}`);
+        }
+      }
+      case "list": {
+        const all = repo.list({ unlabeledOnly: args.unlabeledOnly, packName: args.packName });
+        return {
+          total: all.length,
+          truncated: all.length > MAX_LISTED_STICKERS ? all.length - MAX_LISTED_STICKERS : undefined,
+          stickers: all.slice(0, MAX_LISTED_STICKERS).map(stickerView),
+        };
+      }
+      case "label": {
+        if (!args.labels) throw new ToolError("label 需要 labels 参数。");
+        const updated: ReturnType<typeof stickerView>[] = [];
+        const notFound: string[] = [];
+        for (const { sticker, meaning } of args.labels) {
+          const found = repo.resolve(sticker);
+          const saved = found ? repo.setMeaning(found.shortId, meaning) : null;
+          if (saved) updated.push(stickerView(saved));
+          else notFound.push(sticker);
+        }
+        return {
+          updated,
+          notFound: notFound.length ? notFound : undefined,
+          hint: notFound.length ? "找不到的贴纸可能还没同步：先用 action=sync 同步它所在的贴纸包。" : undefined,
+        };
+      }
+      case "enable":
+      case "disable": {
+        if (!args.stickers) throw new ToolError(`${args.action} 需要 stickers 参数。`);
+        const changed: string[] = [];
+        const notFound: string[] = [];
+        for (const ref of args.stickers) {
+          const found = repo.resolve(ref);
+          if (found) changed.push(repo.setEnabled(found.shortId, args.action === "enable")!.shortId);
+          else notFound.push(ref);
+        }
+        return { enabled: args.action === "enable", changed, notFound: notFound.length ? notFound : undefined };
+      }
+    }
+  },
+});
+
 export const SYSTEM_TOOLS = [
   sysProviderList,
   sysProviderUpsert,
   sysProviderTest,
   sysSlotAssign,
   sysPersonaUpdate,
+  sysStickerManage,
   sysInspectChats,
 ];

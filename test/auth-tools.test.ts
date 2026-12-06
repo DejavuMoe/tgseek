@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AdminCache, AuthService } from "../src/bot/middlewares/auth";
+import { StickerService } from "../src/bot/stickers";
 import type { LlmRegistry } from "../src/llm/registry";
 import { CAPABILITIES, scopeForChat, type Capability, type Scope } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -36,6 +37,7 @@ function setup() {
           return true;
         },
       },
+      stickers: new StickerService(repos, port, silentLog),
       ownerId: OWNER_ID,
       timeZone: "Asia/Shanghai",
     },
@@ -115,6 +117,7 @@ describe("tool visibility (§6.4 line 2)", () => {
     const inDm = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES, dm)));
     expect(inDm).toContain("sys_provider_upsert");
     expect(inDm).toContain("sys_inspect_chats");
+    expect(inDm).toContain("sys_sticker_manage");
     expect(inDm.some((n) => n.startsWith("mod_"))).toBe(false);
     for (const reserved of ["digest_generate", "channel_publish", "web_fetch_clean", "job_manage"]) {
       expect(inDm).not.toContain(reserved);

@@ -57,6 +57,7 @@ echo "==> start bot"
 run_bot
 wait_for 30 logs_have '"polling started"' || fail "bot did not start polling"
 docker exec tgseek-smoke-bot /app/tgseek --version >/dev/null || fail "--version failed"
+wait_for 10 logs_have '"sticker pack synced"' || fail "sticker pack was not synced at startup"
 
 now=$(date +%s)
 echo "==> owner DM gets a reply"

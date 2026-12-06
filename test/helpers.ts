@@ -35,6 +35,16 @@ export class FakeApi {
   admins: Array<{ id: number; status: "creator" | "administrator" }> = [];
   memberStatus = new Map<number, string>();
   defaultPermissions = { can_send_messages: true, can_send_photos: true };
+  stickerSet = {
+    name: "deepseek_whale_girl",
+    title: "Whale Girl",
+    sticker_type: "regular",
+    stickers: [
+      { file_id: "F1", file_unique_id: "U1", emoji: "🍚", type: "regular", width: 512, height: 512, is_animated: false, is_video: false },
+      { file_id: "F2", file_unique_id: "U2", emoji: "💢", type: "regular", width: 512, height: 512, is_animated: false, is_video: false },
+      { file_id: "F3", file_unique_id: "U3", emoji: "😴", type: "regular", width: 512, height: 512, is_animated: false, is_video: false },
+    ],
+  };
   handlers: Partial<Record<string, (...args: unknown[]) => unknown>> = {};
 
   readonly api: TelegramApi;
@@ -73,6 +83,13 @@ export class FakeApi {
       ),
       answerCallbackQuery: record("answerCallbackQuery", () => true),
       sendChatAction: record("sendChatAction", () => true),
+      getStickerSet: record("getStickerSet", () => structuredClone(self.stickerSet)),
+      sendSticker: record("sendSticker", (chatId, sticker) => ({
+        message_id: self.nextMessageId++,
+        chat: { id: chatId },
+        date: Math.floor(Date.now() / 1000),
+        sticker: { file_id: sticker, file_unique_id: `u-${String(sticker)}`, emoji: "🐳" },
+      })),
     } as unknown as TelegramApi;
   }
 

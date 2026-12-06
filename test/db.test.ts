@@ -26,7 +26,20 @@ describe("migrations", () => {
       "pending_verifications",
       "providers",
       "scheduled_jobs",
+      "stickers",
     ]);
+  });
+});
+
+describe("v1 → v2 upgrade", () => {
+  test("an existing v1 database gains the stickers table and keeps its data", () => {
+    const repos = freshRepos();
+    repos.settings.set("base_persona", "keep me");
+    repos.db.run("DROP TABLE stickers");
+    repos.db.run("PRAGMA user_version = 1");
+    expect(migrate(repos.db)).toEqual({ from: 1, to: 2 });
+    expect(repos.settings.get("base_persona")).toBe("keep me");
+    expect(repos.stickers.count()).toBe(0);
   });
 });
 

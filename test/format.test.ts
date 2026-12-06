@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   escapeHtml,
+  extractWhaleStickers,
   htmlToPlain,
   isParseEntitiesError,
   markdownToHtml,
+  prepareHtmlChunks,
   sanitizeHtml,
   splitHtml,
   splitPlain,
@@ -120,6 +122,35 @@ describe("splitHtml", () => {
       assertBalanced(c);
       expect(c.replace(/<\/?code>/g, "").replace(/&amp;/g, "")).toBe("");
     }
+  });
+});
+
+describe("whale sticker tags", () => {
+  test("strips the documented forms and returns ids in order", () => {
+    expect(extractWhaleStickers('好嘞~ <whale-sticker id="s1"/>')).toEqual({ text: "好嘞~", ids: ["s1"] });
+    expect(extractWhaleStickers("<whale-sticker id='S2'>本鲸饿了")).toEqual({ text: "本鲸饿了", ids: ["s2"] });
+    expect(extractWhaleStickers('a<WHALE-STICKER id=s3 />b\n\n\n<whale-sticker id="s4" />')).toEqual({
+      text: "ab",
+      ids: ["s3", "s4"],
+    });
+  });
+
+  test("malformed, escaped and closing variants never leak", () => {
+    const out = extractWhaleStickers(
+      '嗯 &lt;whale-sticker id=&quot;s5&quot;/&gt;\n<whale-sticker id="s6"></whale-sticker>\n<whale-sticker id="oops"/>\n尾巴 <whale-sticker id="s7"',
+    );
+    expect(out.ids).toEqual(["s5", "s6", "s7"]);
+    expect(out.text).not.toContain("whale-sticker");
+    expect(out.text).toBe("嗯\n\n尾巴");
+  });
+
+  test("text without tags is untouched", () => {
+    const text = "  <b>保持原样</b>  \n\n\n";
+    expect(extractWhaleStickers(text)).toEqual({ text, ids: [] });
+  });
+
+  test("the send pipeline strips tags even when callers forget", () => {
+    expect(prepareHtmlChunks('<b>hi</b> <whale-sticker id="s1"/>')).toEqual(["<b>hi</b>"]);
   });
 });
 

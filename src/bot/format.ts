@@ -360,9 +360,39 @@ export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
   return chunks;
 }
 
-/** Full pipeline used by the action port: sanitize, then split. */
+// ---------------------------------------------------------------------------
+// Whale sticker tags
+
+/**
+ * Any `<whale-sticker …>` form, including closing tags, HTML-escaped variants
+ * (`&lt;whale-sticker id=&quot;s1&quot;/&gt;`) and tags left unclosed at the
+ * end of a line. Superset of `<whale-sticker\s+id=["']?(s\d+)["']?\s*\/?>`.
+ */
+const WHALE_STICKER_TAG_RE = /(?:<|&lt;)\s*\/?\s*whale-sticker\b(?:[^>&\n]|&(?!gt;))*(?:>|&gt;)?/gi;
+const WHALE_STICKER_ID_RE = /\bid\s*=\s*(?:["']|&quot;|&#0*39;|&#x0*27;)?\s*(s\d+)\b/i;
+
+/**
+ * Removes every whale-sticker tag from model output and returns the sticker
+ * ids it referenced, in order. The tags never reach Telegram, whether or not a
+ * sticker is sent afterwards.
+ */
+export function extractWhaleStickers(text: string): { text: string; ids: string[] } {
+  const ids: string[] = [];
+  let found = false;
+  const stripped = text.replace(WHALE_STICKER_TAG_RE, (tag) => {
+    found = true;
+    const id = WHALE_STICKER_ID_RE.exec(tag)?.[1];
+    if (id) ids.push(id.toLowerCase());
+    return "";
+  });
+  if (!found) return { text, ids };
+  return { text: stripped.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), ids };
+}
+
+/** Full pipeline used by the action port: strip sticker tags, sanitize, then split. */
 export function prepareHtmlChunks(text: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
-  return splitHtml(sanitizeHtml(text), limit);
+  // Defense in depth: sticker tags are stripped here too, so no send path can leak them.
+  return splitHtml(sanitizeHtml(extractWhaleStickers(text).text), limit);
 }
 
 /** True for Telegram's `400 Bad Request: can't parse entities ...` errors. */

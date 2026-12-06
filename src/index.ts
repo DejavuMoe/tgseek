@@ -7,6 +7,7 @@ import { registerMemberHandlers } from "./bot/handlers/member";
 import { ALLOWED_UPDATES, createBot } from "./bot/instance";
 import { AdminCache, AuthService, dmGate } from "./bot/middlewares/auth";
 import { recorder } from "./bot/middlewares/recorder";
+import { StickerService } from "./bot/stickers";
 import { VerificationService } from "./bot/verification";
 import { VerifyPool } from "./bot/verify-pool";
 import { APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
@@ -84,6 +85,7 @@ async function main(): Promise<void> {
     log.child({ mod: "verify-pool" }),
   );
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }));
+  const stickers = new StickerService(repos, port, log.child({ mod: "stickers" }));
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
@@ -93,6 +95,7 @@ async function main(): Promise<void> {
     llm,
     admins,
     verification,
+    stickers,
     ownerId: config.ownerId,
     timeZone: config.timeZone,
   };
@@ -162,6 +165,7 @@ async function main(): Promise<void> {
   process.on("unhandledRejection", (reason) => log.error("unhandled promise rejection", { err: reason }));
 
   runner.start();
+  tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
     await bot.start({
       allowed_updates: ALLOWED_UPDATES,

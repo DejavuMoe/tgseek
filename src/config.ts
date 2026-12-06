@@ -3,7 +3,7 @@ import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import type { Repos } from "./db/repo";
 import { MODEL_SLOTS, PROTOCOLS, type ModelSlotName, type Protocol } from "./db/repo/providers";
-import { DEFAULT_PERSONA } from "./llm/prompts";
+import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "./llm/prompts";
 import type { Logger } from "./logger";
 
 export const APP_NAME = "tgseek";
@@ -11,6 +11,12 @@ export const APP_VERSION: string = pkg.version;
 export const USER_AGENT = `${APP_NAME}/${APP_VERSION} (+https://github.com/DejavuMoe/tgseek)`;
 
 export const SEED_PROVIDER_ID = "opencode-go";
+
+/** Wake keywords written into `chat_configs` the first time the bot sees a group. */
+export const DEFAULT_WAKE_KEYWORDS: readonly string[] = ["本鲸", "大肥鱼", "肥鱼", "胖头鱼", "鲸鱼娘"];
+
+/** Sticker pack synced on every start; other packs can be added by the owner. */
+export const DEFAULT_STICKER_PACK = "deepseek_whale_girl";
 
 /** Official OpenCode Go endpoints per wire protocol (https://opencode.ai/docs/go/). */
 export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
@@ -130,7 +136,12 @@ export function seedDefaults(repos: Repos, cfg: AppConfig, log: Logger): void {
     log.info("seeded model slot", { slot, provider: fallbackProvider, model: cfg.seed.model });
   }
 
-  if (repos.settings.get("base_persona") === null) repos.settings.set("base_persona", DEFAULT_PERSONA);
+  const persona = repos.settings.get("base_persona");
+  if (persona === null || LEGACY_DEFAULT_PERSONAS.includes(persona)) {
+    // Fresh install, or still on an earlier built-in default the owner never customized.
+    repos.settings.set("base_persona", DEFAULT_PERSONA);
+    if (persona !== null) log.info("upgraded built-in default persona");
+  }
   if (repos.settings.get("guard_session_uuid") === null) {
     repos.settings.set("guard_session_uuid", Bun.randomUUIDv7());
   }

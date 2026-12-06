@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { TelegramActionPort } from "../bot/action-port";
 import type { AdminCache } from "../bot/middlewares/auth";
+import type { StickerService } from "../bot/stickers";
 import type { VerificationService } from "../bot/verification";
 import type { Repos } from "../db/repo";
 import type { LlmRegistry } from "../llm/registry";
@@ -14,6 +15,7 @@ export interface ToolServices {
   llm: LlmRegistry;
   admins: Pick<AdminCache, "isAdmin" | "invalidate">;
   verification: Pick<VerificationService, "passManually">;
+  stickers: StickerService;
   ownerId: number;
   timeZone: string;
 }

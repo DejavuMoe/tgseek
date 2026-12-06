@@ -1,0 +1,182 @@
+import { describe, expect, test } from "bun:test";
+import { STICKER_COOLDOWN_MS, StickerService, formatStickerIndex } from "../src/bot/stickers";
+import { scopeForChat, CAPABILITIES } from "../src/scope";
+import { createToolExecutor } from "../src/tools";
+import type { ToolContext } from "../src/tools/types";
+import type { LlmRegistry } from "../src/llm/registry";
+import { FakeApi, freshRepos, GROUP_ID, makePort, OWNER_ID, silentLog } from "./helpers";
+
+function setup() {
+  const repos = freshRepos();
+  const fake = new FakeApi();
+  const { port } = makePort(repos, fake);
+  let clock = 1_000_000;
+  const stickers = new StickerService(repos, port, silentLog, () => clock);
+  return {
+    repos,
+    fake,
+    stickers,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+}
+
+describe("stickers repo", () => {
+  test("upsert assigns short ids, refreshes file ids and keeps meanings", () => {
+    const { repos } = setup();
+    const first = repos.stickers.upsertMany([
+      { fileUniqueId: "U1", fileId: "F1", packName: "p", emoji: "🍚" },
+      { fileUniqueId: "U2", fileId: "F2", packName: "p", emoji: "💢" },
+    ]);
+    expect(first).toEqual({ added: 2, updated: 0, unchanged: 0 });
+    repos.stickers.setMeaning("s1", "捧碗讨白饭");
+    repos.stickers.setEnabled("s2", false);
+    const second = repos.stickers.upsertMany([
+      { fileUniqueId: "U1", fileId: "F1-new", packName: "p", emoji: "🍚" },
+      { fileUniqueId: "U2", fileId: "F2", packName: "p", emoji: "💢" },
+      { fileUniqueId: "U3", fileId: "F3", packName: "p", emoji: "😴" },
+    ]);
+    expect(second).toEqual({ added: 1, updated: 1, unchanged: 1 });
+    const s1 = repos.stickers.get("s1")!;
+    expect(s1).toMatchObject({ fileId: "F1-new", meaning: "捧碗讨白饭", enabled: true });
+    expect(repos.stickers.get("s2")?.enabled).toBe(false);
+    expect(repos.stickers.getByUniqueId("U3")?.shortId).toBe("s3");
+    expect(repos.stickers.resolve("S1")?.fileUniqueId).toBe("U1");
+    expect(repos.stickers.resolve("U3")?.shortId).toBe("s3");
+    expect(repos.stickers.list({ unlabeledOnly: true }).map((s) => s.shortId)).toEqual(["s2", "s3"]);
+    expect(repos.stickers.list({ enabledOnly: true }).map((s) => s.shortId)).toEqual(["s1", "s3"]);
+  });
+
+  test("short ids keep counting past s9 in numeric order", () => {
+    const { repos } = setup();
+    repos.stickers.upsertMany(
+      Array.from({ length: 12 }, (_, i) => ({ fileUniqueId: `U${i}`, fileId: `F${i}`, packName: "p", emoji: "" })),
+    );
+    expect(repos.stickers.list().map((s) => s.shortId).slice(-4)).toEqual(["s9", "s10", "s11", "s12"]);
+  });
+});
+
+describe("sticker service", () => {
+  test("syncs a pack idempotently and formats the prompt index", async () => {
+    const { repos, fake, stickers } = setup();
+    expect(await stickers.syncStickerPack()).toMatchObject({ pack: "deepseek_whale_girl", total: 3, added: 3 });
+    expect(fake.callsOf("getStickerSet")[0]?.args[0]).toBe("deepseek_whale_girl");
+    repos.stickers.setMeaning("s1", "捧碗讨白饭");
+    expect(await stickers.syncStickerPack()).toMatchObject({ added: 0, unchanged: 3 });
+    expect(repos.stickers.get("s1")?.meaning).toBe("捧碗讨白饭");
+    expect(formatStickerIndex(repos.stickers.list())).toBe("可用本鲸贴纸：[s1: 🍚 捧碗讨白饭] [s2: 💢] [s3: 😴]");
+    await expect(stickers.syncStickerPack("bad name!")).rejects.toThrow("invalid sticker pack name");
+  });
+
+  test("syncAll swallows failures", async () => {
+    const { fake, stickers } = setup();
+    fake.handlers.getStickerSet = () => {
+      throw new Error("STICKERSET_INVALID");
+    };
+    await expect(stickers.syncAll()).resolves.toBeUndefined();
+  });
+
+  test("sends the first valid sticker and enforces the per-chat cooldown", async () => {
+    const { repos, fake, stickers, advance } = setup();
+    await stickers.syncStickerPack();
+    repos.stickers.setMeaning("s1", "捧碗讨白饭");
+    repos.stickers.setEnabled("s2", false);
+    expect(await stickers.sendReferenced(GROUP_ID, ["s99", "s2", "s1"])).toBe("s1");
+    expect(fake.callsOf("sendSticker")[0]?.args.slice(0, 2)).toEqual([GROUP_ID, "F1"]);
+    // The sent sticker is recorded so later context shows it.
+    expect(repos.messages.recent(GROUP_ID).at(-1)).toMatchObject({ kind: "media", content: "[贴纸 🍚 捧碗讨白饭]" });
+
+    expect(stickers.promptBlock(GROUP_ID)).toBeNull();
+    expect(await stickers.sendReferenced(GROUP_ID, ["s3"])).toBeNull();
+    expect(await stickers.sendReferenced(-100999, ["s3"])).toBe("s3"); // other chats are independent
+    advance(STICKER_COOLDOWN_MS + 1);
+    expect(stickers.promptBlock(GROUP_ID)).toContain("[s1: 🍚 捧碗讨白饭]");
+    expect(stickers.promptBlock(GROUP_ID)).not.toContain("s2:");
+    expect(await stickers.sendReferenced(GROUP_ID, ["s3"])).toBe("s3");
+    expect(await stickers.sendReferenced(GROUP_ID, [])).toBeNull();
+  });
+
+  test("owner notes describe known and unknown stickers", async () => {
+    const { repos, stickers } = setup();
+    await stickers.syncStickerPack();
+    repos.stickers.setMeaning("s2", "炸毛嘴硬不承认肥");
+    const known = stickers.describeForOwner(
+      { file_id: "F2", file_unique_id: "U2", emoji: "💢", set_name: "deepseek_whale_girl" } as never,
+      "本条消息",
+    );
+    expect(known).toContain("file_unique_id=U2");
+    expect(known).toContain("编号 s2");
+    expect(known).toContain("炸毛嘴硬不承认肥");
+    const unknown = stickers.describeForOwner({ file_id: "X", file_unique_id: "UX", set_name: "other_pack" } as never, "本条消息");
+    expect(unknown).toContain('packName="other_pack"');
+  });
+});
+
+describe("sys_sticker_manage", () => {
+  function ctx(repos: ReturnType<typeof setup>["repos"], stickers: StickerService, port: ReturnType<typeof makePort>["port"]): ToolContext {
+    return {
+      caller: { id: OWNER_ID, displayName: "主人", caps: new Set(CAPABILITIES), isOwner: true },
+      scope: scopeForChat({ id: OWNER_ID, type: "private" }),
+      chatTitle: "主人",
+      isOwnerDm: true,
+      services: {
+        repos,
+        port,
+        llm: {} as LlmRegistry,
+        admins: { isAdmin: async () => false, invalidate: () => {} },
+        verification: { passManually: async () => true },
+        stickers,
+        ownerId: OWNER_ID,
+        timeZone: "Asia/Shanghai",
+      },
+      log: silentLog,
+    };
+  }
+
+  test("sync, label, list and disable through the executor", async () => {
+    const repos = freshRepos();
+    const fake = new FakeApi();
+    const { port } = makePort(repos, fake);
+    const stickers = new StickerService(repos, port, silentLog);
+    const executor = createToolExecutor(silentLog);
+    const c = ctx(repos, stickers, port);
+    const run = async (args: unknown) => {
+      const out = await executor.execute({ id: "t", name: "sys_sticker_manage", argumentsJson: JSON.stringify(args) }, c);
+      return { ...out, data: (out.isError ? {} : JSON.parse(out.content)) as Record<string, unknown> };
+    };
+
+    expect((await run({ action: "sync" })).data).toMatchObject({ ok: true, added: 3 });
+    const labelled = await run({
+      action: "label",
+      labels: [
+        { sticker: "U1", meaning: "捧碗讨白饭" },
+        { sticker: "s2", meaning: "甩尾拍飞" },
+        { sticker: "nope", meaning: "x" },
+      ],
+    });
+    expect(labelled.isError).toBe(false);
+    expect(labelled.data.notFound).toEqual(["nope"]);
+    expect(repos.stickers.get("s1")?.meaning).toBe("捧碗讨白饭");
+    expect((await run({ action: "list", unlabeledOnly: true })).data).toMatchObject({ total: 1, stickers: [{ id: "s3" }] });
+    expect((await run({ action: "disable", stickers: ["s3"] })).data).toMatchObject({ changed: ["s3"] });
+    expect(repos.stickers.get("s3")?.enabled).toBe(false);
+    expect((await run({ action: "label" })).isError).toBe(true);
+
+    fake.handlers.getStickerSet = () => {
+      throw Object.assign(new Error("400"), { description: "Bad Request: STICKERSET_INVALID" });
+    };
+    const failed = await run({ action: "sync", packName: "missing_pack" });
+    expect(failed.isError).toBe(true);
+    expect(failed.content).toContain("STICKERSET_INVALID");
+  });
+
+  test("is invisible outside the owner DM", () => {
+    const repos = freshRepos();
+    const { port } = makePort(repos);
+    const stickers = new StickerService(repos, port, silentLog);
+    const executor = createToolExecutor(silentLog);
+    const group = { ...ctx(repos, stickers, port), scope: scopeForChat({ id: GROUP_ID, type: "supergroup" }), isOwnerDm: false };
+    expect(executor.getVisibleTools(group).map((t) => t.name)).not.toContain("sys_sticker_manage");
+  });
+});

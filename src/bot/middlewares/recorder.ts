@@ -27,7 +27,7 @@ export function describeMedia(msg: Message): string | null {
 
 export interface MessageView {
   content: string;
-  kind: MessageKind | "media";
+  kind: MessageKind;
 }
 
 export function messageView(msg: Message, isChannelPost: boolean): MessageView | null {
@@ -80,7 +80,7 @@ export function recorder(repos: Repos, log: Logger): MiddlewareFn<Context> {
                   ? displayNameOf(from)
                   : (msg.author_signature ?? (chat.type === "channel" ? (chat.title ?? "频道") : "")),
               replyToMsgId: msg.reply_to_message?.message_id ?? null,
-              kind: view.kind as MessageKind,
+              kind: view.kind,
               content: view.content,
               createdAt,
             });

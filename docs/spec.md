@@ -1,6 +1,6 @@
 # tgseek 工程规范 (spec.md)
 
-* **文档版本**：`v1.1.0`（在 `v1.0.0` 设计稿基础上，按 Phase 1 实现结果修订，差异见 [§11](#11-相对-v100-设计稿的修订记录)）
+* **文档版本**：`v1.2.0`（在 `v1.0.0` 设计稿基础上，按 Phase 1 实现结果修订，并加入「本鲸」人设与贴纸增量补丁（[§7.7](#77-本鲸人设精神状态与贴纸)），差异见 [§11](#11-相对-v100-设计稿的修订记录)）
 * **运行时栈**：TypeScript + Bun（单二进制编译）+ `bun:sqlite`（WAL 模式）
 * **容器底座**：`oven/bun:1-debian`（构建） → `gcr.io/distroless/cc-debian13:nonroot`（运行，Debian 13 Trixie，UID `65532`）
 * **首发模型网关**：OpenCode Go 官方推理端点（支持热接入任意 OpenAI / Anthropic / Gemini 兼容供应商）
@@ -134,10 +134,11 @@ tgseek/
     │       ├── messages.ts       # messages 落盘、近期上下文、过期清理
     │       ├── memories.ts       # memories 增删与 FTS5 + LIKE 混合检索
     │       ├── verifications.ts  # pending_verifications（原子 claim）
+    │       ├── stickers.ts       # stickers（贴纸短编号索引，按 file_unique_id 幂等同步）
     │       └── jobs.ts           # scheduled_jobs（Phase 2/3 激活调度）
     ├── llm/
     │   ├── types.ts              # 跨协议统一的 Message / ToolDefinition / ToolCall 契约
-    │   ├── prompts.ts            # 默认人设、格式规范、安全边界、出题提示词
+    │   ├── prompts.ts            # 默认人设（本鲸）、精神状态、贴纸用法、格式规范、安全边界、出题提示词
     │   ├── registry.ts           # 按逻辑槽位解析供应商、超时控制、连通性探针、模型列表
     │   ├── agent-loop.ts         # 多轮 Tool Calling 循环（轮次上限与超时中断）
     │   └── adapters/
@@ -148,7 +149,8 @@ tgseek/
     ├── bot/
     │   ├── instance.ts           # grammY 实例、auto-retry、allowed_updates
     │   ├── action-port.ts        # 封装 bot.api 的统一动作网关（实时对话与后台任务共用）
-    │   ├── format.ts             # Telegram HTML 清洗、超长分片与纯文本降级
+    │   ├── format.ts             # Telegram HTML 清洗、超长分片、纯文本降级、贴纸标签剥离
+    │   ├── stickers.ts           # 贴纸包同步、提示词索引、单群 60 秒冷却与发送
     │   ├── verify-pool.ts        # 容量 5 的 AI 验证题池 + 本地参数化题库
     │   ├── verification.ts       # 两种验证模式的状态流转（开始/作答/超时/手动放行）
     │   ├── middlewares/
@@ -165,7 +167,7 @@ tgseek/
     │   ├── mod.ts                # 群管原子工具
     │   ├── acl.ts                # 自然语言权限管理工具
     │   ├── memory.ts             # 单群隔离记忆工具
-    │   ├── system.ts             # 主人专属：供应商、槽位、人设、跨群巡检
+    │   ├── system.ts             # 主人专属：供应商、槽位、人设、贴纸、跨群巡检
     │   └── reserved.ts           # Phase 2/3 预留工具契约
     ├── scheduler/
     │   └── runner.ts             # 验证超时扫描（10 秒）、每日清理、心跳；Phase 2 挂载 croner
@@ -197,7 +199,7 @@ PRAGMA temp_store = MEMORY;
 
 所有时间戳统一为**毫秒级** Unix 时间（Telegram 的秒级 `date` 落库时乘以 1000）。
 
-### 4.2 完整表结构 DDL（`v1` 初始迁移）
+### 4.2 完整表结构 DDL（`v1` 初始迁移 + `v2` 贴纸表）
 
 迁移以 `PRAGMA user_version` 记录进度，每个版本在独立事务中执行；数据库版本高于二进制支持的版本时拒绝启动。
 
@@ -217,7 +219,7 @@ CREATE TABLE IF NOT EXISTS chat_configs (
   session_uuid TEXT NOT NULL,             -- 固定会话 UUID（v7），用于 x-opencode-session 粘性路由与 Prompt Cache
   verify_enabled INTEGER NOT NULL DEFAULT 1,
   verify_timeout_sec INTEGER NOT NULL DEFAULT 120,
-  wake_keywords_json TEXT NOT NULL DEFAULT '[]',
+  wake_keywords_json TEXT NOT NULL DEFAULT '[]', -- 新群首次写入时为 ["本鲸","大肥鱼","肥鱼","胖头鱼","鲸鱼娘"]
   random_reply_prob REAL NOT NULL DEFAULT 0.0,
   random_cooldown_sec INTEGER NOT NULL DEFAULT 300,
   quiet_hours_json TEXT NOT NULL DEFAULT '{"enabled":false,"start":"01:00","end":"08:00"}',
@@ -340,6 +342,18 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
   last_error TEXT,
   created_by INTEGER NOT NULL,
   created_at INTEGER NOT NULL
+);
+
+-- 11.（v2）本鲸贴纸索引：模型只引用短编号，发送时再换成 file_id
+CREATE TABLE IF NOT EXISTS stickers (
+  short_id TEXT PRIMARY KEY,              -- 's1'、's2'……按收录顺序递增
+  file_unique_id TEXT NOT NULL UNIQUE,    -- 同步时的幂等键
+  file_id TEXT NOT NULL,                  -- 每次同步刷新
+  pack_name TEXT NOT NULL,
+  emoji TEXT NOT NULL DEFAULT '',
+  meaning TEXT NOT NULL DEFAULT '',       -- 主人标注的语义，如「捧碗讨白饭」；同步时不覆盖
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
 );
 ```
 
@@ -526,14 +540,15 @@ export interface LlmGenerateResult {
 * **唤醒条件**（满足任一条件，且调用者在当前作用域拥有 `chat` 能力）：
   1. 私聊（`dm:*`）消息。
   2. 群内文本或 Caption 中 `@bot_username`（实体 `mention` / `text_mention`），或回复了机器人的消息（论坛话题的隐式回复除外）。
-  3. 命中当前群 `wake_keywords_json` 中的唤醒词（不区分大小写）。
+  3. 命中当前群 `wake_keywords_json` 中的唤醒词（不区分大小写；新群默认 `本鲸`、`大肥鱼`、`肥鱼`、`胖头鱼`、`鲸鱼娘`，可用 `mod_config_chat` 修改）。
   4. 以上都不满足，但当前不在 `quiet_hours_json` 免打扰时段、距上次随机接话已超过 `random_cooldown_sec`，并且随机数命中 `random_reply_prob`（默认 `0.0`，即关闭）。随机接话失败时不发送错误提示。
   * 以频道身份发出的消息、其他机器人的消息不会唤醒机器人。
+  * 纯贴纸消息（没有文字）以 `[贴纸 🍚]` 占位参与判定：私聊或回复机器人时可以唤醒，但不会触发随机接话。
 * **上下文组装顺序**：
   1. **System 层 1（全局人设与格式规范）**：`kv_settings.base_persona` + Telegram HTML 标签白名单约束。
-  2. **System 层 2（运行环境与安全边界）**：当前时间（`TZ`，带星期）、会话类型与标题、`scope_key`、机器人自身身份、发言者显示名 / `tg_id` / 身份（主人、管理员）/ 有效权限集、唤醒原因；主人私聊额外声明可用的 `sys_*` 能力；附带安全边界说明。
+  2. **System 层 2（运行环境与安全边界）**：当前时间（`TZ`，带星期）、会话类型与标题、`scope_key`、机器人自身身份、发言者显示名 / `tg_id` / 身份（主人、管理员）/ 有效权限集、唤醒原因；主人私聊额外声明可用的 `sys_*` 能力；人设含「本鲸」时注入当前精神状态（§7.7）；贴纸未冷却时注入贴纸索引（§7.7）；最后是安全边界说明。
   3. **System 层 3（按会话隔离的长期记忆）**：当前 `scope_key` 下与本条消息相关的 Top-8 记忆，加上关于发言者本人的最多 5 条画像记忆，绝不混入其他会话的数据。
-  4. **Messages 滑动窗口**：按时间正序取当前会话最近 20 条消息。机器人自己的发言映射为 `assistant`；其他人的连续消息合并为一条 `user`，每行格式为 `[msg_id=452 | 张三(tg_id:112233) 回复 msg_id=450]: 消息内容`，正文中的换行会缩进。最后附上 `[请回复 msg_id=… 这条消息]` 以及 §7.4 的辅助信息。
+  4. **Messages 滑动窗口**：按时间正序取当前会话最近 20 条消息。机器人自己的发言映射为 `assistant`；其他人的连续消息合并为一条 `user`，每行格式为 `[msg_id=452 | 张三(tg_id:112233) 回复 msg_id=450]: 消息内容`，正文中的换行会缩进。最后附上 `[请回复 msg_id=… 这条消息]` 以及 §7.4 的辅助信息；主人私聊中消息本身或被回复消息是贴纸时，再附上该贴纸的 `file_unique_id`、所属贴纸包和库内编号/语义（§7.7）。
 * **调度**：判定唤醒后，把对话交给后台任务（见 §3 约束 2），处理期间每 4.5 秒发送一次 `typing`；回复以 `reply_parameters` 挂在触发消息下（论坛话题中保持在同一话题）；模型返回空文本但执行过工具时，补发「✅ 已处理」或「⚠️ 部分操作未成功」。
 
 ### 7.4 自然语言群管与回复上下文增强
@@ -566,6 +581,37 @@ export interface LlmGenerateResult {
 * **自然语言自动任务与主动水群（Phase 3）**：自然语言创建的任务经校验后写入 `scheduled_jobs`，`allowed_tools_json` 只固化创建者当时拥有的合法工具子集（例如只含 `web_fetch_clean` + `digest_generate`；夜间宵禁任务固化 `setChatPermissions` 开关；冷场抛话题任务在 `now - chat_configs.last_message_at` 超过静默阈值且不在 `quiet_hours_json` 内时，由 `chat` 槽位结合本群 `memories` 自然发起话题）。
 * 预留工具（`digest_generate`、`channel_publish`、`web_fetch_clean`、`job_manage`）已在 `tools/reserved.ts` 注册了名称与 schema，但 `phase > 1` 的工具不会出现在任何模型请求中。
 
+### 7.7 本鲸人设、精神状态与贴纸
+
+* **默认人设**（`llm/prompts.ts` 的 `DEFAULT_PERSONA`，首次启动写入 `kv_settings.base_persona`）：「本鲸」，一条蓝色大肥鱼（鲸鱼娘）。
+  * 强制自称「本鲸」，禁用「我」。
+  * 双模反差：日常是软乎乎的吃货，被叫「大肥鱼」会炸毛嘴硬；遇到技术、事实、群管问题时切换成冷静的资深工程师，答案必须准确。
+  * 主人可以用 `sys_persona_update` 整体替换。库里的人设仍是旧版内置默认值（从未改过）时，启动会自动升级；自定义过的人设不受影响。
+* **防坍缩精神状态**（`handlers/chat.ts` 的 `pickWhaleMood`）：
+  * 以 `Math.floor(Date.now() / (30 * 60 * 1000)) + chatId` 为种子做 32 位哈希，按 40 / 40 / 20 的权重抽取一条精神状态，注入 System 层 2：
+
+    | 权重 | 状态 |
+    | --- | --- |
+    | 40% | 饿昏头傻白甜态 |
+    | 40% | 死鱼眼程序员吐槽态 |
+    | 20% | 半睡半醒省电态 |
+
+  * 同一群在同一个 30 分钟窗口内状态不变，不同群互不相同，长期分布符合权重。
+  * 状态只影响语气和回复长短。人设不含「本鲸」时不注入，避免和自定义人设冲突。
+* **贴纸库同步**（`bot/stickers.ts` 的 `syncStickerPack(packName = "deepseek_whale_girl")`）：
+  * 启动时在后台同步默认贴纸包以及库里已有的其他贴纸包；失败只记 `warn`，不影响启动。主人也可以通过 `sys_sticker_manage(action="sync")` 手动同步。
+  * 调用 `getStickerSet`，按 `file_unique_id` 幂等 Upsert：刷新 `file_id`、`emoji` 与 `pack_name`；`meaning` 与 `enabled` 保持不变；新贴纸按顺序分配 `s{n}` 短编号。
+* **主人标注语义**：主人在私聊里发送贴纸或回复贴纸时，提示词会附上该贴纸的 `file_unique_id`、贴纸包、库内编号和当前语义（不在库中时提示先同步它的贴纸包）。模型调用 `sys_sticker_manage` 完成以下操作：
+  * `label`：批量绑定或修改语义，贴纸可以用编号或 `file_unique_id` 指定，语义传空字符串表示清除；
+  * `list`：列出贴纸，`unlabeledOnly=true` 时只列未标注的；
+  * `enable` / `disable`：启用或停用贴纸。
+* **零额外轮次发送**：
+  1. 已启用的贴纸（最多 120 条）以索引形式注入 System 层 2，例如 `可用本鲸贴纸：[s1: 🍚 捧碗讨白饭] [s2: 💢 炸毛嘴硬不承认肥] …`，并说明在回复末尾写 `<whale-sticker id="s1"/>` 来附带贴纸。
+  2. 发送前由 `format.ts` 的 `extractWhaleStickers()` 提取并**无条件剥离**标签。它的匹配范围是规范正则 `/<whale-sticker\s+id=["']?(s\d+)["']?\s*\/?>/gi` 的超集，还覆盖 HTML 转义形式（`&lt;whale-sticker …&gt;`）、闭合标签和行尾未闭合的残缺标签。`prepareHtmlChunks()` 也会再剥离一次，所以任何发送路径都不会把标签漏到群里。
+  3. 文本发送成功后，在后台任务中对第一个存在且已启用的编号调用 `sendSticker(chatId, file_id)`（论坛话题中保持同一话题）。如果回复只有贴纸、没有文字，贴纸挂在触发消息下。文本发送失败时不发贴纸。
+  4. 每个群有 60 秒冷却（进程内计时）：冷却期内不注入贴纸索引，模型仍写了标签也只剥离、不发送。
+  5. 发出的贴纸以 `[贴纸 🍚 捧碗讨白饭]` 占位写入 `messages`（`kind = 'media'`），让后续上下文知道已经发过。
+
 ---
 
 ## 8. 工具集 (Tool Calling) 完整契约
@@ -591,6 +637,7 @@ export interface LlmGenerateResult {
 | `sys_provider_test` | `system` | 主人私聊 | 1 | 两步连通性探针，可同时拉取模型列表 |
 | `sys_slot_assign` | `system` | 主人私聊 | 1 | 热切换槽位（默认先过探针） |
 | `sys_persona_update` | `system` | 主人私聊 | 1 | 查看、替换或重置全局人设 |
+| `sys_sticker_manage` | `system` | 主人私聊 | 1 | 同步贴纸包、列出（可只看未标注的）、批量标注语义、启用/停用贴纸 |
 | `sys_inspect_chats` | `system` | 主人私聊 | 1 | 列出驻留的会话，或抽样查看指定会话的配置、消息、记忆与授权 |
 | `digest_generate` | `task` 或主人 | `chat:*` / `channel:*` / 主人 | 2 | 汇总群聊或频道的日报/周报 |
 | `channel_publish` | `task` 或主人 | `channel:*` / 主人 | 2 | 以 HTML 格式和预览控制向已授权频道发帖 |
@@ -652,13 +699,14 @@ export const AclGrantSchema = z.object({
 
 按以下无环依赖顺序实现，每一步都由 `bun test` 覆盖：
 
-1. **基础设施与存储层**（`config.ts` / `logger.ts` / `db/*`）：环境变量校验、WAL 初始化、10 张表与 FTS5 触发器迁移、Repository 测试（包括 2 字 `LIKE` 与 3 字以上 `FTS5 trigram` 的混合召回，以及跨 `scope_key` 零泄漏）。
+1. **基础设施与存储层**（`config.ts` / `logger.ts` / `db/*`）：环境变量校验、WAL 初始化、11 张表（含 v2 贴纸表）与 FTS5 触发器迁移、Repository 测试（包括 2 字 `LIKE` 与 3 字以上 `FTS5 trigram` 的混合召回，以及跨 `scope_key` 零泄漏）。
 2. **多协议模型网关**（`llm/*`）：三个纯 `fetch` 适配器（本地 mock 服务器验证请求格式与请求头）、双步探针、Agent Loop 的 5 轮上限。
 3. **分域 RBAC 与安全执行器**（`auth.ts` / `tools/executor.ts`）：权限合并、管理员缓存、工具裁剪、作用域强制覆写、越权拦截与防管理员互踢。
 4. **消息落盘与 HTML 网关**（`recorder.ts` / `format.ts` / `action-port.ts`）：全量落盘、`known_users` 索引、超长 HTML 分片与降级。
 5. **原子工具集**（`tools/*`）。
 6. **验证题池与聊天主链路**（`verify-pool.ts` / `verification.ts` / `handlers/*`）：两种验证模式的闭环、回复广告时的 ID 注入、三层提示词。
 7. **镜像打包与冒烟验收**（`scripts/smoke.sh`，在 Linux + Docker 上执行）：构建 Distroless 镜像，以只读根文件系统、`cap_drop: ALL` 运行编译产物，对接 mock Telegram Bot API 与 mock LLM，验证：
+   * 启动时完成贴纸包同步；
    * 主人私聊得到模型回复；
    * 未授权私聊静默无响应；
    * 新成员入群立即被禁言并收到按钮验证题；
@@ -686,3 +734,14 @@ export const AclGrantSchema = z.object({
 | §6.3 | — | 匿名管理员视为 `tg_admin`；非群作用域移除 `mod` | 补全边界情况 |
 | §2.3 | — | 新增 `OPENCODE_GO_BASE_URL`、`TG_API_ROOT`；`HEALTHCHECK`；Compose 加固 | 运维与可测试性 |
 | §7.2 | — | 发题失败时解除禁言；无法私聊申请人时留给人工处理；补题调用有预算 | 避免把真人永久禁言，避免配额空转 |
+
+**v1.2.0 增量补丁（本鲸人设与贴纸）**：
+
+| 位置 | 补丁要求 | 实现 | 说明 |
+| --- | --- | --- | --- |
+| §7.7 精神状态 | 按 `floor(now / 30min) + chatId` 或权重随机抽取 | 对该种子做 32 位哈希后按 40/40/20 抽取 | 兼顾「半小时内稳定」和「符合权重」；人设不含「本鲸」时不注入 |
+| §7.7 标签剥离 | 规范正则提取并剥离 | 规范正则的超集（转义形式、闭合标签、残缺标签），发送层再兜底一次 | 模型偶尔会按格式规范把 `<` 写成 `&lt;`，只匹配规范正则会漏到群里 |
+| §7.7 冷却 | 距本群上次发贴纸超过 60 秒才发 | 同上；冷却期内不注入索引 | 减少无效标签与 Token |
+| §7.7 纯贴纸回复 | — | 没有文字时直接发贴纸并挂在触发消息下 | 模型可能只回一个贴纸 |
+| §7.3 纯贴纸消息 | 主人发送或回复贴纸 | 私聊或回复机器人时，纯贴纸消息也能唤醒；不触发随机接话 | 主人需要直接发贴纸来标注 |
+| §7.7 人设升级 | 默认种子写入本鲸人设 | 另外：库内仍是旧内置默认值时启动自动升级 | 已部署实例不必手动重置 |

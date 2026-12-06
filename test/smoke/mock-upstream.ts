@@ -38,6 +38,30 @@ async function telegram(method: string, body: Record<string, unknown>): Promise<
       return ok({ id: body.chat_id, type: "supergroup", title: "Smoke", permissions: { can_send_messages: true } });
     case "getChatAdministrators":
       return ok([]);
+    case "getStickerSet":
+      return ok({
+        name: body.name,
+        title: "Smoke Whale",
+        sticker_type: "regular",
+        stickers: [1, 2].map((i) => ({
+          file_id: `smoke-file-${i}`,
+          file_unique_id: `smoke-uid-${i}`,
+          type: "regular",
+          width: 512,
+          height: 512,
+          is_animated: false,
+          is_video: false,
+          emoji: i === 1 ? "🍚" : "💢",
+          set_name: body.name,
+        })),
+      });
+    case "sendSticker":
+      return ok({
+        message_id: nextMessageId++,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: body.chat_id, type: "supergroup" },
+        sticker: { file_id: body.sticker, file_unique_id: "sent", type: "regular", width: 512, height: 512, is_animated: false, is_video: false },
+      });
     case "getChatMember":
       return ok({ status: "member", user: { id: body.user_id, is_bot: false, first_name: "u" } });
     default:

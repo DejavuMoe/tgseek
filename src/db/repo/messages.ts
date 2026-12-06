@@ -2,7 +2,7 @@ import type { Db } from "../client";
 
 export const MAX_STORED_CONTENT = 4000;
 
-export type MessageKind = "text" | "caption" | "channel_post";
+export type MessageKind = "text" | "caption" | "media" | "channel_post";
 
 export interface StoredMessage {
   chatId: number;
