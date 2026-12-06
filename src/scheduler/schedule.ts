@@ -1,0 +1,77 @@
+import { Cron } from "croner";
+import { HHMM_RE, inQuietHours, localParts } from "../util/time";
+
+export class ScheduleError extends Error {
+  override name = "ScheduleError";
+}
+
+/** Two consecutive runs of a cron job must be at least this far apart. */
+export const MIN_CRON_GAP_MS = 10 * 60_000;
+/** Feeds and pages are polled no more often than this. */
+export const MIN_WEB_PUSH_GAP_MS = 30 * 60_000;
+/** How often an `active_chat` job checks whether its group went quiet. */
+export const ACTIVE_CHAT_CHECK_CRON = "*/10 * * * *";
+
+export const CRON_OPTIONS = { mode: "5-part" } as const;
+
+/**
+ * Validates a 5-field cron expression in `timeZone` and returns the next runs
+ * plus the smallest gap between them (sampled over the next 50 runs).
+ */
+export function inspectCron(expr: string, timeZone: string, from = new Date()): { next: Date[]; minGapMs: number } {
+  let cron: Cron;
+  try {
+    cron = new Cron(expr.trim(), { ...CRON_OPTIONS, timezone: timeZone, paused: true });
+  } catch (err) {
+    throw new ScheduleError(`cron 表达式无效：${(err as Error).message}（需要 5 段：分 时 日 月 周）`);
+  }
+  try {
+    const next = cron.nextRuns(50, from);
+    if (!next.length) throw new ScheduleError("这个 cron 表达式以后不会再触发");
+    let minGapMs = Number.POSITIVE_INFINITY;
+    for (let i = 1; i < next.length; i++) {
+      minGapMs = Math.min(minGapMs, (next[i] as Date).getTime() - (next[i - 1] as Date).getTime());
+    }
+    return { next: next.slice(0, 3), minGapMs };
+  } finally {
+    cron.stop();
+  }
+}
+
+/** `"23:30"` → `"30 23 * * *"`. */
+export function dailyCron(hhmm: string): string {
+  if (!HHMM_RE.test(hhmm)) throw new ScheduleError(`时间格式应为 HH:MM：${hhmm}`);
+  const [h, m] = hhmm.split(":");
+  return `${Number(m)} ${Number(h)} * * *`;
+}
+
+/** True while the local time is inside the daily window [start, end), which may wrap midnight. */
+export function inDailyWindow(ms: number, start: string, end: string, timeZone: string): boolean {
+  return inQuietHours({ enabled: true, start, end }, ms, timeZone);
+}
+
+function localAsUtc(ms: number, timeZone: string): number {
+  const p = localParts(ms, timeZone);
+  return Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), p.hour, p.minute);
+}
+
+/**
+ * Parses `YYYY-MM-DD HH:MM` (local to `timeZone`) or any ISO 8601 string with
+ * an explicit offset into epoch milliseconds.
+ */
+export function parseLocalDateTime(text: string, timeZone: string): number {
+  const t = text.trim();
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::\d{2})?$/.exec(t);
+  if (!m) {
+    const parsed = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(t) ? Date.parse(t) : Number.NaN;
+    if (Number.isNaN(parsed)) throw new ScheduleError(`时间格式应为 YYYY-MM-DD HH:MM：${text}`);
+    return parsed;
+  }
+  const [, y, mo, d, h, mi] = m.map(Number) as [number, number, number, number, number, number];
+  const asUtc = Date.UTC(y, mo - 1, d, h, mi);
+  // Resolve the zone offset at that wall-clock time (two passes settle DST edges).
+  let guess = asUtc - (localAsUtc(asUtc, timeZone) - asUtc);
+  guess = asUtc - (localAsUtc(guess, timeZone) - guess);
+  if (localAsUtc(guess, timeZone) !== asUtc) throw new ScheduleError(`${text} 在时区 ${timeZone} 中不存在（夏令时跳过）`);
+  return guess;
+}

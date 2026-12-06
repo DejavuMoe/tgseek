@@ -28,6 +28,7 @@ export type TelegramApi = Pick<
   | "sendChatAction"
   | "getStickerSet"
   | "sendSticker"
+  | "setChatPermissions"
 >;
 
 export interface SendOptions {
@@ -176,6 +177,11 @@ export class TelegramActionPort {
 
   unban(chatId: number, userId: number): Promise<true> {
     return this.api.unbanChatMember(chatId, userId, { only_if_banned: true });
+  }
+
+  /** Sets the default permissions of every non-admin member (curfew lock / unlock). */
+  setChatPermissions(chatId: number, permissions: ChatPermissions): Promise<true> {
+    return this.api.setChatPermissions(chatId, permissions, { use_independent_chat_permissions: true });
   }
 
   /** Removes a member while letting them rejoin later ("soft kick"). */

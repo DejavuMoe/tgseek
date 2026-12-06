@@ -1,9 +1,16 @@
 import { TelegramActionPort, type BotIdentity, type TelegramApi } from "../src/bot/action-port";
+import { AdminCache, AuthService } from "../src/bot/middlewares/auth";
+import { StickerService } from "../src/bot/stickers";
 import { openDatabase } from "../src/db/client";
 import { migrate } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
+import type { NewJob } from "../src/db/repo/jobs";
+import type { LlmRegistry } from "../src/llm/registry";
 import type { LlmClient, LlmGenerateParams, LlmGenerateResult } from "../src/llm/types";
 import { Logger, setLogSink } from "../src/logger";
+import type { JobControl } from "../src/scheduler/jobs";
+import { createToolExecutor } from "../src/tools";
+import type { ToolServices } from "../src/tools/types";
 
 export const logLines: string[] = [];
 setLogSink((line) => logLines.push(line));
@@ -84,6 +91,10 @@ export class FakeApi {
       answerCallbackQuery: record("answerCallbackQuery", () => true),
       sendChatAction: record("sendChatAction", () => true),
       getStickerSet: record("getStickerSet", () => structuredClone(self.stickerSet)),
+      setChatPermissions: record("setChatPermissions", (_chatId, permissions) => {
+        self.defaultPermissions = permissions as typeof self.defaultPermissions;
+        return true;
+      }),
       sendSticker: record("sendSticker", (chatId, sticker) => ({
         message_id: self.nextMessageId++,
         chat: { id: chatId },
@@ -114,4 +125,52 @@ export class FakeLlm implements LlmClient {
     const r = await this.responder(params, this.calls.length - 1);
     return { text: "", toolCalls: [], latencyMs: 1, ...r };
   }
+}
+
+/** Job control backed by the repository only (no timers); records runNow calls. */
+export class RepoJobs implements JobControl {
+  ran: string[] = [];
+  constructor(private readonly repos: Repos) {}
+  create(job: NewJob) {
+    return this.repos.jobs.create(job);
+  }
+  async setEnabled(id: string, enabled: boolean) {
+    this.repos.jobs.setEnabled(id, enabled);
+    return this.repos.jobs.get(id);
+  }
+  async remove(id: string) {
+    return this.repos.jobs.delete(id);
+  }
+  runNow(id: string) {
+    this.ran.push(id);
+    return true;
+  }
+  nextRun() {
+    return null;
+  }
+}
+
+/** A complete ToolServices with inert defaults; override what a test exercises. */
+export function makeServices(repos: Repos, port: TelegramActionPort, over: Partial<ToolServices> = {}): ToolServices {
+  const admins = over.admins ?? new AdminCache(port, silentLog);
+  return {
+    repos,
+    port,
+    llm: {} as LlmRegistry,
+    admins,
+    verification: { passManually: async () => true },
+    stickers: new StickerService(repos, port, silentLog),
+    auth: new AuthService(repos, admins, OWNER_ID),
+    jobs: new RepoJobs(repos),
+    digest: { generate: async () => ({ html: null, messageCount: 0, participants: 0, reason: "stub" }) },
+    web: {
+      fetchClean: async () => {
+        throw new Error("network disabled in tests");
+      },
+    },
+    tools: createToolExecutor(silentLog),
+    ownerId: OWNER_ID,
+    timeZone: "Asia/Shanghai",
+    ...over,
+  };
 }

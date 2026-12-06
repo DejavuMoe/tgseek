@@ -47,6 +47,22 @@ export function chatIdOfScope(key: string): number | null {
 
 export type TelegramChatType = "private" | "group" | "supergroup" | "channel";
 
+/** Rebuilds a conversation scope from its key (jobs store only the key). */
+export function scopeFromKey(key: string): Scope {
+  const type = scopeTypeOf(key);
+  const chatId = chatIdOfScope(key);
+  if (type === "global" || chatId === null) throw new Error(`not a conversation scope: ${key}`);
+  return { key, type, chatId };
+}
+
+/** Scope of a chat known only by its stored `chat_configs.chat_type`. */
+export function scopeForChatType(chatId: number, chatType: string): Scope | null {
+  if (chatType === "group" || chatType === "supergroup" || chatType === "channel" || chatType === "private") {
+    return scopeForChat({ id: chatId, type: chatType });
+  }
+  return null;
+}
+
 /** Maps a Telegram chat to its scope (§6.1). Private chats are keyed by the user id. */
 export function scopeForChat(chat: { id: number; type: TelegramChatType }, fromId?: number): Scope {
   switch (chat.type) {

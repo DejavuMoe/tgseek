@@ -10,16 +10,20 @@ import { recorder } from "./bot/middlewares/recorder";
 import { StickerService } from "./bot/stickers";
 import { VerificationService } from "./bot/verification";
 import { VerifyPool } from "./bot/verify-pool";
-import { APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
+import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
 import { closeDatabase, openDatabase } from "./db/client";
 import { migrate } from "./db/migrations";
 import { createRepos } from "./db/repo";
+import { DigestService } from "./features/digest";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
+import { JobRunner } from "./scheduler/job-runner";
+import { JobScheduler } from "./scheduler/jobs";
 import { HEARTBEAT_FILE, HEARTBEAT_MS, Runner } from "./scheduler/runner";
 import { createToolExecutor } from "./tools";
 import type { ToolServices } from "./tools/types";
 import { TaskTracker } from "./util/tasks";
+import { WebFetcher } from "./web/fetch";
 
 const INFLIGHT_GRACE_MS = 10_000;
 
@@ -37,7 +41,7 @@ function healthcheck(): never {
 async function main(): Promise<void> {
   if (process.argv.includes("--healthcheck")) healthcheck();
   if (process.argv.includes("--version")) {
-    console.log(APP_VERSION);
+    console.log(APP_REVISION ? `${APP_VERSION} (${APP_REVISION})` : APP_VERSION);
     return;
   }
 
@@ -45,7 +49,7 @@ async function main(): Promise<void> {
   setLogLevel(config.logLevel);
   registerSecret(config.botToken);
   registerSecret(config.seed.apiKey);
-  log.info("tgseek starting", { version: APP_VERSION, dataDir: config.dataDir, timeZone: config.timeZone });
+  log.info("tgseek starting", { version: APP_VERSION, revision: APP_REVISION || undefined, dataDir: config.dataDir, timeZone: config.timeZone });
 
   // ---- storage --------------------------------------------------------------
   mkdirSync(config.dataDir, { recursive: true });
@@ -89,6 +93,19 @@ async function main(): Promise<void> {
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
+  const web = new WebFetcher();
+  const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), () => identity.id);
+  const scheduler = new JobScheduler({
+    repos,
+    // Resolved lazily: the runner needs `services`, which needs the scheduler.
+    runner: { run: (job, opts) => jobRunner.run(job, opts) },
+    port,
+    tasks,
+    timeZone: config.timeZone,
+    ownerId: config.ownerId,
+    shutdown: shutdown.signal,
+    log: log.child({ mod: "jobs" }),
+  });
   const services: ToolServices = {
     repos,
     port,
@@ -96,9 +113,28 @@ async function main(): Promise<void> {
     admins,
     verification,
     stickers,
+    auth,
+    jobs: scheduler,
+    digest,
+    web,
+    tools: executor,
     ownerId: config.ownerId,
     timeZone: config.timeZone,
   };
+  const jobRunner = new JobRunner({
+    repos,
+    port,
+    llm,
+    auth,
+    executor,
+    services,
+    digest,
+    web,
+    stickers,
+    timeZone: config.timeZone,
+    ownerId: config.ownerId,
+    log: log.child({ mod: "job-runner" }),
+  });
 
   // ---- pipeline: gate → record → handlers -------------------------------------
   bot.use(dmGate(auth, log.child({ mod: "gate" })));
@@ -144,6 +180,7 @@ async function main(): Promise<void> {
     const started = performance.now();
     log.info("shutdown requested", { signal, inflight: tasks.size });
     runner.stop();
+    scheduler.stop();
     pool.stop();
     const polling = bot.isRunning() ? bot.stop().catch((err) => log.warn("bot.stop failed", { err })) : Promise.resolve();
     const drained = await tasks.drain(INFLIGHT_GRACE_MS);
@@ -165,6 +202,7 @@ async function main(): Promise<void> {
   process.on("unhandledRejection", (reason) => log.error("unhandled promise rejection", { err: reason }));
 
   runner.start();
+  scheduler.start();
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
     await bot.start({

@@ -1,8 +1,10 @@
+# Prebuilt multi-arch image (linux/amd64, linux/arm64) from GitHub Container Registry.
+# Pin a release with TGSEEK_VERSION=v0.1.0 (shell or .env); unset means the newest release.
 # First start: mkdir -p ./data && sudo chown 65532:65532 ./data
+# Build locally instead: docker build -t ghcr.io/dejavumoe/tgseek:local . && TGSEEK_VERSION=local docker compose up -d
 services:
   tgseek:
-    build: .
-    image: tgseek:local
+    image: ghcr.io/dejavumoe/tgseek:${TGSEEK_VERSION:-latest}
     container_name: tgseek
     restart: unless-stopped
     env_file: .env

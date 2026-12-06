@@ -1,66 +1,99 @@
 import type { Db } from "../client";
 
 /**
- * Persistence for natural-language scheduled jobs (§7.6). Phase 1 ships the
- * table and this repository only; Phase 2/3 attach the croner scheduler.
+ * Persistence for natural-language scheduled jobs (§7.6 / §7.8). The croner
+ * scheduler in `scheduler/jobs.ts` drives them; this repository only stores.
  */
 
-export const JOB_KINDS = ["digest", "web_push", "mod_curfew", "active_chat"] as const;
+export const JOB_KINDS = ["digest", "web_push", "mod_curfew", "active_chat", "agent"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
+
+export type JobParams = Record<string, unknown>;
+export type JobState = Record<string, unknown>;
 
 export interface ScheduledJob {
   id: string;
+  title: string;
   scopeKey: string;
   jobKind: JobKind;
+  /** 5-field cron expression in the configured time zone; null for one-shot or built-in cadences. */
   cronExpr: string | null;
+  /** One-shot run time (epoch ms). */
   runAt: number | null;
   instructionPrompt: string;
-  /** Tool names frozen from the creator's permissions at creation time. */
+  /** Tool names frozen from the creator's permissions at creation time (agent jobs). */
   allowedTools: string[];
+  params: JobParams;
+  state: JobState;
   targetChatId: number;
   enabled: boolean;
   lastRunAt: number | null;
   lastError: string | null;
+  failCount: number;
   createdBy: number;
   createdAt: number;
 }
 
+export type NewJob = Pick<
+  ScheduledJob,
+  "title" | "scopeKey" | "jobKind" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "targetChatId" | "createdBy"
+>;
+
 interface Row {
   id: string;
+  title: string;
   scope_key: string;
   job_kind: string;
   cron_expr: string | null;
   run_at: number | null;
   instruction_prompt: string;
   allowed_tools_json: string;
+  params_json: string;
+  state_json: string;
   target_chat_id: number;
   enabled: number;
   last_run_at: number | null;
   last_error: string | null;
+  fail_count: number;
   created_by: number;
   created_at: number;
 }
 
-function toJob(row: Row): ScheduledJob {
-  let tools: string[] = [];
+function parseObject(raw: string): Record<string, unknown> {
   try {
-    const parsed: unknown = JSON.parse(row.allowed_tools_json);
-    if (Array.isArray(parsed)) tools = parsed.filter((t): t is string => typeof t === "string");
+    const v: unknown = JSON.parse(raw);
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
   } catch {
-    tools = [];
+    return {};
   }
+}
+
+function parseStringArray(raw: string): string[] {
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((t): t is string => typeof t === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function toJob(row: Row): ScheduledJob {
   return {
     id: row.id,
+    title: row.title,
     scopeKey: row.scope_key,
     jobKind: row.job_kind as JobKind,
     cronExpr: row.cron_expr,
     runAt: row.run_at,
     instructionPrompt: row.instruction_prompt,
-    allowedTools: tools,
+    allowedTools: parseStringArray(row.allowed_tools_json),
+    params: parseObject(row.params_json),
+    state: parseObject(row.state_json),
     targetChatId: row.target_chat_id,
     enabled: row.enabled === 1,
     lastRunAt: row.last_run_at,
     lastError: row.last_error,
+    failCount: row.fail_count,
     createdBy: row.created_by,
     createdAt: row.created_at,
   };
@@ -69,25 +102,26 @@ function toJob(row: Row): ScheduledJob {
 export class JobsRepo {
   constructor(private readonly db: Db) {}
 
-  create(j: Omit<ScheduledJob, "id" | "createdAt" | "lastRunAt" | "lastError">): ScheduledJob {
+  create(j: NewJob): ScheduledJob {
     const id = Bun.randomUUIDv7();
     this.db
       .query(
-        `INSERT INTO scheduled_jobs (id, scope_key, job_kind, cron_expr, run_at, instruction_prompt,
-           allowed_tools_json, target_chat_id, enabled, created_by, created_at)
-         VALUES ($id, $scope_key, $job_kind, $cron_expr, $run_at, $instruction_prompt,
-           $allowed_tools_json, $target_chat_id, $enabled, $created_by, $now)`,
+        `INSERT INTO scheduled_jobs (id, title, scope_key, job_kind, cron_expr, run_at, instruction_prompt,
+           allowed_tools_json, params_json, target_chat_id, enabled, created_by, created_at)
+         VALUES ($id, $title, $scope_key, $job_kind, $cron_expr, $run_at, $instruction_prompt,
+           $allowed_tools_json, $params_json, $target_chat_id, 1, $created_by, $now)`,
       )
       .run({
         id,
+        title: j.title,
         scope_key: j.scopeKey,
         job_kind: j.jobKind,
         cron_expr: j.cronExpr,
         run_at: j.runAt,
         instruction_prompt: j.instructionPrompt,
         allowed_tools_json: JSON.stringify(j.allowedTools),
+        params_json: JSON.stringify(j.params),
         target_chat_id: j.targetChatId,
-        enabled: j.enabled ? 1 : 0,
         created_by: j.createdBy,
         now: Date.now(),
       });
@@ -99,6 +133,21 @@ export class JobsRepo {
   get(id: string): ScheduledJob | null {
     const row = this.db.query<Row, { id: string }>("SELECT * FROM scheduled_jobs WHERE id = $id").get({ id });
     return row ? toJob(row) : null;
+  }
+
+  /**
+   * Finds a job by full id or by a unique id suffix of at least 6 characters
+   * (ids are UUIDv7, whose tail is random). Returns null when absent or ambiguous.
+   */
+  find(ref: string): ScheduledJob | null {
+    const r = ref.trim().toLowerCase();
+    const exact = this.get(r);
+    if (exact) return exact;
+    if (r.length < 6 || !/^[0-9a-f-]+$/.test(r)) return null;
+    const rows = this.db
+      .query<Row, { suffix: string }>("SELECT * FROM scheduled_jobs WHERE id LIKE '%' || $suffix LIMIT 2")
+      .all({ suffix: r });
+    return rows.length === 1 ? toJob(rows[0]!) : null;
   }
 
   list(scopeKey?: string): ScheduledJob[] {
@@ -119,18 +168,39 @@ export class JobsRepo {
       .map(toJob);
   }
 
+  countEnabled(scopeKey?: string): number {
+    const row = scopeKey
+      ? this.db
+          .query<{ n: number }, { scope_key: string }>(
+            "SELECT COUNT(*) AS n FROM scheduled_jobs WHERE enabled = 1 AND scope_key = $scope_key",
+          )
+          .get({ scope_key: scopeKey })
+      : this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM scheduled_jobs WHERE enabled = 1").get();
+    return row?.n ?? 0;
+  }
+
   setEnabled(id: string, enabled: boolean): boolean {
     return (
       this.db
-        .query("UPDATE scheduled_jobs SET enabled = $enabled WHERE id = $id")
+        .query("UPDATE scheduled_jobs SET enabled = $enabled, fail_count = CASE WHEN $enabled = 1 THEN 0 ELSE fail_count END WHERE id = $id")
         .run({ id, enabled: enabled ? 1 : 0 }).changes > 0
     );
   }
 
-  recordRun(id: string, at: number, error: string | null): void {
-    this.db
-      .query("UPDATE scheduled_jobs SET last_run_at = $at, last_error = $error WHERE id = $id")
-      .run({ id, at, error });
+  saveState(id: string, state: JobState): void {
+    this.db.query("UPDATE scheduled_jobs SET state_json = $state WHERE id = $id").run({ id, state: JSON.stringify(state) });
+  }
+
+  /** Records a run; errors increment the consecutive-failure counter, success resets it. Returns the new count. */
+  recordRun(id: string, at: number, error: string | null): number {
+    const row = this.db
+      .query<{ fail_count: number }, { id: string; at: number; error: string | null; failed: number }>(
+        `UPDATE scheduled_jobs SET last_run_at = $at, last_error = $error,
+           fail_count = CASE WHEN $failed = 1 THEN fail_count + 1 ELSE 0 END
+         WHERE id = $id RETURNING fail_count`,
+      )
+      .get({ id, at, error, failed: error === null ? 0 : 1 });
+    return row?.fail_count ?? 0;
   }
 
   delete(id: string): boolean {

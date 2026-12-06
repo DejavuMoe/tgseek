@@ -1,0 +1,497 @@
+import { describe, expect, test } from "bun:test";
+import { AdminCache, AuthService } from "../src/bot/middlewares/auth";
+import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
+import type { LlmRegistry } from "../src/llm/registry";
+import { JobPermanentError, JobRunner, lockedPermissions, restrictLinks } from "../src/scheduler/job-runner";
+import { JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
+import { dailyCron, inDailyWindow, inspectCron, parseLocalDateTime, ScheduleError } from "../src/scheduler/schedule";
+import { CAPABILITIES, type Capability, type Scope, scopeForChat } from "../src/scope";
+import { createToolExecutor } from "../src/tools";
+import type { ToolContext, ToolServices } from "../src/tools/types";
+import { TaskTracker } from "../src/util/tasks";
+import type { CleanResult } from "../src/web/fetch";
+import { FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, RepoJobs, silentLog } from "./helpers";
+
+const TZ = "Asia/Shanghai";
+const GROUP: Scope = scopeForChat({ id: GROUP_ID, type: "supergroup" });
+const OWNER_DM: Scope = scopeForChat({ id: OWNER_ID, type: "private" });
+const CHANNEL_ID = -100555;
+
+// ---------------------------------------------------------------------------
+
+describe("schedule helpers", () => {
+  test("cron inspection, frequency and errors", () => {
+    const from = new Date("2026-12-07T00:00:00Z");
+    const daily = inspectCron("0 22 * * *", TZ, from);
+    expect(daily.next[0]?.toISOString()).toBe("2026-12-07T14:00:00.000Z");
+    expect(daily.minGapMs).toBe(86_400_000);
+    expect(inspectCron("*/5 * * * *", TZ, from).minGapMs).toBe(300_000);
+    expect(() => inspectCron("not cron", TZ)).toThrow(ScheduleError);
+    expect(() => inspectCron("0 0 22 * * *", TZ)).toThrow(ScheduleError); // seconds field not allowed
+  });
+
+  test("daily windows and local date-times", () => {
+    expect(dailyCron("23:05")).toBe("5 23 * * *");
+    expect(() => dailyCron("25:00")).toThrow(ScheduleError);
+    const at = (iso: string) => Date.parse(iso);
+    expect(inDailyWindow(at("2026-12-07T15:30:00Z"), "23:00", "07:00", TZ)).toBe(true); // 23:30 local
+    expect(inDailyWindow(at("2026-12-07T22:30:00Z"), "23:00", "07:00", TZ)).toBe(true); // 06:30 local
+    expect(inDailyWindow(at("2026-12-07T04:00:00Z"), "23:00", "07:00", TZ)).toBe(false); // 12:00 local
+    expect(parseLocalDateTime("2026-12-08 09:00", TZ)).toBe(at("2026-12-08T01:00:00Z"));
+    expect(parseLocalDateTime("2026-12-08T09:00:00+08:00", TZ)).toBe(at("2026-12-08T01:00:00Z"));
+    expect(() => parseLocalDateTime("2026-03-08 02:30", "America/New_York")).toThrow(ScheduleError); // skipped by DST
+    expect(() => parseLocalDateTime("明天早上", TZ)).toThrow(ScheduleError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+function world() {
+  const repos = freshRepos();
+  const fake = new FakeApi();
+  fake.admins = [{ id: 50, status: "creator" }];
+  const { port } = makePort(repos, fake);
+  repos.settings.ensureChat(GROUP_ID, "supergroup", "测试群");
+  repos.settings.ensureChat(OWNER_ID, "private", "主人");
+  repos.settings.ensureChat(CHANNEL_ID, "channel", "测试频道");
+  const admins = new AdminCache(port, silentLog);
+  const auth = new AuthService(repos, admins, OWNER_ID);
+  const jobs = new RepoJobs(repos);
+  const fetched: string[] = [];
+  const pages = new Map<string, CleanResult>();
+  const services: ToolServices = makeServices(repos, port, {
+    admins,
+    auth,
+    jobs,
+    web: {
+      fetchClean: async (url) => {
+        fetched.push(url);
+        const page = pages.get(url);
+        if (!page) throw new Error("HTTP 404");
+        return structuredClone(page);
+      },
+    },
+  });
+  const executor = createToolExecutor(silentLog);
+  const ctxFor = (callerId: number, caps: Iterable<Capability>, scope: Scope = GROUP): ToolContext => ({
+    caller: { id: callerId, displayName: `u${callerId}`, caps: new Set(caps), isOwner: callerId === OWNER_ID },
+    scope,
+    chatTitle: "测试群",
+    isOwnerDm: scope.type === "dm" && callerId === OWNER_ID,
+    services,
+    log: silentLog,
+  });
+  const manage = async (ctx: ToolContext, args: Record<string, unknown>) => {
+    const out = await executor.execute({ id: "c", name: "job_manage", argumentsJson: JSON.stringify(args) }, ctx);
+    return { ...out, data: (out.isError ? {} : JSON.parse(out.content)) as Record<string, any> };
+  };
+  return { repos, fake, port, auth, jobs, services, executor, ctxFor, manage, pages, fetched };
+}
+
+const feed = (url: string, ids: string[]): CleanResult => ({
+  url,
+  kind: "feed",
+  title: "Feed",
+  description: "",
+  text: "",
+  items: ids.map((id) => ({ id, title: `标题 ${id}`, link: `https://news.example/${id}`, summary: `摘要 ${id}` })),
+  truncated: false,
+});
+
+describe("job_manage", () => {
+  test("members with task create jobs in their own group only", async () => {
+    const w = world();
+    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
+    const ctx = w.ctxFor(7, ["chat", "task"]);
+    const ok = await w.manage(ctx, { action: "create", kind: "digest", title: "每日群报", cron: "0 22 * * *" });
+    expect(ok.isError).toBe(false);
+    const job = w.repos.jobs.get(ok.data.job.id)!;
+    expect(job).toMatchObject({ jobKind: "digest", scopeKey: GROUP.key, targetChatId: GROUP_ID, cronExpr: "0 22 * * *", params: { hours: 24 }, createdBy: 7 });
+
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "*/2 * * * *" })).content).toContain("太频繁");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "0 22 * * *", targetChatId: CHANNEL_ID })).content).toContain("只有主人");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", runAt: "2020-01-01 10:00" })).content).toContain("将来");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "bad" })).content).toContain("cron 表达式无效");
+    expect((await w.manage(ctx, { action: "create", kind: "agent", cron: "0 9 * * *" })).content).toContain("instruction");
+    expect((await w.manage(ctx, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).content).toContain("mod 权限");
+  });
+
+  test("per-scope limit for non-owners", async () => {
+    const w = world();
+    const ctx = w.ctxFor(7, ["chat", "task"]);
+    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
+    for (let i = 0; i < 5; i++) expect((await w.manage(ctx, { action: "create", kind: "digest", cron: `${i} 22 * * *` })).isError).toBe(false);
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "30 22 * * *" })).content).toContain("最多 5 个");
+  });
+
+  test("the global cap applies to everyone, the owner included", async () => {
+    const w = world();
+    for (let i = 0; i < 100; i++) {
+      w.repos.jobs.create({
+        title: "x",
+        scopeKey: `chat:${-200000 - i}`,
+        jobKind: "digest",
+        cronExpr: "0 22 * * *",
+        runAt: null,
+        instructionPrompt: "",
+        allowedTools: [],
+        params: {},
+        targetChatId: -200000 - i,
+        createdBy: 7,
+      });
+    }
+    expect((await w.manage(w.ctxFor(OWNER_ID, CAPABILITIES), { action: "create", kind: "digest", cron: "0 22 * * *" })).content).toContain("全局上限 100");
+  });
+
+  test("curfew and active chat: one per group, groups only", async () => {
+    const w = world();
+    const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
+    expect((await w.manage(owner, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).data.job.schedule).toBe("每天 23:00–07:00");
+    expect((await w.manage(owner, { action: "create", kind: "mod_curfew", start: "22:00", end: "06:00" })).content).toContain("已经有一个");
+    expect((await w.manage(owner, { action: "create", kind: "active_chat", idleMinutes: 120 })).data.job.params).toEqual({ idleMinutes: 120 });
+    const dm = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
+    expect((await w.manage(dm, { action: "create", kind: "active_chat" })).content).toContain("只能用于群组");
+  });
+
+  test("web_push validates links before saving", async () => {
+    const w = world();
+    const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
+    w.pages.set("https://news.example/feed", feed("https://news.example/feed", ["a"]));
+    const bad = await w.manage(owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: ["https://news.example/missing"], targetChatId: CHANNEL_ID });
+    expect(bad.content).toContain("任务未创建");
+    expect((await w.manage(owner, { action: "create", kind: "web_push", cron: "*/10 * * * *", urls: ["https://news.example/feed"] })).content).toContain("太频繁");
+    const ok = await w.manage(owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: ["https://news.example/feed"], targetChatId: CHANNEL_ID, instruction: "简短" });
+    expect(ok.data.job.target).toEqual({ chatId: CHANNEL_ID, title: "测试频道" });
+    expect(w.repos.jobs.get(ok.data.job.id)?.scopeKey).toBe(`channel:${CHANNEL_ID}`);
+  });
+
+  test("agent jobs freeze the creator's tools minus management tools", async () => {
+    const w = world();
+    const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
+    const r = await w.manage(owner, { action: "create", kind: "agent", cron: "0 9 * * *", instruction: "早安问候", targetChatId: GROUP_ID });
+    const tools: string[] = r.data.allowedTools;
+    expect(tools).toContain("web_fetch_clean");
+    expect(tools).toContain("mod_restrict");
+    expect(tools.some((t) => t.startsWith("acl_") || t.startsWith("sys_") || t === "job_manage")).toBe(false);
+  });
+
+  test("list, pause, resume, run_now and delete respect scope", async () => {
+    const w = world();
+    const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
+    const created = await w.manage(owner, { action: "create", kind: "digest", cron: "0 22 * * *" });
+    const id: string = created.data.job.id;
+    const member = w.ctxFor(7, ["chat", "task"]);
+    expect((await w.manage(member, { action: "list" })).data.count).toBe(1);
+    const elsewhere = w.ctxFor(7, ["chat", "task"], scopeForChat({ id: -100999, type: "supergroup" }));
+    expect((await w.manage(elsewhere, { action: "pause", jobId: id })).content).toContain("只能管理当前会话");
+    expect((await w.manage(member, { action: "pause", jobId: id.slice(-8) })).data.job.enabled).toBe(false);
+    expect((await w.manage(member, { action: "run_now", jobId: id })).content).toContain("先 resume");
+    expect((await w.manage(member, { action: "resume", jobId: id })).data.job.enabled).toBe(true);
+    expect((await w.manage(member, { action: "run_now", jobId: id })).isError).toBe(false);
+    expect(w.jobs.ran).toEqual([id]);
+    expect((await w.manage(member, { action: "delete", jobId: id })).data.ok).toBe(true);
+    expect(w.repos.jobs.get(id)).toBeNull();
+    expect((await w.manage(member, { action: "delete", jobId: "abc" })).content).toContain("找不到");
+  });
+
+  test("is hidden inside job runs", () => {
+    const w = world();
+    const ctx = { ...w.ctxFor(OWNER_ID, CAPABILITIES), job: { id: "j", title: "t" } };
+    expect(w.executor.visibleNames(ctx)).not.toContain("job_manage");
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+function runnerWorld(reply: (call: number) => { text?: string; toolCalls?: Array<{ id: string; name: string; argumentsJson: string }> } = () => ({ text: "ok" })) {
+  const w = world();
+  const llm = new FakeLlm((_p, i) => reply(i));
+  let clock = Date.parse("2026-12-07T04:00:00Z"); // 12:00 local
+  const digested: unknown[] = [];
+  let digestHtml: string | null = "<b>摘要</b>";
+  const services = { ...w.services, llm: llm as unknown as LlmRegistry };
+  const runner = new JobRunner({
+    repos: w.repos,
+    port: w.port,
+    llm,
+    auth: w.auth,
+    executor: w.executor,
+    services,
+    digest: {
+      generate: async (req) => {
+        digested.push(req);
+        return { html: digestHtml, messageCount: 12, participants: 3, reason: "太少" };
+      },
+    },
+    web: w.services.web,
+    stickers: w.services.stickers,
+    timeZone: TZ,
+    ownerId: OWNER_ID,
+    log: silentLog,
+    now: () => clock,
+  });
+  const job = (over: Partial<NewJob>): ScheduledJob =>
+    w.repos.jobs.create({
+      title: "t",
+      scopeKey: GROUP.key,
+      jobKind: "digest",
+      cronExpr: "0 22 * * *",
+      runAt: null,
+      instructionPrompt: "",
+      allowedTools: [],
+      params: {},
+      targetChatId: GROUP_ID,
+      createdBy: OWNER_ID,
+      ...over,
+    });
+  return {
+    ...w,
+    llm,
+    runner,
+    job,
+    digested,
+    setDigest: (h: string | null) => {
+      digestHtml = h;
+    },
+    setClock: (ms: number) => {
+      clock = ms;
+    },
+  };
+}
+
+describe("JobRunner", () => {
+  test("digest posts the generated HTML and re-checks the creator", async () => {
+    const r = runnerWorld();
+    const j = r.job({ params: { hours: 168, sourceChatId: CHANNEL_ID } });
+    expect((await r.runner.run(j)).status).toBe("done");
+    expect(r.digested[0]).toMatchObject({ sourceChatId: CHANNEL_ID, hours: 168, sessionKey: j.id });
+    expect(r.fake.callsOf("sendMessage")[0]?.args.slice(0, 2)).toEqual([GROUP_ID, "<b>摘要</b>"]);
+    r.setDigest(null);
+    expect(await r.runner.run(j)).toEqual({ status: "skipped", detail: "太少" });
+    const memberJob = r.job({ createdBy: 7 });
+    await expect(r.runner.run(memberJob)).rejects.toBeInstanceOf(JobPermanentError);
+  });
+
+  test("web push: first run pushes the newest few, later runs only new items", async () => {
+    const r = runnerWorld(() => ({ text: '<b>新闻</b> <a href="https://news.example/n1">原文</a> <a href="https://evil.example/x">别点</a>' }));
+    const url = "https://news.example/feed";
+    r.pages.set(url, feed(url, ["n1", "n2", "n3", "n4"]));
+    const j = r.job({ jobKind: "web_push", cronExpr: "0 * * * *", params: { urls: [url], maxItems: 2 } });
+    expect((await r.runner.run(j)).status).toBe("done");
+    expect(r.llm.calls[0]?.messages[1]?.content).toContain("以下是 2 条新内容");
+    const sent = String(r.fake.callsOf("sendMessage")[0]?.args[1]);
+    expect(sent).toContain('href="https://news.example/n1"');
+    expect(sent).not.toContain("evil.example");
+    expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(["n1", "n2", "n3", "n4"]);
+
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!)).detail).toBe("没有新内容");
+    r.pages.set(url, feed(url, ["n0", "n1"]));
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!)).status).toBe("done");
+    expect(r.llm.calls.at(-1)?.messages[1]?.content).toContain("以下是 1 条新内容");
+    expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(expect.arrayContaining(["n0", "n1", "n4"]));
+
+    r.pages.delete(url);
+    await expect(r.runner.run(r.repos.jobs.get(j.id)!)).rejects.toThrow("全部链接抓取失败");
+  });
+
+  test("restrictLinks keeps only allowed anchors", () => {
+    expect(restrictLinks('<a href="https://a.example/?x=1&amp;y=2">a</a> <a href="https://b.example">b</a>', new Set(["https://a.example/?x=1&y=2"]))).toBe(
+      '<a href="https://a.example/?x=1&amp;y=2">a</a> b',
+    );
+  });
+
+  test("curfew locks with a snapshot, unlocks by restoring it, reconciles by time", async () => {
+    const r = runnerWorld();
+    r.fake.defaultPermissions = { can_send_messages: true, can_send_photos: false };
+    const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: true } });
+    expect((await r.runner.run(j, { action: "lock" })).status).toBe("done");
+    const locked = r.fake.callsOf("setChatPermissions")[0]!;
+    expect(locked.args[1]).toEqual(lockedPermissions({ can_send_messages: true, can_send_photos: false }));
+    expect(locked.args[2]).toEqual({ use_independent_chat_permissions: true });
+    expect(String(r.fake.callsOf("sendMessage")[0]?.args[1])).toContain("07:00");
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "lock" })).status).toBe("skipped");
+
+    // It is 12:00 local: reconcile lifts the curfew and restores the snapshot.
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("已解除宵禁");
+    expect(r.fake.callsOf("setChatPermissions")[1]?.args[1]).toEqual({ can_send_messages: true, can_send_photos: false });
+    r.setClock(Date.parse("2026-12-07T16:00:00Z")); // 00:00 local
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("已开启宵禁");
+  });
+
+  test("a creator who lost mod cannot lock, but unlocking always works", async () => {
+    const r = runnerWorld();
+    const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: false }, createdBy: 7 });
+    await expect(r.runner.run(j, { action: "lock" })).rejects.toBeInstanceOf(JobPermanentError);
+    r.repos.jobs.saveState(j.id, { locked: true, saved: { can_send_messages: true } });
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "unlock" })).status).toBe("done");
+    expect(r.fake.callsOf("sendMessage").length).toBe(0);
+  });
+
+  test("active chat speaks only into a quiet group whose last word was not the bot's", async () => {
+    const r = runnerWorld(() => ({ text: '周末大家有什么安排？<whale-sticker id="s1"/>' }));
+    await r.services.stickers.syncStickerPack();
+    // Outgoing messages are recorded with the real clock, so the scenario is anchored to it too.
+    const base = Date.now();
+    r.setClock(base);
+    for (let i = 1; i <= 12; i++) {
+      r.repos.messages.upsert({ chatId: GROUP_ID, msgId: i, senderId: 7, senderName: "小明", replyToMsgId: null, kind: "text", content: `聊天${i}`, createdAt: base - 5 * 3_600_000 - 1000 + i });
+    }
+    r.repos.settings.touchLastMessage(GROUP_ID, base - 5 * 3_600_000);
+    const j = r.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 600 } });
+    expect((await r.runner.run(j)).detail).toBe("群里还不算冷场");
+    const j2 = r.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 180 }, instructionPrompt: "聊游戏" });
+    expect((await r.runner.run(j2)).status).toBe("done");
+    const prompt = r.llm.calls[0]!;
+    expect(prompt.slot).toBe("chat");
+    expect(prompt.messages[1]?.content).toContain("话题偏好：聊游戏");
+    expect(prompt.messages.at(-1)?.content).toContain("安静了 5 个小时");
+    expect(prompt.messages.at(-1)?.content).toContain("聊天12");
+    expect(r.fake.callsOf("sendMessage")[0]?.args[1]).toBe("周末大家有什么安排？");
+    expect(r.fake.callsOf("sendSticker").length).toBe(1);
+    expect((await r.runner.run(j2)).detail).toContain("上一条消息就是机器人发的");
+    const hhmm = (ms: number) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
+    r.repos.settings.updateChatConfig(GROUP_ID, { quietHours: { enabled: true, start: hhmm(base - 3_600_000), end: hhmm(base + 3_600_000) } });
+    expect((await r.runner.run(j2)).detail).toBe("处于免打扰时段");
+    const smallGroup = runnerWorld();
+    smallGroup.setClock(base);
+    smallGroup.repos.messages.upsert({ chatId: GROUP_ID, msgId: 1, senderId: 7, senderName: "小明", replyToMsgId: null, kind: "text", content: "hi", createdAt: base - 5 * 3_600_000 });
+    smallGroup.repos.settings.touchLastMessage(GROUP_ID, base - 5 * 3_600_000);
+    expect((await smallGroup.runner.run(smallGroup.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 180 } }))).detail).toBe("聊天记录太少");
+  });
+
+  test("agent jobs only get their frozen tools and may skip", async () => {
+    const r = runnerWorld((i) =>
+      i === 0
+        ? { toolCalls: [{ id: "a", name: "mod_restrict", argumentsJson: JSON.stringify({ targetTgId: 66, durationSeconds: 60 }) }] }
+        : i === 1
+          ? { text: "早上好！今天也要好好干饭。" }
+          : { text: "[SKIP]" },
+    );
+    const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "发早安", allowedTools: ["web_fetch_clean"] });
+    expect((await r.runner.run(j)).status).toBe("done");
+    expect(r.llm.calls[0]?.slot).toBe("planner");
+    expect(r.llm.calls[0]?.tools?.map((t) => t.name)).toEqual(["web_fetch_clean"]);
+    expect(r.llm.calls[0]?.messages[1]?.content).toContain("【定时任务】");
+    expect(r.llm.calls[1]?.messages.at(-1)?.content).toContain("不在本任务允许的范围内");
+    expect(r.fake.callsOf("restrictChatMember").length).toBe(0);
+    expect(r.fake.callsOf("sendMessage")[0]?.args[1]).toBe("早上好！今天也要好好干饭。");
+    expect((await r.runner.run(j)).status).toBe("skipped");
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("JobScheduler", () => {
+  function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>) {
+    const w = world();
+    const tasks = new TaskTracker();
+    const runs: Array<{ id: string; action?: string }> = [];
+    let now = Date.now();
+    const scheduler = new JobScheduler({
+      repos: w.repos,
+      runner: {
+        run: async (job, opts) => {
+          runs.push({ id: job.id, action: opts?.action });
+          return run(job, opts?.action);
+        },
+      },
+      port: w.port,
+      tasks,
+      timeZone: TZ,
+      ownerId: OWNER_ID,
+      shutdown: new AbortController().signal,
+      log: silentLog,
+      now: () => now,
+    });
+    const input = (over: Partial<NewJob> = {}): NewJob => ({
+      title: "任务",
+      scopeKey: GROUP.key,
+      jobKind: "digest",
+      cronExpr: "0 22 * * *",
+      runAt: null,
+      instructionPrompt: "",
+      allowedTools: [],
+      params: {},
+      targetChatId: GROUP_ID,
+      createdBy: OWNER_ID,
+      ...over,
+    });
+    return { ...w, scheduler, tasks, runs, input, setNow: (t: number) => (now = t) };
+  }
+
+  test("cron jobs get a next run; runNow records success", async () => {
+    const s = schedulerWorld(async () => ({ status: "done", detail: "ok" }));
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input());
+    expect(s.scheduler.nextRun(job.id)).toBeGreaterThan(Date.now());
+    s.scheduler.runNow(job.id);
+    await s.tasks.idle(2000);
+    expect(s.runs).toEqual([{ id: job.id, action: undefined }]);
+    expect(s.repos.jobs.get(job.id)?.lastRunAt).not.toBeNull();
+    await s.scheduler.setEnabled(job.id, false);
+    expect(s.scheduler.nextRun(job.id)).toBeNull();
+    s.scheduler.stop();
+  });
+
+  test("repeated failures pause the job and tell the owner", async () => {
+    const s = schedulerWorld(async () => {
+      throw new Error("upstream down");
+    });
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input());
+    for (let i = 0; i < MAX_CONSECUTIVE_FAILURES; i++) {
+      s.scheduler.runNow(job.id);
+      await s.tasks.idle(2000);
+    }
+    const after = s.repos.jobs.get(job.id)!;
+    expect(after.enabled).toBe(false);
+    expect(after.lastError).toBe("upstream down");
+    const notice = s.fake.callsOf("sendMessage").at(-1)!;
+    expect(notice.args[0]).toBe(OWNER_ID);
+    expect(String(notice.args[1])).toContain("已自动暂停");
+    s.scheduler.stop();
+  });
+
+  test("permanent errors pause at once", async () => {
+    const s = schedulerWorld(async () => {
+      throw new JobPermanentError("lost task");
+    });
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input());
+    s.scheduler.runNow(job.id);
+    await s.tasks.idle(2000);
+    expect(s.repos.jobs.get(job.id)?.enabled).toBe(false);
+    s.scheduler.stop();
+  });
+
+  test("one-shot jobs: missed within grace run once, older ones are retired", async () => {
+    const s = schedulerWorld(async () => ({ status: "done", detail: "ok" }));
+    const now = Date.now();
+    const recent = s.repos.jobs.create(s.input({ jobKind: "agent", cronExpr: null, runAt: now - 60_000, instructionPrompt: "x" }));
+    const stale = s.repos.jobs.create(s.input({ jobKind: "agent", cronExpr: null, runAt: now - 7 * 3_600_000, instructionPrompt: "x" }));
+    const future = s.repos.jobs.create(s.input({ jobKind: "agent", cronExpr: null, runAt: now + 3_600_000, instructionPrompt: "x" }));
+    s.scheduler.start();
+    await s.tasks.idle(2000);
+    expect(s.runs.map((r) => r.id)).toEqual([recent.id]);
+    expect(s.repos.jobs.get(recent.id)?.enabled).toBe(false);
+    expect(s.repos.jobs.get(stale.id)).toMatchObject({ enabled: false, lastError: "错过了执行时间（机器人当时不在线）" });
+    expect(Math.abs((s.scheduler.nextRun(future.id) ?? 0) - (now + 3_600_000))).toBeLessThan(1000);
+    s.scheduler.stop();
+  });
+
+  test("curfews reconcile on schedule and unlock when paused or deleted", async () => {
+    const s = schedulerWorld(async () => ({ status: "done", detail: "ok" }));
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
+    await s.tasks.idle(2000);
+    expect(s.runs).toEqual([{ id: job.id, action: "reconcile" }]);
+    s.repos.jobs.saveState(job.id, { locked: true });
+    await s.scheduler.setEnabled(job.id, false);
+    expect(s.runs.at(-1)).toEqual({ id: job.id, action: "unlock" });
+    await s.scheduler.setEnabled(job.id, true);
+    await s.tasks.idle(2000);
+    expect(await s.scheduler.remove(job.id)).toBe(true);
+    expect(s.runs.at(-1)).toEqual({ id: job.id, action: "unlock" });
+    s.scheduler.stop();
+  });
+});
