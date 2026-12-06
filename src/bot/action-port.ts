@@ -1,0 +1,253 @@
+import type { Api } from "grammy";
+import type {
+  ChatPermissions,
+  InlineKeyboardMarkup,
+  LinkPreviewOptions,
+  ReplyParameters,
+} from "grammy/types";
+import type { Repos } from "../db/repo";
+import type { Logger } from "../logger";
+import { htmlToPlain, isParseEntitiesError, prepareHtmlChunks, splitPlain } from "./format";
+
+/** The subset of the Bot API the bot uses; narrowed so tests can provide a fake. */
+export type TelegramApi = Pick<
+  Api,
+  | "sendMessage"
+  | "editMessageText"
+  | "deleteMessage"
+  | "deleteMessages"
+  | "restrictChatMember"
+  | "banChatMember"
+  | "unbanChatMember"
+  | "approveChatJoinRequest"
+  | "declineChatJoinRequest"
+  | "getChat"
+  | "getChatMember"
+  | "getChatAdministrators"
+  | "answerCallbackQuery"
+  | "sendChatAction"
+>;
+
+export interface SendOptions {
+  replyTo?: number;
+  threadId?: number;
+  linkPreview?: LinkPreviewOptions;
+  replyMarkup?: InlineKeyboardMarkup;
+  disableNotification?: boolean;
+  /** Store the sent text in `messages` so it appears in later context windows. Default true. */
+  record?: boolean;
+}
+
+export interface BotIdentity {
+  id: number;
+  name: string;
+  username: string;
+}
+
+/** Bot API caps `deleteMessages` at 100 ids per call. */
+export const DELETE_BATCH_SIZE = 100;
+
+/**
+ * Single gateway for every Telegram side effect (§3). Tools and background
+ * jobs go through this port instead of a request-scoped grammY context, so the
+ * same code runs from chat handlers and from scheduled jobs.
+ */
+export class TelegramActionPort {
+  constructor(
+    private readonly api: TelegramApi,
+    private readonly repos: Repos,
+    private readonly log: Logger,
+    private readonly self: () => BotIdentity,
+  ) {}
+
+  get identity(): BotIdentity {
+    return this.self();
+  }
+
+  /**
+   * Sends model-produced HTML: sanitize, split at ~4000 chars, and re-send a
+   * chunk as plain text if Telegram rejects its entities. Returns message ids.
+   */
+  async sendHtml(chatId: number, html: string, opts: SendOptions = {}): Promise<number[]> {
+    const chunks = prepareHtmlChunks(html);
+    const ids: number[] = [];
+    for (const [i, chunk] of chunks.entries()) {
+      const first = i === 0;
+      try {
+        const msg = await this.api.sendMessage(chatId, chunk, { ...this.sendParams(opts, first), parse_mode: "HTML" });
+        ids.push(msg.message_id);
+        if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, first ? opts.replyTo : undefined);
+      } catch (err) {
+        if (!isParseEntitiesError(err)) throw err;
+        this.log.warn("telegram rejected HTML, falling back to plain text", { chatId, err, sample: chunk.slice(0, 300) });
+        const plainIds = await this.sendPlain(chatId, htmlToPlain(chunk), {
+          ...opts,
+          replyTo: first ? opts.replyTo : undefined,
+          replyMarkup: first ? opts.replyMarkup : undefined,
+        });
+        ids.push(...plainIds);
+      }
+    }
+    return ids;
+  }
+
+  async sendPlain(chatId: number, text: string, opts: SendOptions = {}): Promise<number[]> {
+    const ids: number[] = [];
+    for (const [i, chunk] of splitPlain(text).entries()) {
+      const msg = await this.api.sendMessage(chatId, chunk, this.sendParams(opts, i === 0));
+      ids.push(msg.message_id);
+      if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, i === 0 ? opts.replyTo : undefined, true);
+    }
+    return ids;
+  }
+
+  /** Edits a message to sanitized HTML (first chunk only), with plain-text fallback. */
+  async editHtml(
+    chatId: number,
+    msgId: number,
+    html: string,
+    opts: { replyMarkup?: InlineKeyboardMarkup; linkPreview?: LinkPreviewOptions } = {},
+  ): Promise<void> {
+    const chunk = prepareHtmlChunks(html)[0] ?? "…";
+    const other = {
+      ...(opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+      ...(opts.linkPreview ? { link_preview_options: opts.linkPreview } : {}),
+    };
+    try {
+      await this.api.editMessageText(chatId, msgId, chunk, { ...other, parse_mode: "HTML" });
+    } catch (err) {
+      if (!isParseEntitiesError(err)) throw err;
+      await this.api.editMessageText(chatId, msgId, htmlToPlain(chunk), other);
+    }
+  }
+
+  async deleteMessage(chatId: number, msgId: number): Promise<boolean> {
+    try {
+      await this.api.deleteMessage(chatId, msgId);
+      return true;
+    } catch (err) {
+      this.log.debug("deleteMessage failed", { chatId, msgId, err });
+      return false;
+    }
+  }
+
+  /**
+   * Deletes in batches of 100; a failing batch is reported, not thrown.
+   * Telegram silently skips ids it cannot find inside an accepted batch.
+   */
+  async deleteMessages(
+    chatId: number,
+    msgIds: readonly number[],
+  ): Promise<{ submitted: number[]; failed: number[]; errors: string[] }> {
+    const unique = [...new Set(msgIds)];
+    const submitted: number[] = [];
+    const failed: number[] = [];
+    const errors: string[] = [];
+    for (let i = 0; i < unique.length; i += DELETE_BATCH_SIZE) {
+      const batch = unique.slice(i, i + DELETE_BATCH_SIZE);
+      try {
+        await this.api.deleteMessages(chatId, batch);
+        submitted.push(...batch);
+      } catch (err) {
+        failed.push(...batch);
+        const e = err as { description?: string; message?: string };
+        errors.push(e.description ?? e.message ?? String(err));
+        this.log.warn("deleteMessages batch failed", { chatId, size: batch.length, err });
+      }
+    }
+    return { submitted, failed, errors };
+  }
+
+  restrict(chatId: number, userId: number, permissions: ChatPermissions, untilDateSec?: number): Promise<true> {
+    return this.api.restrictChatMember(chatId, userId, permissions, {
+      use_independent_chat_permissions: true,
+      ...(untilDateSec ? { until_date: untilDateSec } : {}),
+    });
+  }
+
+  ban(chatId: number, userId: number, opts: { untilDateSec?: number; revokeMessages?: boolean } = {}): Promise<true> {
+    return this.api.banChatMember(chatId, userId, {
+      ...(opts.untilDateSec ? { until_date: opts.untilDateSec } : {}),
+      ...(opts.revokeMessages ? { revoke_messages: true } : {}),
+    });
+  }
+
+  unban(chatId: number, userId: number): Promise<true> {
+    return this.api.unbanChatMember(chatId, userId, { only_if_banned: true });
+  }
+
+  /** Removes a member while letting them rejoin later ("soft kick"). */
+  async softKick(chatId: number, userId: number): Promise<void> {
+    await this.ban(chatId, userId, { untilDateSec: Math.floor(Date.now() / 1000) + 60 });
+    await this.unban(chatId, userId);
+  }
+
+  approveJoinRequest(chatId: number, userId: number): Promise<true> {
+    return this.api.approveChatJoinRequest(chatId, userId);
+  }
+
+  declineJoinRequest(chatId: number, userId: number): Promise<true> {
+    return this.api.declineChatJoinRequest(chatId, userId);
+  }
+
+  getChat(chatId: number) {
+    return this.api.getChat(chatId);
+  }
+
+  getChatMember(chatId: number, userId: number) {
+    return this.api.getChatMember(chatId, userId);
+  }
+
+  getChatAdministrators(chatId: number) {
+    return this.api.getChatAdministrators(chatId);
+  }
+
+  async answerCallback(callbackQueryId: string, text?: string, showAlert = false): Promise<void> {
+    try {
+      await this.api.answerCallbackQuery(callbackQueryId, {
+        ...(text ? { text } : {}),
+        ...(showAlert ? { show_alert: true } : {}),
+      });
+    } catch (err) {
+      this.log.debug("answerCallbackQuery failed", { err });
+    }
+  }
+
+  async sendTyping(chatId: number, threadId?: number): Promise<void> {
+    try {
+      await this.api.sendChatAction(chatId, "typing", threadId ? { message_thread_id: threadId } : {});
+    } catch {
+      // typing indicators are best-effort
+    }
+  }
+
+  private sendParams(opts: SendOptions, first: boolean) {
+    const reply: ReplyParameters | undefined =
+      first && opts.replyTo ? { message_id: opts.replyTo, allow_sending_without_reply: true } : undefined;
+    return {
+      ...(reply ? { reply_parameters: reply } : {}),
+      ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
+      ...(opts.linkPreview ? { link_preview_options: opts.linkPreview } : {}),
+      ...(first && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+      ...(opts.disableNotification ? { disable_notification: true } : {}),
+    };
+  }
+
+  private recordOutgoing(chatId: number, msgId: number, content: string, replyTo: number | undefined, plain = false): void {
+    try {
+      const me = this.self();
+      this.repos.messages.upsert({
+        chatId,
+        msgId,
+        senderId: me.id,
+        senderName: me.name,
+        replyToMsgId: replyTo ?? null,
+        kind: "text",
+        content: plain ? content : htmlToPlain(content),
+        createdAt: Date.now(),
+      });
+    } catch (err) {
+      this.log.warn("failed to record outgoing message", { chatId, msgId, err });
+    }
+  }
+}

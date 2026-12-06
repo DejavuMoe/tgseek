@@ -1,0 +1,123 @@
+import { z } from "zod";
+import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
+import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
+import type { Logger } from "../logger";
+import { ToolError, type ToolContext, type ToolSpec } from "./types";
+
+// biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
+export type AnyToolSpec = ToolSpec<any>;
+
+const MAX_RESULT_CHARS = 6000;
+
+function summarizeIssues(error: z.ZodError): string {
+  return error.issues
+    .slice(0, 6)
+    .map((i) => `${i.path.length ? i.path.join(".") : "(参数)"}: ${i.message}`)
+    .join("; ");
+}
+
+function stringifyResult(value: unknown): string {
+  const text = typeof value === "string" ? value : JSON.stringify(value ?? { ok: true });
+  return text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}…(已截断)` : text;
+}
+
+/**
+ * Enforces the second and third prompt-injection defences (§6.4): the model
+ * only sees tools the caller may use, and every call is re-authorized against
+ * the trusted context before running. Arguments are parsed with zod, which
+ * strips unknown keys, so a model cannot smuggle in `chat_id` or `scope_key`.
+ */
+export class ToolExecutor {
+  private readonly byName = new Map<string, AnyToolSpec>();
+  private readonly schemaCache = new Map<string, Record<string, unknown>>();
+
+  constructor(
+    specs: readonly AnyToolSpec[],
+    private readonly log: Logger,
+  ) {
+    for (const s of specs) {
+      if (this.byName.has(s.name)) throw new Error(`duplicate tool name: ${s.name}`);
+      this.byName.set(s.name, s);
+    }
+  }
+
+  isVisible(spec: AnyToolSpec, ctx: ToolContext): boolean {
+    if (spec.phase !== 1) return false;
+    if (!spec.scopes.includes(ctx.scope.type)) return false;
+    if (spec.ownerDmOnly && !ctx.isOwnerDm) return false;
+    if (!spec.anyOf.some((c) => ctx.caller.caps.has(c))) return false;
+    return spec.visible ? spec.visible(ctx) : true;
+  }
+
+  visibleSpecs(ctx: ToolContext): AnyToolSpec[] {
+    return [...this.byName.values()].filter((s) => this.isVisible(s, ctx));
+  }
+
+  getVisibleTools(ctx: ToolContext): JsonSchemaTool[] {
+    return this.visibleSpecs(ctx).map((s) => ({
+      name: s.name,
+      description: s.description,
+      parameters: this.jsonSchemaOf(s),
+    }));
+  }
+
+  runner(ctx: ToolContext): ToolRunner {
+    return {
+      definitions: () => this.getVisibleTools(ctx),
+      run: (call) => this.execute(call, ctx),
+    };
+  }
+
+  async execute(call: LlmToolCall, ctx: ToolContext): Promise<ToolRunOutcome> {
+    const started = performance.now();
+    const audit = {
+      tool: call.name,
+      callerId: ctx.caller.id,
+      scope: ctx.scope.key,
+    };
+    const spec = this.byName.get(call.name);
+    // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent.
+    if (!spec || !this.isVisible(spec, ctx)) {
+      this.log.warn("blocked tool call outside caller's visible set", audit);
+      return { content: `工具 ${call.name} 不存在或当前用户无权使用。`, isError: true };
+    }
+    let rawArgs: unknown;
+    try {
+      rawArgs = call.argumentsJson.trim() ? JSON.parse(call.argumentsJson) : {};
+    } catch {
+      return { content: "参数不是合法的 JSON，请修正后重试。", isError: true };
+    }
+    const parsed = spec.schema.safeParse(rawArgs);
+    if (!parsed.success) {
+      return { content: `参数校验失败：${summarizeIssues(parsed.error)}`, isError: true };
+    }
+    try {
+      const result = await spec.execute(parsed.data, ctx);
+      this.log.info("tool executed", { ...audit, ok: true, ms: Math.round(performance.now() - started) });
+      return { content: stringifyResult(result), isError: false };
+    } catch (err) {
+      const expected = err instanceof ToolError;
+      this.log[expected ? "info" : "error"]("tool failed", {
+        ...audit,
+        ok: false,
+        ms: Math.round(performance.now() - started),
+        err,
+      });
+      const e = err as { description?: string; message?: string };
+      const reason = e.description ?? e.message ?? String(err);
+      return { content: expected ? reason : `执行失败：${reason}`, isError: true };
+    }
+  }
+
+  private jsonSchemaOf(spec: AnyToolSpec): Record<string, unknown> {
+    let schema = this.schemaCache.get(spec.name);
+    if (!schema) {
+      schema = z.toJSONSchema(spec.schema, { target: "draft-07", io: "input", unrepresentable: "any" }) as Record<
+        string,
+        unknown
+      >;
+      this.schemaCache.set(spec.name, schema);
+    }
+    return schema;
+  }
+}

@@ -1,0 +1,83 @@
+import type { QuietHours } from "../db/repo/settings";
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(timeZone: string): Intl.DateTimeFormat {
+  let f = formatters.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      weekday: "short",
+      hourCycle: "h23",
+    });
+    formatters.set(timeZone, f);
+  }
+  return f;
+}
+
+export interface LocalParts {
+  year: string;
+  month: string;
+  day: string;
+  hour: number;
+  minute: number;
+  weekday: string;
+}
+
+export function localParts(ms: number, timeZone: string): LocalParts {
+  const parts = Object.fromEntries(formatter(timeZone).formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
+  return {
+    year: parts.year ?? "",
+    month: parts.month ?? "",
+    day: parts.day ?? "",
+    hour: Number(parts.hour ?? 0),
+    minute: Number(parts.minute ?? 0),
+    weekday: parts.weekday ?? "",
+  };
+}
+
+const WEEKDAY_ZH: Record<string, string> = {
+  Mon: "星期一",
+  Tue: "星期二",
+  Wed: "星期三",
+  Thu: "星期四",
+  Fri: "星期五",
+  Sat: "星期六",
+  Sun: "星期日",
+};
+
+/** "2026-12-07 14:03 星期一" in the given zone. */
+export function formatLocal(ms: number, timeZone: string, withWeekday = false): string {
+  const p = localParts(ms, timeZone);
+  const base = `${p.year}-${p.month}-${p.day} ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+  return withWeekday ? `${base} ${WEEKDAY_ZH[p.weekday] ?? p.weekday}` : base;
+}
+
+/** "YYYY-MM-DD" in the given zone (used for once-a-day housekeeping). */
+export function localDate(ms: number, timeZone: string): string {
+  const p = localParts(ms, timeZone);
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+export const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+}
+
+/** True when `ms` falls in the quiet window; windows may wrap past midnight. */
+export function inQuietHours(q: QuietHours, ms: number, timeZone: string): boolean {
+  if (!q.enabled || !HHMM_RE.test(q.start) || !HHMM_RE.test(q.end)) return false;
+  const p = localParts(ms, timeZone);
+  const now = p.hour * 60 + p.minute;
+  const start = toMinutes(q.start);
+  const end = toMinutes(q.end);
+  if (start === end) return false;
+  return start < end ? now >= start && now < end : now >= start || now < end;
+}

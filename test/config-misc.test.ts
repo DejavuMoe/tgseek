@@ -1,0 +1,131 @@
+import { describe, expect, test } from "bun:test";
+import { ConfigError, loadConfig, OPENCODE_GO_BASE_URLS, seedDefaults } from "../src/config";
+import { MODEL_SLOTS } from "../src/db/repo/providers";
+import { Logger, redact, registerSecret, setLogSink } from "../src/logger";
+import { Runner } from "../src/scheduler/runner";
+import { inQuietHours } from "../src/util/time";
+import { KeyedSerialQueue, TaskTracker } from "../src/util/tasks";
+import { freshRepos, logLines, silentLog } from "./helpers";
+
+const TOKEN = `123456789:${"A".repeat(35)}`;
+
+describe("config", () => {
+  test("parses env with defaults", () => {
+    const cfg = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "42", OPENCODE_GO_API_KEY: "k", OPENCODE_GO_DEFAULT_MODEL: "m", OPENCODE_GO_BASE_URL: "" });
+    expect(cfg.ownerId).toBe(42);
+    expect(cfg.dataDir).toBe("/data");
+    expect(cfg.timeZone).toBe("Asia/Shanghai");
+    expect(cfg.seed.protocol).toBe("openai");
+    expect(cfg.seed.baseUrl).toBe(OPENCODE_GO_BASE_URLS.openai);
+    const anth = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "42", OPENCODE_GO_PROTOCOL: "anthropic" });
+    expect(anth.seed.baseUrl).toBe("https://opencode.ai/inference/go/anthropic");
+  });
+
+  test("rejects invalid env with readable errors", () => {
+    expect(() => loadConfig({ TG_BOT_TOKEN: "bad", OWNER_TG_ID: "x" })).toThrow(ConfigError);
+    expect(() => loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", TZ: "Mars/Base" })).toThrow("TZ");
+  });
+
+  test("seeds provider and slots only once", () => {
+    const repos = freshRepos();
+    const cfg = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", OPENCODE_GO_API_KEY: "key-1234567", OPENCODE_GO_DEFAULT_MODEL: "kimi-k3" });
+    seedDefaults(repos, cfg, silentLog);
+    expect(repos.providers.list().map((p) => p.id)).toEqual(["opencode-go"]);
+    expect(repos.providers.listSlots().map((s) => s.slot).sort()).toEqual([...MODEL_SLOTS].sort());
+    expect(repos.settings.get("base_persona")).toContain("tgseek");
+    // Later env changes do not overwrite runtime configuration.
+    repos.providers.assignSlot({ slot: "chat", providerId: "opencode-go", modelId: "glm-5", temperature: 0.5, maxTokens: 100, timeoutMs: 1000 });
+    seedDefaults(repos, { ...cfg, seed: { ...cfg.seed, apiKey: "other", model: "other" } }, silentLog);
+    expect(repos.providers.get("opencode-go")?.apiKey).toBe("key-1234567");
+    expect(repos.providers.getSlot("chat")?.modelId).toBe("glm-5");
+  });
+
+  test("first start without API key fails clearly", () => {
+    const repos = freshRepos();
+    const cfg = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1" });
+    expect(() => seedDefaults(repos, cfg, silentLog)).toThrow("OPENCODE_GO_API_KEY");
+  });
+});
+
+describe("logger", () => {
+  test("redacts registered secrets and credential shapes", () => {
+    registerSecret("super-secret-value");
+    expect(redact("key=super-secret-value")).toBe("key=<redacted>");
+    expect(redact(`token ${TOKEN}`)).toBe("token <redacted:bot-token>");
+    expect(redact("Authorization: Bearer abcdefghijklmnop")).toBe("Authorization: Bearer <redacted>");
+    expect(redact("sk-ant-api03-abcdefghijklmnopqrstu")).toBe("<redacted:api-key>");
+  });
+
+  test("writes JSON lines with bindings", () => {
+    const lines: string[] = [];
+    setLogSink((l) => lines.push(l));
+    new Logger({ mod: "x" }).info("hello", { n: 1, err: new Error("boom") });
+    setLogSink((l) => logLines.push(l));
+    const parsed = JSON.parse(lines[0]!);
+    expect(parsed).toMatchObject({ level: "info", msg: "hello", mod: "x", n: 1, err: { message: "boom" } });
+  });
+});
+
+describe("quiet hours", () => {
+  const at = (hhmm: string) => Date.parse(`2026-12-07T${hhmm}:00+08:00`);
+  test("handles windows that wrap past midnight", () => {
+    const q = { enabled: true, start: "23:00", end: "07:00" };
+    expect(inQuietHours(q, at("23:30"), "Asia/Shanghai")).toBe(true);
+    expect(inQuietHours(q, at("03:00"), "Asia/Shanghai")).toBe(true);
+    expect(inQuietHours(q, at("07:00"), "Asia/Shanghai")).toBe(false);
+    expect(inQuietHours(q, at("12:00"), "Asia/Shanghai")).toBe(false);
+    expect(inQuietHours({ ...q, enabled: false }, at("03:00"), "Asia/Shanghai")).toBe(false);
+  });
+});
+
+describe("runner housekeeping", () => {
+  test("runs once per local day after 04:00 and purges old messages", () => {
+    const repos = freshRepos();
+    const runner = new Runner({
+      repos,
+      verification: { expireDue: async () => 0 },
+      pool: { refill: () => undefined },
+      dataDir: ".",
+      timeZone: "Asia/Shanghai",
+      log: silentLog,
+    });
+    const now = Date.parse("2026-12-07T05:00:00+08:00");
+    repos.messages.upsert({ chatId: -1, msgId: 1, senderId: 1, senderName: "a", replyToMsgId: null, kind: "text", content: "old", createdAt: now - 31 * 86_400_000 });
+    repos.messages.upsert({ chatId: -1, msgId: 2, senderId: 1, senderName: "a", replyToMsgId: null, kind: "text", content: "new", createdAt: now - 1000 });
+    expect(runner.housekeeping(now)).toBe(true);
+    expect(repos.messages.countByChat(-1)).toBe(1);
+    expect(runner.housekeeping(now + 3_600_000)).toBe(false);
+    // Next day, before 04:00: wait.
+    expect(runner.housekeeping(Date.parse("2026-12-08T02:00:00+08:00"))).toBe(false);
+    expect(runner.housekeeping(Date.parse("2026-12-08T04:10:00+08:00"))).toBe(true);
+  });
+});
+
+describe("task utilities", () => {
+  test("serial queue runs per key in order and bounds depth", async () => {
+    const q = new KeyedSerialQueue(2);
+    const order: number[] = [];
+    const slow = (n: number) => async () => {
+      await Bun.sleep(5);
+      order.push(n);
+    };
+    const a = q.enqueue("k", slow(1));
+    const b = q.enqueue("k", slow(2));
+    expect(q.enqueue("k", slow(3))).toBeNull();
+    await Promise.all([a, b]);
+    expect(order).toEqual([1, 2]);
+    expect(q.depth("k")).toBe(0);
+  });
+
+  test("tracker drains and refuses new work afterwards", async () => {
+    const t = new TaskTracker();
+    let done = false;
+    t.spawn(async () => {
+      await Bun.sleep(10);
+      done = true;
+    });
+    expect(await t.drain(1000)).toBe(true);
+    expect(done).toBe(true);
+    expect(t.spawn(async () => undefined)).toBe(false);
+  });
+});

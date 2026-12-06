@@ -1,0 +1,177 @@
+import type { Db } from "./client";
+
+interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+/**
+ * v1 creates every table the three phases need (§4.2), so later phases only
+ * activate code paths and never require a destructive migration.
+ */
+const V1_INIT = `
+CREATE TABLE IF NOT EXISTS kv_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_configs (
+  chat_id INTEGER PRIMARY KEY,
+  chat_type TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  session_uuid TEXT NOT NULL,
+  verify_enabled INTEGER NOT NULL DEFAULT 1,
+  verify_timeout_sec INTEGER NOT NULL DEFAULT 120,
+  wake_keywords_json TEXT NOT NULL DEFAULT '[]',
+  random_reply_prob REAL NOT NULL DEFAULT 0.0,
+  random_cooldown_sec INTEGER NOT NULL DEFAULT 300,
+  quiet_hours_json TEXT NOT NULL DEFAULT '{"enabled":false,"start":"01:00","end":"08:00"}',
+  last_message_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS providers (
+  id TEXT PRIMARY KEY,
+  protocol TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  api_key TEXT NOT NULL,
+  extra_headers_json TEXT NOT NULL DEFAULT '{}',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_slots (
+  slot TEXT PRIMARY KEY,
+  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
+  model_id TEXT NOT NULL,
+  temperature REAL NOT NULL DEFAULT 0.7,
+  max_tokens INTEGER NOT NULL DEFAULT 4096,
+  timeout_ms INTEGER NOT NULL DEFAULT 45000,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS acl_rules (
+  scope_key TEXT NOT NULL,
+  subject_type TEXT NOT NULL,
+  subject_id TEXT NOT NULL,
+  capabilities_json TEXT NOT NULL,
+  granted_by INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (scope_key, subject_type, subject_id)
+);
+
+CREATE TABLE IF NOT EXISTS known_users (
+  tg_id INTEGER PRIMARY KEY,
+  username TEXT,
+  display_name TEXT NOT NULL,
+  is_bot INTEGER NOT NULL DEFAULT 0,
+  last_seen_chat_id INTEGER,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_known_users_username ON known_users(username);
+
+CREATE TABLE IF NOT EXISTS messages (
+  chat_id INTEGER NOT NULL,
+  msg_id INTEGER NOT NULL,
+  sender_id INTEGER,
+  sender_name TEXT NOT NULL DEFAULT '',
+  reply_to_msg_id INTEGER,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, msg_id)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_time ON messages(chat_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_time ON messages(chat_id, sender_id, created_at);
+
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  target_user_id INTEGER,
+  fact TEXT NOT NULL,
+  created_by INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope_key, target_user_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  scope_key UNINDEXED,
+  fact,
+  content='memories',
+  content_rowid='id',
+  tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_memories_ai AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts(rowid, scope_key, fact) VALUES (new.id, new.scope_key, new.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_memories_ad AFTER DELETE ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, scope_key, fact) VALUES ('delete', old.id, old.scope_key, old.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_memories_au AFTER UPDATE ON memories BEGIN
+  INSERT INTO memories_fts(memories_fts, rowid, scope_key, fact) VALUES ('delete', old.id, old.scope_key, old.fact);
+  INSERT INTO memories_fts(rowid, scope_key, fact) VALUES (new.id, new.scope_key, new.fact);
+END;
+
+CREATE TABLE IF NOT EXISTS pending_verifications (
+  chat_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  mode TEXT NOT NULL,
+  prompt_chat_id INTEGER NOT NULL,
+  prompt_msg_id INTEGER NOT NULL,
+  correct_idx INTEGER NOT NULL,
+  attempts_left INTEGER NOT NULL DEFAULT 2,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_verifications_expires ON pending_verifications(expires_at);
+
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+  id TEXT PRIMARY KEY,
+  scope_key TEXT NOT NULL,
+  job_kind TEXT NOT NULL,
+  cron_expr TEXT,
+  run_at INTEGER,
+  instruction_prompt TEXT NOT NULL,
+  allowed_tools_json TEXT NOT NULL,
+  target_chat_id INTEGER NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at INTEGER,
+  last_error TEXT,
+  created_by INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+`;
+
+const MIGRATIONS: readonly Migration[] = [{ version: 1, name: "init", sql: V1_INIT }];
+
+export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
+
+export function currentSchemaVersion(db: Db): number {
+  const row = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
+  return row?.user_version ?? 0;
+}
+
+/**
+ * Applies pending migrations in order, each inside its own transaction, and
+ * records progress in `PRAGMA user_version`. Safe to call on every start.
+ */
+export function migrate(db: Db): { from: number; to: number } {
+  const from = currentSchemaVersion(db);
+  if (from > LATEST_SCHEMA_VERSION) {
+    throw new Error(
+      `database schema v${from} is newer than this binary supports (v${LATEST_SCHEMA_VERSION}); refusing to start`,
+    );
+  }
+  for (const m of MIGRATIONS) {
+    if (m.version <= from) continue;
+    db.transaction(() => {
+      db.run(m.sql);
+      db.run(`PRAGMA user_version = ${m.version}`);
+    })();
+  }
+  return { from, to: currentSchemaVersion(db) };
+}

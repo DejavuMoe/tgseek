@@ -1,0 +1,29 @@
+{
+  "name": "tgseek",
+  "version": "0.1.0",
+  "description": "Telegram agent bot: AI join verification, natural-language moderation, scoped RBAC and per-group memory, packaged as a distroless single binary.",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DejavuMoe/tgseek.git"
+  },
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "dev": "bun --watch run src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "build": "bun build ./src/index.ts --compile --minify --sourcemap --outfile ./dist/tgseek",
+    "smoke": "bash scripts/smoke.sh"
+  },
+  "dependencies": {
+    "@grammyjs/auto-retry": "^2.0.2",
+    "grammy": "^1.48.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

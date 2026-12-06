@@ -1,0 +1,137 @@
+import { join } from "node:path";
+import { z } from "zod";
+import pkg from "../package.json" with { type: "json" };
+import type { Repos } from "./db/repo";
+import { MODEL_SLOTS, PROTOCOLS, type ModelSlotName, type Protocol } from "./db/repo/providers";
+import { DEFAULT_PERSONA } from "./llm/prompts";
+import type { Logger } from "./logger";
+
+export const APP_NAME = "tgseek";
+export const APP_VERSION: string = pkg.version;
+export const USER_AGENT = `${APP_NAME}/${APP_VERSION} (+https://github.com/DejavuMoe/tgseek)`;
+
+export const SEED_PROVIDER_ID = "opencode-go";
+
+/** Official OpenCode Go endpoints per wire protocol (https://opencode.ai/docs/go/). */
+export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
+  openai: "https://opencode.ai/inference/go/openai/v1",
+  anthropic: "https://opencode.ai/inference/go/anthropic",
+  gemini: "https://opencode.ai/inference/go/google/v1beta",
+};
+
+export const SLOT_DEFAULTS: Record<ModelSlotName, { temperature: number; maxTokens: number; timeoutMs: number }> = {
+  chat: { temperature: 0.7, maxTokens: 4096, timeoutMs: 45_000 },
+  guard: { temperature: 0.9, maxTokens: 1024, timeoutMs: 20_000 },
+  digest: { temperature: 0.3, maxTokens: 8192, timeoutMs: 120_000 },
+  planner: { temperature: 0.4, maxTokens: 4096, timeoutMs: 60_000 },
+};
+
+const emptyToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const EnvSchema = z.object({
+  TG_BOT_TOKEN: z.string().trim().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "不是合法的 BotFather Token"),
+  OWNER_TG_ID: z.coerce.number().int().positive(),
+  OPENCODE_GO_API_KEY: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  OPENCODE_GO_DEFAULT_MODEL: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  OPENCODE_GO_PROTOCOL: z.preprocess(emptyToUndefined, z.enum(PROTOCOLS).default("openai")),
+  OPENCODE_GO_BASE_URL: z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+  DATA_DIR: z.preprocess(emptyToUndefined, z.string().default("/data")),
+  TZ: z.preprocess(
+    emptyToUndefined,
+    z.string().default("Asia/Shanghai").refine(isValidTimeZone, "不是合法的 IANA 时区"),
+  ),
+  LOG_LEVEL: z.preprocess(emptyToUndefined, z.enum(["debug", "info", "warn", "error"]).default("info")),
+  TG_API_ROOT: z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+});
+
+export interface AppConfig {
+  botToken: string;
+  ownerId: number;
+  dataDir: string;
+  dbPath: string;
+  timeZone: string;
+  logLevel: "debug" | "info" | "warn" | "error";
+  /** Self-hosted Bot API server root (defaults to https://api.telegram.org). */
+  telegramApiRoot: string | undefined;
+  seed: {
+    apiKey: string | undefined;
+    model: string | undefined;
+    protocol: Protocol;
+    baseUrl: string;
+  };
+}
+
+export class ConfigError extends Error {
+  override name = "ConfigError";
+}
+
+export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
+  const parsed = EnvSchema.safeParse(env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`);
+    throw new ConfigError(`环境变量校验失败：\n  ${issues.join("\n  ")}`);
+  }
+  const e = parsed.data;
+  return {
+    botToken: e.TG_BOT_TOKEN,
+    ownerId: e.OWNER_TG_ID,
+    dataDir: e.DATA_DIR,
+    dbPath: join(e.DATA_DIR, "bot.sqlite"),
+    timeZone: e.TZ,
+    logLevel: e.LOG_LEVEL,
+    telegramApiRoot: e.TG_API_ROOT?.replace(/\/+$/, ""),
+    seed: {
+      apiKey: e.OPENCODE_GO_API_KEY,
+      model: e.OPENCODE_GO_DEFAULT_MODEL,
+      protocol: e.OPENCODE_GO_PROTOCOL,
+      baseUrl: e.OPENCODE_GO_BASE_URL ?? OPENCODE_GO_BASE_URLS[e.OPENCODE_GO_PROTOCOL],
+    },
+  };
+}
+
+/**
+ * Cold-start seeding (§2.3): the `.env` provider is written only while the
+ * `providers` table is empty, and only missing slots are filled. Everything
+ * seeded here can be changed at runtime afterwards without touching `.env`.
+ */
+export function seedDefaults(repos: Repos, cfg: AppConfig, log: Logger): void {
+  if (repos.providers.count() === 0) {
+    if (!cfg.seed.apiKey) {
+      throw new ConfigError("providers 表为空：首次启动必须提供 OPENCODE_GO_API_KEY");
+    }
+    repos.providers.upsert({
+      id: SEED_PROVIDER_ID,
+      protocol: cfg.seed.protocol,
+      baseUrl: cfg.seed.baseUrl,
+      apiKey: cfg.seed.apiKey,
+      extraHeaders: {},
+      enabled: true,
+    });
+    log.info("seeded provider from environment", { provider: SEED_PROVIDER_ID, protocol: cfg.seed.protocol });
+  }
+
+  const fallbackProvider =
+    repos.providers.get(SEED_PROVIDER_ID)?.id ?? repos.providers.list().find((p) => p.enabled)?.id;
+  for (const slot of MODEL_SLOTS) {
+    if (repos.providers.getSlot(slot)) continue;
+    if (!cfg.seed.model || !fallbackProvider) {
+      throw new ConfigError(`模型槽位 ${slot} 尚未配置：首次启动必须提供 OPENCODE_GO_DEFAULT_MODEL`);
+    }
+    repos.providers.assignSlot({ slot, providerId: fallbackProvider, modelId: cfg.seed.model, ...SLOT_DEFAULTS[slot] });
+    log.info("seeded model slot", { slot, provider: fallbackProvider, model: cfg.seed.model });
+  }
+
+  if (repos.settings.get("base_persona") === null) repos.settings.set("base_persona", DEFAULT_PERSONA);
+  if (repos.settings.get("guard_session_uuid") === null) {
+    repos.settings.set("guard_session_uuid", Bun.randomUUIDv7());
+  }
+}

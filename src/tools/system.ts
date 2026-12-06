@@ -1,0 +1,214 @@
+import { z } from "zod";
+import { SLOT_DEFAULTS } from "../config";
+import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import { DEFAULT_PERSONA } from "../llm/prompts";
+import { registerSecret } from "../logger";
+import { formatLocal } from "../util/time";
+import { defineTool, ToolError } from "./types";
+
+function maskKey(key: string): string {
+  if (key.length <= 10) return "****";
+  return `${key.slice(0, 4)}…${key.slice(-4)}`;
+}
+
+function providerView(p: Provider) {
+  return {
+    id: p.id,
+    protocol: p.protocol,
+    baseUrl: p.baseUrl,
+    apiKey: maskKey(p.apiKey),
+    extraHeaders: Object.keys(p.extraHeaders),
+    enabled: p.enabled,
+  };
+}
+
+const OWNER_DM = { anyOf: ["system"], scopes: ["dm"], ownerDmOnly: true, phase: 1 } as const;
+
+export const sysProviderList = defineTool({
+  name: "sys_provider_list",
+  description: "列出所有模型供应商（API Key 已打码）以及 chat/guard/digest/planner 四个槽位当前绑定的供应商和模型。",
+  schema: z.object({}),
+  ...OWNER_DM,
+  async execute(_args, ctx) {
+    const { repos } = ctx.services;
+    return { providers: repos.providers.list().map(providerView), slots: repos.providers.listSlots() };
+  },
+});
+
+export const sysProviderUpsert = defineTool({
+  name: "sys_provider_upsert",
+  description:
+    "新增或更新模型供应商。新增时必须提供 protocol、baseUrl、apiKey；更新时只传需要修改的字段。extraHeaders 会覆盖默认请求头（如 User-Agent）。",
+  schema: z.object({
+    id: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{1,31}$/, "只能包含小写字母、数字和连字符")
+      .describe("供应商 id，如 'opencode-go'、'openrouter'"),
+    protocol: z.enum(PROTOCOLS).optional().describe("openai / anthropic / gemini"),
+    baseUrl: z.url({ protocol: /^https?$/ }).optional().describe("API 根地址，如 https://opencode.ai/inference/go/openai/v1"),
+    apiKey: z.string().trim().min(8).optional(),
+    extraHeaders: z.record(z.string(), z.string()).optional().describe("附加/覆盖的请求头（整体替换）"),
+    enabled: z.boolean().optional(),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    const { repos } = ctx.services;
+    const existing = repos.providers.get(args.id);
+    if (!existing && (!args.protocol || !args.baseUrl || !args.apiKey)) {
+      throw new ToolError("新增供应商必须同时提供 protocol、baseUrl 和 apiKey。");
+    }
+    if (args.enabled === false && repos.providers.listSlots().some((s) => s.providerId === args.id)) {
+      throw new ToolError("该供应商仍被模型槽位使用，请先用 sys_slot_assign 切换槽位再禁用。");
+    }
+    const next = {
+      id: args.id,
+      protocol: args.protocol ?? existing?.protocol ?? "openai",
+      baseUrl: args.baseUrl ?? existing?.baseUrl ?? "",
+      apiKey: args.apiKey ?? existing?.apiKey ?? "",
+      extraHeaders: args.extraHeaders ?? existing?.extraHeaders ?? {},
+      enabled: args.enabled ?? existing?.enabled ?? true,
+    };
+    registerSecret(next.apiKey);
+    const saved = repos.providers.upsert(next);
+    return {
+      ok: true,
+      created: !existing,
+      provider: providerView(saved),
+      next: "建议调用 sys_provider_test 验证连通性后再用 sys_slot_assign 切换槽位。",
+    };
+  },
+});
+
+export const sysProviderTest = defineTool({
+  name: "sys_provider_test",
+  description: "对指定供应商与模型执行两步连通性探针：基础推理 + Tool Calling 回路，并报告各步耗时；可选拉取可用模型列表。",
+  schema: z.object({
+    providerId: z.string().min(1),
+    modelId: z.string().min(1),
+    listModels: z.boolean().default(false).describe("是否同时拉取供应商的模型列表"),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    if (!ctx.services.repos.providers.get(args.providerId)) throw new ToolError(`供应商 ${args.providerId} 不存在。`);
+    const report = await ctx.services.llm.probe(args.providerId, args.modelId, { listModels: args.listModels });
+    if (report.models && report.models.length > 60) {
+      return { ...report, models: report.models.slice(0, 60), modelsTruncated: report.models.length };
+    }
+    return report;
+  },
+});
+
+export const sysSlotAssign = defineTool({
+  name: "sys_slot_assign",
+  description:
+    "把逻辑槽位（chat=对话、guard=验证出题、digest=摘要、planner=规划）热切换到指定供应商与模型。默认先跑连通性探针，探针失败则不切换。",
+  schema: z.object({
+    slot: z.enum(MODEL_SLOTS),
+    providerId: z.string().min(1),
+    modelId: z.string().min(1),
+    temperature: z.number().min(0).max(2).optional(),
+    maxTokens: z.number().int().min(256).max(65_536).optional(),
+    timeoutMs: z.number().int().min(5_000).max(300_000).optional(),
+    skipProbe: z.boolean().default(false).describe("跳过探针直接切换（不推荐）"),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    const { repos, llm } = ctx.services;
+    const provider = repos.providers.get(args.providerId);
+    if (!provider) throw new ToolError(`供应商 ${args.providerId} 不存在。`);
+    if (!provider.enabled) throw new ToolError(`供应商 ${args.providerId} 已禁用。`);
+    let probe: Awaited<ReturnType<typeof llm.probe>> | undefined;
+    if (!args.skipProbe) {
+      probe = await llm.probe(args.providerId, args.modelId);
+      const basicOk = probe.steps[0]?.ok ?? false;
+      const toolsOk = probe.steps[1]?.ok ?? false;
+      const needsTools = args.slot === "chat" || args.slot === "planner";
+      if (!basicOk || (needsTools && !toolsOk)) {
+        return { ok: false, switched: false, reason: "连通性探针未通过，槽位保持不变", probe };
+      }
+    }
+    const current = repos.providers.getSlot(args.slot);
+    const defaults = SLOT_DEFAULTS[args.slot];
+    const saved = repos.providers.assignSlot({
+      slot: args.slot,
+      providerId: args.providerId,
+      modelId: args.modelId,
+      temperature: args.temperature ?? current?.temperature ?? defaults.temperature,
+      maxTokens: args.maxTokens ?? current?.maxTokens ?? defaults.maxTokens,
+      timeoutMs: args.timeoutMs ?? current?.timeoutMs ?? defaults.timeoutMs,
+    });
+    return { ok: true, switched: true, previous: current, slot: saved, probe };
+  },
+});
+
+export const sysPersonaUpdate = defineTool({
+  name: "sys_persona_update",
+  description: "查看或热更新全局基础人设。不传参数时返回当前人设；传 persona 时整体替换；reset=true 恢复默认人设。",
+  schema: z.object({
+    persona: z.string().trim().min(10).max(4000).optional().describe("新的完整人设文本"),
+    reset: z.boolean().optional(),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    const { settings } = ctx.services.repos;
+    if (args.reset) settings.set("base_persona", DEFAULT_PERSONA);
+    else if (args.persona) settings.set("base_persona", args.persona);
+    return {
+      updated: Boolean(args.reset || args.persona),
+      persona: settings.get("base_persona") ?? DEFAULT_PERSONA,
+    };
+  },
+});
+
+export const sysInspectChats = defineTool({
+  name: "sys_inspect_chats",
+  description:
+    "跨群只读巡检：不传 chatId 时列出机器人驻留的所有群组/频道/私聊；传 chatId 时返回该会话的配置、最近消息、记忆和授权。",
+  schema: z.object({
+    chatId: z.number().int().optional().describe("要查看的会话 chat_id"),
+    messages: z.number().int().min(1).max(50).default(20).describe("抽样的最近消息条数"),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    const { repos, timeZone } = ctx.services;
+    if (args.chatId === undefined) {
+      const chats = repos.settings.listChats();
+      return {
+        count: chats.length,
+        chats: chats.slice(0, 100).map((c) => ({
+          chatId: c.chatId,
+          type: c.chatType,
+          title: c.title,
+          lastMessageAt: c.lastMessageAt ? formatLocal(c.lastMessageAt, timeZone) : null,
+          messagesStored: repos.messages.countByChat(c.chatId),
+        })),
+      };
+    }
+    const cfg = repos.settings.getChat(args.chatId);
+    if (!cfg) throw new ToolError(`没有 chat_id=${args.chatId} 的记录。`);
+    const scopeKey =
+      cfg.chatType === "channel" ? `channel:${cfg.chatId}` : cfg.chatType === "private" ? `dm:${cfg.chatId}` : `chat:${cfg.chatId}`;
+    return {
+      config: { ...cfg, sessionUuid: undefined },
+      scopeKey,
+      recentMessages: repos.messages.recent(args.chatId, args.messages).map((m) => ({
+        msgId: m.msgId,
+        at: formatLocal(m.createdAt, timeZone),
+        from: m.senderName,
+        senderId: m.senderId,
+        text: m.content.slice(0, 300),
+      })),
+      memories: repos.memories.listRecent(scopeKey, 20).map((m) => ({ id: m.id, fact: m.fact })),
+      acl: repos.acl.list(scopeKey),
+    };
+  },
+});
+
+export const SYSTEM_TOOLS = [
+  sysProviderList,
+  sysProviderUpsert,
+  sysProviderTest,
+  sysSlotAssign,
+  sysPersonaUpdate,
+  sysInspectChats,
+];

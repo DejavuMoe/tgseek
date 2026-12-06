@@ -1,0 +1,181 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { TelegramActionPort, type BotIdentity } from "./bot/action-port";
+import { registerCallbackHandlers } from "./bot/handlers/callback";
+import { createChatHandler } from "./bot/handlers/chat";
+import { registerMemberHandlers } from "./bot/handlers/member";
+import { ALLOWED_UPDATES, createBot } from "./bot/instance";
+import { AdminCache, AuthService, dmGate } from "./bot/middlewares/auth";
+import { recorder } from "./bot/middlewares/recorder";
+import { VerificationService } from "./bot/verification";
+import { VerifyPool } from "./bot/verify-pool";
+import { APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
+import { closeDatabase, openDatabase } from "./db/client";
+import { migrate } from "./db/migrations";
+import { createRepos } from "./db/repo";
+import { LlmRegistry } from "./llm/registry";
+import { log, registerSecret, setLogLevel } from "./logger";
+import { HEARTBEAT_FILE, HEARTBEAT_MS, Runner } from "./scheduler/runner";
+import { createToolExecutor } from "./tools";
+import type { ToolServices } from "./tools/types";
+import { TaskTracker } from "./util/tasks";
+
+const INFLIGHT_GRACE_MS = 10_000;
+
+/** `tgseek --healthcheck`: exit 0 while the heartbeat file is fresh (distroless has no shell). */
+function healthcheck(): never {
+  const dataDir = process.env.DATA_DIR || "/data";
+  try {
+    const last = Number(readFileSync(join(dataDir, HEARTBEAT_FILE), "utf8"));
+    process.exit(Date.now() - last < HEARTBEAT_MS * 3 ? 0 : 1);
+  } catch {
+    process.exit(1);
+  }
+}
+
+async function main(): Promise<void> {
+  if (process.argv.includes("--healthcheck")) healthcheck();
+  if (process.argv.includes("--version")) {
+    console.log(APP_VERSION);
+    return;
+  }
+
+  const config = loadConfig();
+  setLogLevel(config.logLevel);
+  registerSecret(config.botToken);
+  registerSecret(config.seed.apiKey);
+  log.info("tgseek starting", { version: APP_VERSION, dataDir: config.dataDir, timeZone: config.timeZone });
+
+  // ---- storage --------------------------------------------------------------
+  mkdirSync(config.dataDir, { recursive: true });
+  const db = openDatabase(config.dbPath);
+  const schema = migrate(db);
+  const repos = createRepos(db);
+  seedDefaults(repos, config, log);
+  log.info("database ready", {
+    path: config.dbPath,
+    schemaFrom: schema.from,
+    schemaTo: schema.to,
+    providers: repos.providers.list().map((p) => `${p.id}(${p.protocol}${p.enabled ? "" : ", disabled"})`),
+    slots: repos.providers.listSlots().map((s) => `${s.slot}=${s.providerId}/${s.modelId}`),
+    pendingVerifications: repos.verifications.count(),
+  });
+
+  // ---- telegram -------------------------------------------------------------
+  const bot = createBot(config.botToken, config.telegramApiRoot);
+  await bot.init(); // getMe: fails fast on a bad token
+  const identity: BotIdentity = {
+    id: bot.botInfo.id,
+    name: bot.botInfo.first_name,
+    username: bot.botInfo.username ?? "",
+  };
+  if (!bot.botInfo.can_read_all_group_messages) {
+    log.warn("Group Privacy is enabled in BotFather: the bot will only see commands and mentions in groups");
+  }
+
+  // ---- services -------------------------------------------------------------
+  const port = new TelegramActionPort(bot.api, repos, log.child({ mod: "port" }), () => identity);
+  const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
+  const admins = new AdminCache(port, log.child({ mod: "admins" }));
+  const auth = new AuthService(repos, admins, config.ownerId);
+  const pool = new VerifyPool(
+    llm,
+    () => repos.settings.get("guard_session_uuid") ?? "guard",
+    log.child({ mod: "verify-pool" }),
+  );
+  const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }));
+  const executor = createToolExecutor(log.child({ mod: "tools" }));
+  const tasks = new TaskTracker();
+  const shutdown = new AbortController();
+  const services: ToolServices = {
+    repos,
+    port,
+    llm,
+    admins,
+    verification,
+    ownerId: config.ownerId,
+    timeZone: config.timeZone,
+  };
+
+  // ---- pipeline: gate → record → handlers -------------------------------------
+  bot.use(dmGate(auth, log.child({ mod: "gate" })));
+  bot.use(recorder(repos, log.child({ mod: "recorder" })));
+  registerMemberHandlers(bot, {
+    repos,
+    port,
+    admins,
+    verification,
+    tasks,
+    ownerId: config.ownerId,
+    log: log.child({ mod: "member" }),
+  });
+  registerCallbackHandlers(bot, { verification, port, log: log.child({ mod: "callback" }) });
+  bot.on("message", createChatHandler({
+    config,
+    repos,
+    port,
+    llm,
+    auth,
+    executor,
+    services,
+    tasks,
+    shutdown: shutdown.signal,
+    log: log.child({ mod: "chat" }),
+  }));
+  bot.catch((err) => log.error("unhandled update error", { updateId: err.ctx.update.update_id, err: err.error }));
+
+  const runner = new Runner({
+    repos,
+    verification,
+    pool,
+    dataDir: config.dataDir,
+    timeZone: config.timeZone,
+    log: log.child({ mod: "runner" }),
+  });
+
+  // ---- lifecycle (PID 1 in distroless: handle signals ourselves) ------------
+  let stopping = false;
+  const stop = async (signal: string, exitCode = 0): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
+    const started = performance.now();
+    log.info("shutdown requested", { signal, inflight: tasks.size });
+    runner.stop();
+    pool.stop();
+    const polling = bot.isRunning() ? bot.stop().catch((err) => log.warn("bot.stop failed", { err })) : Promise.resolve();
+    const drained = await tasks.drain(INFLIGHT_GRACE_MS);
+    if (!drained) {
+      log.warn("in-flight work did not finish in time; aborting it", { remaining: tasks.size });
+      shutdown.abort(new Error("shutdown"));
+    }
+    await Promise.race([polling, Bun.sleep(3_000)]);
+    try {
+      closeDatabase(db);
+    } catch (err) {
+      log.error("closing database failed", { err });
+    }
+    log.info("shutdown complete", { ms: Math.round(performance.now() - started) });
+    process.exit(exitCode);
+  };
+  process.on("SIGTERM", () => void stop("SIGTERM"));
+  process.on("SIGINT", () => void stop("SIGINT"));
+  process.on("unhandledRejection", (reason) => log.error("unhandled promise rejection", { err: reason }));
+
+  runner.start();
+  try {
+    await bot.start({
+      allowed_updates: ALLOWED_UPDATES,
+      onStart: (info) =>
+        log.info("polling started", { bot: `@${info.username}`, botId: info.id, owner: config.ownerId }),
+    });
+  } catch (err) {
+    log.error("polling stopped with an error", { err });
+    await stop("polling-error", 1);
+  }
+}
+
+main().catch((err) => {
+  if (err instanceof ConfigError) log.error(err.message);
+  else log.error("fatal startup error", { err });
+  process.exit(1);
+});

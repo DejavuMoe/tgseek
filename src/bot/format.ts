@@ -1,0 +1,389 @@
+/**
+ * Telegram HTML pipeline (§7.5): sanitize model output to the tag whitelist,
+ * split long messages into independently valid chunks, and degrade to plain
+ * text when Telegram still refuses to parse entities.
+ */
+
+export const TELEGRAM_SAFE_LIMIT = 4000;
+
+// ---------------------------------------------------------------------------
+// Escaping helpers
+
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replace(/"/g, "&quot;");
+}
+
+const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"' };
+
+export function unescapeHtml(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]+|#\d+|lt|gt|amp|quot);/g, (_m, ent: string) => {
+    if (ent.startsWith("#x")) return safeFromCodePoint(Number.parseInt(ent.slice(2), 16));
+    if (ent.startsWith("#")) return safeFromCodePoint(Number.parseInt(ent.slice(1), 10));
+    return NAMED_ENTITIES[ent] ?? `&${ent};`;
+  });
+}
+
+function safeFromCodePoint(cp: number): string {
+  try {
+    return String.fromCodePoint(cp);
+  } catch {
+    return "";
+  }
+}
+
+/** Escapes text while keeping entities Telegram understands (&lt; &gt; &amp; &quot; and numeric). */
+function escapeTextKeepingEntities(text: string): string {
+  return text
+    .replace(/&(?!(?:lt|gt|amp|quot|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+export function mention(userId: number, name: string): string {
+  return `<a href="tg://user?id=${userId}">${escapeHtml(name || String(userId))}</a>`;
+}
+
+export function htmlToPlain(html: string): string {
+  return unescapeHtml(html.replace(/<br\s*\/?>/gi, "\n").replace(/<\/?[a-zA-Z][^<>]*>/g, ""));
+}
+
+// ---------------------------------------------------------------------------
+// Light Markdown -> HTML conversion (models occasionally ignore instructions)
+
+const PROTECTED_RE = /<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>/gi;
+
+function convertMarkdownSegment(text: string): string {
+  return text
+    .replace(/`([^`\n]+)`/g, (_m, code: string) => `<code>${escapeHtml(code)}</code>`)
+    .replace(/\*\*([^*\n]+?)\*\*/g, "<b>$1</b>")
+    .replace(/^#{1,6}[ \t]+(.+)$/gm, "<b>$1</b>")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>');
+}
+
+export function markdownToHtml(input: string): string {
+  // Fenced code blocks first: their content is raw code and must be escaped.
+  const fenced = input.replace(/```([\w+#.-]*)[ \t]*\n?([\s\S]*?)```/g, (_m, lang: string, code: string) => {
+    const cls = lang ? ` class="language-${lang}"` : "";
+    return `<pre><code${cls}>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`;
+  });
+  let out = "";
+  let last = 0;
+  for (const match of fenced.matchAll(PROTECTED_RE)) {
+    out += convertMarkdownSegment(fenced.slice(last, match.index)) + match[0];
+    last = match.index + match[0].length;
+  }
+  return out + convertMarkdownSegment(fenced.slice(last));
+}
+
+// ---------------------------------------------------------------------------
+// Tokenizer + sanitizer
+
+interface OpenTag {
+  name: string;
+  /** Normalized opening tag markup, e.g. `<a href="...">`. */
+  raw: string;
+}
+
+type Token =
+  | { kind: "text"; value: string }
+  | { kind: "open"; tag: OpenTag }
+  | { kind: "close"; name: string }
+  | { kind: "literal"; value: string };
+
+const TAG_RE = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s[^<>]*?)?)\s*(\/?)>/g;
+const ATTR_RE = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+
+const ALIASES: Record<string, string> = { strong: "b", em: "i", ins: "u", strike: "s", del: "s" };
+const MAX_NESTING = 8;
+const MAX_HREF = 2048;
+const SIMPLE_TAGS = new Set(["b", "i", "u", "s", "tg-spoiler", "pre"]);
+
+function parseAttrs(raw: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  for (const m of raw.matchAll(ATTR_RE)) {
+    const name = m[1];
+    if (!name) continue;
+    attrs.set(name.toLowerCase(), unescapeHtml(m[2] ?? m[3] ?? m[4] ?? ""));
+  }
+  return attrs;
+}
+
+/** Converts one raw tag into a whitelisted token, a structural literal, or `null` (drop/unwrap). */
+function normalizeTag(closing: boolean, rawName: string, rawAttrs: string): Token | null {
+  const lower = rawName.toLowerCase();
+  if (lower === "br") return { kind: "literal", value: "\n" };
+  if (lower === "p" || lower === "div") return closing ? { kind: "literal", value: "\n\n" } : null;
+  if (lower === "ul" || lower === "ol") return null;
+  if (lower === "li") return closing ? { kind: "literal", value: "\n" } : { kind: "literal", value: "• " };
+  if (/^h[1-6]$/.test(lower)) return closing ? { kind: "close", name: "b" } : { kind: "open", tag: { name: "b", raw: "<b>" } };
+
+  const name = ALIASES[lower] ?? lower;
+  if (name === "span") {
+    if (closing) return { kind: "close", name: "span" };
+    return parseAttrs(rawAttrs).get("class") === "tg-spoiler"
+      ? { kind: "open", tag: { name: "span", raw: '<span class="tg-spoiler">' } }
+      : null;
+  }
+  if (closing) {
+    return SIMPLE_TAGS.has(name) || name === "a" || name === "code" || name === "blockquote"
+      ? { kind: "close", name }
+      : null;
+  }
+  if (SIMPLE_TAGS.has(name)) return { kind: "open", tag: { name, raw: `<${name}>` } };
+  const attrs = parseAttrs(rawAttrs);
+  if (name === "a") {
+    const href = attrs.get("href")?.trim() ?? "";
+    if (!/^(https?:\/\/|tg:\/\/|mailto:)/i.test(href) || href.length > MAX_HREF) return null;
+    return { kind: "open", tag: { name, raw: `<a href="${escapeAttr(href)}">` } };
+  }
+  if (name === "code") {
+    const cls = attrs.get("class") ?? "";
+    const raw = /^language-[\w+#.-]{1,32}$/.test(cls) ? `<code class="${cls}">` : "<code>";
+    return { kind: "open", tag: { name, raw } };
+  }
+  if (name === "blockquote") {
+    return { kind: "open", tag: { name, raw: attrs.has("expandable") ? "<blockquote expandable>" : "<blockquote>" } };
+  }
+  return null;
+}
+
+function tokenize(input: string): Token[] {
+  const tokens: Token[] = [];
+  let last = 0;
+  for (const m of input.matchAll(TAG_RE)) {
+    const [full, slash, rawName, rawAttrs] = m;
+    if (m.index > last) tokens.push({ kind: "text", value: input.slice(last, m.index) });
+    last = m.index + full.length;
+    const lower = (rawName ?? "").toLowerCase();
+    const known =
+      lower === "br" ||
+      lower === "p" ||
+      lower === "div" ||
+      lower === "ul" ||
+      lower === "ol" ||
+      lower === "li" ||
+      /^h[1-6]$/.test(lower) ||
+      lower in ALIASES ||
+      SIMPLE_TAGS.has(lower) ||
+      ["a", "code", "blockquote", "span"].includes(lower);
+    if (!known) {
+      tokens.push({ kind: "text", value: full });
+      continue;
+    }
+    const tok = normalizeTag(slash === "/", rawName ?? "", rawAttrs ?? "");
+    if (tok) tokens.push(tok);
+  }
+  if (last < input.length) tokens.push({ kind: "text", value: input.slice(last) });
+  return tokens;
+}
+
+/**
+ * Reduces arbitrary model output to Telegram-valid HTML: whitelisted tags
+ * only, normalized attributes, escaped stray `<`/`&`, properly nested and
+ * closed. Tags inside `<code>`/`<pre>` (other than `<pre><code>`) become text.
+ */
+export function sanitizeHtml(input: string, opts: { markdown?: boolean } = {}): string {
+  const source = opts.markdown === false ? input : markdownToHtml(input);
+  const stack: OpenTag[] = [];
+  let out = "";
+  const inCode = () => stack.some((t) => t.name === "code");
+  const inPre = () => stack.some((t) => t.name === "pre");
+
+  for (const tok of tokenize(source)) {
+    switch (tok.kind) {
+      case "text":
+        out += escapeTextKeepingEntities(tok.value);
+        break;
+      case "literal":
+        out += inCode() || inPre() ? escapeHtml(tok.value === "• " ? "" : tok.value) : tok.value;
+        break;
+      case "open": {
+        const { tag } = tok;
+        const top = stack[stack.length - 1];
+        const codeInsidePre = tag.name === "code" && top?.name === "pre";
+        if ((inCode() || inPre()) && !codeInsidePre) {
+          out += escapeHtml(tag.raw);
+          break;
+        }
+        if (tag.name === "blockquote" && stack.some((t) => t.name === "blockquote")) break;
+        if (tag.name === "a" && stack.some((t) => t.name === "a")) break;
+        if (stack.length >= MAX_NESTING) break;
+        stack.push(tag);
+        out += tag.raw;
+        break;
+      }
+      case "close": {
+        const idx = stack.map((t) => t.name).lastIndexOf(tok.name);
+        if (idx < 0) {
+          if (inCode() || inPre()) out += escapeHtml(`</${tok.name}>`);
+          break;
+        }
+        // Inside code/pre only the matching structural closers are honoured.
+        if ((inCode() || inPre()) && tok.name !== "code" && tok.name !== "pre") {
+          out += escapeHtml(`</${tok.name}>`);
+          break;
+        }
+        // Close crossing tags, then reopen them to restore proper nesting.
+        const reopened = stack.splice(idx + 1);
+        for (const t of [...reopened].reverse()) out += `</${t.name}>`;
+        stack.pop();
+        out += `</${tok.name}>`;
+        for (const t of reopened) {
+          stack.push(t);
+          out += t.raw;
+        }
+        break;
+      }
+    }
+  }
+  for (const t of stack.reverse()) out += `</${t.name}>`;
+  // Drop empty element pairs produced by repairs, then trim surrounding blank lines.
+  return out.replace(/<(b|i|u|s|tg-spoiler|span|code)(?:\s[^>]*)?><\/\1>/g, "").replace(/^\s+|\s+$/g, "");
+}
+
+// ---------------------------------------------------------------------------
+// Splitter
+
+interface Atom {
+  html: string;
+  open?: OpenTag;
+  close?: string;
+  /** 3 = paragraph break after this atom, 2 = line break, 1 = space, 0 = none. */
+  breakScore: number;
+}
+
+/** Tokenizes already-sanitized HTML (only normalized tags remain). */
+function sanitizedAtoms(html: string, maxAtom: number): Atom[] {
+  const atoms: Atom[] = [];
+  const pushText = (text: string) => {
+    // Split into lines (keeping the newline), then into words, then hard-split.
+    for (const line of text.split(/(?<=\n)/)) {
+      const endsPara = line.endsWith("\n");
+      const pieces = line.length > maxAtom ? line.split(/(?<= )/) : [line];
+      for (const piece of pieces) {
+        let rest = piece;
+        while (rest.length > maxAtom) {
+          let cut = maxAtom;
+          const amp = rest.lastIndexOf("&", cut);
+          if (amp > cut - 10 && rest.indexOf(";", amp) >= cut) cut = amp; // don't cut an entity
+          const code = rest.charCodeAt(cut - 1);
+          if (code >= 0xd800 && code <= 0xdbff) cut -= 1; // don't split a surrogate pair
+          atoms.push({ html: rest.slice(0, cut), breakScore: 0 });
+          rest = rest.slice(cut);
+        }
+        if (rest) atoms.push({ html: rest, breakScore: rest.endsWith(" ") ? 1 : 0 });
+      }
+      const lastAtom = atoms[atoms.length - 1];
+      if (endsPara && lastAtom) lastAtom.breakScore = 2;
+    }
+  };
+  let last = 0;
+  for (const m of html.matchAll(/<(\/?)([a-z-]+)((?:\s[^<>]*)?)>/g)) {
+    if (m.index > last) pushText(html.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (m[1] === "/") atoms.push({ html: m[0], close: m[2], breakScore: 0 });
+    else atoms.push({ html: m[0], open: { name: m[2] ?? "", raw: m[0] }, breakScore: 0 });
+  }
+  if (last < html.length) pushText(html.slice(last));
+  // Promote a line break followed by an empty line to a paragraph break.
+  for (let i = 0; i < atoms.length - 1; i++) {
+    const a = atoms[i];
+    const b = atoms[i + 1];
+    if (a && b && a.breakScore === 2 && b.html === "\n") a.breakScore = 3;
+    if (a && a.breakScore === 2 && a.html.endsWith("\n\n")) a.breakScore = 3;
+  }
+  return atoms;
+}
+
+function closers(stack: readonly OpenTag[]): string {
+  return [...stack].reverse().map((t) => `</${t.name}>`).join("");
+}
+
+/**
+ * Splits sanitized HTML into chunks no longer than `limit` characters,
+ * preferring paragraph, then line, then word boundaries. Tags open at a cut
+ * are closed at the end of one chunk and reopened at the start of the next.
+ */
+export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
+  if (html.length <= limit) return html.trim() ? [html] : [];
+  const atoms = sanitizedAtoms(html, Math.floor(limit / 4));
+  const chunks: string[] = [];
+  let stack: OpenTag[] = [];
+  let i = 0;
+  type Cut = { end: number; body: string; stack: OpenTag[] };
+  while (i < atoms.length) {
+    const prefix = stack.map((t) => t.raw).join("");
+    let body = "";
+    let sim = [...stack];
+    // Latest fitting cut per break quality (index = breakScore).
+    const bestByScore: Array<Cut | undefined> = [];
+    let lastFit: Cut | null = null;
+    let j = i;
+    for (; j < atoms.length; j++) {
+      const atom = atoms[j] as Atom;
+      const nextStack = [...sim];
+      if (atom.open) nextStack.push(atom.open);
+      if (atom.close) {
+        const idx = nextStack.map((t) => t.name).lastIndexOf(atom.close);
+        if (idx >= 0) nextStack.splice(idx, 1);
+      }
+      const nextBody = body + atom.html;
+      if (prefix.length + nextBody.length + closers(nextStack).length > limit) break;
+      body = nextBody;
+      sim = nextStack;
+      lastFit = { end: j, body, stack: [...sim] };
+      if (atom.breakScore > 0) bestByScore[atom.breakScore] = lastFit;
+    }
+    let pick: Cut | undefined;
+    if (j >= atoms.length && lastFit) pick = lastFit;
+    for (const score of [3, 2, 1]) {
+      if (pick) break;
+      const cut = bestByScore[score];
+      if (cut && prefix.length + cut.body.length >= limit * 0.3) pick = cut;
+    }
+    if (!pick && lastFit) pick = lastFit;
+    if (!pick) {
+      // Pathological nesting depth: the reopened prefix alone leaves no room.
+      // Emit the atom as plain text so the loop always makes progress.
+      const atom = atoms[i] as Atom;
+      pick = { end: i, body: atom.open || atom.close ? "" : atom.html, stack: [...stack] };
+    }
+    const chunk = prefix + pick.body + closers(pick.stack);
+    if (htmlToPlain(chunk).trim()) chunks.push(chunk.trim());
+    stack = pick.stack;
+    i = pick.end + 1;
+  }
+  return chunks;
+}
+
+/** Full pipeline used by the action port: sanitize, then split. */
+export function prepareHtmlChunks(text: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
+  return splitHtml(sanitizeHtml(text), limit);
+}
+
+/** True for Telegram's `400 Bad Request: can't parse entities ...` errors. */
+export function isParseEntitiesError(err: unknown): boolean {
+  const e = err as { error_code?: number; description?: string; message?: string } | null;
+  const text = `${e?.description ?? ""} ${e?.message ?? ""}`;
+  return e?.error_code === 400 && /can't parse entities|unsupported start tag|can't find end tag/i.test(text);
+}
+
+/** Splits plain text (fallback path) on line boundaries. */
+export function splitPlain(text: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
+  const chunks: string[] = [];
+  let rest = text.trim();
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf("\n\n", limit);
+    if (cut < limit * 0.3) cut = rest.lastIndexOf("\n", limit);
+    if (cut < limit * 0.3) cut = rest.lastIndexOf(" ", limit);
+    if (cut < limit * 0.3) cut = limit;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
