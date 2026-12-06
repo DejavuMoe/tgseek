@@ -1,0 +1,598 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Repos } from "../src/db/repo";
+import type { Provider } from "../src/db/repo/providers";
+import {
+  FALLBACK_NOTICE_INTERVAL_MS,
+  type FallbackCandidate,
+  type FallbackDeps,
+  type FallbackEvent,
+  FallbackManager,
+  MAX_FALLBACK_PROBES,
+  type ModelInfo,
+  parseModelList,
+  rankCandidates,
+} from "../src/llm/fallback";
+import { LlmRegistry, type ProbeReport, QUOTA_COOLDOWN_MS, TRANSIENT_COOLDOWN_MS } from "../src/llm/registry";
+import { CAPABILITIES, scopeForChat } from "../src/scope";
+import { createToolExecutor } from "../src/tools";
+import type { ToolContext } from "../src/tools/types";
+import { freshRepos, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+
+const price = (input: number, output = input) => ({ text: { input: { price: input }, output: { price: output } } });
+
+/** Trimmed from https://opencode.ai/inference/go/v1/models. */
+const OPENCODE_LIST = {
+  object: "list",
+  data: [
+    {
+      id: "kimi-k2.6",
+      name: "Kimi K2.6",
+      type: "chat",
+      capabilities: { tools: { supported: true } },
+      cost: price(0.6, 2.5),
+      api: { "chat-completions": {}, messages: {} },
+      go: { monthly_usage: 1, training: false, zdr: true, limited_regions: false },
+    },
+    {
+      id: "iceman-contributor-free",
+      name: "Iceman Contributor (free)",
+      type: "chat",
+      capabilities: { tools: { supported: true } },
+      cost: price(0),
+      api: { "chat-completions": {} },
+      go: { training: true, zdr: false, limited_regions: false },
+    },
+    {
+      id: "beam-contributor",
+      name: "Beam Contributor",
+      type: "chat",
+      capabilities: { tools: { supported: true } },
+      cost: price(0),
+      api: { "chat-completions": {} },
+      go: { training: true, zdr: false, limited_regions: true },
+    },
+    {
+      id: "subq-savant-1.4-free",
+      name: "SubQ Savant 1.4 (free)",
+      type: "chat",
+      status: "beta",
+      capabilities: { tools: { supported: true } },
+      cost: price(0),
+      api: { responses: {} },
+      go: { training: false, zdr: true, limited_regions: false },
+    },
+    { id: "embed-free", type: "embedding", cost: price(0), api: { embeddings: {} } },
+    { id: "no-tools-free", type: "chat", capabilities: { tools: { supported: false } }, cost: price(0) },
+  ],
+};
+
+/** OpenRouter-style listing: decimal-string pricing, supported_parameters, no training flag. */
+const OPENROUTER_LIST = {
+  data: [
+    {
+      id: "meta/llama-4:free",
+      name: "Llama 4 (free)",
+      pricing: { prompt: "0", completion: "0" },
+      supported_parameters: ["tools", "temperature"],
+      architecture: { output_modalities: ["text"] },
+    },
+    { id: "paid/model", pricing: { prompt: "0.000001", completion: "0.000002" }, supported_parameters: ["tools"] },
+    { id: "fee/model", pricing: { prompt: "0", completion: "0", request: "0.01" }, supported_parameters: ["tools"] },
+    { id: "image/free", pricing: { prompt: "0", completion: "0" }, architecture: { output_modalities: ["image"] } },
+    { id: "notools/free", pricing: { prompt: "0", completion: "0" }, supported_parameters: ["temperature"] },
+  ],
+};
+
+function addProvider(repos: Repos, id: string, over: Partial<Provider> = {}): Provider {
+  return repos.providers.upsert({
+    id,
+    protocol: "openai",
+    baseUrl: `https://${id}.example/v1`,
+    apiKey: `sk-${id}-key-123456`,
+    extraHeaders: {},
+    enabled: true,
+    ...over,
+  });
+}
+
+const byId = (list: ModelInfo[], id: string) => list.find((m) => m.id === id);
+
+// ---------------------------------------------------------------------------
+
+describe("model list parsing (§5.5)", () => {
+  test("reads OpenCode cost, capabilities and go metadata", () => {
+    const models = parseModelList(OPENCODE_LIST);
+    expect(models.map((m) => m.id)).toEqual(OPENCODE_LIST.data.map((m) => m.id));
+    expect(byId(models, "kimi-k2.6")).toMatchObject({ name: "Kimi K2.6", type: "chat", tools: true, free: false, training: false });
+    expect(byId(models, "iceman-contributor-free")).toMatchObject({ free: true, training: true, limitedRegions: false, beta: false, apis: ["chat-completions"] });
+    expect(byId(models, "beam-contributor")).toMatchObject({ free: true, training: true, limitedRegions: true });
+    expect(byId(models, "subq-savant-1.4-free")).toMatchObject({ free: true, training: false, beta: true, apis: ["responses"] });
+    expect(byId(models, "embed-free")).toMatchObject({ type: "embedding", free: true, tools: null });
+    expect(byId(models, "no-tools-free")?.tools).toBe(false);
+  });
+
+  test("reads OpenRouter pricing, including per-request fees", () => {
+    const models = parseModelList(OPENROUTER_LIST);
+    expect(byId(models, "meta/llama-4:free")).toMatchObject({ type: "chat", tools: true, free: true, training: null, apis: [] });
+    expect(byId(models, "paid/model")?.free).toBe(false);
+    expect(byId(models, "fee/model")?.free).toBe(false);
+    expect(byId(models, "image/free")?.type).toBe("other");
+    expect(byId(models, "notools/free")?.tools).toBe(false);
+  });
+
+  test("plain listings have unknown pricing; Gemini names lose the models/ prefix", () => {
+    expect(parseModelList({ data: [{ id: "gpt-x" }] })[0]).toMatchObject({ id: "gpt-x", free: null, tools: null, type: null, training: null });
+    expect(parseModelList({ models: [{ name: "models/gemini-2.5-flash" }] })[0]?.id).toBe("gemini-2.5-flash");
+    expect(parseModelList(null)).toEqual([]);
+    expect(parseModelList({ data: "nope" })).toEqual([]);
+    expect(parseModelList({ data: [42, { id: 7 }, { id: "ok" }] }).map((m) => m.id)).toEqual(["ok"]);
+  });
+});
+
+describe("candidate ranking (§5.5)", () => {
+  const repos = freshRepos();
+  const go = addProvider(repos, "opencode-go");
+  const router = addProvider(repos, "openrouter");
+  const all: FallbackCandidate[] = [
+    ...parseModelList(OPENCODE_LIST).map((model) => ({ provider: go, model })),
+    ...parseModelList(OPENROUTER_LIST).map((model) => ({ provider: router, model })),
+  ];
+  const ids = (list: FallbackCandidate[]) => list.map((c) => `${c.provider.id}/${c.model.id}`);
+
+  test("keeps free chat models with tools; non-training first, training last", () => {
+    expect(ids(rankCandidates(all, true))).toEqual([
+      "opencode-go/subq-savant-1.4-free", // no training, despite a non-native API and beta
+      "openrouter/meta/llama-4:free", // training unknown
+      "opencode-go/iceman-contributor-free", // training, native, all regions
+      "opencode-go/beam-contributor", // training, region-limited
+    ]);
+  });
+
+  test("without training models only declared non-training ones remain", () => {
+    expect(ids(rankCandidates(all, false))).toEqual(["opencode-go/subq-savant-1.4-free"]);
+  });
+
+  test("native API, regions and beta break ties in that order, then provider order", () => {
+    const model = (id: string, over: Partial<ModelInfo> = {}): ModelInfo => ({
+      id,
+      name: id,
+      type: "chat",
+      tools: true,
+      free: true,
+      training: false,
+      limitedRegions: false,
+      beta: false,
+      apis: [],
+      ...over,
+    });
+    const anthropic = addProvider(repos, "claude-like", { protocol: "anthropic" });
+    const list: FallbackCandidate[] = [
+      { provider: go, model: model("beta", { beta: true }) },
+      { provider: go, model: model("regional", { limitedRegions: true }) },
+      { provider: anthropic, model: model("foreign", { apis: ["chat-completions"] }) },
+      { provider: anthropic, model: model("native", { apis: ["messages"] }) },
+      { provider: go, model: model("unknown-api") },
+    ];
+    expect(rankCandidates(list, true).map((c) => c.model.id)).toEqual(["native", "unknown-api", "beta", "regional", "foreign"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+interface Harness {
+  repos: Repos;
+  manager: FallbackManager;
+  notices: string[];
+  probes: string[];
+  listed: string[];
+  lists: Map<string, ModelInfo[] | Error>;
+  passing: Set<string>;
+  clock: { t: number };
+}
+
+function harness(over: Partial<FallbackDeps> = {}): Harness {
+  const repos = freshRepos();
+  addProvider(repos, "opencode-go");
+  const h: Harness = {
+    repos,
+    manager: null as unknown as FallbackManager,
+    notices: [],
+    probes: [],
+    listed: [],
+    lists: new Map(),
+    passing: new Set(),
+    clock: { t: 1_000_000 },
+  };
+  h.lists.set("opencode-go", parseModelList(OPENCODE_LIST));
+  h.manager = new FallbackManager({
+    repos,
+    llm: {
+      async listModelInfo(provider) {
+        h.listed.push(provider.id);
+        const list = h.lists.get(provider.id) ?? [];
+        if (list instanceof Error) throw list;
+        return list;
+      },
+      async probe(providerId, modelId): Promise<ProbeReport> {
+        const key = `${providerId}/${modelId}`;
+        h.probes.push(key);
+        const ok = h.passing.has(key);
+        return {
+          providerId,
+          modelId,
+          ok,
+          steps: [
+            { name: "basic_inference", ok: true, latencyMs: 1, detail: "ok" },
+            { name: "tool_calling", ok, latencyMs: 1, detail: ok ? "tool call ok" : "model did not call ping_probe" },
+          ],
+        };
+      },
+    },
+    preferredProviderId: "opencode-go",
+    log: silentLog,
+    notifyOwner: async (html) => {
+      h.notices.push(html);
+    },
+    now: () => h.clock.t,
+    ...over,
+  });
+  return h;
+}
+
+describe("fallback discovery (§5.5)", () => {
+  test("probes in rank order and keeps the first model that passes", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/iceman-contributor-free");
+    const s = await h.manager.refresh();
+    expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free", "opencode-go/iceman-contributor-free"]);
+    expect(s).toMatchObject({ mode: "auto", providerId: "opencode-go", modelId: "iceman-contributor-free", training: true, selectedAt: 1_000_000, checkedAt: 1_000_000 });
+    expect(s.candidates.map((c) => c.result)).toEqual(["探针未通过：model did not call ping_probe", "探针通过"]);
+    expect(h.manager.status()).toEqual(s); // persisted
+  });
+
+  test("a training model is reported to the owner once, not on every refresh", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/iceman-contributor-free");
+    await h.manager.refresh();
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]).toContain("iceman-contributor-free");
+    expect(h.notices[0]).toContain("会把请求用于训练");
+    h.clock.t += 86_400_000;
+    const again = await h.manager.refresh();
+    expect(h.notices).toHaveLength(1);
+    expect(again.selectedAt).toBe(1_000_000); // unchanged model keeps its selection time
+    expect(again.checkedAt).toBe(1_000_000 + 86_400_000);
+  });
+
+  test("switching from a non-training to a training model notifies again", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/subq-savant-1.4-free");
+    h.passing.add("opencode-go/iceman-contributor-free");
+    expect((await h.manager.refresh()).modelId).toBe("subq-savant-1.4-free");
+    expect(h.notices).toEqual([]);
+    h.passing.delete("opencode-go/subq-savant-1.4-free");
+    expect((await h.manager.refresh()).modelId).toBe("iceman-contributor-free");
+    expect(h.notices).toHaveLength(1);
+  });
+
+  test("the seed provider is scanned first and a failing list does not stop the scan", async () => {
+    const h = harness();
+    addProvider(h.repos, "aaa-router");
+    addProvider(h.repos, "disabled", { enabled: false });
+    h.lists.set("aaa-router", new Error("HTTP 500"));
+    h.passing.add("opencode-go/subq-savant-1.4-free");
+    const s = await h.manager.refresh();
+    expect(h.listed).toEqual(["opencode-go", "aaa-router"]);
+    expect(s.modelId).toBe("subq-savant-1.4-free");
+    expect(s.note).toContain("aaa-router：HTTP 500");
+  });
+
+  test("allowTraining=false skips training models and is remembered", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/iceman-contributor-free");
+    const s = await h.manager.refresh({ force: true, allowTraining: false });
+    expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free"]);
+    expect(s.allowTraining).toBe(false);
+    expect(s.providerId).toBeNull();
+    h.probes.length = 0;
+    await h.manager.refresh();
+    expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free"]);
+  });
+
+  test("at most MAX_FALLBACK_PROBES candidates are probed per run", async () => {
+    const h = harness();
+    const many = Array.from({ length: MAX_FALLBACK_PROBES + 3 }, (_, i) => ({ ...parseModelList(OPENCODE_LIST)[1]!, id: `free-${i}`, training: false }));
+    h.lists.set("opencode-go", many);
+    await h.manager.refresh();
+    expect(h.probes).toHaveLength(MAX_FALLBACK_PROBES);
+  });
+
+  test("keeps the previous fallback when nothing passes, without nagging", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/subq-savant-1.4-free");
+    await h.manager.refresh();
+    h.passing.clear();
+    const s = await h.manager.refresh();
+    expect(s.modelId).toBe("subq-savant-1.4-free");
+    expect(s.note).toContain("保留上一次的保底模型");
+    expect(h.notices).toEqual([]);
+  });
+
+  test("tells the owner when no fallback exists at all, once per distinct reason", async () => {
+    const h = harness();
+    h.lists.set("opencode-go", []);
+    await h.manager.refresh();
+    await h.manager.refresh();
+    expect(h.notices).toHaveLength(1);
+    expect(h.notices[0]).toContain("没有发现免费的对话模型");
+    h.lists.set("opencode-go", parseModelList(OPENCODE_LIST));
+    await h.manager.refresh();
+    expect(h.notices).toHaveLength(2);
+    expect(h.notices[1]).toContain("都没有通过探针");
+  });
+
+  test("concurrent refreshes share one run", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/subq-savant-1.4-free");
+    const [a, b] = await Promise.all([h.manager.refresh(), h.manager.refresh()]);
+    expect(a).toBe(b);
+    expect(h.listed).toEqual(["opencode-go"]);
+  });
+
+  test("a pinned or disabled fallback is left alone unless forced", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/kimi-k2.6");
+    h.passing.add("opencode-go/subq-savant-1.4-free");
+    const pinned = await h.manager.pin("opencode-go", "kimi-k2.6");
+    expect(pinned.probe?.ok).toBe(true);
+    expect(pinned.state).toMatchObject({ mode: "manual", modelId: "kimi-k2.6" });
+    h.probes.length = 0;
+    expect((await h.manager.refresh()).modelId).toBe("kimi-k2.6");
+    expect(h.probes).toEqual([]);
+
+    expect(h.manager.disable().mode).toBe("off");
+    expect((await h.manager.refresh()).mode).toBe("off");
+    expect(h.listed).toEqual([]);
+
+    const forced = await h.manager.refresh({ force: true });
+    expect(forced).toMatchObject({ mode: "auto", modelId: "subq-savant-1.4-free" });
+  });
+
+  test("pin refuses unknown or disabled providers and models that fail the probe", async () => {
+    const h = harness();
+    addProvider(h.repos, "off", { enabled: false });
+    await expect(h.manager.pin("nope", "m")).rejects.toThrow("不存在");
+    await expect(h.manager.pin("off", "m")).rejects.toThrow("已禁用");
+    const failed = await h.manager.pin("opencode-go", "kimi-k2.6");
+    expect(failed.probe?.ok).toBe(false);
+    expect(h.manager.status().providerId).toBeNull();
+    const skipped = await h.manager.pin("opencode-go", "kimi-k2.6", { skipProbe: true });
+    expect(skipped.probe).toBeUndefined();
+    expect(skipped.state.modelId).toBe("kimi-k2.6");
+  });
+
+  test("failover notices are throttled per primary model", () => {
+    const h = harness();
+    const event = (modelId: string): FallbackEvent => ({
+      slot: "chat",
+      from: { providerId: "opencode-go", modelId },
+      to: { providerId: "opencode-go", modelId: "subq-savant-1.4-free" },
+      reason: "HTTP 429",
+      status: 429,
+    });
+    h.manager.reportFallbackUsed(event("kimi-k2.6"));
+    h.manager.reportFallbackUsed(event("kimi-k2.6"));
+    h.manager.reportFallbackUsed(event("glm-5"));
+    expect(h.notices).toHaveLength(2);
+    expect(h.notices[0]).toContain("opencode-go/kimi-k2.6");
+    expect(h.notices[0]).toContain("HTTP 429");
+    h.clock.t += FALLBACK_NOTICE_INTERVAL_MS;
+    h.manager.reportFallbackUsed(event("kimi-k2.6"));
+    expect(h.notices).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Registry failover against a local mock server
+
+let server: ReturnType<typeof Bun.serve>;
+/** Model ids in the order the mock received them. */
+const hits: string[] = [];
+const failures = new Map<string, number>();
+
+beforeAll(() => {
+  server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const body = (await req.json()) as { model: string };
+      hits.push(body.model);
+      const status = failures.get(body.model);
+      if (status) return Response.json({ error: { message: `mock failure for ${body.model}` } }, { status });
+      return Response.json({ choices: [{ message: { content: `reply from ${body.model}` }, finish_reason: "stop" }] });
+    },
+  });
+});
+
+afterAll(() => {
+  server.stop(true);
+});
+
+async function registrySetup() {
+  hits.length = 0;
+  failures.clear();
+  const repos = freshRepos();
+  const baseUrl = `http://localhost:${server.port}/v1`;
+  addProvider(repos, "main", { baseUrl });
+  addProvider(repos, "free", { baseUrl });
+  repos.providers.assignSlot({ slot: "chat", providerId: "main", modelId: "primary", temperature: 0.5, maxTokens: 100, timeoutMs: 5000 });
+  const clock = { t: 5_000_000 };
+  const registry = new LlmRegistry(repos, silentLog, () => clock.t);
+  const events: FallbackEvent[] = [];
+  registry.onFallback = (e) => events.push(e);
+  const manager = new FallbackManager({
+    repos,
+    llm: registry,
+    preferredProviderId: "main",
+    log: silentLog,
+    notifyOwner: async () => {},
+    now: () => clock.t,
+  });
+  await manager.pin("free", "freebie", { skipProbe: true });
+  const ask = (signal?: AbortSignal) =>
+    registry.generate({ slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], abortSignal: signal });
+  return { repos, registry, manager, events, clock, ask };
+}
+
+describe("registry failover (§5.5)", () => {
+  test("a quota error moves the request to the fallback and cools the primary down", async () => {
+    const { registry, events, clock, ask } = await registrySetup();
+    failures.set("primary", 429);
+    expect((await ask()).text).toBe("reply from freebie");
+    expect(hits).toEqual(["primary", "freebie"]);
+    expect(events).toEqual([
+      { slot: "chat", from: { providerId: "main", modelId: "primary" }, to: { providerId: "free", modelId: "freebie" }, reason: "HTTP 429", status: 429 },
+    ]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + QUOTA_COOLDOWN_MS }]);
+
+    // While cooling down the fallback is asked first; the primary stays untouched.
+    hits.length = 0;
+    expect((await ask()).text).toBe("reply from freebie");
+    expect(hits).toEqual(["freebie"]);
+    expect(events).toHaveLength(1);
+
+    // After the cooldown the primary is tried again and recovers.
+    failures.clear();
+    clock.t += QUOTA_COOLDOWN_MS;
+    hits.length = 0;
+    expect((await ask()).text).toBe("reply from primary");
+    expect(hits).toEqual(["primary"]);
+  });
+
+  test("other server errors cool down briefly", async () => {
+    const { registry, clock, ask } = await registrySetup();
+    failures.set("primary", 500);
+    expect((await ask()).text).toBe("reply from freebie");
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + TRANSIENT_COOLDOWN_MS }]);
+  });
+
+  test("the primary is the last resort while cooling down, and success clears the cooldown", async () => {
+    const { registry, ask } = await registrySetup();
+    failures.set("primary", 429);
+    await ask();
+    failures.set("freebie", 503);
+    failures.delete("primary");
+    hits.length = 0;
+    expect((await ask()).text).toBe("reply from primary");
+    expect(hits).toEqual(["freebie", "freebie", "primary"]); // 503 is retried once by the HTTP layer
+    expect(registry.cooldowns()).toEqual([]);
+  });
+
+  test("request-shaped errors are not retried on the fallback", async () => {
+    const { events, ask } = await registrySetup();
+    failures.set("primary", 400);
+    await expect(ask()).rejects.toThrow("HTTP 400");
+    expect(hits).toEqual(["primary"]);
+    expect(events).toEqual([]);
+  });
+
+  test("a caller that gave up does not fail over", async () => {
+    const { ask } = await registrySetup();
+    const ac = new AbortController();
+    ac.abort(new Error("shutdown"));
+    await expect(ask(ac.signal)).rejects.toThrow();
+    expect(hits).not.toContain("freebie");
+  });
+
+  test("both failing surfaces the fallback's error", async () => {
+    const { ask } = await registrySetup();
+    failures.set("primary", 401);
+    failures.set("freebie", 402);
+    await expect(ask()).rejects.toThrow("HTTP 402");
+  });
+
+  test("no fallback when it is off, disabled or the same model as the primary", async () => {
+    const { repos, registry, manager, ask } = await registrySetup();
+    const primary = registry.resolve("chat");
+    expect(registry.resolveFallback(primary)?.modelId).toBe("freebie");
+    expect(registry.resolveFallback(primary)?.maxTokens).toBe(100); // slot settings carry over
+
+    await manager.pin("main", "primary", { skipProbe: true });
+    expect(registry.resolveFallback(primary)).toBeNull();
+
+    await manager.pin("free", "freebie", { skipProbe: true });
+    addProvider(repos, "free", { baseUrl: primary.provider.baseUrl, enabled: false });
+    expect(registry.resolveFallback(primary)).toBeNull();
+
+    addProvider(repos, "free", { baseUrl: primary.provider.baseUrl });
+    manager.disable();
+    expect(registry.resolveFallback(primary)).toBeNull();
+    failures.set("primary", 429);
+    await expect(ask()).rejects.toThrow("HTTP 429");
+    expect(hits).toEqual(["primary"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("sys_fallback_manage tool", () => {
+  function setup() {
+    const h = harness();
+    const repos = h.repos;
+    const { port } = makePort(repos);
+    const executor = createToolExecutor(silentLog);
+    const services = makeServices(repos, port, {
+      fallback: h.manager,
+      llm: { cooldowns: () => [{ target: "opencode-go/kimi-k2.6", until: h.clock.t + 60_000 }] } as unknown as LlmRegistry,
+    });
+    type Chat = Parameters<typeof scopeForChat>[0];
+    const ctx = (callerId: number, chat: Chat = { id: callerId, type: "private" }): ToolContext => ({
+      caller: { id: callerId, displayName: `u${callerId}`, caps: new Set(CAPABILITIES), isOwner: callerId === OWNER_ID },
+      scope: scopeForChat(chat),
+      chatTitle: "",
+      isOwnerDm: chat.type === "private" && callerId === OWNER_ID,
+      services,
+      log: silentLog,
+    });
+    const run = async (args: Record<string, unknown>, c = ctx(OWNER_ID)) => {
+      const out = await executor.execute({ id: "t", name: "sys_fallback_manage", argumentsJson: JSON.stringify(args) }, c);
+      return { ...out, json: out.isError ? null : (JSON.parse(out.content) as Record<string, unknown>) };
+    };
+    return { h, run, ctx };
+  }
+
+  test("status, refresh, set and off", async () => {
+    const { h, run } = setup();
+    const status = await run({ action: "status" });
+    expect(status.json).toMatchObject({ mode: "auto", model: null, primariesCoolingDown: [{ model: "opencode-go/kimi-k2.6" }] });
+
+    h.passing.add("opencode-go/iceman-contributor-free");
+    const refreshed = await run({ action: "refresh" });
+    expect(refreshed.json).toMatchObject({ mode: "auto", model: "opencode-go/iceman-contributor-free", usesRequestsForTraining: true });
+
+    const missing = await run({ action: "set", providerId: "opencode-go" });
+    expect(missing.isError).toBe(true);
+    expect(missing.content).toContain("providerId 和 modelId");
+
+    const failed = await run({ action: "set", providerId: "opencode-go", modelId: "kimi-k2.6" });
+    expect(failed.json).toMatchObject({ ok: false });
+    const unknown = await run({ action: "set", providerId: "ghost", modelId: "x" });
+    expect(unknown.isError).toBe(true);
+    expect(unknown.content).toContain("不存在");
+
+    h.passing.add("opencode-go/kimi-k2.6");
+    const set = await run({ action: "set", providerId: "opencode-go", modelId: "kimi-k2.6" });
+    expect(set.json).toMatchObject({ ok: true, fallback: { mode: "manual", model: "opencode-go/kimi-k2.6" } });
+
+    const off = await run({ action: "off" });
+    expect(off.json).toMatchObject({ ok: true, fallback: { mode: "off" } });
+
+    const strict = await run({ action: "refresh", allowTraining: false });
+    expect(strict.json).toMatchObject({ mode: "auto", allowTrainingModels: false });
+  });
+
+  test("only the owner, only in a private chat", async () => {
+    const { run, ctx } = setup();
+    expect((await run({ action: "status" }, ctx(7))).isError).toBe(true);
+    expect((await run({ action: "status" }, ctx(OWNER_ID, { id: -100123, type: "supergroup" }))).isError).toBe(true);
+  });
+});

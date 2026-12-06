@@ -157,6 +157,18 @@ export function makeServices(repos: Repos, port: TelegramActionPort, over: Parti
     repos,
     port,
     llm: {} as LlmRegistry,
+    fallback: {
+      status: () => ({ mode: "auto", allowTraining: true, providerId: null, modelId: null, training: null, selectedAt: null, checkedAt: null, note: "", candidates: [] }),
+      refresh: async function () {
+        return this.status();
+      },
+      pin: async function () {
+        return { state: this.status() };
+      },
+      disable: function () {
+        return { ...this.status(), mode: "off" as const };
+      },
+    },
     admins,
     verification: { passManually: async () => true },
     stickers: new StickerService(repos, port, silentLog),

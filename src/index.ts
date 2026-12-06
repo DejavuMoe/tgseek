@@ -10,11 +10,12 @@ import { recorder } from "./bot/middlewares/recorder";
 import { StickerService } from "./bot/stickers";
 import { VerificationService } from "./bot/verification";
 import { VerifyPool } from "./bot/verify-pool";
-import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
+import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, SEED_PROVIDER_ID, seedDefaults } from "./config";
 import { closeDatabase, openDatabase } from "./db/client";
 import { migrate } from "./db/migrations";
 import { createRepos } from "./db/repo";
 import { DigestService } from "./features/digest";
+import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
 import { JobRunner } from "./scheduler/job-runner";
@@ -81,6 +82,16 @@ async function main(): Promise<void> {
   // ---- services -------------------------------------------------------------
   const port = new TelegramActionPort(bot.api, repos, log.child({ mod: "port" }), () => identity);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
+  const fallback = new FallbackManager({
+    repos,
+    llm,
+    preferredProviderId: SEED_PROVIDER_ID,
+    log: log.child({ mod: "fallback" }),
+    notifyOwner: async (html) => {
+      await port.sendHtml(config.ownerId, html, { record: false });
+    },
+  });
+  llm.onFallback = (e) => fallback.reportFallbackUsed(e);
   const admins = new AdminCache(port, log.child({ mod: "admins" }));
   const auth = new AuthService(repos, admins, config.ownerId);
   const pool = new VerifyPool(
@@ -110,6 +121,7 @@ async function main(): Promise<void> {
     repos,
     port,
     llm,
+    fallback,
     admins,
     verification,
     stickers,
@@ -181,6 +193,7 @@ async function main(): Promise<void> {
     log.info("shutdown requested", { signal, inflight: tasks.size });
     runner.stop();
     scheduler.stop();
+    fallback.stop();
     pool.stop();
     const polling = bot.isRunning() ? bot.stop().catch((err) => log.warn("bot.stop failed", { err })) : Promise.resolve();
     const drained = await tasks.drain(INFLIGHT_GRACE_MS);
@@ -203,6 +216,7 @@ async function main(): Promise<void> {
 
   runner.start();
   scheduler.start();
+  fallback.start(); // first discovery shortly after start, then daily
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
     await bot.start({

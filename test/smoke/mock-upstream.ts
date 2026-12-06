@@ -3,13 +3,35 @@
  * test (scripts/smoke.sh). Not used by unit tests.
  *
  *   POST /_enqueue        push a Telegram update served by getUpdates
- *   GET  /_count?method=sendMessage&chat_id=1000   count recorded calls
+ *   POST /_fail           {"model":"mock-model","status":429} makes that model fail; status 0 clears
+ *   GET  /_count?method=sendMessage&chat_id=1000   count recorded calls (any extra
+ *                         query parameter must match the recorded body field)
  *   GET  /_calls          dump recorded calls
+ *   GET  /v1/models       OpenCode-style listing: a paid primary and a free fallback
  */
 type Call = { method: string; body: Record<string, unknown> };
 
 const calls: Call[] = [];
 const updates: Array<Record<string, unknown>> = [];
+const failing = new Map<string, number>();
+
+const price = (n: number) => ({ text: { input: { price: n }, output: { price: n } } });
+const MODELS = {
+  object: "list",
+  data: [
+    { id: "mock-model", object: "model", type: "chat", capabilities: { tools: { supported: true } }, cost: price(1), api: { "chat-completions": {} } },
+    { id: "mock-embed", object: "model", type: "embedding", cost: price(0), api: { embeddings: {} } },
+    {
+      id: "mock-free",
+      object: "model",
+      type: "chat",
+      capabilities: { tools: { supported: true } },
+      cost: price(0),
+      api: { "chat-completions": {} },
+      go: { training: false, zdr: true, limited_regions: false },
+    },
+  ],
+};
 let nextMessageId = 1000;
 
 const BOT = { id: 999, is_bot: true, first_name: "tgseek", username: "tgseek_smoke_bot", can_join_groups: true, can_read_all_group_messages: true, supports_inline_queries: false };
@@ -69,13 +91,31 @@ async function telegram(method: string, body: Record<string, unknown>): Promise<
   }
 }
 
+type ChatMessage = { role?: string; content?: unknown };
+
 function llm(body: Record<string, unknown>): Response {
-  const json = (body.response_format as { type?: string } | undefined)?.type === "json_object";
-  const content = json
-    ? JSON.stringify({ question: "如果明天是星期三，那么今天是星期几？", options: ["星期二", "星期四", "星期一", "星期五"], answerIndex: 0 })
-    : "<b>pong</b> 来自 mock 模型";
-  calls.push({ method: "llm", body: { json, model: body.model } });
-  return Response.json({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+  const model = String(body.model);
+  const status = failing.get(model);
+  calls.push({ method: "llm", body: { json: (body.response_format as { type?: string } | undefined)?.type === "json_object", model, failed: status ?? 0 } });
+  if (status) return Response.json({ error: { message: "mock quota exceeded" } }, { status });
+
+  const usage = { prompt_tokens: 1, completion_tokens: 1 };
+  const messages = (body.messages as ChatMessage[] | undefined) ?? [];
+  const probing = ((body.tools as Array<{ function?: { name?: string } }> | undefined) ?? []).some((t) => t.function?.name === "ping_probe");
+  if (probing && !messages.some((m) => m.role === "tool")) {
+    // Connectivity probe, step 2: call the tool with the nonce from the prompt.
+    const last = messages.at(-1)?.content;
+    const nonce = /nonce "([^"]+)"/.exec(typeof last === "string" ? last : "")?.[1] ?? "";
+    const call = { id: "call_probe", type: "function", function: { name: "ping_probe", arguments: JSON.stringify({ nonce }) } };
+    return Response.json({ choices: [{ message: { role: "assistant", content: null, tool_calls: [call] }, finish_reason: "tool_calls" }], usage });
+  }
+  const content =
+    (body.response_format as { type?: string } | undefined)?.type === "json_object"
+      ? JSON.stringify({ question: "如果明天是星期三，那么今天是星期几？", options: ["星期二", "星期四", "星期一", "星期五"], answerIndex: 0 })
+      : probing
+        ? "DONE"
+        : `<b>pong</b> 来自 mock 模型 ${model}`;
+  return Response.json({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }], usage });
 }
 
 Bun.serve({
@@ -88,14 +128,21 @@ Bun.serve({
       updates.push(body);
       return Response.json({ queued: updates.length });
     }
+    if (url.pathname === "/_fail") {
+      const status = Number(body.status ?? 0);
+      if (status) failing.set(String(body.model), status);
+      else failing.delete(String(body.model));
+      return Response.json({ failing: Object.fromEntries(failing) });
+    }
     if (url.pathname === "/_calls") return Response.json(calls);
     if (url.pathname === "/_count") {
       const method = url.searchParams.get("method");
-      const chatId = url.searchParams.get("chat_id");
-      const n = calls.filter((c) => c.method === method && (chatId === null || String(c.body.chat_id) === chatId)).length;
+      const fields = [...url.searchParams].filter(([k]) => k !== "method");
+      const n = calls.filter((c) => c.method === method && fields.every(([k, v]) => String(c.body[k]) === v)).length;
       return new Response(String(n));
     }
     if (url.pathname.endsWith("/chat/completions")) return llm(body);
+    if (req.method === "GET" && url.pathname.endsWith("/v1/models")) return Response.json(MODELS);
     const m = /^\/bot[^/]+\/(\w+)$/.exec(url.pathname);
     if (m?.[1]) return telegram(m[1], body);
     return new Response("not found", { status: 404 });
