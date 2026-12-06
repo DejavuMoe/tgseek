@@ -2,7 +2,7 @@ import { Cron } from "croner";
 import { escapeHtml } from "../bot/format";
 import type { TelegramActionPort } from "../bot/action-port";
 import type { Repos } from "../db/repo";
-import type { NewJob, ScheduledJob } from "../db/repo/jobs";
+import type { JobPatch, NewJob, ScheduledJob } from "../db/repo/jobs";
 import type { Logger } from "../logger";
 import type { TaskTracker } from "../util/tasks";
 import { type CurfewAction, type JobOutcome, JobPermanentError, type JobRunner } from "./job-runner";
@@ -18,6 +18,8 @@ export const MISSED_ONE_SHOT_GRACE_MS = 6 * 3_600_000;
 /** Job lifecycle operations offered to tools (`job_manage`). */
 export interface JobControl {
   create(job: NewJob): ScheduledJob;
+  /** Changes a job in place and reschedules it (§7.8.1). */
+  update(id: string, patch: JobPatch): Promise<ScheduledJob | null>;
   setEnabled(id: string, enabled: boolean): Promise<ScheduledJob | null>;
   remove(id: string): Promise<boolean>;
   runNow(id: string): boolean;
@@ -70,6 +72,20 @@ export class JobScheduler implements JobControl {
     const job = this.deps.repos.jobs.create(input);
     this.schedule(job);
     return job;
+  }
+
+  async update(id: string, patch: JobPatch): Promise<ScheduledJob | null> {
+    const before = this.deps.repos.jobs.get(id);
+    if (!before) return null;
+    const moved = patch.targetChatId !== undefined && patch.targetChatId !== before.targetChatId;
+    // A curfew that moves or changes its window first lifts the lock it holds.
+    if (before.jobKind === "mod_curfew" && (moved || patch.params !== undefined)) {
+      this.unschedule(id);
+      await this.releaseCurfew(before);
+    }
+    const after = this.deps.repos.jobs.update(id, moved && patch.state === undefined ? { ...patch, state: {} } : patch);
+    if (after) this.schedule(after);
+    return after;
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<ScheduledJob | null> {

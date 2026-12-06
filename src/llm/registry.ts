@@ -114,6 +114,22 @@ export class LlmRegistry implements LlmClient {
     return { ...primary, provider, modelId: state.modelId };
   }
 
+  /**
+   * The model a slot answers with right now, for the bot's self-description:
+   * model id only (never provider URLs or keys), noting a fallback that is
+   * standing in while the primary cools down. Null when the slot is unusable.
+   */
+  describeSlot(slot: ModelSlotName): string | null {
+    try {
+      const primary = this.resolve(slot);
+      const cooling = (this.cooldownUntil.get(`${primary.provider.id}/${primary.modelId}`) ?? 0) > this.now();
+      const fallback = cooling ? this.resolveFallback(primary) : null;
+      return fallback ? `${primary.modelId}（暂时由备用模型 ${fallback.modelId} 顶班）` : primary.modelId;
+    } catch {
+      return null;
+    }
+  }
+
   /** Primaries currently cooling down after a failure (for the owner's status view). */
   cooldowns(): Array<{ target: string; until: number }> {
     const now = this.now();

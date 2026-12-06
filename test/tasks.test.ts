@@ -6,7 +6,7 @@ import type { ToolContext, ToolServices } from "../src/tools/types";
 import type { DigestRequest } from "../src/features/digest";
 import { FetchError } from "../src/web/fetch";
 import { BlockedUrlError } from "../src/web/ssrf";
-import { FakeApi, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { BOT, FakeApi, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
 
 const CHANNEL_ID = -100555;
 const GROUP: Scope = scopeForChat({ id: GROUP_ID, type: "supergroup" });
@@ -15,10 +15,12 @@ const OWNER_DM: Scope = scopeForChat({ id: OWNER_ID, type: "private" });
 function world(over: Partial<ToolServices> = {}) {
   const repos = freshRepos();
   const fake = new FakeApi();
+  // The bot is an admin (with posting rights) wherever it was added.
+  fake.admins = [{ id: BOT.id, status: "administrator" }];
   const { port } = makePort(repos, fake);
   repos.settings.ensureChat(GROUP_ID, "supergroup", "测试群");
   repos.settings.ensureChat(OWNER_ID, "private", "主人");
-  repos.settings.ensureChat(CHANNEL_ID, "channel", "测试频道");
+  repos.settings.ensureChat(CHANNEL_ID, "channel", "测试频道", "testchan");
   const admins = new AdminCache(port, silentLog);
   const digests: DigestRequest[] = [];
   const services = makeServices(repos, port, {
@@ -52,7 +54,9 @@ describe("digest_generate", () => {
   test("members digest their own group; cross-chat sources are owner-only", async () => {
     const w = world();
     const member = w.ctxFor(7, ["chat", "task"]);
-    const r = await w.call("digest_generate", member, { hours: 168, focus: "技术讨论", sourceChatId: CHANNEL_ID, postToChatId: OWNER_ID });
+    expect((await w.call("digest_generate", member, { source: CHANNEL_ID })).content).toContain("只有主人");
+    expect((await w.call("digest_generate", member, { postTo: OWNER_ID })).content).toContain("只有主人");
+    const r = await w.call("digest_generate", member, { hours: 168, focus: "技术讨论", source: "测试群" });
     expect(r.data).toMatchObject({ posted: true, postedTo: GROUP_ID, messageCount: 42 });
     expect(w.digests[0]).toMatchObject({ sourceChatId: GROUP_ID, hours: 168, instruction: "技术讨论" });
     const sent = w.fake.callsOf("sendMessage")[0]!;
@@ -61,11 +65,17 @@ describe("digest_generate", () => {
     expect(sent.args[2]).toMatchObject({ link_preview_options: { is_disabled: true } });
 
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
-    expect((await w.call("digest_generate", owner, { sourceChatId: CHANNEL_ID })).data.postedTo).toBe(OWNER_ID);
+    expect((await w.call("digest_generate", owner, { source: CHANNEL_ID })).data.postedTo).toBe(OWNER_ID);
     expect(w.digests[1]?.sourceChatId).toBe(CHANNEL_ID);
-    expect((await w.call("digest_generate", owner, {})).content).toContain("sourceChatId");
-    expect((await w.call("digest_generate", owner, { sourceChatId: OWNER_ID })).content).toContain("只能汇总群组或频道");
-    expect((await w.call("digest_generate", owner, { sourceChatId: -100404 })).content).toContain("还不认识");
+    // People name chats, not -100 ids.
+    expect((await w.call("digest_generate", owner, { source: "@TestChan", postTo: "测试群" })).data).toMatchObject({ postedTo: GROUP_ID, source: expect.stringContaining("@testchan") });
+    expect(w.digests[2]?.sourceChatId).toBe(CHANNEL_ID);
+    expect((await w.call("digest_generate", owner, {})).content).toContain("source");
+    expect((await w.call("digest_generate", owner, { source: OWNER_ID })).content).toContain("只能汇总群组或频道");
+    w.fake.handlers.getChat = (id) => {
+      throw Object.assign(new Error("chat not found"), { error_code: 400, description: `Bad Request: chat not found (${String(id)})` });
+    };
+    expect((await w.call("digest_generate", owner, { source: -100404 })).content).toContain("Telegram 上找不到");
   });
 
   test("reports quiet windows without posting", async () => {
@@ -88,7 +98,7 @@ describe("channel_publish", () => {
     const w = world();
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
     const r = await w.call("channel_publish", owner, {
-      channelId: CHANNEL_ID,
+      channel: "https://t.me/testchan",
       html: "<b>公告</b>\n<blockquote expandable>很长的细节</blockquote>",
       linkPreview: { url: "https://example.com/post", preferLargeMedia: true, showAboveText: true },
       silent: true,
@@ -106,10 +116,32 @@ describe("channel_publish", () => {
   test("non-owners need task in the channel itself", async () => {
     const w = world();
     const member = w.ctxFor(7, ["chat", "task"]);
-    expect((await w.call("channel_publish", member, { channelId: CHANNEL_ID, html: "hi" })).content).toContain("没有 task 权限");
+    expect((await w.call("channel_publish", member, { channel: CHANNEL_ID, html: "hi" })).content).toContain("没有 task 权限");
     w.repos.acl.grant(`channel:${CHANNEL_ID}`, "user", "7", ["task"], OWNER_ID);
-    expect((await w.call("channel_publish", member, { channelId: CHANNEL_ID, html: "hi" })).data.ok).toBe(true);
-    expect((await w.call("channel_publish", member, { channelId: GROUP_ID, html: "hi" })).content).toContain("不是频道");
+    expect((await w.call("channel_publish", member, { channel: "@testchan", html: "hi" })).data.ok).toBe(true);
+    expect((await w.call("channel_publish", member, { channel: GROUP_ID, html: "hi" })).content).toContain("不是频道");
+    // Non-owners never trigger Telegram lookups for chats the bot does not know.
+    w.fake.publicChats.set("elsewhere", { id: -100777, type: "channel", title: "别处", username: "elsewhere" });
+    expect((await w.call("channel_publish", member, { channel: "@elsewhere", html: "hi" })).content).toContain("不认识");
+    expect(w.fake.callsOf("getChat").length).toBe(0);
+  });
+
+  test("the owner can name a public channel the bot has never seen; posting needs admin rights there", async () => {
+    const w = world();
+    const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
+    w.fake.publicChats.set("dejavublog", { id: -100888, type: "channel", title: "Dejavu Blog", username: "dejavuBlog" });
+    w.fake.memberStatus.set(BOT.id, "left");
+    w.fake.admins = [];
+    const refused = await w.call("channel_publish", owner, { channel: "@dejavuBlog", html: "hi" });
+    expect(refused.content).toContain("本鲸不在「Dejavu Blog」");
+    // The lookup is cached with its @username and membership.
+    expect(w.repos.settings.findByUsername("DEJAVUBLOG")).toMatchObject({ chatId: -100888, isMember: false, username: "dejavuBlog" });
+
+    w.fake.admins = [{ id: BOT.id, status: "administrator" }];
+    const ok = await w.call("channel_publish", owner, { channel: "t.me/dejavuBlog/42", html: "hi" });
+    expect(ok.data).toMatchObject({ ok: true, channelId: -100888 });
+    expect(w.repos.settings.getChat(-100888)?.isMember).toBe(true);
+    expect((await w.call("channel_publish", owner, { channel: "https://t.me/+AbCdEf", html: "hi" })).content).toContain("邀请链接");
   });
 });
 

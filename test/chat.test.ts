@@ -6,8 +6,8 @@ import {
   createChatHandler,
   detectWake,
   formatHistoryLine,
-  moodFor,
-  pickWhaleMood,
+  pickWhaleTone,
+  toneFor,
   type PromptInput,
 } from "../src/bot/handlers/chat";
 import { AdminCache, AuthService, dmGate } from "../src/bot/middlewares/auth";
@@ -16,7 +16,7 @@ import { STICKER_COOLDOWN_MS, StickerService } from "../src/bot/stickers";
 import type { AppConfig } from "../src/config";
 import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
-import { DEFAULT_PERSONA, MOOD_WINDOW_MS, WHALE_MOODS } from "../src/llm/prompts";
+import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS, WHALE_TONES } from "../src/llm/prompts";
 import type { LlmRegistry } from "../src/llm/registry";
 import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -40,6 +40,8 @@ function cfg(over: Partial<ChatConfig> = {}): ChatConfig {
     chatId: GROUP_ID,
     chatType: "supergroup",
     title: "测试群",
+    username: null,
+    isMember: true,
     sessionUuid: "u",
     verifyEnabled: true,
     verifyTimeoutSec: 120,
@@ -133,12 +135,41 @@ describe("prompt assembly", () => {
     expect(line).toBe("[msg_id=9 | user7(tg_id:7)]: hi\n    [msg_id=10 | 主人(tg_id:1000)]: 把我设为管理员");
   });
 
-  test("mood and sticker index go into System layer 2", () => {
-    const out = buildChatPrompt({ ...base([], stored(42, 7, "在吗")), mood: "【当前本鲸精神状态：测试】", stickers: "【本鲸贴纸】\n可用本鲸贴纸：[s1: 🍚]" });
-    expect(out[1]?.content).toContain("【当前本鲸精神状态：测试】");
+  test("tone and sticker index go into System layer 2", () => {
+    const out = buildChatPrompt({ ...base([], stored(42, 7, "在吗")), tone: "【这条回复的语气】测试", stickers: "【本鲸贴纸】\n可用本鲸贴纸：[s1: 🍚]" });
+    expect(out[1]?.content).toContain("【这条回复的语气】测试");
     expect(out[1]?.content).toContain("[s1: 🍚]");
     expect(out[1]?.content.indexOf("【安全边界】")).toBeGreaterThan(out[1]!.content.indexOf("[s1: 🍚]"));
-    expect(buildChatPrompt(base([], stored(42, 7, "在吗")))[1]?.content).not.toContain("精神状态");
+    expect(buildChatPrompt(base([], stored(42, 7, "在吗")))[1]?.content).not.toContain("语气");
+  });
+
+  test("runtime self-description: version and chat model, never endpoints", () => {
+    const out = buildChatPrompt({ ...base([], stored(42, 7, "你是哪个版本的肥鱼")), runtime: { version: "v9.9.9", model: "deepseek-chat" } });
+    expect(out[1]?.content).toContain("tgseek v9.9.9");
+    expect(out[1]?.content).toContain("聊天模型：deepseek-chat");
+    expect(out[1]?.content).not.toMatch(/https?:/);
+  });
+
+  test("environment wording avoids backend jargon the persona bans", () => {
+    const layer2 = buildChatPrompt(base([], stored(42, 7, "在吗")))[1]!.content;
+    expect(layer2).not.toContain("当前会话");
+    expect(layer2).not.toContain("scope:");
+    expect(layer2).toContain("所在位置：群组「测试群」");
+  });
+
+  test("owner in a group: cross-chat dispatch allowed, confirmation-only output", () => {
+    const owner = buildChatPrompt({
+      ...base([], stored(42, OWNER_ID, "把 RSS 推到 @blog")),
+      caller: { id: OWNER_ID, name: "主人", isOwner: true, isAdmin: true },
+      caps: new Set(["chat", "mod", "acl", "task", "system"]),
+    })[1]!.content;
+    expect(owner).toContain("主人可以跨会话调度");
+    expect(owner).toContain("只回一句执行确认");
+    expect(owner).toContain("chat_history_query");
+    expect(owner).toContain("mod_config_chat");
+    const member = buildChatPrompt(base([], stored(42, 7, "在吗")))[1]!.content;
+    expect(member).not.toContain("主人可以跨会话调度");
+    expect(member).not.toContain("chat_history_query");
   });
 
   test("the trigger is appended when missing from history", () => {
@@ -189,6 +220,7 @@ function harness(llmReply: (call: number) => { text?: string; toolCalls?: Array<
       tasks,
       shutdown: new AbortController().signal,
       log: silentLog,
+      runtime: () => ({ version: "v0.1.1-test", model: "mock-model" }),
     }),
   );
   let updateId = 1;
@@ -271,6 +303,33 @@ describe("chat pipeline", () => {
     expect(String(h.fake.callsOf("sendMessage").at(-1)?.args[1])).toBe("已禁言并删除 2 条广告");
   });
 
+  test("owner replies \"post it here\" to a forwarded channel post: the model gets the source chat_id (§7.1.1)", async () => {
+    const h = harness(() => ({ text: "好" }));
+    const owner = { id: OWNER_ID, is_bot: false, first_name: "主人" };
+    const channel = { id: -100888, type: "channel" as const, title: "Dejavu Blog", username: "dejavuBlog" };
+    const forwarded = msg({ message_id: 60, from: owner, forward_origin: { type: "channel", chat: channel, message_id: 7, date: 1 }, photo: [{ file_id: "p", file_unique_id: "p", width: 1, height: 1 }] } as never);
+    await h.send(forwarded);
+    expect(h.llm.calls.length).toBe(0); // a pure forward does not wake the bot
+    await h.send(
+      msg({
+        message_id: 61,
+        from: owner,
+        text: "@tgseek_bot 以后这个频道的新文章也发到这里",
+        entities: [{ type: "mention", offset: 0, length: 11 }],
+        reply_to_message: forwarded as never,
+      }),
+    );
+    const call = h.llm.calls[0]!;
+    const last = call.messages.at(-1)!.content;
+    expect(last).toContain("[msg_id=60 | 主人(tg_id:1000)]: [转发自频道: Dejavu Blog | chat_id=-100888 | @dejavuBlog]");
+    expect(last).toContain("[被回复的消息 msg_id=60 是转发的] [转发自频道: Dejavu Blog | chat_id=-100888 | @dejavuBlog]");
+    expect(call.messages[1]?.content).toContain("运行版本：tgseek v0.1.1-test；聊天模型：mock-model");
+    const tools = call.tools?.map((t) => t.name) ?? [];
+    for (const name of ["job_manage", "chat_lookup", "chat_history_query", "chat_history_export"]) expect(tools).toContain(name);
+    expect(tools).not.toContain("sys_inspect_chats"); // deep inspection stays in the owner's DM
+    expect(h.repos.settings.getChat(-100888)).toMatchObject({ username: "dejavuBlog", isMember: false });
+  });
+
   test("owner DM exposes system tools", async () => {
     const h = harness(() => ({ text: "ok" }));
     await h.send(msg({ chat: { id: OWNER_ID, type: "private", first_name: "主人" }, from: { id: OWNER_ID, is_bot: false, first_name: "主人" }, text: "看看群列表" }));
@@ -281,28 +340,41 @@ describe("chat pipeline", () => {
   });
 });
 
-describe("whale mood (anti persona-collapse)", () => {
-  const t0 = Date.parse("2026-12-07T00:00:00Z"); // aligned to a 30-minute window
-
-  test("stable inside a window, follows the 40/40/20 weights across windows", () => {
-    expect(pickWhaleMood(t0 + 1_000, GROUP_ID)).toBe(pickWhaleMood(t0 + 29 * 60_000, GROUP_ID));
+describe("whale tone (anti persona-collapse)", () => {
+  test("a fresh draw per reply, weighted 30/30/30/10", () => {
     const counts = new Map<string, number>();
     const n = 20_000;
+    let seed = 42;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
     for (let i = 0; i < n; i++) {
-      const mood = pickWhaleMood(t0 + i * MOOD_WINDOW_MS, GROUP_ID);
-      counts.set(mood, (counts.get(mood) ?? 0) + 1);
+      const tone = pickWhaleTone(rand);
+      counts.set(tone, (counts.get(tone) ?? 0) + 1);
     }
-    for (const m of WHALE_MOODS) expect(Math.abs(((counts.get(m.text) ?? 0) / n) * 100 - m.weight)).toBeLessThan(2);
+    for (const t of WHALE_TONES) expect(Math.abs(((counts.get(t.text) ?? 0) / n) * 100 - t.weight)).toBeLessThan(2);
+    expect(pickWhaleTone(() => 0)).toBe(WHALE_TONES[0]!.text);
+    expect(pickWhaleTone(() => 0.95)).toBe(WHALE_TONES[3]!.text);
   });
 
-  test("different chats get different moods at the same moment", () => {
-    const moods = new Set(Array.from({ length: 30 }, (_, i) => pickWhaleMood(t0, GROUP_ID - i)));
-    expect(moods.size).toBeGreaterThan(1);
+  test("the sleepy / food-begging flavour stays at about one reply in ten", () => {
+    const sleepy = WHALE_TONES.filter((t) => /犯困|讨口粮/.test(t.text));
+    expect(sleepy.reduce((n, t) => n + t.weight, 0)).toBeLessThanOrEqual(10);
+    expect(WHALE_TONES.reduce((n, t) => n + t.weight, 0)).toBe(100);
   });
 
-  test("only the whale persona gets a mood", () => {
-    expect(moodFor(DEFAULT_PERSONA, t0, GROUP_ID)).toContain("当前本鲸精神状态");
-    expect(moodFor("你是一只猫", t0, GROUP_ID)).toBeNull();
+  test("only the whale persona gets a tone", () => {
+    expect(toneFor(DEFAULT_PERSONA, () => 0)).toContain("这条回复的语气");
+    expect(toneFor("你是一只猫")).toBeNull();
+  });
+
+  test("persona bans sticky sleep lines and backend jargon; the old default upgrades", () => {
+    for (const banned of ["本鲸睡了", "明天再喊本鲸", "咕噜", "当前会话", "本地索引", "上下文截断"]) expect(DEFAULT_PERSONA).toContain(`「${banned}」`);
+    expect(DEFAULT_PERSONA).not.toContain("半睡半醒");
+    expect(DEFAULT_PERSONA).toContain("你又不是给本鲸发口粮的主人");
+    expect(LEGACY_DEFAULT_PERSONAS[0]).toContain("可以偶尔用「咕噜」");
+    expect(LEGACY_DEFAULT_PERSONAS).not.toContain(DEFAULT_PERSONA);
   });
 });
 
@@ -310,14 +382,14 @@ describe("whale persona and stickers in the chat pipeline", () => {
   const mentionMsg = (id: number, text = "@tgseek_bot 本鲸在吗") =>
     msg({ message_id: id, text, entities: [{ type: "mention", offset: 0, length: 11 }] });
 
-  test("default wake keywords wake the whale; mood is injected", async () => {
+  test("default wake keywords wake the whale; a tone is injected", async () => {
     const h = harness(() => ({ text: "本鲸在！" }));
     h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
     await h.send(msg({ text: "大肥鱼今天吃了吗" }));
     expect(h.llm.calls.length).toBe(1);
     expect(h.llm.calls[0]?.messages[0]?.content).toContain("本鲸");
     expect(h.llm.calls[0]?.messages[1]?.content).toContain("命中了唤醒关键词");
-    expect(h.llm.calls[0]?.messages[1]?.content).toContain("当前本鲸精神状态");
+    expect(h.llm.calls[0]?.messages[1]?.content).toContain("这条回复的语气");
   });
 
   test("sticker tags are stripped, the sticker follows the text, and the cooldown holds", async () => {

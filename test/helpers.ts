@@ -4,7 +4,7 @@ import { StickerService } from "../src/bot/stickers";
 import { openDatabase } from "../src/db/client";
 import { migrate } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
-import type { NewJob } from "../src/db/repo/jobs";
+import type { JobPatch, NewJob } from "../src/db/repo/jobs";
 import type { LlmRegistry } from "../src/llm/registry";
 import type { LlmClient, LlmGenerateParams, LlmGenerateResult } from "../src/llm/types";
 import { Logger, setLogSink } from "../src/logger";
@@ -53,6 +53,10 @@ export class FakeApi {
       { file_id: "F3", file_unique_id: "U3", emoji: "😴", type: "regular", width: 512, height: 512, is_animated: false, is_video: false },
     ],
   };
+  /** getChat answers for "@username" lookups (public chats the bot may not be in). */
+  publicChats = new Map<string, { id: number; type: string; title: string; username: string }>();
+  /** Documents sent with sendDocument: file name and decoded UTF-8 content. */
+  documents: Array<{ chatId: number; filename: string; content: string; caption?: string }> = [];
   handlers: Partial<Record<string, (...args: unknown[]) => unknown>> = {};
 
   readonly api: TelegramApi;
@@ -81,7 +85,14 @@ export class FakeApi {
       unbanChatMember: record("unbanChatMember", () => true),
       approveChatJoinRequest: record("approveChatJoinRequest", () => true),
       declineChatJoinRequest: record("declineChatJoinRequest", () => true),
-      getChat: record("getChat", (chatId) => ({ id: chatId, type: "supergroup", permissions: self.defaultPermissions })),
+      getChat: record("getChat", (chatId) => {
+        if (typeof chatId === "string") {
+          const hit = self.publicChats.get(chatId.replace(/^@/, "").toLowerCase());
+          if (!hit) throw Object.assign(new Error("Bad Request: chat not found"), { error_code: 400, description: "Bad Request: chat not found" });
+          return { ...hit };
+        }
+        return { id: chatId, type: "supergroup", permissions: self.defaultPermissions };
+      }),
       getChatMember: record("getChatMember", (_chatId, userId) => {
         const admin = self.admins.find((a) => a.id === userId);
         return { status: admin?.status ?? self.memberStatus.get(userId as number) ?? "member", user: { id: userId } };
@@ -95,6 +106,16 @@ export class FakeApi {
       setChatPermissions: record("setChatPermissions", (_chatId, permissions) => {
         self.defaultPermissions = permissions as typeof self.defaultPermissions;
         return true;
+      }),
+      sendDocument: record("sendDocument", async (chatId, file, other) => {
+        const f = file as { filename?: string; toRaw(): Promise<Uint8Array | AsyncIterable<Uint8Array>> };
+        const raw = await f.toRaw();
+        const chunks: Uint8Array[] = [];
+        if (raw instanceof Uint8Array) chunks.push(raw);
+        else for await (const c of raw) chunks.push(c);
+        const content = new TextDecoder().decode(Buffer.concat(chunks));
+        self.documents.push({ chatId: chatId as number, filename: f.filename ?? "", content, caption: (other as { caption?: string })?.caption });
+        return { message_id: self.nextMessageId++, chat: { id: chatId }, date: Math.floor(Date.now() / 1000), document: { file_name: f.filename } };
       }),
       sendSticker: record("sendSticker", (chatId, sticker) => ({
         message_id: self.nextMessageId++,
@@ -134,6 +155,9 @@ export class RepoJobs implements JobControl {
   constructor(private readonly repos: Repos) {}
   create(job: NewJob) {
     return this.repos.jobs.create(job);
+  }
+  async update(id: string, patch: JobPatch) {
+    return this.repos.jobs.update(id, patch);
   }
   async setEnabled(id: string, enabled: boolean) {
     this.repos.jobs.setEnabled(id, enabled);

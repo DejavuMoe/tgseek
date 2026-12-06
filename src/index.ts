@@ -216,6 +216,7 @@ async function main(): Promise<void> {
     tasks,
     shutdown: shutdown.signal,
     log: log.child({ mod: "chat" }),
+    runtime: () => ({ version: APP_VERSION, model: llm.describeSlot("chat") }),
   }));
   bot.catch((err) => log.error("unhandled update error", { updateId: err.ctx.update.update_id, err: err.error }));
 
