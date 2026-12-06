@@ -9,6 +9,9 @@ export type AnyToolSpec = ToolSpec<any>;
 
 const MAX_RESULT_CHARS = 6000;
 
+/** Highest delivery phase whose tools are live (Phase 2/3 shipped in v0.1.0). */
+export const ACTIVE_PHASE = 3;
+
 function summarizeIssues(error: z.ZodError): string {
   return error.issues
     .slice(0, 6)
@@ -42,7 +45,7 @@ export class ToolExecutor {
   }
 
   isVisible(spec: AnyToolSpec, ctx: ToolContext): boolean {
-    if (spec.phase !== 1) return false;
+    if (spec.phase > ACTIVE_PHASE) return false;
     if (!spec.scopes.includes(ctx.scope.type)) return false;
     if (spec.ownerDmOnly && !ctx.isOwnerDm) return false;
     if (!spec.anyOf.some((c) => ctx.caller.caps.has(c))) return false;
@@ -53,18 +56,28 @@ export class ToolExecutor {
     return [...this.byName.values()].filter((s) => this.isVisible(s, ctx));
   }
 
-  getVisibleTools(ctx: ToolContext): JsonSchemaTool[] {
-    return this.visibleSpecs(ctx).map((s) => ({
-      name: s.name,
-      description: s.description,
-      parameters: this.jsonSchemaOf(s),
-    }));
+  visibleNames(ctx: ToolContext): string[] {
+    return this.visibleSpecs(ctx).map((s) => s.name);
   }
 
-  runner(ctx: ToolContext): ToolRunner {
+  getVisibleTools(ctx: ToolContext, allow?: ReadonlySet<string>): JsonSchemaTool[] {
+    return this.visibleSpecs(ctx)
+      .filter((s) => !allow || allow.has(s.name))
+      .map((s) => ({
+        name: s.name,
+        description: s.description,
+        parameters: this.jsonSchemaOf(s),
+      }));
+  }
+
+  /** Tools for one conversation turn or job run; `allow` further narrows them (a job's frozen tool set). */
+  runner(ctx: ToolContext, allow?: ReadonlySet<string>): ToolRunner {
     return {
-      definitions: () => this.getVisibleTools(ctx),
-      run: (call) => this.execute(call, ctx),
+      definitions: () => this.getVisibleTools(ctx, allow),
+      run: (call) =>
+        allow && !allow.has(call.name)
+          ? Promise.resolve({ content: `工具 ${call.name} 不在本任务允许的范围内。`, isError: true })
+          : this.execute(call, ctx),
     };
   }
 

@@ -1,22 +1,43 @@
 # syntax=docker/dockerfile:1
 
-# Stage 1: build a single static-ish binary on Debian 13 (Trixie)
-FROM oven/bun:1-debian AS builder
+# Toolchain versions (bun, pnpm) come from mise.toml, shared with development and CI.
+ARG MISE_VERSION=2026.12.4
+
+# Stage 1: runs on the build machine's own architecture and cross-compiles the
+# single binary for the target one, so multi-arch builds need no emulation.
+FROM --platform=$BUILDPLATFORM jdxcode/mise:${MISE_VERSION}-debian AS builder
+ARG TARGETARCH
+# Git commit embedded in the binary (`tgseek --version`); set by CI.
+ARG REVISION=""
 WORKDIR /build
 
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
+COPY mise.toml ./
+RUN mise trust ./mise.toml && mise install bun pnpm
+
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --prod
 
 COPY tsconfig.json ./
 COPY src ./src
 
-RUN mkdir -p /out /data && \
-    bun build ./src/index.ts --compile --minify --sourcemap --outfile /out/tgseek && \
+RUN case "${TARGETARCH:-amd64}" in \
+      amd64) target=bun-linux-x64 ;; \
+      arm64) target=bun-linux-arm64 ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    mkdir -p /out /data && \
+    bun build ./src/index.ts --compile --target="$target" --minify --sourcemap \
+      --define "__TGSEEK_REVISION__=\"${REVISION}\"" --outfile /out/tgseek && \
     chown -R 65532:65532 /data
 
 # Stage 2: distroless Debian 13 runtime (glibc + libstdc++ + ca-certificates + tzdata, no shell)
 FROM gcr.io/distroless/cc-debian13:nonroot
 WORKDIR /app
+
+LABEL org.opencontainers.image.title="tgseek" \
+      org.opencontainers.image.description="Telegram agent bot: AI join verification, natural-language moderation, scheduled digests and jobs, scoped RBAC and per-group memory." \
+      org.opencontainers.image.source="https://github.com/DejavuMoe/tgseek" \
+      org.opencontainers.image.licenses="Apache-2.0"
 
 COPY --from=builder --chown=65532:65532 /data /data
 COPY --from=builder /out/tgseek /app/tgseek

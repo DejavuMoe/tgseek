@@ -160,9 +160,22 @@ CREATE TABLE IF NOT EXISTS stickers (
 );
 `;
 
-const MIGRATIONS: readonly Migration[] = [
+/**
+ * v3 (Phase 2/3): structured job parameters, run state (dedupe sets, curfew
+ * snapshots) and a consecutive-failure counter. Additive only.
+ */
+const V3_JOB_STATE = `
+ALTER TABLE scheduled_jobs ADD COLUMN title TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduled_jobs ADD COLUMN params_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE scheduled_jobs ADD COLUMN state_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE scheduled_jobs ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_jobs_scope ON scheduled_jobs(scope_key, enabled);
+`;
+
+export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
+  { version: 3, name: "job-state", sql: V3_JOB_STATE },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

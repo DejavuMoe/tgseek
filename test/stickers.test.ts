@@ -3,8 +3,7 @@ import { STICKER_COOLDOWN_MS, StickerService, formatStickerIndex } from "../src/
 import { scopeForChat, CAPABILITIES } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
-import type { LlmRegistry } from "../src/llm/registry";
-import { FakeApi, freshRepos, GROUP_ID, makePort, OWNER_ID, silentLog } from "./helpers";
+import { FakeApi, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
 
 function setup() {
   const repos = freshRepos();
@@ -120,16 +119,7 @@ describe("sys_sticker_manage", () => {
       scope: scopeForChat({ id: OWNER_ID, type: "private" }),
       chatTitle: "主人",
       isOwnerDm: true,
-      services: {
-        repos,
-        port,
-        llm: {} as LlmRegistry,
-        admins: { isAdmin: async () => false, invalidate: () => {} },
-        verification: { passManually: async () => true },
-        stickers,
-        ownerId: OWNER_ID,
-        timeZone: "Asia/Shanghai",
-      },
+      services: makeServices(repos, port, { stickers }),
       log: silentLog,
     };
   }

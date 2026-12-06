@@ -25,12 +25,13 @@ wait_for() { # wait_for <seconds> <command...>
   local deadline=$((SECONDS + $1)); shift
   until "$@"; do (( SECONDS < deadline )) || return 1; sleep 0.3; done
 }
-logs_have() { docker logs tgseek-smoke-bot 2>&1 | grep -q "$1"; }
+# Capture first: with pipefail, `docker logs | grep -q` can fail on SIGPIPE when grep exits early.
+logs_have() { local out; out=$(docker logs tgseek-smoke-bot 2>&1) && grep -qF -- "$1" <<<"$out"; }
 has_calls() { [ "$(count "$1" "$2")" -ge "${3:-1}" ]; }
 
 cleanup
 echo "==> build image"
-docker build -q -t "$IMAGE" . >/dev/null
+docker build -q --build-arg REVISION=smoke0000000 -t "$IMAGE" . >/dev/null
 docker network create "$NET" >/dev/null
 docker volume create "$VOL" >/dev/null
 
@@ -56,7 +57,10 @@ run_bot() {
 echo "==> start bot"
 run_bot
 wait_for 30 logs_have '"polling started"' || fail "bot did not start polling"
-docker exec tgseek-smoke-bot /app/tgseek --version >/dev/null || fail "--version failed"
+version=$(docker exec tgseek-smoke-bot /app/tgseek --version) || fail "--version failed"
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "unexpected version string: $version"
+echo "    version ${version}"
+wait_for 10 logs_have '"job scheduler started"' || fail "job scheduler did not start"
 wait_for 10 logs_have '"sticker pack synced"' || fail "sticker pack was not synced at startup"
 
 now=$(date +%s)

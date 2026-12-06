@@ -24,9 +24,9 @@ export interface RunnerDeps {
 }
 
 /**
- * Phase 1 background loops: verification timeout sweep (every 10 s), daily
+ * Built-in background loops: verification timeout sweep (every 10 s), daily
  * message retention cleanup, and a heartbeat file for the container health
- * check. Phase 2 mounts the croner job scheduler here.
+ * check. Persistent scheduled jobs run separately in `JobScheduler` (jobs.ts).
  */
 export class Runner {
   private timers: Array<ReturnType<typeof setInterval>> = [];

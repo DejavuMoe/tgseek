@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate } from "../src/db/migrations";
+import { openDatabase } from "../src/db/client";
+import { currentSchemaVersion, LATEST_SCHEMA_VERSION, MIGRATIONS, migrate } from "../src/db/migrations";
+import { createRepos } from "../src/db/repo";
 import { MAX_STORED_CONTENT } from "../src/db/repo/messages";
 import { trigramsOf } from "../src/db/repo/memories";
 import { freshRepos } from "./helpers";
@@ -31,15 +33,21 @@ describe("migrations", () => {
   });
 });
 
-describe("v1 → v2 upgrade", () => {
-  test("an existing v1 database gains the stickers table and keeps its data", () => {
-    const repos = freshRepos();
-    repos.settings.set("base_persona", "keep me");
-    repos.db.run("DROP TABLE stickers");
-    repos.db.run("PRAGMA user_version = 1");
-    expect(migrate(repos.db)).toEqual({ from: 1, to: 2 });
+describe("upgrades from v1", () => {
+  test("a v1 database gains the stickers table and job columns and keeps its data", () => {
+    const db = openDatabase(":memory:");
+    db.run(MIGRATIONS[0]!.sql);
+    db.run("PRAGMA user_version = 1");
+    db.run(
+      `INSERT INTO scheduled_jobs (id, scope_key, job_kind, cron_expr, instruction_prompt, allowed_tools_json, target_chat_id, created_by, created_at)
+       VALUES ('old', 'chat:-1', 'digest', '0 22 * * *', '', '[]', -1, 1, 0)`,
+    );
+    db.run("INSERT INTO kv_settings (key, value, updated_at) VALUES ('base_persona', 'keep me', 0)");
+    expect(migrate(db)).toEqual({ from: 1, to: LATEST_SCHEMA_VERSION });
+    const repos = createRepos(db);
     expect(repos.settings.get("base_persona")).toBe("keep me");
     expect(repos.stickers.count()).toBe(0);
+    expect(repos.jobs.get("old")).toMatchObject({ title: "", params: {}, state: {}, failCount: 0, cronExpr: "0 22 * * *" });
   });
 });
 

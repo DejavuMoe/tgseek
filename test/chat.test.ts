@@ -21,7 +21,7 @@ import type { LlmRegistry } from "../src/llm/registry";
 import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import { TaskTracker } from "../src/util/tasks";
-import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, OWNER_ID, silentLog } from "./helpers";
+import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
 
 const TZ = "Asia/Shanghai";
 
@@ -185,16 +185,7 @@ function harness(llmReply: (call: number) => { text?: string; toolCalls?: Array<
       llm,
       auth,
       executor: createToolExecutor(silentLog),
-      services: {
-        repos,
-        port,
-        llm: llm as unknown as LlmRegistry,
-        admins,
-        verification: { passManually: async () => true },
-        stickers,
-        ownerId: OWNER_ID,
-        timeZone: TZ,
-      },
+      services: makeServices(repos, port, { llm: llm as unknown as LlmRegistry, admins, stickers }),
       tasks,
       shutdown: new AbortController().signal,
       log: silentLog,

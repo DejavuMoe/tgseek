@@ -1,12 +1,15 @@
 import type { z } from "zod";
 import type { TelegramActionPort } from "../bot/action-port";
-import type { AdminCache } from "../bot/middlewares/auth";
+import type { AdminCache, AuthService } from "../bot/middlewares/auth";
 import type { StickerService } from "../bot/stickers";
 import type { VerificationService } from "../bot/verification";
 import type { Repos } from "../db/repo";
+import type { DigestService } from "../features/digest";
 import type { LlmRegistry } from "../llm/registry";
 import type { Logger } from "../logger";
+import type { JobControl } from "../scheduler/jobs";
 import type { Capability, Scope, ScopeType } from "../scope";
+import type { WebFetcher } from "../web/fetch";
 
 /** Long-lived dependencies shared by every tool invocation. */
 export interface ToolServices {
@@ -16,6 +19,13 @@ export interface ToolServices {
   admins: Pick<AdminCache, "isAdmin" | "invalidate">;
   verification: Pick<VerificationService, "passManually">;
   stickers: StickerService;
+  /** Capability lookup for scopes other than the current one (channels, job targets). */
+  auth: Pick<AuthService, "capabilitiesFor">;
+  jobs: JobControl;
+  digest: Pick<DigestService, "generate">;
+  web: Pick<WebFetcher, "fetchClean">;
+  /** Tool catalogue, used to freeze an agent job's tool set at creation. */
+  tools: { visibleNames(ctx: ToolContext): string[] };
   ownerId: number;
   timeZone: string;
 }
@@ -40,6 +50,8 @@ export interface ToolContext {
   isOwnerDm: boolean;
   services: ToolServices;
   log: Logger;
+  /** Set when a scheduled job (not a live message) is running the tools. */
+  job?: { id: string; title: string };
 }
 
 export interface ToolSpec<S extends z.ZodType = z.ZodType> {
@@ -52,7 +64,7 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   scopes: readonly ScopeType[];
   /** Offered only in the owner's private chat. */
   ownerDmOnly?: boolean;
-  /** Tools of later phases are declared but never offered to the model. */
+  /** Delivery phase; tools beyond `ACTIVE_PHASE` are declared but never offered. */
   phase: 1 | 2 | 3;
   /** Extra visibility predicate on top of capabilities and scopes. */
   visible?: (ctx: ToolContext) => boolean;

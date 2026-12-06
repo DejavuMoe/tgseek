@@ -1,0 +1,188 @@
+/**
+ * Dependency-free extraction of feeds (RSS 2.0 / RSS 1.0 / Atom) and article
+ * text from HTML. Good enough for summarizing and pushing; not a full parser.
+ */
+
+export interface FeedItem {
+  /** Stable identity used for de-duplication (guid / id / link). */
+  id: string;
+  title: string;
+  link: string;
+  published?: string;
+  summary: string;
+}
+
+export interface ParsedFeed {
+  title: string;
+  items: FeedItem[];
+}
+
+export interface ParsedArticle {
+  title: string;
+  description: string;
+  text: string;
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  ensp: " ",
+  emsp: " ",
+  thinsp: " ",
+  hellip: "…",
+  mdash: "—",
+  ndash: "–",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  laquo: "«",
+  raquo: "»",
+  middot: "·",
+  bull: "•",
+  copy: "©",
+  reg: "®",
+  trade: "™",
+  times: "×",
+  divide: "÷",
+  deg: "°",
+  yen: "¥",
+  euro: "€",
+  pound: "£",
+};
+
+export function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);/gi, (m, body: string) => {
+    if (body[0] === "#") {
+      const code = body[1] === "x" || body[1] === "X" ? Number.parseInt(body.slice(2), 16) : Number(body.slice(1));
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    return NAMED_ENTITIES[body.toLowerCase()] ?? m;
+  });
+}
+
+function stripCdata(s: string): string {
+  return s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+}
+
+const BLOCK_TAGS = /<\/?(?:p|div|section|article|header|footer|main|aside|nav|li|ul|ol|tr|table|h[1-6]|blockquote|pre|figure|figcaption|dl|dt|dd)\b[^>]*>/gi;
+
+/** HTML fragment → readable plain text (block tags become line breaks). */
+export function htmlToText(html: string): string {
+  const text = stripCdata(html)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript|svg|template|iframe|canvas|form|button|select)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(BLOCK_TAGS, "\n")
+    .replace(/<[^>]+>/g, "");
+  return decodeEntities(text)
+    .replace(/\r/g, "")
+    .replace(/[ \t\f\v ]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Plain-text field (title, id): CDATA is literal text, anything else is flattened HTML. */
+function textOf(raw: string | null): string {
+  if (!raw) return "";
+  if (raw.includes("<![CDATA[")) return decodeEntities(stripCdata(raw)).replace(/\s+/g, " ").trim();
+  return htmlToText(raw).replace(/\s+/g, " ");
+}
+
+function firstTag(xml: string, names: string[]): string | null {
+  for (const name of names) {
+    const re = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, "i");
+    const m = re.exec(xml);
+    if (m?.[1] !== undefined) return m[1];
+  }
+  return null;
+}
+
+function attr(tag: string, name: string): string | null {
+  const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag);
+  return m ? decodeEntities(m[1] ?? m[2] ?? m[3] ?? "") : null;
+}
+
+function absolutize(link: string, base: string): string {
+  try {
+    return new URL(link, base).toString();
+  } catch {
+    return link;
+  }
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function atomLink(entry: string): string | null {
+  const links = [...entry.matchAll(/<link\b[^>]*>/gi)].map((m) => m[0]);
+  const alternate = links.find((l) => {
+    const rel = attr(l, "rel");
+    return !rel || rel === "alternate";
+  });
+  return attr(alternate ?? links[0] ?? "", "href");
+}
+
+/** Parses RSS 2.0, RSS 1.0 (RDF) or Atom. Returns null when the document is not a feed. */
+export function parseFeed(xml: string, baseUrl: string, maxItems = 30): ParsedFeed | null {
+  const head = xml.slice(0, 2000).toLowerCase();
+  const isAtom = /<feed[\s>]/.test(head);
+  const isRss = /<rss[\s>]/.test(head) || /<rdf:rdf[\s>]/.test(head) || /<channel[\s>]/.test(head);
+  if (!isAtom && !isRss) return null;
+
+  const blocks = [...xml.matchAll(isAtom ? /<entry\b[\s\S]*?<\/entry>/gi : /<item\b[\s\S]*?<\/item>/gi)].map((m) => m[0]);
+  const feedTitleSource = isAtom ? xml.replace(/<entry\b[\s\S]*?<\/entry>/gi, "") : (firstTag(xml, ["channel"]) ?? xml).replace(/<item\b[\s\S]*?<\/item>/gi, "");
+  const title = textOf(firstTag(feedTitleSource, ["title"]));
+
+  const items: FeedItem[] = [];
+  for (const block of blocks.slice(0, maxItems)) {
+    const itemTitle = textOf(firstTag(block, ["title"]));
+    let link = isAtom ? (atomLink(block) ?? "") : textOf(firstTag(block, ["link"]));
+    if (!link && !isAtom) {
+      const guid = firstTag(block, ["guid"]);
+      if (guid && /^https?:/i.test(guid.trim())) link = guid.trim();
+    }
+    link = link ? absolutize(link.trim(), baseUrl) : "";
+    const id = textOf(firstTag(block, isAtom ? ["id"] : ["guid"])) || link || itemTitle;
+    const published = textOf(firstTag(block, isAtom ? ["published", "updated"] : ["pubDate", "dc:date", "published", "updated"])) || undefined;
+    const body = firstTag(block, isAtom ? ["summary", "content"] : ["description", "content:encoded", "summary"]) ?? "";
+    // Feed bodies are often entity-escaped HTML: decode once, then strip tags.
+    const summary = clip(htmlToText(decodeEntities(stripCdata(body))), 800);
+    if (!id) continue;
+    items.push({ id, title: itemTitle || clip(summary, 60), link, published, summary });
+  }
+  return { title, items };
+}
+
+function metaContent(html: string, key: string): string {
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    const name = (attr(tag, "name") ?? attr(tag, "property") ?? "").toLowerCase();
+    if (name === key) return attr(tag, "content") ?? "";
+  }
+  return "";
+}
+
+/** Picks the most article-like region (article > main > role=main > body) and flattens it. */
+export function extractArticle(html: string, maxChars = 12_000): ParsedArticle {
+  const title =
+    metaContent(html, "og:title") || htmlToText(firstTag(html, ["title"]) ?? "") || htmlToText(firstTag(html, ["h1"]) ?? "");
+  const description = metaContent(html, "og:description") || metaContent(html, "description");
+  const cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript|svg|template|iframe|canvas|form)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1\s*>/gi, "");
+  const region =
+    firstTag(cleaned, ["article"]) ??
+    firstTag(cleaned, ["main"]) ??
+    /<([a-z0-9]+)\b[^>]*role\s*=\s*["']main["'][^>]*>([\s\S]*?)<\/\1>/i.exec(cleaned)?.[2] ??
+    firstTag(cleaned, ["body"]) ??
+    cleaned;
+  return { title: clip(title, 200), description: clip(htmlToText(description), 500), text: clip(htmlToText(region), maxChars) };
+}

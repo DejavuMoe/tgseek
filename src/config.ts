@@ -6,8 +6,13 @@ import { MODEL_SLOTS, PROTOCOLS, type ModelSlotName, type Protocol } from "./db/
 import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "./llm/prompts";
 import type { Logger } from "./logger";
 
+declare const __TGSEEK_REVISION__: string | undefined;
+
 export const APP_NAME = "tgseek";
-export const APP_VERSION: string = pkg.version;
+/** Release version as tagged and published: always `vX.Y.Z` (package.json holds the bare semver). */
+export const APP_VERSION = `v${pkg.version}`;
+/** Git commit the binary was built from, injected with `bun build --define`; empty in development. */
+export const APP_REVISION: string = (typeof __TGSEEK_REVISION__ === "string" ? __TGSEEK_REVISION__ : "").slice(0, 12);
 export const USER_AGENT = `${APP_NAME}/${APP_VERSION} (+https://github.com/DejavuMoe/tgseek)`;
 
 export const SEED_PROVIDER_ID = "opencode-go";

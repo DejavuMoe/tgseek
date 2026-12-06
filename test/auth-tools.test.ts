@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { AdminCache, AuthService } from "../src/bot/middlewares/auth";
-import { StickerService } from "../src/bot/stickers";
-import type { LlmRegistry } from "../src/llm/registry";
 import { CAPABILITIES, scopeForChat, type Capability, type Scope } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
-import { BOT, FakeApi, freshRepos, GROUP_ID, makePort, OWNER_ID, silentLog } from "./helpers";
+import { BOT, FakeApi, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
 
 const GROUP: Scope = scopeForChat({ id: GROUP_ID, type: "supergroup" });
 
@@ -26,10 +24,7 @@ function setup() {
     scope,
     chatTitle: "Test",
     isOwnerDm: scope.type === "dm" && callerId === OWNER_ID,
-    services: {
-      repos,
-      port,
-      llm: {} as LlmRegistry,
+    services: makeServices(repos, port, {
       admins,
       verification: {
         passManually: async (c: number, u: number) => {
@@ -37,10 +32,7 @@ function setup() {
           return true;
         },
       },
-      stickers: new StickerService(repos, port, silentLog),
-      ownerId: OWNER_ID,
-      timeZone: "Asia/Shanghai",
-    },
+    }),
     log: silentLog,
   });
   return { repos, fake, auth, admins, executor, ctxFor, passed };
@@ -109,7 +101,7 @@ describe("tool visibility (§6.4 line 2)", () => {
     expect(visible.some((n) => n.startsWith("sys_") || n.startsWith("acl_"))).toBe(false);
   });
 
-  test("owner sees system tools only in the owner DM; reserved tools never", () => {
+  test("owner sees system tools only in the owner DM; task tools follow the task capability", () => {
     const { executor, ctxFor } = setup();
     const inGroup = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES)));
     expect(inGroup.some((n) => n.startsWith("sys_"))).toBe(false);
@@ -119,10 +111,17 @@ describe("tool visibility (§6.4 line 2)", () => {
     expect(inDm).toContain("sys_inspect_chats");
     expect(inDm).toContain("sys_sticker_manage");
     expect(inDm.some((n) => n.startsWith("mod_"))).toBe(false);
-    for (const reserved of ["digest_generate", "channel_publish", "web_fetch_clean", "job_manage"]) {
-      expect(inDm).not.toContain(reserved);
-      expect(inGroup).not.toContain(reserved);
+    for (const name of ["digest_generate", "channel_publish", "web_fetch_clean", "job_manage"]) {
+      expect(inDm).toContain(name);
+      expect(inGroup).toContain(name);
+      expect(names(executor.getVisibleTools(ctxFor(8, ["chat", "mod"])))).not.toContain(name);
     }
+    const withTask = names(executor.getVisibleTools(ctxFor(8, ["chat", "task"])));
+    expect(withTask).toEqual(expect.arrayContaining(["digest_generate", "channel_publish", "web_fetch_clean", "job_manage"]));
+    // A non-owner's DM offers no digest (nothing to summarize there).
+    const strangerDm = names(executor.getVisibleTools(ctxFor(8, ["chat", "task"], scopeForChat({ id: 8, type: "private" }))));
+    expect(strangerDm).not.toContain("digest_generate");
+    expect(strangerDm).toContain("job_manage");
   });
 
   test("tool schemas are valid JSON Schema objects", () => {
