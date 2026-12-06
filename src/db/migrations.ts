@@ -146,7 +146,24 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
 );
 `;
 
-const MIGRATIONS: readonly Migration[] = [{ version: 1, name: "init", sql: V1_INIT }];
+/** v2: the whale sticker index (short ids the model can reference in replies). */
+const V2_STICKERS = `
+CREATE TABLE IF NOT EXISTS stickers (
+  short_id TEXT PRIMARY KEY,
+  file_unique_id TEXT NOT NULL UNIQUE,
+  file_id TEXT NOT NULL,
+  pack_name TEXT NOT NULL,
+  emoji TEXT NOT NULL DEFAULT '',
+  meaning TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+`;
+
+const MIGRATIONS: readonly Migration[] = [
+  { version: 1, name: "init", sql: V1_INIT },
+  { version: 2, name: "stickers", sql: V2_STICKERS },
+];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
 

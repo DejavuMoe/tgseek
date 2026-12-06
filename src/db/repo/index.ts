@@ -5,6 +5,7 @@ import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
 import { ProvidersRepo } from "./providers";
 import { SettingsRepo } from "./settings";
+import { StickersRepo } from "./stickers";
 import { VerificationsRepo } from "./verifications";
 
 export interface Repos {
@@ -16,6 +17,7 @@ export interface Repos {
   memories: MemoriesRepo;
   verifications: VerificationsRepo;
   jobs: JobsRepo;
+  stickers: StickersRepo;
 }
 
 export function createRepos(db: Db): Repos {
@@ -28,5 +30,6 @@ export function createRepos(db: Db): Repos {
     memories: new MemoriesRepo(db),
     verifications: new VerificationsRepo(db),
     jobs: new JobsRepo(db),
+    stickers: new StickersRepo(db),
   };
 }

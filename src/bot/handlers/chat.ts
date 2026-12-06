@@ -5,7 +5,7 @@ import type { Repos } from "../../db/repo";
 import type { StoredMessage } from "../../db/repo/messages";
 import type { ChatConfig } from "../../db/repo/settings";
 import { runAgentLoop } from "../../llm/agent-loop";
-import { DEFAULT_PERSONA, FORMAT_RULES, SECURITY_RULES } from "../../llm/prompts";
+import { DEFAULT_PERSONA, FORMAT_RULES, MOOD_WINDOW_MS, SECURITY_RULES, WHALE_MOODS } from "../../llm/prompts";
 import type { LlmClient, LlmMessage } from "../../llm/types";
 import type { Logger } from "../../logger";
 import { scopeForChat, type Capability, type Scope } from "../../scope";
@@ -14,8 +14,9 @@ import type { ToolContext, ToolServices } from "../../tools/types";
 import { formatLocal, inQuietHours } from "../../util/time";
 import { KeyedSerialQueue, Semaphore, type TaskTracker } from "../../util/tasks";
 import type { BotIdentity, TelegramActionPort } from "../action-port";
+import { extractWhaleStickers } from "../format";
 import type { AuthService } from "../middlewares/auth";
-import { displayNameOf } from "../middlewares/recorder";
+import { describeMedia, displayNameOf } from "../middlewares/recorder";
 
 export const HISTORY_WINDOW = 20;
 export const RELATED_MEMORIES = 8;
@@ -42,6 +43,43 @@ const WAKE_LABELS: Record<WakeReason, string> = {
   keyword: "命中了唤醒关键词",
   random: "随机接话（没人叫你，自然地插一句即可，简短，不要调用工具）",
 };
+
+// ---------------------------------------------------------------------------
+// Mood (anti persona-collapse)
+
+function hash32(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+/**
+ * The whale's mood for a chat: drawn by weight (40/40/20) from a hash of
+ * `floor(now / 30 min) + chatId`, so it holds steady within a half-hour window,
+ * differs between chats, and keeps the persona from flattening into one tone.
+ */
+export function pickWhaleMood(now: number, chatId: number): string {
+  const roll = hash32(String(Math.floor(now / MOOD_WINDOW_MS) + chatId)) % 100;
+  let acc = 0;
+  for (const mood of WHALE_MOODS) {
+    acc += mood.weight;
+    if (roll < acc) return mood.text;
+  }
+  return WHALE_MOODS[WHALE_MOODS.length - 1]!.text;
+}
+
+/** Moods only make sense for the whale persona; a custom persona without 「本鲸」 gets none. */
+export function moodFor(persona: string, now: number, chatId: number): string | null {
+  return persona.includes("本鲸") ? pickWhaleMood(now, chatId) : null;
+}
 
 // ---------------------------------------------------------------------------
 // Wake detection (§7.3)
@@ -112,6 +150,10 @@ export interface PromptInput {
   trigger: StoredMessage;
   /** Extra trusted context appended to the final user turn (reply/moderation helpers). */
   annotations: string[];
+  /** Current mood line for System layer 2, if the persona uses moods. */
+  mood?: string | null;
+  /** Sticker index block for System layer 2; omitted when unavailable or cooling down. */
+  stickers?: string | null;
 }
 
 export function buildChatPrompt(p: PromptInput): LlmMessage[] {
@@ -127,7 +169,10 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     `- 发言者在当前会话的有效权限：${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join("、") || "无"}`,
     `- 本次被唤醒的原因：${WAKE_LABELS[p.wake]}`,
   ];
-  if (p.isOwnerDm) env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设，并跨群只读巡检。");
+  if (p.isOwnerDm) {
+    env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设、本鲸贴纸，并跨群只读巡检。");
+  }
+  const layer2 = [env.join("\n"), p.mood, p.stickers, SECURITY_RULES].filter(Boolean).join("\n\n");
 
   const memoryBlock = [
     "【本会话长期记忆】（只属于当前会话，绝不涉及其他群；有值得长期记住的新事实时可调用 memory_save）",
@@ -136,7 +181,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
 
   const messages: LlmMessage[] = [
     { role: "system", content: `${p.persona.trim() || DEFAULT_PERSONA}\n\n${FORMAT_RULES}` },
-    { role: "system", content: `${env.join("\n")}\n\n${SECURITY_RULES}` },
+    { role: "system", content: layer2 },
     { role: "system", content: memoryBlock },
   ];
 
@@ -191,7 +236,7 @@ function replyAnnotations(
   if (!replied || replied.forum_topic_created) return [];
   const out: string[] = [];
   if (!history.some((m) => m.msgId === replied.message_id)) {
-    const body = replied.text ?? replied.caption ?? "[非文本消息]";
+    const body = replied.text ?? replied.caption ?? describeMedia(replied) ?? "[非文本消息]";
     const author = replied.from ? displayNameOf(replied.from) : (replied.sender_chat?.title ?? "未知");
     out.push(`[被回复的消息 msg_id=${replied.message_id}，作者 ${author}]: ${indentBody(body.slice(0, 500))}`);
   }
@@ -241,7 +286,8 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
     const msg = ctx.message;
     const chat = ctx.chat;
     if (!msg || !chat || !ctx.from || chat.type === "channel") return next();
-    const text = msg.text ?? msg.caption;
+    // Sticker-only messages can wake the bot in DMs or by replying to it, never at random.
+    const text = msg.text ?? msg.caption ?? (msg.sticker ? describeMedia(msg) : undefined);
     if (!text || msg.from?.is_bot) return next();
 
     const anonymousAdmin = msg.sender_chat?.id === chat.id;
@@ -255,7 +301,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       timeZone: deps.config.timeZone,
       lastRandomAt: lastRandomAt.get(chat.id) ?? 0,
     });
-    if (!wake) return next();
+    if (!wake || (wake === "random" && msg.text === undefined && msg.caption === undefined)) return next();
 
     const uid = anonymousAdmin ? null : ctx.from.id;
     const scope = scopeForChat(chat, ctx.from.id);
@@ -337,8 +383,16 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       createdAt: t.msg.date * 1000,
     };
     const isOwnerDm = t.scope.type === "dm" && t.caller.isOwner;
+    const persona = repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
+    const { stickers } = deps.services;
+    const annotations = replyAnnotations(repos, t.msg, t.scope, t.caps, history, me, now);
+    if (isOwnerDm) {
+      if (t.msg.sticker) annotations.push(stickers.describeForOwner(t.msg.sticker, "本条消息"));
+      const repliedSticker = t.msg.reply_to_message?.sticker;
+      if (repliedSticker) annotations.push(stickers.describeForOwner(repliedSticker, "被回复消息"));
+    }
     const messages = buildChatPrompt({
-      persona: repos.settings.get("base_persona") ?? DEFAULT_PERSONA,
+      persona,
       now,
       timeZone: deps.config.timeZone,
       scope: t.scope,
@@ -351,7 +405,9 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       memories: memoryLines(repos, t.scope, t.text, t.caller.id),
       history,
       trigger,
-      annotations: replyAnnotations(repos, t.msg, t.scope, t.caps, history, me, now),
+      annotations,
+      mood: moodFor(persona, now, chatId),
+      stickers: stickers.promptBlock(chatId),
     });
     const toolCtx: ToolContext = {
       caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, isOwner: t.caller.isOwner },
@@ -371,14 +427,23 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
         signal: AbortSignal.any([deps.shutdown, AbortSignal.timeout(TURN_TIMEOUT_MS)]),
         log,
       });
-      let reply = result.text.trim();
+      // Sticker tags are always stripped; a referenced sticker follows only once the text went out.
+      const { text: cleaned, ids: stickerIds } = extractWhaleStickers(result.text);
+      let reply = cleaned.trim();
       if (!reply && result.toolRuns.length > 0) reply = result.toolRuns.some((r) => r.isError) ? "⚠️ 部分操作未成功。" : "✅ 已处理。";
       if (reply) await port.sendHtml(chatId, reply, replyOpts);
+      if (stickerIds.length) {
+        deps.tasks.spawn(
+          () => stickers.sendReferenced(chatId, stickerIds, { threadId: t.threadId, replyTo: reply ? undefined : t.msg.message_id }),
+          (err) => log.warn("sticker send failed", { chatId, ids: stickerIds, err }),
+        );
+      }
       log.info("chat turn done", {
         chatId,
         wake: t.wake,
         llmCalls: result.llmCalls,
         tools: result.toolRuns.map((r) => `${r.name}${r.isError ? "!" : ""}`),
+        stickers: stickerIds.length ? stickerIds : undefined,
         usage: result.usage,
         hitLimit: result.hitIterationLimit,
       });

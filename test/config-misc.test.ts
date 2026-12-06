@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ConfigError, loadConfig, OPENCODE_GO_BASE_URLS, seedDefaults } from "../src/config";
 import { MODEL_SLOTS } from "../src/db/repo/providers";
+import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "../src/llm/prompts";
 import { Logger, redact, registerSecret, setLogSink } from "../src/logger";
 import { Runner } from "../src/scheduler/runner";
 import { inQuietHours } from "../src/util/time";
@@ -32,7 +33,7 @@ describe("config", () => {
     seedDefaults(repos, cfg, silentLog);
     expect(repos.providers.list().map((p) => p.id)).toEqual(["opencode-go"]);
     expect(repos.providers.listSlots().map((s) => s.slot).sort()).toEqual([...MODEL_SLOTS].sort());
-    expect(repos.settings.get("base_persona")).toContain("tgseek");
+    expect(repos.settings.get("base_persona")).toBe(DEFAULT_PERSONA);
     // Later env changes do not overwrite runtime configuration.
     repos.providers.assignSlot({ slot: "chat", providerId: "opencode-go", modelId: "glm-5", temperature: 0.5, maxTokens: 100, timeoutMs: 1000 });
     seedDefaults(repos, { ...cfg, seed: { ...cfg.seed, apiKey: "other", model: "other" } }, silentLog);
@@ -44,6 +45,26 @@ describe("config", () => {
     const repos = freshRepos();
     const cfg = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1" });
     expect(() => seedDefaults(repos, cfg, silentLog)).toThrow("OPENCODE_GO_API_KEY");
+  });
+
+  test("the built-in persona is upgraded, a customized one is kept", () => {
+    const cfg = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", OPENCODE_GO_API_KEY: "key-1234567", OPENCODE_GO_DEFAULT_MODEL: "m" });
+    const repos = freshRepos();
+    repos.settings.set("base_persona", LEGACY_DEFAULT_PERSONAS[0]!);
+    seedDefaults(repos, cfg, silentLog);
+    expect(repos.settings.get("base_persona")).toBe(DEFAULT_PERSONA);
+    expect(DEFAULT_PERSONA).toContain("本鲸");
+    repos.settings.set("base_persona", "自定义人设：一只猫");
+    seedDefaults(repos, cfg, silentLog);
+    expect(repos.settings.get("base_persona")).toBe("自定义人设：一只猫");
+  });
+
+  test("new groups start with the whale wake keywords, DMs with none", () => {
+    const repos = freshRepos();
+    expect(repos.settings.ensureChat(-100777, "supergroup", "G").wakeKeywords).toEqual(["本鲸", "大肥鱼", "肥鱼", "胖头鱼", "鲸鱼娘"]);
+    expect(repos.settings.ensureChat(55, "private", "P").wakeKeywords).toEqual([]);
+    repos.settings.updateChatConfig(-100777, { wakeKeywords: ["小助手"] });
+    expect(repos.settings.ensureChat(-100777, "supergroup", "G2").wakeKeywords).toEqual(["小助手"]);
   });
 });
 

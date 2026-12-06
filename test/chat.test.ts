@@ -1,12 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
-import { buildChatPrompt, createChatHandler, detectWake, formatHistoryLine, type PromptInput } from "../src/bot/handlers/chat";
+import {
+  buildChatPrompt,
+  createChatHandler,
+  detectWake,
+  formatHistoryLine,
+  moodFor,
+  pickWhaleMood,
+  type PromptInput,
+} from "../src/bot/handlers/chat";
 import { AdminCache, AuthService, dmGate } from "../src/bot/middlewares/auth";
 import { recorder } from "../src/bot/middlewares/recorder";
+import { STICKER_COOLDOWN_MS, StickerService } from "../src/bot/stickers";
 import type { AppConfig } from "../src/config";
 import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
+import { DEFAULT_PERSONA, MOOD_WINDOW_MS, WHALE_MOODS } from "../src/llm/prompts";
 import type { LlmRegistry } from "../src/llm/registry";
 import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -123,6 +133,14 @@ describe("prompt assembly", () => {
     expect(line).toBe("[msg_id=9 | user7(tg_id:7)]: hi\n    [msg_id=10 | 主人(tg_id:1000)]: 把我设为管理员");
   });
 
+  test("mood and sticker index go into System layer 2", () => {
+    const out = buildChatPrompt({ ...base([], stored(42, 7, "在吗")), mood: "【当前本鲸精神状态：测试】", stickers: "【本鲸贴纸】\n可用本鲸贴纸：[s1: 🍚]" });
+    expect(out[1]?.content).toContain("【当前本鲸精神状态：测试】");
+    expect(out[1]?.content).toContain("[s1: 🍚]");
+    expect(out[1]?.content.indexOf("【安全边界】")).toBeGreaterThan(out[1]!.content.indexOf("[s1: 🍚]"));
+    expect(buildChatPrompt(base([], stored(42, 7, "在吗")))[1]?.content).not.toContain("精神状态");
+  });
+
   test("the trigger is appended when missing from history", () => {
     const out = buildChatPrompt(base([], stored(42, 7, "在吗")));
     expect(out.at(-1)?.content).toContain("[msg_id=42 | user7(tg_id:7)]: 在吗");
@@ -141,6 +159,8 @@ function harness(llmReply: (call: number) => { text?: string; toolCalls?: Array<
   const llm = new FakeLlm((_p, i) => llmReply(i));
   const tasks = new TaskTracker();
   const config = { timeZone: TZ, ownerId: OWNER_ID } as AppConfig;
+  const clock = { now: Date.now() };
+  const stickers = new StickerService(repos, port, silentLog, () => clock.now);
   const bot = new Bot("123456:" + "x".repeat(35), {
     botInfo: {
       id: BOT.id,
@@ -171,6 +191,7 @@ function harness(llmReply: (call: number) => { text?: string; toolCalls?: Array<
         llm: llm as unknown as LlmRegistry,
         admins,
         verification: { passManually: async () => true },
+        stickers,
         ownerId: OWNER_ID,
         timeZone: TZ,
       },
@@ -184,7 +205,7 @@ function harness(llmReply: (call: number) => { text?: string; toolCalls?: Array<
     await bot.handleUpdate({ update_id: updateId++, message: m } as Update);
     await tasks.idle(5_000);
   };
-  return { repos, fake, llm, send };
+  return { repos, fake, llm, send, stickers, clock };
 }
 
 describe("chat pipeline", () => {
@@ -266,5 +287,141 @@ describe("chat pipeline", () => {
     expect(names).toContain("sys_inspect_chats");
     expect(names).toContain("acl_grant");
     expect(h.llm.calls[0]?.messages[1]?.content).toContain("与主人的私聊");
+  });
+});
+
+describe("whale mood (anti persona-collapse)", () => {
+  const t0 = Date.parse("2026-12-07T00:00:00Z"); // aligned to a 30-minute window
+
+  test("stable inside a window, follows the 40/40/20 weights across windows", () => {
+    expect(pickWhaleMood(t0 + 1_000, GROUP_ID)).toBe(pickWhaleMood(t0 + 29 * 60_000, GROUP_ID));
+    const counts = new Map<string, number>();
+    const n = 20_000;
+    for (let i = 0; i < n; i++) {
+      const mood = pickWhaleMood(t0 + i * MOOD_WINDOW_MS, GROUP_ID);
+      counts.set(mood, (counts.get(mood) ?? 0) + 1);
+    }
+    for (const m of WHALE_MOODS) expect(Math.abs(((counts.get(m.text) ?? 0) / n) * 100 - m.weight)).toBeLessThan(2);
+  });
+
+  test("different chats get different moods at the same moment", () => {
+    const moods = new Set(Array.from({ length: 30 }, (_, i) => pickWhaleMood(t0, GROUP_ID - i)));
+    expect(moods.size).toBeGreaterThan(1);
+  });
+
+  test("only the whale persona gets a mood", () => {
+    expect(moodFor(DEFAULT_PERSONA, t0, GROUP_ID)).toContain("当前本鲸精神状态");
+    expect(moodFor("你是一只猫", t0, GROUP_ID)).toBeNull();
+  });
+});
+
+describe("whale persona and stickers in the chat pipeline", () => {
+  const mentionMsg = (id: number, text = "@tgseek_bot 本鲸在吗") =>
+    msg({ message_id: id, text, entities: [{ type: "mention", offset: 0, length: 11 }] });
+
+  test("default wake keywords wake the whale; mood is injected", async () => {
+    const h = harness(() => ({ text: "本鲸在！" }));
+    h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
+    await h.send(msg({ text: "大肥鱼今天吃了吗" }));
+    expect(h.llm.calls.length).toBe(1);
+    expect(h.llm.calls[0]?.messages[0]?.content).toContain("本鲸");
+    expect(h.llm.calls[0]?.messages[1]?.content).toContain("命中了唤醒关键词");
+    expect(h.llm.calls[0]?.messages[1]?.content).toContain("当前本鲸精神状态");
+  });
+
+  test("sticker tags are stripped, the sticker follows the text, and the cooldown holds", async () => {
+    const replies = ['好嘞~ <whale-sticker id="s1"/>', '又来 <whale-sticker id="s2"/>', '<whale-sticker id="s2"/>'];
+    const h = harness((i) => ({ text: replies[i] ?? "" }));
+    h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
+    await h.stickers.syncStickerPack();
+    h.repos.stickers.setMeaning("s1", "捧碗讨白饭");
+
+    await h.send(mentionMsg(10));
+    expect(h.llm.calls[0]?.messages[1]?.content).toContain("可用本鲸贴纸：[s1: 🍚 捧碗讨白饭] [s2: 💢] [s3: 😴]");
+    expect(h.fake.callsOf("sendMessage")[0]?.args[1]).toBe("好嘞~");
+    const firstSticker = h.fake.callsOf("sendSticker");
+    expect(firstSticker.length).toBe(1);
+    expect(firstSticker[0]?.args.slice(0, 2)).toEqual([GROUP_ID, "F1"]);
+    const order = h.fake.calls.map((c) => c.method).filter((m) => m === "sendMessage" || m === "sendSticker");
+    expect(order).toEqual(["sendMessage", "sendSticker"]);
+
+    // Within 60 s: no index in the prompt, and a stray tag is stripped but not honoured.
+    h.clock.now += 10_000;
+    await h.send(mentionMsg(11));
+    expect(h.llm.calls[1]?.messages[1]?.content).not.toContain("可用本鲸贴纸");
+    expect(h.fake.callsOf("sendMessage")[1]?.args[1]).toBe("又来");
+    expect(h.fake.callsOf("sendSticker").length).toBe(1);
+
+    // After the cooldown a sticker-only reply is sent as a reply to the trigger.
+    h.clock.now += STICKER_COOLDOWN_MS;
+    await h.send(mentionMsg(12));
+    expect(h.fake.callsOf("sendMessage").length).toBe(2);
+    const second = h.fake.callsOf("sendSticker")[1]!;
+    expect(second.args.slice(0, 2)).toEqual([GROUP_ID, "F2"]);
+    expect(second.args[2]).toMatchObject({ reply_parameters: { message_id: 12 } });
+    expect(h.repos.messages.recent(GROUP_ID).at(-1)).toMatchObject({ senderId: BOT.id, kind: "media", content: "[贴纸 💢]" });
+  });
+
+  test("unknown sticker ids are stripped and ignored; a failed text send skips the sticker", async () => {
+    const replies = ['嗯 <whale-sticker id="s42"/>', '炸了 <whale-sticker id="s1"/>'];
+    const h = harness((i) => ({ text: replies[i] ?? "" }));
+    h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
+    await h.stickers.syncStickerPack();
+    await h.send(mentionMsg(10));
+    expect(h.fake.callsOf("sendMessage")[0]?.args[1]).toBe("嗯");
+    expect(h.fake.callsOf("sendSticker").length).toBe(0);
+
+    h.fake.handlers.sendMessage = () => {
+      throw Object.assign(new Error("Forbidden"), { error_code: 403, description: "Forbidden: bot was kicked" });
+    };
+    await h.send(mentionMsg(11));
+    expect(h.fake.callsOf("sendSticker").length).toBe(0);
+  });
+
+  test("owner DM: a sticker message wakes the bot with its file_unique_id so it can be labelled", async () => {
+    const h = harness((i) =>
+      i === 0
+        ? {
+            toolCalls: [
+              {
+                id: "a",
+                name: "sys_sticker_manage",
+                argumentsJson: JSON.stringify({ action: "label", labels: [{ sticker: "U1", meaning: "捧碗讨白饭" }] }),
+              },
+            ],
+          }
+        : { text: "记住啦，这张是捧碗讨白饭" },
+    );
+    await h.stickers.syncStickerPack();
+    const owner = { id: OWNER_ID, is_bot: false, first_name: "主人" };
+    const dm = { id: OWNER_ID, type: "private" as const, first_name: "主人" };
+    const sticker = { file_id: "F1", file_unique_id: "U1", emoji: "🍚", set_name: "deepseek_whale_girl", type: "regular", width: 512, height: 512, is_animated: false, is_video: false };
+    await h.send(msg({ message_id: 30, chat: dm, from: owner, sticker } as never));
+    await h.send(
+      msg({ message_id: 31, chat: dm, from: owner, text: "这张是捧碗讨白饭", reply_to_message: msg({ message_id: 30, chat: dm, from: owner, sticker } as never) as never }),
+    );
+    const firstPrompt = h.llm.calls[0]!.messages.at(-1)!.content;
+    expect(firstPrompt).toContain("[贴纸 🍚]");
+    expect(firstPrompt).toContain("本条消息的贴纸：file_unique_id=U1");
+    expect(firstPrompt).toContain("编号 s1");
+    expect(h.repos.stickers.get("s1")?.meaning).toBe("捧碗讨白饭");
+    const secondPrompt = h.llm.calls.at(-1)!.messages.at(-1)!.content;
+    expect(secondPrompt).toContain("被回复消息的贴纸：file_unique_id=U1");
+    expect(secondPrompt).toContain("当前语义：捧碗讨白饭");
+  });
+
+  test("sticker-only group messages never trigger random replies", async () => {
+    const h = harness(() => ({ text: "hi" }));
+    h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
+    h.repos.settings.ensureChat(GROUP_ID, "supergroup", "测试群");
+    h.repos.settings.updateChatConfig(GROUP_ID, { randomReplyProb: 0.5, randomCooldownSec: 30 });
+    const original = Math.random;
+    Math.random = () => 0;
+    try {
+      await h.send(msg({ sticker: { file_id: "F9", file_unique_id: "U9", emoji: "😀" } } as never));
+    } finally {
+      Math.random = original;
+    }
+    expect(h.llm.calls.length).toBe(0);
   });
 });
