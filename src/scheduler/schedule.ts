@@ -69,6 +69,11 @@ export function parseLocalDateTime(text: string, timeZone: string): number {
   }
   const [, y, mo, d, h, mi] = m.map(Number) as [number, number, number, number, number, number];
   const asUtc = Date.UTC(y, mo - 1, d, h, mi);
+  // Date.UTC rolls 2026-02-30 over into March; refuse dates that do not exist.
+  const check = new Date(asUtc);
+  if (h > 23 || mi > 59 || check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) {
+    throw new ScheduleError(`没有这个日期或时间：${text}（格式 YYYY-MM-DD HH:MM）`);
+  }
   // Resolve the zone offset at that wall-clock time (two passes settle DST edges).
   let guess = asUtc - (localAsUtc(asUtc, timeZone) - asUtc);
   guess = asUtc - (localAsUtc(guess, timeZone) - guess);

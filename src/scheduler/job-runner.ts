@@ -1,7 +1,7 @@
 import type { ChatPermissions } from "grammy/types";
 import type { TelegramActionPort } from "../bot/action-port";
 import { escapeHtml, extractWhaleStickers } from "../bot/format";
-import { formatHistoryLine, moodFor } from "../bot/handlers/chat";
+import { formatHistoryLine, toneFor } from "../bot/handlers/chat";
 import type { AuthService } from "../bot/middlewares/auth";
 import type { StickerService } from "../bot/stickers";
 import type { Repos } from "../db/repo";
@@ -298,8 +298,8 @@ export class JobRunner {
     const memories = repos.memories.related(`chat:${chatId}`, recentText, 8).map((m) => `#${m.id} ${m.fact}`);
     const env = [
       "【运行环境】",
-      `- 当前时间：${formatLocal(now, timeZone, true)}（${timeZone}）`,
-      `- 当前会话：群组「${cfg.title}」（scope: chat:${chatId}）`,
+      `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
+      `- 所在位置：群组「${cfg.title}」（chat_id: ${chatId}）`,
       `- 你自己：${me.name}（@${me.username}）`,
     ].join("\n");
     const messages: LlmMessage[] = [
@@ -308,7 +308,7 @@ export class JobRunner {
         role: "system",
         content: [
           env,
-          moodFor(persona, now, chatId),
+          toneFor(persona),
           this.deps.stickers.promptBlock(chatId),
           activeChatRules(durationText(idleMs), job.instructionPrompt),
           SECURITY_RULES,
@@ -352,14 +352,14 @@ export class JobRunner {
     );
     const env = [
       "【运行环境】",
-      `- 当前时间：${formatLocal(now, timeZone, true)}（${timeZone}）`,
+      `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
       `- 输出会发送到：${targetText}（scope: ${scope.key}）`,
     ].join("\n");
     const messages: LlmMessage[] = [
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },
       {
         role: "system",
-        content: [env, moodFor(persona, now, job.targetChatId), this.deps.stickers.promptBlock(job.targetChatId), agentJobRules(job.title, targetText), SECURITY_RULES]
+        content: [env, toneFor(persona), this.deps.stickers.promptBlock(job.targetChatId), agentJobRules(job.title, targetText), SECURITY_RULES]
           .filter(Boolean)
           .join("\n\n"),
       },

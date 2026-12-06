@@ -6,6 +6,7 @@ import type { StoredSticker } from "../db/repo/stickers";
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import { registerSecret } from "../logger";
 import { formatLocal } from "../util/time";
+import { resolveChat, scopeOfChat } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
 
 function maskKey(key: string): string {
@@ -235,15 +236,15 @@ export const sysPersonaUpdate = defineTool({
 export const sysInspectChats = defineTool({
   name: "sys_inspect_chats",
   description:
-    "跨群只读巡检：不传 chatId 时列出机器人驻留的所有群组/频道/私聊；传 chatId 时返回该会话的配置、最近消息、记忆和授权。",
+    "跨群只读巡检：不传 chat 时列出本鲸认识的所有群组/频道/私聊；传 chat（chat_id、@用户名、t.me 链接或名称）时返回该会话的配置、最近消息、记忆和授权。",
   schema: z.object({
-    chatId: z.number().int().optional().describe("要查看的会话 chat_id"),
+    chat: z.coerce.string().trim().min(1).max(200).optional().describe("要查看的会话"),
     messages: z.number().int().min(1).max(50).default(20).describe("抽样的最近消息条数"),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
     const { repos, timeZone } = ctx.services;
-    if (args.chatId === undefined) {
+    if (args.chat === undefined) {
       const chats = repos.settings.listChats();
       return {
         count: chats.length,
@@ -251,19 +252,19 @@ export const sysInspectChats = defineTool({
           chatId: c.chatId,
           type: c.chatType,
           title: c.title,
+          username: c.username ? `@${c.username}` : undefined,
+          botIsMember: c.isMember,
           lastMessageAt: c.lastMessageAt ? formatLocal(c.lastMessageAt, timeZone) : null,
           messagesStored: repos.messages.countByChat(c.chatId),
         })),
       };
     }
-    const cfg = repos.settings.getChat(args.chatId);
-    if (!cfg) throw new ToolError(`没有 chat_id=${args.chatId} 的记录。`);
-    const scopeKey =
-      cfg.chatType === "channel" ? `channel:${cfg.chatId}` : cfg.chatType === "private" ? `dm:${cfg.chatId}` : `chat:${cfg.chatId}`;
+    const cfg = await resolveChat(ctx, args.chat);
+    const scopeKey = scopeOfChat(cfg).key;
     return {
       config: { ...cfg, sessionUuid: undefined },
       scopeKey,
-      recentMessages: repos.messages.recent(args.chatId, args.messages).map((m) => ({
+      recentMessages: repos.messages.recent(cfg.chatId, args.messages).map((m) => ({
         msgId: m.msgId,
         at: formatLocal(m.createdAt, timeZone),
         from: m.senderName,

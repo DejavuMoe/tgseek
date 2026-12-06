@@ -1,4 +1,4 @@
-import type { Api } from "grammy";
+import { type Api, InputFile } from "grammy";
 import type {
   ChatPermissions,
   InlineKeyboardMarkup,
@@ -29,6 +29,7 @@ export type TelegramApi = Pick<
   | "sendChatAction"
   | "getStickerSet"
   | "sendSticker"
+  | "sendDocument"
   | "setChatPermissions"
 >;
 
@@ -205,7 +206,8 @@ export class TelegramActionPort {
     return this.api.declineChatJoinRequest(chatId, userId);
   }
 
-  getChat(chatId: number) {
+  /** By numeric id or "@username" (public groups and channels, even ones the bot is not in). */
+  getChat(chatId: number | string) {
     return this.api.getChat(chatId);
   }
 
@@ -236,6 +238,29 @@ export class TelegramActionPort {
     });
     const label = opts.label ?? `[贴纸${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`;
     this.recordOutgoing(chatId, msg.message_id, label, opts.replyTo, true, "media");
+    return msg.message_id;
+  }
+
+  /**
+   * Sends text built in memory as a file (§8.4 history export): UTF-8 bytes go
+   * straight into the upload, nothing touches the disk. The content and caption
+   * pass the same privacy scrub as every other outgoing text.
+   */
+  async sendDocumentBuffer(
+    chatId: number,
+    filename: string,
+    contentUtf8: string,
+    caption?: string,
+    opts: { replyTo?: number; threadId?: number } = {},
+  ): Promise<number> {
+    const bytes = new Uint8Array(Buffer.from(this.scrub(chatId, contentUtf8), "utf-8"));
+    const text = caption ? this.scrub(chatId, caption) : undefined;
+    const msg = await this.api.sendDocument(chatId, new InputFile(bytes, filename), {
+      ...(text ? { caption: text } : {}),
+      ...(opts.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
+      ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
+    });
+    this.recordOutgoing(chatId, msg.message_id, `[文件 ${filename}]${text ? ` ${text}` : ""}`, opts.replyTo, true, "media");
     return msg.message_id;
   }
 

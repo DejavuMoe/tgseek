@@ -47,7 +47,7 @@ export function registerMemberHandlers(bot: Bot, deps: MemberHandlerDeps): void 
     const chat = upd.chat;
     if (isAdminStatus(upd.old_chat_member) || isAdminStatus(upd.new_chat_member)) admins.invalidate(chat.id);
     if (chat.type !== "group" && chat.type !== "supergroup") return;
-    repos.settings.ensureChat(chat.id, chat.type, chat.title ?? "");
+    repos.settings.ensureChat(chat.id, chat.type, chat.title ?? "", chat.username ?? null);
 
     const user = upd.new_chat_member.user;
     const joined = !isInChat(upd.old_chat_member) && isInChat(upd.new_chat_member);
@@ -77,7 +77,7 @@ export function registerMemberHandlers(bot: Bot, deps: MemberHandlerDeps): void 
   bot.on("chat_join_request", async (ctx) => {
     const req = ctx.chatJoinRequest;
     const chat = req.chat;
-    repos.settings.ensureChat(chat.id, chat.type, chat.title ?? "");
+    repos.settings.ensureChat(chat.id, chat.type, chat.title ?? "", chat.username ?? null);
     if (req.from.is_bot) return;
     repos.acl.upsertUser({
       tgId: req.from.id,
@@ -96,9 +96,11 @@ export function registerMemberHandlers(bot: Bot, deps: MemberHandlerDeps): void 
     const chat = upd.chat;
     if (chat.type === "private") return;
     admins.invalidate(chat.id);
-    repos.settings.ensureChat(chat.id, chat.type, chat.title ?? "");
     const added = !isInChat(upd.old_chat_member) && isInChat(upd.new_chat_member);
     const removed = isInChat(upd.old_chat_member) && !isInChat(upd.new_chat_member);
+    // Keeps title and @username current so targets like "@channel" resolve locally (§7.6.1).
+    if (isInChat(upd.new_chat_member)) repos.settings.ensureChat(chat.id, chat.type, chat.title ?? "", chat.username ?? null);
+    else repos.settings.rememberChat({ chatId: chat.id, chatType: chat.type, title: chat.title ?? "", username: chat.username ?? null, isMember: false });
     log.info("bot membership changed", {
       chatId: chat.id,
       title: chat.title,

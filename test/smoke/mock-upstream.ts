@@ -4,6 +4,7 @@
  *
  *   POST /_enqueue        push a Telegram update served by getUpdates
  *   POST /_fail           {"model":"mock-model","status":429} makes that model fail; status 0 clears
+ *   GET  /_docs                 documents sent with sendDocument (name, caption, text)
  *   GET  /_count?method=sendMessage&chat_id=1000   count recorded calls (any extra
  *                         query parameter must match the recorded body field)
  *   GET  /_calls          dump recorded calls
@@ -90,6 +91,13 @@ async function telegram(method: string, body: Record<string, unknown>): Promise<
       });
     case "getChatMember":
       return ok({ status: "member", user: { id: body.user_id, is_bot: false, first_name: "u" } });
+    case "sendDocument":
+      return ok({
+        message_id: nextMessageId++,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: Number(body.chat_id), type: "private" },
+        document: { file_id: "doc", file_unique_id: "doc", file_name: body.file_name },
+      });
     default:
       return ok(true);
   }
@@ -113,6 +121,21 @@ function llm(body: Record<string, unknown>): Response {
     const call = { id: "call_probe", type: "function", function: { name: "ping_probe", arguments: JSON.stringify({ nonce }) } };
     return Response.json({ choices: [{ message: { role: "assistant", content: null, tool_calls: [call] }, finish_reason: "tool_calls" }], usage });
   }
+  // "导出记录" in the owner's DM: call the history export tool once, then confirm.
+  const toolNames = ((body.tools as Array<{ function?: { name?: string } }> | undefined) ?? []).map((t) => t.function?.name);
+  const lastUser = String([...messages].reverse().find((m) => m.role === "user")?.content ?? "");
+  // The trigger is named by the trailing "[请回复 msg_id=N 这条消息]"; its line may sit earlier in the history.
+  const trigger = /\[请回复 msg_id=(\d+) 这条消息\]/.exec(lastUser)?.[1];
+  const userText = messages.filter((m) => m.role === "user").map((m) => String(m.content)).join("\n");
+  const asksExport = trigger !== undefined && userText.includes(`[msg_id=${trigger} | Owner(tg_id:1000)]: 导出记录`);
+  console.log(JSON.stringify({ llm: model, tools: toolNames.length, trigger, roles: messages.map((m) => m.role).join(",") }));
+  if (toolNames.includes("chat_history_export") && asksExport) {
+    if (!messages.some((m) => m.role === "tool")) {
+      const call = { id: "call_export", type: "function", function: { name: "chat_history_export", arguments: JSON.stringify({ format: "md", hours: 1 }) } };
+      return Response.json({ choices: [{ message: { role: "assistant", content: null, tool_calls: [call] }, finish_reason: "tool_calls" }], usage });
+    }
+    return Response.json({ choices: [{ message: { role: "assistant", content: "导出好了" }, finish_reason: "stop" }], usage });
+  }
   const content =
     (body.response_format as { type?: string } | undefined)?.type === "json_object"
       ? JSON.stringify({ question: "如果明天是星期三，那么今天是星期几？", options: ["星期二", "星期四", "星期一", "星期五"], answerIndex: 0 })
@@ -122,12 +145,29 @@ function llm(body: Record<string, unknown>): Response {
   return Response.json({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }], usage });
 }
 
+/** JSON bodies, or multipart uploads (sendDocument): file parts become file_name / file_text. */
+async function readBody(req: Request): Promise<Record<string, unknown>> {
+  if (req.method !== "POST") return {};
+  if ((req.headers.get("content-type") ?? "").startsWith("multipart/form-data")) {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of await req.formData()) {
+      if (typeof value === "string") out[key] = value;
+      else {
+        out.file_name = value.name;
+        out.file_text = await value.text();
+      }
+    }
+    return out;
+  }
+  return (await req.json().catch(() => ({}))) as Record<string, unknown>;
+}
+
 Bun.serve({
   port: 8080,
   idleTimeout: 30,
   async fetch(req) {
     const url = new URL(req.url);
-    const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {};
+    const body = await readBody(req);
     if (url.pathname === "/_enqueue") {
       updates.push(body);
       return Response.json({ queued: updates.length });
@@ -139,6 +179,11 @@ Bun.serve({
       return Response.json({ failing: Object.fromEntries(failing) });
     }
     if (url.pathname === "/_calls") return Response.json(calls);
+    if (url.pathname === "/_docs") {
+      return Response.json(
+        calls.filter((c) => c.method === "sendDocument").map((c) => ({ chatId: c.body.chat_id, name: c.body.file_name, caption: c.body.caption, text: c.body.file_text })),
+      );
+    }
     if (url.pathname === "/_texts") {
       const chatId = url.searchParams.get("chat_id");
       return Response.json(calls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === chatId).map((c) => c.body.text));

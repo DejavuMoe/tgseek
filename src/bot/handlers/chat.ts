@@ -5,7 +5,7 @@ import type { Repos } from "../../db/repo";
 import type { StoredMessage } from "../../db/repo/messages";
 import type { ChatConfig } from "../../db/repo/settings";
 import { runAgentLoop } from "../../llm/agent-loop";
-import { DEFAULT_PERSONA, FORMAT_RULES, MOOD_WINDOW_MS, SECURITY_RULES, WHALE_MOODS } from "../../llm/prompts";
+import { DEFAULT_PERSONA, FORMAT_RULES, SECURITY_RULES, WHALE_TONES } from "../../llm/prompts";
 import type { LlmClient, LlmMessage } from "../../llm/types";
 import type { Logger } from "../../logger";
 import { scopeForChat, type Capability, type Scope } from "../../scope";
@@ -16,7 +16,7 @@ import { KeyedSerialQueue, Semaphore, type TaskTracker } from "../../util/tasks"
 import type { BotIdentity, TelegramActionPort } from "../action-port";
 import { extractWhaleStickers } from "../format";
 import type { AuthService } from "../middlewares/auth";
-import { describeMedia, displayNameOf } from "../middlewares/recorder";
+import { describeMedia, displayNameOf, forwardOriginOf, forwardTag } from "../middlewares/recorder";
 
 export const HISTORY_WINDOW = 20;
 export const RELATED_MEMORIES = 8;
@@ -45,40 +45,24 @@ const WAKE_LABELS: Record<WakeReason, string> = {
 };
 
 // ---------------------------------------------------------------------------
-// Mood (anti persona-collapse)
+// Tone (anti persona-collapse)
 
-function hash32(s: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x85ebca6b);
-  h ^= h >>> 13;
-  h = Math.imul(h, 0xc2b2ae35);
-  h ^= h >>> 16;
-  return h >>> 0;
-}
-
-/**
- * The whale's mood for a chat: drawn by weight (40/40/20) from a hash of
- * `floor(now / 30 min) + chatId`, so it holds steady within a half-hour window,
- * differs between chats, and keeps the persona from flattening into one tone.
- */
-export function pickWhaleMood(now: number, chatId: number): string {
-  const roll = hash32(String(Math.floor(now / MOOD_WINDOW_MS) + chatId)) % 100;
+/** Draws one tone hint by weight; a fresh draw for every reply, so no tone sticks. */
+export function pickWhaleTone(rand: () => number = Math.random): string {
+  const total = WHALE_TONES.reduce((n, t) => n + t.weight, 0);
+  const roll = rand() * total;
   let acc = 0;
-  for (const mood of WHALE_MOODS) {
-    acc += mood.weight;
-    if (roll < acc) return mood.text;
+  for (const tone of WHALE_TONES) {
+    acc += tone.weight;
+    if (roll < acc) return tone.text;
   }
-  return WHALE_MOODS[WHALE_MOODS.length - 1]!.text;
+  return WHALE_TONES[WHALE_TONES.length - 1]!.text;
 }
 
-/** Moods only make sense for the whale persona; a custom persona without 「本鲸」 gets none. */
-export function moodFor(persona: string, now: number, chatId: number): string | null {
-  return persona.includes("本鲸") ? pickWhaleMood(now, chatId) : null;
+/** Tone line for System layer 2; only the whale persona gets one (a custom persona without 「本鲸」 gets none). */
+export function toneFor(persona: string, rand: () => number = Math.random): string | null {
+  if (!persona.includes("本鲸")) return null;
+  return `【这条回复的语气】${pickWhaleTone(rand)}只影响说法，不影响判断；回复里不要提到「语气」本身。`;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,8 +134,10 @@ export interface PromptInput {
   trigger: StoredMessage;
   /** Extra trusted context appended to the final user turn (reply/moderation helpers). */
   annotations: string[];
-  /** Current mood line for System layer 2, if the persona uses moods. */
-  mood?: string | null;
+  /** Per-reply tone line for System layer 2, if the persona uses tones. */
+  tone?: string | null;
+  /** Version and chat model, so the bot can say which version it is (never keys or URLs). */
+  runtime?: { version: string; model: string | null };
   /** Sticker index block for System layer 2; omitted when unavailable or cooling down. */
   stickers?: string | null;
 }
@@ -162,17 +148,38 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   const callerRoles = [p.caller.isOwner ? "主人" : null, p.caller.isAdmin ? "本群管理员" : null].filter(Boolean);
   const env = [
     "【运行环境】",
-    `- 当前时间：${formatLocal(p.now, p.timeZone, true)}（${p.timeZone}）`,
-    `- 当前会话：${where}（scope: ${p.scope.key}）`,
+    `- 现在：${formatLocal(p.now, p.timeZone, true)}（${p.timeZone}）`,
+    `- 所在位置：${where}（chat_id: ${p.scope.chatId}）`,
     `- 你自己：${p.me.name}（@${p.me.username}，tg_id: ${p.me.id}）`,
-    `- 当前发言者：${p.caller.name}（tg_id: ${p.caller.id ?? "匿名管理员"}${p.caller.username ? `，@${p.caller.username}` : ""}）${callerRoles.length ? `，身份：${callerRoles.join("、")}` : ""}`,
-    `- 发言者在当前会话的有效权限：${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join("、") || "无"}`,
-    `- 本次被唤醒的原因：${WAKE_LABELS[p.wake]}`,
   ];
+  if (p.runtime) {
+    env.push(
+      `- 运行版本：tgseek ${p.runtime.version}；聊天模型：${p.runtime.model ?? "未知"}（有人问你是哪个版本、用的什么模型时照实说；接口地址和密钥不能说）`,
+    );
+  }
+  env.push(
+    `- 当前发言者：${p.caller.name}（tg_id: ${p.caller.id ?? "匿名管理员"}${p.caller.username ? `，@${p.caller.username}` : ""}）${callerRoles.length ? `，身份：${callerRoles.join("、")}` : ""}`,
+    `- 发言者在这里能让你做的事：${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join("、") || "无"}`,
+    `- 本次被唤醒的原因：${WAKE_LABELS[p.wake]}`,
+  );
   if (p.isOwnerDm) {
     env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设、本鲸贴纸，并跨群只读巡检。");
   }
-  const layer2 = [env.join("\n"), p.mood, p.stickers, SECURITY_RULES].filter(Boolean).join("\n\n");
+  if (p.caller.isOwner) {
+    env.push(
+      "- 主人可以跨会话调度：在任何群里都能让你为任意群/频道创建或修改定时任务（job_manage 的 target 直接写 @用户名、t.me 链接、群名或 chat_id）、用 chat_lookup 查会话列表或读主人私聊里刚转发给你的内容、查导出任何会话的聊天记录。",
+    );
+    if (p.scope.type !== "dm") env.push("- 在群里替主人办跨会话的事时，只回一句执行确认，不要把其他会话或私聊的内容贴出来。");
+  }
+  if (p.caps.has("mod") || p.caller.isOwner) {
+    env.push("- 需要更早的聊天记录时用 chat_history_query 去查（最近 30 天都在），不要说拿不到。");
+  }
+  if (p.scope.type === "chat" && p.caps.has("mod")) {
+    env.push(
+      "- 群设置联动：有人提「主动插话」「多说点话」「晚上安静点」这类模糊要求时，先用 mod_config_chat 看当前设置，再给出具体数值并直接改好。免打扰时段只暂停随机插话和冷场开话题，被 @ 或回复时照常回答。",
+    );
+  }
+  const layer2 = [env.join("\n"), p.tone, p.stickers, SECURITY_RULES].filter(Boolean).join("\n\n");
 
   const memoryBlock = [
     "【本会话长期记忆】（只属于当前会话，绝不涉及其他群；有值得长期记住的新事实时可调用 memory_save）",
@@ -232,14 +239,19 @@ function replyAnnotations(
   me: BotIdentity,
   now: number,
 ): string[] {
-  const replied = msg.reply_to_message;
-  if (!replied || replied.forum_topic_created) return [];
   const out: string[] = [];
+  const ownOrigin = forwardOriginOf(msg);
+  if (ownOrigin) out.push(`[本条消息是转发的] ${forwardTag(ownOrigin)}`);
+  const replied = msg.reply_to_message;
+  if (!replied || replied.forum_topic_created) return out;
+  const origin = forwardOriginOf(replied);
   if (!history.some((m) => m.msgId === replied.message_id)) {
     const body = replied.text ?? replied.caption ?? describeMedia(replied) ?? "[非文本消息]";
     const author = replied.from ? displayNameOf(replied.from) : (replied.sender_chat?.title ?? "未知");
     out.push(`[被回复的消息 msg_id=${replied.message_id}，作者 ${author}]: ${indentBody(body.slice(0, 500))}`);
   }
+  // "Post it there" while replying to a forward: the source chat id is right here (§7.1.1).
+  if (origin) out.push(`[被回复的消息 msg_id=${replied.message_id} 是转发的] ${forwardTag(origin)}`);
   const target = replied.from;
   if (caps.has("mod") && scope.type === "chat" && target && !replied.sender_chat && target.id !== me.id) {
     const recentIds = repos.messages.userMessageIdsSince(scope.chatId, target.id, now - FLOOD_WINDOW_MS);
@@ -269,6 +281,8 @@ export interface ChatHandlerDeps {
   tasks: TaskTracker;
   shutdown: AbortSignal;
   log: Logger;
+  /** Version and current chat-slot model for the self-description line. */
+  runtime?: () => { version: string; model: string | null };
 }
 
 /**
@@ -406,8 +420,9 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       history,
       trigger,
       annotations,
-      mood: moodFor(persona, now, chatId),
+      tone: toneFor(persona),
       stickers: stickers.promptBlock(chatId),
+      runtime: deps.runtime?.(),
     });
     const toolCtx: ToolContext = {
       caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, isOwner: t.caller.isOwner },

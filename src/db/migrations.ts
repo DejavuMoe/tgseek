@@ -172,10 +172,22 @@ ALTER TABLE scheduled_jobs ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_jobs_scope ON scheduled_jobs(scope_key, enabled);
 `;
 
+/**
+ * v0.1.1: public @username of groups/channels (target resolution, forward
+ * sources) and whether the bot is still in the chat. Rows known only from a
+ * forwarded message or a lookup start with is_member = 0.
+ */
+const V4_CHAT_IDENTITY = `
+ALTER TABLE chat_configs ADD COLUMN username TEXT;
+ALTER TABLE chat_configs ADD COLUMN is_member INTEGER NOT NULL DEFAULT 1;
+CREATE INDEX IF NOT EXISTS idx_chat_configs_username ON chat_configs(username COLLATE NOCASE);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
   { version: 3, name: "job-state", sql: V3_JOB_STATE },
+  { version: 4, name: "chat-identity", sql: V4_CHAT_IDENTITY },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

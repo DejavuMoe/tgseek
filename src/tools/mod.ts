@@ -166,7 +166,9 @@ export const modPassVerify = defineTool({
 export const modConfigChat = defineTool({
   name: "mod_config_chat",
   description:
-    "查看或修改本群配置：入群验证开关与超时、唤醒关键词、随机接话概率与冷却、免打扰时段。不传任何字段时仅返回当前配置。",
+    "查看或修改本群配置：入群验证开关与超时、唤醒关键词、随机接话概率与冷却、免打扰时段。不传任何字段时仅返回当前配置。" +
+    "有人提「学会主动插话」「多说点话」「少说点」「晚上别吵」这类模糊要求时：先不带参数调用一次看当前值，再给出具体数值并直接改好（主动插话常用 randomReplyProb 0.05–0.15、randomCooldownSec 300–900；想要冷场时主动开话题另用 job_manage 建 active_chat 任务），最后说清改了什么。" +
+    "免打扰时段只暂停随机插话和冷场主动开话题，被 @、被回复或命中唤醒词时照常回答。",
   schema: z.object({
     verifyEnabled: z.boolean().optional().describe("是否开启入群验证"),
     verifyTimeoutSec: z.number().int().min(30).max(3600).optional().describe("验证超时秒数（30-3600）"),
@@ -184,7 +186,7 @@ export const modConfigChat = defineTool({
         end: z.string().regex(HHMM_RE, "格式为 HH:MM"),
       })
       .optional()
-      .describe("免打扰时段（本地时间），期间不随机接话"),
+      .describe("免打扰时段（本地时间）：期间不随机插话、不主动开话题；被 @ 或回复时照常回答"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],

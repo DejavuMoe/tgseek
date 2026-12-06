@@ -1,4 +1,5 @@
 import type { Db } from "../client";
+import { escapeLike } from "./acl";
 
 export const MAX_STORED_CONTENT = 4000;
 
@@ -38,6 +39,20 @@ function toMessage(row: MessageRow): StoredMessage {
     content: row.content,
     createdAt: row.created_at,
   };
+}
+
+export interface MessageQuery {
+  chatId: number;
+  /** Epoch ms, inclusive. */
+  from?: number;
+  /** Epoch ms, exclusive. */
+  to?: number;
+  senderId?: number;
+  /** Case-insensitive substring of the content or sender name. */
+  keyword?: string;
+  limit: number;
+  /** Newest first (default oldest first); either way the result is returned oldest first. */
+  newest?: boolean;
 }
 
 export function truncateContent(text: string): string {
@@ -98,6 +113,48 @@ export class MessagesRepo {
       )
       .all({ chat_id: chatId, from: fromMs, to: toMs, limit })
       .map(toMessage);
+  }
+
+  /** History search (§8.4): filters by time, sender and keyword; `total` counts every match. */
+  search(q: MessageQuery): { total: number; messages: StoredMessage[] } {
+    const where = ["chat_id = $chat_id"];
+    const params: Record<string, string | number> = { chat_id: q.chatId };
+    if (q.from !== undefined) {
+      where.push("created_at >= $from");
+      params.from = q.from;
+    }
+    if (q.to !== undefined) {
+      where.push("created_at < $to");
+      params.to = q.to;
+    }
+    if (q.senderId !== undefined) {
+      where.push("sender_id = $sender_id");
+      params.sender_id = q.senderId;
+    }
+    if (q.keyword) {
+      where.push("(content LIKE $kw ESCAPE '\\' OR sender_name LIKE $kw ESCAPE '\\')");
+      params.kw = `%${escapeLike(q.keyword)}%`;
+    }
+    const cond = where.join(" AND ");
+    const total =
+      this.db.query<{ n: number }, Record<string, string | number>>(`SELECT COUNT(*) AS n FROM messages WHERE ${cond}`).get(params)?.n ?? 0;
+    const order = q.newest ? "DESC" : "ASC";
+    const rows = this.db
+      .query<MessageRow, Record<string, string | number>>(
+        `SELECT * FROM messages WHERE ${cond} ORDER BY created_at ${order}, msg_id ${order} LIMIT $limit`,
+      )
+      .all({ ...params, limit: q.limit })
+      .map(toMessage);
+    return { total, messages: q.newest ? rows.reverse() : rows };
+  }
+
+  /** Time of the oldest stored message of a chat (retention boundary), or null. */
+  oldestAt(chatId: number): number | null {
+    return (
+      this.db
+        .query<{ t: number | null }, { chat_id: number }>("SELECT MIN(created_at) AS t FROM messages WHERE chat_id = $chat_id")
+        .get({ chat_id: chatId })?.t ?? null
+    );
   }
 
   /** IDs of everything `userId` sent in `chatId` since `sinceMs` (§7.4 flood cleanup). */

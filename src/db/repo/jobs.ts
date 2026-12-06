@@ -39,6 +39,23 @@ export type NewJob = Pick<
   "title" | "scopeKey" | "jobKind" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "targetChatId" | "createdBy"
 >;
 
+/** Fields `job_manage update` may change in place (§7.8.1). */
+export type JobPatch = Partial<
+  Pick<ScheduledJob, "title" | "scopeKey" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "state" | "targetChatId">
+>;
+
+const PATCH_COLUMNS: Record<keyof JobPatch, { column: string; encode: (v: never) => unknown }> = {
+  title: { column: "title", encode: (v: string) => v },
+  scopeKey: { column: "scope_key", encode: (v: string) => v },
+  cronExpr: { column: "cron_expr", encode: (v: string | null) => v },
+  runAt: { column: "run_at", encode: (v: number | null) => v },
+  instructionPrompt: { column: "instruction_prompt", encode: (v: string) => v },
+  allowedTools: { column: "allowed_tools_json", encode: (v: string[]) => JSON.stringify(v) },
+  params: { column: "params_json", encode: (v: JobParams) => JSON.stringify(v) },
+  state: { column: "state_json", encode: (v: JobState) => JSON.stringify(v) },
+  targetChatId: { column: "target_chat_id", encode: (v: number) => v },
+};
+
 interface Row {
   id: string;
   title: string;
@@ -185,6 +202,20 @@ export class JobsRepo {
         .query("UPDATE scheduled_jobs SET enabled = $enabled, fail_count = CASE WHEN $enabled = 1 THEN 0 ELSE fail_count END WHERE id = $id")
         .run({ id, enabled: enabled ? 1 : 0 }).changes > 0
     );
+  }
+
+  /** Updates the given fields only (column names come from a fixed map, never from input). */
+  update(id: string, patch: JobPatch): ScheduledJob | null {
+    const sets: string[] = [];
+    const values: Record<string, string | number | null> = { id };
+    for (const [key, value] of Object.entries(patch) as Array<[keyof JobPatch, unknown]>) {
+      if (value === undefined) continue;
+      const col = PATCH_COLUMNS[key];
+      sets.push(`${col.column} = $${col.column}`);
+      values[col.column] = col.encode(value as never) as string | number | null;
+    }
+    if (sets.length) this.db.query(`UPDATE scheduled_jobs SET ${sets.join(", ")} WHERE id = $id`).run(values);
+    return this.get(id);
   }
 
   saveState(id: string, state: JobState): void {
