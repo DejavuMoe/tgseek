@@ -1,0 +1,392 @@
+import { escapeHtml } from "../bot/format";
+import type { Repos } from "../db/repo";
+import type { Protocol, Provider } from "../db/repo/providers";
+import type { Logger } from "../logger";
+import type { ProbeReport } from "./registry";
+
+/**
+ * Free fallback model (§5.5). When a slot's own model fails with a quota,
+ * subscription, availability or network error, the same request is retried
+ * once on a fallback model. The fallback is discovered automatically: every
+ * enabled provider's model list is scanned for free chat models with tool
+ * support (OpenCode `cost` / `go.*` metadata, OpenRouter `pricing`), ranked,
+ * and probed until one passes. Models that train on requests rank last and,
+ * when selected, are reported to the owner.
+ */
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  /** `chat`, `embedding`, `decision` …; null when the listing does not say. */
+  type: string | null;
+  tools: boolean | null;
+  /** Input and output both priced at zero; null when the listing has no pricing. */
+  free: boolean | null;
+  /** The provider may use requests for training; null when unknown. */
+  training: boolean | null;
+  limitedRegions: boolean;
+  beta: boolean;
+  /** Native wire APIs (OpenCode `api` keys such as `chat-completions`). Empty when unknown. */
+  apis: string[];
+}
+
+export type FallbackMode = "auto" | "manual" | "off";
+
+export interface FallbackCandidateResult {
+  providerId: string;
+  modelId: string;
+  training: boolean | null;
+  result: string;
+}
+
+export interface FallbackState {
+  /** auto: discovered and refreshed daily; manual: pinned by the owner; off: never used. */
+  mode: FallbackMode;
+  /** Whether auto discovery may pick models that train on requests (they always rank last). */
+  allowTraining: boolean;
+  providerId: string | null;
+  modelId: string | null;
+  training: boolean | null;
+  selectedAt: number | null;
+  checkedAt: number | null;
+  note: string;
+  candidates: FallbackCandidateResult[];
+}
+
+export interface FallbackEvent {
+  slot: string;
+  from: { providerId: string; modelId: string };
+  to: { providerId: string; modelId: string };
+  reason: string;
+  status?: number;
+}
+
+const STATE_KEY = "llm_fallback";
+export const FALLBACK_REFRESH_MS = 24 * 3_600_000;
+const STARTUP_DELAY_MS = 15_000;
+/** Probes per discovery run: each costs two requests on a free model. */
+export const MAX_FALLBACK_PROBES = 4;
+/** One owner notice per primary model in this window while it keeps failing over. */
+export const FALLBACK_NOTICE_INTERVAL_MS = 6 * 3_600_000;
+
+const NATIVE_API: Record<Protocol, string> = {
+  openai: "chat-completions",
+  anthropic: "messages",
+  gemini: "generate-content",
+};
+
+const DEFAULT_STATE: FallbackState = {
+  mode: "auto",
+  allowTraining: true,
+  providerId: null,
+  modelId: null,
+  training: null,
+  selectedAt: null,
+  checkedAt: null,
+  note: "",
+  candidates: [],
+};
+
+export function loadFallbackState(repos: Repos): FallbackState {
+  const raw = repos.settings.get(STATE_KEY);
+  if (!raw) return { ...DEFAULT_STATE };
+  try {
+    const parsed = JSON.parse(raw) as Partial<FallbackState>;
+    return { ...DEFAULT_STATE, ...parsed, candidates: Array.isArray(parsed.candidates) ? parsed.candidates : [] };
+  } catch {
+    return { ...DEFAULT_STATE };
+  }
+}
+
+function saveFallbackState(repos: Repos, state: FallbackState): void {
+  repos.settings.set(STATE_KEY, JSON.stringify(state));
+}
+
+// ---- model list parsing ---------------------------------------------------------
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const at = (v: unknown, ...path: string[]): unknown => path.reduce<unknown>((o, k) => (isObj(o) ? o[k] : undefined), v);
+const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+
+function priceOf(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  return null;
+}
+
+function isFree(m: Obj): boolean | null {
+  // OpenCode: cost.text.{input,output}.price in USD per million tokens.
+  const cin = priceOf(at(m, "cost", "text", "input", "price"));
+  const cout = priceOf(at(m, "cost", "text", "output", "price"));
+  if (cin !== null && cout !== null) return cin === 0 && cout === 0;
+  // OpenRouter: pricing.{prompt,completion} as decimal strings; a per-request fee also counts.
+  const pin = priceOf(at(m, "pricing", "prompt"));
+  const pout = priceOf(at(m, "pricing", "completion"));
+  if (pin !== null && pout !== null) return pin === 0 && pout === 0 && (priceOf(at(m, "pricing", "request")) ?? 0) === 0;
+  return null;
+}
+
+function modelType(m: Obj): string | null {
+  if (typeof m.type === "string") return m.type;
+  const out = at(m, "architecture", "output_modalities");
+  if (Array.isArray(out)) return out.includes("text") ? "chat" : "other";
+  return null;
+}
+
+function toolSupport(m: Obj): boolean | null {
+  const flag = bool(at(m, "capabilities", "tools", "supported"));
+  if (flag !== null) return flag;
+  const params = m.supported_parameters;
+  return Array.isArray(params) ? params.includes("tools") : null;
+}
+
+/** Normalizes an OpenAI-style (`data`) or Gemini-style (`models`) listing into ModelInfo. */
+export function parseModelList(raw: unknown): ModelInfo[] {
+  const list = isObj(raw) ? (Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : []) : [];
+  const out: ModelInfo[] = [];
+  for (const item of list) {
+    if (!isObj(item)) continue;
+    const id = typeof item.id === "string" ? item.id : typeof item.name === "string" ? item.name.replace(/^models\//, "") : null;
+    if (!id) continue;
+    const status = typeof item.status === "string" ? item.status.toLowerCase() : "";
+    out.push({
+      id,
+      name: typeof item.name === "string" ? item.name : id,
+      type: modelType(item),
+      tools: toolSupport(item),
+      free: isFree(item),
+      training: bool(at(item, "go", "training")),
+      limitedRegions: at(item, "go", "limited_regions") === true,
+      beta: ["beta", "alpha", "preview"].includes(status),
+      apis: isObj(item.api) ? Object.keys(item.api) : [],
+    });
+  }
+  return out;
+}
+
+export interface FallbackCandidate {
+  provider: Provider;
+  model: ModelInfo;
+}
+
+const trainingRank = (t: boolean | null) => (t === false ? 0 : t === null ? 1 : 2);
+
+/**
+ * Free chat models with tool support, best first: no training → native API
+ * for the provider's protocol → not region-limited → not beta → provider order.
+ */
+export function rankCandidates(candidates: FallbackCandidate[], allowTraining: boolean): FallbackCandidate[] {
+  const native = (c: FallbackCandidate) => (c.model.apis.length === 0 || c.model.apis.includes(NATIVE_API[c.provider.protocol]) ? 0 : 1);
+  return candidates
+    .map((c, index) => ({ c, index }))
+    .filter(({ c }) => c.model.free === true && (c.model.type === null || c.model.type === "chat") && c.model.tools !== false)
+    .filter(({ c }) => allowTraining || c.model.training === false)
+    .sort(
+      (a, b) =>
+        trainingRank(a.c.model.training) - trainingRank(b.c.model.training) ||
+        native(a.c) - native(b.c) ||
+        Number(a.c.model.limitedRegions) - Number(b.c.model.limitedRegions) ||
+        Number(a.c.model.beta) - Number(b.c.model.beta) ||
+        a.index - b.index,
+    )
+    .map(({ c }) => c);
+}
+
+// ---- manager --------------------------------------------------------------------
+
+export interface FallbackDeps {
+  repos: Repos;
+  llm: {
+    listModelInfo(provider: Provider, signal?: AbortSignal): Promise<ModelInfo[]>;
+    probe(providerId: string, modelId: string, opts?: { timeoutMs?: number }): Promise<ProbeReport>;
+  };
+  /** Providers scanned first (the seed provider). */
+  preferredProviderId: string;
+  log: Logger;
+  notifyOwner: (html: string) => Promise<void>;
+  now?: () => number;
+}
+
+function trainingText(training: boolean | null): string {
+  return training === true ? "会把请求用于训练" : "没有声明是否会把请求用于训练";
+}
+
+export class FallbackManager {
+  private readonly now: () => number;
+  private running: Promise<FallbackState> | null = null;
+  private timers: Array<ReturnType<typeof setTimeout>> = [];
+  private readonly abort = new AbortController();
+  private readonly lastNotice = new Map<string, number>();
+
+  constructor(private readonly deps: FallbackDeps) {
+    this.now = deps.now ?? Date.now;
+  }
+
+  status(): FallbackState {
+    return loadFallbackState(this.deps.repos);
+  }
+
+  /** Discovers on start (after a short delay) and then once a day. */
+  start(): void {
+    const run = () => void this.refresh().catch((err) => this.deps.log.warn("fallback discovery failed", { err }));
+    this.timers.push(setTimeout(run, STARTUP_DELAY_MS));
+    this.timers.push(setInterval(run, FALLBACK_REFRESH_MS));
+  }
+
+  stop(): void {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+    this.abort.abort(new Error("shutdown"));
+  }
+
+  /**
+   * Re-selects the fallback. Without `force`, a pinned (manual) or disabled
+   * fallback is left alone; `force` returns to automatic selection.
+   */
+  refresh(opts: { force?: boolean; allowTraining?: boolean } = {}): Promise<FallbackState> {
+    if (this.running) return this.running;
+    this.running = this.discover(opts).finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  /** Pins a fallback chosen by the owner (probed first unless skipped). */
+  async pin(providerId: string, modelId: string, opts: { skipProbe?: boolean } = {}): Promise<{ state: FallbackState; probe?: ProbeReport }> {
+    const provider = this.deps.repos.providers.get(providerId);
+    if (!provider) throw new Error(`供应商 ${providerId} 不存在`);
+    if (!provider.enabled) throw new Error(`供应商 ${providerId} 已禁用`);
+    let probe: ProbeReport | undefined;
+    if (!opts.skipProbe) {
+      probe = await this.deps.llm.probe(providerId, modelId, { timeoutMs: 30_000 });
+      if (!probe.ok) return { state: this.status(), probe };
+    }
+    const state: FallbackState = {
+      ...this.status(),
+      mode: "manual",
+      providerId,
+      modelId,
+      training: null,
+      selectedAt: this.now(),
+      note: "主人手动指定",
+    };
+    saveFallbackState(this.deps.repos, state);
+    return { state, probe };
+  }
+
+  disable(): FallbackState {
+    const state: FallbackState = { ...this.status(), mode: "off", note: "主人关闭了保底模型" };
+    saveFallbackState(this.deps.repos, state);
+    return state;
+  }
+
+  /** Called by the registry when a request fails over; tells the owner at most once per primary per window. */
+  reportFallbackUsed(e: FallbackEvent): void {
+    const key = `${e.from.providerId}/${e.from.modelId}`;
+    const last = this.lastNotice.get(key) ?? Number.NEGATIVE_INFINITY;
+    if (this.now() - last < FALLBACK_NOTICE_INTERVAL_MS) return;
+    this.lastNotice.set(key, this.now());
+    const html = [
+      `🛟 主模型 <code>${escapeHtml(key)}</code> 暂时不可用（${escapeHtml(e.reason)}），${escapeHtml(e.slot)} 槽位的请求已切换到保底模型 <code>${escapeHtml(`${e.to.providerId}/${e.to.modelId}`)}</code>。`,
+      "主模型会在冷却后自动重试；6 小时内不再重复提醒。",
+    ].join("\n");
+    this.deps.notifyOwner(html).catch((err) => this.deps.log.warn("could not notify owner about fallback use", { err }));
+  }
+
+  private async discover(opts: { force?: boolean; allowTraining?: boolean }): Promise<FallbackState> {
+    const { repos, log } = this.deps;
+    const prev = this.status();
+    let state: FallbackState = { ...prev };
+    if (opts.allowTraining !== undefined) state.allowTraining = opts.allowTraining;
+    if (opts.force) state.mode = "auto";
+    if (state.mode !== "auto") {
+      saveFallbackState(repos, state);
+      return state;
+    }
+
+    const providers = repos.providers
+      .list()
+      .filter((p) => p.enabled)
+      .sort((a, b) => Number(b.id === this.deps.preferredProviderId) - Number(a.id === this.deps.preferredProviderId));
+    const found: FallbackCandidate[] = [];
+    const listErrors: string[] = [];
+    for (const provider of providers) {
+      if (this.abort.signal.aborted) return prev;
+      try {
+        const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(15_000)]);
+        for (const model of await this.deps.llm.listModelInfo(provider, signal)) found.push({ provider, model });
+      } catch (err) {
+        listErrors.push(`${provider.id}：${(err as Error).message}`);
+      }
+    }
+    const ranked = rankCandidates(found, state.allowTraining);
+
+    const tried: FallbackCandidateResult[] = [];
+    let chosen: FallbackCandidate | null = null;
+    for (const c of ranked.slice(0, MAX_FALLBACK_PROBES)) {
+      if (this.abort.signal.aborted) return prev;
+      try {
+        const report = await this.deps.llm.probe(c.provider.id, c.model.id, { timeoutMs: 30_000 });
+        const failed = report.steps.find((s) => !s.ok);
+        tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: report.ok ? "探针通过" : `探针未通过：${failed?.detail ?? "未知原因"}` });
+        if (report.ok) {
+          chosen = c;
+          break;
+        }
+      } catch (err) {
+        tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: `探针出错：${(err as Error).message}` });
+      }
+    }
+
+    const checkedAt = this.now();
+    const errorsNote = listErrors.length ? `；模型列表获取失败：${listErrors.join("；")}` : "";
+    if (chosen) {
+      const changed = chosen.provider.id !== prev.providerId || chosen.model.id !== prev.modelId;
+      state = {
+        ...state,
+        providerId: chosen.provider.id,
+        modelId: chosen.model.id,
+        training: chosen.model.training,
+        selectedAt: changed ? checkedAt : (prev.selectedAt ?? checkedAt),
+        checkedAt,
+        note: `从 ${ranked.length} 个免费候选中选定${errorsNote}`,
+        candidates: tried,
+      };
+      saveFallbackState(repos, state);
+      log.info("fallback model selected", { provider: chosen.provider.id, model: chosen.model.id, training: chosen.model.training, candidates: ranked.length });
+      const riskyNow = chosen.model.training !== false;
+      const riskyBefore = !changed && prev.training !== false;
+      if (riskyNow && !riskyBefore) {
+        await this.notify(
+          [
+            `⚠️ 保底模型已设为 <code>${escapeHtml(`${chosen.provider.id}/${chosen.model.id}`)}</code>（${escapeHtml(chosen.model.name)}）。`,
+            `这个免费模型${trainingText(chosen.model.training)}：主模型不可用时，群聊和私聊内容会发给它。`,
+            "没有找到可用的不训练型免费模型，所以选了它。不希望这样的话，可以私聊我「保底不要用训练型模型」或「关闭保底模型」。",
+          ].join("\n"),
+        );
+      }
+      return state;
+    }
+
+    // Nothing usable this time: keep the previous fallback so at least one remains.
+    const note = ranked.length
+      ? `${ranked.length} 个免费候选都没有通过探针${prev.providerId ? "，保留上一次的保底模型" : ""}${errorsNote}`
+      : `没有发现免费的对话模型${prev.providerId ? "，保留上一次的保底模型" : ""}${errorsNote}`;
+    state = { ...state, checkedAt, note, candidates: tried };
+    saveFallbackState(repos, state);
+    log.warn("no fallback model available", { note });
+    if (!prev.providerId && prev.note !== note) {
+      await this.notify(`⚠️ 没有找到可用的免费保底模型：${escapeHtml(note)}。主模型额度用尽或故障时，机器人将无法回复。可以私聊我指定一个保底模型。`);
+    }
+    return state;
+  }
+
+  private async notify(html: string): Promise<void> {
+    try {
+      await this.deps.notifyOwner(html);
+    } catch (err) {
+      this.deps.log.warn("could not notify owner about the fallback model", { err });
+    }
+  }
+}

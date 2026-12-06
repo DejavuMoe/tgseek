@@ -6,7 +6,7 @@ import type { StoredSticker } from "../db/repo/stickers";
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import { registerSecret } from "../logger";
 import { formatLocal } from "../util/time";
-import { defineTool, ToolError } from "./types";
+import { defineTool, type ToolContext, ToolError } from "./types";
 
 function maskKey(key: string): string {
   if (key.length <= 10) return "****";
@@ -26,14 +26,84 @@ function providerView(p: Provider) {
 
 const OWNER_DM = { anyOf: ["system"], scopes: ["dm"], ownerDmOnly: true, phase: 1 } as const;
 
+function fallbackView(ctx: ToolContext) {
+  const { fallback, llm, timeZone } = ctx.services;
+  const s = fallback.status();
+  const when = (ms: number | null) => (ms ? formatLocal(ms, timeZone) : null);
+  return {
+    mode: s.mode,
+    model: s.providerId && s.modelId ? `${s.providerId}/${s.modelId}` : null,
+    usesRequestsForTraining: s.training,
+    allowTrainingModels: s.allowTraining,
+    selectedAt: when(s.selectedAt),
+    lastCheckedAt: when(s.checkedAt),
+    note: s.note || undefined,
+    lastCandidates: s.candidates.length ? s.candidates : undefined,
+    primariesCoolingDown: llm.cooldowns().map((c) => ({ model: c.target, until: formatLocal(c.until, timeZone) })),
+  };
+}
+
 export const sysProviderList = defineTool({
   name: "sys_provider_list",
-  description: "列出所有模型供应商（API Key 已打码）以及 chat/guard/digest/planner 四个槽位当前绑定的供应商和模型。",
+  description:
+    "列出所有模型供应商（API Key 已打码）、chat/guard/digest/planner 四个槽位当前绑定的供应商和模型，以及保底模型的状态。",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
     const { repos } = ctx.services;
-    return { providers: repos.providers.list().map(providerView), slots: repos.providers.listSlots() };
+    return { providers: repos.providers.list().map(providerView), slots: repos.providers.listSlots(), fallback: fallbackView(ctx) };
+  },
+});
+
+/** How long `sys_fallback_manage(refresh)` waits before leaving the scan to finish in the background. */
+export const FALLBACK_REFRESH_WAIT_MS = 60_000;
+
+export const sysFallbackManage = defineTool({
+  name: "sys_fallback_manage",
+  description:
+    "管理保底模型：主模型因额度用尽、订阅失效、故障或超时失败时，请求会自动改用保底模型重试一次。status 查看状态；refresh 重新扫描各供应商的免费模型并用探针挑选（会恢复自动模式，allowTraining=false 表示不选会把请求用于训练的模型）；set 手动指定（先跑探针）；off 关闭保底。",
+  schema: z.object({
+    action: z.enum(["status", "refresh", "set", "off"]),
+    providerId: z.string().min(1).optional().describe("set 时必填"),
+    modelId: z.string().min(1).optional().describe("set 时必填"),
+    allowTraining: z.boolean().optional().describe("refresh：是否允许自动选择会把请求用于训练的免费模型（默认允许，但排在最后）"),
+    skipProbe: z.boolean().default(false).describe("set：跳过探针（不推荐）"),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    const { fallback } = ctx.services;
+    switch (args.action) {
+      case "status":
+        return fallbackView(ctx);
+      case "refresh": {
+        // Probing several slow models can outlast the conversation timeout; the scan keeps going regardless.
+        const run = fallback.refresh({ force: true, allowTraining: args.allowTraining });
+        run.catch((err) => ctx.log.warn("fallback refresh failed", { err }));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finished = await Promise.race([
+          run.then(() => true),
+          new Promise<false>((resolve) => {
+            timer = setTimeout(() => resolve(false), FALLBACK_REFRESH_WAIT_MS);
+          }),
+        ]).finally(() => clearTimeout(timer));
+        if (!finished) return { running: true, note: "扫描还在后台进行（逐个探测免费模型），稍后用 status 查看结果。", fallback: fallbackView(ctx) };
+        return fallbackView(ctx);
+      }
+      case "set": {
+        if (!args.providerId || !args.modelId) throw new ToolError("set 需要 providerId 和 modelId。");
+        let result: Awaited<ReturnType<typeof fallback.pin>>;
+        try {
+          result = await fallback.pin(args.providerId, args.modelId, { skipProbe: args.skipProbe });
+        } catch (err) {
+          throw new ToolError((err as Error).message);
+        }
+        if (result.probe && !result.probe.ok) return { ok: false, reason: "连通性探针未通过，保底模型保持不变", probe: result.probe };
+        return { ok: true, fallback: fallbackView(ctx), probe: result.probe };
+      }
+      case "off":
+        fallback.disable();
+        return { ok: true, fallback: fallbackView(ctx), note: "已关闭保底模型；用 refresh 可以重新开启自动选择。" };
+    }
   },
 });
 
@@ -299,6 +369,7 @@ export const SYSTEM_TOOLS = [
   sysProviderUpsert,
   sysProviderTest,
   sysSlotAssign,
+  sysFallbackManage,
   sysPersonaUpdate,
   sysStickerManage,
   sysInspectChats,

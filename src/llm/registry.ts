@@ -5,6 +5,7 @@ import { anthropicAdapter } from "./adapters/anthropic";
 import { geminiAdapter } from "./adapters/gemini";
 import { baseHeaders, requestJson } from "./adapters/http";
 import { openAiAdapter } from "./adapters/openai";
+import { type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
 import {
   LlmError,
   slotToTarget,
@@ -49,6 +50,21 @@ const PROBE_TOOL: JsonSchemaTool = {
   },
 };
 
+/** Statuses meaning "this model/account cannot serve now" (quota, billing, auth, access): the primary cools down longer. */
+const QUOTA_STATUSES = new Set([401, 402, 403, 429]);
+/** Request-shaped failures that another model would most likely reject too. */
+const NO_FALLBACK_STATUSES = new Set([400, 413, 422]);
+export const QUOTA_COOLDOWN_MS = 10 * 60_000;
+export const TRANSIENT_COOLDOWN_MS = 60_000;
+
+/** Whether a failed slot request should be retried on the fallback model. */
+export function shouldFallBack(err: unknown, callerSignal?: AbortSignal): boolean {
+  if (callerSignal?.aborted) return false; // shutdown or the caller gave up
+  if (!(err instanceof LlmError)) return false; // programming errors are not provider failures
+  if (err.status === undefined) return true; // network error, timeout, malformed response
+  return !NO_FALLBACK_STATUSES.has(err.status);
+}
+
 function authHeaders(provider: Provider): Record<string, string> {
   switch (provider.protocol) {
     case "anthropic":
@@ -65,9 +81,15 @@ function authHeaders(provider: Provider): Record<string, string> {
  * changes made through `sys_slot_assign` take effect on the next request.
  */
 export class LlmRegistry implements LlmClient {
+  /** Primary targets currently skipped in favour of the fallback, keyed `provider/model`. */
+  private readonly cooldownUntil = new Map<string, number>();
+  /** Set at startup: told whenever a request fails over from its primary model. */
+  onFallback: ((e: FallbackEvent) => void) | null = null;
+
   constructor(
     private readonly repos: Repos,
     private readonly log: Logger,
+    private readonly now: () => number = Date.now,
   ) {
     for (const p of repos.providers.list()) registerSecret(p.apiKey);
   }
@@ -81,8 +103,59 @@ export class LlmRegistry implements LlmClient {
     return slotToTarget(provider, s);
   }
 
-  generate(params: LlmGenerateParams): Promise<LlmGenerateResult> {
-    return this.generateWith(this.resolve(params.slot), params);
+  /** The fallback target for a slot request, or null (none configured, disabled, or same as the primary). */
+  resolveFallback(primary: ResolvedTarget): ResolvedTarget | null {
+    const state = loadFallbackState(this.repos);
+    if (state.mode === "off" || !state.providerId || !state.modelId) return null;
+    const provider = this.repos.providers.get(state.providerId);
+    if (!provider?.enabled) return null;
+    if (provider.id === primary.provider.id && state.modelId === primary.modelId) return null;
+    // Keep the slot's own sampling, length and timeout settings.
+    return { ...primary, provider, modelId: state.modelId };
+  }
+
+  /** Primaries currently cooling down after a failure (for the owner's status view). */
+  cooldowns(): Array<{ target: string; until: number }> {
+    const now = this.now();
+    return [...this.cooldownUntil].filter(([, until]) => until > now).map(([target, until]) => ({ target, until }));
+  }
+
+  /**
+   * Calls the slot's model; on a provider-side failure retries once on the
+   * fallback model (§5.5). After a failure the primary cools down (10 min for
+   * quota / billing / auth errors, 1 min otherwise) and requests go to the
+   * fallback first, with the primary as the last resort.
+   */
+  async generate(params: LlmGenerateParams): Promise<LlmGenerateResult> {
+    const primary = this.resolve(params.slot);
+    const fallback = this.resolveFallback(primary);
+    if (!fallback) return this.generateWith(primary, params);
+    const primaryKey = `${primary.provider.id}/${primary.modelId}`;
+    const cooling = (this.cooldownUntil.get(primaryKey) ?? 0) > this.now();
+    const order = cooling ? [fallback, primary] : [primary, fallback];
+    for (let i = 0; ; i++) {
+      const target = order[i] as ResolvedTarget;
+      try {
+        const result = await this.generateWith(target, params);
+        if (target === primary && cooling) this.cooldownUntil.delete(primaryKey);
+        return result;
+      } catch (err) {
+        if (i === order.length - 1 || !shouldFallBack(err, params.abortSignal)) throw err;
+        if (target === primary) {
+          const status = (err as LlmError).status;
+          this.cooldownUntil.set(primaryKey, this.now() + (status !== undefined && QUOTA_STATUSES.has(status) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS));
+          const event: FallbackEvent = {
+            slot: params.slot,
+            from: { providerId: primary.provider.id, modelId: primary.modelId },
+            to: { providerId: fallback.provider.id, modelId: fallback.modelId },
+            reason: status !== undefined ? `HTTP ${status}` : (err as Error).message.slice(0, 80),
+            status,
+          };
+          this.log.warn("llm request failing over to the fallback model", { ...event });
+          this.onFallback?.(event);
+        }
+      }
+    }
   }
 
   async generateWith(
@@ -127,18 +200,26 @@ export class LlmRegistry implements LlmClient {
     }
   }
 
-  async listModels(provider: Provider, signal?: AbortSignal): Promise<string[]> {
+  private fetchModelList(provider: Provider, signal?: AbortSignal): Promise<unknown> {
     const adapter = ADAPTERS[provider.protocol];
-    const url = adapter.modelsUrl(provider);
-    const raw = (await requestJson(
+    return requestJson(
       "GET",
-      url,
+      adapter.modelsUrl(provider),
       baseHeaders(provider, null, authHeaders(provider)),
       undefined,
       signal ?? AbortSignal.timeout(15_000),
-    )) as { data?: Array<{ id?: string }>; models?: Array<{ name?: string }> };
-    const ids = raw.data?.map((m) => m.id) ?? raw.models?.map((m) => m.name?.replace(/^models\//, "")) ?? [];
-    return ids.filter((id): id is string => typeof id === "string").slice(0, 200);
+    );
+  }
+
+  async listModels(provider: Provider, signal?: AbortSignal): Promise<string[]> {
+    return parseModelList(await this.fetchModelList(provider, signal))
+      .map((m) => m.id)
+      .slice(0, 200);
+  }
+
+  /** The model list with pricing / capability metadata where the provider publishes it. */
+  async listModelInfo(provider: Provider, signal?: AbortSignal): Promise<ModelInfo[]> {
+    return parseModelList(await this.fetchModelList(provider, signal));
   }
 
   /** Two-step connectivity probe (§5.4): plain inference, then a full tool-call round trip. */

@@ -5,6 +5,7 @@ import type { StickerService } from "../bot/stickers";
 import type { VerificationService } from "../bot/verification";
 import type { Repos } from "../db/repo";
 import type { DigestService } from "../features/digest";
+import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { Logger } from "../logger";
 import type { JobControl } from "../scheduler/jobs";
@@ -16,6 +17,8 @@ export interface ToolServices {
   repos: Repos;
   port: TelegramActionPort;
   llm: LlmRegistry;
+  /** Free fallback model selection (§5.5). */
+  fallback: Pick<FallbackManager, "status" | "refresh" | "pin" | "disable">;
   admins: Pick<AdminCache, "isAdmin" | "invalidate">;
   verification: Pick<VerificationService, "passManually">;
   stickers: StickerService;
