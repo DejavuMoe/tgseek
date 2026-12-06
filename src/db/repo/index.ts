@@ -1,0 +1,32 @@
+import type { Db } from "../client";
+import { AclRepo } from "./acl";
+import { JobsRepo } from "./jobs";
+import { MemoriesRepo } from "./memories";
+import { MessagesRepo } from "./messages";
+import { ProvidersRepo } from "./providers";
+import { SettingsRepo } from "./settings";
+import { VerificationsRepo } from "./verifications";
+
+export interface Repos {
+  db: Db;
+  settings: SettingsRepo;
+  providers: ProvidersRepo;
+  acl: AclRepo;
+  messages: MessagesRepo;
+  memories: MemoriesRepo;
+  verifications: VerificationsRepo;
+  jobs: JobsRepo;
+}
+
+export function createRepos(db: Db): Repos {
+  return {
+    db,
+    settings: new SettingsRepo(db),
+    providers: new ProvidersRepo(db),
+    acl: new AclRepo(db),
+    messages: new MessagesRepo(db),
+    memories: new MemoriesRepo(db),
+    verifications: new VerificationsRepo(db),
+    jobs: new JobsRepo(db),
+  };
+}

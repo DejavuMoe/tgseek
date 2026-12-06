@@ -1,0 +1,19 @@
+# First start: mkdir -p ./data && sudo chown 65532:65532 ./data
+services:
+  tgseek:
+    build: .
+    image: tgseek:local
+    container_name: tgseek
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    stop_grace_period: 15s
+    # Hardening: the image has no shell or package manager; also lock down the runtime.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

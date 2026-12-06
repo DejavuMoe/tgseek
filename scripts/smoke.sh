@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Container smoke test against a mock Telegram Bot API + mock LLM.
+# Verifies: compiled binary runs in distroless (read-only, no caps), owner DM
+# round trip, silent drop of stranger DMs, join verification, graceful
+# SIGTERM shutdown and state persistence across restarts.
+set -Eeuo pipefail
+
+IMAGE=tgseek:smoke
+NET=tgseek-smoke
+VOL=tgseek-smoke-data
+MOCK_PORT=18080
+MOCK="http://127.0.0.1:${MOCK_PORT}"
+
+cleanup() {
+  docker rm -f tgseek-smoke-bot tgseek-smoke-mock >/dev/null 2>&1 || true
+  docker volume rm -f "$VOL" >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+fail() { echo "SMOKE FAIL: $*" >&2; docker logs tgseek-smoke-bot 2>&1 | tail -40 >&2 || true; exit 1; }
+count() { curl -fsS "${MOCK}/_count?method=$1${2:+&chat_id=$2}"; }
+enqueue() { curl -fsS -X POST -H 'content-type: application/json' --data "$1" "${MOCK}/_enqueue" >/dev/null; }
+wait_for() { # wait_for <seconds> <command...>
+  local deadline=$((SECONDS + $1)); shift
+  until "$@"; do (( SECONDS < deadline )) || return 1; sleep 0.3; done
+}
+logs_have() { docker logs tgseek-smoke-bot 2>&1 | grep -q "$1"; }
+has_calls() { [ "$(count "$1" "$2")" -ge "${3:-1}" ]; }
+
+cleanup
+echo "==> build image"
+docker build -q -t "$IMAGE" . >/dev/null
+docker network create "$NET" >/dev/null
+docker volume create "$VOL" >/dev/null
+
+echo "==> start mock upstream"
+docker run -d --name tgseek-smoke-mock --network "$NET" -p "127.0.0.1:${MOCK_PORT}:8080" \
+  -v "$PWD/test/smoke:/smoke:ro" oven/bun:1-debian bun /smoke/mock-upstream.ts >/dev/null
+wait_for 30 curl -fsS "${MOCK}/_calls" -o /dev/null || fail "mock did not start"
+
+run_bot() {
+  docker run -d --name tgseek-smoke-bot --network "$NET" \
+    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$VOL:/data" \
+    -e TG_BOT_TOKEN="123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
+    -e OWNER_TG_ID=1000 \
+    -e OPENCODE_GO_API_KEY=mock-key-123456 \
+    -e OPENCODE_GO_DEFAULT_MODEL=mock-model \
+    -e OPENCODE_GO_BASE_URL=http://tgseek-smoke-mock:8080/v1 \
+    -e TG_API_ROOT=http://tgseek-smoke-mock:8080 \
+    -e LOG_LEVEL=debug \
+    "$IMAGE" >/dev/null
+}
+
+echo "==> start bot"
+run_bot
+wait_for 30 logs_have '"polling started"' || fail "bot did not start polling"
+docker exec tgseek-smoke-bot /app/tgseek --version >/dev/null || fail "--version failed"
+
+now=$(date +%s)
+echo "==> owner DM gets a reply"
+enqueue "{\"update_id\":1,\"message\":{\"message_id\":1,\"date\":$now,\"chat\":{\"id\":1000,\"type\":\"private\",\"first_name\":\"Owner\"},\"from\":{\"id\":1000,\"is_bot\":false,\"first_name\":\"Owner\"},\"text\":\"你好\"}}"
+wait_for 20 has_calls sendMessage 1000 || fail "no reply to owner"
+
+echo "==> stranger DM is silently dropped"
+enqueue "{\"update_id\":2,\"message\":{\"message_id\":2,\"date\":$now,\"chat\":{\"id\":2000,\"type\":\"private\",\"first_name\":\"X\"},\"from\":{\"id\":2000,\"is_bot\":false,\"first_name\":\"X\"},\"text\":\"hi\"}}"
+sleep 2
+[ "$(count sendMessage 2000)" -eq 0 ] || fail "stranger got a reply"
+
+echo "==> new member is restricted and quizzed"
+enqueue "{\"update_id\":3,\"chat_member\":{\"chat\":{\"id\":-100555,\"type\":\"supergroup\",\"title\":\"Smoke\"},\"from\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"},\"date\":$now,\"old_chat_member\":{\"status\":\"left\",\"user\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"}},\"new_chat_member\":{\"status\":\"member\",\"user\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"}}}}"
+wait_for 20 has_calls sendMessage -100555 || fail "no verification prompt"
+[ "$(count restrictChatMember -100555)" -ge 1 ] || fail "member was not restricted"
+wait_for 10 docker exec tgseek-smoke-bot /app/tgseek --healthcheck || fail "healthcheck failed"
+
+echo "==> graceful stop"
+start_ns=$(date +%s%N)
+docker stop -t 15 tgseek-smoke-bot >/dev/null
+stop_ms=$(( ($(date +%s%N) - start_ns) / 1000000 ))
+logs_have '"shutdown complete"' || fail "no clean shutdown log"
+exit_code=$(docker inspect -f '{{.State.ExitCode}}' tgseek-smoke-bot)
+[ "$exit_code" = "0" ] || fail "exit code $exit_code"
+echo "    stopped in ${stop_ms} ms"
+[ "$stop_ms" -lt 3000 ] || fail "shutdown took ${stop_ms} ms"
+
+echo "==> restart keeps state"
+docker rm tgseek-smoke-bot >/dev/null
+run_bot
+wait_for 30 logs_have '"polling started"' || fail "bot did not restart"
+logs_have '"pendingVerifications":1' || fail "pending verification was not persisted"
+
+echo "SMOKE OK (stop ${stop_ms} ms)"
