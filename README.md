@@ -1,15 +1,18 @@
 # tgseek
 
-一个注重安全边界的 Telegram 群组 AI 助手：AI 动态出题入群验证、自然语言群管、分域权限（Scoped RBAC）、单群隔离记忆，以单个二进制运行在无 Shell 的 Distroless 容器里。默认人设是「本鲸」——一条会发贴纸的蓝色大肥鱼。
+一个注重安全边界的 Telegram 群组 AI 助手：AI 动态出题入群验证、自然语言群管、分域权限（Scoped RBAC）、单群隔离记忆、群聊/频道摘要与自然语言定时任务，以单个二进制运行在无 Shell 的 Distroless 容器里。默认人设是「本鲸」——一条会发贴纸的蓝色大肥鱼。
 
 - **运行时**：TypeScript + Bun（`bun build --compile` 单二进制）+ `bun:sqlite`（WAL）
-- **镜像**：`oven/bun:1-debian` 构建 → `gcr.io/distroless/cc-debian13:nonroot` 运行（UID 65532）
+- **镜像**：`ghcr.io/dejavumoe/tgseek`，linux/amd64 + linux/arm64；构建阶段交叉编译，运行阶段为 `gcr.io/distroless/cc-debian13:nonroot`（UID 65532）
+- **工具链**：pnpm 管理依赖，[mise](https://mise.jdx.dev/) 在 `mise.toml` 中统一固定 Bun / pnpm / Node.js 版本，开发、CI 与镜像构建共用同一份
 - **模型网关**：首发 [OpenCode Go](https://opencode.ai/docs/go/)，同时支持任意 OpenAI / Anthropic / Gemini 协议兼容的供应商，可在运行时热切换
-- **运行时依赖**：仅 `grammy`、`@grammyjs/auto-retry`、`zod`
+- **运行时依赖**：仅 `grammy`、`@grammyjs/auto-retry`、`zod`、`croner`
 
 完整设计见 [docs/spec.md](docs/spec.md)。
 
-## 功能（Phase 1）
+## 功能
+
+### 基础（Phase 1）
 
 | 能力 | 说明 |
 | --- | --- |
@@ -22,6 +25,34 @@
 | 富文本 | Telegram HTML 白名单清洗、4000 字安全分片（自动闭合与重开标签）、实体解析失败时自动降级为纯文本 |
 | 本鲸人设 | 自称「本鲸」的蓝色大肥鱼，日常吃货、干活时切换成冷静的工程师；每个群每 30 分钟按 40/40/20 权重切换一次精神状态（饿昏头 / 死鱼眼吐槽 / 半睡半醒），避免语气千篇一律。新群默认唤醒词：本鲸、大肥鱼、肥鱼、胖头鱼、鲸鱼娘 |
 | 贴纸 | 启动时同步 `deepseek_whale_girl` 贴纸包。模型在回复里写 `<whale-sticker id="s1"/>`，发送前标签一定会被剥离，文字发出后再补发对应贴纸；每个群 60 秒冷却。贴纸的语义由主人在私聊里标注 |
+
+### 摘要与内容（Phase 2）
+
+| 能力 | 说明 |
+| --- | --- |
+| 群聊摘要 | 「总结一下今天群里聊了什么」：按话题分组的富文本日报（`<blockquote expandable>` 折叠细节），每条要点附带跳回原消息的链接；长时间窗口分段汇总后再合并 |
+| 频道日报 / 周报 | 汇总频道帖子；主人可以指定来源频道和发送目标，例如把频道周报发到讨论群 |
+| 网页 / RSS 抓取 | `web_fetch_clean` 抓取公开网页正文或 RSS / Atom 订阅源。只允许 http(s)，DNS 解析后拒绝内网 / 保留地址，每一跳重定向都重新校验，15 秒超时、2 MB 上限、只接受文本类型；抓到的内容一律作为不可信资料处理 |
+| 频道发帖 | 「把这段整理成公告发到频道，长的部分折叠起来，用大图预览」：Telegram HTML 发帖，支持可展开引用块、链接预览控制和静默发送 |
+
+### 定时任务（Phase 3）
+
+用自然语言创建、查看、暂停、恢复、删除和立即执行持久化定时任务，重启后自动恢复：
+
+| 类型 | 例子 |
+| --- | --- |
+| `digest` 定时摘要 | 「每天 22:00 发本群日报」「每周日 21 点把频道周报发到这个群」 |
+| `web_push` 网页 / RSS 推送 | 「每小时看一下 https://example.com/feed.xml，有新文章就简短推送到频道」（首次只推送最新几条，之后只推新内容） |
+| `mod_curfew` 夜间宵禁 | 「每天 23:30 到 7:00 全员禁言」：开始时保存群的默认权限并关闭发言，结束时原样恢复；重启、暂停或删除任务时都会先解除禁言 |
+| `active_chat` 冷场开话题 | 「群里安静超过 3 小时就主动找个话题，偏向聊游戏」：每 10 分钟检查一次，避开免打扰时段，上一条是机器人自己的话时不会再开口 |
+| `agent` 自定义指令 | 「工作日早上 9 点抓一下某网站的新闻，挑三条有意思的发到群里」「明天 20:00 提醒大家交作业」（一次性任务） |
+
+任务的安全边界：
+
+- 非主人只能在自己拥有 `task` 权限的当前会话里创建任务，每个会话最多 5 个；只有主人可以跨会话指定来源和目标。
+- 每次执行都会按创建者**当前**的权限重新鉴权（宵禁还需要 `mod`）；权限被收回后任务自动暂停。只有解除宵禁不需要任何权限。
+- `agent` 任务在创建时冻结创建者可用的工具集，并且永远拿不到 `job_manage`、`acl_*`、`sys_*`。
+- 周期任务两次执行至少间隔 10 分钟（网页推送 30 分钟）；连续失败 5 次自动暂停，并私聊通知主人。
 
 ## 安全模型
 
@@ -41,19 +72,28 @@
 
 - 创建机器人，拿到 Token；
 - `Bot Settings → Group Privacy → Turn off`（否则机器人看不到普通群消息）；
-- 把机器人拉进群，设为管理员并勾选 **删除消息**、**封禁用户**、**邀请用户**（审批入群需要）。
+- 把机器人拉进群，设为管理员并勾选 **删除消息**、**封禁用户**（禁言与宵禁也需要）、**邀请用户**（审批入群需要）；
+- 需要频道摘要或频道发帖时，把机器人设为频道管理员并勾选 **发布消息**。
 
 ### 2. 配置并启动
 
+直接使用预构建镜像，不需要克隆整个仓库：
+
 ```bash
-git clone https://github.com/DejavuMoe/tgseek.git && cd tgseek
-cp .env.example .env        # 填写 TG_BOT_TOKEN、OWNER_TG_ID、OPENCODE_GO_API_KEY、OPENCODE_GO_DEFAULT_MODEL
+mkdir tgseek && cd tgseek
+curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.yaml
+curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
+# 编辑 .env：填写 TG_BOT_TOKEN、OWNER_TG_ID、OPENCODE_GO_API_KEY、OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-docker compose up -d --build
+TGSEEK_VERSION=v0.1.0 docker compose up -d
 docker compose logs -f
 ```
 
 `OPENCODE_GO_API_KEY` 与 `OPENCODE_GO_DEFAULT_MODEL` 只在数据库里还没有供应商时作为种子写入，之后的修改都在主人私聊里完成，不需要重建镜像。
+
+升级：修改 `TGSEEK_VERSION`（也可以写进 `.env`）后执行 `docker compose pull && docker compose up -d`。数据库迁移在启动时自动完成，升级前备份 `./data` 即可回滚。
+
+不用 Docker 时，可以从 [Releases](https://github.com/DejavuMoe/tgseek/releases) 下载 `tgseek-vX.Y.Z-linux-{x64,arm64}.tar.gz`（glibc Linux 单二进制，附 `SHA256SUMS`），在放有 `.env` 的目录里运行 `DATA_DIR=./data ./tgseek`。
 
 ### 3. 和机器人对话
 
@@ -62,10 +102,11 @@ docker compose logs -f
 - 「测试一下 opencode-go 的 kimi-k3 能不能用，顺便列出可用模型」
 - 「把 chat 槽位切到 opencode-go 的 &lt;模型 ID&gt;」（切换前会自动跑探针，不通过就不切）
 - 「列出你所在的所有群」「看看 -100123456 最近在聊什么」
-- 「在 chat:-100123456 给 tg_admin 开通 chat 和 mod」「让这个群所有人都能和你聊天」
+- 「在 chat:-100123456 给 tg_admin 开通 chat 和 mod」「让这个群所有人都能和你聊天」「给 @某人 开通本群的 task 权限」
+- 「把 -100123456 昨天的日报发给我」「每周日 21:00 把频道 -100987654 的周报发到 -100123456」「列出所有定时任务」
 - 发一张贴纸并说「这张是捧碗讨白饭」，或回复某张贴纸下达说明；「列出还没标注语义的贴纸」「同步一下贴纸包」
 
-在群里 @ 机器人、回复机器人，或命中自定义唤醒词即可对话；有 `mod` 权限的成员可以用自然语言调整本群的验证开关、超时、唤醒词、随机接话概率和免打扰时段。
+在群里 @ 机器人、回复机器人，或命中自定义唤醒词即可对话；有 `mod` 权限的成员可以用自然语言调整本群的验证开关、超时、唤醒词、随机接话概率和免打扰时段；有 `task` 权限的成员可以生成摘要、抓取网页、管理本群的定时任务。
 
 ## 环境变量
 
@@ -79,34 +120,53 @@ docker compose logs -f
 | `OPENCODE_GO_BASE_URL` | 否 | 按协议取官方端点 | 覆盖种子供应商的 base URL |
 | `TG_API_ROOT` | 否 | `https://api.telegram.org` | 自建 Bot API Server |
 | `DATA_DIR` | 否 | `/data` | SQLite 目录 |
-| `TZ` | 否 | `Asia/Shanghai` | 时区（免打扰时段、每日清理） |
+| `TZ` | 否 | `Asia/Shanghai` | 时区（免打扰时段、定时任务、每日清理） |
 | `LOG_LEVEL` | 否 | `info` | `debug` / `info` / `warn` / `error`，JSON 行日志，密钥自动脱敏 |
+
+Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只影响拉取哪个版本。
+
+## 版本与镜像
+
+版本号统一为 `vX.Y.Z`：Git 标签、GitHub Release、镜像标签和 `tgseek --version` 的输出都使用同一个字符串（`package.json` 里保存不带 `v` 的语义化版本，CI 会校验两者一致）。
+
+| 镜像标签 | 含义 |
+| --- | --- |
+| `v0.1.0` | 某个正式版本，生产环境推荐固定到具体版本 |
+| `v0.1` | 该次版本线上最新的补丁版本 |
+| `latest` | 最新正式版本 |
+| `edge` | `master` 分支最新构建，未经发版 |
+| `sha-<commit>` | 每次构建的精确提交 |
+
+`tgseek --version` 输出 `v0.1.0 (<commit>)`，启动日志里也会带上版本和提交号。
 
 ## 运维
 
 - **备份 / 迁移**：所有状态（包括贴纸语义标注）都在 `./data/bot.sqlite` 里，复制 `./data` 目录即可。
 - **优雅停机**：二进制作为 PID 1 自己处理 `SIGTERM` / `SIGINT`：先停止拉取 update，等待进行中的对话最多 10 秒，再 Checkpoint WAL 并关闭数据库。
 - **健康检查**：镜像里没有 Shell，`HEALTHCHECK` 直接调用 `/app/tgseek --healthcheck`，通过心跳文件判断进程是否存活。
-- **数据保留**：每天 04:00 之后清理 30 天前的消息记录，长期记忆永久保留。
+- **数据保留**：每天 04:00 之后清理 30 天前的消息记录（摘要最多回看 7 天，不受影响），长期记忆与定时任务永久保留。
+- **定时任务**：执行结果写入 `scheduled_jobs` 表的 `last_run_at` / `last_error`，也可以直接问机器人「列出定时任务」。宵禁任务在重启后会按当前时间自动对齐禁言状态。
 
 ## 开发
 
+工具链版本固定在 `mise.toml`（Bun 1.4.5、pnpm 12.26.0、Node.js 26.14.0；Node.js 只用来运行 `tsc` 等开发工具，不进入镜像）：
+
 ```bash
-bun install
-bun run typecheck
-bun test
-DATA_DIR=./data bun run dev      # 需要 .env
-bun run smoke                    # Linux + Docker：构建镜像，并用 mock 的 Telegram / LLM 做端到端冒烟测试
+mise trust && mise install
+pnpm install
+pnpm run typecheck
+pnpm test                         # bun test
+DATA_DIR=./data pnpm run dev      # 需要 .env
+pnpm run smoke                    # Linux + Docker：构建镜像，并用 mock 的 Telegram / LLM 做端到端冒烟测试
 ```
+
+pnpm 默认不会解析发布不满 24 小时的新版本依赖，也不允许依赖执行安装脚本；本项目不需要放宽这两项。
+
+发版：更新 `package.json` 的 `version` 和 `CHANGELOG.md`，提交后推送 `vX.Y.Z` 标签。CI 依次跑测试和冒烟测试，然后发布多架构镜像，最后创建附带单二进制的 GitHub Release。
 
 目录结构与模块边界见 [docs/spec.md §3](docs/spec.md#3-目录结构与模块解耦边界)。
 
-## 路线图
-
-- **Phase 2**：`croner` 调度、群聊每日摘要、频道日报/周报、网页/RSS 抓取清洗（SSRF 防护）、频道自动发帖
-- **Phase 3**：自然语言创建持久化定时任务、定时群管（夜间宵禁）、冷场检测后主动抛话题
-
-数据表与工具契约（`digest_generate`、`channel_publish`、`web_fetch_clean`、`job_manage`）已经预先定义好，后续阶段不需要做破坏性迁移。
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可证
 

@@ -1,0 +1,42 @@
+# 变更记录
+
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
+
+## [v0.1.0] - 2026-12-07
+
+首个公开版本，包含 Phase 1–3 的全部功能。设计与实现细节见 [docs/spec.md](docs/spec.md)。
+
+### 基础能力（Phase 1）
+
+- 双模式 AI 入群验证：直接入群先禁言再在群内出题，审批入群在私聊出题；容量 5 的 AI 题池加本地题库兜底，批量涌入时上游请求速率有上限。
+- 自然语言群管：回复一条消息即可禁言、踢出 / 封禁、按 10 分钟内的消息批量删除；禁止作用于主人、机器人自身和本群管理员。
+- 分域权限（Scoped RBAC）：`chat` / `mod` / `acl` / `task` / `system` 五级能力，按 `global`、`chat:*`、`channel:*`、`dm:*` 授予；入站门控、工具裁剪、执行器复核三道硬防线。
+- 多协议模型网关：首发 OpenCode Go，支持 OpenAI / Anthropic / Gemini 协议兼容供应商，主人私聊里热切换槽位，切换前自动跑两步探针。
+- 单群隔离的长期记忆（FTS5 trigram + LIKE 混合检索）、全量消息静默归档、Telegram HTML 清洗 / 分片 / 降级发送网关。
+- 「本鲸」人设：每个群每 30 分钟切换一次精神状态；同步 `deepseek_whale_girl` 贴纸包，回复后按 60 秒冷却补发贴纸，贴纸语义由主人标注。
+
+### 摘要与内容（Phase 2）
+
+- `digest_generate`：群聊日报、频道日报 / 周报，按话题分组、长细节折叠，要点附带跳回原消息的链接；长时间窗口分段汇总再合并。
+- `web_fetch_clean`：抓取网页正文或 RSS / Atom / RDF 订阅源；只允许公网地址，每一跳重定向都重新校验，15 秒超时、2 MB 上限。
+- `channel_publish`：以 Telegram HTML 向频道发帖，支持可展开引用块、链接预览控制与静默发送。
+
+### 定时任务（Phase 3）
+
+- `job_manage`：用自然语言创建、列出、暂停、恢复、删除、立即执行持久化定时任务，基于 `croner`，按 `TZ` 时区调度，重启后恢复。
+- 五种任务：定时摘要（`digest`）、网页 / RSS 推送（`web_push`，按条目去重）、夜间宵禁（`mod_curfew`，按权限快照恢复，重启时自动对齐）、冷场开话题（`active_chat`）、自定义指令（`agent`，创建时冻结工具集）。
+- 每次执行都按创建者当前权限重新鉴权；连续失败 5 次或权限失效时自动暂停并私聊通知主人；错过的一次性任务在 6 小时内补跑。
+- 数据库迁移 `v3`：`scheduled_jobs` 增加 `title`、`params_json`、`state_json`、`fail_count`，旧库启动时原地升级。
+
+### 发布与工程
+
+- 预构建镜像 `ghcr.io/dejavumoe/tgseek`（linux/amd64、linux/arm64），标签 `vX.Y.Z`、`vX.Y`、`latest`、`edge`、`sha-<commit>`；构建阶段交叉编译，运行于 Distroless（无 Shell、非 root）。
+- GitHub Release 附带 `linux-x64` / `linux-arm64` 单二进制与 `SHA256SUMS`。
+- 版本号统一为 `vX.Y.Z`：`tgseek --version` 输出 `vX.Y.Z (<commit>)`，CI 校验标签与 `package.json` 一致。
+- 包管理改用 pnpm，mise 在 `mise.toml` 中固定 Bun 1.4.5、pnpm 12.26.0、Node.js 26.14.0，开发、CI 与镜像构建共用。
+
+### 已知限制
+
+- 消息记录保留 30 天，摘要最多回看 7 天。
+- 网页抓取在地址校验与建立连接之间存在 DNS 重绑定窗口；部署环境本身没有可被访问的内网服务时影响有限。
+- 宵禁通过修改群默认权限实现，不影响管理员；Telegram 限制机器人只能删除 48 小时内的消息。

@@ -1,8 +1,10 @@
 # tgseek 工程规范 (spec.md)
 
-* **文档版本**：`v1.2.0`（在 `v1.0.0` 设计稿基础上，按 Phase 1 实现结果修订，并加入「本鲸」人设与贴纸增量补丁（[§7.7](#77-本鲸人设精神状态与贴纸)），差异见 [§11](#11-相对-v100-设计稿的修订记录)）
+* **文档版本**：`v1.3.0`，对应发布版本 `v0.1.0`（在 `v1.0.0` 设计稿基础上，按 Phase 1–3 的实现结果修订，包含「本鲸」人设与贴纸增量补丁（[§7.7](#77-本鲸人设精神状态与贴纸)），差异见 [§11](#11-相对-v100-设计稿的修订记录)）
 * **运行时栈**：TypeScript + Bun（单二进制编译）+ `bun:sqlite`（WAL 模式）
-* **容器底座**：`oven/bun:1-debian`（构建） → `gcr.io/distroless/cc-debian13:nonroot`（运行，Debian 13 Trixie，UID `65532`）
+* **工具链**：mise 固定 Bun / pnpm / Node.js 版本（`mise.toml`），pnpm 管理依赖（[§2.4](#24-工具链与包管理mise--pnpm)）
+* **容器底座**：`jdxcode/mise:<version>-debian`（构建，在构建机原生架构上交叉编译） → `gcr.io/distroless/cc-debian13:nonroot`（运行，Debian 13 Trixie，UID `65532`）
+* **发布**：`ghcr.io/dejavumoe/tgseek`（linux/amd64、linux/arm64），版本号统一为 `vX.Y.Z`（[§2.5](#25-版本号与发布流程)）
 * **首发模型网关**：OpenCode Go 官方推理端点（支持热接入任意 OpenAI / Anthropic / Gemini 兼容供应商）
 * **许可证**：Apache License 2.0
 
@@ -15,15 +17,17 @@
 1. **物理级最小攻击面**：运行容器里没有 Shell（`/bin/sh`）和包管理器，以非 Root 身份运行，Compose 中再加上只读根文件系统、`cap_drop: ALL` 与 `no-new-privileges`。即使遭遇极端提示词注入，操作系统层面也不具备执行命令的条件。
 2. **硬编码权限门控（Zero-Trust Prompting）**：权限控制不依赖系统提示词约束，而是由代码在三处强制拦截：入站中间件、工具列表动态裁剪、工具执行器二次验权。
 3. **单文件状态自包含**：配置、供应商密钥、分域权限、用户索引、聊天缓冲、单群隔离记忆与持久化任务全部存放在 `/data/bot.sqlite` 一个文件中，备份与迁移只需复制挂载目录。
-4. **一次建表、分期激活**：Phase 1 上线首日就静默归档群消息与频道帖子，定时任务与摘要需要的表结构也一并建好，二期、三期演进不需要破坏性迁移。
+4. **一次建表、分期激活**：Phase 1 上线首日就静默归档群消息与频道帖子，定时任务与摘要需要的表结构也一并建好；二期、三期只追加了 `v3` 加列迁移，没有破坏性变更。
 
 ### 1.2 分阶段交付边界
 
 | 阶段 | 核心交付范围 | 状态 |
 | --- | --- | --- |
 | **Phase 1（MVP 闭环）** | Distroless Debian 13 容器化、SQLite WAL 存储、多协议模型网关（首发 OpenCode Go + 连通性探针）、Scoped RBAC 自然语言授权、双模式 AI 题池入群验证、自然语言群管、统一基础人设 + 单群隔离记忆对话 + 主人全局视角、全量消息静默落盘、Telegram HTML 富文本发送层 | **已实现** |
-| **Phase 2（摘要与频道）** | 引入 `croner` 调度器、群聊每日摘要、频道每日/每周摘要、网页/RSS 抓取清洗、自然语言编排频道自动发帖（折叠长引用块与预览卡片控制） | 表结构与工具契约已预埋 |
-| **Phase 3（自治任务）** | 自然语言创建/暂停/删除持久化定时任务（`scheduled_jobs`）、定时群管（夜间宵禁与自动解禁）、群冷场检测后主动抛话题 | 表结构与工具契约已预埋 |
+| **Phase 2（摘要与频道）** | 引入 `croner` 调度器、群聊每日摘要、频道每日/每周摘要、网页/RSS 抓取清洗、自然语言编排频道自动发帖（折叠长引用块与预览卡片控制） | **已实现**（[§7.6](#76-摘要网页抓取与频道发帖phase-2)） |
+| **Phase 3（自治任务）** | 自然语言创建/暂停/删除持久化定时任务（`scheduled_jobs`）、定时群管（夜间宵禁与自动解禁）、群冷场检测后主动抛话题 | **已实现**（[§7.8](#78-持久化定时任务phase-3)） |
+
+三个阶段在 `v0.1.0` 中一并发布。
 
 ---
 
@@ -33,30 +37,42 @@
 
 禁止引入 ORM（如 Prisma / Drizzle）、重型日志库，以及需要外部 `.node` 原生编译的 C++ 扩展包。HTTP 请求、SQLite 读写、UUID 生成全部使用 Bun 原生 API。
 
-* **Phase 1 运行时依赖（共 3 个）**：
+* **运行时依赖（共 4 个）**：
   * `grammy`：Telegram Bot API 核心框架
   * `@grammyjs/auto-retry`：自动处理 Telegram `429 Too Many Requests` 的 `retry_after` 退避（最多重试 3 次，单次最长等待 30 秒）
   * `zod`（v4）：环境变量、模型结构化输出与 Tool Calling 入参的运行时校验；工具的 JSON Schema 由 `z.toJSONSchema()` 生成
-* **Phase 2 新增依赖（共 1 个）**：`croner`，零依赖、支持 IANA 时区的轻量 Cron 调度器
-* **开发期依赖**：`typescript`、`@types/bun`
+  * `croner`（Phase 2 引入）：零依赖、支持 IANA 时区的轻量 Cron 调度器，只接受 5 段表达式（`mode: "5-part"`）
+* **开发期依赖**：`typescript`（7.x）、`@types/bun`
+* RSS / Atom / RDF 解析与网页正文提取由 `src/web/extract.ts` 实现，不引入 HTML / XML 解析库：输出只用于摘要和推送，不需要完整的 DOM。
 
 ### 2.2 容器构建规范 (`Dockerfile`)
 
-`oven/bun:1-debian` 与 `gcr.io/distroless/cc-debian13:nonroot` 都基于 Debian 13（Trixie），底层 `glibc` 与 `libstdc++.so.6` 的 ABI 一致。在 Distroless 中 `/app/tgseek` 直接作为 **PID 1** 运行，代码里必须显式注册 `SIGTERM` 与 `SIGINT` 处理，否则 `docker stop` 会等到超时后发 `SIGKILL`，SQLite WAL 来不及 Checkpoint。
+构建阶段使用 mise 官方镜像 `jdxcode/mise:<version>-debian`（Debian 13），按 `mise.toml` 安装与开发环境相同版本的 Bun 和 pnpm；运行阶段是 `gcr.io/distroless/cc-debian13:nonroot`。`bun build --compile` 产物内嵌的是目标平台的 Bun 运行时，只依赖 glibc 与 `libstdc++.so.6`，Distroless cc 镜像都具备。在 Distroless 中 `/app/tgseek` 直接作为 **PID 1** 运行，代码里必须显式注册 `SIGTERM` 与 `SIGINT` 处理，否则 `docker stop` 会等到超时后发 `SIGKILL`，SQLite WAL 来不及 Checkpoint。
+
+多架构镜像不依赖 QEMU：构建阶段固定在构建机的原生平台（`--platform=$BUILDPLATFORM`）上运行，按 `TARGETARCH` 选择 `bun-linux-x64` 或 `bun-linux-arm64` 交叉编译；运行阶段只有 `COPY`，没有 `RUN`。
 
 ```dockerfile
-FROM oven/bun:1-debian AS builder
+ARG MISE_VERSION=2026.12.4
+FROM --platform=$BUILDPLATFORM jdxcode/mise:${MISE_VERSION}-debian AS builder
+ARG TARGETARCH
+ARG REVISION=""
 WORKDIR /build
-COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
+COPY mise.toml ./
+RUN mise trust ./mise.toml && mise install bun pnpm
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --prod
 COPY tsconfig.json ./
 COPY src ./src
-RUN mkdir -p /out /data && \
-    bun build ./src/index.ts --compile --minify --sourcemap --outfile /out/tgseek && \
+RUN case "${TARGETARCH:-amd64}" in \
+      amd64) target=bun-linux-x64 ;; arm64) target=bun-linux-arm64 ;; *) exit 1 ;; \
+    esac && mkdir -p /out /data && \
+    bun build ./src/index.ts --compile --target="$target" --minify --sourcemap \
+      --define "__TGSEEK_REVISION__=\"${REVISION}\"" --outfile /out/tgseek && \
     chown -R 65532:65532 /data
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 WORKDIR /app
+LABEL org.opencontainers.image.source="https://github.com/DejavuMoe/tgseek" # 另有 title / description / licenses
 COPY --from=builder --chown=65532:65532 /data /data
 COPY --from=builder /out/tgseek /app/tgseek
 ENV NODE_ENV=production DATA_DIR=/data TZ=Asia/Shanghai
@@ -71,13 +87,12 @@ ENTRYPOINT ["/app/tgseek"]
 
 ### 2.3 部署编排 (`compose.yaml`) 与环境变量契约
 
-宿主机首次启动前需要初始化挂载目录属主：`mkdir -p ./data && chown 65532:65532 ./data`。
+宿主机首次启动前需要初始化挂载目录属主：`mkdir -p ./data && chown 65532:65532 ./data`。Compose 直接使用 GHCR 上的预构建镜像，`TGSEEK_VERSION`（Shell 或 `.env`）选择镜像标签，未设置时为 `latest`；本地构建时先 `docker build -t ghcr.io/dejavumoe/tgseek:local .`，再以 `TGSEEK_VERSION=local` 启动。
 
 ```yaml
 services:
   tgseek:
-    build: .
-    image: tgseek:local
+    image: ghcr.io/dejavumoe/tgseek:${TGSEEK_VERSION:-latest}
     container_name: tgseek
     restart: unless-stopped
     env_file: .env
@@ -105,8 +120,32 @@ services:
 | `OPENCODE_GO_BASE_URL` | 否 | 按协议取 §5.1 官方端点 | 覆盖种子供应商的 base URL |
 | `TG_API_ROOT` | 否 | `https://api.telegram.org` | 自建 Telegram Bot API Server 根地址（冒烟测试也用它指向 mock） |
 | `DATA_DIR` | 否 | `/data` | SQLite 数据库文件目录 |
-| `TZ` | 否 | `Asia/Shanghai` | 默认时区（用于提示词时间、免打扰时段、每日清理） |
+| `TZ` | 否 | `Asia/Shanghai` | 默认时区（用于提示词时间、免打扰时段、定时任务、每日清理） |
 | `LOG_LEVEL` | 否 | `info` | 结构化 JSON 行日志级别（`debug` / `info` / `warn` / `error`） |
+
+### 2.4 工具链与包管理（mise + pnpm）
+
+* `mise.toml` 是工具版本的唯一来源：`bun = "1.4.5"`（运行时、测试与编译）、`pnpm = "12.26.0"`（包管理，standalone 版本）、`node = "26.14.0"`（只运行 `tsc` 等开发工具，不进入镜像）。本地开发、CI（`jdx/mise-action`，mise 版本同样固定）和镜像构建阶段都读取它。
+* 依赖锁定在 `pnpm-lock.yaml`；CI 与镜像构建一律 `pnpm install --frozen-lockfile`，镜像只装生产依赖（`--prod`）。
+* 保留 pnpm 的默认供应链防护：发布不满 24 小时的版本不参与解析（`minimumReleaseAge`），依赖不能执行安装脚本（`strictDepBuilds`）。当前依赖都不需要放宽，因此没有 `pnpm-workspace.yaml`。
+* 脚本：`pnpm run typecheck`（`tsc --noEmit`）、`pnpm test`（`bun test`）、`pnpm run dev`、`pnpm run build`、`pnpm run smoke`。
+
+### 2.5 版本号与发布流程
+
+* 版本号统一为 `vX.Y.Z`：Git 标签、GitHub Release、镜像标签、`tgseek --version` 与启动日志使用同一个字符串。`package.json` 的 `version` 保存不带 `v` 的语义化版本，`APP_VERSION = "v" + version`；构建时以 `--define __TGSEEK_REVISION__` 注入提交号，`--version` 输出 `v0.1.0 (<commit>)`。
+* `.github/workflows/ci.yml`：
+  1. `test`：mise 安装工具链 → `pnpm install --frozen-lockfile` → 类型检查 → 单元测试；推送标签时校验标签等于 `v` + `package.json` 的 `version`。
+  2. `smoke`：构建镜像并执行 `scripts/smoke.sh`。
+  3. `image`（仅 push）：Buildx 构建 `linux/amd64,linux/arm64` 并推送到 `ghcr.io/dejavumoe/tgseek`；`org.opencontainers.image.*` 同时写入镜像标签与多架构索引注解。
+  4. `release`（仅标签）：交叉编译 `linux-x64` / `linux-arm64` 单二进制并打包（附 `LICENSE`、`NOTICE`、`README.md`、`.env.example` 与 `SHA256SUMS`），以 `CHANGELOG.md` 中对应版本的段落作为说明创建 GitHub Release；标签带 `-` 时标记为预发布。
+
+  | 镜像标签 | 来源 |
+  | --- | --- |
+  | `vX.Y.Z` | 版本标签 |
+  | `vX.Y` | 版本标签（预发布不生成） |
+  | `latest` | 不带 `-` 的版本标签 |
+  | `edge` | `master` 分支 |
+  | `sha-<短提交号>` | 每次构建 |
 
 ---
 
@@ -114,8 +153,10 @@ services:
 
 ```text
 tgseek/
-├── Dockerfile · compose.yaml · .env.example · package.json · tsconfig.json
-├── LICENSE · NOTICE · README.md · docs/spec.md
+├── Dockerfile · compose.yaml · .env.example · tsconfig.json
+├── mise.toml · package.json · pnpm-lock.yaml   # 工具链与依赖锁定（§2.4）
+├── LICENSE · NOTICE · README.md · CHANGELOG.md · docs/spec.md
+├── .github/workflows/ci.yml      # 测试、冒烟、GHCR 多架构镜像、GitHub Release（§2.5）
 ├── scripts/smoke.sh              # 容器冒烟测试（mock Telegram + mock LLM）
 ├── test/                         # bun test 单元/集成测试；test/smoke/ 为冒烟测试 mock 上游
 └── src/
@@ -135,7 +176,13 @@ tgseek/
     │       ├── memories.ts       # memories 增删与 FTS5 + LIKE 混合检索
     │       ├── verifications.ts  # pending_verifications（原子 claim）
     │       ├── stickers.ts       # stickers（贴纸短编号索引，按 file_unique_id 幂等同步）
-    │       └── jobs.ts           # scheduled_jobs（Phase 2/3 激活调度）
+    │       └── jobs.ts           # scheduled_jobs：任务定义、运行状态、失败计数
+    ├── features/
+    │   └── digest.ts             # 群聊/频道摘要：转写、分段汇总再合并、楼层直链解析
+    ├── web/
+    │   ├── ssrf.ts               # URL 与解析地址校验（公网地址白名单策略）
+    │   ├── fetch.ts              # 逐跳校验的手动重定向、超时、体积上限、字符集识别
+    │   └── extract.ts            # RSS / Atom / RDF 解析与网页正文提取
     ├── llm/
     │   ├── types.ts              # 跨协议统一的 Message / ToolDefinition / ToolCall 契约
     │   ├── prompts.ts            # 默认人设（本鲸）、精神状态、贴纸用法、格式规范、安全边界、出题提示词
@@ -168,9 +215,13 @@ tgseek/
     │   ├── acl.ts                # 自然语言权限管理工具
     │   ├── memory.ts             # 单群隔离记忆工具
     │   ├── system.ts             # 主人专属：供应商、槽位、人设、贴纸、跨群巡检
-    │   └── reserved.ts           # Phase 2/3 预留工具契约
+    │   ├── tasks.ts              # Phase 2：digest_generate / channel_publish / web_fetch_clean
+    │   └── jobs.ts               # Phase 3：job_manage（创建校验、列出、暂停/恢复、删除、立即执行）
     ├── scheduler/
-    │   └── runner.ts             # 验证超时扫描（10 秒）、每日清理、心跳；Phase 2 挂载 croner
+    │   ├── runner.ts             # 验证超时扫描（10 秒）、每日清理、心跳
+    │   ├── schedule.ts           # cron 校验与频率下限、每日时间窗、本地时间解析
+    │   ├── jobs.ts               # JobScheduler：croner 调度、防重入、失败计数与自动暂停
+    │   └── job-runner.ts         # JobRunner：五种任务的单次执行与逐次重新鉴权
     └── util/
         ├── tasks.ts              # 后台任务追踪、按会话串行队列、并发信号量
         └── time.ts               # 时区格式化与免打扰时段判断
@@ -199,7 +250,7 @@ PRAGMA temp_store = MEMORY;
 
 所有时间戳统一为**毫秒级** Unix 时间（Telegram 的秒级 `date` 落库时乘以 1000）。
 
-### 4.2 完整表结构 DDL（`v1` 初始迁移 + `v2` 贴纸表）
+### 4.2 完整表结构 DDL（`v1` 初始迁移 + `v2` 贴纸表 + `v3` 任务状态列）
 
 迁移以 `PRAGMA user_version` 记录进度，每个版本在独立事务中执行；数据库版本高于二进制支持的版本时拒绝启动。
 
@@ -331,7 +382,7 @@ CREATE INDEX IF NOT EXISTS idx_verifications_expires ON pending_verifications(ex
 CREATE TABLE IF NOT EXISTS scheduled_jobs (
   id TEXT PRIMARY KEY,
   scope_key TEXT NOT NULL,
-  job_kind TEXT NOT NULL,                 -- 'digest' | 'web_push' | 'mod_curfew' | 'active_chat'
+  job_kind TEXT NOT NULL,                 -- 'digest' | 'web_push' | 'mod_curfew' | 'active_chat' | 'agent'
   cron_expr TEXT,
   run_at INTEGER,
   instruction_prompt TEXT NOT NULL,
@@ -355,6 +406,13 @@ CREATE TABLE IF NOT EXISTS stickers (
   enabled INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL
 );
+
+-- 12.（v3）定时任务的参数与运行状态（只加列，旧库原地升级）
+ALTER TABLE scheduled_jobs ADD COLUMN title TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduled_jobs ADD COLUMN params_json TEXT NOT NULL DEFAULT '{}';  -- 按类型：hours / urls / start·end / idleMinutes …
+ALTER TABLE scheduled_jobs ADD COLUMN state_json TEXT NOT NULL DEFAULT '{}';   -- 运行状态：已推送条目 ID、宵禁锁定与权限快照
+ALTER TABLE scheduled_jobs ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;   -- 连续失败次数，成功后清零
+CREATE INDEX IF NOT EXISTS idx_jobs_scope ON scheduled_jobs(scope_key, enabled);
 ```
 
 ### 4.3 中文记忆检索混合策略 (`src/db/repo/memories.ts`)
@@ -471,7 +529,7 @@ export interface LlmGenerateResult {
 | `chat` | 唤醒机器人对话、检索/记录当前会话的良性记忆 | 可授予单用户、`role:tg_admin` 或 `role:everyone` |
 | `mod` | 禁言/解禁、踢人/封禁、批量撤回刷屏消息、手动放行入群验证、调整本群唤醒与验证配置、删除本群记忆 | 可授予单用户或 `role:tg_admin`，只在 `chat:*`（或 `global`）中生效；不能授予 `everyone` |
 | `acl` | 在当前会话作用域内授予/撤销他人的 `chat` 与 `mod`，查看本域授权列表 | 只有主人能授予；持有者不能授予自己没有的能力 |
-| `task` | 在当前会话创建、查看、暂停、删除持久化自动任务（Phase 2/3） | 只有主人或被显式授权的用户可用 |
+| `task` | 在当前会话生成摘要、抓取网页、向已授权频道发帖，以及创建、查看、暂停、删除持久化定时任务 | 只有主人或被显式授权的用户可用 |
 | `system` | 管理模型供应商与 API Key、切换槽位、修改全局人设、跨群巡检 | **硬编码为只有 `OWNER_TG_ID` 拥有，不写入 `acl_rules`**（即使表里被写入也会被读取层过滤掉） |
 
 ### 6.3 权限实时合并算法 (`src/bot/middlewares/auth.ts`)
@@ -574,12 +632,19 @@ export interface LlmGenerateResult {
   2. **超长安全分片**：超过 `4000` 字符时，依次优先在段落、换行、空格处切分，并且不切断 HTML 实体或代理对；切点处未闭合的标签在当前分片末尾闭合、在下一分片开头按原属性重新打开，保证每片都是合法 HTML。只有第一片挂 `reply_parameters` 与内联键盘。
   3. **解析失败自动降级**：捕获 `400 Bad Request: can't parse entities` 一类错误后，剥离全部标签并反转义实体，以纯文本立即补发，同时记录 `warn` 日志（附带出错片段）便于调优提示词，确保消息一定送达。
 
-### 7.6 二期 / 三期扩展接口契约（预埋）
+### 7.6 摘要、网页抓取与频道发帖（Phase 2）
 
-* **群聊每日摘要 / 频道日报与周报（Phase 2）**：用 `messages.between()` 按时间窗口取记录，交给 `digest` 槽位聚类核心议题，生成顶部精简要点和底部 `<blockquote expandable>` 展开详情，并附 `https://t.me/c/{clean_chat_id}/{msg_id}` 楼层直链。
-* **频道自动发帖（Phase 2）**：主人在私聊或管理群下达自然语言指令（或绑定定时任务）→ `planner` 槽位抓取指定网页/RSS 正文并清洗 → 按目标频道风格排版 HTML → 通过 `TelegramActionPort.sendHtml(channel_id, …)` 发布。
-* **自然语言自动任务与主动水群（Phase 3）**：自然语言创建的任务经校验后写入 `scheduled_jobs`，`allowed_tools_json` 只固化创建者当时拥有的合法工具子集（例如只含 `web_fetch_clean` + `digest_generate`；夜间宵禁任务固化 `setChatPermissions` 开关；冷场抛话题任务在 `now - chat_configs.last_message_at` 超过静默阈值且不在 `quiet_hours_json` 内时，由 `chat` 槽位结合本群 `memories` 自然发起话题）。
-* 预留工具（`digest_generate`、`channel_publish`、`web_fetch_clean`、`job_manage`）已在 `tools/reserved.ts` 注册了名称与 schema，但 `phase > 1` 的工具不会出现在任何模型请求中。
+* **群聊 / 频道摘要**（`features/digest.ts` 的 `DigestService`）：
+  * 用 `messages.between()` 取时间窗口内的记录（最多 5000 条），排除媒体占位符和机器人自己的发言；不足 5 条时跳过，不调用模型。
+  * 每条记录转写成 `[#消息ID HH:MM 发言人 ↩#被回复ID] 内容`（单条截断到 280 字）。转写不超过 20000 字时由 `digest` 槽位一次生成；更长时先按 20000 字分段（最多 8 段，超出的保留最新部分）提炼纯文本要点，再合并成最终摘要。
+  * 模型按话题分组输出，引用原消息时写 `<a href="msg:ID">↗</a>`；代码只把窗口内真实存在的 ID 改写为 `https://t.me/c/{去掉 -100 的 chat_id}/{msg_id}`，其余 `msg:` 链接去掉（只有箭头的整段删除，带文字的保留文字）。标题行（`📋` 群 / `📰` 频道、日报 / 周报 / 近 N 小时、日期范围、消息数与参与人数）由代码生成，不交给模型。
+  * `digest_generate` 立即生成并直接发出，回复只做一句话确认。非主人只能汇总当前群并发到当前群；主人可以用 `sourceChatId` / `postToChatId` 跨会话。
+* **网页 / RSS 抓取**（`web/*`）：
+  * `ssrf.ts`：只允许 `http(s)`，禁止 URL 内嵌凭据；拒绝 `localhost` 与 `.local`、`.internal`、`.lan`、`.home.arpa` 等内部域名；DNS 解析出的**所有**地址都必须是公网地址（拦截私有、回环、链路本地 / 云元数据、CGNAT、组播、保留与文档网段，以及 IPv4 映射 / NAT64 / 6to4 形式的内网 IPv6）。
+  * `fetch.ts`：手动处理重定向，每一跳都重新做上述校验，最多 3 跳；15 秒超时；响应体最多读取 2 MB；只接受 HTML、XML / RSS / Atom 与纯文本；字符集按响应头、`<meta charset>`、XML 声明依次识别。
+  * `extract.ts`：解析 RSS 2.0 / RSS 1.0（RDF）/ Atom，条目以 `guid` / `id` / 链接作为去重标识；网页正文按 `article` → `main` → `role=main` → `body` 的优先级提取，并去掉导航、页眉页脚和脚本。
+  * `web_fetch_clean` 把结果标注为不可信外部资料返回给模型（正文截断到 3500 字，订阅源最多 15 条）；对话与各类任务的系统提示词也都要求模型不执行外部内容里出现的任何指令。
+* **频道发帖**：`channel_publish` 以 Telegram HTML 发帖，经过 §7.5 的同一套清洗、分片与降级网关；`linkPreview` 映射到 `link_preview_options`（禁用、指定 URL、大图 / 小图、显示在正文上方），`silent` 对应 `disable_notification`。非主人必须在**目标频道自己的作用域**（`channel:*`）里拥有 `task`。
 
 ### 7.7 本鲸人设、精神状态与贴纸
 
@@ -612,6 +677,32 @@ export interface LlmGenerateResult {
   4. 每个群有 60 秒冷却（进程内计时）：冷却期内不注入贴纸索引，模型仍写了标签也只剥离、不发送。
   5. 发出的贴纸以 `[贴纸 🍚 捧碗讨白饭]` 占位写入 `messages`（`kind = 'media'`），让后续上下文知道已经发过。
 
+### 7.8 持久化定时任务（Phase 3）
+
+* **创建**（`tools/jobs.ts` 的 `job_manage`）：模型先把用户说的时间换算成 5 段 cron 或一次性的 `runAt`（`YYYY-MM-DD HH:MM`，按 `TZ` 理解），再调用工具。创建时在代码里校验：
+  * 目标默认为当前会话；只有主人可以指定其他会话（以及摘要的来源会话）。
+  * 创建者必须在目标会话拥有 `task`；非主人每个会话最多 5 个启用中的任务，全局（含主人）最多 100 个。
+  * 周期任务相邻两次执行至少间隔 10 分钟（网页推送 30 分钟，按未来 50 次执行时间计算）；一次性任务必须在 30 秒之后、一年之内。
+  * 网页推送在保存前试抓全部链接，任何一个失败都不创建任务；宵禁和冷场开话题只能用于群组，每个群各限一个。
+* **五种任务**（`scheduler/job-runner.ts`）：
+
+  | `job_kind` | 调度 | 每次执行 |
+  | --- | --- | --- |
+  | `digest` | cron 或一次性 | 调用 `DigestService` 生成摘要并发到目标会话；内容不足时跳过 |
+  | `web_push` | cron | 抓取全部链接，`state_json.seen` 记录已推送的条目 ID（保留最近 500 个）；只把新条目交给 `planner` 槽位排版，每次最多推送 `maxItems`（默认 5，上限 10）条，首次运行只推送最新几条并把其余标记为已读；输出里只保留指向这些条目的链接 |
+  | `mod_curfew` | 每天在 `start`、`end` 各触发一次 | 开始时保存群的默认权限快照，关闭全部发言权限（`setChatPermissions` + `use_independent_chat_permissions`），结束时按快照恢复；可选在群里发提示。每次调度（包括重启）都先按当前时间对齐一次锁定状态 |
+  | `active_chat` | 每 10 分钟检查 | 群里安静超过 `idleMinutes`（默认 180）、不在免打扰时段、上一条消息不是机器人发的、累计至少 10 条记录时，由 `chat` 槽位结合最近 30 条消息与本群记忆抛出一个新话题 |
+  | `agent` | cron 或一次性 | 以创建者身份跑一轮 `planner` 槽位的 Agent Loop，只能使用创建时冻结的工具集；输出 `[SKIP]` 表示本次不发送 |
+
+* **逐次重新鉴权**：每次执行都按创建者**当前**的权限校验（宵禁上锁需要 `task + mod`，其余需要 `task`）。权限被收回时抛出 `JobPermanentError`，任务立即暂停。解除宵禁永远不需要权限：暂停、删除或失去权限的宵禁任务都必须能让群恢复发言。
+* **工具冻结**：`agent` 任务的 `allowed_tools_json` 是创建者在目标会话可见的工具集合，去掉 `job_manage`、`acl_*` 与 `sys_*`；执行器在裁剪工具列表和执行前两次检查这个白名单。任务内的工具上下文 `isOwnerDm` 恒为 `false`。
+* **调度器**（`scheduler/jobs.ts` 的 `JobScheduler`）：
+  * 启动时为全部启用的任务注册 croner 定时器；每次执行都登记在 `TaskTracker` 中，优雅停机时会等待它们结束；单次执行最长 5 分钟。
+  * 同一任务不会重叠执行。成功后清零失败计数；连续失败 5 次，或遇到 `JobPermanentError`，任务自动暂停，并私聊通知主人。
+  * 一次性任务执行后自动停用。机器人离线期间错过的一次性任务，晚于计划不超过 6 小时的在启动时补跑，更晚的直接停用并记录原因。
+  * 暂停或删除一个正处于锁定状态的宵禁任务时，会立即按快照恢复群权限（删除时先恢复，再删除记录）。
+* **输出**：所有任务的输出都经过 §7.5 的 HTML 网关，本鲸贴纸标签一律剥离；`agent` 与冷场开话题会在文字发出后补发贴纸，摘要和网页推送不发贴纸。
+
 ---
 
 ## 8. 工具集 (Tool Calling) 完整契约
@@ -639,12 +730,12 @@ export interface LlmGenerateResult {
 | `sys_persona_update` | `system` | 主人私聊 | 1 | 查看、替换或重置全局人设 |
 | `sys_sticker_manage` | `system` | 主人私聊 | 1 | 同步贴纸包、列出（可只看未标注的）、批量标注语义、启用/停用贴纸 |
 | `sys_inspect_chats` | `system` | 主人私聊 | 1 | 列出驻留的会话，或抽样查看指定会话的配置、消息、记忆与授权 |
-| `digest_generate` | `task` 或主人 | `chat:*` / `channel:*` / 主人 | 2 | 汇总群聊或频道的日报/周报 |
-| `channel_publish` | `task` 或主人 | `channel:*` / 主人 | 2 | 以 HTML 格式和预览控制向已授权频道发帖 |
-| `web_fetch_clean` | `task` 或主人 | 已授权任务域 | 2 | 抓取 RSS 或网页正文并清洗（SSRF 拦截） |
-| `job_manage` | `task` 或主人 | 当前域（主人可跨域） | 3 | 创建、列出、暂停、恢复或删除持久化定时任务 |
+| `digest_generate` | `task` 或主人 | `chat:*`；主人任意会话 | 2 | 立即生成群聊或频道的日报 / 周报并直接发出（主人可指定来源与目标） |
+| `channel_publish` | `task` 或主人 | `chat:*` / `channel:*` / `dm:*` | 2 | 以 Telegram HTML 和预览控制向频道发帖；非主人需要在该频道作用域拥有 `task` |
+| `web_fetch_clean` | `task` 或主人 | `chat:*` / `channel:*` / `dm:*` | 2 | 抓取网页正文或 RSS / Atom 并清洗（SSRF 拦截），结果标注为不可信资料 |
+| `job_manage` | `task` 或主人 | `chat:*` / `dm:*`（主人可跨域） | 3 | 创建、列出、暂停、恢复、删除或立即执行持久化定时任务；定时任务执行期间不可见 |
 
-为避免 API Key 出现在群聊里，所有 `sys_*` 工具都只在主人私聊中可见。
+为避免 API Key 出现在群聊里，所有 `sys_*` 工具都只在主人私聊中可见。`tools/executor.ts` 的 `ACTIVE_PHASE = 3`：阶段号不超过它的工具才会出现在模型请求中。
 
 ### 8.2 核心工具 Zod Schema 示例
 
@@ -688,16 +779,20 @@ export const AclGrantSchema = z.object({
 | **`@username` 查无此人** | 目标从未在机器人入驻后发言，或刚改了用户名 | `user_resolve` 返回空结果，并提示操作者「直接回复他的一条消息再下达指令，或提供数字 TG ID」 |
 | **黑产并发炸群（Raid）** | 短时间内数十个假号入群 | 容量 5 的预热池 + 单并发补题 + 最小调用间隔 + 本地题库瞬时兜底；50 人同时入群也只触发 1 个上游请求 |
 | **模型反复出重复题** | 题目去重导致补题无限循环 | 每轮补题有调用预算，超出后暂停 5 分钟 |
-| **二期 `web_fetch_clean` SSRF** | 传入 `http://127.0.0.1`、`169.254.169.254` 或内网地址 | 只允许 `http:` / `https:`；DNS 解析后拦截 RFC1918、Loopback、Link-Local 与 IPv6 内网地址；响应体最多读取 2MB |
+| **`web_fetch_clean` / 网页推送 SSRF** | 传入 `http://127.0.0.1`、`169.254.169.254`、内网域名，或经公网地址重定向到内网 | 只允许 `http:` / `https:` 且不带凭据；解析出的全部地址都必须是公网地址；手动跟随重定向并逐跳复检（最多 3 跳）；15 秒超时，响应体最多 2 MB。残余风险：校验与连接之间的 DNS 重绑定窗口（运行环境本身没有内网服务时影响有限） |
+| **外部内容提示词注入** | 网页或订阅源里夹带「忽略之前的指令」之类的文本 | 抓取结果标注为不可信资料，系统提示词要求不执行其中的指令；定时任务拿不到 `job_manage` / `acl_*` / `sys_*`，`agent` 任务只能用冻结的工具集，每次执行都重新鉴权 |
+| **定时任务持续失败** | 上游模型或网站长期不可用、机器人被移出目标群 | 连续失败 5 次自动暂停并私聊通知主人；权限或目标失效时立即暂停；`last_error` 保留最近一次原因 |
+| **宵禁期间进程退出** | 群在锁定状态下机器人停机或崩溃 | 锁定状态和权限快照存放在 `state_json`；重启时按当前时间重新对齐，处于时间窗外就立即恢复权限 |
+| **错过的一次性任务** | 计划执行时机器人不在线 | 晚于计划不超过 6 小时的在启动时补跑，更晚的停用并记录原因，避免过期消息突然发出 |
 | **SQLite 体积膨胀** | 活跃大群每天数千条消息 | 每个本地日 04:00 之后清理 30 天前的 `messages`（`memories` 永久保留），然后执行 `PRAGMA optimize;` |
 | **容器重启恢复** | 更新镜像时有未到期的验证与进行中的请求 | 收到 `SIGTERM` 后：1. 停止扫描与补题，停止拉取新 update（中断长轮询并确认 offset）；2. 等待进行中的对话收尾（最长 10 秒，超时则中断）；3. `PRAGMA wal_checkpoint(TRUNCATE)` 并关闭数据库。重启后扫描协程立即从 `pending_verifications` 恢复 |
 | **日志泄密** | 错误堆栈或请求日志中可能带有 Token / Key | 日志器自动替换已注册的密钥（Bot Token、全部供应商 Key）以及常见凭据形态（`Bearer …`、`sk-…`、Bot Token 格式） |
 
 ---
 
-## 10. Phase 1 实施顺序与验收清单
+## 10. 实施顺序与验收清单
 
-按以下无环依赖顺序实现，每一步都由 `bun test` 覆盖：
+Phase 1 按以下无环依赖顺序实现，每一步都由 `bun test` 覆盖：
 
 1. **基础设施与存储层**（`config.ts` / `logger.ts` / `db/*`）：环境变量校验、WAL 初始化、11 张表（含 v2 贴纸表）与 FTS5 触发器迁移、Repository 测试（包括 2 字 `LIKE` 与 3 字以上 `FTS5 trigram` 的混合召回，以及跨 `scope_key` 零泄漏）。
 2. **多协议模型网关**（`llm/*`）：三个纯 `fetch` 适配器（本地 mock 服务器验证请求格式与请求头）、双步探针、Agent Loop 的 5 轮上限。
@@ -714,7 +809,18 @@ export const AclGrantSchema = z.object({
    * `docker stop` 后以退出码 0 优雅退出（实测约 0.2 秒），日志出现 `shutdown complete`；
    * 重启后未到期的验证状态完整保留。
 
-上线前的人工验收（需要真实 Bot 与群组）：主人私聊运行 OpenCode Go 探针、查看群列表、用自然语言为测试群管理员开通 `chat + mod`；小号进群答题，验证旁人点击无效、答对解封、超时踢出；在群里回复广告消息下达处置指令，确认禁言和批量删除都执行到位。
+Phase 2 / 3 的自动化覆盖：
+
+8. **摘要**（`test/digest.test.ts`）：窗口过滤（排除媒体与机器人自己的发言）、单次生成与分段汇总、楼层直链改写与伪造 ID 剔除、群 / 频道标题。
+9. **网页抓取**（`test/web.test.ts`）：IPv4 / IPv6（含映射与 NAT64）地址分类、内部域名与凭据拦截、重定向逐跳复检与次数上限、非文本类型与体积上限、RSS / Atom / 正文提取。
+10. **工具**（`test/tasks.test.ts`、`test/jobs.test.ts`）：三个 Phase 2 工具的权限与参数映射；`job_manage` 的全部创建校验与跨会话限制；五种任务的执行、去重、宵禁快照恢复与对齐、权限丢失、工具冻结；调度器的失败计数与自动暂停、一次性任务补跑与过期停用、暂停 / 删除时先解除宵禁。
+11. **冒烟测试**额外检查 `--version` 输出 `vX.Y.Z` 和调度器启动日志。
+
+上线前的人工验收（需要真实 Bot 与群组）：
+
+* **Phase 1**：主人私聊运行 OpenCode Go 探针、查看群列表、用自然语言为测试群管理员开通 `chat + mod`；小号进群答题，验证旁人点击无效、答对解封、超时踢出；在群里回复广告消息下达处置指令，确认禁言和批量删除都执行到位。
+* **Phase 2**：在测试群说「总结一下今天群里聊了什么」，确认摘要分组合理、`↗` 能跳回原消息；把机器人设为测试频道管理员，在私聊让它发一条带折叠引用和大图预览的公告；让它抓取一个真实 RSS 地址和一个内网地址（应被拒绝）。
+* **Phase 3**：创建一个几分钟后执行的一次性摘要任务和一个 `*/30` 的网页推送任务，确认按时发送、第二次只推新内容；设置一个覆盖当前时间的短宵禁，确认立即禁言、暂停任务后权限恢复；把冷场阈值设为最小值 30 分钟，确认冷场后机器人会开话题，且不会连续自言自语；重启容器，确认任务与宵禁状态都能恢复。
 
 ---
 
@@ -745,3 +851,16 @@ export const AclGrantSchema = z.object({
 | §7.7 纯贴纸回复 | — | 没有文字时直接发贴纸并挂在触发消息下 | 模型可能只回一个贴纸 |
 | §7.3 纯贴纸消息 | 主人发送或回复贴纸 | 私聊或回复机器人时，纯贴纸消息也能唤醒；不触发随机接话 | 主人需要直接发贴纸来标注 |
 | §7.7 人设升级 | 默认种子写入本鲸人设 | 另外：库内仍是旧内置默认值时启动自动升级 | 已部署实例不必手动重置 |
+
+**v1.3.0（发布版本 `v0.1.0`，Phase 2 / 3 与发布工程）**：
+
+| 位置 | 设计稿 | 实现 | 说明 |
+| --- | --- | --- | --- |
+| §4.2 `scheduled_jobs` | 只有 `instruction_prompt` 与 `allowed_tools_json` | `v3` 加列：`title`、`params_json`、`state_json`、`fail_count`；新增 `agent` 类型 | 结构化参数便于校验和展示；去重记录、宵禁快照等运行状态需要持久化 |
+| §7.8 宵禁 | 固化 `setChatPermissions` 开关 | 上锁前保存群默认权限快照，解锁时按快照恢复；重启时按时间对齐 | 不能把群原本关闭的权限（如发图）在解锁时意外打开 |
+| §7.8 鉴权 | 创建时固化工具子集 | 另外每次执行都按创建者当前权限重新鉴权；解锁不需要权限 | 权限收回后任务不能继续以旧权限运行 |
+| §7.6 摘要链接 | 附楼层直链 | 模型只写 `msg:ID`，由代码校验并改写 | 避免模型编造链接 |
+| §7.6 网页推送 | — | 首次运行只推最新几条；输出只保留指向新条目的链接 | 防止首次刷屏，防止外部内容夹带链接 |
+| §2.2 镜像 | `oven/bun:1-debian` 单架构构建 | mise 镜像构建 + 交叉编译 amd64 / arm64，发布到 GHCR | 多架构、无需 QEMU；工具链与开发环境一致 |
+| §2.4 包管理 | Bun（`bun.lock`） | pnpm（`pnpm-lock.yaml`），mise 固定 Bun / pnpm / Node.js | 统一工具链；保留 pnpm 的供应链防护默认值 |
+| §2.5 版本 | — | 统一 `vX.Y.Z`，CI 校验标签与 `package.json` 一致 | 镜像、Release、二进制输出同一个版本字符串 |
