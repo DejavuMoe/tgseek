@@ -14,14 +14,15 @@ let sink: (line: string) => void = (line) => {
   process.stdout.write(`${line}\n`);
 };
 
-const CREDENTIAL_PATTERNS: Array<[RegExp, string]> = [
+/** [pattern, log replacement, keeps capture group 1 as a prefix] */
+const CREDENTIAL_PATTERNS: Array<[RegExp, string, boolean]> = [
   // Telegram bot token: <bot id>:<35 char secret>
-  [/\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g, "<redacted:bot-token>"],
+  [/\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g, "<redacted:bot-token>", false],
   // Authorization headers
-  [/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>"],
+  [/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>", true],
   // Common API key shapes (sk-..., sk-ant-..., oc_sk_..., AIza...)
-  [/\b(?:sk|oc_sk|sk-ant|sk-proj)[-_][A-Za-z0-9_-]{12,}\b/g, "<redacted:api-key>"],
-  [/\bAIza[0-9A-Za-z_-]{30,}\b/g, "<redacted:api-key>"],
+  [/\b(?:sk|oc_sk|sk-ant|sk-proj)[-_][A-Za-z0-9_-]{12,}\b/g, "<redacted:api-key>", false],
+  [/\bAIza[0-9A-Za-z_-]{30,}\b/g, "<redacted:api-key>", false],
 ];
 
 export function setLogLevel(level: LogLevel): void {
@@ -38,12 +39,19 @@ export function setLogSink(fn: (line: string) => void): void {
   sink = fn;
 }
 
-export function redact(text: string): string {
+/**
+ * Masks registered secrets and credential-shaped strings. Log lines use
+ * `<redacted…>` markers; pass `mask` for text bound for chats (it must be
+ * HTML-safe and contain no `$`).
+ */
+export function redact(text: string, mask?: string): string {
   let out = text;
   for (const s of secrets) {
-    if (out.includes(s)) out = out.split(s).join("<redacted>");
+    if (out.includes(s)) out = out.split(s).join(mask ?? "<redacted>");
   }
-  for (const [re, replacement] of CREDENTIAL_PATTERNS) out = out.replace(re, replacement);
+  for (const [re, replacement, keepPrefix] of CREDENTIAL_PATTERNS) {
+    out = out.replace(re, mask === undefined ? replacement : keepPrefix ? `$1${mask}` : mask);
+  }
   return out;
 }
 

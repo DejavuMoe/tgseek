@@ -107,7 +107,7 @@ export class ToolExecutor {
     try {
       const result = await spec.execute(parsed.data, ctx);
       this.log.info("tool executed", { ...audit, ok: true, ms: Math.round(performance.now() - started) });
-      return { content: stringifyResult(result), isError: false };
+      return { content: ctx.services.privacy.forModel(stringifyResult(result), ctx.isOwnerDm), isError: false };
     } catch (err) {
       const expected = err instanceof ToolError;
       this.log[expected ? "info" : "error"]("tool failed", {
@@ -118,7 +118,7 @@ export class ToolExecutor {
       });
       const e = err as { description?: string; message?: string };
       const reason = e.description ?? e.message ?? String(err);
-      return { content: expected ? reason : `执行失败：${reason}`, isError: true };
+      return { content: ctx.services.privacy.forModel(expected ? reason : `执行失败：${reason}`, ctx.isOwnerDm), isError: true };
     }
   }
 

@@ -5,6 +5,8 @@ import type { Repos } from "./db/repo";
 import { MODEL_SLOTS, PROTOCOLS, type ModelSlotName, type Protocol } from "./db/repo/providers";
 import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "./llm/prompts";
 import type { Logger } from "./logger";
+import type { DirectAccess } from "./web/fetch";
+import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
 
 declare const __TGSEEK_REVISION__: string | undefined;
 
@@ -62,6 +64,19 @@ const EnvSchema = z.object({
   ),
   LOG_LEVEL: z.preprocess(emptyToUndefined, z.enum(["debug", "info", "warn", "error"]).default("info")),
   TG_API_ROOT: z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+  WEB_PROXY: z.preprocess(emptyToUndefined, z.string().trim().optional()),
+  WEB_DIRECT_ACCESS: z.preprocess(emptyToUndefined, z.enum(["owner", "all", "none"]).default("owner")),
+  SENSITIVE_VALUES: z.preprocess(emptyToUndefined, z.string().default("")),
+  DETECT_PUBLIC_IP: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .trim()
+      .toLowerCase()
+      .refine((v) => ["true", "false", "1", "0", "on", "off", "yes", "no"].includes(v), "只能是 true 或 false")
+      .transform((v) => ["true", "1", "on", "yes"].includes(v))
+      .default(true),
+  ),
 });
 
 export interface AppConfig {
@@ -79,6 +94,17 @@ export interface AppConfig {
     protocol: Protocol;
     baseUrl: string;
   };
+  /** The bot's own web requests (web_fetch_clean, web push, agent jobs). */
+  web: {
+    proxy: ProxySetting | undefined;
+    /** Without a proxy: who may make the bot fetch pages directly. */
+    directAccess: DirectAccess;
+  };
+  privacy: {
+    /** Extra values (IPs, domains, host names) never shown outside the owner's private chat. */
+    sensitiveValues: string[];
+    detectPublicIp: boolean;
+  };
 }
 
 export class ConfigError extends Error {
@@ -92,6 +118,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new ConfigError(`环境变量校验失败：\n  ${issues.join("\n  ")}`);
   }
   const e = parsed.data;
+  let proxy: ProxySetting | undefined;
+  try {
+    proxy = e.WEB_PROXY ? parseProxyUrl(e.WEB_PROXY) : undefined;
+  } catch (err) {
+    if (err instanceof ProxyConfigError) throw new ConfigError(err.message);
+    throw err;
+  }
   return {
     botToken: e.TG_BOT_TOKEN,
     ownerId: e.OWNER_TG_ID,
@@ -105,6 +138,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       model: e.OPENCODE_GO_DEFAULT_MODEL,
       protocol: e.OPENCODE_GO_PROTOCOL,
       baseUrl: e.OPENCODE_GO_BASE_URL ?? OPENCODE_GO_BASE_URLS[e.OPENCODE_GO_PROTOCOL],
+    },
+    web: { proxy, directAccess: e.WEB_DIRECT_ACCESS },
+    privacy: {
+      sensitiveValues: e.SENSITIVE_VALUES.split(",")
+        .map((v) => v.trim())
+        .filter(Boolean),
+      detectPublicIp: e.DETECT_PUBLIC_IP,
     },
   };
 }

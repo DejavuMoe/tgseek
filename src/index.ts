@@ -18,6 +18,7 @@ import { DigestService } from "./features/digest";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
+import { HIDDEN, PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
 import { HEARTBEAT_FILE, HEARTBEAT_MS, Runner } from "./scheduler/runner";
@@ -25,6 +26,7 @@ import { createToolExecutor } from "./tools";
 import type { ToolServices } from "./tools/types";
 import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
+import { SocksBridge } from "./web/socks";
 
 const INFLIGHT_GRACE_MS = 10_000;
 
@@ -39,6 +41,22 @@ function healthcheck(): never {
   }
 }
 
+/**
+ * Startup self-check of the web proxy: Cloudflare's trace shows the egress IP
+ * and whether it is WARP. The body went through the privacy guard, so a hidden
+ * `ip=` means the proxy leaves from the server's own address.
+ */
+async function checkWebProxy(web: WebFetcher): Promise<void> {
+  try {
+    const doc = await web.fetchDocument("https://www.cloudflare.com/cdn-cgi/trace", undefined, { byOwner: true });
+    const field = (k: string) => new RegExp(`^${k}=(.*)$`, "m").exec(doc.body)?.[1]?.trim();
+    if (field("ip") === HIDDEN) log.warn("web proxy exits from the server's own IP address; it does not hide the server");
+    else log.info("web proxy ready", { warp: field("warp") ?? "unknown", colo: field("colo") });
+  } catch (err) {
+    log.warn("web proxy self-check failed; web fetches will fail until the proxy is reachable", { err });
+  }
+}
+
 async function main(): Promise<void> {
   if (process.argv.includes("--healthcheck")) healthcheck();
   if (process.argv.includes("--version")) {
@@ -50,6 +68,9 @@ async function main(): Promise<void> {
   setLogLevel(config.logLevel);
   registerSecret(config.botToken);
   registerSecret(config.seed.apiKey);
+  const proxy = config.web.proxy;
+  if (proxy?.kind === "socks") registerSecret(proxy.socks.password);
+  if (proxy?.kind === "http") registerSecret(new URL(proxy.url).password);
   log.info("tgseek starting", { version: APP_VERSION, revision: APP_REVISION || undefined, dataDir: config.dataDir, timeZone: config.timeZone });
 
   // ---- storage --------------------------------------------------------------
@@ -79,8 +100,31 @@ async function main(): Promise<void> {
     log.warn("Group Privacy is enabled in BotFather: the bot will only see commands and mentions in groups");
   }
 
+  // ---- privacy and outbound web access (§6.5) -------------------------------------
+  const privacy = new PrivacyGuard({ ownerId: config.ownerId, log: log.child({ mod: "privacy" }), detectPublicIp: config.privacy.detectPublicIp });
+  for (const value of config.privacy.sensitiveValues) {
+    if (!privacy.add(value)) log.warn("ignored a SENSITIVE_VALUES entry (shorter than 4 characters or repeated)", { length: value.length });
+  }
+  const privacyReady = privacy.start();
+  let bridge: SocksBridge | null = null;
+  if (proxy?.kind === "socks") {
+    bridge = new SocksBridge({ socks: proxy.socks, log: log.child({ mod: "proxy" }) });
+    await bridge.start();
+  }
+  const web = new WebFetcher({
+    proxy: bridge ? bridge.fetchProxy : proxy?.kind === "http" ? { url: proxy.url, respectNoProxy: false } : undefined,
+    remoteDns: proxy?.kind === "socks" && proxy.socks.remoteDns,
+    directAccess: config.web.directAccess,
+    redact: (text) => privacy.hideServerDetails(text),
+    explainProxyError: bridge ? (url) => bridge?.explain(url) : undefined,
+  });
+  log.info("web access", {
+    proxy: proxy ? (proxy.kind === "socks" ? `${proxy.socks.remoteDns ? "socks5h" : "socks5"}://${proxy.socks.host}:${proxy.socks.port}` : new URL(proxy.url).host) : "none",
+    directAccess: proxy ? undefined : config.web.directAccess,
+  });
+
   // ---- services -------------------------------------------------------------
-  const port = new TelegramActionPort(bot.api, repos, log.child({ mod: "port" }), () => identity);
+  const port = new TelegramActionPort(bot.api, repos, log.child({ mod: "port" }), () => identity, privacy);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
   const fallback = new FallbackManager({
     repos,
@@ -104,7 +148,6 @@ async function main(): Promise<void> {
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
-  const web = new WebFetcher();
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), () => identity.id);
   const scheduler = new JobScheduler({
     repos,
@@ -129,6 +172,7 @@ async function main(): Promise<void> {
     jobs: scheduler,
     digest,
     web,
+    privacy,
     tools: executor,
     ownerId: config.ownerId,
     timeZone: config.timeZone,
@@ -194,6 +238,7 @@ async function main(): Promise<void> {
     runner.stop();
     scheduler.stop();
     fallback.stop();
+    privacy.stop();
     pool.stop();
     const polling = bot.isRunning() ? bot.stop().catch((err) => log.warn("bot.stop failed", { err })) : Promise.resolve();
     const drained = await tasks.drain(INFLIGHT_GRACE_MS);
@@ -202,6 +247,7 @@ async function main(): Promise<void> {
       shutdown.abort(new Error("shutdown"));
     }
     await Promise.race([polling, Bun.sleep(3_000)]);
+    await bridge?.stop();
     try {
       closeDatabase(db);
     } catch (err) {
@@ -217,6 +263,7 @@ async function main(): Promise<void> {
   runner.start();
   scheduler.start();
   fallback.start(); // first discovery shortly after start, then daily
+  if (proxy) void privacyReady.then(() => checkWebProxy(web));
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
     await bot.start({

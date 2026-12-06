@@ -10,6 +10,7 @@ import type { LlmRegistry } from "../llm/registry";
 import type { Logger } from "../logger";
 import type { JobControl } from "../scheduler/jobs";
 import type { Capability, Scope, ScopeType } from "../scope";
+import type { PrivacyGuard } from "../privacy";
 import type { WebFetcher } from "../web/fetch";
 
 /** Long-lived dependencies shared by every tool invocation. */
@@ -27,6 +28,8 @@ export interface ToolServices {
   jobs: JobControl;
   digest: Pick<DigestService, "generate">;
   web: Pick<WebFetcher, "fetchClean">;
+  /** Scrubs server details and secrets from tool results before the model sees them (§6.5). */
+  privacy: Pick<PrivacyGuard, "forModel">;
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
   tools: { visibleNames(ctx: ToolContext): string[] };
   ownerId: number;

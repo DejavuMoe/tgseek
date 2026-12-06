@@ -44,8 +44,8 @@ export function isPublicIPv4(ip: string): boolean {
   return !V4_RANGES.some((r) => ((n & r.mask) >>> 0) === r.net);
 }
 
-/** Expands an IPv6 address to 8 hextets (handles `::` and embedded IPv4). */
-function expandV6(ip: string): number[] | null {
+/** Expands an IPv6 address to 8 hextets (handles `::` and embedded IPv4); null when malformed. */
+export function expandV6(ip: string): number[] | null {
   let s = ip.toLowerCase();
   const zone = s.indexOf("%");
   if (zone >= 0) s = s.slice(0, zone);
@@ -111,11 +111,14 @@ const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".ho
 /**
  * Throws BlockedUrlError unless `url` is http(s) and its host resolves only to
  * public addresses. `isAllowedIp` is injectable for tests against a local server.
+ * With `resolve: false` (a socks5h proxy resolves names itself) host names are
+ * only checked against the internal-name list; IP literals are always checked.
  */
 export async function assertPublicUrl(
   url: URL,
   lookup: LookupFn = systemLookup,
   isAllowedIp: (ip: string) => boolean = isPublicIp,
+  resolve = true,
 ): Promise<void> {
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new BlockedUrlError(`只允许 http/https 链接：${url.protocol}`);
   if (url.username || url.password) throw new BlockedUrlError("链接里不能包含用户名或密码");
@@ -127,6 +130,8 @@ export async function assertPublicUrl(
   let addresses: string[];
   if (isIP(host)) {
     addresses = [host];
+  } else if (!resolve) {
+    return;
   } else {
     try {
       addresses = await lookup(host);
