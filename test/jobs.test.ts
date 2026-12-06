@@ -58,14 +58,16 @@ function world() {
   const auth = new AuthService(repos, admins, OWNER_ID);
   const jobs = new RepoJobs(repos);
   const fetched: string[] = [];
+  const fetchedBy: Array<boolean | undefined> = [];
   const pages = new Map<string, CleanResult>();
   const services: ToolServices = makeServices(repos, port, {
     admins,
     auth,
     jobs,
     web: {
-      fetchClean: async (url) => {
+      fetchClean: async (url, _mode, _signal, req) => {
         fetched.push(url);
+        fetchedBy.push(req?.byOwner);
         const page = pages.get(url);
         if (!page) throw new Error("HTTP 404");
         return structuredClone(page);
@@ -85,7 +87,7 @@ function world() {
     const out = await executor.execute({ id: "c", name: "job_manage", argumentsJson: JSON.stringify(args) }, ctx);
     return { ...out, data: (out.isError ? {} : JSON.parse(out.content)) as Record<string, any> };
   };
-  return { repos, fake, port, auth, jobs, services, executor, ctxFor, manage, pages, fetched };
+  return { repos, fake, port, auth, jobs, services, executor, ctxFor, manage, pages, fetched, fetchedBy };
 }
 
 const feed = (url: string, ids: string[]): CleanResult => ({
@@ -163,6 +165,8 @@ describe("job_manage", () => {
     const ok = await w.manage(owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: ["https://news.example/feed"], targetChatId: CHANNEL_ID, instruction: "简短" });
     expect(ok.data.job.target).toEqual({ chatId: CHANNEL_ID, title: "测试频道" });
     expect(w.repos.jobs.get(ok.data.job.id)?.scopeKey).toBe(`channel:${CHANNEL_ID}`);
+    // The trial fetch says who asked, so the direct-access policy (§6.5) can tell the owner apart.
+    expect(w.fetchedBy).toEqual([true, true]);
   });
 
   test("agent jobs freeze the creator's tools minus management tools", async () => {

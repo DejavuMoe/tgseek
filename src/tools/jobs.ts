@@ -167,7 +167,7 @@ async function createJob(args: Args, ctx: ToolContext) {
       const problems: string[] = [];
       for (const url of args.urls) {
         try {
-          await web.fetchClean(url, "auto");
+          await web.fetchClean(url, "auto", undefined, { byOwner: owner });
         } catch (err) {
           problems.push(`${url}：${(err as Error).message}`);
         }

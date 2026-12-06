@@ -65,6 +65,13 @@
 
 `system` 能力硬编码为只有 `OWNER_TG_ID` 拥有，不会写入数据库；所有 `sys_*` 工具只在主人私聊中可用。
 
+### 不泄露服务器信息
+
+- **出站代理**：机器人自己访问外部网站（网页抓取、RSS / 网页推送、自定义任务）时可以走 `WEB_PROXY`，推荐 compose 里注释好的 [warpsocks](https://github.com/DejavuMoe/warpsocks)（免注册 Cloudflare WARP，SOCKS5）。配了代理就不会再直连：代理不可用时请求直接失败。Bun 的 `fetch` 本身不支持 SOCKS，tgseek 在进程内用一个只监听 `127.0.0.1`、带随机令牌的 HTTP CONNECT 桥转到 SOCKS5，TLS 仍由 `fetch` 端到端完成。
+- **没有代理时**：默认只有主人能让机器人直连外部网站（`WEB_DIRECT_ACCESS=owner`），否则任何有 `task` 权限的人发一个自己网站的链接，就能从访问日志里拿到服务器 IP。
+- **出站消息脱敏**：服务器的公网 IPv4 / IPv6（启动时自动向 Cloudflare 查询，IPv6 按整个 /64 处理）、网卡地址和 `SENSITIVE_VALUES` 里的值，在发往主人私聊以外的任何会话前都会替换成 `[已隐藏]`，`1[.]2[.]3[.]4`、`1。2。3。4` 这类变体也能识别；Bot Token、API Key 和形似密钥的字符串在所有会话里都会隐藏。
+- **模型看不到**：抓取到的网页正文和工具返回结果在交给模型之前就已经脱敏（主人私聊除外），系统提示词也要求模型不打听、不透露服务器信息。
+
 ## 快速开始
 
 ### 1. 准备机器人
@@ -124,8 +131,16 @@ docker compose logs -f
 | `DATA_DIR` | 否 | `/data` | SQLite 目录 |
 | `TZ` | 否 | `Asia/Shanghai` | 时区（免打扰时段、定时任务、每日清理） |
 | `LOG_LEVEL` | 否 | `info` | `debug` / `info` / `warn` / `error`，JSON 行日志，密钥自动脱敏 |
+| `WEB_PROXY` | 否 | — | 机器人访问外部网站用的代理：`socks5h://`（代理解析域名，推荐）、`socks5://`（本地解析并校验后把 IP 交给代理）、`http(s)://`，可带 `user:pass@`。Telegram 与模型 API 不走它 |
+| `WEB_DIRECT_ACCESS` | 否 | `owner` | 未配置代理时谁能让机器人直连外部网站：`owner` / `all` / `none` |
+| `SENSITIVE_VALUES` | 否 | — | 逗号分隔的额外敏感值（IP、域名、主机名，至少 4 个字符），只会出现在主人私聊里 |
+| `DETECT_PUBLIC_IP` | 否 | `true` | 启动时和每 6 小时直连 `1.1.1.1` 查询服务器公网 IP 并自动隐藏 |
 
 Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只影响拉取哪个版本。
+
+### 使用 warpsocks 代理
+
+`compose.yaml` 末尾有一段注释掉的 `warpsocks` 服务。取消注释（连同 `tgseek` 的 `depends_on`），`mkdir -p ./warpsocks`，在 `.env` 里加上 `WEB_PROXY=socks5h://warpsocks:1080`，然后 `docker compose up -d`。启动日志出现 `"web proxy ready"` 且 `"warp":"on"` 即生效；如果出现 `web proxy exits from the server's own IP address`，说明代理的出口就是服务器本身，起不到隐藏作用。warpsocks 需要 Linux 内核 5.6+（内置 WireGuard）和 `NET_ADMIN`，端口不对外发布，只有同一个 compose 项目里的容器能访问。
 
 ## 版本与镜像
 
@@ -148,6 +163,10 @@ Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只�
 - **健康检查**：镜像里没有 Shell，`HEALTHCHECK` 直接调用 `/app/tgseek --healthcheck`，通过心跳文件判断进程是否存活。
 - **数据保留**：每天 04:00 之后清理 30 天前的消息记录（摘要最多回看 7 天，不受影响），长期记忆与定时任务永久保留。
 - **定时任务**：执行结果写入 `scheduled_jobs` 表的 `last_run_at` / `last_error`，也可以直接问机器人「列出定时任务」。宵禁任务在重启后会按当前时间自动对齐禁言状态。
+
+## 测试清单
+
+上线到 VPS 后可以照着 [docs/manual-test.md](docs/manual-test.md) 逐项验证：每一项都给出了要发的话和预期结果，覆盖入群验证、群管、权限、记忆、人设与贴纸、摘要、网页与频道、定时任务、保底模型、代理与隐私门禁，以及注入攻击。
 
 ## 开发
 

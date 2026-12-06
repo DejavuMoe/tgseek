@@ -8,6 +8,7 @@ import type { NewJob } from "../src/db/repo/jobs";
 import type { LlmRegistry } from "../src/llm/registry";
 import type { LlmClient, LlmGenerateParams, LlmGenerateResult } from "../src/llm/types";
 import { Logger, setLogSink } from "../src/logger";
+import { PrivacyGuard } from "../src/privacy";
 import type { JobControl } from "../src/scheduler/jobs";
 import { createToolExecutor } from "../src/tools";
 import type { ToolServices } from "../src/tools/types";
@@ -181,6 +182,7 @@ export function makeServices(repos: Repos, port: TelegramActionPort, over: Parti
       },
     },
     tools: createToolExecutor(silentLog),
+    privacy: new PrivacyGuard({ ownerId: OWNER_ID, log: silentLog }),
     ownerId: OWNER_ID,
     timeZone: "Asia/Shanghai",
     ...over,

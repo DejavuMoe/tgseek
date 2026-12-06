@@ -182,7 +182,7 @@ export class JobRunner {
     const errors: string[] = [];
     for (const url of urls) {
       try {
-        const r = await this.deps.web.fetchClean(url, "auto", signal);
+        const r = await this.deps.web.fetchClean(url, "auto", signal, { byOwner: job.createdBy === this.deps.ownerId });
         const items: FeedItem[] =
           r.kind === "feed"
             ? r.items

@@ -11,6 +11,16 @@
 - 会把请求用于训练（`go.training = true`）或没有声明的免费模型排在最后；被选中时私聊告知主人，主人可以禁止选用。
 - 主人工具 `sys_fallback_manage`：查看状态（含正在冷却的主模型）、重新扫描、手动指定（先过探针）或关闭保底模型；`sys_provider_list` 附带保底状态。
 - 冒烟测试覆盖保底模型的自动选定和 429 故障切换。
+- 出站代理 `WEB_PROXY`：机器人自己访问外部网站（`web_fetch_clean`、网页推送、`agent` 任务）时经代理出口，支持 `socks5h://`、`socks5://`（可带用户名密码）和 `http(s)://`；Telegram 与模型 API 不受影响。Bun 的 `fetch` 不支持 SOCKS（`ALL_PROXY=socks5h://…` 会被静默忽略并直连），因此 SOCKS5 经进程内只监听 `127.0.0.1`、带随机令牌的 HTTP CONNECT 桥接入。配置了代理就不会回退直连；启动时经代理请求一次 Cloudflare trace 自检。
+- `compose.yaml` 附带注释掉的 [warpsocks](https://github.com/DejavuMoe/warpsocks) 服务（免注册 Cloudflare WARP），取消注释并设置 `WEB_PROXY=socks5h://warpsocks:1080` 即可使用。
+- 服务器信息门禁：服务器的公网 IPv4 / IPv6（启动时及每 6 小时直连查询，IPv6 按 /64）、网卡地址与 `SENSITIVE_VALUES` 中的值，在网页正文和工具结果交给模型之前、以及发往主人私聊以外任何会话之前都会替换为 `[已隐藏]`，能识别 `1[.]2[.]3[.]4` 等写法；Bot Token、API Key 与形似密钥的字符串在所有会话里隐藏。系统提示词要求模型不透露服务器信息。
+- 新环境变量 `WEB_PROXY`、`WEB_DIRECT_ACCESS`、`SENSITIVE_VALUES`、`DETECT_PUBLIC_IP`。
+- [docs/manual-test.md](docs/manual-test.md)：上线测试清单。
+
+### 变更
+
+- 未配置 `WEB_PROXY` 时，默认只有主人（及主人创建的任务）能让机器人直连外部网站（`WEB_DIRECT_ACCESS=owner`），避免他人借访问日志获取服务器 IP；需要旧行为时设为 `all`。
+- 经 `socks5://` 代理抓取时由代理桥连接已校验的 IP，不再有 DNS 重绑定窗口。
 
 ## [v0.1.0] - 2026-12-07
 

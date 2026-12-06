@@ -25,6 +25,26 @@ describe("config", () => {
   test("rejects invalid env with readable errors", () => {
     expect(() => loadConfig({ TG_BOT_TOKEN: "bad", OWNER_TG_ID: "x" })).toThrow(ConfigError);
     expect(() => loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", TZ: "Mars/Base" })).toThrow("TZ");
+    expect(() => loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", WEB_PROXY: "socks4://h:1" })).toThrow(ConfigError);
+    expect(() => loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", DETECT_PUBLIC_IP: "maybe" })).toThrow("DETECT_PUBLIC_IP");
+    expect(() => loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", WEB_DIRECT_ACCESS: "everyone" })).toThrow("WEB_DIRECT_ACCESS");
+  });
+
+  test("web proxy and privacy settings", () => {
+    const plain = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1" });
+    expect(plain.web).toEqual({ proxy: undefined, directAccess: "owner" });
+    expect(plain.privacy).toEqual({ sensitiveValues: [], detectPublicIp: true });
+    const cfg = loadConfig({
+      TG_BOT_TOKEN: TOKEN,
+      OWNER_TG_ID: "1",
+      WEB_PROXY: "socks5h://warpsocks:1080",
+      WEB_DIRECT_ACCESS: "none",
+      SENSITIVE_VALUES: " 203.0.113.9 , vps.example.org ,, ",
+      DETECT_PUBLIC_IP: "off",
+    });
+    expect(cfg.web.proxy).toEqual({ kind: "socks", socks: { host: "warpsocks", port: 1080, username: undefined, password: undefined, remoteDns: true } });
+    expect(cfg.web.directAccess).toBe("none");
+    expect(cfg.privacy).toEqual({ sensitiveValues: ["203.0.113.9", "vps.example.org"], detectPublicIp: false });
   });
 
   test("seeds provider and slots only once", () => {

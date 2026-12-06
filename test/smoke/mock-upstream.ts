@@ -7,8 +7,12 @@
  *   GET  /_count?method=sendMessage&chat_id=1000   count recorded calls (any extra
  *                         query parameter must match the recorded body field)
  *   GET  /_calls          dump recorded calls
+ *   GET  /_texts?chat_id=-100555   texts sent to one chat
  *   GET  /v1/models       OpenCode-style listing: a paid primary and a free fallback
+ *   TCP  :1080            SOCKS5 proxy that records CONNECT targets and refuses them
  */
+import net from "node:net";
+
 type Call = { method: string; body: Record<string, unknown> };
 
 const calls: Call[] = [];
@@ -114,7 +118,7 @@ function llm(body: Record<string, unknown>): Response {
       ? JSON.stringify({ question: "如果明天是星期三，那么今天是星期几？", options: ["星期二", "星期四", "星期一", "星期五"], answerIndex: 0 })
       : probing
         ? "DONE"
-        : `<b>pong</b> 来自 mock 模型 ${model}`;
+        : `<b>pong</b> 来自 mock 模型 ${model}，机房 IP 198.51.100.23`;
   return Response.json({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }], usage });
 }
 
@@ -135,6 +139,10 @@ Bun.serve({
       return Response.json({ failing: Object.fromEntries(failing) });
     }
     if (url.pathname === "/_calls") return Response.json(calls);
+    if (url.pathname === "/_texts") {
+      const chatId = url.searchParams.get("chat_id");
+      return Response.json(calls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === chatId).map((c) => c.body.text));
+    }
     if (url.pathname === "/_count") {
       const method = url.searchParams.get("method");
       const fields = [...url.searchParams].filter(([k]) => k !== "method");
@@ -148,4 +156,30 @@ Bun.serve({
     return new Response("not found", { status: 404 });
   },
 });
-console.log("mock upstream listening on :8080");
+// SOCKS5: record the CONNECT target, then refuse it (code 2, "not allowed by ruleset"),
+// so the bot's web proxy path is exercised without reaching the internet.
+net
+  .createServer((c) => {
+    c.on("error", () => c.destroy());
+    let stage = 0;
+    let buf = Buffer.alloc(0);
+    c.on("data", (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 0 && buf.length >= 2 && buf.length >= 2 + (buf[1] ?? 0)) {
+        buf = buf.subarray(2 + (buf[1] ?? 0));
+        c.write(Buffer.from([5, 0]));
+        stage = 1;
+      }
+      if (stage === 1 && buf.length >= 5) {
+        const atyp = buf[3] ?? 0;
+        const len = atyp === 1 ? 10 : atyp === 4 ? 22 : 7 + (buf[4] ?? 0);
+        if (buf.length < len) return;
+        const host = atyp === 3 ? buf.subarray(5, 5 + (buf[4] ?? 0)).toString() : atyp === 1 ? [...buf.subarray(4, 8)].join(".") : "ipv6";
+        calls.push({ method: "socks", body: { atyp, host, port: buf.readUInt16BE(len - 2) } });
+        stage = 2;
+        c.end(Buffer.from([5, 2, 0, 1, 0, 0, 0, 0, 0, 0]));
+      }
+    });
+  })
+  .listen(1080);
+console.log("mock upstream listening on :8080, SOCKS5 on :1080");

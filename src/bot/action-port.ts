@@ -7,6 +7,7 @@ import type {
 } from "grammy/types";
 import type { Repos } from "../db/repo";
 import type { Logger } from "../logger";
+import type { PrivacyGuard } from "../privacy";
 import { htmlToPlain, isParseEntitiesError, prepareHtmlChunks, splitPlain } from "./format";
 
 /** The subset of the Bot API the bot uses; narrowed so tests can provide a fake. */
@@ -61,7 +62,13 @@ export class TelegramActionPort {
     private readonly repos: Repos,
     private readonly log: Logger,
     private readonly self: () => BotIdentity,
+    /** Scrubs server details and secrets from every outgoing text (§6.5). */
+    private readonly privacy?: Pick<PrivacyGuard, "forChat">,
   ) {}
+
+  private scrub(chatId: number, text: string): string {
+    return this.privacy ? this.privacy.forChat(chatId, text) : text;
+  }
 
   get identity(): BotIdentity {
     return this.self();
@@ -72,7 +79,7 @@ export class TelegramActionPort {
    * chunk as plain text if Telegram rejects its entities. Returns message ids.
    */
   async sendHtml(chatId: number, html: string, opts: SendOptions = {}): Promise<number[]> {
-    const chunks = prepareHtmlChunks(html);
+    const chunks = prepareHtmlChunks(this.scrub(chatId, html));
     const ids: number[] = [];
     for (const [i, chunk] of chunks.entries()) {
       const first = i === 0;
@@ -96,7 +103,7 @@ export class TelegramActionPort {
 
   async sendPlain(chatId: number, text: string, opts: SendOptions = {}): Promise<number[]> {
     const ids: number[] = [];
-    for (const [i, chunk] of splitPlain(text).entries()) {
+    for (const [i, chunk] of splitPlain(this.scrub(chatId, text)).entries()) {
       const msg = await this.api.sendMessage(chatId, chunk, this.sendParams(opts, i === 0));
       ids.push(msg.message_id);
       if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, i === 0 ? opts.replyTo : undefined, true);
@@ -111,7 +118,7 @@ export class TelegramActionPort {
     html: string,
     opts: { replyMarkup?: InlineKeyboardMarkup; linkPreview?: LinkPreviewOptions } = {},
   ): Promise<void> {
-    const chunk = prepareHtmlChunks(html)[0] ?? "…";
+    const chunk = prepareHtmlChunks(this.scrub(chatId, html))[0] ?? "…";
     const other = {
       ...(opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
       ...(opts.linkPreview ? { link_preview_options: opts.linkPreview } : {}),
