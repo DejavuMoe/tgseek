@@ -2,6 +2,7 @@ import type { Context, MiddlewareFn } from "grammy";
 import type { Message } from "grammy/types";
 import type { AppConfig } from "../../config";
 import type { Repos } from "../../db/repo";
+import type { Memory, MemoryCategory } from "../../db/repo/memories";
 import type { StoredMessage } from "../../db/repo/messages";
 import type { ChatConfig } from "../../db/repo/settings";
 import { runAgentLoop } from "../../llm/agent-loop";
@@ -11,7 +12,7 @@ import type { Logger } from "../../logger";
 import { scopeForChat, type Capability, type Scope } from "../../scope";
 import type { ToolExecutor } from "../../tools/executor";
 import type { ToolContext, ToolServices } from "../../tools/types";
-import { formatLocal, inQuietHours } from "../../util/time";
+import { formatLocal, inQuietHours, localDate, localParts } from "../../util/time";
 import { KeyedSerialQueue, Semaphore, type TaskTracker } from "../../util/tasks";
 import type { BotIdentity, TelegramActionPort } from "../action-port";
 import { extractWhaleStickers } from "../format";
@@ -21,6 +22,7 @@ import { describeMedia, displayNameOf, forwardOriginOf, forwardTag } from "../mi
 export const HISTORY_WINDOW = 20;
 export const RELATED_MEMORIES = 8;
 export const PROFILE_MEMORIES = 5;
+export const PINNED_MEMORIES = 5;
 const FLOOD_WINDOW_MS = 10 * 60_000;
 const MAX_CONCURRENT_TURNS = 4;
 const MAX_QUEUED_PER_CHAT = 3;
@@ -112,10 +114,34 @@ function indentBody(text: string): string {
   return text.replace(/\r?\n/g, "\n    ");
 }
 
-export function formatHistoryLine(m: StoredMessage): string {
+const pad2 = (n: number | string) => String(n).padStart(2, "0");
+
+/** Compact local time of a history message: `HH:MM` on the same local day as `now`, else `MM-DD HH:MM`. */
+export function compactTime(ms: number, timeZone: string, now: number): string {
+  const p = localParts(ms, timeZone);
+  const hm = `${pad2(p.hour)}:${pad2(p.minute)}`;
+  return localDate(ms, timeZone) === localDate(now, timeZone) ? hm : `${p.month}-${p.day} ${hm}`;
+}
+
+/**
+ * One history line. With `timeZone`, the line is led by the message's compact
+ * local time (`14:20 [msg_id=…]`), so the model can tell old talk from new.
+ */
+export function formatHistoryLine(m: StoredMessage, opts?: { timeZone?: string; now?: number }): string {
   const who = `${m.senderName || "匿名"}(tg_id:${m.senderId ?? "匿名"})`;
   const reply = m.replyToMsgId ? ` 回复 msg_id=${m.replyToMsgId}` : "";
-  return `[msg_id=${m.msgId} | ${who}${reply}]: ${indentBody(m.content)}`;
+  const time = opts?.timeZone ? `${compactTime(m.createdAt, opts.timeZone, opts.now ?? Date.now())} ` : "";
+  return `${time}[msg_id=${m.msgId} | ${who}${reply}]: ${indentBody(m.content)}`;
+}
+
+/** Consecutive history messages at least this far apart get a separator line. */
+export const HISTORY_GAP_MS = 2 * 3_600_000;
+
+/** `---（间隔约 5 小时）---`: marks a conversational time boundary in the history. */
+export function gapMarker(gapMs: number): string {
+  const hours = gapMs / 3_600_000;
+  const span = hours < 48 ? `${Math.round(hours)} 小时` : `${Math.round(hours / 24)} 天`;
+  return `---（间隔约 ${span}）---`;
 }
 
 export interface PromptInput {
@@ -198,12 +224,16 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     if (pending.length) messages.push({ role: "user", content: pending.join("\n") });
     pending = [];
   };
+  const lineOpts = { timeZone: p.timeZone, now: p.now };
+  let prevAt: number | null = null;
   for (const m of history) {
+    if (prevAt !== null && m.createdAt - prevAt >= HISTORY_GAP_MS) pending.push(gapMarker(m.createdAt - prevAt));
+    prevAt = m.createdAt;
     if (m.senderId === p.me.id) {
       flushUser();
       messages.push({ role: "assistant", content: m.content });
     } else {
-      pending.push(formatHistoryLine(m));
+      pending.push(formatHistoryLine(m, lineOpts));
     }
   }
   const tail = [`[请回复 msg_id=${p.trigger.msgId} 这条消息]`, ...p.annotations].join("\n");
@@ -214,18 +244,33 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   return messages;
 }
 
-function memoryLines(repos: Repos, scope: Scope, text: string, callerId: number | null): string[] {
+const CATEGORY_LABELS: Record<Exclude<MemoryCategory, "fact">, string> = {
+  preference: "偏好",
+  rule: "规则",
+  event: "事件",
+};
+
+/** One memory as a prompt line: `#12 [置顶规则] [关于 张三(tg_id:1)] 事实（有效至 12-31）`. */
+export function formatMemoryLine(repos: Repos, m: Memory, timeZone?: string): string {
+  const tags: string[] = [];
+  if (m.pinned) tags.push(m.category === "rule" ? "[置顶规则]" : "[置顶]");
+  if (m.category !== "fact" && !(m.pinned && m.category === "rule")) tags.push(`[${CATEGORY_LABELS[m.category]}]`);
+  if (m.targetUserId) tags.push(`[关于 ${repos.acl.getUser(m.targetUserId)?.displayName ?? "成员"}(tg_id:${m.targetUserId})]`);
+  const until = m.expiresAt && timeZone ? `（有效至 ${formatLocal(m.expiresAt, timeZone).slice(5, 10)}）` : "";
+  return `#${m.id} ${tags.length ? `${tags.join(" ")} ` : ""}${m.fact}${until}`;
+}
+
+/** Pinned memories first, then the caller's profile, then memories related to the message; each once. */
+export function memoryLines(repos: Repos, scope: Scope, text: string, callerId: number | null, timeZone?: string): string[] {
+  const pinned = repos.memories.listPinned(scope.key, PINNED_MEMORIES);
   const related = repos.memories.related(scope.key, text, RELATED_MEMORIES);
   const profile = callerId ? repos.memories.forUser(scope.key, callerId, PROFILE_MEMORIES) : [];
   const seen = new Set<number>();
   const lines: string[] = [];
-  for (const m of [...profile, ...related]) {
+  for (const m of [...pinned, ...profile, ...related]) {
     if (seen.has(m.id)) continue;
     seen.add(m.id);
-    const about = m.targetUserId
-      ? `[关于 ${repos.acl.getUser(m.targetUserId)?.displayName ?? "成员"}(tg_id:${m.targetUserId})] `
-      : "";
-    lines.push(`#${m.id} ${about}${m.fact}`);
+    lines.push(formatMemoryLine(repos, m, timeZone));
   }
   return lines;
 }
@@ -385,7 +430,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
     const now = Date.now();
     const chatId = t.scope.chatId;
     const cfg = repos.settings.getChat(chatId) ?? repos.settings.ensureChat(chatId, t.msg.chat.type, t.chatTitle);
-    const history = repos.messages.recent(chatId, HISTORY_WINDOW);
+    const history = repos.messages.recent(chatId, HISTORY_WINDOW, t.threadId);
     const trigger: StoredMessage = history.find((m) => m.msgId === t.msg.message_id) ?? {
       chatId,
       msgId: t.msg.message_id,
@@ -395,6 +440,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       kind: "text",
       content: t.text,
       createdAt: t.msg.date * 1000,
+      threadId: t.threadId ?? null,
     };
     const isOwnerDm = t.scope.type === "dm" && t.caller.isOwner;
     const persona = repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
@@ -416,7 +462,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       caps: t.caps,
       wake: t.wake,
       isOwnerDm,
-      memories: memoryLines(repos, t.scope, t.text, t.caller.id),
+      memories: memoryLines(repos, t.scope, t.text, t.caller.id, deps.config.timeZone),
       history,
       trigger,
       annotations,

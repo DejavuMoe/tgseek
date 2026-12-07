@@ -262,7 +262,7 @@ describe("chat pipeline", () => {
     await h.send(msg({ text: "@tgseek_bot 你好", entities: [{ type: "mention", offset: 0, length: 11 }] }));
     expect(h.llm.calls.length).toBe(1);
     expect(h.llm.calls[0]?.slot).toBe("chat");
-    expect(h.llm.calls[0]?.tools?.map((t) => t.name).sort()).toEqual(["memory_save", "memory_search"]);
+    expect(h.llm.calls[0]?.tools?.map((t) => t.name).sort()).toEqual(["memory_list", "memory_save", "memory_search"]);
     const sent = h.fake.callsOf("sendMessage")[0]!;
     expect(sent.args[0]).toBe(GROUP_ID);
     expect(sent.args[1]).toBe("你好呀 <b>朋友</b>");

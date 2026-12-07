@@ -27,14 +27,81 @@ export interface Scope {
 
 const SCOPE_KEY_RE = /^(global|chat:-?\d+|channel:-?\d+|dm:\d+)$/;
 
+// ---------------------------------------------------------------------------
+// Multi-platform scope keys
+//
+// Telegram keeps its legacy unprefixed keys (`chat:-100…`, `dm:123`) so every
+// stored ACL rule, memory and job stays valid. Other platforms prefix the key
+// with their id (`discord:chat:123…`, `slack:dm:U01ABC23`); their chat ids are
+// opaque strings restricted to a safe alphabet without `:`.
+
+export type PlatformId = "telegram" | "discord" | "slack" | "feishu" | "matrix" | (string & {});
+
+export type ConversationScopeType = Exclude<ScopeType, "global">;
+
+const PLATFORM_RE = /^[a-z][a-z0-9_-]{1,31}$/;
+const RAW_CHAT_ID_RE = /^[A-Za-z0-9_.@!+=-]{1,128}$/;
+const PLATFORM_SCOPE_RE = /^([a-z][a-z0-9_-]{1,31}):(chat|channel|dm):([A-Za-z0-9_.@!+=-]{1,128})$/;
+/** Words that can never be platform prefixes (they are scope types). */
+const RESERVED_PLATFORMS = new Set(["global", "chat", "channel", "dm", "telegram"]);
+
+export function isValidPlatformId(platform: string): boolean {
+  return PLATFORM_RE.test(platform) && (platform === "telegram" || !RESERVED_PLATFORMS.has(platform));
+}
+
+/**
+ * Scope key of a conversation on any platform. Telegram returns the exact
+ * legacy key (`chat:-100123`); other platforms return `platform:type:id`.
+ */
+export function platformScopeKey(platform: PlatformId, type: ConversationScopeType, chatId: string): string {
+  if (!isValidPlatformId(platform)) throw new Error(`invalid platform id: ${platform}`);
+  if (type !== "chat" && type !== "channel" && type !== "dm") throw new Error(`invalid scope type: ${String(type)}`);
+  if (platform === "telegram") {
+    const key = `${type}:${chatId}`;
+    if (!SCOPE_KEY_RE.test(key)) throw new Error(`invalid telegram chat id: ${chatId}`);
+    return key;
+  }
+  if (!RAW_CHAT_ID_RE.test(chatId)) throw new Error(`invalid ${platform} chat id: ${chatId}`);
+  return `${platform}:${type}:${chatId}`;
+}
+
+export interface ParsedPlatformScope {
+  platform: PlatformId;
+  type: ScopeType;
+  /** The platform's own chat id; null for `global`. */
+  rawChatId: string | null;
+}
+
+/** Splits any valid scope key into platform, type and raw chat id; throws on malformed keys. */
+export function parsePlatformScope(key: string): ParsedPlatformScope {
+  if (key === "global") return { platform: "telegram", type: "global", rawChatId: null };
+  if (SCOPE_KEY_RE.test(key)) {
+    const idx = key.indexOf(":");
+    return { platform: "telegram", type: key.slice(0, idx) as ConversationScopeType, rawChatId: key.slice(idx + 1) };
+  }
+  const m = PLATFORM_SCOPE_RE.exec(key);
+  if (m && isValidPlatformId(m[1]!) && m[1] !== "telegram") {
+    return { platform: m[1]!, type: m[2] as ConversationScopeType, rawChatId: m[3]! };
+  }
+  throw new Error(`invalid scope key: ${key}`);
+}
+
+/** Legacy Telegram keys and `platform:type:id` keys of other platforms. */
 export function isValidScopeKey(key: string): boolean {
-  return SCOPE_KEY_RE.test(key);
+  if (SCOPE_KEY_RE.test(key)) return true;
+  try {
+    parsePlatformScope(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function scopeTypeOf(key: string): ScopeType {
   if (key === "global") return "global";
   const prefix = key.slice(0, key.indexOf(":"));
   if (prefix === "chat" || prefix === "channel" || prefix === "dm") return prefix;
+  if (isValidScopeKey(key)) return parsePlatformScope(key).type;
   throw new Error(`invalid scope key: ${key}`);
 }
 

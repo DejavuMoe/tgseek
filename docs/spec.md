@@ -854,8 +854,10 @@ export interface LlmGenerateResult {
 | `acl_grant` | `acl` | 当前域（主人可跨域） | 1 | 授予用户、`tg_admin` 或 `everyone` 能力 |
 | `acl_revoke` | `acl` | 当前域（主人可跨域） | 1 | 撤销部分或全部（自己有权管理的）能力 |
 | `acl_list` | `acl` | 当前域（主人可跨域或列出全部） | 1 | 列出授权规则（附带显示名） |
-| `memory_save` | `chat` | `chat:*` / `dm:*` | 1 | 记录群梗、共识或成员称呼偏好（钉死当前 `scope_key`，完全相同的内容去重，每个会话上限 2000 条） |
-| `memory_search` | `chat` | `chat:*` / `dm:*` | 1 | 按关键词检索当前会话的记忆 |
+| `memory_save` | `chat` | `chat:*` / `dm:*` | 1 | 记录群梗、共识或成员称呼偏好（钉死当前 `scope_key`，忽略大小写/空白/标点后相同的内容去重，每个会话上限 2000 条）；可选类别 `fact`/`preference`/`rule`/`event`、`expiresInDays`（1–365 天后失效）与 `pinned`（每次对话必注入；群里仅 `mod`/主人可置顶，私聊本人可置顶，每个会话最多 5 条） |
+| `memory_search` | `chat` | `chat:*` / `dm:*` | 1 | 按关键词检索当前会话的记忆（已过期的不返回） |
+| `memory_list` | `chat` | `chat:*` / `dm:*` | 1 | 列出当前会话的记忆，可按类别、是否置顶、关于哪位成员筛选（1–30 条，默认 15） |
+| `memory_update` | `mod`、主人，或私聊中的本人 | `chat:*` / `dm:*` | 1 | 按 ID 修改内容、类别、置顶（同样受 5 条上限约束）或有效期（`expiresInDays` / `clearExpiry`） |
 | `memory_delete` | `mod`、主人，或私聊中的本人 | `chat:*` / `dm:*` | 1 | 按 ID 删除当前会话的记忆 |
 | `sys_provider_list` | `system` | 主人私聊 | 1 | 列出供应商（Key 打码）、四个槽位的绑定情况与保底模型状态 |
 | `sys_provider_upsert` | `system` | 主人私聊 | 1 | 新增或部分更新供应商（协议、端点、API Key、自定义请求头、启用状态） |
