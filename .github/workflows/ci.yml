@@ -25,6 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Tag builds need the previous tag to check the release notes.
+          # Strings on purpose: a numeric 0 is falsy and would always yield 1.
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
       - uses: jdx/mise-action@v5
         with:
           version: ${{ env.MISE_VERSION }}
@@ -40,6 +44,9 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match package.json version ($expected)"
             exit 1
           fi
+      - name: Release notes list compose.yaml and .env.example changes
+        if: github.ref_type == 'tag'
+        run: bun run scripts/check-release-notes.ts "$GITHUB_REF_NAME"
 
   smoke:
     name: Container smoke test

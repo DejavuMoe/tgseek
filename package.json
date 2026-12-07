@@ -1,6 +1,6 @@
 {
   "name": "tgseek",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Telegram agent bot: AI join verification, natural-language moderation, scoped RBAC and per-group memory, packaged as a distroless single binary.",
   "private": true,
   "type": "module",
@@ -16,7 +16,8 @@
     "typecheck": "bun run scripts/build-web-admin.ts --if-missing && tsc --noEmit",
     "test": "bun run scripts/build-web-admin.ts --if-missing && bun test",
     "build": "pnpm run build:ui && bun build ./src/index.ts --compile --minify --sourcemap --outfile ./dist/tgseek",
-    "smoke": "bash scripts/smoke.sh"
+    "smoke": "bash scripts/smoke.sh",
+    "release:check": "bun run scripts/check-release-notes.ts"
   },
   "dependencies": {
     "@grammyjs/auto-retry": "^2.0.2",

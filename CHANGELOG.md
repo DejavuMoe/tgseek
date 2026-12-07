@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-08
+
 ### Added
 
 - **Task templates**: Playbooks now declare template metadata (`setup`: default cron, required credentials, form fields). `job_manage action=templates` tells the model which templates exist, what they need and whether a credential is ready, so "enable the GitHub patrol" gets a concrete next step instead of "this task was never created".
@@ -21,14 +23,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Playbook parameter errors now read `参数无效：…` (was `playbookParams 无效：…`).
 - Plugin changes in the Web Admin now explain failures: `400 配置无效：…` for a rejected config, `409 插件没有启动：…` when a plugin fails to start.
 - **Web Admin visual redesign**: one design system (`web-admin/src/lib/styles.css`) and shared components (`PageHeader`, `Section`, `Stats`, `Badge`, `Field`, `Tabs`, `Setting`, `Notice`) replace per-page styling. Pages use an inset main panel, aligned stat grids, tables with right-aligned actions and fixed catalog columns, a split chat workspace, and single-column drawer forms; pinned memories list first. The usage chart tooltip is positioned with classes only, and `<svelte:element>` is no longer used, so the bundle ships no inline-style code under the strict CSP.
+- Release notes now always list changes to `compose.yaml` and `.env.example` under **Configuration Changes**, with the exact changed lines; `pnpm run release:check` and the tag CI job verify this against the previous release.
 
 ### Fixed
 
 - A built-in task template switched off under Automation → Task templates no longer disappears from the list, so it can be switched back on.
 
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: only the commented image tag example now points to this release. No setting was added, removed or renamed.
+
+```diff
+-# TGSEEK_VERSION=v0.2.2
++# TGSEEK_VERSION=v0.3.0
+```
+
 ### Upgrade Notes
 
-- Startup runs additive migration `v11` automatically (`schemaFrom: 10` → `schemaTo: 11`), adding `plugin_kv`. No `.env` changes are required. Custom Docker builds must keep the new `COPY plugins ./plugins` step.
+- Upgrading from `v0.2.2` runs additive migration `v11` automatically on startup (`schemaFrom: 10` → `schemaTo: 11`), adding `plugin_kv`. No `.env` or `compose.yaml` changes are required; to pin this release, set `TGSEEK_VERSION=v0.3.0`.
+- Custom Docker builds must keep the new `COPY plugins ./plugins` step in the `Dockerfile`.
 
 ## [v0.2.2] - 2026-12-07
 

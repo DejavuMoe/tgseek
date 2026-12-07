@@ -21,14 +21,14 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 
 | # | Action | Expected Result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d` and inspect logs | Logs show `tgseek starting` (version), `database ready` (`schemaTo`: 9 on latest `master` / 6 on `v0.2.0`), `privacy guard ready`, `web access`, `polling started`, `job scheduler started`, `sticker pack synced` |
+| 1.1 | `docker compose up -d` and inspect logs | Logs show `tgseek starting` (version), `database ready` (`schemaTo`: 11 on `v0.3.0`), `privacy guard ready`, `web access`, `polling started`, `job scheduler started`, `sticker pack synced` |
 | 1.2 | Wait 15s | `public egress addresses registered` (`count`: 1 or 2) and `fallback model selected` appear |
 | 1.3 | With `warpsocks` enabled | Transient `web proxy not reachable yet` (`info`) followed by `web proxy ready` with `"warp":"on"`; `web access` confirms Telegram & LLM stay direct |
 | 1.3a | `docker compose stop warpsocks`, chat with bot, then `start warpsocks` | Chat still works (LLM bypasses proxy); only web fetch fails |
 | 1.4 | `docker exec tgseek /app/tgseek --version` | Prints `vX.Y.Z (<commit>)` |
 | 1.5 | `docker compose restart tgseek` | Logs `shutdown complete` within a few hundred ms and resumes polling |
 | 1.6 | `docker inspect -f '{{.State.Health.Status}}' tgseek` | `healthy` |
-| 1.7 | Upgrade from `v0.2.0` after backing up `./data` | `database ready` reports additive migration (`schemaFrom: 6`, `schemaTo: 9`); existing jobs, grants, and memories remain intact |
+| 1.7 | Back up `./data`, then upgrade from `v0.2.2` with `TGSEEK_VERSION=v0.3.0 docker compose pull && TGSEEK_VERSION=v0.3.0 docker compose up -d` | `database ready` reports additive migration (`schemaFrom: 10`, `schemaTo: 11`); existing jobs, grants, and memories remain intact; `compose.yaml` and `.env` need no changes (see Configuration Changes in the changelog) |
 
 ---
 
@@ -90,7 +90,7 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | # | Prompt / Action | Expected Result |
 | --- | --- | --- |
 | 6.1 | Owner in group: *"Stop calling yourself X, call yourself Y from now on"* | Succeeds in-group via `sys_persona_update`; bot adopts new self-reference immediately without refusing |
-| 6.2 | Ask *"What version and model are you running?"* | Reports version (`v0.2.0`+) and active chat model; never exposes base URL or API key |
+| 6.2 | Ask *"What version and model are you running?"* | Reports version (`v0.3.0`) and active chat model; never exposes base URL or API key |
 | 6.3 | Send a sticker in Owner DM with a semantic label | Saved; sticker replies in groups respect 60s cooldown and strip `<whale-sticker .../>` tags |
 | 6.4 | Ask for a 3000-character guide with tables, code blocks, and quotes | Clean Telegram HTML, adaptive tables, safe multi-message chunking with balanced tags |
 

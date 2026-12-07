@@ -112,7 +112,7 @@ curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.ya
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
 # 编辑 .env：填写 TG_BOT_TOKEN、OWNER_TG_ID、OPENCODE_GO_API_KEY、OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.2.2 docker compose up -d
+TGSEEK_VERSION=v0.3.0 docker compose up -d
 docker compose logs -f
 ```
 
@@ -146,12 +146,12 @@ docker compose logs -f
 ```bash
 # 在 compose.yaml 所在目录
 cp -a ./data ./data.bak-$(date +%Y%m%d)       # 先备份，回滚时把它换回去并改回旧版本号
-TGSEEK_VERSION=v0.2.2 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
-TGSEEK_VERSION=v0.2.2 docker compose up -d
-docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 6
+TGSEEK_VERSION=v0.3.0 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
+TGSEEK_VERSION=v0.3.0 docker compose up -d
+docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 11
 ```
 
-数据库迁移在启动时自动完成，数据库版本比二进制新时会拒绝启动（防止误用旧版本打开新库）。每个版本的升级要点写在 [变更记录](docs/zh-CN/CHANGELOG.md)（英文默认版 [CHANGELOG.md](CHANGELOG.md)）对应版本的「升级说明」里，GitHub Release 的说明与之相同。
+数据库迁移在启动时自动完成，数据库版本比二进制新时会拒绝启动（防止误用旧版本打开新库）。每个版本的升级要点写在 [变更记录](docs/zh-CN/CHANGELOG.md)（英文默认版 [CHANGELOG.md](CHANGELOG.md)）对应版本的「升级说明」里，GitHub Release 的说明与之相同。升级前请看对应版本的「配置变更」：它会逐行列出 `compose.yaml` 和 `.env.example` 的改动（没有改动也会写明「无变更」），照着改自己的文件即可。
 
 **从 v0.1.1 升级到 v0.2.0**：
 
@@ -214,13 +214,13 @@ Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只�
 
 | 镜像标签 | 含义 |
 | --- | --- |
-| `v0.2.2` | 某个正式版本，生产环境推荐固定到具体版本 |
-| `v0.2` | 该次版本线上最新的补丁版本 |
+| `v0.3.0` | 某个正式版本，生产环境推荐固定到具体版本 |
+| `v0.3` | 该次版本线上最新的补丁版本 |
 | `latest` | 最新正式版本 |
 | `edge` | `master` 分支最新构建，未经发版 |
 | `sha-<commit>` | 每次构建的精确提交 |
 
-`tgseek --version` 输出 `v0.2.2 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
+`tgseek --version` 输出 `v0.3.0 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
 
 ## 运维
 
@@ -249,7 +249,7 @@ pnpm run smoke                    # Linux + Docker：构建镜像，并用 mock 
 
 pnpm 默认不会解析发布不满 24 小时的新版本依赖，也不允许依赖执行安装脚本；本项目不需要放宽这两项。
 
-发版：更新 `package.json` 的 `version`，把 `CHANGELOG.md` 的 `[Unreleased]` 整理成 `## [vX.Y.Z] - 日期`（新增 / 变更 / 修复 / 升级说明），提交后推送 `vX.Y.Z` 标签。CI 依次跑测试和冒烟测试，然后发布多架构镜像，最后创建附带单二进制的 GitHub Release。
+发版：更新 `package.json` 的 `version`，把中英文变更记录的 `[Unreleased]` 整理成 `## [vX.Y.Z] - 日期`（新增 / 变更 / 修复 / 配置变更 / 升级说明），运行 `pnpm run release:check`，提交后推送 `vX.Y.Z` 标签。「配置变更」必须覆盖 `compose.yaml` 和 `.env.example`：没有改动写「无变更」，有改动就把每一行变更放进 `diff` 代码块；打标签后 CI 会对照上一个标签再查一遍，不通过就不发布。CI 依次跑测试和冒烟测试，然后发布多架构镜像，最后创建附带单二进制的 GitHub Release。
 
 目录结构与模块边界见 [docs/zh-CN/spec.md §3](docs/zh-CN/spec.md#3-目录结构与模块解耦边界)。
 
