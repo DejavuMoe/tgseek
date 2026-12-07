@@ -34,9 +34,13 @@ export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
   gemini: "https://opencode.ai/inference/go/google/v1beta",
 };
 
+/** The guard slot budget seeded by v0.1.0 and v0.1.1. */
+const LEGACY_GUARD_BUDGET = { maxTokens: 1024, timeoutMs: 20_000 } as const;
+
 export const SLOT_DEFAULTS: Record<ModelSlotName, { temperature: number; maxTokens: number; timeoutMs: number }> = {
   chat: { temperature: 0.7, maxTokens: 4096, timeoutMs: 45_000 },
-  guard: { temperature: 0.9, maxTokens: 1024, timeoutMs: 20_000 },
+  // Reasoning models spend much of the budget thinking before the JSON question appears.
+  guard: { temperature: 0.9, maxTokens: 4096, timeoutMs: 60_000 },
   digest: { temperature: 0.3, maxTokens: 8192, timeoutMs: 120_000 },
   planner: { temperature: 0.4, maxTokens: 4096, timeoutMs: 60_000 },
 };
@@ -203,6 +207,14 @@ export function seedDefaults(repos: Repos, cfg: AppConfig, log: Logger): void {
     }
     repos.providers.assignSlot({ slot, providerId: fallbackProvider, modelId: cfg.seed.model, ...SLOT_DEFAULTS[slot] });
     log.info("seeded model slot", { slot, provider: fallbackProvider, model: cfg.seed.model });
+  }
+
+  // v0.1.0–v0.1.1 seeded guard with 1024 tokens / 20 s, which reasoning models exhaust
+  // (finish "length", empty JSON). Raise it unless the owner tuned the slot.
+  const guard = repos.providers.getSlot("guard");
+  if (guard && guard.maxTokens === LEGACY_GUARD_BUDGET.maxTokens && guard.timeoutMs === LEGACY_GUARD_BUDGET.timeoutMs) {
+    repos.providers.assignSlot({ ...guard, maxTokens: SLOT_DEFAULTS.guard.maxTokens, timeoutMs: SLOT_DEFAULTS.guard.timeoutMs });
+    log.info("raised guard slot token budget", { maxTokens: SLOT_DEFAULTS.guard.maxTokens, timeoutMs: SLOT_DEFAULTS.guard.timeoutMs });
   }
 
   const persona = repos.settings.get("base_persona");

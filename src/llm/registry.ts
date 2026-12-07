@@ -204,7 +204,7 @@ export class LlmRegistry implements LlmClient {
 
   async generateWith(
     target: ResolvedTarget,
-    params: Omit<LlmGenerateParams, "slot"> & { slot?: ModelSlotName },
+    params: Omit<LlmGenerateParams, "slot"> & { slot?: ModelSlotName; quiet?: boolean },
     isFallback = false,
   ): Promise<LlmGenerateResult> {
     const adapter = ADAPTERS[target.provider.protocol];
@@ -242,7 +242,8 @@ export class LlmRegistry implements LlmClient {
       });
       return { ...result, latencyMs, providerTarget };
     } catch (err) {
-      this.log.warn("llm call failed", {
+      // Probes report their own failures; a failed candidate is not an incident.
+      this.log[params.quiet ? "debug" : "warn"]("llm call failed", {
         slot: params.slot,
         provider: target.provider.id,
         model: target.modelId,
@@ -313,6 +314,7 @@ export class LlmRegistry implements LlmClient {
     const t1 = performance.now();
     try {
       const r = await this.generateWith(target, {
+        quiet: true,
         sessionKey,
         messages: [
           { role: "system", content: "You are a connectivity probe. Follow the instruction exactly." },
@@ -344,7 +346,7 @@ export class LlmRegistry implements LlmClient {
           { role: "system", content: "You are a connectivity probe. Use the provided tool when asked." },
           { role: "user", content: `Call the ping_probe tool with nonce "${nonce}", then reply with the word DONE.` },
         ];
-        const first = await this.generateWith(target, { sessionKey, messages, tools: [PROBE_TOOL] });
+        const first = await this.generateWith(target, { quiet: true, sessionKey, messages, tools: [PROBE_TOOL] });
         const call = first.toolCalls.find((c) => c.name === "ping_probe");
         if (!call) throw new LlmError(`model did not call ping_probe (reply: ${first.text.slice(0, 80)})`);
         let echoed = "";
@@ -363,7 +365,7 @@ export class LlmRegistry implements LlmClient {
           toolName: call.name,
           content: JSON.stringify({ status: "pong", nonce }),
         });
-        const second = await this.generateWith(target, { sessionKey, messages, tools: [PROBE_TOOL] });
+        const second = await this.generateWith(target, { quiet: true, sessionKey, messages, tools: [PROBE_TOOL] });
         steps.push({
           name: "tool_calling",
           ok: true,

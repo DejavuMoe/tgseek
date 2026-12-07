@@ -110,6 +110,20 @@ describe("config", () => {
     expect(repos.settings.get("base_persona")).toBe("自定义人设：一只猫");
   });
 
+  test("the old guard budget is raised for reasoning models, a tuned one is kept", () => {
+    const cfg = loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", OPENCODE_GO_API_KEY: "key-1234567", OPENCODE_GO_DEFAULT_MODEL: "m" });
+    const repos = freshRepos();
+    seedDefaults(repos, cfg, silentLog);
+    expect(repos.providers.getSlot("guard")).toMatchObject({ maxTokens: 4096, timeoutMs: 60_000 });
+    // As seeded by v0.1.0 / v0.1.1.
+    repos.providers.assignSlot({ slot: "guard", providerId: "opencode-go", modelId: "m", temperature: 0.9, maxTokens: 1024, timeoutMs: 20_000 });
+    seedDefaults(repos, cfg, silentLog);
+    expect(repos.providers.getSlot("guard")).toMatchObject({ modelId: "m", temperature: 0.9, maxTokens: 4096, timeoutMs: 60_000 });
+    repos.providers.assignSlot({ slot: "guard", providerId: "opencode-go", modelId: "m", temperature: 0.9, maxTokens: 1024, timeoutMs: 30_000 });
+    seedDefaults(repos, cfg, silentLog);
+    expect(repos.providers.getSlot("guard")).toMatchObject({ maxTokens: 1024, timeoutMs: 30_000 });
+  });
+
   test("new groups start with the whale wake keywords, DMs with none", () => {
     const repos = freshRepos();
     expect(repos.settings.ensureChat(-100777, "supergroup", "G").wakeKeywords).toEqual(["本鲸", "大肥鱼", "肥鱼", "胖头鱼", "鲸鱼娘"]);

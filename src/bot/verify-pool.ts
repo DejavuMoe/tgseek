@@ -317,7 +317,15 @@ export class VerifyPool {
         ],
       });
       const q = parseAiQuestion(res.text);
-      if (!q) this.log.warn("guard model returned an invalid question", { sample: res.text.slice(0, 200) });
+      if (!q && res.finishReason === "length") {
+        // Typical of reasoning models: the thinking used up max_tokens before any JSON appeared.
+        this.log.warn("guard model hit its token limit before answering; raise the guard slot maxTokens", {
+          outputTokens: res.usage?.outputTokens,
+          sample: res.text.slice(0, 200),
+        });
+      } else if (!q) {
+        this.log.warn("guard model returned an invalid question", { sample: res.text.slice(0, 200) });
+      }
       return q;
     } catch (err) {
       this.log.debug("guard generation error", { err });

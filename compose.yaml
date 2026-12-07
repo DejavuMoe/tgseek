@@ -1,5 +1,5 @@
 # Prebuilt multi-arch image (linux/amd64, linux/arm64) from GitHub Container Registry.
-# Pin a release with TGSEEK_VERSION=v0.1.1 (shell or .env); unset means the newest release.
+# Pin a release with TGSEEK_VERSION=vX.Y.Z (shell or .env); unset means the newest release.
 # First start: mkdir -p ./data && sudo chown 65532:65532 ./data
 # Build locally instead: docker build -t ghcr.io/dejavumoe/tgseek:local . && TGSEEK_VERSION=local docker compose up -d
 services:
@@ -37,7 +37,9 @@ services:
   #   2. mkdir -p ./warpsocks   (keeps the WARP identity across restarts);
   #   3. add to .env:  WEB_PROXY=socks5h://warpsocks:1080
   #   4. docker compose up -d && docker compose logs tgseek | grep "web proxy"
-  #      should show "web proxy ready" with "warp":"on".
+  #      should show "web proxy ready" with "warp":"on". WARP registration can
+  #      take tens of seconds; until then the bot logs "web proxy not reachable
+  #      yet" and retries for about two minutes. Chat is not affected.
   # Needs a Linux host kernel 5.6+ (built-in WireGuard) with nftables, and
   # NET_ADMIN for the container. Ports are not published: only containers in
   # this compose project can reach the proxy, so no SOCKS password is needed.

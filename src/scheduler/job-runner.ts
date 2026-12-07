@@ -13,6 +13,7 @@ import {
   agentJobRules,
   DEFAULT_PERSONA,
   FORMAT_RULES,
+  GROUNDING_RULE,
   SECURITY_RULES,
   webPushPrompt,
 } from "../llm/prompts";
@@ -301,6 +302,7 @@ export class JobRunner {
       `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
       `- 所在位置：群组「${cfg.title}」（chat_id: ${chatId}）`,
       `- 你自己：${me.name}（@${me.username}）`,
+      GROUNDING_RULE,
     ].join("\n");
     const messages: LlmMessage[] = [
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },
@@ -354,6 +356,7 @@ export class JobRunner {
       "【运行环境】",
       `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
       `- 输出会发送到：${targetText}（scope: ${scope.key}）`,
+      GROUNDING_RULE,
     ].join("\n");
     const messages: LlmMessage[] = [
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },

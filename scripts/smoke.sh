@@ -81,7 +81,8 @@ wait_for 10 logs_have '"sticker pack synced"' || fail "sticker pack was not sync
 
 now=$(date +%s)
 echo "==> web requests go through the SOCKS5 proxy, never direct"
-wait_for 20 logs_have '"msg":"web proxy self-check failed' || fail "no web proxy self-check"
+# The mock proxy refuses everything: the self-check keeps retrying (a real proxy may still be starting).
+wait_for 20 logs_have '"msg":"web proxy not reachable yet' || fail "no web proxy self-check"
 logs_have '代理规则不允许该连接' || fail "the proxy's refusal reason was not reported"
 [ "$(curl -fsS "${MOCK}/_count?method=socks&host=www.cloudflare.com&port=443&atyp=3")" -ge 1 ] || fail "self-check did not reach the SOCKS5 proxy with an unresolved host name"
 
@@ -131,6 +132,9 @@ grep -qF '**[主人]**' <<<"$docs" || fail "the export lacks the [主人] label"
 grep -qF '**[本鲸]**' <<<"$docs" || fail "the export lacks the [本鲸] label"
 grep -qE '"name":"chat-Owner-[0-9]{8}-[0-9]{4}\.md"' <<<"$docs" || fail "unexpected export file name"
 wait_for 20 calls_have '导出好了' || fail "no confirmation after the export"
+
+echo "==> Telegram and model API traffic never uses WEB_PROXY"
+[ "$(curl -fsS "${MOCK}/_count?method=socks&host=tgseek-smoke-mock")" -eq 0 ] || fail "Telegram or model API requests went through the web proxy"
 
 echo "==> graceful stop"
 start_ns=$(date +%s%N)

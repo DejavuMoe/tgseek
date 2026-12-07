@@ -171,7 +171,7 @@ Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只�
 
 ### 使用 warpsocks 代理
 
-`compose.yaml` 末尾有一段注释掉的 `warpsocks` 服务。取消注释（连同 `tgseek` 的 `depends_on`），`mkdir -p ./warpsocks`，在 `.env` 里加上 `WEB_PROXY=socks5h://warpsocks:1080`，然后 `docker compose up -d`。启动日志出现 `"web proxy ready"` 且 `"warp":"on"` 即生效；如果出现 `web proxy exits from the server's own IP address`，说明代理的出口就是服务器本身，起不到隐藏作用。warpsocks 需要 Linux 内核 5.6+（内置 WireGuard）和 `NET_ADMIN`，端口不对外发布，只有同一个 compose 项目里的容器能访问。
+`compose.yaml` 末尾有一段注释掉的 `warpsocks` 服务。取消注释（连同 `tgseek` 的 `depends_on`），`mkdir -p ./warpsocks`，在 `.env` 里加上 `WEB_PROXY=socks5h://warpsocks:1080`，然后 `docker compose up -d`。warpsocks 注册 WARP、建立隧道可能要几十秒，这期间日志会出现 `web proxy not reachable yet`（机器人约 2 分钟内自动重试，不影响聊天）；随后出现 `"web proxy ready"` 且 `"warp":"on"` 即生效；如果出现 `web proxy exits from the server's own IP address`，说明代理的出口就是服务器本身，起不到隐藏作用。warpsocks 需要 Linux 内核 5.6+（内置 WireGuard）和 `NET_ADMIN`，端口不对外发布，只有同一个 compose 项目里的容器能访问。
 
 ## 版本与镜像
 
