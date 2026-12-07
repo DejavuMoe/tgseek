@@ -29,8 +29,15 @@ function toOpenAiMessages(messages: LlmMessage[]): unknown[] {
   return messages.map((m) => {
     switch (m.role) {
       case "system":
-      case "user":
         return { role: m.role, content: m.content };
+      case "user":
+        return {
+          role: "user",
+          content: typeof m.content === "string" ? m.content : m.content.map((part) =>
+            part.type === "text" ? part : {
+              type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.base64}` },
+            }),
+        };
       case "assistant": {
         const msg: Record<string, unknown> = { role: "assistant", content: m.content || null };
         if (m.toolCalls?.length) {
