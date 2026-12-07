@@ -1,5 +1,5 @@
 import type { Provider } from "../../db/repo/providers";
-import { LlmError, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { LlmError, userPartsOf, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, cleanSchema, joinUrl, parseArgs, requestJson } from "./http";
 import { openAiAdapter } from "./openai";
 
@@ -36,9 +36,15 @@ export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; t
       case "system":
         if (m.content) system.push({ type: "text", text: m.content });
         break;
-      case "user":
-        push("user", [{ type: "text", text: m.content || "(空消息)" }]);
+      case "user": {
+        const blocks = userPartsOf(m.content || "(空消息)").map((part) =>
+          part.type === "text" ? part : {
+            type: "image",
+            source: { type: "base64", media_type: part.mimeType, data: part.base64 },
+          });
+        push("user", blocks.length ? blocks : [{ type: "text", text: "(空消息)" }]);
         break;
+      }
       case "assistant": {
         const blocks = [...(m.providerBlocks ?? [])];
         if (m.content) blocks.push({ type: "text", text: m.content });

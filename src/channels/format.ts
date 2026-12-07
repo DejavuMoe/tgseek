@@ -54,6 +54,9 @@ function finish(f: Frame): string {
     case "u":
       // Standard Markdown has no underline: keep the text.
       return f.out;
+    case "tg-time":
+    case "tg-emoji":
+      return f.out;
     case "code":
       return inlineCode(f.out);
     case "pre": {
@@ -83,8 +86,8 @@ function finish(f: Frame): string {
  * <pre><code class="language-…"> <a href> <blockquote> <tg-spoiler>`) as
  * standard Markdown for Discord / Slack / Feishu / Matrix adapters. Input is
  * sanitized first, so unknown tags become text and nesting is always valid;
- * HTML entities are decoded exactly once. Underline has no Markdown form and
- * is dropped; spoilers use the `||…||` convention.
+ * HTML entities are decoded exactly once. Time and emoji entities use their
+ * fallback text, and spoilers use the `||…||` convention.
  */
 export function renderTelegramHtmlToMarkdown(html: string): string {
   const clean = sanitizeHtml(html, { markdown: false });
