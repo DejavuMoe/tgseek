@@ -193,7 +193,11 @@ Bun.serve({
     }
     if (url.pathname === "/_texts") {
       const chatId = url.searchParams.get("chat_id");
-      return Response.json(calls.filter((c) => c.method === "sendRichMessage" && String(c.body.chat_id) === chatId).map((c) => richText(c.body.rich_message)));
+      return Response.json(
+        calls
+          .filter((c) => (c.method === "sendRichMessage" || c.method === "editMessageText") && String(c.body.chat_id) === chatId)
+          .map((c) => richText(c.body.rich_message)),
+      );
     }
     if (url.pathname === "/_count") {
       const method = url.searchParams.get("method");
