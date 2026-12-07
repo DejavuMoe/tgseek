@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 分支 · 包版本 `0.2.0`（Phase 4–6 全蓝图已在 `master` 实现，待统一打标签发版）· 数据库 Schema `v9`
+> **当前基线**：`master` 分支 · 已发布 `v0.2.1`（Phase 1–6 全蓝图完成）· 数据库 Schema `v9`
 >
 > **验证基线**：`pnpm run typecheck`（0 错误）· `pnpm test`（476 通过 / 0 失败，29 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
 
@@ -15,9 +15,9 @@
 | **Phase 1** | Distroless 容器化、SQLite WAL、多协议模型网关、分域权限（Scoped RBAC）、AI 题池入群验证、自然语言群管、单群隔离记忆、HTML 发送层、本鲸人设与贴纸 | `v1`–`v2` | **已发布（`v0.1.0`）** | [spec.md](spec.md) |
 | **Phase 2** | 群聊/频道摘要、SSRF 防护网页/RSS 抓取、频道发帖、按名解析会话、聊天记录查询与导出 | `v2`, `v4` | **已发布（`v0.1.0`–`v0.1.1`）** | [spec.md](spec.md) |
 | **Phase 3** | 持久化 `croner` 调度器（`digest` / `web_push` / `mod_curfew` / `active_chat` / `agent`）、免费保底模型链、出站 SOCKS5 代理、服务器隐私脱敏、用量观测、记忆 v2、论坛话题隔离 | `v3`, `v5`–`v6` | **已发布（`v0.1.0`–`v0.2.0`）** | [spec.md](spec.md) |
-| **Phase 4** | Cordis 插件微内核（`cordis`）、平台无关对话核心、Markdown AST → Telegram HTML 编译器、CJK 三档自适应表格、`<tg-time>`/`<tg-emoji>`、流式草稿、受控交互按钮、四协议多模态视觉 | `v6` | **已实现（已合并 `master`）** | PR #1 (`5f4ab1d`) |
-| **Phase 5** | 只写不回显 AES-256-GCM 凭据保险箱（密钥仅放 `.env`）、Per-Task 原子状态（`task_states`/`task_runs`）、协议级只读 HTTP/GraphQL/GitHub/漏洞库连接器、三段式 Hybrid Playbook（`github-security-watch`、`http-json-watch`） | `v7` | **已实现（已合并 `master`）** | PR #2 (`c48fb0b`) |
-| **Phase 6** | 四层分层记忆 v3（仅主人可管的全局记忆 `scope="global"`、L1 滚动对话摘要、L2 每日自动整理去重）、主人群内/私聊人设热改、交互令牌持久化、零外部 CDN 内嵌 Web 管理后台（`web-admin` 插件，6 个视图） | `v8`–`v9` | **已实现（已合并 `master`）** | PR #3 (`592456b`) |
+| **Phase 4** | Cordis 插件微内核（`cordis`）、平台无关对话核心、Markdown AST → Telegram HTML 编译器、CJK 三档自适应表格、`<tg-time>`/`<tg-emoji>`、流式草稿、受控交互按钮、四协议多模态视觉 | `v6` | **已发布（`v0.2.1`）** | PR #1 (`5f4ab1d`) |
+| **Phase 5** | 只写不回显 AES-256-GCM 凭据保险箱（密钥仅放 `.env`）、Per-Task 原子状态（`task_states`/`task_runs`）、协议级只读 HTTP/GraphQL/GitHub/漏洞库连接器、三段式 Hybrid Playbook（`github-security-watch`、`http-json-watch`） | `v7` | **已发布（`v0.2.1`）** | PR #2 (`c48fb0b`) |
+| **Phase 6** | 四层分层记忆 v3（仅主人可管的全局记忆 `scope="global"`、L1 滚动对话摘要、L2 每日自动整理去重）、主人群内/私聊人设热改、交互令牌持久化、零外部 CDN 内嵌 Web 管理后台（`web-admin` 插件，6 个视图） | `v8`–`v9` | **已发布（`v0.2.1`）** | PR #3 (`592456b`) |
 
 ---
 
