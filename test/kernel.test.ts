@@ -465,8 +465,11 @@ describe("channel-telegram plugin", () => {
     return { ctx, bot, channels, repos, fake };
   }
 
-  test("is the only built-in plugin and is on by default", () => {
-    expect(BUILTIN_PLUGINS.map((p) => [p.id, p.defaultEnabled])).toEqual([["channel-telegram", true]]);
+  test("is a built-in plugin, on by default, mounted after the playbooks", () => {
+    expect(BUILTIN_PLUGINS.map((p) => [p.id, p.defaultEnabled])).toEqual([
+      ["playbooks-builtin", true],
+      ["channel-telegram", true],
+    ]);
     expect(channelTelegram.configSchema.parse({})).toEqual({ polling: true, runner: true });
   });
 
@@ -475,7 +478,7 @@ describe("channel-telegram plugin", () => {
     const manager = createPluginManager(ctx, silentLog);
     const inbound: string[] = [];
     await manager.enable("channel-telegram", { polling: false, runner: false });
-    expect(manager.status()).toEqual([{ id: "channel-telegram", name: "Telegram", enabled: true, active: true }]);
+    expect(manager.status().find((p) => p.id === "channel-telegram")).toEqual({ id: "channel-telegram", name: "Telegram", enabled: true, active: true });
     const adapter = channels.get("telegram");
     expect(adapter?.port.identity).toMatchObject({ platform: "telegram", id: String(BOT.id), username: BOT.username });
     expect(adapter?.isRunning()).toBe(false);

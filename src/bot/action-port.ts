@@ -54,6 +54,8 @@ export interface BotIdentity {
 export interface RichMarkdownOptions extends SendOptions, TableOptions {
   /** Set a filename to upload the full table when the renderer folds it. */
   markdownAttachment?: string;
+  /** Attach the whole report instead of only the folded table (requires `markdownAttachment`). */
+  attachFullMarkdown?: boolean;
 }
 
 export interface SendDraftOptions {
@@ -115,7 +117,8 @@ export class TelegramActionPort {
     const { html, suggestedMarkdownAttachment } = compileTelegramMarkdown(clean, opts);
     const ids = await this.sendHtmlChunks(chatId, splitHtml(sanitizeHtml(this.scrub(chatId, html), { markdown: false })), opts);
     if (opts.markdownAttachment && suggestedMarkdownAttachment) {
-      ids.push(await this.sendDocumentBuffer(chatId, opts.markdownAttachment, suggestedMarkdownAttachment, undefined, {
+      const content = opts.attachFullMarkdown ? clean : suggestedMarkdownAttachment;
+      ids.push(await this.sendDocumentBuffer(chatId, opts.markdownAttachment, content, undefined, {
         threadId: opts.threadId, replyTo: opts.replyTo,
       }));
     }

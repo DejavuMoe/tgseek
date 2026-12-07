@@ -8,7 +8,9 @@ import type { DigestService } from "../features/digest";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { Logger } from "../logger";
+import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
+import type { SecretsVault } from "../secrets/vault";
 import type { Capability, Scope, ScopeType } from "../scope";
 import type { PrivacyGuard } from "../privacy";
 import type { WebFetcher } from "../web/fetch";
@@ -33,6 +35,10 @@ export interface ToolServices {
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
   tools: { visibleNames(ctx: ToolContext): string[] };
   runtimeInfo?: { startedAt: number; isPolling: () => boolean };
+  /** Encrypted credential vault (Phase 5): `job_manage` checks secret bindings against it. */
+  secrets?: Pick<SecretsVault, "configured" | "list">;
+  /** Compiled-in Hybrid Playbooks (Phase 5): `job_manage` validates `playbook` jobs against them. */
+  playbooks?: Pick<PlaybookRegistry, "get" | "list">;
   ownerId: number;
   timeZone: string;
 }

@@ -19,6 +19,8 @@ import {
 } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import type { Logger } from "../logger";
+import type { PlaybookRegistry } from "../playbooks/types";
+import type { PlaybookRunner } from "../playbooks/runner";
 import { type Capability, scopeFromKey } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolServices } from "../tools/types";
@@ -52,6 +54,10 @@ export interface JobRunnerDeps {
   timeZone: string;
   ownerId: number;
   log: Logger;
+  /** Phase 5 Hybrid Playbook engine; `playbook` jobs fail permanently without it. */
+  playbooks?: Pick<PlaybookRunner, "run">;
+  /** Used to see which params bind vault secrets (owner-only). */
+  playbookRegistry?: Pick<PlaybookRegistry, "get">;
   now?: () => number;
 }
 
@@ -132,6 +138,8 @@ export class JobRunner {
         return this.runActiveChat(job, opts.signal);
       case "agent":
         return this.runAgent(job, opts.signal);
+      case "playbook":
+        return this.runPlaybook(job, opts.signal);
       default:
         throw new JobPermanentError(`未知的任务类型：${String(job.jobKind)}`);
     }
@@ -377,6 +385,25 @@ export class JobRunner {
       log: this.deps.log,
     });
     return this.deliver(job.targetChatId, result.text, `已发送（调用工具 ${result.toolRuns.length} 次）`);
+  }
+
+  // ---- playbook ---------------------------------------------------------------
+
+  private async runPlaybook(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
+    const runner = this.deps.playbooks;
+    if (!runner) throw new JobPermanentError("Playbook 引擎未启用");
+    const isOwner = job.createdBy === this.deps.ownerId;
+    if (!isOwner) {
+      await this.requireCaps(job, ["task"]);
+      // Only the owner may bind vault secrets; a non-owner job that references one never runs.
+      const def = job.playbookId ? this.deps.playbookRegistry?.get(job.playbookId) : undefined;
+      const bound = (def?.secretParams ?? ["secretName"]).filter((k) => job.params[k] !== undefined);
+      if (bound.length) throw new JobPermanentError("只有主人创建的任务可以使用凭据（secretName）");
+    }
+    const result = await runner.run(job, signal ? { signal } : {});
+    if (result.status === "failed") throw new Error(result.error ?? result.summary);
+    if (result.status === "skipped") return { status: "skipped", detail: result.summary };
+    return { status: "done", detail: result.summary };
   }
 
   /** Sends model output (sticker tag stripped, sticker after the text) unless it is empty or [SKIP]. */

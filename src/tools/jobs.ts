@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JOB_KINDS, type JobKind, type JobPatch, type ScheduledJob } from "../db/repo/jobs";
 import type { ChatConfig } from "../db/repo/settings";
+import type { AnyPlaybookDefinition } from "../playbooks/types";
 import {
   inspectCron,
   MIN_CRON_GAP_MS,
@@ -32,6 +33,7 @@ const KIND_LABELS: Record<JobKind, string> = {
   mod_curfew: "夜间宵禁",
   active_chat: "冷场主动开话题",
   agent: "自定义指令",
+  playbook: "Playbook 巡检",
 };
 
 /** Kind-specific arguments, so `update` can reject ones that do not apply. */
@@ -41,6 +43,7 @@ const KIND_PARAMS: Record<JobKind, ReadonlyArray<keyof Args>> = {
   mod_curfew: ["start", "end", "notice"],
   active_chat: ["idleMinutes"],
   agent: [],
+  playbook: ["playbookId", "playbookParams"],
 };
 const ALL_KIND_PARAMS = [...new Set(Object.values(KIND_PARAMS).flat())];
 
@@ -70,6 +73,7 @@ function jobView(job: ScheduledJob, ctx: ToolContext) {
     nextRun: next ? formatLocal(next, timeZone) : null,
     lastRun: job.lastRunAt ? formatLocal(job.lastRunAt, timeZone) : null,
     lastError: job.lastError ?? undefined,
+    playbookId: job.playbookId ?? undefined,
     instruction: job.instructionPrompt ? job.instructionPrompt.slice(0, 200) : undefined,
     params: Object.keys(job.params).length ? job.params : undefined,
     locked: job.jobKind === "mod_curfew" ? job.state.locked === true : undefined,
@@ -93,7 +97,7 @@ const Schema = z.object({
     .enum(JOB_KINDS)
     .optional()
     .describe(
-      "create 时必填。digest=定时群聊/频道摘要；web_push=定时抓取网页/RSS 推送新内容；mod_curfew=每日宵禁（定时全员禁言再解除）；active_chat=群冷场时主动开话题；agent=按自定义指令定时执行并发送结果",
+      "create 时必填。digest=定时群聊/频道摘要；web_push=定时抓取网页/RSS 推送新内容；mod_curfew=每日宵禁（定时全员禁言再解除）；active_chat=群冷场时主动开话题；agent=按自定义指令定时执行并发送结果；playbook=运行内置只读巡检 Playbook（需要 playbookId 与 playbookParams）",
     ),
   title: z.string().trim().min(1).max(40).optional().describe("任务的简短名称"),
   cron: z
@@ -120,6 +124,18 @@ const Schema = z.object({
   end: z.string().regex(HHMM_RE, "格式为 HH:MM").optional().describe("mod_curfew 必填：宵禁结束时间 HH:MM"),
   notice: z.boolean().optional().describe("mod_curfew：开始/结束时是否在群里发提示，默认 true"),
   idleMinutes: z.number().int().min(30).max(1440).optional().describe("active_chat：群里安静多少分钟后开话题，默认 180"),
+  playbookId: z
+    .string()
+    .trim()
+    .max(64)
+    .optional()
+    .describe("playbook 必填：github-security-watch（GitHub 每日情报与安全巡检）或 http-json-watch（只读 JSON 接口监控）；创建后不能修改"),
+  playbookParams: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe(
+      "playbook 的参数对象。github-security-watch：{owner, secretName, excludeRepos?, timeZone?, maxAnalysisIterations?}；http-json-watch：{url, itemsPath?, idField?, watchFields?, title?, secretName?, authHeader?}。update 时只合并传入的键，值为 null 表示删除该键。secretName 只有主人可以设置",
+    ),
   enabled: z.boolean().optional().describe("update：true 启用、false 暂停"),
   all: z.boolean().optional().describe("list，仅主人可用：列出所有会话的任务"),
 });
@@ -165,7 +181,9 @@ function scheduleFrom(args: Args, kind: JobKind, timeZone: string): { cronExpr: 
     return { cronExpr: args.cron, runAt: null };
   }
   if (args.runAt) {
-    if (kind !== "digest" && kind !== "agent") throw new ToolError("只有 digest / agent 任务可以用 runAt 一次性执行，其他类型需要 cron。");
+    if (kind !== "digest" && kind !== "agent" && kind !== "playbook") {
+      throw new ToolError("只有 digest / agent / playbook 任务可以用 runAt 一次性执行，其他类型需要 cron。");
+    }
     const at = parseLocalDateTime(args.runAt, timeZone);
     const now = Date.now();
     if (at <= now + 30_000) throw new ToolError("runAt 必须是将来的时间。");
@@ -185,6 +203,42 @@ async function checkUrls(urls: readonly string[], ctx: ToolContext, verb: string
     }
   }
   if (problems.length) throw new ToolError(`链接无法抓取，任务${verb}：${problems.join("；")}`);
+}
+
+function findPlaybook(ctx: ToolContext, id: string | null | undefined): AnyPlaybookDefinition {
+  const registry = ctx.services.playbooks;
+  if (!registry) throw new ToolError("Playbook 引擎未启用。");
+  const available = registry.list().map((p) => p.id).join("、") || "（无）";
+  if (!id) throw new ToolError(`playbook 任务需要 playbookId，可用：${available}。`);
+  const def = registry.get(id);
+  if (!def) throw new ToolError(`找不到 Playbook「${id}」，可用：${available}。`);
+  return def;
+}
+
+/** Validates a playbook's params; binding a vault secret is owner-only and the secret must allow this playbook. */
+function playbookParams(ctx: ToolContext, def: AnyPlaybookDefinition, raw: Record<string, unknown>): Record<string, unknown> {
+  const parsed = def.paramsSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "(参数)"}: ${i.message}`).join("; ");
+    throw new ToolError(`playbookParams 无效：${issues}`);
+  }
+  const params = parsed.data as Record<string, unknown>;
+  const bound = (def.secretParams ?? []).filter((k) => params[k] !== undefined);
+  if (bound.length) {
+    if (!ctx.caller.isOwner) throw new ToolError("只有主人可以为任务绑定凭据（secretName）。");
+    const vault = ctx.services.secrets;
+    if (!vault?.configured) throw new ToolError("未配置 SECRET_ENCRYPTION_KEY，无法绑定凭据。");
+    const secrets = new Map(vault.list().map((m) => [m.name, m]));
+    for (const key of bound) {
+      const name = String(params[key]);
+      const meta = secrets.get(name);
+      if (!meta) throw new ToolError(`凭据「${name}」不存在，请先在主人私聊里用 sys_secret_manage 保存。`);
+      if (!meta.allowedPlaybooks.includes(def.id) && !meta.allowedPlaybooks.includes("*")) {
+        throw new ToolError(`凭据「${name}」没有授权给 ${def.id} 使用。`);
+      }
+    }
+  }
+  return params;
 }
 
 /** Agent jobs freeze their creator's tool set in the target (minus management tools). */
@@ -227,6 +281,8 @@ async function createJob(args: Args, ctx: ToolContext) {
   };
   const params: Record<string, unknown> = {};
   let instruction = args.instruction ?? "";
+  let playbookId: string | undefined;
+  let defaultTitle: string | undefined;
 
   switch (kind) {
     case "digest": {
@@ -266,14 +322,23 @@ async function createJob(args: Args, ctx: ToolContext) {
       needSchedule();
       break;
     }
+    case "playbook": {
+      const def = findPlaybook(ctx, args.playbookId);
+      Object.assign(params, playbookParams(ctx, def, args.playbookParams ?? {}));
+      needSchedule();
+      playbookId = def.id;
+      defaultTitle = def.title;
+      break;
+    }
   }
 
-  const title = args.title ?? KIND_LABELS[kind];
+  const title = args.title ?? defaultTitle ?? KIND_LABELS[kind];
   const allowedTools = kind === "agent" ? freezeTools(ctx, { ...ctx.caller, caps }, targetScope, title) : [];
   const job = jobs.create({
     title,
     scopeKey: targetScope.key,
     jobKind: kind,
+    ...(playbookId ? { playbookId } : {}),
     cronExpr: schedule.cronExpr,
     runAt: schedule.runAt,
     instructionPrompt: instruction,
@@ -296,6 +361,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
   const updaterId = ctx.caller.id;
   if (updaterId === null) throw new ToolError("匿名管理员无法修改任务，请用个人身份发言。");
   if (args.kind && args.kind !== job.jobKind) throw new ToolError("任务类型不能修改：需要换类型请新建任务。");
+  if (args.playbookId !== undefined && args.playbookId !== job.playbookId) throw new ToolError("Playbook 不能修改：需要换 Playbook 请新建任务。");
   const foreign = ALL_KIND_PARAMS.filter((k) => args[k] !== undefined && !KIND_PARAMS[job.jobKind].includes(k));
   if (foreign.length) throw new ToolError(`${foreign.join("、")} 不适用于 ${job.jobKind}（${KIND_LABELS[job.jobKind]}）任务。`);
 
@@ -409,6 +475,21 @@ async function updateJob(args: Args, ctx: ToolContext) {
       break;
     case "agent":
       break;
+    case "playbook": {
+      if (args.playbookParams === undefined) break;
+      const def = findPlaybook(ctx, job.playbookId);
+      // A secret-bound job runs on the owner's credential: nobody else may retarget its requests.
+      const secretBound = (def.secretParams ?? []).some((k) => job.params[k] !== undefined);
+      if (secretBound && !ctx.caller.isOwner) throw new ToolError("这个任务绑定了凭据，只有主人可以修改它的参数。");
+      const merged: Record<string, unknown> = { ...job.params };
+      for (const [k, v] of Object.entries(args.playbookParams)) {
+        if (v === null) delete merged[k];
+        else merged[k] = v;
+      }
+      patch.params = playbookParams(ctx, def, merged);
+      changed.push(`Playbook 参数已更新（${Object.keys(args.playbookParams).join("、")}）`);
+      break;
+    }
   }
   if (paramsChanged) patch.params = params;
 
@@ -428,7 +509,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
 export const jobManage = defineTool({
   name: "job_manage",
   description:
-    "用自然语言管理持久化定时任务：create 创建（kind 决定类型）、update 按 jobId 原地修改（目标会话、cron / runAt、指令、标题、启用状态和该类参数；不要删了重建）、list 列出、pause 暂停、resume 恢复、delete 删除、run_now 立即执行一次。" +
+    "用自然语言管理持久化定时任务：create 创建（kind 决定类型；kind=playbook 运行内置只读巡检 Playbook）、update 按 jobId 原地修改（目标会话、cron / runAt、指令、标题、启用状态和该类参数；不要删了重建）、list 列出、pause 暂停、resume 恢复、delete 删除、run_now 立即执行一次。" +
     "target / source 直接写用户给的 @用户名、t.me 链接、群/频道名或 chat_id，系统会自己解析。时间一律按机器人配置的时区理解，创建前把用户说的时间换算成 cron 或 runAt。",
   schema: Schema,
   anyOf: ["task", "system"],
