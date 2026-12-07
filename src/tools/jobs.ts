@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JOB_KINDS, type JobKind, type JobPatch, type ScheduledJob } from "../db/repo/jobs";
 import type { ChatConfig } from "../db/repo/settings";
+import { autofillSecrets, DEFAULT_TEMPLATE_CRON, describeTemplate, TemplateError, validateTemplateParams } from "../playbooks/templates";
 import type { AnyPlaybookDefinition } from "../playbooks/types";
 import {
   inspectCron,
@@ -91,13 +92,13 @@ function findJob(ctx: ToolContext, ref: string | undefined): ScheduledJob {
 const ChatRef = z.coerce.string().trim().min(1).max(200);
 
 const Schema = z.object({
-  action: z.enum(["create", "update", "list", "pause", "resume", "delete", "run_now"]),
+  action: z.enum(["create", "update", "list", "pause", "resume", "delete", "run_now", "templates"]),
   jobId: z.string().trim().optional().describe("update / pause / resume / delete / run_now 时必填：任务 id 或其末尾 6 位以上"),
   kind: z
     .enum(JOB_KINDS)
     .optional()
     .describe(
-      "create 时必填。digest=定时群聊/频道摘要；web_push=定时抓取网页/RSS 推送新内容；mod_curfew=每日宵禁（定时全员禁言再解除）；active_chat=群冷场时主动开话题；agent=按自定义指令定时执行并发送结果；playbook=运行内置只读巡检 Playbook（需要 playbookId 与 playbookParams）",
+      "create 时必填。digest=定时群聊/频道摘要；web_push=定时抓取网页/RSS 推送新内容；mod_curfew=每日宵禁（定时全员禁言再解除）；active_chat=群冷场时主动开话题；agent=按自定义指令定时执行并发送结果；playbook=按任务模板创建只读巡检（需要 playbookId 与 playbookParams，先用 action=templates 查看模板）",
     ),
   title: z.string().trim().min(1).max(40).optional().describe("任务的简短名称"),
   cron: z
@@ -106,7 +107,7 @@ const Schema = z.object({
     .max(100)
     .optional()
     .describe("5 段 cron「分 时 日 月 周」，时区为机器人配置的时区。例：每天 22:00 → '0 22 * * *'；每周日 21:00 → '0 21 * * 0'；工作日 9:30 → '30 9 * * 1-5'"),
-  runAt: z.string().trim().optional().describe("一次性任务的执行时间 'YYYY-MM-DD HH:MM'（机器人时区）；与 cron 二选一，仅 digest / agent 可用"),
+  runAt: z.string().trim().optional().describe("一次性任务的执行时间 'YYYY-MM-DD HH:MM'（机器人时区）；与 cron 二选一，仅 digest / agent / playbook 可用"),
   target: ChatRef.optional().describe(
     "任务结果发到哪里：chat_id、@用户名、t.me 链接或群/频道名都可以，直接照用户说的写，不需要先查数字 id；默认当前会话。只有主人可以指定别的会话",
   ),
@@ -129,12 +130,12 @@ const Schema = z.object({
     .trim()
     .max(64)
     .optional()
-    .describe("playbook 必填：github-security-watch（GitHub 每日情报与安全巡检）或 http-json-watch（只读 JSON 接口监控）；创建后不能修改"),
+    .describe("playbook 必填：任务模板 id（用 action=templates 查看，如 github-security-watch、http-json-watch）；创建后不能修改"),
   playbookParams: z
     .record(z.string(), z.unknown())
     .optional()
     .describe(
-      "playbook 的参数对象。github-security-watch：{owner, secretName, excludeRepos?, timeZone?, maxAnalysisIterations?}；http-json-watch：{url, itemsPath?, idField?, watchFields?, title?, secretName?, authHeader?}。update 时只合并传入的键，值为 null 表示删除该键。secretName 只有主人可以设置",
+      "playbook 的参数对象，字段见 action=templates 返回的 fields。主人只有一条可用凭据时 secretName 可省略，会自动绑定。update 时只合并传入的键，值为 null 表示删除该键。secretName 只有主人可以设置",
     ),
   enabled: z.boolean().optional().describe("update：true 启用、false 暂停"),
   all: z.boolean().optional().describe("list，仅主人可用：列出所有会话的任务"),
@@ -217,28 +218,44 @@ function findPlaybook(ctx: ToolContext, id: string | null | undefined): AnyPlayb
 
 /** Validates a playbook's params; binding a vault secret is owner-only and the secret must allow this playbook. */
 function playbookParams(ctx: ToolContext, def: AnyPlaybookDefinition, raw: Record<string, unknown>): Record<string, unknown> {
-  const parsed = def.paramsSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "(参数)"}: ${i.message}`).join("; ");
-    throw new ToolError(`playbookParams 无效：${issues}`);
+  try {
+    return validateTemplateParams(def, raw, { isOwner: ctx.caller.isOwner, vault: ctx.services.secrets });
+  } catch (err) {
+    if (err instanceof TemplateError) throw new ToolError(err.message);
+    throw err;
   }
-  const params = parsed.data as Record<string, unknown>;
-  const bound = (def.secretParams ?? []).filter((k) => params[k] !== undefined);
-  if (bound.length) {
-    if (!ctx.caller.isOwner) throw new ToolError("只有主人可以为任务绑定凭据（secretName）。");
-    const vault = ctx.services.secrets;
-    if (!vault?.configured) throw new ToolError("未配置 SECRET_ENCRYPTION_KEY，无法绑定凭据。");
-    const secrets = new Map(vault.list().map((m) => [m.name, m]));
-    for (const key of bound) {
-      const name = String(params[key]);
-      const meta = secrets.get(name);
-      if (!meta) throw new ToolError(`凭据「${name}」不存在，请先在主人私聊里用 sys_secret_manage 保存。`);
-      if (!meta.allowedPlaybooks.includes(def.id) && !meta.allowedPlaybooks.includes("*")) {
-        throw new ToolError(`凭据「${name}」没有授权给 ${def.id} 使用。`);
-      }
-    }
-  }
-  return params;
+}
+
+/** Templates the caller can create jobs from; credential names are owner-only. */
+function listTemplates(ctx: ToolContext) {
+  const registry = ctx.services.playbooks;
+  if (!registry) throw new ToolError("任务模板模块（playbooks-builtin）未启用。");
+  const owner = ctx.caller.isOwner;
+  const templates = registry.list().map((def) => {
+    const view = describeTemplate(def, ctx.services.secrets);
+    return {
+      id: view.id,
+      title: view.title,
+      description: view.description,
+      defaultCron: view.defaultCron,
+      fields: view.fields.map(({ key, label, type, required, hint }) => ({ key, label, type, required, ...(hint ? { hint } : {}) })),
+      credentials: view.secrets.map((s) => ({
+        param: s.param,
+        label: s.label,
+        kind: s.kind,
+        optional: s.optional,
+        ...(owner ? { available: s.candidates } : {}),
+      })),
+      ready: view.ready,
+      missing: view.missing.length ? view.missing : undefined,
+    };
+  });
+  return {
+    note:
+      "模板不是任务：模板启用只代表可以用它创建任务。用户想“启用/开启”某个模板时：ready=false 就把 missing 告诉用户（凭据请到管理后台保存，不要让用户把 token 发到聊天里）；" +
+      "ready=true 就问清必填字段，再用 action=create kind=playbook 创建，用户没说时间就用 defaultCron。",
+    templates,
+  };
 }
 
 /** Agent jobs freeze their creator's tool set in the target (minus management tools). */
@@ -324,7 +341,9 @@ async function createJob(args: Args, ctx: ToolContext) {
     }
     case "playbook": {
       const def = findPlaybook(ctx, args.playbookId);
-      Object.assign(params, playbookParams(ctx, def, args.playbookParams ?? {}));
+      const raw = args.playbookParams ?? {};
+      Object.assign(params, playbookParams(ctx, def, owner ? autofillSecrets(describeTemplate(def, ctx.services.secrets), raw) : raw));
+      if (!args.cron && !args.runAt) args.cron = def.setup?.defaultCron ?? DEFAULT_TEMPLATE_CRON;
       needSchedule();
       playbookId = def.id;
       defaultTitle = def.title;
@@ -509,7 +528,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
 export const jobManage = defineTool({
   name: "job_manage",
   description:
-    "用自然语言管理持久化定时任务：create 创建（kind 决定类型；kind=playbook 运行内置只读巡检 Playbook）、update 按 jobId 原地修改（目标会话、cron / runAt、指令、标题、启用状态和该类参数；不要删了重建）、list 列出、pause 暂停、resume 恢复、delete 删除、run_now 立即执行一次。" +
+    "用自然语言管理持久化定时任务：templates 列出任务模板、所需参数和凭据是否就绪（用户提到某个模板或巡检时先调用它）、create 创建（kind 决定类型；kind=playbook 按任务模板创建只读巡检）、update 按 jobId 原地修改（目标会话、cron / runAt、指令、标题、启用状态和该类参数；不要删了重建）、list 列出、pause 暂停、resume 恢复、delete 删除、run_now 立即执行一次。" +
     "target / source 直接写用户给的 @用户名、t.me 链接、群/频道名或 chat_id，系统会自己解析。时间一律按机器人配置的时区理解，创建前把用户说的时间换算成 cron 或 runAt。",
   schema: Schema,
   anyOf: ["task", "system"],
@@ -524,6 +543,8 @@ export const jobManage = defineTool({
           return await createJob(args, ctx);
         case "update":
           return await updateJob(args, ctx);
+        case "templates":
+          return listTemplates(ctx);
         case "list": {
           const all = ctx.caller.isOwner && (args.all || ctx.isOwnerDm);
           const list = all ? repos.jobs.list() : repos.jobs.list(ctx.scope.key);

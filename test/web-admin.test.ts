@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { loadConfig } from "../src/config";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
-import { PlaybookRegistry } from "../src/playbooks";
+import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch, PlaybookRegistry } from "../src/playbooks";
 import { webAdminPlugin } from "../src/plugins/web-admin";
 import { SecretsVault } from "../src/secrets/vault";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
@@ -385,6 +385,43 @@ describe("web admin management API", () => {
     expect(delivered).toBe(0);
     expect(repos.taskStates.getState(job.id)).toBeNull();
     expect(repos.taskStates.listRuns(job.id)).toEqual([]);
+  });
+
+  test("templates describe readiness and create playbook jobs with shared validation", async () => {
+    const { deps, repos } = fixture();
+    const registry = new PlaybookRegistry();
+    registry.register(githubSecurityWatch);
+    deps.playbooks = registry;
+    deps.timeZone = "UTC";
+    const created: unknown[] = [];
+    deps.jobs = { ...deps.jobs, create: (job) => { created.push(job); return repos.jobs.create(job); } };
+    repos.settings.ensureChat(-100123, "supergroup", "测试群");
+    const browser = client(serve(deps).base);
+    await browser.login();
+
+    const before = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, any>> };
+    expect(before.playbooks[0]).toMatchObject({ id: GITHUB_SECURITY_WATCH_ID, ready: false, defaultCron: "0 9 * * *" });
+    expect(before.playbooks[0]!.missing[0]).toContain("凭据保险箱");
+    const body = { playbookId: GITHUB_SECURITY_WATCH_ID, cron: "0 9 * * *", targetChatId: -100123, params: { owner: "octocat" } };
+    const refused = await browser.call("jobs", "POST", body);
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain("凭据保险箱");
+
+    deps.secrets.set({ name: "gh-ro", kind: "github_pat", value: "ghp_templateTestToken1234567890", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
+    const after = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, any>> };
+    expect(after.playbooks[0]).toMatchObject({ ready: true });
+    expect(after.playbooks[0]!.secrets[0]).toMatchObject({ param: "secretName", candidates: ["gh-ro"] });
+
+    expect((await browser.call("jobs", "POST", { ...body, cron: "* * * * *", params: { owner: "octocat", secretName: "gh-ro" } })).status).toBe(400);
+    expect((await browser.call("jobs", "POST", { ...body, targetChatId: 42, params: { owner: "octocat", secretName: "gh-ro" } })).status).toBe(404);
+    const ok = await browser.call("jobs", "POST", { ...body, params: { owner: "octocat", secretName: "gh-ro" } });
+    expect(ok.status).toBe(201);
+    const job = (await ok.json()) as { id: string };
+    expect(repos.jobs.get(job.id)).toMatchObject({
+      jobKind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, scopeKey: "chat:-100123", targetChatId: -100123,
+      createdBy: OWNER_ID, cronExpr: "0 9 * * *", params: { owner: "octocat", secretName: "gh-ro" },
+    });
+    expect(created).toHaveLength(1);
   });
 
   test("vault writes and lists only metadata", async () => {

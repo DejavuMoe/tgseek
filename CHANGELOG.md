@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Task templates**: Playbooks now declare template metadata (`setup`: default cron, required credentials, form fields). `job_manage action=templates` tells the model which templates exist, what they need and whether a credential is ready, so "enable the GitHub patrol" gets a concrete next step instead of "this task was never created".
+- **Template API**: `GET /api/playbooks` now returns each template's fields, credential candidates and readiness; `POST /api/jobs` creates a playbook job from a template as the owner, with the same parameter, credential, cron-gap and job-cap checks as the chat tool.
+
+### Changed
+
+- `job_manage create kind=playbook` binds the owner's only authorized credential automatically and uses the template's default schedule when none is given.
+- Playbook parameter errors now read `参数无效：…` (was `playbookParams 无效：…`).
+
 ## [v0.2.2] - 2026-12-07
 
 ### Added
