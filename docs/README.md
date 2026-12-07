@@ -1,0 +1,22 @@
+# Documentation Hub
+
+English | [简体中文](zh-CN/README.md)
+
+Welcome to the **tgseek** documentation index. Repository documentation defaults to **English**, with synchronized **Simplified Chinese (`zh-CN`)** companions.
+
+## Document Map
+
+| Document | Audience | Purpose | Chinese Companion |
+| --- | --- | --- | --- |
+| [README.md](../README.md) | Users & Operators | Product overview, capabilities, quick start, env vars, and operations | [README.zh-CN.md](../README.zh-CN.md) |
+| [AGENTS.md](../AGENTS.md) | AI Coding Agents & Contributors | Canonical engineering contract, repo map, hard invariants, commands, and workflow (`CLAUDE.md` points here) | — |
+| [Engineering Specification](spec.md) | Architects, Developers & Agents | Authoritative system architecture, security boundaries, DB schema (`v1`–`v9`), protocols, and plugin/playbook contracts (`v2.0.0`) | [工程规范](zh-CN/spec.md) |
+| [Roadmap & Progress](roadmap.md) | Maintainers & Agents | Live phase completion tracker (Phases 1–6), verification metrics, release checklist, and post-v2.0 backlog | [路线图与进度](zh-CN/roadmap.md) |
+| [Manual Test Checklist](manual-test.md) | Operators & QA | End-to-end VPS acceptance checklist with exact prompts and expected outcomes | [上线测试清单](zh-CN/manual-test.md) |
+| [CHANGELOG.md](../CHANGELOG.md) | Users & CI | Keep a Changelog history and upgrade notes (parsed by `.github/workflows/ci.yml` on tag releases) | [变更记录](zh-CN/CHANGELOG.md) |
+
+## Documentation Maintenance Rules
+
+1. **Single Source of Truth**: Keep engineering invariants in [AGENTS.md](../AGENTS.md), architectural contracts in [spec.md](spec.md), and milestone state in [roadmap.md](roadmap.md) — avoid duplicating long lists across files.
+2. **Bilingual Parity**: Whenever a user-facing feature, environment variable, migration, or architectural boundary changes, update both the English default document and its `zh-CN` counterpart in the same PR.
+3. **CI Coupling**: Preserve `## [vX.Y.Z]` headings in [CHANGELOG.md](../CHANGELOG.md) and keep [README.md](../README.md) at the repository root (packaged into release tarballs by `.github/workflows/ci.yml`).

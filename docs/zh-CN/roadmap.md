@@ -1,0 +1,81 @@
+# 路线图与进度追踪
+
+[English](../roadmap.md) | 简体中文
+
+> **当前基线**：`master` 分支 · 包版本 `0.2.0`（Phase 4–6 全蓝图已在 `master` 实现，待统一打标签发版）· 数据库 Schema `v9`
+>
+> **验证基线**：`pnpm run typecheck`（0 错误）· `pnpm test`（476 通过 / 0 失败，29 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
+
+---
+
+## 1. 阶段总览
+
+| 阶段 | 核心范围 | Schema | 状态 | 参考 |
+| --- | --- | --- | --- | --- |
+| **Phase 1** | Distroless 容器化、SQLite WAL、多协议模型网关、分域权限（Scoped RBAC）、AI 题池入群验证、自然语言群管、单群隔离记忆、HTML 发送层、本鲸人设与贴纸 | `v1`–`v2` | **已发布（`v0.1.0`）** | [spec.md](spec.md) |
+| **Phase 2** | 群聊/频道摘要、SSRF 防护网页/RSS 抓取、频道发帖、按名解析会话、聊天记录查询与导出 | `v2`, `v4` | **已发布（`v0.1.0`–`v0.1.1`）** | [spec.md](spec.md) |
+| **Phase 3** | 持久化 `croner` 调度器（`digest` / `web_push` / `mod_curfew` / `active_chat` / `agent`）、免费保底模型链、出站 SOCKS5 代理、服务器隐私脱敏、用量观测、记忆 v2、论坛话题隔离 | `v3`, `v5`–`v6` | **已发布（`v0.1.0`–`v0.2.0`）** | [spec.md](spec.md) |
+| **Phase 4** | Cordis 插件微内核（`cordis`）、平台无关对话核心、Markdown AST → Telegram HTML 编译器、CJK 三档自适应表格、`<tg-time>`/`<tg-emoji>`、流式草稿、受控交互按钮、四协议多模态视觉 | `v6` | **已实现（已合并 `master`）** | PR #1 (`5f4ab1d`) |
+| **Phase 5** | 只写不回显 AES-256-GCM 凭据保险箱（密钥仅放 `.env`）、Per-Task 原子状态（`task_states`/`task_runs`）、协议级只读 HTTP/GraphQL/GitHub/漏洞库连接器、三段式 Hybrid Playbook（`github-security-watch`、`http-json-watch`） | `v7` | **已实现（已合并 `master`）** | PR #2 (`c48fb0b`) |
+| **Phase 6** | 四层分层记忆 v3（仅主人可管的全局记忆 `scope="global"`、L1 滚动对话摘要、L2 每日自动整理去重）、主人群内/私聊人设热改、交互令牌持久化、零外部 CDN 内嵌 Web 管理后台（`web-admin` 插件，6 个视图） | `v8`–`v9` | **已实现（已合并 `master`）** | PR #3 (`592456b`) |
+
+---
+
+## 2. 里程碑明细
+
+### Phase 1–3（已随 `v0.1.0` – `v0.2.0` 发布）
+- [x] Distroless Debian 13 非 Root 多架构镜像（`linux/amd64`、`linux/arm64`）、PID 1 优雅停机与 `--healthcheck`
+- [x] 多协议模型网关（`openai`、`openai-responses`、`anthropic`、`gemini`）、10 套内置预设、两步连通性探针、3 级免费保底模型链
+- [x] 三道硬防线权限控制（入站门控 / 工具裁剪 / 执行器复核）与 Scoped RBAC
+- [x] 双模式 AI 入群验证（容量 5 题池 + 本地兜底）与自然语言群管
+- [x] 群聊/频道摘要、SSRF 防护网页抓取、`WEB_PROXY` 故障即停 SOCKS5 桥（`warpsocks`）、服务器隐私脱敏、聊天记录查询与内存导出
+- [x] `croner` 持久化定时任务（`digest` / `web_push` / `mod_curfew` / `active_chat` / `agent`）
+- [x] 调用用量表（`usage_events`、`sys_status`）、滑动窗口限流、记忆 v2（分类/置顶/有效期/中文双字召回）与论坛话题隔离
+
+### Phase 4 — 插件微内核、富格式与多模态视觉（PR #1 · `5f4ab1d`）
+- [x] `cordis` 插件微内核（`src/kernel/*`、`PluginManager`、`useTool`/`useChannel`/`useInterval`）与 LIFO 零泄漏清理
+- [x] `ToolExecutor.register` / `registerOn` 动态工具注册与平台无关的 `src/agent/conversation.ts`、`src/plugins/channel-telegram.ts`
+- [x] 零依赖 Markdown AST → Telegram HTML 编译器（`src/format/*`）、CJK 三档自适应表格、`<tg-time>` 与 `<tg-emoji>`
+- [x] `DraftStreamer`（`sendMessageDraft` 250ms 节流与 `typing` 降级）与 RBAC 复验 `ActionTokenStore`（`act:*`）
+- [x] 四协议多模态视觉输入（`LlmContentPart[]`）、`modelSupportsVision()` 与内存拉图 `src/bot/media.ts`（≤2 张、≤4 MB、魔数校验）
+
+### Phase 5 — 凭据保险箱与 Hybrid Playbook（PR #2 · `c48fb0b`）
+- [x] 迁移 `v7`（`secrets`、`task_states`、`task_runs`、`scheduled_jobs.playbook_id`）
+- [x] `SecretsVault`（AES-256-GCM + AAD、`.env` 独占 `SECRET_ENCRYPTION_KEY`、启动与写入预载脱敏）与 `sys_secret_manage`
+- [x] 协议级只读连接器（`ReadOnlyHttpClient`、`GitHubReadOnlyClient`、`AdvisoryLookupClient` 支持 GHSA/OSV/NVD/CISA KEV），全分页与显式 `CoverageGap`
+- [x] 三段式 `PlaybookRunner`（确定性采集 → 受控 LLM 研判 → 确定性渲染投递 → 原子提交）与 `playbooks-builtin` 插件
+- [x] 内置 `github-security-watch` 与 `http-json-watch`，接入 `job_manage`（`kind=playbook`）与 `JobRunner`
+
+### Phase 6 — 四层分层记忆 v3 与内嵌 Web 管理后台（PR #3 · `592456b`）
+- [x] 仅主人可管理的全局记忆（`scope="global"`，上限 10 条置顶），跨所有群和私聊生效
+- [x] `sys_persona_update` 放开给主人在群里和私聊使用并支持 `append`；柔和化默认人设，改名后语气变化正常生效
+- [x] 迁移 `v8`（`chat_summaries`、`memories.supersedes_id`/`consolidated_at`）与 `v9`（`plugin_configs`、`action_tokens`）
+- [x] L1 `RollingSummaryService`（每满 40 条自动滚入）与 L2 每日 `consolidateMemories` 自动整理去重
+- [x] 交互令牌持久化与零外部 CDN 内嵌 `web-admin` 插件（回环/反代护栏、登录/CSRF/CSP/5次锁定、6 个管理视图）
+
+### 文档与 AI-Native 工程规范
+- [x] 根目录统一 `AGENTS.md` + `CLAUDE.md` 索引
+- [x] 中英文双语文档结构（默认英文在根目录与 `docs/`，简体中文在 `README.zh-CN.md` 与 `docs/zh-CN/`）
+- [x] 结构化路线图与覆盖 Phase 1–6 的 VPS 验收测试清单
+
+---
+
+## 3. 下一次正式发版前检查清单
+
+在更新 `package.json` 版本号并推送正式标签前：
+
+- [ ] 与维护者确认目标发版版本号（例如 `v0.3.0` / `v1.0.0` / `v2.0.0`）
+- [ ] 在 VPS 上按 [上线测试清单](manual-test.md) 完成验收（重点覆盖第 15–17 节：多模态视觉、Playbook、全局记忆与 Web 管理后台）
+- [ ] 将 [CHANGELOG.md](../../CHANGELOG.md)（及中文版）中的 `[Unreleased]` 整理为 `## [vX.Y.Z] - YYYY-MM-DD` 并补齐升级说明（`schemaFrom: 6` → `schemaTo: 9`）
+- [ ] 更新 `package.json` `version` 并推送对应 `vX.Y.Z` 标签，由 CI 自动发布多架构镜像与 GitHub Release
+
+---
+
+## 4. 后续演进待办（Post-Blueprint Backlog）
+
+Phase 1–6 主线完成后的候选增强项（暂未排期）：
+
+- [ ] **按槽位手动覆盖视觉能力开关**：在 SQLite（`model_slots`）、`sys_slot_set` 与 Web 管理后台模型页支持手动覆盖 `supportsVision`（当前由 `modelSupportsVision()` 自动判定）。
+- [ ] **更多聊天软件插件**：基于 `src/channels/`、`src/agent/conversation.ts` 与 Cordis 微内核接入 Discord、飞书等通道插件。
+- [ ] **更多只读巡检 Playbook**：基于 `PlaybookRunner` 扩展发版监控、服务状态页监控或 TLS 证书到期巡检。
+- [ ] **Web 管理后台英文界面切换**：为内嵌控制台增加中英文切换（当前为中文界面）。

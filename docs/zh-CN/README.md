@@ -1,0 +1,22 @@
+# 文档索引
+
+[English](../README.md) | 简体中文
+
+欢迎来到 **tgseek** 文档中心。仓库默认文档语言为**英文**，并同步维护完整的**简体中文（`zh-CN`）**文档。
+
+## 文档总览
+
+| 文档 | 适用对象 | 用途 | 英文默认版本 |
+| --- | --- | --- | --- |
+| [README.zh-CN.md](../../README.zh-CN.md) | 用户与运维 | 项目概览、核心功能、快速开始、环境变量与运维指南 | [README.md](../../README.md) |
+| [AGENTS.md](../../AGENTS.md) | AI 编程 Agent 与贡献者 | 统一工程契约、目录索引、硬性架构不变量、工具链命令与提交流程（`CLAUDE.md` 指向此处） | — |
+| [工程规范 (spec.md)](spec.md) | 架构师、开发者与 Agent | 系统架构、安全边界、数据库迁移（`v1`–`v9`）、多协议与插件/Playbook 详细契约（`v2.0.0`） | [Engineering Specification](../spec.md) |
+| [路线图与进度 (roadmap.md)](roadmap.md) | 维护者与 Agent | Phase 1–6 完成状态、验证指标、发版前检查清单与后续待办 | [Roadmap & Progress](../roadmap.md) |
+| [上线测试清单 (manual-test.md)](manual-test.md) | 运维与 QA | VPS 端到端验收清单（含示例话术与安全门禁验证项） | [Manual Test Checklist](../manual-test.md) |
+| [变更记录 (CHANGELOG.md)](CHANGELOG.md) | 用户与发版 | Keep a Changelog 版本历史与升级说明 | [CHANGELOG.md](../../CHANGELOG.md) |
+
+## 文档维护约定
+
+1. **单一事实来源**：硬性工程不变量统一维护在 [AGENTS.md](../../AGENTS.md)，架构与接口契约在 [spec.md](spec.md)，阶段进度与待办在 [roadmap.md](roadmap.md)，避免多处复制粘贴导致漂移。
+2. **中英文同步**：凡涉及用户可见能力、环境变量、数据库迁移或安全边界变更，需在同一 PR 中同步更新英文默认文档与 `zh-CN` 中文文档。
+3. **CI 约束**：根目录 [CHANGELOG.md](../../CHANGELOG.md) 的 `## [vX.Y.Z]` 标题格式供 `.github/workflows/ci.yml` 自动提取发版说明，根目录 [README.md](../../README.md) 会随二进制一并打入 Release 压缩包，请勿破坏其路径与格式。
