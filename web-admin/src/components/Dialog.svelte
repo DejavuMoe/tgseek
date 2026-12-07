@@ -18,9 +18,9 @@
       <h2>{request.title}</h2>
       {#if request.body}<p>{request.body}</p>{/if}
     </div>
-    <div class="dialog-foot">
-      <button class="btn sm" type="button" onclick={() => request.resolve(false)}>取消</button>
-      <button bind:this={confirmButton} class="btn sm {request.danger ? 'danger-solid' : 'primary'}" type="button" onclick={() => request.resolve(true)}>
+    <div class="dialog-footer">
+      <button class="btn" type="button" onclick={() => request.resolve(false)}>取消</button>
+      <button bind:this={confirmButton} class="btn {request.danger ? 'danger-solid' : 'primary'}" type="button" onclick={() => request.resolve(true)}>
         {request.confirmLabel ?? "确认"}
       </button>
     </div>

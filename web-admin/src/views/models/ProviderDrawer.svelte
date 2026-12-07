@@ -1,5 +1,6 @@
 <script lang="ts">
   import Drawer from "../../components/Drawer.svelte";
+  import Field from "../../components/Field.svelte";
   import { api, errorText } from "../../lib/api";
   import { PROTOCOL_OPTIONS } from "../../lib/format";
   import type { Preset, Protocol, Provider } from "../../lib/types";
@@ -46,8 +47,8 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     const extraHeaders = parseHeaders();
-    if (extraHeaders === null) { error = "附加请求头格式应为每行一个 Name: value。"; return; }
-    if (!editing && !apiKey.trim() && presetInfo?.requiresApiKey !== false) { error = "新增供应商时需要填写 API 密钥。"; return; }
+    if (extraHeaders === null) { error = "附加请求头的格式是每行一个 Name: value。"; return; }
+    if (!editing && !apiKey.trim() && presetInfo?.requiresApiKey !== false) { error = "添加供应商时需要填写 API 密钥。"; return; }
     busy = true;
     error = "";
     try {
@@ -56,7 +57,7 @@
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : !editing ? { apiKey: "none" } : {}),
         ...(extraHeaders ? { extraHeaders } : {}),
       });
-      toast((editing ? "已更新 " : "已添加 ") + id.trim());
+      toast((editing ? "已保存 " : "已添加 ") + id.trim());
       onsaved();
     } catch (err) {
       error = errorText(err);
@@ -66,45 +67,36 @@
   }
 </script>
 
-<Drawer title={editing ? "编辑供应商 " + provider?.id : "添加供应商"} subtitle={editing ? "留空的密钥与请求头会保持原值" : "选择预设会自动填写 ID、协议与接口地址"} {onclose}>
+<Drawer title={editing ? "编辑供应商" : "添加供应商"} subtitle={editing ? provider?.id + "：留空的密钥与请求头保持不变" : "选择预设会自动填好 ID、协议与接口地址"} {onclose}>
   <form id="provider-form" class="form" onsubmit={save}>
     {#if !editing}
-      <label class="field">
-        <span class="label">预设</span>
+      <Field label="预设" hint={presetInfo?.note ?? ""}>
         <select class="select" value={preset} onchange={(e) => applyPreset(e.currentTarget.value)}>
           {#each presets as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
           <option value="">自定义</option>
         </select>
-        {#if presetInfo?.note}<span class="hint">{presetInfo.note}</span>{/if}
-      </label>
+      </Field>
     {/if}
     <div class="form-grid">
-      <label class="field">
-        <span class="label">供应商 ID</span>
+      <Field label="供应商 ID" hint="小写字母、数字和连字符，最多 32 位">
         <input class="input mono" bind:value={id} readonly={editing} required />
-        <span class="hint">小写字母、数字和连字符，最多 32 位</span>
-      </label>
-      <label class="field">
-        <span class="label">协议</span>
+      </Field>
+      <Field label="协议">
         <select class="select" bind:value={protocol}>
           {#each PROTOCOL_OPTIONS as p (p)}<option value={p}>{p}</option>{/each}
         </select>
-      </label>
-      <label class="field span">
-        <span class="label">接口地址</span>
+      </Field>
+      <Field label="接口地址" span>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder="https://api.example.com/v1" required />
-      </label>
-      <label class="field span">
-        <span class="label">API 密钥</span>
-        <input class="input mono" type="password" bind:value={apiKey} autocomplete="off" placeholder={editing ? "当前 " + provider?.apiKey + "，留空保持不变" : presetInfo?.requiresApiKey === false ? "可留空" : "sk-…"} />
-        <span class="hint">只写入，不会在页面或接口中回显。</span>
-      </label>
-      <label class="field span">
-        <span class="label">附加请求头 <span class="muted">（可选）</span></span>
-        <textarea class="textarea mono" rows="3" bind:value={headers} placeholder={editing && provider?.headerNames.length ? "已设置：" + provider.headerNames.join(", ") + "（填写将整体替换）" : "HTTP-Referer: https://example.com"}></textarea>
-      </label>
+      </Field>
+      <Field label="API 密钥" span hint="只写入，不会在页面或接口里显示。">
+        <input class="input mono" type="password" bind:value={apiKey} autocomplete="off" placeholder={editing ? "当前 " + provider?.apiKey + "，留空保持不变" : presetInfo?.requiresApiKey === false ? "可以留空" : "sk-…"} />
+      </Field>
+      <Field label="附加请求头" optional span hint="每行一个 Name: value。">
+        <textarea class="textarea mono" rows="3" bind:value={headers} placeholder={editing && provider?.headerNames.length ? "已设置 " + provider.headerNames.join(", ") + "，填写后整体替换" : "HTTP-Referer: https://example.com"}></textarea>
+      </Field>
     </div>
-    <label class="check"><input type="checkbox" bind:checked={enabled} />启用此供应商</label>
+    <label class="check"><input type="checkbox" bind:checked={enabled} />启用这个供应商</label>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}

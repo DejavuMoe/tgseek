@@ -1,5 +1,6 @@
 <script lang="ts">
   import Drawer from "../../components/Drawer.svelte";
+  import Field from "../../components/Field.svelte";
   import { api, errorText } from "../../lib/api";
   import type { Playbook, Secret } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -8,27 +9,35 @@
     secret: Secret | null; playbooks: Playbook[]; onclose: () => void; onsaved: () => void;
   } = $props();
 
-  const KINDS = ["github_pat", "bearer", "api_key", "basic"];
-  let name = $state(secret?.name ?? "");
-  let kind = $state(secret?.kind ?? "github_pat");
-  let value = $state("");
+  // What each template asks for: the kind fills itself in, the hint explains the token.
+  const required = playbooks.flatMap((pb) => pb.secrets.map((s) => ({ playbookId: pb.id, kind: s.kind, hint: s.hint, label: s.label })));
+  const KINDS = [...new Set([...required.map((r) => r.kind), "bearer", "api_key", "basic"])];
+  const needFor = (ids: string[]) => required.find((r) => ids.includes(r.playbookId));
+
   let allowed = $state<string[]>(secret?.allowedPlaybooks ?? (playbooks[0] ? [playbooks[0].id] : []));
+  let name = $state(secret?.name ?? "");
+  let kind = $state(secret?.kind ?? needFor(allowed)?.kind ?? "github_pat");
+  let kindTouched = $state(secret !== null);
+  let value = $state("");
   let busy = $state(false);
   let error = $state("");
 
+  const need = $derived(needFor(allowed));
+
   function toggle(id: string, on: boolean) {
     allowed = on ? [...allowed, id] : allowed.filter((x) => x !== id);
+    if (!kindTouched) kind = needFor(allowed)?.kind ?? kind;
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!allowed.length) { error = "至少授权一个任务模板。"; return; }
+    if (!allowed.length) { error = "至少选择一个可以使用它的模板。"; return; }
     busy = true;
     error = "";
     try {
       await api("secrets", "POST", { name: name.trim(), kind: kind.trim(), value, allowedPlaybooks: allowed });
       value = "";
-      toast((secret ? "已更新 " : "已保存 ") + name.trim());
+      toast((secret ? "已替换 " : "已保存 ") + name.trim());
       onsaved();
     } catch (err) {
       error = errorText(err);
@@ -38,39 +47,31 @@
   }
 </script>
 
-<Drawer title={secret ? "更新凭据 " + secret.name : "添加凭据"} subtitle="明文只在提交时传输一次，保存后无法再查看" {onclose}>
+<Drawer title={secret ? "替换凭据" : "添加凭据"} subtitle={secret ? secret.name + "：输入新值覆盖旧值" : "明文只在保存时传输一次，之后无法再查看"} {onclose}>
   <form id="secret-form" class="form" onsubmit={save}>
-    <div class="form-grid">
-      <label class="field">
-        <span class="label">凭据名称</span>
-        <input class="input mono" bind:value={name} readonly={secret !== null} placeholder="github-ro-pat" required />
-        <span class="hint">小写字母、数字、连字符</span>
-      </label>
-      <label class="field">
-        <span class="label">类型</span>
-        <input class="input mono" bind:value={kind} list="secret-kinds" required />
-        <datalist id="secret-kinds">{#each KINDS as k (k)}<option value={k}></option>{/each}</datalist>
-      </label>
-      <label class="field span">
-        <span class="label">值</span>
-        <input class="input mono" type="password" bind:value={value} autocomplete="off" placeholder={secret ? "输入新值以替换" : ""} required />
-      </label>
-    </div>
-    <div class="field">
-      <span class="label">授权模板</span>
-      <div class="checks">
+    <Field label="名称" hint="小写字母、数字、连字符，任务里用这个名字引用它。">
+      <input class="input mono" bind:value={name} readonly={secret !== null} placeholder="github-ro-pat" required />
+    </Field>
+    <Field label={need?.label ?? "值"} hint={need?.hint ?? ""}>
+      <input class="input mono" type="password" bind:value={value} autocomplete="off" placeholder={secret ? "输入新值" : "粘贴 Token"} required />
+    </Field>
+    <Field label="可以使用它的模板" group hint="只有勾选的模板在运行时能读取这条凭据。">
+      <div class="check-list">
         {#each playbooks as pb (pb.id)}
-          <label class="check"><input type="checkbox" checked={allowed.includes(pb.id)} onchange={(e) => toggle(pb.id, e.currentTarget.checked)} />{pb.title} <span class="muted mono small">{pb.id}</span></label>
+          <label class="check"><input type="checkbox" checked={allowed.includes(pb.id)} onchange={(e) => toggle(pb.id, e.currentTarget.checked)} />{pb.title}<span class="check-meta mono">{pb.id}</span></label>
         {:else}
-          <span class="muted small">没有已注册的任务模板。</span>
+          <span class="check fg-3">没有已注册的任务模板。</span>
         {/each}
       </div>
-      <span class="hint">只有勾选的模板在运行时能读取这条凭据。</span>
-    </div>
+    </Field>
+    <Field label="类型" hint="按勾选的模板自动填写，一般不用改。">
+      <input class="input mono" bind:value={kind} list="secret-kinds" oninput={() => (kindTouched = true)} required />
+      <datalist id="secret-kinds">{#each KINDS as k (k)}<option value={k}></option>{/each}</datalist>
+    </Field>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
     <button class="btn" type="button" onclick={onclose}>取消</button>
-    <button class="btn primary" type="submit" form="secret-form" disabled={busy || !value}>{busy ? "保存中…" : "保存凭据"}</button>
+    <button class="btn primary" type="submit" form="secret-form" disabled={busy || !value}>{busy ? "保存中…" : secret ? "替换凭据" : "保存凭据"}</button>
   {/snippet}
 </Drawer>
