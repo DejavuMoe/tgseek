@@ -227,5 +227,5 @@
 | 17.1 | 主人在任意群里说「把这个加入全局说话准则：回答简洁直接」「以后改自称鱼鱼」 | 分别写入 `scope="global"` 全局记忆与 `sys_persona_update`，在别的群立刻生效且不串群 |
 | 17.2 | 群内连续聊天超过 40 条 | 后台 `RollingSummaryService` 自动向 `chat_summaries` 写入 L1 滚动摘要 |
 | 17.3 | 设 `ADMIN_WEB_ENABLED=true`、`ADMIN_WEB_BIND=0.0.0.0` 但 `ADMIN_WEB_TRUST_PROXY_BIND=false` 启动 | ⚠️ 拒绝监听非回环地址 |
-| 17.4 | 开启 `ADMIN_WEB_TRUST_PROXY_BIND=true`、配置 `ADMIN_AUTH_TOKEN` 且 Compose 仅映射 `127.0.0.1:8787:8787` | 登录正常，连续 5 次输错锁定 IP 15 分钟；6 个中文视图（概览、插件、模型、群组与记忆、定时任务与试跑、只写凭据）零外部 CDN 请求且功能正常 |
+| 17.4 | 开启 `ADMIN_WEB_TRUST_PROXY_BIND=true`、配置 `ADMIN_AUTH_TOKEN` 且 Compose 仅映射 `127.0.0.1:8787:8787` | 登录正常，连续 5 次输错锁定 IP 15 分钟；5 个中文分区（状态、模型与目录、会话与记忆、自动化与试跑、系统与只写凭据）零外部 CDN 请求且功能正常 |
 | 17.5 | 在 Web 管理后台关闭再开启 `playbooks-builtin` 插件 | 状态持久化到 `plugin_configs`，无需重启容器即完成工具卸载与重注册 |

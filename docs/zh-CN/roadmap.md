@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 分支 · 已发布 `v0.2.1`（Phase 1–6 全蓝图完成）· 数据库 Schema `v10`
+> **当前基线**：`master` 分支 · 已发布 `v0.2.2`（Phase 1–6 + 实战优化与 Svelte 5 控制台）· 数据库 Schema `v10`
 >
-> **验证基线**：`pnpm run typecheck`（0 错误）· `pnpm test`（483 通过 / 0 失败，29 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（485 通过 / 0 失败，29 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
 
 ---
 

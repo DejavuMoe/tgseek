@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.2.2] - 2026-12-07
+
 ### Added
 
 - **Multi-Model Provider Catalog & Per-Model Overrides (Schema v10)**: Added additive migration `v10` (`provider_models`), `sys_provider_models` (owner DM), and Web Admin endpoints (`GET/POST/DELETE /api/providers/:id/models`, `DELETE /api/providers/:id`) so multi-model gateways such as `opencode-go` and `openrouter` can pull upstream `/models`, define custom models, and override `protocol`, `baseUrl` (auto-matched for `opencode-go`), and `supportsVision` per model.
@@ -27,6 +29,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 
 - Link preview controls: rich messages have no link preview cards, so `channel_publish` no longer takes `linkPreview`, and RSS pushes, digests, playbook reports and verification prompts no longer set `link_preview_options`.
+
+### Upgrade Notes
+
+- Upgrading from `v0.2.1` runs additive migration `v10` automatically on startup (`schemaFrom: 9` → `schemaTo: 10`), adding `provider_models`. No `.env` changes are required.
+- If a chat accumulated a stale L1 rolling summary under `v0.2.1`, you can clear it in one click under **Chats & Memory → Summary** in the Web Admin Console.
 
 ## [v0.2.1] - 2026-12-07
 

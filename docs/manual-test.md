@@ -198,5 +198,5 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | --- | --- | --- |
 | 16.1 | Chat >40 messages in a group | L1 `RollingSummaryService` writes a rolling summary to `chat_summaries` in the background |
 | 16.2 | Start with `ADMIN_WEB_ENABLED=true`, `ADMIN_WEB_BIND=0.0.0.0`, `ADMIN_WEB_TRUST_PROXY_BIND=false` | ⚠️ Refuses to bind non-loopback address without explicit opt-in |
-| 16.3 | Enable with `ADMIN_WEB_TRUST_PROXY_BIND=true`, `ADMIN_AUTH_TOKEN`, and Compose `127.0.0.1:8787:8787` | Login works via loopback/reverse proxy; 5 bad passwords lock out IP for 15 minutes; all 6 views (Overview, Plugins, Models, Chats & Memory, Jobs & Playbooks dry-run, Write-Only Secrets) function without external CDN requests |
+| 16.3 | Enable with `ADMIN_WEB_TRUST_PROXY_BIND=true`, `ADMIN_AUTH_TOKEN`, and Compose `127.0.0.1:8787:8787` | Login works via loopback/reverse proxy; 5 bad passwords lock out IP for 15 minutes; all 5 sections (Status, Models & Catalog, Chats & Memory, Automation & dry-run, System & Write-Only Vault) function without external CDN requests |
 | 16.4 | Toggle a non-critical plugin (e.g. `playbooks-builtin`) off and back on in Web Admin | Persists in `plugin_configs` and cleanly disposes/re-registers tools without restarting the container |

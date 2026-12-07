@@ -22,7 +22,7 @@ English | [简体中文](zh-CN/spec.md)
 1. **Minimal Physical Attack Surface**: The runtime container has no `/bin/sh`, no package manager, runs as non-root UID `65532`, and deploys with `read_only: true`, `cap_drop: ALL`, and `no-new-privileges: true`.
 2. **Zero-Trust Prompting**: Authorization never relies on prompt instructions. Every request passes three hard code gates: inbound gate, dynamic tool pruning, and `ToolExecutor` re-verification with trusted context injection.
 3. **Single-File Self-Contained State**: Configuration, provider keys, RBAC rules, user index, archived messages, tiered memory, encrypted secrets, task states, and scheduled jobs live in `/data/bot.sqlite`.
-4. **Additive Schema Evolution**: Schema migrations (`v1`–`v9`) are strictly additive and run automatically at startup. Startup refuses to open a database whose schema version is newer than the binary.
+4. **Additive Schema Evolution**: Schema migrations (`v1`–`v10`) are strictly additive and run automatically at startup. Startup refuses to open a database whose schema version is newer than the binary.
 
 ### 1.3 Delivery Phases
 
@@ -222,7 +222,7 @@ Owner persona updates (`sys_persona_update`) work in both groups and DMs (owner-
 - **Off by default** (`ADMIN_WEB_ENABLED=false`). Requires `ADMIN_AUTH_TOKEN` or `ADMIN_PASSWORD_HASH`.
 - **Network Guardrail**: Defaults to `127.0.0.1:8787`. Binding any non-loopback address (e.g., `0.0.0.0` in Docker behind `127.0.0.1:8787:8787` or a reverse proxy) requires `ADMIN_WEB_TRUST_PROXY_BIND=true`.
 - **Security Controls**: Constant-time auth comparison, `HttpOnly + SameSite=Strict` session cookies, CSRF tokens on mutations, strict `script-src 'self'` CSP, and 5-failure / 15-minute IP lockout.
-- **Six Management Views**: Overview & Usage, Plugins (hot toggle), Models & Providers (masked keys), Chats & Memory (global memory, persona, per-chat memory, L1 summaries), Jobs & Playbooks (L3 state view/reset + dry-run preview), and Secrets Vault (write-only).
+- **Five Management Sections**: Status (health, 24h/7d/30d usage & hourly trend, fallback), Models (4 slots + multi-model provider catalog & per-model protocol/baseUrl/vision overrides), Chats & Memory (global rules, persona, per-chat memory/L1 summary edit & clear/ACL), Automation (scheduled jobs, L3 state/runs, dry-run preview & playbook templates), and System (write-only Secrets Vault & runtime switches).
 
 ---
 

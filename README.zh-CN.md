@@ -71,7 +71,7 @@
 | 插件微内核 | 引入 `cordis` 管理内置插件生命周期（`playbooks-builtin`、`channel-telegram`、`web-admin`），所有扩展编译进单一二进制，支持运行时安全启停且自动回收定时器与监听器，为后续接入 Discord / 飞书等聊天软件打好底座 |
 | 富格式与多模态看图 | 零依赖 Markdown → Telegram HTML 编译器，支持按中文宽度自适应的表格卡片（超过 20 行自动折叠并附 `.md` 内存文件）、`<tg-time>` 本地时间、`<tg-emoji>`、私聊流式草稿预览、受权限校验的交互按钮，以及四协议通用的图片/报错截图识别（限 2 张、4 MB、纯内存不落盘） |
 | 凭据保险箱与巡检 Playbook | `SECRET_ENCRYPTION_KEY` 只放 `.env`、绝不落盘 `/data`，凭据以 AES-256-GCM 加密存库且只写不回显；内置严格只读的 HTTP/GraphQL 连接器与两阶段原子任务状态，首批自带「GitHub 每日情报与安全巡检」（`github-security-watch`，全分页逐项目 Star 表、永久排除项、覆盖缺口显式列出、四态告警研判、失败保留旧基线）与通用 JSON 监控（`http-json-watch`） |
-| 内嵌 Web 管理后台 | 零外部依赖的单二进制内嵌中文控制台（默认关闭），通过 `127.0.0.1:8787` 配合反代或 Tailscale 访问，固定令牌/密码登录，提供概览用量、插件热启停、模型供应商、群组与全局/分群记忆、任务状态与试跑、写-only 凭据保险箱 6 个页面 |
+| 内嵌 Web 管理后台 | 零外部依赖的 Svelte 5 单二进制内嵌中文控制台（默认关闭），通过 `127.0.0.1:8787` 配合反代或 Tailscale 访问，固定令牌/密码登录，提供状态、模型（槽位与多模型目录/协议覆盖）、会话与记忆（全局/分群记忆、L1 摘要编辑与清空、人设、权限）、自动化（定时任务、试跑预览与任务模板）、系统（只写凭据保险箱与运行开关）5 个黑白灰浅深色分区 |
 
 ## 安全模型
 
@@ -111,7 +111,7 @@ curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.ya
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
 # 编辑 .env：填写 TG_BOT_TOKEN、OWNER_TG_ID、OPENCODE_GO_API_KEY、OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.2.1 docker compose up -d
+TGSEEK_VERSION=v0.2.2 docker compose up -d
 docker compose logs -f
 ```
 
@@ -145,8 +145,8 @@ docker compose logs -f
 ```bash
 # 在 compose.yaml 所在目录
 cp -a ./data ./data.bak-$(date +%Y%m%d)       # 先备份，回滚时把它换回去并改回旧版本号
-TGSEEK_VERSION=v0.2.1 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
-TGSEEK_VERSION=v0.2.1 docker compose up -d
+TGSEEK_VERSION=v0.2.2 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
+TGSEEK_VERSION=v0.2.2 docker compose up -d
 docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 6
 ```
 
@@ -213,13 +213,13 @@ Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只�
 
 | 镜像标签 | 含义 |
 | --- | --- |
-| `v0.2.1` | 某个正式版本，生产环境推荐固定到具体版本 |
+| `v0.2.2` | 某个正式版本，生产环境推荐固定到具体版本 |
 | `v0.2` | 该次版本线上最新的补丁版本 |
 | `latest` | 最新正式版本 |
 | `edge` | `master` 分支最新构建，未经发版 |
 | `sha-<commit>` | 每次构建的精确提交 |
 
-`tgseek --version` 输出 `v0.2.1 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
+`tgseek --version` 输出 `v0.2.2 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
 
 ## 运维
 
