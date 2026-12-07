@@ -14,6 +14,7 @@ export {
   definePlugin,
   PluginManager,
   type AnyPluginDefinition,
+  type PluginContributions,
   type PluginDefinition,
   type PluginStatus,
 } from "./plugin-manager";

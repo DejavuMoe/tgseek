@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `master` · Released `v0.2.2` (Phases 1–6 + dogfooding & Svelte 5 console) · DB Schema `v10`
+> **Current baseline**: `master` · Released `v0.2.2` (Phases 1–6 + dogfooding & Svelte 5 console) · Unreleased: task templates, Web Admin redesign, compile-time plugin SDK · DB Schema `v11`
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (485 pass / 0 fail across 29 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (500 pass / 0 fail across 31 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
 
 ---
 
@@ -18,6 +18,7 @@ English | [简体中文](zh-CN/roadmap.md)
 | **Phase 4** | Cordis plugin microkernel (`cordis`), platform-agnostic conversation core, Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, streaming drafts, scoped action tokens, 4-protocol multimodal vision | `v6` | **Shipped (`v0.2.1`)** | PR #1 (`5f4ab1d`) |
 | **Phase 5** | Write-only AES-256-GCM Secrets Vault (`.env`-only key), per-task atomic state (`task_states`/`task_runs`), protocol-level read-only HTTP/GraphQL/GitHub/Advisory connectors, Hybrid Playbook engine (`github-security-watch`, `http-json-watch`) | `v7` | **Shipped (`v0.2.1`)** | PR #2 (`c48fb0b`) |
 | **Phase 6** | Tiered Memory v3 (owner global memory `scope="global"`, L1 rolling summaries, L2 nightly dedupe/consolidation), owner in-group/DM persona hot-edit, persistent action tokens, zero-CDN embedded Web Admin Console (`web-admin` plugin, 6 views) | `v8`–`v9` | **Shipped (`v0.2.1`)** | PR #3 (`592456b`) |
+| **Plugin SDK** | Compile-time extension plugins (`@tgseek/sdk`): tools, task templates, background loops and per-chat storage under the core's RBAC, read-only egress and write-only vault rules; Web Admin management | `v11` | **Implemented (unreleased)** | [plugin-sdk.md](plugin-sdk.md) |
 
 ---
 
@@ -53,6 +54,15 @@ English | [简体中文](zh-CN/roadmap.md)
 - [x] L1 `RollingSummaryService` (every 40 messages) and L2 nightly `consolidateMemories` deduplication
 - [x] Persistent `ActionTokenStore` and zero-CDN embedded `web-admin` plugin (loopback/proxy-bind guard, auth/CSRF/CSP/lockout, 6 management views)
 
+### Compile-Time Plugin SDK
+- [x] Migration `v11` (`plugin_kv`) and `PluginKvRepo`
+- [x] `@tgseek/sdk` (`src/sdk/`): `definePlugin`, `defineTool`, `definePlaybook`, `PluginApi` facade (tools, playbooks, `every`, storage, read-only HTTP with vault-backed `auth`)
+- [x] Extension plugins mount through `PluginManager` as `kind: "extension"` (default off, LIFO disposal, contributions in `status()`), listed in `plugins/index.ts`; a failed extension never stops the bot
+- [x] Vault consumer `plugin:<id>` (`resolveForPlugin`; `*` excludes plugins)
+- [x] Guardrails: tool name/capability/scope/timeout rules, storage quotas, `test/plugin-sdk-lint.test.ts` import and API restrictions
+- [x] Web Admin: System → Extension plugins (status, contributions, JSON config), plugin consumers in the vault, plugin templates under Automation
+- [x] Tested example `examples/plugins/chat-notes` and bilingual guide [plugin-sdk.md](plugin-sdk.md)
+
 ### Documentation & AI-Native Governance
 - [x] Canonical `AGENTS.md` + `CLAUDE.md` pointer
 - [x] Bilingual documentation structure (English default at root/`docs/`, Simplified Chinese at `README.zh-CN.md`/`docs/zh-CN/`)
@@ -66,7 +76,7 @@ Before bumping `package.json` and pushing a release tag:
 
 - [ ] Decide target release version (`v0.3.0` or `v1.0.0` / `v2.0.0`) with maintainer approval
 - [ ] Complete VPS acceptance verification using [manual-test.md](manual-test.md) (especially Sections 15–17: Vision, Playbooks, Global Memory & Web Admin)
-- [ ] Consolidate `[Unreleased]` entries in [CHANGELOG.md](../CHANGELOG.md) into `## [vX.Y.Z] - YYYY-MM-DD` with upgrade notes (`schemaFrom: 6` → `schemaTo: 9`)
+- [ ] Consolidate `[Unreleased]` entries in [CHANGELOG.md](../CHANGELOG.md) into `## [vX.Y.Z] - YYYY-MM-DD` with upgrade notes (`schemaFrom: 10` → `schemaTo: 11`)
 - [ ] Update `package.json` `version` and push matching `vX.Y.Z` Git tag so CI publishes multi-arch GHCR images and GitHub Release tarballs
 
 ---
@@ -76,6 +86,7 @@ Before bumping `package.json` and pushing a release tag:
 Candidate enhancements after the Phase 1–6 release (not yet scheduled):
 
 - [x] **Editable per-model vision & protocol override (Schema v10)**: Added `provider_models` catalog supporting multi-model providers (`opencode-go`, `openrouter`, etc.) with per-model `protocol`, `baseUrl`, and `supportsVision` overrides via `sys_provider_models` and Web Admin.
+- [ ] **Remote plugins over MCP** *(planned, not implemented)*: connect to owner-configured remote MCP servers (Streamable HTTP client) without loading code into the binary. Remote tools would register through `ToolExecutor` with owner-assigned capabilities and scopes per server, so pruning and re-authorization still apply; tool outputs are treated as untrusted data; server credentials come from the vault (`mcp:<server>` consumers); egress follows the SSRF and `WEB_PROXY` fail-closed rules; off by default and managed in the Web Admin. Write-capable remote tools need an explicit per-tool opt-in.
 - [ ] **Additional channel plugins**: Discord and Feishu/Lark adapters built as Cordis plugins on top of `src/channels/` and `src/agent/conversation.ts`.
 - [ ] **Additional read-only Playbooks**: e.g., release-watcher, status-page monitor, or uptime/TLS certificate expiry watch using the `PlaybookRunner` contract.
 - [ ] **English UI toggle in Web Admin**: Optional i18n switch in the embedded Web Admin Console (currently Chinese UI).

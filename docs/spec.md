@@ -66,13 +66,15 @@ Development dependencies are limited to `typescript` and `@types/bun`. HTTP, SQL
 | Module | Responsibility |
 | --- | --- |
 | `src/kernel/` | `createKernel()`, typed `CoreServices`, `PluginDefinition`, `PluginManager` (enable/disable/reload with LIFO resource disposal), `useTool` / `useChannel` / `useInterval` helpers. |
-| `src/plugins/` | Compiled built-in plugins: `channel-telegram`, `playbooks-builtin`, `web-admin`. |
+| `src/plugins/` | Compiled built-in plugins: `channel-telegram`, `playbooks-builtin`, `web-admin`; mounts the extension plugins listed in `plugins/index.ts`. |
+| `src/sdk/` | Extension plugin SDK (`@tgseek/sdk`): `definePlugin`, `defineTool`, `definePlaybook`, the `PluginApi` facade and its runtime (`runtime.ts`) that turns an extension into a kernel `PluginDefinition`. |
+| `plugins/` | Manifest of extension plugins compiled into the binary (ships empty); `examples/plugins/` holds tested examples. |
 | `src/agent/` | Platform-agnostic conversation core (`conversation.ts`: wake decision, rate limiting, per-chat turn scheduler, prompt assembly, tool loop) and persona definitions (`persona.ts`). |
 | `src/channels/` | Platform-independent abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`, `TelegramChannelPort`, cross-platform renderer) and scoped keys (`src/scope.ts`). |
 | `src/bot/` | Telegram runtime integration: grammY handlers, callback router (`callback.ts`), HTML sanitizer/chunker (`format.ts`), in-memory image fetcher (`media.ts`), sticker sync. |
 | `src/format/` | Zero-dependency GFM-subset Markdown AST parser (`markdown-ast.ts`), CJK display-width 3-tier adaptive tables (`table.ts`), Telegram HTML compiler (`telegram-renderer.ts`), `DraftStreamer` (`draft.ts`), `ActionTokenStore` (`action-tokens.ts`). |
 | `src/llm/` | Multi-protocol adapters (`openai`, `openai-responses`, `anthropic`, `gemini`), 10 provider presets (`presets.ts`) with `modelSupportsVision()`, 2-step connectivity probes, 3-backup free fallback chain, usage recorder. |
-| `src/db/` | `bun:sqlite` WAL bootstrap, additive migrations `v1`–`v10` (`migrations.ts`), and typed repositories (`src/db/repo/*`). |
+| `src/db/` | `bun:sqlite` WAL bootstrap, additive migrations `v1`–`v11` (`migrations.ts`), and typed repositories (`src/db/repo/*`). |
 | `src/memory/` | L1 `RollingSummaryService` (`summaries.ts`) and L2 `consolidateMemories` (`consolidator.ts`). |
 | `src/secrets/` | AES-256-GCM + AAD `SecretsVault` (`vault.ts`), `.env`-only master key, redaction preload. |
 | `src/connectors/` | Protocol-level read-only `ReadOnlyHttpClient` (`http-ro.ts`), `GitHubReadOnlyClient` (`github.ts`), `AdvisoryLookupClient` (`advisory.ts`: GHSA, OSV, NVD, CISA KEV). |
@@ -85,7 +87,7 @@ Development dependencies are limited to `typescript` and `@types/bun`. HTTP, SQL
 
 ---
 
-## 4. Data Model & Schema Migrations (`v1`–`v10`)
+## 4. Data Model & Schema Migrations (`v1`–`v11`)
 
 All state is stored in `/data/bot.sqlite` with `journal_mode = WAL`, `foreign_keys = ON`, and `busy_timeout = 5000`.
 
@@ -101,6 +103,7 @@ All state is stored in `/data/bot.sqlite` with `journal_mode = WAL`, `foreign_ke
 | `v8` | Tiered memory v3 | `chat_summaries` (L1 rolling summaries per scope & thread), `memories.supersedes_id`, `consolidated_at` |
 | `v9` | Plugin configs & actions | `plugin_configs` (persisted plugin enable/config state), `action_tokens` (persisted short-token callback payloads & RBAC metadata) |
 | `v10` | Provider model catalog | `provider_models` (per-provider saved models with optional `protocol`, `base_url`, and `supports_vision` overrides) |
+| `v11` | Plugin storage | `plugin_kv` (`plugin_id`, `scope_key`, `key`, `value_json`, `updated_at`; key/value storage of extension plugins, namespaced per plugin and chat scope) |
 
 ---
 
@@ -159,8 +162,8 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 
 ### 8.1 Cordis Microkernel (`src/kernel/`)
 
-- `createKernel()` instantiates a `cordis` `Context` and provides typed core services (`config`, `db`, `repos`, `llm`, `fallback`, `tools`, `channels`, `privacy`, `secrets`, `playbooks`, `runtimeInfo`, `telegram`, `webAdminDeps`).
-- `PluginManager` manages compiled built-in plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`) with persisted enablement (`plugin_configs`) and LIFO disposal of tools, intervals, channels, and HTTP servers.
+- `createKernel()` instantiates a `cordis` `Context` and provides typed core services (`config`, `db`, `repos`, `llm`, `fallback`, `tools`, `channels`, `privacy`, `secrets`, `playbooks`, `http`, `runtimeInfo`, `telegram`, `webAdminDeps`).
+- `PluginManager` manages compiled built-in plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`) and extension plugins (§8.3) with persisted enablement (`plugin_configs`) and LIFO disposal of tools, intervals, channels, and HTTP servers. `status()` reports each plugin's `kind` (`builtin` / `extension`), `version`, and what an extension currently registered (`contributes`: tools, playbooks, intervals).
 - `src/agent/conversation.ts` is platform-agnostic; `src/plugins/channel-telegram.ts` adapts Telegram updates to the conversation core.
 
 ### 8.2 Rich Formatting, Streaming Drafts & Action Tokens (`src/format/`)
@@ -175,6 +178,18 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 - **Rich Message Delivery (`TelegramActionPort`)**: Every outgoing bot text goes out as a Bot API rich message. `sendHtml`, `sendRichMarkdown` and photo/album caption overflow call `sendRichMessage` with `rich_message.html` (sanitized Telegram HTML; line breaks outside `<pre>` become `<br>` because rich HTML follows HTML whitespace rules); `editHtml` and `replaceHtml` call `editMessageText` with `rich_message`; `sendPlain` sends `rich_message.blocks` paragraphs, which Telegram never parses. When Telegram rejects the markup (`400 … can't parse …`), the chunk is re-sent as paragraph blocks. Rich messages carry no link preview cards, so `link_preview_options` is no longer sent and `channel_publish` has no `linkPreview` argument. Photos, albums, stickers and documents still use their native media methods.
 - **Scoped Action Tokens (`ActionTokenStore`)**: Short callback tokens (`act:<id>`) persisted in `action_tokens` (v9), re-verifying `scopeKey`, `requiredCaps`, and `allowedUserId` on every button click.
 
+### 8.3 Compile-Time Plugin SDK (`src/sdk/`, `plugins/`)
+
+Developer guide: [plugin-sdk.md](plugin-sdk.md).
+
+- **Compile time only**: extension plugins are static imports listed in `plugins/index.ts` (`EXTENSION_PLUGINS`) and bundled by `bun build --compile`. There is no runtime code loading. Plugins import only `@tgseek/sdk` (a tsconfig path alias to `src/sdk/index.ts`, which re-exports `z`) and their own files; `test/plugin-sdk-lint.test.ts` rejects other imports and direct use of `fetch`, `Bun`, `process`, `globalThis`, sockets, `eval` and dynamic `import()`. The 5-dependency whitelist is unchanged.
+- **Facade, not kernel**: `toPluginDefinition()` turns each plugin into a kernel `PluginDefinition` (`kind: "extension"`, `defaultEnabled: false` unless set, injecting `repos`, `tools`, `tasks`, `log`, `appConfig`, `playbooks`, `secrets`, `http`). `setup(api)` receives `PluginApi` only; every registration is a Cordis effect undone on disable, reload or shutdown. Extensions mount right after `playbooks-builtin`; one that fails at boot is logged and left off.
+- **Tools**: `api.tool()` wraps the spec into a core `ToolSpec` (`phase: 3`). Names must match `^[a-z][a-z0-9_]{2,47}$`, may not start with `sys_`, and must be unique. `anyOf` is required; `system` forces `ownerDmOnly`. Default scopes `chat`/`dm`. A 30 s timeout (max 120 s) aborts the tool's signal. The executor's pruning, re-authorization, trusted context and privacy scrubbing apply unchanged.
+- **Playbooks and loops**: `api.playbook()` registers into `PlaybookRegistry` (ids `^[a-z][a-z0-9-]{1,63}$`); `api.every()` requires ≥ 60 s, never overlaps, runs through `TaskTracker` and aborts on dispose.
+- **Storage**: `plugin_kv` (v11). `api.storage` uses scope `""`; a tool's `ctx.storage` is bound to the trusted scope key. Keys ≤ 200 chars, values ≤ 64 KiB, 5 000 entries per plugin.
+- **HTTP and secrets**: `api.http` / `ctx.http` wrap `ReadOnlyHttpClient` (GET, HEAD, GraphQL query). `auth: { secret }` resolves through `SecretsVault.resolveForPlugin()`, which requires `plugin:<id>` in the secret's allowed consumers (`*` covers playbooks, never plugins) and only writes the value into a request header.
+- **Web Admin**: `GET /api/plugins` adds `kind`, `description`, `version`, `contributes` and, for extensions, the full config. `PUT /api/plugins/:id/config` answers `400 配置无效：…` for a config the plugin's schema rejects and `409 插件没有启动：…` (redacted cause) when `setup` throws. `GET /api/playbooks` adds `registered` and the providing `plugin` name, and keeps switched-off built-in templates listed.
+
 ---
 
 ## 9. Secrets Vault & Hybrid Playbooks (Phase 5)
@@ -182,7 +197,7 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 ### 9.1 Write-Only Secrets Vault (`src/secrets/vault.ts`)
 
 - Master key `SECRET_ENCRYPTION_KEY` is read strictly from `.env` and **never** written to `/data`.
-- Secrets are encrypted with AES-256-GCM + AAD (`secretName` bound as AAD) in `secrets`, with `allowed_playbooks` scoping.
+- Secrets are encrypted with AES-256-GCM + AAD (`secretName` bound as AAD) in `secrets`, with `allowed_playbooks` scoping. Extension plugins are listed there as `plugin:<id>`; `*` never covers them (§8.3).
 - `sys_secret_manage` (owner DM only) supports `set`, `list` (metadata only), and `delete`. Plaintexts are preloaded into the privacy redactor at startup and on every write.
 
 ### 9.2 Protocol-Level Read-Only Connectors (`src/connectors/`)
@@ -231,7 +246,7 @@ Owner persona updates (`sys_persona_update`) work in both groups and DMs (owner-
 - **Off by default** (`ADMIN_WEB_ENABLED=false`). Requires `ADMIN_AUTH_TOKEN` or `ADMIN_PASSWORD_HASH`.
 - **Network Guardrail**: Defaults to `127.0.0.1:8787`. Binding any non-loopback address (e.g., `0.0.0.0` in Docker behind `127.0.0.1:8787:8787` or a reverse proxy) requires `ADMIN_WEB_TRUST_PROXY_BIND=true`.
 - **Security Controls**: Constant-time auth comparison, `HttpOnly + SameSite=Strict` session cookies, CSRF tokens on mutations, strict `script-src 'self'` CSP, and 5-failure / 15-minute IP lockout.
-- **Five Management Sections**: Status (health, 24h/7d/30d usage & hourly trend, fallback), Models (4 slots + multi-model provider catalog & per-model protocol/baseUrl/vision overrides), Chats & Memory (global rules, persona, per-chat memory/L1 summary edit & clear/ACL), Automation (scheduled jobs, L3 state/runs, dry-run preview & playbook templates), and System (write-only Secrets Vault & runtime switches).
+- **Five Management Sections**: Status (health, 24h/7d/30d usage & hourly trend, fallback), Models (4 slots + multi-model provider catalog & per-model protocol/baseUrl/vision overrides), Chats & Memory (global rules, persona, per-chat memory/L1 summary edit & clear/ACL), Automation (scheduled jobs, L3 state/runs, dry-run preview & playbook templates, including those provided by extension plugins), and System (write-only Secrets Vault that can authorize templates and extension plugins, runtime switches, and extension plugins with status, contributions and JSON config).
 
 ---
 
