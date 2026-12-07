@@ -257,6 +257,7 @@ export const channelTelegram = definePlugin<TelegramChannelConfig>({
           dataDir: config.dataDir,
           isHealthy: () => bot.isRunning(),
           timeZone: config.timeZone,
+          memoryLlm: ctx.llm,
           log: log.child({ mod: "runner" }),
         })
       : null;

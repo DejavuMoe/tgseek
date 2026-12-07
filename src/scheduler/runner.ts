@@ -2,7 +2,9 @@ import { join } from "node:path";
 import type { VerificationService } from "../bot/verification";
 import type { VerifyPool } from "../bot/verify-pool";
 import type { Repos } from "../db/repo";
+import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
+import { consolidateDeterministic, consolidateMemories } from "../memory/consolidator";
 import { localDate, localParts } from "../util/time";
 
 export const VERIFY_SWEEP_MS = 10_000;
@@ -24,6 +26,11 @@ export interface RunnerDeps {
   isHealthy?: () => boolean;
   timeZone: string;
   log: Logger;
+  /**
+   * Enables the LLM-assisted memory consolidation pass (digest slot) after the
+   * daily housekeeping; without it only the deterministic pass runs.
+   */
+  memoryLlm?: LlmClient;
 }
 
 /**
@@ -34,6 +41,7 @@ export interface RunnerDeps {
 export class Runner {
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private sweeping = false;
+  private consolidating = false;
 
   constructor(private readonly deps: RunnerDeps) {}
 
@@ -77,14 +85,38 @@ export class Runner {
       const purgedUsage = repos.usage.purgeOlderThan(now - MESSAGE_RETENTION_MS);
       const purgedMemories = repos.memories.purgeExpired(now);
       const purgedTaskRuns = repos.taskStates.pruneRuns(now - TASK_RUN_RETENTION_MS);
+      const purgedActionTokens = repos.actionTokens.purgeExpired(now);
+      const memory = consolidateDeterministic(repos, { now });
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
       repos.settings.set("last_housekeeping_date", today);
-      log.info("daily housekeeping done", { purgedMessages: purged, purgedUsage, purgedMemories, purgedTaskRuns });
+      log.info("daily housekeeping done", {
+        purgedMessages: purged,
+        purgedUsage,
+        purgedMemories,
+        purgedTaskRuns,
+        purgedActionTokens,
+        dedupedMemories: memory.deduplicated,
+      });
+      if (this.deps.memoryLlm) void this.consolidateWithLlm(this.deps.memoryLlm, now);
       return true;
     } catch (err) {
       log.error("housekeeping failed", { err });
       return false;
+    }
+  }
+
+  /** Background LLM consolidation pass; never overlaps itself and never throws. */
+  private async consolidateWithLlm(llm: LlmClient, now: number): Promise<void> {
+    if (this.consolidating) return;
+    this.consolidating = true;
+    try {
+      const report = await consolidateMemories(this.deps.repos, { now, llm, log: this.deps.log });
+      if (report.merged > 0) this.deps.log.info("memory consolidation done", { ...report });
+    } catch (err) {
+      this.deps.log.warn("memory consolidation failed", { err });
+    } finally {
+      this.consolidating = false;
     }
   }
 

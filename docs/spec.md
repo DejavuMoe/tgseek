@@ -1,6 +1,6 @@
 # tgseek 工程规范 (spec.md)
 
-* **文档版本**：`v2.0.0-draft`，当前已实现发布版本 `v0.2.0`（Phase 1–3 与 [§11](#11-相对-v100-设计稿的修订记录) 全部修订），并定稿下一阶段 **Phase 4–6（`v0.3.0` – `v0.5.0`）演进规范**（见 [§12](#12-下一阶段演进规范phase-46v030v050)）
+* **文档版本**：`v2.0.0`，Phase 1–6 全蓝图已实现（见 [§12](#12-下一阶段演进规范phase-46v030v050)），待统一打标签发版
 * **运行时栈**：TypeScript + Bun（单二进制编译）+ `bun:sqlite`（WAL 模式）
 * **工具链**：mise 固定 Bun / pnpm / Node.js 版本（`mise.toml`），pnpm 管理依赖（[§2.4](#24-工具链与包管理mise--pnpm)）
 * **容器底座**：`jdxcode/mise:<version>-debian`（构建，在构建机原生架构上交叉编译） → `gcr.io/distroless/cc-debian13:nonroot`（运行，Debian 13 Trixie，UID `65532`）
@@ -28,7 +28,7 @@
 | **Phase 3（自治任务）** | 自然语言创建/暂停/删除持久化定时任务（`scheduled_jobs`）、定时群管（夜间宵禁与自动解禁）、群冷场检测后主动抛话题 | **已实现**（[§7.8](#78-持久化定时任务phase-3)） |
 | **Phase 4（`v0.3.0` · 微内核 + 富格式 + 视觉）** | 引入 `cordis` 插件微内核与服务生命周期、统一 Markdown AST → Telegram HTML 富格式引擎（CJK 自适应表格、`<tg-time>`/`<tg-emoji>`、`sendMessageDraft` 流式草稿、交互按钮、`sendPhoto`）、四协议多模态视觉输入 | **已实现**（[§12.2](#122-phase-4v030cordis-插件微内核telegram-富格式引擎与多模态视觉)） |
 | **Phase 5（`v0.4.0` · 可控任务引擎 v2）** | 只读加密凭据保险箱（`secrets`）、Per-Task 隔离状态与两阶段原子提交（`task_states`/`task_runs`）、只读 HTTP/GraphQL 连接器护栏、三段式 Hybrid Playbook（首批内置 `github-security-watch` 与 `http-json-watch`） | **已实现**（[§12.3](#123-phase-5v040可控任务引擎-v2凭据保险箱与-github-安全巡检)） |
-| **Phase 6（`v0.5.0` · 分层记忆 v3 + Web 管理台）** | L0–L3 四层记忆（L1 滚动会话摘要、L2 每日自动归纳去重）、单二进制内嵌 Web 管理后台（`plugin-web-admin`，支持 Cordis 在线热启停、用量观测、记忆编辑、Task State 检视与写-only 凭据管理） | **已定稿（待实施）**（[§12.4](#124-phase-6v050四层分层记忆-v3-与内嵌-web-管理后台)） |
+| **Phase 6（`v0.5.0` · 分层记忆 v3 + Web 管理台）** | L0–L3 四层记忆（含仅主人可管理的全局记忆 `scope="global"`、L1 滚动会话摘要、L2 每日自动归纳去重）、主人群内/私聊人设热修改、单二进制内嵌 Web 管理后台（`plugin-web-admin`，支持 Cordis 在线热启停、用量观测、记忆编辑、Task State 检视与写-only 凭据管理） | **已实现**（[§12.4](#124-phase-6v050四层分层记忆-v3-与内嵌-web-管理后台)） |
 
 Phase 1–3 已在 `v0.1.0`–`v0.2.0` 发布；Phase 4–6 详见 [§12](#12-下一阶段演进规范phase-46v030v050)。
 
@@ -1249,7 +1249,7 @@ Phase 2 / 3 的自动化覆盖：
 
 | 层级 | 数据来源 | 维护与注入规则 |
 | :--- | :--- | :--- |
-| **L0 身份与规则** | `kv_settings` 人设与全局策略 + `memories` 中 `pinned = 1` 的作用域规则 | 每次对话必注，不可被自动归纳篡改 |
+| **L0 身份与规则** | `kv_settings` 人设与全局策略（主人可在群里或私聊直接通过 `sys_persona_update` 调整，支持追加）+ `memories` 中 `scope_key = 'global'` 的全局置顶记忆（仅主人可管理，最多 10 条，跨所有会话生效且不串群）+ 当前会话 `pinned = 1` 的置顶规则（最多 5 条） | 每次对话必注，不可被自动归纳篡改 |
 | **L1 工作记忆** | `(chat_id, thread_id)` 最近 20 条消息 + `chat_summaries` **滚动会话摘要** | 每新增约 40 条消息后台异步增量滚入摘要（走 `digest` 槽位），解决窗口滑出即失忆 |
 | **L2 长期语义记忆** | `memories`（分类 / 过期 / FTS5 + CJK 双字召回） | 每日维护执行**自动归纳去重**：对同作用域非置顶近重复/矛盾条目合并更新并记录 `supersedes_id` 与 `consolidated_at` |
 | **L3 结构化任务记忆** | `task_states` + `task_runs` | 按 `job_id` 隔离，永不注入普通群聊提示词 |

@@ -1,0 +1,408 @@
+import { z } from "zod";
+import { APP_REVISION, APP_VERSION } from "../config";
+import type { Repos } from "../db/repo";
+import type { ScheduledJob } from "../db/repo/jobs";
+import { MEMORY_CATEGORIES } from "../db/repo/memories";
+import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import type { PluginManager, PluginStatus } from "../kernel/plugin-manager";
+import type { FallbackManager } from "../llm/fallback";
+import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
+import { DEFAULT_PERSONA } from "../llm/prompts";
+import type { LlmRegistry } from "../llm/registry";
+import { log, redact, registerSecret } from "../logger";
+import { PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry } from "../playbooks";
+import type { JobControl } from "../scheduler/jobs";
+import { GRANTABLE_CAPABILITIES, isValidScopeKey, ROLE_SUBJECTS, scopeForChatType } from "../scope";
+import { SECRET_NAME_RE, type SecretsVault } from "../secrets/vault";
+import { KeyedSerialQueue } from "../util/tasks";
+
+export interface AdminSummary {
+  chatId: number;
+  threadId: number;
+  summary: string;
+  lastMsgId: number;
+  msgCount: number;
+  updatedAt: number;
+}
+
+export interface WebAdminDeps {
+  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates"> & {
+    summaries?: {
+      list(limit?: number): AdminSummary[];
+      get?(chatId: number, threadId?: number | null): AdminSummary | null;
+      upsert?(summary: Omit<AdminSummary, "updatedAt">): AdminSummary;
+    };
+    plugins?: {
+      get(id: string): { config: Record<string, unknown> } | null | undefined;
+      upsert?(id: string, enabled: boolean, config: Record<string, unknown>): unknown;
+    };
+  };
+  ownerId: number;
+  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns">;
+  fallback?: Pick<FallbackManager, "status">;
+  runtimeInfo?: { startedAt: number; isPolling(): boolean; heartbeatAt?(): Promise<number | null> };
+  plugins?: Pick<PluginManager, "status" | "enable" | "disable" | "reload" | "configOf">;
+  onPluginConfigChange?: (id: string, enabled: boolean, config: Record<string, unknown>) => void | Promise<void>;
+  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun">;
+  previewJob?: (job: ScheduledJob, signal: AbortSignal) => Promise<unknown>;
+  playbooks: Pick<PlaybookRegistry, "list">;
+  secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
+}
+
+/** Preview through the normal collector without delivering or advancing the stored baseline. */
+export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<WebAdminDeps["previewJob"]> {
+  return async (job, signal) => {
+    let markdown: string | undefined;
+    const runner = new PlaybookRunner({
+      ...deps,
+      actions: undefined,
+      taskStates: {
+        getState: (id) => deps.taskStates.getState(id),
+        commitSuccess: () => {},
+        recordFailure: () => {},
+        recordSkipped: () => {},
+      },
+      port: {
+        sendRichMarkdown: async (_chatId, text) => { markdown = text; return []; },
+        sendHtml: async () => [],
+        sendDocumentBuffer: async () => 0,
+      },
+    });
+    const result = await runner.run(job, { signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
+    return {
+      status: result.status,
+      summary: redact(result.summary),
+      coverageGaps: result.coverageGaps.map(({ area, reason }) => ({ area: redact(area), reason: redact(reason) })),
+      ...(markdown ? { markdown: redact(markdown) } : {}),
+    };
+  };
+}
+
+class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+function found<T>(value: T | null | undefined, message = "找不到这条记录。"): T {
+  if (value === null || value === undefined) throw new ApiError(404, message);
+  return value;
+}
+
+function available<T>(value: T | undefined): T {
+  if (value === undefined) throw new ApiError(503, "当前服务尚未启用。");
+  return value;
+}
+
+function validate<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new ApiError(400, "请检查填写的内容和格式。");
+  return parsed.data;
+}
+
+async function read<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+    throw new ApiError(415, "请求需要使用 JSON 格式。");
+  }
+  return validate(schema, await req.json().catch(() => null));
+}
+
+const name = z.string().trim().min(1).max(128);
+const integer = z.int();
+const scopeKey = z.string().refine(isValidScopeKey);
+const jsonObject = z.record(z.string(), z.unknown());
+const enabledPatch = z.object({ enabled: z.boolean(), confirmSelfDisable: z.boolean().optional() });
+const memoryPatch = z.object({
+  fact: z.string().trim().min(1).max(16_000),
+  category: z.enum(MEMORY_CATEGORIES),
+  pinned: z.boolean(),
+  expiresAt: integer.positive().nullable(),
+});
+const providerInput = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
+  protocol: z.enum(PROTOCOLS),
+  baseUrl: z.url({ protocol: /^https?$/ }).max(2048).refine((value) => {
+    const url = URL.parse(value);
+    return Boolean(url && !url.username && !url.password && !url.search && !url.hash);
+  }),
+  apiKey: z.string().trim().min(1).max(4096).optional(),
+  extraHeaders: z.record(z.string().regex(/^[!#$%&'*+.^_~0-9A-Za-z|-]+$/), z.string().max(4096).regex(/^[^\r\n\0]*$/)).optional(),
+  enabled: z.boolean().optional(),
+});
+const slotInput = z.object({
+  providerId: name,
+  modelId: name,
+  temperature: z.number().min(0).max(2),
+  maxTokens: integer.positive(),
+  timeoutMs: integer.min(100).max(600_000),
+});
+
+function maskProvider({ apiKey, extraHeaders, ...provider }: Provider) {
+  return {
+    ...provider,
+    baseUrl: apiKey && provider.baseUrl.includes(apiKey) ? provider.baseUrl.split(apiKey).join("…") : provider.baseUrl,
+    apiKey: apiKey.length > 12 ? apiKey.slice(0, 4) + "…" + apiKey.slice(-4) : "••••",
+    headerNames: Object.keys(extraHeaders),
+  };
+}
+
+function statusForView({ id, name, enabled, active, error }: PluginStatus, config?: unknown) {
+  const fields = jsonObject.safeParse(config).data;
+  const editable = id === "channel-telegram"
+    ? { polling: fields?.polling !== false, runner: fields?.runner !== false }
+    : id === "playbooks-builtin"
+      ? { disabled: z.array(z.string()).safeParse(fields?.disabled).data ?? [] }
+      : undefined;
+  return { id, name, enabled, active, config: editable, error: error ? "插件启动失败，请查看服务日志。" : undefined };
+}
+
+function secretMeta({ name, kind, allowedPlaybooks, updatedAt }: ReturnType<SecretsVault["set"]>) {
+  return { name, kind, allowedPlaybooks, updatedAt };
+}
+
+const DAY = 86_400_000;
+const pluginChanges = new WeakMap<NonNullable<WebAdminDeps["plugins"]>, KeyedSerialQueue>();
+
+async function overview(deps: WebAdminDeps) {
+  const { repos, runtimeInfo, fallback, llm } = deps;
+  const count = (table: string) => repos.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM " + table).get()!.count;
+  const now = Date.now();
+  const { rss, heapUsed, heapTotal } = process.memoryUsage();
+  const usage24h = repos.usage.summarize(now - DAY);
+  const usage7d = repos.usage.summarize(now - 7 * DAY);
+  const usage30d = repos.usage.summarize(now - 30 * DAY);
+  const usageTrend = repos.db.query(
+    "SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
+    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
+    "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
+  ).all(now - 30 * DAY);
+  const backup = fallback?.status();
+  return {
+    version: APP_VERSION, revision: APP_REVISION,
+    uptimeSec: Math.floor(runtimeInfo ? (now - runtimeInfo.startedAt) / 1000 : process.uptime()),
+    memory: { rss, heapUsed, heapTotal },
+    polling: runtimeInfo?.isPolling() ?? null,
+    heartbeatAt: await runtimeInfo?.heartbeatAt?.() ?? null,
+    counts: {
+      chats: count("chat_configs"), messages: count("messages"), memories: count("memories"),
+      jobs: count("scheduled_jobs"), providers: repos.providers.count(),
+    },
+    usage24h, usage7d, usage30d, usageTrend,
+    fallback: backup ? { ...backup, note: redact(backup.note), candidates: backup.candidates.map((item) => ({
+      ...item, result: redact(item.result),
+    })) } : null,
+    cooldowns: llm.cooldowns(),
+  };
+}
+
+export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
+  try {
+    return await dispatch(req, url, deps);
+  } catch (err) {
+    if (err instanceof ApiError) return Response.json({ error: err.message }, { status: err.status });
+    log.warn("web admin operation failed", { method: req.method, errorType: err instanceof Error ? err.name : "unknown" });
+    return Response.json({ error: "操作失败，请查看服务日志或稍后重试。" }, { status: 500 });
+  }
+}
+
+async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
+  const { repos, llm, jobs, plugins, secrets } = deps;
+  const [, , resource, rawId, action, extra] = url.pathname.split("/");
+  if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, "找不到这个页面。");
+  let id: string | undefined;
+  try {
+    id = rawId === undefined ? undefined : decodeURIComponent(rawId);
+  } catch {
+    throw new ApiError(400, "编号格式不正确。");
+  }
+  const method = req.method;
+  const json = Response.json;
+  const query = url.searchParams;
+  const scope = () => validate(scopeKey, query.get("scope") ?? "global");
+  const limit = () => validate(z.coerce.number().int().min(1).max(200), query.get("limit") ?? 50);
+
+  if (!id && method === "GET") {
+    switch (resource) {
+      case "overview": return json(await overview(deps));
+      case "plugins": return json({
+        plugins: (plugins?.status() ?? []).map((status) => statusForView(
+          status, plugins?.configOf(status.id) ?? repos.plugins?.get(status.id)?.config,
+        )),
+      });
+      case "providers": return json({
+        providers: repos.providers.list().map(maskProvider),
+        slots: repos.providers.listSlots().map((slot) => ({
+          ...slot, supportsVision: modelSupportsVision(
+            Object.hasOwn(PROVIDER_PRESETS, slot.providerId) ? slot.providerId : repos.providers.get(slot.providerId)?.protocol ?? "",
+            slot.modelId,
+          ),
+        })),
+      });
+      case "presets": return json({ presets: Object.values(PROVIDER_PRESETS) });
+      case "chats": return json({
+        chats: repos.settings.listChats().map(({ chatId, chatType, title, username, isMember, lastMessageAt }) => ({
+          chatId, chatType, title, username, isMember, lastMessageAt, scopeKey: scopeForChatType(chatId, chatType)?.key,
+        })),
+        acl: repos.acl.list(),
+      });
+      case "persona": return json({ persona: repos.settings.get("base_persona") ?? DEFAULT_PERSONA });
+      case "memories": {
+        const category = validate(z.enum(MEMORY_CATEGORIES).optional(), query.get("category") ?? undefined);
+        const offset = validate(z.coerce.number().int().nonnegative(), query.get("offset") ?? 0);
+        return json({ memories: repos.memories.listFiltered(scope(), { category, limit: limit(), offset, includeExpired: true }) });
+      }
+      case "summaries": {
+        const summaries = repos.summaries;
+        return json({ available: Boolean(summaries), editable: Boolean(summaries?.get && summaries.upsert), summaries: summaries?.list(limit()) ?? [] });
+      }
+      case "jobs": return json({ jobs: repos.jobs.list().map((job) => ({ ...job, nextRunAt: jobs.nextRun(job.id) })) });
+      case "playbooks": return json({ playbooks: deps.playbooks.list().map(({ id, title, description }) => ({ id, title, description })) });
+      case "secrets": return json({ configured: secrets.configured, secrets: secrets.list().map(secretMeta) });
+    }
+  }
+
+  if (resource === "plugins" && id && ((action === "toggle" && method === "POST") || (action === "config" && method === "PUT"))) {
+    const manager = available(plugins);
+    found(manager.status().find((plugin) => plugin.id === id));
+    const toggle = action === "toggle" ? await read(req, enabledPatch) : undefined;
+    if (id === "web-admin" && toggle && !toggle.enabled && !toggle.confirmSelfDisable) {
+      throw new ApiError(409, "关闭管理后台后，此页面将断开。请确认后再关闭。");
+    }
+    const nextConfig = toggle ? undefined : (await read(req, z.object({ config: jsonObject }))).config;
+    const queue = pluginChanges.get(manager) ?? new KeyedSerialQueue(8);
+    pluginChanges.set(manager, queue);
+    let response: Response | undefined;
+    // Keep persistence in the same order as the live changes.
+    const pending = queue.enqueue(id, async () => {
+      const current = manager.configOf(id) ?? repos.plugins?.get(id)?.config ?? {};
+      const status = toggle
+        ? toggle.enabled ? await manager.enable(id, current) : await manager.disable(id)
+        : await manager.reload(id, nextConfig);
+      const parsed = jsonObject.safeParse(manager.configOf(id) ?? nextConfig ?? current).data ?? {};
+      if (deps.onPluginConfigChange) await deps.onPluginConfigChange(id, status.enabled, parsed);
+      else repos.plugins?.upsert?.(id, status.enabled, parsed);
+      response = json(statusForView(status, parsed));
+    });
+    if (!pending) throw new ApiError(429, "操作过多，请稍后重试。");
+    await pending;
+    return response!;
+  }
+
+  if (resource === "providers" && method === "POST") {
+    if (!id) {
+      const input = await read(req, providerInput);
+      const existing = repos.providers.get(input.id);
+      const apiKey = input.apiKey ?? existing?.apiKey;
+      if (!apiKey) throw new ApiError(400, "新增供应商时需要填写密钥。");
+      registerSecret(apiKey);
+      const extraHeaders = input.extraHeaders ?? existing?.extraHeaders ?? {};
+      for (const value of Object.values(extraHeaders)) registerSecret(value);
+      const saved = repos.providers.upsert({ ...input, apiKey, extraHeaders, enabled: input.enabled ?? existing?.enabled ?? true });
+      llm.clearCooldown(saved.id);
+      return json(maskProvider(saved));
+    }
+    if (action === "test") {
+      found(repos.providers.get(id));
+      const { modelId } = await read(req, z.object({ modelId: name }));
+      const report = await llm.probe(id, modelId);
+      return json({ ok: report.ok, steps: report.steps.map(({ name, ok, latencyMs }) => ({ name, ok, latencyMs })) });
+    }
+  }
+
+  if (resource === "slots" && id && !action && method === "PUT") {
+    const slot = validate(z.enum(MODEL_SLOTS), id);
+    const input = await read(req, slotInput);
+    found(repos.providers.get(input.providerId));
+    return json(repos.providers.assignSlot({ slot, ...input }));
+  }
+
+  if (resource === "acl" && !id && (method === "PUT" || method === "DELETE")) {
+    const input = await read(req, z.object({
+      scopeKey,
+      subject: z.union([z.int().positive(), z.enum(ROLE_SUBJECTS)]),
+      capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional(),
+    }));
+    const type = typeof input.subject === "number" ? "user" : "role";
+    const subject = String(input.subject);
+    return method === "PUT"
+      ? json(repos.acl.grant(input.scopeKey, type, subject, validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities), deps.ownerId))
+      : json(repos.acl.revoke(input.scopeKey, type, subject, input.capabilities));
+  }
+
+  if (resource === "persona" && !id && method === "PUT") {
+    const { persona } = await read(req, z.object({ persona: z.string().trim().min(1).max(32_000) }));
+    repos.settings.set("base_persona", persona);
+    return json({ persona });
+  }
+
+  if (resource === "memories" && !action) {
+    if (!id && method === "POST") {
+      const input = await read(req, memoryPatch.partial().extend({
+        fact: memoryPatch.shape.fact,
+        scopeKey: scopeKey.optional(),
+        targetUserId: integer.positive().nullable().optional(),
+      }));
+      return json(repos.memories.save({
+        ...input, scopeKey: input.scopeKey ?? scope(), targetUserId: input.targetUserId ?? null, createdBy: deps.ownerId,
+      }), { status: 201 });
+    }
+    if (id && (method === "PATCH" || method === "DELETE")) {
+      const memoryId = validate(z.coerce.number().int().positive(), id);
+      if (method === "PATCH") return json(found(repos.memories.update(scope(), memoryId, await read(req, memoryPatch.partial()))));
+      if (!repos.memories.delete(scope(), memoryId)) throw new ApiError(404, "找不到这条记忆。");
+      return json({ deleted: true });
+    }
+  }
+
+  if (resource === "summaries" && !id && method === "PUT") {
+    const summaries = available(repos.summaries);
+    if (!summaries.get || !summaries.upsert) throw new ApiError(503, "当前摘要服务仅支持查看。");
+    const { updatedAt, ...body } = await read(req, z.object({
+      chatId: integer, threadId: integer.nonnegative(), summary: z.string().trim().min(1).max(32_000),
+      updatedAt: integer.optional(),
+    }));
+    const current = found(summaries.get(body.chatId, body.threadId));
+    if (updatedAt !== undefined && updatedAt !== current.updatedAt) {
+      throw new ApiError(409, "摘要已更新，请刷新页面后再编辑。");
+    }
+    return json(summaries.upsert({ ...body, lastMsgId: current.lastMsgId, msgCount: current.msgCount }));
+  }
+
+  if (resource === "jobs" && id && action) {
+    const job = found(repos.jobs.get(id));
+    if (action === "run" && method === "POST") {
+      const opts = req.body ? await read(req, z.object({ dryRun: z.boolean().optional() })) : {};
+      if (opts.dryRun) {
+        if (!job.playbookId) throw new ApiError(400, "只有任务模板支持试跑。");
+        return json(await available(deps.previewJob)(job, req.signal));
+      }
+      if (!job.enabled) throw new ApiError(409, "请先启用这项任务。");
+      if (!jobs.runNow(id)) throw new ApiError(409, "当前无法运行这项任务。");
+      return json({ accepted: true }, { status: 202 });
+    }
+    if (action === "toggle" && method === "POST") {
+      const { enabled } = await read(req, enabledPatch);
+      const saved = found(await jobs.setEnabled(id, enabled));
+      return json({ id: saved.id, enabled: saved.enabled });
+    }
+    if (action === "state" && method === "GET") return json({ state: repos.taskStates.getState(id) });
+    if (action === "state" && method === "DELETE") return json({ deleted: repos.taskStates.resetState(id) });
+    if (action === "runs" && method === "GET") return json({ runs: repos.taskStates.listRuns(id, limit()) });
+  }
+
+  if (resource === "secrets" && !action) {
+    if (!id && method === "POST") {
+      const input = await read(req, z.object({
+        name: z.string().regex(SECRET_NAME_RE), kind: name, value: z.string().min(1).max(32_000),
+        allowedPlaybooks: z.array(name).min(1).max(100),
+      }));
+      if (!secrets.configured) throw new ApiError(503, "凭据保险箱尚未配置。");
+      return json(secretMeta(secrets.set(input)), { status: 201 });
+    }
+    if (id && method === "DELETE") {
+      if (!secrets.configured) throw new ApiError(503, "凭据保险箱尚未配置。");
+      if (!secrets.delete(id)) throw new ApiError(404, "找不到这条凭据。");
+      return json({ deleted: true });
+    }
+  }
+
+  throw new ApiError(404, "找不到这个页面。");
+}

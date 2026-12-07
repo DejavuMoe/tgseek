@@ -17,6 +17,10 @@ export interface Memory {
   expiresAt: number | null;
   /** Epoch ms of the last edit; 0 when never edited (and for pre-v5 rows). */
   updatedAt: number;
+  /** Id of the (now deleted) memory this one absorbed during consolidation, if any. */
+  supersedesId: number | null;
+  /** Epoch ms when daily consolidation last reviewed or merged this memory; null = never. */
+  consolidatedAt: number | null;
 }
 
 interface MemoryRow {
@@ -30,6 +34,8 @@ interface MemoryRow {
   pinned: number;
   expires_at: number | null;
   updated_at: number;
+  supersedes_id?: number | null;
+  consolidated_at?: number | null;
 }
 
 function toCategory(raw: string): MemoryCategory {
@@ -48,6 +54,8 @@ function toMemory(row: MemoryRow): Memory {
     pinned: row.pinned === 1,
     expiresAt: row.expires_at,
     updatedAt: row.updated_at,
+    supersedesId: row.supersedes_id ?? null,
+    consolidatedAt: row.consolidated_at ?? null,
   };
 }
 
@@ -322,6 +330,50 @@ export class MemoriesRepo {
       .all({ scope_key: scopeKey, now, n: [...key].length });
     for (const row of rows) if (normalizeFact(row.fact) === key) return toMemory(row);
     return null;
+  }
+
+  /** Distinct scope keys that hold at least one memory. */
+  listScopes(): string[] {
+    return this.db
+      .query<{ scope_key: string }, []>("SELECT DISTINCT scope_key FROM memories ORDER BY scope_key")
+      .all()
+      .map((r) => r.scope_key);
+  }
+
+  /**
+   * Active, non-pinned memories of a scope, oldest first: the only rows daily
+   * consolidation may touch (pinned rules are never auto-edited).
+   */
+  listForConsolidation(scopeKey: string, limit = 500, now = Date.now()): Memory[] {
+    return this.db
+      .query<MemoryRow, { scope_key: string; limit: number; now: number }>(
+        `SELECT * FROM memories WHERE scope_key = $scope_key AND pinned = 0 AND ${ACTIVE} ORDER BY id ASC LIMIT $limit`,
+      )
+      .all({ scope_key: scopeKey, limit, now })
+      .map(toMemory);
+  }
+
+  /**
+   * Records a consolidation pass on a non-pinned memory. `supersedesId`
+   * undefined keeps the previous value. Pinned rows are never touched.
+   */
+  markConsolidated(id: number, supersedesId: number | null | undefined, at = Date.now()): boolean {
+    const keep = supersedesId === undefined;
+    return (
+      this.db
+        .query(
+          `UPDATE memories SET consolidated_at = $at, supersedes_id = CASE WHEN $keep = 1 THEN supersedes_id ELSE $sup END
+           WHERE id = $id AND pinned = 0`,
+        )
+        .run({ id, at, keep: keep ? 1 : 0, sup: keep ? null : supersedesId }).changes > 0
+    );
+  }
+
+  /** Removes expired non-pinned memories of one scope; returns how many were deleted. */
+  purgeExpiredInScope(scopeKey: string, nowMs = Date.now()): number {
+    return this.db
+      .query("DELETE FROM memories WHERE scope_key = $scope_key AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= $now")
+      .run({ scope_key: scopeKey, now: nowMs }).changes;
   }
 
   /** Physically removes expired memories; returns how many were deleted. */

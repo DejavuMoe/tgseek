@@ -469,6 +469,7 @@ describe("channel-telegram plugin", () => {
     expect(BUILTIN_PLUGINS.map((p) => [p.id, p.defaultEnabled])).toEqual([
       ["playbooks-builtin", true],
       ["channel-telegram", true],
+      ["web-admin", false],
     ]);
     expect(channelTelegram.configSchema.parse({})).toEqual({ polling: true, runner: true });
   });

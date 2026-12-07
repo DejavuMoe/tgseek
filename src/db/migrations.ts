@@ -253,6 +253,45 @@ CREATE INDEX IF NOT EXISTS idx_task_runs_job_time ON task_runs(job_id, started_a
 ALTER TABLE scheduled_jobs ADD COLUMN playbook_id TEXT;
 `;
 
+/**
+ * v8 (Phase 6): tiered memory v3 (§12.4.1). `chat_summaries` holds the L1
+ * rolling summary per conversation; `thread_id = 0` is the main chat (not
+ * NULL, so the composite primary key stays deterministic). Memories gain the
+ * L2 consolidation trail.
+ */
+const V8_TIERED_MEMORY_V3 = `
+CREATE TABLE IF NOT EXISTS chat_summaries (
+  chat_id INTEGER NOT NULL,
+  thread_id INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  last_msg_id INTEGER NOT NULL DEFAULT 0,
+  msg_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, thread_id)
+);
+ALTER TABLE memories ADD COLUMN supersedes_id INTEGER;
+ALTER TABLE memories ADD COLUMN consolidated_at INTEGER;
+`;
+
+/** v9 (Phase 6): per-plugin settings and inline-button action tokens that survive restarts. */
+const V9_PLUGIN_CONFIGS_AND_ACTIONS = `
+CREATE TABLE IF NOT EXISTS plugin_configs (
+  plugin_id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS action_tokens (
+  token TEXT PRIMARY KEY,
+  action_kind TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_by INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_action_tokens_expires ON action_tokens(expires_at);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
@@ -261,6 +300,8 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 5, name: "usage-events", sql: V5_USAGE_EVENTS },
   { version: 6, name: "smart-memory-and-threads", sql: V6_SMART_MEMORY_AND_THREADS },
   { version: 7, name: "task-engine-v2", sql: V7_TASK_ENGINE_V2 },
+  { version: 8, name: "tiered-memory-v3", sql: V8_TIERED_MEMORY_V3 },
+  { version: 9, name: "plugin-configs-and-actions", sql: V9_PLUGIN_CONFIGS_AND_ACTIONS },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
