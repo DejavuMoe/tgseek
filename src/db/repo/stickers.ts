@@ -151,6 +151,40 @@ export class StickersRepo {
     return this.get(shortId);
   }
 
+  /** Removes stickers in `packName` whose `file_unique_id` is no longer in `keepUniqueIds`. */
+  prunePack(packName: string, keepUniqueIds: ReadonlySet<string>): number {
+    let removed = 0;
+    this.db.transaction(() => {
+      const existing = this.db
+        .query<{ file_unique_id: string }, { pack: string }>(
+          "SELECT file_unique_id FROM stickers WHERE pack_name = $pack",
+        )
+        .all({ pack: packName });
+      const del = this.db.query("DELETE FROM stickers WHERE file_unique_id = $uid");
+      for (const row of existing) {
+        if (!keepUniqueIds.has(row.file_unique_id)) {
+          del.run({ uid: row.file_unique_id });
+          removed++;
+        }
+      }
+    })();
+    return removed;
+  }
+
+  delete(shortId: string): boolean {
+    const res = this.db
+      .query("DELETE FROM stickers WHERE short_id = $short_id")
+      .run({ short_id: shortId.toLowerCase() });
+    return res.changes > 0;
+  }
+
+  deletePack(packName: string): number {
+    const res = this.db
+      .query("DELETE FROM stickers WHERE pack_name = $pack")
+      .run({ pack: packName });
+    return res.changes;
+  }
+
   count(): number {
     return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM stickers").get()?.n ?? 0;
   }

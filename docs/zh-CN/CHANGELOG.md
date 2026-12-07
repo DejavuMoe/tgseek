@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **多模型供应商目录与按模型覆盖（Schema v10）**：新增增量迁移 `v10`（`provider_models`）、主人私聊工具 `sys_provider_models` 及管理后台接口（`GET/POST/DELETE /api/providers/:id/models`、`DELETE /api/providers/:id`），支持在 `opencode-go`、`openrouter` 等多模型聚合供应商下拉取上游 `/models`、自定义模型，并按模型单独覆盖接口协议、Base URL（`opencode-go` 自动匹配官方端点）与看图能力开关。
+- **会话摘要一键清空（`DELETE /api/summaries`）**：支持在 Web 管理后台清空过期或被污染的 L1 滚动摘要。
+- **群聊思考占位提示**：群聊中主动 @ 或回复唤醒机器人时，先发送临时占位消息 `<i>思考中…</i>`，生成完成后通过 `editMessageText` 原地替换为最终回复（编辑失败自动回退为发新消息，仅发贴纸/空回复时自动删掉占位消息），补齐 Telegram `sendMessageDraft` 仅限私聊的体验缺口。
+- **贴纸库 `delete` 操作**：`sys_sticker_manage`（主人私聊）新增 `action="delete"`，支持按贴纸编号/`file_unique_id` 删除单批贴纸，或按 `packName` 删除整包记录。
+
+### 修复
+
+- **Web 管理后台完整重写与编译乱码修复**：彻底重写零 CDN 内嵌 Web 管理后台（`src/web-admin/ui.ts`、`ui-styles.ts`、`ui-script.ts`），重构 6 个管理页面、SVG 用量趋势图、多模型目录与槽位联动选择、任务模板勾选开关、摘要编辑/清空等体验；移除导致 `bun build --compile` 输出字面量 `\u767B\u5F55...` 的 `String.raw` 模板并加入回归测试。
+- **指令遵循与防「口头假执行」护栏**：在 `runAgentLoop` 新增代码级未调工具假宣称拦截重试（`looksLikeUnperformedActionClaim`），强化工具执行铁律、广告号封禁连带清消息提示及主人「写入全局记忆」→ `memory_save(scope: "global")` 引导。
+- **L1 滚动摘要防污染与句边界截断**：改写 `ROLLING_SUMMARY_PROMPT`，禁止将机器人自身配置/权限/能力状态写入摘要、禁止「新增：…」式无限拼接，改为条列重写并按句/行边界截断。
+- **贴纸包同步自动清理旧贴纸**：`syncStickerPack()` 同步指定贴纸包时，自动移除本地库中已从 Telegram 远程贴纸包删掉的旧记录并在同步报告返回 `removed` 计数（保留留存贴纸的语义与启停状态，且对异常空列表做保护不误清空）。
+
 ## [v0.2.1] - 2026-12-07
 
 ### 新增

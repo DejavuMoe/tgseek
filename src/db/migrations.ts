@@ -292,6 +292,22 @@ CREATE TABLE IF NOT EXISTS action_tokens (
 CREATE INDEX IF NOT EXISTS idx_action_tokens_expires ON action_tokens(expires_at);
 `;
 
+/** v10: per-provider model catalog with optional protocol, base URL, and vision overrides. */
+const V10_PROVIDER_MODELS = `
+CREATE TABLE IF NOT EXISTS provider_models (
+  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  model_id TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  protocol TEXT,
+  base_url TEXT,
+  supports_vision INTEGER,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (provider_id, model_id)
+);
+CREATE INDEX IF NOT EXISTS idx_provider_models_provider ON provider_models(provider_id, enabled, model_id);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
@@ -302,6 +318,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 7, name: "task-engine-v2", sql: V7_TASK_ENGINE_V2 },
   { version: 8, name: "tiered-memory-v3", sql: V8_TIERED_MEMORY_V3 },
   { version: 9, name: "plugin-configs-and-actions", sql: V9_PLUGIN_CONFIGS_AND_ACTIONS },
+  { version: 10, name: "provider-models", sql: V10_PROVIDER_MODELS },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

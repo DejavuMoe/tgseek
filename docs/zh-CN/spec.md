@@ -922,7 +922,7 @@ export interface LlmGenerateResult {
 | `sys_fallback_manage` | `system` | 主人私聊 | 1 | 查看免费保底模型状态（最多 3 个有序备份）、重新扫描（可禁用训练型模型）、手动指定或关闭（§5.5） |
 | `sys_status` | `system` | 主人私聊 | 1 | 运行时健康与用量面板：版本、运行时长、内存、数据库体积与行数、轮询状态、保底冷却、24 小时 / 7 天 Token 与调用统计 |
 | `sys_persona_update` | `system` | 主人私聊 | 1 | 查看、替换或重置全局人设 |
-| `sys_sticker_manage` | `system` | 主人私聊 | 1 | 同步贴纸包、列出（可只看未标注的）、批量标注语义、启用/停用贴纸 |
+| `sys_sticker_manage` | `system` | 主人私聊 | 1 | 同步贴纸包（自动清理远程已移除的旧贴纸）、列出（可只看未标注的）、批量标注语义、启用/停用或删除贴纸 |
 | `sys_inspect_chats` | `system` | 主人私聊 | 1 | 列出驻留的会话（含 `@用户名` 与机器人是否在其中），或抽样查看指定会话（`chat` 为会话引用，§8.3）的配置、消息、记忆与授权 |
 | `digest_generate` | `task` 或主人 | `chat:*`；主人任意会话 | 2 | 立即生成群聊或频道的日报 / 周报并直接发出（主人可用 `source` / `postTo` 指定来源与目标） |
 | `channel_publish` | `task` 或主人 | `chat:*` / `channel:*` / `dm:*` | 2 | 以 Telegram HTML 和预览控制向 `channel` 发帖；主人可写任意 `@频道`，非主人需要在该频道作用域拥有 `task` |
@@ -1252,7 +1252,7 @@ Phase 2 / 3 的自动化覆盖：
 | 层级 | 数据来源 | 维护与注入规则 |
 | :--- | :--- | :--- |
 | **L0 身份与规则** | `kv_settings` 人设与全局策略（主人可在群里或私聊直接通过 `sys_persona_update` 调整，支持追加）+ `memories` 中 `scope_key = 'global'` 的全局置顶记忆（仅主人可管理，最多 10 条，跨所有会话生效且不串群）+ 当前会话 `pinned = 1` 的置顶规则（最多 5 条） | 每次对话必注，不可被自动归纳篡改 |
-| **L1 工作记忆** | `(chat_id, thread_id)` 最近 20 条消息 + `chat_summaries` **滚动会话摘要** | 每新增约 40 条消息后台异步增量滚入摘要（走 `digest` 槽位），解决窗口滑出即失忆 |
+| **L1 工作记忆** | `(chat_id, thread_id)` 最近 20 条消息 + `chat_summaries` **滚动会话摘要** | 每新增约 40 条消息后台异步重写精炼条列摘要（走 `digest` 槽位；严禁记录机器人配置/权限/能力状态，按句/行边界截断；支持后台一键清空），解决窗口滑出即失忆 |
 | **L2 长期语义记忆** | `memories`（分类 / 过期 / FTS5 + CJK 双字召回） | 每日维护执行**自动归纳去重**：对同作用域非置顶近重复/矛盾条目合并更新并记录 `supersedes_id` 与 `consolidated_at` |
 | **L3 结构化任务记忆** | `task_states` + `task_runs` | 按 `job_id` 隔离，永不注入普通群聊提示词 |
 
@@ -1286,11 +1286,12 @@ Phase 2 / 3 的自动化覆盖：
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `false` | Phase 6 (`v0.5.0`) | 显式确认非回环监听已由宿主机回环映射/反代保护 |
 | `ADMIN_AUTH_TOKEN` / `ADMIN_PASSWORD_HASH` | — | Phase 6 (`v0.5.0`) | Web 管理台固定登录凭据（至少配置其一才允许启动后台） |
 
-#### 数据库迁移规划（v7 – v9）
+#### 数据库迁移规划（v7 – v10）
 
 * **v7（Phase 5 · `v0.4.0`）**：新增 `secrets`（`name PRIMARY KEY`, `kind`, `iv`, `ciphertext`, `auth_tag`, `allowed_playbooks_json`, `updated_at`）、`task_states`（`job_id PRIMARY KEY`, `playbook_id`, `schema_version`, `state_json`, `last_successful_run_at`, `updated_at`）、`task_runs`（`id`, `job_id`, `started_at`, `finished_at`, `status`, `summary`, `coverage_gaps_json`, `prev_state_json`, `error`）；`scheduled_jobs` 新增 `playbook_id TEXT`。
 * **v8（Phase 6 · `v0.5.0`）**：新增 `chat_summaries`（`chat_id`, `thread_id`, `summary`, `last_msg_id`, `msg_count`, `updated_at`, `PRIMARY KEY (chat_id, thread_id)`）；`memories` 新增 `supersedes_id INTEGER`、`consolidated_at INTEGER`。
 * **v9（Phase 6 · `v0.5.0`）**：新增 `plugin_configs`（`plugin_id PRIMARY KEY`, `enabled`, `config_json`, `updated_at`）与 `action_tokens`（`token PRIMARY KEY`, `action_kind`, `scope_key`, `payload_json`, `created_by`, `expires_at`）。
+* **v10（模型目录与按模型覆盖）**：新增 `provider_models`（`provider_id`, `model_id`, `display_name`, `protocol`, `base_url`, `supports_vision`, `enabled`, `updated_at`, `PRIMARY KEY (provider_id, model_id)`），支持多模型聚合供应商（如 `opencode-go`、`openrouter`）在同一密钥下定义多个模型并按模型覆盖协议、端点地址与视觉能力开关。
 
 #### 分阶段验收标准
 

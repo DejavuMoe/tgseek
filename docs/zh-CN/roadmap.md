@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 分支 · 已发布 `v0.2.1`（Phase 1–6 全蓝图完成）· 数据库 Schema `v9`
+> **当前基线**：`fix/dogfooding-ux-and-admin` 分支 · 已发布 `v0.2.1`（Phase 1–6 全蓝图完成）· 数据库 Schema `v10`
 >
-> **验证基线**：`pnpm run typecheck`（0 错误）· `pnpm test`（476 通过 / 0 失败，29 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
+> **验证基线**：`pnpm run typecheck`（0 错误）· `pnpm test`（483 通过 / 0 失败，29 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
 
 ---
 
@@ -75,7 +75,7 @@
 
 Phase 1–6 主线完成后的候选增强项（暂未排期）：
 
-- [ ] **按槽位手动覆盖视觉能力开关**：在 SQLite（`model_slots`）、`sys_slot_set` 与 Web 管理后台模型页支持手动覆盖 `supportsVision`（当前由 `modelSupportsVision()` 自动判定）。
+- [x] **多模型目录与按模型覆盖协议/视觉能力开关（Schema v10）**：新增 `provider_models` 表、`sys_provider_models` 工具与 Web 管理后台模型目录，支持在同一供应商（如 `opencode-go`、`openrouter`）下定义多个模型，并可按模型单独覆盖接口协议、Base URL 与 `supportsVision`。
 - [ ] **更多聊天软件插件**：基于 `src/channels/`、`src/agent/conversation.ts` 与 Cordis 微内核接入 Discord、飞书等通道插件。
 - [ ] **更多只读巡检 Playbook**：基于 `PlaybookRunner` 扩展发版监控、服务状态页监控或 TLS 证书到期巡检。
 - [ ] **Web 管理后台英文界面切换**：为内嵌控制台增加中英文切换（当前为中文界面）。

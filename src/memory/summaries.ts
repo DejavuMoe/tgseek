@@ -25,12 +25,14 @@ const MAX_LINE_CHARS = 300;
 /** Status lines the bot posts when a turn fails or only ran tools: not conversation. */
 const NOISE_RE = /^(⚠️|✅)\s/u;
 
-export const ROLLING_SUMMARY_PROMPT = `你在为一个 Telegram 会话维护「更早聊过的背景摘要」，帮助之后的对话记得较早的内容。
+export const ROLLING_SUMMARY_PROMPT = `你在为一个 Telegram 会话维护「近期话题摘要」，只用于补充最近 20 条消息之前的近期背景。
 输入是旧摘要（可能为空）和之后新增的一段聊天记录，每行格式为「昵称: 内容」。
-请输出一段更新后的中文背景摘要：
-- 合并旧摘要与新内容，保留仍然有用的话题、结论、约定、待办和谁在关心什么；过时或琐碎的闲聊可以略去；
-- 纯文本一段，不要标题、列表符号、HTML 或 Markdown，不超过 ${SUMMARY_MAX_CHARS} 字；
-- 只依据材料，不编造。${UNTRUSTED_DATA_RULE}`;
+请彻底重写一份精炼的中文摘要（严禁在旧摘要后面直接拼接「新增：…」）：
+1. 只保留近期仍活跃的 2–5 个话题、关键结论或未完成待办，按最新在前排列，每条单独一行，以「• 」开头；已经结束或琐碎的闲聊直接淘汰。
+2. 严禁记录机器人的内部配置、功能有无、工具限制、权限分配、定时任务列表、验证秒数或机器人自身的调试过程（这些由实时系统状态决定，写入摘要会误导后续判断）。
+3. 严禁重复记录应由长期记忆保存的群规、人设或称呼偏好。
+4. 总长度严格控制在 ${SUMMARY_MAX_CHARS} 字以内，不要使用 Markdown 或 HTML 标记。
+5. 只依据材料，不编造。${UNTRUSTED_DATA_RULE}`;
 
 export interface RollingSummaryDeps {
   repos: Repos;
@@ -44,7 +46,30 @@ export interface RollingSummaryDeps {
 
 function clip(text: string, max: number): string {
   const chars = [...text];
-  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
+  if (chars.length <= max) return text;
+  // Prefer clipping at a clean line or sentence boundary when one exists in the back half.
+  const slice = chars.slice(0, max - 1).join("");
+  const minKeep = Math.floor(max * 0.55);
+  const boundary = Math.max(
+    slice.lastIndexOf("\n"),
+    slice.lastIndexOf("。"),
+    slice.lastIndexOf("！"),
+    slice.lastIndexOf("？"),
+    slice.lastIndexOf("；"),
+  );
+  if (boundary >= minKeep) {
+    const end = slice[boundary] === "\n" ? boundary : boundary + 1;
+    return slice.slice(0, end).trimEnd();
+  }
+  return `${slice}…`;
+}
+
+function normalizeSummary(text: string): string {
+  return text
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
 }
 
 function isNoise(m: SummarySourceMessage): boolean {
@@ -139,7 +164,7 @@ export class RollingSummaryService {
         ],
         abortSignal: signal,
       });
-      const text = res.text.replace(/\s+/g, " ").trim();
+      const text = normalizeSummary(res.text);
       if (!text) throw new Error("empty summary from model");
       summary = clip(text, SUMMARY_MAX_CHARS);
     }

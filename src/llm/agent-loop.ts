@@ -38,6 +38,23 @@ export interface AgentLoopResult {
 const LIMIT_NOTICE =
   "[系统提示] 本轮工具调用次数已达上限，请不要再调用任何工具，直接用文字向用户说明目前已完成和未完成的部分。";
 
+const HALLUCINATED_ACTION_NOTICE =
+  "[系统校验] 你刚才的回复声称已经完成了操作，但本轮你没有调用任何工具，实际上什么都没有执行。请立刻调用对应工具真正完成用户的要求；如果缺少必要信息或没有对应工具，请如实说明，切勿在未调用工具的情况下宣称已完成。";
+
+/**
+ * Heuristic detector for models that claim they performed a side-effecting
+ * action (ban/delete/save memory/publish/configure/pin) in prose without
+ * making any tool call. Negated statements ("还没删", "无法封禁") are ignored.
+ */
+const CLAIMED_ACTION_RE =
+  /(?<![未没不无别])(?:已经处理好|已处理好|已(?:经)?(?:永久)?(?:封禁|踢出|禁言|删除|删掉|清空|写入|保存|记住|写进群规|置顶|发布|发出|发送|更新|修改|创建|设置|放行)|已被(?:永久)?(?:封禁|踢出|禁言|删除|清空)|一并(?:删除|清空)了|规矩也写进)/u;
+
+export function looksLikeUnperformedActionClaim(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return CLAIMED_ACTION_RE.test(trimmed);
+}
+
 export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Promise<AgentLoopResult> {
   const max = opts.maxIterations ?? MAX_TOOL_ITERATIONS;
   const messages = [...opts.messages];
@@ -57,6 +74,8 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     result.usage.cachedTokens += u.cachedTokens ?? 0;
   };
 
+  let nudgedActionClaim = false;
+
   for (let round = 0; round < max; round++) {
     opts.signal?.throwIfAborted();
     const response = await llm.generate({
@@ -70,6 +89,24 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     result.llmCalls++;
     addUsage(response.usage);
     if (response.toolCalls.length === 0 || !opts.tools || !tools) {
+      // Guard against flash models claiming they executed actions without invoking any tool.
+      if (
+        !nudgedActionClaim &&
+        opts.tools &&
+        tools &&
+        result.toolRuns.length === 0 &&
+        round + 1 < max &&
+        looksLikeUnperformedActionClaim(response.text)
+      ) {
+        nudgedActionClaim = true;
+        opts.log?.warn("agent loop caught unperformed action claim without tool calls; retrying", {
+          slot: opts.slot,
+          preview: response.text.slice(0, 120),
+        });
+        messages.push({ role: "assistant", content: response.text });
+        messages.push({ role: "user", content: HALLUCINATED_ACTION_NOTICE });
+        continue;
+      }
       result.text = response.text;
       return result;
     }

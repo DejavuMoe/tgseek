@@ -6,7 +6,7 @@ import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import type { PluginManager, PluginStatus } from "../kernel/plugin-manager";
 import type { FallbackManager } from "../llm/fallback";
-import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
+import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import type { LlmRegistry } from "../llm/registry";
 import { log, redact, registerSecret } from "../logger";
@@ -31,6 +31,7 @@ export interface WebAdminDeps {
       list(limit?: number): AdminSummary[];
       get?(chatId: number, threadId?: number | null): AdminSummary | null;
       upsert?(summary: Omit<AdminSummary, "updatedAt">): AdminSummary;
+      delete?(chatId: number, threadId?: number | null): boolean;
     };
     plugins?: {
       get(id: string): { config: Record<string, unknown> } | null | undefined;
@@ -38,7 +39,7 @@ export interface WebAdminDeps {
     };
   };
   ownerId: number;
-  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns">;
+  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
   fallback?: Pick<FallbackManager, "status">;
   runtimeInfo?: { startedAt: number; isPolling(): boolean; heartbeatAt?(): Promise<number | null> };
   plugins?: Pick<PluginManager, "status" | "enable" | "disable" | "reload" | "configOf">;
@@ -125,6 +126,21 @@ const providerInput = z.object({
   }),
   apiKey: z.string().trim().min(1).max(4096).optional(),
   extraHeaders: z.record(z.string().regex(/^[!#$%&'*+.^_~0-9A-Za-z|-]+$/), z.string().max(4096).regex(/^[^\r\n\0]*$/)).optional(),
+  enabled: z.boolean().optional(),
+});
+const optionalCleanUrl = z
+  .url({ protocol: /^https?$/ })
+  .max(2048)
+  .refine((value) => {
+    const url = URL.parse(value);
+    return Boolean(url && !url.username && !url.password && !url.search && !url.hash);
+  });
+const providerModelInput = z.object({
+  modelId: name,
+  displayName: z.string().trim().max(128).optional(),
+  protocol: z.enum(PROTOCOLS).nullable().optional(),
+  baseUrl: optionalCleanUrl.nullable().optional(),
+  supportsVision: z.boolean().nullable().optional(),
   enabled: z.boolean().optional(),
 });
 const slotInput = z.object({
@@ -227,16 +243,47 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           status, plugins?.configOf(status.id) ?? repos.plugins?.get(status.id)?.config,
         )),
       });
-      case "providers": return json({
-        providers: repos.providers.list().map(maskProvider),
-        slots: repos.providers.listSlots().map((slot) => ({
-          ...slot, supportsVision: modelSupportsVision(
-            Object.hasOwn(PROVIDER_PRESETS, slot.providerId) ? slot.providerId : repos.providers.get(slot.providerId)?.protocol ?? "",
-            slot.modelId,
-          ),
-        })),
-      });
-      case "presets": return json({ presets: Object.values(PROVIDER_PRESETS) });
+      case "providers": {
+        const allModels = repos.providers.listModels();
+        const byProvider = new Map<string, typeof allModels>();
+        for (const model of allModels) {
+          const list = byProvider.get(model.providerId) ?? [];
+          list.push(model);
+          byProvider.set(model.providerId, list);
+        }
+        return json({
+          providers: repos.providers.list().map((p) => {
+            const models = (byProvider.get(p.id) ?? []).map((m) => ({
+              ...m,
+              effectiveProtocol: m.protocol ?? p.protocol,
+              effectiveBaseUrl:
+                m.baseUrl ??
+                (m.protocol && p.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[m.protocol] : p.baseUrl),
+              effectiveVision: modelSupportsVision(
+                Object.hasOwn(PROVIDER_PRESETS, p.id) ? p.id : (m.protocol ?? p.protocol),
+                m.modelId,
+                m.supportsVision ?? undefined,
+              ),
+            }));
+            return { ...maskProvider(p), models };
+          }),
+          slots: repos.providers.listSlots().map((slot) => {
+            const provider = repos.providers.get(slot.providerId);
+            const saved = provider ? repos.providers.getModel(provider.id, slot.modelId) : null;
+            const effectiveProtocol = saved?.protocol ?? provider?.protocol ?? "";
+            return {
+              ...slot,
+              effectiveProtocol,
+              supportsVision: modelSupportsVision(
+                Object.hasOwn(PROVIDER_PRESETS, slot.providerId) ? slot.providerId : effectiveProtocol,
+                slot.modelId,
+                saved?.supportsVision ?? undefined,
+              ),
+            };
+          }),
+        });
+      }
+      case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
       case "chats": return json({
         chats: repos.settings.listChats().map(({ chatId, chatType, title, username, isMember, lastMessageAt }) => ({
           chatId, chatType, title, username, isMember, lastMessageAt, scopeKey: scopeForChatType(chatId, chatType)?.key,
@@ -251,7 +298,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       case "summaries": {
         const summaries = repos.summaries;
-        return json({ available: Boolean(summaries), editable: Boolean(summaries?.get && summaries.upsert), summaries: summaries?.list(limit()) ?? [] });
+        return json({
+          available: Boolean(summaries),
+          editable: Boolean(summaries?.get && summaries.upsert),
+          deletable: Boolean(summaries?.delete),
+          summaries: summaries?.list(limit()) ?? [],
+        });
       }
       case "jobs": return json({ jobs: repos.jobs.list().map((job) => ({ ...job, nextRunAt: jobs.nextRun(job.id) })) });
       case "playbooks": return json({ playbooks: deps.playbooks.list().map(({ id, title, description }) => ({ id, title, description })) });
@@ -286,8 +338,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     return response!;
   }
 
-  if (resource === "providers" && method === "POST") {
-    if (!id) {
+  if (resource === "providers") {
+    if (!id && method === "POST") {
       const input = await read(req, providerInput);
       const existing = repos.providers.get(input.id);
       const apiKey = input.apiKey ?? existing?.apiKey;
@@ -299,11 +351,79 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       llm.clearCooldown(saved.id);
       return json(maskProvider(saved));
     }
-    if (action === "test") {
+    if (id && !action && method === "DELETE") {
+      found(repos.providers.get(id));
+      const inUse = repos.providers.listSlots().filter((s) => s.providerId === id).map((s) => s.slot);
+      if (inUse.length > 0) {
+        throw new ApiError(409, `该供应商仍被槽位使用（${inUse.join("、")}），请先切换槽位后再删除。`);
+      }
+      repos.providers.delete(id);
+      llm.clearCooldown(id);
+      return json({ deleted: true });
+    }
+    if (id && action === "test" && method === "POST") {
       found(repos.providers.get(id));
       const { modelId } = await read(req, z.object({ modelId: name }));
       const report = await llm.probe(id, modelId);
-      return json({ ok: report.ok, steps: report.steps.map(({ name, ok, latencyMs }) => ({ name, ok, latencyMs })) });
+      return json({
+        ok: report.ok,
+        steps: report.steps.map(({ name: stepName, ok, latencyMs, detail }) => ({
+          name: stepName,
+          ok,
+          latencyMs,
+          detail: ok ? undefined : redact(detail).slice(0, 200),
+        })),
+      });
+    }
+    if (id && action === "models") {
+      const provider = found(repos.providers.get(id));
+      if (method === "GET") {
+        const saved = repos.providers.listModels(id);
+        let upstream: Array<{ id: string; supportsVision: boolean }> = [];
+        let upstreamError: string | undefined;
+        const providerHint = Object.hasOwn(PROVIDER_PRESETS, provider.id) ? provider.id : provider.protocol;
+        try {
+          if (llm.listModelInfo) {
+            const list = await llm.listModelInfo(provider, req.signal);
+            upstream = list.slice(0, 200).map((m) => ({
+              id: m.id,
+              supportsVision: modelSupportsVision(providerHint, m.id),
+            }));
+          } else if (llm.listModels) {
+            const ids = await llm.listModels(provider, req.signal);
+            upstream = ids.slice(0, 200).map((modelId) => ({
+              id: modelId,
+              supportsVision: modelSupportsVision(providerHint, modelId),
+            }));
+          } else {
+            upstreamError = "当前运行模式不支持拉取上游模型列表。";
+          }
+        } catch (err) {
+          upstreamError = redact(err instanceof Error ? err.message : String(err)).slice(0, 200);
+        }
+        return json({ saved, upstream, ...(upstreamError ? { upstreamError } : {}) });
+      }
+      if (method === "POST") {
+        const input = await read(req, providerModelInput);
+        const existing = repos.providers.getModel(id, input.modelId);
+        const saved = repos.providers.upsertModel({
+          providerId: id,
+          modelId: input.modelId,
+          displayName: input.displayName ?? existing?.displayName ?? "",
+          protocol: input.protocol !== undefined ? input.protocol : (existing?.protocol ?? null),
+          baseUrl: input.baseUrl !== undefined ? input.baseUrl : (existing?.baseUrl ?? null),
+          supportsVision: input.supportsVision !== undefined ? input.supportsVision : (existing?.supportsVision ?? null),
+          enabled: input.enabled ?? existing?.enabled ?? true,
+        });
+        llm.clearCooldown(id);
+        return json(saved);
+      }
+      if (method === "DELETE") {
+        const { modelId } = await read(req, z.object({ modelId: name }));
+        if (!repos.providers.deleteModel(id, modelId)) throw new ApiError(404, "找不到这条模型配置。");
+        llm.clearCooldown(id);
+        return json({ deleted: true });
+      }
     }
   }
 
@@ -352,8 +472,14 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
   }
 
-  if (resource === "summaries" && !id && method === "PUT") {
+  if (resource === "summaries" && !id && (method === "PUT" || method === "DELETE")) {
     const summaries = available(repos.summaries);
+    if (method === "DELETE") {
+      if (!summaries.delete) throw new ApiError(503, "当前摘要服务不支持清空。");
+      const body = await read(req, z.object({ chatId: integer, threadId: integer.nonnegative().default(0) }));
+      if (!summaries.delete(body.chatId, body.threadId)) throw new ApiError(404, "找不到这条摘要。");
+      return json({ deleted: true });
+    }
     if (!summaries.get || !summaries.upsert) throw new ApiError(503, "当前摘要服务仅支持查看。");
     const { updatedAt, ...body } = await read(req, z.object({
       chatId: integer, threadId: integer.nonnegative(), summary: z.string().trim().min(1).max(32_000),

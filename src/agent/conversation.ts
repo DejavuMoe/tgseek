@@ -12,7 +12,14 @@ import type { Memory, MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
 import { runAgentLoop, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
-import { DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, WHALE_TONES } from "../llm/prompts";
+import {
+  ACTION_TRUTHFULNESS_RULE,
+  DEFAULT_PERSONA,
+  FORMAT_RULES,
+  GROUNDING_RULE,
+  SECURITY_RULES,
+  WHALE_TONES,
+} from "../llm/prompts";
 import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import type { Logger } from "../logger";
 import type { Capability, Scope } from "../scope";
@@ -200,6 +207,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     `- 发言者在这里能让你做的事：${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join("、") || "无"}`,
     `- 本次被唤醒的原因：${WAKE_LABELS[p.wake]}`,
     GROUNDING_RULE,
+    ACTION_TRUTHFULNESS_RULE,
   );
   if (p.isOwnerDm) {
     env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设、本鲸贴纸，并跨群只读巡检。");
@@ -209,7 +217,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
       "- 主人可以跨会话调度：在任何群里都能让你为任意群/频道创建或修改定时任务（job_manage 的 target 直接写 @用户名、t.me 链接、群名或 chat_id）、用 chat_lookup 查会话列表或读主人私聊里刚转发给你的内容、查导出任何会话的聊天记录。",
     );
     env.push(
-      "- 主人让你改名、改自称或调整人设时，用 sys_persona_update 改好（加一条规则用 append），群里私聊都行；主人要求「以后所有群都…」「全局记住…」这类跨群通用的说话准则时，用 memory_save 并传 scope: \"global\"。",
+      "- 主人让你改名、改自称或调整人设时，用 sys_persona_update 改好（加一条规则用 append），群里私聊都行；主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须调用 memory_save 并传 scope: \"global\"（规则类传 category: \"rule\"），不要误存成本群记忆或假装改了群规。",
     );
     if (p.scope.type !== "dm") env.push("- 在群里替主人办跨会话的事时，只回一句执行确认，不要把其他会话或私聊的内容贴出来。");
   }
@@ -236,7 +244,9 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     ].join("\n"),
   );
   if (p.summary?.trim()) {
-    sections.push(`【更早聊过的背景摘要】（下面最近的聊天记录之前发生的事，只作背景参考）\n${p.summary.trim()}`);
+    sections.push(
+      `【更早聊过的背景摘要】（仅作较早话题参考；若与当前工具返回值、群配置或最新消息冲突，一律以当前工具和最新消息为准，切勿依据旧摘要判断你有哪些功能或权限）\n${p.summary.trim()}`,
+    );
   }
   const memoryBlock = sections.join("\n\n");
 

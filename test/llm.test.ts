@@ -6,7 +6,7 @@ import { geminiAdapter } from "../src/llm/adapters/gemini";
 import { cleanSchema, sessionHeaderValue } from "../src/llm/adapters/http";
 import { openAiResponsesAdapter } from "../src/llm/adapters/openai-responses";
 import { openAiAdapter } from "../src/llm/adapters/openai";
-import { MAX_TOOL_ITERATIONS, runAgentLoop, type ToolRunner } from "../src/llm/agent-loop";
+import { looksLikeUnperformedActionClaim, MAX_TOOL_ITERATIONS, runAgentLoop, type ToolRunner } from "../src/llm/agent-loop";
 import { LlmRegistry } from "../src/llm/registry";
 import type { AdapterRequest, LlmMessage, ResolvedTarget } from "../src/llm/types";
 import { FakeLlm, freshRepos, silentLog } from "./helpers";
@@ -59,6 +59,74 @@ describe("agent loop (§5.3)", () => {
     expect(r.llmCalls).toBe(MAX_TOOL_ITERATIONS + 1);
     expect(llm.calls.at(-1)?.toolChoice).toBe("none");
     expect(r.text).toBe("总结");
+  });
+
+  test("catches unperformed action claims without tool calls and forces one corrective retry", async () => {
+    expect(looksLikeUnperformedActionClaim("已经处理好了：广告号已被永久封禁，消息也一并删除了。")).toBe(true);
+    expect(looksLikeUnperformedActionClaim("还没删除，我先帮你查一下。")).toBe(false);
+    const ran: string[] = [];
+    const llm = new FakeLlm((_p, i) => {
+      if (i === 0) return { text: "已经处理好了：Christian 已被永久封禁，消息已删除，规矩也写进群规了。" };
+      if (i === 1) return { toolCalls: [{ id: "c1", name: "noop", argumentsJson: "{}" }] };
+      return { text: "这次真的封禁并写入全局记忆了。" };
+    });
+    const r = await runAgentLoop(llm, {
+      slot: "chat",
+      sessionKey: "s",
+      messages: [{ role: "user", content: "这种是广告 碰见直接封禁 写入全局记忆" }],
+      tools: tools(ran),
+    });
+    expect(ran).toEqual(["noop"]);
+    expect(r.llmCalls).toBe(3);
+    expect(r.text).toBe("这次真的封禁并写入全局记忆了。");
+  });
+
+  test("does not infinite-loop if the model refuses to call tools on the retry", async () => {
+    const llm = new FakeLlm((_p, i) =>
+      i === 0 ? { text: "已经处理好了，已删除。" } : { text: "抱歉，刚才没调工具，目前无法删除。" },
+    );
+    const r = await runAgentLoop(llm, {
+      slot: "chat",
+      sessionKey: "s",
+      messages: [{ role: "user", content: "删掉" }],
+      tools: tools([]),
+    });
+    expect(r.llmCalls).toBe(2);
+    expect(r.text).toBe("抱歉，刚才没调工具，目前无法删除。");
+  });
+
+  test("provider_models overrides protocol and auto-selects OpenCode Go protocol URL", () => {
+    const repos = freshRepos();
+    repos.providers.upsert({
+      id: "opencode-go",
+      protocol: "openai",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      apiKey: "sk-test-key-123456",
+      extraHeaders: {},
+      enabled: true,
+    });
+    repos.providers.upsertModel({
+      providerId: "opencode-go",
+      modelId: "minimax-m2.5",
+      displayName: "MiniMax M2.5",
+      protocol: "anthropic",
+      baseUrl: null,
+      supportsVision: false,
+      enabled: true,
+    });
+    repos.providers.assignSlot({
+      slot: "chat",
+      providerId: "opencode-go",
+      modelId: "minimax-m2.5",
+      temperature: 0.7,
+      maxTokens: 4096,
+      timeoutMs: 30_000,
+    });
+    const registry = new LlmRegistry(repos, silentLog);
+    const resolved = registry.resolve("chat");
+    expect(resolved.provider.protocol).toBe("anthropic");
+    expect(resolved.provider.baseUrl).toBe("https://opencode.ai/inference/go/anthropic");
+    repos.db.close();
   });
 });
 

@@ -82,7 +82,7 @@ export const memorySave = defineTool({
     "记住一条对之后聊天有用的长期事实：群梗、共识，或某位群友的称呼/偏好（传 aboutTgId）。只记良性信息，不记隐私或敏感数据。" +
     "category 默认 fact；只有群里明确定下的规矩、或有人明确要求「记成群规」时才用 rule，不要把闲聊里的说话风格、自己的感想擅自记成群规。" +
     "临时的计划/活动可设 expiresInDays 到期自动失效；pinned 置顶后每次对话都会带上（群里仅管理可置顶，每处最多 5 条）。" +
-    "主人要求「以后所有群都…」「全局记住…」这类跨群通用的说话准则或偏好时，传 scope: \"global\"（仅主人，默认置顶，最多 10 条）。",
+    "主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须传 scope: \"global\"（仅主人，默认置顶，最多 10 条；规则类传 category: \"rule\"）。",
   schema: z.object({
     fact: z.string().trim().min(2).max(300).describe("要记住的事实，一句话，写清主语"),
     aboutTgId: z.number().int().positive().optional().describe("若这条记忆是关于某位成员的，填其数字 tg_id"),

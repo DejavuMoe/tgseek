@@ -29,6 +29,7 @@ function fixture(overrides: Partial<WebAdminDeps> = {}) {
     llm: {
       clearCooldown: (id) => { if (id) cleared.push(id); return 0; },
       cooldowns: () => [{ target: "gateway/chat", until: Date.now() + 10_000 }],
+      listModels: async () => ["gpt-4o", "deepseek-chat"],
       probe: async (providerId, modelId) => ({
         providerId, modelId, ok: true,
         steps: [{ name: "basic_inference", ok: true, latencyMs: 12, detail: "private upstream response" }],
@@ -130,6 +131,36 @@ describe("web admin startup and authentication", () => {
     }
   });
 
+  test("assets ship real UTF-8 Chinese text and never literal \\uXXXX escapes", async () => {
+    // Regression (v0.2.1): String.raw templates + `bun build --compile` served "登录…" verbatim.
+    const { deps } = fixture();
+    const { base } = serve(deps);
+    const literalEscape = /\\u[0-9a-fA-F]{4}/;
+    const bodies: Record<string, string> = {};
+    for (const path of ["/", "/index.html", "/app.css", "/app.js"]) {
+      const response = await fetch(base + path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("charset=utf-8");
+      bodies[path] = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
+      expect(bodies[path]).not.toMatch(literalEscape);
+    }
+    expect(bodies["/"]).toBe(bodies["/index.html"]!);
+    expect(bodies["/"]).toContain("<title>tgseek 管理后台</title>");
+    expect(bodies["/"]).toContain("登录管理后台");
+    expect(bodies["/app.js"]).toContain("模型与供应商");
+    expect(bodies["/app.js"]).toContain("凭据保险箱");
+    // Strict CSP (style-src 'self'): no inline <style>, style attributes, or inline scripts.
+    expect(bodies["/"]).not.toMatch(/<style|style=|<script>/);
+    expect(bodies["/app.js"]).not.toMatch(/\.style\b|"style"|cssText/);
+    // The client source stays escape-free, so its template literal is byte-exact after bundling.
+    expect(bodies["/app.js"]).not.toContain("\\");
+    expect(bodies["/app.css"]).not.toContain("\\");
+    for (const file of ["ui.ts", "ui-script.ts", "ui-styles.ts"]) {
+      const source = await Bun.file(new URL("../src/web-admin/" + file, import.meta.url)).text();
+      expect(source).not.toMatch(/String\.raw\s*`/);
+    }
+  });
+
   test("login, signed session, CSRF, and logout revocation", async () => {
     const { deps } = fixture();
     const { base } = serve(deps);
@@ -214,7 +245,22 @@ describe("web admin management API", () => {
     expect((await browser.call("slots/chat", "PUT", { providerId: "gateway", modelId: "gpt-4o", temperature: 0.5, maxTokens: 2048, timeoutMs: 30_000 })).status).toBe(200);
     const probe = await browser.call("providers/gateway/test", "POST", { modelId: "gpt-4o" });
     expect(await probe.json()).toEqual({ ok: true, steps: [{ name: "basic_inference", ok: true, latencyMs: 12 }] });
-    expect(await (await browser.call("presets")).json()).toMatchObject({ presets: expect.any(Array) });
+    // Custom per-model catalog CRUD + vision override + upstream fetch
+    const upstream = await (await browser.call("providers/gateway/models")).json() as { upstream: Array<{ id: string }> };
+    expect(upstream.upstream.map((m) => m.id)).toEqual(["gpt-4o", "deepseek-chat"]);
+    expect((await browser.call("providers/gateway/models", "POST", {
+      modelId: "minimax/m2.5", displayName: "MiniMax", protocol: "anthropic", supportsVision: true,
+    })).status).toBe(200);
+    expect((await browser.call("slots/chat", "PUT", { providerId: "gateway", modelId: "minimax/m2.5", temperature: 0.5, maxTokens: 2048, timeoutMs: 30_000 })).status).toBe(200);
+    const providersPayload = await (await browser.call("providers")).json() as {
+      providers: Array<{ id: string; models: Array<{ modelId: string; effectiveProtocol: string; effectiveVision: boolean }> }>;
+      slots: Array<{ slot: string; supportsVision: boolean; effectiveProtocol: string }>;
+    };
+    expect(providersPayload.providers[0]!.models[0]).toMatchObject({ modelId: "minimax/m2.5", effectiveProtocol: "anthropic", effectiveVision: true });
+    expect(providersPayload.slots[0]).toMatchObject({ slot: "chat", supportsVision: true, effectiveProtocol: "anthropic" });
+    expect((await browser.call("providers/gateway", "DELETE")).status).toBe(409);
+    expect((await browser.call("providers/gateway/models", "DELETE", { modelId: "minimax/m2.5" })).status).toBe(200);
+    expect(await (await browser.call("presets")).json()).toMatchObject({ presets: expect.any(Array), opencodeGoBaseUrls: expect.any(Object) });
   });
 
   test("persona and memory CRUD, including independent global and chat scopes", async () => {
@@ -243,10 +289,12 @@ describe("web admin management API", () => {
     const { deps, repos } = fixture();
     repos.settings.ensureChat(-10, "group", "测试群");
     const summary = { chatId: -10, threadId: 3, summary: "旧摘要", lastMsgId: 15, msgCount: 12, updatedAt: 10 };
+    let removed = false;
     deps.repos = { ...repos, summaries: {
-      list: () => [summary],
-      get: (chatId, threadId) => chatId === -10 && threadId === 3 ? summary : null,
+      list: () => removed ? [] : [summary],
+      get: (chatId, threadId) => !removed && chatId === -10 && threadId === 3 ? summary : null,
       upsert: (next) => ({ ...next, updatedAt: 11 }),
+      delete: (chatId, threadId) => { if (chatId === -10 && threadId === 3 && !removed) { removed = true; return true; } return false; },
     } };
     const browser = client(serve(deps).base);
     await browser.login();
@@ -256,10 +304,12 @@ describe("web admin management API", () => {
       chats: [{ title: "测试群", scopeKey: "chat:-10" }], acl: [{ capabilities: ["chat"], subjectId: "tg_admin" }],
     });
     expect((await browser.call("acl", "DELETE", acl)).status).toBe(200);
-    expect(await (await browser.call("summaries")).json()).toMatchObject({ editable: true, summaries: [summary] });
+    expect(await (await browser.call("summaries")).json()).toMatchObject({ editable: true, deletable: true, summaries: [summary] });
     expect((await browser.call("summaries", "PUT", { ...summary, summary: "过期编辑", updatedAt: 9 })).status).toBe(409);
     expect(await (await browser.call("summaries", "PUT", { ...summary, summary: "新摘要", lastMsgId: 0 })).json())
       .toMatchObject({ summary: "新摘要", lastMsgId: 15, msgCount: 12, updatedAt: 11 });
+    expect((await browser.call("summaries", "DELETE", { chatId: -10, threadId: 3 })).status).toBe(200);
+    expect((await browser.call("summaries", "DELETE", { chatId: -10, threadId: 3 })).status).toBe(404);
   });
 
   test("jobs list, run, toggle, and expose history and reset persisted state", async () => {
