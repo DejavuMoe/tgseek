@@ -11,13 +11,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Task templates**: Playbooks now declare template metadata (`setup`: default cron, required credentials, form fields). `job_manage action=templates` tells the model which templates exist, what they need and whether a credential is ready, so "enable the GitHub patrol" gets a concrete next step instead of "this task was never created".
 - **Template API**: `GET /api/playbooks` now returns each template's fields, credential candidates and readiness; `POST /api/jobs` creates a playbook job from a template as the owner, with the same parameter, credential, cron-gap and job-cap checks as the chat tool.
 - **Create jobs from templates in the Web Admin**: Automation → Task templates shows readiness and a "Create job" form (target chat, cron, generated fields, authorized credential picker), backed by `POST /api/jobs`.
+- **Compile-time plugin SDK (Schema v11)**: Developers can add tools, task templates, background loops and per-chat storage as extension plugins compiled into the binary. Plugins live in `plugins/<id>/`, are listed in `plugins/index.ts`, import only `@tgseek/sdk`, and run under the same RBAC, scope isolation, read-only egress and write-only vault rules as built-in code. Additive migration `v11` adds `plugin_kv`. Guide: [docs/plugin-sdk.md](docs/plugin-sdk.md); tested example: `examples/plugins/chat-notes`.
+- **Extension plugins in the Web Admin**: System → Extension plugins lists each plugin with its version, what it registered and why it failed to start, with an on/off switch and a JSON config editor. The vault drawer can authorize a credential for a plugin (`plugin:<id>`), and templates provided by plugins appear under Automation → Task templates with the plugin's name.
 
 ### Changed
 
 - `job_manage create kind=playbook` binds the owner's only authorized credential automatically and uses the template's default schedule when none is given.
 - The vault drawer suggests the credential kind required by the selected templates.
 - Playbook parameter errors now read `参数无效：…` (was `playbookParams 无效：…`).
+- Plugin changes in the Web Admin now explain failures: `400 配置无效：…` for a rejected config, `409 插件没有启动：…` when a plugin fails to start.
 - **Web Admin visual redesign**: one design system (`web-admin/src/lib/styles.css`) and shared components (`PageHeader`, `Section`, `Stats`, `Badge`, `Field`, `Tabs`, `Setting`, `Notice`) replace per-page styling. Pages use an inset main panel, aligned stat grids, tables with right-aligned actions and fixed catalog columns, a split chat workspace, and single-column drawer forms; pinned memories list first. The usage chart tooltip is positioned with classes only, and `<svelte:element>` is no longer used, so the bundle ships no inline-style code under the strict CSP.
+
+### Fixed
+
+- A built-in task template switched off under Automation → Task templates no longer disappears from the list, so it can be switched back on.
+
+### Upgrade Notes
+
+- Startup runs additive migration `v11` automatically (`schemaFrom: 10` → `schemaTo: 11`), adding `plugin_kv`. No `.env` changes are required. Custom Docker builds must keep the new `COPY plugins ./plugins` step.
 
 ## [v0.2.2] - 2026-12-07
 

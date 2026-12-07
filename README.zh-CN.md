@@ -71,7 +71,8 @@
 | 插件微内核 | 引入 `cordis` 管理内置插件生命周期（`playbooks-builtin`、`channel-telegram`、`web-admin`），所有扩展编译进单一二进制，支持运行时安全启停且自动回收定时器与监听器，为后续接入 Discord / 飞书等聊天软件打好底座 |
 | 富格式与多模态看图 | 零依赖 Markdown → Telegram HTML 编译器，支持按中文宽度自适应的表格卡片（超过 20 行自动折叠并附 `.md` 内存文件）、`<tg-time>` 本地时间、`<tg-emoji>`、私聊流式草稿预览、受权限校验的交互按钮，以及四协议通用的图片/报错截图识别（限 2 张、4 MB、纯内存不落盘） |
 | 凭据保险箱与巡检 Playbook | `SECRET_ENCRYPTION_KEY` 只放 `.env`、绝不落盘 `/data`，凭据以 AES-256-GCM 加密存库且只写不回显；内置严格只读的 HTTP/GraphQL 连接器与两阶段原子任务状态，首批自带「GitHub 每日情报与安全巡检」（`github-security-watch`，全分页逐项目 Star 表、永久排除项、覆盖缺口显式列出、四态告警研判、失败保留旧基线）与通用 JSON 监控（`http-json-watch`） |
-| 内嵌 Web 管理后台 | 零外部依赖的 Svelte 5 单二进制内嵌中文控制台（默认关闭），通过 `127.0.0.1:8787` 配合反代或 Tailscale 访问，固定令牌/密码登录，提供状态、模型（槽位与多模型目录/协议覆盖）、会话与记忆（全局/分群记忆、L1 摘要编辑与清空、人设、权限）、自动化（定时任务、试跑预览、从任务模板创建任务）、系统（只写凭据保险箱与运行开关）5 个黑白灰浅深色分区 |
+| 内嵌 Web 管理后台 | 零外部依赖的 Svelte 5 单二进制内嵌中文控制台（默认关闭），通过 `127.0.0.1:8787` 配合反代或 Tailscale 访问，固定令牌/密码登录，提供状态、模型（槽位与多模型目录/协议覆盖）、会话与记忆（全局/分群记忆、L1 摘要编辑与清空、人设、权限）、自动化（定时任务、试跑预览、从任务模板创建任务）、系统（只写凭据保险箱、运行开关与扩展插件）5 个黑白灰浅深色分区 |
+| 插件 SDK | 把自己的工具、任务模板、后台循环和按会话隔离的存储写成扩展插件，编译进二进制。插件只能导入 `@tgseek/sdk`，默认关闭，和内置代码一样遵守权限校验、会话隔离、只读联网和只写凭据的规则；在管理后台「系统」页开启和配置。详见 [docs/zh-CN/plugin-sdk.md](docs/zh-CN/plugin-sdk.md) |
 
 ## 安全模型
 
@@ -251,6 +252,8 @@ pnpm 默认不会解析发布不满 24 小时的新版本依赖，也不允许�
 发版：更新 `package.json` 的 `version`，把 `CHANGELOG.md` 的 `[Unreleased]` 整理成 `## [vX.Y.Z] - 日期`（新增 / 变更 / 修复 / 升级说明），提交后推送 `vX.Y.Z` 标签。CI 依次跑测试和冒烟测试，然后发布多架构镜像，最后创建附带单二进制的 GitHub Release。
 
 目录结构与模块边界见 [docs/zh-CN/spec.md §3](docs/zh-CN/spec.md#3-目录结构与模块解耦边界)。
+
+添加扩展插件：放进 `plugins/<id>/` 并在 `plugins/index.ts` 里登记，详见 [docs/zh-CN/plugin-sdk.md](docs/zh-CN/plugin-sdk.md) 和示例 `examples/plugins/chat-notes`。
 
 变更记录见 [docs/zh-CN/CHANGELOG.md](docs/zh-CN/CHANGELOG.md)（英文默认版 [CHANGELOG.md](CHANGELOG.md)）。
 

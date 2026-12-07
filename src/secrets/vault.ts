@@ -5,6 +5,9 @@ import type { PrivacyGuard } from "../privacy";
 
 export const SECRET_NAME_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 
+/** Consumer name of an extension plugin in `allowedPlaybooks` (§8.3); `*` never covers plugins. */
+export const pluginConsumer = (pluginId: string): string => `plugin:${pluginId}`;
+
 export class SecretVaultError extends Error {
   override name = "SecretVaultError";
 }
@@ -84,6 +87,22 @@ export class SecretsVault {
     const allowed = secret.allowedPlaybooks;
     if (!allowed.includes(playbookId) && !allowed.includes("*")) {
       throw new SecretVaultError("Secret is not allowed for this playbook.");
+    }
+    const value = this.decrypt(secret, key);
+    this.protect(value);
+    return { name, kind: secret.kind, value };
+  }
+
+  /**
+   * Decrypts a secret for an extension plugin's own outbound request. Unlike
+   * playbooks, the wildcard does not apply: the owner must list `plugin:<id>`.
+   */
+  resolveForPlugin(name: string, pluginId: string): { name: string; kind: string; value: string } {
+    const key = this.requireKey();
+    const secret = this.repo.get(name);
+    if (!secret) throw new SecretVaultError("Secret not found.");
+    if (!secret.allowedPlaybooks.includes(pluginConsumer(pluginId))) {
+      throw new SecretVaultError("Secret is not allowed for this plugin.");
     }
     const value = this.decrypt(secret, key);
     this.protect(value);

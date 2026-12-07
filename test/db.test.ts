@@ -29,6 +29,7 @@ describe("migrations", () => {
       "model_slots",
       "pending_verifications",
       "plugin_configs",
+      "plugin_kv",
       "provider_models",
       "providers",
       "scheduled_jobs",

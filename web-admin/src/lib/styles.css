@@ -96,6 +96,7 @@ svg { flex-shrink: 0; }
 .grow { flex: 1 1 auto; min-width: 0; }
 .right { text-align: right; }
 .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row.wrap { flex-wrap: wrap; row-gap: 4px; }
 .stack { display: grid; gap: 4px; min-width: 0; }
 code, .code {
   font-family: var(--mono); font-size: 12px; padding: 1px 5px;
@@ -219,6 +220,8 @@ code, .code {
 .switch[aria-checked="true"] { background: var(--fg); }
 .switch[aria-checked="true"]::after { transform: translateX(12px); background: var(--fg-inverse); }
 .switch:disabled { opacity: 0.4; cursor: not-allowed; }
+/* Keeps a row's other controls aligned with rows that end in a switch. */
+.switch-slot { width: 32px; flex-shrink: 0; }
 
 /* ---------- Segmented & tabs ---------- */
 .segmented { display: inline-flex; height: var(--h-sm); padding: 2px; gap: 2px; border-radius: var(--r); background: var(--fill-2); }
@@ -369,6 +372,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .setting-text { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
 .setting-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 500; }
 .setting-desc { color: var(--fg-3); font-size: 13.5px; }
+.setting-desc.warn-fg { color: var(--warn-fg); }
+.setting-desc.danger-fg { color: var(--danger-fg); }
 .setting-control { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .setting.nested { min-height: 60px; padding-left: 52px; background: var(--bg-subtle); }
 .setting.nested + .setting.nested { border-top-color: var(--border); }

@@ -12,11 +12,24 @@ import type { z } from "zod";
 import type { Logger } from "../logger";
 import { FIBER_ACTIVE } from "./context";
 
+/** What an extension plugin registered in its current mount (§8.3). */
+export interface PluginContributions {
+  tools: string[];
+  playbooks: string[];
+  intervals: number;
+}
+
 export interface PluginDefinition<TConfig = unknown> {
   /** Stable id (`channel-telegram`); also the Cordis component name. */
   id: string;
   name: string;
   description: string;
+  /** `builtin` (default) uses the full kernel; `extension` is an SDK plugin from `plugins/`. */
+  kind?: "builtin" | "extension";
+  /** The plugin's own version (extension plugins). */
+  version?: string;
+  /** Live registrations of the current mount, for status views. */
+  contributions?(): PluginContributions;
   /** Mounted by `PluginManager.startDefaults()`. */
   defaultEnabled: boolean;
   /** Validates and fills defaults of the plugin config before every mount. */
@@ -37,6 +50,10 @@ export function definePlugin<TConfig>(def: PluginDefinition<TConfig>): PluginDef
 export interface PluginStatus {
   id: string;
   name: string;
+  description: string;
+  kind: "builtin" | "extension";
+  version?: string;
+  contributes?: PluginContributions;
   /** Requested on (the manager mounted it and has not disposed it). */
   enabled: boolean;
   /** Its fiber is running (applied, all injected services present). */
@@ -138,6 +155,11 @@ export class PluginManager {
     return this.status();
   }
 
+  /** Every definition in the manifest, in order. */
+  definitions(): AnyPluginDefinition[] {
+    return [...this.entries.values()].map((e) => e.def);
+  }
+
   status(): PluginStatus[] {
     return [...this.entries.values()].map((e) => this.statusOf(e));
   }
@@ -164,6 +186,10 @@ export class PluginManager {
     return {
       id: e.def.id,
       name: e.def.name,
+      description: e.def.description,
+      kind: e.def.kind ?? "builtin",
+      ...(e.def.version ? { version: e.def.version } : {}),
+      ...(e.def.contributions ? { contributes: e.def.contributions() } : {}),
       enabled: e.enabled,
       active: e.fiber?.state === FIBER_ACTIVE,
       ...(e.error ? { error: e.error } : {}),

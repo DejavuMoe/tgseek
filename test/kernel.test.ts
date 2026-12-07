@@ -251,7 +251,7 @@ describe("PluginManager lifecycle", () => {
     const manager = new PluginManager(ctx, [resourcefulPlugin(events, ticks)], silentLog);
 
     const status = await manager.enable("res");
-    expect(status).toEqual({ id: "res", name: "Resources", enabled: true, active: true });
+    expect(status).toMatchObject({ id: "res", name: "Resources", kind: "builtin", enabled: true, active: true });
     expect(tools.has("dyn_tool")).toBe(true);
     expect(channels.has("fake")).toBe(true);
     ctx.emit("test/ping" as never);
@@ -269,7 +269,7 @@ describe("PluginManager lifecycle", () => {
     expect(ticks.n).toBe(frozen);
     ctx.emit("test/ping" as never);
     expect(events.filter((e) => e === "ping")).toHaveLength(1);
-    expect(manager.status()).toEqual([{ id: "res", name: "Resources", enabled: false, active: false }]);
+    expect(manager.status()).toMatchObject([{ id: "res", name: "Resources", enabled: false, active: false }]);
   });
 
   test("reload swaps the old fiber's resources for the new config with no leftovers", async () => {
@@ -326,7 +326,7 @@ describe("PluginManager lifecycle", () => {
     await expect(manager.enable("half")).rejects.toThrow("no luck");
     expect(tools.has("half_tool")).toBe(false);
     expect(channels.has("half")).toBe(false);
-    expect(manager.status()).toEqual([{ id: "half", name: "Half", enabled: false, active: false, error: "no luck" }]);
+    expect(manager.status()).toMatchObject([{ id: "half", name: "Half", enabled: false, active: false, error: "no luck" }]);
   });
 
   test("enable is idempotent and concurrent calls are serialized", async () => {
@@ -479,7 +479,7 @@ describe("channel-telegram plugin", () => {
     const manager = createPluginManager(ctx, silentLog);
     const inbound: string[] = [];
     await manager.enable("channel-telegram", { polling: false, runner: false });
-    expect(manager.status().find((p) => p.id === "channel-telegram")).toEqual({ id: "channel-telegram", name: "Telegram", enabled: true, active: true });
+    expect(manager.status().find((p) => p.id === "channel-telegram")).toMatchObject({ id: "channel-telegram", name: "Telegram", enabled: true, active: true });
     const adapter = channels.get("telegram");
     expect(adapter?.port.identity).toMatchObject({ platform: "telegram", id: String(BOT.id), username: BOT.username });
     expect(adapter?.isRunning()).toBe(false);

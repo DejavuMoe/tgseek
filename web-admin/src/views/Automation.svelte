@@ -83,6 +83,8 @@
   }
 
   const disabled = $derived(new Set(pbModule?.config?.disabled ?? []));
+  const builtinTemplates = $derived(playbooks.filter((pb) => !pb.plugin));
+  const pluginTemplates = $derived(playbooks.filter((pb) => pb.plugin));
 
   async function toggleModule(enabled: boolean) {
     try {
@@ -167,7 +169,7 @@
         {#if pbModule}<Switch checked={pbModule.enabled} label="内置任务模板" onchange={toggleModule} />
         {:else}<span class="fg-3">{pluginsAvailable ? "未加载" : "当前运行模式不支持"}</span>{/if}
       </Setting>
-      {#each playbooks as pb (pb.id)}
+      {#each builtinTemplates as pb (pb.id)}
         {@const off = disabled.has(pb.id)}
         <Setting title={pb.title} description={pb.description} nested>
           {#snippet heading()}
@@ -177,12 +179,28 @@
           {#snippet extra()}
             {#if !pb.ready && !off}{#each pb.missing as m (m)}<span class="setting-desc warn-fg">{m}</span>{/each}{/if}
           {/snippet}
-          <button class="btn sm" type="button" disabled={!pbModule?.active || off} onclick={() => (creating = pb)}><Icon name="plus" size={14} />创建任务</button>
+          <button class="btn sm" type="button" disabled={!pb.registered || off} onclick={() => (creating = pb)}><Icon name="plus" size={14} />创建任务</button>
           <Switch checked={!off} disabled={!pbModule?.enabled} label={"启用模板 " + pb.title} onchange={(v) => togglePlaybook(pb.id, v)} />
         </Setting>
       {:else}
         <Setting title="没有已注册的模板" description="启用内置任务模板后，这里会列出可用的模板。" nested />
       {/each}
+      {#if pluginTemplates.length}
+        <Setting title="扩展插件提供的模板" description="随插件一起开关，在“系统 › 扩展插件”里管理。" />
+        {#each pluginTemplates as pb (pb.id)}
+          <Setting title={pb.title} description={pb.description} nested>
+            {#snippet heading()}
+              {pb.title}<Badge mono>{pb.id}</Badge><Badge outline title="由扩展插件提供"><Icon name="box" size={12} />{pb.plugin}</Badge>
+              {#if pb.ready}<Badge tone="ok" dot>可以创建</Badge>{:else}<Badge tone="warn" dot>缺少凭据</Badge>{/if}
+            {/snippet}
+            {#snippet extra()}
+              {#if !pb.ready}{#each pb.missing as m (m)}<span class="setting-desc warn-fg">{m}</span>{/each}{/if}
+            {/snippet}
+            <button class="btn sm" type="button" onclick={() => (creating = pb)}><Icon name="plus" size={14} />创建任务</button>
+            <span class="switch-slot" aria-hidden="true"></span>
+          </Setting>
+        {/each}
+      {/if}
     </div>
   {/if}
 </div>

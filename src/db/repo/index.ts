@@ -4,6 +4,7 @@ import { ActionTokensRepo } from "./action-tokens";
 import { JobsRepo } from "./jobs";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
+import { PluginKvRepo } from "./plugin-kv";
 import { PluginConfigsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
 import { SecretsRepo } from "./secrets";
@@ -29,6 +30,7 @@ export interface Repos {
   taskStates: TaskStatesRepo;
   summaries: ChatSummariesRepo;
   plugins: PluginConfigsRepo;
+  pluginKv: PluginKvRepo;
   actionTokens: ActionTokensRepo;
 }
 
@@ -48,6 +50,7 @@ export function createRepos(db: Db): Repos {
     taskStates: new TaskStatesRepo(db),
     summaries: new ChatSummariesRepo(db),
     plugins: new PluginConfigsRepo(db),
+    pluginKv: new PluginKvRepo(db),
     actionTokens: new ActionTokensRepo(db),
   };
 }

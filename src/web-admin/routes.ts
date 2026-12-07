@@ -10,7 +10,7 @@ import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "..
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import type { LlmRegistry } from "../llm/registry";
 import { log, redact, registerSecret } from "../logger";
-import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
+import { BUILTIN_PLAYBOOKS, describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
 import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
 import { GRANTABLE_CAPABILITIES, isValidScopeKey, ROLE_SUBJECTS, scopeForChatType } from "../scope";
@@ -164,18 +164,60 @@ function maskProvider({ apiKey, extraHeaders, ...provider }: Provider) {
   };
 }
 
-function statusForView({ id, name, enabled, active, error }: PluginStatus, config?: unknown) {
+const INVALID_CONFIG = "invalid config: ";
+const clip = (text: string) => (text.length > 300 ? text.slice(0, 300) + "…" : text);
+
+function statusForView(status: PluginStatus, config?: unknown) {
+  const { id, name, description, kind, version, contributes, enabled, active, error } = status;
   const fields = jsonObject.safeParse(config).data;
-  const editable = id === "channel-telegram"
-    ? { polling: fields?.polling !== false, runner: fields?.runner !== false }
-    : id === "playbooks-builtin"
-      ? { disabled: z.array(z.string()).safeParse(fields?.disabled).data ?? [] }
-      : undefined;
-  return { id, name, enabled, active, config: editable, error: error ? "插件启动失败，请查看服务日志。" : undefined };
+  // Extension configs are plain settings (secrets live in the vault), so the owner edits them whole.
+  const editable = kind === "extension"
+    ? (fields ?? {})
+    : id === "channel-telegram"
+      ? { polling: fields?.polling !== false, runner: fields?.runner !== false }
+      : id === "playbooks-builtin"
+        ? { disabled: z.array(z.string()).safeParse(fields?.disabled).data ?? [] }
+        : undefined;
+  return {
+    id, name, description, kind, version, contributes, enabled, active, config: editable,
+    error: error && !active ? pluginErrorText(error) : undefined,
+  };
+}
+
+function pluginErrorText(error: string): string {
+  return error.startsWith(INVALID_CONFIG)
+    ? "配置无效：" + clip(redact(error.slice(INVALID_CONFIG.length)))
+    : "插件启动失败，请查看服务日志。";
+}
+
+/** Maps a failed enable/reload to a status the page can explain; extension errors keep their (redacted) cause. */
+function pluginChangeError(manager: NonNullable<WebAdminDeps["plugins"]>, id: string, err: unknown): ApiError {
+  const status = manager.status().find((plugin) => plugin.id === id);
+  if (status?.error?.startsWith(INVALID_CONFIG)) return new ApiError(400, pluginErrorText(status.error));
+  const cause = status?.kind === "extension" && err instanceof Error ? clip(redact(err.message)) : "";
+  return new ApiError(409, cause ? "插件没有启动：" + cause : "插件没有启动，请查看服务日志。");
 }
 
 function secretMeta({ name, kind, allowedPlaybooks, updatedAt }: ReturnType<SecretsVault["set"]>) {
   return { name, kind, allowedPlaybooks, updatedAt };
+}
+
+/**
+ * Registered templates, plus built-in ones the owner switched off so they can
+ * be switched back on. Templates from extension plugins name their plugin.
+ */
+function templateViews({ playbooks, secrets, plugins }: WebAdminDeps) {
+  const registered = playbooks.list();
+  const live = new Set(registered.map((def) => def.id));
+  const owners = new Map<string, string>();
+  for (const status of plugins?.status() ?? []) {
+    for (const id of status.contributes?.playbooks ?? []) owners.set(id, status.name);
+  }
+  return [...registered, ...BUILTIN_PLAYBOOKS.filter((def) => !live.has(def.id))].map((def) => ({
+    ...describeTemplate(def, secrets),
+    registered: live.has(def.id),
+    ...(owners.has(def.id) ? { plugin: owners.get(def.id) } : {}),
+  }));
 }
 
 const DAY = 86_400_000;
@@ -315,7 +357,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         });
       }
       case "jobs": return json({ jobs: repos.jobs.list().map((job) => ({ ...job, nextRunAt: jobs.nextRun(job.id) })) });
-      case "playbooks": return json({ playbooks: deps.playbooks.list().map((def) => describeTemplate(def, secrets)) });
+      case "playbooks": return json({ playbooks: templateViews(deps) });
       case "secrets": return json({ configured: secrets.configured, secrets: secrets.list().map(secretMeta) });
     }
   }
@@ -334,9 +376,14 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // Keep persistence in the same order as the live changes.
     const pending = queue.enqueue(id, async () => {
       const current = manager.configOf(id) ?? repos.plugins?.get(id)?.config ?? {};
-      const status = toggle
-        ? toggle.enabled ? await manager.enable(id, current) : await manager.disable(id)
-        : await manager.reload(id, nextConfig);
+      let status: PluginStatus;
+      try {
+        status = toggle
+          ? toggle.enabled ? await manager.enable(id, current) : await manager.disable(id)
+          : await manager.reload(id, nextConfig);
+      } catch (err) {
+        throw pluginChangeError(manager, id, err);
+      }
       const parsed = jsonObject.safeParse(manager.configOf(id) ?? nextConfig ?? current).data ?? {};
       if (deps.onPluginConfigChange) await deps.onPluginConfigChange(id, status.enabled, parsed);
       else repos.plugins?.upsert?.(id, status.enabled, parsed);

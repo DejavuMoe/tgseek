@@ -83,10 +83,17 @@ export interface TemplateSecret {
 export interface Playbook {
   id: string; title: string; description: string; defaultCron: string;
   fields: TemplateField[]; secrets: TemplateSecret[]; ready: boolean; missing: string[];
+  /** False for a built-in template that is switched off. */
+  registered: boolean;
+  /** Name of the extension plugin that provides it. */
+  plugin?: string;
 }
+export interface PluginContributions { tools: string[]; playbooks: string[]; intervals: number }
 export interface PluginView {
-  id: string; name: string; enabled: boolean; active: boolean;
-  config?: { polling?: boolean; runner?: boolean; disabled?: string[] };
+  id: string; name: string; description?: string; kind?: "builtin" | "extension"; version?: string;
+  contributes?: PluginContributions; enabled: boolean; active: boolean;
+  /** Built-ins expose a few known switches; extensions expose their whole config. */
+  config?: Record<string, unknown> & { polling?: boolean; runner?: boolean; disabled?: string[] };
   error?: string;
 }
 export interface Secret { name: string; kind: string; allowedPlaybooks: string[]; updatedAt: number }
