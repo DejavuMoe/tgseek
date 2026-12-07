@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/spec.md)
 
-* **Specification Version**: `v2.0.0` — Phases 1–6 implemented on `master` (see [roadmap.md](roadmap.md))
+* **Specification Version**: `v2.0.0` — Phases 1–6, task templates and the plugin SDK implemented; latest release `v0.3.0` (see [roadmap.md](roadmap.md))
 * **Runtime Stack**: TypeScript + Bun (`bun build --compile` single binary) + `bun:sqlite` (WAL mode)
 * **Toolchain**: Pinned in `mise.toml` via mise (Bun `1.4.5`, pnpm `12.26.0`, Node.js `26.14.0` dev-only)
 * **Container Base**: `jdxcode/mise:<version>-debian` (builder, cross-compiling on `$BUILDPLATFORM`) → `gcr.io/distroless/cc-debian13:nonroot` (runtime, UID `65532`, no shell)
@@ -22,7 +22,7 @@ English | [简体中文](zh-CN/spec.md)
 1. **Minimal Physical Attack Surface**: The runtime container has no `/bin/sh`, no package manager, runs as non-root UID `65532`, and deploys with `read_only: true`, `cap_drop: ALL`, and `no-new-privileges: true`.
 2. **Zero-Trust Prompting**: Authorization never relies on prompt instructions. Every request passes three hard code gates: inbound gate, dynamic tool pruning, and `ToolExecutor` re-verification with trusted context injection.
 3. **Single-File Self-Contained State**: Configuration, provider keys, RBAC rules, user index, archived messages, tiered memory, encrypted secrets, task states, and scheduled jobs live in `/data/bot.sqlite`.
-4. **Additive Schema Evolution**: Schema migrations (`v1`–`v10`) are strictly additive and run automatically at startup. Startup refuses to open a database whose schema version is newer than the binary.
+4. **Additive Schema Evolution**: Schema migrations (`v1`–`v11`) are strictly additive and run automatically at startup. Startup refuses to open a database whose schema version is newer than the binary.
 
 ### 1.3 Delivery Phases
 
@@ -253,5 +253,6 @@ Owner persona updates (`sys_persona_update`) work in both groups and DMs (owner-
 ## 11. Verification & Release Engineering
 
 - **CI Pipeline (`.github/workflows/ci.yml`)**: Runs `pnpm run typecheck`, `pnpm test`, and `bash scripts/smoke.sh` (full Distroless container smoke test against mocked Telegram & LLM upstreams) on every push and PR.
-- **Release Pipeline**: Triggered on `vX.Y.Z` tags; verifies tag matches `package.json`, publishes multi-arch GHCR images (`vX.Y.Z`, `vX.Y`, `latest`, `sha-<commit>`), builds `linux-x64` / `linux-arm64` release tarballs + `SHA256SUMS`, and extracts release notes from `CHANGELOG.md`.
+- **Release Pipeline**: Triggered on `vX.Y.Z` tags; verifies tag matches `package.json` and that the release notes list `compose.yaml` and `.env.example` changes since the previous tag (`scripts/check-release-notes.ts`), publishes multi-arch GHCR images (`vX.Y.Z`, `vX.Y`, `latest`, `sha-<commit>`), builds `linux-x64` / `linux-arm64` release tarballs + `SHA256SUMS`, and extracts release notes from `CHANGELOG.md`.
+- **Release Notes Rule**: Every `## [vX.Y.Z]` section of `CHANGELOG.md` and `docs/zh-CN/CHANGELOG.md` contains `### Configuration Changes` / `### 配置变更`. For `compose.yaml` and `.env.example` it either says "No changes" / "无变更" or shows every changed line (from `git diff <previous tag>`) in a `diff` block. `pnpm run release:check` runs the check before tagging, `test/release-notes.test.ts` keeps the shape of every release from `v0.3.0` on, and the tag CI job fails before publishing when a changed line is missing.
 - **Full Chinese Technical Details**: For granular SQL DDL, prompt templates, and historical Phase 1–6 design rationale, see [docs/zh-CN/spec.md](zh-CN/spec.md).

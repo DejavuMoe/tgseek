@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-08
+
 ### 新增
 
 - **任务模板**：Playbook 现在声明模板元数据（`setup`：默认时间、所需凭据、表单字段）。`job_manage action=templates` 让模型知道有哪些模板、需要什么、凭据是否就绪，用户说「帮我启用 GitHub 巡检」时会得到具体的下一步，而不是「这个任务从未创建过」。
@@ -21,14 +23,26 @@
 - Playbook 参数错误提示改为 `参数无效：…`（原为 `playbookParams 无效：…`）。
 - 管理后台修改插件失败时会说明原因：配置不符合要求返回 `400 配置无效：…`，插件启动失败返回 `409 插件没有启动：…`。
 - **管理后台视觉重做**：统一的设计系统（`web-admin/src/lib/styles.css`）和共用组件（`PageHeader`、`Section`、`Stats`、`Badge`、`Field`、`Tabs`、`Setting`、`Notice`）取代各页面各写各的样式。主区域为内嵌面板，数字卡片网格对齐，表格的操作列右对齐、模型目录列宽固定，会话页为左右分栏工作区，抽屉表单统一单列；置顶记忆排在最前。用量图表的悬停提示只靠 class 定位，并且不再使用 `<svelte:element>`，打包产物在严格 CSP 下不含任何内联样式代码。
+- 更新日志的每个版本都会在「配置变更」里列出 `compose.yaml` 和 `.env.example` 的具体变更行；`pnpm run release:check` 和打标签时的 CI 会对照上一个版本检查。
 
 ### 修复
 
 - 在自动化 → 任务模板里关闭某个内置模板后，它不再从列表消失，可以重新打开。
 
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：只有注释里的镜像标签示例改为本版本，没有新增、删除或改名任何配置项。
+
+```diff
+-# TGSEEK_VERSION=v0.2.2
++# TGSEEK_VERSION=v0.3.0
+```
+
 ### 升级说明
 
-- 启动时会自动执行增量迁移 `v11`（`schemaFrom: 10` → `schemaTo: 11`，新增 `plugin_kv` 表），无需修改 `.env`。自行修改过 Dockerfile 的，需要保留新增的 `COPY plugins ./plugins` 一步。
+- 从 `v0.2.2` 升级时会在启动时自动执行增量迁移 `v11`（`schemaFrom: 10` → `schemaTo: 11`，新增 `plugin_kv` 表）。不需要修改 `.env` 或 `compose.yaml`；要固定到本版本，设置 `TGSEEK_VERSION=v0.3.0`。
+- 自行修改过 `Dockerfile` 的，需要保留新增的 `COPY plugins ./plugins` 一步。
 
 ## [v0.2.2] - 2026-12-07
 

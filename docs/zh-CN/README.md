@@ -21,3 +21,4 @@
 1. **单一事实来源**：硬性工程不变量统一维护在 [AGENTS.md](../../AGENTS.md)，架构与接口契约在 [spec.md](spec.md)，阶段进度与待办在 [roadmap.md](roadmap.md)，避免多处复制粘贴导致漂移。
 2. **中英文同步**：凡涉及用户可见能力、环境变量、数据库迁移或安全边界变更，需在同一 PR 中同步更新英文默认文档与 `zh-CN` 中文文档。
 3. **CI 约束**：根目录 [CHANGELOG.md](../../CHANGELOG.md) 的 `## [vX.Y.Z]` 标题格式供 `.github/workflows/ci.yml` 自动提取发版说明，根目录 [README.md](../../README.md) 会随二进制一并打入 Release 压缩包，请勿破坏其路径与格式。
+4. **每个版本都写配置变更**：中英文变更记录的每个版本段落都要有 `### Configuration Changes` / `### 配置变更`，覆盖 `compose.yaml` 和 `.env.example`：没有改动写「无变更」，有改动把每一行变更放进 `diff` 代码块。`pnpm run release:check` 和打标签时的 CI 会对照上一个标签的 `git diff` 检查。

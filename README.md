@@ -106,7 +106,7 @@ curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.ya
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
 # Edit .env: set TG_BOT_TOKEN, OWNER_TG_ID, OPENCODE_GO_API_KEY, OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.2.2 docker compose up -d
+TGSEEK_VERSION=v0.3.0 docker compose up -d
 docker compose logs -f
 ```
 
@@ -131,12 +131,12 @@ DM the bot as the owner (only the owner has DM access by default):
 
 ```bash
 cp -a ./data ./data.bak-$(date +%Y%m%d)
-TGSEEK_VERSION=v0.2.2 docker compose pull
-TGSEEK_VERSION=v0.2.2 docker compose up -d
+TGSEEK_VERSION=v0.3.0 docker compose pull
+TGSEEK_VERSION=v0.3.0 docker compose up -d
 docker compose logs tgseek | grep '"database ready"'
 ```
 
-SQLite migrations run automatically at startup and are strictly additive. If the database schema is newer than the binary, startup refuses to run to prevent corruption — restore your `./data` backup before rolling back to an older version. See [CHANGELOG.md](CHANGELOG.md) for per-release upgrade notes.
+SQLite migrations run automatically at startup and are strictly additive. If the database schema is newer than the binary, startup refuses to run to prevent corruption — restore your `./data` backup before rolling back to an older version. See [CHANGELOG.md](CHANGELOG.md) for per-release upgrade notes. Before upgrading, read each release's **Configuration Changes** section: it lists every changed line of `compose.yaml` and `.env.example` (or says there are none), so you know what to copy into your own files.
 
 ---
 
@@ -183,8 +183,8 @@ Git tags, GitHub Releases, container tags, and `tgseek --version` all share `vX.
 
 | Tag | Meaning |
 | --- | --- |
-| `v0.2.2` | Immutable release tag (recommended for production) |
-| `v0.2` | Latest patch on that minor line |
+| `v0.3.0` | Immutable release tag (recommended for production) |
+| `v0.3` | Latest patch on that minor line |
 | `latest` | Latest stable release |
 | `edge` | Latest build from `master` (unreleased) |
 | `sha-<commit>` | Exact commit build |
@@ -214,6 +214,8 @@ DATA_DIR=./data pnpm run dev      # requires .env
 pnpm run build                    # compile single binary -> ./dist/tgseek
 pnpm run smoke                    # Linux + Docker: end-to-end Distroless smoke test
 ```
+
+To cut a release: set `version` in `package.json`, turn `[Unreleased]` in both changelogs into `## [vX.Y.Z] - date` (Added / Changed / Fixed / Configuration Changes / Upgrade Notes), run `pnpm run release:check`, commit, and push the `vX.Y.Z` tag. **Configuration Changes** must cover `compose.yaml` and `.env.example`: "No changes", or every changed line in a `diff` block. The tag build runs the same check against the previous tag and stops before publishing if it fails.
 
 To add an extension plugin, put it in `plugins/<id>/` and list it in `plugins/index.ts`; see [docs/plugin-sdk.md](docs/plugin-sdk.md) and the example in `examples/plugins/chat-notes`.
 

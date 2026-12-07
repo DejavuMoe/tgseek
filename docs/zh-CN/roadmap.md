@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 分支 · 已发布 `v0.2.2`（Phase 1–6 + 实战优化与 Svelte 5 控制台）· 未发布：任务模板、管理后台重设计、编译期插件 SDK · 数据库 Schema `v11`
+> **当前基线**：`master` 分支 · 已发布 `v0.3.0`（Phase 1–6、任务模板、管理后台重设计、编译期插件 SDK）· 数据库 Schema `v11`
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（500 通过 / 0 失败，31 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（507 通过 / 0 失败，32 个测试文件）· `pnpm run release:check`· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
 
 ---
 
@@ -18,7 +18,8 @@
 | **Phase 4** | Cordis 插件微内核（`cordis`）、平台无关对话核心、Markdown AST → Telegram HTML 编译器、CJK 三档自适应表格、`<tg-time>`/`<tg-emoji>`、流式草稿、受控交互按钮、四协议多模态视觉 | `v6` | **已发布（`v0.2.1`）** | PR #1 (`5f4ab1d`) |
 | **Phase 5** | 只写不回显 AES-256-GCM 凭据保险箱（密钥仅放 `.env`）、Per-Task 原子状态（`task_states`/`task_runs`）、协议级只读 HTTP/GraphQL/GitHub/漏洞库连接器、三段式 Hybrid Playbook（`github-security-watch`、`http-json-watch`） | `v7` | **已发布（`v0.2.1`）** | PR #2 (`c48fb0b`) |
 | **Phase 6** | 四层分层记忆 v3（仅主人可管的全局记忆 `scope="global"`、L1 滚动对话摘要、L2 每日自动整理去重）、主人群内/私聊人设热改、交互令牌持久化、零外部 CDN 内嵌 Web 管理后台（`web-admin` 插件，6 个视图） | `v8`–`v9` | **已发布（`v0.2.1`）** | PR #3 (`592456b`) |
-| **插件 SDK** | 编译期扩展插件（`@tgseek/sdk`）：工具、任务模板、后台循环和按会话隔离的存储，受核心 RBAC、只读出站和只写凭据保险箱约束；管理后台可管理 | `v11` | **已实现（未发布）** | [plugin-sdk.md](plugin-sdk.md) |
+| **模板与控制台** | Playbook 作为任务模板（就绪状态、凭据绑定、默认时间）及模板接口；基于统一设计系统重做的管理后台 | `v10` | **已发布（`v0.3.0`）** | PR #5 (`734212d`)、PR #6 (`07e32e1`) |
+| **插件 SDK** | 编译期扩展插件（`@tgseek/sdk`）：工具、任务模板、后台循环和按会话隔离的存储，受核心 RBAC、只读出站和只写凭据保险箱约束；管理后台可管理 | `v11` | **已发布（`v0.3.0`）** | PR #7 (`a5cc589`)、[plugin-sdk.md](plugin-sdk.md) |
 
 ---
 
@@ -54,7 +55,12 @@
 - [x] L1 `RollingSummaryService`（每满 40 条自动滚入）与 L2 每日 `consolidateMemories` 自动整理去重
 - [x] 交互令牌持久化与零外部 CDN 内嵌 `web-admin` 插件（回环/反代护栏、登录/CSRF/CSP/5次锁定、6 个管理视图）
 
-### 编译期插件 SDK
+### 任务模板与管理后台重设计（PR #5 · `734212d`、PR #6 · `07e32e1`）
+- [x] Playbook 模板元数据（`setup`：默认时间、所需凭据、表单字段），`describeTemplate` 就绪状态，`job_manage action=templates`，自动绑定凭据
+- [x] 模板接口（`GET /api/playbooks`、`POST /api/jobs`）与管理后台「创建任务」表单
+- [x] 管理后台重设计：统一设计系统与共用组件；打包产物不含内联样式代码，符合严格 CSP
+
+### 编译期插件 SDK（PR #7 · `a5cc589`）
 - [x] 迁移 `v11`（`plugin_kv`）与 `PluginKvRepo`
 - [x] `@tgseek/sdk`（`src/sdk/`）：`definePlugin`、`defineTool`、`definePlaybook`，以及 `PluginApi` 门面（工具、Playbook、`every`、存储、带保险箱 `auth` 的只读 HTTP）
 - [x] 扩展插件以 `kind: "extension"` 经 `PluginManager` 挂载（默认关闭、后进先出撤销、`status()` 显示注册内容），在 `plugins/index.ts` 登记；扩展插件失败不会让机器人停止
@@ -66,7 +72,8 @@
 ### 文档与 AI-Native 工程规范
 - [x] 根目录统一 `AGENTS.md` + `CLAUDE.md` 索引
 - [x] 中英文双语文档结构（默认英文在根目录与 `docs/`，简体中文在 `README.zh-CN.md` 与 `docs/zh-CN/`）
-- [x] 结构化路线图与覆盖 Phase 1–6 的 VPS 验收测试清单
+- [x] 结构化路线图与覆盖 Phase 1–6 及插件 SDK 的 VPS 验收测试清单
+- [x] 更新日志规则：每个版本都要列出 `compose.yaml` 和 `.env.example` 的变更（具体 diff 或「无变更」），由 `pnpm run release:check`、`test/release-notes.test.ts` 和打标签时的 CI 检查
 
 ---
 
@@ -74,10 +81,11 @@
 
 在更新 `package.json` 版本号并推送正式标签前：
 
-- [ ] 与维护者确认目标发版版本号（例如 `v0.3.0` / `v1.0.0` / `v2.0.0`）
-- [ ] 在 VPS 上按 [上线测试清单](manual-test.md) 完成验收（重点覆盖第 15–17 节：多模态视觉、Playbook、全局记忆与 Web 管理后台）
-- [ ] 将 [CHANGELOG.md](../../CHANGELOG.md)（及中文版）中的 `[Unreleased]` 整理为 `## [vX.Y.Z] - YYYY-MM-DD` 并补齐升级说明（`schemaFrom: 10` → `schemaTo: 11`）
-- [ ] 更新 `package.json` `version` 并推送对应 `vX.Y.Z` 标签，由 CI 自动发布多架构镜像与 GitHub Release
+- [ ] 与维护者确认目标版本号
+- [ ] 在 VPS 上按 [上线测试清单](manual-test.md) 验收本次发版涉及的部分
+- [ ] 将中英文变更记录的 `[Unreleased]` 整理为 `## [vX.Y.Z] - YYYY-MM-DD`：新增 / 变更 / 修复、**配置变更**（`compose.yaml` 与 `.env.example`：写「无变更」，或把每一行变更放进 `diff` 代码块）、升级说明（数据库有迁移时写明 `schemaFrom` → `schemaTo`）
+- [ ] 更新 `package.json` 的 `version`、`.env.example` 和 README 里的 `TGSEEK_VERSION` 示例，以及路线图基线
+- [ ] 运行 `pnpm run release:check`，再推送对应的 `vX.Y.Z` 标签；CI 会对照上一个标签复查更新日志，通过后才发布镜像和 GitHub Release
 
 ---
 
