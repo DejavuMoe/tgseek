@@ -18,6 +18,11 @@
 - **四协议多模态视觉输入（Phase 4 · §12.2.3）**：
   - `LlmMessage` 用户消息扩展支持 `LlmContentPart[]`（文本 + Base64 图片），`openai`、`openai-responses`、`anthropic`、`gemini` 四协议适配器统一支持视觉输入。
   - `src/llm/presets.ts` 新增 `defaultVision` 与 `modelSupportsVision()` 能力判定；新增内存内安全拉图模块 `src/bot/media.ts`（单轮最多 2 张、单张上限 4 MB 流式截断、JPEG/PNG/WebP 魔数校验、绝不写盘、非视觉模型零下载并优雅提示），并接入对话处理链路。
+- **三段式 Hybrid Playbook 引擎与首批内置 Playbook（Phase 5 · §12.3.3 / §12.3.4）**：
+  - 新增 `src/playbooks/`：`PlaybookDefinition` / `PlaybookRegistry` / `PlaybookRunner`，按「确定性采集 → 受控 LLM 研判 → 确定性渲染投递」执行；参数与 `nextState` 均经 Zod 校验，报告送达后才在单事务内提交 `task_states`，任何失败（凭据缺失、认证失败、分页截断、投递失败）只写 `task_runs` 失败记录并向目标会话发简短失败说明，保留旧基线；报告底部附「导出完整 Markdown / 立即重跑」短令牌按钮。
+  - `github-security-watch`：全分页仓库列表与永久排除、全量 Star 明细表（含 0 变化与合计，>20 仓库折叠并附完整 `.md` 内存附件）、增量未读通知 / Issues / PR / Dependabot / Code Scanning / Secret Scanning，403/404/未启用一律归入「覆盖缺口」；对新增或未研判的 Dependabot 告警以 `planner` 槽位跑只读工具循环（`gh_read_repo_file`、`advisory_lookup`），输出四态结论并区分已确认事实与待核实结论；`trackedItems` 记录已解决 / 已合并 / 已关闭状态避免重复待办。
+  - `http-json-watch`：声明式只读 JSON 接口监控（`url`、`itemsPath`、`idField`、`watchFields`、可选只读凭据），无变化时跳过，变化报告可选 `planner` 摘要。
+  - 新增 `playbooks-builtin` Cordis 插件；`job_manage` 支持 `kind=playbook`（`playbookId`、`playbookParams`，仅主人可绑定 `secretName`，绑定凭据的任务只有主人能改参数）；`JobRunner` 委托 `PlaybookRunner`（Playbook 单次执行上限 15 分钟）；启动时构建 `SecretsVault`（预载脱敏）、共享 `WebFetcher` 代理与 SSRF 策略的 `ReadOnlyHttpClient`，并注册 `sys_secret_manage`；每日维护清理 90 天前的 `task_runs`。`.env.example` 新增 `SECRET_ENCRYPTION_KEY`。
 
 ## [v0.2.0] - 2026-12-07
 

@@ -7,6 +7,7 @@ import { StickerService } from "./bot/stickers";
 import { VerificationService } from "./bot/verification";
 import { VerifyPool } from "./bot/verify-pool";
 import { ChannelRegistry } from "./channels/registry";
+import { ReadOnlyHttpClient } from "./connectors";
 import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
 import { closeDatabase, openDatabase } from "./db/client";
 import { migrate } from "./db/migrations";
@@ -17,12 +18,15 @@ import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
+import { PlaybookRegistry, PlaybookRunner } from "./playbooks";
 import { createPluginManager } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
 import { HEARTBEAT_FILE, HEARTBEAT_MS } from "./scheduler/runner";
+import { SecretsVault } from "./secrets";
 import { createToolExecutor } from "./tools";
+import { createSecretManageTool } from "./tools/secrets";
 import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
@@ -98,13 +102,26 @@ async function main(): Promise<void> {
     bridge = new SocksBridge({ socks: proxy.socks, log: log.child({ mod: "proxy" }) });
     await bridge.start();
   }
-  const web = new WebFetcher({
+  const outbound = {
     proxy: bridge ? bridge.fetchProxy : proxy?.kind === "http" ? { url: proxy.url, respectNoProxy: false } : undefined,
     remoteDns: proxy?.kind === "socks" && proxy.socks.remoteDns,
     directAccess: config.web.directAccess,
-    redact: (text) => privacy.hideServerDetails(text),
-    explainProxyError: bridge ? (url) => bridge?.explain(url) : undefined,
+    redact: (text: string) => privacy.hideServerDetails(text),
+    explainProxyError: bridge ? (url: URL) => bridge?.explain(url) : undefined,
+  };
+  const web = new WebFetcher(outbound);
+  // Playbook connectors share the fetcher's SSRF policy, proxy egress and redaction (§12.3.3).
+  const http = new ReadOnlyHttpClient({
+    ...(outbound.proxy ? { proxy: outbound.proxy, remoteDns: outbound.remoteDns } : {}),
+    directAccess: outbound.directAccess,
+    redact: outbound.redact,
+    ...(outbound.explainProxyError ? { explainProxyError: outbound.explainProxyError } : {}),
   });
+
+  // ---- secrets vault (§12.3.1): the key lives only in the environment ----------------
+  const secrets = new SecretsVault(repos.secrets, { encryptionKey: config.secrets.encryptionKey, privacy });
+  const preloaded = secrets.preloadRedaction();
+  log.info("secrets vault", { configured: secrets.configured, stored: preloaded.loaded + preloaded.failed, undecryptable: preloaded.failed || undefined });
   log.info("web access", {
     proxy: proxy ? (proxy.kind === "socks" ? `${proxy.socks.remoteDns ? "socks5h" : "socks5"}://${proxy.socks.host}:${proxy.socks.port}` : new URL(proxy.url).host) : "none",
     proxied: proxy ? "web_fetch_clean, web push and agent jobs" : undefined,
@@ -135,6 +152,8 @@ async function main(): Promise<void> {
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }));
   const stickers = new StickerService(repos, port, log.child({ mod: "stickers" }));
   const executor = createToolExecutor(log.child({ mod: "tools" }));
+  executor.register(createSecretManageTool(secrets));
+  const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), () => identity.id);
@@ -164,9 +183,25 @@ async function main(): Promise<void> {
     web,
     privacy,
     tools: executor,
+    secrets,
+    playbooks,
     ownerId: config.ownerId,
     timeZone: config.timeZone,
   };
+  const actions = new ActionTokenStore();
+  const playbookRunner = new PlaybookRunner({
+    registry: playbooks,
+    taskStates: repos.taskStates,
+    port,
+    llm,
+    http,
+    vault: secrets,
+    actions,
+    jobs: scheduler,
+    timeZone: config.timeZone,
+    ownerId: config.ownerId,
+    log: log.child({ mod: "playbooks" }),
+  });
   const jobRunner = new JobRunner({
     repos,
     port,
@@ -180,6 +215,8 @@ async function main(): Promise<void> {
     timeZone: config.timeZone,
     ownerId: config.ownerId,
     log: log.child({ mod: "job-runner" }),
+    playbooks: playbookRunner,
+    playbookRegistry: playbooks,
   });
 
   const rateLimiter = new ChatRateLimiter({
@@ -187,7 +224,6 @@ async function main(): Promise<void> {
     userPerMin: config.rateLimit.userPerMin,
     ownerId: config.ownerId,
   });
-  const actions = new ActionTokenStore();
 
   // ---- kernel: core services on the root context, channels as plugins (§12.2.1) ----
   const channels = new ChannelRegistry(log.child({ mod: "channels" }));
@@ -204,6 +240,8 @@ async function main(): Promise<void> {
       scheduler,
       tasks,
       log,
+      secrets,
+      playbooks,
     },
     log,
   );
