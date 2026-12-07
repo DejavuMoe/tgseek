@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { loadConfig } from "../src/config";
 import { openDatabase } from "../src/db/client";
-import { MIGRATIONS, migrate } from "../src/db/migrations";
+import { LATEST_SCHEMA_VERSION, MIGRATIONS, migrate } from "../src/db/migrations";
 import type { Repos } from "../src/db/repo";
 import type { CommitSuccessInput } from "../src/db/repo/task-states";
 import { redact } from "../src/logger";
@@ -28,12 +28,12 @@ test("v7 preserves v6 jobs and creates the vault and task tables", () => {
     db.run(`INSERT INTO scheduled_jobs
       (id, scope_key, job_kind, instruction_prompt, allowed_tools_json, target_chat_id, created_by, created_at, state_json)
       VALUES ('old', 'dm:1', 'agent', 'keep', '[]', 1, 1, 0, '{"old":true}')`);
-    expect(migrate(db)).toEqual({ from: 6, to: 7 });
+    expect(migrate(db)).toEqual({ from: 6, to: LATEST_SCHEMA_VERSION });
     expect(db.query("SELECT id, playbook_id, state_json FROM scheduled_jobs").all())
       .toEqual([{ id: "old", playbook_id: null, state_json: '{"old":true}' }]);
     expect(db.query("SELECT name FROM sqlite_master WHERE name IN ('secrets', 'task_states', 'task_runs') ORDER BY name").all())
       .toEqual([{ name: "secrets" }, { name: "task_runs" }, { name: "task_states" }]);
-    expect(migrate(db)).toEqual({ from: 7, to: 7 });
+    expect(migrate(db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
   } finally {
     db.close();
   }

@@ -6,7 +6,11 @@ import { defineTool, ToolError, type ToolContext } from "./types";
 export const MAX_MEMORIES_PER_SCOPE = 2000;
 /** Pinned memories are injected into every prompt of the scope, so they are capped. */
 export const MAX_PINNED_PER_SCOPE = 5;
+/** Global (owner-wide) pinned memories are injected into every chat, so they get their own cap. */
+export const MAX_GLOBAL_PINNED = 10;
+export const GLOBAL_MEMORY_SCOPE = "global";
 const DAY_MS = 86_400_000;
+const GLOBAL_OWNER_ONLY = "只有主人可以管理全局记忆。";
 
 const CATEGORY_HELP = "类别：fact 事实（默认）、preference 偏好、rule 群规/约定、event 有时效的事件或计划";
 
@@ -25,9 +29,22 @@ function view(ctx: ToolContext, m: Memory) {
   };
 }
 
+const ScopeParam = z
+  .enum(["current", "global"])
+  .default("current")
+  .describe("current = 当前这个群/私聊（默认）；global = 主人设定的全局约定，所有群和私聊都生效（仅主人可用）");
+
+/** Memory scope key for a tool call: the trusted current scope, or `global` for the owner only. */
+function scopeKeyOf(ctx: ToolContext, scope: "current" | "global"): string {
+  if (scope !== "global") return ctx.scope.key;
+  if (!ctx.caller.isOwner) throw new ToolError(GLOBAL_OWNER_ONLY);
+  return GLOBAL_MEMORY_SCOPE;
+}
+
 /** Group memories need mod; in a private chat the user manages their own memories. */
 function canManage(ctx: ToolContext): boolean {
   return (
+    ctx.caller.isOwner ||
     ctx.caller.caps.has("mod") ||
     ctx.caller.caps.has("system") ||
     (ctx.scope.type === "dm" && ctx.caller.id !== null && ctx.scope.key === `dm:${ctx.caller.id}`)
@@ -35,18 +52,26 @@ function canManage(ctx: ToolContext): boolean {
 }
 
 /** Pinning in a group is mod-only so members cannot push text into every prompt; in a DM it is the user's own. */
-function assertCanPin(ctx: ToolContext): void {
+function assertCanPin(ctx: ToolContext, scopeKey: string): void {
+  if (scopeKey === GLOBAL_MEMORY_SCOPE) return; // already owner-checked by scopeKeyOf
   if (!canManage(ctx)) throw new ToolError("只有群管理（mod）可以置顶群记忆；普通成员可以保存不置顶的记忆。");
 }
 
-function assertPinRoom(ctx: ToolContext, excludeId?: number): void {
+function assertPinRoom(ctx: ToolContext, scopeKey: string, excludeId?: number): void {
   const { memories } = ctx.services.repos;
-  let n = memories.countPinned(ctx.scope.key);
-  if (excludeId !== undefined && memories.get(ctx.scope.key, excludeId)?.pinned) n -= 1;
+  let n = memories.countPinned(scopeKey);
+  if (excludeId !== undefined && memories.get(scopeKey, excludeId)?.pinned) n -= 1;
+  if (scopeKey === GLOBAL_MEMORY_SCOPE) {
+    if (n >= MAX_GLOBAL_PINNED) throw new ToolError(`全局约定最多 ${MAX_GLOBAL_PINNED} 条，请先删除或合并一条。`);
+    return;
+  }
   if (n >= MAX_PINNED_PER_SCOPE) {
-    throw new ToolError(`本会话的置顶记忆已达上限 ${MAX_PINNED_PER_SCOPE} 条，请先取消置顶或删除一条。`);
+    throw new ToolError(`这里的置顶记忆已达上限 ${MAX_PINNED_PER_SCOPE} 条，请先取消置顶或删除一条。`);
   }
 }
+
+const notFound = (scopeKey: string) =>
+  new ToolError(scopeKey === GLOBAL_MEMORY_SCOPE ? "全局约定里没有这条记忆。" : "这里没有这条记忆。");
 
 const Category = z.enum(MEMORY_CATEGORIES);
 const ExpiresInDays = z.number().int().min(1).max(365);
@@ -54,79 +79,87 @@ const ExpiresInDays = z.number().int().min(1).max(365);
 export const memorySave = defineTool({
   name: "memory_save",
   description:
-    "记住一条关于当前会话的长期事实：群梗、共识、约定，或某位群友的称呼/偏好（传 aboutTgId）。只记录良性、对之后聊天有用的信息，不记录隐私或敏感数据。临时的计划/活动可设 expiresInDays 到期自动失效；pinned 置顶后每次对话都会带上（群里仅管理可置顶，每个会话最多 5 条）。",
+    "记住一条对之后聊天有用的长期事实：群梗、共识，或某位群友的称呼/偏好（传 aboutTgId）。只记良性信息，不记隐私或敏感数据。" +
+    "category 默认 fact；只有群里明确定下的规矩、或有人明确要求「记成群规」时才用 rule，不要把闲聊里的说话风格、自己的感想擅自记成群规。" +
+    "临时的计划/活动可设 expiresInDays 到期自动失效；pinned 置顶后每次对话都会带上（群里仅管理可置顶，每处最多 5 条）。" +
+    "主人要求「以后所有群都…」「全局记住…」这类跨群通用的说话准则或偏好时，传 scope: \"global\"（仅主人，默认置顶，最多 10 条）。",
   schema: z.object({
     fact: z.string().trim().min(2).max(300).describe("要记住的事实，一句话，写清主语"),
     aboutTgId: z.number().int().positive().optional().describe("若这条记忆是关于某位成员的，填其数字 tg_id"),
     category: Category.optional().describe(CATEGORY_HELP),
     pinned: z.boolean().optional().describe("置顶：每次对话都注入（群里仅管理可用）"),
     expiresInDays: ExpiresInDays.optional().describe("多少天后过期（1–365），适合临时活动或计划；不填则长期有效"),
+    scope: ScopeParam,
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
   async execute(args, ctx) {
     const { repos } = ctx.services;
-    const scopeKey = ctx.scope.key;
-    if (args.pinned) assertCanPin(ctx);
+    const scopeKey = scopeKeyOf(ctx, args.scope);
+    const pinned = args.pinned ?? scopeKey === GLOBAL_MEMORY_SCOPE;
+    if (pinned) assertCanPin(ctx, scopeKey);
     const existing = repos.memories.findDuplicate(scopeKey, args.fact);
     if (existing) return { ok: true, deduplicated: true, memory: view(ctx, existing) };
     if (repos.memories.countByScope(scopeKey) >= MAX_MEMORIES_PER_SCOPE) {
-      throw new ToolError(`本会话的记忆已达上限 ${MAX_MEMORIES_PER_SCOPE} 条，请先删除过时的记忆。`);
+      throw new ToolError(`这里的记忆已达上限 ${MAX_MEMORIES_PER_SCOPE} 条，请先删除过时的记忆。`);
     }
-    if (args.pinned) assertPinRoom(ctx);
+    if (pinned) assertPinRoom(ctx, scopeKey);
     const saved = repos.memories.save({
       scopeKey,
       targetUserId: args.aboutTgId ?? null,
       fact: args.fact,
       createdBy: ctx.caller.id ?? ctx.services.ownerId,
       category: args.category ?? "fact",
-      pinned: args.pinned ?? false,
+      pinned,
       expiresAt: args.expiresInDays ? Date.now() + args.expiresInDays * DAY_MS : null,
     });
-    return { ok: true, memory: view(ctx, saved) };
+    return { ok: true, global: scopeKey === GLOBAL_MEMORY_SCOPE || undefined, memory: view(ctx, saved) };
   },
 });
 
 export const memorySearch = defineTool({
   name: "memory_search",
-  description: "按关键词检索当前会话的长期记忆（多个关键词用空格分隔）。",
+  description: "按关键词检索这里的长期记忆（多个关键词用空格分隔）；主人可传 scope: \"global\" 检索全局约定。",
   schema: z.object({
     keyword: z.string().trim().min(1).max(50).describe("关键词，例如人名、话题"),
     limit: z.number().int().min(1).max(20).default(8),
+    scope: ScopeParam,
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
   async execute(args, ctx) {
-    const hits = ctx.services.repos.memories.search(ctx.scope.key, args.keyword, args.limit);
+    const hits = ctx.services.repos.memories.search(scopeKeyOf(ctx, args.scope), args.keyword, args.limit);
     return { count: hits.length, memories: hits.map((m) => view(ctx, m)) };
   },
 });
 
 export const memoryList = defineTool({
   name: "memory_list",
-  description: "列出当前会话的长期记忆（最新在前），可按类别、是否置顶、关于哪位成员筛选。",
+  description: "列出这里的长期记忆（最新在前），可按类别、是否置顶、关于哪位成员筛选；主人可传 scope: \"global\" 查看全局约定。",
   schema: z.object({
     category: Category.optional().describe(CATEGORY_HELP),
     pinnedOnly: z.boolean().optional().describe("只看置顶记忆"),
     aboutTgId: z.number().int().positive().optional().describe("只看关于这位成员（数字 tg_id）的记忆"),
     limit: z.number().int().min(1).max(30).default(15),
+    scope: ScopeParam,
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
   async execute(args, ctx) {
     const { memories } = ctx.services.repos;
-    const list = memories.listFiltered(ctx.scope.key, {
+    const scopeKey = scopeKeyOf(ctx, args.scope);
+    const list = memories.listFiltered(scopeKey, {
       category: args.category,
       pinnedOnly: args.pinnedOnly,
       targetUserId: args.aboutTgId,
       limit: args.limit,
     });
     return {
-      total: memories.countByScope(ctx.scope.key),
-      pinned: memories.countPinned(ctx.scope.key),
+      total: memories.countByScope(scopeKey),
+      pinned: memories.countPinned(scopeKey),
       count: list.length,
       memories: list.map((m) => view(ctx, m)),
     };
@@ -135,7 +168,7 @@ export const memoryList = defineTool({
 
 export const memoryUpdate = defineTool({
   name: "memory_update",
-  description: "按 id 修改当前会话的一条记忆：改写内容、类别、置顶状态或有效期（每个会话最多 5 条置顶）。",
+  description: "按 id 修改这里的一条记忆：改写内容、类别、置顶状态或有效期（每处最多 5 条置顶）；主人可传 scope: \"global\" 修改全局约定。",
   schema: z.object({
     memoryId: z.number().int().positive().describe("记忆 id"),
     fact: z.string().trim().min(2).max(300).optional().describe("新的内容"),
@@ -143,6 +176,7 @@ export const memoryUpdate = defineTool({
     pinned: z.boolean().optional().describe("true 置顶 / false 取消置顶"),
     expiresInDays: ExpiresInDays.optional().describe("从现在起多少天后过期（1–365）"),
     clearExpiry: z.boolean().optional().describe("true 表示改为长期有效"),
+    scope: ScopeParam,
   }),
   anyOf: ["mod", "system", "chat"],
   scopes: ["chat", "dm"],
@@ -150,9 +184,9 @@ export const memoryUpdate = defineTool({
   visible: canManage,
   async execute(args, ctx) {
     const { repos } = ctx.services;
-    const scopeKey = ctx.scope.key;
+    const scopeKey = scopeKeyOf(ctx, args.scope);
     const m = repos.memories.get(scopeKey, args.memoryId);
-    if (!m) throw new ToolError("当前会话中不存在该记忆。");
+    if (!m) throw notFound(scopeKey);
     if (args.expiresInDays !== undefined && args.clearExpiry) throw new ToolError("expiresInDays 和 clearExpiry 不能同时使用。");
     if (args.fact === undefined && args.category === undefined && args.pinned === undefined && args.expiresInDays === undefined && !args.clearExpiry) {
       throw new ToolError("没有要修改的字段。");
@@ -161,31 +195,32 @@ export const memoryUpdate = defineTool({
       const dup = repos.memories.findDuplicate(scopeKey, args.fact);
       if (dup && dup.id !== m.id) throw new ToolError(`已有相同内容的记忆 #${dup.id}，可以直接删除本条。`);
     }
-    if (args.pinned && !m.pinned) assertPinRoom(ctx, m.id);
+    if (args.pinned && !m.pinned) assertPinRoom(ctx, scopeKey, m.id);
     const updated = repos.memories.update(scopeKey, m.id, {
       fact: args.fact,
       category: args.category as MemoryCategory | undefined,
       pinned: args.pinned,
       expiresAt: args.clearExpiry ? null : args.expiresInDays ? Date.now() + args.expiresInDays * DAY_MS : undefined,
     });
-    if (!updated) throw new ToolError("当前会话中不存在该记忆。");
+    if (!updated) throw notFound(scopeKey);
     return { ok: true, before: view(ctx, m), memory: view(ctx, updated) };
   },
 });
 
 export const memoryDelete = defineTool({
   name: "memory_delete",
-  description: "按 id 删除当前会话中错误或过时的一条记忆。",
-  schema: z.object({ memoryId: z.number().int().positive().describe("记忆 id") }),
+  description: "按 id 删除这里错误或过时的一条记忆；主人可传 scope: \"global\" 删除全局约定。",
+  schema: z.object({ memoryId: z.number().int().positive().describe("记忆 id"), scope: ScopeParam }),
   anyOf: ["mod", "system", "chat"],
   scopes: ["chat", "dm"],
   phase: 1,
   visible: canManage,
   async execute(args, ctx) {
     const { repos } = ctx.services;
-    const m = repos.memories.get(ctx.scope.key, args.memoryId);
-    if (!m) throw new ToolError("当前会话中不存在该记忆。");
-    repos.memories.delete(ctx.scope.key, args.memoryId);
+    const scopeKey = scopeKeyOf(ctx, args.scope);
+    const m = repos.memories.get(scopeKey, args.memoryId);
+    if (!m) throw notFound(scopeKey);
+    repos.memories.delete(scopeKey, args.memoryId);
     return { ok: true, deleted: view(ctx, m) };
   },
 });

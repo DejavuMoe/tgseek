@@ -10,6 +10,7 @@ import type { Message } from "grammy/types";
 import {
   buildChatPrompt,
   decideWake,
+  globalMemoryLines,
   HISTORY_WINDOW,
   indentBody,
   MAX_CONCURRENT_TURNS,
@@ -30,6 +31,7 @@ import { modelSupportsVision, PROVIDER_PRESETS } from "../../llm/presets";
 import { DEFAULT_PERSONA } from "../../llm/prompts";
 import type { LlmClient, LlmImagePart } from "../../llm/types";
 import type { Logger } from "../../logger";
+import { RollingSummaryService } from "../../memory/summaries";
 import { scopeForChat, type Capability, type Scope } from "../../scope";
 import type { ToolExecutor } from "../../tools/executor";
 import type { ToolContext, ToolServices } from "../../tools/types";
@@ -46,6 +48,8 @@ export {
   formatHistoryLine,
   formatMemoryLine,
   gapMarker,
+  GLOBAL_PINNED_MEMORIES,
+  globalMemoryLines,
   HISTORY_GAP_MS,
   HISTORY_WINDOW,
   memoryLines,
@@ -153,6 +157,11 @@ export interface ChatHandlerDeps {
   /** Optional overrides for Telegram image downloads (primarily for tests). */
   getFile?: (fileId: string, signal: AbortSignal) => Promise<{ file_path?: string; file_size?: number }>;
   fetchFile?: (filePath: string, signal: AbortSignal) => Promise<Response>;
+  /**
+   * L1 rolling conversation summary (§12.4.1). Defaults to a service on the
+   * `digest` slot of `llm`; pass null to disable.
+   */
+  summaries?: Pick<RollingSummaryService, "schedule" | "summaryFor"> | null;
 }
 
 /**
@@ -163,6 +172,10 @@ export interface ChatHandlerDeps {
 export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> {
   const { repos, port, auth, log } = deps;
   const lastRandomAt = new Map<number, number>();
+  const summaries =
+    deps.summaries === undefined
+      ? new RollingSummaryService({ repos, llm: deps.llm, log: log.child({ component: "summary" }), tasks: deps.tasks })
+      : deps.summaries;
   const scheduler = new TurnScheduler({
     tasks: deps.tasks,
     maxConcurrent: MAX_CONCURRENT_TURNS,
@@ -321,6 +334,8 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       wake: t.wake,
       isOwnerDm,
       memories: memoryLines(repos, t.scope, t.text, t.caller.id, deps.config.timeZone),
+      globalMemories: globalMemoryLines(repos, deps.config.timeZone),
+      summary: summaries?.summaryFor(chatId, t.threadId) ?? null,
       history,
       trigger,
       annotations,
@@ -360,6 +375,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
           (err) => log.warn("sticker send failed", { chatId, ids: stickerIds, err }),
         );
       }
+      summaries?.schedule(chatId, t.threadId);
       log.info("chat turn done", {
         chatId,
         wake: t.wake,

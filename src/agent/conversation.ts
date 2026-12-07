@@ -24,6 +24,10 @@ export const HISTORY_WINDOW = 20;
 export const RELATED_MEMORIES = 8;
 export const PROFILE_MEMORIES = 5;
 export const PINNED_MEMORIES = 5;
+/** Owner-wide pinned rules injected into every chat (matches the tool-side cap). */
+export const GLOBAL_PINNED_MEMORIES = 10;
+/** Memory scope key of the owner's global rules. */
+export const GLOBAL_MEMORY_SCOPE = "global";
 export const MAX_CONCURRENT_TURNS = 4;
 export const MAX_QUEUED_PER_CHAT = 3;
 export const TURN_TIMEOUT_MS = 180_000;
@@ -61,9 +65,13 @@ export function pickWhaleTone(rand: () => number = Math.random): string {
   return WHALE_TONES[WHALE_TONES.length - 1]!.text;
 }
 
-/** Tone line for System layer 2; only the whale persona gets one (a custom persona without 「本鲸」 gets none). */
+/**
+ * Tone line for System layer 2. Only the whale-style persona gets one; it is
+ * recognised by 「本鲸」 or its 【双模反差】 section, so renaming the bot (e.g.
+ * to 「鱼鱼」) keeps the tone variety while a fully custom persona gets none.
+ */
 export function toneFor(persona: string, rand: () => number = Math.random): string | null {
-  if (!persona.includes("本鲸")) return null;
+  if (!persona.includes("本鲸") && !persona.includes("双模反差")) return null;
   return `【这条回复的语气】${pickWhaleTone(rand)}只影响说法，不影响判断；回复里不要提到「语气」本身。`;
 }
 
@@ -154,6 +162,10 @@ export interface PromptInput {
   wake: WakeReason;
   isOwnerDm: boolean;
   memories: string[];
+  /** Owner-wide pinned rules (`global` scope), injected before the chat's own memories. */
+  globalMemories?: string[];
+  /** L1 rolling summary of older talk in this conversation, if any. */
+  summary?: string | null;
   history: StoredMessage[];
   trigger: StoredMessage;
   /** Extra trusted context appended to the final user turn (reply/moderation helpers). */
@@ -196,6 +208,9 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     env.push(
       "- 主人可以跨会话调度：在任何群里都能让你为任意群/频道创建或修改定时任务（job_manage 的 target 直接写 @用户名、t.me 链接、群名或 chat_id）、用 chat_lookup 查会话列表或读主人私聊里刚转发给你的内容、查导出任何会话的聊天记录。",
     );
+    env.push(
+      "- 主人让你改名、改自称或调整人设时，用 sys_persona_update 改好（加一条规则用 append），群里私聊都行；主人要求「以后所有群都…」「全局记住…」这类跨群通用的说话准则时，用 memory_save 并传 scope: \"global\"。",
+    );
     if (p.scope.type !== "dm") env.push("- 在群里替主人办跨会话的事时，只回一句执行确认，不要把其他会话或私聊的内容贴出来。");
   }
   if (p.caps.has("mod") || p.caller.isOwner) {
@@ -208,10 +223,22 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   }
   const layer2 = [env.join("\n"), p.tone, p.stickers, SECURITY_RULES].filter(Boolean).join("\n\n");
 
-  const memoryBlock = [
-    "【本会话长期记忆】（只属于当前会话，绝不涉及其他群；有值得长期记住的新事实时可调用 memory_save）",
-    ...(p.memories.length ? p.memories : ["（暂无）"]),
-  ].join("\n");
+  const sections: string[] = [];
+  if (p.globalMemories?.length) {
+    sections.push(
+      ["【全局约定与说话准则】（主人设定的跨会话通用规则，所有群和私聊都遵守）", ...p.globalMemories].join("\n"),
+    );
+  }
+  sections.push(
+    [
+      "【本会话长期记忆】（只属于当前会话，绝不涉及其他群；有值得长期记住的新事实时可调用 memory_save）",
+      ...(p.memories.length ? p.memories : ["（暂无）"]),
+    ].join("\n"),
+  );
+  if (p.summary?.trim()) {
+    sections.push(`【更早聊过的背景摘要】（下面最近的聊天记录之前发生的事，只作背景参考）\n${p.summary.trim()}`);
+  }
+  const memoryBlock = sections.join("\n\n");
 
   const messages: LlmMessage[] = [
     { role: "system", content: `${p.persona.trim() || DEFAULT_PERSONA}\n\n${FORMAT_RULES}` },
@@ -280,6 +307,13 @@ export function memoryLines(repos: Repos, scope: Scope, text: string, callerId: 
     lines.push(formatMemoryLine(repos, m, timeZone));
   }
   return lines;
+}
+
+/** The owner's global pinned rules as prompt lines (same in every chat; never another chat's memories). */
+export function globalMemoryLines(repos: Repos, timeZone?: string): string[] {
+  return repos.memories
+    .listPinned(GLOBAL_MEMORY_SCOPE, GLOBAL_PINNED_MEMORIES)
+    .map((m) => formatMemoryLine(repos, m, timeZone));
 }
 
 // ---------------------------------------------------------------------------

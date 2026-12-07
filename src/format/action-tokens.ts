@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { ActionTokensRepo } from "../db/repo/action-tokens";
 import type { Capability, Scope } from "../scope";
 
 export interface ActionContext<T> {
@@ -8,29 +9,72 @@ export interface ActionContext<T> {
   payload: T;
 }
 
+export type ActionHandler<T = unknown> = (context: ActionContext<T>) => void | Promise<void>;
+
 export interface ActionSpec<T> {
   kind: string;
   scopeKey: string;
   requiredCaps: readonly Capability[] | "owner";
   allowedUserId?: number;
   payload: T;
-  handler: (context: ActionContext<T>) => void | Promise<void>;
+  /**
+   * In-memory handler (the token dies with the process). Leave it out for a
+   * kind registered with `registerKind`: the token is then persisted (when the
+   * store has a repo) and survives restarts. The payload must be JSON-safe.
+   */
+  handler?: ActionHandler<T>;
+  /** Recorded on persisted tokens; defaults to `allowedUserId` or 0. */
+  createdBy?: number;
 }
 
-export interface ActionToken extends Omit<ActionSpec<unknown>, "handler"> {
+export interface ActionToken extends Omit<ActionSpec<unknown>, "handler" | "createdBy"> {
   expiresAt: number;
   run: (scope: Scope, fromId: number) => void | Promise<void>;
 }
 
+/** What a persisted token stores besides kind/scope (the table has a single payload column). */
+interface PersistedEnvelope {
+  payload: unknown;
+  requiredCaps: readonly Capability[] | "owner";
+  allowedUserId?: number;
+}
+
+function isEnvelope(value: unknown): value is PersistedEnvelope {
+  if (!value || typeof value !== "object") return false;
+  const caps = (value as PersistedEnvelope).requiredCaps;
+  return caps === "owner" || (Array.isArray(caps) && caps.every((c) => typeof c === "string"));
+}
+
+export interface ActionTokenStoreOptions {
+  maxTokens?: number;
+  ttlMs?: number;
+  /** Persists tokens of registered kinds so they survive restarts. */
+  repo?: Pick<ActionTokensRepo, "save" | "get" | "delete">;
+}
+
+/**
+ * Scoped `act:*` callback tokens. Tokens with an inline handler live only in
+ * memory; tokens of a kind registered via `registerKind` are also written to
+ * `action_tokens` (when a repo is given) and resolved again after a restart.
+ */
 export class ActionTokenStore {
   private readonly tokens = new Map<string, ActionToken>();
+  private readonly kinds = new Map<string, ActionHandler>();
 
-  constructor(
-    private readonly options: { maxTokens?: number; ttlMs?: number } = {},
-  ) {
+  constructor(private readonly options: ActionTokenStoreOptions = {}) {
     const { maxTokens = 1_000, ttlMs = 86_400_000 } = options;
     if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) throw new RangeError("maxTokens must be a positive integer");
     if (!Number.isFinite(ttlMs) || ttlMs <= 0) throw new RangeError("ttlMs must be positive and finite");
+  }
+
+  /** Registers the handler of a named action kind; returns a disposer. */
+  registerKind<T>(kind: string, handler: ActionHandler<T>): () => void {
+    if (this.kinds.has(kind)) throw new Error(`duplicate action kind: ${kind}`);
+    const h = handler as ActionHandler;
+    this.kinds.set(kind, h);
+    return () => {
+      if (this.kinds.get(kind) === h) this.kinds.delete(kind);
+    };
   }
 
   issue<T>(spec: ActionSpec<T>): string {
@@ -41,27 +85,73 @@ export class ActionTokenStore {
     if (this.tokens.size >= (this.options.maxTokens ?? 1_000)) {
       this.tokens.delete(this.tokens.keys().next().value!);
     }
-    const id = "act:" + randomBytes(16).toString("base64url");
     const { kind, scopeKey, requiredCaps, allowedUserId, handler, payload } = spec;
-    this.tokens.set(id, {
-      kind, scopeKey, allowedUserId, payload,
-      requiredCaps: requiredCaps === "owner" ? "owner" : [...requiredCaps],
-      expiresAt: now + (this.options.ttlMs ?? 86_400_000),
-      run: (scope, fromId) => handler({ kind, scope, fromId, payload }),
-    });
+    if (!handler && !this.kinds.has(kind)) throw new Error(`action kind not registered: ${kind}`);
+    const id = "act:" + randomBytes(16).toString("base64url");
+    const expiresAt = now + (this.options.ttlMs ?? 86_400_000);
+    const caps = requiredCaps === "owner" ? "owner" : [...requiredCaps];
+    this.tokens.set(id, this.build(kind, scopeKey, caps, allowedUserId, payload, expiresAt, handler as ActionHandler | undefined));
+    if (!handler && this.options.repo) {
+      const envelope: PersistedEnvelope = { payload, requiredCaps: caps, allowedUserId };
+      this.options.repo.save({
+        token: id,
+        actionKind: kind,
+        scopeKey,
+        payload: envelope,
+        createdBy: spec.createdBy ?? allowedUserId ?? 0,
+        expiresAt,
+      });
+    }
     return id;
   }
 
   get(id: string): ActionToken | undefined {
+    const now = Date.now();
     const token = this.tokens.get(id);
-    if (token && token.expiresAt <= Date.now()) {
-      this.tokens.delete(id);
+    if (token) {
+      if (token.expiresAt > now) return token;
+      this.revoke(id);
       return undefined;
     }
-    return token;
+    const stored = this.options.repo?.get(id);
+    if (!stored) return undefined;
+    if (stored.expiresAt <= now || !this.kinds.has(stored.actionKind) || !isEnvelope(stored.payload)) {
+      if (stored.expiresAt <= now) this.options.repo?.delete(id);
+      return undefined;
+    }
+    const { payload, requiredCaps, allowedUserId } = stored.payload;
+    // Cached so repeated lookups return the same object (the callback handler compares identities).
+    const restored = this.build(stored.actionKind, stored.scopeKey, requiredCaps, allowedUserId, payload, stored.expiresAt);
+    this.tokens.set(id, restored);
+    return restored;
   }
 
   revoke(id: string): void {
     this.tokens.delete(id);
+    this.options.repo?.delete(id);
+  }
+
+  private build(
+    kind: string,
+    scopeKey: string,
+    requiredCaps: readonly Capability[] | "owner",
+    allowedUserId: number | undefined,
+    payload: unknown,
+    expiresAt: number,
+    handler?: ActionHandler,
+  ): ActionToken {
+    return {
+      kind,
+      scopeKey,
+      allowedUserId,
+      payload,
+      requiredCaps,
+      expiresAt,
+      run: (scope, fromId) => {
+        const h = handler ?? this.kinds.get(kind);
+        if (!h) throw new Error(`action kind not registered: ${kind}`);
+        return h({ kind, scope, fromId, payload });
+      },
+    };
   }
 }

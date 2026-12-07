@@ -18,7 +18,9 @@ describe("migrations", () => {
       .sort();
     expect(tables).toEqual([
       "acl_rules",
+      "action_tokens",
       "chat_configs",
+      "chat_summaries",
       "known_users",
       "kv_settings",
       "memories",
@@ -26,6 +28,7 @@ describe("migrations", () => {
       "messages",
       "model_slots",
       "pending_verifications",
+      "plugin_configs",
       "providers",
       "scheduled_jobs",
       "secrets",

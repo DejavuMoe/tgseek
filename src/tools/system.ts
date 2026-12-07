@@ -27,6 +27,8 @@ function providerView(p: Provider) {
   };
 }
 
+const MAX_PERSONA_CHARS = 4000;
+
 const OWNER_DM = { anyOf: ["system"], scopes: ["dm"], ownerDmOnly: true, phase: 1 } as const;
 
 function fallbackView(ctx: ToolContext) {
@@ -49,7 +51,8 @@ function fallbackView(ctx: ToolContext) {
 
 export const sysStatus = defineTool({
   name: "sys_status",
-  description: "查看本鲸运行时间、内存、数据库规模、轮询状态、模型保底和最近 24 小时及 7 天的用量。",
+  description:
+    "查看运行状态：运行时间、内存、数据库规模、轮询状态、模型保底，以及最近 24 小时和 7 天的模型用量（Token 消耗/配额/「公粮」）。主人问「用量」「消耗」「配额」「公粮还剩多少」「状态怎么样」时用它。",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
@@ -268,20 +271,34 @@ export const sysSlotAssign = defineTool({
 
 export const sysPersonaUpdate = defineTool({
   name: "sys_persona_update",
-  description: "查看或热更新全局基础人设。不传参数时返回当前人设；传 persona 时整体替换；reset=true 恢复默认人设。",
+  description:
+    "查看或热更新全局人设（主人在群里或私聊都可以用）。不传参数时返回当前人设；append 在现有人设末尾追加一条规则（例如改自称：「以后自称「鱼鱼」，不再自称本鲸」），不用凭记忆重写全文；persona 整体替换；reset=true 恢复默认人设。",
   schema: z.object({
-    persona: z.string().trim().min(10).max(4000).optional().describe("新的完整人设文本"),
-    reset: z.boolean().optional(),
+    persona: z.string().trim().min(10).max(MAX_PERSONA_CHARS).optional().describe("新的完整人设文本（整体替换）"),
+    append: z.string().trim().min(2).max(500).optional().describe("追加到现有人设末尾的一条简短规则"),
+    reset: z.boolean().optional().describe("true 恢复默认人设"),
   }),
-  ...OWNER_DM,
+  // Owner-only by capability: `system` is never grantable. No secrets or other-chat data here, so groups are fine.
+  anyOf: ["system"],
+  scopes: ["dm", "chat"],
+  ownerDmOnly: false,
+  phase: 1,
+  visible: (ctx) => ctx.caller.isOwner,
   async execute(args, ctx) {
     const { settings } = ctx.services.repos;
-    if (args.reset) settings.set("base_persona", DEFAULT_PERSONA);
-    else if (args.persona) settings.set("base_persona", args.persona);
-    return {
-      updated: Boolean(args.reset || args.persona),
-      persona: settings.get("base_persona") ?? DEFAULT_PERSONA,
-    };
+    if ([args.persona !== undefined, args.append !== undefined, Boolean(args.reset)].filter(Boolean).length > 1) {
+      throw new ToolError("persona、append、reset 一次只能用一个。");
+    }
+    const current = settings.get("base_persona") ?? DEFAULT_PERSONA;
+    let next: string | null = null;
+    if (args.reset) next = DEFAULT_PERSONA;
+    else if (args.persona !== undefined) next = args.persona;
+    else if (args.append !== undefined) {
+      next = `${current.trimEnd()}\n${args.append}`;
+      if (next.length > MAX_PERSONA_CHARS) throw new ToolError(`人设太长了（上限 ${MAX_PERSONA_CHARS} 字），请先精简或整体替换。`);
+    }
+    if (next !== null) settings.set("base_persona", next);
+    return { updated: next !== null, persona: next ?? current };
   },
 });
 
