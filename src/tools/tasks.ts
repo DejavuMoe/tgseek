@@ -1,4 +1,3 @@
-import type { LinkPreviewOptions } from "grammy/types";
 import { z } from "zod";
 import { scopeForChat } from "../scope";
 import { BlockedUrlError } from "../web/ssrf";
@@ -54,7 +53,7 @@ export const digestGenerate = defineTool({
       instruction: args.focus,
     });
     if (!r.html) return { posted: false, reason: r.reason };
-    const ids = await ctx.services.port.sendHtml(post.chatId, r.html, { linkPreview: { is_disabled: true } });
+    const ids = await ctx.services.port.sendHtml(post.chatId, r.html);
     return {
       posted: true,
       postedTo: post.chatId,
@@ -66,35 +65,13 @@ export const digestGenerate = defineTool({
   },
 });
 
-const LinkPreviewSchema = z
-  .object({
-    disabled: z.boolean().optional().describe("关闭链接预览卡片"),
-    url: z.url({ protocol: /^https?$/ }).optional().describe("指定用哪个链接生成预览卡片"),
-    preferLargeMedia: z.boolean().optional().describe("使用大图卡片"),
-    preferSmallMedia: z.boolean().optional().describe("使用小图卡片"),
-    showAboveText: z.boolean().optional().describe("预览卡片显示在正文上方"),
-  })
-  .optional();
-
-function toLinkPreview(p: z.output<typeof LinkPreviewSchema>): LinkPreviewOptions | undefined {
-  if (!p) return undefined;
-  return {
-    ...(p.disabled ? { is_disabled: true } : {}),
-    ...(p.url ? { url: p.url } : {}),
-    ...(p.preferLargeMedia ? { prefer_large_media: true } : {}),
-    ...(p.preferSmallMedia ? { prefer_small_media: true } : {}),
-    ...(p.showAboveText ? { show_above_text: true } : {}),
-  };
-}
-
 export const channelPublish = defineTool({
   name: "channel_publish",
   description:
-    "以 Telegram HTML 向频道发帖（机器人须是该频道管理员）。长内容可用 <blockquote expandable> 折叠，linkPreview 控制预览卡片。非主人只能发到自己拥有 task 权限的频道。",
+    "以 Telegram HTML 向频道发帖（机器人须是该频道管理员）。长内容可用 <blockquote expandable> 折叠。非主人只能发到自己拥有 task 权限的频道。",
   schema: z.object({
     channel: ChatRef.describe("目标频道：@用户名、t.me 链接、频道名或 chat_id 都行，照用户说的写"),
     html: z.string().min(1).max(12_000).describe("帖子正文（Telegram HTML）"),
-    linkPreview: LinkPreviewSchema,
     silent: z.boolean().default(false).describe("静默发送，不打扰订阅者"),
   }),
   anyOf: ["task", "system"],
@@ -108,7 +85,6 @@ export const channelPublish = defineTool({
       if (!caps.has("task")) throw new ToolError("你在这个频道没有 task 权限，不能代为发帖。");
     }
     const ids = await ctx.services.port.sendHtml(cfg.chatId, args.html, {
-      linkPreview: toLinkPreview(args.linkPreview),
       disableNotification: args.silent,
     });
     return { ok: true, channelId: cfg.chatId, channel: cfg.title, messageIds: ids };

@@ -131,7 +131,6 @@ export class PlaybookRunner {
         collapseAfterRows: PLAYBOOK_COLLAPSE_AFTER_ROWS,
         ...(rendered.attachmentName ? { markdownAttachment: rendered.attachmentName, attachFullMarkdown: true } : {}),
         ...this.buttons(job, def, markdown, rendered.attachmentName),
-        linkPreview: { is_disabled: true },
       });
     } catch (err) {
       // The report never arrived: the baseline must not move.
@@ -203,7 +202,7 @@ export class PlaybookRunner {
       `基线与状态未更新（上次成功：${escapeHtml(last)}）。`,
     ].join("\n");
     try {
-      messageIds.push(...(await this.deps.port.sendHtml(job.targetChatId, html, { linkPreview: { is_disabled: true } })));
+      messageIds.push(...(await this.deps.port.sendHtml(job.targetChatId, html)));
     } catch (err) {
       this.deps.log.warn("playbook failure notice could not be sent", { jobId: job.id, err });
     }

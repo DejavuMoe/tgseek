@@ -22,6 +22,18 @@ export const BOT: BotIdentity = { id: 999, name: "tgseek", username: "tgseek_bot
 export const OWNER_ID = 1000;
 export const GROUP_ID = -100123;
 
+/**
+ * Readable text of a `rich_message` sent through the fake API: rich HTML with
+ * the `<br>` line breaks turned back into newlines, or the paragraph blocks of
+ * the plain-text path joined by blank lines.
+ */
+export function richText(rich: unknown): string {
+  const r = rich as { html?: string; blocks?: Array<{ text?: unknown }> } | undefined;
+  if (typeof r?.html === "string") return r.html.replace(/<br>/g, "\n");
+  if (Array.isArray(r?.blocks)) return r.blocks.map((b) => String(b.text ?? "")).join("\n\n");
+  return String(rich);
+}
+
 export function freshRepos(): Repos {
   const db = openDatabase(":memory:");
   migrate(db);
@@ -71,10 +83,10 @@ export class FakeApi {
         return h ? h(...args) : fallback(...args);
       };
     this.api = {
-      sendMessage: record("sendMessage", (chatId, text) => ({
+      sendRichMessage: record("sendRichMessage", (chatId, rich) => ({
         message_id: self.nextMessageId++,
         chat: { id: chatId },
-        text,
+        rich_message: rich,
         date: Math.floor(Date.now() / 1000),
       })),
       editMessageText: record("editMessageText", () => true),

@@ -2,7 +2,6 @@ import { type Api, InputFile } from "grammy";
 import type {
   ChatPermissions,
   InlineKeyboardMarkup,
-  LinkPreviewOptions,
   ReplyParameters,
 } from "grammy/types";
 import type { Repos } from "../db/repo";
@@ -10,12 +9,26 @@ import { compileTelegramMarkdown } from "../format/telegram-renderer";
 import type { TableOptions } from "../format/table";
 import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
-import { extractWhaleStickers, htmlToPlain, isParseEntitiesError, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain } from "./format";
+import {
+  extractWhaleStickers,
+  htmlToPlain,
+  isParseEntitiesError,
+  prepareHtmlChunks,
+  richHtml,
+  richPlain,
+  sanitizeHtml,
+  splitHtml,
+  splitPlain,
+} from "./format";
 
-/** The subset of the Bot API the bot uses; narrowed so tests can provide a fake. */
+/**
+ * The subset of the Bot API the bot uses; narrowed so tests can provide a fake.
+ * Every outgoing text goes out as a rich message (`sendRichMessage`); classic
+ * `sendMessage` is intentionally not part of the port.
+ */
 export type TelegramApi = Pick<
   Api,
-  | "sendMessage"
+  | "sendRichMessage"
   | "editMessageText"
   | "deleteMessage"
   | "deleteMessages"
@@ -33,12 +46,11 @@ export type TelegramApi = Pick<
   | "sendSticker"
   | "sendDocument"
   | "setChatPermissions"
-> & Partial<Pick<Api, "sendPhoto" | "sendMediaGroup" | "sendMessageDraft" | "getFile">>;
+> & Partial<Pick<Api, "sendPhoto" | "sendMediaGroup" | "sendRichMessageDraft" | "getFile">>;
 
 export interface SendOptions {
   replyTo?: number;
   threadId?: number;
-  linkPreview?: LinkPreviewOptions;
   replyMarkup?: InlineKeyboardMarkup;
   disableNotification?: boolean;
   /** Store the sent text in `messages` so it appears in later context windows. Default true. */
@@ -92,7 +104,7 @@ export class TelegramActionPort {
   }
 
   get canSendDraft(): boolean {
-    return typeof this.api.sendMessageDraft === "function";
+    return typeof this.api.sendRichMessageDraft === "function";
   }
 
   get canGetFile(): boolean {
@@ -105,8 +117,9 @@ export class TelegramActionPort {
   }
 
   /**
-   * Sends model-produced HTML: sanitize, split at ~4000 chars, and re-send a
-   * chunk as plain text if Telegram rejects its entities. Returns message ids.
+   * Sends model-produced HTML as rich messages: sanitize, split at ~4000 chars,
+   * and re-send a chunk as plain paragraph blocks if Telegram rejects its markup.
+   * Returns message ids.
    */
   async sendHtml(chatId: number, html: string, opts: SendOptions = {}): Promise<number[]> {
     return this.sendHtmlChunks(chatId, prepareHtmlChunks(this.scrub(chatId, html)), opts);
@@ -130,12 +143,12 @@ export class TelegramActionPort {
     for (const [i, chunk] of chunks.entries()) {
       const first = i === 0;
       try {
-        const msg = await this.api.sendMessage(chatId, chunk, { ...this.sendParams(opts, first), parse_mode: "HTML" });
+        const msg = await this.api.sendRichMessage(chatId, richHtml(chunk), this.sendParams(opts, first));
         ids.push(msg.message_id);
         if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, first ? opts.replyTo : undefined, false, "text", opts.threadId);
       } catch (err) {
         if (!isParseEntitiesError(err)) throw err;
-        this.log.warn("telegram rejected HTML, falling back to plain text", { chatId, err, sample: chunk.slice(0, 300) });
+        this.log.warn("telegram rejected rich HTML, falling back to plain text", { chatId, err, sample: chunk.slice(0, 300) });
         const plainIds = await this.sendPlain(chatId, htmlToPlain(chunk), {
           ...opts,
           replyTo: first ? opts.replyTo : undefined,
@@ -147,7 +160,7 @@ export class TelegramActionPort {
     return ids;
   }
 
-  async sendPhoto(chatId: number, photo: string | InputFile, opts: Omit<SendOptions, "linkPreview"> & { caption?: string } = {}): Promise<number[]> {
+  async sendPhoto(chatId: number, photo: string | InputFile, opts: SendOptions & { caption?: string } = {}): Promise<number[]> {
     if (!this.api.sendPhoto) throw new Error("sendPhoto unavailable");
     const [caption, ...overflow] = this.captionChunks(chatId, opts.caption);
     const params = this.sendParams(opts, true);
@@ -166,7 +179,7 @@ export class TelegramActionPort {
   async sendMediaGroup(
     chatId: number,
     media: Parameters<Api["sendMediaGroup"]>[1],
-    opts: Omit<SendOptions, "linkPreview" | "replyMarkup"> = {},
+    opts: Omit<SendOptions, "replyMarkup"> = {},
   ): Promise<number[]> {
     if (!this.api.sendMediaGroup) throw new Error("sendMediaGroup unavailable");
     const overflow: string[] = [];
@@ -203,7 +216,7 @@ export class TelegramActionPort {
 
   /** Returns false when this server or conversation does not support draft previews. */
   async sendDraft(chatId: number, draftId: number, html: string, opts: SendDraftOptions = {}): Promise<boolean> {
-    if (!this.api.sendMessageDraft) return false;
+    if (!this.api.sendRichMessageDraft) return false;
     const clean = extractWhaleStickers(this.scrub(chatId, html)).text.replace(/<\/?[a-z][^<>]*$/i, "");
     const chunk = splitHtml(sanitizeHtml(clean, { markdown: false }))[0] ?? "";
     const params = {
@@ -212,13 +225,13 @@ export class TelegramActionPort {
       keep_on_stop: opts.keepOnStop,
     };
     // grammY's Node declaration uses the abort-controller polyfill signal type.
-    const signal = opts.signal as Parameters<NonNullable<TelegramApi["sendMessageDraft"]>>[4];
+    const signal = opts.signal as Parameters<NonNullable<TelegramApi["sendRichMessageDraft"]>>[4];
     try {
       try {
-        return await this.api.sendMessageDraft(chatId, draftId, chunk, { ...params, parse_mode: "HTML" }, signal);
+        return await this.api.sendRichMessageDraft(chatId, draftId, richHtml(chunk), params, signal);
       } catch (err) {
         if (opts.signal?.aborted || !isParseEntitiesError(err)) throw err;
-        return await this.api.sendMessageDraft(chatId, draftId, htmlToPlain(chunk), params, signal);
+        return await this.api.sendRichMessageDraft(chatId, draftId, richPlain(htmlToPlain(chunk)), params, signal);
       }
     } catch (err) {
       const e = err as { error_code?: number; description?: string; message?: string } | undefined;
@@ -233,30 +246,27 @@ export class TelegramActionPort {
   async sendPlain(chatId: number, text: string, opts: SendOptions = {}): Promise<number[]> {
     const ids: number[] = [];
     for (const [i, chunk] of splitPlain(this.scrub(chatId, text)).entries()) {
-      const msg = await this.api.sendMessage(chatId, chunk, this.sendParams(opts, i === 0));
+      const msg = await this.api.sendRichMessage(chatId, richPlain(chunk), this.sendParams(opts, i === 0));
       ids.push(msg.message_id);
       if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, i === 0 ? opts.replyTo : undefined, true, "text", opts.threadId);
     }
     return ids;
   }
 
-  /** Edits a message to sanitized HTML (first chunk only), with plain-text fallback. */
+  /** Edits a message to sanitized rich HTML (first chunk only), with plain-text fallback. */
   async editHtml(
     chatId: number,
     msgId: number,
     html: string,
-    opts: { replyMarkup?: InlineKeyboardMarkup; linkPreview?: LinkPreviewOptions } = {},
+    opts: { replyMarkup?: InlineKeyboardMarkup } = {},
   ): Promise<void> {
     const chunk = prepareHtmlChunks(this.scrub(chatId, html))[0] ?? "…";
-    const other = {
-      ...(opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
-      ...(opts.linkPreview ? { link_preview_options: opts.linkPreview } : {}),
-    };
+    const other = opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {};
     try {
-      await this.api.editMessageText(chatId, msgId, chunk, { ...other, parse_mode: "HTML" });
+      await this.api.editMessageText(chatId, msgId, richHtml(chunk), other);
     } catch (err) {
       if (!isParseEntitiesError(err)) throw err;
-      await this.api.editMessageText(chatId, msgId, htmlToPlain(chunk), other);
+      await this.api.editMessageText(chatId, msgId, richPlain(htmlToPlain(chunk)), other);
     }
   }
 
@@ -270,17 +280,14 @@ export class TelegramActionPort {
     const chunks = prepareHtmlChunks(this.scrub(chatId, html));
     const [first, ...rest] = chunks;
     if (!first) return [];
-    const editOpts = {
-      ...(opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
-      ...(opts.linkPreview ? { link_preview_options: opts.linkPreview } : {}),
-    };
+    const editOpts = opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {};
     try {
       try {
-        await this.api.editMessageText(chatId, msgId, first, { ...editOpts, parse_mode: "HTML" });
+        await this.api.editMessageText(chatId, msgId, richHtml(first), editOpts);
       } catch (err) {
         if (!isParseEntitiesError(err)) throw err;
-        this.log.warn("telegram rejected HTML on edit, falling back to plain text", { chatId, msgId, err, sample: first.slice(0, 300) });
-        await this.api.editMessageText(chatId, msgId, htmlToPlain(first), editOpts);
+        this.log.warn("telegram rejected rich HTML on edit, falling back to plain blocks", { chatId, msgId, err, sample: first.slice(0, 300) });
+        await this.api.editMessageText(chatId, msgId, richPlain(htmlToPlain(first)), editOpts);
       }
       if (opts.record !== false) this.recordOutgoing(chatId, msgId, first, opts.replyTo, false, "text", opts.threadId);
     } catch (err) {
@@ -455,7 +462,6 @@ export class TelegramActionPort {
     return {
       ...(reply ? { reply_parameters: reply } : {}),
       ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
-      ...(opts.linkPreview ? { link_preview_options: opts.linkPreview } : {}),
       ...(first && opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
       ...(opts.disableNotification ? { disable_notification: true } : {}),
     };

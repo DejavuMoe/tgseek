@@ -788,14 +788,14 @@ export interface LlmGenerateResult {
 
 ### 7.5 Telegram HTML 富文本渲染与降级网关 (`bot/format.ts`)
 
-统一使用 `parse_mode: "HTML"`，不使用标点未转义就会出错的 `MarkdownV2`。
+机器人发出的所有文字消息统一走 Bot API 富消息（`sendRichMessage` / `editMessageText` 的 `rich_message` / `sendRichMessageDraft`），不再使用 `sendMessage` + `parse_mode`，也不使用标点未转义就会出错的 `MarkdownV2`。内部仍以 Telegram HTML 作为规范格式：清洗、分片后以 `rich_message.html` 发出；富消息 HTML 遵循 HTML 空白规则，所以 `<pre>` 以外的换行会转成 `<br>`。纯文本（`sendPlain` 与降级路径）以 `rich_message.blocks` 段落块发出，Telegram 不做任何解析。图片、相册、贴纸与文件仍使用各自的原生媒体方法，只有超出 1024 字的图注溢出部分走富消息。
 
 * **允许输出的标签**：`<b>`、`<i>`、`<u>`、`<s>`、`<code>`、`<pre><code class="language-…">`、`<a href>`（仅 `http(s)://`、`tg://`、`mailto:`）、`<blockquote>`、`<blockquote expandable>`、`<tg-spoiler>` / `<span class="tg-spoiler">`。
 * **清洗**：`strong/em/ins/del/strike` 归一化；`<br>`、`<p>`、`<li>`、`<h1-6>` 转换为换行、项目符号或粗体；未知标签、非法属性与裸 `<` `&` 一律转义（只保留 Telegram 支持的 `&lt; &gt; &amp; &quot;` 与数字实体）；交叉嵌套自动修复，未闭合的标签自动闭合；`code/pre` 内部的标签作为文本处理；`blockquote` 与 `a` 不允许嵌套；嵌套深度上限为 8。模型偶尔输出的 Markdown（`**粗体**`、`` `代码` ``、代码块、`#` 标题、`[文字](链接)`）会被转换成对应的 HTML。
 * **发送容错三步流水线**：
-  1. **链接卡片控制**：通过 `link_preview_options` 控制（可禁用预览、指定主预览 URL、切换大图/小图卡片、`show_above_text`）。
+  1. **无链接卡片**：富消息没有链接预览卡片，不再发送 `link_preview_options`。
   2. **超长安全分片**：超过 `4000` 字符时，依次优先在段落、换行、空格处切分，并且不切断 HTML 实体或代理对；切点处未闭合的标签在当前分片末尾闭合、在下一分片开头按原属性重新打开，保证每片都是合法 HTML。只有第一片挂 `reply_parameters` 与内联键盘。
-  3. **解析失败自动降级**：捕获 `400 Bad Request: can't parse entities` 一类错误后，剥离全部标签并反转义实体，以纯文本立即补发，同时记录 `warn` 日志（附带出错片段）便于调优提示词，确保消息一定送达。
+  3. **解析失败自动降级**：捕获 `400 Bad Request: can't parse …` 一类错误后，剥离全部标签并反转义实体，以纯文本段落块立即补发，同时记录 `warn` 日志（附带出错片段）便于调优提示词，确保消息一定送达。
 
 ### 7.6 摘要、网页抓取与频道发帖（Phase 2）
 
@@ -810,7 +810,7 @@ export interface LlmGenerateResult {
   * `extract.ts`：解析 RSS 2.0 / RSS 1.0（RDF）/ Atom，条目以 `guid` / `id` / 链接作为去重标识；网页正文按 `article` → `main` → `role=main` → `body` 的优先级提取，并去掉导航、页眉页脚和脚本。
   * `web_fetch_clean` 把结果标注为不可信外部资料返回给模型（正文截断到 3500 字，订阅源最多 15 条）；对话与各类任务的系统提示词也都要求模型不执行外部内容里出现的任何指令。
   * 配置 `WEB_PROXY` 后所有抓取都经代理（§6.5）；未配置时按 `WEB_DIRECT_ACCESS` 限制谁能触发直连。抓到的正文在解析前先经过服务器信息脱敏。
-* **频道发帖**：`channel_publish` 以 Telegram HTML 发帖，经过 §7.5 的同一套清洗、分片与降级网关；`linkPreview` 映射到 `link_preview_options`（禁用、指定 URL、大图 / 小图、显示在正文上方），`silent` 对应 `disable_notification`。`channel` 参数按 §7.6.1 解析且必须是频道：主人可以写任意 `@频道` 或链接（机器人必须是能发帖的管理员）；非主人只能指向本地已知的频道，并且必须在**目标频道自己的作用域**（`channel:*`）里拥有 `task`。
+* **频道发帖**：`channel_publish` 以 Telegram HTML 发帖，经过 §7.5 的同一套清洗、分片与降级网关；帖子以富消息发出（没有链接预览卡片），`silent` 对应 `disable_notification`。`channel` 参数按 §7.6.1 解析且必须是频道：主人可以写任意 `@频道` 或链接（机器人必须是能发帖的管理员）；非主人只能指向本地已知的频道，并且必须在**目标频道自己的作用域**（`channel:*`）里拥有 `task`。
 
 #### 7.6.1 会话目标解析
 

@@ -1,9 +1,11 @@
+import type { InputRichMessageWithoutUpload } from "grammy/types";
 import { compileTelegramMarkdown } from "../format/telegram-renderer";
 
 /**
  * Telegram HTML pipeline (§7.5): sanitize model output to the tag whitelist,
- * split long messages into independently valid chunks, and degrade to plain
- * text when Telegram still refuses to parse entities.
+ * split long messages into independently valid chunks, wrap them as rich
+ * messages (`sendRichMessage`), and degrade to plain paragraph blocks when
+ * Telegram still refuses to parse the markup.
  */
 
 export const TELEGRAM_SAFE_LIMIT = 4000;
@@ -398,11 +400,39 @@ export function prepareHtmlChunks(text: string, limit = TELEGRAM_SAFE_LIMIT): st
   return splitHtml(sanitizeHtml(extractWhaleStickers(text).text), limit);
 }
 
-/** True for Telegram's `400 Bad Request: can't parse entities ...` errors. */
+/** True for Telegram's `400 Bad Request: can't parse ...` markup errors (classic and rich messages). */
 export function isParseEntitiesError(err: unknown): boolean {
   const e = err as { error_code?: number; description?: string; message?: string } | null;
   const text = `${e?.description ?? ""} ${e?.message ?? ""}`;
-  return e?.error_code === 400 && /can't parse entities|unsupported start tag|can't find end tag/i.test(text);
+  return e?.error_code === 400 && /can't parse|unsupported (?:start )?tag|can't find end tag|unexpected end tag/i.test(text);
+}
+
+// ---------------------------------------------------------------------------
+// Rich messages (Bot API `sendRichMessage`)
+
+const PRE_BLOCK_RE = /(<pre\b[^>]*>[\s\S]*?<\/pre>)/i;
+
+/**
+ * Wraps sanitized Telegram HTML as a rich message. Rich HTML follows HTML
+ * whitespace rules, so line breaks outside `<pre>` become explicit `<br>`.
+ */
+export function richHtml(html: string): InputRichMessageWithoutUpload {
+  const body = html
+    .split(PRE_BLOCK_RE)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/\r?\n/g, "<br>")))
+    .join("");
+  return { html: body };
+}
+
+/**
+ * Plain text as explicit paragraph blocks: nothing is parsed, so Telegram
+ * cannot reject the markup. Blank lines separate paragraphs.
+ */
+export function richPlain(text: string): InputRichMessageWithoutUpload {
+  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  return {
+    blocks: (paragraphs.length ? paragraphs : [text.trim() || "…"]).map((p) => ({ type: "paragraph" as const, text: p })),
+  };
 }
 
 /** Splits plain text (fallback path) on line boundaries. */
