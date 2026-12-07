@@ -1,0 +1,169 @@
+# 变更记录
+
+[English](../../CHANGELOG.md) | 简体中文
+
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
+
+## [Unreleased]
+
+### 新增
+
+- **全局记忆、人设随时可调与分层记忆 v3（Phase 6 · §12.4.1）**：
+  - 新增仅主人可管理的「全局记忆」（`scope="global"`，上限 10 条置顶）：主人在私聊或任意群里都可以添加、修改、删除全局说话约束与通用偏好，自动在所有会话生效，并与各个群自己的记忆严格隔离、绝不串群。
+  - `sys_persona_update` 放开给主人在群里和私聊都能使用（仍仅限主人，不涉及任何密钥或服务器信息），新增 `append` 参数支持直接追加单条约定；默认人设不再阻拦主人改称呼/自称，改名后（如改为「鱼鱼」）语气变化照常生效。
+  - 数据库迁移 v8（`tiered-memory-v3`）与 v9（`plugin-configs-and-actions`）：新增 `chat_summaries`（按会话/话题保存 L1 滚动对话摘要，每满 40 条新消息后台增量滚入）、`memories.supersedes_id` / `consolidated_at`（L2 每日自动整理去重，绝不动置顶与全局记忆）、`plugin_configs`（插件开关与配置持久化）和 `action_tokens`（交互按钮令牌持久化）。
+- **单二进制内嵌 Web 管理后台（Phase 6 · §12.4.2）**：
+  - 新增 `src/web-admin/` 与 Cordis 插件 `web-admin`：前端零外部 CDN、全部内嵌进单一二进制，默认关闭；开启需同时配置 `ADMIN_WEB_ENABLED=true` 与固定令牌/密码哈希（`ADMIN_AUTH_TOKEN` 或 `ADMIN_PASSWORD_HASH`）。
+  - 双层网络安全护栏：二进制默认仅监听 `127.0.0.1:8787`，容器内监听 `0.0.0.0` 时须显式开启 `ADMIN_WEB_TRUST_PROXY_BIND=true` 并配合 Compose 仅映射 `127.0.0.1:8787:8787` 或内网反代；具备常量时间校验、`HttpOnly + SameSite=Strict` 会话 Cookie、CSRF 校验、严格 `script-src 'self'` CSP 与 15 分钟 5 次失败锁定。
+  - 提供 6 个中文管理视图：概览与用量、插件热启停、模型与供应商（密钥打码）、群组与记忆（含全局记忆、人设编辑、L1 摘要）、定时任务与巡检（含 L3 状态查看/重置与试跑预览）、凭据保险箱（只写不回显）。
+- **Cordis 插件微内核与对话核心解耦（Phase 4 · §12.2.1）**：
+  - 引入 `cordis`（纯 ESM 微内核，运行时依赖 4 → 5），新增 `src/kernel/`（`createKernel`、类型化核心服务容器、`PluginDefinition`、`PluginManager` 及 `useTool` / `useChannel` / `useInterval` 副作用辅助），支持编译内嵌插件的运行时启用、停用、重载与 LIFO 逆序零泄漏资源清理。
+  - `ToolExecutor` 新增 `register(spec)` / `registerOn(ctx, spec)` 动态工具注册与卸载。
+  - 将唤醒判定、频控、队列并发调度、提示词组装与对话轮次抽离至平台无关的 `src/agent/conversation.ts`；Telegram 运行时封装为 `src/plugins/channel-telegram.ts` 并接入 `ChannelRegistry`。
+- **Telegram 富格式渲染引擎、流式草稿与受控交互（Phase 4 · §12.2.2）**：
+  - 新增 `src/format/`：零依赖 GFM 子集 Markdown AST 解析器（`markdown-ast.ts`）、基于 CJK 东亚显示宽度的三档自适应表格渲染器（`table.ts`：窄表对齐 `<pre>`、宽表紧凑卡片、超 20 行外露汇总 + `<blockquote expandable>` 折叠明细 + 推荐 `.md` 附件）、Telegram HTML 编译器（`telegram-renderer.ts`）。
+  - `src/bot/format.ts` 与跨平台渲染器 `src/channels/format.ts` 放行并保护 Bot API 9.x `<tg-time unix="..." format="...">` 与 `<tg-emoji emoji-id="...">` 实体标签。
+  - 新增 `DraftStreamer`（`src/format/draft.ts`）封装 Bot API 9.3–9.5 `sendMessageDraft` 流式草稿（250ms 节流、`can_stop` 中断与自动退化 `typing`），并接入私聊对话链路；`TelegramActionPort` 新增 `sendPhoto`、`sendMediaGroup`、`sendRichMarkdown`、`sendDraft`、`getFile`。
+  - 新增 `ActionTokenStore`（`src/format/action-tokens.ts`）并在 `callback.ts` 接入 `act:*` 短令牌回调与实时 RBAC / 作用域复验。
+- **四协议多模态视觉输入（Phase 4 · §12.2.3）**：
+  - `LlmMessage` 用户消息扩展支持 `LlmContentPart[]`（文本 + Base64 图片），`openai`、`openai-responses`、`anthropic`、`gemini` 四协议适配器统一支持视觉输入。
+  - `src/llm/presets.ts` 新增 `defaultVision` 与 `modelSupportsVision()` 能力判定；新增内存内安全拉图模块 `src/bot/media.ts`（单轮最多 2 张、单张上限 4 MB 流式截断、JPEG/PNG/WebP 魔数校验、绝不写盘、非视觉模型零下载并优雅提示），并接入对话处理链路。
+- **三段式 Hybrid Playbook 引擎与首批内置 Playbook（Phase 5 · §12.3.3 / §12.3.4）**：
+  - 新增 `src/playbooks/`：`PlaybookDefinition` / `PlaybookRegistry` / `PlaybookRunner`，按「确定性采集 → 受控 LLM 研判 → 确定性渲染投递」执行；参数与 `nextState` 均经 Zod 校验，报告送达后才在单事务内提交 `task_states`，任何失败（凭据缺失、认证失败、分页截断、投递失败）只写 `task_runs` 失败记录并向目标会话发简短失败说明，保留旧基线；报告底部附「导出完整 Markdown / 立即重跑」短令牌按钮。
+  - `github-security-watch`：全分页仓库列表与永久排除、全量 Star 明细表（含 0 变化与合计，>20 仓库折叠并附完整 `.md` 内存附件）、增量未读通知 / Issues / PR / Dependabot / Code Scanning / Secret Scanning，403/404/未启用一律归入「覆盖缺口」；对新增或未研判的 Dependabot 告警以 `planner` 槽位跑只读工具循环（`gh_read_repo_file`、`advisory_lookup`），输出四态结论并区分已确认事实与待核实结论；`trackedItems` 记录已解决 / 已合并 / 已关闭状态避免重复待办。
+  - `http-json-watch`：声明式只读 JSON 接口监控（`url`、`itemsPath`、`idField`、`watchFields`、可选只读凭据），无变化时跳过，变化报告可选 `planner` 摘要。
+  - 新增 `playbooks-builtin` Cordis 插件；`job_manage` 支持 `kind=playbook`（`playbookId`、`playbookParams`，仅主人可绑定 `secretName`，绑定凭据的任务只有主人能改参数）；`JobRunner` 委托 `PlaybookRunner`（Playbook 单次执行上限 15 分钟）；启动时构建 `SecretsVault`（预载脱敏）、共享 `WebFetcher` 代理与 SSRF 策略的 `ReadOnlyHttpClient`，并注册 `sys_secret_manage`；每日维护清理 90 天前的 `task_runs`。`.env.example` 新增 `SECRET_ENCRYPTION_KEY`。
+
+## [v0.2.0] - 2026-12-07
+
+### 新增
+
+- **多 AI Provider 扩展与协议升级**：
+  - 新增 `openai-responses` 协议适配器（`src/llm/adapters/openai-responses.ts`），支持 OpenAI Responses API 的工具调用、JSON 模式、reasoning 项透传与缓存 Token 统计。
+  - 新增主流供应商预设目录 `src/llm/presets.ts`（`opencode-go`、`openai`、`openai-responses`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`xai`、`groq`、`ollama`），`sys_provider_upsert` 支持 `preset` 参数自动补全协议与端点（本地 Ollama 免填长 Key）。
+  - 新增通用冷启动环境变量 `LLM_PRESET`、`LLM_PROVIDER_ID`、`LLM_PROTOCOL`、`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_DEFAULT_MODEL`（完全向后兼容 `OPENCODE_GO_*`）。
+- **24/7 高可用、频控与可观测性**：
+  - 保底模型升级为最多 3 个已探针验证的有序备份链（`backups`），主模型与首个保底同时受限时自动级联尝试后续备份；通过 `sys_provider_upsert` 更新供应商配置后立即清除该供应商的冷却状态。
+  - 数据库迁移 v5 `usage-events`：持久化记录每次模型调用的槽位、供应商、模型、Token（含缓存命中）、延迟、成败与是否保底，每日维护自动清理 30 天前记录并执行 `PRAGMA wal_checkpoint(PASSIVE)`。
+  - 新增主人私聊运维面板工具 `sys_status`：查看运行时长、内存占用、数据库体积与对象计数、轮询状态、保底冷却以及 24 小时 / 7 天调用与 Token 统计。
+  - 新增滑动窗口对话限流器 `ChatRateLimiter`（`RATE_LIMIT_CHAT_PER_MIN` 默认 20、`RATE_LIMIT_USER_PER_MIN` 默认 8，主人自动豁免），防止群内高频触发耗尽额度。
+  - 健康检查心跳与 Telegram 轮询状态绑定（`bot.isRunning()`），轮询停止时不再刷新 `.heartbeat`。
+- **更聪明可控的记忆与上下文（Memory v2 + 话题/时间感知）**：
+  - 数据库迁移 v6 `smart-memory-and-threads`：`memories` 增加 `category`（`fact`/`preference`/`rule`/`event`）、`pinned`（单会话最多 5 条常驻置顶，群内仅 `mod`/主人可置顶）、`expires_at`（短期约定自动失效，每日维护清理）、`updated_at`；`messages` 增加 `thread_id`。
+  - 修复中文双字词自动召回盲区：对话召回 `related()` 在 trigram 未满额时补充 CJK 双字 bigram 匹配；`memory_save` 增加归一化近重复去重。
+  - 新增 `memory_update` 与 `memory_list` 工具，支持原地更新与透明盘点本会话记忆。
+  - 对话历史加入紧凑本地时间戳与 ≥2 小时断层分隔线；Telegram Forum Topics 按 `thread_id` 隔离上下文窗口与回复落盘。
+- **多聊天软件抽象层基础**（尚未接入运行时，目前仍只支持 Telegram）：
+  - 新增 `src/channels/`（`ChannelPort`、`ChannelAdapter`、`ChannelRegistry`、`TelegramChannelPort`、Telegram HTML → Markdown/纯文本跨平台渲染），并扩展 `src/scope.ts` 的 `platformScopeKey` / `parsePlatformScope` / `isValidScopeKey`（Telegram 保持原有键格式 100% 兼容，其余平台按 `platform:type:id` 隔离）。
+
+### 变更
+
+- 「没有找到可用的免费保底模型」提醒逐个列出候选的原因：哪一步测试没通过及上游 HTTP 状态，或者是会用请求数据训练的模型、被供应商账户的隐私设置拒绝。探针里单次调用失败的日志从 `warn` 降为 `debug`，汇总日志 `no fallback model available` 带上各候选原因。
+- 启动日志 `web access` 写明走代理的请求（网页抓取、网页推送、`agent` 任务）和直连的请求（Telegram Bot API、模型供应商）。冒烟测试新增断言：Telegram 与模型 API 请求从不经过 `WEB_PROXY`。
+
+### 修复
+
+- `x-opencode-session` 请求头仅发往 OpenCode Go 端点，不再泄漏给第三方供应商网关。
+- OpenAI 适配器针对 `o1`/`o3`/`o4`/`gpt-5` 系列推理模型自动使用 `max_completion_tokens` 并省略不支持的 `temperature`。
+- Anthropic 适配器在多轮工具调用循环中保留并回传 `thinking` / `redacted_thinking` 内容块。
+- 出站代理自检不再在代理容器就绪前就判定失败：和机器人一起启动的 warpsocks 需要几秒到几十秒注册 WARP、建立隧道，自检现在按 5 / 10 / 15 / 30 / 60 秒重试约 2 分钟，期间只记 `info`（`web proxy not reachable yet`），最后仍失败才 `warn`；停机时立即中断等待。
+- guard 出题：推理模型会把 1024 token 全用在思考上，返回空题目（`finish: length`）。默认预算改为 4096 token / 60 秒；仍是旧默认值（1024 / 20 秒）的 guard 槽位在启动时自动调高，主人改过的不动；再遇到截断时日志直接提示调大 `maxTokens`。
+- 回复里编造时间和经历（早上 8 点说「半夜三点」、说刚被叫了外号）：对话、冷场开话题和 `agent` 任务的提示词都要求以「现在」和聊天记录为准。
+
+### 升级说明
+
+- 升级前备份 `./data`，然后 `TGSEEK_VERSION=v0.2.0 docker compose pull && TGSEEK_VERSION=v0.2.0 docker compose up -d`。不用 Docker 时替换二进制后重启。
+- 数据库在启动时自动从 v4 迁移到 v6，日志 `"database ready"` 里的 `schemaTo` 应为 6。两次迁移都只加表、加列：v5 新增 `usage_events`（模型调用用量，保留 30 天）；v6 给 `memories` 加 `category` / `pinned` / `expires_at` / `updated_at`（原有记忆都是未置顶、永久有效的「事实」），给 `messages` 加 `thread_id`。升级前的消息没有话题编号，所以论坛话题（Topics）里只会看到升级后的上下文。
+- 回滚：迁移后 v0.1.x 会拒绝打开数据库，需要换回升级前的 `./data` 备份。
+- **行为变化：对话限流默认开启**。每个群每分钟最多 20 次、每个人每分钟最多 8 次唤醒（主人不受限），超出的请求静默忽略，日志记 `chat rate limit exceeded`。活跃的大群可以调高 `RATE_LIMIT_CHAT_PER_MIN`，设为 `0` 关闭对应的限制。
+- guard 槽位仍是旧默认值（1024 token / 20 秒）的，启动时自动调到 4096 token / 60 秒（日志 `raised guard slot token budget`）；改过的不动。
+- 新环境变量 `LLM_PRESET`、`LLM_PROVIDER_ID`、`LLM_PROTOCOL`、`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_DEFAULT_MODEL`、`RATE_LIMIT_CHAT_PER_MIN`、`RATE_LIMIT_USER_PER_MIN` 都是可选的；`LLM_*` 和 `OPENCODE_GO_*` 一样只在数据库里还没有供应商时生效，已有部署不需要改 `.env`。
+- 使用 warpsocks 时，启动日志先出现几条 `web proxy not reachable yet`（info）属正常，代理就绪后出现 `web proxy ready`。
+
+## [v0.1.1] - 2026-12-07
+
+### 新增
+
+- 主人跨会话调度：隐私隔离只约束非主人。主人在任何群里都能让机器人给别的群 / 频道建任务、改任务、生成并投递摘要、发频道；在公开群里只回一句执行确认，不贴出其他会话的内容。
+- 会话目标解析：任务、摘要、频道发帖和跨群巡检的会话参数都接受 chat_id、`@用户名`、`https://t.me/…`（含 `/s/`、`/c/<id>/<msg>`）、`tg://resolve` 和群名 / 频道名。先查本地，用户名再向 Telegram `getChat` 查询并缓存；发帖类操作会先确认机器人是能发帖的管理员。邀请链接、重名、机器人不在里面等情况给出能直接转述的说明。
+- 转发来源识别：转发消息（Bot API `forward_origin`，兼容旧的 `forward_from_chat` / `forward_from`）落库时带一行来源标签，如 `[转发自频道: 博客 | chat_id=-100… | @blog]`，没有文字的纯转发也会记下；来源群 / 频道记入会话表，之后可以按名字或用户名引用。回复一条转发时，提示词里会标出被回复消息的来源。
+- 主人工具 `chat_lookup`：列出机器人所在和见过的会话、按名字 / 用户名 / 链接解析会话、读取主人私聊里最近转发给机器人的消息（含来源），用于「刚私聊发你的那个频道」这类说法。
+- `chat_history_query`（`mod` 或主人）：按时间段、发言人、关键词、条数和顺序查询最近 30 天的聊天记录；主人可以查任意会话。
+- `chat_history_export`（`mod` 或主人）：把聊天记录导出成 `.md` / `.txt` / `.json` 文件，发言人标为 `[主人]`、`[本鲸]` 或群友昵称，最多 5000 条；文件在内存里生成，通过 `sendDocument` 上传，不落盘。主人在群里导出别的会话时，文件发到主人私聊。
+- `job_manage` 新增 `update`：原地修改任务的目标、时间（cron / 每日时刻 / 一次性时间）、指令、标题、启用状态和各类参数，不用删了重建；目标移动时会重新检查权限并清空任务状态。
+- 运行时自我认知：系统提示词带上当前版本号和本会话聊天槽位的模型名（不含接口地址和密钥），被问「你是哪个版本」时能如实回答。
+- 群设置联动：`mod_config_chat` 的说明里给出「主动一点」「少说话」等说法对应的推荐数值，模型会先读当前设置再给出具体修改。
+- 数据库迁移 v4 `chat-identity`：`chat_configs` 新增 `username`、`is_member` 和用户名索引。
+- 冒烟测试覆盖纯转发入库和聊天记录导出（编译后的二进制在 distroless 镜像里发出 multipart 上传）。
+
+- 免费保底模型：只要配置了至少一个供应商，启动 15 秒后和之后每 24 小时扫描所有已启用供应商的模型列表（OpenCode Go 的 `cost` / `go.*` 元数据、OpenRouter 风格的 `pricing`），挑出支持工具调用的免费对话模型，按顺序跑两步探针，第一个通过的作为保底；都不通过时保留上一次的保底模型。
+- 主模型请求遇到网络错误、超时或除 400 / 413 / 422 以外的 HTTP 错误时，自动改用保底模型重试一次；主模型冷却 10 分钟（401 / 402 / 403 / 429）或 1 分钟（其他错误），期间请求先走保底模型。主人会收到切换提醒，同一个主模型 6 小时内只提醒一次。
+- 会把请求用于训练（`go.training = true`）或没有声明的免费模型排在最后；被选中时私聊告知主人，主人可以禁止选用。
+- 主人工具 `sys_fallback_manage`：查看状态（含正在冷却的主模型）、重新扫描、手动指定（先过探针）或关闭保底模型；`sys_provider_list` 附带保底状态。
+- 冒烟测试覆盖保底模型的自动选定和 429 故障切换。
+- 出站代理 `WEB_PROXY`：机器人自己访问外部网站（`web_fetch_clean`、网页推送、`agent` 任务）时经代理出口，支持 `socks5h://`、`socks5://`（可带用户名密码）和 `http(s)://`；Telegram 与模型 API 不受影响。Bun 的 `fetch` 不支持 SOCKS（`ALL_PROXY=socks5h://…` 会被静默忽略并直连），因此 SOCKS5 经进程内只监听 `127.0.0.1`、带随机令牌的 HTTP CONNECT 桥接入。配置了代理就不会回退直连；启动时经代理请求一次 Cloudflare trace 自检。
+- `compose.yaml` 附带注释掉的 [warpsocks](https://github.com/DejavuMoe/warpsocks) 服务（免注册 Cloudflare WARP），取消注释并设置 `WEB_PROXY=socks5h://warpsocks:1080` 即可使用。
+- 服务器信息门禁：服务器的公网 IPv4 / IPv6（启动时及每 6 小时直连查询，IPv6 按 /64）、网卡地址与 `SENSITIVE_VALUES` 中的值，在网页正文和工具结果交给模型之前、以及发往主人私聊以外任何会话之前都会替换为 `[已隐藏]`，能识别 `1[.]2[.]3[.]4` 等写法；Bot Token、API Key 与形似密钥的字符串在所有会话里隐藏。系统提示词要求模型不透露服务器信息。
+- 新环境变量 `WEB_PROXY`、`WEB_DIRECT_ACCESS`、`SENSITIVE_VALUES`、`DETECT_PUBLIC_IP`。
+- [docs/zh-CN/manual-test.md](manual-test.md)：上线测试清单。
+
+### 变更
+
+- 本鲸人设：去掉「每个群每 30 分钟切换一次精神状态」，改为每条回复随机带一点语气（元气 / 冷面吐槽 / 干脆利落各 30%，犯困讨口粮 10%），不会粘在某种状态里；不管几点都利落干活。禁止复读「本鲸睡了」「真去睡了」「明天再喊本鲸」「咕噜」等口头禅，禁止「当前会话」「本地索引」「权限位」「部署配置」「上下文截断」等后台黑话；非主人越权时用一句角色内的话拒绝，不解释权限细节；引用用「」，不改写别人说的词。数据库里的人设如果仍是 v0.1.0 的内置默认值，启动时自动升级。
+- 系统提示词的环境段改成更自然的说法（「现在」「所在位置」「发言者在这里能让你做的事」），并说明免打扰时段只暂停随机插话和冷场开话题，被 @ 或被回复时照常回答。
+- 工具参数改名：`job_manage` 的 `targetChatId` / `sourceChatId` → `target` / `source`，`digest_generate` 的 `sourceChatId` / `postToChatId` → `source` / `postTo`，`channel_publish` 的 `channelId` → `channel`，`sys_inspect_chats` 的 `chatId` → `chat`；任务列表里的目标带上 `@用户名`。
+- 机器人被移出群或频道时，会话记录标记为「不在其中」（会话列表和巡检结果里可见，解析目标时优先选机器人还在的会话），再次加入时恢复。
+- 未配置 `WEB_PROXY` 时，默认只有主人（及主人创建的任务）能让机器人直连外部网站（`WEB_DIRECT_ACCESS=owner`），避免他人借访问日志获取服务器 IP；需要旧行为时设为 `all`。
+- 经 `socks5://` 代理抓取时由代理桥连接已校验的 IP，不再有 DNS 重绑定窗口。
+
+### 修复
+
+- 一次性任务的时间不再接受不存在的日期（如 `2026-02-30`、`2026-13-40`），以前会被顺延到下个月。
+
+### 升级说明
+
+- 升级前备份 `./data`，然后 `TGSEEK_VERSION=v0.1.1 docker compose pull && TGSEEK_VERSION=v0.1.1 docker compose up -d`（也可以把 `TGSEEK_VERSION` 写进 `.env`）。不用 Docker 时替换二进制后重启。
+- 数据库在启动时自动从 v3 迁移到 v4，日志 `"database ready"` 里的 `schemaTo` 应为 4。迁移只加列和索引，原有会话都视为机器人仍在其中；回滚到 v0.1.0 需要换回备份，因为旧版本会拒绝打开更新过的数据库。
+- 人设：`base_persona` 仍是 v0.1.0 内置默认值的会自动换成新版；自定义过的不变，想用新版可以在主人私聊里说「重置人设为默认」。
+- 行为变化：没有配置 `WEB_PROXY` 时，默认只有主人（及主人创建的任务）能让机器人直连外部网站。希望群友也能用网页抓取或建网页推送，配置代理（推荐 warpsocks，见 `compose.yaml` 末尾注释）或设 `WEB_DIRECT_ACCESS=all`。
+- 新环境变量 `WEB_PROXY`、`WEB_DIRECT_ACCESS`、`SENSITIVE_VALUES`、`DETECT_PUBLIC_IP` 都是可选的，不设也能启动。
+- 已有的定时任务不受工具参数改名影响，不用重建。群和频道的 `@用户名` 会在下一条消息或成员变动时自动补上。
+
+## [v0.1.0] - 2026-12-07
+
+首个公开版本，包含 Phase 1–3 的全部功能。设计与实现细节见 [docs/zh-CN/spec.md](spec.md)。
+
+### 基础能力（Phase 1）
+
+- 双模式 AI 入群验证：直接入群先禁言再在群内出题，审批入群在私聊出题；容量 5 的 AI 题池加本地题库兜底，批量涌入时上游请求速率有上限。
+- 自然语言群管：回复一条消息即可禁言、踢出 / 封禁、按 10 分钟内的消息批量删除；禁止作用于主人、机器人自身和本群管理员。
+- 分域权限（Scoped RBAC）：`chat` / `mod` / `acl` / `task` / `system` 五级能力，按 `global`、`chat:*`、`channel:*`、`dm:*` 授予；入站门控、工具裁剪、执行器复核三道硬防线。
+- 多协议模型网关：首发 OpenCode Go，支持 OpenAI / Anthropic / Gemini 协议兼容供应商，主人私聊里热切换槽位，切换前自动跑两步探针。
+- 单群隔离的长期记忆（FTS5 trigram + LIKE 混合检索）、全量消息静默归档、Telegram HTML 清洗 / 分片 / 降级发送网关。
+- 「本鲸」人设：每个群每 30 分钟切换一次精神状态；同步 `deepseek_whale_girl` 贴纸包，回复后按 60 秒冷却补发贴纸，贴纸语义由主人标注。
+
+### 摘要与内容（Phase 2）
+
+- `digest_generate`：群聊日报、频道日报 / 周报，按话题分组、长细节折叠，要点附带跳回原消息的链接；长时间窗口分段汇总再合并。
+- `web_fetch_clean`：抓取网页正文或 RSS / Atom / RDF 订阅源；只允许公网地址，每一跳重定向都重新校验，15 秒超时、2 MB 上限。
+- `channel_publish`：以 Telegram HTML 向频道发帖，支持可展开引用块、链接预览控制与静默发送。
+
+### 定时任务（Phase 3）
+
+- `job_manage`：用自然语言创建、列出、暂停、恢复、删除、立即执行持久化定时任务，基于 `croner`，按 `TZ` 时区调度，重启后恢复。
+- 五种任务：定时摘要（`digest`）、网页 / RSS 推送（`web_push`，按条目去重）、夜间宵禁（`mod_curfew`，按权限快照恢复，重启时自动对齐）、冷场开话题（`active_chat`）、自定义指令（`agent`，创建时冻结工具集）。
+- 每次执行都按创建者当前权限重新鉴权；连续失败 5 次或权限失效时自动暂停并私聊通知主人；错过的一次性任务在 6 小时内补跑。
+- 数据库迁移 `v3`：`scheduled_jobs` 增加 `title`、`params_json`、`state_json`、`fail_count`，旧库启动时原地升级。
+
+### 发布与工程
+
+- 预构建镜像 `ghcr.io/dejavumoe/tgseek`（linux/amd64、linux/arm64），标签 `vX.Y.Z`、`vX.Y`、`latest`、`edge`、`sha-<commit>`；构建阶段交叉编译，运行于 Distroless（无 Shell、非 root）。
+- GitHub Release 附带 `linux-x64` / `linux-arm64` 单二进制与 `SHA256SUMS`。
+- 版本号统一为 `vX.Y.Z`：`tgseek --version` 输出 `vX.Y.Z (<commit>)`，CI 校验标签与 `package.json` 一致。
+- 包管理改用 pnpm，mise 在 `mise.toml` 中固定 Bun 1.4.5、pnpm 12.26.0、Node.js 26.14.0，开发、CI 与镜像构建共用。
+
+### 已知限制
+
+- 消息记录保留 30 天，摘要最多回看 7 天。
+- 网页抓取在地址校验与建立连接之间存在 DNS 重绑定窗口；部署环境本身没有可被访问的内网服务时影响有限。
+- 宵禁通过修改群默认权限实现，不影响管理员；Telegram 限制机器人只能删除 48 小时内的消息。
