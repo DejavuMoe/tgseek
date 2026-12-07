@@ -1,27 +1,27 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TelegramActionPort, type BotIdentity } from "./bot/action-port";
-import { registerCallbackHandlers } from "./bot/handlers/callback";
-import { createChatHandler } from "./bot/handlers/chat";
-import { registerMemberHandlers } from "./bot/handlers/member";
-import { ALLOWED_UPDATES, createBot } from "./bot/instance";
-import { AdminCache, AuthService, dmGate } from "./bot/middlewares/auth";
-import { recorder } from "./bot/middlewares/recorder";
+import { createBot } from "./bot/instance";
+import { AdminCache, AuthService } from "./bot/middlewares/auth";
 import { StickerService } from "./bot/stickers";
 import { VerificationService } from "./bot/verification";
 import { VerifyPool } from "./bot/verify-pool";
+import { ChannelRegistry } from "./channels/registry";
 import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
 import { closeDatabase, openDatabase } from "./db/client";
 import { migrate } from "./db/migrations";
 import { createRepos } from "./db/repo";
 import { DigestService } from "./features/digest";
+import { ActionTokenStore } from "./format/action-tokens";
+import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
+import { createPluginManager } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
-import { HEARTBEAT_FILE, HEARTBEAT_MS, Runner } from "./scheduler/runner";
+import { HEARTBEAT_FILE, HEARTBEAT_MS } from "./scheduler/runner";
 import { createToolExecutor } from "./tools";
 import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
@@ -182,49 +182,48 @@ async function main(): Promise<void> {
     log: log.child({ mod: "job-runner" }),
   });
 
-  // ---- pipeline: gate → record → handlers -------------------------------------
-  bot.use(dmGate(auth, log.child({ mod: "gate" })));
-  bot.use(recorder(repos, log.child({ mod: "recorder" })));
-  registerMemberHandlers(bot, {
-    repos,
-    port,
-    admins,
-    verification,
-    tasks,
-    ownerId: config.ownerId,
-    log: log.child({ mod: "member" }),
-  });
-  registerCallbackHandlers(bot, { verification, port, log: log.child({ mod: "callback" }) });
   const rateLimiter = new ChatRateLimiter({
     chatPerMin: config.rateLimit.chatPerMin,
     userPerMin: config.rateLimit.userPerMin,
     ownerId: config.ownerId,
   });
-  bot.on("message", createChatHandler({
-    config,
-    repos,
-    port,
-    llm,
-    auth,
-    executor,
-    services,
-    tasks,
-    shutdown: shutdown.signal,
-    log: log.child({ mod: "chat" }),
-    runtime: () => ({ version: APP_VERSION, model: llm.describeSlot("chat") }),
-    rateLimiter,
-  }));
-  bot.catch((err) => log.error("unhandled update error", { updateId: err.ctx.update.update_id, err: err.error }));
+  const actions = new ActionTokenStore();
 
-  const runner = new Runner({
-    repos,
+  // ---- kernel: core services on the root context, channels as plugins (§12.2.1) ----
+  const channels = new ChannelRegistry(log.child({ mod: "channels" }));
+  const kernel = createKernel(
+    {
+      db,
+      repos,
+      appConfig: config,
+      privacy,
+      llm,
+      fallback,
+      tools: executor,
+      channels,
+      scheduler,
+      tasks,
+      log,
+    },
+    log,
+  );
+  kernel.provide("telegram", {
+    bot,
+    port,
+    identity,
+    auth,
+    admins,
     verification,
     pool,
-    dataDir: config.dataDir,
-    isHealthy: () => bot.isRunning(),
-    timeZone: config.timeZone,
-    log: log.child({ mod: "runner" }),
+    stickers,
+    services,
+    shutdown: shutdown.signal,
+    runtime: () => ({ version: APP_VERSION, model: llm.describeSlot("chat") }),
+    rateLimiter,
+    actions,
+    onPollingError: () => void stop("polling-error", 1),
   });
+  const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
 
   // ---- lifecycle (PID 1 in distroless: handle signals ourselves) ------------
   let stopping = false;
@@ -233,12 +232,12 @@ async function main(): Promise<void> {
     stopping = true;
     const started = performance.now();
     log.info("shutdown requested", { signal, inflight: tasks.size });
-    runner.stop();
+    // Plugins go first: polling stops, the runner halts and the update pipeline detaches (LIFO).
+    const polling = plugins.disposeAll();
     scheduler.stop();
     fallback.stop();
     privacy.stop();
     pool.stop();
-    const polling = bot.isRunning() ? bot.stop().catch((err) => log.warn("bot.stop failed", { err })) : Promise.resolve();
     const drained = await tasks.drain(INFLIGHT_GRACE_MS);
     if (!drained) {
       log.warn("in-flight work did not finish in time; aborting it", { remaining: tasks.size });
@@ -271,15 +270,9 @@ async function main(): Promise<void> {
   }
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
-    await bot.start({
-      allowed_updates: ALLOWED_UPDATES,
-      onStart: (info) => {
-        runner.start();
-        log.info("polling started", { bot: `@${info.username}`, botId: info.id, owner: config.ownerId });
-      },
-    });
-  } catch (err) {
-    log.error("polling stopped with an error", { err });
+    await plugins.startDefaults(); // channel-telegram: pipeline, adapter, polling ("polling started")
+  } catch {
+    // Already logged by the plugin manager ("polling stopped with an error" / "plugin failed to start").
     await stop("polling-error", 1);
   }
 }

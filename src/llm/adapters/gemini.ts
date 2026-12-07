@@ -1,10 +1,11 @@
 import type { Provider } from "../../db/repo/providers";
-import { LlmError, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { LlmError, userPartsOf, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, cleanSchema, joinUrl, parseArgs, requestJson } from "./http";
 import { openAiAdapter } from "./openai";
 
 type Part =
   | { text: string; thought?: boolean; thoughtSignature?: string }
+  | { inlineData: { mimeType: string; data: string } }
   | { functionCall: { name: string; args: Record<string, unknown>; id?: string }; thoughtSignature?: string }
   | { functionResponse: { name: string; response: Record<string, unknown>; id?: string } };
 
@@ -53,9 +54,14 @@ export function toGeminiPayload(messages: LlmMessage[]): { system: string; conte
       case "system":
         system.push(m.content);
         break;
-      case "user":
-        push("user", [{ text: m.content || "(空消息)" }]);
+      case "user": {
+        const parts = userPartsOf(m.content || "(空消息)").map((part) =>
+          part.type === "text" ? { text: part.text } : {
+            inlineData: { mimeType: part.mimeType, data: part.base64 },
+          });
+        push("user", parts.length ? parts : [{ text: "(空消息)" }]);
         break;
+      }
       case "assistant": {
         const parts: Part[] = [];
         if (m.content) parts.push({ text: m.content });

@@ -1,6 +1,6 @@
 # tgseek 工程规范 (spec.md)
 
-* **文档版本**：`v1.6.0`，对应发布版本 `v0.2.0`（在 `v1.0.0` 设计稿基础上，按 Phase 1–3 的实现结果修订，包含「本鲸」人设、语气与贴纸（[§7.7](#77-本鲸人设语气与贴纸)）、免费保底模型（[§5.5](#55-免费保底模型)）、出站代理与服务器信息门禁（[§6.5](#65-出站代理与服务器信息门禁)）、主人跨会话调度（[§6.6](#66-隐私隔离与主人跨会话调度)）、转发来源识别（[§7.1.1](#711-转发来源识别)）、会话目标解析（[§7.6.1](#761-会话目标解析)）聊天记录查询与导出（[§8.4](#84-聊天记录查询与导出)）、多供应商预设与用量记录（[§5.6](#56-供应商预设responses-协议与用量记录)）、记忆 v2（[§4.3](#43-中文记忆检索混合策略-srcdbrepomemoriests)）以及对话限流（[§7.3](#73-唤醒判定三层提示词组装与记忆隔离-handlerschatts)），差异见 [§11](#11-相对-v100-设计稿的修订记录)）
+* **文档版本**：`v2.0.0-draft`，当前已实现发布版本 `v0.2.0`（Phase 1–3 与 [§11](#11-相对-v100-设计稿的修订记录) 全部修订），并定稿下一阶段 **Phase 4–6（`v0.3.0` – `v0.5.0`）演进规范**（见 [§12](#12-下一阶段演进规范phase-46v030v050)）
 * **运行时栈**：TypeScript + Bun（单二进制编译）+ `bun:sqlite`（WAL 模式）
 * **工具链**：mise 固定 Bun / pnpm / Node.js 版本（`mise.toml`），pnpm 管理依赖（[§2.4](#24-工具链与包管理mise--pnpm)）
 * **容器底座**：`jdxcode/mise:<version>-debian`（构建，在构建机原生架构上交叉编译） → `gcr.io/distroless/cc-debian13:nonroot`（运行，Debian 13 Trixie，UID `65532`）
@@ -26,8 +26,11 @@
 | **Phase 1（MVP 闭环）** | Distroless Debian 13 容器化、SQLite WAL 存储、多协议模型网关（首发 OpenCode Go + 连通性探针）、Scoped RBAC 自然语言授权、双模式 AI 题池入群验证、自然语言群管、统一基础人设 + 单群隔离记忆对话 + 主人全局视角、全量消息静默落盘、Telegram HTML 富文本发送层 | **已实现** |
 | **Phase 2（摘要与频道）** | 引入 `croner` 调度器、群聊每日摘要、频道每日/每周摘要、网页/RSS 抓取清洗、自然语言编排频道自动发帖（折叠长引用块与预览卡片控制） | **已实现**（[§7.6](#76-摘要网页抓取与频道发帖phase-2)） |
 | **Phase 3（自治任务）** | 自然语言创建/暂停/删除持久化定时任务（`scheduled_jobs`）、定时群管（夜间宵禁与自动解禁）、群冷场检测后主动抛话题 | **已实现**（[§7.8](#78-持久化定时任务phase-3)） |
+| **Phase 4（`v0.3.0` · 微内核 + 富格式 + 视觉）** | 引入 `cordis` 插件微内核与服务生命周期、统一 Markdown AST → Telegram HTML 富格式引擎（CJK 自适应表格、`<tg-time>`/`<tg-emoji>`、`sendMessageDraft` 流式草稿、交互按钮、`sendPhoto`）、四协议多模态视觉输入 | **已实现**（[§12.2](#122-phase-4v030cordis-插件微内核telegram-富格式引擎与多模态视觉)） |
+| **Phase 5（`v0.4.0` · 可控任务引擎 v2）** | 只读加密凭据保险箱（`secrets`）、Per-Task 隔离状态与两阶段原子提交（`task_states`/`task_runs`）、只读 HTTP/GraphQL 连接器护栏、三段式 Hybrid Playbook（首批内置 `github-security-watch` 与 `http-json-watch`） | **已定稿（待实施）**（[§12.3](#123-phase-5v040可控任务引擎-v2凭据保险箱与-github-安全巡检)） |
+| **Phase 6（`v0.5.0` · 分层记忆 v3 + Web 管理台）** | L0–L3 四层记忆（L1 滚动会话摘要、L2 每日自动归纳去重）、单二进制内嵌 Web 管理后台（`plugin-web-admin`，支持 Cordis 在线热启停、用量观测、记忆编辑、Task State 检视与写-only 凭据管理） | **已定稿（待实施）**（[§12.4](#124-phase-6v050四层分层记忆-v3-与内嵌-web-管理后台)） |
 
-三个阶段在 `v0.1.0` 中一并发布。
+Phase 1–3 已在 `v0.1.0`–`v0.2.0` 发布；Phase 4–6 详见 [§12](#12-下一阶段演进规范phase-46v030v050)。
 
 ---
 
@@ -37,11 +40,12 @@
 
 禁止引入 ORM（如 Prisma / Drizzle）、重型日志库，以及需要外部 `.node` 原生编译的 C++ 扩展包。HTTP 请求、SQLite 读写、UUID 生成全部使用 Bun 原生 API。
 
-* **运行时依赖（共 4 个）**：
+* **运行时依赖（`v0.2.0` 为 4 个；Phase 4 起扩展为 5 个）**：
   * `grammy`：Telegram Bot API 核心框架
   * `@grammyjs/auto-retry`：自动处理 Telegram `429 Too Many Requests` 的 `retry_after` 退避（最多重试 3 次，单次最长等待 30 秒）
-  * `zod`（v4）：环境变量、模型结构化输出与 Tool Calling 入参的运行时校验；工具的 JSON Schema 由 `z.toJSONSchema()` 生成
+  * `zod`（v4）：环境变量、模型结构化输出、Task State 与 Tool Calling 入参的运行时校验；工具的 JSON Schema 由 `z.toJSONSchema()` 生成
   * `croner`（Phase 2 引入）：零依赖、支持 IANA 时区的轻量 Cron 调度器，只接受 5 段表达式（`mode: "5-part"`）
+  * `cordis`（Phase 4 引入）：`cordiverse/cordis` 纯 ESM 插件微内核，提供类型化 `Service` 依赖注入与 `ctx.effect()` 逆序副作用清理，无原生 `.node` 扩展，兼容 `bun build --compile` 单二进制打包
 * **开发期依赖**：`typescript`（7.x）、`@types/bun`
 * RSS / Atom / RDF 解析与网页正文提取由 `src/web/extract.ts` 实现，不引入 HTML / XML 解析库：输出只用于摘要和推送，不需要完整的 DOM。
 
@@ -1135,3 +1139,159 @@ Phase 2 / 3 的自动化覆盖：
 | §6.5 代理自检 | 启动时只试一次 | 约 2 分钟内重试；日志写明哪些请求直连 | warpsocks 注册需要几十秒，旧逻辑总在启动时误报 |
 | §5.6 guard 预算 | 1024 Token / 20 秒 | 4096 / 60 秒，旧默认值自动调高 | 推理模型思考用完额度，返回空题目 |
 | §3 `channels/` | — | 多聊天软件抽象层（尚未接入运行时） | 为接入其他聊天软件做准备 |
+
+---
+
+## 12. 下一阶段演进规范（Phase 4–6：v0.3.0 – v0.5.0）
+
+### 12.1 定位边界与不变式
+
+1. **可控群管与 24/7 稳定助手，而非 OpenClaw 替代品**：不向模型开放宿主机 Shell、不开放自由本地文件系统读写、不支持容器内动态拉取执行第三方代码。
+2. **安全底座不变**：继续运行在 `gcr.io/distroless/cc-debian13:nonroot`（只读根文件系统、`cap_drop: ALL`、`no-new-privileges`），所有内置插件与 Web 管理后台静态资产在构建期编译进单一 `tgseek` 二进制。
+3. **数据自包含与密钥物理分离**：全部业务数据、记忆、任务状态与密文凭据仍集中在 `/data/bot.sqlite`；凭据保险箱加密主密钥强制通过 `.env` 环境变量 `SECRET_ENCRYPTION_KEY` 注入，绝不落盘到 `/data`，即使数据库备份文件外泄也无法解密凭据。
+4. **分版本渐进演进**：按 `v0.3.0`（Phase 4）→ `v0.4.0`（Phase 5）→ `v0.5.0`（Phase 6）依次交付，每次迁移（`v6 → v7 → v8 → v9`）均为纯增量无破坏升级，保持既有自动化测试零退化。
+
+---
+
+### 12.2 Phase 4（`v0.3.0`）：Cordis 插件微内核、Telegram 富格式引擎与多模态视觉
+
+#### 12.2.1 Cordis 插件微内核（`src/kernel/`）
+
+引入 `cordis` 将 `src/index.ts` 的扁平组装演进为「微内核 + 常驻核心服务 + 编译内嵌可热启停插件」：
+
+* **核心常驻 Services**（注册在 Root `Context` 上，按 `inject` 声明依赖）：
+  * `db` / `repos`、`config`、`privacy`、`llm`、`tools`、`channels`、`memory`、`scheduler`（Phase 5 新增 `secrets`、`playbooks`；Phase 6 新增 `webAdmin`）。
+* **动态注册与零泄漏回收**：
+  * `ToolExecutor` 新增 `register(spec)` 并返回清理句柄；插件在 `ctx.effect()` 中注册的工具、事件监听器、定时任务、Inline Keyboard 回调与 HTTP 路由，在 `fiber.dispose()` 时按 LIFO 逆序自动回收。
+  * 所有插件在编译期登记到 `BUILTIN_PLUGINS` 静态清单（含 `id`、默认开关、Zod 配置 Schema 与 `inject` 列表）。运行时“热插拔”指依据配置安全卸载旧 Fiber 并按新配置重新挂载，无需重启容器，也不引入动态代码加载风险。
+* **对话核心与通道解耦**：
+  * 将 `src/bot/handlers/chat.ts` 中的唤醒判定、频控、提示词组装与 Agent Loop 抽离至平台无关的 `src/agent/conversation.ts`。
+  * 现有 Telegram 入口重构为 `channel-telegram` 插件，对接 `ChannelRegistry`，使后续接入 Discord / 飞书 / Slack 只需新增对应 `channel-*` 插件。
+
+#### 12.2.2 Telegram 富格式渲染引擎与流式交互（`src/format/`）
+
+将当前依赖零散正则兜底的 `src/bot/format.ts` 升级为结构化渲染管线：
+
+* **Markdown AST → 平台渲染器（`src/format/markdown-ast.ts`）**：
+  * 零依赖解析标准 GFM 子集：标题、粗体、斜体、下划线、删除线、剧透（`||…||`）、行内/围栏代码块（保留语言标识）、链接、无序/有序列表、引用块（`>`）、可折叠引用块（`**>` 或 `:::details`）、表格、以及 `<tg-time>` / `<tg-emoji>` 指令。
+  * 输出统一 AST，交由 `TelegramHtmlRenderer`（同时保留 `sanitizeHtml` 与 `splitHtml` 安全兜底）、`MarkdownRenderer`（供 `.md` 附件导出与未来 Discord 通道复用）与 `PlainTextRenderer` 渲染。
+* **CJK 东亚宽度自适应表格渲染**（解决 Telegram 原生 HTML 不支持 `<table>` 的痛点）：
+  * 按显示宽度（全角 CJK 计 2 列，半角 ASCII 计 1 列）自动选择呈现方式：
+    1. 窄列紧凑表（总宽 ≤ 42 列且 ≤ 20 行）→ 对齐的等宽 `<pre>` 卡片；
+    2. 宽列或中等行数表 → 逐项紧凑卡片列表（保留全部数据列，零截断）；
+    3. 超过 20 行（如 >20 个仓库的巡检明细）→ 汇总统计行外露在正文，明细表自动包入 `<blockquote expandable>` 折叠，并可由调用方附带内存生成的 `.md` 附件（`sendDocumentBuffer`，不落盘）。
+* **Bot API 9.x 实体与流式草稿**：
+  * `sanitizeHtml` 与 `splitHtml` 白名单新增 `<tg-time unix="..." format="...">`（客户端按读者本地时区渲染）与 `<tg-emoji emoji-id="...">fallback</tg-emoji>`（保标签完整性，不可半截拆分）。
+  * 新增 `sendMessageDraft` 流式草稿封装（Bot API 9.3–9.5）：私聊或长工具链执行时按约 250ms 节流推送阶段状态与流式正文，支持 `can_stop: true` 将用户中止映射为 `AbortSignal`，生成完毕后调用 `sendMessage` 落盘；旧版 Bot API 服务端或不支持草稿的场景自动降级为 `sendChatAction("typing")`。
+* **富媒体与受控交互按钮**：
+  * `TelegramActionPort` 扩展 `sendPhoto` 与 `sendMediaGroup`（遵循 caption 1024 字符上限，超长正文自动拆为后续消息）。
+  * 回调交互采用短令牌（Phase 6 持久化至 `action_tokens`，Phase 4 先支持内存有界 TTL 令牌），每次点击按触发者身份强制复验 RBAC 与作用域，支撑报告底部「导出完整 Markdown / 标记已知悉 / 立即重跑」等闭环操作。
+
+#### 12.2.3 多模态视觉输入（`src/llm/` + `channel-telegram`）
+
+* **统一消息内容块**：`LlmMessage.content` 扩展为 `string | LlmContentPart[]`，支持 `{ type: "text", text: string }` 与 `{ type: "image", mimeType: "image/jpeg" | "image/png" | "image/webp", base64: string }`。
+* **四协议统一映射**：
+  * `openai`：`image_url: { url: "data:<mime>;base64,..." }`
+  * `openai-responses`：`{ type: "input_image", image_url: "data:<mime>;base64,..." }`
+  * `anthropic`：`{ type: "image", source: { type: "base64", media_type, data } }`
+  * `gemini`：`{ inlineData: { mimeType, data } }`
+* **按需拉图与资源安全门禁**：
+  * 仅在触发唤醒的当前消息或被回复消息含图片时通过 Bot API 拉取；纯入库归档消息仍只记占位符，不下载媒体。
+  * 硬限制：单轮最多 **2 张图**、单张上限 **4 MB**、仅放行 `image/jpeg` / `image/png` / `image/webp`，全程内存转换，严禁写盘。
+  * 模型预设与槽位元数据增加 `supportsVision` 标记；当前槽位不支持视觉时跳过图片字节并向模型/用户清晰说明，不产生上游 400 崩溃。
+
+---
+
+### 12.3 Phase 5（`v0.4.0`）：可控任务引擎 v2、凭据保险箱与 GitHub 安全巡检
+
+#### 12.3.1 只读凭据保险箱（`secrets` 表，迁移 v7）
+
+* **加密方案**：使用 Web Crypto / Bun 原生 AES-256-GCM 加密落库，主密钥严格取自环境变量 `SECRET_ENCRYPTION_KEY`（32 字节 Hex/Base64 或经 HKDF 派生）。**未设置 `SECRET_ENCRYPTION_KEY` 时，拒绝创建或读取加密凭据并给出明确提示**，绝不在 `/data` 自动生成明文密钥文件。
+* **最小权限与防泄漏**：
+  * 每条凭据声明 `name`、`kind`（如 `github_pat_ro`、`http_bearer_ro`）与 `allowed_playbooks_json` 白名单；
+  * 解密后的明文只在只读连接器构造请求头时使用，**绝不进入 LLM 上下文、绝不落日志、API/Web/工具层面只写不回显**，并实时同步注册到 `PrivacyGuard` 密钥表。
+
+#### 12.3.2 Per-Task 隔离状态与两阶段原子提交（`task_states` + `task_runs`，迁移 v7）
+
+* **物理按任务隔离**：`task_states` 以 `job_id` 为主键，每个任务仅能读取和提交自己的状态 JSON，彻底替代宿主机本地目录的 `state.json`，从根本上杜绝跨任务越界读写。
+* **两阶段提交与基线保护**：
+  1. 任务启动读取当前 `state_json` 只读快照；
+  2. 执行结束产出 `nextState` 与本次报告；
+  3. 仅当**主要检查全部实际完成、报告成功送达目标会话、且 `nextState` 通过该 Playbook 的 Zod Schema 校验**后，才在单个 SQLite 事务内更新 `task_states`（同时把旧状态快照、运行结果、覆盖缺口写入 `task_runs`）；
+  4. 认证失败或核心检查无法完成时，严格保留旧 `last_successful_run_at` 与基线数据，并在报告中如实说明失败原因。
+
+#### 12.3.3 只读连接器护栏与三段式 Hybrid Playbook
+
+* **只读 HTTP / GraphQL 连接器（`src/connectors/http-ro.ts`）**：
+  * 复用 `WebFetcher` 的 SSRF 校验与 `WEB_PROXY` 出口策略；
+  * 协议层硬拦截写操作：仅允许 `GET` / `HEAD` 以及经词法校验不含 `mutation` 的只读 GraphQL `query`，任何 `POST`（非只读 GraphQL）、`PUT`、`PATCH`、`DELETE` 直接抛错；
+  * 内置分页器（支持 RFC 5988 `Link: rel="next"` 与 GraphQL cursor 分页，带安全上限防止死循环），禁止依赖默认第一页。
+* **三段式流水线契约（`PlaybookDefinition`）**：
+  1. `collect(ctx, prevState)`：确定性 TypeScript 代码执行全分页只读采集、排除过滤、精确数值 Diff，并将所有 403 / 未启用 / 无分析结果 / 网络异常显式归类为 `CoverageGap[]`（绝不混淆为零风险）；
+  2. `analyze(ctx, snapshot, prevState)`：仅当存在新增或未决高优事项时调用可控 LLM Loop（任务级可配置轮次预算，如最多 12 轮）与受限只读工具（如拉取仓库 `package.json`/lockfile 与查询外部安全库），输出结构化研判；
+  3. `render & deliver & commit`：确定性拼装报告正文与全量表格 → 经 §12.2.2 渲染引擎发送 → 发送成功后原子提交 `task_states`。
+
+#### 12.3.4 首批内置 Playbook
+
+1. **`github-security-watch`（GitHub 每日情报与安全巡检）**：
+   * **可配参数**：`owner`（如 `DejavuMoe`）、`timeZone`（如 `Asia/Taipei`，默认每天 `09:00`）、`excludeRepos`（如 `["xjetry/weir"]`，永久排除不查不报不跟踪）、`secretName`（只读 GitHub PAT）。
+   * **全量 Star 基线对比**：通过全分页 `GET /user/repos?affiliation=owner&per_page=100` 拉取非归档、非 fork 且不在 `excludeRepos` 中的仓库 `stargazers_count`，与 `state.star_tracking.repositories` 逐项目对比。报告**强制列出全部跟踪项目的上期 Star、本期 Star 与单项变化（包含变化为 0 的项目）**，并在末尾附总 Star 变化（汇总不替代明细）。按 §12.2.2 规则：≤20 个仓库直接正文展开，>20 个仓库正文外露总数变化并折叠全量明细表，同时附带完整 `.md` 内存附件。
+   * **增量情报与安全巡检**：仅检查 `last_successful_run_at` 之后的仓库动态、Issues、PR、未读 Notifications，以及当前 Token 权限允许的 Dependabot、Code Scanning、Secret Scanning；无权限/未启用/无分析结果/请求失败全部列入「覆盖缺口」。
+   * **影响研判与去重**：对新增或未决安全事项，结合仓库实际 manifest/lockfile 与运行方式，并交叉核对 GitHub Advisory (GHSA)、OSV、CISA KEV、NVD 或维护者公告，强制标注四态结论（**已确认受影响 / 可能受影响 / 已确认不受影响 / 证据不足**）。`state.tracked_items` 保留已解决/已合并/已撤回项状态，避免后续重复制造待办；无重大变化时报告保持简短、不夸大风险。
+2. **`http-json-watch`（通用只读 API 监控）**：
+   * 基于同一只读连接器与 `task_states` 底座，通过声明式配置（URL、可选只读凭据名、JSON 路径、主键与对比字段、摘要提示）支持 Forgejo、软件 Release、服务健康等任意只读 JSON 接口监控。
+
+---
+
+### 12.4 Phase 6（`v0.5.0`）：四层分层记忆 v3 与内嵌 Web 管理后台
+
+#### 12.4.1 四层分层记忆架构（迁移 v8）
+
+| 层级 | 数据来源 | 维护与注入规则 |
+| :--- | :--- | :--- |
+| **L0 身份与规则** | `kv_settings` 人设与全局策略 + `memories` 中 `pinned = 1` 的作用域规则 | 每次对话必注，不可被自动归纳篡改 |
+| **L1 工作记忆** | `(chat_id, thread_id)` 最近 20 条消息 + `chat_summaries` **滚动会话摘要** | 每新增约 40 条消息后台异步增量滚入摘要（走 `digest` 槽位），解决窗口滑出即失忆 |
+| **L2 长期语义记忆** | `memories`（分类 / 过期 / FTS5 + CJK 双字召回） | 每日维护执行**自动归纳去重**：对同作用域非置顶近重复/矛盾条目合并更新并记录 `supersedes_id` 与 `consolidated_at` |
+| **L3 结构化任务记忆** | `task_states` + `task_runs` | 按 `job_id` 隔离，永不注入普通群聊提示词 |
+
+#### 12.4.2 单二进制内嵌 Web 管理后台（`plugin-web-admin`，迁移 v9）
+
+* **编译内嵌、零外部依赖**：前端资源以极简静态包构建并内嵌到单一 `tgseek` 二进制内（无外部 CDN 脚本，兼容离线与 Tailscale 网络），由进程内 `Bun.serve` 托管，随 `plugin-web-admin` Cordis Fiber 启停自动开关监听端口。
+* **网络与鉴权安全基线**：
+  * **默认关闭**：必须同时配置 `ADMIN_WEB_ENABLED=true` 与 `ADMIN_AUTH_TOKEN`（或 `ADMIN_PASSWORD_HASH`）才会启用。
+  * **回环与容器双层护栏**：二进制默认仅绑定 `127.0.0.1:8787`。在 Docker 容器中运行时，容器内配置 `ADMIN_WEB_BIND=0.0.0.0` 且必须显式设置 `ADMIN_WEB_TRUST_PROXY_BIND=true`（否则拒绝启动），宿主机 `compose.yaml` **严格限定** `ports: ["127.0.0.1:8787:8787"]`（配合反代或 Tailscale），或完全不暴露宿主机端口、仅通过同网络反代访问。
+  * **强鉴权与防护**：登录采用常量时间校验（`crypto.timingSafeEqual` 或 `Bun.password.verify`）→ 签发 `HttpOnly + SameSite=Strict` 签名会话 Cookie + 写接口 CSRF Token + 严格 CSP 响应头 + 单来源 IP 连续失败锁定（15 分钟内失败 5 次锁 15 分钟）。
+* **核心管理页面**：
+  1. **系统概览**：轮询健康、心跳、Provider 冷却与保底链、7/30 天 Token 用量与延迟趋势；
+  2. **插件与通道**：查看 Cordis 插件运行态，在线热启停并编辑 `plugin_configs`；
+  3. **供应商与槽位**：管理 Provider/预设、触发连通性探针、调整槽位参数与 `supportsVision`；
+  4. **会话、权限与记忆**：查看群组/话题、管理 ACL、浏览与编辑 L1 摘要与 L2 记忆（含置顶与过期）；
+  5. **定时任务与 Playbook**：查看任务清单、检视/对比/重置 L3 `task_states`、查看 `task_runs` 历史与覆盖缺口、支持「立即运行 / Dry-run 试跑」；
+  6. **凭据保险箱**：新增/轮换/吊销凭据与 Playbook 授权绑定（**只写不回显**）。
+
+---
+
+### 12.5 新增环境变量、迁移 DDL 规划与验收基准
+
+#### 新增环境变量（均为可选，向后 100% 兼容）
+
+| 变量名 | 默认值 | 所属阶段 | 说明 |
+| :--- | --- | --- | --- |
+| `SECRET_ENCRYPTION_KEY` | — | Phase 5 (`v0.4.0`) | 凭据保险箱 AES-256-GCM 主密钥（与数据库物理分离；未配置时禁用加密凭据读写） |
+| `ADMIN_WEB_ENABLED` | `false` | Phase 6 (`v0.5.0`) | 是否启用内嵌 Web 管理后台 |
+| `ADMIN_WEB_BIND` | `127.0.0.1` | Phase 6 (`v0.5.0`) | 后台监听地址（Docker 内需配 `0.0.0.0` 并配 `ADMIN_WEB_TRUST_PROXY_BIND=true`） |
+| `ADMIN_WEB_PORT` | `8787` | Phase 6 (`v0.5.0`) | 后台监听端口（Compose 宿主机侧严格映射 `127.0.0.1:8787:8787`） |
+| `ADMIN_WEB_TRUST_PROXY_BIND` | `false` | Phase 6 (`v0.5.0`) | 显式确认非回环监听已由宿主机回环映射/反代保护 |
+| `ADMIN_AUTH_TOKEN` / `ADMIN_PASSWORD_HASH` | — | Phase 6 (`v0.5.0`) | Web 管理台固定登录凭据（至少配置其一才允许启动后台） |
+
+#### 数据库迁移规划（v7 – v9）
+
+* **v7（Phase 5 · `v0.4.0`）**：新增 `secrets`（`name PRIMARY KEY`, `kind`, `iv`, `ciphertext`, `auth_tag`, `allowed_playbooks_json`, `updated_at`）、`task_states`（`job_id PRIMARY KEY`, `playbook_id`, `schema_version`, `state_json`, `last_successful_run_at`, `updated_at`）、`task_runs`（`id`, `job_id`, `started_at`, `finished_at`, `status`, `summary`, `coverage_gaps_json`, `prev_state_json`, `error`）；`scheduled_jobs` 新增 `playbook_id TEXT`。
+* **v8（Phase 6 · `v0.5.0`）**：新增 `chat_summaries`（`chat_id`, `thread_id`, `summary`, `last_msg_id`, `msg_count`, `updated_at`, `PRIMARY KEY (chat_id, thread_id)`）；`memories` 新增 `supersedes_id INTEGER`、`consolidated_at INTEGER`。
+* **v9（Phase 6 · `v0.5.0`）**：新增 `plugin_configs`（`plugin_id PRIMARY KEY`, `enabled`, `config_json`, `updated_at`）与 `action_tokens`（`token PRIMARY KEY`, `action_kind`, `scope_key`, `payload_json`, `created_by`, `expires_at`）。
+
+#### 分阶段验收标准
+
+1. **Phase 4（`v0.3.0`）**：`tsc --noEmit` 通过；既有 310 项单测零退化；新增 Cordis 服务生命周期/热卸载无泄漏测试、Markdown AST + CJK 表格三档渲染 + `<tg-time>`/`<tg-emoji>` + `sendMessageDraft` 退化测试、四协议视觉消息适配与图片体积/MIME 拦截测试；Distroless 镜像冒烟通过。
+2. **Phase 5（`v0.4.0`）**：`SecretsVault` 加解密/缺主密钥拒绝/防泄漏测试；只读 HTTP/GraphQL 连接器写操作硬拦截测试；`github-security-watch` 针对本地 Mock GitHub/OSV API 覆盖多页仓库、永久排除项、0 变化 Star 全量表、>20 仓库折叠+附件、403 覆盖缺口、四态告警研判、失败不推进基线与重启恢复。
+3. **Phase 6（`v0.5.0`）**：L1 滚动摘要增量更新与 L2 自动归纳（不动置顶规则）测试；Web 管理台未配置密钥拒启、非回环绑定护栏、鉴权/CSRF/暴力登录锁定、凭据不回显、Cordis 在线热启停无泄漏测试；完整 Distroless 端到端冒烟通过。
