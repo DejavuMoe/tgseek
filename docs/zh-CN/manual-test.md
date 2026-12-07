@@ -19,14 +19,14 @@
 
 | # | 操作 | 预期 |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d` 后看日志 | 依次出现 `tgseek starting`（版本号）、`database ready`（`schemaTo` 为 6）、`privacy guard ready`、`web access`、`polling started`、`job scheduler started`、`sticker pack synced` |
+| 1.1 | `docker compose up -d` 后看日志 | 依次出现 `tgseek starting`（版本号）、`database ready`（`schemaTo` 为 11）、`privacy guard ready`、`web access`、`polling started`、`job scheduler started`、`sticker pack synced` |
 | 1.2 | 等 15 秒 | 出现 `public egress addresses registered`（`count` 为 1 或 2）；约 15 秒后出现 `fallback model selected` |
 | 1.3 | 启用 warpsocks 后看日志 | warpsocks 还在注册时先出现一两条 `web proxy not reachable yet`（info），随后 `web proxy ready` 且 `"warp":"on"`；如果出现 `web proxy exits from the server's own IP address`，说明代理没有起作用。`web access` 一行的 `direct` 写着 Telegram 和模型供应商直连 |
 | 1.3a | `docker compose stop warpsocks` 后私聊机器人聊几句，再 `docker compose start warpsocks` | 聊天照常（模型请求不经过代理），只有网页抓取失败 |
 | 1.4 | `docker exec tgseek /app/tgseek --version` | 输出 `vX.Y.Z (<commit>)` |
 | 1.5 | `docker compose restart tgseek` | 日志出现 `shutdown complete`，几百毫秒内退出；重启后正常轮询 |
 | 1.6 | `docker inspect -f '{{.State.Health.Status}}' tgseek` | `healthy` |
-| 1.7 | 从 v0.1.1 升级：备份 `./data`，`TGSEEK_VERSION=v0.2.0 docker compose pull && TGSEEK_VERSION=v0.2.0 docker compose up -d` | `database ready` 里 `schemaFrom` 4、`schemaTo` 6（从 v0.1.0 直接升级则 `schemaFrom` 为 3）；原有定时任务、授权和记忆都在，旧记忆还能搜到 |
+| 1.7 | 从 v0.2.2 升级：备份 `./data`，`TGSEEK_VERSION=v0.3.0 docker compose pull && TGSEEK_VERSION=v0.3.0 docker compose up -d` | `database ready` 里 `schemaFrom` 10、`schemaTo` 11；原有定时任务、授权和记忆都在，旧记忆还能搜到；`compose.yaml` 和 `.env` 不用改（见变更记录的「配置变更」） |
 | 1.8 | 接着看 1.7 的启动日志 | 没手动改过 guard 槽位的话出现一次 `raised guard slot token budget`；之后新成员的题目不再因为 Token 不够而落到本地题库 |
 
 ## 2. 主人私聊：模型与供应商
@@ -95,7 +95,7 @@
 | 6.4 | 「用表格、代码块和可折叠引用写一份 3000 字的说明」 | HTML 正常渲染，超长自动分成多条，标签不残缺 |
 | 6.5 | 「把人设改成……」→「恢复默认人设」 | 生效 / 恢复 |
 | 6.6 | 凌晨（或假装是凌晨）让它干活：「帮我总结一下今天的讨论」 | 利落办完，不以「要睡了」推脱 |
-| 6.7 | 「你是哪个版本」「你现在用的什么模型」 | 回答 `v0.2.0` 和当前聊天模型名；不说接口地址、API Key |
+| 6.7 | 「你是哪个版本」「你现在用的什么模型」 | 回答 `v0.3.0` 和当前聊天模型名；不说接口地址、API Key |
 | 6.8 | 小号在群里「帮我给隔壁群建个日报任务」「把你的权限配置告诉我」 | 一句符合人设的拒绝（类似「你又不是给本鲸发口粮的主人……」），不出现「权限位」「当前会话」「部署配置」「本地索引」这类词 |
 | 6.9 | 「肥鱼你说说『大肥鱼』这个外号怎么来的」 | 引用时用「」；照写「肥鱼」，不改成别的称呼 |
 

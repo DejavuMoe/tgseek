@@ -84,6 +84,7 @@ Agents **MUST NOT** violate any of the following invariants:
 8. **Versioning & CI Coupling**:
    - **Never bump `package.json` `version`** unless the user explicitly asks to cut a release.
    - Preserve `## [vX.Y.Z]` headings in `CHANGELOG.md` — `.github/workflows/ci.yml` extracts release notes from `CHANGELOG.md` via `awk` and packages `README.md`, `LICENSE`, `NOTICE`, `.env.example` into release tarballs.
+   - **Every release states its configuration changes.** Each `## [vX.Y.Z]` section of `CHANGELOG.md` and `docs/zh-CN/CHANGELOG.md` has `### Configuration Changes` / `### 配置变更` covering `compose.yaml` and `.env.example` since the previous tag: either "No changes" / "无变更" for a file, or every changed line in a ```` ```diff ```` block plus what operators must do. Any PR that edits either file records its diff under `[Unreleased]` → Configuration Changes in both languages right away. Run `pnpm run release:check` before tagging; `test/release-notes.test.ts` and the tag CI job enforce the rule (`scripts/check-release-notes.ts`). Never weaken the check to pass a release.
 
 ---
 
@@ -102,6 +103,9 @@ pnpm run build              # bun build --compile -> ./dist/tgseek
 
 # Container end-to-end smoke test (Linux / WSL with Docker):
 pnpm run smoke              # bash scripts/smoke.sh
+
+# Before pushing a release tag (compares compose.yaml / .env.example with the previous tag):
+pnpm run release:check      # bun run scripts/check-release-notes.ts
 ```
 
 > **Windows note**: `pnpm run build` compiles a native binary; for Linux container verification or `scripts/smoke.sh`, run inside WSL/Linux or rely on GitHub Actions CI (`Container smoke test`).
@@ -116,6 +120,7 @@ pnpm run smoke              # bash scripts/smoke.sh
    - Architecture, schema, tool, or security boundary change → update `docs/spec.md` and `docs/zh-CN/spec.md`.
    - Phase, milestone, or backlog change → update `docs/roadmap.md` and `docs/zh-CN/roadmap.md`.
    - User-visible feature, config var, or behavior change → update `README.md`, `README.zh-CN.md`, `CHANGELOG.md` (`[Unreleased]`), and `docs/manual-test.md` / `docs/zh-CN/manual-test.md`.
+   - `compose.yaml` or `.env.example` change → add the exact changed lines in a `diff` block under `### Configuration Changes` (`### 配置变更`) of `[Unreleased]` in both changelogs (see invariant 8).
 4. **Writing Style**: Keep code, architecture, and user-facing docs simple, clear, and structured. Avoid unnecessary backend jargon in user-facing copy.
 
 ---

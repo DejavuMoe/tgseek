@@ -2,7 +2,7 @@
 
 [English](../spec.md) | 简体中文
 
-* **文档版本**：`v2.0.0`，Phase 1–6 全蓝图已实现（见 [§12](#12-下一阶段演进规范phase-46v030v050) 与 [路线图与进度](roadmap.md)），待统一打标签发版
+* **文档版本**：`v2.0.0`，Phase 1–6 全蓝图、任务模板与插件 SDK 已实现（见 [§12](#12-下一阶段演进规范phase-46v030v050) 与 [路线图与进度](roadmap.md)），最新发布版本 `v0.3.0`
 * **运行时栈**：TypeScript + Bun（单二进制编译）+ `bun:sqlite`（WAL 模式）
 * **工具链**：mise 固定 Bun / pnpm / Node.js 版本（`mise.toml`），pnpm 管理依赖（[§2.4](#24-工具链与包管理mise--pnpm)）
 * **容器底座**：`jdxcode/mise:<version>-debian`（构建，在构建机原生架构上交叉编译） → `gcr.io/distroless/cc-debian13:nonroot`（运行，Debian 13 Trixie，UID `65532`）
@@ -151,7 +151,7 @@ services:
 
 * 版本号统一为 `vX.Y.Z`：Git 标签、GitHub Release、镜像标签、`tgseek --version` 与启动日志使用同一个字符串。`package.json` 的 `version` 保存不带 `v` 的语义化版本，`APP_VERSION = "v" + version`；构建时以 `--define __TGSEEK_REVISION__` 注入提交号，`--version` 输出 `v0.2.0 (<commit>)`。
 * `.github/workflows/ci.yml`：
-  1. `test`：mise 安装工具链 → `pnpm install --frozen-lockfile` → 类型检查 → 单元测试；推送标签时校验标签等于 `v` + `package.json` 的 `version`。
+  1. `test`：mise 安装工具链 → `pnpm install --frozen-lockfile` → 类型检查 → 单元测试；推送标签时校验标签等于 `v` + `package.json` 的 `version`，并运行 `scripts/check-release-notes.ts` 检查更新日志是否列全了 `compose.yaml` 与 `.env.example` 自上一个标签以来的变更（此时完整拉取提交历史和标签）。
   2. `smoke`：构建镜像并执行 `scripts/smoke.sh`。
   3. `image`（仅 push）：Buildx 构建 `linux/amd64,linux/arm64` 并推送到 `ghcr.io/dejavumoe/tgseek`；`org.opencontainers.image.*` 同时写入镜像标签与多架构索引注解。
   4. `release`（仅标签）：交叉编译 `linux-x64` / `linux-arm64` 单二进制并打包（附 `LICENSE`、`NOTICE`、`README.md`、`.env.example` 与 `SHA256SUMS`），以 `CHANGELOG.md` 中对应版本的段落（`## [vX.Y.Z]` 到下一个 `## ` 之间，含「升级说明」）作为说明创建 GitHub Release；标签带 `-` 时标记为预发布。
@@ -163,6 +163,8 @@ services:
   | `latest` | 不带 `-` 的版本标签 |
   | `edge` | `master` 分支 |
   | `sha-<短提交号>` | 每次构建 |
+
+* **更新日志规则**：`CHANGELOG.md` 与 `docs/zh-CN/CHANGELOG.md` 的每个 `## [vX.Y.Z]` 段落都要有 `### Configuration Changes` / `### 配置变更`。对 `compose.yaml` 和 `.env.example`，要么写明「No changes」/「无变更」，要么把 `git diff <上一个标签>` 里的每一行变更放进 `diff` 代码块。发版前运行 `pnpm run release:check`；`test/release-notes.test.ts` 检查 `v0.3.0` 起每个版本段落的格式；打标签后 CI 发现缺少变更行会在发布前失败。
 
 ---
 
