@@ -308,6 +308,18 @@ CREATE TABLE IF NOT EXISTS provider_models (
 CREATE INDEX IF NOT EXISTS idx_provider_models_provider ON provider_models(provider_id, enabled, model_id);
 `;
 
+/** v11: key/value storage of extension plugins, namespaced by plugin and chat scope (§8.3). */
+const V11_PLUGIN_KV = `
+CREATE TABLE IF NOT EXISTS plugin_kv (
+  plugin_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL DEFAULT '',
+  key TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, scope_key, key)
+);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
@@ -319,6 +331,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 8, name: "tiered-memory-v3", sql: V8_TIERED_MEMORY_V3 },
   { version: 9, name: "plugin-configs-and-actions", sql: V9_PLUGIN_CONFIGS_AND_ACTIONS },
   { version: 10, name: "provider-models", sql: V10_PROVIDER_MODELS },
+  { version: 11, name: "plugin-kv", sql: V11_PLUGIN_KV },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

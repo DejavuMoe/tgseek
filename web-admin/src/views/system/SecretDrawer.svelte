@@ -2,11 +2,14 @@
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
   import { api, errorText } from "../../lib/api";
-  import type { Playbook, Secret } from "../../lib/types";
+  import type { Playbook, PluginView, Secret } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
 
-  let { secret, playbooks, onclose, onsaved }: {
-    secret: Secret | null; playbooks: Playbook[]; onclose: () => void; onsaved: () => void;
+  let { secret, playbooks, plugins = [], onclose, onsaved }: {
+    secret: Secret | null; playbooks: Playbook[];
+    /** Extension plugins; each is authorized as `plugin:<id>`. */
+    plugins?: PluginView[];
+    onclose: () => void; onsaved: () => void;
   } = $props();
 
   // What each template asks for: the kind fills itself in, the hint explains the token.
@@ -31,7 +34,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!allowed.length) { error = "至少选择一个可以使用它的模板。"; return; }
+    if (!allowed.length) { error = "至少选择一个可以使用它的模板或插件。"; return; }
     busy = true;
     error = "";
     try {
@@ -55,13 +58,16 @@
     <Field label={need?.label ?? "值"} hint={need?.hint ?? ""}>
       <input class="input mono" type="password" bind:value={value} autocomplete="off" placeholder={secret ? "输入新值" : "粘贴 Token"} required />
     </Field>
-    <Field label="可以使用它的模板" group hint="只有勾选的模板在运行时能读取这条凭据。">
+    <Field label="可以使用它的模板和插件" group hint="只有勾选的模板和插件在运行时能读取这条凭据。">
       <div class="check-list">
         {#each playbooks as pb (pb.id)}
           <label class="check"><input type="checkbox" checked={allowed.includes(pb.id)} onchange={(e) => toggle(pb.id, e.currentTarget.checked)} />{pb.title}<span class="check-meta mono">{pb.id}</span></label>
-        {:else}
-          <span class="check fg-3">没有已注册的任务模板。</span>
         {/each}
+        {#each plugins as p (p.id)}
+          {@const consumer = "plugin:" + p.id}
+          <label class="check"><input type="checkbox" checked={allowed.includes(consumer)} onchange={(e) => toggle(consumer, e.currentTarget.checked)} />{p.name}<span class="check-meta mono">{consumer}</span></label>
+        {/each}
+        {#if !playbooks.length && !plugins.length}<span class="check fg-3">没有可以授权的任务模板或插件。</span>{/if}
       </div>
     </Field>
     <Field label="类型" hint="按勾选的模板自动填写，一般不用改。">

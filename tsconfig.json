@@ -14,7 +14,10 @@
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "isolatedModules": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "@tgseek/sdk": ["./src/sdk/index.ts"]
+    }
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "plugins", "examples"]
 }

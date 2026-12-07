@@ -10,8 +10,9 @@ Welcome to the **tgseek** documentation index. Repository documentation defaults
 | --- | --- | --- | --- |
 | [README.md](../README.md) | Users & Operators | Product overview, capabilities, quick start, env vars, and operations | [README.zh-CN.md](../README.zh-CN.md) |
 | [AGENTS.md](../AGENTS.md) | AI Coding Agents & Contributors | Canonical engineering contract, repo map, hard invariants, commands, and workflow (`CLAUDE.md` points here) | — |
-| [Engineering Specification](spec.md) | Architects, Developers & Agents | Authoritative system architecture, security boundaries, DB schema (`v1`–`v9`), protocols, and plugin/playbook contracts (`v2.0.0`) | [工程规范](zh-CN/spec.md) |
+| [Engineering Specification](spec.md) | Architects, Developers & Agents | Authoritative system architecture, security boundaries, DB schema (`v1`–`v11`), protocols, and plugin/playbook contracts (`v2.0.0`) | [工程规范](zh-CN/spec.md) |
 | [Roadmap & Progress](roadmap.md) | Maintainers & Agents | Live phase completion tracker (Phases 1–6), verification metrics, release checklist, and post-v2.0 backlog | [路线图与进度](zh-CN/roadmap.md) |
+| [Plugin SDK](plugin-sdk.md) | Plugin Developers & Agents | How to write, register, configure and test compile-time extension plugins, and the security model they run under | [插件 SDK](zh-CN/plugin-sdk.md) |
 | [Manual Test Checklist](manual-test.md) | Operators & QA | End-to-end VPS acceptance checklist with exact prompts and expected outcomes | [上线测试清单](zh-CN/manual-test.md) |
 | [CHANGELOG.md](../CHANGELOG.md) | Users & CI | Keep a Changelog history and upgrade notes (parsed by `.github/workflows/ci.yml` on tag releases) | [变更记录](zh-CN/CHANGELOG.md) |
 

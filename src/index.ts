@@ -19,7 +19,7 @@ import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
-import { BUILTIN_PLUGINS, createPluginManager } from "./plugins";
+import { createPluginManager } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
@@ -244,6 +244,7 @@ async function main(): Promise<void> {
       log,
       secrets,
       playbooks,
+      http,
     },
     log,
   );
@@ -339,7 +340,7 @@ async function main(): Promise<void> {
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
     const savedPlugins = new Map(repos.plugins.list().map((p) => [p.pluginId, p]));
-    for (const def of BUILTIN_PLUGINS) {
+    for (const def of plugins.definitions()) {
       const saved = savedPlugins.get(def.id);
       const shouldRun =
         def.id === "web-admin"
@@ -347,7 +348,10 @@ async function main(): Promise<void> {
           : saved
             ? saved.enabled
             : def.defaultEnabled;
-      if (shouldRun) await plugins.enable(def.id, saved?.config);
+      if (!shouldRun) continue;
+      // A broken extension plugin is logged and shown in the Web Admin; the bot keeps running.
+      if (def.kind === "extension") await plugins.enable(def.id, saved?.config).catch(() => undefined);
+      else await plugins.enable(def.id, saved?.config);
     }
   } catch {
     // Already logged by the plugin manager ("polling stopped with an error" / "plugin failed to start").

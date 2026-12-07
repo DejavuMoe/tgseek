@@ -7,6 +7,7 @@
 import { Context } from "cordis";
 import type { ChannelRegistry } from "../channels/registry";
 import type { ChannelAdapter } from "../channels/types";
+import type { ReadOnlyHttpClient } from "../connectors";
 import type { AppConfig } from "../config";
 import type { Db } from "../db/client";
 import type { Repos } from "../db/repo";
@@ -37,6 +38,8 @@ export interface CoreServices {
   secrets?: SecretsVault;
   /** Compiled-in Hybrid Playbooks (Phase 5), filled by `playbooks-builtin`. */
   playbooks?: PlaybookRegistry;
+  /** Read-only outbound connector (§12.3.3), shared by playbooks and extension plugins. */
+  http?: ReadOnlyHttpClient;
 }
 
 export type CoreServiceName = keyof CoreServices;
@@ -55,12 +58,14 @@ export const CORE_SERVICES: readonly CoreServiceName[] = Object.freeze([
   "log",
   "secrets",
   "playbooks",
+  "http",
 ]);
 
 declare module "cordis" {
-  interface Context extends Omit<CoreServices, "secrets" | "playbooks"> {
+  interface Context extends Omit<CoreServices, "secrets" | "playbooks" | "http"> {
     secrets: SecretsVault;
     playbooks: PlaybookRegistry;
+    http: ReadOnlyHttpClient;
   }
 }
 
