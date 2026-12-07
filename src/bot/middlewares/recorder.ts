@@ -186,6 +186,7 @@ export function recorder(repos: Repos, log: Logger): MiddlewareFn<Context> {
               kind: view.kind,
               content: view.content,
               createdAt,
+              threadId: msg.is_topic_message ? (msg.message_thread_id ?? null) : null,
             });
           }
         })();

@@ -89,7 +89,7 @@ describe("tool visibility (§6.4 line 2)", () => {
 
   test("plain chat users only see memory tools", () => {
     const { executor, ctxFor } = setup();
-    expect(names(executor.getVisibleTools(ctxFor(7, ["chat"])))).toEqual(["memory_save", "memory_search"]);
+    expect(names(executor.getVisibleTools(ctxFor(7, ["chat"])))).toEqual(["memory_list", "memory_save", "memory_search"]);
   });
 
   test("moderators see group tools but no system tools", () => {

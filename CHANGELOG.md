@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **多 AI Provider 扩展与协议升级**：
+  - 新增 `openai-responses` 协议适配器（`src/llm/adapters/openai-responses.ts`），支持 OpenAI Responses API 的工具调用、JSON 模式、reasoning 项透传与缓存 Token 统计。
+  - 新增主流供应商预设目录 `src/llm/presets.ts`（`opencode-go`、`openai`、`openai-responses`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`xai`、`groq`、`ollama`），`sys_provider_upsert` 支持 `preset` 参数自动补全协议与端点（本地 Ollama 免填长 Key）。
+  - 新增通用冷启动环境变量 `LLM_PRESET`、`LLM_PROVIDER_ID`、`LLM_PROTOCOL`、`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_DEFAULT_MODEL`（完全向后兼容 `OPENCODE_GO_*`）。
+- **24/7 高可用、频控与可观测性**：
+  - 保底模型升级为最多 3 个已探针验证的有序备份链（`backups`），主模型与首个保底同时受限时自动级联尝试后续备份；通过 `sys_provider_upsert` 更新供应商配置后立即清除该供应商的冷却状态。
+  - 数据库迁移 v5 `usage-events`：持久化记录每次模型调用的槽位、供应商、模型、Token（含缓存命中）、延迟、成败与是否保底，每日维护自动清理 30 天前记录并执行 `PRAGMA wal_checkpoint(PASSIVE)`。
+  - 新增主人私聊运维面板工具 `sys_status`：查看运行时长、内存占用、数据库体积与对象计数、轮询状态、保底冷却以及 24 小时 / 7 天调用与 Token 统计。
+  - 新增滑动窗口对话限流器 `ChatRateLimiter`（`RATE_LIMIT_CHAT_PER_MIN` 默认 20、`RATE_LIMIT_USER_PER_MIN` 默认 8，主人自动豁免），防止群内高频触发耗尽额度。
+  - 健康检查心跳与 Telegram 轮询状态绑定（`bot.isRunning()`），轮询停止时不再刷新 `.heartbeat`。
+- **更聪明可控的记忆与上下文（Memory v2 + 话题/时间感知）**：
+  - 数据库迁移 v6 `smart-memory-and-threads`：`memories` 增加 `category`（`fact`/`preference`/`rule`/`event`）、`pinned`（单会话最多 5 条常驻置顶，群内仅 `mod`/主人可置顶）、`expires_at`（短期约定自动失效，每日维护清理）、`updated_at`；`messages` 增加 `thread_id`。
+  - 修复中文双字词自动召回盲区：对话召回 `related()` 在 trigram 未满额时补充 CJK 双字 bigram 匹配；`memory_save` 增加归一化近重复去重。
+  - 新增 `memory_update` 与 `memory_list` 工具，支持原地更新与透明盘点本会话记忆。
+  - 对话历史加入紧凑本地时间戳与 ≥2 小时断层分隔线；Telegram Forum Topics 按 `thread_id` 隔离上下文窗口与回复落盘。
+- **多聊天软件抽象层基础**：
+  - 新增 `src/channels/`（`ChannelPort`、`ChannelAdapter`、`ChannelRegistry`、`TelegramChannelPort`、Telegram HTML → Markdown/纯文本跨平台渲染），并扩展 `src/scope.ts` 的 `platformScopeKey` / `parsePlatformScope` / `isValidScopeKey`（Telegram 保持原有键格式 100% 兼容，其余平台按 `platform:type:id` 隔离）。
+
+### 修复
+
+- `x-opencode-session` 请求头仅发往 OpenCode Go 端点，不再泄漏给第三方供应商网关。
+- OpenAI 适配器针对 `o1`/`o3`/`o4`/`gpt-5` 系列推理模型自动使用 `max_completion_tokens` 并省略不支持的 `temperature`。
+- Anthropic 适配器在多轮工具调用循环中保留并回传 `thinking` / `redacted_thinking` 内容块。
+
 ## [v0.1.1] - 2026-12-07
 
 ### 新增

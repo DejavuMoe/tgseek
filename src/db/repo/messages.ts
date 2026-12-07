@@ -15,6 +15,8 @@ export interface StoredMessage {
   content: string;
   /** Epoch milliseconds. */
   createdAt: number;
+  /** Telegram forum topic id (`message_thread_id` of a topic message); null outside topics. */
+  threadId?: number | null;
 }
 
 interface MessageRow {
@@ -26,6 +28,7 @@ interface MessageRow {
   kind: string;
   content: string;
   created_at: number;
+  thread_id: number | null;
 }
 
 function toMessage(row: MessageRow): StoredMessage {
@@ -38,6 +41,7 @@ function toMessage(row: MessageRow): StoredMessage {
     kind: row.kind as MessageKind,
     content: row.content,
     createdAt: row.created_at,
+    threadId: row.thread_id ?? null,
   };
 }
 
@@ -67,8 +71,8 @@ export class MessagesRepo {
   upsert(m: StoredMessage): void {
     this.db
       .query(
-        `INSERT INTO messages (chat_id, msg_id, sender_id, sender_name, reply_to_msg_id, kind, content, created_at)
-         VALUES ($chat_id, $msg_id, $sender_id, $sender_name, $reply_to_msg_id, $kind, $content, $created_at)
+        `INSERT INTO messages (chat_id, msg_id, sender_id, sender_name, reply_to_msg_id, kind, content, created_at, thread_id)
+         VALUES ($chat_id, $msg_id, $sender_id, $sender_name, $reply_to_msg_id, $kind, $content, $created_at, $thread_id)
          ON CONFLICT(chat_id, msg_id) DO UPDATE SET content = excluded.content`,
       )
       .run({
@@ -80,6 +84,7 @@ export class MessagesRepo {
         kind: m.kind,
         content: truncateContent(m.content),
         created_at: m.createdAt,
+        thread_id: m.threadId ?? null,
       });
   }
 
@@ -92,8 +97,23 @@ export class MessagesRepo {
     return row ? toMessage(row) : null;
   }
 
-  /** The latest `limit` messages of a chat, oldest first. */
-  recent(chatId: number, limit = 20): StoredMessage[] {
+  /**
+   * The latest `limit` messages of a chat, oldest first. Inside a forum topic
+   * (`threadId` > 0) only that topic's messages are returned, so topics never
+   * mix histories; otherwise the whole chat is used.
+   */
+  recent(chatId: number, limit = 20, threadId?: number | null): StoredMessage[] {
+    if (typeof threadId === "number" && threadId > 0) {
+      return this.db
+        .query<MessageRow, { chat_id: number; thread_id: number; limit: number }>(
+          `SELECT * FROM (
+             SELECT * FROM messages WHERE chat_id = $chat_id AND thread_id = $thread_id
+             ORDER BY created_at DESC, msg_id DESC LIMIT $limit
+           ) ORDER BY created_at ASC, msg_id ASC`,
+        )
+        .all({ chat_id: chatId, thread_id: threadId, limit })
+        .map(toMessage);
+    }
     return this.db
       .query<MessageRow, { chat_id: number; limit: number }>(
         `SELECT * FROM (

@@ -87,7 +87,7 @@ export class TelegramActionPort {
       try {
         const msg = await this.api.sendMessage(chatId, chunk, { ...this.sendParams(opts, first), parse_mode: "HTML" });
         ids.push(msg.message_id);
-        if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, first ? opts.replyTo : undefined);
+        if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, first ? opts.replyTo : undefined, false, "text", opts.threadId);
       } catch (err) {
         if (!isParseEntitiesError(err)) throw err;
         this.log.warn("telegram rejected HTML, falling back to plain text", { chatId, err, sample: chunk.slice(0, 300) });
@@ -107,7 +107,7 @@ export class TelegramActionPort {
     for (const [i, chunk] of splitPlain(this.scrub(chatId, text)).entries()) {
       const msg = await this.api.sendMessage(chatId, chunk, this.sendParams(opts, i === 0));
       ids.push(msg.message_id);
-      if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, i === 0 ? opts.replyTo : undefined, true);
+      if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, chunk, i === 0 ? opts.replyTo : undefined, true, "text", opts.threadId);
     }
     return ids;
   }
@@ -237,7 +237,7 @@ export class TelegramActionPort {
       ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
     });
     const label = opts.label ?? `[贴纸${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`;
-    this.recordOutgoing(chatId, msg.message_id, label, opts.replyTo, true, "media");
+    this.recordOutgoing(chatId, msg.message_id, label, opts.replyTo, true, "media", opts.threadId);
     return msg.message_id;
   }
 
@@ -260,7 +260,7 @@ export class TelegramActionPort {
       ...(opts.replyTo ? { reply_parameters: { message_id: opts.replyTo, allow_sending_without_reply: true } } : {}),
       ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
     });
-    this.recordOutgoing(chatId, msg.message_id, `[文件 ${filename}]${text ? ` ${text}` : ""}`, opts.replyTo, true, "media");
+    this.recordOutgoing(chatId, msg.message_id, `[文件 ${filename}]${text ? ` ${text}` : ""}`, opts.replyTo, true, "media", opts.threadId);
     return msg.message_id;
   }
 
@@ -302,6 +302,8 @@ export class TelegramActionPort {
     replyTo: number | undefined,
     plain = false,
     kind: "text" | "media" = "text",
+    /** Forum topic the message was sent into (stored so topic histories stay separate). */
+    threadId?: number,
   ): void {
     try {
       const me = this.self();
@@ -314,6 +316,7 @@ export class TelegramActionPort {
         kind,
         content: plain ? content : htmlToPlain(content),
         createdAt: Date.now(),
+        threadId: threadId ?? null,
       });
     } catch (err) {
       this.log.warn("failed to record outgoing message", { chatId, msgId, err });

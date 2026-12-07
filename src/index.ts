@@ -18,14 +18,16 @@ import { DigestService } from "./features/digest";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
-import { HIDDEN, PrivacyGuard } from "./privacy";
+import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
 import { HEARTBEAT_FILE, HEARTBEAT_MS, Runner } from "./scheduler/runner";
 import { createToolExecutor } from "./tools";
 import type { ToolServices } from "./tools/types";
+import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
+import { checkWebProxy } from "./web/proxy-check";
 import { SocksBridge } from "./web/socks";
 
 const INFLIGHT_GRACE_MS = 10_000;
@@ -38,22 +40,6 @@ function healthcheck(): never {
     process.exit(Date.now() - last < HEARTBEAT_MS * 3 ? 0 : 1);
   } catch {
     process.exit(1);
-  }
-}
-
-/**
- * Startup self-check of the web proxy: Cloudflare's trace shows the egress IP
- * and whether it is WARP. The body went through the privacy guard, so a hidden
- * `ip=` means the proxy leaves from the server's own address.
- */
-async function checkWebProxy(web: WebFetcher): Promise<void> {
-  try {
-    const doc = await web.fetchDocument("https://www.cloudflare.com/cdn-cgi/trace", undefined, { byOwner: true });
-    const field = (k: string) => new RegExp(`^${k}=(.*)$`, "m").exec(doc.body)?.[1]?.trim();
-    if (field("ip") === HIDDEN) log.warn("web proxy exits from the server's own IP address; it does not hide the server");
-    else log.info("web proxy ready", { warp: field("warp") ?? "unknown", colo: field("colo") });
-  } catch (err) {
-    log.warn("web proxy self-check failed; web fetches will fail until the proxy is reachable", { err });
   }
 }
 
@@ -121,6 +107,8 @@ async function main(): Promise<void> {
   });
   log.info("web access", {
     proxy: proxy ? (proxy.kind === "socks" ? `${proxy.socks.remoteDns ? "socks5h" : "socks5"}://${proxy.socks.host}:${proxy.socks.port}` : new URL(proxy.url).host) : "none",
+    proxied: proxy ? "web_fetch_clean, web push and agent jobs" : undefined,
+    direct: "Telegram Bot API, model providers",
     directAccess: proxy ? undefined : config.web.directAccess,
   });
 
@@ -207,6 +195,11 @@ async function main(): Promise<void> {
     log: log.child({ mod: "member" }),
   });
   registerCallbackHandlers(bot, { verification, port, log: log.child({ mod: "callback" }) });
+  const rateLimiter = new ChatRateLimiter({
+    chatPerMin: config.rateLimit.chatPerMin,
+    userPerMin: config.rateLimit.userPerMin,
+    ownerId: config.ownerId,
+  });
   bot.on("message", createChatHandler({
     config,
     repos,
@@ -219,6 +212,7 @@ async function main(): Promise<void> {
     shutdown: shutdown.signal,
     log: log.child({ mod: "chat" }),
     runtime: () => ({ version: APP_VERSION, model: llm.describeSlot("chat") }),
+    rateLimiter,
   }));
   bot.catch((err) => log.error("unhandled update error", { updateId: err.ctx.update.update_id, err: err.error }));
 
@@ -266,7 +260,15 @@ async function main(): Promise<void> {
 
   scheduler.start();
   fallback.start(); // first discovery shortly after start, then daily
-  if (proxy) void privacyReady.then(() => checkWebProxy(web));
+  if (proxy) {
+    void privacyReady.then(() =>
+      checkWebProxy({
+        fetchTrace: async (signal) => (await web.fetchDocument("https://www.cloudflare.com/cdn-cgi/trace", signal, { byOwner: true })).body,
+        log,
+        signal: shutdown.signal,
+      }),
+    );
+  }
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
     await bot.start({

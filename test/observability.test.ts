@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP_REVISION, APP_VERSION } from "../src/config";
 import { openDatabase } from "../src/db/client";
-import { MIGRATIONS, migrate } from "../src/db/migrations";
+import { LATEST_SCHEMA_VERSION, MIGRATIONS, migrate } from "../src/db/migrations";
 import { createRepos } from "../src/db/repo";
 import { PROVIDER_PRESETS } from "../src/llm/presets";
 import { LlmRegistry } from "../src/llm/registry";
@@ -23,7 +23,7 @@ test("v2 and v4 upgrade to usage events without changing seeded state", () => {
     db.run(`PRAGMA user_version = ${version}`);
     const repos = createRepos(db);
     repos.settings.set("keep", "value");
-    expect(migrate(db)).toEqual({ from: version, to: 5 });
+    expect(migrate(db)).toEqual({ from: version, to: LATEST_SCHEMA_VERSION });
     expect(repos.settings.get("keep")).toBe("value");
     expect(repos.usage.summarize(0)).toMatchObject({ calls: 0, failures: 0, fallbackCalls: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 });
   }
@@ -99,10 +99,13 @@ test("Runner gates heartbeats on health, purges usage, and performs a passive ch
     const event = { slot: "chat", providerId: "p", modelId: "m" };
     repos.usage.record({ ...event, createdAt: now - MESSAGE_RETENTION_MS - 1 });
     repos.usage.record({ ...event, createdAt: now - MESSAGE_RETENTION_MS });
+    repos.memories.save({ scopeKey: "chat:-1", targetUserId: null, fact: "过期活动", createdBy: 1, expiresAt: now - 1000 });
+    repos.memories.save({ scopeKey: "chat:-1", targetUserId: null, fact: "未来活动", createdBy: 1, expiresAt: now + DAY });
     const run = spyOn(db, "run");
     try {
       expect(runner.housekeeping(now)).toBe(true);
       expect(repos.usage.summarize(0).calls).toBe(1);
+      expect(repos.memories.listFiltered("chat:-1", { includeExpired: true }).map((m) => m.fact)).toEqual(["未来活动"]);
       expect(run).toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
       expect(runner.housekeeping(now)).toBe(false);
     } finally {

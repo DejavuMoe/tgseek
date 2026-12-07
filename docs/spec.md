@@ -854,14 +854,17 @@ export interface LlmGenerateResult {
 | `acl_grant` | `acl` | 当前域（主人可跨域） | 1 | 授予用户、`tg_admin` 或 `everyone` 能力 |
 | `acl_revoke` | `acl` | 当前域（主人可跨域） | 1 | 撤销部分或全部（自己有权管理的）能力 |
 | `acl_list` | `acl` | 当前域（主人可跨域或列出全部） | 1 | 列出授权规则（附带显示名） |
-| `memory_save` | `chat` | `chat:*` / `dm:*` | 1 | 记录群梗、共识或成员称呼偏好（钉死当前 `scope_key`，完全相同的内容去重，每个会话上限 2000 条） |
-| `memory_search` | `chat` | `chat:*` / `dm:*` | 1 | 按关键词检索当前会话的记忆 |
+| `memory_save` | `chat` | `chat:*` / `dm:*` | 1 | 记录群梗、共识或成员称呼偏好（钉死当前 `scope_key`，忽略大小写/空白/标点后相同的内容去重，每个会话上限 2000 条）；可选类别 `fact`/`preference`/`rule`/`event`、`expiresInDays`（1–365 天后失效）与 `pinned`（每次对话必注入；群里仅 `mod`/主人可置顶，私聊本人可置顶，每个会话最多 5 条） |
+| `memory_search` | `chat` | `chat:*` / `dm:*` | 1 | 按关键词检索当前会话的记忆（已过期的不返回） |
+| `memory_list` | `chat` | `chat:*` / `dm:*` | 1 | 列出当前会话的记忆，可按类别、是否置顶、关于哪位成员筛选（1–30 条，默认 15） |
+| `memory_update` | `mod`、主人，或私聊中的本人 | `chat:*` / `dm:*` | 1 | 按 ID 修改内容、类别、置顶（同样受 5 条上限约束）或有效期（`expiresInDays` / `clearExpiry`） |
 | `memory_delete` | `mod`、主人，或私聊中的本人 | `chat:*` / `dm:*` | 1 | 按 ID 删除当前会话的记忆 |
 | `sys_provider_list` | `system` | 主人私聊 | 1 | 列出供应商（Key 打码）、四个槽位的绑定情况与保底模型状态 |
-| `sys_provider_upsert` | `system` | 主人私聊 | 1 | 新增或部分更新供应商（协议、端点、API Key、自定义请求头、启用状态） |
+| `sys_provider_upsert` | `system` | 主人私聊 | 1 | 新增或部分更新供应商（支持 `preset` 预设快速填充协议与端点、自定义请求头、启用状态；更新后立即清除旧冷却） |
 | `sys_provider_test` | `system` | 主人私聊 | 1 | 两步连通性探针，可同时拉取模型列表 |
 | `sys_slot_assign` | `system` | 主人私聊 | 1 | 热切换槽位（默认先过探针） |
-| `sys_fallback_manage` | `system` | 主人私聊 | 1 | 查看免费保底模型状态、重新扫描（可禁用训练型模型）、手动指定或关闭（§5.5） |
+| `sys_fallback_manage` | `system` | 主人私聊 | 1 | 查看免费保底模型状态（最多 3 个有序备份）、重新扫描（可禁用训练型模型）、手动指定或关闭（§5.5） |
+| `sys_status` | `system` | 主人私聊 | 1 | 运行时健康与用量面板：版本、运行时长、内存、数据库体积与行数、轮询状态、保底冷却、24 小时 / 7 天 Token 与调用统计 |
 | `sys_persona_update` | `system` | 主人私聊 | 1 | 查看、替换或重置全局人设 |
 | `sys_sticker_manage` | `system` | 主人私聊 | 1 | 同步贴纸包、列出（可只看未标注的）、批量标注语义、启用/停用贴纸 |
 | `sys_inspect_chats` | `system` | 主人私聊 | 1 | 列出驻留的会话（含 `@用户名` 与机器人是否在其中），或抽样查看指定会话（`chat` 为会话引用，§8.3）的配置、消息、记忆与授权 |

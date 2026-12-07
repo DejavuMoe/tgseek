@@ -73,10 +73,11 @@ export class Runner {
     try {
       const purged = repos.messages.purgeOlderThan(now - MESSAGE_RETENTION_MS);
       const purgedUsage = repos.usage.purgeOlderThan(now - MESSAGE_RETENTION_MS);
+      const purgedMemories = repos.memories.purgeExpired(now);
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
       repos.settings.set("last_housekeeping_date", today);
-      log.info("daily housekeeping done", { purgedMessages: purged, purgedUsage });
+      log.info("daily housekeeping done", { purgedMessages: purged, purgedUsage, purgedMemories });
       return true;
     } catch (err) {
       log.error("housekeeping failed", { err });
