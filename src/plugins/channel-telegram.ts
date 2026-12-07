@@ -26,6 +26,7 @@ import type { VerificationService } from "../bot/verification";
 import type { VerifyPool } from "../bot/verify-pool";
 import { TelegramChannelPort } from "../channels/telegram";
 import type { ChannelAdapter, ChannelPort, InboundMessage } from "../channels/types";
+import type { ActionTokenStore } from "../format/action-tokens";
 import { definePlugin } from "../kernel/plugin-manager";
 import { useChannel } from "../kernel/context";
 import { Runner } from "../scheduler/runner";
@@ -48,6 +49,8 @@ export interface TelegramRuntime {
   /** Version and chat-slot model for the self-description line. */
   runtime?: () => { version: string; model: string | null };
   rateLimiter?: Pick<ChatRateLimiter, "check">;
+  /** Scoped inline-button action tokens (§12.2.2). */
+  actions?: ActionTokenStore;
   /** Long polling died after it had started (network, 409 conflict, …). */
   onPollingError?: (err: unknown) => void;
 }
@@ -211,7 +214,13 @@ export const channelTelegram = definePlugin<TelegramChannelConfig>({
       ownerId: config.ownerId,
       log: log.child({ mod: "member" }),
     });
-    registerCallbackHandlers(target, { verification, port, log: log.child({ mod: "callback" }) });
+    registerCallbackHandlers(target, {
+      verification,
+      port,
+      actions: tg.actions,
+      auth,
+      log: log.child({ mod: "callback" }),
+    });
     pipeline.on(
       "message",
       createChatHandler({

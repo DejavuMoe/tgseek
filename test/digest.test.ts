@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DigestService, digestLabel, messageLink, resolveMessageLinks } from "../src/features/digest";
+import { messageTextOf } from "../src/llm/types";
 import { BOT, FakeLlm, freshRepos, GROUP_ID, silentLog } from "./helpers";
 
 const TZ = "Asia/Shanghai";
@@ -69,9 +70,9 @@ describe("DigestService", () => {
   });
 
   test("long windows are summarized per chunk, then reduced", async () => {
-    const llm = new FakeLlm((p) => ({ text: p.messages[0]?.content.includes("纯文本要点") ? "- 要点（#2）" : "• 汇总" }));
+    const llm = new FakeLlm((p) => ({ text: messageTextOf(p.messages[0]?.content ?? "").includes("纯文本要点") ? "- 要点（#2）" : "• 汇总" }));
     const r = await new DigestService(seed(400, { long: true }), llm, TZ, silentLog, () => BOT.id).generate({ sourceChatId: GROUP_ID, hours: 168, sessionKey: "s", now: NOW });
-    const mapCalls = llm.calls.filter((c) => c.messages[0]?.content.includes("纯文本要点")).length;
+    const mapCalls = llm.calls.filter((c) => messageTextOf(c.messages[0]?.content ?? "").includes("纯文本要点")).length;
     expect(mapCalls).toBeGreaterThan(1);
     expect(llm.calls.length).toBe(mapCalls + 1);
     expect(llm.calls.at(-1)?.messages[1]?.content).toContain("- 要点（#2）");

@@ -13,7 +13,7 @@ import type { StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
 import { runAgentLoop, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
 import { DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, WHALE_TONES } from "../llm/prompts";
-import type { LlmClient, LlmMessage } from "../llm/types";
+import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import type { Logger } from "../logger";
 import type { Capability, Scope } from "../scope";
 import type { ChatRateLimiter } from "../util/ratelimit";
@@ -164,6 +164,8 @@ export interface PromptInput {
   runtime?: { version: string; model: string | null };
   /** Sticker index block for System layer 2; omitted when unavailable or cooling down. */
   stickers?: string | null;
+  /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
+  images?: LlmImagePart[];
 }
 
 export function buildChatPrompt(p: PromptInput): LlmMessage[] {
@@ -237,7 +239,13 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   }
   const tail = [`[请回复 msg_id=${p.trigger.msgId} 这条消息]`, ...p.annotations].join("\n");
   pending.push(`\n${tail}`);
-  flushUser();
+  if (p.images?.length) {
+    const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...p.images];
+    messages.push({ role: "user", content: parts });
+    pending = [];
+  } else {
+    flushUser();
+  }
   // Some APIs require the conversation to start with a user turn.
   if (messages[3]?.role === "assistant") messages.splice(3, 0, { role: "user", content: "(更早的聊天记录已省略)" });
   return messages;

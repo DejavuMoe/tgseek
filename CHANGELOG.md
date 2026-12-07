@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **Cordis 插件微内核与对话核心解耦（Phase 4 · §12.2.1）**：
+  - 引入 `cordis`（纯 ESM 微内核，运行时依赖 4 → 5），新增 `src/kernel/`（`createKernel`、类型化核心服务容器、`PluginDefinition`、`PluginManager` 及 `useTool` / `useChannel` / `useInterval` 副作用辅助），支持编译内嵌插件的运行时启用、停用、重载与 LIFO 逆序零泄漏资源清理。
+  - `ToolExecutor` 新增 `register(spec)` / `registerOn(ctx, spec)` 动态工具注册与卸载。
+  - 将唤醒判定、频控、队列并发调度、提示词组装与对话轮次抽离至平台无关的 `src/agent/conversation.ts`；Telegram 运行时封装为 `src/plugins/channel-telegram.ts` 并接入 `ChannelRegistry`。
+- **Telegram 富格式渲染引擎、流式草稿与受控交互（Phase 4 · §12.2.2）**：
+  - 新增 `src/format/`：零依赖 GFM 子集 Markdown AST 解析器（`markdown-ast.ts`）、基于 CJK 东亚显示宽度的三档自适应表格渲染器（`table.ts`：窄表对齐 `<pre>`、宽表紧凑卡片、超 20 行外露汇总 + `<blockquote expandable>` 折叠明细 + 推荐 `.md` 附件）、Telegram HTML 编译器（`telegram-renderer.ts`）。
+  - `src/bot/format.ts` 与跨平台渲染器 `src/channels/format.ts` 放行并保护 Bot API 9.x `<tg-time unix="..." format="...">` 与 `<tg-emoji emoji-id="...">` 实体标签。
+  - 新增 `DraftStreamer`（`src/format/draft.ts`）封装 Bot API 9.3–9.5 `sendMessageDraft` 流式草稿（250ms 节流、`can_stop` 中断与自动退化 `typing`），并接入私聊对话链路；`TelegramActionPort` 新增 `sendPhoto`、`sendMediaGroup`、`sendRichMarkdown`、`sendDraft`、`getFile`。
+  - 新增 `ActionTokenStore`（`src/format/action-tokens.ts`）并在 `callback.ts` 接入 `act:*` 短令牌回调与实时 RBAC / 作用域复验。
+- **四协议多模态视觉输入（Phase 4 · §12.2.3）**：
+  - `LlmMessage` 用户消息扩展支持 `LlmContentPart[]`（文本 + Base64 图片），`openai`、`openai-responses`、`anthropic`、`gemini` 四协议适配器统一支持视觉输入。
+  - `src/llm/presets.ts` 新增 `defaultVision` 与 `modelSupportsVision()` 能力判定；新增内存内安全拉图模块 `src/bot/media.ts`（单轮最多 2 张、单张上限 4 MB 流式截断、JPEG/PNG/WebP 魔数校验、绝不写盘、非视觉模型零下载并优雅提示），并接入对话处理链路。
+
 ## [v0.2.0] - 2026-12-07
 
 ### 新增
