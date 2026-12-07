@@ -1,12 +1,15 @@
 import type { Db } from "../client";
 import { AclRepo } from "./acl";
+import { ActionTokensRepo } from "./action-tokens";
 import { JobsRepo } from "./jobs";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
+import { PluginConfigsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
 import { SecretsRepo } from "./secrets";
 import { SettingsRepo } from "./settings";
 import { StickersRepo } from "./stickers";
+import { ChatSummariesRepo } from "./summaries";
 import { TaskStatesRepo } from "./task-states";
 import { UsageRepo } from "./usage";
 import { VerificationsRepo } from "./verifications";
@@ -24,6 +27,9 @@ export interface Repos {
   stickers: StickersRepo;
   secrets: SecretsRepo;
   taskStates: TaskStatesRepo;
+  summaries: ChatSummariesRepo;
+  plugins: PluginConfigsRepo;
+  actionTokens: ActionTokensRepo;
 }
 
 export function createRepos(db: Db): Repos {
@@ -40,5 +46,8 @@ export function createRepos(db: Db): Repos {
     stickers: new StickersRepo(db),
     secrets: new SecretsRepo(db),
     taskStates: new TaskStatesRepo(db),
+    summaries: new ChatSummariesRepo(db),
+    plugins: new PluginConfigsRepo(db),
+    actionTokens: new ActionTokensRepo(db),
   };
 }

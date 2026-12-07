@@ -101,10 +101,12 @@ describe("tool visibility (§6.4 line 2)", () => {
     expect(visible.some((n) => n.startsWith("sys_") || n.startsWith("acl_"))).toBe(false);
   });
 
-  test("owner sees system tools only in the owner DM; task tools follow the task capability", () => {
+  test("owner sees system tools only in the owner DM (persona excepted); task tools follow the task capability", () => {
     const { executor, ctxFor } = setup();
     const inGroup = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES)));
-    expect(inGroup.some((n) => n.startsWith("sys_"))).toBe(false);
+    // Only the secret-free persona tool follows the owner into groups.
+    expect(inGroup.filter((n) => n.startsWith("sys_"))).toEqual(["sys_persona_update"]);
+    expect(names(executor.getVisibleTools(ctxFor(8, ["chat", "mod", "acl", "task"])))).not.toContain("sys_persona_update");
     const dm = scopeForChat({ id: OWNER_ID, type: "private" });
     const inDm = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES, dm)));
     expect(inDm).toContain("sys_provider_upsert");
