@@ -1,0 +1,122 @@
+/**
+ * The Cordis microkernel root (§12.2.1). Core services are resident on the
+ * root `Context`; plugins declare which of them they need with `inject` and
+ * receive a child context whose `effect()`s, listeners and timers are torn
+ * down in LIFO order when the plugin's fiber is disposed.
+ */
+import { Context } from "cordis";
+import type { ChannelRegistry } from "../channels/registry";
+import type { ChannelAdapter } from "../channels/types";
+import type { AppConfig } from "../config";
+import type { Db } from "../db/client";
+import type { Repos } from "../db/repo";
+import type { FallbackManager } from "../llm/fallback";
+import type { LlmRegistry } from "../llm/registry";
+import type { Logger } from "../logger";
+import type { PrivacyGuard } from "../privacy";
+import type { JobScheduler } from "../scheduler/jobs";
+import type { AnyToolSpec, ToolExecutor } from "../tools/executor";
+import type { TaskTracker } from "../util/tasks";
+
+/** Resident services every plugin may `inject`. */
+export interface CoreServices {
+  db: Db;
+  repos: Repos;
+  appConfig: AppConfig;
+  privacy: PrivacyGuard;
+  llm: LlmRegistry;
+  fallback: FallbackManager;
+  tools: ToolExecutor;
+  channels: ChannelRegistry;
+  scheduler: JobScheduler;
+  tasks: TaskTracker;
+  log: Logger;
+}
+
+export type CoreServiceName = keyof CoreServices;
+
+export const CORE_SERVICES: readonly CoreServiceName[] = Object.freeze([
+  "db",
+  "repos",
+  "appConfig",
+  "privacy",
+  "llm",
+  "fallback",
+  "tools",
+  "channels",
+  "scheduler",
+  "tasks",
+  "log",
+]);
+
+declare module "cordis" {
+  interface Context extends CoreServices {}
+}
+
+export type TgseekContext = Context;
+
+/** Fiber state `ACTIVE` (cordis declares `FiberState` as a `const enum`, unusable under isolatedModules). */
+export const FIBER_ACTIVE = 2;
+
+const CORDIS_LEVELS = new Set(["debug", "info", "warn", "error"]);
+
+/**
+ * Creates the root context and provides the given core services on it.
+ * Cordis' own diagnostics (plugin crashes, failed disposers) are forwarded to
+ * `log`, so nothing is printed outside the JSON log stream.
+ */
+export function createKernel(services: Partial<CoreServices> = {}, log?: Logger): Context {
+  const root = new Context();
+  if (log) {
+    const klog = log.child({ mod: "kernel" });
+    root.logger.exporter({
+      export(message) {
+        const level = CORDIS_LEVELS.has(message.type) ? message.type : "info";
+        const [first, ...rest] = message.args;
+        const err = first instanceof Error ? first : undefined;
+        klog[level as "info"](err ? err.message : String(first), {
+          scope: message.name || undefined,
+          ...(err ? { err } : {}),
+          ...(rest.length ? { args: rest } : {}),
+        });
+      },
+    });
+  }
+  provideServices(root, services);
+  return root;
+}
+
+/** Provides (or replaces) core services on `ctx`; returns a disposer that withdraws them. */
+export function provideServices(ctx: Context, services: Partial<CoreServices>): () => void {
+  const disposers: Array<() => unknown> = [];
+  for (const [name, value] of Object.entries(services)) {
+    if (value === undefined) continue;
+    disposers.push(ctx.provide(name, value));
+  }
+  return () => {
+    for (const d of disposers.reverse()) void d();
+  };
+}
+
+/** Registers a tool for the lifetime of `ctx`'s fiber (removed when the plugin is disposed). */
+export function useTool(ctx: Context, spec: AnyToolSpec, executor: ToolExecutor = ctx.tools): void {
+  executor.registerOn(ctx, spec);
+}
+
+/** Registers a channel adapter for the lifetime of `ctx`'s fiber (unregistered on dispose). */
+export function useChannel(ctx: Context, adapter: ChannelAdapter, registry: ChannelRegistry = ctx.channels): void {
+  ctx.effect(() => {
+    registry.register(adapter);
+    return () => {
+      if (registry.get(adapter.platform) === adapter) registry.unregister(adapter.platform);
+    };
+  }, `channel:${adapter.platform}`);
+}
+
+/** A `setInterval` cleared when `ctx`'s fiber is disposed. */
+export function useInterval(ctx: Context, fn: () => void, ms: number): void {
+  ctx.effect(() => {
+    const timer = setInterval(fn, ms);
+    return () => clearInterval(timer);
+  }, "interval");
+}

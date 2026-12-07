@@ -1,3 +1,4 @@
+import type { Context } from "cordis";
 import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
@@ -42,6 +43,41 @@ export class ToolExecutor {
       if (this.byName.has(s.name)) throw new Error(`duplicate tool name: ${s.name}`);
       this.byName.set(s.name, s);
     }
+  }
+
+  /** Whether a tool with this name is currently registered. */
+  has(name: string): boolean {
+    return this.byName.has(name);
+  }
+
+  /** Every registered tool, in registration order. */
+  specs(): AnyToolSpec[] {
+    return [...this.byName.values()];
+  }
+
+  /**
+   * Adds a tool at runtime (plugins, §12.2.1). Throws when a tool with the same
+   * name is active. The returned disposer removes exactly this spec and its
+   * cached JSON schema; calling it again, or after the name was re-registered
+   * by someone else, is a no-op.
+   */
+  register(spec: AnyToolSpec): () => void {
+    if (this.byName.has(spec.name)) throw new Error(`duplicate tool name: ${spec.name}`);
+    this.byName.set(spec.name, spec);
+    this.schemaCache.delete(spec.name);
+    let disposed = false;
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      if (this.byName.get(spec.name) !== spec) return;
+      this.byName.delete(spec.name);
+      this.schemaCache.delete(spec.name);
+    };
+  }
+
+  /** Registers `spec` for the lifetime of a Cordis context (`ctx.effect`): removed when its fiber is disposed. */
+  registerOn(ctx: Pick<Context, "effect">, spec: AnyToolSpec): void {
+    ctx.effect(() => this.register(spec), `tool:${spec.name}`);
   }
 
   isVisible(spec: AnyToolSpec, ctx: ToolContext): boolean {
