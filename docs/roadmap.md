@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `master` · Released `v0.2.2` (Phases 1–6 + dogfooding & Svelte 5 console) · Unreleased: task templates, Web Admin redesign, compile-time plugin SDK · DB Schema `v11`
+> **Current baseline**: `master` · Released `v0.3.0` (Phases 1–6, task templates, Web Admin redesign, compile-time plugin SDK) · DB Schema `v11`
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (500 pass / 0 fail across 31 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (507 pass / 0 fail across 32 test files) · `pnpm run release:check` · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
 
 ---
 
@@ -18,7 +18,8 @@ English | [简体中文](zh-CN/roadmap.md)
 | **Phase 4** | Cordis plugin microkernel (`cordis`), platform-agnostic conversation core, Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, streaming drafts, scoped action tokens, 4-protocol multimodal vision | `v6` | **Shipped (`v0.2.1`)** | PR #1 (`5f4ab1d`) |
 | **Phase 5** | Write-only AES-256-GCM Secrets Vault (`.env`-only key), per-task atomic state (`task_states`/`task_runs`), protocol-level read-only HTTP/GraphQL/GitHub/Advisory connectors, Hybrid Playbook engine (`github-security-watch`, `http-json-watch`) | `v7` | **Shipped (`v0.2.1`)** | PR #2 (`c48fb0b`) |
 | **Phase 6** | Tiered Memory v3 (owner global memory `scope="global"`, L1 rolling summaries, L2 nightly dedupe/consolidation), owner in-group/DM persona hot-edit, persistent action tokens, zero-CDN embedded Web Admin Console (`web-admin` plugin, 6 views) | `v8`–`v9` | **Shipped (`v0.2.1`)** | PR #3 (`592456b`) |
-| **Plugin SDK** | Compile-time extension plugins (`@tgseek/sdk`): tools, task templates, background loops and per-chat storage under the core's RBAC, read-only egress and write-only vault rules; Web Admin management | `v11` | **Implemented (unreleased)** | [plugin-sdk.md](plugin-sdk.md) |
+| **Templates & Console** | Playbooks as task templates (readiness, credential binding, default schedule) with a template API, and a redesigned Web Admin built on one design system | `v10` | **Shipped (`v0.3.0`)** | PR #5 (`734212d`), PR #6 (`07e32e1`) |
+| **Plugin SDK** | Compile-time extension plugins (`@tgseek/sdk`): tools, task templates, background loops and per-chat storage under the core's RBAC, read-only egress and write-only vault rules; Web Admin management | `v11` | **Shipped (`v0.3.0`)** | PR #7 (`a5cc589`), [plugin-sdk.md](plugin-sdk.md) |
 
 ---
 
@@ -54,7 +55,12 @@ English | [简体中文](zh-CN/roadmap.md)
 - [x] L1 `RollingSummaryService` (every 40 messages) and L2 nightly `consolidateMemories` deduplication
 - [x] Persistent `ActionTokenStore` and zero-CDN embedded `web-admin` plugin (loopback/proxy-bind guard, auth/CSRF/CSP/lockout, 6 management views)
 
-### Compile-Time Plugin SDK
+### Task Templates & Web Admin Redesign (PR #5 · `734212d`, PR #6 · `07e32e1`)
+- [x] Playbook template metadata (`setup`: default cron, credentials, form fields), `describeTemplate` readiness, `job_manage action=templates`, automatic credential binding
+- [x] Template API (`GET /api/playbooks`, `POST /api/jobs`) and the Web Admin "Create job" form
+- [x] Web Admin redesign: one design system and shared components; CSP-clean bundle with no inline-style code
+
+### Compile-Time Plugin SDK (PR #7 · `a5cc589`)
 - [x] Migration `v11` (`plugin_kv`) and `PluginKvRepo`
 - [x] `@tgseek/sdk` (`src/sdk/`): `definePlugin`, `defineTool`, `definePlaybook`, `PluginApi` facade (tools, playbooks, `every`, storage, read-only HTTP with vault-backed `auth`)
 - [x] Extension plugins mount through `PluginManager` as `kind: "extension"` (default off, LIFO disposal, contributions in `status()`), listed in `plugins/index.ts`; a failed extension never stops the bot
@@ -66,7 +72,8 @@ English | [简体中文](zh-CN/roadmap.md)
 ### Documentation & AI-Native Governance
 - [x] Canonical `AGENTS.md` + `CLAUDE.md` pointer
 - [x] Bilingual documentation structure (English default at root/`docs/`, Simplified Chinese at `README.zh-CN.md`/`docs/zh-CN/`)
-- [x] Structured roadmap & VPS manual test checklist updated through Phase 6
+- [x] Structured roadmap & VPS manual test checklist updated through Phase 6 and the plugin SDK
+- [x] Release-notes rule: every release lists `compose.yaml` and `.env.example` changes (exact diff or "No changes"), checked by `pnpm run release:check`, `test/release-notes.test.ts` and the tag CI job
 
 ---
 
@@ -74,10 +81,11 @@ English | [简体中文](zh-CN/roadmap.md)
 
 Before bumping `package.json` and pushing a release tag:
 
-- [ ] Decide target release version (`v0.3.0` or `v1.0.0` / `v2.0.0`) with maintainer approval
-- [ ] Complete VPS acceptance verification using [manual-test.md](manual-test.md) (especially Sections 15–17: Vision, Playbooks, Global Memory & Web Admin)
-- [ ] Consolidate `[Unreleased]` entries in [CHANGELOG.md](../CHANGELOG.md) into `## [vX.Y.Z] - YYYY-MM-DD` with upgrade notes (`schemaFrom: 10` → `schemaTo: 11`)
-- [ ] Update `package.json` `version` and push matching `vX.Y.Z` Git tag so CI publishes multi-arch GHCR images and GitHub Release tarballs
+- [ ] Decide the target version with the maintainer
+- [ ] Complete VPS acceptance verification using [manual-test.md](manual-test.md) for the areas the release touches
+- [ ] Consolidate `[Unreleased]` in both changelogs into `## [vX.Y.Z] - YYYY-MM-DD` with Added / Changed / Fixed, **Configuration Changes** (`compose.yaml` and `.env.example`: "No changes" or every changed line in a `diff` block) and Upgrade Notes (`schemaFrom` → `schemaTo` when the schema changes)
+- [ ] Update `package.json` `version`, `TGSEEK_VERSION` examples in `.env.example` and the READMEs, and the roadmap baseline
+- [ ] Run `pnpm run release:check`, then push the matching `vX.Y.Z` tag; CI re-checks the release notes against the previous tag before publishing images and the GitHub Release
 
 ---
 
