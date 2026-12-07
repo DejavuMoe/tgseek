@@ -56,5 +56,25 @@
     <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />
   {:else if name === "check"}
     <path d="m5 12 5 5L20 7" />
+  {:else if name === "lock"}
+    <rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
+  {:else if name === "layers"}
+    <path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5" />
+  {:else if name === "inbox"}
+    <path d="M3 13h5l1.5 3h5L16 13h5M5.5 5h13L21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6z" />
+  {:else if name === "chart"}
+    <path d="M4 20V10M10 20V4M16 20v-7M21 20H3" />
+  {:else if name === "play"}
+    <path d="M7 5v14l11-7z" />
+  {:else if name === "eye"}
+    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />
+  {:else if name === "history"}
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" />
+  {:else if name === "plug"}
+    <path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4" />
+  {:else if name === "shield"}
+    <path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6z" />
+  {:else if name === "more"}
+    <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" />
   {/if}
 </svg>
