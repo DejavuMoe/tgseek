@@ -183,11 +183,29 @@ ALTER TABLE chat_configs ADD COLUMN is_member INTEGER NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS idx_chat_configs_username ON chat_configs(username COLLATE NOCASE);
 `;
 
+/**
+ * Smarter memory and forum-topic awareness (additive only):
+ * - memories gain a category, a pin flag (always injected for the scope), an
+ *   optional expiry (expired rows are excluded from recall) and an update time;
+ * - messages gain the Telegram forum topic id so topics never mix histories.
+ * The existing FTS5 update trigger keeps `memories_fts` in sync on edits.
+ */
+const V5_SMART_MEMORY_AND_THREADS = `
+ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'fact';
+ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memories ADD COLUMN expires_at INTEGER;
+ALTER TABLE memories ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN thread_id INTEGER;
+CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned ON memories(scope_key, pinned, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_thread_time ON messages(chat_id, thread_id, created_at);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
   { version: 3, name: "job-state", sql: V3_JOB_STATE },
   { version: 4, name: "chat-identity", sql: V4_CHAT_IDENTITY },
+  { version: 5, name: "smart-memory-and-threads", sql: V5_SMART_MEMORY_AND_THREADS },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
