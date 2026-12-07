@@ -1,7 +1,4 @@
-# Prebuilt multi-arch image (linux/amd64, linux/arm64) from GitHub Container Registry.
-# Pin a release with TGSEEK_VERSION=vX.Y.Z (shell or .env); unset means the newest release.
-# First start: mkdir -p ./data && sudo chown 65532:65532 ./data
-# Build locally instead: docker build -t ghcr.io/dejavumoe/tgseek:local . && TGSEEK_VERSION=local docker compose up -d
+# tgseek Docker Compose — see README.md for setup, Web Admin, and warpsocks docs.
 services:
   tgseek:
     image: ghcr.io/dejavumoe/tgseek:${TGSEEK_VERSION:-latest}
@@ -11,7 +8,6 @@ services:
     volumes:
       - ./data:/data
     stop_grace_period: 15s
-    # Hardening: the image has no shell or package manager; also lock down the runtime.
     read_only: true
     tmpfs:
       - /tmp
@@ -19,43 +15,18 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # Optional: enable the embedded Web Admin Console (set ADMIN_WEB_ENABLED=true,
-    # ADMIN_WEB_BIND=0.0.0.0, ADMIN_WEB_TRUST_PROXY_BIND=true and ADMIN_AUTH_TOKEN
-    # or ADMIN_PASSWORD_HASH in .env). Always bind to host loopback only, or omit
-    # `ports` completely and reach it over an internal reverse-proxy / Tailscale network.
+    # Optional: Web Admin Console (loopback only; pair with ADMIN_WEB_* in .env)
     # ports:
     #   - "127.0.0.1:8787:8787"
-    # With the warpsocks service below enabled, start it first (optional: web
-    # fetches simply fail until the proxy is up, they never go direct).
+    # Optional: uncomment when enabling warpsocks below
     # depends_on:
     #   - warpsocks
 
-  # ---------------------------------------------------------------------------
-  # Optional: Cloudflare WARP as the proxy for the bot's own web requests
-  # (web_fetch_clean, RSS / web push jobs, agent jobs), so the sites it visits
-  # see a Cloudflare address instead of this server's IP. Telegram and model
-  # API traffic does not use it.
-  #
-  # warpsocks (https://github.com/DejavuMoe/warpsocks) runs consumer WARP by
-  # default: no account or registration needed. It speaks SOCKS5 over TCP and
-  # UDP; tgseek only needs TCP. To enable:
-  #   1. uncomment the service below (and depends_on above);
-  #   2. mkdir -p ./warpsocks   (keeps the WARP identity across restarts);
-  #   3. add to .env:  WEB_PROXY=socks5h://warpsocks:1080
-  #   4. docker compose up -d && docker compose logs tgseek | grep "web proxy"
-  #      should show "web proxy ready" with "warp":"on". WARP registration can
-  #      take tens of seconds; until then the bot logs "web proxy not reachable
-  #      yet" and retries for about two minutes. Chat is not affected.
-  # Needs a Linux host kernel 5.6+ (built-in WireGuard) with nftables, and
-  # NET_ADMIN for the container. Ports are not published: only containers in
-  # this compose project can reach the proxy, so no SOCKS password is needed.
-  #
+  # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set WEB_PROXY=socks5h://warpsocks:1080)
   # warpsocks:
   #   image: ghcr.io/dejavumoe/warpsocks:latest
   #   container_name: warpsocks
   #   restart: unless-stopped
-  #   # NET_ADMIN: wg0, routes, nftables. CHOWN/SETUID/SETGID/KILL: run the
-  #   # SOCKS server as an unprivileged user. DAC_OVERRIDE: `diag` reads its config.
   #   cap_drop:
   #     - ALL
   #   cap_add:
@@ -74,11 +45,10 @@ services:
   #     - ./warpsocks:/data
   #   environment:
   #     SOCKS_PORT: 1080
-  #     WARP_MODE: consumer        # consumer (no account) | zerotrust
-  #     WARP_EGRESS: auto          # auto (IPv4 + IPv6) | ipv4 | ipv6
-  #     # WARP_LICENSE: ""         # optional WARP+ key
-  #   # To use the same proxy from the host as well (TCP + UDP), publish it on
-  #   # loopback only; host and container port numbers must match:
+  #     WARP_MODE: consumer
+  #     WARP_EGRESS: auto
+  #     # WARP_LICENSE: ""
+  #   # Optional: expose proxy to host loopback
   #   # ports:
   #   #   - "127.0.0.1:1080:1080/tcp"
   #   #   - "127.0.0.1:1080-1111:1080-1111/udp"
