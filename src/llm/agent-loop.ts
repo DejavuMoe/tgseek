@@ -79,6 +79,9 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       content: response.text,
       toolCalls: response.toolCalls,
       reasoning: response.reasoning,
+      providerTarget: response.providerTarget,
+      providerBlocks: response.providerBlocks,
+      providerData: response.providerData,
     });
     for (const [i, call] of response.toolCalls.entries()) {
       const outcome: ToolRunOutcome =

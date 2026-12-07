@@ -22,6 +22,37 @@ describe("config", () => {
     expect(anth.seed.baseUrl).toBe("https://opencode.ai/inference/go/anthropic");
   });
 
+  test("generic env overrides legacy values and seeds the selected provider", () => {
+    const cfg = loadConfig({
+      TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1",
+      OPENCODE_GO_API_KEY: "legacy-key", OPENCODE_GO_DEFAULT_MODEL: "legacy-model",
+      OPENCODE_GO_PROTOCOL: "anthropic", OPENCODE_GO_BASE_URL: "https://old.example",
+      LLM_PROVIDER_ID: "custom", LLM_PROTOCOL: "openai-responses", LLM_BASE_URL: "https://new.example/v1",
+      LLM_API_KEY: "new-key", LLM_DEFAULT_MODEL: "new-model", RATE_LIMIT_CHAT_PER_MIN: "0",
+    });
+    expect(cfg.seed).toEqual({ providerId: "custom", protocol: "openai-responses", baseUrl: "https://new.example/v1", apiKey: "new-key", model: "new-model" });
+    expect(cfg.rateLimit).toEqual({ chatPerMin: 0, userPerMin: 8 });
+    const repos = freshRepos();
+    seedDefaults(repos, cfg, silentLog);
+    expect(repos.providers.get("custom")?.protocol).toBe("openai-responses");
+    expect(repos.providers.listSlots().map(({ providerId, modelId }) => [providerId, modelId])).toEqual(
+      MODEL_SLOTS.map(() => ["custom", "new-model"]),
+    );
+    repos.db.close();
+  });
+
+  test("presets provide cold-start defaults, including keyless local providers", () => {
+    const env = { TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", OPENCODE_GO_DEFAULT_MODEL: "local-model" };
+    const local = loadConfig({ ...env, LLM_PRESET: "ollama" });
+    expect(local.seed).toEqual({ providerId: "ollama", protocol: "openai", baseUrl: "http://localhost:11434/v1", apiKey: "ollama", model: "local-model" });
+    expect(local.rateLimit).toEqual({ chatPerMin: 20, userPerMin: 8 });
+    const go = loadConfig({ ...env, LLM_PRESET: "opencode-go", LLM_PROTOCOL: "anthropic", OPENCODE_GO_API_KEY: "legacy" });
+    expect(go.seed).toMatchObject({ protocol: "anthropic", baseUrl: OPENCODE_GO_BASE_URLS.anthropic, apiKey: "legacy" });
+    expect(() => loadConfig({ ...env, LLM_PRESET: "unknown" })).toThrow("LLM_PRESET");
+    expect(() => loadConfig({ ...env, RATE_LIMIT_USER_PER_MIN: "-1" })).toThrow("RATE_LIMIT_USER_PER_MIN");
+    expect(() => loadConfig({ ...env, RATE_LIMIT_CHAT_PER_MIN: "1.5" })).toThrow("RATE_LIMIT_CHAT_PER_MIN");
+  });
+
   test("rejects invalid env with readable errors", () => {
     expect(() => loadConfig({ TG_BOT_TOKEN: "bad", OWNER_TG_ID: "x" })).toThrow(ConfigError);
     expect(() => loadConfig({ TG_BOT_TOKEN: TOKEN, OWNER_TG_ID: "1", TZ: "Mars/Base" })).toThrow("TZ");

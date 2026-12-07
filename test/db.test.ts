@@ -29,6 +29,7 @@ describe("migrations", () => {
       "providers",
       "scheduled_jobs",
       "stickers",
+      "usage_events",
     ]);
   });
 });

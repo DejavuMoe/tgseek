@@ -63,11 +63,14 @@ function textOf(content: string | Array<{ type?: string; text?: string }> | null
 export const openAiAdapter: ProtocolAdapter = {
   async generate(req: AdapterRequest) {
     const { target } = req;
+    const reasoningModel = /^(o1|o3|o4|gpt-5)([-./]|$)/i.test(target.modelId) ||
+      /^openai\/(o1|o3|o4|gpt-5)/i.test(target.modelId);
     const body: Record<string, unknown> = {
       model: target.modelId,
       messages: toOpenAiMessages(req.messages),
-      temperature: target.temperature,
-      max_tokens: target.maxTokens,
+      ...(reasoningModel
+        ? { max_completion_tokens: target.maxTokens }
+        : { max_tokens: target.maxTokens, temperature: target.temperature }),
     };
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({

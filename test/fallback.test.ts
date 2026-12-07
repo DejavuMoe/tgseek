@@ -240,13 +240,13 @@ function harness(over: Partial<FallbackDeps> = {}): Harness {
 }
 
 describe("fallback discovery (§5.5)", () => {
-  test("probes in rank order and keeps the first model that passes", async () => {
+  test("probes in rank order and keeps passing models", async () => {
     const h = harness();
     h.passing.add("opencode-go/iceman-contributor-free");
     const s = await h.manager.refresh();
-    expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free", "opencode-go/iceman-contributor-free"]);
+    expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free", "opencode-go/iceman-contributor-free", "opencode-go/beam-contributor"]);
     expect(s).toMatchObject({ mode: "auto", providerId: "opencode-go", modelId: "iceman-contributor-free", training: true, selectedAt: 1_000_000, checkedAt: 1_000_000 });
-    expect(s.candidates.map((c) => c.result)).toEqual(["探针未通过：model did not call ping_probe", "探针通过"]);
+    expect(s.candidates.map((c) => c.result)).toEqual(["探针未通过：model did not call ping_probe", "探针通过", "探针未通过：model did not call ping_probe"]);
     expect(h.manager.status()).toEqual(s); // persisted
   });
 
@@ -269,10 +269,10 @@ describe("fallback discovery (§5.5)", () => {
     h.passing.add("opencode-go/subq-savant-1.4-free");
     h.passing.add("opencode-go/iceman-contributor-free");
     expect((await h.manager.refresh()).modelId).toBe("subq-savant-1.4-free");
-    expect(h.notices).toEqual([]);
+    expect(h.notices).toHaveLength(1); // The training model is already usable as the second backup.
     h.passing.delete("opencode-go/subq-savant-1.4-free");
     expect((await h.manager.refresh()).modelId).toBe("iceman-contributor-free");
-    expect(h.notices).toHaveLength(1);
+    expect(h.notices).toHaveLength(2);
   });
 
   test("the seed provider is scanned first and a failing list does not stop the scan", async () => {
@@ -305,6 +305,28 @@ describe("fallback discovery (§5.5)", () => {
     h.lists.set("opencode-go", many);
     await h.manager.refresh();
     expect(h.probes).toHaveLength(MAX_FALLBACK_PROBES);
+  });
+
+  test("collects three distinct passing models in rank order", async () => {
+    const h = harness();
+    const models = Array.from({ length: 5 }, (_, i) => ({ ...parseModelList(OPENCODE_LIST)[1]!, id: `free-${i}`, training: false }));
+    h.lists.set("opencode-go", [models[0]!, ...models]);
+    for (const model of models) h.passing.add(`opencode-go/${model.id}`);
+    const state = await h.manager.refresh();
+    expect(h.probes).toEqual(["opencode-go/free-0", "opencode-go/free-1", "opencode-go/free-2"]);
+    expect(state.backups.map((backup) => backup.modelId)).toEqual(["free-0", "free-1", "free-2"]);
+    expect(state.modelId).toBe("free-0");
+    h.passing.clear();
+    expect((await h.manager.refresh()).backups).toEqual(state.backups);
+  });
+
+  test("strict training policy removes previously selected risky backups", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/iceman-contributor-free");
+    expect((await h.manager.refresh()).backups).toHaveLength(1);
+    const state = await h.manager.refresh({ force: true, allowTraining: false });
+    expect(state.backups).toEqual([]);
+    expect(state.modelId).toBeNull();
   });
 
   test("keeps the previous fallback when nothing passes, without nagging", async () => {
@@ -468,11 +490,72 @@ describe("registry failover (§5.5)", () => {
     expect(hits).toEqual(["primary"]);
   });
 
+  test("cascades through the ordered backups while recording each attempt", async () => {
+    const { repos, registry, manager, ask } = await registrySetup();
+    const backups = ["freebie", "second", "third"].map((modelId) => ({ providerId: "free", modelId, training: false }));
+    repos.settings.set("llm_fallback", JSON.stringify({ ...manager.status(), mode: "auto", backups }));
+    failures.set("primary", 429);
+    failures.set("freebie", 400);
+    failures.set("second", 429);
+    expect((await ask()).text).toBe("reply from third");
+    expect(hits).toEqual(["primary", "freebie", "second", "third"]);
+    hits.length = 0;
+    expect((await ask()).text).toBe("reply from third");
+    expect(hits).toEqual(["freebie", "second", "third"]);
+    expect(repos.usage.summarize(0)).toMatchObject({ calls: 7, failures: 5, fallbackCalls: 6 });
+    expect(registry.clearCooldown("free")).toBe(0);
+    expect(registry.clearCooldown("main")).toBe(1);
+    expect(registry.cooldowns()).toEqual([]);
+    await ask();
+    expect(registry.clearCooldown()).toBe(1);
+  });
+
+  test("loads legacy settings and skips disabled and duplicate targets", async () => {
+    const { repos, registry, manager } = await registrySetup();
+    const { backups: _backups, ...legacy } = manager.status();
+    repos.settings.set("llm_fallback", JSON.stringify(legacy));
+    expect(registry.resolveFallbacks(registry.resolve("chat")).map((target) => target.modelId)).toEqual(["freebie"]);
+    addProvider(repos, "disabled", { enabled: false });
+    repos.settings.set("llm_fallback", JSON.stringify({ ...legacy, mode: "auto", backups: [
+      { providerId: "disabled", modelId: "hidden", training: false },
+      { providerId: "free", modelId: "freebie", training: false },
+      { providerId: "free", modelId: "freebie", training: false },
+    ] }));
+    expect(registry.resolveFallbacks(registry.resolve("chat")).map((target) => target.modelId)).toEqual(["freebie"]);
+  });
+
+  test("updating a provider clears its cooldown immediately", async () => {
+    const { repos, registry, ask } = await registrySetup();
+    failures.set("primary", 429);
+    await ask();
+    expect(registry.cooldowns()).toHaveLength(1);
+    const services = makeServices(repos, makePort(repos).port, { llm: registry });
+    const out = await createToolExecutor(silentLog).execute({
+      id: "t", name: "sys_provider_upsert", argumentsJson: JSON.stringify({ id: "main", apiKey: "replacement-test-key" }),
+    }, {
+      caller: { id: OWNER_ID, displayName: "owner", caps: new Set(CAPABILITIES), isOwner: true },
+      scope: scopeForChat({ id: OWNER_ID, type: "private" }),
+      isOwnerDm: true, chatTitle: "", services, log: silentLog,
+    });
+    expect(out.isError).toBe(false);
+    expect(registry.cooldowns()).toEqual([]);
+    failures.clear();
+    expect((await ask()).text).toBe("reply from primary");
+  });
+
   test("other server errors cool down briefly", async () => {
     const { registry, clock, ask } = await registrySetup();
     failures.set("primary", 500);
     expect((await ask()).text).toBe("reply from freebie");
     expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + TRANSIENT_COOLDOWN_MS }]);
+  });
+
+  test("a primary that times out during HTTP retry backoff still fails over", async () => {
+    const { repos, ask } = await registrySetup();
+    repos.providers.assignSlot({ ...repos.providers.getSlot("chat")!, timeoutMs: 100 });
+    failures.set("primary", 503);
+    expect((await ask()).text).toBe("reply from freebie");
+    expect(hits).toEqual(["primary", "freebie"]);
   });
 
   test("the primary is the last resort while cooling down, and success clears the cooldown", async () => {

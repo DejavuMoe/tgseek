@@ -6,11 +6,11 @@ import type { ProbeReport } from "./registry";
 
 /**
  * Free fallback model (§5.5). When a slot's own model fails with a quota,
- * subscription, availability or network error, the same request is retried
- * once on a fallback model. The fallback is discovered automatically: every
+ * subscription, availability or network error, the same request can try up
+ * to three fallback models. The chain is discovered automatically: every
  * enabled provider's model list is scanned for free chat models with tool
  * support (OpenCode `cost` / `go.*` metadata, OpenRouter `pricing`), ranked,
- * and probed until one passes. Models that train on requests rank last and,
+ * and probed to find up to three passing models. Models that train on requests rank last and,
  * when selected, are reported to the owner.
  */
 
@@ -39,7 +39,14 @@ export interface FallbackCandidateResult {
   result: string;
 }
 
+interface BackupModel {
+  providerId: string;
+  modelId: string;
+  training: boolean | null;
+}
+
 export interface FallbackState {
+  backups: BackupModel[];
   /** auto: discovered and refreshed daily; manual: pinned by the owner; off: never used. */
   mode: FallbackMode;
   /** Whether auto discovery may pick models that train on requests (they always rank last). */
@@ -65,18 +72,20 @@ const STATE_KEY = "llm_fallback";
 export const FALLBACK_REFRESH_MS = 24 * 3_600_000;
 const STARTUP_DELAY_MS = 15_000;
 /** Probes per discovery run: each costs two requests on a free model. */
-export const MAX_FALLBACK_PROBES = 4;
+export const MAX_FALLBACK_PROBES = 6;
 /** One owner notice per primary model in this window while it keeps failing over. */
 export const FALLBACK_NOTICE_INTERVAL_MS = 6 * 3_600_000;
 
 const NATIVE_API: Record<Protocol, string> = {
   openai: "chat-completions",
+  "openai-responses": "responses",
   anthropic: "messages",
   gemini: "generate-content",
 };
 
 const DEFAULT_STATE: FallbackState = {
   mode: "auto",
+  backups: [],
   allowTraining: true,
   providerId: null,
   modelId: null,
@@ -92,7 +101,12 @@ export function loadFallbackState(repos: Repos): FallbackState {
   if (!raw) return { ...DEFAULT_STATE };
   try {
     const parsed = JSON.parse(raw) as Partial<FallbackState>;
-    return { ...DEFAULT_STATE, ...parsed, candidates: Array.isArray(parsed.candidates) ? parsed.candidates : [] };
+    const backups = Array.isArray(parsed.backups)
+      ? parsed.backups.slice(0, 3)
+      : parsed.providerId && parsed.modelId
+        ? [{ providerId: parsed.providerId, modelId: parsed.modelId, training: parsed.training ?? null }]
+        : [];
+    return { ...DEFAULT_STATE, ...parsed, backups, candidates: Array.isArray(parsed.candidates) ? parsed.candidates : [] };
   } catch {
     return { ...DEFAULT_STATE };
   }
@@ -265,6 +279,7 @@ export class FallbackManager {
     const state: FallbackState = {
       ...this.status(),
       mode: "manual",
+      backups: [{ providerId, modelId, training: null }],
       providerId,
       modelId,
       training: null,
@@ -296,6 +311,7 @@ export class FallbackManager {
 
   private async discover(opts: { force?: boolean; allowTraining?: boolean }): Promise<FallbackState> {
     const { repos, log } = this.deps;
+    const previousSetting = repos.settings.get(STATE_KEY);
     const prev = this.status();
     let state: FallbackState = { ...prev };
     if (opts.allowTraining !== undefined) state.allowTraining = opts.allowTraining;
@@ -320,10 +336,16 @@ export class FallbackManager {
         listErrors.push(`${provider.id}：${(err as Error).message}`);
       }
     }
-    const ranked = rankCandidates(found, state.allowTraining);
+    const seen = new Set<string>();
+    const ranked = rankCandidates(found, state.allowTraining).filter(({ provider, model }) => {
+      const key = `${provider.id}/${model.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 
     const tried: FallbackCandidateResult[] = [];
-    let chosen: FallbackCandidate | null = null;
+    const backups: BackupModel[] = [];
     for (const c of ranked.slice(0, MAX_FALLBACK_PROBES)) {
       if (this.abort.signal.aborted) return prev;
       try {
@@ -331,52 +353,62 @@ export class FallbackManager {
         const failed = report.steps.find((s) => !s.ok);
         tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: report.ok ? "探针通过" : `探针未通过：${failed?.detail ?? "未知原因"}` });
         if (report.ok) {
-          chosen = c;
-          break;
+          backups.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training });
+          if (backups.length === 3) break;
         }
       } catch (err) {
         tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: `探针出错：${(err as Error).message}` });
       }
     }
 
+    if (this.abort.signal.aborted || repos.settings.get(STATE_KEY) !== previousSetting) return this.status();
+
     const checkedAt = this.now();
     const errorsNote = listErrors.length ? `；模型列表获取失败：${listErrors.join("；")}` : "";
+    const chosen = backups[0];
     if (chosen) {
-      const changed = chosen.provider.id !== prev.providerId || chosen.model.id !== prev.modelId;
+      const changed = chosen.providerId !== prev.providerId || chosen.modelId !== prev.modelId;
       state = {
         ...state,
-        providerId: chosen.provider.id,
-        modelId: chosen.model.id,
-        training: chosen.model.training,
+        backups,
+        ...chosen,
         selectedAt: changed ? checkedAt : (prev.selectedAt ?? checkedAt),
         checkedAt,
         note: `从 ${ranked.length} 个免费候选中选定${errorsNote}`,
         candidates: tried,
       };
       saveFallbackState(repos, state);
-      log.info("fallback model selected", { provider: chosen.provider.id, model: chosen.model.id, training: chosen.model.training, candidates: ranked.length });
-      const riskyNow = chosen.model.training !== false;
-      const riskyBefore = !changed && prev.training !== false;
-      if (riskyNow && !riskyBefore) {
-        await this.notify(
-          [
-            `⚠️ 保底模型已设为 <code>${escapeHtml(`${chosen.provider.id}/${chosen.model.id}`)}</code>（${escapeHtml(chosen.model.name)}）。`,
-            `这个免费模型${trainingText(chosen.model.training)}：主模型不可用时，群聊和私聊内容会发给它。`,
-            "没有找到可用的不训练型免费模型，所以选了它。不希望这样的话，可以私聊我「保底不要用训练型模型」或「关闭保底模型」。",
-          ].join("\n"),
-        );
+      log.info("fallback model selected", { provider: chosen.providerId, model: chosen.modelId, backups, candidates: ranked.length });
+      const risks = backups.filter((backup, index) => backup.training !== false && (
+        (index === 0 && changed) || !prev.backups.some((prior) =>
+          prior.providerId === backup.providerId && prior.modelId === backup.modelId && prior.training === backup.training)
+      ));
+      if (risks.length) {
+        const labels = risks.map(({ providerId, modelId, training }) =>
+          `<code>${escapeHtml(`${providerId}/${modelId}`)}</code>（${trainingText(training)}）`);
+        await this.notify([
+          `⚠️ 已选用保底模型 ${labels.join("、")}。主模型不可用时，群聊和私聊内容可能会发给它们。`,
+          "可以私聊我「保底不要用训练型模型」或「关闭保底模型」。",
+        ].join("\n"));
       }
       return state;
     }
 
-    // Nothing usable this time: keep the previous fallback so at least one remains.
+    const retained = prev.backups.filter((backup) => state.allowTraining || backup.training === false);
+    const retainedNote = retained.length ? "，保留上一次的保底模型" : "";
     const note = ranked.length
-      ? `${ranked.length} 个免费候选都没有通过探针${prev.providerId ? "，保留上一次的保底模型" : ""}${errorsNote}`
-      : `没有发现免费的对话模型${prev.providerId ? "，保留上一次的保底模型" : ""}${errorsNote}`;
-    state = { ...state, checkedAt, note, candidates: tried };
+      ? `${ranked.length} 个免费候选都没有通过探针${retainedNote}${errorsNote}`
+      : `没有发现免费的对话模型${retainedNote}${errorsNote}`;
+    state = {
+      ...state, checkedAt, note, candidates: tried, backups: retained,
+      providerId: retained[0]?.providerId ?? null,
+      modelId: retained[0]?.modelId ?? null,
+      training: retained[0]?.training ?? null,
+      selectedAt: retained[0] ? prev.selectedAt : null,
+    };
     saveFallbackState(repos, state);
     log.warn("no fallback model available", { note });
-    if (!prev.providerId && prev.note !== note) {
+    if (!retained.length && prev.note !== note) {
       await this.notify(`⚠️ 没有找到可用的免费保底模型：${escapeHtml(note)}。主模型额度用尽或故障时，机器人将无法回复。可以私聊我指定一个保底模型。`);
     }
     return state;

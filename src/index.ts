@@ -10,7 +10,7 @@ import { recorder } from "./bot/middlewares/recorder";
 import { StickerService } from "./bot/stickers";
 import { VerificationService } from "./bot/verification";
 import { VerifyPool } from "./bot/verify-pool";
-import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, SEED_PROVIDER_ID, seedDefaults } from "./config";
+import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
 import { closeDatabase, openDatabase } from "./db/client";
 import { migrate } from "./db/migrations";
 import { createRepos } from "./db/repo";
@@ -58,6 +58,7 @@ async function checkWebProxy(web: WebFetcher): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  const startedAt = Date.now();
   if (process.argv.includes("--healthcheck")) healthcheck();
   if (process.argv.includes("--version")) {
     console.log(APP_REVISION ? `${APP_VERSION} (${APP_REVISION})` : APP_VERSION);
@@ -129,7 +130,7 @@ async function main(): Promise<void> {
   const fallback = new FallbackManager({
     repos,
     llm,
-    preferredProviderId: SEED_PROVIDER_ID,
+    preferredProviderId: config.seed.providerId,
     log: log.child({ mod: "fallback" }),
     notifyOwner: async (html) => {
       await port.sendHtml(config.ownerId, html, { record: false });
@@ -161,6 +162,7 @@ async function main(): Promise<void> {
     log: log.child({ mod: "jobs" }),
   });
   const services: ToolServices = {
+    runtimeInfo: { startedAt, isPolling: () => bot.isRunning() },
     repos,
     port,
     llm,
@@ -225,6 +227,7 @@ async function main(): Promise<void> {
     verification,
     pool,
     dataDir: config.dataDir,
+    isHealthy: () => bot.isRunning(),
     timeZone: config.timeZone,
     log: log.child({ mod: "runner" }),
   });
@@ -261,7 +264,6 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => void stop("SIGINT"));
   process.on("unhandledRejection", (reason) => log.error("unhandled promise rejection", { err: reason }));
 
-  runner.start();
   scheduler.start();
   fallback.start(); // first discovery shortly after start, then daily
   if (proxy) void privacyReady.then(() => checkWebProxy(web));
@@ -269,8 +271,10 @@ async function main(): Promise<void> {
   try {
     await bot.start({
       allowed_updates: ALLOWED_UPDATES,
-      onStart: (info) =>
-        log.info("polling started", { bot: `@${info.username}`, botId: info.id, owner: config.ownerId }),
+      onStart: (info) => {
+        runner.start();
+        log.info("polling started", { bot: `@${info.username}`, botId: info.id, owner: config.ownerId });
+      },
     });
   } catch (err) {
     log.error("polling stopped with an error", { err });

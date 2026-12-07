@@ -183,11 +183,29 @@ ALTER TABLE chat_configs ADD COLUMN is_member INTEGER NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS idx_chat_configs_username ON chat_configs(username COLLATE NOCASE);
 `;
 
+const V5_USAGE_EVENTS = `
+CREATE TABLE IF NOT EXISTS usage_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  ok INTEGER NOT NULL DEFAULT 1,
+  is_fallback INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_usage_events_time ON usage_events(created_at);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
   { version: 3, name: "job-state", sql: V3_JOB_STATE },
   { version: 4, name: "chat-identity", sql: V4_CHAT_IDENTITY },
+  { version: 5, name: "usage-events", sql: V5_USAGE_EVENTS },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
