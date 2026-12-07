@@ -10,3 +10,7 @@ data/
 .heartbeat
 *.log
 .DS_Store
+
+# Web Admin build output (pnpm run build:ui)
+web-admin/dist/
+src/web-admin/assets.generated.ts

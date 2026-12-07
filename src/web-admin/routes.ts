@@ -190,6 +190,11 @@ async function overview(deps: WebAdminDeps) {
     "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
     "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
   ).all(now - 30 * DAY);
+  const usageTrendHourly = repos.db.query(
+    "SELECT strftime('%Y-%m-%d %H:00', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
+    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
+    "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
+  ).all(now - DAY);
   const backup = fallback?.status();
   return {
     version: APP_VERSION, revision: APP_REVISION,
@@ -201,7 +206,7 @@ async function overview(deps: WebAdminDeps) {
       chats: count("chat_configs"), messages: count("messages"), memories: count("memories"),
       jobs: count("scheduled_jobs"), providers: repos.providers.count(),
     },
-    usage24h, usage7d, usage30d, usageTrend,
+    usage24h, usage7d, usage30d, usageTrend, usageTrendHourly,
     fallback: backup ? { ...backup, note: redact(backup.note), candidates: backup.candidates.map((item) => ({
       ...item, result: redact(item.result),
     })) } : null,

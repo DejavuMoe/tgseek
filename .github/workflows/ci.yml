@@ -29,6 +29,7 @@ jobs:
         with:
           version: ${{ env.MISE_VERSION }}
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:ui
       - run: pnpm run typecheck
       - run: pnpm test
       - name: Tag matches package.json version
@@ -114,7 +115,8 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           version: ${{ env.MISE_VERSION }}
-      - run: pnpm install --frozen-lockfile --prod
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:ui
       - name: Standalone binaries
         run: |
           mkdir -p dist

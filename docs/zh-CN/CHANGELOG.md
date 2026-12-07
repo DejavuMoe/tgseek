@@ -15,7 +15,7 @@
 
 ### 修复
 
-- **Web 管理后台完整重写与编译乱码修复**：彻底重写零 CDN 内嵌 Web 管理后台（`src/web-admin/ui.ts`、`ui-styles.ts`、`ui-script.ts`），重构 6 个管理页面、SVG 用量趋势图、多模型目录与槽位联动选择、任务模板勾选开关、摘要编辑/清空等体验；移除导致 `bun build --compile` 输出字面量 `\u767B\u5F55...` 的 `String.raw` 模板并加入回归测试。
+- **Web 管理后台用 Svelte 5 重建与编译乱码修复**：零 CDN 内嵌 Web 管理后台改为 Svelte 5 + Vite 应用（`web-admin/`，仅开发依赖），由 `pnpm run build:ui`（`scripts/build-web-admin.ts` → `src/web-admin/assets.generated.ts`）嵌入二进制。5 个分区（状态、模型、会话与记忆、自动化、系统）、黑白灰浅色/深色设计、右侧抽屉、模型在线测试、上游模型拾取、会话级记忆/摘要/权限标签页、定时任务与任务模板合并；概览接口新增 24 小时逐时用量与按模型平均延迟；移除导致 `bun build --compile` 输出字面量 `\u767B\u5F55...` 的 `String.raw` 模板并加入回归测试。
 - **指令遵循与防「口头假执行」护栏**：在 `runAgentLoop` 新增代码级未调工具假宣称拦截重试（`looksLikeUnperformedActionClaim`），强化工具执行铁律、广告号封禁连带清消息提示及主人「写入全局记忆」→ `memory_save(scope: "global")` 引导。
 - **L1 滚动摘要防污染与句边界截断**：改写 `ROLLING_SUMMARY_PROMPT`，禁止将机器人自身配置/权限/能力状态写入摘要、禁止「新增：…」式无限拼接，改为条列重写并按句/行边界截断。
 - **贴纸包同步自动清理旧贴纸**：`syncStickerPack()` 同步指定贴纸包时，自动移除本地库中已从 Telegram 远程贴纸包删掉的旧记录并在同步报告返回 `removed` 计数（保留留存贴纸的语义与启停状态，且对异常空列表做保护不误清空）。

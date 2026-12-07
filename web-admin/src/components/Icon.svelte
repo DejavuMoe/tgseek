@@ -1,0 +1,60 @@
+<script lang="ts">
+  // Lucide-style 16px stroke icons, inlined (no external assets).
+  let { name, size = 16 }: { name: string; size?: number } = $props();
+</script>
+
+<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  {#if name === "activity"}
+    <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+  {:else if name === "cpu"}
+    <rect x="5" y="5" width="14" height="14" rx="2" /><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" />
+  {:else if name === "message"}
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  {:else if name === "clock"}
+    <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+  {:else if name === "settings"}
+    <path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" />
+  {:else if name === "plus"}
+    <path d="M12 5v14M5 12h14" />
+  {:else if name === "x"}
+    <path d="M18 6 6 18M6 6l12 12" />
+  {:else if name === "search"}
+    <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+  {:else if name === "sun"}
+    <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+  {:else if name === "moon"}
+    <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+  {:else if name === "monitor"}
+    <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" />
+  {:else if name === "logout"}
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+  {:else if name === "globe"}
+    <circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+  {:else if name === "user"}
+    <circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" />
+  {:else if name === "users"}
+    <circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6" />
+  {:else if name === "radio"}
+    <path d="M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4" /><circle cx="12" cy="12" r="1.5" />
+  {:else if name === "pin"}
+    <path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z" />
+  {:else if name === "info"}
+    <circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" />
+  {:else if name === "alert"}
+    <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01" />
+  {:else if name === "refresh"}
+    <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5" />
+  {:else if name === "loader"}
+    <path d="M21 12a9 9 0 1 1-6.2-8.6" />
+  {:else if name === "key"}
+    <circle cx="7.5" cy="15.5" r="4.5" /><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2" />
+  {:else if name === "zap"}
+    <path d="M13 2 3 14h9l-1 8 10-12h-9z" />
+  {:else if name === "box"}
+    <path d="M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8" />
+  {:else if name === "download"}
+    <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />
+  {:else if name === "check"}
+    <path d="m5 12 5 5L20 7" />
+  {/if}
+</svg>
