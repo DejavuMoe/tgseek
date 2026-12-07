@@ -76,6 +76,7 @@ const EnvSchema = z.object({
   RATE_LIMIT_CHAT_PER_MIN: z.preprocess(emptyToUndefined, rateLimit.default(20)),
   RATE_LIMIT_USER_PER_MIN: z.preprocess(emptyToUndefined, rateLimit.default(8)),
   DATA_DIR: z.preprocess(emptyToUndefined, z.string().default("/data")),
+  SECRET_ENCRYPTION_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   TZ: z.preprocess(
     emptyToUndefined,
     z.string().default("Asia/Shanghai").refine(isValidTimeZone, "不是合法的 IANA 时区"),
@@ -102,6 +103,7 @@ export interface AppConfig {
   ownerId: number;
   dataDir: string;
   dbPath: string;
+  secrets: { encryptionKey?: string };
   timeZone: string;
   logLevel: "debug" | "info" | "warn" | "error";
   /** Self-hosted Bot API server root (defaults to https://api.telegram.org). */
@@ -155,6 +157,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ownerId: e.OWNER_TG_ID,
     dataDir: e.DATA_DIR,
     dbPath: join(e.DATA_DIR, "bot.sqlite"),
+    secrets: { encryptionKey: e.SECRET_ENCRYPTION_KEY },
     timeZone: e.TZ,
     logLevel: e.LOG_LEVEL,
     telegramApiRoot: e.TG_API_ROOT?.replace(/\/+$/, ""),

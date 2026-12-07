@@ -14,7 +14,9 @@ import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
+import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobScheduler } from "../scheduler/jobs";
+import type { SecretsVault } from "../secrets/vault";
 import type { AnyToolSpec, ToolExecutor } from "../tools/executor";
 import type { TaskTracker } from "../util/tasks";
 
@@ -31,6 +33,10 @@ export interface CoreServices {
   scheduler: JobScheduler;
   tasks: TaskTracker;
   log: Logger;
+  /** Encrypted credential vault (Phase 5); absent in minimal kernels and tests. */
+  secrets?: SecretsVault;
+  /** Compiled-in Hybrid Playbooks (Phase 5), filled by `playbooks-builtin`. */
+  playbooks?: PlaybookRegistry;
 }
 
 export type CoreServiceName = keyof CoreServices;
@@ -47,10 +53,15 @@ export const CORE_SERVICES: readonly CoreServiceName[] = Object.freeze([
   "scheduler",
   "tasks",
   "log",
+  "secrets",
+  "playbooks",
 ]);
 
 declare module "cordis" {
-  interface Context extends CoreServices {}
+  interface Context extends Omit<CoreServices, "secrets" | "playbooks"> {
+    secrets: SecretsVault;
+    playbooks: PlaybookRegistry;
+  }
 }
 
 export type TgseekContext = Context;

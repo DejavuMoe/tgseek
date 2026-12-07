@@ -217,6 +217,42 @@ CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned ON memories(scope_key, pinn
 CREATE INDEX IF NOT EXISTS idx_messages_chat_thread_time ON messages(chat_id, thread_id, created_at);
 `;
 
+const V7_TASK_ENGINE_V2 = `
+CREATE TABLE IF NOT EXISTS secrets (
+  name TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  auth_tag TEXT NOT NULL,
+  allowed_playbooks_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_states (
+  job_id TEXT PRIMARY KEY REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+  playbook_id TEXT NOT NULL,
+  schema_version INTEGER NOT NULL DEFAULT 1,
+  state_json TEXT NOT NULL DEFAULT '{}',
+  last_successful_run_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_runs (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  coverage_gaps_json TEXT NOT NULL DEFAULT '[]',
+  prev_state_json TEXT,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_task_runs_job_time ON task_runs(job_id, started_at DESC);
+
+ALTER TABLE scheduled_jobs ADD COLUMN playbook_id TEXT;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
@@ -224,6 +260,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 4, name: "chat-identity", sql: V4_CHAT_IDENTITY },
   { version: 5, name: "usage-events", sql: V5_USAGE_EVENTS },
   { version: 6, name: "smart-memory-and-threads", sql: V6_SMART_MEMORY_AND_THREADS },
+  { version: 7, name: "task-engine-v2", sql: V7_TASK_ENGINE_V2 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -4,8 +4,10 @@ import { JobsRepo } from "./jobs";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
 import { ProvidersRepo } from "./providers";
+import { SecretsRepo } from "./secrets";
 import { SettingsRepo } from "./settings";
 import { StickersRepo } from "./stickers";
+import { TaskStatesRepo } from "./task-states";
 import { UsageRepo } from "./usage";
 import { VerificationsRepo } from "./verifications";
 
@@ -20,6 +22,8 @@ export interface Repos {
   verifications: VerificationsRepo;
   jobs: JobsRepo;
   stickers: StickersRepo;
+  secrets: SecretsRepo;
+  taskStates: TaskStatesRepo;
 }
 
 export function createRepos(db: Db): Repos {
@@ -34,5 +38,7 @@ export function createRepos(db: Db): Repos {
     verifications: new VerificationsRepo(db),
     jobs: new JobsRepo(db),
     stickers: new StickersRepo(db),
+    secrets: new SecretsRepo(db),
+    taskStates: new TaskStatesRepo(db),
   };
 }
