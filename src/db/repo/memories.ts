@@ -1,5 +1,8 @@
 import type { Db } from "../client";
 
+export const MEMORY_CATEGORIES = ["fact", "preference", "rule", "event"] as const;
+export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
+
 export interface Memory {
   id: number;
   scopeKey: string;
@@ -7,6 +10,13 @@ export interface Memory {
   fact: string;
   createdBy: number;
   createdAt: number;
+  category: MemoryCategory;
+  /** Pinned memories are always injected into the prompt of their scope. */
+  pinned: boolean;
+  /** Epoch ms after which the memory is ignored by recall/search; null = never. */
+  expiresAt: number | null;
+  /** Epoch ms of the last edit; 0 when never edited (and for pre-v5 rows). */
+  updatedAt: number;
 }
 
 interface MemoryRow {
@@ -16,6 +26,14 @@ interface MemoryRow {
   fact: string;
   created_by: number;
   created_at: number;
+  category: string;
+  pinned: number;
+  expires_at: number | null;
+  updated_at: number;
+}
+
+function toCategory(raw: string): MemoryCategory {
+  return (MEMORY_CATEGORIES as readonly string[]).includes(raw) ? (raw as MemoryCategory) : "fact";
 }
 
 function toMemory(row: MemoryRow): Memory {
@@ -26,8 +44,46 @@ function toMemory(row: MemoryRow): Memory {
     fact: row.fact,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    category: toCategory(row.category),
+    pinned: row.pinned === 1,
+    expiresAt: row.expires_at,
+    updatedAt: row.updated_at,
   };
 }
+
+export interface NewMemory {
+  scopeKey: string;
+  targetUserId: number | null;
+  fact: string;
+  createdBy: number;
+  category?: MemoryCategory;
+  pinned?: boolean;
+  expiresAt?: number | null;
+}
+
+export interface MemoryPatch {
+  fact?: string;
+  category?: MemoryCategory;
+  pinned?: boolean;
+  /** null clears the expiry. */
+  expiresAt?: number | null;
+  /** Defaults to now. */
+  updatedAt?: number;
+}
+
+export interface MemoryFilter {
+  category?: MemoryCategory;
+  pinnedOnly?: boolean;
+  targetUserId?: number;
+  includeExpired?: boolean;
+  limit?: number;
+  offset?: number;
+  /** Reference time for expiry checks; defaults to now. */
+  now?: number;
+}
+
+/** SQL predicate selecting memories that have not expired at `$now`. */
+const ACTIVE = "(expires_at IS NULL OR expires_at > $now)";
 
 /** The trigram tokenizer only indexes 3-character windows (§4.3). */
 const TRIGRAM_MIN_CHARS = 3;
@@ -66,33 +122,106 @@ export function trigramsOf(text: string, max = MAX_RELATED_TRIGRAMS): string[] {
   return Array.from({ length: max }, (_, i) => all[Math.floor(i * step)] as string);
 }
 
+const MAX_RELATED_BIGRAMS = 24;
+
+/** Very common 2-character words that would match almost every memory. */
+const BIGRAM_STOPWORDS = new Set([
+  "什么", "怎么", "为什", "我们", "你们", "他们", "她们", "大家", "这个", "那个", "一个", "一下", "没有", "不是",
+  "就是", "可以", "知道", "现在", "还是", "因为", "所以", "如果", "但是", "然后", "还记", "记得", "是不", "有没",
+  "的人", "了吗", "的吗", "是什", "么时", "时候", "一起", "觉得", "这样", "那样", "怎样", "哪里", "哪个", "自己",
+]);
+
+/**
+ * Distinct 2-character windows of CJK runs (Han, kana, hangul). The trigram
+ * index cannot see 2-character words such as「火锅」「群规」, so recall uses
+ * these for a bounded LIKE pass. Very common function words are skipped.
+ */
+export function cjkBigramsOf(text: string, max = MAX_RELATED_BIGRAMS): string[] {
+  const out = new Set<string>();
+  for (const run of text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu) ?? []) {
+    const chars = [...run];
+    for (let i = 0; i + 2 <= chars.length; i++) {
+      const gram = chars.slice(i, i + 2).join("");
+      if (!BIGRAM_STOPWORDS.has(gram)) out.add(gram);
+    }
+  }
+  const all = [...out];
+  if (all.length <= max) return all;
+  const step = all.length / max;
+  return Array.from({ length: max }, (_, i) => all[Math.floor(i * step)] as string);
+}
+
+/** Canonical form for duplicate detection: case, width, whitespace and punctuation are ignored. */
+export function normalizeFact(fact: string): string {
+  return fact.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
+}
+
 export class MemoriesRepo {
   constructor(private readonly db: Db) {}
 
-  save(m: { scopeKey: string; targetUserId: number | null; fact: string; createdBy: number }): Memory {
+  save(m: NewMemory): Memory {
+    const now = Date.now();
     const row = this.db
       .query<MemoryRow, Record<string, string | number | null>>(
-        `INSERT INTO memories (scope_key, target_user_id, fact, created_by, created_at)
-         VALUES ($scope_key, $target_user_id, $fact, $created_by, $now) RETURNING *`,
+        `INSERT INTO memories (scope_key, target_user_id, fact, created_by, created_at, category, pinned, expires_at, updated_at)
+         VALUES ($scope_key, $target_user_id, $fact, $created_by, $now, $category, $pinned, $expires_at, 0) RETURNING *`,
       )
       .get({
         scope_key: m.scopeKey,
         target_user_id: m.targetUserId,
         fact: m.fact,
         created_by: m.createdBy,
-        now: Date.now(),
+        now,
+        category: m.category ?? "fact",
+        pinned: m.pinned ? 1 : 0,
+        expires_at: m.expiresAt ?? null,
       });
     if (!row) throw new Error("memory insert returned no row");
     return toMemory(row);
   }
 
-  /** Scope-bound lookup: an id from another scope is reported as missing. */
+  /** Scope-bound lookup (expired memories included): an id from another scope is reported as missing. */
   get(scopeKey: string, id: number): Memory | null {
     const row = this.db
       .query<MemoryRow, { scope_key: string; id: number }>(
         "SELECT * FROM memories WHERE scope_key = $scope_key AND id = $id",
       )
       .get({ scope_key: scopeKey, id });
+    return row ? toMemory(row) : null;
+  }
+
+  /**
+   * Edits a memory of `scopeKey`; fields left out stay unchanged. The FTS5
+   * update trigger keeps `memories_fts` in sync. Returns null when missing.
+   */
+  update(scopeKey: string, id: number, patch: MemoryPatch): Memory | null {
+    const sets = ["updated_at = $updated_at"];
+    const params: Record<string, string | number | null> = {
+      scope_key: scopeKey,
+      id,
+      updated_at: patch.updatedAt ?? Date.now(),
+    };
+    if (patch.fact !== undefined) {
+      sets.push("fact = $fact");
+      params.fact = patch.fact;
+    }
+    if (patch.category !== undefined) {
+      sets.push("category = $category");
+      params.category = patch.category;
+    }
+    if (patch.pinned !== undefined) {
+      sets.push("pinned = $pinned");
+      params.pinned = patch.pinned ? 1 : 0;
+    }
+    if (patch.expiresAt !== undefined) {
+      sets.push("expires_at = $expires_at");
+      params.expires_at = patch.expiresAt;
+    }
+    const row = this.db
+      .query<MemoryRow, Record<string, string | number | null>>(
+        `UPDATE memories SET ${sets.join(", ")} WHERE scope_key = $scope_key AND id = $id RETURNING *`,
+      )
+      .get(params);
     return row ? toMemory(row) : null;
   }
 
@@ -105,42 +234,120 @@ export class MemoriesRepo {
     );
   }
 
-  countByScope(scopeKey: string): number {
+  /** Active (non-expired) memories of the scope. */
+  countByScope(scopeKey: string, now = Date.now()): number {
     return (
       this.db
-        .query<{ n: number }, { scope_key: string }>(
-          "SELECT COUNT(*) AS n FROM memories WHERE scope_key = $scope_key",
+        .query<{ n: number }, { scope_key: string; now: number }>(
+          `SELECT COUNT(*) AS n FROM memories WHERE scope_key = $scope_key AND ${ACTIVE}`,
         )
-        .get({ scope_key: scopeKey })?.n ?? 0
+        .get({ scope_key: scopeKey, now })?.n ?? 0
     );
   }
 
-  listRecent(scopeKey: string, limit = 10): Memory[] {
+  /** Active pinned memories of the scope (counts towards the per-scope pin cap). */
+  countPinned(scopeKey: string, now = Date.now()): number {
+    return (
+      this.db
+        .query<{ n: number }, { scope_key: string; now: number }>(
+          `SELECT COUNT(*) AS n FROM memories WHERE scope_key = $scope_key AND pinned = 1 AND ${ACTIVE}`,
+        )
+        .get({ scope_key: scopeKey, now })?.n ?? 0
+    );
+  }
+
+  listRecent(scopeKey: string, limit = 10, now = Date.now()): Memory[] {
     return this.db
-      .query<MemoryRow, { scope_key: string; limit: number }>(
-        "SELECT * FROM memories WHERE scope_key = $scope_key ORDER BY id DESC LIMIT $limit",
+      .query<MemoryRow, { scope_key: string; limit: number; now: number }>(
+        `SELECT * FROM memories WHERE scope_key = $scope_key AND ${ACTIVE} ORDER BY id DESC LIMIT $limit`,
       )
-      .all({ scope_key: scopeKey, limit })
+      .all({ scope_key: scopeKey, limit, now })
       .map(toMemory);
   }
 
-  /** Profile memories about one member of the scope. */
-  forUser(scopeKey: string, userId: number, limit = 5): Memory[] {
+  /** Active pinned memories, newest first: always injected into the scope's prompt. */
+  listPinned(scopeKey: string, limit = 5, now = Date.now()): Memory[] {
     return this.db
-      .query<MemoryRow, { scope_key: string; user_id: number; limit: number }>(
-        `SELECT * FROM memories WHERE scope_key = $scope_key AND target_user_id = $user_id
+      .query<MemoryRow, { scope_key: string; limit: number; now: number }>(
+        `SELECT * FROM memories WHERE scope_key = $scope_key AND pinned = 1 AND ${ACTIVE}
          ORDER BY id DESC LIMIT $limit`,
       )
-      .all({ scope_key: scopeKey, user_id: userId, limit })
+      .all({ scope_key: scopeKey, limit, now })
+      .map(toMemory);
+  }
+
+  /** Filtered listing for `memory_list`, newest first. */
+  listFiltered(scopeKey: string, opts: MemoryFilter = {}): Memory[] {
+    const where = ["scope_key = $scope_key"];
+    const params: Record<string, string | number> = {
+      scope_key: scopeKey,
+      limit: opts.limit ?? 20,
+      offset: opts.offset ?? 0,
+    };
+    if (!opts.includeExpired) {
+      where.push(ACTIVE);
+      params.now = opts.now ?? Date.now();
+    }
+    if (opts.category) {
+      where.push("category = $category");
+      params.category = opts.category;
+    }
+    if (opts.pinnedOnly) where.push("pinned = 1");
+    if (opts.targetUserId !== undefined) {
+      where.push("target_user_id = $target_user_id");
+      params.target_user_id = opts.targetUserId;
+    }
+    return this.db
+      .query<MemoryRow, Record<string, string | number>>(
+        `SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT $limit OFFSET $offset`,
+      )
+      .all(params)
+      .map(toMemory);
+  }
+
+  /**
+   * An active memory of the scope whose fact equals `fact` once case,
+   * whitespace and punctuation are ignored (near-duplicate guard).
+   */
+  findDuplicate(scopeKey: string, fact: string, now = Date.now()): Memory | null {
+    const key = normalizeFact(fact);
+    if (!key) return null;
+    // Candidates via the indexes first; fall back to a bounded scan of the scope.
+    for (const m of this.search(scopeKey, fact, 10, now)) if (normalizeFact(m.fact) === key) return m;
+    const rows = this.db
+      .query<MemoryRow, { scope_key: string; now: number; n: number }>(
+        `SELECT * FROM memories WHERE scope_key = $scope_key AND ${ACTIVE} AND length(fact) BETWEEN $n AND $n * 3 + 8
+         ORDER BY id DESC LIMIT 2000`,
+      )
+      .all({ scope_key: scopeKey, now, n: [...key].length });
+    for (const row of rows) if (normalizeFact(row.fact) === key) return toMemory(row);
+    return null;
+  }
+
+  /** Physically removes expired memories; returns how many were deleted. */
+  purgeExpired(nowMs = Date.now()): number {
+    return this.db
+      .query("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= $now")
+      .run({ now: nowMs }).changes;
+  }
+
+  /** Active profile memories about one member of the scope. */
+  forUser(scopeKey: string, userId: number, limit = 5, now = Date.now()): Memory[] {
+    return this.db
+      .query<MemoryRow, { scope_key: string; user_id: number; limit: number; now: number }>(
+        `SELECT * FROM memories WHERE scope_key = $scope_key AND target_user_id = $user_id AND ${ACTIVE}
+         ORDER BY id DESC LIMIT $limit`,
+      )
+      .all({ scope_key: scopeKey, user_id: userId, limit, now })
       .map(toMemory);
   }
 
   /**
    * Keyword search (§4.3). Terms of 3+ characters go through the FTS5 trigram
    * index ranked by BM25; 1–2 character terms fall back to an indexed LIKE scan.
-   * Results never leave `scopeKey`.
+   * Results never leave `scopeKey`; expired memories are skipped.
    */
-  search(scopeKey: string, keyword: string, limit = 10): Memory[] {
+  search(scopeKey: string, keyword: string, limit = 10, now = Date.now()): Memory[] {
     const terms = cleanKeyword(keyword).split(" ").filter(Boolean);
     if (terms.length === 0) return [];
     const long = terms.filter((t) => charLength(t) >= TRIGRAM_MIN_CHARS);
@@ -156,16 +363,16 @@ export class MemoriesRepo {
         }
       }
     };
-    if (long.length > 0) push(this.ftsQuery(scopeKey, long.map(ftsPhrase).join(" OR "), limit));
+    if (long.length > 0) push(this.ftsQuery(scopeKey, long.map(ftsPhrase).join(" OR "), limit, now));
     for (const term of short) {
       if (out.length >= limit) break;
       push(
         this.db
-          .query<MemoryRow, { scope_key: string; pattern: string; limit: number }>(
-            `SELECT * FROM memories WHERE scope_key = $scope_key AND fact LIKE $pattern ESCAPE '\\'
+          .query<MemoryRow, { scope_key: string; pattern: string; limit: number; now: number }>(
+            `SELECT * FROM memories WHERE scope_key = $scope_key AND fact LIKE $pattern ESCAPE '\\' AND ${ACTIVE}
              ORDER BY id DESC LIMIT $limit`,
           )
-          .all({ scope_key: scopeKey, pattern: `%${escapeLike(term)}%`, limit })
+          .all({ scope_key: scopeKey, pattern: `%${escapeLike(term)}%`, limit, now })
           .map(toMemory),
       );
     }
@@ -174,30 +381,57 @@ export class MemoriesRepo {
 
   /**
    * Memories relevant to a free-text message: BM25 over the message's
-   * trigrams, topped up with the most recent memories of the scope.
+   * trigrams, then CJK 2-character words (bounded LIKE pass ranked by the
+   * number of matching words), topped up with the most recent memories.
    */
-  related(scopeKey: string, text: string, limit = 8): Memory[] {
-    if (this.countByScope(scopeKey) <= limit) return this.listRecent(scopeKey, limit);
+  related(scopeKey: string, text: string, limit = 8, now = Date.now()): Memory[] {
+    if (this.countByScope(scopeKey, now) <= limit) return this.listRecent(scopeKey, limit, now);
     const grams = trigramsOf(text);
-    const hits = grams.length > 0 ? this.ftsQuery(scopeKey, grams.map(ftsPhrase).join(" OR "), limit) : [];
+    const hits = grams.length > 0 ? this.ftsQuery(scopeKey, grams.map(ftsPhrase).join(" OR "), limit, now) : [];
     if (hits.length >= limit) return hits;
     const seen = new Set(hits.map((m) => m.id));
-    for (const m of this.listRecent(scopeKey, limit)) {
-      if (hits.length >= limit) break;
-      if (!seen.has(m.id)) hits.push(m);
-    }
+    const add = (rows: Memory[]) => {
+      for (const m of rows) {
+        if (hits.length >= limit) return;
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          hits.push(m);
+        }
+      }
+    };
+    add(this.bigramQuery(scopeKey, cjkBigramsOf(text), limit, now));
+    if (hits.length < limit) add(this.listRecent(scopeKey, limit, now));
     return hits;
   }
 
-  private ftsQuery(scopeKey: string, match: string, limit: number): Memory[] {
+  /** Scores each active memory by how many of `bigrams` it contains; best first. */
+  private bigramQuery(scopeKey: string, bigrams: string[], limit: number, now: number): Memory[] {
+    if (bigrams.length === 0) return [];
+    const params: Record<string, string | number> = { scope_key: scopeKey, limit, now };
+    const terms = bigrams.map((g, i) => {
+      params[`p${i}`] = `%${escapeLike(g)}%`;
+      return `(fact LIKE $p${i} ESCAPE '\\')`;
+    });
     return this.db
-      .query<MemoryRow, { match: string; scope_key: string; limit: number }>(
+      .query<MemoryRow, Record<string, string | number>>(
+        `SELECT * FROM (
+           SELECT *, (${terms.join(" + ")}) AS score FROM memories WHERE scope_key = $scope_key AND ${ACTIVE}
+         ) WHERE score > 0 ORDER BY score DESC, id DESC LIMIT $limit`,
+      )
+      .all(params)
+      .map(toMemory);
+  }
+
+  private ftsQuery(scopeKey: string, match: string, limit: number, now: number): Memory[] {
+    return this.db
+      .query<MemoryRow, { match: string; scope_key: string; limit: number; now: number }>(
         `SELECT m.* FROM memories_fts
          JOIN memories m ON m.id = memories_fts.rowid
          WHERE memories_fts MATCH $match AND m.scope_key = $scope_key
+           AND (m.expires_at IS NULL OR m.expires_at > $now)
          ORDER BY bm25(memories_fts) LIMIT $limit`,
       )
-      .all({ match, scope_key: scopeKey, limit })
+      .all({ match, scope_key: scopeKey, limit, now })
       .map(toMemory);
   }
 }

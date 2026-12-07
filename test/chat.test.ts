@@ -181,7 +181,10 @@ describe("prompt assembly", () => {
 // ---------------------------------------------------------------------------
 // End-to-end through grammY middleware with a fake Telegram API
 
-function harness(llmReply: (call: number) => { text?: string; toolCalls?: Array<{ id: string; name: string; argumentsJson: string }> }) {
+function harness(
+  llmReply: (call: number) => { text?: string; toolCalls?: Array<{ id: string; name: string; argumentsJson: string }> },
+  opts?: { rateLimit?: { chatPerMin: number; userPerMin: number } },
+) {
   const repos = freshRepos();
   const fake = new FakeApi();
   const { port } = makePort(repos, fake);
@@ -189,7 +192,7 @@ function harness(llmReply: (call: number) => { text?: string; toolCalls?: Array<
   const auth = new AuthService(repos, admins, OWNER_ID);
   const llm = new FakeLlm((_p, i) => llmReply(i));
   const tasks = new TaskTracker();
-  const config = { timeZone: TZ, ownerId: OWNER_ID } as AppConfig;
+  const config = { timeZone: TZ, ownerId: OWNER_ID, rateLimit: opts?.rateLimit } as AppConfig;
   const clock = { now: Date.now() };
   const stickers = new StickerService(repos, port, silentLog, () => clock.now);
   const bot = new Bot("123456:" + "x".repeat(35), {
@@ -262,7 +265,7 @@ describe("chat pipeline", () => {
     await h.send(msg({ text: "@tgseek_bot 你好", entities: [{ type: "mention", offset: 0, length: 11 }] }));
     expect(h.llm.calls.length).toBe(1);
     expect(h.llm.calls[0]?.slot).toBe("chat");
-    expect(h.llm.calls[0]?.tools?.map((t) => t.name).sort()).toEqual(["memory_save", "memory_search"]);
+    expect(h.llm.calls[0]?.tools?.map((t) => t.name).sort()).toEqual(["memory_list", "memory_save", "memory_search"]);
     const sent = h.fake.callsOf("sendMessage")[0]!;
     expect(sent.args[0]).toBe(GROUP_ID);
     expect(sent.args[1]).toBe("你好呀 <b>朋友</b>");
@@ -335,8 +338,28 @@ describe("chat pipeline", () => {
     await h.send(msg({ chat: { id: OWNER_ID, type: "private", first_name: "主人" }, from: { id: OWNER_ID, is_bot: false, first_name: "主人" }, text: "看看群列表" }));
     const names = h.llm.calls[0]?.tools?.map((t) => t.name) ?? [];
     expect(names).toContain("sys_inspect_chats");
+    expect(names).toContain("sys_status");
     expect(names).toContain("acl_grant");
     expect(h.llm.calls[0]?.messages[1]?.content).toContain("与主人的私聊");
+  });
+
+  test("rate limiter throttles excessive non-owner group triggers while exempting the owner", async () => {
+    const h = harness(() => ({ text: "ok" }), { rateLimit: { chatPerMin: 5, userPerMin: 1 } });
+    h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
+    const mention = (id: number, fromId: number) =>
+      msg({
+        message_id: id,
+        from: { id: fromId, is_bot: false, first_name: `U${fromId}` },
+        text: "@tgseek_bot hi",
+        entities: [{ type: "mention", offset: 0, length: 11 }],
+      });
+    await h.send(mention(101, 7));
+    await h.send(mention(102, 7)); // exceeds userPerMin=1
+    expect(h.llm.calls.length).toBe(1);
+    // Owner bypasses both user and chat limits.
+    await h.send(mention(103, OWNER_ID));
+    await h.send(mention(104, OWNER_ID));
+    expect(h.llm.calls.length).toBe(3);
   });
 });
 

@@ -319,7 +319,7 @@ export class JobRunner {
       { role: "system", content: ["【本会话长期记忆】", ...(memories.length ? memories : ["（暂无）"])].join("\n") },
       {
         role: "user",
-        content: `${recent.map(formatHistoryLine).join("\n") || "（没有最近的聊天记录）"}\n\n[系统提示：群里已经安静了${durationText(idleMs)}，请现在自然地开一个新话题]`,
+        content: `${recent.map((m) => formatHistoryLine(m)).join("\n") || "（没有最近的聊天记录）"}\n\n[系统提示：群里已经安静了${durationText(idleMs)}，请现在自然地开一个新话题]`,
       },
     ];
     const res = await this.deps.llm.generate({ slot: "chat", sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
