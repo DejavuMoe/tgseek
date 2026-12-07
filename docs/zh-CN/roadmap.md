@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 分支 · 已发布 `v0.2.2`（Phase 1–6 + 实战优化与 Svelte 5 控制台）· 数据库 Schema `v10`
+> **当前基线**：`master` 分支 · 已发布 `v0.2.2`（Phase 1–6 + 实战优化与 Svelte 5 控制台）· 未发布：任务模板、管理后台重设计、编译期插件 SDK · 数据库 Schema `v11`
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（485 通过 / 0 失败，29 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（500 通过 / 0 失败，31 个测试文件）· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
 
 ---
 
@@ -18,6 +18,7 @@
 | **Phase 4** | Cordis 插件微内核（`cordis`）、平台无关对话核心、Markdown AST → Telegram HTML 编译器、CJK 三档自适应表格、`<tg-time>`/`<tg-emoji>`、流式草稿、受控交互按钮、四协议多模态视觉 | `v6` | **已发布（`v0.2.1`）** | PR #1 (`5f4ab1d`) |
 | **Phase 5** | 只写不回显 AES-256-GCM 凭据保险箱（密钥仅放 `.env`）、Per-Task 原子状态（`task_states`/`task_runs`）、协议级只读 HTTP/GraphQL/GitHub/漏洞库连接器、三段式 Hybrid Playbook（`github-security-watch`、`http-json-watch`） | `v7` | **已发布（`v0.2.1`）** | PR #2 (`c48fb0b`) |
 | **Phase 6** | 四层分层记忆 v3（仅主人可管的全局记忆 `scope="global"`、L1 滚动对话摘要、L2 每日自动整理去重）、主人群内/私聊人设热改、交互令牌持久化、零外部 CDN 内嵌 Web 管理后台（`web-admin` 插件，6 个视图） | `v8`–`v9` | **已发布（`v0.2.1`）** | PR #3 (`592456b`) |
+| **插件 SDK** | 编译期扩展插件（`@tgseek/sdk`）：工具、任务模板、后台循环和按会话隔离的存储，受核心 RBAC、只读出站和只写凭据保险箱约束；管理后台可管理 | `v11` | **已实现（未发布）** | [plugin-sdk.md](plugin-sdk.md) |
 
 ---
 
@@ -53,6 +54,15 @@
 - [x] L1 `RollingSummaryService`（每满 40 条自动滚入）与 L2 每日 `consolidateMemories` 自动整理去重
 - [x] 交互令牌持久化与零外部 CDN 内嵌 `web-admin` 插件（回环/反代护栏、登录/CSRF/CSP/5次锁定、6 个管理视图）
 
+### 编译期插件 SDK
+- [x] 迁移 `v11`（`plugin_kv`）与 `PluginKvRepo`
+- [x] `@tgseek/sdk`（`src/sdk/`）：`definePlugin`、`defineTool`、`definePlaybook`，以及 `PluginApi` 门面（工具、Playbook、`every`、存储、带保险箱 `auth` 的只读 HTTP）
+- [x] 扩展插件以 `kind: "extension"` 经 `PluginManager` 挂载（默认关闭、后进先出撤销、`status()` 显示注册内容），在 `plugins/index.ts` 登记；扩展插件失败不会让机器人停止
+- [x] 保险箱授权名 `plugin:<id>`（`resolveForPlugin`；`*` 不包括插件）
+- [x] 护栏：工具名称/能力/作用域/超时规则、存储配额、`test/plugin-sdk-lint.test.ts` 的导入与 API 限制
+- [x] 管理后台：系统 → 扩展插件（状态、注册内容、JSON 配置），保险箱可授权给插件，插件提供的模板出现在自动化里
+- [x] 有测试的示例 `examples/plugins/chat-notes` 与中英文指南 [plugin-sdk.md](plugin-sdk.md)
+
 ### 文档与 AI-Native 工程规范
 - [x] 根目录统一 `AGENTS.md` + `CLAUDE.md` 索引
 - [x] 中英文双语文档结构（默认英文在根目录与 `docs/`，简体中文在 `README.zh-CN.md` 与 `docs/zh-CN/`）
@@ -66,7 +76,7 @@
 
 - [ ] 与维护者确认目标发版版本号（例如 `v0.3.0` / `v1.0.0` / `v2.0.0`）
 - [ ] 在 VPS 上按 [上线测试清单](manual-test.md) 完成验收（重点覆盖第 15–17 节：多模态视觉、Playbook、全局记忆与 Web 管理后台）
-- [ ] 将 [CHANGELOG.md](../../CHANGELOG.md)（及中文版）中的 `[Unreleased]` 整理为 `## [vX.Y.Z] - YYYY-MM-DD` 并补齐升级说明（`schemaFrom: 6` → `schemaTo: 9`）
+- [ ] 将 [CHANGELOG.md](../../CHANGELOG.md)（及中文版）中的 `[Unreleased]` 整理为 `## [vX.Y.Z] - YYYY-MM-DD` 并补齐升级说明（`schemaFrom: 10` → `schemaTo: 11`）
 - [ ] 更新 `package.json` `version` 并推送对应 `vX.Y.Z` 标签，由 CI 自动发布多架构镜像与 GitHub Release
 
 ---
@@ -76,6 +86,7 @@
 Phase 1–6 主线完成后的候选增强项（暂未排期）：
 
 - [x] **多模型目录与按模型覆盖协议/视觉能力开关（Schema v10）**：新增 `provider_models` 表、`sys_provider_models` 工具与 Web 管理后台模型目录，支持在同一供应商（如 `opencode-go`、`openrouter`）下定义多个模型，并可按模型单独覆盖接口协议、Base URL 与 `supportsVision`。
+- [ ] **基于 MCP 的远程插件**（*已规划，暂不实现*）：连接主人配置的远程 MCP 服务器（Streamable HTTP 客户端），不往二进制里加载任何代码。远程工具通过 `ToolExecutor` 注册，由主人为每个服务器指定能力和作用域，工具裁剪与执行前二次鉴权照常生效；工具输出一律视为不可信数据；服务器凭据来自保险箱（授权名 `mcp:<server>`）；出站遵守 SSRF 与 `WEB_PROXY` 失败即关闭规则；默认关闭，在管理后台管理。能写入的远程工具需要逐个工具显式开启。
 - [ ] **更多聊天软件插件**：基于 `src/channels/`、`src/agent/conversation.ts` 与 Cordis 微内核接入 Discord、飞书等通道插件。
 - [ ] **更多只读巡检 Playbook**：基于 `PlaybookRunner` 扩展发版监控、服务状态页监控或 TLS 证书到期巡检。
 - [ ] **Web 管理后台英文界面切换**：为内嵌控制台增加中英文切换（当前为中文界面）。

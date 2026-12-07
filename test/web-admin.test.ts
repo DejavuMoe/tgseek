@@ -5,6 +5,7 @@ import { createKernel, definePlugin, PluginManager } from "../src/kernel";
 import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch, PlaybookRegistry } from "../src/playbooks";
 import { webAdminPlugin } from "../src/plugins/web-admin";
 import { SecretsVault } from "../src/secrets/vault";
+import { registerSecret } from "../src/logger";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { FakeLlm, freshRepos, OWNER_ID, silentLog } from "./helpers";
 import type { ReadOnlyHttpClient } from "../src/connectors";
@@ -487,4 +488,53 @@ test("Cordis mounts, reloads and disposes the listener and guards self-disable",
   await manager.enable("web-admin");
   await manager.fiberOf("web-admin")!.dispose();
   await expect(fetch(base)).rejects.toThrow();
+});
+
+test("extension plugins expose their config and explain failed changes", async () => {
+  const registry = new PlaybookRegistry();
+  const { deps } = fixture({ playbooks: registry });
+  registerSecret("ext-private-token-123");
+  const ext = definePlugin({
+    id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0", defaultEnabled: false,
+    configSchema: z.object({ limit: z.number().int().min(1).default(5), fail: z.boolean().default(false) }),
+    contributions: () => ({ tools: ["ext_tool"], playbooks: ["ext-watch"], intervals: 0 }),
+    apply(_ctx, cfg) {
+      if (cfg.fail) throw new Error("setup failed with ext-private-token-123");
+    },
+  });
+  const manager = new PluginManager(createKernel({}, silentLog), [ext], silentLog);
+  disposers.push(() => manager.disposeAll());
+  deps.plugins = manager;
+  const browser = client(serve(deps).base);
+  await browser.login();
+
+  expect(await (await browser.call("plugins")).json()).toEqual({ plugins: [{
+    id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0",
+    contributes: { tools: ["ext_tool"], playbooks: ["ext-watch"], intervals: 0 }, enabled: false, active: false, config: {},
+  }] });
+
+  // Templates name the plugin that provides them; switched-off built-ins stay listed.
+  registry.register({ ...githubSecurityWatch, id: "ext-watch" });
+  const { playbooks } = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, unknown>> };
+  expect(playbooks.map(({ id, registered, plugin }) => ({ id, registered, plugin }))).toEqual([
+    { id: "ext-watch", registered: true, plugin: "扩展示例" },
+    { id: GITHUB_SECURITY_WATCH_ID, registered: false, plugin: undefined },
+    { id: "http-json-watch", registered: false, plugin: undefined },
+  ]);
+
+  const invalid = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 0 } });
+  expect(invalid.status).toBe(400);
+  expect((await invalid.json() as { error: string }).error).toStartWith("配置无效：limit:");
+
+  const enabled = await browser.call("plugins/ext-demo/toggle", "POST", { enabled: true });
+  expect(await enabled.json()).toMatchObject({ enabled: true, active: true, config: { limit: 5, fail: false } });
+
+  const failed = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 2, fail: true } });
+  expect(failed.status).toBe(409);
+  const message = (await failed.json() as { error: string }).error;
+  expect(message).toStartWith("插件没有启动：setup failed with");
+  expect(message).not.toContain("ext-private-token-123");
+  expect(await (await browser.call("plugins")).json()).toMatchObject({
+    plugins: [{ enabled: false, active: false, error: "插件启动失败，请查看服务日志。" }],
+  });
 });

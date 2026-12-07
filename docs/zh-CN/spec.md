@@ -176,12 +176,15 @@ tgseek/
 ├── .github/workflows/ci.yml      # 测试、冒烟、GHCR 多架构镜像、GitHub Release（§2.5）
 ├── scripts/smoke.sh              # 容器冒烟测试（mock Telegram + mock LLM）
 ├── test/                         # bun test 单元/集成测试；test/smoke/ 为冒烟测试 mock 上游
+├── plugins/                      # 编译进二进制的扩展插件清单（默认为空，§12.6）
+├── examples/plugins/             # 有测试的扩展插件示例（chat-notes）
 └── src/
     ├── index.ts                  # PID 1 信号注册、启动自检、轮询生命周期与优雅停机、--healthcheck
     ├── config.ts                 # Zod 环境变量解析与首次冷启动种子数据注入
     ├── logger.ts                 # 零依赖 JSON 行日志器（自动脱敏 API Key 与 Bot Token）
     ├── privacy.ts                # 服务器地址 / 敏感值 / 密钥脱敏（出站消息与工具结果），公网 IP 探测
     ├── scope.ts                  # 作用域键与能力集定义
+    ├── sdk/                      # 扩展插件 SDK（@tgseek/sdk）：definePlugin / defineTool、PluginApi 门面与运行时（§12.6）
     ├── db/
     │   ├── client.ts             # bun:sqlite 打开与 PRAGMA 初始化、关闭前 WAL Checkpoint
     │   ├── migrations.ts         # 基于 PRAGMA user_version 的幂等迁移
@@ -1274,11 +1277,11 @@ Phase 2 / 3 的自动化覆盖：
   * **强鉴权与防护**：登录采用常量时间校验（`crypto.timingSafeEqual` 或 `Bun.password.verify`）→ 签发 `HttpOnly + SameSite=Strict` 签名会话 Cookie + 写接口 CSRF Token + 严格 CSP 响应头 + 单来源 IP 连续失败锁定（15 分钟内失败 5 次锁 15 分钟）。
 * **核心管理页面**：
   1. **系统概览**：轮询健康、心跳、Provider 冷却与保底链、7/30 天 Token 用量与延迟趋势；
-  2. **插件与通道**：查看 Cordis 插件运行态，在线热启停并编辑 `plugin_configs`；
+  2. **插件与通道**：查看 Cordis 插件运行态，在线热启停并编辑 `plugin_configs`；扩展插件另外显示版本、当前注册的工具/模板/后台任务和启动失败原因，并可用 JSON 编辑配置（§12.6）；
   3. **供应商与槽位**：管理 Provider/预设、触发连通性探针、调整槽位参数与 `supportsVision`；
   4. **会话、权限与记忆**：查看群组/话题、管理 ACL、浏览与编辑 L1 摘要与 L2 记忆（含置顶与过期）；
   5. **定时任务与 Playbook**：查看任务清单、检视/对比/重置 L3 `task_states`、查看 `task_runs` 历史与覆盖缺口、支持「立即运行 / Dry-run 试跑」；
-  6. **凭据保险箱**：新增/轮换/吊销凭据与 Playbook 授权绑定（**只写不回显**）。
+  6. **凭据保险箱**：新增/轮换/吊销凭据与 Playbook、扩展插件的授权绑定（**只写不回显**）。
 
 ---
 
@@ -1295,15 +1298,31 @@ Phase 2 / 3 的自动化覆盖：
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `false` | Phase 6 (`v0.5.0`) | 显式确认非回环监听已由宿主机回环映射/反代保护 |
 | `ADMIN_AUTH_TOKEN` / `ADMIN_PASSWORD_HASH` | — | Phase 6 (`v0.5.0`) | Web 管理台固定登录凭据（至少配置其一才允许启动后台） |
 
-#### 数据库迁移规划（v7 – v10）
+#### 数据库迁移规划（v7 – v11）
 
 * **v7（Phase 5 · `v0.4.0`）**：新增 `secrets`（`name PRIMARY KEY`, `kind`, `iv`, `ciphertext`, `auth_tag`, `allowed_playbooks_json`, `updated_at`）、`task_states`（`job_id PRIMARY KEY`, `playbook_id`, `schema_version`, `state_json`, `last_successful_run_at`, `updated_at`）、`task_runs`（`id`, `job_id`, `started_at`, `finished_at`, `status`, `summary`, `coverage_gaps_json`, `prev_state_json`, `error`）；`scheduled_jobs` 新增 `playbook_id TEXT`。
 * **v8（Phase 6 · `v0.5.0`）**：新增 `chat_summaries`（`chat_id`, `thread_id`, `summary`, `last_msg_id`, `msg_count`, `updated_at`, `PRIMARY KEY (chat_id, thread_id)`）；`memories` 新增 `supersedes_id INTEGER`、`consolidated_at INTEGER`。
 * **v9（Phase 6 · `v0.5.0`）**：新增 `plugin_configs`（`plugin_id PRIMARY KEY`, `enabled`, `config_json`, `updated_at`）与 `action_tokens`（`token PRIMARY KEY`, `action_kind`, `scope_key`, `payload_json`, `created_by`, `expires_at`）。
 * **v10（模型目录与按模型覆盖）**：新增 `provider_models`（`provider_id`, `model_id`, `display_name`, `protocol`, `base_url`, `supports_vision`, `enabled`, `updated_at`, `PRIMARY KEY (provider_id, model_id)`），支持多模型聚合供应商（如 `opencode-go`、`openrouter`）在同一密钥下定义多个模型并按模型覆盖协议、端点地址与视觉能力开关。
+* **v11（插件存储）**：新增 `plugin_kv`（`plugin_id`, `scope_key`, `key`, `value_json`, `updated_at`, `PRIMARY KEY (plugin_id, scope_key, key)`），扩展插件的键值存储，按插件和会话作用域隔离。
 
 #### 分阶段验收标准
 
 1. **Phase 4（`v0.3.0`）**：`tsc --noEmit` 通过；既有 310 项单测零退化；新增 Cordis 服务生命周期/热卸载无泄漏测试、Markdown AST + CJK 表格三档渲染 + `<tg-time>`/`<tg-emoji>` + `sendMessageDraft` 退化测试、四协议视觉消息适配与图片体积/MIME 拦截测试；Distroless 镜像冒烟通过。
 2. **Phase 5（`v0.4.0`）**：`SecretsVault` 加解密/缺主密钥拒绝/防泄漏测试；只读 HTTP/GraphQL 连接器写操作硬拦截测试；`github-security-watch` 针对本地 Mock GitHub/OSV API 覆盖多页仓库、永久排除项、0 变化 Star 全量表、>20 仓库折叠+附件、403 覆盖缺口、四态告警研判、失败不推进基线与重启恢复。
 3. **Phase 6（`v0.5.0`）**：L1 滚动摘要增量更新与 L2 自动归纳（不动置顶规则）测试；Web 管理台未配置密钥拒启、非回环绑定护栏、鉴权/CSRF/暴力登录锁定、凭据不回显、Cordis 在线热启停无泄漏测试；完整 Distroless 端到端冒烟通过。
+
+---
+
+### 12.6 编译期插件 SDK（`src/sdk/` + `plugins/`，迁移 v11）
+
+开发者指南：[plugin-sdk.md](plugin-sdk.md)。
+
+* **只在编译期**：扩展插件是 `plugins/index.ts`（`EXTENSION_PLUGINS`）里登记的静态导入，由 `bun build --compile` 打包进二进制，运行时不加载任何代码。插件只能导入 `@tgseek/sdk`（tsconfig 路径别名，指向 `src/sdk/index.ts`，并重新导出 `z`）和自己目录下的文件；`test/plugin-sdk-lint.test.ts` 会拒绝其他导入，以及直接使用 `fetch`、`Bun`、`process`、`globalThis`、socket、`eval` 和动态 `import()`。5 项运行时依赖白名单不变。
+* **门面而非内核**：`toPluginDefinition()` 把每个插件转换成内核 `PluginDefinition`（`kind: "extension"`，除非显式设置否则 `defaultEnabled: false`，注入 `repos`、`tools`、`tasks`、`log`、`appConfig`、`playbooks`、`secrets`、`http`）。`setup(api)` 只拿到 `PluginApi`；每项注册都是一个 Cordis effect，关闭、重载或停机时撤销。扩展插件紧跟在 `playbooks-builtin` 之后挂载；启动时挂载失败只记日志并保持关闭，不影响机器人运行。
+* **工具**：`api.tool()` 把声明包装成核心 `ToolSpec`（`phase: 3`）。名称需符合 `^[a-z][a-z0-9_]{2,47}$`、不能以 `sys_` 开头且全局唯一；`anyOf` 必填，含 `system` 时强制 `ownerDmOnly`；默认作用域 `chat`/`dm`；默认 30 秒超时（最多 120 秒），超时中止工具的 signal。`ToolExecutor` 的工具裁剪、执行前二次鉴权、可信上下文和隐私脱敏全部照常生效。
+* **Playbook 与后台循环**：`api.playbook()` 注册进 `PlaybookRegistry`（id 需符合 `^[a-z][a-z0-9-]{1,63}$`）；`api.every()` 间隔至少 60 秒、不重叠执行、经 `TaskTracker` 运行，撤销时中止。
+* **存储**：`plugin_kv`（v11）。`api.storage` 使用作用域 `""`；工具的 `ctx.storage` 绑定可信的 scope key。键不超过 200 字符，值不超过 64 KiB，每个插件最多 5 000 条。
+* **HTTP 与凭据**：`api.http` / `ctx.http` 封装 `ReadOnlyHttpClient`（GET、HEAD、GraphQL query）。`auth: { secret }` 通过 `SecretsVault.resolveForPlugin()` 解析，要求凭据的授权列表里有 `plugin:<id>`（`*` 只覆盖 Playbook，不包括插件），并且只把值写进请求头。
+* **管理后台**：`GET /api/plugins` 增加 `kind`、`description`、`version`、`contributes`，扩展插件还返回完整配置。`PUT /api/plugins/:id/config` 在配置不符合插件 schema 时返回 `400 配置无效：…`，`setup` 抛错时返回 `409 插件没有启动：…`（原因已脱敏）。`GET /api/playbooks` 增加 `registered` 和提供模板的插件名 `plugin`，被关闭的内置模板也保留在列表里，方便重新开启。
+* **远程插件**：基于 MCP 的远程插件只列入路线图，尚未实现。

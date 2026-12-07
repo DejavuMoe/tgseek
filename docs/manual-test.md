@@ -202,3 +202,20 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | 16.2 | Start with `ADMIN_WEB_ENABLED=true`, `ADMIN_WEB_BIND=0.0.0.0`, `ADMIN_WEB_TRUST_PROXY_BIND=false` | ⚠️ Refuses to bind non-loopback address without explicit opt-in |
 | 16.3 | Enable with `ADMIN_WEB_TRUST_PROXY_BIND=true`, `ADMIN_AUTH_TOKEN`, and Compose `127.0.0.1:8787:8787` | Login works via loopback/reverse proxy; 5 bad passwords lock out IP for 15 minutes; all 5 sections (Status, Models & Catalog, Chats & Memory, Automation & dry-run, System & Write-Only Vault) function without external CDN requests |
 | 16.4 | Toggle a non-critical plugin (e.g. `playbooks-builtin`) off and back on in Web Admin | Persists in `plugin_configs` and cleanly disposes/re-registers tools without restarting the container |
+| 16.5 | In Web Admin → Automation → Task templates, switch off `http-json-watch` | The template stays in the list, marked as switched off, and can be switched back on |
+
+---
+
+## 17. Extension Plugins (Plugin SDK) ⚠️
+
+Copy `examples/plugins/chat-notes` to `plugins/chat-notes`, add it to `plugins/index.ts`, then build and deploy.
+
+| # | Action | Expected Result |
+| --- | --- | --- |
+| 17.1 | Open Web Admin → System → Extension plugins | "群笔记 `chat-notes` v1.0.0" is listed and switched off; the bot started normally |
+| 17.2 | Switch it on, then in a group ask the bot to note "周五 20:00 开会" and later "我们记了哪些笔记？" | The row lists the tools `notes_add`, `notes_list`, `notes_clear`; the bot saves the note and lists it |
+| 17.3 | Ask "我们记了哪些笔记？" in a second group | ⚠️ Notes from the first group never appear (storage is bound to each chat) |
+| 17.4 | As a member without `mod`, ask the bot to clear the notes; then ask as a moderator | ⚠️ The member cannot clear them; the moderator can |
+| 17.5 | Click *配置*, save `{"maxNotes": 0}`, then save `{"maxNotes": 2}` | The first save is refused with `配置无效：maxNotes: …` and the plugin keeps running; the second restarts it, and only the last 2 notes are kept from then on |
+| 17.6 | For a plugin that sends a credential (`auth: { secret }`): store the credential without ticking the plugin, run the plugin, then tick it in the vault drawer and run again | ⚠️ The first run fails with "凭据 … 没有授权给插件 …"; the second succeeds; the plaintext never appears in logs, chat replies or the Web Admin |
+| 17.7 | Switch the plugin off, then on again | Its tools disappear from the bot right away; the saved notes come back when it is on again |

@@ -10,7 +10,7 @@
 
 **tgseek** is a security-first Telegram group assistant and 24/7 automation bot packaged as a single compiled Bun binary running inside a shell-less Distroless container.
 
-- **What tgseek IS**: AI join verification, natural-language group moderation, Scoped RBAC, tiered memory (owner global rules + per-chat isolated memory + rolling summaries + isolated task state), multi-protocol LLM gateway (with multimodal vision and free fallback chains), scheduled digests/jobs, read-only Secrets Vault + deterministic Hybrid Playbooks, and an optional embedded Web Admin Console.
+- **What tgseek IS**: AI join verification, natural-language group moderation, Scoped RBAC, tiered memory (owner global rules + per-chat isolated memory + rolling summaries + isolated task state), multi-protocol LLM gateway (with multimodal vision and free fallback chains), scheduled digests/jobs, read-only Secrets Vault + deterministic Hybrid Playbooks, an optional embedded Web Admin Console, and compile-time extension plugins built on `@tgseek/sdk`.
 - **What tgseek IS NOT**: It is **not** a host-shell or local-computer-control agent (not an OpenClaw replacement). Never add shell execution, arbitrary host filesystem access, dynamic runtime code loading, or uncontrolled write connectors.
 
 ---
@@ -22,13 +22,16 @@
 | `src/index.ts` | Process entrypoint, PID 1 signal handling (`SIGTERM`/`SIGINT`), Cordis kernel bootstrap, CLI flags (`--version`, `--healthcheck`). |
 | `src/config.ts` | Zod-validated environment configuration (`TG_*`, `LLM_*`, `WEB_*`, `SECRET_ENCRYPTION_KEY`, `ADMIN_WEB_*`). |
 | `src/kernel/` | Cordis microkernel wrapper (`createKernel`, typed `CoreServices`, `PluginManager`, `useTool`/`useChannel`/`useInterval`). |
-| `src/plugins/` | Built-in compiled plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`). |
+| `src/plugins/` | Built-in compiled plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`); mounts the extension plugins from `plugins/index.ts`. |
+| `src/sdk/` | Extension plugin SDK (`@tgseek/sdk` tsconfig alias): `definePlugin`/`defineTool`/`definePlaybook`, `PluginApi` facade, and `runtime.ts` (`toPluginDefinition`: tool wrapping, storage quotas, vault-backed read-only HTTP). |
+| `plugins/` | Manifest of extension plugins compiled into the binary (`EXTENSION_PLUGINS`, ships empty); one directory per plugin. |
+| `examples/plugins/` | Tested example extension plugins (`chat-notes`); not compiled into the binary. |
 | `src/agent/` | Platform-agnostic conversation core (`conversation.ts`: wake logic, rate limit, turn scheduler, prompt assembly) and personas (`persona.ts`). |
 | `src/bot/` | Telegram adapter layer (grammY wiring, callback router, HTML sanitizer/chunker, in-memory image download `media.ts`, sticker sync). |
 | `src/channels/` | Multi-platform channel abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`, cross-platform formatting). |
 | `src/format/` | Zero-dependency Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, `DraftStreamer`, `ActionTokenStore`. |
 | `src/llm/` | Multi-protocol LLM gateway (`openai`, `openai-responses`, `anthropic`, `gemini`), provider presets (`presets.ts`), probing, fallback chain, usage logging. |
-| `src/db/` | `bun:sqlite` (WAL) connection, additive schema migrations (`migrations.ts`, currently **v10**), and repositories (`src/db/repo/*`). |
+| `src/db/` | `bun:sqlite` (WAL) connection, additive schema migrations (`migrations.ts`, currently **v11**), and repositories (`src/db/repo/*`). |
 | `src/memory/` | Tiered memory v3: L1 rolling summaries (`summaries.ts`), L2 nightly consolidation & deduplication (`consolidator.ts`). |
 | `src/secrets/` | AES-256-GCM + AAD write-only `SecretsVault` (`vault.ts`) with redaction preloading. |
 | `src/connectors/` | Strictly read-only HTTP/GraphQL client (`http-ro.ts`), GitHub read-only connector (`github.ts`), and vulnerability advisory lookup (`advisory.ts`). |
@@ -62,7 +65,7 @@ Agents **MUST NOT** violate any of the following invariants:
    - `system` capability is hardcoded to `OWNER_TG_ID` only and never persisted to the database.
    - Non-owner memory and data are strictly isolated per scope; owner global memory (`scope="global"`, cap 10) is writable only by `OWNER_TG_ID`.
 4. **SQLite WAL & Additive Migrations**:
-   - All persistent state lives in `/data/bot.sqlite` (current schema: **v10**).
+   - All persistent state lives in `/data/bot.sqlite` (current schema: **v11**).
    - Migrations in `src/db/migrations.ts` must be strictly additive and idempotent. Never rewrite historical migrations. Reject startup if DB schema is newer than the binary.
 5. **Secrets, Privacy & Network Guardrails**:
    - `SECRET_ENCRYPTION_KEY` lives **only** in `.env` — never persist it to `/data` or SQLite.
@@ -72,7 +75,13 @@ Agents **MUST NOT** violate any of the following invariants:
 6. **Playbook Safety & Atomic State**:
    - Playbook connectors are protocol-level read-only (`GET`/`HEAD` and GraphQL `query` only; mutations and write verbs throw `ReadOnlyViolationError`).
    - `task_states` must only commit after report delivery succeeds; any error or truncation preserves the previous baseline and records a failed `task_runs` entry.
-7. **Versioning & CI Coupling**:
+7. **Extension Plugins (`docs/plugin-sdk.md`)**:
+   - Compile time only: static imports listed in `plugins/index.ts`. Never add runtime plugin loading (`import()`, `require`, `eval`, `new Function`, plugin directories under `/data`).
+   - Plugin code imports only `@tgseek/sdk` and its own files, and never adds dependencies; `test/plugin-sdk-lint.test.ts` enforces this. Do not weaken that test to make a plugin pass.
+   - Plugins get `PluginApi`, never the Cordis `Context`, repositories, the bot or the LLM registry. New capabilities go into the SDK facade with the same guarantees (RBAC through `ToolExecutor`, scope-bound storage, read-only egress, vault plaintext never handed to plugin code).
+   - A vault secret is available to a plugin only when its allowed consumers list `plugin:<id>`; `*` never covers plugins.
+   - Remote plugins over MCP are roadmap-only; do not implement them unless asked.
+8. **Versioning & CI Coupling**:
    - **Never bump `package.json` `version`** unless the user explicitly asks to cut a release.
    - Preserve `## [vX.Y.Z]` headings in `CHANGELOG.md` — `.github/workflows/ci.yml` extracts release notes from `CHANGELOG.md` via `awk` and packages `README.md`, `LICENSE`, `NOTICE`, `.env.example` into release tarballs.
 
@@ -118,4 +127,5 @@ pnpm run smoke              # bash scripts/smoke.sh
 - [docs/spec.md](docs/spec.md) ([简体中文](docs/zh-CN/spec.md)) — Canonical engineering specification (`v2.0.0`).
 - [docs/roadmap.md](docs/roadmap.md) ([简体中文](docs/zh-CN/roadmap.md)) — Implementation progress, verification metrics, and backlog tracker.
 - [docs/manual-test.md](docs/manual-test.md) ([简体中文](docs/zh-CN/manual-test.md)) — VPS acceptance test checklist.
+- [docs/plugin-sdk.md](docs/plugin-sdk.md) ([简体中文](docs/zh-CN/plugin-sdk.md)) — Compile-time plugin SDK guide and security model.
 - [CHANGELOG.md](CHANGELOG.md) — Version history and upgrade notes (parsed by release CI).
