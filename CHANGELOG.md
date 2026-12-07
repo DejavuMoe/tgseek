@@ -6,6 +6,14 @@
 
 ### 新增
 
+- **全局记忆、人设随时可调与分层记忆 v3（Phase 6 · §12.4.1）**：
+  - 新增仅主人可管理的「全局记忆」（`scope="global"`，上限 10 条置顶）：主人在私聊或任意群里都可以添加、修改、删除全局说话约束与通用偏好，自动在所有会话生效，并与各个群自己的记忆严格隔离、绝不串群。
+  - `sys_persona_update` 放开给主人在群里和私聊都能使用（仍仅限主人，不涉及任何密钥或服务器信息），新增 `append` 参数支持直接追加单条约定；默认人设不再阻拦主人改称呼/自称，改名后（如改为「鱼鱼」）语气变化照常生效。
+  - 数据库迁移 v8（`tiered-memory-v3`）与 v9（`plugin-configs-and-actions`）：新增 `chat_summaries`（按会话/话题保存 L1 滚动对话摘要，每满 40 条新消息后台增量滚入）、`memories.supersedes_id` / `consolidated_at`（L2 每日自动整理去重，绝不动置顶与全局记忆）、`plugin_configs`（插件开关与配置持久化）和 `action_tokens`（交互按钮令牌持久化）。
+- **单二进制内嵌 Web 管理后台（Phase 6 · §12.4.2）**：
+  - 新增 `src/web-admin/` 与 Cordis 插件 `web-admin`：前端零外部 CDN、全部内嵌进单一二进制，默认关闭；开启需同时配置 `ADMIN_WEB_ENABLED=true` 与固定令牌/密码哈希（`ADMIN_AUTH_TOKEN` 或 `ADMIN_PASSWORD_HASH`）。
+  - 双层网络安全护栏：二进制默认仅监听 `127.0.0.1:8787`，容器内监听 `0.0.0.0` 时须显式开启 `ADMIN_WEB_TRUST_PROXY_BIND=true` 并配合 Compose 仅映射 `127.0.0.1:8787:8787` 或内网反代；具备常量时间校验、`HttpOnly + SameSite=Strict` 会话 Cookie、CSRF 校验、严格 `script-src 'self'` CSP 与 15 分钟 5 次失败锁定。
+  - 提供 6 个中文管理视图：概览与用量、插件热启停、模型与供应商（密钥打码）、群组与记忆（含全局记忆、人设编辑、L1 摘要）、定时任务与巡检（含 L3 状态查看/重置与试跑预览）、凭据保险箱（只写不回显）。
 - **Cordis 插件微内核与对话核心解耦（Phase 4 · §12.2.1）**：
   - 引入 `cordis`（纯 ESM 微内核，运行时依赖 4 → 5），新增 `src/kernel/`（`createKernel`、类型化核心服务容器、`PluginDefinition`、`PluginManager` 及 `useTool` / `useChannel` / `useInterval` 副作用辅助），支持编译内嵌插件的运行时启用、停用、重载与 LIFO 逆序零泄漏资源清理。
   - `ToolExecutor` 新增 `register(spec)` / `registerOn(ctx, spec)` 动态工具注册与卸载。

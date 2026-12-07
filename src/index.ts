@@ -18,8 +18,8 @@ import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
-import { PlaybookRegistry, PlaybookRunner } from "./playbooks";
-import { createPluginManager } from "./plugins";
+import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
+import { BUILTIN_PLUGINS, createPluginManager } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
@@ -33,6 +33,7 @@ import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
 import { checkWebProxy } from "./web/proxy-check";
 import { SocksBridge } from "./web/socks";
+import { createPlaybookPreview, type WebAdminDeps } from "./web-admin";
 
 const INFLIGHT_GRACE_MS = 10_000;
 
@@ -188,8 +189,8 @@ async function main(): Promise<void> {
     ownerId: config.ownerId,
     timeZone: config.timeZone,
   };
-  const actions = new ActionTokenStore();
-  const playbookRunner = new PlaybookRunner({
+  const actions = new ActionTokenStore({ repo: repos.actionTokens });
+  const playbookRunnerDeps: PlaybookRunnerDeps = {
     registry: playbooks,
     taskStates: repos.taskStates,
     port,
@@ -201,7 +202,8 @@ async function main(): Promise<void> {
     timeZone: config.timeZone,
     ownerId: config.ownerId,
     log: log.child({ mod: "playbooks" }),
-  });
+  };
+  const playbookRunner = new PlaybookRunner(playbookRunnerDeps);
   const jobRunner = new JobRunner({
     repos,
     port,
@@ -262,6 +264,33 @@ async function main(): Promise<void> {
     onPollingError: () => void stop("polling-error", 1),
   });
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
+  const webAdminDeps: WebAdminDeps = {
+    repos,
+    ownerId: config.ownerId,
+    llm,
+    fallback,
+    runtimeInfo: {
+      startedAt,
+      isPolling: () => bot.isRunning(),
+      heartbeatAt: async () => {
+        try {
+          const ts = Number(readFileSync(join(config.dataDir, HEARTBEAT_FILE), "utf8"));
+          return Number.isFinite(ts) ? ts : null;
+        } catch {
+          return null;
+        }
+      },
+    },
+    plugins,
+    onPluginConfigChange: (id, enabled, cfg) => {
+      repos.plugins.upsert(id, enabled, cfg);
+    },
+    jobs: scheduler,
+    previewJob: createPlaybookPreview(playbookRunnerDeps),
+    playbooks,
+    secrets,
+  };
+  kernel.provide("webAdminDeps", webAdminDeps);
 
   // ---- lifecycle (PID 1 in distroless: handle signals ourselves) ------------
   let stopping = false;
@@ -308,7 +337,17 @@ async function main(): Promise<void> {
   }
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
-    await plugins.startDefaults(); // channel-telegram: pipeline, adapter, polling ("polling started")
+    const savedPlugins = new Map(repos.plugins.list().map((p) => [p.pluginId, p]));
+    for (const def of BUILTIN_PLUGINS) {
+      const saved = savedPlugins.get(def.id);
+      const shouldRun =
+        def.id === "web-admin"
+          ? config.adminWeb.enabled && (saved ? saved.enabled : true)
+          : saved
+            ? saved.enabled
+            : def.defaultEnabled;
+      if (shouldRun) await plugins.enable(def.id, saved?.config);
+    }
   } catch {
     // Already logged by the plugin manager ("polling stopped with an error" / "plugin failed to start").
     await stop("polling-error", 1);

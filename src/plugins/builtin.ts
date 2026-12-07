@@ -7,5 +7,10 @@
 import type { AnyPluginDefinition } from "../kernel/plugin-manager";
 import { channelTelegram } from "./channel-telegram";
 import { playbooksBuiltin } from "./playbooks";
+import { webAdminPlugin } from "./web-admin";
 
-export const BUILTIN_PLUGINS: readonly AnyPluginDefinition[] = Object.freeze([playbooksBuiltin, channelTelegram]);
+export const BUILTIN_PLUGINS: readonly AnyPluginDefinition[] = Object.freeze([
+  playbooksBuiltin,
+  channelTelegram,
+  webAdminPlugin,
+]);

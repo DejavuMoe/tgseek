@@ -19,6 +19,12 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Optional: enable the embedded Web Admin Console (set ADMIN_WEB_ENABLED=true,
+    # ADMIN_WEB_BIND=0.0.0.0, ADMIN_WEB_TRUST_PROXY_BIND=true and ADMIN_AUTH_TOKEN
+    # or ADMIN_PASSWORD_HASH in .env). Always bind to host loopback only, or omit
+    # `ports` completely and reach it over an internal reverse-proxy / Tailscale network.
+    # ports:
+    #   - "127.0.0.1:8787:8787"
     # With the warpsocks service below enabled, start it first (optional: web
     # fetches simply fail until the proxy is up, they never go direct).
     # depends_on:
