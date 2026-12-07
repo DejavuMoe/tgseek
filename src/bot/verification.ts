@@ -102,7 +102,6 @@ export class VerificationService {
       const [msgId] = await this.port.sendHtml(chat.id, text, {
         replyMarkup: keyboard(chat.id, user.id, q),
         record: false,
-        linkPreview: { is_disabled: true },
       });
       if (msgId === undefined) throw new Error("no message id returned");
       this.repos.verifications.put({

@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### 变更
+
+- **机器人发出的文字全部改为 Telegram 富消息**：`TelegramActionPort` 统一用 `sendRichMessage` 发送（带格式的回复用 `rich_message.html`，纯文本用 `rich_message.blocks` 段落块），编辑走 `editMessageText` + `rich_message`，私聊流式草稿改用 `sendRichMessageDraft`。Telegram 拒绝解析时以纯文本段落块补发。图片、相册、贴纸和文件仍使用原生媒体方法。
+
+### 移除
+
+- 链接预览控制：富消息没有链接预览卡片，`channel_publish` 不再接受 `linkPreview`，RSS 推送、摘要、Playbook 报告与入群验证提示也不再设置 `link_preview_options`。
+
 ## [v0.2.1] - 2026-12-07
 
 ### 新增

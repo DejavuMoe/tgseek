@@ -387,7 +387,7 @@ describe("forum topic isolation", () => {
     const prompt = llm.calls[0]!.messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
     expect(prompt).toContain("话题B的闲聊");
     expect(prompt).not.toContain("话题A里的秘密");
-    const sent = fake.callsOf("sendMessage")[0]!;
+    const sent = fake.callsOf("sendRichMessage")[0]!;
     expect(sent.args[2]).toMatchObject({ message_thread_id: 6 });
     const reply = repos.messages.recent(GROUP_ID, 20, 6).at(-1);
     expect(reply).toMatchObject({ senderId: BOT.id, threadId: 6, content: "收到" });

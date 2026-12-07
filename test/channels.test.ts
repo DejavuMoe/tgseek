@@ -163,24 +163,24 @@ describe("TelegramChannelPort", () => {
 
     const ids = await ch.sendRichText(String(GROUP_ID), "你好 **朋友**", { replyTo: "10", threadId: "6", silent: true, disableLinkPreview: true });
     expect(ids).toEqual(["500"]);
-    const sent = fake.callsOf("sendMessage")[0]!;
+    const sent = fake.callsOf("sendRichMessage")[0]!;
     expect(sent.args[0]).toBe(GROUP_ID);
-    expect(sent.args[1]).toBe("你好 <b>朋友</b>");
+    expect(sent.args[1]).toEqual({ html: "你好 <b>朋友</b>" });
     expect(sent.args[2]).toMatchObject({
-      parse_mode: "HTML",
       reply_parameters: { message_id: 10 },
       message_thread_id: 6,
       disable_notification: true,
-      link_preview_options: { is_disabled: true },
     });
+    expect(sent.args[2]).not.toHaveProperty("parse_mode");
+    expect(sent.args[2]).not.toHaveProperty("link_preview_options");
     expect(repos.messages.get(GROUP_ID, 500)).toMatchObject({ senderId: BOT.id, threadId: 6, content: "你好 朋友" });
 
     await ch.sendPlainText(String(GROUP_ID), "<b>不解析</b>", { record: false });
-    expect(fake.callsOf("sendMessage")[1]!.args[1]).toBe("<b>不解析</b>");
+    expect(fake.callsOf("sendRichMessage")[1]!.args[1]).toEqual({ blocks: [{ type: "paragraph", text: "<b>不解析</b>" }] });
     expect(repos.messages.get(GROUP_ID, 501)).toBeNull();
 
     await ch.editRichText!(String(GROUP_ID), "500", "<i>改</i>");
-    expect(fake.callsOf("editMessageText")[0]!.args.slice(0, 3)).toEqual([GROUP_ID, 500, "<i>改</i>"]);
+    expect(fake.callsOf("editMessageText")[0]!.args.slice(0, 3)).toEqual([GROUP_ID, 500, { html: "<i>改</i>" }]);
     expect(await ch.deleteMessage!(String(GROUP_ID), "500")).toBe(true);
     const docId = await ch.sendDocument!(String(GROUP_ID), "a.txt", "内容", "说明", { threadId: "6" });
     expect(docId).toBe("502");

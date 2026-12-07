@@ -173,7 +173,7 @@ export class JobRunner {
       signal,
     });
     if (!r.html) return { status: "skipped", detail: r.reason ?? "没有可汇总的内容" };
-    await this.deps.port.sendHtml(job.targetChatId, r.html, { linkPreview: { is_disabled: true } });
+    await this.deps.port.sendHtml(job.targetChatId, r.html);
     return { status: "done", detail: `已发送摘要（${r.messageCount} 条消息）` };
   }
 
@@ -219,10 +219,7 @@ export class JobRunner {
       this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
       return { status: "skipped", detail: "模型判断新内容不值得推送" };
     }
-    const single = batch.length === 1 && batch[0]?.link;
-    await this.deps.port.sendHtml(job.targetChatId, html, {
-      linkPreview: single ? { url: batch[0]?.link, prefer_large_media: true } : { is_disabled: true },
-    });
+    await this.deps.port.sendHtml(job.targetChatId, html);
     this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
     return { status: "done", detail: `推送了 ${batch.length} 条${firstRun ? "（首次运行只推送最新几条）" : ""}${errors.length ? `；部分链接失败：${errors.join("；")}` : ""}` };
   }

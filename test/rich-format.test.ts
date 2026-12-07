@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Bot } from "grammy";
 import type { Update } from "grammy/types";
 import { TelegramActionPort, type TelegramApi } from "../src/bot/action-port";
-import { htmlToPlain, sanitizeHtml, splitHtml } from "../src/bot/format";
+import { htmlToPlain, isParseEntitiesError, richHtml, richPlain, sanitizeHtml, splitHtml } from "../src/bot/format";
 import { registerCallbackHandlers } from "../src/bot/handlers/callback";
 import type { VerificationService } from "../src/bot/verification";
 import { formatOutboundChunks } from "../src/channels/format";
@@ -14,6 +14,20 @@ import type { Capability } from "../src/scope";
 const log = { error() {}, debug() {}, warn() {} } as unknown as Logger;
 const rows = (count: number, name = "repo") =>
   ["| Repo | Delta |", "| --- | ---: |", ...Array.from({ length: count }, (_, i) => "| " + name + i + " | 0 |")].join("\n");
+
+test("wraps Telegram HTML as rich messages, keeping line breaks and code blocks", () => {
+  expect(richHtml("<b>a</b>\nb\r\n\nc")).toEqual({ html: "<b>a</b><br>b<br><br>c" });
+  expect(richHtml('x\n<pre><code class="language-ts">a\nb</code></pre>\ny')).toEqual({
+    html: 'x<br><pre><code class="language-ts">a\nb</code></pre><br>y',
+  });
+  expect(richPlain("<b>raw</b>\nline\n\n  \n\nnext")).toEqual({
+    blocks: [{ type: "paragraph", text: "<b>raw</b>\nline" }, { type: "paragraph", text: "next" }],
+  });
+  expect(richPlain("   ")).toEqual({ blocks: [{ type: "paragraph", text: "…" }] });
+  expect(isParseEntitiesError({ error_code: 400, description: "Bad Request: can't parse rich message" })).toBe(true);
+  expect(isParseEntitiesError({ error_code: 400, description: "Bad Request: can't parse entities" })).toBe(true);
+  expect(isParseEntitiesError({ error_code: 400, description: "Bad Request: chat not found" })).toBe(false);
+});
 
 test("parses the GFM subset and keeps identifiers and raw HTML", () => {
   const source = [
@@ -96,10 +110,10 @@ test("scrubs photo captions and sends overflow in the topic while preserving lon
       caption = opts?.caption ?? "";
       return { message_id: 11 } as Awaited<ReturnType<NonNullable<TelegramApi["sendPhoto"]>>>;
     },
-    sendMessage: async (_id, text, opts) => {
+    sendRichMessage: async (_id, rich, opts) => {
       expect(opts?.message_thread_id).toBe(4);
-      messages.push(text);
-      return { message_id: 12 } as Awaited<ReturnType<TelegramApi["sendMessage"]>>;
+      messages.push(rich.html ?? "");
+      return { message_id: 12 } as Awaited<ReturnType<TelegramApi["sendRichMessage"]>>;
     },
   });
   const link = '<a href="https://example.com/' + "a".repeat(1200) + '">secret-value</a>';
@@ -124,10 +138,10 @@ test("scrubs and sanitizes each album caption", async () => {
 
 test("sends a full in-memory Markdown attachment when requested", async () => {
   const port = makePort({
-    sendMessage: async (_id, html) => {
-      expect(html).toContain("<blockquote expandable>");
-      expect(html).not.toContain("secret-value");
-      return { message_id: 21 } as Awaited<ReturnType<TelegramApi["sendMessage"]>>;
+    sendRichMessage: async (_id, rich) => {
+      expect(rich.html).toContain("<blockquote expandable>");
+      expect(rich.html).not.toContain("secret-value");
+      return { message_id: 21 } as Awaited<ReturnType<TelegramApi["sendRichMessage"]>>;
     },
   });
   port.sendDocumentBuffer = async (_id, name, body, _caption, opts) => {
@@ -144,16 +158,16 @@ test("sends a full in-memory Markdown attachment when requested", async () => {
 test("throttles drafts, sanitizes partial HTML and persists the final output once", async () => {
   const values: string[] = [];
   const port = makePort({
-    sendMessageDraft: async (_chat, id, text, opts, signal) => {
+    sendRichMessageDraft: async (_chat, id, rich, opts, signal) => {
       expect(id).toBeGreaterThan(0);
-      expect(opts).toMatchObject({ parse_mode: "HTML", message_thread_id: 8, can_stop: true, keep_on_stop: true });
+      expect(opts).toMatchObject({ message_thread_id: 8, can_stop: true, keep_on_stop: true });
       expect(signal?.aborted).toBe(false);
-      values.push(text);
+      values.push(rich.html ?? "");
       return true;
     },
-    sendMessage: async (_chat, text) => {
-      values.push(text);
-      return { message_id: 7 } as Awaited<ReturnType<TelegramApi["sendMessage"]>>;
+    sendRichMessage: async (_chat, rich) => {
+      values.push(rich.html ?? "");
+      return { message_id: 7 } as Awaited<ReturnType<TelegramApi["sendRichMessage"]>>;
     },
   });
   const opts = { threadId: 8, record: false, canStop: true, keepOnStop: true };
@@ -176,12 +190,12 @@ test("throttles drafts, sanitizes partial HTML and persists the final output onc
 });
 
 test.each([undefined, { error_code: 404, description: "Not Found" }, {
-  error_code: 400, description: "Bad Request: sendMessageDraft is not supported in group chats",
+  error_code: 400, description: "Bad Request: sendRichMessageDraft is not supported in group chats",
 }])("degrades to typing when draft previews are unavailable (%j)", async (error) => {
   let attempts = 0;
   let typing = 0;
   const port = makePort({
-    sendMessageDraft: error ? async () => { attempts++; throw error; } : undefined,
+    sendRichMessageDraft: error ? async () => { attempts++; throw error; } : undefined,
     sendChatAction: async () => { typing++; return true; },
   });
   const draft = new DraftStreamer(port, 4, { intervalMs: 0 });
@@ -192,19 +206,19 @@ test.each([undefined, { error_code: 404, description: "Not Found" }, {
   draft.abort();
 });
 
-test("retries invalid draft entities with plain text and surfaces unrelated errors", async () => {
-  const text: string[] = [];
+test("retries invalid draft markup with plain blocks and surfaces unrelated errors", async () => {
+  const sent: unknown[] = [];
   const port = makePort({
-    sendMessageDraft: async (_chat, _id, preview, opts) => {
-      text.push(preview);
-      if (opts?.parse_mode) throw { error_code: 400, description: "can't parse entities" };
+    sendRichMessageDraft: async (_chat, _id, preview) => {
+      sent.push(preview);
+      if (preview.html !== undefined) throw { error_code: 400, description: "Bad Request: can't parse rich message" };
       return true;
     },
   });
   expect(await port.sendDraft(3, 3, "<b>x</b>")).toBe(true);
-  expect(text).toEqual(["<b>x</b>", "x"]);
+  expect(sent).toEqual([{ html: "<b>x</b>" }, { blocks: [{ type: "paragraph", text: "x" }] }]);
   await expect(makePort({
-    sendMessageDraft: async () => { throw new Error("network error"); },
+    sendRichMessageDraft: async () => { throw new Error("network error"); },
   }).sendDraft(3, 3, "x")).rejects.toThrow("network error");
 });
 

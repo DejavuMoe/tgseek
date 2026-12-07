@@ -59,10 +59,9 @@ describe("digest_generate", () => {
     const r = await w.call("digest_generate", member, { hours: 168, focus: "技术讨论", source: "测试群" });
     expect(r.data).toMatchObject({ posted: true, postedTo: GROUP_ID, messageCount: 42 });
     expect(w.digests[0]).toMatchObject({ sourceChatId: GROUP_ID, hours: 168, instruction: "技术讨论" });
-    const sent = w.fake.callsOf("sendMessage")[0]!;
+    const sent = w.fake.callsOf("sendRichMessage")[0]!;
     expect(sent.args[0]).toBe(GROUP_ID);
-    expect(sent.args[1]).toBe("<b>📋 日报</b>");
-    expect(sent.args[2]).toMatchObject({ link_preview_options: { is_disabled: true } });
+    expect(sent.args[1]).toEqual({ html: "<b>📋 日报</b>" });
 
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
     expect((await w.call("digest_generate", owner, { source: CHANNEL_ID })).data.postedTo).toBe(OWNER_ID);
@@ -82,7 +81,7 @@ describe("digest_generate", () => {
     const w = world({ digest: { generate: async () => ({ html: null, messageCount: 2, participants: 1, reason: "消息太少" }) } });
     const r = await w.call("digest_generate", w.ctxFor(OWNER_ID, CAPABILITIES), {});
     expect(r.data).toEqual({ posted: false, reason: "消息太少" });
-    expect(w.fake.callsOf("sendMessage").length).toBe(0);
+    expect(w.fake.callsOf("sendRichMessage").length).toBe(0);
   });
 
   test("is visible in groups and to the owner, not to members in private", () => {
@@ -94,23 +93,19 @@ describe("digest_generate", () => {
 });
 
 describe("channel_publish", () => {
-  test("owner posts with link preview and silent options", async () => {
+  test("owner posts silently as a rich message", async () => {
     const w = world();
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
     const r = await w.call("channel_publish", owner, {
       channel: "https://t.me/testchan",
       html: "<b>公告</b>\n<blockquote expandable>很长的细节</blockquote>",
-      linkPreview: { url: "https://example.com/post", preferLargeMedia: true, showAboveText: true },
       silent: true,
     });
     expect(r.data).toMatchObject({ ok: true, channelId: CHANNEL_ID, channel: "测试频道" });
-    const sent = w.fake.callsOf("sendMessage")[0]!;
+    const sent = w.fake.callsOf("sendRichMessage")[0]!;
     expect(sent.args[0]).toBe(CHANNEL_ID);
-    expect(String(sent.args[1])).toContain("<blockquote expandable>");
-    expect(sent.args[2]).toMatchObject({
-      link_preview_options: { url: "https://example.com/post", prefer_large_media: true, show_above_text: true },
-      disable_notification: true,
-    });
+    expect(sent.args[1]).toEqual({ html: "<b>公告</b><br><blockquote expandable>很长的细节</blockquote>" });
+    expect(sent.args[2]).toMatchObject({ disable_notification: true });
   });
 
   test("non-owners need task in the channel itself", async () => {

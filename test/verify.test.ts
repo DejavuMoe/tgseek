@@ -7,7 +7,7 @@ import {
   shuffleQuestion,
   VerifyPool,
 } from "../src/bot/verify-pool";
-import { FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, silentLog } from "./helpers";
+import { FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, silentLog, richText } from "./helpers";
 
 describe("local question bank", () => {
   test("always yields 4 distinct options with a valid answer", () => {
@@ -164,9 +164,9 @@ describe("verification flows", () => {
     expect(fake.callsOf("restrictChatMember")[0]?.args[2]).toMatchObject({ can_send_messages: false });
     const pending = repos.verifications.get(GROUP_ID, user.id)!;
     expect(pending.mode).toBe("member");
-    const prompt = fake.callsOf("sendMessage")[0]!;
+    const prompt = fake.callsOf("sendRichMessage")[0]!;
     expect(prompt.args[0]).toBe(GROUP_ID);
-    expect(String(prompt.args[1])).toContain("tg://user?id=77");
+    expect(richText(prompt.args[1])).toContain("tg://user?id=77");
 
     await answer(svc, 12345, pending.correctIdx);
     expect(fake.callsOf("answerCallbackQuery").at(-1)?.args[1]).toMatchObject({ text: "这不是你的入群验证题" });
@@ -209,7 +209,7 @@ describe("verification flows", () => {
   test("mode B: quiz in private chat, approve on success", async () => {
     const { repos, fake, svc } = setup();
     await svc.startJoinRequestVerification({ id: GROUP_ID, title: "测试群" }, user, 555);
-    const prompt = fake.callsOf("sendMessage")[0]!;
+    const prompt = fake.callsOf("sendRichMessage")[0]!;
     expect(prompt.args[0]).toBe(555);
     const pending = repos.verifications.get(GROUP_ID, user.id)!;
     expect(pending.mode).toBe("join_request");
@@ -226,7 +226,7 @@ describe("verification flows", () => {
     const pending = repos.verifications.get(GROUP_ID, user.id)!;
     expect(await svc.expireDue(pending.expiresAt + 1)).toBe(1);
     expect(fake.callsOf("declineChatJoinRequest").length).toBe(1);
-    expect(String(fake.callsOf("editMessageText")[0]?.args[2])).toContain("超时");
+    expect(richText(fake.callsOf("editMessageText")[0]?.args[2])).toContain("超时");
   });
 
   test("manual pass and disabled verification", async () => {
@@ -242,7 +242,7 @@ describe("verification flows", () => {
 
   test("lifts the restriction if the quiz cannot be posted", async () => {
     const { repos, fake, svc } = setup();
-    fake.handlers.sendMessage = () => {
+    fake.handlers.sendRichMessage = () => {
       throw Object.assign(new Error("Forbidden"), { error_code: 403, description: "Forbidden: not enough rights" });
     };
     await svc.startMemberVerification({ id: GROUP_ID, title: "测试群" }, user);

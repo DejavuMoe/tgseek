@@ -36,7 +36,7 @@ See the [Documentation Hub](docs/README.md), [Engineering Specification](docs/sp
 | --- | --- |
 | **Group & Channel Digests** | Topic-grouped rich-text daily/weekly digests with expandable `<blockquote expandable>` details and jump-back links (`↗`) to original messages. Long windows are summarized in chunks and merged. |
 | **Safe Web & RSS Fetch** | `web_fetch_clean` fetches public web pages or RSS/Atom/RDF feeds. HTTP(S) only, blocks private/reserved IPs after DNS resolution on every redirect hop, 15s timeout, 2 MB limit, text-only, treated strictly as untrusted data. |
-| **Channel Publishing** | Formats announcements into clean Telegram HTML with collapsible quotes, link preview controls, and silent delivery. |
+| **Channel Publishing** | Formats announcements into clean rich messages (`sendRichMessage`) with collapsible quotes and silent delivery. |
 | **Human-Friendly Chat Resolution** | Reference targets by `@username`, `https://t.me/...`, `t.me/c/...`, group name, or numeric `chat_id`. Forwarded messages record their origin so you can reply to a forward and subscribe or dispatch directly. |
 | **History Query & Export** | `mod` members and the owner can search the last 30 days by time range, author, or keyword, and export `.md`, `.txt`, or `.json` files in memory (never written to disk). |
 
