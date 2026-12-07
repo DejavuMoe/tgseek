@@ -14,6 +14,7 @@ import type { Context } from "cordis";
 import { Composer, type Bot, type Context as GrammyContext } from "grammy";
 import type { Message } from "grammy/types";
 import { z } from "zod";
+import type { PromptRuntime } from "../agent/conversation";
 import type { BotIdentity, TelegramActionPort } from "../bot/action-port";
 import { registerCallbackHandlers } from "../bot/handlers/callback";
 import { createChatHandler } from "../bot/handlers/chat";
@@ -47,7 +48,7 @@ export interface TelegramRuntime {
   /** Aborted when in-flight work must stop (shutdown grace period exceeded). */
   shutdown: AbortSignal;
   /** Version and chat-slot model for the self-description line. */
-  runtime?: () => { version: string; model: string | null };
+  runtime?: () => PromptRuntime;
   rateLimiter?: Pick<ChatRateLimiter, "check">;
   /** Scoped inline-button action tokens (§12.2.2). */
   actions?: ActionTokenStore;

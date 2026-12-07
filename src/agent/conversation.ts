@@ -5,6 +5,7 @@
  * (`src/bot/handlers/chat.ts` for Telegram) only translate platform updates
  * into these inputs and deliver the reply.
  */
+import { createHash } from "node:crypto";
 import type { BotIdentity } from "../bot/action-port";
 import { extractWhaleStickers } from "../bot/format";
 import type { Repos } from "../db/repo";
@@ -35,7 +36,9 @@ export const PINNED_MEMORIES = 5;
 export const GLOBAL_PINNED_MEMORIES = 10;
 /** Memory scope key of the owner's global rules. */
 export const GLOBAL_MEMORY_SCOPE = "global";
-export const MAX_CONCURRENT_TURNS = 4;
+/** Global bound on concurrently running turns across every chat and caller. */
+export const MAX_CONCURRENT_TURNS = 8;
+/** Depth (running + waiting) of one turn lane (see `turnQueueKey`); further turns are dropped. */
 export const MAX_QUEUED_PER_CHAT = 3;
 export const TURN_TIMEOUT_MS = 180_000;
 
@@ -73,13 +76,12 @@ export function pickWhaleTone(rand: () => number = Math.random): string {
 }
 
 /**
- * Tone line for System layer 2. Only the whale-style persona gets one; it is
- * recognised by 「本鲸」 or its 【双模反差】 section, so renaming the bot (e.g.
- * to 「鱼鱼」) keeps the tone variety while a fully custom persona gets none.
+ * Tone line for System layer 2. Random per-reply tone dice-rolls are retired
+ * (they made replies feel scripted), so this always returns `null`. It stays
+ * exported for callers; an explicit `PromptInput.tone` is still honored.
  */
-export function toneFor(persona: string, rand: () => number = Math.random): string | null {
-  if (!persona.includes("本鲸") && !persona.includes("双模反差")) return null;
-  return `【这条回复的语气】${pickWhaleTone(rand)}只影响说法，不影响判断；回复里不要提到「语气」本身。`;
+export function toneFor(_persona: string, _rand: () => number = Math.random): string | null {
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -157,6 +159,22 @@ export function gapMarker(gapMs: number): string {
   return `---（间隔约 ${span}）---`;
 }
 
+/**
+ * Runtime facts the prompt may state about the bot itself. The optional
+ * capability flags are booleans/counts only — never secret names, endpoints
+ * or keys — so the prompt layer can describe what is actually configured.
+ */
+export interface PromptRuntime {
+  version: string;
+  model: string | null;
+  /** `SECRET_ENCRYPTION_KEY` is set, so the Secrets Vault can store credentials. */
+  vaultConfigured?: boolean;
+  /** Number of registered Playbooks (built-in + extension). */
+  playbookCount?: number;
+  /** The embedded Web Admin Console is running. */
+  webAdminEnabled?: boolean;
+}
+
 export interface PromptInput {
   persona: string;
   now: number;
@@ -179,12 +197,34 @@ export interface PromptInput {
   annotations: string[];
   /** Per-reply tone line for System layer 2, if the persona uses tones. */
   tone?: string | null;
-  /** Version and chat model, so the bot can say which version it is (never keys or URLs). */
-  runtime?: { version: string; model: string | null };
+  /** Version, chat model and capability flags for accurate self-description (never keys or URLs). */
+  runtime?: PromptRuntime;
   /** Sticker index block for System layer 2; omitted when unavailable or cooling down. */
   stickers?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
+}
+
+/** One factual line on Vault / Playbooks / Web Admin status; owner DM only. `null` when nothing is known. */
+function ownerCapabilityLine(rt: PromptRuntime | undefined): string | null {
+  if (!rt) return null;
+  const parts: string[] = [];
+  if (rt.vaultConfigured !== undefined) {
+    parts.push(
+      rt.vaultConfigured
+        ? "密钥保险库已就绪（sys_secret_manage 可加密保存凭据，只写不读）"
+        : "密钥保险库未启用（需要先在 .env 里配置 SECRET_ENCRYPTION_KEY 并重启）",
+    );
+  }
+  if (rt.playbookCount !== undefined) {
+    parts.push(
+      `已注册 ${rt.playbookCount} 个 Playbook 模板（用 job_manage action=templates 查看，可建 GitHub / HTTP 只读巡检）`,
+    );
+  }
+  if (rt.webAdminEnabled !== undefined) {
+    parts.push(rt.webAdminEnabled ? "Web 管理后台已启用" : "Web 管理后台未启用");
+  }
+  return parts.length ? `- 运行能力现状：${parts.join("；")}。照实说，别夸大也别说没有。` : null;
 }
 
 export function buildChatPrompt(p: PromptInput): LlmMessage[] {
@@ -211,6 +251,8 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   );
   if (p.isOwnerDm) {
     env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设、本鲸贴纸，并跨群只读巡检。");
+    const capability = ownerCapabilityLine(p.runtime);
+    if (capability) env.push(capability);
   }
   if (p.caller.isOwner) {
     env.push(
@@ -232,11 +274,6 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   const layer2 = [env.join("\n"), p.tone, p.stickers, SECURITY_RULES].filter(Boolean).join("\n\n");
 
   const sections: string[] = [];
-  if (p.globalMemories?.length) {
-    sections.push(
-      ["【全局约定与说话准则】（主人设定的跨会话通用规则，所有群和私聊都遵守）", ...p.globalMemories].join("\n"),
-    );
-  }
   sections.push(
     [
       "【本会话长期记忆】（只属于当前会话，绝不涉及其他群；有值得长期记住的新事实时可调用 memory_save）",
@@ -250,8 +287,22 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   }
   const memoryBlock = sections.join("\n\n");
 
+  // Owner-wide rules sit right after the persona and before FORMAT_RULES, so they outrank formatting boilerplate.
+  const layer1 = [
+    p.persona.trim() || DEFAULT_PERSONA,
+    p.globalMemories?.length
+      ? [
+          "【全局约定与说话准则】（主人设定的跨会话通用规则，优先于下面的格式与贴纸要求，所有群和私聊都遵守）",
+          ...p.globalMemories,
+        ].join("\n")
+      : null,
+    FORMAT_RULES,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
   const messages: LlmMessage[] = [
-    { role: "system", content: `${p.persona.trim() || DEFAULT_PERSONA}\n\n${FORMAT_RULES}` },
+    { role: "system", content: layer1 },
     { role: "system", content: layer2 },
     { role: "system", content: memoryBlock },
   ];
@@ -341,9 +392,38 @@ export interface TurnSchedulerOptions {
 export type SubmitResult = "accepted" | "shutdown";
 
 /**
- * Runs conversation turns in the background: one at a time per scope (chat),
- * at most `maxConcurrent` at once overall, so the update loop never blocks on
- * the model and one busy chat cannot starve the others.
+ * Serial lane of a conversation turn for `TurnScheduler.submit`.
+ *
+ * - DMs keep one lane per chat, so a private conversation stays strictly ordered.
+ * - Groups get one lane per (topic, caller): different members summoning the
+ *   bot run concurrently (bounded by `MAX_CONCURRENT_TURNS`), while one
+ *   member's rapid messages stay serialized and a member flooding their own
+ *   lane (`MAX_QUEUED_PER_CHAT`) only drops their own excess turns. Anonymous
+ *   admins (`callerId` null) share one lane per topic.
+ */
+export function turnQueueKey(scope: Scope, callerId: number | null, threadId?: number): string {
+  if (scope.type === "dm") return `dm:${scope.chatId}`;
+  return `${scope.type}:${scope.chatId}:t:${threadId ?? 0}:u:${callerId ?? "anon"}`;
+}
+
+/**
+ * Upstream session key (`x-opencode-session` / prompt-cache affinity) of a turn.
+ * DMs keep the chat's base session unchanged. Group turns append a short
+ * opaque hash of (topic, caller), so concurrent callers in one group never
+ * share an upstream session, one caller's repeated turns keep cache affinity,
+ * and raw Telegram user ids are never sent upstream. The suffix is hex, so it
+ * survives `sessionHeaderValue` (alphanumerics only) unchanged.
+ */
+export function turnSessionKey(baseSessionUuid: string, scope: Scope, callerId: number | null, threadId?: number): string {
+  if (scope.type === "dm") return baseSessionUuid;
+  const digest = createHash("sha256").update(`${baseSessionUuid}:${threadId ?? 0}:${callerId ?? "anon"}`).digest("hex");
+  return `${baseSessionUuid}-${digest.slice(0, 12)}`;
+}
+
+/**
+ * Runs conversation turns in the background: one at a time per lane (see
+ * `turnQueueKey`), at most `maxConcurrent` at once overall, so the update loop
+ * never blocks on the model and one busy lane cannot starve the others.
  */
 export class TurnScheduler {
   private readonly queue: KeyedSerialQueue;

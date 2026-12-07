@@ -86,13 +86,16 @@ export class Semaphore {
   constructor(private readonly limit: number) {}
 
   async use<T>(fn: () => Promise<T>): Promise<T> {
+    // A woken waiter inherits the releaser's slot (`active` is not decremented on handoff),
+    // so a newcomer arriving in between can never push the count past `limit`.
     if (this.active >= this.limit) await new Promise<void>((resolve) => this.waiters.push(resolve));
-    this.active++;
+    else this.active++;
     try {
       return await fn();
     } finally {
-      this.active--;
-      this.waiters.shift()?.();
+      const next = this.waiters.shift();
+      if (next) next();
+      else this.active--;
     }
   }
 }
