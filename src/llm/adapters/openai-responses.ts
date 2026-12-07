@@ -28,7 +28,13 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
           instructions.push(message.content);
           break;
         case "user":
-          input.push({ role: "user", content: message.content });
+          input.push({
+            role: "user",
+            content: typeof message.content === "string" ? message.content : message.content.map((part) =>
+              part.type === "text" ? { type: "input_text", text: part.text } : {
+                type: "input_image", image_url: `data:${part.mimeType};base64,${part.base64}`,
+              }),
+          });
           break;
         case "assistant":
           input.push(...(message.providerData?.reasoningItems ?? []));
