@@ -15,10 +15,15 @@ COPY mise.toml ./
 RUN mise trust ./mise.toml && mise install bun pnpm
 
 COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --prod
+# Dev dependencies (Svelte/Vite) build the embedded admin UI; they stay in this
+# builder stage and never reach the runtime image, which only gets the binary.
+RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json ./
+COPY web-admin ./web-admin
+COPY scripts/build-web-admin.ts ./scripts/build-web-admin.ts
 COPY src ./src
+RUN pnpm run build:ui
 
 RUN case "${TARGETARCH:-amd64}" in \
       amd64) target=bun-linux-x64 ;; \

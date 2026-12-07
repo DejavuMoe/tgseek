@@ -20,6 +20,7 @@ interface UsageTotals {
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
+  latencyMs: number;
 }
 
 const TOTALS = `
@@ -28,7 +29,8 @@ const TOTALS = `
   COALESCE(SUM(is_fallback), 0) AS fallbackCalls,
   COALESCE(SUM(input_tokens), 0) AS inputTokens,
   COALESCE(SUM(output_tokens), 0) AS outputTokens,
-  COALESCE(SUM(cached_tokens), 0) AS cachedTokens
+  COALESCE(SUM(cached_tokens), 0) AS cachedTokens,
+  COALESCE(ROUND(AVG(latency_ms)), 0) AS latencyMs
 `;
 
 export class UsageRepo {

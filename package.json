@@ -10,11 +10,12 @@
     "url": "git+https://github.com/DejavuMoe/tgseek.git"
   },
   "scripts": {
-    "start": "bun run src/index.ts",
-    "dev": "bun --watch run src/index.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "bun test",
-    "build": "bun build ./src/index.ts --compile --minify --sourcemap --outfile ./dist/tgseek",
+    "start": "bun run scripts/build-web-admin.ts --if-missing && bun run src/index.ts",
+    "dev": "bun run scripts/build-web-admin.ts --if-missing && bun --watch run src/index.ts",
+    "build:ui": "bun run scripts/build-web-admin.ts",
+    "typecheck": "bun run scripts/build-web-admin.ts --if-missing && tsc --noEmit",
+    "test": "bun run scripts/build-web-admin.ts --if-missing && bun test",
+    "build": "pnpm run build:ui && bun build ./src/index.ts --compile --minify --sourcemap --outfile ./dist/tgseek",
     "smoke": "bash scripts/smoke.sh"
   },
   "dependencies": {
@@ -25,7 +26,10 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/bun": "^1.4.5",
-    "typescript": "^7.0.2"
+    "svelte": "^5.60.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

@@ -121,13 +121,16 @@ describe("web admin startup and authentication", () => {
       expect(response.headers.get("cache-control")).toBe("no-store");
       const text = await response.text();
       if (suffix === "/") {
-        expect(text).toContain('<script src="/app.js" defer></script>');
+        expect(text).toMatch(/<script type="module"[^>]*src="\/app\.js"><\/script>/);
+        expect(text).toMatch(/<link rel="stylesheet"[^>]*href="\/app\.css">/);
         expect(text).not.toContain("https://");
       }
       if (suffix === "/app.js") {
+        // One self-contained bundle: no imports, chunks or eval-style code loading.
         expect(() => new Function(text)).not.toThrow();
-        expect(text).not.toContain("innerHTML");
+        expect(text).not.toMatch(/\bimport\s*\(|\beval\(|new Function\(/);
       }
+      if (suffix === "/app.css") expect(text).not.toMatch(/@import|url\(\s*["']?(?:https?:)?\/\//);
     }
   });
 
@@ -146,19 +149,32 @@ describe("web admin startup and authentication", () => {
     }
     expect(bodies["/"]).toBe(bodies["/index.html"]!);
     expect(bodies["/"]).toContain("<title>tgseek 管理后台</title>");
-    expect(bodies["/"]).toContain("登录管理后台");
-    expect(bodies["/app.js"]).toContain("模型与供应商");
+    expect(bodies["/app.js"]).toContain("登录管理后台");
+    expect(bodies["/app.js"]).toContain("模型分工");
     expect(bodies["/app.js"]).toContain("凭据保险箱");
     // Strict CSP (style-src 'self'): no inline <style>, style attributes, or inline scripts.
-    expect(bodies["/"]).not.toMatch(/<style|style=|<script>/);
-    expect(bodies["/app.js"]).not.toMatch(/\.style\b|"style"|cssText/);
-    // The client source stays escape-free, so its template literal is byte-exact after bundling.
-    expect(bodies["/app.js"]).not.toContain("\\");
-    expect(bodies["/app.css"]).not.toContain("\\");
-    for (const file of ["ui.ts", "ui-script.ts", "ui-styles.ts"]) {
+    expect(bodies["/"]).not.toMatch(/<style|style=|<script>|<script(?![^>]*\bsrc=)[^>]*>/);
+    expect(bodies["/app.js"]).not.toMatch(/style=|\.style\b|cssText|setAttribute\(\s*["'`]style/);
+    // Zero external resources: URLs may only appear as plain text (placeholders, docs links), never be loaded.
+    expect(bodies["/app.js"]).not.toMatch(/(?:src|href)=["'`]?(?:https?:)?\/\/|fetch\(\s*["'`]https?:/);
+    for (const file of ["ui.ts", "assets.generated.ts"]) {
       const source = await Bun.file(new URL("../src/web-admin/" + file, import.meta.url)).text();
       expect(source).not.toMatch(/String\.raw\s*`/);
     }
+  });
+
+  test("Svelte sources stay XSS-safe and CSP-clean", async () => {
+    const glob = new Bun.Glob("**/*.{svelte,ts,html}");
+    const root = new URL("../web-admin/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+    let files = 0;
+    for await (const file of glob.scan({ cwd: root + "src" })) {
+      const source = await Bun.file(root + "src/" + file).text();
+      files++;
+      expect(source).not.toContain("{@html");
+      expect(source).not.toMatch(/\sstyle=|\s(?:style|transition|in|out|animate):[A-Za-z_$]/);
+      expect(source).not.toMatch(/(?:src|href)=["']?https?:/);
+    }
+    expect(files).toBeGreaterThan(10);
   });
 
   test("login, signed session, CSRF, and logout revocation", async () => {

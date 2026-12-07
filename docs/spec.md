@@ -81,7 +81,7 @@ Development dependencies are limited to `typescript` and `@types/bun`. HTTP, SQL
 | `src/scheduler/` | `JobRunner` and `croner` scheduler for `digest`, `web_push`, `mod_curfew`, `active_chat`, `agent`, `playbook`. |
 | `src/tools/` | Tool specifications and `ToolExecutor` (`register` / `registerOn`, RBAC re-check, trusted context injection). |
 | `src/web/` | `WebFetcher`, SSRF IP guard (`ssrf.ts`), HTML/RSS extractor (`extract.ts`), in-process authenticated SOCKS5 CONNECT bridge (`socks.ts`), proxy startup self-check. |
-| `src/web-admin/` | Zero-CDN embedded admin server (`server.ts`, `routes.ts`, `auth.ts`, `ui.ts`, `ui-styles.ts`, `ui-script.ts`). |
+| `src/web-admin/` | Zero-CDN embedded admin server (`server.ts`, `routes.ts`, `auth.ts`, `ui.ts` + generated `assets.generated.ts` built from the Svelte 5 source in `web-admin/` by `pnpm run build:ui`). |
 
 ---
 

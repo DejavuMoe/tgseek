@@ -1,0 +1,82 @@
+export type Protocol = "openai" | "openai-responses" | "anthropic" | "gemini";
+export type SlotName = "chat" | "guard" | "digest" | "planner";
+export type MemoryCategory = "fact" | "preference" | "rule" | "event";
+
+export interface UsageTotals {
+  calls: number; failures: number; fallbackCalls: number;
+  inputTokens: number; outputTokens: number; cachedTokens: number; latencyMs: number;
+}
+export interface ModelUsage extends UsageTotals { providerId: string; modelId: string }
+export interface UsageSummary extends UsageTotals { byModel: ModelUsage[] }
+export interface TrendPoint { date: string; calls: number; tokens: number; latencyMs: number }
+
+export interface Overview {
+  version: string; revision: string;
+  uptimeSec: number;
+  memory: { rss: number; heapUsed: number; heapTotal: number };
+  polling: boolean | null;
+  heartbeatAt: number | null;
+  counts: { chats: number; messages: number; memories: number; jobs: number; providers: number };
+  usage24h: UsageSummary; usage7d: UsageSummary; usage30d: UsageSummary;
+  usageTrend: TrendPoint[];
+  usageTrendHourly?: TrendPoint[];
+  fallback: null | {
+    mode: "auto" | "manual" | "off";
+    providerId: string | null; modelId: string | null;
+    backups: Array<{ providerId: string; modelId: string }>;
+    checkedAt: number | null; selectedAt: number | null; note: string;
+  };
+  cooldowns: Array<{ target: string; until: number }>;
+}
+
+export interface ProviderModel {
+  providerId: string; modelId: string; displayName: string;
+  protocol: Protocol | null; baseUrl: string | null; supportsVision: boolean | null; enabled: boolean;
+  effectiveProtocol: Protocol; effectiveBaseUrl: string; effectiveVision: boolean;
+}
+export interface Provider {
+  id: string; protocol: Protocol; baseUrl: string; apiKey: string; headerNames: string[];
+  enabled: boolean; updatedAt: number; models: ProviderModel[];
+}
+export interface Slot {
+  slot: SlotName; providerId: string; modelId: string;
+  temperature: number; maxTokens: number; timeoutMs: number;
+  effectiveProtocol: string; supportsVision: boolean;
+}
+export interface Preset {
+  id: string; name: string; protocol: Protocol; baseUrl: string;
+  requiresApiKey: boolean; defaultVision: boolean; note: string;
+}
+
+export interface Chat {
+  chatId: number; chatType: string; title: string; username: string | null;
+  isMember: boolean; lastMessageAt: number; scopeKey?: string;
+}
+export interface AclRule {
+  scopeKey: string; subjectType: "user" | "role"; subjectId: string;
+  capabilities: string[]; grantedBy: number; createdAt: number;
+}
+export interface Memory {
+  id: number; scopeKey: string; fact: string; category: MemoryCategory;
+  pinned: boolean; expiresAt: number | null; createdAt: number; updatedAt: number;
+}
+export interface Summary {
+  chatId: number; threadId: number; summary: string; lastMsgId: number; msgCount: number; updatedAt: number;
+}
+
+export interface Job {
+  id: string; title: string; scopeKey: string; jobKind: string; playbookId: string | null;
+  cronExpr: string | null; runAt: number | null; enabled: boolean; targetChatId: number;
+  lastRunAt: number | null; lastError: string | null; failCount: number; nextRunAt: number | null;
+}
+export interface TaskRun {
+  id: string; startedAt: number; finishedAt: number; status: "success" | "failed" | "skipped";
+  summary: string; coverageGaps: Array<{ area?: string; reason?: string }>; error: string | null;
+}
+export interface Playbook { id: string; title: string; description: string }
+export interface PluginView {
+  id: string; name: string; enabled: boolean; active: boolean;
+  config?: { polling?: boolean; runner?: boolean; disabled?: string[] };
+  error?: string;
+}
+export interface Secret { name: string; kind: string; allowedPlaybooks: string[]; updatedAt: number }

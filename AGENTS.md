@@ -37,7 +37,8 @@
 | `src/scheduler/` | `croner`-backed persistent job scheduler (`JobRunner`, `mod_curfew`, `web_push`, `active_chat`, `digest`, `agent`, `playbook`). |
 | `src/tools/` | Tool specifications, Zod schemas, `ToolExecutor` (dynamic register/unregister, RBAC re-check, trusted context injection). |
 | `src/web/` | Outbound `WebFetcher`, SSRF guard (`ssrf.ts`), HTML/RSS extractor (`extract.ts`), in-process SOCKS5 CONNECT bridge (`socks.ts`), proxy self-check. |
-| `src/web-admin/` | Zero-CDN embedded Web Admin Console (loopback/proxy-bind guard, auth/CSRF/CSP/lockout, 6 views, REST API). |
+| `src/web-admin/` | Zero-CDN embedded Web Admin Console server (loopback/proxy-bind guard, auth/CSRF/CSP/lockout, REST API); serves `assets.generated.ts` (gitignored, built by `pnpm run build:ui`). |
+| `web-admin/` | Svelte 5 + Vite source of the admin UI (devDependencies only; no `{@html}`, no inline styles, no external URLs). |
 | `src/util/` | Rate limiter (`ratelimit.ts`), time utilities, background task helpers. |
 | `test/` | Unit and integration tests (`bun test`), plus container smoke mock (`test/smoke/mock-upstream.ts`). |
 | `docs/` | Canonical English engineering docs (`README.md`, `spec.md`, `roadmap.md`, `manual-test.md`) and Chinese companions (`docs/zh-CN/`). |
