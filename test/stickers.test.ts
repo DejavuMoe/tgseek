@@ -54,17 +54,55 @@ describe("stickers repo", () => {
     );
     expect(repos.stickers.list().map((s) => s.shortId).slice(-4)).toEqual(["s9", "s10", "s11", "s12"]);
   });
+
+  test("prunePack, delete and deletePack remove stale stickers without touching other packs", () => {
+    const { repos } = setup();
+    repos.stickers.upsertMany([
+      { fileUniqueId: "U1", fileId: "F1", packName: "p1", emoji: "🍚" },
+      { fileUniqueId: "U2", fileId: "F2", packName: "p1", emoji: "💢" },
+      { fileUniqueId: "U3", fileId: "F3", packName: "p2", emoji: "😴" },
+    ]);
+    repos.stickers.setMeaning("s1", "保留语义");
+    expect(repos.stickers.prunePack("p1", new Set(["U1"]))).toBe(1);
+    expect(repos.stickers.get("s1")?.meaning).toBe("保留语义");
+    expect(repos.stickers.get("s2")).toBeNull();
+    expect(repos.stickers.get("s3")?.packName).toBe("p2");
+
+    expect(repos.stickers.delete("S1")).toBe(true);
+    expect(repos.stickers.delete("s1")).toBe(false);
+    expect(repos.stickers.deletePack("p2")).toBe(1);
+    expect(repos.stickers.count()).toBe(0);
+  });
 });
 
 describe("sticker service", () => {
-  test("syncs a pack idempotently and formats the prompt index", async () => {
+  test("syncs a pack idempotently, prunes removed stickers, and formats the prompt index", async () => {
     const { repos, fake, stickers } = setup();
-    expect(await stickers.syncStickerPack()).toMatchObject({ pack: "deepseek_whale_girl", total: 3, added: 3 });
+    expect(await stickers.syncStickerPack()).toMatchObject({ pack: "deepseek_whale_girl", total: 3, added: 3, removed: 0 });
     expect(fake.callsOf("getStickerSet")[0]?.args[0]).toBe("deepseek_whale_girl");
     repos.stickers.setMeaning("s1", "捧碗讨白饭");
-    expect(await stickers.syncStickerPack()).toMatchObject({ added: 0, unchanged: 3 });
+    expect(await stickers.syncStickerPack()).toMatchObject({ added: 0, unchanged: 3, removed: 0 });
     expect(repos.stickers.get("s1")?.meaning).toBe("捧碗讨白饭");
     expect(formatStickerIndex(repos.stickers.list())).toBe("可用本鲸贴纸：[s1: 🍚 捧碗讨白饭] [s2: 💢] [s3: 😴]");
+
+    // Replace pack contents on Telegram: s2/s3 disappear, U4 appears, s1 meaning is preserved.
+    fake.handlers.getStickerSet = () => ({
+      name: "deepseek_whale_girl",
+      title: "大肥鱼",
+      stickers: [
+        { file_id: "F1", file_unique_id: "U1", emoji: "🍚" },
+        { file_id: "F4", file_unique_id: "U4", emoji: "✨" },
+      ],
+    });
+    expect(await stickers.syncStickerPack()).toMatchObject({ total: 2, added: 1, unchanged: 1, removed: 2 });
+    expect(repos.stickers.list().map((s) => s.fileUniqueId)).toEqual(["U1", "U4"]);
+    expect(repos.stickers.get("s1")?.meaning).toBe("捧碗讨白饭");
+
+    // Safety guard: an empty remote sticker list must not wipe the local pack.
+    fake.handlers.getStickerSet = () => ({ name: "deepseek_whale_girl", title: "大肥鱼", stickers: [] });
+    expect(await stickers.syncStickerPack()).toMatchObject({ total: 0, added: 0, removed: 0 });
+    expect(repos.stickers.count()).toBe(2);
+
     await expect(stickers.syncStickerPack("bad name!")).rejects.toThrow("invalid sticker pack name");
   });
 
@@ -151,6 +189,14 @@ describe("sys_sticker_manage", () => {
     expect((await run({ action: "list", unlabeledOnly: true })).data).toMatchObject({ total: 1, stickers: [{ id: "s3" }] });
     expect((await run({ action: "disable", stickers: ["s3"] })).data).toMatchObject({ changed: ["s3"] });
     expect(repos.stickers.get("s3")?.enabled).toBe(false);
+    expect((await run({ action: "delete", stickers: ["s3", "missing"] })).data).toMatchObject({ deleted: ["s3"], notFound: ["missing"] });
+    expect(repos.stickers.get("s3")).toBeNull();
+    expect((await run({ action: "delete" })).isError).toBe(true);
+    expect((await run({ action: "delete", packName: "deepseek_whale_girl" })).data).toMatchObject({
+      pack: "deepseek_whale_girl",
+      deletedCount: 2,
+    });
+    expect(repos.stickers.count()).toBe(0);
     expect((await run({ action: "label" })).isError).toBe(true);
 
     fake.handlers.getStickerSet = () => {

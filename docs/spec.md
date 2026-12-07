@@ -72,7 +72,7 @@ Development dependencies are limited to `typescript` and `@types/bun`. HTTP, SQL
 | `src/bot/` | Telegram runtime integration: grammY handlers, callback router (`callback.ts`), HTML sanitizer/chunker (`format.ts`), in-memory image fetcher (`media.ts`), sticker sync. |
 | `src/format/` | Zero-dependency GFM-subset Markdown AST parser (`markdown-ast.ts`), CJK display-width 3-tier adaptive tables (`table.ts`), Telegram HTML compiler (`telegram-renderer.ts`), `DraftStreamer` (`draft.ts`), `ActionTokenStore` (`action-tokens.ts`). |
 | `src/llm/` | Multi-protocol adapters (`openai`, `openai-responses`, `anthropic`, `gemini`), 10 provider presets (`presets.ts`) with `modelSupportsVision()`, 2-step connectivity probes, 3-backup free fallback chain, usage recorder. |
-| `src/db/` | `bun:sqlite` WAL bootstrap, additive migrations `v1`–`v9` (`migrations.ts`), and typed repositories (`src/db/repo/*`). |
+| `src/db/` | `bun:sqlite` WAL bootstrap, additive migrations `v1`–`v10` (`migrations.ts`), and typed repositories (`src/db/repo/*`). |
 | `src/memory/` | L1 `RollingSummaryService` (`summaries.ts`) and L2 `consolidateMemories` (`consolidator.ts`). |
 | `src/secrets/` | AES-256-GCM + AAD `SecretsVault` (`vault.ts`), `.env`-only master key, redaction preload. |
 | `src/connectors/` | Protocol-level read-only `ReadOnlyHttpClient` (`http-ro.ts`), `GitHubReadOnlyClient` (`github.ts`), `AdvisoryLookupClient` (`advisory.ts`: GHSA, OSV, NVD, CISA KEV). |
@@ -81,11 +81,11 @@ Development dependencies are limited to `typescript` and `@types/bun`. HTTP, SQL
 | `src/scheduler/` | `JobRunner` and `croner` scheduler for `digest`, `web_push`, `mod_curfew`, `active_chat`, `agent`, `playbook`. |
 | `src/tools/` | Tool specifications and `ToolExecutor` (`register` / `registerOn`, RBAC re-check, trusted context injection). |
 | `src/web/` | `WebFetcher`, SSRF IP guard (`ssrf.ts`), HTML/RSS extractor (`extract.ts`), in-process authenticated SOCKS5 CONNECT bridge (`socks.ts`), proxy startup self-check. |
-| `src/web-admin/` | Zero-CDN embedded admin server (`server.ts`, `routes.ts`, `auth.ts`, `ui.ts`). |
+| `src/web-admin/` | Zero-CDN embedded admin server (`server.ts`, `routes.ts`, `auth.ts`, `ui.ts`, `ui-styles.ts`, `ui-script.ts`). |
 
 ---
 
-## 4. Data Model & Schema Migrations (`v1`–`v9`)
+## 4. Data Model & Schema Migrations (`v1`–`v10`)
 
 All state is stored in `/data/bot.sqlite` with `journal_mode = WAL`, `foreign_keys = ON`, and `busy_timeout = 5000`.
 
@@ -100,6 +100,7 @@ All state is stored in `/data/bot.sqlite` with `journal_mode = WAL`, `foreign_ke
 | `v7` | Vault & task state | `secrets` (AES-256-GCM ciphertext/IV/tag/allowed_playbooks), `task_states`, `task_runs` (90-day retention), `scheduled_jobs.playbook_id` |
 | `v8` | Tiered memory v3 | `chat_summaries` (L1 rolling summaries per scope & thread), `memories.supersedes_id`, `consolidated_at` |
 | `v9` | Plugin configs & actions | `plugin_configs` (persisted plugin enable/config state), `action_tokens` (persisted short-token callback payloads & RBAC metadata) |
+| `v10` | Provider model catalog | `provider_models` (per-provider saved models with optional `protocol`, `base_url`, and `supports_vision` overrides) |
 
 ---
 
@@ -118,7 +119,8 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 ### 5.3 Multimodal Vision (Phase 4)
 
 - User messages accept `string | LlmContentPart[]` (text + base64 image parts) translated across all 4 protocol adapters.
-- `modelSupportsVision(providerId, model)` detects vision capability using provider preset metadata and model-name patterns.
+- `modelSupportsVision(providerId, model, override?)` detects vision capability using provider preset metadata and model-name patterns, honoring explicit per-model `supports_vision` overrides from `provider_models`.
+- Per-model catalog (`provider_models`, v10) lets multi-model gateways (e.g., `opencode-go`, `openrouter`) define multiple models under one API key with optional per-model `protocol`, `base_url` (auto-matched for `opencode-go`), and `supports_vision` overrides, manageable via `sys_provider_models` or Web Admin.
 - `src/bot/media.ts` downloads Telegram photos strictly in memory: max 2 images per turn, 4 MB streaming cap per image, JPEG/PNG/WebP magic-byte verification, zero disk writes. Non-vision models skip image downloads entirely and inform the user cleanly.
 
 ---
@@ -169,7 +171,7 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
   2. Wide tables → compact mobile-friendly card layout.
   3. Tables with >20 rows → top summary visible + `<blockquote expandable>` details + optional in-memory `.md` attachment (`attachFullMarkdown`).
 - **Bot API 9.x Entities**: Preserves `<tg-time unix="..." format="...">` and `<tg-emoji emoji-id="...">` through sanitizer and chunker.
-- **Streaming Drafts (`DraftStreamer`)**: Wraps `sendMessageDraft` (250ms throttle, private chats only, `can_stop` abort support, graceful `typing` fallback).
+- **Streaming Drafts & Group Thinking Indicator (`DraftStreamer` / `replaceHtml`)**: Wraps `sendMessageDraft` in private chats (250ms throttle, `can_stop` abort support, graceful `typing` fallback); in group chats (where Telegram restricts `sendMessageDraft`), explicit wakes send a temporary `<i>思考中…</i>` placeholder edited in place with the final reply.
 - **Scoped Action Tokens (`ActionTokenStore`)**: Short callback tokens (`act:<id>`) persisted in `action_tokens` (v9), re-verifying `scopeKey`, `requiredCaps`, and `allowedUserId` on every button click.
 
 ---
@@ -207,7 +209,7 @@ Built-in playbooks: `github-security-watch` and `http-json-watch`.
 | Tier | Storage | Scope & Behavior |
 | --- | --- | --- |
 | **L0 Working Context** | `messages` (30-day retention) | Recent turns per chat/topic with timestamps and ≥2h dividers. |
-| **L1 Rolling Summary** | `chat_summaries` (v8) | `RollingSummaryService` incrementally summarizes every 40 new messages via `digest` slot so long chats retain background context. |
+| **L1 Rolling Summary** | `chat_summaries` (v8) | `RollingSummaryService` rewrites concise bullet summaries every 40 new messages via `digest` slot (strictly excluding bot internal config/capabilities and permanent rules, clipping at sentence/line boundaries; clearable via `DELETE /api/summaries`). |
 | **L2 Long-Term Memory** | `memories` + `memories_fts` | **Owner Global Memory** (`scope="global"`, owner-only, cap 10 pinned, injected as `【全局约定与说话准则】` before per-chat memory) + **Per-Chat Memory** (strictly isolated per chat/DM, FTS5 + CJK bigram recall, categories, TTL, cap 5 pinned, nightly `consolidateMemories` deduplication that never alters pinned or global entries). |
 | **L3 Task State** | `task_states` / `task_runs` (v7) | Structured per-job baselines and audit logs, completely isolated from chat memory. |
 

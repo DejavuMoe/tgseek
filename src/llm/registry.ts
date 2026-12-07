@@ -7,6 +7,7 @@ import { baseHeaders, requestJson } from "./adapters/http";
 import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
+import { OPENCODE_GO_BASE_URLS } from "./presets";
 import {
   LlmError,
   slotToTarget,
@@ -96,13 +97,24 @@ export class LlmRegistry implements LlmClient {
     for (const p of repos.providers.list()) registerSecret(p.apiKey);
   }
 
+  /** Applies any saved per-model protocol / base URL override for `(provider, modelId)`. */
+  effectiveProvider(provider: Provider, modelId: string): Provider {
+    const model = this.repos.providers.getModel(provider.id, modelId);
+    if (!model || (!model.protocol && !model.baseUrl)) return provider;
+    const protocol = model.protocol ?? provider.protocol;
+    const baseUrl =
+      model.baseUrl ??
+      (model.protocol && provider.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[model.protocol] : provider.baseUrl);
+    return { ...provider, protocol, baseUrl };
+  }
+
   resolve(slot: ModelSlotName): ResolvedTarget {
     const s = this.repos.providers.getSlot(slot);
     if (!s) throw new LlmError(`model slot "${slot}" is not configured`);
     const provider = this.repos.providers.get(s.providerId);
     if (!provider) throw new LlmError(`provider "${s.providerId}" for slot "${slot}" does not exist`);
     if (!provider.enabled) throw new LlmError(`provider "${provider.id}" for slot "${slot}" is disabled`);
-    return slotToTarget(provider, s);
+    return slotToTarget(this.effectiveProvider(provider, s.modelId), s);
   }
 
   resolveFallbacks(primary: ResolvedTarget): ResolvedTarget[] {
@@ -115,7 +127,7 @@ export class LlmRegistry implements LlmClient {
       const provider = this.repos.providers.get(providerId);
       if (!provider?.enabled || seen.has(key)) continue;
       seen.add(key);
-      targets.push({ ...primary, provider, modelId });
+      targets.push({ ...primary, provider: this.effectiveProvider(provider, modelId), modelId });
     }
     return targets;
   }
@@ -301,7 +313,7 @@ export class LlmRegistry implements LlmClient {
     const provider = this.repos.providers.get(providerId);
     if (!provider) throw new LlmError(`provider "${providerId}" does not exist`);
     const target: ResolvedTarget = {
-      provider,
+      provider: this.effectiveProvider(provider, modelId),
       modelId,
       temperature: 0,
       maxTokens: 512,

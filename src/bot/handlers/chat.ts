@@ -310,8 +310,13 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
     if (mayHaveImage && getFile) {
       const chatSlot = repos.providers.getSlot("chat");
       const chatProvider = chatSlot ? repos.providers.get(chatSlot.providerId) : null;
+      const savedModel = chatSlot && chatProvider ? repos.providers.getModel(chatProvider.id, chatSlot.modelId) : null;
       const supportsVision = chatSlot && chatProvider
-        ? modelSupportsVision(chatProvider.id in PROVIDER_PRESETS ? chatProvider.id : chatProvider.protocol, chatSlot.modelId)
+        ? modelSupportsVision(
+            chatProvider.id in PROVIDER_PRESETS ? chatProvider.id : (savedModel?.protocol ?? chatProvider.protocol),
+            chatSlot.modelId,
+            savedModel?.supportsVision ?? undefined,
+          )
         : true;
       const vision = await collectMessageImages(
         t.msg,
@@ -357,17 +362,29 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       ? new DraftStreamer(port, chatId, { ...replyOpts, canStop: true })
       : null;
     if (draft) void draft.update("<i>思考中…</i>").catch(() => undefined);
+    // Telegram Bot API restricts sendMessageDraft to private chats; in groups,
+    // use a temporary placeholder message edited with the final reply.
+    const placeholderPromise: Promise<number | undefined> =
+      !draft && t.scope.type === "chat" && t.wake !== "random"
+        ? port
+            .sendHtml(chatId, "<i>思考中…</i>", { ...replyOpts, record: false })
+            .then((ids) => ids[0])
+            .catch(() => undefined)
+        : Promise.resolve(undefined);
     const turnSignal = draft ? AbortSignal.any([deps.shutdown, draft.signal]) : deps.shutdown;
     try {
       const { reply, stickerIds, result } = await runConversationTurn(
         { llm: deps.llm, log },
         { sessionKey: cfg.sessionUuid, messages, tools: deps.executor.runner(toolCtx), signal: turnSignal },
       );
+      const placeholderId = await placeholderPromise;
       if (reply) {
         if (draft) await draft.finish(reply);
+        else if (placeholderId !== undefined) await port.replaceHtml(chatId, placeholderId, reply, replyOpts);
         else await port.sendHtml(chatId, reply, replyOpts);
       } else {
         draft?.abort();
+        if (placeholderId !== undefined) void port.deleteMessage(chatId, placeholderId);
       }
       if (stickerIds.length) {
         deps.tasks.spawn(
@@ -388,13 +405,20 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       });
     } catch (err) {
       draft?.abort();
+      const placeholderId = await placeholderPromise;
       log.error("chat turn failed", { chatId, wake: t.wake, err });
       if (t.wake !== "random" && !deps.shutdown.aborted && !draft?.signal.aborted) {
         try {
-          await port.sendHtml(chatId, "⚠️ 模型暂时不可用，请稍后再试。", { ...replyOpts, record: false });
+          if (placeholderId !== undefined) {
+            await port.replaceHtml(chatId, placeholderId, "⚠️ 模型暂时不可用，请稍后再试。", { ...replyOpts, record: false });
+          } else {
+            await port.sendHtml(chatId, "⚠️ 模型暂时不可用，请稍后再试。", { ...replyOpts, record: false });
+          }
         } catch {
           // nothing more to do
         }
+      } else if (placeholderId !== undefined) {
+        void port.deleteMessage(chatId, placeholderId);
       }
     }
   }

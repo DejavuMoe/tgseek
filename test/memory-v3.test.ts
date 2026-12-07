@@ -75,8 +75,8 @@ describe("migrations v8 + v9", () => {
     for (const m of MIGRATIONS.filter((m) => m.version <= 7)) db.run(m.sql);
     db.run("PRAGMA user_version = 7");
     db.run(`INSERT INTO memories (scope_key, target_user_id, fact, created_by, created_at) VALUES ('chat:-1', NULL, '群里每周五晚上打游戏', 1, 5)`);
-    expect(migrate(db)).toEqual({ from: 7, to: 9 });
-    expect(LATEST_SCHEMA_VERSION).toBe(9);
+    expect(migrate(db)).toEqual({ from: 7, to: LATEST_SCHEMA_VERSION });
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(9);
     const repos = createRepos(db);
     const [old] = repos.memories.search("chat:-1", "打游戏");
     expect(old).toMatchObject({ fact: "群里每周五晚上打游戏", supersedesId: null, consolidatedAt: null });
@@ -85,8 +85,8 @@ describe("migrations v8 + v9", () => {
       .all()
       .map((r) => r.name);
     expect(tables).toEqual(["action_tokens", "chat_summaries", "idx_action_tokens_expires", "plugin_configs"]);
-    expect(migrate(db)).toEqual({ from: 9, to: 9 });
-    expect(currentSchemaVersion(db)).toBe(9);
+    expect(migrate(db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
+    expect(currentSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     db.close();
   });
 });
@@ -344,14 +344,14 @@ describe("L1 rolling summary", () => {
     expect(input).toContain("旧摘要：（无）");
     expect(input).toContain("小明: 第1条消息");
     expect(input).not.toContain("第6条消息");
-    expect(repos.summaries.get(GROUP_ID)).toMatchObject({ summary: "大家聊了很多 日常。", lastMsgId: 5, msgCount: 5 });
-    expect(svc.summaryFor(GROUP_ID)).toBe("大家聊了很多 日常。");
+    expect(repos.summaries.get(GROUP_ID)).toMatchObject({ summary: "大家聊了很多\n日常。", lastMsgId: 5, msgCount: 5 });
+    expect(svc.summaryFor(GROUP_ID)).toBe("大家聊了很多\n日常。");
     // Next round folds in only what came after the watermark, with the old summary as context.
     putMessages(repos, GROUP_ID, 9, 13);
     expect(svc.pending(GROUP_ID).map((m) => m.msgId)).toEqual([6, 7, 8, 9, 10]);
     await svc.update(GROUP_ID);
     const second = llm.calls[1]!.messages[1]!.content as string;
-    expect(second).toContain("旧摘要：大家聊了很多 日常。");
+    expect(second).toContain("旧摘要：大家聊了很多\n日常。");
     expect(second).not.toContain("⚠️"); // bot status lines are noise
     expect(repos.summaries.get(GROUP_ID)).toMatchObject({ lastMsgId: 10, msgCount: 10 });
   });
@@ -393,6 +393,20 @@ describe("L1 rolling summary", () => {
     await tasks.idle(2_000);
     expect([...repos.summaries.get(GROUP_ID)!.summary].length).toBe(500);
     expect(svc.schedule(GROUP_ID)).toBe(false); // nothing new
+  });
+
+  test("clips long summaries at sentence/line boundaries instead of mid-sentence", async () => {
+    const repos = freshRepos();
+    const bulletA = `• ${"甲".repeat(220)}。`;
+    const bulletB = `• ${"乙".repeat(220)}。`;
+    const bulletC = `• ${"丙".repeat(120)}。`;
+    const llm = new FakeLlm(() => ({ text: `${bulletA}\n${bulletB}\n${bulletC}` }));
+    const svc = new RollingSummaryService({ repos, llm, log: silentLog, threshold: 2, keepRecent: 0 });
+    putMessages(repos, GROUP_ID, 1, 3);
+    await svc.update(GROUP_ID);
+    const stored = repos.summaries.get(GROUP_ID)!.summary;
+    expect(stored).toBe(`${bulletA}\n${bulletB}`);
+    expect(stored.endsWith("…")).toBe(false);
   });
 });
 

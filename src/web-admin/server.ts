@@ -92,7 +92,12 @@ export class WebAdminServer {
     if (!session) return error(401, "请先登录。");
     if (method !== "GET" && method !== "HEAD" && !auth.validCsrf(req, session)) return error(403, "登录校验已失效，请刷新页面后重试。");
     if (pathname === "/api/auth/logout" && method === "POST") return auth.logout(req, session);
-    if (method === "POST" && /^\/api\/(providers\/[^/]+\/test|jobs\/[^/]+\/run)$/.test(pathname)) allowSlowResponse();
+    if (
+      (method === "POST" && /^\/api\/(providers\/[^/]+\/test|jobs\/[^/]+\/run)$/.test(pathname)) ||
+      (method === "GET" && /^\/api\/providers\/[^/]+\/models$/.test(pathname))
+    ) {
+      allowSlowResponse();
+    }
     return handleAdminApi(req, url, this.deps);
   }
 }

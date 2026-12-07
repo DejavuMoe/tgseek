@@ -92,12 +92,64 @@ export const sysStatus = defineTool({
 export const sysProviderList = defineTool({
   name: "sys_provider_list",
   description:
-    "列出所有模型供应商（API Key 已打码）、chat/guard/digest/planner 四个槽位当前绑定的供应商和模型，以及保底模型的状态。",
+    "列出所有模型供应商（API Key 已打码）及其下已定义的自定义模型、chat/guard/digest/planner 四个槽位当前绑定的供应商和模型，以及保底模型的状态。",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
     const { repos } = ctx.services;
-    return { providers: repos.providers.list().map(providerView), slots: repos.providers.listSlots(), fallback: fallbackView(ctx) };
+    const models = repos.providers.listModels();
+    return {
+      providers: repos.providers.list().map((p) => {
+        const list = models.filter((m) => m.providerId === p.id);
+        return { ...providerView(p), ...(list.length ? { models: list } : {}) };
+      }),
+      slots: repos.providers.listSlots(),
+      fallback: fallbackView(ctx),
+    };
+  },
+});
+
+export const sysProviderModels = defineTool({
+  name: "sys_provider_models",
+  description:
+    "管理某个模型供应商下的模型目录：为同一供应商（如 OpenCode Go、OpenRouter）定义多个模型，并可按模型单独覆盖接口协议（protocol）、地址（baseUrl）或看图能力（supportsVision）。",
+  schema: z.object({
+    action: z.enum(["list", "upsert", "delete"]),
+    providerId: z.string().min(1),
+    modelId: z.string().trim().min(1).optional().describe("upsert / delete 时必填"),
+    displayName: z.string().trim().max(128).optional().describe("可选显示名"),
+    protocol: z.enum(PROTOCOLS).nullable().optional().describe("按模型覆盖协议；null 继承供应商默认"),
+    baseUrl: z.url({ protocol: /^https?$/ }).nullable().optional().describe("按模型覆盖地址；null 继承供应商默认（opencode-go 覆盖协议时会自动匹配对应官方地址）"),
+    supportsVision: z.boolean().nullable().optional().describe("true 支持看图，false 仅文本，null 自动识别"),
+    enabled: z.boolean().optional(),
+  }),
+  ...OWNER_DM,
+  async execute(args, ctx) {
+    const { repos, llm } = ctx.services;
+    const provider = repos.providers.get(args.providerId);
+    if (!provider) throw new ToolError(`供应商 ${args.providerId} 不存在。`);
+    if (args.action === "list") {
+      return { providerId: provider.id, models: repos.providers.listModels(provider.id) };
+    }
+    if (!args.modelId) throw new ToolError(`${args.action} 需要 modelId。`);
+    if (args.action === "delete") {
+      const deleted = repos.providers.deleteModel(provider.id, args.modelId);
+      if (!deleted) throw new ToolError(`供应商 ${provider.id} 下没有模型 ${args.modelId}。`);
+      llm.clearCooldown(provider.id);
+      return { ok: true, deleted: args.modelId };
+    }
+    const existing = repos.providers.getModel(provider.id, args.modelId);
+    const saved = repos.providers.upsertModel({
+      providerId: provider.id,
+      modelId: args.modelId,
+      displayName: args.displayName ?? existing?.displayName ?? "",
+      protocol: args.protocol !== undefined ? args.protocol : (existing?.protocol ?? null),
+      baseUrl: args.baseUrl !== undefined ? args.baseUrl : (existing?.baseUrl ?? null),
+      supportsVision: args.supportsVision !== undefined ? args.supportsVision : (existing?.supportsVision ?? null),
+      enabled: args.enabled ?? existing?.enabled ?? true,
+    });
+    llm.clearCooldown(provider.id);
+    return { ok: true, model: saved };
   },
 });
 
@@ -362,12 +414,12 @@ const MAX_LISTED_STICKERS = 200;
 export const sysStickerManage = defineTool({
   name: "sys_sticker_manage",
   description:
-    "管理本鲸贴纸库。action=sync：从 Telegram 同步贴纸包（默认 deepseek_whale_girl，已有语义不会被覆盖）；" +
+    "管理本鲸贴纸库。action=sync：从 Telegram 同步贴纸包（默认 deepseek_whale_girl，已有语义不会被覆盖，并自动清理该包中已从 Telegram 移除的旧贴纸）；" +
     "list：列出贴纸（unlabeledOnly=true 只看未标注语义的）；label：给贴纸绑定或修改语义（labels 数组，sticker 填编号如 s3 或 file_unique_id，meaning 传空字符串表示清除）；" +
-    "enable / disable：启用或停用 stickers 中列出的贴纸。主人发来或回复贴纸时，消息里会附带该贴纸的 file_unique_id。",
+    "enable / disable：启用或停用 stickers 中列出的贴纸；delete：从本地库删除 stickers 中列出的贴纸（或仅传 packName 删除整个贴纸包）。主人发来或回复贴纸时，消息里会附带该贴纸的 file_unique_id。",
   schema: z.object({
-    action: z.enum(["sync", "list", "label", "enable", "disable"]),
-    packName: z.string().regex(PACK_NAME_RE, "贴纸包名只能包含字母、数字和下划线").optional().describe("sync / list 使用的贴纸包名"),
+    action: z.enum(["sync", "list", "label", "enable", "disable", "delete"]),
+    packName: z.string().regex(PACK_NAME_RE, "贴纸包名只能包含字母、数字和下划线").optional().describe("sync / list / delete 使用的贴纸包名"),
     unlabeledOnly: z.boolean().default(false).describe("list 时只返回尚未标注语义的贴纸"),
     labels: z
       .array(
@@ -380,7 +432,7 @@ export const sysStickerManage = defineTool({
       .max(60)
       .optional()
       .describe("label 时必填"),
-    stickers: z.array(z.string().trim().min(1).max(64)).min(1).max(200).optional().describe("enable / disable 时必填：贴纸编号或 file_unique_id"),
+    stickers: z.array(z.string().trim().min(1).max(64)).min(1).max(200).optional().describe("enable / disable / delete 时使用：贴纸编号或 file_unique_id"),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
@@ -430,6 +482,22 @@ export const sysStickerManage = defineTool({
         }
         return { enabled: args.action === "enable", changed, notFound: notFound.length ? notFound : undefined };
       }
+      case "delete": {
+        if (args.stickers?.length) {
+          const deleted: string[] = [];
+          const notFound: string[] = [];
+          for (const ref of args.stickers) {
+            const found = repo.resolve(ref);
+            if (found && repo.delete(found.shortId)) deleted.push(found.shortId);
+            else notFound.push(ref);
+          }
+          return { deleted, notFound: notFound.length ? notFound : undefined };
+        }
+        if (args.packName) {
+          return { pack: args.packName, deletedCount: repo.deletePack(args.packName) };
+        }
+        throw new ToolError("delete 需要 stickers 或 packName 参数。");
+      }
     }
   },
 });
@@ -438,6 +506,7 @@ export const SYSTEM_TOOLS = [
   sysStatus,
   sysProviderList,
   sysProviderUpsert,
+  sysProviderModels,
   sysProviderTest,
   sysSlotAssign,
   sysFallbackManage,

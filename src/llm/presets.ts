@@ -28,6 +28,14 @@ export const PROVIDER_PRESETS = Object.fromEntries(
   Object.entries(PRESETS).map(([id, preset]) => [id, { id, ...preset }]),
 ) as Record<ProviderPresetId, ProviderPreset>;
 
+/** Official OpenCode Go endpoints per wire protocol (https://opencode.ai/docs/go/). */
+export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
+  openai: PROVIDER_PRESETS["opencode-go"].baseUrl,
+  "openai-responses": PROVIDER_PRESETS["opencode-go"].baseUrl,
+  anthropic: "https://opencode.ai/inference/go/anthropic",
+  gemini: "https://opencode.ai/inference/go/google/v1beta",
+};
+
 export function modelSupportsVision(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
   if (override !== undefined) return override;
   const model = modelId.trim().toLowerCase().split("/").at(-1) ?? "";

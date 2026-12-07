@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `master` · Released `v0.2.1` (Phases 1–6 complete) · DB Schema `v9`
+> **Current baseline**: `fix/dogfooding-ux-and-admin` · Latest release `v0.2.1` (Phases 1–6 complete) · DB Schema `v10`
 >
-> **Verification baseline**: `pnpm run typecheck` (0 errors) · `pnpm test` (476 pass / 0 fail across 29 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
+> **Verification baseline**: `pnpm run typecheck` (0 errors) · `pnpm test` (483 pass / 0 fail across 29 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
 
 ---
 
@@ -75,7 +75,7 @@ Before bumping `package.json` and pushing a release tag:
 
 Candidate enhancements after the Phase 1–6 release (not yet scheduled):
 
-- [ ] **Editable per-slot vision override**: Allow overriding `supportsVision` per slot in SQLite (`model_slots`), `sys_slot_set`, and the Web Admin Models view (currently auto-detected via `modelSupportsVision()`).
+- [x] **Editable per-model vision & protocol override (Schema v10)**: Added `provider_models` catalog supporting multi-model providers (`opencode-go`, `openrouter`, etc.) with per-model `protocol`, `baseUrl`, and `supportsVision` overrides via `sys_provider_models` and Web Admin.
 - [ ] **Additional channel plugins**: Discord and Feishu/Lark adapters built as Cordis plugins on top of `src/channels/` and `src/agent/conversation.ts`.
 - [ ] **Additional read-only Playbooks**: e.g., release-watcher, status-page monitor, or uptime/TLS certificate expiry watch using the `PlaybookRunner` contract.
 - [ ] **English UI toggle in Web Admin**: Optional i18n switch in the embedded Web Admin Console (currently Chinese UI).

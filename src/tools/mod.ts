@@ -82,7 +82,7 @@ export const modRestrict = defineTool({
 export const modKickBan = defineTool({
   name: "mod_kick_ban",
   description:
-    "把指定成员移出当前群（之后可重新加入），或永久封禁拉黑。可选连带清空其在本群的历史消息。不能用于群主、管理员、主人或机器人自身。",
+    "把指定成员移出当前群（之后可重新加入），或永久封禁拉黑。可选连带清空其在本群的历史消息（封禁广告号/刷屏号时应设 revokeMessages=true，或在需精准删除某条消息时一并调用 mod_delete_batch；不要保持 false 却声称已删消息）。不能用于群主、管理员、主人或机器人自身。",
   schema: z.object({
     targetTgId: TgId.describe("目标用户的数字 Telegram ID"),
     permanentBan: z.boolean().default(false).describe("false 为踢出（可重新进群）；true 为永久封禁"),

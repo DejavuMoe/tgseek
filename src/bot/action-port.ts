@@ -260,6 +260,44 @@ export class TelegramActionPort {
     }
   }
 
+  /**
+   * Replaces a temporary placeholder message with sanitized HTML: edits the
+   * placeholder with the first chunk, sends any overflow chunks as follow-up
+   * messages, and records the final message(s) in history. Falls back to
+   * `sendHtml` if editing the placeholder fails (e.g. deleted by an admin).
+   */
+  async replaceHtml(chatId: number, msgId: number, html: string, opts: SendOptions = {}): Promise<number[]> {
+    const chunks = prepareHtmlChunks(this.scrub(chatId, html));
+    const [first, ...rest] = chunks;
+    if (!first) return [];
+    const editOpts = {
+      ...(opts.replyMarkup ? { reply_markup: opts.replyMarkup } : {}),
+      ...(opts.linkPreview ? { link_preview_options: opts.linkPreview } : {}),
+    };
+    try {
+      try {
+        await this.api.editMessageText(chatId, msgId, first, { ...editOpts, parse_mode: "HTML" });
+      } catch (err) {
+        if (!isParseEntitiesError(err)) throw err;
+        this.log.warn("telegram rejected HTML on edit, falling back to plain text", { chatId, msgId, err, sample: first.slice(0, 300) });
+        await this.api.editMessageText(chatId, msgId, htmlToPlain(first), editOpts);
+      }
+      if (opts.record !== false) this.recordOutgoing(chatId, msgId, first, opts.replyTo, false, "text", opts.threadId);
+    } catch (err) {
+      const e = err as { description?: string; message?: string } | undefined;
+      if (/message is not modified/i.test(`${e?.description ?? ""} ${e?.message ?? ""}`)) {
+        if (opts.record !== false) this.recordOutgoing(chatId, msgId, first, opts.replyTo, false, "text", opts.threadId);
+      } else {
+        this.log.warn("placeholder edit failed, falling back to sendHtml", { chatId, msgId, err });
+        return this.sendHtmlChunks(chatId, chunks, opts);
+      }
+    }
+    const restIds = rest.length
+      ? await this.sendHtmlChunks(chatId, rest, { ...opts, replyTo: undefined, replyMarkup: undefined })
+      : [];
+    return [msgId, ...restIds];
+  }
+
   async deleteMessage(chatId: number, msgId: number): Promise<boolean> {
     try {
       await this.api.deleteMessage(chatId, msgId);

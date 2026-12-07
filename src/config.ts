@@ -3,7 +3,7 @@ import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import type { Repos } from "./db/repo";
 import { MODEL_SLOTS, PROTOCOLS, type ModelSlotName, type Protocol } from "./db/repo/providers";
-import { PROVIDER_PRESETS, type ProviderPresetId } from "./llm/presets";
+import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "./llm/presets";
 import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "./llm/prompts";
 import { registerSecret, type Logger } from "./logger";
 import type { DirectAccess } from "./web/fetch";
@@ -26,13 +26,7 @@ export const DEFAULT_WAKE_KEYWORDS: readonly string[] = ["本鲸", "大肥鱼", 
 /** Sticker pack synced on every start; other packs can be added by the owner. */
 export const DEFAULT_STICKER_PACK = "deepseek_whale_girl";
 
-/** Official OpenCode Go endpoints per wire protocol (https://opencode.ai/docs/go/). */
-export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
-  openai: PROVIDER_PRESETS["opencode-go"].baseUrl,
-  "openai-responses": PROVIDER_PRESETS["opencode-go"].baseUrl,
-  anthropic: "https://opencode.ai/inference/go/anthropic",
-  gemini: "https://opencode.ai/inference/go/google/v1beta",
-};
+export { OPENCODE_GO_BASE_URLS };
 
 /** The guard slot budget seeded by v0.1.0 and v0.1.1. */
 const LEGACY_GUARD_BUDGET = { maxTokens: 1024, timeoutMs: 20_000 } as const;

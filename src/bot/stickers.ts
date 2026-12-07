@@ -20,6 +20,7 @@ export interface StickerSyncReport {
   added: number;
   updated: number;
   unchanged: number;
+  removed: number;
 }
 
 /** `[s1: 🍚 捧碗讨白饭]`; unlabelled stickers show only their emoji. */
@@ -50,21 +51,24 @@ export class StickerService {
   ) {}
 
   /**
-   * Fetches a sticker set and upserts it by `file_unique_id`: `file_id` and
-   * emoji are refreshed, owner-written meanings and enabled flags are kept.
+   * Fetches a sticker set, upserts it by `file_unique_id` (refreshing `file_id`
+   * and emoji while keeping owner-written meanings and enabled flags), and
+   * prunes local stickers from the same pack that are no longer in Telegram's set.
    */
   async syncStickerPack(packName: string = DEFAULT_STICKER_PACK): Promise<StickerSyncReport> {
     if (!PACK_NAME_RE.test(packName)) throw new Error(`invalid sticker pack name: ${packName}`);
     const set = await this.port.getStickerSet(packName);
     if (!set || !Array.isArray(set.stickers)) throw new Error(`unexpected getStickerSet response for ${packName}`);
     const pack = set.name || packName;
+    const valid = set.stickers.filter((s) => s.file_unique_id && s.file_id);
     const report = this.repos.stickers.upsertMany(
-      set.stickers
-        .filter((s) => s.file_unique_id && s.file_id)
-        .map((s) => ({ fileUniqueId: s.file_unique_id, fileId: s.file_id, packName: pack, emoji: s.emoji ?? "" })),
+      valid.map((s) => ({ fileUniqueId: s.file_unique_id, fileId: s.file_id, packName: pack, emoji: s.emoji ?? "" })),
     );
-    const result = { pack, title: set.title ?? pack, total: set.stickers.length, ...report };
-    this.log.info("sticker pack synced", result);
+    const removed = valid.length > 0
+      ? this.repos.stickers.prunePack(pack, new Set(valid.map((s) => s.file_unique_id)))
+      : 0;
+    const result: StickerSyncReport = { pack, title: set.title ?? pack, total: valid.length, ...report, removed };
+    this.log.info("sticker pack synced", { ...result });
     return result;
   }
 

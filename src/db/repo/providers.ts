@@ -26,6 +26,18 @@ export interface ModelSlot {
   updatedAt: number;
 }
 
+/** Optional per-model entry saved under a provider (for multi-model gateways & vision overrides). */
+export interface ProviderModel {
+  providerId: string;
+  modelId: string;
+  displayName: string;
+  protocol: Protocol | null;
+  baseUrl: string | null;
+  supportsVision: boolean | null;
+  enabled: boolean;
+  updatedAt: number;
+}
+
 interface ProviderRow {
   id: string;
   protocol: string;
@@ -43,6 +55,17 @@ interface SlotRow {
   temperature: number;
   max_tokens: number;
   timeout_ms: number;
+  updated_at: number;
+}
+
+interface ProviderModelRow {
+  provider_id: string;
+  model_id: string;
+  display_name: string;
+  protocol: string | null;
+  base_url: string | null;
+  supports_vision: number | null;
+  enabled: number;
   updated_at: number;
 }
 
@@ -79,6 +102,19 @@ function toSlot(row: SlotRow): ModelSlot {
     temperature: row.temperature,
     maxTokens: row.max_tokens,
     timeoutMs: row.timeout_ms,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toProviderModel(row: ProviderModelRow): ProviderModel {
+  return {
+    providerId: row.provider_id,
+    modelId: row.model_id,
+    displayName: row.display_name,
+    protocol: row.protocol ? (row.protocol as Protocol) : null,
+    baseUrl: row.base_url ?? null,
+    supportsVision: row.supports_vision === null ? null : row.supports_vision === 1,
+    enabled: row.enabled === 1,
     updatedAt: row.updated_at,
   };
 }
@@ -164,5 +200,69 @@ export class ProvidersRepo {
     const saved = this.getSlot(s.slot);
     if (!saved) throw new Error(`slot ${s.slot} was not saved`);
     return saved;
+  }
+
+  delete(id: string): boolean {
+    return this.db.query("DELETE FROM providers WHERE id = $id").run({ id }).changes > 0;
+  }
+
+  getModel(providerId: string, modelId: string): ProviderModel | null {
+    const row = this.db
+      .query<ProviderModelRow, { provider_id: string; model_id: string }>(
+        "SELECT * FROM provider_models WHERE provider_id = $provider_id AND model_id = $model_id",
+      )
+      .get({ provider_id: providerId, model_id: modelId });
+    return row ? toProviderModel(row) : null;
+  }
+
+  listModels(providerId?: string): ProviderModel[] {
+    if (providerId) {
+      return this.db
+        .query<ProviderModelRow, { provider_id: string }>(
+          "SELECT * FROM provider_models WHERE provider_id = $provider_id ORDER BY enabled DESC, model_id ASC",
+        )
+        .all({ provider_id: providerId })
+        .map(toProviderModel);
+    }
+    return this.db
+      .query<ProviderModelRow, []>("SELECT * FROM provider_models ORDER BY provider_id ASC, enabled DESC, model_id ASC")
+      .all()
+      .map(toProviderModel);
+  }
+
+  upsertModel(m: Omit<ProviderModel, "updatedAt">): ProviderModel {
+    this.db
+      .query(
+        `INSERT INTO provider_models (provider_id, model_id, display_name, protocol, base_url, supports_vision, enabled, updated_at)
+         VALUES ($provider_id, $model_id, $display_name, $protocol, $base_url, $supports_vision, $enabled, $now)
+         ON CONFLICT(provider_id, model_id) DO UPDATE SET
+           display_name = excluded.display_name,
+           protocol = excluded.protocol,
+           base_url = excluded.base_url,
+           supports_vision = excluded.supports_vision,
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+      )
+      .run({
+        provider_id: m.providerId,
+        model_id: m.modelId,
+        display_name: m.displayName,
+        protocol: m.protocol,
+        base_url: m.baseUrl,
+        supports_vision: m.supportsVision === null ? null : m.supportsVision ? 1 : 0,
+        enabled: m.enabled ? 1 : 0,
+        now: Date.now(),
+      });
+    const saved = this.getModel(m.providerId, m.modelId);
+    if (!saved) throw new Error(`provider model ${m.providerId}/${m.modelId} was not saved`);
+    return saved;
+  }
+
+  deleteModel(providerId: string, modelId: string): boolean {
+    return (
+      this.db
+        .query("DELETE FROM provider_models WHERE provider_id = $provider_id AND model_id = $model_id")
+        .run({ provider_id: providerId, model_id: modelId }).changes > 0
+    );
   }
 }

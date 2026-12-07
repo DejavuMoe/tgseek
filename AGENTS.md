@@ -28,7 +28,7 @@
 | `src/channels/` | Multi-platform channel abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`, cross-platform formatting). |
 | `src/format/` | Zero-dependency Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, `DraftStreamer`, `ActionTokenStore`. |
 | `src/llm/` | Multi-protocol LLM gateway (`openai`, `openai-responses`, `anthropic`, `gemini`), provider presets (`presets.ts`), probing, fallback chain, usage logging. |
-| `src/db/` | `bun:sqlite` (WAL) connection, additive schema migrations (`migrations.ts`, currently **v9**), and repositories (`src/db/repo/*`). |
+| `src/db/` | `bun:sqlite` (WAL) connection, additive schema migrations (`migrations.ts`, currently **v10**), and repositories (`src/db/repo/*`). |
 | `src/memory/` | Tiered memory v3: L1 rolling summaries (`summaries.ts`), L2 nightly consolidation & deduplication (`consolidator.ts`). |
 | `src/secrets/` | AES-256-GCM + AAD write-only `SecretsVault` (`vault.ts`) with redaction preloading. |
 | `src/connectors/` | Strictly read-only HTTP/GraphQL client (`http-ro.ts`), GitHub read-only connector (`github.ts`), and vulnerability advisory lookup (`advisory.ts`). |
@@ -61,7 +61,7 @@ Agents **MUST NOT** violate any of the following invariants:
    - `system` capability is hardcoded to `OWNER_TG_ID` only and never persisted to the database.
    - Non-owner memory and data are strictly isolated per scope; owner global memory (`scope="global"`, cap 10) is writable only by `OWNER_TG_ID`.
 4. **SQLite WAL & Additive Migrations**:
-   - All persistent state lives in `/data/bot.sqlite` (current schema: **v9**).
+   - All persistent state lives in `/data/bot.sqlite` (current schema: **v10**).
    - Migrations in `src/db/migrations.ts` must be strictly additive and idempotent. Never rewrite historical migrations. Reject startup if DB schema is newer than the binary.
 5. **Secrets, Privacy & Network Guardrails**:
    - `SECRET_ENCRYPTION_KEY` lives **only** in `.env` — never persist it to `/data` or SQLite.
