@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `master` · Latest release `v0.2.1` (Phases 1–6 complete) · DB Schema `v10`
+> **Current baseline**: `master` · Released `v0.2.2` (Phases 1–6 + dogfooding & Svelte 5 console) · DB Schema `v10`
 >
-> **Verification baseline**: `pnpm run typecheck` (0 errors) · `pnpm test` (483 pass / 0 fail across 29 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (485 pass / 0 fail across 29 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
 
 ---
 

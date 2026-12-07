@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.2.2] - 2026-12-07
+
 ### 新增
 
 - **多模型供应商目录与按模型覆盖（Schema v10）**：新增增量迁移 `v10`（`provider_models`）、主人私聊工具 `sys_provider_models` 及管理后台接口（`GET/POST/DELETE /api/providers/:id/models`、`DELETE /api/providers/:id`），支持在 `opencode-go`、`openrouter` 等多模型聚合供应商下拉取上游 `/models`、自定义模型，并按模型单独覆盖接口协议、Base URL（`opencode-go` 自动匹配官方端点）与看图能力开关。
@@ -27,6 +29,11 @@
 ### 移除
 
 - 链接预览控制：富消息没有链接预览卡片，`channel_publish` 不再接受 `linkPreview`，RSS 推送、摘要、Playbook 报告与入群验证提示也不再设置 `link_preview_options`。
+
+### 升级说明
+
+- 从 `v0.2.1` 升级时会自动执行增量迁移 `v10`（`schemaFrom: 9` → `schemaTo: 10`，新增 `provider_models` 表），无需修改 `.env`。
+- 若此前群聊已生成包含旧配置信息的 L1 滚动摘要，升级后可在 Web 管理后台「会话与记忆 → 会话摘要」一键清空。
 
 ## [v0.2.1] - 2026-12-07
 

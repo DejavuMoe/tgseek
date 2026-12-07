@@ -62,7 +62,7 @@ Job guardrails: non-owners are limited to 5 jobs in scopes where they hold `task
 | **Cordis Plugin Microkernel** | Built-in plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`) run inside a `cordis` kernel compiled into the single binary, with safe runtime start/stop and LIFO cleanup of timers and listeners. |
 | **Rich Formatting & Vision** | Zero-dependency Markdown → Telegram HTML compiler with CJK-width adaptive tables (auto-folds >20 rows with an in-memory `.md` attachment), `<tg-time>` local timestamps, `<tg-emoji>`, private-chat streaming drafts, RBAC-verified action buttons, and 4-protocol multimodal image understanding (up to 2 images, 4 MB each, in-memory only). |
 | **Secrets Vault & Read-Only Playbooks** | `SECRET_ENCRYPTION_KEY` lives only in `.env` (never written to `/data`). Secrets are encrypted with AES-256-GCM + AAD and are strictly write-only. Built-in protocol-level read-only connectors (`GET`/`HEAD` & GraphQL `query` only) power two-phase atomic Playbooks: `github-security-watch` (full-pagination star delta table, permanent exclusions, explicit coverage gaps, 4-state Dependabot triage) and `http-json-watch`. |
-| **Embedded Web Admin Console** | Zero-CDN management console compiled into the binary and **off by default**. Binds to `127.0.0.1:8787` by default (non-loopback requires `ADMIN_WEB_TRUST_PROXY_BIND=true`), protected by constant-time token/password auth, `HttpOnly + SameSite=Strict` cookies, CSRF checks, strict CSP, and 5-failure/15m IP lockout. Includes 6 views: Overview, Plugins, Models & Providers, Chats & Memory, Jobs & Playbooks (with dry-run preview), and Write-Only Secrets Vault. |
+| **Embedded Web Admin Console** | Zero-CDN Svelte 5 management console compiled into the binary and **off by default**. Binds to `127.0.0.1:8787` by default (non-loopback requires `ADMIN_WEB_TRUST_PROXY_BIND=true`), protected by constant-time token/password auth, `HttpOnly + SameSite=Strict` cookies, CSRF checks, strict CSP, and 5-failure/15m IP lockout. Includes 5 monochrome light/dark sections: Status, Models (slots + multi-model catalog & overrides), Chats & Memory (global/chat memory, L1 summary edit/clear, persona, ACL), Automation (scheduled jobs, dry-run preview & playbook templates), and System (write-only Secrets Vault & runtime switches). |
 
 ---
 
@@ -105,7 +105,7 @@ curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.ya
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
 # Edit .env: set TG_BOT_TOKEN, OWNER_TG_ID, OPENCODE_GO_API_KEY, OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.2.1 docker compose up -d
+TGSEEK_VERSION=v0.2.2 docker compose up -d
 docker compose logs -f
 ```
 
@@ -130,8 +130,8 @@ DM the bot as the owner (only the owner has DM access by default):
 
 ```bash
 cp -a ./data ./data.bak-$(date +%Y%m%d)
-TGSEEK_VERSION=v0.2.1 docker compose pull
-TGSEEK_VERSION=v0.2.1 docker compose up -d
+TGSEEK_VERSION=v0.2.2 docker compose pull
+TGSEEK_VERSION=v0.2.2 docker compose up -d
 docker compose logs tgseek | grep '"database ready"'
 ```
 
@@ -182,7 +182,7 @@ Git tags, GitHub Releases, container tags, and `tgseek --version` all share `vX.
 
 | Tag | Meaning |
 | --- | --- |
-| `v0.2.1` | Immutable release tag (recommended for production) |
+| `v0.2.2` | Immutable release tag (recommended for production) |
 | `v0.2` | Latest patch on that minor line |
 | `latest` | Latest stable release |
 | `edge` | Latest build from `master` (unreleased) |

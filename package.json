@@ -1,6 +1,6 @@
 {
   "name": "tgseek",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Telegram agent bot: AI join verification, natural-language moderation, scoped RBAC and per-group memory, packaged as a distroless single binary.",
   "private": true,
   "type": "module",
