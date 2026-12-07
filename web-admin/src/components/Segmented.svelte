@@ -4,7 +4,7 @@
   } = $props();
 </script>
 
-<div class="seg" role="group" aria-label={label}>
+<div class="segmented" role="group" aria-label={label}>
   {#each options as option (option.value)}
     <button type="button" aria-pressed={option.value === value} onclick={() => onchange(option.value)}>{option.label}</button>
   {/each}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
   import { api, enc, errorText } from "../../lib/api";
@@ -29,7 +30,12 @@
   }
   $effect(() => { void category; load(); });
 
-  const visible = $derived(query.trim() ? memories.filter((m) => m.fact.toLowerCase().includes(query.trim().toLowerCase())) : memories);
+  // Pinned first (they always reach the prompt), then the server's order.
+  const visible = $derived(
+    [...(query.trim() ? memories.filter((m) => m.fact.toLowerCase().includes(query.trim().toLowerCase())) : memories)]
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned)),
+  );
+  const noun = scope === "global" ? "规则" : "记忆";
 
   async function togglePin(memory: Memory) {
     try {
@@ -41,7 +47,7 @@
   }
 
   async function remove(memory: Memory) {
-    if (!(await confirmAction({ title: "删除这条记忆？", body: memory.fact.slice(0, 120), confirmLabel: "删除", danger: true }))) return;
+    if (!(await confirmAction({ title: "删除这条" + noun + "？", body: memory.fact.slice(0, 120), confirmLabel: "删除", danger: true }))) return;
     try {
       await api("memories/" + memory.id + "?scope=" + enc(scope), "DELETE");
       memories = memories.filter((m) => m.id !== memory.id);
@@ -53,41 +59,45 @@
 </script>
 
 <div class="toolbar">
-  <select class="select sm category-select" bind:value={category} aria-label="分类">
+  <select class="select sm category" bind:value={category} aria-label="分类">
     <option value="">全部分类</option>
     {#each Object.entries(CATEGORY_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}
   </select>
-  <div class="grow"><input class="input sm" type="search" placeholder="搜索内容" bind:value={query} /></div>
-  <button class="btn primary sm" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />{scope === "global" ? "添加规则" : "添加记忆"}</button>
+  <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder="搜索内容" bind:value={query} /></div>
+  <button class="btn primary sm" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />添加{noun}</button>
 </div>
 
 {#if error}<p class="form-error">{error}</p>{/if}
 
-<div class="list memory-list">
-  {#each visible as memory (memory.id)}
-    {@const expired = memory.expiresAt !== null && memory.expiresAt < Date.now()}
-    <div class="item">
-      <button class="pin" type="button" aria-pressed={memory.pinned} title={memory.pinned ? "取消置顶" : "置顶（始终注入提示词）"} aria-label="置顶" onclick={() => togglePin(memory)}>
-        <Icon name="pin" size={14} />
-      </button>
-      <div class="item-body">
-        <div class="item-text" class:muted={expired}>{memory.fact}</div>
-        <div class="item-meta">
-          <span class="tag">{CATEGORY_LABELS[memory.category] ?? memory.category}</span>
-          {#if memory.pinned}<span>置顶</span>{/if}
-          <span>#{memory.id}</span>
-          <span>{datetime(memory.updatedAt || memory.createdAt)}</span>
-          {#if memory.expiresAt}<span class:warn-text={expired}>{expired ? "已过期" : "到期 " + datetime(memory.expiresAt)}</span>{/if}
+<div class="card list-card">
+  {#if visible.length}
+    <div class="list">
+      {#each visible as memory (memory.id)}
+        {@const expired = memory.expiresAt !== null && memory.expiresAt < Date.now()}
+        <div class="list-item">
+          <button class="pin" type="button" aria-pressed={memory.pinned} title={memory.pinned ? "取消置顶" : "置顶：始终放进提示词"} aria-label={memory.pinned ? "取消置顶" : "置顶"} onclick={() => togglePin(memory)}>
+            <Icon name="pin" size={15} />
+          </button>
+          <div class="list-body">
+            <div class="list-text" class:fg-3={expired}>{memory.fact}</div>
+            <div class="list-meta">
+              <Badge>{CATEGORY_LABELS[memory.category] ?? memory.category}</Badge>
+              {#if memory.pinned}<Badge tone="accent">置顶</Badge>{/if}
+              {#if memory.expiresAt}<Badge tone={expired ? "warn" : "neutral"}>{expired ? "已过期" : "到期 " + datetime(memory.expiresAt)}</Badge>{/if}
+              <span class="tnum">#{memory.id}</span>
+              <span class="tnum">{datetime(memory.updatedAt || memory.createdAt)}</span>
+            </div>
+          </div>
+          <div class="row-actions">
+            <button class="btn ghost" type="button" onclick={() => (editing = { memory })}>编辑</button>
+            <button class="btn ghost danger" type="button" onclick={() => remove(memory)}>删除</button>
+          </div>
         </div>
-      </div>
-      <div class="actions">
-        <button class="link" type="button" onclick={() => (editing = { memory })}>编辑</button>
-        <button class="link danger" type="button" onclick={() => remove(memory)}>删除</button>
-      </div>
+      {/each}
     </div>
-  {:else}
-    {#if loaded}<Empty title={query || category ? "没有匹配的记忆" : "还没有记忆"} hint={scope === "global" ? "全局规则对所有会话生效。" : "机器人在这个会话中学到的内容会出现在这里。"} />{/if}
-  {/each}
+  {:else if loaded}
+    <Empty icon="inbox" title={query || category ? "没有匹配的" + noun : "还没有" + noun} hint={query || category ? "换个关键词或分类试试。" : scope === "global" ? "全局规则对所有会话生效，适合写长期不变的要求。" : "机器人在这个会话里记住的内容会出现在这里。"} />
+  {/if}
 </div>
 
 {#if editing}

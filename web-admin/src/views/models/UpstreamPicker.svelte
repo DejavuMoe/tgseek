@@ -1,7 +1,9 @@
 <script lang="ts">
+  import Badge from "../../components/Badge.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import type { Provider } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -45,31 +47,33 @@
   }
 </script>
 
-<Drawer title="拉取上游模型" subtitle={"从 " + provider.id + " 的 /models 接口读取，最多显示 200 个"} {onclose}>
-  <div class="toolbar">
-    <div class="grow"><input class="input" type="search" placeholder="搜索模型 ID" bind:value={query} /></div>
-    <button class="btn" type="button" onclick={load} disabled={loading}><Icon name="refresh" size={14} />重新拉取</button>
-  </div>
-  {#if error}<div class="notice danger"><Icon name="alert" /><span>{error}</span></div>{/if}
-  {#if loading}
-    <div class="loading">正在请求上游…</div>
-  {:else if filtered.length}
-    <div class="picker-list">
-      {#each filtered as m (m.id)}
-        <div class="p-item">
-          <span class="mono grow truncate" title={m.id}>{m.id}</span>
-          <span class="small muted nowrap">{m.supportsVision ? "看图" : "纯文本"}</span>
-          {#if saved.has(m.id)}
-            <span class="link" aria-disabled="true"><Icon name="check" size={13} />已添加</span>
-          {:else}
-            <button class="link" type="button" disabled={adding === m.id} onclick={() => add(m.id)}><Icon name="plus" size={13} />添加</button>
-          {/if}
-        </div>
-      {/each}
+<Drawer title="从上游拉取模型" subtitle={"读取 " + provider.id + " 的 /models 接口，最多显示 200 个"} {onclose}>
+  <div class="form">
+    <div class="toolbar">
+      <div class="search grow"><Icon name="search" size={14} /><input class="input" type="search" placeholder="搜索模型 ID" bind:value={query} /></div>
+      <button class="btn" type="button" onclick={load} disabled={loading}><Icon name="refresh" size={14} />重新拉取</button>
     </div>
-  {:else}
-    <Empty title={query ? "没有匹配的模型" : "上游没有返回模型"} />
-  {/if}
+    {#if error}<Notice tone="danger">{error}</Notice>{/if}
+    {#if loading}
+      <div class="loading"><span class="spin"><Icon name="loader" /></span>正在请求上游…</div>
+    {:else if filtered.length}
+      <div class="picker">
+        {#each filtered as m (m.id)}
+          <div class="picker-item">
+            <span class="mono grow truncate" title={m.id}>{m.id}</span>
+            {#if m.supportsVision}<Badge>看图</Badge>{/if}
+            {#if saved.has(m.id)}
+              <Badge tone="ok"><Icon name="check" size={12} />已添加</Badge>
+            {:else}
+              <button class="btn ghost sm" type="button" disabled={adding === m.id} onclick={() => add(m.id)}><Icon name="plus" size={14} />添加</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <Empty title={query ? "没有匹配的模型" : "上游没有返回模型"} hint={query ? "换个关键词试试。" : ""} />
+    {/if}
+  </div>
   {#snippet footer()}
     <button class="btn primary" type="button" onclick={onclose}>完成</button>
   {/snippet}

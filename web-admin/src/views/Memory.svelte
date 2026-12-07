@@ -1,7 +1,11 @@
 <script lang="ts">
+  import Badge from "../components/Badge.svelte";
   import Icon from "../components/Icon.svelte";
+  import Notice from "../components/Notice.svelte";
+  import PageHeader from "../components/PageHeader.svelte";
+  import Tabs from "../components/Tabs.svelte";
   import { api, errorText } from "../lib/api";
-  import { chatKind } from "../lib/format";
+  import { chatKind, relative } from "../lib/format";
   import type { AclRule, Chat } from "../lib/types";
   import AclPanel from "./memory/AclPanel.svelte";
   import MemoryPanel from "./memory/MemoryPanel.svelte";
@@ -9,13 +13,14 @@
   import SummaryPanel from "./memory/SummaryPanel.svelte";
 
   type Selection = { kind: "global" } | { kind: "persona" } | { kind: "chat"; chatId: number };
+  type Tab = "memory" | "summary" | "acl";
 
   let chats = $state<Chat[]>([]);
   let acl = $state<AclRule[]>([]);
   let error = $state("");
   let query = $state("");
   let selection = $state<Selection>({ kind: "global" });
-  let tab = $state<"memory" | "summary" | "acl">("memory");
+  let tab = $state<Tab>("memory");
 
   async function loadChats() {
     try {
@@ -35,6 +40,7 @@
     return chats.filter((c) => c.title.toLowerCase().includes(q) || String(c.chatId).includes(q) || (c.username ?? "").toLowerCase().includes(q));
   });
   const chat = $derived(selection.kind === "chat" ? chats.find((c) => c.chatId === (selection as { chatId: number }).chatId) ?? null : null);
+  const chatRules = $derived(chat ? acl.filter((r) => r.scopeKey === chat.scopeKey) : []);
 
   function select(next: Selection) {
     selection = next;
@@ -46,38 +52,33 @@
   }
 </script>
 
-<header class="page-head">
-  <div>
-    <h1>会话与记忆</h1>
-    <p>全局人设与规则，以及每个会话独立的长期记忆、滚动摘要和权限。</p>
-  </div>
-</header>
+<PageHeader title="会话与记忆" description="全局人设与规则，以及每个会话各自的长期记忆、滚动摘要和权限。" />
 
-{#if error}<div class="notice danger"><Icon name="alert" /><span>{error}</span></div>{/if}
+{#if error}<Notice tone="danger">{error}</Notice>{/if}
 
 <div class="split">
-  <nav class="rail" aria-label="会话列表">
+  <nav class="rail" aria-label="会话">
     <div class="rail-group">
       <button class="rail-item" type="button" aria-current={selection.kind === "global"} onclick={() => select({ kind: "global" })}>
-        <Icon name="globe" />全局规则<span class="kind mono">global</span>
+        <Icon name="globe" />全局规则
       </button>
       <button class="rail-item" type="button" aria-current={selection.kind === "persona"} onclick={() => select({ kind: "persona" })}>
         <Icon name="user" />全局人设
       </button>
     </div>
-    <div class="rail-group rail-fill">
-      <div class="rail-label">会话 · {chats.length}</div>
-      <input class="input sm" type="search" placeholder="搜索名称、ID 或 @用户名" bind:value={query} />
+    <div class="rail-group">
+      <div class="rail-heading"><span>会话</span><span class="tnum">{chats.length}</span></div>
+      <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder="名称、ID 或 @用户名" bind:value={query} /></div>
     </div>
     <div class="rail-list">
       {#each filtered as c (c.chatId)}
         <button class="rail-item" type="button" aria-current={selection.kind === "chat" && chat?.chatId === c.chatId} onclick={() => select({ kind: "chat", chatId: c.chatId })} title={c.title}>
           <Icon name={chatIcon(c.chatType)} />
           <span class="truncate grow">{c.title || c.chatId}</span>
-          <span class="kind">{chatKind(c.chatType)}</span>
+          <span class="meta">{chatKind(c.chatType)}</span>
         </button>
       {:else}
-        <p class="muted small rail-label">{query ? "没有匹配的会话" : "机器人还没有加入任何会话"}</p>
+        <p class="rail-note">{query ? "没有匹配的会话" : "机器人还没有加入任何会话"}</p>
       {/each}
     </div>
   </nav>
@@ -86,40 +87,41 @@
     {#if selection.kind === "persona"}
       <PersonaEditor />
     {:else if selection.kind === "global"}
-      <div class="ws-head">
-        <div>
+      <div class="workspace-header">
+        <div class="stack">
           <h2>全局规则</h2>
-          <div class="sub"><span>所有会话共享，仅所有者可写，最多 10 条置顶生效</span></div>
+          <span class="cell-sub">所有会话共享，只有主人能修改，最多 10 条置顶规则生效。</span>
         </div>
       </div>
-      <div class="ws-body">
+      <div class="workspace-body">
         {#key "global"}<MemoryPanel scope="global" />{/key}
       </div>
     {:else if chat}
-      <div class="ws-head">
-        <div class="grow">
+      <div class="workspace-header">
+        <div class="stack grow">
           <h2 class="truncate">{chat.title || chat.chatId}</h2>
-          <div class="sub">
+          <span class="cell-sub">
+            <Badge>{chatKind(chat.chatType)}</Badge>
             <span class="mono">{chat.chatId}</span>
             {#if chat.username}<span class="mono">@{chat.username}</span>{/if}
-            <span>{chatKind(chat.chatType)}</span>
-            {#if !chat.isMember}<span class="warn-text">机器人已不在此会话</span>{/if}
-          </div>
+            {#if chat.lastMessageAt}<span>最近消息 {relative(chat.lastMessageAt)}</span>{/if}
+            {#if !chat.isMember}<Badge tone="warn">机器人已不在这个会话</Badge>{/if}
+          </span>
         </div>
       </div>
-      <div class="ws-body">
-        <div class="tabs" role="tablist">
-          <button type="button" role="tab" aria-selected={tab === "memory"} onclick={() => (tab = "memory")}>长期记忆</button>
-          <button type="button" role="tab" aria-selected={tab === "summary"} onclick={() => (tab = "summary")}>会话摘要</button>
-          <button type="button" role="tab" aria-selected={tab === "acl"} onclick={() => (tab = "acl")}>权限</button>
-        </div>
+      <Tabs label="会话数据" value={tab} onchange={(v) => (tab = v)} options={[
+        { value: "memory", label: "长期记忆" },
+        { value: "summary", label: "滚动摘要" },
+        { value: "acl", label: "权限", count: chatRules.length },
+      ]} />
+      <div class="workspace-body">
         {#if !chat.scopeKey}
-          <p class="muted">这个会话类型不支持独立记忆。</p>
+          <p class="fg-3">这种会话类型没有独立记忆。</p>
         {:else}
           {#key chat.chatId + tab}
             {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} />
             {:else if tab === "summary"}<SummaryPanel chatId={chat.chatId} />
-            {:else}<AclPanel scopeKey={chat.scopeKey} rules={acl.filter((r) => r.scopeKey === chat.scopeKey)} onchange={loadChats} />{/if}
+            {:else}<AclPanel scopeKey={chat.scopeKey} rules={chatRules} onchange={loadChats} />{/if}
           {/key}
         {/if}
       </div>

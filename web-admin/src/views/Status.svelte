@@ -1,10 +1,15 @@
 <script lang="ts">
+  import Badge from "../components/Badge.svelte";
   import BarChart from "../components/BarChart.svelte";
   import Empty from "../components/Empty.svelte";
   import Icon from "../components/Icon.svelte";
+  import Notice from "../components/Notice.svelte";
+  import PageHeader from "../components/PageHeader.svelte";
+  import Section from "../components/Section.svelte";
   import Segmented from "../components/Segmented.svelte";
+  import Stats, { type StatItem } from "../components/Stats.svelte";
   import { api, errorText } from "../lib/api";
-  import { bytes, compact, duration, ms, relative } from "../lib/format";
+  import { compact, datetime, duration, ms, percent, relative } from "../lib/format";
   import type { Overview, TrendPoint } from "../lib/types";
 
   type Range = "24h" | "7d" | "30d";
@@ -15,6 +20,7 @@
   let range = $state<Range>("7d");
   let metric = $state<Metric>("tokens");
   let now = $state(Date.now());
+  let loadedAt = $state(0);
   let refreshing = $state(false);
 
   async function load() {
@@ -22,7 +28,7 @@
     try {
       data = await api<Overview>("overview");
       error = "";
-      now = Date.now();
+      now = loadedAt = Date.now();
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -38,6 +44,7 @@
   });
 
   const pad = (n: number) => String(n).padStart(2, "0");
+  const MB = 1024 ** 2;
 
   function daily(trend: TrendPoint[], days: number) {
     const byDate = new Map(trend.map((p) => [p.date, p]));
@@ -45,8 +52,7 @@
     for (let i = days - 1; i >= 0; i--) {
       const d = new Date(Date.now() - i * 86_400_000);
       const key = d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
-      const p = byDate.get(key);
-      out.push({ key, label: key.slice(5), full: key, p });
+      out.push({ label: key.slice(5), full: key, p: byDate.get(key) });
     }
     return out;
   }
@@ -59,7 +65,7 @@
       const d = new Date(base - i * 3_600_000);
       const key = d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) + " " + pad(d.getUTCHours()) + ":00";
       const label = pad(d.getHours()) + ":00";
-      out.push({ key, label, full: pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + label, p: byHour.get(key) });
+      out.push({ label, full: pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + label, p: byHour.get(key) });
     }
     return out;
   }
@@ -75,143 +81,139 @@
   });
 
   const usage = $derived(data ? (range === "24h" ? data.usage24h : range === "7d" ? data.usage7d : data.usage30d) : null);
-  const failRate = $derived(usage && usage.calls ? ((usage.failures / usage.calls) * 100).toFixed(1) + "%" : "0%");
   const byModel = $derived(usage ? [...usage.byModel].sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens)) : []);
   const cooling = $derived((data?.cooldowns ?? []).filter((c) => c.until > now));
   const heartbeatAge = $derived(data?.heartbeatAt ? now - data.heartbeatAt : null);
-  const fallbackMode: Record<string, string> = { auto: "自动", manual: "手动指定", off: "已关闭" };
+  const RANGE_LABEL: Record<Range, string> = { "24h": "24 小时", "7d": "7 天", "30d": "30 天" };
+  const MODE: Record<string, string> = { auto: "自动选择", manual: "手动指定", off: "已关闭" };
+
+  const health = $derived.by((): StatItem[] => {
+    if (!data) return [];
+    return [
+      data.polling === null
+        ? { label: "机器人", value: "未知", dot: "off", sub: "当前运行模式无法判断" }
+        : data.polling
+          ? { label: "机器人", value: "在线", dot: "ok", sub: "正在接收 Telegram 消息" }
+          : { label: "机器人", value: "未接收消息", dot: "warn", sub: "长轮询已停止" },
+      heartbeatAge === null
+        ? { label: "心跳", value: "—", dot: "off", sub: "没有心跳记录" }
+        : { label: "心跳", value: relative(data.heartbeatAt, now), dot: heartbeatAge < 120_000 ? "ok" : "warn", sub: heartbeatAge < 120_000 ? "后台维护正常" : "超过 2 分钟未更新" },
+      { label: "运行时长", value: duration(data.uptimeSec), sub: "启动于 " + datetime(loadedAt - data.uptimeSec * 1000) },
+      { label: "内存", value: String(Math.round(data.memory.rss / MB)), unit: "MB", sub: "堆已用 " + Math.round(data.memory.heapUsed / MB) + " MB" },
+      { label: "版本", value: data.version, sub: data.revision ? "构建 " + data.revision.slice(0, 7) : "本地构建" },
+    ];
+  });
+
+  const counts = $derived.by((): StatItem[] => {
+    if (!data) return [];
+    const c = data.counts;
+    return [
+      { label: "会话", value: compact(c.chats), href: "#/memory" },
+      { label: "消息", value: compact(c.messages) },
+      { label: "记忆", value: compact(c.memories), href: "#/memory" },
+      { label: "定时任务", value: compact(c.jobs), href: "#/automation" },
+      { label: "模型供应商", value: compact(c.providers), href: "#/models" },
+    ];
+  });
+
+  const usageStats = $derived.by((): StatItem[] => {
+    if (!usage) return [];
+    return [
+      { label: "调用次数", value: compact(usage.calls), sub: usage.fallbackCalls ? "其中 " + compact(usage.fallbackCalls) + " 次走备用线路" : "全部走主线路" },
+      { label: "Token", value: compact(usage.inputTokens + usage.outputTokens), sub: "输入 " + compact(usage.inputTokens) + "，输出 " + compact(usage.outputTokens) },
+      { label: "缓存命中", value: compact(usage.cachedTokens), sub: "占输入 " + percent(usage.cachedTokens, usage.inputTokens) },
+      { label: "失败率", value: percent(usage.failures, usage.calls), sub: "平均延迟 " + ms(usage.latencyMs) },
+    ];
+  });
 </script>
 
-<header class="page-head">
-  <div>
-    <h1>状态</h1>
-    <p>运行状况、模型用量与备用线路。每 30 秒自动刷新。</p>
-  </div>
-  <button class="btn sm" type="button" onclick={load} disabled={refreshing}>
-    <span class:spin={refreshing}><Icon name="refresh" size={14} /></span>刷新
-  </button>
-</header>
+<PageHeader title="状态" description="机器人运行情况、模型用量与备用线路，每 30 秒自动刷新。">
+  {#snippet actions()}
+    {#if loadedAt}<span class="updated">更新于 {relative(loadedAt, now)}</span>{/if}
+    <button class="btn icon" type="button" onclick={load} disabled={refreshing} title="立即刷新" aria-label="立即刷新">
+      <span class:spin={refreshing}><Icon name="refresh" size={15} /></span>
+    </button>
+  {/snippet}
+</PageHeader>
 
 {#if error && !data}
-  <div class="notice danger"><Icon name="alert" /><span>{error}</span></div>
+  <Notice tone="danger">{error}</Notice>
 {:else if !data}
-  <div class="loading">正在加载…</div>
+  <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
 {:else}
-  <div class="statusbar">
-    <div class="cell">
-      <span class="k">机器人</span>
-      <span class="v">
-        {#if data.polling === null}<span class="dot off"></span>未知
-        {:else if data.polling}<span class="dot ok"></span>在线
-        {:else}<span class="dot warn"></span>未接收消息{/if}
-      </span>
-    </div>
-    <div class="cell"><span class="k">运行时长</span><span class="v">{duration(data.uptimeSec)}</span></div>
-    <div class="cell">
-      <span class="k">内存 RSS / Heap</span>
-      <span class="v mono">{bytes(data.memory.rss)} / {bytes(data.memory.heapUsed)}</span>
-    </div>
-    <div class="cell"><span class="k">版本</span><span class="v mono">{data.version}{#if data.revision}<span class="muted">&nbsp;{data.revision.slice(0, 7)}</span>{/if}</span></div>
-    <div class="cell">
-      <span class="k">心跳</span>
-      <span class="v">
-        {#if heartbeatAge === null}<span class="dot off"></span>—
-        {:else}<span class="dot {heartbeatAge < 120_000 ? 'ok' : 'warn'}"></span>{relative(data.heartbeatAt, now)}{/if}
-      </span>
-    </div>
-    <div class="cell">
-      <span class="k">数据</span>
-      <span class="counts">
-        <span class="nowrap"><b>{compact(data.counts.chats)}</b> 会话</span><span class="sep">·</span>
-        <span class="nowrap"><b>{compact(data.counts.messages)}</b> 消息</span><span class="sep">·</span>
-        <span class="nowrap"><b>{compact(data.counts.memories)}</b> 记忆</span><span class="sep">·</span>
-        <span class="nowrap"><b>{compact(data.counts.jobs)}</b> 任务</span><span class="sep">·</span>
-        <span class="nowrap"><b>{compact(data.counts.providers)}</b> 供应商</span>
-      </span>
-    </div>
+  {#if error}<Notice tone="warn">刷新失败，显示的是 {relative(loadedAt, now)} 的数据：{error}</Notice>{/if}
+  <div class="card">
+    <Stats items={health} />
+    <Stats items={counts} compact />
   </div>
 
-  <section class="section">
-    <div class="section-head">
-      <div>
-        <h2>用量</h2>
-        <p class="desc">按{range === "24h" ? "小时" : "天"}统计的 LLM 调用（UTC 分桶）。</p>
-      </div>
-      <div class="toolbar">
-        <Segmented label="指标" value={metric} onchange={(v) => (metric = v)} options={[{ value: "tokens", label: "Token" }, { value: "calls", label: "调用次数" }]} />
-        <Segmented label="时间范围" value={range} onchange={(v) => (range = v)} options={[{ value: "24h", label: "24h" }, { value: "7d", label: "7d" }, { value: "30d", label: "30d" }]} />
-      </div>
-    </div>
-    <div class="panel">
-      {#if usage}
-        <div class="metrics">
-          <div class="metric"><div class="k">调用次数</div><div class="v">{compact(usage.calls)}</div></div>
-          <div class="metric"><div class="k">输入 / 输出 Token</div><div class="v">{compact(usage.inputTokens)}<small>/ {compact(usage.outputTokens)}</small></div></div>
-          <div class="metric"><div class="k">缓存命中 Token</div><div class="v">{compact(usage.cachedTokens)}</div></div>
-          <div class="metric"><div class="k">失败率 · 平均延迟</div><div class="v">{failRate}<small>· {ms(usage.latencyMs)}</small></div></div>
-        </div>
-      {/if}
-      <BarChart {points} unit={metric === "tokens" ? "tokens" : "次"} />
-      <div class="table-wrap">
+  <Section title="用量" description="按{range === '24h' ? '小时' : '天'}统计的模型调用，日期按 UTC 划分。">
+    {#snippet actions()}
+      <Segmented label="指标" value={metric} onchange={(v) => (metric = v)} options={[{ value: "tokens", label: "Token" }, { value: "calls", label: "调用次数" }]} />
+      <Segmented label="时间范围" value={range} onchange={(v) => (range = v)} options={(["24h", "7d", "30d"] as Range[]).map((value) => ({ value, label: RANGE_LABEL[value] }))} />
+    {/snippet}
+    <div class="card">
+      <Stats items={usageStats} />
+      <div class="card-band"><span>{metric === "tokens" ? "Token 用量" : "调用次数"}，最近 {RANGE_LABEL[range]}</span></div>
+      <BarChart {points} unit={metric === "tokens" ? "tokens" : "次"} empty="最近 {RANGE_LABEL[range]}没有模型调用" />
+      <div class="table-scroll">
         <table class="table">
           <thead>
             <tr>
               <th>模型</th>
-              <th class="right">调用</th>
-              <th class="right">失败</th>
-              <th class="right">输入</th>
-              <th class="right">输出</th>
-              <th class="right">缓存</th>
-              <th class="right">平均延迟</th>
+              <th class="num">调用</th>
+              <th class="num">失败</th>
+              <th class="num">输入</th>
+              <th class="num">输出</th>
+              <th class="num">缓存命中</th>
+              <th class="num">平均延迟</th>
             </tr>
           </thead>
           <tbody>
             {#each byModel as row (row.providerId + "/" + row.modelId)}
               <tr>
-                <td><span class="mono"><span class="muted">{row.providerId} /</span> {row.modelId}</span></td>
+                <td><span class="model-name"><span class="provider">{row.providerId}</span><span class="cell-title">{row.modelId}</span></span></td>
                 <td class="num">{compact(row.calls)}</td>
-                <td class="num" class:danger-text={row.failures > 0}>{row.failures}</td>
+                <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
                 <td class="num">{compact(row.inputTokens)}</td>
                 <td class="num">{compact(row.outputTokens)}</td>
-                <td class="num">{compact(row.cachedTokens)}</td>
+                <td class="num" class:muted-zero={row.cachedTokens === 0}>{row.cachedTokens ? compact(row.cachedTokens) : "—"}</td>
                 <td class="num">{ms(row.latencyMs)}</td>
               </tr>
             {:else}
-              <tr><td colspan="7"><Empty title="这段时间没有模型调用" /></td></tr>
+              <tr><td class="empty-cell" colspan="7"><Empty icon="chart" title="没有模型调用" hint="最近 {RANGE_LABEL[range]}内没有记录。" /></td></tr>
             {/each}
           </tbody>
         </table>
       </div>
     </div>
-  </section>
+  </Section>
 
-  <section class="section">
-    <div class="section-head"><h2>备用线路与冷却</h2></div>
-    <div class="panel">
-      <div class="strip">
-        {#if data.fallback}
-          <span class="item"><span class="k">备用模式</span>{fallbackMode[data.fallback.mode] ?? data.fallback.mode}</span>
-          <span class="item">
-            <span class="k">当前备用</span>
-            {#if data.fallback.modelId}
-              <span class="dot ok"></span><span class="mono">{data.fallback.providerId} / {data.fallback.modelId}</span>
-            {:else}<span class="dot off"></span><span class="muted">未选定</span>{/if}
-          </span>
-          {#if data.fallback.checkedAt}<span class="item"><span class="k">上次检查</span>{relative(data.fallback.checkedAt, now)}</span>{/if}
-        {:else}
-          <span class="item"><span class="dot off"></span><span class="muted">未启用备用线路</span></span>
+  <Section title="备用线路" description="主模型连续失败时自动切换到备用模型，失败的线路会冷却一段时间。">
+    <div class="card">
+      <dl class="kv">
+        <dt>切换方式</dt>
+        <dd>{#if data.fallback}<Badge tone={data.fallback.mode === "off" ? "neutral" : "accent"}>{MODE[data.fallback.mode] ?? data.fallback.mode}</Badge>{:else}<Badge>未启用</Badge>{/if}</dd>
+        <dt>当前备用</dt>
+        <dd>
+          {#if data.fallback?.modelId}
+            <span class="dot ok"></span><span class="model-name"><span class="provider">{data.fallback.providerId}</span><span>{data.fallback.modelId}</span></span>
+          {:else}<span class="fg-3">未选定</span>{/if}
+        </dd>
+        {#if data.fallback?.backups.length}
+          <dt>候选模型</dt>
+          <dd>{#each data.fallback.backups as b (b.providerId + "/" + b.modelId)}<Badge mono>{b.providerId}/{b.modelId}</Badge>{/each}</dd>
         {/if}
-        <span class="item">
-          <span class="k">冷却中</span>
-          {#if cooling.length === 0}<span class="muted">无</span>
-          {:else}
-            {#each cooling as c (c.target)}
-              <span class="item"><span class="dot warn"></span><span class="mono">{c.target}</span><span class="muted small">{relative(c.until, now)}恢复</span></span>
-            {/each}
-          {/if}
-        </span>
-      </div>
-      {#if data.fallback?.note}<div class="panel-foot">{data.fallback.note}</div>{/if}
+        <dt>上次检查</dt>
+        <dd>{#if data.fallback?.checkedAt}<span title={datetime(data.fallback.checkedAt)}>{relative(data.fallback.checkedAt, now)}</span>{:else}<span class="fg-3">—</span>{/if}</dd>
+        <dt>冷却中</dt>
+        <dd>
+          {#each cooling as c (c.target)}
+            <Badge tone="warn" title={"预计 " + datetime(c.until) + " 恢复"}><span class="mono">{c.target}</span>{relative(c.until, now)}恢复</Badge>
+          {:else}<span class="fg-3">没有冷却中的线路</span>{/each}
+        </dd>
+      </dl>
+      {#if data.fallback?.note}<div class="card-footer"><Icon name="info" size={14} />{data.fallback.note}</div>{/if}
     </div>
-  </section>
+  </Section>
 {/if}
