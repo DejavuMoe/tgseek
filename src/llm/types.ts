@@ -13,9 +13,23 @@ export interface LlmToolCall {
   providerData?: Record<string, unknown>;
 }
 
+export type LlmImageMime = "image/jpeg" | "image/png" | "image/webp";
+export type LlmTextPart = { type: "text"; text: string };
+export type LlmImagePart = { type: "image"; mimeType: LlmImageMime; base64: string };
+export type LlmContentPart = LlmTextPart | LlmImagePart;
+
+export function userPartsOf(content: string | LlmContentPart[]): LlmContentPart[] {
+  return typeof content === "string" ? [{ type: "text", text: content }] : content;
+}
+
+export function messageTextOf(content: string | LlmContentPart[]): string {
+  if (typeof content === "string") return content;
+  return content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+}
+
 export type LlmMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string | LlmContentPart[] }
   | {
       role: "assistant";
       content: string;
