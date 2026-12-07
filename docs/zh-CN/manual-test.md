@@ -217,6 +217,7 @@
 | # | 操作 | 预期 |
 | --- | --- | --- |
 | 16.1 | 在 `.env` 配置 `SECRET_ENCRYPTION_KEY`，主人私聊存入只读 GitHub PAT 并限定 `github-security-watch` | 加密落库，`sys_secret_manage list` 只回元数据；⚠️ 明文绝不出现在日志、数据库或对话回复中 |
+| 16.1a | 凭据库里没有 GitHub 凭据时，对机器人说「帮我启用 GitHub 每日情报与安全巡检」 | 机器人调用 `job_manage action=templates`，说明这是模板，并指引到管理后台「系统 → 凭据保险箱」添加 `github_pat` 类型凭据；不会让你在聊天里发 token |
 | 16.2 | 创建 `github-security-watch` 定时任务并立即执行 | 输出全分页 Star 变化表、覆盖缺口与 Dependabot 四态研判；底部「导出 Markdown / 立即重跑」按钮点击时实时复验权限 |
 | 16.3 | 使用无效 Token 或断开上游后重跑一次 | `task_runs` 记失败记录、发送简短失败通知，且**保留**上一次成功的 `task_states` 基线 |
 

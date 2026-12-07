@@ -838,6 +838,23 @@ export const githubSecurityWatch: PlaybookDefinition<GithubWatchParams, GithubWa
   paramsSchema: GithubWatchParams,
   stateSchema: GithubWatchState,
   secretParams: ["secretName"],
+  setup: {
+    defaultCron: "0 9 * * *",
+    secrets: [
+      {
+        param: "secretName",
+        kind: "github_pat",
+        label: "GitHub 只读 Token",
+        hint: "建议用 fine-grained PAT，只授予 Metadata、Contents、Issues、Pull requests、Dependabot alerts、Code scanning alerts、Secret scanning alerts 的只读权限。",
+      },
+    ],
+    fields: {
+      owner: { label: "GitHub 用户或组织", placeholder: "octocat", hint: "巡检这个账号下的全部仓库" },
+      secretName: { label: "GitHub 只读 Token" },
+      excludeRepos: { label: "排除的仓库", placeholder: "owner/name", hint: "每行一个，可留空" },
+      timeZone: { label: "报告时区", placeholder: "Asia/Taipei" },
+    },
+  },
   collect,
   analyze: (ctx, collected) => analyze(ctx, collected),
   render,

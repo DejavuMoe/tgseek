@@ -286,6 +286,7 @@ async function main(): Promise<void> {
       repos.plugins.upsert(id, enabled, cfg);
     },
     jobs: scheduler,
+    timeZone: config.timeZone,
     previewJob: createPlaybookPreview(playbookRunnerDeps),
     playbooks,
     secrets,

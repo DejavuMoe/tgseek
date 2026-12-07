@@ -201,6 +201,15 @@ Playbooks run as `kind="playbook"` scheduled jobs (15-minute execution cap) in t
 
 Built-in playbooks: `github-security-watch` and `http-json-watch`.
 
+### 9.4 Task Templates (`src/playbooks/templates.ts`)
+
+A registered playbook is a **template**, not a job: enabling it only makes it available. A job is created from it with `job_manage action=create kind=playbook` or from the Web Admin.
+
+* **Template metadata**: `PlaybookDefinition.setup` declares `defaultCron`, the vault credentials it needs (`secrets: [{ param, kind, label, hint, optional? }]`) and the user-facing form fields (`fields`, keyed by `paramsSchema` keys). Field types come from `z.toJSONSchema(paramsSchema)`.
+* **Readiness**: `describeTemplate(def, vault)` returns fields, credential candidates (stored secrets authorized for the template, matching `kind` first), `ready`, and `missing` hints that point to the Web Admin vault. The chat tool never asks users to paste tokens into Telegram.
+* **Chat path**: `job_manage action=templates` lists templates; credential names are only shown to the owner. On `create`, the owner's lone authorized credential is bound automatically and a missing schedule falls back to `defaultCron`; several candidates require an explicit `secretName`.
+* **Web Admin path**: `GET /api/playbooks` returns the template descriptions; `POST /api/jobs` (`{ playbookId, title?, cron, targetChatId, params }`) creates a playbook job as the owner. Both paths share `validateTemplateParams` (schema, owner-only secret binding, secret existence and authorization) plus cron minimum-gap and job-cap checks.
+
 ---
 
 ## 10. Tiered Memory v3 & Embedded Web Admin (Phase 6)

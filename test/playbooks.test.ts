@@ -707,7 +707,7 @@ describe("job_manage playbook jobs", () => {
     expect(updated.data.changed.join()).toContain("Playbook 参数已更新");
     expect(w.repos.jobs.get(job.id)!.params).toMatchObject({ excludeRepos: ["xjetry/weir", "DejavuMoe/old"], timeZone: "Asia/Taipei" });
 
-    expect((await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { maxAnalysisIterations: 99 } })).content).toContain("playbookParams 无效");
+    expect((await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { maxAnalysisIterations: 99 } })).content).toContain("参数无效");
     expect((await w.manage(owner, { action: "update", jobId: job.id, playbookId: HTTP_JSON_WATCH_ID })).content).toContain("Playbook 不能修改");
     expect((await w.manage(owner, { action: "update", jobId: job.id, hours: 3 })).content).toContain("不适用于 playbook");
     expect((await w.manage(owner, { action: "run_now", jobId: job.id })).isError).toBe(false);
@@ -716,7 +716,7 @@ describe("job_manage playbook jobs", () => {
     // Errors: unknown playbook, bad params, unknown secret, secret not allowed for the playbook, missing playbookId.
     expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: "nope", cron: "0 9 * * *" })).content).toContain("找不到 Playbook");
     expect((await w.manage(owner, { action: "create", kind: "playbook", cron: "0 9 * * *" })).content).toContain("需要 playbookId");
-    expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "x" }, cron: "0 9 * * *" })).content).toContain("playbookParams 无效");
+    expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "-bad-" }, cron: "0 9 * * *" })).content).toContain("参数无效");
     expect(
       (await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "x", secretName: "missing_one" }, cron: "0 9 * * *" })).content,
     ).toContain("不存在");
@@ -726,6 +726,51 @@ describe("job_manage playbook jobs", () => {
     expect(
       (await w.manage(owner, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: { url: "https://example.com/a.json" }, cron: "*/2 * * * *" })).content,
     ).toContain("太频繁");
+  });
+
+  test("templates action reports fields, credentials and readiness", async () => {
+    const w = jobWorld();
+    const owner = w.ctxFor(OWNER_ID, ["chat", "mod", "task", "acl", "system"], OWNER_DM);
+    const listed = await w.manage(owner, { action: "templates" });
+    expect(listed.isError).toBe(false);
+    const gh = listed.data.templates.find((t: { id: string }) => t.id === GITHUB_SECURITY_WATCH_ID);
+    expect(gh).toMatchObject({ ready: true, defaultCron: "0 9 * * *" });
+    expect(gh.credentials).toEqual([{ param: "secretName", label: "GitHub 只读 Token", kind: "github_pat", optional: false, available: ["github_ro"] }]);
+    expect(gh.fields.map((f: { key: string }) => f.key)).toEqual(["owner", "secretName", "excludeRepos", "timeZone"]);
+    expect(gh.fields[0]).toMatchObject({ key: "owner", required: true, type: "text" });
+    expect(gh.fields[2]).toMatchObject({ key: "excludeRepos", required: false, type: "list" });
+    const http = listed.data.templates.find((t: { id: string }) => t.id === HTTP_JSON_WATCH_ID);
+    expect(http.credentials[0]).toMatchObject({ optional: true });
+    expect(listed.data.note).toContain("模板不是任务");
+
+    // Non-owners never see credential names.
+    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
+    const member = await w.manage(w.ctxFor(7, ["chat", "task"]), { action: "templates" });
+    expect(JSON.stringify(member.data)).not.toContain("github_ro");
+
+    // No authorized credential: not ready, and the hint points at the admin console.
+    w.vault.delete("github_ro");
+    const missing = (await w.manage(owner, { action: "templates" })).data.templates.find((t: { id: string }) => t.id === GITHUB_SECURITY_WATCH_ID);
+    expect(missing.ready).toBe(false);
+    expect(missing.missing[0]).toContain("凭据保险箱");
+    expect(missing.missing[0]).toContain("github_pat");
+    const refused = await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "DejavuMoe" } });
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toContain("凭据保险箱");
+  });
+
+  test("owner create binds a lone credential and falls back to the template's cron", async () => {
+    const w = jobWorld();
+    const owner = w.ctxFor(OWNER_ID, ["chat", "mod", "task", "acl", "system"], OWNER_DM);
+    const created = await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "DejavuMoe" } });
+    expect(created.isError).toBe(false);
+    expect(w.repos.jobs.get(created.data.job.id)).toMatchObject({ cronExpr: "0 9 * * *", params: { owner: "DejavuMoe", secretName: "github_ro" } });
+
+    // Two candidates: the owner must choose.
+    w.vault.set({ name: "github_ro2", kind: "github_pat", value: "ghp_secondTokenValue1234567890", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
+    const ambiguous = await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "DejavuMoe" } });
+    expect(ambiguous.isError).toBe(true);
+    expect(ambiguous.content).toContain("github_ro2");
   });
 
   test("non-owners may create playbook jobs with task, but never bind or edit secrets", async () => {
