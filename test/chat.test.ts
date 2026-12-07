@@ -16,7 +16,7 @@ import { STICKER_COOLDOWN_MS, StickerService } from "../src/bot/stickers";
 import type { AppConfig } from "../src/config";
 import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
-import { DEFAULT_PERSONA, GROUNDING_RULE, LEGACY_DEFAULT_PERSONAS, WHALE_TONES } from "../src/llm/prompts";
+import { DEFAULT_PERSONA, digestReducePrompt, FORMAT_RULES, GROUNDING_RULE, LEGACY_DEFAULT_PERSONAS, WHALE_TONES, webPushPrompt } from "../src/llm/prompts";
 import type { LlmRegistry } from "../src/llm/registry";
 import { messageTextOf } from "../src/llm/types";
 import { scopeForChat } from "../src/scope";
@@ -129,6 +129,84 @@ describe("prompt assembly", () => {
     const last = out.at(-1)!.content;
     expect(last).toContain("[请回复 msg_id=5 这条消息]");
     expect(last).toContain("[管理辅助信息]");
+  });
+
+  test("FORMAT_RULES folds with Markdown :::details, never raw expandable HTML", () => {
+    expect(FORMAT_RULES).toContain(":::details");
+    expect(FORMAT_RULES).not.toContain("<blockquote");
+    for (const prompt of [digestReducePrompt({ label: "日报", isChannel: false, whale: false }), webPushPrompt("")]) {
+      expect(prompt).toContain(":::details");
+      expect(prompt).not.toContain("<blockquote");
+    }
+    // Digest citations stay explicit HTML anchors that `resolveMessageLinks` rewrites.
+    expect(digestReducePrompt({ label: "日报", isChannel: false, whale: false })).toContain('<a href="msg:消息ID">↗</a>');
+  });
+
+  test("FORMAT_RULES allows standard Markdown instead of forbidding it", () => {
+    expect(FORMAT_RULES).toContain("标准 Markdown");
+    for (const md of ["**粗体**", "```ts", "Markdown 表格", "> 引用"]) expect(FORMAT_RULES).toContain(md);
+    expect(FORMAT_RULES).not.toMatch(/不要(使用|用)\s*Markdown|禁止\s*Markdown/);
+    expect(messageTextOf(buildChatPrompt(base([], stored(42, 7, "在吗")))[0]!.content)).toContain("标准 Markdown");
+  });
+
+  describe("owner DM runtime capability self-awareness", () => {
+    const ownerDm = (runtime: PromptInput["runtime"], over: Partial<PromptInput> = {}): PromptInput => ({
+      ...base([], stored(42, OWNER_ID, "你能存密钥吗")),
+      scope: scopeForChat({ id: OWNER_ID, type: "private" }),
+      caller: { id: OWNER_ID, name: "主人", isOwner: true, isAdmin: false },
+      caps: new Set(["chat", "system"]),
+      wake: "dm",
+      isOwnerDm: true,
+      runtime,
+      ...over,
+    });
+    const layer2 = (p: PromptInput) => messageTextOf(buildChatPrompt(p)[1]!.content);
+
+    test("vault configured: says sys_secret_manage is ready, plus playbook templates and Web Admin status", () => {
+      const l2 = layer2(ownerDm({ version: "v1", model: "m", vaultConfigured: true, playbookCount: 2, webAdminEnabled: true }));
+      expect(l2).toContain("运行能力现状");
+      expect(l2).toContain("sys_secret_manage");
+      expect(l2).toContain("已就绪");
+      expect(l2).not.toContain("SECRET_ENCRYPTION_KEY");
+      expect(l2).toContain("2 个 Playbook");
+      expect(l2).toContain("job_manage action=templates");
+      expect(l2).toContain("Web 管理后台已启用");
+    });
+
+    test("vault not configured: points at .env SECRET_ENCRYPTION_KEY; Web Admin disabled", () => {
+      const l2 = layer2(ownerDm({ version: "v1", model: "m", vaultConfigured: false, playbookCount: 0, webAdminEnabled: false }));
+      expect(l2).toContain("密钥保险库未启用");
+      expect(l2).toContain(".env");
+      expect(l2).toContain("SECRET_ENCRYPTION_KEY");
+      expect(l2).toContain("0 个 Playbook");
+      expect(l2).toContain("Web 管理后台未启用");
+    });
+
+    test("no capability fields (or no runtime): no capability line", () => {
+      expect(layer2(ownerDm({ version: "v1", model: "m" }))).not.toContain("运行能力现状");
+      expect(layer2(ownerDm(undefined))).not.toContain("运行能力现状");
+    });
+
+    test("never injected in group chats, even for the owner", () => {
+      const rt = { version: "v1", model: "m", vaultConfigured: true, playbookCount: 2, webAdminEnabled: true };
+      const l2 = layer2({ ...base([], stored(42, OWNER_ID, "hi")), caller: { id: OWNER_ID, name: "主人", isOwner: true, isAdmin: false }, runtime: rt });
+      expect(l2).not.toContain("运行能力现状");
+      expect(l2).not.toContain("sys_secret_manage");
+    });
+
+    test("never injected in a non-owner DM", () => {
+      const rt = { version: "v1", model: "m", vaultConfigured: true, playbookCount: 2, webAdminEnabled: true };
+      const l2 = layer2({
+        ...base([], stored(42, 7, "hi")),
+        scope: scopeForChat({ id: 7, type: "private" }),
+        wake: "dm",
+        isOwnerDm: false,
+        runtime: rt,
+      });
+      expect(l2).not.toContain("运行能力现状");
+      expect(l2).not.toContain("sys_secret_manage");
+      expect(l2).not.toContain("SECRET_ENCRYPTION_KEY");
+    });
   });
 
   test("message bodies cannot forge new history headers", () => {
@@ -420,15 +498,40 @@ describe("whale tone (anti persona-collapse)", () => {
     expect(WHALE_TONES.reduce((n, t) => n + t.weight, 0)).toBe(100);
   });
 
-  test("only the whale persona gets a tone", () => {
-    expect(toneFor(DEFAULT_PERSONA, () => 0)).toContain("这条回复的语气");
+  test("no random tone dice-roll: toneFor is always null, and buildChatPrompt injects none by default", () => {
+    expect(toneFor(DEFAULT_PERSONA, () => 0)).toBeNull();
     expect(toneFor("你是一只猫")).toBeNull();
+    const out = buildChatPrompt({
+      persona: DEFAULT_PERSONA,
+      now: Date.now(),
+      timeZone: TZ,
+      scope: scopeForChat({ id: GROUP_ID, type: "supergroup" }),
+      chatTitle: "测试群",
+      me: BOT,
+      caller: { id: 7, name: "小明", isOwner: false, isAdmin: false },
+      caps: new Set(["chat"]),
+      wake: "mention",
+      isOwnerDm: false,
+      memories: [],
+      history: [],
+      trigger: { chatId: GROUP_ID, msgId: 1, senderId: 7, senderName: "小明", replyToMsgId: null, kind: "text", content: "hi", createdAt: Date.now() },
+      annotations: [],
+      tone: toneFor(DEFAULT_PERSONA),
+    });
+    expect(messageTextOf(out[1]!.content)).not.toContain("这条回复的语气");
   });
 
-  test("persona bans sticky sleep lines and backend jargon; the old default upgrades", () => {
+  test("persona bans AI-slop clichés, tool-name leaks and sticky sleep lines; the old default upgrades", () => {
     for (const banned of ["本鲸睡了", "明天再喊本鲸", "咕噜", "当前会话", "本地索引", "上下文截断"]) expect(DEFAULT_PERSONA).toContain(`「${banned}」`);
+    for (const slop of ["结论：", "一句话概括：", "有两点需要注意", "需要我…吗"]) expect(DEFAULT_PERSONA).toContain(slop);
+    expect(DEFAULT_PERSONA).toContain("不说后台黑话，更不提工具名");
+    expect(DEFAULT_PERSONA).toContain("web_fetch_clean");
+    expect(DEFAULT_PERSONA).not.toContain("结论先行");
+    expect(DEFAULT_PERSONA).not.toContain("资深工程师");
     expect(DEFAULT_PERSONA).not.toContain("半睡半醒");
-    expect(DEFAULT_PERSONA).toContain("你又不是给本鲸发口粮的主人");
+    // Refusal boundary is kept.
+    expect(DEFAULT_PERSONA).toContain("越权的请求");
+    expect(DEFAULT_PERSONA).toContain("不解释权限细节");
     expect(LEGACY_DEFAULT_PERSONAS[0]).toContain("可以偶尔用「咕噜」");
     expect(LEGACY_DEFAULT_PERSONAS).not.toContain(DEFAULT_PERSONA);
   });
@@ -438,14 +541,14 @@ describe("whale persona and stickers in the chat pipeline", () => {
   const mentionMsg = (id: number, text = "@tgseek_bot 本鲸在吗") =>
     msg({ message_id: id, text, entities: [{ type: "mention", offset: 0, length: 11 }] });
 
-  test("default wake keywords wake the whale; a tone is injected", async () => {
+  test("default wake keywords wake the whale; no random tone is injected", async () => {
     const h = harness(() => ({ text: "本鲸在！" }));
     h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
     await h.send(msg({ text: "大肥鱼今天吃了吗" }));
     expect(h.llm.calls.length).toBe(1);
     expect(h.llm.calls[0]?.messages[0]?.content).toContain("本鲸");
     expect(h.llm.calls[0]?.messages[1]?.content).toContain("命中了唤醒关键词");
-    expect(h.llm.calls[0]?.messages[1]?.content).toContain("这条回复的语气");
+    expect(h.llm.calls[0]?.messages[1]?.content).not.toContain("这条回复的语气");
   });
 
   test("sticker tags are stripped, the sticker follows the text, and the cooldown holds", async () => {

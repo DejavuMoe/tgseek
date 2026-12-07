@@ -38,6 +38,19 @@ describe("digest helpers", () => {
     const html = '• A <a href="msg:5">↗</a> • B <a href="msg:#99">↗</a> • C <a href=\'msg:6\'>原文</a>';
     expect(resolveMessageLinks(html, -100123, new Set([5]))).toBe('• A <a href="https://t.me/c/123/5">↗</a> • B  • C 原文');
   });
+
+  test("Markdown msg: citations are resolved too; unknown ids lose the link", () => {
+    const md = "• A [↗](msg:5) • B [↗](msg:#99) • C [原文](msg:6) • D [详情](msg:5)";
+    expect(resolveMessageLinks(md, -100123, new Set([5]))).toBe("• A [↗](https://t.me/c/123/5) • B  • C 原文 • D [详情](https://t.me/c/123/5)");
+    expect(resolveMessageLinks("• A [↗](msg:5)", -4321, new Set([5]))).toBe("• A ");
+  });
+
+  test("a Markdown msg: citation never reaches Telegram as a msg: link", async () => {
+    const llm = new FakeLlm(() => ({ text: "• 大家在聊天 [↗](msg:3) [假的](msg:777)\n:::details 详情\n**闲聊** [↗](msg:3)\n:::" }));
+    const r = await new DigestService(seed(10), llm, TZ, silentLog, () => BOT.id).generate({ sourceChatId: GROUP_ID, hours: 24, sessionKey: "s", now: NOW });
+    expect(r.html).not.toContain("msg:");
+    expect(r.html).toContain("假的");
+  });
 });
 
 describe("DigestService", () => {
