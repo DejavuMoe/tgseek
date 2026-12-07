@@ -2,62 +2,82 @@
   import { compact } from "../lib/format";
 
   interface Point { label: string; full: string; value: number; sub: string }
-  let { points, unit }: { points: Point[]; unit: string } = $props();
+  let { points, unit, empty = "这段时间没有数据" }: { points: Point[]; unit: string; empty?: string } = $props();
 
-  let boxW = $state(832);
-  const W = $derived(Math.max(boxW - 32, 200));
-  const H = 180;
+  const PAD_X = 20;
+  const H = 200;
   const PAD_L = 44;
-  const PAD_B = 22;
-  const PAD_T = 6;
+  const PAD_B = 24;
+  const PAD_T = 8;
+  const MAX_BAR = 24;
+  const RADIUS = 4;
 
+  let boxW = $state(800);
   let hover = $state<number | null>(null);
 
-  const max = $derived(Math.max(1, ...points.map((p) => p.value)));
+  const W = $derived(Math.max(boxW - PAD_X * 2, 240));
+  const max = $derived(Math.max(0, ...points.map((p) => p.value)));
+  const total = $derived(points.reduce((sum, p) => sum + p.value, 0));
+
+  /** Smallest "nice" step (1/2/2.5/5 × 10ⁿ) that covers the max in at most 4 intervals. */
   const ticks = $derived.by(() => {
-    const raw = max / 3;
-    const mag = 10 ** Math.floor(Math.log10(raw));
-    const norm = raw / mag;
-    const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
-    return [0, step, step * 2, step * 3];
+    if (max <= 0) return [0, 1, 2, 3, 4];
+    const rough = max / 4;
+    const mag = 10 ** Math.floor(Math.log10(rough));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= rough) ?? 10 * mag;
+    const count = Math.max(1, Math.ceil(max / step));
+    return Array.from({ length: count + 1 }, (_, i) => i * step);
   });
-  const top = $derived(ticks[3] ?? max);
-  const plotW = $derived(Math.max(W - PAD_L, 100));
+  const top = $derived(ticks[ticks.length - 1] || 1);
+  const plotW = $derived(W - PAD_L);
   const plotH = H - PAD_B - PAD_T;
   const slot = $derived(plotW / Math.max(points.length, 1));
-  const barW = $derived(Math.max(2, Math.min(28, slot * 0.62)));
-  const labelEvery = $derived(Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(plotW / 64)))));
-  const total = $derived(points.reduce((sum, p) => sum + p.value, 0));
-  const active = $derived(hover === null ? null : points[hover] ?? null);
-
+  const barW = $derived(Math.max(2, Math.min(MAX_BAR, slot - Math.max(2, slot * 0.4))));
+  const labelEvery = $derived(Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(plotW / 72)))));
   const y = (v: number) => PAD_T + plotH - (v / top) * plotH;
+  const base = PAD_T + plotH;
+
+  /** A column with a rounded data-end and a square baseline. */
+  function bar(x: number, h: number): string {
+    const r = Math.min(RADIUS, h, barW / 2);
+    const t = base - h;
+    return `M${x},${base}V${t + r}Q${x},${t} ${x + r},${t}H${x + barW - r}Q${x + barW},${t} ${x + barW},${t + r}V${base}Z`;
+  }
+
+  /** The tooltip sits right of the hovered column, or left of it when the card edge is too close. */
+  const flip = (i: number) => PAD_X + slot * (points.length - i - 0.5) < 200;
 </script>
 
-<div class="chart" class:dimmed={hover !== null} bind:clientWidth={boxW}>
-  <div class="chart-readout">
-    {#if active}
-      <span>{active.full}</span>
-      <span><b>{compact(active.value)}</b> {unit}<span class="sep">·</span>{active.sub}</span>
-    {:else}
-      <span>共 {points.length} 个区间</span>
-      <span>合计 <b>{compact(total)}</b> {unit}</span>
-    {/if}
-  </div>
-  <svg viewBox="0 0 {W} {H}" role="img" aria-label="用量趋势" onmouseleave={() => (hover = null)}>
-    {#each ticks as tick (tick)}
-      <line class="grid" x1={PAD_L} x2={W} y1={y(tick)} y2={y(tick)} />
-      <text class="axis" x={PAD_L - 8} y={y(tick) + 3} text-anchor="end">{compact(tick)}</text>
+<div class="chart" class:hovering={hover !== null} bind:clientWidth={boxW}>
+  <svg viewBox="0 0 {W} {H}" role="img" aria-label="用量趋势：合计 {compact(total)} {unit}">
+    {#each ticks as tick, i (tick)}
+      <line class={i === 0 ? "baseline" : "grid"} x1={PAD_L} x2={W} y1={y(tick)} y2={y(tick)} />
+      <text class="tick" x={PAD_L - 10} y={y(tick) + 4} text-anchor="end">{compact(tick)}</text>
     {/each}
     {#each points as point, i (point.full)}
       {@const x = PAD_L + slot * i + (slot - barW) / 2}
-      {@const h = Math.max(point.value > 0 ? 1 : 0, (point.value / top) * plotH)}
-      <rect class="bar" class:on={hover === i} x={x} y={PAD_T + plotH - h} width={barW} height={h} rx="1.5" />
-      <rect class="hit" x={PAD_L + slot * i} y={PAD_T} width={slot} height={plotH} role="presentation" onmouseenter={() => (hover = i)}>
-        <title>{point.full}：{compact(point.value)} {unit}</title>
-      </rect>
+      {@const h = point.value > 0 ? Math.max(2, (point.value / top) * plotH) : 0}
+      {#if hover === i}<rect class="band" x={PAD_L + slot * i} y={PAD_T} width={slot} height={plotH} />{/if}
+      {#if h > 0}<path class="bar" class:on={hover === i} d={bar(x, h)} />{/if}
       {#if i % labelEvery === 0}
-        <text class="axis" x={PAD_L + slot * i + slot / 2} y={H - 6} text-anchor="middle">{point.label}</text>
+        <text class="tick" x={PAD_L + slot * i + slot / 2} y={H - 4} text-anchor="middle">{point.label}</text>
       {/if}
     {/each}
   </svg>
+  {#if max === 0}<div class="chart-empty">{empty}</div>{/if}
+  <!-- Hover columns are HTML laid over the plot (offsets mirror PAD_* in .chart-cols), so the tooltip
+       is positioned by classes alone: the CSP forbids inline styles. -->
+  <div class="chart-cols" role="presentation" onmouseleave={() => (hover = null)}>
+    {#each points as point, i (point.full)}
+      <div class="chart-col" role="presentation" onmouseenter={() => (hover = i)}>
+        {#if hover === i}
+          <div class="chart-tip" class:flip={flip(i)} aria-hidden="true">
+            <div class="tip-label">{point.full}</div>
+            <div><span class="tip-value">{compact(point.value)}</span> {unit}</div>
+            <div class="tip-label">{point.sub}</div>
+          </div>
+        {/if}
+      </div>
+    {/each}
+  </div>
 </div>

@@ -17,9 +17,16 @@ export function duration(sec: number): string {
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  if (d) return d + "天 " + h + "小时";
-  if (h) return h + "小时 " + m + "分";
-  return Math.max(m, 0) + "分";
+  if (d) return d + " 天 " + h + " 小时";
+  if (h) return h + " 小时 " + m + " 分";
+  return Math.max(m, 1) + " 分钟";
+}
+
+/** Share of a whole as a short percentage ("61%", "0.4%"). */
+export function percent(part: number, whole: number): string {
+  if (!whole) return "0%";
+  const v = (part / whole) * 100;
+  return (v >= 10 || v === 0 ? Math.round(v) : v.toFixed(1)) + "%";
 }
 
 export function ms(n: number | null | undefined): string {

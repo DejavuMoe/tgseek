@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Badge from "../../components/Badge.svelte";
   import { api, errorText } from "../../lib/api";
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
@@ -34,22 +35,23 @@
   }
 </script>
 
-<div class="ws-head">
-  <div>
+<div class="workspace-header">
+  <div class="stack">
     <h2>全局人设</h2>
-    <div class="sub"><span>机器人在所有会话中的基础性格与说话方式</span></div>
+    <span class="cell-sub">机器人在所有会话里的基础性格与说话方式。</span>
   </div>
 </div>
-<div class="ws-body">
+<div class="workspace-body">
   {#if error}<p class="form-error">{error}</p>{/if}
   <textarea class="textarea persona" bind:value={text} disabled={!loaded} maxlength="32000" aria-label="全局人设" spellcheck="false"></textarea>
-  <div class="ws-foot">
-    <span class="small muted nowrap">
-      {#if dirty}<span class="dot warn"></span> 有未保存的修改<span class="sep">·</span>{/if}<span class="num">{text.length.toLocaleString()} / 32,000</span> 字符
-    </span>
-    <div class="toolbar">
-      <button class="btn" type="button" disabled={!dirty || busy} onclick={reset}>重置未保存</button>
-      <button class="btn primary" type="button" disabled={!dirty || busy || !text.trim()} onclick={save}>{busy ? "保存中…" : "保存人设"}</button>
-    </div>
+</div>
+<div class="workspace-footer">
+  <span class="row cell-sub">
+    {#if dirty}<Badge tone="warn" dot>未保存</Badge>{/if}
+    <span class="tnum">{text.length.toLocaleString()} / 32,000 字</span>
+  </span>
+  <div class="btn-group">
+    <button class="btn" type="button" disabled={!dirty || busy} onclick={reset}>放弃修改</button>
+    <button class="btn primary" type="button" disabled={!dirty || busy || !text.trim()} onclick={save}>{busy ? "保存中…" : "保存人设"}</button>
   </div>
 </div>

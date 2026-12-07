@@ -73,7 +73,17 @@ export interface TaskRun {
   id: string; startedAt: number; finishedAt: number; status: "success" | "failed" | "skipped";
   summary: string; coverageGaps: Array<{ area?: string; reason?: string }>; error: string | null;
 }
-export interface Playbook { id: string; title: string; description: string }
+export interface TemplateField {
+  key: string; label: string; type: "text" | "url" | "list" | "number" | "boolean" | "secret"; required: boolean;
+  hint?: string; placeholder?: string; default?: unknown; min?: number; max?: number;
+}
+export interface TemplateSecret {
+  param: string; kind: string; label: string; hint: string; optional: boolean; candidates: string[];
+}
+export interface Playbook {
+  id: string; title: string; description: string; defaultCron: string;
+  fields: TemplateField[]; secrets: TemplateSecret[]; ready: boolean; missing: string[];
+}
 export interface PluginView {
   id: string; name: string; enabled: boolean; active: boolean;
   config?: { polling?: boolean; runner?: boolean; disabled?: string[] };
