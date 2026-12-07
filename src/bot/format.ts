@@ -1,3 +1,5 @@
+import { compileTelegramMarkdown } from "../format/telegram-renderer";
+
 /**
  * Telegram HTML pipeline (§7.5): sanitize model output to the tag whitelist,
  * split long messages into independently valid chunks, and degrade to plain
@@ -36,7 +38,7 @@ function safeFromCodePoint(cp: number): string {
 }
 
 /** Escapes text while keeping entities Telegram understands (&lt; &gt; &amp; &quot; and numeric). */
-function escapeTextKeepingEntities(text: string): string {
+export function escapeTextKeepingEntities(text: string): string {
   return text
     .replace(/&(?!(?:lt|gt|amp|quot|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -54,29 +56,8 @@ export function htmlToPlain(html: string): string {
 // ---------------------------------------------------------------------------
 // Light Markdown -> HTML conversion (models occasionally ignore instructions)
 
-const PROTECTED_RE = /<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>/gi;
-
-function convertMarkdownSegment(text: string): string {
-  return text
-    .replace(/`([^`\n]+)`/g, (_m, code: string) => `<code>${escapeHtml(code)}</code>`)
-    .replace(/\*\*([^*\n]+?)\*\*/g, "<b>$1</b>")
-    .replace(/^#{1,6}[ \t]+(.+)$/gm, "<b>$1</b>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>');
-}
-
 export function markdownToHtml(input: string): string {
-  // Fenced code blocks first: their content is raw code and must be escaped.
-  const fenced = input.replace(/```([\w+#.-]*)[ \t]*\n?([\s\S]*?)```/g, (_m, lang: string, code: string) => {
-    const cls = lang ? ` class="language-${lang}"` : "";
-    return `<pre><code${cls}>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`;
-  });
-  let out = "";
-  let last = 0;
-  for (const match of fenced.matchAll(PROTECTED_RE)) {
-    out += convertMarkdownSegment(fenced.slice(last, match.index)) + match[0];
-    last = match.index + match[0].length;
-  }
-  return out + convertMarkdownSegment(fenced.slice(last));
+  return compileTelegramMarkdown(input).html;
 }
 
 // ---------------------------------------------------------------------------
@@ -129,12 +110,24 @@ function normalizeTag(closing: boolean, rawName: string, rawAttrs: string): Toke
       : null;
   }
   if (closing) {
-    return SIMPLE_TAGS.has(name) || name === "a" || name === "code" || name === "blockquote"
+    return SIMPLE_TAGS.has(name) || name === "a" || name === "code" || name === "blockquote" || name === "tg-time" || name === "tg-emoji"
       ? { kind: "close", name }
       : null;
   }
   if (SIMPLE_TAGS.has(name)) return { kind: "open", tag: { name, raw: `<${name}>` } };
   const attrs = parseAttrs(rawAttrs);
+  if (name === "tg-time") {
+    const unix = attrs.get("unix") ?? "";
+    const format = attrs.get("format");
+    if (!/^-?\d+$/.test(unix) || !Number.isSafeInteger(Number(unix)) ||
+        (format !== undefined && !/^[rwdDtT]{1,6}$/.test(format))) return null;
+    return { kind: "open", tag: { name, raw: '<tg-time unix="' + unix + '"' + (format ? ' format="' + format + '"' : "") + ">" } };
+  }
+  if (name === "tg-emoji") {
+    const id = attrs.get("emoji-id") ?? "";
+    if (!/^\d{1,20}$/.test(id)) return null;
+    return { kind: "open", tag: { name, raw: '<tg-emoji emoji-id="' + id + '">' } };
+  }
   if (name === "a") {
     const href = attrs.get("href")?.trim() ?? "";
     if (!/^(https?:\/\/|tg:\/\/|mailto:)/i.test(href) || href.length > MAX_HREF) return null;
@@ -169,7 +162,7 @@ function tokenize(input: string): Token[] {
       /^h[1-6]$/.test(lower) ||
       lower in ALIASES ||
       SIMPLE_TAGS.has(lower) ||
-      ["a", "code", "blockquote", "span"].includes(lower);
+      ["a", "code", "blockquote", "span", "tg-time", "tg-emoji"].includes(lower);
     if (!known) {
       tokens.push({ kind: "text", value: full });
       continue;
@@ -187,13 +180,13 @@ function tokenize(input: string): Token[] {
  * closed. Tags inside `<code>`/`<pre>` (other than `<pre><code>`) become text.
  */
 export function sanitizeHtml(input: string, opts: { markdown?: boolean } = {}): string {
-  const source = opts.markdown === false ? input : markdownToHtml(input);
+  if (opts.markdown !== false) return markdownToHtml(input);
   const stack: OpenTag[] = [];
   let out = "";
   const inCode = () => stack.some((t) => t.name === "code");
   const inPre = () => stack.some((t) => t.name === "pre");
 
-  for (const tok of tokenize(source)) {
+  for (const tok of tokenize(input)) {
     switch (tok.kind) {
       case "text":
         out += escapeTextKeepingEntities(tok.value);
@@ -282,11 +275,13 @@ function sanitizedAtoms(html: string, maxAtom: number): Atom[] {
     }
   };
   let last = 0;
-  for (const m of html.matchAll(/<(\/?)([a-z-]+)((?:\s[^<>]*)?)>/g)) {
+  for (const m of html.matchAll(/<(tg-time|tg-emoji)\s[^<>]*>[\s\S]*?<\/\1>|<(\/?)([a-z-]+)(?:\s[^<>]*)?>/g)) {
     if (m.index > last) pushText(html.slice(last, m.index));
     last = m.index + m[0].length;
-    if (m[1] === "/") atoms.push({ html: m[0], close: m[2], breakScore: 0 });
-    else atoms.push({ html: m[0], open: { name: m[2] ?? "", raw: m[0] }, breakScore: 0 });
+    if (m[1]) {
+      atoms.push({ html: m[0], breakScore: 0 });
+    } else if (m[2] === "/") atoms.push({ html: m[0], close: m[3], breakScore: 0 });
+    else atoms.push({ html: m[0], open: { name: m[3] ?? "", raw: m[0] }, breakScore: 0 });
   }
   if (last < html.length) pushText(html.slice(last));
   // Promote a line break followed by an empty line to a paragraph break.
@@ -308,9 +303,10 @@ function closers(stack: readonly OpenTag[]): string {
  * preferring paragraph, then line, then word boundaries. Tags open at a cut
  * are closed at the end of one chunk and reopened at the start of the next.
  */
-export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
-  if (html.length <= limit) return html.trim() ? [html] : [];
-  const atoms = sanitizedAtoms(html, Math.floor(limit / 4));
+export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT, countVisible = false): string[] {
+  const length = countVisible ? (value: string) => htmlToPlain(value).length : (value: string) => value.length;
+  if (length(html) <= limit) return html.trim() ? [html] : [];
+  const atoms = sanitizedAtoms(html, Math.max(12, Math.floor(limit / 4)));
   const chunks: string[] = [];
   let stack: OpenTag[] = [];
   let i = 0;
@@ -318,6 +314,7 @@ export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
   while (i < atoms.length) {
     const prefix = stack.map((t) => t.raw).join("");
     let body = "";
+    let bodySize = 0;
     let sim = [...stack];
     // Latest fitting cut per break quality (index = breakScore).
     const bestByScore: Array<Cut | undefined> = [];
@@ -332,7 +329,9 @@ export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
         if (idx >= 0) nextStack.splice(idx, 1);
       }
       const nextBody = body + atom.html;
-      if (prefix.length + nextBody.length + closers(nextStack).length > limit) break;
+      const nextSize = bodySize + length(atom.html);
+      if (nextSize + (countVisible ? 0 : prefix.length + closers(nextStack).length) > limit) break;
+      bodySize = nextSize;
       body = nextBody;
       sim = nextStack;
       lastFit = { end: j, body, stack: [...sim] };
@@ -343,13 +342,17 @@ export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
     for (const score of [3, 2, 1]) {
       if (pick) break;
       const cut = bestByScore[score];
-      if (cut && prefix.length + cut.body.length >= limit * 0.3) pick = cut;
+      if (cut && length(prefix + cut.body) >= limit * 0.3) pick = cut;
     }
     if (!pick && lastFit) pick = lastFit;
     if (!pick) {
-      // Pathological nesting depth: the reopened prefix alone leaves no room.
-      // Emit the atom as plain text so the loop always makes progress.
       const atom = atoms[i] as Atom;
+      // An oversized atomic entity keeps its fallback text instead of splitting the entity.
+      if (!atom.open && !atom.close && atom.html.startsWith("<tg-")) {
+        atoms.splice(i, 1, ...sanitizedAtoms(escapeHtml(htmlToPlain(atom.html)), Math.max(12, Math.floor(limit / 4))));
+        continue;
+      }
+      // Pathological nesting depth: the reopened prefix alone leaves no room.
       pick = { end: i, body: atom.open || atom.close ? "" : atom.html, stack: [...stack] };
     }
     const chunk = prefix + pick.body + closers(pick.stack);

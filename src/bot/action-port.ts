@@ -6,9 +6,11 @@ import type {
   ReplyParameters,
 } from "grammy/types";
 import type { Repos } from "../db/repo";
+import { compileTelegramMarkdown } from "../format/telegram-renderer";
+import type { TableOptions } from "../format/table";
 import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
-import { htmlToPlain, isParseEntitiesError, prepareHtmlChunks, splitPlain } from "./format";
+import { extractWhaleStickers, htmlToPlain, isParseEntitiesError, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain } from "./format";
 
 /** The subset of the Bot API the bot uses; narrowed so tests can provide a fake. */
 export type TelegramApi = Pick<
@@ -31,7 +33,7 @@ export type TelegramApi = Pick<
   | "sendSticker"
   | "sendDocument"
   | "setChatPermissions"
->;
+> & Partial<Pick<Api, "sendPhoto" | "sendMediaGroup" | "sendMessageDraft">>;
 
 export interface SendOptions {
   replyTo?: number;
@@ -47,6 +49,18 @@ export interface BotIdentity {
   id: number;
   name: string;
   username: string;
+}
+
+export interface RichMarkdownOptions extends SendOptions, TableOptions {
+  /** Set a filename to upload the full table when the renderer folds it. */
+  markdownAttachment?: string;
+}
+
+export interface SendDraftOptions {
+  threadId?: number;
+  canStop?: boolean;
+  keepOnStop?: boolean;
+  signal?: AbortSignal;
 }
 
 /** Bot API caps `deleteMessages` at 100 ids per call. */
@@ -80,7 +94,22 @@ export class TelegramActionPort {
    * chunk as plain text if Telegram rejects its entities. Returns message ids.
    */
   async sendHtml(chatId: number, html: string, opts: SendOptions = {}): Promise<number[]> {
-    const chunks = prepareHtmlChunks(this.scrub(chatId, html));
+    return this.sendHtmlChunks(chatId, prepareHtmlChunks(this.scrub(chatId, html)), opts);
+  }
+
+  async sendRichMarkdown(chatId: number, markdown: string, opts: RichMarkdownOptions = {}): Promise<number[]> {
+    const clean = extractWhaleStickers(this.scrub(chatId, markdown)).text;
+    const { html, suggestedMarkdownAttachment } = compileTelegramMarkdown(clean, opts);
+    const ids = await this.sendHtmlChunks(chatId, splitHtml(sanitizeHtml(this.scrub(chatId, html), { markdown: false })), opts);
+    if (opts.markdownAttachment && suggestedMarkdownAttachment) {
+      ids.push(await this.sendDocumentBuffer(chatId, opts.markdownAttachment, suggestedMarkdownAttachment, undefined, {
+        threadId: opts.threadId, replyTo: opts.replyTo,
+      }));
+    }
+    return ids;
+  }
+
+  private async sendHtmlChunks(chatId: number, chunks: string[], opts: SendOptions): Promise<number[]> {
     const ids: number[] = [];
     for (const [i, chunk] of chunks.entries()) {
       const first = i === 0;
@@ -100,6 +129,89 @@ export class TelegramActionPort {
       }
     }
     return ids;
+  }
+
+  async sendPhoto(chatId: number, photo: string | InputFile, opts: Omit<SendOptions, "linkPreview"> & { caption?: string } = {}): Promise<number[]> {
+    if (!this.api.sendPhoto) throw new Error("sendPhoto unavailable");
+    const [caption, ...overflow] = this.captionChunks(chatId, opts.caption);
+    const params = this.sendParams(opts, true);
+    let msg;
+    try {
+      msg = await this.api.sendPhoto(chatId, photo, { ...params, caption, parse_mode: caption ? "HTML" : undefined });
+    } catch (err) {
+      if (!caption || !isParseEntitiesError(err)) throw err;
+      msg = await this.api.sendPhoto(chatId, photo, { ...params, caption: htmlToPlain(caption) });
+    }
+    if (opts.record !== false) this.recordOutgoing(chatId, msg.message_id, caption ?? "[图片]", opts.replyTo, false, "media", opts.threadId);
+    const ids = await this.sendHtmlChunks(chatId, overflow, { ...opts, replyTo: undefined, replyMarkup: undefined });
+    return [msg.message_id, ...ids];
+  }
+
+  async sendMediaGroup(
+    chatId: number,
+    media: Parameters<Api["sendMediaGroup"]>[1],
+    opts: Omit<SendOptions, "linkPreview" | "replyMarkup"> = {},
+  ): Promise<number[]> {
+    if (!this.api.sendMediaGroup) throw new Error("sendMediaGroup unavailable");
+    const overflow: string[] = [];
+    const items = media.map((item) => {
+      const [caption, ...rest] = this.captionChunks(chatId, item.caption);
+      overflow.push(...rest);
+      return { ...item, caption, caption_entities: undefined, parse_mode: caption ? "HTML" as const : undefined };
+    });
+    const params = this.sendParams(opts, true);
+    let messages;
+    try {
+      // Caption normalization preserves the album's original media kinds.
+      messages = await this.api.sendMediaGroup(chatId, items as typeof media, params);
+    } catch (err) {
+      if (!isParseEntitiesError(err)) throw err;
+      messages = await this.api.sendMediaGroup(chatId, items.map((item) => ({
+        ...item, caption: item.caption ? htmlToPlain(item.caption) : undefined, parse_mode: undefined,
+      })) as typeof media, params);
+    }
+    if (opts.record !== false) {
+      for (const [i, msg] of messages.entries()) {
+        this.recordOutgoing(chatId, msg.message_id, items[i]?.caption ?? "[媒体]", opts.replyTo, false, "media", opts.threadId);
+      }
+    }
+    const ids = await this.sendHtmlChunks(chatId, overflow, { ...opts, replyTo: undefined });
+    return [...messages.map((msg) => msg.message_id), ...ids];
+  }
+
+  private captionChunks(chatId: number, caption?: string): string[] {
+    if (!caption) return [];
+    const html = sanitizeHtml(extractWhaleStickers(this.scrub(chatId, caption)).text);
+    return splitHtml(html, 1024, true);
+  }
+
+  /** Returns false when this server or conversation does not support draft previews. */
+  async sendDraft(chatId: number, draftId: number, html: string, opts: SendDraftOptions = {}): Promise<boolean> {
+    if (!this.api.sendMessageDraft) return false;
+    const clean = extractWhaleStickers(this.scrub(chatId, html)).text.replace(/<\/?[a-z][^<>]*$/i, "");
+    const chunk = splitHtml(sanitizeHtml(clean, { markdown: false }))[0] ?? "";
+    const params = {
+      message_thread_id: opts.threadId,
+      can_stop: opts.canStop,
+      keep_on_stop: opts.keepOnStop,
+    };
+    // grammY's Node declaration uses the abort-controller polyfill signal type.
+    const signal = opts.signal as Parameters<NonNullable<TelegramApi["sendMessageDraft"]>>[4];
+    try {
+      try {
+        return await this.api.sendMessageDraft(chatId, draftId, chunk, { ...params, parse_mode: "HTML" }, signal);
+      } catch (err) {
+        if (opts.signal?.aborted || !isParseEntitiesError(err)) throw err;
+        return await this.api.sendMessageDraft(chatId, draftId, htmlToPlain(chunk), params, signal);
+      }
+    } catch (err) {
+      const e = err as { error_code?: number; description?: string; message?: string } | undefined;
+      if (e?.error_code === 404 || (e?.error_code === 400 &&
+        /unknown method|method not found|not supported|unsupported|only (?:available |allowed )?(?:in|for) private|can(?:not|'t) send (?:a )?(?:message )?draft to this chat/i.test(
+          (e.description ?? "") + " " + (e.message ?? ""),
+        ))) return false;
+      throw err;
+    }
   }
 
   async sendPlain(chatId: number, text: string, opts: SendOptions = {}): Promise<number[]> {
