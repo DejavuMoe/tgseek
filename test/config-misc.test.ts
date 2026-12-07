@@ -165,7 +165,7 @@ describe("quiet hours", () => {
 });
 
 describe("runner housekeeping", () => {
-  test("runs once per local day after 04:00 and purges old messages", () => {
+  test("runs once per local day after 04:00 and purges old messages and playbook runs", () => {
     const repos = freshRepos();
     const runner = new Runner({
       repos,
@@ -178,8 +178,12 @@ describe("runner housekeeping", () => {
     const now = Date.parse("2026-12-07T05:00:00+08:00");
     repos.messages.upsert({ chatId: -1, msgId: 1, senderId: 1, senderName: "a", replyToMsgId: null, kind: "text", content: "old", createdAt: now - 31 * 86_400_000 });
     repos.messages.upsert({ chatId: -1, msgId: 2, senderId: 1, senderName: "a", replyToMsgId: null, kind: "text", content: "new", createdAt: now - 1000 });
+    const { id: jobId } = repos.jobs.create({ title: "t", scopeKey: "dm:1", jobKind: "playbook", playbookId: "http-json-watch", cronExpr: "0 9 * * *", runAt: null, instructionPrompt: "", allowedTools: [], params: {}, targetChatId: 1, createdBy: 1 });
+    repos.taskStates.recordSkipped({ jobId, startedAt: now - 91 * 86_400_000, finishedAt: now - 91 * 86_400_000, summary: "old" });
+    repos.taskStates.recordSkipped({ jobId, startedAt: now - 89 * 86_400_000, finishedAt: now - 89 * 86_400_000, summary: "recent" });
     expect(runner.housekeeping(now)).toBe(true);
     expect(repos.messages.countByChat(-1)).toBe(1);
+    expect(repos.taskStates.listRuns(jobId).map((r) => r.summary)).toEqual(["recent"]);
     expect(runner.housekeeping(now + 3_600_000)).toBe(false);
     // Next day, before 04:00: wait.
     expect(runner.housekeeping(Date.parse("2026-12-08T02:00:00+08:00"))).toBe(false);

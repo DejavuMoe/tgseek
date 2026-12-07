@@ -9,6 +9,8 @@ export const VERIFY_SWEEP_MS = 10_000;
 export const HEARTBEAT_MS = 30_000;
 const HOUSEKEEPING_CHECK_MS = 10 * 60_000;
 export const MESSAGE_RETENTION_MS = 30 * 86_400_000;
+/** Playbook run history (`task_runs`) is kept this long. */
+export const TASK_RUN_RETENTION_MS = 90 * 86_400_000;
 /** Local hour from which the daily cleanup may run (low-traffic window). */
 const HOUSEKEEPING_HOUR = 4;
 
@@ -63,7 +65,7 @@ export class Runner {
     }
   }
 
-  /** Once per local day after 04:00: drop messages and usage older than 30 days, then checkpoint. */
+  /** Once per local day after 04:00: drop messages and usage older than 30 days and playbook runs older than 90, then checkpoint. */
   housekeeping(now = Date.now()): boolean {
     const { repos, timeZone, log } = this.deps;
     const today = localDate(now, timeZone);
@@ -74,10 +76,11 @@ export class Runner {
       const purged = repos.messages.purgeOlderThan(now - MESSAGE_RETENTION_MS);
       const purgedUsage = repos.usage.purgeOlderThan(now - MESSAGE_RETENTION_MS);
       const purgedMemories = repos.memories.purgeExpired(now);
+      const purgedTaskRuns = repos.taskStates.pruneRuns(now - TASK_RUN_RETENTION_MS);
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
       repos.settings.set("last_housekeeping_date", today);
-      log.info("daily housekeeping done", { purgedMessages: purged, purgedUsage, purgedMemories });
+      log.info("daily housekeeping done", { purgedMessages: purged, purgedUsage, purgedMemories, purgedTaskRuns });
       return true;
     } catch (err) {
       log.error("housekeeping failed", { err });

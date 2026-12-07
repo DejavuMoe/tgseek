@@ -10,6 +10,8 @@ import { ACTIVE_CHAT_CHECK_CRON, CRON_OPTIONS, dailyCron } from "./schedule";
 
 /** A run may take at most this long (LLM calls, fetches) before it is aborted. */
 export const JOB_TIMEOUT_MS = 5 * 60_000;
+/** Playbooks page through every repository and may run a 12-round analysis loop. */
+export const PLAYBOOK_TIMEOUT_MS = 15 * 60_000;
 /** Consecutive failures after which a job pauses itself and the owner is told. */
 export const MAX_CONSECUTIVE_FAILURES = 5;
 /** A one-shot job missed while the bot was down still runs if it is at most this late. */
@@ -191,7 +193,8 @@ export class JobScheduler implements JobControl {
     try {
       const job = repos.jobs.get(id);
       if (!job || (!job.enabled && action !== "unlock")) return;
-      const signal = AbortSignal.any([this.deps.shutdown, AbortSignal.timeout(JOB_TIMEOUT_MS)]);
+      const timeout = job.jobKind === "playbook" ? PLAYBOOK_TIMEOUT_MS : JOB_TIMEOUT_MS;
+      const signal = AbortSignal.any([this.deps.shutdown, AbortSignal.timeout(timeout)]);
       const started = this.now();
       let outcome: JobOutcome | null = null;
       let failure: unknown = null;
