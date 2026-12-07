@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **All bot texts are now Telegram rich messages**: `TelegramActionPort` sends every outgoing text with `sendRichMessage` (`rich_message.html` for formatted replies, `rich_message.blocks` paragraphs for plain text), edits with `editMessageText` + `rich_message`, and streams private-chat drafts with `sendRichMessageDraft`. Markup that Telegram rejects is re-sent as plain paragraph blocks. Photos, albums, stickers and documents keep their native media methods.
+
+### Removed
+
+- Link preview controls: rich messages have no link preview cards, so `channel_publish` no longer takes `linkPreview`, and RSS pushes, digests, playbook reports and verification prompts no longer set `link_preview_options`.
+
 ## [v0.2.1] - 2026-12-07
 
 ### Added

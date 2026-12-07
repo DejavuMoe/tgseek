@@ -10,7 +10,7 @@ import { createToolExecutor } from "../src/tools";
 import type { ToolContext, ToolServices } from "../src/tools/types";
 import { TaskTracker } from "../src/util/tasks";
 import type { CleanResult } from "../src/web/fetch";
-import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, RepoJobs, silentLog } from "./helpers";
+import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, RepoJobs, silentLog, richText } from "./helpers";
 
 const TZ = "Asia/Shanghai";
 const GROUP: Scope = scopeForChat({ id: GROUP_ID, type: "supergroup" });
@@ -272,7 +272,7 @@ describe("JobRunner", () => {
     const j = r.job({ params: { hours: 168, sourceChatId: CHANNEL_ID } });
     expect((await r.runner.run(j)).status).toBe("done");
     expect(r.digested[0]).toMatchObject({ sourceChatId: CHANNEL_ID, hours: 168, sessionKey: j.id });
-    expect(r.fake.callsOf("sendMessage")[0]?.args.slice(0, 2)).toEqual([GROUP_ID, "<b>摘要</b>"]);
+    expect(r.fake.callsOf("sendRichMessage")[0]?.args.slice(0, 2)).toEqual([GROUP_ID, { html: "<b>摘要</b>" }]);
     r.setDigest(null);
     expect(await r.runner.run(j)).toEqual({ status: "skipped", detail: "太少" });
     const memberJob = r.job({ createdBy: 7 });
@@ -286,7 +286,7 @@ describe("JobRunner", () => {
     const j = r.job({ jobKind: "web_push", cronExpr: "0 * * * *", params: { urls: [url], maxItems: 2 } });
     expect((await r.runner.run(j)).status).toBe("done");
     expect(r.llm.calls[0]?.messages[1]?.content).toContain("以下是 2 条新内容");
-    const sent = String(r.fake.callsOf("sendMessage")[0]?.args[1]);
+    const sent = richText(r.fake.callsOf("sendRichMessage")[0]?.args[1]);
     expect(sent).toContain('href="https://news.example/n1"');
     expect(sent).not.toContain("evil.example");
     expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(["n1", "n2", "n3", "n4"]);
@@ -315,7 +315,7 @@ describe("JobRunner", () => {
     const locked = r.fake.callsOf("setChatPermissions")[0]!;
     expect(locked.args[1]).toEqual(lockedPermissions({ can_send_messages: true, can_send_photos: false }));
     expect(locked.args[2]).toEqual({ use_independent_chat_permissions: true });
-    expect(String(r.fake.callsOf("sendMessage")[0]?.args[1])).toContain("07:00");
+    expect(richText(r.fake.callsOf("sendRichMessage")[0]?.args[1])).toContain("07:00");
     expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "lock" })).status).toBe("skipped");
 
     // It is 12:00 local: reconcile lifts the curfew and restores the snapshot.
@@ -331,7 +331,7 @@ describe("JobRunner", () => {
     await expect(r.runner.run(j, { action: "lock" })).rejects.toBeInstanceOf(JobPermanentError);
     r.repos.jobs.saveState(j.id, { locked: true, saved: { can_send_messages: true } });
     expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "unlock" })).status).toBe("done");
-    expect(r.fake.callsOf("sendMessage").length).toBe(0);
+    expect(r.fake.callsOf("sendRichMessage").length).toBe(0);
   });
 
   test("active chat speaks only into a quiet group whose last word was not the bot's", async () => {
@@ -353,7 +353,7 @@ describe("JobRunner", () => {
     expect(prompt.messages[1]?.content).toContain("话题偏好：聊游戏");
     expect(prompt.messages.at(-1)?.content).toContain("安静了 5 个小时");
     expect(prompt.messages.at(-1)?.content).toContain("聊天12");
-    expect(r.fake.callsOf("sendMessage")[0]?.args[1]).toBe("周末大家有什么安排？");
+    expect(richText(r.fake.callsOf("sendRichMessage")[0]?.args[1])).toBe("周末大家有什么安排？");
     expect(r.fake.callsOf("sendSticker").length).toBe(1);
     expect((await r.runner.run(j2)).detail).toContain("上一条消息就是机器人发的");
     const hhmm = (ms: number) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
@@ -381,7 +381,7 @@ describe("JobRunner", () => {
     expect(r.llm.calls[0]?.messages[1]?.content).toContain("【定时任务】");
     expect(r.llm.calls[1]?.messages.at(-1)?.content).toContain("不在本任务允许的范围内");
     expect(r.fake.callsOf("restrictChatMember").length).toBe(0);
-    expect(r.fake.callsOf("sendMessage")[0]?.args[1]).toBe("早上好！今天也要好好干饭。");
+    expect(richText(r.fake.callsOf("sendRichMessage")[0]?.args[1])).toBe("早上好！今天也要好好干饭。");
     expect((await r.runner.run(j)).status).toBe("skipped");
   });
 });
@@ -522,9 +522,9 @@ describe("JobScheduler", () => {
     const after = s.repos.jobs.get(job.id)!;
     expect(after.enabled).toBe(false);
     expect(after.lastError).toBe("upstream down");
-    const notice = s.fake.callsOf("sendMessage").at(-1)!;
+    const notice = s.fake.callsOf("sendRichMessage").at(-1)!;
     expect(notice.args[0]).toBe(OWNER_ID);
-    expect(String(notice.args[1])).toContain("已自动暂停");
+    expect(richText(notice.args[1])).toContain("已自动暂停");
     s.scheduler.stop();
   });
 

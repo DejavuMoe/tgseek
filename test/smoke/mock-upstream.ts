@@ -5,10 +5,10 @@
  *   POST /_enqueue        push a Telegram update served by getUpdates
  *   POST /_fail           {"model":"mock-model","status":429} makes that model fail; status 0 clears
  *   GET  /_docs                 documents sent with sendDocument (name, caption, text)
- *   GET  /_count?method=sendMessage&chat_id=1000   count recorded calls (any extra
+ *   GET  /_count?method=sendRichMessage&chat_id=1000   count recorded calls (any extra
  *                         query parameter must match the recorded body field)
  *   GET  /_calls          dump recorded calls
- *   GET  /_texts?chat_id=-100555   texts sent to one chat
+ *   GET  /_texts?chat_id=-100555   texts of the rich messages sent to one chat
  *   GET  /v1/models       OpenCode-style listing: a paid primary and a free fallback
  *   TCP  :1080            SOCKS5 proxy that records CONNECT targets and refuses them
  */
@@ -17,6 +17,13 @@ import net from "node:net";
 type Call = { method: string; body: Record<string, unknown> };
 
 const calls: Call[] = [];
+
+/** Readable text of a sent `rich_message`: its HTML, or its paragraph blocks joined. */
+function richText(rich: unknown): string {
+  const r = (typeof rich === "string" ? JSON.parse(rich) : rich) as { html?: string; blocks?: Array<{ text?: unknown }> } | null;
+  if (typeof r?.html === "string") return r.html.replace(/<br>/g, "\n");
+  return (r?.blocks ?? []).map((b) => String(b.text ?? "")).join("\n\n");
+}
 const updates: Array<Record<string, unknown>> = [];
 const failing = new Map<string, number>();
 
@@ -59,8 +66,8 @@ async function telegram(method: string, body: Record<string, unknown>): Promise<
       while (Date.now() < deadline && !updates.some((u) => Number(u.update_id) >= offset)) await Bun.sleep(50);
       return ok(updates.filter((u) => Number(u.update_id) >= offset));
     }
-    case "sendMessage":
-      return ok({ message_id: nextMessageId++, date: Math.floor(Date.now() / 1000), chat: { id: body.chat_id, type: "private" }, text: body.text });
+    case "sendRichMessage":
+      return ok({ message_id: nextMessageId++, date: Math.floor(Date.now() / 1000), chat: { id: body.chat_id, type: "private" }, rich_message: { blocks: [] } });
     case "getChat":
       return ok({ id: body.chat_id, type: "supergroup", title: "Smoke", permissions: { can_send_messages: true } });
     case "getChatAdministrators":
@@ -186,7 +193,7 @@ Bun.serve({
     }
     if (url.pathname === "/_texts") {
       const chatId = url.searchParams.get("chat_id");
-      return Response.json(calls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === chatId).map((c) => c.body.text));
+      return Response.json(calls.filter((c) => c.method === "sendRichMessage" && String(c.body.chat_id) === chatId).map((c) => richText(c.body.rich_message)));
     }
     if (url.pathname === "/_count") {
       const method = url.searchParams.get("method");

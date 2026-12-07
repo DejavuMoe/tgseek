@@ -22,7 +22,7 @@ import { messageTextOf } from "../src/llm/types";
 import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import { TaskTracker } from "../src/util/tasks";
-import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog, richText } from "./helpers";
 
 const TZ = "Asia/Shanghai";
 
@@ -264,7 +264,7 @@ describe("chat pipeline", () => {
     const h = harness(() => ({ text: "hi" }));
     await h.send(msg({ text: "@tgseek_bot 你好", entities: [{ type: "mention", offset: 0, length: 11 }] }));
     expect(h.llm.calls.length).toBe(0);
-    expect(h.fake.callsOf("sendMessage").length).toBe(0);
+    expect(h.fake.callsOf("sendRichMessage").length).toBe(0);
   });
 
   test("authorized mention gets a threaded HTML reply that is recorded", async () => {
@@ -274,10 +274,10 @@ describe("chat pipeline", () => {
     expect(h.llm.calls.length).toBe(1);
     expect(h.llm.calls[0]?.slot).toBe("chat");
     expect(h.llm.calls[0]?.tools?.map((t) => t.name).sort()).toEqual(["memory_list", "memory_save", "memory_search"]);
-    const sent = h.fake.callsOf("sendMessage")[0]!;
+    const sent = h.fake.callsOf("sendRichMessage")[0]!;
     expect(sent.args[0]).toBe(GROUP_ID);
-    expect(sent.args[1]).toBe("你好呀 <b>朋友</b>");
-    expect(sent.args[2]).toMatchObject({ parse_mode: "HTML", reply_parameters: { message_id: 10 } });
+    expect(sent.args[1]).toEqual({ html: "你好呀 <b>朋友</b>" });
+    expect(sent.args[2]).toMatchObject({ reply_parameters: { message_id: 10 } });
     const recent = h.repos.messages.recent(GROUP_ID);
     expect(recent.at(-1)?.senderId).toBe(BOT.id);
     expect(recent.at(-1)?.content).toBe("你好呀 朋友");
@@ -311,7 +311,7 @@ describe("chat pipeline", () => {
     expect(prompt).toContain("msg_ids=[20,21]");
     expect(h.fake.callsOf("restrictChatMember")[0]?.args[1]).toBe(66);
     expect(h.fake.callsOf("deleteMessages")[0]?.args).toEqual([GROUP_ID, [20, 21]]);
-    expect(String(h.fake.callsOf("sendMessage").at(-1)?.args[1])).toBe("已禁言并删除 2 条广告");
+    expect(richText(h.fake.callsOf("sendRichMessage").at(-1)?.args[1])).toBe("已禁言并删除 2 条广告");
   });
 
   test("owner replies \"post it here\" to a forwarded channel post: the model gets the source chat_id (§7.1.1)", async () => {
@@ -434,24 +434,24 @@ describe("whale persona and stickers in the chat pipeline", () => {
 
     await h.send(mentionMsg(10));
     expect(h.llm.calls[0]?.messages[1]?.content).toContain("可用本鲸贴纸：[s1: 🍚 捧碗讨白饭] [s2: 💢] [s3: 😴]");
-    expect(h.fake.callsOf("sendMessage")[0]?.args[1]).toBe("好嘞~");
+    expect(richText(h.fake.callsOf("sendRichMessage")[0]?.args[1])).toBe("好嘞~");
     const firstSticker = h.fake.callsOf("sendSticker");
     expect(firstSticker.length).toBe(1);
     expect(firstSticker[0]?.args.slice(0, 2)).toEqual([GROUP_ID, "F1"]);
-    const order = h.fake.calls.map((c) => c.method).filter((m) => m === "sendMessage" || m === "sendSticker");
-    expect(order).toEqual(["sendMessage", "sendSticker"]);
+    const order = h.fake.calls.map((c) => c.method).filter((m) => m === "sendRichMessage" || m === "sendSticker");
+    expect(order).toEqual(["sendRichMessage", "sendSticker"]);
 
     // Within 60 s: no index in the prompt, and a stray tag is stripped but not honoured.
     h.clock.now += 10_000;
     await h.send(mentionMsg(11));
     expect(h.llm.calls[1]?.messages[1]?.content).not.toContain("可用本鲸贴纸");
-    expect(h.fake.callsOf("sendMessage")[1]?.args[1]).toBe("又来");
+    expect(richText(h.fake.callsOf("sendRichMessage")[1]?.args[1])).toBe("又来");
     expect(h.fake.callsOf("sendSticker").length).toBe(1);
 
     // After the cooldown a sticker-only reply is sent as a reply to the trigger.
     h.clock.now += STICKER_COOLDOWN_MS;
     await h.send(mentionMsg(12));
-    expect(h.fake.callsOf("sendMessage").length).toBe(2);
+    expect(h.fake.callsOf("sendRichMessage").length).toBe(2);
     const second = h.fake.callsOf("sendSticker")[1]!;
     expect(second.args.slice(0, 2)).toEqual([GROUP_ID, "F2"]);
     expect(second.args[2]).toMatchObject({ reply_parameters: { message_id: 12 } });
@@ -464,10 +464,10 @@ describe("whale persona and stickers in the chat pipeline", () => {
     h.repos.acl.grant(`chat:${GROUP_ID}`, "role", "everyone", ["chat"], OWNER_ID);
     await h.stickers.syncStickerPack();
     await h.send(mentionMsg(10));
-    expect(h.fake.callsOf("sendMessage")[0]?.args[1]).toBe("嗯");
+    expect(richText(h.fake.callsOf("sendRichMessage")[0]?.args[1])).toBe("嗯");
     expect(h.fake.callsOf("sendSticker").length).toBe(0);
 
-    h.fake.handlers.sendMessage = () => {
+    h.fake.handlers.sendRichMessage = () => {
       throw Object.assign(new Error("Forbidden"), { error_code: 403, description: "Forbidden: bot was kicked" });
     };
     await h.send(mentionMsg(11));

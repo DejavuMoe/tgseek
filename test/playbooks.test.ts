@@ -22,7 +22,7 @@ import { SecretsVault } from "../src/secrets";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
 import { isPublicIp } from "../src/web/ssrf";
-import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, RepoJobs, silentLog } from "./helpers";
+import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, RepoJobs, silentLog, richText } from "./helpers";
 
 const allowLocal = (ip: string) => ip === "127.0.0.1" || isPublicIp(ip);
 const ENCRYPTION_KEY = "test-encryption-key-0123456789abcdef";
@@ -309,7 +309,7 @@ const ghParams = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-const sentTexts = (fake: FakeApi) => fake.callsOf("sendMessage").map((c) => String(c.args[1]));
+const sentTexts = (fake: FakeApi) => fake.callsOf("sendRichMessage").map((c) => richText(c.args[1]));
 
 function primeGithub() {
   resetMock();
@@ -389,7 +389,7 @@ describe("github-security-watch", () => {
     expect(JSON.stringify(llm.calls.map((c) => c.messages))).not.toContain(GH_TOKEN);
 
     // Inline buttons under the report.
-    const markup = (w.fake.callsOf("sendMessage")[0]?.args[2] as { reply_markup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } }).reply_markup;
+    const markup = (w.fake.callsOf("sendRichMessage")[0]?.args[2] as { reply_markup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } }).reply_markup;
     expect(markup?.inline_keyboard[0]?.map((b) => b.text)).toEqual(["导出完整 Markdown", "立即重跑"]);
 
     // Committed state.
@@ -539,7 +539,7 @@ describe("github-security-watch", () => {
     const w = world();
     const runner = runnerFor(w, analysisLlm());
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
-    w.fake.handlers.sendMessage = () => {
+    w.fake.handlers.sendRichMessage = () => {
       throw new Error("Forbidden: bot was blocked by the user");
     };
     const res = await runner.run(job);
@@ -555,7 +555,7 @@ describe("github-security-watch", () => {
     const runner = runnerFor(w, analysisLlm());
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     await runner.run(job);
-    const markup = (w.fake.callsOf("sendMessage")[0]?.args[2] as { reply_markup: { inline_keyboard: Array<Array<{ callback_data: string }>> } }).reply_markup;
+    const markup = (w.fake.callsOf("sendRichMessage")[0]?.args[2] as { reply_markup: { inline_keyboard: Array<Array<{ callback_data: string }>> } }).reply_markup;
     const [exportToken, rerunToken] = markup.inline_keyboard[0]!.map((b) => b.callback_data);
     const exportAction = w.actions.get(exportToken!)!;
     expect(exportAction).toMatchObject({ kind: "playbook:export", scopeKey: OWNER_DM.key, requiredCaps: ["task"] });
@@ -608,7 +608,7 @@ describe("http-json-watch", () => {
     const before = w.repos.taskStates.getState(job.id);
     const second = await runner.run(job);
     expect(second.status).toBe("skipped");
-    expect(w.fake.callsOf("sendMessage")).toHaveLength(0);
+    expect(w.fake.callsOf("sendRichMessage")).toHaveLength(0);
     expect(w.repos.taskStates.getState(job.id)).toEqual(before);
     expect(w.repos.taskStates.listRuns(job.id)[0]?.status).toBe("skipped");
 
@@ -634,7 +634,7 @@ describe("http-json-watch", () => {
 
     // A change whose report cannot be delivered is not committed.
     mock.releases = [{ id: 1, name: "v1.0.0", draft: false, published: "2026-12-01" }];
-    w.fake.handlers.sendMessage = () => {
+    w.fake.handlers.sendRichMessage = () => {
       throw new Error("Bad Request: chat not found");
     };
     w.clock.now = T0 + 3 * DAY;
