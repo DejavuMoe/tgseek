@@ -5,7 +5,7 @@ import type { Repos } from "./db/repo";
 import { MODEL_SLOTS, PROTOCOLS, type ModelSlotName, type Protocol } from "./db/repo/providers";
 import { PROVIDER_PRESETS, type ProviderPresetId } from "./llm/presets";
 import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "./llm/prompts";
-import type { Logger } from "./logger";
+import { registerSecret, type Logger } from "./logger";
 import type { DirectAccess } from "./web/fetch";
 import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
 
@@ -59,6 +59,7 @@ function isValidTimeZone(tz: string): boolean {
 const optionalString = z.preprocess(emptyToUndefined, z.string().trim().min(1).optional());
 const optionalUrl = z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional());
 const rateLimit = z.coerce.number().int().nonnegative();
+const adminFlag = z.preprocess(emptyToUndefined, z.stringbool().default(false));
 
 const EnvSchema = z.object({
   TG_BOT_TOKEN: z.string().trim().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "不是合法的 BotFather Token"),
@@ -77,6 +78,12 @@ const EnvSchema = z.object({
   RATE_LIMIT_USER_PER_MIN: z.preprocess(emptyToUndefined, rateLimit.default(8)),
   DATA_DIR: z.preprocess(emptyToUndefined, z.string().default("/data")),
   SECRET_ENCRYPTION_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  ADMIN_WEB_ENABLED: adminFlag,
+  ADMIN_WEB_BIND: z.preprocess(emptyToUndefined, z.string().trim().min(1).default("127.0.0.1")),
+  ADMIN_WEB_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(65535).default(8787)),
+  ADMIN_WEB_TRUST_PROXY_BIND: adminFlag,
+  ADMIN_AUTH_TOKEN: optionalString,
+  ADMIN_PASSWORD_HASH: optionalString,
   TZ: z.preprocess(
     emptyToUndefined,
     z.string().default("Asia/Shanghai").refine(isValidTimeZone, "不是合法的 IANA 时区"),
@@ -104,6 +111,7 @@ export interface AppConfig {
   dataDir: string;
   dbPath: string;
   secrets: { encryptionKey?: string };
+  adminWeb: AdminWebConfig;
   timeZone: string;
   logLevel: "debug" | "info" | "warn" | "error";
   /** Self-hosted Bot API server root (defaults to https://api.telegram.org). */
@@ -129,6 +137,15 @@ export interface AppConfig {
   };
 }
 
+export interface AdminWebConfig {
+  enabled: boolean;
+  bind: string;
+  port: number;
+  trustProxyBind: boolean;
+  authToken?: string;
+  passwordHash?: string;
+}
+
 export class ConfigError extends Error {
   override name = "ConfigError";
 }
@@ -140,6 +157,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new ConfigError(`环境变量校验失败：\n  ${issues.join("\n  ")}`);
   }
   const e = parsed.data;
+  registerSecret(e.ADMIN_AUTH_TOKEN);
+  registerSecret(e.ADMIN_PASSWORD_HASH);
   let proxy: ProxySetting | undefined;
   try {
     proxy = e.WEB_PROXY ? parseProxyUrl(e.WEB_PROXY) : undefined;
@@ -158,6 +177,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     dataDir: e.DATA_DIR,
     dbPath: join(e.DATA_DIR, "bot.sqlite"),
     secrets: { encryptionKey: e.SECRET_ENCRYPTION_KEY },
+    adminWeb: {
+      enabled: e.ADMIN_WEB_ENABLED,
+      bind: e.ADMIN_WEB_BIND,
+      port: e.ADMIN_WEB_PORT,
+      trustProxyBind: e.ADMIN_WEB_TRUST_PROXY_BIND,
+      authToken: e.ADMIN_AUTH_TOKEN,
+      passwordHash: e.ADMIN_PASSWORD_HASH,
+    },
     timeZone: e.TZ,
     logLevel: e.LOG_LEVEL,
     telegramApiRoot: e.TG_API_ROOT?.replace(/\/+$/, ""),
