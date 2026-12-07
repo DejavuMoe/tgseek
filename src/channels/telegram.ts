@@ -52,7 +52,7 @@ export class TelegramChannelPort implements ChannelPort {
       replyTo: optionalId(opts.replyTo, "message id"),
       threadId: optionalId(opts.threadId, "thread id"),
       ...(opts.silent ? { disableNotification: true } : {}),
-      ...(opts.disableLinkPreview ? { linkPreview: { is_disabled: true } } : {}),
+      // Rich messages carry no link preview cards, so `disableLinkPreview` needs no mapping here.
       ...(opts.record === false ? { record: false } : {}),
     };
   }

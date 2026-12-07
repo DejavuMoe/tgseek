@@ -177,6 +177,8 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | 14.2 | Send an image when active slot uses a text-only model | Zero download; bot explains cleanly that the current model does not support images |
 | 14.3 | Ask for a wide table (>20 rows) | Auto-folds details in `<blockquote expandable>` and attaches a full `.md` file |
 | 14.4 | Long reply in Owner DM | Streams draft updates smoothly (or degrades cleanly to `typing`) |
+| 14.5 | Ask for a multi-line reply with bold text, a code block and a quote, in a group and in the Owner DM | Arrives as a rich message: line breaks, code block indentation and formatting render correctly; no raw tags shown |
+| 14.6 | Trigger a join verification and let it time out | The prompt is edited in place to the timeout notice (rich message edit works) |
 
 ---
 

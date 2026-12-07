@@ -10,8 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Multi-Model Provider Catalog & Per-Model Overrides (Schema v10)**: Added additive migration `v10` (`provider_models`), `sys_provider_models` (owner DM), and Web Admin endpoints (`GET/POST/DELETE /api/providers/:id/models`, `DELETE /api/providers/:id`) so multi-model gateways such as `opencode-go` and `openrouter` can pull upstream `/models`, define custom models, and override `protocol`, `baseUrl` (auto-matched for `opencode-go`), and `supportsVision` per model.
 - **Rolling Summary Clear API (`DELETE /api/summaries`)**: Added one-click summary clearing in the Web Admin Console and API so polluted or outdated L1 summaries can be reset cleanly.
-- **Group Thinking Placeholder**: Explicit group mentions/replies now send a temporary `<i>思考中…</i>` placeholder message and edit it in place with the final HTML reply (with automatic fallback to `sendMessage` if editing fails, and automatic deletion on sticker-only/empty replies), complementing private-chat `sendMessageDraft`.
+- **Group Thinking Placeholder**: Explicit group mentions/replies now send a temporary `<i>思考中…</i>` placeholder message and edit it in place with the final rich reply (with automatic fallback to `sendRichMessage` if editing fails, and automatic deletion on sticker-only/empty replies), complementing private-chat `sendRichMessageDraft`.
 - **Sticker Library `delete` Action**: Added `action="delete"` to `sys_sticker_manage` (owner DM) to remove individual stickers or an entire pack from the local SQLite library.
+
+### Changed
+
+- **All bot texts are now Telegram rich messages**: `TelegramActionPort` sends every outgoing text with `sendRichMessage` (`rich_message.html` for formatted replies, `rich_message.blocks` paragraphs for plain text), edits with `editMessageText` + `rich_message`, and streams private-chat drafts with `sendRichMessageDraft`. Markup that Telegram rejects is re-sent as plain paragraph blocks. Photos, albums, stickers and documents keep their native media methods.
 
 ### Fixed
 
@@ -19,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Instruction Following & Action-Hallucination Guard**: Added a deterministic guard in `runAgentLoop` (`looksLikeUnperformedActionClaim`) that intercepts responses claiming completed side-effecting actions when zero tools were called and forces a single corrective retry; tightened execution truthfulness prompts, `mod_kick_ban` (`revokeMessages`), and owner global memory (`scope: "global"`) guidance.
 - **L1 Rolling Summary Hygiene**: Rewrote `ROLLING_SUMMARY_PROMPT` to strictly exclude bot internal configuration, permissions, and capabilities, rewrite concisely in place (no append bloat), and clip cleanly at sentence/line boundaries instead of mid-word truncation.
 - **Sticker Pack Sync Pruning**: `syncStickerPack()` now automatically prunes local stickers from a pack that have been removed from Telegram's sticker set (reporting `removed` in the sync summary, preserving meanings/enabled flags of surviving stickers, and guarding against empty remote responses).
+
+### Removed
+
+- Link preview controls: rich messages have no link preview cards, so `channel_publish` no longer takes `linkPreview`, and RSS pushes, digests, playbook reports and verification prompts no longer set `link_preview_options`.
 
 ## [v0.2.1] - 2026-12-07
 

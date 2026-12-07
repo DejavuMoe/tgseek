@@ -4,7 +4,7 @@ import { HIDDEN, PrivacyGuard } from "../src/privacy";
 import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
-import { freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog, richText } from "./helpers";
 
 const SERVER_V4 = "203.0.113.45";
 const SERVER_V6 = "2a01:4f8:c17:1234::1";
@@ -104,7 +104,7 @@ describe("privacy guard (§6.5)", () => {
     await port.sendPlain(GROUP_ID, `登录 vps.example.org`);
     await port.sendHtml(OWNER_ID, `<b>服务器</b> ${SERVER_V4}`);
     await port.editHtml(GROUP_ID, 1, `改成 ${SERVER_V6}`);
-    const texts = fake.calls.map((c) => String(c.args[c.method === "editMessageText" ? 2 : 1]));
+    const texts = fake.calls.map((c) => richText(c.args[c.method === "editMessageText" ? 2 : 1]));
     expect(texts).toEqual([`<b>服务器</b> ${HIDDEN}`, `登录 ${HIDDEN}`, `<b>服务器</b> ${SERVER_V4}`, `改成 ${HIDDEN}`]);
     // The stored copy (later context for the model) is scrubbed too.
     expect(repos.db.query<{ content: string }, []>("SELECT content FROM messages WHERE chat_id = -100123 ORDER BY msg_id").all().map((r) => r.content)).not.toContain(

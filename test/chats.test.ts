@@ -288,7 +288,7 @@ describe("chat history tools (§8.4)", () => {
     const parsed = JSON.parse(doc.content);
     expect(parsed).toMatchObject({ chat: { chatId: OTHER_GROUP, title: "别的群" }, count: 1, truncated: false });
     expect(parsed.messages[0]).toMatchObject({ sender: "老王", senderId: 8, content: "别的群的秘密" });
-    expect(w.fake.callsOf("sendMessage").filter((c) => c.args[0] === GROUP_ID)).toHaveLength(0);
+    expect(w.fake.callsOf("sendRichMessage").filter((c) => c.args[0] === GROUP_ID)).toHaveLength(0);
   });
 
   test("exports pass the privacy gate like every other outgoing text", async () => {
