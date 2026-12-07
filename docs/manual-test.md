@@ -188,6 +188,7 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | --- | --- | --- |
 | 15.1 | Configure `SECRET_ENCRYPTION_KEY` in `.env`, then in Owner DM save a read-only GitHub PAT scoped to `github-security-watch` | Stored encrypted in SQLite; `sys_secret_manage list` shows metadata only; ⚠️ plaintext never appears in logs, DB, or replies |
 | 15.2 | Create a `github-security-watch` playbook job and trigger it now | Delivers full paginated Star delta table, coverage gaps (if any), and Dependabot triage; bottom buttons (*Export Markdown* / *Re-run*) verify RBAC on click |
+| 15.2a | With no GitHub credential stored, tell the bot "enable the GitHub daily patrol" | Bot calls `job_manage action=templates`, explains it is a template, and points to Web Admin → System → Secrets Vault (kind `github_pat`); it never asks for the token in chat |
 | 15.3 | Trigger a run with an invalid token or unreachable upstream | Records failed `task_runs` row, sends concise failure notice, and **preserves** the previous `task_states` baseline |
 
 ---

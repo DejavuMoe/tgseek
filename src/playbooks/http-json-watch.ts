@@ -268,6 +268,27 @@ export const httpJsonWatch: PlaybookDefinition<HttpJsonWatchParams, HttpJsonWatc
   paramsSchema: HttpJsonWatchParams,
   stateSchema: HttpJsonWatchState,
   secretParams: ["secretName"],
+  setup: {
+    defaultCron: "0 */6 * * *",
+    secrets: [
+      {
+        param: "secretName",
+        kind: "bearer",
+        label: "接口凭据",
+        hint: "只读 Bearer Token；公开接口不需要。",
+        optional: true,
+      },
+    ],
+    fields: {
+      url: { label: "接口地址", placeholder: "https://example.com/api/v1/releases" },
+      title: { label: "报告标题", hint: "可留空" },
+      itemsPath: { label: "条目路径", placeholder: "data.items", hint: "点号路径，留空表示返回值本身就是数组" },
+      idField: { label: "去重字段", placeholder: "id" },
+      watchFields: { label: "关注字段", hint: "每行一个；留空时关注整条记录" },
+      secretName: { label: "接口凭据" },
+      authHeader: { label: "凭据请求头", placeholder: "Authorization", hint: "留空时用 Authorization 并自动加 Bearer 前缀" },
+    },
+  },
   collect,
   analyze: (ctx, collected) => analyze(ctx, collected),
   render,

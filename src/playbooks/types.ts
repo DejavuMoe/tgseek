@@ -51,6 +51,39 @@ export interface PlaybookRender<TState> {
   attachmentName?: string;
 }
 
+/** A vault credential a template needs before a job can be created from it. */
+export interface PlaybookSecretRequirement {
+  /** Param key holding the secret name; must also be listed in `secretParams`. */
+  param: string;
+  /** Suggested `kind` for the stored secret (`github_pat`, `bearer`, …). */
+  kind: string;
+  label: string;
+  /** What the credential is and which permissions it needs. */
+  hint: string;
+  /** The template also runs without it (e.g. a public JSON endpoint). */
+  optional?: boolean;
+}
+
+/** A user-facing param of the template's setup form; advanced params stay out of it. */
+export interface PlaybookSetupField {
+  label: string;
+  hint?: string;
+  placeholder?: string;
+}
+
+/**
+ * Template metadata (§12.3.4): what creating a job from this playbook takes.
+ * Both the chat tool (`job_manage action=templates`) and the Web Admin
+ * "create from template" form are driven by it.
+ */
+export interface PlaybookSetup {
+  /** 5-field cron used when the user gives no schedule. */
+  defaultCron: string;
+  secrets?: readonly PlaybookSecretRequirement[];
+  /** Form fields in display order; keys are `paramsSchema` keys. */
+  fields?: Readonly<Record<string, PlaybookSetupField>>;
+}
+
 /**
  * A three-stage Hybrid Playbook (§12.3.3): deterministic collection, an
  * optional bounded LLM analysis, then deterministic rendering. Throwing from
@@ -67,6 +100,8 @@ export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollec
   stateSchema: z.ZodType<TState>;
   /** Param keys that bind vault secrets: only the owner may set them. */
   secretParams?: readonly string[];
+  /** Template metadata for creating jobs; absent means "params only, daily 09:00". */
+  setup?: PlaybookSetup;
   collect(ctx: PlaybookContext<TParams>, prevState: TState | null): Promise<PlaybookCollectResult<TCollected>>;
   analyze?(ctx: PlaybookContext<TParams>, collected: TCollected, prevState: TState | null): Promise<TAnalysis>;
   render(

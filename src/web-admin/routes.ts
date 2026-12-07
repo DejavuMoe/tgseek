@@ -10,9 +10,11 @@ import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "..
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import type { LlmRegistry } from "../llm/registry";
 import { log, redact, registerSecret } from "../logger";
-import { PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry } from "../playbooks";
+import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
+import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
 import { GRANTABLE_CAPABILITIES, isValidScopeKey, ROLE_SUBJECTS, scopeForChatType } from "../scope";
+import { MAX_JOBS_TOTAL } from "../tools/jobs";
 import { SECRET_NAME_RE, type SecretsVault } from "../secrets/vault";
 import { KeyedSerialQueue } from "../util/tasks";
 
@@ -44,7 +46,9 @@ export interface WebAdminDeps {
   runtimeInfo?: { startedAt: number; isPolling(): boolean; heartbeatAt?(): Promise<number | null> };
   plugins?: Pick<PluginManager, "status" | "enable" | "disable" | "reload" | "configOf">;
   onPluginConfigChange?: (id: string, enabled: boolean, config: Record<string, unknown>) => void | Promise<void>;
-  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun">;
+  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create">>;
+  /** Bot time zone for cron validation of jobs created here. */
+  timeZone?: string;
   previewJob?: (job: ScheduledJob, signal: AbortSignal) => Promise<unknown>;
   playbooks: Pick<PlaybookRegistry, "list">;
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
@@ -311,7 +315,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         });
       }
       case "jobs": return json({ jobs: repos.jobs.list().map((job) => ({ ...job, nextRunAt: jobs.nextRun(job.id) })) });
-      case "playbooks": return json({ playbooks: deps.playbooks.list().map(({ id, title, description }) => ({ id, title, description })) });
+      case "playbooks": return json({ playbooks: deps.playbooks.list().map((def) => describeTemplate(def, secrets)) });
       case "secrets": return json({ configured: secrets.configured, secrets: secrets.list().map(secretMeta) });
     }
   }
@@ -495,6 +499,51 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       throw new ApiError(409, "摘要已更新，请刷新页面后再编辑。");
     }
     return json(summaries.upsert({ ...body, lastMsgId: current.lastMsgId, msgCount: current.msgCount }));
+  }
+
+  if (resource === "jobs" && !id && method === "POST") {
+    const create = available(jobs.create?.bind(jobs));
+    const input = await read(req, z.object({
+      playbookId: name,
+      title: z.string().trim().min(1).max(40).optional(),
+      cron: z.string().trim().min(1).max(100),
+      targetChatId: integer,
+      params: jsonObject,
+    }));
+    const def = found(deps.playbooks.list().find((p) => p.id === input.playbookId), "找不到这个任务模板，或模板已停用。");
+    const chat = found(repos.settings.getChat(input.targetChatId), "机器人还不认识这个会话。");
+    const scope = scopeForChatType(chat.chatId, chat.chatType);
+    if (!scope) throw new ApiError(400, "不支持这种会话类型。");
+    try {
+      if (inspectCron(input.cron, deps.timeZone ?? "UTC").minGapMs < MIN_CRON_GAP_MS) {
+        throw new ApiError(400, `执行太频繁：两次执行至少间隔 ${Math.round(MIN_CRON_GAP_MS / 60_000)} 分钟。`);
+      }
+    } catch (err) {
+      if (err instanceof ScheduleError) throw new ApiError(400, err.message);
+      throw err;
+    }
+    let params: Record<string, unknown>;
+    try {
+      params = validateTemplateParams(def, input.params, { isOwner: true, vault: secrets });
+    } catch (err) {
+      if (err instanceof TemplateError) throw new ApiError(400, err.message);
+      throw err;
+    }
+    if (repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ApiError(409, `启用中的任务已达上限 ${MAX_JOBS_TOTAL} 个。`);
+    const job = create({
+      title: input.title ?? def.title,
+      scopeKey: scope.key,
+      jobKind: "playbook",
+      playbookId: def.id,
+      cronExpr: input.cron,
+      runAt: null,
+      instructionPrompt: "",
+      allowedTools: [],
+      params,
+      targetChatId: chat.chatId,
+      createdBy: deps.ownerId,
+    });
+    return json({ ...job, nextRunAt: jobs.nextRun(job.id) }, { status: 201 });
   }
 
   if (resource === "jobs" && id && action) {

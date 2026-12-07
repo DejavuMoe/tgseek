@@ -242,7 +242,7 @@ tgseek/
     │   ├── resolve.ts            # 会话引用解析：chat_id / @用户名 / t.me 链接 / 名称 → chat_configs 行（§7.6.1）
     │   ├── chats.ts              # chat_lookup / chat_history_query / chat_history_export（§8.4）
     │   ├── tasks.ts              # Phase 2：digest_generate / channel_publish / web_fetch_clean
-    │   └── jobs.ts               # Phase 3：job_manage（创建校验、原地修改、列出、暂停/恢复、删除、立即执行）
+    │   └── jobs.ts               # Phase 3：job_manage（创建校验、原地修改、列出、暂停/恢复、删除、立即执行、列出任务模板）
     ├── scheduler/
     │   ├── runner.ts             # 验证超时扫描（10 秒）、每日清理、心跳
     │   ├── schedule.ts           # cron 校验与频率下限、每日时间窗、本地时间解析
@@ -1242,6 +1242,15 @@ Phase 2 / 3 的自动化覆盖：
    * **影响研判与去重**：对新增或未决安全事项，结合仓库实际 manifest/lockfile 与运行方式，并交叉核对 GitHub Advisory (GHSA)、OSV、CISA KEV、NVD 或维护者公告，强制标注四态结论（**已确认受影响 / 可能受影响 / 已确认不受影响 / 证据不足**）。`state.tracked_items` 保留已解决/已合并/已撤回项状态，避免后续重复制造待办；无重大变化时报告保持简短、不夸大风险。
 2. **`http-json-watch`（通用只读 API 监控）**：
    * 基于同一只读连接器与 `task_states` 底座，通过声明式配置（URL、可选只读凭据名、JSON 路径、主键与对比字段、摘要提示）支持 Forgejo、软件 Release、服务健康等任意只读 JSON 接口监控。
+
+#### 12.3.5 任务模板（`src/playbooks/templates.ts`）
+
+注册后的 Playbook 是**模板**，不是任务：模板启用只代表可以用它创建任务，任务要通过 `job_manage action=create kind=playbook` 或管理后台创建。
+
+* **模板元数据**：`PlaybookDefinition.setup` 声明 `defaultCron`、所需凭据（`secrets: [{ param, kind, label, hint, optional? }]`）和面向用户的表单字段（`fields`，键为 `paramsSchema` 的键）。字段类型由 `z.toJSONSchema(paramsSchema)` 推出。
+* **就绪状态**：`describeTemplate(def, vault)` 返回字段、候选凭据（已授权给该模板的凭据，类型匹配的排前面）、`ready` 与 `missing` 提示；提示指向管理后台的凭据保险箱，不让用户把 token 发到 Telegram。
+* **对话路径**：`job_manage action=templates` 列出模板，凭据名只对主人可见。`create` 时主人只有一条可用凭据会自动绑定，没给时间就用 `defaultCron`；有多条候选时必须显式指定 `secretName`。
+* **管理后台路径**：`GET /api/playbooks` 返回模板描述；`POST /api/jobs`（`{ playbookId, title?, cron, targetChatId, params }`）以主人身份创建 Playbook 任务。两条路径共用 `validateTemplateParams`（参数校验、只有主人能绑定凭据、凭据存在且已授权），并检查 cron 最小间隔和任务总数上限。
 
 ---
 
