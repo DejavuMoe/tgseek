@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **任务模板**：Playbook 现在声明模板元数据（`setup`：默认时间、所需凭据、表单字段）。`job_manage action=templates` 让模型知道有哪些模板、需要什么、凭据是否就绪，用户说「帮我启用 GitHub 巡检」时会得到具体的下一步，而不是「这个任务从未创建过」。
+- **模板接口**：`GET /api/playbooks` 现在返回每个模板的参数字段、候选凭据和就绪状态；`POST /api/jobs` 以主人身份从模板创建 Playbook 任务，参数、凭据、cron 最小间隔和任务上限的校验与对话工具一致。
+
+### 变更
+
+- `job_manage create kind=playbook`：主人只有一条已授权凭据时自动绑定，没给时间时使用模板的默认时间。
+- Playbook 参数错误提示改为 `参数无效：…`（原为 `playbookParams 无效：…`）。
+
 ## [v0.2.2] - 2026-12-07
 
 ### 新增
