@@ -1,0 +1,41 @@
+import { z } from "zod";
+import { SECRET_NAME_RE, SecretVaultError, type SecretsVault } from "../secrets/vault";
+import { defineTool, ToolError } from "./types";
+
+const SecretName = z.string().regex(SECRET_NAME_RE);
+const Schema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("set"),
+    name: SecretName,
+    kind: z.string().trim().min(1),
+    value: z.string().min(1),
+    allowedPlaybooks: z.array(z.string().min(1)),
+  }),
+  z.object({ action: z.literal("list") }),
+  z.object({ action: z.literal("delete"), name: SecretName }),
+]);
+
+export function createSecretManageTool(vault: SecretsVault) {
+  return defineTool({
+    name: "sys_secret_manage",
+    description: "管理任务凭据。set 加密保存，list 仅列出元数据，delete 删除凭据。",
+    schema: Schema,
+    ownerDmOnly: true,
+    anyOf: ["system"],
+    scopes: ["dm"],
+    phase: 3,
+    visible: (ctx) => ctx.job === undefined,
+    async execute(args) {
+      try {
+        switch (args.action) {
+          case "set": return vault.set(args);
+          case "list": return vault.list();
+          case "delete": return { deleted: vault.delete(args.name) };
+        }
+      } catch (err) {
+        if (err instanceof SecretVaultError) throw new ToolError(err.message);
+        throw err;
+      }
+    },
+  });
+}

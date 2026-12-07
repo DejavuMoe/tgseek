@@ -5,7 +5,7 @@ import type { Db } from "../client";
  * scheduler in `scheduler/jobs.ts` drives them; this repository only stores.
  */
 
-export const JOB_KINDS = ["digest", "web_push", "mod_curfew", "active_chat", "agent"] as const;
+export const JOB_KINDS = ["digest", "web_push", "mod_curfew", "active_chat", "agent", "playbook"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 export type JobParams = Record<string, unknown>;
@@ -16,6 +16,7 @@ export interface ScheduledJob {
   title: string;
   scopeKey: string;
   jobKind: JobKind;
+  playbookId: string | null;
   /** 5-field cron expression in the configured time zone; null for one-shot or built-in cadences. */
   cronExpr: string | null;
   /** One-shot run time (epoch ms). */
@@ -37,16 +38,17 @@ export interface ScheduledJob {
 export type NewJob = Pick<
   ScheduledJob,
   "title" | "scopeKey" | "jobKind" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "targetChatId" | "createdBy"
->;
+> & Partial<Pick<ScheduledJob, "playbookId">>;
 
 /** Fields `job_manage update` may change in place (§7.8.1). */
 export type JobPatch = Partial<
-  Pick<ScheduledJob, "title" | "scopeKey" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "state" | "targetChatId">
+  Pick<ScheduledJob, "title" | "scopeKey" | "playbookId" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "state" | "targetChatId">
 >;
 
 const PATCH_COLUMNS: Record<keyof JobPatch, { column: string; encode: (v: never) => unknown }> = {
   title: { column: "title", encode: (v: string) => v },
   scopeKey: { column: "scope_key", encode: (v: string) => v },
+  playbookId: { column: "playbook_id", encode: (v: string | null) => v },
   cronExpr: { column: "cron_expr", encode: (v: string | null) => v },
   runAt: { column: "run_at", encode: (v: number | null) => v },
   instructionPrompt: { column: "instruction_prompt", encode: (v: string) => v },
@@ -61,6 +63,7 @@ interface Row {
   title: string;
   scope_key: string;
   job_kind: string;
+  playbook_id: string | null;
   cron_expr: string | null;
   run_at: number | null;
   instruction_prompt: string;
@@ -100,6 +103,7 @@ function toJob(row: Row): ScheduledJob {
     title: row.title,
     scopeKey: row.scope_key,
     jobKind: row.job_kind as JobKind,
+    playbookId: row.playbook_id,
     cronExpr: row.cron_expr,
     runAt: row.run_at,
     instructionPrompt: row.instruction_prompt,
@@ -123,9 +127,9 @@ export class JobsRepo {
     const id = Bun.randomUUIDv7();
     this.db
       .query(
-        `INSERT INTO scheduled_jobs (id, title, scope_key, job_kind, cron_expr, run_at, instruction_prompt,
+        `INSERT INTO scheduled_jobs (id, title, scope_key, job_kind, playbook_id, cron_expr, run_at, instruction_prompt,
            allowed_tools_json, params_json, target_chat_id, enabled, created_by, created_at)
-         VALUES ($id, $title, $scope_key, $job_kind, $cron_expr, $run_at, $instruction_prompt,
+         VALUES ($id, $title, $scope_key, $job_kind, $playbook_id, $cron_expr, $run_at, $instruction_prompt,
            $allowed_tools_json, $params_json, $target_chat_id, 1, $created_by, $now)`,
       )
       .run({
@@ -133,6 +137,7 @@ export class JobsRepo {
         title: j.title,
         scope_key: j.scopeKey,
         job_kind: j.jobKind,
+        playbook_id: j.playbookId ?? null,
         cron_expr: j.cronExpr,
         run_at: j.runAt,
         instruction_prompt: j.instructionPrompt,
