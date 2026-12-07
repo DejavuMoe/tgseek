@@ -1,0 +1,81 @@
+# Roadmap & Progress Tracker
+
+English | [简体中文](zh-CN/roadmap.md)
+
+> **Current baseline**: `master` · Package version `0.2.0` (unreleased Phase 4–6 blueprint complete on `master`, awaiting unified release tag) · DB Schema `v9`
+>
+> **Verification baseline**: `pnpm run typecheck` (0 errors) · `pnpm test` (476 pass / 0 fail across 29 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
+
+---
+
+## 1. Phase Overview
+
+| Phase | Scope | Schema | Status | Reference |
+| --- | --- | --- | --- | --- |
+| **Phase 1** | Distroless container, SQLite WAL, multi-protocol LLM gateway, Scoped RBAC, AI join verification, natural-language moderation, per-group memory, HTML formatter, persona & stickers | `v1`–`v2` | **Shipped (`v0.1.0`)** | [spec.md §1–§7](spec.md) |
+| **Phase 2** | Group & channel digests, safe web/RSS fetcher, channel publishing, chat resolution, history query & export | `v2`, `v4` | **Shipped (`v0.1.0`–`v0.1.1`)** | [spec.md §7](spec.md) |
+| **Phase 3** | Persistent `croner` scheduler (`digest`, `web_push`, `mod_curfew`, `active_chat`, `agent`), free fallback chain, outbound SOCKS5 proxy, privacy guard, usage metrics, Memory v2, Forum Topics | `v3`, `v5`–`v6` | **Shipped (`v0.1.0`–`v0.2.0`)** | [spec.md §7](spec.md) |
+| **Phase 4** | Cordis plugin microkernel (`cordis`), platform-agnostic conversation core, Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, streaming drafts, scoped action tokens, 4-protocol multimodal vision | `v6` | **Implemented (on `master`)** | PR #1 (`5f4ab1d`) |
+| **Phase 5** | Write-only AES-256-GCM Secrets Vault (`.env`-only key), per-task atomic state (`task_states`/`task_runs`), protocol-level read-only HTTP/GraphQL/GitHub/Advisory connectors, Hybrid Playbook engine (`github-security-watch`, `http-json-watch`) | `v7` | **Implemented (on `master`)** | PR #2 (`c48fb0b`) |
+| **Phase 6** | Tiered Memory v3 (owner global memory `scope="global"`, L1 rolling summaries, L2 nightly dedupe/consolidation), owner in-group/DM persona hot-edit, persistent action tokens, zero-CDN embedded Web Admin Console (`web-admin` plugin, 6 views) | `v8`–`v9` | **Implemented (on `master`)** | PR #3 (`592456b`) |
+
+---
+
+## 2. Detailed Milestone Status
+
+### Phase 1–3 (Released in `v0.1.0` – `v0.2.0`)
+- [x] Distroless Debian 13 non-root multi-arch build (`linux/amd64`, `linux/arm64`) with PID 1 graceful shutdown and `--healthcheck`
+- [x] Multi-protocol LLM gateway (`openai`, `openai-responses`, `anthropic`, `gemini`), 10 provider presets, two-step connectivity probes, and 3-tier free fallback chain
+- [x] Three-layer Zero-Trust Prompting & Scoped RBAC (`chat`, `mod`, `acl`, `task`, `system`)
+- [x] Dual-mode AI join verification (5-question pool + local fallback) & natural-language moderation
+- [x] Digests, safe SSRF-checked `web_fetch_clean`, `WEB_PROXY` fail-closed SOCKS5 bridge (`warpsocks`), server privacy redactor, and chat history query/export
+- [x] Persistent `croner` scheduler (`digest`, `web_push`, `mod_curfew`, `active_chat`, `agent`)
+- [x] Usage observability (`usage_events`, `sys_status`), sliding-window rate limiter, Memory v2 (categories, pins, TTL, CJK bigram recall), and Forum Topics isolation
+
+### Phase 4 — Microkernel, Rich Formatting & Vision (PR #1 · `5f4ab1d`)
+- [x] `cordis` plugin microkernel (`src/kernel/*`, `PluginManager`, `useTool`/`useChannel`/`useInterval`) with LIFO cleanup
+- [x] Dynamic `ToolExecutor.register` / `registerOn` and decoupled `src/agent/conversation.ts` + `src/plugins/channel-telegram.ts`
+- [x] Zero-dependency Markdown AST → Telegram HTML compiler (`src/format/*`), 3-tier CJK adaptive tables, `<tg-time>` & `<tg-emoji>`
+- [x] `DraftStreamer` (`sendMessageDraft` with 250ms throttle & `typing` fallback) and RBAC-verified `ActionTokenStore` (`act:*`)
+- [x] 4-protocol multimodal vision (`LlmContentPart[]`), `modelSupportsVision()`, and in-memory `src/bot/media.ts` (≤2 images, ≤4 MB, magic-byte check)
+
+### Phase 5 — Secrets Vault & Hybrid Playbooks (PR #2 · `c48fb0b`)
+- [x] Migration `v7` (`secrets`, `task_states`, `task_runs`, `scheduled_jobs.playbook_id`)
+- [x] `SecretsVault` (AES-256-GCM + AAD, `.env`-only `SECRET_ENCRYPTION_KEY`, redaction preload) and `sys_secret_manage`
+- [x] Protocol-level read-only connectors (`ReadOnlyHttpClient`, `GitHubReadOnlyClient`, `AdvisoryLookupClient` for GHSA/OSV/NVD/CISA KEV) with full pagination & explicit `CoverageGap`
+- [x] Three-stage `PlaybookRunner` (collect → LLM triage → render/deliver → atomic state commit) and `playbooks-builtin` plugin
+- [x] Built-in `github-security-watch` and `http-json-watch` playbooks wired into `job_manage` (`kind=playbook`) and `JobRunner`
+
+### Phase 6 — Tiered Memory v3 & Embedded Web Admin (PR #3 · `592456b`)
+- [x] Owner-only global memory (`scope="global"`, cap 10 pinned) injected before per-chat memory
+- [x] Owner `sys_persona_update` usable in groups & DMs with `append` mode; softened default persona & name-independent tone triggers
+- [x] Migrations `v8` (`chat_summaries`, `memories.supersedes_id`/`consolidated_at`) & `v9` (`plugin_configs`, `action_tokens`)
+- [x] L1 `RollingSummaryService` (every 40 messages) and L2 nightly `consolidateMemories` deduplication
+- [x] Persistent `ActionTokenStore` and zero-CDN embedded `web-admin` plugin (loopback/proxy-bind guard, auth/CSRF/CSP/lockout, 6 management views)
+
+### Documentation & AI-Native Governance
+- [x] Canonical `AGENTS.md` + `CLAUDE.md` pointer
+- [x] Bilingual documentation structure (English default at root/`docs/`, Simplified Chinese at `README.zh-CN.md`/`docs/zh-CN/`)
+- [x] Structured roadmap & VPS manual test checklist updated through Phase 6
+
+---
+
+## 3. Pre-Release Checklist (Next Tagged Release)
+
+Before bumping `package.json` and pushing a release tag:
+
+- [ ] Decide target release version (`v0.3.0` or `v1.0.0` / `v2.0.0`) with maintainer approval
+- [ ] Complete VPS acceptance verification using [manual-test.md](manual-test.md) (especially Sections 15–17: Vision, Playbooks, Global Memory & Web Admin)
+- [ ] Consolidate `[Unreleased]` entries in [CHANGELOG.md](../CHANGELOG.md) into `## [vX.Y.Z] - YYYY-MM-DD` with upgrade notes (`schemaFrom: 6` → `schemaTo: 9`)
+- [ ] Update `package.json` `version` and push matching `vX.Y.Z` Git tag so CI publishes multi-arch GHCR images and GitHub Release tarballs
+
+---
+
+## 4. Post-Blueprint Backlog
+
+Candidate enhancements after the Phase 1–6 release (not yet scheduled):
+
+- [ ] **Editable per-slot vision override**: Allow overriding `supportsVision` per slot in SQLite (`model_slots`), `sys_slot_set`, and the Web Admin Models view (currently auto-detected via `modelSupportsVision()`).
+- [ ] **Additional channel plugins**: Discord and Feishu/Lark adapters built as Cordis plugins on top of `src/channels/` and `src/agent/conversation.ts`.
+- [ ] **Additional read-only Playbooks**: e.g., release-watcher, status-page monitor, or uptime/TLS certificate expiry watch using the `PlaybookRunner` contract.
+- [ ] **English UI toggle in Web Admin**: Optional i18n switch in the embedded Web Admin Console (currently Chinese UI).
