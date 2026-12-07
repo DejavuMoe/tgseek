@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `master` · Package version `0.2.0` (unreleased Phase 4–6 blueprint complete on `master`, awaiting unified release tag) · DB Schema `v9`
+> **Current baseline**: `master` · Released `v0.2.1` (Phases 1–6 complete) · DB Schema `v9`
 >
 > **Verification baseline**: `pnpm run typecheck` (0 errors) · `pnpm test` (476 pass / 0 fail across 29 test files) · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
 
@@ -15,9 +15,9 @@ English | [简体中文](zh-CN/roadmap.md)
 | **Phase 1** | Distroless container, SQLite WAL, multi-protocol LLM gateway, Scoped RBAC, AI join verification, natural-language moderation, per-group memory, HTML formatter, persona & stickers | `v1`–`v2` | **Shipped (`v0.1.0`)** | [spec.md §1–§7](spec.md) |
 | **Phase 2** | Group & channel digests, safe web/RSS fetcher, channel publishing, chat resolution, history query & export | `v2`, `v4` | **Shipped (`v0.1.0`–`v0.1.1`)** | [spec.md §7](spec.md) |
 | **Phase 3** | Persistent `croner` scheduler (`digest`, `web_push`, `mod_curfew`, `active_chat`, `agent`), free fallback chain, outbound SOCKS5 proxy, privacy guard, usage metrics, Memory v2, Forum Topics | `v3`, `v5`–`v6` | **Shipped (`v0.1.0`–`v0.2.0`)** | [spec.md §7](spec.md) |
-| **Phase 4** | Cordis plugin microkernel (`cordis`), platform-agnostic conversation core, Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, streaming drafts, scoped action tokens, 4-protocol multimodal vision | `v6` | **Implemented (on `master`)** | PR #1 (`5f4ab1d`) |
-| **Phase 5** | Write-only AES-256-GCM Secrets Vault (`.env`-only key), per-task atomic state (`task_states`/`task_runs`), protocol-level read-only HTTP/GraphQL/GitHub/Advisory connectors, Hybrid Playbook engine (`github-security-watch`, `http-json-watch`) | `v7` | **Implemented (on `master`)** | PR #2 (`c48fb0b`) |
-| **Phase 6** | Tiered Memory v3 (owner global memory `scope="global"`, L1 rolling summaries, L2 nightly dedupe/consolidation), owner in-group/DM persona hot-edit, persistent action tokens, zero-CDN embedded Web Admin Console (`web-admin` plugin, 6 views) | `v8`–`v9` | **Implemented (on `master`)** | PR #3 (`592456b`) |
+| **Phase 4** | Cordis plugin microkernel (`cordis`), platform-agnostic conversation core, Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, streaming drafts, scoped action tokens, 4-protocol multimodal vision | `v6` | **Shipped (`v0.2.1`)** | PR #1 (`5f4ab1d`) |
+| **Phase 5** | Write-only AES-256-GCM Secrets Vault (`.env`-only key), per-task atomic state (`task_states`/`task_runs`), protocol-level read-only HTTP/GraphQL/GitHub/Advisory connectors, Hybrid Playbook engine (`github-security-watch`, `http-json-watch`) | `v7` | **Shipped (`v0.2.1`)** | PR #2 (`c48fb0b`) |
+| **Phase 6** | Tiered Memory v3 (owner global memory `scope="global"`, L1 rolling summaries, L2 nightly dedupe/consolidation), owner in-group/DM persona hot-edit, persistent action tokens, zero-CDN embedded Web Admin Console (`web-admin` plugin, 6 views) | `v8`–`v9` | **Shipped (`v0.2.1`)** | PR #3 (`592456b`) |
 
 ---
 

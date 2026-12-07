@@ -105,7 +105,7 @@ curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.ya
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
 # Edit .env: set TG_BOT_TOKEN, OWNER_TG_ID, OPENCODE_GO_API_KEY, OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.2.0 docker compose up -d
+TGSEEK_VERSION=v0.2.1 docker compose up -d
 docker compose logs -f
 ```
 
@@ -130,8 +130,8 @@ DM the bot as the owner (only the owner has DM access by default):
 
 ```bash
 cp -a ./data ./data.bak-$(date +%Y%m%d)
-TGSEEK_VERSION=v0.2.0 docker compose pull
-TGSEEK_VERSION=v0.2.0 docker compose up -d
+TGSEEK_VERSION=v0.2.1 docker compose pull
+TGSEEK_VERSION=v0.2.1 docker compose up -d
 docker compose logs tgseek | grep '"database ready"'
 ```
 
@@ -182,7 +182,7 @@ Git tags, GitHub Releases, container tags, and `tgseek --version` all share `vX.
 
 | Tag | Meaning |
 | --- | --- |
-| `v0.2.0` | Immutable release tag (recommended for production) |
+| `v0.2.1` | Immutable release tag (recommended for production) |
 | `v0.2` | Latest patch on that minor line |
 | `latest` | Latest stable release |
 | `edge` | Latest build from `master` (unreleased) |

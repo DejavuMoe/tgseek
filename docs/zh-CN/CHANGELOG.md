@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.2.1] - 2026-12-07
+
 ### 新增
 
 - **全局记忆、人设随时可调与分层记忆 v3（Phase 6 · §12.4.1）**：
@@ -33,6 +35,13 @@
   - `github-security-watch`：全分页仓库列表与永久排除、全量 Star 明细表（含 0 变化与合计，>20 仓库折叠并附完整 `.md` 内存附件）、增量未读通知 / Issues / PR / Dependabot / Code Scanning / Secret Scanning，403/404/未启用一律归入「覆盖缺口」；对新增或未研判的 Dependabot 告警以 `planner` 槽位跑只读工具循环（`gh_read_repo_file`、`advisory_lookup`），输出四态结论并区分已确认事实与待核实结论；`trackedItems` 记录已解决 / 已合并 / 已关闭状态避免重复待办。
   - `http-json-watch`：声明式只读 JSON 接口监控（`url`、`itemsPath`、`idField`、`watchFields`、可选只读凭据），无变化时跳过，变化报告可选 `planner` 摘要。
   - 新增 `playbooks-builtin` Cordis 插件；`job_manage` 支持 `kind=playbook`（`playbookId`、`playbookParams`，仅主人可绑定 `secretName`，绑定凭据的任务只有主人能改参数）；`JobRunner` 委托 `PlaybookRunner`（Playbook 单次执行上限 15 分钟）；启动时构建 `SecretsVault`（预载脱敏）、共享 `WebFetcher` 代理与 SSRF 策略的 `ReadOnlyHttpClient`，并注册 `sys_secret_manage`；每日维护清理 90 天前的 `task_runs`。`.env.example` 新增 `SECRET_ENCRYPTION_KEY`。
+
+### 升级说明
+
+- 升级前建议先 `docker compose stop tgseek` 并备份 `./data`，再使用 `TGSEEK_VERSION=v0.2.1` 拉取并重启。
+- 数据库在启动时自动从 `v6` 增量迁移到 `v9`（新增 `secrets`、`task_states`、`task_runs`、`scheduled_jobs.playbook_id`、`chat_summaries`、`memories.supersedes_id`/`consolidated_at`、`plugin_configs`、`action_tokens`）；回滚到 `v0.2.0` 需换回升级前的 `./data` 备份。
+- **可选启用凭据保险箱**：在 `.env` 配置 `SECRET_ENCRYPTION_KEY`（可用 `openssl rand -hex 32` 生成）即可启用只写加密凭据与 GitHub 安全巡检 Playbook。
+- **可选启用内嵌 Web 管理后台**：默认关闭（`ADMIN_WEB_ENABLED=false`）。容器内启用时，在 `compose.yaml` 仅映射 `127.0.0.1:8787:8787`，并在 `.env` 配置 `ADMIN_WEB_ENABLED=true`、`ADMIN_WEB_BIND=0.0.0.0`、`ADMIN_WEB_TRUST_PROXY_BIND=true` 与 `ADMIN_AUTH_TOKEN`（或 `ADMIN_PASSWORD_HASH`）。
 
 ## [v0.2.0] - 2026-12-07
 

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.2.1] - 2026-12-07
+
 ### Added
 
 - **AI-Native Bilingual Documentation & Governance**:
@@ -29,6 +31,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added migration `v7` (`secrets`, `task_states`, `task_runs`, `scheduled_jobs.playbook_id`), AES-256-GCM + AAD `SecretsVault` (`.env`-only `SECRET_ENCRYPTION_KEY`, redaction preload), and `sys_secret_manage`.
   - Added protocol-level read-only `ReadOnlyHttpClient` (blocking write verbs & GraphQL mutations), `GitHubReadOnlyClient` (full pagination, explicit `CoverageGap`), and `AdvisoryLookupClient` (GHSA, OSV, NVD, CISA KEV).
   - Added three-stage `PlaybookRunner` (collect → LLM triage → render/deliver → atomic state commit), `playbooks-builtin` plugin, `github-security-watch`, and `http-json-watch`, integrated into `job_manage` (`kind=playbook`) and `JobRunner` (15m timeout, 90-day `task_runs` retention).
+
+### Upgrade Notes
+
+- Back up `./data` before upgrading (stop `tgseek` first so SQLite WAL flushes cleanly), then pull and restart with `TGSEEK_VERSION=v0.2.1`.
+- SQLite migrates automatically from `v6` to `v9` (strictly additive: `secrets`, `task_states`, `task_runs`, `scheduled_jobs.playbook_id`, `chat_summaries`, `memories.supersedes_id`/`consolidated_at`, `plugin_configs`, `action_tokens`). Rolling back to `v0.2.0` requires restoring your `./data` backup.
+- **Optional Secrets Vault**: Set `SECRET_ENCRYPTION_KEY` (`openssl rand -hex 32`) in `.env` to enable encrypted Playbook credentials.
+- **Optional Embedded Web Admin**: Off by default (`ADMIN_WEB_ENABLED=false`). To enable in Docker, publish `127.0.0.1:8787:8787` in `compose.yaml` and set `ADMIN_WEB_ENABLED=true`, `ADMIN_WEB_BIND=0.0.0.0`, `ADMIN_WEB_TRUST_PROXY_BIND=true`, and `ADMIN_AUTH_TOKEN` (or `ADMIN_PASSWORD_HASH`) in `.env`.
 
 ## [v0.2.0] - 2026-12-07
 
