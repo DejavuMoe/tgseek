@@ -50,6 +50,25 @@ describe("upgrades from v1", () => {
     expect(repos.stickers.count()).toBe(0);
     expect(repos.jobs.get("old")).toMatchObject({ title: "", params: {}, state: {}, failCount: 0, cronExpr: "0 22 * * *" });
   });
+
+  test("a populated v4 database (v0.1.1) upgrades to the latest and keeps memories searchable", () => {
+    const db = openDatabase(":memory:");
+    for (const m of MIGRATIONS.slice(0, 4)) db.run(m.sql);
+    db.run("PRAGMA user_version = 4");
+    db.run("INSERT INTO memories (scope_key, target_user_id, fact, created_by, created_at) VALUES ('chat:-1', NULL, '我们群每周五晚上打游戏', 1, 1000)");
+    db.run("INSERT INTO messages (chat_id, msg_id, sender_id, sender_name, kind, content, created_at) VALUES (-1, 7, 1, '张三', 'text', '旧消息', 2000)");
+    expect(migrate(db)).toEqual({ from: 4, to: LATEST_SCHEMA_VERSION });
+    const repos = createRepos(db);
+    const [old] = repos.memories.search("chat:-1", "打游戏", 5, 3000);
+    expect(old).toMatchObject({ fact: "我们群每周五晚上打游戏", category: "fact", pinned: false, expiresAt: null });
+    // Edits after the upgrade go through the FTS update trigger with the new columns.
+    repos.memories.update("chat:-1", old!.id, { fact: "我们群每周六晚上打游戏", pinned: true, updatedAt: 4000 });
+    expect(repos.memories.search("chat:-1", "周六", 5, 5000).map((m) => m.fact)).toEqual(["我们群每周六晚上打游戏"]);
+    expect(repos.memories.search("chat:-1", "周五", 5, 5000)).toEqual([]);
+    expect(repos.memories.listPinned("chat:-1", 5, 5000).map((m) => m.id)).toEqual([old!.id]);
+    expect(repos.messages.recent(-1, 20).map((m) => m.content)).toEqual(["旧消息"]);
+    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM usage_events").get()?.n).toBe(0);
+  });
 });
 
 describe("memories hybrid search (§4.3)", () => {

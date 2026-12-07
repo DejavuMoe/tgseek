@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-07
+
 ### 新增
 
 - **多 AI Provider 扩展与协议升级**：
@@ -21,8 +23,13 @@
   - 修复中文双字词自动召回盲区：对话召回 `related()` 在 trigram 未满额时补充 CJK 双字 bigram 匹配；`memory_save` 增加归一化近重复去重。
   - 新增 `memory_update` 与 `memory_list` 工具，支持原地更新与透明盘点本会话记忆。
   - 对话历史加入紧凑本地时间戳与 ≥2 小时断层分隔线；Telegram Forum Topics 按 `thread_id` 隔离上下文窗口与回复落盘。
-- **多聊天软件抽象层基础**：
+- **多聊天软件抽象层基础**（尚未接入运行时，目前仍只支持 Telegram）：
   - 新增 `src/channels/`（`ChannelPort`、`ChannelAdapter`、`ChannelRegistry`、`TelegramChannelPort`、Telegram HTML → Markdown/纯文本跨平台渲染），并扩展 `src/scope.ts` 的 `platformScopeKey` / `parsePlatformScope` / `isValidScopeKey`（Telegram 保持原有键格式 100% 兼容，其余平台按 `platform:type:id` 隔离）。
+
+### 变更
+
+- 「没有找到可用的免费保底模型」提醒逐个列出候选的原因：哪一步测试没通过及上游 HTTP 状态，或者是会用请求数据训练的模型、被供应商账户的隐私设置拒绝。探针里单次调用失败的日志从 `warn` 降为 `debug`，汇总日志 `no fallback model available` 带上各候选原因。
+- 启动日志 `web access` 写明走代理的请求（网页抓取、网页推送、`agent` 任务）和直连的请求（Telegram Bot API、模型供应商）。冒烟测试新增断言：Telegram 与模型 API 请求从不经过 `WEB_PROXY`。
 
 ### 修复
 
@@ -33,10 +40,15 @@
 - guard 出题：推理模型会把 1024 token 全用在思考上，返回空题目（`finish: length`）。默认预算改为 4096 token / 60 秒；仍是旧默认值（1024 / 20 秒）的 guard 槽位在启动时自动调高，主人改过的不动；再遇到截断时日志直接提示调大 `maxTokens`。
 - 回复里编造时间和经历（早上 8 点说「半夜三点」、说刚被叫了外号）：对话、冷场开话题和 `agent` 任务的提示词都要求以「现在」和聊天记录为准。
 
-### 变更
+### 升级说明
 
-- 「没有找到可用的免费保底模型」提醒逐个列出候选的原因：哪一步测试没通过及上游 HTTP 状态，或者是会用请求数据训练的模型、被供应商账户的隐私设置拒绝。探针里单次调用失败的日志从 `warn` 降为 `debug`，汇总日志 `no fallback model available` 带上各候选原因。
-- 启动日志 `web access` 写明走代理的请求（网页抓取、网页推送、`agent` 任务）和直连的请求（Telegram Bot API、模型供应商）。冒烟测试新增断言：Telegram 与模型 API 请求从不经过 `WEB_PROXY`。
+- 升级前备份 `./data`，然后 `TGSEEK_VERSION=v0.2.0 docker compose pull && TGSEEK_VERSION=v0.2.0 docker compose up -d`。不用 Docker 时替换二进制后重启。
+- 数据库在启动时自动从 v4 迁移到 v6，日志 `"database ready"` 里的 `schemaTo` 应为 6。两次迁移都只加表、加列：v5 新增 `usage_events`（模型调用用量，保留 30 天）；v6 给 `memories` 加 `category` / `pinned` / `expires_at` / `updated_at`（原有记忆都是未置顶、永久有效的「事实」），给 `messages` 加 `thread_id`。升级前的消息没有话题编号，所以论坛话题（Topics）里只会看到升级后的上下文。
+- 回滚：迁移后 v0.1.x 会拒绝打开数据库，需要换回升级前的 `./data` 备份。
+- **行为变化：对话限流默认开启**。每个群每分钟最多 20 次、每个人每分钟最多 8 次唤醒（主人不受限），超出的请求静默忽略，日志记 `chat rate limit exceeded`。活跃的大群可以调高 `RATE_LIMIT_CHAT_PER_MIN`，设为 `0` 关闭对应的限制。
+- guard 槽位仍是旧默认值（1024 token / 20 秒）的，启动时自动调到 4096 token / 60 秒（日志 `raised guard slot token budget`）；改过的不动。
+- 新环境变量 `LLM_PRESET`、`LLM_PROVIDER_ID`、`LLM_PROTOCOL`、`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_DEFAULT_MODEL`、`RATE_LIMIT_CHAT_PER_MIN`、`RATE_LIMIT_USER_PER_MIN` 都是可选的；`LLM_*` 和 `OPENCODE_GO_*` 一样只在数据库里还没有供应商时生效，已有部署不需要改 `.env`。
+- 使用 warpsocks 时，启动日志先出现几条 `web proxy not reachable yet`（info）属正常，代理就绪后出现 `web proxy ready`。
 
 ## [v0.1.1] - 2026-12-07
 

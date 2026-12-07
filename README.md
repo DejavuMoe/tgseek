@@ -5,7 +5,7 @@
 - **运行时**：TypeScript + Bun（`bun build --compile` 单二进制）+ `bun:sqlite`（WAL）
 - **镜像**：`ghcr.io/dejavumoe/tgseek`，linux/amd64 + linux/arm64；构建阶段交叉编译，运行阶段为 `gcr.io/distroless/cc-debian13:nonroot`（UID 65532）
 - **工具链**：pnpm 管理依赖，[mise](https://mise.jdx.dev/) 在 `mise.toml` 中统一固定 Bun / pnpm / Node.js 版本，开发、CI 与镜像构建共用同一份
-- **模型网关**：首发 [OpenCode Go](https://opencode.ai/docs/go/)，同时支持任意 OpenAI / Anthropic / Gemini 协议兼容的供应商，可在运行时热切换
+- **模型网关**：首发 [OpenCode Go](https://opencode.ai/docs/go/)，同时支持任意 OpenAI（Chat Completions / Responses）/ Anthropic / Gemini 协议兼容的供应商，内置常用供应商预设，可在运行时热切换
 - **运行时依赖**：仅 `grammy`、`@grammyjs/auto-retry`、`zod`、`croner`
 
 完整设计见 [docs/spec.md](docs/spec.md)。
@@ -19,11 +19,13 @@
 | 入群验证 | 直接入群：先禁言再在群内出题；审批入群：私聊申请人出题，通过即批准。容量 5 的 AI 题池 + 本地参数化题库兜底，抽题零等待，被批量涌入时上游请求速率仍有上限。答错 2 次或超时则软踢出 / 拒绝申请 |
 | 自然语言群管 | 回复一条广告说「禁言他一天并把他刚发的广告全删了」，机器人会拿到被回复者 ID 和其 10 分钟内的全部消息 ID，一次完成禁言和批量删除 |
 | 分域权限 | `chat` / `mod` / `acl` / `task` / `system` 五级能力，按 `global`、`chat:*`、`channel:*`、`dm:*` 作用域授予；主人用自然语言授权，例如「给本群管理员开通 chat 和 mod」 |
-| 记忆 | 每个群/私聊各自独立的长期记忆，FTS5 trigram（≥3 字）+ LIKE（1–2 字）混合检索，不同会话之间互不可见 |
-| 主人私聊 | 管理模型供应商与 API Key、连通性探针（推理 + Tool Calling 两步）、槽位热切换、免费保底模型、全局人设、跨群只读巡检 |
+| 记忆 | 每个群/私聊各自独立的长期记忆，FTS5 trigram（≥3 字）+ LIKE（1–2 字）混合检索，对话自动召回会补上中文双字词；不同会话之间互不可见。记忆分为事实 / 偏好 / 规则 / 事件，可以设有效期（「下周五前有效」，到期自动失效）或置顶（每个会话最多 5 条，每次对话都会带上；群里只有管理员和主人能置顶），也能「列出本群记忆」「把第 12 条改成……」 |
+| 主人私聊 | 管理模型供应商与 API Key（内置 OpenCode Go、OpenAI、OpenAI Responses、Anthropic、Gemini、OpenRouter、DeepSeek、xAI、Groq、Ollama 预设）、连通性探针（推理 + Tool Calling 两步）、槽位热切换、免费保底模型、全局人设、跨群只读巡检，以及运维面板（运行时长、内存、数据库规模、轮询状态、24 小时 / 7 天的调用与 Token 用量） |
 | 主人跨会话调度 | 隐私隔离只约束非主人：主人在任何群里都能让机器人给别的群 / 频道建任务、改任务、查会话列表、读自己私聊里刚转发给它的内容；在公开群里只回执行确认，不贴出其他会话的内容 |
-| 免费保底模型 | 启动时和每天一次扫描供应商的模型列表，挑出支持工具调用的免费对话模型并跑探针，选一个当保底。主模型额度用尽、订阅失效或故障时，请求自动改用保底模型重试，主人会收到提醒。会把请求用于训练的免费模型排在最后，被选中时私聊告知主人，也可以禁止选用 |
+| 免费保底模型 | 启动时和每天一次扫描供应商的模型列表，挑出支持工具调用的免费对话模型并跑探针，选一个当保底。主模型额度用尽、订阅失效或故障时，请求自动改用保底模型重试（最多保留 3 个按顺序尝试的备份），主人会收到提醒；一个都找不到时，提醒里会写明每个候选没通过的原因。会把请求用于训练的免费模型排在最后，被选中时私聊告知主人，也可以禁止选用 |
 | 静默归档 | 群消息、频道帖子全部落库（媒体用占位符），为批量删除、后续的日报/周报提供数据 |
+| 上下文 | 对话历史带简短时间戳，相隔 2 小时以上插入分隔线，模型能分清「刚才」和「昨天」；论坛话题（Topics）各自使用独立的上下文 |
+| 对话限流 | 默认每个群每分钟最多 20 次、每个人每分钟最多 8 次唤醒（主人不受限，可调整或关闭），超出的静默忽略，防止有人刷屏耗尽额度 |
 | 富文本 | Telegram HTML 白名单清洗、4000 字安全分片（自动闭合与重开标签）、实体解析失败时自动降级为纯文本 |
 | 本鲸人设 | 自称「本鲸」的蓝色大肥鱼，日常吃货、干活时切换成冷静的工程师，不管几点被叫醒都把事办完。每条回复随机带一点不同的语气（元气 / 冷面吐槽 / 干脆利落，犯困讨口粮的小情绪约十条一次），不会粘在某种状态里复读「本鲸睡了」；不说「当前会话」「权限位」这类后台黑话，非主人越权时用一句角色内的话挡回去。被问「你是哪个版本」时会报出版本号和当前聊天模型。新群默认唤醒词：本鲸、大肥鱼、肥鱼、胖头鱼、鲸鱼娘 |
 | 贴纸 | 启动时同步 `deepseek_whale_girl` 贴纸包。模型在回复里写 `<whale-sticker id="s1"/>`，发送前标签一定会被剥离，文字发出后再补发对应贴纸；每个群 60 秒冷却。贴纸的语义由主人在私聊里标注 |
@@ -98,7 +100,7 @@ curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.ya
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
 # 编辑 .env：填写 TG_BOT_TOKEN、OWNER_TG_ID、OPENCODE_GO_API_KEY、OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.1.1 docker compose up -d
+TGSEEK_VERSION=v0.2.0 docker compose up -d
 docker compose logs -f
 ```
 
@@ -115,14 +117,15 @@ docker compose logs -f
 - 「测试一下 opencode-go 的 kimi-k3 能不能用，顺便列出可用模型」
 - 「把 chat 槽位切到 opencode-go 的 &lt;模型 ID&gt;」（切换前会自动跑探针，不通过就不切）
 - 「保底模型现在是哪个」「重新挑一下保底模型，不要用训练型的」「把保底模型换成 opencode-go 的 &lt;模型 ID&gt;」「关闭保底模型」
-- 「列出你所在的所有群」「看看 -100123456 最近在聊什么」「你是哪个版本的肥鱼」
+- 「列出你所在的所有群」「看看 -100123456 最近在聊什么」「你是哪个版本的肥鱼」「运行状态怎么样」「这周用了多少 token」
+- 「添加 deepseek 供应商，Key 是 sk-…」「把 digest 槽位切到 deepseek 的 deepseek-chat」
 - 「在 chat:-100123456 给 tg_admin 开通 chat 和 mod」「让这个群所有人都能和你聊天」「给 @某人 开通本群的 task 权限」
 - 「把摸鱼群昨天的日报发给我」「每周日 21:00 把 @dejavuBlog 的周报发到摸鱼群」「列出所有定时任务」
 - 转发一条频道消息给它，再到群里说「刚私聊发你了，以后这个频道的新文章也推到这里」；「把那个 RSS 推送改成发到 https://t.me/dejavuBlog」
 - 「把摸鱼群昨天的聊天记录导出成 md 发我」「老王上周说过什么关于发版的话」
 - 发一张贴纸并说「这张是捧碗讨白饭」，或回复某张贴纸下达说明；「列出还没标注语义的贴纸」「同步一下贴纸包」
 
-在群里 @ 机器人、回复机器人，或命中自定义唤醒词即可对话；有 `mod` 权限的成员可以用自然语言调整本群的验证开关、超时、唤醒词、随机接话概率和免打扰时段（说「你要学会主动插话」时它会先看当前设置，再给出具体数值并改好），也可以查询、导出本群聊天记录；有 `task` 权限的成员可以生成摘要、抓取网页、管理本群的定时任务。主人在群里也能直接跨会话调度。
+在群里 @ 机器人、回复机器人，或命中自定义唤醒词即可对话，也可以让它记东西：「记住：本群禁止发广告，置顶」「记一下，周五晚上 8 点开会，下周末前有效」「列出本群记忆」；有 `mod` 权限的成员可以用自然语言调整本群的验证开关、超时、唤醒词、随机接话概率和免打扰时段（说「你要学会主动插话」时它会先看当前设置，再给出具体数值并改好），也可以查询、导出本群聊天记录；有 `task` 权限的成员可以生成摘要、抓取网页、管理本群的定时任务。主人在群里也能直接跨会话调度。
 
 免打扰时段只暂停随机插话和冷场主动开话题，被 @、被回复或命中唤醒词时照常回答。
 
@@ -131,12 +134,20 @@ docker compose logs -f
 ```bash
 # 在 compose.yaml 所在目录
 cp -a ./data ./data.bak-$(date +%Y%m%d)       # 先备份，回滚时把它换回去并改回旧版本号
-TGSEEK_VERSION=v0.1.1 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
-TGSEEK_VERSION=v0.1.1 docker compose up -d
-docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 4
+TGSEEK_VERSION=v0.2.0 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
+TGSEEK_VERSION=v0.2.0 docker compose up -d
+docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 6
 ```
 
 数据库迁移在启动时自动完成，数据库版本比二进制新时会拒绝启动（防止误用旧版本打开新库）。每个版本的升级要点写在 [CHANGELOG.md](CHANGELOG.md) 对应版本的「升级说明」里，GitHub Release 的说明与之相同。
+
+**从 v0.1.1 升级到 v0.2.0**：
+
+- 数据库迁移 `v5`、`v6`（只加表、加列）：新增模型调用用量表 `usage_events`（保留 30 天）；记忆新增类别、置顶、有效期和修改时间，原有记忆都是未置顶、永久有效的「事实」；消息新增论坛话题编号，升级前的消息没有编号，所以论坛话题里只会看到升级后的上下文。迁移后 v0.1.x 无法再打开数据库，回滚要换回备份。
+- **行为变化：对话限流默认开启**，每个群每分钟 20 次、每个人每分钟 8 次（主人不受限），超出的静默忽略，日志记 `chat rate limit exceeded`。活跃的大群可以调高 `RATE_LIMIT_CHAT_PER_MIN`，设为 `0` 关闭。
+- guard 槽位仍是旧默认值（1024 token / 20 秒）的，启动时自动调到 4096 token / 60 秒，避免推理模型出题被截断；手动改过的不动。
+- 新环境变量 `LLM_*`、`RATE_LIMIT_*` 都是可选的，已有部署不需要改 `.env`；`OPENCODE_GO_*` 继续有效。
+- 使用 warpsocks 时，启动日志先出现几条 `web proxy not reachable yet` 属正常，代理就绪后会出现 `web proxy ready`。
 
 **从 v0.1.0 升级到 v0.1.1**：
 
@@ -154,10 +165,15 @@ docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 4
 | --- | --- | --- | --- |
 | `TG_BOT_TOKEN` | 是 | — | BotFather 签发的 Token |
 | `OWNER_TG_ID` | 是 | — | 主人的数字 Telegram ID |
-| `OPENCODE_GO_API_KEY` | 首次启动 | — | 种子供应商 API Key |
-| `OPENCODE_GO_DEFAULT_MODEL` | 首次启动 | — | 四个逻辑槽位（chat / guard / digest / planner）的初始模型 |
-| `OPENCODE_GO_PROTOCOL` | 否 | `openai` | `openai` / `anthropic` / `gemini` |
+| `OPENCODE_GO_API_KEY` | 首次启动¹ | — | 种子供应商 API Key |
+| `OPENCODE_GO_DEFAULT_MODEL` | 首次启动¹ | — | 四个逻辑槽位（chat / guard / digest / planner）的初始模型 |
+| `OPENCODE_GO_PROTOCOL` | 否 | `openai` | `openai` / `openai-responses` / `anthropic` / `gemini` |
 | `OPENCODE_GO_BASE_URL` | 否 | 按协议取官方端点 | 覆盖种子供应商的 base URL |
+| `LLM_PRESET` | 否 | — | 用其他供应商冷启动：`opencode-go` / `openai` / `openai-responses` / `anthropic` / `gemini` / `openrouter` / `deepseek` / `xai` / `groq` / `ollama`，自动带出协议和端点 |
+| `LLM_API_KEY` / `LLM_DEFAULT_MODEL` | 首次启动¹ | — | 通用的种子 API Key 与初始模型，优先于 `OPENCODE_GO_*` |
+| `LLM_PROVIDER_ID` / `LLM_PROTOCOL` / `LLM_BASE_URL` | 否 | 取自预设 | 覆盖种子供应商的 id、协议与 base URL |
+| `RATE_LIMIT_CHAT_PER_MIN` | 否 | `20` | 每个群每分钟最多唤醒几次（主人不计入），`0` 关闭 |
+| `RATE_LIMIT_USER_PER_MIN` | 否 | `8` | 每个人每分钟最多唤醒几次（跨群合计，主人不计入），`0` 关闭 |
 | `TG_API_ROOT` | 否 | `https://api.telegram.org` | 自建 Bot API Server |
 | `DATA_DIR` | 否 | `/data` | SQLite 目录 |
 | `TZ` | 否 | `Asia/Shanghai` | 时区（免打扰时段、定时任务、每日清理） |
@@ -166,6 +182,8 @@ docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 4
 | `WEB_DIRECT_ACCESS` | 否 | `owner` | 未配置代理时谁能让机器人直连外部网站：`owner` / `all` / `none` |
 | `SENSITIVE_VALUES` | 否 | — | 逗号分隔的额外敏感值（IP、域名、主机名，至少 4 个字符），只会出现在主人私聊里 |
 | `DETECT_PUBLIC_IP` | 否 | `true` | 启动时和每 6 小时直连 `1.1.1.1` 查询服务器公网 IP 并自动隐藏 |
+
+¹ 只在数据库里还没有供应商时需要：`LLM_API_KEY` + `LLM_DEFAULT_MODEL`（可配合 `LLM_PRESET`）或 `OPENCODE_GO_API_KEY` + `OPENCODE_GO_DEFAULT_MODEL` 二选一；之后都在主人私聊里修改。用 `ollama` 预设时 base URL 要写容器能访问到的地址，不能是 `localhost`。
 
 Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只影响拉取哪个版本。
 
@@ -179,13 +197,13 @@ Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只�
 
 | 镜像标签 | 含义 |
 | --- | --- |
-| `v0.1.1` | 某个正式版本，生产环境推荐固定到具体版本 |
+| `v0.2.0` | 某个正式版本，生产环境推荐固定到具体版本 |
 | `v0.1` | 该次版本线上最新的补丁版本 |
 | `latest` | 最新正式版本 |
 | `edge` | `master` 分支最新构建，未经发版 |
 | `sha-<commit>` | 每次构建的精确提交 |
 
-`tgseek --version` 输出 `v0.1.1 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
+`tgseek --version` 输出 `v0.2.0 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
 
 ## 运维
 

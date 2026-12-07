@@ -34,7 +34,7 @@ const HOUR = 3_600_000;
 // ---------------------------------------------------------------------------
 // Schema
 
-describe("v5 migration (smart memory + threads)", () => {
+describe("v6 migration (smart memory + threads)", () => {
   test("a v4 database upgrades in place and keeps its rows and FTS index", () => {
     const db = openDatabase(":memory:");
     for (const m of MIGRATIONS.filter((m) => m.version <= 4)) db.run(m.sql);
