@@ -6,10 +6,12 @@ import { MessagesRepo } from "./messages";
 import { ProvidersRepo } from "./providers";
 import { SettingsRepo } from "./settings";
 import { StickersRepo } from "./stickers";
+import { UsageRepo } from "./usage";
 import { VerificationsRepo } from "./verifications";
 
 export interface Repos {
   db: Db;
+  usage: UsageRepo;
   settings: SettingsRepo;
   providers: ProvidersRepo;
   acl: AclRepo;
@@ -23,6 +25,7 @@ export interface Repos {
 export function createRepos(db: Db): Repos {
   return {
     db,
+    usage: new UsageRepo(db),
     settings: new SettingsRepo(db),
     providers: new ProvidersRepo(db),
     acl: new AclRepo(db),

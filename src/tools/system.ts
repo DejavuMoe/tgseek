@@ -1,8 +1,10 @@
+import { statSync } from "node:fs";
 import { z } from "zod";
 import { PACK_NAME_RE } from "../bot/stickers";
-import { DEFAULT_STICKER_PACK, SLOT_DEFAULTS } from "../config";
+import { APP_REVISION, APP_VERSION, DEFAULT_STICKER_PACK, OPENCODE_GO_BASE_URLS, SLOT_DEFAULTS } from "../config";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import type { StoredSticker } from "../db/repo/stickers";
+import { PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import { registerSecret } from "../logger";
 import { formatLocal } from "../util/time";
@@ -33,6 +35,7 @@ function fallbackView(ctx: ToolContext) {
   const when = (ms: number | null) => (ms ? formatLocal(ms, timeZone) : null);
   return {
     mode: s.mode,
+    backups: s.backups,
     model: s.providerId && s.modelId ? `${s.providerId}/${s.modelId}` : null,
     usesRequestsForTraining: s.training,
     allowTrainingModels: s.allowTraining,
@@ -43,6 +46,45 @@ function fallbackView(ctx: ToolContext) {
     primariesCoolingDown: llm.cooldowns().map((c) => ({ model: c.target, until: formatLocal(c.until, timeZone) })),
   };
 }
+
+export const sysStatus = defineTool({
+  name: "sys_status",
+  description: "查看本鲸运行时间、内存、数据库规模、轮询状态、模型保底和最近 24 小时及 7 天的用量。",
+  schema: z.object({}),
+  ...OWNER_DM,
+  async execute(_args, ctx) {
+    const { repos, runtimeInfo } = ctx.services;
+    const now = Date.now();
+    const startedAt = runtimeInfo?.startedAt ?? Math.round(now - process.uptime() * 1000);
+    const { rss, heapUsed, heapTotal } = process.memoryUsage();
+    const mb = (bytes: number) => Math.round(bytes / 2 ** 20 * 10) / 10;
+    const size = repos.db.filename === ":memory:" ? undefined : statSync(repos.db.filename, { throwIfNoEntry: false })?.size;
+    const counts = repos.db.query<Record<string, number>, []>(`
+      SELECT
+        (SELECT COUNT(*) FROM chat_configs) AS chats,
+        (SELECT COUNT(*) FROM messages) AS messages,
+        (SELECT COUNT(*) FROM memories) AS memories,
+        (SELECT COUNT(*) FROM scheduled_jobs WHERE enabled = 1) AS enabledJobs,
+        (SELECT COUNT(*) FROM scheduled_jobs WHERE enabled = 0) AS disabledJobs,
+        (SELECT COUNT(*) FROM pending_verifications) AS pendingVerifications
+    `).get();
+    const { lastCandidates: _candidates, ...fallback } = fallbackView(ctx);
+    const { byModel: _models24h, ...usage24h } = repos.usage.summarize(now - 86_400_000);
+    const { byModel: _models7d, ...usage7d } = repos.usage.summarize(now - 7 * 86_400_000);
+    return {
+      version: APP_VERSION,
+      revision: APP_REVISION,
+      uptimeSec: Math.max(0, Math.floor((now - startedAt) / 1000)),
+      startedAt,
+      memoryMb: { rss: mb(rss), heapUsed: mb(heapUsed), heapTotal: mb(heapTotal) },
+      db: { sizeKb: size === undefined ? null : Math.ceil(size / 1024), ...counts },
+      llm: { slots: repos.providers.listSlots(), fallback },
+      usage24h,
+      usage7d,
+      polling: runtimeInfo?.isPolling() ?? null,
+    };
+  },
+});
 
 export const sysProviderList = defineTool({
   name: "sys_provider_list",
@@ -62,7 +104,7 @@ export const FALLBACK_REFRESH_WAIT_MS = 60_000;
 export const sysFallbackManage = defineTool({
   name: "sys_fallback_manage",
   description:
-    "管理保底模型：主模型因额度用尽、订阅失效、故障或超时失败时，请求会自动改用保底模型重试一次。status 查看状态；refresh 重新扫描各供应商的免费模型并用探针挑选（会恢复自动模式，allowTraining=false 表示不选会把请求用于训练的模型）；set 手动指定（先跑探针）；off 关闭保底。",
+    "管理保底模型：主模型因额度用尽、订阅失效、故障或超时失败时，请求会按顺序尝试最多三个保底模型。status 查看状态；refresh 重新扫描各供应商的免费模型并用探针挑选（会恢复自动模式，allowTraining=false 表示不选会把请求用于训练的模型）；set 手动指定（先跑探针）；off 关闭保底。",
   schema: z.object({
     action: z.enum(["status", "refresh", "set", "off"]),
     providerId: z.string().min(1).optional().describe("set 时必填"),
@@ -111,15 +153,16 @@ export const sysFallbackManage = defineTool({
 export const sysProviderUpsert = defineTool({
   name: "sys_provider_upsert",
   description:
-    "新增或更新模型供应商。新增时必须提供 protocol、baseUrl、apiKey；更新时只传需要修改的字段。extraHeaders 会覆盖默认请求头（如 User-Agent）。",
+    "新增或更新模型供应商。新增时可用 preset 补齐协议和地址，否则需提供 protocol、baseUrl；除本地预设外需要 apiKey。更新时只传需要修改的字段。extraHeaders 会覆盖默认请求头（如 User-Agent）。",
   schema: z.object({
     id: z
       .string()
       .regex(/^[a-z0-9][a-z0-9-]{1,31}$/, "只能包含小写字母、数字和连字符")
       .describe("供应商 id，如 'opencode-go'、'openrouter'"),
-    protocol: z.enum(PROTOCOLS).optional().describe("openai / anthropic / gemini"),
+    preset: z.enum(Object.keys(PROVIDER_PRESETS) as ProviderPresetId[]).optional(),
+    protocol: z.enum(PROTOCOLS).optional(),
     baseUrl: z.url({ protocol: /^https?$/ }).optional().describe("API 根地址，如 https://opencode.ai/inference/go/openai/v1"),
-    apiKey: z.string().trim().min(8).optional(),
+    apiKey: z.string().trim().min(1).optional(),
     extraHeaders: z.record(z.string(), z.string()).optional().describe("附加/覆盖的请求头（整体替换）"),
     enabled: z.boolean().optional(),
   }),
@@ -127,22 +170,31 @@ export const sysProviderUpsert = defineTool({
   async execute(args, ctx) {
     const { repos } = ctx.services;
     const existing = repos.providers.get(args.id);
-    if (!existing && (!args.protocol || !args.baseUrl || !args.apiKey)) {
-      throw new ToolError("新增供应商必须同时提供 protocol、baseUrl 和 apiKey。");
+    const preset = args.preset ? PROVIDER_PRESETS[args.preset] : undefined;
+    const protocol = args.protocol ?? existing?.protocol ?? preset?.protocol;
+    const presetUrl = preset?.id === "opencode-go" && protocol ? OPENCODE_GO_BASE_URLS[protocol] : preset?.baseUrl;
+    const baseUrl = args.baseUrl ?? existing?.baseUrl ?? presetUrl;
+    const apiKey = args.apiKey ?? existing?.apiKey ?? (preset?.requiresApiKey === false ? preset.id : undefined);
+    if (!protocol || !baseUrl || !apiKey) {
+      throw new ToolError("新增供应商需要 protocol、baseUrl 和 apiKey（可用 preset 补齐默认值）。");
+    }
+    if (args.apiKey && args.apiKey.length < 8 && preset?.requiresApiKey !== false) {
+      throw new ToolError("apiKey 至少需要 8 个字符，本地免密预设除外。");
     }
     if (args.enabled === false && repos.providers.listSlots().some((s) => s.providerId === args.id)) {
       throw new ToolError("该供应商仍被模型槽位使用，请先用 sys_slot_assign 切换槽位再禁用。");
     }
     const next = {
       id: args.id,
-      protocol: args.protocol ?? existing?.protocol ?? "openai",
-      baseUrl: args.baseUrl ?? existing?.baseUrl ?? "",
-      apiKey: args.apiKey ?? existing?.apiKey ?? "",
+      protocol,
+      baseUrl,
+      apiKey,
       extraHeaders: args.extraHeaders ?? existing?.extraHeaders ?? {},
       enabled: args.enabled ?? existing?.enabled ?? true,
     };
     registerSecret(next.apiKey);
     const saved = repos.providers.upsert(next);
+    if (existing) ctx.services.llm.clearCooldown(args.id);
     return {
       ok: true,
       created: !existing,
@@ -366,6 +418,7 @@ export const sysStickerManage = defineTool({
 });
 
 export const SYSTEM_TOOLS = [
+  sysStatus,
   sysProviderList,
   sysProviderUpsert,
   sysProviderTest,

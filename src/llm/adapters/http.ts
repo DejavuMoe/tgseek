@@ -27,7 +27,9 @@ export function baseHeaders(
     "user-agent": USER_AGENT,
     ...auth,
   };
-  if (sessionKey) headers["x-opencode-session"] = sessionHeaderValue(sessionKey);
+  if (sessionKey && (provider.id === "opencode-go" || /\/inference\/go(\/|$)/.test(provider.baseUrl))) {
+    headers["x-opencode-session"] = sessionHeaderValue(sessionKey);
+  }
   for (const [k, v] of Object.entries(provider.extraHeaders)) headers[k.toLowerCase()] = v;
   return headers;
 }

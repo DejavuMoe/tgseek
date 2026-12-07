@@ -183,7 +183,7 @@ export function makeServices(repos: Repos, port: TelegramActionPort, over: Parti
     port,
     llm: {} as LlmRegistry,
     fallback: {
-      status: () => ({ mode: "auto", allowTraining: true, providerId: null, modelId: null, training: null, selectedAt: null, checkedAt: null, note: "", candidates: [] }),
+      status: () => ({ mode: "auto", allowTraining: true, providerId: null, modelId: null, training: null, selectedAt: null, checkedAt: null, note: "", candidates: [], backups: [] }),
       refresh: async function () {
         return this.status();
       },

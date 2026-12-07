@@ -22,6 +22,9 @@ export type LlmMessage =
       toolCalls?: LlmToolCall[];
       /** Reasoning text some OpenAI-compatible models require to be replayed during tool loops. */
       reasoning?: string;
+      providerTarget?: string;
+      providerBlocks?: unknown[];
+      providerData?: { reasoningItems: unknown[] };
     }
   | { role: "tool"; toolCallId: string; toolName: string; content: string; isError?: boolean };
 
@@ -56,6 +59,9 @@ export interface LlmGenerateResult {
   text: string;
   toolCalls: LlmToolCall[];
   reasoning?: string;
+  providerTarget?: string;
+  providerBlocks?: unknown[];
+  providerData?: { reasoningItems: unknown[] };
   usage?: LlmUsage;
   latencyMs: number;
   finishReason?: string;

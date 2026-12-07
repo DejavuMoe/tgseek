@@ -1,6 +1,6 @@
 import type { Db } from "../client";
 
-export const PROTOCOLS = ["openai", "anthropic", "gemini"] as const;
+export const PROTOCOLS = ["openai", "anthropic", "gemini", "openai-responses"] as const;
 export type Protocol = (typeof PROTOCOLS)[number];
 
 export const MODEL_SLOTS = ["chat", "guard", "digest", "planner"] as const;

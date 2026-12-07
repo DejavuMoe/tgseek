@@ -32,6 +32,7 @@ export interface ToolServices {
   privacy: Pick<PrivacyGuard, "forModel">;
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
   tools: { visibleNames(ctx: ToolContext): string[] };
+  runtimeInfo?: { startedAt: number; isPolling: () => boolean };
   ownerId: number;
   timeZone: string;
 }

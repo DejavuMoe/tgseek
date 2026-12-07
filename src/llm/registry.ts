@@ -4,6 +4,7 @@ import { registerSecret, type Logger } from "../logger";
 import { anthropicAdapter } from "./adapters/anthropic";
 import { geminiAdapter } from "./adapters/gemini";
 import { baseHeaders, requestJson } from "./adapters/http";
+import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
 import {
@@ -20,6 +21,7 @@ import {
 
 const ADAPTERS: Record<Protocol, ProtocolAdapter> = {
   openai: openAiAdapter,
+  "openai-responses": openAiResponsesAdapter,
   anthropic: anthropicAdapter,
   gemini: geminiAdapter,
 };
@@ -103,15 +105,34 @@ export class LlmRegistry implements LlmClient {
     return slotToTarget(provider, s);
   }
 
-  /** The fallback target for a slot request, or null (none configured, disabled, or same as the primary). */
-  resolveFallback(primary: ResolvedTarget): ResolvedTarget | null {
+  resolveFallbacks(primary: ResolvedTarget): ResolvedTarget[] {
     const state = loadFallbackState(this.repos);
-    if (state.mode === "off" || !state.providerId || !state.modelId) return null;
-    const provider = this.repos.providers.get(state.providerId);
-    if (!provider?.enabled) return null;
-    if (provider.id === primary.provider.id && state.modelId === primary.modelId) return null;
-    // Keep the slot's own sampling, length and timeout settings.
-    return { ...primary, provider, modelId: state.modelId };
+    if (state.mode === "off") return [];
+    const seen = new Set([`${primary.provider.id}/${primary.modelId}`]);
+    const targets: ResolvedTarget[] = [];
+    for (const { providerId, modelId } of state.backups) {
+      const key = `${providerId}/${modelId}`;
+      const provider = this.repos.providers.get(providerId);
+      if (!provider?.enabled || seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ ...primary, provider, modelId });
+    }
+    return targets;
+  }
+
+  resolveFallback(primary: ResolvedTarget): ResolvedTarget | null {
+    return this.resolveFallbacks(primary)[0] ?? null;
+  }
+
+  clearCooldown(providerId?: string): number {
+    let cleared = 0;
+    for (const key of this.cooldownUntil.keys()) {
+      if (providerId === undefined || key.startsWith(`${providerId}/`)) {
+        this.cooldownUntil.delete(key);
+        cleared++;
+      }
+    }
+    return cleared;
   }
 
   /**
@@ -133,32 +154,39 @@ export class LlmRegistry implements LlmClient {
   /** Primaries currently cooling down after a failure (for the owner's status view). */
   cooldowns(): Array<{ target: string; until: number }> {
     const now = this.now();
-    return [...this.cooldownUntil].filter(([, until]) => until > now).map(([target, until]) => ({ target, until }));
+    for (const [key, until] of this.cooldownUntil) {
+      if (until <= now) this.cooldownUntil.delete(key);
+    }
+    return [...this.cooldownUntil].map(([target, until]) => ({ target, until }));
   }
 
   /**
-   * Calls the slot's model; on a provider-side failure retries once on the
-   * fallback model (§5.5). After a failure the primary cools down (10 min for
+   * Calls the slot's model, then tries the ordered backup chain on provider-side failures. After a failure the primary cools down (10 min for
    * quota / billing / auth errors, 1 min otherwise) and requests go to the
    * fallback first, with the primary as the last resort.
    */
   async generate(params: LlmGenerateParams): Promise<LlmGenerateResult> {
     const primary = this.resolve(params.slot);
-    const fallback = this.resolveFallback(primary);
+    const fallbacks = this.resolveFallbacks(primary);
+    const fallback = fallbacks[0];
     if (!fallback) return this.generateWith(primary, params);
     const primaryKey = `${primary.provider.id}/${primary.modelId}`;
     const cooling = (this.cooldownUntil.get(primaryKey) ?? 0) > this.now();
-    const order = cooling ? [fallback, primary] : [primary, fallback];
+    const order = cooling ? [...fallbacks, primary] : [primary, ...fallbacks];
     for (let i = 0; ; i++) {
       const target = order[i] as ResolvedTarget;
       try {
-        const result = await this.generateWith(target, params);
+        const result = await this.generateWith(target, params, target !== primary);
         if (target === primary && cooling) this.cooldownUntil.delete(primaryKey);
         return result;
       } catch (err) {
-        if (i === order.length - 1 || !shouldFallBack(err, params.abortSignal)) throw err;
+        if (i === order.length - 1 || params.abortSignal?.aborted || !(err instanceof LlmError)) throw err;
+        if (target === primary && !shouldFallBack(err)) throw err;
         if (target === primary) {
-          const status = (err as LlmError).status;
+          const current = this.repos.providers.get(primary.provider.id);
+          if (current?.updatedAt !== primary.provider.updatedAt) continue;
+          const status = err.status;
+          this.cooldowns();
           this.cooldownUntil.set(primaryKey, this.now() + (status !== undefined && QUOTA_STATUSES.has(status) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS));
           const event: FallbackEvent = {
             slot: params.slot,
@@ -177,22 +205,31 @@ export class LlmRegistry implements LlmClient {
   async generateWith(
     target: ResolvedTarget,
     params: Omit<LlmGenerateParams, "slot"> & { slot?: ModelSlotName },
+    isFallback = false,
   ): Promise<LlmGenerateResult> {
     const adapter = ADAPTERS[target.provider.protocol];
     if (!adapter) throw new LlmError(`unsupported protocol "${target.provider.protocol}"`);
-    const signals = [AbortSignal.timeout(target.timeoutMs)];
+    const timeout = AbortSignal.timeout(target.timeoutMs);
+    const signals = [timeout];
     if (params.abortSignal) signals.push(params.abortSignal);
     const started = performance.now();
+    let completed: Omit<LlmGenerateResult, "latencyMs"> | undefined;
+    const providerTarget = `${target.provider.id}/${target.modelId}`;
     try {
       const result = await adapter.generate({
         target,
         sessionKey: params.sessionKey,
-        messages: params.messages,
+        messages: params.messages.map((message) => {
+          if (message.role !== "assistant" || !message.providerTarget || message.providerTarget === providerTarget) return message;
+          // Signed or encrypted reasoning is tied to the model that produced it.
+          return { ...message, providerBlocks: undefined, providerData: undefined };
+        }),
         tools: params.tools,
         toolChoice: params.toolChoice,
         jsonMode: params.jsonMode,
         signal: AbortSignal.any(signals),
       });
+      completed = result;
       const latencyMs = Math.round(performance.now() - started);
       this.log.debug("llm call", {
         slot: params.slot,
@@ -203,7 +240,7 @@ export class LlmRegistry implements LlmClient {
         usage: result.usage,
         finish: result.finishReason,
       });
-      return { ...result, latencyMs };
+      return { ...result, latencyMs, providerTarget };
     } catch (err) {
       this.log.warn("llm call failed", {
         slot: params.slot,
@@ -212,7 +249,23 @@ export class LlmRegistry implements LlmClient {
         latencyMs: Math.round(performance.now() - started),
         err,
       });
+      if (timeout.aborted && !(err instanceof LlmError)) throw new LlmError("provider request timed out");
       throw err;
+    } finally {
+      try {
+        this.repos.usage.record({
+          createdAt: this.now(),
+          slot: params.slot ?? "probe",
+          providerId: target.provider.id,
+          modelId: target.modelId,
+          latencyMs: Math.round(performance.now() - started),
+          ok: completed !== undefined,
+          isFallback,
+          ...completed?.usage,
+        });
+      } catch {
+        // Telemetry must never change the inference result.
+      }
     }
   }
 
@@ -300,7 +353,10 @@ export class LlmRegistry implements LlmClient {
         } catch {
           echoed = "";
         }
-        messages.push({ role: "assistant", content: first.text, toolCalls: [call], reasoning: first.reasoning });
+        messages.push({
+          role: "assistant", content: first.text, toolCalls: [call], reasoning: first.reasoning,
+          providerTarget: first.providerTarget, providerBlocks: first.providerBlocks, providerData: first.providerData,
+        });
         messages.push({
           role: "tool",
           toolCallId: call.id,

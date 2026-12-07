@@ -4,6 +4,7 @@ import type { Provider } from "../src/db/repo/providers";
 import { anthropicAdapter } from "../src/llm/adapters/anthropic";
 import { geminiAdapter } from "../src/llm/adapters/gemini";
 import { cleanSchema, sessionHeaderValue } from "../src/llm/adapters/http";
+import { openAiResponsesAdapter } from "../src/llm/adapters/openai-responses";
 import { openAiAdapter } from "../src/llm/adapters/openai";
 import { MAX_TOOL_ITERATIONS, runAgentLoop, type ToolRunner } from "../src/llm/agent-loop";
 import { LlmRegistry } from "../src/llm/registry";
@@ -174,6 +175,124 @@ describe("protocol adapters (§5.1)", () => {
     nextResponse = { choices: [{ message: { content: "ok" } }] };
     await openAiAdapter.generate(req(target("openai", "/v1", { "User-Agent": "custom/1.0" })));
     expect(captured[0]?.headers["user-agent"]).toBe("custom/1.0");
+  });
+
+  test("OpenCode session header stays on the intended endpoints and honors overrides", async () => {
+    captured.length = 0;
+    nextStatus = 200;
+    nextResponse = { choices: [{ message: { content: "ok" } }] };
+    const ordinary = target("openai", "/v1");
+    const named = { ...ordinary, provider: { ...ordinary.provider, id: "opencode-go" } };
+    const overridden = target("openai", "/inference/go", { "X-OpenCode-Session": "custom" });
+    for (const dest of [ordinary, named, overridden, target("openai", "/inference/gopher")]) {
+      await openAiAdapter.generate(req(dest));
+    }
+    expect(captured.map((c) => c.headers["x-opencode-session"])).toEqual([undefined, "ses_0192abcd", "custom", undefined]);
+  });
+
+  test("Chat Completions uses reasoning-model token budgets and sampling rules", async () => {
+    nextStatus = 200;
+    nextResponse = { choices: [{ message: { content: "ok" } }] };
+    for (const modelId of ["o1", "o3-mini", "o4.mini", "GPT-5.2", "openai/gpt-5/preview", "openai/o3pro", "gpt-4o", "o10"]) {
+      captured.length = 0;
+      await openAiAdapter.generate(req({ ...target("openai", "/v1"), modelId }));
+      const { max_tokens, max_completion_tokens, temperature } = captured[0]!.body;
+      if (modelId === "gpt-4o" || modelId === "o10") {
+        expect([max_tokens, max_completion_tokens, temperature]).toEqual([100, undefined, 0.5]);
+      } else {
+        expect([max_tokens, max_completion_tokens, temperature]).toEqual([undefined, 100, undefined]);
+      }
+    }
+  });
+
+  test("Responses maps tools, JSON mode, usage, and reasoning round trips", async () => {
+    captured.length = 0;
+    nextStatus = 200;
+    const reasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque" };
+    nextResponse = {
+      status: "completed",
+      output: [
+        reasoning,
+        { type: "message", content: [{ type: "output_text", text: "one" }, { type: "output_text", text: " two" }] },
+        { type: "function_call", id: "fc_1", call_id: "call_2", name: "lookup", arguments: '{"q":"y"}' },
+      ],
+      usage: { input_tokens: 12, output_tokens: 6, input_tokens_details: { cached_tokens: 5 } },
+    };
+    const dest = target("openai-responses", "/v1/");
+    const result = await openAiResponsesAdapter.generate(req(dest, { jsonMode: true, toolChoice: "none" }));
+    expect(captured[0]).toMatchObject({
+      path: "/v1/responses",
+      body: {
+        instructions: "SYS", max_output_tokens: 100, tool_choice: "none", store: false,
+        tools: [{ type: "function", name: "lookup", description: "d", parameters: { type: "object" } }],
+        text: { format: { type: "json_object" } },
+        input: [
+          { role: "user", content: "hello" },
+          { type: "function_call", call_id: "call_1", name: "lookup", arguments: '{"q":"x"}' },
+          { type: "function_call_output", call_id: "call_1", output: '{"answer":42}' },
+        ],
+      },
+    });
+    expect(result).toMatchObject({
+      text: "one two", providerData: { reasoningItems: [reasoning] },
+      toolCalls: [{ id: "call_2", name: "lookup", argumentsJson: '{"q":"y"}' }],
+      usage: { inputTokens: 12, outputTokens: 6, cachedTokens: 5 },
+    });
+    await openAiResponsesAdapter.generate(req(dest, {
+      messages: [
+        ...conversation,
+        { role: "assistant", content: result.text, toolCalls: result.toolCalls, providerData: result.providerData },
+        { role: "tool", toolCallId: "call_2", toolName: "lookup", content: "done" },
+      ],
+    }));
+    expect(captured[1]?.body.tool_choice).toBe("auto");
+    expect((captured[1]?.body.input as unknown[]).slice(-4)).toEqual([
+      reasoning,
+      { role: "assistant", content: "one two" },
+      { type: "function_call", call_id: "call_2", name: "lookup", arguments: '{"q":"y"}' },
+      { type: "function_call_output", call_id: "call_2", output: "done" },
+    ]);
+    expect(openAiResponsesAdapter.modelsUrl(dest.provider)).toEndWith("/v1/models");
+    expect(openAiResponsesAdapter.modelsUrl(target("openai-responses", "/inference/go/openai/v1").provider)).toEndWith("/inference/go/v1/models");
+    nextResponse = { status: "failed", output: [] };
+    await expect(openAiResponsesAdapter.generate(req(dest))).rejects.toThrow("OpenAI Responses");
+  });
+
+  test("Anthropic thinking and redacted blocks survive the agent tool loop", async () => {
+    captured.length = 0;
+    nextStatus = 200;
+    const thinking = { type: "thinking", thinking: "private reasoning", signature: "signature" };
+    const redacted = { type: "redacted_thinking", data: "opaque" };
+    const toolUse = { type: "tool_use", id: "toolu_1", name: "lookup", input: { q: "x" } };
+    responseQueue.push({ content: [thinking, redacted, { type: "text", text: "Checking" }, toolUse] });
+    nextResponse = { content: [{ type: "text", text: "Done" }] };
+    const repos = freshRepos();
+    const dest = target("anthropic", "");
+    repos.providers.upsert(dest.provider);
+    repos.providers.assignSlot({ ...dest, slot: "chat", providerId: dest.provider.id });
+    const registry = new LlmRegistry(repos, silentLog);
+    const result = await runAgentLoop(registry, {
+      slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hello" }],
+      tools: { definitions: () => req(dest).tools!, run: async () => ({ content: "found", isError: false }) },
+    });
+    expect(result.text).toBe("Done");
+    expect(captured[1]?.body.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "hello" }] },
+      { role: "assistant", content: [thinking, redacted, { type: "text", text: "Checking" }, toolUse] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "found" }] },
+    ]);
+    await registry.generateWith(
+      { ...dest, modelId: "backup" },
+      { sessionKey: "s", messages: [
+        { role: "user", content: "hello" },
+        { role: "assistant", content: "Checking", providerTarget: "mock/test-model", providerBlocks: [thinking, redacted] },
+      ] },
+    );
+    expect(captured[2]?.body.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "hello" }] },
+      { role: "assistant", content: [{ type: "text", text: "Checking" }] },
+    ]);
+    repos.db.close();
   });
 
   test("anthropic: system blocks, tool_use/tool_result mapping", async () => {

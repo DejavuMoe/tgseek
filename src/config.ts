@@ -3,6 +3,7 @@ import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import type { Repos } from "./db/repo";
 import { MODEL_SLOTS, PROTOCOLS, type ModelSlotName, type Protocol } from "./db/repo/providers";
+import { PROVIDER_PRESETS, type ProviderPresetId } from "./llm/presets";
 import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "./llm/prompts";
 import type { Logger } from "./logger";
 import type { DirectAccess } from "./web/fetch";
@@ -27,7 +28,8 @@ export const DEFAULT_STICKER_PACK = "deepseek_whale_girl";
 
 /** Official OpenCode Go endpoints per wire protocol (https://opencode.ai/docs/go/). */
 export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
-  openai: "https://opencode.ai/inference/go/openai/v1",
+  openai: PROVIDER_PRESETS["opencode-go"].baseUrl,
+  "openai-responses": PROVIDER_PRESETS["opencode-go"].baseUrl,
   anthropic: "https://opencode.ai/inference/go/anthropic",
   gemini: "https://opencode.ai/inference/go/google/v1beta",
 };
@@ -50,6 +52,10 @@ function isValidTimeZone(tz: string): boolean {
   }
 }
 
+const optionalString = z.preprocess(emptyToUndefined, z.string().trim().min(1).optional());
+const optionalUrl = z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional());
+const rateLimit = z.coerce.number().int().nonnegative();
+
 const EnvSchema = z.object({
   TG_BOT_TOKEN: z.string().trim().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, "不是合法的 BotFather Token"),
   OWNER_TG_ID: z.coerce.number().int().positive(),
@@ -57,6 +63,14 @@ const EnvSchema = z.object({
   OPENCODE_GO_DEFAULT_MODEL: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
   OPENCODE_GO_PROTOCOL: z.preprocess(emptyToUndefined, z.enum(PROTOCOLS).default("openai")),
   OPENCODE_GO_BASE_URL: z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+  LLM_PROVIDER_ID: z.preprocess(emptyToUndefined, z.string().regex(/^[a-z0-9][a-z0-9-]{1,31}$/).optional()),
+  LLM_PROTOCOL: z.preprocess(emptyToUndefined, z.enum(PROTOCOLS).optional()),
+  LLM_BASE_URL: optionalUrl,
+  LLM_API_KEY: optionalString,
+  LLM_DEFAULT_MODEL: optionalString,
+  LLM_PRESET: z.preprocess(emptyToUndefined, z.enum(Object.keys(PROVIDER_PRESETS) as ProviderPresetId[]).optional()),
+  RATE_LIMIT_CHAT_PER_MIN: z.preprocess(emptyToUndefined, rateLimit.default(20)),
+  RATE_LIMIT_USER_PER_MIN: z.preprocess(emptyToUndefined, rateLimit.default(8)),
   DATA_DIR: z.preprocess(emptyToUndefined, z.string().default("/data")),
   TZ: z.preprocess(
     emptyToUndefined,
@@ -88,7 +102,9 @@ export interface AppConfig {
   logLevel: "debug" | "info" | "warn" | "error";
   /** Self-hosted Bot API server root (defaults to https://api.telegram.org). */
   telegramApiRoot: string | undefined;
+  rateLimit: { chatPerMin: number; userPerMin: number };
   seed: {
+    providerId: string;
     apiKey: string | undefined;
     model: string | undefined;
     protocol: Protocol;
@@ -125,6 +141,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (err instanceof ProxyConfigError) throw new ConfigError(err.message);
     throw err;
   }
+  const preset = e.LLM_PRESET ? PROVIDER_PRESETS[e.LLM_PRESET] : undefined;
+  const protocol = e.LLM_PROTOCOL ?? preset?.protocol ?? e.OPENCODE_GO_PROTOCOL;
+  const providerId = e.LLM_PROVIDER_ID ?? preset?.id ??
+    (e.LLM_BASE_URL || e.LLM_PROTOCOL ? protocol : SEED_PROVIDER_ID);
+  const presetUrl = preset?.id === SEED_PROVIDER_ID ? OPENCODE_GO_BASE_URLS[protocol] : preset?.baseUrl;
   return {
     botToken: e.TG_BOT_TOKEN,
     ownerId: e.OWNER_TG_ID,
@@ -133,11 +154,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     timeZone: e.TZ,
     logLevel: e.LOG_LEVEL,
     telegramApiRoot: e.TG_API_ROOT?.replace(/\/+$/, ""),
+    rateLimit: { chatPerMin: e.RATE_LIMIT_CHAT_PER_MIN, userPerMin: e.RATE_LIMIT_USER_PER_MIN },
     seed: {
-      apiKey: e.OPENCODE_GO_API_KEY,
-      model: e.OPENCODE_GO_DEFAULT_MODEL,
-      protocol: e.OPENCODE_GO_PROTOCOL,
-      baseUrl: e.OPENCODE_GO_BASE_URL ?? OPENCODE_GO_BASE_URLS[e.OPENCODE_GO_PROTOCOL],
+      providerId,
+      apiKey: e.LLM_API_KEY ?? (preset?.requiresApiKey === false ? preset.id : e.OPENCODE_GO_API_KEY),
+      model: e.LLM_DEFAULT_MODEL ?? e.OPENCODE_GO_DEFAULT_MODEL,
+      protocol,
+      baseUrl: e.LLM_BASE_URL ?? presetUrl ?? e.OPENCODE_GO_BASE_URL ??
+        (providerId === SEED_PROVIDER_ID ? OPENCODE_GO_BASE_URLS[protocol] : PROVIDER_PRESETS[protocol].baseUrl),
     },
     web: { proxy, directAccess: e.WEB_DIRECT_ACCESS },
     privacy: {
@@ -157,25 +181,25 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 export function seedDefaults(repos: Repos, cfg: AppConfig, log: Logger): void {
   if (repos.providers.count() === 0) {
     if (!cfg.seed.apiKey) {
-      throw new ConfigError("providers 表为空：首次启动必须提供 OPENCODE_GO_API_KEY");
+      throw new ConfigError("providers 表为空：首次启动必须提供 LLM_API_KEY 或 OPENCODE_GO_API_KEY");
     }
     repos.providers.upsert({
-      id: SEED_PROVIDER_ID,
+      id: cfg.seed.providerId,
       protocol: cfg.seed.protocol,
       baseUrl: cfg.seed.baseUrl,
       apiKey: cfg.seed.apiKey,
       extraHeaders: {},
       enabled: true,
     });
-    log.info("seeded provider from environment", { provider: SEED_PROVIDER_ID, protocol: cfg.seed.protocol });
+    log.info("seeded provider from environment", { provider: cfg.seed.providerId, protocol: cfg.seed.protocol });
   }
 
   const fallbackProvider =
-    repos.providers.get(SEED_PROVIDER_ID)?.id ?? repos.providers.list().find((p) => p.enabled)?.id;
+    repos.providers.get(cfg.seed.providerId)?.id ?? repos.providers.list().find((p) => p.enabled)?.id;
   for (const slot of MODEL_SLOTS) {
     if (repos.providers.getSlot(slot)) continue;
     if (!cfg.seed.model || !fallbackProvider) {
-      throw new ConfigError(`模型槽位 ${slot} 尚未配置：首次启动必须提供 OPENCODE_GO_DEFAULT_MODEL`);
+      throw new ConfigError(`模型槽位 ${slot} 尚未配置：首次启动必须提供 LLM_DEFAULT_MODEL 或 OPENCODE_GO_DEFAULT_MODEL`);
     }
     repos.providers.assignSlot({ slot, providerId: fallbackProvider, modelId: cfg.seed.model, ...SLOT_DEFAULTS[slot] });
     log.info("seeded model slot", { slot, provider: fallbackProvider, model: cfg.seed.model });

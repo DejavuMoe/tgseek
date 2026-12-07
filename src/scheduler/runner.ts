@@ -19,6 +19,7 @@ export interface RunnerDeps {
   verification: Pick<VerificationService, "expireDue">;
   pool: Pick<VerifyPool, "refill">;
   dataDir: string;
+  isHealthy?: () => boolean;
   timeZone: string;
   log: Logger;
 }
@@ -62,7 +63,7 @@ export class Runner {
     }
   }
 
-  /** Once per local day after 04:00: drop messages older than 30 days and optimize. */
+  /** Once per local day after 04:00: drop messages and usage older than 30 days, then checkpoint. */
   housekeeping(now = Date.now()): boolean {
     const { repos, timeZone, log } = this.deps;
     const today = localDate(now, timeZone);
@@ -71,9 +72,11 @@ export class Runner {
     if (last !== null && localParts(now, timeZone).hour < HOUSEKEEPING_HOUR) return false;
     try {
       const purged = repos.messages.purgeOlderThan(now - MESSAGE_RETENTION_MS);
+      const purgedUsage = repos.usage.purgeOlderThan(now - MESSAGE_RETENTION_MS);
       repos.db.run("PRAGMA optimize;");
+      repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
       repos.settings.set("last_housekeeping_date", today);
-      log.info("daily housekeeping done", { purgedMessages: purged });
+      log.info("daily housekeeping done", { purgedMessages: purged, purgedUsage });
       return true;
     } catch (err) {
       log.error("housekeeping failed", { err });
@@ -81,8 +84,12 @@ export class Runner {
     }
   }
 
-  private async heartbeat(): Promise<void> {
+  async heartbeat(): Promise<void> {
     try {
+      if (this.deps.isHealthy?.() === false) {
+        this.deps.log.warn("heartbeat skipped: polling is inactive");
+        return;
+      }
       await Bun.write(join(this.deps.dataDir, HEARTBEAT_FILE), String(Date.now()));
     } catch (err) {
       this.deps.log.warn("heartbeat write failed", { err });

@@ -12,7 +12,7 @@ type Block =
 
 interface Turn {
   role: "user" | "assistant";
-  content: Block[];
+  content: unknown[];
 }
 
 interface AnthropicResponse {
@@ -24,7 +24,7 @@ interface AnthropicResponse {
 export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; turns: Turn[] } {
   const system: Block[] = [];
   const turns: Turn[] = [];
-  const push = (role: Turn["role"], blocks: Block[]) => {
+  const push = (role: Turn["role"], blocks: unknown[]) => {
     if (blocks.length === 0) return;
     const last = turns[turns.length - 1];
     if (last && last.role === role) last.content.push(...blocks);
@@ -40,7 +40,7 @@ export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; t
         push("user", [{ type: "text", text: m.content || "(空消息)" }]);
         break;
       case "assistant": {
-        const blocks: Block[] = [];
+        const blocks = [...(m.providerBlocks ?? [])];
         if (m.content) blocks.push({ type: "text", text: m.content });
         for (const tc of m.toolCalls ?? []) {
           blocks.push({ type: "tool_use", id: tc.id, name: tc.name, input: parseArgs(tc.argumentsJson) });
@@ -114,6 +114,7 @@ export const anthropicAdapter: ProtocolAdapter = {
     return {
       text,
       toolCalls,
+      providerBlocks: raw.content.filter((block) => block.type === "thinking" || block.type === "redacted_thinking"),
       finishReason: raw.stop_reason,
       usage: raw.usage
         ? {
