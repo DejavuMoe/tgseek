@@ -28,7 +28,10 @@ describe("migrations", () => {
       "pending_verifications",
       "providers",
       "scheduled_jobs",
+      "secrets",
       "stickers",
+      "task_runs",
+      "task_states",
       "usage_events",
     ]);
   });
