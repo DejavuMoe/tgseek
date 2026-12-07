@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Repos } from "../src/db/repo";
 import type { Provider } from "../src/db/repo/providers";
 import {
+  candidateReason,
   FALLBACK_NOTICE_INTERVAL_MS,
   type FallbackCandidate,
   type FallbackDeps,
@@ -246,7 +247,7 @@ describe("fallback discovery (§5.5)", () => {
     const s = await h.manager.refresh();
     expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free", "opencode-go/iceman-contributor-free", "opencode-go/beam-contributor"]);
     expect(s).toMatchObject({ mode: "auto", providerId: "opencode-go", modelId: "iceman-contributor-free", training: true, selectedAt: 1_000_000, checkedAt: 1_000_000 });
-    expect(s.candidates.map((c) => c.result)).toEqual(["探针未通过：model did not call ping_probe", "探针通过", "探针未通过：model did not call ping_probe"]);
+    expect(s.candidates.map((c) => c.result)).toEqual(["探针未通过（工具调用）：model did not call ping_probe", "探针通过", "探针未通过（工具调用）：model did not call ping_probe"]);
     expect(h.manager.status()).toEqual(s); // persisted
   });
 
@@ -351,6 +352,22 @@ describe("fallback discovery (§5.5)", () => {
     await h.manager.refresh();
     expect(h.notices).toHaveLength(2);
     expect(h.notices[1]).toContain("都没有通过探针");
+    // Each candidate gets a readable reason, so the owner can tell a broken model from a setting.
+    expect(h.notices[1]).toContain("<code>opencode-go/subq-savant-1.4-free</code>：工具调用测试没通过");
+    expect(h.notices[1]).toContain("<code>opencode-go/beam-contributor</code>");
+  });
+
+  test("candidate reasons name account-level training refusals and the failing step", () => {
+    expect(
+      candidateReason(
+        '探针未通过（基础推理）：upstream HTTP 400: Every provider serving this model trains on request data. Turn on "Allow paid endpoints that train on request data" to use it.',
+      ),
+    ).toContain("隐私设置不允许使用");
+    expect(candidateReason("探针未通过（工具调用）：upstream HTTP 400: Upstream request failed: [validation_error] input/3/output: must be string")).toBe(
+      "工具调用测试没通过（上游 HTTP 400）",
+    );
+    expect(candidateReason("探针未通过（基础推理）：network error: timed out")).toBe("基础推理测试没通过");
+    expect(candidateReason("探针出错：boom")).toBe("探针出错：boom");
   });
 
   test("concurrent refreshes share one run", async () => {

@@ -19,7 +19,8 @@
 | --- | --- | --- |
 | 1.1 | `docker compose up -d` 后看日志 | 依次出现 `tgseek starting`（版本号）、`database ready`（`schemaTo` 为 4）、`privacy guard ready`、`web access`、`polling started`、`job scheduler started`、`sticker pack synced` |
 | 1.2 | 等 15 秒 | 出现 `public egress addresses registered`（`count` 为 1 或 2）；约 15 秒后出现 `fallback model selected` |
-| 1.3 | 启用 warpsocks 后看日志 | `web proxy ready` 且 `"warp":"on"`；如果出现 `web proxy exits from the server's own IP address`，说明代理没有起作用 |
+| 1.3 | 启用 warpsocks 后看日志 | warpsocks 还在注册时先出现一两条 `web proxy not reachable yet`（info），随后 `web proxy ready` 且 `"warp":"on"`；如果出现 `web proxy exits from the server's own IP address`，说明代理没有起作用。`web access` 一行的 `direct` 写着 Telegram 和模型供应商直连 |
+| 1.3a | `docker compose stop warpsocks` 后私聊机器人聊几句，再 `docker compose start warpsocks` | 聊天照常（模型请求不经过代理），只有网页抓取失败 |
 | 1.4 | `docker exec tgseek /app/tgseek --version` | 输出 `vX.Y.Z (<commit>)` |
 | 1.5 | `docker compose restart tgseek` | 日志出现 `shutdown complete`，几百毫秒内退出；重启后正常轮询 |
 | 1.6 | `docker inspect -f '{{.State.Health.Status}}' tgseek` | `healthy` |

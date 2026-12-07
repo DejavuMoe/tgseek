@@ -16,7 +16,7 @@ import { STICKER_COOLDOWN_MS, StickerService } from "../src/bot/stickers";
 import type { AppConfig } from "../src/config";
 import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
-import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS, WHALE_TONES } from "../src/llm/prompts";
+import { DEFAULT_PERSONA, GROUNDING_RULE, LEGACY_DEFAULT_PERSONAS, WHALE_TONES } from "../src/llm/prompts";
 import type { LlmRegistry } from "../src/llm/registry";
 import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -327,6 +327,8 @@ describe("chat pipeline", () => {
     expect(last).toContain("[msg_id=60 | 主人(tg_id:1000)]: [转发自频道: Dejavu Blog | chat_id=-100888 | @dejavuBlog]");
     expect(last).toContain("[被回复的消息 msg_id=60 是转发的] [转发自频道: Dejavu Blog | chat_id=-100888 | @dejavuBlog]");
     expect(call.messages[1]?.content).toContain("运行版本：tgseek v0.1.1-test；聊天模型：mock-model");
+    // Role-play must not invent the hour ("3 a.m." at 8:47) or events nobody mentioned.
+    expect(call.messages[1]?.content).toContain(GROUNDING_RULE);
     const tools = call.tools?.map((t) => t.name) ?? [];
     for (const name of ["job_manage", "chat_lookup", "chat_history_query", "chat_history_export"]) expect(tools).toContain(name);
     expect(tools).not.toContain("sys_inspect_chats"); // deep inspection stays in the owner's DM

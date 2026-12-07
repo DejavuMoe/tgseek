@@ -6,7 +6,7 @@ import type { Memory, MemoryCategory } from "../../db/repo/memories";
 import type { StoredMessage } from "../../db/repo/messages";
 import type { ChatConfig } from "../../db/repo/settings";
 import { runAgentLoop } from "../../llm/agent-loop";
-import { DEFAULT_PERSONA, FORMAT_RULES, SECURITY_RULES, WHALE_TONES } from "../../llm/prompts";
+import { DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, WHALE_TONES } from "../../llm/prompts";
 import type { LlmClient, LlmMessage } from "../../llm/types";
 import type { Logger } from "../../logger";
 import { scopeForChat, type Capability, type Scope } from "../../scope";
@@ -188,6 +188,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     `- 当前发言者：${p.caller.name}（tg_id: ${p.caller.id ?? "匿名管理员"}${p.caller.username ? `，@${p.caller.username}` : ""}）${callerRoles.length ? `，身份：${callerRoles.join("、")}` : ""}`,
     `- 发言者在这里能让你做的事：${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join("、") || "无"}`,
     `- 本次被唤醒的原因：${WAKE_LABELS[p.wake]}`,
+    GROUNDING_RULE,
   );
   if (p.isOwnerDm) {
     env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设、本鲸贴纸，并跨群只读巡检。");

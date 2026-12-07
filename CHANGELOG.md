@@ -29,6 +29,14 @@
 - `x-opencode-session` 请求头仅发往 OpenCode Go 端点，不再泄漏给第三方供应商网关。
 - OpenAI 适配器针对 `o1`/`o3`/`o4`/`gpt-5` 系列推理模型自动使用 `max_completion_tokens` 并省略不支持的 `temperature`。
 - Anthropic 适配器在多轮工具调用循环中保留并回传 `thinking` / `redacted_thinking` 内容块。
+- 出站代理自检不再在代理容器就绪前就判定失败：和机器人一起启动的 warpsocks 需要几秒到几十秒注册 WARP、建立隧道，自检现在按 5 / 10 / 15 / 30 / 60 秒重试约 2 分钟，期间只记 `info`（`web proxy not reachable yet`），最后仍失败才 `warn`；停机时立即中断等待。
+- guard 出题：推理模型会把 1024 token 全用在思考上，返回空题目（`finish: length`）。默认预算改为 4096 token / 60 秒；仍是旧默认值（1024 / 20 秒）的 guard 槽位在启动时自动调高，主人改过的不动；再遇到截断时日志直接提示调大 `maxTokens`。
+- 回复里编造时间和经历（早上 8 点说「半夜三点」、说刚被叫了外号）：对话、冷场开话题和 `agent` 任务的提示词都要求以「现在」和聊天记录为准。
+
+### 变更
+
+- 「没有找到可用的免费保底模型」提醒逐个列出候选的原因：哪一步测试没通过及上游 HTTP 状态，或者是会用请求数据训练的模型、被供应商账户的隐私设置拒绝。探针里单次调用失败的日志从 `warn` 降为 `debug`，汇总日志 `no fallback model available` 带上各候选原因。
+- 启动日志 `web access` 写明走代理的请求（网页抓取、网页推送、`agent` 任务）和直连的请求（Telegram Bot API、模型供应商）。冒烟测试新增断言：Telegram 与模型 API 请求从不经过 `WEB_PROXY`。
 
 ## [v0.1.1] - 2026-12-07
 

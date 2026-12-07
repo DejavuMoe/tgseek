@@ -32,6 +32,20 @@ export interface ModelInfo {
 
 export type FallbackMode = "auto" | "manual" | "off";
 
+const PROBE_STEP_LABELS: Record<string, string> = { basic_inference: "基础推理", tool_calling: "工具调用" };
+const TRAINING_REJECTED_RE = /trains? on (?:request|prompt|user) data/i;
+
+/** One owner-readable line on why a free candidate cannot serve as the fallback. */
+export function candidateReason(result: string): string {
+  if (TRAINING_REJECTED_RE.test(result)) {
+    return "会用请求数据训练的模型，供应商账户的隐私设置不允许使用（不建议为了保底去打开）";
+  }
+  const step = /^探针未通过（(.+?)）/.exec(result)?.[1];
+  const http = /HTTP (\d{3})/.exec(result)?.[1];
+  if (step) return `${step}测试没通过${http ? `（上游 HTTP ${http}）` : ""}`;
+  return result.slice(0, 80);
+}
+
 export interface FallbackCandidateResult {
   providerId: string;
   modelId: string;
@@ -351,7 +365,13 @@ export class FallbackManager {
       try {
         const report = await this.deps.llm.probe(c.provider.id, c.model.id, { timeoutMs: 30_000 });
         const failed = report.steps.find((s) => !s.ok);
-        tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: report.ok ? "探针通过" : `探针未通过：${failed?.detail ?? "未知原因"}` });
+        const failedStep = failed ? (PROBE_STEP_LABELS[failed.name] ?? failed.name) : "";
+        tried.push({
+          providerId: c.provider.id,
+          modelId: c.model.id,
+          training: c.model.training,
+          result: report.ok ? "探针通过" : `探针未通过（${failedStep}）：${failed?.detail ?? "未知原因"}`,
+        });
         if (report.ok) {
           backups.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training });
           if (backups.length === 3) break;
@@ -407,9 +427,16 @@ export class FallbackManager {
       selectedAt: retained[0] ? prev.selectedAt : null,
     };
     saveFallbackState(repos, state);
-    log.warn("no fallback model available", { note });
+    const reasons = tried.map((c) => ({ model: `${c.providerId}/${c.modelId}`, reason: candidateReason(c.result) }));
+    log.warn("no fallback model available", { note, candidates: reasons.map((r) => `${r.model}: ${r.reason}`) });
     if (!retained.length && prev.note !== note) {
-      await this.notify(`⚠️ 没有找到可用的免费保底模型：${escapeHtml(note)}。主模型额度用尽或故障时，机器人将无法回复。可以私聊我指定一个保底模型。`);
+      await this.notify(
+        [
+          `⚠️ 没有找到可用的免费保底模型：${escapeHtml(note)}。`,
+          ...reasons.slice(0, 6).map((r) => `• <code>${escapeHtml(r.model)}</code>：${escapeHtml(r.reason)}`),
+          "主模型额度用尽或故障时，机器人将无法回复。可以私聊我指定一个保底模型。",
+        ].join("\n"),
+      );
     }
     return state;
   }
