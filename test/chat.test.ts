@@ -18,6 +18,7 @@ import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
 import { DEFAULT_PERSONA, GROUNDING_RULE, LEGACY_DEFAULT_PERSONAS, WHALE_TONES } from "../src/llm/prompts";
 import type { LlmRegistry } from "../src/llm/registry";
+import { messageTextOf } from "../src/llm/types";
 import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import { TaskTracker } from "../src/util/tasks";
@@ -139,7 +140,8 @@ describe("prompt assembly", () => {
     const out = buildChatPrompt({ ...base([], stored(42, 7, "在吗")), tone: "【这条回复的语气】测试", stickers: "【本鲸贴纸】\n可用本鲸贴纸：[s1: 🍚]" });
     expect(out[1]?.content).toContain("【这条回复的语气】测试");
     expect(out[1]?.content).toContain("[s1: 🍚]");
-    expect(out[1]?.content.indexOf("【安全边界】")).toBeGreaterThan(out[1]!.content.indexOf("[s1: 🍚]"));
+    const layer2 = messageTextOf(out[1]!.content);
+    expect(layer2.indexOf("【安全边界】")).toBeGreaterThan(layer2.indexOf("[s1: 🍚]"));
     expect(buildChatPrompt(base([], stored(42, 7, "在吗")))[1]?.content).not.toContain("语气");
   });
 
@@ -183,7 +185,11 @@ describe("prompt assembly", () => {
 
 function harness(
   llmReply: (call: number) => { text?: string; toolCalls?: Array<{ id: string; name: string; argumentsJson: string }> },
-  opts?: { rateLimit?: { chatPerMin: number; userPerMin: number } },
+  opts?: {
+    rateLimit?: { chatPerMin: number; userPerMin: number };
+    getFile?: (fileId: string, signal: AbortSignal) => Promise<{ file_path?: string; file_size?: number }>;
+    fetchFile?: (filePath: string, signal: AbortSignal) => Promise<Response>;
+  },
 ) {
   const repos = freshRepos();
   const fake = new FakeApi();
@@ -224,6 +230,8 @@ function harness(
       shutdown: new AbortController().signal,
       log: silentLog,
       runtime: () => ({ version: "v0.1.1-test", model: "mock-model" }),
+      getFile: opts?.getFile,
+      fetchFile: opts?.fetchFile,
     }),
   );
   let updateId = 1;
@@ -511,5 +519,35 @@ describe("whale persona and stickers in the chat pipeline", () => {
       Math.random = original;
     }
     expect(h.llm.calls.length).toBe(0);
+  });
+
+  test("photo messages attach base64 image parts on vision models and degrade gracefully on text-only models (§12.2.3)", async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    let downloads = 0;
+    const h = harness(() => ({ text: "看到报错截图了" }), {
+      getFile: async (id) => ({ file_path: `photos/${id}.png`, file_size: pngBytes.length }),
+      fetchFile: async () => {
+        downloads++;
+        return new Response(pngBytes, { status: 200, headers: { "content-length": String(pngBytes.length) } });
+      },
+    });
+    const owner = { id: OWNER_ID, is_bot: false, first_name: "主人" };
+    const dm = { id: OWNER_ID, type: "private" as const, first_name: "主人" };
+    await h.send(msg({ message_id: 70, chat: dm, from: owner, caption: "帮看下这个报错", photo: [{ file_id: "img1", file_unique_id: "u1", width: 800, height: 600 }] } as never));
+    expect(downloads).toBe(1);
+    const lastVision = h.llm.calls[0]!.messages.at(-1)!;
+    expect(Array.isArray(lastVision.content)).toBe(true);
+    if (Array.isArray(lastVision.content)) {
+      expect(lastVision.content.some((p) => p.type === "image" && p.mimeType === "image/png" && p.base64 === pngBytes.toString("base64"))).toBe(true);
+    }
+
+    // Switch chat slot to a text-only model: must not download image bytes and must inform the model.
+    h.repos.providers.upsert({ id: "deepseek", protocol: "openai", baseUrl: "https://api.deepseek.com/v1", apiKey: "k", extraHeaders: {}, enabled: true });
+    h.repos.providers.assignSlot({ slot: "chat", providerId: "deepseek", modelId: "deepseek-chat", temperature: 0.7, maxTokens: 4096, timeoutMs: 45_000 });
+    await h.send(msg({ message_id: 71, chat: dm, from: owner, photo: [{ file_id: "img2", file_unique_id: "u2", width: 800, height: 600 }] } as never));
+    expect(downloads).toBe(1);
+    const lastTextOnly = h.llm.calls[1]!.messages.at(-1)!;
+    expect(typeof lastTextOnly.content).toBe("string");
+    expect(messageTextOf(lastTextOnly.content)).toContain("不支持视觉识别");
   });
 });

@@ -12,6 +12,7 @@ import { closeDatabase, openDatabase } from "./db/client";
 import { migrate } from "./db/migrations";
 import { createRepos } from "./db/repo";
 import { DigestService } from "./features/digest";
+import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
@@ -186,6 +187,7 @@ async function main(): Promise<void> {
     userPerMin: config.rateLimit.userPerMin,
     ownerId: config.ownerId,
   });
+  const actions = new ActionTokenStore();
 
   // ---- kernel: core services on the root context, channels as plugins (§12.2.1) ----
   const channels = new ChannelRegistry(log.child({ mod: "channels" }));
@@ -218,6 +220,7 @@ async function main(): Promise<void> {
     shutdown: shutdown.signal,
     runtime: () => ({ version: APP_VERSION, model: llm.describeSlot("chat") }),
     rateLimiter,
+    actions,
     onPollingError: () => void stop("polling-error", 1),
   });
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));

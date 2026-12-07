@@ -26,7 +26,7 @@
 | **Phase 1（MVP 闭环）** | Distroless Debian 13 容器化、SQLite WAL 存储、多协议模型网关（首发 OpenCode Go + 连通性探针）、Scoped RBAC 自然语言授权、双模式 AI 题池入群验证、自然语言群管、统一基础人设 + 单群隔离记忆对话 + 主人全局视角、全量消息静默落盘、Telegram HTML 富文本发送层 | **已实现** |
 | **Phase 2（摘要与频道）** | 引入 `croner` 调度器、群聊每日摘要、频道每日/每周摘要、网页/RSS 抓取清洗、自然语言编排频道自动发帖（折叠长引用块与预览卡片控制） | **已实现**（[§7.6](#76-摘要网页抓取与频道发帖phase-2)） |
 | **Phase 3（自治任务）** | 自然语言创建/暂停/删除持久化定时任务（`scheduled_jobs`）、定时群管（夜间宵禁与自动解禁）、群冷场检测后主动抛话题 | **已实现**（[§7.8](#78-持久化定时任务phase-3)） |
-| **Phase 4（`v0.3.0` · 微内核 + 富格式 + 视觉）** | 引入 `cordis` 插件微内核与服务生命周期、统一 Markdown AST → Telegram HTML 富格式引擎（CJK 自适应表格、`<tg-time>`/`<tg-emoji>`、`sendMessageDraft` 流式草稿、交互按钮、`sendPhoto`）、四协议多模态视觉输入 | **已定稿（待实施）**（[§12.2](#122-phase-4v030cordis-插件微内核telegram-富格式引擎与多模态视觉)） |
+| **Phase 4（`v0.3.0` · 微内核 + 富格式 + 视觉）** | 引入 `cordis` 插件微内核与服务生命周期、统一 Markdown AST → Telegram HTML 富格式引擎（CJK 自适应表格、`<tg-time>`/`<tg-emoji>`、`sendMessageDraft` 流式草稿、交互按钮、`sendPhoto`）、四协议多模态视觉输入 | **已实现**（[§12.2](#122-phase-4v030cordis-插件微内核telegram-富格式引擎与多模态视觉)） |
 | **Phase 5（`v0.4.0` · 可控任务引擎 v2）** | 只读加密凭据保险箱（`secrets`）、Per-Task 隔离状态与两阶段原子提交（`task_states`/`task_runs`）、只读 HTTP/GraphQL 连接器护栏、三段式 Hybrid Playbook（首批内置 `github-security-watch` 与 `http-json-watch`） | **已定稿（待实施）**（[§12.3](#123-phase-5v040可控任务引擎-v2凭据保险箱与-github-安全巡检)） |
 | **Phase 6（`v0.5.0` · 分层记忆 v3 + Web 管理台）** | L0–L3 四层记忆（L1 滚动会话摘要、L2 每日自动归纳去重）、单二进制内嵌 Web 管理后台（`plugin-web-admin`，支持 Cordis 在线热启停、用量观测、记忆编辑、Task State 检视与写-only 凭据管理） | **已定稿（待实施）**（[§12.4](#124-phase-6v050四层分层记忆-v3-与内嵌-web-管理后台)） |
 

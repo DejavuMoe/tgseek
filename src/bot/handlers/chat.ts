@@ -25,8 +25,10 @@ import type { AppConfig } from "../../config";
 import type { Repos } from "../../db/repo";
 import type { StoredMessage } from "../../db/repo/messages";
 import type { ChatConfig } from "../../db/repo/settings";
+import { DraftStreamer } from "../../format/draft";
+import { modelSupportsVision, PROVIDER_PRESETS } from "../../llm/presets";
 import { DEFAULT_PERSONA } from "../../llm/prompts";
-import type { LlmClient } from "../../llm/types";
+import type { LlmClient, LlmImagePart } from "../../llm/types";
 import type { Logger } from "../../logger";
 import { scopeForChat, type Capability, type Scope } from "../../scope";
 import type { ToolExecutor } from "../../tools/executor";
@@ -34,6 +36,7 @@ import type { ToolContext, ToolServices } from "../../tools/types";
 import { ChatRateLimiter } from "../../util/ratelimit";
 import type { TaskTracker } from "../../util/tasks";
 import type { BotIdentity, TelegramActionPort } from "../action-port";
+import { collectMessageImages } from "../media";
 import type { AuthService } from "../middlewares/auth";
 import { describeMedia, displayNameOf, forwardOriginOf, forwardTag } from "../middlewares/recorder";
 
@@ -147,6 +150,9 @@ export interface ChatHandlerDeps {
   runtime?: () => { version: string; model: string | null };
   /** Optional per-chat / per-user rate limiter (defaults from `config.rateLimit`). */
   rateLimiter?: Pick<ChatRateLimiter, "check">;
+  /** Optional overrides for Telegram image downloads (primarily for tests). */
+  getFile?: (fileId: string, signal: AbortSignal) => Promise<{ file_path?: string; file_size?: number }>;
+  fetchFile?: (filePath: string, signal: AbortSignal) => Promise<Response>;
 }
 
 /**
@@ -176,8 +182,11 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
     const msg = ctx.message;
     const chat = ctx.chat;
     if (!msg || !chat || !ctx.from || chat.type === "channel") return next();
-    // Sticker-only messages can wake the bot in DMs or by replying to it, never at random.
-    const text = msg.text ?? msg.caption ?? (msg.sticker ? describeMedia(msg) : undefined);
+    // Sticker-only and image-only messages can wake the bot in DMs or by replying to it, never at random.
+    const hasImageAttachment = Boolean(
+      msg.photo?.length || (msg.document?.mime_type && /^image\/(jpeg|png|webp)$/.test(msg.document.mime_type)),
+    );
+    const text = msg.text ?? msg.caption ?? (msg.sticker || hasImageAttachment ? describeMedia(msg) : undefined);
     if (!text || msg.from?.is_bot) return next();
 
     const anonymousAdmin = msg.sender_chat?.id === chat.id;
@@ -281,6 +290,25 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       const repliedSticker = t.msg.reply_to_message?.sticker;
       if (repliedSticker) annotations.push(stickers.describeForOwner(repliedSticker, "被回复消息"));
     }
+    let images: LlmImagePart[] = [];
+    const repliedMedia = t.msg.reply_to_message && !t.msg.reply_to_message.forum_topic_created ? t.msg.reply_to_message : undefined;
+    const mayHaveImage = Boolean(t.msg.photo?.length || t.msg.document || repliedMedia?.photo?.length || repliedMedia?.document);
+    const getFile = deps.getFile ?? (port.canGetFile ? (fileId: string, signal: AbortSignal) => port.getFile(fileId, signal) : undefined);
+    if (mayHaveImage && getFile) {
+      const chatSlot = repos.providers.getSlot("chat");
+      const chatProvider = chatSlot ? repos.providers.get(chatSlot.providerId) : null;
+      const supportsVision = chatSlot && chatProvider
+        ? modelSupportsVision(chatProvider.id in PROVIDER_PRESETS ? chatProvider.id : chatProvider.protocol, chatSlot.modelId)
+        : true;
+      const vision = await collectMessageImages(
+        t.msg,
+        deps.fetchFile
+          ? { supportsVision, getFile, fetchFile: deps.fetchFile }
+          : { supportsVision, getFile, token: deps.config.botToken, apiRoot: deps.config.telegramApiRoot },
+      );
+      images = vision.images;
+      if (vision.notes.length) annotations.push(...vision.notes);
+    }
     const messages = buildChatPrompt({
       persona,
       now,
@@ -299,6 +327,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       tone: toneFor(persona),
       stickers: stickers.promptBlock(chatId),
       runtime: deps.runtime?.(),
+      images,
     });
     const toolCtx: ToolContext = {
       caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, isOwner: t.caller.isOwner },
@@ -309,12 +338,22 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       log: log.child({ chatId, callerId: t.caller.id }),
     };
     const replyOpts = { replyTo: t.msg.message_id, threadId: t.threadId };
+    const draft = t.scope.type === "dm" && port.canSendDraft
+      ? new DraftStreamer(port, chatId, { ...replyOpts, canStop: true })
+      : null;
+    if (draft) void draft.update("<i>思考中…</i>").catch(() => undefined);
+    const turnSignal = draft ? AbortSignal.any([deps.shutdown, draft.signal]) : deps.shutdown;
     try {
       const { reply, stickerIds, result } = await runConversationTurn(
         { llm: deps.llm, log },
-        { sessionKey: cfg.sessionUuid, messages, tools: deps.executor.runner(toolCtx), signal: deps.shutdown },
+        { sessionKey: cfg.sessionUuid, messages, tools: deps.executor.runner(toolCtx), signal: turnSignal },
       );
-      if (reply) await port.sendHtml(chatId, reply, replyOpts);
+      if (reply) {
+        if (draft) await draft.finish(reply);
+        else await port.sendHtml(chatId, reply, replyOpts);
+      } else {
+        draft?.abort();
+      }
       if (stickerIds.length) {
         deps.tasks.spawn(
           () => stickers.sendReferenced(chatId, stickerIds, { threadId: t.threadId, replyTo: reply ? undefined : t.msg.message_id }),
@@ -326,13 +365,15 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
         wake: t.wake,
         llmCalls: result.llmCalls,
         tools: result.toolRuns.map((r) => `${r.name}${r.isError ? "!" : ""}`),
+        images: images.length || undefined,
         stickers: stickerIds.length ? stickerIds : undefined,
         usage: result.usage,
         hitLimit: result.hitIterationLimit,
       });
     } catch (err) {
+      draft?.abort();
       log.error("chat turn failed", { chatId, wake: t.wake, err });
-      if (t.wake !== "random" && !deps.shutdown.aborted) {
+      if (t.wake !== "random" && !deps.shutdown.aborted && !draft?.signal.aborted) {
         try {
           await port.sendHtml(chatId, "⚠️ 模型暂时不可用，请稍后再试。", { ...replyOpts, record: false });
         } catch {

@@ -33,7 +33,7 @@ export type TelegramApi = Pick<
   | "sendSticker"
   | "sendDocument"
   | "setChatPermissions"
-> & Partial<Pick<Api, "sendPhoto" | "sendMediaGroup" | "sendMessageDraft">>;
+> & Partial<Pick<Api, "sendPhoto" | "sendMediaGroup" | "sendMessageDraft" | "getFile">>;
 
 export interface SendOptions {
   replyTo?: number;
@@ -87,6 +87,19 @@ export class TelegramActionPort {
 
   get identity(): BotIdentity {
     return this.self();
+  }
+
+  get canSendDraft(): boolean {
+    return typeof this.api.sendMessageDraft === "function";
+  }
+
+  get canGetFile(): boolean {
+    return typeof this.api.getFile === "function";
+  }
+
+  getFile(fileId: string, signal?: AbortSignal) {
+    if (!this.api.getFile) throw new Error("getFile unavailable");
+    return this.api.getFile(fileId, signal as Parameters<Api["getFile"]>[1]);
   }
 
   /**
