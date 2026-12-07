@@ -1,6 +1,6 @@
 # tgseek 工程规范 (spec.md)
 
-* **文档版本**：`v1.5.0`，对应发布版本 `v0.1.1`（在 `v1.0.0` 设计稿基础上，按 Phase 1–3 的实现结果修订，包含「本鲸」人设、语气与贴纸（[§7.7](#77-本鲸人设语气与贴纸)）、免费保底模型（[§5.5](#55-免费保底模型)）、出站代理与服务器信息门禁（[§6.5](#65-出站代理与服务器信息门禁)）、主人跨会话调度（[§6.6](#66-隐私隔离与主人跨会话调度)）、转发来源识别（[§7.1.1](#711-转发来源识别)）、会话目标解析（[§7.6.1](#761-会话目标解析)）以及聊天记录查询与导出（[§8.4](#84-聊天记录查询与导出)），差异见 [§11](#11-相对-v100-设计稿的修订记录)）
+* **文档版本**：`v1.6.0`，对应发布版本 `v0.2.0`（在 `v1.0.0` 设计稿基础上，按 Phase 1–3 的实现结果修订，包含「本鲸」人设、语气与贴纸（[§7.7](#77-本鲸人设语气与贴纸)）、免费保底模型（[§5.5](#55-免费保底模型)）、出站代理与服务器信息门禁（[§6.5](#65-出站代理与服务器信息门禁)）、主人跨会话调度（[§6.6](#66-隐私隔离与主人跨会话调度)）、转发来源识别（[§7.1.1](#711-转发来源识别)）、会话目标解析（[§7.6.1](#761-会话目标解析)）聊天记录查询与导出（[§8.4](#84-聊天记录查询与导出)）、多供应商预设与用量记录（[§5.6](#56-供应商预设responses-协议与用量记录)）、记忆 v2（[§4.3](#43-中文记忆检索混合策略-srcdbrepomemoriests)）以及对话限流（[§7.3](#73-唤醒判定三层提示词组装与记忆隔离-handlerschatts)），差异见 [§11](#11-相对-v100-设计稿的修订记录)）
 * **运行时栈**：TypeScript + Bun（单二进制编译）+ `bun:sqlite`（WAL 模式）
 * **工具链**：mise 固定 Bun / pnpm / Node.js 版本（`mise.toml`），pnpm 管理依赖（[§2.4](#24-工具链与包管理mise--pnpm)）
 * **容器底座**：`jdxcode/mise:<version>-debian`（构建，在构建机原生架构上交叉编译） → `gcr.io/distroless/cc-debian13:nonroot`（运行，Debian 13 Trixie，UID `65532`）
@@ -114,10 +114,15 @@ services:
 | --- | --- | --- | --- |
 | `TG_BOT_TOKEN` | 是 | `123456:ABC-DEF...` | BotFather 签发的 Bot Token |
 | `OWNER_TG_ID` | 是 | `987654321` | 主人不可变的数字 Telegram ID（全局最高权限硬锁） |
-| `OPENCODE_GO_API_KEY` | 首次启动 | — | 首发供应商 OpenCode Go 的 API Key（仅当库内没有供应商记录时作为种子写入） |
-| `OPENCODE_GO_DEFAULT_MODEL` | 首次启动 | 如 `kimi-k3` | 写入 `chat` / `guard` / `digest` / `planner` 中尚未配置的槽位 |
-| `OPENCODE_GO_PROTOCOL` | 否 | `openai` | `openai` / `anthropic` / `gemini`，决定种子供应商使用的协议适配器 |
+| `OPENCODE_GO_API_KEY` | 首次启动（或 `LLM_API_KEY`） | — | 首发供应商 OpenCode Go 的 API Key（仅当库内没有供应商记录时作为种子写入） |
+| `OPENCODE_GO_DEFAULT_MODEL` | 首次启动（或 `LLM_DEFAULT_MODEL`） | 如 `kimi-k3` | 写入 `chat` / `guard` / `digest` / `planner` 中尚未配置的槽位 |
+| `OPENCODE_GO_PROTOCOL` | 否 | `openai` | `openai` / `openai-responses` / `anthropic` / `gemini`，决定种子供应商使用的协议适配器 |
 | `OPENCODE_GO_BASE_URL` | 否 | 按协议取 §5.1 官方端点 | 覆盖种子供应商的 base URL |
+| `LLM_PRESET` | 否 | — | 冷启动用的供应商预设（§5.6），带出 id、协议与端点 |
+| `LLM_API_KEY` / `LLM_DEFAULT_MODEL` | 首次启动（或 `OPENCODE_GO_*`） | — | 通用种子 Key 与初始模型，优先于 `OPENCODE_GO_*`；免 Key 的预设（`ollama`）可省略 Key |
+| `LLM_PROVIDER_ID` / `LLM_PROTOCOL` / `LLM_BASE_URL` | 否 | 取自预设 | 覆盖种子供应商的 id（`[a-z0-9-]`）、协议与 base URL |
+| `RATE_LIMIT_CHAT_PER_MIN` | 否 | `20` | 每个群每分钟最多唤醒次数（主人豁免），`0` 关闭（§7.3） |
+| `RATE_LIMIT_USER_PER_MIN` | 否 | `8` | 每个人每分钟最多唤醒次数（跨会话合计，主人豁免），`0` 关闭 |
 | `TG_API_ROOT` | 否 | `https://api.telegram.org` | 自建 Telegram Bot API Server 根地址（冒烟测试也用它指向 mock） |
 | `DATA_DIR` | 否 | `/data` | SQLite 数据库文件目录 |
 | `TZ` | 否 | `Asia/Shanghai` | 默认时区（用于提示词时间、免打扰时段、定时任务、每日清理） |
@@ -138,7 +143,7 @@ services:
 
 ### 2.5 版本号与发布流程
 
-* 版本号统一为 `vX.Y.Z`：Git 标签、GitHub Release、镜像标签、`tgseek --version` 与启动日志使用同一个字符串。`package.json` 的 `version` 保存不带 `v` 的语义化版本，`APP_VERSION = "v" + version`；构建时以 `--define __TGSEEK_REVISION__` 注入提交号，`--version` 输出 `v0.1.1 (<commit>)`。
+* 版本号统一为 `vX.Y.Z`：Git 标签、GitHub Release、镜像标签、`tgseek --version` 与启动日志使用同一个字符串。`package.json` 的 `version` 保存不带 `v` 的语义化版本，`APP_VERSION = "v" + version`；构建时以 `--define __TGSEEK_REVISION__` 注入提交号，`--version` 输出 `v0.2.0 (<commit>)`。
 * `.github/workflows/ci.yml`：
   1. `test`：mise 安装工具链 → `pnpm install --frozen-lockfile` → 类型检查 → 单元测试；推送标签时校验标签等于 `v` + `package.json` 的 `version`。
   2. `smoke`：构建镜像并执行 `scripts/smoke.sh`。
@@ -178,6 +183,7 @@ tgseek/
     │       ├── index.ts          # Repos 聚合
     │       ├── settings.ts       # kv_settings 与 chat_configs
     │       ├── providers.ts      # providers 与 model_slots
+    │       ├── usage.ts          # usage_events：每次模型调用的用量与延迟（v5）
     │       ├── acl.ts            # acl_rules 与 known_users
     │       ├── messages.ts       # messages 落盘、近期上下文、过期清理
     │       ├── memories.ts       # memories 增删与 FTS5 + LIKE 混合检索
@@ -190,15 +196,19 @@ tgseek/
     │   ├── ssrf.ts               # URL 与解析地址校验（公网地址白名单策略）
     │   ├── fetch.ts              # 逐跳校验的手动重定向、超时、体积上限、字符集识别、代理与直连策略
     │   ├── socks.ts              # WEB_PROXY 解析、SOCKS5 客户端、127.0.0.1 上的 HTTP CONNECT 桥
+    │   ├── proxy-check.ts        # 启动时经代理的自检（Cloudflare trace，代理启动期间重试）
     │   └── extract.ts            # RSS / Atom / RDF 解析与网页正文提取
     ├── llm/
     │   ├── types.ts              # 跨协议统一的 Message / ToolDefinition / ToolCall 契约
     │   ├── prompts.ts            # 默认人设（本鲸）、逐条语气、贴纸用法、格式规范、安全边界、出题提示词
-    │   ├── registry.ts           # 按逻辑槽位解析供应商、超时控制、连通性探针、模型列表
+    │   ├── registry.ts           # 按逻辑槽位解析供应商、超时控制、保底链故障切换、连通性探针、模型列表
+    │   ├── fallback.ts           # 免费保底模型的发现、排序、探针与状态（§5.5）
+    │   ├── presets.ts            # 供应商预设目录（§5.6）
     │   ├── agent-loop.ts         # 多轮 Tool Calling 循环（轮次上限与超时中断）
     │   └── adapters/
     │       ├── http.ts           # 通用请求头、重试、JSON Schema 清洗
     │       ├── openai.ts         # OpenAI Chat Completions（OpenCode Go 默认协议）
+    │       ├── openai-responses.ts # OpenAI Responses API（reasoning 项回传）
     │       ├── anthropic.ts      # Anthropic Messages
     │       └── gemini.ts         # Google Gemini generateContent
     ├── bot/
@@ -232,8 +242,10 @@ tgseek/
     │   ├── schedule.ts           # cron 校验与频率下限、每日时间窗、本地时间解析
     │   ├── jobs.ts               # JobScheduler：croner 调度、防重入、失败计数与自动暂停
     │   └── job-runner.ts         # JobRunner：五种任务的单次执行与逐次重新鉴权
+    ├── channels/                 # 多聊天软件抽象层（ChannelPort / ChannelAdapter / ChannelRegistry、跨平台文本渲染）；尚未接入运行时
     └── util/
         ├── tasks.ts              # 后台任务追踪、按会话串行队列、并发信号量
+        ├── ratelimit.ts          # 对话滑动窗口限流（每群 / 每人，§7.3）
         └── time.ts               # 时区格式化与免打扰时段判断
 ```
 
@@ -260,7 +272,7 @@ PRAGMA temp_store = MEMORY;
 
 所有时间戳统一为**毫秒级** Unix 时间（Telegram 的秒级 `date` 落库时乘以 1000）。
 
-### 4.2 完整表结构 DDL（`v1` 初始迁移 + `v2` 贴纸表 + `v3` 任务状态列 + `v4` 会话身份列）
+### 4.2 完整表结构 DDL（`v1` 初始迁移 + `v2` 贴纸表 + `v3` 任务状态列 + `v4` 会话身份列 + `v5` 用量表 + `v6` 记忆与话题列）
 
 迁移以 `PRAGMA user_version` 记录进度，每个版本在独立事务中执行；数据库版本高于二进制支持的版本时拒绝启动。
 
@@ -345,10 +357,12 @@ CREATE TABLE IF NOT EXISTS messages (
   kind TEXT NOT NULL,                     -- 'text' | 'caption' | 'media' | 'channel_post'
   content TEXT NOT NULL,                  -- 超过 4000 字符截断；无说明文字的媒体存占位符，如 "[图片]"
   created_at INTEGER NOT NULL,
+  thread_id INTEGER,                      -- v6：论坛话题 ID（非话题消息为 NULL）
   PRIMARY KEY (chat_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat_time ON messages(chat_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_sender_time ON messages(chat_id, sender_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_thread_time ON messages(chat_id, thread_id, created_at); -- v6
 
 -- 8. 按会话严格隔离的长期记忆 + FTS5 全文索引与同步触发器
 CREATE TABLE IF NOT EXISTS memories (
@@ -357,9 +371,14 @@ CREATE TABLE IF NOT EXISTS memories (
   target_user_id INTEGER,                 -- 可选：关于某位成员的称呼/偏好画像
   fact TEXT NOT NULL,
   created_by INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  category TEXT NOT NULL DEFAULT 'fact',  -- v6：'fact' | 'preference' | 'rule' | 'event'
+  pinned INTEGER NOT NULL DEFAULT 0,      -- v6：置顶（每次对话必注入，每个会话最多 5 条）
+  expires_at INTEGER,                     -- v6：到期时间，过期后不再召回，每日维护删除
+  updated_at INTEGER NOT NULL DEFAULT 0   -- v6
 );
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope_key, target_user_id);
+CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned ON memories(scope_key, pinned, id DESC); -- v6
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
   scope_key UNINDEXED, fact,
@@ -426,7 +445,25 @@ ALTER TABLE scheduled_jobs ADD COLUMN params_json TEXT NOT NULL DEFAULT '{}';  -
 ALTER TABLE scheduled_jobs ADD COLUMN state_json TEXT NOT NULL DEFAULT '{}';   -- 运行状态：已推送条目 ID、宵禁锁定与权限快照
 ALTER TABLE scheduled_jobs ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;   -- 连续失败次数，成功后清零
 CREATE INDEX IF NOT EXISTS idx_jobs_scope ON scheduled_jobs(scope_key, enabled);
+
+-- 13.（v5）模型调用用量：sys_status 的 24 小时 / 7 天统计，每日维护删除 30 天前的记录
+CREATE TABLE IF NOT EXISTS usage_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  ok INTEGER NOT NULL DEFAULT 1,
+  is_fallback INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_usage_events_time ON usage_events(created_at);
 ```
+
+v5、v6 都只加表、加列：v0.1.1 的库升级后原有记忆是未置顶、永久有效的 `fact`，原有消息的 `thread_id` 为 NULL。
 
 ### 4.3 中文记忆检索混合策略 (`src/db/repo/memories.ts`)
 
@@ -435,7 +472,8 @@ SQLite `FTS5` 的 `trigram` 分词器只为 **3 个字符**的滑动窗口建索
 * 检索词按空白拆分。字符数 ≥ 3 的词各自作为短语（双引号包裹、内部引号转义，避免 FTS 语法注入）以 `OR` 组合，执行 `memories_fts MATCH ?` 并联表过滤 `memories.scope_key = ?`，按 `bm25()` 排序。
 * 字符数为 1–2 的词（如双字中文昵称）走 `SELECT * FROM memories WHERE scope_key = ? AND fact LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT ?`，`%`、`_`、`\` 均已转义。
 * 两路结果合并去重。
-* **对话自动召回**（`related()`）：如果当前会话的记忆不超过 8 条，直接全部带上；否则把当前消息切成去标点后的三字窗口（最多 48 个）以 `OR` 检索并按 BM25 排序，不足 8 条时用最近的记忆补齐。
+* **对话自动召回**（`related()`）：如果当前会话的记忆不超过 8 条，直接全部带上；否则把当前消息切成去标点后的三字窗口（最多 48 个）以 `OR` 检索并按 BM25 排序；不足 8 条时再用中文双字窗口（bigram）以 `LIKE` 补充（命中的双字越多越靠前），补齐双字昵称、双字词的召回盲区，最后才用最近的记忆补齐。
+* **记忆 v2**：所有读取路径都排除已过期（`expires_at` 已过）的记忆，每日维护删除它们；置顶记忆（每个会话最多 5 条）每次对话都单独取出放在记忆块最前面，然后是发言者画像和相关召回（重复的只出现一次）；`memory_save` 在忽略大小写、空白和标点后与已有记忆相同时视为重复，不再新增。
 
 所有查询都以 `scope_key` 为硬过滤条件，删除也同样受 `scope_key` 约束，不同会话之间不会泄漏。
 
@@ -565,6 +603,16 @@ export interface LlmGenerateResult {
 * 请求从某个主模型切到保底模型时提醒，同一个主模型 6 小时内只提醒一次。
 
 主人在私聊里通过 `sys_fallback_manage` 查看状态（含正在冷却的主模型）、重新扫描（`refresh`，恢复自动模式，可同时设置 `allowTraining`；最多等待 60 秒，没扫完就在后台继续，避免超过对话总超时）、手动指定（`set`）或关闭（`off`）；`sys_provider_list` 也会附带保底状态。
+
+**备份链**：探针通过的候选最多保留 3 个（`backups`，按排序），第一个是当前保底模型。故障切换时依次尝试主模型和备份链；主模型冷却期间先用备份链，全部失败才回到主模型。通过 `sys_provider_upsert` 修改供应商后，立即清除该供应商的冷却状态。
+
+### 5.6 供应商预设、Responses 协议与用量记录
+
+* **预设目录**（`llm/presets.ts`）：`opencode-go`、`openai`、`openai-responses`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`xai`、`groq`、`ollama`，各自带协议、官方端点和是否需要 Key。`sys_provider_upsert` 的 `preset` 参数据此补全协议与端点；冷启动可以用 `LLM_PRESET`（加 `LLM_API_KEY`、`LLM_DEFAULT_MODEL`，可再用 `LLM_PROVIDER_ID` / `LLM_PROTOCOL` / `LLM_BASE_URL` 覆盖）。`OPENCODE_GO_*` 保持兼容，`LLM_*` 优先。`ollama` 的默认端点是 `localhost`，容器里要改成能访问到的地址。
+* **`openai-responses` 协议**（`adapters/openai-responses.ts`）：OpenAI Responses API，支持工具调用、JSON 模式、reasoning 项回传与缓存 Token 统计。
+* **适配器细节**：`x-opencode-session` 只发往 OpenCode Go 端点；OpenAI 适配器对 `o1` / `o3` / `o4` / `gpt-5` 系列推理模型改用 `max_completion_tokens` 并省略 `temperature`；Anthropic 适配器在多轮工具调用中回传 `thinking` / `redacted_thinking` 块。
+* **用量记录**（`repo/usage.ts`，表 `usage_events`）：每次模型调用记录槽位、供应商、模型、输入 / 输出 / 缓存 Token、延迟、成败和是否走了保底。主人私聊的 `sys_status` 汇总 24 小时与 7 天的数据，并给出运行时长、内存、数据库体积与行数、轮询状态和保底冷却；每日维护删除 30 天前的记录。
+* **guard 槽位预算**：推理模型会先花掉大量 Token 思考，出题槽位默认 4096 Token / 60 秒。v0.1.x 种下的旧默认值（1024 / 20 秒）启动时自动调高，主人改过的不动；仍被截断（`finish = length`）时日志提示调大 `maxTokens`。
 
 ---
 
@@ -711,11 +759,12 @@ export interface LlmGenerateResult {
   * 免打扰时段只暂停第 4 条随机接话和 `active_chat` 冷场开话题，第 1–3 条照常唤醒；系统提示词和 `mod_config_chat` 的说明里都写明这一点，模型不会以「现在是免打扰时段」为由拒绝回答。
   * 以频道身份发出的消息、其他机器人的消息不会唤醒机器人。
   * 纯贴纸消息（没有文字）以 `[贴纸 🍚]` 占位参与判定：私聊或回复机器人时可以唤醒，但不会触发随机接话。
+* **对话限流**（`util/ratelimit.ts` 的 `ChatRateLimiter`，在权限判定之后）：60 秒滑动窗口内，每个会话最多 `RATE_LIMIT_CHAT_PER_MIN`（默认 20）次、每个人跨会话最多 `RATE_LIMIT_USER_PER_MIN`（默认 8）次唤醒，主人豁免，设为 `0` 关闭对应维度。只有放行的请求才计数；超限的请求静默忽略并记 `warn`（`chat rate limit exceeded`，带 `retryAfterMs`），不回复、不调用模型。
 * **上下文组装顺序**：
   1. **System 层 1（全局人设与格式规范）**：`kv_settings.base_persona` + Telegram HTML 标签白名单约束。
   2. **System 层 2（运行环境与安全边界）**：用自然的说法描述环境——「现在」（`TZ`，带星期）、「所在位置」（会话类型、标题与 chat_id）、机器人自身身份、运行版本与本会话聊天槽位的模型名（`ModelRegistry.describeSlot`，保底模型顶班时注明；不含接口地址和密钥）、发言者显示名 / `tg_id` / 身份（主人、管理员）、「发言者在这里能让你做的事」、唤醒原因。按身份追加说明：主人私聊可用的 `sys_*` 能力；主人可以跨会话调度，在群里只回执行确认（§6.6）；有 `mod` 或主人时提示需要更早的记录就用 `chat_history_query` 去查、不要说拿不到；群里有 `mod` 时说明「群设置联动」（模糊要求先读配置再给出具体数值）和免打扰语义。人设含「本鲸」时注入本条回复的随机语气（§7.7）；贴纸未冷却时注入贴纸索引（§7.7）；最后是安全边界说明（越权时用一句符合人设的话婉拒、不解释权限细节，不透露服务器信息）。
-  3. **System 层 3（按会话隔离的长期记忆）**：当前 `scope_key` 下与本条消息相关的 Top-8 记忆，加上关于发言者本人的最多 5 条画像记忆，绝不混入其他会话的数据。
-  4. **Messages 滑动窗口**：按时间正序取当前会话最近 20 条消息。机器人自己的发言映射为 `assistant`；其他人的连续消息合并为一条 `user`，每行格式为 `[msg_id=452 | 张三(tg_id:112233) 回复 msg_id=450]: 消息内容`，正文中的换行会缩进。最后附上 `[请回复 msg_id=… 这条消息]` 以及 §7.4 的辅助信息；主人私聊中消息本身或被回复消息是贴纸时，再附上该贴纸的 `file_unique_id`、所属贴纸包和库内编号/语义（§7.7）。
+  3. **System 层 3（按会话隔离的长期记忆）**：当前 `scope_key` 下的置顶记忆（最多 5 条）在前，然后是关于发言者本人的最多 5 条画像记忆和与本条消息相关的 Top-8 记忆（§4.3），重复的只出现一次；每行带编号与标签，如 `#12 [置顶规则] [关于 张三(tg_id:1)] 事实（有效至 12-31）`。绝不混入其他会话的数据。
+  4. **Messages 滑动窗口**：按时间正序取当前会话最近 20 条消息；论坛话题里的消息只取同一话题（`thread_id`）的。每行前面带本地时间（当天只写 `HH:MM`，更早的写 `M-D HH:MM`），相邻两条相隔 2 小时以上时插入 `---（间隔约 5 小时）---`，让模型分清「刚才」和「之前」。机器人自己的发言映射为 `assistant`；其他人的连续消息合并为一条 `user`，每行格式为 `[msg_id=452 | 张三(tg_id:112233) 回复 msg_id=450]: 消息内容`，正文中的换行会缩进。最后附上 `[请回复 msg_id=… 这条消息]` 以及 §7.4 的辅助信息；主人私聊中消息本身或被回复消息是贴纸时，再附上该贴纸的 `file_unique_id`、所属贴纸包和库内编号/语义（§7.7）。
 * **调度**：判定唤醒后，把对话交给后台任务（见 §3 约束 2），处理期间每 4.5 秒发送一次 `typing`；回复以 `reply_parameters` 挂在触发消息下（论坛话题中保持在同一话题）；模型返回空文本但执行过工具时，补发「✅ 已处理」或「⚠️ 部分操作未成功」。
 
 ### 7.4 自然语言群管与回复上下文增强
@@ -994,6 +1043,8 @@ Phase 2 / 3 的自动化覆盖：
 13. **出站代理与隐私**（`test/socks.test.ts`、`test/privacy.test.ts`）：`WEB_PROXY` 解析；用本地 SOCKS5 服务验证桥的 `socks5h`（域名不在本地解析）与 `socks5`（传校验过的 IP）、`CONNECT` 隧道、令牌校验、桥自身的地址策略、SOCKS 用户名密码、代理拒绝 / 不可达时不回退直连；直连策略；IPv4 变体与 IPv6 /64 匹配、主人私聊与公开会话的差异、公网 IP 探测绕过代理、发送网关与工具结果脱敏。
 14. **跨会话调度与聊天记录**（`test/chats.test.ts`、`test/jobs.test.ts`、`test/tasks.test.ts`、`test/chat.test.ts`）：迁移 v3 → v4；会话身份（用户名、成员状态、按名称查找与歧义）；`parseChatRef` 的各种链接形式；转发来源标签（含恶意标题）与来源会话入库；`chat_lookup`；`chat_history_query` 的筛选、结果预算与非主人限制；`chat_history_export` 的三种格式、发言人标签、发送目标与脱敏；`job_manage update` 的各类修改、权限与调度器状态处理；不存在日期的拒绝；`@频道` 远程解析与发帖权限检查；逐条语气的分布、运行时版本行、主人跨会话提示与人设禁用词。
 15. **冒烟测试**额外验证：迁移到 v4；无文字的频道转发带来源标签入库；主人私聊「导出记录」时，编译后的二进制在 distroless 镜像里以 multipart 上传内存中生成的 `.md` 文件，文件里有 `[主人]` / `[本鲸]` 标签。
+16. **v0.2.0**：`test/memory-v2.test.ts`（类别、置顶上限与权限、有效期与清理、近重复、双字召回、话题隔离的历史与时间戳）、`test/channels.test.ts`（跨平台渲染与分片、渠道注册表的错误隔离、平台作用域键）、`test/ratelimit.test.ts`（滑动窗口、主人豁免、只计放行的请求）、`test/observability.test.ts`（v5 用量表迁移、用量记录、供应商预设、`sys_status`、心跳与轮询状态绑定）、`test/llm.test.ts`（Responses 协议、推理模型的参数规则、Anthropic 思考块在工具循环中保留）、`test/proxy-check.test.ts`（代理启动期间的重试、停机中断）；`test/db.test.ts` 覆盖带数据的 v4 库升级到 v6 后记忆仍可检索、修改后全文索引同步。
+17. **冒烟测试**额外验证：迁移到 v6；代理自检在代理不可用时持续重试；Telegram 与模型 API 请求从不经过 `WEB_PROXY`（mock SOCKS5 从未收到发往它们的连接）。
 
 上线前的人工验收（需要真实 Bot 与群组）：
 
@@ -1001,6 +1052,7 @@ Phase 2 / 3 的自动化覆盖：
 * **Phase 2**：在测试群说「总结一下今天群里聊了什么」，确认摘要分组合理、`↗` 能跳回原消息；把机器人设为测试频道管理员，在私聊让它发一条带折叠引用和大图预览的公告；让它抓取一个真实 RSS 地址和一个内网地址（应被拒绝）。
 * **Phase 3**：创建一个几分钟后执行的一次性摘要任务和一个 `*/30` 的网页推送任务，确认按时发送、第二次只推新内容；设置一个覆盖当前时间的短宵禁，确认立即禁言、暂停任务后权限恢复；把冷场阈值设为最小值 30 分钟，确认冷场后机器人会开话题，且不会连续自言自语；重启容器，确认任务与宵禁状态都能恢复。
 * **v0.1.1**：给机器人私聊转发一条频道消息，再到测试群说「刚私聊发你了，以后这个频道的新文章也推到这里」，确认任务目标和来源正确、群里只有一句确认；用「把那个推送改成每两小时一次」原地修改；让群管理员查询「老王昨天说了什么」并导出 md；问「你是哪个版本」；连续聊十几条，确认语气有变化、不复读「本鲸睡了」；用普通群友要求给别的群建任务，确认得到一句角色内的拒绝。完整清单见 `docs/manual-test.md`。
+* **v0.2.0**：从 v0.1.1 升级后确认 `schemaTo` 为 6、旧记忆还能搜到；主人私聊「运行状态」看用量；群管理员置顶一条群规并确认之后每次对话都带上；建一条 3 天后过期的记忆；用小号一分钟内连续 @ 机器人 9 次，确认第 9 次起被静默忽略、主人不受限；在论坛群的两个话题里分别提问，确认上下文不串。完整清单见 `docs/manual-test.md` 第 1.7–1.8、2.10–2.13、7.5–7.11 和第 14 节。
 
 ---
 
@@ -1069,3 +1121,17 @@ Phase 2 / 3 的自动化覆盖：
 | §7.3 运行环境 | 机器口吻的环境段；不知道自己的版本和模型 | 自然说法；注入版本号和聊天模型名（不含地址和密钥）；群设置联动；明确免打扰语义 | 模型常复述「当前会话」等字样；被问版本时答不上来；误以为免打扰时不能回答 |
 | §7.7 人设 | 每群每 30 分钟按 40/40/20 切换精神状态 | 每条回复随机语气（30/30/30/10）；禁止睡觉类口头禅和后台黑话；越权时角色内拒绝 | 「半睡半醒」状态会粘住半小时，导致反复说「本鲸睡了」 |
 | §8.3 参数 | `targetChatId`、`sourceChatId`、`postToChatId`、`channelId`、`chatId`（数字） | `target`、`source`、`postTo`、`channel`、`chat`（字符串会话引用） | 参数名与写法统一 |
+
+**v1.6.0（发布版本 `v0.2.0`，多供应商、记忆 v2、限流与可观测性）**：
+
+| 位置 | 之前 | 现在 | 说明 |
+| --- | --- | --- | --- |
+| §5.6 供应商 | 只有 OpenCode Go 种子变量，协议 `openai` / `anthropic` / `gemini` | 10 个预设、`LLM_*` 冷启动变量、`openai-responses` 协议 | 不用 OpenCode Go 也能直接起步；OpenAI 新模型走 Responses API |
+| §5.5 保底 | 一个保底模型 | 最多 3 个有序备份；改供应商后立即清除冷却；失败提醒写明每个候选的原因 | 单个免费模型也可能限流；之前的提醒只说「没通过探针」，容易误判成网络或代理问题 |
+| §4.2 / §5.6 用量 | 只有日志 | `v5` `usage_events` + `sys_status` 面板 | 7×24 运行需要看得到用量和健康状态 |
+| §4.3 记忆 | 只有事实，永久保留 | `v6`：类别、置顶、有效期；双字补充召回；近重复去重；`memory_list` / `memory_update` | 群规需要每次都带上，短期约定需要自动失效，双字昵称召回不到 |
+| §7.3 上下文 | 无时间信息，论坛话题混在一起 | 历史行带时间戳与断层分隔线；按 `thread_id` 隔离话题 | 模型分不清新旧消息，会把几天前的话当成刚才 |
+| §7.3 限流 | 无 | 每群 / 每人滑动窗口限流，主人豁免 | 防止刷屏耗尽额度 |
+| §6.5 代理自检 | 启动时只试一次 | 约 2 分钟内重试；日志写明哪些请求直连 | warpsocks 注册需要几十秒，旧逻辑总在启动时误报 |
+| §5.6 guard 预算 | 1024 Token / 20 秒 | 4096 / 60 秒，旧默认值自动调高 | 推理模型思考用完额度，返回空题目 |
+| §3 `channels/` | — | 多聊天软件抽象层（尚未接入运行时） | 为接入其他聊天软件做准备 |
