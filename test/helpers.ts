@@ -213,6 +213,7 @@ export function makeServices(repos: Repos, port: TelegramActionPort, over: Parti
     jobs: new RepoJobs(repos),
     digest: { generate: async () => ({ html: null, messageCount: 0, participants: 0, reason: "stub" }) },
     web: {
+      fetchImage: async () => { throw new Error("network disabled in tests"); },
       fetchClean: async () => {
         throw new Error("network disabled in tests");
       },

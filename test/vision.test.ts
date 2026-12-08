@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { Message, PhotoSize } from "grammy/types";
-import { collectMessageImages, MAX_IMAGE_BYTES, type CollectMessageImagesOptions } from "../src/bot/media";
+import { collectMessageImages, MAX_IMAGES_PER_TURN, MAX_IMAGE_BYTES, type CollectMessageImagesOptions } from "../src/bot/media";
 import { anthropicAdapter } from "../src/llm/adapters/anthropic";
 import { geminiAdapter } from "../src/llm/adapters/gemini";
 import { openAiAdapter } from "../src/llm/adapters/openai";
 import { openAiResponsesAdapter } from "../src/llm/adapters/openai-responses";
+import { runAgentLoop } from "../src/llm/agent-loop";
 import { modelSupportsVision } from "../src/llm/presets";
-import { messageTextOf, userPartsOf, type LlmContentPart } from "../src/llm/types";
+import { messageTextOf, userPartsOf, type LlmContentPart, type LlmImagePart, type LlmMessage } from "../src/llm/types";
 
 const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0);
 const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
@@ -58,6 +59,46 @@ describe("vision adapter payloads", () => {
   afterAll(() => server.stop(true));
 
   for (const protocol of Object.keys(protocols) as (keyof typeof protocols)[]) {
+    test(protocol + " serializes a tool image after all textual tool results", async () => {
+      const fixture = protocols[protocol];
+      response = fixture.response;
+      const initial: LlmMessage[] = [{ role: "user", content: "看工具抓取的图片" }];
+      let generation = 0;
+      const calls = ["first", "second"].map((id) => ({ id, name: "web_inspect_images", argumentsJson: "{}" }));
+      const outcome = await runAgentLoop({
+        async generate(params) {
+          if (generation++ === 0) return { text: "", toolCalls: calls, latencyMs: 0 };
+          expect(params.messages.slice(-3).map((m) => m.role)).toEqual(["tool", "tool", "user"]);
+          const result = await fixture.adapter.generate({
+            ...params,
+            target: {
+              provider: { id: "mock", protocol, baseUrl: server.url.origin, apiKey: "mock", extraHeaders: {}, enabled: true, updatedAt: 0 },
+              modelId: "mock", temperature: 0.5, maxTokens: 100, timeoutMs: 5000,
+            },
+            signal: AbortSignal.timeout(5000),
+          });
+          return { ...result, latencyMs: 0 };
+        },
+      }, {
+        slot: "chat", sessionKey: "vision", messages: initial,
+        tools: {
+          definitions: () => [{ name: "web_inspect_images", description: "", parameters: { type: "object" } }],
+          run: async ({ id }) => ({
+            content: JSON.stringify({ result: "image-result-" + id }),
+            isError: false,
+            images: id === "second" ? [parts[1] as LlmImagePart] : undefined,
+          }),
+        },
+      });
+      const wire = JSON.stringify(payload[fixture.field]);
+      expect(wire).toContain("image-result-first");
+      expect(wire.indexOf("image-result-second")).toBeLessThan(wire.indexOf(data));
+      expect(wire).toContain(data);
+      expect(outcome.text).toBe("ok");
+      expect(JSON.stringify(outcome)).not.toContain(data);
+      expect(initial).toEqual([{ role: "user", content: "看工具抓取的图片" }]);
+    });
+
     test(`${protocol} serializes images and preserves plain strings`, async () => {
       const fixture = protocols[protocol];
       response = fixture.response;
@@ -158,17 +199,18 @@ test("selects the largest eligible photo and looks at the replied-to photo", asy
   expect(result.notes).toEqual([]);
 });
 
-test("stops at two candidates and skips forum topic creation replies", async () => {
+test("has an eight-image limit and skips forum topic creation replies", async () => {
+  expect(MAX_IMAGES_PER_TURN).toBe(8);
   const { opts, downloads } = mediaFixture();
   await collectMessageImages(message({
     photo: [photo("one", 12)],
     reply_to_message: message({ photo: [photo("two", 12)], document: document("image/jpeg").document }),
   }), opts);
-  expect(downloads).toEqual(["one", "two"]);
+  expect(downloads).toEqual(["one", "two", "document"]);
   expect(await collectMessageImages(message({
     reply_to_message: message({ photo: [photo("ignored", 10)], forum_topic_created: { name: "topic", icon_color: 0x6fb9f0 } }),
   }), opts)).toEqual({ images: [], notes: [] });
-  expect(downloads).toEqual(["one", "two"]);
+  expect(downloads).toEqual(["one", "two", "document"]);
 });
 
 test("text-only model receives a note with zero file lookups and downloads", async () => {
