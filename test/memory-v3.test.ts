@@ -11,7 +11,7 @@ import { createRepos, type Repos } from "../src/db/repo";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import type { LlmRegistry } from "../src/llm/registry";
 import { DEFAULT_PERSONA, FORMAT_RULES, LEGACY_DEFAULT_PERSONAS } from "../src/llm/prompts";
-import { applyMergePlan, consolidateDeterministic, consolidateMemories, parseMergePlan } from "../src/memory/consolidator";
+import { applyMergePlan, consolidateDeterministic, consolidateMemories, ConsolidationCoordinator, parseMergePlan } from "../src/memory/consolidator";
 import { RollingSummaryService } from "../src/memory/summaries";
 import { Runner } from "../src/scheduler/runner";
 import { scopeForChat, type Capability, type Scope } from "../src/scope";
@@ -515,6 +515,23 @@ describe("L2 memory consolidation", () => {
     const g = [1, 2].map((i) => repos.memories.save({ scopeKey: "global", targetUserId: null, fact: `全局${i}`, createdBy: 1 }));
     expect(applyMergePlan(repos, "global", g, { merges: [{ mergeIds: g.map((m) => m.id), mergedFact: "合并" }] }, Date.now())).toBe(0);
     expect(repos.memories.countByScope("global")).toBe(2);
+  });
+
+  test.each([1, 2])("manual full consolidation reviews %i candidate(s) below the nightly threshold", async (count) => {
+    const repos = freshRepos();
+    const ids = Array.from({ length: count }, (_, i) =>
+      repos.memories.save({ scopeKey: GROUP.key, targetUserId: null, fact: `待复核事实 ${i}`, createdBy: 1 }).id);
+    const llm = new FakeLlm(() => ({ text: '{"merges":[]}' }));
+    await consolidateMemories(repos, { llm });
+    expect(llm.calls).toHaveLength(0);
+    for (const id of ids) expect(repos.memories.get(GROUP.key, id)?.consolidatedAt).toBeNull();
+    const tasks = new TaskTracker();
+    const coordinator = new ConsolidationCoordinator(repos, { llm }, tasks);
+    const run = coordinator.start("manual", "full", GROUP.key)!;
+    expect(await tasks.idle(1000)).toBe(true);
+    expect(coordinator.get(run.runId)?.status).toBe("success");
+    expect(llm.calls).toHaveLength(count === 1 ? 0 : 1);
+    for (const id of ids) expect(repos.memories.get(GROUP.key, id)?.consolidatedAt).toBeNumber();
   });
 
   test("daily housekeeping purges expired action tokens and dedupes memories", () => {

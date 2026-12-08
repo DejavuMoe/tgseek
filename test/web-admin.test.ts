@@ -151,6 +151,29 @@ describe("web admin startup and authentication", () => {
     }
   });
 
+  test("the whale favicon is embedded and /favicon.ico never 404s", async () => {
+    const { deps } = fixture();
+    const { base } = serve(deps);
+    const index = await (await fetch(base + "/")).text();
+    expect(index).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg">/);
+
+    const svg = await fetch(base + "/favicon.svg");
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get("content-type")).toContain("image/svg+xml");
+    expect(svg.headers.get("content-security-policy")).toContain("script-src 'self'");
+    const body = await svg.text();
+    expect(body).toStartWith("<svg");
+    expect(body).not.toMatch(/<script|<style|style=|\son[a-z]+=|href=/);
+    expect(body.replaceAll("http://www.w3.org/2000/svg", "")).not.toMatch(/https?:\/\//);
+
+    const ico = await fetch(base + "/favicon.ico", { redirect: "manual" });
+    expect(ico.status).toBe(301);
+    expect(ico.headers.get("location")).toBe("/favicon.svg");
+    expect(ico.headers.get("x-content-type-options")).toBe("nosniff");
+    expect((await fetch(base + "/favicon.ico")).status).toBe(200);
+    expect((await fetch(base + "/favicon.ico", { method: "POST" })).status).toBe(404);
+  });
+
   test("assets ship real UTF-8 Chinese text and never literal \\uXXXX escapes", async () => {
     // Regression (v0.2.1): String.raw templates + `bun build --compile` served "登录…" verbatim.
     const { deps } = fixture();
@@ -916,8 +939,8 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   const browser = client(serve(deps).base);
   await browser.login();
   expect(await (await browser.call("memories/scopes")).json()).toMatchObject({ scopes: [
-    { scopeKey: key, active: 15, expired: 2, pinned: 1, unreviewed: 15, summaryThreads: [{ chatId: -21, threadId: 42, msgCount: 1, updatedAt: expect.any(Number) }] },
-    { scopeKey: "global", expired: 1, summaryThreads: [] },
+    { scopeKey: key, active: 15, expired: 2, pinned: 1, unreviewed: 15, nightlyEligible: true, summaryThreads: [{ chatId: -21, threadId: 42, msgCount: 1, updatedAt: expect.any(Number) }] },
+    { scopeKey: "global", expired: 1, nightlyEligible: false, summaryThreads: [] },
   ] });
   expect((await browser.call("memories/consolidate", "POST", { scopeKey: "global" })).status).toBe(400);
   const response = await browser.call("memories/consolidate", "POST", { scopeKey: key, mode: "full" });
@@ -938,6 +961,12 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   expect(repos.memories.purgeExpired()).toBe(0);
   expect(repos.memories.get(key, pin.id)).not.toBeNull();
   expect(repos.memories.get("global", global.id)).not.toBeNull();
+  for (const scopeKey of [key, "chat:-22"]) {
+    for (let i = 0; i < 8; i++) save(scopeKey, "new memory " + i);
+  }
+  const { scopes } = await (await browser.call("memories/scopes")).json() as { scopes: Array<{ unreviewed: number; nightlyEligible: boolean }> };
+  expect(scopes.reduce((count, scope) => count + scope.unreviewed, 0)).toBe(16);
+  expect(scopes.some((scope) => scope.nightlyEligible)).toBe(false);
   const deterministic = await browser.call("memories/consolidate", "POST", {});
   expect(deterministic.status).toBe(202);
   await tasks.idle(2000);

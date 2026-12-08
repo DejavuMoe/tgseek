@@ -7,6 +7,8 @@ import type { Repos } from "../db/repo";
 import type { DigestService } from "../features/digest";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
+import type { LlmImagePart } from "../llm/types";
+import type { ToolRunLimits } from "../llm/agent-loop";
 import type { Logger } from "../logger";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
@@ -29,7 +31,7 @@ export interface ToolServices {
   auth: Pick<AuthService, "capabilitiesFor">;
   jobs: JobControl;
   digest: Pick<DigestService, "generate">;
-  web: Pick<WebFetcher, "fetchClean">;
+  web: Pick<WebFetcher, "fetchClean" | "fetchImage">;
   /** Scrubs server details and secrets from tool results before the model sees them (§6.5). */
   privacy: Pick<PrivacyGuard, "forModel">;
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
@@ -63,6 +65,7 @@ export interface ToolContext {
   isOwnerDm: boolean;
   services: ToolServices;
   log: Logger;
+  limits?: ToolRunLimits;
   /** Set when a scheduled job (not a live message) is running the tools. */
   job?: { id: string; title: string };
 }
@@ -86,6 +89,11 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
 
 export function defineTool<S extends z.ZodType>(spec: ToolSpec<S>): ToolSpec<S> {
   return spec;
+}
+
+/** Text output and attachments travel separately through the executor. */
+export class ToolImageOutput {
+  constructor(readonly data: unknown, readonly images: LlmImagePart[]) {}
 }
 
 /** An expected, user-facing failure: its message is returned to the model verbatim. */

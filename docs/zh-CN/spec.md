@@ -246,7 +246,7 @@ tgseek/
     │   ├── system.ts             # 主人专属：供应商、槽位、人设、贴纸、跨群巡检
     │   ├── resolve.ts            # 会话引用解析：chat_id / @用户名 / t.me 链接 / 名称 → chat_configs 行（§7.6.1）
     │   ├── chats.ts              # chat_lookup / chat_history_query / chat_history_export（§8.4）
-    │   ├── tasks.ts              # Phase 2：digest_generate / channel_publish / web_fetch_clean
+    │   ├── tasks.ts              # Phase 2：digest_generate / channel_publish / web_fetch_clean / web_inspect_images
     │   └── jobs.ts               # Phase 3：job_manage（创建校验、原地修改、列出、暂停/恢复、删除、立即执行、列出任务模板）
     ├── scheduler/
     │   ├── runner.ts             # 验证超时扫描（10 秒）、每日清理、心跳
@@ -674,11 +674,11 @@ export interface LlmGenerateResult {
 
 目标：任何群成员都不能借机器人拿到服务器的 IP 或其他部署信息——既不能让它把这些信息发到会话里，也不能诱导它去访问自己控制的网站、再从访问日志里读出服务器 IP。
 
-**出站代理**（`WEB_PROXY`，`web/socks.ts`）：只作用于机器人自己发起的网页请求（`web_fetch_clean`、网页推送、`agent` 任务），Telegram 和模型 API 照常直连。
+**出站代理**（`WEB_PROXY`，`web/socks.ts`）：适用于机器人自己发起的网页请求（`web_fetch_clean`、`web_inspect_images`、网页推送、`agent` 任务），Telegram 和模型 API 照常直连。
 
 * Bun 1.4.5 的 `fetch` 只支持 HTTP(S) 代理：`proxy: "socks5h://…"` 会报 `UnsupportedProxyProtocol`，而 `ALL_PROXY=socks5h://…` 会被**静默忽略并直连**。因此 SOCKS5 代理通过进程内的桥接入：`SocksBridge` 在 `127.0.0.1` 的随机端口上提供 HTTP 代理，`fetch` 以 `proxy: { url, headers }` 指向它，TLS、证书校验和解压仍由 `fetch` 端到端完成，桥只转发字节。
 * 桥只接受带随机令牌（`Proxy-Authorization: Bearer …`）的请求；`CONNECT` 建立隧道，`http://` 目标的绝对形式请求改写成源站形式并强制 `Connection: close`（一个连接只服务一个目标）；其他请求一律拒绝。
-* 目标地址策略与直连一致：IP 字面量必须是公网地址，`localhost` 和内部域名后缀一律拒绝。`socks5h://` 把域名交给代理解析（本地不做 DNS 查询，查询也走代理）；`socks5://` 在本地解析并校验全部地址，再把**校验过的 IP** 交给代理，不存在 DNS 重绑定窗口。WARP 的流量全部进入隧道，访问不到宿主机内网；如果用的是配置了私有网络路由的 Zero Trust，应改用 `socks5://`。
+* 每跳都校验 URL。IP 字面量必须是公网地址，`localhost` 和内部域名后缀一律拒绝。`socks5h://` 将域名解析及解析结果的地址策略交给代理，代理必须阻止访问内网。`socks5://` 在本地校验全部解析结果，只将校验通过的 IP 交给代理。直连或经 HTTP(S) 代理访问时，连接阶段可能重新解析域名。
 * 支持 RFC 1929 用户名密码（`socks5h://user:pass@host:port`，密码登记为日志密钥）。桥自己产生的错误响应带 `x-tgseek-proxy-error` 头，抓取器据此报告真实原因（认证失败、代理拒绝连接等）。
 * 配置了代理就**绝不回退直连**：代理不可用时抓取直接失败。启动后经代理请求 Cloudflare trace（`web/proxy-check.ts`），日志 `web proxy ready` 给出 `warp=on/off`；如果出口 IP 正是服务器自己的地址，记录 `warn`。和机器人一起启动的代理容器（warpsocks 注册 WARP、建立隧道）可能要几十秒才可用，所以失败后按 5 / 10 / 15 / 30 / 60 秒重试，期间记 `info`（`web proxy not reachable yet`），全部失败才 `warn`；停机信号会立即中断等待。
 * 只有这三类请求走代理。Telegram Bot API 与模型供应商的请求不带 `proxy` 选项，始终直连（启动日志 `web access` 的 `direct` 字段写明这一点，冒烟测试断言代理从未收到发往它们的连接）。
@@ -931,7 +931,8 @@ export interface LlmGenerateResult {
 | `sys_inspect_chats` | `system` | 主人私聊 | 1 | 列出驻留的会话（含 `@用户名` 与机器人是否在其中），或抽样查看指定会话（`chat` 为会话引用，§8.3）的配置、消息、记忆与授权 |
 | `digest_generate` | `task` 或主人 | `chat:*`；主人任意会话 | 2 | 立即生成群聊或频道的日报 / 周报并直接发出（主人可用 `source` / `postTo` 指定来源与目标） |
 | `channel_publish` | `task` 或主人 | `chat:*` / `channel:*` / `dm:*` | 2 | 以 Telegram HTML 和预览控制向 `channel` 发帖；主人可写任意 `@频道`，非主人需要在该频道作用域拥有 `task` |
-| `web_fetch_clean` | `task` 或主人 | `chat:*` / `channel:*` / `dm:*` | 2 | 抓取网页正文或 RSS / Atom 并清洗（SSRF 拦截），结果标注为不可信资料 |
+| `web_fetch_clean` | `task` 或主人 | `chat:*` / `channel:*` / `dm:*` | 2 | 抓取网页或 X 帖子的正文及图片链接，或读取 RSS / Atom。结果标注为不可信资料 |
+| `web_inspect_images` | `chat` | `chat:*` / `channel:*` / `dm:*` | 2 | 实时对话工具。主模型及可用备用模型均支持视觉时开放，每次最多下载四张图片供模型查看 |
 | `job_manage` | `task` 或主人 | `chat:*` / `dm:*`（主人可跨域） | 3 | 创建、原地修改（§7.8.1）、列出、暂停、恢复、删除或立即执行持久化定时任务；定时任务执行期间不可见 |
 | `chat_lookup` | 主人 | `chat:*` / `dm:*` | 3 | 主人跨会话查询：列出认识的群和频道、解析会话引用、读取主人私聊最近几条消息（默认 5 条，含转发来源）；定时任务里不可见 |
 | `chat_history_query` | `mod` 或主人 | `chat:*` / `dm:*` | 3 | 按时间段、发言人、关键词查询最近 30 天的聊天记录（§8.4）；非主人只能查当前群 |
@@ -1204,7 +1205,8 @@ Phase 2 / 3 的自动化覆盖：
   * `gemini`：`{ inlineData: { mimeType, data } }`
 * **按需拉图与资源安全门禁**：
   * 仅在触发唤醒的当前消息或被回复消息含图片时通过 Bot API 拉取；纯入库归档消息仍只记占位符，不下载媒体。
-  * 硬限制：单轮最多 **2 张图**、单张上限 **4 MB**、仅放行 `image/jpeg` / `image/png` / `image/webp`，全程内存转换，严禁写盘。
+  * Telegram 与网页图片共用单轮 **8 张**上限，每张最多 **4 MB**。流式限制大小，用文件魔数识别 JPEG、PNG 与 WebP，全程只在内存处理。
+  * `web_fetch_clean` 从 HTML 元数据和图片标签或经 FxTwitter 读取的公开 X 帖子中返回最多十个图片链接。X 查询与网页回退共用超时。图片工具沿用网页的出站与重定向策略，在文本工具结果之后注入临时多模态输入。
   * 模型预设与槽位元数据增加 `supportsVision` 标记；当前槽位不支持视觉时跳过图片字节并向模型/用户清晰说明，不产生上游 400 崩溃。
 
 ---

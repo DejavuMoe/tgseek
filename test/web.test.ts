@@ -37,6 +37,70 @@ describe("SSRF address policy", () => {
   });
 });
 
+test("clean HTML resolves image URLs after redirects and filters duplicates and decorative images", async () => {
+  const html = '<meta property="og:image" content="/cover.jpg?a=1&amp;b=2">' +
+    '<meta content="//cdn.example/card.webp" name="twitter:image">' +
+    '<img src="/cover.jpg?a=1&amp;b=2#duplicate"><img data-src="wrong.png" src="article.png">' +
+    '<img width="1" src="tracker.png"><img src="data:image/png;base64,AAAA"><img src="logo.svg?dark=1">' +
+    '<img src="/pixel.gif"><script>const image = \'<img src="/fake.png">\';</script>' +
+    Array.from({ length: 15 }, (_, i) => '<img src="/photo-' + i + '.png">').join("");
+  const web = new WebFetcher({
+    lookup: async () => ["93.184.216.34"],
+    fetchImpl: async (url) => url.pathname === "/start"
+      ? Response.redirect("https://article.example/posts/current")
+      : new Response(html, { headers: { "content-type": "text/html" } }),
+  });
+  const result = await web.fetchClean("https://article.example/start");
+  expect(result.images).toEqual([
+    "https://article.example/cover.jpg?a=1&b=2",
+    "https://cdn.example/card.webp",
+    "https://article.example/posts/article.png",
+    ...Array.from({ length: 7 }, (_, i) => "https://article.example/photo-" + i + ".png"),
+  ]);
+});
+
+test("tweet photos and text use the configured proxy, including HTML fallback", async () => {
+  const proxy = "http://proxy.example";
+  const seen: string[] = [];
+  const images = Array.from({ length: 10 }, (_, i) => "https://pbs.twimg.com/media/" + i + ".jpg");
+  const web = new WebFetcher({
+    proxy, remoteDns: true,
+    fetchImpl: async (url, init) => {
+      seen.push(url.href);
+      expect(init.proxy).toBe(proxy);
+      if (url.hostname !== "api.fxtwitter.com") return new Response('<img src="/fallback.png">');
+      if (url.pathname.endsWith("/2")) return new Response(null, { status: 503 });
+      return Response.json({ tweet: { text: "正文", media: { photos: [...images, images[0], "https://pbs.twimg.com/media/extra.jpg"].map((url) => ({ url })) } } });
+    },
+  });
+  const tweet = "https://x.com/user/status/1/photo/3";
+  expect(await web.fetchClean(tweet)).toMatchObject({ url: tweet, images, text: "正文" });
+  expect(await web.fetchClean("https://twitter.com/user/status/2")).toMatchObject({
+    images: ["https://twitter.com/fallback.png"],
+  });
+  expect(seen).toEqual([
+    "https://api.fxtwitter.com/user/status/1",
+    "https://api.fxtwitter.com/user/status/2",
+    "https://twitter.com/user/status/2",
+  ]);
+});
+
+test("a timed-out tweet lookup cannot start a fresh fallback request", async () => {
+  const seen: string[] = [];
+  const web = new WebFetcher({
+    timeoutMs: 10,
+    lookup: async () => ["93.184.216.34"],
+    fetchImpl: async (url, { signal }) => {
+      seen.push(url.hostname);
+      signal?.throwIfAborted();
+      await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+      return new Response(null, { status: 503 });
+    },
+  });
+  await expect(web.fetchClean("https://x.com/user/status/1")).rejects.toThrow();
+  expect(seen).toEqual(["api.fxtwitter.com"]);
+});
+
 describe("extraction", () => {
   test("decodes entities and flattens HTML", () => {
     expect(decodeEntities("a &amp; b &lt;c&gt; &#x4F60;&#22909; &hellip; &unknown;")).toBe("a & b <c> 你好 … &unknown;");

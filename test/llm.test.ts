@@ -8,7 +8,7 @@ import { openAiResponsesAdapter } from "../src/llm/adapters/openai-responses";
 import { openAiAdapter } from "../src/llm/adapters/openai";
 import { looksLikeUnperformedActionClaim, MAX_TOOL_ITERATIONS, runAgentLoop, type ToolRunner } from "../src/llm/agent-loop";
 import { LlmRegistry } from "../src/llm/registry";
-import type { AdapterRequest, LlmMessage, ResolvedTarget } from "../src/llm/types";
+import type { AdapterRequest, LlmGenerateParams, LlmMessage, ResolvedTarget } from "../src/llm/types";
 import { FakeLlm, freshRepos, silentLog } from "./helpers";
 
 // ---------------------------------------------------------------------------
@@ -200,6 +200,32 @@ function req(t: ResolvedTarget, extra: Partial<AdapterRequest> = {}): AdapterReq
 }
 
 describe("protocol adapters (§5.1)", () => {
+  test("tool attachments follow the current model capability and provider echoes stay private", async () => {
+    captured.length = 0;
+    nextStatus = 200;
+    const base64 = "iVBORw0KGgo=";
+    nextResponse = { choices: [{ message: { content: "echo " + base64 } }] };
+    const repos = freshRepos();
+    try {
+      const registry = new LlmRegistry(repos, silentLog);
+      const dest = { ...target("openai", ""), modelId: "gpt-4o" };
+      const params: LlmGenerateParams = {
+        slot: "chat", sessionKey: "vision", messages: [{ role: "user", toolImages: true,
+          content: [{ type: "image", mimeType: "image/png", base64 }] }],
+      };
+      expect((await registry.generateWith({ ...dest, modelId: "deepseek-chat" }, params)).text).toBe("echo [图片数据]");
+      expect(JSON.stringify(captured[0]?.body)).not.toContain(base64);
+      expect((await registry.generateWith(dest, params)).text).toBe("echo [图片数据]");
+      expect(JSON.stringify(captured[1]?.body)).toContain(base64);
+      nextStatus = 400;
+      nextResponse = { error: { message: base64 } };
+      await expect(registry.generateWith(dest, params)).rejects.toThrow("upstream HTTP 400: image request failed");
+    } finally {
+      repos.db.close();
+      nextStatus = 200;
+    }
+  });
+
   test("session header uses the ses_ prefix", () => {
     expect(sessionHeaderValue("0192-ab-cd")).toBe("ses_0192abcd");
     expect(sessionHeaderValue("ses_x")).toBe("ses_x");
