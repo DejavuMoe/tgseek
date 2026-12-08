@@ -262,3 +262,9 @@ pnpm 默认不会解析发布不满 24 小时的新版本依赖，也不允许�
 ## 许可证
 
 [Apache License 2.0](LICENSE)
+
+### 可选 MCP 工具
+
+在管理后台配置 Streamable HTTP MCP 服务。新服务默认禁用，只允许主人在私聊中使用，且要求 `system` 能力。保险箱凭据须授权给对应的 `mcp:<id>`。写工具需要逐个放行。带破坏性标记的工具还需要启用 `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true`，并且只允许在主人私聊中使用。
+
+启用 Python 和 Bash 沙箱时，取消 `compose.yaml` 中 sidecar 服务和网络配置的注释。在运行 Compose 的 shell 中提供 `SANDBOX_AUTH_TOKEN`，将同一令牌写入保险箱，并为 `http://tgseek-sandbox:8788/mcp` 启用私有网络访问。沙箱需要支持 Landlock ABI 3 或更新版本的 Linux 内核，脚本无法访问网络。`bash_exec` 还需单独放行写工具。

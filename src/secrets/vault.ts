@@ -11,7 +11,8 @@ const consumerId = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
 export const templateConsumer = (id: string): string => `template:${id}`;
 export const pluginConsumer = (pluginId: string): string => `plugin:${pluginId}`;
 export const toolConsumer = (name: string): string => `tool:${name}`;
-const consumer = z.string().regex(/^(?:(?:template|plugin|tool):)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
+export const mcpConsumer = (id: string): string => `mcp:${id}`;
+const consumer = z.string().regex(/^(?:(?:template|plugin|tool|mcp):)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
 const headerName = z.string().max(128).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/);
 const policySchema = z.strictObject({
   description: z.string().max(2_000).optional(),
@@ -46,7 +47,7 @@ export function isSecretConsumerAllowed(allowed: readonly string[], consumer: st
     const id = consumer.slice("template:".length);
     return consumerId.test(id) && (allowed.includes(consumer) || allowed.includes(id) || allowed.includes("*"));
   }
-  return /^(?:plugin|tool):/.test(consumer) && allowed.includes(consumer);
+  return /^(?:plugin|tool|mcp):/.test(consumer) && allowed.includes(consumer);
 }
 
 export class SecretVaultError extends Error {
@@ -161,6 +162,10 @@ export class SecretsVault {
 
   resolveForTool(name: string, toolName: string, target?: SecretTarget): ResolvedSecret {
     return this.resolve(name, toolConsumer(toolName), target);
+  }
+
+  resolveForMcp(name: string, serverId: string, target?: SecretTarget): ResolvedSecret {
+    return this.resolve(name, mcpConsumer(serverId), target);
   }
 
   private resolve(name: string, consumer: string, target?: SecretTarget): ResolvedSecret {

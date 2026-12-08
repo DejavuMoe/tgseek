@@ -21,6 +21,10 @@ services:
     # Optional: uncomment when enabling warpsocks below
     # depends_on:
     #   - warpsocks
+    # Optional: uncomment both entries when enabling tgseek-sandbox below
+    # networks:
+    #   - default
+    #   - sandbox
 
   # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set WEB_PROXY=socks5h://warpsocks:1080)
   # warpsocks:
@@ -57,3 +61,27 @@ services:
   #     options:
   #       max-size: 10m
   #       max-file: "3"
+
+  # Optional MCP sandbox. Set SANDBOX_AUTH_TOKEN in the Compose environment.
+  # tgseek-sandbox:
+  #   build:
+  #     context: .
+  #     dockerfile: sandbox/Dockerfile
+  #   restart: unless-stopped
+  #   init: true
+  #   environment:
+  #     SANDBOX_AUTH_TOKEN: ${SANDBOX_AUTH_TOKEN:?set SANDBOX_AUTH_TOKEN}
+  #   read_only: true
+  #   tmpfs:
+  #     - /tmp:size=64m
+  #   cap_drop: [ALL]
+  #   security_opt: [no-new-privileges:true]
+  #   mem_limit: 256m
+  #   cpus: 1.0
+  #   pids_limit: 64
+  #   networks:
+  #     - sandbox
+
+# networks:
+#   sandbox:
+#     internal: true
