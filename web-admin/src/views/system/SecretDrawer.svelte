@@ -6,9 +6,9 @@
   import GithubPatGuide from "../../components/GithubPatGuide.svelte";
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
-  import { api, errorText } from "../../lib/api";
+  import { api, errorText, listMcpServers } from "../../lib/api";
   import { SECRET_KINDS } from "../../lib/format";
-  import type { ConsumerType, Playbook, Secret, SecretConsumers } from "../../lib/types";
+  import type { ConsumerType, Playbook, Secret, SecretConsumer, SecretConsumers } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
 
   let { secret, playbooks, catalog, onclose, onsaved }: {
@@ -21,21 +21,33 @@
   const NAME_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
   const CONSUMER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
   const HEADER_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
-  const TYPE_LABELS: Record<ConsumerType, string> = { template: "任务模板", plugin: "扩展插件", tool: "插件工具" };
+  const TYPE_LABELS: Record<ConsumerType, string> = { template: "任务模板", plugin: "扩展插件", tool: "插件工具", mcp: "MCP 远程服务" };
   const TYPE_HINTS: Record<ConsumerType, string> = {
     template: "核心注册的模板，按模板授权", plugin: "插件自身和它提供的模板", tool: "只给这一个工具使用",
+    mcp: "连接这个 MCP 服务时作为认证请求头发送",
   };
+  const TYPES = ["template", "plugin", "tool", "mcp"] as const;
 
   const editing = secret !== null;
   const known = catalog?.consumers ?? [];
   const knownIds = new Set(known.map((consumer) => consumer.id));
   /** Older rows store a bare template id; it grants exactly what `template:<id>` grants. */
-  const normalize = (id: string) => (id === "*" || /^(?:template|plugin|tool):/.test(id) ? id : "template:" + id);
+  const normalize = (id: string) => (id === "*" || /^(?:template|plugin|tool|mcp):/.test(id) ? id : "template:" + id);
 
-  const groups = (["template", "plugin", "tool"] as const)
-    .map((type) => ({ type, items: known.filter((consumer) => consumer.type === type)
+  // MCP servers are listed by their own API; older servers' catalogs do not include them.
+  let mcpConsumers = $state<SecretConsumer[]>([]);
+  listMcpServers()
+    .then((servers) => { mcpConsumers = servers.map((server) => ({ id: "mcp:" + server.id, type: "mcp" as const, label: server.name })); })
+    .catch(() => {});
+  const allKnown = $derived([...known, ...mcpConsumers.filter((consumer) => !knownIds.has(consumer.id))]);
+  const allKnownIds = $derived(new Set(allKnown.map((consumer) => consumer.id)));
+  /** Saved consumers nothing live lists, once the MCP list has had its say. */
+  const shownExtras = $derived(extras.filter((id) => !allKnownIds.has(id)));
+
+  const groups = $derived(TYPES
+    .map((type) => ({ type, items: allKnown.filter((consumer) => consumer.type === type)
       .sort((a, b) => Number(a.installed === false) - Number(b.installed === false)) }))
-    .filter((group) => group.items.length);
+    .filter((group) => group.items.length));
 
   // What each consumer expects, so picking one can fill in the kind. Templates from
   // extension plugins read secrets as their plugin (`plugin:<id>`).
@@ -69,21 +81,21 @@
 
   const kind = $derived(kindChoice === "custom" ? customKind.trim() || "custom" : kindChoice);
   const need = $derived(allowed.map((id) => needs.get(id)).find(Boolean));
-  const customTypes: readonly ConsumerType[] = catalog?.customConsumerTypes ?? ["template", "plugin", "tool"];
+  const customTypes: readonly ConsumerType[] = [...new Set<ConsumerType>([...(catalog?.customConsumerTypes ?? ["template", "plugin", "tool"]), "mcp"])];
 
   interface Suggestion { id: string; type: ConsumerType; label: string; create: boolean }
   /** Everything the combobox can suggest: live consumers, plus the templates and plugins behind them. */
-  const suggestions: Suggestion[] = (() => {
+  const suggestions: Suggestion[] = $derived.by(() => {
     const byId = new Map<string, Suggestion>();
     const add = (id: string, type: ConsumerType, label: string) => { if (!byId.has(id)) byId.set(id, { id, type, label, create: false }); };
-    for (const consumer of known) add(consumer.id, consumer.type, consumer.label);
+    for (const consumer of allKnown) add(consumer.id, consumer.type, consumer.label);
     for (const playbook of playbooks) {
       if (playbook.pluginId) add("plugin:" + playbook.pluginId, "plugin", playbook.plugin || playbook.pluginId);
       if (knownIds.has("template:" + playbook.id)) add("template:" + playbook.id, "template", playbook.title);
     }
     return [...byId.values()];
-  })();
-  const suggestionIds = new Set(suggestions.map((item) => item.id));
+  });
+  const suggestionIds = $derived(new Set(suggestions.map((item) => item.id)));
 
   /** Filtered suggestions, then "create" rows for a typed id nothing installed answers to yet. */
   const comboOptions = $derived.by((): Suggestion[] => {
@@ -116,7 +128,7 @@
     customError = "";
     query = "";
     comboActive = 0;
-    if (!knownIds.has(id) && !extras.includes(id)) extras = [...extras, id];
+    if (!allKnownIds.has(id) && !extras.includes(id)) extras = [...extras, id];
     toggle(id, true);
   }
 
@@ -219,7 +231,7 @@
 
     <div class="form-section">
       <span class="form-section-title">谁可以使用它</span>
-      <span class="field-hint">只有勾选的模板、插件和工具能在运行时读取这条凭据。一个都不勾也可以保存，之后再分配。</span>
+      <span class="field-hint">只有勾选的模板、插件、工具和 MCP 远程服务能在运行时读取这条凭据。一个都不勾也可以保存，之后再分配。</span>
       {#each groups as group (group.type)}
         <Field label={TYPE_LABELS[group.type]} group>
           <div class="check-list">
@@ -234,18 +246,18 @@
           </div>
         </Field>
       {/each}
-      {#if extras.length}
-        <Field label="其他使用方" group hint="当前没有对应的模板、插件或工具在运行（插件已停用或尚未编译进来）。授权会保留，启用后继续有效。">
+      {#if shownExtras.length}
+        <Field label="其他使用方" group hint="当前没有对应的模板、插件、工具或 MCP 服务在运行（已停用、已删除或尚未安装）。授权会保留，启用后继续有效。">
           <div class="check-list">
-            {#each extras as id (id)}
+            {#each shownExtras as id (id)}
               <Checkbox checked={allowed.includes(id)} onchange={(on) => toggle(id, on)}
                 label={id === "*" ? "全部模板" : id.slice(id.indexOf(":") + 1)} meta={id === "*" ? "通配 *" : id} metaMono />
             {/each}
           </div>
         </Field>
       {/if}
-      {#if !groups.length && !extras.length}
-        <Notice>现在没有正在运行的模板、扩展插件或工具可以授权。可以先保存凭据，或者在下面手动填写使用方。</Notice>
+      {#if !groups.length && !shownExtras.length}
+        <Notice>现在没有正在运行的模板、扩展插件、工具或 MCP 远程服务可以授权。可以先保存凭据，或者在下面手动填写使用方。</Notice>
       {/if}
       <div class="field" role="group" aria-label="添加自定义使用方">
         <span class="field-label">添加自定义使用方<span class="field-optional">可选</span></span>
@@ -274,7 +286,7 @@
           {/if}
         </div>
         {#if customError}<span class="field-hint danger-fg">{customError}</span>
-        {:else}<span class="field-hint">搜索已安装的模板、插件和工具，或输入还没启用的插件标识提前授权（保存为 <span class="mono">plugin:标识</span> 等形式）。</span>{/if}
+        {:else}<span class="field-hint">搜索已安装的模板、插件、工具和 MCP 服务，或输入还没启用的标识提前授权（保存为 <span class="mono">plugin:标识</span>、<span class="mono">mcp:服务ID</span> 等形式）。</span>{/if}
       </div>
       {#if !allowed.length}
         <Notice><span><strong>未分配。</strong>凭据会加密保存，但暂时没有任何模板、插件或工具能读取它。</span></Notice>
