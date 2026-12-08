@@ -160,6 +160,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `channel-slack` | Socket Mode；Events / Interactivity 请求地址（HMAC-SHA256，5 分钟窗口） | `chat.update` | Block Kit | Socket Mode 是 WebSocket |
 | `channel-onebot` | 正向 WebSocket；`/ws/channel/<id>` 反向 WebSocket（access token）；HTTP POST（HMAC-SHA1 `X-Signature`）配合 HTTP API | 无（QQ 不能编辑消息） | 数字回复（`1.`、`2.` …，回复数字即可，也可私聊回复） | 正向 WS 是 WebSocket；反向 WS 是入站连接 |
 | `channel-wecom` | 智能机器人 WebSocket 长连接（`wss://openws.work.weixin.qq.com`）；自建应用加密 XML 回调 + REST（`qyapi.weixin.qq.com`） | `aibot_respond_msg` 流式帧（`aibot` 模式） | 模板卡片按钮（`aibot` 模式） | 智能机器人长连接是 WebSocket；`app` 模式走 HTTP |
+| `channel-weixin` | 腾讯官方 iLink Bot HTTP 长轮询（`ilinkai.weixin.qq.com`），后台内联二维码扫码绑定 | 无 | 无 | HTTP，遵循实例代理模式 |
 
 前五个插件实现了入群验证，并把群管理映射到各平台（Telegram 限制 / 封禁；Discord 超时或隔离角色、封禁；Slack 和飞书对被禁言成员隐藏或撤回消息，封禁 = 移出 + 再次加入时移除；QQ 默认软禁言，`verifyMuteMode: hard` 时使用 `set_group_ban`，封禁 = 移出 + 拒绝再次申请）。企业微信不提供机器人群管理接口，因此 `channel-wecom` 如实不声明群管理能力。
 

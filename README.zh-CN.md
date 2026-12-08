@@ -20,7 +20,7 @@
 | --- | --- |
 | **零配置启动** | 首次启动前什么都不用填：没有机器人令牌，也没有模型密钥。服务以零通道、零模型服务商启动，打印一次性管理员令牌，其余一切在后台完成。 |
 | **默认加固** | 后台登录使用用户名 + 密码 + TOTP（RFC 6238，带恢复码），配合 CSRF、严格 CSP 和 IP 锁定。主密钥文件（`.secret_key`，`0600`）加密只写凭据保险箱；文件缺失时启动直接失败，绝不悄悄换新密钥。 |
-| **六个官方通道** | Telegram、Discord、飞书 / Lark、Slack、OneBot v11（通过 NapCat、Lagrange、LLOneBot、go-cqhttp 接入 QQ）与企业微信（WeCom），各自提供流式输出或最接近的替代方式、按钮（或数字回复）及平台支持的群管理能力。 |
+| **七个官方通道** | Telegram、Discord、飞书 / Lark、Slack、OneBot v11（通过 NapCat、Lagrange、LLOneBot、go-cqhttp 接入 QQ）、企业微信（WeCom）与个人微信（微信 ClawBot，官方 iLink 扫码绑定），各自提供流式输出或最接近的替代方式、按钮（或数字回复）及平台支持的群管理能力。 |
 | **运行时插件市场** | 插件是 ES 模块包，来源可以是官方市场（[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，`master` 分支，MIT）、自行添加的源、两个 HTTPS 链接或手动上传。安装前校验 SHA-256 并审阅、批准权限；新装插件默认关闭；升级热替换，无需重启。 |
 | **零信任提示词** | 授权在代码中三道关口强制执行（入站关口、工具裁剪、执行器复核），从不依赖提示词措辞。所有者通过后台签发的一次性配对码按通道实例绑定。 |
 | **技能、MCP 与沙盒** | 支持从插件市场一键安装或在后台编辑 `SKILL.md` 技能（全局或按会话启用）。MCP 服务器支持 Streamable HTTP、旧版 SSE 和 stdio（`bunx` / `npx` / `uvx`），每个工具都有启用、写入、破坏性三个开关。内置可选的 **仅所有者助手沙盒**（默认关闭），在 `<DATA_DIR>/sandbox` 中运行真实命令与文件操作，带最小环境变量、超时强杀与输出脱敏。 |
@@ -54,6 +54,7 @@
 | `channel-slack` | Socket Mode 或 Events / Interactivity 请求地址（HMAC-SHA256） | 通过 `chat.update` 流式更新、Block Kit 按钮、`thread_ts` 话题。 |
 | `channel-onebot` | 正向 WebSocket、反向 WebSocket（`/ws/channel/<id>`，令牌校验）或 HTTP POST（HMAC-SHA1） | QQ 不能编辑消息、不能显示按钮：回复不流式，选项以 `1.`、`2.` … 编号，回复数字即可选择。验证期间默认软禁言。 |
 | `channel-wecom` | 智能机器人 WebSocket 长连接（`wss://openws.work.weixin.qq.com`）或自建应用加密 XML 回调 + REST | `aibot` 模式无需公网地址，支持流式输出、模板卡片按钮、主动推送与 AES-256-CBC 图片解密。 |
+| `channel-weixin` | 腾讯官方 iLink Bot HTTP 长轮询（`ilinkai.weixin.qq.com`） | 个人微信 ClawBot：管理后台内联 SVG 二维码扫码绑定（无需公网地址）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。 |
 
 平台通过后台监听端口上的 `/webhooks/channel/<实例 ID>` 或 `/ws/channel/<实例 ID>` 连接到实例，每个请求都由通道插件自行鉴权。各平台的限制在 [插件市场 README](https://github.com/DejavuMoe/tgseek-plugins/blob/master/README.zh-CN.md) 中如实列出。
 
@@ -119,7 +120,7 @@ docker compose logs tgseek
 ### 3. 接入模型和通道
 
 1. **模型** → 添加服务商（预设或自定义地址与密钥），保存一个模型并分配给 `chat` 槽位（`guard`、`digest`、`planner` 可选）。
-2. **扩展 → 插件市场** → 选择一个通道插件（Telegram、Discord、飞书 / Lark、Slack、OneBot v11 或企业微信 WeCom），审阅权限后安装，然后启用。
+2. **扩展 → 插件市场** → 选择一个通道插件（Telegram、Discord、飞书 / Lark、Slack、OneBot v11、企业微信 WeCom 或个人微信 ClawBot），审阅权限后安装，然后启用。
 3. **通道 → 新建实例** → 选择平台并填写实例编号（如 `telegram-main`）。Bot Token 等密钥不会直接存进实例配置，而是保存在**凭据保险箱**：在抽屉上方的 **「凭据（保险箱）」** 区域点 **「新建凭据…」**（会自动预填该通道要求的保险箱类型，例如 Telegram 为 `telegram_bot_token`，保存时自动授权给 `channel:<实例编号>`），或选择已有的同类型凭据。全部官方通道的凭据类型与默认接入方式见 [插件市场通道配置表](https://github.com/DejavuMoe/tgseek-plugins/blob/master/README.zh-CN.md#%E9%80%9A%E9%81%93%E5%AE%9E%E4%BE%8B%E4%B8%8E%E5%87%AD%E6%8D%AE%E9%85%8D%E7%BD%AE)。保存并启动实例。
 4. **通道 → 所有者身份** → 生成配对码，在该平台上私聊机器人发送 `/pair XXXX-XXXX`。你就成为了该实例的所有者。
 5. 和机器人对话吧。在私聊里还可以用自然语言管理它：*"查看系统状态和 7 天 token 用量"*、*"给这个群的管理员授予 chat 和 mod"*、*"每天 22:00 发送本群摘要"*。
@@ -138,7 +139,7 @@ docker compose logs tgseek
 | `ADMIN_WEB_BIND` | `0.0.0.0` | 后台在容器内监听的地址。 |
 | `ADMIN_WEB_PORT` | `8787` | 后台端口（同时承载通道 Webhook / WebSocket 入口）。 |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | 确认非回环监听位于宿主机回环端口映射或反向代理之后。设为 `false` 时，非回环监听会阻止启动。 |
-| `TGSEEK_VERSION` | `v0.4.2` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
+| `TGSEEK_VERSION` | `v0.4.3` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
 
 `DATA_DIR`（`/data`）由镜像设置，只有在 Docker 之外运行打包产物时才需要修改。其余一切——模型服务商、通道、频率限制、Web 代理与路由、直连访问、敏感值、日志级别、凭据——都保存在数据库中，在后台编辑。v0.4 之前的旧环境变量都会被忽略。
 
