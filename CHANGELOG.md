@@ -6,6 +6,113 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The container image is now `debian:13-slim` (multi-arch `linux/amd64` and `linux/arm64`) running the Bun runtime bundle (`bun run /app/dist/index.js`) instead of a compiled single binary in distroless. It ships `bun`/`bunx`, `node`/`npx` and `uv`/`uvx` so stdio MCP servers work out of the box, and runs as the non-root user `tgseek` (`uid`/`gid` `10001`).
+- `pnpm run build` produces a Bun bundle in `./dist` (`bun build --target=bun`) instead of a compiled executable.
+- The Web Admin Console port is published on `127.0.0.1:8787` by default in `compose.yaml`.
+
+### Removed
+
+- The optional `tgseek-sandbox` MCP sidecar (`sandbox/`), its Compose service and its `sandbox` network.
+
+### Configuration Changes
+
+- `compose.yaml`: the Web Admin port is published on host loopback by default; the commented `tgseek-sandbox` service and `sandbox` network are removed.
+- `.env.example`: reduced to five settings (`TZ`, `ADMIN_WEB_BIND`, `ADMIN_WEB_PORT`, `ADMIN_WEB_TRUST_PROXY_BIND`, `TGSEEK_VERSION`); everything else is configured in the Web Admin Console.
+
+```diff
+-# tgseek environment template — see README.md for full documentation.
+-# Required
+-TG_BOT_TOKEN=
+-OWNER_TG_ID=
+-# First-boot LLM seed (choose Option A or Option B; editable at runtime afterwards)
+-# Option A: generic (presets: opencode-go, openai, openai-responses, anthropic, gemini, openrouter, deepseek, xai, groq, ollama)
+-LLM_PRESET=opencode-go
+-LLM_API_KEY=
+-LLM_DEFAULT_MODEL=
+-# LLM_PROVIDER_ID=
+-# LLM_PROTOCOL=openai
+-# LLM_BASE_URL=
+-# Option B: OpenCode Go shortcut (mutually exclusive with Option A)
+-# OPENCODE_GO_API_KEY=
+-# OPENCODE_GO_DEFAULT_MODEL=
+-# OPENCODE_GO_PROTOCOL=openai
+-# OPENCODE_GO_BASE_URL=
+-# Runtime defaults (uncomment to override)
+-# TZ=Asia/Shanghai
+-# LOG_LEVEL=info
+-# DATA_DIR=/data
+-# TG_API_ROOT=https://api.telegram.org
+-# RATE_LIMIT_CHAT_PER_MIN=20
+-# RATE_LIMIT_USER_PER_MIN=8
+-# Outbound web proxy & privacy (uncomment to override)
+-# WEB_PROXY=socks5h://warpsocks:1080
+-# WEB_DIRECT_ACCESS=owner
+-# SENSITIVE_VALUES=
+-# DETECT_PUBLIC_IP=true
+-# Secrets Vault master key (optional; generate with: openssl rand -hex 32)
+-# SECRET_ENCRYPTION_KEY=
+-# Embedded Web Admin Console (optional; uncomment to enable in Docker, choose ONE auth method)
+-# ADMIN_WEB_ENABLED=true
+-# ADMIN_WEB_BIND=0.0.0.0
+-# ADMIN_WEB_PORT=8787
+-# ADMIN_WEB_TRUST_PROXY_BIND=true
+-# Option 1: static token (e.g. openssl rand -hex 24)
+-# ADMIN_AUTH_TOKEN=
+-# Option 2: password hash (Bun.password.hash; mutually exclusive with ADMIN_AUTH_TOKEN)
+-# ADMIN_PASSWORD_HASH=
+-# Docker Compose image tag (defaults to latest)
+-# TGSEEK_VERSION=v0.3.3
++# tgseek environment template. Everything else is configured in the Web Admin Console.
++TZ=Asia/Shanghai
++ADMIN_WEB_BIND=0.0.0.0
++ADMIN_WEB_PORT=8787
++ADMIN_WEB_TRUST_PROXY_BIND=true
++TGSEEK_VERSION=v0.4.0
+```
+
+```diff
++    # Web Admin Console, published on host loopback only. Behind a reverse proxy
++    # on the same host, point it at 127.0.0.1:8787. Never publish it on 0.0.0.0
++    # without a TLS-terminating, authenticated proxy in front.
++    ports:
++      - "127.0.0.1:8787:8787"
+-    # Optional: Web Admin Console (loopback only; pair with ADMIN_WEB_* in .env)
+-    # ports:
+-    #   - "127.0.0.1:8787:8787"
+-    # Optional: uncomment both entries when enabling tgseek-sandbox below
+-    # networks:
+-    #   - default
+-    #   - sandbox
+-  # Optional MCP sandbox. Set SANDBOX_AUTH_TOKEN in the Compose environment.
+-  # tgseek-sandbox:
+-  #   build:
+-  #     context: .
+-  #     dockerfile: sandbox/Dockerfile
+-  #   restart: unless-stopped
+-  #   init: true
+-  #   environment:
+-  #     SANDBOX_AUTH_TOKEN: ${SANDBOX_AUTH_TOKEN:?set SANDBOX_AUTH_TOKEN}
+-  #   read_only: true
+-  #   tmpfs:
+-  #     - /tmp:size=64m
+-  #   cap_drop: [ALL]
+-  #   security_opt: [no-new-privileges:true]
+-  #   mem_limit: 256m
+-  #   cpus: 1.0
+-  #   pids_limit: 64
+-  #   networks:
+-  #     - sandbox
+-# networks:
+-#   sandbox:
+-#     internal: true
+```
+
+### Upgrade Notes
+
+- v0.4.0 does not migrate v0.3.x configuration or databases. Start from a fresh `./data` directory owned by `10001:10001` (`sudo chown -R 10001:10001 ./data`).
+
 ## [v0.3.3] - 2026-12-08
 
 ### Added

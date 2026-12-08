@@ -5,7 +5,6 @@ import { mcpServerConfigSchema } from "../src/mcp/types";
 import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
 import type { ToolContext } from "../src/tools/types";
-import { serveSandbox } from "../sandbox/server";
 import { freshRepos, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
 
 const cleanup: (() => unknown)[] = [];
@@ -176,52 +175,3 @@ test("MCP public HTTP uses the configured proxy and treats a refused route as a 
   await expect(client.discover()).rejects.toThrow("502");
   expect(requests).toEqual(["http://1.1.1.1/mcp"]);
 });
-
-test("sandbox MCP rejects unauthenticated requests and advertises the two policy levels", async () => {
-  const sidecar = serveSandbox({ token: TOKEN, port: 0 });
-  cleanup.push(() => sidecar.stop(true));
-  expect((await fetch(new URL("mcp", sidecar.url), { method: "POST" })).status).toBe(401);
-  const response = await fetch(new URL("mcp", sidecar.url), {
-    method: "POST", headers: { Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-  });
-  expect(await response.json()).toMatchObject({ result: { tools: [
-    { name: "python_run", annotations: { readOnlyHint: true, destructiveHint: false } },
-    { name: "bash_exec", annotations: { readOnlyHint: false, destructiveHint: true } },
-  ] } });
-});
-
-const sandboxUrl = process.env.TGSEEK_TEST_SANDBOX_URL;
-test.skipIf(!sandboxUrl)("container sandbox strips the environment, confines I/O, caps output and times out", async () => {
-  const { vault } = fixture();
-  vault.set({ name: "test-token", kind: "bearer_token", value: TOKEN, allowedPlaybooks: ["mcp:sandbox"] });
-  const config = mcpServerConfigSchema.parse({
-    id: "sandbox", name: "Sandbox", url: sandboxUrl, allowPrivateNetwork: true, secretName: "test-token",
-  });
-  const client = new McpClient(config, { vault });
-  cleanup.push(() => client.close());
-  await client.discover();
-  const invoke = async (name: string, code: string) => {
-    const result = await client.call(name, { code }) as { content: [{ text: string }] };
-    return JSON.parse(result.content[0].text);
-  };
-  expect(await invoke("python_run", "import os; print(sorted(set(os.environ) - {'LC_CTYPE'}))")).toMatchObject({
-    exitCode: 0, stdout: "['PATH']\n",
-  });
-  expect(await invoke("python_run", "open('/tmp/outside-run', 'w')")).toMatchObject({
-    exitCode: 1, stderr: expect.stringContaining("PermissionError"),
-  });
-  expect(await invoke("python_run", "import socket; socket.socket()")).toMatchObject({
-    exitCode: 1, stderr: expect.stringContaining("PermissionError"),
-  });
-  expect(await invoke("python_run", "open('/proc/1/environ').read()")).toMatchObject({
-    exitCode: 1, stderr: expect.stringContaining("PermissionError"),
-  });
-  expect(await invoke("bash_exec", 'printf "sandbox shell"; test -z "$SANDBOX_AUTH_TOKEN"')).toMatchObject({
-    exitCode: 0, stdout: "sandbox shell",
-  });
-  expect(await invoke("python_run", "print('x' * 100000)")).toMatchObject({
-    stdout: "x".repeat(64 * 1024), outputLimited: true,
-  });
-  expect(await invoke("bash_exec", "sleep 99 & wait")).toMatchObject({ timedOut: true });
-}, 25_000);
