@@ -3,7 +3,7 @@
   import Drawer from "../../components/Drawer.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
-  import { api, enc, errorText } from "../../lib/api";
+  import { api, ApiError, enc, errorText } from "../../lib/api";
   import type { Job } from "../../lib/types";
 
   let { job, onclose }: { job: Job; onclose: () => void } = $props();
@@ -19,7 +19,10 @@
     try {
       result = await api<Preview>("jobs/" + enc(job.id) + "/run", "POST", { dryRun: true });
     } catch (err) {
-      error = errorText(err);
+      // 409: the plugin providing this template was switched off.
+      error = err instanceof ApiError && err.status === 409
+        ? errorText(err) + "对应插件已停用，在“插件与模板”里重新启用后即可试跑。"
+        : errorText(err);
     } finally {
       busy = false;
     }

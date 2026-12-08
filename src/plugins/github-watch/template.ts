@@ -11,12 +11,12 @@ import {
   type GitHubNotification,
   type GitHubRepoSummary,
   type SecretScanningAlertSummary,
-} from "../connectors";
-import { runAgentLoop } from "../llm/agent-loop";
-import { SECRET_NAME_RE, SecretVaultError } from "../secrets/vault";
-import { formatLocal, localDate } from "../util/time";
-import { PlaybookAbortError, type PlaybookContext, type PlaybookDefinition } from "./types";
-import { extractJsonObject, isValidTimeZone, mapLimit, mdLink, mdText, playbookToolRunner } from "./util";
+} from "../../connectors";
+import { runAgentLoop } from "../../llm/agent-loop";
+import { SECRET_NAME_RE, SecretVaultError } from "../../secrets/vault";
+import { formatLocal, localDate } from "../../util/time";
+import { PlaybookAbortError, type PlaybookContext, type PlaybookDefinition } from "../../playbooks/types";
+import { extractJsonObject, isValidTimeZone, mdLink, mdText, playbookToolRunner } from "../../playbooks/util";
 
 /**
  * `github-security-watch` (§12.3.4): daily GitHub intelligence and security
@@ -34,13 +34,15 @@ const DAY_MS = 86_400_000;
 const RESOLVED_RETENTION_MS = 90 * DAY_MS;
 const MAX_TRACKED_ITEMS = 3000;
 const MAX_ANALYSIS_CANDIDATES = 8;
-const REPO_CONCURRENCY = 4;
+const CHECKS = ["issues-prs", "dependabot", "code-scanning", "secret-scanning", "notifications"] as const;
+type Check = typeof CHECKS[number];
 const HttpUrl = z.url({ protocol: /^https?$/ });
 
 export const GithubWatchParams = z.object({
   owner: z.string().trim().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "GitHub 用户名格式不正确"),
   excludeRepos: z.array(z.string().trim().regex(REPO_RE, "格式为 owner/name")).max(500).default([]),
-  secretName: z.string().regex(SECRET_NAME_RE, "凭据名格式不正确"),
+  secretName: z.string().regex(SECRET_NAME_RE, "凭据名格式不正确").optional(),
+  checks: z.array(z.enum(CHECKS)).max(CHECKS.length).transform((checks) => [...new Set(checks)]).optional(),
   timeZone: z.string().refine(isValidTimeZone, "无效的时区").default("Asia/Taipei"),
   apiBase: HttpUrl.optional(),
   osvApiBase: HttpUrl.optional(),
@@ -75,6 +77,7 @@ export const GithubWatchState = z.object({
     owner: z.string(),
     excludedRepos: z.array(z.string()),
     checkedAreas: z.array(z.string()),
+    inventory: z.string().optional(),
   }),
   lastRunSummary: z.string(),
   starTracking: z.object({
@@ -96,7 +99,7 @@ export const ASSESSMENT_LABELS: Record<Assessment, string> = {
 const AREA_LABELS: Record<string, string> = {
   repos: "仓库列表",
   notifications: "未读通知",
-  issues: "Issues / PR",
+  "issues-prs": "Issues / PR",
   dependabot: "Dependabot",
   "code-scanning": "Code Scanning",
   "secret-scanning": "Secret Scanning",
@@ -109,7 +112,6 @@ const AREA_LABELS: Record<string, string> = {
   "cisa-kev": "CISA KEV",
 };
 
-const CHECKED_AREAS = ["repos", "stars", "notifications", "issues", "pull_requests", "dependabot", "code-scanning", "secret-scanning"];
 
 const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, error: 3, medium: 2, moderate: 2, warning: 2, low: 1, note: 1 };
 const SEVERITY_LABELS: Record<string, string> = {
@@ -173,7 +175,9 @@ export interface GithubWatchCollected {
   pages: number;
   excludedCount: number;
   starRows: StarRow[];
-  removedRepos: Array<{ repo: string; prev: number }>;
+  inventory: string;
+  checks: Check[];
+  covered: Record<string, number>;
   prevTotal: number | null;
   currTotal: number;
   notifications: GitHubNotification[];
@@ -260,17 +264,21 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
   const nowIso = new Date(now).toISOString();
 
   // 1. Credential: missing key, missing secret or a playbook not on its allowlist fails the run.
-  if (!ctx.vault?.configured) {
-    throw new PlaybookAbortError("未配置 SECRET_ENCRYPTION_KEY，无法读取 GitHub 只读凭据；请在 .env 中设置后重启。");
+  let token: string | undefined;
+  if (params.secretName) {
+    if (!ctx.vault?.configured) throw new PlaybookAbortError("未配置 SECRET_ENCRYPTION_KEY，无法读取 GitHub 只读凭据。");
+    try {
+      token = ctx.vault.resolveForPlaybook(params.secretName, GITHUB_SECURITY_WATCH_ID).value;
+    } catch (err) {
+      throw new PlaybookAbortError(`无法使用凭据「${params.secretName}」：${err instanceof SecretVaultError ? err.message : String(err)}`);
+    }
   }
-  let token: string;
-  try {
-    token = ctx.vault.resolveForPlaybook(params.secretName, GITHUB_SECURITY_WATCH_ID).value;
-  } catch (err) {
-    const reason = err instanceof SecretVaultError ? err.message : String(err);
-    throw new PlaybookAbortError(`无法使用凭据「${params.secretName}」：${reason}`);
-  }
+  const covered: Record<string, number> = {};
+  const counted = (area: string) => { covered[area] = (covered[area] ?? 0) + 1; };
   const github = new GitHubReadOnlyClient(ctx.http, { token, byOwner: ctx.byOwner, ...(params.apiBase ? { apiBase: params.apiBase } : {}) });
+  const checks: Check[] = params.checks ?? (github.authenticated
+    ? CHECKS.filter((check) => check !== "notifications" || !github.fineGrainedPat)
+    : ["issues-prs"]);
   const advisory = new AdvisoryLookupClient(ctx.http, {
     githubToken: token,
     byOwner: ctx.byOwner,
@@ -300,36 +308,41 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
   const active = new Set(repos.map((r) => lower(r.fullName)));
 
   // 3. Stars: every active repository, compared one by one with the previous sample.
-  const prevStars = Object.fromEntries(
-    Object.entries(prev?.starTracking.repositories ?? {}).filter(([repo]) => !isExcluded(repo)),
-  );
+  const inventory = JSON.stringify([lower(params.owner), params.apiBase ?? "", params.secretName ?? null, [...excluded].sort()]);
+  // A narrower grant can hide repositories even if the credential name stayed the same.
+  const missingRepos = Object.keys(prev?.starTracking.repositories ?? {}).filter((repo) => !active.has(lower(repo)));
+  const legacyMatch = prev && !prev.coverageScope.inventory && token &&
+    lower(prev.coverageScope.owner) === lower(params.owner) &&
+    JSON.stringify(prev.coverageScope.excludedRepos.map(lower).sort()) === JSON.stringify([...excluded].sort());
+  const sameScope = prev?.coverageScope.inventory === inventory || Boolean(legacyMatch);
+  const comparable = prev && sameScope && !missingRepos.length;
+  if (sameScope && missingRepos.length) {
+    gaps.push({ area: "repos", reason: `有 ${missingRepos.length} 个原有仓库不再可见，请核实仓库授权或调整排除列表` });
+  }
+  const prevStars = comparable ? prev.starTracking.repositories : {};
   const prevByLower = new Map(Object.entries(prevStars).map(([repo, n]) => [lower(repo), n]));
-  const starRows: StarRow[] = repos.map((r) => ({ repo: r.fullName, prev: prev ? (prevByLower.get(lower(r.fullName)) ?? null) : null, curr: r.stars }));
-  const removedRepos = Object.entries(prevStars)
-    .filter(([repo]) => !active.has(lower(repo)))
-    .map(([repo, n]) => ({ repo, prev: n }))
-    .sort((a, b) => a.repo.localeCompare(b.repo));
+  const starRows: StarRow[] = repos.map((r) => ({ repo: r.fullName, prev: prevByLower.get(lower(r.fullName)) ?? null, curr: r.stars }));
   const currTotal = repos.reduce((s, r) => s + r.stars, 0);
-  const prevTotal = prev ? Object.values(prevStars).reduce((s, n) => s + n, 0) : null;
+  const prevTotal = comparable ? prev.starTracking.totalStars : null;
 
   // 4. Incremental window.
   const lastIso = prev?.lastSuccessfulRunAt ?? null;
-  const lastMs = lastIso ? Date.parse(lastIso) : (ctx.lastSuccessfulRunAt ?? Number.NaN);
+  const lastMs = comparable && lastIso ? Date.parse(lastIso) : Number.NaN;
   const sinceMs = Number.isFinite(lastMs) ? lastMs : now - DAY_MS;
   const sinceIso = new Date(sinceMs).toISOString();
 
-  const notes = await github.listNotificationsSince(sinceIso, signal);
   let notifications: GitHubNotification[] = [];
-  if (notes.ok) notifications = notes.items.filter((n) => !isExcluded(n.repo));
-  else gaps.push(notes.gap);
-
-  // Tracked items carried over: excluded and no-longer-active repositories are dropped.
-  const tracked: Record<string, TrackedItem> = {};
-  for (const [id, item] of Object.entries(prev?.trackedItems ?? {})) {
-    if (isExcluded(item.repo) || !active.has(lower(item.repo))) continue;
-    tracked[id] = { ...item };
+  if (checks.includes("notifications")) {
+    const notes = await github.listNotificationsSince(sinceIso, signal);
+    if (!notes.ok) gaps.push(notes.gap);
+    else {
+      notifications = notes.items.filter((n) => active.has(lower(n.repo)));
+      if (notes.truncated) gaps.push({ area: "notifications", reason: "通知超过单次请求上限" });
+      else counted("notifications");
+    }
   }
 
+  const tracked: Record<string, TrackedItem> = { ...prev?.trackedItems };
   const newAlerts: TrackedItem[] = [];
   const unresolvedAlerts: TrackedItem[] = [];
   const resolvedAlerts: TrackedItem[] = [];
@@ -366,6 +379,7 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
       return;
     }
     if (res.truncated) gaps.push({ area: kind.replace("_", "-"), repo, reason: "告警数量超过分页上限，部分告警未检查" });
+    else counted(kind.replace("_", "-"));
     const ids = new Set<string>();
     for (const a of res.items) {
       const item = toItem(a);
@@ -375,22 +389,16 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
     if (!res.truncated) closeMissing(repo, kind, ids);
   };
 
-  // 5. Per-repository checks (bounded concurrency; every failure is a gap).
-  await mapLimit(repos, REPO_CONCURRENCY, async (r) => {
-    const repo = r.fullName;
-    const [issues, dependabot, codeScanning, secretScanning] = await Promise.all([
-      github.listRepoIssuesAndPrsSince(repo, sinceIso, signal),
-      github.listDependabotAlerts(repo, signal),
-      github.listCodeScanningAlerts(repo, signal),
-      github.listSecretScanningAlerts(repo, signal),
-    ]);
+  // Sequential admission lets a rate-limit response close the remaining fan-out immediately.
+  for (const r of repos) {
+    if (github.fanoutStopped) break;
     signal?.throwIfAborted();
-    return { repo, issues, dependabot, codeScanning, secretScanning };
-  }).then((results) => {
-    // Applied in repository order so the report is deterministic.
-    for (const { repo, issues, dependabot, codeScanning, secretScanning } of results) {
+    const repo = r.fullName;
+    if (checks.includes("issues-prs")) {
+      const issues = await github.listRepoIssuesAndPrsSince(repo, sinceIso, signal);
       if (issues.ok) {
-        if (issues.truncated) gaps.push({ area: "issues", repo, reason: "动态数量超过分页上限，部分 Issues / PR 未检查" });
+        if (issues.truncated) gaps.push({ area: "issues-prs", repo, reason: "动态数量超过分页上限" });
+        else counted("issues-prs");
         for (const i of [...issues.issues, ...issues.pullRequests]) {
           const kind = i.isPullRequest ? "pull_request" : "issue";
           const id = `${i.isPullRequest ? "pr" : "issue"}:${repo}#${i.number}`;
@@ -413,16 +421,22 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
             activity.push({ item, user: i.user, change: "closed" });
           }
         }
-      } else gaps.push(issues.gap);
-      alertArea(repo, "dependabot", dependabot, (a) => {
+      } else gaps.push({ ...issues.gap, area: "issues-prs" });
+    }
+    if (checks.includes("dependabot")) {
+      alertArea(repo, "dependabot", await github.listDependabotAlerts(repo, signal), (a) => {
         const { detail, ...item } = dependabotItem(repo, a);
         details.set(item.id, detail);
         return item;
       });
-      alertArea(repo, "code_scanning", codeScanning, (a) => codeScanningItem(repo, a));
-      alertArea(repo, "secret_scanning", secretScanning, (a) => secretScanningItem(repo, a));
     }
-  });
+    if (checks.includes("code-scanning")) {
+      alertArea(repo, "code_scanning", await github.listCodeScanningAlerts(repo, signal), (a) => codeScanningItem(repo, a));
+    }
+    if (checks.includes("secret-scanning")) {
+      alertArea(repo, "secret_scanning", await github.listSecretScanningAlerts(repo, signal), (a) => secretScanningItem(repo, a));
+    }
+  }
 
   // 6. Bound the remembered history.
   for (const [id, item] of Object.entries(tracked)) {
@@ -466,13 +480,13 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
 
   const collected: GithubWatchCollected = {
     owner: params.owner,
-    firstRun: prev === null,
+    firstRun: !comparable,
     sinceMs,
     repos,
     pages: listed.pages,
     excludedCount: params.excludeRepos.length,
     starRows,
-    removedRepos,
+    inventory, checks, covered,
     prevTotal,
     currTotal,
     notifications,
@@ -485,7 +499,14 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
     github,
     advisory,
   };
-  return { collected, coverageGaps: gaps };
+  const coverage = checks.map((check) => ({ check, checked: covered[check] ?? 0, requested: check === "notifications" ? 1 : repos.length }));
+  const missing = coverage.filter((row) => row.checked < row.requested);
+  const reasons = [...new Set(gaps.map((g) => g.reason.replace(/\s+/g, " ").trim()))];
+  const counts = missing.map((row) => `${AREA_LABELS[row.check] ?? row.check} ${row.checked}/${row.requested}`);
+  const denied = gaps.some((g) => (g.status === 403 && !github.fanoutStopped) || g.status === 404);
+  const advice = denied ? ["请为目标仓库授予所选告警的只读权限，或关闭不需要的检查"] : [];
+  const reason = [...counts, ...reasons.slice(0, 5), ...advice].join("；");
+  return { collected, coverageGaps: gaps.length ? [{ area: "github", reason, coverage }] : [] };
 }
 
 // ---- analysis ---------------------------------------------------------------
@@ -518,7 +539,7 @@ const clipList = (xs: string[], n = 6, len = 300) => xs.slice(0, n).map((x) => (
 
 async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCollected): Promise<GithubWatchAnalysis> {
   const result: GithubWatchAnalysis = { ran: false, assessments: {}, toolRuns: 0, hitIterationLimit: false };
-  if (!c.candidates.length) return result;
+  if (!c.candidates.length || c.github.fanoutStopped) return result;
   result.ran = true;
   const insufficient = (reason: string) => {
     for (const cand of c.candidates) {
@@ -540,7 +561,11 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
         async run(a: { repo: string; path: string; ref?: string }) {
           if (!allowedRepos.has(lower(a.repo))) return { ok: false, reason: "只能读取本次巡检范围内的仓库" };
           const r = await c.github.readRepoFile(a.repo, a.path, { ...(a.ref ? { ref: a.ref } : {}), ...(signal ? { signal } : {}) });
-          if (!r.ok) return { ok: false, status: r.gap.status, reason: r.gap.reason };
+          if (!r.ok) {
+            ctx.addGap(r.gap);
+            return { ok: false, status: r.gap.status, reason: r.gap.reason };
+          }
+          if (r.truncated || r.content.length > 20_000) ctx.addGap({ area: "repo-file", repo: a.repo, reason: "研判文件内容被截断" });
           return { ok: true, path: r.path, size: r.size, truncated: r.truncated, untrustedContent: r.content.slice(0, 20_000) };
         },
       },
@@ -549,7 +574,9 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
         description: "按 GHSA / CVE / OSV 编号交叉查询 GitHub Advisory、OSV、NVD 与 CISA KEV，返回受影响版本范围、修复版本、严重度与 KEV 收录情况。",
         schema: z.object({ id: z.string().trim().min(3).max(80).describe("GHSA-xxxx-xxxx-xxxx、CVE-YYYY-NNNN 或 OSV 编号") }),
         async run(a: { id: string }) {
+          if (c.github.fanoutStopped) return { ok: false, reason: "GitHub 已停止接收本轮请求" };
           const r = await c.advisory.lookupAdvisory(a.id, signal);
+          for (const gap of r.gaps) ctx.addGap(gap);
           return {
             id: r.id,
             ghsaId: r.ghsaId,
@@ -605,6 +632,7 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
       log: ctx.log,
     });
     result.hitIterationLimit = loop.hitIterationLimit;
+    if (loop.hitIterationLimit) ctx.addGap({ area: "analysis", reason: "研判达到轮次上限" });
     const parsed = AnalysisOutput.safeParse(extractJsonObject(loop.text));
     if (!parsed.success) {
       ctx.addGap({ area: "analysis", reason: "LLM 研判输出无法解析，相关告警标记为证据不足" });
@@ -654,7 +682,7 @@ function groupGaps(gaps: CoverageGap[]): string[] {
   return [...groups.values()].map((g) => {
     const repos = g.repos.length ? `：${g.repos.slice(0, 15).map((r) => `\`${r}\``).join("、")}${g.repos.length > 15 ? ` 等 ${g.repos.length} 个仓库` : ""}` : "";
     const status = g.status ? `（HTTP ${g.status}）` : "";
-    return `- **${AREA_LABELS[g.area] ?? g.area}**${status}${repos} — ${mdText(g.reason, 300)}`;
+    return `- **${AREA_LABELS[g.area] ?? g.area}**${status}${repos} — ${mdText(g.reason, 1500)}`;
   });
 }
 
@@ -693,7 +721,8 @@ function render(
 
   // ---- action items first ----
   lines.push(`## 🔴 需要处理（${todoCount}）`);
-  if (!todoCount) {
+  if (!todoCount && gaps.length) lines.push("检查不完整，以下仅列出已发现的事项。");
+  if (!todoCount && !gaps.length) {
     lines.push(c.unresolvedAlerts.length ? "✅ 没有新增的待办事项。" : "✅ 没有需要立即处理的事项。");
   }
   for (const a of [...todoAlerts, ...freshlyAssessed]) {
@@ -757,7 +786,7 @@ function render(
     lines.push(...closedLines.slice(0, 20));
     if (closedLines.length > 20) lines.push(`- …另有 ${closedLines.length - 20} 项已解决`);
   }
-  if (!anyActivity) lines.push("本期没有新的 Issues、PR、通知或已解决事项。");
+  if (!anyActivity && !gaps.length) lines.push("所选检查范围内没有新动态。");
   lines.push("");
 
   // ---- stars: every tracked repository, zero deltas included; the total never replaces the rows ----
@@ -773,40 +802,39 @@ function render(
   lines.push("");
   lines.push(
     totalDelta === null
-      ? `总 Star：${c.currTotal}（首次建立基线）`
+      ? `总 Star：${c.currTotal}（无可比基线）`
       : `总 Star：${c.prevTotal} → ${c.currTotal}（${fmtDelta(totalDelta)}）`,
   );
-  if (c.removedRepos.length) {
-    lines.push(
-      `不再跟踪（已归档、转为 fork、删除或不可见）：${c.removedRepos.map((r) => `\`${r.repo}\`（上期 ${r.prev}）`).join("、")}`,
-    );
-  }
   lines.push("");
 
   // ---- scope and gaps ----
   lines.push("## 🔍 检查范围");
   lines.push(`- 账号 \`${mdText(c.owner, 40)}\`：活跃仓库 ${c.repos.length} 个（不含归档与 fork，仓库列表共 ${c.pages} 页）${c.excludedCount ? `，另按配置永久排除 ${c.excludedCount} 个仓库` : ""}`);
-  lines.push("- 检查项：Star 全量对比、未读通知、Issues / PR、Dependabot、Code Scanning、Secret Scanning");
+  lines.push(`- 检查项：${["Star", ...c.checks.map((check) => AREA_LABELS[check] ?? check)].join("、")}`);
   lines.push(`- 增量区间：${formatLocal(c.sinceMs, tz)} → ${formatLocal(now, tz)}`);
   lines.push("");
   lines.push("## ⚠️ 覆盖缺口");
   const gapLines = groupGaps(gaps);
   if (gapLines.length) {
-    lines.push("以下项目本次未能检查，**不代表没有风险**：");
+    lines.push("本次检查不完整，基线未更新。");
     lines.push(...gapLines);
   } else {
     lines.push("无：全部检查项均已完成。");
   }
 
+  const alertChecks = c.checks.filter((check) => ["dependabot", "code-scanning", "secret-scanning"].includes(check));
+  const coverage = alertChecks.map((check) => `${AREA_LABELS[check]} ${c.covered[check] ?? "未检查 0"}/${c.repos.length}`).join("、");
+  const alertSummary = alertChecks.some((check) => c.covered[check])
+    ? `已检查范围（${coverage}）：新增告警 ${c.newAlerts.length}，未解决 ${c.unresolvedAlerts.length}，已解决 ${c.resolvedAlerts.length}`
+    : alertChecks.length ? "安全告警未检查" : "";
+  if (alertSummary) lines.push("", alertSummary);
   const summaryParts = [
     `${c.repos.length} 个仓库`,
     totalDelta === null ? `Star ${c.currTotal}（首次）` : `Star ${fmtDelta(totalDelta)}`,
-    `新增告警 ${c.newAlerts.length}`,
-    `未解决 ${c.unresolvedAlerts.length}`,
-    `已解决 ${c.resolvedAlerts.length}`,
-    `覆盖缺口 ${gaps.length}`,
+    alertSummary,
+    ...gaps.map((gap) => gap.reason),
   ];
-  const summary = summaryParts.join("，");
+  const summary = summaryParts.filter(Boolean).join("，");
   const repositories = Object.fromEntries(c.repos.map((r) => [r.fullName, r.stars]));
   const nextState: GithubWatchState = {
     version: 1,
@@ -814,7 +842,8 @@ function render(
     coverageScope: {
       owner: c.owner,
       excludedRepos: [...params.excludeRepos],
-      checkedAreas: CHECKED_AREAS,
+      checkedAreas: ["repos", "stars", ...c.checks],
+      inventory: c.inventory,
     },
     lastRunSummary: summary,
     starTracking: { sampledAt: nowIso, totalStars: c.currTotal, repositories },
@@ -833,7 +862,7 @@ export const githubSecurityWatch: PlaybookDefinition<GithubWatchParams, GithubWa
   id: GITHUB_SECURITY_WATCH_ID,
   title: "GitHub 每日情报与安全巡检",
   description:
-    "全分页对比全部仓库 Star（含 0 变化），增量检查未读通知、Issues / PR、Dependabot、Code Scanning、Secret Scanning，并对未决依赖告警做四态研判。参数：owner、secretName（只读 GitHub PAT）、excludeRepos、timeZone、maxAnalysisIterations。",
+    "对比仓库 Star。公开巡检默认检查 Issues / PR；可通过 checks 选择告警或通知，按需绑定只读 GitHub PAT。",
   schemaVersion: 1,
   paramsSchema: GithubWatchParams,
   stateSchema: GithubWatchState,
@@ -844,12 +873,14 @@ export const githubSecurityWatch: PlaybookDefinition<GithubWatchParams, GithubWa
       {
         param: "secretName",
         kind: "github_pat",
+        optional: true,
         label: "GitHub 只读 Token",
-        hint: "建议用 fine-grained PAT，只授予 Metadata、Contents、Issues、Pull requests、Dependabot alerts、Code scanning alerts、Secret scanning alerts 的只读权限。",
+        hint: "公开动态无需凭据。仅为所选仓库和检查授予只读权限；细粒度 PAT 不支持通知。",
       },
     ],
     fields: {
       owner: { label: "GitHub 用户或组织", placeholder: "octocat", hint: "巡检这个账号下的全部仓库" },
+      checks: { label: "检查项", choices: CHECKS, hint: "公开巡检默认只检查 Issues / PR" },
       secretName: { label: "GitHub 只读 Token" },
       excludeRepos: { label: "排除的仓库", placeholder: "owner/name", hint: "每行一个，可留空" },
       timeZone: { label: "报告时区", placeholder: "Asia/Taipei" },

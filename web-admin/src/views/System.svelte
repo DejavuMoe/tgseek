@@ -5,13 +5,10 @@
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
-  import Setting from "../components/Setting.svelte";
-  import Switch from "../components/Switch.svelte";
   import { api, enc, errorText } from "../lib/api";
   import { datetime } from "../lib/format";
   import type { Playbook, PluginView, Secret } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import PluginConfigDrawer from "./system/PluginConfigDrawer.svelte";
   import SecretDrawer from "./system/SecretDrawer.svelte";
 
   let configured = $state(true);
@@ -21,7 +18,6 @@
   let loaded = $state(false);
   let error = $state("");
   let editing = $state<{ secret: Secret | null } | null>(null);
-  let configuring = $state<PluginView | null>(null);
 
   async function load() {
     try {
@@ -43,25 +39,14 @@
   }
   load();
 
-  const telegram = $derived(plugins?.find((p) => p.id === "channel-telegram") ?? null);
-  const admin = $derived(plugins?.find((p) => p.id === "web-admin") ?? null);
   const extensions = $derived(plugins?.filter((p) => p.kind === "extension") ?? []);
   const pluginOf = (consumer: string) =>
     consumer.startsWith("plugin:") ? (plugins?.find((p) => "plugin:" + p.id === consumer) ?? null) : null;
+  /** A consumer that no live template or plugin answers to, e.g. a template whose plugin is switched off. */
+  const unavailable = (id: string) =>
+    id !== "*" && !(id.startsWith("plugin:") ? pluginOf(id)?.enabled : playbooks.some((p) => p.id === id));
   const consumerTitle = (id: string) =>
     id === "*" ? "全部模板" : (pluginOf(id)?.name ?? playbooks.find((p) => p.id === id)?.title ?? id);
-
-  /** What a running extension adds, e.g. "工具 notes_add、notes_list，后台任务 1 个". */
-  function contributionText(p: PluginView): string {
-    const c = p.contributes;
-    if (!p.active || !c) return "";
-    const parts = [
-      c.tools.length ? "工具 " + c.tools.join("、") : "",
-      c.playbooks.length ? "任务模板 " + c.playbooks.join("、") : "",
-      c.intervals ? "后台任务 " + c.intervals + " 个" : "",
-    ];
-    return parts.filter(Boolean).join("，");
-  }
 
   async function removeSecret(secret: Secret) {
     if (!(await confirmAction({ title: "删除凭据 " + secret.name + "？", body: "用到它的任务将无法再访问对应的服务。", confirmLabel: "删除凭据", danger: true }))) return;
@@ -74,46 +59,9 @@
     }
   }
 
-  function replacePlugin(next: PluginView) {
-    if (plugins) plugins = plugins.map((p) => (p.id === next.id ? next : p));
-  }
-
-  async function togglePlugin(id: string, enabled: boolean) {
-    try {
-      replacePlugin(await api<PluginView>("plugins/" + enc(id) + "/toggle", "POST", { enabled }));
-      toast(enabled ? "已开启" : "已关闭");
-    } catch (err) {
-      toast(errorText(err), "danger");
-      load();
-    }
-  }
-
-  async function setTelegram(key: "polling" | "runner", value: boolean) {
-    if (!telegram) return;
-    const config = { polling: telegram.config?.polling !== false, runner: telegram.config?.runner !== false, [key]: value };
-    try {
-      replacePlugin(await api<PluginView>("plugins/channel-telegram/config", "PUT", { config }));
-      toast("已保存");
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
-  }
-
-  async function disableAdmin() {
-    const ok = await confirmAction({
-      title: "关闭管理后台？",
-      body: "这个页面会立即断开。之后要在 Telegram 里或重启服务才能重新开启。",
-      confirmLabel: "关闭管理后台", danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api("plugins/web-admin/toggle", "POST", { enabled: false, confirmSelfDisable: true });
-    } catch { /* connection drops by design */ }
-    toast("管理后台已关闭", "info");
-  }
 </script>
 
-<PageHeader title="系统" description="任务和插件使用的凭据、运行模块的开关，以及编译进来的扩展插件。" />
+<PageHeader title="系统" description="任务模板和插件使用的凭据。插件开关与配置已移到“插件与模板”，模型与供应商在“模型”里管理。" />
 
 {#if error}<Notice tone="danger">{error}</Notice>{/if}
 
@@ -142,10 +90,11 @@
               <td>
                 <span class="row wrap">
                   {#each secret.allowedPlaybooks as id (id)}
+                    {@const off = unavailable(id)}
                     {#if id.startsWith("plugin:")}
-                      <Badge outline title={"扩展插件 " + id.slice(7)}><Icon name="box" size={12} />{consumerTitle(id)}</Badge>
+                      <Badge outline title={"扩展插件 " + id.slice(7) + (off ? "（已停用，授权保留）" : "")}><Icon name="box" size={12} />{consumerTitle(id)}{#if off}<span class="fg-3">已停用</span>{/if}</Badge>
                     {:else}
-                      <Badge>{consumerTitle(id)}</Badge>
+                      <Badge title={off ? "提供这个模板的插件已停用，授权保留" : id}>{consumerTitle(id)}{#if off}<span class="fg-3">已停用</span>{/if}</Badge>
                     {/if}
                   {/each}
                 </span>
@@ -174,60 +123,22 @@
     </div>
   </Section>
 
-  <Section title="运行模块" description="修改立即生效，重启后保持。">
-    {#if !plugins}
-      <div class="card"><Empty title="当前运行模式不支持模块管理" /></div>
-    {:else}
-      <div class="card settings">
-        {#if telegram}
-          <Setting title="Telegram 消息接收" description={telegram.error ?? "连接 Telegram Bot API，收发消息并执行后台维护。"}>
-            {#snippet heading()}<span class="dot {telegram.active ? 'ok' : 'off'}"></span>Telegram 消息接收<Badge mono>channel-telegram</Badge>{/snippet}
-            <Switch checked={telegram.enabled} label="Telegram 消息接收" onchange={(v) => togglePlugin("channel-telegram", v)} />
-          </Setting>
-          <Setting title="接收新消息" description="长轮询拉取新消息。关闭后机器人不再回应。" nested>
-            <Switch checked={telegram.config?.polling !== false} disabled={!telegram.enabled} label="接收新消息" onchange={(v) => setTelegram("polling", v)} />
-          </Setting>
-          <Setting title="定时清理与心跳" description="清理过期数据、写入心跳文件、执行周期维护。" nested>
-            <Switch checked={telegram.config?.runner !== false} disabled={!telegram.enabled} label="定时清理与心跳" onchange={(v) => setTelegram("runner", v)} />
-          </Setting>
-        {/if}
-        {#if admin}
-          <Setting title="管理后台" description="关闭后这个页面会立即断开。">
-            {#snippet heading()}<span class="dot ok"></span>管理后台<Badge mono>web-admin</Badge>{/snippet}
-            <button class="btn danger sm" type="button" onclick={disableAdmin}>关闭</button>
-          </Setting>
-        {/if}
+  <Section title="更多设置" description="这些内容在各自的页面里管理。">
+    <div class="card">
+      <div class="stats cols-2 links">
+        <a class="stat" href="#/plugins">
+          <span class="stat-label"><Icon name="plug" size={14} />插件与模板</span>
+          <span class="stat-sub">Telegram 通道、管理后台、模板插件和扩展插件的热启停与配置</span>
+        </a>
+        <a class="stat" href="#/models">
+          <span class="stat-label"><Icon name="cpu" size={14} />模型</span>
+          <span class="stat-sub">模型供应商、可用模型和各项工作的模型分工</span>
+        </a>
       </div>
-    {/if}
+    </div>
   </Section>
-
-  {#if plugins}
-    <Section title="扩展插件" description="和程序一起编译的扩展，默认关闭。开启后，它提供的工具、任务模板和后台任务才会生效。">
-      <div class="card settings">
-        {#each extensions as p (p.id)}
-          <Setting title={p.name} description={p.description ?? ""}>
-            {#snippet heading()}
-              <span class="dot {p.active ? 'ok' : p.error ? 'danger' : 'off'}"></span>{p.name}<Badge mono>{p.id}</Badge>
-              {#if p.version}<Badge mono outline>v{p.version}</Badge>{/if}
-            {/snippet}
-            {#snippet extra()}
-              {#if p.error}<span class="setting-desc danger-fg">{p.error}</span>
-              {:else if contributionText(p)}<span class="setting-desc">{contributionText(p)}</span>{/if}
-            {/snippet}
-            <button class="btn sm" type="button" onclick={() => (configuring = p)}>配置</button>
-            <Switch checked={p.enabled} label={p.name} onchange={(v) => togglePlugin(p.id, v)} />
-          </Setting>
-        {:else}
-          <Empty icon="box" title="还没有扩展插件" hint="把插件放进 plugins/ 目录并在 plugins/index.ts 里登记，重新编译后会出现在这里。" />
-        {/each}
-      </div>
-    </Section>
-  {/if}
 {/if}
 
 {#if editing}
   <SecretDrawer secret={editing.secret} {playbooks} plugins={extensions} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
-{/if}
-{#if configuring}
-  <PluginConfigDrawer plugin={configuring} onclose={() => (configuring = null)} onsaved={(next) => { configuring = null; replacePlugin(next); }} />
 {/if}

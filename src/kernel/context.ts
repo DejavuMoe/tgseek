@@ -36,7 +36,7 @@ export interface CoreServices {
   log: Logger;
   /** Encrypted credential vault (Phase 5); absent in minimal kernels and tests. */
   secrets?: SecretsVault;
-  /** Compiled-in Hybrid Playbooks (Phase 5), filled by `playbooks-builtin`. */
+  /** Compiled-in Hybrid Playbooks (Phase 5), filled by mounted providers. */
   playbooks?: PlaybookRegistry;
   /** Read-only outbound connector (§12.3.3), shared by playbooks and extension plugins. */
   http?: ReadOnlyHttpClient;

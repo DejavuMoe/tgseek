@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Web Admin: Plugins & Templates page**: a new top-level page lists every Cordis plugin grouped as core, bundled template providers and extensions, with live state (running / off / error), hot on/off switches, live contributions (tools, templates, background loops) and a config editor that also works while a plugin is off. Registered templates are listed under their plugin with *Create job*; when no template plugin is on, an empty state explains that the core ships no hard-coded templates. Plugin cards moved here from System, which now holds the Secrets Vault only.
+- **Web Admin: Automation shows scheduled jobs only**: status badges follow `effectiveStatus` (scheduled / paused / blocked). A job whose template plugin is off shows "插件未启用" with a hint that it resumes when the plugin is back, and Run/Preview are disabled (409 responses are explained). *Edit params* reopens the template form in edit mode and saves through `PATCH /api/jobs/:id`, keeping the job's id, schedule, target and history.
+- **Web Admin: template form**: fields with `choices` (GitHub patrol `checks`) render as labeled checkboxes, and an optional credential can be left empty for public-only checks.
+- **Web Admin: vault and memory**: the vault keeps and shows authorizations for templates or plugins that are currently off; memories show "已自动整理" / "合并自旧记忆" badges from nightly consolidation.
+
 ## [v0.3.0] - 2026-12-08
 
 ### Added

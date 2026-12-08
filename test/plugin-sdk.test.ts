@@ -1,15 +1,17 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import chatNotes from "../examples/plugins/chat-notes";
 import type { AppConfig } from "../src/config";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";
 import { createKernel, PluginManager } from "../src/kernel";
-import { PlaybookRegistry, type AnyPlaybookDefinition } from "../src/playbooks";
+import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
 import { createPluginManager } from "../src/plugins";
 import { CAPABILITIES, scopeForChat, type Capability } from "../src/scope";
 import {
   definePlugin,
+  type PlaybookDefinition,
+  type PlaybookContext,
   defineTool,
   PluginStorageError,
   PluginToolError,
@@ -20,9 +22,10 @@ import { STORAGE_LIMITS, toPluginDefinition } from "../src/sdk/runtime";
 import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
 import type { ToolContext } from "../src/tools/types";
+import { createPlaybookPreview } from "../src/web-admin/routes";
 import { isPublicIp } from "../src/web/ssrf";
 import { TaskTracker } from "../src/util/tasks";
-import { freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
 
 const ENCRYPTION_KEY = "plugin-sdk-test-key-0123456789abcdef";
 const OTHER_GROUP = -100456;
@@ -61,7 +64,7 @@ function harness(plugins: AnyExtensionPlugin[]) {
     services,
     log: silentLog,
   });
-  return { repos, tools, playbooks, secrets, manager, call, context };
+  return { repos, tools, playbooks, secrets, http, manager, call, context };
 }
 
 /** A plugin that hands its `PluginApi` to the test. */
@@ -80,7 +83,7 @@ function probe(id: string, setup: (api: PluginApi<{ n: number }>) => void, defau
 const echoTool = (name: string, anyOf: [Capability, ...Capability[]] = ["chat"]) =>
   defineTool({ name, description: "echo", schema: z.object({ q: z.string().default("") }), anyOf, execute: async ({ q }) => ({ q }) });
 
-const demoPlaybook: AnyPlaybookDefinition = {
+const demoPlaybook: PlaybookDefinition = {
   id: "demo-watch",
   title: "Demo",
   description: "demo",
@@ -90,6 +93,19 @@ const demoPlaybook: AnyPlaybookDefinition = {
   collect: async () => ({ collected: null, coverageGaps: [] }),
   render: () => ({ outcome: "skipped", summary: "", nextState: {} }),
 };
+
+function playbookFixture(h: ReturnType<typeof harness>, chatId = GROUP_ID) {
+  const job = h.repos.jobs.create({
+    jobKind: "playbook", playbookId: demoPlaybook.id, scopeKey: `chat:${chatId}`, createdBy: OWNER_ID,
+    title: "test", targetChatId: chatId, cronExpr: null, runAt: Date.now(), allowedTools: [], instructionPrompt: "", params: {},
+  });
+  const deps = {
+    registry: h.playbooks, taskStates: h.repos.taskStates, port: makePort(h.repos).port,
+    llm: new FakeLlm(() => { throw Error("unexpected LLM invocation"); }), http: h.http,
+    vault: h.secrets, log: silentLog, timeZone: "UTC", ownerId: OWNER_ID,
+  };
+  return { job, deps };
+}
 
 describe("extension plugins", () => {
   test("tools run through the executor with trusted, chat-scoped storage", async () => {
@@ -148,6 +164,116 @@ describe("extension plugins", () => {
     expect(h.tools.has("demo_echo")).toBe(true);
     expect(disposed).toBe(2);
     await h.manager.disable("demo");
+  });
+
+  test("all SDK playbook stages receive scoped storage and plugin-authorized HTTP only", async () => {
+    const stages: string[] = [];
+    const verify = (ctx: PlaybookContext, stage: string) => {
+      stages.push(stage);
+      expect(Object.keys(ctx).sort()).toEqual(["addGap", "http", "lastSuccessfulRunAt", "now", "params", "signal", "storage", "timeZone"].sort());
+      expect(Object.keys(ctx.http).sort()).toEqual(["getJson", "graphql", "head"]);
+    };
+    const plugin = probe("isolated", (api) => api.playbook({
+      ...demoPlaybook,
+      async collect(ctx) {
+        verify(ctx, "collect");
+        const count = ctx.storage.get<number>("count") ?? 0;
+        ctx.storage.set("count", count + 1);
+        await expect(ctx.http.head(base, { auth: { secret: "wild" } })).rejects.toThrow("没有授权");
+        expect((await ctx.http.head(base, { auth: { secret: "explicit" } })).status).toBe(200);
+        return { collected: count, coverageGaps: [] };
+      },
+      async analyze(ctx) { verify(ctx, "analyze"); },
+      render(ctx) { verify(ctx, "render"); return { outcome: "skipped", summary: "done", nextState: {} }; },
+    }));
+    const h = harness([plugin]);
+    using _db = h.repos.db;
+    for (const [name, allowed] of [["wild", "*"], ["explicit", "plugin:isolated"]] as const) {
+      h.secrets.set({ name, kind: "bearer", value: "sdk-test-value", allowedPlaybooks: [allowed] });
+    }
+    await h.manager.startDefaults();
+    await h.manager.enable("isolated");
+    for (const chatId of [GROUP_ID, OTHER_GROUP]) {
+      const { job, deps } = playbookFixture(h, chatId);
+      expect((await new PlaybookRunner(deps).run(job)).status).toBe("skipped");
+      expect(h.repos.pluginKv.get("isolated", job.scopeKey, "count")).toBe("1");
+    }
+    expect(stages).toEqual(["collect", "analyze", "render", "collect", "analyze", "render"]);
+    await h.manager.disposeAll();
+  });
+
+  test("only owner jobs resolve plugin credentials, including handles captured at setup", async () => {
+    const h = harness([probe("fetcher", (api) => api.playbook({
+      ...demoPlaybook,
+      paramsSchema: z.object({ captured: z.boolean().optional() }),
+      async collect(ctx: PlaybookContext<{ captured?: boolean }>) {
+        const auth = { secret: "explicit" };
+        const http = ctx.params.captured ? api.http : ctx.http;
+        await http.head(base, { auth });
+        return { collected: null, coverageGaps: [] };
+      },
+    }))]);
+    using _db = h.repos.db;
+    await h.manager.enable("fetcher");
+    h.secrets.set({ name: "explicit", kind: "bearer", value: "fixture-token", allowedPlaybooks: ["plugin:fetcher"] });
+    using resolve = spyOn(h.secrets, "resolveForPlugin");
+    const { job, deps } = playbookFixture(h);
+    const runner = new PlaybookRunner(deps);
+    expect((await runner.run(job)).status).toBe("skipped");
+    expect(resolve).toHaveBeenCalledWith("explicit", "fetcher");
+    resolve.mockClear();
+    for (const captured of [false, true]) {
+      expect(await runner.run({ ...job, createdBy: 7, params: { captured } }))
+        .toMatchObject({ status: "failed", error: "只有主人创建的任务可以使用凭据。" });
+    }
+    expect(resolve).not.toHaveBeenCalled();
+    await h.manager.disposeAll();
+  });
+
+  test("preview stages can read plugin storage but cannot overwrite or delete persisted keys", async () => {
+    const h = harness([probe("preview", (api) => api.playbook({
+      ...demoPlaybook,
+      async collect(ctx) {
+        expect(ctx.storage.get("existing")).toBe("original");
+        expect(() => ctx.storage.set("existing", "changed")).toThrow(PluginStorageError);
+        return { collected: null, coverageGaps: [] };
+      },
+      async analyze(ctx) {
+        expect(() => ctx.storage.delete("existing")).toThrow(PluginStorageError);
+      },
+      render() {
+        expect(() => api.storage.set("global", 1)).toThrow(PluginStorageError);
+        return { outcome: "deliver", summary: "preview", nextState: {} };
+      },
+    }))]);
+    using _db = h.repos.db;
+    await h.manager.enable("preview");
+    const { job, deps } = playbookFixture(h);
+    h.repos.pluginKv.set("preview", job.scopeKey, "existing", JSON.stringify("original"));
+    const preview = createPlaybookPreview(deps);
+    expect(await preview(job, new AbortController().signal)).toMatchObject({ status: "success" });
+    expect(h.repos.pluginKv.get("preview", job.scopeKey, "existing")).toBe(JSON.stringify("original"));
+    expect(h.repos.pluginKv.count("preview")).toBe(1);
+    await h.manager.disposeAll();
+  });
+
+  test("templates stay hidden until async setup succeeds, including on failed mounts", async () => {
+    const ready = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const plugin = probe("pending-watch", async (api) => {
+      api.playbook(demoPlaybook);
+      ready.resolve();
+      await finish.promise;
+      throw new Error("setup failed");
+    });
+    const h = harness([plugin]);
+    using _db = h.repos.db;
+    const mounting = h.manager.enable("pending-watch");
+    await ready.promise;
+    expect(h.playbooks.list()).toEqual([]);
+    finish.resolve();
+    await expect(mounting).rejects.toThrow("setup failed");
+    expect(h.playbooks.list()).toEqual([]);
   });
 
   test("unsafe declarations abort the mount and leave nothing registered", async () => {
@@ -250,11 +376,11 @@ describe("extension plugins", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  test("the manifest mounts extensions right after playbooks-builtin", () => {
+  test("the manifest mounts extensions after watch providers", () => {
     const repos = freshRepos();
     using _db = repos.db;
     const manager = createPluginManager(createKernel({}, silentLog), silentLog, [], [chatNotes]);
-    expect(manager.definitions().map((d) => d.id)).toEqual(["playbooks-builtin", "chat-notes", "channel-telegram", "web-admin"]);
+    expect(manager.definitions().map((d) => d.id)).toEqual(["github-watch", "http-json-watch", "chat-notes", "channel-telegram", "web-admin"]);
     expect(manager.status().find((s) => s.id === "chat-notes")).toMatchObject({ kind: "extension", enabled: false, version: "1.0.0" });
   });
 });
