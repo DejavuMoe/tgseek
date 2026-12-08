@@ -29,6 +29,7 @@ export interface PluginDefinition<TConfig = unknown> {
   kind?: "builtin" | "extension";
   /** The plugin's own version (extension plugins). */
   version?: string;
+  source?: "compiled" | "declarative";
   /** Live registrations of the current mount, for status views. */
   contributions?(): PluginContributions;
   /** Stops admitting extension calls and waits for already admitted work. */
@@ -74,6 +75,7 @@ export interface PluginStatus extends Lifecycle {
   description: string;
   kind: "builtin" | "extension";
   version?: string;
+  source?: "compiled" | "declarative";
   contributes?: PluginContributions;
   /** Requested on (the manager mounted it and has not disposed it). */
   enabled: boolean;
@@ -115,10 +117,20 @@ export class PluginManager {
   /** Adds a definition to the manifest (not mounted). */
   define(def: AnyPluginDefinition): void {
     if (this.entries.has(def.id)) throw new Error(`duplicate plugin id: ${def.id}`);
-    for (const id of def.templateIds ?? []) this.ctx.playbooks?.reserve(id, def.id);
+    this.ctx.playbooks?.reserveAll(def.templateIds ?? [], def.id);
     this.entries.set(def.id, {
       def, enabled: false, seq: 0,
       lifecycle: { state: "registered", stateSince: Date.now(), generation: 0, lastMountedAt: null, lastStoppedAt: null, lastError: null },
+    });
+  }
+
+  undefine(id: string): Promise<void> {
+    return this.locked(id, async () => {
+      const e = this.entry(id);
+      await this.unmount(e);
+      for (const templateId of e.def.templateIds ?? []) this.ctx.playbooks?.releaseReservation(templateId, id);
+      this.ctx.playbooks?.setAvailable(id, true);
+      this.entries.delete(id);
     });
   }
 
@@ -250,6 +262,7 @@ export class PluginManager {
       name: e.def.name,
       description: e.def.description,
       kind: e.def.kind ?? "builtin",
+      source: e.def.source ?? "compiled",
       ...(e.def.version ? { version: e.def.version } : {}),
       contributes: {
         tools: [], intervals: 0,

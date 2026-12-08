@@ -22,9 +22,9 @@
 | `src/index.ts` | Process entrypoint, PID 1 signal handling (`SIGTERM`/`SIGINT`), Cordis kernel bootstrap, CLI flags (`--version`, `--healthcheck`). |
 | `src/config.ts` | Zod-validated environment configuration (`TG_*`, `LLM_*`, `WEB_*`, `SECRET_ENCRYPTION_KEY`, `ADMIN_WEB_*`). |
 | `src/kernel/` | Cordis microkernel wrapper (`createKernel`, typed `CoreServices`, `PluginManager`, `useTool`/`useChannel`/`useInterval`). |
-| `src/plugins/` | Built-in compiled plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`); mounts the extension plugins from `plugins/index.ts`. |
+| `src/plugins/` | Built-in compiled plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`); mounts the extension plugins from `src/plugins/extensions.ts`. |
 | `src/sdk/` | Extension plugin SDK (`@tgseek/sdk` tsconfig alias): `definePlugin`/`defineTool`/`definePlaybook`, `PluginApi` facade, and `runtime.ts` (`toPluginDefinition`: tool wrapping, storage quotas, vault-backed read-only HTTP). |
-| `plugins/` | Manifest of extension plugins compiled into the binary (`EXTENSION_PLUGINS`, ships empty); one directory per plugin. |
+| `plugins/` | Git submodule containing the official marketplace catalog and declarative bundles. |
 | `examples/plugins/` | Tested example extension plugins (`chat-notes`); not compiled into the binary. |
 | `src/agent/` | Platform-agnostic conversation core (`conversation.ts`: wake logic, rate limit, turn scheduler, prompt assembly) and personas (`persona.ts`). |
 | `src/bot/` | Telegram adapter layer (grammY wiring, callback router, HTML sanitizer/chunker, in-memory image download `media.ts`, sticker sync). |
@@ -51,6 +51,13 @@
 
 ## 3. Hard Architectural Invariants
 
+### Official marketplace submodule
+
+- `plugins/` is the `DejavuMoe/tgseek-plugins` Git submodule. It holds official declarative plugins, templates, and `marketplace.json`.
+- Regenerate `marketplace.json` with `bun run scripts/build-index.ts` inside `plugins/`. Commit and push there before committing the updated submodule pointer in tgseek.
+- Core plugins such as `channel-telegram` and `web-admin` and the declarative primitives live in `src/` and ship with every release.
+- Docker images bundle the core only and enable the official marketplace by default.
+
 Agents **MUST NOT** violate any of the following invariants:
 
 1. **Distroless No-Shell Runtime**:
@@ -76,7 +83,7 @@ Agents **MUST NOT** violate any of the following invariants:
    - Playbook connectors are protocol-level read-only (`GET`/`HEAD` and GraphQL `query` only; mutations and write verbs throw `ReadOnlyViolationError`).
    - `task_states` must only commit after report delivery succeeds; any error or truncation preserves the previous baseline and records a failed `task_runs` entry.
 7. **Extension Plugins (`docs/plugin-sdk.md`)**:
-   - Compile time only: static imports listed in `plugins/index.ts`. Never add runtime plugin loading (`import()`, `require`, `eval`, `new Function`, plugin directories under `/data`).
+   - Compiled extensions use static imports in `src/plugins/extensions.ts`. Declarative plugins and templates under `DATA_DIR` are validated JSON executed by built-in primitives. Never load runtime code with `import()`, `require`, `eval`, or `new Function`.
    - Plugin code imports only `@tgseek/sdk` and its own files, and never adds dependencies; `test/plugin-sdk-lint.test.ts` enforces this. Do not weaken that test to make a plugin pass.
    - Plugins get `PluginApi`, never the Cordis `Context`, repositories, the bot or the LLM registry. New capabilities go into the SDK facade with the same guarantees (RBAC through `ToolExecutor`, scope-bound storage, read-only egress, vault plaintext never handed to plugin code).
    - A vault secret is available to a plugin only when its allowed consumers list `plugin:<id>`; `*` never covers plugins.

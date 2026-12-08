@@ -19,5 +19,5 @@
       "@tgseek/sdk": ["./src/sdk/index.ts"]
     }
   },
-  "include": ["src", "test", "plugins", "examples"]
+  "include": ["src", "test", "examples"]
 }

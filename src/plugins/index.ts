@@ -1,6 +1,6 @@
 import type { Context } from "cordis";
 import { PluginManager, type AnyPluginDefinition } from "../kernel/plugin-manager";
-import { EXTENSION_PLUGINS } from "../../plugins";
+import { EXTENSION_PLUGINS } from "./extensions";
 import type { Logger } from "../logger";
 import { toPluginDefinition } from "../sdk/runtime";
 import type { AnyExtensionPlugin } from "../sdk/types";
