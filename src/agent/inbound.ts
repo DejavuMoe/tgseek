@@ -292,6 +292,13 @@ function replyAnnotations(
   return out;
 }
 
+/** The user a message replies to, when the platform names one (not the bot, not a chat). */
+function replyTargetUser(msg: InboundMessage): string | undefined {
+  const sender = msg.replyTo?.sender;
+  if (!sender || msg.replyTo?.fromSelf || (sender.kind && sender.kind !== "user")) return undefined;
+  return sender.id;
+}
+
 // ---------------------------------------------------------------------------
 // Pipeline
 
@@ -576,6 +583,7 @@ export class InboundPipeline {
       isOwnerDm,
       services: deps.services,
       log: turnLog,
+      turn: { replyToUserId: replyTargetUser(msg) },
     };
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
     // Streaming previews exist in direct chats; a port that cannot show one falls back to "typing…".

@@ -4,6 +4,7 @@ import type { Repos } from "../db/repo";
 import type { PendingVerification } from "../db/repo/verifications";
 import { escapeHtml, mention } from "../format/html";
 import type { Logger } from "../logger";
+import { PROFILE_SPAM_THRESHOLD, type ProfileInspector } from "./profile-inspect";
 import { isValidRawId, scopeKeyOf } from "../scope";
 import type { VerifyPool, VerifyQuestion } from "./verify-pool";
 
@@ -65,6 +66,8 @@ export class VerificationService {
     private readonly port: ActionPort,
     private readonly pool: Pick<VerifyPool, "take">,
     private readonly log: Logger,
+    /** Profile / avatar anti-spam check, run before the quiz when a chat enables `profileCheckEnabled`. */
+    private readonly profiles?: Pick<ProfileInspector, "inspect">,
   ) {}
 
   private groupKey(chat: Pick<VerifyChat, "instanceId" | "chatId" | "chatType">): string {
@@ -80,14 +83,20 @@ export class VerificationService {
   async startMemberVerification(chat: VerifyChat, user: VerifyUser): Promise<void> {
     const scopeKey = this.groupKey(chat);
     const cfg = this.repos.settings.getChat(scopeKey);
-    if (!cfg?.verifyEnabled) return;
-    try {
-      const { chatId, moderation } = this.port.moderation(scopeKey);
-      await moderation.mute(chatId, user.id);
-    } catch (err) {
-      this.log.warn("cannot mute new member; verification skipped (bot lacks admin rights?)", { scopeKey, userId: user.id, err });
-      return;
+    if (!cfg || (!cfg.verifyEnabled && !cfg.profileCheckEnabled)) return;
+    let muted = false;
+    if (cfg.verifyEnabled) {
+      try {
+        const { chatId, moderation } = this.port.moderation(scopeKey);
+        await moderation.mute(chatId, user.id);
+        muted = true;
+      } catch (err) {
+        this.log.warn("cannot mute new member; verification skipped (bot lacks admin rights?)", { scopeKey, userId: user.id, err });
+        if (!cfg.profileCheckEnabled) return;
+      }
     }
+    if (cfg.profileCheckEnabled && (await this.blockedByProfile(chat, user, scopeKey, "member"))) return;
+    if (!muted) return;
     const q = this.pool.take();
     const text =
       `👋 欢迎 ${mention(user.id, user.name)}！为防止广告机器人，请在 <b>${cfg.verifyTimeoutSec} 秒</b>内` +
@@ -115,7 +124,9 @@ export class VerificationService {
   async startJoinRequestVerification(chat: VerifyChat, user: VerifyUser): Promise<void> {
     const scopeKey = this.groupKey(chat);
     const cfg = this.repos.settings.getChat(scopeKey);
-    if (!cfg?.verifyEnabled) return;
+    if (!cfg || (!cfg.verifyEnabled && !cfg.profileCheckEnabled)) return;
+    if (cfg.profileCheckEnabled && (await this.blockedByProfile(chat, user, scopeKey, "join_request"))) return;
+    if (!cfg.verifyEnabled) return;
     const q = this.pool.take();
     const text =
       `你好，${escapeHtml(user.name)}！你申请加入「<b>${escapeHtml(chat.title)}</b>」。\n` +
@@ -138,6 +149,50 @@ export class VerificationService {
     } catch (err) {
       // Leave the request pending for human admins rather than silently declining.
       this.log.warn("cannot message join-request applicant; leaving request to admins", { scopeKey, userId: user.id, err });
+    }
+  }
+
+  /**
+   * Join anti-spam: inspects the newcomer's profile and kicks (direct join) or
+   * declines (join request) a high-confidence ad account. Returns true only
+   * when the newcomer was actually removed; every failure, a missing model or
+   * a low confidence falls through to the normal verification (fail open).
+   */
+  private async blockedByProfile(chat: VerifyChat, user: VerifyUser, scopeKey: string, mode: "member" | "join_request"): Promise<boolean> {
+    if (!this.profiles) return false;
+    try {
+      const result = await this.profiles.inspect({ directory: this.port.directory(chat.instanceId) }, user.id);
+      if (!result.supported || !result.found) {
+        this.log.debug("profile check skipped", { scopeKey, userId: user.id, reason: result.supported ? "not_found" : "unsupported" });
+        return false;
+      }
+      const a = result.assessment;
+      if (!a || !a.spam || a.confidence < PROFILE_SPAM_THRESHOLD) {
+        this.log.info("profile check passed", { scopeKey, userId: user.id, spam: a?.spam ?? null, confidence: a?.confidence ?? null, notes: result.notes });
+        return false;
+      }
+      const { chatId, moderation } = this.port.moderation(scopeKey);
+      if (mode === "join_request") {
+        if (!moderation.declineJoinRequest) throw new Error("channel cannot decline join requests");
+        await moderation.declineJoinRequest(chatId, user.id);
+      } else {
+        await moderation.kick(chatId, user.id);
+      }
+      this.log.info("profile anti-spam blocked newcomer", {
+        audit: true,
+        scopeKey,
+        userId: user.id,
+        mode,
+        action: mode === "join_request" ? "declined" : "kicked",
+        confidence: a.confidence,
+        signals: a.signals,
+        summary: a.summary,
+        avatarInspected: result.avatarInspected,
+      });
+      return true;
+    } catch (err) {
+      this.log.warn("profile anti-spam check failed; continuing with normal verification", { scopeKey, userId: user.id, mode, err });
+      return false;
     }
   }
 

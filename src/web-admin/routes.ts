@@ -9,6 +9,7 @@ import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import type { ChatConfig } from "../db/repo/settings";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -374,6 +375,10 @@ export function maskProxyPassword(url: string | null): string | null {
   return url === null ? null : url.replace(/^([a-z][a-z0-9+.-]*:\/\/[^:@/]*):[^@/]*@/i, "$1:***@");
 }
 
+function verificationView(scopeKey: string, chat: Pick<ChatConfig, "verifyEnabled" | "verifyTimeoutSec" | "profileCheckEnabled">) {
+  return { scopeKey, verifyEnabled: chat.verifyEnabled, verifyTimeoutSec: chat.verifyTimeoutSec, profileCheckEnabled: chat.profileCheckEnabled };
+}
+
 function settingsView(values: RuntimeSettingsValues): RuntimeSettingsValues {
   return { ...values, webProxy: maskProxyPassword(values.webProxy) };
 }
@@ -506,8 +511,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
       case "chats": return json({
-        chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec }) => ({
-          scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec,
+        chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled }) => ({
+          scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled,
         })),
         acl: repos.acl.list(),
       });
@@ -654,14 +659,27 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   // Join verification of one conversation (the console is the only place to change it).
   if (resource === "chats" && id && action === "verification" && method === "PUT") {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
-    const input = await read(req, z.strictObject({ enabled: z.boolean().optional(), timeoutSec: z.number().int().min(10).max(3600).optional() }));
+    const input = await read(
+      req,
+      z.strictObject({
+        enabled: z.boolean().optional(),
+        timeoutSec: z.number().int().min(10).max(3600).optional(),
+        profileCheckEnabled: z.boolean().optional(),
+      }),
+    );
     found(repos.settings.getChat(chatKey));
     const patch = {
       ...(input.enabled === undefined ? {} : { verifyEnabled: input.enabled }),
       ...(input.timeoutSec === undefined ? {} : { verifyTimeoutSec: input.timeoutSec }),
+      ...(input.profileCheckEnabled === undefined ? {} : { profileCheckEnabled: input.profileCheckEnabled }),
     };
     const saved = found(repos.settings.updateChatConfig(chatKey, patch));
-    return json({ scopeKey: chatKey, verifyEnabled: saved.verifyEnabled, verifyTimeoutSec: saved.verifyTimeoutSec });
+    return json(verificationView(chatKey, saved));
+  }
+
+  if (resource === "chats" && id && action === "verification" && method === "GET") {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    return json(verificationView(chatKey, found(repos.settings.getChat(chatKey))));
   }
 
   if (resource === "chats" && id && action === "purge" && method === "POST") {

@@ -109,11 +109,12 @@
   const groups = $derived(chats.filter((chat) => chat.chatType === "group"));
   let drafts = $state<Record<string, number>>({});
 
-  async function saveVerify(chat: Chat, patch: { enabled?: boolean; timeoutSec?: number }) {
+  async function saveVerify(chat: Chat, patch: { enabled?: boolean; timeoutSec?: number; profileCheckEnabled?: boolean }) {
     try {
-      const saved = await api<{ verifyEnabled: boolean; verifyTimeoutSec: number }>("chats/" + encodeURIComponent(chat.scopeKey) + "/verification", "PUT", patch);
+      const saved = await api<{ verifyEnabled: boolean; verifyTimeoutSec: number; profileCheckEnabled: boolean }>("chats/" + encodeURIComponent(chat.scopeKey) + "/verification", "PUT", patch);
       chat.verifyEnabled = saved.verifyEnabled;
       chat.verifyTimeoutSec = saved.verifyTimeoutSec;
+      chat.profileCheckEnabled = saved.profileCheckEnabled;
       delete drafts[chat.scopeKey];
       toast(t("ver.saved"));
     } catch (err) {
@@ -188,18 +189,22 @@
     {:else}
       <div class="table-scroll">
         <table class="table">
-          <thead><tr><th>{t("ver.col.chat")}</th><th>{t("ver.col.enabled")}</th><th>{t("ver.col.timeout")}</th><th></th></tr></thead>
+          <thead><tr><th>{t("ver.col.chat")}</th><th>{t("ver.col.enabled")}</th><th>{t("ver.col.timeout")}</th><th>{t("ver.col.profile")}</th><th></th></tr></thead>
           <tbody>
             {#each groups as chat (chat.scopeKey)}
               <tr>
                 <td><span class="cell-title">{chat.title || chat.chatId}{#if !chat.isMember}<Badge tone="warn">{t("mem.left")}</Badge>{/if}</span><span class="cell-sub mono">{chat.scopeKey}</span></td>
                 <td><Switch checked={chat.verifyEnabled !== false} label={t("ver.enabledLabel", { name: chat.title || chat.chatId })} onchange={(on) => saveVerify(chat, { enabled: on })} /></td>
                 <td><input class="input sm tnum timeout" type="number" min="10" max="3600" step="1" aria-label={t("ver.col.timeout")} value={drafts[chat.scopeKey] ?? chat.verifyTimeoutSec ?? 120} oninput={(event) => (drafts[chat.scopeKey] = Number(event.currentTarget.value))} /></td>
+                <td><Switch checked={chat.profileCheckEnabled === true} label={t("ver.profileLabel", { name: chat.title || chat.chatId })} onchange={(on) => saveVerify(chat, { profileCheckEnabled: on })} /></td>
                 <td class="right">{#if drafts[chat.scopeKey] !== undefined && drafts[chat.scopeKey] !== chat.verifyTimeoutSec}<button class="btn primary sm" type="button" onclick={() => saveVerify(chat, { timeoutSec: drafts[chat.scopeKey] })}>{t("ver.save")}</button>{/if}</td>
               </tr>
             {/each}
           </tbody>
         </table>
+      </div>
+      <div class="card-footer">
+        <span class="fg-3 grow">{t("ver.profileNote")}</span>
       </div>
     {/if}
   </div>

@@ -3,7 +3,7 @@ import { ActionPort } from "../src/channels/action-port";
 import { ChannelRegistry } from "../src/channels/registry";
 import type {
   ButtonRows, ChannelAdapter, ChannelCapabilities, ChannelChatInfo, ChannelDirectory, ChannelIdentity, ChannelMember,
-  ChannelModeration, ChannelPort, InboundEvent, InboundMessage, InboundSender, InboundSink, OutboundMessage, OutboundOptions,
+  ChannelModeration, ChannelPort, ChannelUserProfile, InboundEvent, InboundMessage, InboundSender, InboundSink, OutboundMessage, OutboundOptions,
 } from "../src/channels/types";
 import { openDatabase } from "../src/db/client";
 import { migrate } from "../src/db/migrations";
@@ -84,6 +84,8 @@ export class FakeChannel implements ChannelAdapter {
   memberStatus = new Map<string, ChannelMember["status"]>();
   /** Chats `lookupChat` knows, by lower-cased handle or chat id. */
   publicChats = new Map<string, ChannelChatInfo>();
+  /** Profiles `getUserProfile` returns, by user id (unknown users resolve to null). */
+  profiles = new Map<string, ChannelUserProfile>();
   /** Documents sent with sendDocument: file name and decoded UTF-8 content. */
   documents: Array<{ chatId: string; filename: string; content: string; caption?: string }> = [];
   handlers: Partial<Record<string, (...args: any[]) => unknown>> = {};
@@ -126,6 +128,7 @@ export class FakeChannel implements ChannelAdapter {
         call("listAdministrators", [chatId], (): ChannelMember[] =>
           self.admins.map((a) => ({ id: a.id, name: `admin${a.id}`, isBot: false, status: a.status })),
         ),
+      getUserProfile: (userId) => call("getUserProfile", [userId], () => self.profiles.get(userId) ?? null),
     };
     this.port = {
       instanceId,
