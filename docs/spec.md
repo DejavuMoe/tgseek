@@ -160,6 +160,7 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 | `channel-slack` | Socket Mode; Events / Interactivity request URLs (HMAC-SHA256, 5-minute window) | `chat.update` | Block Kit | Socket Mode is a WebSocket |
 | `channel-onebot` | Forward WebSocket; reverse WebSocket at `/ws/channel/<id>` (access token); HTTP POST (HMAC-SHA1 `X-Signature`) with the HTTP API | None (QQ cannot edit) | Numbered replies (`1.`, `2.` …, answered by number, also privately) | Forward WS is a WebSocket; reverse WS is inbound |
 | `channel-wecom` | AI Bot WebSocket long connection (`wss://openws.work.weixin.qq.com`); Self-built App XML webhook + REST (`qyapi.weixin.qq.com`) | `aibot_respond_msg` stream frames (`aibot` mode) | Template cards (`aibot` mode) | AI Bot long connection is a WebSocket; `app` mode uses HTTP |
+| `channel-weixin` | Tencent official iLink Bot HTTP long polling (`ilinkai.weixin.qq.com`) with console QR binding | None | None | HTTP: follows the instance's proxy mode |
 
 The first five implement join verification and moderation mapped to the platform (Telegram restrict / ban; Discord timeout or quarantine role, bans; Slack and Feishu hide or recall a muted member's messages, ban = kick + rejoin removal; QQ soft mute by default, `set_group_ban` with `verifyMuteMode: hard`, ban = kick + refused rejoin). WeCom exposes no group moderation APIs for bots, so `channel-wecom` honestly omits moderation.
 
