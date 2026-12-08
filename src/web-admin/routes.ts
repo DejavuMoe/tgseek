@@ -38,6 +38,7 @@ import {
   ROLE_SUBJECTS,
   type RoleSubject,
 } from "../scope";
+import type { SandboxRunner } from "../sandbox/runner";
 import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
@@ -103,6 +104,8 @@ export interface WebAdminDeps {
   playbooks: Pick<PlaybookRegistry, "list" | "get">;
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
   mcp?: McpManager;
+  /** Owner sandbox workspace (`<DATA_DIR>/sandbox`). */
+  sandbox?: Pick<SandboxRunner, "resetWorkspace">;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -620,6 +623,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (patch.webProxy !== undefined && patch.webProxy === maskProxyPassword(runtime.values.webProxy)) delete patch.webProxy;
     for (const value of patch.sensitiveValues ?? []) registerSecret(value);
     return json({ settings: settingsView(runtime.update(patch)) });
+  }
+
+  if (resource === "sandbox" && id === "reset" && !action && method === "POST") {
+    available(deps.sandbox).resetWorkspace();
+    return json({ ok: true });
   }
 
   if (resource === "owners") {

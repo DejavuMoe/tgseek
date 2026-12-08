@@ -637,6 +637,7 @@ describe("web admin management API", () => {
       logLevel: "info", rateLimitChatPerMin: 20, rateLimitUserPerMin: 8, webProxy: null, webDirectAccess: "owner",
       sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false,
       proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", providers: {} },
+      sandboxEnabled: false, sandboxTimeoutSec: 30, sandboxMaxOutputBytes: 65536,
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -657,6 +658,28 @@ describe("web admin management API", () => {
     expect(runtimeSettings.values.webProxy).toBeNull();
     expect(maskProxyPassword("http://user@host:8080")).toBe("http://user@host:8080");
     expect(maskProxyPassword(null)).toBeNull();
+  });
+
+  test("sandbox settings are hot-applied and the workspace reset needs a session and CSRF", async () => {
+    const { deps, repos } = fixture();
+    const runtimeSettings = deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    const resets: number[] = [];
+    deps.sandbox = { resetWorkspace: () => { resets.push(1); } };
+    const browser = client(serve(deps).base);
+    expect((await browser.call("sandbox/reset", "POST")).status).toBe(401);
+    await browser.login();
+    const saved = await browser.call("settings", "PUT", { sandboxEnabled: true, sandboxTimeoutSec: 60 });
+    expect(saved.status).toBe(200);
+    expect(runtimeSettings.values).toMatchObject({ sandboxEnabled: true, sandboxTimeoutSec: 60, sandboxMaxOutputBytes: 65536 });
+    for (const bad of [{ sandboxTimeoutSec: 4 }, { sandboxTimeoutSec: 121 }, { sandboxMaxOutputBytes: 1024 }, { sandboxEnabled: "yes" }]) {
+      expect((await browser.call("settings", "PUT", bad)).status).toBe(400);
+    }
+    expect((await browser.call("sandbox/reset", "POST", undefined, { "x-csrf-token": "wrong" })).status).toBe(403);
+    expect(resets).toHaveLength(0);
+    const reset = await browser.call("sandbox/reset", "POST");
+    expect(reset.status).toBe(200);
+    expect(await reset.json()).toEqual({ ok: true });
+    expect(resets).toHaveLength(1);
   });
 
   test("channels, owner identities and pairing codes", async () => {
