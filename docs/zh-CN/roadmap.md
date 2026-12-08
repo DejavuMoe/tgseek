@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 分支 · 已发布 `v0.3.0`（Phase 1–6、任务模板、管理后台重设计、编译期插件 SDK）· 数据库 Schema `v11`
+> **当前基线**：`master` 分支 · 已发布 `v0.3.1`（Phase 1–6、可插拔 Cordis 监控插件、管理后台「自动化/插件与模板」拆分、群聊多人并发召唤与自然口吻改造）· 数据库 Schema `v11`
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（507 通过 / 0 失败，32 个测试文件）· `pnpm run release:check`· `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（556 通过 / 0 失败，33 个测试文件）· `pnpm run release:check` · `pnpm run build`（单二进制编译通过）· GitHub Actions CI（`Typecheck & unit tests` + `Container smoke test` Distroless 冒烟测试全绿）
 
 ---
 

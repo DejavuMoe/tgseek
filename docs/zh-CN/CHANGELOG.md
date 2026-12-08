@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.3.1] - 2026-12-08
+
 ### 变更
 
 - **可插拔 Cordis 监控插件**：移除聚合插件 `playbooks-builtin` 与 `BUILTIN_PLAYBOOKS`，核心启动默认零硬编码模板。`github-security-watch`（`github-watch`）与 `http-json-watch`（`http-json-watch`）拆为独立可热重载的 Cordis 插件，透明兼容旧 `playbooks-builtin` 配置；停用时排空在途运行并将依赖任务标为 `blocked`（不计失败、重新启用自动恢复）；同时隔离 SDK 扩展模板回调（凭据强制 `byOwner` 校验、预览使用只读存储）。
@@ -28,7 +30,16 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：只有注释里的镜像标签示例改为本版本，没有新增、删除或改名任何配置项。
+
+```diff
+-# TGSEEK_VERSION=v0.3.0
++# TGSEEK_VERSION=v0.3.1
+```
+
+### 升级说明
+
+- 可从 `v0.3.0` 直接原地升级（数据库 Schema 仍为 `v11`）。已有的 `playbooks-builtin` 配置以及 `github-security-watch` / `http-json-watch` 定时任务均平滑兼容，无需重建。
 
 ## [v0.3.0] - 2026-12-08
 
