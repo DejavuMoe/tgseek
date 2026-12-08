@@ -252,6 +252,7 @@ a.btn { text-decoration: none; }
 
 /* ---------- Checkbox (components/Checkbox.svelte) ---------- */
 .check { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 13.5px; line-height: 20px; cursor: pointer; }
+.check.compact { display: inline-flex; justify-content: center; gap: 0; }
 .check.disabled { cursor: not-allowed; }
 .check.disabled .check-text { color: var(--fg-3); }
 .checkbox {
@@ -1002,7 +1003,7 @@ a.tile:hover { box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-card); }
 .center { text-align: center; }
 .check-label { min-width: 0; }
 .field.end { align-self: end; }
-.table.matrix th.center, .table.matrix td.center { width: 84px; }
+.table.matrix th.center, .table.matrix td.center { width: 84px; text-align: center; }
 .scope-select { min-width: 220px; max-width: 360px; }
 .timeout { width: 96px; }
 .pairing { margin-bottom: 16px; }
