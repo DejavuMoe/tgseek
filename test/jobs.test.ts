@@ -68,6 +68,7 @@ function world() {
     auth,
     jobs,
     web: {
+      fetchImage: async () => { throw new Error("network disabled in tests"); },
       fetchClean: async (url, _mode, _signal, req) => {
         fetched.push(url);
         fetchedBy.push(req?.byOwner);

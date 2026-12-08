@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
-import { ToolError, type ToolContext, type ToolSpec } from "./types";
+import { ToolError, ToolImageOutput, type ToolContext, type ToolSpec } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
 export type AnyToolSpec = ToolSpec<any>;
@@ -142,8 +142,13 @@ export class ToolExecutor {
     }
     try {
       const result = await spec.execute(parsed.data, ctx);
+      const data = result instanceof ToolImageOutput ? result.data : result;
       this.log.info("tool executed", { ...audit, ok: true, ms: Math.round(performance.now() - started) });
-      return { content: ctx.services.privacy.forModel(stringifyResult(result), ctx.isOwnerDm), isError: false };
+      return {
+        content: ctx.services.privacy.forModel(stringifyResult(data), ctx.isOwnerDm),
+        isError: false,
+        ...(result instanceof ToolImageOutput ? { images: result.images } : {}),
+      };
     } catch (err) {
       const expected = err instanceof ToolError;
       this.log[expected ? "info" : "error"]("tool failed", {
