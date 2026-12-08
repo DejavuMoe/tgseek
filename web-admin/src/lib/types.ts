@@ -66,7 +66,7 @@ export type ProxyMode = "inherit" | "proxy" | "direct";
 export type ProxyPolicy = ProxyMode;
 export interface ChannelHealth { instanceId: string; platform: string; running: boolean; lastError?: string; lastInboundAt?: number }
 export interface ChannelsHealth { ok: boolean; running: number; total: number; channels: ChannelHealth[] }
-export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting";
+export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting" | "awaiting_qr";
 /** One configured connection (one bot account) of a chat platform, with its live state. */
 export interface ChannelInstance {
   id: string; pluginId: string; platform: string; name: string; enabled: boolean;

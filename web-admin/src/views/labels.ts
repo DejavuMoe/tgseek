@@ -5,7 +5,7 @@ import type { ChannelState, JobStatus } from "../lib/types";
 export type DotTone = "ok" | "warn" | "danger" | "off";
 
 export const CHANNEL_TONE: Record<ChannelState, DotTone> = {
-  running: "ok", starting: "warn", registered: "off", stopped: "off", disabled: "off", unavailable: "warn", error: "danger",
+  running: "ok", starting: "warn", registered: "off", stopped: "off", disabled: "off", unavailable: "warn", error: "danger", awaiting_qr: "warn",
 };
 
 export function channelStateLabel(state: ChannelState): string {
@@ -16,6 +16,7 @@ export function channelStateLabel(state: ChannelState): string {
     case "stopped": return t("chan.state.stopped");
     case "disabled": return t("chan.state.disabled");
     case "unavailable": return t("chan.state.unavailable");
+    case "awaiting_qr": return t("chan.state.awaiting_qr");
     default: return t("chan.state.error");
   }
 }

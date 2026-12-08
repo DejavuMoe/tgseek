@@ -155,6 +155,17 @@ describe("ChannelManager", () => {
     expect(manager.get("alpha")).toMatchObject({ state: "running", running: true });
   });
 
+  test("a driver waiting for a QR scan surfaces awaiting_qr with the QR content", async () => {
+    const { channels, drivers, manager, registration, contexts } = harness();
+    await channels.startAll(() => undefined);
+    drivers.register(registration);
+    await manager.create({ id: "alpha", platform: "multi", name: "A", config: { token: "aaa" }, enabled: true });
+    contexts.get("alpha")!.reportStatus({ state: "awaiting_qr", qr: "https://example.test/qr", qrStatus: "wait" });
+    expect(manager.get("alpha")).toMatchObject({ state: "awaiting_qr", status: { qr: "https://example.test/qr", qrStatus: "wait" } });
+    contexts.get("alpha")!.reportStatus({ state: "running" });
+    expect(manager.get("alpha")).toMatchObject({ state: "running" });
+  });
+
   test("instance HTTP follows the proxy router: per-instance mode, fail closed, only the plugin's hosts", async () => {
     const seen: { url: string; proxy: unknown }[] = [];
     let proxyWorking = true;
