@@ -38,16 +38,16 @@ banner_count() { docker logs "$NAME" 2>&1 | grep -cF 'ADMIN_AUTH_TOKEN: ' || tru
 tgseek() { docker exec "$NAME" bun run /app/dist/index.js "$@"; }
 healthz() { curl -fsS "${BASE}/api/healthz"; }
 healthz_has() { local out; out=$(healthz 2>/dev/null) && grep -qF -- "$1" <<<"$out"; }
-# totp <base32 secret>: the current RFC 6238 code, computed with the Bun inside the image.
+# totp <base32 secret> [stepOffset]: RFC 6238 code, computed with the Bun inside the image.
 totp() {
-  docker exec -e TOTP_SECRET="$1" "$NAME" bun -e '
+  docker exec -e TOTP_SECRET="$1" -e TOTP_STEP_OFFSET="${2:-0}" "$NAME" bun -e '
     const { createHmac } = require("node:crypto");
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let bits = "";
     for (const c of process.env.TOTP_SECRET.replace(/=+$/, "").toUpperCase()) bits += alphabet.indexOf(c).toString(2).padStart(5, "0");
     const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((b) => parseInt(b, 2)));
     const counter = Buffer.alloc(8);
-    counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+    counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + Number(process.env.TOTP_STEP_OFFSET || 0)));
     const mac = createHmac("sha1", key).update(counter).digest();
     const offset = mac[19] & 15;
     console.log(String((mac.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, "0"));'
@@ -142,8 +142,9 @@ TOTP_SECRET=$(sed -nE 's/.*"secret":"([A-Z2-7]+)".*/\1/p' <<<"$init")
 [ -n "$TOTP_SECRET" ] || fail "totp/init returned no secret: $init"
 grep -qF '"otpauthUri":"otpauth://totp/tgseek:admin?' <<<"$init" || fail "totp/init returned no otpauth URI: $init"
 [ "$(status POST /api/auth/complete-setup "$COOKIE" "$CSRF" "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totpCode\":\"000000\"}")" = "400" ] || fail "a wrong TOTP code was accepted"
+SETUP_TOTP=$(totp "$TOTP_SECRET" 0)
 setup=$(curl -s -X POST -H "cookie: ${COOKIE}" -H "x-csrf-token: ${CSRF}" -H "$JSON" \
-  --data "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totpCode\":\"$(totp "$TOTP_SECRET")\"}" "${BASE}/api/auth/complete-setup")
+  --data "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totpCode\":\"${SETUP_TOTP}\"}" "${BASE}/api/auth/complete-setup")
 grep -qF '"totpEnabled":true' <<<"$setup" || fail "complete-setup did not enable the authenticator: $setup"
 mapfile -t RECOVERY < <(sed -nE 's/.*"recoveryCodes":\[([^]]*)\].*/\1/p' <<<"$setup" | tr ',' '\n' | tr -d '"')
 [ "${#RECOVERY[@]}" -ge 3 ] || fail "complete-setup returned no recovery codes"
@@ -180,7 +181,9 @@ wait_for 15 logs_have '"msg":"tgseek ready"' || fail "the restart did not finish
 [ "$(banner_count)" = "0" ] || fail "the token banner was printed again on restart"
 login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"recoveryCode\":\"${RECOVERY[0]}\"}"
 [ "$LOGIN_STATUS" = "401" ] || fail "a used recovery code was accepted again ($LOGIN_STATUS)"
-login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totp\":\"$(totp "$TOTP_SECRET")\"}"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totp\":\"${SETUP_TOTP}\"}"
+[ "$LOGIN_STATUS" = "401" ] || fail "a TOTP code used before the restart was accepted again ($LOGIN_STATUS)"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totp\":\"$(totp "$TOTP_SECRET" 1)\"}"
 [ "$LOGIN_STATUS" = "200" ] || fail "password + TOTP login failed after the restart ($LOGIN_STATUS)"
 settings=$(curl -s -H "cookie: ${COOKIE}" "${BASE}/api/settings")
 grep -qF '"logLevel":"debug"' <<<"$settings" || fail "the runtime setting was not persisted: $settings"
