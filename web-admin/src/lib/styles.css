@@ -376,10 +376,10 @@ a.btn { text-decoration: none; }
 
 .section { margin-top: 48px; }
 .page-header + .section, .notice + .section { margin-top: 0; }
-.section-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.section-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .section-header h2 { font-size: 16px; font-weight: 600; line-height: 24px; letter-spacing: -0.005em; }
 .section-header p { margin-top: 2px; color: var(--fg-3); font-size: 13.5px; }
-.section-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.section-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; margin-left: auto; }
 .toolbar { display: flex; align-items: center; gap: 8px; }
 .toolbar + .card, .toolbar + .list, .toolbar + .form-error, .toolbar + .panel-note, .panel-note + .card, .panel-note + .form-error { margin-top: 16px; }
 .panel-note { display: flex; align-items: center; gap: 8px; color: var(--fg-3); font-size: 12.5px; }
@@ -985,8 +985,12 @@ a.tile:hover { box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-card); }
 .tile-title { flex: 1 1 auto; font-weight: 600; }
 .tile-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-foot { font-size: 12.5px; min-width: 0; display: flex; }
-.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
-.two-col > .section { margin-top: 48px; }
+.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: stretch; }
+.two-col > .section { margin-top: 48px; display: flex; flex-direction: column; min-width: 0; }
+.two-col > .section > .section-header { min-height: 52px; }
+.two-col > .section > .card { flex: 1 1 auto; }
+.model-name .provider { white-space: nowrap; }
+.model-name .cell-title { min-width: 0; overflow-wrap: anywhere; }
 
 /* Secret binder */
 .secret-draft { display: grid; gap: 12px; padding: 14px; border-radius: var(--r-md); background: var(--bg-subtle); box-shadow: 0 0 0 1px var(--border); }

@@ -23,11 +23,15 @@ if (process.argv.includes("--if-missing") && existsSync(target)) process.exit(0)
 const { build } = await import("vite");
 await build({ configFile: uiRoot + "vite.config.ts", root: uiRoot, logLevel: "warn" });
 
-const [html, css, js, favicon] = await Promise.all(["index.html", "app.css", "app.js", "favicon.svg"].map((name) => readFile(dist + name, "utf8")));
+const [rawHtml, css, js, favicon] = await Promise.all(["index.html", "app.css", "app.js", "favicon.svg"].map((name) => readFile(dist + name, "utf8")));
+
+// Content-hashed asset URLs: after an upgrade a browser (or CDN) behind a stale cache still fetches the new bundle.
+const short = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex").slice(0, 8);
+const html = rawHtml.replace(/(href="\/app\.css)"/, `$1?v=${short(css)}"`).replace(/(src="\/app\.js)"/, `$1?v=${short(js)}"`);
 
 const problems: string[] = [];
-if (!/<link rel="stylesheet"[^>]*href="\/app\.css"/.test(html)) problems.push("index.html does not link /app.css");
-if (!/<script[^>]*src="\/app\.js"/.test(html)) problems.push("index.html does not load /app.js");
+if (!/<link rel="stylesheet"[^>]*href="\/app\.css\?v=[0-9a-f]{8}"/.test(html)) problems.push("index.html does not link /app.css");
+if (!/<script[^>]*src="\/app\.js\?v=[0-9a-f]{8}"/.test(html)) problems.push("index.html does not load /app.js");
 if (!/<link rel="icon"[^>]*href="\/favicon\.svg"/.test(html)) problems.push("index.html does not link /favicon.svg");
 // The SVG namespace URI is an identifier, not a fetch; anything else external, scripted or styled inline is refused.
 if (/<script|<style|style=|\son[a-z]+=|href=|https?:\/\/(?!www\.w3\.org\/2000\/svg")/.test(favicon)) problems.push("favicon.svg contains script, inline style, links or external URLs");
