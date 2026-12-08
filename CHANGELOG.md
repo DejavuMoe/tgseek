@@ -8,10 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Pluggable Cordis watch providers**: removed the bundled `playbooks-builtin` plugin and `BUILTIN_PLAYBOOKS` so the core ships with zero hard-coded templates. `github-security-watch` (`github-watch`) and `http-json-watch` (`http-json-watch`) are now independent, hot-reloadable Cordis plugins with transparent startup compatibility for legacy `playbooks-builtin` settings, graceful in-flight draining on disable, blocked job status (`effectiveStatus: "blocked"`), and strict owner-only / read-only preview isolation for SDK extension playbooks.
+- **GitHub patrol PAT & checks**: added explicit `checks` selection (`issues-prs`, `dependabot`, `code-scanning`, `secret-scanning`, `notifications`) and optional `secretName` for public-only patrols. Fine-grained PATs skip unsupported `/notifications` by default, classic PATs paginate notifications (`per_page=50`), rate-limit `403` halts fan-out, and missing permissions aggregate into one actionable diagnostic while preserving `task_states` baselines.
 - **Web Admin: Plugins & Templates page**: a new top-level page lists every Cordis plugin grouped as core, bundled template providers and extensions, with live state (running / off / error), hot on/off switches, live contributions (tools, templates, background loops) and a config editor that also works while a plugin is off. Registered templates are listed under their plugin with *Create job*; when no template plugin is on, an empty state explains that the core ships no hard-coded templates. Plugin cards moved here from System, which now holds the Secrets Vault only.
 - **Web Admin: Automation shows scheduled jobs only**: status badges follow `effectiveStatus` (scheduled / paused / blocked). A job whose template plugin is off shows "插件未启用" with a hint that it resumes when the plugin is back, and Run/Preview are disabled (409 responses are explained). *Edit params* reopens the template form in edit mode and saves through `PATCH /api/jobs/:id`, keeping the job's id, schedule, target and history.
-- **Web Admin: template form**: fields with `choices` (GitHub patrol `checks`) render as labeled checkboxes, and an optional credential can be left empty for public-only checks.
+- **Web Admin: template form**: fields with `choices` (GitHub patrol `checks`) render as labeled checkboxes (preserving explicit empty `[]`), and an optional credential can be left empty for public-only checks.
 - **Web Admin: vault and memory**: the vault keeps and shows authorizations for templates or plugins that are currently off; memories show "已自动整理" / "合并自旧记忆" badges from nightly consolidation.
+- **Multi-user summoning in groups**: members who @-mention the bot at the same time now get concurrent replies instead of waiting in one chat-wide line. Turns run in per-caller (and per-topic) lanes, one member's rapid messages stay in order, and a member flooding their own lane only drops their own excess turns, without spending the group's shared rate limit. Each group caller gets an opaque upstream session key (a short hash, never a raw Telegram user id), the "typing…" indicator is reference-counted per topic and only starts once a turn holds a global slot, and queued turns aborted by shutdown no longer send a placeholder.
+- **More natural default persona and owner awareness**: the default persona avoids stock AI phrasing, owner global rules are sent as high-priority System Layer 1 instructions, and the bot knows in the owner's DM which management capabilities it has.
+- **Natural Markdown replies**: `FORMAT_RULES` lets the model write plain Markdown (folded sections use `:::details 标题` … `:::`, so Markdown inside renders properly). Web Push and digest output may use Markdown too; Web Push links are checked against the feed allowlist after the Markdown is compiled, and digest `msg:` citations are resolved for both HTML and Markdown links.
+- **Slimmer sticker prompt**: the sticker list in the prompt shrinks from 120 to 32 entries, labeled stickers first.
+
+### Fixed
+
+- Unlisted Markdown links (`[label](https://…)`) in Web Push output are now stripped exactly like unlisted HTML links.
+- `Semaphore` no longer lets a newcomer steal a slot from a woken waiter, so the global turn limit is never exceeded.
+- A sticker shorthand such as `<s125/>` is now stripped instead of leaking into the reply; tags inside tilde fences, double-backtick code spans and `href` attributes are left alone, code whitespace is preserved, and the tag patterns no longer backtrack on long whitespace runs.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
 
 ## [v0.3.0] - 2026-12-08
 

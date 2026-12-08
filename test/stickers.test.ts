@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { STICKER_COOLDOWN_MS, StickerService, formatStickerIndex } from "../src/bot/stickers";
+import { MAX_PROMPT_STICKERS, STICKER_COOLDOWN_MS, StickerService, formatStickerIndex } from "../src/bot/stickers";
 import { scopeForChat, CAPABILITIES } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
@@ -132,6 +132,27 @@ describe("sticker service", () => {
     expect(stickers.promptBlock(GROUP_ID)).not.toContain("s2:");
     expect(await stickers.sendReferenced(GROUP_ID, ["s3"])).toBe("s3");
     expect(await stickers.sendReferenced(GROUP_ID, [])).toBeNull();
+  });
+
+  test("promptBlock caps the index and lists labelled stickers before unlabelled ones", () => {
+    const { repos, stickers } = setup();
+    expect(MAX_PROMPT_STICKERS).toBe(32);
+    repos.stickers.upsertMany(
+      Array.from({ length: 50 }, (_, i) => ({ fileUniqueId: `U${i}`, fileId: `F${i}`, packName: "p", emoji: "🐟" })),
+    );
+    // Labels land on late ids (s41, s45, s50); they must still make the cut.
+    for (const id of ["s41", "s45", "s50"]) repos.stickers.setMeaning(id, `语义${id}`);
+    repos.stickers.setMeaning("s7", "已停用的语义");
+    repos.stickers.setEnabled("s7", false);
+
+    const block = stickers.promptBlock(GROUP_ID)!;
+    const ids = [...block.matchAll(/\[(s\d+):/g)].map((m) => m[1]);
+    expect(ids.length).toBe(MAX_PROMPT_STICKERS);
+    expect(ids.slice(0, 3)).toEqual(["s41", "s45", "s50"]);
+    expect(ids.slice(3, 6)).toEqual(["s1", "s2", "s3"]); // unlabelled fill in id order
+    expect(ids).not.toContain("s7");
+    expect(ids).not.toContain("s40");
+    expect(block).toContain("[s41: 🐟 语义s41]");
   });
 
   test("owner notes describe known and unknown stickers", async () => {
