@@ -16,6 +16,7 @@ import type { Repos } from "../db/repo";
 import { MEMORY_CATEGORIES, normalizeFact, type Memory } from "../db/repo/memories";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient } from "../llm/types";
+import { TaskTracker } from "../util/tasks";
 import type { Logger } from "../logger";
 
 export const GLOBAL_SCOPE_KEY = "global";
@@ -32,6 +33,7 @@ export interface ConsolidationReport {
   deduplicated: number;
   /** Memories removed because the LLM merged them into another one. */
   merged: number;
+  failedScopes?: number;
 }
 
 export interface ConsolidateOptions {
@@ -96,7 +98,7 @@ export function consolidateDeterministic(repos: Repos, opts: Pick<ConsolidateOpt
   const now = opts.now ?? Date.now();
   const report = emptyReport();
   for (const scopeKey of eligibleScopes(repos, opts.scopeKeys)) {
-    const r = dedupeScope(repos, scopeKey, now);
+    const r = repos.db.transaction(() => dedupeScope(repos, scopeKey, now))();
     report.scopes++;
     report.expired += r.expired;
     report.deduplicated += r.deduplicated;
@@ -210,17 +212,76 @@ export async function consolidateMemories(repos: Repos, opts: ConsolidateOptions
         jsonMode: true,
         abortSignal: opts.signal,
       });
+      opts.signal?.throwIfAborted();
       const plan = parseMergePlan(res.text);
       if (!plan) {
+        report.failedScopes = (report.failedScopes ?? 0) + 1;
         opts.log?.warn("memory consolidation: invalid model output", { scopeKey });
         continue;
       }
-      report.merged += applyMergePlan(repos, scopeKey, candidates, plan, now);
-      // Everything shown to the model counts as reviewed, so it is not re-sent tomorrow.
-      for (const m of candidates) repos.memories.markConsolidated(m.id, undefined, now);
+      repos.db.transaction(() => {
+        // An admin can edit a memory while the model is thinking. Review only the original versions.
+        const unchanged = candidates.filter(m => {
+          const live = repos.memories.get(scopeKey, m.id);
+          return live && !live.pinned && live.updatedAt === m.updatedAt && live.fact === m.fact &&
+            live.category === m.category && live.expiresAt === m.expiresAt;
+        });
+        report.merged += applyMergePlan(repos, scopeKey, unchanged, plan, now);
+        for (const m of unchanged) repos.memories.markConsolidated(m.id, undefined, now);
+      })();
     } catch (err) {
+      report.failedScopes = (report.failedScopes ?? 0) + 1;
       opts.log?.warn("memory consolidation failed", { scopeKey, err });
     }
   }
   return report;
+}
+
+type RunMode = "deterministic" | "full";
+interface RunRow {
+  runId: string; source: "manual" | "nightly"; mode: RunMode; scopeKey: string | null;
+  status: "running" | "success" | "failed"; startedAt: number; finishedAt: number | null; reportJson: string | null;
+}
+
+/** One instance is shared by housekeeping and the admin API for the lifetime of the process. */
+export class ConsolidationCoordinator {
+  private running = false;
+
+  constructor(private readonly repos: Repos, private readonly options: Pick<ConsolidateOptions, "llm" | "log" | "signal"> = {},
+    private readonly tasks = new TaskTracker()) {
+    repos.db.query("UPDATE consolidation_runs SET status='failed', finished_at=? WHERE status='running'").run(Date.now());
+  }
+
+  start(source: RunRow["source"], mode: RunMode, scopeKey?: string, now = Date.now()) {
+    if (scopeKey === GLOBAL_SCOPE_KEY) throw new Error("Global memories cannot be consolidated");
+    if (this.running || this.tasks.isClosed) return null;
+    const runId = crypto.randomUUID();
+    this.repos.db.query("INSERT INTO consolidation_runs (id,source,mode,scope_key,status,started_at) VALUES (?,?,?,?,'running',?)")
+      .run(runId, source, mode, scopeKey ?? null, now);
+    this.running = true;
+    this.tasks.spawn(async () => {
+      const finish = this.repos.db.query("UPDATE consolidation_runs SET status=?, finished_at=?, report_json=? WHERE id=?");
+      try {
+        if (source === "manual") await Bun.sleep(0);
+        const options = { ...this.options, scopeKeys: scopeKey ? [scopeKey] : undefined, now };
+        const report = mode === "full" ? await consolidateMemories(this.repos, options) : consolidateDeterministic(this.repos, options);
+        this.options.signal?.throwIfAborted();
+        finish.run(report.failedScopes ? "failed" : "success", Date.now(), JSON.stringify(report), runId);
+      } catch (err) {
+        finish.run("failed", Date.now(), null, runId);
+        this.options.log?.warn("memory consolidation failed", { runId, err });
+      } finally {
+        this.running = false;
+      }
+    });
+    return { runId, status: "running" as const };
+  }
+
+  get(runId: string) {
+    const row = this.repos.db.query<RunRow, [string]>(`SELECT id AS runId, source, mode, scope_key AS scopeKey, status,
+      started_at AS startedAt, finished_at AS finishedAt, report_json AS reportJson FROM consolidation_runs WHERE id=?`).get(runId);
+    if (!row) return null;
+    const { reportJson, ...run } = row;
+    return { ...run, report: reportJson ? JSON.parse(reportJson) as ConsolidationReport : null };
+  }
 }

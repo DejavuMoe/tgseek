@@ -15,6 +15,7 @@ export const CONNECTOR_MAX_BYTES = 4 * 1024 * 1024;
 export const CONNECTOR_MAX_REDIRECTS = 3;
 export const DEFAULT_MAX_PAGES = 20;
 const SNIPPET_BYTES = 2048;
+const JSON_SCALAR = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
 
 /** A request that could change remote state was attempted. Never retried. */
 export class ReadOnlyViolationError extends Error {
@@ -251,10 +252,18 @@ export interface ReadOnlyHttpClientOptions {
 
 export type ReadOnlyMethod = "GET" | "HEAD";
 
+/** A vault header supplied by trusted runtime code, scoped to the initial origin. */
+export interface RequestCredential {
+  header: string;
+  value: string;
+  scheme?: string;
+}
+
 export interface RequestJsonInput {
   url: string;
   method?: ReadOnlyMethod;
   headers?: Record<string, string>;
+  credential?: RequestCredential;
   signal?: AbortSignal;
   byOwner?: boolean;
   maxBytes?: number;
@@ -276,12 +285,14 @@ export interface GraphqlQueryInput {
   query: string;
   variables?: Record<string, unknown>;
   headers?: Record<string, string>;
+  credential?: RequestCredential;
   signal?: AbortSignal;
   byOwner?: boolean;
   maxBytes?: number;
 }
 
 export interface PaginateRestOptions<T> {
+  credential?: RequestCredential;
   url: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -315,6 +326,7 @@ interface RawRequest {
   url: string;
   method: "GET" | "HEAD" | "POST";
   headers: Record<string, string>;
+  credential?: RequestCredential;
   body?: string;
   signal?: AbortSignal;
   byOwner?: boolean;
@@ -371,6 +383,7 @@ export class ReadOnlyHttpClient {
       url: input.url,
       method,
       headers: { accept: "application/json", ...input.headers },
+      credential: input.credential,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.byOwner !== undefined ? { byOwner: input.byOwner } : {}),
       ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
@@ -384,6 +397,7 @@ export class ReadOnlyHttpClient {
       url: input.url,
       method: "POST",
       headers: { accept: "application/json", ...input.headers, "content-type": "application/json" },
+      credential: input.credential,
       body: JSON.stringify({ query: input.query, variables: input.variables ?? {} }),
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.byOwner !== undefined ? { byOwner: input.byOwner } : {}),
@@ -414,6 +428,7 @@ export class ReadOnlyHttpClient {
       seen.add(next);
       const res: JsonResponse<unknown> = await this.requestJson({
         url: next,
+        credential: opts.credential,
         ...(opts.headers ? { headers: opts.headers } : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
         ...(opts.byOwner !== undefined ? { byOwner: opts.byOwner } : {}),
@@ -476,8 +491,27 @@ export class ReadOnlyHttpClient {
     } catch {
       throw new ConnectorError(`不是合法的链接：${req.url}`);
     }
-    const headers: Record<string, string> = { "user-agent": USER_AGENT };
+    const headers: Record<string, string> = Object.assign(Object.create(null), { "user-agent": USER_AGENT });
     for (const [k, v] of Object.entries(req.headers)) headers[k.toLowerCase()] = v;
+    const credential = req.credential;
+    const credentialHeader = credential?.header.toLowerCase();
+    if (credential && credentialHeader !== undefined) {
+      if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(credentialHeader) ||
+          ["host", "connection", "content-length", "transfer-encoding", "proxy-authorization"].includes(credentialHeader) ||
+          /[\r\n\0]/.test(credential.value + (credential.scheme ?? ""))) {
+        throw new ConnectorError("凭据无法作为请求头发送。");
+      }
+      headers[credentialHeader] = credential.scheme ? `${credential.scheme} ${credential.value}` : credential.value;
+    }
+    const redactCredential = (text: string) => credential?.value ? text.split(credential.value).join("[redacted]") : text;
+    const redactBody = (body: string) => {
+      if (!credential?.value) return this.#redact(body);
+      // Scrub decoded JSON strings without breaking syntax for short or escaped credentials.
+      return body.replace(JSON_SCALAR, (token) => {
+        if (token.startsWith('"')) return JSON.stringify(this.#redact(redactCredential(JSON.parse(token))));
+        return token === credential.value ? '"[redacted]"' : token;
+      });
+    };
     const maxBytes = req.maxBytes ?? this.#maxBytes;
     const abort = AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), ...(req.signal ? [req.signal] : [])]);
     let method = req.method;
@@ -495,13 +529,13 @@ export class ReadOnlyHttpClient {
         });
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(`请求超时或被取消：${url.host}`);
-        if (this.#proxy) throw new ConnectorError(`经代理请求失败：${this.#explainProxyError(url) ?? (err as Error).message}`);
-        throw new ConnectorError(`请求失败：${(err as Error).message}`);
+        const detail = redactCredential((this.#proxy ? this.#explainProxyError(url) : undefined) ?? (err as Error).message);
+        throw new ConnectorError(`${this.#proxy ? "经代理请求失败" : "请求失败"}：${detail}`);
       }
       const bridgeError = this.#proxy ? res.headers.get(BRIDGE_ERROR_HEADER) : null;
       if (bridgeError !== null) {
         await res.body?.cancel();
-        throw new ConnectorError(`经代理请求失败：${decodeURIComponent(bridgeError)}`);
+        throw new ConnectorError(`经代理请求失败：${redactCredential(decodeURIComponent(bridgeError))}`);
       }
       const location = res.headers.get("location");
       if (res.status >= 300 && res.status < 400 && location) {
@@ -512,30 +546,38 @@ export class ReadOnlyHttpClient {
           throw new ConnectorError(`GraphQL 请求被重定向（HTTP ${res.status}），已拒绝跟随`);
         }
         const next = new URL(location, url);
+        const destination = next.pathname + next.search;
+        if (credential?.value && (destination.includes(credential.value) || destination.includes(encodeURIComponent(credential.value)))) {
+          throw new ConnectorError("重定向地址包含凭据，已拒绝跟随。");
+        }
         if (next.origin !== url.origin) {
           delete headers.authorization;
           delete headers.cookie;
           delete headers["proxy-authorization"];
+          if (credentialHeader !== undefined) delete headers[credentialHeader];
         }
         url = next;
         continue;
       }
+      const responseHeaders = credential
+        ? new Headers([...res.headers].map(([key, value]) => [key, redactCredential(value)]))
+        : res.headers;
       if (method === "HEAD") {
         await res.body?.cancel();
-        return { status: res.status, ok: res.ok, url: url.toString(), headers: res.headers, data: null, rawText: "" };
+        return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "" };
       }
       const { text, truncated } = await readCapped(res, res.ok ? maxBytes : SNIPPET_BYTES);
       if (truncated && res.ok) throw new ConnectorError(`响应超过 ${maxBytes} 字节上限：${url.host}${url.pathname}`);
-      const rawText = this.#redact(text);
+      let rawText = "";
       let data: T | null = null;
-      if (rawText.trim()) {
-        try {
-          data = JSON.parse(rawText) as T;
-        } catch {
-          if (res.ok) throw new ConnectorError(`响应不是合法的 JSON：${url.host}${url.pathname}`);
-        }
+      try {
+        rawText = redactBody(text);
+        if (rawText.trim()) data = JSON.parse(rawText) as T;
+      } catch {
+        if (res.ok) throw new ConnectorError(`响应不是合法的 JSON：${url.host}${url.pathname}`);
+        rawText = this.#redact(redactCredential(text));
       }
-      return { status: res.status, ok: res.ok, url: url.toString(), headers: res.headers, data, rawText };
+      return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data, rawText };
     }
   }
 }

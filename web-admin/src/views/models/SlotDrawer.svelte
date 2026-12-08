@@ -1,6 +1,7 @@
 <script lang="ts">
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { SLOT_LABELS } from "../../lib/format";
   import type { Provider, Slot } from "../../lib/types";
@@ -27,6 +28,11 @@
 
   const catalog = $derived(providers.find((p) => p.id === providerId)?.models ?? []);
   const modelId = $derived(choice === CUSTOM || catalog.length === 0 ? custom.trim() : choice);
+  const providerChoices = $derived(providers.map((p) => ({ value: p.id, label: p.id, hint: p.enabled ? p.protocol : "已停用" })));
+  const modelChoices = $derived([
+    ...catalog.map((m) => ({ value: m.modelId, label: m.displayName || m.modelId, hint: m.displayName ? m.modelId : undefined })),
+    { value: CUSTOM, label: "填写其他模型 ID…" },
+  ]);
 
   function changeProvider(id: string) {
     providerId = id;
@@ -58,16 +64,11 @@
   <form id="slot-form" class="form" onsubmit={save}>
     <div class="form-grid">
       <Field label="供应商">
-        <select class="select" value={providerId} onchange={(e) => changeProvider(e.currentTarget.value)}>
-          {#each providers as p (p.id)}<option value={p.id}>{p.id}{p.enabled ? "" : "（已停用）"}</option>{/each}
-        </select>
+        <Select options={providerChoices} value={providerId} onchange={changeProvider} placeholder="选择供应商" />
       </Field>
       {#if catalog.length}
         <Field label="模型">
-          <select class="select" bind:value={choice}>
-            {#each catalog as m (m.modelId)}<option value={m.modelId}>{m.displayName ? m.displayName + "（" + m.modelId + "）" : m.modelId}</option>{/each}
-            <option value={CUSTOM}>填写其他模型 ID…</option>
-          </select>
+          <Select options={modelChoices} bind:value={choice} placeholder="选择模型" />
         </Field>
         {#if choice === CUSTOM}
           <Field label="模型 ID" span>

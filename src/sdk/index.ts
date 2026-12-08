@@ -29,6 +29,7 @@ export {
   type ExtensionToolContext,
   type ExtensionToolSpec,
   type LogFields,
+  type PluginRisk,
   type PluginApi,
   type PluginHttp,
   type PluginHttpAuth,
@@ -52,4 +53,26 @@ export function defineTool<S extends zod.ZodObject>(spec: ExtensionToolSpec<S>):
 /** Keeps the param/state types of a playbook inferred. */
 export function definePlaybook<P, S, C, A = undefined>(def: PlaybookDefinition<P, S, C, A>): PlaybookDefinition<P, S, C, A> {
   return def;
+}
+
+export { SECRET_NAME_RE } from "../secrets/vault";
+export { formatLocal, localDate } from "../util/time";
+export { mdText, mdLink, extractJsonObject, isValidTimeZone, playbookToolRunner } from "../playbooks/util";
+export { gapFromError } from "../connectors";
+export type { AdvisoryLookupClient, GitHubReadOnlyClient, ConnectorResult, CodeScanningAlertSummary, DependabotAlertSummary, GitHubIssueSummary, GitHubNotification, GitHubRepoSummary, SecretScanningAlertSummary } from "../connectors";
+
+/** Stable digest for plugin snapshots across versions of the binary. */
+export function sha256Hex(text: string): string {
+  return new Bun.CryptoHasher("sha256").update(text).digest("hex");
+}
+
+/** Follows own JSON fields and numeric array indices. The empty path selects the root. */
+export function getJsonPath(value: unknown, path: string): unknown {
+  if (!path) return value;
+  for (const key of path.split(".")) {
+    if (value === null || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined;
+    if (Array.isArray(value) && !/^\d+$/.test(key)) return undefined;
+    value = (value as Record<string, unknown>)[key];
+  }
+  return value;
 }

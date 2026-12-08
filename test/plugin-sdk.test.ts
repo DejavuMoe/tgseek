@@ -25,31 +25,35 @@ import type { ToolContext } from "../src/tools/types";
 import { createPlaybookPreview } from "../src/web-admin/routes";
 import { isPublicIp } from "../src/web/ssrf";
 import { TaskTracker } from "../src/util/tasks";
-import { FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { shellExec } from "../examples/plugins/shell-exec";
+import { webToolkit } from "../examples/plugins/web-toolkit";
+import { logLines, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
 
 const ENCRYPTION_KEY = "plugin-sdk-test-key-0123456789abcdef";
 const OTHER_GROUP = -100456;
 const allowLocal = (ip: string) => ip === "127.0.0.1" || isPublicIp(ip);
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+let receivedHeaders: Headers;
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   fetch(req) {
+    receivedHeaders = req.headers;
     return Response.json({ auth: req.headers.get("authorization"), key: req.headers.get("x-api-key") });
   },
 });
 afterAll(() => server.stop(true));
 const base = `http://127.0.0.1:${server.port}`;
 
-function harness(plugins: AnyExtensionPlugin[]) {
+function harness(plugins: AnyExtensionPlugin[], allowDangerousPlugins = false) {
   const repos = freshRepos();
   const tools = new ToolExecutor([], silentLog);
   const playbooks = new PlaybookRegistry();
   const secrets = new SecretsVault(repos.secrets, { encryptionKey: ENCRYPTION_KEY });
   const http = new ReadOnlyHttpClient({ isAllowedIp: allowLocal });
   const ctx = createKernel(
-    { repos, tools, playbooks, secrets, http, tasks: new TaskTracker(), log: silentLog, appConfig: { timeZone: "Asia/Taipei" } as AppConfig },
+    { repos, tools, playbooks, secrets, http, tasks: new TaskTracker(), log: silentLog, appConfig: { timeZone: "Asia/Taipei", allowDangerousPlugins } as AppConfig },
     silentLog,
   );
   const manager = new PluginManager(ctx, plugins.map(toPluginDefinition), silentLog);
@@ -170,7 +174,7 @@ describe("extension plugins", () => {
     const stages: string[] = [];
     const verify = (ctx: PlaybookContext, stage: string) => {
       stages.push(stage);
-      expect(Object.keys(ctx).sort()).toEqual(["addGap", "http", "lastSuccessfulRunAt", "now", "params", "signal", "storage", "timeZone"].sort());
+      expect(Object.keys(ctx).sort()).toEqual(["addGap", "analysis", "githubReaders", "http", "instructionPrompt", "lastSuccessfulRunAt", "now", "params", "signal", "storage", "timeZone"].sort());
       expect(Object.keys(ctx.http).sort()).toEqual(["getJson", "graphql", "head"]);
     };
     const plugin = probe("isolated", (api) => api.playbook({
@@ -220,7 +224,7 @@ describe("extension plugins", () => {
     const { job, deps } = playbookFixture(h);
     const runner = new PlaybookRunner(deps);
     expect((await runner.run(job)).status).toBe("skipped");
-    expect(resolve).toHaveBeenCalledWith("explicit", "fetcher");
+    expect(resolve).toHaveBeenCalledWith("explicit", "fetcher", { url: base, header: "Authorization" });
     resolve.mockClear();
     for (const captured of [false, true]) {
       expect(await runner.run({ ...job, createdBy: 7, params: { captured } }))
@@ -347,12 +351,40 @@ describe("extension plugins", () => {
 
     const plain = await api.http.getJson<{ auth: string | null }>(`${base}/a`);
     expect(plain.data?.auth).toBeNull();
-    expect((await api.http.getJson<{ auth: string }>(`${base}/a`, { auth: { secret: "svc-token" } })).data?.auth).toBe("Bearer tok-123");
+    expect((await api.http.getJson<{ auth: string }>(`${base}/a`, { auth: { secret: "svc-token" } })).data?.auth).toBe("Bearer [redacted]");
+    expect(receivedHeaders.get("authorization")).toBe("Bearer tok-123");
     const custom = await api.http.getJson<{ key: string }>(`${base}/a`, { auth: { secret: "svc-token", header: "X-Api-Key", scheme: "" } });
-    expect(custom.data?.key).toBe("tok-123");
+    expect(custom.data?.key).toBe("[redacted]");
+    expect(receivedHeaders.get("x-api-key")).toBe("tok-123");
     // `*` covers playbooks, never plugins.
     await expect(api.http.getJson(`${base}/a`, { auth: { secret: "wild" } })).rejects.toBeInstanceOf(PluginToolError);
     await expect(api.http.getJson(`${base}/a`, { auth: { secret: "missing" } })).rejects.toThrow("没有授权给插件 fetcher");
+  });
+
+  test("tool grants only resolve inside the explicitly named owner tool", async () => {
+    let api!: PluginApi<{ n: number }>;
+    const h = harness([probe("fetcher", (plugin) => {
+      api = plugin;
+      for (const name of ["lookup_item", "other_tool"]) {
+        api.tool(defineTool({
+          name, description: "fetch fixture", schema: z.object({}), anyOf: ["chat"],
+          async execute(_args, ctx) {
+            return (await ctx.http.getJson(base, { auth: { secret: "tool-token" } })).data;
+          },
+        }));
+      }
+    })]);
+    using _db = h.repos.db;
+    await h.manager.enable("fetcher");
+    h.secrets.set({ name: "tool-token", kind: "bearer_token", value: "tool-fixture-value", allowedPlaybooks: ["tool:lookup_item", "*"] });
+    const owner = h.context(GROUP_ID, ["chat"], OWNER_ID);
+    const member = h.context(GROUP_ID, ["chat"]);
+    expect(await h.call("lookup_item", {}, owner)).toMatchObject({ isError: false });
+    expect(receivedHeaders.get("authorization")).toBe("Bearer tool-fixture-value");
+    expect(await h.call("lookup_item", {}, member)).toMatchObject({ isError: true });
+    expect(await h.call("other_tool", {}, owner)).toMatchObject({ isError: true });
+    await expect(api.http.getJson(base, { auth: { secret: "tool-token" } })).rejects.toBeInstanceOf(PluginToolError);
+    await h.manager.disposeAll();
   });
 
   test("a slow tool is stopped at its timeout and its signal aborts", async () => {
@@ -376,11 +408,117 @@ describe("extension plugins", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  test("the manifest mounts extensions after watch providers", () => {
+  test("the manifest mounts only configured extensions before core plugins", () => {
     const repos = freshRepos();
     using _db = repos.db;
     const manager = createPluginManager(createKernel({}, silentLog), silentLog, [], [chatNotes]);
-    expect(manager.definitions().map((d) => d.id)).toEqual(["github-watch", "http-json-watch", "chat-notes", "channel-telegram", "web-admin"]);
+    expect(manager.definitions().map((d) => d.id)).toEqual(["chat-notes", "channel-telegram", "web-admin"]);
     expect(manager.status().find((s) => s.id === "chat-notes")).toMatchObject({ kind: "extension", enabled: false, version: "1.0.0" });
   });
+});
+
+test("the dangerous diagnostic requires opt-in, a direct owner interaction, and system", async () => {
+  const denied = harness([shellExec]);
+  using _deniedDb = denied.repos.db;
+  expect(denied.manager.status()[0]).toMatchObject({ risk: "dangerous", available: false, blockedReason: "dangerous_plugins_disabled" });
+  await expect(denied.manager.enable(shellExec.id)).rejects.toThrow("TGSEEK_ALLOW_DANGEROUS_PLUGINS");
+  expect(denied.tools.specs()).toEqual([]);
+
+  const h = harness([shellExec], true);
+  using _db = h.repos.db;
+  await h.manager.startDefaults();
+  expect(h.tools.specs()).toEqual([]);
+  await h.manager.enable(shellExec.id);
+  const owner = h.context(OWNER_ID, ["system"], OWNER_ID);
+  for (const ctx of [h.context(GROUP_ID, ["system"], OWNER_ID), h.context(7, ["system"]), h.context(OWNER_ID, ["chat"], OWNER_ID)]) {
+    expect(h.tools.visibleNames(ctx)).toEqual([]);
+    expect((await h.call("shell_runtime_info", {}, ctx)).isError).toBe(true);
+  }
+  expect((await h.call("shell_runtime_info", { command: "anything" }, owner)).isError).toBe(true);
+  const diagnostic = await h.call("shell_runtime_info", {}, owner);
+  expect(diagnostic.isError).toBe(false);
+  expect(JSON.parse(diagnostic.content)).toEqual({ operation: "shell.runtime-info", platform: process.platform,
+    arch: process.arch, available: await Bun.file("/bin/sh").exists() });
+  expect(logLines.some(l => l.includes("tool executed") && l.includes("shell_runtime_info") && l.includes(String(OWNER_ID)))).toBe(true);
+  await h.manager.disable(shellExec.id);
+  expect(h.tools.visibleNames(owner)).toEqual([]);
+});
+
+test("web toolkit extracts own fields, preserves null, and formats an instant in the selected zone", async () => {
+  const h = harness([webToolkit]);
+  using _db = h.repos.db;
+  expect((await h.manager.enable(webToolkit.id)).risk).toBe("safe");
+  const caller = h.context(GROUP_ID, ["chat"]);
+  for (const [path, value] of [["items.0.v", { found: true, value: null }], ["items.1", { found: false }], ["constructor", { found: false }]]) {
+    expect(JSON.parse((await h.call("json_extract", { json: '{"items":[{"v":null}]}', path }, caller)).content)).toEqual(value);
+  }
+  expect((await h.call("timezone_format", { timestamp: 0, timeZone: "Asia/Taipei" }, caller)).content).toContain("08:00:00");
+  expect((await h.call("timezone_format", { timestamp: 0, timeZone: "No/Such" }, caller)).isError).toBe(true);
+  await h.manager.disposeAll();
+});
+
+test("reload and disable stop new calls, drain admitted tools, then dispose each generation once", async () => {
+  const entered = Promise.withResolvers<void>();
+  let release = Promise.withResolvers<void>();
+  let holdMount = Promise.withResolvers<void>();
+  let disposed = 0;
+  const h = harness([probe("lifecycle", async api => {
+    api.onDispose(() => { disposed++; });
+    api.tool({ ...echoTool("held_call"), async execute() { entered.resolve(); await release.promise; return "ok"; } });
+    await holdMount.promise;
+  })]);
+  using _db = h.repos.db;
+  const state = () => h.manager.status()[0]!;
+  const caller = h.context(GROUP_ID, ["chat"]);
+  const mounting = h.manager.enable("lifecycle");
+  await tick();
+  expect(state()).toMatchObject({ state: "mounting", generation: 0 });
+  expect(h.tools.visibleNames(caller)).toEqual([]);
+  holdMount.resolve();
+  expect(await mounting).toMatchObject({ state: "active", generation: 1 });
+  const held = h.call("held_call", {}, caller);
+  await entered.promise;
+  holdMount = Promise.withResolvers<void>();
+  const reload = h.manager.reload("lifecycle");
+  await tick();
+  expect(state()).toMatchObject({ state: "reloading", generation: 1 });
+  expect((await h.call("held_call", {}, caller)).isError).toBe(true);
+  expect(disposed).toBe(0);
+  release.resolve();
+  await held;
+  holdMount.resolve();
+  expect(await reload).toMatchObject({ state: "active", generation: 2 });
+  release = Promise.withResolvers<void>();
+  const finalCall = h.call("held_call", {}, caller);
+  const disabling = h.manager.disable("lifecycle");
+  await tick();
+  expect(state().state).toBe("draining");
+  expect(disposed).toBe(1);
+  release.resolve();
+  await finalCall;
+  expect(await disabling).toMatchObject({ state: "disabled", generation: 2, active: false, lastStoppedAt: expect.any(Number) });
+  expect(disposed).toBe(2);
+});
+
+test("playbook analysis accepts one bounded planner call per analysis stage", async () => {
+  const request = { messages: [{ role: "user" as const, content: "Summarize" }] };
+  const h = harness([probe("bounded", api => api.playbook({
+    ...demoPlaybook,
+    async collect(ctx) {
+      await expect(ctx.analysis(request)).rejects.toThrow("Invalid playbook analysis");
+      return { collected: null, coverageGaps: [] };
+    },
+    async analyze(ctx) {
+      await expect(ctx.analysis({ ...request, maxIterations: 16 })).rejects.toThrow("Invalid playbook analysis");
+      await ctx.analysis(request);
+      await expect(ctx.analysis(request)).rejects.toThrow("Invalid playbook analysis");
+    },
+  }))]);
+  using _db = h.repos.db;
+  await h.manager.enable("bounded");
+  const { job, deps } = playbookFixture(h);
+  const llm = new FakeLlm(() => ({ text: "summary" }));
+  expect((await new PlaybookRunner({ ...deps, llm }).run(job)).status).toBe("skipped");
+  expect(llm.calls).toMatchObject([{ slot: "planner", sessionKey: `playbook:${job.id}` }]);
+  await h.manager.disposeAll();
 });

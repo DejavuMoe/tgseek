@@ -9,6 +9,7 @@
  */
 import type { Context, Fiber } from "cordis";
 import type { z } from "zod";
+import type { PluginRisk } from "../sdk/types";
 import type { Logger } from "../logger";
 import { FIBER_ACTIVE } from "./context";
 
@@ -30,8 +31,11 @@ export interface PluginDefinition<TConfig = unknown> {
   version?: string;
   /** Live registrations of the current mount, for status views. */
   contributions?(): PluginContributions;
+  /** Stops admitting extension calls and waits for already admitted work. */
+  drain?(): Promise<void>;
   /** Mounted by `PluginManager.startDefaults()`. */
   defaultEnabled: boolean;
+  risk?: PluginRisk;
   templateIds?: readonly string[];
   /** Validates and fills defaults of the plugin config before every mount. */
   configSchema: z.ZodType<TConfig>;
@@ -48,7 +52,23 @@ export function definePlugin<TConfig>(def: PluginDefinition<TConfig>): PluginDef
   return def;
 }
 
-export interface PluginStatus {
+type LifecycleState = "registered" | "mounting" | "active" | "reloading" | "draining" | "disabled" | "error";
+interface Lifecycle {
+  state: LifecycleState;
+  stateSince: number;
+  generation: number;
+  lastMountedAt: number | null;
+  lastStoppedAt: number | null;
+  lastError: { code: string; message: string; at: number } | null;
+}
+
+export class PluginDisabledError extends Error {}
+
+export interface PluginStatus extends Lifecycle {
+  risk: PluginRisk;
+  available: boolean;
+  blockedReason: string | null;
+  templateIds: readonly string[];
   id: string;
   name: string;
   description: string;
@@ -64,6 +84,7 @@ export interface PluginStatus {
 }
 
 interface Entry {
+  lifecycle: Lifecycle;
   def: AnyPluginDefinition;
   enabled: boolean;
   config?: unknown;
@@ -95,7 +116,10 @@ export class PluginManager {
   define(def: AnyPluginDefinition): void {
     if (this.entries.has(def.id)) throw new Error(`duplicate plugin id: ${def.id}`);
     for (const id of def.templateIds ?? []) this.ctx.playbooks?.reserve(id, def.id);
-    this.entries.set(def.id, { def, enabled: false, seq: 0 });
+    this.entries.set(def.id, {
+      def, enabled: false, seq: 0,
+      lifecycle: { state: "registered", stateSince: Date.now(), generation: 0, lastMountedAt: null, lastStoppedAt: null, lastError: null },
+    });
   }
 
   has(id: string): boolean {
@@ -131,6 +155,7 @@ export class PluginManager {
     return this.locked(id, async () => {
       const e = this.entry(id);
       await this.unmount(e);
+      this.transition(e, "disabled");
       return this.statusOf(e);
     });
   }
@@ -139,21 +164,27 @@ export class PluginManager {
    * Re-mounts a plugin with a new config. The config is validated first, so a
    * bad config leaves the running instance untouched.
    */
-  reload(id: string, config?: unknown): Promise<PluginStatus> {
+  reload(id: string, config?: unknown, options: { requireEnabled?: boolean } = {}): Promise<PluginStatus> {
     return this.locked(id, async () => {
       const e = this.entry(id);
+      if (options.requireEnabled && !e.enabled) throw new PluginDisabledError(id);
       const parsed = this.parse(e, config ?? e.config);
       if (!e.enabled) {
         e.config = parsed;
         delete e.error;
+        e.lifecycle.lastError = null;
+        this.transition(e, "disabled");
         return this.statusOf(e);
       }
       const previous = e.config;
-      await this.unmount(e);
+      this.transition(e, "reloading");
+      await this.unmount(e, true);
       try {
         await this.mount(e, parsed);
       } catch (err) {
+        const failed = e.lifecycle.lastError;
         await this.mount(e, previous);
+        e.lifecycle.lastError = failed;
         throw err;
       }
       return this.statusOf(e);
@@ -179,7 +210,7 @@ export class PluginManager {
 
   /** Disposes every enabled plugin, most recently mounted first. Never throws. */
   async disposeAll(): Promise<void> {
-    const enabled = [...this.entries.values()].filter((e) => e.enabled).sort((a, b) => b.seq - a.seq);
+    const enabled = [...this.entries.values()].filter((e) => e.enabled || this.locks.has(e.def.id)).sort((a, b) => b.seq - a.seq);
     for (const e of enabled) {
       try {
         await this.disable(e.def.id);
@@ -195,8 +226,26 @@ export class PluginManager {
     return e;
   }
 
+  private transition(e: Entry, state: LifecycleState) {
+    if (e.lifecycle.state !== state) Object.assign(e.lifecycle, { state, stateSince: Date.now() });
+  }
+
+  private failure(e: Entry, code: string, message: string) {
+    e.error = message;
+    e.lifecycle.lastError = { code, message, at: Date.now() };
+    if (!e.enabled) this.transition(e, "error");
+  }
+
+  private blockedReason(e: Entry) {
+    return e.def.risk === "dangerous" && this.ctx.appConfig?.allowDangerousPlugins !== true
+      ? "dangerous_plugins_disabled" : null;
+  }
+
   private statusOf(e: Entry): PluginStatus {
+    const blockedReason = this.blockedReason(e);
     return {
+      ...e.lifecycle, risk: e.def.risk ?? "safe", templateIds: e.def.templateIds ?? [],
+      available: !blockedReason, blockedReason,
       id: e.def.id,
       name: e.def.name,
       description: e.def.description,
@@ -217,7 +266,7 @@ export class PluginManager {
     const result = e.def.configSchema.safeParse(config ?? {});
     if (!result.success) {
       const issues = result.error.issues.map((i) => `${i.path.join(".") || "(config)"}: ${i.message}`).join("; ");
-      e.error = `invalid config: ${issues}`;
+      this.failure(e, "invalid_config", `invalid config: ${issues}`);
       throw new Error(`plugin ${e.def.id}: ${e.error}`);
     }
     return result.data;
@@ -225,13 +274,33 @@ export class PluginManager {
 
   private async mount(e: Entry, config: unknown): Promise<void> {
     const def = e.def;
+    const blocked = this.blockedReason(e);
+    if (blocked) {
+      this.failure(e, blocked, "TGSEEK_ALLOW_DANGEROUS_PLUGINS is disabled");
+      throw new Error(e.error);
+    }
+    this.transition(e, "mounting");
     const component = {
       name: def.id,
       inject: def.inject ?? [],
       apply: async (ctx: Context, cfg: unknown) => {
         const registry = this.ctx.playbooks;
         registry?.setAvailable(def.id, false);
-        await def.apply(ctx, cfg);
+        ctx.effect(() => () => {
+          registry?.setAvailable(def.id, false);
+          e.lifecycle.lastStoppedAt = Date.now();
+          if (e.enabled && e.lifecycle.state !== "error") this.transition(e, "mounting");
+        }, "plugin:lifecycle");
+        try { await def.apply(ctx, cfg); }
+        catch (err) {
+          this.failure(e, "mount_failed", errorText(err));
+          this.transition(e, "error");
+          throw err;
+        }
+        e.lifecycle.generation++;
+        e.lifecycle.lastMountedAt = Date.now();
+        e.lifecycle.lastError = null;
+        this.transition(e, "active");
         registry?.setAvailable(def.id, true);
       },
     };
@@ -244,9 +313,9 @@ export class PluginManager {
     try {
       await fiber;
     } catch (err) {
-      e.error = errorText(err);
       this.log?.error("plugin failed to start", { plugin: def.id, err });
       await this.unmount(e);
+      this.failure(e, "mount_failed", errorText(err));
       e.config = previous;
       throw err;
     }
@@ -254,13 +323,19 @@ export class PluginManager {
     this.log?.info("plugin enabled", { plugin: def.id, active: fiber.state === FIBER_ACTIVE });
   }
 
-  private async unmount(e: Entry): Promise<void> {
+  private async unmount(e: Entry, reloading = false): Promise<void> {
     const fiber = e.fiber;
     e.enabled = false;
     e.fiber = undefined;
     if (!fiber) return;
-    await this.ctx.playbooks?.drain(e.def.id);
-    await fiber.dispose();
+    if (!reloading) this.transition(e, "draining");
+    try {
+      await Promise.all([this.ctx.playbooks?.drain(e.def.id), e.def.drain?.()]);
+      await fiber.dispose();
+    } catch (err) {
+      this.failure(e, "stop_failed", errorText(err));
+      throw err;
+    }
     this.log?.info("plugin disabled", { plugin: e.def.id });
   }
 

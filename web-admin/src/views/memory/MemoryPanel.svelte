@@ -2,10 +2,12 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { CATEGORY_LABELS, datetime } from "../../lib/format";
   import type { Memory } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
+  import ConsolidationCard from "./ConsolidationCard.svelte";
   import MemoryDrawer from "./MemoryDrawer.svelte";
 
   let { scope }: { scope: string } = $props();
@@ -37,6 +39,7 @@
   );
   const noun = scope === "global" ? "规则" : "记忆";
   const tidied = $derived(memories.filter((m) => m.consolidatedAt || m.supersedesId).length);
+  const CATEGORY_OPTIONS = [{ value: "", label: "全部分类" }, ...Object.entries(CATEGORY_LABELS).map(([value, label]) => ({ value, label }))];
 
   async function togglePin(memory: Memory) {
     try {
@@ -59,17 +62,16 @@
   }
 </script>
 
+<ConsolidationCard scopeKey={scope === "global" ? undefined : scope} ondone={load} />
+
 <div class="toolbar">
-  <select class="select sm category" bind:value={category} aria-label="分类">
-    <option value="">全部分类</option>
-    {#each Object.entries(CATEGORY_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}
-  </select>
+  <Select class="w-category" size="sm" label="分类" options={CATEGORY_OPTIONS} bind:value={category} />
   <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder="搜索内容" bind:value={query} /></div>
   <button class="btn primary sm" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />添加{noun}</button>
 </div>
 
 {#if tidied}
-  <p class="panel-note"><Icon name="layers" size={14} />{tidied} 条{noun}经过每晚自动整理（去重、合并相近条目）。{#if scope !== "global"}最近对话的脉络见“滚动摘要”。{/if}</p>
+  <p class="panel-note"><Icon name="layers" size={14} />{tidied} 条{noun}已经整理过（每晚自动整理，或在上面手动整理）。{#if scope !== "global"}最近对话的脉络见“滚动摘要”。{/if}</p>
 {/if}
 
 {#if error}<p class="form-error">{error}</p>{/if}

@@ -19,6 +19,7 @@ import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
+import { ConsolidationCoordinator } from "./memory/consolidator";
 import { createPluginManager, initialPluginSettings } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
@@ -157,6 +158,7 @@ async function main(): Promise<void> {
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
+  const consolidation = new ConsolidationCoordinator(repos, { llm, log, signal: shutdown.signal }, tasks);
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), () => identity.id);
   const scheduler = new JobScheduler({
     repos,
@@ -200,6 +202,7 @@ async function main(): Promise<void> {
     vault: secrets,
     actions,
     jobs: scheduler,
+    jobExists: (id) => repos.jobs.get(id) !== null,
     timeZone: config.timeZone,
     ownerId: config.ownerId,
     log: log.child({ mod: "playbooks" }),
@@ -250,6 +253,7 @@ async function main(): Promise<void> {
     log,
   );
   kernel.provide("telegram", {
+    consolidation,
     bot,
     port,
     identity,
@@ -274,8 +278,11 @@ async function main(): Promise<void> {
   });
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
   const webAdminDeps: WebAdminDeps = {
+    consolidation,
     repos,
     ownerId: config.ownerId,
+    telegram: port,
+    actions,
     llm,
     fallback,
     runtimeInfo: {

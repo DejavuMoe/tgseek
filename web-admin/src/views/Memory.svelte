@@ -6,10 +6,12 @@
   import Tabs from "../components/Tabs.svelte";
   import { api, errorText } from "../lib/api";
   import { chatKind, relative } from "../lib/format";
-  import type { AclRule, Chat } from "../lib/types";
+  import type { AclRule, Chat, PurgeResult } from "../lib/types";
+  import { toast } from "../lib/ui.svelte";
   import AclPanel from "./memory/AclPanel.svelte";
   import MemoryPanel from "./memory/MemoryPanel.svelte";
   import PersonaEditor from "./memory/PersonaEditor.svelte";
+  import PurgeChatDrawer from "./memory/PurgeChatDrawer.svelte";
   import SummaryPanel from "./memory/SummaryPanel.svelte";
 
   type Selection = { kind: "global" } | { kind: "persona" } | { kind: "chat"; chatId: number };
@@ -21,6 +23,9 @@
   let query = $state("");
   let selection = $state<Selection>({ kind: "global" });
   let tab = $state<Tab>("memory");
+  let purging = $state<Chat | null>(null);
+  /** Bumped after a purge so the open panels reload what is left. */
+  let revision = $state(0);
 
   async function loadChats() {
     try {
@@ -47,12 +52,20 @@
     tab = "memory";
   }
 
+  async function purged(result: PurgeResult) {
+    purging = null;
+    if (result.deleted.chatRemoved) selection = { kind: "global" };
+    revision++;
+    await loadChats();
+    toast(result.deleted.chatRemoved ? "会话已清理并移除" : "会话数据已清理");
+  }
+
   function chatIcon(type: string) {
     return type === "channel" ? "radio" : type === "private" ? "user" : "users";
   }
 </script>
 
-<PageHeader title="会话与记忆" description="全局人设与规则，以及每个会话各自的长期记忆、滚动摘要和权限。" />
+<PageHeader title="会话与记忆" description="全局人设与规则，以及每个会话各自的长期记忆、滚动摘要和权限概览。" />
 
 {#if error}<Notice tone="danger">{error}</Notice>{/if}
 
@@ -75,7 +88,7 @@
         <button class="rail-item" type="button" aria-current={selection.kind === "chat" && chat?.chatId === c.chatId} onclick={() => select({ kind: "chat", chatId: c.chatId })} title={c.title}>
           <Icon name={chatIcon(c.chatType)} />
           <span class="truncate grow">{c.title || c.chatId}</span>
-          <span class="meta">{chatKind(c.chatType)}</span>
+          <span class="meta">{c.isMember ? chatKind(c.chatType) : "已离开"}</span>
         </button>
       {:else}
         <p class="rail-note">{query ? "没有匹配的会话" : "机器人还没有加入任何会话"}</p>
@@ -109,6 +122,16 @@
           </span>
         </div>
       </div>
+      {#if !chat.isMember}
+        <div class="workspace-alert">
+          <Notice tone="warn">
+            <div class="notice-row">
+              <span class="grow"><strong>机器人已不在这个会话。</strong>它留下的记忆、摘要、聊天记录和权限规则还保存在数据库里，可以按需清理。</span>
+              <button class="btn danger-solid" type="button" onclick={() => (purging = chat)}><Icon name="trash" size={14} />清理历史与记忆</button>
+            </div>
+          </Notice>
+        </div>
+      {/if}
       <Tabs label="会话数据" value={tab} onchange={(v) => (tab = v)} options={[
         { value: "memory", label: "长期记忆" },
         { value: "summary", label: "滚动摘要" },
@@ -118,13 +141,17 @@
         {#if !chat.scopeKey}
           <p class="fg-3">这种会话类型没有独立记忆。</p>
         {:else}
-          {#key chat.chatId + tab}
+          {#key chat.chatId + tab + revision}
             {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} />
             {:else if tab === "summary"}<SummaryPanel chatId={chat.chatId} />
-            {:else}<AclPanel scopeKey={chat.scopeKey} rules={chatRules} onchange={loadChats} />{/if}
+            {:else}<AclPanel scopeKey={chat.scopeKey} rules={chatRules} />{/if}
           {/key}
         {/if}
       </div>
     {/if}
   </section>
 </div>
+
+{#if purging}
+  <PurgeChatDrawer chat={purging} rules={acl.filter((rule) => rule.scopeKey === purging?.scopeKey)} onclose={() => (purging = null)} onpurged={purged} />
+{/if}

@@ -1,6 +1,8 @@
 <script lang="ts">
+  import Checkbox from "../../components/Checkbox.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import Select from "../../components/Select.svelte";
   import { api, errorText } from "../../lib/api";
   import { PROTOCOL_OPTIONS } from "../../lib/format";
   import type { Preset, Protocol, Provider } from "../../lib/types";
@@ -11,6 +13,8 @@
   } = $props();
 
   const editing = provider !== null;
+  const PRESET_CHOICES = [...presets.map((p) => ({ value: p.id, label: p.name })), { value: "", label: "自定义" }];
+  const PROTOCOL_CHOICES = PROTOCOL_OPTIONS.map((p) => ({ value: p as Protocol, label: p as string }));
   let preset = $state(editing ? "" : (presets[0]?.id ?? ""));
   let id = $state(provider?.id ?? presets[0]?.id ?? "");
   let protocol = $state<Protocol>(provider?.protocol ?? presets[0]?.protocol ?? "openai");
@@ -71,10 +75,7 @@
   <form id="provider-form" class="form" onsubmit={save}>
     {#if !editing}
       <Field label="预设" hint={presetInfo?.note ?? ""}>
-        <select class="select" value={preset} onchange={(e) => applyPreset(e.currentTarget.value)}>
-          {#each presets as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-          <option value="">自定义</option>
-        </select>
+        <Select options={PRESET_CHOICES} value={preset} onchange={applyPreset} />
       </Field>
     {/if}
     <div class="form-grid">
@@ -82,9 +83,7 @@
         <input class="input mono" bind:value={id} readonly={editing} required />
       </Field>
       <Field label="协议">
-        <select class="select" bind:value={protocol}>
-          {#each PROTOCOL_OPTIONS as p (p)}<option value={p}>{p}</option>{/each}
-        </select>
+        <Select options={PROTOCOL_CHOICES} bind:value={protocol} />
       </Field>
       <Field label="接口地址" span>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder="https://api.example.com/v1" required />
@@ -96,7 +95,7 @@
         <textarea class="textarea mono" rows="3" bind:value={headers} placeholder={editing && provider?.headerNames.length ? "已设置 " + provider.headerNames.join(", ") + "，填写后整体替换" : "HTTP-Referer: https://example.com"}></textarea>
       </Field>
     </div>
-    <label class="check"><input type="checkbox" bind:checked={enabled} />启用这个供应商</label>
+    <Checkbox bind:checked={enabled} label="启用这个供应商" description="停用后它的模型不会被调用，配置保留" />
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}

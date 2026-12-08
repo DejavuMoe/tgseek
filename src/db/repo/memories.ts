@@ -332,6 +332,27 @@ export class MemoriesRepo {
     return null;
   }
 
+  /** Include scopes that have summary threads even when they have no long-term memories. */
+  scopeStats(now = Date.now()) {
+    type Counts = { scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number };
+    type Thread = { chatId: number; threadId: number; msgCount: number; updatedAt: number };
+    const counts = this.db.query<Counts, [number]>(`SELECT scope_key AS scopeKey,
+      SUM(expires_at IS NULL OR expires_at > ?1) AS active, SUM(expires_at IS NOT NULL AND expires_at <= ?1) AS expired,
+      SUM(pinned) AS pinned, SUM(pinned=0 AND consolidated_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)) AS unreviewed
+      FROM memories GROUP BY scope_key`).all(now);
+    const scopes = new Map(counts.map(row => [row.scopeKey, { ...row, summaryThreads: [] as Thread[] }]));
+    const threads = this.db.query<Thread & { scopeKey: string }, []>(`SELECT
+      (CASE WHEN c.chat_type='channel' THEN 'channel:' WHEN s.chat_id>0 THEN 'dm:' ELSE 'chat:' END)||s.chat_id AS scopeKey,
+      s.chat_id AS chatId, thread_id AS threadId, msg_count AS msgCount, s.updated_at AS updatedAt
+      FROM chat_summaries s LEFT JOIN chat_configs c ON c.chat_id=s.chat_id ORDER BY s.chat_id, thread_id`).all();
+    for (const { scopeKey, ...thread } of threads) {
+      const scope = scopes.get(scopeKey) ?? { scopeKey, active: 0, expired: 0, pinned: 0, unreviewed: 0, summaryThreads: [] };
+      scope.summaryThreads.push(thread);
+      scopes.set(scopeKey, scope);
+    }
+    return [...scopes.values()].sort((a, b) => a.scopeKey.localeCompare(b.scopeKey));
+  }
+
   /** Distinct scope keys that hold at least one memory. */
   listScopes(): string[] {
     return this.db
@@ -372,14 +393,14 @@ export class MemoriesRepo {
   /** Removes expired non-pinned memories of one scope; returns how many were deleted. */
   purgeExpiredInScope(scopeKey: string, nowMs = Date.now()): number {
     return this.db
-      .query("DELETE FROM memories WHERE scope_key = $scope_key AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= $now")
+      .query("DELETE FROM memories WHERE scope_key = $scope_key AND scope_key <> 'global' AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= $now")
       .run({ scope_key: scopeKey, now: nowMs }).changes;
   }
 
   /** Physically removes expired memories; returns how many were deleted. */
   purgeExpired(nowMs = Date.now()): number {
     return this.db
-      .query("DELETE FROM memories WHERE expires_at IS NOT NULL AND expires_at <= $now")
+      .query("DELETE FROM memories WHERE scope_key <> 'global' AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= $now")
       .run({ now: nowMs }).changes;
   }
 

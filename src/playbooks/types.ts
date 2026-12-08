@@ -22,7 +22,7 @@ export interface PlaybookContext<TParams = unknown> {
   llm: LlmClient;
   http: ReadOnlyHttpClient;
   /** Absent when the bootstrap has no vault; playbooks needing one must fail the run. */
-  vault?: Pick<SecretsVault, "configured" | "resolveForPlaybook">;
+  vault?: Pick<SecretsVault, "configured" | "resolveForPlaybook" | "resolveForPlugin">;
   /** Requests run on the owner's behalf (proxy-less direct access policy). */
   byOwner: boolean;
   /** Preview stages have read-only plugin storage. */

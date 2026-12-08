@@ -320,6 +320,20 @@ CREATE TABLE IF NOT EXISTS plugin_kv (
 );
 `;
 
+const V12_VAULT_POLICY_AND_CONSOLIDATION = `
+ALTER TABLE secrets ADD COLUMN policy_json TEXT;
+CREATE TABLE IF NOT EXISTS consolidation_runs (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  scope_key TEXT,
+  status TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  report_json TEXT
+);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "stickers", sql: V2_STICKERS },
@@ -332,6 +346,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 9, name: "plugin-configs-and-actions", sql: V9_PLUGIN_CONFIGS_AND_ACTIONS },
   { version: 10, name: "provider-models", sql: V10_PROVIDER_MODELS },
   { version: 11, name: "plugin-kv", sql: V11_PLUGIN_KV },
+  { version: 12, name: "vault-policy-and-consolidation", sql: V12_VAULT_POLICY_AND_CONSOLIDATION },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

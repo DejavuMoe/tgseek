@@ -1,9 +1,4 @@
-import { z } from "zod";
-import { SECRET_NAME_RE, SecretVaultError } from "../../secrets/vault";
-import { formatLocal } from "../../util/time";
-import { PlaybookAbortError, type PlaybookContext, type PlaybookDefinition } from "../../playbooks/types";
-import { mdText } from "../../playbooks/util";
-
+import { z, getJsonPath, sha256Hex, SECRET_NAME_RE, formatLocal, PlaybookAbortError, mdText, type PlaybookContext, type PlaybookDefinition } from "@tgseek/sdk";
 /**
  * `http-json-watch` (§12.3.4): a declarative read-only JSON API monitor
  * (Forgejo releases, service health, …). It diffs the selected items against
@@ -54,17 +49,6 @@ export interface HttpJsonWatchCollected {
   removed: Array<{ id: string; snap: Snapshot }>;
 }
 
-/** Follows a dot path (`data.releases`, `items.0`); "" is the root. */
-export function getPath(value: unknown, path: string): unknown {
-  if (!path) return value;
-  let cur = value;
-  for (const seg of path.split(".")) {
-    if (cur === null || typeof cur !== "object") return undefined;
-    cur = Array.isArray(cur) ? (/^\d+$/.test(seg) ? cur[Number(seg)] : undefined) : (cur as Record<string, unknown>)[seg];
-  }
-  return cur;
-}
-
 function fieldText(v: unknown): string {
   if (v === undefined) return "∅";
   const text = typeof v === "string" ? v : JSON.stringify(v);
@@ -72,7 +56,7 @@ function fieldText(v: unknown): string {
 }
 
 function hashText(text: string): string {
-  return new Bun.CryptoHasher("sha256").update(text).digest("hex").slice(0, 24);
+  return sha256Hex(text).slice(0, 24);
 }
 
 function labelOf(item: unknown, id: string): string {
@@ -93,22 +77,11 @@ function shownUrl(url: string): string {
 
 async function collect(ctx: PlaybookContext<HttpJsonWatchParams>, prev: HttpJsonWatchState | null) {
   const { params, signal } = ctx;
-  const headers: Record<string, string> = {};
-  if (params.secretName) {
-    if (!ctx.vault?.configured) throw new PlaybookAbortError("未配置 SECRET_ENCRYPTION_KEY，无法读取接口凭据；请在 .env 中设置后重启。");
-    let token: string;
-    try {
-      token = ctx.vault.resolveForPlaybook(params.secretName, HTTP_JSON_WATCH_ID).value;
-    } catch (err) {
-      throw new PlaybookAbortError(`无法使用凭据「${params.secretName}」：${err instanceof SecretVaultError ? err.message : String(err)}`);
-    }
-    const name = params.authHeader ?? "authorization";
-    headers[name] = name.toLowerCase() === "authorization" ? `Bearer ${token}` : token;
-  }
-
+  const header = params.authHeader ?? "authorization";
+  const auth = params.secretName ? { secret: params.secretName, header, scheme: header.toLowerCase() === "authorization" ? "Bearer" : "" } : undefined;
   let res;
   try {
-    res = await ctx.http.requestJson({ url: params.url, headers, byOwner: ctx.byOwner, ...(signal ? { signal } : {}) });
+    res = await ctx.http.getJson(params.url, { auth, signal });
   } catch (err) {
     const gap = { area: "http", reason: `请求失败：${err instanceof Error ? err.message : String(err)}` };
     throw new PlaybookAbortError(gap.reason, [gap]);
@@ -119,17 +92,17 @@ async function collect(ctx: PlaybookContext<HttpJsonWatchParams>, prev: HttpJson
   }
   if (res.data === null) throw new PlaybookAbortError("接口响应不是 JSON");
 
-  const selected = getPath(res.data, params.itemsPath);
+  const selected = getJsonPath(res.data, params.itemsPath);
   if (selected === undefined || selected === null || typeof selected !== "object") {
     throw new PlaybookAbortError(`itemsPath「${params.itemsPath || "（根）"}」没有指向数组或对象`);
   }
   const list: unknown[] = Array.isArray(selected) ? selected : [selected];
-  const items: Record<string, Snapshot> = {};
+  const items: Record<string, Snapshot> = Object.create(null);
   for (const item of list.slice(0, params.maxItems)) {
-    const raw = getPath(item, params.idField);
+    const raw = getJsonPath(item, params.idField);
     const id = typeof raw === "string" || typeof raw === "number" ? String(raw) : `#${hashText(JSON.stringify(item) ?? "")}`;
     const fields = params.watchFields
-      ? Object.fromEntries(params.watchFields.map((f) => [f, fieldText(getPath(item, f))]))
+      ? Object.fromEntries(params.watchFields.map((f) => [f, fieldText(getJsonPath(item, f))]))
       : { "*": hashText(JSON.stringify(item) ?? "") };
     items[id] = { label: labelOf(item, id), fields };
   }
@@ -140,7 +113,7 @@ async function collect(ctx: PlaybookContext<HttpJsonWatchParams>, prev: HttpJson
   const removed: HttpJsonWatchCollected["removed"] = [];
   if (before) {
     for (const [id, snap] of Object.entries(items)) {
-      const old = before[id];
+      const old = Object.hasOwn(before, id) ? before[id] : undefined;
       if (!old) {
         added.push({ id, snap });
         continue;
@@ -179,12 +152,10 @@ function diffText(c: HttpJsonWatchCollected): string {
 
 /** Optional model summary, only when the job has an instruction and something changed. */
 async function analyze(ctx: PlaybookContext<HttpJsonWatchParams>, c: HttpJsonWatchCollected): Promise<string | null> {
-  const instruction = ctx.job.instructionPrompt.trim();
+  const instruction = ctx.instructionPrompt.trim();
   if (!instruction || c.firstRun || !(c.added.length + c.changed.length + c.removed.length)) return null;
   try {
-    const res = await ctx.llm.generate({
-      slot: "planner",
-      sessionKey: `playbook:${ctx.job.id}`,
+    const res = await ctx.analysis({
       messages: [
         {
           role: "system",
@@ -193,7 +164,7 @@ async function analyze(ctx: PlaybookContext<HttpJsonWatchParams>, c: HttpJsonWat
         },
         { role: "user", content: `关注点：${instruction}\n\n本次变化：\n${diffText(c)}` },
       ],
-      ...(ctx.signal ? { abortSignal: ctx.signal } : {}),
+      maxIterations: 1,
     });
     const text = res.text.trim();
     return text ? text.slice(0, 2000) : null;

@@ -5,7 +5,7 @@
  * validator guards both creation paths.
  */
 import { z } from "zod";
-import type { SecretsVault } from "../secrets/vault";
+import { isSecretConsumerAllowed, templateConsumer, type SecretsVault } from "../secrets/vault";
 import type { AnyPlaybookDefinition, PlaybookSecretRequirement, PlaybookSetupField } from "./types";
 
 export const DEFAULT_TEMPLATE_CRON = "0 9 * * *";
@@ -73,7 +73,7 @@ function fieldType(prop: JsonProp | undefined, secret: boolean): TemplateFieldTy
 }
 
 function allowed(def: AnyPlaybookDefinition, consumers: string[]): boolean {
-  return def.secretConsumer ? consumers.includes(def.secretConsumer) : consumers.includes(def.id) || consumers.includes("*");
+  return isSecretConsumerAllowed(consumers, def.secretConsumer ?? templateConsumer(def.id));
 }
 
 function authorized(def: AnyPlaybookDefinition, vault: TemplateVault | undefined, kind: string): string[] {
