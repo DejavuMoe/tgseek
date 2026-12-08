@@ -15,8 +15,15 @@
 - **`--reset-admin`。** 打印新的一次性令牌，让所有会话下线，并要求重新完成设置；通道、凭据和聊天数据保留。
 - **`GET /api/healthz`。** 无需登录的存活检查接口，返回 `{ ok, version, setupRequired }`；`--healthcheck` 和镜像的 `HEALTHCHECK` 都探测它。
 - **主人配对。** 主人按通道实例绑定，使用后台签发的一次性配对码（10 分钟有效，按发送者限速），不再使用 `OWNER_TG_ID` 变量。
-- **后台里的运行设置。** 限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别和危险插件开关。限流、日志级别和敏感值立即生效；代理、直连权限、公网 IP 检测和危险插件开关在重启后生效。
+- **后台里的运行设置。** 限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别和高危 MCP 工具开关。限流、日志级别和敏感值立即生效；代理、直连权限、公网 IP 检测和高危 MCP 工具开关在重启后生效。
 - 新增真实进程启动测试（`test/boot.test.ts`），并重写容器冒烟测试，覆盖首次启动、密钥文件、强制设置、重启和 `--reset-admin`。
+- **运行时插件引擎。** 插件是在服务运行中安装的 ES 模块文件，保存为 `<DATA_DIR>/plugins/<id>/<sha256>.mjs`，旁边是它的 `manifest.json`。插件与核心共用同一份 `@tgseek/sdk`、`cordis` 和 `zod`。安装、启用、停用、改配置、升级和卸载都不需要重新构建或重启；新安装的插件一律处于停用状态。升级后启动失败会恢复到上一个版本。
+- **插件 SDK v2。** `definePlugin`（含 `risk`、`category`、`permissions`、`configSchema`）、`defineTool`、`definePlaybook` 和 `defineChannelDriver`。通道驱动插件负责接入一个聊天平台；管理员可以为它创建任意多个实例，每个实例有自己的 id、设置、凭据和代理模式（`inherit`、`direct`、`proxy`）。详见 [plugin-sdk.md](plugin-sdk.md)。
+- **权限审阅与批准。** 每个插件声明一个风险等级（`safe`、`standard`、`elevated`）和六类权限：`channel`、`tools`、`storage`、`network`、`secrets`、`automation`。安装前后台会显示这些权限，以及升级新增的内容。首次安装、新增权限或提高等级的升级、降级，都需要管理员批准所审阅的内容；其他升级直接生效。超出已批准权限的调用会被拒绝。
+- **SHA-256 校验。** 插件文件在写入前与预期的 SHA-256 核对，每次启动时再核对一次；磁盘上被改动过的文件不会被加载。
+- **插件商店 v2。** 插件商店在线读取 `DejavuMoe/tgseek-plugins` 的 `master` 分支上的官方索引，以及管理员添加的市场源。也可以用两个 HTTPS 直链，或上传 `manifest.json` 和 `.mjs` 文件来安装。下载遵守网页代理和 SSRF 规则。
+- **插件与通道 REST API。** `GET /api/plugins`、`POST /api/plugins/preview|install|upload`、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`、`DELETE /api/plugins/:id`；`GET /api/marketplace`、`POST /api/marketplace/preview|install|sources`、`PATCH|DELETE /api/marketplace/sources/:id`；`POST /api/channels`、`PATCH|DELETE /api/channels/:id`。
+- **通道 Webhook。** 管理后台监听端口上的 `POST`/`GET /hooks/<instanceId>` 和 WebSocket 端点 `/hooks/<instanceId>/ws` 把请求交给通道实例的驱动。这些路由没有管理员会话，由驱动自行验证每个请求。
 
 ### 变更
 
@@ -28,6 +35,8 @@
 - **与平台无关的核心。** 对话、群管、入群验证、摘要、定时任务和工具都经由核心的 `ActionPort` 调用 `ChannelPort`；聊天平台以通道插件接入。运行时依赖减少为 `zod`、`croner`、`cordis`。
 - **凭据。** 保险箱凭据只交给指名的使用方（`channel:<instanceId>`、`plugin:<id>`、`mcp:<id>`、`template:<id>`、`tool:<name>`）；通配符只覆盖模板。
 - 没有配置 guard 模型时，入群验证题库不再调用模型，直接使用本地题目；配置好模型后立即开始使用。
+- **插件风险等级**改为 `safe`、`standard` 和 `elevated`。
+- 管理 API 的请求体超过 64 KiB（插件上传约为 8 MiB）时返回 `413`，分块传输的请求体返回 `411`。
 
 ### 移除
 
@@ -35,6 +44,8 @@
 - 内置的 Telegram 适配层（`src/bot/`、`channel-telegram` 插件）以及 `grammy` / `@grammyjs/auto-retry` 依赖。Telegram 将在 v0.4.0 的后续里程碑以通道插件的形式回归；在此之前没有可用的聊天平台。
 - v0.3.x 的全部环境变量：`TG_BOT_TOKEN`、`OWNER_TG_ID`、`TG_API_ROOT`、`LLM_*`、`OPENCODE_GO_*`、`RATE_LIMIT_*`、`LOG_LEVEL`、`WEB_PROXY`、`WEB_DIRECT_ACCESS`、`SENSITIVE_VALUES`、`DETECT_PUBLIC_IP`、`SECRET_ENCRYPTION_KEY`、`ADMIN_WEB_ENABLED`、`ADMIN_AUTH_TOKEN`、`ADMIN_PASSWORD_HASH`。
 - `/data/.heartbeat` 文件、贴纸包功能，以及旧冒烟测试使用的 Telegram 模拟上游。
+- 编译期扩展插件（`src/plugins/extensions.ts`）、声明式 JSON 插件和独立模板（`src/declarative/`）、`/api/templates/*` 路由、`POST /api/plugins/import`、`GET /api/plugins/:id/export` 和 `POST /api/plugins/:id/toggle`。插件现在是运行时安装的文件，任务模板由插件提供。
+- `dangerous` 插件等级和 `shell-exec` 示例插件。
 
 ### 修复
 
@@ -140,6 +151,7 @@
 - v0.4.0 不迁移 v0.3.x 的配置或数据库。请使用全新的 `./data` 目录，并将其属主设为 `10001:10001`（`sudo chown -R 10001:10001 ./data`）。
 - 从首次启动的日志（`docker compose logs tgseek`）里读取一次性的 `ADMIN_AUTH_TOKEN`，在后台完成管理员设置。错过了就运行 `docker compose exec tgseek bun run /app/dist/index.js --reset-admin`。
 - 备份时把 `./data/.secret_key` 和 `./data/tgseek.sqlite` 一起备份：没有密钥文件，数据库无法读取。
+- 已安装的插件保存在 `./data/plugins`，备份时请包含这个目录。为 v0.3.x 编写的插件（编译期扩展和声明式 JSON 包）无法加载，请从插件商店或通过上传安装 v2 插件。
 - 从 `.env` 中删除 v0.3.x 的变量，它们已不再生效。模型供应商、限流和网页代理都在后台里设置。
 
 ## [v0.3.3] - 2026-12-08

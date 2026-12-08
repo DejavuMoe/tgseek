@@ -3,12 +3,11 @@ import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
 import { announceFirstBoot, healthcheckUrl, loadMasterKeys, openStorage, probeHealth, runResetAdmin } from "./bootstrap";
 import { ActionPort } from "./channels/action-port";
+import { ChannelDriverRegistry } from "./channels/drivers";
 import { ChannelRegistry } from "./channels/registry";
 import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
 import { closeDatabase } from "./db/client";
-import { MarketplaceService } from "./declarative/marketplace";
-import { DeclarativeStore } from "./declarative/store";
 import { DigestService } from "./features/digest";
 import { VerificationService } from "./features/verify";
 import { VerifyPool } from "./features/verify-pool";
@@ -20,7 +19,7 @@ import { log, registerSecret, setLogLevel } from "./logger";
 import { McpManager } from "./mcp/manager";
 import { ConsolidationCoordinator } from "./memory/consolidator";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
-import { createPluginManager, initialPluginSettings } from "./plugins";
+import { createPluginManager, MarketplaceService, PluginEngine, registerHostVirtualModules } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
@@ -251,17 +250,27 @@ async function main(): Promise<void> {
   });
 
   // ---- kernel: core services on the root context; channels arrive as plugins (§12.2.1) ----
+  // A channel instance uses the web proxy according to its own proxy mode; a broken proxy never becomes direct egress.
+  const channelDrivers = new ChannelDriverRegistry(
+    channels,
+    repos.channels,
+    { ...(outbound.proxy ? { proxy: outbound.proxy } : {}), proxyUnavailable: proxyBroken },
+    log.child({ mod: "channel-drivers" }),
+  );
   const kernel = createKernel(
-    { db, repos, appConfig: config, runtimeSettings: settings, privacy, llm, fallback, tools: executor, channels, scheduler, tasks, log, secrets, playbooks, http },
+    { db, repos, appConfig: config, runtimeSettings: settings, privacy, llm, fallback, tools: executor, channels, scheduler, tasks, log, secrets, playbooks, http, channelDrivers },
     log,
   );
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
-  const declarative = new DeclarativeStore(config.dataDir, plugins, playbooks, repos, log, settings.values.allowDangerousPlugins);
-  declarative.loadAll();
-  const marketplace = new MarketplaceService(repos.settings, http, declarative);
+  // Installed bundles import `@tgseek/sdk`, `cordis` and `zod`: all three must resolve to this process's own modules.
+  registerHostVirtualModules();
+  const pluginEngine = new PluginEngine({ dataDir: config.dataDir, manager: plugins, repos, log: log.child({ mod: "plugin-engine" }) });
+  await pluginEngine.loadInstalled();
+  const marketplace = new MarketplaceService(repos.settings, http, pluginEngine, log.child({ mod: "marketplace" }));
   const webAdminDeps: WebAdminDeps = {
-    declarative,
+    pluginEngine,
     marketplace,
+    channelDrivers,
     consolidation,
     repos,
     owners,
@@ -273,9 +282,6 @@ async function main(): Promise<void> {
     fallback,
     runtimeInfo: { startedAt, channels: () => channels.health() },
     plugins,
-    onPluginConfigChange: (id, enabled, cfg) => {
-      repos.plugins.upsert(id, enabled, cfg);
-    },
     jobs: scheduler,
     timeZone: config.timeZone,
     previewJob: createPlaybookPreview(playbookRunnerDeps),
@@ -345,14 +351,8 @@ async function main(): Promise<void> {
 
   // Events of every channel instance (present or added later by a plugin) enter the same pipeline.
   await channels.startAll(inbound.handle);
-  const savedPlugins = new Map(repos.plugins.list().map((p) => [p.id, p]));
-  const definitions = plugins.definitions().sort((a, b) => Number(b.source === "declarative") - Number(a.source === "declarative"));
-  for (const def of definitions) {
-    const saved = initialPluginSettings(def, savedPlugins);
-    if (!saved.enabled) continue;
-    // One broken plugin must not keep the console, or the other plugins, from starting.
-    await plugins.enable(def.id, saved.config).catch(() => undefined);
-  }
+  // One broken plugin must not keep the console, or the other plugins, from starting.
+  await pluginEngine.startEnabled();
   scheduler.start();
   runner.start();
   log.info("tgseek ready", {

@@ -223,29 +223,40 @@ v0.4.0 (in development) starts with no channel and no model provider. Run this s
 | 16.1 | Chat >40 messages in a group | L1 `RollingSummaryService` writes a rolling summary to `chat_summaries` in the background |
 | 16.2 | Start with `ADMIN_WEB_ENABLED=true`, `ADMIN_WEB_BIND=0.0.0.0`, `ADMIN_WEB_TRUST_PROXY_BIND=false` | ⚠️ Refuses to bind non-loopback address without explicit opt-in |
 | 16.3 | Enable with `ADMIN_WEB_TRUST_PROXY_BIND=true`, `ADMIN_AUTH_TOKEN`, and Compose `127.0.0.1:8787:8787` | Login works via loopback/reverse proxy; 5 bad passwords lock out IP for 15 minutes; all 6 sections (Status, Models & Catalog, Chats & Memory, Automation & dry-run, Plugins & Templates, System & Write-Only Vault) function without external CDN requests |
-| 16.4 | Toggle a non-critical provider plugin (e.g. `github-watch` or `http-json-watch`) off and back on in Web Admin | Persists in `plugin_configs` and cleanly disposes/re-registers its tools and templates without restarting the container (`playbooks-builtin` only appears as a legacy upgrade fallback and is not toggled here) |
+| 16.4 | Toggle a non-critical provider plugin (e.g. `github-watch` or `http-json-watch`) off and back on in Web Admin | Persists in `installed_plugins` and cleanly disposes/re-registers its tools and templates without restarting the container |
 | 16.5 | In Web Admin → Plugins & Templates, switch off the `http-json-watch` plugin while a job uses its template | Confirmation names the affected jobs; the template leaves Available templates; under Automation the job shows "插件未启用" (blocked), with Run/Preview/Edit disabled; switching the plugin back on restores the template and schedule, with run history intact |
 | 16.5b | Under Automation, click *编辑参数* on a GitHub patrol job, tick another check and pick a credential (or clear it), then save | `PATCH /api/jobs/:id` succeeds; job id, schedule, target and run history are unchanged; the next preview uses the new params |
 
 ---
 
-## 17. Extension Plugins (Plugin SDK) ⚠️
+## 17. Plugins (Plugin Engine & SDK v2) ⚠️
 
-Import a declarative manifest through Web Admin, export it, then restart the bot and confirm it is still listed. Remove it and confirm export returns 404. For marketplace installation, confirm the official source can be disabled and enabled.
+Build the example plugin on your workstation (the service version must be at least the plugin's `minCoreVersion`, `0.4.0`):
 
-Confirm that the utility filter shows Web Toolkit and that the vault lists a declarative plugin under its plugin ID. Submit a valid manifest whose import request exceeds 64 KiB and confirm Web Admin directs you to HTTPS URL import.
-
-Copy `examples/plugins/chat-notes` to `src/plugins/extensions/chat-notes`, add it to `src/plugins/extensions.ts`, then build and deploy.
+```bash
+cd examples/plugins/chat-notes
+bun build index.ts --target=bun --format=esm \
+  --external @tgseek/sdk --external cordis --external zod --outfile chat-notes.mjs
+```
 
 | # | Action | Expected Result |
 | --- | --- | --- |
-| 17.1 | Open Web Admin → Plugins & Templates → Extension plugins | "群笔记 `chat-notes` v1.0.0" is listed and switched off; the bot started normally |
-| 17.2 | Switch it on, then in a group ask the bot to note "周五 20:00 开会" and later "我们记了哪些笔记？" | The row lists the tools `notes_add`, `notes_list`, `notes_clear`; the bot saves the note and lists it |
-| 17.3 | Ask "我们记了哪些笔记？" in a second group | ⚠️ Notes from the first group never appear (storage is bound to each chat) |
-| 17.4 | As a member without `mod`, ask the bot to clear the notes; then ask as a moderator | ⚠️ The member cannot clear them; the moderator can |
-| 17.5 | Click *配置*, save `{"maxNotes": 0}`, then save `{"maxNotes": 2}` | The first save is refused with `配置无效：maxNotes: …` and the plugin keeps running; the second restarts it, and only the last 2 notes are kept from then on |
-| 17.6 | For a plugin that sends a credential (`auth: { secret }`): store the credential without ticking the plugin, run the plugin, then tick it in the vault drawer and run again | ⚠️ The first run fails with "凭据 … 没有授权给插件 …"; the second succeeds; the plaintext never appears in logs, chat replies or the Web Admin |
-| 17.7 | Switch the plugin off, then on again | Its tools disappear from the bot right away; the saved notes come back when it is on again |
+| 17.1 | Web Admin → Plugins & Templates → *手动安装*: pick `manifest.json` and `chat-notes.mjs`, click *审阅权限* | The review shows `chat-notes` v1.0.0 as a first installation, risk `safe`, tools `notes_add` / `notes_clear` / `notes_list`, storage `chat`, nothing in the other four domains, and the file's SHA-256. Installing stays disabled until the approval box is ticked |
+| 17.2 | Tick the approval box and install | The plugin is listed and switched **off**; `./data/plugins/chat-notes/` holds `manifest.json` and one `<sha256>.mjs`; the container was not restarted |
+| 17.3 | Switch it on, then in a group ask the bot to note "周五 20:00 开会" and later "我们记了哪些笔记？" | The row lists the three tools; the bot saves the note and lists it |
+| 17.4 | Ask "我们记了哪些笔记？" in a second group | ⚠️ Notes from the first group never appear (storage is bound to each chat) |
+| 17.5 | As a member without `mod`, ask the bot to clear the notes; then ask as a moderator | ⚠️ The member cannot clear them; the moderator can |
+| 17.6 | Click *配置*, save `maxNotes` = 0, then `maxNotes` = 2 | The first save is refused (`Invalid settings: maxNotes…`) and the plugin keeps running; the second re-mounts it, and only the last 2 notes are kept from then on |
+| 17.7 | Set `version` to `1.1.0` in `index.ts` and `manifest.json` (same permissions), rebuild and install again | The review says it is an upgrade that needs no approval; the plugin stays on through the swap, notes and settings are kept, and the old `.mjs` file is gone |
+| 17.8 | Add a tool name to `permissions.tools` (version `1.2.0`), rebuild and install | ⚠️ The review marks the new entry and asks for approval; `POST /api/plugins/upload` without `approved` answers `409 APPROVAL_REQUIRED` and the running version is untouched |
+| 17.9 | Review a package, then install it with another `bundleSha256` (`POST /api/plugins/install`) | ⚠️ `422 BUNDLE_SHA256_MISMATCH`; nothing is written or changed |
+| 17.10 | Upload a bundle that contains `import "node:fs"` | ⚠️ Refused with `422 BUNDLE_FORBIDDEN_IMPORT` before anything is stored |
+| 17.11 | Append a byte to the stored `.mjs` under `./data/plugins/chat-notes/` and restart the container | ⚠️ The service starts; the plugin is shown as broken and is not loaded; installing it again repairs it |
+| 17.12 | For a plugin that sends a credential (`auth: { secret }`): store the credential without ticking the plugin, run the plugin, then tick it in the vault drawer and run again | ⚠️ The first run fails with "凭据 … 没有授权给插件 …"; the second succeeds; the plaintext never appears in logs, chat replies or the Web Admin |
+| 17.13 | Switch the plugin off, then on again | Its tools disappear from the bot right away; the saved notes come back when it is on again |
+| 17.14 | Uninstall it keeping its data, install it again; then uninstall it deleting its data | After the first reinstall the notes are still there; after the second uninstall they are gone and `./data/plugins/chat-notes/` no longer exists |
+| 17.15 | Plugin store: switch the official source off and on, add a source with an HTTPS index URL, then remove it | Entries of a switched-off source disappear; a source that cannot be read shows its error without hiding the others; entries of the old index generation are listed as not installable |
+| 17.16 | Install a store entry and later a newer version of it | Each install shows the permission review first; a version that asks for nothing new upgrades without approval |
 
 ## MCP tools and optional sandbox
 
@@ -254,5 +265,5 @@ Copy `examples/plugins/chat-notes` to `src/plugins/extensions/chat-notes`, add i
 | Save a disabled MCP server, then enable it and sync | The server is initially disabled. After sync, the discovered read-only tools are registered for the configured capabilities and scopes. |
 | Supply a Vault credential with only `*`, then assign the specific `mcp:<id>` consumer | The initial sync fails. Sync succeeds after the explicit grant, and the credential value is absent from the server view and model result. |
 | Try the internal sandbox URL before and after granting private-network access | The first attempt is blocked. After opt-in, `python_run` is available from the owner's DM. |
-| Enable `bash_exec` in the write allowlist, first with the dangerous-plugin switch off, then with it on | Bash becomes available only with both switches enabled and owner-DM restriction selected. |
+| Enable `bash_exec` in the write allowlist, first with the high-risk MCP tool switch off, then with it on | Bash becomes available only with both switches enabled and owner-DM restriction selected. |
 | Run Python that reads its environment or attempts to open a network socket | The token is absent, and the socket call fails. |

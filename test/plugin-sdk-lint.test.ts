@@ -1,7 +1,7 @@
 /**
- * Static rules for extension plugins (docs/plugin-sdk.md §4): plugin code
- * only talks to the bot through `@tgseek/sdk`. This keeps a plugin from
- * reaching into core modules, the host process, or the network directly.
+ * Static rules for plugin sources (docs/plugin-sdk.md): plugin code only talks
+ * to the bot through `@tgseek/sdk`. This keeps a plugin from reaching into
+ * core modules, the host process, or the network directly.
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -93,17 +93,17 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-/** Each plugin's root: `plugins/<id>/` for its files, `plugins/` for the manifest itself. */
+/** Each plugin's root: `<base>/<id>/` for its files. */
 function pluginRoot(file: string, base: string): string {
   const [first] = relative(base, file).split(sep);
   return first && first !== relative(base, file) ? join(base, first) : base;
 }
 
-describe("extension plugin source rules", () => {
-  const extensions = join(ROOT, "src", "plugins", "extensions");
-  const bases = [extensions, join(ROOT, "examples", "plugins")];
+describe("plugin source rules", () => {
+  // The examples keep to the SDK alone, although the loader would also resolve `cordis` and `zod` for a bundle.
+  const bases = [join(ROOT, "examples", "plugins")];
 
-  test("compiled plugin manifest and examples obey SDK source rules", () => {
+  test("the example plugins obey the SDK source rules", () => {
     const files = bases.flatMap(sourceFiles);
     expect(files.length).toBeGreaterThan(1);
     const problems = bases.flatMap((base) =>
@@ -111,8 +111,7 @@ describe("extension plugin source rules", () => {
         lintPluginSource(readFileSync(file, "utf8"), file, pluginRoot(file, base)).map((p) => `${relative(ROOT, file)}: ${p}`),
       ),
     );
-    const manifest = join(ROOT, "src", "plugins", "extensions.ts");
-    expect([...problems, ...lintPluginSource(readFileSync(manifest, "utf8"), manifest, extensions)]).toEqual([]);
+    expect(problems).toEqual([]);
   });
 
   test("the checker catches escapes and ignores comments and strings", () => {

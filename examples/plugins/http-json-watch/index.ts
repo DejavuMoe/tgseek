@@ -7,7 +7,14 @@ export const httpJsonWatchPlugin = definePlugin({
   description: httpJsonWatch.description,
   version: "1.0.0",
   risk: "elevated",
-  defaultEnabled: true,
-  templateIds: [httpJsonWatch.id],
+  category: "monitoring",
+  permissions: {
+    // The operator chooses the endpoint and the credential of each task.
+    network: ["*"],
+    secrets: ["*"],
+    automation: [`playbook:${httpJsonWatch.id}`],
+  },
   setup(api) { api.playbook(httpJsonWatch); },
 });
+
+export default httpJsonWatchPlugin;
