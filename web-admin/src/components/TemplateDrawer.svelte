@@ -1,10 +1,13 @@
 <script lang="ts">
+  import Checkbox from "./Checkbox.svelte";
   import Drawer from "./Drawer.svelte";
   import Field from "./Field.svelte";
+  import GithubPatGuide from "./GithubPatGuide.svelte";
   import Notice from "./Notice.svelte";
+  import Select, { type SelectOption } from "./Select.svelte";
   import { api, enc, errorText } from "../lib/api";
-  import { CHOICE_LABELS } from "../lib/format";
-  import type { Chat, Job, Playbook, TemplateField, TemplateSecret } from "../lib/types";
+  import { chatKind, CHOICE_LABELS } from "../lib/format";
+  import type { Chat, Job, Playbook, SecretConsumers, TemplateField, TemplateSecret } from "../lib/types";
   import { toast } from "../lib/ui.svelte";
 
   /**
@@ -53,6 +56,17 @@
   let error = $state("");
 
   const target = $derived(job ? chats.find((c) => c.chatId === job.targetChatId) : undefined);
+  const targetOptions = $derived(targets.map((c): SelectOption<number> => ({
+    value: c.chatId, label: c.title || String(c.chatId), hint: chatKind(c.chatType) + (c.username ? " · @" + c.username : "") + " · " + c.chatId,
+  })));
+  const BOOLEAN_OPTIONS = [{ value: "", label: "默认" }, { value: "true", label: "是" }, { value: "false", label: "否" }];
+
+  // Who must be authorized on a secret for this template to read it, plus the GitHub token guide.
+  let catalog = $state<SecretConsumers | null>(null);
+  if (template.secrets.length) api<SecretConsumers>("secrets/consumers").then((data) => (catalog = data)).catch(() => {});
+  const consumerId = $derived(
+    !catalog ? "" : catalog.consumers.some((c) => c.id === "template:" + template.id) ? "template:" + template.id : "plugin:" + template.pluginId,
+  );
 
   function toggleChoice(key: string, choice: string, on: boolean) {
     const list = picked[key] ?? [];
@@ -60,13 +74,17 @@
   }
 
   /** Secret choices; keeps the job's current binding listed even if it lost its authorization. */
-  function secretOptions(f: TemplateField, s: TemplateSecret): string[] {
+  function secretOptions(f: TemplateField, s: TemplateSecret): Array<SelectOption<string>> {
     const saved = editing && typeof current[f.key] === "string" ? String(current[f.key]) : "";
-    return saved && !s.candidates.includes(saved) ? [saved, ...s.candidates] : s.candidates;
+    const names = saved && !s.candidates.includes(saved) ? [saved, ...s.candidates] : s.candidates;
+    return [
+      ...(s.optional ? [{ value: "", label: "留空：不使用凭据" }] : []),
+      ...names.map((name) => ({ value: name, label: name, hint: s.candidates.includes(name) ? undefined : "当前绑定，已失去授权" })),
+    ];
   }
 
   function secretHint(s: TemplateSecret): string {
-    const scope = "需要类型为 " + s.kind + " 且授权给这个模板的凭据。";
+    const scope = "需要类型为 " + s.kind + "、并授权给" + (consumerId ? " " + consumerId + " " : "这个模板或提供它的插件") + "的凭据。";
     if (!s.optional) return scope + s.hint;
     const lead = s.kind === "github_pat" ? "留空仅巡检公开仓库，无需 PAT。" : "留空则只访问公开数据，无需凭据。";
     return lead + s.hint;
@@ -98,6 +116,8 @@
     event.preventDefault();
     error = "";
     if (!editing && targetChatId === null) { error = "请选择结果发送到哪个会话。"; return; }
+    const unbound = template.secrets.find((s) => !s.optional && !String(values[s.param] ?? "").trim());
+    if (unbound) { error = "请为“" + unbound.label + "”选择一条凭据。"; return; }
     busy = true;
     try {
       if (job) {
@@ -144,12 +164,7 @@
           <input class="input mono" bind:value={cron} required />
         </Field>
         <Field label="结果发到" span>
-          <select class="select" bind:value={targetChatId} required>
-            <option value={null} disabled>选择会话</option>
-            {#each targets as c (c.chatId)}
-              <option value={c.chatId}>{c.title || c.chatId}{c.username ? "（@" + c.username + "）" : ""}</option>
-            {/each}
-          </select>
+          <Select options={targetOptions} bind:value={targetChatId} placeholder="选择会话" />
         </Field>
       </div>
     {/if}
@@ -164,30 +179,20 @@
                 <div class="check-list">
                   {#each f.choices as choice (choice)}
                     {@const meta = CHOICE_LABELS[choice]}
-                    <label class="check">
-                      <input type="checkbox" checked={(picked[f.key] ?? []).includes(choice)} onchange={(e) => toggleChoice(f.key, choice, e.currentTarget.checked)} />
-                      {meta?.label ?? choice}
-                      <span class="check-meta">{#if meta?.meta}{meta.meta} · {/if}<span class="mono">{choice}</span></span>
-                    </label>
+                    <Checkbox checked={(picked[f.key] ?? []).includes(choice)} onchange={(on) => toggleChoice(f.key, choice, on)}
+                      label={meta?.label ?? choice} description={meta?.meta ?? ""} meta={choice} metaMono />
                   {/each}
                 </div>
               </Field>
             {:else}
               <Field label={f.label} optional={isOptional(f)} hint={secret ? secretHint(secret) : (f.hint ?? "")}>
                 {#if secret}
-                  <select class="select mono" bind:value={values[f.key]} required={!secret.optional}>
-                    {#if secret.optional}<option value="">留空：不使用凭据</option>{/if}
-                    {#if !secret.candidates.length && !secret.optional}<option value="" disabled>没有可用的凭据</option>{/if}
-                    {#each secretOptions(f, secret) as name (name)}
-                      <option value={name}>{name}{secret.candidates.includes(name) ? "" : "（当前绑定，已失去授权）"}</option>
-                    {/each}
-                  </select>
+                  <Select mono options={secretOptions(f, secret)} bind:value={values[f.key]}
+                    placeholder={secret.candidates.length ? "选择凭据" : "没有可用的凭据"} />
                 {:else if f.type === "list"}
                   <textarea class="textarea mono" rows="3" bind:value={values[f.key]} placeholder={f.placeholder ?? ""}></textarea>
                 {:else if f.type === "boolean"}
-                  <select class="select" bind:value={values[f.key]}>
-                    <option value="">默认</option><option value="true">是</option><option value="false">否</option>
-                  </select>
+                  <Select options={BOOLEAN_OPTIONS} bind:value={values[f.key]} />
                 {:else}
                   <input
                     class="input"
@@ -201,6 +206,7 @@
                   />
                 {/if}
               </Field>
+              {#if secret?.kind === "github_pat"}<GithubPatGuide guidance={catalog?.guidance.github_pat ?? null} collapsed={editing} />{/if}
             {/if}
           {/each}
         </div>

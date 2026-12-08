@@ -28,10 +28,11 @@ export interface PlaybookRunnerDeps {
   port: Pick<TelegramActionPort, "sendRichMarkdown" | "sendHtml" | "sendDocumentBuffer">;
   llm: LlmClient;
   http: ReadOnlyHttpClient;
-  vault?: Pick<SecretsVault, "configured" | "resolveForPlaybook">;
+  vault?: Pick<SecretsVault, "configured" | "resolveForPlaybook" | "resolveForPlugin">;
   /** Inline buttons under the report ("导出完整 Markdown" / "立即重跑"). */
   actions?: Pick<ActionTokenStore, "issue">;
   jobs?: { runNow(id: string): boolean };
+  jobExists?: (id: string) => boolean;
   timeZone: string;
   ownerId: number;
   log: Logger;
@@ -63,6 +64,7 @@ export class PlaybookRunner {
   }
 
   private async execute(job: ScheduledJob, def: AnyPlaybookDefinition, opts: { signal?: AbortSignal }): Promise<PlaybookRunResult> {
+    this.requireJob(job.id);
     const startedAt = this.now();
     const { taskStates, log } = this.deps;
     const title = job.title || def.title;
@@ -123,6 +125,7 @@ export class PlaybookRunner {
       return fail(errorText(err), [...gaps, ...(err instanceof PlaybookAbortError ? err.coverageGaps : [])]);
     }
 
+    this.requireJob(job.id);
     const incomplete = gaps.length > stateGaps;
     if (rendered.outcome === "skipped" && incomplete) return fail(gaps[stateGaps]!.reason, gaps);
     if (rendered.outcome === "skipped") {
@@ -145,6 +148,7 @@ export class PlaybookRunner {
         ...this.buttons(job, def, markdown, rendered.attachmentName),
       });
     } catch (err) {
+      this.requireJob(job.id);
       // The report never arrived: the baseline must not move.
       log.warn("playbook report delivery failed", { jobId: job.id, playbook: def.id, err });
       const reason = `报告发送失败：${errorText(err)}`;
@@ -152,6 +156,7 @@ export class PlaybookRunner {
       return { status: "failed", summary: reason, coverageGaps: gaps, messageIds: [], error: reason };
     }
 
+    this.requireJob(job.id);
     if (incomplete || opts.signal?.aborted) {
       const reason = gaps[stateGaps]?.reason ?? "执行被中止";
       taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: rendered.summary, coverageGaps: gaps, error: reason });
@@ -166,6 +171,10 @@ export class PlaybookRunner {
       run: { startedAt, finishedAt: this.now(), status: "success", summary: rendered.summary, coverageGaps: gaps },
     });
     return { status: "success", summary: rendered.summary, coverageGaps: gaps, messageIds };
+  }
+
+  private requireJob(id: string): void {
+    if (this.deps.jobExists?.(id) === false) throw new Error("Scheduled job was removed.");
   }
 
   private buttons(job: ScheduledJob, def: AnyPlaybookDefinition, markdown: string, attachmentName?: string): { replyMarkup?: InlineKeyboardMarkup } {
@@ -211,6 +220,7 @@ export class PlaybookRunner {
     reason: string,
     gaps: CoverageGap[],
   ): Promise<PlaybookRunResult> {
+    this.requireJob(job.id);
     const messageIds: number[] = [];
     const last = lastSuccessfulRunAt ? formatLocal(lastSuccessfulRunAt, this.deps.timeZone) : "尚无";
     const html = [
@@ -223,6 +233,7 @@ export class PlaybookRunner {
     } catch (err) {
       this.deps.log.warn("playbook failure notice could not be sent", { jobId: job.id, err });
     }
+    this.requireJob(job.id);
     this.deps.taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: reason, coverageGaps: gaps, error: reason });
     return { status: "failed", summary: reason, coverageGaps: gaps, messageIds, error: reason };
   }

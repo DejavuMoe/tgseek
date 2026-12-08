@@ -21,6 +21,7 @@ describe("migrations", () => {
       "action_tokens",
       "chat_configs",
       "chat_summaries",
+      "consolidation_runs",
       "known_users",
       "kv_settings",
       "memories",

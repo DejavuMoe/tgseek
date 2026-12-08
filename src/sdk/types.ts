@@ -3,12 +3,16 @@
  * Everything an extension plugin sees is declared here; nothing exposes the
  * database, the Telegram bot, the LLM registry or raw network access.
  */
+import type { AdvisoryLookupClient, GitHubReadOnlyClient } from "../connectors";
+import type { AgentLoopOptions, AgentLoopResult } from "../llm/agent-loop";
 import type { z } from "zod";
 import type { PlaybookDefinition as InternalDefinition, PlaybookContext as InternalContext } from "../playbooks/types";
 import type { Capability, ScopeType } from "../scope";
 
 /** Version of the SDK surface; bumped on breaking changes to these types. */
 export const SDK_API_VERSION = 1;
+
+export type PluginRisk = "safe" | "elevated" | "dangerous";
 
 export type LogFields = Record<string, unknown>;
 
@@ -74,6 +78,7 @@ export interface ExtensionToolContext {
   chat: { scopeKey: string; type: ScopeType; chatId: number; title: string };
   /** True only in the owner's private chat. */
   isOwnerDm: boolean;
+  runtimeInfo?: { operation: "shell.runtime-info"; available: boolean; platform: string; arch: string };
   /** Set when a scheduled agent job runs the tool. */
   job?: { id: string; title: string };
   /** Aborts when the tool times out. */
@@ -103,6 +108,9 @@ export interface ExtensionToolSpec<S extends z.ZodObject = z.ZodObject> {
 export interface ExtensionPlaybookContext<P = unknown> extends Pick<InternalContext<P>, "params" | "now" | "signal" | "timeZone" | "lastSuccessfulRunAt" | "addGap"> {
   storage: PluginStorage;
   http: PluginHttp;
+  instructionPrompt: string;
+  analysis(options: Pick<AgentLoopOptions, "messages" | "tools" | "maxIterations">): Promise<Pick<AgentLoopResult, "text" | "hitIterationLimit">>;
+  githubReaders(options: { secretName?: string; apiBase?: string; osvApiBase?: string; nvdApiBase?: string; kevUrl?: string }): { github: GitHubReadOnlyClient; advisory: AdvisoryLookupClient };
 }
 
 export type ExtensionPlaybookDefinition<P = unknown, S = unknown, C = unknown, A = unknown> =
@@ -136,6 +144,8 @@ export interface ExtensionPluginDefinition<C = Record<string, never>> {
   version: string;
   /** Default false: the owner turns extension plugins on. */
   defaultEnabled?: boolean;
+  risk?: PluginRisk;
+  templateIds?: readonly string[];
   config?: z.ZodType<C>;
   /** Runs on every enable and reload; registrations are undone in LIFO order on stop. */
   setup(api: PluginApi<C>): void | Promise<void>;

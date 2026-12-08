@@ -384,8 +384,9 @@ export class TelegramActionPort {
     return this.api.getChat(chatId);
   }
 
-  getChatMember(chatId: number, userId: number) {
-    return this.api.getChatMember(chatId, userId);
+  getChatMember(chatId: number, userId: number, signal?: AbortSignal) {
+    // grammY declares the polyfill type but accepts Bun's native signal at runtime.
+    return this.api.getChatMember(chatId, userId, signal as Parameters<TelegramApi["getChatMember"]>[2]);
   }
 
   getChatAdministrators(chatId: number) {

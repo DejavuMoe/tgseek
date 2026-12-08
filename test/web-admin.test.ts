@@ -1,15 +1,26 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
+import { ConsolidationCoordinator } from "../src/memory/consolidator";
+import { watchManager } from "./watch-fixture";
 import { loadConfig } from "../src/config";
+import type { Repos } from "../src/db/repo";
+import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
 import { PlaybookRegistry } from "../src/playbooks";
-import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../src/plugins/github-watch/template";
+import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
 import { webAdminPlugin } from "../src/plugins/web-admin";
+import { JobScheduler } from "../src/scheduler/jobs";
+import { TaskTracker } from "../src/util/tasks";
 import { SecretsVault } from "../src/secrets/vault";
 import { registerSecret } from "../src/logger";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { FakeLlm, freshRepos, OWNER_ID, silentLog } from "./helpers";
 import type { ReadOnlyHttpClient } from "../src/connectors";
+
+const sampleTemplate = {
+  title: "Test", description: "Test", schemaVersion: 1, paramsSchema: z.object({}), stateSchema: z.object({}),
+  collect: async () => ({ collected: {}, coverageGaps: [] }), render: () => ({ outcome: "skipped" as const, summary: "", nextState: {} }),
+};
 
 const AUTH = "test-admin-credential";
 const config = { bind: "127.0.0.1", port: 0, trustProxyBind: false, authToken: AUTH };
@@ -85,6 +96,9 @@ function client(base: string) {
 describe("web admin startup and authentication", () => {
   test("admin environment configuration defaults and validates flags and ports", () => {
     const env = { TG_BOT_TOKEN: "123456:" + "x".repeat(30), OWNER_TG_ID: "1" };
+    expect(loadConfig(env).allowDangerousPlugins).toBe(false);
+    expect(loadConfig({ ...env, TGSEEK_ALLOW_DANGEROUS_PLUGINS: "true" }).allowDangerousPlugins).toBe(true);
+    expect(() => loadConfig({ ...env, TGSEEK_ALLOW_DANGEROUS_PLUGINS: "invalid" })).toThrow("TGSEEK_ALLOW_DANGEROUS_PLUGINS");
     expect(loadConfig(env).adminWeb).toEqual({
       enabled: false, bind: "127.0.0.1", port: 8787, trustProxyBind: false,
       authToken: undefined, passwordHash: undefined,
@@ -176,6 +190,8 @@ describe("web admin startup and authentication", () => {
       expect(source).not.toContain("{@html");
       expect(source).not.toMatch(/\sstyle=|\s(?:style|transition|in|out|animate):[A-Za-z_$]/);
       expect(source).not.toMatch(/(?:src|href)=["']?https?:/);
+      // One custom Select and Checkbox for the whole console: no OS-drawn dropdowns, checkboxes or radios.
+      expect(source).not.toMatch(/<(?:select|option|datalist)[\s>]|type=["'](?:checkbox|radio)["']/);
     }
     expect(files).toBeGreaterThan(10);
   });
@@ -349,7 +365,7 @@ describe("web admin management API", () => {
     expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ enabled: true, effectiveStatus: "blocked", blockedReason: "template_unavailable", nextRunAt: null }] });
     for (const body of [{}, { dryRun: true }]) expect((await browser.call(url + "/run", "POST", body)).status).toBe(409);
     const registry = new PlaybookRegistry();
-    registry.register({ ...githubSecurityWatch, id: "sample" }, "sample-plugin");
+    registry.register({ ...sampleTemplate, id: "sample" }, "sample-plugin");
     deps.playbooks = registry;
     const accepted = await browser.call(url + "/run", "POST");
     expect(accepted.status).toBe(202);
@@ -400,7 +416,10 @@ describe("web admin management API", () => {
   test("templates describe readiness and create playbook jobs with shared validation", async () => {
     const { deps, repos } = fixture();
     const registry = new PlaybookRegistry();
-    registry.register(githubSecurityWatch, "github-watch");
+    const manager = watchManager(repos, registry);
+    await manager.enable("github-watch");
+    disposers.push(() => manager.disposeAll());
+    deps.plugins = manager;
     deps.playbooks = registry;
     deps.timeZone = "UTC";
     const created: unknown[] = [];
@@ -416,7 +435,7 @@ describe("web admin management API", () => {
     const body = { playbookId: GITHUB_SECURITY_WATCH_ID, cron: "0 9 * * *", targetChatId: -100123, params: { owner: "octocat" } };
     expect((await browser.call("jobs", "POST", body)).status).toBe(201);
 
-    deps.secrets.set({ name: "gh-ro", kind: "github_pat", value: "ghp_templateTestToken1234567890", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
+    deps.secrets.set({ name: "gh-ro", kind: "github_pat", value: "ghp_templateTestToken1234567890", allowedPlaybooks: ["plugin:github-watch"] });
     const after = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, any>> };
     expect(after.playbooks[0]).toMatchObject({ ready: true });
     expect(after.playbooks[0]!.secrets[0]).toMatchObject({ param: "secretName", candidates: ["gh-ro"] });
@@ -460,8 +479,262 @@ describe("web admin management API", () => {
     expect(ciphertext).not.toContain(value);
     const listed = await browser.call("secrets");
     expect(await listed.json()).toEqual({ configured: true, secrets: [{ ...metadata, updatedAt: expect.any(Number) }] });
-    expect((await browser.call("secrets/example-key", "DELETE")).status).toBe(200);
+    const changed = await browser.call("secrets", "POST", {
+      name: metadata.name, kind: "header_token", allowedPlaybooks: ["template:new-watch", "tool:lookup_item"],
+      description: "Read-only service key", headerHint: "X-Api-Key",
+      bindings: [{ consumer: "template:new-watch", origin: "https://api.example.com", header: "X-Api-Key" }],
+    });
+    expect(changed.status).toBe(201);
+    const newMeta = {
+      name: metadata.name, kind: "header_token", allowedPlaybooks: ["template:new-watch", "tool:lookup_item"],
+      description: "Read-only service key", headerHint: "X-Api-Key",
+      bindings: [{ consumer: "template:new-watch", origin: "https://api.example.com", header: "X-Api-Key" }],
+      updatedAt: expect.any(Number),
+    };
+    expect(await changed.json()).toEqual(newMeta);
+    const unlockedVault = deps.secrets as SecretsVault;
+    expect(unlockedVault.resolveForPlaybook(metadata.name, "new-watch", {
+      url: "https://api.example.com/items", header: "X-Api-Key",
+    }).value).toBe(value);
+    expect((await browser.call("secrets", "POST", { name: "new-no-value", kind: "api_key" })).status).toBe(400);
+    expect((await browser.call("secrets", "POST", { name: metadata.name, allowedPlaybooks: ["plugin:*"] })).status).toBe(400);
+    expect((await browser.call("secrets", "POST", {
+      name: metadata.name, bindings: [{ consumer: "tool:lookup_item", origin: "https://api.example.com/path" }],
+    })).status).toBe(400);
+    deps.secrets = new SecretsVault(repos.secrets);
+    expect(await (await browser.call("secrets")).json()).toEqual({ configured: false, secrets: [newMeta] });
+    expect((await browser.call("secrets", "POST", { name: metadata.name, description: "locked" })).status).toBe(503);
+    const deleted = await browser.call("secrets/example-key", "DELETE");
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ deleted: true });
+    expect((await browser.call("secrets/example-key", "DELETE")).status).toBe(404);
     expect(repos.secrets.get(metadata.name)).toBeNull();
+  });
+
+  test("secret consumers include GitHub PAT guidance even without an encryption key", async () => {
+    const { deps, repos } = fixture();
+    const registry = new PlaybookRegistry();
+    const manager = watchManager(repos, registry);
+    await manager.enable("github-watch");
+    disposers.push(() => manager.disposeAll());
+    deps.plugins = manager;
+    deps.playbooks = registry;
+    deps.secrets = new SecretsVault(repos.secrets);
+    const browser = client(serve(deps).base);
+    expect((await browser.call("secrets/consumers")).status).toBe(401);
+    await browser.login();
+    const response = await browser.call("secrets/consumers");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      consumers: [{ id: "plugin:github-watch", type: "plugin", label: githubSecurityWatch.title }, { id: "plugin:http-json-watch", type: "plugin" }],
+      customConsumerTypes: ["template", "plugin", "tool"],
+      guidance: { github_pat: {
+        fineGrained: {
+          repositoryAccess: expect.stringContaining("Repository access"), permissionPath: "Permissions → Repository permissions",
+          notificationsSupported: false,
+          repositoryPermissions: ["Dependabot alerts", "Code scanning alerts", "Secret scanning alerts", "Issues"]
+            .map((name) => ({ name, access: "Read-only" })),
+        },
+        classic: { scopes: ["notifications"], notificationsSupported: true },
+      } },
+    });
+  });
+});
+
+function seedChat(repos: Repos, chatId: number, isMember = false) {
+  const scope = `chat:${chatId}`;
+  const userId = Math.abs(chatId) * 10;
+  repos.settings.rememberChat({ chatId, chatType: "supergroup", title: scope, username: null, isMember });
+  repos.memories.save({ scopeKey: scope, fact: "purge searchable text", targetUserId: null, createdBy: OWNER_ID });
+  repos.acl.grant(scope, "role", "tg_admin", ["chat"], OWNER_ID);
+  repos.acl.upsertUser({ tgId: userId, username: null, displayName: "member", isBot: false, lastSeenChatId: chatId });
+  for (const threadId of [0, 3]) {
+    repos.messages.upsert({
+      chatId, msgId: threadId + 1, senderId: userId, senderName: "member", kind: "text", content: "history",
+      replyToMsgId: null, createdAt: 1, threadId,
+    });
+    repos.summaries.upsert({ chatId, threadId, summary: "summary", lastMsgId: threadId + 1, msgCount: 1 });
+  }
+  repos.verifications.put({
+    chatId, userId, mode: "member", promptChatId: chatId, promptMsgId: 1,
+    correctIdx: 0, attemptsLeft: 2, expiresAt: Date.now() + 60_000,
+  });
+  repos.pluginKv.set("ext-demo", scope, "item", "true");
+  return { scope, userId };
+}
+
+const purgeJob = (scopeKey: string, targetChatId: number) => ({
+  title: "purge job", scopeKey, targetChatId, createdBy: OWNER_ID, jobKind: "digest" as const,
+  cronExpr: "0 9 * * *", runAt: null, instructionPrompt: "", allowedTools: [], params: {},
+});
+
+describe("departed-chat purge API", () => {
+  test("requires exact string confirmation and deletes only selected records for the exact scope", async () => {
+    const { deps, repos } = fixture();
+    const { scope } = seedChat(repos, -10);
+    const neighbor = seedChat(repos, -100);
+    repos.memories.save({ scopeKey: "channel:-10", fact: "same number different scope", targetUserId: null, createdBy: OWNER_ID });
+    const disabled = repos.jobs.create(purgeJob(scope, -10));
+    repos.jobs.setEnabled(disabled.id, false);
+    const browser = client(serve(deps).base);
+    const route = "chats/-10/purge";
+    expect((await browser.call(route, "POST", { confirmChatId: "-10" })).status).toBe(401);
+    await browser.login();
+    expect((await browser.call(route, "POST", { confirmChatId: -10, memories: true })).status).toBe(400);
+    expect((await browser.call(route, "POST", { confirmChatId: "-100", memories: true })).status).toBe(400);
+    expect((await browser.call(route, "POST", { confirmChatId: "-10", memories: true }, { "x-csrf-token": "wrong" })).status).toBe(403);
+    const response = await browser.call(route, "POST", { confirmChatId: "-10", memories: true, summaries: true });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true, deleted: { memories: 1, summaries: 2, messages: 0, acl: 0, jobs: 0, chatRemoved: false },
+    });
+    expect(repos.memories.search(scope, "searchable")).toHaveLength(0);
+    expect(repos.memories.listRecent(neighbor.scope)).toHaveLength(1);
+    expect(repos.memories.listRecent("channel:-10")).toHaveLength(1);
+    expect(repos.summaries.get(-10, 3)).toBeNull();
+    expect(repos.summaries.get(-100, 3)).not.toBeNull();
+    expect(repos.messages.recent(-10, 5)).toHaveLength(2);
+    expect(repos.acl.list(scope)).toHaveLength(1);
+    expect(repos.jobs.get(disabled.id)).not.toBeNull();
+    expect(repos.settings.getChat(-10)).not.toBeNull();
+  });
+
+  test("live membership wins and failed probes require a departed stored record", async () => {
+    const { deps, repos } = fixture();
+    const { scope } = seedChat(repos, -10);
+    const telegramUser = { id: 44, is_bot: true, first_name: "Bot" };
+    let live: "member" | "left" | undefined = "member";
+    const probes: number[][] = [];
+    deps.telegram = {
+      identity: { id: 44, name: "Bot", username: "bot" },
+      async getChatMember(chatId, userId) {
+        probes.push([chatId, userId]);
+        if (!live) throw new Error("offline");
+        return { status: live, user: telegramUser };
+      },
+    };
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const purge = () => browser.call("chats/-10/purge", "POST", { confirmChatId: "-10", memories: true });
+    const liveConflict = await purge();
+    expect(liveConflict.status).toBe(409);
+    expect(await liveConflict.json()).toMatchObject({ code: "CHAT_STILL_MEMBER" });
+    live = undefined;
+    repos.settings.setMembership(-10, true);
+    const storedConflict = await purge();
+    expect(storedConflict.status).toBe(409);
+    expect(await storedConflict.json()).toMatchObject({ code: "CHAT_STILL_MEMBER" });
+    expect(repos.memories.listRecent(scope)).toHaveLength(1);
+    live = "left";
+    expect((await purge()).status).toBe(200);
+    expect(repos.memories.listRecent(scope)).toHaveLength(0);
+    repos.settings.setMembership(-10, false);
+    live = undefined;
+    expect((await purge()).status).toBe(200);
+    expect(probes).toEqual(Array.from({ length: 4 }, () => [-10, 44]));
+  });
+
+  test("job conflicts leave all selected data intact, including disabled jobs during chat removal", async () => {
+    const { deps, repos } = fixture();
+    const { scope } = seedChat(repos, -10);
+    const job = repos.jobs.create(purgeJob("chat:-100", -10));
+    const browser = client(serve(deps).base);
+    await browser.login();
+    for (const removeChat of [false, true]) {
+      if (removeChat) repos.jobs.setEnabled(job.id, false);
+      const response = await browser.call("chats/-10/purge", "POST", {
+        confirmChatId: "-10", memories: true, history: true, deleteJobs: false, removeChat,
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "CHAT_HAS_JOBS" });
+      expect(repos.memories.listRecent(scope)).toHaveLength(1);
+      expect(repos.messages.recent(-10, 5)).toHaveLength(2);
+      expect(repos.settings.getChat(-10)).not.toBeNull();
+    }
+  });
+
+  test("full purge rolls back on failure, then cascades and detaches only matching jobs after commit", async () => {
+    const { deps, repos } = fixture();
+    const { scope, userId } = seedChat(repos, -10);
+    const neighbor = seedChat(repos, -100);
+    const actions = new ActionTokenStore({ repo: repos.actionTokens });
+    actions.registerKind("demo", () => {});
+    const issue = (scopeKey: string) => actions.issue({ scopeKey, kind: "demo", requiredCaps: "owner", payload: {} });
+    const token = issue(scope);
+    const cachedOnly = actions.issue({ scopeKey: scope, kind: "inline", requiredCaps: "owner", payload: {}, handler: () => {} });
+    const neighborToken = issue(neighbor.scope);
+    deps.actions = actions;
+    repos.pluginKv.set("ext-demo", "", "item", "true");
+    const scopedJob = repos.jobs.create(purgeJob(scope, -100));
+    const targetJob = repos.jobs.create(purgeJob(neighbor.scope, -10));
+    const neighborJob = repos.jobs.create(purgeJob(neighbor.scope, -100));
+    for (const { id } of [scopedJob, targetJob, neighborJob]) {
+      repos.taskStates.commitSuccess({
+        jobId: id, playbookId: "watch", schemaVersion: 1, nextState: {}, lastSuccessfulRunAt: 1,
+        run: { status: "success", startedAt: 1, finishedAt: 2, summary: "test", coverageGaps: [] },
+      });
+    }
+    const tasks = new TaskTracker();
+    const inFlight = Promise.withResolvers<AbortSignal>();
+    const scheduler = new JobScheduler({
+      repos, runner: { run: async (_job, { signal } = {}) => {
+        inFlight.resolve(signal!);
+        await new Promise<void>((resolve) => signal!.addEventListener("abort", () => resolve(), { once: true }));
+        return { status: "done", detail: "" };
+      } },
+      port: { sendHtml: async () => [] },
+      tasks, shutdown: new AbortController().signal, timeZone: "UTC", ownerId: OWNER_ID, log: silentLog,
+    });
+    disposers.push(() => scheduler.stop());
+    scheduler.start();
+    deps.jobs = scheduler;
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const purge = () => browser.call("chats/-10/purge", "POST", {
+      confirmChatId: "-10", memories: true, summaries: true, history: true, acl: true, deleteJobs: true, removeChat: true,
+    });
+    expect(scheduler.runNow(targetJob.id)).toBe(true);
+    const runningSignal = await inFlight.promise;
+    repos.db.run("CREATE TRIGGER test_purge_failure BEFORE DELETE ON chat_configs BEGIN SELECT RAISE(ABORT, 'rollback'); END");
+    expect((await purge()).status).toBe(500);
+    expect(repos.taskStates.getState(targetJob.id)).not.toBeNull();
+    expect(repos.memories.listRecent(scope)).toHaveLength(1);
+    expect(actions.get(token)).toBeDefined();
+    expect(scheduler.nextRun(targetJob.id)).not.toBeNull();
+    expect(runningSignal.aborted).toBe(false);
+    repos.db.run("DROP TRIGGER test_purge_failure");
+
+    const response = await purge();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true, deleted: { memories: 1, summaries: 2, messages: 2, acl: 1, jobs: 2, chatRemoved: true },
+    });
+    expect(runningSignal.aborted).toBe(true);
+    expect(await tasks.idle(1_000)).toBe(true);
+    for (const { id } of [scopedJob, targetJob]) {
+      expect(repos.jobs.get(id)).toBeNull();
+      expect(repos.taskStates.getState(id)).toBeNull();
+      expect(repos.taskStates.listRuns(id)).toEqual([]);
+      expect(scheduler.nextRun(id)).toBeNull();
+    }
+    expect(repos.settings.getChat(-10)).toBeNull();
+    expect(repos.verifications.get(-10, userId)).toBeNull();
+    expect(repos.acl.list(scope)).toEqual([]);
+    expect(repos.messages.recent(-10, 5)).toEqual([]);
+    expect(repos.actionTokens.get(token)).toBeNull();
+    expect(actions.get(token)).toBeUndefined();
+    expect(actions.get(cachedOnly)).toBeUndefined();
+    expect(repos.pluginKv.get("ext-demo", scope, "item")).toBeNull();
+    expect(repos.acl.getUser(userId)?.lastSeenChatId).toBeNull();
+    expect(repos.settings.getChat(-100)).not.toBeNull();
+    expect(repos.verifications.get(-100, neighbor.userId)).not.toBeNull();
+    expect(repos.taskStates.listRuns(neighborJob.id)).toHaveLength(1);
+    expect(scheduler.nextRun(neighborJob.id)).not.toBeNull();
+    expect(repos.acl.getUser(neighbor.userId)?.lastSeenChatId).toBe(-100);
+    expect(actions.get(neighborToken)).toBeDefined();
+    expect(repos.pluginKv.get("ext-demo", neighbor.scope, "item")).toBe("true");
+    expect(repos.pluginKv.get("ext-demo", "", "item")).toBe("true");
+    expect((await purge()).status).toBe(404);
   });
 });
 
@@ -521,7 +794,7 @@ test("extension plugins expose their config and explain failed changes", async (
     contributions: () => ({ tools: ["ext_tool"], playbooks: ["ext-watch"], intervals: 0 }),
     inject: ["playbooks"],
     apply(ctx, cfg) {
-      ctx.effect(() => ctx.playbooks.register({ ...githubSecurityWatch, id: "ext-watch" }, "ext-demo"));
+      ctx.effect(() => ctx.playbooks.register({ ...sampleTemplate, id: "ext-watch" }, "ext-demo"));
       if (cfg.fail) throw new Error("setup failed with ext-private-token-123");
     },
   });
@@ -534,10 +807,15 @@ test("extension plugins expose their config and explain failed changes", async (
   expect(await (await browser.call("plugins")).json()).toEqual({ plugins: [{
     id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0",
     contributes: { tools: [], playbooks: [], intervals: 0 }, enabled: false, active: false, config: {},
+    risk: "safe", available: true, blockedReason: null, state: "registered", templateIds: [],
+    generation: 0, stateSince: expect.any(Number), lastMountedAt: null, lastStoppedAt: null, lastError: null,
   }] });
 
   expect(await (await browser.call("playbooks")).json()).toEqual({ playbooks: [] });
   expect((await browser.call("plugins/absent/config", "PUT", { config: {} })).status).toBe(404);
+  const disabledReload = await browser.call("plugins/ext-demo/reload", "POST");
+  expect(disabledReload.status).toBe(409);
+  expect(await disabledReload.json()).toMatchObject({ code: "plugin_disabled" });
   const saved = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 7 } });
   expect(await saved.json()).toMatchObject({ enabled: false, active: false, config: { limit: 7 }, contributes: { playbooks: [] } });
   expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: false, config: { limit: 7 } });
@@ -547,10 +825,21 @@ test("extension plugins expose their config and explain failed changes", async (
   expect((await invalid.json() as { error: string }).error).toStartWith("配置无效：limit:");
 
   const enabled = await browser.call("plugins/ext-demo/toggle", "POST", { enabled: true });
-  expect(await enabled.json()).toMatchObject({ enabled: true, active: true, config: { limit: 7, fail: false } });
+  expect(await enabled.json()).toMatchObject({ enabled: true, active: true, state: "active", generation: 1, config: { limit: 7, fail: false } });
+  const reload = await browser.call("plugins/ext-demo/reload", "POST");
+  expect(reload.status).toBe(200);
+  expect(await reload.json()).toMatchObject({ risk: "safe", state: "active", available: true, generation: 2,
+    lastMountedAt: expect.any(Number), lastStoppedAt: expect.any(Number), lastError: null, config: { limit: 7, fail: false } });
 
   expect(await (await browser.call("playbooks")).json()).toMatchObject({
     playbooks: [{ id: "ext-watch", plugin: "扩展示例", pluginId: "ext-demo", registered: true }],
+  });
+  expect(await (await browser.call("secrets/consumers")).json()).toMatchObject({
+    consumers: [
+      { id: "template:ext-watch", type: "template" },
+      { id: "plugin:ext-demo", type: "plugin" },
+      { id: "tool:ext_tool", type: "tool" },
+    ],
   });
 
   const failed = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 2, fail: true } });
@@ -559,7 +848,7 @@ test("extension plugins expose their config and explain failed changes", async (
   expect(message).toStartWith("插件没有启动：setup failed with");
   expect(message).not.toContain("ext-private-token-123");
   expect(await (await browser.call("plugins")).json()).toMatchObject({
-    plugins: [{ enabled: true, active: true, config: { limit: 7, fail: false } }],
+    plugins: [{ enabled: true, active: true, state: "active", lastError: { code: "mount_failed", message: expect.any(String), at: expect.any(Number) }, config: { limit: 7, fail: false } }],
   });
   expect(registry.get("ext-watch")?.pluginId).toBe("ext-demo");
   deps.onPluginConfigChange = () => { throw new Error("disk full"); };
@@ -567,4 +856,90 @@ test("extension plugins expose their config and explain failed changes", async (
   expect(manager.status()[0]).toMatchObject({ enabled: true, active: true, contributes: { playbooks: ["ext-watch"] } });
   expect(manager.configOf("ext-demo")).toMatchObject({ limit: 7 });
   expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: true, config: { limit: 7 } });
+});
+
+test("permissions directory searches literal text, pages results, and reports inherited grants after a preset downgrade", async () => {
+  const { deps, repos } = fixture();
+  for (const id of [7, 8]) repos.acl.upsertUser({ tgId: id, displayName: "Alice" + id, username: "u_" + id, isBot: false });
+  repos.settings.ensureChat(-17, "supergroup", "People");
+  const browser = client(serve(deps).base);
+  expect((await browser.call("permissions")).status).toBe(401);
+  await browser.login();
+  const users = await (await browser.call("permissions?directory=users&q=u_&limit=1&offset=1")).json() as { items: unknown[]; total: number };
+  expect(users.total).toBe(2);
+  expect(users.items).toHaveLength(1);
+  expect(await (await browser.call("permissions?directory=chats&q=People")).json()).toMatchObject({
+    directory: "chats", total: 1, items: [{ chatId: -17, scopeKey: "chat:-17" }],
+    presets: { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] },
+    grantableCapabilities: ["chat", "mod", "acl", "task"],
+  });
+  const target = { scopeKey: "chat:-17", subject: 7 };
+  const grant = (data: object) => browser.call("permissions/grant", "PUT", data);
+  expect(await (await grant({ ...target, preset: "admin" })).json()).toMatchObject({ capabilities: ["chat", "mod", "task", "acl"] });
+  expect(await (await grant({ ...target, preset: "viewer" })).json()).toMatchObject({ capabilities: ["chat"] });
+  for (const patch of [{ capabilities: ["system"] }, { preset: "viewer", capabilities: ["mod"] }, { preset: "system" }]) {
+    expect((await grant({ ...target, ...patch })).status).toBe(400);
+  }
+  await grant({ scopeKey: "global", subject: 7, capabilities: ["task"] });
+  await grant({ ...target, subject: "everyone", capabilities: ["mod"] });
+  const inspect = () => browser.call("permissions?scopeKey=chat:-17&subject=7");
+  expect(await (await inspect()).json()).toMatchObject({ explicitRule: { capabilities: ["chat"] }, effective: ["task", "chat", "mod"],
+    sources: [{ kind: "rule", rule: { scopeKey: "global" } }, { kind: "rule", rule: { subjectId: "7" } },
+      { kind: "rule", rule: { subjectId: "everyone" } }], previewStatus: "partial" });
+  await grant({ ...target, preset: "moderator" });
+  expect(await (await browser.call("permissions/revoke", "DELETE", { ...target, capabilities: ["mod"] })).json()).toMatchObject({
+    removed: true, remaining: { capabilities: ["chat"] },
+  });
+  expect(await (await browser.call("permissions/revoke", "DELETE", target)).json()).toEqual({ removed: true, remaining: null });
+  expect(await (await inspect()).json()).toMatchObject({ explicitRule: null, effective: ["task", "mod"] });
+  expect(await (await browser.call("permissions?scopeKey=global&subject=" + OWNER_ID)).json()).toMatchObject({
+    explicitRule: null, effective: expect.arrayContaining(["system"]), sources: [{ kind: "owner" }], previewStatus: "complete",
+  });
+  expect((await browser.call("permissions?subject=7")).status).toBe(400);
+});
+
+test("manual and nightly consolidation share one run, retain protected rows, and expose persisted results", async () => {
+  const { deps, repos } = fixture();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const llm = new FakeLlm(async () => { started.resolve(); await resume.promise; return { text: '{"merges":[]}' }; });
+  const tasks = new TaskTracker();
+  const coordinator = deps.consolidation = new ConsolidationCoordinator(repos, { llm }, tasks);
+  const key = "chat:-21";
+  const save = (scopeKey: string, fact: string, pinned = false, expiresAt: number | null = null) =>
+    repos.memories.save({ scopeKey, targetUserId: null, createdBy: OWNER_ID, fact, pinned, expiresAt });
+  for (let i = 0; i < 15; i++) save(key, "memory " + i);
+  save(key, "expired", false, 1);
+  const pin = save(key, "pinned", true, 1);
+  const global = save("global", "owner rule", false, 1);
+  repos.summaries.upsert({ chatId: -21, threadId: 42, summary: "sum", msgCount: 1, lastMsgId: 42 });
+  const browser = client(serve(deps).base);
+  await browser.login();
+  expect(await (await browser.call("memories/scopes")).json()).toMatchObject({ scopes: [
+    { scopeKey: key, active: 15, expired: 2, pinned: 1, unreviewed: 15, summaryThreads: [{ chatId: -21, threadId: 42, msgCount: 1, updatedAt: expect.any(Number) }] },
+    { scopeKey: "global", expired: 1, summaryThreads: [] },
+  ] });
+  expect((await browser.call("memories/consolidate", "POST", { scopeKey: "global" })).status).toBe(400);
+  const response = await browser.call("memories/consolidate", "POST", { scopeKey: key, mode: "full" });
+  expect(response.status).toBe(202);
+  const run = await response.json() as { runId: string; status: string };
+  expect(run.status).toBe("running");
+  try {
+    await started.promise;
+    expect((await browser.call("memories/consolidate", "POST", {})).status).toBe(409);
+    expect(coordinator.start("nightly", "full")).toBeNull();
+    expect(await (await browser.call("memories/consolidation/" + run.runId)).json()).toMatchObject({ ...run, report: null, finishedAt: null });
+  } finally { resume.resolve(); await tasks.idle(2000); }
+  expect(await (await browser.call("memories/consolidation/" + run.runId)).json()).toEqual({
+    runId: run.runId, status: "success", scopeKey: key, source: "manual", mode: "full", startedAt: expect.any(Number), finishedAt: expect.any(Number),
+    report: { scopes: 1, expired: 1, merged: 0, deduplicated: 0 },
+  });
+  expect((await browser.call("memories/consolidation/missing")).status).toBe(404);
+  expect(repos.memories.purgeExpired()).toBe(0);
+  expect(repos.memories.get(key, pin.id)).not.toBeNull();
+  expect(repos.memories.get("global", global.id)).not.toBeNull();
+  const deterministic = await browser.call("memories/consolidate", "POST", {});
+  expect(deterministic.status).toBe(202);
+  await tasks.idle(2000);
+  expect(coordinator.get((await deterministic.json() as { runId: string }).runId)).toMatchObject({ mode: "deterministic", scopeKey: null, status: "success" });
 });

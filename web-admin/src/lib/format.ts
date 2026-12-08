@@ -72,5 +72,30 @@ export const CHOICE_LABELS: Record<string, { label: string; meta?: string }> = {
   "secret-scanning": { label: "Secret Scanning 密钥泄露告警", meta: "需要 PAT" },
   notifications: { label: "未读通知", meta: "需要经典 PAT" },
 };
-export const CAPABILITY_LABELS: Record<string, string> = { chat: "对话", mod: "管理", acl: "授权", task: "任务" };
+export const CAPABILITY_LABELS: Record<string, string> = { chat: "对话", mod: "管理", task: "任务", acl: "授权", system: "系统" };
+export const CAPABILITY_HINTS: Record<string, string> = {
+  chat: "和机器人对话", mod: "禁言、踢人等群管理，只在群聊里生效", task: "创建和管理定时任务", acl: "给别人授权或撤销授权",
+};
+/** Display order of capabilities, weakest first. */
+export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "system"];
+export const ROLE_LABELS: Record<string, string> = { everyone: "所有人", tg_admin: "群管理员" };
+
+export function sortCapabilities(caps: readonly string[]): string[] {
+  const rank = (cap: string) => { const index = CAPABILITY_ORDER.indexOf(cap); return index < 0 ? CAPABILITY_ORDER.length : index; };
+  return [...caps].sort((a, b) => rank(a) - rank(b));
+}
+
+/** Vault secret kinds offered in the form; anything else is kept as a custom kind. */
+export const SECRET_KINDS: Array<{ value: string; label: string; hint: string }> = [
+  { value: "github_pat", label: "GitHub PAT", hint: "GitHub 个人访问令牌" },
+  { value: "api_key", label: "API Key", hint: "服务商签发的接口密钥" },
+  { value: "bearer_token", label: "Bearer Token", hint: "以 Authorization: Bearer 发送" },
+  { value: "header_token", label: "请求头 Token", hint: "放在自定义请求头里发送" },
+  { value: "basic_auth", label: "Basic 认证", hint: "user:password 形式" },
+  { value: "webhook_secret", label: "Webhook 密钥", hint: "用于校验回调签名" },
+  { value: "custom", label: "自定义", hint: "填写模板或插件要求的类型标识" },
+];
+export function secretKindLabel(kind: string): string {
+  return SECRET_KINDS.find((item) => item.value === kind)?.label ?? kind;
+}
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;

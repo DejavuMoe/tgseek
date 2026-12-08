@@ -1,0 +1,196 @@
+<script lang="ts" module>
+  export interface SelectOption<T> {
+    value: T;
+    label: string;
+    /** Secondary line under the label. */
+    hint?: string;
+    disabled?: boolean;
+  }
+
+  let seq = 0;
+</script>
+
+<script lang="ts" generics="T extends string | number | boolean | null">
+  import Icon from "./Icon.svelte";
+
+  /**
+   * The one dropdown of the console (the console has no native select element).
+   * Button trigger + listbox panel; focus stays on the trigger and the active
+   * option is announced through aria-activedescendant.
+   * Keys: Up/Down/Home/End move, Enter/Space pick, Escape/Tab close, letters jump.
+   */
+  let {
+    options, value = $bindable(), onchange, placeholder = "请选择", label = "", disabled = false,
+    size = "md", mono = false, class: extra = "",
+  }: {
+    options: Array<SelectOption<T>>;
+    value?: T;
+    onchange?: (value: T) => void;
+    placeholder?: string;
+    /** Accessible name when no visible label wraps the control. */
+    label?: string;
+    disabled?: boolean;
+    size?: "md" | "sm";
+    mono?: boolean;
+    class?: string;
+  } = $props();
+
+  const id = "select-" + ++seq;
+  const ROW = 34;
+  const MAX_HEIGHT = 288;
+
+  let open = $state(false);
+  let up = $state(false);
+  let active = $state(-1);
+  let root = $state<HTMLElement>();
+  let trigger = $state<HTMLButtonElement>();
+  let menu = $state<HTMLElement>();
+
+  const selectedIndex = $derived(options.findIndex((option) => option.value === value));
+  const selected = $derived(selectedIndex >= 0 ? options[selectedIndex] : undefined);
+
+  /** Vertical room inside the nearest clipping ancestor (drawer body, scrolling panel, card). */
+  function room(): { above: number; below: number } {
+    const rect = trigger!.getBoundingClientRect();
+    let top = 0;
+    let bottom = window.innerHeight;
+    for (let node = root?.parentElement ?? null; node; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY === "visible") continue;
+      const box = node.getBoundingClientRect();
+      top = Math.max(top, box.top);
+      bottom = Math.min(bottom, box.bottom);
+      break;
+    }
+    return { above: rect.top - top, below: bottom - rect.bottom };
+  }
+
+  /** Next enabled option from `from` in direction `step`; stays put at either end. */
+  function step(from: number, direction: 1 | -1): number {
+    for (let index = from + direction; index >= 0 && index < options.length; index += direction) {
+      if (!options[index]!.disabled) return index;
+    }
+    return from;
+  }
+
+  function show() {
+    if (disabled || open) return;
+    const { above, below } = room();
+    const needed = Math.min(Math.max(options.length, 1) * ROW + 8, MAX_HEIGHT) + 12;
+    up = below < needed && above > below;
+    active = selectedIndex >= 0 ? selectedIndex : step(-1, 1);
+    open = true;
+  }
+
+  function hide(refocus = false) {
+    open = false;
+    if (refocus) trigger?.focus();
+  }
+
+  function pick(index: number) {
+    const option = options[index];
+    if (!option || option.disabled) return;
+    hide(true);
+    if (option.value === value) return;
+    value = option.value;
+    onchange?.(option.value);
+  }
+
+  function jumpTo(letter: string) {
+    const wanted = letter.toLowerCase();
+    const order = [...options.keys()];
+    const rotated = [...order.slice(active + 1), ...order.slice(0, active + 1)];
+    const hit = rotated.find((index) => !options[index]!.disabled && options[index]!.label.toLowerCase().startsWith(wanted));
+    if (hit !== undefined) active = hit;
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (disabled) return;
+    const { key } = event;
+    if (!open) {
+      if (key === "ArrowDown" || key === "ArrowUp" || key === "Enter" || key === " ") { event.preventDefault(); show(); }
+      return;
+    }
+    if (key === "Tab") { hide(); return; }
+    if (key === "Escape") {
+      // Only the menu closes; a drawer around it stays open.
+      event.preventDefault();
+      event.stopPropagation();
+      hide();
+    } else if (key === "ArrowDown") { event.preventDefault(); active = step(active, 1); }
+    else if (key === "ArrowUp") { event.preventDefault(); active = step(active, -1); }
+    else if (key === "Home") { event.preventDefault(); active = step(-1, 1); }
+    else if (key === "End") { event.preventDefault(); active = step(options.length, -1); }
+    else if (key === "Enter" || key === " ") { event.preventDefault(); pick(active); }
+    else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) jumpTo(key);
+  }
+
+  // Firefox clicks a button on Space keyup even when keydown was handled.
+  function onkeyup(event: KeyboardEvent) {
+    if (event.key === " ") event.preventDefault();
+  }
+
+  function outside(event: PointerEvent) {
+    if (open && root && !root.contains(event.target as Node)) hide();
+  }
+
+  /** Keeps focus on the trigger, and stops a wrapping <label> from re-clicking it. */
+  function keep(event: Event) {
+    event.preventDefault();
+  }
+
+  $effect(() => {
+    if (open && active >= 0) menu?.children[active]?.scrollIntoView({ block: "nearest" });
+  });
+</script>
+
+<svelte:window onpointerdown={outside} />
+<div class="select {size === 'sm' ? 'sm' : ''} {extra}" class:open class:up bind:this={root}>
+  <button
+    bind:this={trigger}
+    class="select-trigger"
+    class:mono
+    type="button"
+    role="combobox"
+    aria-haspopup="listbox"
+    aria-expanded={open}
+    aria-controls={id}
+    aria-label={label || undefined}
+    aria-activedescendant={open && active >= 0 ? id + "-" + active : undefined}
+    {disabled}
+    onclick={() => (open ? hide() : show())}
+    {onkeydown}
+    {onkeyup}
+    onblur={() => hide()}
+  >
+    <span class="select-value truncate" class:placeholder={!selected}>{selected?.label ?? placeholder}</span>
+    <Icon name="chevron" size={14} />
+  </button>
+  {#if open}
+    <!-- Keys are handled on the trigger, which keeps focus (combobox with aria-activedescendant). -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <div bind:this={menu} class="select-menu" {id} role="listbox" tabindex="-1" aria-label={label || undefined} onmousedown={keep} onclick={keep}>
+      {#each options as option, index (index)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          id={id + "-" + index}
+          class="select-option"
+          class:active={index === active}
+          role="option"
+          tabindex="-1"
+          aria-selected={option.value === value}
+          aria-disabled={option.disabled ? "true" : undefined}
+          onclick={() => pick(index)}
+          onpointermove={() => { if (!option.disabled) active = index; }}
+        >
+          <span class="select-option-text">
+            <span class:mono>{option.label}</span>
+            {#if option.hint}<span class="select-option-hint">{option.hint}</span>{/if}
+          </span>
+          {#if option.value === value}<Icon name="check" size={14} />{/if}
+        </div>
+      {:else}
+        <div class="select-empty">没有可选项</div>
+      {/each}
+    </div>
+  {/if}
+</div>

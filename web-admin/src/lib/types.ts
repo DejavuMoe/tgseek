@@ -103,11 +103,86 @@ export interface Playbook {
   plugin: string;
 }
 export interface PluginContributions { tools: string[]; playbooks: string[]; intervals: number }
+export type PluginRisk = "safe" | "elevated" | "dangerous";
+export type PluginState = "registered" | "mounting" | "active" | "reloading" | "draining" | "disabled" | "error";
 export interface PluginView {
   id: string; name: string; description?: string; kind?: "builtin" | "extension"; version?: string;
   contributes?: PluginContributions; enabled: boolean; active: boolean;
   /** Built-ins expose a few known switches; extensions expose their whole config. */
   config?: Record<string, unknown> & { polling?: boolean; runner?: boolean; disabled?: string[] };
   error?: string;
+  /** Null for built-ins that declare no tier. */
+  risk?: PluginRisk | null;
+  /** Templates the plugin registers while it runs. */
+  templateIds?: string[];
+  /** False while `blockedReason` keeps it from being enabled. */
+  available?: boolean;
+  blockedReason?: string | null;
+  /** Cordis lifecycle state and how many times it has been mounted. */
+  state?: PluginState;
+  generation?: number;
+  stateSince?: number;
+  lastMountedAt?: number | null;
+  lastStoppedAt?: number | null;
+  lastError?: { code: string; message: string; at: number } | null;
 }
-export interface Secret { name: string; kind: string; allowedPlaybooks: string[]; updatedAt: number }
+
+export interface SecretBinding { consumer: string; origin: string; header?: string }
+export interface Secret {
+  name: string; kind: string;
+  /** Consumers allowed to read it: `template:<id>`, `plugin:<id>`, `tool:<name>`, a legacy bare template id, or `*`. */
+  allowedPlaybooks: string[];
+  updatedAt: number;
+  description?: string; headerHint?: string; bindings?: SecretBinding[];
+}
+export type ConsumerType = "template" | "plugin" | "tool";
+export interface SecretConsumer { id: string; type: ConsumerType; label: string }
+export interface GithubPatGuidance {
+  fineGrained: {
+    createUrl: string; repositoryAccess: string; permissionPath: string;
+    repositoryPermissions: Array<{ name: string; access: string }>;
+    notificationsSupported: boolean; docsUrl: string;
+  };
+  classic: { createUrl: string; scopes: string[]; notificationsSupported: boolean; docsUrl: string };
+}
+export interface SecretConsumers {
+  consumers: SecretConsumer[];
+  customConsumerTypes: ConsumerType[];
+  guidance: { github_pat: GithubPatGuidance };
+}
+
+export type RoleSubject = "everyone" | "tg_admin";
+export type PermissionSubject = number | RoleSubject;
+export interface KnownUser {
+  tgId: number; displayName: string; username: string | null; isBot: boolean;
+  lastSeenChatId: number | null; updatedAt: number;
+}
+export type PermissionPreset = "viewer" | "moderator" | "automation" | "admin";
+export interface PermissionDirectory<T> {
+  directory: "users" | "chats"; items: T[]; total: number;
+  presets: Record<PermissionPreset, string[]>; grantableCapabilities: string[];
+}
+export type PermissionSource = { kind: "owner" } | { kind: "rule"; rule: AclRule };
+export interface PermissionInspection {
+  explicitRule: AclRule | null;
+  effective: string[];
+  sources: PermissionSource[];
+  /** `partial`: Telegram could not confirm whether the user is a group admin. */
+  previewStatus: "complete" | "partial";
+}
+
+export interface ScopeStats {
+  scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number;
+  summaryThreads: Array<{ chatId: number; threadId: number; msgCount: number; updatedAt: number }>;
+}
+export type ConsolidationMode = "deterministic" | "full";
+export interface ConsolidationReport { scopes: number; expired: number; deduplicated: number; merged: number; failedScopes?: number }
+export interface ConsolidationRun {
+  runId: string; source: "manual" | "nightly"; mode: ConsolidationMode; scopeKey: string | null;
+  status: "running" | "success" | "failed"; startedAt: number; finishedAt: number | null;
+  report: ConsolidationReport | null;
+}
+export interface PurgeResult {
+  ok: true;
+  deleted: { memories: number; summaries: number; messages: number; acl: number; jobs: number; chatRemoved: boolean };
+}

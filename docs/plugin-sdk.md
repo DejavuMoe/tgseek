@@ -69,7 +69,17 @@ export const EXTENSION_PLUGINS = [chatNotes];
 
 Then build as usual: `pnpm run typecheck && pnpm test && pnpm run build`. Extension plugins start **disabled** unless they set `defaultEnabled: true`. Turn them on in Web Admin → Plugins & Templates → Extension plugins; the choice persists in `plugin_configs`. The same page shows each plugin's version, what it registered (tools, templates, background loops) and why it failed to start, and edits its config as JSON. Saving a config hot-reloads a running plugin; for a plugin that is off it only stores the config, and the plugin starts with it when switched on. A plugin that fails to start at boot is logged and left off; the bot keeps running.
 
-A complete, tested example lives in [`examples/plugins/chat-notes`](../examples/plugins/chat-notes/index.ts).
+The core ships no feature plugins (only `channel-telegram` and `web-admin`). Runnable examples live in `examples/plugins/`:
+
+| Example | What it shows |
+| --- | --- |
+| [`chat-notes`](../examples/plugins/chat-notes/index.ts) | Scope-bound storage and tools (complete, tested). |
+| `github-watch` | GitHub read-only patrol playbook using a vault PAT. |
+| `http-json-watch` | Read-only HTTP JSON watch playbook. |
+| `web-toolkit` | Safe JSON and timezone tools. |
+| `shell-exec` | `risk: "dangerous"` plugin; see below. |
+
+**Risk tiers.** Every plugin may declare `risk: "safe" | "elevated" | "dangerous"` (the default is `safe`); Web Admin shows it as a badge. A `dangerous` plugin is never loaded unless the operator sets `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true`, and it should also stay default-disabled, restrict its tools to the owner (DM + `system`), and write audit logs. `shell-exec` follows all of this and refuses to run in the Distroless image, which has no shell.
 
 ---
 

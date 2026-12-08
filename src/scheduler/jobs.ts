@@ -50,7 +50,7 @@ export interface JobSchedulerDeps {
  */
 export class JobScheduler implements JobControl {
   private readonly crons = new Map<string, Cron[]>();
-  private readonly running = new Set<string>();
+  private readonly running = new Map<string, AbortController>();
   private readonly now: () => number;
   private started = false;
 
@@ -121,6 +121,12 @@ export class JobScheduler implements JobControl {
     this.unschedule(id);
     await this.releaseCurfew(job);
     return this.deps.repos.jobs.delete(id);
+  }
+
+  /** Stops scheduling a job whose row has already been deleted by chat purge. */
+  detachPurgedJob(id: string): void {
+    this.unschedule(id);
+    this.running.get(id)?.abort();
   }
 
   runNow(id: string): boolean {
@@ -202,13 +208,14 @@ export class JobScheduler implements JobControl {
       this.deps.log.info("previous run still in progress; skipping", { jobId: id });
       return;
     }
-    this.running.add(id);
+    const controller = new AbortController();
+    this.running.set(id, controller);
     const { repos, log } = this.deps;
     try {
       const job = repos.jobs.get(id);
       if (!job || this.blocked(job) || (!job.enabled && action !== "unlock")) return;
       const timeout = job.jobKind === "playbook" ? PLAYBOOK_TIMEOUT_MS : JOB_TIMEOUT_MS;
-      const signal = AbortSignal.any([this.deps.shutdown, AbortSignal.timeout(timeout)]);
+      const signal = AbortSignal.any([this.deps.shutdown, AbortSignal.timeout(timeout), controller.signal]);
       const started = this.now();
       let outcome: JobOutcome | null = null;
       let failure: unknown = null;
@@ -218,6 +225,7 @@ export class JobScheduler implements JobControl {
         if (err instanceof TemplateUnavailableError) return;
         failure = err;
       }
+      if (controller.signal.aborted) return;
       if (outcome) {
         repos.jobs.recordRun(id, started, null);
         log.info("job run finished", { jobId: id, kind: job.jobKind, action, status: outcome.status, detail: outcome.detail });
