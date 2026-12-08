@@ -98,7 +98,7 @@ describe("ReadOnlyHttpClient", () => {
         case "/not-json":
           return new Response("<html>", { headers: { "content-type": "text/html" } });
         case "/forbidden":
-          return json({ message: "Resource not accessible" }, { status: 403, headers: { "x-ratelimit-remaining": "42", "x-ratelimit-reset": "1700000000" } });
+          return json({ message: "Resource not accessible" }, { status: 403, headers: { "x-ratelimit-remaining": "42", "x-ratelimit-reset": "1700000000", "retry-after": "60", "x-accepted-github-permissions": "security_events=read" } });
         case "/pages": {
           const page = Number(u.searchParams.get("page") ?? "1");
           const headers: Record<string, string> = {};
@@ -187,7 +187,7 @@ describe("ReadOnlyHttpClient", () => {
     await expect(http.paginateRest({ url: `${base}/foreign-next` })).rejects.toThrow("跨域");
     const err = await http.paginateRest({ url: `${base}/forbidden` }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConnectorHttpError);
-    expect(err).toMatchObject({ status: 403, rateLimitRemaining: 42, rateLimitReset: 1700000000 });
+    expect(err).toMatchObject({ status: 403, rateLimitRemaining: 42, rateLimitReset: 1700000000, retryAfter: "60", acceptedPermissions: "security_events=read" });
   });
 
   test("graphqlQuery posts verified queries and surfaces errors; paginateGraphql uses cursors", async () => {
@@ -339,7 +339,7 @@ describe("GitHubReadOnlyClient against a mock GitHub API", () => {
 
     const notif = await gh.listNotificationsSince("2026-12-06T01:00:00Z");
     expect(notif).toMatchObject({ ok: false, gap: { area: "notifications", status: 403 } });
-    expect(requests.some((r) => r.url === "/notifications?all=false&since=2026-12-06T01%3A00%3A00Z&per_page=100")).toBe(true);
+    expect(requests.some((r) => r.url === "/notifications?all=false&since=2026-12-06T01%3A00%3A00Z&per_page=50")).toBe(true);
   });
 
   test("network failure becomes a gap, never an empty list", async () => {

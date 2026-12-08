@@ -28,6 +28,7 @@ export interface TemplateFieldView {
   required: boolean;
   hint?: string;
   placeholder?: string;
+  choices?: readonly string[];
   default?: unknown;
   min?: number;
   max?: number;
@@ -71,11 +72,15 @@ function fieldType(prop: JsonProp | undefined, secret: boolean): TemplateFieldTy
   return "text";
 }
 
+function allowed(def: AnyPlaybookDefinition, consumers: string[]): boolean {
+  return def.secretConsumer ? consumers.includes(def.secretConsumer) : consumers.includes(def.id) || consumers.includes("*");
+}
+
 function authorized(def: AnyPlaybookDefinition, vault: TemplateVault | undefined, kind: string): string[] {
   if (!vault?.configured) return [];
   return vault
     .list()
-    .filter((m) => m.allowedPlaybooks.includes(def.id) || m.allowedPlaybooks.includes("*"))
+    .filter((m) => allowed(def, m.allowedPlaybooks))
     .sort((a, b) => Number(b.kind === kind) - Number(a.kind === kind) || a.name.localeCompare(b.name))
     .map((m) => m.name);
 }
@@ -107,6 +112,7 @@ export function describeTemplate(def: AnyPlaybookDefinition, vault: TemplateVaul
       label: meta.label,
       type: fieldType(prop, secret),
       required: required.has(key),
+      ...(meta.choices ? { choices: meta.choices } : {}),
       ...(meta.hint ? { hint: meta.hint } : {}),
       ...(meta.placeholder ? { placeholder: meta.placeholder } : {}),
       ...(prop?.default !== undefined ? { default: prop.default } : {}),
@@ -184,7 +190,7 @@ export function validateTemplateParams(
       const name = String(params[key]);
       const meta = secrets.get(name);
       if (!meta) throw new TemplateError(`凭据「${name}」不存在，请先在${VAULT_LOCATION}保存。`);
-      if (!meta.allowedPlaybooks.includes(def.id) && !meta.allowedPlaybooks.includes("*")) {
+      if (!allowed(def, meta.allowedPlaybooks)) {
         throw new TemplateError(`凭据「${name}」没有授权给 ${def.id}：在${VAULT_LOCATION}更新它的授权模板。`);
       }
     }

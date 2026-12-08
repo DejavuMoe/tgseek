@@ -59,15 +59,26 @@ export interface AclRule {
 export interface Memory {
   id: number; scopeKey: string; fact: string; category: MemoryCategory;
   pinned: boolean; expiresAt: number | null; createdAt: number; updatedAt: number;
+  /** When the nightly consolidation last reviewed or merged it; null = never. */
+  consolidatedAt?: number | null;
+  /** Id of the older memory it absorbed during consolidation. */
+  supersedesId?: number | null;
 }
 export interface Summary {
   chatId: number; threadId: number; summary: string; lastMsgId: number; msgCount: number; updatedAt: number;
 }
 
+export type JobStatus = "scheduled" | "disabled" | "blocked";
 export interface Job {
   id: string; title: string; scopeKey: string; jobKind: string; playbookId: string | null;
   cronExpr: string | null; runAt: number | null; enabled: boolean; targetChatId: number;
-  lastRunAt: number | null; lastError: string | null; failCount: number; nextRunAt: number | null;
+  lastRunAt: number | null; lastError: string | null; failCount: number;
+  /** Null while paused or blocked. */
+  nextRunAt: number | null;
+  params?: Record<string, unknown>;
+  /** `blocked`: still enabled, but the plugin providing its template is off. */
+  effectiveStatus: JobStatus;
+  blockedReason: null | "template_unavailable";
 }
 export interface TaskRun {
   id: string; startedAt: number; finishedAt: number; status: "success" | "failed" | "skipped";
@@ -76,6 +87,8 @@ export interface TaskRun {
 export interface TemplateField {
   key: string; label: string; type: "text" | "url" | "list" | "number" | "boolean" | "secret"; required: boolean;
   hint?: string; placeholder?: string; default?: unknown; min?: number; max?: number;
+  /** Fixed options of a list field, shown as checkboxes. */
+  choices?: string[];
 }
 export interface TemplateSecret {
   param: string; kind: string; label: string; hint: string; optional: boolean; candidates: string[];
@@ -83,10 +96,11 @@ export interface TemplateSecret {
 export interface Playbook {
   id: string; title: string; description: string; defaultCron: string;
   fields: TemplateField[]; secrets: TemplateSecret[]; ready: boolean; missing: string[];
-  /** False for a built-in template that is switched off. */
+  /** Always true: the API lists live (registered) templates only. */
   registered: boolean;
-  /** Name of the extension plugin that provides it. */
-  plugin?: string;
+  /** Id and display name of the plugin that registered it. */
+  pluginId: string;
+  plugin: string;
 }
 export interface PluginContributions { tools: string[]; playbooks: string[]; intervals: number }
 export interface PluginView {

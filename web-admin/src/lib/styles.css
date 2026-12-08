@@ -154,6 +154,7 @@ code, .code {
 .btn.icon { width: var(--h); padding: 0; }
 .btn.icon.sm { width: var(--h-sm); }
 .btn svg { color: currentColor; }
+a.btn { text-decoration: none; }
 .btn-group { display: flex; align-items: center; gap: 8px; }
 .row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
 .row-actions .btn.ghost { height: 26px; padding: 0 8px; font-size: 12.5px; }
@@ -290,9 +291,16 @@ code, .code {
 .section-header p { margin-top: 2px; color: var(--fg-3); font-size: 13.5px; }
 .section-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .toolbar { display: flex; align-items: center; gap: 8px; }
-.toolbar + .card, .toolbar + .list, .toolbar + .form-error { margin-top: 16px; }
+.toolbar + .card, .toolbar + .list, .toolbar + .form-error, .toolbar + .panel-note, .panel-note + .card, .panel-note + .form-error { margin-top: 16px; }
+.panel-note { display: flex; align-items: center; gap: 8px; color: var(--fg-3); font-size: 12.5px; }
 .tabs + .tab-panel { margin-top: 20px; }
 .select.category { width: 132px; flex-shrink: 0; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.chips .badge .mono { font-size: 11.5px; }
+.chip-link { font-size: 12.5px; color: var(--fg-3); text-underline-offset: 3px; }
+.chip-link:hover { color: var(--fg); }
+.band-title { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-weight: 600; color: var(--fg); }
+.table tbody tr.row-muted .cell-title { color: var(--fg-2); }
 .job-target { display: inline-block; max-width: 220px; vertical-align: middle; }
 
 /* ---------- Card ---------- */
@@ -309,7 +317,9 @@ code, .code {
 
 /* ---------- Stats ---------- */
 .stats { display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); }
+.stats.cols-2 { --cols: 2; }
 .stats.cols-4 { --cols: 4; }
+.stats.links .stat-sub { white-space: normal; }
 .stats.cols-5 { --cols: 5; }
 .stats + .stats { border-top: 1px solid var(--border); }
 .stat { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 16px 20px; box-shadow: -1px 0 0 var(--border); text-decoration: none; }

@@ -3,7 +3,7 @@
  * It re-exports `z` so plugins need no runtime dependency of their own.
  */
 import type { z as zod } from "zod";
-import type { PlaybookDefinition } from "../playbooks/types";
+import type { ExtensionPlaybookDefinition as PlaybookDefinition } from "./types";
 import { SDK_API_VERSION, type ExtensionPlugin, type ExtensionPluginDefinition, type ExtensionToolSpec } from "./types";
 
 export { z } from "zod";
@@ -12,8 +12,6 @@ export { PlaybookAbortError } from "../playbooks/types";
 export type {
   CoverageGap,
   PlaybookCollectResult,
-  PlaybookContext,
-  PlaybookDefinition,
   PlaybookRender,
   PlaybookSecretRequirement,
   PlaybookSetup,
@@ -26,6 +24,8 @@ export {
   type AnyExtensionPlugin,
   type ExtensionPlugin,
   type ExtensionPluginDefinition,
+  type ExtensionPlaybookContext as PlaybookContext,
+  type ExtensionPlaybookDefinition as PlaybookDefinition,
   type ExtensionToolContext,
   type ExtensionToolSpec,
   type LogFields,

@@ -36,6 +36,7 @@
       .sort((a, b) => Number(b.pinned) - Number(a.pinned)),
   );
   const noun = scope === "global" ? "规则" : "记忆";
+  const tidied = $derived(memories.filter((m) => m.consolidatedAt || m.supersedesId).length);
 
   async function togglePin(memory: Memory) {
     try {
@@ -67,6 +68,10 @@
   <button class="btn primary sm" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />添加{noun}</button>
 </div>
 
+{#if tidied}
+  <p class="panel-note"><Icon name="layers" size={14} />{tidied} 条{noun}经过每晚自动整理（去重、合并相近条目）。{#if scope !== "global"}最近对话的脉络见“滚动摘要”。{/if}</p>
+{/if}
+
 {#if error}<p class="form-error">{error}</p>{/if}
 
 <div class="card list-card">
@@ -83,6 +88,9 @@
             <div class="list-meta">
               <Badge>{CATEGORY_LABELS[memory.category] ?? memory.category}</Badge>
               {#if memory.pinned}<Badge tone="accent">置顶</Badge>{/if}
+              {#if memory.supersedesId}<Badge tone="ok" title={"每日整理时吸收了旧记忆 #" + memory.supersedesId + "，内容已合并"}><Icon name="layers" size={12} />合并自旧记忆 #{memory.supersedesId}</Badge>
+              {/if}
+              {#if memory.consolidatedAt}<Badge title={"每日整理于 " + datetime(memory.consolidatedAt) + " 复核过这条" + noun}><Icon name="check" size={12} />已自动整理</Badge>{/if}
               {#if memory.expiresAt}<Badge tone={expired ? "warn" : "neutral"}>{expired ? "已过期" : "到期 " + datetime(memory.expiresAt)}</Badge>{/if}
               <span class="tnum">#{memory.id}</span>
               <span class="tnum">{datetime(memory.updatedAt || memory.createdAt)}</span>

@@ -32,6 +32,7 @@ export interface PluginDefinition<TConfig = unknown> {
   contributions?(): PluginContributions;
   /** Mounted by `PluginManager.startDefaults()`. */
   defaultEnabled: boolean;
+  templateIds?: readonly string[];
   /** Validates and fills defaults of the plugin config before every mount. */
   configSchema: z.ZodType<TConfig>;
   /** Services the plugin needs; the plugin stays pending until all are provided. */
@@ -93,6 +94,7 @@ export class PluginManager {
   /** Adds a definition to the manifest (not mounted). */
   define(def: AnyPluginDefinition): void {
     if (this.entries.has(def.id)) throw new Error(`duplicate plugin id: ${def.id}`);
+    for (const id of def.templateIds ?? []) this.ctx.playbooks?.reserve(id, def.id);
     this.entries.set(def.id, { def, enabled: false, seq: 0 });
   }
 
@@ -100,7 +102,7 @@ export class PluginManager {
     return this.entries.has(id);
   }
 
-  /** Validated current config of an enabled plugin. */
+  /** Last validated configuration, including settings saved while disabled. */
   configOf(id: string): unknown {
     return this.entry(id).config;
   }
@@ -119,7 +121,7 @@ export class PluginManager {
     return this.locked(id, async () => {
       const e = this.entry(id);
       if (e.enabled) return this.statusOf(e);
-      await this.mount(e, this.parse(e, config));
+      await this.mount(e, this.parse(e, config ?? e.config));
       return this.statusOf(e);
     });
   }
@@ -141,8 +143,19 @@ export class PluginManager {
     return this.locked(id, async () => {
       const e = this.entry(id);
       const parsed = this.parse(e, config ?? e.config);
+      if (!e.enabled) {
+        e.config = parsed;
+        delete e.error;
+        return this.statusOf(e);
+      }
+      const previous = e.config;
       await this.unmount(e);
-      await this.mount(e, parsed);
+      try {
+        await this.mount(e, parsed);
+      } catch (err) {
+        await this.mount(e, previous);
+        throw err;
+      }
       return this.statusOf(e);
     });
   }
@@ -189,7 +202,11 @@ export class PluginManager {
       description: e.def.description,
       kind: e.def.kind ?? "builtin",
       ...(e.def.version ? { version: e.def.version } : {}),
-      ...(e.def.contributions ? { contributes: e.def.contributions() } : {}),
+      contributes: {
+        tools: [], intervals: 0,
+        ...(e.enabled ? e.def.contributions?.() : {}),
+        playbooks: this.ctx.playbooks?.list().filter((p) => p.pluginId === e.def.id).map((p) => p.id) ?? [],
+      },
       enabled: e.enabled,
       active: e.fiber?.state === FIBER_ACTIVE,
       ...(e.error ? { error: e.error } : {}),
@@ -211,8 +228,14 @@ export class PluginManager {
     const component = {
       name: def.id,
       inject: def.inject ?? [],
-      apply: (ctx: Context, cfg: unknown) => def.apply(ctx, cfg),
+      apply: async (ctx: Context, cfg: unknown) => {
+        const registry = this.ctx.playbooks;
+        registry?.setAvailable(def.id, false);
+        await def.apply(ctx, cfg);
+        registry?.setAvailable(def.id, true);
+      },
     };
+    const previous = e.config;
     const fiber = this.ctx.use(component, config);
     e.fiber = fiber;
     e.config = config;
@@ -224,6 +247,7 @@ export class PluginManager {
       e.error = errorText(err);
       this.log?.error("plugin failed to start", { plugin: def.id, err });
       await this.unmount(e);
+      e.config = previous;
       throw err;
     }
     delete e.error;
@@ -235,6 +259,7 @@ export class PluginManager {
     e.enabled = false;
     e.fiber = undefined;
     if (!fiber) return;
+    await this.ctx.playbooks?.drain(e.def.id);
     await fiber.dispose();
     this.log?.info("plugin disabled", { plugin: e.def.id });
   }

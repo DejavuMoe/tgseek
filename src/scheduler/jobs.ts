@@ -1,6 +1,7 @@
 import { Cron } from "croner";
 import { escapeHtml } from "../bot/format";
 import type { TelegramActionPort } from "../bot/action-port";
+import { PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import type { Repos } from "../db/repo";
 import type { JobPatch, NewJob, ScheduledJob } from "../db/repo/jobs";
 import type { Logger } from "../logger";
@@ -30,6 +31,7 @@ export interface JobControl {
 
 export interface JobSchedulerDeps {
   repos: Repos;
+  playbooks?: PlaybookRegistry;
   runner: Pick<JobRunner, "run">;
   port: Pick<TelegramActionPort, "sendHtml">;
   tasks: TaskTracker;
@@ -56,7 +58,13 @@ export class JobScheduler implements JobControl {
     this.now = deps.now ?? Date.now;
   }
 
+  private unsubscribe?: () => void;
+
   start(): void {
+    if (this.started) return;
+    this.unsubscribe = this.deps.playbooks?.onChange((id) => {
+      for (const job of this.deps.repos.jobs.listEnabled()) if (job.playbookId === id) this.schedule(job);
+    });
     this.started = true;
     const jobs = this.deps.repos.jobs.listEnabled();
     for (const job of jobs) this.schedule(job);
@@ -65,6 +73,7 @@ export class JobScheduler implements JobControl {
 
   stop(): void {
     this.started = false;
+    this.unsubscribe?.();
     for (const id of [...this.crons.keys()]) this.unschedule(id);
   }
 
@@ -86,7 +95,8 @@ export class JobScheduler implements JobControl {
       await this.releaseCurfew(before);
     }
     const after = this.deps.repos.jobs.update(id, moved && patch.state === undefined ? { ...patch, state: {} } : patch);
-    if (after) this.schedule(after);
+    const paramsOnly = before.jobKind === "playbook" && patch.params !== undefined && Object.keys(patch).length === 1;
+    if (after && !paramsOnly) this.schedule(after);
     return after;
   }
 
@@ -115,7 +125,7 @@ export class JobScheduler implements JobControl {
 
   runNow(id: string): boolean {
     const job = this.deps.repos.jobs.get(id);
-    if (!job) return false;
+    if (!job?.enabled || this.blocked(job)) return false;
     this.fire(id, job.jobKind === "mod_curfew" ? "reconcile" : undefined);
     return true;
   }
@@ -129,9 +139,13 @@ export class JobScheduler implements JobControl {
 
   // ---- scheduling -------------------------------------------------------------
 
+  private blocked(job: ScheduledJob): boolean {
+    return job.jobKind === "playbook" && this.deps.playbooks !== undefined && !this.deps.playbooks.has(job.playbookId ?? "");
+  }
+
   private schedule(job: ScheduledJob): void {
     this.unschedule(job.id);
-    if (!this.started || !job.enabled) return;
+    if (!this.started || !job.enabled || this.blocked(job)) return;
     const opts = { ...CRON_OPTIONS, timezone: this.deps.timeZone, catch: true };
     const crons: Cron[] = [];
     try {
@@ -192,7 +206,7 @@ export class JobScheduler implements JobControl {
     const { repos, log } = this.deps;
     try {
       const job = repos.jobs.get(id);
-      if (!job || (!job.enabled && action !== "unlock")) return;
+      if (!job || this.blocked(job) || (!job.enabled && action !== "unlock")) return;
       const timeout = job.jobKind === "playbook" ? PLAYBOOK_TIMEOUT_MS : JOB_TIMEOUT_MS;
       const signal = AbortSignal.any([this.deps.shutdown, AbortSignal.timeout(timeout)]);
       const started = this.now();
@@ -201,6 +215,7 @@ export class JobScheduler implements JobControl {
       try {
         outcome = await this.deps.runner.run(job, { signal, action });
       } catch (err) {
+        if (err instanceof TemplateUnavailableError) return;
         failure = err;
       }
       if (outcome) {

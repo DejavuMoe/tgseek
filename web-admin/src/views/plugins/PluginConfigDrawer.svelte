@@ -1,6 +1,7 @@
 <script lang="ts">
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import type { PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -9,6 +10,8 @@
     plugin: PluginView; onclose: () => void; onsaved: (next: PluginView) => void;
   } = $props();
 
+  // Snapshot at open time: the drawer edits this copy, the list keeps the live state.
+  const wasEnabled = plugin.enabled;
   let text = $state(JSON.stringify(plugin.config ?? {}, null, 2));
   let busy = $state(false);
   let error = $state("");
@@ -32,7 +35,7 @@
     busy = true;
     try {
       const next = await api<PluginView>("plugins/" + enc(plugin.id) + "/config", "PUT", { config });
-      toast((plugin.enabled ? "已保存并重启 " : "已保存并开启 ") + plugin.name);
+      toast(wasEnabled ? "已保存，" + plugin.name + " 已用新配置热重载" : "已保存 " + plugin.name + " 的配置，插件保持停用");
       onsaved(next);
     } catch (err) {
       error = errorText(err);
@@ -42,8 +45,11 @@
   }
 </script>
 
-<Drawer title={"配置 " + plugin.name} subtitle={plugin.enabled ? "保存后插件会用新配置重启" : "保存后插件会用这份配置开启"} {onclose}>
+<Drawer title={"配置 " + plugin.name} subtitle={wasEnabled ? "保存后插件会用新配置热重载，无需重启服务" : "插件已停用：可以先改好配置，保存不会启用它"} {onclose}>
   <form id="plugin-config-form" class="form" onsubmit={save}>
+    {#if !wasEnabled}
+      <Notice>配置会被保存，插件保持停用。之后打开开关时，插件会直接用这份配置启动。</Notice>
+    {/if}
     <Field label="配置" hint="JSON 格式。没写的项使用插件的默认值。不要在这里放 Token，请存进凭据保险箱并授权给这个插件。">
       <textarea class="textarea mono" rows="12" bind:value={text} spellcheck="false" aria-label={"配置 " + plugin.name}></textarea>
     </Field>
@@ -51,6 +57,6 @@
   </form>
   {#snippet footer()}
     <button class="btn" type="button" onclick={onclose}>取消</button>
-    <button class="btn primary" type="submit" form="plugin-config-form" disabled={busy}>{busy ? "保存中…" : plugin.enabled ? "保存并重启" : "保存并开启"}</button>
+    <button class="btn primary" type="submit" form="plugin-config-form" disabled={busy}>{busy ? "保存中…" : wasEnabled ? "保存并热重载" : "仅保存配置"}</button>
   {/snippet}
 </Drawer>

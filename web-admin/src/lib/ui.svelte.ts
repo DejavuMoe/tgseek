@@ -49,11 +49,14 @@ export function applyTheme(pref: ThemePref): void {
   } catch { /* storage unavailable */ }
 }
 
-export const ROUTES = ["status", "models", "memory", "automation", "system"] as const;
+export const ROUTES = ["status", "models", "memory", "automation", "plugins", "system"] as const;
 export type Route = (typeof ROUTES)[number];
 
 function parseRoute(): Route {
-  const name = location.hash.replace(/^#\/?/, "").split("/")[0] ?? "";
+  const path = location.hash.replace(/^#\/?/, "");
+  // Templates used to be a tab of Automation; old links land on their new page.
+  if (path.startsWith("automation/templates")) return "plugins";
+  const name = path.split("/")[0] ?? "";
   return (ROUTES as readonly string[]).includes(name) ? (name as Route) : "status";
 }
 

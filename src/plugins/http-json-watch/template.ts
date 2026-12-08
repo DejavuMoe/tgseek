@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { SECRET_NAME_RE, SecretVaultError } from "../secrets/vault";
-import { formatLocal } from "../util/time";
-import { PlaybookAbortError, type PlaybookContext, type PlaybookDefinition } from "./types";
-import { mdText } from "./util";
+import { SECRET_NAME_RE, SecretVaultError } from "../../secrets/vault";
+import { formatLocal } from "../../util/time";
+import { PlaybookAbortError, type PlaybookContext, type PlaybookDefinition } from "../../playbooks/types";
+import { mdText } from "../../playbooks/util";
 
 /**
  * `http-json-watch` (§12.3.4): a declarative read-only JSON API monitor
@@ -150,7 +150,9 @@ async function collect(ctx: PlaybookContext<HttpJsonWatchParams>, prev: HttpJson
         .map(([field, after]) => ({ field, before: old.fields[field] ?? "∅", after }));
       if (diffs.length) changed.push({ id, snap, diffs });
     }
-    for (const [id, snap] of Object.entries(before)) if (!items[id]) removed.push({ id, snap });
+    if (list.length <= params.maxItems) {
+      for (const [id, snap] of Object.entries(before)) if (!items[id]) removed.push({ id, snap });
+    }
   }
   const collected: HttpJsonWatchCollected = {
     firstRun: before === null,
@@ -216,10 +218,14 @@ function render(
   };
   const name = mdText(params.title ?? shownUrl(params.url), 80);
   const count = c.added.length + c.changed.length + c.removed.length;
-  if (!c.firstRun && count === 0) {
+  if (!c.truncated && !c.firstRun && count === 0) {
     return { outcome: "skipped" as const, summary: `没有变化（${Object.keys(c.items).length} 条）`, nextState };
   }
   const lines: string[] = [];
+  if (c.truncated) {
+    lines.push(`# 📡 ${name}：部分结果`, `共 ${c.total} 条，超过 ${params.maxItems} 条上限。基线未更新。`);
+    return { outcome: "deliver" as const, markdown: lines.join("\n"), summary: "接口结果被截断，基线未更新", nextState };
+  }
   if (c.firstRun) {
     lines.push(`# 📡 ${name}：已建立监控基线`);
     lines.push(`${formatLocal(now, timeZone)} · 来源：\`${mdText(shownUrl(params.url), 120)}\``);
