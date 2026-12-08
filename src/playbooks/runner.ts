@@ -21,7 +21,9 @@ import {
 export const PLAYBOOK_COLLAPSE_AFTER_ROWS = 20;
 
 export interface PlaybookRunnerDeps {
-  registry: Pick<PlaybookRegistry, "get">;
+  /** The preview runner supplies isolated delivery and history sinks. */
+  dryRun?: boolean;
+  registry: Pick<PlaybookRegistry, "use">;
   taskStates: Pick<TaskStatesRepo, "getState" | "commitSuccess" | "recordFailure" | "recordSkipped">;
   port: Pick<TelegramActionPort, "sendRichMarkdown" | "sendHtml" | "sendDocumentBuffer">;
   llm: LlmClient;
@@ -57,21 +59,26 @@ export class PlaybookRunner {
   }
 
   async run(job: ScheduledJob, opts: { signal?: AbortSignal } = {}): Promise<PlaybookRunResult> {
+    return this.deps.registry.use(job.playbookId ?? "", (def) => this.execute(job, def, opts));
+  }
+
+  private async execute(job: ScheduledJob, def: AnyPlaybookDefinition, opts: { signal?: AbortSignal }): Promise<PlaybookRunResult> {
     const startedAt = this.now();
-    const { registry, taskStates, log } = this.deps;
-    const def = job.playbookId ? registry.get(job.playbookId) : undefined;
-    const title = job.title || def?.title || job.playbookId || "Playbook";
+    const { taskStates, log } = this.deps;
+    const title = job.title || def.title;
     const stored = taskStates.getState(job.id);
     const lastSuccessfulRunAt = stored?.lastSuccessfulRunAt ?? null;
     const fail = (reason: string, gaps: CoverageGap[] = []) =>
       this.fail(job, title, startedAt, lastSuccessfulRunAt, reason, gaps);
 
-    if (!def) return fail(`找不到 Playbook：${job.playbookId ?? "（未设置）"}`);
     const params = def.paramsSchema.safeParse(job.params);
     if (!params.success) {
       return fail(`任务参数无效：${params.error.issues.slice(0, 4).map((i) => `${i.path.join(".") || "(参数)"}: ${i.message}`).join("; ")}`);
     }
 
+    if (job.createdBy !== this.deps.ownerId && def.secretParams?.some((key) => params.data[key] !== undefined)) {
+      return fail("只有主人创建的任务可以使用凭据。");
+    }
     const gaps: CoverageGap[] = [];
     let prevState: unknown = null;
     if (stored && stored.playbookId === def.id && stored.schemaVersion === def.schemaVersion) {
@@ -90,6 +97,7 @@ export class PlaybookRunner {
       llm: this.deps.llm,
       http: this.deps.http,
       ...(this.deps.vault ? { vault: this.deps.vault } : {}),
+      dryRun: this.deps.dryRun,
       byOwner: job.createdBy === this.deps.ownerId,
       timeZone: this.deps.timeZone,
       lastSuccessfulRunAt: prevState === null ? null : lastSuccessfulRunAt,
@@ -100,11 +108,13 @@ export class PlaybookRunner {
     };
 
     let rendered;
+    const stateGaps = gaps.length;
     try {
       const { collected, coverageGaps } = await def.collect(ctx, prevState);
       gaps.push(...coverageGaps);
       const analysis = def.analyze ? await def.analyze(ctx, collected, prevState) : undefined;
-      rendered = await def.render(ctx, { collected, analysis, prevState, coverageGaps: gaps });
+      opts.signal?.throwIfAborted();
+      rendered = await def.render(ctx, { collected, analysis, prevState, coverageGaps: [...gaps] });
     } catch (err) {
       if (opts.signal?.aborted && !(err instanceof PlaybookAbortError)) {
         return fail(`执行被中止：${errorText(opts.signal.reason ?? err)}`, gaps);
@@ -113,6 +123,8 @@ export class PlaybookRunner {
       return fail(errorText(err), [...gaps, ...(err instanceof PlaybookAbortError ? err.coverageGaps : [])]);
     }
 
+    const incomplete = gaps.length > stateGaps;
+    if (rendered.outcome === "skipped" && incomplete) return fail(gaps[stateGaps]!.reason, gaps);
     if (rendered.outcome === "skipped") {
       taskStates.recordSkipped({ jobId: job.id, startedAt, finishedAt: this.now(), summary: rendered.summary, coverageGaps: gaps });
       return { status: "skipped", summary: rendered.summary, coverageGaps: gaps, messageIds: [] };
@@ -140,6 +152,11 @@ export class PlaybookRunner {
       return { status: "failed", summary: reason, coverageGaps: gaps, messageIds: [], error: reason };
     }
 
+    if (incomplete || opts.signal?.aborted) {
+      const reason = gaps[stateGaps]?.reason ?? "执行被中止";
+      taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: rendered.summary, coverageGaps: gaps, error: reason });
+      return { status: "failed", summary: rendered.summary, coverageGaps: gaps, messageIds, error: reason };
+    }
     taskStates.commitSuccess({
       jobId: job.id,
       playbookId: def.id,

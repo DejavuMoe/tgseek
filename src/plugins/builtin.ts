@@ -6,11 +6,13 @@
  */
 import type { AnyPluginDefinition } from "../kernel/plugin-manager";
 import { channelTelegram } from "./channel-telegram";
-import { playbooksBuiltin } from "./playbooks";
+import { githubWatchPlugin } from "./github-watch";
+import { httpJsonWatchPlugin } from "./http-json-watch";
 import { webAdminPlugin } from "./web-admin";
 
+export const WATCH_PROVIDERS: readonly AnyPluginDefinition[] = [githubWatchPlugin, httpJsonWatchPlugin];
+export const CORE_PLUGINS = [channelTelegram, webAdminPlugin] as const;
+
 export const BUILTIN_PLUGINS: readonly AnyPluginDefinition[] = Object.freeze([
-  playbooksBuiltin,
-  channelTelegram,
-  webAdminPlugin,
+  ...WATCH_PROVIDERS, ...CORE_PLUGINS,
 ]);

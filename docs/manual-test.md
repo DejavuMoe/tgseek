@@ -189,7 +189,7 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | 15.1 | Configure `SECRET_ENCRYPTION_KEY` in `.env`, then in Owner DM save a read-only GitHub PAT scoped to `github-security-watch` | Stored encrypted in SQLite; `sys_secret_manage list` shows metadata only; ⚠️ plaintext never appears in logs, DB, or replies |
 | 15.2 | Create a `github-security-watch` playbook job and trigger it now | Delivers full paginated Star delta table, coverage gaps (if any), and Dependabot triage; bottom buttons (*Export Markdown* / *Re-run*) verify RBAC on click |
 | 15.2a | With no GitHub credential stored, tell the bot "enable the GitHub daily patrol" | Bot calls `job_manage action=templates`, explains it is a template, and points to Web Admin → System → Secrets Vault (kind `github_pat`); it never asks for the token in chat |
-| 15.2b | Save one `github_pat` credential authorized for `github-security-watch`, then in Web Admin → Automation → Task templates click *Create job* | Template shows "可创建"; the form preselects the credential and `0 9 * * *`; the job appears under Scheduled jobs |
+| 15.2b | Save one `github_pat` credential authorized for `github-security-watch`, then in Web Admin → Plugins & Templates → Available templates click *创建任务* | Template shows "可以创建"; the form preselects the credential and `0 9 * * *`, and `checks` is a checkbox list; the job appears under Automation as "已调度" |
 | 15.3 | Trigger a run with an invalid token or unreachable upstream | Records failed `task_runs` row, sends concise failure notice, and **preserves** the previous `task_states` baseline |
 
 ---
@@ -200,9 +200,10 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | --- | --- | --- |
 | 16.1 | Chat >40 messages in a group | L1 `RollingSummaryService` writes a rolling summary to `chat_summaries` in the background |
 | 16.2 | Start with `ADMIN_WEB_ENABLED=true`, `ADMIN_WEB_BIND=0.0.0.0`, `ADMIN_WEB_TRUST_PROXY_BIND=false` | ⚠️ Refuses to bind non-loopback address without explicit opt-in |
-| 16.3 | Enable with `ADMIN_WEB_TRUST_PROXY_BIND=true`, `ADMIN_AUTH_TOKEN`, and Compose `127.0.0.1:8787:8787` | Login works via loopback/reverse proxy; 5 bad passwords lock out IP for 15 minutes; all 5 sections (Status, Models & Catalog, Chats & Memory, Automation & dry-run, System & Write-Only Vault) function without external CDN requests |
-| 16.4 | Toggle a non-critical plugin (e.g. `playbooks-builtin`) off and back on in Web Admin | Persists in `plugin_configs` and cleanly disposes/re-registers tools without restarting the container |
-| 16.5 | In Web Admin → Automation → Task templates, switch off `http-json-watch` | The template stays in the list, marked as switched off, and can be switched back on |
+| 16.3 | Enable with `ADMIN_WEB_TRUST_PROXY_BIND=true`, `ADMIN_AUTH_TOKEN`, and Compose `127.0.0.1:8787:8787` | Login works via loopback/reverse proxy; 5 bad passwords lock out IP for 15 minutes; all 6 sections (Status, Models & Catalog, Chats & Memory, Automation & dry-run, Plugins & Templates, System & Write-Only Vault) function without external CDN requests |
+| 16.4 | Toggle a non-critical provider plugin (e.g. `github-watch` or `http-json-watch`) off and back on in Web Admin | Persists in `plugin_configs` and cleanly disposes/re-registers its tools and templates without restarting the container (`playbooks-builtin` only appears as a legacy upgrade fallback and is not toggled here) |
+| 16.5 | In Web Admin → Plugins & Templates, switch off the `http-json-watch` plugin while a job uses its template | Confirmation names the affected jobs; the template leaves Available templates; under Automation the job shows "插件未启用" (blocked), with Run/Preview/Edit disabled; switching the plugin back on restores the template and schedule, with run history intact |
+| 16.5b | Under Automation, click *编辑参数* on a GitHub patrol job, tick another check and pick a credential (or clear it), then save | `PATCH /api/jobs/:id` succeeds; job id, schedule, target and run history are unchanged; the next preview uses the new params |
 
 ---
 
@@ -212,7 +213,7 @@ Copy `examples/plugins/chat-notes` to `plugins/chat-notes`, add it to `plugins/i
 
 | # | Action | Expected Result |
 | --- | --- | --- |
-| 17.1 | Open Web Admin → System → Extension plugins | "群笔记 `chat-notes` v1.0.0" is listed and switched off; the bot started normally |
+| 17.1 | Open Web Admin → Plugins & Templates → Extension plugins | "群笔记 `chat-notes` v1.0.0" is listed and switched off; the bot started normally |
 | 17.2 | Switch it on, then in a group ask the bot to note "周五 20:00 开会" and later "我们记了哪些笔记？" | The row lists the tools `notes_add`, `notes_list`, `notes_clear`; the bot saves the note and lists it |
 | 17.3 | Ask "我们记了哪些笔记？" in a second group | ⚠️ Notes from the first group never appear (storage is bound to each chat) |
 | 17.4 | As a member without `mod`, ask the bot to clear the notes; then ask as a moderator | ⚠️ The member cannot clear them; the moderator can |

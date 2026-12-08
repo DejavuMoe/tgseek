@@ -14,12 +14,12 @@ tgseek is a single compiled binary in a shell-less container. A plugin is TypeSc
 | Capability | API | Boundary |
 | --- | --- | --- |
 | Add tools the model can call | `api.tool(spec)` | Registered in the core `ToolExecutor`: capability (`anyOf`) and scope checks, trusted chat context, argument validation, privacy scrubbing and audit logs apply unchanged. |
-| Add task templates (playbooks) | `api.playbook(def)` | Same `PlaybookDefinition` contract and runner as `github-security-watch`: read-only collection, optional LLM analysis, atomic state commit. Shows up under Automation → Task templates, labeled with the plugin. |
+| Add task templates (playbooks) | `api.playbook(def)` | Same `PlaybookDefinition` contract and runner as `github-security-watch`: read-only collection, optional LLM analysis, atomic state commit. Shows up under Plugins & Templates → Available templates, grouped under the plugin. |
 | Run background work | `api.every(ms, fn)` | At least 60 s apart, never overlapping, drained on shutdown, stopped when the plugin is disabled. |
 | Keep state | `api.storage`, `ctx.storage` | SQLite `plugin_kv`, namespaced per plugin. Tool storage is also bound to the **current chat scope**, so one group cannot read another group's data. |
 | Read from the web | `api.http`, `ctx.http` | The core read-only connector: `GET`/`HEAD` and GraphQL queries only, SSRF-checked, byte-capped, fails closed through `WEB_PROXY`. |
 | Use stored credentials | `http` option `auth: { secret }` | The vault decrypts inside the SDK and only puts the value into a request header. Plugin code never receives the plaintext. The owner must tick the plugin for that secret in Web Admin → System → Secrets vault (stored as `plugin:<id>`). |
-| Be configured | `config` (zod schema) | Validated on every mount; editable as JSON in Web Admin → System → Extension plugins. Never put secrets in config. |
+| Be configured | `config` (zod schema) | Validated on every mount; editable as JSON in Web Admin → Plugins & Templates, even while the plugin is off. Never put secrets in config. |
 
 What a plugin **cannot** do: run shell commands, read or write files, open sockets or call `fetch` directly, load code at runtime, add npm dependencies, send Telegram messages outside a tool result or a playbook report, or reach the database, the Telegram bot or the LLM registry directly.
 
@@ -67,7 +67,7 @@ import chatNotes from "./chat-notes";
 export const EXTENSION_PLUGINS = [chatNotes];
 ```
 
-Then build as usual: `pnpm run typecheck && pnpm test && pnpm run build`. Extension plugins start **disabled** unless they set `defaultEnabled: true`. Turn them on in Web Admin → System → Extension plugins; the choice persists in `plugin_configs`. The same page shows each plugin's version, what it registered (tools, templates, background loops) and why it failed to start, and edits its config as JSON. Saving a config restarts the plugin, or starts it if it was off. A plugin that fails to start at boot is logged and left off; the bot keeps running.
+Then build as usual: `pnpm run typecheck && pnpm test && pnpm run build`. Extension plugins start **disabled** unless they set `defaultEnabled: true`. Turn them on in Web Admin → Plugins & Templates → Extension plugins; the choice persists in `plugin_configs`. The same page shows each plugin's version, what it registered (tools, templates, background loops) and why it failed to start, and edits its config as JSON. Saving a config hot-reloads a running plugin; for a plugin that is off it only stores the config, and the plugin starts with it when switched on. A plugin that fails to start at boot is logged and left off; the bot keeps running.
 
 A complete, tested example lives in [`examples/plugins/chat-notes`](../examples/plugins/chat-notes/index.ts).
 

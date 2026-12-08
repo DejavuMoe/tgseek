@@ -4,7 +4,7 @@
  * database, the Telegram bot, the LLM registry or raw network access.
  */
 import type { z } from "zod";
-import type { AnyPlaybookDefinition } from "../playbooks/types";
+import type { PlaybookDefinition as InternalDefinition, PlaybookContext as InternalContext } from "../playbooks/types";
 import type { Capability, ScopeType } from "../scope";
 
 /** Version of the SDK surface; bumped on breaking changes to these types. */
@@ -100,6 +100,14 @@ export interface ExtensionToolSpec<S extends z.ZodObject = z.ZodObject> {
   execute(args: z.output<S>, ctx: ExtensionToolContext): Promise<unknown>;
 }
 
+export interface ExtensionPlaybookContext<P = unknown> extends Pick<InternalContext<P>, "params" | "now" | "signal" | "timeZone" | "lastSuccessfulRunAt" | "addGap"> {
+  storage: PluginStorage;
+  http: PluginHttp;
+}
+
+export type ExtensionPlaybookDefinition<P = unknown, S = unknown, C = unknown, A = unknown> =
+  Omit<InternalDefinition<P, S, C, A, ExtensionPlaybookContext<P>>, "secretConsumer">;
+
 export interface PluginApi<C = unknown> {
   readonly id: string;
   /** Validated config (defaults applied). */
@@ -112,7 +120,7 @@ export interface PluginApi<C = unknown> {
   /** Read-only HTTP acting on the owner's behalf. */
   readonly http: PluginHttp;
   tool<S extends z.ZodObject>(spec: ExtensionToolSpec<S>): void;
-  playbook(def: AnyPlaybookDefinition): void;
+  playbook<P, S, T, A>(def: ExtensionPlaybookDefinition<P, S, T, A>): void;
   /** Runs `fn` every `ms` (≥ 60 000) without overlap; the signal aborts when the plugin stops. */
   every(ms: number, fn: (signal: AbortSignal) => unknown, options?: { immediate?: boolean }): void;
   /** Extra cleanup when the plugin is disabled, reloaded or the process stops. */

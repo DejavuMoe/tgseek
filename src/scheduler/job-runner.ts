@@ -19,7 +19,7 @@ import {
 } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import type { Logger } from "../logger";
-import type { PlaybookRegistry } from "../playbooks/types";
+import { type PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import type { PlaybookRunner } from "../playbooks/runner";
 import { type Capability, scopeFromKey } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
@@ -388,6 +388,7 @@ export class JobRunner {
 
   private async runPlaybook(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     const runner = this.deps.playbooks;
+    if (this.deps.playbookRegistry && !this.deps.playbookRegistry.get(job.playbookId ?? "")) throw new TemplateUnavailableError();
     if (!runner) throw new JobPermanentError("Playbook 引擎未启用");
     const isOwner = job.createdBy === this.deps.ownerId;
     if (!isOwner) {

@@ -19,7 +19,7 @@ import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
-import { createPluginManager } from "./plugins";
+import { createPluginManager, initialPluginSettings } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
@@ -160,6 +160,7 @@ async function main(): Promise<void> {
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), () => identity.id);
   const scheduler = new JobScheduler({
     repos,
+    playbooks,
     // Resolved lazily: the runner needs `services`, which needs the scheduler.
     runner: { run: (job, opts) => jobRunner.run(job, opts) },
     port,
@@ -341,17 +342,11 @@ async function main(): Promise<void> {
   try {
     const savedPlugins = new Map(repos.plugins.list().map((p) => [p.pluginId, p]));
     for (const def of plugins.definitions()) {
-      const saved = savedPlugins.get(def.id);
-      const shouldRun =
-        def.id === "web-admin"
-          ? config.adminWeb.enabled && (saved ? saved.enabled : true)
-          : saved
-            ? saved.enabled
-            : def.defaultEnabled;
-      if (!shouldRun) continue;
-      // A broken extension plugin is logged and shown in the Web Admin; the bot keeps running.
-      if (def.kind === "extension") await plugins.enable(def.id, saved?.config).catch(() => undefined);
-      else await plugins.enable(def.id, saved?.config);
+      const saved = initialPluginSettings(def, savedPlugins);
+      const enabled = def.id === "web-admin" ? config.adminWeb.enabled && (savedPlugins.get(def.id)?.enabled ?? true) : saved.enabled;
+      if (!enabled) continue;
+      if (def.kind === "extension" || def.templateIds) await plugins.enable(def.id, saved.config).catch(() => undefined);
+      else await plugins.enable(def.id, saved.config);
     }
   } catch {
     // Already logged by the plugin manager ("polling stopped with an error" / "plugin failed to start").

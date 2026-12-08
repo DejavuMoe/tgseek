@@ -130,7 +130,7 @@ const Schema = z.object({
     .trim()
     .max(64)
     .optional()
-    .describe("playbook 必填：任务模板 id（用 action=templates 查看，如 github-security-watch、http-json-watch）；创建后不能修改"),
+    .describe("playbook 必填：任务模板 id（用 action=templates 查看）；创建后不能修改"),
   playbookParams: z
     .record(z.string(), z.unknown())
     .optional()
@@ -217,9 +217,9 @@ function findPlaybook(ctx: ToolContext, id: string | null | undefined): AnyPlayb
 }
 
 /** Validates a playbook's params; binding a vault secret is owner-only and the secret must allow this playbook. */
-function playbookParams(ctx: ToolContext, def: AnyPlaybookDefinition, raw: Record<string, unknown>): Record<string, unknown> {
+function playbookParams(ctx: ToolContext, def: AnyPlaybookDefinition, raw: Record<string, unknown>, isOwner = ctx.caller.isOwner): Record<string, unknown> {
   try {
-    return validateTemplateParams(def, raw, { isOwner: ctx.caller.isOwner, vault: ctx.services.secrets });
+    return validateTemplateParams(def, raw, { isOwner, vault: ctx.services.secrets });
   } catch (err) {
     if (err instanceof TemplateError) throw new ToolError(err.message);
     throw err;
@@ -229,7 +229,7 @@ function playbookParams(ctx: ToolContext, def: AnyPlaybookDefinition, raw: Recor
 /** Templates the caller can create jobs from; credential names are owner-only. */
 function listTemplates(ctx: ToolContext) {
   const registry = ctx.services.playbooks;
-  if (!registry) throw new ToolError("任务模板模块（playbooks-builtin）未启用。");
+  if (!registry) throw new ToolError("任务模板服务未启用。");
   const owner = ctx.caller.isOwner;
   const templates = registry.list().map((def) => {
     const view = describeTemplate(def, ctx.services.secrets);
@@ -238,7 +238,7 @@ function listTemplates(ctx: ToolContext) {
       title: view.title,
       description: view.description,
       defaultCron: view.defaultCron,
-      fields: view.fields.map(({ key, label, type, required, hint }) => ({ key, label, type, required, ...(hint ? { hint } : {}) })),
+      fields: view.fields.map(({ key, label, type, required, hint, choices }) => ({ key, label, type, required, choices, ...(hint ? { hint } : {}) })),
       credentials: view.secrets.map((s) => ({
         param: s.param,
         label: s.label,
@@ -505,7 +505,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
         if (v === null) delete merged[k];
         else merged[k] = v;
       }
-      patch.params = playbookParams(ctx, def, merged);
+      patch.params = playbookParams(ctx, def, merged, ctx.caller.isOwner && job.createdBy === ctx.services.ownerId);
       changed.push(`Playbook 参数已更新（${Object.keys(args.playbookParams).join("、")}）`);
       break;
     }
@@ -563,7 +563,7 @@ export const jobManage = defineTool({
         case "run_now": {
           const job = findJob(ctx, args.jobId);
           if (!job.enabled) throw new ToolError("任务已暂停，请先 resume。");
-          jobs.runNow(job.id);
+          if (!jobs.runNow(job.id)) throw new ToolError("当前无法运行这项任务，请检查任务和模板的启用状态。");
           return { ok: true, note: "已在后台触发，结果会直接发到目标会话。" };
         }
       }

@@ -14,12 +14,12 @@ tgseek 是运行在无 shell 容器里的单个编译产物。插件是**编译�
 | 能力 | API | 边界 |
 | --- | --- | --- |
 | 添加模型可调用的工具 | `api.tool(spec)` | 注册进核心 `ToolExecutor`：能力（`anyOf`）与作用域校验、可信会话上下文、参数校验、隐私脱敏和审计日志全部照常生效。 |
-| 添加任务模板（Playbook） | `api.playbook(def)` | 与 `github-security-watch` 相同的 `PlaybookDefinition` 契约和执行器：只读采集、可选的模型研判、原子提交状态。出现在“自动化 › 任务模板”里，并标明来自哪个插件。 |
+| 添加任务模板（Playbook） | `api.playbook(def)` | 与 `github-security-watch` 相同的 `PlaybookDefinition` 契约和执行器：只读采集、可选的模型研判、原子提交状态。出现在“插件与模板 › 可用任务模板”里，按提供它的插件分组。 |
 | 运行后台任务 | `api.every(ms, fn)` | 间隔至少 60 秒，不会重叠执行，关机时等待收尾，插件关闭时停止。 |
 | 保存状态 | `api.storage`、`ctx.storage` | SQLite `plugin_kv` 表，按插件隔离。工具里的存储还绑定**当前会话作用域**，一个群读不到另一个群的数据。 |
 | 读取网络数据 | `api.http`、`ctx.http` | 核心只读连接器：只允许 `GET`/`HEAD` 和 GraphQL 查询，经过 SSRF 检查和字节上限，配置 `WEB_PROXY` 时失败即关闭（不直连）。 |
 | 使用已保存的凭据 | `http` 选项 `auth: { secret }` | 保险箱在 SDK 内部解密，只把值放进请求头，插件代码拿不到明文。主人需要在“管理后台 › 系统 › 凭据保险箱”里为这条凭据勾选该插件（保存为 `plugin:<id>`）。 |
-| 接受配置 | `config`（zod schema） | 每次挂载都会校验；可在“管理后台 › 系统 › 扩展插件”里以 JSON 编辑。不要把凭据写进配置。 |
+| 接受配置 | `config`（zod schema） | 每次挂载都会校验；可在“管理后台 › 插件与模板”里以 JSON 编辑，插件停用时也可以改。不要把凭据写进配置。 |
 
 插件**不能**：执行 shell 命令、读写文件、打开 socket 或直接调用 `fetch`、在运行时加载代码、添加 npm 依赖、在工具结果或 Playbook 报告之外发送 Telegram 消息，也不能直接访问数据库、Telegram bot 或模型注册表。
 
@@ -67,7 +67,7 @@ import chatNotes from "./chat-notes";
 export const EXTENSION_PLUGINS = [chatNotes];
 ```
 
-然后照常构建：`pnpm run typecheck && pnpm test && pnpm run build`。扩展插件默认**关闭**，除非设置了 `defaultEnabled: true`。在“管理后台 › 系统 › 扩展插件”里开启，开关状态保存在 `plugin_configs`。同一页面会显示每个插件的版本、它注册了什么（工具、模板、后台任务）以及启动失败的原因，并可以用 JSON 编辑配置。保存配置会重启插件；插件原本关闭时则会用这份配置开启。启动时某个插件挂载失败只会记录日志并保持关闭，机器人照常运行。
+然后照常构建：`pnpm run typecheck && pnpm test && pnpm run build`。扩展插件默认**关闭**，除非设置了 `defaultEnabled: true`。在“管理后台 › 插件与模板 › 扩展插件”里开启，开关状态保存在 `plugin_configs`。同一页面会显示每个插件的版本、它注册了什么（工具、模板、后台任务）以及启动失败的原因，并可以用 JSON 编辑配置。保存配置会让运行中的插件热重载；插件关闭时只保存配置，下次打开时用这份配置启动。启动时某个插件挂载失败只会记录日志并保持关闭，机器人照常运行。
 
 完整且有测试的示例在 [`examples/plugins/chat-notes`](../../examples/plugins/chat-notes/index.ts)。
 

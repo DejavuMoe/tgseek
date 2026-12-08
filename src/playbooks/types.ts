@@ -25,6 +25,8 @@ export interface PlaybookContext<TParams = unknown> {
   vault?: Pick<SecretsVault, "configured" | "resolveForPlaybook">;
   /** Requests run on the owner's behalf (proxy-less direct access policy). */
   byOwner: boolean;
+  /** Preview stages have read-only plugin storage. */
+  dryRun?: boolean;
   /** Bot-wide time zone; playbooks may override it with their own param. */
   timeZone: string;
   /** Previous successful commit time, null on the very first run. */
@@ -69,6 +71,7 @@ export interface PlaybookSetupField {
   label: string;
   hint?: string;
   placeholder?: string;
+  choices?: readonly string[];
 }
 
 /**
@@ -90,7 +93,7 @@ export interface PlaybookSetup {
  * `collect` (or `PlaybookAbortError` anywhere) fails the run and preserves the
  * previous baseline.
  */
-export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollected = unknown, TAnalysis = unknown> {
+export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollected = unknown, TAnalysis = unknown, TContext = PlaybookContext<TParams>> {
   id: string;
   title: string;
   description: string;
@@ -99,13 +102,14 @@ export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollec
   paramsSchema: z.ZodType<TParams>;
   stateSchema: z.ZodType<TState>;
   /** Param keys that bind vault secrets: only the owner may set them. */
+  secretConsumer?: string;
   secretParams?: readonly string[];
   /** Template metadata for creating jobs; absent means "params only, daily 09:00". */
   setup?: PlaybookSetup;
-  collect(ctx: PlaybookContext<TParams>, prevState: TState | null): Promise<PlaybookCollectResult<TCollected>>;
-  analyze?(ctx: PlaybookContext<TParams>, collected: TCollected, prevState: TState | null): Promise<TAnalysis>;
+  collect(ctx: TContext, prevState: TState | null): Promise<PlaybookCollectResult<TCollected>>;
+  analyze?(ctx: TContext, collected: TCollected, prevState: TState | null): Promise<TAnalysis>;
   render(
-    ctx: PlaybookContext<TParams>,
+    ctx: TContext,
     input: { collected: TCollected; analysis: TAnalysis | undefined; prevState: TState | null; coverageGaps: CoverageGap[] },
   ): PlaybookRender<TState> | Promise<PlaybookRender<TState>>;
 }
@@ -133,31 +137,78 @@ export class PlaybookAbortError extends Error {
   }
 }
 
-/** Compiled-in playbooks, registered by the `playbooks-builtin` plugin (§12.3.4). */
-export class PlaybookRegistry {
-  private readonly byId = new Map<string, AnyPlaybookDefinition>();
+export class TemplateUnavailableError extends Error {
+  constructor() { super("任务模板已停用。"); }
+}
 
-  /** Adds a playbook; the returned disposer removes exactly this definition. */
-  register(def: AnyPlaybookDefinition): () => void {
-    if (this.byId.has(def.id)) throw new Error(`duplicate playbook id: ${def.id}`);
-    this.byId.set(def.id, def);
-    let disposed = false;
+type RegisteredTemplate = AnyPlaybookDefinition & { pluginId: string };
+
+export class PlaybookRegistry {
+  private readonly templates = new Map<string, RegisteredTemplate>();
+  private readonly owners = new Map<string, string>();
+  private readonly hidden = new Set<string>();
+  private readonly runs = new Map<string, Set<Promise<unknown>>>();
+  private readonly listeners = new Set<(id: string) => void>();
+
+  reserve(id: string, pluginId: string): void {
+    const owner = this.owners.get(id);
+    if (owner && owner !== pluginId) throw new Error(`duplicate playbook id: ${id} (owned by ${owner})`);
+    this.owners.set(id, pluginId);
+  }
+
+  register(def: AnyPlaybookDefinition, pluginId: string): () => void {
+    this.reserve(def.id, pluginId);
+    if (this.templates.has(def.id)) throw new Error(`duplicate playbook id: ${def.id}`);
+    const registered = { ...def, pluginId };
+    this.templates.set(def.id, registered);
+    if (this.has(def.id)) this.changed(def.id);
     return () => {
-      if (disposed) return;
-      disposed = true;
-      if (this.byId.get(def.id) === def) this.byId.delete(def.id);
+      if (this.templates.get(def.id) !== registered) return;
+      this.templates.delete(def.id);
+      this.changed(def.id);
     };
   }
 
-  get(id: string): AnyPlaybookDefinition | undefined {
-    return this.byId.get(id);
+  onChange(listener: (id: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
-  has(id: string): boolean {
-    return this.byId.has(id);
+  private changed(id: string): void {
+    for (const listener of this.listeners) listener(id);
   }
 
-  list(): AnyPlaybookDefinition[] {
-    return [...this.byId.values()];
+  setAvailable(pluginId: string, available: boolean): void {
+    if (available === !this.hidden.has(pluginId)) return;
+    if (available) this.hidden.delete(pluginId);
+    else this.hidden.add(pluginId);
+    for (const def of this.templates.values()) if (def.pluginId === pluginId) this.changed(def.id);
+  }
+
+  async drain(pluginId: string): Promise<void> {
+    this.setAvailable(pluginId, false);
+    await Promise.allSettled(this.runs.get(pluginId) ?? []);
+  }
+
+  async use<T>(id: string, run: (def: RegisteredTemplate) => Promise<T>): Promise<T> {
+    const def = this.get(id);
+    if (!def) throw new TemplateUnavailableError();
+    const active = this.runs.get(def.pluginId) ?? new Set();
+    this.runs.set(def.pluginId, active);
+    const pending = run(def);
+    active.add(pending);
+    try { return await pending; }
+    finally { active.delete(pending); }
+  }
+
+  get(id: string): RegisteredTemplate | undefined {
+    const def = this.templates.get(id);
+    return def && !this.hidden.has(def.pluginId) ? def : undefined;
+  }
+
+  has(id: string): boolean { return Boolean(this.get(id)); }
+
+  list(): RegisteredTemplate[] {
+    return [...this.templates.values()].filter((def) => !this.hidden.has(def.pluginId));
   }
 }
