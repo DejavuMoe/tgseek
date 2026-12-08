@@ -24,7 +24,6 @@ import { ReadOnlyHttpClient } from "../src/connectors";
 import type { AppConfig } from "../src/config";
 import { DeclarativeStore } from "../src/declarative/store";
 import { MarketplaceService, OFFICIAL_SOURCE } from "../src/declarative/marketplace";
-import { ToolExecutor } from "../src/tools/executor";
 import { matchesCategory } from "../web-admin/src/views/plugins/meta";
 import type { MarketplaceResponse } from "../web-admin/src/lib/types";
 
@@ -224,8 +223,10 @@ describe("web admin startup and authentication", () => {
       expect(source).not.toContain("{@html");
       expect(source).not.toMatch(/\sstyle=|\s(?:style|transition|in|out|animate):[A-Za-z_$]/);
       expect(source).not.toMatch(/(?:src|href)=["']?https?:/);
-      // One custom Select and Checkbox for the whole console: no OS-drawn dropdowns, checkboxes or radios.
+      // One custom Select, Checkbox and FilePicker for the whole console: no OS-drawn dropdowns, checkboxes, radios or file inputs.
       expect(source).not.toMatch(/<(?:select|option|datalist)[\s>]|type=["'](?:checkbox|radio)["']/);
+      if (!file.endsWith("FilePicker.svelte")) expect(source).not.toMatch(/type=["']file["']/);
+      else expect(source).toMatch(/class="[^"]*\bsr-only\b[^"]*"[^>]*type="file"|type="file"[^>]*class="[^"]*\bsr-only\b[^"]*"/);
     }
     expect(files).toBeGreaterThan(10);
   });
