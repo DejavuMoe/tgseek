@@ -53,6 +53,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | `channel-feishu` | Long connection or Events webhook (token, encrypt key, signature) | CardKit streaming with a card-edit fallback, card buttons, topics. Works with Feishu and Lark. |
 | `channel-slack` | Socket Mode or Events / Interactivity request URLs (HMAC-SHA256) | Streaming via `chat.update`, Block Kit buttons, `thread_ts` threads. |
 | `channel-onebot` | Forward WebSocket, reverse WebSocket (`/ws/channel/<id>`, token) or HTTP POST (HMAC-SHA1) | QQ cannot edit messages or show buttons: replies arrive without streaming and options are numbered (`1.`, `2.` …). Soft mute by default for verification. |
+| `channel-wecom` | AI Bot WebSocket long connection (`wss://openws.work.weixin.qq.com`) or Self-built App XML webhook + REST | Streaming via `aibot_respond_msg`, template card buttons, proactive `aibot_send_msg` pushes, AES-256-CBC image decryption (no public URL in `aibot` mode). |
 
 Platforms reach an instance at `/webhooks/channel/<instanceId>` or `/ws/channel/<instanceId>` on the console's listener; the channel plugin authenticates every request. Platform limits are listed honestly in the [marketplace README](https://github.com/DejavuMoe/tgseek-plugins#official-plugins).
 
@@ -118,7 +119,7 @@ Open `http://127.0.0.1:8787`, sign in with the token and follow the setup: choos
 ### 3. Connect a model and a channel
 
 1. **Models** → add a provider (preset or custom URL and key), save a model and assign it to the `chat` slot (and optionally `guard`, `digest`, `planner`).
-2. **Extensions → Marketplace** → pick a channel plugin (Telegram, Discord, Feishu / Lark, Slack or OneBot v11), review its permissions and install it, then switch it on.
+2. **Extensions → Marketplace** → pick a channel plugin (Telegram, Discord, Feishu / Lark, Slack, OneBot v11 or WeCom), review its permissions and install it, then switch it on.
 3. **Channels → New instance** → pick the platform and an instance ID (e.g. `telegram-main`). Credentials are never stored directly in instance settings: in the **Credentials (vault)** section at the top of the drawer, choose **Create a new secret…** (the required Vault `kind` such as `telegram_bot_token` is pre-filled automatically, and saving releases it to `channel:<instanceId>`) or pick an existing Vault secret of the matching `kind`. See the [channel setup & Vault secrets table](https://github.com/DejavuMoe/tgseek-plugins#channel-setup--vault-secrets) for every official channel's required `kind` and default transport. Save and start the instance.
 4. **Channels → Owner identities** → generate a pairing code and send `/pair XXXX-XXXX` to the bot in a private chat on that platform. You are now the owner on that instance.
 5. Talk to the bot. In your private chat you can also manage it in plain language: *"show system status and 7-day token usage"*, *"grant chat and mod to the admins of this group"*, *"send a digest of this group every day at 22:00"*.

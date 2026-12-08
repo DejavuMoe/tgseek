@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Official WeCom (企业微信) channel plugin (`channel-wecom`)** in the official marketplace (`DejavuMoe/tgseek-plugins`): supports both the AI Bot WebSocket long connection (`mode: "aibot"`, zero public URL, streaming `aibot_respond_msg`, template card buttons, proactive `aibot_send_msg`, AES-256-CBC encrypted image download) and the classic Self-built App XML webhook + REST API (`mode: "app"`).
+
 ## [v0.4.1] - 2026-12-08
 
 ### Fixed
