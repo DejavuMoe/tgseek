@@ -217,7 +217,9 @@ pnpm run smoke                    # Linux + Docker: end-to-end Distroless smoke 
 
 To cut a release: set `version` in `package.json`, turn `[Unreleased]` in both changelogs into `## [vX.Y.Z] - date` (Added / Changed / Fixed / Configuration Changes / Upgrade Notes), run `pnpm run release:check`, commit, and push the `vX.Y.Z` tag. **Configuration Changes** must cover `compose.yaml` and `.env.example`: "No changes", or every changed line in a `diff` block. The tag build runs the same check against the previous tag and stops before publishing if it fails.
 
-To add an extension plugin, put it in `plugins/<id>/` and list it in `plugins/index.ts`; see [docs/plugin-sdk.md](docs/plugin-sdk.md) and the example in `examples/plugins/chat-notes`.
+Import declarative JSON plugins and task templates through Web Admin. The marketplace starts with the official catalog enabled and verifies each downloaded manifest against its SHA-256 digest. Imported manifests live under `DATA_DIR` and can be exported or removed from Web Admin.
+
+For compiled extensions, use `src/plugins/extensions/<id>/` and register them in `src/plugins/extensions.ts`. See [the plugin SDK guide](docs/plugin-sdk.md).
 
 See [AGENTS.md](AGENTS.md) for engineering invariants, [docs/spec.md](docs/spec.md) for architecture details, [docs/roadmap.md](docs/roadmap.md) for current milestone status, and [CHANGELOG.md](CHANGELOG.md) for release history.
 

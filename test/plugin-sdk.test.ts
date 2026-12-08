@@ -174,8 +174,8 @@ describe("extension plugins", () => {
     const stages: string[] = [];
     const verify = (ctx: PlaybookContext, stage: string) => {
       stages.push(stage);
-      expect(Object.keys(ctx).sort()).toEqual(["addGap", "analysis", "githubReaders", "http", "instructionPrompt", "lastSuccessfulRunAt", "now", "params", "signal", "storage", "timeZone"].sort());
-      expect(Object.keys(ctx.http).sort()).toEqual(["getJson", "graphql", "head"]);
+      expect(Object.keys(ctx).sort()).toEqual(["addGap", "analysis", "byOwner", "githubReaders", "http", "instructionPrompt", "lastSuccessfulRunAt", "now", "params", "signal", "storage", "timeZone"].sort());
+      expect(Object.keys(ctx.http).sort()).toEqual(["getJson", "getText", "graphql", "head"]);
     };
     const plugin = probe("isolated", (api) => api.playbook({
       ...demoPlaybook,

@@ -9,13 +9,16 @@
 ### 新增
 
 - `web_fetch_clean` 返回公开 HTML 网页和 X/Twitter 帖子的图片链接。只读工具 `web_inspect_images` 每次最多下载四张图片，并通过四种协议传给支持视觉的模型。
+- 纯数据驱动的 JSON 声明式插件与独立任务模板引擎（持久化于 `/data/plugins/` 与 `/data/templates/`），内置只读内核原语（`http-json`、`rss-feed`、`github-security`、`github-releases`、`kv-notes`、`http-get-json`、`time-format`、`json-extract`）。
+- 默认启用远程 JSON 插件商店（内置 `DejavuMoe/tgseek-plugins` 官方源，支持自定义第三方 HTTPS 源），安装前校验 SHA-256 与核心版本兼容性，管理后台支持一键安装、升级、导入导出与数据卷卸载删除。
 
 ### 变更
 
 - Telegram 与网页图片共用单轮八张、单张 4 MB 的上限，图片仅在内存中处理。
 - 管理后台换上重新设计的鲸鱼标志，内嵌 `/favicon.svg`，并将 `/favicon.ico` 请求永久重定向到 SVG。
-- 凭据保险箱可搜索已有使用方，也可输入自定义标识。
+- 凭据保险箱可搜索已有使用方（含商店未安装插件提示），也可输入自定义标识。
 - 手动深度合并可复核未达夜间整理阈值的会话。任一会话有至少 15 条待复核记忆时，后台显示警示。
+- 编译期扩展清单迁至 `src/plugins/extensions.ts`，主仓 `plugins/` 目录预留给官方 `DejavuMoe/tgseek-plugins` 子模块。
 
 ### 修复
 

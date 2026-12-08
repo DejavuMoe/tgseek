@@ -28,14 +28,15 @@ tgseek 是运行在无 shell 容器里的单个编译产物。插件是**编译�
 ## 2. 快速开始
 
 ```text
-plugins/
-├── index.ts            # 清单：编译进这个二进制的插件
-└── chat-notes/
-    └── index.ts        # 每个插件一个目录
+src/plugins/
+├── extensions.ts
+└── extensions/
+    └── chat-notes/
+        └── index.ts
 ```
 
 ```ts
-// plugins/chat-notes/index.ts
+// src/plugins/extensions/chat-notes/index.ts
 import { definePlugin, defineTool, z } from "@tgseek/sdk";
 
 export default definePlugin({
@@ -62,8 +63,8 @@ export default definePlugin({
 ```
 
 ```ts
-// plugins/index.ts
-import chatNotes from "./chat-notes";
+// src/plugins/extensions.ts
+import chatNotes from "./extensions/chat-notes";
 export const EXTENSION_PLUGINS = [chatNotes];
 ```
 
@@ -160,7 +161,7 @@ graphql<T>(url, query, variables?, { headers?, auth?, signal?, maxBytes? }): Pro
 
 插件是**可信代码**，由构建二进制的人审阅。SDK 并不对 JavaScript 做沙箱隔离；它保证只使用 SDK 的代码不会破坏核心的安全保证，并用一项 lint 测试把插件约束在这条路径上。
 
-1. **只在编译期**：插件是在 `plugins/index.ts` 里登记的静态导入。不允许 `import()`、`require`、`eval` 或 `new Function`。
+1. **只在编译期**：插件是在 `src/plugins/extensions.ts` 里登记的静态导入。不允许 `import()`、`require`、`eval` 或 `new Function`。
 2. **不增加运行时依赖**：插件只能导入 `@tgseek/sdk`（它重新导出了 zod 的 `z`）和自己目录下的文件。`package.json` 的 5 项依赖白名单不变。
 3. **零信任提示词**对插件工具和核心工具完全一致：按权限裁剪工具列表、`ToolExecutor` 执行时重新鉴权、注入可信上下文、`system` 固定为 `OWNER_TG_ID` 且只在主人私聊中可用。
 4. **作用域隔离**：工具存储以可信的 scope key 为键，工具无法访问其他会话的数据。

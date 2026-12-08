@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "cordis";
 import { z } from "zod";
+import { redact } from "../logger";
 import { runAgentLoop } from "../llm/agent-loop";
 import { GitHubReadOnlyClient, AdvisoryLookupClient, GITHUB_API_BASE, type ReadOnlyHttpClient } from "../connectors";
 import type { RequestCredential } from "../connectors/http-ro";
@@ -46,6 +47,14 @@ export const EXTENSION_INJECT = ["repos", "tools", "tasks", "log", "appConfig", 
 
 /** Kernel definition for an SDK plugin; each call gets its own contribution tracking. */
 export function toPluginDefinition(plugin: AnyExtensionPlugin): AnyPluginDefinition {
+  return extensionDefinition(plugin, "compiled");
+}
+
+export function toDeclarativePluginDefinition(plugin: AnyExtensionPlugin): AnyPluginDefinition {
+  return extensionDefinition(plugin, "declarative");
+}
+
+function extensionDefinition(plugin: AnyExtensionPlugin, source: "compiled" | "declarative"): AnyPluginDefinition {
   if (!PLUGIN_ID_RE.test(plugin.id)) throw new Error(`invalid extension plugin id: ${plugin.id}`);
   let live: PluginContributions = { tools: [], playbooks: [], intervals: 0 };
   let drain: (() => Promise<void>) | undefined;
@@ -56,6 +65,7 @@ export function toPluginDefinition(plugin: AnyExtensionPlugin): AnyPluginDefinit
     description: plugin.description,
     version: plugin.version,
     kind: "extension",
+    source,
     risk: plugin.risk ?? "safe",
     templateIds: plugin.templateIds,
     defaultEnabled: plugin.risk !== "dangerous" && (plugin.defaultEnabled ?? false),
@@ -93,7 +103,7 @@ export function toPluginDefinition(plugin: AnyExtensionPlugin): AnyPluginDefinit
         }
       }, "contributions");
       try {
-        await plugin.setup(createPluginApi(ctx, plugin, config, mounted, lifetime));
+        await plugin.setup(createPluginApi(ctx, plugin, config, mounted, lifetime, source));
         active = true;
       } finally { ready.resolve(); }
     },
@@ -107,11 +117,11 @@ interface MountLifetime {
   track<T>(work: () => Promise<T>): Promise<T>;
 }
 
-function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unknown, contributions: PluginContributions, lifetime: MountLifetime): PluginApi {
+function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unknown, contributions: PluginContributions, lifetime: MountLifetime, source: "compiled" | "declarative"): PluginApi {
   const pluginId = plugin.id;
   const log = ctx.log.child({ plugin: pluginId });
   const storageFor = (scopeKey: string) => createStorage(ctx.repos.pluginKv, pluginId, scopeKey);
-  const httpFor = (byOwner: boolean, toolName?: string) => createHttp(ctx.http, ctx.secrets, pluginId, byOwner, toolName);
+  const httpFor = (byOwner: boolean, toolName?: string) => createHttp(ctx.http, ctx.secrets, pluginId, byOwner, source === "compiled" ? toolName : undefined, source);
 
   return {
     id: pluginId,
@@ -137,9 +147,9 @@ function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unkno
         };
         let used = false;
         return {
-          params: run.params, now: run.now, signal: run.signal, timeZone: run.timeZone,
+          params: run.params, byOwner: run.byOwner, now: run.now, signal: run.signal, timeZone: run.timeZone,
           lastSuccessfulRunAt: run.lastSuccessfulRunAt, addGap: run.addGap,
-          storage: storageFor(run.job.scopeKey), http: createHttp(run.http, run.vault, pluginId, run.byOwner),
+          storage: storageFor(run.job.scopeKey), http: createHttp(run.http, run.vault, pluginId, run.byOwner, undefined, source),
           instructionPrompt: run.job.instructionPrompt,
           analysis: async ({ messages, tools, maxIterations = 1 }) => {
             requireRun();
@@ -319,16 +329,18 @@ function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): 
   };
 }
 
-function createHttp(
+export function createHttp(
   client: ReadOnlyHttpClient,
-  vault: (Pick<SecretsVault, "configured" | "resolveForPlugin"> & Partial<Pick<SecretsVault, "resolveForTool">>) | undefined,
+  vault: (Pick<SecretsVault, "configured" | "resolveForPlugin"> & Partial<Pick<SecretsVault, "resolveForTool" | "resolveForPlaybook">>) | undefined,
   pluginId: string,
   byOwner: boolean,
   toolName?: string,
+  source: "compiled" | "declarative" | "template" = "compiled",
 ): PluginHttp {
   const boundStage = playbookStage.getStore();
   const credentialFor = (url: string, auth: PluginRequestOptions["auth"]): RequestCredential | undefined => {
     if (!auth) return undefined;
+    if (source !== "compiled" && !byOwner) throw new PluginToolError("Only the owner may bind credentials");
     const current = playbookStage.getStore();
     if (boundStage?.byOwner === false || current?.byOwner === false || current?.active === false || (boundStage && boundStage.run !== current?.run)) {
       throw new PluginToolError("只有主人创建的任务可以使用凭据。");
@@ -338,7 +350,10 @@ function createHttp(
     const scheme = auth.scheme ?? "Bearer";
     const target = { url, header };
     try {
-      return { header, scheme, value: vault.resolveForPlugin(auth.secret, pluginId, target).value };
+      const resolved = source === "template"
+        ? vault.resolveForPlaybook!(auth.secret, pluginId, target)
+        : vault.resolveForPlugin(auth.secret, pluginId, target);
+      return { header, scheme, value: resolved.value };
     } catch {
       if (toolName && byOwner && vault.resolveForTool) {
         try {
@@ -349,6 +364,10 @@ function createHttp(
     }
   };
   return {
+    async getText(url, options = {}) {
+      const { bytes, ...res } = await client.getBytes({ ...options, url, byOwner });
+      return { ...res, text: redact(new TextDecoder().decode(bytes)) };
+    },
     async getJson<T>(url: string, options: PluginRequestOptions = {}) {
       const res = await client.requestJson<T>({
         url, method: "GET", headers: options.headers, credential: credentialFor(url, options.auth),

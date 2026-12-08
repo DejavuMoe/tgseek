@@ -238,7 +238,9 @@
 
 ## 18. 扩展插件（插件 SDK）⚠️
 
-先把 `examples/plugins/chat-notes` 复制到 `plugins/chat-notes`，在 `plugins/index.ts` 里登记，然后构建并部署。
+通过管理后台导入并导出声明式清单。重启后确认仍在列表中。删除后确认导出返回 404。测试商店时，确认官方源可以停用并重新启用。
+
+先把 `examples/plugins/chat-notes` 复制到 `src/plugins/extensions/chat-notes`，在 `src/plugins/extensions.ts` 里登记，然后构建并部署。
 
 | # | 操作 | 预期 |
 | --- | --- | --- |
