@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-  buildChatPrompt, compactTime, decideWake, formatHistoryLine, gapMarker, pickWhaleTone, toneFor, type PromptInput,
+  buildChatPrompt, compactTime, decideWake, formatHistoryLine, gapMarker, type PromptInput,
 } from "../src/agent/conversation";
 import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
-import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, WHALE_TONES } from "../src/llm/prompts";
+import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES } from "../src/llm/prompts";
 import { messageTextOf } from "../src/llm/types";
 import { scopeFromKey, type Capability } from "../src/scope";
 import { BOT, dmScope, GROUP_ID, GROUP_SCOPE, OWNER_DM, OWNER_ID } from "./helpers";
@@ -118,18 +118,16 @@ describe("prompt assembly", () => {
     expect(withImage.filter((m) => Array.isArray(m.content))).toHaveLength(1);
   });
 
-  test("an explicit tone goes into layer 2, before the security rules; none is injected by default", () => {
-    const out = buildChatPrompt(base([], stored("42", "7", "在吗"), { tone: "【这条回复的语气】测试" }));
+  test("the skills catalog goes into layer 2 before the security rules; the default persona has no role-play", () => {
+    const catalog = "【可用技能】\n- release-notes：Release notes — 写发布说明";
+    const out = buildChatPrompt(base([], stored("42", "7", "在吗"), { skills: catalog }));
     const layer2 = messageTextOf(out[1]!.content);
-    expect(layer2).toContain("【这条回复的语气】测试");
-    expect(layer2.indexOf(SECURITY_RULES)).toBeGreaterThan(layer2.indexOf("【这条回复的语气】测试"));
-    expect(buildChatPrompt(base([], stored("42", "7", "在吗")))[1]!.content).not.toContain("语气");
-    for (const persona of [DEFAULT_PERSONA, DEFAULT_PERSONA.replaceAll("本鲸", "鱼鱼"), "你是一只猫，说话正式。"]) expect(toneFor(persona, () => 0)).toBeNull();
-    // The weighted draw itself still works for callers that pass a tone explicitly.
-    const total = WHALE_TONES.reduce((n, t) => n + t.weight, 0);
-    expect(pickWhaleTone(() => 0)).toBe(WHALE_TONES[0]!.text);
-    expect(pickWhaleTone(() => (total - 0.001) / total)).toBe(WHALE_TONES.at(-1)!.text);
-    expect(pickWhaleTone(() => 1)).toBe(WHALE_TONES.at(-1)!.text);
+    expect(layer2).toContain(catalog);
+    expect(layer2.indexOf(SECURITY_RULES)).toBeGreaterThan(layer2.indexOf(catalog));
+    expect(messageTextOf(buildChatPrompt(base([], stored("42", "7", "在吗")))[1]!.content)).not.toContain("可用技能");
+    for (const banned of ["本鲸", "鲸", "whale", "语气"]) expect(DEFAULT_PERSONA).not.toContain(banned);
+    expect(DEFAULT_PERSONA.split("\n").length).toBeGreaterThanOrEqual(12);
+    expect(DEFAULT_PERSONA.split("\n").length).toBeLessThanOrEqual(25);
   });
 
   test("runtime self-description: version and model, never endpoints", () => {

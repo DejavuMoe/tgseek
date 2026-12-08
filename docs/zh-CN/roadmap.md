@@ -89,13 +89,28 @@
 - [x] 动态 ESM 加载器：为 `@tgseek/sdk`、`cordis`、`zod` 提供宿主虚拟模块；内容寻址的插件文件 `<DATA_DIR>/plugins/<id>/<sha256>.mjs` 与 `manifest.json`；导入筛查
 - [x] `PluginEngine`：安装（一律停用）、启用、停用、配置、重载、带回滚的热升级、卸载；每次启动重新校验 SHA-256
 - [x] SDK v2：`definePlugin`（`risk`、`category`、`permissions`、`configSchema`）、`defineTool`、`definePlaybook`、`defineChannelDriver`；`PluginApi` 的每次调用都对照已批准的权限检查
-- [x] 通道驱动：`ChannelDriverRegistry`、多实例生命周期、每个实例独立的凭据、HTTP 和代理模式，以及 `/hooks/<instanceId>` 下的 Webhook 与 WebSocket 路由
+- [x] 通道驱动：`ChannelDriverRegistry`、多实例生命周期、每个实例独立的凭据、HTTP 和代理模式，以及 Webhook 与 WebSocket 路由（M3 起改为 `/webhooks/channel/<instanceId>` 和 `/ws/channel/<instanceId>`）
 - [x] 六个权限域、`diffPermissions`，以及安装和扩大权限的升级所需的、绑定 `permissionsHash` 的审批
 - [x] 插件商店 v2：在线读取官方索引、自定义市场源、通过两个 HTTPS 直链或上传安装；`/api/marketplace/*` 与 `/api/plugins/*`
 - [x] 管理后台：权限审阅、审批、手动安装；移除 `src/declarative/*`、`/api/templates/*` 和 `dangerous` 等级
 - [x] `test/plugin-engine-v2.test.ts` 使用真实的插件文件（宿主单例、工具与驱动的生命周期、1.0.0 → 1.1.0 热升级、审批关卡、SHA-256 不一致、索引解析）
 - [ ] 在 `DejavuMoe/tgseek-plugins` 的 `master` 分支发布第 2 代条目（在此之前官方源没有可安装的插件）
 - [ ] 通道实例的后台页面（目前只有 REST）；`template` 和 `skill` 类型的包；英文后台
+
+### v0.4.0 重构 — 里程碑 M3：多通道、人设、技能、MCP 与出站路由（开发中）
+
+见 [spec.md §0.8](spec.md#08-通道人设技能mcp-与出站路由里程碑-m3)。
+
+- [x] `ChannelManager`：多实例增删改查、启动/停止/重启、按驱动结构校验设置、实时状态；`/api/channels/*`
+- [x] 实例上下文门面：`inbound.dispatch`、`actions.lookup`、`verification.isPending`（只限本实例）、`webhookPath`、`wsPath`
+- [x] 统一入口 `/webhooks/channel/<instanceId>[/<子路径>]` 和 `/ws/channel/<instanceId>`；移除 `/hooks/*`
+- [x] 三层人设（`identity`、`rules`、`ownerPrefs`）与按会话覆盖；移除「本鲸」人设、随机语气和默认唤醒词；`/api/agent/persona*`
+- [x] `SKILL.md` 技能：frontmatter、`<DATA_DIR>/skills` 文件镜像、HTTPS 导入、全局/按会话开关、提示词目录与 `skill_read`；`/api/skills/*`
+- [x] MCP 传输 `streamable-http`、`sse` 和 `stdio`（命令白名单、独立工作目录、最小环境变量、保险箱环境变量、大小上限、SIGTERM → SIGKILL）；按工具的读/写/破坏性开关
+- [x] 可热更新的 `ProxyRouter`：`webAndPlugins` / `llm` / `channelsDefault` 三类策略，可按供应商 / 实例覆盖，接入网页抓取、只读连接器、LLM 适配器、插件商店、MCP 和通道
+- [x] 实时日志环形缓冲区（500 条），`GET /api/logs/recent` 与 SSE `GET /api/logs/stream`；`POST /api/playground/run`；`GET /api/proxy/status`
+- [x] 测试：`channel-manager`、`skills`、`mcp-transports`（真实 stdio 子进程、旧版 SSE）、`proxy-router`，以及人设、技能、日志、试运行和 MCP 工具开关的后台接口测试
+- [ ] 技能、MCP 传输方式、出站策略、实时日志和试运行的后台页面（目前只有 REST 和三层人设编辑器）
 
 ### 文档与 AI-Native 工程规范
 - [x] 根目录统一 `AGENTS.md` + `CLAUDE.md` 索引

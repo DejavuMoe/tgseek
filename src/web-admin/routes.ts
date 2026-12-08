@@ -11,7 +11,7 @@ import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
-import { PROXY_MODES } from "../db/repo/channels";
+import type { ChannelManager } from "../channels/manager";
 import type { PluginManager } from "../kernel/plugin-manager";
 import type { PluginEngine } from "../plugins/engine";
 import { PluginOperationError } from "../plugins/errors";
@@ -21,7 +21,6 @@ import { PluginApprovalError, pluginIdSchema, type PluginApproval } from "../plu
 import type { FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
-import { DEFAULT_PERSONA } from "../llm/prompts";
 import type { LlmRegistry } from "../llm/registry";
 import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
@@ -43,7 +42,10 @@ import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
 import { McpManagerError, type McpManager } from "../mcp/manager";
-import { mcpServerConfigSchema, mcpServerPatchSchema } from "../mcp/types";
+import type { Playground } from "../llm/playground";
+import type { SkillManager } from "../skills/manager";
+import type { ProxyRouter } from "../web/proxy-router";
+import { handleAgentApi } from "./agent-routes";
 
 export interface AdminSummary {
   scopeKey: string;
@@ -69,6 +71,14 @@ export interface WebAdminDeps {
   marketplace?: MarketplaceService;
   /** Channel drivers registered by channel plugins, and the instances they run. */
   channelDrivers?: ChannelDriverRegistry;
+  /** Lifecycle of channel instances (CRUD, start/stop/restart, unified ingress). */
+  channelManager?: ChannelManager;
+  /** `SKILL.md` skills. */
+  skills?: SkillManager;
+  /** Single-turn model test runs. */
+  playground?: Pick<Playground, "run">;
+  /** Egress routing status. */
+  proxyRouter?: Pick<ProxyRouter, "status">;
   /** Owner identities per channel instance; the console itself acts as `ADMIN_ACTOR`. */
   owners: Pick<OwnerDirectory, "isOwner">;
   /** Issues one-time owner pairing codes. */
@@ -431,25 +441,8 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
 
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
-  if (url.pathname === "/api/mcp/servers" && deps.mcp) {
-    if (req.method === "GET") return Response.json({ servers: deps.mcp.list() });
-    if (req.method === "POST") {
-      return Response.json({ server: await deps.mcp.create(await read(req, mcpServerConfigSchema)) }, { status: 201 });
-    }
-  }
-  const mcpRoute = /^\/api\/mcp\/servers\/([a-z][a-z0-9-]{1,31})(\/sync)?$/.exec(url.pathname);
-  const mcpId = mcpRoute?.[1];
-  if (mcpId && deps.mcp) {
-    const sync = mcpRoute[2];
-    if (sync && req.method === "POST") return Response.json({ server: await deps.mcp.syncServer(mcpId) });
-    if (!sync && req.method === "PATCH") {
-      return Response.json({ server: await deps.mcp.update(mcpId, await read(req, mcpServerPatchSchema)) });
-    }
-    if (!sync && req.method === "DELETE") {
-      deps.mcp.remove(mcpId);
-      return Response.json({ removed: true });
-    }
-  }
+  const agent = await handleAgentApi(req, url, deps);
+  if (agent) return agent;
   const [, , resource, rawId, action, extra] = url.pathname.split("/");
   if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, "找不到这个页面。");
   let id: string | undefined;
@@ -516,9 +509,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         acl: repos.acl.list(),
       });
       case "channels": {
+        // Without a channel manager (minimal runtimes): stored rows only. `config` holds plain settings; credentials live in the vault.
         const health = new Map(deps.runtimeInfo?.channels?.().channels.map((c) => [c.instanceId, c]));
         return json({
-          // `config` holds plain settings only; a channel's credentials live in the vault (`channel:<id>`).
           channels: repos.channels.list().map((c) => ({ ...c, health: health.get(c.id) ?? null })),
           drivers: deps.channelDrivers?.list() ?? [],
           owners: repos.owners.list(),
@@ -526,7 +519,6 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       case "owners": return json({ owners: repos.owners.list() });
       case "settings": return json({ settings: settingsView(available(deps.runtimeSettings).values) });
-      case "persona": return json({ persona: repos.settings.get("base_persona") ?? DEFAULT_PERSONA });
       case "memories": {
         const category = validate(z.enum(MEMORY_CATEGORIES).optional(), query.get("category") ?? undefined);
         const offset = validate(z.coerce.number().int().nonnegative(), query.get("offset") ?? 0);
@@ -615,40 +607,6 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (action === "config" && method === "PUT") {
         return json({ plugin: await engine.configure(id, (await read(req, z.strictObject({ config: jsonObject }))).config) });
       }
-    }
-  }
-
-  if (resource === "channels" && (method === "POST" || method === "PATCH" || method === "DELETE")) {
-    const drivers = available(deps.channelDrivers);
-    const view = (channelId: string) => ({ channel: found(repos.channels.get(channelId)) });
-    const settings = { name, config: jsonObject, proxyMode: z.enum(PROXY_MODES), enabled: z.boolean() };
-    if (!id && method === "POST") {
-      const input = await read(req, z.strictObject({
-        id: instanceIdInput, platform: z.string().max(32), name, config: jsonObject.optional(),
-        proxyMode: settings.proxyMode.optional(), enabled: z.boolean().optional(),
-      }));
-      const pluginId = drivers.pluginOf(input.platform);
-      if (!pluginId) throw new ApiError(409, "没有已启用的通道插件支持这个平台。", "CHANNEL_DRIVER_MISSING");
-      if (repos.channels.get(input.id)) throw new ApiError(409, "这个通道实例编号已被使用。", "CHANNEL_EXISTS");
-      repos.channels.create({ ...input, pluginId, config: drivers.parseConfig(input.platform, input.config) });
-      await drivers.apply(input.id);
-      return json(view(input.id), { status: 201 });
-    }
-    if (id && !action && method === "PATCH") {
-      const channelId = validate(instanceIdInput, id);
-      const row = found(repos.channels.get(channelId));
-      const patch = await read(req, z.strictObject(settings).partial());
-      // Settings are only accepted while the driver that understands them is running.
-      if (patch.config !== undefined) patch.config = drivers.parseConfig(row.platform, patch.config);
-      repos.channels.update(channelId, patch);
-      await drivers.apply(channelId);
-      return json(view(channelId));
-    }
-    if (id && !action && method === "DELETE") {
-      const channelId = validate(instanceIdInput, id);
-      if (!repos.channels.delete(channelId)) throw new ApiError(404, "找不到这个通道实例。");
-      await drivers.apply(channelId);
-      return json({ deleted: true });
     }
   }
 
@@ -847,12 +805,6 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     return method === "PUT"
       ? json(repos.acl.grant(input.scopeKey, type, storedId, validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities), ADMIN_ACTOR))
       : json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
-  }
-
-  if (resource === "persona" && !id && method === "PUT") {
-    const { persona } = await read(req, z.object({ persona: z.string().trim().min(1).max(32_000) }));
-    repos.settings.set("base_persona", persona);
-    return json({ persona });
   }
 
   if (resource === "memories" && id === "scopes" && !action && method === "GET") {

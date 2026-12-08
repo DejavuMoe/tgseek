@@ -258,6 +258,26 @@ bun build index.ts --target=bun --format=esm \
 | 17.15 | Plugin store: switch the official source off and on, add a source with an HTTPS index URL, then remove it | Entries of a switched-off source disappear; a source that cannot be read shows its error without hiding the others; entries of the old index generation are listed as not installable |
 | 17.16 | Install a store entry and later a newer version of it | Each install shows the permission review first; a version that asks for nothing new upgrades without approval |
 
+## 18. Multi-Channel, Persona, Skills, MCP & Egress (v0.4.0 M3) ⚠️
+
+| # | Action | Expected Result |
+| --- | --- | --- |
+| 18.1 | With a channel driver plugin enabled, create two instances of it (`POST /api/channels`), one with settings that do not match the driver schema | The invalid one is refused with `400 CHANNEL_CONFIG_INVALID` and nothing is stored; the valid ones show `state: running` and their own `webhookPath` / `wsPath` |
+| 18.2 | `POST /api/channels/<id>/stop`, then `/start`, then `/restart` | Stop disables only that instance (the other keeps running); restart of a stopped instance answers `409 CHANNEL_DISABLED`; start and restart bring it back with a new adapter |
+| 18.3 | Point the platform at `https://<console>/webhooks/channel/<id>` (and `/ws/channel/<id>` for reverse WebSocket platforms); also try the old `/hooks/<id>` | ⚠️ Events arrive without a console session; requests the driver cannot authenticate are refused; `/hooks/<id>` answers `404` |
+| 18.4 | Ask the bot "你是谁" in a group, then chat for a while | Answers plainly in the user's language, no character, no "本鲸", no random tone; without wake keywords it answers only when mentioned or replied to |
+| 18.5 | Web Admin → Chats & Memory → persona: change *Operating rules*, save; then `PUT /api/agent/persona/scopes/<scopeKey>` with an `identity` for one group | The rule applies in every chat; the identity only in that group; `DELETE` on the scope restores the global persona; *恢复默认* restores all three layers |
+| 18.6 | Owner DM: "记住我喜欢简短的回答" | The owner-preferences layer gains one line; other layers are unchanged |
+| 18.7 | `POST /api/skills` with a `SKILL.md` (name, description, `scopes: [chat]`), then ask a related question in a group and in a private chat | ⚠️ In the group the bot calls `skill_read` and follows the skill; in the private chat it never sees it; `./data/skills/<id>/SKILL.md` exists |
+| 18.8 | `POST /api/skills/import-url` with an `http://` link, then an `https://` link | The first is refused (`INVALID_URL`); the second is stored switched off until enabled |
+| 18.9 | Add a stdio MCP server (`command: "npx"`, `args: ["-y", "@modelcontextprotocol/server-everything"]`) with an env secret granted to `mcp:<id>`, enable and sync | ⚠️ Tools are discovered; the child runs in `./data/mcp-work/<id>`; the secret value never appears in tool results, logs or the console; disabling the server stops the process |
+| 18.10 | Try `command: "sh"` or `"bash"` | Refused with `400` |
+| 18.11 | `PUT /api/mcp/servers/<id>/tools/<tool>` with `{ "enabled": false }`, then `{ "write": true }` on a write tool | The disabled tool disappears from the bot; the write tool becomes available |
+| 18.12 | Save a SOCKS5 web proxy in the console while the bot is running, then `GET /api/proxy/status` | ⚠️ Applies without a restart; status shows kind and endpoint but never the password; stop the proxy: web fetches fail instead of going direct, model calls still work (`llm` is `direct` by default) |
+| 18.13 | Set `proxyRouting.llm` to `proxy` with a broken proxy | ⚠️ Model calls fail with `egress refused`, never go direct |
+| 18.14 | Open `GET /api/logs/stream?level=warn` and trigger a warning that contains a vault secret | ⚠️ The line arrives live; the secret is masked |
+| 18.15 | `POST /api/playground/run` with a message, `skills: true` and a mock tool | Returns the answer, the tool calls (mock and `skill_read`), usage and latency; nothing is posted to any chat |
+
 ## MCP tools and optional sandbox
 
 | Action | Expected result |

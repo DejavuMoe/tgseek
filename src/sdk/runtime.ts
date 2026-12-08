@@ -320,6 +320,10 @@ function createInstanceContext(ctx: Context, pluginId: string, grant: Permission
     http: base.http,
     signal: base.signal,
     webhookPath: base.webhookPath,
+    wsPath: base.wsPath,
+    inbound: base.inbound,
+    actions: base.actions,
+    verification: base.verification,
     reportStatus: base.reportStatus,
   });
 }

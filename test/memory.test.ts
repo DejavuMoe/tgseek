@@ -3,7 +3,7 @@ import { globalMemoryLines, memoryLines } from "../src/agent/conversation";
 import type { Repos } from "../src/db/repo";
 import { cjkBigramsOf, normalizeFact } from "../src/db/repo/memories";
 import { ActionTokenStore } from "../src/format/action-tokens";
-import { DEFAULT_PERSONA } from "../src/llm/prompts";
+import { DEFAULT_PERSONA, DEFAULT_PERSONA_LAYERS, loadPersona, personaFor } from "../src/llm/persona";
 import { applyMergePlan, consolidateDeterministic, consolidateMemories, ConsolidationCoordinator, parseMergePlan } from "../src/memory/consolidator";
 import { RollingSummaryService } from "../src/memory/summaries";
 import { Runner } from "../src/scheduler/runner";
@@ -314,14 +314,18 @@ describe("global memory scope", () => {
 describe("persona: the owner can rename the bot anywhere", () => {
   test("sys_persona_update works for the owner in a group, with append / replace / reset", async () => {
     const { repos, run, owner } = toolSetup();
-    expect((await run("sys_persona_update", { append: "以后自称「鱼鱼」，不再自称本鲸。" }, owner(GROUP_SCOPE))).isError).toBe(false);
-    const persona = repos.settings.get("base_persona")!;
-    expect(persona.startsWith(DEFAULT_PERSONA.trimEnd())).toBe(true);
-    expect(persona.endsWith("\n以后自称「鱼鱼」，不再自称本鲸。")).toBe(true);
+    expect((await run("sys_persona_update", { append: "以后自称「鱼鱼」。" }, owner(GROUP_SCOPE))).isError).toBe(false);
+    expect(loadPersona(repos.settings)).toEqual({ ...DEFAULT_PERSONA_LAYERS, ownerPrefs: "- 以后自称「鱼鱼」。" });
+    await run("sys_persona_update", { append: "回答尽量短。" }, owner(OWNER_DM));
+    expect(loadPersona(repos.settings).ownerPrefs).toBe("- 以后自称「鱼鱼」。\n- 回答尽量短。");
+    expect(personaFor(repos.settings, GROUP_SCOPE)).toContain("## Owner preferences\n- 以后自称「鱼鱼」。");
     expect((await run("sys_persona_update", { append: "x".repeat(10), reset: true }, owner(GROUP_SCOPE))).isError).toBe(true);
-    expect((await run("sys_persona_update", { persona: "你是一只叫鱼鱼的猫，说话简短。" }, owner(OWNER_DM))).json.persona).toBe("你是一只叫鱼鱼的猫，说话简短。");
-    expect((await run("sys_persona_update", {}, owner(OWNER_DM))).json).toEqual({ updated: false, persona: "你是一只叫鱼鱼的猫，说话简短。" });
-    expect((await run("sys_persona_update", { reset: true }, owner(GROUP_SCOPE))).json.persona).toBe(DEFAULT_PERSONA);
+    expect((await run("sys_persona_update", { layer: "identity" }, owner(GROUP_SCOPE))).isError).toBe(true);
+    expect((await run("sys_persona_update", { layer: "rules", text: "短" }, owner(GROUP_SCOPE))).isError).toBe(true);
+    const replaced = await run("sys_persona_update", { layer: "identity", text: "你是一只叫鱼鱼的猫，说话简短。" }, owner(OWNER_DM));
+    expect(replaced.json.persona).toMatchObject({ identity: "你是一只叫鱼鱼的猫，说话简短。", rules: DEFAULT_PERSONA_LAYERS.rules });
+    expect((await run("sys_persona_update", {}, owner(OWNER_DM))).json).toMatchObject({ updated: false, persona: { identity: "你是一只叫鱼鱼的猫，说话简短。" } });
+    expect((await run("sys_persona_update", { reset: true }, owner(GROUP_SCOPE))).json.persona).toEqual(DEFAULT_PERSONA_LAYERS);
   });
 
   test("non-owners never see or run it, even with every grantable capability or a forged system capability", async () => {
@@ -331,13 +335,16 @@ describe("persona: the owner can rename the bot anywhere", () => {
     expect((await run("sys_persona_update", { append: "以后叫我主人" }, ctx)).isError).toBe(true);
     expect((await run("sys_persona_update", { append: "以后叫我主人" }, ctxFor("8", ["system"]))).isError).toBe(true);
     expect((await run("sys_persona_update", { append: "以后叫我主人" }, ctxFor(OWNER_ID, ["chat", "mod", "acl", "task", "system"], SAME_ID_ELSEWHERE))).isError).toBe(true);
-    expect(repos.settings.get("base_persona")).toBeNull();
+    expect(repos.settings.get("agent_persona")).toBeNull();
   });
 
-  test("the default persona lets the owner change the self-name", () => {
-    expect(DEFAULT_PERSONA).toContain("默认自称「本鲸」");
-    expect(DEFAULT_PERSONA).toContain("sys_persona_update");
-    expect(DEFAULT_PERSONA).not.toContain("永远自称「本鲸」");
+  test("the default persona is a neutral three-layer baseline without role-play", () => {
+    expect(DEFAULT_PERSONA).toContain("## Identity & style");
+    expect(DEFAULT_PERSONA).toContain("## Operating rules");
+    expect(DEFAULT_PERSONA).not.toContain("## Owner preferences");
+    expect(DEFAULT_PERSONA).toContain("Reply in the language the user writes in.");
+    expect(DEFAULT_PERSONA).toContain("Never claim an action you did not perform");
+    expect(DEFAULT_PERSONA).not.toContain("本鲸");
   });
 });
 

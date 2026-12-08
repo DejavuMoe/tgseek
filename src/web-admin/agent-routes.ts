@@ -1,0 +1,371 @@
+/**
+ * Web Admin API of the v0.4.0 agent core: channel instances, the layered
+ * persona, `SKILL.md` skills, MCP servers, live logs, proxy status and the
+ * test playground. Every route here sits behind the admin session, CSRF and
+ * setup gates of `server.ts`; `handleAgentApi` returns null for paths it does
+ * not own so `routes.ts` can carry on.
+ */
+import { z } from "zod";
+import { ChannelManagerError, type ChannelManager } from "../channels/manager";
+import { PROXY_MODES } from "../db/repo/channels";
+import type { Repos } from "../db/repo";
+import { DEFAULT_PERSONA_LAYERS, loadPersona, MAX_PERSONA_LAYER_CHARS, mergePersona, overrideOf, personaOverrideSchema, renderPersona, resetPersona, savePersona } from "../llm/persona";
+import { PlaygroundError, type Playground } from "../llm/playground";
+import { LlmError } from "../llm/types";
+import { isLogLevel, matchesLogFilter, recentLogs, redact, subscribeLogs, type LogEntry, type LogFilter } from "../logger";
+import { McpManagerError, type McpManager } from "../mcp/manager";
+import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/types";
+import { GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey } from "../scope";
+import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
+import type { ProxyRouter } from "../web/proxy-router";
+
+export interface AgentApiDeps {
+  repos: Pick<Repos, "settings">;
+  channelManager?: ChannelManager;
+  skills?: SkillManager;
+  mcp?: McpManager;
+  playground?: Pick<Playground, "run">;
+  proxyRouter?: Pick<ProxyRouter, "status">;
+}
+
+class RouteError extends Error {
+  constructor(readonly status: number, message: string, readonly code?: string) {
+    super(message);
+  }
+}
+
+/** At most this many live log streams at once. */
+export const MAX_LOG_STREAMS = 8;
+const LOG_HEARTBEAT_MS = 10_000;
+let openStreams = 0;
+
+function need<T>(value: T | undefined): T {
+  if (value === undefined) throw new RouteError(503, "当前服务尚未启用。");
+  return value;
+}
+
+function validate<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new RouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT");
+  return parsed.data;
+}
+
+async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new RouteError(415, "请求需要使用 JSON 格式。");
+  return validate(schema, await req.json().catch(() => null));
+}
+
+async function optionalBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+  return req.headers.has("content-type") ? body(req, schema) : validate(schema, {});
+}
+
+function segments(pathname: string): string[] {
+  try {
+    return pathname.split("/").slice(2).map((part) => decodeURIComponent(part));
+  } catch {
+    throw new RouteError(400, "编号格式不正确。");
+  }
+}
+
+const json = Response.json;
+const jsonObject = z.record(z.string(), z.unknown());
+const name = z.string().trim().min(1).max(128);
+
+/** Handles the agent-core routes; null when the path belongs to someone else. */
+export async function handleAgentApi(req: Request, url: URL, deps: AgentApiDeps): Promise<Response | null> {
+  try {
+    return await dispatch(req, url, deps);
+  } catch (err) {
+    if (err instanceof RouteError) return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
+    if (err instanceof ChannelManagerError || err instanceof SkillError || err instanceof PlaygroundError) {
+      return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
+    }
+    if (err instanceof McpManagerError) return json({ error: err.message }, { status: err.status });
+    if (err instanceof LlmError) return json({ error: redact(err.message).slice(0, 300), code: "LLM_ERROR" }, { status: 502 });
+    if (err instanceof z.ZodError) return json({ error: "请检查填写的内容和格式。" }, { status: 400 });
+    throw err;
+  }
+}
+
+async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Response | null> {
+  const [resource, ...rest] = segments(url.pathname);
+  const method = req.method;
+  switch (resource) {
+    case "channels": return deps.channelManager ? channels(req, method, rest, deps.channelManager, deps) : null;
+    case "agent": return rest[0] === "persona" ? persona(req, method, rest.slice(1), deps) : null;
+    case "skills": return skills(req, method, rest, need(deps.skills));
+    case "mcp": return deps.mcp ? mcp(req, method, rest, deps.mcp) : null;
+    case "logs": return logs(req, method, rest, url);
+    case "playground":
+      if (rest.length === 1 && rest[0] === "run" && method === "POST") {
+        return json({ result: await need(deps.playground).run(await body(req, jsonObject), req.signal) });
+      }
+      return null;
+    case "proxy":
+      if (rest.length === 1 && rest[0] === "status" && method === "GET") return json({ proxy: need(deps.proxyRouter).status() });
+      return null;
+    default: return null;
+  }
+}
+
+// ---- channels ------------------------------------------------------------------
+
+async function channels(req: Request, method: string, path: string[], manager: ChannelManager, deps: AgentApiDeps & { repos: Pick<Repos, "settings"> }): Promise<Response | null> {
+  const [id, action, extra] = path;
+  if (extra !== undefined) return null;
+  const settings = { name, config: jsonObject, proxyMode: z.enum(PROXY_MODES), enabled: z.boolean() };
+  if (id === undefined) {
+    if (method === "GET") {
+      const owners = (deps.repos as Partial<Pick<Repos, "owners">>).owners;
+      return json({ channels: manager.list(), drivers: manager.drivers(), owners: owners?.list() ?? [] });
+    }
+    if (method === "POST") {
+      const input = await body(req, z.strictObject({
+        id: z.string().max(64), platform: z.string().max(32), name, config: jsonObject.optional(),
+        proxyMode: settings.proxyMode.optional(), enabled: z.boolean().optional(),
+      }));
+      return json({ channel: await manager.create(input) }, { status: 201 });
+    }
+    return null;
+  }
+  if (id === "drivers" && !action && method === "GET") return json({ drivers: manager.drivers() });
+  if (id === "validate" && !action && method === "POST") {
+    const { platform, config } = await body(req, z.strictObject({ platform: z.string().max(32), config: jsonObject }));
+    return json(manager.validateConfig(platform, config));
+  }
+  if (!isValidInstanceId(id)) throw new RouteError(404, "找不到这个通道实例。", "CHANNEL_NOT_FOUND");
+  if (!action) {
+    if (method === "GET") return json({ channel: found(manager.get(id), "找不到这个通道实例。") });
+    if (method === "PATCH") return json({ channel: await manager.update(id, await body(req, z.strictObject(settings).partial())) });
+    if (method === "DELETE") {
+      if (!(await manager.delete(id))) throw new RouteError(404, "找不到这个通道实例。", "CHANNEL_NOT_FOUND");
+      return json({ deleted: true });
+    }
+    return null;
+  }
+  if (action === "status" && method === "GET") return json({ channel: found(manager.get(id), "找不到这个通道实例。") });
+  if (method === "POST") {
+    if (action === "start") return json({ channel: await manager.start(id) });
+    if (action === "stop") return json({ channel: await manager.stop(id) });
+    if (action === "restart") return json({ channel: await manager.restart(id) });
+  }
+  return null;
+}
+
+function found<T>(value: T | null | undefined, message: string): T {
+  if (value === null || value === undefined) throw new RouteError(404, message);
+  return value;
+}
+
+// ---- persona -------------------------------------------------------------------
+
+const layerPatch = z.strictObject({
+  identity: z.string().trim().min(1).max(MAX_PERSONA_LAYER_CHARS).optional(),
+  rules: z.string().trim().min(1).max(MAX_PERSONA_LAYER_CHARS).optional(),
+  ownerPrefs: z.string().trim().max(MAX_PERSONA_LAYER_CHARS).optional(),
+});
+
+async function persona(req: Request, method: string, path: string[], deps: AgentApiDeps): Promise<Response | null> {
+  const store = deps.repos.settings;
+  const [section, rawScope, extra] = path;
+  if (section === undefined) {
+    if (method === "GET") {
+      const layers = loadPersona(store);
+      return json({ persona: layers, defaults: DEFAULT_PERSONA_LAYERS, rendered: renderPersona(layers), maxLayerChars: MAX_PERSONA_LAYER_CHARS });
+    }
+    if (method === "PUT") {
+      const layers = savePersona(store, await body(req, layerPatch));
+      return json({ persona: layers, rendered: renderPersona(layers) });
+    }
+    return null;
+  }
+  if (section === "reset" && rawScope === undefined && method === "POST") {
+    const layers = resetPersona(store);
+    return json({ persona: layers, rendered: renderPersona(layers) });
+  }
+  if (section !== "scopes" || extra !== undefined) return null;
+  if (rawScope === undefined) {
+    if (method !== "GET") return null;
+    const overrides = store.listChats()
+      .map((chat) => ({ scopeKey: chat.scopeKey, title: chat.title, override: overrideOf(chat.personaOverride) }))
+      .filter((chat) => chat.override !== null);
+    return json({ overrides });
+  }
+  const scopeKey = validate(z.string().refine((key) => isValidScopeKey(key) && key !== GLOBAL_SCOPE_KEY), rawScope);
+  const chat = store.getChat(scopeKey);
+  if (!chat) throw new RouteError(404, "机器人还不认识这个会话。", "CHAT_NOT_FOUND");
+  const view = (override: ReturnType<typeof overrideOf>) => {
+    const effective = mergePersona(loadPersona(store), override);
+    return { scopeKey, override, effective, rendered: renderPersona(effective) };
+  };
+  if (method === "GET") return json(view(overrideOf(chat.personaOverride)));
+  if (method === "PUT") {
+    const input = await body(req, personaOverrideSchema);
+    const override = Object.fromEntries(Object.entries(input).filter(([, value]) => typeof value === "string" && value.trim() !== ""));
+    store.updateChatConfig(scopeKey, { personaOverride: Object.keys(override).length ? override : null });
+    return json(view(overrideOf(override)));
+  }
+  if (method === "DELETE") {
+    store.updateChatConfig(scopeKey, { personaOverride: null });
+    return json(view(null));
+  }
+  return null;
+}
+
+// ---- skills --------------------------------------------------------------------
+
+const skillScopes = z.array(skillScopeSchema).min(1).max(32);
+
+async function skills(req: Request, method: string, path: string[], manager: SkillManager): Promise<Response | null> {
+  const [id, action, extra] = path;
+  if (extra !== undefined) return null;
+  if (id === undefined) {
+    if (method === "GET") return json({ skills: manager.list() });
+    if (method === "POST") {
+      const input = await body(req, z.strictObject({
+        id: skillIdSchema.optional(), content: z.string().min(1).max(64 * 1024), enabled: z.boolean().optional(), scopes: skillScopes.optional(),
+      }));
+      return json({ skill: manager.create(input) }, { status: 201 });
+    }
+    return null;
+  }
+  if (id === "import-url" && !action && method === "POST") {
+    const input = await body(req, z.strictObject({
+      url: z.string().max(2_048), id: skillIdSchema.optional(), enabled: z.boolean().optional(), scopes: skillScopes.optional(),
+    }));
+    return json({ skill: await manager.importUrl(input.url, { ...input, signal: req.signal }) }, { status: 201 });
+  }
+  const skillId = validate(skillIdSchema, id);
+  if (!action) {
+    if (method === "GET") return json({ skill: found(manager.get(skillId), "找不到这个技能。") });
+    if (method === "PUT" || method === "PATCH") {
+      const patch = await body(req, z.strictObject({ content: z.string().min(1).max(64 * 1024).optional(), enabled: z.boolean().optional(), scopes: skillScopes.optional() }));
+      return json({ skill: manager.update(skillId, patch) });
+    }
+    if (method === "DELETE") {
+      if (!manager.delete(skillId)) throw new RouteError(404, "找不到这个技能。", "SKILL_NOT_FOUND");
+      return json({ deleted: true });
+    }
+  }
+  if ((action === "enable" || action === "disable") && method === "POST") {
+    return json({ skill: manager.update(skillId, { enabled: action === "enable" }) });
+  }
+  return null;
+}
+
+// ---- MCP -----------------------------------------------------------------------
+
+async function mcp(req: Request, method: string, path: string[], manager: McpManager): Promise<Response | null> {
+  const [section, id, action, tool, extra] = path;
+  if (section === "transports" && id === undefined && method === "GET") {
+    return json({ transports: MCP_TRANSPORTS, stdioCommands: STDIO_COMMANDS, proxyModes: PROXY_MODES });
+  }
+  if (section !== "servers" || extra !== undefined) return null;
+  if (id === undefined) {
+    if (method === "GET") return json({ servers: manager.list() });
+    if (method === "POST") return json({ server: await manager.create(await body(req, jsonObject)) }, { status: 201 });
+    return null;
+  }
+  const serverId = validate(z.string().regex(/^[a-z][a-z0-9-]{1,31}$/), id);
+  if (!action) {
+    if (method === "GET") return json({ server: manager.get(serverId) });
+    if (method === "PATCH") {
+      const patch = await body(req, jsonObject);
+      if (Object.hasOwn(patch, "id")) throw new RouteError(400, "不能修改 MCP 服务的编号。");
+      return json({ server: await manager.update(serverId, validate(mcpServerPatchSchema, patch)) });
+    }
+    if (method === "DELETE") {
+      manager.remove(serverId);
+      return json({ removed: true });
+    }
+    return null;
+  }
+  if ((action === "sync" || action === "test") && tool === undefined && method === "POST") return json({ server: await manager.syncServer(serverId) });
+  // Per-tool switches: `enabled` (off wins over every hint), `write` and `destructive` permissions.
+  if (action === "tools" && tool !== undefined && method === "PUT") {
+    const input = await body(req, z.strictObject({ enabled: z.boolean().optional(), write: z.boolean().optional(), destructive: z.boolean().optional() }));
+    const current = manager.get(serverId);
+    const toggle = (list: string[], on: boolean | undefined) => on === undefined ? list : on ? [...new Set([...list, tool])] : list.filter((item) => item !== tool);
+    const patch = {
+      disabledTools: toggle(current.disabledTools, input.enabled === undefined ? undefined : !input.enabled),
+      allowedWriteTools: toggle(current.allowedWriteTools, input.write),
+      allowedDestructiveTools: toggle(current.allowedDestructiveTools, input.destructive),
+    };
+    // `update` validates the whole configuration again.
+    return json({ server: await manager.update(serverId, patch) });
+  }
+  return null;
+}
+
+// ---- logs ----------------------------------------------------------------------
+
+function logFilter(url: URL): LogFilter {
+  const query = url.searchParams;
+  const level = query.get("level");
+  if (level !== null && !isLogLevel(level)) throw new RouteError(400, "日志级别只能是 debug、info、warn 或 error。");
+  const mod = query.get("mod");
+  if (mod !== null && !/^[a-z0-9:_*-]{1,64}$/i.test(mod)) throw new RouteError(400, "模块名格式不正确。");
+  const limit = validate(z.coerce.number().int().min(1).max(500), query.get("limit") ?? 200);
+  const after = query.get("after");
+  return {
+    ...(level ? { level } : {}),
+    ...(mod ? { mod } : {}),
+    limit,
+    ...(after !== null ? { after: validate(z.coerce.number().int().nonnegative(), after) } : {}),
+  };
+}
+
+function logs(req: Request, method: string, path: string[], url: URL): Response | null {
+  if (path.length !== 1 || method !== "GET") return null;
+  if (path[0] === "recent") return json({ entries: recentLogs(logFilter(url)) });
+  if (path[0] !== "stream") return null;
+  const filter = logFilter(url);
+  if (openStreams >= MAX_LOG_STREAMS) throw new RouteError(429, "打开的实时日志太多了，请先关闭其他日志页面。", "TOO_MANY_STREAMS");
+  const backlog = validate(z.coerce.number().int().min(0).max(500), url.searchParams.get("backlog") ?? 0);
+  const encoder = new TextEncoder();
+  let cleanup = () => {};
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      openStreams++;
+      let closed = false;
+      const send = (text: string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(text));
+        } catch {
+          cleanup();
+        }
+      };
+      const event = (entry: LogEntry) => send(`id: ${entry.seq}\nevent: log\ndata: ${JSON.stringify(entry)}\n\n`);
+      send(`retry: 3000\n: tgseek log stream\n\n`);
+      if (backlog > 0) for (const entry of recentLogs({ ...filter, limit: backlog })) event(entry);
+      const live = { ...filter, after: undefined };
+      const unsubscribe = subscribeLogs((entry) => {
+        if (matchesLogFilter(entry, live)) event(entry);
+      });
+      const heartbeat = setInterval(() => send(`: ping ${Date.now()}\n\n`), LOG_HEARTBEAT_MS);
+      cleanup = () => {
+        if (closed) return;
+        closed = true;
+        openStreams--;
+        unsubscribe();
+        clearInterval(heartbeat);
+        try {
+          controller.close();
+        } catch { /* already closed */ }
+      };
+      req.signal.addEventListener("abort", () => cleanup(), { once: true });
+    },
+    cancel() {
+      cleanup();
+    },
+  });
+  return new Response(stream, {
+    headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },
+  });
+}
+
+/** Live log streams currently open (tests, diagnostics). */
+export function openLogStreams(): number {
+  return openStreams;
+}

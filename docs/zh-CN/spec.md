@@ -12,14 +12,14 @@
 
 ---
 
-## 0. v0.4.0 核心（里程碑 M1–M2）
+## 0. v0.4.0 核心（里程碑 M1–M3）
 
-v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegram 专属代码。本节是 M1 核心和 M2 插件引擎的权威说明。**下文各章节如果仍提到 Telegram、grammY、`.env` 配置、`v11` 结构、`bot.sqlite`、心跳文件或 Distroless 单二进制，一律以本节为准**；这些章节会随 v0.4.0 的后续里程碑逐步改写。
+v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegram 专属代码。本节是 M1 核心、M2 插件引擎，以及 M3 通道管理、人设、技能、MCP 传输与出站路由的权威说明。**下文各章节如果仍提到 Telegram、grammY、`.env` 配置、`v11` 结构、`bot.sqlite`、心跳文件或 Distroless 单二进制，一律以本节为准**；这些章节会随 v0.4.0 的后续里程碑逐步改写。
 
 ### 0.1 配置
 
 - 进程只读取五个环境变量：`TZ`（`Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）以及内部使用的 `DATA_DIR`（`/data`）。环境变量全空也是一份完整的配置。
-- 其余设置都是保存在 `kv_settings` 里的运行设置，在 Web 管理后台里修改（`src/settings.ts`）：限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别、高危 MCP 工具开关（`allowDangerousPlugins`）。
+- 其余设置都是保存在 `kv_settings` 里的运行设置，在 Web 管理后台里修改（`src/settings.ts`）：限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别、高危 MCP 工具开关（`allowDangerousPlugins`）以及出站策略（`proxyRouting`，见 §0.8）。代理和路由的修改无需重启即生效。
 - 生产依赖：`zod`、`croner`、`cordis`。
 - 服务在没有任何通道和模型供应商时也能启动；Web 管理后台先于一切需要联网的步骤开始监听。
 
@@ -76,9 +76,26 @@ v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegra
 - **通道驱动**（`src/channels/drivers.ts`）：`api.channel(defineChannelDriver(...))` 把驱动注册到 `ChannelDriverRegistry`。`channel_instances`（`id`、`plugin_id`、`platform`、`name`、`config_json`、`proxy_mode`、`enabled`、`status_json`）中该平台的每一行，都会由 `createInstance(ctx)` 创建一个适配器，并以实例 id 注册到 `ChannelRegistry`。实例上下文提供校验后的设置、实例存储、以 `channel:<instanceId>` 身份调用的 `secrets.resolve()`（插件代码唯一能读到保险箱明文的地方），以及只能访问 `network` 内主机、不跟随重定向的 `http.fetch()`。`proxy_mode` 为 `inherit`（配置了网页代理就使用）、`direct` 或 `proxy`（必须使用）；`inherit` 和 `proxy` 不会退回直连。停用插件或实例会停止适配器。
 - **插件商店**（`marketplace.ts`）：市场源是保存在 `kv_settings`（`marketplace.sources`，最多 20 个）里的 HTTPS 索引地址；官方源是 `DejavuMoe/tgseek-plugins` 的 `master` 分支上的 `marketplace.json`。索引（≤ 2 MiB，≤ 1 000 项，缓存 15 分钟）由只读客户端获取。第 2 代条目带有清单字段、`manifestUrl` + `sha256` 和 `bundleUrl` + `bundleSha256`；旧条目计入 `legacy`，不可安装。清单和插件文件在审阅前与索引里的哈希核对，安装时再核对一次。
 - **REST**（`src/web-admin/routes.ts`）：`GET /api/plugins`、`GET /api/plugins/:id`、`POST /api/plugins/preview`、`POST /api/plugins/install`、`POST /api/plugins/upload[?preview=1]`（multipart，`manifest` + `bundle`）、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`、`DELETE /api/plugins/:id[?purgeData=1]`；`GET /api/marketplace[?refresh=1]`、`POST /api/marketplace/sources`、`PATCH|DELETE /api/marketplace/sources/:id`、`POST /api/marketplace/preview`、`POST /api/marketplace/install`；`GET|POST /api/channels`、`PATCH|DELETE /api/channels/:id`。错误以 `{ error, code }` 返回，`code` 保持稳定（`APPROVAL_REQUIRED`、`PERMISSIONS_CHANGED`、`BUNDLE_SHA256_MISMATCH`、`BUNDLE_FORBIDDEN_IMPORT`、`MANIFEST_MISMATCH`、`CORE_TOO_OLD`、`PLUGIN_START_FAILED`、`PLUGIN_HAS_CHANNELS` 等）。带 `approved: true` 却没有 `permissionsHash` 时返回 `400 APPROVAL_HASH_REQUIRED`。
-- **Webhook**（`src/web-admin/server.ts`）：`POST|GET /hooks/<instanceId>` 和 WebSocket 升级 `GET /hooks/<instanceId>/ws` 交给该实例的驱动处理。它们不需要管理员会话和 CSRF 令牌，由驱动验证请求。实例不存在时返回 `404`。
+- **Webhook**：M3 起由统一入口 `/webhooks/channel/<instanceId>` 和 `/ws/channel/<instanceId>` 取代（见 §0.8）。
 - **请求大小限制**：API 请求体 ≤ 64 KiB，插件上传 ≤ 插件文件与清单的上限之和，Webhook 请求体和 WebSocket 消息 ≤ 1 MiB（超出返回 `413`）；带 `Transfer-Encoding` 的请求返回 `411`。
 
+
+### 0.8 通道、人设、技能、MCP 与出站路由（里程碑 M3）
+
+- **`ChannelManager`**（`src/channels/manager.ts`）：创建、修改、启动、停止、重启和删除通道实例的唯一入口（最多 64 个）。设置在保存前按驱动的 `instanceConfigSchema` 校验（`400 CHANNEL_CONFIG_INVALID`）；实例需要已注册的驱动（`409 CHANNEL_DRIVER_MISSING`）。实例视图额外给出实时 `state`（`running`、`registered`、`starting`、`stopped`、`disabled`、`unavailable`、`error`）、`running`、`driverAvailable`、`health`、`webhookPath` 和 `wsPath`。生命周期本身仍由 `ChannelDriverRegistry` 按实例串行处理。
+- **实例上下文**：除了设置、存储、`secrets`（使用方 `channel:<id>`）和 `http`，每个实例还拿到 `inbound.dispatch(event)`（在 `start` 的 sink 之外把事件送进核心管线；其他实例的事件会抛错，实例已停止时返回 `false`）、`actions.lookup(token)`（只能查本实例作用域的按钮令牌）、`verification.isPending(scopeKey, userId)`（只看本实例的作用域），以及 `webhookPath` / `wsPath` 两个路径。插件永远拿不到 `ActionTokenStore`、入群验证服务或通道注册表本身。
+- **统一入口**（`src/web-admin/server.ts`）：`GET|POST|PUT /webhooks/channel/<instanceId>[/<子路径>]` 交给 `handleWebhook(req)`，`GET /ws/channel/<instanceId>` 的 WebSocket 升级交给 `handleWebSocketUpgrade(req)`。不需要管理员会话和 CSRF 令牌，由驱动验证每个请求。实例已停止或不存在时返回 `404`；对套接字路径的普通 `GET` 不算 Webhook。M2 的 `/hooks/<id>` 路径已移除。
+- **通道 REST**（`src/web-admin/agent-routes.ts`）：`GET|POST /api/channels`、`GET /api/channels/drivers`、`POST /api/channels/validate`、`GET|PATCH|DELETE /api/channels/:id`、`GET /api/channels/:id/status`、`POST /api/channels/:id/start|stop|restart`（`start`/`stop` 同时切换 `enabled`；重启已停用的实例返回 `409 CHANNEL_DISABLED`）。
+- **人设**（`src/llm/persona.ts`）：三层，作为一份 JSON 文档存放在 `kv_settings.agent_persona`：`identity`（机器人是谁、怎么说话）、`rules`（行为规则）和 `ownerPrefs`（主人的自由偏好，默认为空）；每层 ≤ 8 000 字，缺失的层回落到默认值。单个会话可以在 `chat_configs.persona_override_json` 里覆盖任意几层。`personaFor(store, scopeKey)` 把合并后的各层渲染成 `## Identity & style`、`## Operating rules` 和 `## Owner preferences`。默认人设约 15 行：直接、诚实、简洁的助手，用用户的语言回答，不做角色扮演；没有角色设定、没有随机语气，也没有默认唤醒词。`sys_persona_update` 接受 `{ layer, text }`、`{ append }`（在 `ownerPrefs` 末尾加一行）或 `{ reset: true }`。REST：`GET|PUT /api/agent/persona`、`POST /api/agent/persona/reset`、`GET /api/agent/persona/scopes`、`GET|PUT|DELETE /api/agent/persona/scopes/:scopeKey`。
+- **技能**（`src/skills/manager.ts`）：一个技能就是一份带 YAML frontmatter 的 `SKILL.md`（必填 `name`、`description`；可选 `triggers`、`scopes`；≤ 64 KiB，最多 200 个）。记录存放在 `skills` 表（`id`、`name`、`description`、`content_md`、`enabled`、`scopes_json`、`source_url`），并原子写入 `<DATA_DIR>/skills/<id>/SKILL.md`；运维直接放进该目录的文件会在启动时以停用状态导入。作用域可以是 `global`、作用域类型（`chat`、`channel`、`dm`）或完整的作用域键。HTTPS 导入（`importUrl`）以主人身份使用只读客户端（遵守代理和 SSRF 规则），导入后默认停用。提示词里只放当前会话可用技能的精简目录（id、名称、一句话说明和触发词，≤ 1 500 字）；模型用只读工具 `skill_read`（`chat` 权限，≤ 12 000 字，只能读在可信作用域内启用的技能）加载正文。技能是说明，不是权限。REST：`GET|POST /api/skills`、`POST /api/skills/import-url`、`GET|PUT|PATCH|DELETE /api/skills/:id`、`POST /api/skills/:id/enable|disable`。
+- **MCP**（`src/mcp/`）：服务配置存放在 `mcp_servers`（传输方式、URL 或命令、参数、保险箱凭据、权限、作用域、仅主人私聊开关、写入/破坏性工具白名单、代理模式，以及 `options_json` 里的 `env`、`allowPrivateNetwork`、请求头名称与前缀、`disabledTools` 和 `timeoutMs` ≤ 120 秒）。传输方式：
+  - `streamable-http`（默认）：JSON 或 SSE 响应、`Mcp-Session-Id`、协议协商（`2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`）。
+  - `sse`（旧版 HTTP+SSE）：一条 `GET` 事件流；`endpoint` 事件给出的地址必须与事件流同源；请求 `POST` 到该地址，响应通过 `message` 事件返回。
+  - `stdio`：用 `Bun.spawn` 以 argv 数组（不经过 shell）启动白名单命令（`bunx`、`npx`、`uvx`、`bun`、`node`、`uv`、`python3`），工作目录 `<DATA_DIR>/mcp-work/<id>`，环境变量最小化（`PATH`、`TZ`、`LANG`、独立的 `HOME` 和缓存目录、运维填写的普通变量，以及授权给 `mcp:<id>` 的保险箱密钥）；按行分隔的 JSON-RPC，回应服务端的 `ping`，每条消息 512 KiB、每个会话 64 MiB 上限，关闭时先 SIGTERM，2 秒后 SIGKILL。
+  所有响应都有大小上限，并在交给模型之前去掉该服务的凭据。工具只有在没被关闭、是只读工具或在写入白名单里，并且（破坏性工具）在破坏性白名单里、高危开关已打开、服务限定主人私聊时才会注册。REST：`GET /api/mcp/transports`、`GET|POST /api/mcp/servers`、`GET|PATCH|DELETE /api/mcp/servers/:id`、`POST /api/mcp/servers/:id/sync|test`、`PUT /api/mcp/servers/:id/tools/:tool`（`{ enabled?, write?, destructive? }`）。
+- **`ProxyRouter`**（`src/web/proxy-router.ts`）：持有网页代理（SOCKS5/5h 经进程内桥接，或 HTTP 代理），运行设置变化时立即替换，无需重启；旧桥接在替换完成后才停止，未变化且正常的代理保持不动。运行设置里的 `proxyRouting` 为每类流量设置策略：`webAndPlugins`（网页抓取、只读连接器、Playbook、插件商店和技能下载；默认 `inherit`）、`llm`（模型供应商；默认 `direct`，可在 `providers` 里按供应商覆盖）、`channelsDefault`（`proxy_mode = inherit` 的通道实例；默认 `inherit`）。`inherit` 在配置了代理时走代理；`proxy` 必须走代理。各使用方按请求询问路线；本该走代理的请求在代理缺失或故障时失败即关闭，代理故障时直连网页也会被关闭。MCP HTTP 服务在 `webAndPlugins` 内按自己的 `proxyMode` 走；stdio 服务自身的网络流量不经 tgseek 路由。`GET /api/proxy/status` 显示代理类型、地址（从不包含凭据）、健康状态、代次和各项策略。
+- **实时日志**（`src/logger.ts`）：每一行日志在脱敏（密钥和服务器地址）后还会写入内存环形缓冲区（500 条）并推送给订阅者。`GET /api/logs/recent` 和 `GET /api/logs/stream`（Server-Sent Events，可用 `backlog` 回放，10 秒心跳，最多 8 条流）支持按最低 `level` 和 `mod`（精确匹配或 `前缀*`）过滤。
+- **模型试运行**（`src/llm/playground.ts`）：`POST /api/playground/run` 用某个槽位或「供应商 + 模型」发送一条消息，可带人设（可选某个会话的覆盖）、技能目录和模拟工具。`skill_read` 真实执行（只读）；模拟工具返回预设的 `result`；其他工具一律不执行，也不会向任何聊天发送或保存内容。最多 4 轮；结果包含回答文本、工具调用、用量、每次调用的耗时，以及实际发送的系统提示词（已脱敏）。
 ---
 
 ## 1. 项目概览与阶段演进目标

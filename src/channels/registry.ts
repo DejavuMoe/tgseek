@@ -168,6 +168,24 @@ export class ChannelRegistry {
     return true;
   }
 
+  /**
+   * Delivers one event of a registered channel outside its start sink (a
+   * webhook handled by the driver). False when the channel is not registered
+   * or the registry is not running yet.
+   */
+  async dispatch(instanceId: string, event: InboundEvent): Promise<boolean> {
+    const entry = this.entries.get(instanceId);
+    if (!entry || !this.handler) return false;
+    entry.lastInboundAt = Date.now();
+    try {
+      await this.handler(event);
+    } catch (err) {
+      entry.lastError = errorText(err);
+      this.log?.error("channel handler failed", { instanceId, err });
+    }
+    return true;
+  }
+
   private startEntry(e: Entry, handler: InboundHandler): Promise<void> {
     return e.adapter.start(async (event) => {
       e.lastInboundAt = Date.now();

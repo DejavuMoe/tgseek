@@ -142,7 +142,7 @@ describe("channel_publish", () => {
     w.fake.memberStatus.set(BOT.id, "left");
     w.fake.admins = [];
     const refused = await w.call("channel_publish", owner, { channel: "@dejavuBlog", html: "hi" });
-    expect(refused.content).toContain("本鲸不在「Dejavu Blog」");
+    expect(refused.content).toContain("机器人不在「Dejavu Blog」");
     // The lookup is cached with its @username and membership.
     const known = scopeKeyOf(INSTANCE, "channel", "-100888");
     expect(w.repos.settings.findByUsername("DEJAVUBLOG")).toMatchObject({ scopeKey: known, chatId: "-100888", isMember: false, username: "dejavuBlog" });

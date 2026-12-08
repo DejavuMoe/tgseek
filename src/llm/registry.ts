@@ -313,6 +313,7 @@ export class LlmRegistry implements LlmClient {
       baseHeaders(provider, null, authHeaders(provider)),
       undefined,
       signal ?? AbortSignal.timeout(15_000),
+      provider.id,
     );
   }
 
