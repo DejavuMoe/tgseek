@@ -8,21 +8,22 @@ English | [简体中文](zh-CN/roadmap.md)
 
 ---
 
-## 1. v0.4.2 Roadmap
+## 1. v0.4.2 Roadmap (In Progress — Core & Plugins Implemented)
 
 ### High-priority (Core & Security)
 
-- [ ] **Proxied WebSocket facade in `@tgseek/sdk`** — expose a `ProxyRouter`-backed WebSocket client on `ChannelInstanceContext` so WebSocket channel transports (Discord Gateway, Slack Socket Mode, Feishu long connection, WeCom AI Bot long connection, OneBot forward WS) honor `proxy` and `inherit` policies just like HTTP.
-- [ ] **Persistent TOTP replay protection** — persist the last accepted 30-second TOTP step in SQLite so a code cannot be replayed once across a process restart.
+- [x] **Proxied WebSocket facade in `@tgseek/sdk`** — `ctx.ws.connect(url, opts)` wired to `ProxyRouter` (`permissions.network` + fail-closed); all 5 WS channel plugins updated to prefer `ctx.ws` with backwards-compatible fallback.
+- [x] **Persistent TOTP replay protection** — last accepted 30-second TOTP step persisted in `kv_settings` (`admin.totp_last_step`), surviving restarts.
+- [x] **Opt-in owner-only assistant sandbox** — default-disabled `sandbox_exec` / `sandbox_read_file` / `sandbox_write_file` / `sandbox_list_files` confined to `<DATA_DIR>/sandbox` with scrubbed env, timeout kill, output cap, mandatory redaction, Web Admin controls, and `git`/`curl`/`jq` in the runtime image.
 
 ### Ecosystem & Channels
 
+- [x] **Marketplace `skill` packages** — `kind: "skill"` indexing, SHA-256 verification, and one-click install/update into `SkillManager` (disabled by default) plus 4 official skills (`code-review`, `daily-briefing`, `log-triage`, `tech-translator`).
 - [ ] **Additional official channel plugins** — DingTalk (钉钉), Matrix, and LINE in `DejavuMoe/tgseek-plugins` (WeCom / 企业微信 shipped as `channel-wecom`).
-- [ ] **Marketplace `skill` and `template` packages** — wire one-click install/update of community `SKILL.md` skill packs and standalone templates through the marketplace (manifest `kind` is already reserved in `schemaVersion: 2`).
 
 ### QA & Long-term
 
-- [ ] **Live-platform acceptance suite** — opt-in scripted checks driven by environment credentials for real Telegram, Discord, Feishu, Slack, OneBot, and WeCom test accounts (complementing [manual-test.md](manual-test.md)).
+- [x] **Live-platform acceptance suite** — opt-in `scripts/live-accept.ts` (`pnpm run accept:live`) driven by `LIVE_*` environment credentials for Telegram, Discord, Feishu, Slack, OneBot, WeCom, and `/api/healthz`.
 - [ ] **Remote plugins over MCP** — roadmap-only until requested.
 
 ---

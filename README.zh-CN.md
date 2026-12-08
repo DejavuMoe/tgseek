@@ -23,7 +23,7 @@
 | **六个官方通道** | Telegram、Discord、飞书 / Lark、Slack、OneBot v11（通过 NapCat、Lagrange、LLOneBot、go-cqhttp 接入 QQ）与企业微信（WeCom），各自提供流式输出或最接近的替代方式、按钮（或数字回复）及平台支持的群管理能力。 |
 | **运行时插件市场** | 插件是 ES 模块包，来源可以是官方市场（[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，`master` 分支，MIT）、自行添加的源、两个 HTTPS 链接或手动上传。安装前校验 SHA-256 并审阅、批准权限；新装插件默认关闭；升级热替换，无需重启。 |
 | **零信任提示词** | 授权在代码中三道关口强制执行（入站关口、工具裁剪、执行器复核），从不依赖提示词措辞。所有者通过后台签发的一次性配对码按通道实例绑定。 |
-| **技能与 MCP** | `SKILL.md` 技能可全局或按会话启用。MCP 服务器支持 Streamable HTTP、旧版 SSE 和 stdio（`bunx` / `npx` / `uvx`），每个工具都有启用、写入、破坏性三个开关。 |
+| **技能、MCP 与沙盒** | 支持从插件市场一键安装或在后台编辑 `SKILL.md` 技能（全局或按会话启用）。MCP 服务器支持 Streamable HTTP、旧版 SSE 和 stdio（`bunx` / `npx` / `uvx`），每个工具都有启用、写入、破坏性三个开关。内置可选的 **仅所有者助手沙盒**（默认关闭），在 `<DATA_DIR>/sandbox` 中运行真实命令与文件操作，带最小环境变量、超时强杀与输出脱敏。 |
 | **出站控制** | Web 代理保存即生效，无需重启；网页与插件、模型服务商、通道三类流量各有路由策略，并可按服务商、按实例覆盖。应走代理的流量在代理不可用时直接失败。 |
 
 ---
@@ -200,6 +200,7 @@ pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte 后台 -> src/web-admin/assets.generated.ts
 pnpm run typecheck
 pnpm test                         # 单元测试、启动测试、v0.4.0 端到端测试
+pnpm run accept:live              # 可选真实平台连通验收（按需设置 LIVE_* 环境变量）
 DATA_DIR=./data pnpm run dev      # 首次启动打印设置令牌
 pnpm run build                    # Bun 打包 -> ./dist/index.js
 pnpm run smoke                    # Linux + Docker：容器冒烟测试

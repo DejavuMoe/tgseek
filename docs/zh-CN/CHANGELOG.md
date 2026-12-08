@@ -8,7 +8,15 @@
 
 ### 新增
 
+- **`@tgseek/sdk` 可代理 WebSocket 门面（`ctx.ws.connect`）。** 通道插件现可通过 `ProxyRouter` 路由出站 WebSocket（遵循 `proxy`、`inherit`、`direct` 与 `permissions.network` 域名白名单，代理异常时失败即关闭）。`DejavuMoe/tgseek-plugins` 中全部 5 个长连接通道（`channel-discord`、`channel-slack`、`channel-feishu`、`channel-wecom`、`channel-onebot`）已优先接入 `ctx.ws` 并兼容旧版核心。
+- **插件市场 `SKILL.md` 技能包一键安装。** `MarketplaceService` 与 **扩展 → 插件市场** 现支持 `kind: "skill"` 条目，带 SHA-256 校验与一键安装/更新至 `SkillManager`（新装默认关闭，更新保留原启用状态与作用域）。官方市场首批内置 4 个精选技能（`code-review`、`daily-briefing`、`log-triage`、`tech-translator`）。
+- **可选仅所有者助手沙盒。** 新增默认关闭的 `sandbox_exec`、`sandbox_read_file`、`sandbox_write_file`、`sandbox_list_files` 工具，严格仅限已配对所有者在私聊调用（`system` 能力），限定于 `<DATA_DIR>/sandbox` 工作区，带最小环境变量、1–120 秒超时强杀、输出截断、路径/符号链接防护、强制隐私脱敏、管理后台配置开关（**系统与安全 → 通用**、`POST /api/sandbox/reset`）及运行时镜像内置 `git`/`curl`/`jq`。
+- **真实平台验收脚本（`scripts/live-accept.ts` / `pnpm run accept:live`）。** 按需通过 `LIVE_*` 环境变量探测 Telegram、Discord、飞书 / Lark、Slack、OneBot v11、企业微信与 `/api/healthz`，未配置项自动跳过且绝不打印密钥。
 - **企业微信官方通道插件（`channel-wecom`）**：发布至官方插件市场（`DejavuMoe/tgseek-plugins`），同时支持智能机器人 WebSocket 长连接（`mode: "aibot"`，无需公网地址，支持 `aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送与 AES-256-CBC 图片解密）以及自建应用加密 XML 回调 + REST API（`mode: "app"`）。
+
+### 安全
+
+- **跨重启持久化的 TOTP 防重放保护。** 最近接受的 30 秒 TOTP 步长现持久化至 `kv_settings`（`admin.totp_last_step`），进程重启后仍拒绝重放（关闭 TOTP 或执行 `--reset-admin` 时清除）。
 
 ## [v0.4.1] - 2026-12-08
 
