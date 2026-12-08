@@ -3,6 +3,7 @@
   import Checkbox from "../../components/Checkbox.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import FilePicker from "../../components/FilePicker.svelte";
   import Notice from "../../components/Notice.svelte";
   import Segmented from "../../components/Segmented.svelte";
   import { api, errorText } from "../../lib/api";
@@ -25,7 +26,7 @@
   let mode = $state<Mode>("file");
   let kindChoice = $state<KindChoice>(initialKind);
   let text = $state("");
-  let fileName = $state("");
+  let file = $state<File | null>(null);
   let url = $state("");
   let enable = $state(true);
   let busy = $state(false);
@@ -63,14 +64,15 @@
     if (next === "url" && kindChoice === "auto") kindChoice = "plugin";
   }
 
-  async function pickFile(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
+  async function pickFile(next: File) {
     error = "";
-    if (!file) return;
-    if (file.size > MAX_BYTES) { error = "文件太大：清单不应超过 512 KiB。"; input.value = ""; return; }
-    fileName = file.name;
-    text = await file.text();
+    if (next.size > MAX_BYTES) { error = "文件太大：清单不应超过 512 KiB。"; file = null; text = ""; return; }
+    text = await next.text();
+  }
+
+  function clearFile() {
+    text = "";
+    error = "";
   }
 
   function validUrl(value: string): boolean {
@@ -132,8 +134,8 @@
     </Field>
 
     {#if mode === "file"}
-      <Field label="清单文件" hint={fileName ? "已读取 " + fileName : "选择导出的 plugin-*.json 或 template-*.json 文件。文件只在浏览器里读取，然后随请求提交。"}>
-        <input class="input file-input" type="file" accept=".json,application/json" onchange={pickFile} aria-label="选择清单文件" />
+      <Field label="清单文件" group hint="选择导出的 plugin-*.json 或 template-*.json 文件。文件只在浏览器里读取，然后随请求提交。">
+        <FilePicker bind:file accept=".json,application/json" label="点击选择或拖入 .json 文件" hint="最大 512 KiB" onpick={pickFile} onclear={clearFile} />
       </Field>
     {:else if mode === "paste"}
       <Field label="清单 JSON" hint="粘贴完整的清单对象。">
