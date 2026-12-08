@@ -124,6 +124,12 @@ export interface ChannelModeration {
   unlockChat?(chatId: string, snapshot: unknown): Promise<void>;
   approveJoinRequest?(chatId: string, userId: string): Promise<void>;
   declineJoinRequest?(chatId: string, userId: string): Promise<void>;
+  /** Pins a message in the chat (`silent` suppresses member notifications where supported). */
+  pin?(chatId: string, messageId: string, silent?: boolean): Promise<void>;
+  /** Unpins a specific message, or the latest pinned message when `messageId` is omitted and the platform allows it. */
+  unpin?(chatId: string, messageId?: string): Promise<void>;
+  /** Unpins every pinned message in the chat. */
+  unpinAll?(chatId: string): Promise<void>;
 }
 
 /** Read-only lookups; a port without them simply omits `directory`. */
