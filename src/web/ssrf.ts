@@ -108,6 +108,11 @@ export const systemLookup: LookupFn = async (hostname) =>
 
 const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home.arpa"];
 
+export function isInternalHostname(host: string): boolean {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  return name === "localhost" || name === "home.arpa" || BLOCKED_HOST_SUFFIXES.some((suffix) => name.endsWith(suffix));
+}
+
 /**
  * Throws BlockedUrlError unless `url` is http(s) and its host resolves only to
  * public addresses. `isAllowedIp` is injectable for tests against a local server.
@@ -124,7 +129,7 @@ export async function assertPublicUrl(
   if (url.username || url.password) throw new BlockedUrlError("链接里不能包含用户名或密码");
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (!host) throw new BlockedUrlError("链接缺少主机名");
-  if (host === "localhost" || BLOCKED_HOST_SUFFIXES.some((s) => host.endsWith(s))) {
+  if (isInternalHostname(host)) {
     throw new BlockedUrlError(`禁止访问内网主机：${host}`);
   }
   let addresses: string[];

@@ -110,10 +110,10 @@ export class ToolExecutor {
   runner(ctx: ToolContext, allow?: ReadonlySet<string>): ToolRunner {
     return {
       definitions: () => this.getVisibleTools(ctx, allow),
-      run: (call) =>
+      run: (call, limits) =>
         allow && !allow.has(call.name)
           ? Promise.resolve({ content: `工具 ${call.name} 不在本任务允许的范围内。`, isError: true })
-          : this.execute(call, ctx),
+          : this.execute(call, { ...ctx, limits }),
     };
   }
 

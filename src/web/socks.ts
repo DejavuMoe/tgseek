@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import net, { isIP } from "node:net";
 import type { Logger } from "../logger";
-import { BlockedUrlError, isPublicIp, type LookupFn, systemLookup } from "./ssrf";
+import { BlockedUrlError, isInternalHostname, isPublicIp, type LookupFn, systemLookup } from "./ssrf";
 
 /**
  * Outbound proxy for the bot's own web requests (§6.5): `web_fetch_clean`,
@@ -307,7 +307,7 @@ export class SocksBridge {
       if (!this.isAllowedIp(host)) throw new BlockedUrlError(`禁止访问内网或保留地址：${host}`);
       return [host];
     }
-    if (host === "localhost" || /\.(?:localhost|local|internal|lan|home\.arpa)$/.test(host)) {
+    if (isInternalHostname(host)) {
       throw new BlockedUrlError(`禁止访问内网主机：${host}`);
     }
     if (this.opts.socks.remoteDns) return [host]; // socks5h: the proxy resolves it

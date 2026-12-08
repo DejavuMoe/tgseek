@@ -179,6 +179,8 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 | 14.4 | Long reply in Owner DM | Streams draft updates smoothly (or degrades cleanly to `typing`) |
 | 14.5 | Ask for a multi-line reply with bold text, a code block and a quote, in a group and in the Owner DM | Arrives as a rich message: line breaks, code block indentation and formatting render correctly; no raw tags shown |
 | 14.6 | Trigger a join verification and let it time out | The prompt is edited in place to the timeout notice (rich message edit works) |
+| 14.7 | With `chat` and `task` access and vision-capable chat and fallback models, ask about a photo on a public page and a public X post | `web_fetch_clean` returns image links. `web_inspect_images` reads up to four JPEG/PNG/WebP images per call and eight total in the turn, including Telegram images. Tool results and chat history contain no image payloads |
+| 14.8 | Repeat with a text-only chat model, then with the web proxy offline | The image tool is absent with a text-only model. Once vision is restored, a configured but unavailable proxy makes the download fail without direct egress |
 
 ---
 

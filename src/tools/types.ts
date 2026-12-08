@@ -8,6 +8,7 @@ import type { DigestService } from "../features/digest";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { LlmImagePart } from "../llm/types";
+import type { ToolRunLimits } from "../llm/agent-loop";
 import type { Logger } from "../logger";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
@@ -64,6 +65,7 @@ export interface ToolContext {
   isOwnerDm: boolean;
   services: ToolServices;
   log: Logger;
+  limits?: ToolRunLimits;
   /** Set when a scheduled job (not a live message) is running the tools. */
   job?: { id: string; title: string };
 }

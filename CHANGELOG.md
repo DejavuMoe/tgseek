@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `web_fetch_clean` includes image URLs from public HTML pages and X/Twitter posts. The read-only `web_inspect_images` tool downloads up to four images per call and passes them to vision-capable models across all four protocols.
+
+### Changed
+
+- Telegram and web images share a limit of eight per conversation turn and 4 MB per image. Images stay in memory.
+- The Web Admin Console has a redesigned whale mark and an embedded `/favicon.svg`. Requests to `/favicon.ico` redirect permanently to the SVG.
+- The Secrets Vault consumer picker searches existing consumers and accepts custom identifiers.
+- Manual deep consolidation reviews scopes below the nightly threshold. The dashboard warning appears when an individual scope has at least 15 pending memories.
+
+### Fixed
+
+- Web Admin status cards align their values with tabular numerals and move status dots next to the labels. Per-model usage shows the cache hit percentage alongside cached tokens.
+- Model slot timeouts use whole seconds with a minimum of one second. Chat detail tabs keep their height when the content scrolls.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.3.2] - 2026-12-08
 
 ### Added

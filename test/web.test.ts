@@ -70,7 +70,7 @@ test("tweet photos and text use the configured proxy, including HTML fallback", 
       expect(init.proxy).toBe(proxy);
       if (url.hostname !== "api.fxtwitter.com") return new Response('<img src="/fallback.png">');
       if (url.pathname.endsWith("/2")) return new Response(null, { status: 503 });
-      return Response.json({ tweet: { text: "正文", media: { photos: [...images, images[0]].map((url) => ({ url })) } } });
+      return Response.json({ tweet: { text: "正文", media: { photos: [...images, images[0], "https://pbs.twimg.com/media/extra.jpg"].map((url) => ({ url })) } } });
     },
   });
   const tweet = "https://x.com/user/status/1/photo/3";
@@ -83,6 +83,22 @@ test("tweet photos and text use the configured proxy, including HTML fallback", 
     "https://api.fxtwitter.com/user/status/2",
     "https://twitter.com/user/status/2",
   ]);
+});
+
+test("a timed-out tweet lookup cannot start a fresh fallback request", async () => {
+  const seen: string[] = [];
+  const web = new WebFetcher({
+    timeoutMs: 10,
+    lookup: async () => ["93.184.216.34"],
+    fetchImpl: async (url, { signal }) => {
+      seen.push(url.hostname);
+      signal?.throwIfAborted();
+      await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+      return new Response(null, { status: 503 });
+    },
+  });
+  await expect(web.fetchClean("https://x.com/user/status/1")).rejects.toThrow();
+  expect(seen).toEqual(["api.fxtwitter.com"]);
 });
 
 describe("extraction", () => {

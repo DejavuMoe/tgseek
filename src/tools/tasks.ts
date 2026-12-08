@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_IMAGES_PER_TURN } from "../bot/media";
 import { loadFallbackState } from "../llm/fallback";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import type { LlmImagePart } from "../llm/types";
@@ -162,18 +163,22 @@ export const webInspectImages = defineTool({
     const images: LlmImagePart[] = [];
     const results = [];
     const unique = [...new Set(urls)];
-    const downloads = await Promise.allSettled(unique.map((url) =>
-      ctx.services.web.fetchImage(url, undefined, { byOwner: ctx.caller.isOwner })));
+    const remaining = ctx.limits?.remainingImages ?? MAX_IMAGES_PER_TURN;
+    if (!remaining) throw new ToolError("本轮图片数量已达上限");
+    const downloads = await Promise.allSettled(unique.slice(0, remaining).map((url) =>
+      ctx.services.web.fetchImage(url, ctx.limits?.signal, { byOwner: ctx.caller.isOwner })));
+    ctx.limits?.signal?.throwIfAborted();
     for (const [index, result] of downloads.entries()) {
       if (result.status === "fulfilled") {
         images.push(result.value);
-        results.push({ url: unique[index], image: images.length });
+        results.push({ url: unique[index], image: MAX_IMAGES_PER_TURN - remaining + images.length });
       } else {
         const reason = result.reason;
         const error = reason instanceof FetchError || reason instanceof BlockedUrlError ? reason.message : "图片下载失败";
         results.push({ url: unique[index], error });
       }
     }
+    for (const url of unique.slice(remaining)) results.push({ url, error: "本轮图片数量已达上限" });
     return new ToolImageOutput({ question, results }, images);
   },
 });
