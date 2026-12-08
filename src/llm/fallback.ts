@@ -304,6 +304,19 @@ export class FallbackManager {
     return { state, probe };
   }
 
+  /** True while a discovery run is in flight. */
+  get refreshing(): boolean {
+    return this.running !== null;
+  }
+
+  /** Switches to automatic selection right away; discovery then runs in the background. */
+  setAuto(allowTraining: boolean): FallbackState {
+    const state: FallbackState = { ...this.status(), mode: "auto", allowTraining };
+    saveFallbackState(this.deps.repos, state);
+    void this.refresh().catch((err) => this.deps.log.warn("fallback discovery failed", { err }));
+    return state;
+  }
+
   disable(): FallbackState {
     const state: FallbackState = { ...this.status(), mode: "off", note: "主人关闭了保底模型" };
     saveFallbackState(this.deps.repos, state);

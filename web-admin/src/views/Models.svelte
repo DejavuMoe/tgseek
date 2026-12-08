@@ -14,6 +14,7 @@
   import { proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
+  import FallbackDrawer from "./models/FallbackDrawer.svelte";
   import SlotDrawer from "./models/SlotDrawer.svelte";
   import UpstreamPicker from "./models/UpstreamPicker.svelte";
 
@@ -35,6 +36,8 @@
   let providerEdit = $state<{ provider: Provider | null } | null>(null);
   let modelEdit = $state<{ provider: Provider; model: ProviderModel | null } | null>(null);
   let picker = $state<Provider | null>(null);
+  let fallbackEdit = $state(false);
+  let polling = $state(false);
 
   async function load() {
     try {
@@ -105,6 +108,27 @@
       toast(t("catalog.removed", { id: model.modelId }));
       void load();
     } catch (err) {
+      toast(errorText(err), "danger");
+    }
+  }
+
+  /** Discovery probes models one by one, so the request returns at once and the console polls until it finishes. */
+  async function refreshFallback() {
+    try {
+      await api("llm/fallback/refresh", "POST", {});
+      toast(t("fb.refreshStarted"));
+      if (polling) return;
+      polling = true;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const o = await api<Overview>("overview").catch(() => null);
+        if (o) overview = o;
+        if (o && !o.fallback?.refreshing) break;
+      }
+      polling = false;
+      void load();
+    } catch (err) {
+      polling = false;
       toast(errorText(err), "danger");
     }
   }
@@ -182,6 +206,10 @@
 
   <div class="two-col">
     <Section title={t("fb.title")} description={t("fb.desc")}>
+      {#snippet actions()}
+        {#if overview?.fallback?.mode === "auto"}<button class="btn sm" type="button" disabled={overview.fallback.refreshing || polling} onclick={refreshFallback}><Icon name="refresh" size={13} />{t("fb.refresh")}</button>{/if}
+        <button class="btn sm" type="button" onclick={() => (fallbackEdit = true)}>{t("fb.configure")}</button>
+      {/snippet}
       <div class="card">
         <dl class="kv">
           <dt>{t("fb.mode")}</dt>
@@ -288,6 +316,9 @@
   </Section>
 {/if}
 
+{#if fallbackEdit}
+  <FallbackDrawer current={overview?.fallback ?? null} {providers} onclose={() => (fallbackEdit = false)} onsaved={closeAndReload(() => (fallbackEdit = false))} />
+{/if}
 {#if slotEdit}
   <SlotDrawer slot={slotEdit} current={slots.find((s) => s.slot === slotEdit) ?? null} {providers} onclose={() => (slotEdit = null)} onsaved={closeAndReload(() => (slotEdit = null))} />
 {/if}

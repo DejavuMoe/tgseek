@@ -89,7 +89,7 @@ export interface WebAdminDeps {
   runtimeSettings?: RuntimeSettings;
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
-  fallback?: Pick<FallbackManager, "status">;
+  fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
   /** Live plugin status, for views that only name plugins (vault consumers, templates). */
   plugins?: Pick<PluginManager, "status">;
@@ -394,6 +394,22 @@ function jobView(deps: WebAdminDeps, job: ScheduledJob) {
 
 const DAY = 86_400_000;
 
+/** The fallback status with upstream text redacted, as the console shows it. */
+function fallbackView(fallback: WebAdminDeps["fallback"]) {
+  const status = fallback?.status();
+  if (!status) return null;
+  return {
+    ...status, note: redact(status.note), refreshing: fallback?.refreshing ?? false,
+    candidates: status.candidates.map((item) => ({ ...item, result: redact(item.result) })),
+  };
+}
+
+const fallbackInput = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("auto"), allowTraining: z.boolean().optional() }),
+  z.object({ mode: z.literal("manual"), providerId: name, modelId: name }),
+  z.object({ mode: z.literal("off") }),
+]);
+
 async function overview(deps: WebAdminDeps) {
   const { repos, runtimeInfo, fallback, llm } = deps;
   const count = (table: string) => repos.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM " + table).get()!.count;
@@ -412,7 +428,7 @@ async function overview(deps: WebAdminDeps) {
     "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
     "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
   ).all(now - DAY);
-  const backup = fallback?.status();
+  const backup = fallbackView(fallback);
   return {
     version: APP_VERSION, revision: APP_REVISION,
     uptimeSec: Math.floor(runtimeInfo ? (now - runtimeInfo.startedAt) / 1000 : process.uptime()),
@@ -424,9 +440,7 @@ async function overview(deps: WebAdminDeps) {
       channels: repos.channels.count(), owners: repos.owners.list().length,
     },
     usage24h, usage7d, usage30d, usageTrend, usageTrendHourly,
-    fallback: backup ? { ...backup, note: redact(backup.note), candidates: backup.candidates.map((item) => ({
-      ...item, result: redact(item.result),
-    })) } : null,
+    fallback: backup,
     cooldowns: llm.cooldowns(),
   };
 }
@@ -805,6 +819,30 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const input = await read(req, slotInput);
     found(repos.providers.get(input.providerId));
     return json(repos.providers.assignSlot({ slot, ...input }));
+  }
+
+  if (resource === "llm" && id === "fallback") {
+    const manager = deps.fallback;
+    if (!manager?.pin || !manager.disable || !manager.setAuto || !manager.refresh) throw new ApiError(404, "找不到这个页面。");
+    if (!action && method === "PUT") {
+      const input = await read(req, fallbackInput);
+      if (input.mode === "manual") {
+        const provider = found(repos.providers.get(input.providerId), "找不到这个供应商。");
+        if (!provider.enabled) throw new ApiError(400, "这个供应商已禁用，请先启用它。");
+        const { probe } = await manager.pin(input.providerId, input.modelId);
+        if (probe && !probe.ok) {
+          const failed = probe.steps.find((step) => !step.ok);
+          throw new ApiError(400, "这个模型没有通过探针，未设为备用" + (failed?.detail ? "：" + redact(failed.detail).slice(0, 200) : "。"));
+        }
+      } else if (input.mode === "off") manager.disable();
+      else manager.setAuto(input.allowTraining ?? manager.status().allowTraining);
+      return json({ fallback: fallbackView(manager) });
+    }
+    if (action === "refresh" && method === "POST") {
+      // Probing can take minutes: start it and let the console poll `refreshing`.
+      void manager.refresh().catch((err) => log.warn("fallback refresh failed", { errorType: err instanceof Error ? err.name : "unknown" }));
+      return json({ fallback: { ...fallbackView(manager), refreshing: true } });
+    }
   }
 
   if (resource === "permissions" && !action) {
