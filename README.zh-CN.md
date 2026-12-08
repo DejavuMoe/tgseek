@@ -137,7 +137,7 @@ docker compose logs tgseek
 | `ADMIN_WEB_BIND` | `0.0.0.0` | 后台在容器内监听的地址。 |
 | `ADMIN_WEB_PORT` | `8787` | 后台端口（同时承载通道 Webhook / WebSocket 入口）。 |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | 确认非回环监听位于宿主机回环端口映射或反向代理之后。设为 `false` 时，非回环监听会阻止启动。 |
-| `TGSEEK_VERSION` | `v0.4.0` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
+| `TGSEEK_VERSION` | `v0.4.1` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
 
 `DATA_DIR`（`/data`）由镜像设置，只有在 Docker 之外运行打包产物时才需要修改。其余一切——模型服务商、通道、频率限制、Web 代理与路由、直连访问、敏感值、日志级别、凭据——都保存在数据库中，在后台编辑。v0.3.x 的 `TG_BOT_TOKEN`、`OWNER_TG_ID`、`LLM_*`、`WEB_PROXY`、`SECRET_ENCRYPTION_KEY`、`ADMIN_AUTH_TOKEN` 等变量都会被忽略。
 
