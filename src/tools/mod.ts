@@ -278,4 +278,37 @@ export const userResolve = defineTool({
   },
 });
 
-export const MOD_TOOLS = [modRestrict, modKickBan, modDeleteBatch, modPassVerify, modInspectUser, modConfigChat, userResolve];
+export const modPinMessage = defineTool({
+  name: "mod_pin_message",
+  description:
+    "在当前群置顶消息、取消置顶某条消息，或解除本群所有置顶消息（action=pin / unpin / unpin_all）。" +
+    "pin 或 unpin 不传 message_id 时优先使用当前消息所回复的消息（Telegram 的 unpin 省略 message_id 会取消最近一条置顶）。",
+  schema: z.object({
+    action: z.enum(["pin", "unpin", "unpin_all"]).describe("pin=置顶；unpin=取消置顶；unpin_all=解除本群全部置顶"),
+    message_id: idArg("message_id").optional().describe("目标消息的 msg_id；pin/unpin 省略时使用被回复消息的 msg_id"),
+    silent: z.boolean().default(true).describe("置顶时是否静默不通知群成员（默认 true）"),
+  }),
+  anyOf: ["mod"],
+  scopes: ["chat"],
+  phase: 1,
+  async execute(args, ctx) {
+    const { chatId, moderation } = ctx.services.port.moderation(ctx.scope.key);
+    const targetMsgId = args.message_id ?? ctx.turn?.replyToMessageId;
+    if (args.action === "pin") {
+      if (!moderation.pin) throw new ToolError("当前聊天平台或通道插件不支持置顶消息。");
+      if (!targetMsgId) throw new ToolError("请提供 message_id，或「回复」要置顶的消息后再下达指令。");
+      await moderation.pin(chatId, targetMsgId, args.silent);
+      return { ok: true, action: "pinned", messageId: targetMsgId, silent: args.silent };
+    }
+    if (args.action === "unpin") {
+      if (!moderation.unpin) throw new ToolError("当前聊天平台或通道插件不支持取消置顶。");
+      await moderation.unpin(chatId, targetMsgId);
+      return { ok: true, action: "unpinned", ...(targetMsgId ? { messageId: targetMsgId } : {}) };
+    }
+    if (!moderation.unpinAll) throw new ToolError("当前聊天平台或通道插件不支持一键解除全部置顶（请先升级通道插件或逐条取消置顶）。");
+    await moderation.unpinAll(chatId);
+    return { ok: true, action: "unpinned_all" };
+  },
+});
+
+export const MOD_TOOLS = [modRestrict, modKickBan, modDeleteBatch, modPassVerify, modInspectUser, modPinMessage, modConfigChat, userResolve];

@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.4.5] - 2026-12-09
+
+### Added
+
+- **Pin / unpin / unpin-all moderation (`ChannelModeration.pin|unpin|unpinAll`, `mod_pin_message`).** Exposes `pin`, `unpin`, and `unpinAll` on `ChannelModeration` and adds the `mod_pin_message` group moderation tool (`mod` capability; supports `action: "pin" | "unpin" | "unpin_all"`, defaults to the replied-to message id via `ctx.turn.replyToMessageId`). Works across Telegram, Discord, Feishu, Slack, and OneBot for `pin`/`unpin`, and adds `unpinAll` (`unpinAllChatMessages`) in `channel-telegram` `v1.2.0` (`plugins` submodule updated to `c7da78e`).
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.4.4
++TGSEEK_VERSION=v0.4.5
+```
+
+Operators upgrading from `v0.4.x` can bump `TGSEEK_VERSION=v0.4.5` in `.env`, run `docker compose pull && docker compose up -d`, and hot-upgrade `channel-telegram` to `1.2.0` in **Extensions → Marketplace** to enable `unpin_all`.
+
 ## [v0.4.4] - 2026-12-09
 
 ### Added
