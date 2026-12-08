@@ -1,8 +1,8 @@
-# v0.4.0 Acceptance Checklist
+# v0.4.x Acceptance Checklist
 
 English | [简体中文](zh-CN/manual-test.md)
 
-Run this checklist on a VPS after deploying v0.4.0. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. The automated counterparts are `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model) and `scripts/smoke.sh` (the container); this list covers what only live platforms can show.
+Run this checklist on a VPS after deploying `v0.4.x`. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. The automated counterparts are `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model) and `scripts/smoke.sh` (the container); this list covers what only live platforms can show.
 
 ---
 
@@ -64,7 +64,7 @@ Run this checklist on a VPS after deploying v0.4.0. Quoted phrases (*"…"*) are
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 4.1 | **Extensions → Marketplace** | The official source (`DejavuMoe/tgseek-plugins`, `master`) lists `channel-telegram`, `channel-discord`, `channel-feishu`, `channel-slack`, `channel-onebot` and the feature plugins, each with risk, category and version. |
+| 4.1 | **Extensions → Marketplace** | The official source (`DejavuMoe/tgseek-plugins`, `master`) lists `channel-telegram`, `channel-discord`, `channel-feishu`, `channel-slack`, `channel-onebot`, `channel-wecom` and the feature plugins, each with risk, category and version. |
 | 4.2 ⚠️ | Open the channel plugin you will test | The review shows risk `elevated`, the six permission domains (its `channel` platform, network hosts, secret kinds) and the full SHA-256. |
 | 4.3 ⚠️ | Install it, approving the permissions | Installed and **disabled**; `./data/plugins/<id>/<sha256>.mjs` and `manifest.json` exist (`0600`). |
 | 4.4 | Enable it | **Channels** offers the platform. Logs show the plugin started. |

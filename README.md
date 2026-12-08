@@ -20,7 +20,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | --- | --- |
 | **Zero-config start** | Nothing to fill in before the first start: no bot token, no model key. The service boots with zero channels and zero providers, prints a one-time admin token, and everything else is set up in the console. |
 | **Hardened by default** | Admin sign-in with username + password + TOTP (RFC 6238, recovery codes), CSRF, strict CSP, IP lockout. A master key file (`.secret_key`, `0600`) seals the write-only credential vault; startup fails closed if it is missing. |
-| **Five official channels** | Telegram, Discord, Feishu / Lark, Slack and OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp), each with streaming or its closest fallback, buttons (or numbered replies), join verification and moderation. |
+| **Six official channels** | Telegram, Discord, Feishu / Lark, Slack, OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp), and WeCom (企业微信), each with streaming or its closest fallback, buttons (or numbered replies), and platform-supported moderation. |
 | **Runtime plugin store** | Plugins are ES module bundles from the official marketplace ([`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins), branch `master`, MIT), your own sources, two HTTPS links or an upload. SHA-256 verified, permissions reviewed and approved before install, installed switched off, hot-upgraded without a restart. |
 | **Zero-Trust Prompting** | Authorization is enforced in code at three gates (inbound gate, tool pruning, executor re-check), never by prompt wording. Owners are bound per channel instance by a one-time pairing code. |
 | **Skills & MCP** | `SKILL.md` skills switched on globally or per chat. MCP servers over Streamable HTTP, legacy SSE or stdio (`bunx` / `npx` / `uvx`), with per-tool enable, write and destructive switches. |
@@ -140,7 +140,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
 | `TGSEEK_VERSION` | `v0.4.1` | Image tag picked by `compose.yaml` (not read by the service). |
 
-`DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. v0.3.x variables such as `TG_BOT_TOKEN`, `OWNER_TG_ID`, `LLM_*`, `WEB_PROXY`, `SECRET_ENCRYPTION_KEY` or `ADMIN_AUTH_TOKEN` are ignored.
+`DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 
 ### Web proxy (`warpsocks`)
 
@@ -152,7 +152,7 @@ WebSocket transports (Discord Gateway, Slack Socket Mode, Feishu long connection
 
 ## Upgrading
 
-**v0.3.x → v0.4.0 has no upgrade path.** v0.4.0 reads neither v0.3.x `.env` settings nor `bot.sqlite`. Keep the old `./data` as a backup, start from an empty directory owned by `10001:10001`, and set the bot up again in the console.
+**Upgrading:** Within `v0.4.x`, update `TGSEEK_VERSION` in `.env` and run `docker compose pull && docker compose up -d`. Pre-v0.4 releases are incompatible (no migration path; start from an empty `./data` directory owned by `10001:10001`).
 
 Between v0.4.x releases:
 

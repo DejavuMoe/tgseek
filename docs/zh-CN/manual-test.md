@@ -1,8 +1,8 @@
-# v0.4.0 上线验收清单
+# v0.4.x 上线验收清单
 
 [English](../manual-test.md) | 简体中文
 
-在 VPS 上部署 v0.4.0 后按此清单逐项检查。引号中的内容（*"…"*）是发给机器人的示例消息；⚠️ 标记的是必须测试的安全与隐私边界。自动化对应物是 `test/e2e-v040.test.ts`（一个真实进程，配合模拟 OneBot 实现和模拟模型）和 `scripts/smoke.sh`（容器）；本清单覆盖只有真实平台才能验证的部分。
+在 VPS 上部署 `v0.4.x` 后按此清单逐项检查。引号中的内容（*"…"*）是发给机器人的示例消息；⚠️ 标记的是必须测试的安全与隐私边界。自动化对应物是 `test/e2e-v040.test.ts`（一个真实进程，配合模拟 OneBot 实现和模拟模型）和 `scripts/smoke.sh`（容器）；本清单覆盖只有真实平台才能验证的部分。
 
 ---
 
@@ -64,7 +64,7 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 4.1 | **扩展 → 插件市场** | 官方来源（`DejavuMoe/tgseek-plugins`，`master`）列出 `channel-telegram`、`channel-discord`、`channel-feishu`、`channel-slack`、`channel-onebot` 和功能插件，各自带风险、分类和版本。 |
+| 4.1 | **扩展 → 插件市场** | 官方来源（`DejavuMoe/tgseek-plugins`，`master`）列出 `channel-telegram`、`channel-discord`、`channel-feishu`、`channel-slack`、`channel-onebot`、`channel-wecom` 和功能插件，各自带风险、分类和版本。 |
 | 4.2 ⚠️ | 打开要测试的通道插件 | 审阅页显示风险 `elevated`、六个权限域（它的 `channel` 平台、网络主机、凭据类型）以及完整 SHA-256。 |
 | 4.3 ⚠️ | 批准权限并安装 | 安装后处于**禁用**状态；`./data/plugins/<id>/<sha256>.mjs` 与 `manifest.json` 存在（`0600`）。 |
 | 4.4 | 启用它 | **通道**中出现该平台。日志显示插件已启动。 |
