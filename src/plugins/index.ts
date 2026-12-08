@@ -4,7 +4,7 @@ import { EXTENSION_PLUGINS } from "../../plugins";
 import type { Logger } from "../logger";
 import { toPluginDefinition } from "../sdk/runtime";
 import type { AnyExtensionPlugin } from "../sdk/types";
-import { CORE_PLUGINS, WATCH_PROVIDERS } from "./builtin";
+import { BUILTIN_PLUGINS } from "./builtin";
 
 export { BUILTIN_PLUGINS } from "./builtin";
 export {
@@ -15,7 +15,6 @@ export {
   toInboundMessage,
   type TelegramRuntime,
 } from "./channel-telegram";
-export { WATCH_PROVIDERS } from "./builtin";
 export { webAdminPlugin, type WebAdminRuntime } from "./web-admin";
 
 export function createPluginManager(
@@ -23,17 +22,16 @@ export function createPluginManager(
   log?: Logger,
   extra: readonly AnyPluginDefinition[] = [],
   extensions: readonly AnyExtensionPlugin[] = EXTENSION_PLUGINS,
-  providers: readonly AnyPluginDefinition[] = WATCH_PROVIDERS,
 ): PluginManager {
   const external = extensions.map(toPluginDefinition);
-  return new PluginManager(ctx, [...providers, ...external, ...CORE_PLUGINS, ...extra], log);
+  return new PluginManager(ctx, [...external, ...BUILTIN_PLUGINS, ...extra], log);
 }
 
 export function initialPluginSettings(def: AnyPluginDefinition, rows: ReadonlyMap<string, { enabled: boolean; config: Record<string, unknown> }>) {
   const saved = rows.get(def.id);
   if (saved) return saved;
   const legacy = rows.get("playbooks-builtin");
-  const template = WATCH_PROVIDERS.find((provider) => provider.id === def.id)?.templateIds?.[0];
+  const template = ["github-watch", "http-json-watch"].includes(def.id) ? def.templateIds?.[0] : undefined;
   const excluded = legacy?.config.disabled;
   const enabled = legacy && template
     ? legacy.enabled && !(Array.isArray(excluded) && excluded.includes(template))

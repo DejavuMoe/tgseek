@@ -1,23 +1,18 @@
-import { z } from "zod";
 import {
-  AdvisoryLookupClient,
+  z, type AdvisoryLookupClient,
   type CodeScanningAlertSummary,
   type ConnectorResult,
   type CoverageGap,
   type DependabotAlertSummary,
   gapFromError,
-  GitHubReadOnlyClient,
+  type GitHubReadOnlyClient,
   type GitHubIssueSummary,
   type GitHubNotification,
   type GitHubRepoSummary,
   type SecretScanningAlertSummary,
-} from "../../connectors";
-import { runAgentLoop } from "../../llm/agent-loop";
-import { SECRET_NAME_RE, SecretVaultError } from "../../secrets/vault";
-import { formatLocal, localDate } from "../../util/time";
-import { PlaybookAbortError, type PlaybookContext, type PlaybookDefinition } from "../../playbooks/types";
-import { extractJsonObject, isValidTimeZone, mdLink, mdText, playbookToolRunner } from "../../playbooks/util";
-
+  SECRET_NAME_RE, formatLocal, localDate, PlaybookAbortError, type PlaybookContext, type PlaybookDefinition,
+  extractJsonObject, isValidTimeZone, mdLink, mdText, playbookToolRunner,
+} from "@tgseek/sdk";
 /**
  * `github-security-watch` (§12.3.4): daily GitHub intelligence and security
  * patrol. Collection is deterministic and fully paginated; anything the token
@@ -263,31 +258,12 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
   const gaps: CoverageGap[] = [];
   const nowIso = new Date(now).toISOString();
 
-  // 1. Credential: missing key, missing secret or a playbook not on its allowlist fails the run.
-  let token: string | undefined;
-  if (params.secretName) {
-    if (!ctx.vault?.configured) throw new PlaybookAbortError("未配置 SECRET_ENCRYPTION_KEY，无法读取 GitHub 只读凭据。");
-    try {
-      token = ctx.vault.resolveForPlaybook(params.secretName, GITHUB_SECURITY_WATCH_ID).value;
-    } catch (err) {
-      throw new PlaybookAbortError(`无法使用凭据「${params.secretName}」：${err instanceof SecretVaultError ? err.message : String(err)}`);
-    }
-  }
   const covered: Record<string, number> = {};
   const counted = (area: string) => { covered[area] = (covered[area] ?? 0) + 1; };
-  const github = new GitHubReadOnlyClient(ctx.http, { token, byOwner: ctx.byOwner, ...(params.apiBase ? { apiBase: params.apiBase } : {}) });
+  const { github, advisory } = ctx.githubReaders(params);
   const checks: Check[] = params.checks ?? (github.authenticated
     ? CHECKS.filter((check) => check !== "notifications" || !github.fineGrainedPat)
     : ["issues-prs"]);
-  const advisory = new AdvisoryLookupClient(ctx.http, {
-    githubToken: token,
-    byOwner: ctx.byOwner,
-    ...(params.apiBase ? { githubApiBase: params.apiBase } : {}),
-    ...(params.osvApiBase ? { osvApiBase: params.osvApiBase } : {}),
-    ...(params.nvdApiBase ? { nvdApiBase: params.nvdApiBase } : {}),
-    ...(params.kevUrl ? { kevUrl: params.kevUrl } : {}),
-  });
-
   // 2. Full repository list: any failure or truncation aborts (a partial list must never become a baseline).
   const excluded = new Set(params.excludeRepos.map(lower));
   const isExcluded = (repo: string) => excluded.has(lower(repo));
@@ -311,7 +287,7 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
   const inventory = JSON.stringify([lower(params.owner), params.apiBase ?? "", params.secretName ?? null, [...excluded].sort()]);
   // A narrower grant can hide repositories even if the credential name stayed the same.
   const missingRepos = Object.keys(prev?.starTracking.repositories ?? {}).filter((repo) => !active.has(lower(repo)));
-  const legacyMatch = prev && !prev.coverageScope.inventory && token &&
+  const legacyMatch = prev && !prev.coverageScope.inventory && github.authenticated &&
     lower(prev.coverageScope.owner) === lower(params.owner) &&
     JSON.stringify(prev.coverageScope.excludedRepos.map(lower).sort()) === JSON.stringify([...excluded].sort());
   const sameScope = prev?.coverageScope.inventory === inventory || Boolean(legacyMatch);
@@ -616,9 +592,7 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
     summary: cand.summary,
   }));
   try {
-    const loop = await runAgentLoop(ctx.llm, {
-      slot: "planner",
-      sessionKey: `playbook:${ctx.job.id}`,
+    const loop = await ctx.analysis({
       messages: [
         { role: "system", content: ANALYSIS_SYSTEM },
         {
@@ -628,8 +602,7 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
       ],
       tools,
       maxIterations: ctx.params.maxAnalysisIterations,
-      ...(signal ? { signal } : {}),
-      log: ctx.log,
+
     });
     result.hitIterationLimit = loop.hitIterationLimit;
     if (loop.hitIterationLimit) ctx.addGap({ area: "analysis", reason: "研判达到轮次上限" });

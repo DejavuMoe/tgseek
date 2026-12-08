@@ -1,6 +1,7 @@
 <script lang="ts">
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { PROTOCOL_OPTIONS } from "../../lib/format";
   import type { Protocol, Provider, ProviderModel } from "../../lib/types";
@@ -11,6 +12,15 @@
   } = $props();
 
   const editing = model !== null;
+  const PROTOCOL_CHOICES = [
+    { value: "", label: "跟随供应商（" + provider.protocol + "）" },
+    ...PROTOCOL_OPTIONS.map((p) => ({ value: p as string, label: p as string })),
+  ];
+  const VISION_CHOICES = [
+    { value: "auto", label: "自动识别" },
+    { value: "yes", label: "支持看图" },
+    { value: "no", label: "仅文本" },
+  ];
   let modelId = $state(model?.modelId ?? "");
   let displayName = $state(model?.displayName ?? "");
   let protocol = $state<string>(model?.protocol ?? "");
@@ -54,17 +64,10 @@
         <input class="input" bind:value={displayName} maxlength="128" placeholder="MiniMax M2.5" />
       </Field>
       <Field label="协议" hint="同一网关下的模型可以各走各的协议。">
-        <select class="select" bind:value={protocol}>
-          <option value="">跟随供应商（{provider.protocol}）</option>
-          {#each PROTOCOL_OPTIONS as p (p)}<option value={p}>{p}</option>{/each}
-        </select>
+        <Select options={PROTOCOL_CHOICES} bind:value={protocol} />
       </Field>
       <Field label="看图能力">
-        <select class="select" bind:value={vision}>
-          <option value="auto">自动识别</option>
-          <option value="yes">支持看图</option>
-          <option value="no">仅文本</option>
-        </select>
+        <Select options={VISION_CHOICES} bind:value={vision} />
       </Field>
       <Field label="接口地址" optional span hint={"留空时使用 " + inherited + (goHint ? "（OpenCode Go 按协议自动选择）" : "")}>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder={inherited} />

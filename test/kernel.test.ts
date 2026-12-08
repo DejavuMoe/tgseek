@@ -471,7 +471,7 @@ describe("channel-telegram plugin", () => {
     using _db = repos.db;
     const playbooks = new PlaybookRegistry();
     ctx.provide("playbooks", playbooks);
-    const manager = createPluginManager(ctx, silentLog, [], [], []);
+    const manager = createPluginManager(ctx, silentLog);
     try {
       await manager.startDefaults({ "channel-telegram": { polling: false, runner: false } });
       expect(manager.status()).toMatchObject([{ id: "channel-telegram", active: true }, { id: "web-admin", active: false }]);
@@ -485,8 +485,6 @@ describe("channel-telegram plugin", () => {
 
   test("is a built-in plugin, on by default, mounted after the playbooks", () => {
     expect(BUILTIN_PLUGINS.map((p) => [p.id, p.defaultEnabled])).toEqual([
-      ["github-watch", true],
-      ["http-json-watch", true],
       ["channel-telegram", true],
       ["web-admin", false],
     ]);

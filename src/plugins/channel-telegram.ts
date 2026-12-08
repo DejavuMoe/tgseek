@@ -52,6 +52,7 @@ export interface TelegramRuntime {
   rateLimiter?: Pick<ChatRateLimiter, "check">;
   /** Scoped inline-button action tokens (§12.2.2). */
   actions?: ActionTokenStore;
+  consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   /** Long polling died after it had started (network, 409 conflict, …). */
   onPollingError?: (err: unknown) => void;
 }
@@ -259,6 +260,7 @@ export const channelTelegram = definePlugin<TelegramChannelConfig>({
           isHealthy: () => bot.isRunning(),
           timeZone: config.timeZone,
           memoryLlm: ctx.llm,
+          consolidation: tg.consolidation,
           log: log.child({ mod: "runner" }),
         })
       : null;

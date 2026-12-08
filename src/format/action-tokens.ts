@@ -131,6 +131,13 @@ export class ActionTokenStore {
     this.options.repo?.delete(id);
   }
 
+  /** Drops cached tokens after the chat purge transaction removes persisted tokens. */
+  forgetScope(scopeKey: string): void {
+    for (const [id, token] of this.tokens) {
+      if (token.scopeKey === scopeKey) this.tokens.delete(id);
+    }
+  }
+
   private build(
     kind: string,
     scopeKey: string,

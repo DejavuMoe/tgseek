@@ -218,7 +218,7 @@ function parseKevEntry(r: Obj): KevEntry {
 }
 
 export class AdvisoryLookupClient {
-  readonly #http: ReadOnlyHttpClient;
+  readonly #http: Pick<ReadOnlyHttpClient, "requestJson">;
   readonly #githubToken: string | undefined;
   readonly #githubApiBase: string;
   readonly #osvApiBase: string;
@@ -229,7 +229,7 @@ export class AdvisoryLookupClient {
   #kev: { fetchedAt: number; entries: Map<string, KevEntry> } | null = null;
   #kevInflight: Promise<Map<string, KevEntry>> | null = null;
 
-  constructor(http: ReadOnlyHttpClient, opts: AdvisoryLookupClientOptions = {}) {
+  constructor(http: Pick<ReadOnlyHttpClient, "requestJson">, opts: AdvisoryLookupClientOptions = {}) {
     this.#http = http;
     this.#githubToken = opts.githubToken || undefined;
     this.#githubApiBase = trimBase(opts.githubApiBase ?? GITHUB_API_BASE);
@@ -245,6 +245,7 @@ export class AdvisoryLookupClient {
       const res = await this.#http.requestJson<T>({
         url,
         headers,
+        credential: area === "ghsa" && this.#githubToken ? { header: "authorization", scheme: "Bearer", value: this.#githubToken } : undefined,
         ...(signal ? { signal } : {}),
         ...(this.#byOwner !== undefined ? { byOwner: this.#byOwner } : {}),
         ...(maxBytes !== undefined ? { maxBytes } : {}),
@@ -270,7 +271,6 @@ export class AdvisoryLookupClient {
       {
         accept: "application/vnd.github+json",
         "x-github-api-version": GITHUB_API_VERSION,
-        ...(this.#githubToken ? { authorization: `Bearer ${this.#githubToken}` } : {}),
       },
       signal,
     );

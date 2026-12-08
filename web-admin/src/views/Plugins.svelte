@@ -9,19 +9,45 @@
   import Stats, { type StatItem } from "../components/Stats.svelte";
   import Switch from "../components/Switch.svelte";
   import TemplateDrawer from "../components/TemplateDrawer.svelte";
-  import { api, enc, errorText } from "../lib/api";
-  import type { Chat, Job, Playbook, PluginView } from "../lib/types";
+  import { api, ApiError, enc, errorText } from "../lib/api";
+  import { datetime, relative } from "../lib/format";
+  import type { Chat, Job, Playbook, PluginRisk, PluginState, PluginView } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import PluginConfigDrawer from "./plugins/PluginConfigDrawer.svelte";
 
-  type Group = "core" | "provider" | "extension";
+  type Group = "core" | "extension";
+  type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
 
-  /** Kernel plugins that run the bot itself; every other built-in ships task templates. */
-  const CORE = new Set(["channel-telegram", "web-admin"]);
   const GROUPS: Array<{ id: Group; title: string; description: string }> = [
-    { id: "core", title: "核心插件", description: "机器人自身的运行部件：Telegram 消息通道与这个管理后台。" },
-    { id: "provider", title: "内置分发插件", description: "随程序分发的任务模板提供者。启用即注册模板，停用即卸载，用它创建的任务会暂时阻塞。" },
-    { id: "extension", title: "扩展插件", description: "基于 @tgseek/sdk 编译进来的扩展，默认关闭。可提供工具、任务模板和后台循环。" },
+    { id: "core", title: "核心插件", description: "机器人自身的运行部件：Telegram 消息通道与这个管理后台。核心不内置任何功能插件。" },
+    { id: "extension", title: "扩展插件", description: "基于 @tgseek/sdk 编译进来的功能插件，可提供工具、任务模板和后台循环。" },
+  ];
+
+  /** The seven Cordis lifecycle states. `busy` ones are in transit and get polled. */
+  const STATES: Record<PluginState, { tone: Tone; label: string; dot: string; title: string; busy?: boolean }> = {
+    registered: { tone: "neutral", label: "已登记", dot: "off", title: "已编译进程序，还没有挂载过" },
+    mounting: { tone: "accent", label: "挂载中", dot: "warn", title: "正在启动，等待依赖的服务就绪", busy: true },
+    active: { tone: "ok", label: "运行中", dot: "ok", title: "已挂载，工具、模板和后台循环都已注册" },
+    reloading: { tone: "accent", label: "重载中", dot: "warn", title: "正在卸载并用最新配置重新挂载", busy: true },
+    draining: { tone: "warn", label: "排空中", dot: "warn", title: "不再接收新调用，等待进行中的工作结束", busy: true },
+    disabled: { tone: "neutral", label: "已停用", dot: "off", title: "已完整卸载" },
+    error: { tone: "danger", label: "错误", dot: "danger", title: "上次挂载失败" },
+  };
+  const RISKS: Record<PluginRisk, { tone: Tone; label: string; title: string }> = {
+    safe: { tone: "ok", label: "安全", title: "插件声明的风险等级：常规能力" },
+    elevated: { tone: "warn", label: "高权限", title: "插件声明的风险等级：会访问外部网络、使用凭据等更高权限的能力" },
+    dangerous: { tone: "danger", label: "危险", title: "插件声明的风险等级：默认禁止启用，启用后它的工具只有主人在私聊里可以使用" },
+  };
+  const BLOCKED: Record<string, string> = {
+    dangerous_plugins_disabled: "危险插件默认禁止启用。确认风险后，在 .env 里设置 TGSEEK_ALLOW_DANGEROUS_PLUGINS=true 并重启服务，才能打开它。",
+  };
+  /** Tested examples shipped in the repository; none is compiled in by default. */
+  const EXAMPLES: Array<{ id: string; risk: PluginRisk; text: string }> = [
+    { id: "github-watch", risk: "elevated", text: "GitHub 每日情报与安全巡检模板" },
+    { id: "http-json-watch", risk: "elevated", text: "监控任意 JSON 接口变化的模板" },
+    { id: "chat-notes", risk: "safe", text: "群笔记：按会话记下和查看简短笔记" },
+    { id: "web-toolkit", risk: "safe", text: "JSON 字段提取与时区时间格式化工具" },
+    { id: "shell-exec", risk: "dangerous", text: "运行环境诊断，仅主人私聊可用，演示危险等级的管控" },
   ];
 
   let plugins = $state<PluginView[] | null>(null);
@@ -31,6 +57,7 @@
   let loaded = $state(false);
   let error = $state("");
   let pending = $state<Record<string, boolean>>({});
+  let reloading = $state<Record<string, boolean>>({});
   let configuring = $state<PluginView | null>(null);
   let creating = $state<Playbook | null>(null);
 
@@ -55,8 +82,26 @@
   }
   load();
 
-  const groupOf = (p: PluginView): Group => (p.kind === "extension" ? "extension" : CORE.has(p.id) ? "core" : "provider");
+  const groupOf = (p: PluginView): Group => (p.kind === "extension" ? "extension" : "core");
   const grouped = $derived(GROUPS.map((g) => ({ ...g, items: (plugins ?? []).filter((p) => groupOf(p) === g.id) })));
+
+  /** Lifecycle state of a plugin; older servers without `state` fall back to the flags. */
+  const lifecycle = (p: PluginView): PluginState =>
+    p.state && p.state in STATES ? p.state : p.active ? "active" : p.error ? "error" : p.enabled ? "mounting" : "disabled";
+  const inTransit = $derived((plugins ?? []).some((p) => STATES[lifecycle(p)].busy));
+
+  // A plugin in transit settles on its own: keep the list fresh until it does.
+  $effect(() => {
+    if (!inTransit) return;
+    const timer = setInterval(refreshPlugins, 1500);
+    return () => clearInterval(timer);
+  });
+
+  async function refreshPlugins() {
+    try {
+      plugins = (await api<{ plugins: PluginView[] }>("plugins")).plugins;
+    } catch { /* the next tick or a manual refresh retries */ }
+  }
   const telegram = $derived(plugins?.find((p) => p.id === "channel-telegram") ?? null);
   const nameOf = (id: string) => plugins?.find((p) => p.id === id)?.name ?? id;
   const jobsUsing = (templateIds: string[]) => jobs.filter((j) => j.playbookId !== null && templateIds.includes(j.playbookId));
@@ -70,23 +115,16 @@
   const stats = $derived.by((): StatItem[] => {
     const list = plugins ?? [];
     const active = list.filter((p) => p.active).length;
-    const failed = list.filter((p) => p.error).length;
+    const failed = list.filter((p) => lifecycle(p) === "error").length;
     const tools = list.reduce((n, p) => n + (p.active ? (p.contributes?.tools.length ?? 0) : 0), 0);
     const loops = list.reduce((n, p) => n + (p.active ? (p.contributes?.intervals ?? 0) : 0), 0);
     return [
-      { label: "运行中插件", value: String(active), unit: "/ " + list.length, dot: failed ? "danger" : active ? "ok" : "off", sub: failed ? failed + " 个启动失败" : "热启停，无需重启服务" },
+      { label: "运行中插件", value: String(active), unit: "/ " + list.length, dot: failed ? "danger" : active ? "ok" : "off", sub: failed ? failed + " 个启动失败" : "热启停、热重载，无需重启服务" },
       { label: "已注册任务模板", value: String(templates.length), sub: "全部来自插件，核心不内置" },
       { label: "插件工具", value: String(tools), sub: "供模型按权限调用" },
       { label: "后台循环", value: String(loops), sub: "插件注册的定时循环" },
     ];
   });
-
-  function stateOf(p: PluginView): { tone: "ok" | "warn" | "danger" | "neutral"; label: string; dot: string } {
-    if (p.active) return { tone: "ok", label: "运行中", dot: "ok" };
-    if (p.error) return { tone: "danger", label: "错误", dot: "danger" };
-    if (p.enabled) return { tone: "warn", label: "等待依赖", dot: "warn" };
-    return { tone: "neutral", label: "已停用", dot: "off" };
-  }
 
   function replacePlugin(next: PluginView) {
     if (plugins) plugins = plugins.map((p) => (p.id === next.id ? next : p));
@@ -116,6 +154,21 @@
     load();
   }
 
+  async function reloadPlugin(p: PluginView) {
+    reloading[p.id] = true;
+    try {
+      const next = await api<PluginView>("plugins/" + enc(p.id) + "/reload", "POST");
+      replacePlugin(next);
+      toast("已热重载 " + p.name + (next.generation ? "，现在是第 " + next.generation + " 次挂载" : ""));
+    } catch (err) {
+      const disabled = err instanceof ApiError && err.data.code === "plugin_disabled";
+      toast(disabled ? p.name + " 还没有启用，先打开开关再热重载。" : errorText(err), "danger");
+    } finally {
+      reloading[p.id] = false;
+    }
+    load();
+  }
+
   async function setTelegram(key: "polling" | "runner", value: boolean) {
     if (!telegram) return;
     const config = { polling: telegram.config?.polling !== false, runner: telegram.config?.runner !== false, [key]: value };
@@ -141,7 +194,7 @@
   }
 </script>
 
-<PageHeader title="插件与模板" description="tgseek 运行在 Cordis 微内核上：所有插件都编译进程序，可以在运行中热启停。启用插件即注册它的工具、任务模板和后台循环，停用即完整卸载。">
+<PageHeader title="插件与模板" description="tgseek 运行在 Cordis 微内核上：所有插件都编译进程序，可以在运行中热启停和热重载。启用插件即注册它的工具、任务模板和后台循环，停用即完整卸载。">
   {#snippet actions()}
     <button class="btn icon" type="button" onclick={load} title="刷新" aria-label="刷新"><Icon name="refresh" size={15} /></button>
   {/snippet}
@@ -156,7 +209,7 @@
     <div class="card"><Stats items={stats} compact /></div>
   {/if}
 
-  <Section title="Cordis 插件" description="开关立即生效并在重启后保持。停用中的插件也可以先修改配置。">
+  <Section title="Cordis 插件" description="开关立即生效并在重启后保持。每个插件显示风险等级、生命周期状态和挂载次数。">
     {#if !plugins}
       <div class="card"><Empty icon="plug" title="当前运行模式不支持插件管理" /></div>
     {:else}
@@ -164,17 +217,40 @@
         <div class="card settings">
           <div class="card-band"><span class="band-title">{group.title}</span><span class="truncate">{group.description}</span></div>
           {#each group.items as p (p.id)}
-            {@const st = stateOf(p)}
+            {@const state = lifecycle(p)}
+            {@const st = STATES[state]}
+            {@const risk = p.risk ? RISKS[p.risk] : null}
             {@const c = p.contributes}
             {@const used = jobsUsing(c?.playbooks ?? [])}
+            {@const blocked = p.blockedReason ? (BLOCKED[p.blockedReason] ?? "这个插件目前不能启用（" + p.blockedReason + "）。") : ""}
             <Setting title={p.name} description={p.description ?? ""}>
               {#snippet heading()}
-                <span class="dot {st.dot}"></span>{p.name}<Badge mono>{p.id}</Badge>
+                <span class="dot {st.dot}" class:live={state === "active"}></span>{p.name}<Badge mono>{p.id}</Badge>
                 {#if p.version}<Badge mono outline>v{p.version}</Badge>{/if}
-                <Badge tone={st.tone}>{st.label}</Badge>
+                {#if risk}<Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label} <span class="mono">{p.risk}</span></Badge>{/if}
+                <Badge tone={st.tone} title={st.title + (p.stateSince ? "，自 " + datetime(p.stateSince) : "")}>
+                  {#if st.busy}<span class="spin"><Icon name="loader" size={12} /></span>{/if}{st.label} <span class="mono">{state}</span>
+                </Badge>
+                {#if p.generation}<Badge mono outline title={"第 " + p.generation + " 次挂载，每次启用或热重载加一"}>#{p.generation}</Badge>{/if}
               {/snippet}
               {#snippet extra()}
-                {#if p.error}<span class="setting-desc danger-fg">{p.error}</span>{/if}
+                {#if blocked}
+                  <span class="plugin-note danger"><Icon name="lock" size={14} /><span>{blocked}</span></span>
+                {/if}
+                {#if p.lastError}
+                  <span class="plugin-note {state === 'error' ? 'danger' : 'warn'}">
+                    <Icon name="alert" size={14} />
+                    <span>{state === "error" ? "挂载失败" : "上次出错"}：{p.lastError.message}<span class="plugin-note-meta"><span class="mono">{p.lastError.code}</span> · {datetime(p.lastError.at)}</span></span>
+                  </span>
+                {:else if p.error}
+                  <span class="plugin-note danger"><Icon name="alert" size={14} /><span>{p.error}</span></span>
+                {/if}
+                {#if p.lastMountedAt || p.lastStoppedAt}
+                  <span class="setting-desc plugin-times">
+                    {#if p.lastMountedAt}<span title={datetime(p.lastMountedAt)}>上次挂载 {relative(p.lastMountedAt)}</span>{/if}
+                    {#if p.lastStoppedAt}<span title={datetime(p.lastStoppedAt)}>上次停止 {relative(p.lastStoppedAt)}</span>{/if}
+                  </span>
+                {/if}
                 {#if p.active && c && (c.tools.length || c.playbooks.length || c.intervals)}
                   <span class="chips">
                     {#each c.tools as tool (tool)}<Badge outline title="工具"><Icon name="zap" size={12} />工具 <span class="mono">{tool}</span></Badge>{/each}
@@ -182,14 +258,22 @@
                     {#if c.intervals}<Badge outline title="后台循环"><Icon name="refresh" size={12} />后台循环 ×{c.intervals}</Badge>{/if}
                     {#if used.length}<a class="chip-link" href="#/automation">{used.length} 个任务在用</a>{/if}
                   </span>
-                {:else if group.id === "provider" && !p.enabled}
-                  <span class="setting-desc">已停用：模板已卸载，用它创建的任务处于“已阻塞”，重新启用后自动恢复。</span>
+                {:else if !p.active && p.templateIds?.length}
+                  <span class="chips">
+                    {#each p.templateIds as id (id)}<Badge outline title="启用后注册的任务模板"><Icon name="layers" size={12} />提供模板 <span class="mono">{id}</span></Badge>{/each}
+                    {#if jobsUsing(p.templateIds).length}<a class="chip-link" href="#/automation">{jobsUsing(p.templateIds).length} 个任务已阻塞，启用后恢复</a>{/if}
+                  </span>
                 {/if}
               {/snippet}
+              {#if state === "active" && p.id !== "web-admin"}
+                <button class="btn sm" type="button" disabled={reloading[p.id] || pending[p.id]} onclick={() => reloadPlugin(p)} title="不重启服务：卸载后用当前配置重新挂载">
+                  <span class:spin={reloading[p.id]}><Icon name="refresh" size={14} /></span>热重载
+                </button>
+              {/if}
               {#if p.kind === "extension"}
                 <button class="btn sm" type="button" onclick={() => (configuring = p)} title={p.enabled ? "修改后热重载" : "停用状态下也可修改，保存不会启用"}>配置</button>
               {/if}
-              <Switch checked={p.enabled} disabled={pending[p.id]} label={(p.enabled ? "停用 " : "启用 ") + p.name} onchange={(v) => togglePlugin(p, v)} />
+              <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || (p.available === false && !p.enabled)} label={(p.enabled ? "停用 " : "启用 ") + p.name} onchange={(v) => togglePlugin(p, v)} />
             </Setting>
             {#if p.id === "channel-telegram"}
               <Setting title="接收新消息" description="长轮询拉取新消息。关闭后机器人不再回应。" nested>
@@ -201,7 +285,25 @@
             {/if}
           {:else}
             {#if group.id === "extension"}
-              <Empty icon="box" title="还没有扩展插件" hint="把插件放进 plugins/ 目录并在 plugins/index.ts 里登记，重新编译后会出现在这里。" />
+              <div class="guide-empty">
+                <Empty icon="box" title="还没有编译进任何功能插件"
+                  hint="核心不内置功能插件：GitHub 巡检、JSON 监控、群笔记这些都以示例插件的形式放在仓库里，由你决定把哪些编译进自己的程序。" />
+                <div class="example-list">
+                  {#each EXAMPLES as example (example.id)}
+                    {@const tier = RISKS[example.risk]}
+                    <div class="example-item">
+                      <span class="mono example-id">examples/plugins/{example.id}</span>
+                      <span class="grow fg-2">{example.text}</span>
+                      <Badge tone={tier.tone} title={tier.title}>{tier.label} <span class="mono">{example.risk}</span></Badge>
+                    </div>
+                  {/each}
+                </div>
+                <ol class="example-steps">
+                  <li>把需要的示例目录复制到 <code>plugins/</code>，例如 <code>examples/plugins/github-watch</code> 复制为 <code>plugins/github-watch</code>。</li>
+                  <li>在 <code>plugins/index.ts</code> 里 import 它，并加进 <code>EXTENSION_PLUGINS</code> 列表。</li>
+                  <li>运行 <code>pnpm run build</code> 重新编译并重启服务，插件就会出现在这里，可以热启停、热重载和修改配置。</li>
+                </ol>
+              </div>
             {:else}
               <Empty title="这一组没有插件" />
             {/if}
@@ -246,7 +348,7 @@
     {:else}
       <div class="card">
         <Empty icon="layers" title="没有可用的任务模板"
-          hint="核心不内置任何硬编码模板，模板全部由插件提供。在上方启用一个模板插件（例如 GitHub 每日情报与安全巡检），它的模板会被动态注册到这里。" />
+          hint="核心不内置任何模板，模板全部由扩展插件提供。把 examples/plugins/ 里的 github-watch 或 http-json-watch 编译进来并在上方启用，它的模板就会注册到这里。" />
       </div>
     {/if}
   </Section>

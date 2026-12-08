@@ -72,6 +72,7 @@ const EnvSchema = z.object({
   RATE_LIMIT_USER_PER_MIN: z.preprocess(emptyToUndefined, rateLimit.default(8)),
   DATA_DIR: z.preprocess(emptyToUndefined, z.string().default("/data")),
   SECRET_ENCRYPTION_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  TGSEEK_ALLOW_DANGEROUS_PLUGINS: adminFlag,
   ADMIN_WEB_ENABLED: adminFlag,
   ADMIN_WEB_BIND: z.preprocess(emptyToUndefined, z.string().trim().min(1).default("127.0.0.1")),
   ADMIN_WEB_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(65535).default(8787)),
@@ -105,6 +106,7 @@ export interface AppConfig {
   dataDir: string;
   dbPath: string;
   secrets: { encryptionKey?: string };
+  allowDangerousPlugins: boolean;
   adminWeb: AdminWebConfig;
   timeZone: string;
   logLevel: "debug" | "info" | "warn" | "error";
@@ -179,6 +181,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       authToken: e.ADMIN_AUTH_TOKEN,
       passwordHash: e.ADMIN_PASSWORD_HASH,
     },
+    allowDangerousPlugins: e.TGSEEK_ALLOW_DANGEROUS_PLUGINS,
     timeZone: e.TZ,
     logLevel: e.LOG_LEVEL,
     telegramApiRoot: e.TG_API_ROOT?.replace(/\/+$/, ""),

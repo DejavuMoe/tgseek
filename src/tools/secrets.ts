@@ -18,7 +18,7 @@ const Schema = z.discriminatedUnion("action", [
 export function createSecretManageTool(vault: SecretsVault) {
   return defineTool({
     name: "sys_secret_manage",
-    description: "管理任务凭据。set 加密保存，list 仅列出元数据，delete 删除凭据。",
+    description: "管理任务凭据。新增和更新凭据建议直接使用 Web 管理后台。set 加密保存，list 仅列出元数据，delete 删除凭据。",
     schema: Schema,
     ownerDmOnly: true,
     anyOf: ["system"],
@@ -28,7 +28,10 @@ export function createSecretManageTool(vault: SecretsVault) {
     async execute(args) {
       try {
         switch (args.action) {
-          case "set": return vault.set(args);
+          case "set": {
+            const { name, kind, value, allowedPlaybooks } = args;
+            return vault.set({ name, kind, value, allowedPlaybooks });
+          }
           case "list": return vault.list();
           case "delete": return { deleted: vault.delete(args.name) };
         }

@@ -8,7 +8,8 @@
   } = $props();
 
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") onclose();
+    // An open dropdown inside the drawer handles Escape first and marks it as handled.
+    if (event.key === "Escape" && !event.defaultPrevented) onclose();
   }
 </script>
 

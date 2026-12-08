@@ -1,7 +1,8 @@
 import type { Context, MiddlewareFn } from "grammy";
 import type { Repos } from "../../db/repo";
+import type { AclRepo, AclRule } from "../../db/repo/acl";
 import type { Logger } from "../../logger";
-import { CAPABILITIES, scopeForChat, type Capability, type Scope } from "../../scope";
+import { CAPABILITIES, scopeForChat, scopeTypeOf, type RoleSubject, type Capability, type Scope } from "../../scope";
 import type { TelegramActionPort } from "../action-port";
 
 export const ADMIN_CACHE_TTL_MS = 5 * 60_000;
@@ -62,6 +63,31 @@ export class AdminCache {
   }
 }
 
+/** Shared by the live inbound gate and the admin preview. Null means Telegram could not confirm membership. */
+export function inspectPermissions(acl: AclRepo, ownerId: number, scopeKey: string, subject: number | RoleSubject, isAdmin: boolean | null) {
+  const user = typeof subject === "number";
+  const type = scopeTypeOf(scopeKey);
+  const explicitRule = acl.getRule(scopeKey, user ? "user" : "role", String(subject));
+  if (subject === ownerId) return { explicitRule, effective: [...CAPABILITIES], sources: [{ kind: "owner" as const }], previewStatus: "complete" };
+  const sources: Array<{ kind: "rule"; rule: AclRule }> = [];
+  const add = (key: string, kind: "user" | "role", id: string) => {
+    const rule = key === scopeKey && id === String(subject) && kind === (user ? "user" : "role")
+      ? explicitRule : acl.getRule(key, kind, id);
+    if (rule) sources.push({ kind: "rule", rule });
+  };
+  if (user) {
+    if (scopeKey !== "global") add("global", "user", String(subject));
+    add(scopeKey, "user", String(subject));
+  }
+  add(scopeKey, "role", "everyone");
+  if ((type === "chat" && (isAdmin || subject === "tg_admin")) || (type === "global" && subject === "tg_admin")) {
+    add(scopeKey, "role", "tg_admin");
+    if (scopeKey !== "global") add("global", "role", "tg_admin");
+  }
+  const effective = [...new Set(sources.flatMap(s => s.rule.capabilities))].filter(c => type === "chat" || c !== "mod");
+  return { explicitRule, sources, effective, previewStatus: user && type === "chat" && isAdmin === null ? "partial" : "complete" };
+}
+
 /** Computes effective capabilities for a caller in a scope (§6.3). */
 export class AuthService {
   constructor(
@@ -78,27 +104,9 @@ export class AuthService {
    * @param uid caller id, or null for an anonymous group admin (message sent "as the group").
    */
   async capabilitiesFor(uid: number | null, scope: Scope): Promise<Set<Capability>> {
-    if (uid !== null && uid === this.ownerId) return new Set(CAPABILITIES);
-    const caps = new Set<Capability>();
-    const add = (scopeKey: string, type: "user" | "role", id: string) => {
-      const rule = this.repos.acl.getRule(scopeKey, type, id);
-      for (const c of rule?.capabilities ?? []) caps.add(c);
-    };
-    if (uid !== null) {
-      add("global", "user", String(uid));
-      add(scope.key, "user", String(uid));
-    }
-    add(scope.key, "role", "everyone");
-    if (scope.type === "chat") {
-      const isAdmin = uid === null ? true : await this.admins.isAdmin(scope.chatId, uid);
-      if (isAdmin) {
-        add(scope.key, "role", "tg_admin");
-        add("global", "role", "tg_admin");
-      }
-    }
-    // `mod` only has meaning inside groups.
-    if (scope.type !== "chat") caps.delete("mod");
-    return caps;
+    if (uid === this.ownerId) return new Set(CAPABILITIES);
+    const isAdmin = scope.type === "chat" && (uid === null || await this.admins.isAdmin(scope.chatId, uid));
+    return new Set(inspectPermissions(this.repos.acl, this.ownerId, scope.key, uid ?? "tg_admin", isAdmin).effective);
   }
 }
 

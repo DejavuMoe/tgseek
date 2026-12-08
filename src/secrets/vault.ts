@@ -1,12 +1,53 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { z } from "zod";
 import type { EncryptedSecret, SecretMetadata, SecretsRepo } from "../db/repo/secrets";
 import { log, registerSecret } from "../logger";
 import type { PrivacyGuard } from "../privacy";
 
 export const SECRET_NAME_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
+export type { SecretBinding, SecretMeta } from "../db/repo/secrets";
 
-/** Consumer name of an extension plugin in `allowedPlaybooks` (§8.3); `*` never covers plugins. */
+const consumerId = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
+export const templateConsumer = (id: string): string => `template:${id}`;
 export const pluginConsumer = (pluginId: string): string => `plugin:${pluginId}`;
+export const toolConsumer = (name: string): string => `tool:${name}`;
+const consumer = z.string().regex(/^(?:(?:template|plugin|tool):)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
+const headerName = z.string().max(128).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/);
+const policySchema = z.strictObject({
+  description: z.string().max(2_000).optional(),
+  headerHint: headerName.optional(),
+  bindings: z.array(z.strictObject({
+    consumer,
+    origin: z.url({ protocol: /^https?$/ }).refine((url) => {
+      const parsed = new URL(url);
+      return url === parsed.origin || url === parsed.origin + "/";
+    }).transform((url) => new URL(url).origin),
+    header: headerName.optional(),
+  })).max(100).optional(),
+});
+
+export const secretWriteSchema = z.strictObject({
+  name: z.string().regex(SECRET_NAME_RE),
+  kind: z.string().trim().min(1).max(128).optional(),
+  value: z.string().min(1).max(32_000).optional(),
+  allowedPlaybooks: z.array(z.union([z.literal("*"), consumer])).max(100).optional(),
+  description: policySchema.shape.description.nullable(),
+  headerHint: policySchema.shape.headerHint.nullable(),
+  bindings: policySchema.shape.bindings,
+});
+
+type SecretWrite = z.input<typeof secretWriteSchema>;
+type SecretPolicy = z.output<typeof policySchema>;
+interface SecretTarget { url: string; header: string }
+interface ResolvedSecret { name: string; kind: string; value: string }
+
+export function isSecretConsumerAllowed(allowed: readonly string[], consumer: string): boolean {
+  if (consumer.startsWith("template:")) {
+    const id = consumer.slice("template:".length);
+    return consumerId.test(id) && (allowed.includes(consumer) || allowed.includes(id) || allowed.includes("*"));
+  }
+  return /^(?:plugin|tool):/.test(consumer) && allowed.includes(consumer);
+}
 
 export class SecretVaultError extends Error {
   override name = "SecretVaultError";
@@ -18,8 +59,23 @@ export interface SecretsVaultOptions {
   onSecretPlaintext?: (value: string) => void;
 }
 
-function metadata({ name, kind, allowedPlaybooks, updatedAt }: SecretMetadata): SecretMetadata {
-  return { name, kind, allowedPlaybooks, updatedAt };
+function policyOf(policyJson: string | null): SecretPolicy {
+  if (policyJson === null) return {};
+  try {
+    return policySchema.parse(JSON.parse(policyJson));
+  } catch {
+    throw new SecretVaultError("Invalid stored secret policy.");
+  }
+}
+
+function metadata({ name, kind, allowedPlaybooks, updatedAt, policyJson }: EncryptedSecret): SecretMetadata {
+  let policy: SecretPolicy = {};
+  try { policy = policyOf(policyJson); } catch { /* A damaged row can still be listed or deleted. */ }
+  return { name, kind, allowedPlaybooks, updatedAt, ...policy };
+}
+
+function aad({ name, kind, allowedPlaybooks, policyJson }: Pick<EncryptedSecret, "name" | "kind" | "allowedPlaybooks" | "policyJson">): Buffer {
+  return Buffer.from(policyJson === null ? `${name}:${kind}` : JSON.stringify([name, kind, allowedPlaybooks, policyJson]));
 }
 
 export class SecretsVault {
@@ -48,31 +104,46 @@ export class SecretsVault {
     this.options.onSecretPlaintext?.(value);
   }
 
-  set(input: { name: string; kind: string; value: string; allowedPlaybooks: string[] }): SecretMetadata {
+  set(input: SecretWrite): SecretMetadata {
     const key = this.requireKey();
-    const { name, kind, value, allowedPlaybooks } = input;
-    if (!SECRET_NAME_RE.test(name)) throw new SecretVaultError("Invalid secret name.");
-    if (value.length === 0) throw new SecretVaultError("Secret value must be non-empty.");
-    if (kind.trim().length === 0) throw new SecretVaultError("Secret kind must be non-empty.");
+    const parsed = secretWriteSchema.safeParse(input);
+    if (!parsed.success) throw new SecretVaultError("Invalid secret settings.");
+    return metadata(this.repo.update(parsed.data.name, (existing) => this.seal(parsed.data, key, existing)));
+  }
+
+  private seal(changes: z.output<typeof secretWriteSchema>, key: ArrayBuffer, existing: EncryptedSecret | null): EncryptedSecret {
+    const { name } = changes;
+    const kind = changes.kind ?? existing?.kind;
+    const previousValue = existing ? this.decrypt(existing, key) : undefined;
+    const value = changes.value ?? previousValue;
+    if (!kind || value === undefined) throw new SecretVaultError("A new secret requires a kind and value.");
+    const previous = policyOf(existing?.policyJson ?? null);
+    const policy = policySchema.parse({
+      description: changes.description === null ? undefined : changes.description ?? previous.description,
+      headerHint: changes.headerHint === null ? undefined : changes.headerHint ?? previous.headerHint,
+      bindings: changes.bindings ?? previous.bindings,
+    });
+    const secret = {
+      name, kind, allowedPlaybooks: changes.allowedPlaybooks ?? existing?.allowedPlaybooks ?? [],
+      updatedAt: Date.now(), policyJson: JSON.stringify(policy),
+    };
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
-    cipher.setAAD(Buffer.from(`${name}:${kind}`));
+    cipher.setAAD(aad(secret));
     const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-    const secret: SecretMetadata = { name, kind, allowedPlaybooks: [...allowedPlaybooks], updatedAt: Date.now() };
-    this.repo.upsert({
+    this.protect(value);
+    return {
       ...secret,
       iv: iv.toString("base64"),
       ciphertext: ciphertext.toString("base64"),
       authTag: cipher.getAuthTag().toString("base64"),
-    });
-    this.protect(value);
-    return secret;
+    };
   }
 
   private decrypt(secret: EncryptedSecret, key: ArrayBuffer): string {
     try {
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(secret.iv, "base64"), { authTagLength: 16 });
-      decipher.setAAD(Buffer.from(`${secret.name}:${secret.kind}`));
+      decipher.setAAD(aad(secret));
       decipher.setAuthTag(Buffer.from(secret.authTag, "base64"));
       return Buffer.concat([decipher.update(Buffer.from(secret.ciphertext, "base64")), decipher.final()]).toString("utf8");
     } catch {
@@ -80,29 +151,33 @@ export class SecretsVault {
     }
   }
 
-  resolveForPlaybook(name: string, playbookId: string): { name: string; kind: string; value: string } {
-    const key = this.requireKey();
-    const secret = this.repo.get(name);
-    if (!secret) throw new SecretVaultError("Secret not found.");
-    const allowed = secret.allowedPlaybooks;
-    if (!allowed.includes(playbookId) && !allowed.includes("*")) {
-      throw new SecretVaultError("Secret is not allowed for this playbook.");
-    }
-    const value = this.decrypt(secret, key);
-    this.protect(value);
-    return { name, kind: secret.kind, value };
+  resolveForPlaybook(name: string, playbookId: string, target?: SecretTarget): ResolvedSecret {
+    return this.resolve(name, templateConsumer(playbookId), target);
   }
 
-  /**
-   * Decrypts a secret for an extension plugin's own outbound request. Unlike
-   * playbooks, the wildcard does not apply: the owner must list `plugin:<id>`.
-   */
-  resolveForPlugin(name: string, pluginId: string): { name: string; kind: string; value: string } {
+  resolveForPlugin(name: string, pluginId: string, target?: SecretTarget): ResolvedSecret {
+    return this.resolve(name, pluginConsumer(pluginId), target);
+  }
+
+  resolveForTool(name: string, toolName: string, target?: SecretTarget): ResolvedSecret {
+    return this.resolve(name, toolConsumer(toolName), target);
+  }
+
+  private resolve(name: string, consumer: string, target?: SecretTarget): ResolvedSecret {
     const key = this.requireKey();
     const secret = this.repo.get(name);
     if (!secret) throw new SecretVaultError("Secret not found.");
-    if (!secret.allowedPlaybooks.includes(pluginConsumer(pluginId))) {
-      throw new SecretVaultError("Secret is not allowed for this plugin.");
+    if (!isSecretConsumerAllowed(secret.allowedPlaybooks, consumer)) {
+      throw new SecretVaultError("Secret is not allowed for this consumer.");
+    }
+    const { bindings } = policyOf(secret.policyJson);
+    const origin = target && URL.parse(target.url)?.origin;
+    if (bindings?.length && !bindings.some((binding) =>
+      (binding.consumer === consumer || templateConsumer(binding.consumer) === consumer) &&
+      target && binding.origin === origin &&
+      (!binding.header || binding.header.toLowerCase() === target.header.toLowerCase()),
+    )) {
+      throw new SecretVaultError("Secret is not bound to this consumer and destination.");
     }
     const value = this.decrypt(secret, key);
     this.protect(value);

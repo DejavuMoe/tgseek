@@ -1,5 +1,5 @@
 import type { Db } from "../client";
-import { parseCapabilities, type GrantableCapability } from "../../scope";
+import { GRANTABLE_CAPABILITIES, scopeForChatType, parseCapabilities, type GrantableCapability, type RoleSubject } from "../../scope";
 
 export type SubjectType = "user" | "role";
 
@@ -94,25 +94,33 @@ export class AclRepo {
   ): AclRule {
     const existing = this.getRule(scopeKey, subjectType, subjectId);
     const merged = [...new Set([...(existing?.capabilities ?? []), ...capabilities])].sort();
-    this.db
-      .query(
+    return this.writeRule(scopeKey, subjectType, subjectId, merged, grantedBy);
+  }
+
+  setRule(scopeKey: string, subject: number | RoleSubject, capabilities: readonly GrantableCapability[], grantedBy: number): AclRule {
+    return this.writeRule(scopeKey, typeof subject === "number" ? "user" : "role", String(subject), [...new Set(capabilities)], grantedBy);
+  }
+
+  private writeRule(scopeKey: string, subjectType: SubjectType, subjectId: string, capabilities: readonly GrantableCapability[], grantedBy: number) {
+    if (!capabilities.every(c => GRANTABLE_CAPABILITIES.includes(c))) throw new Error("Capability cannot be granted");
+    const saved = this.db
+      .query<AclRow, Record<string, string | number>>(
         `INSERT INTO acl_rules (scope_key, subject_type, subject_id, capabilities_json, granted_by, created_at)
          VALUES ($scope_key, $subject_type, $subject_id, $caps, $granted_by, $now)
          ON CONFLICT(scope_key, subject_type, subject_id) DO UPDATE SET
            capabilities_json = excluded.capabilities_json,
-           granted_by = excluded.granted_by`,
+           granted_by = excluded.granted_by RETURNING *`,
       )
-      .run({
+      .get({
         scope_key: scopeKey,
         subject_type: subjectType,
         subject_id: subjectId,
-        caps: JSON.stringify(merged),
+        caps: JSON.stringify(capabilities),
         granted_by: grantedBy,
         now: Date.now(),
       });
-    const saved = this.getRule(scopeKey, subjectType, subjectId);
     if (!saved) throw new Error("acl rule was not saved");
-    return saved;
+    return toRule(saved);
   }
 
   /**
@@ -190,6 +198,21 @@ export class AclRepo {
         last_seen_chat_id: u.lastSeenChatId ?? null,
         now: Date.now(),
       });
+  }
+
+  directory(directory: "users" | "chats", query: string, limit: number, offset: number) {
+    const users = directory === "users";
+    const from = users ? "known_users" : "chat_configs";
+    const id = users ? "tg_id" : "chat_id";
+    const label = users ? "display_name" : "title";
+    const fields = users ? "tg_id AS tgId, display_name AS displayName, username, is_bot AS isBot, last_seen_chat_id AS lastSeenChatId, updated_at AS updatedAt"
+      : "chat_id AS chatId, chat_type AS chatType, title, username, is_member AS isMember, last_message_at AS lastMessageAt";
+    const pattern = `%${escapeLike(query.trim().replace(/^@/, ""))}%`;
+    const where = ` FROM ${from} WHERE CAST(${id} AS TEXT) LIKE ?1 ESCAPE '\\' OR ${label} LIKE ?1 ESCAPE '\\' OR username LIKE ?1 ESCAPE '\\'`;
+    const total = this.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n" + where).get(pattern)!.n;
+    const rows = this.db.query<Record<string, string | number | null>, [string, number, number]>(`SELECT ${fields}${where} ORDER BY updated_at DESC, ${id} LIMIT ?2 OFFSET ?3`).all(pattern, limit, offset);
+    return { items: rows.map(row => users ? { ...row, isBot: Boolean(row.isBot) } :
+      { ...row, isMember: Boolean(row.isMember), scopeKey: scopeForChatType(Number(row.chatId), String(row.chatType))?.key }), total };
   }
 
   getUser(tgId: number): KnownUser | null {
