@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.3.3] - 2026-12-08
+
 ### Added
 
 - `web_fetch_clean` includes image URLs from public HTML pages and X/Twitter posts. The read-only `web_inspect_images` tool downloads up to four images per call and passes them to vision-capable models across all four protocols.
@@ -31,7 +33,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: added an optional MCP sidecar and private network. Enable the commented service and both network sections, supply `SANDBOX_AUTH_TOKEN` in the Compose environment, and bind the same token to the MCP server in the Vault.
-- `.env.example`: No changes.
+- `.env.example`: only the commented image tag example now points to this release. No setting was added, removed or renamed.
+
+```diff
+-# TGSEEK_VERSION=v0.3.2
++# TGSEEK_VERSION=v0.3.3
+```
 
 ```diff
 +    # Optional: uncomment both entries when enabling tgseek-sandbox below

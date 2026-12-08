@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `master` · Released `v0.3.2` (Phases 1–6, zero-builtin pluggable Cordis core, generic Secrets Vault v12, departed-chat purge, top-level Permissions & unified Web Admin UI) · DB Schema `v12`
+> **Current baseline**: `master` · Released `v0.3.3` (Phases 1–6, declarative JSON plugins & official marketplace submodule, Streamable HTTP MCP client & optional Landlock/seccomp sandbox sidecar, cross-protocol web/tweet image vision, whale brand mark & unified Web Admin UI) · DB Schema `v12`
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (573 pass / 0 fail across 34 test files) · `pnpm run release:check` · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (602 pass / 0 fail across 36 test files) · `pnpm run release:check` · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
 
 ---
 
