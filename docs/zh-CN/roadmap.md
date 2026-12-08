@@ -2,126 +2,60 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`v0.4.0` 分支——里程碑 M0–M6 已全部完成，完成 [发布清单](#4-发布清单) 后即可打 `v0.4.0` 标签。最新已发布版本：`v0.3.3`。数据库结构 `v1`（全新；不迁移 v0.3.x 数据库）。
+> **当前基线**：`master` 已发布 **`v0.4.1`**，数据库结构 `v1`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`）已上线 6 个官方通道插件与 6 个工具/任务插件（全部为 v2 包）。
 >
-> **验证基线（M6）**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（Linux：619 通过 / 0 失败，43 个文件；Windows：616 通过 / 3 跳过 / 0 失败）· `pnpm run build` · `pnpm run release:check` 与 `check-release-notes.ts Unreleased` · `bash scripts/smoke.sh`（在 Debian WSL2 + Docker Desktop 上 `SMOKE OK`）。
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（Linux：619 通过 / 0 失败；Windows：616 通过 / 3 跳过 / 0 失败，43 个文件）· `pnpm run build` · `pnpm run release:check` · `bash scripts/smoke.sh`（`SMOKE OK`）· `plugins/`：`bun test`（160 通过 / 0 失败）与 `build-plugins.ts --check`。
 
 ---
 
-## 1. v0.4.0 里程碑
+## 1. v0.4.2 路线图
 
-v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或平台代码。核心与平台无关，每个聊天平台都是运行时安装的通道插件。架构见 [spec.md](spec.md)。
+### 高优先级（核心与安全）
 
-| 里程碑 | 范围 | 所在仓库 | 状态 |
-| --- | --- | --- | --- |
-| **M0-A** | `debian:13-slim` Bun 运行时镜像（非 root `10001`，带 `bun`/`node`/`uv` 以运行 stdio MCP），精简环境变量与 `compose.yaml` | 核心 | **完成** |
-| **M0-B** | 官方插件市场仓库：TypeScript ESM 构建与索引流水线、`schemaVersion: 2`、MIT 许可证、`master` 分支 | `tgseek-plugins` | **完成** |
-| **M1** | 与平台无关的核心、主密钥文件、结构 `v1`、首次启动令牌、强制设置、密码 + TOTP、所有者配对 | 核心 | **完成** |
-| **M2** | 动态 ESM 插件引擎、宿主虚拟模块、SDK v2、六个权限域与批准、插件市场 v2 | 核心 | **完成** |
-| **M3** | 多实例通道管理、统一入口、三层人设、技能、MCP（HTTP / SSE / stdio）、出站路由、实时日志、试验场 | 核心 | **完成** |
-| **M4** | 官方通道插件（Telegram、Discord、飞书 / Lark、Slack、OneBot v11）与 schemaVersion 2 功能插件 | `tgseek-plugins` | **完成** |
-| **M5** | Web 管理后台重新设计：七个分区、抽屉、主题、中英文、带二维码的设置向导 | 核心 | **完成** |
-| **M6** | 端到端与容器验证、CI 适配运行时打包产物、中英文文档重写 | 核心 | **完成** |
+- [ ] **SDK 可走代理的 WebSocket 门面** — 在 `ChannelInstanceContext` 提供接入 `ProxyRouter` 的 WebSocket 客户端，使 Discord Gateway、Slack Socket Mode、飞书长连接、企业微信智能机器人长连接、OneBot 正向 WebSocket 像 HTTP 一样遵循 `proxy` / `inherit` 代理策略。
+- [ ] **跨重启持久化的 TOTP 防重放窗口** — 将最近已使用的 30 秒 TOTP 步长持久化到 SQLite，防止进程重启后同一验证码在有效窗口内被再次接受。
 
-### M0–M1——运行时镜像与核心
+### 生态与通道扩展
 
-- [x] `debian:13-slim` 镜像以 PID 1 运行 `bun run /app/dist/index.js`，用户 `tgseek`（`10001:10001`），根文件系统只读、`cap_drop: ALL`、`no-new-privileges`；不用 `--compile` 也支持多架构
-- [x] 五个环境变量；Web 管理后台始终开启；其余全部是运行时设置
-- [x] 主密钥文件 `<DATA_DIR>/.secret_key`（`0600`、HKDF 子密钥、失败即关闭）
-- [x] `tgseek.sqlite` 中的全新结构 `v1`，TEXT ID 与作用域键
-- [x] 一次性令牌横幅、`403 ADMIN_SETUP_REQUIRED`、用户名 + 密码、TOTP 与恢复码、`--reset-admin`、`GET /api/healthz`
-- [x] 按通道实例配对所有者；平台代码移出核心（移除 `grammy`）
+- [ ] **更多官方通道插件** — 在 `DejavuMoe/tgseek-plugins` 补充钉钉（DingTalk）、Matrix、LINE（企业微信 `channel-wecom` 已上线）。
+- [ ] **插件市场支持 `skill` 与 `template` 包** — 打通从插件市场一键安装与更新社区 `SKILL.md` 技能包及独立模板（清单 `kind` 已在 `schemaVersion: 2` 预留）。
 
-### M2——插件引擎
+### 质量保障与远期储备
 
-- [x] 按内容寻址的插件包 `<DATA_DIR>/plugins/<id>/<sha256>.mjs`，每次启动重新校验 SHA-256
-- [x] `Bun.plugin` 虚拟模块共享 `@tgseek/sdk`、`cordis`、`zod`；导入筛查
-- [x] SDK v2（`definePlugin`、`defineTool`、`definePlaybook`、`defineChannelDriver`），`PluginApi` 按已批准的权限检查
-- [x] 六个权限域、`diffPermissions`、绑定 `permissionsHash` 的批准；新装插件默认禁用；带回滚的热升级
-- [x] 插件市场 v2（官方 `master` 索引、自定义来源、HTTPS 地址、手动上传）
-
-### M3——通道、智能体与出站
-
-- [x] `ChannelManager`（增删改查、生命周期、schema 校验、实时状态），`/webhooks/channel/<id>` 与 `/ws/channel/<id>`
-- [x] 三层人设及按会话覆盖；`SKILL.md` 技能与 `skill_read`
-- [x] MCP `streamable-http`、`sse`、`stdio`，每个工具都有启用 / 写入 / 破坏性开关
-- [x] `ProxyRouter`：`webAndPlugins` / `llm` / `channelsDefault` 策略，失败即关闭
-- [x] 实时日志（`/api/logs/recent`、SSE `/api/logs/stream`）、模型试验场、代理状态
-
-### M4——官方插件（`DejavuMoe/tgseek-plugins`）
-
-- [x] `channel-telegram`（长轮询 / Webhook、草稿流式）、`channel-discord`（Gateway / Interactions）、`channel-feishu`（长连接 / Webhook、CardKit）、`channel-slack`（Socket Mode / Events）、`channel-onebot`（正向 WS / 反向 WS / HTTP POST）
-- [x] 功能插件 `chat-notes`、`web-toolkit`、`github-watch`、`http-json-watch`、`release-watch`、`rss-watch`
-- [x] 如实的协议替代方案：QQ 用数字回复，Slack 与飞书用隐藏 / 撤回实现禁言，WebSocket 接入方式拒绝 `proxy` 模式
-
-### M5——Web 管理后台
-
-- [x] 七个分区的概览加抽屉布局、主题与强调色、中英文
-- [x] 带内联 SVG 二维码的设置向导、通道与所有者配对、人设、技能、RBAC 矩阵、插件市场与 MCP、自动化、保险箱、出站、试验场、实时日志终端
-
-### M6——验证与文档
-
-- [x] `test/e2e-v040.test.ts`：真实进程、两步验证设置、上传并批准官方 OneBot v11 插件包、通道实例、签名 Webhook、`/pair`、模拟模型的回复出现在会话中、技能、试验场、不含凭据的最近日志、`SIGTERM`
-- [x] `scripts/smoke.sh`：TOTP 绑定与第二因素登录、运行时加固检查（`ReadonlyRootfs`、`CapDrop`、`CapEff = 0`、`NoNewPrivs`、uid / gid `10001`、PID 1、没有额外环境变量）
-- [x] 仅限 POSIX 的 MCP stdio 用例加了平台判断，`pnpm test` 在 Windows 和 Linux 上都是 0 失败
-- [x] CI：测试任务增加打包检查；发布归档从编译二进制改为带生产 `node_modules` 的运行时打包产物
-- [x] README、规范、路线图、上线测试、变更记录和 AGENTS 按 v0.4.0 以中英文重写
+- [ ] **真实平台验收测试套件** — 基于环境变量凭据的可选脚本化验收测试，覆盖 Telegram、Discord、飞书、Slack、OneBot 与企业微信真实测试账号（配合 [manual-test.md](manual-test.md)）。
+- [ ] **基于 MCP 的远程插件** — 仅作远期路线图储备，有需求时再实施。
 
 ---
 
-## 2. 验证指标（M6）
+## 2. 当前已知限制（v0.4.1）
 
-| 检查 | Windows 11（规范源码树） | Debian WSL2（构建镜像目录） |
-| --- | --- | --- |
-| `pnpm run build:ui` | 通过 | 通过 |
-| `pnpm run typecheck` | 0 错误 | 0 错误 |
-| `pnpm test` | 616 通过、3 跳过（仅限 POSIX）、0 失败，43 个文件 | 619 通过、0 失败，43 个文件 |
-| `pnpm run build` | `dist/index.js` | `dist/index.js`（2.4 MB + map） |
-| `pnpm run release:check` | 通过（`v0.3.3`）；`Unreleased` 小节对照 `v0.3.3` 通过 | —（需要 `.git`） |
-| `bash scripts/smoke.sh` | —（需要 Linux 上的 Docker） | `SMOKE OK`，优雅停机不到 1 秒 |
+- **WebSocket 出站代理**：WebSocket 通道接入方式暂不经由 Web 代理；`proxy` 模式下拒绝启动（失败即关闭），`direct` 与 `inherit` 模式直连。需要代理出站时请改用 Webhook 接入方式（Telegram 长轮询与所有 HTTP 请求均遵循代理）。
+- **重启后的 TOTP 重放保护**：重放窗口当前保存在内存中，重启前刚刚使用过的验证码在重启后同一 30 秒步长内仍可能被接受一次。
+- **真实平台验收**：自动化端到端测试覆盖真实核心进程 + 官方 OneBot v11 插件包；其余通道由 `tgseek-plugins` 的协议单测（160 项）与 VPS 手动验收覆盖。
 
 ---
 
-## 3. v0.4.0 已知限制
+## 3. 已完成里程碑（v0.4.0 – v0.4.1）
 
-- WebSocket 通道接入方式（Discord Gateway、Slack Socket Mode、飞书长连接、OneBot 正向 WebSocket）不能经过 Web 代理：`proxy` 模式下拒绝启动，其他模式直连。
-- 端到端测试用模拟实现驱动 OneBot v11 插件；其他平台由插件仓库的测试覆盖，尚未做真实平台的验收运行。
-- 重启前已接受的 TOTP 步长，重启后还能再被接受一次（重放保护保存在内存中）。
+详细架构见 [spec.md](spec.md) 与 [plugin-sdk.md](plugin-sdk.md)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
----
+| 版本 | 核心交付 |
+| --- | --- |
+| **`v0.4.0`** | 基于 Cordis v4 的平台无关核心与 `debian:13-slim` 非 root（`10001`）镜像（3 个生产依赖、5 个环境变量）；全新 SQLite WAL 结构 `v1`；`<DATA_DIR>/.secret_key` 与强制首次设置（Argon2id + RFC 6238 TOTP + `--reset-admin`）；动态 ESM 插件引擎（`<sha256>.mjs`、`Bun.plugin` 宿主单例、六域权限审阅与热升级）；多实例 `ChannelManager` 与统一 `/webhooks/channel/<id>`、`/ws/channel/<id>` 入口；三层人设、`SKILL.md` 技能、全传输 MCP（`streamable-http`/`sse`/`stdio`）、热重载 `ProxyRouter`、脱敏 SSE 实时日志、模型试验场；七分区 Svelte 5 管理后台；官方市场 5 个通道插件 + 6 个 v2 工具/任务插件。 |
+| **`v0.4.1`** | `DriverInfo.secretKinds` 暴露通道允许的凭据类型；通道抽屉将「凭据（保险箱）」提前至表单顶部，在线新建凭据自动预填对应 `kind`、支持自定义类型并对不匹配凭据告警；修正「先创建停用 → 写入/授权凭据 → 再启动」顺序；管理后台样式统一（任务模板卡片、紧贴内容的分段开关、增大按钮与开关间距、主题色切入 **系统与安全 → 通用**）。 |
+| **插件市场（v0.4.1 后）** | 上线官方 **企业微信（`channel-wecom`）** 通道插件（支持智能机器人 WebSocket 长连接流式/卡片/主动推送/AES-256-CBC 图片解密，以及自建应用加密 XML 回调 + REST）；清理旧版 v1 `daily-rss-digest` 模板，市场全部 12 项均为 v2 包。 |
 
-## 4. 发布清单
-
-适用于 `v0.4.0`（以及之后的每个标签）：
-
-- [ ] 推送 `DejavuMoe/tgseek-plugins` 的 `master`（M0-B + M4），让官方市场索引和插件包上线；然后把本仓库的 `plugins` 子模块指针更新到该提交。
-- [ ] 把 `package.json` 的 `version` 设为 `0.4.0`。官方插件声明 `minCoreVersion: 0.4.0`；版本仍为 `v0.3.3` 的核心会以 `CORE_TOO_OLD` 拒绝它们（端到端测试只在核心版本较旧时放宽这一要求）。
-- [ ] 把两份变更记录中的 `[Unreleased]` 改为 `## [v0.4.0] - YYYY-MM-DD`；**配置变更**保留 `compose.yaml` 与 `.env.example` 的每一行改动。
-- [ ] 更新本路线图的基线。
-- [ ] 运行 `pnpm run build:ui`、`pnpm run typecheck`、`pnpm test`、`pnpm run build`、`pnpm run release:check` 和 `bash scripts/smoke.sh`。
-- [ ] 在 VPS 上至少接入一个真实通道，完成 [manual-test.md](manual-test.md)。
-- [ ] 推送 `v0.4.0` 标签；CI 核对标签与版本号和发布说明，发布镜像以及附带打包产物归档的 GitHub Release。
+> **v0.4 之前历史（`v0.1.0` – `v0.3.3`）**：早期单 Telegram 平台架构，与 v0.4.x 的数据库及 `.env` 不兼容（无迁移路径），历史记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
-## 5. v0.4.1 待办
+## 4. 发版检查清单
 
-- [ ] **SDK 中可走代理的 WebSocket 门面**，让 WebSocket 接入方式像 HTTP 一样遵循 `proxy` / `inherit`。
-- [ ] **真实平台验收套件**：针对 Telegram、Discord、飞书、Slack 和 OneBot 测试账号的脚本化检查。
-- [ ] **跨重启持久化的 TOTP 重放窗口**。
-- [ ] **更多通道**（如 Matrix、LINE、企业微信、钉钉），以插件形式提供。
-- [ ] 插件市场中的 **`template` 与 `skill` 包**（清单类型已保留）。
-- [ ] **基于 MCP 的远程插件**（在有需求之前只列在路线图中）。
+每次推送 `vX.Y.Z` 标签前：
 
----
-
-## 6. 历史（v0.1.0 – v0.3.3）
-
-| 阶段 | 范围 | 版本 |
-| --- | --- | --- |
-| Phase 1–3 | Telegram 机器人：RBAC、AI 入群验证、群管理、记忆、摘要、网页抓取、调度器、备用链、隐私防护 | `v0.1.0` – `v0.2.0` |
-| Phase 4–6 | Cordis 微内核、富文本格式、视觉、凭据保险箱、只读 Playbook、分层记忆 v3、内嵌后台 | `v0.2.1` |
-| 模板与 SDK | 任务模板、后台改版、编译期插件 SDK | `v0.3.0` |
-| 市场与 MCP | 声明式 JSON 插件、插件市场子模块、Streamable HTTP MCP、沙箱 sidecar、图片视觉 | `v0.3.1` – `v0.3.3` |
-
-各版本细节见 [变更记录](CHANGELOG.md)。
+- [ ] 若改动了官方插件，先推送 `DejavuMoe/tgseek-plugins` 的 `master`，再更新本仓库 `plugins` 子模块指针。
+- [ ] 更新 `package.json` 的 `version`（以及 `.env.example`、`README*.md` 中的 `TGSEEK_VERSION`）。
+- [ ] 将中英文 `CHANGELOG.md` 的 `[Unreleased]` 归档为 `## [vX.Y.Z] - YYYY-MM-DD`，并在 `### Configuration Changes` / `### 配置变更` 中准确列出 `compose.yaml` 与 `.env.example` 的差异。
+- [ ] 同步更新 `docs/roadmap.md` 与 `docs/zh-CN/roadmap.md` 的基线。
+- [ ] 运行 `pnpm run build:ui`、`pnpm run typecheck`、`pnpm test`、`pnpm run build`、`pnpm run release:check`，以及 `bash scripts/smoke.sh`（Linux/WSL）。
+- [ ] 推送注释标签 `vX.Y.Z`，确认 CI 成功发布多架构 GHCR 镜像与 GitHub Release 归档。

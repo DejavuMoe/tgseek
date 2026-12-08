@@ -2,14 +2,14 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.0.0`——对应 tgseek `v0.4.0`（里程碑 M0–M6，见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.0.0`——对应 tgseek `v0.4.x`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
 * **官方插件**：[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master` 分支，MIT），即 `plugins/` 子模块
 * **许可证**：Apache License 2.0
 
-本文是 v0.4.0 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)。
+本文是 tgseek `v0.4.x` 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)。
 
 ---
 
@@ -102,7 +102,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - 唯一数据库 `<DATA_DIR>/tgseek.sqlite`：`journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。
 - **结构 `v1`** 由唯一的迁移 `V1_INIT` 创建（`LATEST_SCHEMA_VERSION = 1`）。数据表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
 - **所有 ID 都是 TEXT。** 会话以作用域键 `<instanceId>:<chat|channel|dm>:<chatId>` 标识；所有者全局记忆使用 `global`。用户按通道实例记录（`known_users`），所有者与 ACL 规则都绑定到实例。
-- **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝。v0.3.x 数据库（`bot.sqlite`，结构 `v11`）不做迁移。
+- **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝（v0.4 之前的数据库不兼容且不做迁移）。
 - **保留期**：消息 30 天，用量事件 30 天，任务运行记录 90 天（每天 04:00 后清理，随后执行被动 WAL 检查点）。
 
 ---
@@ -142,7 +142,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ### 6.2 通道管理器与驱动（`manager.ts`、`drivers.ts`）
 
 - 通道插件通过 `api.channel(defineChannelDriver(...))` 注册驱动。该平台在 `channel_instances`（`id`、`plugin_id`、`platform`、`name`、`config_json`、`proxy_mode`、`enabled`、`status_json`）中的每一行都会经 `createInstance(ctx)` 成为一个适配器。
-- `ChannelManager` 是创建、修改、启动、停止、重启和删除实例的唯一入口（最多 64 个）。设置先按驱动的 `instanceConfigSchema` 校验（`400 CHANNEL_CONFIG_INVALID`）；实例需要已注册的驱动（`409 CHANNEL_DRIVER_MISSING`）。视图附带实时 `state`（`running`、`registered`、`starting`、`stopped`、`disabled`、`unavailable`、`error`）、`running`、`driverAvailable`、`health`、`webhookPath` 和 `wsPath`。生命周期变更按实例串行执行。
+- `ChannelManager` 是创建、修改、启动、停止、重启和删除实例的唯一入口（最多 64 个）。设置先按驱动的 `instanceConfigSchema` 校验（`400 CHANNEL_CONFIG_INVALID`）；实例需要已注册的驱动（`409 CHANNEL_DRIVER_MISSING`）。`DriverInfo` 同时暴露插件 `permissions.secrets` 声明的 `secretKinds`，供后台自动预填保险箱类型并对不匹配凭据给出告警。视图附带实时 `state`（`running`、`registered`、`starting`、`stopped`、`disabled`、`unavailable`、`error`）、`running`、`driverAvailable`、`health`、`webhookPath` 和 `wsPath`。生命周期变更按实例串行执行。
 - **实例上下文**：校验后的设置、实例存储、以 `channel:<instanceId>` 身份调用的 `secrets.resolve()`、只能访问插件 `network` 主机且不跟随重定向并应用实例代理模式的 `http.fetch()`、`inbound.dispatch(event)`（只接受本实例的事件；已停止的实例返回 `false`）、`actions.lookup(token)` 与 `verification.isPending(scopeKey, userId)`（只限本实例作用域）、`proxyMode`、`webhookPath`、`wsPath`、`reportStatus()`。
 
 ### 6.3 统一入口（`src/web-admin/server.ts`）
@@ -159,10 +159,11 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `channel-feishu` | 长连接（protobuf 帧）；事件 Webhook（Verification Token、Encrypt Key、签名） | CardKit 流式卡片，退回编辑卡片 | 卡片按钮 | 长连接是 WebSocket |
 | `channel-slack` | Socket Mode；Events / Interactivity 请求地址（HMAC-SHA256，5 分钟窗口） | `chat.update` | Block Kit | Socket Mode 是 WebSocket |
 | `channel-onebot` | 正向 WebSocket；`/ws/channel/<id>` 反向 WebSocket（access token）；HTTP POST（HMAC-SHA1 `X-Signature`）配合 HTTP API | 无（QQ 不能编辑消息） | 数字回复（`1.`、`2.` …，回复数字即可，也可私聊回复） | 正向 WS 是 WebSocket；反向 WS 是入站连接 |
+| `channel-wecom` | 智能机器人 WebSocket 长连接（`wss://openws.work.weixin.qq.com`）；自建应用加密 XML 回调 + REST（`qyapi.weixin.qq.com`） | `aibot_respond_msg` 流式帧（`aibot` 模式） | 模板卡片按钮（`aibot` 模式） | 智能机器人长连接是 WebSocket；`app` 模式走 HTTP |
 
-五个插件都实现了入群验证，并把群管理映射到各平台（Telegram 限制 / 封禁；Discord 超时或隔离角色、封禁；Slack 和飞书对被禁言成员隐藏或撤回消息，封禁 = 移出 + 再次加入时移除；QQ 默认软禁言，`verifyMuteMode: hard` 时使用 `set_group_ban`，封禁 = 移出 + 拒绝再次申请）。
+前五个插件实现了入群验证，并把群管理映射到各平台（Telegram 限制 / 封禁；Discord 超时或隔离角色、封禁；Slack 和飞书对被禁言成员隐藏或撤回消息，封禁 = 移出 + 再次加入时移除；QQ 默认软禁言，`verifyMuteMode: hard` 时使用 `set_group_ban`，封禁 = 移出 + 拒绝再次申请）。企业微信不提供机器人群管理接口，因此 `channel-wecom` 如实不声明群管理能力。
 
-**WebSocket 出站。** SDK 目前没有可走代理的 WebSocket。`proxy_mode` 为 `proxy` 的实例会拒绝启动 WebSocket 接入方式（失败即关闭）；`direct` 时直连；`inherit` 时插件无法得知是否配置了 Web 代理，所以套接字同样直连。需要经代理出站的运维人员请使用该平台的 Webhook 接入方式（Telegram 长轮询及所有 HTTP 调用都遵循代理）。SDK 的可代理 WebSocket 门面计划在 v0.4.1 提供。
+**WebSocket 出站。** SDK 目前没有可走代理的 WebSocket。`proxy_mode` 为 `proxy` 的实例会拒绝启动 WebSocket 接入方式（失败即关闭）；`direct` 时直连；`inherit` 时插件无法得知是否配置了 Web 代理，所以套接字同样直连。需要经代理出站的运维人员请使用该平台的 Webhook 接入方式（Telegram 长轮询及所有 HTTP 调用都遵循代理）。SDK 的可代理 WebSocket 门面计划在 v0.4.2 提供。
 
 ### 6.5 所有者与配对（`src/auth/pairing.ts`）
 
