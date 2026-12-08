@@ -11,6 +11,7 @@
   import { t } from "../lib/i18n.svelte";
   import type { ChannelInstance, DriverInfo, OwnerIdentity, Secret } from "../lib/types";
   import { confirmAction, navigate, toast } from "../lib/ui.svelte";
+  import QrPanel from "./channels/QrPanel.svelte";
   import ChannelDrawer from "./channels/ChannelDrawer.svelte";
   import { CHANNEL_TONE, channelStateLabel, proxyModeLabel } from "./labels";
 
@@ -45,6 +46,13 @@
   $effect(() => {
     void load();
     const poll = setInterval(load, 10_000);
+    return () => clearInterval(poll);
+  });
+
+  const awaitingQr = $derived(channels.some((channel) => channel.state === "awaiting_qr"));
+  $effect(() => {
+    if (!awaitingQr) return;
+    const poll = setInterval(load, 2500);
     return () => clearInterval(poll);
   });
 
@@ -155,6 +163,7 @@
         <span>{channel.health?.lastInboundAt ? t("chan.row.lastMsg", { when: relative(channel.health.lastInboundAt, now) }) : t("chan.row.noMsg")}</span>
       </span>
       {#if channel.health?.lastError}<span class="cell-error">{channel.health.lastError}</span>{/if}
+      <QrPanel {channel} />
     </div>
     <div class="row-actions">
       {#if channel.running}
