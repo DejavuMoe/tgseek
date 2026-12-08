@@ -18,8 +18,11 @@ import {
   memoryLines,
   runConversationTurn,
   toneFor,
+  turnQueueKey,
   TurnScheduler,
+  turnSessionKey,
   type PromptInput,
+  type PromptRuntime,
   type WakeReason,
 } from "../../agent/conversation";
 import type { AppConfig } from "../../config";
@@ -58,11 +61,95 @@ export {
   PROFILE_MEMORIES,
   RELATED_MEMORIES,
   toneFor,
+  turnQueueKey,
+  turnSessionKey,
   type PromptInput,
+  type PromptRuntime,
   type WakeReason,
 } from "../../agent/conversation";
 
 const FLOOD_WINDOW_MS = 10 * 60_000;
+const TYPING_INTERVAL_MS = 4_500;
+
+/**
+ * One "typing…" indicator per (chat, topic), shared by every turn running
+ * there. Each turn holds a reference; the indicator stops only when the last
+ * turn releases it, so concurrent turns in one group neither cancel each
+ * other's indicator nor multiply the chat-action calls.
+ */
+export class TypingKeeper {
+  private readonly active = new Map<string, { refs: number; timer: ReturnType<typeof setInterval>; inFlight: boolean }>();
+  private stopped = false;
+
+  /**
+   * `send` may be async: while one call for a topic is still in flight, ticks
+   * for that topic are skipped, so a slow API never piles up chat actions.
+   * Aborting `signal` (shutdown) clears every timer and refuses new indicators.
+   */
+  constructor(
+    private readonly send: (chatId: number, threadId?: number) => void | Promise<void>,
+    private readonly intervalMs = TYPING_INTERVAL_MS,
+    signal?: AbortSignal,
+  ) {
+    if (signal?.aborted) this.stopped = true;
+    else signal?.addEventListener("abort", () => this.stopAll(), { once: true });
+  }
+
+  /** Starts (or joins) the indicator; the returned release is idempotent. */
+  acquire(chatId: number, threadId?: number): () => void {
+    if (this.stopped) return () => undefined;
+    const key = `${chatId}:${threadId ?? 0}`;
+    let entry = this.active.get(key);
+    if (entry) {
+      entry.refs++;
+    } else {
+      const created: { refs: number; timer: ReturnType<typeof setInterval>; inFlight: boolean } = {
+        refs: 1,
+        inFlight: false,
+        timer: setInterval(() => this.tick(created, chatId, threadId), this.intervalMs),
+      };
+      entry = created;
+      this.active.set(key, entry);
+      this.tick(entry, chatId, threadId);
+    }
+    const held = entry;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--held.refs > 0) return;
+      clearInterval(held.timer);
+      if (this.active.get(key) === held) this.active.delete(key);
+    };
+  }
+
+  /** Clears every indicator immediately (shutdown); later `acquire` calls are no-ops. */
+  stopAll(): void {
+    this.stopped = true;
+    for (const entry of this.active.values()) clearInterval(entry.timer);
+    this.active.clear();
+  }
+
+  private tick(entry: { inFlight: boolean }, chatId: number, threadId?: number): void {
+    if (entry.inFlight) return;
+    entry.inFlight = true;
+    const done = () => {
+      entry.inFlight = false;
+    };
+    try {
+      const res = this.send(chatId, threadId);
+      if (res && typeof (res as Promise<void>).then === "function") (res as Promise<void>).then(done, done);
+      else done();
+    } catch {
+      done();
+    }
+  }
+
+  /** Indicators currently running (diagnostics/tests). */
+  get size(): number {
+    return this.active.size;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Wake detection (§7.3)
@@ -150,8 +237,8 @@ export interface ChatHandlerDeps {
   tasks: TaskTracker;
   shutdown: AbortSignal;
   log: Logger;
-  /** Version and current chat-slot model for the self-description line. */
-  runtime?: () => { version: string; model: string | null };
+  /** Version, current chat-slot model and capability flags for the self-description line. */
+  runtime?: () => PromptRuntime;
   /** Optional per-chat / per-user rate limiter (defaults from `config.rateLimit`). */
   rateLimiter?: Pick<ChatRateLimiter, "check">;
   /** Optional overrides for Telegram image downloads (primarily for tests). */
@@ -166,12 +253,19 @@ export interface ChatHandlerDeps {
 
 /**
  * Decides whether a message wakes the bot, checks `chat` capability, and hands
- * the conversation turn to a background task (per-chat serialized, globally
- * bounded) so polling never blocks on the model.
+ * the conversation turn to a background task so polling never blocks on the
+ * model. Turns are serialized per lane (`turnQueueKey`: per DM, or per caller
+ * and topic in groups) and globally bounded, so one member's long turn never
+ * blocks other members of the same group.
+ *
+ * Every turn owns its whole lifecycle: its own placeholder/draft, reply target
+ * (`replyTo` = its trigger message), upstream session key (`turnSessionKey`),
+ * and a reference on the shared per-topic typing indicator.
  */
 export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> {
   const { repos, port, auth, log } = deps;
   const lastRandomAt = new Map<number, number>();
+  const typing = new TypingKeeper((chatId, threadId) => port.sendTyping(chatId, threadId), TYPING_INTERVAL_MS, deps.shutdown);
   const summaries =
     deps.summaries === undefined
       ? new RollingSummaryService({ repos, llm: deps.llm, log: log.child({ component: "summary" }), tasks: deps.tasks })
@@ -222,6 +316,13 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       log.debug("woken by caller without chat capability; ignoring", { chatId: chat.id, uid, wake });
       return;
     }
+    const threadId = msg.is_topic_message ? msg.message_thread_id : undefined;
+    const lane = turnQueueKey(scope, uid, threadId);
+    // A full lane drops the turn before it is charged: one flooding member must not burn the group's shared rate budget.
+    if (scheduler.depth(lane) >= MAX_QUEUED_PER_CHAT) {
+      log.warn("chat queue full; dropping message", { chatId: chat.id, uid, lane, msgId: msg.message_id });
+      return;
+    }
     const verdict = scheduler.admit(chat.id, uid);
     if (!verdict.allowed) {
       log.warn("chat rate limit exceeded; ignoring", { chatId: chat.id, uid, wake, retryAfterMs: verdict.retryAfterMs });
@@ -231,11 +332,13 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
 
     const isAdmin = scope.type === "chat" && uid !== null ? await deps.services.admins.isAdmin(chat.id, uid) : uid === null;
     const callerName = anonymousAdmin ? `${chat.title ?? "群"}（匿名管理员）` : displayNameOf(ctx.from);
-    const threadId = msg.is_topic_message ? msg.message_thread_id : undefined;
     const chatTitle = chat.type === "private" ? displayNameOf(ctx.from) : (chat.title ?? "");
 
-    const turn = () =>
-      respond({
+    // Typing starts only once the turn holds a global slot, so queued turns never show it early.
+    const turn = async () => {
+      const release = typing.acquire(chat.id, threadId);
+      try {
+        await respond({
         msg,
         text,
         scope,
@@ -250,22 +353,16 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
           isOwner: auth.isOwner(uid),
           isAdmin,
         },
-      });
-    const submitted = scheduler.submit(chat.id, turn, {
-      // Typing starts once the turn is dequeued, while it may still wait for a global slot.
-      around: async (run) => {
-        const typing = setInterval(() => void port.sendTyping(chat.id, threadId), 4_500);
-        void port.sendTyping(chat.id, threadId);
-        try {
-          await run();
-        } finally {
-          clearInterval(typing);
-        }
-      },
-      onDropped: () => log.warn("chat queue full; dropping message", { chatId: chat.id, msgId: msg.message_id }),
-      onError: (err) => log.error("chat turn crashed", { chatId: chat.id, err }),
+        });
+      } finally {
+        release();
+      }
+    };
+    const submitted = scheduler.submit(lane, turn, {
+      onDropped: () => log.warn("chat queue full; dropping message", { chatId: chat.id, uid, lane, msgId: msg.message_id }),
+      onError: (err) => log.error("chat turn crashed", { chatId: chat.id, uid, lane, err }),
     });
-    if (submitted === "shutdown") log.info("shutting down; message not processed", { chatId: chat.id });
+    if (submitted === "shutdown") log.info("shutting down; message not processed", { chatId: chat.id, uid });
   };
 
   async function respond(t: {
@@ -278,6 +375,8 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
     threadId?: number;
     caller: PromptInput["caller"];
   }): Promise<void> {
+    // Work that waited for a slot across a shutdown must not send a placeholder it can never finish.
+    if (deps.shutdown.aborted) return;
     const me = port.identity;
     const now = Date.now();
     const chatId = t.scope.chatId;
@@ -349,13 +448,15 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
       runtime: deps.runtime?.(),
       images,
     });
+    // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
+    const turnLog = log.child({ chatId, callerId: t.caller.id, msgId: t.msg.message_id });
     const toolCtx: ToolContext = {
       caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, isOwner: t.caller.isOwner },
       scope: t.scope,
       chatTitle: t.chatTitle,
       isOwnerDm,
       services: deps.services,
-      log: log.child({ chatId, callerId: t.caller.id }),
+      log: turnLog,
     };
     const replyOpts = { replyTo: t.msg.message_id, threadId: t.threadId };
     const draft = t.scope.type === "dm" && port.canSendDraft
@@ -374,8 +475,13 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
     const turnSignal = draft ? AbortSignal.any([deps.shutdown, draft.signal]) : deps.shutdown;
     try {
       const { reply, stickerIds, result } = await runConversationTurn(
-        { llm: deps.llm, log },
-        { sessionKey: cfg.sessionUuid, messages, tools: deps.executor.runner(toolCtx), signal: turnSignal },
+        { llm: deps.llm, log: turnLog },
+        {
+          sessionKey: turnSessionKey(cfg.sessionUuid, t.scope, t.caller.id, t.threadId),
+          messages,
+          tools: deps.executor.runner(toolCtx),
+          signal: turnSignal,
+        },
       );
       const placeholderId = await placeholderPromise;
       if (reply) {
@@ -393,8 +499,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
         );
       }
       summaries?.schedule(chatId, t.threadId);
-      log.info("chat turn done", {
-        chatId,
+      turnLog.info("chat turn done", {
         wake: t.wake,
         llmCalls: result.llmCalls,
         tools: result.toolRuns.map((r) => `${r.name}${r.isError ? "!" : ""}`),
@@ -406,7 +511,7 @@ export function createChatHandler(deps: ChatHandlerDeps): MiddlewareFn<Context> 
     } catch (err) {
       draft?.abort();
       const placeholderId = await placeholderPromise;
-      log.error("chat turn failed", { chatId, wake: t.wake, err });
+      turnLog.error("chat turn failed", { wake: t.wake, err });
       if (t.wake !== "random" && !deps.shutdown.aborted && !draft?.signal.aborted) {
         try {
           if (placeholderId !== undefined) {

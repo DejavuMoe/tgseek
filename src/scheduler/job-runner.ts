@@ -1,6 +1,6 @@
 import type { ChatPermissions } from "grammy/types";
 import type { TelegramActionPort } from "../bot/action-port";
-import { escapeHtml, extractWhaleStickers } from "../bot/format";
+import { escapeHtml, extractWhaleStickers, sanitizeHtml } from "../bot/format";
 import { formatHistoryLine, toneFor } from "../bot/handlers/chat";
 import type { AuthService } from "../bot/middlewares/auth";
 import type { StickerService } from "../bot/stickers";
@@ -239,7 +239,8 @@ export class JobRunner {
     });
     const text = extractWhaleStickers(res.text).text.trim();
     if (!text || text === "[SKIP]") return null;
-    return restrictLinks(text, new Set(items.map((i) => i.link).filter(Boolean)));
+    // Compile Markdown first: `[label](url)` only becomes an anchor here, and the allowlist must see it.
+    return restrictLinks(sanitizeHtml(text), new Set(items.map((i) => i.link).filter(Boolean)));
   }
 
   // ---- curfew ---------------------------------------------------------------
