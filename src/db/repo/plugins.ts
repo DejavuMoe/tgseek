@@ -8,17 +8,19 @@ export interface InstalledPlugin {
   id: string;
   version: string;
   schemaVersion: number;
-  /** `builtin`, `extension`, `declarative`, `template`, `channel`, … */
+  /** `builtin` for compiled-in plugins; the manifest `kind` (`plugin`) for installed bundles. */
   kind: string;
-  /** `safe` or `dangerous`. */
+  /** `safe`, `standard` or `elevated`. */
   risk: string;
-  /** Marketplace source the plugin was installed from; null for compiled-in and local plugins. */
+  /** Marketplace source the plugin was installed from; null for compiled-in, uploaded and direct-URL plugins. */
   sourceId: string | null;
   /** SHA-256 of the installed bundle; empty for compiled-in plugins. */
   sha256: string;
+  /** `plugins/<id>/<sha256>.mjs` relative to `DATA_DIR`; null for compiled-in plugins. */
   bundlePath: string | null;
   manifest: Record<string, unknown>;
-  permissions: unknown[];
+  /** The approved permissions: one list of entries per domain. */
+  permissions: Record<string, unknown>;
   enabled: boolean;
   config: Record<string, unknown>;
   installedAt: number;
@@ -56,15 +58,6 @@ function parseObject(raw: string): Record<string, unknown> {
   }
 }
 
-function parseArray(raw: string): unknown[] {
-  try {
-    const value: unknown = JSON.parse(raw);
-    return Array.isArray(value) ? value : [];
-  } catch {
-    return [];
-  }
-}
-
 function toPlugin(row: Row): InstalledPlugin {
   return {
     id: row.id,
@@ -76,7 +69,7 @@ function toPlugin(row: Row): InstalledPlugin {
     sha256: row.sha256,
     bundlePath: row.bundle_path,
     manifest: parseObject(row.manifest_json),
-    permissions: parseArray(row.permissions_json),
+    permissions: parseObject(row.permissions_json),
     enabled: row.enabled === 1,
     config: parseObject(row.config_json),
     installedAt: row.installed_at,
@@ -108,7 +101,7 @@ export class InstalledPluginsRepo {
            manifest_json, permissions_json, enabled, config_json, installed_at, updated_at)
          VALUES ($id, COALESCE($version, '0.0.0'), COALESCE($schema_version, ${PLUGIN_SCHEMA_VERSION}), COALESCE($kind, 'builtin'),
            COALESCE($risk, 'safe'), $source_id, COALESCE($sha256, ''), $bundle_path,
-           COALESCE($manifest_json, '{}'), COALESCE($permissions_json, '[]'), $enabled, $config_json, $now, $now)
+           COALESCE($manifest_json, '{}'), COALESCE($permissions_json, '{}'), $enabled, $config_json, $now, $now)
          ON CONFLICT(id) DO UPDATE SET
            version = COALESCE($version, installed_plugins.version),
            schema_version = COALESCE($schema_version, installed_plugins.schema_version),

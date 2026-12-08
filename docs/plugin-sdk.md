@@ -1,50 +1,51 @@
-# Plugin SDK (compile-time extensions)
+# Plugin SDK v2
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK API v1, schema `v11` (`plugin_kv`).
-> **Scope**: compile-time plugins only. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
+> **Status**: SDK API v2, plugin manifest `schemaVersion: 2`, database schema `v1` (`installed_plugins`, `channel_instances`, `plugin_kv`).
+> **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 
-tgseek is a single compiled binary in a shell-less container. A plugin is TypeScript that you compile **into** that binary: there is no runtime code loading, no plugin marketplace and no `npm install` at start-up. The SDK gives plugin authors a small, stable surface (`@tgseek/sdk`) instead of the bot's internals, so the security rules of the core (RBAC, scope isolation, read-only egress, write-only secrets) hold for plugin code too.
+A tgseek plugin is one ES module built against `@tgseek/sdk`. The operator installs it in the Web Admin Console (from a marketplace source, two HTTPS URLs, or an upload), reviews what it asks for, and switches it on. No rebuild of tgseek and no restart is needed: plugins are mounted, reconfigured, upgraded and removed while the service runs.
+
+The SDK gives plugin authors a small surface instead of the core's internals, so the security rules of the core (RBAC, scope isolation, read-only egress, write-only secrets) also hold for plugin code.
 
 ---
 
 ## 1. What a plugin can do
 
-| Capability | API | Boundary |
-| --- | --- | --- |
-| Add tools the model can call | `api.tool(spec)` | Registered in the core `ToolExecutor`: capability (`anyOf`) and scope checks, trusted chat context, argument validation, privacy scrubbing and audit logs apply unchanged. |
-| Add task templates (playbooks) | `api.playbook(def)` | Same `PlaybookDefinition` contract and runner as `github-security-watch`: read-only collection, optional LLM analysis, atomic state commit. Shows up under Plugins & Templates → Available templates, grouped under the plugin. |
-| Run background work | `api.every(ms, fn)` | At least 60 s apart, never overlapping, drained on shutdown, stopped when the plugin is disabled. |
-| Keep state | `api.storage`, `ctx.storage` | SQLite `plugin_kv`, namespaced per plugin. Tool storage is also bound to the **current chat scope**, so one group cannot read another group's data. |
-| Read from the web | `api.http`, `ctx.http` | The core read-only connector: `GET`/`HEAD` and GraphQL queries only, SSRF-checked, byte-capped, fails closed through `WEB_PROXY`. |
-| Use stored credentials | `http` option `auth: { secret }` | The vault decrypts inside the SDK and only puts the value into a request header. Plugin code never receives the plaintext. The owner must tick the plugin for that secret in Web Admin → System → Secrets vault (stored as `plugin:<id>`). |
-| Be configured | `config` (zod schema) | Validated on every mount; editable as JSON in Web Admin → Plugins & Templates, even while the plugin is off. Never put secrets in config. |
+| Capability | API | Permission domain | Boundary |
+| --- | --- | --- | --- |
+| Add tools the model can call | `api.tool(spec)` | `tools` | Registered in the core `ToolExecutor`: capability (`anyOf`) and scope checks, trusted chat context, argument validation, privacy scrubbing and audit logs apply unchanged. |
+| Add task templates (playbooks) | `api.playbook(def)` | `automation`: `playbook:<id>` | Same runner as the built-in playbooks: read-only collection, optional model analysis, atomic state commit. |
+| Run background work | `api.every(ms, fn)` | `automation`: `interval` | At least 60 s apart, never overlapping, stopped when the plugin stops. |
+| Connect a chat platform | `api.channel(driver)` | `channel`: platform id | The operator creates any number of instances of the driver; each has its own id, settings, credentials and proxy mode. |
+| Keep state | `api.storage`, `ctx.storage` | `storage`: `plugin`, `chat` | SQLite `plugin_kv`, namespaced per plugin. Tool storage is also bound to the current chat scope, so one group cannot read another group's data. |
+| Read from the web | `api.http`, `ctx.http` | `network`: hosts | `GET`/`HEAD` and GraphQL queries only, SSRF-checked, byte-capped, fails closed through the web proxy. |
+| Use stored credentials | `http` option `auth: { secret }` | `secrets`: kinds | The vault puts the value into a request header. A feature plugin never receives the plaintext. |
+| Be configured | `configSchema` | — | Validated on every mount; edited in the console, even while the plugin is off. Never put secrets in config. |
 
-What a plugin **cannot** do: run shell commands, read or write files, open sockets or call `fetch` directly, load code at runtime, add npm dependencies, send Telegram messages outside a tool result or a playbook report, or reach the database, the Telegram bot or the LLM registry directly.
+What a plugin **cannot** do: run shell commands, read or write files, open sockets, load more code at runtime, add npm dependencies, or reach the database, the Cordis context, another plugin's data or the LLM registry.
 
 ---
 
 ## 2. Quick start
 
-```text
-src/plugins/
-├── extensions.ts
-└── extensions/
-    └── chat-notes/
-        └── index.ts
-```
+A plugin is a directory with two files: the source entry and its manifest.
 
 ```ts
-// src/plugins/extensions/chat-notes/index.ts
+// index.ts
 import { definePlugin, defineTool, z } from "@tgseek/sdk";
 
 export default definePlugin({
+  schemaVersion: 2,
   id: "chat-notes",
-  name: "群笔记",
+  name: "Chat notes",
   description: "Save and list short notes per chat.",
   version: "1.0.0",
-  config: z.object({ maxNotes: z.number().int().min(1).max(200).default(50) }),
+  risk: "safe",
+  category: "productivity",
+  permissions: { tools: ["notes_add"], storage: ["chat"] },
+  configSchema: z.object({ maxNotes: z.number().int().min(1).max(200).default(50) }),
   setup(api) {
     api.tool(defineTool({
       name: "notes_add",
@@ -62,79 +63,173 @@ export default definePlugin({
 });
 ```
 
-```ts
-// src/plugins/extensions.ts
-import chatNotes from "./extensions/chat-notes";
-export const EXTENSION_PLUGINS = [chatNotes];
+```json
+{
+  "schemaVersion": 2,
+  "id": "chat-notes",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "safe",
+  "category": "productivity",
+  "name": "Chat notes",
+  "description": "Save and list short notes per chat.",
+  "author": "you",
+  "entry": "index.ts",
+  "permissions": {
+    "channel": [], "tools": ["notes_add"], "storage": ["chat"],
+    "network": [], "secrets": [], "automation": []
+  }
+}
 ```
 
-Then build as usual: `pnpm run typecheck && pnpm test && pnpm run build`. Extension plugins start **disabled** unless they set `defaultEnabled: true`. Turn them on in Web Admin → Plugins & Templates → Extension plugins; the choice persists in `plugin_configs`. The same page shows each plugin's version, what it registered (tools, templates, background loops) and why it failed to start, and edits its config as JSON. Saving a config hot-reloads a running plugin; for a plugin that is off it only stores the config, and the plugin starts with it when switched on. A plugin that fails to start at boot is logged and left off; the bot keeps running.
+Build one self-contained ES module. The three host packages stay external:
 
-The core ships no feature plugins (only `channel-telegram` and `web-admin`). Runnable examples live in `examples/plugins/`:
+```bash
+bun build index.ts --target=bun --format=esm \
+  --external @tgseek/sdk --external cordis --external zod \
+  --outfile chat-notes.mjs
+```
+
+Install it in Web Admin → Plugins & Templates: **Manual install** → upload `manifest.json` and `chat-notes.mjs` (or give two HTTPS URLs) → review the permissions → approve. A newly installed plugin is always **off**; switch it on in the list. The page shows each plugin's version, risk tier, permissions, what it registered and why it failed to start, and edits its settings.
+
+Runnable examples live in `examples/plugins/`:
 
 | Example | What it shows |
 | --- | --- |
-| [`chat-notes`](../examples/plugins/chat-notes/index.ts) | Scope-bound storage and tools (complete, tested). |
-| `github-watch` | GitHub read-only patrol playbook using a vault PAT. |
+| [`chat-notes`](../examples/plugins/chat-notes/index.ts) | Scope-bound storage and tools, with a manifest (complete, tested, built and installed by the test suite). |
+| `github-watch` | GitHub read-only patrol playbook using a vault secret. |
 | `http-json-watch` | Read-only HTTP JSON watch playbook. |
-| `web-toolkit` | Safe JSON and timezone tools. |
-| `shell-exec` | `risk: "dangerous"` plugin; see below. |
+| `web-toolkit` | JSON and time zone tools that need no permission besides `tools`. |
 
-**Risk tiers.** Every plugin may declare `risk: "safe" | "elevated" | "dangerous"` (the default is `safe`); Web Admin shows it as a badge. A `dangerous` plugin is never loaded unless the operator sets `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true`, and it should also stay default-disabled, restrict its tools to the owner (DM + `system`), and write audit logs. `shell-exec` follows all of this and refuses to run in the Distroless image, which has no shell.
+### 2.1 How bundles are loaded
+
+- A bundle is stored as `<DATA_DIR>/plugins/<id>/<sha256>.mjs` next to `manifest.json`. The file name is the SHA-256 of its bytes, so every version is a different module and an upgrade never meets a stale module.
+- A bundle may import `@tgseek/sdk`, `cordis` and `zod`. The host answers all three with **its own** module instances, so `Context`, `z` and the SDK are the same objects in the core and in every plugin (`instanceof` and schema checks work across the boundary).
+- Besides those, only static imports of these runtime helpers are accepted: `assert`, `async_hooks`, `buffer`, `crypto`, `events`, `path`, `querystring`, `stream`, `string_decoder`, `timers`, `url`, `util`, `zlib`. Anything else (`fs`, `child_process`, `net`, `bun:*`, relative files, `import()`, `require`) is refused before the file is written.
+- Limits: bundle ≤ 8 MiB, manifest ≤ 256 KiB.
+- The default export must be the result of `definePlugin`. Its `id` and `version` must equal the manifest's; `risk`, `category` and `permissions` must equal the manifest's when the code declares them. The manifest is what the operator approves and what the host enforces.
 
 ---
 
-## 3. API reference
+## 3. Permissions and approval
 
-### 3.1 `definePlugin(def)`
+### 3.1 The six domains
+
+Every manifest lists all six domains; `[]` asks for nothing. The host refuses whatever is not listed (`PluginPermissionError`).
+
+| Domain | Entries | What it allows |
+| --- | --- | --- |
+| `channel` | Platform ids (`telegram`) | `api.channel()` for that platform. |
+| `tools` | Tool names (`notes_add`); no wildcard, no `sys_` prefix | `api.tool()` with that name. |
+| `storage` | `plugin`, `chat` | `api.storage` and channel instance storage (`plugin`); `ctx.storage` in tools (`chat`). |
+| `network` | Host names (`api.github.com`), `*.example.com`, or `*` | Requests to those hosts. `*.example.com` covers subdomains, not `example.com` itself. |
+| `secrets` | Vault secret kinds (`github_pat`), or `*` | Using secrets of that kind, once the operator also released the secret to `plugin:<id>` (or, for a channel instance, `channel:<instanceId>`). |
+| `automation` | `interval`, `playbook:<id>` | `api.every()`; `api.playbook()` with that id. |
+
+### 3.2 Risk tiers
+
+| Tier | Meaning |
+| --- | --- |
+| `safe` | No network, no secrets, no channel. |
+| `standard` | Talks to the network. |
+| `elevated` | Uses vault secrets or connects a chat platform. |
+
+A manifest may declare a higher tier than its permissions need, never a lower one: the host shows and compares the higher of the declared tier and the tier its permissions imply.
+
+### 3.3 Approval
+
+| Change | Needs approval |
+| --- | --- |
+| First installation | Yes |
+| Upgrade with the same or fewer permissions | No |
+| Upgrade that adds an entry to any domain, or raises the risk tier | Yes |
+| Downgrade, or the same version with different bytes | Yes |
+
+The console (and `POST …/preview`) returns the permission diff and a `permissionsHash`. An approval is `{ "approved": true, "permissionsHash": "<that hash>" }`. Without approval the request fails with `409 APPROVAL_REQUIRED`; with a hash that no longer matches what would be installed it fails with `409 PERMISSIONS_CHANGED`, so an approval never applies to anything but what was reviewed.
+
+An entry that an installed wildcard already covers is not new: a plugin with `network: ["*"]` may later list `api.github.com` without a new approval.
+
+### 3.4 Integrity
+
+- The SHA-256 of the downloaded or uploaded bytes must equal the expected one (the index entry, the reviewed preview, or the `<sha256>.mjs` file name of a URL). A mismatch is refused with `422 BUNDLE_SHA256_MISMATCH` and nothing is written.
+- At every start the stored file is hashed again. A file that changed on disk is not loaded; the plugin is shown as broken until it is reinstalled.
+
+---
+
+## 4. Lifecycle
+
+| Operation | Behaviour |
+| --- | --- |
+| Install | Validates the manifest, checks the bundle, its hash and the approval, imports it once to compare it with the manifest, then records it as installed and **off**. |
+| Enable / disable | Mounts or unmounts the plugin. Disabling removes its tools, playbooks, timers and channel drivers (running instances are stopped). |
+| Configure | Saves the settings; a running plugin is re-mounted with them. Settings the schema refuses are not saved. |
+| Upgrade | Installs the new bundle beside the old one, then swaps a running plugin over. Settings, stored data and channel instances are kept. If the new version does not start, the old one is restored and keeps running. |
+| Reload | Re-mounts the current version. |
+| Uninstall | Removes the plugin, its files and its record. Stored data is kept unless the operator asks to delete it. A plugin that still has channel instances cannot be removed (`409 PLUGIN_HAS_CHANNELS`). |
+
+`setup(api)` runs on every mount. Everything registered through `api` is undone on unmount: synchronous cleanup runs in reverse order of registration, asynchronous cleanup is awaited before the unmount completes. A throw in `setup` aborts the mount and undoes what was registered so far.
+
+---
+
+## 5. API reference
+
+### 5.1 `definePlugin(spec)`
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`, unique, not a built-in id. Also the storage namespace and the vault consumer name (`plugin:<id>`). |
-| `name` / `description` | `string` | Shown in Web Admin. |
-| `version` | `string` | The plugin's own version, shown in Web Admin. |
-| `defaultEnabled` | `boolean?` | Default `false`. |
-| `config` | `z.ZodType?` | Default `z.object({})`. Defaults are applied before `setup`. |
-| `setup(api)` | `(api) => void \| Promise<void>` | Runs on every enable and reload. Everything registered through `api` is undone when the plugin is disabled, reloaded or the process stops (LIFO). A throw aborts the mount and undoes partial registrations. |
+| `schemaVersion` | `2?` | Optional in code; always `2`. |
+| `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`, not a reserved id. Also the storage namespace and the vault consumer `plugin:<id>`. |
+| `name` / `description` | `string` | Shown in the console. |
+| `version` | `string` | `MAJOR.MINOR.PATCH`. |
+| `risk` | `"safe" \| "standard" \| "elevated"?` | Default `safe`. |
+| `category` | `"channel" \| "security" \| "monitoring" \| "productivity" \| "utility" \| "general"?` | Default `general`. |
+| `permissions` | `Partial<PluginPermissions>?` | Domains left out ask for nothing. |
+| `configSchema` | `z.ZodType?` | Default: no settings. Defaults are applied before `setup`. |
+| `setup(api)` | `(api) => void \| Promise<void>` | See §4. |
 
-### 3.2 `PluginApi`
+The manifest adds `kind` (`plugin`; `template` and `skill` are reserved for later milestones and are not installable), `minCoreVersion`, `author`, `entry`, and optionally `configSchema` as JSON Schema for the console form.
+
+### 5.2 `PluginApi`
 
 | Member | Description |
 | --- | --- |
-| `id`, `config`, `timeZone` | Plugin id, validated config, bot time zone. |
-| `log` | `debug/info/warn/error(message, fields?)`, tagged with the plugin id. Secrets registered in the vault are redacted. |
-| `tool(spec)` | Registers a tool (see 3.3). |
-| `playbook(def)` | Registers a `PlaybookDefinition` (see `src/playbooks/types.ts`); ids follow `^[a-z][a-z0-9-]{1,63}$`. |
-| `every(ms, fn, { immediate? })` | Background loop; `ms ≥ 60_000`. `fn(signal)` gets an `AbortSignal` that fires on dispose. Errors are logged, the loop continues. |
-| `onDispose(fn)` | Extra cleanup, run in LIFO order with the rest. |
-| `storage` | Plugin-wide key/value store (see 3.4). |
-| `http` | Read-only HTTP client (see 3.5), acting on the owner's behalf. |
+| `id`, `config`, `timeZone` | Plugin id, validated settings, service time zone. |
+| `log` | `debug/info/warn/error(message, fields?)`, tagged with the plugin id. Vault secrets are redacted. |
+| `tool(spec)` | Registers a tool (§5.3). |
+| `playbook(def)` | Registers a playbook; ids follow `^[a-z][a-z0-9-]{1,63}$`. |
+| `channel(driver)` | Registers a channel driver (§6). |
+| `every(ms, fn, { immediate? })` | Background loop; `ms ≥ 60_000`. `fn(signal)` gets an `AbortSignal` that fires when the plugin stops. Errors are logged and the loop continues. |
+| `onDispose(fn)` | Extra cleanup. |
+| `storage` | Plugin-wide key/value store (§5.4). |
+| `http` | Read-only HTTP client (§5.5), acting on the owner's behalf. |
+| `secrets` | `consumer` (`plugin:<id>`) and `has(name)`: whether a secret exists, is released to this plugin and is of a permitted kind. |
 
-### 3.3 Tools: `defineTool(spec)`
+### 5.3 Tools: `defineTool(spec)`
 
 | Field | Notes |
 | --- | --- |
-| `name` | `^[a-z][a-z0-9_]{2,47}$`; must not start with `sys_`; must be unique across core and plugins. Prefixing with the plugin id is recommended. |
+| `name` | `^[a-z][a-z0-9_]{2,47}$`; must not start with `sys_`; unique across the core and all plugins; listed in `permissions.tools`. |
 | `description`, `schema` | What the model sees. `schema` is a zod object; unknown keys are stripped. |
 | `anyOf` | **Required**, non-empty: the caller needs at least one of these capabilities (`chat`, `mod`, `acl`, `task`, `system`). Tools requiring `system` are always owner-DM-only. |
 | `scopes` | Default `["chat", "dm"]`. Also `channel`, `global`. |
-| `ownerDmOnly` | Offer the tool only in the owner's private chat. |
+| `ownerDmOnly` | Offer the tool only in an owner's own direct chat. |
 | `timeoutMs` | Default 30 000, at most 120 000. On timeout the tool's `signal` aborts and the model gets an error. |
-| `execute(args, ctx)` | Return any JSON-serializable value. Throw `PluginToolError` for an expected, user-facing failure. |
+| `execute(args, ctx)` | Return any JSON-serializable value. Throw `PluginToolError` for an expected failure the caller should read. |
 
-`ctx` (trusted, built by the core, never from model output):
+`ctx` is trusted: the core builds it from the channel event, never from model output.
 
 | Member | Description |
 | --- | --- |
 | `caller` | `{ id, name, isOwner, capabilities }` |
-| `chat` | `{ scopeKey, type, chatId, title }` of the current conversation. |
-| `isOwnerDm` | True only in the owner's private chat. |
+| `chat` | `{ scopeKey, type, instanceId, chatId, title }` of the current conversation. |
+| `isOwnerDm` | True only in an owner's own direct chat. |
 | `job` | `{ id, title }` when a scheduled agent job runs the tool. |
-| `signal` | Aborts on timeout. |
+| `signal` | Aborts on timeout or when the plugin stops. |
 | `storage` | Key/value store bound to this plugin **and** this chat scope. |
 | `http` | Read-only HTTP client acting on the caller's behalf. |
 
-### 3.4 Storage
+### 5.4 Storage
 
 ```ts
 get<T>(key): T | undefined
@@ -143,43 +238,118 @@ delete(key): boolean
 keys(prefix?): string[]
 ```
 
-Limits: key ≤ 200 characters, value ≤ 64 KiB as JSON, 5 000 entries per plugin (all scopes). `set` throws `PluginStorageError` beyond them. Data stays when a plugin is disabled.
+Limits: key ≤ 200 characters, value ≤ 64 KiB as JSON, 5 000 entries per plugin (all scopes). `set` throws `PluginStorageError` beyond them. Data stays when a plugin is disabled, upgraded or uninstalled without deleting its data.
 
-### 3.5 HTTP
+### 5.5 HTTP
 
 ```ts
+getText(url, { headers?, signal?, maxBytes? }): Promise<{ status, ok, url, text }>
 getJson<T>(url, { headers?, auth?, signal?, maxBytes? }): Promise<{ status, ok, url, headers, data, rawText }>
 head(url, { headers?, auth?, signal? }): Promise<{ status, ok, url, headers }>
 graphql<T>(url, query, variables?, { headers?, auth?, signal?, maxBytes? }): Promise<T>
 ```
 
-`auth: { secret: "name", header?: "Authorization", scheme?: "Bearer" }` resolves a vault secret for this plugin and sends it as `header: scheme value` (`scheme: ""` sends the bare value). Mutations, other verbs and private addresses throw.
+`auth: { secret: "name", header?: "Authorization", scheme?: "Bearer" }` makes the vault send the secret as `header: scheme value` (`scheme: ""` sends the bare value). Hosts outside `permissions.network`, mutations, other verbs and private addresses throw.
 
 ---
 
-## 4. Security model
+## 6. Channel drivers
 
-Plugins are **trusted code** reviewed by whoever builds the binary. The SDK does not sandbox JavaScript; it keeps the core's guarantees intact for code that only uses the SDK, and a lint test keeps plugins on that path.
+A channel driver plugin teaches tgseek one chat platform. The driver is registered once; the operator creates **instances** of it (one per bot account), each with its own id, name, settings, vault secrets and proxy mode.
 
-1. **Compile time only**: plugins are static imports listed in `src/plugins/extensions.ts`. No `import()`, `require`, `eval` or `new Function`.
-2. **No new runtime dependencies**: plugins import only `@tgseek/sdk` (which re-exports `z` from zod) and their own files. The 5-dependency whitelist in `package.json` does not change.
-3. **Zero-Trust Prompting** applies to plugin tools exactly as to core tools: pruned tool lists, `ToolExecutor` re-authorization at execution time, trusted context injection, `system` pinned to `OWNER_TG_ID` in the owner's DM.
-4. **Scope isolation**: tool storage is keyed by the trusted scope key; a tool cannot address another chat's data.
-5. **Egress**: only through the read-only connector, so `WEB_PROXY` fail-closed and SSRF rules hold.
-6. **Secrets**: write-only at every boundary. A plugin can only make the vault attach a secret to its own requests, and only if the owner listed `plugin:<id>` for that secret (`*` does not include plugins).
-7. **No shell, files or sockets**: `test/plugin-sdk-lint.test.ts` rejects imports other than `@tgseek/sdk` and the plugin's own files (so no `node:`/`bun:` modules), plus `Bun.*`, `process.*`, `globalThis`, `fetch`, `WebSocket`, `XMLHttpRequest`, `EventSource` and `Worker`.
+```ts
+import { defineChannelDriver, definePlugin, z } from "@tgseek/sdk";
+
+export default definePlugin({
+  id: "channel-echo", name: "Echo", description: "Loopback channel.", version: "1.0.0",
+  risk: "elevated", category: "channel",
+  permissions: { channel: ["echo"], network: ["api.echo.example"], secrets: ["bot_token"] },
+  setup(api) {
+    api.channel(defineChannelDriver({
+      platform: "echo",
+      name: "Echo",
+      description: "Loopback channel.",
+      capabilities: {
+        richFormat: "plain", maxMessageLength: 1000, supportsThreads: false, supportsEdit: true, supportsDelete: false,
+        supportsFiles: false, supportsTyping: false, supportsButtons: false, supportsModeration: false,
+      },
+      instanceConfigSchema: z.object({ tokenSecret: z.string().min(1) }),
+      createInstance(instance) {
+        const token = instance.secrets.resolve(instance.config.tokenSecret);
+        return {
+          async start(sink) { /* connect, then deliver normalized events to sink */ },
+          async stop() { /* disconnect */ },
+          port: {
+            identity: { platform: "echo", id: "bot-" + instance.instanceId, name: instance.name },
+            async send(chatId, message) { /* call the platform through instance.http.fetch */ return "message-id"; },
+            async edit() {},
+          },
+        };
+      },
+    }));
+  },
+});
+```
+
+`createInstance(instance)` receives a `ChannelInstanceContext`:
+
+| Member | Description |
+| --- | --- |
+| `instanceId`, `platform`, `name` | The instance id is also the first segment of every scope key of this instance. |
+| `config` | Validated by `instanceConfigSchema`. Credentials are vault secret **names**, never values. |
+| `secrets.resolve(name)` | The plaintext of a secret released to `channel:<instanceId>` and of a kind in `permissions.secrets`. Registered with the log and chat redactors. Keep it in memory and send it nowhere but the platform. |
+| `http.fetch(url, init)` | Any HTTP method, only to hosts in `permissions.network`. Redirects are not followed. Honours the instance's proxy mode. |
+| `proxyMode` | `inherit` (use the web proxy when one is configured), `direct` (never), `proxy` (required). `inherit` and `proxy` fail closed: no direct fallback. |
+| `storage` | Store of this instance (needs `storage: ["plugin"]`). |
+| `signal` | Aborts when the instance stops. |
+| `webhookPath` | `/hooks/<instanceId>` on the console listener. |
+| `reportStatus(status)` | Saves a small status object shown in the console. |
+
+The returned adapter has `start(sink)`, `stop()`, a required `port` (`identity`, `send`, `edit`, and optionally `deleteMessage`, `sendDocument`, `sendTyping`, `messageLink`, `directory`) and optional `streamPort`, `interactionPort` and `modPort`. The host adds the instance id and the driver's capabilities and turns it into a core channel.
+
+**Webhooks and WebSockets.** `handleWebhook(req)` answers `POST` and `GET /hooks/<instanceId>` (bodies up to 1 MiB); `handleWebSocketUpgrade(req)` answers `GET /hooks/<instanceId>/ws` by returning socket handlers, or `null` to refuse. These routes have **no admin session**: the driver must authenticate every request itself (signature, secret token).
+
+Channel instances are managed through `GET/POST /api/channels` and `PATCH/DELETE /api/channels/:id`. Disabling the plugin stops its instances; they start again when it is enabled.
 
 ---
 
-## 5. Testing a plugin
+## 7. Marketplace
 
-Mount it in a test kernel with the helpers in `test/helpers.ts`; see `test/plugin-sdk.test.ts` for a full example (tool calls through `ToolExecutor`, storage isolation, playbook registration, disposal). Run `pnpm test`; the lint test checks every file under `plugins/` and `examples/plugins/`.
+A marketplace source is an HTTPS URL of a `marketplace.json` index. The official source is the `master` branch of `DejavuMoe/tgseek-plugins`; operators can add their own sources or switch any source off.
+
+An index entry of generation 2 carries `schemaVersion: 2`, the manifest fields, `manifestUrl` + `sha256` (of the manifest) and `bundleUrl` + `bundleSha256`. Entries of the older generation are listed as not installable. Everything is downloaded by the core's read-only client (web proxy and SSRF rules apply) and verified against the hashes in the index before the permission review is shown.
+
+Nothing is bundled with the image: plugins come from a source, from two HTTPS URLs, or from an upload.
 
 ---
 
-## 6. Design notes
+## 8. Security model
 
-- **Why compile time?** The runtime is a Distroless single binary with a read-only root filesystem; runtime loading would need a writable plugin directory and would bypass review and the dependency whitelist.
-- **Why a facade instead of Cordis `Context`?** Built-in plugins use the full kernel (`src/kernel`). Extension plugins get `PluginApi`, which the core can keep stable while internals change, and which exposes no repository, bot or LLM handles.
-- **Lifecycle**: each extension plugin becomes a regular `PluginDefinition` (`kind: "extension"`). Enable, disable, reload, persistence, LIFO disposal and Web Admin toggles are shared with built-ins.
-- **Not in v1**: sending messages from background loops, direct LLM calls, channel adapters (Discord/Feishu stay built-in plugins on `src/channels/`), and remote plugins over MCP (roadmap).
+Plugins are **in-process code that the operator approved**. The loader does not sandbox JavaScript. What protects the service is:
+
+1. **Review before code runs.** Nothing is installed without an approval bound to the exact risk tier and permission lists, and to the SHA-256 of the bytes.
+2. **Enforcement in the facade.** Every `PluginApi` call is checked against the approved permissions. A plugin gets `PluginApi`, never the Cordis `Context`, repositories, a core channel adapter or the LLM registry.
+3. **Import screening.** A bundle that imports anything beyond the three host packages and the pure helpers in §2.1, or that loads code at runtime, is refused. This is defence in depth, not a sandbox: install only plugins you trust.
+4. **Zero-Trust Prompting** applies to plugin tools exactly as to core tools: pruned tool lists, `ToolExecutor` re-authorization at execution time, trusted context injection, `system` reserved for paired owners.
+5. **Scope isolation.** Tool storage is keyed by the trusted scope key; a tool cannot address another chat's data.
+6. **Egress.** Feature plugins reach the network only through the read-only connector, to hosts they were approved for. Channel instances may use other verbs, to approved hosts only.
+7. **Secrets.** A feature plugin can only make the vault attach a secret to its own requests. Only a channel instance can read a plaintext, and only of a secret the operator released to that instance. `*` in a secret's consumer list never covers plugins.
+8. **Off by default.** A new plugin does nothing until the operator switches it on.
+
+`test/plugin-sdk-lint.test.ts` keeps the examples in `examples/plugins/` stricter than the loader: they import only `@tgseek/sdk` and their own files and use no `Bun.*`, `process.*`, `globalThis`, `fetch`, `WebSocket`, `XMLHttpRequest`, `EventSource` or `Worker`.
+
+---
+
+## 9. Testing a plugin
+
+`test/plugin-engine-v2.test.ts` installs real bundles into a temporary `DATA_DIR` (`test/plugin-bundles.ts` builds them) and covers the host singletons, tools, channel drivers, hot upgrade, the approval gate and hash checks. `test/plugin-sdk.test.ts` mounts SDK plugins in a test kernel (tool calls through `ToolExecutor`, storage isolation, permission refusals, playbooks, disposal). Run `pnpm test`.
+
+---
+
+## 10. Design notes
+
+- **Why runtime bundles?** Operators run the published image. Installing, upgrading and removing a plugin must not need a rebuild or a restart, and a channel must be replaceable without touching the core.
+- **Why content-addressed files?** One version, one file, one module identity: upgrades and rollbacks cannot pick up stale code, and the file name is the checksum.
+- **Why host modules?** A plugin that bundled its own `zod` or `cordis` would fail `instanceof` and schema checks against the core's. Three shared packages keep bundles small and compatible.
+- **Why a facade instead of Cordis `Context`?** The core can keep `PluginApi` stable while internals change, and it is the single place where permissions are enforced.
+- **Not in v2**: sending messages from background loops, direct model calls from feature plugins, `template` and `skill` packages, and remote plugins over MCP (roadmap).

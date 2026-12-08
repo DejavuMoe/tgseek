@@ -71,7 +71,7 @@ English | [简体中文](zh-CN/roadmap.md)
 
 ### v0.4.0 Overhaul — Milestone M1: Core & Admin Auth (in development)
 
-A clean break from v0.3.x (no config, schema or Telegram-code compatibility). See [spec.md §0](spec.md#0-v040-core-milestone-m1).
+A clean break from v0.3.x (no config, schema or Telegram-code compatibility). See [spec.md §0](spec.md#0-v040-core-milestones-m1m2).
 
 - [x] Five-variable environment (`TZ`, `ADMIN_WEB_BIND`, `ADMIN_WEB_PORT`, `ADMIN_WEB_TRUST_PROXY_BIND`, internal `DATA_DIR`); Web Admin always on; runtime settings in the console
 - [x] `grammy` / `@grammyjs/auto-retry` removed; `src/bot/` and the `channel-telegram` plugin deleted; platform-agnostic `ActionPort` and `InboundPipeline`
@@ -81,6 +81,21 @@ A clean break from v0.3.x (no config, schema or Telegram-code compatibility). Se
 - [x] Owner pairing per channel instance through one-time codes
 - [x] Unit and integration tests, a real-process boot test, and a container smoke test for the zero-configuration first boot
 - [ ] Later milestones: channel plugins (Telegram first) and the console screens to create channel instances; rewrite the remaining v0.3-era sections of `spec.md` and `manual-test.md`
+
+### v0.4.0 Overhaul — Milestone M2: Plugin Engine, SDK v2 & Marketplace v2 (in development)
+
+Replaces compile-time extensions and declarative JSON plugins. See [spec.md §0.7](spec.md#07-plugin-engine-milestone-m2-srcplugins-srcsdk-srcchannelsdriversts) and [plugin-sdk.md](plugin-sdk.md).
+
+- [x] Dynamic ESM loader: host virtual modules for `@tgseek/sdk`, `cordis` and `zod`; content-addressed bundles in `<DATA_DIR>/plugins/<id>/<sha256>.mjs` with `manifest.json`; import screening
+- [x] `PluginEngine`: install (always off), enable, disable, configure, reload, hot upgrade with rollback, uninstall; SHA-256 re-check at every start
+- [x] SDK v2: `definePlugin` (`risk`, `category`, `permissions`, `configSchema`), `defineTool`, `definePlaybook`, `defineChannelDriver`; `PluginApi` checked against the approved permissions
+- [x] Channel drivers: `ChannelDriverRegistry`, multi-instance lifecycle, per-instance secrets, HTTP and proxy mode, webhook and WebSocket routes under `/hooks/<instanceId>`
+- [x] Six permission domains, `diffPermissions`, and approval bound to `permissionsHash` for installs and permission-expanding upgrades
+- [x] Marketplace v2: online official index, custom sources, installation from two HTTPS URLs or an upload; `/api/marketplace/*` and `/api/plugins/*`
+- [x] Console: permission review, approval, manual installation; `src/declarative/*`, `/api/templates/*` and the `dangerous` tier removed
+- [x] `test/plugin-engine-v2.test.ts` on real bundles (host singletons, tool and driver lifecycle, hot upgrade 1.0.0 → 1.1.0, approval gate, SHA-256 mismatch, index parsing)
+- [ ] Publish generation-2 entries on the `master` branch of `DejavuMoe/tgseek-plugins` (the official source lists nothing installable until then)
+- [ ] Console screens for channel instances (REST only for now); `template` and `skill` packages; an English console
 
 
 ### Documentation & AI-Native Governance

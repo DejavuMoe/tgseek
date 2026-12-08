@@ -1,13 +1,62 @@
 /**
- * `@tgseek/sdk`: the only module extension plugins import (docs/plugin-sdk.md).
- * It re-exports `z` so plugins need no runtime dependency of their own.
+ * `@tgseek/sdk` v2: what a plugin imports (docs/plugin-sdk.md).
+ *
+ * A plugin is an ESM bundle whose default export is `definePlugin({...})`. It
+ * may import `@tgseek/sdk`, `cordis` and `zod`; the host resolves all three to
+ * its own module instances, so `z` and `Context` here are the very objects the
+ * core uses. `z` is re-exported so a plugin needs no dependency of its own.
  */
 import type { z as zod } from "zod";
-import type { ExtensionPlaybookDefinition as PlaybookDefinition } from "./types";
-import { SDK_API_VERSION, type ExtensionPlugin, type ExtensionPluginDefinition, type ExtensionToolSpec } from "./types";
+import {
+  PLUGIN_SCHEMA_VERSION,
+  SDK_API_VERSION,
+  type ChannelDriver,
+  type Plugin,
+  type PluginPlaybookDefinition,
+  type PluginSpec,
+  type PluginToolSpec,
+} from "./types";
 
 export { z } from "zod";
-export { ConnectorHttpError, ReadOnlyViolationError } from "../connectors";
+
+// Channels: everything a driver implements or receives.
+export { ChannelFormatError } from "../channels/types";
+export type {
+  ButtonRows,
+  ChannelCapabilities,
+  ChannelChatInfo,
+  ChannelDirectory,
+  ChannelIdentity,
+  ChannelMember,
+  ChannelModeration,
+  InboundAction,
+  InboundEvent,
+  InboundForward,
+  InboundImage,
+  InboundMemberEvent,
+  InboundMessage,
+  InboundReplyTarget,
+  InboundSender,
+  InboundSink,
+  MessageButton,
+  OutboundMessage,
+  OutboundOptions,
+} from "../channels/types";
+export type { MessageKind, StoredAttachment } from "../db/repo/messages";
+
+// Read-only connectors and playbooks.
+export { ConnectorHttpError, gapFromError, ReadOnlyViolationError } from "../connectors";
+export type {
+  AdvisoryLookupClient,
+  CodeScanningAlertSummary,
+  ConnectorResult,
+  DependabotAlertSummary,
+  GitHubIssueSummary,
+  GitHubNotification,
+  GitHubReadOnlyClient,
+  GitHubRepoSummary,
+  SecretScanningAlertSummary,
+} from "../connectors";
 export { PlaybookAbortError } from "../playbooks/types";
 export type {
   CoverageGap,
@@ -17,51 +66,87 @@ export type {
   PlaybookSetup,
   PlaybookSetupField,
 } from "../playbooks/types";
-export type { Capability, ScopeType } from "../scope";
-export { PluginStorageError, PluginToolError } from "./errors";
+export { extractJsonObject, isValidTimeZone, mdLink, mdText, playbookToolRunner } from "../playbooks/util";
+
+export type { Capability, ChatType, PlatformId, ScopeType } from "../scope";
+export { SECRET_NAME_RE } from "../secrets/vault";
+export { formatLocal, localDate } from "../util/time";
+export { PluginPermissionError, PluginStorageError, PluginToolError } from "./errors";
 export {
+  PERMISSION_DOMAINS,
+  PLUGIN_CATEGORIES,
+  PLUGIN_RISKS,
+  PLUGIN_SCHEMA_VERSION,
   SDK_API_VERSION,
-  type AnyExtensionPlugin,
-  type ExtensionPlugin,
-  type ExtensionPluginDefinition,
-  type ExtensionPlaybookContext as PlaybookContext,
-  type ExtensionPlaybookDefinition as PlaybookDefinition,
-  type ExtensionToolContext,
-  type ExtensionToolSpec,
+  type AnyChannelDriver,
+  type AnyPlugin,
+  type ChannelAdapter,
+  type ChannelDriver,
+  type ChannelHttp,
+  type ChannelInstanceContext,
+  type ChannelInteractionPort,
+  type ChannelMessagePort,
+  type ChannelProxyMode,
+  type ChannelSecrets,
+  type ChannelSocket,
+  type ChannelSocketHandlers,
+  type ChannelStreamPort,
   type LogFields,
-  type PluginRisk,
+  type PermissionDomain,
+  type Plugin,
   type PluginApi,
+  type PluginCategory,
   type PluginHttp,
   type PluginHttpAuth,
   type PluginHttpResponse,
   type PluginJsonResponse,
   type PluginLogger,
+  type PluginPermissions,
+  type PluginPlaybookContext as PlaybookContext,
+  type PluginPlaybookDefinition as PlaybookDefinition,
   type PluginRequestOptions,
+  type PluginRisk,
+  type PluginSecrets,
+  type PluginSpec,
   type PluginStorage,
+  type PluginToolContext as ToolContext,
+  type PluginToolSpec as ToolSpec,
 } from "./types";
 
-/** Declares an extension plugin; list the result in `src/plugins/extensions.ts`. */
-export function definePlugin<C = Record<string, never>>(def: ExtensionPluginDefinition<C>): ExtensionPlugin<C> {
-  return Object.freeze({ ...def, sdk: SDK_API_VERSION });
+/** Plugins that went through this host's `definePlugin`: the loader accepts nothing else as a default export. */
+const defined = new WeakSet<object>();
+
+/** Declares a plugin. Export the result as the default export of the bundle entry. */
+export function definePlugin<C = Record<string, never>>(spec: PluginSpec<C>): Plugin<C> {
+  if (spec.schemaVersion !== undefined && spec.schemaVersion !== PLUGIN_SCHEMA_VERSION) {
+    throw new Error(`definePlugin: unsupported schemaVersion ${String(spec.schemaVersion)} (this SDK is v${PLUGIN_SCHEMA_VERSION})`);
+  }
+  const plugin = Object.freeze({ ...spec, schemaVersion: PLUGIN_SCHEMA_VERSION, sdk: SDK_API_VERSION });
+  defined.add(plugin);
+  return plugin;
+}
+
+/** Whether `value` was produced by `definePlugin` of this very SDK instance. */
+export function isPlugin(value: unknown): value is Plugin<unknown> {
+  return typeof value === "object" && value !== null && defined.has(value);
 }
 
 /** Keeps the argument type of a tool inferred from its schema. */
-export function defineTool<S extends zod.ZodObject>(spec: ExtensionToolSpec<S>): ExtensionToolSpec<S> {
+export function defineTool<S extends zod.ZodObject>(spec: PluginToolSpec<S>): PluginToolSpec<S> {
   return spec;
 }
 
 /** Keeps the param/state types of a playbook inferred. */
-export function definePlaybook<P, S, C, A = undefined>(def: PlaybookDefinition<P, S, C, A>): PlaybookDefinition<P, S, C, A> {
+export function definePlaybook<P, S, C, A = undefined>(def: PluginPlaybookDefinition<P, S, C, A>): PluginPlaybookDefinition<P, S, C, A> {
   return def;
 }
 
-export { SECRET_NAME_RE } from "../secrets/vault";
-export { formatLocal, localDate } from "../util/time";
-export { mdText, mdLink, extractJsonObject, isValidTimeZone, playbookToolRunner } from "../playbooks/util";
-export { gapFromError } from "../connectors";
-export type { AdvisoryLookupClient, GitHubReadOnlyClient, ConnectorResult, CodeScanningAlertSummary, DependabotAlertSummary, GitHubIssueSummary, GitHubNotification, GitHubRepoSummary, SecretScanningAlertSummary } from "../connectors";
+/** Keeps the instance config type of a channel driver inferred from its schema. */
+export function defineChannelDriver<IC>(driver: ChannelDriver<IC>): ChannelDriver<IC> {
+  return driver;
+}
 
-/** Stable digest for plugin snapshots across versions of the binary. */
+/** Stable digest for plugin snapshots across versions of the core. */
 export function sha256Hex(text: string): string {
   return new Bun.CryptoHasher("sha256").update(text).digest("hex");
 }

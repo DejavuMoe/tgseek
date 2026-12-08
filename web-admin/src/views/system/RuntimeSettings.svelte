@@ -101,8 +101,8 @@
         <Setting title="自动检测服务器公网地址" description="启动时向 Cloudflare 查询本机的公网 IP，用来在回复和日志里打码。">
           <Switch checked={draft.detectPublicIp} label="自动检测服务器公网地址" onchange={(v) => { if (draft) draft.detectPublicIp = v; }} />
         </Setting>
-        <Setting title="允许危险等级的插件" description="允许启用标记为危险的插件和 MCP 工具。它们的工具只有主人在私聊里可以使用。">
-          <Switch checked={draft.allowDangerousPlugins} label="允许危险等级的插件" onchange={(v) => { if (draft) draft.allowDangerousPlugins = v; }} />
+        <Setting title="允许高危 MCP 工具" description="允许注册远程 MCP 服务标记为破坏性的工具。它们只有主人在私聊里可以使用。">
+          <Switch checked={draft.allowDangerousPlugins} label="允许高危 MCP 工具" onchange={(v) => { if (draft) draft.allowDangerousPlugins = v; }} />
         </Setting>
       </div>
       <div class="card-footer">

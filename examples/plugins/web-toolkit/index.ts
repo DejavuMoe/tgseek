@@ -3,6 +3,8 @@ import { definePlugin, getJsonPath, isValidTimeZone, z } from "@tgseek/sdk";
 export const webToolkit = definePlugin({
   id: "web-toolkit", version: "1.0.0", name: "Web toolkit",
   description: "Extract JSON fields and format timestamps in an IANA time zone.",
+  risk: "safe", category: "utility",
+  permissions: { tools: ["json_extract", "timezone_format"] },
   setup(api) {
     api.tool({
       name: "json_extract", description: "Read a dotted path from JSON text.",
@@ -21,3 +23,5 @@ export const webToolkit = definePlugin({
     });
   },
 });
+
+export default webToolkit;

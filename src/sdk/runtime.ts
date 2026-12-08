@@ -1,39 +1,48 @@
 /**
- * Turns an SDK extension plugin into a regular kernel `PluginDefinition`
- * (§8.3). The plugin only receives `PluginApi`; every registration goes
- * through a Cordis `ctx.effect()`, so disabling, reloading or stopping the
- * plugin undoes it in LIFO order like any built-in plugin.
+ * Turns an SDK plugin into a kernel `PluginDefinition` (§8.3). The plugin only
+ * receives `PluginApi`; every registration goes through a Cordis
+ * `ctx.effect()`, so disabling, reloading, upgrading or stopping the plugin
+ * undoes it in LIFO order.
+ *
+ * The facade is also where permissions are enforced: a call that the plugin's
+ * grant (its manifest, or its own declaration when it is compiled in) does not
+ * cover throws `PluginPermissionError` and registers nothing.
  */
-import { existsSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "cordis";
 import { z } from "zod";
-import { redact } from "../logger";
-import { runAgentLoop } from "../llm/agent-loop";
-import { GitHubReadOnlyClient, AdvisoryLookupClient, GITHUB_API_BASE, type ReadOnlyHttpClient } from "../connectors";
+import type { InstanceBase } from "../channels/drivers";
+import { AdvisoryLookupClient, GITHUB_API_BASE, GitHubReadOnlyClient, type ReadOnlyHttpClient } from "../connectors";
 import type { RequestCredential } from "../connectors/http-ro";
 import type { PluginKvRepo } from "../db/repo/plugin-kv";
 import type { AnyPluginDefinition, PluginContributions } from "../kernel/plugin-manager";
+import { runAgentLoop } from "../llm/agent-loop";
+import { redact } from "../logger";
 import type { PlaybookContext } from "../playbooks/types";
+import { PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
+import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
 import type { ScopeType } from "../scope";
-import type { SecretsVault } from "../secrets/vault";
+import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, type SecretsVault } from "../secrets/vault";
 import type { AnyToolSpec } from "../tools/executor";
 import type { ToolContext } from "../tools/types";
-import { PluginStorageError, PluginToolError } from "./errors";
-import type {
-  AnyExtensionPlugin,
-  ExtensionPlaybookContext,
-  ExtensionToolContext,
-  ExtensionToolSpec,
-  PluginApi,
-  PluginHttp,
-  PluginRequestOptions,
-  PluginStorage,
+import { PluginPermissionError, PluginStorageError, PluginToolError } from "./errors";
+import {
+  PLUGIN_SCHEMA_VERSION,
+  type AnyPlugin,
+  type ChannelInstanceContext,
+  type ChannelSecrets,
+  type PermissionDomain,
+  type PluginApi,
+  type PluginHttp,
+  type PluginPlaybookContext,
+  type PluginRequestOptions,
+  type PluginSecrets,
+  type PluginStorage,
+  type PluginToolContext,
+  type PluginToolSpec,
 } from "./types";
 
-export const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
-export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,47}$/;
-export const PLAYBOOK_ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
+export { PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
 export const MIN_INTERVAL_MS = 60_000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 export const MAX_TOOL_TIMEOUT_MS = 120_000;
@@ -42,38 +51,54 @@ export const STORAGE_LIMITS = Object.freeze({ keyChars: 200, valueBytes: 64 * 10
 const playbookStage = new AsyncLocalStorage<{ run: PlaybookContext; byOwner: boolean; dryRun?: boolean; active: boolean }>();
 const DEFAULT_SCOPES: readonly ScopeType[] = ["chat", "dm"];
 
-/** Services an extension plugin is mounted with; it stays pending until all exist. */
-export const EXTENSION_INJECT = ["repos", "tools", "tasks", "log", "appConfig", "playbooks", "secrets", "http"];
+/** Services a plugin is mounted with; it stays pending until all exist. */
+export const PLUGIN_INJECT = ["repos", "tools", "tasks", "log", "appConfig", "playbooks", "secrets", "http"];
+
+type Vault = Pick<SecretsVault, "configured" | "resolveForPlugin"> &
+  Partial<Pick<SecretsVault, "resolveForTool" | "resolveForChannel" | "list">>;
+
+export interface PluginDefinitionOptions {
+  /** The installed manifest: authoritative for risk, category and permissions. */
+  manifest?: PluginManifest;
+  /** `compiled` plugins are part of the binary; `installed` ones are bundles under `<DATA_DIR>/plugins`. */
+  source?: "compiled" | "installed";
+}
+
+/** The permissions a plugin runs with: its manifest when installed, its own declaration when compiled in. */
+export function grantOf(plugin: AnyPlugin, manifest?: PluginManifest): PermissionGrant {
+  return manifest
+    ? { risk: manifest.risk, permissions: manifest.permissions }
+    : { risk: plugin.risk ?? "safe", permissions: normalizePermissions(plugin.permissions) };
+}
 
 /** Kernel definition for an SDK plugin; each call gets its own contribution tracking. */
-export function toPluginDefinition(plugin: AnyExtensionPlugin): AnyPluginDefinition {
-  return extensionDefinition(plugin, "compiled");
-}
-
-export function toDeclarativePluginDefinition(plugin: AnyExtensionPlugin): AnyPluginDefinition {
-  return extensionDefinition(plugin, "declarative");
-}
-
-function extensionDefinition(plugin: AnyExtensionPlugin, source: "compiled" | "declarative"): AnyPluginDefinition {
-  if (!PLUGIN_ID_RE.test(plugin.id)) throw new Error(`invalid extension plugin id: ${plugin.id}`);
-  let live: PluginContributions = { tools: [], playbooks: [], intervals: 0 };
+export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionOptions = {}): AnyPluginDefinition {
+  if (!PLUGIN_ID_RE.test(plugin.id)) throw new Error(`invalid plugin id: ${plugin.id}`);
+  if (plugin.schemaVersion !== PLUGIN_SCHEMA_VERSION) throw new Error(`plugin ${plugin.id}: unsupported schemaVersion ${String(plugin.schemaVersion)}`);
+  const { manifest } = options;
+  const grant = grantOf(plugin, manifest);
+  const none = (): PluginContributions => ({ tools: [], playbooks: [], channels: [], intervals: 0 });
+  let live = none();
   let drain: (() => Promise<void>) | undefined;
   return {
     drain: async () => { await drain?.(); },
     id: plugin.id,
-    name: plugin.name,
-    description: plugin.description,
+    name: manifest?.name ?? plugin.name,
+    description: manifest?.description ?? plugin.description,
     version: plugin.version,
     kind: "extension",
-    source,
-    risk: plugin.risk ?? "safe",
-    templateIds: plugin.templateIds,
-    defaultEnabled: plugin.risk !== "dangerous" && (plugin.defaultEnabled ?? false),
-    configSchema: plugin.config ?? z.object({}),
-    inject: EXTENSION_INJECT,
-    contributions: () => ({ tools: [...live.tools], playbooks: [...live.playbooks], intervals: live.intervals }),
+    source: options.source ?? "compiled",
+    risk: effectiveRisk(grant),
+    category: manifest?.category ?? plugin.category ?? "general",
+    permissions: grant.permissions,
+    templateIds: grant.permissions.automation.filter((entry) => entry.startsWith("playbook:")).map((entry) => entry.slice(9)),
+    // Nothing a plugin ships turns itself on: the operator enables it.
+    defaultEnabled: false,
+    configSchema: plugin.configSchema ?? z.object({}),
+    inject: grant.permissions.channel.length > 0 ? [...PLUGIN_INJECT, "channelDrivers"] : PLUGIN_INJECT,
+    contributions: () => ({ tools: [...live.tools], playbooks: [...live.playbooks], channels: [...live.channels], intervals: live.intervals }),
     async apply(ctx: Context, config: unknown) {
-      const mounted: PluginContributions = { tools: [], playbooks: [], intervals: 0 };
+      const mounted = none();
       const controller = new AbortController();
       const ready = Promise.withResolvers<void>();
       const pending = new Set<Promise<unknown>>();
@@ -98,12 +123,12 @@ function extensionDefinition(plugin: AnyExtensionPlugin, source: "compiled" | "d
       ctx.effect(() => () => {
         controller.abort();
         if (live === mounted) {
-          live = { tools: [], playbooks: [], intervals: 0 };
+          live = none();
           drain = undefined;
         }
       }, "contributions");
       try {
-        await plugin.setup(createPluginApi(ctx, plugin, config, mounted, lifetime, source));
+        await plugin.setup(createPluginApi(ctx, plugin, grant, config, mounted, lifetime));
         active = true;
       } finally { ready.resolve(); }
     },
@@ -117,30 +142,38 @@ interface MountLifetime {
   track<T>(work: () => Promise<T>): Promise<T>;
 }
 
-function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unknown, contributions: PluginContributions, lifetime: MountLifetime, source: "compiled" | "declarative"): PluginApi {
+function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant, config: unknown, contributions: PluginContributions, lifetime: MountLifetime): PluginApi {
   const pluginId = plugin.id;
   const log = ctx.log.child({ plugin: pluginId });
-  const storageFor = (scopeKey: string) => createStorage(ctx.repos.pluginKv, pluginId, scopeKey);
-  const httpFor = (byOwner: boolean, toolName?: string) => createHttp(ctx.http, ctx.secrets, pluginId, byOwner, source === "compiled" ? toolName : undefined, source);
+  const allow = (domain: PermissionDomain, entry: string) => {
+    if (!permits(domain, grant.permissions[domain], entry)) throw new PluginPermissionError(pluginId, domain, entry);
+  };
+  const storageFor = (scopeKey: string, scope: "plugin" | "chat") =>
+    createStorage(ctx.repos.pluginKv, pluginId, scopeKey, () => allow("storage", scope));
+  const httpFor = (byOwner: boolean, toolName?: string) =>
+    createHttp({ client: ctx.http, vault: ctx.secrets, pluginId, byOwner, toolName, grant });
 
   return {
     id: pluginId,
     config,
     timeZone: ctx.appConfig.timeZone,
     log,
-    storage: storageFor(""),
+    storage: storageFor("", "plugin"),
     http: httpFor(true),
+    secrets: createSecrets(ctx.secrets, pluginConsumer(pluginId), grant),
 
     tool(spec) {
-      const guarded = plugin.risk === "dangerous" ? { ...spec, anyOf: ["system"], scopes: ["dm"], ownerDmOnly: true } : spec;
-      const internal = toToolSpec(guarded as ExtensionToolSpec, plugin, lifetime, storageFor, httpFor);
+      if (typeof spec?.name !== "string") throw new Error(`plugin ${pluginId}: a tool needs a name`);
+      allow("tools", spec.name);
+      const internal = toToolSpec(spec as PluginToolSpec, plugin, lifetime, (scopeKey) => storageFor(scopeKey, "chat"), httpFor);
       ctx.tools.registerOn(ctx, internal);
       contributions.tools.push(internal.name);
     },
 
     playbook(def) {
-      if (!PLAYBOOK_ID_RE.test(def.id)) throw new Error(`plugin ${pluginId}: invalid playbook id ${def.id}`);
-      const scoped = <P>(run: PlaybookContext<P>, analyze: boolean): ExtensionPlaybookContext<P> => {
+      if (typeof def?.id !== "string" || !PLAYBOOK_ID_RE.test(def.id)) throw new Error(`plugin ${pluginId}: invalid playbook id ${String(def?.id)}`);
+      allow("automation", `playbook:${def.id}`);
+      const scoped = <P>(run: PlaybookContext<P>, analyze: boolean): PluginPlaybookContext<P> => {
         const requireRun = () => {
           const stage = playbookStage.getStore();
           if (!stage?.active || stage.run !== run) throw new PluginToolError("Playbook run has ended");
@@ -149,7 +182,8 @@ function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unkno
         return {
           params: run.params, byOwner: run.byOwner, now: run.now, signal: run.signal, timeZone: run.timeZone,
           lastSuccessfulRunAt: run.lastSuccessfulRunAt, addGap: run.addGap,
-          storage: storageFor(run.job.scopeKey), http: createHttp(run.http, run.vault, pluginId, run.byOwner, undefined, source),
+          storage: storageFor(run.job.scopeKey, "chat"),
+          http: createHttp({ client: run.http, vault: run.vault, pluginId, byOwner: run.byOwner, grant }),
           instructionPrompt: run.job.instructionPrompt,
           analysis: async ({ messages, tools, maxIterations = 1 }) => {
             requireRun();
@@ -163,15 +197,22 @@ function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unkno
           githubReaders: ({ secretName, apiBase = GITHUB_API_BASE, osvApiBase, nvdApiBase, kevUrl }) => {
             requireRun();
             const base = new URL(apiBase).href.replace(/\/+$/, "");
+            const checked = <T extends { url: string }>(input: T): T => {
+              requireRun();
+              allow("network", new URL(input.url).hostname);
+              return input;
+            };
             const http: Pick<ReadOnlyHttpClient, "paginateRest" | "requestJson"> = {
-              requestJson: (input) => { requireRun(); return run.http.requestJson(input); },
-              paginateRest: (input) => { requireRun(); return run.http.paginateRest(input); },
+              requestJson: (input) => run.http.requestJson(checked(input)),
+              paginateRest: (input) => run.http.paginateRest(checked(input)),
             };
             let token: string | undefined;
             if (secretName) {
               if (!run.byOwner) throw new PluginToolError("Only the owner may bind credentials");
               if (!run.vault?.configured) throw new PluginToolError("Secrets vault is unavailable");
-              token = run.vault.resolveForPlugin(secretName, pluginId, { url: base, header: "authorization" }).value;
+              const resolved = run.vault.resolveForPlugin(secretName, pluginId, { url: base, header: "authorization" });
+              allow("secrets", resolved.kind);
+              token = resolved.value;
             }
             return {
               github: new GitHubReadOnlyClient(http, { token, apiBase: base, byOwner: run.byOwner }),
@@ -180,13 +221,13 @@ function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unkno
           },
         };
       };
-      const stage = async <P, R>(run: PlaybookContext<P>, fn: (ctx: ExtensionPlaybookContext<P>) => R | Promise<R>, analyze = false): Promise<R> => {
+      const stage = async <P, R>(run: PlaybookContext<P>, fn: (ctx: PluginPlaybookContext<P>) => R | Promise<R>, analyze = false): Promise<R> => {
         const stage = { run, byOwner: run.byOwner, dryRun: run.dryRun, active: true };
         try { return await playbookStage.run(stage, () => fn(scoped(run, analyze))); }
         finally { stage.active = false; }
       };
       ctx.effect(() => ctx.playbooks.register({
-        ...def, secretConsumer: `plugin:${pluginId}`,
+        ...def, secretConsumer: pluginConsumer(pluginId),
         collect: (run, prev) => stage(run, (ctx) => def.collect(ctx, prev)),
         analyze: def.analyze && ((run, collected, prev) => stage(run, (ctx) => def.analyze!(ctx, collected, prev), true)),
         render: (run, input) => stage(run, (ctx) => def.render(ctx, input)),
@@ -194,7 +235,27 @@ function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unkno
       contributions.playbooks.push(def.id);
     },
 
+    channel(driver) {
+      if (typeof driver?.platform !== "string" || !PLATFORM_ID_RE.test(driver.platform)) {
+        throw new Error(`plugin ${pluginId}: invalid channel platform ${String(driver?.platform)}`);
+      }
+      allow("channel", driver.platform);
+      if (typeof driver.createInstance !== "function" || typeof driver.instanceConfigSchema?.safeParse !== "function") {
+        throw new Error(`plugin ${pluginId}: channel driver ${driver.platform} needs createInstance and instanceConfigSchema`);
+      }
+      const registry = ctx.channelDrivers;
+      if (!registry) throw new Error(`plugin ${pluginId}: channel drivers are not available in this runtime`);
+      ctx.effect(() => registry.register({
+        pluginId,
+        driver,
+        hosts: grant.permissions.network,
+        context: (base) => createInstanceContext(ctx, pluginId, grant, base),
+      }), `channel-driver:${driver.platform}`);
+      contributions.channels.push(driver.platform);
+    },
+
     every(ms, fn, options = {}) {
+      allow("automation", "interval");
       if (!Number.isFinite(ms) || ms < MIN_INTERVAL_MS) {
         throw new Error(`plugin ${pluginId}: every() needs at least ${MIN_INTERVAL_MS} ms`);
       }
@@ -230,10 +291,43 @@ function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unkno
   };
 }
 
-/** Wraps an extension tool in a core `ToolSpec`: the executor's RBAC, scope and privacy rules apply unchanged. */
+/** Everything one channel instance gets: its own log, storage namespace, vault consumer and platform HTTP. */
+function createInstanceContext(ctx: Context, pluginId: string, grant: PermissionGrant, base: InstanceBase): ChannelInstanceContext {
+  const { instance } = base;
+  const consumer = channelConsumer(instance.id);
+  const secrets: ChannelSecrets = {
+    ...createSecrets(ctx.secrets, consumer, grant),
+    resolve(name) {
+      const vault = ctx.secrets;
+      if (!vault?.configured) throw new Error("the secrets vault is not available");
+      const resolved = vault.resolveForChannel(name, instance.id);
+      if (!permits("secrets", grant.permissions.secrets, resolved.kind)) throw new PluginPermissionError(pluginId, "secrets", resolved.kind);
+      return resolved.value;
+    },
+  };
+  return Object.freeze({
+    instanceId: instance.id,
+    platform: instance.platform,
+    name: instance.name,
+    config: base.config,
+    proxyMode: instance.proxyMode,
+    log: ctx.log.child({ plugin: pluginId, channel: instance.id }),
+    // `channel` can never be an instance id, so this namespace cannot collide with a chat scope key.
+    storage: createStorage(ctx.repos.pluginKv, pluginId, `channel:${instance.id}`, () => {
+      if (!permits("storage", grant.permissions.storage, "plugin")) throw new PluginPermissionError(pluginId, "storage", "plugin");
+    }),
+    secrets,
+    http: base.http,
+    signal: base.signal,
+    webhookPath: base.webhookPath,
+    reportStatus: base.reportStatus,
+  });
+}
+
+/** Wraps a plugin tool in a core `ToolSpec`: the executor's RBAC, scope and privacy rules apply unchanged. */
 function toToolSpec(
-  spec: ExtensionToolSpec,
-  plugin: AnyExtensionPlugin,
+  spec: PluginToolSpec,
+  plugin: AnyPlugin,
   lifetime: MountLifetime,
   storageFor: (scopeKey: string) => PluginStorage,
   httpFor: (byOwner: boolean, toolName?: string) => PluginHttp,
@@ -252,17 +346,14 @@ function toToolSpec(
     anyOf: [...spec.anyOf],
     scopes: [...(spec.scopes ?? DEFAULT_SCOPES)],
     ownerDmOnly,
-    visible: (t) => lifetime.active() && (plugin.risk !== "dangerous" || (t.caller.isOwner && !t.job)),
+    visible: () => lifetime.active(),
     phase: 3,
     async execute(args: unknown, t: ToolContext) {
       const controller = new AbortController();
-      const ctx: ExtensionToolContext = {
+      const ctx: PluginToolContext = {
         caller: { id: t.caller.id, name: t.caller.displayName, isOwner: t.caller.isOwner, capabilities: [...t.caller.caps] },
         chat: { scopeKey: t.scope.key, type: t.scope.type, instanceId: t.scope.instanceId, chatId: t.scope.chatId, title: t.chatTitle },
         isOwnerDm: t.isOwnerDm,
-        ...(plugin.risk === "dangerous" && !t.job && t.isOwnerDm && t.caller.isOwner &&
-          t.caller.caps.has("system") ? { runtimeInfo: { operation: "shell.runtime-info" as const,
-            available: existsSync("/bin/sh"), platform: process.platform, arch: process.arch } } : {}),
         ...(t.job ? { job: { id: t.job.id, title: t.job.title } } : {}),
         signal: AbortSignal.any([controller.signal, lifetime.signal]),
         storage: storageFor(t.scope.key),
@@ -284,7 +375,7 @@ function toToolSpec(
   };
 }
 
-function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): PluginStorage {
+function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string, allow: () => void): PluginStorage {
   const preview = playbookStage.getStore()?.dryRun;
   const requireWritable = () => {
     if (preview || playbookStage.getStore()?.dryRun) throw new PluginStorageError("试跑期间插件存储为只读。");
@@ -296,6 +387,7 @@ function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): 
   };
   return {
     get<T>(key: string): T | undefined {
+      allow();
       checkKey(key);
       const raw = repo.get(pluginId, scopeKey, key);
       if (raw === null) return undefined;
@@ -306,6 +398,7 @@ function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): 
       }
     },
     set(key, value) {
+      allow();
       requireWritable();
       checkKey(key);
       const json = JSON.stringify(value);
@@ -319,28 +412,54 @@ function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): 
       repo.set(pluginId, scopeKey, key, json);
     },
     delete(key) {
+      allow();
       requireWritable();
       checkKey(key);
       return repo.delete(pluginId, scopeKey, key);
     },
     keys(prefix = "") {
+      allow();
       return repo.keys(pluginId, scopeKey, prefix);
     },
   };
 }
 
-export function createHttp(
-  client: ReadOnlyHttpClient,
-  vault: (Pick<SecretsVault, "configured" | "resolveForPlugin"> & Partial<Pick<SecretsVault, "resolveForTool" | "resolveForPlaybook">>) | undefined,
-  pluginId: string,
-  byOwner: boolean,
-  toolName?: string,
-  source: "compiled" | "declarative" | "template" = "compiled",
-): PluginHttp {
+/** Readiness checks against vault metadata; never decrypts anything. */
+function createSecrets(vault: Vault | undefined, consumer: string, grant: PermissionGrant): PluginSecrets {
+  return {
+    consumer,
+    has(name) {
+      if (!vault?.configured || !vault.list) return false;
+      const secret = vault.list().find((item) => item.name === name);
+      return Boolean(secret) && isSecretConsumerAllowed(secret!.allowedConsumers, consumer) && permits("secrets", grant.permissions.secrets, secret!.kind);
+    },
+  };
+}
+
+export interface PluginHttpOptions {
+  client: ReadOnlyHttpClient;
+  vault: Vault | undefined;
+  pluginId: string;
+  byOwner: boolean;
+  /** Lets an owner call fall back to a secret released to `tool:<name>`. */
+  toolName?: string;
+  grant: PermissionGrant;
+}
+
+export function createHttp({ client, vault, pluginId, byOwner, toolName, grant }: PluginHttpOptions): PluginHttp {
   const boundStage = playbookStage.getStore();
+  const hosts = grant.permissions.network;
+  const allowUrl = (url: string): void => {
+    const host = URL.parse(url)?.hostname;
+    if (!host || !hostAllowed(hosts, host)) throw new PluginPermissionError(pluginId, "network", host || url);
+  };
+  /** A redirect may have left the permitted hosts: such a response is never handed to the plugin. */
+  const arrived = <T extends { url: string }>(response: T): T => {
+    allowUrl(response.url);
+    return response;
+  };
   const credentialFor = (url: string, auth: PluginRequestOptions["auth"]): RequestCredential | undefined => {
     if (!auth) return undefined;
-    if (source !== "compiled" && !byOwner) throw new PluginToolError("Only the owner may bind credentials");
     const current = playbookStage.getStore();
     if (boundStage?.byOwner === false || current?.byOwner === false || current?.active === false || (boundStage && boundStage.run !== current?.run)) {
       throw new PluginToolError("只有主人创建的任务可以使用凭据。");
@@ -349,39 +468,44 @@ export function createHttp(
     const header = auth.header ?? "Authorization";
     const scheme = auth.scheme ?? "Bearer";
     const target = { url, header };
+    const denied = () => new PluginToolError(`凭据 ${auth.secret} 不存在，或没有授权给插件 ${pluginId}。请在管理后台的凭据保险箱里勾选它。`);
+    let resolved: { kind: string; value: string } | undefined;
     try {
-      const resolved = source === "template"
-        ? vault.resolveForPlaybook!(auth.secret, pluginId, target)
-        : vault.resolveForPlugin(auth.secret, pluginId, target);
-      return { header, scheme, value: resolved.value };
+      resolved = vault.resolveForPlugin(auth.secret, pluginId, target);
     } catch {
       if (toolName && byOwner && vault.resolveForTool) {
         try {
-          return { header, scheme, value: vault.resolveForTool(auth.secret, toolName, target).value };
+          resolved = vault.resolveForTool(auth.secret, toolName, target);
         } catch { /* Use the same error for all denied credential requests. */ }
       }
-      throw new PluginToolError(`凭据 ${auth.secret} 不存在，或没有授权给插件 ${pluginId}。请在管理后台的凭据保险箱里勾选它。`);
     }
+    // The kind is checked after the vault's own consumer check, so a denial never reveals which rule failed.
+    if (!resolved || !permits("secrets", grant.permissions.secrets, resolved.kind)) throw denied();
+    return { header, scheme, value: resolved.value };
   };
   return {
     async getText(url, options = {}) {
-      const { bytes, ...res } = await client.getBytes({ ...options, url, byOwner });
+      allowUrl(url);
+      const { bytes, ...res } = arrived(await client.getBytes({ ...options, url, byOwner }));
       return { ...res, text: redact(new TextDecoder().decode(bytes)) };
     },
     async getJson<T>(url: string, options: PluginRequestOptions = {}) {
-      const res = await client.requestJson<T>({
+      allowUrl(url);
+      const res = arrived(await client.requestJson<T>({
         url, method: "GET", headers: options.headers, credential: credentialFor(url, options.auth),
         signal: options.signal, byOwner, maxBytes: options.maxBytes,
-      });
+      }));
       return { status: res.status, ok: res.ok, url: res.url, headers: res.headers, data: res.data, rawText: res.rawText };
     },
     async head(url, options = {}) {
-      const res = await client.requestJson({
+      allowUrl(url);
+      const res = arrived(await client.requestJson({
         url, method: "HEAD", headers: options.headers, credential: credentialFor(url, options.auth), signal: options.signal, byOwner,
-      });
+      }));
       return { status: res.status, ok: res.ok, url: res.url, headers: res.headers };
     },
     async graphql<T>(url: string, query: string, variables?: Record<string, unknown>, options: PluginRequestOptions = {}) {
+      allowUrl(url);
       return client.graphqlQuery<T>({
         url, query, variables, headers: options.headers, credential: credentialFor(url, options.auth),
         signal: options.signal, byOwner, maxBytes: options.maxBytes,

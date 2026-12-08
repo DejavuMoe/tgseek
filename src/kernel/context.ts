@@ -5,6 +5,7 @@
  * down in LIFO order when the plugin's fiber is disposed.
  */
 import { Context } from "cordis";
+import type { ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelRegistry } from "../channels/registry";
 import type { ChannelAdapter } from "../channels/types";
 import type { ReadOnlyHttpClient } from "../connectors";
@@ -43,6 +44,8 @@ export interface CoreServices {
   playbooks?: PlaybookRegistry;
   /** Read-only outbound connector (§12.3.3), shared by playbooks and extension plugins. */
   http?: ReadOnlyHttpClient;
+  /** Channel drivers registered by channel plugins and the instances they run. */
+  channelDrivers?: ChannelDriverRegistry;
 }
 
 export type CoreServiceName = keyof CoreServices;
@@ -63,13 +66,15 @@ export const CORE_SERVICES: readonly CoreServiceName[] = Object.freeze([
   "secrets",
   "playbooks",
   "http",
+  "channelDrivers",
 ]);
 
 declare module "cordis" {
-  interface Context extends Omit<CoreServices, "secrets" | "playbooks" | "http"> {
+  interface Context extends Omit<CoreServices, "secrets" | "playbooks" | "http" | "channelDrivers"> {
     secrets: SecretsVault;
     playbooks: PlaybookRegistry;
     http: ReadOnlyHttpClient;
+    channelDrivers: ChannelDriverRegistry;
   }
 }
 
