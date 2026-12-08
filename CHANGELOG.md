@@ -6,17 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.4.2] - 2026-12-08
+
 ### Added
 
 - **Proxied WebSocket facade in `@tgseek/sdk` (`ctx.ws.connect`).** Channel plugins can now open outbound WebSockets routed through `ProxyRouter` (`proxy`, `inherit`, `direct`) with `permissions.network` host checks and fail-closed proxy enforcement. All five WebSocket channel plugins in `DejavuMoe/tgseek-plugins` (`channel-discord`, `channel-slack`, `channel-feishu`, `channel-wecom`, `channel-onebot`) now prefer `ctx.ws` with backwards-compatible fallback.
 - **Marketplace `SKILL.md` skill packs.** `MarketplaceService` and **Extensions → Marketplace** now support `kind: "skill"` items with SHA-256 verification and one-click install/update into `SkillManager` (installed disabled by default, preserving enabled state/scopes on update). Four curated official skills (`code-review`, `daily-briefing`, `log-triage`, `tech-translator`) are indexed in `DejavuMoe/tgseek-plugins`.
 - **Opt-in owner-only assistant sandbox.** Adds default-disabled `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, and `sandbox_list_files` tools restricted strictly to paired owners in private chats (`system` capability), confined to `<DATA_DIR>/sandbox` with scrubbed environment, 1–120 s timeout (`SIGTERM` → `SIGKILL`), combined output cap, path/symlink containment, mandatory privacy redaction, Web Admin controls (`System & Security → General`, `POST /api/sandbox/reset`), and `git`/`curl`/`jq` in the runtime image.
 - **Live-platform acceptance script (`scripts/live-accept.ts` / `pnpm run accept:live`).** Opt-in probe driven by `LIVE_*` environment variables for Telegram, Discord, Feishu/Lark, Slack, OneBot v11, WeCom, and `/api/healthz`, skipping unconfigured platforms cleanly without leaking secrets.
-- **Official WeCom (企业微信) channel plugin (`channel-wecom`)** in the official marketplace (`DejavuMoe/tgseek-plugins`): supports both the AI Bot WebSocket long connection (`mode: "aibot"`, zero public URL, streaming `aibot_respond_msg`, template card buttons, proactive `aibot_send_msg`, AES-256-CBC encrypted image download) and the classic Self-built App XML webhook + REST API (`mode: "app"`).
+- **Official WeCom (企业微信) channel plugin (`channel-wecom`)** in the official marketplace (`DejavuMoe/tgseek-plugins`, submodule updated to `9de43a5`): supports both the AI Bot WebSocket long connection (`mode: "aibot"`, zero public URL, streaming `aibot_respond_msg`, template card buttons, proactive `aibot_send_msg`, AES-256-CBC encrypted image download) and the classic Self-built App XML webhook + REST API (`mode: "app"`).
 
 ### Security
 
 - **Persistent TOTP replay protection.** The last accepted 30-second TOTP step is now persisted in `kv_settings` (`admin.totp_last_step`), preventing code replay across process restarts (and cleared on TOTP disable or `--reset-admin`).
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.4.1
++TGSEEK_VERSION=v0.4.2
+```
+
+Operators upgrading from `v0.4.0` / `v0.4.1` can bump `TGSEEK_VERSION=v0.4.2` in `.env` and run `docker compose pull && docker compose up -d`. The assistant sandbox remains **disabled by default** until explicitly turned on in **System & Security → General**.
 
 ## [v0.4.1] - 2026-12-08
 
