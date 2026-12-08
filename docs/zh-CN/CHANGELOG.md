@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.3.2] - 2026-12-08
+
 ### 新增
 
 - **扩充 `examples/plugins/` 示例目录**：除 `chat-notes` 外，仓库现在还提供 `github-watch`、`http-json-watch`、`web-toolkit`（安全的 JSON 与时区工具）和 `shell-exec`（`risk: "dangerous"`，默认关闭，只有设置 `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true` 才会加载；仅限主人私聊 + `system` 权限；带审计日志；检测到 Distroless 无 shell 环境时拒绝运行）。
@@ -25,7 +27,17 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：只有注释里的镜像标签示例改为本版本，没有新增、删除或改名任何配置项。
+
+```diff
+-# TGSEEK_VERSION=v0.3.1
++# TGSEEK_VERSION=v0.3.2
+```
+
+### 升级说明
+
+- 启动时自动执行加法数据库迁移 `v11` → `v12`（新增 `secrets.policy_json` 与 `consolidation_runs` 表）。
+- 原有 `github-security-watch` / `http-json-watch` 定时任务、历史记录与基线均完整保留；在对应示例插件重新编入 `plugins/index.ts` 并启用前，任务会安全处于 `blocked` 状态。
 
 ## [v0.3.1] - 2026-12-08
 
