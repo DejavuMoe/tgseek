@@ -1,0 +1,23 @@
+import { auth } from "./auth";
+import { automation } from "./automation";
+import { agent } from "./agent";
+import { channels } from "./channels";
+import { models } from "./models";
+import { common } from "./common";
+import { components } from "./components";
+import { dashboard } from "./dashboard";
+import { extensions } from "./extensions";
+import { logs } from "./logs";
+import { schema } from "./schema";
+import { system } from "./system";
+import { shell } from "./shell";
+
+/** Every dictionary chunk; add a new area here and nowhere else. */
+const parts = [common, shell, auth, components, logs, dashboard, schema, channels, models, agent, extensions, automation, system] as const;
+
+type Union2Intersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : never;
+type Parts = (typeof parts)[number];
+
+export const ZH = Object.assign({}, ...parts.map((part) => part.zh)) as Union2Intersection<Parts["zh"]>;
+export const EN = Object.assign({}, ...parts.map((part) => part.en)) as Record<keyof typeof ZH, string>;
+export type Key = keyof typeof ZH;

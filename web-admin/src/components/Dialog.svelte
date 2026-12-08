@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../lib/i18n.svelte";
   import { dialog } from "../lib/ui.svelte";
 
   let confirmButton = $state<HTMLButtonElement>();
@@ -19,9 +20,9 @@
       {#if request.body}<p>{request.body}</p>{/if}
     </div>
     <div class="dialog-footer">
-      <button class="btn" type="button" onclick={() => request.resolve(false)}>取消</button>
+      <button class="btn" type="button" onclick={() => request.resolve(false)}>{t("common.cancel")}</button>
       <button bind:this={confirmButton} class="btn {request.danger ? 'danger-solid' : 'primary'}" type="button" onclick={() => request.resolve(true)}>
-        {request.confirmLabel ?? "确认"}
+        {request.confirmLabel ?? t("common.confirm")}
       </button>
     </div>
   </div>

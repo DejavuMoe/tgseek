@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { t } from "../lib/i18n.svelte";
   export interface SelectOption<T> {
     value: T;
     label: string;
@@ -20,7 +21,7 @@
    * Keys: Up/Down/Home/End move, Enter/Space pick, Escape/Tab close, letters jump.
    */
   let {
-    options, value = $bindable(), onchange, placeholder = "请选择", label = "", disabled = false,
+    options, value = $bindable(), onchange, placeholder, label = "", disabled = false,
     size = "md", mono = false, class: extra = "",
   }: {
     options: Array<SelectOption<T>>;
@@ -162,7 +163,7 @@
     {onkeyup}
     onblur={() => hide()}
   >
-    <span class="select-value truncate" class:placeholder={!selected}>{selected?.label ?? placeholder}</span>
+    <span class="select-value truncate" class:placeholder={!selected}>{selected?.label ?? placeholder ?? t("select.placeholder")}</span>
     <Icon name="chevron" size={14} />
   </button>
   {#if open}
@@ -189,7 +190,7 @@
           {#if option.value === value}<Icon name="check" size={14} />{/if}
         </div>
       {:else}
-        <div class="select-empty">没有可选项</div>
+        <div class="select-empty">{t("select.empty")}</div>
       {/each}
     </div>
   {/if}

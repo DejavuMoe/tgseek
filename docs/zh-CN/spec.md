@@ -12,7 +12,7 @@
 
 ---
 
-## 0. v0.4.0 核心（里程碑 M1–M3）
+## 0. v0.4.0 核心（里程碑 M1–M3、M5）
 
 v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegram 专属代码。本节是 M1 核心、M2 插件引擎，以及 M3 通道管理、人设、技能、MCP 传输与出站路由的权威说明。**下文各章节如果仍提到 Telegram、grammY、`.env` 配置、`v11` 结构、`bot.sqlite`、心跳文件或 Distroless 单二进制，一律以本节为准**；这些章节会随 v0.4.0 的后续里程碑逐步改写。
 
@@ -98,6 +98,14 @@ v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegra
 - **模型试运行**（`src/llm/playground.ts`）：`POST /api/playground/run` 用某个槽位或「供应商 + 模型」发送一条消息，可带人设（可选某个会话的覆盖）、技能目录和模拟工具。`skill_read` 真实执行（只读）；模拟工具返回预设的 `result`；其他工具一律不执行，也不会向任何聊天发送或保存内容。最多 4 轮；结果包含回答文本、工具调用、用量、每次调用的耗时，以及实际发送的系统提示词（已脱敏）。
 ---
 
+### 0.9 Web 管理后台重新设计（里程碑 M5）
+
+- **源码与产物。** `web-admin/`（Svelte 5 + Vite，只有 devDependencies）由 `pnpm run build:ui` 构建成一个 HTML、一个样式表、一个脚本和网站图标，嵌入为 `src/web-admin/assets.generated.ts`。不使用 `{@html}`、内联 `style`、外部地址、系统原生的下拉框和复选框，也不用字符串加载代码；`test/web-admin.test.ts` 会扫描源码和产物。
+- **结构。** 7 个区域，用哈希路由访问（`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation`、`#/system[/account|vault|network|general|playground]`）。列表通过抽屉编辑；实时日志终端停靠在每个页面下方，读取 `GET /api/logs/recent` 和 SSE `GET /api/logs/stream`。
+- **外观与语言。** `data-theme`（`light`、`dark`、跟随系统）和 `data-accent`（`blue`、`emerald`、`violet`、`amber`、`rose`、`slate`）保存在浏览器的本地存储里。文案来自 `web-admin/src/lib/i18n/` 下按区域划分的词典（中文和英文，占位符写作 `{name}`）；`test/web-admin-i18n.test.ts` 检查两种语言的词条完全一致，并且每个写成字面量的 `t()` 词条都存在。
+- **表单里的密钥。** 表单从不读取密钥。密钥字段在配置里保存的是保险箱里的密钥名；保存时后台要么创建密钥（`POST /api/secrets`，带 `kind`、`value` 和 `allowedConsumers: ["<类型>:<id>"]`），要么给已有的密钥增加使用方（同一个调用，不带 `value`）。使用方有 `channel:<instanceId>`、`plugin:<id>`、`mcp:<id>`、`template:<id>` 和 `tool:<name>`。
+- **两步验证设置。** `otpauth://` 链接由无依赖的编码器画成内联 SVG 二维码（`web-admin/src/lib/qr.ts`：字节模式、纠错级别 M、版本 1 到 10）。
+- **新增接口。** `POST /api/owners`（`{ instanceId, userId, displayName? }`，通道必须存在；身份以 `verified_via = web_admin` 保存）和 `PUT /api/chats/:scopeKey/verification`（`enabled`、`timeoutSec` 10 到 3600；只修改请求里写到的字段）。`GET /api/chats` 会返回 `verifyEnabled` 和 `verifyTimeoutSec`。两者和其他修改类接口一样，需要管理员会话和 CSRF 校验。
 ## 1. 项目概览与阶段演进目标
 
 ### 1.1 核心设计原则

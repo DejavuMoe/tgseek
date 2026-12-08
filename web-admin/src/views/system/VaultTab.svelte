@@ -1,0 +1,147 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import Section from "../../components/Section.svelte";
+  import { api, enc, errorText, loadTemplates } from "../../lib/api";
+  import { datetime } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
+  import type { ChannelInstance, McpServerView, Playbook, Secret, SecretConsumer, SecretConsumers } from "../../lib/types";
+  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { secretKindLabel } from "../labels";
+  import SecretDrawer from "./SecretDrawer.svelte";
+
+  let configured = $state(true);
+  let secrets = $state<Secret[]>([]);
+  let playbooks = $state<Playbook[]>([]);
+  let catalog = $state<SecretConsumers | null>(null);
+  let live = $state<SecretConsumer[]>([]);
+  let loaded = $state(false);
+  let error = $state("");
+  let editing = $state<{ secret: Secret | null } | null>(null);
+
+  async function load() {
+    try {
+      const [s, p, c, ch, mcp] = await Promise.all([
+        api<{ configured: boolean; secrets: Secret[] }>("secrets"),
+        loadTemplates<Playbook>().catch(() => [] as Playbook[]),
+        api<SecretConsumers>("secrets/consumers").catch(() => null),
+        api<{ channels: ChannelInstance[] }>("channels").catch(() => ({ channels: [] as ChannelInstance[] })),
+        api<{ servers: McpServerView[] }>("mcp/servers").then((r) => r.servers).catch(() => [] as McpServerView[]),
+      ]);
+      configured = s.configured;
+      secrets = s.secrets;
+      playbooks = p;
+      catalog = c;
+      const known = new Set((c?.consumers ?? []).map((consumer) => consumer.id));
+      live = [
+        ...ch.channels.map((channel) => ({ id: "channel:" + channel.id, type: "channel" as const, label: channel.name || channel.id, installed: true })),
+        ...mcp.map((server) => ({ id: "mcp:" + server.id, type: "mcp" as const, label: server.name, installed: true })).filter((consumer) => !known.has(consumer.id)),
+      ];
+      error = "";
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      loaded = true;
+    }
+  }
+  load();
+
+  const CONSUMER_ICONS: Record<string, string> = { template: "layers", plugin: "box", tool: "zap", mcp: "plug", channel: "radio" };
+  const typeLabel = (type: string) => t(type === "template" ? "vault.type.template" : type === "plugin" ? "vault.type.plugin" : type === "tool" ? "vault.type.tool" : type === "mcp" ? "vault.type.mcp" : "vault.type.channel");
+
+  /** Display data of one saved consumer (`<type>:<id>`, or `*` for every template). */
+  function consumerView(raw: string) {
+    if (raw === "*") return { icon: "layers", label: t("vault.allTemplates"), title: t("vault.allTemplatesTip"), live: true };
+    const id = /^(?:template|plugin|tool|mcp|channel):/.test(raw) ? raw : "template:" + raw;
+    const type = id.slice(0, id.indexOf(":"));
+    const found = [...(catalog?.consumers ?? []), ...live].find((consumer) => consumer.id === id);
+    return {
+      icon: CONSUMER_ICONS[type] ?? "layers", label: found?.label ?? id.slice(type.length + 1),
+      title: typeLabel(type) + " " + id + (found || !catalog ? "" : " · " + t("vault.notRunningTip")),
+      live: Boolean(found) || !catalog,
+    };
+  }
+
+  async function removeSecret(secret: Secret) {
+    if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body: t("vault.deleteBody"), confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
+    try {
+      await api("secrets/" + enc(secret.name), "DELETE");
+      toast(t("vault.deleted", { name: secret.name }));
+      load();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    }
+  }
+</script>
+
+{#if error}<Notice tone="danger">{error}</Notice>{/if}
+
+{#if !loaded}
+  <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
+{:else}
+  <Section title={t("vault.title")} description={t("vault.desc")}>
+    {#snippet actions()}
+      <button class="btn primary" type="button" disabled={!configured} onclick={() => (editing = { secret: null })}><Icon name="plus" size={15} />{t("vault.add")}</button>
+    {/snippet}
+    {#if !configured}
+      <Notice tone="warn"><span><strong>{t("vault.unavailableTitle")}</strong>{t("vault.unavailableBody")}</span></Notice>
+    {/if}
+    <div class="card table-scroll">
+      <table class="table">
+        <thead><tr><th>{t("vault.col.secret")}</th><th>{t("vault.col.consumers")}</th><th>{t("vault.col.updated")}</th><th class="right">{t("vault.col.actions")}</th></tr></thead>
+        <tbody>
+          {#each secrets as secret (secret.name)}
+            <tr>
+              <td>
+                <div class="cell">
+                  <span class="cell-title"><Icon name="lock" size={14} /><span class="mono">{secret.name}</span></span>
+                  <span class="cell-sub">
+                    <span title={secret.kind}>{secretKindLabel(secret.kind)}</span>
+                    {#if secret.headerHint}<span class="mono" title={t("vault.headerHint")}>{secret.headerHint}</span>{/if}
+                    {#if secret.bindings?.length}<span title={t("vault.bindingsTip")}>{t("vault.bindings", { n: secret.bindings.length })}</span>{/if}
+                  </span>
+                  {#if secret.description}<span class="cell-sub cell-note" title={secret.description}>{secret.description}</span>{/if}
+                </div>
+              </td>
+              <td>
+                <span class="row wrap">
+                  {#each secret.allowedConsumers as raw (raw)}
+                    {@const consumer = consumerView(raw)}
+                    <Badge outline={!consumer.live} title={consumer.title}>
+                      <Icon name={consumer.icon} size={12} />{consumer.label}{#if !consumer.live}<span class="fg-3">{t("vault.notRunning")}</span>{/if}
+                    </Badge>
+                  {:else}
+                    <Badge tone="warn" title={t("vault.unassignedTip")}>{t("vault.unassigned")}</Badge>
+                  {/each}
+                </span>
+              </td>
+              <td class="tnum fg-2 nowrap">{datetime(secret.updatedAt)}</td>
+              <td>
+                <div class="row-actions">
+                  <button class="btn ghost" type="button" disabled={!configured} onclick={() => (editing = { secret })}>{t("common.edit")}</button>
+                  <button class="btn ghost danger" type="button" disabled={!configured} onclick={() => removeSecret(secret)}>{t("common.delete")}</button>
+                </div>
+              </td>
+            </tr>
+          {:else}
+            <tr>
+              <td class="empty-cell" colspan="4">
+                <Empty icon="lock" title={t("vault.emptyTitle")} hint={t("vault.emptyHint")}>
+                  {#snippet action()}
+                    {#if configured}<button class="btn" type="button" onclick={() => (editing = { secret: null })}><Icon name="plus" size={14} />{t("vault.add")}</button>{/if}
+                  {/snippet}
+                </Empty>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  </Section>
+{/if}
+
+{#if editing}
+  <SecretDrawer secret={editing.secret} {playbooks} {catalog} {live} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
+{/if}

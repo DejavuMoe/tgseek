@@ -33,7 +33,7 @@ import { maskProxyPassword } from "../src/web-admin/routes";
 import { ProxyRouter } from "../src/web/proxy-router";
 import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
 import type { MarketplaceResponse, PluginPreview, PluginView } from "../web-admin/src/lib/types";
-import { matchesCategory } from "../web-admin/src/views/plugins/meta";
+import { matchesCategory } from "../web-admin/src/views/extensions/category";
 import { FakeLlm, freshRepos, groupScope, INSTANCE, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
 import { ECHO_DRIVER, pluginPackage, sha256Of, VERSION_TOOL, type TestPackage } from "./plugin-bundles";
 import { watchManager } from "./watch-fixture";
@@ -175,7 +175,7 @@ describe("web admin startup and assets", () => {
     }
   });
 
-  test("the whale favicon is embedded and /favicon.ico never 404s", async () => {
+  test("the hub favicon is embedded and /favicon.ico never 404s", async () => {
     const { deps } = fixture();
     const { base } = serve(deps);
     const index = await (await fetch(base + "/")).text();
@@ -682,6 +682,15 @@ describe("web admin management API", () => {
     expect((await browser.call("owners/main/4242", "DELETE")).status).toBe(200);
     expect((await browser.call("owners/main/4242", "DELETE")).status).toBe(404);
     expect(deps.owners.isOwner("main", "4242")).toBe(false);
+
+    // Manual binding: the console can name a platform user id directly.
+    const bound = await browser.call("owners", "POST", { instanceId: "main", userId: "5151", displayName: "Manual" });
+    expect(bound.status).toBe(201);
+    expect(await bound.json()).toMatchObject({ owner: { channelInstanceId: "main", platform: PLATFORM, platformUserId: "5151", displayName: "Manual", verifiedVia: "web_admin" } });
+    expect(deps.owners.isOwner("main", "5151")).toBe(true);
+    expect((await browser.call("owners", "POST", { instanceId: "ghost", userId: "1" })).status).toBe(404);
+    expect((await browser.call("owners", "POST", { instanceId: "main", userId: "bad id!" })).status).toBe(400);
+    expect((await browser.call("owners/main/5151", "DELETE")).status).toBe(200);
   });
 });
 
@@ -750,6 +759,26 @@ function seedChat(repos: Repos, chatId: string, isMember = false) {
 const purgeJob = (scopeKey: string) => ({
   title: "purge job", scopeKey, createdBy: OWNER_ID, jobKind: "digest" as const,
   cronExpr: "0 9 * * *", runAt: null, instructionPrompt: "", allowedTools: [], params: {},
+});
+
+describe("join verification API", () => {
+  test("lists and updates the verification settings of one conversation", async () => {
+    const { deps, repos } = fixture();
+    const { scope } = seedChat(repos, "-20", true);
+    const browser = client(serve(deps).base);
+    const route = `chats/${encodeURIComponent(scope)}/verification`;
+    expect((await browser.call(route, "PUT", { enabled: false })).status).toBe(401);
+    await browser.login();
+    const listed = (await (await browser.call("chats")).json()) as { chats: Array<{ scopeKey: string; verifyEnabled: boolean; verifyTimeoutSec: number }> };
+    expect(listed.chats.find((chat) => chat.scopeKey === scope)).toMatchObject({ verifyEnabled: true, verifyTimeoutSec: 120 });
+    const saved = await browser.call(route, "PUT", { enabled: false });
+    expect(await saved.json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 120 });
+    expect(await (await browser.call(route, "PUT", { timeoutSec: 45 })).json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 45 });
+    expect((await browser.call(route, "PUT", { timeoutSec: 5 })).status).toBe(400);
+    expect((await browser.call("chats/global/verification", "PUT", { enabled: true })).status).toBe(400);
+    expect((await browser.call(`chats/${encodeURIComponent(groupScope("-999"))}/verification`, "PUT", { enabled: true })).status).toBe(404);
+    expect(repos.settings.getChat(scope)).toMatchObject({ verifyEnabled: false, verifyTimeoutSec: 45 });
+  });
 });
 
 describe("departed-chat purge API", () => {

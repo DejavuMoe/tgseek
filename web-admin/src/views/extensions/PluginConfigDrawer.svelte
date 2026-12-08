@@ -1,0 +1,44 @@
+<script lang="ts">
+  import ConfigEditor from "../../components/ConfigEditor.svelte";
+  import Drawer from "../../components/Drawer.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import { api, enc, errorText } from "../../lib/api";
+  import { t } from "../../lib/i18n.svelte";
+  import type { PluginView } from "../../lib/types";
+  import { toast } from "../../lib/ui.svelte";
+
+  let { plugin, onclose, onsaved }: { plugin: PluginView; onclose: () => void; onsaved: (next: PluginView) => void } = $props();
+
+  // Snapshot at open time: the drawer edits this copy, the list keeps the live state.
+  const wasEnabled = plugin.enabled;
+  let config = $state<Record<string, unknown>>({ ...(plugin.config ?? {}) });
+  let busy = $state(false);
+  let error = $state("");
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    error = "";
+    busy = true;
+    try {
+      const next = (await api<{ plugin: PluginView }>("plugins/" + enc(plugin.id) + "/config", "PUT", { config })).plugin;
+      toast(t(wasEnabled ? "pcfg.savedOn" : "pcfg.savedOff", { name: plugin.name }));
+      onsaved(next);
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<Drawer title={t("pcfg.title", { name: plugin.name })} subtitle={wasEnabled ? t("pcfg.subOn") : t("pcfg.subOff")} wide {onclose}>
+  <form id="plugin-config-form" class="form" onsubmit={save}>
+    {#if !wasEnabled}<Notice>{t("pcfg.noteOff")}</Notice>{/if}
+    <ConfigEditor schema={plugin.configSchema ?? null} bind:value={config} label={t("pcfg.label", { name: plugin.name })} />
+    {#if error}<p class="form-error" role="alert">{error}</p>{/if}
+  </form>
+  {#snippet footer()}
+    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
+    <button class="btn primary" type="submit" form="plugin-config-form" disabled={busy}>{busy ? t("common.saving") : wasEnabled ? t("pcfg.saveReload") : t("pcfg.saveOnly")}</button>
+  {/snippet}
+</Drawer>

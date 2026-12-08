@@ -278,6 +278,24 @@ bun build index.ts --target=bun --format=esm \
 | 18.14 | Open `GET /api/logs/stream?level=warn` and trigger a warning that contains a vault secret | ⚠️ The line arrives live; the secret is masked |
 | 18.15 | `POST /api/playground/run` with a message, `skills: true` and a mock tool | Returns the answer, the tool calls (mock and `skill_read`), usage and latency; nothing is posted to any chat |
 
+## 19. Web Admin Console Redesign (v0.4.0 M5)
+
+| # | Action | Expected Result |
+| --- | --- | --- |
+| 19.1 | Open the console on a fresh data directory, enter the one-time `ADMIN_AUTH_TOKEN`, then in the setup wizard enter a username and password and choose the authenticator | A QR code is drawn and scans in an authenticator app; a correct 6-digit code leads to eight recovery codes, and the console opens only after you tick that they were saved |
+| 19.2 | Click the language toggle (sign-in page, then sidebar), then the theme and an accent colour; reload | Every screen switches between Chinese and English with no untranslated text; theme, accent and language survive the reload |
+| 19.3 | Visit all seven sections and their tabs, then open an old address such as `#/plugins` | No section is blank or shows a script error; the old address redirects to Extensions |
+| 19.4 | Expand the live-log terminal, filter by level and module, pause, copy and download | New lines stream in, the filters apply, pause holds the view, and the copied and downloaded text is redacted |
+| 19.5 | Channels: create an instance from the schema form, bind a new vault secret to a secret field, start it, then open the webhook address | The secret is saved write-only and granted to `channel:<id>`, the state turns green, and the shown webhook and WebSocket paths match the instance |
+| 19.6 | Channels → pairing: generate a code, send `/pair <code>` to the bot in a private chat; then bind a second owner by user id and revoke the first | The owner appears after pairing, the code counts down and expires after 10 minutes, manual binding works without a code, and revoking removes the identity |
+| 19.7 | Agent & RBAC: edit the persona, add a skill, switch it on for one chat, grant a capability to everyone, add a user rule, set a chat's join-verification timeout | Every change persists after a reload and shows in the effective permissions; a timeout below 10 or above 3600 is refused |
+| 19.8 | Extensions: review and install a store plugin, open its settings, reload it, add an MCP server over HTTP and over stdio, switch a tool's write and destructive switches | The permission review lists what is requested; the plugin shows its lifecycle state; the destructive switch asks for confirmation |
+| 19.9 | Automation: create a job from a template, run it, dry-run it, open its history and reset the baseline | The job appears as scheduled; the dry run sends nothing and does not change the baseline; the reset asks for confirmation |
+| 19.10 | System & Security → Account: change the password, then disable and re-enable the authenticator | Other sessions are signed out after the password change; the authenticator can be re-enabled with a new QR code and recovery codes |
+| 19.11 | System & Security → Credential vault: add a credential granted to a channel and a plugin, edit its note without a value, then delete it | The value is never shown again; the grants appear as badges; editing without a value keeps the stored secret |
+| 19.12 | System & Security → Network egress: save a SOCKS5 proxy, set the model-provider policy to `proxy`, press the self-check | Applies at once without a restart; the status shows kind and endpoint but never the password; with the proxy stopped it reports unavailable |
+| 19.13 | System & Security → General: change the rate limits, log level and add a sensitive value; then Playground: run a slot with a mock tool | Settings apply at once; the playground shows the answer, the tool-call trace, usage and latency; nothing is posted to a chat |
+
 ## MCP tools and optional sandbox
 
 | Action | Expected result |

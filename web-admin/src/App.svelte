@@ -1,20 +1,22 @@
 <script lang="ts">
-  import Badge from "./components/Badge.svelte";
+  import Appearance from "./components/Appearance.svelte";
   import Dialog from "./components/Dialog.svelte";
   import Icon from "./components/Icon.svelte";
+  import LogTerminal from "./components/LogTerminal.svelte";
   import Mark from "./components/Mark.svelte";
   import Toasts from "./components/Toasts.svelte";
   import { api, errorText, handleUnauthorized, setCsrf } from "./lib/api";
+  import { t, type Key } from "./lib/i18n.svelte";
   import type { AuthState } from "./lib/types";
-  import { applyTheme, route, theme, toast, type Route, type ThemePref } from "./lib/ui.svelte";
+  import { route, toast, type Route } from "./lib/ui.svelte";
+  import Agent from "./views/Agent.svelte";
   import Automation from "./views/Automation.svelte";
+  import Channels from "./views/Channels.svelte";
+  import Dashboard from "./views/Dashboard.svelte";
+  import Extensions from "./views/Extensions.svelte";
   import Login from "./views/Login.svelte";
-  import Memory from "./views/Memory.svelte";
   import Models from "./views/Models.svelte";
-  import Permissions from "./views/Permissions.svelte";
-  import Plugins from "./views/Plugins.svelte";
   import Setup from "./views/Setup.svelte";
-  import Status from "./views/Status.svelte";
   import System from "./views/System.svelte";
 
   /** `setup`: signed in with the one-time token; nothing but the account setup is reachable. */
@@ -25,23 +27,18 @@
   let version = $state("");
   let main = $state<HTMLElement>();
 
-  const NAV: Array<{ id: Route; label: string; icon: string }> = [
-    { id: "status", label: "状态", icon: "activity" },
-    { id: "models", label: "模型", icon: "cpu" },
-    { id: "memory", label: "会话与记忆", icon: "message" },
-    { id: "permissions", label: "权限", icon: "shield" },
-    { id: "automation", label: "自动化", icon: "clock" },
-    { id: "plugins", label: "插件与模板", icon: "plug" },
-    { id: "system", label: "系统", icon: "settings" },
-  ];
-  const THEMES: Array<{ id: ThemePref; icon: string; label: string }> = [
-    { id: "system", icon: "monitor", label: "跟随系统" },
-    { id: "light", icon: "sun", label: "浅色" },
-    { id: "dark", icon: "moon", label: "深色" },
+  const NAV: Array<{ id: Route; label: Key; icon: string }> = [
+    { id: "dashboard", label: "nav.dashboard", icon: "grid" },
+    { id: "channels", label: "nav.channels", icon: "hub" },
+    { id: "models", label: "nav.models", icon: "cpu" },
+    { id: "agent", label: "nav.agent", icon: "bot" },
+    { id: "extensions", label: "nav.extensions", icon: "puzzle" },
+    { id: "automation", label: "nav.automation", icon: "clock" },
+    { id: "system", label: "nav.system", icon: "shield" },
   ];
 
   handleUnauthorized(() => {
-    if (phase === "app") { loginNote = "会话已过期，请重新登录。"; phase = "login"; }
+    if (phase === "app") { loginNote = t("common.sessionExpired"); phase = "login"; }
   });
 
   async function boot() {
@@ -70,8 +67,8 @@
   }
 
   $effect(() => {
-    const label = NAV.find((item) => item.id === route.current)?.label ?? "";
-    document.title = phase === "app" ? label + " - tgseek" : "tgseek 管理后台";
+    const item = NAV.find((entry) => entry.id === route.current);
+    document.title = phase === "app" && item ? t(item.label) + " - tgseek" : "tgseek " + t("brand.console");
   });
 
   // Each page starts at the top of the scrolling panel.
@@ -90,47 +87,43 @@
 {:else if phase === "app"}
   <div class="app">
     <aside class="sidebar">
-      <a class="brand" href="#/status" aria-label="tgseek 管理后台">
-        <Mark />
-        <span class="brand-name">tgseek</span>
-        <Badge outline>管理后台</Badge>
+      <a class="brand" href="#/dashboard" aria-label={"tgseek " + t("brand.console")}>
+        <Mark size={32} />
+        <span class="brand-text"><span class="brand-name">tgseek</span><span class="brand-sub">{t("brand.tagline")}</span></span>
       </a>
-      <nav class="nav" aria-label="主导航">
+      <nav class="nav" aria-label={t("nav.main")}>
         {#each NAV as item (item.id)}
           <a href="#/{item.id}" aria-current={route.current === item.id ? "page" : undefined}>
-            <Icon name={item.icon} />{item.label}
+            <Icon name={item.icon} />{t(item.label)}
           </a>
         {/each}
       </nav>
       <div class="sidebar-footer">
-        <div class="runtime" title="管理后台已连接">
-          <span class="dot ok"></span><span class="truncate">tgseek {version || "…"}</span>
-        </div>
-        <div class="row">
-          <div class="segmented icons" role="group" aria-label="主题">
-            {#each THEMES as item (item.id)}
-              <button type="button" aria-pressed={theme.pref === item.id} title={item.label} aria-label={item.label} onclick={() => applyTheme(item.id)}>
-                <Icon name={item.icon} size={14} />
-              </button>
-            {/each}
+        <Appearance />
+        <div class="footer-row">
+          <div class="runtime" title={t("app.connected")}>
+            <span class="dot ok live"></span><span class="truncate">tgseek {version || "…"}</span>
           </div>
-          <button class="btn ghost sm" type="button" onclick={logout}><Icon name="logout" size={14} />退出</button>
+          <button class="btn ghost sm" type="button" onclick={logout}><Icon name="logout" size={14} />{t("app.logout")}</button>
         </div>
       </div>
     </aside>
-    <main class="main" bind:this={main}>
-      <div class="container">
-        {#key route.current}
-          {#if route.current === "status"}<Status />
-          {:else if route.current === "models"}<Models />
-          {:else if route.current === "memory"}<Memory />
-          {:else if route.current === "permissions"}<Permissions />
-          {:else if route.current === "automation"}<Automation />
-          {:else if route.current === "plugins"}<Plugins />
-          {:else}<System />{/if}
-        {/key}
-      </div>
-    </main>
+    <div class="workbench">
+      <main class="main" bind:this={main}>
+        <div class="container">
+          {#key route.current}
+            {#if route.current === "dashboard"}<Dashboard />
+            {:else if route.current === "channels"}<Channels />
+            {:else if route.current === "models"}<Models />
+            {:else if route.current === "agent"}<Agent />
+            {:else if route.current === "extensions"}<Extensions />
+            {:else if route.current === "automation"}<Automation />
+            {:else}<System />{/if}
+          {/key}
+        </div>
+      </main>
+      <LogTerminal />
+    </div>
   </div>
 {/if}
 <Dialog />

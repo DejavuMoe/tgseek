@@ -11,7 +11,7 @@ English | [简体中文](zh-CN/spec.md)
 
 ---
 
-## 0. v0.4.0 Core (Milestones M1–M3)
+## 0. v0.4.0 Core (Milestones M1–M3, M5)
 
 v0.4.0 is a clean break from v0.3.x: no configuration, database or Telegram-specific code is carried over. This section is the canonical description of the M1 core, the M2 plugin engine and the M3 channel manager, persona, skills, MCP transports and egress routing. **Where sections 1–11 below still mention Telegram, grammY, `.env` settings, schema `v11`, `bot.sqlite`, the heartbeat file or a Distroless single binary, this section takes precedence**; those sections are rewritten as the remaining v0.4.0 milestones land.
 
@@ -97,6 +97,14 @@ Developer guide: [plugin-sdk.md](plugin-sdk.md). This replaces the compile-time 
 - **Playground** (`src/llm/playground.ts`): `POST /api/playground/run` sends one message to a slot or a provider + model with the persona (optionally a conversation's override), the skills catalog and mock tools. `skill_read` runs for real (read-only); mock tools return their canned `result`; nothing else runs and nothing is sent to or stored for a chat. Up to 4 rounds; the answer reports text, tool calls, usage, latency per call and the system prompt that was sent (redacted).
 ---
 
+### 0.9 Web Admin Console Redesign (Milestone M5)
+
+- **Source and bundle.** `web-admin/` (Svelte 5 + Vite, devDependencies only) is built by `pnpm run build:ui` into one HTML file, one stylesheet, one script and the favicon, embedded as `src/web-admin/assets.generated.ts`. No `{@html}`, inline `style`, external URL, native select/checkbox or code loading by string; `test/web-admin.test.ts` scans the sources and the bundle.
+- **Structure.** Seven sections addressed by hash route (`#/dashboard`, `#/channels`, `#/models`, `#/agent[/persona|skills|memory|rbac]`, `#/extensions[/market|installed|mcp]`, `#/automation`, `#/system[/account|vault|network|general|playground]`). Lists open drawers for editing; the live-log terminal docks under every page and reads `GET /api/logs/recent` and the SSE `GET /api/logs/stream`.
+- **Look and language.** `data-theme` (`light`, `dark`, system) and `data-accent` (`blue`, `emerald`, `violet`, `amber`, `rose`, `slate`) live in the browser's local storage. Strings come from per-area dictionaries in `web-admin/src/lib/i18n/` (zh-CN and en, `{name}` placeholders); `test/web-admin-i18n.test.ts` checks that both languages carry the same keys and that every literal `t()` key exists.
+- **Secrets in forms.** A form never reads a secret. A secret field stores a vault secret name in the configuration; on save the console either creates the secret (`POST /api/secrets` with `kind`, `value` and `allowedConsumers: ["<kind>:<id>"]`) or adds the consumer to an existing one (the same call without `value`). Consumers are `channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>` and `tool:<name>`.
+- **Two-factor setup.** The `otpauth://` link is drawn as an inline SVG QR code by a dependency-free encoder (`web-admin/src/lib/qr.ts`: byte mode, error correction M, versions 1 to 10).
+- **Added API.** `POST /api/owners` (`{ instanceId, userId, displayName? }`, the channel must exist; the identity is stored with `verified_via = web_admin`) and `PUT /api/chats/:scopeKey/verification` (`enabled`, `timeoutSec` 10 to 3600; only the named fields change). `GET /api/chats` returns `verifyEnabled` and `verifyTimeoutSec`. Both sit behind the admin session and CSRF checks like every other mutation.
 ## 1. Overview & Design Principles
 
 ### 1.1 Product Positioning
@@ -321,8 +329,8 @@ Owner persona updates (`sys_persona_update`) work in both groups and DMs (owner-
 
 ### 10.2 Embedded Web Admin Console (`src/web-admin/`, `web-admin` Plugin)
 
-- Zero external CDN dependencies — HTML/CSS/JS are embedded inside the compiled binary.
-- **Off by default** (`ADMIN_WEB_ENABLED=false`). Requires `ADMIN_AUTH_TOKEN` or `ADMIN_PASSWORD_HASH`.
+- Zero external CDN dependencies — HTML/CSS/JS are embedded in the Bun bundle. See §0.9 for the current layout.
+- **Always on.** First sign-in uses the one-time `ADMIN_AUTH_TOKEN`, then a username and password are set (see §0.4).
 - **Network Guardrail**: Defaults to `127.0.0.1:8787`. Binding any non-loopback address (e.g., `0.0.0.0` in Docker behind `127.0.0.1:8787:8787` or a reverse proxy) requires `ADMIN_WEB_TRUST_PROXY_BIND=true`.
 - **Security Controls**: Constant-time auth comparison, `HttpOnly + SameSite=Strict` session cookies, CSRF tokens on mutations, strict `script-src 'self'` CSP, and 5-failure / 15-minute IP lockout.
 - **Six Management Sections**: Status (health, 24h/7d/30d usage & hourly trend, fallback), Models (4 slots + multi-model provider catalog & per-model protocol/baseUrl/vision overrides), Chats & Memory (global rules, persona, per-chat memory/L1 summary edit & clear/ACL), Automation (scheduled jobs, L3 state/runs, dry-run preview & playbook templates, including those provided by plugins), Plugins & Templates (installed plugins with status, permissions, contributions and settings; the plugin store with permission review; manual installation), and System (write-only Secrets Vault that can authorize templates and plugins, and runtime switches).

@@ -31,6 +31,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Egress routing without restarts.** Saving the web proxy applies it at once. Each kind of traffic has its own policy (`inherit`, `proxy` or `direct`): web and plugins, model providers (default direct, with per-provider overrides) and channels (with per-instance overrides). Traffic that should use the proxy is refused, never sent directly, while the proxy is missing or broken. `GET /api/proxy/status` shows the current state without credentials.
 - **Live logs.** The last 500 log lines (redacted) are available at `GET /api/logs/recent`, and `GET /api/logs/stream` streams new ones (Server-Sent Events) filtered by level and module.
 - **Model playground.** `POST /api/playground/run` tries a model slot or a provider + model with the persona, the skills list and mock tools, and reports the answer, tool calls, token usage and latency. Nothing is sent to a chat.
+- **Web Admin Console redesign (M5).** The console is rebuilt as a dashboard plus drawers over every v0.4.0 API, in seven sections: Dashboard, Channels, Models, Agent & RBAC, Extensions, Automation and System & Security. Still one self-contained, zero-CDN, CSP-clean bundle.
+  - **Brand and look.** A neutral hub logo and favicon; light, dark or system theme and six accent colours (blue, emerald, violet, amber, rose, slate), switchable from the sidebar and the General settings and kept in the browser.
+  - **English and Chinese.** One-click language toggle in the sidebar and on the sign-in and setup pages; every string is translated, and `test/web-admin-i18n.test.ts` fails the build when a key is missing in either language.
+  - **Onboarding.** Sign-in with the one-time `ADMIN_AUTH_TOKEN`, then a setup wizard: username, password, an optional authenticator with an inline SVG QR code (a dependency-free encoder, `web-admin/src/lib/qr.ts`) and eight recovery codes.
+  - **Dashboard.** First-run checklist, channel health, 24 h and 7 d usage, jobs and key figures, plus a collapsible live-log terminal on every page (level and module filters, search, pause, copy, download).
+  - **Channels.** Instances grouped by platform, schema-driven settings, secret fields bound to vault credentials, per-instance proxy mode, webhook and WebSocket addresses, lifecycle buttons, and owner pairing (one-time code with a countdown), manual binding and revocation.
+  - **Agent & RBAC.** Persona layers and per-chat overrides, skills (write, import, switch), memory and summaries, and a grant matrix for everyone, chat admins and chosen users, plus per-chat join verification.
+  - **Extensions.** Plugin store, installed plugins (lifecycle state, permissions, configuration) and MCP servers with every transport and per-tool enabled, write and destructive switches.
+  - **Automation.** Jobs with status filters, run now, dry run, history and baseline reset, and a template wizard that creates jobs from plugin templates.
+  - **System & Security.** Account with password change and authenticator management, the write-only credential vault with consumer bindings for `channel:*`, `plugin:*`, `mcp:*`, `template:*` and `tool:*`, network egress (proxy, per-domain routing and a self-check), rate limits, log level and privacy redaction, and the model playground.
+- `POST /api/owners` binds an owner by platform user id from the console (`{ instanceId, userId, displayName? }`), as an alternative to the pairing code.
+- `PUT /api/chats/:scopeKey/verification` edits join verification (`enabled`, `timeoutSec` 10 to 3600) of one chat; `GET /api/chats` now reports `verifyEnabled` and `verifyTimeoutSec`.
 
 ### Changed
 
@@ -46,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Default persona.** The default is a plain, direct assistant that answers in the user's language; the whale character, its random tones and its default wake keywords are gone. New groups have no wake keywords: the bot answers when it is mentioned or replied to, unless keywords are added.
 - **Model providers connect directly by default.** Route them through the web proxy with the `llm` egress policy or per provider.
 - Admin API requests with a body over 64 KiB (plugin uploads: about 8 MiB) answer `413`, and chunked request bodies answer `411`.
+- The console's hash routes are now `#/dashboard`, `#/channels`, `#/models`, `#/agent`, `#/extensions`, `#/automation` and `#/system`; the old addresses (`#/status`, `#/plugins`, `#/permissions`, `#/memory`) redirect.
 
 ### Removed
 
