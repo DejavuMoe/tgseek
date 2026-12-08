@@ -1,4 +1,4 @@
-import { APP_CSS, APP_JS, INDEX_HTML } from "./assets.generated";
+import { APP_CSS, APP_JS, FAVICON_SVG, INDEX_HTML } from "./assets.generated";
 
 /*
  * Embedded Web Admin Console assets (Svelte 5 + Vite, zero CDN, strict CSP).
@@ -13,4 +13,8 @@ export const ADMIN_ASSETS: ReadonlyMap<string, { type: string; body: string }> =
   ["/index.html", page],
   ["/app.css", asset("text/css", APP_CSS)],
   ["/app.js", asset("text/javascript", APP_JS)],
+  ["/favicon.svg", asset("image/svg+xml", FAVICON_SVG)],
 ]);
+
+/** Legacy path browsers probe on their own; redirected to the SVG so the console never logs a 404. */
+export const FAVICON_FALLBACK = "/favicon.ico";
