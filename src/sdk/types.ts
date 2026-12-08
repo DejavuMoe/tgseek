@@ -20,6 +20,9 @@ import type { AgentLoopOptions, AgentLoopResult } from "../llm/agent-loop";
 import type { PlaybookContext as InternalContext, PlaybookDefinition as InternalDefinition } from "../playbooks/types";
 import type { Capability, PlatformId, ScopeType } from "../scope";
 
+/** Directory lookups a driver may offer (`getUserProfile` feeds profile/avatar inspection). */
+export type { ChannelDirectory, ChannelUserProfile } from "../channels/types";
+
 /** Version of the SDK surface; bumped on breaking changes to these types. */
 export const SDK_API_VERSION = 2;
 /** Generation of the plugin manifest (`plugin.json` / `manifest.json`) and of `definePlugin`. */

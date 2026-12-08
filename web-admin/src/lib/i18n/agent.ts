@@ -260,6 +260,9 @@ export const agent = messages({
   "ver.enabledLabel": "为 {name} 启用入群验证",
   "ver.saved": "已保存入群验证设置",
   "ver.save": "保存",
+  "ver.col.profile": "头像简介广告检查",
+  "ver.profileLabel": "为 {name} 启用入群检查头像与简介广告",
+  "ver.profileNote": "开启后，新成员入群或申请入群时会先由 guard 视觉模型（未配置时用 chat 模型）检查头像与简介；高置信度的广告号会被自动拒绝申请或移出。检查失败或没有把握时照常进行入群验证。",
 }, {
   "agent.title": "Agent & RBAC",
   "agent.desc": "The bot's persona and skills, per-chat memory, and who may do what.",
@@ -519,4 +522,7 @@ export const agent = messages({
   "ver.enabledLabel": "Enable join verification for {name}",
   "ver.saved": "Join verification saved",
   "ver.save": "Save",
+  "ver.col.profile": "Avatar & bio ad check",
+  "ver.profileLabel": "Inspect newcomer avatar & bio for ads in {name}",
+  "ver.profileNote": "When on, the guard vision model (or the chat model if no guard model is set) checks each newcomer's avatar and bio first; high-confidence ad accounts are declined or removed automatically. If the check fails or is unsure, normal join verification runs.",
 });

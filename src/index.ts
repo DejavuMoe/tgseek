@@ -10,6 +10,7 @@ import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
 import { closeDatabase } from "./db/client";
 import { DigestService } from "./features/digest";
+import { ProfileInspector, slotSupportsVision } from "./features/profile-inspect";
 import { VerificationService } from "./features/verify";
 import { VerifyPool } from "./features/verify-pool";
 import { ActionTokenStore } from "./format/action-tokens";
@@ -127,7 +128,14 @@ async function main(): Promise<void> {
     undefined,
     () => llm.describeSlot("guard") !== null,
   );
-  const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }));
+  const profiles = new ProfileInspector({
+    llm,
+    slotAvailable: (slot) => llm.describeSlot(slot) !== null,
+    slotSupportsVision: (slot) => slotSupportsVision(repos.providers, slot),
+    sessionKey: "profile-inspect",
+    log: log.child({ mod: "profile-inspect" }),
+  });
+  const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }), profiles);
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   executor.register(createSecretManageTool(secrets));
   // Owner-only sandbox: the tools stay invisible until an operator turns `sandboxEnabled` on (read per call).
@@ -178,6 +186,7 @@ async function main(): Promise<void> {
     tools: executor,
     secrets,
     playbooks,
+    profiles,
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });

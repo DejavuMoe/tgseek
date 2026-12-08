@@ -29,6 +29,7 @@ export type {
   ChannelIdentity,
   ChannelMember,
   ChannelModeration,
+  ChannelUserProfile,
   InboundAction,
   InboundEvent,
   InboundForward,

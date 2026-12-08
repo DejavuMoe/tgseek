@@ -132,6 +132,21 @@ export interface ChannelDirectory {
   lookupChat?(query: string): Promise<ChannelChatInfo | null>;
   getMember?(chatId: string, userId: string, signal?: AbortSignal): Promise<ChannelMember | null>;
   listAdministrators?(chatId: string): Promise<ChannelMember[]>;
+  /**
+   * Public profile of a user (name, handle, bio, avatar); null when the
+   * platform does not know the user. The avatar is loaded only on demand.
+   */
+  getUserProfile?(userId: string): Promise<ChannelUserProfile | null>;
+}
+
+/** A user's public profile as the platform reports it. */
+export interface ChannelUserProfile {
+  userId: string;
+  displayName?: string;
+  username?: string;
+  bio?: string;
+  /** Current profile photo; bytes are downloaded only when `load()` is called. */
+  avatar?: InboundImage;
 }
 
 /**

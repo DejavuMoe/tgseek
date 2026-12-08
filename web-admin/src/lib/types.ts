@@ -129,6 +129,8 @@ export interface Chat {
   isMember: boolean; lastMessageAt: number;
   /** Join verification of this conversation. */
   verifyEnabled?: boolean; verifyTimeoutSec?: number;
+  /** Inspect a newcomer's avatar and bio for ads before the quiz (default off). */
+  profileCheckEnabled?: boolean;
 }
 export interface AclRule {
   scopeKey: string; subjectType: "user" | "role";
