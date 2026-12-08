@@ -15,6 +15,7 @@ import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
 import { Logger, registerSecret } from "../src/logger";
 import { DEFAULT_PERSONA_LAYERS, personaFor } from "../src/llm/persona";
+import { FallbackManager } from "../src/llm/fallback";
 import { Playground } from "../src/llm/playground";
 import { McpManager } from "../src/mcp/manager";
 import { ConsolidationCoordinator } from "../src/memory/consolidator";
@@ -162,8 +163,11 @@ describe("web admin startup and assets", () => {
       expect(response.headers.get("cache-control")).toBe("no-store");
       const text = await response.text();
       if (suffix === "/") {
-        expect(text).toMatch(/<script type="module"[^>]*src="\/app\.js"><\/script>/);
-        expect(text).toMatch(/<link rel="stylesheet"[^>]*href="\/app\.css">/);
+        expect(text).toMatch(/<script type="module"[^>]*src="\/app\.js\?v=[0-9a-f]{8}"><\/script>/);
+        // A hashed URL still resolves to the asset, so an upgrade busts stale browser and CDN caches.
+        const hashed = /src="(\/app\.js\?v=[0-9a-f]{8})"/.exec(text)![1]!;
+        expect((await fetch(base + hashed)).status).toBe(200);
+        expect(text).toMatch(/<link rel="stylesheet"[^>]*href="\/app\.css\?v=[0-9a-f]{8}">/);
         expect(text).not.toContain("https://");
       }
       if (suffix === "/app.js") {
@@ -319,6 +323,49 @@ describe("web admin management API", () => {
       usage24h: { calls: 1, inputTokens: 45 }, usage7d: { byModel: [{ providerId: "gateway", modelId: "model" }] },
       usageTrend: [{ tokens: 47, latencyMs: 310 }],
     });
+  });
+
+  test("the fallback model can be configured, pinned, disabled and refreshed from the console", async () => {
+    const { deps, repos } = fixture();
+    let probeOk = true;
+    const manager = new FallbackManager({
+      repos, log: silentLog, notifyOwner: async () => {},
+      llm: {
+        listModelInfo: async () => [],
+        probe: async (providerId, modelId) => ({ providerId, modelId, ok: probeOk, steps: [{ name: "basic_inference", ok: probeOk, latencyMs: 1, detail: probeOk ? "fine" : "boom" }] }),
+      },
+    });
+    const browser = client(serve({ ...deps, fallback: manager }).base);
+    await browser.login();
+    repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: "https://example.test/v1", apiKey: "k", extraHeaders: {}, enabled: true });
+    repos.providers.upsert({ id: "dormant", protocol: "openai", baseUrl: "https://example.test/v1", apiKey: "k", extraHeaders: {}, enabled: false });
+    const put = (body: unknown) => browser.call("llm/fallback", "PUT", body);
+
+    const manual = await put({ mode: "manual", providerId: "gateway", modelId: "gpt-4o" });
+    expect(manual.status).toBe(200);
+    expect(await manual.json()).toMatchObject({ fallback: { mode: "manual", providerId: "gateway", modelId: "gpt-4o", backups: [{ providerId: "gateway", modelId: "gpt-4o" }] } });
+    expect(manager.status()).toMatchObject({ mode: "manual", modelId: "gpt-4o" });
+
+    expect((await put({ mode: "manual", providerId: "missing", modelId: "gpt-4o" })).status).toBe(404);
+    expect((await put({ mode: "manual", providerId: "dormant", modelId: "gpt-4o" })).status).toBe(400);
+    expect((await put({ mode: "manual", providerId: "gateway" })).status).toBe(400);
+    probeOk = false;
+    expect((await put({ mode: "manual", providerId: "gateway", modelId: "other" })).status).toBe(400);
+    expect(manager.status().modelId).toBe("gpt-4o");
+    probeOk = true;
+
+    const auto = await put({ mode: "auto", allowTraining: false });
+    expect(auto.status).toBe(200);
+    expect(await auto.json()).toMatchObject({ fallback: { mode: "auto", allowTraining: false } });
+
+    const off = await put({ mode: "off" });
+    expect(await off.json()).toMatchObject({ fallback: { mode: "off" } });
+    expect(manager.status().mode).toBe("off");
+
+    expect((await put({ mode: "sideways" })).status).toBe(400);
+    const refresh = await browser.call("llm/fallback/refresh", "POST", {});
+    expect(refresh.status).toBe(200);
+    expect(await refresh.json()).toMatchObject({ fallback: { mode: "off", refreshing: true } });
   });
 
   test("provider changes mask keys, retain omitted credentials, reset cooldown, and assign slots", async () => {
