@@ -1,7 +1,7 @@
 import type { Message } from "grammy/types";
 import type { LlmImageMime, LlmImagePart } from "../llm/types";
 
-export const MAX_IMAGES_PER_TURN = 2;
+export const MAX_IMAGES_PER_TURN = 8;
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
 const IMAGE_TIMEOUT_MS = 15_000;
@@ -19,7 +19,7 @@ function isImageMime(mime: string | undefined): mime is LlmImageMime {
   return mime === "image/jpeg" || mime === "image/png" || mime === "image/webp";
 }
 
-function imageMime(bytes: Buffer): LlmImageMime | undefined {
+export function imageMime(bytes: Buffer): LlmImageMime | undefined {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (bytes.length >= 8 && bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return "image/png";
   if (bytes.length >= 12 && bytes.toString("latin1", 0, 4) === "RIFF"

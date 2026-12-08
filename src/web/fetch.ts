@@ -1,5 +1,7 @@
 import { USER_AGENT } from "../config";
-import { extractArticle, type FeedItem, parseFeed } from "./extract";
+import { imageMime, MAX_IMAGE_BYTES } from "../bot/media";
+import type { LlmImagePart } from "../llm/types";
+import { extractArticle, extractImageUrls, type FeedItem, imageUrl, parseFeed } from "./extract";
 import { BRIDGE_ERROR_HEADER } from "./socks";
 import { assertPublicUrl, BlockedUrlError, isPublicIp, type LookupFn, systemLookup } from "./ssrf";
 
@@ -41,17 +43,19 @@ export interface CleanResult {
   /** Article text (≤12k chars); empty for feeds. */
   text: string;
   items: FeedItem[];
+  images?: string[];
   truncated: boolean;
 }
 
 /** Who may make the bot fetch a page without a proxy (the target sees the server's IP). */
 export type DirectAccess = "owner" | "all" | "none";
+type FetchImpl = (url: URL, init: RequestInit & { proxy?: Bun.FetchProxyOption }) => Promise<Response>;
 
 export interface WebFetcherOptions {
   lookup?: LookupFn;
   /** Address policy; tests may relax it to reach a local server. */
   isAllowedIp?: (ip: string) => boolean;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: FetchImpl;
   timeoutMs?: number;
   maxBytes?: number;
   /** Proxy for every request; never falls back to a direct connection. Unset: direct. */
@@ -95,7 +99,7 @@ function decode(bytes: Uint8Array, charset: string): string {
 export class WebFetcher {
   private readonly lookup: LookupFn;
   private readonly isAllowedIp: (ip: string) => boolean;
-  private readonly fetchImpl: typeof fetch;
+  private readonly fetchImpl: FetchImpl;
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly proxy: WebFetcherOptions["proxy"];
@@ -122,6 +126,24 @@ export class WebFetcher {
   }
 
   async fetchDocument(rawUrl: string, signal?: AbortSignal, req: FetchRequestOptions = {}): Promise<FetchedDocument> {
+    return this.fetchText(rawUrl, signal, req, "document");
+  }
+
+  private async fetchText(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json"): Promise<FetchedDocument> {
+    const { bytes, contentType, url, truncated } = await this.fetchBytes(rawUrl, signal, req, kind);
+    return { url, contentType, body: this.redact(decode(bytes, charsetOf(contentType, bytes))), truncated };
+  }
+
+  async fetchImage(rawUrl: string, signal?: AbortSignal, req: FetchRequestOptions = {}): Promise<LlmImagePart> {
+    const { bytes, truncated } = await this.fetchBytes(rawUrl, signal, req, "image");
+    if (truncated) throw new FetchError("图片超过 4 MB");
+    const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const mimeType = imageMime(buffer);
+    if (!mimeType) throw new FetchError("图片内容不是 JPEG、PNG 或 WebP");
+    return { type: "image", mimeType, base64: buffer.toString("base64") };
+  }
+
+  private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "image") {
     if (!this.proxy && this.directAccess !== "all" && !(this.directAccess === "owner" && req.byOwner)) {
       throw new FetchError(
         this.directAccess === "none"
@@ -136,8 +158,21 @@ export class WebFetcher {
       throw new FetchError(`不是合法的链接：${rawUrl}`);
     }
     const abort = AbortSignal.any([AbortSignal.timeout(this.timeoutMs), ...(signal ? [signal] : [])]);
+    const accept = kind === "image" ? "image/jpeg,image/png,image/webp" : kind === "json" ? "application/json"
+      : "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml;q=0.9,text/plain;q=0.8";
     for (let hop = 0; ; hop++) {
-      await assertPublicUrl(url, this.lookup, this.isAllowedIp, !this.remoteDns);
+      abort.throwIfAborted();
+      let onAbort: (() => void) | undefined;
+      try {
+        const canceled = new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(new FetchError("请求超时或被取消"));
+          abort.addEventListener("abort", onAbort, { once: true });
+        });
+        await Promise.race([assertPublicUrl(url, this.lookup, this.isAllowedIp, !this.remoteDns), canceled]);
+      } finally {
+        if (onAbort) abort.removeEventListener("abort", onAbort);
+      }
+      abort.throwIfAborted();
       let res: Response;
       try {
         res = await this.fetchImpl(url, {
@@ -146,7 +181,7 @@ export class WebFetcher {
           ...(this.proxy ? { proxy: this.proxy } : {}),
           headers: {
             "user-agent": USER_AGENT,
-            accept: "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml;q=0.9,text/plain;q=0.8",
+            accept,
             "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
           },
         });
@@ -172,17 +207,47 @@ export class WebFetcher {
       }
       const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
       const mime = contentType.split(";")[0]?.trim() ?? "";
-      if (mime && !ACCEPTED_TYPES.includes(mime) && !mime.endsWith("+xml")) {
+      if (mime && (kind === "document" && !ACCEPTED_TYPES.includes(mime) && !mime.endsWith("+xml")
+        || kind === "json" && mime !== "application/json" && !mime.endsWith("+json"))) {
         await res.body?.cancel();
         throw new FetchError(`不支持的内容类型：${mime}`);
       }
-      const { bytes, truncated } = await this.readCapped(res);
-      return { url: url.toString(), contentType, body: this.redact(decode(bytes, charsetOf(contentType, bytes))), truncated };
+      if (kind === "image" && Number(res.headers.get("content-length")) > MAX_IMAGE_BYTES) {
+        await res.body?.cancel();
+        throw new FetchError("图片超过 4 MB");
+      }
+      const { bytes, truncated } = await this.readCapped(res, kind === "image" ? MAX_IMAGE_BYTES : this.maxBytes, abort);
+      return { url: url.toString(), contentType, bytes, truncated };
     }
   }
 
   /** Fetches and cleans: feeds become items, pages become article text. */
   async fetchClean(rawUrl: string, mode: CleanMode = "auto", signal?: AbortSignal, req: FetchRequestOptions = {}): Promise<CleanResult> {
+    const url = URL.parse(rawUrl);
+    const status = url && !url.username && !url.password && !url.port && ["https:", "http:"].includes(url.protocol)
+      && /^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(url.hostname)
+      && /^(\/[a-z0-9_]+\/status\/\d+)(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(url.pathname)?.[1];
+    if (mode !== "rss" && url && status) {
+      try {
+        const api = await this.fetchText(`https://api.fxtwitter.com${status}`, signal, req, "json");
+        const tweet = JSON.parse(api.body)?.tweet;
+        if (!api.truncated && typeof tweet?.text === "string") {
+          const photos: unknown[] = Array.isArray(tweet.media?.photos) ? tweet.media.photos : [];
+          const images = photos.flatMap((photo) => {
+            const raw: unknown = (photo as { url?: unknown } | null)?.url;
+            const image = typeof raw === "string" ? imageUrl(raw) : undefined;
+            return image ? [image] : [];
+          });
+          return {
+            url: url.href, kind: "article", title: "X / Twitter", description: "", text: tweet.text.slice(0, 12_000),
+            items: [], images: [...new Set(images)], truncated: tweet.text.length > 12_000,
+          };
+        }
+      } catch {
+        signal?.throwIfAborted();
+        // The public embed service is optional. Retry the original page through the same egress policy.
+      }
+    }
     const doc = await this.fetchDocument(rawUrl, signal, req);
     if (mode !== "article") {
       const feed = parseFeed(doc.body, doc.url);
@@ -199,28 +264,38 @@ export class WebFetcher {
       description: article.description,
       text: article.text,
       items: [],
+      images: extractImageUrls(doc.body, doc.url),
       truncated: doc.truncated,
     };
   }
 
-  private async readCapped(res: Response): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  private async readCapped(res: Response, maxBytes: number, signal: AbortSignal): Promise<{ bytes: Uint8Array; truncated: boolean }> {
     if (!res.body) return { bytes: new Uint8Array(), truncated: false };
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
     let truncated = false;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (size + value.byteLength > this.maxBytes) {
-        chunks.push(value.subarray(0, this.maxBytes - size));
-        size = this.maxBytes;
-        truncated = true;
-        await reader.cancel();
-        break;
+    const cancel = () => { void reader.cancel().catch(() => {}); };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const { done, value } = await reader.read();
+        signal.throwIfAborted();
+        if (done) break;
+        if (size + value.byteLength > maxBytes) {
+          chunks.push(value.subarray(0, maxBytes - size));
+          size = maxBytes;
+          truncated = true;
+          cancel();
+          break;
+        }
+        chunks.push(value);
+        size += value.byteLength;
       }
-      chunks.push(value);
-      size += value.byteLength;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      reader.releaseLock();
     }
     const bytes = new Uint8Array(size);
     let offset = 0;

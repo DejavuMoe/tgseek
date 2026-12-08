@@ -169,6 +169,38 @@ function metaContent(html: string, key: string): string {
   return "";
 }
 
+export function imageUrl(raw: string, base?: string): string | undefined {
+  if (!raw.trim()) return;
+  const url = URL.parse(raw, base);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
+  if (/\.(?:svgz?|ico)$/i.test(url.pathname) || /(?:^|\/)(?:1x1|pixel|beacon|spacer|tracking-pixel)(?:\.[a-z]+)?$/i.test(url.pathname)) return;
+  url.hash = "";
+  return url.href;
+}
+
+export function extractImageUrls(html: string, base: string): string[] {
+  const images = new Set<string>();
+  const body = html.replace(/<!--[\s\S]*?-->|<(script|style|template|svg)\b[\s\S]*?<\/\1\s*>/gi, "");
+  const tags = /<(meta|img)(?=\s|\/?>)(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+  for (const match of body.matchAll(tags)) {
+    const attributes = new Map<string, string>();
+    for (const attrMatch of match[0].slice(match[1]!.length + 1).matchAll(
+      /([^\s=/<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g,
+    )) {
+      const name = attrMatch[1]!.toLowerCase();
+      if (!attributes.has(name)) attributes.set(name, decodeEntities(attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? ""));
+    }
+    const meta = match[1]!.toLowerCase() === "meta";
+    const key = (attributes.get("property") ?? attributes.get("name"))?.toLowerCase();
+    if (meta && key !== "og:image" && key !== "twitter:image") continue;
+    if (!meta && ["width", "height"].some((name) => /^(?:0|1)(?:px)?$/i.test(attributes.get(name)?.trim() ?? ""))) continue;
+    const url = imageUrl(attributes.get(meta ? "content" : "src") ?? "", base);
+    if (url) images.add(url);
+    if (images.size >= 10) break;
+  }
+  return [...images];
+}
+
 /** Picks the most article-like region (article > main > role=main > body) and flattens it. */
 export function extractArticle(html: string, maxChars = 12_000): ParsedArticle {
   const title =
