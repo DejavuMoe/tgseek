@@ -259,7 +259,14 @@ async function main(): Promise<void> {
     stickers,
     services,
     shutdown: shutdown.signal,
-    runtime: () => ({ version: APP_VERSION, model: llm.describeSlot("chat") }),
+    // Evaluated per turn (after startup), so `plugins` below is initialized by then.
+    runtime: () => ({
+      version: APP_VERSION,
+      model: llm.describeSlot("chat"),
+      vaultConfigured: secrets.configured,
+      playbookCount: playbooks.list().length,
+      webAdminEnabled: plugins.status().some((p) => p.id === "web-admin" && p.active),
+    }),
     rateLimiter,
     actions,
     onPollingError: () => void stop("polling-error", 1),

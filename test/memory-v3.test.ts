@@ -10,7 +10,7 @@ import { currentSchemaVersion, LATEST_SCHEMA_VERSION, MIGRATIONS, migrate } from
 import { createRepos, type Repos } from "../src/db/repo";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import type { LlmRegistry } from "../src/llm/registry";
-import { DEFAULT_PERSONA, LEGACY_DEFAULT_PERSONAS } from "../src/llm/prompts";
+import { DEFAULT_PERSONA, FORMAT_RULES, LEGACY_DEFAULT_PERSONAS } from "../src/llm/prompts";
 import { applyMergePlan, consolidateDeterministic, consolidateMemories, parseMergePlan } from "../src/memory/consolidator";
 import { RollingSummaryService } from "../src/memory/summaries";
 import { Runner } from "../src/scheduler/runner";
@@ -236,22 +236,37 @@ describe("prompt layering: global rules, chat memories, rolling summary", () => 
     ...over,
   });
 
-  test("global rules come first, then this chat's memories, then the older-talk summary", () => {
-    const msgs = buildChatPrompt(base({ globalMemories: ["#9 [置顶] 不要用颜文字"], summary: "大家之前在讨论周末去爬山" }));
+  test("global rules sit in System layer 1 right after the persona, before FORMAT_RULES and stickers; chat memories then summary stay in layer 3", () => {
+    const msgs = buildChatPrompt(
+      base({ globalMemories: ["#9 [置顶] 不要用颜文字"], summary: "大家之前在讨论周末去爬山", stickers: "【本鲸贴纸】\n可用本鲸贴纸：[s1: 🍚]" }),
+    );
+    expect(msgs.slice(0, 3).map((m) => m.role)).toEqual(["system", "system", "system"]);
+    const layer1 = msgs[0]!.content as string;
+    const personaAt = layer1.indexOf(DEFAULT_PERSONA.trim());
+    const g = layer1.indexOf("【全局约定与说话准则】");
+    const fmt = layer1.indexOf(FORMAT_RULES);
+    expect(personaAt).toBe(0);
+    expect(g).toBe(DEFAULT_PERSONA.trim().length + 2);
+    expect(fmt).toBeGreaterThan(g);
+    expect(layer1).toContain("不要用颜文字");
+    // Layer 2 carries stickers (not global rules); layer 3 no longer duplicates them.
+    expect(msgs[1]!.content as string).toContain("[s1: 🍚]");
+    expect(msgs[1]!.content as string).not.toContain("不要用颜文字");
     const block = msgs[2]!.content as string;
-    const g = block.indexOf("【全局约定与说话准则】");
+    expect(block).not.toContain("全局约定");
+    expect(block).not.toContain("不要用颜文字");
     const local = block.indexOf("【本会话长期记忆】");
     const sum = block.indexOf("【更早聊过的背景摘要】");
-    expect(g).toBe(0);
-    expect(local).toBeGreaterThan(g);
+    expect(local).toBe(0);
     expect(sum).toBeGreaterThan(local);
-    expect(block).toContain("不要用颜文字");
     expect(block).toContain("大家之前在讨论周末去爬山");
     expect(msgs[3]?.role).toBe("user");
   });
 
-  test("without global rules or summary the block is unchanged", () => {
-    const block = buildChatPrompt(base())[2]!.content as string;
+  test("without global rules or summary the blocks are unchanged", () => {
+    const msgs = buildChatPrompt(base());
+    expect(msgs[0]!.content).toBe(`${DEFAULT_PERSONA.trim()}\n\n${FORMAT_RULES}`);
+    const block = msgs[2]!.content as string;
     expect(block.startsWith("【本会话长期记忆】")).toBe(true);
     expect(block).not.toContain("全局约定");
     expect(block).not.toContain("背景摘要");
@@ -311,9 +326,10 @@ describe("persona: owner can rename the bot anywhere", () => {
     expect(LEGACY_DEFAULT_PERSONAS).not.toContain(DEFAULT_PERSONA);
   });
 
-  test("a renamed whale persona keeps its tone hints; a custom one gets none", () => {
+  test("toneFor no longer dice-rolls: null for default, renamed and custom personas", () => {
     const renamed = DEFAULT_PERSONA.replaceAll("本鲸", "鱼鱼");
-    expect(toneFor(renamed, () => 0)).toContain("这条回复的语气");
+    expect(toneFor(DEFAULT_PERSONA, () => 0)).toBeNull();
+    expect(toneFor(renamed, () => 0)).toBeNull();
     expect(toneFor("你是一只猫，说话正式。")).toBeNull();
   });
 
@@ -625,9 +641,11 @@ describe("chat handler with tiered memory", () => {
     h.repos.memories.save({ scopeKey: OTHER.key, targetUserId: null, fact: "隔壁群的秘密暗号", createdBy: 1, pinned: true });
     h.repos.summaries.upsert({ chatId: GROUP_ID, summary: "之前大家约好周六爬山", lastMsgId: 1, msgCount: 1 });
     await h.mention();
+    const layer1 = h.llm.calls[0]!.messages[0]!.content as string;
+    expect(layer1).toContain("【全局约定与说话准则】");
+    expect(layer1).toContain("所有群都不要用颜文字");
     const block = h.llm.calls[0]!.messages[2]!.content as string;
-    expect(block).toContain("【全局约定与说话准则】");
-    expect(block).toContain("所有群都不要用颜文字");
+    expect(block).not.toContain("所有群都不要用颜文字");
     expect(block).toContain("【更早聊过的背景摘要】");
     expect(block).toContain("之前大家约好周六爬山");
     const all = h.llm.calls[0]!.messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");

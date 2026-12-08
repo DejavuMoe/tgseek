@@ -39,12 +39,18 @@ export function messageLink(chatId: number, msgId: number): string | null {
 }
 
 /**
- * Rewrites the model's `<a href="msg:ID">` placeholders into real message
+ * Rewrites the model's `<a href="msg:ID">` (or Markdown `[…](msg:ID)`) placeholders into real message
  * links. Unknown ids (hallucinated) and chats without linkable ids lose the
  * anchor; a bare "↗" anchor disappears entirely.
  */
 export function resolveMessageLinks(html: string, chatId: number, known: ReadonlySet<number>): string {
-  return html.replace(/<a\s+href\s*=\s*["']msg:#?(\d+)["']\s*>([\s\S]*?)<\/a>/gi, (_m, id: string, text: string) => {
+  // Markdown `[text](msg:ID)` first (defense in depth: it would otherwise reach the sanitizer as an unsupported scheme).
+  const md = html.replace(/\[([^\]\n]*)\]\(\s*msg:#?(\d+)\s*\)/gi, (_m, text: string, id: string) => {
+    const link = known.has(Number(id)) ? messageLink(chatId, Number(id)) : null;
+    if (link) return `[${text}](${link})`;
+    return text.trim() === "↗" ? "" : text;
+  });
+  return md.replace(/<a\s+href\s*=\s*["']msg:#?(\d+)["']\s*>([\s\S]*?)<\/a>/gi, (_m, id: string, text: string) => {
     const link = known.has(Number(id)) ? messageLink(chatId, Number(id)) : null;
     if (link) return `<a href="${link}">${text}</a>`;
     return text.trim() === "↗" ? "" : text;

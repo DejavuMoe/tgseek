@@ -1,0 +1,768 @@
+{
+  "name": "本鲸",
+  "path_base": "assets/whale-pack",
+  "format": "static",
+  "generation": {
+    "method": "Codex built-in ImageGen",
+    "prompt_set": {
+      "avatar": "Square refined Japanese anime half-bust bot avatar of an original DeepSeek whale-girl fan mascot Benjing. Cute young adult anime maid, large vivid ultramarine eyes with nuanced reflections, sea-navy roots into azure and cyan long hair, a single curled ahoge, exactly two small solid blue whale-fin ornaments at temples, sailor navy dress, immaculate broad ivory sailor collar, teal ribbon with one small silver pearl, white apron bib and refined cuff detailing. Behind her shoulder a curved blue whale tail with pale ivory underside and two grooves; forked silhouette. Centered circular-safe crop, all signature head details and tail flukes within central circle. Charming subtly mischievous smile. Crisp cinematic Japanese 2D anime commercial illustration, clean fine ink lines, precise translucent cel tones, detailed strands and soft cyan rim light. Elegant deep sea blue rays and bubbles with shallow focus and no text, logos, watermark, animal mascot or ancillary character.",
+      "banner": "Create a new exquisite wide 16:9 Japanese anime underwater panorama intended as a Telegram bot description photo, with the exact same DeepSeek-inspired young adult whale-girl from reference 1. Preserve her face, clear blue eyes, navy-to-cyan long hair, one curved ahoge, small cobalt whale-fin clips, white frilled maid band, navy-and-white sailor maid uniform, teal pearl-binding bow and large forked whale tail with grooved ivory underside. Half-body, swimming in an expansive sunlit deep-sea landscape, turquoise light shafts and delicate particles, hair and large tail fanning apart so the silhouette reads. Character right of center, left third calm water with visual interest rather than text. Render scenery edge to edge, no circular frame, no words. Keep ahoge, facial features and tail flukes inside central 72% vertical region for a 16:9 crop.",
+      "chibi": "Create ONE premium Japanese mochi chibi Telegram sticker character reference of Benjing, original DeepSeek-inspired whale maid. Input is palette and identity only. Transform completely into 1.5-head-high, huge round head shoulders-only bust, plump pink mochi cheeks and incredibly large sparkling jelly blue eyes, tiny smiling cat mouth, excited raised hands below chin. Head and face dominate composition. Simplify midnight sea blue to cyan long locks into large graphic chunks, one curved ahoge, white scalloped maid band, twin cobalt whale fin clips, white navy sailor collar with turquoise pearl bow. Smooth warm deep ocean blue thick clean line, clear pastel cel shadows, no gradients outside character, ultra-readable at 150px. No frame, no backdrop, no words, no floor, no shadow, no existing border. Genuine transparent RGBA. Complete silhouette with margin.",
+      "sticker_invariants": "One separate original premium Japanese mochi chibi Telegram reaction sticker, using supplied Benjing reference as exact design and rendering style. Giant head and cheeks, expressive face dominates (45–65% of artwork), shoulders-only crop or 1.5 head-high max. Soft pink mochi cheeks, midnight-to-cyan long blue hair in broad simple locks and one ahoge, white scalloped maid headband, two blue whale fluke temple clips, white navy sailor collar and teal pearl bow wherever body is visible. Warm dark sea-blue ink, bright clear soft cel shading, same saturated azure and cyan, strong small thumbnail silhouette. Art isolated on genuine transparent RGBA. No backdrop, cast shadow, existing white outline, caption, watermark or text except specifically requested emotion symbol. Leave transparent space around all sides; no accidental clipping or duplicated anatomy. Pose and expression: ",
+      "sticker_variants": {
+        "s01-want-rice": "Extreme close-up leaning forward. Both hands offer an EMPTY white rice bowl tilted towards us, pleading watery sparkling eyes and tiny cat mouth.",
+        "s02-eat-rice": "Diagonal bouncy three-quarter bust holding an oversized blue bowl visibly heaped with white rice, actively stuffing her face with a rice bite, round bulging cheeks, blissfully squinting, tiny pink flowers.",
+        "s03-not-fat": "Slight low-angle huge head, outrageously puffed pufferfish cheeks, flushed frown and two raised tiny shaking fists. One coral anger mark.",
+        "s04-melt-fish": "Very wide low horizontal squash pose, head droops sideways and melts like a soft blue pancake across her own tiny flattened body, little blue whale tail off to side, ahoge drooped, distracted dot eyes. Keep face very large. Flat bottom with no floor.",
+        "s05-bubble-chill": "Diagonal curled-up shoulders-only chibi cuddle, hugging her own attached soft blue whale fluke like a cushion, eyes contentedly closed, blowing a distinct trail of iridescent bubbles from pursed lips.",
+        "s06-iron-pot": "Camera from slightly above. Nervously shrinking neck and hunching shoulders, big anxious eyes, iconic inverted silver metal rice bowl like a helmet atop head, dressed shoulders and blue fluke clips under rim.",
+        "s07-peek": "New all-original Japanese mochi chibi transparent Telegram sticker. Reference supplies identity and rendering only. Redraw the entire silhouette and arrange the camera angle from scratch. Match the soft clean dark navy outline, huge blue-to-cyan hair blocks, one curved ahoge, white scalloped headband, two cobalt whale fluke clips, huge round squishy pink cheeks, pearl teal bow, white sailor collar, strawberry blush and rich jelly blue eyes. Huge head-and-shoulder framing. Actual transparent RGBA alone. No white rim, backdrop, cut off hands, lettering or watermark. STEALTH reaction. Only upper half of huge blue head, eyebrows, two big glowing blue eyes sliding to the left, both mitten paws curling over the implied flat bottom edge. Entire mouth and chin must be hidden BELOW the discreet horizontal peek line. Awkwardly sneaky, offset to right, wide and shallow horizontal composition. Nothing below the line, no desk, no ledge, no vignette, and fully transparent canvas margin around cropped reaction design.",
+        "s08-smug": "Cocky strongly tilted close-up head and shoulder, half-lidded sideways glance, wicked tiny curled cat-mouth smirk, one peace sign by cheek.",
+        "s09-cry-grieved": "Huge face tilted up towards high-angle camera, huge round real glistening tears pooled and falling, trembling tiny wavy mouth, pink nose, hands squeezed in one anxious clasp under chin.",
+        "s10-star-eyes": "Extreme close-up, pupils clearly huge golden four-point stars inside blue eyes, both mitten palms squish cheeks, delighted O mouth and one or two small yellow sparkle accents.",
+        "s11-shocked": "Dynamic recoiling off-axis bust, white circular eyes tiny quivering pupils, huge clean open gasp, lightning-shaped ahoge and sharp motion accents. Hair fans backward.",
+        "s12-speechless": "Straight-on tight face deadpan, narrow horizontal half-lidded tiny dark pupils, flat little mouth, exactly three simple dark navy anime gloom lines at one temple, still and unimpressed. Keep rounded cheeks.",
+        "s13-shy-blush": "Angled huddled face hot pink blush, both palms cover most of the face with one wide shiny blue eye peeking between fingers, tiny steam puffs.",
+        "s14-pat-head": "New all-original Japanese mochi chibi transparent Telegram sticker. Reference supplies identity and rendering only. Redraw the entire silhouette and arrange the camera angle from scratch. Match the soft clean dark navy outline, huge blue-to-cyan hair blocks, one curved ahoge, white scalloped headband, two cobalt whale fluke clips, huge round squishy pink cheeks, pearl teal bow, white sailor collar, strawberry blush and rich jelly blue eyes. Huge head-and-shoulder framing. Actual transparent RGBA alone. No white rim, backdrop, cut off hands, lettering or watermark. Off-center low three-quarter head tilt about 30 degrees, the huge chubby cheek leans diagonally forward toward the viewer, eyes closed like smiling arcs, gentle tiny cat smile, pink cheeks, hands tucked by shoulders, two tiny floating pink hearts by top corner. Clearly nuzzling and asking for head pats, no additional person or hand. Asymmetrical angle.",
+        "s15-overheat": "Uneven dizzy tilt, two very clear spiral eyes, frazzled open mouth with tiny fang, little white puffs coming from crown and two tiny clean blue question marks, wobbly hair.",
+        "s16-goodnight": "Drowsy diagonal bust, rub one eye with sleeve and yawn, one tear drop, holding a little round whale plush under other arm, one readable short mark Zzz only.",
+        "s17-coding": "Three-quarter close range head with black rectangular glasses, focused brows and intent blue eyes, both hands on keyboard of tiny open navy laptop, minimal blue speed ticks. Huge head, laptop at base.",
+        "s18-mod-hammer": "New all-original Japanese mochi chibi transparent Telegram sticker. Reference supplies identity and rendering only. Redraw the entire silhouette and arrange the camera angle from scratch. Match the soft clean dark navy outline, huge blue-to-cyan hair blocks, one curved ahoge, white scalloped headband, two cobalt whale fluke clips, huge round squishy pink cheeks, pearl teal bow, white sailor collar, strawberry blush and rich jelly blue eyes. Huge head-and-shoulder framing. Actual transparent RGBA alone. No white rim, backdrop, cut off hands, lettering or watermark. Actual determined moderator reaction, super puffed round cheeks, intense narrowed glittery blue eyes, strong drawn-together V brows, tiny tightly closed pout, no smile or open mouth. Energetic diagonal three-quarter pose. Both hands holding a single large solid blue toy gavel raised high over her head at one side. One clean toy blue hammer with perpendicular head, entirely inside canvas. Keep her face very big.",
+        "s19-deny": "Large serious head with clear pink-cheeked frown and a slight head shake, two forearms visibly intersect in bold X just under chin, separate prominent coral red no symbol.",
+        "s20-digest": "Three-quarter close-up small round reading glasses and intent downward side glance, one hand clearly holds little open memo notebook and other holds pen to write, generic little strokes only.",
+        "s21-ok-done": "Foreshortened close-up exuberant wink, hand in foreground visibly makes a classic OK with thumb and index touching to form circle and three raised fingers, one golden star, large smiling face.",
+        "s22-thinking": "Distinct strongly side-tilted close-up profile three-quarters, one index finger taps chin, mouth pursed, blue eyes look up toward a single large clean blue question mark.",
+        "s23-night-coffee": "Sleepy but determined droopy half-lidded eyes, squishy cheeks, both hands hug large steaming toasty coffee mug below face, navy and teal, tight three-quarter close-up.",
+        "s24-welcome": "Big joyful open smiling blue-eyed head, both arms spread wide toward viewer at different angles, a few pink gold streamers, little stars and stylized cyan water splashes. Big clean face, entire hands visible."
+      }
+    },
+    "avatar_reference": "bot/bot-avatar.png",
+    "sticker_reference": "raw/chibi-reference.png"
+  },
+  "bot": [
+    {
+      "path": "bot/bot-avatar.png",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 1545016,
+      "mode": "RGB",
+      "emoji": "🐳",
+      "meaning": "本鲸的二次元深海头像"
+    },
+    {
+      "path": "bot/bot-banner.png",
+      "width": 640,
+      "height": 360,
+      "bytes": 465182,
+      "mode": "RGB",
+      "emoji": "🌊",
+      "meaning": "本鲸的深海简介横幅"
+    },
+    {
+      "path": "bot/pack-icon.webp",
+      "width": 100,
+      "height": 100,
+      "bytes": 14946,
+      "mode": "RGBA",
+      "emoji": "🐳",
+      "meaning": "本鲸大头贴纸包图标"
+    }
+  ],
+  "character_reference": {
+    "path": "raw/chibi-reference.png",
+    "width": 1312,
+    "height": 1199,
+    "bytes": 1712483,
+    "mode": "RGBA",
+    "emoji": "🐳",
+    "meaning": "本鲸软萌大头胸像角色基准"
+  },
+  "stickers": [
+    {
+      "id": "s01-want-rice",
+      "emoji": "🍚",
+      "meaning": "讨白饭",
+      "files": {
+        "raw": {
+          "path": "raw/s01-want-rice.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1809454,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s01-want-rice.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 332423,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s01-want-rice.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 218496,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s02-eat-rice",
+      "emoji": "🍙",
+      "meaning": "幸福干饭",
+      "files": {
+        "raw": {
+          "path": "raw/s02-eat-rice.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1850914,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s02-eat-rice.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 335525,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s02-eat-rice.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 222404,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s03-not-fat",
+      "emoji": "💢",
+      "meaning": "才不胖",
+      "files": {
+        "raw": {
+          "path": "raw/s03-not-fat.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1808115,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s03-not-fat.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 332988,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s03-not-fat.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 222008,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s04-melt-fish",
+      "emoji": "🫠",
+      "meaning": "融化摸鱼",
+      "files": {
+        "raw": {
+          "path": "raw/s04-melt-fish.png",
+          "width": 1774,
+          "height": 887,
+          "bytes": 1496489,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s04-melt-fish.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 169110,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s04-melt-fish.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 112446,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s05-bubble-chill",
+      "emoji": "🫧",
+      "meaning": "抱尾巴吹泡泡",
+      "files": {
+        "raw": {
+          "path": "raw/s05-bubble-chill.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1753118,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s05-bubble-chill.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 329941,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s05-bubble-chill.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 220020,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s06-iron-pot",
+      "emoji": "🪖",
+      "meaning": "铁盆头盔",
+      "files": {
+        "raw": {
+          "path": "raw/s06-iron-pot.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1642257,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s06-iron-pot.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 339098,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s06-iron-pot.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 225526,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s07-peek",
+      "emoji": "👀",
+      "meaning": "暗中观察",
+      "files": {
+        "raw": {
+          "path": "raw/s07-peek.png",
+          "width": 2172,
+          "height": 724,
+          "bytes": 1204033,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s07-peek.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 144604,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s07-peek.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 95830,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s08-smug",
+      "emoji": "😏",
+      "meaning": "得意屑笑",
+      "files": {
+        "raw": {
+          "path": "raw/s08-smug.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1729684,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s08-smug.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 331701,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s08-smug.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 218304,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s09-cry-grieved",
+      "emoji": "🥺",
+      "meaning": "委屈哭哭",
+      "files": {
+        "raw": {
+          "path": "raw/s09-cry-grieved.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1826290,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s09-cry-grieved.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 333885,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s09-cry-grieved.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 220884,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s10-star-eyes",
+      "emoji": "✨",
+      "meaning": "星星眼",
+      "files": {
+        "raw": {
+          "path": "raw/s10-star-eyes.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1786988,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s10-star-eyes.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 333169,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s10-star-eyes.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 220770,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s11-shocked",
+      "emoji": "😱",
+      "meaning": "震惊瞳孔地震",
+      "files": {
+        "raw": {
+          "path": "raw/s11-shocked.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1599702,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s11-shocked.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 327501,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s11-shocked.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 216180,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s12-speechless",
+      "emoji": "😐",
+      "meaning": "无语死鱼眼",
+      "files": {
+        "raw": {
+          "path": "raw/s12-speechless.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1662618,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s12-speechless.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 304815,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s12-speechless.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 199720,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s13-shy-blush",
+      "emoji": "😳",
+      "meaning": "害羞偷看",
+      "files": {
+        "raw": {
+          "path": "raw/s13-shy-blush.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1838746,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s13-shy-blush.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 332748,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s13-shy-blush.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 219432,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s14-pat-head",
+      "emoji": "🥰",
+      "meaning": "求摸头",
+      "files": {
+        "raw": {
+          "path": "raw/s14-pat-head.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1854740,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s14-pat-head.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 326423,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s14-pat-head.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 213418,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s15-overheat",
+      "emoji": "🤯",
+      "meaning": "深度思考过载",
+      "files": {
+        "raw": {
+          "path": "raw/s15-overheat.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1893075,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s15-overheat.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 347102,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s15-overheat.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 228284,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s16-goodnight",
+      "emoji": "💤",
+      "meaning": "抱鲸鱼说晚安",
+      "files": {
+        "raw": {
+          "path": "raw/s16-goodnight.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1743609,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s16-goodnight.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 337072,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s16-goodnight.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 222234,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s17-coding",
+      "emoji": "💻",
+      "meaning": "认真敲代码",
+      "files": {
+        "raw": {
+          "path": "raw/s17-coding.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1735476,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s17-coding.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 331916,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s17-coding.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 220142,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s18-mod-hammer",
+      "emoji": "🔨",
+      "meaning": "群管举锤",
+      "files": {
+        "raw": {
+          "path": "raw/s18-mod-hammer.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1975979,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s18-mod-hammer.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 352864,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s18-mod-hammer.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 236838,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s19-deny",
+      "emoji": "🚫",
+      "meaning": "拒绝越权",
+      "files": {
+        "raw": {
+          "path": "raw/s19-deny.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1809908,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s19-deny.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 353012,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s19-deny.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 231690,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s20-digest",
+      "emoji": "📰",
+      "meaning": "记群聊重点",
+      "files": {
+        "raw": {
+          "path": "raw/s20-digest.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1767791,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s20-digest.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 335903,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s20-digest.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 220754,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s21-ok-done",
+      "emoji": "✅",
+      "meaning": "OK 搞定",
+      "files": {
+        "raw": {
+          "path": "raw/s21-ok-done.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1785457,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s21-ok-done.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 323112,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s21-ok-done.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 215350,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s22-thinking",
+      "emoji": "🤔",
+      "meaning": "歪头思考",
+      "files": {
+        "raw": {
+          "path": "raw/s22-thinking.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1806288,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s22-thinking.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 344930,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s22-thinking.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 227948,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s23-night-coffee",
+      "emoji": "☕",
+      "meaning": "深夜咖啡续命",
+      "files": {
+        "raw": {
+          "path": "raw/s23-night-coffee.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1805003,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s23-night-coffee.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 331285,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s23-night-coffee.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 219652,
+          "mode": "RGBA"
+        }
+      }
+    },
+    {
+      "id": "s24-welcome",
+      "emoji": "🎉",
+      "meaning": "欢迎新群友",
+      "files": {
+        "raw": {
+          "path": "raw/s24-welcome.png",
+          "width": 1312,
+          "height": 1199,
+          "bytes": 1963908,
+          "mode": "RGBA"
+        },
+        "png": {
+          "path": "telegram/s24-welcome.png",
+          "width": 512,
+          "height": 512,
+          "bytes": 371328,
+          "mode": "RGBA"
+        },
+        "webp": {
+          "path": "telegram/s24-welcome.webp",
+          "width": 512,
+          "height": 512,
+          "bytes": 248418,
+          "mode": "RGBA"
+        }
+      }
+    }
+  ],
+  "preview": {
+    "path": "preview-sheet.png",
+    "width": 2416,
+    "height": 944,
+    "bytes": 1224927,
+    "mode": "RGB",
+    "emoji": "🐳",
+    "meaning": "24 张贴纸的浅色与深色主题对照"
+  },
+  "tgseek": {
+    "tool": "sys_sticker_manage",
+    "action": "label",
+    "mapping": "发布后先用实际包名执行 sync，再用 list 或贴纸消息取得编号或 file_unique_id。将清单中的 meaning 和实际贴纸 ID 填入 labels。"
+  }
+}

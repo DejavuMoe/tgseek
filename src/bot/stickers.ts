@@ -9,7 +9,7 @@ import type { TelegramActionPort } from "./action-port";
 /** Minimum gap between two stickers in the same chat. */
 export const STICKER_COOLDOWN_MS = 60_000;
 /** Upper bound on index entries injected into a prompt. */
-export const MAX_PROMPT_STICKERS = 120;
+export const MAX_PROMPT_STICKERS = 32;
 /** Telegram sticker set names: letters, digits and underscores. */
 export const PACK_NAME_RE = /^[A-Za-z0-9_]{1,64}$/;
 
@@ -92,7 +92,9 @@ export class StickerService {
   /** System-prompt block listing usable stickers; null when there are none or the chat is cooling down. */
   promptBlock(chatId: number): string | null {
     if (this.coolingDown(chatId)) return null;
-    const stickers = this.repos.stickers.list({ enabledOnly: true }).slice(0, MAX_PROMPT_STICKERS);
+    const enabled = this.repos.stickers.list({ enabledOnly: true });
+    // Owner-labelled stickers first (stable order), then the unlabelled rest.
+    const stickers = [...enabled.filter((s) => s.meaning), ...enabled.filter((s) => !s.meaning)].slice(0, MAX_PROMPT_STICKERS);
     if (!stickers.length) return null;
     return `【本鲸贴纸】\n${formatStickerIndex(stickers)}\n${STICKER_USAGE}`;
   }
