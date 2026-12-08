@@ -78,7 +78,7 @@ export const CAPABILITY_HINTS: Record<string, string> = {
 };
 /** Display order of capabilities, weakest first. */
 export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "system"];
-export const ROLE_LABELS: Record<string, string> = { everyone: "所有人", tg_admin: "群管理员" };
+export const ROLE_LABELS: Record<string, string> = { everyone: "所有人", chat_admin: "群管理员" };
 
 export function sortCapabilities(caps: readonly string[]): string[] {
   const rank = (cap: string) => { const index = CAPABILITY_ORDER.indexOf(cap); return index < 0 ? CAPABILITY_ORDER.length : index; };

@@ -14,10 +14,10 @@ import {
   rankCandidates,
 } from "../src/llm/fallback";
 import { LlmRegistry, type ProbeReport, QUOTA_COOLDOWN_MS, TRANSIENT_COOLDOWN_MS } from "../src/llm/registry";
-import { CAPABILITIES, scopeForChat } from "../src/scope";
+import { CAPABILITIES } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
-import { freshRepos, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
 
 const price = (input: number, output = input) => ({ text: { input: { price: input }, output: { price: output } } });
 
@@ -549,11 +549,7 @@ describe("registry failover (§5.5)", () => {
     const services = makeServices(repos, makePort(repos).port, { llm: registry });
     const out = await createToolExecutor(silentLog).execute({
       id: "t", name: "sys_provider_upsert", argumentsJson: JSON.stringify({ id: "main", apiKey: "replacement-test-key" }),
-    }, {
-      caller: { id: OWNER_ID, displayName: "owner", caps: new Set(CAPABILITIES), isOwner: true },
-      scope: scopeForChat({ id: OWNER_ID, type: "private" }),
-      isOwnerDm: true, chatTitle: "", services, log: silentLog,
-    });
+    }, toolCtx(services));
     expect(out.isError).toBe(false);
     expect(registry.cooldowns()).toEqual([]);
     failures.clear();
@@ -644,15 +640,8 @@ describe("sys_fallback_manage tool", () => {
       fallback: h.manager,
       llm: { cooldowns: () => [{ target: "opencode-go/kimi-k2.6", until: h.clock.t + 60_000 }] } as unknown as LlmRegistry,
     });
-    type Chat = Parameters<typeof scopeForChat>[0];
-    const ctx = (callerId: number, chat: Chat = { id: callerId, type: "private" }): ToolContext => ({
-      caller: { id: callerId, displayName: `u${callerId}`, caps: new Set(CAPABILITIES), isOwner: callerId === OWNER_ID },
-      scope: scopeForChat(chat),
-      chatTitle: "",
-      isOwnerDm: chat.type === "private" && callerId === OWNER_ID,
-      services,
-      log: silentLog,
-    });
+    const ctx = (callerId: string, scopeKey?: string): ToolContext =>
+      toolCtx(services, { callerId, scopeKey, caps: CAPABILITIES, isOwner: callerId === OWNER_ID });
     const run = async (args: Record<string, unknown>, c = ctx(OWNER_ID)) => {
       const out = await executor.execute({ id: "t", name: "sys_fallback_manage", argumentsJson: JSON.stringify(args) }, c);
       return { ...out, json: out.isError ? null : (JSON.parse(out.content) as Record<string, unknown>) };
@@ -692,7 +681,7 @@ describe("sys_fallback_manage tool", () => {
 
   test("only the owner, only in a private chat", async () => {
     const { run, ctx } = setup();
-    expect((await run({ action: "status" }, ctx(7))).isError).toBe(true);
-    expect((await run({ action: "status" }, ctx(OWNER_ID, { id: -100123, type: "supergroup" }))).isError).toBe(true);
+    expect((await run({ action: "status" }, ctx("7"))).isError).toBe(true);
+    expect((await run({ action: "status" }, ctx(OWNER_ID, GROUP_SCOPE))).isError).toBe(true);
   });
 });

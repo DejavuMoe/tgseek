@@ -1,12 +1,13 @@
 import type { Db } from "../client";
 
-/** A persisted inline-button action (`act:*` callback data) that survives restarts. */
+/** A persisted message-button action (`act:*` callback data) that survives restarts. */
 export interface StoredActionToken {
   token: string;
   actionKind: string;
   scopeKey: string;
   payload: unknown;
-  createdBy: number;
+  /** Platform user id of the issuer; null for tokens issued by the system. */
+  createdBy: string | null;
   expiresAt: number;
 }
 
@@ -15,7 +16,7 @@ interface ActionTokenRow {
   action_kind: string;
   scope_key: string;
   payload_json: string;
-  created_by: number;
+  created_by: string | null;
   expires_at: number;
 }
 

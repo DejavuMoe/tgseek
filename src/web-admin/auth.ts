@@ -1,19 +1,90 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { AdminWebConfig } from "../config";
+import type { AdminAuthRepo, AdminSessionScope, AdminSessionsRepo } from "../db/repo/admin-auth";
 import { registerSecret } from "../logger";
+import { openValue, sealValue, type MasterKeys } from "../secrets/keyfile";
 import { KeyedSerialQueue } from "../util/tasks";
+import { generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, otpauthUri, verifyTotp } from "./totp";
 
 const COOKIE = "tgseek_admin";
-const SESSION_SECONDS = 43_200;
+const ADMIN_SESSION_SECONDS = 43_200;
+/** A setup session only has to last long enough to fill in the form. */
+const SETUP_SESSION_SECONDS = 1_800;
+const PENDING_TOTP_MS = 15 * 60_000;
 const LOCK_MS = 15 * 60_000;
 const MAX_FAILURES = 5;
-const digest = (value: string) => createHash("sha256").update(value).digest();
-const nonce = () => randomBytes(32).toString("base64url");
+const MAX_CREDENTIAL_BYTES = 1024;
+export const MIN_PASSWORD_LENGTH = 10;
+export const DEFAULT_ADMIN_USERNAME = "admin";
+export const ADMIN_SETUP_REQUIRED = "ADMIN_SETUP_REQUIRED";
+const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
+const TOTP_AAD = "admin_auth:totp_secret";
 
-interface Session {
-  exp: number;
+/** `/api/*` paths a `setup_only` session may call; everything else answers 403 `ADMIN_SETUP_REQUIRED`. */
+export const SETUP_ALLOWED_PATHS: ReadonlySet<string> = new Set([
+  "/api/healthz",
+  "/api/auth/me",
+  "/api/auth/logout",
+  "/api/auth/totp/init",
+  "/api/auth/complete-setup",
+]);
+
+const digest = (value: string) => createHash("sha256").update(value).digest();
+const sha256Hex = (value: string) => createHash("sha256").update(value).digest("hex");
+const randomToken = () => randomBytes(32).toString("base64url");
+
+export interface AdminSession {
   nonce: string;
+  scope: AdminSessionScope;
   csrf: string;
+  exp: number;
+}
+
+/** Hash of a setup token as stored in `admin_auth.bootstrap_token_hash`. */
+export function hashBootstrapToken(token: string): string {
+  return sha256Hex(token);
+}
+
+/**
+ * First boot: when no admin account exists, creates the account row in setup
+ * mode and returns the one-time token (only its SHA-256 hash is stored).
+ * Returns null on every later start, so the token can never be shown again.
+ */
+export function ensureAdminBootstrap(repo: AdminAuthRepo): string | null {
+  if (repo.get()) return null;
+  const token = randomToken();
+  repo.beginSetup(hashBootstrapToken(token));
+  return token;
+}
+
+/**
+ * `--reset-admin`: drops the password, authenticator and recovery codes,
+ * signs every session out and returns a fresh one-time setup token.
+ */
+export function resetAdmin(repos: { adminAuth: AdminAuthRepo; adminSessions: AdminSessionsRepo }): string {
+  const token = randomToken();
+  repos.adminAuth.beginSetup(hashBootstrapToken(token));
+  repos.adminSessions.revokeAll();
+  return token;
+}
+
+/** The single stdout banner that carries the setup token. */
+export function formatSetupBanner(token: string, port: number, reason: "first-boot" | "reset"): string {
+  const rule = "=".repeat(72);
+  return [
+    "",
+    rule,
+    reason === "reset" ? "  tgseek admin access was reset." : "  tgseek first boot: finish the admin setup in the Web Admin Console.",
+    "",
+    `  ADMIN_AUTH_TOKEN: ${token}`,
+    "",
+    `  1. Open the console (container port ${port}) and sign in with this token.`,
+    "  2. Choose a username and password (an authenticator app is optional).",
+    "",
+    "  This token is shown once and stops working when setup is finished.",
+    "  Lost it? Run the binary with --reset-admin to get a new one.",
+    rule,
+    "",
+  ].join("\n");
 }
 
 class LoginAttempts {
@@ -43,24 +114,68 @@ class LoginAttempts {
   }
 }
 
+export interface AdminAuthDeps {
+  adminAuth: AdminAuthRepo;
+  adminSessions: AdminSessionsRepo;
+  keys: Pick<MasterKeys, "session" | "totp">;
+}
+
+function fail(status: number, error: string, code: string, extra: Record<string, unknown> = {}, headers?: Record<string, string>): Response {
+  return Response.json({ error, code, ...extra }, { status, headers });
+}
+
+async function readJson(req: Request): Promise<Record<string, unknown> | null> {
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") return null;
+  const body: unknown = await req.json().catch(() => null);
+  return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+}
+
+function field(body: Record<string, unknown> | null, name: string): string | undefined {
+  const value = body?.[name];
+  return typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= MAX_CREDENTIAL_BYTES ? value : undefined;
+}
+
+function passwordProblem(password: string | undefined): string | null {
+  if (password === undefined) return "请输入密码。";
+  if ([...password].length < MIN_PASSWORD_LENGTH) return `密码至少需要 ${MIN_PASSWORD_LENGTH} 个字符。`;
+  return null;
+}
+
+const hashPassword = (password: string) => Bun.password.hash(password, { algorithm: "argon2id" });
+const verifyPassword = (password: string, hash: string) => Bun.password.verify(password, hash).catch(() => false);
+
+/**
+ * Sign-in for the Web Admin Console.
+ *
+ * - While `must_setup = 1` the only credential is the one-time setup token; it
+ *   yields a `setup_only` session that can do nothing but finish the setup.
+ * - Afterwards sign-in needs the username and password, plus a TOTP or
+ *   recovery code when an authenticator is enabled.
+ *
+ * Sessions live in `admin_sessions`; the cookie carries the session nonce and
+ * an HMAC-SHA256 tag made with the `session` subkey of the master key file.
+ */
 export class AdminAuth {
-  private readonly signingKey = randomBytes(32);
-  private readonly tokenDigest: Buffer | undefined;
   private readonly attempts = new LoginAttempts();
   private readonly logins = new KeyedSerialQueue(MAX_FAILURES);
-  private readonly revoked = new Map<string, number>();
+  /** TOTP secrets offered by `totp/init` and not yet confirmed, by session nonce. */
+  private readonly pendingTotp = new Map<string, { secret: string; exp: number }>();
+  /** Step of the last accepted TOTP code: a code is good for one sign-in only. */
+  private lastTotpStep = -1;
 
-  constructor(private readonly config: Pick<AdminWebConfig, "authToken" | "passwordHash">) {
-    this.tokenDigest = config.authToken ? digest(config.authToken) : undefined;
-    registerSecret(config.authToken);
-    registerSecret(config.passwordHash);
+  constructor(private readonly deps: AdminAuthDeps) {}
+
+  /** True until the first-run setup has been completed. */
+  get setupRequired(): boolean {
+    return this.deps.adminAuth.get()?.mustSetup !== false;
   }
 
+  // ---- sign-in ---------------------------------------------------------------
+
   async login(req: Request, ip: string): Promise<Response> {
-    const throttled = (retryAfterSec: number) => Response.json(
-      { error: "登录尝试过多，请稍后再试。", retryAfterSec },
-      { status: 429, headers: { "Retry-After": String(retryAfterSec) } },
-    );
+    const throttled = (retryAfterSec: number) => fail(429, "登录尝试过多，请稍后再试。", "TOO_MANY_ATTEMPTS", { retryAfterSec }, {
+      "Retry-After": String(retryAfterSec),
+    });
     let response: Response | undefined;
     const pending = this.logins.enqueue(ip, async () => {
       const retry = this.attempts.retryAfter(ip, Date.now());
@@ -68,64 +183,286 @@ export class AdminAuth {
         response = throttled(retry);
         return;
       }
-      const body: unknown = req.headers.get("content-type")?.split(";")[0]?.trim() === "application/json"
-        ? await req.json().catch(() => null)
-        : null;
-      const credential = body && typeof body === "object" && "credential" in body ? body.credential : undefined;
-      if (typeof credential !== "string" || credential.length === 0 || Buffer.byteLength(credential) > 4096) {
-        response = Response.json({ error: "请输入登录凭据。" }, { status: 400 });
+      const result = await this.authenticate(await readJson(req));
+      if ("scope" in result) {
+        this.attempts.clear(ip);
+        response = this.startSession(req, result.scope);
         return;
       }
-      const tokenOk = this.tokenDigest && timingSafeEqual(this.tokenDigest, digest(credential));
-      const passwordOk = !tokenOk && this.config.passwordHash
-        ? await Bun.password.verify(credential, this.config.passwordHash).catch(() => false)
-        : false;
-      if (!tokenOk && !passwordOk) {
-        const retryAfter = this.attempts.fail(ip, Date.now());
-        response = retryAfter
-          ? throttled(retryAfter)
-          : Response.json({ error: "登录凭据不正确。" }, { status: 401 });
+      if (!result.countsAsFailure) {
+        response = result.response;
         return;
       }
-      this.attempts.clear(ip);
-      const session: Session = { exp: Date.now() + SESSION_SECONDS * 1000, nonce: nonce(), csrf: nonce() };
-      const payload = Buffer.from(JSON.stringify(session)).toString("base64url");
-      const value = payload + "." + this.sign(payload).toString("base64url");
-      response = Response.json(
-        { authenticated: true, csrfToken: session.csrf },
-        { headers: { "Set-Cookie": this.cookie(req, value, SESSION_SECONDS) } },
-      );
+      const retryAfter = this.attempts.fail(ip, Date.now());
+      response = retryAfter ? throttled(retryAfter) : result.response;
     });
     if (!pending) return throttled(this.attempts.retryAfter(ip, Date.now()) || 1);
     await pending;
     return response!;
   }
 
-  session(req: Request): Session | undefined {
-    const cookie = req.headers.get("cookie")?.split(/;\s*/).find((item) => item.startsWith(COOKIE + "="));
-    const match = /^([A-Za-z0-9_-]{1,512})\.([A-Za-z0-9_-]{43})$/.exec(cookie?.slice(COOKIE.length + 1) ?? "");
-    if (!match) return undefined;
-    const payload = match[1]!;
-    if (!timingSafeEqual(this.sign(payload), Buffer.from(match[2]!, "base64url"))) return undefined;
-    const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Session;
-    return session.exp > Date.now() && !this.revoked.has(session.nonce) ? session : undefined;
+  private async authenticate(
+    body: Record<string, unknown> | null,
+  ): Promise<{ scope: AdminSessionScope } | { response: Response; countsAsFailure: boolean }> {
+    const account = this.deps.adminAuth.get();
+    if (!account) return { response: fail(503, "管理后台尚未初始化。", "NOT_INITIALISED"), countsAsFailure: false };
+
+    if (account.mustSetup) {
+      const token = field(body, "token");
+      if (!token) {
+        return {
+          response: fail(400, "请输入首次启动时打印的 ADMIN_AUTH_TOKEN。", "SETUP_TOKEN_REQUIRED", { setupRequired: true }),
+          countsAsFailure: false,
+        };
+      }
+      const expected = account.bootstrapTokenHash;
+      const ok = expected !== null && timingSafeEqual(digest(hashBootstrapToken(token)), digest(expected));
+      return ok
+        ? { scope: "setup_only" }
+        : { response: fail(401, "ADMIN_AUTH_TOKEN 不正确。", "INVALID_CREDENTIALS", { setupRequired: true }), countsAsFailure: true };
+    }
+
+    const username = field(body, "username");
+    const password = field(body, "password");
+    if (!username || !password) {
+      return { response: fail(400, "请输入用户名和密码。", "CREDENTIALS_REQUIRED"), countsAsFailure: false };
+    }
+    const invalid = { response: fail(401, "用户名或密码不正确。", "INVALID_CREDENTIALS"), countsAsFailure: true };
+    // Always run the password hash so a wrong username costs the same time.
+    const usernameOk = timingSafeEqual(digest(username), digest(account.username));
+    const passwordOk = account.passwordHash ? await verifyPassword(password, account.passwordHash) : false;
+    if (!usernameOk || !passwordOk) return invalid;
+
+    if (account.totpEnabled) {
+      const code = field(body, "totp") ?? field(body, "recoveryCode") ?? field(body, "code");
+      if (!code) {
+        return { response: fail(401, "请输入验证器中的 6 位验证码，或一个恢复码。", "TOTP_REQUIRED"), countsAsFailure: false };
+      }
+      if (!this.checkSecondFactor(code)) {
+        return { response: fail(401, "验证码或恢复码不正确。", "INVALID_TOTP"), countsAsFailure: true };
+      }
+    }
+    return { scope: "admin" };
   }
 
-  validCsrf(req: Request, session: Session): boolean {
+  /** Accepts a current TOTP code (once) or an unused recovery code (consumed). */
+  private checkSecondFactor(code: string): boolean {
+    const account = this.deps.adminAuth.get();
+    if (!account?.totpEnabled || !account.totpSecretEnc) return false;
+    if (/^\s*\d{3}\s?\d{3}\s*$/.test(code)) {
+      const secret = openValue(this.deps.keys.totp, account.totpSecretEnc, TOTP_AAD);
+      if (!secret) return false;
+      const step = verifyTotp(secret, code);
+      if (step === null || step <= this.lastTotpStep) return false;
+      this.lastTotpStep = step;
+      return true;
+    }
+    return this.deps.adminAuth.consumeRecoveryCode(hashRecoveryCode(code));
+  }
+
+  // ---- sessions --------------------------------------------------------------
+
+  private startSession(req: Request, scope: AdminSessionScope, extra: Record<string, unknown> = {}): Response {
+    const seconds = scope === "admin" ? ADMIN_SESSION_SECONDS : SETUP_SESSION_SECONDS;
+    const session = this.deps.adminSessions.create({
+      nonce: randomToken(),
+      scope,
+      csrf: randomToken(),
+      expiresAt: Date.now() + seconds * 1000,
+    });
+    this.deps.adminSessions.purgeExpired();
+    const value = `${session.nonce}.${this.sign(session.nonce).toString("base64url")}`;
+    return Response.json(
+      { authenticated: true, scope, csrfToken: session.csrf, setupRequired: scope === "setup_only", ...extra },
+      { headers: { "Set-Cookie": this.cookie(req, value, seconds) } },
+    );
+  }
+
+  session(req: Request): AdminSession | undefined {
+    const cookie = req.headers.get("cookie")?.split(/;\s*/).find((item) => item.startsWith(COOKIE + "="));
+    const match = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(cookie?.slice(COOKIE.length + 1) ?? "");
+    if (!match) return undefined;
+    const nonce = match[1]!;
+    if (!timingSafeEqual(this.sign(nonce), Buffer.from(match[2]!, "base64url"))) return undefined;
+    const stored = this.deps.adminSessions.get(nonce);
+    if (!stored || stored.revoked || stored.expiresAt <= Date.now()) return undefined;
+    // An admin session never outlives a reset, and a setup session never outlives the setup.
+    const mustSetup = this.setupRequired;
+    if ((stored.scope === "admin") === mustSetup) return undefined;
+    return { nonce, scope: stored.scope, csrf: stored.csrf, exp: stored.expiresAt };
+  }
+
+  validCsrf(req: Request, session: AdminSession): boolean {
     const token = req.headers.get("x-csrf-token");
     return Boolean(token && timingSafeEqual(digest(token), digest(session.csrf)));
   }
 
-  logout(req: Request, session: Session): Response {
-    for (const [key, exp] of this.revoked) {
-      if (exp <= Date.now()) this.revoked.delete(key);
-    }
-    this.revoked.set(session.nonce, session.exp);
+  me(session: AdminSession | undefined): Response {
+    if (!session) return Response.json({ authenticated: false, setupRequired: this.setupRequired });
+    const account = this.deps.adminAuth.get();
+    return Response.json({
+      authenticated: true,
+      scope: session.scope,
+      csrfToken: session.csrf,
+      setupRequired: session.scope === "setup_only",
+      username: account?.username ?? DEFAULT_ADMIN_USERNAME,
+      totpEnabled: account?.totpEnabled ?? false,
+      recoveryCodesLeft: account?.recoveryCodeHashes.length ?? 0,
+    });
+  }
+
+  logout(req: Request, session: AdminSession): Response {
+    this.deps.adminSessions.revoke(session.nonce);
+    this.pendingTotp.delete(session.nonce);
     return Response.json({ authenticated: false }, { headers: { "Set-Cookie": this.cookie(req, "", 0) } });
   }
 
-  private sign(payload: string): Buffer {
-    return createHmac("sha256", this.signingKey).update(payload).digest();
+  // ---- setup and account changes -------------------------------------------
+
+  /** Offers a new TOTP secret to this session; nothing is stored until a code confirms it. */
+  async totpInit(req: Request, session: AdminSession): Promise<Response> {
+    const body = await readJson(req);
+    const account = this.deps.adminAuth.get();
+    if (session.scope === "admin" && account?.totpEnabled) {
+      return fail(409, "验证器已启用；如需更换请先停用。", "TOTP_ALREADY_ENABLED");
+    }
+    const requested = field(body, "username");
+    const username = requested && USERNAME_RE.test(requested) ? requested : account?.username ?? DEFAULT_ADMIN_USERNAME;
+    const now = Date.now();
+    for (const [nonce, pending] of this.pendingTotp) if (pending.exp <= now) this.pendingTotp.delete(nonce);
+    const secret = generateTotpSecret();
+    this.pendingTotp.set(session.nonce, { secret, exp: now + PENDING_TOTP_MS });
+    return Response.json({ secret, otpauthUri: otpauthUri(username, secret) });
+  }
+
+  /** Confirms the pending secret of this session with a code from the authenticator. */
+  private confirmPendingTotp(session: AdminSession, code: string | undefined): { secret: string } | Response {
+    const pending = this.pendingTotp.get(session.nonce);
+    if (!pending || pending.exp <= Date.now()) {
+      return fail(400, "验证器设置已过期，请重新生成二维码。", "TOTP_NOT_INITIALISED");
+    }
+    const step = code ? verifyTotp(pending.secret, code) : null;
+    if (step === null) return fail(400, "验证码不正确，请检查验证器中的 6 位数字。", "INVALID_TOTP");
+    this.lastTotpStep = Math.max(this.lastTotpStep, step);
+    return { secret: pending.secret };
+  }
+
+  private enrolTotp(secret: string): { totpSecretEnc: string; recoveryCodes: string[]; recoveryCodeHashes: string[] } {
+    const recoveryCodes = generateRecoveryCodes();
+    return {
+      totpSecretEnc: sealValue(this.deps.keys.totp, secret, TOTP_AAD),
+      recoveryCodes,
+      recoveryCodeHashes: recoveryCodes.map(hashRecoveryCode),
+    };
+  }
+
+  /**
+   * Finishes the first-run setup: stores the username and Argon2id password
+   * hash (and the confirmed authenticator, if one was set up), burns the setup
+   * token and replaces the `setup_only` session with an `admin` session.
+   */
+  async completeSetup(req: Request, session: AdminSession): Promise<Response> {
+    if (session.scope !== "setup_only" || !this.setupRequired) {
+      return fail(409, "管理员账户已完成设置。", "SETUP_ALREADY_COMPLETED");
+    }
+    const body = await readJson(req);
+    const username = field(body, "username") ?? DEFAULT_ADMIN_USERNAME;
+    if (!USERNAME_RE.test(username)) {
+      return fail(400, "用户名只能包含字母、数字和 . _ @ -，最长 64 个字符。", "INVALID_USERNAME");
+    }
+    const password = field(body, "password");
+    const problem = passwordProblem(password);
+    if (problem) return fail(400, problem, "WEAK_PASSWORD");
+
+    const totpCode = field(body, "totpCode");
+    let enrolment: ReturnType<AdminAuth["enrolTotp"]> | undefined;
+    if (totpCode !== undefined) {
+      const confirmed = this.confirmPendingTotp(session, totpCode);
+      if (confirmed instanceof Response) return confirmed;
+      enrolment = this.enrolTotp(confirmed.secret);
+    }
+    const passwordHash = await hashPassword(password!);
+    registerSecret(passwordHash);
+    // The setup may have been finished by another tab while the hash was computed.
+    if (!this.setupRequired) return fail(409, "管理员账户已完成设置。", "SETUP_ALREADY_COMPLETED");
+    this.deps.adminAuth.update({
+      username,
+      passwordHash,
+      bootstrapTokenHash: null,
+      mustSetup: false,
+      totpSecretEnc: enrolment?.totpSecretEnc ?? null,
+      totpEnabled: Boolean(enrolment),
+      recoveryCodeHashes: enrolment?.recoveryCodeHashes ?? [],
+    });
+    this.pendingTotp.delete(session.nonce);
+    // Every setup session (this one included) ends here; the caller gets a fresh admin session.
+    this.deps.adminSessions.revokeAll();
+    return this.startSession(req, "admin", {
+      ok: true,
+      username,
+      totpEnabled: Boolean(enrolment),
+      ...(enrolment ? { recoveryCodes: enrolment.recoveryCodes } : {}),
+    });
+  }
+
+  async changePassword(req: Request, session: AdminSession, ip: string): Promise<Response> {
+    const retry = this.attempts.retryAfter(ip, Date.now());
+    if (retry) return fail(429, "尝试次数过多，请稍后再试。", "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
+    const body = await readJson(req);
+    const account = this.deps.adminAuth.get();
+    const current = field(body, "currentPassword");
+    if (!account?.passwordHash || !current || !(await verifyPassword(current, account.passwordHash))) {
+      this.attempts.fail(ip, Date.now());
+      return fail(401, "当前密码不正确。", "INVALID_CREDENTIALS");
+    }
+    const next = field(body, "newPassword");
+    const problem = passwordProblem(next);
+    if (problem) return fail(400, problem, "WEAK_PASSWORD");
+    const passwordHash = await hashPassword(next!);
+    registerSecret(passwordHash);
+    this.deps.adminAuth.update({ passwordHash });
+    const signedOut = this.deps.adminSessions.revokeAll(session.nonce);
+    return Response.json({ ok: true, otherSessionsSignedOut: signedOut });
+  }
+
+  async totpEnable(req: Request, session: AdminSession): Promise<Response> {
+    const account = this.deps.adminAuth.get();
+    if (!account || account.totpEnabled) return fail(409, "验证器已启用。", "TOTP_ALREADY_ENABLED");
+    const body = await readJson(req);
+    const confirmed = this.confirmPendingTotp(session, field(body, "code") ?? field(body, "totpCode"));
+    if (confirmed instanceof Response) return confirmed;
+    const enrolment = this.enrolTotp(confirmed.secret);
+    this.deps.adminAuth.update({
+      totpSecretEnc: enrolment.totpSecretEnc,
+      totpEnabled: true,
+      recoveryCodeHashes: enrolment.recoveryCodeHashes,
+    });
+    this.pendingTotp.delete(session.nonce);
+    return Response.json({ ok: true, totpEnabled: true, recoveryCodes: enrolment.recoveryCodes });
+  }
+
+  /** Turning the second factor off needs the password and a current code or recovery code. */
+  async totpDisable(req: Request, _session: AdminSession, ip: string): Promise<Response> {
+    const retry = this.attempts.retryAfter(ip, Date.now());
+    if (retry) return fail(429, "尝试次数过多，请稍后再试。", "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
+    const account = this.deps.adminAuth.get();
+    if (!account?.totpEnabled) return fail(409, "验证器尚未启用。", "TOTP_NOT_ENABLED");
+    const body = await readJson(req);
+    const password = field(body, "password");
+    const code = field(body, "code") ?? field(body, "totp") ?? field(body, "recoveryCode");
+    const passwordOk = Boolean(password && account.passwordHash && (await verifyPassword(password, account.passwordHash)));
+    if (!passwordOk || !code || !this.checkSecondFactor(code)) {
+      this.attempts.fail(ip, Date.now());
+      return fail(401, "密码或验证码不正确。", "INVALID_CREDENTIALS");
+    }
+    this.deps.adminAuth.update({ totpSecretEnc: null, totpEnabled: false, recoveryCodeHashes: [] });
+    return Response.json({ ok: true, totpEnabled: false });
+  }
+
+  // ---- helpers ---------------------------------------------------------------
+
+  private sign(nonce: string): Buffer {
+    return createHmac("sha256", this.deps.keys.session).update(`tgseek-admin-session:${nonce}`).digest();
   }
 
   private cookie(req: Request, value: string, maxAge: number): string {

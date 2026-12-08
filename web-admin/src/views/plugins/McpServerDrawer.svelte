@@ -63,7 +63,7 @@
   const secretOptions = $derived.by((): Array<SelectOption<string>> => {
     const options: Array<SelectOption<string>> = [{ value: "", label: "不使用凭据", hint: "匿名连接远程服务" }];
     for (const secret of secrets) {
-      const granted = secret.allowedPlaybooks.includes("mcp:" + (id.trim() || "…"));
+      const granted = secret.allowedConsumers.includes("mcp:" + (id.trim() || "…"));
       options.push({ value: secret.name, label: secret.name, hint: granted ? "已授权给这个服务" : "需要在保险箱里授权给 mcp:" + (id.trim() || "<ID>") });
     }
     // A saved secret that the list no longer shows (deleted, or the vault is locked) stays selectable.
@@ -71,7 +71,7 @@
     return options;
   });
   const chosenSecret = $derived(secrets.find((secret) => secret.name === secretName));
-  const notGranted = $derived(!!chosenSecret && !!id.trim() && !chosenSecret.allowedPlaybooks.includes("mcp:" + id.trim()));
+  const notGranted = $derived(!!chosenSecret && !!id.trim() && !chosenSecret.allowedConsumers.includes("mcp:" + id.trim()));
 
   function toggleCapability(cap: Capability, on: boolean) {
     capabilities = on ? [...new Set([...capabilities, cap])] : capabilities.filter((item) => item !== cap);
@@ -158,7 +158,7 @@
     <div class="form-section">
       <span class="form-section-title">认证</span>
       {#if !vaultReady}
-        <Notice tone="warn">凭据保险箱未配置或无法读取。需要认证的服务请先在 .env 里设置 SECRET_ENCRYPTION_KEY 并添加凭据。</Notice>
+        <Notice tone="warn">凭据保险箱暂时不可用。需要认证的服务请先在“系统”里添加凭据。</Notice>
       {/if}
       <div class="form-grid">
         <Field label="保险箱凭据" span optional hint="凭据只在服务端发往这个地址，模型和后台都看不到明文。">

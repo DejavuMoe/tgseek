@@ -1,10 +1,8 @@
 import { statSync } from "node:fs";
 import { z } from "zod";
-import { PACK_NAME_RE } from "../bot/stickers";
-import { APP_REVISION, APP_VERSION, DEFAULT_STICKER_PACK, OPENCODE_GO_BASE_URLS, SLOT_DEFAULTS } from "../config";
+import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
-import type { StoredSticker } from "../db/repo/stickers";
-import { PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
+import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import { registerSecret } from "../logger";
 import { formatLocal } from "../util/time";
@@ -52,7 +50,7 @@ function fallbackView(ctx: ToolContext) {
 export const sysStatus = defineTool({
   name: "sys_status",
   description:
-    "查看运行状态：运行时间、内存、数据库规模、轮询状态、模型保底，以及最近 24 小时和 7 天的模型用量（Token 消耗/配额/「公粮」）。主人问「用量」「消耗」「配额」「公粮还剩多少」「状态怎么样」时用它。",
+    "查看运行状态：运行时间、内存、数据库规模、通道连接状态、模型保底，以及最近 24 小时和 7 天的模型用量（Token 消耗/配额/「公粮」）。主人问「用量」「消耗」「配额」「公粮还剩多少」「状态怎么样」时用它。",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
@@ -84,7 +82,7 @@ export const sysStatus = defineTool({
       llm: { slots: repos.providers.listSlots(), fallback },
       usage24h,
       usage7d,
-      polling: runtimeInfo?.isPolling() ?? null,
+      channels: runtimeInfo?.channels() ?? null,
     };
   },
 });
@@ -357,7 +355,7 @@ export const sysPersonaUpdate = defineTool({
 export const sysInspectChats = defineTool({
   name: "sys_inspect_chats",
   description:
-    "跨群只读巡检：不传 chat 时列出本鲸认识的所有群组/频道/私聊；传 chat（chat_id、@用户名、t.me 链接或名称）时返回该会话的配置、最近消息、记忆和授权。",
+    "跨群只读巡检：不传 chat 时列出本鲸认识的所有群组/频道/私聊；传 chat（chat_id、@用户名、作用域键或名称）时返回该会话的配置、最近消息、记忆和授权。",
   schema: z.object({
     chat: z.coerce.string().trim().min(1).max(200).optional().describe("要查看的会话"),
     messages: z.number().int().min(1).max(50).default(20).describe("抽样的最近消息条数"),
@@ -371,12 +369,13 @@ export const sysInspectChats = defineTool({
         count: chats.length,
         chats: chats.slice(0, 100).map((c) => ({
           chatId: c.chatId,
+          scopeKey: c.scopeKey,
           type: c.chatType,
           title: c.title,
           username: c.username ? `@${c.username}` : undefined,
           botIsMember: c.isMember,
           lastMessageAt: c.lastMessageAt ? formatLocal(c.lastMessageAt, timeZone) : null,
-          messagesStored: repos.messages.countByChat(c.chatId),
+          messagesStored: repos.messages.countByScope(c.scopeKey),
         })),
       };
     }
@@ -385,8 +384,8 @@ export const sysInspectChats = defineTool({
     return {
       config: { ...cfg, sessionUuid: undefined },
       scopeKey,
-      recentMessages: repos.messages.recent(cfg.chatId, args.messages).map((m) => ({
-        msgId: m.msgId,
+      recentMessages: repos.messages.recent(scopeKey, args.messages).map((m) => ({
+        msgId: m.messageId,
         at: formatLocal(m.createdAt, timeZone),
         from: m.senderName,
         senderId: m.senderId,
@@ -395,110 +394,6 @@ export const sysInspectChats = defineTool({
       memories: repos.memories.listRecent(scopeKey, 20).map((m) => ({ id: m.id, fact: m.fact })),
       acl: repos.acl.list(scopeKey),
     };
-  },
-});
-
-function stickerView(s: StoredSticker) {
-  return {
-    id: s.shortId,
-    emoji: s.emoji,
-    meaning: s.meaning || null,
-    enabled: s.enabled,
-    pack: s.packName,
-    fileUniqueId: s.fileUniqueId,
-  };
-}
-
-const MAX_LISTED_STICKERS = 200;
-
-export const sysStickerManage = defineTool({
-  name: "sys_sticker_manage",
-  description:
-    "管理本鲸贴纸库。action=sync：从 Telegram 同步贴纸包（默认 deepseek_whale_girl，已有语义不会被覆盖，并自动清理该包中已从 Telegram 移除的旧贴纸）；" +
-    "list：列出贴纸（unlabeledOnly=true 只看未标注语义的）；label：给贴纸绑定或修改语义（labels 数组，sticker 填编号如 s3 或 file_unique_id，meaning 传空字符串表示清除）；" +
-    "enable / disable：启用或停用 stickers 中列出的贴纸；delete：从本地库删除 stickers 中列出的贴纸（或仅传 packName 删除整个贴纸包）。主人发来或回复贴纸时，消息里会附带该贴纸的 file_unique_id。",
-  schema: z.object({
-    action: z.enum(["sync", "list", "label", "enable", "disable", "delete"]),
-    packName: z.string().regex(PACK_NAME_RE, "贴纸包名只能包含字母、数字和下划线").optional().describe("sync / list / delete 使用的贴纸包名"),
-    unlabeledOnly: z.boolean().default(false).describe("list 时只返回尚未标注语义的贴纸"),
-    labels: z
-      .array(
-        z.object({
-          sticker: z.string().trim().min(1).max(64).describe("贴纸编号（如 s3）或 file_unique_id"),
-          meaning: z.string().trim().max(40).describe("简短语义，如「捧碗讨白饭」；空字符串表示清除"),
-        }),
-      )
-      .min(1)
-      .max(60)
-      .optional()
-      .describe("label 时必填"),
-    stickers: z.array(z.string().trim().min(1).max(64)).min(1).max(200).optional().describe("enable / disable / delete 时使用：贴纸编号或 file_unique_id"),
-  }),
-  ...OWNER_DM,
-  async execute(args, ctx) {
-    const repo = ctx.services.repos.stickers;
-    switch (args.action) {
-      case "sync": {
-        try {
-          return { ok: true, ...(await ctx.services.stickers.syncStickerPack(args.packName ?? DEFAULT_STICKER_PACK)) };
-        } catch (err) {
-          const e = err as { description?: string; message?: string };
-          throw new ToolError(`同步贴纸包失败：${e.description ?? e.message ?? String(err)}`);
-        }
-      }
-      case "list": {
-        const all = repo.list({ unlabeledOnly: args.unlabeledOnly, packName: args.packName });
-        return {
-          total: all.length,
-          truncated: all.length > MAX_LISTED_STICKERS ? all.length - MAX_LISTED_STICKERS : undefined,
-          stickers: all.slice(0, MAX_LISTED_STICKERS).map(stickerView),
-        };
-      }
-      case "label": {
-        if (!args.labels) throw new ToolError("label 需要 labels 参数。");
-        const updated: ReturnType<typeof stickerView>[] = [];
-        const notFound: string[] = [];
-        for (const { sticker, meaning } of args.labels) {
-          const found = repo.resolve(sticker);
-          const saved = found ? repo.setMeaning(found.shortId, meaning) : null;
-          if (saved) updated.push(stickerView(saved));
-          else notFound.push(sticker);
-        }
-        return {
-          updated,
-          notFound: notFound.length ? notFound : undefined,
-          hint: notFound.length ? "找不到的贴纸可能还没同步：先用 action=sync 同步它所在的贴纸包。" : undefined,
-        };
-      }
-      case "enable":
-      case "disable": {
-        if (!args.stickers) throw new ToolError(`${args.action} 需要 stickers 参数。`);
-        const changed: string[] = [];
-        const notFound: string[] = [];
-        for (const ref of args.stickers) {
-          const found = repo.resolve(ref);
-          if (found) changed.push(repo.setEnabled(found.shortId, args.action === "enable")!.shortId);
-          else notFound.push(ref);
-        }
-        return { enabled: args.action === "enable", changed, notFound: notFound.length ? notFound : undefined };
-      }
-      case "delete": {
-        if (args.stickers?.length) {
-          const deleted: string[] = [];
-          const notFound: string[] = [];
-          for (const ref of args.stickers) {
-            const found = repo.resolve(ref);
-            if (found && repo.delete(found.shortId)) deleted.push(found.shortId);
-            else notFound.push(ref);
-          }
-          return { deleted, notFound: notFound.length ? notFound : undefined };
-        }
-        if (args.packName) {
-          return { pack: args.packName, deletedCount: repo.deletePack(args.packName) };
-        }
-        throw new ToolError("delete 需要 stickers 或 packName 参数。");
-      }
-    }
   },
 });
 
@@ -511,6 +406,5 @@ export const SYSTEM_TOOLS = [
   sysSlotAssign,
   sysFallbackManage,
   sysPersonaUpdate,
-  sysStickerManage,
   sysInspectChats,
 ];

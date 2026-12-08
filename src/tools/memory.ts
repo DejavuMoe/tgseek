@@ -1,28 +1,30 @@
 import { z } from "zod";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory } from "../db/repo/memories";
 import { formatLocal } from "../util/time";
-import { defineTool, ToolError, type ToolContext } from "./types";
+import { GLOBAL_SCOPE_KEY } from "../scope";
+import { platformOf } from "./resolve";
+import { ANONYMOUS_ADMIN_ACTOR, defineTool, idArg, ToolError, type ToolContext } from "./types";
 
 export const MAX_MEMORIES_PER_SCOPE = 2000;
 /** Pinned memories are injected into every prompt of the scope, so they are capped. */
 export const MAX_PINNED_PER_SCOPE = 5;
 /** Global (owner-wide) pinned memories are injected into every chat, so they get their own cap. */
 export const MAX_GLOBAL_PINNED = 10;
-export const GLOBAL_MEMORY_SCOPE = "global";
+export const GLOBAL_MEMORY_SCOPE = GLOBAL_SCOPE_KEY;
 const DAY_MS = 86_400_000;
 const GLOBAL_OWNER_ONLY = "只有主人可以管理全局记忆。";
 
 const CATEGORY_HELP = "类别：fact 事实（默认）、preference 偏好、rule 群规/约定、event 有时效的事件或计划";
 
 function view(ctx: ToolContext, m: Memory) {
-  const target = m.targetUserId ? ctx.services.repos.acl.getUser(m.targetUserId) : null;
+  const target = m.targetUserId ? ctx.services.repos.acl.getUser(platformOf(ctx), m.targetUserId) : null;
   const tz = ctx.services.timeZone;
   return {
     id: m.id,
     fact: m.fact,
     category: m.category,
     pinned: m.pinned || undefined,
-    about: m.targetUserId ? { tgId: m.targetUserId, name: target?.displayName } : undefined,
+    about: m.targetUserId ? { userId: m.targetUserId, name: target?.displayName } : undefined,
     expiresAt: m.expiresAt ? formatLocal(m.expiresAt, tz) : undefined,
     createdAt: formatLocal(m.createdAt, tz),
     updatedAt: m.updatedAt ? formatLocal(m.updatedAt, tz) : undefined,
@@ -47,7 +49,7 @@ function canManage(ctx: ToolContext): boolean {
     ctx.caller.isOwner ||
     ctx.caller.caps.has("mod") ||
     ctx.caller.caps.has("system") ||
-    (ctx.scope.type === "dm" && ctx.caller.id !== null && ctx.scope.key === `dm:${ctx.caller.id}`)
+    (ctx.scope.type === "dm" && ctx.caller.id !== null && ctx.scope.chatId === ctx.caller.id)
   );
 }
 
@@ -79,13 +81,13 @@ const ExpiresInDays = z.number().int().min(1).max(365);
 export const memorySave = defineTool({
   name: "memory_save",
   description:
-    "记住一条对之后聊天有用的长期事实：群梗、共识，或某位群友的称呼/偏好（传 aboutTgId）。只记良性信息，不记隐私或敏感数据。" +
+    "记住一条对之后聊天有用的长期事实：群梗、共识，或某位群友的称呼/偏好（传 aboutUserId）。只记良性信息，不记隐私或敏感数据。" +
     "category 默认 fact；只有群里明确定下的规矩、或有人明确要求「记成群规」时才用 rule，不要把闲聊里的说话风格、自己的感想擅自记成群规。" +
     "临时的计划/活动可设 expiresInDays 到期自动失效；pinned 置顶后每次对话都会带上（群里仅管理可置顶，每处最多 5 条）。" +
     "主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须传 scope: \"global\"（仅主人，默认置顶，最多 10 条；规则类传 category: \"rule\"）。",
   schema: z.object({
     fact: z.string().trim().min(2).max(300).describe("要记住的事实，一句话，写清主语"),
-    aboutTgId: z.number().int().positive().optional().describe("若这条记忆是关于某位成员的，填其数字 tg_id"),
+    aboutUserId: idArg("aboutUserId").optional().describe("若这条记忆是关于某位成员的，填其平台 user_id"),
     category: Category.optional().describe(CATEGORY_HELP),
     pinned: z.boolean().optional().describe("置顶：每次对话都注入（群里仅管理可用）"),
     expiresInDays: ExpiresInDays.optional().describe("多少天后过期（1–365），适合临时活动或计划；不填则长期有效"),
@@ -107,9 +109,9 @@ export const memorySave = defineTool({
     if (pinned) assertPinRoom(ctx, scopeKey);
     const saved = repos.memories.save({
       scopeKey,
-      targetUserId: args.aboutTgId ?? null,
+      targetUserId: args.aboutUserId ?? null,
       fact: args.fact,
-      createdBy: ctx.caller.id ?? ctx.services.ownerId,
+      createdBy: ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR,
       category: args.category ?? "fact",
       pinned,
       expiresAt: args.expiresInDays ? Date.now() + args.expiresInDays * DAY_MS : null,
@@ -141,7 +143,7 @@ export const memoryList = defineTool({
   schema: z.object({
     category: Category.optional().describe(CATEGORY_HELP),
     pinnedOnly: z.boolean().optional().describe("只看置顶记忆"),
-    aboutTgId: z.number().int().positive().optional().describe("只看关于这位成员（数字 tg_id）的记忆"),
+    aboutUserId: idArg("aboutUserId").optional().describe("只看关于这位成员（平台 user_id）的记忆"),
     limit: z.number().int().min(1).max(30).default(15),
     scope: ScopeParam,
   }),
@@ -154,7 +156,7 @@ export const memoryList = defineTool({
     const list = memories.listFiltered(scopeKey, {
       category: args.category,
       pinnedOnly: args.pinnedOnly,
-      targetUserId: args.aboutTgId,
+      targetUserId: args.aboutUserId,
       limit: args.limit,
     });
     return {

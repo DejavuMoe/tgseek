@@ -7,94 +7,174 @@ interface Migration {
 }
 
 /**
- * v1 creates every table the three phases need (§4.2), so later phases only
- * activate code paths and never require a destructive migration.
+ * v1 is the clean-slate multi-channel schema of tgseek v0.4.0. Nothing here is
+ * tied to one chat platform: conversations are addressed by `scope_key`
+ * (`<instanceId>:<chat|channel|dm>:<chatId>` or `global`) and every platform
+ * id (user, chat, message, thread) is TEXT.
+ *
+ * Databases of v0.3.x (`bot.sqlite`) are not upgraded; v0.4.0 starts from an
+ * empty `tgseek.sqlite`.
  */
 const V1_INIT = `
-CREATE TABLE IF NOT EXISTS kv_settings (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL,
+-- Web Admin Console ---------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS admin_auth (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  username TEXT NOT NULL DEFAULT 'admin',
+  password_hash TEXT,
+  bootstrap_token_hash TEXT,
+  must_setup INTEGER NOT NULL DEFAULT 1,
+  totp_secret_enc TEXT,
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
+  recovery_codes_json TEXT NOT NULL DEFAULT '[]',
   updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  nonce TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  csrf TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
+
+-- Plugins and channels ------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS installed_plugins (
+  id TEXT PRIMARY KEY,
+  version TEXT NOT NULL,
+  schema_version INTEGER NOT NULL DEFAULT 2,
+  kind TEXT NOT NULL,
+  risk TEXT NOT NULL,
+  source_id TEXT,
+  sha256 TEXT NOT NULL,
+  bundle_path TEXT,
+  manifest_json TEXT NOT NULL,
+  permissions_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  installed_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plugin_kv (
+  plugin_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL DEFAULT '',
+  key TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, scope_key, key)
+);
+
+CREATE TABLE IF NOT EXISTS channel_instances (
+  id TEXT PRIMARY KEY,
+  plugin_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  proxy_mode TEXT NOT NULL DEFAULT 'inherit',
+  status_json TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS owner_identities (
+  channel_instance_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  platform_user_id TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  verified_via TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (channel_instance_id, platform_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS pairing_codes (
+  code TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- People, conversations and permissions -------------------------------------
+
+CREATE TABLE IF NOT EXISTS known_users (
+  platform TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  username TEXT,
+  display_name TEXT NOT NULL,
+  is_bot INTEGER NOT NULL DEFAULT 0,
+  last_seen_scope TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (platform, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_known_users_username ON known_users(username COLLATE NOCASE);
+
 CREATE TABLE IF NOT EXISTS chat_configs (
-  chat_id INTEGER PRIMARY KEY,
+  scope_key TEXT PRIMARY KEY,
+  channel_instance_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
   chat_type TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
+  username TEXT,
+  is_member INTEGER NOT NULL DEFAULT 1,
   session_uuid TEXT NOT NULL,
-  verify_enabled INTEGER NOT NULL DEFAULT 1,
-  verify_timeout_sec INTEGER NOT NULL DEFAULT 120,
-  wake_keywords_json TEXT NOT NULL DEFAULT '[]',
-  random_reply_prob REAL NOT NULL DEFAULT 0.0,
-  random_cooldown_sec INTEGER NOT NULL DEFAULT 300,
-  quiet_hours_json TEXT NOT NULL DEFAULT '{"enabled":false,"start":"01:00","end":"08:00"}',
+  verify_config_json TEXT NOT NULL DEFAULT '{}',
+  persona_override_json TEXT,
+  wake_config_json TEXT NOT NULL DEFAULT '{}',
+  quiet_hours_json TEXT NOT NULL DEFAULT '{}',
   last_message_at INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS providers (
-  id TEXT PRIMARY KEY,
-  protocol TEXT NOT NULL,
-  base_url TEXT NOT NULL,
-  api_key TEXT NOT NULL,
-  extra_headers_json TEXT NOT NULL DEFAULT '{}',
-  enabled INTEGER NOT NULL DEFAULT 1,
-  updated_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS model_slots (
-  slot TEXT PRIMARY KEY,
-  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
-  model_id TEXT NOT NULL,
-  temperature REAL NOT NULL DEFAULT 0.7,
-  max_tokens INTEGER NOT NULL DEFAULT 4096,
-  timeout_ms INTEGER NOT NULL DEFAULT 45000,
-  updated_at INTEGER NOT NULL
-);
+CREATE INDEX IF NOT EXISTS idx_chat_configs_instance ON chat_configs(channel_instance_id, chat_id);
+CREATE INDEX IF NOT EXISTS idx_chat_configs_username ON chat_configs(username COLLATE NOCASE);
 
 CREATE TABLE IF NOT EXISTS acl_rules (
   scope_key TEXT NOT NULL,
   subject_type TEXT NOT NULL,
   subject_id TEXT NOT NULL,
   capabilities_json TEXT NOT NULL,
-  granted_by INTEGER NOT NULL,
+  granted_by TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (scope_key, subject_type, subject_id)
 );
 
-CREATE TABLE IF NOT EXISTS known_users (
-  tg_id INTEGER PRIMARY KEY,
-  username TEXT,
-  display_name TEXT NOT NULL,
-  is_bot INTEGER NOT NULL DEFAULT 0,
-  last_seen_chat_id INTEGER,
-  updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_known_users_username ON known_users(username);
+-- Messages and memory -------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS messages (
-  chat_id INTEGER NOT NULL,
-  msg_id INTEGER NOT NULL,
-  sender_id INTEGER,
+  scope_key TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '',
+  sender_id TEXT,
   sender_name TEXT NOT NULL DEFAULT '',
-  reply_to_msg_id INTEGER,
+  reply_to_id TEXT,
   kind TEXT NOT NULL,
   content TEXT NOT NULL,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL,
-  PRIMARY KEY (chat_id, msg_id)
+  PRIMARY KEY (scope_key, message_id)
 );
-CREATE INDEX IF NOT EXISTS idx_messages_chat_time ON messages(chat_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_messages_sender_time ON messages(chat_id, sender_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_scope_time ON messages(scope_key, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_scope_thread_time ON messages(scope_key, thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_scope_sender_time ON messages(scope_key, sender_id, created_at);
 
 CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   scope_key TEXT NOT NULL,
-  target_user_id INTEGER,
+  target_user_id TEXT,
   fact TEXT NOT NULL,
-  created_by INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  category TEXT NOT NULL DEFAULT 'fact',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  supersedes_id INTEGER,
+  consolidated_at INTEGER,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope_key, target_user_id);
+CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned ON memories(scope_key, pinned, id DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
   scope_key UNINDEXED,
@@ -115,75 +195,75 @@ CREATE TRIGGER IF NOT EXISTS trg_memories_au AFTER UPDATE ON memories BEGIN
   INSERT INTO memories_fts(rowid, scope_key, fact) VALUES (new.id, new.scope_key, new.fact);
 END;
 
-CREATE TABLE IF NOT EXISTS pending_verifications (
-  chat_id INTEGER NOT NULL,
-  user_id INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS chat_summaries (
+  scope_key TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  last_msg_id TEXT NOT NULL DEFAULT '',
+  msg_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (scope_key, thread_id)
+);
+
+CREATE TABLE IF NOT EXISTS consolidation_runs (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
   mode TEXT NOT NULL,
-  prompt_chat_id INTEGER NOT NULL,
-  prompt_msg_id INTEGER NOT NULL,
+  scope_key TEXT,
+  status TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  report_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pending_verifications (
+  scope_key TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  prompt_ref_json TEXT NOT NULL DEFAULT '{}',
   correct_idx INTEGER NOT NULL,
   attempts_left INTEGER NOT NULL DEFAULT 2,
   expires_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
-  PRIMARY KEY (chat_id, user_id)
+  PRIMARY KEY (scope_key, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_verifications_expires ON pending_verifications(expires_at);
 
-CREATE TABLE IF NOT EXISTS scheduled_jobs (
-  id TEXT PRIMARY KEY,
-  scope_key TEXT NOT NULL,
-  job_kind TEXT NOT NULL,
-  cron_expr TEXT,
-  run_at INTEGER,
-  instruction_prompt TEXT NOT NULL,
-  allowed_tools_json TEXT NOT NULL,
-  target_chat_id INTEGER NOT NULL,
-  enabled INTEGER NOT NULL DEFAULT 1,
-  last_run_at INTEGER,
-  last_error TEXT,
-  created_by INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
-);
-`;
+-- LLM gateway ---------------------------------------------------------------
 
-/** v2: the whale sticker index (short ids the model can reference in replies). */
-const V2_STICKERS = `
-CREATE TABLE IF NOT EXISTS stickers (
-  short_id TEXT PRIMARY KEY,
-  file_unique_id TEXT NOT NULL UNIQUE,
-  file_id TEXT NOT NULL,
-  pack_name TEXT NOT NULL,
-  emoji TEXT NOT NULL DEFAULT '',
-  meaning TEXT NOT NULL DEFAULT '',
+CREATE TABLE IF NOT EXISTS providers (
+  id TEXT PRIMARY KEY,
+  protocol TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  api_key TEXT NOT NULL,
+  extra_headers_json TEXT NOT NULL DEFAULT '{}',
   enabled INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL
 );
-`;
 
-/**
- * v3 (Phase 2/3): structured job parameters, run state (dedupe sets, curfew
- * snapshots) and a consecutive-failure counter. Additive only.
- */
-const V3_JOB_STATE = `
-ALTER TABLE scheduled_jobs ADD COLUMN title TEXT NOT NULL DEFAULT '';
-ALTER TABLE scheduled_jobs ADD COLUMN params_json TEXT NOT NULL DEFAULT '{}';
-ALTER TABLE scheduled_jobs ADD COLUMN state_json TEXT NOT NULL DEFAULT '{}';
-ALTER TABLE scheduled_jobs ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX IF NOT EXISTS idx_jobs_scope ON scheduled_jobs(scope_key, enabled);
-`;
+CREATE TABLE IF NOT EXISTS provider_models (
+  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  model_id TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  protocol TEXT,
+  base_url TEXT,
+  supports_vision INTEGER,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (provider_id, model_id)
+);
+CREATE INDEX IF NOT EXISTS idx_provider_models_provider ON provider_models(provider_id, enabled, model_id);
 
-/**
- * v0.1.1: public @username of groups/channels (target resolution, forward
- * sources) and whether the bot is still in the chat. Rows known only from a
- * forwarded message or a lookup start with is_member = 0.
- */
-const V4_CHAT_IDENTITY = `
-ALTER TABLE chat_configs ADD COLUMN username TEXT;
-ALTER TABLE chat_configs ADD COLUMN is_member INTEGER NOT NULL DEFAULT 1;
-CREATE INDEX IF NOT EXISTS idx_chat_configs_username ON chat_configs(username COLLATE NOCASE);
-`;
+CREATE TABLE IF NOT EXISTS model_slots (
+  slot TEXT PRIMARY KEY,
+  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE RESTRICT,
+  model_id TEXT NOT NULL,
+  temperature REAL NOT NULL DEFAULT 0.7,
+  max_tokens INTEGER NOT NULL DEFAULT 4096,
+  timeout_ms INTEGER NOT NULL DEFAULT 45000,
+  updated_at INTEGER NOT NULL
+);
 
-const V5_USAGE_EVENTS = `
 CREATE TABLE IF NOT EXISTS usage_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at INTEGER NOT NULL,
@@ -198,35 +278,74 @@ CREATE TABLE IF NOT EXISTS usage_events (
   is_fallback INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_usage_events_time ON usage_events(created_at);
-`;
 
-/**
- * Smarter memory and forum-topic awareness (additive only):
- * - memories gain a category, a pin flag (always injected for the scope), an
- *   optional expiry (expired rows are excluded from recall) and an update time;
- * - messages gain the Telegram forum topic id so topics never mix histories.
- * The existing FTS5 update trigger keeps `memories_fts` in sync on edits.
- */
-const V6_SMART_MEMORY_AND_THREADS = `
-ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'fact';
-ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE memories ADD COLUMN expires_at INTEGER;
-ALTER TABLE memories ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE messages ADD COLUMN thread_id INTEGER;
-CREATE INDEX IF NOT EXISTS idx_memories_scope_pinned ON memories(scope_key, pinned, id DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_chat_thread_time ON messages(chat_id, thread_id, created_at);
-`;
+-- Secrets, skills and MCP ---------------------------------------------------
 
-const V7_TASK_ENGINE_V2 = `
 CREATE TABLE IF NOT EXISTS secrets (
   name TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
   iv TEXT NOT NULL,
   ciphertext TEXT NOT NULL,
   auth_tag TEXT NOT NULL,
-  allowed_playbooks_json TEXT NOT NULL DEFAULT '[]',
+  allowed_consumers_json TEXT NOT NULL DEFAULT '[]',
+  policy_json TEXT,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  source_url TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  scopes_json TEXT NOT NULL DEFAULT '["global"]',
+  content_md TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  transport TEXT NOT NULL,
+  command TEXT,
+  args_json TEXT NOT NULL DEFAULT '[]',
+  url TEXT,
+  env_secrets_json TEXT NOT NULL DEFAULT '{}',
+  headers_json TEXT NOT NULL DEFAULT '{}',
+  secret_name TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  capabilities_json TEXT NOT NULL DEFAULT '["chat"]',
+  scopes_json TEXT NOT NULL DEFAULT '["chat","dm"]',
+  owner_dm_only INTEGER NOT NULL DEFAULT 0,
+  allowed_write_tools_json TEXT NOT NULL DEFAULT '[]',
+  allowed_destructive_tools_json TEXT NOT NULL DEFAULT '[]',
+  proxy_mode TEXT NOT NULL DEFAULT 'inherit',
+  updated_at INTEGER NOT NULL
+);
+
+-- Scheduler and playbooks ---------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+  id TEXT PRIMARY KEY,
+  scope_key TEXT NOT NULL,
+  channel_instance_id TEXT NOT NULL DEFAULT '',
+  job_kind TEXT NOT NULL,
+  playbook_id TEXT,
+  title TEXT NOT NULL DEFAULT '',
+  cron_expr TEXT,
+  run_at INTEGER,
+  instruction_prompt TEXT NOT NULL DEFAULT '',
+  allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+  params_json TEXT NOT NULL DEFAULT '{}',
+  state_json TEXT NOT NULL DEFAULT '{}',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  last_run_at INTEGER,
+  last_error TEXT,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_scope ON scheduled_jobs(scope_key, enabled);
 
 CREATE TABLE IF NOT EXISTS task_states (
   job_id TEXT PRIMARY KEY REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
@@ -250,104 +369,26 @@ CREATE TABLE IF NOT EXISTS task_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_task_runs_job_time ON task_runs(job_id, started_at DESC);
 
-ALTER TABLE scheduled_jobs ADD COLUMN playbook_id TEXT;
-`;
-
-/**
- * v8 (Phase 6): tiered memory v3 (§12.4.1). `chat_summaries` holds the L1
- * rolling summary per conversation; `thread_id = 0` is the main chat (not
- * NULL, so the composite primary key stays deterministic). Memories gain the
- * L2 consolidation trail.
- */
-const V8_TIERED_MEMORY_V3 = `
-CREATE TABLE IF NOT EXISTS chat_summaries (
-  chat_id INTEGER NOT NULL,
-  thread_id INTEGER NOT NULL DEFAULT 0,
-  summary TEXT NOT NULL DEFAULT '',
-  last_msg_id INTEGER NOT NULL DEFAULT 0,
-  msg_count INTEGER NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (chat_id, thread_id)
-);
-ALTER TABLE memories ADD COLUMN supersedes_id INTEGER;
-ALTER TABLE memories ADD COLUMN consolidated_at INTEGER;
-`;
-
-/** v9 (Phase 6): per-plugin settings and inline-button action tokens that survive restarts. */
-const V9_PLUGIN_CONFIGS_AND_ACTIONS = `
-CREATE TABLE IF NOT EXISTS plugin_configs (
-  plugin_id TEXT PRIMARY KEY,
-  enabled INTEGER NOT NULL DEFAULT 1,
-  config_json TEXT NOT NULL DEFAULT '{}',
-  updated_at INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS action_tokens (
   token TEXT PRIMARY KEY,
   action_kind TEXT NOT NULL,
   scope_key TEXT NOT NULL,
   payload_json TEXT NOT NULL DEFAULT '{}',
-  created_by INTEGER NOT NULL,
+  created_by TEXT,
   expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_action_tokens_expires ON action_tokens(expires_at);
-`;
 
-/** v10: per-provider model catalog with optional protocol, base URL, and vision overrides. */
-const V10_PROVIDER_MODELS = `
-CREATE TABLE IF NOT EXISTS provider_models (
-  provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
-  model_id TEXT NOT NULL,
-  display_name TEXT NOT NULL DEFAULT '',
-  protocol TEXT,
-  base_url TEXT,
-  supports_vision INTEGER,
-  enabled INTEGER NOT NULL DEFAULT 1,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (provider_id, model_id)
-);
-CREATE INDEX IF NOT EXISTS idx_provider_models_provider ON provider_models(provider_id, enabled, model_id);
-`;
+-- Runtime settings ----------------------------------------------------------
 
-/** v11: key/value storage of extension plugins, namespaced by plugin and chat scope (§8.3). */
-const V11_PLUGIN_KV = `
-CREATE TABLE IF NOT EXISTS plugin_kv (
-  plugin_id TEXT NOT NULL,
-  scope_key TEXT NOT NULL DEFAULT '',
-  key TEXT NOT NULL,
-  value_json TEXT NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (plugin_id, scope_key, key)
+CREATE TABLE IF NOT EXISTS kv_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 `;
 
-const V12_VAULT_POLICY_AND_CONSOLIDATION = `
-ALTER TABLE secrets ADD COLUMN policy_json TEXT;
-CREATE TABLE IF NOT EXISTS consolidation_runs (
-  id TEXT PRIMARY KEY,
-  source TEXT NOT NULL,
-  mode TEXT NOT NULL,
-  scope_key TEXT,
-  status TEXT NOT NULL,
-  started_at INTEGER NOT NULL,
-  finished_at INTEGER,
-  report_json TEXT
-);
-`;
-
-export const MIGRATIONS: readonly Migration[] = [
-  { version: 1, name: "init", sql: V1_INIT },
-  { version: 2, name: "stickers", sql: V2_STICKERS },
-  { version: 3, name: "job-state", sql: V3_JOB_STATE },
-  { version: 4, name: "chat-identity", sql: V4_CHAT_IDENTITY },
-  { version: 5, name: "usage-events", sql: V5_USAGE_EVENTS },
-  { version: 6, name: "smart-memory-and-threads", sql: V6_SMART_MEMORY_AND_THREADS },
-  { version: 7, name: "task-engine-v2", sql: V7_TASK_ENGINE_V2 },
-  { version: 8, name: "tiered-memory-v3", sql: V8_TIERED_MEMORY_V3 },
-  { version: 9, name: "plugin-configs-and-actions", sql: V9_PLUGIN_CONFIGS_AND_ACTIONS },
-  { version: 10, name: "provider-models", sql: V10_PROVIDER_MODELS },
-  { version: 11, name: "plugin-kv", sql: V11_PLUGIN_KV },
-  { version: 12, name: "vault-policy-and-consolidation", sql: V12_VAULT_POLICY_AND_CONSOLIDATION },
-];
+export const MIGRATIONS: readonly Migration[] = [{ version: 1, name: "init", sql: V1_INIT }];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
 
@@ -359,6 +400,7 @@ export function currentSchemaVersion(db: Db): number {
 /**
  * Applies pending migrations in order, each inside its own transaction, and
  * records progress in `PRAGMA user_version`. Safe to call on every start.
+ * Later versions must stay additive and idempotent.
  */
 export function migrate(db: Db): { from: number; to: number } {
   const from = currentSchemaVersion(db);

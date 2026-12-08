@@ -5,7 +5,8 @@ import type { Capability, Scope } from "../scope";
 export interface ActionContext<T> {
   kind: string;
   scope: Scope;
-  fromId: number;
+  /** Platform user id of whoever pressed the button. */
+  fromId: string;
   payload: T;
 }
 
@@ -15,7 +16,8 @@ export interface ActionSpec<T> {
   kind: string;
   scopeKey: string;
   requiredCaps: readonly Capability[] | "owner";
-  allowedUserId?: number;
+  /** Only this user may press the button. */
+  allowedUserId?: string;
   payload: T;
   /**
    * In-memory handler (the token dies with the process). Leave it out for a
@@ -23,20 +25,20 @@ export interface ActionSpec<T> {
    * store has a repo) and survives restarts. The payload must be JSON-safe.
    */
   handler?: ActionHandler<T>;
-  /** Recorded on persisted tokens; defaults to `allowedUserId` or 0. */
-  createdBy?: number;
+  /** Recorded on persisted tokens; defaults to `allowedUserId`. */
+  createdBy?: string;
 }
 
 export interface ActionToken extends Omit<ActionSpec<unknown>, "handler" | "createdBy"> {
   expiresAt: number;
-  run: (scope: Scope, fromId: number) => void | Promise<void>;
+  run: (scope: Scope, fromId: string) => void | Promise<void>;
 }
 
 /** What a persisted token stores besides kind/scope (the table has a single payload column). */
 interface PersistedEnvelope {
   payload: unknown;
   requiredCaps: readonly Capability[] | "owner";
-  allowedUserId?: number;
+  allowedUserId?: string;
 }
 
 function isEnvelope(value: unknown): value is PersistedEnvelope {
@@ -98,7 +100,7 @@ export class ActionTokenStore {
         actionKind: kind,
         scopeKey,
         payload: envelope,
-        createdBy: spec.createdBy ?? allowedUserId ?? 0,
+        createdBy: spec.createdBy ?? allowedUserId ?? null,
         expiresAt,
       });
     }
@@ -142,7 +144,7 @@ export class ActionTokenStore {
     kind: string,
     scopeKey: string,
     requiredCaps: readonly Capability[] | "owner",
-    allowedUserId: number | undefined,
+    allowedUserId: string | undefined,
     payload: unknown,
     expiresAt: number,
     handler?: ActionHandler,

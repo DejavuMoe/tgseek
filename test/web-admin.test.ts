@@ -3,52 +3,63 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { ConsolidationCoordinator } from "../src/memory/consolidator";
-import { watchManager } from "./watch-fixture";
-import { loadConfig } from "../src/config";
+import { OwnerDirectory } from "../src/auth";
+import { OwnerPairing } from "../src/auth/pairing";
+import type { AppConfig } from "../src/config";
+import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";
+import { MarketplaceService, OFFICIAL_SOURCE } from "../src/declarative/marketplace";
+import { DeclarativeStore } from "../src/declarative/store";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
-import { PlaybookRegistry } from "../src/playbooks";
-import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
-import { webAdminPlugin } from "../src/plugins/web-admin";
-import { JobScheduler } from "../src/scheduler/jobs";
-import { TaskTracker } from "../src/util/tasks";
-import { SecretsVault } from "../src/secrets/vault";
 import { registerSecret } from "../src/logger";
 import { McpManager } from "../src/mcp/manager";
+import { ConsolidationCoordinator } from "../src/memory/consolidator";
+import { PlaybookRegistry } from "../src/playbooks";
+import { JobScheduler } from "../src/scheduler/jobs";
+import { ADMIN_ACTOR, scopeKeyOf } from "../src/scope";
+import { SecretsVault } from "../src/secrets/vault";
+import { RuntimeSettings } from "../src/settings";
 import { ToolExecutor } from "../src/tools/executor";
+import { TaskTracker } from "../src/util/tasks";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
-import { FakeLlm, freshRepos, OWNER_ID, silentLog } from "./helpers";
-import { ReadOnlyHttpClient } from "../src/connectors";
-import type { AppConfig } from "../src/config";
-import { DeclarativeStore } from "../src/declarative/store";
-import { MarketplaceService, OFFICIAL_SOURCE } from "../src/declarative/marketplace";
-import { matchesCategory } from "../web-admin/src/views/plugins/meta";
+import { maskProxyPassword } from "../src/web-admin/routes";
+import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
 import type { MarketplaceResponse } from "../web-admin/src/lib/types";
+import { matchesCategory } from "../web-admin/src/views/plugins/meta";
+import { FakeLlm, freshRepos, groupScope, INSTANCE, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
+import { watchManager } from "./watch-fixture";
 
 const sampleTemplate = {
   title: "Test", description: "Test", schemaVersion: 1, paramsSchema: z.object({}), stateSchema: z.object({}),
   collect: async () => ({ collected: {}, coverageGaps: [] }), render: () => ({ outcome: "skipped" as const, summary: "", nextState: {} }),
 };
 
-const AUTH = "test-admin-credential";
-const config = { bind: "127.0.0.1", port: 0, trustProxyBind: false, authToken: AUTH };
+const ADMIN = { username: "admin", password: "correct horse battery" };
+// Cheap Argon2id parameters: these tests exercise the console, not the cost of the hash.
+const PASSWORD_HASH = await Bun.password.hash(ADMIN.password, { algorithm: "argon2id", memoryCost: 64, timeCost: 1 });
+const config = { bind: "127.0.0.1", port: 0, trustProxyBind: false };
 const disposers: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   while (disposers.length) await disposers.pop()!();
 });
 
+/** A database whose admin account already finished the first-run setup. */
 function fixture(overrides: Partial<WebAdminDeps> = {}) {
   const repos = freshRepos();
   disposers.push(() => repos.db.close());
+  repos.adminAuth.beginSetup("unused");
+  repos.adminAuth.update({ username: ADMIN.username, passwordHash: PASSWORD_HASH, bootstrapTokenHash: null, mustSetup: false });
   const runs: string[] = [];
   const cleared: string[] = [];
   const playbooks = new PlaybookRegistry();
-  const secrets = new SecretsVault(repos.secrets, { encryptionKey: "test-vault-encryption-key" });
+  const secrets = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const deps: WebAdminDeps = {
-    repos, ownerId: OWNER_ID, secrets, playbooks,
-    runtimeInfo: { startedAt: Date.now() - 10_000, isPolling: () => true, heartbeatAt: async () => 123 },
+    repos, owners: new OwnerDirectory(repos.owners), secrets, playbooks,
+    runtimeInfo: {
+      startedAt: Date.now() - 10_000,
+      channels: () => ({ ok: true, running: 1, total: 1, channels: [{ instanceId: INSTANCE, platform: PLATFORM, running: true }] }),
+    },
     llm: {
       clearCooldown: (id) => { if (id) cleared.push(id); return 0; },
       cooldowns: () => [{ target: "gateway/chat", until: Date.now() + 10_000 }],
@@ -70,7 +81,8 @@ function fixture(overrides: Partial<WebAdminDeps> = {}) {
 }
 
 function serve(deps: WebAdminDeps, settings = config) {
-  const server = new WebAdminServer(settings, deps);
+  const { adminAuth, adminSessions } = deps.repos as Repos;
+  const server = new WebAdminServer(settings, deps, { adminAuth, adminSessions, keys: TEST_KEYS });
   server.start();
   disposers.push(() => server.stop());
   const base = "http://127.0.0.1:" + server.port;
@@ -92,8 +104,8 @@ function client(base: string) {
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   }
-  async function login(credential = AUTH, extra?: Record<string, string>) {
-    const response = await call("auth/login", "POST", { credential }, extra);
+  async function login(credentials: Record<string, string> = ADMIN, extra?: Record<string, string>) {
+    const response = await call("auth/login", "POST", credentials, extra);
     if (response.ok) {
       cookie = response.headers.get("set-cookie")!.split(";")[0]!;
       csrf = (await response.clone().json() as { csrfToken: string }).csrfToken;
@@ -103,29 +115,21 @@ function client(base: string) {
   return { call, login, get cookie() { return cookie; }, get csrf() { return csrf; } };
 }
 
-describe("web admin startup and authentication", () => {
-  test("admin environment configuration defaults and validates flags and ports", () => {
-    const env = { TG_BOT_TOKEN: "123456:" + "x".repeat(30), OWNER_TG_ID: "1" };
-    expect(loadConfig(env).allowDangerousPlugins).toBe(false);
-    expect(loadConfig({ ...env, TGSEEK_ALLOW_DANGEROUS_PLUGINS: "true" }).allowDangerousPlugins).toBe(true);
-    expect(() => loadConfig({ ...env, TGSEEK_ALLOW_DANGEROUS_PLUGINS: "invalid" })).toThrow("TGSEEK_ALLOW_DANGEROUS_PLUGINS");
-    expect(loadConfig(env).adminWeb).toEqual({
-      enabled: false, bind: "127.0.0.1", port: 8787, trustProxyBind: false,
-      authToken: undefined, passwordHash: undefined,
-    });
-    expect(loadConfig({ ...env, ADMIN_WEB_ENABLED: "true", ADMIN_WEB_TRUST_PROXY_BIND: "off", ADMIN_WEB_PORT: "0" }).adminWeb)
-      .toMatchObject({ enabled: true, trustProxyBind: false, port: 0 });
-    expect(() => loadConfig({ ...env, ADMIN_WEB_ENABLED: "maybe" })).toThrow("ADMIN_WEB_ENABLED");
-    expect(() => loadConfig({ ...env, ADMIN_WEB_PORT: "65536" })).toThrow("ADMIN_WEB_PORT");
-  });
+const chatOf = (chatId: string, title: string, chatType: "group" | "channel" | "private" = "group") =>
+  ({ instanceId: INSTANCE, platform: PLATFORM, chatId, chatType, title });
 
-  test("bind guardrails require a credential and explicit permission for non-loopback", async () => {
+describe("web admin startup and assets", () => {
+  test("a non-loopback bind needs explicit permission; the listener starts and stops cleanly", async () => {
     const { deps } = fixture();
     for (const host of ["127.0.0.1", "::1", "localhost"]) expect(isLoopbackBind(host)).toBe(true);
     for (const host of ["0.0.0.0", "::", "127.0.0.1.example.org", "192.168.0.2"]) expect(isLoopbackBind(host)).toBe(false);
-    expect(() => new WebAdminServer({ ...config, authToken: undefined }, deps).start()).toThrow(AdminConfigError);
-    expect(() => new WebAdminServer({ ...config, authToken: " " }, deps).start()).toThrow(AdminConfigError);
-    expect(() => new WebAdminServer({ ...config, bind: "0.0.0.0" }, deps).start()).toThrow("ADMIN_WEB_TRUST_PROXY_BIND=true");
+    const auth = { adminAuth: (deps.repos as Repos).adminAuth, adminSessions: (deps.repos as Repos).adminSessions, keys: TEST_KEYS };
+    expect(() => new WebAdminServer({ ...config, bind: "0.0.0.0" }, deps, auth).start()).toThrow(AdminConfigError);
+    expect(() => new WebAdminServer({ ...config, bind: "0.0.0.0" }, deps, auth).start()).toThrow("ADMIN_WEB_TRUST_PROXY_BIND=true");
+    const trusted = new WebAdminServer({ ...config, bind: "0.0.0.0", trustProxyBind: true }, deps, auth);
+    trusted.start();
+    expect(trusted.running).toBe(true);
+    await trusted.stop();
     const { server, base } = serve(deps);
     expect(server.port).toBeGreaterThan(0);
     expect((await fetch(base)).status).toBe(200);
@@ -137,7 +141,7 @@ describe("web admin startup and authentication", () => {
   test("assets are embedded and every response has the admin security headers", async () => {
     const { deps } = fixture();
     const { base } = serve(deps);
-    for (const [suffix, expected] of [["/", 200], ["/app.css", 200], ["/app.js", 200], ["/api/overview", 401], ["/missing", 404]] as const) {
+    for (const [suffix, expected] of [["/", 200], ["/app.css", 200], ["/app.js", 200], ["/api/healthz", 200], ["/api/overview", 401], ["/missing", 404]] as const) {
       const response = await fetch(base + suffix);
       expect(response.status).toBe(expected);
       expect(response.headers.get("content-security-policy")).toContain("script-src 'self'");
@@ -202,6 +206,8 @@ describe("web admin startup and authentication", () => {
     expect(bodies["/app.js"]).toContain("登录管理后台");
     expect(bodies["/app.js"]).toContain("模型分工");
     expect(bodies["/app.js"]).toContain("凭据保险箱");
+    // The first-run setup screens ship in the same bundle.
+    expect(bodies["/app.js"]).toContain("ADMIN_AUTH_TOKEN");
     // Strict CSP (style-src 'self'): no inline <style>, style attributes, or inline scripts.
     expect(bodies["/"]).not.toMatch(/<style|style=|<script>|<script(?![^>]*\bsrc=)[^>]*>/);
     expect(bodies["/app.js"]).not.toMatch(/style=|\.style\b|cssText|setAttribute\(\s*["'`]style/);
@@ -230,17 +236,22 @@ describe("web admin startup and authentication", () => {
     }
     expect(files).toBeGreaterThan(10);
   });
+});
 
+describe("web admin sessions", () => {
   test("login, signed session, CSRF, and logout revocation", async () => {
     const { deps } = fixture();
     const { base } = serve(deps);
     const browser = client(base);
-    expect(await (await browser.call("auth/me")).json()).toEqual({ authenticated: false });
-    const login = await browser.login(AUTH, { "x-forwarded-proto": "https" });
+    expect(await (await browser.call("auth/me")).json()).toEqual({ authenticated: false, setupRequired: false });
+    const login = await browser.login(ADMIN, { "x-forwarded-proto": "https" });
     const cookie = login.headers.get("set-cookie")!;
     expect(login.status).toBe(200);
     expect(cookie).toContain("HttpOnly; SameSite=Strict; Path=/; Max-Age=43200; Secure");
-    expect(await (await browser.call("auth/me")).json()).toEqual({ authenticated: true, csrfToken: browser.csrf });
+    expect(await (await browser.call("auth/me")).json()).toEqual({
+      authenticated: true, scope: "admin", csrfToken: browser.csrf, setupRequired: false,
+      username: ADMIN.username, totpEnabled: false, recoveryCodesLeft: 0,
+    });
     const [payload, signature] = browser.cookie.split(".");
     const tampered = payload + "." + (signature![0] === "A" ? "B" : "A") + signature!.slice(1);
     expect((await browser.call("overview", "GET", undefined, { cookie: tampered })).status).toBe(401);
@@ -256,15 +267,18 @@ describe("web admin startup and authentication", () => {
     expect((await otherSession.call("overview")).status).toBe(200);
   });
 
-  test("password hash alone grants access with the correct password", async () => {
+  test("wrong credentials are rejected without saying which part was wrong", async () => {
     const { deps } = fixture();
-    const passwordHash = await Bun.password.hash("test-passphrase", { algorithm: "bcrypt", cost: 4 });
-    const server = new WebAdminServer({ ...config, authToken: undefined, passwordHash }, deps);
-    server.start();
-    disposers.push(() => server.stop());
-    const browser = client("http://127.0.0.1:" + server.port);
-    expect((await browser.login("wrong")).status).toBe(401);
-    expect((await browser.login("test-passphrase")).status).toBe(200);
+    const browser = client(serve(deps).base);
+    const wrongUser = await browser.login({ username: "root", password: ADMIN.password });
+    const wrongPassword = await browser.login({ username: ADMIN.username, password: "not the password" });
+    expect(wrongUser.status).toBe(401);
+    expect(wrongPassword.status).toBe(401);
+    expect(await wrongUser.json()).toEqual(await wrongPassword.json());
+    expect((await browser.login({ username: ADMIN.username })).status).toBe(400);
+    // The setup token is worthless once the account exists.
+    expect((await browser.login({ token: "anything" })).status).toBe(400);
+    expect((await browser.login()).status).toBe(200);
   });
 
   test("the fifth failure locks the client even when forwarding headers vary", async () => {
@@ -272,25 +286,26 @@ describe("web admin startup and authentication", () => {
     const { base } = serve(deps);
     const browser = client(base);
     for (let n = 0; n < 5; n++) {
-      const response = await browser.login("wrong-" + n, { "x-forwarded-for": "192.0.2." + n });
+      const response = await browser.login({ username: ADMIN.username, password: "wrong-" + n }, { "x-forwarded-for": "192.0.2." + n });
       expect(response.status).toBe(n < 4 ? 401 : 429);
     }
     const locked = await browser.login();
     expect(locked.status).toBe(429);
     expect(Number(locked.headers.get("retry-after"))).toBeGreaterThan(890);
-    expect(await locked.json()).toMatchObject({ retryAfterSec: expect.any(Number) });
+    expect(await locked.json()).toMatchObject({ retryAfterSec: expect.any(Number), code: "TOO_MANY_ATTEMPTS" });
   });
 });
 
 describe("web admin management API", () => {
-  test("overview uses real counts and per-model usage", async () => {
+  test("overview uses real counts, channel health and per-model usage", async () => {
     const { deps, repos } = fixture();
     repos.usage.record({ slot: "chat", providerId: "gateway", modelId: "model", inputTokens: 45, outputTokens: 2, latencyMs: 310 });
     const browser = client(serve(deps).base);
     await browser.login();
     const data = await (await browser.call("overview")).json();
     expect(data).toMatchObject({
-      polling: true, heartbeatAt: 123, uptimeSec: expect.any(Number), counts: { memories: 0 },
+      uptimeSec: expect.any(Number), counts: { memories: 0, channels: 0, owners: 1 },
+      channels: { ok: true, running: 1, total: 1, channels: [{ instanceId: INSTANCE, running: true }] },
       usage24h: { calls: 1, inputTokens: 45 }, usage7d: { byModel: [{ providerId: "gateway", modelId: "model" }] },
       usageTrend: [{ tokens: 47, latencyMs: 310 }],
     });
@@ -337,15 +352,19 @@ describe("web admin management API", () => {
     const { deps, repos } = fixture();
     const browser = client(serve(deps).base);
     await browser.login();
+    const chat = groupScope("-10");
     expect(await (await browser.call("persona")).json()).toMatchObject({ persona: expect.any(String) });
     expect((await browser.call("persona", "PUT", { persona: "一只守时的鲸鱼" })).status).toBe(200);
     expect(await (await browser.call("persona")).json()).toEqual({ persona: "一只守时的鲸鱼" });
     const create = await browser.call("memories", "POST", { scopeKey: "global", fact: "全局规则", category: "rule", pinned: true });
     expect(create.status).toBe(201);
-    const { id } = await create.json() as { id: number };
-    expect((await browser.call("memories?scope=chat:-10", "POST", { fact: "群组偏好" })).status).toBe(201);
-    expect(await (await browser.call("memories?scope=chat:-10")).json()).toMatchObject({ memories: [{ fact: "群组偏好" }] });
-    expect((await browser.call("memories/" + id + "?scope=chat:-10", "DELETE")).status).toBe(404);
+    const { id, createdBy } = await create.json() as { id: number; createdBy: string };
+    expect(createdBy).toBe(ADMIN_ACTOR);
+    expect((await browser.call("memories?scope=" + chat, "POST", { fact: "群组偏好" })).status).toBe(201);
+    expect(await (await browser.call("memories?scope=" + chat)).json()).toMatchObject({ memories: [{ fact: "群组偏好" }] });
+    // A v0.3.x scope key (`chat:-10`) no longer names anything.
+    expect((await browser.call("memories?scope=chat:-10")).status).toBe(400);
+    expect((await browser.call("memories/" + id + "?scope=" + chat, "DELETE")).status).toBe(404);
     const expiresAt = Date.now() + 100_000;
     expect((await browser.call("memories/" + id + "?scope=global", "PATCH", { pinned: false, expiresAt })).status).toBe(200);
     expect(await (await browser.call("memories?scope=global")).json()).toMatchObject({
@@ -355,39 +374,40 @@ describe("web admin management API", () => {
     expect(repos.memories.get("global", id)).toBeNull();
   });
 
-  test("chat ACL and optional summaries can be read and edited", async () => {
+  test("chat ACL and rolling summaries can be read and edited", async () => {
     const { deps, repos } = fixture();
-    repos.settings.ensureChat(-10, "group", "测试群");
-    const summary = { chatId: -10, threadId: 3, summary: "旧摘要", lastMsgId: 15, msgCount: 12, updatedAt: 10 };
-    let removed = false;
-    deps.repos = { ...repos, summaries: {
-      list: () => removed ? [] : [summary],
-      get: (chatId, threadId) => !removed && chatId === -10 && threadId === 3 ? summary : null,
-      upsert: (next) => ({ ...next, updatedAt: 11 }),
-      delete: (chatId, threadId) => { if (chatId === -10 && threadId === 3 && !removed) { removed = true; return true; } return false; },
-    } };
+    const scopeKey = groupScope("-10");
+    repos.settings.ensureChat(chatOf("-10", "测试群"));
+    const stored = repos.summaries.upsert({ scopeKey, threadId: "3", summary: "旧摘要", lastMsgId: "15", msgCount: 12, updatedAt: 10 });
     const browser = client(serve(deps).base);
     await browser.login();
-    const acl = { scopeKey: "chat:-10", subject: "tg_admin", capabilities: ["chat"] };
+    const acl = { scopeKey, subject: "chat_admin", capabilities: ["chat"] };
     expect((await browser.call("acl", "PUT", acl)).status).toBe(200);
     expect(await (await browser.call("chats")).json()).toMatchObject({
-      chats: [{ title: "测试群", scopeKey: "chat:-10" }], acl: [{ capabilities: ["chat"], subjectId: "tg_admin" }],
+      chats: [{ title: "测试群", scopeKey, instanceId: INSTANCE, platform: PLATFORM, chatId: "-10", chatType: "group" }],
+      acl: [{ capabilities: ["chat"], subjectId: "chat_admin", grantedBy: ADMIN_ACTOR }],
     });
     expect((await browser.call("acl", "DELETE", acl)).status).toBe(200);
-    expect(await (await browser.call("summaries")).json()).toMatchObject({ editable: true, deletable: true, summaries: [summary] });
-    expect((await browser.call("summaries", "PUT", { ...summary, summary: "过期编辑", updatedAt: 9 })).status).toBe(409);
-    expect(await (await browser.call("summaries", "PUT", { ...summary, summary: "新摘要", lastMsgId: 0 })).json())
-      .toMatchObject({ summary: "新摘要", lastMsgId: 15, msgCount: 12, updatedAt: 11 });
-    expect((await browser.call("summaries", "DELETE", { chatId: -10, threadId: 3 })).status).toBe(200);
-    expect((await browser.call("summaries", "DELETE", { chatId: -10, threadId: 3 })).status).toBe(404);
+    // A user rule in the global scope has to say which channel instance the id belongs to.
+    expect((await browser.call("acl", "PUT", { scopeKey: "global", subject: "7", capabilities: ["chat"] })).status).toBe(400);
+    expect(await (await browser.call("acl", "PUT", { scopeKey: "global", subject: "7", instanceId: INSTANCE, capabilities: ["chat"] })).json())
+      .toMatchObject({ subjectType: "user", subjectId: `${INSTANCE}:7` });
+
+    expect(await (await browser.call("summaries")).json()).toMatchObject({ editable: true, deletable: true, summaries: [stored] });
+    const edit = { scopeKey, threadId: "3", summary: "新摘要" };
+    expect((await browser.call("summaries", "PUT", { ...edit, summary: "过期编辑", updatedAt: 9 })).status).toBe(409);
+    expect(await (await browser.call("summaries", "PUT", { ...edit, updatedAt: stored.updatedAt })).json())
+      .toMatchObject({ summary: "新摘要", lastMsgId: "15", msgCount: 12 });
+    expect((await browser.call("summaries", "DELETE", { scopeKey, threadId: "3" })).status).toBe(200);
+    expect((await browser.call("summaries", "DELETE", { scopeKey, threadId: "3" })).status).toBe(404);
   });
 
   test("jobs list, run, toggle, and expose history and reset persisted state", async () => {
     const { deps, repos, runs } = fixture();
     const now = Date.now();
     const job = repos.jobs.create({
-      title: "检测变化", scopeKey: "chat:-1", jobKind: "playbook", playbookId: "sample", cronExpr: null, runAt: now + 10_000,
-      instructionPrompt: "", allowedTools: [], params: {}, targetChatId: -1, createdBy: OWNER_ID,
+      title: "检测变化", scopeKey: groupScope("-1"), jobKind: "playbook", playbookId: "sample", cronExpr: null, runAt: now + 10_000,
+      instructionPrompt: "", allowedTools: [], params: {}, createdBy: OWNER_ID,
     });
     repos.taskStates.commitSuccess({
       jobId: job.id, playbookId: "sample", schemaVersion: 1, nextState: { count: 4 },
@@ -395,7 +415,7 @@ describe("web admin management API", () => {
     });
     const browser = client(serve(deps).base);
     await browser.login();
-    expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ id: job.id, title: "检测变化" }] });
+    expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ id: job.id, title: "检测变化", channelInstanceId: INSTANCE }] });
     const url = "jobs/" + job.id;
     expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ enabled: true, effectiveStatus: "blocked", blockedReason: "template_unavailable", nextRunAt: null }] });
     for (const body of [{}, { dryRun: true }]) expect((await browser.call(url + "/run", "POST", body)).status).toBe(409);
@@ -424,8 +444,8 @@ describe("web admin management API", () => {
       render: () => ({ outcome: "deliver", markdown: "报告", summary: "找到一条记录", nextState: { count: 1 } }),
     }, "demo-plugin");
     const job = repos.jobs.create({
-      title: "试跑", scopeKey: "chat:-1", jobKind: "playbook", playbookId: "demo", cronExpr: null, runAt: Date.now(),
-      instructionPrompt: "", allowedTools: [], params: {}, targetChatId: -1, createdBy: OWNER_ID,
+      title: "试跑", scopeKey: groupScope("-1"), jobKind: "playbook", playbookId: "demo", cronExpr: null, runAt: Date.now(),
+      instructionPrompt: "", allowedTools: [], params: {}, createdBy: OWNER_ID,
     });
     let delivered = 0;
     deps.playbooks = registry;
@@ -434,10 +454,10 @@ describe("web admin management API", () => {
       port: {
         sendRichMarkdown: async () => { delivered++; return []; },
         sendHtml: async () => { delivered++; return []; },
-        sendDocumentBuffer: async () => { delivered++; return 0; },
+        sendDocumentBuffer: async () => { delivered++; return ""; },
       },
       llm: new FakeLlm(() => ({ text: "hi" })), http: {} as ReadOnlyHttpClient,
-      timeZone: "UTC", ownerId: OWNER_ID, log: silentLog,
+      timeZone: "UTC", owners: deps.owners, log: silentLog,
     });
     const browser = client(serve(deps).base);
     await browser.login();
@@ -459,7 +479,8 @@ describe("web admin management API", () => {
     deps.timeZone = "UTC";
     const created: unknown[] = [];
     deps.jobs = { ...deps.jobs, create: (job) => { created.push(job); return repos.jobs.create(job); } };
-    repos.settings.ensureChat(-100123, "supergroup", "测试群");
+    const target = groupScope("-100123");
+    repos.settings.ensureChat(chatOf("-100123", "测试群"));
     const browser = client(serve(deps).base);
     await browser.login();
 
@@ -467,22 +488,25 @@ describe("web admin management API", () => {
     expect(before.playbooks[0]).toMatchObject({ id: GITHUB_SECURITY_WATCH_ID, pluginId: "github-watch", registered: true, ready: true, defaultCron: "0 9 * * *" });
     expect(before.playbooks[0]!.fields.find((f: { key: string }) => f.key === "checks").choices)
       .toEqual(["issues-prs", "dependabot", "code-scanning", "secret-scanning", "notifications"]);
-    const body = { playbookId: GITHUB_SECURITY_WATCH_ID, cron: "0 9 * * *", targetChatId: -100123, params: { owner: "octocat" } };
+    const body = { playbookId: GITHUB_SECURITY_WATCH_ID, cron: "0 9 * * *", targetScopeKey: target, params: { owner: "octocat" } };
     expect((await browser.call("jobs", "POST", body)).status).toBe(201);
 
-    deps.secrets.set({ name: "gh-ro", kind: "github_pat", value: "ghp_templateTestToken1234567890", allowedPlaybooks: ["plugin:github-watch"] });
+    deps.secrets.set({ name: "gh-ro", kind: "github_pat", value: "ghp_templateTestToken1234567890", allowedConsumers: ["plugin:github-watch"] });
     const after = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, any>> };
     expect(after.playbooks[0]).toMatchObject({ ready: true });
     expect(after.playbooks[0]!.secrets[0]).toMatchObject({ param: "secretName", candidates: ["gh-ro"] });
 
-    expect((await browser.call("jobs", "POST", { ...body, cron: "* * * * *", params: { owner: "octocat", secretName: "gh-ro" } })).status).toBe(400);
-    expect((await browser.call("jobs", "POST", { ...body, targetChatId: 42, params: { owner: "octocat", secretName: "gh-ro" } })).status).toBe(404);
-    const ok = await browser.call("jobs", "POST", { ...body, params: { owner: "octocat", secretName: "gh-ro" } });
+    const withSecret = { owner: "octocat", secretName: "gh-ro" };
+    expect((await browser.call("jobs", "POST", { ...body, cron: "* * * * *", params: withSecret })).status).toBe(400);
+    expect((await browser.call("jobs", "POST", { ...body, targetScopeKey: groupScope("42"), params: withSecret })).status).toBe(404);
+    expect((await browser.call("jobs", "POST", { ...body, targetScopeKey: "global", params: withSecret })).status).toBe(400);
+    const ok = await browser.call("jobs", "POST", { ...body, params: withSecret });
     expect(ok.status).toBe(201);
     const job = (await ok.json()) as { id: string };
+    // Jobs made in the console belong to the console itself, which counts as an owner everywhere.
     expect(repos.jobs.get(job.id)).toMatchObject({
-      jobKind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, scopeKey: "chat:-100123", targetChatId: -100123,
-      createdBy: OWNER_ID, cronExpr: "0 9 * * *", params: { owner: "octocat", secretName: "gh-ro" },
+      jobKind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, scopeKey: target, channelInstanceId: INSTANCE,
+      createdBy: ADMIN_ACTOR, cronExpr: "0 9 * * *", params: withSecret,
     });
     expect(created).toHaveLength(2);
     const beforePatch = repos.jobs.get(job.id)!;
@@ -495,8 +519,9 @@ describe("web admin management API", () => {
     expect(afterPatch.params.secretName).toBeUndefined();
     expect({ ...afterPatch, params: beforePatch.params }).toEqual(beforePatch);
     expect(repos.taskStates.listRuns(job.id)).toEqual(history);
-    const delegated = repos.jobs.create({ ...beforePatch, createdBy: 7 });
-    expect((await browser.call("jobs/" + delegated.id, "PATCH", { params: { owner: "octocat", secretName: "gh-ro" } })).status).toBe(400);
+    // A job created by an ordinary member can never be given a vault secret, not even from the console.
+    const delegated = repos.jobs.create({ ...beforePatch, createdBy: "7" });
+    expect((await browser.call("jobs/" + delegated.id, "PATCH", { params: withSecret })).status).toBe(400);
     expect((await browser.call("jobs/" + job.id, "PATCH", { params: { owner: "octocat", checks: ["other"] } })).status).toBe(400);
   });
 
@@ -505,7 +530,7 @@ describe("web admin management API", () => {
     const browser = client(serve(deps).base);
     await browser.login();
     const value = "my-private-vault-secret";
-    const metadata = { name: "example-key", kind: "bearer", allowedPlaybooks: ["sample"] };
+    const metadata = { name: "example-key", kind: "bearer", allowedConsumers: ["template:sample"] };
     const created = await browser.call("secrets", "POST", { ...metadata, value });
     expect(created.status).toBe(201);
     expect(await created.json()).toEqual({ ...metadata, updatedAt: expect.any(Number) });
@@ -515,13 +540,13 @@ describe("web admin management API", () => {
     const listed = await browser.call("secrets");
     expect(await listed.json()).toEqual({ configured: true, secrets: [{ ...metadata, updatedAt: expect.any(Number) }] });
     const changed = await browser.call("secrets", "POST", {
-      name: metadata.name, kind: "header_token", allowedPlaybooks: ["template:new-watch", "tool:lookup_item"],
+      name: metadata.name, kind: "header_token", allowedConsumers: ["template:new-watch", "tool:lookup_item"],
       description: "Read-only service key", headerHint: "X-Api-Key",
       bindings: [{ consumer: "template:new-watch", origin: "https://api.example.com", header: "X-Api-Key" }],
     });
     expect(changed.status).toBe(201);
     const newMeta = {
-      name: metadata.name, kind: "header_token", allowedPlaybooks: ["template:new-watch", "tool:lookup_item"],
+      name: metadata.name, kind: "header_token", allowedConsumers: ["template:new-watch", "tool:lookup_item"],
       description: "Read-only service key", headerHint: "X-Api-Key",
       bindings: [{ consumer: "template:new-watch", origin: "https://api.example.com", header: "X-Api-Key" }],
       updatedAt: expect.any(Number),
@@ -531,11 +556,20 @@ describe("web admin management API", () => {
     expect(unlockedVault.resolveForPlaybook(metadata.name, "new-watch", {
       url: "https://api.example.com/items", header: "X-Api-Key",
     }).value).toBe(value);
+    // A channel's credential is addressed to one channel instance.
+    expect((await browser.call("secrets", "POST", { name: "bot-token", kind: "bot_token", value: "channel-credential-1", allowedConsumers: ["channel:main"] })).status).toBe(201);
+    expect(unlockedVault.resolveForChannel("bot-token", "main").value).toBe("channel-credential-1");
+    expect(() => unlockedVault.resolveForChannel("bot-token", "other")).toThrow();
+    expect(() => unlockedVault.resolveForPlugin("bot-token", "main")).toThrow();
+    expect(unlockedVault.delete("bot-token")).toBe(true);
     expect((await browser.call("secrets", "POST", { name: "new-no-value", kind: "api_key" })).status).toBe(400);
-    expect((await browser.call("secrets", "POST", { name: metadata.name, allowedPlaybooks: ["plugin:*"] })).status).toBe(400);
+    expect((await browser.call("secrets", "POST", { name: metadata.name, allowedConsumers: ["plugin:*"] })).status).toBe(400);
+    // The v0.3.x field name is gone.
+    expect((await browser.call("secrets", "POST", { name: metadata.name, allowedPlaybooks: ["sample"] })).status).toBe(400);
     expect((await browser.call("secrets", "POST", {
       name: metadata.name, bindings: [{ consumer: "tool:lookup_item", origin: "https://api.example.com/path" }],
     })).status).toBe(400);
+    // Without the master key the vault still lists metadata but refuses writes.
     deps.secrets = new SecretsVault(repos.secrets);
     expect(await (await browser.call("secrets")).json()).toEqual({ configured: false, secrets: [newMeta] });
     expect((await browser.call("secrets", "POST", { name: metadata.name, description: "locked" })).status).toBe(503);
@@ -546,7 +580,7 @@ describe("web admin management API", () => {
     expect(repos.secrets.get(metadata.name)).toBeNull();
   });
 
-  test("secret consumers include GitHub PAT guidance even without an encryption key", async () => {
+  test("secret consumers include GitHub PAT guidance even when the vault is locked", async () => {
     const { deps, repos } = fixture();
     const registry = new PlaybookRegistry();
     const manager = watchManager(repos, registry);
@@ -574,11 +608,67 @@ describe("web admin management API", () => {
       } },
     });
   });
+
+  test("runtime settings replace the old environment variables and never return the proxy password", async () => {
+    const { deps, repos } = fixture();
+    const runtimeSettings = deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    const browser = client(serve(deps).base);
+    expect((await browser.call("settings")).status).toBe(401);
+    await browser.login();
+    expect(await (await browser.call("settings")).json()).toEqual({ settings: {
+      logLevel: "info", rateLimitChatPerMin: 20, rateLimitUserPerMin: 8, webProxy: null, webDirectAccess: "owner",
+      sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false,
+    } });
+    const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
+    const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
+    expect(saved.status).toBe(200);
+    const text = await saved.text();
+    expect(text).not.toContain("proxy-pass-123");
+    expect(JSON.parse(text).settings).toMatchObject({ webProxy: "socks5h://relay:***@10.0.0.2:1080", rateLimitChatPerMin: 0 });
+    expect(runtimeSettings.values.webProxy).toBe(proxy);
+    // Saving the form again sends the masked URL back: the stored password survives.
+    expect((await browser.call("settings", "PUT", { webProxy: "socks5h://relay:***@10.0.0.2:1080", logLevel: "debug" })).status).toBe(200);
+    expect(runtimeSettings.values).toMatchObject({ webProxy: proxy, logLevel: "debug", sensitiveValues: ["vps.example.org"] });
+    // A second instance reads the same document back from the database.
+    expect(new RuntimeSettings(repos.settings).values).toEqual(runtimeSettings.values);
+    for (const bad of [{ webProxy: "ftp://x" }, { logLevel: "loud" }, { rateLimitUserPerMin: -1 }, { unknown: true }]) {
+      expect((await browser.call("settings", "PUT", bad)).status).toBe(400);
+    }
+    expect((await browser.call("settings", "PUT", { webProxy: null })).status).toBe(200);
+    expect(runtimeSettings.values.webProxy).toBeNull();
+    expect(maskProxyPassword("http://user@host:8080")).toBe("http://user@host:8080");
+    expect(maskProxyPassword(null)).toBeNull();
+  });
+
+  test("channels, owner identities and pairing codes", async () => {
+    const { deps, repos } = fixture();
+    const pairing = deps.pairing = new OwnerPairing(repos.pairingCodes, repos.owners);
+    repos.channels.create({ id: "main", platform: PLATFORM, pluginId: "channel-fake", name: "Main", enabled: true, config: { mode: "polling" } });
+    const browser = client(serve(deps).base);
+    expect((await browser.call("channels")).status).toBe(401);
+    await browser.login();
+    expect(await (await browser.call("channels")).json()).toMatchObject({
+      channels: [{ id: "main", platform: PLATFORM, enabled: true, config: { mode: "polling" }, health: { instanceId: "main", running: true } }],
+      owners: [{ channelInstanceId: INSTANCE, platformUserId: OWNER_ID }],
+    });
+    const issued = await browser.call("owners/pairing-code", "POST");
+    expect(issued.status).toBe(201);
+    const { code, expiresAt } = await issued.json() as { code: string; expiresAt: number };
+    expect(expiresAt).toBeGreaterThan(Date.now());
+    // The code makes whoever sends it to the bot in a direct chat an owner of that channel instance.
+    expect(pairing.redeem({ instanceId: "main", platform: PLATFORM, userId: "4242", displayName: "Second" }, code)).toBe("paired");
+    expect(pairing.redeem({ instanceId: "main", platform: PLATFORM, userId: "4343", displayName: "Third" }, code)).toBe("invalid");
+    expect(deps.owners.isOwner("main", "4242")).toBe(true);
+    expect((await (await browser.call("owners")).json() as { owners: unknown[] }).owners).toHaveLength(2);
+    expect((await browser.call("owners/main/4242", "DELETE")).status).toBe(200);
+    expect((await browser.call("owners/main/4242", "DELETE")).status).toBe(404);
+    expect(deps.owners.isOwner("main", "4242")).toBe(false);
+  });
 });
 
 test("MCP REST routes manage persisted configuration and expose Vault consumer metadata", async () => {
   const { deps, repos } = fixture();
-  const vault = new SecretsVault(repos.secrets, { encryptionKey: "test-vault-encryption-key" });
+  const vault = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const executor = new ToolExecutor([], silentLog);
   deps.mcp = new McpManager(repos.settings, executor, { vault, allowDangerousPlugins: false, log: silentLog });
   disposers.push(() => deps.mcp!.close());
@@ -587,20 +677,20 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
   await browser.login();
   expect(await (await browser.call("mcp/servers")).json()).toEqual({ servers: [] });
   const path = "mcp/servers/sample";
-  const config = { id: "sample", url: "http://127.0.0.1:8788/mcp", name: "Example" };
-  const created = await browser.call("mcp/servers", "POST", config);
+  const server = { id: "sample", url: "http://127.0.0.1:8788/mcp", name: "Example" };
+  const created = await browser.call("mcp/servers", "POST", server);
   expect(created.status).toBe(201);
   expect(await created.json()).toEqual({ server: {
-    ...config, enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
+    ...server, enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
     capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true, allowedWriteTools: [], timeoutMs: 20_000,
     status: "disabled", lastSyncAt: null, lastError: null, tools: [],
   } });
-  expect((await browser.call("mcp/servers", "POST", config)).status).toBe(409);
+  expect((await browser.call("mcp/servers", "POST", server)).status).toBe(409);
   expect(await (await browser.call("secrets/consumers")).json()).toMatchObject({
     consumers: [{ id: "mcp:sample", type: "mcp", label: "Example", installed: true }],
   });
   const secret = await browser.call("secrets", "POST", {
-    name: "mcp-token", kind: "bearer_token", value: "mcp-test-secret", allowedPlaybooks: ["mcp:sample"],
+    name: "mcp-token", kind: "bearer_token", value: "mcp-test-secret", allowedConsumers: ["mcp:sample"],
   });
   expect(secret.status).toBe(201);
   expect(await secret.text()).not.toContain("mcp-test-secret");
@@ -613,47 +703,55 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
   expect((await browser.call(path + "/sync", "POST")).status).toBe(404);
 });
 
-function seedChat(repos: Repos, chatId: number, isMember = false) {
-  const scope = `chat:${chatId}`;
-  const userId = Math.abs(chatId) * 10;
-  repos.settings.rememberChat({ chatId, chatType: "supergroup", title: scope, username: null, isMember });
+function seedChat(repos: Repos, chatId: string, isMember = false) {
+  const scope = groupScope(chatId);
+  const userId = chatId.replace("-", "") + "0";
+  repos.settings.rememberChat({ ...chatOf(chatId, scope), username: null, isMember });
   repos.memories.save({ scopeKey: scope, fact: "purge searchable text", targetUserId: null, createdBy: OWNER_ID });
-  repos.acl.grant(scope, "role", "tg_admin", ["chat"], OWNER_ID);
-  repos.acl.upsertUser({ tgId: userId, username: null, displayName: "member", isBot: false, lastSeenChatId: chatId });
-  for (const threadId of [0, 3]) {
+  repos.acl.grant(scope, "role", "chat_admin", ["chat"], OWNER_ID);
+  repos.acl.upsertUser({ platform: PLATFORM, userId, username: null, displayName: "member", isBot: false, lastSeenScope: scope });
+  for (const threadId of ["", "3"]) {
+    const messageId = threadId === "" ? "1" : "4";
     repos.messages.upsert({
-      chatId, msgId: threadId + 1, senderId: userId, senderName: "member", kind: "text", content: "history",
-      replyToMsgId: null, createdAt: 1, threadId,
+      scopeKey: scope, messageId, senderId: userId, senderName: "member", kind: "text", content: "history",
+      replyToId: null, createdAt: 1, threadId,
     });
-    repos.summaries.upsert({ chatId, threadId, summary: "summary", lastMsgId: threadId + 1, msgCount: 1 });
+    repos.summaries.upsert({ scopeKey: scope, threadId, summary: "summary", lastMsgId: messageId, msgCount: 1 });
   }
   repos.verifications.put({
-    chatId, userId, mode: "member", promptChatId: chatId, promptMsgId: 1,
+    scopeKey: scope, userId, mode: "member", promptRef: { instanceId: INSTANCE, chatId, messageId: "1" },
     correctIdx: 0, attemptsLeft: 2, expiresAt: Date.now() + 60_000,
   });
   repos.pluginKv.set("ext-demo", scope, "item", "true");
   return { scope, userId };
 }
 
-const purgeJob = (scopeKey: string, targetChatId: number) => ({
-  title: "purge job", scopeKey, targetChatId, createdBy: OWNER_ID, jobKind: "digest" as const,
+const purgeJob = (scopeKey: string) => ({
+  title: "purge job", scopeKey, createdBy: OWNER_ID, jobKind: "digest" as const,
   cronExpr: "0 9 * * *", runAt: null, instructionPrompt: "", allowedTools: [], params: {},
 });
 
 describe("departed-chat purge API", () => {
   test("requires exact string confirmation and deletes only selected records for the exact scope", async () => {
     const { deps, repos } = fixture();
-    const { scope } = seedChat(repos, -10);
-    const neighbor = seedChat(repos, -100);
-    repos.memories.save({ scopeKey: "channel:-10", fact: "same number different scope", targetUserId: null, createdBy: OWNER_ID });
-    const disabled = repos.jobs.create(purgeJob(scope, -10));
+    const { scope } = seedChat(repos, "-10");
+    const neighbor = seedChat(repos, "-100");
+    // Same chat id, another scope type and another channel instance: neither is the purged conversation.
+    const sameIdChannel = scopeKeyOf(INSTANCE, "channel", "-10");
+    const sameIdElsewhere = groupScope("-10", "second");
+    for (const scopeKey of [sameIdChannel, sameIdElsewhere]) {
+      repos.memories.save({ scopeKey, fact: "same number different scope", targetUserId: null, createdBy: OWNER_ID });
+    }
+    const disabled = repos.jobs.create(purgeJob(scope));
     repos.jobs.setEnabled(disabled.id, false);
     const browser = client(serve(deps).base);
-    const route = "chats/-10/purge";
+    const route = `chats/${encodeURIComponent(scope)}/purge`;
     expect((await browser.call(route, "POST", { confirmChatId: "-10" })).status).toBe(401);
     await browser.login();
     expect((await browser.call(route, "POST", { confirmChatId: -10, memories: true })).status).toBe(400);
     expect((await browser.call(route, "POST", { confirmChatId: "-100", memories: true })).status).toBe(400);
+    expect((await browser.call("chats/-10/purge", "POST", { confirmChatId: "-10", memories: true })).status).toBe(400);
+    expect((await browser.call("chats/global/purge", "POST", { confirmChatId: "global", memories: true })).status).toBe(400);
     expect((await browser.call(route, "POST", { confirmChatId: "-10", memories: true }, { "x-csrf-token": "wrong" })).status).toBe(403);
     const response = await browser.call(route, "POST", { confirmChatId: "-10", memories: true, summaries: true });
     expect(response.status).toBe(200);
@@ -662,37 +760,39 @@ describe("departed-chat purge API", () => {
     });
     expect(repos.memories.search(scope, "searchable")).toHaveLength(0);
     expect(repos.memories.listRecent(neighbor.scope)).toHaveLength(1);
-    expect(repos.memories.listRecent("channel:-10")).toHaveLength(1);
-    expect(repos.summaries.get(-10, 3)).toBeNull();
-    expect(repos.summaries.get(-100, 3)).not.toBeNull();
-    expect(repos.messages.recent(-10, 5)).toHaveLength(2);
+    expect(repos.memories.listRecent(sameIdChannel)).toHaveLength(1);
+    expect(repos.memories.listRecent(sameIdElsewhere)).toHaveLength(1);
+    expect(repos.summaries.get(scope, "3")).toBeNull();
+    expect(repos.summaries.get(neighbor.scope, "3")).not.toBeNull();
+    expect(repos.messages.recent(scope, 5)).toHaveLength(2);
     expect(repos.acl.list(scope)).toHaveLength(1);
     expect(repos.jobs.get(disabled.id)).not.toBeNull();
-    expect(repos.settings.getChat(-10)).not.toBeNull();
+    expect(repos.settings.getChat(scope)).not.toBeNull();
   });
 
   test("live membership wins and failed probes require a departed stored record", async () => {
     const { deps, repos } = fixture();
-    const { scope } = seedChat(repos, -10);
-    const telegramUser = { id: 44, is_bot: true, first_name: "Bot" };
+    const { scope } = seedChat(repos, "-10");
     let live: "member" | "left" | undefined = "member";
-    const probes: number[][] = [];
-    deps.telegram = {
-      identity: { id: 44, name: "Bot", username: "bot" },
-      async getChatMember(chatId, userId) {
-        probes.push([chatId, userId]);
-        if (!live) throw new Error("offline");
-        return { status: live, user: telegramUser };
-      },
+    const probes: string[][] = [];
+    deps.port = {
+      identity: (instanceId) => (instanceId === INSTANCE ? { platform: PLATFORM, id: "44", name: "Bot", username: "bot" } : undefined),
+      directory: () => ({
+        async getMember(chatId, userId) {
+          probes.push([chatId, userId]);
+          if (!live) throw new Error("offline");
+          return { id: userId, name: "Bot", isBot: true, status: live };
+        },
+      }),
     };
     const browser = client(serve(deps).base);
     await browser.login();
-    const purge = () => browser.call("chats/-10/purge", "POST", { confirmChatId: "-10", memories: true });
+    const purge = () => browser.call(`chats/${encodeURIComponent(scope)}/purge`, "POST", { confirmChatId: "-10", memories: true });
     const liveConflict = await purge();
     expect(liveConflict.status).toBe(409);
     expect(await liveConflict.json()).toMatchObject({ code: "CHAT_STILL_MEMBER" });
     live = undefined;
-    repos.settings.setMembership(-10, true);
+    repos.settings.setMembership(scope, true);
     const storedConflict = await purge();
     expect(storedConflict.status).toBe(409);
     expect(await storedConflict.json()).toMatchObject({ code: "CHAT_STILL_MEMBER" });
@@ -700,35 +800,35 @@ describe("departed-chat purge API", () => {
     live = "left";
     expect((await purge()).status).toBe(200);
     expect(repos.memories.listRecent(scope)).toHaveLength(0);
-    repos.settings.setMembership(-10, false);
+    repos.settings.setMembership(scope, false);
     live = undefined;
     expect((await purge()).status).toBe(200);
-    expect(probes).toEqual(Array.from({ length: 4 }, () => [-10, 44]));
+    expect(probes).toEqual(Array.from({ length: 4 }, () => ["-10", "44"]));
   });
 
   test("job conflicts leave all selected data intact, including disabled jobs during chat removal", async () => {
     const { deps, repos } = fixture();
-    const { scope } = seedChat(repos, -10);
-    const job = repos.jobs.create(purgeJob("chat:-100", -10));
+    const { scope } = seedChat(repos, "-10");
+    const job = repos.jobs.create(purgeJob(scope));
     const browser = client(serve(deps).base);
     await browser.login();
     for (const removeChat of [false, true]) {
       if (removeChat) repos.jobs.setEnabled(job.id, false);
-      const response = await browser.call("chats/-10/purge", "POST", {
+      const response = await browser.call(`chats/${encodeURIComponent(scope)}/purge`, "POST", {
         confirmChatId: "-10", memories: true, history: true, deleteJobs: false, removeChat,
       });
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({ code: "CHAT_HAS_JOBS" });
       expect(repos.memories.listRecent(scope)).toHaveLength(1);
-      expect(repos.messages.recent(-10, 5)).toHaveLength(2);
-      expect(repos.settings.getChat(-10)).not.toBeNull();
+      expect(repos.messages.recent(scope, 5)).toHaveLength(2);
+      expect(repos.settings.getChat(scope)).not.toBeNull();
     }
   });
 
   test("full purge rolls back on failure, then cascades and detaches only matching jobs after commit", async () => {
     const { deps, repos } = fixture();
-    const { scope, userId } = seedChat(repos, -10);
-    const neighbor = seedChat(repos, -100);
+    const { scope, userId } = seedChat(repos, "-10");
+    const neighbor = seedChat(repos, "-100");
     const actions = new ActionTokenStore({ repo: repos.actionTokens });
     actions.registerKind("demo", () => {});
     const issue = (scopeKey: string) => actions.issue({ scopeKey, kind: "demo", requiredCaps: "owner", payload: {} });
@@ -737,10 +837,10 @@ describe("departed-chat purge API", () => {
     const neighborToken = issue(neighbor.scope);
     deps.actions = actions;
     repos.pluginKv.set("ext-demo", "", "item", "true");
-    const scopedJob = repos.jobs.create(purgeJob(scope, -100));
-    const targetJob = repos.jobs.create(purgeJob(neighbor.scope, -10));
-    const neighborJob = repos.jobs.create(purgeJob(neighbor.scope, -100));
-    for (const { id } of [scopedJob, targetJob, neighborJob]) {
+    const scopedJob = repos.jobs.create(purgeJob(scope));
+    const secondJob = repos.jobs.create(purgeJob(scope));
+    const neighborJob = repos.jobs.create(purgeJob(neighbor.scope));
+    for (const { id } of [scopedJob, secondJob, neighborJob]) {
       repos.taskStates.commitSuccess({
         jobId: id, playbookId: "watch", schemaVersion: 1, nextState: {}, lastSuccessfulRunAt: 1,
         run: { status: "success", startedAt: 1, finishedAt: 2, summary: "test", coverageGaps: [] },
@@ -755,24 +855,24 @@ describe("departed-chat purge API", () => {
         return { status: "done", detail: "" };
       } },
       port: { sendHtml: async () => [] },
-      tasks, shutdown: new AbortController().signal, timeZone: "UTC", ownerId: OWNER_ID, log: silentLog,
+      tasks, shutdown: new AbortController().signal, timeZone: "UTC", owners: deps.owners as OwnerDirectory, log: silentLog,
     });
     disposers.push(() => scheduler.stop());
     scheduler.start();
     deps.jobs = scheduler;
     const browser = client(serve(deps).base);
     await browser.login();
-    const purge = () => browser.call("chats/-10/purge", "POST", {
+    const purge = () => browser.call(`chats/${encodeURIComponent(scope)}/purge`, "POST", {
       confirmChatId: "-10", memories: true, summaries: true, history: true, acl: true, deleteJobs: true, removeChat: true,
     });
-    expect(scheduler.runNow(targetJob.id)).toBe(true);
+    expect(scheduler.runNow(secondJob.id)).toBe(true);
     const runningSignal = await inFlight.promise;
     repos.db.run("CREATE TRIGGER test_purge_failure BEFORE DELETE ON chat_configs BEGIN SELECT RAISE(ABORT, 'rollback'); END");
     expect((await purge()).status).toBe(500);
-    expect(repos.taskStates.getState(targetJob.id)).not.toBeNull();
+    expect(repos.taskStates.getState(secondJob.id)).not.toBeNull();
     expect(repos.memories.listRecent(scope)).toHaveLength(1);
     expect(actions.get(token)).toBeDefined();
-    expect(scheduler.nextRun(targetJob.id)).not.toBeNull();
+    expect(scheduler.nextRun(secondJob.id)).not.toBeNull();
     expect(runningSignal.aborted).toBe(false);
     repos.db.run("DROP TRIGGER test_purge_failure");
 
@@ -783,26 +883,26 @@ describe("departed-chat purge API", () => {
     });
     expect(runningSignal.aborted).toBe(true);
     expect(await tasks.idle(1_000)).toBe(true);
-    for (const { id } of [scopedJob, targetJob]) {
+    for (const { id } of [scopedJob, secondJob]) {
       expect(repos.jobs.get(id)).toBeNull();
       expect(repos.taskStates.getState(id)).toBeNull();
       expect(repos.taskStates.listRuns(id)).toEqual([]);
       expect(scheduler.nextRun(id)).toBeNull();
     }
-    expect(repos.settings.getChat(-10)).toBeNull();
-    expect(repos.verifications.get(-10, userId)).toBeNull();
+    expect(repos.settings.getChat(scope)).toBeNull();
+    expect(repos.verifications.get(scope, userId)).toBeNull();
     expect(repos.acl.list(scope)).toEqual([]);
-    expect(repos.messages.recent(-10, 5)).toEqual([]);
+    expect(repos.messages.recent(scope, 5)).toEqual([]);
     expect(repos.actionTokens.get(token)).toBeNull();
     expect(actions.get(token)).toBeUndefined();
     expect(actions.get(cachedOnly)).toBeUndefined();
     expect(repos.pluginKv.get("ext-demo", scope, "item")).toBeNull();
-    expect(repos.acl.getUser(userId)?.lastSeenChatId).toBeNull();
-    expect(repos.settings.getChat(-100)).not.toBeNull();
-    expect(repos.verifications.get(-100, neighbor.userId)).not.toBeNull();
+    expect(repos.acl.getUser(PLATFORM, userId)?.lastSeenScope).toBeNull();
+    expect(repos.settings.getChat(neighbor.scope)).not.toBeNull();
+    expect(repos.verifications.get(neighbor.scope, neighbor.userId)).not.toBeNull();
     expect(repos.taskStates.listRuns(neighborJob.id)).toHaveLength(1);
     expect(scheduler.nextRun(neighborJob.id)).not.toBeNull();
-    expect(repos.acl.getUser(neighbor.userId)?.lastSeenChatId).toBe(-100);
+    expect(repos.acl.getUser(PLATFORM, neighbor.userId)?.lastSeenScope).toBe(neighbor.scope);
     expect(actions.get(neighborToken)).toBeDefined();
     expect(repos.pluginKv.get("ext-demo", neighbor.scope, "item")).toBe("true");
     expect(repos.pluginKv.get("ext-demo", "", "item")).toBe("true");
@@ -810,50 +910,31 @@ describe("departed-chat purge API", () => {
   });
 });
 
-test("Cordis mounts, reloads and disposes the listener and guards self-disable", async () => {
+test("plugin toggles and config edits are persisted in order; the console itself is not a plugin", async () => {
   const { deps } = fixture();
-  const probe = Bun.serve({ port: 0, hostname: config.bind, fetch: () => new Response() });
-  const port = probe.port!;
-  await probe.stop(true);
-  const ctx = createKernel({ appConfig: {
-    ...loadConfig({ TG_BOT_TOKEN: "123456:" + "z".repeat(30), OWNER_TG_ID: String(OWNER_ID) }),
-    adminWeb: { ...config, port, enabled: true },
-  } }, silentLog);
-  ctx.provide("webAdminDeps", deps);
   const sample = definePlugin({
     id: "sample", name: "示例插件", description: "示例", defaultEnabled: false,
     configSchema: z.object({ message: z.string().default("默认") }), apply() {},
   });
-  const manager = new PluginManager(ctx, [webAdminPlugin, sample], silentLog);
+  const manager = new PluginManager(createKernel({}, silentLog), [sample], silentLog);
   deps.plugins = manager;
   const changes: unknown[] = [];
   deps.onPluginConfigChange = (id, enabled, cfg) => { changes.push({ id, enabled, cfg }); };
   disposers.push(() => manager.disposeAll());
   await manager.startDefaults();
-  expect(manager.status()).toMatchObject([{ id: "web-admin", enabled: false }, { id: "sample", enabled: false }]);
-  await manager.enable("web-admin");
-  const base = "http://127.0.0.1:" + port;
-  expect((await fetch(base)).status).toBe(200);
-  const browser = client(base);
+  const browser = client(serve(deps).base);
   await browser.login();
-  expect((await browser.call("plugins/web-admin/toggle", "POST", { enabled: false })).status).toBe(409);
+  expect(await (await browser.call("plugins")).json()).toMatchObject({ plugins: [{ id: "sample", enabled: false, active: false }] });
+  // Web Admin is a resident service now: there is nothing to switch off.
+  expect((await browser.call("plugins/web-admin/toggle", "POST", { enabled: false })).status).toBe(404);
   expect((await browser.call("plugins/sample/config", "PUT", { config: { message: "新配置" } })).status).toBe(200);
+  expect((await browser.call("plugins/sample/toggle", "POST", { enabled: true })).status).toBe(200);
   expect((await browser.call("plugins/sample/toggle", "POST", { enabled: false })).status).toBe(200);
-  expect(await (await browser.call("plugins")).json()).toMatchObject({ plugins: [{ active: true }, { active: false }] });
   expect(changes).toEqual([
     { id: "sample", enabled: false, cfg: { message: "新配置" } },
+    { id: "sample", enabled: true, cfg: { message: "新配置" } },
     { id: "sample", enabled: false, cfg: { message: "新配置" } },
   ]);
-  await manager.reload("web-admin");
-  expect((await fetch(base)).status).toBe(200);
-  expect((await browser.call("overview")).status).toBe(401);
-  await browser.login();
-  const closed = await browser.call("plugins/web-admin/toggle", "POST", { enabled: false, confirmSelfDisable: true });
-  expect(closed.status).toBe(200);
-  await expect(fetch(base)).rejects.toThrow();
-  await manager.enable("web-admin");
-  await manager.fiberOf("web-admin")!.dispose();
-  await expect(fetch(base)).rejects.toThrow();
 });
 
 test("extension plugins expose their config and explain failed changes", async () => {
@@ -932,8 +1013,9 @@ test("extension plugins expose their config and explain failed changes", async (
 
 test("permissions directory searches literal text, pages results, and reports inherited grants after a preset downgrade", async () => {
   const { deps, repos } = fixture();
-  for (const id of [7, 8]) repos.acl.upsertUser({ tgId: id, displayName: "Alice" + id, username: "u_" + id, isBot: false });
-  repos.settings.ensureChat(-17, "supergroup", "People");
+  for (const id of ["7", "8"]) repos.acl.upsertUser({ platform: PLATFORM, userId: id, displayName: "Alice" + id, username: "u_" + id, isBot: false });
+  const scopeKey = groupScope("-17");
+  repos.settings.ensureChat(chatOf("-17", "People"));
   const browser = client(serve(deps).base);
   expect((await browser.call("permissions")).status).toBe(401);
   await browser.login();
@@ -941,32 +1023,42 @@ test("permissions directory searches literal text, pages results, and reports in
   expect(users.total).toBe(2);
   expect(users.items).toHaveLength(1);
   expect(await (await browser.call("permissions?directory=chats&q=People")).json()).toMatchObject({
-    directory: "chats", total: 1, items: [{ chatId: -17, scopeKey: "chat:-17" }],
+    directory: "chats", total: 1, items: [{ chatId: "-17", scopeKey, instanceId: INSTANCE }],
     presets: { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] },
     grantableCapabilities: ["chat", "mod", "acl", "task"],
+    roles: ["chat_admin", "everyone"],
   });
-  const target = { scopeKey: "chat:-17", subject: 7 };
+  // Numeric ids are accepted and stored as strings.
+  const target = { scopeKey, subject: 7 };
   const grant = (data: object) => browser.call("permissions/grant", "PUT", data);
-  expect(await (await grant({ ...target, preset: "admin" })).json()).toMatchObject({ capabilities: ["chat", "mod", "task", "acl"] });
+  expect(await (await grant({ ...target, preset: "admin" })).json()).toMatchObject({ subjectId: "7", capabilities: ["chat", "mod", "task", "acl"] });
   expect(await (await grant({ ...target, preset: "viewer" })).json()).toMatchObject({ capabilities: ["chat"] });
   for (const patch of [{ capabilities: ["system"] }, { preset: "viewer", capabilities: ["mod"] }, { preset: "system" }]) {
     expect((await grant({ ...target, ...patch })).status).toBe(400);
   }
-  await grant({ scopeKey: "global", subject: 7, capabilities: ["task"] });
-  await grant({ ...target, subject: "everyone", capabilities: ["mod"] });
-  const inspect = () => browser.call("permissions?scopeKey=chat:-17&subject=7");
+  // In the global scope a user rule names its channel instance.
+  expect((await grant({ scopeKey: "global", subject: "7", capabilities: ["task"] })).status).toBe(400);
+  expect(await (await grant({ scopeKey: "global", subject: "7", instanceId: INSTANCE, capabilities: ["task"] })).json())
+    .toMatchObject({ scopeKey: "global", subjectId: `${INSTANCE}:7` });
+  await grant({ scopeKey, subject: "everyone", capabilities: ["mod"] });
+  const inspect = () => browser.call(`permissions?scopeKey=${scopeKey}&subject=7`);
   expect(await (await inspect()).json()).toMatchObject({ explicitRule: { capabilities: ["chat"] }, effective: ["task", "chat", "mod"],
     sources: [{ kind: "rule", rule: { scopeKey: "global" } }, { kind: "rule", rule: { subjectId: "7" } },
       { kind: "rule", rule: { subjectId: "everyone" } }], previewStatus: "partial" });
+  // The same user id on another channel instance inherits nothing from this one.
+  const elsewhere = groupScope("-17", "second");
+  expect(await (await browser.call(`permissions?scopeKey=${elsewhere}&subject=7`)).json()).toMatchObject({ explicitRule: null, effective: [] });
   await grant({ ...target, preset: "moderator" });
   expect(await (await browser.call("permissions/revoke", "DELETE", { ...target, capabilities: ["mod"] })).json()).toMatchObject({
     removed: true, remaining: { capabilities: ["chat"] },
   });
   expect(await (await browser.call("permissions/revoke", "DELETE", target)).json()).toEqual({ removed: true, remaining: null });
   expect(await (await inspect()).json()).toMatchObject({ explicitRule: null, effective: ["task", "mod"] });
-  expect(await (await browser.call("permissions?scopeKey=global&subject=" + OWNER_ID)).json()).toMatchObject({
+  expect(await (await browser.call(`permissions?scopeKey=global&instanceId=${INSTANCE}&subject=${OWNER_ID}`)).json()).toMatchObject({
     explicitRule: null, effective: expect.arrayContaining(["system"]), sources: [{ kind: "owner" }], previewStatus: "complete",
   });
+  // Being an owner on one channel instance says nothing about another.
+  expect(await (await browser.call(`permissions?scopeKey=global&instanceId=second&subject=${OWNER_ID}`)).json()).toMatchObject({ effective: [], sources: [] });
   expect((await browser.call("permissions?subject=7")).status).toBe(400);
 });
 
@@ -977,20 +1069,24 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   const llm = new FakeLlm(async () => { started.resolve(); await resume.promise; return { text: '{"merges":[]}' }; });
   const tasks = new TaskTracker();
   const coordinator = deps.consolidation = new ConsolidationCoordinator(repos, { llm }, tasks);
-  const key = "chat:-21";
+  const key = groupScope("-21");
   const save = (scopeKey: string, fact: string, pinned = false, expiresAt: number | null = null) =>
     repos.memories.save({ scopeKey, targetUserId: null, createdBy: OWNER_ID, fact, pinned, expiresAt });
   for (let i = 0; i < 15; i++) save(key, "memory " + i);
   save(key, "expired", false, 1);
   const pin = save(key, "pinned", true, 1);
   const global = save("global", "owner rule", false, 1);
-  repos.summaries.upsert({ chatId: -21, threadId: 42, summary: "sum", msgCount: 1, lastMsgId: 42 });
+  repos.summaries.upsert({ scopeKey: key, threadId: "42", summary: "sum", msgCount: 1, lastMsgId: "42" });
   const browser = client(serve(deps).base);
   await browser.login();
-  expect(await (await browser.call("memories/scopes")).json()).toMatchObject({ scopes: [
-    { scopeKey: key, active: 15, expired: 2, pinned: 1, unreviewed: 15, nightlyEligible: true, summaryThreads: [{ chatId: -21, threadId: 42, msgCount: 1, updatedAt: expect.any(Number) }] },
-    { scopeKey: "global", expired: 1, nightlyEligible: false, summaryThreads: [] },
-  ] });
+  const byKey = async () => new Map(((await (await browser.call("memories/scopes")).json()) as { scopes: Array<{ scopeKey: string }> })
+    .scopes.map((scope) => [scope.scopeKey, scope]));
+  const stats = await byKey();
+  expect(stats.get(key)).toMatchObject({
+    active: 15, expired: 2, pinned: 1, unreviewed: 15, nightlyEligible: true,
+    summaryThreads: [{ threadId: "42", msgCount: 1, updatedAt: expect.any(Number) }],
+  });
+  expect(stats.get("global")).toMatchObject({ expired: 1, nightlyEligible: false, summaryThreads: [] });
   expect((await browser.call("memories/consolidate", "POST", { scopeKey: "global" })).status).toBe(400);
   const response = await browser.call("memories/consolidate", "POST", { scopeKey: key, mode: "full" });
   expect(response.status).toBe(202);
@@ -1010,7 +1106,7 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   expect(repos.memories.purgeExpired()).toBe(0);
   expect(repos.memories.get(key, pin.id)).not.toBeNull();
   expect(repos.memories.get("global", global.id)).not.toBeNull();
-  for (const scopeKey of [key, "chat:-22"]) {
+  for (const scopeKey of [key, groupScope("-22")]) {
     for (let i = 0; i < 8; i++) save(scopeKey, "new memory " + i);
   }
   const { scopes } = await (await browser.call("memories/scopes")).json() as { scopes: Array<{ unreviewed: number; nightlyEligible: boolean }> };
@@ -1021,7 +1117,6 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   await tasks.idle(2000);
   expect(coordinator.get((await deterministic.json() as { runId: string }).runId)).toMatchObject({ mode: "deterministic", scopeKey: null, status: "success" });
 });
-
 
 test("declarative imports, exports, removal and marketplace REST contract", async () => {
   const { deps, repos } = fixture();

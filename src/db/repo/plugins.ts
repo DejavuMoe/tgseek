@@ -1,21 +1,53 @@
 import type { Db } from "../client";
 
-/** Stored on/off switch and settings of one compiled-in plugin. */
-export interface PluginConfig {
-  pluginId: string;
+/** Manifest schema generation written by this release. */
+export const PLUGIN_SCHEMA_VERSION = 2;
+
+/** One installed plugin: where it came from, what it may do, and its on/off switch and settings. */
+export interface InstalledPlugin {
+  id: string;
+  version: string;
+  schemaVersion: number;
+  /** `builtin`, `extension`, `declarative`, `template`, `channel`, … */
+  kind: string;
+  /** `safe` or `dangerous`. */
+  risk: string;
+  /** Marketplace source the plugin was installed from; null for compiled-in and local plugins. */
+  sourceId: string | null;
+  /** SHA-256 of the installed bundle; empty for compiled-in plugins. */
+  sha256: string;
+  bundlePath: string | null;
+  manifest: Record<string, unknown>;
+  permissions: unknown[];
   enabled: boolean;
   config: Record<string, unknown>;
+  installedAt: number;
   updatedAt: number;
 }
 
-interface PluginConfigRow {
-  plugin_id: string;
+/** Descriptive fields of a plugin; anything left out keeps its stored value (or a neutral default on insert). */
+export type InstalledPluginMeta = Partial<
+  Pick<InstalledPlugin, "version" | "schemaVersion" | "kind" | "risk" | "sourceId" | "sha256" | "bundlePath" | "manifest" | "permissions">
+>;
+
+interface Row {
+  id: string;
+  version: string;
+  schema_version: number;
+  kind: string;
+  risk: string;
+  source_id: string | null;
+  sha256: string;
+  bundle_path: string | null;
+  manifest_json: string;
+  permissions_json: string;
   enabled: number;
   config_json: string;
+  installed_at: number;
   updated_at: number;
 }
 
-function parseConfig(raw: string): Record<string, unknown> {
+function parseObject(raw: string): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(raw);
     return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -24,36 +56,102 @@ function parseConfig(raw: string): Record<string, unknown> {
   }
 }
 
-function toConfig(row: PluginConfigRow): PluginConfig {
-  return { pluginId: row.plugin_id, enabled: row.enabled === 1, config: parseConfig(row.config_json), updatedAt: row.updated_at };
+function parseArray(raw: string): unknown[] {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
 }
 
-export class PluginConfigsRepo {
+function toPlugin(row: Row): InstalledPlugin {
+  return {
+    id: row.id,
+    version: row.version,
+    schemaVersion: row.schema_version,
+    kind: row.kind,
+    risk: row.risk,
+    sourceId: row.source_id,
+    sha256: row.sha256,
+    bundlePath: row.bundle_path,
+    manifest: parseObject(row.manifest_json),
+    permissions: parseArray(row.permissions_json),
+    enabled: row.enabled === 1,
+    config: parseObject(row.config_json),
+    installedAt: row.installed_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class InstalledPluginsRepo {
   constructor(private readonly db: Db) {}
 
-  get(pluginId: string): PluginConfig | null {
-    const row = this.db.query<PluginConfigRow, [string]>("SELECT * FROM plugin_configs WHERE plugin_id = ?").get(pluginId);
-    return row ? toConfig(row) : null;
+  get(id: string): InstalledPlugin | null {
+    const row = this.db.query<Row, [string]>("SELECT * FROM installed_plugins WHERE id = ?").get(id);
+    return row ? toPlugin(row) : null;
   }
 
-  list(): PluginConfig[] {
-    return this.db.query<PluginConfigRow, []>("SELECT * FROM plugin_configs ORDER BY plugin_id").all().map(toConfig);
+  list(): InstalledPlugin[] {
+    return this.db.query<Row, []>("SELECT * FROM installed_plugins ORDER BY id").all().map(toPlugin);
   }
 
-  upsert(pluginId: string, enabled: boolean, config: Record<string, unknown> = {}): PluginConfig {
+  /**
+   * Saves the on/off switch and settings of a plugin, creating its row when
+   * needed. `meta` fields overwrite the stored ones; omitted fields are kept.
+   */
+  upsert(id: string, enabled: boolean, config: Record<string, unknown> = {}, meta: InstalledPluginMeta = {}): InstalledPlugin {
+    const now = Date.now();
     const row = this.db
-      .query<PluginConfigRow, [string, number, string, number]>(
-        `INSERT INTO plugin_configs (plugin_id, enabled, config_json, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(plugin_id) DO UPDATE SET enabled = excluded.enabled, config_json = excluded.config_json,
+      .query<Row, Record<string, string | number | null>>(
+        `INSERT INTO installed_plugins (id, version, schema_version, kind, risk, source_id, sha256, bundle_path,
+           manifest_json, permissions_json, enabled, config_json, installed_at, updated_at)
+         VALUES ($id, COALESCE($version, '0.0.0'), COALESCE($schema_version, ${PLUGIN_SCHEMA_VERSION}), COALESCE($kind, 'builtin'),
+           COALESCE($risk, 'safe'), $source_id, COALESCE($sha256, ''), $bundle_path,
+           COALESCE($manifest_json, '{}'), COALESCE($permissions_json, '[]'), $enabled, $config_json, $now, $now)
+         ON CONFLICT(id) DO UPDATE SET
+           version = COALESCE($version, installed_plugins.version),
+           schema_version = COALESCE($schema_version, installed_plugins.schema_version),
+           kind = COALESCE($kind, installed_plugins.kind),
+           risk = COALESCE($risk, installed_plugins.risk),
+           source_id = CASE WHEN $has_source = 1 THEN $source_id ELSE installed_plugins.source_id END,
+           sha256 = COALESCE($sha256, installed_plugins.sha256),
+           bundle_path = CASE WHEN $has_bundle = 1 THEN $bundle_path ELSE installed_plugins.bundle_path END,
+           manifest_json = COALESCE($manifest_json, installed_plugins.manifest_json),
+           permissions_json = COALESCE($permissions_json, installed_plugins.permissions_json),
+           enabled = excluded.enabled,
+           config_json = excluded.config_json,
            updated_at = excluded.updated_at
          RETURNING *`,
       )
-      .get(pluginId, enabled ? 1 : 0, JSON.stringify(config), Date.now());
-    if (!row) throw new Error("plugin config upsert returned no row");
-    return toConfig(row);
+      .get({
+        id,
+        version: meta.version ?? null,
+        schema_version: meta.schemaVersion ?? null,
+        kind: meta.kind ?? null,
+        risk: meta.risk ?? null,
+        source_id: meta.sourceId ?? null,
+        has_source: meta.sourceId === undefined ? 0 : 1,
+        sha256: meta.sha256 ?? null,
+        bundle_path: meta.bundlePath ?? null,
+        has_bundle: meta.bundlePath === undefined ? 0 : 1,
+        manifest_json: meta.manifest ? JSON.stringify(meta.manifest) : null,
+        permissions_json: meta.permissions ? JSON.stringify(meta.permissions) : null,
+        enabled: enabled ? 1 : 0,
+        config_json: JSON.stringify(config),
+        now,
+      });
+    if (!row) throw new Error("installed plugin upsert returned no row");
+    return toPlugin(row);
   }
 
-  delete(pluginId: string): boolean {
-    return this.db.query("DELETE FROM plugin_configs WHERE plugin_id = ?").run(pluginId).changes > 0;
+  setEnabled(id: string, enabled: boolean): boolean {
+    return this.db
+      .query("UPDATE installed_plugins SET enabled = ?, updated_at = ? WHERE id = ?")
+      .run(enabled ? 1 : 0, Date.now(), id).changes > 0;
+  }
+
+  delete(id: string): boolean {
+    return this.db.query("DELETE FROM installed_plugins WHERE id = ?").run(id).changes > 0;
   }
 }

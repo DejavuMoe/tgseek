@@ -1,7 +1,7 @@
 /**
  * Public types of the extension plugin SDK (§8.3, docs/plugin-sdk.md).
  * Everything an extension plugin sees is declared here; nothing exposes the
- * database, the Telegram bot, the LLM registry or raw network access.
+ * database, the channel adapters, the LLM registry or raw network access.
  */
 import type { AdvisoryLookupClient, GitHubReadOnlyClient } from "../connectors";
 import type { AgentLoopOptions, AgentLoopResult } from "../llm/agent-loop";
@@ -74,11 +74,11 @@ export interface PluginHttp {
   graphql<T = unknown>(url: string, query: string, variables?: Record<string, unknown>, options?: PluginRequestOptions): Promise<T>;
 }
 
-/** Trusted per-call context of an extension tool, built by the core from the Telegram update. */
+/** Trusted per-call context of an extension tool, built by the core from the channel event. */
 export interface ExtensionToolContext {
-  caller: { id: number | null; name: string; isOwner: boolean; capabilities: readonly Capability[] };
-  chat: { scopeKey: string; type: ScopeType; chatId: number; title: string };
-  /** True only in the owner's private chat. */
+  caller: { id: string | null; name: string; isOwner: boolean; capabilities: readonly Capability[] };
+  chat: { scopeKey: string; type: ScopeType; instanceId: string; chatId: string; title: string };
+  /** True only in an owner's own direct chat. */
   isOwnerDm: boolean;
   runtimeInfo?: { operation: "shell.runtime-info"; available: boolean; platform: string; arch: string };
   /** Set when a scheduled agent job runs the tool. */

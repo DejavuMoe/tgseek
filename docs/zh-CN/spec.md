@@ -12,6 +12,57 @@
 
 ---
 
+## 0. v0.4.0 核心（里程碑 M1）
+
+v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegram 专属代码。本节是 M1 核心的权威说明。**下文各章节如果仍提到 Telegram、grammY、`.env` 配置、`v11` 结构、`bot.sqlite`、心跳文件或 Distroless 单二进制，一律以本节为准**；这些章节会随 v0.4.0 的后续里程碑逐步改写。
+
+### 0.1 配置
+
+- 进程只读取五个环境变量：`TZ`（`Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）以及内部使用的 `DATA_DIR`（`/data`）。环境变量全空也是一份完整的配置。
+- 其余设置都是保存在 `kv_settings` 里的运行设置，在 Web 管理后台里修改（`src/settings.ts`）：限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别、危险插件开关。
+- 生产依赖：`zod`、`croner`、`cordis`。
+- 服务在没有任何通道和模型供应商时也能启动；Web 管理后台先于一切需要联网的步骤开始监听。
+
+### 0.2 主密钥文件（`src/secrets/keyfile.ts`）
+
+- `<DATA_DIR>/.secret_key`：32 字节随机数的十六进制，首次启动时以 `0600` 权限创建，先写临时文件再原子改名。
+- 之后每次启动读取它；如果 `(mode & 0o077) !== 0`，会把权限改回 `0600` 并记录告警。
+- 子密钥用 HKDF-SHA256 派生（`tgseek:vault`、`tgseek:totp`、`tgseek:session`），一把密钥只做一件事。
+- **失败即停**：已有加密数据（保险箱凭据或管理员的 TOTP 密钥）而密钥文件缺失、格式错误或与库里保存的校验值不符时，启动以 `KeyfileError` 终止，绝不在已有数据上生成新密钥。
+- 保险箱凭据要指名使用方：`channel:<instanceId>`、`plugin:<id>`、`mcp:<id>`、`template:<id>`、`tool:<name>`。通配符 `*` 只覆盖模板。
+
+### 0.3 `v1` 结构（`src/db/migrations.ts`）
+
+- 只有一个迁移 `V1_INIT`，在 `<DATA_DIR>/tgseek.sqlite`（WAL）里建出全部表。`LATEST_SCHEMA_VERSION = 1`；由更新版本程序写过的数据库会被原样拒绝。不迁移 v0.3.x 的数据库。
+- 表：`channel_instances`, `owner_identities`, `pairing_codes`, `admin_auth`, `admin_sessions`, `chat_configs`, `messages`, `chat_summaries`, `memories`, `consolidation_runs`, `acl_rules`, `known_users`, `pending_verifications`, `action_tokens`, `scheduled_jobs`, `task_states`, `task_runs`, `providers`, `provider_models`, `model_slots`, `usage_events`, `secrets`, `installed_plugins`, `plugin_kv`, `skills`, `mcp_servers`, `kv_settings`。
+- 所有 ID 都是 TEXT。会话用 `scope_key` 表示：`<instanceId>:<chat|channel|dm>:<chatId>`，主人的全局记忆用 `global`。用户按平台记录，主人身份和权限规则绑定到通道实例，所以同一个用户 ID 在另一个实例上是另一个人。
+
+### 0.4 管理员认证（`src/web-admin/auth.ts`、`totp.ts`）
+
+- **首次启动**：生成随机的一次性令牌，库里只存哈希，并在标准输出打印一次横幅（`ADMIN_AUTH_TOKEN: <token>`），不经过 JSON 日志。重启不再打印。
+- 用 `{ token }` 调用 `POST /api/auth/login` 得到 30 分钟的 `setup_only` 会话。这种会话只能访问 `/api/healthz`、`/api/auth/me`、`/api/auth/logout`、`/api/auth/totp/init`、`/api/auth/complete-setup`；其他接口一律返回 `403 { "error": "ADMIN_SETUP_REQUIRED", "code": "ADMIN_SETUP_REQUIRED" }`。
+- `POST /api/auth/complete-setup` 设置用户名和密码（至少 10 个字符，用 `Bun.password` 哈希），可同时确认 TOTP 密钥；随后令牌和所有设置会话失效，并返回 `admin` 会话。
+- 此后用用户名 + 密码登录；开启两步验证后还需要 TOTP 验证码或一次性恢复码。TOTP 按 RFC 6238 用纯 TypeScript 实现（HMAC-SHA1、6 位、30 秒步长、允许一个步长的偏差），已通过的步长不能重放。8 个恢复码只存哈希；TOTP 密钥用 `totp` 子密钥加密。
+- `POST /api/auth/password`、`/api/auth/totp/enable`、`/api/auth/totp/disable` 用于管理账户。会话使用 `HttpOnly; SameSite=Strict` Cookie（由 `session` 子密钥签名），所有写操作校验 CSRF 令牌，同一客户端地址 15 分钟内失败 5 次即锁定。
+- `GET /api/healthz` 不需要会话，返回 `{ ok: true, version, setupRequired }`。
+
+### 0.5 命令行（`src/index.ts`、`src/bootstrap.ts`）
+
+| 参数 | 行为 |
+| --- | --- |
+| `--version` | 打印 `vX.Y.Z (<revision>)`，不触碰任何文件。 |
+| `--healthcheck` | `http://127.0.0.1:<ADMIN_WEB_PORT>/api/healthz` 返回 `ok` 时退出码为 `0`（监听地址是某个具体地址时探测该地址）。 |
+| `--reset-admin` | 把管理员账户换成新的一次性令牌（只打印一次），让所有会话下线并要求重新完成设置；其他数据保留。 |
+
+### 0.6 通道、主人与入站管线
+
+- 核心不含任何平台代码。平台是注册到 `ChannelRegistry` 的 `ChannelAdapter`；核心的 `ActionPort`（`src/channels/action-port.ts`）负责发送、分段、富文本失败时回退纯文本、隐藏服务器信息以及记录发出的消息。通道不支持的能力表现为 `ChannelUnsupportedError`，不会让进程崩溃。
+- `InboundPipeline`（`src/agent/inbound.ts`）接收所有通道的事件：入站门控、存档、唤醒判定、限流、轮次调度、成员事件和按钮回调。
+- **入站门控**：没有 `chat` 权限的人发来的私聊，在存档和调用模型之前就被丢弃。
+- **主人**是 `owner_identities` 里的记录，通过兑换 Web 管理后台签发的一次性配对码（`XXXX-XXXX`，10 分钟有效，每个发送者 15 分钟内最多失败 5 次）绑定到一个通道实例。配对消息本身不会被存档。
+
+---
+
 ## 1. 项目概览与阶段演进目标
 
 ### 1.1 核心设计原则

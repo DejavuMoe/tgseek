@@ -36,7 +36,7 @@ function pause(ms: number, signal: AbortSignal): Promise<boolean> {
  * Startup self-check of the web proxy (§6.5): Cloudflare's trace shows the
  * egress IP and whether it is WARP. A hidden `ip=` means the proxy leaves from
  * the server's own address. Failures are retried while the proxy starts up;
- * only the last one is a warning. Telegram and model API traffic never uses
+ * only the last one is a warning. Channel and model API traffic never uses
  * this proxy, so nothing else waits for it.
  */
 export async function checkWebProxy(deps: ProxyCheckDeps): Promise<ProxyCheckResult> {

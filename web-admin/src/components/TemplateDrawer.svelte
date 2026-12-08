@@ -47,7 +47,7 @@
   const targets = $derived(chats.filter((c) => c.isMember || c.chatType === "private"));
   let title = $state(job?.title ?? template.title);
   let cron = $state(template.defaultCron);
-  let targetChatId = $state<number | null>(null);
+  let targetScopeKey = $state<string | null>(null);
   let values = $state<Record<string, string>>(Object.fromEntries(template.fields.map((f) => [f.key, initial(f)])));
   let picked = $state<Record<string, string[]>>(
     Object.fromEntries(template.fields.filter((f) => f.choices?.length).map((f) => [f.key, initialChoices(f)])),
@@ -55,9 +55,9 @@
   let busy = $state(false);
   let error = $state("");
 
-  const target = $derived(job ? chats.find((c) => c.chatId === job.targetChatId) : undefined);
-  const targetOptions = $derived(targets.map((c): SelectOption<number> => ({
-    value: c.chatId, label: c.title || String(c.chatId), hint: chatKind(c.chatType) + (c.username ? " · @" + c.username : "") + " · " + c.chatId,
+  const target = $derived(job ? chats.find((c) => c.scopeKey === job.scopeKey) : undefined);
+  const targetOptions = $derived(targets.map((c): SelectOption<string> => ({
+    value: c.scopeKey, label: c.title || c.chatId, hint: chatKind(c.chatType) + (c.username ? " · @" + c.username : "") + " · " + c.scopeKey,
   })));
   const BOOLEAN_OPTIONS = [{ value: "", label: "默认" }, { value: "true", label: "是" }, { value: "false", label: "否" }];
 
@@ -115,7 +115,7 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     error = "";
-    if (!editing && targetChatId === null) { error = "请选择结果发送到哪个会话。"; return; }
+    if (!editing && targetScopeKey === null) { error = "请选择结果发送到哪个会话。"; return; }
     const unbound = template.secrets.find((s) => !s.optional && !String(values[s.param] ?? "").trim());
     if (unbound) { error = "请为“" + unbound.label + "”选择一条凭据。"; return; }
     busy = true;
@@ -124,7 +124,7 @@
         await api("jobs/" + enc(job.id), "PATCH", { params: paramsFromForm() });
         toast("已更新 " + job.title + " 的参数");
       } else {
-        await api("jobs", "POST", { playbookId: template.id, title: title.trim(), cron: cron.trim(), targetChatId, params: paramsFromForm() });
+        await api("jobs", "POST", { playbookId: template.id, title: title.trim(), cron: cron.trim(), targetScopeKey, params: paramsFromForm() });
         toast("已创建任务 " + title.trim());
       }
       onsaved();
@@ -153,7 +153,7 @@
         <dt>任务</dt><dd>{job.title}</dd>
         <dt>模板</dt><dd>{template.title}<span class="mono fg-3">{template.id}</span></dd>
         <dt>执行时间</dt><dd class="mono">{job.cronExpr ?? "—"}</dd>
-        <dt>结果发到</dt><dd>{target?.title || job.targetChatId}</dd>
+        <dt>结果发到</dt><dd>{target?.title || job.scopeKey}</dd>
       </dl>
     {:else}
       <div class="form-grid">
@@ -164,7 +164,7 @@
           <input class="input mono" bind:value={cron} required />
         </Field>
         <Field label="结果发到" span>
-          <Select options={targetOptions} bind:value={targetChatId} placeholder="选择会话" />
+          <Select options={targetOptions} bind:value={targetScopeKey} placeholder="选择会话" />
         </Field>
       </div>
     {/if}

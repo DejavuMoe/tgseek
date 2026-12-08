@@ -21,7 +21,7 @@ export interface PluginContributions {
 }
 
 export interface PluginDefinition<TConfig = unknown> {
-  /** Stable id (`channel-telegram`); also the Cordis component name. */
+  /** Stable id (`http-json-watch`); also the Cordis component name. */
   id: string;
   name: string;
   description: string;
@@ -249,7 +249,7 @@ export class PluginManager {
   }
 
   private blockedReason(e: Entry) {
-    return e.def.risk === "dangerous" && this.ctx.appConfig?.allowDangerousPlugins !== true
+    return e.def.risk === "dangerous" && this.ctx.runtimeSettings?.values.allowDangerousPlugins !== true
       ? "dangerous_plugins_disabled" : null;
   }
 
@@ -289,7 +289,7 @@ export class PluginManager {
     const def = e.def;
     const blocked = this.blockedReason(e);
     if (blocked) {
-      this.failure(e, blocked, "TGSEEK_ALLOW_DANGEROUS_PLUGINS is disabled");
+      this.failure(e, blocked, "dangerous plugins are not allowed (enable them in the runtime settings)");
       throw new Error(e.error);
     }
     this.transition(e, "mounting");

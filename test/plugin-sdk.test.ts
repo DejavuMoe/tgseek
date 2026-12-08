@@ -7,7 +7,9 @@ import type { Repos } from "../src/db/repo";
 import { createKernel, PluginManager } from "../src/kernel";
 import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
 import { createPluginManager } from "../src/plugins";
-import { CAPABILITIES, scopeForChat, type Capability } from "../src/scope";
+import { OwnerDirectory } from "../src/auth";
+import type { RuntimeSettings } from "../src/settings";
+import { CAPABILITIES, type Capability } from "../src/scope";
 import {
   definePlugin,
   type PlaybookDefinition,
@@ -27,10 +29,9 @@ import { isPublicIp } from "../src/web/ssrf";
 import { TaskTracker } from "../src/util/tasks";
 import { shellExec } from "../examples/plugins/shell-exec";
 import { webToolkit } from "../examples/plugins/web-toolkit";
-import { logLines, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { dmScope, logLines, FakeLlm, freshRepos, GROUP_ID, groupScope, makePort, makeServices, OWNER_ID, silentLog, TEST_KEY, toolCtx } from "./helpers";
 
-const ENCRYPTION_KEY = "plugin-sdk-test-key-0123456789abcdef";
-const OTHER_GROUP = -100456;
+const OTHER_GROUP = "-100456";
 const allowLocal = (ip: string) => ip === "127.0.0.1" || isPublicIp(ip);
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 let receivedHeaders: Headers;
@@ -50,24 +51,23 @@ function harness(plugins: AnyExtensionPlugin[], allowDangerousPlugins = false) {
   const repos = freshRepos();
   const tools = new ToolExecutor([], silentLog);
   const playbooks = new PlaybookRegistry();
-  const secrets = new SecretsVault(repos.secrets, { encryptionKey: ENCRYPTION_KEY });
+  const secrets = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const http = new ReadOnlyHttpClient({ isAllowedIp: allowLocal });
   const ctx = createKernel(
-    { repos, tools, playbooks, secrets, http, tasks: new TaskTracker(), log: silentLog, appConfig: { timeZone: "Asia/Taipei", allowDangerousPlugins } as AppConfig },
+    {
+      repos, tools, playbooks, secrets, http, tasks: new TaskTracker(), log: silentLog,
+      appConfig: { timeZone: "Asia/Taipei" } as AppConfig,
+      runtimeSettings: { values: { allowDangerousPlugins } } as unknown as RuntimeSettings,
+    },
     silentLog,
   );
   const manager = new PluginManager(ctx, plugins.map(toPluginDefinition), silentLog);
   const services = makeServices(repos, makePort(repos).port);
   const call = (name: string, args: Record<string, unknown>, context: ToolContext) =>
     tools.execute({ id: "t", name, argumentsJson: JSON.stringify(args) }, context);
-  const context = (chatId: number, caps: readonly Capability[], userId = 7): ToolContext => ({
-    caller: { id: userId, displayName: `u${userId}`, isOwner: userId === OWNER_ID, caps: new Set(caps) },
-    scope: scopeForChat({ id: chatId, type: chatId > 0 ? "private" : "supergroup" }),
-    chatTitle: `chat ${chatId}`,
-    isOwnerDm: userId === OWNER_ID && chatId === OWNER_ID,
-    services,
-    log: silentLog,
-  });
+  /** Ids starting with "-" are groups; anything else is the direct chat with that user. */
+  const context = (chatId: string, caps: readonly Capability[], userId = "7"): ToolContext =>
+    toolCtx(services, { callerId: userId, caps, scopeKey: chatId.startsWith("-") ? groupScope(chatId) : dmScope(chatId), chatTitle: `chat ${chatId}` });
   return { repos, tools, playbooks, secrets, http, manager, call, context };
 }
 
@@ -100,13 +100,13 @@ const demoPlaybook: PlaybookDefinition = {
 
 function playbookFixture(h: ReturnType<typeof harness>, chatId = GROUP_ID) {
   const job = h.repos.jobs.create({
-    jobKind: "playbook", playbookId: demoPlaybook.id, scopeKey: `chat:${chatId}`, createdBy: OWNER_ID,
-    title: "test", targetChatId: chatId, cronExpr: null, runAt: Date.now(), allowedTools: [], instructionPrompt: "", params: {},
+    jobKind: "playbook", playbookId: demoPlaybook.id, scopeKey: groupScope(chatId), createdBy: OWNER_ID,
+    title: "test", cronExpr: null, runAt: Date.now(), allowedTools: [], instructionPrompt: "", params: {},
   });
   const deps = {
     registry: h.playbooks, taskStates: h.repos.taskStates, port: makePort(h.repos).port,
     llm: new FakeLlm(() => { throw Error("unexpected LLM invocation"); }), http: h.http,
-    vault: h.secrets, log: silentLog, timeZone: "UTC", ownerId: OWNER_ID,
+    vault: h.secrets, log: silentLog, timeZone: "UTC", owners: new OwnerDirectory(h.repos.owners),
   };
   return { job, deps };
 }
@@ -193,7 +193,7 @@ describe("extension plugins", () => {
     const h = harness([plugin]);
     using _db = h.repos.db;
     for (const [name, allowed] of [["wild", "*"], ["explicit", "plugin:isolated"]] as const) {
-      h.secrets.set({ name, kind: "bearer", value: "sdk-test-value", allowedPlaybooks: [allowed] });
+      h.secrets.set({ name, kind: "bearer", value: "sdk-test-value", allowedConsumers: [allowed] });
     }
     await h.manager.startDefaults();
     await h.manager.enable("isolated");
@@ -219,7 +219,7 @@ describe("extension plugins", () => {
     }))]);
     using _db = h.repos.db;
     await h.manager.enable("fetcher");
-    h.secrets.set({ name: "explicit", kind: "bearer", value: "fixture-token", allowedPlaybooks: ["plugin:fetcher"] });
+    h.secrets.set({ name: "explicit", kind: "bearer", value: "fixture-token", allowedConsumers: ["plugin:fetcher"] });
     using resolve = spyOn(h.secrets, "resolveForPlugin");
     const { job, deps } = playbookFixture(h);
     const runner = new PlaybookRunner(deps);
@@ -227,7 +227,7 @@ describe("extension plugins", () => {
     expect(resolve).toHaveBeenCalledWith("explicit", "fetcher", { url: base, header: "Authorization" });
     resolve.mockClear();
     for (const captured of [false, true]) {
-      expect(await runner.run({ ...job, createdBy: 7, params: { captured } }))
+      expect(await runner.run({ ...job, createdBy: "7", params: { captured } }))
         .toMatchObject({ status: "failed", error: "只有主人创建的任务可以使用凭据。" });
     }
     expect(resolve).not.toHaveBeenCalled();
@@ -346,8 +346,8 @@ describe("extension plugins", () => {
     const h = harness([probe("fetcher", (a) => { api = a; })]);
     using _db = h.repos.db;
     await h.manager.enable("fetcher");
-    h.secrets.set({ name: "svc-token", kind: "bearer", value: "tok-123", allowedPlaybooks: ["plugin:fetcher"] });
-    h.secrets.set({ name: "wild", kind: "bearer", value: "tok-wild", allowedPlaybooks: ["*"] });
+    h.secrets.set({ name: "svc-token", kind: "bearer", value: "tok-123", allowedConsumers: ["plugin:fetcher"] });
+    h.secrets.set({ name: "wild", kind: "bearer", value: "tok-wild", allowedConsumers: ["*"] });
 
     const plain = await api.http.getJson<{ auth: string | null }>(`${base}/a`);
     expect(plain.data?.auth).toBeNull();
@@ -376,7 +376,7 @@ describe("extension plugins", () => {
     })]);
     using _db = h.repos.db;
     await h.manager.enable("fetcher");
-    h.secrets.set({ name: "tool-token", kind: "bearer_token", value: "tool-fixture-value", allowedPlaybooks: ["tool:lookup_item", "*"] });
+    h.secrets.set({ name: "tool-token", kind: "bearer_token", value: "tool-fixture-value", allowedConsumers: ["tool:lookup_item", "*"] });
     const owner = h.context(GROUP_ID, ["chat"], OWNER_ID);
     const member = h.context(GROUP_ID, ["chat"]);
     expect(await h.call("lookup_item", {}, owner)).toMatchObject({ isError: false });
@@ -408,11 +408,11 @@ describe("extension plugins", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  test("the manifest mounts only configured extensions before core plugins", () => {
+  test("the manifest mounts only configured extensions; the core ships no plugin of its own", () => {
     const repos = freshRepos();
     using _db = repos.db;
     const manager = createPluginManager(createKernel({}, silentLog), silentLog, [], [chatNotes]);
-    expect(manager.definitions().map((d) => d.id)).toEqual(["chat-notes", "channel-telegram", "web-admin"]);
+    expect(manager.definitions().map((d) => d.id)).toEqual(["chat-notes"]);
     expect(manager.status().find((s) => s.id === "chat-notes")).toMatchObject({ kind: "extension", enabled: false, version: "1.0.0" });
   });
 });
@@ -421,7 +421,7 @@ test("the dangerous diagnostic requires opt-in, a direct owner interaction, and 
   const denied = harness([shellExec]);
   using _deniedDb = denied.repos.db;
   expect(denied.manager.status()[0]).toMatchObject({ risk: "dangerous", available: false, blockedReason: "dangerous_plugins_disabled" });
-  await expect(denied.manager.enable(shellExec.id)).rejects.toThrow("TGSEEK_ALLOW_DANGEROUS_PLUGINS");
+  await expect(denied.manager.enable(shellExec.id)).rejects.toThrow("dangerous plugins are not allowed");
   expect(denied.tools.specs()).toEqual([]);
 
   const h = harness([shellExec], true);
@@ -430,7 +430,7 @@ test("the dangerous diagnostic requires opt-in, a direct owner interaction, and 
   expect(h.tools.specs()).toEqual([]);
   await h.manager.enable(shellExec.id);
   const owner = h.context(OWNER_ID, ["system"], OWNER_ID);
-  for (const ctx of [h.context(GROUP_ID, ["system"], OWNER_ID), h.context(7, ["system"]), h.context(OWNER_ID, ["chat"], OWNER_ID)]) {
+  for (const ctx of [h.context(GROUP_ID, ["system"], OWNER_ID), h.context("7", ["system"]), h.context(OWNER_ID, ["chat"], OWNER_ID)]) {
     expect(h.tools.visibleNames(ctx)).toEqual([]);
     expect((await h.call("shell_runtime_info", {}, ctx)).isError).toBe(true);
   }

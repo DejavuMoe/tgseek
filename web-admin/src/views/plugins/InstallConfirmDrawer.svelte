@@ -67,7 +67,7 @@
     {#if item.description}<p class="fg-2">{item.description}</p>{/if}
 
     {#if item.risk === "dangerous"}
-      <Notice tone="danger"><span><strong>危险等级。</strong>它会默认保持停用：需要在 .env 里设置 TGSEEK_ALLOW_DANGEROUS_PLUGINS=true 并重启服务才能启用，启用后它的工具只有主人在私聊里可以使用。</span></Notice>
+      <Notice tone="danger"><span><strong>危险等级。</strong>它会默认保持停用：需要在“系统 → 运行设置”里允许危险插件并重启服务才能启用，启用后它的工具只有主人在私聊里可以使用。</span></Notice>
     {:else if item.risk === "elevated"}
       <Notice tone="warn"><span><strong>高权限。</strong>它会访问外部网络或读取你授权给它的凭据。请确认下面的出站域名与凭据需求符合预期。</span></Notice>
     {/if}

@@ -2,12 +2,19 @@ import type { Db } from "../client";
 
 export type VerificationMode = "member" | "join_request";
 
+/** Where the question was posted, so it can be edited or removed afterwards. */
+export interface VerificationPromptRef {
+  instanceId: string;
+  chatId: string;
+  messageId: string;
+}
+
 export interface PendingVerification {
-  chatId: number;
-  userId: number;
+  /** Scope of the group being joined. */
+  scopeKey: string;
+  userId: string;
   mode: VerificationMode;
-  promptChatId: number;
-  promptMsgId: number;
+  promptRef: VerificationPromptRef;
   correctIdx: number;
   attemptsLeft: number;
   /** Epoch milliseconds. */
@@ -16,24 +23,35 @@ export interface PendingVerification {
 }
 
 interface Row {
-  chat_id: number;
-  user_id: number;
+  scope_key: string;
+  user_id: string;
   mode: string;
-  prompt_chat_id: number;
-  prompt_msg_id: number;
+  prompt_ref_json: string;
   correct_idx: number;
   attempts_left: number;
   expires_at: number;
   created_at: number;
 }
 
+function parsePromptRef(raw: string): VerificationPromptRef {
+  try {
+    const v = JSON.parse(raw) as Partial<VerificationPromptRef> | null;
+    return {
+      instanceId: typeof v?.instanceId === "string" ? v.instanceId : "",
+      chatId: typeof v?.chatId === "string" ? v.chatId : "",
+      messageId: typeof v?.messageId === "string" ? v.messageId : "",
+    };
+  } catch {
+    return { instanceId: "", chatId: "", messageId: "" };
+  }
+}
+
 function toPending(row: Row): PendingVerification {
   return {
-    chatId: row.chat_id,
+    scopeKey: row.scope_key,
     userId: row.user_id,
     mode: row.mode as VerificationMode,
-    promptChatId: row.prompt_chat_id,
-    promptMsgId: row.prompt_msg_id,
+    promptRef: parsePromptRef(row.prompt_ref_json),
     correctIdx: row.correct_idx,
     attemptsLeft: row.attempts_left,
     expiresAt: row.expires_at,
@@ -41,7 +59,7 @@ function toPending(row: Row): PendingVerification {
   };
 }
 
-const KEY = "chat_id = $chat_id AND user_id = $user_id";
+const KEY = "scope_key = $scope_key AND user_id = $user_id";
 
 export class VerificationsRepo {
   constructor(private readonly db: Db) {}
@@ -50,15 +68,14 @@ export class VerificationsRepo {
     this.db
       .query(
         `INSERT OR REPLACE INTO pending_verifications
-           (chat_id, user_id, mode, prompt_chat_id, prompt_msg_id, correct_idx, attempts_left, expires_at, created_at)
-         VALUES ($chat_id, $user_id, $mode, $prompt_chat_id, $prompt_msg_id, $correct_idx, $attempts_left, $expires_at, $now)`,
+           (scope_key, user_id, mode, prompt_ref_json, correct_idx, attempts_left, expires_at, created_at)
+         VALUES ($scope_key, $user_id, $mode, $prompt_ref_json, $correct_idx, $attempts_left, $expires_at, $now)`,
       )
       .run({
-        chat_id: v.chatId,
+        scope_key: v.scopeKey,
         user_id: v.userId,
         mode: v.mode,
-        prompt_chat_id: v.promptChatId,
-        prompt_msg_id: v.promptMsgId,
+        prompt_ref_json: JSON.stringify(v.promptRef),
         correct_idx: v.correctIdx,
         attempts_left: v.attemptsLeft,
         expires_at: v.expiresAt,
@@ -66,10 +83,10 @@ export class VerificationsRepo {
       });
   }
 
-  get(chatId: number, userId: number): PendingVerification | null {
+  get(scopeKey: string, userId: string): PendingVerification | null {
     const row = this.db
-      .query<Row, { chat_id: number; user_id: number }>(`SELECT * FROM pending_verifications WHERE ${KEY}`)
-      .get({ chat_id: chatId, user_id: userId });
+      .query<Row, { scope_key: string; user_id: string }>(`SELECT * FROM pending_verifications WHERE ${KEY}`)
+      .get({ scope_key: scopeKey, user_id: userId });
     return row ? toPending(row) : null;
   }
 
@@ -77,23 +94,23 @@ export class VerificationsRepo {
    * Atomically removes and returns the record. Exactly one concurrent caller
    * (button click, timeout sweep, manual pass) wins and finishes the flow.
    */
-  claim(chatId: number, userId: number): PendingVerification | null {
+  claim(scopeKey: string, userId: string): PendingVerification | null {
     const row = this.db
-      .query<Row, { chat_id: number; user_id: number }>(
+      .query<Row, { scope_key: string; user_id: string }>(
         `DELETE FROM pending_verifications WHERE ${KEY} RETURNING *`,
       )
-      .get({ chat_id: chatId, user_id: userId });
+      .get({ scope_key: scopeKey, user_id: userId });
     return row ? toPending(row) : null;
   }
 
   /** Decrements the remaining attempts and returns the new value, or null if no record. */
-  consumeAttempt(chatId: number, userId: number): number | null {
+  consumeAttempt(scopeKey: string, userId: string): number | null {
     const row = this.db
-      .query<{ attempts_left: number }, { chat_id: number; user_id: number }>(
+      .query<{ attempts_left: number }, { scope_key: string; user_id: string }>(
         `UPDATE pending_verifications SET attempts_left = attempts_left - 1
          WHERE ${KEY} AND attempts_left > 0 RETURNING attempts_left`,
       )
-      .get({ chat_id: chatId, user_id: userId });
+      .get({ scope_key: scopeKey, user_id: userId });
     return row ? row.attempts_left : null;
   }
 

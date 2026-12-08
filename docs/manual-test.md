@@ -17,6 +17,26 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 
 ---
 
+## 0A. v0.4.0 First Boot & Admin Setup ⚠️
+
+v0.4.0 (in development) starts with no channel and no model provider. Run this section on a fresh, empty `./data` directory owned by `10001:10001`. Sections 1–17 below describe chat behaviour and apply once a channel plugin is connected; where they mention `.env` variables such as `OWNER_TG_ID` or `WEB_PROXY`, use the Web Admin Console instead.
+
+| # | Action | Expected Result |
+| --- | --- | --- |
+| 0A.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one banner with `ADMIN_AUTH_TOKEN: <token>`, `database ready` (`schemaTo`: 1, `channels`: 0, `providers`: 0), `web admin listening`, `tgseek ready`. No JSON log line contains the token. |
+| 0A.2 | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (mode `-rw-------`, 64 hex characters), both owned by `10001`. |
+| 0A.3 | `curl -s http://127.0.0.1:8787/api/healthz` | `{"ok":true,"version":"vX.Y.Z","setupRequired":true}`; `docker compose ps` shows the container `healthy`. |
+| 0A.4 ⚠️ | Open the console and sign in with the token; in another terminal call `curl -i http://127.0.0.1:8787/api/settings` | The browser shows only the setup screen. The anonymous request gets `401`; with the setup session cookie any route but the setup ones gets `403` and `"code":"ADMIN_SETUP_REQUIRED"`. |
+| 0A.5 | Finish the setup: username, password (10+ characters), optionally scan the TOTP secret and save the recovery codes | The console opens. `healthz` reports `"setupRequired":false`. Signing in with the token again fails. |
+| 0A.6 | Sign out and back in with username + password (+ TOTP code if enabled); then use one recovery code | Both work; the same TOTP code or recovery code cannot be used twice. Five wrong passwords lock the address out for 15 minutes (`429`). |
+| 0A.7 ⚠️ | `docker compose restart tgseek`, then read the new log lines | No `ADMIN_AUTH_TOKEN` banner. The account, settings and sessions' data are kept. |
+| 0A.8 | `docker compose exec tgseek bun run /app/dist/index.js --reset-admin` | A new token is printed once; every session is signed out; the console asks for the setup again; the old password no longer signs in. Channels, secrets and chat data are untouched. |
+| 0A.9 ⚠️ | Store a secret in System (系统) → Secrets Vault (凭据保险箱), stop the service, move `./data/.secret_key` away and start again | The service refuses to start with a key file error and does **not** create a new key. Put the file back and it starts normally. |
+| 0A.10 | `docker compose stop tgseek` | Log ends with `shutdown complete`; exit code `0`. |
+
+---
+
+
 ## 1. Startup & Operations
 
 | # | Action | Expected Result |

@@ -10,7 +10,7 @@
   import { api, enc, errorText } from "../lib/api";
   import { CAPABILITY_HINTS, CAPABILITY_LABELS, chatKind, datetime, ROLE_LABELS, sortCapabilities } from "../lib/format";
   import type {
-    AclRule, Chat, KnownUser, PermissionDirectory, PermissionInspection, PermissionPreset, PermissionSubject, RoleSubject,
+    AclRule, ChannelInstance, Chat, KnownUser, PermissionDirectory, PermissionInspection, PermissionPreset, PermissionSubject, RoleSubject,
   } from "../lib/types";
   import { confirmAction, hashParams, toast } from "../lib/ui.svelte";
 
@@ -23,14 +23,27 @@
     { id: "automation", label: "任务管理", hint: "对话，加上定时任务" },
     { id: "admin", label: "全权管理", hint: "对话、管理、任务和授权" },
   ];
-  const ROLES: Array<{ id: RoleSubject; icon: string }> = [{ id: "everyone", icon: "users" }, { id: "tg_admin", icon: "shield" }];
+  const ROLES: Array<{ id: RoleSubject; icon: string }> = [{ id: "everyone", icon: "users" }, { id: "chat_admin", icon: "shield" }];
+  const EVERYONE: PermissionSubject = { kind: "role", role: "everyone" };
+  /** Platform ids are opaque: anything without whitespace or a colon. */
+  const RAW_ID = /^[^\s:]{1,128}$/;
 
-  function parseSubject(raw: string | null): PermissionSubject | null {
-    if (raw === "everyone" || raw === "tg_admin") return raw;
-    return raw && /^\d{1,16}$/.test(raw) && Number(raw) > 0 ? Number(raw) : null;
+  /** Channel instance a scope key belongs to; empty for `global`. */
+  const instanceOf = (key: string | null) => (key && key !== "global" && key.includes(":") ? key.slice(0, key.indexOf(":")) : "");
+  /** One string per subject: the role name, or `<instanceId>:<userId>` (also how global user rules are stored). */
+  const subjectKey = (s: PermissionSubject) => (s.kind === "role" ? s.role : s.instanceId + ":" + s.userId);
+
+  /** A role name, a bare user id (the instance then comes from the scope), or `<instanceId>:<userId>`. */
+  function parseSubject(raw: string | null, scope: string): PermissionSubject | null {
+    if (!raw) return null;
+    if (raw === "everyone" || raw === "chat_admin") return { kind: "role", role: raw };
+    const cut = raw.indexOf(":");
+    const instanceId = cut > 0 ? raw.slice(0, cut) : instanceOf(scope);
+    const userId = cut > 0 ? raw.slice(cut + 1) : raw;
+    return RAW_ID.test(userId) && (instanceId === "" || RAW_ID.test(instanceId)) ? { kind: "user", instanceId, userId } : null;
   }
 
-  // `#/permissions?scope=chat:-100…&subject=everyone` preselects both sides (the link from 会话与记忆).
+  // `#/permissions?scope=<scopeKey>&subject=everyone` preselects both sides (the link from 会话与记忆).
   const params = hashParams();
 
   let directory = $state<Directory>("users");
@@ -49,9 +62,16 @@
   let chats = $state<Chat[]>([]);
   let rules = $state<AclRule[]>([]);
   let scopeKey = $state(params.get("scope") || "global");
-  let subject = $state<PermissionSubject>(parseSubject(params.get("subject")) ?? "everyone");
-  /** Directory rows already seen, so a picked user keeps its name after the list changes. */
-  let seen = $state<Record<number, KnownUser>>({});
+  let subject = $state<PermissionSubject>(parseSubject(params.get("subject"), params.get("scope") || "global") ?? EVERYONE);
+  /** Directory rows already seen (by subject key), so a picked user keeps its name after the list changes. */
+  let seen = $state<Record<string, KnownUser>>({});
+  let channels = $state<ChannelInstance[]>([]);
+
+  /** The channel instance a known user belongs to: where they were last seen, else the first one of their platform. */
+  const instanceFor = (user: KnownUser) =>
+    instanceOf(user.lastSeenScope) || (channels.find((c) => c.platform === user.platform)?.id ?? "");
+  const userSubject = (user: KnownUser): PermissionSubject => ({ kind: "user", instanceId: instanceFor(user), userId: user.userId });
+  const remember = (user: KnownUser) => { seen[subjectKey(userSubject(user))] = user; };
 
   let inspection = $state<PermissionInspection | null>(null);
   let inspecting = $state(true);
@@ -75,7 +95,7 @@
       if (which === "users") {
         const page = data.items as KnownUser[];
         users = more ? [...users, ...page] : page;
-        for (const user of page) seen[user.tgId] = user;
+        for (const user of page) remember(user);
       } else {
         const page = data.items as Chat[];
         chatItems = more ? [...chatItems, ...page] : page;
@@ -98,10 +118,11 @@
   });
 
   const shown = $derived(directory === "users" ? users.length : chatItems.length);
-  /** A numeric search that matches nobody can still be used as a Telegram user id. */
-  const manualId = $derived.by(() => {
-    const id = directory === "users" ? parseSubject(query.trim()) : null;
-    return typeof id === "number" && query.trim().length >= 4 && !users.some((user) => user.tgId === id) ? id : null;
+  /** A search that matches nobody can still be used as a user id of the scope's (or the first) channel instance. */
+  const manualSubject = $derived.by((): PermissionSubject | null => {
+    const id = query.trim();
+    if (directory !== "users" || id.length < 4 || !RAW_ID.test(id) || users.some((user) => user.userId === id)) return null;
+    return { kind: "user", instanceId: instanceOf(scopeKey) || (channels[0]?.id ?? ""), userId: id };
   });
 
   // ---- Right column: scope + inspection --------------------------------------
@@ -116,21 +137,29 @@
     }
   }
   loadChats();
+  api<{ channels: ChannelInstance[] }>("channels").then((data) => { channels = data.channels; }).catch(() => {});
 
   // A subject id from the link has no name yet: look it up once.
-  if (typeof subject === "number") {
-    const id = subject;
-    api<PermissionDirectory<KnownUser>>("permissions?directory=users&q=" + id + "&limit=10")
-      .then((data) => { for (const user of data.items) if (user.tgId === id) seen[id] = user; })
+  if (subject.kind === "user") {
+    const id = subject.userId;
+    api<PermissionDirectory<KnownUser>>("permissions?directory=users&q=" + enc(id) + "&limit=10")
+      .then((data) => { for (const user of data.items) if (user.userId === id) remember(user); })
       .catch(() => {});
   }
+
+  /** How the API takes a subject: the role or user id, plus the channel instance for a user in the `global` scope. */
+  const subjectBody = (s: PermissionSubject) =>
+    s.kind === "role" ? { subject: s.role } : { subject: s.userId, ...(s.instanceId ? { instanceId: s.instanceId } : {}) };
 
   let inspectSeq = 0;
   async function inspect() {
     const seq = ++inspectSeq;
     inspecting = true;
     try {
-      const data = await api<PermissionInspection>("permissions?scopeKey=" + enc(scopeKey) + "&subject=" + enc(String(subject)));
+      const body = subjectBody(subject);
+      const data = await api<PermissionInspection>(
+        "permissions?scopeKey=" + enc(scopeKey) + "&subject=" + enc(body.subject) + ("instanceId" in body ? "&instanceId=" + enc(body.instanceId) : ""),
+      );
       if (seq !== inspectSeq) return;
       inspection = data;
       draft = sortCapabilities(data.explicitRule?.capabilities ?? []);
@@ -145,30 +174,29 @@
   }
   $effect(() => { void scopeKey; void subject; inspect(); });
 
-  /** Group moderation only counts in chat scopes (`chat:…`, `platform:chat:…`). */
-  const modApplies = $derived(/^(?:[a-z][a-z0-9_-]*:)?chat:/.test(scopeKey));
+  /** Group moderation only counts in group scopes (`<instanceId>:chat:…`). */
+  const modApplies = $derived(/^[^:]+:chat:/.test(scopeKey));
   const scopeName = (key: string) =>
     key === "global" ? "全局" : (chats.find((chat) => chat.scopeKey === key)?.title || key);
 
   const scopeOptions = $derived.by(() => {
     const list: Array<SelectOption<string>> = [{ value: "global", label: "全局", hint: "对所有会话生效 · global" }];
     for (const chat of chats) {
-      if (!chat.scopeKey) continue;
       list.push({
         value: chat.scopeKey,
-        label: chat.title || String(chat.chatId),
+        label: chat.title || chat.chatId,
         hint: chatKind(chat.chatType) + " · " + chat.scopeKey + (chat.isMember ? "" : " · 机器人已离开"),
       });
     }
-    const dm = typeof subject === "number" ? "dm:" + subject : "";
+    const dm = subject.kind === "user" && subject.instanceId ? subject.instanceId + ":dm:" + subject.userId : "";
     if (dm && !list.some((option) => option.value === dm)) list.push({ value: dm, label: "与这位用户的私聊", hint: dm });
     if (!list.some((option) => option.value === scopeKey)) list.push({ value: scopeKey, label: scopeKey, hint: "机器人还不认识这个会话" });
     return list;
   });
 
-  const subjectUser = $derived(typeof subject === "number" ? (seen[subject] ?? null) : null);
+  const subjectUser = $derived(subject.kind === "user" ? (seen[subjectKey(subject)] ?? null) : null);
   const subjectTitle = $derived(
-    typeof subject === "number" ? (subjectUser?.displayName || "用户 " + subject) : (ROLE_LABELS[subject] ?? subject),
+    subject.kind === "user" ? (subjectUser?.displayName || "用户 " + subject.userId) : (ROLE_LABELS[subject.role] ?? subject.role),
   );
 
   const explicit = $derived(sortCapabilities(inspection?.explicitRule?.capabilities ?? []));
@@ -181,15 +209,27 @@
   const dormant = $derived(explicit.filter((cap) => !effective.includes(cap)));
   const scopeRules = $derived(rules.filter((rule) => rule.scopeKey === scopeKey));
 
-  const ruleSubject = (rule: AclRule): PermissionSubject =>
-    rule.subjectType === "user" ? Number(rule.subjectId) : (rule.subjectId as RoleSubject);
-  const ruleWho = (rule: AclRule) =>
-    rule.subjectType === "role" ? (ROLE_LABELS[rule.subjectId] ?? rule.subjectId) : (seen[Number(rule.subjectId)]?.displayName || "用户 " + rule.subjectId);
-  const isExplicit = (rule: AclRule) => rule.scopeKey === scopeKey && String(ruleSubject(rule)) === String(subject);
+  function ruleSubject(rule: AclRule): PermissionSubject {
+    if (rule.subjectType === "role") return { kind: "role", role: rule.subjectId as RoleSubject };
+    // A user rule in `global` is stored as `<instanceId>:<userId>`; elsewhere the scope names the instance.
+    const cut = rule.scopeKey === "global" ? rule.subjectId.indexOf(":") : -1;
+    return cut > 0
+      ? { kind: "user", instanceId: rule.subjectId.slice(0, cut), userId: rule.subjectId.slice(cut + 1) }
+      : { kind: "user", instanceId: instanceOf(rule.scopeKey), userId: rule.subjectId };
+  }
+  function ruleWho(rule: AclRule) {
+    const who = ruleSubject(rule);
+    return who.kind === "role" ? (ROLE_LABELS[who.role] ?? who.role) : (seen[subjectKey(who)]?.displayName || "用户 " + who.userId);
+  }
+  /** In a conversation scope the instance always comes from the scope, so only the user id has to match. */
+  const isSubject = (who: PermissionSubject) =>
+    who.kind === "user" && subject.kind === "user" && scopeKey !== "global" ? who.userId === subject.userId : subjectKey(who) === subjectKey(subject);
+  const isExplicit = (rule: AclRule) => rule.scopeKey === scopeKey && isSubject(ruleSubject(rule));
 
   function pickSubject(next: PermissionSubject) {
     // A private-chat scope belongs to one user; it does not follow to the next subject.
-    if (scopeKey.startsWith("dm:") && scopeKey !== "dm:" + next && !chats.some((chat) => chat.scopeKey === scopeKey)) scopeKey = "global";
+    const ownDm = next.kind === "user" ? next.instanceId + ":dm:" + next.userId : "";
+    if (/^[^:]+:dm:/.test(scopeKey) && scopeKey !== ownDm && !chats.some((chat) => chat.scopeKey === scopeKey)) scopeKey = "global";
     subject = next;
   }
 
@@ -211,10 +251,10 @@
   }
 
   const applyPreset = (preset: (typeof PRESETS)[number]) =>
-    change(() => api("permissions/grant", "PUT", { scopeKey, subject, preset: preset.id }), "已设为“" + preset.label + "”");
+    change(() => api("permissions/grant", "PUT", { scopeKey, ...subjectBody(subject), preset: preset.id }), "已设为“" + preset.label + "”");
 
   const saveCustom = () =>
-    change(() => api("permissions/grant", "PUT", { scopeKey, subject, capabilities: draft }), "已保存自定义权限");
+    change(() => api("permissions/grant", "PUT", { scopeKey, ...subjectBody(subject), capabilities: draft }), "已保存自定义权限");
 
   async function revoke() {
     const ok = await confirmAction({
@@ -222,7 +262,7 @@
       body: "只删除在“" + scopeName(scopeKey) + "”里单独授予的权限。来自其他规则的权限不受影响。",
       confirmLabel: "撤销显式规则", danger: true,
     });
-    if (ok) await change(() => api("permissions/revoke", "DELETE", { scopeKey, subject }), "已撤销显式规则");
+    if (ok) await change(() => api("permissions/revoke", "DELETE", { scopeKey, ...subjectBody(subject) }), "已撤销显式规则");
   }
 
   function chatIcon(type: string) {
@@ -249,7 +289,7 @@
     <div class="rail-group">
       <div class="rail-heading"><span>快捷对象</span></div>
       {#each ROLES as role (role.id)}
-        <button class="rail-item" type="button" aria-current={subject === role.id} onclick={() => pickSubject(role.id)}>
+        <button class="rail-item" type="button" aria-current={subject.kind === "role" && subject.role === role.id} onclick={() => pickSubject({ kind: "role", role: role.id })}>
           <Icon name={role.icon} /><span class="truncate grow">{ROLE_LABELS[role.id]}</span><span class="meta mono">{role.id}</span>
         </button>
       {/each}
@@ -259,25 +299,26 @@
     </div>
     <div class="rail-list">
       {#if dirError}<p class="rail-note danger-fg">{dirError}</p>{/if}
-      {#if manualId !== null}
-        <button class="rail-item" type="button" aria-current={subject === manualId} onclick={() => pickSubject(manualId)}>
-          <Icon name="plus" /><span class="truncate grow">使用用户 ID</span><span class="meta mono">{manualId}</span>
+      {#if manualSubject}
+        {@const manual = manualSubject}
+        <button class="rail-item" type="button" aria-current={subjectKey(subject) === subjectKey(manual)} onclick={() => pickSubject(manual)}>
+          <Icon name="plus" /><span class="truncate grow">使用用户 ID</span><span class="meta mono">{manual.kind === "user" ? manual.userId : ""}</span>
         </button>
       {/if}
       {#if directory === "users"}
-        {#each users as user (user.tgId)}
-          <button class="rail-item" type="button" aria-current={subject === user.tgId} onclick={() => pickSubject(user.tgId)} title={user.displayName + " · " + user.tgId}>
+        {#each users as user (user.platform + ":" + user.userId)}
+          <button class="rail-item" type="button" aria-current={subjectKey(subject) === subjectKey(userSubject(user))} onclick={() => pickSubject(userSubject(user))} title={user.displayName + " · " + user.platform + " · " + user.userId}>
             <Icon name="user" />
-            <span class="truncate grow">{user.displayName || user.tgId}</span>
-            <span class="meta truncate">{user.isBot ? "机器人" : user.username ? "@" + user.username : user.tgId}</span>
+            <span class="truncate grow">{user.displayName || user.userId}</span>
+            <span class="meta truncate">{user.isBot ? "机器人" : user.username ? "@" + user.username : user.userId}</span>
           </button>
         {:else}
-          {#if !dirLoading && manualId === null}<p class="rail-note">{query.trim() ? "没有匹配的用户。可以直接输入完整的用户 ID。" : "还没有见过任何用户"}</p>{/if}
+          {#if !dirLoading && !manualSubject}<p class="rail-note">{query.trim() ? "没有匹配的用户。可以直接输入完整的用户 ID。" : "还没有见过任何用户"}</p>{/if}
         {/each}
       {:else}
-        {#each chatItems as chat (chat.chatId)}
-          <button class="rail-item" type="button" aria-current={chat.scopeKey !== undefined && scopeKey === chat.scopeKey} disabled={!chat.scopeKey}
-            onclick={() => { if (chat.scopeKey) scopeKey = chat.scopeKey; }} title={chat.title + " · " + chat.chatId}>
+        {#each chatItems as chat (chat.scopeKey)}
+          <button class="rail-item" type="button" aria-current={scopeKey === chat.scopeKey}
+            onclick={() => { scopeKey = chat.scopeKey; }} title={chat.title + " · " + chat.scopeKey}>
             <Icon name={chatIcon(chat.chatType)} />
             <span class="truncate grow">{chat.title || chat.chatId}</span>
             <span class="meta">{chat.isMember ? chatKind(chat.chatType) : "已离开"}</span>
@@ -297,13 +338,14 @@
       <div class="stack grow">
         <h2 class="truncate">{subjectTitle}</h2>
         <span class="cell-sub">
-          {#if typeof subject === "number"}
-            <Badge>用户</Badge><span class="mono">{subject}</span>
+          {#if subject.kind === "user"}
+            <Badge>用户</Badge><span class="mono">{subject.userId}</span>
+            {#if subject.instanceId}<span class="mono">{subject.instanceId}</span>{/if}
             {#if subjectUser?.username}<span class="mono">@{subjectUser.username}</span>{/if}
             {#if subjectUser?.isBot}<Badge tone="warn">机器人账号</Badge>{/if}
           {:else}
-            <Badge>角色</Badge><span class="mono">{subject}</span>
-            <span>{subject === "everyone" ? "范围内的每一位成员" : "Telegram 群里的管理员"}</span>
+            <Badge>角色</Badge><span class="mono">{subject.role}</span>
+            <span>{subject.role === "everyone" ? "范围内的每一位成员" : "群聊里的管理员"}</span>
           {/if}
         </span>
       </div>
@@ -319,7 +361,7 @@
         <Notice>这是主人账号，始终拥有全部权限（包括只属于主人的“系统”权限），不需要也不受显式规则影响。</Notice>
       {/if}
       {#if inspection?.previewStatus === "partial"}
-        <Notice tone="warn">暂时无法向 Telegram 确认这位用户是不是群管理员，下面的生效权限没有计入“群管理员”规则，实际可能更多。</Notice>
+        <Notice tone="warn">暂时无法向聊天平台确认这位用户是不是群管理员，下面的生效权限没有计入“群管理员”规则，实际可能更多。</Notice>
       {/if}
 
       <div class="perm-grid">

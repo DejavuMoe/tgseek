@@ -9,6 +9,9 @@
   import { datetime, secretKindLabel } from "../lib/format";
   import type { Playbook, Secret, SecretConsumers } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
+  import Account from "./system/Account.svelte";
+  import Owners from "./system/Owners.svelte";
+  import RuntimeSettings from "./system/RuntimeSettings.svelte";
   import SecretDrawer from "./system/SecretDrawer.svelte";
 
   let configured = $state(true);
@@ -39,13 +42,13 @@
   }
   load();
 
-  const CONSUMER_ICONS: Record<string, string> = { template: "layers", plugin: "box", tool: "zap" };
-  const CONSUMER_TYPES: Record<string, string> = { template: "任务模板", plugin: "扩展插件", tool: "插件工具" };
+  const CONSUMER_ICONS: Record<string, string> = { template: "layers", plugin: "box", tool: "zap", mcp: "plug", channel: "radio" };
+  const CONSUMER_TYPES: Record<string, string> = { template: "任务模板", plugin: "扩展插件", tool: "插件工具", mcp: "MCP 服务", channel: "聊天通道" };
 
-  /** Display data of one saved consumer; older rows store a bare template id. */
+  /** Display data of one saved consumer (`<type>:<id>`, or `*` for every template). */
   function consumerView(raw: string) {
     if (raw === "*") return { id: raw, icon: "layers", label: "全部模板", title: "通配：核心注册的全部任务模板", live: true };
-    const id = /^(?:template|plugin|tool):/.test(raw) ? raw : "template:" + raw;
+    const id = /^(?:template|plugin|tool|mcp|channel):/.test(raw) ? raw : "template:" + raw;
     const type = id.slice(0, id.indexOf(":"));
     const found = catalog?.consumers.find((consumer) => consumer.id === id);
     return {
@@ -69,7 +72,7 @@
 
 </script>
 
-<PageHeader title="系统" description="任务模板、插件和工具使用的凭据。插件开关与配置在“插件与模板”，模型与供应商在“模型”，成员授权在“权限”。" />
+<PageHeader title="系统" description="聊天通道与所有者、运行设置、管理员账户，以及任务模板、插件和工具使用的凭据。" />
 
 {#if error}<Notice tone="danger">{error}</Notice>{/if}
 
@@ -81,7 +84,7 @@
       <button class="btn primary" type="button" disabled={!configured} onclick={() => (editing = { secret: null })}><Icon name="plus" size={15} />添加凭据</button>
     {/snippet}
     {#if !configured}
-      <Notice tone="warn"><span><strong>保险箱还没有启用。</strong>在 <code>.env</code> 里设置 <code>SECRET_ENCRYPTION_KEY</code> 并重启服务后，才能保存凭据。</span></Notice>
+      <Notice tone="warn"><span><strong>保险箱暂时不可用。</strong>主密钥文件 <code>/data/.secret_key</code> 没有加载成功，请查看启动日志。</span></Notice>
     {/if}
     <div class="card table-scroll">
       <table class="table">
@@ -102,7 +105,7 @@
               </td>
               <td>
                 <span class="row wrap">
-                  {#each secret.allowedPlaybooks as raw (raw)}
+                  {#each secret.allowedConsumers as raw (raw)}
                     {@const consumer = consumerView(raw)}
                     <Badge outline={!consumer.live} title={consumer.title}>
                       <Icon name={consumer.icon} size={12} />{consumer.label}{#if !consumer.live}<span class="fg-3">未运行</span>{/if}
@@ -136,12 +139,16 @@
     </div>
   </Section>
 
+  <Owners />
+  <RuntimeSettings />
+  <Account />
+
   <Section title="更多设置" description="这些内容在各自的页面里管理。">
     <div class="card">
       <div class="stats cols-3 links">
         <a class="stat" href="#/plugins">
           <span class="stat-label"><Icon name="plug" size={14} />插件与模板</span>
-          <span class="stat-sub">Telegram 通道、管理后台和扩展插件的热启停、热重载与配置</span>
+          <span class="stat-sub">聊天通道与扩展插件的热启停、热重载与配置</span>
         </a>
         <a class="stat" href="#/permissions">
           <span class="stat-label"><Icon name="shield" size={14} />权限</span>

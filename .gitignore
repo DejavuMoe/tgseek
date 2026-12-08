@@ -7,7 +7,7 @@ data/
 .env
 .env.*
 !.env.example
-.heartbeat
+.secret_key
 *.log
 .DS_Store
 

@@ -5,53 +5,76 @@ export const MAX_STORED_CONTENT = 4000;
 
 export type MessageKind = "text" | "caption" | "media" | "channel_post";
 
+/** Thread id of the main conversation (outside forum topics and threads). */
+export const MAIN_THREAD = "";
+
+/** Metadata of something attached to a message; the bytes are never stored. */
+export interface StoredAttachment {
+  kind: string;
+  name?: string;
+  mime?: string;
+  size?: number;
+}
+
 export interface StoredMessage {
-  chatId: number;
-  msgId: number;
-  senderId: number | null;
+  scopeKey: string;
+  messageId: string;
+  /** Platform thread or topic id; `""` for the main conversation. */
+  threadId?: string;
+  senderId: string | null;
   senderName: string;
-  replyToMsgId: number | null;
+  replyToId: string | null;
   kind: MessageKind;
   content: string;
+  attachments?: StoredAttachment[];
   /** Epoch milliseconds. */
   createdAt: number;
-  /** Telegram forum topic id (`message_thread_id` of a topic message); null outside topics. */
-  threadId?: number | null;
 }
 
 interface MessageRow {
-  chat_id: number;
-  msg_id: number;
-  sender_id: number | null;
+  scope_key: string;
+  message_id: string;
+  thread_id: string;
+  sender_id: string | null;
   sender_name: string;
-  reply_to_msg_id: number | null;
+  reply_to_id: string | null;
   kind: string;
   content: string;
+  attachments_json: string;
   created_at: number;
-  thread_id: number | null;
+}
+
+function parseAttachments(raw: string): StoredAttachment[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StoredAttachment[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 function toMessage(row: MessageRow): StoredMessage {
   return {
-    chatId: row.chat_id,
-    msgId: row.msg_id,
+    scopeKey: row.scope_key,
+    messageId: row.message_id,
+    threadId: row.thread_id,
     senderId: row.sender_id,
     senderName: row.sender_name,
-    replyToMsgId: row.reply_to_msg_id,
+    replyToId: row.reply_to_id,
     kind: row.kind as MessageKind,
     content: row.content,
+    attachments: parseAttachments(row.attachments_json),
     createdAt: row.created_at,
-    threadId: row.thread_id ?? null,
   };
 }
 
 export interface MessageQuery {
-  chatId: number;
+  scopeKey: string;
   /** Epoch ms, inclusive. */
   from?: number;
   /** Epoch ms, exclusive. */
   to?: number;
-  senderId?: number;
+  senderId?: string;
   /** Case-insensitive substring of the content or sender name. */
   keyword?: string;
   limit: number;
@@ -64,6 +87,15 @@ export function truncateContent(text: string): string {
   return `${text.slice(0, MAX_STORED_CONTENT - 1)}…`;
 }
 
+/** Thread ids are opaque non-empty strings; anything else is the main conversation. */
+export function normalizeThreadId(threadId?: string | null): string {
+  return typeof threadId === "string" && threadId !== "" ? threadId : MAIN_THREAD;
+}
+
+/**
+ * Message ids are opaque platform strings, so chronology comes from
+ * `created_at` with the insertion order (`rowid`) as the tie-breaker.
+ */
 export class MessagesRepo {
   constructor(private readonly db: Db) {}
 
@@ -71,74 +103,69 @@ export class MessagesRepo {
   upsert(m: StoredMessage): void {
     this.db
       .query(
-        `INSERT INTO messages (chat_id, msg_id, sender_id, sender_name, reply_to_msg_id, kind, content, created_at, thread_id)
-         VALUES ($chat_id, $msg_id, $sender_id, $sender_name, $reply_to_msg_id, $kind, $content, $created_at, $thread_id)
-         ON CONFLICT(chat_id, msg_id) DO UPDATE SET content = excluded.content`,
+        `INSERT INTO messages (scope_key, message_id, thread_id, sender_id, sender_name, reply_to_id, kind, content, attachments_json, created_at)
+         VALUES ($scope_key, $message_id, $thread_id, $sender_id, $sender_name, $reply_to_id, $kind, $content, $attachments_json, $created_at)
+         ON CONFLICT(scope_key, message_id) DO UPDATE SET content = excluded.content, attachments_json = excluded.attachments_json`,
       )
       .run({
-        chat_id: m.chatId,
-        msg_id: m.msgId,
+        scope_key: m.scopeKey,
+        message_id: m.messageId,
+        thread_id: normalizeThreadId(m.threadId),
         sender_id: m.senderId,
         sender_name: m.senderName,
-        reply_to_msg_id: m.replyToMsgId,
+        reply_to_id: m.replyToId,
         kind: m.kind,
         content: truncateContent(m.content),
+        attachments_json: JSON.stringify(m.attachments ?? []),
         created_at: m.createdAt,
-        thread_id: m.threadId ?? null,
       });
   }
 
-  get(chatId: number, msgId: number): StoredMessage | null {
+  get(scopeKey: string, messageId: string): StoredMessage | null {
     const row = this.db
-      .query<MessageRow, { chat_id: number; msg_id: number }>(
-        "SELECT * FROM messages WHERE chat_id = $chat_id AND msg_id = $msg_id",
+      .query<MessageRow, { scope_key: string; message_id: string }>(
+        "SELECT * FROM messages WHERE scope_key = $scope_key AND message_id = $message_id",
       )
-      .get({ chat_id: chatId, msg_id: msgId });
+      .get({ scope_key: scopeKey, message_id: messageId });
     return row ? toMessage(row) : null;
   }
 
   /**
-   * The latest `limit` messages of a chat, oldest first. Inside a forum topic
-   * (`threadId` > 0) only that topic's messages are returned, so topics never
-   * mix histories; otherwise the whole chat is used.
+   * The latest `limit` messages of a conversation, oldest first. Inside a
+   * thread only that thread's messages are returned, so topics never mix
+   * histories; otherwise the whole conversation is used.
    */
-  recent(chatId: number, limit = 20, threadId?: number | null): StoredMessage[] {
-    if (typeof threadId === "number" && threadId > 0) {
-      return this.db
-        .query<MessageRow, { chat_id: number; thread_id: number; limit: number }>(
-          `SELECT * FROM (
-             SELECT * FROM messages WHERE chat_id = $chat_id AND thread_id = $thread_id
-             ORDER BY created_at DESC, msg_id DESC LIMIT $limit
-           ) ORDER BY created_at ASC, msg_id ASC`,
-        )
-        .all({ chat_id: chatId, thread_id: threadId, limit })
-        .map(toMessage);
-    }
+  recent(scopeKey: string, limit = 20, threadId?: string | null): StoredMessage[] {
+    const thread = normalizeThreadId(threadId);
+    const topic = thread !== MAIN_THREAD ? "AND thread_id = $thread_id" : "";
+    const params: Record<string, string | number> = { scope_key: scopeKey, limit };
+    if (thread !== MAIN_THREAD) params.thread_id = thread;
     return this.db
-      .query<MessageRow, { chat_id: number; limit: number }>(
+      .query<MessageRow, Record<string, string | number>>(
         `SELECT * FROM (
-           SELECT * FROM messages WHERE chat_id = $chat_id ORDER BY created_at DESC, msg_id DESC LIMIT $limit
-         ) ORDER BY created_at ASC, msg_id ASC`,
+           SELECT *, rowid AS seq FROM messages WHERE scope_key = $scope_key ${topic}
+           ORDER BY created_at DESC, rowid DESC LIMIT $limit
+         ) ORDER BY created_at ASC, seq ASC`,
       )
-      .all({ chat_id: chatId, limit })
+      .all(params)
       .map(toMessage);
   }
 
   /** Messages in a time window, oldest first (digest source). */
-  between(chatId: number, fromMs: number, toMs: number, limit = 2000): StoredMessage[] {
+  between(scopeKey: string, fromMs: number, toMs: number, limit = 2000): StoredMessage[] {
     return this.db
-      .query<MessageRow, { chat_id: number; from: number; to: number; limit: number }>(
-        `SELECT * FROM messages WHERE chat_id = $chat_id AND created_at >= $from AND created_at < $to
-         ORDER BY created_at ASC, msg_id ASC LIMIT $limit`,
+      .query<MessageRow, { scope_key: string; from: number; to: number; limit: number }>(
+        `SELECT * FROM messages WHERE scope_key = $scope_key AND created_at >= $from AND created_at < $to
+         ORDER BY created_at ASC, rowid ASC LIMIT $limit`,
       )
-      .all({ chat_id: chatId, from: fromMs, to: toMs, limit })
+      .all({ scope_key: scopeKey, from: fromMs, to: toMs, limit })
       .map(toMessage);
   }
 
   /** History search (§8.4): filters by time, sender and keyword; `total` counts every match. */
   search(q: MessageQuery): { total: number; messages: StoredMessage[] } {
-    const where = ["chat_id = $chat_id"];
-    const params: Record<string, string | number> = { chat_id: q.chatId };
+    const where = ["scope_key = $scope_key"];
+    const params: Record<string, string | number> = { scope_key: q.scopeKey };
     if (q.from !== undefined) {
       where.push("created_at >= $from");
       params.from = q.from;
@@ -161,60 +188,102 @@ export class MessagesRepo {
     const order = q.newest ? "DESC" : "ASC";
     const rows = this.db
       .query<MessageRow, Record<string, string | number>>(
-        `SELECT * FROM messages WHERE ${cond} ORDER BY created_at ${order}, msg_id ${order} LIMIT $limit`,
+        `SELECT * FROM messages WHERE ${cond} ORDER BY created_at ${order}, rowid ${order} LIMIT $limit`,
       )
       .all({ ...params, limit: q.limit })
       .map(toMessage);
     return { total, messages: q.newest ? rows.reverse() : rows };
   }
 
-  /** Time of the oldest stored message of a chat (retention boundary), or null. */
-  oldestAt(chatId: number): number | null {
+  /**
+   * Messages of a conversation stored after `afterMessageId`, oldest first
+   * (rolling-summary source). A thread only sees its own messages. When the
+   * anchor row is gone (purged or deleted), messages newer than
+   * `fallbackSinceMs` are returned instead; an empty anchor means "everything".
+   */
+  after(
+    scopeKey: string,
+    threadId: string | null | undefined,
+    afterMessageId: string,
+    limit = 500,
+    fallbackSinceMs = 0,
+  ): StoredMessage[] {
+    const thread = normalizeThreadId(threadId);
+    const topic = thread !== MAIN_THREAD ? "AND thread_id = $thread_id" : "";
+    const params: Record<string, string | number> = { scope_key: scopeKey, limit };
+    if (thread !== MAIN_THREAD) params.thread_id = thread;
+    const anchor = afterMessageId
+      ? this.db
+          .query<{ created_at: number; seq: number }, { scope_key: string; message_id: string }>(
+            "SELECT created_at, rowid AS seq FROM messages WHERE scope_key = $scope_key AND message_id = $message_id",
+          )
+          .get({ scope_key: scopeKey, message_id: afterMessageId })
+      : null;
+    let cond = "";
+    if (anchor) {
+      cond = "AND (created_at > $at OR (created_at = $at AND rowid > $seq))";
+      params.at = anchor.created_at;
+      params.seq = anchor.seq;
+    } else if (afterMessageId) {
+      cond = "AND created_at > $at";
+      params.at = fallbackSinceMs;
+    }
+    return this.db
+      .query<MessageRow, Record<string, string | number>>(
+        `SELECT * FROM messages WHERE scope_key = $scope_key ${topic} ${cond}
+         ORDER BY created_at ASC, rowid ASC LIMIT $limit`,
+      )
+      .all(params)
+      .map(toMessage);
+  }
+
+  /** Time of the oldest stored message of a conversation (retention boundary), or null. */
+  oldestAt(scopeKey: string): number | null {
     return (
       this.db
-        .query<{ t: number | null }, { chat_id: number }>("SELECT MIN(created_at) AS t FROM messages WHERE chat_id = $chat_id")
-        .get({ chat_id: chatId })?.t ?? null
+        .query<{ t: number | null }, { scope_key: string }>("SELECT MIN(created_at) AS t FROM messages WHERE scope_key = $scope_key")
+        .get({ scope_key: scopeKey })?.t ?? null
     );
   }
 
-  /** IDs of everything `userId` sent in `chatId` since `sinceMs` (§7.4 flood cleanup). */
-  userMessageIdsSince(chatId: number, userId: number, sinceMs: number): number[] {
+  /** IDs of everything `userId` sent in the conversation since `sinceMs` (§7.4 flood cleanup). */
+  userMessageIdsSince(scopeKey: string, userId: string, sinceMs: number): string[] {
     return this.db
-      .query<{ msg_id: number }, { chat_id: number; sender_id: number; since: number }>(
-        `SELECT msg_id FROM messages
-         WHERE chat_id = $chat_id AND sender_id = $sender_id AND created_at >= $since
-         ORDER BY msg_id ASC`,
+      .query<{ message_id: string }, { scope_key: string; sender_id: string; since: number }>(
+        `SELECT message_id FROM messages
+         WHERE scope_key = $scope_key AND sender_id = $sender_id AND created_at >= $since
+         ORDER BY created_at ASC, rowid ASC`,
       )
-      .all({ chat_id: chatId, sender_id: userId, since: sinceMs })
-      .map((r) => r.msg_id);
+      .all({ scope_key: scopeKey, sender_id: userId, since: sinceMs })
+      .map((r) => r.message_id);
   }
 
-  createdAtOf(chatId: number, msgIds: readonly number[]): Map<number, number> {
-    const out = new Map<number, number>();
-    const stmt = this.db.query<{ created_at: number }, { chat_id: number; msg_id: number }>(
-      "SELECT created_at FROM messages WHERE chat_id = $chat_id AND msg_id = $msg_id",
+  createdAtOf(scopeKey: string, messageIds: readonly string[]): Map<string, number> {
+    const out = new Map<string, number>();
+    const stmt = this.db.query<{ created_at: number }, { scope_key: string; message_id: string }>(
+      "SELECT created_at FROM messages WHERE scope_key = $scope_key AND message_id = $message_id",
     );
-    for (const id of msgIds) {
-      const row = stmt.get({ chat_id: chatId, msg_id: id });
+    for (const id of messageIds) {
+      const row = stmt.get({ scope_key: scopeKey, message_id: id });
       if (row) out.set(id, row.created_at);
     }
     return out;
   }
 
-  deleteMany(chatId: number, msgIds: readonly number[]): number {
-    const stmt = this.db.query("DELETE FROM messages WHERE chat_id = $chat_id AND msg_id = $msg_id");
+  deleteMany(scopeKey: string, messageIds: readonly string[]): number {
+    const stmt = this.db.query("DELETE FROM messages WHERE scope_key = $scope_key AND message_id = $message_id");
     let n = 0;
     this.db.transaction(() => {
-      for (const id of msgIds) n += stmt.run({ chat_id: chatId, msg_id: id }).changes;
+      for (const id of messageIds) n += stmt.run({ scope_key: scopeKey, message_id: id }).changes;
     })();
     return n;
   }
 
-  countByChat(chatId: number): number {
+  countByScope(scopeKey: string): number {
     return (
       this.db
-        .query<{ n: number }, { chat_id: number }>("SELECT COUNT(*) AS n FROM messages WHERE chat_id = $chat_id")
-        .get({ chat_id: chatId })?.n ?? 0
+        .query<{ n: number }, { scope_key: string }>("SELECT COUNT(*) AS n FROM messages WHERE scope_key = $scope_key")
+        .get({ scope_key: scopeKey })?.n ?? 0
     );
   }
 
