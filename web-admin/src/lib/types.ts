@@ -21,7 +21,7 @@ export interface Overview {
   usageTrend: TrendPoint[];
   usageTrendHourly?: TrendPoint[];
   fallback: null | {
-    mode: "auto" | "manual" | "off";
+    mode: "auto" | "manual" | "off"; allowTraining: boolean; refreshing: boolean;
     providerId: string | null; modelId: string | null;
     backups: Array<{ providerId: string; modelId: string }>;
     checkedAt: number | null; selectedAt: number | null; note: string;

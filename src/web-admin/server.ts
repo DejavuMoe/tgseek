@@ -203,7 +203,7 @@ export class WebAdminServer {
       }
       if (!asset) return error(404, "找不到这个页面。");
       if (method !== "GET" && method !== "HEAD") return error(405, "此页面仅支持查看。");
-      return new Response(method === "HEAD" ? null : asset.body, { headers: { "Content-Type": asset.type } });
+      return new Response(method === "HEAD" ? null : asset.body, { headers: { "Content-Type": asset.type, "Cache-Control": "no-cache" } });
     }
 
     // Liveness for `--healthcheck` and load balancers: no session, no secrets.
