@@ -24,7 +24,7 @@
 | `src/kernel/` | Cordis microkernel wrapper (`createKernel`, typed `CoreServices`, `PluginManager`, `useTool`/`useChannel`/`useInterval`). |
 | `src/plugins/` | Built-in compiled plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`); mounts the extension plugins from `src/plugins/extensions.ts`. |
 | `src/sdk/` | Extension plugin SDK (`@tgseek/sdk` tsconfig alias): `definePlugin`/`defineTool`/`definePlaybook`, `PluginApi` facade, and `runtime.ts` (`toPluginDefinition`: tool wrapping, storage quotas, vault-backed read-only HTTP). |
-| `plugins/` | Manifest of extension plugins compiled into the binary (`EXTENSION_PLUGINS`, ships empty); one directory per plugin. |
+| `plugins/` | Git submodule containing the official marketplace catalog and declarative bundles. |
 | `examples/plugins/` | Tested example extension plugins (`chat-notes`); not compiled into the binary. |
 | `src/agent/` | Platform-agnostic conversation core (`conversation.ts`: wake logic, rate limit, turn scheduler, prompt assembly) and personas (`persona.ts`). |
 | `src/bot/` | Telegram adapter layer (grammY wiring, callback router, HTML sanitizer/chunker, in-memory image download `media.ts`, sticker sync). |
@@ -50,6 +50,13 @@
 ---
 
 ## 3. Hard Architectural Invariants
+
+### Official marketplace submodule
+
+- `plugins/` is the `DejavuMoe/tgseek-plugins` Git submodule. It holds official declarative plugins, templates, and `marketplace.json`.
+- Regenerate `marketplace.json` with `bun run scripts/build-index.ts` inside `plugins/`. Commit and push there before committing the updated submodule pointer in tgseek.
+- Core plugins such as `channel-telegram` and `web-admin` and the declarative primitives live in `src/` and ship with every release.
+- Docker images bundle the core only and enable the official marketplace by default.
 
 Agents **MUST NOT** violate any of the following invariants:
 

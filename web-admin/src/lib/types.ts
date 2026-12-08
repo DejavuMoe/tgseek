@@ -146,11 +146,12 @@ export interface MarketplaceSource {
   fetchedAt?: number;
 }
 export type MarketplaceKind = "plugin" | "template";
+export type MarketplaceCategory = "security" | "monitoring" | "productivity" | "utility" | "general";
 export interface MarketplaceSecret { kind: string; label: string; hint?: string; optional?: boolean }
 export interface MarketplaceItem {
   sourceId: string; id: string; kind: MarketplaceKind; name: string; description: string;
   version: string; minCoreVersion?: string; risk: PluginRisk;
-  category?: string; author?: string;
+  category?: MarketplaceCategory; author?: string;
   /** Egress domains the bundle declares. */
   domains?: string[];
   requiredSecrets?: MarketplaceSecret[];

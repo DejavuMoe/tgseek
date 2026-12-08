@@ -62,7 +62,8 @@
   let installing = $state<MarketplaceItem | null>(null);
   let managingSources = $state(false);
   let query = $state("");
-  let category = $state<Category>("全部");
+  let category = $state<Category>("all");
+  const categoryOptions = Object.keys(CATEGORIES) as Category[];
 
   async function load() {
     try {
@@ -349,8 +350,8 @@
       <div class="toolbar store-toolbar">
         <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder="搜索名称、ID、作者或描述" bind:value={query} aria-label="搜索插件商店" /></div>
         <div class="segmented" role="group" aria-label="分类">
-          {#each CATEGORIES as option (option)}
-            <button type="button" aria-pressed={category === option} onclick={() => (category = option)}>{option}</button>
+          {#each categoryOptions as option (option)}
+            <button type="button" aria-pressed={category === option} onclick={() => (category = option)}>{CATEGORIES[option]}</button>
           {/each}
         </div>
       </div>

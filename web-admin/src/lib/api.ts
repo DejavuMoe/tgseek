@@ -64,7 +64,7 @@ export function bundleFileName(kind: "plugin" | "template", id: string): string 
   return kind + "-" + id.replace(/[^a-zA-Z0-9_.-]+/g, "_") + ".json";
 }
 
-/** `GET /api/playbooks` answers `{ templates }`; older servers answered `{ playbooks }`. */
+/** `templates` is the alternate response field for the playbook list. */
 export async function loadTemplates<T>(): Promise<T[]> {
   const data = await api<{ templates?: T[]; playbooks?: T[] }>("playbooks");
   return data.templates ?? data.playbooks ?? [];

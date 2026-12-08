@@ -272,6 +272,8 @@ function secretConsumers({ playbooks, plugins, marketplace }: WebAdminDeps) {
   for (const plugin of plugins?.status() ?? []) {
     if (plugin.kind !== "extension") continue;
     consumers.push({ id: pluginConsumer(plugin.id), type: "plugin", label: plugin.name, installed: true });
+    // Declarative tools resolve vault entries with their plugin's consumer ID.
+    if (plugin.source === "declarative") continue;
     for (const tool of plugin.contributes?.tools ?? []) {
       consumers.push({ id: toolConsumer(tool), type: "tool", label: tool });
     }
