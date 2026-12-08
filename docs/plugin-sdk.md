@@ -299,6 +299,7 @@ export default definePlugin({
 | `config` | Validated by `instanceConfigSchema`. Credentials are vault secret **names**, never values. |
 | `secrets.resolve(name)` | The plaintext of a secret released to `channel:<instanceId>` and of a kind in `permissions.secrets`. Registered with the log and chat redactors. Keep it in memory and send it nowhere but the platform. |
 | `http.fetch(url, init)` | Any HTTP method, only to hosts in `permissions.network`. Redirects are not followed. Honours the instance's proxy mode. |
+| `ws.connect(url, { headers?, protocols? })` | Opens an outbound `WebSocket` (e.g. a platform gateway): `ws:`/`wss:` only, only to hosts in `permissions.network`, through the proxy the instance's mode asks for. Fails closed like `http.fetch`. |
 | `proxyMode` | `inherit` (follow the console's `channelsDefault` routing policy), `direct` (never use the proxy), `proxy` (required). The route is resolved per request, so a proxy change applies without restarting the instance. `inherit` (when it resolves to the proxy) and `proxy` fail closed: no direct fallback. |
 | `storage` | Store of this instance (needs `storage: ["plugin"]`). |
 | `signal` | Aborts when the instance stops. |

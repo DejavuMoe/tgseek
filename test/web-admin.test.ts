@@ -91,8 +91,8 @@ function fixture(overrides: Partial<WebAdminDeps> = {}) {
 }
 
 function serve(deps: WebAdminDeps, settings = config) {
-  const { adminAuth, adminSessions } = deps.repos as Repos;
-  const server = new WebAdminServer(settings, deps, { adminAuth, adminSessions, keys: TEST_KEYS });
+  const { adminAuth, adminSessions, settings: kv } = deps.repos as Repos;
+  const server = new WebAdminServer(settings, deps, { adminAuth, adminSessions, settings: kv, keys: TEST_KEYS });
   server.start();
   disposers.push(() => server.stop());
   const base = "http://127.0.0.1:" + server.port;
@@ -133,7 +133,7 @@ describe("web admin startup and assets", () => {
     const { deps } = fixture();
     for (const host of ["127.0.0.1", "::1", "localhost"]) expect(isLoopbackBind(host)).toBe(true);
     for (const host of ["0.0.0.0", "::", "127.0.0.1.example.org", "192.168.0.2"]) expect(isLoopbackBind(host)).toBe(false);
-    const auth = { adminAuth: (deps.repos as Repos).adminAuth, adminSessions: (deps.repos as Repos).adminSessions, keys: TEST_KEYS };
+    const auth = { adminAuth: (deps.repos as Repos).adminAuth, adminSessions: (deps.repos as Repos).adminSessions, settings: (deps.repos as Repos).settings, keys: TEST_KEYS };
     expect(() => new WebAdminServer({ ...config, bind: "0.0.0.0" }, deps, auth).start()).toThrow(AdminConfigError);
     expect(() => new WebAdminServer({ ...config, bind: "0.0.0.0" }, deps, auth).start()).toThrow("ADMIN_WEB_TRUST_PROXY_BIND=true");
     const trusted = new WebAdminServer({ ...config, bind: "0.0.0.0", trustProxyBind: true }, deps, auth);
@@ -637,6 +637,7 @@ describe("web admin management API", () => {
       logLevel: "info", rateLimitChatPerMin: 20, rateLimitUserPerMin: 8, webProxy: null, webDirectAccess: "owner",
       sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false,
       proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", providers: {} },
+      sandboxEnabled: false, sandboxTimeoutSec: 30, sandboxMaxOutputBytes: 65536,
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -657,6 +658,28 @@ describe("web admin management API", () => {
     expect(runtimeSettings.values.webProxy).toBeNull();
     expect(maskProxyPassword("http://user@host:8080")).toBe("http://user@host:8080");
     expect(maskProxyPassword(null)).toBeNull();
+  });
+
+  test("sandbox settings are hot-applied and the workspace reset needs a session and CSRF", async () => {
+    const { deps, repos } = fixture();
+    const runtimeSettings = deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    const resets: number[] = [];
+    deps.sandbox = { resetWorkspace: () => { resets.push(1); } };
+    const browser = client(serve(deps).base);
+    expect((await browser.call("sandbox/reset", "POST")).status).toBe(401);
+    await browser.login();
+    const saved = await browser.call("settings", "PUT", { sandboxEnabled: true, sandboxTimeoutSec: 60 });
+    expect(saved.status).toBe(200);
+    expect(runtimeSettings.values).toMatchObject({ sandboxEnabled: true, sandboxTimeoutSec: 60, sandboxMaxOutputBytes: 65536 });
+    for (const bad of [{ sandboxTimeoutSec: 4 }, { sandboxTimeoutSec: 121 }, { sandboxMaxOutputBytes: 1024 }, { sandboxEnabled: "yes" }]) {
+      expect((await browser.call("settings", "PUT", bad)).status).toBe(400);
+    }
+    expect((await browser.call("sandbox/reset", "POST", undefined, { "x-csrf-token": "wrong" })).status).toBe(403);
+    expect(resets).toHaveLength(0);
+    const reset = await browser.call("sandbox/reset", "POST");
+    expect(reset.status).toBe(200);
+    expect(await reset.json()).toEqual({ ok: true });
+    expect(resets).toHaveLength(1);
   });
 
   test("channels, owner identities and pairing codes", async () => {

@@ -2,40 +2,21 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.4.1` released on `master`, schema `v1` (`tgseek.sqlite`). Six official channel plugins and six feature/playbook plugins are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`).
+> **Current baseline**: `v0.4.2` released on `master`, schema `v1` (`tgseek.sqlite`). Six official channel plugins, six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (Linux: 619 pass / 0 fail; Windows: 616 pass / 3 POSIX skip / 0 fail, 43 files) · `pnpm run build` · `pnpm run release:check` · `bash scripts/smoke.sh` (`SMOKE OK`) · `plugins/`: `bun test` (160 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (Windows: 653 pass / 6 POSIX skip / 0 fail, 659 tests across 47 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (169 pass / 0 fail) & `build-plugins.ts --check`.
 
 ---
 
-## 1. v0.4.2 Roadmap
+## 1. v0.4.3+ Backlog
 
-### High-priority (Core & Security)
-
-- [ ] **Proxied WebSocket facade in `@tgseek/sdk`** — expose a `ProxyRouter`-backed WebSocket client on `ChannelInstanceContext` so WebSocket channel transports (Discord Gateway, Slack Socket Mode, Feishu long connection, WeCom AI Bot long connection, OneBot forward WS) honor `proxy` and `inherit` policies just like HTTP.
-- [ ] **Persistent TOTP replay protection** — persist the last accepted 30-second TOTP step in SQLite so a code cannot be replayed once across a process restart.
-
-### Ecosystem & Channels
-
-- [ ] **Additional official channel plugins** — DingTalk (钉钉), Matrix, and LINE in `DejavuMoe/tgseek-plugins` (WeCom / 企业微信 shipped as `channel-wecom`).
-- [ ] **Marketplace `skill` and `template` packages** — wire one-click install/update of community `SKILL.md` skill packs and standalone templates through the marketplace (manifest `kind` is already reserved in `schemaVersion: 2`).
-
-### QA & Long-term
-
-- [ ] **Live-platform acceptance suite** — opt-in scripted checks driven by environment credentials for real Telegram, Discord, Feishu, Slack, OneBot, and WeCom test accounts (complementing [manual-test.md](manual-test.md)).
+- [ ] **Additional official channel plugins** — DingTalk (钉钉), Matrix, and LINE in `DejavuMoe/tgseek-plugins`.
+- [ ] **Marketplace `template` packages** — standalone playbook template packages (manifest `kind` reserved in `schemaVersion: 2`).
 - [ ] **Remote plugins over MCP** — roadmap-only until requested.
 
 ---
 
-## 2. Known Limits (v0.4.1)
-
-- **WebSocket egress**: WebSocket channel transports do not yet route through the web proxy; `proxy` mode fails closed (refuses to start), while `direct` and `inherit` connect directly. Use a webhook transport (or Telegram polling) when proxied egress is required.
-- **TOTP replay across restart**: the replay window lives in memory, so a code accepted right before a restart could be accepted once more within the same 30 s step after restart.
-- **Live-platform verification**: automated E2E tests exercise the real core + official OneBot v11 bundle; other channels are covered by unit/protocol suites in `tgseek-plugins` (160 tests) and manual VPS acceptance.
-
----
-
-## 3. Shipped (v0.4.0 – v0.4.1)
+## 2. Shipped (v0.4.0 – v0.4.2)
 
 Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.md); full release notes live in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -43,7 +24,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | --- | --- |
 | **`v0.4.0`** | Platform-agnostic Cordis v4 core on `debian:13-slim` (non-root `10001`, 3 runtime deps, 5 env vars); fresh SQLite WAL schema `v1`; `<DATA_DIR>/.secret_key` + forced first-boot setup (Argon2id + RFC 6238 TOTP + `--reset-admin`); dynamic ESM plugin engine (`<sha256>.mjs`, `Bun.plugin` host singletons, 6 permission domains & approval); multi-instance `ChannelManager` + unified `/webhooks/channel/<id>` & `/ws/channel/<id>` ingress; 3-layer persona, `SKILL.md` skills, full MCP (`streamable-http`/`sse`/`stdio`), hot `ProxyRouter`, redacted SSE logs, playground; 7-section Svelte 5 Web Admin Console; 5 official channel plugins + 6 v2 feature/playbook plugins in `tgseek-plugins`. |
 | **`v0.4.1`** | `DriverInfo.secretKinds` exposed from plugin manifests; credentials-first channel drawer with automatic Vault `kind` pre-fill, custom kind input, and mismatch warnings; create-disabled → release secrets → start ordering; Web Admin UI polish (template picker cards, fit-content segmented controls, wider button/switch spacing, accent swatches moved to **System & Security → General**). |
-| **Marketplace (post-v0.4.1)** | Official **WeCom (企业微信)** channel plugin (`channel-wecom`: AI Bot WebSocket long connection with streaming/cards/proactive pushes/AES-256-CBC image decryption + Self-built App XML webhook/REST); removed legacy v1 `daily-rss-digest` template so all 12 marketplace items are v2 bundles. |
+| **`v0.4.2`** | Proxied WebSocket facade (`ctx.ws.connect`) wired to `ProxyRouter` across all 5 WS channel plugins; persistent TOTP replay protection (`admin.totp_last_step`); opt-in owner-only assistant sandbox (`sandbox_exec` / file tools in `<DATA_DIR>/sandbox`, `git`/`curl`/`jq` in image); marketplace `SKILL.md` skill packs (SHA-256 verified, 4 official skills); official **WeCom (企业微信)** channel plugin (`channel-wecom`); opt-in live-platform acceptance script (`scripts/live-accept.ts`). |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 

@@ -9,7 +9,7 @@
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
   import type { LogLevel, RuntimeSettingsValues } from "../../lib/types";
-  import { toast } from "../../lib/ui.svelte";
+  import { confirmAction, toast } from "../../lib/ui.svelte";
 
   let saved = $state<RuntimeSettingsValues | null>(null);
   let draft = $state<RuntimeSettingsValues | null>(null);
@@ -105,5 +105,36 @@
     </form>
   {:else if !error}
     <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+  {/if}
+</Section>
+
+<Section title={t("sbx.title")} description={t("sbx.desc")}>
+  <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>
+  {#if sandboxError}<Notice tone="danger">{sandboxError}</Notice>{/if}
+  {#if sandbox}
+    <form class="card" onsubmit={saveSandbox}>
+      <div class="settings">
+        <Setting title={t("sbx.enabled")} description={t("sbx.enabledDesc")}>
+          <Switch checked={sandbox.enabled} label={t("sbx.enabled")} onchange={(v) => { if (sandbox) sandbox.enabled = v; }} />
+        </Setting>
+      </div>
+      <div class="card-body form">
+        <div class="form-grid three">
+          <Field label={t("sbx.timeout")} hint={t("sbx.timeoutHint")}>
+            <input class="input" type="number" min="5" max="120" step="1" bind:value={sandbox.timeoutSec} required />
+          </Field>
+        </div>
+      </div>
+      <div class="settings">
+        <Setting title={t("sbx.reset")} description={t("sbx.resetDesc")}>
+          <button class="btn danger" type="button" disabled={sandboxBusy} onclick={resetSandbox}>{t("sbx.reset")}</button>
+        </Setting>
+      </div>
+      <div class="card-footer">
+        <span class="grow"></span>
+        <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = { enabled: saved.sandboxEnabled, timeoutSec: saved.sandboxTimeoutSec }; }}>{t("common.reset")}</button>
+        <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty}>{sandboxBusy ? t("common.saving") : t("common.save")}</button>
+      </div>
+    </form>
   {/if}
 </Section>

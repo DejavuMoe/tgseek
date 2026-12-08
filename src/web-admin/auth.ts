@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AdminAuthRepo, AdminSessionScope, AdminSessionsRepo } from "../db/repo/admin-auth";
+import type { SettingsRepo } from "../db/repo/settings";
 import { registerSecret } from "../logger";
 import { openValue, sealValue, type MasterKeys } from "../secrets/keyfile";
 import { KeyedSerialQueue } from "../util/tasks";
@@ -60,10 +61,11 @@ export function ensureAdminBootstrap(repo: AdminAuthRepo): string | null {
  * `--reset-admin`: drops the password, authenticator and recovery codes,
  * signs every session out and returns a fresh one-time setup token.
  */
-export function resetAdmin(repos: { adminAuth: AdminAuthRepo; adminSessions: AdminSessionsRepo }): string {
+export function resetAdmin(repos: { adminAuth: AdminAuthRepo; adminSessions: AdminSessionsRepo; settings: TotpStepStore }): string {
   const token = randomToken();
   repos.adminAuth.beginSetup(hashBootstrapToken(token));
   repos.adminSessions.revokeAll();
+  repos.settings.delete(TOTP_LAST_STEP_KEY);
   return token;
 }
 
@@ -114,9 +116,17 @@ class LoginAttempts {
   }
 }
 
+/** `kv_settings` key holding the step of the last accepted TOTP code, so a code stays used across restarts. */
+export const TOTP_LAST_STEP_KEY = "admin.totp_last_step";
+
+/** The slice of `SettingsRepo` (`kv_settings`) the TOTP replay guard needs. */
+export type TotpStepStore = Pick<SettingsRepo, "get" | "set" | "delete">;
+
 export interface AdminAuthDeps {
   adminAuth: AdminAuthRepo;
   adminSessions: AdminSessionsRepo;
+  /** `kv_settings`: persists the last accepted TOTP step. */
+  settings: TotpStepStore;
   keys: Pick<MasterKeys, "session" | "totp">;
 }
 
@@ -160,10 +170,21 @@ export class AdminAuth {
   private readonly logins = new KeyedSerialQueue(MAX_FAILURES);
   /** TOTP secrets offered by `totp/init` and not yet confirmed, by session nonce. */
   private readonly pendingTotp = new Map<string, { secret: string; exp: number }>();
-  /** Step of the last accepted TOTP code: a code is good for one sign-in only. */
-  private lastTotpStep = -1;
-
   constructor(private readonly deps: AdminAuthDeps) {}
+
+  /**
+   * Step of the last accepted TOTP code: a code is good for one sign-in only,
+   * also after a restart (it lives in `kv_settings`, not in memory).
+   */
+  private get lastTotpStep(): number {
+    const raw = this.deps.settings.get(TOTP_LAST_STEP_KEY);
+    const step = raw === null ? Number.NaN : Number(raw);
+    return Number.isSafeInteger(step) && step >= 0 ? step : -1;
+  }
+
+  private set lastTotpStep(step: number) {
+    this.deps.settings.set(TOTP_LAST_STEP_KEY, String(step));
+  }
 
   /** True until the first-run setup has been completed. */
   get setupRequired(): boolean {
@@ -336,18 +357,18 @@ export class AdminAuth {
   }
 
   /** Confirms the pending secret of this session with a code from the authenticator. */
-  private confirmPendingTotp(session: AdminSession, code: string | undefined): { secret: string } | Response {
+  /** Checks the first code of a pending secret; the caller records its step once the secret is stored. */
+  private confirmPendingTotp(session: AdminSession, code: string | undefined): { secret: string; step: number } | Response {
     const pending = this.pendingTotp.get(session.nonce);
     if (!pending || pending.exp <= Date.now()) {
       return fail(400, "验证器设置已过期，请重新生成二维码。", "TOTP_NOT_INITIALISED");
     }
     const step = code ? verifyTotp(pending.secret, code) : null;
     if (step === null) return fail(400, "验证码不正确，请检查验证器中的 6 位数字。", "INVALID_TOTP");
-    this.lastTotpStep = Math.max(this.lastTotpStep, step);
-    return { secret: pending.secret };
+    return { secret: pending.secret, step };
   }
 
-  private enrolTotp(secret: string): { totpSecretEnc: string; recoveryCodes: string[]; recoveryCodeHashes: string[] } {
+  private enrolTotp({ secret }: { secret: string }): { totpSecretEnc: string; recoveryCodes: string[]; recoveryCodeHashes: string[] } {
     const recoveryCodes = generateRecoveryCodes();
     return {
       totpSecretEnc: sealValue(this.deps.keys.totp, secret, TOTP_AAD),
@@ -375,11 +396,11 @@ export class AdminAuth {
     if (problem) return fail(400, problem, "WEAK_PASSWORD");
 
     const totpCode = field(body, "totpCode");
-    let enrolment: ReturnType<AdminAuth["enrolTotp"]> | undefined;
+    let enrolment: (ReturnType<AdminAuth["enrolTotp"]> & { step: number }) | undefined;
     if (totpCode !== undefined) {
       const confirmed = this.confirmPendingTotp(session, totpCode);
       if (confirmed instanceof Response) return confirmed;
-      enrolment = this.enrolTotp(confirmed.secret);
+      enrolment = { ...this.enrolTotp(confirmed), step: confirmed.step };
     }
     const passwordHash = await hashPassword(password!);
     registerSecret(passwordHash);
@@ -394,6 +415,9 @@ export class AdminAuth {
       totpEnabled: Boolean(enrolment),
       recoveryCodeHashes: enrolment?.recoveryCodeHashes ?? [],
     });
+    // A new secret starts a new replay history; the code that confirmed it is already used.
+    if (enrolment) this.lastTotpStep = enrolment.step;
+    else this.deps.settings.delete(TOTP_LAST_STEP_KEY);
     this.pendingTotp.delete(session.nonce);
     // Every setup session (this one included) ends here; the caller gets a fresh admin session.
     this.deps.adminSessions.revokeAll();
@@ -431,12 +455,14 @@ export class AdminAuth {
     const body = await readJson(req);
     const confirmed = this.confirmPendingTotp(session, field(body, "code") ?? field(body, "totpCode"));
     if (confirmed instanceof Response) return confirmed;
-    const enrolment = this.enrolTotp(confirmed.secret);
+    const enrolment = this.enrolTotp(confirmed);
     this.deps.adminAuth.update({
       totpSecretEnc: enrolment.totpSecretEnc,
       totpEnabled: true,
       recoveryCodeHashes: enrolment.recoveryCodeHashes,
     });
+    // A new secret starts a new replay history; the code that confirmed it is already used.
+    this.lastTotpStep = confirmed.step;
     this.pendingTotp.delete(session.nonce);
     return Response.json({ ok: true, totpEnabled: true, recoveryCodes: enrolment.recoveryCodes });
   }
@@ -456,6 +482,7 @@ export class AdminAuth {
       return fail(401, "密码或验证码不正确。", "INVALID_CREDENTIALS");
     }
     this.deps.adminAuth.update({ totpSecretEnc: null, totpEnabled: false, recoveryCodeHashes: [] });
+    this.deps.settings.delete(TOTP_LAST_STEP_KEY);
     return Response.json({ ok: true, totpEnabled: false });
   }
 

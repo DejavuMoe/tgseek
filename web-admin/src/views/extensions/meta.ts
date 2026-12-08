@@ -40,6 +40,7 @@ export { CATEGORY_IDS, matchesCategory, type Category } from "./category";
 export function categoryName(category: string): string {
   switch (category) {
     case "all": return t("pcat.all");
+    case "skill": return t("pcat.skill");
     case "channel": return t("pcat.channel");
     case "security": return t("pcat.security");
     case "monitoring": return t("pcat.monitoring");
