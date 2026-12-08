@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.4.4] - 2026-12-09
+
+### Added
+
+- **Web Admin fallback model configuration.** Added `PUT /api/llm/fallback` and `POST /api/llm/fallback/refresh` plus a **Configure** drawer (`FallbackDrawer.svelte`) on the **Models** page to switch between auto discovery, pinned manual fallback (probed before saving), and off, or trigger an immediate refresh from the console.
+
+### Fixed
+
+- **Web Admin layout & alignment.** Moved **General** to the first/default tab under **System & Security**, aligned section header action groups and paired two-column cards evenly, centered RBAC matrix column headers, and hid redundant visible checkbox labels inside RBAC matrix cells (keeping screen-reader labels).
+- **Stale asset cache after upgrades & skill installation.** Added content-hashed `/app.js?v=<hash>` and `/app.css?v=<hash>` URLs with `Cache-Control: no-cache` on embedded console assets so browsers/proxies always load the new UI after an upgrade, and added a direct skill-install path inside `InstallConfirmDrawer.svelte`.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.4.3
++TGSEEK_VERSION=v0.4.4
+```
+
+Operators upgrading from `v0.4.x` can bump `TGSEEK_VERSION=v0.4.4` in `.env` and run `docker compose pull && docker compose up -d`.
+
 ## [v0.4.3] - 2026-12-08
 
 ### Added
