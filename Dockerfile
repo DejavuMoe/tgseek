@@ -48,7 +48,7 @@ FROM debian:13-slim
 WORKDIR /app
 
 LABEL org.opencontainers.image.title="tgseek" \
-      org.opencontainers.image.description="Telegram agent bot: AI join verification, natural-language moderation, scheduled digests and jobs, scoped RBAC and per-group memory." \
+      org.opencontainers.image.description="Security-first multi-channel AI assistant and community bot: Telegram, Discord, Feishu/Lark, Slack and QQ (OneBot v11) through channel plugins, AI join verification, moderation, scoped RBAC, memory, skills, MCP and an embedded Web Admin Console." \
       org.opencontainers.image.source="https://github.com/DejavuMoe/tgseek" \
       org.opencontainers.image.licenses="Apache-2.0"
 

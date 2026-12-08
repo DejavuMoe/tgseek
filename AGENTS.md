@@ -40,7 +40,7 @@
 | `src/memory/` | Tiered memory v3: L1 rolling summaries (`summaries.ts`), L2 nightly consolidation & deduplication (`consolidator.ts`). |
 | `src/secrets/` | Master key file (`keyfile.ts`: `<DATA_DIR>/.secret_key`, HKDF-SHA256 subkeys `vault`/`totp`/`session`) and the AES-256-GCM + AAD write-only `SecretsVault` (`vault.ts`) with redaction preloading. |
 | `src/connectors/` | Strictly read-only HTTP/GraphQL client (`http-ro.ts`), GitHub read-only connector (`github.ts`), and vulnerability advisory lookup (`advisory.ts`). |
-| `src/playbooks/` | Hybrid Playbook engine (`PlaybookRunner`, `PlaybookRegistry`) and built-in playbooks (`github-security-watch`, `http-json-watch`). |
+| `src/playbooks/` | Hybrid Playbook engine (`PlaybookRunner`, `PlaybookRegistry`) and job templates; the core ships no built-in playbooks (they come from plugins such as `github-watch`, `http-json-watch`, `release-watch`, `rss-watch`). |
 | `src/features/` | Join verification (`verify.ts`, question pool `verify-pool.ts`) and group/channel digests (`digest.ts`). |
 | `src/scheduler/` | `croner`-backed persistent job scheduler (`JobRunner`, `mod_curfew`, `web_push`, `active_chat`, `digest`, `agent`, `playbook`). |
 | `src/tools/` | Tool specifications, Zod schemas, `ToolExecutor` (dynamic register/unregister, RBAC re-check, trusted context injection). |
@@ -48,9 +48,10 @@
 | `src/web-admin/` | Zero-CDN embedded Web Admin Console server (bind guard, first-boot token and forced setup, username + password + TOTP in `auth.ts`/`totp.ts`, CSRF/CSP/lockout, REST API including `/api/plugins/*`, `/api/marketplace/*`, and in `agent-routes.ts` `/api/channels/*`, `/api/agent/persona*`, `/api/skills/*`, `/api/mcp/*`, `/api/logs/recent|stream` (SSE), `/api/playground/run` and `/api/proxy/status`, plus the unauthenticated channel ingress `/webhooks/channel/<instanceId>` and `/ws/channel/<instanceId>`); serves `assets.generated.ts` (gitignored, built by `pnpm run build:ui`). |
 | `web-admin/` | Svelte 5 + Vite source of the admin UI (devDependencies only; no `{@html}`, no inline styles, no external URLs). |
 | `src/util/` | Rate limiter (`ratelimit.ts`), time utilities, background task helpers. |
-| `test/` | Unit and integration tests (`bun test`), including a real-process boot test (`boot.test.ts`) and the plugin engine tests on real ESM bundles (`plugin-engine-v2.test.ts`). |
+| `test/` | Unit and integration tests (`bun test`), including a real-process boot test (`boot.test.ts`), the plugin engine tests on real ESM bundles (`plugin-engine-v2.test.ts`) and the real-process v0.4.0 end-to-end test (`e2e-v040.test.ts`: setup with TOTP, official OneBot v11 bundle, channel instance, signed webhooks, pairing, mock model, skills, playground, logs). |
+| `test/fixtures/` | Byte-exact copies of official plugin bundles used by the end-to-end test (`channel-onebot`, with provenance in its `README.md`); keep `*.mjs` byte-exact (`.gitattributes` marks them `-text`). |
 | `docs/` | Canonical English engineering docs (`README.md`, `spec.md`, `roadmap.md`, `manual-test.md`) and Chinese companions (`docs/zh-CN/`). |
-| `scripts/smoke.sh` | End-to-end container smoke test: zero-configuration first boot, key file, one-time token, forced setup, restart, `--reset-admin`. |
+| `scripts/smoke.sh` | End-to-end container smoke test: hardened runtime checks (uid/gid `10001`, read-only root, `CapDrop ALL`, `no-new-privileges`, no effective capabilities, PID 1, no extra environment), zero-configuration first boot, key file, one-time token, forced setup with TOTP and recovery codes, second-factor sign-in, restart, `--reset-admin`. |
 
 ---
 
@@ -147,7 +148,7 @@ pnpm run release:check      # bun run scripts/check-release-notes.ts
 
 - [README.md](README.md) ([简体中文](README.zh-CN.md)) — Overview, features, quick start, configuration, and operations.
 - [docs/README.md](docs/README.md) ([简体中文](docs/zh-CN/README.md)) — Documentation hub and reading guide.
-- [docs/spec.md](docs/spec.md) ([简体中文](docs/zh-CN/spec.md)) — Canonical engineering specification (`v2.0.0`).
+- [docs/spec.md](docs/spec.md) ([简体中文](docs/zh-CN/spec.md)) — Canonical engineering specification (`v3.0.0`, tgseek v0.4.0).
 - [docs/roadmap.md](docs/roadmap.md) ([简体中文](docs/zh-CN/roadmap.md)) — Implementation progress, verification metrics, and backlog tracker.
 - [docs/manual-test.md](docs/manual-test.md) ([简体中文](docs/zh-CN/manual-test.md)) — VPS acceptance test checklist.
 - [docs/plugin-sdk.md](docs/plugin-sdk.md) ([简体中文](docs/zh-CN/plugin-sdk.md)) — Plugin SDK v2 guide: bundles, permissions and approval, channel drivers, security model.
