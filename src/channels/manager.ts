@@ -1,0 +1,201 @@
+/**
+ * Multi-instance channel manager.
+ *
+ * The operator runs any number of instances (`channel_instances`) of every
+ * installed channel driver: two Telegram bots, a OneBot account and a Discord
+ * bot side by side. This manager is the one place that creates, changes,
+ * starts, stops and removes them; it validates settings against the driver's
+ * Zod schema and reports live status. The lifecycle itself (adapter creation,
+ * per-instance context, serialized restarts) lives in `ChannelDriverRegistry`.
+ *
+ * Platforms reach a running instance through the unified ingress on the
+ * console listener, outside `/api/` and without an admin session (the driver
+ * authenticates its platform):
+ *
+ * - `/webhooks/channel/<instanceId>[/<sub-path>]` → `adapter.handleWebhook(req)`
+ * - `/ws/channel/<instanceId>` (WebSocket upgrade) → `adapter.handleWebSocketUpgrade(req)`
+ */
+import type { ChannelInstance, ChannelInstancesRepo, ProxyMode } from "../db/repo/channels";
+import type { Logger } from "../logger";
+import { isValidInstanceId } from "../scope";
+import type { ChannelSocketHandlers } from "../sdk/types";
+import { channelSocketPath, channelWebhookPath, ChannelDriverError, type ChannelDriverRegistry, type DriverInfo } from "./drivers";
+import type { ChannelHealth, ChannelRegistry } from "./registry";
+
+export class ChannelManagerError extends Error {
+  override name = "ChannelManagerError";
+  constructor(message: string, readonly status = 400, readonly code?: string) {
+    super(message);
+  }
+}
+
+/** Live state of one instance, as the console shows it. */
+export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting";
+
+export interface ChannelInstanceView extends ChannelInstance {
+  /** Live state: the running adapter wins over the stored status. */
+  state: ChannelState;
+  running: boolean;
+  /** Whether the driver of its platform (from its plugin) is registered. */
+  driverAvailable: boolean;
+  health: ChannelHealth | null;
+  webhookPath: string;
+  wsPath: string;
+}
+
+export interface NewInstanceInput {
+  id: string;
+  platform: string;
+  name: string;
+  config?: Record<string, unknown>;
+  proxyMode?: ProxyMode;
+  enabled?: boolean;
+}
+
+export type InstancePatch = Partial<Pick<ChannelInstance, "name" | "config" | "proxyMode" | "enabled">>;
+
+export interface ConfigValidation {
+  ok: boolean;
+  config?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface ChannelManagerDeps {
+  drivers: ChannelDriverRegistry;
+  repo: Pick<ChannelInstancesRepo, "get" | "list" | "create" | "update" | "delete">;
+  channels: Pick<ChannelRegistry, "health">;
+  log?: Pick<Logger, "info" | "warn">;
+}
+
+const MAX_INSTANCES = 64;
+
+export class ChannelManager {
+  constructor(private readonly deps: ChannelManagerDeps) {}
+
+  /** Installed drivers with the JSON Schema of their instance settings. */
+  drivers(): DriverInfo[] {
+    return this.deps.drivers.list();
+  }
+
+  list(): ChannelInstanceView[] {
+    return this.deps.repo.list().map((row) => this.view(row));
+  }
+
+  get(id: string): ChannelInstanceView | null {
+    const row = isValidInstanceId(id) ? this.deps.repo.get(id) : null;
+    return row ? this.view(row) : null;
+  }
+
+  /** Validates settings against the platform's driver without saving anything. */
+  validateConfig(platform: string, config: unknown): ConfigValidation {
+    try {
+      return { ok: true, config: this.deps.drivers.parseConfig(platform, config) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async create(input: NewInstanceInput): Promise<ChannelInstanceView> {
+    if (!isValidInstanceId(input.id)) throw new ChannelManagerError("通道实例编号只能包含小写字母、数字和连字符。", 400, "CHANNEL_ID_INVALID");
+    const pluginId = this.deps.drivers.pluginOf(input.platform);
+    if (!pluginId) throw new ChannelManagerError("没有已启用的通道插件支持这个平台。", 409, "CHANNEL_DRIVER_MISSING");
+    if (this.deps.repo.get(input.id)) throw new ChannelManagerError("这个通道实例编号已被使用。", 409, "CHANNEL_EXISTS");
+    if (this.deps.repo.list().length >= MAX_INSTANCES) throw new ChannelManagerError(`通道实例数量已达上限 ${MAX_INSTANCES} 个。`, 409, "CHANNEL_LIMIT");
+    const config = this.parse(input.platform, input.config ?? {});
+    this.deps.repo.create({
+      id: input.id, pluginId, platform: input.platform, name: input.name, config,
+      ...(input.proxyMode ? { proxyMode: input.proxyMode } : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+    });
+    this.deps.log?.info("channel instance created", { instanceId: input.id, platform: input.platform, enabled: input.enabled ?? false });
+    await this.deps.drivers.apply(input.id);
+    return this.require(input.id);
+  }
+
+  async update(id: string, patch: InstancePatch): Promise<ChannelInstanceView> {
+    const row = this.requireRow(id);
+    const next: InstancePatch = { ...patch };
+    // Settings are only accepted while the driver that understands them is registered.
+    if (patch.config !== undefined) next.config = this.parse(row.platform, patch.config);
+    this.deps.repo.update(id, next);
+    await this.deps.drivers.apply(id);
+    return this.require(id);
+  }
+
+  async delete(id: string): Promise<boolean> {
+    if (!isValidInstanceId(id) || !this.deps.repo.delete(id)) return false;
+    await this.deps.drivers.apply(id);
+    this.deps.log?.info("channel instance deleted", { instanceId: id });
+    return true;
+  }
+
+  /** Enables the instance and starts it. */
+  async start(id: string): Promise<ChannelInstanceView> {
+    this.requireRow(id);
+    this.deps.repo.update(id, { enabled: true });
+    await this.deps.drivers.apply(id);
+    return this.require(id);
+  }
+
+  /** Disables the instance and stops it. */
+  async stop(id: string): Promise<ChannelInstanceView> {
+    this.requireRow(id);
+    this.deps.repo.update(id, { enabled: false });
+    await this.deps.drivers.apply(id);
+    return this.require(id);
+  }
+
+  /** Stops and starts an enabled instance with its stored settings (a new adapter). */
+  async restart(id: string): Promise<ChannelInstanceView> {
+    const row = this.requireRow(id);
+    if (!row.enabled) throw new ChannelManagerError("请先启用这个通道实例。", 409, "CHANNEL_DISABLED");
+    await this.deps.drivers.apply(id);
+    return this.require(id);
+  }
+
+  /** Unified webhook ingress; null when no running instance takes it. */
+  async handleWebhook(id: string, req: Request): Promise<Response | null> {
+    if (!isValidInstanceId(id)) return null;
+    return this.deps.drivers.handleWebhook(id, req);
+  }
+
+  /** Unified WebSocket ingress; null refuses the upgrade. */
+  async handleWebSocketUpgrade(id: string, req: Request): Promise<ChannelSocketHandlers | null> {
+    if (!isValidInstanceId(id)) return null;
+    return this.deps.drivers.handleWebSocketUpgrade(id, req);
+  }
+
+  private parse(platform: string, config: unknown): Record<string, unknown> {
+    try {
+      return this.deps.drivers.parseConfig(platform, config);
+    } catch (err) {
+      if (err instanceof ChannelDriverError) throw new ChannelManagerError(err.message, 400, "CHANNEL_CONFIG_INVALID");
+      throw err;
+    }
+  }
+
+  private requireRow(id: string): ChannelInstance {
+    const row = isValidInstanceId(id) ? this.deps.repo.get(id) : null;
+    if (!row) throw new ChannelManagerError("找不到这个通道实例。", 404, "CHANNEL_NOT_FOUND");
+    return row;
+  }
+
+  private require(id: string): ChannelInstanceView {
+    return this.view(this.requireRow(id));
+  }
+
+  private view(row: ChannelInstance): ChannelInstanceView {
+    const health = this.deps.channels.health(row.id) ?? null;
+    const running = this.deps.drivers.isRunning(row.id) && (health?.running ?? false);
+    const driverAvailable = this.deps.drivers.pluginOf(row.platform) === row.pluginId;
+    const stored = typeof row.status.state === "string" ? row.status.state : null;
+    let state: ChannelState;
+    if (!row.enabled) state = "disabled";
+    else if (!driverAvailable) state = "unavailable";
+    else if (running) state = "running";
+    else if (stored === "error") state = "error";
+    else if (this.deps.drivers.isRunning(row.id)) state = "registered";
+    else state = stored === "running" ? "stopped" : "starting";
+    return { ...row, state, running, driverAvailable, health, webhookPath: channelWebhookPath(row.id), wsPath: channelSocketPath(row.id) };
+  }
+}

@@ -12,6 +12,7 @@ import type {
   ChannelIdentity,
   ChannelModeration,
   ChannelPort,
+  InboundEvent,
   InboundSink,
 } from "../channels/types";
 import type { AdvisoryLookupClient, GitHubReadOnlyClient } from "../connectors";
@@ -207,11 +208,12 @@ export interface ChannelAdapter {
   /** Default: between a resolved `start()` and `stop()`. */
   isRunning?(): boolean;
   /**
-   * Handles `POST` and `GET /hooks/<instanceId>` (bodies up to 1 MiB). The route
-   * has no admin session: authenticate the request yourself (signature, secret token).
+   * Handles `POST`, `PUT` and `GET /webhooks/channel/<instanceId>[/<sub-path>]`
+   * (bodies up to 1 MiB). The route has no admin session: authenticate the
+   * request yourself (signature, secret token).
    */
   handleWebhook?(req: Request): Response | Promise<Response>;
-  /** Handles `GET /hooks/<instanceId>/ws`: return handlers to accept the socket, or null to refuse it. */
+  /** Handles `GET /ws/channel/<instanceId>` upgrades: return handlers to accept the socket, or null to refuse it. */
   handleWebSocketUpgrade?(req: Request): ChannelSocketHandlers | null | Promise<ChannelSocketHandlers | null>;
   readonly port: ChannelMessagePort;
   readonly streamPort?: ChannelStreamPort;
@@ -236,6 +238,20 @@ export interface ChannelHttp {
 
 export type ChannelProxyMode = "inherit" | "direct" | "proxy";
 
+export interface ChannelInboundDispatcher {
+  dispatch(event: InboundEvent): Promise<boolean>;
+}
+
+export interface ChannelActionLookup {
+  /** The token's kind and scope, or null when it is unknown, expired or belongs to another instance. */
+  lookup(token: string): { kind: string; scopeKey: string; expiresAt: number } | null;
+}
+
+export interface ChannelVerificationView {
+  /** True while `userId` still has to answer the join verification in `scopeKey` (a scope of this instance). */
+  isPending(scopeKey: string, userId: string): boolean;
+}
+
 export interface ChannelInstanceContext<IC = unknown> {
   /** Also the first segment of every scope key of this instance. */
   readonly instanceId: string;
@@ -252,8 +268,20 @@ export interface ChannelInstanceContext<IC = unknown> {
   readonly http: ChannelHttp;
   /** Aborts when the instance is stopped. */
   readonly signal: AbortSignal;
-  /** Path of this instance's webhook on the console listener: `/hooks/<instanceId>`. */
+  /** Path of this instance's webhook on the console listener: `/webhooks/channel/<instanceId>` (sub-paths reach it too). */
   readonly webhookPath: string;
+  /** Path of this instance's WebSocket endpoint: `/ws/channel/<instanceId>` (e.g. OneBot v11 reverse WS). */
+  readonly wsPath: string;
+  /**
+   * Feeds a normalized event into the core pipeline outside the `start` sink
+   * (a webhook or socket handler). Only events of this instance are accepted;
+   * resolves false while the instance is not running.
+   */
+  readonly inbound: ChannelInboundDispatcher;
+  /** Read-only lookup of a button token the core issued for a chat of this instance. */
+  readonly actions: ChannelActionLookup;
+  /** Join-verification state of members of this instance's chats. */
+  readonly verification: ChannelVerificationView;
   /** Saves a small status object shown in the console (`{ state: "connected", … }`). */
   reportStatus(status: Record<string, unknown>): void;
 }

@@ -10,10 +10,31 @@ export const RUNTIME_SETTINGS_KEY = "runtime_settings";
  * Operational settings that used to be environment variables in v0.3.x. They
  * live in `kv_settings` and are edited in the Web Admin Console. Log level,
  * rate limits, sensitive values and the dangerous-plugin switch for compiled
- * plugins apply at once; the web proxy, direct-access policy and public-IP
- * detection are read when the process starts. Every field has a safe default,
- * so an empty database works.
+ * plugins apply at once. The web proxy, direct-access policy and proxy routing
+ * are applied at once by the `ProxyRouter` (no restart); public-IP detection
+ * is read when the process starts. Every field has a safe default, so an empty
+ * database works.
  */
+export const PROXY_POLICIES = ["inherit", "proxy", "direct"] as const;
+export type ProxyPolicy = (typeof PROXY_POLICIES)[number];
+const proxyPolicy = z.enum(PROXY_POLICIES);
+
+/**
+ * Which traffic uses the web proxy. `inherit` uses it when one is configured,
+ * `proxy` requires it (fails closed without one), `direct` never uses it.
+ */
+export const proxyRoutingSchema = z.strictObject({
+  /** Web fetching, read-only connectors, plugin HTTP and marketplace downloads. */
+  webAndPlugins: proxyPolicy.default("inherit"),
+  /** Model providers (default direct: providers bypass the web proxy unless told otherwise). */
+  llm: proxyPolicy.default("direct"),
+  /** Channel instances whose own `proxy_mode` is `inherit`. */
+  channelsDefault: proxyPolicy.default("inherit"),
+  /** Per-provider override of `llm` (provider id → policy; `inherit` follows `llm`). */
+  providers: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/), proxyPolicy).default({}),
+});
+export type ProxyRouting = z.output<typeof proxyRoutingSchema>;
+
 export const runtimeSettingsSchema = z.strictObject({
   logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
   /** Requests per minute per conversation (0 = unlimited). */
@@ -33,6 +54,8 @@ export const runtimeSettingsSchema = z.strictObject({
   detectPublicIp: z.boolean().default(true),
   /** Allows plugins and MCP tools flagged as dangerous. */
   allowDangerousPlugins: z.boolean().default(false),
+  /** Per-domain proxy policy; see `proxyRoutingSchema`. */
+  proxyRouting: proxyRoutingSchema.default(() => proxyRoutingSchema.parse({})),
 });
 
 export type RuntimeSettingsValues = z.output<typeof runtimeSettingsSchema>;

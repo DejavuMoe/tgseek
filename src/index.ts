@@ -4,6 +4,7 @@ import { OwnerPairing } from "./auth/pairing";
 import { announceFirstBoot, healthcheckUrl, loadMasterKeys, openStorage, probeHealth, runResetAdmin } from "./bootstrap";
 import { ActionPort } from "./channels/action-port";
 import { ChannelDriverRegistry } from "./channels/drivers";
+import { ChannelManager } from "./channels/manager";
 import { ChannelRegistry } from "./channels/registry";
 import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
@@ -14,8 +15,10 @@ import { VerifyPool } from "./features/verify-pool";
 import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
+import { setLlmEgress } from "./llm/adapters/http";
+import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
-import { log, registerSecret, setLogLevel } from "./logger";
+import { log, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
 import { ConsolidationCoordinator } from "./memory/consolidator";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
@@ -26,6 +29,7 @@ import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
 import { RuntimeSettings } from "./settings";
+import { SkillManager } from "./skills/manager";
 import { createToolExecutor } from "./tools";
 import { createSecretManageTool } from "./tools/secrets";
 import type { ToolServices } from "./tools/types";
@@ -33,7 +37,7 @@ import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
 import { checkWebProxy } from "./web/proxy-check";
-import { SocksBridge } from "./web/socks";
+import { ProxyRouter } from "./web/proxy-router";
 import { AdminConfigError, createPlaybookPreview, WebAdminServer, type WebAdminDeps } from "./web-admin";
 
 const INFLIGHT_GRACE_MS = 10_000;
@@ -81,37 +85,17 @@ async function main(): Promise<void> {
     detectPublicIp: settings.values.detectPublicIp,
   });
   for (const value of settings.values.sensitiveValues) privacy.add(value);
-  let proxy: RuntimeSettings["proxy"];
-  try {
-    proxy = settings.proxy;
-  } catch (err) {
-    // A stored proxy that no longer parses must not lock the operator out of the console that fixes it.
-    log.error("stored web proxy is invalid; web fetching is disabled until it is corrected", { err });
-  }
-  const proxyBroken = settings.values.webProxy !== null && proxy === undefined;
-  if (proxy?.kind === "socks") registerSecret(proxy.socks.password);
-  if (proxy?.kind === "http") registerSecret(new URL(proxy.url).password);
-  let bridge: SocksBridge | null = null;
-  if (proxy?.kind === "socks") {
-    bridge = new SocksBridge({ socks: proxy.socks, log: log.child({ mod: "proxy" }) });
-    await bridge.start();
-  }
-  const outbound = {
-    proxy: bridge ? bridge.fetchProxy : proxy?.kind === "http" ? { url: proxy.url, respectNoProxy: false } : undefined,
-    remoteDns: proxy?.kind === "socks" && proxy.socks.remoteDns,
-    // Fail closed: a configured proxy that cannot be used never turns into direct egress.
-    directAccess: proxyBroken ? ("none" as const) : settings.values.webDirectAccess,
-    redact: (text: string) => privacy.hideServerDetails(text),
-    explainProxyError: bridge ? (url: URL) => bridge?.explain(url) : undefined,
-  };
-  const web = new WebFetcher(outbound);
-  // Playbook connectors share the fetcher's SSRF policy, proxy egress and redaction (§12.3.3).
-  const http = new ReadOnlyHttpClient({
-    ...(outbound.proxy ? { proxy: outbound.proxy, remoteDns: outbound.remoteDns } : {}),
-    directAccess: outbound.directAccess,
-    redact: outbound.redact,
-    ...(outbound.explainProxyError ? { explainProxyError: outbound.explainProxyError } : {}),
-  });
+  // Lines shown in the console (recent logs, live stream) also hide the server's own addresses.
+  setLogViewRedactor((text) => privacy.hideServerDetails(text));
+  // Egress routing: the proxy and per-domain policies apply at once when the operator saves them (no restart).
+  const proxyRouter = new ProxyRouter({ settings, log: log.child({ mod: "proxy-router" }) });
+  await proxyRouter.start();
+  const redactOutbound = (text: string) => privacy.hideServerDetails(text);
+  const web = new WebFetcher({ route: () => proxyRouter.route("webAndPlugins"), redact: redactOutbound });
+  // Playbook connectors, plugin HTTP and marketplace downloads share the fetcher's SSRF policy, egress and redaction (§12.3.3).
+  const http = new ReadOnlyHttpClient({ route: () => proxyRouter.route("webAndPlugins"), redact: redactOutbound });
+  // Model providers: the `llm` policy (direct by default) or a per-provider override; a closed route never goes direct.
+  setLlmEgress((providerId) => proxyRouter.fetchOptions("llm", providerId ? settings.values.proxyRouting.providers[providerId] ?? null : null));
 
   // ---- secrets vault: sealed with a subkey of the master key file -----------------
   const secrets = new SecretsVault(repos.secrets, { key: keys.vault, privacy });
@@ -144,12 +128,17 @@ async function main(): Promise<void> {
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }));
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   executor.register(createSecretManageTool(secrets));
-  const mcp = new McpManager(repos.settings, executor, {
+  const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
-    proxy: outbound.proxy,
-    allowDangerousPlugins: settings.values.allowDangerousPlugins,
+    egress: (mode) => proxyRouter.fetchOptions("webAndPlugins", mode),
+    allowDangerousPlugins: () => settings.values.allowDangerousPlugins,
+    dataDir: config.dataDir,
     log: log.child({ mod: "mcp" }),
   });
+  const skills = new SkillManager({ repo: repos.skills, dataDir: config.dataDir, http, log: log.child({ mod: "skills" }) });
+  const adopted = skills.syncFromDisk();
+  if (adopted.imported.length) log.info("skill files adopted from the data directory (disabled)", { skills: adopted.imported });
+  executor.register(skills.tool());
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
@@ -235,6 +224,7 @@ async function main(): Promise<void> {
     actions,
     pairing,
     rateLimiter,
+    skills,
     runtime: () => ({
       version: APP_VERSION,
       model: llm.describeSlot("chat"),
@@ -244,9 +234,10 @@ async function main(): Promise<void> {
     }),
   });
   const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation });
-  settings.onChange((next) => {
+  settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
     for (const value of next.sensitiveValues) privacy.add(value);
+    if (next.allowDangerousPlugins !== previous.allowDangerousPlugins) void mcp.refreshPolicies();
   });
 
   // ---- kernel: core services on the root context; channels arrive as plugins (§12.2.1) ----
@@ -254,9 +245,12 @@ async function main(): Promise<void> {
   const channelDrivers = new ChannelDriverRegistry(
     channels,
     repos.channels,
-    { ...(outbound.proxy ? { proxy: outbound.proxy } : {}), proxyUnavailable: proxyBroken },
+    { route: (mode) => proxyRouter.route("channelsDefault", mode) },
     log.child({ mod: "channel-drivers" }),
+    { actions, verifications: repos.verifications },
   );
+  const channelManager = new ChannelManager({ drivers: channelDrivers, repo: repos.channels, channels, log: log.child({ mod: "channels" }) });
+  const playground = new Playground({ llm, repos, skills });
   const kernel = createKernel(
     { db, repos, appConfig: config, runtimeSettings: settings, privacy, llm, fallback, tools: executor, channels, scheduler, tasks, log, secrets, playbooks, http, channelDrivers },
     log,
@@ -271,6 +265,10 @@ async function main(): Promise<void> {
     pluginEngine,
     marketplace,
     channelDrivers,
+    channelManager,
+    skills,
+    playground,
+    proxyRouter,
     consolidation,
     repos,
     owners,
@@ -314,7 +312,7 @@ async function main(): Promise<void> {
       shutdown.abort(new Error("shutdown"));
     }
     await Promise.race([Promise.allSettled([listener, stopped, disposed]), Bun.sleep(3_000)]);
-    await bridge?.stop();
+    await proxyRouter.stop();
     try {
       closeDatabase(db);
     } catch (err) {
@@ -333,13 +331,16 @@ async function main(): Promise<void> {
   log.info("web admin listening", { bind: config.adminWeb.bind, port: webAdmin.port, setupRequired: webAdmin.auth.setupRequired });
 
   const privacyReady = privacy.start();
+  const egress = proxyRouter.status();
   log.info("web access", {
-    proxy: proxy ? (proxy.kind === "socks" ? `${proxy.socks.remoteDns ? "socks5h" : "socks5"}://${proxy.socks.host}:${proxy.socks.port}` : new URL(proxy.url).host) : "none",
-    directAccess: proxy ? undefined : outbound.directAccess,
+    proxy: egress.kind === "none" ? "none" : `${egress.kind}://${egress.endpoint}`,
+    broken: egress.broken || undefined,
+    directAccess: egress.kind === "none" ? egress.directAccess : undefined,
+    routing: egress.routing,
   });
   void mcp.start();
   fallback.start(); // first discovery shortly after start, then daily
-  if (proxy) {
+  if (egress.kind !== "none" && !egress.broken) {
     void privacyReady.then(() =>
       checkWebProxy({
         fetchTrace: async (signal) => (await web.fetchDocument("https://www.cloudflare.com/cdn-cgi/trace", signal, { byOwner: true })).body,

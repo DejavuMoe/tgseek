@@ -1,6 +1,6 @@
 import type { Repos } from "../db/repo";
 import type { StoredMessage } from "../db/repo/messages";
-import { DEFAULT_PERSONA, DIGEST_MAP_PROMPT, digestReducePrompt } from "../llm/prompts";
+import { DIGEST_MAP_PROMPT, digestReducePrompt } from "../llm/prompts";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 import type { ActionPort } from "../channels/action-port";
@@ -153,7 +153,6 @@ export class DigestService {
       material = `（以下是按时间顺序分段整理的要点笔记${dropped ? "，最早的一部分记录因篇幅省略" : ""}）\n${notes.join("\n")}`;
     }
 
-    const persona = this.repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
     const label = digestLabel(req.hours);
     const res = await this.llm.generate({
       slot: "digest",
@@ -161,7 +160,7 @@ export class DigestService {
       messages: [
         {
           role: "system",
-          content: digestReducePrompt({ label, isChannel, whale: persona.includes("本鲸"), focus: req.instruction }),
+          content: digestReducePrompt({ label, isChannel, focus: req.instruction }),
         },
         { role: "user", content: material },
       ],

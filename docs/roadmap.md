@@ -89,13 +89,28 @@ Replaces compile-time extensions and declarative JSON plugins. See [spec.md §0.
 - [x] Dynamic ESM loader: host virtual modules for `@tgseek/sdk`, `cordis` and `zod`; content-addressed bundles in `<DATA_DIR>/plugins/<id>/<sha256>.mjs` with `manifest.json`; import screening
 - [x] `PluginEngine`: install (always off), enable, disable, configure, reload, hot upgrade with rollback, uninstall; SHA-256 re-check at every start
 - [x] SDK v2: `definePlugin` (`risk`, `category`, `permissions`, `configSchema`), `defineTool`, `definePlaybook`, `defineChannelDriver`; `PluginApi` checked against the approved permissions
-- [x] Channel drivers: `ChannelDriverRegistry`, multi-instance lifecycle, per-instance secrets, HTTP and proxy mode, webhook and WebSocket routes under `/hooks/<instanceId>`
+- [x] Channel drivers: `ChannelDriverRegistry`, multi-instance lifecycle, per-instance secrets, HTTP and proxy mode, webhook and WebSocket routes (moved to `/webhooks/channel/<instanceId>` and `/ws/channel/<instanceId>` in M3)
 - [x] Six permission domains, `diffPermissions`, and approval bound to `permissionsHash` for installs and permission-expanding upgrades
 - [x] Marketplace v2: online official index, custom sources, installation from two HTTPS URLs or an upload; `/api/marketplace/*` and `/api/plugins/*`
 - [x] Console: permission review, approval, manual installation; `src/declarative/*`, `/api/templates/*` and the `dangerous` tier removed
 - [x] `test/plugin-engine-v2.test.ts` on real bundles (host singletons, tool and driver lifecycle, hot upgrade 1.0.0 → 1.1.0, approval gate, SHA-256 mismatch, index parsing)
 - [ ] Publish generation-2 entries on the `master` branch of `DejavuMoe/tgseek-plugins` (the official source lists nothing installable until then)
 - [ ] Console screens for channel instances (REST only for now); `template` and `skill` packages; an English console
+
+### v0.4.0 Overhaul — Milestone M3: Multi-Channel, Persona, Skills, MCP & Egress (in development)
+
+See [spec.md §0.8](spec.md#08-channels-persona-skills-mcp-and-egress-milestone-m3).
+
+- [x] `ChannelManager`: multi-instance CRUD, start/stop/restart, config validation against the driver schema, live status; `/api/channels/*`
+- [x] Instance context facades: `inbound.dispatch`, `actions.lookup`, `verification.isPending` (own instance only), `webhookPath`, `wsPath`
+- [x] Unified ingress `/webhooks/channel/<instanceId>[/<sub-path>]` and `/ws/channel/<instanceId>`; `/hooks/*` removed
+- [x] Three-layer persona (`identity`, `rules`, `ownerPrefs`) with per-scope overrides; whale persona, tone dice and default wake keywords removed; `/api/agent/persona*`
+- [x] `SKILL.md` skills: frontmatter, file mirror in `<DATA_DIR>/skills`, HTTPS import, global/per-scope switches, prompt catalog and `skill_read`; `/api/skills/*`
+- [x] MCP transports `streamable-http`, `sse` and `stdio` (allowlisted commands, private work directory, minimal environment, vault env secrets, size caps, SIGTERM → SIGKILL); per-tool read/write/destructive switches
+- [x] Hot-reloadable `ProxyRouter` with `webAndPlugins` / `llm` / `channelsDefault` policies and per-provider / per-instance overrides, wired into the web fetcher, read-only connectors, LLM adapters, marketplace, MCP and channels
+- [x] Live log ring buffer (500) with `GET /api/logs/recent` and the SSE `GET /api/logs/stream`; `POST /api/playground/run`; `GET /api/proxy/status`
+- [x] Tests: `channel-manager`, `skills`, `mcp-transports` (real stdio child, legacy SSE), `proxy-router`, and console API tests for persona, skills, logs, playground and MCP tool switches
+- [ ] Console screens for skills, MCP transports, egress policies, live logs and the playground (REST and the three-layer persona editor only for now)
 
 
 ### Documentation & AI-Native Governance

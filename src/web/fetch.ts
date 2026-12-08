@@ -66,6 +66,8 @@ export interface WebFetcherOptions {
   directAccess?: DirectAccess;
   /** Applied to every fetched body before parsing, e.g. to hide the server's own addresses. */
   redact?: (text: string) => string;
+  /** Per-request route from the `ProxyRouter`; overrides `proxy`, `remoteDns`, `directAccess` and `explainProxyError`. */
+  route?: () => import("./proxy-router").EgressRoute;
   /** The proxy's own reason for a failed request (fetch only says the CONNECT was refused). */
   explainProxyError?: (url: URL) => string | undefined;
 }
@@ -107,6 +109,7 @@ export class WebFetcher {
   private readonly directAccess: DirectAccess;
   private readonly redact: (text: string) => string;
   private readonly explainProxyError: (url: URL) => string | undefined;
+  private readonly routeOf: (() => import("./proxy-router").EgressRoute) | undefined;
 
   constructor(opts: WebFetcherOptions = {}) {
     this.lookup = opts.lookup ?? systemLookup;
@@ -119,10 +122,18 @@ export class WebFetcher {
     this.directAccess = opts.directAccess ?? "all";
     this.redact = opts.redact ?? ((t) => t);
     this.explainProxyError = opts.explainProxyError ?? (() => undefined);
+    this.routeOf = opts.route;
+  }
+
+  /** The route of the next request: the router's when one is wired, else the fixed options. */
+  private egress(): { proxy?: Exclude<Bun.FetchProxyOption, false>; remoteDns: boolean; directAccess: DirectAccess; explain: (url: URL) => string | undefined; unavailable: boolean } {
+    if (!this.routeOf) return { proxy: this.proxy, remoteDns: this.remoteDns, directAccess: this.directAccess, explain: this.explainProxyError, unavailable: false };
+    const route = this.routeOf();
+    return { proxy: route.proxy, remoteDns: route.remoteDns, directAccess: route.directAccess, explain: route.explainProxyError ?? (() => undefined), unavailable: route.unavailable };
   }
 
   get proxied(): boolean {
-    return this.proxy !== undefined;
+    return this.egress().proxy !== undefined;
   }
 
   async fetchDocument(rawUrl: string, signal?: AbortSignal, req: FetchRequestOptions = {}): Promise<FetchedDocument> {
@@ -144,9 +155,11 @@ export class WebFetcher {
   }
 
   private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "image") {
-    if (!this.proxy && this.directAccess !== "all" && !(this.directAccess === "owner" && req.byOwner)) {
+    const egress = this.egress();
+    if (egress.unavailable) throw new FetchError("出站代理已配置但当前不可用，为了不暴露服务器 IP，已暂停访问外部网站。");
+    if (!egress.proxy && egress.directAccess !== "all" && !(egress.directAccess === "owner" && req.byOwner)) {
       throw new FetchError(
-        this.directAccess === "none"
+        egress.directAccess === "none"
           ? "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，已禁止直接访问外部网站。"
           : "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，只有主人可以让它直接访问外部网站。",
       );
@@ -168,7 +181,7 @@ export class WebFetcher {
           onAbort = () => reject(new FetchError("请求超时或被取消"));
           abort.addEventListener("abort", onAbort, { once: true });
         });
-        await Promise.race([assertPublicUrl(url, this.lookup, this.isAllowedIp, !this.remoteDns), canceled]);
+        await Promise.race([assertPublicUrl(url, this.lookup, this.isAllowedIp, !egress.remoteDns), canceled]);
       } finally {
         if (onAbort) abort.removeEventListener("abort", onAbort);
       }
@@ -178,7 +191,7 @@ export class WebFetcher {
         res = await this.fetchImpl(url, {
           redirect: "manual",
           signal: abort,
-          ...(this.proxy ? { proxy: this.proxy } : {}),
+          ...(egress.proxy ? { proxy: egress.proxy } : {}),
           headers: {
             "user-agent": USER_AGENT,
             accept,
@@ -187,10 +200,10 @@ export class WebFetcher {
         });
       } catch (err) {
         if (abort.aborted) throw new FetchError(`请求超时或被取消：${url.host}`);
-        if (this.proxy) throw new FetchError(`经代理请求失败：${this.explainProxyError(url) ?? (err as Error).message}`);
+        if (egress.proxy) throw new FetchError(`经代理请求失败：${egress.explain(url) ?? (err as Error).message}`);
         throw new FetchError(`请求失败：${(err as Error).message}`);
       }
-      const bridgeError = this.proxy ? res.headers.get(BRIDGE_ERROR_HEADER) : null;
+      const bridgeError = egress.proxy ? res.headers.get(BRIDGE_ERROR_HEADER) : null;
       if (bridgeError !== null) {
         await res.body?.cancel();
         throw new FetchError(`经代理请求失败：${decodeURIComponent(bridgeError)}`);

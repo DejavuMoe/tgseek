@@ -97,6 +97,7 @@ export const openAiAdapter: ProtocolAdapter = {
       headers,
       body,
       req.signal,
+      target.provider.id,
     )) as OpenAiResponse;
 
     const choice = raw.choices?.[0];

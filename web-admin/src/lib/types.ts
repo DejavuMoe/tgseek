@@ -328,8 +328,12 @@ export interface McpToolView {
   registered: boolean;
 }
 export type McpServerStatus = "idle" | "connected" | "error" | "disabled";
+export type McpTransport = "streamable-http" | "sse" | "stdio";
 export interface McpServerView {
   id: string; name: string; url: string; enabled: boolean; allowPrivateNetwork: boolean;
+  /** `stdio` servers have no URL (the console shows the command instead). */
+  transport?: McpTransport; command?: string | null; args?: string[];
+  allowedDestructiveTools?: string[]; disabledTools?: string[];
   secretName?: string; headerName?: string; headerScheme?: string;
   capabilities: Capability[]; scopes: string[]; ownerDmOnly: boolean;
   allowedWriteTools: string[]; timeoutMs: number;

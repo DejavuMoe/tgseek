@@ -320,6 +320,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
   allowed_write_tools_json TEXT NOT NULL DEFAULT '[]',
   allowed_destructive_tools_json TEXT NOT NULL DEFAULT '[]',
   proxy_mode TEXT NOT NULL DEFAULT 'inherit',
+  options_json TEXT NOT NULL DEFAULT '{}',
   updated_at INTEGER NOT NULL
 );
 
