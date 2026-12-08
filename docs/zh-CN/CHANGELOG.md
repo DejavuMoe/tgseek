@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.3.3] - 2026-12-08
+
 ### 新增
 
 - `web_fetch_clean` 返回公开 HTML 网页和 X/Twitter 帖子的图片链接。只读工具 `web_inspect_images` 每次最多下载四张图片，并通过四种协议传给支持视觉的模型。
@@ -31,7 +33,12 @@
 ### 配置变更
 
 - `compose.yaml`：新增可选 MCP sidecar 和私有网络。启用注释中的服务和两处网络配置，在 Compose 环境提供 `SANDBOX_AUTH_TOKEN`，并在保险箱为 MCP 服务绑定同一令牌。
-- `.env.example`：无变更。
+- `.env.example`：只有注释里的镜像标签示例改为本版本，没有新增、删除或改名任何配置项。
+
+```diff
+-# TGSEEK_VERSION=v0.3.2
++# TGSEEK_VERSION=v0.3.3
+```
 
 ```diff
 +    # Optional: uncomment both entries when enabling tgseek-sandbox below
