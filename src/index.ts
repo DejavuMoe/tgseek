@@ -265,7 +265,7 @@ async function main(): Promise<void> {
   registerHostVirtualModules();
   const pluginEngine = new PluginEngine({ dataDir: config.dataDir, manager: plugins, repos, log: log.child({ mod: "plugin-engine" }) });
   await pluginEngine.loadInstalled();
-  const marketplace = new MarketplaceService(repos.settings, http, pluginEngine, log.child({ mod: "marketplace" }));
+  const marketplace = new MarketplaceService(repos.settings, http, pluginEngine, log.child({ mod: "marketplace" }), { skills });
   const webAdminDeps: WebAdminDeps = {
     pluginEngine,
     marketplace,

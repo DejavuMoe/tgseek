@@ -44,7 +44,7 @@ import { MAX_JOBS_TOTAL } from "../tools/jobs";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
 import { McpManagerError, type McpManager } from "../mcp/manager";
 import type { Playground } from "../llm/playground";
-import type { SkillManager } from "../skills/manager";
+import { skillIdSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
 import { handleAgentApi } from "./agent-routes";
 
@@ -554,7 +554,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const { enabled } = await read(req, z.strictObject({ enabled: z.boolean() }));
       return json({ sources: service.setSourceEnabled(action, enabled) });
     }
-    const target = { sourceId: z.string().max(64), itemId: pluginIdSchema };
+    const target = { sourceId: z.string().max(64), itemId: pluginIdSchema.or(skillIdSchema) };
     // What installing or upgrading would change: the permission diff and the hash an approval must repeat.
     if (id === "preview" && !action && method === "POST") {
       const { sourceId, itemId } = await read(req, z.strictObject(target));
@@ -562,6 +562,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
     if (id === "install" && !action && method === "POST") {
       const { sourceId, itemId, ...approval } = await read(req, z.strictObject({ ...target, ...approvalFields }));
+      // A skill is prompt text only: nothing to approve, and it starts disabled.
+      if (await service.kindOf(sourceId, itemId) === "skill") return json({ skill: await service.installSkill(sourceId, itemId) });
       return json({ plugin: await service.install(sourceId, itemId, approvalOf(approval)) });
     }
   }
