@@ -54,6 +54,8 @@ export interface DriverRegistration {
   driver: AnyChannelDriver;
   /** Hosts the plugin may reach (`permissions.network`). */
   hosts: readonly string[];
+  /** Vault secret kinds the plugin may read (`permissions.secrets`); shown so the UI can create a matching secret. */
+  secretKinds?: readonly string[];
   /** Builds the context of one instance; `base` carries what the registry itself provides. */
   context(base: InstanceBase): ChannelInstanceContext;
 }
@@ -82,6 +84,8 @@ export interface DriverInfo {
   capabilities: ChannelCapabilities;
   /** JSON Schema of one instance's settings; null when the schema cannot be expressed. */
   configSchema: Record<string, unknown> | null;
+  /** Vault secret kinds this driver's plugin is permitted to read. */
+  secretKinds: string[];
 }
 
 export class ChannelDriverError extends Error {
@@ -196,12 +200,12 @@ export class ChannelDriverRegistry {
   }
 
   list(): DriverInfo[] {
-    return [...this.drivers.values()].map(({ pluginId, driver }) => {
+    return [...this.drivers.values()].map(({ pluginId, driver, secretKinds }) => {
       let configSchema: Record<string, unknown> | null = null;
       try {
         configSchema = z.toJSONSchema(driver.instanceConfigSchema) as Record<string, unknown>;
       } catch { /* A schema with transforms or custom checks has no JSON Schema form. */ }
-      return { platform: driver.platform, pluginId, name: driver.name, description: driver.description, capabilities: driver.capabilities, configSchema };
+      return { platform: driver.platform, pluginId, name: driver.name, description: driver.description, capabilities: driver.capabilities, configSchema, secretKinds: [...(secretKinds ?? [])] };
     });
   }
 

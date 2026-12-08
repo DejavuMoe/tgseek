@@ -119,7 +119,7 @@ docker compose logs tgseek
 
 1. **模型** → 添加服务商（预设或自定义地址与密钥），保存一个模型并分配给 `chat` 槽位（`guard`、`digest`、`planner` 可选）。
 2. **扩展 → 插件市场** → 选择一个通道插件（Telegram、Discord、飞书 / Lark、Slack 或 OneBot v11），审阅权限后安装，然后启用。
-3. **通道** → 为该平台创建实例，填写设置并把凭据存入保险箱（表单会一并完成），然后启动。
+3. **通道 → 新建实例** → 选择平台并填写实例编号（如 `telegram-main`）。Bot Token 等密钥不会直接存进实例配置，而是保存在**凭据保险箱**：在抽屉上方的 **「凭据（保险箱）」** 区域点 **「新建凭据…」**（会自动预填该通道要求的保险箱类型，例如 Telegram 为 `telegram_bot_token`，保存时自动授权给 `channel:<实例编号>`），或选择已有的同类型凭据。全部官方通道的凭据类型与默认接入方式见 [插件市场通道配置表](https://github.com/DejavuMoe/tgseek-plugins/blob/master/README.zh-CN.md#%E9%80%9A%E9%81%93%E5%AE%9E%E4%BE%8B%E4%B8%8E%E5%87%AD%E6%8D%AE%E9%85%8D%E7%BD%AE)。保存并启动实例。
 4. **通道 → 所有者身份** → 生成配对码，在该平台上私聊机器人发送 `/pair XXXX-XXXX`。你就成为了该实例的所有者。
 5. 和机器人对话吧。在私聊里还可以用自然语言管理它：*"查看系统状态和 7 天 token 用量"*、*"给这个群的管理员授予 chat 和 mod"*、*"每天 22:00 发送本群摘要"*。
 
@@ -137,7 +137,7 @@ docker compose logs tgseek
 | `ADMIN_WEB_BIND` | `0.0.0.0` | 后台在容器内监听的地址。 |
 | `ADMIN_WEB_PORT` | `8787` | 后台端口（同时承载通道 Webhook / WebSocket 入口）。 |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | 确认非回环监听位于宿主机回环端口映射或反向代理之后。设为 `false` 时，非回环监听会阻止启动。 |
-| `TGSEEK_VERSION` | `v0.4.0` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
+| `TGSEEK_VERSION` | `v0.4.1` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
 
 `DATA_DIR`（`/data`）由镜像设置，只有在 Docker 之外运行打包产物时才需要修改。其余一切——模型服务商、通道、频率限制、Web 代理与路由、直连访问、敏感值、日志级别、凭据——都保存在数据库中，在后台编辑。v0.3.x 的 `TG_BOT_TOKEN`、`OWNER_TG_ID`、`LLM_*`、`WEB_PROXY`、`SECRET_ENCRYPTION_KEY`、`ADMIN_AUTH_TOKEN` 等变量都会被忽略。
 

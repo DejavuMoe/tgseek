@@ -249,6 +249,7 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
         pluginId,
         driver,
         hosts: grant.permissions.network,
+        secretKinds: grant.permissions.secrets,
         context: (base) => createInstanceContext(ctx, pluginId, grant, base),
       }), `channel-driver:${driver.platform}`);
       contributions.channels.push(driver.platform);
