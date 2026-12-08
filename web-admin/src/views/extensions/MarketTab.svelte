@@ -1,0 +1,134 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import Section from "../../components/Section.svelte";
+  import { api, errorText } from "../../lib/api";
+  import { t } from "../../lib/i18n.svelte";
+  import type { MarketplaceItem, MarketplaceResponse, PluginView } from "../../lib/types";
+  import { toast } from "../../lib/ui.svelte";
+  import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
+  import { CATEGORY_IDS, categoryName, type Category, kindLabel, matchesCategory, riskMeta } from "./meta";
+  import SourcesDrawer from "./SourcesDrawer.svelte";
+
+  /** `refreshKey` changes when the page header asks for a fresh fetch. */
+  let { refreshKey = 0, onloading, oninstalled }: { refreshKey?: number; onloading?: (loading: boolean) => void; oninstalled: () => void } = $props();
+
+  let store = $state<MarketplaceResponse | null>(null);
+  let loading = $state(false);
+  let error = $state("");
+  let query = $state("");
+  let category = $state<Category>("all");
+  let installing = $state<MarketplaceItem | null>(null);
+  let managing = $state(false);
+  let seenKey = 0;
+
+  async function load(refresh = false) {
+    loading = true;
+    onloading?.(true);
+    try {
+      store = await api<MarketplaceResponse>("marketplace" + (refresh ? "?refresh=1" : ""));
+      error = "";
+      if (refresh) toast(t("market.refreshed"));
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      loading = false;
+      onloading?.(false);
+    }
+  }
+
+  $effect(() => {
+    if (refreshKey !== seenKey) { seenKey = refreshKey; void load(true); }
+    else if (!store && !loading) void load();
+  });
+
+  const sourceName = (id: string) => store?.sources.find((s) => s.id === id)?.name ?? id;
+  const failed = $derived((store?.sources ?? []).filter((s) => s.enabled && s.error));
+  const items = $derived.by(() => {
+    const needle = query.trim().toLowerCase();
+    return (store?.items ?? []).filter((item) => matchesCategory(item, category) && (!needle
+      || [item.name, item.id, item.description, item.author ?? "", item.category ?? ""].some((text) => text.toLowerCase().includes(needle))));
+  });
+  const legacy = $derived((store?.sources ?? []).reduce((n, s) => n + (s.enabled ? (s.legacy ?? 0) : 0), 0));
+  const filtered = $derived(query !== "" || category !== "all");
+
+  function installed(_plugin: PluginView) {
+    installing = null;
+    oninstalled();
+    void load();
+  }
+</script>
+
+<Section title={t("market.title")} description={t("market.desc")}>
+  {#snippet actions()}<button class="btn sm" type="button" disabled={!store} onclick={() => (managing = true)}><Icon name="settings" size={14} />{t("market.sources")}</button>{/snippet}
+
+  {#if error}<Notice tone="danger">{error}</Notice>{/if}
+  {#each failed as source (source.id)}
+    <Notice tone="warn"><span>{t("market.sourceFailed", { name: source.name, error: source.error ?? "" })}</span></Notice>
+  {/each}
+  {#if legacy}<Notice>{t("market.legacy", { n: legacy })}</Notice>{/if}
+
+  <div class="toolbar store-toolbar">
+    <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("market.search")} aria-label={t("market.search")} bind:value={query} /></div>
+    <div class="segmented" role="group" aria-label={t("market.category")}>
+      {#each CATEGORY_IDS as option (option)}<button type="button" aria-pressed={category === option} onclick={() => (category = option)}>{categoryName(option)}</button>{/each}
+    </div>
+  </div>
+
+  {#if !store && loading}
+    <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
+  {:else if store && !store.sources.some((s) => s.enabled)}
+    <div class="card">
+      <Empty icon="store" title={t("market.allOff")} hint={t("market.allOffHint")}>
+        {#snippet action()}<button class="btn" type="button" onclick={() => (managing = true)}>{t("market.sources")}</button>{/snippet}
+      </Empty>
+    </div>
+  {:else if store && items.length}
+    <div class="store-grid">
+      {#each items as item (item.sourceId + "/" + item.kind + "/" + item.id)}
+        {@const risk = riskMeta(item.risk)}
+        {@const upToDate = item.installedVersion !== null && !item.updateAvailable}
+        <article class="store-card">
+          <header class="store-card-head">
+            <span class="store-card-icon"><Icon name={item.kind === "plugin" ? "plug" : "layers"} size={16} /></span>
+            <span class="grow stack"><span class="store-card-title truncate">{item.name}</span><span class="mono fg-3 truncate">{item.id}</span></span>
+          </header>
+          <div class="row wrap">
+            <Badge tone="accent">{kindLabel(item.kind)}</Badge>
+            <Badge mono outline>v{item.version}</Badge>
+            <Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>
+            <Badge outline>{categoryName(item.category)}</Badge>
+          </div>
+          <p class="store-card-desc">{item.description}</p>
+          {#if item.permissions.network.length || item.permissions.secrets.length}
+            <span class="store-card-meta">
+              {#if item.permissions.network.length}<Icon name="globe" size={12} />{t("market.outbound")}{item.permissions.network.join(", ")}{/if}
+              {#if item.permissions.secrets.length}<Icon name="key" size={12} />{t("market.secretKinds")}{item.permissions.secrets.join(", ")}{/if}
+            </span>
+          {/if}
+          <footer class="store-card-foot">
+            <span class="fg-3 truncate">{item.author ? item.author + " · " : ""}{sourceName(item.sourceId)}</span>
+            {#if upToDate}
+              <Badge tone="ok" dot>{t("market.installed", { v: item.installedVersion ?? "" })}</Badge>
+            {:else if !item.compatible}
+              <button class="btn sm" type="button" disabled title={t("market.needsCoreTip", { v: item.minCoreVersion })}>{t("market.needsCore", { v: item.minCoreVersion })}</button>
+            {:else if !item.installable}
+              <button class="btn sm" type="button" disabled title={t("market.unsupportedTip")}>{t("market.unsupported")}</button>
+            {:else if item.updateAvailable}
+              <button class="btn sm primary" type="button" onclick={() => (installing = item)} title={t("market.upgradeTip", { v: item.installedVersion ?? "" })}>{t("market.upgradeTo", { v: item.version })}</button>
+            {:else}
+              <button class="btn sm primary" type="button" onclick={() => (installing = item)}><Icon name="download" size={14} />{t("common.install")}</button>
+            {/if}
+          </footer>
+        </article>
+      {/each}
+    </div>
+  {:else if store}
+    <div class="card"><Empty icon="search" title={filtered ? t("market.noMatch") : t("market.emptyStore")} hint={filtered ? t("market.tryOther") : t("market.maybeLater")} /></div>
+  {/if}
+</Section>
+
+{#if installing}<InstallConfirmDrawer item={installing} sourceName={sourceName(installing.sourceId)} onclose={() => (installing = null)} oninstalled={installed} />{/if}
+{#if managing && store}<SourcesDrawer sources={store.sources} onclose={() => (managing = false)} onchange={(sources) => { if (store) store = { ...store, sources }; void load(); }} />{/if}

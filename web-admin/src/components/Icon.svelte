@@ -96,5 +96,35 @@
     <path d="M4 9 5.5 4h13L20 9M4 9v11h16V9M4 9h16M9 20v-6h6v6" />
   {:else if name === "link"}
     <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />
+  {:else if name === "grid"}
+    <rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" />
+  {:else if name === "terminal"}
+    <path d="m4 17 6-6-6-6M12 19h8" />
+  {:else if name === "bot"}
+    <rect x="4" y="8" width="16" height="12" rx="3" /><path d="M12 8V5M9 13v2M15 13v2M2 14h2M20 14h2" /><circle cx="12" cy="4" r="1" />
+  {:else if name === "puzzle"}
+    <path d="M10 4a2 2 0 1 1 4 0v2h4a1 1 0 0 1 1 1v4h-2a2 2 0 1 0 0 4h2v4a1 1 0 0 1-1 1h-4v-2a2 2 0 1 0-4 0v2H6a1 1 0 0 1-1-1v-4h2a2 2 0 1 0 0-4H5V7a1 1 0 0 1 1-1h4z" />
+  {:else if name === "languages"}
+    <path d="M5 8h8M9 4v4M7 8c0 4 3 7 6 8M11 8c0 3-2 6-6 8M13 20l4-9 4 9M14.5 17h5" />
+  {:else if name === "palette"}
+    <circle cx="12" cy="12" r="9" /><circle cx="8" cy="10" r="1" /><circle cx="12" cy="7.5" r="1" /><circle cx="16" cy="10" r="1" /><path d="M12 21a2 2 0 0 1 0-4h1a2 2 0 0 0 2-2" />
+  {:else if name === "stop"}
+    <rect x="6" y="6" width="12" height="12" rx="2" />
+  {:else if name === "pause"}
+    <path d="M8 5v14M16 5v14" />
+  {:else if name === "edit"}
+    <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+  {:else if name === "send"}
+    <path d="m22 2-7 20-4-9-9-4zM22 2 11 13" />
+  {:else if name === "arrow-down"}
+    <path d="M12 5v14M6 13l6 6 6-6" />
+  {:else if name === "file"}
+    <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6" />
+  {:else if name === "qr"}
+    <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3" />
+  {:else if name === "chevron-up"}
+    <path d="m6 15 6-6 6 6" />
+  {:else if name === "hub"}
+    <circle cx="12" cy="12" r="3" /><circle cx="12" cy="3.5" r="1.5" /><circle cx="19.4" cy="7.75" r="1.5" /><circle cx="19.4" cy="16.25" r="1.5" /><circle cx="12" cy="20.5" r="1.5" /><circle cx="4.6" cy="16.25" r="1.5" /><circle cx="4.6" cy="7.75" r="1.5" /><path d="M12 9V5M14.6 10.5l3.5-2M14.6 13.5l3.5 2M12 15v4M9.4 13.5l-3.5 2M9.4 10.5l-3.5-2" />
   {/if}
 </svg>

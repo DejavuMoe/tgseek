@@ -1,0 +1,91 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Section from "../../components/Section.svelte";
+  import Switch from "../../components/Switch.svelte";
+  import { api, enc, errorText } from "../../lib/api";
+  import { t } from "../../lib/i18n.svelte";
+  import type { SkillView } from "../../lib/types";
+  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { skillScopeLabel } from "../labels";
+  import SkillDrawer from "./SkillDrawer.svelte";
+  import SkillImportDrawer from "./SkillImportDrawer.svelte";
+
+  let skills = $state<SkillView[]>([]);
+  let loaded = $state(false);
+  let error = $state("");
+  let editing = $state<{ id: string | null } | null>(null);
+  let importing = $state(false);
+
+  async function load() {
+    try {
+      skills = (await api<{ skills: SkillView[] }>("skills")).skills;
+      error = "";
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      loaded = true;
+    }
+  }
+  void load();
+
+  async function toggle(skill: SkillView, enabled: boolean) {
+    try {
+      await api("skills/" + enc(skill.id) + "/" + (enabled ? "enable" : "disable"), "POST");
+      skill.enabled = enabled;
+      toast(t(enabled ? "skills.enabledToast" : "skills.disabledToast", { name: skill.name }));
+    } catch (err) {
+      toast(errorText(err), "danger");
+    }
+  }
+
+  async function remove(skill: SkillView) {
+    if (!(await confirmAction({ title: t("skills.deleteTitle", { name: skill.name }), body: t("skills.deleteBody"), confirmLabel: t("common.delete"), danger: true }))) return;
+    try {
+      await api("skills/" + enc(skill.id), "DELETE");
+      toast(t("skills.deleted", { name: skill.name }));
+      void load();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    }
+  }
+</script>
+
+<Section title={t("skills.title")} description={t("skills.desc")}>
+  {#snippet actions()}
+    <button class="btn sm" type="button" onclick={() => (importing = true)}><Icon name="download" size={13} />{t("skills.import")}</button>
+    <button class="btn primary sm" type="button" onclick={() => (editing = { id: null })}><Icon name="plus" size={13} />{t("skills.new")}</button>
+  {/snippet}
+  {#if error}<p class="form-error">{error}</p>{/if}
+  <div class="card">
+    {#if loaded && skills.length === 0}
+      <Empty icon="book" title={t("skills.empty")} hint={t("skills.emptyHint")} />
+    {:else}
+      <div class="list">
+        {#each skills as skill (skill.id)}
+          <div class="list-item">
+            <div class="list-body">
+              <span class="cell-title">{skill.name}<Badge mono outline>{skill.id}</Badge></span>
+              <span class="list-text fg-2">{skill.description}</span>
+              <span class="list-meta">
+                <span>{t("skills.scopes")}: {skill.scopes.map(skillScopeLabel).join(", ")}</span>
+                {#if skill.triggers.length}<span>{t("skills.triggers")}: {skill.triggers.join(", ")}</span>{/if}
+                <span class="tnum">{t("skills.bytes", { n: skill.bytes })}</span>
+                {#if skill.sourceUrl}<span class="truncate mono" title={skill.sourceUrl}>{t("skills.source")}: {skill.sourceUrl}</span>{/if}
+              </span>
+            </div>
+            <div class="row-actions">
+              <Switch checked={skill.enabled} label={t("skills.enableLabel", { name: skill.name })} onchange={(v) => toggle(skill, v)} />
+              <button class="btn ghost" type="button" onclick={() => (editing = { id: skill.id })}>{t("common.edit")}</button>
+              <button class="btn ghost danger-fg" type="button" onclick={() => remove(skill)}>{t("common.delete")}</button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+</Section>
+
+{#if editing}<SkillDrawer id={editing.id} onclose={() => (editing = null)} onsaved={() => { editing = null; void load(); }} />{/if}
+{#if importing}<SkillImportDrawer onclose={() => (importing = false)} onsaved={() => { importing = false; void load(); }} />{/if}

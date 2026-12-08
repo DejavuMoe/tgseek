@@ -110,7 +110,21 @@
 - [x] 可热更新的 `ProxyRouter`：`webAndPlugins` / `llm` / `channelsDefault` 三类策略，可按供应商 / 实例覆盖，接入网页抓取、只读连接器、LLM 适配器、插件商店、MCP 和通道
 - [x] 实时日志环形缓冲区（500 条），`GET /api/logs/recent` 与 SSE `GET /api/logs/stream`；`POST /api/playground/run`；`GET /api/proxy/status`
 - [x] 测试：`channel-manager`、`skills`、`mcp-transports`（真实 stdio 子进程、旧版 SSE）、`proxy-router`，以及人设、技能、日志、试运行和 MCP 工具开关的后台接口测试
-- [ ] 技能、MCP 传输方式、出站策略、实时日志和试运行的后台页面（目前只有 REST 和三层人设编辑器）
+- [x] 技能、MCP 传输、出站策略、实时日志和试验场的后台界面（M5 完成）
+
+### v0.4.0 重构 — 里程碑 M5：Web 管理后台重新设计（开发中）
+
+见 [spec.md §0.9](spec.md#09-web-管理后台重新设计里程碑-m5)。
+
+- [x] 「仪表盘 + 抽屉」控制台，分为 7 个区域（概览、通道、模型、智能体与权限、扩展、自动化、系统与安全），使用哈希路由，并从旧地址跳转
+- [x] 中性的枢纽图形标志和网站图标；浅色/深色/跟随系统与 6 种强调色；中英文一键切换
+- [x] 登录与设置向导，内联 SVG 二维码（`web-admin/src/lib/qr.ts`）和恢复码
+- [x] 通道：按结构生成的设置、保险箱凭据绑定、每个实例的代理、生命周期、主人配对、手动绑定和撤销
+- [x] 智能体与权限：人设分层、技能、记忆与摘要、授权矩阵、每个会话的入群验证
+- [x] 扩展：商店、已安装插件、带逐工具开关的 MCP 服务；自动化：任务、试跑、运行记录和模板向导
+- [x] 系统与安全：账户与验证器、带使用方授权的保险箱、出站路由与自检、限流、日志级别、隐私打码、试验场；每个页面都有实时日志终端
+- [x] `POST /api/owners` 与 `PUT /api/chats/:scopeKey/verification`
+- [x] 测试：两个接口的后台测试、`web-admin-i18n`（每个 `t()` 词条在两种语言里都存在）、`web-admin-qr`（二维码编码器）
 
 ### 文档与 AI-Native 工程规范
 - [x] 根目录统一 `AGENTS.md` + `CLAUDE.md` 索引

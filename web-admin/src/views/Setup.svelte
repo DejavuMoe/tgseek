@@ -1,10 +1,15 @@
 <script lang="ts">
+  import Appearance from "../components/Appearance.svelte";
   import Checkbox from "../components/Checkbox.svelte";
+  import CopyButton from "../components/CopyButton.svelte";
   import Field from "../components/Field.svelte";
+  import Icon from "../components/Icon.svelte";
   import Mark from "../components/Mark.svelte";
-  import Notice from "../components/Notice.svelte";
+  import Qr from "../components/Qr.svelte";
   import { api, errorText } from "../lib/api";
+  import { t } from "../lib/i18n.svelte";
   import type { AuthState } from "../lib/types";
+  import { downloadText } from "../lib/ui.svelte";
 
   let { ondone, oncancel }: { ondone: (state: AuthState) => void; oncancel: () => void } = $props();
 
@@ -25,6 +30,7 @@
   const ready = $derived(
     username.trim() !== "" && password.length >= MIN_PASSWORD_LENGTH && confirm === password && (!totp || totpCode.trim() !== ""),
   );
+  const step = $derived(finished ? 3 : totp ? 2 : 1);
 
   async function startTotp() {
     if (busy) return;
@@ -67,59 +73,79 @@
 </script>
 
 <main class="login">
+  <div class="login-tools"><Appearance accents={false} /></div>
   <div class="login-inner wide">
     {#if finished}
       <div class="login-card">
-        <div class="brand"><Mark size={26} /><span class="brand-name">tgseek</span></div>
+        <div class="brand"><Mark size={32} /><span class="brand-text"><span class="brand-name">tgseek</span><span class="brand-sub">{t("brand.tagline")}</span></span></div>
         <div>
-          <h1>保存恢复码</h1>
-          <p class="lead">验证器不可用时，每个恢复码可以代替验证码登录一次。它们只显示这一次。</p>
+          <h1>{t("setup.recoveryTitle")}</h1>
+          <p class="lead">{t("setup.recoveryLead")}</p>
         </div>
         <ul class="recovery-codes mono">
           {#each finished.recoveryCodes ?? [] as item (item)}<li>{item}</li>{/each}
         </ul>
-        <Checkbox bind:checked={saved} label="我已把恢复码保存到安全的地方" />
-        <button class="btn primary" type="button" disabled={!saved} onclick={() => finished && ondone(finished)}>进入管理后台</button>
+        <div class="row wrap">
+          <CopyButton value={(finished.recoveryCodes ?? []).join("\n")} label={t("setup.copyCodes")} text />
+          <button class="btn ghost sm" type="button" onclick={() => downloadText("tgseek-recovery-codes.txt", (finished?.recoveryCodes ?? []).join("\n") + "\n")}>
+            <Icon name="download" size={14} />{t("setup.downloadCodes")}
+          </button>
+        </div>
+        <Checkbox bind:checked={saved} label={t("setup.recoverySaved")} />
+        <button class="btn primary" type="button" disabled={!saved} onclick={() => finished && ondone(finished)}>{t("setup.enter")}</button>
       </div>
     {:else}
       <form class="login-card" onsubmit={submit}>
-        <div class="brand"><Mark size={26} /><span class="brand-name">tgseek</span></div>
+        <div class="brand"><Mark size={32} /><span class="brand-text"><span class="brand-name">tgseek</span><span class="brand-sub">{t("brand.tagline")}</span></span></div>
         <div>
-          <h1>创建管理员账户</h1>
-          <p class="lead">设置用户名和密码后，一次性的 <code>ADMIN_AUTH_TOKEN</code> 立即失效，之后用这里的账户登录。</p>
+          <h1>{t("setup.title")}</h1>
+          <p class="lead">{t("setup.lead")}</p>
         </div>
-        <Field label="用户名" hint="字母、数字和 . _ @ -，最长 64 个字符。">
+        <div class="steps" aria-hidden="true">
+          <span class="step" class:on={step >= 1}><span class="step-num">1</span>{t("setup.step1")}</span>
+          <span class="step-sep"></span>
+          <span class="step" class:on={step >= 2}><span class="step-num">2</span>{t("setup.step2")}</span>
+          <span class="step-sep"></span>
+          <span class="step"><span class="step-num">3</span>{t("setup.step3")}</span>
+        </div>
+        <Field label={t("setup.username")} hint={t("setup.usernameHint")}>
           <input class="input" type="text" name="username" autocomplete="username" maxlength="64" bind:value={username} required />
         </Field>
-        <Field label="密码" hint={"至少 " + MIN_PASSWORD_LENGTH + " 个字符。"}>
+        <Field label={t("setup.password")} hint={t("setup.passwordHint", { n: MIN_PASSWORD_LENGTH })}>
           <input class="input" type="password" name="new-password" autocomplete="new-password" bind:value={password} required />
         </Field>
-        <Field label="再次输入密码">
+        <Field label={t("setup.confirm")}>
           <input class="input" type="password" name="confirm-password" autocomplete="new-password" bind:value={confirm} required />
         </Field>
-        {#if mismatch}<p class="form-error" role="alert">两次输入的密码不一致。</p>{/if}
+        {#if mismatch}<p class="form-error" role="alert">{t("setup.mismatch")}</p>{/if}
 
         {#if totp}
-          <Notice>在验证器应用（如 Aegis、1Password、Google Authenticator）中手动添加下面的密钥，然后输入它显示的 6 位数字。</Notice>
-          <Field label="验证器密钥">
-            <input class="input mono" type="text" readonly value={totp.secret} />
-          </Field>
-          <Field label="otpauth 链接" hint="支持导入链接的验证器可以直接粘贴。">
-            <input class="input mono" type="text" readonly value={totp.otpauthUri} />
-          </Field>
-          <Field label="验证码">
+          <p class="fg-2">{t("setup.totpScan")}</p>
+          <div class="qr-box"><Qr value={totp.otpauthUri} /></div>
+          <details class="manual">
+            <summary>{t("setup.totpManual")}</summary>
+            <div class="form manual-body">
+              <Field label={t("setup.totpSecret")}>
+                <input class="input mono" type="text" readonly value={totp.secret} />
+              </Field>
+              <Field label={t("setup.totpUri")} hint={t("setup.totpUriHint")}>
+                <input class="input mono" type="text" readonly value={totp.otpauthUri} />
+              </Field>
+            </div>
+          </details>
+          <Field label={t("setup.totpCode")}>
             <input class="input mono" type="text" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" bind:value={totpCode} required />
           </Field>
-          <button class="btn ghost" type="button" onclick={skipTotp}>暂不启用两步验证</button>
+          <button class="btn ghost" type="button" onclick={skipTotp}>{t("setup.totpSkip")}</button>
         {:else}
-          <button class="btn" type="button" disabled={busy} onclick={startTotp}>启用两步验证（可选）</button>
+          <button class="btn" type="button" disabled={busy} onclick={startTotp}><Icon name="qr" size={15} />{t("setup.totpEnable")}</button>
         {/if}
 
         {#if error}<p class="form-error" role="alert">{error}</p>{/if}
-        <button class="btn primary" type="submit" disabled={busy || !ready}>{busy ? "正在保存…" : "完成设置"}</button>
-        <button class="btn ghost" type="button" onclick={oncancel}>退出</button>
+        <button class="btn primary" type="submit" disabled={busy || !ready}>{busy ? t("setup.saving") : t("setup.submit")}</button>
+        <button class="btn ghost" type="button" onclick={oncancel}>{t("setup.logout")}</button>
       </form>
     {/if}
-    <p class="login-foot">密码以 Argon2id 哈希保存；两步验证密钥加密后保存。</p>
+    <p class="login-foot">{t("setup.footer")}</p>
   </div>
 </main>

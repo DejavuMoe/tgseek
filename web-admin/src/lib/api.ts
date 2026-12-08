@@ -1,6 +1,5 @@
 /** Same-origin JSON client: session cookie + CSRF header, 401 drops back to the login screen. */
-
-import type { McpServerInput, McpServerView } from "./types";
+import { t } from "./i18n.svelte";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly data: Record<string, unknown> = {}) {
@@ -14,28 +13,29 @@ let onUnauthorized: () => void = () => {};
 export function setCsrf(token: string): void { csrf = token; }
 export function handleUnauthorized(fn: () => void): void { onUnauthorized = fn; }
 
-export async function api<T = unknown>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { accept: "application/json" };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  if (method !== "GET" && csrf) headers["x-csrf-token"] = csrf;
+async function send<T>(path: string, init: RequestInit, headers: Record<string, string>): Promise<T> {
   let response: Response;
   try {
-    response = await fetch("/api/" + path, {
-      method,
-      headers,
-      credentials: "same-origin",
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw new ApiError(0, "无法连接管理后台，请检查服务是否在运行。");
+    response = await fetch("/api/" + path, { ...init, headers, credentials: "same-origin" });
+  } catch (err) {
+    // A request the caller cancelled is not a connection problem.
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError(0, t("common.connectFailed"));
   }
   const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith("auth/")) onUnauthorized();
-    const message = typeof data.error === "string" ? data.error : "请求失败（HTTP " + response.status + "）。";
+    const message = typeof data.error === "string" ? data.error : t("common.requestFailed", { status: response.status });
     throw new ApiError(response.status, message, data);
   }
   return data as T;
+}
+
+export async function api<T = unknown>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (method !== "GET" && csrf) headers["x-csrf-token"] = csrf;
+  return send<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) }, headers);
 }
 
 export const enc = encodeURIComponent;
@@ -52,44 +52,5 @@ export async function loadTemplates<T>(): Promise<T[]> {
 
 /** Sends `multipart/form-data` (a plugin upload); the browser sets the boundary itself. */
 export async function upload<T = unknown>(path: string, form: FormData): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch("/api/" + path, {
-      method: "POST",
-      headers: { accept: "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) },
-      credentials: "same-origin",
-      body: form,
-    });
-  } catch {
-    throw new ApiError(0, "无法连接管理后台，请检查服务是否在运行。");
-  }
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok) {
-    if (response.status === 401) onUnauthorized();
-    const message = typeof data.error === "string" ? data.error : "请求失败（HTTP " + response.status + "）。";
-    throw new ApiError(response.status, message, data);
-  }
-  return data as T;
-}
-
-/* ---------- MCP remote services ---------- */
-
-export async function listMcpServers(): Promise<McpServerView[]> {
-  return (await api<{ servers: McpServerView[] }>("mcp/servers")).servers;
-}
-
-export async function createMcpServer(input: McpServerInput): Promise<McpServerView> {
-  return (await api<{ server: McpServerView }>("mcp/servers", "POST", input)).server;
-}
-
-export async function updateMcpServer(id: string, patch: McpServerInput): Promise<McpServerView> {
-  return (await api<{ server: McpServerView }>("mcp/servers/" + enc(id), "PATCH", patch)).server;
-}
-
-export async function deleteMcpServer(id: string): Promise<void> {
-  await api<{ removed: true }>("mcp/servers/" + enc(id), "DELETE");
-}
-
-export async function syncMcpServer(id: string): Promise<McpServerView> {
-  return (await api<{ server: McpServerView }>("mcp/servers/" + enc(id) + "/sync", "POST")).server;
+  return send<T>(path, { method: "POST", body: form }, { accept: "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) });
 }

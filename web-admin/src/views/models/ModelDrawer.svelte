@@ -3,24 +3,16 @@
   import Field from "../../components/Field.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { PROTOCOL_OPTIONS } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
   import type { Protocol, Provider, ProviderModel } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
+  import { PROTOCOL_OPTIONS } from "../labels";
 
   let { provider, model, goUrls, onclose, onsaved }: {
     provider: Provider; model: ProviderModel | null; goUrls: Record<Protocol, string>; onclose: () => void; onsaved: () => void;
   } = $props();
 
   const editing = model !== null;
-  const PROTOCOL_CHOICES = [
-    { value: "", label: "跟随供应商（" + provider.protocol + "）" },
-    ...PROTOCOL_OPTIONS.map((p) => ({ value: p as string, label: p as string })),
-  ];
-  const VISION_CHOICES = [
-    { value: "auto", label: "自动识别" },
-    { value: "yes", label: "支持看图" },
-    { value: "no", label: "仅文本" },
-  ];
   let modelId = $state(model?.modelId ?? "");
   let displayName = $state(model?.displayName ?? "");
   let protocol = $state<string>(model?.protocol ?? "");
@@ -38,13 +30,10 @@
     error = "";
     try {
       await api("providers/" + enc(provider.id) + "/models", "POST", {
-        modelId: modelId.trim(),
-        displayName: displayName.trim(),
-        protocol: protocol || null,
-        baseUrl: baseUrl.trim() || null,
-        supportsVision: vision === "auto" ? null : vision === "yes",
+        modelId: modelId.trim(), displayName: displayName.trim(), protocol: protocol || null,
+        baseUrl: baseUrl.trim() || null, supportsVision: vision === "auto" ? null : vision === "yes",
       });
-      toast((editing ? "已保存 " : "已添加 ") + modelId.trim());
+      toast(t(editing ? "mdrawer.savedToast" : "mdrawer.addedToast", { id: modelId.trim() }));
       onsaved();
     } catch (err) {
       error = errorText(err);
@@ -54,29 +43,27 @@
   }
 </script>
 
-<Drawer title={editing ? "编辑模型" : "添加自定义模型"} subtitle={"供应商 " + provider.id + "，默认协议 " + provider.protocol} {onclose}>
+<Drawer title={editing ? t("mdrawer.editTitle") : t("mdrawer.createTitle")} subtitle={t("mdrawer.sub", { id: provider.id, protocol: provider.protocol })} {onclose}>
   <form id="model-form" class="form" onsubmit={save}>
     <div class="form-grid">
-      <Field label="模型 ID">
-        <input class="input mono" bind:value={modelId} readonly={editing} placeholder="minimax-m2.5" required />
+      <Field label={t("mdrawer.modelId")}><input class="input mono" bind:value={modelId} readonly={editing} placeholder="minimax-m2.5" required /></Field>
+      <Field label={t("mdrawer.alias")} optional><input class="input" bind:value={displayName} maxlength="128" placeholder="MiniMax M2.5" /></Field>
+      <Field label={t("mdrawer.protocol")} hint={t("mdrawer.protocolHint")}>
+        <Select label={t("mdrawer.protocol")} bind:value={protocol}
+          options={[{ value: "", label: t("mdrawer.followProvider", { protocol: provider.protocol }) }, ...PROTOCOL_OPTIONS.map((p) => ({ value: p as string, label: p as string }))]} />
       </Field>
-      <Field label="别名" optional>
-        <input class="input" bind:value={displayName} maxlength="128" placeholder="MiniMax M2.5" />
+      <Field label={t("mdrawer.vision")}>
+        <Select label={t("mdrawer.vision")} bind:value={vision}
+          options={[{ value: "auto", label: t("mdrawer.visionAuto") }, { value: "yes", label: t("mdrawer.visionYes") }, { value: "no", label: t("mdrawer.visionNo") }]} />
       </Field>
-      <Field label="协议" hint="同一网关下的模型可以各走各的协议。">
-        <Select options={PROTOCOL_CHOICES} bind:value={protocol} />
-      </Field>
-      <Field label="看图能力">
-        <Select options={VISION_CHOICES} bind:value={vision} />
-      </Field>
-      <Field label="接口地址" optional span hint={"留空时使用 " + inherited + (goHint ? "（OpenCode Go 按协议自动选择）" : "")}>
+      <Field label={t("mdrawer.baseUrl")} optional span hint={t("mdrawer.baseUrlHint", { url: inherited }) + (goHint ? t("mdrawer.goHint") : "")}>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder={inherited} />
       </Field>
     </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
-    <button class="btn" type="button" onclick={onclose}>取消</button>
-    <button class="btn primary" type="submit" form="model-form" disabled={busy}>{busy ? "保存中…" : editing ? "保存" : "添加模型"}</button>
+    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
+    <button class="btn primary" type="submit" form="model-form" disabled={busy}>{busy ? t("common.saving") : editing ? t("common.save") : t("mdrawer.add")}</button>
   {/snippet}
 </Drawer>

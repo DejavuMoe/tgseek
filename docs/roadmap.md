@@ -110,8 +110,22 @@ See [spec.md §0.8](spec.md#08-channels-persona-skills-mcp-and-egress-milestone-
 - [x] Hot-reloadable `ProxyRouter` with `webAndPlugins` / `llm` / `channelsDefault` policies and per-provider / per-instance overrides, wired into the web fetcher, read-only connectors, LLM adapters, marketplace, MCP and channels
 - [x] Live log ring buffer (500) with `GET /api/logs/recent` and the SSE `GET /api/logs/stream`; `POST /api/playground/run`; `GET /api/proxy/status`
 - [x] Tests: `channel-manager`, `skills`, `mcp-transports` (real stdio child, legacy SSE), `proxy-router`, and console API tests for persona, skills, logs, playground and MCP tool switches
-- [ ] Console screens for skills, MCP transports, egress policies, live logs and the playground (REST and the three-layer persona editor only for now)
+- [x] Console screens for skills, MCP transports, egress policies, live logs and the playground (delivered in M5)
 
+
+### v0.4.0 Overhaul — Milestone M5: Web Admin Redesign (in development)
+
+See [spec.md §0.9](spec.md#09-web-admin-console-redesign-milestone-m5).
+
+- [x] Dashboard + drawers console in seven sections (Dashboard, Channels, Models, Agent & RBAC, Extensions, Automation, System & Security) with hash routes and redirects from the old addresses
+- [x] Neutral hub brand mark and favicon; light/dark/system theme and six accent colours; English and Chinese with a one-click toggle
+- [x] Sign-in and setup wizard with an inline SVG QR code (`web-admin/src/lib/qr.ts`) and recovery codes
+- [x] Channels: schema-driven settings, vault secret binding, per-instance proxy, lifecycle, owner pairing, manual binding and revocation
+- [x] Agent & RBAC: persona layers, skills, memory and summaries, grant matrix, per-chat join verification
+- [x] Extensions: store, installed plugins and MCP servers with per-tool switches; Automation: jobs, dry run, history and the template wizard
+- [x] System & Security: account and authenticator, vault with consumer bindings, egress routing and self-check, rate limits, log level, privacy redaction, playground; live-log terminal on every page
+- [x] `POST /api/owners` and `PUT /api/chats/:scopeKey/verification`
+- [x] Tests: console API tests for both routes, `web-admin-i18n` (every `t()` key exists in both languages), `web-admin-qr` (QR encoder)
 
 ### Documentation & AI-Native Governance
 - [x] Canonical `AGENTS.md` + `CLAUDE.md` pointer

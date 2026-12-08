@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import { t } from "../lib/i18n.svelte";
   let seq = 0;
 
   /** Human-readable size: 812 B, 12.4 KiB, 1.2 MiB. */
@@ -17,7 +18,7 @@
    * The real file input is visually hidden and only opened from here. Click, Enter or
    * Space opens the system dialog; a file can also be dropped onto the bar.
    */
-  let { file = $bindable(null), accept = "", label = "点击选择或拖入文件", hint = "", disabled = false, onpick, onclear }: {
+  let { file = $bindable(null), accept = "", label, hint = "", disabled = false, onpick, onclear }: {
     file?: File | null;
     /** Same syntax as the input's `accept`, e.g. `.json,application/json`. */
     accept?: string;
@@ -90,7 +91,7 @@
     const dropped = event.dataTransfer?.files?.[0];
     if (!dropped) return;
     if (allowed(dropped)) { rejected = ""; take(dropped); }
-    else rejected = "不支持这个文件类型：" + dropped.name;
+    else rejected = t("file.rejected", { name: dropped.name });
   }
 
   function clear(event: MouseEvent) {
@@ -103,25 +104,25 @@
 <div class="file-picker" class:dragging class:selected={file !== null} class:disabled>
   <input bind:this={input} class="sr-only" type="file" {id} {accept} {disabled} tabindex="-1" aria-hidden="true" {onchange} />
   <div class="file-drop" role="button" tabindex={disabled ? -1 : 0} aria-disabled={disabled}
-    aria-label={file ? "已选择 " + file.name + "，点击重新选择" : label}
+    aria-label={file ? t("file.selected", { name: file.name }) : label ?? t("file.label")}
     onclick={open} {onkeydown} {ondragover} {ondragleave} {ondrop}>
     <span class="file-drop-icon"><Icon name={file ? "check" : "upload"} size={16} /></span>
     {#if file}
       <span class="file-drop-text">
         <span class="file-drop-name mono truncate" title={file.name}>{file.name}</span>
-        <span class="file-drop-hint">点击或拖入可替换</span>
+        <span class="file-drop-hint">{t("file.replace")}</span>
       </span>
       <span class="badge mono outline">{formatBytes(file.size)}</span>
     {:else}
       <span class="file-drop-text">
-        <span class="file-drop-label">{dragging ? "松开即可读取" : label}</span>
+        <span class="file-drop-label">{dragging ? t("file.drop") : label ?? t("file.label")}</span>
         {#if rejected}<span class="file-drop-hint danger-fg">{rejected}</span>
         {:else if hint}<span class="file-drop-hint">{hint}</span>{/if}
       </span>
     {/if}
   </div>
   {#if file}
-    <button class="btn ghost icon sm file-drop-clear" type="button" aria-label="清除所选文件" title="清除" {disabled} onclick={clear}>
+    <button class="btn ghost icon sm file-drop-clear" type="button" aria-label={t("file.clear")} title={t("common.clear")} {disabled} onclick={clear}>
       <Icon name="x" size={14} />
     </button>
   {/if}
