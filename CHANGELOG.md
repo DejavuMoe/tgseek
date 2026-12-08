@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Web Admin status cards align their values with tabular numerals and move status dots next to the labels. Per-model usage shows the cache hit percentage alongside cached tokens.
 - Model slot timeouts use whole seconds with a minimum of one second. Chat detail tabs keep their height when the content scrolls.
+- Marketplace filters use the catalog categories. The vault suggests plugin-level grants for declarative tools, and Web Admin directs oversized JSON imports to the HTTPS URL option.
 
 ### Configuration Changes
 

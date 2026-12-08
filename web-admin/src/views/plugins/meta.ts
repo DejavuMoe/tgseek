@@ -1,4 +1,4 @@
-import type { MarketplaceItem, PluginRisk, PluginSource, TemplateSource } from "../../lib/types";
+import type { MarketplaceCategory, MarketplaceItem, PluginRisk, PluginSource, TemplateSource } from "../../lib/types";
 
 export type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
 
@@ -20,27 +20,21 @@ export const TEMPLATE_SOURCES: Record<TemplateSource, { label: string; title: st
 
 export const KIND_LABELS: Record<MarketplaceItem["kind"], string> = { plugin: "插件", template: "任务模板" };
 
-/** Store filter chips. `模板` filters by kind; the rest by the item's category. */
-export const CATEGORIES = ["全部", "安全巡检", "监控", "效率", "工具", "模板"] as const;
-export type Category = (typeof CATEGORIES)[number];
-
-const CATEGORY_ALIASES: Record<string, Category> = {
-  security: "安全巡检", "安全": "安全巡检", "安全巡检": "安全巡检",
-  monitor: "监控", monitoring: "监控", "监控": "监控",
-  productivity: "效率", efficiency: "效率", "效率": "效率",
-  tool: "工具", tools: "工具", utility: "工具", utilities: "工具", "工具": "工具",
-  template: "模板", templates: "模板", "模板": "模板",
+export type Category = MarketplaceCategory | "all" | "template";
+export const CATEGORIES: Record<Category, string> = {
+  all: "全部",
+  security: "安全巡检",
+  monitoring: "监控",
+  productivity: "效率",
+  utility: "工具",
+  general: "通用",
+  template: "模板",
 };
 
-export function categoryOf(item: MarketplaceItem): Category | null {
-  const raw = item.category?.trim().toLowerCase();
-  return raw ? (CATEGORY_ALIASES[raw] ?? null) : null;
-}
-
 export function matchesCategory(item: MarketplaceItem, category: Category): boolean {
-  if (category === "全部") return true;
-  if (category === "模板") return item.kind === "template" || categoryOf(item) === "模板";
-  return categoryOf(item) === category;
+  if (category === "all") return true;
+  if (category === "template") return item.kind === "template";
+  return item.category === category;
 }
 
 /** First 16 hex characters of a SHA-256, grouped for reading. */

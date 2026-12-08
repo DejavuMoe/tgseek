@@ -253,7 +253,7 @@ pnpm 默认不会解析发布不满 24 小时的新版本依赖，也不允许�
 
 目录结构与模块边界见 [docs/zh-CN/spec.md §3](docs/zh-CN/spec.md#3-目录结构与模块解耦边界)。
 
-在管理后台可以导入 JSON 声明式插件和任务模板，也可以从默认启用的官方商店安装。商店下载后会校验清单的 SHA-256。导入的清单保存在 `DATA_DIR`，可从管理后台导出或删除。
+在管理后台可以导入 JSON 声明式插件和任务模板，也可以从默认启用的官方商店安装。上传文件或粘贴 JSON 超过 64 KiB 请求上限时，请使用 HTTPS 直链。商店下载后会校验清单的 SHA-256。导入的清单保存在 `DATA_DIR`，可从管理后台导出或删除。
 
 编译期扩展放在 `src/plugins/extensions/<id>/`，在 `src/plugins/extensions.ts` 中登记。详见 [插件 SDK 指南](docs/zh-CN/plugin-sdk.md)。
 

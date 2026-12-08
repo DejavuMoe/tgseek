@@ -75,7 +75,8 @@
 
   function validUrl(value: string): boolean {
     try {
-      return new URL(value).protocol === "https:";
+      const target = new URL(value);
+      return target.protocol === "https:" && !target.username && !target.password && !target.hash;
     } catch {
       return false;
     }
@@ -88,7 +89,7 @@
     let body: Record<string, unknown>;
     if (mode === "url") {
       const clean = url.trim();
-      if (!validUrl(clean)) { error = "请填写以 https 开头的完整直链。"; return; }
+      if (!validUrl(clean)) { error = "请填写不含凭据或片段的 HTTPS 直链。"; return; }
       body = { url: clean };
     } else {
       if (typeof parsed === "string") { error = parsed; return; }
@@ -96,6 +97,11 @@
       body = { manifest };
     }
     if (kind === "plugin") body.enable = enable;
+    // Match the Web Admin server's limit, including the JSON envelope.
+    if (new TextEncoder().encode(JSON.stringify(body)).byteLength > 64 * 1024) {
+      error = "导入请求超过 64 KiB，请改用 HTTPS 直链。";
+      return;
+    }
     busy = true;
     try {
       if (kind === "plugin") {

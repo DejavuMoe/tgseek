@@ -240,6 +240,8 @@
 
 通过管理后台导入并导出声明式清单。重启后确认仍在列表中。删除后确认导出返回 404。测试商店时，确认官方源可以停用并重新启用。
 
+确认「工具」筛选显示 Web Toolkit，凭据保险箱按声明式插件的 ID 列出使用方。尝试提交会让导入请求超过 64 KiB 的有效清单，确认管理后台提示使用 HTTPS 直链。
+
 先把 `examples/plugins/chat-notes` 复制到 `src/plugins/extensions/chat-notes`，在 `src/plugins/extensions.ts` 里登记，然后构建并部署。
 
 | # | 操作 | 预期 |

@@ -23,6 +23,8 @@ import type { AppConfig } from "../src/config";
 import { DeclarativeStore } from "../src/declarative/store";
 import { MarketplaceService, OFFICIAL_SOURCE } from "../src/declarative/marketplace";
 import { ToolExecutor } from "../src/tools/executor";
+import { matchesCategory } from "../web-admin/src/views/plugins/meta";
+import type { MarketplaceResponse } from "../web-admin/src/lib/types";
 
 const sampleTemplate = {
   title: "Test", description: "Test", schemaVersion: 1, paramsSchema: z.object({}), stateSchema: z.object({}),
@@ -987,6 +989,8 @@ test("declarative imports, exports, removal and marketplace REST contract", asyn
   disposers.push(() => rmSync(dir, { recursive: true, force: true }));
   const plugin = {
     schemaVersion: 1, kind: "plugin", id: "api-plugin", version: "1.0.0", name: "API plugin", description: "Example",
+    category: "utility",
+    tools: [{ name: "api_json_extract", description: "Extract a JSON value.", primitive: "json-extract", anyOf: ["chat", "mod"] }],
   };
   const template = {
     schemaVersion: 1, kind: "template", id: "api-template", version: "1.0.0",
@@ -1006,7 +1010,7 @@ test("declarative imports, exports, removal and marketplace REST contract", asyn
       if (url.href === OFFICIAL_SOURCE.url) return Response.json({
         schemaVersion: 1, id: "official", name: "Official", items: [{
           id: plugin.id, kind: plugin.kind, name: plugin.name, description: plugin.description,
-          version: plugin.version, manifestUrl: pluginUrl, sha256,
+          version: plugin.version, category: plugin.category, manifestUrl: pluginUrl, sha256,
         }],
       });
       return new Response(null, { status: 404 });
@@ -1052,15 +1056,20 @@ test("declarative imports, exports, removal and marketplace REST contract", asyn
   expect(await json(`templates/${template.id}`, "DELETE")).toEqual({ removed: true });
   expect((await api.call(`templates/${template.id}/export`)).status).toBe(404);
 
-  expect(await json("marketplace?refresh=1")).toMatchObject({
+  const catalog = await json("marketplace?refresh=1") as MarketplaceResponse;
+  expect(catalog).toMatchObject({
     sources: [{ id: "official", enabled: true, builtin: true, fetchedAt: expect.any(Number) }],
     items: [{ id: plugin.id, sourceId: "official", compatible: true, updateAvailable: false, installedVersion: null, sha256 }],
   });
+  expect(catalog.items.filter((item) => matchesCategory(item, "utility")).map(({ id }) => id)).toEqual([plugin.id]);
+  expect(catalog.items.filter((item) => matchesCategory(item, "general"))).toEqual([]);
   expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:api-plugin", installed: false }] });
   expect(await json("marketplace/install", "POST", { sourceId: "official", itemId: plugin.id, enable: true })).toEqual({
     kind: "plugin", id: plugin.id, version: plugin.version,
   });
-  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:api-plugin", installed: true }] });
+  expect(await json("secrets/consumers")).toMatchObject({
+    consumers: [{ id: "plugin:api-plugin", type: "plugin", installed: true }],
+  });
   expect(await json("marketplace")).toMatchObject({ items: [{ id: plugin.id, installedVersion: plugin.version }] });
   const added = await json("marketplace/sources", "POST", { name: "Alternate", url: "https://example.com/index.json" });
   const custom = (added as { sources: Array<{ id: string }> }).sources[1]!.id;

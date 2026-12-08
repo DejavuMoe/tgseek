@@ -213,6 +213,8 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 
 Import a declarative manifest through Web Admin, export it, then restart the bot and confirm it is still listed. Remove it and confirm export returns 404. For marketplace installation, confirm the official source can be disabled and enabled.
 
+Confirm that the utility filter shows Web Toolkit and that the vault lists a declarative plugin under its plugin ID. Submit a valid manifest whose import request exceeds 64 KiB and confirm Web Admin directs you to HTTPS URL import.
+
 Copy `examples/plugins/chat-notes` to `src/plugins/extensions/chat-notes`, add it to `src/plugins/extensions.ts`, then build and deploy.
 
 | # | Action | Expected Result |
