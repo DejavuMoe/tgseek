@@ -22,7 +22,8 @@
   let custom = $state(inCatalog ? "" : initialModel);
   let temperature = $state(current?.temperature ?? 0.7);
   let maxTokens = $state(current?.maxTokens ?? 4096);
-  let timeoutSec = $state((current?.timeoutMs ?? 60_000) / 1000);
+  // Whole seconds (min 1) so stored sub-second values still pass the input's step validation.
+  let timeoutSec = $state(Math.min(600, Math.max(1, Math.round((current?.timeoutMs ?? 60_000) / 1000))));
   let busy = $state(false);
   let error = $state("");
 
@@ -91,7 +92,7 @@
           <input class="input tnum" type="number" min="1" step="1" bind:value={maxTokens} required />
         </Field>
         <Field label="超时（秒）">
-          <input class="input tnum" type="number" min="0.1" max="600" step="1" bind:value={timeoutSec} required />
+          <input class="input tnum" type="number" min="1" max="600" step="1" bind:value={timeoutSec} required />
         </Field>
       </div>
     </div>

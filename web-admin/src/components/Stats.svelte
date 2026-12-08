@@ -4,7 +4,7 @@
     value: string;
     unit?: string;
     sub?: string;
-    /** Status dot before the value. */
+    /** Status dot beside the label, so values stay aligned across cells. */
     dot?: "ok" | "warn" | "danger" | "off";
     /** Makes the whole cell a link. */
     href?: string;
@@ -28,9 +28,11 @@
 </div>
 
 {#snippet body(item: StatItem)}
-  <span class="stat-label">{item.label}</span>
+  <span class="stat-label">
+    <span class="truncate">{item.label}</span>
+    {#if item.dot}<span class="dot stat-dot {item.dot}" class:live={item.dot === "ok"}></span>{/if}
+  </span>
   <span class="stat-value">
-    {#if item.dot}<span class="dot {item.dot}" class:live={item.dot === "ok"}></span>{/if}
     <span class="truncate">{item.value}</span>{#if item.unit}<span class="unit">{item.unit}</span>{/if}
   </span>
   {#if item.sub !== undefined}<span class="stat-sub">{item.sub}</span>{/if}
