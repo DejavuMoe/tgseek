@@ -8,21 +8,22 @@
 
 ---
 
-## 1. v0.4.2 路线图
+## 1. v0.4.2 路线图（核心与插件已实施，待发版）
 
 ### 高优先级（核心与安全）
 
-- [ ] **SDK 可走代理的 WebSocket 门面** — 在 `ChannelInstanceContext` 提供接入 `ProxyRouter` 的 WebSocket 客户端，使 Discord Gateway、Slack Socket Mode、飞书长连接、企业微信智能机器人长连接、OneBot 正向 WebSocket 像 HTTP 一样遵循 `proxy` / `inherit` 代理策略。
-- [ ] **跨重启持久化的 TOTP 防重放窗口** — 将最近已使用的 30 秒 TOTP 步长持久化到 SQLite，防止进程重启后同一验证码在有效窗口内被再次接受。
+- [x] **SDK 可走代理的 WebSocket 门面** — `ctx.ws.connect(url, opts)` 接入 `ProxyRouter`（校验 `permissions.network` 并失败即关闭）；5 个长连接通道插件已优先接入 `ctx.ws` 并向下兼容旧版核心。
+- [x] **跨重启持久化的 TOTP 防重放窗口** — 最近接受的 30 秒 TOTP 步长持久化到 `kv_settings`（`admin.totp_last_step`），重启后仍拒绝重放。
+- [x] **可选仅所有者助手沙盒** — 默认关闭的 `sandbox_exec` / `sandbox_read_file` / `sandbox_write_file` / `sandbox_list_files`（限定于 `<DATA_DIR>/sandbox`，最小环境变量、超时强杀、输出截断与隐私脱敏，后台开关与 `Dockerfile` 内置 `git`/`curl`/`jq`）。
 
 ### 生态与通道扩展
 
+- [x] **插件市场支持 `skill` 技能包** — 支持 `kind: "skill"` 索引、SHA-256 校验与一键安装/更新到 `SkillManager`（默认关闭），并在官方市场新增 4 个精选技能（`code-review`、`daily-briefing`、`log-triage`、`tech-translator`）。
 - [ ] **更多官方通道插件** — 在 `DejavuMoe/tgseek-plugins` 补充钉钉（DingTalk）、Matrix、LINE（企业微信 `channel-wecom` 已上线）。
-- [ ] **插件市场支持 `skill` 与 `template` 包** — 打通从插件市场一键安装与更新社区 `SKILL.md` 技能包及独立模板（清单 `kind` 已在 `schemaVersion: 2` 预留）。
 
 ### 质量保障与远期储备
 
-- [ ] **真实平台验收测试套件** — 基于环境变量凭据的可选脚本化验收测试，覆盖 Telegram、Discord、飞书、Slack、OneBot 与企业微信真实测试账号（配合 [manual-test.md](manual-test.md)）。
+- [x] **真实平台验收测试套件** — 新增按环境变量触发的 `scripts/live-accept.ts`（`pnpm run accept:live`），覆盖 Telegram、Discord、飞书、Slack、OneBot、企业微信与 `/api/healthz`。
 - [ ] **基于 MCP 的远程插件** — 仅作远期路线图储备，有需求时再实施。
 
 ---

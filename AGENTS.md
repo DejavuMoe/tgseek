@@ -11,7 +11,7 @@
 **tgseek** is a security-first group assistant and 24/7 automation bot: a platform-agnostic core (Bun bundle in a `debian:13-slim` container) configured entirely through its embedded Web Admin Console, with chat platforms attached as channel plugins.
 
 - **What tgseek IS**: AI join verification, natural-language group moderation, Scoped RBAC, tiered memory (owner global rules + per-chat isolated memory + rolling summaries + isolated task state), multi-protocol LLM gateway (with multimodal vision and free fallback chains), scheduled digests/jobs, read-only Secrets Vault + deterministic Hybrid Playbooks, an always-on embedded Web Admin Console, and runtime-installed plugins built on `@tgseek/sdk` (feature plugins and channel drivers).
-- **What tgseek IS NOT**: It is **not** a host-shell or local-computer-control agent (not an OpenClaw replacement). Never add shell execution, arbitrary host filesystem access, code loading outside the plugin engine (invariant 7), or uncontrolled write connectors.
+- **What tgseek IS NOT**: It is **not** a general host-shell agent for untrusted users. By default the core executes no shell commands; the optional assistant sandbox (`src/sandbox/`) is **off by default**, restricted strictly to **paired owners in private chats** (`system` capability), runs in `<DATA_DIR>/sandbox` with a scrubbed environment, timeouts, path containment and mandatory privacy redaction. Never add uncontrolled write connectors, host filesystem access outside `DATA_DIR`, or code loading outside the plugin engine (invariant 7).
 
 ---
 
@@ -42,6 +42,7 @@
 | `src/connectors/` | Strictly read-only HTTP/GraphQL client (`http-ro.ts`), GitHub read-only connector (`github.ts`), and vulnerability advisory lookup (`advisory.ts`). |
 | `src/playbooks/` | Hybrid Playbook engine (`PlaybookRunner`, `PlaybookRegistry`) and job templates; the core ships no built-in playbooks (they come from plugins such as `github-watch`, `http-json-watch`, `release-watch`, `rss-watch`). |
 | `src/features/` | Join verification (`verify.ts`, question pool `verify-pool.ts`) and group/channel digests (`digest.ts`). |
+| `src/sandbox/` | Opt-in, default-disabled, owner-only assistant sandbox (`runner.ts`): bounded shell & file tools (`sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_list_files`) confined to `<DATA_DIR>/sandbox` with scrubbed env, timeout kill, output cap and mandatory redaction. |
 | `src/scheduler/` | `croner`-backed persistent job scheduler (`JobRunner`, `mod_curfew`, `web_push`, `active_chat`, `digest`, `agent`, `playbook`). |
 | `src/tools/` | Tool specifications, Zod schemas, `ToolExecutor` (dynamic register/unregister, RBAC re-check, trusted context injection). |
 | `src/web/` | Outbound `WebFetcher`, SSRF guard (`ssrf.ts`), HTML/RSS extractor (`extract.ts`), in-process SOCKS5 CONNECT bridge (`socks.ts`), hot-reloadable `ProxyRouter` (`proxy-router.ts`: per-domain egress policies `webAndPlugins`/`llm`/`channelsDefault` plus per-provider and per-instance overrides), proxy self-check. |
@@ -52,6 +53,7 @@
 | `test/fixtures/` | Byte-exact copies of official plugin bundles used by the end-to-end test (`channel-onebot`, with provenance in its `README.md`); keep `*.mjs` byte-exact (`.gitattributes` marks them `-text`). |
 | `docs/` | Canonical English engineering docs (`README.md`, `spec.md`, `roadmap.md`, `manual-test.md`) and Chinese companions (`docs/zh-CN/`). |
 | `scripts/smoke.sh` | End-to-end container smoke test: hardened runtime checks (uid/gid `10001`, read-only root, `CapDrop ALL`, `no-new-privileges`, no effective capabilities, PID 1, no extra environment), zero-configuration first boot, key file, one-time token, forced setup with TOTP and recovery codes, second-factor sign-in, restart, `--reset-admin`. |
+| `scripts/live-accept.ts` | Opt-in live-platform acceptance suite (`pnpm run accept:live`), driven purely by `LIVE_*` environment variables (cleanly skips unconfigured platforms; never prints secrets). |
 
 ---
 
@@ -70,7 +72,7 @@ Agents **MUST NOT** violate any of the following invariants:
 1. **Hardened Container Runtime**:
    - Runtime container is `debian:13-slim` running the Bun bundle as the non-root user `tgseek` (`10001:10001`) with `read_only: true`, `cap_drop: ALL`, `no-new-privileges`.
    - The process runs as PID 1 and must handle `SIGTERM` / `SIGINT` cleanly (stop channels, drain active turns, checkpoint WAL, close SQLite).
-   - The core never runs shell commands and never writes outside `DATA_DIR` (`/data`) and `/tmp`. The `bunx`/`npx`/`uvx` binaries in the image exist only for stdio MCP servers an operator configures.
+   - The core never runs shell commands unless the operator explicitly enables the owner-only sandbox (`sandboxEnabled`) in the Web Admin Console (bounded to `<DATA_DIR>/sandbox` with scrubbed env and output redaction), and never writes outside `DATA_DIR` (`/data`) and `/tmp`. The `bunx`/`npx`/`uvx` binaries in the image exist for operator-configured stdio MCP servers and the opt-in owner sandbox.
    - The core must start with zero channels and zero model providers; the Web Admin Console comes up before anything that needs the network.
 2. **Strict 3-Dependency Runtime Whitelist**:
    - Production `dependencies` in `package.json` are strictly limited to: `zod`, `croner`, `cordis`.
