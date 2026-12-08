@@ -4,6 +4,7 @@ import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
 import type { Repos } from "../db/repo";
 import type { DigestService } from "../features/digest";
+import type { ProfileInspector } from "../features/profile-inspect";
 import type { VerificationService } from "../features/verify";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
@@ -42,6 +43,8 @@ export interface ToolServices {
   secrets?: Pick<SecretsVault, "configured" | "list">;
   /** Compiled-in Hybrid Playbooks (Phase 5): `job_manage` validates `playbook` jobs against them. */
   playbooks?: Pick<PlaybookRegistry, "get" | "list">;
+  /** Profile / avatar spam assessment (`mod_inspect_user`); absent disables the tool. */
+  profiles?: Pick<ProfileInspector, "inspect">;
   timeZone: string;
 }
 
@@ -68,6 +71,11 @@ export interface ToolContext {
   limits?: ToolRunLimits;
   /** Set when a scheduled job (not a live message) is running the tools. */
   job?: { id: string; title: string };
+  /** Facts about the live trigger message, taken from the channel event (never from model output). */
+  turn?: {
+    /** Author of the message the trigger replies to, when it is a user. */
+    replyToUserId?: string;
+  };
 }
 
 export interface ToolSpec<S extends z.ZodType = z.ZodType> {

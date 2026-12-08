@@ -161,15 +161,54 @@ export const modPassVerify = defineTool({
   },
 });
 
+export const modInspectUser = defineTool({
+  name: "mod_inspect_user",
+  description:
+    "查看本群某个成员的公开资料（昵称、用户名、简介、头像），并用审核模型判断是不是广告号/引流号（头像上的「点我加群」「看我主页」、二维码、简介里的推广链接等）。" +
+    "不传 user_id 时检查当前消息所回复的那个人。只返回判断结果，不会处置；确认是广告号后再按需调用 mod_kick_ban。",
+  schema: z.object({
+    user_id: idArg("user_id").optional().describe("目标用户的平台 user_id；省略时使用被回复消息的发送者"),
+  }),
+  anyOf: ["mod"],
+  scopes: ["chat"],
+  phase: 1,
+  visible: (ctx) => ctx.services.profiles !== undefined,
+  async execute(args, ctx) {
+    const profiles = ctx.services.profiles;
+    if (!profiles) throw new ToolError("资料检查功能未启用。");
+    const userId = args.user_id ?? ctx.turn?.replyToUserId;
+    if (!userId) throw new ToolError("请提供 user_id，或「回复」要检查的那个人的消息后再下达指令。");
+    const result = await profiles.inspect({ directory: ctx.services.port.directory(ctx.scope.instanceId) }, userId);
+    if (!result.supported) throw new ToolError(`无法检查资料：${result.reason}`);
+    if (!result.found) throw new ToolError("平台没有返回该用户的资料（用户不存在或机器人无权查看）。");
+    const { profile, assessment } = result;
+    return {
+      userId: profile.userId,
+      displayName: profile.displayName,
+      username: profile.username,
+      bio: profile.bio,
+      hasAvatar: profile.hasAvatar,
+      avatarInspected: result.avatarInspected,
+      spam: assessment?.spam ?? null,
+      confidence: assessment?.confidence ?? null,
+      signals: assessment?.signals ?? [],
+      summary: assessment?.summary ?? null,
+      ...(assessment ? {} : { note: "审核模型未给出判断（未配置模型、模型失败或返回格式无效），请勿据此处置。" }),
+      ...(result.notes.length ? { notes: result.notes } : {}),
+    };
+  },
+});
+
 export const modConfigChat = defineTool({
   name: "mod_config_chat",
   description:
-    "查看或修改本群配置：入群验证开关与超时、唤醒关键词、随机接话概率与冷却、免打扰时段。不传任何字段时仅返回当前配置。" +
+    "查看或修改本群配置：入群验证开关与超时、入群头像简介广告检查、唤醒关键词、随机接话概率与冷却、免打扰时段。不传任何字段时仅返回当前配置。" +
     "有人提「学会主动插话」「多说点话」「少说点」「晚上别吵」这类模糊要求时：先不带参数调用一次看当前值，再给出具体数值并直接改好（主动插话常用 randomReplyProb 0.05–0.15、randomCooldownSec 300–900；想要冷场时主动开话题另用 job_manage 建 active_chat 任务），最后说清改了什么。" +
     "免打扰时段只暂停随机插话和冷场主动开话题，被 @、被回复或命中唤醒词时照常回答。",
   schema: z.object({
     verifyEnabled: z.boolean().optional().describe("是否开启入群验证"),
     verifyTimeoutSec: z.number().int().min(30).max(3600).optional().describe("验证超时秒数（30-3600）"),
+    profileCheckEnabled: z.boolean().optional().describe("新成员入群时是否先用审核模型检查头像与简介，高置信度广告号直接踢出/拒绝"),
     wakeKeywords: z
       .array(z.string().trim().min(1).max(32))
       .max(20)
@@ -202,6 +241,7 @@ export const modConfigChat = defineTool({
       config: {
         verifyEnabled: cfg.verifyEnabled,
         verifyTimeoutSec: cfg.verifyTimeoutSec,
+        profileCheckEnabled: cfg.profileCheckEnabled,
         wakeKeywords: cfg.wakeKeywords,
         randomReplyProb: cfg.randomReplyProb,
         randomCooldownSec: cfg.randomCooldownSec,
@@ -238,4 +278,4 @@ export const userResolve = defineTool({
   },
 });
 
-export const MOD_TOOLS = [modRestrict, modKickBan, modDeleteBatch, modPassVerify, modConfigChat, userResolve];
+export const MOD_TOOLS = [modRestrict, modKickBan, modDeleteBatch, modPassVerify, modInspectUser, modConfigChat, userResolve];

@@ -13,7 +13,7 @@ export interface LlmToolCall {
   providerData?: Record<string, unknown>;
 }
 
-export type LlmImageMime = "image/jpeg" | "image/png" | "image/webp";
+export type LlmImageMime = "image/jpeg" | "image/png" | "image/webp" | "image/gif";
 export type LlmTextPart = { type: "text"; text: string };
 export type LlmImagePart = { type: "image"; mimeType: LlmImageMime; base64: string };
 export type LlmContentPart = LlmTextPart | LlmImagePart;
