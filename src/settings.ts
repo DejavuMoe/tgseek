@@ -56,6 +56,12 @@ export const runtimeSettingsSchema = z.strictObject({
   allowDangerousPlugins: z.boolean().default(false),
   /** Per-domain proxy policy; see `proxyRoutingSchema`. */
   proxyRouting: proxyRoutingSchema.default(() => proxyRoutingSchema.parse({})),
+  /** Owner-only sandbox command and workspace file tools in `<DATA_DIR>/sandbox` (off by default). */
+  sandboxEnabled: z.boolean().default(false),
+  /** Default time limit of one sandbox command, in seconds. */
+  sandboxTimeoutSec: z.number().int().min(5).max(120).default(30),
+  /** Combined stdout/stderr cap of one sandbox command, in bytes. */
+  sandboxMaxOutputBytes: z.number().int().min(4096).max(262_144).default(65_536),
 });
 
 export type RuntimeSettingsValues = z.output<typeof runtimeSettingsSchema>;
