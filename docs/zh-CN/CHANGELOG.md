@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **企业微信官方通道插件（`channel-wecom`）**：发布至官方插件市场（`DejavuMoe/tgseek-plugins`），同时支持智能机器人 WebSocket 长连接（`mode: "aibot"`，无需公网地址，支持 `aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送与 AES-256-CBC 图片解密）以及自建应用加密 XML 回调 + REST API（`mode: "app"`）。
+
 ## [v0.4.1] - 2026-12-08
 
 ### 修复
