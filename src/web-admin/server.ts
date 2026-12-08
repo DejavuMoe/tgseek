@@ -1,7 +1,7 @@
 import type { AdminWebConfig } from "../config";
 import { AdminAuth } from "./auth";
 import { handleAdminApi, type WebAdminDeps } from "./routes";
-import { ADMIN_ASSETS } from "./ui";
+import { ADMIN_ASSETS, FAVICON_FALLBACK } from "./ui";
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
@@ -80,6 +80,9 @@ export class WebAdminServer {
     const { method } = req;
     if (!pathname.startsWith("/api/")) {
       const asset = ADMIN_ASSETS.get(pathname);
+      if (!asset && pathname === FAVICON_FALLBACK && (method === "GET" || method === "HEAD")) {
+        return new Response(null, { status: 301, headers: { Location: "/favicon.svg" } });
+      }
       if (!asset) return error(404, "找不到这个页面。");
       if (method !== "GET" && method !== "HEAD") return error(405, "此页面仅支持查看。");
       return new Response(method === "HEAD" ? null : asset.body, { headers: { "Content-Type": asset.type } });

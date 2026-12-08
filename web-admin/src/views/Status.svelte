@@ -177,7 +177,7 @@
                 <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
                 <td class="num">{compact(row.inputTokens)}</td>
                 <td class="num">{compact(row.outputTokens)}</td>
-                <td class="num" class:muted-zero={row.cachedTokens === 0}>{row.cachedTokens ? compact(row.cachedTokens) : "—"}</td>
+                <td class="num" class:muted-zero={row.cachedTokens === 0}>{#if row.cachedTokens}{compact(row.cachedTokens)}<span class="rate">({percent(row.cachedTokens, row.inputTokens)})</span>{:else}—{/if}</td>
                 <td class="num">{ms(row.latencyMs)}</td>
               </tr>
             {:else}
