@@ -1,21 +1,22 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { OwnerDirectory } from "../src/auth";
 import { OwnerPairing } from "../src/auth/pairing";
 import type { AppConfig } from "../src/config";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";
-import { MarketplaceService, OFFICIAL_SOURCE } from "../src/declarative/marketplace";
-import { DeclarativeStore } from "../src/declarative/store";
+import { ChannelDriverRegistry } from "../src/channels/drivers";
+import { ChannelRegistry } from "../src/channels/registry";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
 import { registerSecret } from "../src/logger";
 import { McpManager } from "../src/mcp/manager";
 import { ConsolidationCoordinator } from "../src/memory/consolidator";
 import { PlaybookRegistry } from "../src/playbooks";
+import { createPluginManager, MarketplaceService, OFFICIAL_SOURCE, PluginEngine, registerHostVirtualModules } from "../src/plugins";
 import { JobScheduler } from "../src/scheduler/jobs";
 import { ADMIN_ACTOR, scopeKeyOf } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
@@ -25,10 +26,13 @@ import { TaskTracker } from "../src/util/tasks";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { maskProxyPassword } from "../src/web-admin/routes";
 import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
-import type { MarketplaceResponse } from "../web-admin/src/lib/types";
+import type { MarketplaceResponse, PluginPreview, PluginView } from "../web-admin/src/lib/types";
 import { matchesCategory } from "../web-admin/src/views/plugins/meta";
 import { FakeLlm, freshRepos, groupScope, INSTANCE, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
+import { ECHO_DRIVER, pluginPackage, sha256Of, VERSION_TOOL, type TestPackage } from "./plugin-bundles";
 import { watchManager } from "./watch-fixture";
+
+registerHostVirtualModules();
 
 const sampleTemplate = {
   title: "Test", description: "Test", schemaVersion: 1, paramsSchema: z.object({}), stateSchema: z.object({}),
@@ -910,41 +914,21 @@ describe("departed-chat purge API", () => {
   });
 });
 
-test("plugin toggles and config edits are persisted in order; the console itself is not a plugin", async () => {
-  const { deps } = fixture();
-  const sample = definePlugin({
-    id: "sample", name: "示例插件", description: "示例", defaultEnabled: false,
-    configSchema: z.object({ message: z.string().default("默认") }), apply() {},
-  });
-  const manager = new PluginManager(createKernel({}, silentLog), [sample], silentLog);
-  deps.plugins = manager;
-  const changes: unknown[] = [];
-  deps.onPluginConfigChange = (id, enabled, cfg) => { changes.push({ id, enabled, cfg }); };
-  disposers.push(() => manager.disposeAll());
-  await manager.startDefaults();
-  const browser = client(serve(deps).base);
-  await browser.login();
-  expect(await (await browser.call("plugins")).json()).toMatchObject({ plugins: [{ id: "sample", enabled: false, active: false }] });
-  // Web Admin is a resident service now: there is nothing to switch off.
-  expect((await browser.call("plugins/web-admin/toggle", "POST", { enabled: false })).status).toBe(404);
-  expect((await browser.call("plugins/sample/config", "PUT", { config: { message: "新配置" } })).status).toBe(200);
-  expect((await browser.call("plugins/sample/toggle", "POST", { enabled: true })).status).toBe(200);
-  expect((await browser.call("plugins/sample/toggle", "POST", { enabled: false })).status).toBe(200);
-  expect(changes).toEqual([
-    { id: "sample", enabled: false, cfg: { message: "新配置" } },
-    { id: "sample", enabled: true, cfg: { message: "新配置" } },
-    { id: "sample", enabled: false, cfg: { message: "新配置" } },
-  ]);
-});
+/** A temporary DATA_DIR for installed plugin bundles. */
+function pluginDataDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tgseek-admin-plugins-"));
+  disposers.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
 
-test("extension plugins expose their config and explain failed changes", async () => {
+test("compiled plugins are switched, configured and reloaded through the engine; the console itself is not a plugin", async () => {
   const registry = new PlaybookRegistry();
   const { deps, repos } = fixture({ playbooks: registry });
   registerSecret("ext-private-token-123");
   const ext = definePlugin({
     id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0", defaultEnabled: false,
     configSchema: z.object({ limit: z.number().int().min(1).default(5), fail: z.boolean().default(false) }),
-    contributions: () => ({ tools: ["ext_tool"], playbooks: ["ext-watch"], intervals: 0 }),
+    contributions: () => ({ tools: ["ext_tool"], playbooks: ["ext-watch"], channels: [], intervals: 0 }),
     inject: ["playbooks"],
     apply(ctx, cfg) {
       ctx.effect(() => ctx.playbooks.register({ ...sampleTemplate, id: "ext-watch" }, "ext-demo"));
@@ -953,35 +937,50 @@ test("extension plugins expose their config and explain failed changes", async (
   });
   const manager = new PluginManager(createKernel({ playbooks: registry }, silentLog), [ext], silentLog);
   disposers.push(() => manager.disposeAll());
+  const engine = new PluginEngine({ dataDir: pluginDataDir(), manager, repos, log: silentLog, coreVersion: "0.4.0" });
   deps.plugins = manager;
+  deps.pluginEngine = engine;
   const browser = client(serve(deps).base);
   await browser.login();
+  const plugin = async (response: Response) => (await response.json() as { plugin: PluginView }).plugin;
 
   expect(await (await browser.call("plugins")).json()).toEqual({ plugins: [{
     id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0", source: "compiled", removable: false,
-    contributes: { tools: [], playbooks: [], intervals: 0 }, enabled: false, active: false, config: {},
-    risk: "safe", available: true, blockedReason: null, state: "registered", templateIds: [],
+    contributes: { tools: [], playbooks: [], channels: [], intervals: 0 }, enabled: false, active: false, config: {},
+    configSchema: expect.objectContaining({ type: "object" }), permissions: null, installed: null,
+    risk: "safe", category: "general", state: "registered", templateIds: [],
     generation: 0, stateSince: expect.any(Number), lastMountedAt: null, lastStoppedAt: null, lastError: null,
   }] });
+  expect(await (await browser.call("plugins/ext-demo")).json()).toMatchObject({ plugin: { id: "ext-demo", source: "compiled" } });
+  expect((await browser.call("plugins/absent")).status).toBe(404);
+
+  // Web Admin is a resident service: there is nothing to switch off.
+  const console_ = await browser.call("plugins/web-admin/disable", "POST");
+  expect(console_.status).toBe(404);
+  expect(await console_.json()).toMatchObject({ code: "PLUGIN_NOT_FOUND" });
+  // The old switch endpoint is gone.
+  expect((await browser.call("plugins/ext-demo/toggle", "POST", { enabled: true })).status).toBe(404);
 
   expect(await (await browser.call("playbooks")).json()).toEqual({ playbooks: [] });
   expect((await browser.call("plugins/absent/config", "PUT", { config: {} })).status).toBe(404);
   const disabledReload = await browser.call("plugins/ext-demo/reload", "POST");
   expect(disabledReload.status).toBe(409);
-  expect(await disabledReload.json()).toMatchObject({ code: "plugin_disabled" });
+  expect(await disabledReload.json()).toMatchObject({ code: "PLUGIN_DISABLED" });
   const saved = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 7 } });
-  expect(await saved.json()).toMatchObject({ enabled: false, active: false, config: { limit: 7 }, contributes: { playbooks: [] } });
+  expect(await plugin(saved)).toMatchObject({ enabled: false, active: false, config: { limit: 7 }, contributes: { playbooks: [] } });
   expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: false, config: { limit: 7 } });
 
   const invalid = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 0 } });
   expect(invalid.status).toBe(400);
-  expect((await invalid.json() as { error: string }).error).toStartWith("配置无效：limit:");
+  expect(await invalid.json()).toMatchObject({ code: "INVALID_CONFIG", error: expect.stringMatching(/^Invalid settings: limit:/) });
+  expect(repos.plugins.get("ext-demo")).toMatchObject({ config: { limit: 7 } });
 
-  const enabled = await browser.call("plugins/ext-demo/toggle", "POST", { enabled: true });
-  expect(await enabled.json()).toMatchObject({ enabled: true, active: true, state: "active", generation: 1, config: { limit: 7, fail: false } });
+  const enabled = await browser.call("plugins/ext-demo/enable", "POST");
+  expect(await plugin(enabled)).toMatchObject({ enabled: true, active: true, state: "active", generation: 1, config: { limit: 7, fail: false } });
+  expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: true });
   const reload = await browser.call("plugins/ext-demo/reload", "POST");
   expect(reload.status).toBe(200);
-  expect(await reload.json()).toMatchObject({ risk: "safe", state: "active", available: true, generation: 2,
+  expect(await plugin(reload)).toMatchObject({ risk: "safe", state: "active", generation: 2,
     lastMountedAt: expect.any(Number), lastStoppedAt: expect.any(Number), lastError: null, config: { limit: 7, fail: false } });
 
   expect(await (await browser.call("playbooks")).json()).toMatchObject({
@@ -995,20 +994,37 @@ test("extension plugins expose their config and explain failed changes", async (
     ],
   });
 
+  // Settings the plugin does not start with are refused, and it keeps running with the old ones.
   const failed = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 2, fail: true } });
   expect(failed.status).toBe(409);
-  const message = (await failed.json() as { error: string }).error;
-  expect(message).toStartWith("插件没有启动：setup failed with");
-  expect(message).not.toContain("ext-private-token-123");
+  const failure = await failed.json() as { error: string; code: string };
+  expect(failure.code).toBe("PLUGIN_START_FAILED");
+  expect(failure.error).toStartWith("The plugin did not start: setup failed with");
+  expect(failure.error).not.toContain("ext-private-token-123");
   expect(await (await browser.call("plugins")).json()).toMatchObject({
     plugins: [{ enabled: true, active: true, state: "active", lastError: { code: "mount_failed", message: expect.any(String), at: expect.any(Number) }, config: { limit: 7, fail: false } }],
   });
   expect(registry.get("ext-watch")?.pluginId).toBe("ext-demo");
-  deps.onPluginConfigChange = () => { throw new Error("disk full"); };
-  expect((await browser.call("plugins/ext-demo/toggle", "POST", { enabled: false })).status).toBe(409);
+
+  // A change that cannot be saved is undone: what runs is what a restart would run.
+  {
+    using upsert = spyOn(repos.plugins, "upsert").mockImplementation(() => { throw new Error("disk full"); });
+    const unsaved = await browser.call("plugins/ext-demo/disable", "POST");
+    expect(unsaved.status).toBe(409);
+    expect(await unsaved.json()).toMatchObject({ code: "PLUGIN_NOT_SAVED" });
+    expect(upsert).toHaveBeenCalled();
+  }
   expect(manager.status()[0]).toMatchObject({ enabled: true, active: true, contributes: { playbooks: ["ext-watch"] } });
   expect(manager.configOf("ext-demo")).toMatchObject({ limit: 7 });
   expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: true, config: { limit: 7 } });
+
+  // Compiled-in plugins are neither removed nor upgraded here.
+  const removal = await browser.call("plugins/ext-demo", "DELETE");
+  expect(removal.status).toBe(404);
+  expect(await removal.json()).toMatchObject({ code: "PLUGIN_NOT_INSTALLED" });
+  expect((await browser.call("marketplace")).status).toBe(503);
+  expect(await plugin(await browser.call("plugins/ext-demo/disable", "POST"))).toMatchObject({ enabled: false, active: false });
+  expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: false });
 });
 
 test("permissions directory searches literal text, pages results, and reports inherited grants after a preset downgrade", async () => {
@@ -1118,101 +1134,242 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   expect(coordinator.get((await deterministic.json() as { runId: string }).runId)).toMatchObject({ mode: "deterministic", scopeKey: null, status: "success" });
 });
 
-test("declarative imports, exports, removal and marketplace REST contract", async () => {
+test("plugin and marketplace REST contract: review, approval, install, hot upgrade, upload, channels and removal", async () => {
   const { deps, repos } = fixture();
-  const dir = mkdtempSync(join(tmpdir(), "tgseek-admin-declarative-"));
-  disposers.push(() => rmSync(dir, { recursive: true, force: true }));
-  const plugin = {
-    schemaVersion: 1, kind: "plugin", id: "api-plugin", version: "1.0.0", name: "API plugin", description: "Example",
-    category: "utility",
-    tools: [{ name: "api_json_extract", description: "Extract a JSON value.", primitive: "json-extract", anyOf: ["chat", "mod"] }],
+  const root = "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/";
+  const served = new Map<string, Uint8Array | string>();
+  const publish = (packages: TestPackage[]) => {
+    const items = packages.map((pkg) => {
+      const id = String(pkg.manifest.id);
+      const manifestText = JSON.stringify(pkg.manifest);
+      const manifestUrl = `${root}plugins/${id}/plugin.json`;
+      const bundleUrl = `${root}dist/${id}/${pkg.sha256}.mjs`;
+      served.set(manifestUrl, manifestText);
+      served.set(bundleUrl, pkg.bundle);
+      const { entry: _entry, ...fields } = pkg.manifest;
+      return { ...fields, manifestUrl, sha256: sha256Of(manifestText), bundleUrl, bundleSha256: pkg.sha256 };
+    });
+    served.set(OFFICIAL_SOURCE.url, JSON.stringify({ schemaVersion: 2, id: "official", name: "Official", items: [...items, { schemaVersion: 1, id: "old-declarative" }] }));
+    return items;
   };
-  const template = {
-    schemaVersion: 1, kind: "template", id: "api-template", version: "1.0.0",
-    playbook: {
-      id: "api-template", title: "API template", description: "Example", collector: "rss-feed",
-      url: "https://example.com/feed", setup: { defaultCron: "0 9 * * *" },
-    },
-  };
-  const pluginUrl = "https://example.com/plugin.json";
-  const pluginText = JSON.stringify(plugin);
-  const sha256 = new Bun.CryptoHasher("sha256").update(pluginText).digest("hex");
   const http = new ReadOnlyHttpClient({
     lookup: async () => ["93.184.216.34"],
     fetchImpl: (async (url: URL) => {
-      if (url.href === pluginUrl) return new Response(pluginText);
-      if (url.pathname === "/template.json") return Response.json(template);
-      if (url.href === OFFICIAL_SOURCE.url) return Response.json({
-        schemaVersion: 1, id: "official", name: "Official", items: [{
-          id: plugin.id, kind: plugin.kind, name: plugin.name, description: plugin.description,
-          version: plugin.version, category: plugin.category, manifestUrl: pluginUrl, sha256,
-        }],
-      });
-      return new Response(null, { status: 404 });
-    }) as typeof fetch,
+      const body = served.get(url.href);
+      return body === undefined ? new Response(null, { status: 404 }) : new Response(body);
+    }) as unknown as typeof fetch,
   });
   const playbooks = deps.playbooks as PlaybookRegistry;
-  const manager = new PluginManager(createKernel({
-    repos, playbooks, http, log: silentLog, tasks: new TaskTracker(), tools: new ToolExecutor([], silentLog),
+  const channels = new ChannelRegistry(silentLog);
+  const channelDrivers = new ChannelDriverRegistry(channels, repos.channels, {}, silentLog);
+  const manager = createPluginManager(createKernel({
+    repos, playbooks, http, channels, channelDrivers, log: silentLog, tasks: new TaskTracker(), tools: new ToolExecutor([], silentLog),
     secrets: deps.secrets as SecretsVault, appConfig: { timeZone: "UTC" } as AppConfig,
-  }, silentLog), [definePlugin({
+  }, silentLog), silentLog, [definePlugin({
     id: "compiled-test", name: "Compiled", description: "Compiled", defaultEnabled: false, configSchema: z.object({}), apply() {},
   })]);
-  disposers.push(() => manager.disposeAll());
-  const declarative = new DeclarativeStore(dir, manager, playbooks, repos);
-  const marketplace = new MarketplaceService(repos.settings, http, declarative);
-  const { base } = serve({ ...deps, plugins: manager, declarative, marketplace });
+  disposers.push(async () => { await manager.disposeAll(); await channelDrivers.stopAll(); });
+  await channels.startAll(() => undefined);
+  const dataDir = pluginDataDir();
+  const pluginEngine = new PluginEngine({ dataDir, manager, repos, log: silentLog, coreVersion: "0.4.0" });
+  const marketplace = new MarketplaceService(repos.settings, http, pluginEngine);
+  const { base, server } = serve({ ...deps, plugins: manager, pluginEngine, marketplace, channelDrivers });
   const api = client(base);
   expect((await api.call("marketplace")).status).toBe(401);
+  expect((await api.call("plugins/demo/enable", "POST")).status).toBe(401);
   expect((await api.login()).status).toBe(200);
-  async function json(path: string, method = "GET", body?: unknown) {
+  async function json<T = Record<string, unknown>>(path: string, method = "GET", body?: unknown): Promise<T> {
     const response = await api.call(path, method, body);
     const result = await response.json();
-    expect(response.status, JSON.stringify(result)).toBe(200);
-    return result;
+    expect(response.status, JSON.stringify(result)).toBeLessThan(300);
+    return result as T;
+  }
+  /** Status and stable error code of a refused request. */
+  async function refused(path: string, method: string, body?: unknown) {
+    const response = await api.call(path, method, body);
+    return [response.status, ((await response.json()) as { code?: string }).code];
+  }
+  function send(path: string, form: FormData) {
+    return fetch(base + "/api/" + path, { method: "POST", headers: { cookie: api.cookie, "x-csrf-token": api.csrf }, body: form });
+  }
+  const formOf = (pkg: TestPackage, fields: Record<string, string> = {}) => {
+    const form = new FormData();
+    form.set("manifest", new Blob([JSON.stringify(pkg.manifest)], { type: "application/json" }), "manifest.json");
+    form.set("bundle", new Blob([pkg.bundle], { type: "text/javascript" }), "plugin.mjs");
+    for (const [key, value] of Object.entries(fields)) form.set(key, value);
+    return form;
+  };
+
+  const v1 = pluginPackage({ version: "1.0.0", permissions: { tools: ["demo_version"] }, setup: VERSION_TOOL });
+  const [entry] = publish([v1]);
+
+  // ---- catalog and review -------------------------------------------------------------
+  expect(await json("plugins")).toMatchObject({ plugins: [{ id: "compiled-test", source: "compiled", removable: false, installed: null }] });
+  const catalog = await json<MarketplaceResponse>("marketplace?refresh=1");
+  expect(catalog).toMatchObject({
+    sources: [{ id: "official", enabled: true, builtin: true, legacy: 1, skipped: 0, fetchedAt: expect.any(Number), url: OFFICIAL_SOURCE.url }],
+    items: [{
+      id: "demo", sourceId: "official", schemaVersion: 2, compatible: true, installable: true, updateAvailable: false, installedVersion: null,
+      sha256: entry!.sha256, bundleSha256: v1.sha256, permissions: { tools: ["demo_version"], network: [] },
+    }],
+  });
+  expect(catalog.items.filter((item) => matchesCategory(item, "utility")).map(({ id }) => id)).toEqual(["demo"]);
+  expect(catalog.items.filter((item) => matchesCategory(item, "general"))).toEqual([]);
+  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:demo", installed: false }] });
+
+  const { preview } = await json<{ preview: PluginPreview }>("marketplace/preview", "POST", { sourceId: "official", itemId: "demo" });
+  expect(preview).toMatchObject({
+    action: "install", requiresApproval: true, risk: "safe", sha256: v1.sha256,
+    diff: { requiresApproval: true, addedTools: ["demo_version"], addedDomains: ["tools"] },
+  });
+  expect(preview.permissionsHash).toMatch(/^[a-f0-9]{64}$/);
+
+  // ---- approval gate ------------------------------------------------------------------
+  const target = { sourceId: "official", itemId: "demo" };
+  expect(await refused("marketplace/install", "POST", target)).toEqual([409, "APPROVAL_REQUIRED"]);
+  expect(await refused("marketplace/install", "POST", { ...target, approved: true })).toEqual([400, "APPROVAL_HASH_REQUIRED"]);
+  expect(await refused("marketplace/install", "POST", { ...target, approved: true, permissionsHash: "0".repeat(64) })).toEqual([409, "PERMISSIONS_CHANGED"]);
+  expect((await api.call("marketplace/install", "POST", { ...target, enable: true })).status).toBe(400);
+  expect((await json<{ plugins: unknown[] }>("plugins")).plugins).toHaveLength(1);
+  const installed = await json<{ plugin: PluginView }>("marketplace/install", "POST", { ...target, approved: true, permissionsHash: preview.permissionsHash });
+  expect(installed.plugin).toMatchObject({
+    id: "demo", version: "1.0.0", source: "installed", enabled: false, active: false, removable: true,
+    installed: { sourceId: "official", sha256: v1.sha256, permissionsHash: preview.permissionsHash },
+  });
+  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:demo", type: "plugin", installed: true }] });
+
+  // ---- switches and settings ----------------------------------------------------------
+  expect((await json<{ plugin: PluginView }>("plugins/demo/enable", "POST")).plugin).toMatchObject({ enabled: true, active: true, contributes: { tools: ["demo_version"] } });
+  expect((await json<{ plugin: PluginView }>("plugins/demo/config", "PUT", { config: { label: "console" } })).plugin).toMatchObject({ active: true, config: { label: "console" }, generation: 2 });
+  expect(await refused("plugins/demo/config", "PUT", { config: { label: 5 } })).toEqual([400, "INVALID_CONFIG"]);
+
+  // ---- hot upgrade from the source ----------------------------------------------------
+  expect(await json("plugins/demo/upgrade")).toEqual({ upgrade: null });
+  expect(await refused("plugins/demo/upgrade", "POST")).toEqual([409, "NO_UPGRADE"]);
+  const v2 = pluginPackage({ version: "1.1.0", permissions: { tools: ["demo_version"] }, setup: VERSION_TOOL });
+  publish([v2]);
+  expect(await json<MarketplaceResponse>("marketplace?refresh=1")).toMatchObject({ items: [{ id: "demo", version: "1.1.0", installedVersion: "1.0.0", updateAvailable: true }] });
+  expect(await json("plugins/demo/upgrade")).toMatchObject({ upgrade: { sourceId: "official", item: { version: "1.1.0" }, preview: { action: "upgrade", requiresApproval: false } } });
+  // Unchanged permissions: no approval, no restart.
+  expect((await json<{ plugin: PluginView }>("plugins/demo/upgrade", "POST")).plugin).toMatchObject({
+    version: "1.1.0", enabled: true, active: true, config: { label: "console" }, installed: { sha256: v2.sha256 },
+  });
+  // An upgrade that asks for the network waits for the operator.
+  const v3 = pluginPackage({ version: "1.2.0", risk: "standard", permissions: { tools: ["demo_version"], network: ["api.example.com"] }, setup: VERSION_TOOL });
+  publish([v3]);
+  await json("marketplace?refresh=1");
+  const offer = await json<{ upgrade: { preview: PluginPreview } }>("plugins/demo/upgrade");
+  expect(offer.upgrade.preview).toMatchObject({ requiresApproval: true, diff: { riskEscalated: true, addedNetworkDomains: ["api.example.com"] } });
+  expect(await refused("plugins/demo/upgrade", "POST")).toEqual([409, "APPROVAL_REQUIRED"]);
+  expect((await json<{ plugin: PluginView }>("plugins/demo")).plugin).toMatchObject({ version: "1.1.0", active: true });
+  expect((await json<{ plugin: PluginView }>("plugins/demo/upgrade", "POST", { approved: true, permissionsHash: offer.upgrade.preview.permissionsHash })).plugin)
+    .toMatchObject({ version: "1.2.0", risk: "standard", active: true, permissions: { network: ["api.example.com"] } });
+
+  // ---- direct URLs --------------------------------------------------------------------
+  const other = pluginPackage({ id: "from-url" });
+  served.set("https://plugins.example.com/from-url/plugin.json", JSON.stringify(other.manifest));
+  served.set("https://plugins.example.com/from-url/plugin.mjs", other.bundle);
+  const urls = { manifestUrl: "https://plugins.example.com/from-url/plugin.json", bundleUrl: "https://plugins.example.com/from-url/plugin.mjs" };
+  const urlPreview = (await json<{ preview: PluginPreview }>("plugins/preview", "POST", urls)).preview;
+  expect(urlPreview).toMatchObject({ id: "from-url", action: "install", sha256: other.sha256, requiresApproval: true });
+  expect(await refused("plugins/preview", "POST", { ...urls, bundleUrl: "http://plugins.example.com/x.mjs" })).toEqual([400, "INVALID_URL"]);
+  expect((await api.call("plugins/install", "POST", urls)).status).toBe(400); // the reviewed digest is mandatory
+  expect(await refused("plugins/install", "POST", { ...urls, bundleSha256: v1.sha256, approved: true, permissionsHash: urlPreview.permissionsHash })).toEqual([422, "BUNDLE_SHA256_MISMATCH"]);
+  expect((await json<{ plugin: PluginView }>("plugins/install", "POST", { ...urls, bundleSha256: other.sha256, approved: true, permissionsHash: urlPreview.permissionsHash })).plugin)
+    .toMatchObject({ id: "from-url", enabled: false, installed: { sourceId: null } });
+
+  // ---- manual upload ------------------------------------------------------------------
+  const channel = pluginPackage({
+    id: "echo-channel", risk: "elevated", category: "channel",
+    permissions: { channel: ["echo"], storage: ["plugin"] }, setup: ECHO_DRIVER,
+  });
+  expect((await api.call("plugins/upload", "POST", { manifest: channel.manifest })).status).toBe(415);
+  const reviewed = await send("plugins/upload?preview=1", formOf(channel));
+  expect(reviewed.status).toBe(200);
+  const uploadPreview = (await reviewed.json() as { preview: PluginPreview }).preview;
+  expect(uploadPreview).toMatchObject({ id: "echo-channel", action: "install", risk: "elevated", sha256: channel.sha256, permissions: { channel: ["echo"] } });
+  expect(existsSync(join(dataDir, "plugins", "echo-channel"))).toBe(false);
+  const unapproved = await send("plugins/upload", formOf(channel));
+  expect([unapproved.status, (await unapproved.json() as { code: string }).code]).toEqual([409, "APPROVAL_REQUIRED"]);
+  const approval = { approved: "true", permissionsHash: uploadPreview.permissionsHash };
+  const swapped = await send("plugins/upload", formOf(channel, { ...approval, bundleSha256: v1.sha256 }));
+  expect([swapped.status, (await swapped.json() as { code: string }).code]).toEqual([422, "BUNDLE_SHA256_MISMATCH"]);
+  const incomplete = new FormData();
+  incomplete.set("manifest", JSON.stringify(channel.manifest));
+  expect((await send("plugins/upload", incomplete)).status).toBe(400);
+  const uploaded = await send("plugins/upload", formOf(channel, { ...approval, bundleSha256: channel.sha256 }));
+  expect(uploaded.status).toBe(200);
+  expect((await uploaded.json() as { plugin: PluginView }).plugin).toMatchObject({ id: "echo-channel", enabled: false, risk: "elevated", category: "channel", installed: { sourceId: null } });
+  expect(existsSync(join(dataDir, "plugins", "echo-channel", `${channel.sha256}.mjs`))).toBe(true);
+
+  // ---- channel instances of a driver plugin -------------------------------------------
+  expect(await json("channels")).toMatchObject({ channels: [], drivers: [] });
+  expect(await refused("channels", "POST", { id: "echo-a", platform: "echo", name: "Echo A" })).toEqual([409, "CHANNEL_DRIVER_MISSING"]);
+  await json("plugins/echo-channel/enable", "POST");
+  expect(await json("channels")).toMatchObject({ drivers: [{ platform: "echo", pluginId: "echo-channel", name: "Echo", configSchema: { type: "object" } }] });
+  expect((await api.call("channels", "POST", { id: "echo-a", platform: "echo", name: "Echo A", config: { greeting: "" } })).status).toBe(400);
+  const created = await api.call("channels", "POST", { id: "echo-a", platform: "echo", name: "Echo A", config: { greeting: "yo" }, enabled: true });
+  expect(created.status).toBe(201);
+  expect(await created.json()).toMatchObject({ channel: { id: "echo-a", pluginId: "echo-channel", platform: "echo", enabled: true, proxyMode: "inherit", config: { greeting: "yo" }, status: { state: "running" } } });
+  expect(await refused("channels", "POST", { id: "echo-a", platform: "echo", name: "Again" })).toEqual([409, "CHANNEL_EXISTS"]);
+  expect(channels.has("echo-a")).toBe(true);
+
+  // Webhooks and sockets of a channel are outside /api and carry no admin session.
+  const hook = await fetch(base + "/hooks/echo-a", { method: "POST", body: "ping" });
+  expect([hook.status, await hook.text()]).toEqual([200, "hook:echo-a:ping"]);
+  expect(hook.headers.get("x-content-type-options")).toBe("nosniff");
+  expect((await fetch(base + "/hooks/echo-b", { method: "POST", body: "ping" })).status).toBe(404);
+  expect((await fetch(base + "/hooks/echo-a", { method: "DELETE" })).status).toBe(405);
+  expect((await fetch(base + "/hooks/echo-a", { method: "POST", body: "x".repeat(1024 * 1024 + 1) })).status).toBe(413);
+  const socket = new WebSocket(base.replace("http", "ws") + "/hooks/echo-a/ws?key=open");
+  const messages: string[] = [];
+  const closed = Promise.withResolvers<number>();
+  socket.onmessage = (event) => {
+    messages.push(String(event.data));
+    if (messages.length === 1) socket.send("bye");
+  };
+  socket.onclose = (event) => closed.resolve(event.code);
+  socket.onerror = () => closed.resolve(-1);
+  expect(await closed.promise).toBe(1000);
+  expect(messages).toEqual(["welcome:echo-a", "echo:bye"]);
+  // The driver refuses an upgrade it does not recognise; a plain GET of the socket path is not a webhook.
+  expect((await fetch(base + "/hooks/echo-a/ws", { headers: { upgrade: "websocket", connection: "Upgrade" } })).status).toBe(404);
+  expect((await fetch(base + "/hooks/echo-a/ws")).status).toBe(404);
+
+  expect(await json("channels/echo-a", "PATCH", { enabled: false, proxyMode: "direct" })).toMatchObject({ channel: { enabled: false, proxyMode: "direct", status: { state: "disabled" } } });
+  expect(channels.has("echo-a")).toBe(false);
+  expect((await fetch(base + "/hooks/echo-a", { method: "POST", body: "ping" })).status).toBe(404);
+  expect((await api.call("channels/echo-a", "PATCH", { config: { greeting: 1 } })).status).toBe(400);
+  expect((await api.call("channels/nope", "PATCH", { enabled: true })).status).toBe(404);
+
+  // ---- removal ------------------------------------------------------------------------
+  expect(await refused("plugins/echo-channel", "DELETE")).toEqual([409, "PLUGIN_HAS_CHANNELS"]);
+  expect(await json("channels/echo-a", "DELETE")).toEqual({ deleted: true });
+  expect(await json("plugins/echo-channel?purgeData=1", "DELETE")).toEqual({ removed: true, purgedData: true });
+  expect(existsSync(join(dataDir, "plugins", "echo-channel"))).toBe(false);
+  expect(await json("plugins/from-url", "DELETE", { purgeData: false })).toEqual({ removed: true, purgedData: false });
+  expect(await refused("plugins/compiled-test", "DELETE")).toEqual([404, "PLUGIN_NOT_INSTALLED"]);
+  expect((await json<{ plugins: PluginView[] }>("plugins")).plugins.map((plugin) => plugin.id)).toEqual(["compiled-test", "demo"]);
+  // The removed declarative endpoints stay gone.
+  for (const [path, method] of [["plugins/import", "POST"], ["templates/import", "POST"], ["plugins/demo/export", "GET"], ["templates/x", "DELETE"]] as const) {
+    expect((await api.call(path, method, method === "POST" ? {} : undefined)).status, path).toBe(404);
   }
 
-  expect(await json("plugins")).toMatchObject({ plugins: [{ id: "compiled-test", source: "compiled", removable: false }] });
-  expect((await api.call("plugins/compiled-test/export")).status).toBe(404);
-  expect((await api.call("plugins/compiled-test", "DELETE")).status).toBe(404);
-  expect((await api.call("plugins/import", "POST", { manifest: plugin, url: pluginUrl })).status).toBe(400);
-  expect(await json("plugins/import", "POST", { manifest: plugin, enable: true })).toMatchObject({
-    plugin: { id: plugin.id, source: "declarative", removable: true, enabled: true, active: true },
-  });
-  expect(await json(`plugins/${plugin.id}/export`)).toMatchObject({ manifest: plugin });
-  expect(await json(`plugins/${plugin.id}?purgeData=1`, "DELETE")).toEqual({ removed: true, purgedData: true });
-  expect((await api.call(`plugins/${plugin.id}/export`)).status).toBe(404);
+  // ---- body limits --------------------------------------------------------------------
+  const huge = JSON.stringify({ username: "admin", password: "x".repeat(70 * 1024) });
+  expect((await fetch(base + "/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: huge })).status).toBe(413);
+  const chunked = new Request(base + "/api/auth/login", { method: "POST", headers: { "transfer-encoding": "chunked", "content-type": "application/json" }, body: "{}" });
+  expect((await server.respond(chunked, new URL(chunked.url), "127.0.0.1")).status).toBe(411);
 
-  expect(await json("templates/import", "POST", { url: "https://example.com/template.json" })).toMatchObject({
-    template: { id: template.id, source: "declarative", removable: true, registered: true },
-  });
-  expect(await json("playbooks")).toMatchObject({ playbooks: [{ id: template.id, source: "declarative", removable: true }] });
-  expect(await json(`templates/${template.id}/export`)).toMatchObject({ manifest: template });
-  expect(await json(`templates/${template.id}`, "DELETE")).toEqual({ removed: true });
-  expect((await api.call(`templates/${template.id}/export`)).status).toBe(404);
-
-  const catalog = await json("marketplace?refresh=1") as MarketplaceResponse;
-  expect(catalog).toMatchObject({
-    sources: [{ id: "official", enabled: true, builtin: true, fetchedAt: expect.any(Number) }],
-    items: [{ id: plugin.id, sourceId: "official", compatible: true, updateAvailable: false, installedVersion: null, sha256 }],
-  });
-  expect(catalog.items.filter((item) => matchesCategory(item, "utility")).map(({ id }) => id)).toEqual([plugin.id]);
-  expect(catalog.items.filter((item) => matchesCategory(item, "general"))).toEqual([]);
-  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:api-plugin", installed: false }] });
-  expect(await json("marketplace/install", "POST", { sourceId: "official", itemId: plugin.id, enable: true })).toEqual({
-    kind: "plugin", id: plugin.id, version: plugin.version,
-  });
-  expect(await json("secrets/consumers")).toMatchObject({
-    consumers: [{ id: "plugin:api-plugin", type: "plugin", installed: true }],
-  });
-  expect(await json("marketplace")).toMatchObject({ items: [{ id: plugin.id, installedVersion: plugin.version }] });
-  const added = await json("marketplace/sources", "POST", { name: "Alternate", url: "https://example.com/index.json" });
-  const custom = (added as { sources: Array<{ id: string }> }).sources[1]!.id;
+  // ---- sources ------------------------------------------------------------------------
+  const added = await json<{ sources: Array<{ id: string }> }>("marketplace/sources", "POST", { name: "Alternate", url: "https://example.com/index.json" });
+  const custom = added.sources[1]!.id;
   expect(await json(`marketplace/sources/${custom}`, "PATCH", { enabled: false })).toMatchObject({
     sources: [{ id: "official" }, { id: custom, builtin: false, enabled: false }],
   });
+  expect(await refused("marketplace/sources", "POST", { name: "Plain", url: "http://example.com/index.json" })).toEqual([400, "INVALID_SOURCE"]);
   expect(await json(`marketplace/sources/${custom}`, "DELETE")).toEqual({ sources: [OFFICIAL_SOURCE] });
+  expect(await refused(`marketplace/sources/${custom}`, "DELETE")).toEqual([404, "SOURCE_NOT_FOUND"]);
   expect(await json("marketplace/sources/official", "DELETE")).toEqual({ sources: [{ ...OFFICIAL_SOURCE, enabled: false }] });
-  expect((await api.call("marketplace/install", "POST", { sourceId: "official", itemId: plugin.id })).status).toBe(409);
-  expect(await json(`plugins/${plugin.id}`, "DELETE", { purgeData: false })).toEqual({ removed: true, purgedData: false });
+  expect(await json("marketplace")).toMatchObject({ sources: [{ id: "official", enabled: false }], items: [] });
 });

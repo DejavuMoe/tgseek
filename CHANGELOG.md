@@ -15,8 +15,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`--reset-admin`.** Prints a new one-time token, signs every session out and forces the setup again. Channels, secrets and chat data are kept.
 - **`GET /api/healthz`.** Unauthenticated liveness endpoint returning `{ ok, version, setupRequired }`; `--healthcheck` and the image `HEALTHCHECK` probe it.
 - **Owner pairing.** Owners are bound per channel instance with a one-time pairing code issued in the console (10-minute lifetime, throttled per sender) instead of an `OWNER_TG_ID` variable.
-- **Runtime settings in the console.** Rate limits, web proxy, direct web access, sensitive values, public IP detection, log level and the dangerous-plugin switch. Rate limits, log level and sensitive values apply at once; proxy, direct access, public IP detection and the dangerous-plugin switch apply after a restart.
+- **Runtime settings in the console.** Rate limits, web proxy, direct web access, sensitive values, public IP detection, log level and the high-risk MCP tool switch. Rate limits, log level and sensitive values apply at once; proxy, direct access, public IP detection and the high-risk MCP tool switch apply after a restart.
 - A real-process boot test (`test/boot.test.ts`) and a rewritten container smoke test covering the first boot, key file, forced setup, restart and `--reset-admin`.
+- **Runtime plugin engine.** Plugins are ES module bundles installed while the service runs, stored as `<DATA_DIR>/plugins/<id>/<sha256>.mjs` beside their `manifest.json`. They share the core's `@tgseek/sdk`, `cordis` and `zod`. Install, enable, disable, reconfigure, upgrade and uninstall need no rebuild and no restart; a new plugin is always installed switched off. An upgrade that fails to start restores the previous version.
+- **Plugin SDK v2.** `definePlugin` (with `risk`, `category`, `permissions`, `configSchema`), `defineTool`, `definePlaybook` and `defineChannelDriver`. A channel driver plugin connects a chat platform; the operator creates any number of instances of it, each with its own id, settings, secrets and proxy mode (`inherit`, `direct`, `proxy`). See [docs/plugin-sdk.md](docs/plugin-sdk.md).
+- **Permission review and approval.** Every plugin declares a risk tier (`safe`, `standard`, `elevated`) and six permission domains: `channel`, `tools`, `storage`, `network`, `secrets`, `automation`. The console shows them, and what an upgrade adds, before anything is installed. A first installation, an upgrade that adds a permission or raises the tier, and a downgrade need the operator's approval of exactly what was reviewed; other upgrades apply directly. Calls outside the approved permissions are refused.
+- **SHA-256 verification.** A plugin file is checked against the expected SHA-256 before it is written and again at every start; a file that changed on disk is not loaded.
+- **Marketplace v2.** The plugin store reads the official index online from the `master` branch of `DejavuMoe/tgseek-plugins`, plus sources the operator adds. Plugins can also be installed from two HTTPS URLs or by uploading `manifest.json` and the `.mjs` file. Downloads follow the web proxy and SSRF rules.
+- **Plugin and channel REST API.** `GET /api/plugins`, `POST /api/plugins/preview|install|upload`, `GET|POST /api/plugins/:id/upgrade`, `POST /api/plugins/:id/enable|disable|reload`, `PUT /api/plugins/:id/config`, `DELETE /api/plugins/:id`; `GET /api/marketplace`, `POST /api/marketplace/preview|install|sources`, `PATCH|DELETE /api/marketplace/sources/:id`; `POST /api/channels`, `PATCH|DELETE /api/channels/:id`.
+- **Channel webhooks.** `POST`/`GET /hooks/<instanceId>` and the WebSocket endpoint `/hooks/<instanceId>/ws` on the console listener hand requests to the channel instance's driver. They carry no admin session; the driver authenticates each request.
 
 ### Changed
 
@@ -28,6 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Platform-agnostic core.** Conversation handling, moderation, verification, digests, jobs and tools talk to `ChannelPort` through the core `ActionPort`; a chat platform is a channel plugin. Runtime dependencies are down to `zod`, `croner` and `cordis`.
 - **Secrets.** Vault secrets are released to named consumers (`channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>`, `tool:<name>`); the wildcard covers templates only.
 - The join-verification question pool no longer calls the model while no guard model is configured; it serves local questions and starts using the model as soon as one is set.
+- **Plugin risk tiers** are now `safe`, `standard` and `elevated`.
+- Admin API requests with a body over 64 KiB (plugin uploads: about 8 MiB) answer `413`, and chunked request bodies answer `411`.
 
 ### Removed
 
@@ -35,6 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The built-in Telegram adapter (`src/bot/`, the `channel-telegram` plugin) and the `grammy` / `@grammyjs/auto-retry` dependencies. Telegram returns as a channel plugin in a later v0.4.0 milestone; until then no chat platform is available.
 - All v0.3.x environment variables: `TG_BOT_TOKEN`, `OWNER_TG_ID`, `TG_API_ROOT`, `LLM_*`, `OPENCODE_GO_*`, `RATE_LIMIT_*`, `LOG_LEVEL`, `WEB_PROXY`, `WEB_DIRECT_ACCESS`, `SENSITIVE_VALUES`, `DETECT_PUBLIC_IP`, `SECRET_ENCRYPTION_KEY`, `ADMIN_WEB_ENABLED`, `ADMIN_AUTH_TOKEN`, `ADMIN_PASSWORD_HASH`.
 - The `/data/.heartbeat` file, the sticker pack feature, and the Telegram mock upstream used by the old smoke test.
+- Compile-time extension plugins (`src/plugins/extensions.ts`), declarative JSON plugins and standalone templates (`src/declarative/`), the `/api/templates/*` routes, `POST /api/plugins/import`, `GET /api/plugins/:id/export` and `POST /api/plugins/:id/toggle`. Plugins are now runtime bundles; task templates come from plugins.
+- The `dangerous` plugin tier and the `shell-exec` example plugin.
 
 ### Fixed
 
@@ -140,6 +151,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - v0.4.0 does not migrate v0.3.x configuration or databases. Start from a fresh `./data` directory owned by `10001:10001` (`sudo chown -R 10001:10001 ./data`).
 - Read the one-time `ADMIN_AUTH_TOKEN` from the first start's log (`docker compose logs tgseek`) and finish the admin setup in the console. If you miss it, run `docker compose exec tgseek bun run /app/dist/index.js --reset-admin`.
 - Back up `./data/.secret_key` together with `./data/tgseek.sqlite`. The database cannot be read without its key file.
+- Installed plugins live in `./data/plugins`; include that directory in backups. Plugins built for v0.3.x (compile-time extensions and declarative JSON bundles) do not load: install v2 plugins from the plugin store or by upload.
 - Remove v0.3.x variables from `.env`; they are ignored. Model providers, rate limits and the web proxy are set in the console.
 
 ## [v0.3.3] - 2026-12-08

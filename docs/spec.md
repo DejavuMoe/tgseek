@@ -11,14 +11,14 @@ English | [简体中文](zh-CN/spec.md)
 
 ---
 
-## 0. v0.4.0 Core (Milestone M1)
+## 0. v0.4.0 Core (Milestones M1–M2)
 
-v0.4.0 is a clean break from v0.3.x: no configuration, database or Telegram-specific code is carried over. This section is the canonical description of the M1 core. **Where sections 1–11 below still mention Telegram, grammY, `.env` settings, schema `v11`, `bot.sqlite`, the heartbeat file or a Distroless single binary, this section takes precedence**; those sections are rewritten as the remaining v0.4.0 milestones land.
+v0.4.0 is a clean break from v0.3.x: no configuration, database or Telegram-specific code is carried over. This section is the canonical description of the M1 core and the M2 plugin engine. **Where sections 1–11 below still mention Telegram, grammY, `.env` settings, schema `v11`, `bot.sqlite`, the heartbeat file or a Distroless single binary, this section takes precedence**; those sections are rewritten as the remaining v0.4.0 milestones land.
 
 ### 0.1 Configuration
 
 - The process reads five environment variables and nothing else: `TZ` (`Asia/Shanghai`), `ADMIN_WEB_BIND` (`0.0.0.0`), `ADMIN_WEB_PORT` (`8787`), `ADMIN_WEB_TRUST_PROXY_BIND` (`true`) and the internal `DATA_DIR` (`/data`). An empty environment is a complete configuration.
-- Everything else is a runtime setting in `kv_settings`, edited in the Web Admin Console (`src/settings.ts`): rate limits, web proxy, direct web access, sensitive values, public IP detection, log level, dangerous-plugin switch.
+- Everything else is a runtime setting in `kv_settings`, edited in the Web Admin Console (`src/settings.ts`): rate limits, web proxy, direct web access, sensitive values, public IP detection, log level, high-risk MCP tool switch (`allowDangerousPlugins`).
 - Production dependencies: `zod`, `croner`, `cordis`.
 - The service starts with zero channels and zero model providers. The Web Admin Console listens before anything that needs the network.
 
@@ -60,13 +60,31 @@ v0.4.0 is a clean break from v0.3.x: no configuration, database or Telegram-spec
 - **Inbound gate**: a direct message from a caller without `chat` is dropped before anything is stored or sent to a model.
 - **Owners** are rows in `owner_identities`, bound to one channel instance by redeeming a one-time pairing code (`XXXX-XXXX`, 10 minutes, 5 failed attempts per sender per 15 minutes) that the Web Admin Console issues. The pairing message itself is never archived.
 
+### 0.7 Plugin Engine (Milestone M2) (`src/plugins/`, `src/sdk/`, `src/channels/drivers.ts`)
+
+Developer guide: [plugin-sdk.md](plugin-sdk.md). This replaces the compile-time extension plugins and declarative JSON plugins of v0.3.x.
+
+- **Bundles** (`esm-loader.ts`): an installed plugin is one ES module at `<DATA_DIR>/plugins/<id>/<sha256>.mjs` beside `manifest.json` (files `0600`, written atomically; bundle ≤ 8 MiB, manifest ≤ 256 KiB). The file name is the SHA-256 of the bytes, so each version has its own module identity. It is imported with `import(pathToFileURL(file).href)`, the only runtime code loading in the process.
+- **Host modules**: `registerHostVirtualModules()` registers `@tgseek/sdk`, `cordis` and `zod` with `Bun.plugin()` as virtual modules backed by the host's own instances, so a bundle shares the core's `Context`, `z` and SDK. `inspectBundle()` refuses, before anything is written, a bundle that is not UTF-8 JavaScript, imports anything besides those three and the pure helpers in `ALLOWED_BUILTINS`, or uses `import()` / `require`. This is screening, not a sandbox.
+- **Manifest v2** (`permissions.ts`): `schemaVersion: 2`, `id`, `kind` (`plugin`; `template` and `skill` are reserved and refused with `422 UNSUPPORTED_KIND`), `version`, `minCoreVersion`, `risk` (`safe` / `standard` / `elevated`), `category`, `name`, `description`, `author`, `entry`, `permissions`, optional `configSchema`. It mirrors `plugins/scripts/schema.ts` of the marketplace repository. The bundle's default export must be a `definePlugin()` result with the same `id` and `version`, and the same `risk`, `category` and `permissions` when the code declares them (`422 MANIFEST_MISMATCH`).
+- **Six permission domains**: `channel` (platform ids), `tools` (tool names), `storage` (`plugin`, `chat`), `network` (host, `*.host`, `*`), `secrets` (vault secret kinds, `*`), `automation` (`interval`, `playbook:<id>`). Lists are canonical (deduplicated, sorted, at most 100 entries). The effective risk is the higher of the declared tier and the tier the permissions imply (`secrets` or `channel` → `elevated`, `network` → `standard`).
+- **Approval**: `diffPermissions(prev, next)` returns `{ requiresApproval, riskEscalated, addedDomains, addedNetworkDomains, addedSecrets, addedTools, added, removed, risk, summary }`; entries a previous wildcard covers are not new. Approval is required for a first installation, a higher effective risk, any added entry, a downgrade, and a reinstall of the same version with other bytes. An approval is `{ approved: true, permissionsHash }`, where `permissionsHash` is the SHA-256 of the canonical risk and permission lists; `assertApproved` answers `APPROVAL_REQUIRED` without it and `PERMISSIONS_CHANGED` when the hash is not the one being installed.
+- **`PluginEngine`** (`engine.ts`): `install` (always `enabled = false`), `enable`, `disable`, `configure`, `reload`, `uninstall` (optionally purging `plugin_kv`; refused while the plugin owns channel instances) and upgrade through `install` over an existing id. Changes to one plugin run one at a time. An upgrade keeps settings, data and channel instances, swaps a running plugin to the new module, restores the previous version when the new one does not start, and removes the old file afterwards. `loadInstalled()` re-hashes every stored bundle at startup and marks a mismatch as broken instead of importing it; `startEnabled()` mounts the enabled ones after the console is up. State lives in `installed_plugins` (`version`, `sha256`, `bundle_path`, `manifest_json`, `permissions_json`, `source_id`, `enabled`, `config_json`).
+- **Facade** (`src/sdk/runtime.ts`): `toPluginDefinition()` turns a plugin into a kernel `PluginDefinition` that waits for `repos`, `tools`, `tasks`, `log`, `appConfig`, `playbooks`, `secrets`, `http` (and `channelDrivers` when it has a `channel` permission). `setup(api)` receives `PluginApi` only (`id`, `config`, `timeZone`, `log`, `tool`, `playbook`, `channel`, `every`, `onDispose`, `storage`, `http`, `secrets`). Every call is checked against the approved permissions (`PluginPermissionError`), and every registration is a Cordis effect undone on disable, reload, upgrade or shutdown.
+- **Tools, playbooks, loops, storage, HTTP**: tool names match `^[a-z][a-z0-9_]{2,47}$`, never start with `sys_`, are unique, need `anyOf`, default to scopes `chat`/`dm`, and time out after 30 s (at most 120 s); the executor's pruning, re-authorization, trusted context and privacy scrubbing apply unchanged. Playbook ids match `^[a-z][a-z0-9-]{1,63}$`. `api.every()` needs ≥ 60 s and never overlaps. Storage is `plugin_kv` (`api.storage` plugin-wide, `ctx.storage` bound to the trusted scope key; key ≤ 200 chars, value ≤ 64 KiB, 5 000 entries per plugin). `api.http` / `ctx.http` wrap `ReadOnlyHttpClient` (GET, HEAD, GraphQL query) limited to the hosts in `network`; `auth: { secret }` needs `plugin:<id>` among the secret's consumers and the secret's kind in `secrets`, and only writes the value into a request header.
+- **Channel drivers** (`src/channels/drivers.ts`): `api.channel(defineChannelDriver(...))` registers a driver in `ChannelDriverRegistry`. Each row of `channel_instances` (`id`, `plugin_id`, `platform`, `name`, `config_json`, `proxy_mode`, `enabled`, `status_json`) of that platform becomes one adapter created by `createInstance(ctx)` and registered in `ChannelRegistry` under the instance id. The instance context offers validated settings, instance storage, `secrets.resolve()` as consumer `channel:<instanceId>` (the only place plugin code reads a vault plaintext), and `http.fetch()` to the hosts in `network` with redirects not followed. `proxy_mode` is `inherit` (web proxy when configured), `direct` or `proxy` (required); `inherit` and `proxy` never fall back to a direct connection. Disabling the plugin or the instance stops the adapter.
+- **Marketplace** (`marketplace.ts`): sources are HTTPS index URLs in `kv_settings` (`marketplace.sources`, at most 20); the official one is `marketplace.json` on the `master` branch of `DejavuMoe/tgseek-plugins`. Indexes (≤ 2 MiB, ≤ 1 000 items, cached 15 minutes) are fetched with the read-only client. A generation-2 item carries the manifest fields, `manifestUrl` + `sha256` and `bundleUrl` + `bundleSha256`; older items are counted as `legacy` and are not installable. Manifest and bundle are verified against the index hashes before the review and again at installation.
+- **REST** (`src/web-admin/routes.ts`): `GET /api/plugins`, `GET /api/plugins/:id`, `POST /api/plugins/preview`, `POST /api/plugins/install`, `POST /api/plugins/upload[?preview=1]` (multipart `manifest` + `bundle`), `GET|POST /api/plugins/:id/upgrade`, `POST /api/plugins/:id/enable|disable|reload`, `PUT /api/plugins/:id/config`, `DELETE /api/plugins/:id[?purgeData=1]`; `GET /api/marketplace[?refresh=1]`, `POST /api/marketplace/sources`, `PATCH|DELETE /api/marketplace/sources/:id`, `POST /api/marketplace/preview`, `POST /api/marketplace/install`; `GET|POST /api/channels`, `PATCH|DELETE /api/channels/:id`. Errors are `{ error, code }` with stable codes (`APPROVAL_REQUIRED`, `PERMISSIONS_CHANGED`, `BUNDLE_SHA256_MISMATCH`, `BUNDLE_FORBIDDEN_IMPORT`, `MANIFEST_MISMATCH`, `CORE_TOO_OLD`, `PLUGIN_START_FAILED`, `PLUGIN_HAS_CHANNELS`, …). `approved: true` without `permissionsHash` is `400 APPROVAL_HASH_REQUIRED`.
+- **Webhooks** (`src/web-admin/server.ts`): `POST|GET /hooks/<instanceId>` and the WebSocket upgrade `GET /hooks/<instanceId>/ws` are handed to the instance's driver. They need no admin session and no CSRF token; the driver authenticates the request. Unknown instances answer `404`.
+- **Request limits**: API bodies ≤ 64 KiB, plugin uploads ≤ bundle + manifest limits, webhook bodies and WebSocket messages ≤ 1 MiB (`413`); requests with `Transfer-Encoding` are refused with `411`.
+
 ---
 
 ## 1. Overview & Design Principles
 
 ### 1.1 Product Positioning
 
-**tgseek** is a security-bounded Telegram group assistant and 24/7 automation bot. It is **not** a host-shell or local-computer-control agent (not an OpenClaw replacement): it intentionally excludes shell execution, arbitrary filesystem access, dynamic runtime code loading, and uncontrolled write connectors.
+**tgseek** is a security-bounded Telegram group assistant and 24/7 automation bot. It is **not** a host-shell or local-computer-control agent (not an OpenClaw replacement): it intentionally excludes shell execution, arbitrary filesystem access, code loading outside the plugin engine (§0.7), and uncontrolled write connectors.
 
 ### 1.2 Core Engineering Principles
 
@@ -117,9 +135,9 @@ Development dependencies are limited to `typescript` and `@types/bun`. HTTP, SQL
 | Module | Responsibility |
 | --- | --- |
 | `src/kernel/` | `createKernel()`, typed `CoreServices`, `PluginDefinition`, `PluginManager` (enable/disable/reload with LIFO resource disposal), `useTool` / `useChannel` / `useInterval` helpers. |
-| `src/plugins/` | Compiled built-in plugins: `channel-telegram`, `playbooks-builtin`, `web-admin`; mounts the extension plugins listed in `src/plugins/extensions.ts`. |
-| `src/sdk/` | Extension plugin SDK (`@tgseek/sdk`): `definePlugin`, `defineTool`, `definePlaybook`, the `PluginApi` facade and its runtime (`runtime.ts`) that turns an extension into a kernel `PluginDefinition`. |
-| `plugins/` | Manifest of extension plugins compiled into the binary (ships empty); `examples/plugins/` holds tested examples. |
+| `src/plugins/` | Plugin engine (§0.7): ESM loader, permissions and approval, `PluginEngine`, `MarketplaceService`, reserved ids; the built-in list is empty. |
+| `src/sdk/` | Plugin SDK v2 (`@tgseek/sdk`): `definePlugin`, `defineTool`, `definePlaybook`, `defineChannelDriver`, the `PluginApi` facade and its runtime (`runtime.ts`) that turns a plugin into a kernel `PluginDefinition`. |
+| `plugins/` | Git submodule of the official marketplace repository (not compiled into the core); `examples/plugins/` holds tested examples. |
 | `src/agent/` | Platform-agnostic conversation core (`conversation.ts`: wake decision, rate limiting, per-chat turn scheduler, prompt assembly, tool loop) and persona definitions (`persona.ts`). |
 | `src/channels/` | Platform-independent abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`, `TelegramChannelPort`, cross-platform renderer) and scoped keys (`src/scope.ts`). |
 | `src/bot/` | Telegram runtime integration: grammY handlers, callback router (`callback.ts`), HTML sanitizer/chunker (`format.ts`), in-memory image fetcher (`media.ts`), sticker sync. |
@@ -215,7 +233,7 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 ### 8.1 Cordis Microkernel (`src/kernel/`)
 
 - `createKernel()` instantiates a `cordis` `Context` and provides typed core services (`config`, `db`, `repos`, `llm`, `fallback`, `tools`, `channels`, `privacy`, `secrets`, `playbooks`, `http`, `runtimeInfo`, `telegram`, `webAdminDeps`).
-- `PluginManager` manages compiled built-in plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`) and extension plugins (§8.3) with persisted enablement (`plugin_configs`) and LIFO disposal of tools, intervals, channels, and HTTP servers. `status()` reports each plugin's `kind` (`builtin` / `extension`), `version`, and what an extension currently registered (`contributes`: tools, playbooks, intervals).
+- `PluginManager` mounts plugin definitions as Cordis fibers and disposes their tools, playbooks, intervals and channel drivers on disable. Installed plugins are added, replaced and removed at runtime by `PluginEngine` (§0.7); enablement and settings persist in `installed_plugins`. `status()` reports each plugin's `kind`, `version`, and what it currently registered (`contributes`: tools, playbooks, channels, intervals).
 - `src/agent/conversation.ts` is platform-agnostic; `src/plugins/channel-telegram.ts` adapts Telegram updates to the conversation core.
 
 ### 8.2 Rich Formatting, Streaming Drafts & Action Tokens (`src/format/`)
@@ -230,18 +248,9 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 - **Rich Message Delivery (`TelegramActionPort`)**: Every outgoing bot text goes out as a Bot API rich message. `sendHtml`, `sendRichMarkdown` and photo/album caption overflow call `sendRichMessage` with `rich_message.html` (sanitized Telegram HTML; line breaks outside `<pre>` become `<br>` because rich HTML follows HTML whitespace rules); `editHtml` and `replaceHtml` call `editMessageText` with `rich_message`; `sendPlain` sends `rich_message.blocks` paragraphs, which Telegram never parses. When Telegram rejects the markup (`400 … can't parse …`), the chunk is re-sent as paragraph blocks. Rich messages carry no link preview cards, so `link_preview_options` is no longer sent and `channel_publish` has no `linkPreview` argument. Photos, albums, stickers and documents still use their native media methods.
 - **Scoped Action Tokens (`ActionTokenStore`)**: Short callback tokens (`act:<id>`) persisted in `action_tokens` (v9), re-verifying `scopeKey`, `requiredCaps`, and `allowedUserId` on every button click.
 
-### 8.3 Compile-Time Plugin SDK (`src/sdk/`, `plugins/`)
+### 8.3 Plugin SDK v2 and the Plugin Engine
 
-Developer guide: [plugin-sdk.md](plugin-sdk.md).
-
-- **Declarative extensions**: Startup reads versioned JSON manifests from `DATA_DIR/plugins/<id>/plugin.json` and `DATA_DIR/templates/<id>.json`. Plugins use the SDK executor, scoped storage and `plugin:<id>` credentials. Standalone templates use `template:<id>` credentials. Catalogs and collectors use the guarded read-only connector. An install from the marketplace verifies the manifest bytes before parsing and registration.
-- **Compiled extensions**: extension plugins are static imports listed in `src/plugins/extensions.ts` (`EXTENSION_PLUGINS`) and bundled by `bun build --compile`. There is no runtime code loading. Plugins import only `@tgseek/sdk` (a tsconfig path alias to `src/sdk/index.ts`, which re-exports `z`) and their own files; `test/plugin-sdk-lint.test.ts` rejects other imports and direct use of `fetch`, `Bun`, `process`, `globalThis`, sockets, `eval` and dynamic `import()`. The 5-dependency whitelist is unchanged.
-- **Facade, not kernel**: `toPluginDefinition()` turns each plugin into a kernel `PluginDefinition` (`kind: "extension"`, `defaultEnabled: false` unless set, injecting `repos`, `tools`, `tasks`, `log`, `appConfig`, `playbooks`, `secrets`, `http`). `setup(api)` receives `PluginApi` only; every registration is a Cordis effect undone on disable, reload or shutdown. Extensions mount right after `playbooks-builtin`; one that fails at boot is logged and left off.
-- **Tools**: `api.tool()` wraps the spec into a core `ToolSpec` (`phase: 3`). Names must match `^[a-z][a-z0-9_]{2,47}$`, may not start with `sys_`, and must be unique. `anyOf` is required; `system` forces `ownerDmOnly`. Default scopes `chat`/`dm`. A 30 s timeout (max 120 s) aborts the tool's signal. The executor's pruning, re-authorization, trusted context and privacy scrubbing apply unchanged.
-- **Playbooks and loops**: `api.playbook()` registers into `PlaybookRegistry` (ids `^[a-z][a-z0-9-]{1,63}$`); `api.every()` requires ≥ 60 s, never overlaps, runs through `TaskTracker` and aborts on dispose.
-- **Storage**: `plugin_kv` (v11). `api.storage` uses scope `""`; a tool's `ctx.storage` is bound to the trusted scope key. Keys ≤ 200 chars, values ≤ 64 KiB, 5 000 entries per plugin.
-- **HTTP and secrets**: `api.http` / `ctx.http` wrap `ReadOnlyHttpClient` (GET, HEAD, GraphQL query). `auth: { secret }` resolves through `SecretsVault.resolveForPlugin()`, which requires `plugin:<id>` in the secret's allowed consumers (`*` covers playbooks, never plugins) and only writes the value into a request header.
-- **Web Admin**: `GET /api/plugins` adds `kind`, `description`, `version`, `contributes` and, for extensions, the full config. `PUT /api/plugins/:id/config` answers `400 配置无效：…` for a config the plugin's schema rejects and `409 插件没有启动：…` (redacted cause) when `setup` throws. `GET /api/playbooks` adds `registered` and the providing `plugin` name, and keeps switched-off built-in templates listed.
+See §0.7 and the developer guide [plugin-sdk.md](plugin-sdk.md).
 
 ---
 
@@ -250,7 +259,7 @@ Developer guide: [plugin-sdk.md](plugin-sdk.md).
 ### 9.1 Write-Only Secrets Vault (`src/secrets/vault.ts`)
 
 - Master key `SECRET_ENCRYPTION_KEY` is read strictly from `.env` and **never** written to `/data`.
-- Secrets are encrypted with AES-256-GCM + AAD (`secretName` bound as AAD) in `secrets`, with `allowed_playbooks` scoping. Extension plugins are listed there as `plugin:<id>`; `*` never covers them (§8.3).
+- Secrets are encrypted with AES-256-GCM + AAD (`secretName` bound as AAD) in `secrets`, with `allowed_playbooks` scoping. Plugins are listed there as `plugin:<id>`; `*` never covers them (§0.7).
 - `sys_secret_manage` (owner DM only) supports `set`, `list` (metadata only), and `delete`. Plaintexts are preloaded into the privacy redactor at startup and on every write.
 
 ### 9.2 Protocol-Level Read-Only Connectors (`src/connectors/`)
@@ -299,7 +308,7 @@ Owner persona updates (`sys_persona_update`) work in both groups and DMs (owner-
 - **Off by default** (`ADMIN_WEB_ENABLED=false`). Requires `ADMIN_AUTH_TOKEN` or `ADMIN_PASSWORD_HASH`.
 - **Network Guardrail**: Defaults to `127.0.0.1:8787`. Binding any non-loopback address (e.g., `0.0.0.0` in Docker behind `127.0.0.1:8787:8787` or a reverse proxy) requires `ADMIN_WEB_TRUST_PROXY_BIND=true`.
 - **Security Controls**: Constant-time auth comparison, `HttpOnly + SameSite=Strict` session cookies, CSRF tokens on mutations, strict `script-src 'self'` CSP, and 5-failure / 15-minute IP lockout.
-- **Five Management Sections**: Status (health, 24h/7d/30d usage & hourly trend, fallback), Models (4 slots + multi-model provider catalog & per-model protocol/baseUrl/vision overrides), Chats & Memory (global rules, persona, per-chat memory/L1 summary edit & clear/ACL), Automation (scheduled jobs, L3 state/runs, dry-run preview & playbook templates, including those provided by extension plugins), and System (write-only Secrets Vault that can authorize templates and extension plugins, runtime switches, and extension plugins with status, contributions and JSON config).
+- **Six Management Sections**: Status (health, 24h/7d/30d usage & hourly trend, fallback), Models (4 slots + multi-model provider catalog & per-model protocol/baseUrl/vision overrides), Chats & Memory (global rules, persona, per-chat memory/L1 summary edit & clear/ACL), Automation (scheduled jobs, L3 state/runs, dry-run preview & playbook templates, including those provided by plugins), Plugins & Templates (installed plugins with status, permissions, contributions and settings; the plugin store with permission review; manual installation), and System (write-only Secrets Vault that can authorize templates and plugins, and runtime switches).
 
 ---
 
@@ -312,7 +321,7 @@ Owner persona updates (`sys_persona_update`) work in both groups and DMs (owner-
 
 ### Streamable HTTP MCP tools
 
-Owner-managed server configurations live in `kv_settings` under `mcp.servers`. Startup discovery registers tools through `ToolExecutor` with the configured capabilities, scopes, and owner-DM restriction. An unknown write classification requires per-tool opt-in. Destructive tools additionally require the global dangerous-plugin flag and owner DM. Remote results are untrusted and redacted before reaching the model.
+Owner-managed server configurations live in `kv_settings` under `mcp.servers`. Startup discovery registers tools through `ToolExecutor` with the configured capabilities, scopes, and owner-DM restriction. An unknown write classification requires per-tool opt-in. Destructive tools additionally require the global high-risk MCP tool switch and owner DM. Remote results are untrusted and redacted before reaching the model.
 
 Public connections use SSRF-checked addresses, reject redirects, and follow the configured `WEB_PROXY` with no direct fallback. Explicit private-network permission bypasses the public address policy and proxy for an administrator-chosen endpoint. Vault credentials require the exact `mcp:<id>` consumer and honor origin and header bindings when configured.
 

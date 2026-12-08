@@ -10,10 +10,14 @@ import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import type { ActionTokenStore } from "../format/action-tokens";
-import { PluginDisabledError, type PluginManager, type PluginStatus } from "../kernel/plugin-manager";
-import type { MarketplaceService } from "../declarative/marketplace";
-import { idSchema } from "../declarative/schema";
-import { DeclarativeError, type DeclarativeStore } from "../declarative/store";
+import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
+import { PROXY_MODES } from "../db/repo/channels";
+import type { PluginManager } from "../kernel/plugin-manager";
+import type { PluginEngine } from "../plugins/engine";
+import { PluginOperationError } from "../plugins/errors";
+import { inspectBundle, MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
+import type { MarketplaceService } from "../plugins/marketplace";
+import { PluginApprovalError, pluginIdSchema, type PluginApproval } from "../plugins/permissions";
 import type { FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
@@ -40,7 +44,6 @@ import { MAX_JOBS_TOTAL } from "../tools/jobs";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
 import { McpManagerError, type McpManager } from "../mcp/manager";
 import { mcpServerConfigSchema, mcpServerPatchSchema } from "../mcp/types";
-import { KeyedSerialQueue } from "../util/tasks";
 
 export interface AdminSummary {
   scopeKey: string;
@@ -60,13 +63,12 @@ export interface WebAdminDeps {
       upsert?(summary: Omit<AdminSummary, "updatedAt">): AdminSummary;
       delete?(scopeKey: string, threadId?: string | null): boolean;
     };
-    plugins?: {
-      get(id: string): { config: Record<string, unknown> } | null | undefined;
-      upsert?(id: string, enabled: boolean, config: Record<string, unknown>): unknown;
-    };
   };
-  declarative?: DeclarativeStore;
+  /** Installs, upgrades, removes and switches plugins. */
+  pluginEngine?: PluginEngine;
   marketplace?: MarketplaceService;
+  /** Channel drivers registered by channel plugins, and the instances they run. */
+  channelDrivers?: ChannelDriverRegistry;
   /** Owner identities per channel instance; the console itself acts as `ADMIN_ACTOR`. */
   owners: Pick<OwnerDirectory, "isOwner">;
   /** Issues one-time owner pairing codes. */
@@ -77,8 +79,8 @@ export interface WebAdminDeps {
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
   fallback?: Pick<FallbackManager, "status">;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
-  plugins?: Pick<PluginManager, "status" | "enable" | "disable" | "reload" | "configOf">;
-  onPluginConfigChange?: (id: string, enabled: boolean, config: Record<string, unknown>) => void | Promise<void>;
+  /** Live plugin status, for views that only name plugins (vault consumers, templates). */
+  plugins?: Pick<PluginManager, "status">;
   jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update">> & {
     detachPurgedJob?(id: string): void;
   };
@@ -151,6 +153,11 @@ async function read<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
     throw new ApiError(415, "请求需要使用 JSON 格式。");
   }
   return validate(schema, await req.json().catch(() => null));
+}
+
+/** Like `read`, for requests whose body is optional: no content type means no body. */
+async function readOptional<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+  return req.headers.has("content-type") ? read(req, schema) : validate(schema, {});
 }
 
 const name = z.string().trim().min(1).max(128);
@@ -242,38 +249,48 @@ function maskProvider({ apiKey, extraHeaders, ...provider }: Provider) {
   };
 }
 
-const INVALID_CONFIG = "invalid config: ";
-const clip = (text: string) => (text.length > 300 ? text.slice(0, 300) + "…" : text);
+const sha256Input = z.string().regex(/^[a-fA-F0-9]{64}$/).transform((value) => value.toLowerCase());
+/** The operator's answer to a permission review: approving always names the reviewed permission set. */
+const approvalFields = { approved: z.boolean().optional(), permissionsHash: sha256Input.optional() };
+function approvalOf(input: { approved?: boolean; permissionsHash?: string }): PluginApproval | undefined {
+  if (input.approved === undefined && input.permissionsHash === undefined) return undefined;
+  if (input.approved === true && input.permissionsHash === undefined) {
+    throw new ApiError(400, "批准安装时需要带上已审阅的权限摘要（permissionsHash）。", "APPROVAL_HASH_REQUIRED");
+  }
+  return { approved: input.approved, permissionsHash: input.permissionsHash };
+}
 
-function statusForView(status: PluginStatus, config?: unknown) {
-  const { id, name, description, kind, version, contributes, enabled, active, error } = status;
-  const fields = jsonObject.safeParse(config).data;
-  // Extension configs are plain settings (secrets live in the vault), so the owner edits them whole.
-  const editable = kind === "extension" ? (fields ?? {}) : {};
-  return {
-    id, name, description, kind, version, contributes, enabled, active, config: editable,
-    source: status.source ?? "compiled", removable: status.source === "declarative",
-    risk: status.risk, available: status.available, blockedReason: status.blockedReason, templateIds: status.templateIds,
-    state: status.state, stateSince: status.stateSince, generation: status.generation,
-    lastMountedAt: status.lastMountedAt, lastStoppedAt: status.lastStoppedAt,
-    lastError: status.lastError ? { ...status.lastError, message: pluginErrorText(status.lastError.message) } : null,
-    error: error && !active ? pluginErrorText(error) : undefined,
+/** A manifest and a bundle sent as `multipart/form-data` (`manifest` and `bundle` parts). */
+async function readUpload(req: Request) {
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "multipart/form-data") {
+    throw new ApiError(415, "请以 multipart/form-data 上传 manifest.json 和 .mjs 文件。");
+  }
+  const form = await req.formData().catch(() => null);
+  const manifestPart = form?.get("manifest");
+  const bundlePart = form?.get("bundle");
+  if (!form || manifestPart === null || manifestPart === undefined || !(bundlePart instanceof Blob)) {
+    throw new ApiError(400, "需要同时上传 manifest.json 和 .mjs 文件。");
+  }
+  const manifestSize = typeof manifestPart === "string" ? manifestPart.length : manifestPart.size;
+  if (bundlePart.size > MAX_BUNDLE_BYTES || manifestSize > MAX_MANIFEST_BYTES) throw new ApiError(413, "上传的文件过大。");
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(typeof manifestPart === "string" ? manifestPart : await manifestPart.text());
+  } catch {
+    throw new ApiError(400, "manifest.json 不是合法的 JSON。");
+  }
+  const text = (key: string) => {
+    const value = form.get(key);
+    return typeof value === "string" && value !== "" ? value : undefined;
   };
-}
-
-function pluginErrorText(error: string): string {
-  return error.startsWith(INVALID_CONFIG)
-    ? "配置无效：" + clip(redact(error.slice(INVALID_CONFIG.length)))
-    : "插件启动失败，请查看服务日志。";
-}
-
-/** Maps a failed enable/reload to a status the page can explain; extension errors keep their (redacted) cause. */
-function pluginChangeError(manager: NonNullable<WebAdminDeps["plugins"]>, id: string, err: unknown): ApiError {
-  const status = manager.status().find((plugin) => plugin.id === id);
-  if (status?.blockedReason) return new ApiError(409, "危险插件尚未获准启用。", status.blockedReason);
-  if (status?.error?.startsWith(INVALID_CONFIG)) return new ApiError(400, pluginErrorText(status.error));
-  const cause = status?.kind === "extension" && err instanceof Error ? clip(redact(err.message)) : "";
-  return new ApiError(409, cause ? "插件没有启动：" + cause : "插件没有启动，请查看服务日志。");
+  const fields = validate(z.strictObject({ approved: z.enum(["true", "false"]).optional(), permissionsHash: sha256Input.optional(), bundleSha256: sha256Input.optional() }),
+    { approved: text("approved"), permissionsHash: text("permissionsHash"), bundleSha256: text("bundleSha256") });
+  return {
+    manifest,
+    bundle: new Uint8Array(await bundlePart.arrayBuffer()),
+    bundleSha256: fields.bundleSha256,
+    approval: approvalOf({ approved: fields.approved === undefined ? undefined : fields.approved === "true", permissionsHash: fields.permissionsHash }),
+  };
 }
 
 const customConsumerTypes = ["template", "plugin", "tool", "mcp"] as const;
@@ -314,14 +331,12 @@ function secretConsumers({ playbooks, plugins, marketplace, mcp }: WebAdminDeps)
   for (const plugin of plugins?.status() ?? []) {
     if (plugin.kind !== "extension") continue;
     consumers.push({ id: pluginConsumer(plugin.id), type: "plugin", label: plugin.name, installed: true });
-    // Declarative tools resolve vault entries with their plugin's consumer ID.
-    if (plugin.source === "declarative") continue;
-    for (const tool of plugin.contributes?.tools ?? []) {
+    for (const tool of plugin.contributes.tools) {
       consumers.push({ id: toolConsumer(tool), type: "tool", label: tool });
     }
   }
   const used = new Set(consumers.map((consumer) => consumer.id));
-  for (const item of marketplace?.cachedPluginSuggestions() ?? []) {
+  for (const item of marketplace?.cachedItems() ?? []) {
     const id = pluginConsumer(item.id);
     if (used.has(id)) continue;
     used.add(id);
@@ -337,7 +352,7 @@ function templateViews({ playbooks, secrets, plugins }: WebAdminDeps) {
   const names = new Map(plugins?.status().map((plugin) => [plugin.id, plugin.name]));
   return playbooks.list().map((def) => ({
     ...describeTemplate(def, secrets), registered: true,
-    source: def.source ?? "plugin", removable: def.source === "declarative", pluginId: def.pluginId, plugin: names.get(def.pluginId) ?? def.pluginId,
+    pluginId: def.pluginId, plugin: names.get(def.pluginId) ?? def.pluginId,
   }));
 }
 
@@ -360,7 +375,6 @@ function jobView(deps: WebAdminDeps, job: ScheduledJob) {
 }
 
 const DAY = 86_400_000;
-const pluginChanges = new WeakMap<NonNullable<WebAdminDeps["plugins"]>, KeyedSerialQueue>();
 
 async function overview(deps: WebAdminDeps) {
   const { repos, runtimeInfo, fallback, llm } = deps;
@@ -404,7 +418,9 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
     return await dispatch(req, url, deps);
   } catch (err) {
     if (err instanceof z.ZodError) return Response.json({ error: "请检查填写的内容和格式。" }, { status: 400 });
-    if (err instanceof DeclarativeError) return Response.json({ error: err.message }, { status: err.status });
+    if (err instanceof PluginOperationError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
+    if (err instanceof PluginApprovalError) return Response.json({ error: err.message, code: err.code }, { status: 409 });
+    if (err instanceof ChannelDriverError) return Response.json({ error: err.message }, { status: 400 });
     if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
     if (err instanceof McpManagerError) return Response.json({ error: err.message }, { status: err.status });
     if (err instanceof RuntimeSettingsError) return Response.json({ error: err.message }, { status: 400 });
@@ -414,7 +430,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
 }
 
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
-  const { repos, llm, jobs, plugins, secrets, declarative, marketplace } = deps;
+  const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
   if (url.pathname === "/api/mcp/servers" && deps.mcp) {
     if (req.method === "GET") return Response.json({ servers: deps.mcp.list() });
     if (req.method === "POST") {
@@ -451,11 +467,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (!id && method === "GET") {
     switch (resource) {
       case "overview": return json(await overview(deps));
-      case "plugins": return json({
-        plugins: (plugins?.status() ?? []).map((status) => statusForView(
-          status, plugins?.configOf(status.id) ?? repos.plugins?.get(status.id)?.config,
-        )),
-      });
+      case "plugins": return json({ plugins: pluginEngine?.list() ?? [] });
       case "providers": {
         const allModels = repos.providers.listModels();
         const byProvider = new Map<string, typeof allModels>();
@@ -508,6 +520,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         return json({
           // `config` holds plain settings only; a channel's credentials live in the vault (`channel:<id>`).
           channels: repos.channels.list().map((c) => ({ ...c, health: health.get(c.id) ?? null })),
+          drivers: deps.channelDrivers?.list() ?? [],
           owners: repos.owners.list(),
         });
       }
@@ -535,38 +548,6 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
   }
 
-  if ((resource === "plugins" || resource === "templates") && id === "import" && !action && method === "POST") {
-    const store = available(declarative);
-    const input = await read(req, z.strictObject({
-      manifest: z.unknown().optional(), url: z.string().optional(),
-      enable: resource === "plugins" ? z.boolean().optional() : z.never().optional(),
-    }));
-    if ((input.manifest === undefined) === (input.url === undefined)) throw new ApiError(400, "请选择一个清单或网址。");
-    const manifest = input.url === undefined ? input.manifest : await available(marketplace).downloadManifest(input.url);
-    if (resource === "plugins") {
-      const status = await store.installPlugin(manifest, input.enable);
-      return json({ plugin: statusForView(status, plugins?.configOf(status.id)) });
-    }
-    const def = await store.installTemplate(manifest);
-    return json({ template: found(templateViews(deps).find((template) => template.id === def.id)) });
-  }
-
-  if ((resource === "plugins" || resource === "templates") && id && action === "export" && method === "GET") {
-    const store = available(declarative);
-    const manifestId = validate(idSchema, id);
-    return json({ manifest: found(resource === "plugins" ? store.exportPlugin(manifestId) : store.exportTemplate(manifestId)) });
-  }
-
-  if ((resource === "plugins" || resource === "templates") && id && !action && method === "DELETE") {
-    const store = available(declarative);
-    const manifestId = validate(idSchema, id);
-    if (resource === "templates") return json(await store.removeTemplate(manifestId));
-    const body = req.body ? await read(req, z.strictObject({ purgeData: z.boolean().optional() })) : {};
-    const rawPurge = query.get("purgeData");
-    const purge = rawPurge === null ? undefined : validate(z.enum(["1", "0", "true", "false"]), rawPurge);
-    return json(await store.removePlugin(manifestId, { purgeData: body.purgeData ?? (purge === "1" || purge === "true") }));
-  }
-
   if (resource === "marketplace") {
     const service = available(marketplace);
     if (id === "sources" && !action && method === "POST") {
@@ -578,9 +559,96 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const { enabled } = await read(req, z.strictObject({ enabled: z.boolean() }));
       return json({ sources: service.setSourceEnabled(action, enabled) });
     }
+    const target = { sourceId: z.string().max(64), itemId: pluginIdSchema };
+    // What installing or upgrading would change: the permission diff and the hash an approval must repeat.
+    if (id === "preview" && !action && method === "POST") {
+      const { sourceId, itemId } = await read(req, z.strictObject(target));
+      return json(await service.inspect(sourceId, itemId));
+    }
     if (id === "install" && !action && method === "POST") {
-      const { sourceId, itemId, enable } = await read(req, z.strictObject({ sourceId: idSchema, itemId: idSchema, enable: z.boolean().optional() }));
-      return json(await service.installFromMarketplace(sourceId, itemId, enable));
+      const { sourceId, itemId, ...approval } = await read(req, z.strictObject({ ...target, ...approvalFields }));
+      return json({ plugin: await service.install(sourceId, itemId, approvalOf(approval)) });
+    }
+  }
+
+  if (resource === "plugins" && id) {
+    const engine = available(pluginEngine);
+    // Direct HTTPS URLs: a manifest and the bundle it describes.
+    const urls = { manifestUrl: z.string().max(2_048), bundleUrl: z.string().max(2_048) };
+    if (id === "preview" && !action && method === "POST") {
+      return json({ preview: await available(marketplace).previewUrl(await read(req, z.strictObject(urls))) });
+    }
+    if (id === "install" && !action && method === "POST") {
+      const { manifestUrl, bundleUrl, bundleSha256, ...approval } = await read(req, z.strictObject({ ...urls, bundleSha256: sha256Input, ...approvalFields }));
+      return json({ plugin: await available(marketplace).installUrl({ manifestUrl, bundleUrl, bundleSha256 }, approvalOf(approval)) });
+    }
+    // Manual upload; `?preview=1` only reports what the upload would change.
+    if (id === "upload" && !action && method === "POST") {
+      const upload = await readUpload(req);
+      if (query.get("preview") === "1") {
+        const manifest = engine.parseManifest(upload.manifest);
+        return json({ preview: engine.preview(manifest, inspectBundle(upload.bundle).sha256) });
+      }
+      return json({ plugin: await engine.install(
+        { manifest: upload.manifest, bundle: upload.bundle, expectedSha256: upload.bundleSha256, sourceId: null }, { approval: upload.approval },
+      ) });
+    }
+    if (!["preview", "install", "upload"].includes(id)) {
+      if (!action && method === "GET") return json({ plugin: found(engine.get(id)) });
+      if (!action && method === "DELETE") {
+        const body = await readOptional(req, z.strictObject({ purgeData: z.boolean().optional() }));
+        const rawPurge = query.get("purgeData");
+        const purge = rawPurge === null ? undefined : validate(z.enum(["1", "0", "true", "false"]), rawPurge);
+        return json(await engine.uninstall(id, { purgeData: body.purgeData ?? (purge === "1" || purge === "true") }));
+      }
+      // The newer version a marketplace source offers, with its permission diff; null when there is none.
+      if (action === "upgrade" && method === "GET") return json({ upgrade: await available(marketplace).upgradeFor(id) });
+      if (action === "upgrade" && method === "POST") {
+        const approval = await readOptional(req, z.strictObject(approvalFields));
+        const upgrade = await available(marketplace).upgradeFor(id);
+        if (!upgrade) throw new ApiError(409, "没有可用的新版本。", "NO_UPGRADE");
+        return json({ plugin: await available(marketplace).install(upgrade.sourceId, id, approvalOf(approval)) });
+      }
+      if (action === "enable" && method === "POST") return json({ plugin: await engine.enable(id) });
+      if (action === "disable" && method === "POST") return json({ plugin: await engine.disable(id) });
+      if (action === "reload" && method === "POST") return json({ plugin: await engine.reload(id) });
+      if (action === "config" && method === "PUT") {
+        return json({ plugin: await engine.configure(id, (await read(req, z.strictObject({ config: jsonObject }))).config) });
+      }
+    }
+  }
+
+  if (resource === "channels" && (method === "POST" || method === "PATCH" || method === "DELETE")) {
+    const drivers = available(deps.channelDrivers);
+    const view = (channelId: string) => ({ channel: found(repos.channels.get(channelId)) });
+    const settings = { name, config: jsonObject, proxyMode: z.enum(PROXY_MODES), enabled: z.boolean() };
+    if (!id && method === "POST") {
+      const input = await read(req, z.strictObject({
+        id: instanceIdInput, platform: z.string().max(32), name, config: jsonObject.optional(),
+        proxyMode: settings.proxyMode.optional(), enabled: z.boolean().optional(),
+      }));
+      const pluginId = drivers.pluginOf(input.platform);
+      if (!pluginId) throw new ApiError(409, "没有已启用的通道插件支持这个平台。", "CHANNEL_DRIVER_MISSING");
+      if (repos.channels.get(input.id)) throw new ApiError(409, "这个通道实例编号已被使用。", "CHANNEL_EXISTS");
+      repos.channels.create({ ...input, pluginId, config: drivers.parseConfig(input.platform, input.config) });
+      await drivers.apply(input.id);
+      return json(view(input.id), { status: 201 });
+    }
+    if (id && !action && method === "PATCH") {
+      const channelId = validate(instanceIdInput, id);
+      const row = found(repos.channels.get(channelId));
+      const patch = await read(req, z.strictObject(settings).partial());
+      // Settings are only accepted while the driver that understands them is running.
+      if (patch.config !== undefined) patch.config = drivers.parseConfig(row.platform, patch.config);
+      repos.channels.update(channelId, patch);
+      await drivers.apply(channelId);
+      return json(view(channelId));
+    }
+    if (id && !action && method === "DELETE") {
+      const channelId = validate(instanceIdInput, id);
+      if (!repos.channels.delete(channelId)) throw new ApiError(404, "找不到这个通道实例。");
+      await drivers.apply(channelId);
+      return json({ deleted: true });
     }
   }
 
@@ -632,50 +700,6 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     for (const job of result.removedJobs) jobs.detachPurgedJob?.(job.id);
     if (result.deleted.chatRemoved) deps.actions?.forgetScope(chatKey);
     return json({ ok: true, deleted: result.deleted });
-  }
-
-  if (resource === "plugins" && id && (((action === "toggle" || action === "reload") && method === "POST") || (action === "config" && method === "PUT"))) {
-    const manager = available(plugins);
-    found(manager.status().find((plugin) => plugin.id === id));
-    const toggle = action === "toggle" ? await read(req, enabledPatch) : undefined;
-    const nextConfig = action === "config" ? (await read(req, z.object({ config: jsonObject }))).config : undefined;
-    const queue = declarative?.pluginQueue ?? pluginChanges.get(manager) ?? new KeyedSerialQueue(8);
-    pluginChanges.set(manager, queue);
-    let response: Response | undefined;
-    // Keep persistence in the same order as the live changes.
-    const pending = queue.enqueue(id, async () => {
-      const wasEnabled = found(manager.status().find((plugin) => plugin.id === id)).enabled;
-      const current = manager.configOf(id) ?? repos.plugins?.get(id)?.config ?? {};
-      let status: PluginStatus;
-      try {
-        status = toggle
-          ? toggle.enabled ? await manager.enable(id, current) : await manager.disable(id)
-          : await manager.reload(id, nextConfig, { requireEnabled: action === "reload" });
-      } catch (err) {
-        if (err instanceof PluginDisabledError) throw new ApiError(409, "插件尚未启用。", "plugin_disabled");
-        throw pluginChangeError(manager, id, err);
-      }
-      const parsed = jsonObject.safeParse(manager.configOf(id) ?? nextConfig ?? current).data ?? {};
-      if (action === "reload") {
-        response = json(statusForView(status, parsed));
-        return;
-      }
-      try {
-        if (deps.onPluginConfigChange) await deps.onPluginConfigChange(id, status.enabled, parsed);
-        else repos.plugins?.upsert?.(id, status.enabled, parsed);
-      } catch {
-        try {
-          if (!wasEnabled && status.enabled) await manager.disable(id);
-          if (wasEnabled && !status.enabled) await manager.enable(id, current);
-          else await manager.reload(id, current);
-        } catch (err) { throw pluginChangeError(manager, id, err); }
-        throw new ApiError(409, "插件配置保存失败。");
-      }
-      response = json(statusForView(status, parsed));
-    });
-    if (!pending) throw new ApiError(429, "操作过多，请稍后重试。");
-    await pending;
-    return response!;
   }
 
   if (resource === "providers") {

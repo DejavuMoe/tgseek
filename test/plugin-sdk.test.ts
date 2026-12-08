@@ -8,17 +8,18 @@ import { createKernel, PluginManager } from "../src/kernel";
 import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
 import { createPluginManager } from "../src/plugins";
 import { OwnerDirectory } from "../src/auth";
-import type { RuntimeSettings } from "../src/settings";
 import { CAPABILITIES, type Capability } from "../src/scope";
 import {
   definePlugin,
   type PlaybookDefinition,
   type PlaybookContext,
   defineTool,
+  PluginPermissionError,
   PluginStorageError,
   PluginToolError,
-  type AnyExtensionPlugin,
+  type AnyPlugin,
   type PluginApi,
+  type PluginPermissions,
 } from "../src/sdk";
 import { STORAGE_LIMITS, toPluginDefinition } from "../src/sdk/runtime";
 import { SecretsVault } from "../src/secrets/vault";
@@ -27,9 +28,8 @@ import type { ToolContext } from "../src/tools/types";
 import { createPlaybookPreview } from "../src/web-admin/routes";
 import { isPublicIp } from "../src/web/ssrf";
 import { TaskTracker } from "../src/util/tasks";
-import { shellExec } from "../examples/plugins/shell-exec";
 import { webToolkit } from "../examples/plugins/web-toolkit";
-import { dmScope, logLines, FakeLlm, freshRepos, GROUP_ID, groupScope, makePort, makeServices, OWNER_ID, silentLog, TEST_KEY, toolCtx } from "./helpers";
+import { dmScope, FakeLlm, freshRepos, GROUP_ID, groupScope, makePort, makeServices, OWNER_ID, silentLog, TEST_KEY, toolCtx } from "./helpers";
 
 const OTHER_GROUP = "-100456";
 const allowLocal = (ip: string) => ip === "127.0.0.1" || isPublicIp(ip);
@@ -47,7 +47,7 @@ const server = Bun.serve({
 afterAll(() => server.stop(true));
 const base = `http://127.0.0.1:${server.port}`;
 
-function harness(plugins: AnyExtensionPlugin[], allowDangerousPlugins = false) {
+function harness(plugins: AnyPlugin[]) {
   const repos = freshRepos();
   const tools = new ToolExecutor([], silentLog);
   const playbooks = new PlaybookRegistry();
@@ -57,11 +57,10 @@ function harness(plugins: AnyExtensionPlugin[], allowDangerousPlugins = false) {
     {
       repos, tools, playbooks, secrets, http, tasks: new TaskTracker(), log: silentLog,
       appConfig: { timeZone: "Asia/Taipei" } as AppConfig,
-      runtimeSettings: { values: { allowDangerousPlugins } } as unknown as RuntimeSettings,
     },
     silentLog,
   );
-  const manager = new PluginManager(ctx, plugins.map(toPluginDefinition), silentLog);
+  const manager = new PluginManager(ctx, plugins.map((plugin) => toPluginDefinition(plugin)), silentLog);
   const services = makeServices(repos, makePort(repos).port);
   const call = (name: string, args: Record<string, unknown>, context: ToolContext) =>
     tools.execute({ id: "t", name, argumentsJson: JSON.stringify(args) }, context);
@@ -71,15 +70,24 @@ function harness(plugins: AnyExtensionPlugin[], allowDangerousPlugins = false) {
   return { repos, tools, playbooks, secrets, http, manager, call, context };
 }
 
+/** What the probes below may use, unless a test narrows it. */
+const PROBE_PERMISSIONS: Partial<PluginPermissions> = {
+  tools: ["demo_echo", "held_call", "lookup_item", "no_caps", "ok_tool", "ops_status", "other_tool", "shared_tool", "slow_tool"],
+  storage: ["plugin", "chat"],
+  network: ["*"],
+  secrets: ["*"],
+  automation: ["interval", "playbook:demo-watch"],
+};
+
 /** A plugin that hands its `PluginApi` to the test. */
-function probe(id: string, setup: (api: PluginApi<{ n: number }>) => void, defaultEnabled = false) {
+function probe(id: string, setup: (api: PluginApi<{ n: number }>) => void | Promise<void>, permissions = PROBE_PERMISSIONS) {
   return definePlugin({
     id,
     name: id,
     description: "probe",
     version: "0.0.1",
-    defaultEnabled,
-    config: z.object({ n: z.number().int().default(1) }),
+    permissions,
+    configSchema: z.object({ n: z.number().int().default(1) }),
     setup,
   });
 }
@@ -116,7 +124,8 @@ describe("extension plugins", () => {
     const h = harness([chatNotes]);
     using _db = h.repos.db;
     const status = await h.manager.enable("chat-notes", { maxNotes: 2 });
-    expect(status).toMatchObject({ kind: "extension", version: "1.0.0", active: true, contributes: { tools: ["notes_add", "notes_list", "notes_clear"] } });
+    expect(status).toMatchObject({ kind: "extension", version: "1.0.0", active: true, contributes: { tools: ["notes_add", "notes_list", "notes_clear"] },
+      source: "compiled", risk: "safe", category: "productivity" });
 
     const group = h.context(GROUP_ID, ["chat"]);
     for (const text of ["a", "b", "c"]) expect((await h.call("notes_add", { text }, group)).isError).toBe(false);
@@ -154,14 +163,14 @@ describe("extension plugins", () => {
     expect(runs).toBe(1);
     expect(h.tools.has("demo_echo")).toBe(true);
     expect(h.playbooks.get("demo-watch")).toBeDefined();
-    expect(h.manager.status()[0]?.contributes).toEqual({ tools: ["demo_echo"], playbooks: ["demo-watch"], intervals: 1 });
+    expect(h.manager.status()[0]?.contributes).toEqual({ tools: ["demo_echo"], playbooks: ["demo-watch"], channels: [], intervals: 1 });
 
     await h.manager.disable("demo");
     expect(h.tools.has("demo_echo")).toBe(false);
     expect(h.playbooks.get("demo-watch")).toBeUndefined();
     expect(seen?.aborted).toBe(true);
     expect(disposed).toBe(1);
-    expect(h.manager.status()[0]?.contributes).toEqual({ tools: [], playbooks: [], intervals: 0 });
+    expect(h.manager.status()[0]?.contributes).toEqual({ tools: [], playbooks: [], channels: [], intervals: 0 });
 
     await h.manager.enable("demo");
     await h.manager.reload("demo", { n: 2 });
@@ -282,7 +291,7 @@ describe("extension plugins", () => {
 
   test("unsafe declarations abort the mount and leave nothing registered", async () => {
     const cases: Array<[string, (api: PluginApi<{ n: number }>) => void, string]> = [
-      ["bad-name", (api) => { api.tool(echoTool("ok_tool")); api.tool(echoTool("sys_shadow")); }, "invalid name"],
+      ["bad-name", (api) => { api.tool(echoTool("ok_tool")); api.tool(echoTool("sys_shadow")); }, 'no "tools" permission for sys_shadow'],
       ["bad-caps", (api) => { api.tool(echoTool("ok_tool")); api.tool({ ...echoTool("no_caps"), anyOf: [] as never }); }, "anyOf"],
       ["fast-loop", (api) => { api.tool(echoTool("ok_tool")); api.every(1_000, () => {}); }, "at least 60000"],
       ["bad-playbook", (api) => { api.tool(echoTool("ok_tool")); api.playbook({ ...demoPlaybook, id: "Bad Id" }); }, "invalid playbook id"],
@@ -295,11 +304,12 @@ describe("extension plugins", () => {
       expect(h.manager.status()[0]).toMatchObject({ enabled: false, active: false, contributes: { tools: [] } });
     }
     // Duplicate names with core or other plugins fail the same way.
-    const h = harness([probe("first", (api) => api.tool(echoTool("shared_tool"))), probe("second", (api) => api.tool(echoTool("shared_tool")))]);
+    const shared = { tools: ["shared_tool"] };
+    const h = harness([probe("first", (api) => api.tool(echoTool("shared_tool")), shared), probe("second", (api) => api.tool(echoTool("shared_tool")), shared)]);
     using _db = h.repos.db;
     await h.manager.enable("first");
     await expect(h.manager.enable("second")).rejects.toThrow("duplicate tool name");
-    expect(() => toPluginDefinition(probe("Not Valid", () => {}))).toThrow("invalid extension plugin id");
+    expect(() => toPluginDefinition(probe("Not Valid", () => {}))).toThrow("invalid plugin id");
   });
 
   test("system tools are only offered in the owner's DM", async () => {
@@ -408,40 +418,77 @@ describe("extension plugins", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  test("the manifest mounts only configured extensions; the core ships no plugin of its own", () => {
+  test("the core ships no plugin of its own, and nothing a plugin declares turns it on", async () => {
     const repos = freshRepos();
     using _db = repos.db;
-    const manager = createPluginManager(createKernel({}, silentLog), silentLog, [], [chatNotes]);
+    expect(createPluginManager(createKernel({}, silentLog), silentLog).definitions()).toEqual([]);
+    const manager = createPluginManager(createKernel({}, silentLog), silentLog, [toPluginDefinition(chatNotes)]);
     expect(manager.definitions().map((d) => d.id)).toEqual(["chat-notes"]);
+    expect((await manager.startDefaults()).map((status) => status.active)).toEqual([false]);
     expect(manager.status().find((s) => s.id === "chat-notes")).toMatchObject({ kind: "extension", enabled: false, version: "1.0.0" });
   });
-});
 
-test("the dangerous diagnostic requires opt-in, a direct owner interaction, and system", async () => {
-  const denied = harness([shellExec]);
-  using _deniedDb = denied.repos.db;
-  expect(denied.manager.status()[0]).toMatchObject({ risk: "dangerous", available: false, blockedReason: "dangerous_plugins_disabled" });
-  await expect(denied.manager.enable(shellExec.id)).rejects.toThrow("dangerous plugins are not allowed");
-  expect(denied.tools.specs()).toEqual([]);
+  test("the facade refuses whatever the plugin's permissions do not cover", async () => {
+    let api!: PluginApi<{ n: number }>;
+    const narrow = { tools: ["ok_tool"], storage: ["chat"], network: ["api.example.com", "*.example.org"], secrets: ["bearer"] };
+    const h = harness([probe("narrow", (a) => {
+      api = a;
+      a.tool(defineTool({
+        name: "ok_tool", description: "uses chat storage", schema: z.object({}), anyOf: ["chat"],
+        async execute(_args, ctx) {
+          ctx.storage.set("seen", true);
+          return { seen: ctx.storage.get("seen") };
+        },
+      }));
+    }, narrow)]);
+    using _db = h.repos.db;
+    // The tier follows what is asked for: secrets make a plugin elevated whatever it declares.
+    expect(await h.manager.enable("narrow")).toMatchObject({ risk: "elevated", active: true });
+    expect(h.manager.definitions()[0]?.permissions).toEqual({
+      channel: [], tools: ["ok_tool"], storage: ["chat"], network: ["*.example.org", "api.example.com"], secrets: ["bearer"], automation: [],
+    });
+    expect((await h.call("ok_tool", {}, h.context(GROUP_ID, ["chat"]))).content).toBe('{"seen":true}');
 
-  const h = harness([shellExec], true);
-  using _db = h.repos.db;
-  await h.manager.startDefaults();
-  expect(h.tools.specs()).toEqual([]);
-  await h.manager.enable(shellExec.id);
-  const owner = h.context(OWNER_ID, ["system"], OWNER_ID);
-  for (const ctx of [h.context(GROUP_ID, ["system"], OWNER_ID), h.context("7", ["system"]), h.context(OWNER_ID, ["chat"], OWNER_ID)]) {
-    expect(h.tools.visibleNames(ctx)).toEqual([]);
-    expect((await h.call("shell_runtime_info", {}, ctx)).isError).toBe(true);
-  }
-  expect((await h.call("shell_runtime_info", { command: "anything" }, owner)).isError).toBe(true);
-  const diagnostic = await h.call("shell_runtime_info", {}, owner);
-  expect(diagnostic.isError).toBe(false);
-  expect(JSON.parse(diagnostic.content)).toEqual({ operation: "shell.runtime-info", platform: process.platform,
-    arch: process.arch, available: await Bun.file("/bin/sh").exists() });
-  expect(logLines.some(l => l.includes("tool executed") && l.includes("shell_runtime_info") && l.includes(String(OWNER_ID)))).toBe(true);
-  await h.manager.disable(shellExec.id);
-  expect(h.tools.visibleNames(owner)).toEqual([]);
+    expect(() => api.tool(echoTool("demo_echo"))).toThrow(PluginPermissionError);
+    expect(() => api.playbook(demoPlaybook)).toThrow('no "automation" permission for playbook:demo-watch');
+    expect(() => api.every(60_000, () => {})).toThrow('no "automation" permission for interval');
+    expect(() => api.storage.get("k")).toThrow('no "storage" permission for plugin');
+    expect(() => api.channel({} as never)).toThrow("invalid channel platform");
+    expect(() => api.channel({ platform: "telegram" } as never)).toThrow('no "channel" permission for telegram');
+    expect(h.tools.has("demo_echo")).toBe(false);
+    expect(h.repos.pluginKv.count("narrow")).toBe(1);
+
+    // Network: only the named host and subdomains of the wildcard; nothing is sent elsewhere.
+    receivedHeaders = new Headers();
+    await expect(api.http.getJson(`${base}/a`)).rejects.toThrow('no "network" permission for 127.0.0.1');
+    await expect(api.http.getText("https://example.org/")).rejects.toBeInstanceOf(PluginPermissionError);
+    await expect(api.http.head("https://evil.test/")).rejects.toBeInstanceOf(PluginPermissionError);
+    expect([...receivedHeaders.keys()]).toEqual([]);
+
+    // Secrets: the kind must be granted too, and a denial reads like any other.
+    h.secrets.set({ name: "basic-login", kind: "basic", value: "user:fixture-pass", allowedConsumers: ["plugin:narrow"] });
+    h.secrets.set({ name: "api-token", kind: "bearer", value: "fixture-bearer", allowedConsumers: ["plugin:narrow"] });
+    expect(api.secrets).toMatchObject({ consumer: "plugin:narrow" });
+    expect(api.secrets.has("api-token")).toBe(true);
+    expect(api.secrets.has("basic-login")).toBe(false);
+    expect(api.secrets.has("missing")).toBe(false);
+    expect(Object.keys(api.secrets).sort()).toEqual(["consumer", "has"]);
+    await h.manager.disposeAll();
+  });
+
+  test("a secret of a kind the plugin did not ask for is never attached", async () => {
+    let api!: PluginApi<{ n: number }>;
+    const h = harness([probe("kinds", (a) => { api = a; }, { network: ["*"], secrets: ["bearer"] })]);
+    using _db = h.repos.db;
+    await h.manager.enable("kinds");
+    h.secrets.set({ name: "basic-login", kind: "basic", value: "user:fixture-pass", allowedConsumers: ["plugin:kinds"] });
+    h.secrets.set({ name: "api-token", kind: "bearer", value: "fixture-bearer", allowedConsumers: ["plugin:kinds"] });
+    receivedHeaders = new Headers();
+    await expect(api.http.getJson(base, { auth: { secret: "basic-login" } })).rejects.toThrow("没有授权给插件 kinds");
+    expect(receivedHeaders.get("authorization")).toBeNull();
+    await api.http.getJson(base, { auth: { secret: "api-token" } });
+    expect(receivedHeaders.get("authorization")).toBe("Bearer fixture-bearer");
+  });
 });
 
 test("web toolkit extracts own fields, preserves null, and formats an instant in the selected zone", async () => {

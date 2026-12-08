@@ -10,7 +10,6 @@ import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
 import { GithubWatchState, GITHUB_SECURITY_WATCH_ID } from "../examples/plugins/github-watch/template";
 import { HttpJsonWatchState, HTTP_JSON_WATCH_ID } from "../examples/plugins/http-json-watch/template";
 import { watchDefinitions, watchManager } from "./watch-fixture";
-import { initialPluginSettings } from "../src/plugins";
 import { JobScheduler } from "../src/scheduler/jobs";
 import { TaskTracker } from "../src/util/tasks";
 import { JobPermanentError, JobRunner } from "../src/scheduler/job-runner";
@@ -1060,18 +1059,6 @@ describe("watch providers", () => {
     await draining;
     expect(await tasks.idle(1000)).toBe(true);
     expect(w.repos.jobs.get(job.id)).toMatchObject({ enabled: false, failCount: 1, lastError: "delivery failed", lastRunAt: T0 });
-  });
-
-  test("a stored plugin row wins over the definition's default", () => {
-    const repos = freshRepos();
-    using _db = repos.db;
-    const settings = () => new Map(repos.plugins.list().map((row) => [row.id, row]));
-    const enabled = () => watchDefinitions().map((def) => initialPluginSettings(def, settings()).enabled);
-    expect(enabled()).toEqual([true, true]);
-    repos.plugins.upsert("github-watch", false);
-    expect(enabled()).toEqual([false, true]);
-    repos.plugins.upsert("github-watch", true);
-    expect(enabled()).toEqual([true, true]);
   });
 
   test("stays pending without a playbooks service", async () => {

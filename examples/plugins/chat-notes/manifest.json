@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-notes",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "safe",
+  "category": "productivity",
+  "name": "群笔记",
+  "description": "在当前会话里记下和查看简短笔记。",
+  "author": "tgseek",
+  "entry": "index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [
+      "notes_add",
+      "notes_clear",
+      "notes_list"
+    ],
+    "storage": [
+      "chat"
+    ],
+    "network": [],
+    "secrets": [],
+    "automation": []
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "maxNotes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 50
+      }
+    },
+    "additionalProperties": false
+  }
+}

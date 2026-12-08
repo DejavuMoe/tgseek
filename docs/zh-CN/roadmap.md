@@ -71,7 +71,7 @@
 
 ### v0.4.0 重构 — 里程碑 M1：核心与管理员认证（开发中）
 
-与 v0.3.x 完全不兼容（不沿用配置、数据库结构和 Telegram 代码）。见 [spec.md §0](spec.md#0-v040-核心里程碑-m1)。
+与 v0.3.x 完全不兼容（不沿用配置、数据库结构和 Telegram 代码）。见 [spec.md §0](spec.md#0-v040-核心里程碑-m1m2)。
 
 - [x] 环境变量精简为五个（`TZ`、`ADMIN_WEB_BIND`、`ADMIN_WEB_PORT`、`ADMIN_WEB_TRUST_PROXY_BIND`、内部使用的 `DATA_DIR`）；Web 管理后台始终开启；运行设置在后台里修改
 - [x] 移除 `grammy` / `@grammyjs/auto-retry`；删除 `src/bot/` 和 `channel-telegram` 插件；新增与平台无关的 `ActionPort` 和 `InboundPipeline`
@@ -81,6 +81,21 @@
 - [x] 用一次性配对码按通道实例绑定主人
 - [x] 单元与集成测试、真实进程启动测试，以及覆盖零配置首次启动的容器冒烟测试
 - [ ] 后续里程碑：通道插件（首先是 Telegram）和创建通道实例的后台页面；改写 `spec.md`、`manual-test.md` 中仍属于 v0.3 时代的章节
+
+### v0.4.0 重构 — 里程碑 M2：插件引擎、SDK v2 与插件商店 v2（开发中）
+
+取代编译期扩展插件和声明式 JSON 插件。见 [spec.md §0.7](spec.md#07-插件引擎里程碑-m2srcpluginssrcsdksrcchannelsdriversts) 和 [plugin-sdk.md](plugin-sdk.md)。
+
+- [x] 动态 ESM 加载器：为 `@tgseek/sdk`、`cordis`、`zod` 提供宿主虚拟模块；内容寻址的插件文件 `<DATA_DIR>/plugins/<id>/<sha256>.mjs` 与 `manifest.json`；导入筛查
+- [x] `PluginEngine`：安装（一律停用）、启用、停用、配置、重载、带回滚的热升级、卸载；每次启动重新校验 SHA-256
+- [x] SDK v2：`definePlugin`（`risk`、`category`、`permissions`、`configSchema`）、`defineTool`、`definePlaybook`、`defineChannelDriver`；`PluginApi` 的每次调用都对照已批准的权限检查
+- [x] 通道驱动：`ChannelDriverRegistry`、多实例生命周期、每个实例独立的凭据、HTTP 和代理模式，以及 `/hooks/<instanceId>` 下的 Webhook 与 WebSocket 路由
+- [x] 六个权限域、`diffPermissions`，以及安装和扩大权限的升级所需的、绑定 `permissionsHash` 的审批
+- [x] 插件商店 v2：在线读取官方索引、自定义市场源、通过两个 HTTPS 直链或上传安装；`/api/marketplace/*` 与 `/api/plugins/*`
+- [x] 管理后台：权限审阅、审批、手动安装；移除 `src/declarative/*`、`/api/templates/*` 和 `dangerous` 等级
+- [x] `test/plugin-engine-v2.test.ts` 使用真实的插件文件（宿主单例、工具与驱动的生命周期、1.0.0 → 1.1.0 热升级、审批关卡、SHA-256 不一致、索引解析）
+- [ ] 在 `DejavuMoe/tgseek-plugins` 的 `master` 分支发布第 2 代条目（在此之前官方源没有可安装的插件）
+- [ ] 通道实例的后台页面（目前只有 REST）；`template` 和 `skill` 类型的包；英文后台
 
 ### 文档与 AI-Native 工程规范
 - [x] 根目录统一 `AGENTS.md` + `CLAUDE.md` 索引

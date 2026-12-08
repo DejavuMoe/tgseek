@@ -1,4 +1,7 @@
 import { APP_VERSION, type AdminWebConfig } from "../config";
+import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
+import { isValidInstanceId } from "../scope";
+import type { ChannelSocket, ChannelSocketHandlers } from "../sdk/types";
 import { ADMIN_SETUP_REQUIRED, AdminAuth, SETUP_ALLOWED_PATHS, type AdminAuthDeps } from "./auth";
 import { handleAdminApi, type WebAdminDeps } from "./routes";
 import { ADMIN_ASSETS, FAVICON_FALLBACK } from "./ui";
@@ -10,6 +13,30 @@ const SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",
   "Cache-Control": "no-store",
 };
+
+const API_BODY_LIMIT = 64 * 1024;
+/** A platform's webhook delivery (one event, sometimes a small batch). */
+const HOOK_BODY_LIMIT = 1024 * 1024;
+/** A plugin upload: the bundle, its manifest and the multipart framing. */
+const UPLOAD_BODY_LIMIT = MAX_BUNDLE_BYTES + MAX_MANIFEST_BYTES + 64 * 1024;
+const UPLOAD_PATH = "/api/plugins/upload";
+const HOOK_PATH = /^\/hooks\/([^/]+)(\/ws)?$/;
+
+/** Requests that wait on a download, a model provider or a plugin's own startup. */
+const SLOW_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
+  ["POST", /^\/api\/(providers\/[^/]+\/test|jobs\/[^/]+\/run)$/],
+  ["GET", /^\/api\/providers\/[^/]+\/models$/],
+  ["GET", /^\/api\/(marketplace|plugins\/[^/]+\/upgrade)$/],
+  ["POST", /^\/api\/(marketplace\/(sources|preview|install)|plugins\/(preview|install|upload)|plugins\/[^/]+\/(upgrade|enable|reload))$/],
+  ["PUT", /^\/api\/plugins\/[^/]+\/config$/],
+  ["DELETE", /^\/api\/plugins\/[^/]+$/],
+];
+
+/** What a WebSocket accepted on `/hooks/<instanceId>/ws` carries. */
+interface HookSocket {
+  handlers: ChannelSocketHandlers;
+  socket?: ChannelSocket;
+}
 
 export class AdminConfigError extends Error {
   override name = "AdminConfigError";
@@ -25,6 +52,15 @@ function secured(response: Response): Response {
   return new Response(response.body, { status: response.status, headers });
 }
 
+/** Runs a plugin's socket handler; a handler that throws only loses its socket. */
+function guardSocket(ws: Bun.ServerWebSocket<HookSocket>, run: () => void): void {
+  try {
+    run();
+  } catch {
+    try { ws.close(1011, "handler error"); } catch { /* already closed */ }
+  }
+}
+
 function error(status: number, message: string, code?: string): Response {
   return Response.json(code ? { error: message, code } : { error: message }, { status });
 }
@@ -34,7 +70,7 @@ function error(status: number, message: string, code?: string): Response {
  * on a fresh install it is the only way to configure either.
  */
 export class WebAdminServer {
-  private listener: Bun.Server<undefined> | undefined;
+  private listener: Bun.Server<HookSocket> | undefined;
   private draining: Promise<void> | undefined;
   readonly auth: AdminAuth;
 
@@ -57,21 +93,72 @@ export class WebAdminServer {
         "非回环监听需要 ADMIN_WEB_TRUST_PROXY_BIND=true。Docker 部署仅可映射 127.0.0.1:8787:8787，或只通过内部反向代理访问。",
       );
     }
-    this.listener = Bun.serve({
+    this.listener = Bun.serve<HookSocket>({
       hostname: bind,
       port,
       // A failed bind must never silently share the admin port with another instance.
       reusePort: false,
-      maxRequestBodySize: 64 * 1024,
+      // The ceiling of the largest route (plugin upload); `respond` enforces the limit of each route.
+      maxRequestBodySize: UPLOAD_BODY_LIMIT,
       idleTimeout: 15,
       fetch: async (req, server) => {
         const url = new URL(req.url);
+        const hook = HOOK_PATH.exec(url.pathname);
+        if (hook?.[2] && req.method === "GET" && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+          const handlers = await this.socketHandlers(hook[1] ?? "", req);
+          if (!handlers) return secured(error(404, "找不到这个接口。"));
+          if (server.upgrade(req, { data: { handlers } })) return undefined;
+          return secured(error(400, "无法建立 WebSocket 连接。"));
+        }
         // Forwarded client addresses are untrusted. A reverse proxy shares its socket IP.
         const ip = server.requestIP(req)?.address ?? "unknown";
         return secured(await this.respond(req, url, ip, () => server.timeout(req, 150)));
       },
+      // Sockets of channel plugins. A handler that throws closes its own socket and nothing else.
+      websocket: {
+        maxPayloadLength: HOOK_BODY_LIMIT,
+        open: (ws) => {
+          ws.data.socket = {
+            send: (data) => { ws.send(data); },
+            close: (code, reason) => { ws.close(code, reason); },
+          };
+          guardSocket(ws, () => ws.data.handlers.open?.(ws.data.socket!));
+        },
+        message: (ws, data) => {
+          guardSocket(ws, () => ws.data.handlers.message(ws.data.socket!, typeof data === "string" ? data : new Uint8Array(data)));
+        },
+        close: (ws, code, reason) => {
+          guardSocket(ws, () => ws.data.handlers.close?.(ws.data.socket!, code, reason));
+        },
+      },
       error: () => secured(error(500, "管理后台暂时无法处理该请求。")),
     });
+  }
+
+  /** Asks the channel instance whether it accepts a WebSocket; a failing plugin refuses it. */
+  private async socketHandlers(instanceId: string, req: Request): Promise<ChannelSocketHandlers | null> {
+    if (!isValidInstanceId(instanceId)) return null;
+    try {
+      return (await this.deps.channelDrivers?.handleWebSocketUpgrade(instanceId, req)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * `/hooks/<instanceId>`: a platform calling a channel instance. The path is
+   * outside `/api/` and carries no admin session: the driver authenticates the
+   * request (signature or secret token), and an instance that is not running
+   * or takes no webhooks answers 404.
+   */
+  private async webhook(req: Request, instanceId: string, socket: boolean): Promise<Response> {
+    if (socket || !isValidInstanceId(instanceId)) return error(404, "找不到这个接口。");
+    if (req.method !== "POST" && req.method !== "GET") return error(405, "不支持这种请求方式。");
+    try {
+      return (await this.deps.channelDrivers?.handleWebhook(instanceId, req)) ?? error(404, "找不到这个接口。");
+    } catch {
+      return error(500, "通道暂时无法处理该请求。");
+    }
   }
 
   stop(): Promise<void> {
@@ -87,6 +174,15 @@ export class WebAdminServer {
     const { pathname } = url;
     const { method } = req;
     const { auth } = this;
+    const hook = HOOK_PATH.exec(pathname);
+
+    // Body limits per route. A body without a declared length is refused, so the limit cannot be sidestepped by chunking.
+    if (req.headers.has("transfer-encoding")) return error(411, "请求需要带 Content-Length。");
+    const declared = req.headers.get("content-length");
+    const limit = pathname === UPLOAD_PATH ? UPLOAD_BODY_LIMIT : hook ? HOOK_BODY_LIMIT : API_BODY_LIMIT;
+    if (declared !== null && !(Number(declared) <= limit)) return error(413, "请求内容过大。");
+
+    if (hook) return this.webhook(req, hook[1] ?? "", hook[2] !== undefined);
     if (!pathname.startsWith("/api/")) {
       const asset = ADMIN_ASSETS.get(pathname);
       if (!asset && pathname === FAVICON_FALLBACK && (method === "GET" || method === "HEAD")) {
@@ -128,12 +224,7 @@ export class WebAdminServer {
     // Defence in depth: nothing below this line is reachable without a full admin session.
     if (session.scope !== "admin") return error(403, ADMIN_SETUP_REQUIRED, ADMIN_SETUP_REQUIRED);
 
-    if (
-      (method === "POST" && /^\/api\/(providers\/[^/]+\/test|jobs\/[^/]+\/run)$/.test(pathname)) ||
-      (method === "GET" && /^\/api\/providers\/[^/]+\/models$/.test(pathname))
-    ) {
-      allowSlowResponse();
-    }
+    if (SLOW_ROUTES.some(([slowMethod, path]) => slowMethod === method && path.test(pathname))) allowSlowResponse();
     return handleAdminApi(req, url, this.deps);
   }
 }

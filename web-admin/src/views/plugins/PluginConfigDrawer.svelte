@@ -34,7 +34,7 @@
     if (!config) return;
     busy = true;
     try {
-      const next = await api<PluginView>("plugins/" + enc(plugin.id) + "/config", "PUT", { config });
+      const next = (await api<{ plugin: PluginView }>("plugins/" + enc(plugin.id) + "/config", "PUT", { config })).plugin;
       toast(wasEnabled ? "已保存，" + plugin.name + " 已用新配置热重载" : "已保存 " + plugin.name + " 的配置，插件保持停用");
       onsaved(next);
     } catch (err) {

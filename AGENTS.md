@@ -10,8 +10,8 @@
 
 **tgseek** is a security-first group assistant and 24/7 automation bot: a platform-agnostic core (Bun bundle in a `debian:13-slim` container) configured entirely through its embedded Web Admin Console, with chat platforms attached as channel plugins.
 
-- **What tgseek IS**: AI join verification, natural-language group moderation, Scoped RBAC, tiered memory (owner global rules + per-chat isolated memory + rolling summaries + isolated task state), multi-protocol LLM gateway (with multimodal vision and free fallback chains), scheduled digests/jobs, read-only Secrets Vault + deterministic Hybrid Playbooks, an always-on embedded Web Admin Console, and compile-time extension plugins built on `@tgseek/sdk`.
-- **What tgseek IS NOT**: It is **not** a host-shell or local-computer-control agent (not an OpenClaw replacement). Never add shell execution, arbitrary host filesystem access, dynamic runtime code loading, or uncontrolled write connectors.
+- **What tgseek IS**: AI join verification, natural-language group moderation, Scoped RBAC, tiered memory (owner global rules + per-chat isolated memory + rolling summaries + isolated task state), multi-protocol LLM gateway (with multimodal vision and free fallback chains), scheduled digests/jobs, read-only Secrets Vault + deterministic Hybrid Playbooks, an always-on embedded Web Admin Console, and runtime-installed plugins built on `@tgseek/sdk` (feature plugins and channel drivers).
+- **What tgseek IS NOT**: It is **not** a host-shell or local-computer-control agent (not an OpenClaw replacement). Never add shell execution, arbitrary host filesystem access, code loading outside the plugin engine (invariant 7), or uncontrolled write connectors.
 
 ---
 
@@ -26,12 +26,12 @@
 | `src/auth/` | `OwnerDirectory` (owners per channel instance), `AdminCache`, `AuthService` (capability merge), `OwnerPairing` (one-time pairing codes). |
 | `src/scope.ts` | Scope keys: `<instanceId>:<chat\|channel\|dm>:<chatId>` or `global`; id validation. |
 | `src/kernel/` | Cordis microkernel wrapper (`createKernel`, typed `CoreServices`, `PluginManager`, `useTool`/`useChannel`/`useInterval`). |
-| `src/plugins/` | Plugin registration: built-in list (`builtin.ts`, empty in the core), reserved ids, and the extension plugins from `src/plugins/extensions.ts`. |
-| `src/sdk/` | Extension plugin SDK (`@tgseek/sdk` tsconfig alias): `definePlugin`/`defineTool`/`definePlaybook`, `PluginApi` facade, and `runtime.ts` (`toPluginDefinition`: tool wrapping, storage quotas, vault-backed read-only HTTP). |
-| `plugins/` | Git submodule containing the official marketplace catalog and declarative bundles. |
-| `examples/plugins/` | Tested example extension plugins (`chat-notes`); not part of the bundle. |
+| `src/plugins/` | Plugin engine v2: `esm-loader.ts` (host virtual modules, content-addressed bundles under `<DATA_DIR>/plugins`), `permissions.ts` (manifest schema, six permission domains, diff and approval), `engine.ts` (`PluginEngine`: install, enable, configure, hot upgrade, uninstall), `marketplace.ts` (`MarketplaceService`), reserved ids, and the built-in list (`builtin.ts`, empty in the core). |
+| `src/sdk/` | Plugin SDK v2 (`@tgseek/sdk` tsconfig alias and host virtual module): `definePlugin`/`defineTool`/`definePlaybook`/`defineChannelDriver`, `PluginApi` facade, and `runtime.ts` (`toPluginDefinition`: permission checks, tool wrapping, storage quotas, vault-backed read-only HTTP). |
+| `plugins/` | Git submodule of the official marketplace repository (plugin sources, manifests and `marketplace.json`). Nothing in it is compiled into the core. |
+| `examples/plugins/` | Tested example plugins (`chat-notes` with its `manifest.json`, `github-watch`, `http-json-watch`, `web-toolkit`); not part of the core bundle. |
 | `src/agent/` | Platform-agnostic conversation core: `inbound.ts` (`InboundPipeline`: inbound gate, archive, owner pairing, turns, member events, button presses) and `conversation.ts` (wake logic, turn scheduler, prompt assembly). |
-| `src/channels/` | Channel abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`), the core `ActionPort` (`action-port.ts`: sending, chunking, format fallback, privacy scrub, recording) and cross-platform formatting. No platform code lives in the core. |
+| `src/channels/` | Channel abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`), `ChannelDriverRegistry` (`drivers.ts`: plugin drivers, multi-instance lifecycle, per-instance secrets/HTTP/proxy mode, webhooks), the core `ActionPort` (`action-port.ts`: sending, chunking, format fallback, privacy scrub, recording) and cross-platform formatting. No platform code lives in the core. |
 | `src/format/` | Zero-dependency Markdown AST → rich HTML compiler (`renderer.ts`), HTML sanitizer/chunker (`html.ts`), CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, `DraftStreamer`, `ActionTokenStore`. |
 | `src/llm/` | Multi-protocol LLM gateway (`openai`, `openai-responses`, `anthropic`, `gemini`), provider presets (`presets.ts`), probing, fallback chain, usage logging, in-memory inbound images (`media.ts`). |
 | `src/db/` | `bun:sqlite` (WAL) connection, schema migrations (`migrations.ts`, currently **v1**: one `V1_INIT`), and typed repositories (`src/db/repo/*`) keyed by TEXT ids and `scope_key`. |
@@ -43,10 +43,10 @@
 | `src/scheduler/` | `croner`-backed persistent job scheduler (`JobRunner`, `mod_curfew`, `web_push`, `active_chat`, `digest`, `agent`, `playbook`). |
 | `src/tools/` | Tool specifications, Zod schemas, `ToolExecutor` (dynamic register/unregister, RBAC re-check, trusted context injection). |
 | `src/web/` | Outbound `WebFetcher`, SSRF guard (`ssrf.ts`), HTML/RSS extractor (`extract.ts`), in-process SOCKS5 CONNECT bridge (`socks.ts`), proxy self-check. |
-| `src/web-admin/` | Zero-CDN embedded Web Admin Console server (bind guard, first-boot token and forced setup, username + password + TOTP in `auth.ts`/`totp.ts`, CSRF/CSP/lockout, REST API); serves `assets.generated.ts` (gitignored, built by `pnpm run build:ui`). |
+| `src/web-admin/` | Zero-CDN embedded Web Admin Console server (bind guard, first-boot token and forced setup, username + password + TOTP in `auth.ts`/`totp.ts`, CSRF/CSP/lockout, REST API including `/api/plugins/*`, `/api/marketplace/*` and `/api/channels`, plus the unauthenticated channel webhook routes `/hooks/<instanceId>`); serves `assets.generated.ts` (gitignored, built by `pnpm run build:ui`). |
 | `web-admin/` | Svelte 5 + Vite source of the admin UI (devDependencies only; no `{@html}`, no inline styles, no external URLs). |
 | `src/util/` | Rate limiter (`ratelimit.ts`), time utilities, background task helpers. |
-| `test/` | Unit and integration tests (`bun test`), including a real-process boot test (`boot.test.ts`). |
+| `test/` | Unit and integration tests (`bun test`), including a real-process boot test (`boot.test.ts`) and the plugin engine tests on real ESM bundles (`plugin-engine-v2.test.ts`). |
 | `docs/` | Canonical English engineering docs (`README.md`, `spec.md`, `roadmap.md`, `manual-test.md`) and Chinese companions (`docs/zh-CN/`). |
 | `scripts/smoke.sh` | End-to-end container smoke test: zero-configuration first boot, key file, one-time token, forced setup, restart, `--reset-admin`. |
 
@@ -56,9 +56,10 @@
 
 ### Official marketplace submodule
 
-- `plugins/` is the `DejavuMoe/tgseek-plugins` Git submodule. It holds official declarative plugins, templates, and `marketplace.json`.
+- `plugins/` is the `DejavuMoe/tgseek-plugins` Git submodule. It holds the official plugins (source, `plugin.json` manifest, built bundle) and `marketplace.json`.
 - Regenerate `marketplace.json` with `bun run scripts/build-index.ts` inside `plugins/`. Commit and push there before committing the updated submodule pointer in tgseek.
-- The Web Admin Console and the declarative primitives live in `src/` and ship with every release. Channel plugins are not part of the core.
+- The Web Admin Console and the plugin engine live in `src/` and ship with every release. Channel plugins are not part of the core.
+- The service reads the marketplace online from the `master` branch of that repository (plus operator-added sources); the submodule is a development reference only.
 - Docker images bundle the core only and enable the official marketplace by default.
 
 Agents **MUST NOT** violate any of the following invariants:
@@ -81,16 +82,19 @@ Agents **MUST NOT** violate any of the following invariants:
 5. **Secrets, Privacy & Network Guardrails**:
    - The master key lives only in `<DATA_DIR>/.secret_key` (32 random bytes as hex, mode `0600`, written atomically). It is never read from the environment, never stored in SQLite and never logged. If encrypted rows exist and the key file is missing, damaged or foreign, startup **fails closed**; never generate a replacement key over existing data.
    - `SecretsVault` is write-only at the API/tool/UI boundary; plaintext secrets must never be returned to LLMs, chats, logs, or Web Admin responses, and must be registered with the privacy redactor on startup and write. A secret is released only to a consumer it names (`channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>`, `tool:<name>`).
-   - When a web proxy is configured (runtime setting), outbound web fetching and read-only connectors **fail closed** (never fall back to direct egress). Channel platform APIs and LLM providers bypass the web proxy.
+   - When a web proxy is configured (runtime setting), outbound web fetching, read-only connectors and plugin downloads **fail closed** (never fall back to direct egress). LLM providers bypass the web proxy. A channel instance follows its own `proxy_mode`: `inherit` (use the web proxy when one is configured), `direct` (never) or `proxy` (required); `inherit` and `proxy` fail closed too.
    - The Web Admin Console is always on. It refuses non-loopback binds unless `ADMIN_WEB_TRUST_PROXY_BIND=true`. The first-boot `ADMIN_AUTH_TOKEN` is printed once and never again; until the admin account is set up, every route except the setup allow-list answers `403 ADMIN_SETUP_REQUIRED`. Never add an environment variable that carries a credential.
 6. **Playbook Safety & Atomic State**:
    - Playbook connectors are protocol-level read-only (`GET`/`HEAD` and GraphQL `query` only; mutations and write verbs throw `ReadOnlyViolationError`).
    - `task_states` must only commit after report delivery succeeds; any error or truncation preserves the previous baseline and records a failed `task_runs` entry.
-7. **Extension Plugins (`docs/plugin-sdk.md`)**:
-   - Compiled extensions use static imports in `src/plugins/extensions.ts`. Declarative plugins and templates under `DATA_DIR` are validated JSON executed by built-in primitives. Never load runtime code with `import()`, `require`, `eval`, or `new Function`.
-   - Plugin code imports only `@tgseek/sdk` and its own files, and never adds dependencies; `test/plugin-sdk-lint.test.ts` enforces this. Do not weaken that test to make a plugin pass.
-   - Plugins get `PluginApi`, never the Cordis `Context`, repositories, a channel adapter or the LLM registry. New capabilities go into the SDK facade with the same guarantees (RBAC through `ToolExecutor`, scope-bound storage, read-only egress, vault plaintext never handed to plugin code).
-   - A vault secret is available to a plugin only when its allowed consumers list `plugin:<id>`; `*` never covers plugins.
+7. **Plugin Engine (`docs/plugin-sdk.md`)**:
+   - The only code loaded at runtime is a plugin bundle installed through `PluginEngine`: one ES module stored as `<DATA_DIR>/plugins/<id>/<sha256>.mjs` beside its `manifest.json`, imported with `import(pathToFileURL(file).href)` in `src/plugins/esm-loader.ts`. Never add another `import()`, `require`, `eval`, or `new Function` path, and never import a file whose SHA-256 does not match its record.
+   - A bundle shares the host's `@tgseek/sdk`, `cordis` and `zod` through `registerHostVirtualModules()`; besides those it may statically import only the pure runtime helpers in `ALLOWED_BUILTINS`. Do not widen that list with file, process, socket, worker or module-loading APIs.
+   - Every manifest declares a risk tier (`safe`, `standard`, `elevated`) and six permission domains (`channel`, `tools`, `storage`, `network`, `secrets`, `automation`). A first installation, an upgrade that adds a permission or raises the tier, a downgrade and a same-version reinstall with other bytes need the operator's approval bound to `permissionsHash`. Never install or upgrade around `assertApproved`, and keep new installations disabled.
+   - Plugins get `PluginApi`, never the Cordis `Context`, repositories, a core channel adapter or the LLM registry. Every facade call is checked against the approved permissions. New capabilities go into the SDK facade with the same guarantees (RBAC through `ToolExecutor`, scope-bound storage, read-only egress for feature plugins, vault plaintext never handed to feature plugin code).
+   - A vault secret is available to a plugin only when its allowed consumers list `plugin:<id>` and its kind is in the plugin's `secrets` permission; `*` never covers plugins. Only a channel instance may read a plaintext, as `channel:<instanceId>`.
+   - Channel webhook routes (`/hooks/<instanceId>`, `/hooks/<instanceId>/ws`) carry no admin session; the driver authenticates them. Never route them to anything but the instance's own driver.
+   - Example plugins import only `@tgseek/sdk` and their own files; `test/plugin-sdk-lint.test.ts` enforces this. Do not weaken that test to make a plugin pass.
    - Remote plugins over MCP are roadmap-only; do not implement them unless asked.
 8. **Versioning & CI Coupling**:
    - **Never bump `package.json` `version`** unless the user explicitly asks to cut a release.
@@ -143,5 +147,5 @@ pnpm run release:check      # bun run scripts/check-release-notes.ts
 - [docs/spec.md](docs/spec.md) ([简体中文](docs/zh-CN/spec.md)) — Canonical engineering specification (`v2.0.0`).
 - [docs/roadmap.md](docs/roadmap.md) ([简体中文](docs/zh-CN/roadmap.md)) — Implementation progress, verification metrics, and backlog tracker.
 - [docs/manual-test.md](docs/manual-test.md) ([简体中文](docs/zh-CN/manual-test.md)) — VPS acceptance test checklist.
-- [docs/plugin-sdk.md](docs/plugin-sdk.md) ([简体中文](docs/zh-CN/plugin-sdk.md)) — Compile-time plugin SDK guide and security model.
+- [docs/plugin-sdk.md](docs/plugin-sdk.md) ([简体中文](docs/zh-CN/plugin-sdk.md)) — Plugin SDK v2 guide: bundles, permissions and approval, channel drivers, security model.
 - [CHANGELOG.md](CHANGELOG.md) — Version history and upgrade notes (parsed by release CI).
