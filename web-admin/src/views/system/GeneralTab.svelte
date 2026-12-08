@@ -61,7 +61,7 @@
 </script>
 
 <Section title={t("gen.appearance")} description={t("gen.appearanceDesc")}>
-  <div class="card card-body"><Appearance labels /></div>
+  <div class="card card-body"><Appearance labels accents /></div>
 </Section>
 
 <Section title={t("gen.title")} description={t("gen.desc")}>

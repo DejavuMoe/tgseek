@@ -99,7 +99,7 @@
         {/each}
       </nav>
       <div class="sidebar-footer">
-        <Appearance />
+        <Appearance accents={false} />
         <div class="footer-row">
           <div class="runtime" title={t("app.connected")}>
             <span class="dot ok live"></span><span class="truncate">tgseek {version || "…"}</span>
