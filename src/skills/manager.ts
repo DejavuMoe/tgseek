@@ -161,6 +161,8 @@ export interface SkillInputFields {
   content?: string;
   enabled?: boolean;
   scopes?: string[];
+  /** `update` only: where the new content came from (omitted: unchanged). */
+  sourceUrl?: string | null;
 }
 
 /** Fetches a skill file for `importUrl` (HTTPS, read-only, SSRF-guarded, routed through the proxy policy). */
@@ -235,7 +237,7 @@ export class SkillManager {
     return this.save(id, patch.content ?? current.contentMd, {
       enabled: patch.enabled ?? current.enabled,
       scopes: this.scopes(patch.scopes) ?? current.scopes,
-      sourceUrl: current.sourceUrl,
+      sourceUrl: patch.sourceUrl !== undefined ? patch.sourceUrl : current.sourceUrl,
     });
   }
 

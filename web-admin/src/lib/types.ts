@@ -264,18 +264,27 @@ export interface MarketplaceSource {
 }
 export type MarketplaceKind = "plugin" | "template" | "skill";
 export type MarketplaceCategory = PluginCategory;
-export interface MarketplaceItem {
-  sourceId: string; schemaVersion: 2; id: string; kind: MarketplaceKind; name: string; description: string;
+interface MarketplaceItemBase {
+  sourceId: string; schemaVersion: 2; id: string; name: string; description: string;
   version: string; minCoreVersion: string; risk: PluginRisk; category: MarketplaceCategory; author: string;
   permissions: PluginPermissions;
-  /** The manifest and its SHA-256. */
-  manifestUrl: string; sha256: string;
-  /** The ES module bundle and its SHA-256. */
-  bundleUrl: string; bundleSha256: string;
   installedVersion: string | null; updateAvailable: boolean; compatible: boolean;
   /** False for kinds this version cannot install, or when the core is too old. */
   installable: boolean;
 }
+export interface MarketplacePluginItem extends MarketplaceItemBase {
+  kind: "plugin" | "template";
+  /** The manifest and its SHA-256. */
+  manifestUrl: string; sha256: string;
+  /** The ES module bundle and its SHA-256. */
+  bundleUrl: string; bundleSha256: string;
+}
+/** A `SKILL.md` pack: prompt text only, no permissions to review. */
+export interface MarketplaceSkillItem extends MarketplaceItemBase {
+  kind: "skill";
+  skillUrl: string; skillSha256: string;
+}
+export type MarketplaceItem = MarketplacePluginItem | MarketplaceSkillItem;
 export interface MarketplaceResponse { sources: MarketplaceSource[]; items: MarketplaceItem[] }
 
 export interface SecretBinding { consumer: string; origin: string; header?: string }

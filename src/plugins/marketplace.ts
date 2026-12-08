@@ -13,16 +13,18 @@
  */
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { APP_VERSION } from "../config";
 import type { ReadOnlyHttpClient } from "../connectors";
 import type { Repos } from "../db/repo";
 import type { Logger } from "../logger";
+import { MAX_SKILL_BYTES, SkillError, skillIdSchema, type SkillDetail, type SkillManager } from "../skills/manager";
 import type { PluginEngine, PluginPreview, PluginView } from "./engine";
 import { PluginOperationError } from "./errors";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES, sha256Hex } from "./esm-loader";
 import {
   categorySchema,
   compareVersions,
-  PLUGIN_KINDS,
+  isCoreCompatible,
   pluginIdSchema,
   pluginPermissionsSchema,
   riskSchema,
@@ -33,6 +35,7 @@ import {
 } from "./permissions";
 
 const SOURCES_KEY = "marketplace.sources";
+const SKILL_VERSIONS_KEY = "marketplace.skillVersions";
 const CACHE_MS = 15 * 60_000;
 export const MAX_SOURCES = 20;
 export const MAX_INDEX_BYTES = 2 * 1024 * 1024;
@@ -57,11 +60,8 @@ export const OFFICIAL_SOURCE: MarketplaceSource = Object.freeze({
   url: "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/marketplace.json",
 });
 
-/** One installable plugin of an index (`schemaVersion: 2` entries of `marketplace.json`). */
-export const marketplaceItemSchema = z.object({
+const itemBase = {
   schemaVersion: z.literal(2),
-  id: pluginIdSchema,
-  kind: z.enum(PLUGIN_KINDS),
   version: semverSchema,
   minCoreVersion: semverSchema,
   risk: riskSchema,
@@ -69,6 +69,13 @@ export const marketplaceItemSchema = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().min(1).max(500),
   author: z.string().trim().min(1).max(80),
+};
+
+/** One installable plugin of an index (`schemaVersion: 2` entries of `marketplace.json`). */
+export const marketplacePluginItemSchema = z.object({
+  ...itemBase,
+  id: pluginIdSchema,
+  kind: z.enum(["plugin", "template"]),
   permissions: pluginPermissionsSchema,
   manifestUrl: httpsUrl,
   /** SHA-256 of the manifest file. */
@@ -77,7 +84,22 @@ export const marketplaceItemSchema = z.object({
   /** SHA-256 of the `.mjs` bundle; also its file name. */
   bundleSha256: sha256,
 });
-export type MarketplaceItem = z.output<typeof marketplaceItemSchema>;
+export type MarketplacePluginItem = z.output<typeof marketplacePluginItemSchema>;
+
+/** A `SKILL.md` pack: prompt text only, so it carries no permissions (an empty grant when listed). */
+export const marketplaceSkillItemSchema = z.object({
+  ...itemBase,
+  id: skillIdSchema,
+  kind: z.literal("skill"),
+  permissions: pluginPermissionsSchema.default(() => ({ channel: [], tools: [], storage: [], network: [], secrets: [], automation: [] })),
+  skillUrl: httpsUrl,
+  /** SHA-256 of the `SKILL.md` file. */
+  skillSha256: sha256,
+});
+export type MarketplaceSkillItem = z.output<typeof marketplaceSkillItemSchema>;
+
+export const marketplaceItemSchema = z.union([marketplacePluginItemSchema, marketplaceSkillItemSchema]);
+export type MarketplaceItem = MarketplacePluginItem | MarketplaceSkillItem;
 
 const marketplaceIndexSchema = z.object({
   schemaVersion: z.literal(MARKETPLACE_INDEX_VERSION),
@@ -124,7 +146,9 @@ interface SourceResult extends ParsedIndex {
   error?: string;
 }
 
-export interface CatalogItem extends MarketplaceItem {
+export type CatalogItem = MarketplaceItem & CatalogStatus;
+
+interface CatalogStatus {
   sourceId: string;
   installedVersion: string | null;
   updateAvailable: boolean;
@@ -146,6 +170,13 @@ export interface UrlPackage {
 
 type Http = Pick<ReadOnlyHttpClient, "getBytes" | "assertPublicDestination">;
 
+export interface MarketplaceOptions {
+  /** Where marketplace skills are installed; without it a skill item cannot be installed. */
+  skills?: Pick<SkillManager, "get" | "list" | "create" | "update">;
+  /** The running core version (default: the build's own). */
+  coreVersion?: string;
+}
+
 export class MarketplaceService {
   private readonly cache = new Map<string, { expires: number; result: SourceResult }>();
   private readonly pending = new Map<string, Promise<SourceResult>>();
@@ -155,6 +186,7 @@ export class MarketplaceService {
     private readonly http: Http,
     private readonly engine: PluginEngine,
     private readonly log?: Pick<Logger, "warn">,
+    private readonly options: MarketplaceOptions = {},
   ) {}
 
   // ---------------------------------------------------------------- sources
@@ -208,32 +240,35 @@ export class MarketplaceService {
     const empty: SourceResult = { items: [], legacy: 0, skipped: 0 };
     const results = await Promise.all(sources.map((source) => (source.enabled ? this.indexOf(source, force) : empty)));
     const installed = new Map(this.engine.list().filter((plugin) => plugin.installed).map((plugin) => [plugin.id, plugin.version ?? null]));
+    const skills = this.installedSkills();
     return {
       sources: sources.map((source, i) => {
         const { fetchedAt, error, legacy, skipped } = results[i]!;
         return { ...source, legacy, skipped, ...(fetchedAt ? { fetchedAt } : {}), ...(error ? { error } : {}) };
       }),
-      items: sources.flatMap((source, i) => results[i]!.items.map((item) => this.catalogItem(source.id, item, installed.get(item.id) ?? null))),
+      items: sources.flatMap((source, i) => results[i]!.items.map((item) =>
+        this.catalogItem(source.id, item, (item.kind === "skill" ? skills : installed).get(item.id) ?? null))),
     };
   }
 
   /** One catalog entry and what installing it would change (permission diff included). */
   async inspect(sourceIdValue: string, itemId: string): Promise<{ item: CatalogItem; preview: PluginPreview }> {
     const { item } = await this.find(sourceIdValue, itemId);
+    if (item.kind === "skill") throw new PluginOperationError(422, "SKILL_NO_PREVIEW", "A skill grants no permissions, so there is nothing to review.");
     const preview = this.engine.preview(item, item.bundleSha256);
     const installedVersion = preview.installedVersion;
     return { item: this.catalogItem(sourceIdValue, item, installedVersion), preview };
   }
 
   /** The newer version of an installed plugin, looked up in the source it came from (then in every other source). */
-  async upgradeFor(pluginId: string): Promise<{ sourceId: string; item: MarketplaceItem; preview: PluginPreview } | null> {
+  async upgradeFor(pluginId: string): Promise<{ sourceId: string; item: MarketplacePluginItem; preview: PluginPreview } | null> {
     const plugin = this.engine.get(pluginId);
     if (!plugin?.installed) throw new PluginOperationError(404, "PLUGIN_NOT_INSTALLED", "No installed plugin has this id.");
     const sources = this.listSources().filter((source) => source.enabled)
       .sort((a, b) => Number(b.id === plugin.installed!.sourceId) - Number(a.id === plugin.installed!.sourceId));
-    let best: { sourceId: string; item: MarketplaceItem } | null = null;
+    let best: { sourceId: string; item: MarketplacePluginItem } | null = null;
     for (const source of sources) {
-      const item = (await this.indexOf(source, false)).items.find((entry) => entry.id === pluginId);
+      const item = (await this.indexOf(source, false)).items.find((entry): entry is MarketplacePluginItem => entry.kind !== "skill" && entry.id === pluginId);
       if (!item || compareVersions(item.version, best?.item.version ?? plugin.version ?? "0.0.0") <= 0) continue;
       best = { sourceId: source.id, item };
     }
@@ -245,6 +280,7 @@ export class MarketplaceService {
   /** Installs or upgrades from a source: the manifest and the bundle must both match the digests of the index. */
   async install(sourceIdValue: string, itemId: string, approval?: PluginApproval): Promise<PluginView> {
     const { item } = await this.find(sourceIdValue, itemId);
+    if (item.kind === "skill") throw new PluginOperationError(422, "UNSUPPORTED_KIND", "This item is a skill: install it as a skill.");
     this.engine.assertInstallable(item);
     const manifestBytes = await this.download(item.manifestUrl, MAX_MANIFEST_BYTES, "application/json");
     if (sha256Hex(manifestBytes) !== item.sha256) {
@@ -258,6 +294,45 @@ export class MarketplaceService {
     }
     if (!this.source(sourceIdValue).enabled) throw new PluginOperationError(409, "SOURCE_DISABLED", "This marketplace source is disabled.");
     return this.engine.install({ manifest, bundle, expectedSha256: item.bundleSha256, sourceId: sourceIdValue }, { approval });
+  }
+
+  /** Whether a catalog entry is a skill (the install route picks the matching install by kind). */
+  async kindOf(sourceIdValue: string, itemId: string): Promise<MarketplaceItem["kind"]> {
+    return (await this.find(sourceIdValue, itemId)).item.kind;
+  }
+
+  /**
+   * Installs or updates a `SKILL.md` pack. The download must match the digest
+   * of the index; a new skill starts disabled, an installed one keeps its
+   * enabled state and scopes.
+   */
+  async installSkill(sourceIdValue: string, itemId: string): Promise<SkillDetail> {
+    const skills = this.options.skills;
+    if (!skills) throw new PluginOperationError(503, "SKILLS_UNAVAILABLE", "Skills are not available in this runtime.");
+    const { item } = await this.find(sourceIdValue, itemId);
+    if (item.kind !== "skill") throw new PluginOperationError(422, "NOT_A_SKILL", "This marketplace item is not a skill.");
+    if (!isCoreCompatible(item.minCoreVersion, this.coreVersion)) {
+      throw new PluginOperationError(409, "CORE_TOO_OLD", `The skill needs tgseek ${item.minCoreVersion} or newer.`);
+    }
+    const bytes = await this.download(item.skillUrl, MAX_SKILL_BYTES + 1, "text/markdown, text/plain;q=0.9, */*;q=0.1");
+    if (sha256Hex(bytes) !== item.skillSha256) {
+      throw new PluginOperationError(422, "SKILL_SHA256_MISMATCH", "The downloaded SKILL.md does not match the SHA-256 of the marketplace index.");
+    }
+    if (!this.source(sourceIdValue).enabled) throw new PluginOperationError(409, "SOURCE_DISABLED", "This marketplace source is disabled.");
+    let content: string;
+    try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    catch { throw new PluginOperationError(422, "SKILL_NOT_TEXT", "SKILL.md is not UTF-8 text."); }
+    let skill: SkillDetail;
+    try {
+      skill = skills.get(item.id)
+        ? skills.update(item.id, { content, sourceUrl: item.skillUrl })
+        : skills.create({ id: item.id, content, enabled: false, sourceUrl: item.skillUrl });
+    } catch (err) {
+      if (err instanceof SkillError) throw new PluginOperationError(err.status === 413 ? 422 : err.status, err.code ?? "SKILL_INVALID", err.message, { cause: err });
+      throw err;
+    }
+    this.saveSkillVersion(item.id, item.version);
+    return skill;
   }
 
   /** Downloads a manifest and a bundle from two HTTPS URLs and reports what installing them would change. */
@@ -299,7 +374,35 @@ export class MarketplaceService {
     if (!same) throw new PluginOperationError(422, "MANIFEST_MISMATCH", "The downloaded manifest differs from the marketplace index.");
   }
 
+  private get coreVersion(): string {
+    return this.options.coreVersion ?? APP_VERSION;
+  }
+
+  /** Installed skills with the marketplace version they came from (`0.0.0` for one made by hand). */
+  private installedSkills(): Map<string, string> {
+    const versions = this.skillVersions();
+    return new Map((this.options.skills?.list() ?? []).map((skill) => [skill.id, versions[skill.id] ?? "0.0.0"]));
+  }
+
+  private skillVersions(): Record<string, string> {
+    try {
+      const parsed = z.record(z.string(), semverSchema).safeParse(JSON.parse(this.settings.get(SKILL_VERSIONS_KEY) ?? "{}"));
+      return parsed.success ? parsed.data : {};
+    } catch { return {}; }
+  }
+
+  private saveSkillVersion(id: string, version: string): void {
+    this.settings.set(SKILL_VERSIONS_KEY, JSON.stringify({ ...this.skillVersions(), [id]: version }));
+  }
+
   private catalogItem(source: string, item: MarketplaceItem, installedVersion: string | null): CatalogItem {
+    if (item.kind === "skill") {
+      const compatible = isCoreCompatible(item.minCoreVersion, this.coreVersion);
+      return {
+        ...item, sourceId: source, installedVersion, compatible, installable: compatible,
+        updateAvailable: installedVersion !== null && compareVersions(item.version, installedVersion) > 0,
+      };
+    }
     const preview = this.engine.preview(item, item.bundleSha256);
     return {
       ...item,
