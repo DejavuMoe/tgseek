@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-08
+
 ### Added
 
 - **Zero-configuration start.** The service boots with no channel and no model provider, and the Web Admin Console is always on. Everything that used to be an environment variable is configured in the console.
