@@ -663,6 +663,32 @@ pre.pre {
 .plugin-note-meta { display: block; font-size: 12px; color: var(--fg-3); }
 .plugin-times { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 2px; font-size: 12.5px; }
 .badge .spin { display: inline-flex; }
+.hub-tabs { margin-top: 24px; }
+.hub-tabs + .section { margin-top: 24px; }
+.empty-actions { flex-wrap: wrap; justify-content: center; margin-top: 12px; }
+.empty-actions .btn { margin-top: 0; }
+.store-toolbar { flex-wrap: wrap; margin-bottom: 16px; }
+.store-toolbar .search { min-width: 220px; }
+.section > .notice { margin-bottom: 12px; }
+.store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.store-card {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 16px;
+  background: var(--bg); border-radius: var(--r-lg); box-shadow: 0 0 0 1px var(--border);
+}
+.store-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.store-card-icon {
+  display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px;
+  border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--border); color: var(--fg-3); background: var(--bg-subtle);
+}
+.store-card-title { font-weight: 600; }
+.store-card-desc { flex: 1 1 auto; margin: 0; font-size: 13px; line-height: 20px; color: var(--fg-2); }
+.store-card-meta { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg-3); }
+.store-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.store-card-foot .btn, .store-card-foot .badge { flex-shrink: 0; }
+.file-input { padding-top: 5px; }
+.hash { word-break: break-all; }
+.source-item { align-items: flex-start; padding-top: 10px; padding-bottom: 10px; }
+.consumer-tag { margin-left: 6px; }
 
 /* ---------- Secrets ---------- */
 /* Searchable consumer picker: an input with the shared .select-menu list under it. */

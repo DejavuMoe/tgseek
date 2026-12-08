@@ -1322,7 +1322,8 @@ Phase 2 / 3 的自动化覆盖：
 
 开发者指南：[plugin-sdk.md](plugin-sdk.md)。
 
-* **只在编译期**：扩展插件是 `plugins/index.ts`（`EXTENSION_PLUGINS`）里登记的静态导入，由 `bun build --compile` 打包进二进制，运行时不加载任何代码。插件只能导入 `@tgseek/sdk`（tsconfig 路径别名，指向 `src/sdk/index.ts`，并重新导出 `z`）和自己目录下的文件；`test/plugin-sdk-lint.test.ts` 会拒绝其他导入，以及直接使用 `fetch`、`Bun`、`process`、`globalThis`、socket、`eval` 和动态 `import()`。5 项运行时依赖白名单不变。
+* **声明式扩展**：启动时读取 `DATA_DIR/plugins/<id>/plugin.json` 和 `DATA_DIR/templates/<id>.json` 下的版本化 JSON 清单。插件工具沿用 SDK 执行器、作用域存储和 `plugin:<id>` 凭据。独立模板使用 `template:<id>` 凭据。商店和采集器使用受保护的只读连接器。商店安装在解析和注册前对清单原始字节做哈希校验。
+* **编译期扩展**：扩展插件是 `src/plugins/extensions.ts`（`EXTENSION_PLUGINS`）里登记的静态导入，由 `bun build --compile` 打包进二进制，运行时不加载任何代码。插件只能导入 `@tgseek/sdk`（tsconfig 路径别名，指向 `src/sdk/index.ts`，并重新导出 `z`）和自己目录下的文件；`test/plugin-sdk-lint.test.ts` 会拒绝其他导入，以及直接使用 `fetch`、`Bun`、`process`、`globalThis`、socket、`eval` 和动态 `import()`。5 项运行时依赖白名单不变。
 * **门面而非内核**：`toPluginDefinition()` 把每个插件转换成内核 `PluginDefinition`（`kind: "extension"`，除非显式设置否则 `defaultEnabled: false`，注入 `repos`、`tools`、`tasks`、`log`、`appConfig`、`playbooks`、`secrets`、`http`）。`setup(api)` 只拿到 `PluginApi`；每项注册都是一个 Cordis effect，关闭、重载或停机时撤销。扩展插件紧跟在 `playbooks-builtin` 之后挂载；启动时挂载失败只记日志并保持关闭，不影响机器人运行。
 * **工具**：`api.tool()` 把声明包装成核心 `ToolSpec`（`phase: 3`）。名称需符合 `^[a-z][a-z0-9_]{2,47}$`、不能以 `sys_` 开头且全局唯一；`anyOf` 必填，含 `system` 时强制 `ownerDmOnly`；默认作用域 `chat`/`dm`；默认 30 秒超时（最多 120 秒），超时中止工具的 signal。`ToolExecutor` 的工具裁剪、执行前二次鉴权、可信上下文和隐私脱敏全部照常生效。
 * **Playbook 与后台循环**：`api.playbook()` 注册进 `PlaybookRegistry`（id 需符合 `^[a-z][a-z0-9-]{1,63}$`）；`api.every()` 间隔至少 60 秒、不重叠执行、经 `TaskTracker` 运行，撤销时中止。

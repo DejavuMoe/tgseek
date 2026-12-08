@@ -1,3 +1,4 @@
+import { TELEGRAM_PLUGIN_ID } from "./ids";
 /**
  * `channel-telegram` (§12.2.1): the Telegram runtime as a Cordis plugin.
  *
@@ -185,7 +186,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
 }
 
 export const channelTelegram = definePlugin<TelegramChannelConfig>({
-  id: "channel-telegram",
+  id: TELEGRAM_PLUGIN_ID,
   name: "Telegram",
   description: "Telegram Bot API channel: update pipeline, long polling and background runner.",
   defaultEnabled: true,

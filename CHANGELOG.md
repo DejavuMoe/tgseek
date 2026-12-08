@@ -9,18 +9,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `web_fetch_clean` includes image URLs from public HTML pages and X/Twitter posts. The read-only `web_inspect_images` tool downloads up to four images per call and passes them to vision-capable models across all four protocols.
+- Declarative JSON plugin & standalone template engine (`/data/plugins/`, `/data/templates/`) with built-in read-only kernel primitives (`http-json`, `rss-feed`, `github-security`, `github-releases`, `kv-notes`, `http-get-json`, `time-format`, `json-extract`).
+- Remote JSON plugin marketplace enabled by default (`DejavuMoe/tgseek-plugins` official source + custom HTTPS sources), with SHA-256 verification, core version compatibility check, and Web Admin import/export/install/uninstall UI.
 
 ### Changed
 
 - Telegram and web images share a limit of eight per conversation turn and 4 MB per image. Images stay in memory.
 - The Web Admin Console has a redesigned whale mark and an embedded `/favicon.svg`. Requests to `/favicon.ico` redirect permanently to the SVG.
-- The Secrets Vault consumer picker searches existing consumers and accepts custom identifiers.
+- The Secrets Vault consumer picker searches existing consumers (including marketplace suggestions) and accepts custom identifiers.
 - Manual deep consolidation reviews scopes below the nightly threshold. The dashboard warning appears when an individual scope has at least 15 pending memories.
+- Compile-time extension manifest moved from `plugins/index.ts` to `src/plugins/extensions.ts`, reserving `plugins/` for the official `DejavuMoe/tgseek-plugins` marketplace submodule.
 
 ### Fixed
 
 - Web Admin status cards align their values with tabular numerals and move status dots next to the labels. Per-model usage shows the cache hit percentage alongside cached tokens.
 - Model slot timeouts use whole seconds with a minimum of one second. Chat detail tabs keep their height when the content scrolls.
+- Marketplace filters use the catalog categories. The vault suggests plugin-level grants for declarative tools, and Web Admin directs oversized JSON imports to the HTTPS URL option.
 
 ### Configuration Changes
 
