@@ -20,10 +20,8 @@
     "release:check": "bun run scripts/check-release-notes.ts"
   },
   "dependencies": {
-    "@grammyjs/auto-retry": "^2.0.2",
     "cordis": "4.0.0-rc.14",
     "croner": "^11.0.1",
-    "grammy": "^1.48.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

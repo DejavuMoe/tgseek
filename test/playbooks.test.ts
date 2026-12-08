@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { AdminCache, AuthService } from "../src/bot/middlewares/auth";
+import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";
 import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
@@ -14,22 +14,22 @@ import { initialPluginSettings } from "../src/plugins";
 import { JobScheduler } from "../src/scheduler/jobs";
 import { TaskTracker } from "../src/util/tasks";
 import { JobPermanentError, JobRunner } from "../src/scheduler/job-runner";
-import { type Capability, type Scope, scopeForChat } from "../src/scope";
+import { type Capability, scopeFromKey } from "../src/scope";
 import { SecretsVault } from "../src/secrets";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
 import { isPublicIp } from "../src/web/ssrf";
-import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, RepoJobs, silentLog, richText } from "./helpers";
+import {
+  type FakeChannel, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, RepoJobs, silentLog, TEST_KEY, toolCtx,
+} from "./helpers";
 
 const allowLocal = (ip: string) => ip === "127.0.0.1" || isPublicIp(ip);
-const ENCRYPTION_KEY = "test-encryption-key-0123456789abcdef";
 const GH_TOKEN = "ghp_playbookTestToken0123456789";
 const GHSA = "GHSA-jf85-cpcp-j695";
 const CVE = "CVE-2019-10744";
 const DAY = 86_400_000;
 const T0 = Date.parse("2026-12-07T01:00:00Z"); // 09:00 Asia/Taipei
-const OWNER_DM: Scope = scopeForChat({ id: OWNER_ID, type: "private" });
-const GROUP: Scope = scopeForChat({ id: GROUP_ID, type: "supergroup" });
+const CHAT = { instanceId: INSTANCE, platform: PLATFORM };
 
 const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(JSON.stringify(body), { ...init, headers: { "content-type": "application/json", ...(init.headers as Record<string, string>) } });
@@ -231,7 +231,7 @@ function analysisLlm() {
 
 interface World {
   repos: Repos;
-  fake: FakeApi;
+  fake: FakeChannel;
   vault: SecretsVault;
   registry: PlaybookRegistry;
   actions: ActionTokenStore;
@@ -240,13 +240,13 @@ interface World {
   http: ReadOnlyHttpClient;
 }
 
-async function world(opts: { key?: string | null } = {}): Promise<World> {
+async function world(opts: { key?: Buffer | null } = {}): Promise<World> {
   const repos = freshRepos();
   const { fake } = makePort(repos);
-  const vault = new SecretsVault(repos.secrets, opts.key === null ? {} : { encryptionKey: opts.key ?? ENCRYPTION_KEY });
+  const vault = new SecretsVault(repos.secrets, opts.key === null ? {} : { key: opts.key ?? TEST_KEY });
   if (vault.configured) {
-    vault.set({ name: "github_ro", kind: "github_pat_ro", value: GH_TOKEN, allowedPlaybooks: ["plugin:github-watch"] });
-    vault.set({ name: "release_ro", kind: "http_bearer_ro", value: "rel-token-abcdef", allowedPlaybooks: ["plugin:http-json-watch"] });
+    vault.set({ name: "github_ro", kind: "github_pat_ro", value: GH_TOKEN, allowedConsumers: ["plugin:github-watch"] });
+    vault.set({ name: "release_ro", kind: "http_bearer_ro", value: "rel-token-abcdef", allowedConsumers: ["plugin:http-json-watch"] });
   }
   const registry = new PlaybookRegistry();
   const http = new ReadOnlyHttpClient({ isAllowedIp: allowLocal });
@@ -280,17 +280,17 @@ function runnerFor(w: World, llm: FakeLlm, vault: SecretsVault = w.vault) {
       },
     },
     timeZone: "Asia/Taipei",
-    ownerId: OWNER_ID,
+    owners: new OwnerDirectory(w.repos.owners),
     log: silentLog,
     now: () => w.clock.now,
   });
 }
 
 function playbookJob(w: World, playbookId: string, params: Record<string, unknown>, over: Partial<NewJob> = {}): ScheduledJob {
-  w.repos.settings.ensureChat(OWNER_ID, "private", "主人");
+  w.repos.settings.ensureChat({ ...CHAT, chatId: OWNER_ID, chatType: "private", title: "主人" });
   return w.repos.jobs.create({
     title: "巡检",
-    scopeKey: OWNER_DM.key,
+    scopeKey: OWNER_DM,
     jobKind: "playbook",
     playbookId,
     cronExpr: "0 9 * * *",
@@ -298,7 +298,6 @@ function playbookJob(w: World, playbookId: string, params: Record<string, unknow
     instructionPrompt: "",
     allowedTools: [],
     params,
-    targetChatId: OWNER_ID,
     createdBy: OWNER_ID,
     ...over,
   });
@@ -317,7 +316,7 @@ const ghParams = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-const sentTexts = (fake: FakeApi) => fake.callsOf("sendRichMessage").map((c) => richText(c.args[1]));
+const sentTexts = (fake: FakeChannel) => fake.sent.map((m) => m.text);
 
 function primeGithub() {
   resetMock();
@@ -392,8 +391,7 @@ describe("github-security-watch", () => {
     expect(JSON.stringify(llm.calls.map((c) => c.messages))).not.toContain(GH_TOKEN);
 
     // Inline buttons under the report.
-    const markup = (w.fake.callsOf("sendRichMessage")[0]?.args[2] as { reply_markup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } }).reply_markup;
-    expect(markup?.inline_keyboard[0]?.map((b) => b.text)).toEqual(["导出完整 Markdown", "立即重跑"]);
+    expect(w.fake.sent[0]?.opts?.buttons?.[0]?.map((b) => b.text)).toEqual(["导出完整 Markdown", "立即重跑"]);
 
     // Committed state.
     const stored = w.repos.taskStates.getState(job.id)!;
@@ -462,7 +460,7 @@ describe("github-security-watch", () => {
     const baseline = w.repos.taskStates.getState(job.id)!;
     expect(baseline.state.coverageScope).toMatchObject({ checkedAreas: ["repos", "stars", "issues-prs"] });
 
-    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: ["plugin:github-watch"] });
+    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedConsumers: ["plugin:github-watch"] });
     for (const { name } of mock.repos) {
       const repo = "DejavuMoe/" + name;
       mock.dependabot[repo] = 403;
@@ -500,7 +498,7 @@ describe("github-security-watch", () => {
     mock.repos = [{ name: "alpha", stars: 5 }];
     const w = await world();
     using _db = w.repos.db;
-    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: ["plugin:github-watch"] });
+    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedConsumers: ["plugin:github-watch"] });
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     const runner = runnerFor(w, analysisLlm());
     for (let i = 0; i < 6; i++) {
@@ -657,12 +655,12 @@ describe("github-security-watch", () => {
     const keyless = runnerFor(w, analysisLlm(), new SecretsVault(w.repos.secrets, {}));
     const noKey = await keyless.run(job);
     expect(noKey.status).toBe("failed");
-    expect(noKey.error).toContain("SECRET_ENCRYPTION_KEY");
+    expect(noKey.error).toContain("Secrets vault is unavailable");
     expect(mock.requests).toHaveLength(0);
     expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
 
     // A secret not allowed for this playbook.
-    w.vault.set({ name: "other_pat", kind: "github_pat_ro", value: "ghp_otherTokenValue987654321", allowedPlaybooks: ["plugin:http-json-watch"] });
+    w.vault.set({ name: "other_pat", kind: "github_pat_ro", value: "ghp_otherTokenValue987654321", allowedConsumers: ["plugin:http-json-watch"] });
     const wrongJob = { ...job, params: ghParams({ secretName: "other_pat" }) };
     const wrong = await runner.run(wrongJob);
     expect(wrong.status).toBe("failed");
@@ -683,7 +681,7 @@ describe("github-security-watch", () => {
     const w = await world();
     const runner = runnerFor(w, analysisLlm());
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
-    w.fake.handlers.sendRichMessage = () => {
+    w.fake.handlers.send = () => {
       throw new Error("Forbidden: bot was blocked by the user");
     };
     const res = await runner.run(job);
@@ -699,14 +697,13 @@ describe("github-security-watch", () => {
     const runner = runnerFor(w, analysisLlm());
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     await runner.run(job);
-    const markup = (w.fake.callsOf("sendRichMessage")[0]?.args[2] as { reply_markup: { inline_keyboard: Array<Array<{ callback_data: string }>> } }).reply_markup;
-    const [exportToken, rerunToken] = markup.inline_keyboard[0]!.map((b) => b.callback_data);
+    const [exportToken, rerunToken] = w.fake.sent[0]!.opts!.buttons![0]!.map((b) => b.data);
     const exportAction = w.actions.get(exportToken!)!;
-    expect(exportAction).toMatchObject({ kind: "playbook:export", scopeKey: OWNER_DM.key, requiredCaps: ["task"] });
-    await exportAction.run(OWNER_DM, OWNER_ID);
+    expect(exportAction).toMatchObject({ kind: "playbook:export", scopeKey: OWNER_DM, requiredCaps: ["task"] });
+    await exportAction.run(scopeFromKey(OWNER_DM), OWNER_ID);
     expect(w.fake.documents.at(-1)?.filename).toBe("github-security-watch-20261207.md");
     expect(w.fake.documents.at(-1)?.content).toContain("## ⭐ Star 变化");
-    await w.actions.get(rerunToken!)!.run(OWNER_DM, OWNER_ID);
+    await w.actions.get(rerunToken!)!.run(scopeFromKey(OWNER_DM), OWNER_ID);
     expect(w.reruns).toEqual([job.id]);
   });
 });
@@ -752,7 +749,7 @@ describe("http-json-watch", () => {
     const before = w.repos.taskStates.getState(job.id);
     const second = await runner.run(job);
     expect(second.status).toBe("skipped");
-    expect(w.fake.callsOf("sendRichMessage")).toHaveLength(0);
+    expect(w.fake.sent).toHaveLength(0);
     expect(w.repos.taskStates.getState(job.id)).toEqual(before);
     expect(w.repos.taskStates.listRuns(job.id)[0]?.status).toBe("skipped");
 
@@ -778,7 +775,7 @@ describe("http-json-watch", () => {
 
     // A change whose report cannot be delivered is not committed.
     mock.releases = [{ id: 1, name: "v1.0.0", draft: false, published: "2026-12-01" }];
-    w.fake.handlers.sendRichMessage = () => {
+    w.fake.handlers.send = () => {
       throw new Error("Bad Request: chat not found");
     };
     w.clock.now = T0 + 3 * DAY;
@@ -805,22 +802,16 @@ describe("http-json-watch", () => {
 
 async function jobWorld() {
   const w = await world();
-  const { port, fake } = makePort(w.repos, w.fake);
-  w.repos.settings.ensureChat(GROUP_ID, "supergroup", "测试群");
-  w.repos.settings.ensureChat(OWNER_ID, "private", "主人");
-  const admins = new AdminCache(port, silentLog);
-  const auth = new AuthService(w.repos, admins, OWNER_ID);
+  const { port, fake, channels } = makePort(w.repos, w.fake);
+  w.repos.settings.ensureChat({ ...CHAT, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+  w.repos.settings.ensureChat({ ...CHAT, chatId: OWNER_ID, chatType: "private", title: "主人" });
+  const admins = new AdminCache(channels, silentLog);
+  const auth = new AuthService(w.repos.acl, admins, new OwnerDirectory(w.repos.owners));
   const jobs = new RepoJobs(w.repos);
   const services = makeServices(w.repos, port, { admins, auth, jobs, secrets: w.vault, playbooks: w.registry });
   const executor = createToolExecutor(silentLog);
-  const ctxFor = (callerId: number, caps: Iterable<Capability>, scope: Scope = GROUP): ToolContext => ({
-    caller: { id: callerId, displayName: `u${callerId}`, caps: new Set(caps), isOwner: callerId === OWNER_ID },
-    scope,
-    chatTitle: "测试群",
-    isOwnerDm: scope.type === "dm" && callerId === OWNER_ID,
-    services,
-    log: silentLog,
-  });
+  const ctxFor = (callerId: string, caps: Iterable<Capability>, scopeKey: string = GROUP_SCOPE): ToolContext =>
+    toolCtx(services, { callerId, caps: [...caps], scopeKey, chatTitle: "测试群" });
   const manage = async (ctx: ToolContext, args: Record<string, unknown>) => {
     const out = await executor.execute({ id: "c", name: "job_manage", argumentsJson: JSON.stringify(args) }, ctx);
     return { ...out, data: (out.isError ? {} : JSON.parse(out.content)) as Record<string, any> };
@@ -888,8 +879,8 @@ describe("job_manage playbook jobs", () => {
     expect(listed.data.note).toContain("模板不是任务");
 
     // Non-owners never see credential names.
-    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
-    const member = await w.manage(w.ctxFor(7, ["chat", "task"]), { action: "templates" });
+    w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
+    const member = await w.manage(w.ctxFor("7", ["chat", "task"]), { action: "templates" });
     expect(JSON.stringify(member.data)).not.toContain("github_ro");
 
     w.vault.delete("github_ro");
@@ -910,20 +901,20 @@ describe("job_manage playbook jobs", () => {
 
   test("non-owners may create playbook jobs with task, but never bind or edit secrets", async () => {
     const w = await jobWorld();
-    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
-    const member = w.ctxFor(7, ["chat", "task"]);
+    w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
+    const member = w.ctxFor("7", ["chat", "task"]);
     const params = { url: "https://example.com/releases.json", itemsPath: "releases" };
     const withSecret = await w.manage(member, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: { ...params, secretName: "release_ro" }, cron: "0 * * * *" });
     expect(withSecret.isError).toBe(true);
     expect(withSecret.content).toContain("只有主人可以为任务绑定凭据");
     const plain = await w.manage(member, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: params, cron: "0 * * * *" });
     expect(plain.isError).toBe(false);
-    expect(w.repos.jobs.get(plain.data.job.id)).toMatchObject({ createdBy: 7, scopeKey: GROUP.key, playbookId: HTTP_JSON_WATCH_ID });
+    expect(w.repos.jobs.get(plain.data.job.id)).toMatchObject({ createdBy: "7", scopeKey: GROUP_SCOPE, playbookId: HTTP_JSON_WATCH_ID });
     const addSecret = await w.manage(member, { action: "update", jobId: plain.data.job.id, playbookParams: { secretName: "release_ro" } });
     expect(addSecret.content).toContain("只有主人可以为任务绑定凭据");
 
     // Without task: refused.
-    expect((await w.manage(w.ctxFor(8, ["chat"]), { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: params, cron: "0 * * * *" })).isError).toBe(true);
+    expect((await w.manage(w.ctxFor("8", ["chat"]), { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: params, cron: "0 * * * *" })).isError).toBe(true);
 
     // The owner binds a secret to a job in the group; the member cannot change its params afterwards.
     const owner = w.ctxFor(OWNER_ID, ["chat", "mod", "task", "acl", "system"]);
@@ -936,7 +927,7 @@ describe("job_manage playbook jobs", () => {
 
   test("JobRunner delegates playbook jobs and refuses secret-bound jobs of non-owners", async () => {
     const w = await jobWorld();
-    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
+    w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
     const results: Array<"success" | "skipped" | "failed"> = ["success", "skipped", "failed"];
     const ran: string[] = [];
     const runner = new JobRunner({
@@ -948,9 +939,8 @@ describe("job_manage playbook jobs", () => {
       services: w.services,
       digest: w.services.digest,
       web: w.services.web,
-      stickers: w.services.stickers,
+      owners: w.services.owners,
       timeZone: "Asia/Taipei",
-      ownerId: OWNER_ID,
       log: silentLog,
       playbooks: {
         run: async (job) => {
@@ -966,9 +956,9 @@ describe("job_manage playbook jobs", () => {
     expect(await runner.run(ownerJob)).toEqual({ status: "skipped", detail: "s-skipped" });
     await expect(runner.run(ownerJob)).rejects.toThrow("boom");
 
-    const memberJob = playbookJob(w, HTTP_JSON_WATCH_ID, { url: "https://example.com/a.json", secretName: "release_ro" }, { createdBy: 7, scopeKey: GROUP.key, targetChatId: GROUP_ID });
+    const memberJob = playbookJob(w, HTTP_JSON_WATCH_ID, { url: "https://example.com/a.json", secretName: "release_ro" }, { createdBy: "7", scopeKey: GROUP_SCOPE });
     await expect(runner.run(memberJob)).rejects.toBeInstanceOf(JobPermanentError);
-    const lostTask = playbookJob(w, HTTP_JSON_WATCH_ID, { url: "https://example.com/a.json" }, { createdBy: 9, scopeKey: GROUP.key, targetChatId: GROUP_ID });
+    const lostTask = playbookJob(w, HTTP_JSON_WATCH_ID, { url: "https://example.com/a.json" }, { createdBy: "9", scopeKey: GROUP_SCOPE });
     await expect(runner.run(lostTask)).rejects.toBeInstanceOf(JobPermanentError);
     expect(ran).toEqual([ownerJob.id, ownerJob.id, ownerJob.id]);
   });
@@ -1009,12 +999,12 @@ describe("watch providers", () => {
     const runner = new PlaybookRunner({
       registry: w.registry, taskStates: w.repos.taskStates,
       port: { sendHtml: port.sendHtml.bind(port), sendDocumentBuffer: port.sendDocumentBuffer.bind(port),
-        sendRichMarkdown: async () => { sending.resolve(); await delivered.promise; return [42]; } },
-      llm: analysisLlm(), http: w.http, vault: w.vault, ownerId: OWNER_ID, log: silentLog, timeZone: "UTC",
+        sendRichMarkdown: async () => { sending.resolve(); await delivered.promise; return ["42"]; } },
+      llm: analysisLlm(), http: w.http, vault: w.vault, owners: new OwnerDirectory(w.repos.owners), log: silentLog, timeZone: "UTC",
     });
     const tasks = new TaskTracker();
     const scheduler = new JobScheduler({
-      repos: w.repos, playbooks: w.registry, port, tasks, timeZone: "UTC", ownerId: OWNER_ID,
+      repos: w.repos, playbooks: w.registry, port, tasks, timeZone: "UTC", owners: new OwnerDirectory(w.repos.owners),
       log: silentLog, shutdown: new AbortController().signal,
       runner: { run: async (scheduled) => ({ status: "done", detail: (await runner.run(scheduled)).summary }) },
     });
@@ -1058,7 +1048,7 @@ describe("watch providers", () => {
     const finish = Promise.withResolvers<never>();
     const admitted = Promise.withResolvers<void>();
     const scheduler = new JobScheduler({
-      repos: w.repos, playbooks: w.registry, tasks, port: makePort(w.repos).port, timeZone: "UTC", ownerId: OWNER_ID,
+      repos: w.repos, playbooks: w.registry, tasks, port: makePort(w.repos).port, timeZone: "UTC", owners: new OwnerDirectory(w.repos.owners),
       log: silentLog, now: () => T0, shutdown: new AbortController().signal,
       runner: { run: () => w.registry.use(HTTP_JSON_WATCH_ID, () => { admitted.resolve(); return finish.promise; }) },
     });
@@ -1072,19 +1062,16 @@ describe("watch providers", () => {
     expect(w.repos.jobs.get(job.id)).toMatchObject({ enabled: false, failCount: 1, lastError: "delivery failed", lastRunAt: T0 });
   });
 
-  test("child settings override legacy rows without rewriting either", () => {
+  test("a stored plugin row wins over the definition's default", () => {
     const repos = freshRepos();
     using _db = repos.db;
-    const settings = () => new Map(repos.plugins.list().map((row) => [row.pluginId, row]));
+    const settings = () => new Map(repos.plugins.list().map((row) => [row.id, row]));
     const enabled = () => watchDefinitions().map((def) => initialPluginSettings(def, settings()).enabled);
     expect(enabled()).toEqual([true, true]);
-    repos.plugins.upsert("playbooks-builtin", false);
-    expect(enabled()).toEqual([false, false]);
-    const legacy = repos.plugins.upsert("playbooks-builtin", true, { disabled: [GITHUB_SECURITY_WATCH_ID] });
+    repos.plugins.upsert("github-watch", false);
     expect(enabled()).toEqual([false, true]);
     repos.plugins.upsert("github-watch", true);
     expect(enabled()).toEqual([true, true]);
-    expect(repos.plugins.get("playbooks-builtin")).toEqual(legacy);
   });
 
   test("stays pending without a playbooks service", async () => {
@@ -1095,5 +1082,3 @@ describe("watch providers", () => {
     await manager.disposeAll();
   });
 });
-
-void BOT;

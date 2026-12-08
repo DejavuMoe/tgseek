@@ -69,6 +69,20 @@ English | [简体中文](zh-CN/roadmap.md)
 - [x] Web Admin: System → Extension plugins (status, contributions, JSON config), plugin consumers in the vault, plugin templates under Automation
 - [x] Tested example `examples/plugins/chat-notes` and bilingual guide [plugin-sdk.md](plugin-sdk.md)
 
+### v0.4.0 Overhaul — Milestone M1: Core & Admin Auth (in development)
+
+A clean break from v0.3.x (no config, schema or Telegram-code compatibility). See [spec.md §0](spec.md#0-v040-core-milestone-m1).
+
+- [x] Five-variable environment (`TZ`, `ADMIN_WEB_BIND`, `ADMIN_WEB_PORT`, `ADMIN_WEB_TRUST_PROXY_BIND`, internal `DATA_DIR`); Web Admin always on; runtime settings in the console
+- [x] `grammy` / `@grammyjs/auto-retry` removed; `src/bot/` and the `channel-telegram` plugin deleted; platform-agnostic `ActionPort` and `InboundPipeline`
+- [x] Auto-generated master key file `<DATA_DIR>/.secret_key` (`0600`, HKDF-SHA256 subkeys, fail closed on a missing key with encrypted data)
+- [x] Fresh schema `v1` in `tgseek.sqlite` (TEXT ids, `scope_key` = `<instanceId>:<chat|channel|dm>:<chatId>`), typed repositories
+- [x] One-time first-boot token, forced setup (`403 ADMIN_SETUP_REQUIRED`), username + password, pure-TypeScript TOTP with recovery codes, `--reset-admin`, `GET /api/healthz`
+- [x] Owner pairing per channel instance through one-time codes
+- [x] Unit and integration tests, a real-process boot test, and a container smoke test for the zero-configuration first boot
+- [ ] Later milestones: channel plugins (Telegram first) and the console screens to create channel instances; rewrite the remaining v0.3-era sections of `spec.md` and `manual-test.md`
+
+
 ### Documentation & AI-Native Governance
 - [x] Canonical `AGENTS.md` + `CLAUDE.md` pointer
 - [x] Bilingual documentation structure (English default at root/`docs/`, Simplified Chinese at `README.zh-CN.md`/`docs/zh-CN/`)

@@ -9,11 +9,12 @@ import { declarativePluginSchema, declarativeTemplateSchema, marketplaceIndexSch
 import { DeclarativeStore } from "../src/declarative/store";
 import { createKernel, PluginManager } from "../src/kernel";
 import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
-import { scopeForChat, type Capability } from "../src/scope";
+import { OwnerDirectory } from "../src/auth";
+import type { Capability } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
 import { TaskTracker } from "../src/util/tasks";
-import { FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_ID, silentLog, TEST_KEY, toolCtx } from "./helpers";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -31,18 +32,17 @@ function fixture(http = new ReadOnlyHttpClient(), repos = freshRepos(), dir?: st
   if (!dir) dirs.push(dataDir);
   const tools = new ToolExecutor([], silentLog);
   const playbooks = new PlaybookRegistry();
-  const secrets = new SecretsVault(repos.secrets, { encryptionKey: "declarative-test-encryption-key" });
+  const secrets = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const tasks = new TaskTracker();
   const kernel = createKernel({ repos, tools, playbooks, secrets, tasks, http, log: silentLog, appConfig: { timeZone: "UTC" } as AppConfig }, silentLog);
   const plugins = new PluginManager(kernel, []);
   const store = new DeclarativeStore(dataDir, plugins, playbooks, repos, silentLog);
   const { port } = makePort(repos);
   const call = async (name: string, args: Record<string, unknown>, chatId = GROUP_ID, caps: Capability[] = ["chat"], owner = false) => {
-    const result = await tools.execute({ id: "test", name, argumentsJson: JSON.stringify(args) }, {
-      caller: { id: owner ? OWNER_ID : 42, displayName: "test", isOwner: owner, caps: new Set(caps) },
-      scope: scopeForChat({ id: chatId, type: "supergroup" }), chatTitle: "test", isOwnerDm: false,
-      services: makeServices(repos, port), log: silentLog,
-    });
+    const result = await tools.execute(
+      { id: "test", name, argumentsJson: JSON.stringify(args) },
+      toolCtx(makeServices(repos, port), { callerId: owner ? OWNER_ID : "42", scopeKey: groupScope(chatId), caps, isOwner: owner, chatTitle: "test" }),
+    );
     return result.isError ? result : JSON.parse(result.content);
   };
   return { dataDir, store, repos, plugins, playbooks, port, call, secrets };
@@ -56,7 +56,7 @@ function connector(fetchImpl: (url: URL, init?: RequestInit) => Response | Promi
 }
 
 test("strict schemas reject traversal, reserved IDs, invalid versions, capabilities and collector bindings", () => {
-  for (const id of ["../bad", "web-admin", "channel-telegram", "UPPER", "a"]) {
+  for (const id of ["../bad", "web-admin", "core", "system", "UPPER", "a"]) {
     expect(declarativePluginSchema.safeParse({ ...plugin, id }).success).toBe(false);
   }
   for (const override of [{ version: "1.0.0-01" }, { version: "1.2" }, { setup: "() => {}" }]) {
@@ -81,7 +81,7 @@ test("every tool primitive runs through SDK authorization and uses scoped data a
     return Response.json({ value: [new Headers(init?.headers).get("authorization") ?? "plain"] });
   }));
   using db = h.repos.db;
-  h.secrets.set({ name: "web-key", kind: "bearer", value: "test-private-secret", allowedPlaybooks: ["plugin:local-tools"] });
+  h.secrets.set({ name: "web-key", kind: "bearer", value: "test-private-secret", allowedConsumers: ["plugin:local-tools"] });
   try {
     await h.store.installPlugin({ ...plugin, configSchema: { q: { type: "string", default: "a&b" } }, tools: [
       { ...tool, name: "demo_notes", primitive: "kv-notes" },
@@ -91,7 +91,7 @@ test("every tool primitive runs through SDK authorization and uses scoped data a
     ] }, true);
     expect(await h.call("demo_notes", { action: "add", key: "a", text: "hello" })).toEqual({ saved: true });
     expect(await h.call("demo_notes", { action: "list" })).toEqual({ notes: [{ key: "a", text: "hello" }], total: 1 });
-    expect(await h.call("demo_notes", { action: "list" }, -100777)).toEqual({ notes: [], total: 0 });
+    expect(await h.call("demo_notes", { action: "list" }, "-100777")).toEqual({ notes: [], total: 0 });
     expect(await h.call("demo_notes", { action: "list" }, GROUP_ID, [])).toMatchObject({ isError: true });
     expect(await h.call("demo_notes", { action: "remove", key: "a" })).toEqual({ removed: true });
     expect(await h.call("demo_time", { timestamp: "2026-12-08T00:30:00Z" })).toEqual({ timeZone: "Asia/Taipei", value: "2026-12-08 08:30" });
@@ -159,14 +159,14 @@ test("collectors deliver once, skip unchanged data and preserve baseline on HTTP
   const runner = new PlaybookRunner({
     registry: h.playbooks, taskStates: h.repos.taskStates, port: h.port, http, vault: h.secrets,
     llm: new FakeLlm(() => { analyzed++; return { text: "summary", toolCalls: [] }; }),
-    log: silentLog, timeZone: "UTC", ownerId: OWNER_ID,
+    log: silentLog, timeZone: "UTC", owners: new OwnerDirectory(h.repos.owners),
   });
-  h.secrets.set({ name: "github-key", kind: "github_pat", value: "github-test-token", allowedPlaybooks: ["template:github-security"] });
+  h.secrets.set({ name: "github-key", kind: "github_pat", value: "github-test-token", allowedConsumers: ["template:github-security"] });
   const run = async (kind: string, spec: Record<string, unknown>, params = {}) => {
     await h.store.installTemplate({ ...template, id: kind, playbook: { ...template.playbook, collector: kind, ...spec } });
     const job = h.repos.jobs.create({
-      jobKind: "playbook", playbookId: kind, scopeKey: `chat:${GROUP_ID}`, createdBy: OWNER_ID,
-      title: kind, targetChatId: GROUP_ID, cronExpr: null, runAt: Date.now(), allowedTools: [], instructionPrompt: "", params,
+      jobKind: "playbook", playbookId: kind, scopeKey: GROUP_SCOPE, createdBy: OWNER_ID,
+      title: kind, cronExpr: null, runAt: Date.now(), allowedTools: [], instructionPrompt: "", params,
     });
     expect((await runner.run(job)).status).toBe("success");
     expect((await runner.run(job)).status).toBe("skipped");

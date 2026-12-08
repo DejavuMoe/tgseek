@@ -2,13 +2,18 @@ import { z } from "zod";
 import type { AclRule, SubjectType } from "../db/repo/acl";
 import {
   DELEGABLE_CAPABILITIES,
+  GLOBAL_SCOPE_KEY,
   GRANTABLE_CAPABILITIES,
+  globalSubjectId,
+  instanceIdOfScope,
+  isValidRawId,
   isValidScopeKey,
   ROLE_SUBJECTS,
   scopeTypeOf,
   type GrantableCapability,
 } from "../scope";
-import { defineTool, ToolError, type ToolContext } from "./types";
+import { describeUser } from "./resolve";
+import { ANONYMOUS_ADMIN_ACTOR, defineTool, ToolError, type ToolContext } from "./types";
 
 const Subject = {
   subjectType: z.enum(["user", "role"]).describe("'user' 针对个人；'role' 针对角色组"),
@@ -16,14 +21,14 @@ const Subject = {
     .string()
     .trim()
     .min(1)
-    .describe("subjectType='user' 时为数字 tg_id 字符串；'role' 时只能是 'tg_admin'（本群 Telegram 管理员）或 'everyone'"),
+    .describe("subjectType='user' 时为平台用户 id（user_id）字符串；'role' 时只能是 'chat_admin'（本群管理员）或 'everyone'"),
 };
 
 const TargetScope = z
   .string()
   .trim()
   .optional()
-  .describe("仅主人可用：目标作用域，如 'chat:-100123'、'dm:12345'、'channel:-100456' 或 'global'；留空表示当前会话");
+  .describe("仅主人可用：目标作用域键，形如 '<通道实例>:chat:<chat_id>'、'<通道实例>:dm:<user_id>'、'<通道实例>:channel:<chat_id>' 或 'global'；留空表示当前会话");
 
 /** Non-owners are pinned to the current scope; the owner may address any valid scope. */
 function resolveScope(ctx: ToolContext, requested: string | undefined): string {
@@ -32,15 +37,22 @@ function resolveScope(ctx: ToolContext, requested: string | undefined): string {
   return requested;
 }
 
-function validateSubject(subjectType: SubjectType, subjectId: string, ownerId: number): void {
+/**
+ * Checks the subject and returns the id it is stored under. A user id only
+ * means something on one channel instance: rules in a conversation scope keep
+ * the bare id, rules in `global` are stored as `<instanceId>:<userId>`.
+ */
+function storedSubjectId(ctx: ToolContext, scopeKey: string, subjectType: SubjectType, subjectId: string): string {
   if (subjectType === "role") {
     if (!(ROLE_SUBJECTS as readonly string[]).includes(subjectId)) {
-      throw new ToolError("角色只能是 'tg_admin' 或 'everyone'。");
+      throw new ToolError("角色只能是 'chat_admin' 或 'everyone'。");
     }
-    return;
+    return subjectId;
   }
-  if (!/^\d{1,16}$/.test(subjectId)) throw new ToolError("subjectId 必须是数字 tg_id。若只知道用户名，请先调用 user_resolve。");
-  if (Number(subjectId) === ownerId) throw new ToolError("主人天然拥有全部权限，无需授权或撤销。");
+  if (!isValidRawId(subjectId)) throw new ToolError("subjectId 必须是平台用户 id。若只知道用户名，请先调用 user_resolve。");
+  const instanceId = instanceIdOfScope(scopeKey) ?? ctx.scope.instanceId;
+  if (ctx.services.owners.isOwner(instanceId, subjectId)) throw new ToolError("主人天然拥有全部权限，无需授权或撤销。");
+  return scopeKey === GLOBAL_SCOPE_KEY ? globalSubjectId(instanceId, subjectId) : subjectId;
 }
 
 /** Which capabilities this caller may hand out / take away. */
@@ -50,11 +62,18 @@ function delegableBy(ctx: ToolContext): readonly GrantableCapability[] {
 }
 
 function describeRule(ctx: ToolContext, r: AclRule) {
-  const user = r.subjectType === "user" ? ctx.services.repos.acl.getUser(Number(r.subjectId)) : null;
+  let displayName: string | undefined;
+  if (r.subjectType === "user") {
+    // `global` user rules carry their channel instance in front of the id.
+    const sep = r.scopeKey === GLOBAL_SCOPE_KEY ? r.subjectId.indexOf(":") : -1;
+    const instanceId = sep > 0 ? r.subjectId.slice(0, sep) : (instanceIdOfScope(r.scopeKey) ?? ctx.scope.instanceId);
+    const name = describeUser(ctx, sep > 0 ? r.subjectId.slice(sep + 1) : r.subjectId, instanceId);
+    if (!name.startsWith("user_id ")) displayName = name;
+  }
   return {
     scope: r.scopeKey,
     subject: r.subjectType === "role" ? `role:${r.subjectId}` : `user:${r.subjectId}`,
-    displayName: user ? `${user.displayName}${user.username ? ` (@${user.username})` : ""}` : undefined,
+    displayName,
     capabilities: r.capabilities,
     grantedBy: r.grantedBy,
   };
@@ -77,7 +96,7 @@ export const aclGrant = defineTool({
   phase: 1,
   async execute(args, ctx) {
     const scopeKey = resolveScope(ctx, args.targetScopeKey);
-    validateSubject(args.subjectType, args.subjectId, ctx.services.ownerId);
+    const subjectId = storedSubjectId(ctx, scopeKey, args.subjectType, args.subjectId);
     const allowed = delegableBy(ctx);
     const denied = args.capabilities.filter((c) => !allowed.includes(c));
     if (denied.length) throw new ToolError(`无权授予：${denied.join(", ")}（只能授予自己拥有的 chat/mod）。`);
@@ -88,11 +107,11 @@ export const aclGrant = defineTool({
         throw new ToolError("不能把 mod 能力授予 everyone。");
       }
     }
-    if (args.subjectType === "role" && args.subjectId === "tg_admin" && scopeType !== "chat" && scopeType !== "global") {
-      throw new ToolError("tg_admin 角色只在群组作用域中有意义。");
+    if (args.subjectType === "role" && args.subjectId === "chat_admin" && scopeType !== "chat" && scopeType !== "global") {
+      throw new ToolError("chat_admin 角色只在群组作用域中有意义。");
     }
-    const grantedBy = ctx.caller.id ?? ctx.services.ownerId;
-    const rule = ctx.services.repos.acl.grant(scopeKey, args.subjectType, args.subjectId, args.capabilities, grantedBy);
+    const grantedBy = ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR;
+    const rule = ctx.services.repos.acl.grant(scopeKey, args.subjectType, subjectId, args.capabilities, grantedBy);
     return { ok: true, rule: describeRule(ctx, rule) };
   },
 });
@@ -110,7 +129,7 @@ export const aclRevoke = defineTool({
   phase: 1,
   async execute(args, ctx) {
     const scopeKey = resolveScope(ctx, args.targetScopeKey);
-    validateSubject(args.subjectType, args.subjectId, ctx.services.ownerId);
+    const subjectId = storedSubjectId(ctx, scopeKey, args.subjectType, args.subjectId);
     const allowed = delegableBy(ctx);
     let caps: readonly GrantableCapability[] | undefined = args.capabilities;
     if (!ctx.caller.isOwner) {
@@ -121,7 +140,7 @@ export const aclRevoke = defineTool({
         caps = allowed;
       }
     }
-    const { removed, remaining } = ctx.services.repos.acl.revoke(scopeKey, args.subjectType, args.subjectId, caps);
+    const { removed, remaining } = ctx.services.repos.acl.revoke(scopeKey, args.subjectType, subjectId, caps);
     if (!removed) return { ok: false, note: "该主体在此作用域没有授权记录。" };
     return { ok: true, scope: scopeKey, remaining: remaining ? describeRule(ctx, remaining) : null };
   },

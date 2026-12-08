@@ -1,3 +1,4 @@
+import { instanceIdOfScope } from "../../scope";
 import type { Db } from "../client";
 
 /**
@@ -14,7 +15,10 @@ export type JobState = Record<string, unknown>;
 export interface ScheduledJob {
   id: string;
   title: string;
+  /** The conversation the job belongs to and reports into. */
   scopeKey: string;
+  /** Channel instance of `scopeKey` (kept in its own column for per-instance queries). */
+  channelInstanceId: string;
   jobKind: JobKind;
   playbookId: string | null;
   /** 5-field cron expression in the configured time zone; null for one-shot or built-in cadences. */
@@ -26,23 +30,23 @@ export interface ScheduledJob {
   allowedTools: string[];
   params: JobParams;
   state: JobState;
-  targetChatId: number;
   enabled: boolean;
   lastRunAt: number | null;
   lastError: string | null;
   failCount: number;
-  createdBy: number;
+  /** Platform user id of the creator, or `ADMIN_ACTOR` for the Web Admin Console. */
+  createdBy: string;
   createdAt: number;
 }
 
 export type NewJob = Pick<
   ScheduledJob,
-  "title" | "scopeKey" | "jobKind" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "targetChatId" | "createdBy"
+  "title" | "scopeKey" | "jobKind" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "createdBy"
 > & Partial<Pick<ScheduledJob, "playbookId">>;
 
 /** Fields `job_manage update` may change in place (§7.8.1). */
 export type JobPatch = Partial<
-  Pick<ScheduledJob, "title" | "scopeKey" | "playbookId" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "state" | "targetChatId">
+  Pick<ScheduledJob, "title" | "scopeKey" | "playbookId" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "state">
 >;
 
 const PATCH_COLUMNS: Record<keyof JobPatch, { column: string; encode: (v: never) => unknown }> = {
@@ -55,7 +59,6 @@ const PATCH_COLUMNS: Record<keyof JobPatch, { column: string; encode: (v: never)
   allowedTools: { column: "allowed_tools_json", encode: (v: string[]) => JSON.stringify(v) },
   params: { column: "params_json", encode: (v: JobParams) => JSON.stringify(v) },
   state: { column: "state_json", encode: (v: JobState) => JSON.stringify(v) },
-  targetChatId: { column: "target_chat_id", encode: (v: number) => v },
 };
 
 interface Row {
@@ -70,12 +73,12 @@ interface Row {
   allowed_tools_json: string;
   params_json: string;
   state_json: string;
-  target_chat_id: number;
+  channel_instance_id: string;
   enabled: number;
   last_run_at: number | null;
   last_error: string | null;
   fail_count: number;
-  created_by: number;
+  created_by: string;
   created_at: number;
 }
 
@@ -102,6 +105,7 @@ function toJob(row: Row): ScheduledJob {
     id: row.id,
     title: row.title,
     scopeKey: row.scope_key,
+    channelInstanceId: row.channel_instance_id,
     jobKind: row.job_kind as JobKind,
     playbookId: row.playbook_id,
     cronExpr: row.cron_expr,
@@ -110,7 +114,6 @@ function toJob(row: Row): ScheduledJob {
     allowedTools: parseStringArray(row.allowed_tools_json),
     params: parseObject(row.params_json),
     state: parseObject(row.state_json),
-    targetChatId: row.target_chat_id,
     enabled: row.enabled === 1,
     lastRunAt: row.last_run_at,
     lastError: row.last_error,
@@ -127,15 +130,16 @@ export class JobsRepo {
     const id = Bun.randomUUIDv7();
     this.db
       .query(
-        `INSERT INTO scheduled_jobs (id, title, scope_key, job_kind, playbook_id, cron_expr, run_at, instruction_prompt,
-           allowed_tools_json, params_json, target_chat_id, enabled, created_by, created_at)
-         VALUES ($id, $title, $scope_key, $job_kind, $playbook_id, $cron_expr, $run_at, $instruction_prompt,
-           $allowed_tools_json, $params_json, $target_chat_id, 1, $created_by, $now)`,
+        `INSERT INTO scheduled_jobs (id, title, scope_key, channel_instance_id, job_kind, playbook_id, cron_expr, run_at,
+           instruction_prompt, allowed_tools_json, params_json, enabled, created_by, created_at)
+         VALUES ($id, $title, $scope_key, $channel_instance_id, $job_kind, $playbook_id, $cron_expr, $run_at,
+           $instruction_prompt, $allowed_tools_json, $params_json, 1, $created_by, $now)`,
       )
       .run({
         id,
         title: j.title,
         scope_key: j.scopeKey,
+        channel_instance_id: instanceIdOfScope(j.scopeKey) ?? "",
         job_kind: j.jobKind,
         playbook_id: j.playbookId ?? null,
         cron_expr: j.cronExpr,
@@ -143,7 +147,6 @@ export class JobsRepo {
         instruction_prompt: j.instructionPrompt,
         allowed_tools_json: JSON.stringify(j.allowedTools),
         params_json: JSON.stringify(j.params),
-        target_chat_id: j.targetChatId,
         created_by: j.createdBy,
         now: Date.now(),
       });
@@ -218,6 +221,10 @@ export class JobsRepo {
       const col = PATCH_COLUMNS[key];
       sets.push(`${col.column} = $${col.column}`);
       values[col.column] = col.encode(value as never) as string | number | null;
+    }
+    if (patch.scopeKey !== undefined) {
+      sets.push("channel_instance_id = $channel_instance_id");
+      values.channel_instance_id = instanceIdOfScope(patch.scopeKey) ?? "";
     }
     if (sets.length) this.db.query(`UPDATE scheduled_jobs SET ${sets.join(", ")} WHERE id = $id`).run(values);
     return this.get(id);

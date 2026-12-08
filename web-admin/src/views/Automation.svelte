@@ -53,7 +53,7 @@
   }
   load();
 
-  const chatOf = (id: number) => chats.find((c) => c.chatId === id);
+  const chatOf = (scopeKey: string) => chats.find((c) => c.scopeKey === scopeKey);
   const templateOf = (job: Job) => (job.playbookId ? templates.find((t) => t.id === job.playbookId) : undefined);
   const blocked = (job: Job) => job.effectiveStatus === "blocked";
 
@@ -95,7 +95,7 @@
   }
 </script>
 
-<PageHeader title="自动化" description="按计划运行的任务。任务模板由插件提供，在“插件与模板”里启用插件并创建任务；也可以在 Telegram 里用一句话创建。">
+<PageHeader title="自动化" description="按计划运行的任务。任务模板由插件提供，在“插件与模板”里启用插件并创建任务；也可以在聊天里用一句话创建。">
   {#snippet actions()}
     <a class="btn primary" href="#/plugins"><Icon name="plus" size={15} />从模板创建</a>
   {/snippet}
@@ -128,7 +128,7 @@
         </thead>
         <tbody>
           {#each visible as job (job.id)}
-            {@const target = chatOf(job.targetChatId)}
+            {@const target = chatOf(job.scopeKey)}
             {@const status = STATUS[job.effectiveStatus] ?? STATUS.disabled}
             {@const template = templateOf(job)}
             <tr class:row-muted={job.effectiveStatus !== "scheduled"}>
@@ -143,7 +143,7 @@
                 </div>
               </td>
               <td><Badge tone={status.tone} dot title={status.title}>{status.label}</Badge></td>
-              <td><span class="truncate job-target" title={String(job.targetChatId)}>{target?.title || job.targetChatId}</span></td>
+              <td><span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span></td>
               <td class="nowrap">{#if job.cronExpr}<span class="mono">{job.cronExpr}</span>{:else if job.runAt}<span class="tnum">单次，{datetime(job.runAt)}</span>{:else}<span class="fg-3">—</span>{/if}</td>
               <td class="nowrap tnum">
                 {#if job.effectiveStatus === "blocked"}<span class="warn-fg" title={BLOCKED_HINT}>插件启用后恢复</span>
@@ -168,7 +168,7 @@
             <tr>
               <td class="empty-cell" colspan="7">
                 {#if filter === "all"}
-                  <Empty icon="clock" title="还没有定时任务" hint="在“插件与模板”里从模板创建，或在 Telegram 里对机器人说“每天早上 9 点巡检 GitHub 安全告警”。">
+                  <Empty icon="clock" title="还没有定时任务" hint="在“插件与模板”里从模板创建，或在聊天里对机器人说“每天早上 9 点巡检 GitHub 安全告警”。">
                     {#snippet action()}<a class="btn" href="#/plugins">查看可用模板</a>{/snippet}
                   </Empty>
                 {:else}

@@ -5,6 +5,7 @@
   import Mark from "./components/Mark.svelte";
   import Toasts from "./components/Toasts.svelte";
   import { api, errorText, handleUnauthorized, setCsrf } from "./lib/api";
+  import type { AuthState } from "./lib/types";
   import { applyTheme, route, theme, toast, type Route, type ThemePref } from "./lib/ui.svelte";
   import Automation from "./views/Automation.svelte";
   import Login from "./views/Login.svelte";
@@ -12,10 +13,14 @@
   import Models from "./views/Models.svelte";
   import Permissions from "./views/Permissions.svelte";
   import Plugins from "./views/Plugins.svelte";
+  import Setup from "./views/Setup.svelte";
   import Status from "./views/Status.svelte";
   import System from "./views/System.svelte";
 
-  let phase = $state<"boot" | "login" | "app">("boot");
+  /** `setup`: signed in with the one-time token; nothing but the account setup is reachable. */
+  let phase = $state<"boot" | "login" | "setup" | "app">("boot");
+  /** True until the admin account exists: the login screen then asks for the one-time token. */
+  let setupRequired = $state(false);
   let loginNote = $state("");
   let version = $state("");
   let main = $state<HTMLElement>();
@@ -41,15 +46,19 @@
 
   async function boot() {
     try {
-      const me = await api<{ authenticated: boolean; csrfToken?: string }>("auth/me");
-      if (me.authenticated && me.csrfToken) { enter(me.csrfToken); return; }
+      const me = await api<AuthState>("auth/me");
+      setupRequired = me.setupRequired === true;
+      if (me.authenticated && me.csrfToken) { enter(me); return; }
     } catch { /* show login */ }
     phase = "login";
   }
 
-  function enter(csrf: string) {
-    setCsrf(csrf);
+  /** Called with the answer of `auth/me`, `auth/login` or `auth/complete-setup`. */
+  function enter(state: AuthState) {
+    setCsrf(state.csrfToken ?? "");
     loginNote = "";
+    if (state.scope === "setup_only") { setupRequired = true; phase = "setup"; return; }
+    setupRequired = false;
     phase = "app";
     api<{ version: string }>("overview").then((data) => { version = data.version; }).catch(() => {});
   }
@@ -75,7 +84,9 @@
 </script>
 
 {#if phase === "login"}
-  <Login onlogin={enter} note={loginNote} />
+  <Login onlogin={enter} note={loginNote} {setupRequired} />
+{:else if phase === "setup"}
+  <Setup ondone={enter} oncancel={logout} />
 {:else if phase === "app"}
   <div class="app">
     <aside class="sidebar">

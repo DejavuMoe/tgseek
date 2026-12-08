@@ -1,15 +1,19 @@
 import type { Db } from "../client";
 import { AclRepo } from "./acl";
 import { ActionTokensRepo } from "./action-tokens";
+import { AdminAuthRepo, AdminSessionsRepo } from "./admin-auth";
+import { ChannelInstancesRepo, OwnerIdentitiesRepo, PairingCodesRepo } from "./channels";
+import { ConsolidationRunsRepo } from "./consolidation-runs";
 import { JobsRepo } from "./jobs";
+import { McpServersRepo } from "./mcp-servers";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
 import { PluginKvRepo } from "./plugin-kv";
-import { PluginConfigsRepo } from "./plugins";
+import { InstalledPluginsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
 import { SecretsRepo } from "./secrets";
 import { SettingsRepo } from "./settings";
-import { StickersRepo } from "./stickers";
+import { SkillsRepo } from "./skills";
 import { ChatSummariesRepo } from "./summaries";
 import { TaskStatesRepo } from "./task-states";
 import { UsageRepo } from "./usage";
@@ -17,19 +21,30 @@ import { VerificationsRepo } from "./verifications";
 
 export interface Repos {
   db: Db;
+  adminAuth: AdminAuthRepo;
+  adminSessions: AdminSessionsRepo;
+  channels: ChannelInstancesRepo;
+  owners: OwnerIdentitiesRepo;
+  pairingCodes: PairingCodesRepo;
   usage: UsageRepo;
+  /** `kv_settings` and `chat_configs`. */
   settings: SettingsRepo;
+  /** `providers`, `provider_models` and `model_slots`. */
   providers: ProvidersRepo;
+  /** `acl_rules` and `known_users`. */
   acl: AclRepo;
   messages: MessagesRepo;
   memories: MemoriesRepo;
+  summaries: ChatSummariesRepo;
+  consolidationRuns: ConsolidationRunsRepo;
   verifications: VerificationsRepo;
   jobs: JobsRepo;
-  stickers: StickersRepo;
-  secrets: SecretsRepo;
+  /** `task_states` and `task_runs`. */
   taskStates: TaskStatesRepo;
-  summaries: ChatSummariesRepo;
-  plugins: PluginConfigsRepo;
+  secrets: SecretsRepo;
+  skills: SkillsRepo;
+  mcpServers: McpServersRepo;
+  plugins: InstalledPluginsRepo;
   pluginKv: PluginKvRepo;
   actionTokens: ActionTokensRepo;
 }
@@ -37,19 +52,26 @@ export interface Repos {
 export function createRepos(db: Db): Repos {
   return {
     db,
+    adminAuth: new AdminAuthRepo(db),
+    adminSessions: new AdminSessionsRepo(db),
+    channels: new ChannelInstancesRepo(db),
+    owners: new OwnerIdentitiesRepo(db),
+    pairingCodes: new PairingCodesRepo(db),
     usage: new UsageRepo(db),
     settings: new SettingsRepo(db),
     providers: new ProvidersRepo(db),
     acl: new AclRepo(db),
     messages: new MessagesRepo(db),
     memories: new MemoriesRepo(db),
+    summaries: new ChatSummariesRepo(db),
+    consolidationRuns: new ConsolidationRunsRepo(db),
     verifications: new VerificationsRepo(db),
     jobs: new JobsRepo(db),
-    stickers: new StickersRepo(db),
-    secrets: new SecretsRepo(db),
     taskStates: new TaskStatesRepo(db),
-    summaries: new ChatSummariesRepo(db),
-    plugins: new PluginConfigsRepo(db),
+    secrets: new SecretsRepo(db),
+    skills: new SkillsRepo(db),
+    mcpServers: new McpServersRepo(db),
+    plugins: new InstalledPluginsRepo(db),
     pluginKv: new PluginKvRepo(db),
     actionTokens: new ActionTokensRepo(db),
   };

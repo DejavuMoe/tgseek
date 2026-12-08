@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { EncryptedSecret, SecretMetadata, SecretsRepo } from "../db/repo/secrets";
 import { log, registerSecret } from "../logger";
@@ -7,12 +7,19 @@ import type { PrivacyGuard } from "../privacy";
 export const SECRET_NAME_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 export type { SecretBinding, SecretMeta } from "../db/repo/secrets";
 
-const consumerId = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
+/**
+ * Who may read a secret. Every consumer names its kind:
+ * `channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>` or `tool:<name>`.
+ */
+export const SECRET_CONSUMER_KINDS = ["channel", "plugin", "mcp", "template", "tool"] as const;
+export type SecretConsumerKind = (typeof SECRET_CONSUMER_KINDS)[number];
+export const SECRET_CONSUMER_RE = /^(?:channel|plugin|mcp|template|tool):[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+export const channelConsumer = (instanceId: string): string => `channel:${instanceId}`;
 export const templateConsumer = (id: string): string => `template:${id}`;
 export const pluginConsumer = (pluginId: string): string => `plugin:${pluginId}`;
 export const toolConsumer = (name: string): string => `tool:${name}`;
 export const mcpConsumer = (id: string): string => `mcp:${id}`;
-const consumer = z.string().regex(/^(?:(?:template|plugin|tool|mcp):)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
+const consumer = z.string().regex(SECRET_CONSUMER_RE);
 const headerName = z.string().max(128).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/);
 const policySchema = z.strictObject({
   description: z.string().max(2_000).optional(),
@@ -31,7 +38,8 @@ export const secretWriteSchema = z.strictObject({
   name: z.string().regex(SECRET_NAME_RE),
   kind: z.string().trim().min(1).max(128).optional(),
   value: z.string().min(1).max(32_000).optional(),
-  allowedPlaybooks: z.array(z.union([z.literal("*"), consumer])).max(100).optional(),
+  /** `*` admits every template and nothing else. */
+  allowedConsumers: z.array(z.union([z.literal("*"), consumer])).max(100).optional(),
   description: policySchema.shape.description.nullable(),
   headerHint: policySchema.shape.headerHint.nullable(),
   bindings: policySchema.shape.bindings,
@@ -42,12 +50,11 @@ type SecretPolicy = z.output<typeof policySchema>;
 interface SecretTarget { url: string; header: string }
 interface ResolvedSecret { name: string; kind: string; value: string }
 
+/** Channels, plugins, MCP servers and tools must be listed by name; `*` only covers templates. */
 export function isSecretConsumerAllowed(allowed: readonly string[], consumer: string): boolean {
-  if (consumer.startsWith("template:")) {
-    const id = consumer.slice("template:".length);
-    return consumerId.test(id) && (allowed.includes(consumer) || allowed.includes(id) || allowed.includes("*"));
-  }
-  return /^(?:plugin|tool|mcp):/.test(consumer) && allowed.includes(consumer);
+  if (!SECRET_CONSUMER_RE.test(consumer)) return false;
+  if (allowed.includes(consumer)) return true;
+  return consumer.startsWith("template:") && allowed.includes("*");
 }
 
 export class SecretVaultError extends Error {
@@ -55,7 +62,8 @@ export class SecretVaultError extends Error {
 }
 
 export interface SecretsVaultOptions {
-  encryptionKey?: string;
+  /** The `vault` subkey derived from `<DATA_DIR>/.secret_key`. */
+  key?: Buffer;
   privacy?: Pick<PrivacyGuard, "add">;
   onSecretPlaintext?: (value: string) => void;
 }
@@ -69,33 +77,30 @@ function policyOf(policyJson: string | null): SecretPolicy {
   }
 }
 
-function metadata({ name, kind, allowedPlaybooks, updatedAt, policyJson }: EncryptedSecret): SecretMetadata {
+function metadata({ name, kind, allowedConsumers, updatedAt, policyJson }: EncryptedSecret): SecretMetadata {
   let policy: SecretPolicy = {};
   try { policy = policyOf(policyJson); } catch { /* A damaged row can still be listed or deleted. */ }
-  return { name, kind, allowedPlaybooks, updatedAt, ...policy };
+  return { name, kind, allowedConsumers, updatedAt, ...policy };
 }
 
-function aad({ name, kind, allowedPlaybooks, policyJson }: Pick<EncryptedSecret, "name" | "kind" | "allowedPlaybooks" | "policyJson">): Buffer {
-  return Buffer.from(policyJson === null ? `${name}:${kind}` : JSON.stringify([name, kind, allowedPlaybooks, policyJson]));
+function aad({ name, kind, allowedConsumers, policyJson }: Pick<EncryptedSecret, "name" | "kind" | "allowedConsumers" | "policyJson">): Buffer {
+  return Buffer.from(JSON.stringify([name, kind, allowedConsumers, policyJson]));
 }
 
 export class SecretsVault {
-  private readonly key: ArrayBuffer | undefined;
+  private readonly key: Buffer | undefined;
 
   constructor(private readonly repo: SecretsRepo, private readonly options: SecretsVaultOptions = {}) {
-    const { encryptionKey } = options;
-    if (encryptionKey) {
-      this.key = hkdfSync("sha256", encryptionKey, "tgseek-secrets-v1", "aes-256-gcm", 32);
-      registerSecret(encryptionKey);
-    }
+    if (options.key && options.key.length !== 32) throw new SecretVaultError("The vault key must be 32 bytes.");
+    this.key = options.key;
   }
 
   get configured(): boolean {
     return this.key !== undefined;
   }
 
-  private requireKey(): ArrayBuffer {
-    if (!this.key) throw new SecretVaultError("Configure SECRET_ENCRYPTION_KEY in .env to use the secrets vault.");
+  private requireKey(): Buffer {
+    if (!this.key) throw new SecretVaultError("The secrets vault has no key: the master key file was not loaded.");
     return this.key;
   }
 
@@ -112,7 +117,7 @@ export class SecretsVault {
     return metadata(this.repo.update(parsed.data.name, (existing) => this.seal(parsed.data, key, existing)));
   }
 
-  private seal(changes: z.output<typeof secretWriteSchema>, key: ArrayBuffer, existing: EncryptedSecret | null): EncryptedSecret {
+  private seal(changes: z.output<typeof secretWriteSchema>, key: Buffer, existing: EncryptedSecret | null): EncryptedSecret {
     const { name } = changes;
     const kind = changes.kind ?? existing?.kind;
     const previousValue = existing ? this.decrypt(existing, key) : undefined;
@@ -125,7 +130,7 @@ export class SecretsVault {
       bindings: changes.bindings ?? previous.bindings,
     });
     const secret = {
-      name, kind, allowedPlaybooks: changes.allowedPlaybooks ?? existing?.allowedPlaybooks ?? [],
+      name, kind, allowedConsumers: changes.allowedConsumers ?? existing?.allowedConsumers ?? [],
       updatedAt: Date.now(), policyJson: JSON.stringify(policy),
     };
     const iv = randomBytes(12);
@@ -141,7 +146,7 @@ export class SecretsVault {
     };
   }
 
-  private decrypt(secret: EncryptedSecret, key: ArrayBuffer): string {
+  private decrypt(secret: EncryptedSecret, key: Buffer): string {
     try {
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(secret.iv, "base64"), { authTagLength: 16 });
       decipher.setAAD(aad(secret));
@@ -150,6 +155,10 @@ export class SecretsVault {
     } catch {
       throw new SecretVaultError("Could not decrypt secret. Check the vault key and stored data.");
     }
+  }
+
+  resolveForChannel(name: string, instanceId: string, target?: SecretTarget): ResolvedSecret {
+    return this.resolve(name, channelConsumer(instanceId), target);
   }
 
   resolveForPlaybook(name: string, playbookId: string, target?: SecretTarget): ResolvedSecret {
@@ -172,13 +181,13 @@ export class SecretsVault {
     const key = this.requireKey();
     const secret = this.repo.get(name);
     if (!secret) throw new SecretVaultError("Secret not found.");
-    if (!isSecretConsumerAllowed(secret.allowedPlaybooks, consumer)) {
+    if (!isSecretConsumerAllowed(secret.allowedConsumers, consumer)) {
       throw new SecretVaultError("Secret is not allowed for this consumer.");
     }
     const { bindings } = policyOf(secret.policyJson);
     const origin = target && URL.parse(target.url)?.origin;
     if (bindings?.length && !bindings.some((binding) =>
-      (binding.consumer === consumer || templateConsumer(binding.consumer) === consumer) &&
+      binding.consumer === consumer &&
       target && binding.origin === origin &&
       (!binding.header || binding.header.toLowerCase() === target.header.toLowerCase()),
     )) {
@@ -201,7 +210,7 @@ export class SecretsVault {
     const secrets = this.repo.list();
     const key = this.key;
     if (!key) {
-      if (secrets.length) log.warn("Configure SECRET_ENCRYPTION_KEY in .env to preload stored secret redaction.");
+      if (secrets.length) log.warn("The secrets vault has no key; stored secrets are not preloaded for redaction.");
       return { loaded: 0, failed: secrets.length };
     }
     let loaded = 0;

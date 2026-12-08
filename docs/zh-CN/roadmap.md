@@ -69,6 +69,19 @@
 - [x] 管理后台：系统 → 扩展插件（状态、注册内容、JSON 配置），保险箱可授权给插件，插件提供的模板出现在自动化里
 - [x] 有测试的示例 `examples/plugins/chat-notes` 与中英文指南 [plugin-sdk.md](plugin-sdk.md)
 
+### v0.4.0 重构 — 里程碑 M1：核心与管理员认证（开发中）
+
+与 v0.3.x 完全不兼容（不沿用配置、数据库结构和 Telegram 代码）。见 [spec.md §0](spec.md#0-v040-核心里程碑-m1)。
+
+- [x] 环境变量精简为五个（`TZ`、`ADMIN_WEB_BIND`、`ADMIN_WEB_PORT`、`ADMIN_WEB_TRUST_PROXY_BIND`、内部使用的 `DATA_DIR`）；Web 管理后台始终开启；运行设置在后台里修改
+- [x] 移除 `grammy` / `@grammyjs/auto-retry`；删除 `src/bot/` 和 `channel-telegram` 插件；新增与平台无关的 `ActionPort` 和 `InboundPipeline`
+- [x] 自动生成主密钥文件 `<DATA_DIR>/.secret_key`（`0600`、HKDF-SHA256 子密钥、已有加密数据而密钥缺失时拒绝启动）
+- [x] 全新的 `v1` 结构，保存在 `tgseek.sqlite`（ID 为 TEXT，`scope_key` = `<instanceId>:<chat|channel|dm>:<chatId>`），配套类型化仓库
+- [x] 首次启动的一次性令牌、强制设置（`403 ADMIN_SETUP_REQUIRED`）、用户名 + 密码、纯 TypeScript 的 TOTP 与恢复码、`--reset-admin`、`GET /api/healthz`
+- [x] 用一次性配对码按通道实例绑定主人
+- [x] 单元与集成测试、真实进程启动测试，以及覆盖零配置首次启动的容器冒烟测试
+- [ ] 后续里程碑：通道插件（首先是 Telegram）和创建通道实例的后台页面；改写 `spec.md`、`manual-test.md` 中仍属于 v0.3 时代的章节
+
 ### 文档与 AI-Native 工程规范
 - [x] 根目录统一 `AGENTS.md` + `CLAUDE.md` 索引
 - [x] 中英文双语文档结构（默认英文在根目录与 `docs/`，简体中文在 `README.zh-CN.md` 与 `docs/zh-CN/`）

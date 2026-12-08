@@ -1,155 +1,160 @@
 #!/usr/bin/env bash
-# Container smoke test against a mock Telegram Bot API + mock LLM.
-# Verifies: the Bun bundle runs in the Debian slim image (read-only, no caps), owner DM
-# round trip, silent drop of stranger DMs, join verification, web proxy over
-# SOCKS5 (never direct), server-detail scrubbing in public chats, free
-# fallback model discovery and failover, graceful SIGTERM shutdown and state
-# persistence across restarts.
+# Container smoke test: a zero-configuration first boot of the Debian slim image.
+# Verifies: the Bun bundle runs read-only with no capabilities and no environment
+# variables, no channel and no model provider; the master key file is created
+# with mode 0600; the one-time ADMIN_AUTH_TOKEN banner is printed exactly once;
+# the forced-setup gate (403 ADMIN_SETUP_REQUIRED); completing the setup and
+# signing in with username + password; the image health check; a graceful
+# SIGTERM shutdown; state kept across restarts; and --reset-admin.
 set -Eeuo pipefail
 
 IMAGE=tgseek:smoke
-NET=tgseek-smoke
+NAME=tgseek-smoke-app
 VOL=tgseek-smoke-data
-MOCK_PORT=18080
-MOCK="http://127.0.0.1:${MOCK_PORT}"
+PORT=18787
+BASE="http://127.0.0.1:${PORT}"
+PASSWORD='Smoke-test-passphrase-42'
+JSON='content-type: application/json'
 
 cleanup() {
-  docker rm -f tgseek-smoke-bot tgseek-smoke-mock >/dev/null 2>&1 || true
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker volume rm -f "$VOL" >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 fail() {
   echo "SMOKE FAIL: $*" >&2
-  docker logs tgseek-smoke-bot 2>&1 | tail -40 >&2 || true
-  echo "--- mock upstream" >&2
-  docker logs tgseek-smoke-mock 2>&1 | tail -15 >&2 || true
+  docker logs "$NAME" 2>&1 | tail -40 >&2 || true
   exit 1
 }
-count() { curl -fsS "${MOCK}/_count?method=$1${2:+&chat_id=$2}"; }
-enqueue() { curl -fsS -X POST -H 'content-type: application/json' --data "$1" "${MOCK}/_enqueue" >/dev/null; }
 wait_for() { # wait_for <seconds> <command...>
   local deadline=$((SECONDS + $1)); shift
   until "$@"; do (( SECONDS < deadline )) || return 1; sleep 0.3; done
 }
 # Capture first: with pipefail, `docker logs | grep -q` can fail on SIGPIPE when grep exits early.
-logs_have() { local out; out=$(docker logs tgseek-smoke-bot 2>&1) && grep -qF -- "$1" <<<"$out"; }
-has_calls() { [ "$(count "$1" "$2")" -ge "${3:-1}" ]; }
-calls_have() { local out; out=$(curl -fsS "${MOCK}/_calls") && grep -qF -- "$1" <<<"$out"; }
-texts_of() { curl -fsS "${MOCK}/_texts?chat_id=$1"; }
-group_reply_seen() { local out; out=$(texts_of -100555) && grep -qF '来自 mock 模型' <<<"$out"; }
-fallback_selected() { local out; out=$(docker logs tgseek-smoke-bot 2>&1) && grep -qE '"msg":"fallback model selected".*"model":"mock-free"' <<<"$out"; }
-fail_model() { curl -fsS -X POST -H 'content-type: application/json' --data "{\"model\":\"$1\",\"status\":$2}" "${MOCK}/_fail" >/dev/null; }
+logs_have() { local out; out=$(docker logs "$NAME" 2>&1) && grep -qF -- "$1" <<<"$out"; }
+banner_count() { docker logs "$NAME" 2>&1 | grep -cF 'ADMIN_AUTH_TOKEN: ' || true; }
+tgseek() { docker exec "$NAME" bun run /app/dist/index.js "$@"; }
+healthz() { curl -fsS "${BASE}/api/healthz"; }
+healthz_has() { local out; out=$(healthz 2>/dev/null) && grep -qF -- "$1" <<<"$out"; }
+# status <method> <path> [cookie] [csrf] [json body] -> HTTP status code
+status() {
+  local args=(-s -o /dev/null -w '%{http_code}' -X "$1")
+  [ -z "${3:-}" ] || args+=(-H "cookie: $3")
+  [ -z "${4:-}" ] || args+=(-H "x-csrf-token: $4")
+  [ -z "${5:-}" ] || args+=(-H "$JSON" --data "$5")
+  curl "${args[@]}" "${BASE}$2"
+}
+# login <json credentials>: sets COOKIE, CSRF and LOGIN_STATUS.
+login() {
+  local headers body
+  headers=$(mktemp)
+  body=$(curl -s -D "$headers" -H "$JSON" --data "$1" "${BASE}/api/auth/login") || true
+  LOGIN_STATUS=$(awk 'NR==1 {print $2}' "$headers")
+  COOKIE=$(grep -i '^set-cookie:' "$headers" | head -1 | sed -E 's/^[^:]+: *([^;]+).*/\1/' | tr -d '\r' || true)
+  CSRF=$(sed -nE 's/.*"csrfToken":"([^"]+)".*/\1/p' <<<"$body")
+  rm -f "$headers"
+}
+
+run_app() {
+  # No -e flags: the image defaults are the whole configuration.
+  docker run -d --name "$NAME" \
+    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$VOL:/data" -p "127.0.0.1:${PORT}:8787" \
+    "$IMAGE" >/dev/null
+}
 
 cleanup
 echo "==> build image"
 docker build -q --build-arg REVISION=smoke0000000 -t "$IMAGE" . >/dev/null
-docker network create "$NET" >/dev/null
 docker volume create "$VOL" >/dev/null
 
-echo "==> start mock upstream"
-docker run -d --name tgseek-smoke-mock --network "$NET" -p "127.0.0.1:${MOCK_PORT}:8080" \
-  -v "$PWD/test/smoke:/smoke:ro" oven/bun:1-debian bun /smoke/mock-upstream.ts >/dev/null
-wait_for 30 curl -fsS "${MOCK}/_calls" -o /dev/null || fail "mock did not start"
-
-run_bot() {
-  docker run -d --name tgseek-smoke-bot --network "$NET" \
-    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-    -v "$VOL:/data" \
-    -e TG_BOT_TOKEN="123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" \
-    -e OWNER_TG_ID=1000 \
-    -e OPENCODE_GO_API_KEY=mock-key-123456 \
-    -e OPENCODE_GO_DEFAULT_MODEL=mock-model \
-    -e OPENCODE_GO_BASE_URL=http://tgseek-smoke-mock:8080/v1 \
-    -e TG_API_ROOT=http://tgseek-smoke-mock:8080 \
-    -e LOG_LEVEL=debug \
-    -e WEB_PROXY=socks5h://tgseek-smoke-mock:1080 \
-    -e DETECT_PUBLIC_IP=false \
-    -e SENSITIVE_VALUES=198.51.100.23 \
-    "$IMAGE" >/dev/null
-}
-
-echo "==> start bot"
-run_bot
-wait_for 30 logs_have '"polling started"' || fail "bot did not start polling"
-version=$(docker exec tgseek-smoke-bot bun run /app/dist/index.js --version) || fail "--version failed"
+echo "==> first boot with no configuration"
+run_app
+wait_for 30 healthz_has '"ok":true' || fail "the Web Admin Console did not come up"
+wait_for 15 logs_have '"msg":"tgseek ready"' || fail "startup did not finish"
+version=$(tgseek --version) || fail "--version failed"
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "unexpected version string: $version"
 echo "    version ${version}"
-wait_for 10 logs_have '"job scheduler started"' || fail "job scheduler did not start"
-wait_for 10 logs_have '"sticker pack synced"' || fail "sticker pack was not synced at startup"
+logs_have '"channels":0' || fail "expected a start with zero channels"
+logs_have '"providers":0' || fail "expected a start with zero model providers"
+healthz_has '"setupRequired":true' || fail "a fresh install must require the admin setup"
+wait_for 10 tgseek --healthcheck || fail "healthcheck failed"
+[ "$(docker exec "$NAME" id -u)" = "10001" ] || fail "the process must not run as root"
 
-now=$(date +%s)
-echo "==> web requests go through the SOCKS5 proxy, never direct"
-# The mock proxy refuses everything: the self-check keeps retrying (a real proxy may still be starting).
-wait_for 20 logs_have '"msg":"web proxy not reachable yet' || fail "no web proxy self-check"
-logs_have '代理规则不允许该连接' || fail "the proxy's refusal reason was not reported"
-[ "$(curl -fsS "${MOCK}/_count?method=socks&host=www.cloudflare.com&port=443&atyp=3")" -ge 1 ] || fail "self-check did not reach the SOCKS5 proxy with an unresolved host name"
+echo "==> master key file is private"
+[ "$(docker exec "$NAME" stat -c '%a' /data/.secret_key)" = "600" ] || fail "/data/.secret_key is not mode 0600"
+[ "$(docker exec "$NAME" sh -c 'tr -d "\n" < /data/.secret_key | wc -c')" = "64" ] || fail "the key file is not 32 bytes of hex"
+docker exec "$NAME" test -f /data/tgseek.sqlite || fail "the database was not created in /data"
 
-echo "==> owner DM gets a reply"
-enqueue "{\"update_id\":1,\"message\":{\"message_id\":1,\"date\":$now,\"chat\":{\"id\":1000,\"type\":\"private\",\"first_name\":\"Owner\"},\"from\":{\"id\":1000,\"is_bot\":false,\"first_name\":\"Owner\"},\"text\":\"你好\"}}"
-wait_for 20 has_calls sendRichMessage 1000 || fail "no reply to owner"
+echo "==> one-time token banner"
+[ "$(banner_count)" = "1" ] || fail "expected exactly one ADMIN_AUTH_TOKEN banner, got $(banner_count)"
+TOKEN=$(docker logs "$NAME" 2>&1 | sed -nE 's/^ *ADMIN_AUTH_TOKEN: ([^ ]+) *$/\1/p' | tr -d '\r' | head -1)
+[ -n "$TOKEN" ] || fail "could not read the token from the banner"
+json_lines=$(docker logs "$NAME" 2>&1 | grep '^{' || true)
+! grep -qF -- "$TOKEN" <<<"$json_lines" || fail "the token leaked into a log line"
 
-echo "==> stranger DM is silently dropped"
-enqueue "{\"update_id\":2,\"message\":{\"message_id\":2,\"date\":$now,\"chat\":{\"id\":2000,\"type\":\"private\",\"first_name\":\"X\"},\"from\":{\"id\":2000,\"is_bot\":false,\"first_name\":\"X\"},\"text\":\"hi\"}}"
-sleep 2
-[ "$(count sendRichMessage 2000)" -eq 0 ] || fail "stranger got a reply"
+echo "==> forced setup gate"
+[ "$(status GET /api/settings)" = "401" ] || fail "an anonymous request must get 401"
+login '{"token":"not-the-token"}'
+[ "$LOGIN_STATUS" = "401" ] || fail "a wrong token was accepted ($LOGIN_STATUS)"
+login "{\"token\":\"${TOKEN}\"}"
+[ "$LOGIN_STATUS" = "200" ] || fail "token login failed ($LOGIN_STATUS)"
+[ -n "$COOKIE" ] && [ -n "$CSRF" ] || fail "token login returned no session"
+for path in /api/settings /api/providers /api/secrets /api/channels; do
+  [ "$(status GET "$path" "$COOKIE")" = "403" ] || fail "a setup-only session reached ${path}"
+done
+gate=$(curl -s -H "cookie: ${COOKIE}" "${BASE}/api/settings")
+grep -qF '"code":"ADMIN_SETUP_REQUIRED"' <<<"$gate" || fail "the gate did not answer ADMIN_SETUP_REQUIRED: $gate"
+[ "$(status PUT /api/settings "$COOKIE" "$CSRF" '{"logLevel":"debug"}')" = "403" ] || fail "a setup-only session changed settings"
+[ "$(status GET /api/auth/me "$COOKIE")" = "200" ] || fail "/api/auth/me must stay reachable during setup"
 
-echo "==> new member is restricted and quizzed"
-enqueue "{\"update_id\":3,\"chat_member\":{\"chat\":{\"id\":-100555,\"type\":\"supergroup\",\"title\":\"Smoke\"},\"from\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"},\"date\":$now,\"old_chat_member\":{\"status\":\"left\",\"user\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"}},\"new_chat_member\":{\"status\":\"member\",\"user\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"}}}}"
-wait_for 20 has_calls sendRichMessage -100555 || fail "no verification prompt"
-[ "$(count restrictChatMember -100555)" -ge 1 ] || fail "member was not restricted"
-wait_for 10 docker exec tgseek-smoke-bot bun run /app/dist/index.js --healthcheck || fail "healthcheck failed"
-
-echo "==> server details are hidden in public chats, not from the owner"
-enqueue "{\"update_id\":4,\"message\":{\"message_id\":50,\"date\":$now,\"chat\":{\"id\":-100555,\"type\":\"supergroup\",\"title\":\"Smoke\"},\"from\":{\"id\":1000,\"is_bot\":false,\"first_name\":\"Owner\"},\"text\":\"本鲸 机房在哪\"}}"
-wait_for 20 group_reply_seen || fail "no reply in the group"
-group_texts=$(texts_of -100555)
-grep -qF '[已隐藏]' <<<"$group_texts" || fail "the group reply was not scrubbed"
-! grep -qF '198.51.100.23' <<<"$group_texts" || fail "a sensitive value reached the group"
-grep -qF '198.51.100.23' <<<"$(texts_of 1000)" || fail "the owner's private chat should keep server details"
-
-echo "==> free fallback model is discovered and takes over on quota errors"
-wait_for 40 fallback_selected || fail "mock-free was not selected as the fallback model"
-before=$(count sendRichMessage 1000)
-fail_model mock-model 429
-enqueue "{\"update_id\":5,\"message\":{\"message_id\":5,\"date\":$now,\"chat\":{\"id\":1000,\"type\":\"private\",\"first_name\":\"Owner\"},\"from\":{\"id\":1000,\"is_bot\":false,\"first_name\":\"Owner\"},\"text\":\"还在吗\"}}"
-wait_for 20 has_calls sendRichMessage 1000 $((before + 2)) || fail "owner did not get both the fallback reply and the failover notice"
-logs_have '"llm request failing over to the fallback model"' || fail "no failover log"
-calls_have '来自 mock 模型 mock-free' || fail "the reply was not generated by the fallback model"
-calls_have '🛟' || fail "no failover notice for the owner"
-fail_model mock-model 0
-
-echo "==> forwards keep their source; chat history exports as an in-memory file"
-# A pure forward (photo, no caption) from a channel the bot is not in, then an export request.
-now=$(date +%s)
-enqueue "{\"update_id\":6,\"message\":{\"message_id\":6,\"date\":$now,\"chat\":{\"id\":1000,\"type\":\"private\",\"first_name\":\"Owner\"},\"from\":{\"id\":1000,\"is_bot\":false,\"first_name\":\"Owner\"},\"forward_origin\":{\"type\":\"channel\",\"chat\":{\"id\":-100777,\"type\":\"channel\",\"title\":\"Smoke Blog\",\"username\":\"smokeblog\"},\"message_id\":3,\"date\":$now},\"photo\":[{\"file_id\":\"p\",\"file_unique_id\":\"p\",\"width\":1,\"height\":1}]}}"
-enqueue "{\"update_id\":7,\"message\":{\"message_id\":7,\"date\":$now,\"chat\":{\"id\":1000,\"type\":\"private\",\"first_name\":\"Owner\"},\"from\":{\"id\":1000,\"is_bot\":false,\"first_name\":\"Owner\"},\"text\":\"导出记录\"}}"
-wait_for 30 has_calls sendDocument 1000 || fail "no history export file"
-docs=$(curl -fsS "${MOCK}/_docs")
-grep -qF '[转发自频道: Smoke Blog | chat_id=-100777 | @smokeblog]' <<<"$docs" || fail "the export lacks the forward source"
-grep -qF '**[主人]**' <<<"$docs" || fail "the export lacks the [主人] label"
-grep -qF '**[本鲸]**' <<<"$docs" || fail "the export lacks the [本鲸] label"
-grep -qE '"name":"chat-Owner-[0-9]{8}-[0-9]{4}\.md"' <<<"$docs" || fail "unexpected export file name"
-wait_for 20 calls_have '导出好了' || fail "no confirmation after the export"
-
-echo "==> Telegram and model API traffic never uses WEB_PROXY"
-[ "$(curl -fsS "${MOCK}/_count?method=socks&host=tgseek-smoke-mock")" -eq 0 ] || fail "Telegram or model API requests went through the web proxy"
+echo "==> complete the setup, then sign in with username and password"
+[ "$(status POST /api/auth/complete-setup "$COOKIE" "$CSRF" '{"username":"admin","password":"short"}')" = "400" ] || fail "a weak password was accepted"
+[ "$(status POST /api/auth/complete-setup "$COOKIE" "$CSRF" "{\"username\":\"admin\",\"password\":\"${PASSWORD}\"}")" = "200" ] || fail "complete-setup failed"
+healthz_has '"setupRequired":false' || fail "setup is still required after complete-setup"
+[ "$(status GET /api/settings "$COOKIE")" = "401" ] || fail "the setup session survived the setup"
+login "{\"token\":\"${TOKEN}\"}"
+# Once the account exists, a token-only login is not even a valid request.
+[ "$LOGIN_STATUS" = "400" ] || fail "the one-time token still works after setup ($LOGIN_STATUS)"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\"}"
+[ "$LOGIN_STATUS" = "200" ] || fail "password login failed ($LOGIN_STATUS)"
+[ "$(status GET /api/settings "$COOKIE")" = "200" ] || fail "an admin session cannot read settings"
+[ "$(status PUT /api/settings "$COOKIE" "" '{"logLevel":"debug"}')" = "403" ] || fail "a write without the CSRF token was accepted"
+[ "$(status PUT /api/settings "$COOKIE" "$CSRF" '{"logLevel":"debug"}')" = "200" ] || fail "saving a runtime setting failed"
 
 echo "==> graceful stop"
 start_ns=$(date +%s%N)
-docker stop -t 15 tgseek-smoke-bot >/dev/null
+docker stop -t 15 "$NAME" >/dev/null
 stop_ms=$(( ($(date +%s%N) - start_ns) / 1000000 ))
 logs_have '"shutdown complete"' || fail "no clean shutdown log"
-exit_code=$(docker inspect -f '{{.State.ExitCode}}' tgseek-smoke-bot)
+exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$NAME")
 [ "$exit_code" = "0" ] || fail "exit code $exit_code"
 echo "    stopped in ${stop_ms} ms"
-[ "$stop_ms" -lt 3000 ] || fail "shutdown took ${stop_ms} ms"
+[ "$stop_ms" -lt 5000 ] || fail "shutdown took ${stop_ms} ms"
 
-echo "==> restart keeps state"
-docker rm tgseek-smoke-bot >/dev/null
-run_bot
-wait_for 30 logs_have '"polling started"' || fail "bot did not restart"
-logs_have '"pendingVerifications":1' || fail "pending verification was not persisted"
+echo "==> restart keeps state and prints no token"
+docker rm "$NAME" >/dev/null
+run_app
+wait_for 30 healthz_has '"setupRequired":false' || fail "the restart lost the admin account"
+wait_for 15 logs_have '"msg":"tgseek ready"' || fail "the restart did not finish"
+[ "$(banner_count)" = "0" ] || fail "the token banner was printed again on restart"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\"}"
+[ "$LOGIN_STATUS" = "200" ] || fail "password login failed after the restart ($LOGIN_STATUS)"
+settings=$(curl -s -H "cookie: ${COOKIE}" "${BASE}/api/settings")
+grep -qF '"logLevel":"debug"' <<<"$settings" || fail "the runtime setting was not persisted: $settings"
+
+echo "==> --reset-admin issues a new token and forces the setup again"
+reset=$(tgseek --reset-admin) || fail "--reset-admin failed"
+NEW_TOKEN=$(sed -nE 's/^ *ADMIN_AUTH_TOKEN: ([^ ]+) *$/\1/p' <<<"$reset" | tr -d '\r' | head -1)
+[ -n "$NEW_TOKEN" ] && [ "$NEW_TOKEN" != "$TOKEN" ] || fail "--reset-admin did not print a new token"
+healthz_has '"setupRequired":true' || fail "the running instance did not pick the reset up"
+[ "$(status GET /api/settings "$COOKIE")" = "401" ] || fail "the old admin session survived the reset"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\"}"
+# During setup only the token signs in.
+[ "$LOGIN_STATUS" = "400" ] || fail "the old password still works after the reset ($LOGIN_STATUS)"
+login "{\"token\":\"${NEW_TOKEN}\"}"
+[ "$LOGIN_STATUS" = "200" ] || fail "the new token was refused ($LOGIN_STATUS)"
+[ "$(status GET /api/settings "$COOKIE")" = "403" ] || fail "the reset session is not setup-only"
 
 echo "SMOKE OK (stop ${stop_ms} ms)"

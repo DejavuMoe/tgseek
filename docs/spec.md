@@ -11,6 +11,57 @@ English | [简体中文](zh-CN/spec.md)
 
 ---
 
+## 0. v0.4.0 Core (Milestone M1)
+
+v0.4.0 is a clean break from v0.3.x: no configuration, database or Telegram-specific code is carried over. This section is the canonical description of the M1 core. **Where sections 1–11 below still mention Telegram, grammY, `.env` settings, schema `v11`, `bot.sqlite`, the heartbeat file or a Distroless single binary, this section takes precedence**; those sections are rewritten as the remaining v0.4.0 milestones land.
+
+### 0.1 Configuration
+
+- The process reads five environment variables and nothing else: `TZ` (`Asia/Shanghai`), `ADMIN_WEB_BIND` (`0.0.0.0`), `ADMIN_WEB_PORT` (`8787`), `ADMIN_WEB_TRUST_PROXY_BIND` (`true`) and the internal `DATA_DIR` (`/data`). An empty environment is a complete configuration.
+- Everything else is a runtime setting in `kv_settings`, edited in the Web Admin Console (`src/settings.ts`): rate limits, web proxy, direct web access, sensitive values, public IP detection, log level, dangerous-plugin switch.
+- Production dependencies: `zod`, `croner`, `cordis`.
+- The service starts with zero channels and zero model providers. The Web Admin Console listens before anything that needs the network.
+
+### 0.2 Master Key File (`src/secrets/keyfile.ts`)
+
+- `<DATA_DIR>/.secret_key`: 32 random bytes as hex, created on the first start with mode `0600` through a temporary file and an atomic rename.
+- Later starts read it; if `(mode & 0o077) !== 0` the file is chmod-ed back to `0600` and a warning is logged.
+- Subkeys are derived with HKDF-SHA256 (`tgseek:vault`, `tgseek:totp`, `tgseek:session`), so no key is used for two purposes.
+- **Fail closed**: when encrypted rows exist (vault secrets or an admin TOTP secret) and the key file is missing, malformed or does not match the stored key check, startup stops with `KeyfileError`. A new key is never generated over existing data.
+- Vault secrets name their consumers: `channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>`, `tool:<name>`. The `*` wildcard covers templates only.
+
+### 0.3 Schema `v1` (`src/db/migrations.ts`)
+
+- One migration, `V1_INIT`, creates the whole schema in `<DATA_DIR>/tgseek.sqlite` (WAL). `LATEST_SCHEMA_VERSION = 1`; a database written by a newer binary is refused untouched. v0.3.x databases are not migrated.
+- Tables: `channel_instances`, `owner_identities`, `pairing_codes`, `admin_auth`, `admin_sessions`, `chat_configs`, `messages`, `chat_summaries`, `memories`, `consolidation_runs`, `acl_rules`, `known_users`, `pending_verifications`, `action_tokens`, `scheduled_jobs`, `task_states`, `task_runs`, `providers`, `provider_models`, `model_slots`, `usage_events`, `secrets`, `installed_plugins`, `plugin_kv`, `skills`, `mcp_servers`, `kv_settings`.
+- Every id is TEXT. A conversation is a `scope_key`: `<instanceId>:<chat|channel|dm>:<chatId>`, or `global` for owner-wide memory. Users are known per platform, and ownership and ACL rules are bound to a channel instance, so the same user id on another instance is a different person.
+
+### 0.4 Admin Authentication (`src/web-admin/auth.ts`, `totp.ts`)
+
+- **First boot**: a random one-time token is stored as a hash and printed once to stdout in a banner (`ADMIN_AUTH_TOKEN: <token>`), outside the JSON logger. Restarts print nothing.
+- `POST /api/auth/login` with `{ token }` opens a 30-minute `setup_only` session. Such a session reaches only `/api/healthz`, `/api/auth/me`, `/api/auth/logout`, `/api/auth/totp/init` and `/api/auth/complete-setup`; every other route answers `403 { "error": "ADMIN_SETUP_REQUIRED", "code": "ADMIN_SETUP_REQUIRED" }`.
+- `POST /api/auth/complete-setup` sets the username and password (at least 10 characters, hashed with `Bun.password`), optionally confirms a TOTP secret, invalidates the token and every setup session, and returns an `admin` session.
+- Afterwards sign-in is username + password, plus a TOTP code or a one-time recovery code when two-step sign-in is on. TOTP is RFC 6238 (HMAC-SHA1, 6 digits, 30-second steps, one step of drift) in pure TypeScript; an accepted step cannot be replayed. Eight recovery codes are stored as hashes; the TOTP secret is sealed with the `totp` subkey.
+- `POST /api/auth/password`, `/api/auth/totp/enable` and `/api/auth/totp/disable` manage the account. Sessions use `HttpOnly; SameSite=Strict` cookies signed with the `session` subkey, a CSRF token on every write, and a 5-failure / 15-minute lockout per client address.
+- `GET /api/healthz` needs no session and returns `{ ok: true, version, setupRequired }`.
+
+### 0.5 Command Line (`src/index.ts`, `src/bootstrap.ts`)
+
+| Flag | Behaviour |
+| --- | --- |
+| `--version` | Prints `vX.Y.Z (<revision>)`; touches nothing. |
+| `--healthcheck` | Exit `0` when `http://127.0.0.1:<ADMIN_WEB_PORT>/api/healthz` answers `ok` (the bind address is used when it is a specific one). |
+| `--reset-admin` | Replaces the admin account with a new one-time token (printed once), signs every session out and forces the setup again. Other data is kept. |
+
+### 0.6 Channels, Owners and the Inbound Pipeline
+
+- The core holds no platform code. A platform is a `ChannelAdapter` registered in `ChannelRegistry`; the core `ActionPort` (`src/channels/action-port.ts`) sends, chunks, falls back from rich to plain text, scrubs server details and records outgoing messages. An ability a channel lacks is a `ChannelUnsupportedError`, never a crash.
+- `InboundPipeline` (`src/agent/inbound.ts`) receives every channel's events: the inbound gate, archiving, wake decision, rate limits, turn scheduling, member events and button presses.
+- **Inbound gate**: a direct message from a caller without `chat` is dropped before anything is stored or sent to a model.
+- **Owners** are rows in `owner_identities`, bound to one channel instance by redeeming a one-time pairing code (`XXXX-XXXX`, 10 minutes, 5 failed attempts per sender per 15 minutes) that the Web Admin Console issues. The pairing message itself is never archived.
+
+---
+
 ## 1. Overview & Design Principles
 
 ### 1.1 Product Positioning
@@ -72,7 +123,7 @@ Development dependencies are limited to `typescript` and `@types/bun`. HTTP, SQL
 | `src/agent/` | Platform-agnostic conversation core (`conversation.ts`: wake decision, rate limiting, per-chat turn scheduler, prompt assembly, tool loop) and persona definitions (`persona.ts`). |
 | `src/channels/` | Platform-independent abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`, `TelegramChannelPort`, cross-platform renderer) and scoped keys (`src/scope.ts`). |
 | `src/bot/` | Telegram runtime integration: grammY handlers, callback router (`callback.ts`), HTML sanitizer/chunker (`format.ts`), in-memory image fetcher (`media.ts`), sticker sync. |
-| `src/format/` | Zero-dependency GFM-subset Markdown AST parser (`markdown-ast.ts`), CJK display-width 3-tier adaptive tables (`table.ts`), Telegram HTML compiler (`telegram-renderer.ts`), `DraftStreamer` (`draft.ts`), `ActionTokenStore` (`action-tokens.ts`). |
+| `src/format/` | Zero-dependency GFM-subset Markdown AST parser (`markdown-ast.ts`), CJK display-width 3-tier adaptive tables (`table.ts`), Telegram HTML compiler (`renderer.ts`), `DraftStreamer` (`draft.ts`), `ActionTokenStore` (`action-tokens.ts`). |
 | `src/llm/` | Multi-protocol adapters (`openai`, `openai-responses`, `anthropic`, `gemini`), 10 provider presets (`presets.ts`) with `modelSupportsVision()`, 2-step connectivity probes, 3-backup free fallback chain, usage recorder. |
 | `src/db/` | `bun:sqlite` WAL bootstrap, additive migrations `v1`–`v11` (`migrations.ts`), and typed repositories (`src/db/repo/*`). |
 | `src/memory/` | L1 `RollingSummaryService` (`summaries.ts`) and L2 `consolidateMemories` (`consolidator.ts`). |

@@ -9,7 +9,7 @@
 
   /**
    * Cleans up what a conversation left behind after the bot was removed from it.
-   * The server re-checks membership with Telegram and refuses (409) while the bot is still inside.
+   * The server re-checks membership with the platform and refuses (409) while the bot is still inside.
    */
   let { chat, rules = [], onclose, onpurged }: {
     chat: Chat; rules?: AclRule[]; onclose: () => void;
@@ -18,7 +18,7 @@
   } = $props();
 
   type Key = "memories" | "summaries" | "history" | "acl" | "deleteJobs" | "removeChat";
-  const expected = String(chat.chatId);
+  const expected = chat.chatId;
 
   let picked = $state<Record<Key, boolean>>({ memories: true, summaries: true, history: true, acl: false, deleteJobs: false, removeChat: false });
   let confirmText = $state("");
@@ -30,10 +30,10 @@
   let stats = $state<ScopeStats | null>(null);
   let jobs = $state<Job[] | null>(null);
   api<{ scopes: ScopeStats[] }>("memories/scopes")
-    .then((data) => { stats = data.scopes.find((item) => item.scopeKey === chat.scopeKey) ?? { scopeKey: chat.scopeKey ?? "", active: 0, expired: 0, pinned: 0, unreviewed: 0, summaryThreads: [] }; })
+    .then((data) => { stats = data.scopes.find((item) => item.scopeKey === chat.scopeKey) ?? { scopeKey: chat.scopeKey, active: 0, expired: 0, pinned: 0, unreviewed: 0, summaryThreads: [] }; })
     .catch(() => {});
   api<{ jobs: Job[] }>("jobs")
-    .then((data) => { jobs = data.jobs.filter((job) => job.scopeKey === chat.scopeKey || job.targetChatId === chat.chatId); })
+    .then((data) => { jobs = data.jobs.filter((job) => job.scopeKey === chat.scopeKey || job.params?.sourceScopeKey === chat.scopeKey); })
     .catch(() => {});
 
   const count = (n: number | undefined, unit: string) => (n === undefined ? "" : n + " " + unit);
@@ -59,7 +59,7 @@
     busy = true;
     error = null;
     try {
-      result = await api<PurgeResult>("chats/" + expected + "/purge", "POST", { confirmChatId: expected, ...picked });
+      result = await api<PurgeResult>("chats/" + enc(chat.scopeKey) + "/purge", "POST", { confirmChatId: expected, ...picked });
     } catch (err) {
       error = { text: errorText(err), code: err instanceof ApiError && typeof err.data.code === "string" ? err.data.code : "" };
     } finally {
@@ -90,7 +90,7 @@
   {:else}
     <form id="purge-form" class="form" onsubmit={purge}>
       <Notice tone="warn">
-        <span><strong>删除后无法恢复。</strong>只有机器人确实已经离开这个会话时才能清理，服务器会向 Telegram 再确认一次。</span>
+        <span><strong>删除后无法恢复。</strong>只有机器人确实已经离开这个会话时才能清理，服务器会向所在平台再确认一次。</span>
       </Notice>
       <Field label="要清理的内容" group hint="没勾选的内容原样保留。">
         <div class="check-list">
@@ -112,7 +112,7 @@
           <span class="stack">
             <span>{error.text}</span>
             {#if error.code === "CHAT_STILL_MEMBER"}
-              <span>先把机器人移出这个会话。如果它已经离开，可能是 Telegram 暂时无法确认，稍后再试。</span>
+              <span>先把机器人移出这个会话。如果它已经离开，可能是平台暂时无法确认，稍后再试。</span>
             {:else if error.code === "CHAT_HAS_JOBS"}
               <span>勾选“关联定时任务”一并删除，或者先到“自动化”里暂停或处理这些任务。</span>
             {/if}

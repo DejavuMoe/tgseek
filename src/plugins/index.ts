@@ -7,16 +7,6 @@ import type { AnyExtensionPlugin } from "../sdk/types";
 import { BUILTIN_PLUGINS } from "./builtin";
 
 export { BUILTIN_PLUGINS } from "./builtin";
-export {
-  channelTelegram,
-  pipelineSlot,
-  TelegramChannelAdapter,
-  TelegramChannelConfig,
-  toInboundMessage,
-  type TelegramRuntime,
-} from "./channel-telegram";
-export { webAdminPlugin, type WebAdminRuntime } from "./web-admin";
-
 export function createPluginManager(
   ctx: Context,
   log?: Logger,
@@ -28,13 +18,5 @@ export function createPluginManager(
 }
 
 export function initialPluginSettings(def: AnyPluginDefinition, rows: ReadonlyMap<string, { enabled: boolean; config: Record<string, unknown> }>) {
-  const saved = rows.get(def.id);
-  if (saved) return saved;
-  const legacy = rows.get("playbooks-builtin");
-  const template = ["github-watch", "http-json-watch"].includes(def.id) ? def.templateIds?.[0] : undefined;
-  const excluded = legacy?.config.disabled;
-  const enabled = legacy && template
-    ? legacy.enabled && !(Array.isArray(excluded) && excluded.includes(template))
-    : def.defaultEnabled;
-  return { enabled, config: {} };
+  return rows.get(def.id) ?? { enabled: def.defaultEnabled, config: {} };
 }

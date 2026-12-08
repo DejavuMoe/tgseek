@@ -6,16 +6,18 @@ export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
 export interface Memory {
   id: number;
   scopeKey: string;
-  targetUserId: number | null;
+  /** Platform user id the memory is about; null for a scope-wide memory. */
+  targetUserId: string | null;
   fact: string;
-  createdBy: number;
+  /** Platform user id of the author, or `ADMIN_ACTOR` for the Web Admin Console. */
+  createdBy: string;
   createdAt: number;
   category: MemoryCategory;
   /** Pinned memories are always injected into the prompt of their scope. */
   pinned: boolean;
   /** Epoch ms after which the memory is ignored by recall/search; null = never. */
   expiresAt: number | null;
-  /** Epoch ms of the last edit; 0 when never edited (and for pre-v5 rows). */
+  /** Epoch ms of the last edit; 0 when never edited. */
   updatedAt: number;
   /** Id of the (now deleted) memory this one absorbed during consolidation, if any. */
   supersedesId: number | null;
@@ -26,16 +28,16 @@ export interface Memory {
 interface MemoryRow {
   id: number;
   scope_key: string;
-  target_user_id: number | null;
+  target_user_id: string | null;
   fact: string;
-  created_by: number;
+  created_by: string;
   created_at: number;
   category: string;
   pinned: number;
   expires_at: number | null;
   updated_at: number;
-  supersedes_id?: number | null;
-  consolidated_at?: number | null;
+  supersedes_id: number | null;
+  consolidated_at: number | null;
 }
 
 function toCategory(raw: string): MemoryCategory {
@@ -54,16 +56,16 @@ function toMemory(row: MemoryRow): Memory {
     pinned: row.pinned === 1,
     expiresAt: row.expires_at,
     updatedAt: row.updated_at,
-    supersedesId: row.supersedes_id ?? null,
-    consolidatedAt: row.consolidated_at ?? null,
+    supersedesId: row.supersedes_id,
+    consolidatedAt: row.consolidated_at,
   };
 }
 
 export interface NewMemory {
   scopeKey: string;
-  targetUserId: number | null;
+  targetUserId: string | null;
   fact: string;
-  createdBy: number;
+  createdBy: string;
   category?: MemoryCategory;
   pinned?: boolean;
   expiresAt?: number | null;
@@ -82,7 +84,7 @@ export interface MemoryPatch {
 export interface MemoryFilter {
   category?: MemoryCategory;
   pinnedOnly?: boolean;
-  targetUserId?: number;
+  targetUserId?: string;
   includeExpired?: boolean;
   limit?: number;
   offset?: number;
@@ -335,16 +337,14 @@ export class MemoriesRepo {
   /** Include scopes that have summary threads even when they have no long-term memories. */
   scopeStats(now = Date.now()) {
     type Counts = { scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number };
-    type Thread = { chatId: number; threadId: number; msgCount: number; updatedAt: number };
+    type Thread = { threadId: string; msgCount: number; updatedAt: number };
     const counts = this.db.query<Counts, [number]>(`SELECT scope_key AS scopeKey,
       SUM(expires_at IS NULL OR expires_at > ?1) AS active, SUM(expires_at IS NOT NULL AND expires_at <= ?1) AS expired,
       SUM(pinned) AS pinned, SUM(pinned=0 AND consolidated_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)) AS unreviewed
       FROM memories GROUP BY scope_key`).all(now);
     const scopes = new Map(counts.map(row => [row.scopeKey, { ...row, summaryThreads: [] as Thread[] }]));
-    const threads = this.db.query<Thread & { scopeKey: string }, []>(`SELECT
-      (CASE WHEN c.chat_type='channel' THEN 'channel:' WHEN s.chat_id>0 THEN 'dm:' ELSE 'chat:' END)||s.chat_id AS scopeKey,
-      s.chat_id AS chatId, thread_id AS threadId, msg_count AS msgCount, s.updated_at AS updatedAt
-      FROM chat_summaries s LEFT JOIN chat_configs c ON c.chat_id=s.chat_id ORDER BY s.chat_id, thread_id`).all();
+    const threads = this.db.query<Thread & { scopeKey: string }, []>(`SELECT scope_key AS scopeKey, thread_id AS threadId,
+      msg_count AS msgCount, updated_at AS updatedAt FROM chat_summaries ORDER BY scope_key, thread_id`).all();
     for (const { scopeKey, ...thread } of threads) {
       const scope = scopes.get(scopeKey) ?? { scopeKey, active: 0, expired: 0, pinned: 0, unreviewed: 0, summaryThreads: [] };
       scope.summaryThreads.push(thread);
@@ -405,9 +405,9 @@ export class MemoriesRepo {
   }
 
   /** Active profile memories about one member of the scope. */
-  forUser(scopeKey: string, userId: number, limit = 5, now = Date.now()): Memory[] {
+  forUser(scopeKey: string, userId: string, limit = 5, now = Date.now()): Memory[] {
     return this.db
-      .query<MemoryRow, { scope_key: string; user_id: number; limit: number; now: number }>(
+      .query<MemoryRow, { scope_key: string; user_id: string; limit: number; now: number }>(
         `SELECT * FROM memories WHERE scope_key = $scope_key AND target_user_id = $user_id AND ${ACTIVE}
          ORDER BY id DESC LIMIT $limit`,
       )

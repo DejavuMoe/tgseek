@@ -1,13 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { decodeCallback, encodeCallback, VerificationService } from "../src/bot/verification";
-import {
-  cnNumber,
-  generateLocalQuestion,
-  parseAiQuestion,
-  shuffleQuestion,
-  VerifyPool,
-} from "../src/bot/verify-pool";
-import { FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, silentLog, richText } from "./helpers";
+import { decodeVerifyAction, encodeVerifyAction, VerificationService } from "../src/features/verify";
+import { cnNumber, generateLocalQuestion, parseAiQuestion, shuffleQuestion, VerifyPool } from "../src/features/verify-pool";
+import { dmScope, FakeChannel, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, PLATFORM, silentLog } from "./helpers";
 
 describe("local question bank", () => {
   test("always yields 4 distinct options with a valid answer", () => {
@@ -129,124 +123,206 @@ describe("verify pool (§7.2)", () => {
     expect(llm.calls.length).toBe(1);
     pool.stop();
   });
+
+  test("with no guard model configured it serves local questions and never calls the model", async () => {
+    const llm = new FakeLlm(() => ({ text: JSON.stringify({ question: "天空是什么颜色？", options: ["蓝色", "绿色", "红色", "紫色"], answerIndex: 0 }) }));
+    let configured = false;
+    const pool = new VerifyPool(llm, () => "s", silentLog, 1, () => configured);
+    pool.refill();
+    expect(pool.take().source).toBe("local");
+    await Bun.sleep(20);
+    expect(llm.calls).toHaveLength(0);
+    // Once a model is configured the next refill uses it, with no backoff to wait out.
+    configured = true;
+    pool.refill();
+    await Bun.sleep(30);
+    expect(llm.calls).toHaveLength(1);
+    expect(pool.take().source).toBe("ai");
+    pool.stop();
+  });
 });
 
-describe("callback data", () => {
-  test("round-trips and stays under 64 bytes", () => {
-    const data = encodeCallback(-1001234567890, 7_000_000_000, 3);
+describe("button payload", () => {
+  test("round-trips with opaque string ids and stays compact", () => {
+    const data = encodeVerifyAction("-1001234567890", "7000000000", 3);
+    expect(data).toBe("vf:-1001234567890:7000000000:3");
     expect(new TextEncoder().encode(data).length).toBeLessThanOrEqual(64);
-    expect(decodeCallback(data)).toEqual({ chatId: -1001234567890, userId: 7_000_000_000, optionIdx: 3 });
-    expect(decodeCallback("vf:x:1:2")).toBeNull();
-    expect(decodeCallback("vf:-1:1:9")).toBeNull();
+    expect(decodeVerifyAction(data)).toEqual({ chatId: "-1001234567890", userId: "7000000000", optionIdx: 3 });
+    expect(decodeVerifyAction(encodeVerifyAction("!room=id.example", "user@host", 0))).toEqual({ chatId: "!room=id.example", userId: "user@host", optionIdx: 0 });
+    for (const bad of ["vf:x:1", "vf:-1:1:9", "vf:-1:1:-1", "vf:a b:1:2", "vf::1:2", "vf:1::2", "xx:1:1:2", "vf:1:2:3:4", "vf:1:2:03", ""]) {
+      expect(decodeVerifyAction(bad), bad).toBeNull();
+    }
   });
 });
 
 describe("verification flows", () => {
-  const user = { id: 77, is_bot: false, first_name: "New", last_name: "Comer" };
+  const user = { id: "77", name: "New <Comer>" };
+  const chat = { instanceId: INSTANCE, chatId: GROUP_ID, title: "测试群" };
 
   function setup() {
     const repos = freshRepos();
-    repos.settings.ensureChat(GROUP_ID, "supergroup", "测试群");
-    const fake = new FakeApi();
-    const { port } = makePort(repos, fake);
+    repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+    const { port, fake } = makePort(repos);
     const pool = new VerifyPool(new FakeLlm(() => ({ text: "" })), () => "s", silentLog);
     pool.stop(); // local questions only
     const svc = new VerificationService(repos, port, pool, silentLog);
-    return { repos, fake, svc };
+    const answer = async (fromId: string, idx: number, chatId = GROUP_ID) => {
+      await svc.handleAnswer({ instanceId: INSTANCE, actionId: "cb", fromId, data: encodeVerifyAction(chatId, user.id, idx) });
+      return fake.callsOf("answerAction").at(-1)!.args;
+    };
+    return { repos, fake, svc, answer };
   }
 
-  const answer = async (svc: VerificationService, fromId: number, idx: number) =>
-    svc.handleAnswer({ id: "cb", fromId, data: encodeCallback(GROUP_ID, user.id, idx) });
+  test("direct join: mute, quiz, a bystander's click is ignored, the right answer restores the member", async () => {
+    const { repos, fake, svc, answer } = setup();
+    await svc.startMemberVerification(chat, user);
+    expect(fake.callsOf("mute")[0]!.args).toEqual([GROUP_ID, user.id, undefined]);
+    const pending = repos.verifications.get(GROUP_SCOPE, user.id)!;
+    expect(pending).toMatchObject({ mode: "member", attemptsLeft: 2, promptRef: { instanceId: INSTANCE, chatId: GROUP_ID, messageId: "500" } });
+    expect(pending.expiresAt).toBeGreaterThan(Date.now() + 100_000);
+    const prompt = fake.sent[0]!;
+    expect(prompt.chatId).toBe(GROUP_ID);
+    expect(prompt.text).toContain("New &lt;Comer&gt;");
+    expect(prompt.text).not.toContain("<Comer>");
+    const buttons = prompt.opts!.buttons!;
+    expect(buttons.map((row) => row.length)).toEqual([2, 2]);
+    expect(buttons.flat().map((b) => b.data)).toEqual([0, 1, 2, 3].map((i) => encodeVerifyAction(GROUP_ID, user.id, i)));
+    // The quiz is not part of the chat history.
+    expect(repos.messages.countByScope(GROUP_SCOPE)).toBe(0);
 
-  test("mode A: restrict, quiz, bystander click ignored, correct answer restores", async () => {
-    const { repos, fake, svc } = setup();
-    await svc.startMemberVerification({ id: GROUP_ID, title: "测试群" }, user);
-    expect(fake.callsOf("restrictChatMember")[0]?.args[2]).toMatchObject({ can_send_messages: false });
-    const pending = repos.verifications.get(GROUP_ID, user.id)!;
-    expect(pending.mode).toBe("member");
-    const prompt = fake.callsOf("sendRichMessage")[0]!;
-    expect(prompt.args[0]).toBe(GROUP_ID);
-    expect(richText(prompt.args[1])).toContain("tg://user?id=77");
+    expect(await answer("12345", pending.correctIdx)).toEqual(["cb", "这不是你的入群验证题", false]);
+    expect(repos.verifications.get(GROUP_SCOPE, user.id)?.attemptsLeft).toBe(2);
 
-    await answer(svc, 12345, pending.correctIdx);
-    expect(fake.callsOf("answerCallbackQuery").at(-1)?.args[1]).toMatchObject({ text: "这不是你的入群验证题" });
-    expect(repos.verifications.get(GROUP_ID, user.id)?.attemptsLeft).toBe(2);
-
-    await answer(svc, user.id, pending.correctIdx);
-    expect(repos.verifications.get(GROUP_ID, user.id)).toBeNull();
-    expect(fake.callsOf("restrictChatMember").length).toBe(2);
-    expect(fake.callsOf("restrictChatMember")[1]?.args[2]).toMatchObject({ can_send_messages: true });
-    expect(fake.callsOf("deleteMessage")[0]?.args).toEqual([GROUP_ID, pending.promptMsgId]);
-    expect(fake.callsOf("banChatMember").length).toBe(0);
+    expect(await answer(user.id, pending.correctIdx)).toEqual(["cb", "✅ 验证通过，欢迎！", false]);
+    expect(repos.verifications.get(GROUP_SCOPE, user.id)).toBeNull();
+    expect(fake.callsOf("unmute").map((c) => c.args)).toEqual([[GROUP_ID, user.id]]);
+    expect(fake.callsOf("deleteMessage")[0]!.args).toEqual([GROUP_ID, "500"]);
+    expect(fake.callsOf("kick")).toHaveLength(0);
+    expect(await answer(user.id, pending.correctIdx)).toEqual(["cb", "这条验证已失效", false]);
   });
 
-  test("mode A: two wrong answers soft-kick and remove the prompt", async () => {
-    const { repos, fake, svc } = setup();
-    await svc.startMemberVerification({ id: GROUP_ID, title: "测试群" }, user);
-    const pending = repos.verifications.get(GROUP_ID, user.id)!;
+  test("direct join: two wrong answers remove the member and the prompt", async () => {
+    const { repos, fake, svc, answer } = setup();
+    await svc.startMemberVerification(chat, user);
+    const pending = repos.verifications.get(GROUP_SCOPE, user.id)!;
     const wrong = (pending.correctIdx + 1) % 4;
-    await answer(svc, user.id, wrong);
-    expect(repos.verifications.get(GROUP_ID, user.id)?.attemptsLeft).toBe(1);
-    await answer(svc, user.id, wrong);
-    expect(repos.verifications.get(GROUP_ID, user.id)).toBeNull();
-    const ban = fake.callsOf("banChatMember")[0]!;
-    expect((ban.args[2] as { until_date: number }).until_date).toBeGreaterThan(Date.now() / 1000);
-    expect(fake.callsOf("unbanChatMember").length).toBe(1);
-    expect(fake.callsOf("deleteMessage").length).toBe(1);
+    expect(await answer(user.id, wrong)).toEqual(["cb", "❌ 答错了，还剩 1 次机会", true]);
+    expect(repos.verifications.get(GROUP_SCOPE, user.id)?.attemptsLeft).toBe(1);
+    expect(await answer(user.id, wrong)).toEqual(["cb", "❌ 验证未通过", true]);
+    expect(repos.verifications.get(GROUP_SCOPE, user.id)).toBeNull();
+    expect(fake.callsOf("kick").map((c) => c.args)).toEqual([[GROUP_ID, user.id]]);
+    expect(fake.callsOf("unmute")).toHaveLength(0);
+    expect(fake.callsOf("deleteMessage")).toHaveLength(1);
+    expect(await answer(user.id, 9 as never)).toEqual(["cb", "无效的按钮", false]);
   });
 
   test("timeouts are swept and racing completions run once", async () => {
-    const { repos, fake, svc } = setup();
-    await svc.startMemberVerification({ id: GROUP_ID, title: "测试群" }, user);
-    const pending = repos.verifications.get(GROUP_ID, user.id)!;
+    const { repos, fake, svc, answer } = setup();
+    await svc.startMemberVerification(chat, user);
+    const pending = repos.verifications.get(GROUP_SCOPE, user.id)!;
+    expect(await svc.expireDue(pending.expiresAt - 1)).toBe(0);
     const results = await Promise.all([svc.expireDue(pending.expiresAt + 1), svc.expireDue(pending.expiresAt + 1)]);
-    expect(results[0] + results[1]).toBe(1);
-    expect(fake.callsOf("banChatMember").length).toBe(1);
-    await answer(svc, user.id, pending.correctIdx);
-    expect(fake.callsOf("answerCallbackQuery").at(-1)?.args[1]).toMatchObject({ text: "这条验证已失效" });
+    expect(results[0]! + results[1]!).toBe(1);
+    expect(fake.callsOf("kick")).toHaveLength(1);
+    expect(await answer(user.id, pending.correctIdx)).toEqual(["cb", "这条验证已失效", false]);
   });
 
-  test("mode B: quiz in private chat, approve on success", async () => {
-    const { repos, fake, svc } = setup();
-    await svc.startJoinRequestVerification({ id: GROUP_ID, title: "测试群" }, user, 555);
-    const prompt = fake.callsOf("sendRichMessage")[0]!;
-    expect(prompt.args[0]).toBe(555);
-    const pending = repos.verifications.get(GROUP_ID, user.id)!;
-    expect(pending.mode).toBe("join_request");
-    expect(pending.promptChatId).toBe(555);
-    expect(fake.callsOf("restrictChatMember").length).toBe(0);
-    await answer(svc, user.id, pending.correctIdx);
-    expect(fake.callsOf("approveChatJoinRequest")[0]?.args).toEqual([GROUP_ID, user.id]);
-    expect(fake.callsOf("editMessageText")[0]?.args[0]).toBe(555);
+  test("join request: quiz in the applicant's direct chat, approval on success", async () => {
+    const { repos, fake, svc, answer } = setup();
+    await svc.startJoinRequestVerification(chat, user);
+    expect(fake.sent[0]!.chatId).toBe(user.id);
+    expect(fake.sent[0]!.text).toContain("「<b>测试群</b>」");
+    const pending = repos.verifications.get(GROUP_SCOPE, user.id)!;
+    expect(pending).toMatchObject({ mode: "join_request", promptRef: { instanceId: INSTANCE, chatId: user.id } });
+    expect(fake.callsOf("mute")).toHaveLength(0);
+    expect(repos.messages.countByScope(dmScope(user.id))).toBe(0);
+    await answer(user.id, pending.correctIdx);
+    expect(fake.callsOf("approveJoinRequest")[0]!.args).toEqual([GROUP_ID, user.id]);
+    const edit = fake.callsOf("edit")[0]!;
+    expect(edit.args.slice(0, 2)).toEqual([user.id, pending.promptRef.messageId]);
+    expect((edit.args[2] as { text: string }).text).toContain("已批准你加入");
+    expect(edit.args[3]).toEqual({ buttons: [] });
   });
 
-  test("mode B: timeout declines the request", async () => {
-    const { repos, fake, svc } = setup();
-    await svc.startJoinRequestVerification({ id: GROUP_ID, title: "测试群" }, user, 555);
-    const pending = repos.verifications.get(GROUP_ID, user.id)!;
+  test("join request for a channel: the pending row lives in the channel's scope", async () => {
+    const { repos, fake, svc, answer } = setup();
+    const channel = { instanceId: INSTANCE, chatId: "-100555", chatType: "channel" as const, title: "频道" };
+    repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: "-100555", chatType: "channel", title: "频道" });
+    await svc.startJoinRequestVerification(channel, user);
+    const pending = repos.verifications.get("main:channel:-100555", user.id)!;
+    expect(repos.verifications.get("main:chat:-100555", user.id)).toBeNull();
+    await answer(user.id, pending.correctIdx, "-100555");
+    expect(fake.callsOf("approveJoinRequest")[0]!.args).toEqual(["-100555", user.id]);
+    expect(repos.verifications.count()).toBe(0);
+  });
+
+  test("join request: a timeout declines it; a request that is already gone is reported to the applicant", async () => {
+    const { repos, fake, svc, answer } = setup();
+    await svc.startJoinRequestVerification(chat, user);
+    const pending = repos.verifications.get(GROUP_SCOPE, user.id)!;
     expect(await svc.expireDue(pending.expiresAt + 1)).toBe(1);
-    expect(fake.callsOf("declineChatJoinRequest").length).toBe(1);
-    expect(richText(fake.callsOf("editMessageText")[0]?.args[2])).toContain("超时");
+    expect(fake.callsOf("declineJoinRequest")).toHaveLength(1);
+    expect((fake.callsOf("edit")[0]!.args[2] as { text: string }).text).toContain("超时");
+
+    await svc.startJoinRequestVerification(chat, user);
+    fake.handlers.approveJoinRequest = () => { throw new Error("HIDE_REQUESTER_MISSING"); };
+    await answer(user.id, repos.verifications.get(GROUP_SCOPE, user.id)!.correctIdx);
+    expect((fake.callsOf("edit").at(-1)!.args[2] as { text: string }).text).toContain("入群申请已失效或已被处理");
+    // An applicant who cannot be messaged is left to human admins: nothing is declined.
+    fake.handlers.send = () => { throw new Error("bot can't initiate conversation with a user"); };
+    await svc.startJoinRequestVerification(chat, { id: "78", name: "x" });
+    expect(repos.verifications.get(GROUP_SCOPE, "78")).toBeNull();
+    expect(fake.callsOf("declineJoinRequest")).toHaveLength(1);
   });
 
-  test("manual pass and disabled verification", async () => {
+  test("manual pass, leaving before answering, and disabled verification", async () => {
     const { repos, fake, svc } = setup();
-    await svc.startMemberVerification({ id: GROUP_ID, title: "测试群" }, user);
-    expect(await svc.passManually(GROUP_ID, user.id)).toBe(true);
-    expect(await svc.passManually(GROUP_ID, user.id)).toBe(false);
-    repos.settings.updateChatConfig(GROUP_ID, { verifyEnabled: false });
+    await svc.startMemberVerification(chat, user);
+    expect(await svc.passManually(GROUP_SCOPE, user.id)).toBe(true);
+    expect(await svc.passManually(GROUP_SCOPE, user.id)).toBe(false);
+    expect(fake.callsOf("unmute")).toHaveLength(1);
+
+    await svc.startMemberVerification(chat, user);
+    const prompt = repos.verifications.get(GROUP_SCOPE, user.id)!.promptRef.messageId;
+    await svc.cancelOnLeave(chat, user.id);
+    expect(repos.verifications.get(GROUP_SCOPE, user.id)).toBeNull();
+    expect(fake.callsOf("deleteMessage").at(-1)!.args).toEqual([GROUP_ID, prompt]);
+    expect(fake.callsOf("kick")).toHaveLength(0);
+
+    repos.settings.updateChatConfig(GROUP_SCOPE, { verifyEnabled: false });
     const before = fake.calls.length;
-    await svc.startMemberVerification({ id: GROUP_ID, title: "测试群" }, { ...user, id: 78 });
+    await svc.startMemberVerification(chat, { id: "78", name: "x" });
+    await svc.startJoinRequestVerification(chat, { id: "78", name: "x" });
+    await svc.startMemberVerification({ ...chat, chatId: "-100404" }, { id: "78", name: "x" }); // unknown chat
     expect(fake.calls.length).toBe(before);
   });
 
-  test("lifts the restriction if the quiz cannot be posted", async () => {
+  test("the restriction is lifted if the quiz cannot be posted; without mute rights nothing starts", async () => {
     const { repos, fake, svc } = setup();
-    fake.handlers.sendRichMessage = () => {
-      throw Object.assign(new Error("Forbidden"), { error_code: 403, description: "Forbidden: not enough rights" });
-    };
-    await svc.startMemberVerification({ id: GROUP_ID, title: "测试群" }, user);
-    expect(repos.verifications.get(GROUP_ID, user.id)).toBeNull();
-    expect(fake.callsOf("restrictChatMember").length).toBe(2);
+    fake.handlers.send = () => { throw new Error("Forbidden: not enough rights"); };
+    await svc.startMemberVerification(chat, user);
+    expect(repos.verifications.get(GROUP_SCOPE, user.id)).toBeNull();
+    expect(fake.callsOf("mute")).toHaveLength(1);
+    expect(fake.callsOf("unmute")).toHaveLength(1);
+
+    delete fake.handlers.send;
+    fake.calls.length = 0;
+    fake.handlers.mute = () => { throw new Error("not enough rights to restrict"); };
+    await svc.startMemberVerification(chat, { id: "79", name: "y" });
+    expect(repos.verifications.get(GROUP_SCOPE, "79")).toBeNull();
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  test("a channel without moderation never mutes, quizzes or stores anything", async () => {
+    const repos = freshRepos();
+    repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+    const bare = new FakeChannel();
+    delete (bare.port as { moderation?: unknown }).moderation;
+    const { port, fake } = makePort(repos, bare);
+    const pool = new VerifyPool(new FakeLlm(() => ({ text: "" })), () => "s", silentLog);
+    pool.stop();
+    await new VerificationService(repos, port, pool, silentLog).startMemberVerification(chat, user);
+    expect(fake.calls).toHaveLength(0);
+    expect(repos.verifications.count()).toBe(0);
   });
 });

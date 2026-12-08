@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { APP_VERSION } from "../config";
-import { TELEGRAM_PLUGIN_ID, WEB_ADMIN_PLUGIN_ID } from "../plugins/ids";
+import { RESERVED_PLUGIN_IDS } from "../plugins/ids";
 import { inspectCron, MIN_CRON_GAP_MS } from "../scheduler/schedule";
 import { CAPABILITIES } from "../scope";
 import { PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../sdk/runtime";
@@ -9,7 +9,7 @@ import { SECRET_NAME_RE } from "../secrets/vault";
 
 export const MAX_MANIFEST_BYTES = 512 * 1024;
 export const idSchema = z.string().regex(PLUGIN_ID_RE);
-const builtinIds = new Set<string>([TELEGRAM_PLUGIN_ID, WEB_ADMIN_PLUGIN_ID, "playbooks-builtin"]);
+const builtinIds = new Set<string>(RESERVED_PLUGIN_IDS);
 const pluginId = idSchema.refine((id) => !builtinIds.has(id), "Reserved plugin id");
 const title = z.string().trim().min(1).max(120);
 const description = z.string().trim().min(1).max(2_000);

@@ -6,13 +6,13 @@
   import type { Summary } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
-  let { chatId }: { chatId: number } = $props();
+  let { scopeKey }: { scopeKey: string } = $props();
 
   let summaries = $state<Summary[]>([]);
   let caps = $state({ available: true, editable: false, deletable: false });
   let loaded = $state(false);
   let error = $state("");
-  let editing = $state<number | null>(null);
+  let editing = $state<string | null>(null);
   let draft = $state("");
   let busy = $state(false);
 
@@ -20,7 +20,7 @@
     try {
       const data = await api<{ available: boolean; editable: boolean; deletable: boolean; summaries: Summary[] }>("summaries?limit=200");
       caps = { available: data.available, editable: data.editable, deletable: data.deletable };
-      summaries = data.summaries.filter((s) => s.chatId === chatId).sort((a, b) => a.threadId - b.threadId);
+      summaries = data.summaries.filter((s) => s.scopeKey === scopeKey).sort((a, b) => a.threadId.localeCompare(b.threadId, undefined, { numeric: true }));
       error = "";
     } catch (err) {
       error = errorText(err);
@@ -35,7 +35,7 @@
   async function save(s: Summary) {
     busy = true;
     try {
-      await api("summaries", "PUT", { chatId, threadId: s.threadId, summary: draft, updatedAt: s.updatedAt });
+      await api("summaries", "PUT", { scopeKey, threadId: s.threadId, summary: draft, updatedAt: s.updatedAt });
       editing = null;
       toast("摘要已保存");
       load();
@@ -54,7 +54,7 @@
     });
     if (!ok) return;
     try {
-      await api("summaries", "DELETE", { chatId, threadId: s.threadId });
+      await api("summaries", "DELETE", { scopeKey, threadId: s.threadId });
       toast("摘要已清空");
       load();
     } catch (err) {

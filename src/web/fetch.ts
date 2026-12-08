@@ -1,5 +1,5 @@
 import { USER_AGENT } from "../config";
-import { imageMime, MAX_IMAGE_BYTES } from "../bot/media";
+import { imageMime, MAX_IMAGE_BYTES } from "../llm/media";
 import type { LlmImagePart } from "../llm/types";
 import { extractArticle, extractImageUrls, type FeedItem, imageUrl, parseFeed } from "./extract";
 import { BRIDGE_ERROR_HEADER } from "./socks";

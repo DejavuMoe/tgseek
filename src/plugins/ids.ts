@@ -1,2 +1,2 @@
-export const TELEGRAM_PLUGIN_ID = "channel-telegram";
-export const WEB_ADMIN_PLUGIN_ID = "web-admin";
+/** Ids no marketplace or declarative plugin may claim. */
+export const RESERVED_PLUGIN_IDS: readonly string[] = ["web-admin", "core", "system", "playbooks-builtin"];

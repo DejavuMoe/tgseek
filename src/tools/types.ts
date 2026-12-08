@@ -1,10 +1,10 @@
-import type { z } from "zod";
-import type { TelegramActionPort } from "../bot/action-port";
-import type { AdminCache, AuthService } from "../bot/middlewares/auth";
-import type { StickerService } from "../bot/stickers";
-import type { VerificationService } from "../bot/verification";
+import { z } from "zod";
+import type { AdminCache, AuthService, OwnerDirectory } from "../auth";
+import type { ActionPort } from "../channels/action-port";
+import type { RegistryHealth } from "../channels/registry";
 import type { Repos } from "../db/repo";
 import type { DigestService } from "../features/digest";
+import type { VerificationService } from "../features/verify";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { LlmImagePart } from "../llm/types";
@@ -13,20 +13,21 @@ import type { Logger } from "../logger";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
-import type { Capability, Scope, ScopeType } from "../scope";
+import { isValidRawId, type Capability, type Scope, type ScopeType } from "../scope";
 import type { PrivacyGuard } from "../privacy";
 import type { WebFetcher } from "../web/fetch";
 
 /** Long-lived dependencies shared by every tool invocation. */
 export interface ToolServices {
   repos: Repos;
-  port: TelegramActionPort;
+  port: ActionPort;
   llm: LlmRegistry;
   /** Free fallback model selection (§5.5). */
   fallback: Pick<FallbackManager, "status" | "refresh" | "pin" | "disable">;
   admins: Pick<AdminCache, "isAdmin" | "invalidate">;
+  /** Owner identities per channel instance; ownership is never taken from model output. */
+  owners: Pick<OwnerDirectory, "isOwner" | "isOwnerDm" | "dmScopes">;
   verification: Pick<VerificationService, "passManually">;
-  stickers: StickerService;
   /** Capability lookup for scopes other than the current one (channels, job targets). */
   auth: Pick<AuthService, "capabilitiesFor">;
   jobs: JobControl;
@@ -36,32 +37,31 @@ export interface ToolServices {
   privacy: Pick<PrivacyGuard, "forModel">;
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
   tools: { visibleNames(ctx: ToolContext): string[] };
-  runtimeInfo?: { startedAt: number; isPolling: () => boolean };
+  runtimeInfo?: { startedAt: number; channels: () => RegistryHealth };
   /** Encrypted credential vault (Phase 5): `job_manage` checks secret bindings against it. */
   secrets?: Pick<SecretsVault, "configured" | "list">;
   /** Compiled-in Hybrid Playbooks (Phase 5): `job_manage` validates `playbook` jobs against them. */
   playbooks?: Pick<PlaybookRegistry, "get" | "list">;
-  ownerId: number;
   timeZone: string;
 }
 
 export interface Caller {
   /** null for an anonymous group admin ("sent as the group"). */
-  id: number | null;
+  id: string | null;
   displayName: string;
   caps: ReadonlySet<Capability>;
   isOwner: boolean;
 }
 
 /**
- * Trusted, per-request execution context. `scope` comes from the Telegram
- * update — never from model output — and every non-system tool is pinned to it.
+ * Trusted, per-request execution context. `scope` comes from the channel
+ * event — never from model output — and every non-system tool is pinned to it.
  */
 export interface ToolContext {
   caller: Caller;
   scope: Scope;
   chatTitle: string;
-  /** True only in the owner's own private chat. */
+  /** True only in an owner's own direct chat. */
   isOwnerDm: boolean;
   services: ToolServices;
   log: Logger;
@@ -102,3 +102,17 @@ export class ToolImageOutput {
 export class ToolError extends Error {
   override name = "ToolError";
 }
+
+/**
+ * A platform id argument (user, chat or message id). Ids are opaque strings,
+ * but models often pass numeric ones as JSON numbers; both become the string.
+ */
+export function idArg(what: string) {
+  return z
+    .union([z.string().trim().min(1).max(128), z.number().int()])
+    .transform((v) => String(v))
+    .refine(isValidRawId, `${what}不是合法的 id`);
+}
+
+/** Recorded as the author of a change made by an anonymous group admin. */
+export const ANONYMOUS_ADMIN_ACTOR = "system:anonymous-admin";

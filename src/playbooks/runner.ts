@@ -1,6 +1,7 @@
-import type { InlineKeyboardMarkup } from "grammy/types";
-import type { TelegramActionPort } from "../bot/action-port";
-import { escapeHtml } from "../bot/format";
+import type { OwnerDirectory } from "../auth";
+import type { ActionPort } from "../channels/action-port";
+import type { ButtonRows, MessageButton } from "../channels/types";
+import { escapeHtml } from "../format/html";
 import type { CoverageGap, ReadOnlyHttpClient } from "../connectors";
 import type { ScheduledJob } from "../db/repo/jobs";
 import type { TaskStatesRepo } from "../db/repo/task-states";
@@ -25,7 +26,7 @@ export interface PlaybookRunnerDeps {
   dryRun?: boolean;
   registry: Pick<PlaybookRegistry, "use">;
   taskStates: Pick<TaskStatesRepo, "getState" | "commitSuccess" | "recordFailure" | "recordSkipped">;
-  port: Pick<TelegramActionPort, "sendRichMarkdown" | "sendHtml" | "sendDocumentBuffer">;
+  port: Pick<ActionPort, "sendRichMarkdown" | "sendHtml" | "sendDocumentBuffer">;
   llm: LlmClient;
   http: ReadOnlyHttpClient;
   vault?: Pick<SecretsVault, "configured" | "resolveForPlaybook" | "resolveForPlugin">;
@@ -34,7 +35,8 @@ export interface PlaybookRunnerDeps {
   jobs?: { runNow(id: string): boolean };
   jobExists?: (id: string) => boolean;
   timeZone: string;
-  ownerId: number;
+  /** Only jobs created by an owner may bind vault secrets. */
+  owners: Pick<OwnerDirectory, "isOwner">;
   log: Logger;
   now?: () => number;
 }
@@ -78,7 +80,8 @@ export class PlaybookRunner {
       return fail(`任务参数无效：${params.error.issues.slice(0, 4).map((i) => `${i.path.join(".") || "(参数)"}: ${i.message}`).join("; ")}`);
     }
 
-    if (job.createdBy !== this.deps.ownerId && def.secretParams?.some((key) => params.data[key] !== undefined)) {
+    const byOwner = this.deps.owners.isOwner(job.channelInstanceId, job.createdBy);
+    if (!byOwner && def.secretParams?.some((key) => params.data[key] !== undefined)) {
       return fail("只有主人创建的任务可以使用凭据。");
     }
     const gaps: CoverageGap[] = [];
@@ -100,7 +103,7 @@ export class PlaybookRunner {
       http: this.deps.http,
       ...(this.deps.vault ? { vault: this.deps.vault } : {}),
       dryRun: this.deps.dryRun,
-      byOwner: job.createdBy === this.deps.ownerId,
+      byOwner,
       timeZone: this.deps.timeZone,
       lastSuccessfulRunAt: prevState === null ? null : lastSuccessfulRunAt,
       addGap: (gap) => {
@@ -140,9 +143,9 @@ export class PlaybookRunner {
     }
     const markdown = rendered.markdown ?? rendered.summary;
 
-    let messageIds: number[];
+    let messageIds: string[];
     try {
-      messageIds = await this.deps.port.sendRichMarkdown(job.targetChatId, markdown, {
+      messageIds = await this.deps.port.sendRichMarkdown(job.scopeKey, markdown, {
         collapseAfterRows: PLAYBOOK_COLLAPSE_AFTER_ROWS,
         ...(rendered.attachmentName ? { markdownAttachment: rendered.attachmentName, attachFullMarkdown: true } : {}),
         ...this.buttons(job, def, markdown, rendered.attachmentName),
@@ -177,27 +180,27 @@ export class PlaybookRunner {
     if (this.deps.jobExists?.(id) === false) throw new Error("Scheduled job was removed.");
   }
 
-  private buttons(job: ScheduledJob, def: AnyPlaybookDefinition, markdown: string, attachmentName?: string): { replyMarkup?: InlineKeyboardMarkup } {
+  private buttons(job: ScheduledJob, def: AnyPlaybookDefinition, markdown: string, attachmentName?: string): { buttons?: ButtonRows } {
     const { actions, jobs, port } = this.deps;
     if (!actions) return {};
-    const row: Array<{ text: string; callback_data: string }> = [];
+    const row: MessageButton[] = [];
     const filename = attachmentName ?? `${def.id}-${localDate(this.now(), this.deps.timeZone).replace(/-/g, "")}.md`;
     row.push({
       text: "导出完整 Markdown",
-      callback_data: actions.issue({
+      data: actions.issue({
         kind: "playbook:export",
         scopeKey: job.scopeKey,
         requiredCaps: ["task"],
         payload: { jobId: job.id },
         handler: async () => {
-          await port.sendDocumentBuffer(job.targetChatId, filename, markdown);
+          await port.sendDocumentBuffer(job.scopeKey, filename, markdown);
         },
       }),
     });
     if (jobs) {
       row.push({
         text: "立即重跑",
-        callback_data: actions.issue({
+        data: actions.issue({
           kind: "playbook:rerun",
           scopeKey: job.scopeKey,
           requiredCaps: ["task"],
@@ -208,7 +211,7 @@ export class PlaybookRunner {
         }),
       });
     }
-    return { replyMarkup: { inline_keyboard: [row] } };
+    return { buttons: [row] };
   }
 
   /** Concise failure notice to the target chat, plus a failed `task_runs` row; the state is left as it was. */
@@ -221,7 +224,7 @@ export class PlaybookRunner {
     gaps: CoverageGap[],
   ): Promise<PlaybookRunResult> {
     this.requireJob(job.id);
-    const messageIds: number[] = [];
+    const messageIds: string[] = [];
     const last = lastSuccessfulRunAt ? formatLocal(lastSuccessfulRunAt, this.deps.timeZone) : "尚无";
     const html = [
       `⚠️ <b>${escapeHtml(title)}</b> 本次执行失败`,
@@ -229,7 +232,7 @@ export class PlaybookRunner {
       `基线与状态未更新（上次成功：${escapeHtml(last)}）。`,
     ].join("\n");
     try {
-      messageIds.push(...(await this.deps.port.sendHtml(job.targetChatId, html)));
+      messageIds.push(...(await this.deps.port.sendHtml(job.scopeKey, html)));
     } catch (err) {
       this.deps.log.warn("playbook failure notice could not be sent", { jobId: job.id, err });
     }
