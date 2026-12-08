@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.4.3] - 2026-12-08
+
+### Added
+
+- **User profile & avatar visual inspection (`ChannelDirectory.getUserProfile`, `mod_inspect_user`).** Channel drivers can now expose `getUserProfile(userId)` returning display name, username, bio, and a lazy in-memory avatar loader (`InboundImage`, never exposing raw token URLs). Moderators (`mod` capability in groups) can call `mod_inspect_user` by replying to a user or passing `user_id` to inspect ad/spam avatars and bios with the `guard` / `chat` vision model. Shipped in `channel-telegram` `v1.1.0` (`getChat` + `getUserProfilePhotos` + `getFile`).
+- **Opt-in join visual anti-spam (`profileCheckEnabled`).** Per-chat toggle in **Agent & RBAC → RBAC & verification** (stored in `verify_config_json`, no migration, off by default). When enabled, newcomers (`member_join` / `join_request`) have their avatar and bio checked by the `guard` vision model; high-confidence ad accounts (`confidence >= 0.85`) are declined or kicked immediately, while errors or low-confidence results fail open to normal join verification.
+- **Generic channel QR code binding UI (`awaiting_qr`).** Any channel driver can report `{ state: "awaiting_qr", qr, qrStatus }` via `ctx.reportStatus(...)`; the Web Admin Console automatically renders an inline SVG QR code (`Qr.svelte`) on the channel card and drawer and polls every 2.5 s until linked.
+- **Official Personal WeChat ClawBot channel plugin (`channel-weixin`)** in `DejavuMoe/tgseek-plugins` (submodule updated to `a806542`): uses Tencent's official iLink Bot API (`ilinkai.weixin.qq.com`) with zero-config inline QR binding in the console, HTTP long polling (`getupdates`), `context_token` replies, typing indicators, and AES-128-ECB encrypted images.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.4.2
++TGSEEK_VERSION=v0.4.3
+```
+
+Operators upgrading from `v0.4.x` can bump `TGSEEK_VERSION=v0.4.3` in `.env`, run `docker compose pull && docker compose up -d`, and hot-upgrade `channel-telegram` to `1.1.0` (or install `channel-weixin`) in **Extensions → Marketplace**.
+
 ## [v0.4.2] - 2026-12-08
 
 ### Added

@@ -20,7 +20,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | --- | --- |
 | **Zero-config start** | Nothing to fill in before the first start: no bot token, no model key. The service boots with zero channels and zero providers, prints a one-time admin token, and everything else is set up in the console. |
 | **Hardened by default** | Admin sign-in with username + password + TOTP (RFC 6238, recovery codes), CSRF, strict CSP, IP lockout. A master key file (`.secret_key`, `0600`) seals the write-only credential vault; startup fails closed if it is missing. |
-| **Six official channels** | Telegram, Discord, Feishu / Lark, Slack, OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp), and WeCom (企业微信), each with streaming or its closest fallback, buttons (or numbered replies), and platform-supported moderation. |
+| **Seven official channels** | Telegram, Discord, Feishu / Lark, Slack, OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp), WeCom (企业微信), and Personal WeChat (微信 ClawBot via official iLink QR binding), each with streaming or its closest fallback, buttons (or numbered replies), and platform-supported moderation. |
 | **Runtime plugin store** | Plugins are ES module bundles from the official marketplace ([`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins), branch `master`, MIT), your own sources, two HTTPS links or an upload. SHA-256 verified, permissions reviewed and approved before install, installed switched off, hot-upgraded without a restart. |
 | **Zero-Trust Prompting** | Authorization is enforced in code at three gates (inbound gate, tool pruning, executor re-check), never by prompt wording. Owners are bound per channel instance by a one-time pairing code. |
 | **Skills, MCP & Sandbox** | `SKILL.md` skills installed one-click from the marketplace or edited in the console (enabled globally or per chat). MCP servers over Streamable HTTP, legacy SSE or stdio (`bunx` / `npx` / `uvx`), with per-tool enable, write and destructive switches. Optional **owner-only assistant sandbox** (off by default) for running real shell commands and workspace files inside `<DATA_DIR>/sandbox` with scrubbed env, timeouts and output redaction. |
@@ -54,6 +54,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | `channel-slack` | Socket Mode or Events / Interactivity request URLs (HMAC-SHA256) | Streaming via `chat.update`, Block Kit buttons, `thread_ts` threads. |
 | `channel-onebot` | Forward WebSocket, reverse WebSocket (`/ws/channel/<id>`, token) or HTTP POST (HMAC-SHA1) | QQ cannot edit messages or show buttons: replies arrive without streaming and options are numbered (`1.`, `2.` …). Soft mute by default for verification. |
 | `channel-wecom` | AI Bot WebSocket long connection (`wss://openws.work.weixin.qq.com`) or Self-built App XML webhook + REST | Streaming via `aibot_respond_msg`, template card buttons, proactive `aibot_send_msg` pushes, AES-256-CBC image decryption (no public URL in `aibot` mode). |
+| `channel-weixin` | Tencent official iLink Bot HTTP long polling (`ilinkai.weixin.qq.com`) | Personal WeChat ClawBot: inline SVG QR code binding in the Web Admin Console (no public URL), `context_token` replies, typing indicator, AES-128-ECB encrypted images. |
 
 Platforms reach an instance at `/webhooks/channel/<instanceId>` or `/ws/channel/<instanceId>` on the console's listener; the channel plugin authenticates every request. Platform limits are listed honestly in the [marketplace README](https://github.com/DejavuMoe/tgseek-plugins#official-plugins).
 
@@ -119,7 +120,7 @@ Open `http://127.0.0.1:8787`, sign in with the token and follow the setup: choos
 ### 3. Connect a model and a channel
 
 1. **Models** → add a provider (preset or custom URL and key), save a model and assign it to the `chat` slot (and optionally `guard`, `digest`, `planner`).
-2. **Extensions → Marketplace** → pick a channel plugin (Telegram, Discord, Feishu / Lark, Slack, OneBot v11 or WeCom), review its permissions and install it, then switch it on.
+2. **Extensions → Marketplace** → pick a channel plugin (Telegram, Discord, Feishu / Lark, Slack, OneBot v11, WeCom or WeChat ClawBot), review its permissions and install it, then switch it on.
 3. **Channels → New instance** → pick the platform and an instance ID (e.g. `telegram-main`). Credentials are never stored directly in instance settings: in the **Credentials (vault)** section at the top of the drawer, choose **Create a new secret…** (the required Vault `kind` such as `telegram_bot_token` is pre-filled automatically, and saving releases it to `channel:<instanceId>`) or pick an existing Vault secret of the matching `kind`. See the [channel setup & Vault secrets table](https://github.com/DejavuMoe/tgseek-plugins#channel-setup--vault-secrets) for every official channel's required `kind` and default transport. Save and start the instance.
 4. **Channels → Owner identities** → generate a pairing code and send `/pair XXXX-XXXX` to the bot in a private chat on that platform. You are now the owner on that instance.
 5. Talk to the bot. In your private chat you can also manage it in plain language: *"show system status and 7-day token usage"*, *"grant chat and mod to the admins of this group"*, *"send a digest of this group every day at 22:00"*.
@@ -138,7 +139,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_BIND` | `0.0.0.0` | Address the console listens on inside the container. |
 | `ADMIN_WEB_PORT` | `8787` | Port of the console (and of the channel webhook / WebSocket ingress). |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
-| `TGSEEK_VERSION` | `v0.4.2` | Image tag picked by `compose.yaml` (not read by the service). |
+| `TGSEEK_VERSION` | `v0.4.3` | Image tag picked by `compose.yaml` (not read by the service). |
 
 `DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 
