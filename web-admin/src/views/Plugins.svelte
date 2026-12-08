@@ -10,21 +10,23 @@
   import Switch from "../components/Switch.svelte";
   import Tabs from "../components/Tabs.svelte";
   import TemplateDrawer from "../components/TemplateDrawer.svelte";
-  import { api, ApiError, enc, errorText, exportBundle, loadTemplates } from "../lib/api";
-  import { datetime, relative } from "../lib/format";
+  import Checkbox from "../components/Checkbox.svelte";
+  import { api, ApiError, deleteMcpServer, enc, errorText, exportBundle, listMcpServers, loadTemplates, syncMcpServer, updateMcpServer } from "../lib/api";
+  import { CAPABILITY_LABELS, datetime, relative } from "../lib/format";
   import type {
     Chat, Job, MarketplaceItem, MarketplaceKind, MarketplaceResponse,
-    PluginState, PluginView, TemplateView,
+    McpServerInput, McpServerStatus, McpServerView, McpToolView, PluginState, PluginView, TemplateView,
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import ImportBundleDrawer from "./plugins/ImportBundleDrawer.svelte";
   import InstallConfirmDrawer from "./plugins/InstallConfirmDrawer.svelte";
+  import McpServerDrawer, { SANDBOX_PRESET } from "./plugins/McpServerDrawer.svelte";
   import { CATEGORIES, type Category, KIND_LABELS, matchesCategory, PLUGIN_SOURCES, RISKS, TEMPLATE_SOURCES, type Tone } from "./plugins/meta";
   import PluginConfigDrawer from "./plugins/PluginConfigDrawer.svelte";
   import SourcesDrawer from "./plugins/SourcesDrawer.svelte";
   import UninstallModal from "./plugins/UninstallModal.svelte";
 
-  type Tab = "installed" | "store" | "templates";
+  type Tab = "installed" | "store" | "templates" | "mcp";
 
   /** The seven Cordis lifecycle states. `busy` ones are in transit and get polled. */
   const STATES: Record<PluginState, { tone: Tone; label: string; dot: string; title: string; busy?: boolean }> = {
@@ -35,6 +37,12 @@
     draining: { tone: "warn", label: "排空中", dot: "warn", title: "不再接收新调用，等待进行中的工作结束", busy: true },
     disabled: { tone: "neutral", label: "已停用", dot: "off", title: "已完整卸载" },
     error: { tone: "danger", label: "错误", dot: "danger", title: "上次挂载失败" },
+  };
+  const MCP_STATUS: Record<McpServerStatus, { tone: Tone; label: string; dot: string; title: string }> = {
+    connected: { tone: "ok", label: "已连接", dot: "ok", title: "工具已同步并注册" },
+    idle: { tone: "neutral", label: "未同步", dot: "off", title: "已启用，还没有成功同步过工具" },
+    error: { tone: "danger", label: "连接失败", dot: "danger", title: "上次连接或同步失败" },
+    disabled: { tone: "neutral", label: "未启用", dot: "off", title: "已停用，工具不会注册" },
   };
   const BLOCKED: Record<string, string> = {
     dangerous_plugins_disabled: "危险插件默认禁止启用。确认风险后，在 .env 里设置 TGSEEK_ALLOW_DANGEROUS_PLUGINS=true 并重启服务，才能打开它。",
@@ -64,6 +72,15 @@
   let query = $state("");
   let category = $state<Category>("all");
   const categoryOptions = Object.keys(CATEGORIES) as Category[];
+
+  // MCP remote services: fetched the first time the tab opens.
+  let mcp = $state<McpServerView[] | null>(null);
+  let mcpLoading = $state(false);
+  let mcpError = $state("");
+  let mcpBusy = $state<Record<string, boolean>>({});
+  let mcpSyncing = $state<Record<string, boolean>>({});
+  let mcpExpanded = $state<Record<string, boolean>>({});
+  let mcpEditing = $state<{ server: McpServerView | null; preset: McpServerInput | null } | null>(null);
 
   async function load() {
     try {
@@ -102,7 +119,106 @@
   function openTab(next: Tab) {
     tab = next;
     if (next === "store" && !store && !storeLoading) loadStore();
+    if (next === "mcp" && !mcp && !mcpLoading) loadMcp();
   }
+
+  async function loadMcp() {
+    mcpLoading = true;
+    try {
+      mcp = await listMcpServers();
+      mcpError = "";
+    } catch (err) {
+      mcpError = err instanceof ApiError && err.status === 404 ? "当前版本的服务端还不支持 MCP 远程服务。" : errorText(err);
+    } finally {
+      mcpLoading = false;
+    }
+  }
+
+  function replaceMcp(next: McpServerView) {
+    const list = mcp ?? [];
+    mcp = list.some((s) => s.id === next.id) ? list.map((s) => (s.id === next.id ? next : s)) : [...list, next];
+  }
+
+  function addMcp(preset: McpServerInput | null) {
+    if (preset && mcp?.some((s) => s.id === preset.id)) {
+      toast("已经有 ID 为 " + preset.id + " 的服务，可以直接配置它。", "info");
+      return;
+    }
+    mcpEditing = { server: null, preset };
+  }
+
+  async function toggleMcp(server: McpServerView, enabled: boolean) {
+    if (!enabled && !(await confirmAction({ title: "停用 " + server.name + "？", body: "它提供的 " + server.tools.length + " 个工具会立即注销，模型不再能调用。", confirmLabel: "停用" }))) return;
+    mcpBusy[server.id] = true;
+    try {
+      replaceMcp(await updateMcpServer(server.id, { enabled }));
+      toast(enabled ? "已启用 " + server.name : "已停用 " + server.name);
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      mcpBusy[server.id] = false;
+    }
+  }
+
+  async function syncMcp(server: McpServerView) {
+    mcpSyncing[server.id] = true;
+    try {
+      const next = await syncMcpServer(server.id);
+      replaceMcp(next);
+      if (next.status === "error") toast("同步失败：" + (next.lastError ?? "未知错误"), "danger");
+      else toast("已同步 " + next.name + "，共 " + next.tools.length + " 个工具");
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      mcpSyncing[server.id] = false;
+    }
+  }
+
+  async function removeMcp(server: McpServerView) {
+    const ok = await confirmAction({
+      title: "删除 " + server.name + "？",
+      body: "会注销它的 " + server.tools.length + " 个工具并删除这条配置。保险箱里的凭据不会被删除。",
+      confirmLabel: "删除", danger: true,
+    });
+    if (!ok) return;
+    mcpBusy[server.id] = true;
+    try {
+      await deleteMcpServer(server.id);
+      mcp = (mcp ?? []).filter((s) => s.id !== server.id);
+      toast("已删除 " + server.name);
+    } catch (err) {
+      toast(errorText(err), "danger");
+      mcpBusy[server.id] = false;
+    }
+  }
+
+  async function allowWrite(server: McpServerView, tool: McpToolView, on: boolean) {
+    const key = server.id + "/" + tool.remoteName;
+    if (on && tool.destructive && !(await confirmAction({
+      title: "允许调用高危工具 " + tool.remoteName + "？",
+      body: "远程服务把它标记为破坏性操作（可能删除或覆盖数据）。允许后，有权限的调用者可以让模型执行它。",
+      confirmLabel: "允许写入", danger: true,
+    }))) return;
+    const current = new Set(server.allowedWriteTools);
+    if (on) current.add(tool.remoteName);
+    else { current.delete(tool.remoteName); current.delete(tool.name); }
+    mcpBusy[key] = true;
+    try {
+      replaceMcp(await updateMcpServer(server.id, { allowedWriteTools: [...current] }));
+      toast((on ? "已允许 " : "已禁止 ") + tool.remoteName + " 的写入调用");
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      mcpBusy[key] = false;
+    }
+  }
+
+  /** The allow-list is the source of truth; it may hold the remote or the registered name. */
+  const writeAllowed = (server: McpServerView, tool: McpToolView) =>
+    server.allowedWriteTools.includes(tool.remoteName) || server.allowedWriteTools.includes(tool.name);
+
+  /** Disabled servers report `disabled` whatever the backend said last. */
+  const mcpStatus = (server: McpServerView): McpServerStatus => (server.enabled ? server.status : "disabled");
 
   function refreshStore() {
     tab = "store";
@@ -286,6 +402,7 @@
       { value: "installed", label: "已安装插件", count: plugins ? extensions.length : undefined },
       { value: "store", label: "插件商店", count: updates || undefined },
       { value: "templates", label: "任务模板", count: templates.length },
+      { value: "mcp", label: "MCP 远程服务", count: mcp ? mcp.length : undefined },
     ]} />
   </div>
 
@@ -374,6 +491,38 @@
         <div class="card">
           <Empty icon="search" title={query || category !== "全部" ? "没有匹配的条目" : "商店里还没有条目"}
             hint={query || category !== "全部" ? "换个关键词或分类试试。" : "市场源可能还没有发布内容，稍后点“刷新商店”。"} />
+        </div>
+      {/if}
+    </Section>
+  {:else if tab === "mcp"}
+    <Section title="MCP 远程服务" description="通过 MCP Streamable HTTP 接入远程工具服务。工具按权限交给模型，写入类工具需要逐个允许。">
+      {#snippet actions()}
+        <button class="btn sm" type="button" disabled={mcpLoading} onclick={loadMcp}><span class:spin={mcpLoading}><Icon name="refresh" size={14} /></span>刷新</button>
+        <button class="btn sm" type="button" onclick={() => addMcp(SANDBOX_PRESET)}><Icon name="box" size={14} />一键预设：隔离沙箱 (tgseek-sandbox)</button>
+        <button class="btn sm primary" type="button" onclick={() => addMcp(null)}><Icon name="plus" size={14} />添加 MCP 服务</button>
+      {/snippet}
+
+      {#if mcpError}<Notice tone="danger">{mcpError}</Notice>{/if}
+
+      {#if !mcp && mcpLoading}
+        <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
+      {:else if mcp && mcp.length}
+        <div class="mcp-list">
+          {#each mcp as server (server.id)}
+            {@render mcpCard(server)}
+          {/each}
+        </div>
+      {:else if mcp}
+        <div class="card">
+          <Empty icon="server" title="还没有接入 MCP 远程服务"
+            hint="MCP（Model Context Protocol）服务通过 Streamable HTTP 给机器人提供额外工具，例如搜索、知识库或代码执行。需要运行代码时，可以启用可选的 tgseek-sandbox 隔离容器：Python / Bash 只在这个独立容器里执行，主容器始终保持 Distroless、无 shell。">
+            {#snippet action()}
+              <div class="row empty-actions">
+                <button class="btn primary" type="button" onclick={() => addMcp(SANDBOX_PRESET)}><Icon name="box" size={14} />一键预设：隔离沙箱</button>
+                <button class="btn" type="button" onclick={() => addMcp(null)}><Icon name="plus" size={14} />添加 MCP 服务</button>
+              </div>
+            {/snippet}
+          </Empty>
         </div>
       {/if}
     </Section>
@@ -545,6 +694,75 @@
   </article>
 {/snippet}
 
+{#snippet mcpCard(server: McpServerView)}
+  {@const status = mcpStatus(server)}
+  {@const st = MCP_STATUS[status]}
+  {@const expanded = mcpExpanded[server.id] ?? false}
+  {@const writable = server.tools.filter((t) => !t.readOnly).length}
+  <div class="card mcp-card">
+    <Setting title={server.name} description="">
+      {#snippet heading()}
+        <span class="dot {st.dot}" class:live={status === "connected"}></span>{server.name}<Badge mono>{server.id}</Badge>
+        <Badge tone={st.tone} title={st.title}>{st.label}</Badge>
+        {#if server.allowPrivateNetwork}<Badge tone="accent" title="允许连接 Docker 内网地址"><Icon name="box" size={12} />内网沙箱</Badge>{/if}
+        {#if server.ownerDmOnly}<Badge outline title="只有主人在私聊里可以调用"><Icon name="lock" size={12} />仅主人私聊</Badge>{/if}
+      {/snippet}
+      {#snippet extra()}
+        <span class="setting-desc mono mcp-url">{server.url}</span>
+        <span class="mcp-meta">
+          <span><Icon name="key" size={12} />{server.secretName ? "凭据 " + server.secretName : "不使用凭据"}</span>
+          <span title="调用者需要的权限"><Icon name="shield" size={12} />{server.capabilities.map((c) => CAPABILITY_LABELS[c] ?? c).join("、") || "无"}</span>
+          <span><Icon name="clock" size={12} />超时 {Math.round(server.timeoutMs / 1000)} 秒</span>
+          {#if server.lastSyncAt}<span title={datetime(server.lastSyncAt)}>上次同步 {relative(server.lastSyncAt)}</span>{/if}
+        </span>
+        {#if status === "error" && server.lastError}
+          <span class="plugin-note danger"><Icon name="alert" size={14} /><span>连接失败：{server.lastError}</span></span>
+        {/if}
+      {/snippet}
+      <button class="btn sm" type="button" disabled={!server.enabled || mcpSyncing[server.id] || mcpBusy[server.id]} onclick={() => syncMcp(server)} title={server.enabled ? "重新连接并拉取工具列表" : "先启用再同步"}>
+        <span class:spin={mcpSyncing[server.id]}><Icon name="refresh" size={14} /></span>同步工具
+      </button>
+      <button class="btn sm" type="button" disabled={mcpBusy[server.id]} onclick={() => (mcpEditing = { server, preset: null })}>配置</button>
+      <button class="btn sm danger" type="button" disabled={mcpBusy[server.id]} onclick={() => removeMcp(server)}><Icon name="trash" size={14} />删除</button>
+      <Switch checked={server.enabled} disabled={mcpBusy[server.id]} label={(server.enabled ? "停用 " : "启用 ") + server.name} onchange={(v) => toggleMcp(server, v)} />
+    </Setting>
+    <button class="mcp-tools-toggle" type="button" aria-expanded={expanded} aria-controls={"mcp-tools-" + server.id}
+      onclick={() => (mcpExpanded[server.id] = !expanded)}>
+      <span class="chev"><Icon name="chevron" size={14} /></span>
+      工具列表 · {server.tools.length} 个{writable ? "，其中 " + writable + " 个可写入" : ""}
+    </button>
+    {#if expanded}
+      <div class="mcp-tools" id={"mcp-tools-" + server.id}>
+        {#each server.tools as tool (tool.remoteName)}
+          {@const key = server.id + "/" + tool.remoteName}
+          <div class="mcp-tool">
+            <span class="mcp-tool-text">
+              <span class="mcp-tool-name">
+                <span class="mono">{tool.remoteName}</span><Icon name="arrow-right" size={12} /><span class="mono fg-3">{tool.name}</span>
+                {#if tool.readOnly}<Badge tone="ok">只读</Badge>
+                {:else if tool.destructive}<Badge tone="danger" title="远程服务标记为破坏性操作">高危</Badge>
+                {:else}<Badge tone="warn">写入</Badge>{/if}
+                {#if !tool.registered}<Badge outline title="当前没有注册给模型">未注册</Badge>{/if}
+              </span>
+              {#if tool.description}<span class="mcp-tool-desc">{tool.description}</span>{/if}
+            </span>
+            {#if !tool.readOnly}
+              <Checkbox checked={writeAllowed(server, tool)} disabled={mcpBusy[key]}
+                label="允许写入调用" onchange={(on) => allowWrite(server, tool, on)} />
+            {/if}
+          </div>
+        {:else}
+          <div class="mcp-tools-empty">{server.enabled ? "还没有同步到工具。点“同步工具”重新拉取。" : "服务已停用。启用后会自动同步工具。"}</div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#if mcpEditing}
+  <McpServerDrawer server={mcpEditing.server} preset={mcpEditing.preset} onclose={() => (mcpEditing = null)}
+    onsaved={(next) => { mcpEditing = null; replaceMcp(next); mcpExpanded[next.id] = true; }} />
+{/if}
 {#if configuring}
   <PluginConfigDrawer plugin={configuring} onclose={() => (configuring = null)} onsaved={(next) => { configuring = null; replacePlugin(next); load(); }} />
 {/if}

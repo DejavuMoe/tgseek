@@ -37,7 +37,7 @@ export function matchesCategory(item: MarketplaceItem, category: Category): bool
   return item.category === category;
 }
 
-/** First 16 hex characters of a SHA-256, grouped for reading. */
-export function shortHash(sha256: string): string {
-  return (sha256.slice(0, 16).match(/.{1,4}/g) ?? []).join(" ");
+/** The whole digest in 4-character groups (16 groups for a SHA-256), for display only. */
+export function hashGroups(sha256: string): string[] {
+  return sha256.toLowerCase().match(/.{1,4}/g) ?? [];
 }
