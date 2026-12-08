@@ -24,6 +24,8 @@ export interface ChatConfig {
   sessionUuid: string;
   verifyEnabled: boolean;
   verifyTimeoutSec: number;
+  /** Inspect a newcomer's avatar and bio for spam before the join quiz (default false). */
+  profileCheckEnabled: boolean;
   wakeKeywords: string[];
   randomReplyProb: number;
   randomCooldownSec: number;
@@ -38,6 +40,7 @@ export interface ChatConfig {
 export interface ChatConfigPatch {
   verifyEnabled?: boolean;
   verifyTimeoutSec?: number;
+  profileCheckEnabled?: boolean;
   wakeKeywords?: string[];
   randomReplyProb?: number;
   randomCooldownSec?: number;
@@ -77,6 +80,8 @@ interface ChatConfigRow {
 interface VerifyConfig {
   enabled: boolean;
   timeoutSec: number;
+  /** Absent in rows written before v0.4.3; read as false. */
+  profileCheck?: boolean;
 }
 
 interface WakeConfig {
@@ -116,6 +121,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     sessionUuid: row.session_uuid,
     verifyEnabled: typeof verify.enabled === "boolean" ? verify.enabled : DEFAULT_VERIFY.enabled,
     verifyTimeoutSec: typeof verify.timeoutSec === "number" ? verify.timeoutSec : DEFAULT_VERIFY.timeoutSec,
+    profileCheckEnabled: verify.profileCheck === true,
     wakeKeywords: Array.isArray(wake.keywords) ? wake.keywords.filter((k): k is string => typeof k === "string") : [],
     randomReplyProb: typeof wake.randomReplyProb === "number" ? wake.randomReplyProb : DEFAULT_WAKE.randomReplyProb,
     randomCooldownSec: typeof wake.randomCooldownSec === "number" ? wake.randomCooldownSec : DEFAULT_WAKE.randomCooldownSec,
@@ -343,7 +349,11 @@ export class SettingsRepo {
       )
       .run({
         scope_key: scopeKey,
-        verify: JSON.stringify({ enabled: next.verifyEnabled, timeoutSec: next.verifyTimeoutSec } satisfies VerifyConfig),
+        verify: JSON.stringify({
+          enabled: next.verifyEnabled,
+          timeoutSec: next.verifyTimeoutSec,
+          profileCheck: next.profileCheckEnabled,
+        } satisfies VerifyConfig),
         wake: JSON.stringify({
           keywords: next.wakeKeywords,
           randomReplyProb: next.randomReplyProb,
