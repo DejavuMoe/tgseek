@@ -2,14 +2,14 @@
 
 English | [简体中文](zh-CN/spec.md)
 
-* **Specification version**: `v3.0.0` — describes tgseek `v0.4.0` (milestones M0–M6; see [roadmap.md](roadmap.md))
+* **Specification version**: `v3.0.0` — describes tgseek `v0.4.x` (see [roadmap.md](roadmap.md))
 * **Runtime**: TypeScript on Bun `1.4.5`, shipped as a `bun build --target=bun` bundle (`dist/index.js`); `bun:sqlite` in WAL mode
 * **Container**: builder `jdxcode/mise:<version>-debian` on `$BUILDPLATFORM` → runtime `debian:13-slim`, user `tgseek` (`10001:10001`)
 * **Distribution**: `ghcr.io/dejavumoe/tgseek` (`linux/amd64`, `linux/arm64`) and a runtime bundle archive per GitHub Release
 * **Official plugins**: [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (branch `master`, MIT), the `plugins/` submodule
 * **License**: Apache License 2.0
 
-This document is the canonical engineering description of v0.4.0. Engineering invariants that agents must not break are restated in [AGENTS.md](../AGENTS.md); the plugin developer guide is [plugin-sdk.md](plugin-sdk.md).
+This document is the canonical engineering description of tgseek `v0.4.x`. Engineering invariants that agents must not break are restated in [AGENTS.md](../AGENTS.md); the plugin developer guide is [plugin-sdk.md](plugin-sdk.md).
 
 ---
 
@@ -102,7 +102,7 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 - One database, `<DATA_DIR>/tgseek.sqlite`: `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`.
 - **Schema `v1`** is created by the single migration `V1_INIT` (`LATEST_SCHEMA_VERSION = 1`). Tables: `channel_instances`, `owner_identities`, `pairing_codes`, `admin_auth`, `admin_sessions`, `chat_configs`, `messages`, `chat_summaries`, `memories` (+ FTS5), `consolidation_runs`, `acl_rules`, `known_users`, `pending_verifications`, `action_tokens`, `scheduled_jobs`, `task_states`, `task_runs`, `providers`, `provider_models`, `model_slots`, `usage_events`, `secrets`, `installed_plugins`, `plugin_kv`, `skills`, `mcp_servers`, `kv_settings`.
 - **Ids are TEXT.** A conversation is a scope key `<instanceId>:<chat|channel|dm>:<chatId>`; owner-wide memory uses `global`. Users are known per channel instance (`known_users`), and owners and ACL rules are bound to an instance.
-- **Migrations** from `v1` on are strictly additive and idempotent; a released migration is never rewritten. A database whose version is newer than the binary is refused untouched. v0.3.x databases (`bot.sqlite`, schema `v11`) are not migrated.
+- **Migrations** from `v1` on are strictly additive and idempotent; a released migration is never rewritten. A database whose version is newer than the binary is refused untouched (pre-v0.4 databases are incompatible and not migrated).
 - **Retention**: messages 30 days, usage events 30 days, task runs 90 days (daily after 04:00, followed by a passive WAL checkpoint).
 
 ---
@@ -142,7 +142,7 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 ### 6.2 Channel manager and drivers (`manager.ts`, `drivers.ts`)
 
 - A channel plugin registers a driver with `api.channel(defineChannelDriver(...))`. Every row of `channel_instances` (`id`, `plugin_id`, `platform`, `name`, `config_json`, `proxy_mode`, `enabled`, `status_json`) of that platform becomes one adapter from `createInstance(ctx)`.
-- `ChannelManager` is the only place that creates, changes, starts, stops, restarts and deletes instances (at most 64). Settings are validated against the driver's `instanceConfigSchema` (`400 CHANNEL_CONFIG_INVALID`); an instance needs a registered driver (`409 CHANNEL_DRIVER_MISSING`). Views add the live `state` (`running`, `registered`, `starting`, `stopped`, `disabled`, `unavailable`, `error`), `running`, `driverAvailable`, `health`, `webhookPath` and `wsPath`. Lifecycle changes are serialized per instance.
+- `ChannelManager` is the only place that creates, changes, starts, stops, restarts and deletes instances (at most 64). Settings are validated against the driver's `instanceConfigSchema` (`400 CHANNEL_CONFIG_INVALID`); an instance needs a registered driver (`409 CHANNEL_DRIVER_MISSING`). `DriverInfo` also exposes `secretKinds` from the plugin's `permissions.secrets` so the console can pre-fill matching Vault kinds and warn on mismatches. Views add the live `state` (`running`, `registered`, `starting`, `stopped`, `disabled`, `unavailable`, `error`), `running`, `driverAvailable`, `health`, `webhookPath` and `wsPath`. Lifecycle changes are serialized per instance.
 - **Instance context**: validated settings, instance storage, `secrets.resolve()` as consumer `channel:<instanceId>`, `http.fetch()` limited to the plugin's `network` hosts with redirects not followed and the instance's proxy mode applied, `inbound.dispatch(event)` (only events of its own instance; a stopped instance answers `false`), `actions.lookup(token)` and `verification.isPending(scopeKey, userId)` (own scopes only), `proxyMode`, `webhookPath`, `wsPath`, `reportStatus()`.
 
 ### 6.3 Unified ingress (`src/web-admin/server.ts`)
@@ -159,10 +159,11 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 | `channel-feishu` | Long connection (protobuf frames); Events webhook (Verification Token, Encrypt Key, signature) | CardKit streaming, card-edit fallback | Card buttons | Long connection is a WebSocket |
 | `channel-slack` | Socket Mode; Events / Interactivity request URLs (HMAC-SHA256, 5-minute window) | `chat.update` | Block Kit | Socket Mode is a WebSocket |
 | `channel-onebot` | Forward WebSocket; reverse WebSocket at `/ws/channel/<id>` (access token); HTTP POST (HMAC-SHA1 `X-Signature`) with the HTTP API | None (QQ cannot edit) | Numbered replies (`1.`, `2.` …, answered by number, also privately) | Forward WS is a WebSocket; reverse WS is inbound |
+| `channel-wecom` | AI Bot WebSocket long connection (`wss://openws.work.weixin.qq.com`); Self-built App XML webhook + REST (`qyapi.weixin.qq.com`) | `aibot_respond_msg` stream frames (`aibot` mode) | Template cards (`aibot` mode) | AI Bot long connection is a WebSocket; `app` mode uses HTTP |
 
-All five implement join verification and moderation mapped to the platform (Telegram restrict / ban; Discord timeout or quarantine role, bans; Slack and Feishu hide or recall a muted member's messages, ban = kick + rejoin removal; QQ soft mute by default, `set_group_ban` with `verifyMuteMode: hard`, ban = kick + refused rejoin).
+The first five implement join verification and moderation mapped to the platform (Telegram restrict / ban; Discord timeout or quarantine role, bans; Slack and Feishu hide or recall a muted member's messages, ban = kick + rejoin removal; QQ soft mute by default, `set_group_ban` with `verifyMuteMode: hard`, ban = kick + refused rejoin). WeCom exposes no group moderation APIs for bots, so `channel-wecom` honestly omits moderation.
 
-**WebSocket egress.** The SDK has no proxied WebSocket yet. An instance whose `proxy_mode` is `proxy` refuses to start a WebSocket transport (fail closed); with `direct` it connects directly, and with `inherit` the plugin cannot tell whether a web proxy is configured, so the socket connects directly as well. Operators who need proxied egress use the platform's webhook transport (Telegram polling and every HTTP call follow the proxy). A proxied WebSocket facade in the SDK is planned for v0.4.1.
+**WebSocket egress.** The SDK has no proxied WebSocket yet. An instance whose `proxy_mode` is `proxy` refuses to start a WebSocket transport (fail closed); with `direct` it connects directly, and with `inherit` the plugin cannot tell whether a web proxy is configured, so the socket connects directly as well. Operators who need proxied egress use the platform's webhook transport (Telegram polling and every HTTP call follow the proxy). A proxied WebSocket facade in the SDK is planned for v0.4.2.
 
 ### 6.5 Owners and pairing (`src/auth/pairing.ts`)
 
