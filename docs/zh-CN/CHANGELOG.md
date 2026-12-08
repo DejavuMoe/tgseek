@@ -43,11 +43,16 @@
   - **系统与安全。** 账户（改密码、管理验证器）、只写的凭据保险箱（可授权给 `channel:*`、`plugin:*`、`mcp:*`、`template:*`、`tool:*`）、网络出口（代理、分域路由和自检）、限流、日志级别、隐私打码，以及模型试验场。
 - `POST /api/owners` 在后台按平台用户 ID 直接绑定主人（`{ instanceId, userId, displayName? }`），可替代配对码。
 - `PUT /api/chats/:scopeKey/verification` 修改某个会话的入群验证（`enabled`、`timeoutSec`，10 到 3600）；`GET /api/chats` 现在会返回 `verifyEnabled` 和 `verifyTimeoutSec`。
+- **官方通道插件**上架插件市场（`DejavuMoe/tgseek-plugins`，`master`）：`channel-telegram`（长轮询或 Webhook，流式草稿）、`channel-discord`（Gateway 或 Interactions）、`channel-feishu`（飞书 / Lark 长连接或 Webhook，CardKit）、`channel-slack`（Socket Mode 或 Events API）和 `channel-onebot`（OneBot v11 正向 WebSocket、反向 WebSocket 或 HTTP POST，适配 NapCat、Lagrange、LLOneBot 和 go-cqhttp）。平台缺少某项功能时，插件会如实说明并使用最接近的替代方式：QQ 上入群验证用编号作答，Slack 和飞书用隐藏或撤回消息代替禁言。
+- **按 SDK v2 重建的功能插件：** `chat-notes`、`web-toolkit`、`github-watch`、`http-json-watch`、`release-watch` 和 `rss-watch`。
+- **端到端测试**（`test/e2e-v040.test.ts`）：一个真实的 tgseek 进程，从零配置开始，经过令牌、密码 + TOTP 设置、第二因素登录、上传并批准官方 OneBot v11 插件包（`test/fixtures/channel-onebot`）、通道实例、签名 Webhook、所有者配对、模拟模型的回复送达会话、技能、试验场、已脱敏的最近日志，直到 `SIGTERM` 干净退出。
+- **容器冒烟测试**（`scripts/smoke.sh`）现在会绑定 TOTP，跨重启检查仅密码、错误验证码、恢复码和 TOTP 登录，并核对加固后的运行时：uid / gid `10001`、只读根文件系统、`CapDrop ALL`、`no-new-privileges`、无有效能力集、PID 1，以及没有镜像之外的环境变量。
 
 ### 变更
 
 - 容器镜像改为 `debian:13-slim`（多架构 `linux/amd64`、`linux/arm64`），运行 Bun 运行时产物（`bun run /app/dist/index.js`），不再是 distroless 中的单文件编译二进制。镜像内置 `bun`/`bunx`、`node`/`npx` 与 `uv`/`uvx`，stdio MCP 服务器开箱即用；以非 root 用户 `tgseek`（`uid`/`gid` `10001`）运行。
 - `pnpm run build` 在 `./dist` 生成 Bun 产物（`bun build --target=bun`），不再编译可执行文件。
+- **发布产物。** GitHub Release 附带 `tgseek-<tag>-bundle.tar.gz`（运行时产物，含 `package.json`、锁文件、生产 `node_modules`、`README.md`、`LICENSE`、`NOTICE` 和 `.env.example`；用 `bun run dist/index.js` 运行）与 `SHA256SUMS`，不再提供按平台编译的二进制。CI 测试任务也会检查运行时产物能否构建。
 - `compose.yaml` 默认在 `127.0.0.1:8787` 发布 Web 管理控制台端口。
 - **环境变量。** 服务只读取 `TZ`（默认 `Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）和内部使用的 `DATA_DIR`（`/data`），其他变量一律忽略。
 - **数据库。** 全新的 `v1` 结构保存在 `<DATA_DIR>/tgseek.sqlite`，取代 `bot.sqlite`（`v11`）。ID 均为 TEXT，会话以 `scope_key`（`<instanceId>:<chat|channel|dm>:<chatId>` 或 `global`）区分，同一个用户 ID 在另一个通道实例上不代表同一个人。
@@ -63,12 +68,22 @@
 ### 移除
 
 - 可选的 `tgseek-sandbox` MCP 旁路容器（`sandbox/`）及其 Compose 服务和 `sandbox` 网络。
-- 内置的 Telegram 适配层（`src/bot/`、`channel-telegram` 插件）以及 `grammy` / `@grammyjs/auto-retry` 依赖。Telegram 将在 v0.4.0 的后续里程碑以通道插件的形式回归；在此之前没有可用的聊天平台。
+- 内置的 Telegram 适配层（`src/bot/`、`channel-telegram` 插件）以及 `grammy` / `@grammyjs/auto-retry` 依赖。Telegram 现在是插件市场中的 `channel-telegram` 插件。
+- 单文件编译的发布归档（`tgseek-<tag>-linux-<arch>.tar.gz`）；请使用容器镜像或运行时产物归档。
 - v0.3.x 的全部环境变量：`TG_BOT_TOKEN`、`OWNER_TG_ID`、`TG_API_ROOT`、`LLM_*`、`OPENCODE_GO_*`、`RATE_LIMIT_*`、`LOG_LEVEL`、`WEB_PROXY`、`WEB_DIRECT_ACCESS`、`SENSITIVE_VALUES`、`DETECT_PUBLIC_IP`、`SECRET_ENCRYPTION_KEY`、`ADMIN_WEB_ENABLED`、`ADMIN_AUTH_TOKEN`、`ADMIN_PASSWORD_HASH`。
 - `/data/.heartbeat` 文件、贴纸包功能，以及旧冒烟测试使用的 Telegram 模拟上游。
 - 编译期扩展插件（`src/plugins/extensions.ts`）、声明式 JSON 插件和独立模板（`src/declarative/`）、`/api/templates/*` 路由、`POST /api/plugins/import`、`GET /api/plugins/:id/export` 和 `POST /api/plugins/:id/toggle`。插件现在是运行时安装的文件，任务模板由插件提供。
 - `dangerous` 插件等级和 `shell-exec` 示例插件。
 - `GET|PUT /api/persona`（由 `/api/agent/persona` 取代），以及 M2 的通道 Webhook 路径 `/hooks/<instanceId>` 和 `/hooks/<instanceId>/ws`（由 `/webhooks/channel/<instanceId>` 和 `/ws/channel/<instanceId>` 取代）。
+
+### 破坏性变更
+
+- v0.4.0 与旧版完全不兼容：不读取也不迁移 v0.3.x 的 `.env` 设置、`bot.sqlite` 数据库和插件。请从属主为 `10001:10001` 的空 `./data` 开始。
+- 核心不再内置任何聊天平台。必须先从插件市场安装通道插件并创建实例，机器人才能对话；`TG_BOT_TOKEN` 和 `OWNER_TG_ID` 已移除，所有者按实例配对。
+- 凭据用 `<DATA_DIR>/.secret_key` 加密，不再使用 `SECRET_ENCRYPTION_KEY`；丢失密钥文件后数据库将无法读取。
+- Web 管理后台不能再关闭，并使用独立账户（用户名、密码、可选 TOTP）；不再读取 `ADMIN_AUTH_TOKEN` 和 `ADMIN_PASSWORD_HASH`。
+- 插件是带权限清单的运行时 ES 模块包；编译期扩展、声明式 JSON 插件和 `dangerous` 等级都已移除。官方插件要求核心版本不低于 `0.4.0`。
+- 镜像在 `debian:13-slim` 上以 `10001:10001` 运行 `bun run /app/dist/index.js`（以前是 distroless 上以 `65532` 运行 `/app/tgseek`）；调用 `/app/tgseek` 的脚本需要修改，`./data` 的属主必须是 `10001:10001`。
 
 ### 修复
 
@@ -174,6 +189,7 @@
 - v0.4.0 不迁移 v0.3.x 的配置或数据库。请使用全新的 `./data` 目录，并将其属主设为 `10001:10001`（`sudo chown -R 10001:10001 ./data`）。
 - 从首次启动的日志（`docker compose logs tgseek`）里读取一次性的 `ADMIN_AUTH_TOKEN`，在后台完成管理员设置。错过了就运行 `docker compose exec tgseek bun run /app/dist/index.js --reset-admin`。
 - 备份时把 `./data/.secret_key` 和 `./data/tgseek.sqlite` 一起备份：没有密钥文件，数据库无法读取。
+- 在 **扩展 → 插件市场** 安装一个通道插件（例如 `channel-telegram`），在 **通道** 中创建实例，再用一次性配对码绑定你的所有者账号。
 - 已安装的插件保存在 `./data/plugins`，备份时请包含这个目录。为 v0.3.x 编写的插件（编译期扩展和声明式 JSON 包）无法加载，请从插件商店或通过上传安装 v2 插件。
 - 从 `.env` 中删除 v0.3.x 的变量，它们已不再生效。模型供应商、限流和网页代理都在后台里设置。
 

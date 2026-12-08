@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.sh text eol=lf
+# Real channel plugin bundles (byte-exact; their SHA-256 is checked).
+test/fixtures/**/*.mjs -text
