@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Badge from "../../components/Badge.svelte";
   import Checkbox from "../../components/Checkbox.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
@@ -32,7 +33,8 @@
   const normalize = (id: string) => (id === "*" || /^(?:template|plugin|tool):/.test(id) ? id : "template:" + id);
 
   const groups = (["template", "plugin", "tool"] as const)
-    .map((type) => ({ type, items: known.filter((consumer) => consumer.type === type) }))
+    .map((type) => ({ type, items: known.filter((consumer) => consumer.type === type)
+      .sort((a, b) => Number(a.installed === false) - Number(b.installed === false)) }))
     .filter((group) => group.items.length);
 
   // What each consumer expects, so picking one can fill in the kind. Templates from
@@ -222,8 +224,12 @@
         <Field label={TYPE_LABELS[group.type]} group>
           <div class="check-list">
             {#each group.items as consumer (consumer.id)}
+              {@const suggested = consumer.installed === false}
               <Checkbox checked={allowed.includes(consumer.id)} onchange={(on) => toggle(consumer.id, on)} label={consumer.label}
-                description={needs.has(consumer.id) ? "需要类型 " + needs.get(consumer.id)?.kind : ""} meta={consumer.id} metaMono />
+                title={suggested ? "来自插件商店，还没有安装。可以提前授权，安装后直接生效。" : undefined}
+                description={needs.has(consumer.id) ? "需要类型 " + needs.get(consumer.id)?.kind : suggested ? "商店条目，安装后才会读取这条凭据" : ""} meta={consumer.id} metaMono>
+                {consumer.label}{#if suggested}<span class="consumer-tag"><Badge outline>{consumer.source === "marketplace" || !consumer.source ? "商店" : consumer.source} · 未安装</Badge></span>{/if}
+              </Checkbox>
             {/each}
           </div>
         </Field>

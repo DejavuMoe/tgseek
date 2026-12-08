@@ -5,7 +5,7 @@
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
-  import { api, enc, errorText } from "../lib/api";
+  import { api, loadTemplates, enc, errorText } from "../lib/api";
   import { datetime, secretKindLabel } from "../lib/format";
   import type { Playbook, Secret, SecretConsumers } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
@@ -23,12 +23,12 @@
     try {
       const [s, p, c] = await Promise.all([
         api<{ configured: boolean; secrets: Secret[] }>("secrets"),
-        api<{ playbooks: Playbook[] }>("playbooks").catch(() => ({ playbooks: [] })),
+        loadTemplates<Playbook>().catch(() => [] as Playbook[]),
         api<SecretConsumers>("secrets/consumers").catch(() => null),
       ]);
       configured = s.configured;
       secrets = s.secrets;
-      playbooks = p.playbooks;
+      playbooks = p;
       catalog = c;
       error = "";
     } catch (err) {
