@@ -1,0 +1,214 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import Section from "../../components/Section.svelte";
+  import Switch from "../../components/Switch.svelte";
+  import { api, ApiError, enc, errorText } from "../../lib/api";
+  import { relative } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
+  import type { McpServerStatus, McpServerView, McpToolView } from "../../lib/types";
+  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { capLabel, proxyModeLabel } from "../labels";
+  import McpServerDrawer from "./McpServerDrawer.svelte";
+
+  let servers = $state<McpServerView[] | null>(null);
+  let supported = $state(true);
+  let error = $state("");
+  let editing = $state<McpServerView | null>(null);
+  let adding = $state(false);
+  let open = $state<Record<string, boolean>>({});
+  let busy = $state<Record<string, boolean>>({});
+
+  async function load() {
+    try {
+      servers = (await api<{ servers: McpServerView[] }>("mcp/servers")).servers;
+      supported = true;
+      error = "";
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) { supported = false; servers = []; return; }
+      error = errorText(err);
+      servers ??= [];
+    }
+  }
+  $effect(() => { void load(); });
+
+  function replace(next: McpServerView) {
+    servers = (servers ?? []).map((s) => (s.id === next.id ? next : s));
+  }
+
+  const STATUS: Record<McpServerStatus, { tone: "ok" | "warn" | "danger" | "neutral"; label: () => string; tip: () => string }> = {
+    connected: { tone: "ok", label: () => t("mcp.status.connected"), tip: () => t("mcp.status.connected.tip") },
+    idle: { tone: "warn", label: () => t("mcp.status.idle"), tip: () => t("mcp.status.idle.tip") },
+    error: { tone: "danger", label: () => t("mcp.status.error"), tip: () => t("mcp.status.error.tip") },
+    disabled: { tone: "neutral", label: () => t("mcp.status.disabled"), tip: () => t("mcp.status.disabled.tip") },
+  };
+
+  async function toggle(server: McpServerView, enabled: boolean) {
+    if (!enabled && !(await confirmAction({
+      title: t("mcp.disableTitle", { name: server.name }),
+      body: t("mcp.disableBody", { n: server.tools.filter((tool) => tool.registered).length }),
+      confirmLabel: t("common.disable"),
+    }))) return;
+    busy[server.id] = true;
+    try {
+      const res = await api<{ server: McpServerView }>("mcp/servers/" + enc(server.id), "PATCH", { enabled });
+      replace(res.server);
+      toast(t(enabled ? "mcp.enabledToast" : "mcp.disabledToast", { name: server.name }));
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      busy[server.id] = false;
+    }
+  }
+
+  async function sync(server: McpServerView) {
+    busy[server.id] = true;
+    try {
+      const next = (await api<{ server: McpServerView }>("mcp/servers/" + enc(server.id) + "/sync", "POST")).server;
+      replace(next);
+      if (next.status === "error") toast(t("mcp.syncFailed", { error: next.lastError ?? t("mcp.unknownError") }), "danger");
+      else toast(t("mcp.synced", { name: next.name, n: next.tools.length }));
+    } catch (err) {
+      toast(t("mcp.syncFailed", { error: errorText(err) }), "danger");
+    } finally {
+      busy[server.id] = false;
+    }
+  }
+
+  async function remove(server: McpServerView) {
+    if (!(await confirmAction({
+      title: t("mcp.deleteTitle", { name: server.name }),
+      body: t("mcp.deleteBody", { n: server.tools.length }),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    }))) return;
+    busy[server.id] = true;
+    try {
+      await api("mcp/servers/" + enc(server.id), "DELETE");
+      servers = (servers ?? []).filter((s) => s.id !== server.id);
+      toast(t("mcp.deleted", { name: server.name }));
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      busy[server.id] = false;
+    }
+  }
+
+  async function setTool(server: McpServerView, tool: McpToolView, patch: { enabled?: boolean; write?: boolean; destructive?: boolean }) {
+    if (patch.destructive && !(await confirmAction({
+      title: t("mcp.tool.destructive.title", { name: tool.name }),
+      body: t("mcp.tool.destructive.body"),
+      confirmLabel: t("mcp.tool.destructive.allow"),
+      danger: true,
+    }))) return;
+    const key = server.id + "/" + tool.name;
+    busy[key] = true;
+    try {
+      replace((await api<{ server: McpServerView }>("mcp/servers/" + enc(server.id) + "/tools/" + enc(tool.remoteName), "PUT", patch)).server);
+      toast(t("mcp.tool.updated", { name: tool.name }));
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      busy[key] = false;
+    }
+  }
+
+  const transportLabel = (transport: string) => t(transport === "stdio" ? "mcpd.transport.stdio" : transport === "sse" ? "mcpd.transport.sse" : "mcpd.transport.streamable-http");
+  const writable = (server: McpServerView) => server.tools.filter((tool) => !tool.readOnly).length;
+  const endpoint = (server: McpServerView) => (server.transport === "stdio" ? [server.command, ...server.args].filter(Boolean).join(" ") : (server.url ?? ""));
+</script>
+
+<Section title={t("mcp.title")} description={t("mcp.desc")}>
+  {#snippet actions()}<button class="btn sm primary" type="button" disabled={!supported} onclick={() => (adding = true)}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
+
+  {#if error}<Notice tone="danger">{error}</Notice>{/if}
+  {#if !supported}
+    <Notice tone="warn">{t("mcp.notSupported")}</Notice>
+  {:else if servers === null}
+    <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+  {:else if servers.length === 0}
+    <div class="card">
+      <Empty icon="server" title={t("mcp.empty")} hint={t("mcp.emptyHint")}>
+        {#snippet action()}<button class="btn primary" type="button" onclick={() => (adding = true)}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
+      </Empty>
+    </div>
+  {:else}
+    <div class="stack">
+      {#each servers as server (server.id)}
+        {@const st = STATUS[server.status]}
+        <article class="card mcp-card">
+          <div class="mcp-head">
+            <div class="grow stack">
+              <span class="setting-title">
+                <span class="dot {st.tone === 'neutral' ? 'off' : st.tone}" class:live={server.status === "connected"}></span>{server.name}
+                <Badge mono>{server.id}</Badge>
+                <Badge tone={st.tone} title={st.tip()}>{st.label()}</Badge>
+                <Badge outline>{transportLabel(server.transport)}</Badge>
+                {#if server.allowPrivateNetwork}<Badge tone="warn" title={t("mcp.privNetTip")}>{t("mcp.privNet")}</Badge>{/if}
+                {#if server.ownerDmOnly}<Badge title={t("mcp.dmOnlyTip")}><Icon name="lock" size={12} />{t("mcp.dmOnly")}</Badge>{/if}
+              </span>
+              <span class="setting-desc mono truncate">{endpoint(server)}</span>
+              <span class="chips">
+                <Badge outline>{server.secretName ? t("mcp.secret", { name: server.secretName }) : t("mcp.noSecret")}</Badge>
+                <Badge outline>{proxyModeLabel(server.proxyMode)}</Badge>
+                <Badge outline>{t("mcp.timeout", { n: Math.round(server.timeoutMs / 1000) })}</Badge>
+                <Badge outline title={t("mcp.caps")}><Icon name="shield" size={12} />{server.capabilities.map(capLabel).join(" · ")}</Badge>
+                {#if server.lastSyncAt}<span class="fg-3">{t("mcp.lastSync", { when: relative(server.lastSyncAt) })}</span>{/if}
+              </span>
+              {#if server.lastError}<span class="plugin-note danger"><Icon name="alert" size={14} /><span>{t("mcp.failed", { error: server.lastError })}</span></span>{/if}
+            </div>
+            <div class="mcp-actions">
+              <button class="btn sm" type="button" disabled={busy[server.id] || !server.enabled} title={server.enabled ? t("mcp.syncTip") : t("mcp.syncOff")} onclick={() => sync(server)}>
+                <span class:spin={busy[server.id]}><Icon name="refresh" size={14} /></span>{t("mcp.sync")}
+              </button>
+              <button class="btn sm" type="button" onclick={() => (editing = server)}>{t("common.configure")}</button>
+              <button class="btn ghost icon sm danger-fg" type="button" aria-label={t("common.delete")} title={t("common.delete")} disabled={busy[server.id]} onclick={() => remove(server)}><Icon name="trash" size={14} /></button>
+              <Switch checked={server.enabled} disabled={busy[server.id]} label={t(server.enabled ? "inst.disableLabel" : "inst.enableLabel", { name: server.name })} onchange={(v) => toggle(server, v)} />
+            </div>
+          </div>
+          <button class="mcp-toggle" type="button" aria-expanded={open[server.id] ?? false} onclick={() => (open[server.id] = !(open[server.id] ?? false))}>
+            <span class="term-chev" class:flip={open[server.id]}><Icon name="chevron-down" size={14} /></span>
+            {t("mcp.toolsToggle", { n: server.tools.length })}{writable(server) ? t("mcp.toolsWritable", { n: writable(server) }) : ""}
+          </button>
+          {#if open[server.id]}
+            <div class="settings mcp-tools">
+              {#each server.tools as tool (tool.name)}
+                {@const key = server.id + "/" + tool.name}
+                <div class="setting nested">
+                  <div class="setting-text">
+                    <span class="setting-title">
+                      <span class="mono">{tool.name}</span>
+                      <Badge tone={tool.readOnly ? "ok" : "warn"}>{tool.readOnly ? t("mcp.tool.readonly") : t("mcp.tool.write")}</Badge>
+                      {#if tool.destructive}<Badge tone="danger" title={t("mcp.tool.destructiveTip")}>{t("mcp.tool.destructive")}</Badge>{/if}
+                      {#if tool.enabled && !tool.registered}<Badge outline title={t("mcp.tool.unregisteredTip")}>{t("mcp.tool.unregistered")}</Badge>{/if}
+                    </span>
+                    {#if tool.description}<span class="setting-desc">{tool.description}</span>{/if}
+                  </div>
+                  <div class="setting-control mcp-tool-controls">
+                    {#if !tool.readOnly}
+                      <label class="inline-switch"><span>{t("mcp.tool.write.allow")}</span>
+                        <Switch checked={tool.writeAllowed} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.write.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { write: v })} /></label>
+                    {/if}
+                    {#if tool.destructive}
+                      <label class="inline-switch"><span>{t("mcp.tool.destructive.allow")}</span>
+                        <Switch checked={tool.destructiveAllowed} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.destructive.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { destructive: v })} /></label>
+                    {/if}
+                    <label class="inline-switch"><span>{t("mcp.tool.on")}</span>
+                      <Switch checked={tool.enabled} disabled={busy[key]} label={t("mcp.tool.on") + " " + tool.name} onchange={(v) => setTool(server, tool, { enabled: v })} /></label>
+                  </div>
+                </div>
+              {:else}
+                <div class="setting nested"><span class="setting-desc">{server.enabled ? t("mcp.toolsEmpty") : t("mcp.toolsEmptyOff")}</span></div>
+              {/each}
+            </div>
+          {/if}
+        </article>
+      {/each}
+    </div>
+  {/if}
+</Section>
+
+{#if adding}<McpServerDrawer onclose={() => (adding = false)} onsaved={(server) => { adding = false; servers = [...(servers ?? []).filter((s) => s.id !== server.id), server]; }} />{/if}
+{#if editing}<McpServerDrawer server={editing} onclose={() => (editing = null)} onsaved={(server) => { editing = null; replace(server); }} />{/if}

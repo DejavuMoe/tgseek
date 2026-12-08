@@ -7,30 +7,28 @@
   import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
   import { api, enc, errorText } from "../lib/api";
-  import { compact, ms, SLOT_LABELS } from "../lib/format";
-  import type { Preset, Protocol, Provider, ProviderModel, Slot } from "../lib/types";
+  import { compact, ms, relative } from "../lib/format";
+  import { t } from "../lib/i18n.svelte";
+  import type { Overview, Preset, Protocol, Provider, ProviderModel, ProxyRouting, Slot } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
+  import { proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import SlotDrawer from "./models/SlotDrawer.svelte";
   import UpstreamPicker from "./models/UpstreamPicker.svelte";
 
-  const SLOT_ORDER = ["chat", "guard", "digest", "planner"] as const;
-  const SLOT_HINTS: Record<string, string> = {
-    chat: "日常对话与工具调用",
-    guard: "新成员入群验证题",
-    digest: "群聊摘要与滚动摘要",
-    planner: "结构化推理与巡检研判",
-  };
-
   let providers = $state<Provider[]>([]);
   let slots = $state<Slot[]>([]);
   let presets = $state<Preset[]>([]);
   let goUrls = $state<Record<Protocol, string>>({} as Record<Protocol, string>);
+  let routing = $state<ProxyRouting | null>(null);
+  let overview = $state<Overview | null>(null);
   let loaded = $state(false);
   let error = $state("");
+  let now = $state(Date.now());
 
-  type TestState = { busy: boolean; ok?: boolean; latency?: number; detail?: string };
+  type ProbeStep = { name: string; ok: boolean; latencyMs: number; detail?: string };
+  type TestState = { busy: boolean; ok?: boolean; latency?: number; steps?: ProbeStep[]; detail?: string };
   let tests = $state<Record<string, TestState>>({});
 
   let slotEdit = $state<string | null>(null);
@@ -40,13 +38,18 @@
 
   async function load() {
     try {
-      const [p, pre] = await Promise.all([
+      const [p, pre, s, o] = await Promise.all([
         api<{ providers: Provider[]; slots: Slot[] }>("providers"),
         presets.length ? Promise.resolve(null) : api<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets"),
+        api<{ settings: { proxyRouting: ProxyRouting } }>("settings").catch(() => null),
+        api<Overview>("overview").catch(() => null),
       ]);
       providers = p.providers;
       slots = p.slots;
       if (pre) { presets = pre.presets; goUrls = pre.opencodeGoBaseUrls; }
+      routing = s?.settings.proxyRouting ?? null;
+      overview = o;
+      now = Date.now();
       error = "";
     } catch (err) {
       error = errorText(err);
@@ -54,22 +57,21 @@
       loaded = true;
     }
   }
-  load();
+  void load();
 
   const slotRows = $derived(SLOT_ORDER.map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
+  const byModel = $derived([...(overview?.usage7d.byModel ?? [])].sort((a, b) => b.calls - a.calls).slice(0, 8));
+  const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
+  const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : name);
+  const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
 
+  /** Two-step probe: basic inference, then tool calling. */
   async function runTest(key: string, providerId: string, modelId: string) {
     tests[key] = { busy: true };
     try {
-      const report = await api<{ ok: boolean; steps: Array<{ name: string; ok: boolean; latencyMs: number; detail?: string }> }>(
-        "providers/" + enc(providerId) + "/test", "POST", { modelId },
-      );
+      const report = await api<{ ok: boolean; steps: ProbeStep[] }>("providers/" + enc(providerId) + "/test", "POST", { modelId });
       const failed = report.steps.find((s) => !s.ok);
-      tests[key] = {
-        busy: false, ok: report.ok,
-        latency: report.steps.reduce((sum, s) => sum + (s.latencyMs || 0), 0),
-        detail: failed ? (failed.detail ?? failed.name) : undefined,
-      };
+      tests[key] = { busy: false, ok: report.ok, steps: report.steps, latency: report.steps.reduce((sum, s) => sum + (s.latencyMs || 0), 0), detail: failed ? (failed.detail ?? stepName(failed.name)) : undefined };
     } catch (err) {
       tests[key] = { busy: false, ok: false, detail: errorText(err) };
     }
@@ -79,64 +81,56 @@
     try {
       await api("providers", "POST", { id: provider.id, protocol: provider.protocol, baseUrl: provider.baseUrl, enabled });
       provider.enabled = enabled;
-      toast(enabled ? "已启用 " + provider.id : "已停用 " + provider.id);
+      toast(t(enabled ? "providers.enabledToast" : "providers.disabledToast", { id: provider.id }));
     } catch (err) {
       toast(errorText(err), "danger");
     }
   }
 
   async function deleteProvider(provider: Provider) {
-    const ok = await confirmAction({
-      title: "删除供应商 " + provider.id + "？",
-      body: "它目录里的 " + provider.models.length + " 个模型会一起删除。正在被模型分工使用的供应商不能删除。",
-      confirmLabel: "删除供应商", danger: true,
-    });
-    if (!ok) return;
+    if (!(await confirmAction({ title: t("providers.deleteTitle", { id: provider.id }), body: t("providers.deleteBody", { n: provider.models.length }), confirmLabel: t("providers.deleteConfirm"), danger: true }))) return;
     try {
       await api("providers/" + enc(provider.id), "DELETE");
-      toast("已删除 " + provider.id);
-      load();
+      toast(t("providers.deleted", { id: provider.id }));
+      void load();
     } catch (err) {
       toast(errorText(err), "danger");
     }
   }
 
   async function deleteModel(provider: Provider, model: ProviderModel) {
-    const ok = await confirmAction({ title: "从目录移除 " + model.modelId + "？", body: "只删除本地保存的模型配置，不影响上游。", confirmLabel: "移除模型", danger: true });
-    if (!ok) return;
+    if (!(await confirmAction({ title: t("catalog.removeTitle", { id: model.modelId }), body: t("catalog.removeBody"), confirmLabel: t("catalog.removeConfirm"), danger: true }))) return;
     try {
       await api("providers/" + enc(provider.id) + "/models", "DELETE", { modelId: model.modelId });
-      toast("已移除 " + model.modelId);
-      load();
+      toast(t("catalog.removed", { id: model.modelId }));
+      void load();
     } catch (err) {
       toast(errorText(err), "danger");
     }
   }
 
-  function closeAndReload(close: () => void) {
-    return () => { close(); load(); };
-  }
+  const closeAndReload = (close: () => void) => () => { close(); void load(); };
 </script>
 
 {#snippet testResult(key: string)}
-  {@const t = tests[key]}
-  {#if t?.busy}
-    <Badge><span class="spin"><Icon name="loader" size={12} /></span>测试中</Badge>
-  {:else if t?.ok}
-    <Badge tone="ok" dot>通过 {ms(t.latency)}</Badge>
-  {:else if t}
-    <Badge tone="danger" dot title={t.detail}>失败</Badge>
+  {@const r = tests[key]}
+  {#if r?.busy}
+    <Badge><span class="spin"><Icon name="loader" size={12} /></span>{t("probe.running")}</Badge>
+  {:else if r?.ok}
+    <Badge tone="ok" dot title={(r.steps ?? []).map((s) => t("probe.stepLine", { name: stepName(s.name), state: t("probe.ok") })).join(" · ")}>{t("probe.pass", { ms: ms(r.latency) })}</Badge>
+  {:else if r}
+    <Badge tone="danger" dot title={r.detail}>{t("probe.fail")}</Badge>
   {/if}
 {/snippet}
 
 {#snippet testError(key: string)}
-  {@const t = tests[key]}
-  {#if t && !t.busy && !t.ok && t.detail}<span class="cell-error">{t.detail}</span>{/if}
+  {@const r = tests[key]}
+  {#if r && !r.busy && !r.ok && r.detail}<span class="cell-error">{r.detail}</span>{/if}
 {/snippet}
 
-<PageHeader title="模型" description="为每种用途分配模型，并管理供应商与模型目录。">
+<PageHeader title={t("models.title")} description={t("models.desc")}>
   {#snippet actions()}
-    <button class="btn primary" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />添加供应商</button>
+    <button class="btn primary" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />{t("models.addProvider")}</button>
   {/snippet}
 </PageHeader>
 
@@ -145,46 +139,39 @@
 {#if !loaded}
   <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
 {:else}
-  <Section title="模型分工" description="每种用途使用的模型与生成参数。点“测试”会向上游发一次真实请求。">
+  <Section title={t("slots.title")} description={t("slots.desc")}>
     <div class="card table-scroll">
       <table class="table">
-        <thead>
-          <tr><th>用途</th><th>模型</th><th>参数</th><th class="right">操作</th></tr>
-        </thead>
+        <thead><tr><th>{t("slots.col.slot")}</th><th>{t("slots.col.model")}</th><th>{t("slots.col.params")}</th><th class="right">{t("common.actions")}</th></tr></thead>
         <tbody>
           {#each slotRows as row (row.name)}
             {@const s = row.slot}
             <tr>
-              <td class="nowrap">
-                <div class="cell">
-                  <span class="cell-title">{SLOT_LABELS[row.name]}</span>
-                  <span class="cell-sub">{SLOT_HINTS[row.name]}</span>
-                </div>
-              </td>
+              <td class="nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
               {#if s}
                 <td>
                   <div class="cell">
                     <span class="model-name"><span class="provider">{s.providerId}</span><span class="cell-title">{s.modelId}</span></span>
-                    <span class="cell-sub"><span class="mono">{s.effectiveProtocol || "—"}</span>{s.supportsVision ? "支持看图" : "仅文本"}</span>
+                    <span class="cell-sub"><span class="mono">{s.effectiveProtocol || "—"}</span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>
                     {@render testError("slot:" + row.name)}
                   </div>
                 </td>
                 <td class="nowrap">
                   <div class="cell">
-                    <span class="tnum">温度 {s.temperature}</span>
-                    <span class="cell-sub tnum">最多 {compact(s.maxTokens)} tokens，超时 {ms(s.timeoutMs)}</span>
+                    <span class="tnum">{t("slots.temp", { v: s.temperature })}</span>
+                    <span class="cell-sub tnum">{t("slots.limits", { tokens: compact(s.maxTokens), timeout: ms(s.timeoutMs) })}</span>
                   </div>
                 </td>
                 <td>
                   <div class="row-actions">
                     {@render testResult("slot:" + row.name)}
-                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId)}>测试</button>
-                    <button class="btn ghost" type="button" onclick={() => (slotEdit = row.name)}>修改</button>
+                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId)}>{t("probe.test")}</button>
+                    <button class="btn ghost" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.change")}</button>
                   </div>
                 </td>
               {:else}
-                <td colspan="2"><span class="fg-3">还没有分配模型</span></td>
-                <td><div class="row-actions"><button class="btn sm" type="button" onclick={() => (slotEdit = row.name)}>分配模型</button></div></td>
+                <td colspan="2"><span class="fg-3">{t("slots.unassigned")}</span></td>
+                <td><div class="row-actions"><button class="btn sm" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.assign")}</button></div></td>
               {/if}
             </tr>
           {/each}
@@ -193,7 +180,46 @@
     </div>
   </Section>
 
-  <Section title="供应商与模型目录" description="API 密钥只写不读，列表里只显示掩码。">
+  <div class="two-col">
+    <Section title={t("fb.title")} description={t("fb.desc")}>
+      <div class="card">
+        <dl class="kv">
+          <dt>{t("fb.mode")}</dt>
+          <dd>{#if overview?.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
+          <dt>{t("fb.current")}</dt>
+          <dd>{#if overview?.fallback?.modelId}<span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span>{overview.fallback.modelId}</span></span>{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
+          <dt>{t("fb.backups")}</dt>
+          <dd>{#each overview?.fallback?.backups ?? [] as backup (backup.providerId + backup.modelId)}<Badge mono outline>{backup.providerId}/{backup.modelId}</Badge>{:else}<span class="fg-3">—</span>{/each}</dd>
+          <dt>{t("fb.cooldowns")}</dt>
+          <dd>{#each cooling as item (item.target)}<Badge tone="warn" title={t("fb.cooldownLeft", { when: relative(item.until, now) })}>{item.target}</Badge>{:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}</dd>
+        </dl>
+        {#if overview?.fallback?.checkedAt}<div class="card-footer fg-3">{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
+      </div>
+    </Section>
+
+    <Section title={t("usage.title")} description={t("usage.desc")}>
+      <div class="card table-scroll">
+        <table class="table">
+          <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")}/{t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
+          <tbody>
+            {#each byModel as row (row.providerId + "/" + row.modelId)}
+              <tr>
+                <td><span class="model-name"><span class="provider">{row.providerId}</span><span class="cell-title">{row.modelId}</span></span></td>
+                <td class="num">{compact(row.calls)}</td>
+                <td class="num" class:danger-fg={row.failures > 0}>{row.failures || "—"}</td>
+                <td class="num">{compact(row.inputTokens)} / {compact(row.outputTokens)}</td>
+                <td class="num">{ms(row.calls ? row.latencyMs / row.calls : 0)}</td>
+              </tr>
+            {:else}
+              <tr><td class="empty-cell" colspan="5"><Empty icon="chart" title={t("usage.empty")} /></td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  </div>
+
+  <Section title={t("providers.title")} description={t("providers.desc")}>
     {#each providers as provider (provider.id)}
       <div class="card">
         <div class="card-header">
@@ -202,51 +228,45 @@
               <span class="dot {provider.enabled ? 'ok' : 'off'}"></span>
               <span class="card-title">{provider.id}</span>
               <Badge mono>{provider.protocol}</Badge>
-              {#if !provider.enabled}<Badge>已停用</Badge>{/if}
+              {#if !provider.enabled}<Badge>{t("common.disabled")}</Badge>{/if}
+              <Badge outline>{t("providers.network", { mode: proxyModeLabel(routeOf(provider)) })}</Badge>
             </span>
             <span class="cell-sub">
               <span class="mono truncate" title={provider.baseUrl}>{provider.baseUrl}</span>
-              <span class="nowrap">密钥 <span class="mono">{provider.apiKey}</span></span>
-              {#if provider.headerNames.length}<span class="nowrap">另有 {provider.headerNames.length} 个请求头</span>{/if}
+              <span class="nowrap">{t("providers.key")} <span class="mono">{provider.apiKey}</span></span>
+              {#if provider.headerNames.length}<span class="nowrap">{t("providers.extraHeaders", { n: provider.headerNames.length })}</span>{/if}
             </span>
           </div>
           <div class="row-actions">
-            <Switch checked={provider.enabled} label={"启用 " + provider.id} onchange={(v) => toggleProvider(provider, v)} />
-            <button class="btn ghost" type="button" onclick={() => (providerEdit = { provider })}>编辑</button>
-            <button class="btn ghost danger" type="button" onclick={() => deleteProvider(provider)}>删除</button>
+            <Switch checked={provider.enabled} label={t("providers.enableLabel", { id: provider.id })} onchange={(v) => toggleProvider(provider, v)} />
+            <button class="btn ghost" type="button" onclick={() => (providerEdit = { provider })}>{t("common.edit")}</button>
+            <button class="btn ghost danger-fg" type="button" onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
           </div>
         </div>
         <div class="card-band">
-          <span>模型目录 <span class="tnum">{provider.models.length}</span></span>
+          <span>{t("catalog.title")} <span class="tnum">{provider.models.length}</span></span>
           <div class="row-actions">
-            <button class="btn ghost" type="button" onclick={() => (picker = provider)}><Icon name="download" size={14} />从上游拉取</button>
-            <button class="btn ghost" type="button" onclick={() => (modelEdit = { provider, model: null })}><Icon name="plus" size={14} />自定义模型</button>
+            <button class="btn ghost" type="button" onclick={() => (picker = provider)}><Icon name="download" size={14} />{t("catalog.fetch")}</button>
+            <button class="btn ghost" type="button" onclick={() => (modelEdit = { provider, model: null })}><Icon name="plus" size={14} />{t("catalog.custom")}</button>
           </div>
         </div>
         {#if provider.models.length}
           <div class="table-scroll">
             <table class="table catalog">
-              <colgroup><col /><col class="c-proto" /><col class="c-cap" /><col class="c-act" /></colgroup>
-              <thead><tr><th>模型</th><th>协议</th><th>能力</th><th class="right">操作</th></tr></thead>
+              <thead><tr><th>{t("catalog.col.model")}</th><th>{t("catalog.col.protocol")}</th><th>{t("catalog.col.cap")}</th><th class="right">{t("common.actions")}</th></tr></thead>
               <tbody>
                 {#each provider.models as model (model.modelId)}
                   {@const key = "m:" + provider.id + "/" + model.modelId}
                   <tr>
-                    <td>
-                      <div class="cell">
-                        <span class="cell-title">{model.modelId}</span>
-                        {#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}
-                        {@render testError(key)}
-                      </div>
-                    </td>
-                    <td class="nowrap"><span class="mono fg-2">{model.effectiveProtocol}</span>{#if model.protocol}<span class="fg-3">（单独设置）</span>{/if}</td>
-                    <td class="nowrap fg-2">{model.effectiveVision ? "支持看图" : "仅文本"}</td>
+                    <td><div class="cell"><span class="cell-title">{model.modelId}</span>{#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}{@render testError(key)}</div></td>
+                    <td class="nowrap"><span class="mono fg-2">{model.effectiveProtocol}</span>{#if model.protocol}<span class="fg-3">{t("catalog.override")}</span>{/if}</td>
+                    <td class="nowrap fg-2">{model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</td>
                     <td>
                       <div class="row-actions">
                         {@render testResult(key)}
-                        <button class="btn ghost" type="button" disabled={tests[key]?.busy} onclick={() => runTest(key, provider.id, model.modelId)}>测试</button>
-                        <button class="btn ghost" type="button" onclick={() => (modelEdit = { provider, model })}>编辑</button>
-                        <button class="btn ghost danger" type="button" onclick={() => deleteModel(provider, model)}>删除</button>
+                        <button class="btn ghost" type="button" disabled={tests[key]?.busy} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
+                        <button class="btn ghost" type="button" onclick={() => (modelEdit = { provider, model })}>{t("common.edit")}</button>
+                        <button class="btn ghost danger-fg" type="button" onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
                       </div>
                     </td>
                   </tr>
@@ -255,15 +275,13 @@
             </table>
           </div>
         {:else}
-          <Empty title="目录还是空的" hint="从上游拉取模型列表，或手动添加自定义模型。" />
+          <Empty title={t("catalog.empty")} hint={t("catalog.emptyHint")} />
         {/if}
       </div>
     {:else}
       <div class="card">
-        <Empty icon="cpu" title="还没有模型供应商" hint="添加一个供应商后，就可以为对话、审核、摘要等用途分配模型。">
-          {#snippet action()}
-            <button class="btn primary" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />添加供应商</button>
-          {/snippet}
+        <Empty icon="cpu" title={t("providers.empty")} hint={t("providers.emptyHint")}>
+          {#snippet action()}<button class="btn primary" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />{t("models.addProvider")}</button>{/snippet}
         </Empty>
       </div>
     {/each}
@@ -271,17 +289,14 @@
 {/if}
 
 {#if slotEdit}
-  <SlotDrawer slot={slotEdit} current={slots.find((s) => s.slot === slotEdit) ?? null} {providers}
-    onclose={() => (slotEdit = null)} onsaved={closeAndReload(() => (slotEdit = null))} />
+  <SlotDrawer slot={slotEdit} current={slots.find((s) => s.slot === slotEdit) ?? null} {providers} onclose={() => (slotEdit = null)} onsaved={closeAndReload(() => (slotEdit = null))} />
 {/if}
 {#if providerEdit}
-  <ProviderDrawer provider={providerEdit.provider} {presets}
-    onclose={() => (providerEdit = null)} onsaved={closeAndReload(() => (providerEdit = null))} />
+  <ProviderDrawer provider={providerEdit.provider} {presets} {routing} onclose={() => (providerEdit = null)} onsaved={closeAndReload(() => (providerEdit = null))} />
 {/if}
 {#if modelEdit}
-  <ModelDrawer provider={modelEdit.provider} model={modelEdit.model} {goUrls}
-    onclose={() => (modelEdit = null)} onsaved={closeAndReload(() => (modelEdit = null))} />
+  <ModelDrawer provider={modelEdit.provider} model={modelEdit.model} {goUrls} onclose={() => (modelEdit = null)} onsaved={closeAndReload(() => (modelEdit = null))} />
 {/if}
 {#if picker}
-  <UpstreamPicker provider={picker} onclose={() => { picker = null; load(); }} />
+  <UpstreamPicker provider={picker} onclose={() => { picker = null; void load(); }} />
 {/if}

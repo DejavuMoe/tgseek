@@ -62,21 +62,47 @@ export interface AuthState {
   recoveryCodes?: string[];
 }
 
+export type ProxyMode = "inherit" | "proxy" | "direct";
+export type ProxyPolicy = ProxyMode;
 export interface ChannelHealth { instanceId: string; platform: string; running: boolean; lastError?: string; lastInboundAt?: number }
 export interface ChannelsHealth { ok: boolean; running: number; total: number; channels: ChannelHealth[] }
-/** One configured connection (one bot account) of a chat platform. */
+export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting";
+/** One configured connection (one bot account) of a chat platform, with its live state. */
 export interface ChannelInstance {
   id: string; pluginId: string; platform: string; name: string; enabled: boolean;
-  config: Record<string, unknown>; proxyMode: string; updatedAt: number;
+  config: Record<string, unknown>; proxyMode: ProxyMode; updatedAt: number;
+  status?: Record<string, unknown>;
+  state: ChannelState; running: boolean; driverAvailable: boolean;
   health: ChannelHealth | null;
+  webhookPath: string; wsPath: string;
+}
+export interface ChannelCapabilities {
+  richFormat: "html" | "markdown" | "plain"; maxMessageLength: number;
+  supportsThreads: boolean; supportsEdit: boolean; supportsDelete: boolean; supportsFiles: boolean;
+  supportsTyping: boolean; supportsButtons: boolean; supportsModeration: boolean;
+}
+/** JSON Schema subset the console renders as a form. */
+export type JsonSchema = Record<string, unknown>;
+/** A channel driver registered by a channel plugin. */
+export interface DriverInfo {
+  platform: string; pluginId: string; name: string; description: string;
+  capabilities: ChannelCapabilities; configSchema: JsonSchema | null;
 }
 /** A platform account that owns this installation on one channel instance. */
 export interface OwnerIdentity {
   channelInstanceId: string; platform: string; platformUserId: string; displayName: string;
   verifiedVia: string; createdAt: number;
 }
+export interface PairingCode { code: string; expiresAt: number }
+export type LogLevel = "debug" | "info" | "warn" | "error";
+export interface LogEntry { seq: number; ts: string; level: LogLevel; msg: string; mod?: string; fields: Record<string, unknown> }
+export interface ProxyRouting { webAndPlugins: ProxyPolicy; llm: ProxyPolicy; channelsDefault: ProxyPolicy; providers: Record<string, ProxyPolicy> }
+export interface ProxyStatus {
+  kind: "none" | "socks5" | "socks5h" | "http"; endpoint: string | null; broken: boolean; error: string | null;
+  generation: number; routing: ProxyRouting; directAccess: "owner" | "all" | "none";
+}
 export interface RuntimeSettingsValues {
-  logLevel: "debug" | "info" | "warn" | "error";
+  logLevel: LogLevel;
   rateLimitChatPerMin: number; rateLimitUserPerMin: number;
   /** The password part is masked by the server. */
   webProxy: string | null;
@@ -84,6 +110,7 @@ export interface RuntimeSettingsValues {
   sensitiveValues: string[];
   detectPublicIp: boolean;
   allowDangerousPlugins: boolean;
+  proxyRouting: ProxyRouting;
 }
 
 /** In a `private` chat the chat id is the peer's user id. */
@@ -94,6 +121,8 @@ export interface Chat {
   instanceId: string; platform: string;
   chatId: string; chatType: ChatType; title: string; username: string | null;
   isMember: boolean; lastMessageAt: number;
+  /** Join verification of this conversation. */
+  verifyEnabled?: boolean; verifyTimeoutSec?: number;
 }
 export interface AclRule {
   scopeKey: string; subjectType: "user" | "role";
@@ -251,7 +280,7 @@ export interface Secret {
   updatedAt: number;
   description?: string; headerHint?: string; bindings?: SecretBinding[];
 }
-export type ConsumerType = "template" | "plugin" | "tool" | "mcp";
+export type ConsumerType = "template" | "plugin" | "tool" | "mcp" | "channel";
 export interface SecretConsumer {
   id: string; type: ConsumerType; label: string;
   /** False for marketplace suggestions that are not installed yet. */
@@ -323,28 +352,45 @@ export interface McpToolView {
   remoteName: string;
   description: string;
   readOnly: boolean; destructive: boolean;
-  /** True when the owner allowed this non-read-only tool to be called. */
-  writeAllowed: boolean;
+  /** False when the operator switched the tool off. */
+  enabled: boolean;
+  writeAllowed: boolean; destructiveAllowed: boolean;
   registered: boolean;
 }
 export type McpServerStatus = "idle" | "connected" | "error" | "disabled";
 export type McpTransport = "streamable-http" | "sse" | "stdio";
+export type McpScope = "chat" | "channel" | "dm" | "global";
 export interface McpServerView {
-  id: string; name: string; url: string; enabled: boolean; allowPrivateNetwork: boolean;
-  /** `stdio` servers have no URL (the console shows the command instead). */
-  transport?: McpTransport; command?: string | null; args?: string[];
-  allowedDestructiveTools?: string[]; disabledTools?: string[];
-  secretName?: string; headerName?: string; headerScheme?: string;
-  capabilities: Capability[]; scopes: string[]; ownerDmOnly: boolean;
-  allowedWriteTools: string[]; timeoutMs: number;
-  status: McpServerStatus;
-  lastSyncAt: number | null; lastError: string | null;
+  id: string; name: string; transport: McpTransport;
+  url: string | null; command: string | null; args: string[];
+  env: Record<string, string>; envSecrets: Record<string, string>; headers: Record<string, string>;
+  enabled: boolean; allowPrivateNetwork: boolean;
+  secretName: string | null; headerName: string; headerScheme: string;
+  capabilities: Capability[]; scopes: McpScope[]; ownerDmOnly: boolean;
+  allowedWriteTools: string[]; allowedDestructiveTools: string[]; disabledTools: string[];
+  proxyMode: ProxyMode; timeoutMs: number;
+  status: McpServerStatus; lastSyncAt: number | null; lastError: string | null;
   tools: McpToolView[];
 }
 /** Body of `POST /api/mcp/servers` and `PATCH /api/mcp/servers/:id`. */
-export interface McpServerInput {
-  id?: string; name?: string; url?: string; enabled?: boolean; allowPrivateNetwork?: boolean;
-  secretName?: string | null; headerName?: string | null; headerScheme?: string | null;
-  capabilities?: Capability[]; scopes?: string[]; ownerDmOnly?: boolean;
-  allowedWriteTools?: string[]; timeoutMs?: number;
+export type McpServerInput = Partial<Omit<McpServerView, "id" | "status" | "lastSyncAt" | "lastError" | "tools">> & { id?: string };
+
+export interface PersonaLayers { identity: string; rules: string; ownerPrefs: string }
+export interface PersonaOverride { identity?: string; rules?: string; ownerPrefs?: string }
+export interface PersonaResponse { persona: PersonaLayers; defaults: PersonaLayers; rendered: string; maxLayerChars: number }
+export interface PersonaScopeView { scopeKey: string; override: PersonaOverride | null; effective: PersonaLayers; rendered: string }
+
+export interface SkillView {
+  id: string; name: string; description: string; triggers: string[]; scopes: string[];
+  enabled: boolean; sourceUrl: string | null; bytes: number; updatedAt: number;
+}
+export interface SkillDetail extends SkillView { content: string }
+
+export interface PlaygroundToolCall { round: number; name: string; arguments: unknown; kind: "skill" | "mock" | "unknown"; isError: boolean; result: string }
+export interface PlaygroundResult {
+  text: string;
+  model: { providerId: string; modelId: string; protocol: string; slot: SlotName | null };
+  toolCalls: PlaygroundToolCall[];
+  usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
+  rounds: number; latencyMs: number; callLatencyMs: number[]; finishReason?: string; systemPrompt: string;
 }

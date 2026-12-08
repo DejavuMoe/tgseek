@@ -503,8 +503,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
       case "chats": return json({
-        chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt }) => ({
-          scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt,
+        chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec }) => ({
+          scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec,
         })),
         acl: repos.acl.list(),
       });
@@ -625,10 +625,33 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (resource === "owners") {
     // One-time code the operator sends to the bot in a direct message to become an owner there.
     if (id === "pairing-code" && !action && method === "POST") return json(available(deps.pairing).issue(), { status: 201 });
+    // Manual binding by platform user id: the console is the root of trust, so no pairing code is needed.
+    if (!id && method === "POST") {
+      const input = await read(req, z.strictObject({ instanceId: instanceIdInput, userId: platformIdInput, displayName: z.string().trim().max(128).optional() }));
+      const channel = found(repos.channels.get(input.instanceId), "找不到这个通道实例。");
+      const owner = repos.owners.add({
+        channelInstanceId: channel.id, platform: channel.platform, platformUserId: input.userId,
+        displayName: input.displayName ?? "", verifiedVia: "web_admin",
+      });
+      return json({ owner }, { status: 201 });
+    }
     if (id && action && method === "DELETE") {
       if (!repos.owners.remove(validate(instanceIdInput, id), validate(platformIdInput, action))) throw new ApiError(404, "找不到这个所有者身份。");
       return json({ deleted: true });
     }
+  }
+
+  // Join verification of one conversation (the console is the only place to change it).
+  if (resource === "chats" && id && action === "verification" && method === "PUT") {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    const input = await read(req, z.strictObject({ enabled: z.boolean().optional(), timeoutSec: z.number().int().min(10).max(3600).optional() }));
+    found(repos.settings.getChat(chatKey));
+    const patch = {
+      ...(input.enabled === undefined ? {} : { verifyEnabled: input.enabled }),
+      ...(input.timeoutSec === undefined ? {} : { verifyTimeoutSec: input.timeoutSec }),
+    };
+    const saved = found(repos.settings.updateChatConfig(chatKey, patch));
+    return json({ scopeKey: chatKey, verifyEnabled: saved.verifyEnabled, verifyTimeoutSec: saved.verifyTimeoutSec });
   }
 
   if (resource === "chats" && id && action === "purge" && method === "POST") {

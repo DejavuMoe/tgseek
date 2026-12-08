@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { t } from "../lib/i18n.svelte";
   import { compact } from "../lib/format";
 
   interface Point { label: string; full: string; value: number; sub: string }
-  let { points, unit, empty = "这段时间没有数据" }: { points: Point[]; unit: string; empty?: string } = $props();
+  let { points, unit, empty }: { points: Point[]; unit: string; empty?: string } = $props();
 
   const PAD_X = 20;
   const H = 200;
@@ -49,7 +50,7 @@
 </script>
 
 <div class="chart" class:hovering={hover !== null} bind:clientWidth={boxW}>
-  <svg viewBox="0 0 {W} {H}" role="img" aria-label="用量趋势：合计 {compact(total)} {unit}">
+  <svg viewBox="0 0 {W} {H}" role="img" aria-label={t("chart.aria", { total: compact(total), unit })}>
     {#each ticks as tick, i (tick)}
       <line class={i === 0 ? "baseline" : "grid"} x1={PAD_L} x2={W} y1={y(tick)} y2={y(tick)} />
       <text class="tick" x={PAD_L - 10} y={y(tick) + 4} text-anchor="end">{compact(tick)}</text>
@@ -64,7 +65,7 @@
       {/if}
     {/each}
   </svg>
-  {#if max === 0}<div class="chart-empty">{empty}</div>{/if}
+  {#if max === 0}<div class="chart-empty">{empty ?? t("chart.empty")}</div>{/if}
   <!-- Hover columns are HTML laid over the plot (offsets mirror PAD_* in .chart-cols), so the tooltip
        is positioned by classes alone: the CSP forbids inline styles. -->
   <div class="chart-cols" role="presentation" onmouseleave={() => (hover = null)}>

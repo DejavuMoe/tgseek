@@ -1,0 +1,130 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Segmented from "../../components/Segmented.svelte";
+  import Stats, { type StatItem } from "../../components/Stats.svelte";
+  import { api, ApiError, enc, errorText } from "../../lib/api";
+  import { compact } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
+  import type { ConsolidationMode, ConsolidationRun, ScopeStats } from "../../lib/types";
+  import { toast } from "../../lib/ui.svelte";
+
+  /** Scope statistics and the manual "tidy now" action; `scopeKey` limits both to one chat. */
+  let { scopeKey, ondone }: { scopeKey?: string; ondone?: () => void } = $props();
+
+  const POLL_MS = 1500;
+  let stats = $state<ScopeStats[] | null>(null);
+  let mode = $state<ConsolidationMode>("deterministic");
+  let run = $state<ConsolidationRun | null>(null);
+  let starting = $state(false);
+  let error = $state("");
+  let now = $state(Date.now());
+
+  let alive = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => { alive = false; clearTimeout(timer); });
+
+  async function loadStats() {
+    try {
+      stats = (await api<{ scopes: ScopeStats[] }>("memories/scopes")).scopes;
+    } catch (err) {
+      if (alive) error = errorText(err);
+    }
+  }
+  void loadStats();
+
+  const totals = $derived.by(() => {
+    const list = (stats ?? []).filter((item) => (scopeKey ? item.scopeKey === scopeKey : item.scopeKey !== "global"));
+    const sum = (pick: (item: ScopeStats) => number) => list.reduce((n, item) => n + (Number(pick(item)) || 0), 0);
+    return {
+      scopes: list.length, nightlyEligible: list.some((item) => item.nightlyEligible),
+      active: sum((item) => item.active), pinned: sum((item) => item.pinned), unreviewed: sum((item) => item.unreviewed),
+      expired: sum((item) => item.expired), threads: sum((item) => item.summaryThreads.length),
+    };
+  });
+
+  const items = $derived.by((): StatItem[] => {
+    const value = (n: number) => (stats ? compact(n) : "…");
+    return [
+      { label: t("cons.stat.active"), value: value(totals.active), sub: scopeKey ? t("cons.stat.activeSubOne") : t("cons.stat.activeSubAll", { n: totals.scopes }) },
+      { label: t("cons.stat.pinned"), value: value(totals.pinned), sub: t("cons.stat.pinnedSub") },
+      { label: t("cons.stat.pending"), value: value(totals.unreviewed), dot: totals.nightlyEligible ? "warn" : undefined, sub: totals.unreviewed > 0 && !totals.nightlyEligible ? t("cons.stat.pendingLow") : t("cons.stat.pendingSub") },
+      { label: t("cons.stat.expired"), value: value(totals.expired), sub: t("cons.stat.expiredSub") },
+      { label: t("cons.stat.threads"), value: value(totals.threads), sub: t("cons.stat.threadsSub") },
+    ];
+  });
+
+  const running = $derived(starting || run?.status === "running");
+  const elapsed = $derived(run ? Math.max(0, Math.round(((run.finishedAt ?? now) - run.startedAt) / 1000)) : 0);
+  const modeName = (value: ConsolidationMode) => (value === "full" ? t("cons.mode.full") : t("cons.mode.deterministic"));
+
+  async function poll(runId: string) {
+    try {
+      const next = await api<ConsolidationRun>("memories/consolidation/" + enc(runId));
+      if (!alive) return;
+      run = next;
+      now = Date.now();
+      if (next.status === "running") { timer = setTimeout(() => poll(runId), POLL_MS); return; }
+      await loadStats();
+      ondone?.();
+      if (next.status === "success") toast(t("cons.done"));
+      else toast(t("cons.partial"), "danger");
+    } catch (err) {
+      if (!alive) return;
+      run = null;
+      error = t("cons.pollFailed", { error: errorText(err) });
+    }
+  }
+
+  async function start() {
+    starting = true;
+    error = "";
+    try {
+      const started = await api<{ runId: string }>("memories/consolidate", "POST", { mode, ...(scopeKey ? { scopeKey } : {}) });
+      now = Date.now();
+      run = { runId: started.runId, source: "manual", mode, scopeKey: scopeKey ?? null, status: "running", startedAt: now, finishedAt: null, report: null };
+      timer = setTimeout(() => poll(started.runId), 500);
+    } catch (err) {
+      error = err instanceof ApiError && err.data.code === "consolidation_running" ? t("cons.busy") : errorText(err);
+    } finally {
+      starting = false;
+    }
+  }
+</script>
+
+<div class="card consolidate">
+  <div class="card-band">
+    <span class="band-title"><Icon name="sparkles" size={14} />{t("cons.title")}</span>
+    <span class="truncate">{scopeKey ? t("cons.scopeOne") : t("cons.scopeAll")}</span>
+  </div>
+  <Stats {items} compact />
+  <div class="consolidate-bar">
+    <Segmented label={t("cons.mode")} value={mode} onchange={(value) => (mode = value)}
+      options={[{ value: "deterministic", label: t("cons.mode.deterministic") }, { value: "full", label: t("cons.mode.full") }]} />
+    <span class="consolidate-hint grow">{mode === "full" ? t("cons.hint.full") : t("cons.hint.deterministic")}</span>
+    <button class="btn primary sm" type="button" disabled={running} onclick={start}>
+      {#if running}<span class="spin"><Icon name="loader" size={14} /></span>{t("cons.running")}{:else}<Icon name="sparkles" size={14} />{t("cons.run")}{/if}
+    </button>
+  </div>
+  {#if error}<p class="consolidate-result danger-fg" role="alert"><Icon name="alert" size={14} />{error}</p>{/if}
+  {#if run}
+    <div class="consolidate-result" role="status">
+      {#if run.status === "running"}
+        <Badge tone="accent" dot>{t("cons.runningBadge")}</Badge>
+        <span>{t("cons.runningText", { mode: modeName(run.mode), s: elapsed })}</span>
+      {:else}
+        <Badge tone={run.status === "success" ? "ok" : "danger"} dot>{run.status === "success" ? t("cons.doneBadge") : t("cons.failBadge")}</Badge>
+        {#if run.report}
+          <span>
+            {run.mode === "full"
+              ? t("cons.reportMerged", { scopes: run.report.scopes, expired: run.report.expired, dedup: run.report.deduplicated, merged: run.report.merged, s: elapsed })
+              : t("cons.report", { scopes: run.report.scopes, expired: run.report.expired, dedup: run.report.deduplicated, s: elapsed })}
+            {#if run.report.failedScopes}<span class="danger-fg">{t("cons.failedScopes", { n: run.report.failedScopes })}</span>{/if}
+          </span>
+        {:else}
+          <span>{t("cons.failedRun")}</span>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+</div>
