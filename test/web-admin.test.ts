@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { ConsolidationCoordinator } from "../src/memory/consolidator";
@@ -15,7 +18,11 @@ import { SecretsVault } from "../src/secrets/vault";
 import { registerSecret } from "../src/logger";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { FakeLlm, freshRepos, OWNER_ID, silentLog } from "./helpers";
-import type { ReadOnlyHttpClient } from "../src/connectors";
+import { ReadOnlyHttpClient } from "../src/connectors";
+import type { AppConfig } from "../src/config";
+import { DeclarativeStore } from "../src/declarative/store";
+import { MarketplaceService, OFFICIAL_SOURCE } from "../src/declarative/marketplace";
+import { ToolExecutor } from "../src/tools/executor";
 
 const sampleTemplate = {
   title: "Test", description: "Test", schemaVersion: 1, paramsSchema: z.object({}), stateSchema: z.object({}),
@@ -805,7 +812,7 @@ test("extension plugins expose their config and explain failed changes", async (
   await browser.login();
 
   expect(await (await browser.call("plugins")).json()).toEqual({ plugins: [{
-    id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0",
+    id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0", source: "compiled", removable: false,
     contributes: { tools: [], playbooks: [], intervals: 0 }, enabled: false, active: false, config: {},
     risk: "safe", available: true, blockedReason: null, state: "registered", templateIds: [],
     generation: 0, stateSince: expect.any(Number), lastMountedAt: null, lastStoppedAt: null, lastError: null,
@@ -942,4 +949,97 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   expect(deterministic.status).toBe(202);
   await tasks.idle(2000);
   expect(coordinator.get((await deterministic.json() as { runId: string }).runId)).toMatchObject({ mode: "deterministic", scopeKey: null, status: "success" });
+});
+
+
+test("declarative imports, exports, removal and marketplace REST contract", async () => {
+  const { deps, repos } = fixture();
+  const dir = mkdtempSync(join(tmpdir(), "tgseek-admin-declarative-"));
+  disposers.push(() => rmSync(dir, { recursive: true, force: true }));
+  const plugin = {
+    schemaVersion: 1, kind: "plugin", id: "api-plugin", version: "1.0.0", name: "API plugin", description: "Example",
+  };
+  const template = {
+    schemaVersion: 1, kind: "template", id: "api-template", version: "1.0.0",
+    playbook: {
+      id: "api-template", title: "API template", description: "Example", collector: "rss-feed",
+      url: "https://example.com/feed", setup: { defaultCron: "0 9 * * *" },
+    },
+  };
+  const pluginUrl = "https://example.com/plugin.json";
+  const pluginText = JSON.stringify(plugin);
+  const sha256 = new Bun.CryptoHasher("sha256").update(pluginText).digest("hex");
+  const http = new ReadOnlyHttpClient({
+    lookup: async () => ["93.184.216.34"],
+    fetchImpl: (async (url: URL) => {
+      if (url.href === pluginUrl) return new Response(pluginText);
+      if (url.pathname === "/template.json") return Response.json(template);
+      if (url.href === OFFICIAL_SOURCE.url) return Response.json({
+        schemaVersion: 1, id: "official", name: "Official", items: [{
+          id: plugin.id, kind: plugin.kind, name: plugin.name, description: plugin.description,
+          version: plugin.version, manifestUrl: pluginUrl, sha256,
+        }],
+      });
+      return new Response(null, { status: 404 });
+    }) as typeof fetch,
+  });
+  const playbooks = deps.playbooks as PlaybookRegistry;
+  const manager = new PluginManager(createKernel({
+    repos, playbooks, http, log: silentLog, tasks: new TaskTracker(), tools: new ToolExecutor([], silentLog),
+    secrets: deps.secrets as SecretsVault, appConfig: { timeZone: "UTC" } as AppConfig,
+  }, silentLog), [definePlugin({
+    id: "compiled-test", name: "Compiled", description: "Compiled", defaultEnabled: false, configSchema: z.object({}), apply() {},
+  })]);
+  disposers.push(() => manager.disposeAll());
+  const declarative = new DeclarativeStore(dir, manager, playbooks, repos);
+  const marketplace = new MarketplaceService(repos.settings, http, declarative);
+  const { base } = serve({ ...deps, plugins: manager, declarative, marketplace });
+  const api = client(base);
+  expect((await api.call("marketplace")).status).toBe(401);
+  expect((await api.login()).status).toBe(200);
+  async function json(path: string, method = "GET", body?: unknown) {
+    const response = await api.call(path, method, body);
+    const result = await response.json();
+    expect(response.status, JSON.stringify(result)).toBe(200);
+    return result;
+  }
+
+  expect(await json("plugins")).toMatchObject({ plugins: [{ id: "compiled-test", source: "compiled", removable: false }] });
+  expect((await api.call("plugins/compiled-test/export")).status).toBe(404);
+  expect((await api.call("plugins/compiled-test", "DELETE")).status).toBe(404);
+  expect((await api.call("plugins/import", "POST", { manifest: plugin, url: pluginUrl })).status).toBe(400);
+  expect(await json("plugins/import", "POST", { manifest: plugin, enable: true })).toMatchObject({
+    plugin: { id: plugin.id, source: "declarative", removable: true, enabled: true, active: true },
+  });
+  expect(await json(`plugins/${plugin.id}/export`)).toMatchObject({ manifest: plugin });
+  expect(await json(`plugins/${plugin.id}?purgeData=1`, "DELETE")).toEqual({ removed: true, purgedData: true });
+  expect((await api.call(`plugins/${plugin.id}/export`)).status).toBe(404);
+
+  expect(await json("templates/import", "POST", { url: "https://example.com/template.json" })).toMatchObject({
+    template: { id: template.id, source: "declarative", removable: true, registered: true },
+  });
+  expect(await json("playbooks")).toMatchObject({ playbooks: [{ id: template.id, source: "declarative", removable: true }] });
+  expect(await json(`templates/${template.id}/export`)).toMatchObject({ manifest: template });
+  expect(await json(`templates/${template.id}`, "DELETE")).toEqual({ removed: true });
+  expect((await api.call(`templates/${template.id}/export`)).status).toBe(404);
+
+  expect(await json("marketplace?refresh=1")).toMatchObject({
+    sources: [{ id: "official", enabled: true, builtin: true, fetchedAt: expect.any(Number) }],
+    items: [{ id: plugin.id, sourceId: "official", compatible: true, updateAvailable: false, installedVersion: null, sha256 }],
+  });
+  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:api-plugin", installed: false }] });
+  expect(await json("marketplace/install", "POST", { sourceId: "official", itemId: plugin.id, enable: true })).toEqual({
+    kind: "plugin", id: plugin.id, version: plugin.version,
+  });
+  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:api-plugin", installed: true }] });
+  expect(await json("marketplace")).toMatchObject({ items: [{ id: plugin.id, installedVersion: plugin.version }] });
+  const added = await json("marketplace/sources", "POST", { name: "Alternate", url: "https://example.com/index.json" });
+  const custom = (added as { sources: Array<{ id: string }> }).sources[1]!.id;
+  expect(await json(`marketplace/sources/${custom}`, "PATCH", { enabled: false })).toMatchObject({
+    sources: [{ id: "official" }, { id: custom, builtin: false, enabled: false }],
+  });
+  expect(await json(`marketplace/sources/${custom}`, "DELETE")).toEqual({ sources: [OFFICIAL_SOURCE] });
+  expect(await json("marketplace/sources/official", "DELETE")).toEqual({ sources: [{ ...OFFICIAL_SOURCE, enabled: false }] });
+  expect((await api.call("marketplace/install", "POST", { sourceId: "official", itemId: plugin.id })).status).toBe(409);
+  expect(await json(`plugins/${plugin.id}`, "DELETE", { purgeData: false })).toEqual({ removed: true, purgedData: false });
 });

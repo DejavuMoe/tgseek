@@ -63,7 +63,7 @@ English | [简体中文](zh-CN/roadmap.md)
 ### Compile-Time Plugin SDK (PR #7 · `a5cc589`)
 - [x] Migration `v11` (`plugin_kv`) and `PluginKvRepo`
 - [x] `@tgseek/sdk` (`src/sdk/`): `definePlugin`, `defineTool`, `definePlaybook`, `PluginApi` facade (tools, playbooks, `every`, storage, read-only HTTP with vault-backed `auth`)
-- [x] Extension plugins mount through `PluginManager` as `kind: "extension"` (default off, LIFO disposal, contributions in `status()`), listed in `plugins/index.ts`; a failed extension never stops the bot
+- [x] Extension plugins mount through `PluginManager` as `kind: "extension"` (default off, LIFO disposal, contributions in `status()`), listed in `src/plugins/extensions.ts`; a failed extension never stops the bot
 - [x] Vault consumer `plugin:<id>` (`resolveForPlugin`; `*` excludes plugins)
 - [x] Guardrails: tool name/capability/scope/timeout rules, storage quotas, `test/plugin-sdk-lint.test.ts` import and API restrictions
 - [x] Web Admin: System → Extension plugins (status, contributions, JSON config), plugin consumers in the vault, plugin templates under Automation

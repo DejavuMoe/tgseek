@@ -23,8 +23,6 @@ COPY tsconfig.json ./
 COPY web-admin ./web-admin
 COPY scripts/build-web-admin.ts ./scripts/build-web-admin.ts
 COPY src ./src
-# Extension plugins compiled into the binary (docs/plugin-sdk.md).
-COPY plugins ./plugins
 RUN pnpm run build:ui
 
 RUN case "${TARGETARCH:-amd64}" in \
