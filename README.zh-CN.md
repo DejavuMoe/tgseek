@@ -112,7 +112,7 @@ curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.ya
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
 # 编辑 .env：填写 TG_BOT_TOKEN、OWNER_TG_ID、OPENCODE_GO_API_KEY、OPENCODE_GO_DEFAULT_MODEL
 mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.3.1 docker compose up -d
+TGSEEK_VERSION=v0.3.2 docker compose up -d
 docker compose logs -f
 ```
 
@@ -146,8 +146,8 @@ docker compose logs -f
 ```bash
 # 在 compose.yaml 所在目录
 cp -a ./data ./data.bak-$(date +%Y%m%d)       # 先备份，回滚时把它换回去并改回旧版本号
-TGSEEK_VERSION=v0.3.1 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
-TGSEEK_VERSION=v0.3.1 docker compose up -d
+TGSEEK_VERSION=v0.3.2 docker compose pull      # 或者把 TGSEEK_VERSION 写进 .env
+TGSEEK_VERSION=v0.3.2 docker compose up -d
 docker compose logs tgseek | grep '"database ready"'   # schemaTo 应为 11
 ```
 
@@ -214,13 +214,13 @@ Compose 另外读取 `TGSEEK_VERSION`（镜像标签，默认 `latest`），只�
 
 | 镜像标签 | 含义 |
 | --- | --- |
-| `v0.3.1` | 某个正式版本，生产环境推荐固定到具体版本 |
+| `v0.3.2` | 某个正式版本，生产环境推荐固定到具体版本 |
 | `v0.3` | 该次版本线上最新的补丁版本 |
 | `latest` | 最新正式版本 |
 | `edge` | `master` 分支最新构建，未经发版 |
 | `sha-<commit>` | 每次构建的精确提交 |
 
-`tgseek --version` 输出 `v0.3.1 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
+`tgseek --version` 输出 `v0.3.2 (<commit>)`，启动日志里也会带上版本和提交号；机器人被问到版本时也会如实回答（只报版本号和模型名，不报接口地址和密钥）。
 
 ## 运维
 

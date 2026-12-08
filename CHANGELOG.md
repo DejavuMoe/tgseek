@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.3.2] - 2026-12-08
+
 ### Added
 
 - **Expanded `examples/plugins/` catalog**: besides `chat-notes`, the repository now ships `github-watch`, `http-json-watch`, `web-toolkit` (safe JSON and timezone tools) and `shell-exec` (`risk: "dangerous"`, default disabled, loads only with `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true`, owner DM + `system` capability only, audit logging, and Distroless detection that refuses to run where no shell exists).
@@ -25,7 +27,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`: only the commented image tag example now points to this release. No setting was added, removed or renamed.
+
+```diff
+-# TGSEEK_VERSION=v0.3.1
++# TGSEEK_VERSION=v0.3.2
+```
+
+### Upgrade Notes
+
+- Additive database migration `v11` → `v12` runs automatically on startup (adds `secrets.policy_json` and `consolidation_runs`).
+- Existing `github-security-watch` / `http-json-watch` jobs remain preserved (shown as `blocked` until their example plugin is compiled into `plugins/index.ts` and enabled).
 
 ## [v0.3.1] - 2026-12-08
 
