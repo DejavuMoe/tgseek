@@ -119,7 +119,7 @@ Open `http://127.0.0.1:8787`, sign in with the token and follow the setup: choos
 
 1. **Models** → add a provider (preset or custom URL and key), save a model and assign it to the `chat` slot (and optionally `guard`, `digest`, `planner`).
 2. **Extensions → Marketplace** → pick a channel plugin (Telegram, Discord, Feishu / Lark, Slack or OneBot v11), review its permissions and install it, then switch it on.
-3. **Channels** → create an instance of that platform, fill in its settings and store its credentials in the vault (the form does both), then start it.
+3. **Channels → New instance** → pick the platform and an instance ID (e.g. `telegram-main`). Credentials are never stored directly in instance settings: in the **Credentials (vault)** section at the top of the drawer, choose **Create a new secret…** (the required Vault `kind` such as `telegram_bot_token` is pre-filled automatically, and saving releases it to `channel:<instanceId>`) or pick an existing Vault secret of the matching `kind`. See the [channel setup & Vault secrets table](https://github.com/DejavuMoe/tgseek-plugins#channel-setup--vault-secrets) for every official channel's required `kind` and default transport. Save and start the instance.
 4. **Channels → Owner identities** → generate a pairing code and send `/pair XXXX-XXXX` to the bot in a private chat on that platform. You are now the owner on that instance.
 5. Talk to the bot. In your private chat you can also manage it in plain language: *"show system status and 7-day token usage"*, *"grant chat and mod to the admins of this group"*, *"send a digest of this group every day at 22:00"*.
 
