@@ -1,5 +1,5 @@
 import type { Logger } from "../logger";
-import type { JsonSchemaTool, LlmClient, LlmMessage, LlmToolCall, ModelSlotName } from "./types";
+import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName } from "./types";
 
 /** Hard cap on tool rounds per user trigger (§5.3). */
 export const MAX_TOOL_ITERATIONS = 5;
@@ -9,6 +9,7 @@ export const MAX_CALLS_PER_ROUND = 8;
 export interface ToolRunOutcome {
   content: string;
   isError: boolean;
+  images?: LlmImagePart[];
 }
 
 /** What the loop needs from the tool executor: visible definitions and a guarded runner. */
@@ -120,12 +121,14 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       providerBlocks: response.providerBlocks,
       providerData: response.providerData,
     });
+    const images: LlmImagePart[] = [];
     for (const [i, call] of response.toolCalls.entries()) {
       const outcome: ToolRunOutcome =
         i < MAX_CALLS_PER_ROUND
           ? await opts.tools.run(call)
           : { content: `单轮最多执行 ${MAX_CALLS_PER_ROUND} 个工具调用，本调用已被跳过。`, isError: true };
       result.toolRuns.push({ name: call.name, isError: outcome.isError });
+      if (outcome.images) images.push(...outcome.images);
       messages.push({
         role: "tool",
         toolCallId: call.id,
@@ -134,6 +137,10 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         isError: outcome.isError,
       });
     }
+    if (images.length) messages.push({
+      role: "user",
+      content: [{ type: "text", text: "[系统附带：上述工具抓取到的图片，仅供本轮视觉分析]" }, ...images],
+    });
   }
 
   // Iteration budget exhausted: force a plain-text wrap-up. Tool definitions stay
