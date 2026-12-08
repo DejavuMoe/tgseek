@@ -211,7 +211,9 @@ Run through this checklist after deploying to a VPS. Quoted phrases (`"..."`) ar
 
 ## 17. Extension Plugins (Plugin SDK) ⚠️
 
-Copy `examples/plugins/chat-notes` to `plugins/chat-notes`, add it to `plugins/index.ts`, then build and deploy.
+Import a declarative manifest through Web Admin, export it, then restart the bot and confirm it is still listed. Remove it and confirm export returns 404. For marketplace installation, confirm the official source can be disabled and enabled.
+
+Copy `examples/plugins/chat-notes` to `src/plugins/extensions/chat-notes`, add it to `src/plugins/extensions.ts`, then build and deploy.
 
 | # | Action | Expected Result |
 | --- | --- | --- |

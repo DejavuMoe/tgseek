@@ -67,6 +67,8 @@ export interface PluginJsonResponse<T> extends PluginHttpResponse {
 
 /** Read-only HTTP: GET/HEAD and GraphQL queries, SSRF-checked, through `WEB_PROXY` when set. */
 export interface PluginHttp {
+  getText(url: string, options?: Pick<PluginRequestOptions, "headers" | "signal" | "maxBytes">):
+    Promise<{ status: number; ok: boolean; url: string; text: string }>;
   getJson<T = unknown>(url: string, options?: PluginRequestOptions): Promise<PluginJsonResponse<T>>;
   head(url: string, options?: Omit<PluginRequestOptions, "maxBytes">): Promise<PluginHttpResponse>;
   graphql<T = unknown>(url: string, query: string, variables?: Record<string, unknown>, options?: PluginRequestOptions): Promise<T>;
@@ -110,6 +112,7 @@ export interface ExtensionPlaybookContext<P = unknown> extends Pick<InternalCont
   http: PluginHttp;
   instructionPrompt: string;
   analysis(options: Pick<AgentLoopOptions, "messages" | "tools" | "maxIterations">): Promise<Pick<AgentLoopResult, "text" | "hitIterationLimit">>;
+  byOwner: boolean;
   githubReaders(options: { secretName?: string; apiBase?: string; osvApiBase?: string; nvdApiBase?: string; kevUrl?: string }): { github: GitHubReadOnlyClient; advisory: AdvisoryLookupClient };
 }
 
@@ -151,7 +154,7 @@ export interface ExtensionPluginDefinition<C = Record<string, never>> {
   setup(api: PluginApi<C>): void | Promise<void>;
 }
 
-/** A plugin returned by `definePlugin`, ready for the `plugins/index.ts` manifest. */
+/** A plugin returned by `definePlugin`, ready for the `src/plugins/extensions.ts` manifest. */
 export interface ExtensionPlugin<C = Record<string, never>> extends ExtensionPluginDefinition<C> {
   readonly sdk: typeof SDK_API_VERSION;
 }

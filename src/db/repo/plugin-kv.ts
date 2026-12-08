@@ -49,6 +49,10 @@ export class PluginKvRepo {
     return this.get(pluginId, scopeKey, key) !== null;
   }
 
+  purge(pluginId: string): void {
+    this.db.query("DELETE FROM plugin_kv WHERE plugin_id = ?").run(pluginId);
+  }
+
   /** Rows of a plugin across all scopes. */
   count(pluginId: string): number {
     return (

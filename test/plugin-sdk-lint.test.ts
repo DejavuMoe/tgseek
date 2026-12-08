@@ -100,9 +100,10 @@ function pluginRoot(file: string, base: string): string {
 }
 
 describe("extension plugin source rules", () => {
-  const bases = [join(ROOT, "plugins"), join(ROOT, "examples", "plugins")];
+  const extensions = join(ROOT, "src", "plugins", "extensions");
+  const bases = [extensions, join(ROOT, "examples", "plugins")];
 
-  test("plugins/ and examples/plugins/ only use @tgseek/sdk", () => {
+  test("compiled plugin manifest and examples obey SDK source rules", () => {
     const files = bases.flatMap(sourceFiles);
     expect(files.length).toBeGreaterThan(1);
     const problems = bases.flatMap((base) =>
@@ -110,7 +111,8 @@ describe("extension plugin source rules", () => {
         lintPluginSource(readFileSync(file, "utf8"), file, pluginRoot(file, base)).map((p) => `${relative(ROOT, file)}: ${p}`),
       ),
     );
-    expect(problems).toEqual([]);
+    const manifest = join(ROOT, "src", "plugins", "extensions.ts");
+    expect([...problems, ...lintPluginSource(readFileSync(manifest, "utf8"), manifest, extensions)]).toEqual([]);
   });
 
   test("the checker catches escapes and ignores comments and strings", () => {

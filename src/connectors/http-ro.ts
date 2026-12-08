@@ -323,6 +323,7 @@ export interface PaginateGraphqlOptions<TNode> {
 }
 
 interface RawRequest {
+  httpsOnly?: boolean;
   url: string;
   method: "GET" | "HEAD" | "POST";
   headers: Record<string, string>;
@@ -363,6 +364,15 @@ export class ReadOnlyHttpClient {
     this.#directAccess = opts.directAccess ?? "all";
     this.#redact = opts.redact ?? ((t) => t);
     this.#explainProxyError = opts.explainProxyError ?? (() => undefined);
+  }
+
+  async assertPublicDestination(url: string): Promise<void> {
+    await assertPublicUrl(new URL(url), this.#lookup, this.#isAllowedIp, !this.#remoteDns);
+  }
+
+  async getBytes(input: Pick<RequestJsonInput, "url" | "headers" | "byOwner" | "maxBytes" | "signal"> & { httpsOnly?: boolean }) {
+    const { status, ok, url, bytes } = await this.#send({ ...input, method: "GET", headers: input.headers ?? {} }, true);
+    return { status, ok, url, bytes: bytes ?? new Uint8Array() };
   }
 
   get proxied(): boolean {
@@ -477,7 +487,7 @@ export class ReadOnlyHttpClient {
     }
   }
 
-  async #send<T>(req: RawRequest): Promise<JsonResponse<T>> {
+  async #send<T>(req: RawRequest, raw = false): Promise<JsonResponse<T> & { bytes?: Uint8Array }> {
     if (!this.#proxy && this.#directAccess !== "all" && !(this.#directAccess === "owner" && req.byOwner)) {
       throw new ConnectorError(
         this.#directAccess === "none"
@@ -516,6 +526,7 @@ export class ReadOnlyHttpClient {
     const abort = AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), ...(req.signal ? [req.signal] : [])]);
     let method = req.method;
     for (let hop = 0; ; hop++) {
+      if (req.httpsOnly && url.protocol !== "https:") throw new ReadOnlyViolationError("HTTPS is required");
       await assertPublicUrl(url, this.#lookup, this.#isAllowedIp, !this.#remoteDns);
       let res: Response;
       try {
@@ -566,8 +577,10 @@ export class ReadOnlyHttpClient {
         await res.body?.cancel();
         return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "" };
       }
-      const { text, truncated } = await readCapped(res, res.ok ? maxBytes : SNIPPET_BYTES);
+      const { bytes, truncated } = await readCapped(res, res.ok ? maxBytes : SNIPPET_BYTES);
       if (truncated && res.ok) throw new ConnectorError(`响应超过 ${maxBytes} 字节上限：${url.host}${url.pathname}`);
+      if (raw) return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "", bytes };
+      const text = new TextDecoder("utf-8").decode(bytes);
       let rawText = "";
       let data: T | null = null;
       try {
@@ -601,8 +614,8 @@ export function httpError(res: JsonResponse<unknown>): ConnectorHttpError {
   );
 }
 
-async function readCapped(res: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
-  if (!res.body) return { text: "", truncated: false };
+async function readCapped(res: Response, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (!res.body) return { bytes: new Uint8Array(), truncated: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -626,5 +639,5 @@ async function readCapped(res: Response, maxBytes: number): Promise<{ text: stri
     bytes.set(c, offset);
     offset += c.byteLength;
   }
-  return { text: new TextDecoder("utf-8").decode(bytes), truncated };
+  return { bytes, truncated };
 }

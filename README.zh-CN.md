@@ -253,7 +253,9 @@ pnpm 默认不会解析发布不满 24 小时的新版本依赖，也不允许�
 
 目录结构与模块边界见 [docs/zh-CN/spec.md §3](docs/zh-CN/spec.md#3-目录结构与模块解耦边界)。
 
-添加扩展插件：放进 `plugins/<id>/` 并在 `plugins/index.ts` 里登记，详见 [docs/zh-CN/plugin-sdk.md](docs/zh-CN/plugin-sdk.md) 和示例 `examples/plugins/chat-notes`。
+在管理后台可以导入 JSON 声明式插件和任务模板，也可以从默认启用的官方商店安装。商店下载后会校验清单的 SHA-256。导入的清单保存在 `DATA_DIR`，可从管理后台导出或删除。
+
+编译期扩展放在 `src/plugins/extensions/<id>/`，在 `src/plugins/extensions.ts` 中登记。详见 [插件 SDK 指南](docs/zh-CN/plugin-sdk.md)。
 
 变更记录见 [docs/zh-CN/CHANGELOG.md](docs/zh-CN/CHANGELOG.md)（英文默认版 [CHANGELOG.md](CHANGELOG.md)）。
 

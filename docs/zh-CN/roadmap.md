@@ -63,7 +63,7 @@
 ### 编译期插件 SDK（PR #7 · `a5cc589`）
 - [x] 迁移 `v11`（`plugin_kv`）与 `PluginKvRepo`
 - [x] `@tgseek/sdk`（`src/sdk/`）：`definePlugin`、`defineTool`、`definePlaybook`，以及 `PluginApi` 门面（工具、Playbook、`every`、存储、带保险箱 `auth` 的只读 HTTP）
-- [x] 扩展插件以 `kind: "extension"` 经 `PluginManager` 挂载（默认关闭、后进先出撤销、`status()` 显示注册内容），在 `plugins/index.ts` 登记；扩展插件失败不会让机器人停止
+- [x] 扩展插件以 `kind: "extension"` 经 `PluginManager` 挂载（默认关闭、后进先出撤销、`status()` 显示注册内容），在 `src/plugins/extensions.ts` 登记；扩展插件失败不会让机器人停止
 - [x] 保险箱授权名 `plugin:<id>`（`resolveForPlugin`；`*` 不包括插件）
 - [x] 护栏：工具名称/能力/作用域/超时规则、存储配额、`test/plugin-sdk-lint.test.ts` 的导入与 API 限制
 - [x] 管理后台：系统 → 扩展插件（状态、注册内容、JSON 配置），保险箱可授权给插件，插件提供的模板出现在自动化里

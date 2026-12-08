@@ -28,14 +28,15 @@ What a plugin **cannot** do: run shell commands, read or write files, open socke
 ## 2. Quick start
 
 ```text
-plugins/
-├── index.ts            # the manifest: the plugins compiled into this binary
-└── chat-notes/
-    └── index.ts        # one plugin per directory
+src/plugins/
+├── extensions.ts
+└── extensions/
+    └── chat-notes/
+        └── index.ts
 ```
 
 ```ts
-// plugins/chat-notes/index.ts
+// src/plugins/extensions/chat-notes/index.ts
 import { definePlugin, defineTool, z } from "@tgseek/sdk";
 
 export default definePlugin({
@@ -62,8 +63,8 @@ export default definePlugin({
 ```
 
 ```ts
-// plugins/index.ts
-import chatNotes from "./chat-notes";
+// src/plugins/extensions.ts
+import chatNotes from "./extensions/chat-notes";
 export const EXTENSION_PLUGINS = [chatNotes];
 ```
 
@@ -160,7 +161,7 @@ graphql<T>(url, query, variables?, { headers?, auth?, signal?, maxBytes? }): Pro
 
 Plugins are **trusted code** reviewed by whoever builds the binary. The SDK does not sandbox JavaScript; it keeps the core's guarantees intact for code that only uses the SDK, and a lint test keeps plugins on that path.
 
-1. **Compile time only**: plugins are static imports listed in `plugins/index.ts`. No `import()`, `require`, `eval` or `new Function`.
+1. **Compile time only**: plugins are static imports listed in `src/plugins/extensions.ts`. No `import()`, `require`, `eval` or `new Function`.
 2. **No new runtime dependencies**: plugins import only `@tgseek/sdk` (which re-exports `z` from zod) and their own files. The 5-dependency whitelist in `package.json` does not change.
 3. **Zero-Trust Prompting** applies to plugin tools exactly as to core tools: pruned tool lists, `ToolExecutor` re-authorization at execution time, trusted context injection, `system` pinned to `OWNER_TG_ID` in the owner's DM.
 4. **Scope isolation**: tool storage is keyed by the trusted scope key; a tool cannot address another chat's data.
