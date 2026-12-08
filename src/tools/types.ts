@@ -75,6 +75,8 @@ export interface ToolContext {
   turn?: {
     /** Author of the message the trigger replies to, when it is a user. */
     replyToUserId?: string;
+    /** Message id of the message the trigger replies to. */
+    replyToMessageId?: string;
   };
 }
 

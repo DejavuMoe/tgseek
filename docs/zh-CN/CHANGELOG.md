@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+## [v0.4.5] - 2026-12-09
+
+### 新增
+
+- **群消息置顶 / 取消置顶 / 一键解除全部置顶（`ChannelModeration.pin|unpin|unpinAll`、`mod_pin_message`）。** 在 `ChannelModeration` 契约中正式开放 `pin`、`unpin`、`unpinAll`，新增 `mod_pin_message` 群管工具（需要 `mod` 权限，支持 `action: "pin" | "unpin" | "unpin_all"`，回复消息时自动取 `ctx.turn.replyToMessageId`）。支持 Telegram / Discord / 飞书 / Slack / OneBot 的置顶与取消置顶，`channel-telegram` `v1.2.0` 同步新增 `unpinAll`（`unpinAllChatMessages`，`plugins` 子模块更新至 `c7da78e`）。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.4.4
++TGSEEK_VERSION=v0.4.5
+```
+
+从 `v0.4.x` 升级时，将 `.env` 中的 `TGSEEK_VERSION` 改为 `v0.4.5` 并执行 `docker compose pull && docker compose up -d`，随后在 **扩展 → 插件市场** 热升级 `channel-telegram` 至 `1.2.0` 即可使用「解除群组所有置顶」。
+
 ## [v0.4.4] - 2026-12-09
 
 ### 新增
