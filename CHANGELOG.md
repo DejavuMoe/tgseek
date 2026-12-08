@@ -11,14 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `web_fetch_clean` includes image URLs from public HTML pages and X/Twitter posts. The read-only `web_inspect_images` tool downloads up to four images per call and passes them to vision-capable models across all four protocols.
 - Declarative JSON plugin & standalone template engine (`/data/plugins/`, `/data/templates/`) with built-in read-only kernel primitives (`http-json`, `rss-feed`, `github-security`, `github-releases`, `kv-notes`, `http-get-json`, `time-format`, `json-extract`).
 - Remote JSON plugin marketplace enabled by default (`DejavuMoe/tgseek-plugins` official source + custom HTTPS sources), with SHA-256 verification, core version compatibility check, and Web Admin import/export/install/uninstall UI.
+- Web Admin can connect to owner-configured Streamable HTTP MCP servers, with per-server capabilities and scopes, per-tool write opt-in, and explicit `mcp:<id>` Vault access. The optional `tgseek-sandbox` sidecar runs Python and Bash in isolated temporary directories (Landlock ABI 3+ isolation, stripped env, 15s timeout).
 
 ### Changed
 
 - Telegram and web images share a limit of eight per conversation turn and 4 MB per image. Images stay in memory.
 - The Web Admin Console has a redesigned whale mark and an embedded `/favicon.svg`. Requests to `/favicon.ico` redirect permanently to the SVG.
-- The Secrets Vault consumer picker searches existing consumers (including marketplace suggestions) and accepts custom identifiers.
+- The Secrets Vault consumer picker searches existing consumers (including marketplace and MCP suggestions) and accepts custom identifiers.
 - Manual deep consolidation reviews scopes below the nightly threshold. The dashboard warning appears when an individual scope has at least 15 pending memories.
 - Compile-time extension manifest moved from `plugins/index.ts` to `src/plugins/extensions.ts`, reserving `plugins/` for the official `DejavuMoe/tgseek-plugins` marketplace submodule.
+- Web Admin replaces the native browser file input with a unified `FilePicker` dropzone and displays the complete 64-character SHA-256 fingerprint with one-click copy before marketplace installation.
 
 ### Fixed
 
@@ -28,9 +30,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Configuration Changes
 
-- `compose.yaml`: No changes.
+- `compose.yaml`: added an optional MCP sidecar and private network. Enable the commented service and both network sections, supply `SANDBOX_AUTH_TOKEN` in the Compose environment, and bind the same token to the MCP server in the Vault.
 - `.env.example`: No changes.
 
+```diff
++    # Optional: uncomment both entries when enabling tgseek-sandbox below
++    # networks:
++    #   - default
++    #   - sandbox
+
++  # Optional MCP sandbox. Set SANDBOX_AUTH_TOKEN in the Compose environment.
++  # tgseek-sandbox:
++  #   build:
++  #     context: .
++  #     dockerfile: sandbox/Dockerfile
++  #   restart: unless-stopped
++  #   init: true
++  #   environment:
++  #     SANDBOX_AUTH_TOKEN: ${SANDBOX_AUTH_TOKEN:?set SANDBOX_AUTH_TOKEN}
++  #   read_only: true
++  #   tmpfs:
++  #     - /tmp:size=64m
++  #   cap_drop: [ALL]
++  #   security_opt: [no-new-privileges:true]
++  #   mem_limit: 256m
++  #   cpus: 1.0
++  #   pids_limit: 64
++  #   networks:
++  #     - sandbox
++
++# networks:
++#   sandbox:
++#     internal: true
+```
 ## [v0.3.2] - 2026-12-08
 
 ### Added

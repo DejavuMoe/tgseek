@@ -8,7 +8,7 @@
   import { api, errorText } from "../../lib/api";
   import type { MarketplaceInstallResult, MarketplaceItem } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
-  import { KIND_LABELS, RISKS, shortHash } from "./meta";
+  import { hashGroups, KIND_LABELS, RISKS } from "./meta";
 
   let { item, sourceName, onclose, oninstalled }: {
     item: MarketplaceItem; sourceName: string;
@@ -20,6 +20,19 @@
   let enable = $state(item.kind === "plugin" && item.risk !== "dangerous");
   let busy = $state(false);
   let error = $state("");
+  let copied = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function copyHash() {
+    try {
+      await navigator.clipboard.writeText(item.sha256);
+      copied = true;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => (copied = false), 1600);
+    } catch {
+      toast("无法写入剪贴板，请手动选中指纹复制。", "danger");
+    }
+  }
 
   async function install() {
     error = "";
@@ -89,7 +102,14 @@
     </Field>
 
     <Field label="SHA-256 指纹" group hint="服务端下载清单后会校验它的哈希，不一致就拒绝安装。">
-      <span class="mono hash" title={item.sha256}>{shortHash(item.sha256)}…</span>
+      <div class="hash-box">
+        <span class="hash-full" aria-label={"SHA-256 " + item.sha256}>
+          {#each hashGroups(item.sha256) as group, index (index)}<span>{group}</span>{/each}
+        </span>
+        <button class="btn sm" type="button" onclick={copyHash} aria-live="polite">
+          <Icon name={copied ? "check" : "copy"} size={14} />{copied ? "已复制" : "复制"}
+        </button>
+      </div>
     </Field>
 
     {#if item.kind === "plugin"}

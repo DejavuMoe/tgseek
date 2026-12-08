@@ -164,6 +164,7 @@ export class ToolExecutor {
   }
 
   private jsonSchemaOf(spec: AnyToolSpec): Record<string, unknown> {
+    if (spec.parameters) return spec.parameters;
     let schema = this.schemaCache.get(spec.name);
     if (!schema) {
       schema = z.toJSONSchema(spec.schema, { target: "draft-07", io: "input", unrepresentable: "any" }) as Record<
