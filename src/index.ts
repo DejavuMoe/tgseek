@@ -35,6 +35,7 @@ import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
 import { checkWebProxy } from "./web/proxy-check";
+import { McpManager } from "./mcp/manager";
 import { SocksBridge } from "./web/socks";
 import { createPlaybookPreview, type WebAdminDeps } from "./web-admin";
 
@@ -157,6 +158,12 @@ async function main(): Promise<void> {
   const stickers = new StickerService(repos, port, log.child({ mod: "stickers" }));
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   executor.register(createSecretManageTool(secrets));
+  const mcp = new McpManager(repos.settings, executor, {
+    vault: secrets,
+    proxy: outbound.proxy,
+    allowDangerousPlugins: config.allowDangerousPlugins,
+    log: log.child({ mod: "mcp" }),
+  });
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
@@ -313,6 +320,7 @@ async function main(): Promise<void> {
     previewJob: createPlaybookPreview(playbookRunnerDeps),
     playbooks,
     secrets,
+    mcp,
   };
   kernel.provide("webAdminDeps", webAdminDeps);
 
@@ -325,6 +333,7 @@ async function main(): Promise<void> {
     log.info("shutdown requested", { signal, inflight: tasks.size });
     // Plugins go first: polling stops, the runner halts and the update pipeline detaches (LIFO).
     const polling = plugins.disposeAll();
+    mcp.close();
     scheduler.stop();
     fallback.stop();
     privacy.stop();
@@ -346,6 +355,7 @@ async function main(): Promise<void> {
   };
   process.on("SIGTERM", () => void stop("SIGTERM"));
   process.on("SIGINT", () => void stop("SIGINT"));
+  void mcp.start();
   process.on("unhandledRejection", (reason) => log.error("unhandled promise rejection", { err: reason }));
 
   fallback.start(); // first discovery shortly after start, then daily

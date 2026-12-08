@@ -16,13 +16,14 @@ import { JobScheduler } from "../src/scheduler/jobs";
 import { TaskTracker } from "../src/util/tasks";
 import { SecretsVault } from "../src/secrets/vault";
 import { registerSecret } from "../src/logger";
+import { McpManager } from "../src/mcp/manager";
+import { ToolExecutor } from "../src/tools/executor";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { FakeLlm, freshRepos, OWNER_ID, silentLog } from "./helpers";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { AppConfig } from "../src/config";
 import { DeclarativeStore } from "../src/declarative/store";
 import { MarketplaceService, OFFICIAL_SOURCE } from "../src/declarative/marketplace";
-import { ToolExecutor } from "../src/tools/executor";
 import { matchesCategory } from "../web-admin/src/views/plugins/meta";
 import type { MarketplaceResponse } from "../web-admin/src/lib/types";
 
@@ -222,8 +223,10 @@ describe("web admin startup and authentication", () => {
       expect(source).not.toContain("{@html");
       expect(source).not.toMatch(/\sstyle=|\s(?:style|transition|in|out|animate):[A-Za-z_$]/);
       expect(source).not.toMatch(/(?:src|href)=["']?https?:/);
-      // One custom Select and Checkbox for the whole console: no OS-drawn dropdowns, checkboxes or radios.
+      // One custom Select, Checkbox and FilePicker for the whole console: no OS-drawn dropdowns, checkboxes, radios or file inputs.
       expect(source).not.toMatch(/<(?:select|option|datalist)[\s>]|type=["'](?:checkbox|radio)["']/);
+      if (!file.endsWith("FilePicker.svelte")) expect(source).not.toMatch(/type=["']file["']/);
+      else expect(source).toMatch(/class="[^"]*\bsr-only\b[^"]*"[^>]*type="file"|type="file"[^>]*class="[^"]*\bsr-only\b[^"]*"/);
     }
     expect(files).toBeGreaterThan(10);
   });
@@ -559,7 +562,7 @@ describe("web admin management API", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       consumers: [{ id: "plugin:github-watch", type: "plugin", label: githubSecurityWatch.title }, { id: "plugin:http-json-watch", type: "plugin" }],
-      customConsumerTypes: ["template", "plugin", "tool"],
+      customConsumerTypes: ["template", "plugin", "tool", "mcp"],
       guidance: { github_pat: {
         fineGrained: {
           repositoryAccess: expect.stringContaining("Repository access"), permissionPath: "Permissions → Repository permissions",
@@ -571,6 +574,43 @@ describe("web admin management API", () => {
       } },
     });
   });
+});
+
+test("MCP REST routes manage persisted configuration and expose Vault consumer metadata", async () => {
+  const { deps, repos } = fixture();
+  const vault = new SecretsVault(repos.secrets, { encryptionKey: "test-vault-encryption-key" });
+  const executor = new ToolExecutor([], silentLog);
+  deps.mcp = new McpManager(repos.settings, executor, { vault, allowDangerousPlugins: false, log: silentLog });
+  disposers.push(() => deps.mcp!.close());
+  const browser = client(serve(deps).base);
+  expect((await browser.call("mcp/servers")).status).toBe(401);
+  await browser.login();
+  expect(await (await browser.call("mcp/servers")).json()).toEqual({ servers: [] });
+  const path = "mcp/servers/sample";
+  const config = { id: "sample", url: "http://127.0.0.1:8788/mcp", name: "Example" };
+  const created = await browser.call("mcp/servers", "POST", config);
+  expect(created.status).toBe(201);
+  expect(await created.json()).toEqual({ server: {
+    ...config, enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
+    capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true, allowedWriteTools: [], timeoutMs: 20_000,
+    status: "disabled", lastSyncAt: null, lastError: null, tools: [],
+  } });
+  expect((await browser.call("mcp/servers", "POST", config)).status).toBe(409);
+  expect(await (await browser.call("secrets/consumers")).json()).toMatchObject({
+    consumers: [{ id: "mcp:sample", type: "mcp", label: "Example", installed: true }],
+  });
+  const secret = await browser.call("secrets", "POST", {
+    name: "mcp-token", kind: "bearer_token", value: "mcp-test-secret", allowedPlaybooks: ["mcp:sample"],
+  });
+  expect(secret.status).toBe(201);
+  expect(await secret.text()).not.toContain("mcp-test-secret");
+  const patched = await browser.call(path, "PATCH", { enabled: true, secretName: "mcp-token" });
+  expect(await patched.json()).toMatchObject({ server: { status: "error", enabled: true, secretName: "mcp-token" } });
+  expect((await browser.call(path, "PATCH", { id: "wrong" })).status).toBe(400);
+  expect(await (await browser.call(path + "/sync", "POST")).json()).toMatchObject({ server: { status: "error" } });
+  expect(await (await browser.call(path, "DELETE")).json()).toEqual({ removed: true });
+  expect(await (await browser.call("mcp/servers")).json()).toEqual({ servers: [] });
+  expect((await browser.call(path + "/sync", "POST")).status).toBe(404);
 });
 
 function seedChat(repos: Repos, chatId: number, isMember = false) {

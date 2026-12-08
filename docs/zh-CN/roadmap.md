@@ -94,7 +94,7 @@
 Phase 1–6 主线完成后的候选增强项（暂未排期）：
 
 - [x] **多模型目录与按模型覆盖协议/视觉能力开关（Schema v10）**：新增 `provider_models` 表、`sys_provider_models` 工具与 Web 管理后台模型目录，支持在同一供应商（如 `opencode-go`、`openrouter`）下定义多个模型，并可按模型单独覆盖接口协议、Base URL 与 `supportsVision`。
-- [ ] **基于 MCP 的远程插件**（*已规划，暂不实现*）：连接主人配置的远程 MCP 服务器（Streamable HTTP 客户端），不往二进制里加载任何代码。远程工具通过 `ToolExecutor` 注册，由主人为每个服务器指定能力和作用域，工具裁剪与执行前二次鉴权照常生效；工具输出一律视为不可信数据；服务器凭据来自保险箱（授权名 `mcp:<server>`）；出站遵守 SSRF 与 `WEB_PROXY` 失败即关闭规则；默认关闭，在管理后台管理。能写入的远程工具需要逐个工具显式开启。
+- [x] **MCP 远程工具**（未发布）：由主人配置 Streamable HTTP 服务，按作用域注册工具，写工具逐个启用，支持保险箱消费者和可选隔离沙箱。
 - [ ] **更多聊天软件插件**：基于 `src/channels/`、`src/agent/conversation.ts` 与 Cordis 微内核接入 Discord、飞书等通道插件。
 - [ ] **更多只读巡检 Playbook**：基于 `PlaybookRunner` 扩展发版监控、服务状态页监控或 TLS 证书到期巡检。
 - [ ] **Web 管理后台英文界面切换**：为内嵌控制台增加中英文切换（当前为中文界面）。

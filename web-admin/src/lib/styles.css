@@ -685,8 +685,71 @@ pre.pre {
 .store-card-meta { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg-3); }
 .store-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12.5px; }
 .store-card-foot .btn, .store-card-foot .badge { flex-shrink: 0; }
-.file-input { padding-top: 5px; }
 .hash { word-break: break-all; }
+
+/* Full SHA-256: 16 groups of 4 hex characters, wrapping as two even lines. */
+.hash-box {
+  display: flex; align-items: flex-start; gap: 12px; padding: 10px 10px 10px 12px;
+  border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--border); background: var(--bg-subtle);
+}
+.hash-full {
+  flex: 1 1 auto; min-width: 0; display: grid; grid-template-columns: repeat(8, max-content); gap: 2px 8px;
+  font-family: var(--mono); font-size: 12.5px; line-height: 20px; color: var(--fg); word-break: break-all; user-select: all;
+}
+.hash-full > span { white-space: nowrap; }
+.hash-box .btn { flex-shrink: 0; }
+@media (max-width: 560px) { .hash-full { grid-template-columns: repeat(4, max-content); } }
+
+/* ---------- File picker ---------- */
+/* The native input stays in the DOM for the system dialog but is never drawn. */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.file-picker { position: relative; display: flex; align-items: center; min-width: 0; }
+.file-drop {
+  flex: 1 1 auto; display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 64px; padding: 12px 14px;
+  border: 1px dashed var(--border-hover); border-radius: var(--r-lg); background: var(--bg-subtle);
+  color: var(--fg-2); cursor: pointer; transition: border-color 0.12s, background 0.12s;
+}
+.file-drop:hover { border-color: var(--fg-3); background: var(--fill-2); }
+.file-drop:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.file-picker.dragging .file-drop { border-color: var(--accent); border-style: solid; background: var(--accent-soft); }
+.file-picker.selected .file-drop { border-style: solid; border-color: var(--border-strong); background: var(--bg); padding-right: 48px; }
+.file-picker.disabled .file-drop { opacity: 0.6; cursor: not-allowed; }
+.file-drop-icon {
+  display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px;
+  border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--border); background: var(--bg); color: var(--fg-3);
+}
+.file-picker.dragging .file-drop-icon, .file-picker.selected .file-drop-icon { color: var(--accent); }
+.file-drop-text { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.file-drop-label { font-size: 13.5px; font-weight: 500; color: var(--fg); }
+.file-drop-name { color: var(--fg); }
+.file-drop-hint { font-size: 12.5px; line-height: 18px; color: var(--fg-3); }
+.file-drop .badge { flex-shrink: 0; }
+.file-drop-clear { position: absolute; right: 10px; }
+
+/* ---------- MCP remote services ---------- */
+.mcp-list { display: grid; gap: 16px; }
+.mcp-card .setting { align-items: flex-start; }
+.mcp-url { word-break: break-all; }
+.mcp-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 2px; font-size: 12.5px; color: var(--fg-3); }
+.mcp-meta > span { display: inline-flex; align-items: center; gap: 4px; }
+.mcp-tools-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 20px; border-top: 1px solid var(--border); background: var(--bg-subtle); color: var(--fg-2); font-size: 13px; text-align: left; cursor: pointer; }
+.mcp-tools-toggle:hover { color: var(--fg); }
+.mcp-tools-toggle:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.mcp-tools-toggle .chev { display: inline-flex; transform: rotate(-90deg); transition: transform 0.15s; }
+.mcp-tools-toggle[aria-expanded="true"] .chev { transform: none; }
+.mcp-tools { display: grid; border-top: 1px solid var(--border); }
+.mcp-tool { display: flex; align-items: flex-start; gap: 16px; padding: 10px 20px 10px 32px; }
+.mcp-tool + .mcp-tool { border-top: 1px solid var(--border); }
+.mcp-tool-text { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.mcp-tool-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.mcp-tool-desc { font-size: 12.5px; line-height: 18px; color: var(--fg-3); }
+.mcp-tool .check { flex-shrink: 0; }
+.mcp-tools-empty { padding: 12px 20px 14px 32px; font-size: 13px; color: var(--fg-3); }
+.preset-hint { display: grid; gap: 6px; }
+.preset-hint ol { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
 .source-item { align-items: flex-start; padding-top: 10px; padding-bottom: 10px; }
 .consumer-tag { margin-left: 6px; }
 
