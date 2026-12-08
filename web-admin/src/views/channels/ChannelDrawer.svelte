@@ -1,4 +1,5 @@
 <script lang="ts">
+  import QrPanel from "./QrPanel.svelte";
   import Badge from "../../components/Badge.svelte";
   import Checkbox from "../../components/Checkbox.svelte";
   import ConfigEditor from "../../components/ConfigEditor.svelte";
@@ -132,6 +133,7 @@
 
 <Drawer title={editing ? t("chan.drawer.editTitle", { name: instance!.name }) : t("chan.drawer.createTitle")} subtitle={editing ? t("chan.drawer.editSub") : t("chan.drawer.createSub")} wide {onclose}>
   <div class="form">
+    {#if editing}<QrPanel channel={instance!} />{/if}
     {#if editing && !instance!.driverAvailable}<Notice tone="warn">{t("chan.driverMissing")}</Notice>{/if}
 
     <div class="form-grid">
