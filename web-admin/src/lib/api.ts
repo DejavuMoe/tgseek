@@ -1,5 +1,7 @@
 /** Same-origin JSON client: session cookie + CSRF header, 401 drops back to the login screen. */
 
+import type { McpServerInput, McpServerView } from "./types";
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly data: Record<string, unknown> = {}) {
     super(message);
@@ -75,4 +77,26 @@ export async function exportBundle(kind: "plugin" | "template", id: string): Pro
   const path = (kind === "plugin" ? "plugins/" : "templates/") + enc(id) + "/export";
   const { manifest } = await api<{ manifest: Record<string, unknown> }>(path);
   downloadJson(bundleFileName(kind, id), manifest);
+}
+
+/* ---------- MCP remote services ---------- */
+
+export async function listMcpServers(): Promise<McpServerView[]> {
+  return (await api<{ servers: McpServerView[] }>("mcp/servers")).servers;
+}
+
+export async function createMcpServer(input: McpServerInput): Promise<McpServerView> {
+  return (await api<{ server: McpServerView }>("mcp/servers", "POST", input)).server;
+}
+
+export async function updateMcpServer(id: string, patch: McpServerInput): Promise<McpServerView> {
+  return (await api<{ server: McpServerView }>("mcp/servers/" + enc(id), "PATCH", patch)).server;
+}
+
+export async function deleteMcpServer(id: string): Promise<void> {
+  await api<{ removed: true }>("mcp/servers/" + enc(id), "DELETE");
+}
+
+export async function syncMcpServer(id: string): Promise<McpServerView> {
+  return (await api<{ server: McpServerView }>("mcp/servers/" + enc(id) + "/sync", "POST")).server;
 }

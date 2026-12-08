@@ -165,12 +165,12 @@ export interface ExportedManifest { manifest: Record<string, unknown> }
 export interface SecretBinding { consumer: string; origin: string; header?: string }
 export interface Secret {
   name: string; kind: string;
-  /** Consumers allowed to read it: `template:<id>`, `plugin:<id>`, `tool:<name>`, a legacy bare template id, or `*`. */
+  /** Consumers allowed to read it: `template:<id>`, `plugin:<id>`, `tool:<name>`, `mcp:<id>`, a legacy bare template id, or `*`. */
   allowedPlaybooks: string[];
   updatedAt: number;
   description?: string; headerHint?: string; bindings?: SecretBinding[];
 }
-export type ConsumerType = "template" | "plugin" | "tool";
+export type ConsumerType = "template" | "plugin" | "tool" | "mcp";
 export interface SecretConsumer {
   id: string; type: ConsumerType; label: string;
   /** False for marketplace suggestions that are not installed yet. */
@@ -227,4 +227,35 @@ export interface ConsolidationRun {
 export interface PurgeResult {
   ok: true;
   deleted: { memories: number; summaries: number; messages: number; acl: number; jobs: number; chatRemoved: boolean };
+}
+
+/** Capability names a remote MCP server can require of its callers. */
+export type Capability = "chat" | "mod" | "acl" | "task" | "system";
+export interface McpToolView {
+  /** Name the tool is registered under in tgseek. */
+  name: string;
+  /** Name the remote server announced. */
+  remoteName: string;
+  description: string;
+  readOnly: boolean; destructive: boolean;
+  /** True when the owner allowed this non-read-only tool to be called. */
+  writeAllowed: boolean;
+  registered: boolean;
+}
+export type McpServerStatus = "idle" | "connected" | "error" | "disabled";
+export interface McpServerView {
+  id: string; name: string; url: string; enabled: boolean; allowPrivateNetwork: boolean;
+  secretName?: string; headerName?: string; headerScheme?: string;
+  capabilities: Capability[]; scopes: string[]; ownerDmOnly: boolean;
+  allowedWriteTools: string[]; timeoutMs: number;
+  status: McpServerStatus;
+  lastSyncAt: number | null; lastError: string | null;
+  tools: McpToolView[];
+}
+/** Body of `POST /api/mcp/servers` and `PATCH /api/mcp/servers/:id`. */
+export interface McpServerInput {
+  id?: string; name?: string; url?: string; enabled?: boolean; allowPrivateNetwork?: boolean;
+  secretName?: string | null; headerName?: string | null; headerScheme?: string | null;
+  capabilities?: Capability[]; scopes?: string[]; ownerDmOnly?: boolean;
+  allowedWriteTools?: string[]; timeoutMs?: number;
 }
