@@ -101,7 +101,14 @@ export interface Playbook {
   /** Id and display name of the plugin that registered it. */
   pluginId: string;
   plugin: string;
+  /** `plugin`: registered by a plugin; `declarative`: a standalone JSON template under /data/templates. */
+  source?: TemplateSource;
+  /** True when it can be exported and deleted from the console (standalone templates). */
+  removable?: boolean;
 }
+export type TemplateSource = "plugin" | "declarative";
+/** The template shape the console works with; same as the API's `TemplateView`. */
+export type TemplateView = Playbook;
 export interface PluginContributions { tools: string[]; playbooks: string[]; intervals: number }
 export type PluginRisk = "safe" | "elevated" | "dangerous";
 export type PluginState = "registered" | "mounting" | "active" | "reloading" | "draining" | "disabled" | "error";
@@ -125,7 +132,34 @@ export interface PluginView {
   lastMountedAt?: number | null;
   lastStoppedAt?: number | null;
   lastError?: { code: string; message: string; at: number } | null;
+  /** `compiled`: built into the binary; `declarative`: a JSON bundle under /data/plugins. */
+  source?: PluginSource;
+  /** True when it can be exported and uninstalled from the console (declarative plugins). */
+  removable?: boolean;
 }
+export type PluginSource = "compiled" | "declarative";
+
+export interface MarketplaceSource {
+  id: string; name: string; url: string; builtin: boolean; enabled: boolean;
+  /** Last fetch failure, if any. */
+  error?: string;
+  fetchedAt?: number;
+}
+export type MarketplaceKind = "plugin" | "template";
+export interface MarketplaceSecret { kind: string; label: string; hint?: string; optional?: boolean }
+export interface MarketplaceItem {
+  sourceId: string; id: string; kind: MarketplaceKind; name: string; description: string;
+  version: string; minCoreVersion?: string; risk: PluginRisk;
+  category?: string; author?: string;
+  /** Egress domains the bundle declares. */
+  domains?: string[];
+  requiredSecrets?: MarketplaceSecret[];
+  manifestUrl: string; sha256: string;
+  installedVersion: string | null; updateAvailable: boolean; compatible: boolean;
+}
+export interface MarketplaceResponse { sources: MarketplaceSource[]; items: MarketplaceItem[] }
+export interface MarketplaceInstallResult { kind: MarketplaceKind; id: string; version: string }
+export interface ExportedManifest { manifest: Record<string, unknown> }
 
 export interface SecretBinding { consumer: string; origin: string; header?: string }
 export interface Secret {
@@ -136,7 +170,13 @@ export interface Secret {
   description?: string; headerHint?: string; bindings?: SecretBinding[];
 }
 export type ConsumerType = "template" | "plugin" | "tool";
-export interface SecretConsumer { id: string; type: ConsumerType; label: string }
+export interface SecretConsumer {
+  id: string; type: ConsumerType; label: string;
+  /** False for marketplace suggestions that are not installed yet. */
+  installed?: boolean;
+  /** Where the suggestion comes from, e.g. `marketplace`. */
+  source?: string;
+}
 export interface GithubPatGuidance {
   fineGrained: {
     createUrl: string; repositoryAccess: string; permissionPath: string;

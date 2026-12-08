@@ -7,7 +7,7 @@
   import Switch from "../components/Switch.svelte";
   import Tabs from "../components/Tabs.svelte";
   import TemplateDrawer from "../components/TemplateDrawer.svelte";
-  import { api, ApiError, enc, errorText } from "../lib/api";
+  import { api, loadTemplates, ApiError, enc, errorText } from "../lib/api";
   import { datetime, JOB_KIND_LABELS, relative } from "../lib/format";
   import type { Chat, Job, JobStatus, Playbook } from "../lib/types";
   import { toast } from "../lib/ui.svelte";
@@ -39,11 +39,11 @@
       const [j, c, p] = await Promise.all([
         api<{ jobs: Job[] }>("jobs"),
         api<{ chats: Chat[] }>("chats").catch(() => ({ chats: [] })),
-        api<{ playbooks: Playbook[] }>("playbooks").catch(() => ({ playbooks: [] })),
+        loadTemplates<Playbook>().catch(() => [] as Playbook[]),
       ]);
       jobs = j.jobs;
       chats = c.chats;
-      templates = p.playbooks;
+      templates = p;
       error = "";
     } catch (err) {
       error = errorText(err);
