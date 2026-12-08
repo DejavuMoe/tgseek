@@ -77,7 +77,7 @@ Run this checklist on a VPS after deploying v0.4.0. Quoted phrases (*"…"*) are
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 5.1 | **Channels → New instance**: id `main`, fill in the settings; enter the credentials in the secret fields | The form stores each credential in the vault with consumer `channel:main` and keeps only its name in the settings. Invalid settings are refused before saving. |
+| 5.1 | **Channels → New instance**: id `main`, bind or create credentials inline in the **Credentials (vault)** section at the top of the drawer (e.g. `telegram_bot_token` for Telegram, pre-filled automatically), fill in the settings, and optionally check **Start right after creating** | The form validates settings, creates the instance, writes/releases each credential to `channel:main` with the driver's required `kind`, and then starts it. Choosing a secret of an incompatible `kind` shows a warning badge. |
 | 5.2 | Start the instance | State `running`; the platform account name appears in the instance status. Webhook transports show `https://<your-host>/webhooks/channel/main`; reverse OneBot shows `/ws/channel/main`. |
 | 5.3 ⚠️ | For a webhook transport, `curl -X POST https://<your-host>/webhooks/channel/main -d '{}'` without the platform's signature or token | Refused (`401`/`403`); no event in the logs. `/webhooks/channel/unknown` answers `404`. |
 | 5.4 | Stop, restart and start the instance | Each action takes effect without restarting the service; stopping makes the webhook answer `404`. |

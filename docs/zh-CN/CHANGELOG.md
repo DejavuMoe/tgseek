@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- **通道实例凭据绑定与创建体验。** `DriverInfo`（`GET /api/channels` / `GET /api/channels/drivers`）现在从通道插件的 `permissions.secrets` 暴露 `secretKinds`。新建/编辑通道实例抽屉将「凭据（保险箱）」区域移至「实例设置」上方，`SecretBinder` 在线新建凭据时自动预填通道所需的保险箱类型（如 `telegram_bot_token`），支持自定义类型输入并对类型不匹配的已有凭据给出告警；同时修正保存顺序——新建并勾选「创建后立即启动」时先以停用状态创建实例、写入并授权凭据后再启动，编辑实例时先授权凭据再提交更新。
+
 ## [v0.4.0] - 2026-12-08
 
 ### 新增

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Channel instance secret binding & creation UX.** Exposed `secretKinds` on `DriverInfo` (`GET /api/channels` / `GET /api/channels/drivers`) from each channel plugin's `permissions.secrets`. The channel instance drawer now shows **Credentials (vault)** above **Instance settings**, pre-fills the expected Vault secret `kind` (e.g. `telegram_bot_token`) with custom-kind input and mismatch warnings in `SecretBinder`, and writes/releases secrets before starting a newly created instance or patching an existing one.
+
 ## [v0.4.0] - 2026-12-08
 
 ### Added
