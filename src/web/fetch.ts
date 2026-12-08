@@ -93,8 +93,8 @@ function decode(bytes: Uint8Array, charset: string): string {
 }
 
 /**
- * Fetches public web pages and feeds for tools and jobs: SSRF-checked on every
- * hop (manual redirects), 15 s timeout, 2 MB body cap, text content only.
+ * Fetches public pages, feeds and images for tools and jobs, with SSRF checks
+ * on every redirect and separate body caps for text and images.
  */
 export class WebFetcher {
   private readonly lookup: LookupFn;
@@ -228,19 +228,22 @@ export class WebFetcher {
       && /^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(url.hostname)
       && /^(\/[a-z0-9_]+\/status\/\d+)(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(url.pathname)?.[1];
     if (mode !== "rss" && url && status) {
+      signal = AbortSignal.any([AbortSignal.timeout(this.timeoutMs), ...(signal ? [signal] : [])]);
       try {
         const api = await this.fetchText(`https://api.fxtwitter.com${status}`, signal, req, "json");
         const tweet = JSON.parse(api.body)?.tweet;
         if (!api.truncated && typeof tweet?.text === "string") {
           const photos: unknown[] = Array.isArray(tweet.media?.photos) ? tweet.media.photos : [];
-          const images = photos.flatMap((photo) => {
+          const images = new Set<string>();
+          for (const photo of photos) {
             const raw: unknown = (photo as { url?: unknown } | null)?.url;
             const image = typeof raw === "string" ? imageUrl(raw) : undefined;
-            return image ? [image] : [];
-          });
+            if (image) images.add(image);
+            if (images.size >= 10) break;
+          }
           return {
             url: url.href, kind: "article", title: "X / Twitter", description: "", text: tweet.text.slice(0, 12_000),
-            items: [], images: [...new Set(images)], truncated: tweet.text.length > 12_000,
+            items: [], images: [...images], truncated: tweet.text.length > 12_000,
           };
         }
       } catch {

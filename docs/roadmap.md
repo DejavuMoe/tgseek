@@ -39,7 +39,7 @@ English | [简体中文](zh-CN/roadmap.md)
 - [x] Dynamic `ToolExecutor.register` / `registerOn` and decoupled `src/agent/conversation.ts` + `src/plugins/channel-telegram.ts`
 - [x] Zero-dependency Markdown AST → Telegram HTML compiler (`src/format/*`), 3-tier CJK adaptive tables, `<tg-time>` & `<tg-emoji>`
 - [x] `DraftStreamer` (`sendMessageDraft` with 250ms throttle & `typing` fallback) and RBAC-verified `ActionTokenStore` (`act:*`)
-- [x] 4-protocol multimodal vision (`LlmContentPart[]`), `modelSupportsVision()`, and in-memory `src/bot/media.ts` (≤2 images, ≤4 MB, magic-byte check)
+- [x] 4-protocol multimodal vision (`LlmContentPart[]`), `modelSupportsVision()`, and in-memory Telegram and web images (up to 8 per turn, 4 MB each, magic-byte checks)
 
 ### Phase 5 — Secrets Vault & Hybrid Playbooks (PR #2 · `c48fb0b`)
 - [x] Migration `v7` (`secrets`, `task_states`, `task_runs`, `scheduled_jobs.playbook_id`)
