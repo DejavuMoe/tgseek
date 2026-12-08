@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [v0.4.3] - 2026-12-08
+
+### 新增
+
+- **用户头像/简介拉取与群管视觉审查（`ChannelDirectory.getUserProfile`、`mod_inspect_user`）。** 通道驱动现可实现 `getUserProfile(userId)` 返回昵称、用户名、简介与按需内存头像加载器（`InboundImage`，绝不暴露含 Bot Token 的链接）。具备 `mod` 权限的群管或主人可回复目标或传入 `user_id` 调用 `mod_inspect_user`，由视觉模型识别“点我加群 / 看我主页”等广告头像与简介。`channel-telegram` `v1.1.0` 已率先实现（`getChat` + `getUserProfilePhotos` + `getFile`）。
+- **按群可选的入群视觉反广告（`profileCheckEnabled`）。** 在 **智能体与权限 → 权限与入群验证** 提供单群开关（存于 `verify_config_json`，无需数据库迁移，默认关闭）。开启后，新人入群或提交入群申请时自动用 `guard` 视觉模型检查头像与简介，高置信度广告号（`confidence >= 0.85`）直接拒签或踢出；报错或低置信度时自动放行进入常规验证。
+- **平台无关的通用通道二维码绑定 UI（`awaiting_qr`）。** 任意通道驱动通过 `ctx.reportStatus({ state: "awaiting_qr", qr, qrStatus })` 上报状态后，管理后台通道卡片与抽屉自动渲染内联 SVG 二维码（`Qr.svelte`），并每 2.5 秒轮询状态直至绑定完成。
+- **官方个人微信 ClawBot 通道插件（`channel-weixin`）**：发布至 `DejavuMoe/tgseek-plugins`（子模块更新至 `a806542`），基于腾讯官方 iLink Bot API（`ilinkai.weixin.qq.com`），支持后台免配置扫码绑定、HTTP 长轮询（`getupdates`）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.4.2
++TGSEEK_VERSION=v0.4.3
+```
+
+从 `v0.4.x` 升级时，将 `.env` 中的 `TGSEEK_VERSION` 改为 `v0.4.3` 并执行 `docker compose pull && docker compose up -d`，随后在 **扩展 → 插件市场** 热升级 `channel-telegram` 至 `1.1.0`（或安装 `channel-weixin`）即可。
+
 ## [v0.4.2] - 2026-12-08
 
 ### 新增
