@@ -69,7 +69,17 @@ export const EXTENSION_PLUGINS = [chatNotes];
 
 然后照常构建：`pnpm run typecheck && pnpm test && pnpm run build`。扩展插件默认**关闭**，除非设置了 `defaultEnabled: true`。在“管理后台 › 插件与模板 › 扩展插件”里开启，开关状态保存在 `plugin_configs`。同一页面会显示每个插件的版本、它注册了什么（工具、模板、后台任务）以及启动失败的原因，并可以用 JSON 编辑配置。保存配置会让运行中的插件热重载；插件关闭时只保存配置，下次打开时用这份配置启动。启动时某个插件挂载失败只会记录日志并保持关闭，机器人照常运行。
 
-完整且有测试的示例在 [`examples/plugins/chat-notes`](../../examples/plugins/chat-notes/index.ts)。
+核心不内置任何功能插件（只有 `channel-telegram` 和 `web-admin`）。可运行的示例都在 `examples/plugins/`：
+
+| 示例 | 演示内容 |
+| --- | --- |
+| [`chat-notes`](../../examples/plugins/chat-notes/index.ts) | 按范围隔离的存储和工具（完整且有测试）。 |
+| `github-watch` | 使用保险箱 PAT 的 GitHub 只读巡检 Playbook。 |
+| `http-json-watch` | 只读 HTTP JSON 监控 Playbook。 |
+| `web-toolkit` | 安全的 JSON 与时区工具。 |
+| `shell-exec` | `risk: "dangerous"` 插件，见下文。 |
+
+**风险等级。** 每个插件可以声明 `risk: "safe" | "elevated" | "dangerous"`（默认 `safe`），管理后台会显示为徽标。`dangerous` 插件只有在运维设置 `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true` 时才会加载，并且应当默认关闭、把工具限制给主人（私聊 + `system`）、写审计日志。`shell-exec` 满足以上全部要求，并且在没有 shell 的 Distroless 镜像里拒绝运行。
 
 ---
 

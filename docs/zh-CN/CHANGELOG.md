@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **扩充 `examples/plugins/` 示例目录**：除 `chat-notes` 外，仓库现在还提供 `github-watch`、`http-json-watch`、`web-toolkit`（安全的 JSON 与时区工具）和 `shell-exec`（`risk: "dangerous"`，默认关闭，只有设置 `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true` 才会加载；仅限主人私聊 + `system` 权限；带审计日志；检测到 Distroless 无 shell 环境时拒绝运行）。
+- **插件风险等级**：`definePlugin` 支持 `risk: "safe" | "elevated" | "dangerous"`；插件页为每个插件显示风险徽标。
+- **插件生命周期与热重载**：七种生命周期状态（`registered` / `mounting` / `active` / `reloading` / `draining` / `disabled` / `error`）、每个插件的 `generation` 计数，以及 `POST /api/plugins/:id/reload`。
+- **通用凭据保险箱（Schema v12）**：新增加法迁移 `v12`，增加 `secrets.policy_json` 字段和 `consolidation_runs` 表。凭据可以是任意类型（`api_key`、`bearer_token`、`github_pat`、`header_token`、`basic_auth`、`webhook_secret`、`custom`），并带有 `description`、`headerHint` 和 `bindings`。使用者按 `template:`、`plugin:`、`tool:` 划定范围。只改元数据时无需重新输入明文。`GET /api/secrets/consumers` 列出可授权的使用者，并附带最新的 GitHub PAT 指引。
+- **已退群聊天清理**：`POST /api/chats/:chatId/purge` 对机器人已离开的聊天原子地清理所选数据（或全部数据）。
+- **手动整理记忆**：`GET /api/memories/scopes`、`POST /api/memories/consolidate` 和 `GET /api/memories/consolidation/:runId`。
+- **权限与成员 API**：`GET /api/permissions`、`PUT /api/permissions/grant`（角色预设 `viewer` / `moderator` / `automation` / `admin` 或自定义能力，原子替换）、`DELETE /api/permissions/revoke`，以及显示每项授权来源的有效权限预览。
+- **管理后台：统一界面，不再使用浏览器原生控件**：自定义 `Select.svelte` 和 `Checkbox.svelte` 取代所有原生 `<select>`、复选框和单选框（由静态测试强制）；新增顶级「权限」页面；已退群清理抽屉和手动整理卡片；带 GitHub PAT 分步指引的通用凭据保险箱抽屉；升级后的插件中心，带风险徽标、七种生命周期状态和实时热重载。
+
+### 变更
+
+- **核心不再内置功能插件**：`github-watch` 和 `http-json-watch` 从 `src/plugins/` 移到 `examples/plugins/`，成为普通的 `@tgseek/sdk` 扩展；移除 `watch-provider.ts`。核心只内置 `channel-telegram` 和 `web-admin`。
+- 数据库 Schema 升级到 **v12**（仅加法迁移，见上）。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：无变更。
+
 ## [v0.3.1] - 2026-12-08
 
 ### 变更

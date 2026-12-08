@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Expanded `examples/plugins/` catalog**: besides `chat-notes`, the repository now ships `github-watch`, `http-json-watch`, `web-toolkit` (safe JSON and timezone tools) and `shell-exec` (`risk: "dangerous"`, default disabled, loads only with `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true`, owner DM + `system` capability only, audit logging, and Distroless detection that refuses to run where no shell exists).
+- **Plugin risk tiers**: `definePlugin` accepts `risk: "safe" | "elevated" | "dangerous"`; the Plugins page shows a risk badge on every plugin.
+- **Plugin lifecycle & hot reload**: seven lifecycle states (`registered` / `mounting` / `active` / `reloading` / `draining` / `disabled` / `error`), a per-plugin `generation` counter, and `POST /api/plugins/:id/reload`.
+- **Generic Secrets Vault (schema v12)**: additive migration `v12` adds `secrets.policy_json` and the `consolidation_runs` table. Secrets can be any kind (`api_key`, `bearer_token`, `github_pat`, `header_token`, `basic_auth`, `webhook_secret`, `custom`) with `description`, `headerHint` and `bindings`. Consumers are scoped as `template:`, `plugin:` or `tool:`. Metadata can be updated without re-entering the plaintext. `GET /api/secrets/consumers` lists the possible consumers and carries up-to-date GitHub PAT guidance.
+- **Departed-chat purge**: `POST /api/chats/:chatId/purge` atomically removes selected data (or everything) for chats the bot has left.
+- **Manual memory consolidation**: `GET /api/memories/scopes`, `POST /api/memories/consolidate` and `GET /api/memories/consolidation/:runId`.
+- **Permissions & Members API**: `GET /api/permissions`, `PUT /api/permissions/grant` (role presets `viewer` / `moderator` / `automation` / `admin` or custom capabilities, replaced atomically), `DELETE /api/permissions/revoke`, and an effective-capability preview that shows where each grant comes from.
+- **Web Admin: unified UI without native browser controls**: custom `Select.svelte` and `Checkbox.svelte` replace every native `<select>`, checkbox and radio control (enforced by a static test); a new top-level 权限 (Permissions) page; a departed-chat purge drawer and a manual consolidation card; a generic Secrets Vault drawer with step-by-step GitHub PAT guidance; and an upgraded Plugins hub with risk badges, the seven lifecycle states and live hot reload.
+
+### Changed
+
+- **Zero bundled feature plugins**: `github-watch` and `http-json-watch` moved from `src/plugins/` to `examples/plugins/` and are now plain `@tgseek/sdk` extensions; `watch-provider.ts` was removed. The core ships only `channel-telegram` and `web-admin`.
+- Database schema is now **v12** (additive; see above).
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.3.1] - 2026-12-08
 
 ### Changed

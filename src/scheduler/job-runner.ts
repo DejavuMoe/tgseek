@@ -133,7 +133,7 @@ export class JobRunner {
       case "web_push":
         return this.runWebPush(job, opts.signal);
       case "mod_curfew":
-        return this.runCurfew(job, opts.action ?? "reconcile");
+        return this.runCurfew(job, opts.action ?? "reconcile", opts.signal);
       case "active_chat":
         return this.runActiveChat(job, opts.signal);
       case "agent":
@@ -173,6 +173,7 @@ export class JobRunner {
       signal,
     });
     if (!r.html) return { status: "skipped", detail: r.reason ?? "没有可汇总的内容" };
+    signal?.throwIfAborted();
     await this.deps.port.sendHtml(job.targetChatId, r.html);
     return { status: "done", detail: `已发送摘要（${r.messageCount} 条消息）` };
   }
@@ -214,6 +215,7 @@ export class JobRunner {
     // Feeds list newest first; a flood (or the first run) only pushes the newest few, the rest are marked seen.
     const batch = fresh.slice(0, maxItems);
     const html = await this.composePush(job, batch, signal);
+    signal?.throwIfAborted();
     const nextSeen = [...fresh.map((f) => f.id), ...seen].slice(0, MAX_SEEN_IDS);
     if (html === null) {
       this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
@@ -245,7 +247,7 @@ export class JobRunner {
 
   // ---- curfew ---------------------------------------------------------------
 
-  private async runCurfew(job: ScheduledJob, action: CurfewAction): Promise<JobOutcome> {
+  private async runCurfew(job: ScheduledJob, action: CurfewAction, signal?: AbortSignal): Promise<JobOutcome> {
     const start = str(job.params.start);
     const end = str(job.params.end);
     let effective: "lock" | "unlock" = action === "reconcile" ? (inDailyWindow(this.now(), start, end, this.deps.timeZone) ? "lock" : "unlock") : action;
@@ -262,9 +264,10 @@ export class JobRunner {
       if (locked) return { status: "skipped", detail: "已处于宵禁状态" };
       const chat = await this.deps.port.getChat(chatId);
       const saved = ("permissions" in chat ? chat.permissions : undefined) ?? OPEN_PERMISSIONS;
+      signal?.throwIfAborted();
       await this.deps.port.setChatPermissions(chatId, lockedPermissions(saved));
       this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: true, saved, lockedAt: this.now() });
-      if (notice) {
+      if (notice && !signal?.aborted) {
         const text = str(job.params.lockMessage) || `🌙 夜间宵禁开始，${end} 自动恢复发言。晚安~`;
         await this.deps.port.sendHtml(chatId, escapeHtml(text), { disableNotification: true });
       }
@@ -273,9 +276,10 @@ export class JobRunner {
 
     if (!locked) return { status: "skipped", detail: "当前不在宵禁状态" };
     const saved = (job.state.saved as ChatPermissions | undefined) ?? OPEN_PERMISSIONS;
+    signal?.throwIfAborted();
     await this.deps.port.setChatPermissions(chatId, saved);
     this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: false, saved: undefined, unlockedAt: this.now() });
-    if (notice) {
+    if (notice && !signal?.aborted) {
       const text = str(job.params.unlockMessage) || "☀️ 宵禁结束，大家可以正常发言了。";
       await this.deps.port.sendHtml(chatId, escapeHtml(text), { disableNotification: true });
     }
@@ -331,6 +335,7 @@ export class JobRunner {
       },
     ];
     const res = await this.deps.llm.generate({ slot: "chat", sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
+    signal?.throwIfAborted();
     return this.deliver(chatId, res.text, "已抛出新话题");
   }
 
@@ -382,6 +387,7 @@ export class JobRunner {
       signal,
       log: this.deps.log,
     });
+    signal?.throwIfAborted();
     return this.deliver(job.targetChatId, result.text, `已发送（调用工具 ${result.toolRuns.length} 次）`);
   }
 

@@ -1,6 +1,8 @@
 <script lang="ts">
+  import Checkbox from "../../components/Checkbox.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { CATEGORY_LABELS } from "../../lib/format";
   import type { Memory } from "../../lib/types";
@@ -14,6 +16,7 @@
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
   };
   const noun = scope === "global" ? "规则" : "记忆";
+  const CATEGORY_OPTIONS = Object.entries(CATEGORY_LABELS).map(([value, label]) => ({ value, label }));
 
   let fact = $state(memory?.fact ?? "");
   let category = $state<string>(memory?.category ?? (scope === "global" ? "rule" : "fact"));
@@ -50,15 +53,13 @@
     </Field>
     <div class="form-grid">
       <Field label="分类">
-        <select class="select" bind:value={category}>
-          {#each Object.entries(CATEGORY_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}
-        </select>
+        <Select options={CATEGORY_OPTIONS} bind:value={category} />
       </Field>
       <Field label="到期时间" optional hint="到期后不再被想起">
         <input class="input tnum" type="datetime-local" bind:value={expires} />
       </Field>
     </div>
-    <label class="check"><input type="checkbox" bind:checked={pinned} />置顶：每次对话都放进提示词</label>
+    <Checkbox bind:checked={pinned} label="置顶" description="每次对话都放进提示词" />
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}

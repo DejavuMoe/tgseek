@@ -4,10 +4,13 @@
  * through a Cordis `ctx.effect()`, so disabling, reloading or stopping the
  * plugin undoes it in LIFO order like any built-in plugin.
  */
+import { existsSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "cordis";
 import { z } from "zod";
-import type { ReadOnlyHttpClient } from "../connectors";
+import { runAgentLoop } from "../llm/agent-loop";
+import { GitHubReadOnlyClient, AdvisoryLookupClient, GITHUB_API_BASE, type ReadOnlyHttpClient } from "../connectors";
+import type { RequestCredential } from "../connectors/http-ro";
 import type { PluginKvRepo } from "../db/repo/plugin-kv";
 import type { AnyPluginDefinition, PluginContributions } from "../kernel/plugin-manager";
 import type { PlaybookContext } from "../playbooks/types";
@@ -35,7 +38,7 @@ export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 export const MAX_TOOL_TIMEOUT_MS = 120_000;
 export const STORAGE_LIMITS = Object.freeze({ keyChars: 200, valueBytes: 64 * 1024, entries: 5_000 });
 // Apply stage restrictions even to plugin-wide handles captured during setup.
-const playbookStage = new AsyncLocalStorage<Pick<PlaybookContext, "byOwner" | "dryRun">>();
+const playbookStage = new AsyncLocalStorage<{ run: PlaybookContext; byOwner: boolean; dryRun?: boolean; active: boolean }>();
 const DEFAULT_SCOPES: readonly ScopeType[] = ["chat", "dm"];
 
 /** Services an extension plugin is mounted with; it stays pending until all exist. */
@@ -45,32 +48,70 @@ export const EXTENSION_INJECT = ["repos", "tools", "tasks", "log", "appConfig", 
 export function toPluginDefinition(plugin: AnyExtensionPlugin): AnyPluginDefinition {
   if (!PLUGIN_ID_RE.test(plugin.id)) throw new Error(`invalid extension plugin id: ${plugin.id}`);
   let live: PluginContributions = { tools: [], playbooks: [], intervals: 0 };
+  let drain: (() => Promise<void>) | undefined;
   return {
+    drain: async () => { await drain?.(); },
     id: plugin.id,
     name: plugin.name,
     description: plugin.description,
     version: plugin.version,
     kind: "extension",
-    defaultEnabled: plugin.defaultEnabled ?? false,
+    risk: plugin.risk ?? "safe",
+    templateIds: plugin.templateIds,
+    defaultEnabled: plugin.risk !== "dangerous" && (plugin.defaultEnabled ?? false),
     configSchema: plugin.config ?? z.object({}),
     inject: EXTENSION_INJECT,
     contributions: () => ({ tools: [...live.tools], playbooks: [...live.playbooks], intervals: live.intervals }),
     async apply(ctx: Context, config: unknown) {
       const mounted: PluginContributions = { tools: [], playbooks: [], intervals: 0 };
+      const controller = new AbortController();
+      const ready = Promise.withResolvers<void>();
+      const pending = new Set<Promise<unknown>>();
+      let active = false;
+      const lifetime = {
+        ready: ready.promise,
+        signal: controller.signal,
+        active: () => active && !controller.signal.aborted,
+        async track<T>(work: () => Promise<T>) {
+          const promise = work();
+          pending.add(promise);
+          try { return await promise; }
+          finally { pending.delete(promise); }
+        },
+      };
       live = mounted;
+      drain = async () => {
+        controller.abort();
+        await Promise.allSettled(pending);
+      };
       // Registered first, so it runs last on dispose.
       ctx.effect(() => () => {
-        if (live === mounted) live = { tools: [], playbooks: [], intervals: 0 };
+        controller.abort();
+        if (live === mounted) {
+          live = { tools: [], playbooks: [], intervals: 0 };
+          drain = undefined;
+        }
       }, "contributions");
-      await plugin.setup(createPluginApi(ctx, plugin.id, config, mounted));
+      try {
+        await plugin.setup(createPluginApi(ctx, plugin, config, mounted, lifetime));
+        active = true;
+      } finally { ready.resolve(); }
     },
   };
 }
 
-function createPluginApi(ctx: Context, pluginId: string, config: unknown, contributions: PluginContributions): PluginApi {
+interface MountLifetime {
+  ready: Promise<void>;
+  signal: AbortSignal;
+  active(): boolean;
+  track<T>(work: () => Promise<T>): Promise<T>;
+}
+
+function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unknown, contributions: PluginContributions, lifetime: MountLifetime): PluginApi {
+  const pluginId = plugin.id;
   const log = ctx.log.child({ plugin: pluginId });
   const storageFor = (scopeKey: string) => createStorage(ctx.repos.pluginKv, pluginId, scopeKey);
-  const httpFor = (byOwner: boolean) => createHttp(ctx.http, ctx.secrets, pluginId, byOwner);
+  const httpFor = (byOwner: boolean, toolName?: string) => createHttp(ctx.http, ctx.secrets, pluginId, byOwner, toolName);
 
   return {
     id: pluginId,
@@ -81,24 +122,63 @@ function createPluginApi(ctx: Context, pluginId: string, config: unknown, contri
     http: httpFor(true),
 
     tool(spec) {
-      const internal = toToolSpec(spec as ExtensionToolSpec, pluginId, storageFor, httpFor);
+      const guarded = plugin.risk === "dangerous" ? { ...spec, anyOf: ["system"], scopes: ["dm"], ownerDmOnly: true } : spec;
+      const internal = toToolSpec(guarded as ExtensionToolSpec, plugin, lifetime, storageFor, httpFor);
       ctx.tools.registerOn(ctx, internal);
       contributions.tools.push(internal.name);
     },
 
     playbook(def) {
       if (!PLAYBOOK_ID_RE.test(def.id)) throw new Error(`plugin ${pluginId}: invalid playbook id ${def.id}`);
-      const scoped = <P>(run: PlaybookContext<P>): ExtensionPlaybookContext<P> => ({
-        params: run.params, now: run.now, signal: run.signal, timeZone: run.timeZone,
-        lastSuccessfulRunAt: run.lastSuccessfulRunAt, addGap: run.addGap,
-        storage: storageFor(run.job.scopeKey), http: httpFor(run.byOwner),
-      });
-      const stage = <P, R>(run: PlaybookContext<P>, fn: (ctx: ExtensionPlaybookContext<P>) => R) =>
-        playbookStage.run({ byOwner: run.byOwner, dryRun: run.dryRun }, () => fn(scoped(run)));
+      const scoped = <P>(run: PlaybookContext<P>, analyze: boolean): ExtensionPlaybookContext<P> => {
+        const requireRun = () => {
+          const stage = playbookStage.getStore();
+          if (!stage?.active || stage.run !== run) throw new PluginToolError("Playbook run has ended");
+        };
+        let used = false;
+        return {
+          params: run.params, now: run.now, signal: run.signal, timeZone: run.timeZone,
+          lastSuccessfulRunAt: run.lastSuccessfulRunAt, addGap: run.addGap,
+          storage: storageFor(run.job.scopeKey), http: createHttp(run.http, run.vault, pluginId, run.byOwner),
+          instructionPrompt: run.job.instructionPrompt,
+          analysis: async ({ messages, tools, maxIterations = 1 }) => {
+            requireRun();
+            if (!analyze || used || !Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 15)
+              throw new PluginToolError("Invalid playbook analysis request");
+            used = true;
+            const { text, hitIterationLimit } = await runAgentLoop(run.llm, { slot: "planner", sessionKey: `playbook:${run.job.id}`,
+              messages, tools, maxIterations, signal: run.signal, log: run.log });
+            return { text, hitIterationLimit };
+          },
+          githubReaders: ({ secretName, apiBase = GITHUB_API_BASE, osvApiBase, nvdApiBase, kevUrl }) => {
+            requireRun();
+            const base = new URL(apiBase).href.replace(/\/+$/, "");
+            const http: Pick<ReadOnlyHttpClient, "paginateRest" | "requestJson"> = {
+              requestJson: (input) => { requireRun(); return run.http.requestJson(input); },
+              paginateRest: (input) => { requireRun(); return run.http.paginateRest(input); },
+            };
+            let token: string | undefined;
+            if (secretName) {
+              if (!run.byOwner) throw new PluginToolError("Only the owner may bind credentials");
+              if (!run.vault?.configured) throw new PluginToolError("Missing SECRET_ENCRYPTION_KEY");
+              token = run.vault.resolveForPlugin(secretName, pluginId, { url: base, header: "authorization" }).value;
+            }
+            return {
+              github: new GitHubReadOnlyClient(http, { token, apiBase: base, byOwner: run.byOwner }),
+              advisory: new AdvisoryLookupClient(http, { githubToken: token, githubApiBase: base, osvApiBase, nvdApiBase, kevUrl, byOwner: run.byOwner }),
+            };
+          },
+        };
+      };
+      const stage = async <P, R>(run: PlaybookContext<P>, fn: (ctx: ExtensionPlaybookContext<P>) => R | Promise<R>, analyze = false): Promise<R> => {
+        const stage = { run, byOwner: run.byOwner, dryRun: run.dryRun, active: true };
+        try { return await playbookStage.run(stage, () => fn(scoped(run, analyze))); }
+        finally { stage.active = false; }
+      };
       ctx.effect(() => ctx.playbooks.register({
         ...def, secretConsumer: `plugin:${pluginId}`,
         collect: (run, prev) => stage(run, (ctx) => def.collect(ctx, prev)),
-        analyze: def.analyze && ((run, collected, prev) => stage(run, (ctx) => def.analyze!(ctx, collected, prev))),
+        analyze: def.analyze && ((run, collected, prev) => stage(run, (ctx) => def.analyze!(ctx, collected, prev), true)),
         render: (run, input) => stage(run, (ctx) => def.render(ctx, input)),
       }, pluginId), `playbook:${def.id}`);
       contributions.playbooks.push(def.id);
@@ -109,15 +189,14 @@ function createPluginApi(ctx: Context, pluginId: string, config: unknown, contri
         throw new Error(`plugin ${pluginId}: every() needs at least ${MIN_INTERVAL_MS} ms`);
       }
       ctx.effect(() => {
-        const controller = new AbortController();
         let running = false;
         const tick = () => {
-          if (running || controller.signal.aborted) return;
+          if (running || !lifetime.active()) return;
           running = true;
           const started = ctx.tasks.spawn(
             async () => {
               try {
-                await fn(controller.signal);
+                await lifetime.track(async () => fn(lifetime.signal));
               } finally {
                 running = false;
               }
@@ -127,10 +206,9 @@ function createPluginApi(ctx: Context, pluginId: string, config: unknown, contri
           if (!started) running = false;
         };
         const timer = setInterval(tick, ms);
-        if (options.immediate) queueMicrotask(tick);
+        if (options.immediate) void lifetime.ready.then(tick);
         return () => {
           clearInterval(timer);
-          controller.abort(new Error("plugin stopped"));
         };
       }, "plugin:every");
       contributions.intervals++;
@@ -145,11 +223,12 @@ function createPluginApi(ctx: Context, pluginId: string, config: unknown, contri
 /** Wraps an extension tool in a core `ToolSpec`: the executor's RBAC, scope and privacy rules apply unchanged. */
 function toToolSpec(
   spec: ExtensionToolSpec,
-  pluginId: string,
+  plugin: AnyExtensionPlugin,
+  lifetime: MountLifetime,
   storageFor: (scopeKey: string) => PluginStorage,
-  httpFor: (byOwner: boolean) => PluginHttp,
+  httpFor: (byOwner: boolean, toolName?: string) => PluginHttp,
 ): AnyToolSpec {
-  const where = `plugin ${pluginId}: tool ${spec.name}`;
+  const where = `plugin ${plugin.id}: tool ${spec.name}`;
   if (!TOOL_NAME_RE.test(spec.name) || spec.name.startsWith("sys_")) throw new Error(`${where}: invalid name`);
   if (!spec.anyOf?.length) throw new Error(`${where}: anyOf needs at least one capability`);
   if (!(spec.schema instanceof z.ZodObject)) throw new Error(`${where}: schema must be a z.object`);
@@ -163,6 +242,7 @@ function toToolSpec(
     anyOf: [...spec.anyOf],
     scopes: [...(spec.scopes ?? DEFAULT_SCOPES)],
     ownerDmOnly,
+    visible: (t) => lifetime.active() && (plugin.risk !== "dangerous" || (t.caller.isOwner && !t.job)),
     phase: 3,
     async execute(args: unknown, t: ToolContext) {
       const controller = new AbortController();
@@ -170,10 +250,13 @@ function toToolSpec(
         caller: { id: t.caller.id, name: t.caller.displayName, isOwner: t.caller.isOwner, capabilities: [...t.caller.caps] },
         chat: { scopeKey: t.scope.key, type: t.scope.type, chatId: t.scope.chatId, title: t.chatTitle },
         isOwnerDm: t.isOwnerDm,
+        ...(plugin.risk === "dangerous" && !t.job && t.isOwnerDm && t.caller.isOwner &&
+          t.caller.caps.has("system") ? { runtimeInfo: { operation: "shell.runtime-info" as const,
+            available: existsSync("/bin/sh"), platform: process.platform, arch: process.arch } } : {}),
         ...(t.job ? { job: { id: t.job.id, title: t.job.title } } : {}),
-        signal: controller.signal,
+        signal: AbortSignal.any([controller.signal, lifetime.signal]),
         storage: storageFor(t.scope.key),
-        http: httpFor(t.caller.isOwner),
+        http: httpFor(t.caller.isOwner, spec.name),
       };
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
@@ -183,7 +266,7 @@ function toToolSpec(
         }, timeoutMs);
       });
       try {
-        return await Promise.race([spec.execute(args as never, ctx), timeout]);
+        return await lifetime.track(() => Promise.race([spec.execute(args as never, ctx), timeout]));
       } finally {
         clearTimeout(timer);
       }
@@ -238,43 +321,51 @@ function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): 
 
 function createHttp(
   client: ReadOnlyHttpClient,
-  vault: Pick<SecretsVault, "configured" | "resolveForPlugin"> | undefined,
+  vault: (Pick<SecretsVault, "configured" | "resolveForPlugin"> & Partial<Pick<SecretsVault, "resolveForTool">>) | undefined,
   pluginId: string,
   byOwner: boolean,
+  toolName?: string,
 ): PluginHttp {
-  const delegatedPlaybook = playbookStage.getStore()?.byOwner === false;
-  const headersFor = (options: PluginRequestOptions = {}): Record<string, string> => {
-    const headers = { ...options.headers };
-    const auth = options.auth;
-    if (!auth) return headers;
-    if (delegatedPlaybook || playbookStage.getStore()?.byOwner === false) {
+  const boundStage = playbookStage.getStore();
+  const credentialFor = (url: string, auth: PluginRequestOptions["auth"]): RequestCredential | undefined => {
+    if (!auth) return undefined;
+    const current = playbookStage.getStore();
+    if (boundStage?.byOwner === false || current?.byOwner === false || current?.active === false || (boundStage && boundStage.run !== current?.run)) {
       throw new PluginToolError("只有主人创建的任务可以使用凭据。");
     }
     if (!vault?.configured) throw new PluginToolError("凭据保险箱还没有启用，无法使用凭据。");
-    let value: string;
+    const header = auth.header ?? "Authorization";
+    const scheme = auth.scheme ?? "Bearer";
+    const target = { url, header };
     try {
-      value = vault.resolveForPlugin(auth.secret, pluginId).value;
+      return { header, scheme, value: vault.resolveForPlugin(auth.secret, pluginId, target).value };
     } catch {
+      if (toolName && byOwner && vault.resolveForTool) {
+        try {
+          return { header, scheme, value: vault.resolveForTool(auth.secret, toolName, target).value };
+        } catch { /* Use the same error for all denied credential requests. */ }
+      }
       throw new PluginToolError(`凭据 ${auth.secret} 不存在，或没有授权给插件 ${pluginId}。请在管理后台的凭据保险箱里勾选它。`);
     }
-    const scheme = auth.scheme ?? "Bearer";
-    headers[auth.header ?? "Authorization"] = scheme ? `${scheme} ${value}` : value;
-    return headers;
   };
   return {
     async getJson<T>(url: string, options: PluginRequestOptions = {}) {
       const res = await client.requestJson<T>({
-        url, method: "GET", headers: headersFor(options), signal: options.signal, byOwner, maxBytes: options.maxBytes,
+        url, method: "GET", headers: options.headers, credential: credentialFor(url, options.auth),
+        signal: options.signal, byOwner, maxBytes: options.maxBytes,
       });
       return { status: res.status, ok: res.ok, url: res.url, headers: res.headers, data: res.data, rawText: res.rawText };
     },
     async head(url, options = {}) {
-      const res = await client.requestJson({ url, method: "HEAD", headers: headersFor(options), signal: options.signal, byOwner });
+      const res = await client.requestJson({
+        url, method: "HEAD", headers: options.headers, credential: credentialFor(url, options.auth), signal: options.signal, byOwner,
+      });
       return { status: res.status, ok: res.ok, url: res.url, headers: res.headers };
     },
     async graphql<T>(url: string, query: string, variables?: Record<string, unknown>, options: PluginRequestOptions = {}) {
       return client.graphqlQuery<T>({
-        url, query, variables, headers: headersFor(options), signal: options.signal, byOwner, maxBytes: options.maxBytes,
+        url, query, variables, headers: options.headers, credential: credentialFor(url, options.auth),
+        signal: options.signal, byOwner, maxBytes: options.maxBytes,
       });
     },
   };

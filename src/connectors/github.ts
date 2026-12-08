@@ -261,19 +261,20 @@ export function gapFromError(area: string, err: unknown, repo?: string): Coverag
 }
 
 export class GitHubReadOnlyClient {
-  readonly #http: ReadOnlyHttpClient;
+  readonly #http: Pick<ReadOnlyHttpClient, "requestJson" | "paginateRest">;
   readonly #token: string | undefined;
   readonly #byOwner: boolean | undefined;
   readonly #maxPages: number | undefined;
-  readonly apiBase: string;
+  readonly #apiBase: string;
+  get apiBase(): string { return this.#apiBase; }
   private stopped?: CoverageGap;
 
-  constructor(http: ReadOnlyHttpClient, opts: GitHubReadOnlyClientOptions = {}) {
+  constructor(http: Pick<ReadOnlyHttpClient, "requestJson" | "paginateRest">, opts: GitHubReadOnlyClientOptions = {}) {
     this.#http = http;
     this.#token = opts.token || undefined;
     this.#byOwner = opts.byOwner;
     this.#maxPages = opts.maxPages;
-    this.apiBase = (opts.apiBase ?? GITHUB_API_BASE).replace(/\/+$/, "");
+    this.#apiBase = (opts.apiBase ?? GITHUB_API_BASE).replace(/\/+$/, "");
   }
 
   get fanoutStopped(): boolean { return Boolean(this.stopped); }
@@ -290,14 +291,14 @@ export class GitHubReadOnlyClient {
     return {
       accept: "application/vnd.github+json",
       "x-github-api-version": GITHUB_API_VERSION,
-      ...(this.#token ? { authorization: `Bearer ${this.#token}` } : {}),
     };
   }
 
   async #paginate<T>(path: string, map: (r: Obj) => T, signal?: AbortSignal): Promise<{ items: T[]; pages: number; truncated: boolean }> {
     const res = await this.#http.paginateRest<Obj>({
-      url: `${this.apiBase}${path}`,
+      url: `${this.#apiBase}${path}`,
       headers: this.#headers(),
+      credential: this.#token ? { header: "authorization", scheme: "Bearer", value: this.#token } : undefined,
       ...(signal ? { signal } : {}),
       ...(this.#byOwner !== undefined ? { byOwner: this.#byOwner } : {}),
       ...(this.#maxPages !== undefined ? { maxPages: this.#maxPages } : {}),
@@ -407,8 +408,9 @@ export class GitHubReadOnlyClient {
     let res: JsonResponse<Obj>;
     try {
       res = await this.#http.requestJson<Obj>({
-        url: `${this.apiBase}/repos/${fullName}/contents/${encoded}${query}`,
+        url: `${this.#apiBase}/repos/${fullName}/contents/${encoded}${query}`,
         headers: this.#headers(),
+        credential: this.#token ? { header: "authorization", scheme: "Bearer", value: this.#token } : undefined,
         ...(opts.signal ? { signal: opts.signal } : {}),
         ...(this.#byOwner !== undefined ? { byOwner: this.#byOwner } : {}),
       });

@@ -7,9 +7,10 @@ import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, PluginManager } from "../src/kernel";
 import type { LlmGenerateParams } from "../src/llm/types";
 import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
-import { githubSecurityWatch, GithubWatchState, GITHUB_SECURITY_WATCH_ID } from "../src/plugins/github-watch/template";
-import { httpJsonWatch, HttpJsonWatchState, HTTP_JSON_WATCH_ID } from "../src/plugins/http-json-watch/template";
-import { initialPluginSettings, WATCH_PROVIDERS } from "../src/plugins";
+import { GithubWatchState, GITHUB_SECURITY_WATCH_ID } from "../examples/plugins/github-watch/template";
+import { HttpJsonWatchState, HTTP_JSON_WATCH_ID } from "../examples/plugins/http-json-watch/template";
+import { watchDefinitions, watchManager } from "./watch-fixture";
+import { initialPluginSettings } from "../src/plugins";
 import { JobScheduler } from "../src/scheduler/jobs";
 import { TaskTracker } from "../src/util/tasks";
 import { JobPermanentError, JobRunner } from "../src/scheduler/job-runner";
@@ -239,18 +240,17 @@ interface World {
   http: ReadOnlyHttpClient;
 }
 
-function world(opts: { key?: string | null } = {}): World {
+async function world(opts: { key?: string | null } = {}): Promise<World> {
   const repos = freshRepos();
-  const { port, fake } = makePort(repos);
+  const { fake } = makePort(repos);
   const vault = new SecretsVault(repos.secrets, opts.key === null ? {} : { encryptionKey: opts.key ?? ENCRYPTION_KEY });
   if (vault.configured) {
-    vault.set({ name: "github_ro", kind: "github_pat_ro", value: GH_TOKEN, allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
-    vault.set({ name: "release_ro", kind: "http_bearer_ro", value: "rel-token-abcdef", allowedPlaybooks: [HTTP_JSON_WATCH_ID] });
+    vault.set({ name: "github_ro", kind: "github_pat_ro", value: GH_TOKEN, allowedPlaybooks: ["plugin:github-watch"] });
+    vault.set({ name: "release_ro", kind: "http_bearer_ro", value: "rel-token-abcdef", allowedPlaybooks: ["plugin:http-json-watch"] });
   }
   const registry = new PlaybookRegistry();
-  registry.register(githubSecurityWatch, "github-watch");
-  registry.register(httpJsonWatch, "http-json-watch");
-  void port;
+  const http = new ReadOnlyHttpClient({ isAllowedIp: allowLocal });
+  await watchManager(repos, registry, vault, http).startDefaults();
   return {
     repos,
     fake,
@@ -259,7 +259,7 @@ function world(opts: { key?: string | null } = {}): World {
     actions: new ActionTokenStore(),
     reruns: [],
     clock: { now: T0 },
-    http: new ReadOnlyHttpClient({ isAllowedIp: allowLocal }),
+    http,
   };
 }
 
@@ -347,7 +347,7 @@ function primeGithub() {
 describe("github-security-watch", () => {
   test("first and second run: pagination, exclusions, star table, coverage gaps, analysis and dedup", async () => {
     primeGithub();
-    const w = world();
+    const w = await world();
     const llm = analysisLlm();
     const runner = runnerFor(w, llm);
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
@@ -451,7 +451,7 @@ describe("github-security-watch", () => {
   test("25 repositories: public defaults, 75 denied endpoints, then mixed access", async () => {
     resetMock();
     mock.repos = Array.from({ length: 25 }, (_, i) => ({ name: `repo-${i}`, stars: i === 0 ? 545 : 0 }));
-    const w = world();
+    const w = await world();
     using _db = w.repos.db;
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams({ secretName: undefined }));
     const runner = runnerFor(w, analysisLlm());
@@ -462,7 +462,7 @@ describe("github-security-watch", () => {
     const baseline = w.repos.taskStates.getState(job.id)!;
     expect(baseline.state.coverageScope).toMatchObject({ checkedAreas: ["repos", "stars", "issues-prs"] });
 
-    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
+    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: ["plugin:github-watch"] });
     for (const { name } of mock.repos) {
       const repo = "DejavuMoe/" + name;
       mock.dependabot[repo] = 403;
@@ -498,9 +498,9 @@ describe("github-security-watch", () => {
   test("fine-grained PAT defaults advance the baseline; explicit notifications report the unsupported check", async () => {
     resetMock();
     mock.repos = [{ name: "alpha", stars: 5 }];
-    const w = world();
+    const w = await world();
     using _db = w.repos.db;
-    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
+    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: ["plugin:github-watch"] });
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     const runner = runnerFor(w, analysisLlm());
     for (let i = 0; i < 6; i++) {
@@ -523,7 +523,7 @@ describe("github-security-watch", () => {
 
   test("a legacy baseline survives lost visibility and changing check scope keeps tracked alerts", async () => {
     primeGithub();
-    const w = world();
+    const w = await world();
     using _db = w.repos.db;
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     const runner = runnerFor(w, analysisLlm());
@@ -553,7 +553,7 @@ describe("github-security-watch", () => {
     mock.notifications = Array.from({ length: 51 }, (_, i) => ({
       id: String(i), reason: "mention", subject: { title: `note ${i}`, type: "Issue" }, repository: { full_name: "DejavuMoe/alpha" },
     }));
-    const w = world();
+    const w = await world();
     using _db = w.repos.db;
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams({ checks: ["notifications"] }));
     expect(await runnerFor(w, analysisLlm()).run(job)).toMatchObject({ status: "success", coverageGaps: [] });
@@ -566,7 +566,7 @@ describe("github-security-watch", () => {
   test("secondary rate limit stops fan-out; paginated notifications deliver a partial report without advancing state", async () => {
     resetMock();
     mock.repos = [{ name: "alpha", stars: 15 }, { name: "beta", stars: 2 }];
-    const w = world();
+    const w = await world();
     using _db = w.repos.db;
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     const runner = runnerFor(w, analysisLlm());
@@ -591,7 +591,7 @@ describe("github-security-watch", () => {
 
   test("an unchanged open alert keeps its assessment and is not re-analyzed or repeated as a todo", async () => {
     primeGithub();
-    const w = world();
+    const w = await world();
     const llm = analysisLlm();
     const runner = runnerFor(w, llm);
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
@@ -611,7 +611,7 @@ describe("github-security-watch", () => {
   test("more than 20 repositories fold the detail table and attach the full Markdown report", async () => {
     resetMock();
     mock.repos = Array.from({ length: 23 }, (_, i) => ({ name: `repo-${String(i).padStart(2, "0")}`, stars: i }));
-    const w = world();
+    const w = await world();
     const runner = runnerFor(w, new FakeLlm(() => ({ text: "" })));
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams({ excludeRepos: [] }));
     const res = await runner.run(job);
@@ -631,7 +631,7 @@ describe("github-security-watch", () => {
 
   test("auth failure or a missing key fails cleanly and preserves the previous baseline", async () => {
     primeGithub();
-    const w = world();
+    const w = await world();
     const runner = runnerFor(w, analysisLlm());
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     expect((await runner.run(job)).status).toBe("success");
@@ -662,7 +662,7 @@ describe("github-security-watch", () => {
     expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
 
     // A secret not allowed for this playbook.
-    w.vault.set({ name: "other_pat", kind: "github_pat_ro", value: "ghp_otherTokenValue987654321", allowedPlaybooks: [HTTP_JSON_WATCH_ID] });
+    w.vault.set({ name: "other_pat", kind: "github_pat_ro", value: "ghp_otherTokenValue987654321", allowedPlaybooks: ["plugin:http-json-watch"] });
     const wrongJob = { ...job, params: ghParams({ secretName: "other_pat" }) };
     const wrong = await runner.run(wrongJob);
     expect(wrong.status).toBe("failed");
@@ -680,7 +680,7 @@ describe("github-security-watch", () => {
 
   test("a failed delivery never commits the new state", async () => {
     primeGithub();
-    const w = world();
+    const w = await world();
     const runner = runnerFor(w, analysisLlm());
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     w.fake.handlers.sendRichMessage = () => {
@@ -695,7 +695,7 @@ describe("github-security-watch", () => {
 
   test("report buttons export the Markdown and trigger a rerun", async () => {
     primeGithub();
-    const w = world();
+    const w = await world();
     const runner = runnerFor(w, analysisLlm());
     const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
     await runner.run(job);
@@ -720,7 +720,7 @@ describe("http-json-watch", () => {
       { id: 1, name: "v1.0.0", draft: false, published: "2026-12-01" },
       { id: 2, name: "v1.1.0", draft: true, published: null },
     ];
-    const w = world();
+    const w = await world();
     const llm = new FakeLlm(() => ({ text: "- 发布了 v1.2.0\n- v1.1.0 不再是草稿" }));
     const runner = runnerFor(w, llm);
     const job = playbookJob(
@@ -790,7 +790,7 @@ describe("http-json-watch", () => {
 
   test("HTTP errors abort without touching the state", async () => {
     resetMock();
-    const w = world();
+    const w = await world();
     const runner = runnerFor(w, new FakeLlm(() => ({ text: "" })));
     const job = playbookJob(w, HTTP_JSON_WATCH_ID, { url: `${BASE}/missing` });
     const res = await runner.run(job);
@@ -803,8 +803,8 @@ describe("http-json-watch", () => {
 
 // ---- job_manage + JobRunner ---------------------------------------------------------
 
-function jobWorld() {
-  const w = world();
+async function jobWorld() {
+  const w = await world();
   const { port, fake } = makePort(w.repos, w.fake);
   w.repos.settings.ensureChat(GROUP_ID, "supergroup", "测试群");
   w.repos.settings.ensureChat(OWNER_ID, "private", "主人");
@@ -830,7 +830,7 @@ function jobWorld() {
 
 describe("job_manage playbook jobs", () => {
   test("owner creates, updates and runs a secret-bound playbook job", async () => {
-    const w = jobWorld();
+    const w = await jobWorld();
     const owner = w.ctxFor(OWNER_ID, ["chat", "mod", "task", "acl", "system"], OWNER_DM);
     const created = await w.manage(owner, {
       action: "create",
@@ -873,7 +873,7 @@ describe("job_manage playbook jobs", () => {
   });
 
   test("templates action reports fields, credentials and readiness", async () => {
-    const w = jobWorld();
+    const w = await jobWorld();
     const owner = w.ctxFor(OWNER_ID, ["chat", "mod", "task", "acl", "system"], OWNER_DM);
     const listed = await w.manage(owner, { action: "templates" });
     expect(listed.isError).toBe(false);
@@ -899,7 +899,7 @@ describe("job_manage playbook jobs", () => {
   });
 
   test("public jobs use the template schedule and do not implicitly bind a credential", async () => {
-    const w = jobWorld();
+    const w = await jobWorld();
     const owner = w.ctxFor(OWNER_ID, ["chat", "mod", "task", "acl", "system"], OWNER_DM);
     const created = await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "DejavuMoe" } });
     expect(created.isError).toBe(false);
@@ -909,7 +909,7 @@ describe("job_manage playbook jobs", () => {
   });
 
   test("non-owners may create playbook jobs with task, but never bind or edit secrets", async () => {
-    const w = jobWorld();
+    const w = await jobWorld();
     w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
     const member = w.ctxFor(7, ["chat", "task"]);
     const params = { url: "https://example.com/releases.json", itemsPath: "releases" };
@@ -935,7 +935,7 @@ describe("job_manage playbook jobs", () => {
   });
 
   test("JobRunner delegates playbook jobs and refuses secret-bound jobs of non-owners", async () => {
-    const w = jobWorld();
+    const w = await jobWorld();
     w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
     const results: Array<"success" | "skipped" | "failed"> = ["success", "skipped", "failed"];
     const ran: string[] = [];
@@ -979,9 +979,10 @@ describe("job_manage playbook jobs", () => {
 describe("watch providers", () => {
   test("independent registration and reserved ownership", async () => {
     const registry = new PlaybookRegistry();
-    const ctx = createKernel({ playbooks: registry });
-    const manager = new PluginManager(ctx, WATCH_PROVIDERS, silentLog);
-    expect(() => registry.register(githubSecurityWatch, "other")).toThrow("duplicate playbook id");
+    const repos = freshRepos();
+    using _db = repos.db;
+    const manager = watchManager(repos, registry);
+    expect(() => registry.reserve(GITHUB_SECURITY_WATCH_ID, "other")).toThrow("duplicate playbook id");
     await manager.startDefaults();
     expect(registry.list().map((p) => p.id)).toEqual([GITHUB_SECURITY_WATCH_ID, HTTP_JSON_WATCH_ID]);
     await manager.disable("github-watch");
@@ -996,10 +997,10 @@ describe("watch providers", () => {
 
   test("disable detaches cron immediately, waits for delivery and commit, and resumes only enabled jobs", async () => {
     resetMock();
-    const w = world();
+    const w = await world();
     using _db = w.repos.db;
     w.registry = new PlaybookRegistry();
-    const manager = new PluginManager(createKernel({ playbooks: w.registry }), WATCH_PROVIDERS, silentLog);
+    const manager = watchManager(w.repos, w.registry, w.vault, w.http);
     const job = playbookJob(w, HTTP_JSON_WATCH_ID, { url: BASE + "/api/releases", itemsPath: "data.releases" });
     const paused = playbookJob(w, HTTP_JSON_WATCH_ID, job.params);
     const port = makePort(w.repos).port;
@@ -1050,7 +1051,7 @@ describe("watch providers", () => {
   });
 
   test("a one-shot failure after admission is recorded during plugin disable", async () => {
-    const w = world();
+    const w = await world();
     using _db = w.repos.db;
     const job = playbookJob(w, HTTP_JSON_WATCH_ID, {}, { cronExpr: null, runAt: Date.now() + DAY });
     const tasks = new TaskTracker();
@@ -1075,7 +1076,7 @@ describe("watch providers", () => {
     const repos = freshRepos();
     using _db = repos.db;
     const settings = () => new Map(repos.plugins.list().map((row) => [row.pluginId, row]));
-    const enabled = () => WATCH_PROVIDERS.map((def) => initialPluginSettings(def, settings()).enabled);
+    const enabled = () => watchDefinitions().map((def) => initialPluginSettings(def, settings()).enabled);
     expect(enabled()).toEqual([true, true]);
     repos.plugins.upsert("playbooks-builtin", false);
     expect(enabled()).toEqual([false, false]);
@@ -1088,7 +1089,7 @@ describe("watch providers", () => {
 
   test("stays pending without a playbooks service", async () => {
     const ctx = createKernel({});
-    const manager = new PluginManager(ctx, WATCH_PROVIDERS, silentLog);
+    const manager = new PluginManager(ctx, watchDefinitions(), silentLog);
     const status = await manager.enable("github-watch");
     expect(status).toMatchObject({ enabled: true, active: false });
     await manager.disposeAll();

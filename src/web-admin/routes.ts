@@ -1,10 +1,15 @@
 import { z } from "zod";
+import type { TelegramActionPort } from "../bot/action-port";
+import { inspectPermissions } from "../bot/middlewares/auth";
+import { isInChat } from "../bot/handlers/member";
 import { APP_REVISION, APP_VERSION } from "../config";
 import type { Repos } from "../db/repo";
+import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
-import type { PluginManager, PluginStatus } from "../kernel/plugin-manager";
+import type { ActionTokenStore } from "../format/action-tokens";
+import { PluginDisabledError, type PluginManager, type PluginStatus } from "../kernel/plugin-manager";
 import type { FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { DEFAULT_PERSONA } from "../llm/prompts";
@@ -15,7 +20,7 @@ import type { JobControl } from "../scheduler/jobs";
 import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
 import { GRANTABLE_CAPABILITIES, isValidScopeKey, ROLE_SUBJECTS, scopeForChatType } from "../scope";
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
-import { SECRET_NAME_RE, type SecretsVault } from "../secrets/vault";
+import { pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
 import { KeyedSerialQueue } from "../util/tasks";
 
 export interface AdminSummary {
@@ -41,12 +46,17 @@ export interface WebAdminDeps {
     };
   };
   ownerId: number;
+  consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
   fallback?: Pick<FallbackManager, "status">;
   runtimeInfo?: { startedAt: number; isPolling(): boolean; heartbeatAt?(): Promise<number | null> };
   plugins?: Pick<PluginManager, "status" | "enable" | "disable" | "reload" | "configOf">;
   onPluginConfigChange?: (id: string, enabled: boolean, config: Record<string, unknown>) => void | Promise<void>;
-  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update">>;
+  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update">> & {
+    detachPurgedJob?(id: string): void;
+  };
+  telegram?: Pick<TelegramActionPort, "getChatMember" | "identity">;
+  actions?: Pick<ActionTokenStore, "forgetScope">;
   /** Bot time zone for cron validation of jobs created here. */
   timeZone?: string;
   previewJob?: (job: ScheduledJob, signal: AbortSignal) => Promise<unknown>;
@@ -88,7 +98,7 @@ export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<Web
 }
 
 class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
 function found<T>(value: T | null | undefined, message = "找不到这条记录。"): T {
@@ -117,6 +127,9 @@ async function read<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
 const name = z.string().trim().min(1).max(128);
 const integer = z.int();
 const scopeKey = z.string().refine(isValidScopeKey);
+const permissionSubject = z.union([z.int().positive(), z.enum(ROLE_SUBJECTS)]);
+const capabilities = z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1);
+const presets = { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] } as const;
 const jsonObject = z.record(z.string(), z.unknown());
 const enabledPatch = z.object({ enabled: z.boolean(), confirmSelfDisable: z.boolean().optional() });
 const memoryPatch = z.object({
@@ -124,6 +137,15 @@ const memoryPatch = z.object({
   category: z.enum(MEMORY_CATEGORIES),
   pinned: z.boolean(),
   expiresAt: integer.positive().nullable(),
+});
+const chatPurgeInput = z.strictObject({
+  confirmChatId: z.string(),
+  memories: z.boolean().optional(),
+  summaries: z.boolean().optional(),
+  history: z.boolean().optional(),
+  acl: z.boolean().optional(),
+  deleteJobs: z.boolean().optional(),
+  removeChat: z.boolean().optional(),
 });
 const providerInput = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
@@ -182,6 +204,10 @@ function statusForView(status: PluginStatus, config?: unknown) {
       : {};
   return {
     id, name, description, kind, version, contributes, enabled, active, config: editable,
+    risk: status.risk, available: status.available, blockedReason: status.blockedReason, templateIds: status.templateIds,
+    state: status.state, stateSince: status.stateSince, generation: status.generation,
+    lastMountedAt: status.lastMountedAt, lastStoppedAt: status.lastStoppedAt,
+    lastError: status.lastError ? { ...status.lastError, message: pluginErrorText(status.lastError.message) } : null,
     error: error && !active ? pluginErrorText(error) : undefined,
   };
 }
@@ -195,13 +221,54 @@ function pluginErrorText(error: string): string {
 /** Maps a failed enable/reload to a status the page can explain; extension errors keep their (redacted) cause. */
 function pluginChangeError(manager: NonNullable<WebAdminDeps["plugins"]>, id: string, err: unknown): ApiError {
   const status = manager.status().find((plugin) => plugin.id === id);
+  if (status?.blockedReason) return new ApiError(409, "危险插件尚未获准启用。", status.blockedReason);
   if (status?.error?.startsWith(INVALID_CONFIG)) return new ApiError(400, pluginErrorText(status.error));
   const cause = status?.kind === "extension" && err instanceof Error ? clip(redact(err.message)) : "";
   return new ApiError(409, cause ? "插件没有启动：" + cause : "插件没有启动，请查看服务日志。");
 }
 
-function secretMeta({ name, kind, allowedPlaybooks, updatedAt }: ReturnType<SecretsVault["set"]>) {
-  return { name, kind, allowedPlaybooks, updatedAt };
+const customConsumerTypes = ["template", "plugin", "tool"] as const;
+export interface Consumer {
+  id: string;
+  type: typeof customConsumerTypes[number];
+  label: string;
+}
+
+const githubPatGuidance = {
+  fineGrained: {
+    createUrl: "https://github.com/settings/personal-access-tokens/new",
+    repositoryAccess: "Select the repositories to monitor under Repository access.",
+    permissionPath: "Permissions → Repository permissions",
+    repositoryPermissions: [
+      { name: "Dependabot alerts", access: "Read-only" },
+      { name: "Code scanning alerts", access: "Read-only" },
+      { name: "Secret scanning alerts", access: "Read-only" },
+      { name: "Issues", access: "Read-only" },
+    ],
+    notificationsSupported: false,
+    docsUrl: "https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens",
+  },
+  classic: {
+    createUrl: "https://github.com/settings/tokens/new",
+    scopes: ["notifications"],
+    notificationsSupported: true,
+    docsUrl: "https://docs.github.com/en/rest/activity/notifications",
+  },
+};
+export type GithubPatGuidance = typeof githubPatGuidance;
+
+function secretConsumers({ playbooks, plugins }: WebAdminDeps) {
+  const consumers: Consumer[] = playbooks.list()
+    .filter((def) => !def.secretConsumer || def.secretConsumer === templateConsumer(def.id))
+    .map(({ id, title }) => ({ id: templateConsumer(id), type: "template", label: title }));
+  for (const plugin of plugins?.status() ?? []) {
+    if (plugin.kind !== "extension") continue;
+    consumers.push({ id: pluginConsumer(plugin.id), type: "plugin", label: plugin.name });
+    for (const tool of plugin.contributes?.tools ?? []) {
+      consumers.push({ id: toolConsumer(tool), type: "tool", label: tool });
+    }
+  }
+  return { consumers, customConsumerTypes, guidance: { github_pat: githubPatGuidance } };
 }
 
 function templateViews({ playbooks, secrets, plugins }: WebAdminDeps) {
@@ -264,7 +331,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
   try {
     return await dispatch(req, url, deps);
   } catch (err) {
-    if (err instanceof ApiError) return Response.json({ error: err.message }, { status: err.status });
+    if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
     log.warn("web admin operation failed", { method: req.method, errorType: err instanceof Error ? err.name : "unknown" });
     return Response.json({ error: "操作失败，请查看服务日志或稍后重试。" }, { status: 500 });
   }
@@ -358,18 +425,48 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       case "jobs": return json({ jobs: repos.jobs.list().map((job) => jobView(deps, job)) });
       case "playbooks": return json({ playbooks: templateViews(deps) });
-      case "secrets": return json({ configured: secrets.configured, secrets: secrets.list().map(secretMeta) });
+      case "secrets": return json({ configured: secrets.configured, secrets: secrets.list() });
     }
   }
 
-  if (resource === "plugins" && id && ((action === "toggle" && method === "POST") || (action === "config" && method === "PUT"))) {
+  if (resource === "chats" && id && action === "purge" && method === "POST") {
+    const chatId = validate(integer, Number(id));
+    const { confirmChatId, ...options } = await read(req, chatPurgeInput);
+    if (id !== String(chatId) || confirmChatId !== String(chatId)) {
+      throw new ApiError(400, "确认编号必须与会话编号完全一致。");
+    }
+    const chat = found(repos.settings.getChat(chatId));
+    let liveMembership: boolean | undefined;
+    if (deps.telegram) {
+      try {
+        liveMembership = isInChat(await deps.telegram.getChatMember(chatId, deps.telegram.identity.id, AbortSignal.timeout(5_000)));
+      } catch {
+        // An unavailable probe is never proof that the bot left.
+      }
+    }
+    const current = found(repos.settings.getChat(chatId));
+    if ((liveMembership ?? current.isMember) ||
+        (current.isMember && (current.updatedAt !== chat.updatedAt ||
+          current.lastMessageAt !== chat.lastMessageAt || current.sessionUuid !== chat.sessionUuid))) {
+      throw new ApiError(409, "机器人仍在会话中，或无法确认已退出。", "CHAT_STILL_MEMBER");
+    }
+    const scope = scopeForChatType(chatId, current.chatType);
+    if (!scope) throw new ApiError(400, "不支持这种会话类型。");
+    const result = purgeDepartedChat(repos.db, scope, options);
+    if (!result) throw new ApiError(409, "会话仍有关联任务，请先处理这些任务。", "CHAT_HAS_JOBS");
+    for (const job of result.removedJobs) jobs.detachPurgedJob?.(job.id);
+    if (result.deleted.chatRemoved) deps.actions?.forgetScope(scope.key);
+    return json({ ok: true, deleted: result.deleted });
+  }
+
+  if (resource === "plugins" && id && (((action === "toggle" || action === "reload") && method === "POST") || (action === "config" && method === "PUT"))) {
     const manager = available(plugins);
     found(manager.status().find((plugin) => plugin.id === id));
     const toggle = action === "toggle" ? await read(req, enabledPatch) : undefined;
     if (id === "web-admin" && toggle && !toggle.enabled && !toggle.confirmSelfDisable) {
       throw new ApiError(409, "关闭管理后台后，此页面将断开。请确认后再关闭。");
     }
-    const nextConfig = toggle ? undefined : (await read(req, z.object({ config: jsonObject }))).config;
+    const nextConfig = action === "config" ? (await read(req, z.object({ config: jsonObject }))).config : undefined;
     const queue = pluginChanges.get(manager) ?? new KeyedSerialQueue(8);
     pluginChanges.set(manager, queue);
     let response: Response | undefined;
@@ -381,11 +478,16 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       try {
         status = toggle
           ? toggle.enabled ? await manager.enable(id, current) : await manager.disable(id)
-          : await manager.reload(id, nextConfig);
+          : await manager.reload(id, nextConfig, { requireEnabled: action === "reload" });
       } catch (err) {
+        if (err instanceof PluginDisabledError) throw new ApiError(409, "插件尚未启用。", "plugin_disabled");
         throw pluginChangeError(manager, id, err);
       }
       const parsed = jsonObject.safeParse(manager.configOf(id) ?? nextConfig ?? current).data ?? {};
+      if (action === "reload") {
+        response = json(statusForView(status, parsed));
+        return;
+      }
       try {
         if (deps.onPluginConfigChange) await deps.onPluginConfigChange(id, status.enabled, parsed);
         else repos.plugins?.upsert?.(id, status.enabled, parsed);
@@ -500,6 +602,37 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     return json(repos.providers.assignSlot({ slot, ...input }));
   }
 
+  if (resource === "permissions" && !action) {
+    if (!id && method === "GET") {
+      if (query.has("subject") || query.has("scopeKey")) {
+        const key = validate(scopeKey, query.get("scopeKey"));
+        const raw = query.get("subject") ?? "";
+        const subject = validate(permissionSubject, /^\d+$/.test(raw) ? Number(raw) : raw);
+        let admin: boolean | null = null;
+        if (subject !== deps.ownerId && typeof subject === "number" && key.startsWith("chat:") && deps.telegram) {
+          try {
+            const member = await deps.telegram.getChatMember(Number(key.slice(5)), subject, AbortSignal.timeout(5000));
+            admin = member.status === "creator" || member.status === "administrator";
+          } catch { /* The preview identifies unverified Telegram role membership. */ }
+        }
+        return json(inspectPermissions(repos.acl, deps.ownerId, key, subject, admin));
+      }
+      const directory = validate(z.enum(["users", "chats"]), query.get("directory") ?? "users");
+      const offset = validate(z.coerce.number().int().nonnegative(), query.get("offset") ?? 0);
+      return json({ directory, ...repos.acl.directory(directory, query.get("q") ?? "", limit(), offset), presets, grantableCapabilities: GRANTABLE_CAPABILITIES });
+    }
+    const target = { scopeKey, subject: permissionSubject };
+    if (id === "grant" && method === "PUT") {
+      const input = await read(req, z.union([z.strictObject({ ...target, preset: z.enum(["viewer", "moderator", "automation", "admin"]) }),
+        z.strictObject({ ...target, capabilities })]));
+      return json(repos.acl.setRule(input.scopeKey, input.subject, "preset" in input ? presets[input.preset] : input.capabilities, deps.ownerId));
+    }
+    if (id === "revoke" && method === "DELETE") {
+      const input = await read(req, z.strictObject({ ...target, capabilities: capabilities.optional() }));
+      return json(repos.acl.revoke(input.scopeKey, typeof input.subject === "number" ? "user" : "role", String(input.subject), input.capabilities));
+    }
+  }
+
   if (resource === "acl" && !id && (method === "PUT" || method === "DELETE")) {
     const input = await read(req, z.object({
       scopeKey,
@@ -517,6 +650,20 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const { persona } = await read(req, z.object({ persona: z.string().trim().min(1).max(32_000) }));
     repos.settings.set("base_persona", persona);
     return json({ persona });
+  }
+
+  if (resource === "memories" && id === "scopes" && !action && method === "GET") {
+    return json({ scopes: repos.memories.scopeStats() });
+  }
+  if (resource === "memories" && id === "consolidate" && !action && method === "POST") {
+    const input = await read(req, z.strictObject({ scopeKey: scopeKey.refine(k => k !== "global").optional(),
+      mode: z.enum(["deterministic", "full"]).default("deterministic") }));
+    const run = available(deps.consolidation).start("manual", input.mode, input.scopeKey);
+    if (!run) throw new ApiError(409, "已有整理任务正在运行。", "consolidation_running");
+    return json(run, { status: 202 });
+  }
+  if (resource === "memories" && id === "consolidation" && action && method === "GET") {
+    return json(found(available(deps.consolidation).get(action)));
   }
 
   if (resource === "memories" && !action) {
@@ -632,7 +779,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (!jobs.runNow(id)) throw new ApiError(409, "当前无法运行这项任务。");
       return json({ accepted: true }, { status: 202 });
     }
-    if (action === "toggle" && method === "POST") {
+    if ((action === "toggle" || action === "reload") && method === "POST") {
       const { enabled } = await read(req, enabledPatch);
       const saved = found(await jobs.setEnabled(id, enabled));
       return json({ id: saved.id, enabled: saved.enabled });
@@ -643,16 +790,18 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   if (resource === "secrets" && !action) {
+    if (id === "consumers" && method === "GET") return json(secretConsumers(deps));
     if (!id && method === "POST") {
-      const input = await read(req, z.object({
-        name: z.string().regex(SECRET_NAME_RE), kind: name, value: z.string().min(1).max(32_000),
-        allowedPlaybooks: z.array(name).min(1).max(100),
-      }));
+      const input = await read(req, secretWriteSchema);
       if (!secrets.configured) throw new ApiError(503, "凭据保险箱尚未配置。");
-      return json(secretMeta(secrets.set(input)), { status: 201 });
+      try {
+        return json(secrets.set(input), { status: 201 });
+      } catch (err) {
+        if (err instanceof SecretVaultError) throw new ApiError(400, err.message);
+        throw err;
+      }
     }
     if (id && method === "DELETE") {
-      if (!secrets.configured) throw new ApiError(503, "凭据保险箱尚未配置。");
       if (!secrets.delete(id)) throw new ApiError(404, "找不到这条凭据。");
       return json({ deleted: true });
     }
