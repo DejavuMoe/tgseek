@@ -15,7 +15,7 @@
     "build:ui": "bun run scripts/build-web-admin.ts",
     "typecheck": "bun run scripts/build-web-admin.ts --if-missing && tsc --noEmit",
     "test": "bun run scripts/build-web-admin.ts --if-missing && bun test",
-    "build": "pnpm run build:ui && bun build ./src/index.ts --compile --minify --sourcemap --outfile ./dist/tgseek",
+    "build": "pnpm run build:ui && bun build ./src/index.ts --target=bun --outdir=./dist --sourcemap",
     "smoke": "bash scripts/smoke.sh",
     "release:check": "bun run scripts/check-release-notes.ts"
   },
