@@ -10,7 +10,7 @@ import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "..
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import type { LlmRegistry } from "../llm/registry";
 import { log, redact, registerSecret } from "../logger";
-import { BUILTIN_PLAYBOOKS, describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
+import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
 import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
 import { GRANTABLE_CAPABILITIES, isValidScopeKey, ROLE_SUBJECTS, scopeForChatType } from "../scope";
@@ -46,11 +46,11 @@ export interface WebAdminDeps {
   runtimeInfo?: { startedAt: number; isPolling(): boolean; heartbeatAt?(): Promise<number | null> };
   plugins?: Pick<PluginManager, "status" | "enable" | "disable" | "reload" | "configOf">;
   onPluginConfigChange?: (id: string, enabled: boolean, config: Record<string, unknown>) => void | Promise<void>;
-  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create">>;
+  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update">>;
   /** Bot time zone for cron validation of jobs created here. */
   timeZone?: string;
   previewJob?: (job: ScheduledJob, signal: AbortSignal) => Promise<unknown>;
-  playbooks: Pick<PlaybookRegistry, "list">;
+  playbooks: Pick<PlaybookRegistry, "list" | "get">;
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
 }
 
@@ -60,6 +60,7 @@ export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<Web
     let markdown: string | undefined;
     const runner = new PlaybookRunner({
       ...deps,
+      dryRun: true,
       actions: undefined,
       taskStates: {
         getState: (id) => deps.taskStates.getState(id),
@@ -77,7 +78,10 @@ export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<Web
     return {
       status: result.status,
       summary: redact(result.summary),
-      coverageGaps: result.coverageGaps.map(({ area, reason }) => ({ area: redact(area), reason: redact(reason) })),
+      coverageGaps: result.coverageGaps.map(({ area, reason, coverage }) => ({
+        area: redact(area), reason: redact(reason),
+        ...(coverage ? { coverage: coverage.map(({ check, checked, requested }) => ({ check: redact(check), checked, requested })) } : {}),
+      })),
       ...(markdown ? { markdown: redact(markdown) } : {}),
     };
   };
@@ -175,9 +179,7 @@ function statusForView(status: PluginStatus, config?: unknown) {
     ? (fields ?? {})
     : id === "channel-telegram"
       ? { polling: fields?.polling !== false, runner: fields?.runner !== false }
-      : id === "playbooks-builtin"
-        ? { disabled: z.array(z.string()).safeParse(fields?.disabled).data ?? [] }
-        : undefined;
+      : {};
   return {
     id, name, description, kind, version, contributes, enabled, active, config: editable,
     error: error && !active ? pluginErrorText(error) : undefined,
@@ -202,22 +204,20 @@ function secretMeta({ name, kind, allowedPlaybooks, updatedAt }: ReturnType<Secr
   return { name, kind, allowedPlaybooks, updatedAt };
 }
 
-/**
- * Registered templates, plus built-in ones the owner switched off so they can
- * be switched back on. Templates from extension plugins name their plugin.
- */
 function templateViews({ playbooks, secrets, plugins }: WebAdminDeps) {
-  const registered = playbooks.list();
-  const live = new Set(registered.map((def) => def.id));
-  const owners = new Map<string, string>();
-  for (const status of plugins?.status() ?? []) {
-    for (const id of status.contributes?.playbooks ?? []) owners.set(id, status.name);
-  }
-  return [...registered, ...BUILTIN_PLAYBOOKS.filter((def) => !live.has(def.id))].map((def) => ({
-    ...describeTemplate(def, secrets),
-    registered: live.has(def.id),
-    ...(owners.has(def.id) ? { plugin: owners.get(def.id) } : {}),
+  const names = new Map(plugins?.status().map((plugin) => [plugin.id, plugin.name]));
+  return playbooks.list().map((def) => ({
+    ...describeTemplate(def, secrets), registered: true, pluginId: def.pluginId, plugin: names.get(def.pluginId) ?? def.pluginId,
   }));
+}
+
+function jobView(deps: WebAdminDeps, job: ScheduledJob) {
+  const blocked = job.enabled && job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "");
+  return {
+    ...job, effectiveStatus: !job.enabled ? "disabled" : blocked ? "blocked" : "scheduled",
+    blockedReason: blocked ? "template_unavailable" : null,
+    nextRunAt: job.enabled && !blocked ? deps.jobs.nextRun(job.id) : null,
+  };
 }
 
 const DAY = 86_400_000;
@@ -356,7 +356,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           summaries: summaries?.list(limit()) ?? [],
         });
       }
-      case "jobs": return json({ jobs: repos.jobs.list().map((job) => ({ ...job, nextRunAt: jobs.nextRun(job.id) })) });
+      case "jobs": return json({ jobs: repos.jobs.list().map((job) => jobView(deps, job)) });
       case "playbooks": return json({ playbooks: templateViews(deps) });
       case "secrets": return json({ configured: secrets.configured, secrets: secrets.list().map(secretMeta) });
     }
@@ -376,6 +376,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // Keep persistence in the same order as the live changes.
     const pending = queue.enqueue(id, async () => {
       const current = manager.configOf(id) ?? repos.plugins?.get(id)?.config ?? {};
+      const wasEnabled = manager.status().find((plugin) => plugin.id === id)!.enabled;
       let status: PluginStatus;
       try {
         status = toggle
@@ -385,8 +386,17 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         throw pluginChangeError(manager, id, err);
       }
       const parsed = jsonObject.safeParse(manager.configOf(id) ?? nextConfig ?? current).data ?? {};
-      if (deps.onPluginConfigChange) await deps.onPluginConfigChange(id, status.enabled, parsed);
-      else repos.plugins?.upsert?.(id, status.enabled, parsed);
+      try {
+        if (deps.onPluginConfigChange) await deps.onPluginConfigChange(id, status.enabled, parsed);
+        else repos.plugins?.upsert?.(id, status.enabled, parsed);
+      } catch {
+        try {
+          if (!wasEnabled && status.enabled) await manager.disable(id);
+          if (wasEnabled && !status.enabled) await manager.enable(id, current);
+          else await manager.reload(id, current);
+        } catch (err) { throw pluginChangeError(manager, id, err); }
+        throw new ApiError(409, "插件配置保存失败。");
+      }
       response = json(statusForView(status, parsed));
     });
     if (!pending) throw new ApiError(429, "操作过多，请稍后重试。");
@@ -557,7 +567,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       targetChatId: integer,
       params: jsonObject,
     }));
-    const def = found(deps.playbooks.list().find((p) => p.id === input.playbookId), "找不到这个任务模板，或模板已停用。");
+    const def = found(deps.playbooks.get(input.playbookId), "找不到这个任务模板，或模板已停用。");
     const chat = found(repos.settings.getChat(input.targetChatId), "机器人还不认识这个会话。");
     const scope = scopeForChatType(chat.chatId, chat.chatType);
     if (!scope) throw new ApiError(400, "不支持这种会话类型。");
@@ -590,13 +600,30 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       targetChatId: chat.chatId,
       createdBy: deps.ownerId,
     });
-    return json({ ...job, nextRunAt: jobs.nextRun(job.id) }, { status: 201 });
+    return json(jobView(deps, job), { status: 201 });
+  }
+
+  if (resource === "jobs" && id && !action && method === "PATCH") {
+    const { params } = await read(req, z.strictObject({ params: jsonObject }));
+    const job = found(repos.jobs.get(id));
+    if (job.jobKind !== "playbook") throw new ApiError(400, "只有任务模板支持编辑参数。");
+    const def = deps.playbooks.get(job.playbookId ?? "");
+    if (!def) throw new ApiError(409, "任务模板已停用。");
+    try {
+      const validated = validateTemplateParams(def, params, { isOwner: job.createdBy === deps.ownerId, vault: secrets });
+      const update = available(jobs.update?.bind(jobs));
+      return json(jobView(deps, found(await update(id, { params: validated }))));
+    } catch (err) {
+      if (err instanceof TemplateError) throw new ApiError(400, err.message);
+      throw err;
+    }
   }
 
   if (resource === "jobs" && id && action) {
     const job = found(repos.jobs.get(id));
     if (action === "run" && method === "POST") {
       const opts = req.body ? await read(req, z.object({ dryRun: z.boolean().optional() })) : {};
+      if (job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "")) throw new ApiError(409, "任务模板已停用。");
       if (opts.dryRun) {
         if (!job.playbookId) throw new ApiError(400, "只有任务模板支持试跑。");
         return json(await available(deps.previewJob)(job, req.signal));

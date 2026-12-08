@@ -27,6 +27,7 @@ import {
   toInboundMessage,
   type TelegramRuntime,
 } from "../src/plugins";
+import { PlaybookRegistry } from "../src/playbooks";
 import { ToolExecutor, type AnyToolSpec } from "../src/tools/executor";
 import { TaskTracker } from "../src/util/tasks";
 import { BOT, FakeLlm, freshRepos, makePort, OWNER_ID, silentLog } from "./helpers";
@@ -465,9 +466,27 @@ describe("channel-telegram plugin", () => {
     return { ctx, bot, channels, repos, fake };
   }
 
+  test("an empty provider manifest boots the Telegram pipeline with zero templates", async () => {
+    const { ctx, bot, channels, repos } = telegramKernel();
+    using _db = repos.db;
+    const playbooks = new PlaybookRegistry();
+    ctx.provide("playbooks", playbooks);
+    const manager = createPluginManager(ctx, silentLog, [], [], []);
+    try {
+      await manager.startDefaults({ "channel-telegram": { polling: false, runner: false } });
+      expect(manager.status()).toMatchObject([{ id: "channel-telegram", active: true }, { id: "web-admin", active: false }]);
+      expect(pipelineSlot(bot).current).not.toBeNull();
+      expect(channels.has("telegram")).toBe(true);
+      expect(playbooks.list()).toEqual([]);
+    } finally {
+      await manager.disposeAll();
+    }
+  });
+
   test("is a built-in plugin, on by default, mounted after the playbooks", () => {
     expect(BUILTIN_PLUGINS.map((p) => [p.id, p.defaultEnabled])).toEqual([
-      ["playbooks-builtin", true],
+      ["github-watch", true],
+      ["http-json-watch", true],
       ["channel-telegram", true],
       ["web-admin", false],
     ]);

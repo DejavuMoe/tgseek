@@ -26,6 +26,10 @@
   let error = $state("");
 
   const need = $derived(needFor(allowed));
+  // Consumers saved on this secret that no live template or plugin answers to right now
+  // (their plugin is switched off). They stay listed and checked so replacing the value keeps them.
+  const known = new Set([...playbooks.map((pb) => pb.id), ...plugins.map((p) => "plugin:" + p.id)]);
+  const dormant = (secret?.allowedPlaybooks ?? []).filter((id) => !known.has(id));
 
   function toggle(id: string, on: boolean) {
     allowed = on ? [...allowed, id] : allowed.filter((x) => x !== id);
@@ -67,7 +71,13 @@
           {@const consumer = "plugin:" + p.id}
           <label class="check"><input type="checkbox" checked={allowed.includes(consumer)} onchange={(e) => toggle(consumer, e.currentTarget.checked)} />{p.name}<span class="check-meta mono">{consumer}</span></label>
         {/each}
-        {#if !playbooks.length && !plugins.length}<span class="check fg-3">没有可以授权的任务模板或插件。</span>{/if}
+        {#each dormant as id (id)}
+          <label class="check" title="提供它的插件当前已停用，授权会保留，重新启用后继续有效">
+            <input type="checkbox" checked={allowed.includes(id)} onchange={(e) => toggle(id, e.currentTarget.checked)} />{id === "*" ? "全部模板" : id}
+            <span class="check-meta">{id === "*" ? "通配" : "插件已停用，授权保留"}</span>
+          </label>
+        {/each}
+        {#if !playbooks.length && !plugins.length && !dormant.length}<span class="check fg-3">没有可以授权的任务模板或插件。</span>{/if}
       </div>
     </Field>
     <Field label="类型" hint="按勾选的模板自动填写，一般不用改。">

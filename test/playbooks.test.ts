@@ -6,16 +6,12 @@ import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, PluginManager } from "../src/kernel";
 import type { LlmGenerateParams } from "../src/llm/types";
-import {
-  BUILTIN_PLAYBOOKS,
-  GITHUB_SECURITY_WATCH_ID,
-  GithubWatchState,
-  HTTP_JSON_WATCH_ID,
-  HttpJsonWatchState,
-  PlaybookRegistry,
-  PlaybookRunner,
-} from "../src/playbooks";
-import { playbooksBuiltin } from "../src/plugins";
+import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
+import { githubSecurityWatch, GithubWatchState, GITHUB_SECURITY_WATCH_ID } from "../src/plugins/github-watch/template";
+import { httpJsonWatch, HttpJsonWatchState, HTTP_JSON_WATCH_ID } from "../src/plugins/http-json-watch/template";
+import { initialPluginSettings, WATCH_PROVIDERS } from "../src/plugins";
+import { JobScheduler } from "../src/scheduler/jobs";
+import { TaskTracker } from "../src/util/tasks";
 import { JobPermanentError, JobRunner } from "../src/scheduler/job-runner";
 import { type Capability, type Scope, scopeForChat } from "../src/scope";
 import { SecretsVault } from "../src/secrets";
@@ -53,6 +49,8 @@ const mock = {
   repos: [] as MockRepo[],
   perPage: 100,
   reposStatus: 0,
+  limited: false,
+  truncateNotes: false,
   notifications: [] as unknown[],
   issues: {} as Record<string, unknown[]>,
   dependabot: {} as Record<string, Listing>,
@@ -68,6 +66,8 @@ function resetMock() {
     repos: [],
     perPage: 100,
     reposStatus: 0,
+    limited: false,
+    truncateNotes: false,
     notifications: [],
     issues: {},
     dependabot: {},
@@ -92,7 +92,7 @@ const server = Bun.serve({
     const url = new URL(req.url);
     const path = url.pathname;
     mock.requests.push({ path: `${path}${url.search}`, auth: req.headers.get("authorization") });
-    if (path === "/user/repos") {
+    if (path === "/user/repos" || path === "/users/DejavuMoe/repos") {
       if (mock.reposStatus) return json({ message: "Bad credentials" }, { status: mock.reposStatus });
       const page = Number(url.searchParams.get("page") ?? 1);
       const slice = mock.repos.slice((page - 1) * mock.perPage, page * mock.perPage).map((r) => {
@@ -117,13 +117,20 @@ const server = Bun.serve({
       }
       return json(slice, { headers });
     }
-    if (path === "/notifications") return json(mock.notifications);
+    if (path === "/notifications") {
+      const page = Number(url.searchParams.get("page") ?? 1);
+      const end = page * 50;
+      url.searchParams.set("page", String(mock.truncateNotes ? 2 : page + 1));
+      const more = mock.truncateNotes || end < mock.notifications.length;
+      return json(mock.notifications.slice(end - 50, end), { headers: more ? { link: `<${url}>; rel="next"` } : {} });
+    }
     const repoMatch = /^\/repos\/([^/]+\/[^/]+)\/(.+)$/.exec(path);
     if (repoMatch) {
       const [, repo, rest] = repoMatch as unknown as [string, string, string];
+      if (mock.limited) return json({ message: "Too many requests" }, { status: 403, headers: { "Retry-After": "60" } });
       if (rest === "issues") return json(mock.issues[repo] ?? []);
       if (rest === "dependabot/alerts") return listing(mock.dependabot[repo], []);
-      if (rest === "code-scanning/alerts") return listing(mock.codeScanning[repo], 404);
+      if (rest === "code-scanning/alerts") return listing(mock.codeScanning[repo], []);
       if (rest === "secret-scanning/alerts") return listing(mock.secretScanning[repo], []);
       if (rest.startsWith("contents/")) {
         const file = mock.files[`${repo}:${decodeURIComponent(rest.slice(9))}`];
@@ -241,7 +248,8 @@ function world(opts: { key?: string | null } = {}): World {
     vault.set({ name: "release_ro", kind: "http_bearer_ro", value: "rel-token-abcdef", allowedPlaybooks: [HTTP_JSON_WATCH_ID] });
   }
   const registry = new PlaybookRegistry();
-  for (const def of BUILTIN_PLAYBOOKS) registry.register(def);
+  registry.register(githubSecurityWatch, "github-watch");
+  registry.register(httpJsonWatch, "http-json-watch");
   void port;
   return {
     repos,
@@ -328,9 +336,9 @@ function primeGithub() {
     { id: "2", reason: "mention", unread: true, updated_at: "2026-12-06T12:00:00Z", subject: { title: "WEIR-SECRET-TITLE", type: "Issue", url: null }, repository: { full_name: "xjetry/weir" } },
   ];
   mock.issues = { "DejavuMoe/alpha": [issue(5, "open", "Crash on start")] };
-  mock.dependabot = { "DejavuMoe/alpha": [dependabotAlert(1)], "DejavuMoe/beta": 403 };
+  mock.dependabot = { "DejavuMoe/alpha": [dependabotAlert(1)] };
   mock.codeScanning = { "DejavuMoe/beta": [] };
-  mock.secretScanning = { "DejavuMoe/beta": 404 };
+  mock.secretScanning = {};
   mock.files = { "DejavuMoe/alpha:package.json": JSON.stringify({ name: "alpha", dependencies: { lodash: "4.17.11" } }) };
 }
 
@@ -364,12 +372,7 @@ describe("github-security-watch", () => {
     for (const repo of ["DejavuMoe/alpha", "DejavuMoe/beta", "DejavuMoe/gamma"]) expect(text).toContain(`<b>${repo}</b>`);
     expect(text).toContain("<b>DejavuMoe/gamma</b>  — | 0 | 首次记录");
     expect(text).toContain("<b>合计</b>  — | 15 | 首次记录");
-    // 403 / 404 are coverage gaps, never "no risk".
-    expect(text).toContain("覆盖缺口");
-    expect(text).toContain("不代表没有风险");
-    expect(text).toMatch(/Dependabot<\/b>（HTTP 403）：<code>DejavuMoe\/beta<\/code>/);
-    expect(text).toMatch(/Code Scanning<\/b>（HTTP 404）/);
-    expect(text).toMatch(/Secret Scanning<\/b>（HTTP 404）：<code>DejavuMoe\/beta<\/code>/);
+    expect(first.coverageGaps).toEqual([]);
     // Action items first: the open alert with its four-state verdict, the new issue, the notification.
     expect(text.indexOf("需要处理")).toBeLessThan(text.indexOf("Star 变化"));
     expect(text).toContain("研判：<b>已确认受影响</b>");
@@ -404,7 +407,7 @@ describe("github-security-watch", () => {
     expect(Object.keys(state.trackedItems).some((id) => id.includes("weir"))).toBe(false);
     const run1 = w.repos.taskStates.listRuns(job.id)[0]!;
     expect(run1.status).toBe("success");
-    expect(run1.coverageGaps.length).toBeGreaterThan(0);
+    expect(run1.coverageGaps).toEqual([]);
 
     // ---- second run, one day later ----
     w.clock.now = T0 + DAY;
@@ -442,7 +445,148 @@ describe("github-security-watch", () => {
     expect(text3).not.toContain("安全告警已解决");
     expect(text3).not.toContain("✅ 已关闭");
     expect(text3).not.toContain("Crash on start");
-    expect(text3).toContain("本期没有新的 Issues、PR、通知或已解决事项");
+    expect(text3).toContain("所选检查范围内没有新动态");
+  });
+
+  test("25 repositories: public defaults, 75 denied endpoints, then mixed access", async () => {
+    resetMock();
+    mock.repos = Array.from({ length: 25 }, (_, i) => ({ name: `repo-${i}`, stars: i === 0 ? 545 : 0 }));
+    const w = world();
+    using _db = w.repos.db;
+    const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams({ secretName: undefined }));
+    const runner = runnerFor(w, analysisLlm());
+    const publicOnly = await runnerFor(w, analysisLlm(), new SecretsVault(w.repos.secrets, {})).run(job);
+    expect(publicOnly).toMatchObject({ status: "success", coverageGaps: [] });
+    expect(mock.requests).toHaveLength(26);
+    expect(mock.requests.every((r) => !r.auth && (r.path.startsWith("/users/") || r.path.includes("/issues?")))).toBe(true);
+    const baseline = w.repos.taskStates.getState(job.id)!;
+    expect(baseline.state.coverageScope).toMatchObject({ checkedAreas: ["repos", "stars", "issues-prs"] });
+
+    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
+    for (const { name } of mock.repos) {
+      const repo = "DejavuMoe/" + name;
+      mock.dependabot[repo] = 403;
+      mock.codeScanning[repo] = 404;
+      mock.secretScanning[repo] = 403;
+    }
+    mock.requests = [];
+    w.fake.calls = [];
+    const partial = await runner.run({ ...job, params: ghParams() });
+    expect(partial.status).toBe("failed");
+    expect(partial.messageIds.length).toBeGreaterThan(0);
+    expect(partial.summary).toContain("Star 545");
+    expect(partial.summary).toContain("安全告警未检查");
+    expect(partial.coverageGaps).toHaveLength(1);
+    expect(partial.coverageGaps[0]!.coverage).toEqual([
+      { check: "issues-prs", checked: 25, requested: 25 },
+      ...["dependabot", "code-scanning", "secret-scanning"].map((check) => ({ check, checked: 0, requested: 25 })),
+    ]);
+    expect(mock.requests.filter((r) => r.path.includes("/alerts?"))).toHaveLength(75);
+    expect(mock.requests.some((r) => r.path.startsWith("/notifications"))).toBe(false);
+    expect(w.repos.taskStates.listRuns(job.id)[0]).toMatchObject({ status: "failed", coverageGaps: partial.coverageGaps });
+    expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
+
+    mock.requests = [];
+    mock.dependabot["DejavuMoe/repo-1"] = [];
+    const mixed = await runner.run({ ...job, params: ghParams({ checks: ["dependabot"] }) });
+    expect(mixed.coverageGaps[0]!.coverage).toEqual([{ check: "dependabot", checked: 1, requested: 25 }]);
+    expect(mock.requests).toHaveLength(26);
+    expect(mixed.summary).toContain("Dependabot 1/25");
+    expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
+  });
+
+  test("fine-grained PAT defaults advance the baseline; explicit notifications report the unsupported check", async () => {
+    resetMock();
+    mock.repos = [{ name: "alpha", stars: 5 }];
+    const w = world();
+    using _db = w.repos.db;
+    w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
+    const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
+    const runner = runnerFor(w, analysisLlm());
+    for (let i = 0; i < 6; i++) {
+      w.clock.now += DAY;
+      expect(await runner.run(job)).toMatchObject({ status: "success", coverageGaps: [] });
+      expect(w.repos.taskStates.getState(job.id)).toMatchObject({
+        lastSuccessfulRunAt: w.clock.now,
+        state: { coverageScope: { checkedAreas: ["repos", "stars", "issues-prs", "dependabot", "code-scanning", "secret-scanning"] } },
+      });
+    }
+    const baseline = w.repos.taskStates.getState(job.id);
+    const explicit = await runner.run({ ...job, params: ghParams({ checks: ["notifications"] }) });
+    expect(explicit).toMatchObject({
+      status: "failed", coverageGaps: [{ coverage: [{ check: "notifications", checked: 0, requested: 1 }] }],
+    });
+    expect(explicit.error).toContain("细粒度 PAT 不支持通知");
+    expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
+    expect(mock.requests.some((r) => r.path.startsWith("/notifications"))).toBe(false);
+  });
+
+  test("a legacy baseline survives lost visibility and changing check scope keeps tracked alerts", async () => {
+    primeGithub();
+    const w = world();
+    using _db = w.repos.db;
+    const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
+    const runner = runnerFor(w, analysisLlm());
+    expect((await runner.run(job)).status).toBe("success");
+    const old = GithubWatchState.parse(w.repos.taskStates.getState(job.id)!.state);
+    delete old.coverageScope.inventory;
+    w.repos.taskStates.commitSuccess({
+      jobId: job.id, playbookId: GITHUB_SECURITY_WATCH_ID, schemaVersion: 1, nextState: old,
+      lastSuccessfulRunAt: T0, run: { startedAt: T0, finishedAt: T0, status: "success", summary: "legacy", coverageGaps: [] },
+    });
+    const baseline = w.repos.taskStates.getState(job.id);
+    mock.repos = mock.repos.filter((repo) => repo.name !== "alpha");
+    const lost = await runner.run(job);
+    expect(lost.status).toBe("failed");
+    expect(lost.summary).toContain("不再可见");
+    expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
+    const changed = await runner.run({ ...job, params: ghParams({ secretName: undefined, checks: [] }) });
+    expect(changed.status).toBe("success");
+    const current = GithubWatchState.parse(w.repos.taskStates.getState(job.id)!.state);
+    expect(current.trackedItems["dependabot:DejavuMoe/alpha#1"]).toEqual(old.trackedItems["dependabot:DejavuMoe/alpha#1"]);
+    expect(current.coverageScope.checkedAreas).toEqual(["repos", "stars"]);
+  });
+
+  test("classic PAT collects all 51 notifications across two pages", async () => {
+    resetMock();
+    mock.repos = [{ name: "alpha", stars: 1 }];
+    mock.notifications = Array.from({ length: 51 }, (_, i) => ({
+      id: String(i), reason: "mention", subject: { title: `note ${i}`, type: "Issue" }, repository: { full_name: "DejavuMoe/alpha" },
+    }));
+    const w = world();
+    using _db = w.repos.db;
+    const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams({ checks: ["notifications"] }));
+    expect(await runnerFor(w, analysisLlm()).run(job)).toMatchObject({ status: "success", coverageGaps: [] });
+    const pages = mock.requests.filter((r) => r.path.startsWith("/notifications"));
+    expect(pages).toHaveLength(2);
+    expect(pages.every((r) => r.path.includes("per_page=50") && r.auth === `Bearer ${GH_TOKEN}`)).toBe(true);
+    expect(sentTexts(w.fake).join("\n")).toContain("未读通知 51 条");
+  });
+
+  test("secondary rate limit stops fan-out; paginated notifications deliver a partial report without advancing state", async () => {
+    resetMock();
+    mock.repos = [{ name: "alpha", stars: 15 }, { name: "beta", stars: 2 }];
+    const w = world();
+    using _db = w.repos.db;
+    const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
+    const runner = runnerFor(w, analysisLlm());
+    expect((await runner.run(job)).status).toBe("success");
+    const baseline = w.repos.taskStates.getState(job.id);
+    mock.limited = true;
+    mock.requests = [];
+    const limited = await runner.run(job);
+    expect(limited.status).toBe("failed");
+    expect(limited.error).toContain("Retry-After 60");
+    expect(mock.requests).toHaveLength(3); // inventory, notifications, first repository request
+    expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
+    mock.limited = false;
+    mock.requests = [];
+    mock.truncateNotes = true;
+    const partial = await runner.run({ ...job, params: ghParams({ checks: ["notifications"] }) });
+    expect(partial.status).toBe("failed");
+    expect(partial.error).toContain("上限");
+    expect(mock.requests).toHaveLength(3); // inventory and two notification pages before the repeated link
+    expect(w.repos.taskStates.getState(job.id)).toEqual(baseline);
   });
 
   test("an unchanged open alert keeps its assessment and is not re-analyzed or repeated as a todo", async () => {
@@ -735,10 +879,10 @@ describe("job_manage playbook jobs", () => {
     expect(listed.isError).toBe(false);
     const gh = listed.data.templates.find((t: { id: string }) => t.id === GITHUB_SECURITY_WATCH_ID);
     expect(gh).toMatchObject({ ready: true, defaultCron: "0 9 * * *" });
-    expect(gh.credentials).toEqual([{ param: "secretName", label: "GitHub 只读 Token", kind: "github_pat", optional: false, available: ["github_ro"] }]);
-    expect(gh.fields.map((f: { key: string }) => f.key)).toEqual(["owner", "secretName", "excludeRepos", "timeZone"]);
+    expect(gh.credentials).toEqual([{ param: "secretName", label: "GitHub 只读 Token", kind: "github_pat", optional: true, available: ["github_ro"] }]);
+    expect(gh.fields.map((f: { key: string }) => f.key)).toEqual(["owner", "checks", "secretName", "excludeRepos", "timeZone"]);
     expect(gh.fields[0]).toMatchObject({ key: "owner", required: true, type: "text" });
-    expect(gh.fields[2]).toMatchObject({ key: "excludeRepos", required: false, type: "list" });
+    expect(gh.fields[3]).toMatchObject({ key: "excludeRepos", required: false, type: "list" });
     const http = listed.data.templates.find((t: { id: string }) => t.id === HTTP_JSON_WATCH_ID);
     expect(http.credentials[0]).toMatchObject({ optional: true });
     expect(listed.data.note).toContain("模板不是任务");
@@ -748,29 +892,20 @@ describe("job_manage playbook jobs", () => {
     const member = await w.manage(w.ctxFor(7, ["chat", "task"]), { action: "templates" });
     expect(JSON.stringify(member.data)).not.toContain("github_ro");
 
-    // No authorized credential: not ready, and the hint points at the admin console.
     w.vault.delete("github_ro");
-    const missing = (await w.manage(owner, { action: "templates" })).data.templates.find((t: { id: string }) => t.id === GITHUB_SECURITY_WATCH_ID);
-    expect(missing.ready).toBe(false);
-    expect(missing.missing[0]).toContain("凭据保险箱");
-    expect(missing.missing[0]).toContain("github_pat");
-    const refused = await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "DejavuMoe" } });
-    expect(refused.isError).toBe(true);
-    expect(refused.content).toContain("凭据保险箱");
+    const publicTemplate = (await w.manage(owner, { action: "templates" })).data.templates.find((t: { id: string }) => t.id === GITHUB_SECURITY_WATCH_ID);
+    expect(publicTemplate.ready).toBe(true);
+    expect(publicTemplate.missing).toBeUndefined();
   });
 
-  test("owner create binds a lone credential and falls back to the template's cron", async () => {
+  test("public jobs use the template schedule and do not implicitly bind a credential", async () => {
     const w = jobWorld();
     const owner = w.ctxFor(OWNER_ID, ["chat", "mod", "task", "acl", "system"], OWNER_DM);
     const created = await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "DejavuMoe" } });
     expect(created.isError).toBe(false);
-    expect(w.repos.jobs.get(created.data.job.id)).toMatchObject({ cronExpr: "0 9 * * *", params: { owner: "DejavuMoe", secretName: "github_ro" } });
-
-    // Two candidates: the owner must choose.
-    w.vault.set({ name: "github_ro2", kind: "github_pat", value: "ghp_secondTokenValue1234567890", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
-    const ambiguous = await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "DejavuMoe" } });
-    expect(ambiguous.isError).toBe(true);
-    expect(ambiguous.content).toContain("github_ro2");
+    const job = w.repos.jobs.get(created.data.job.id)!;
+    expect(job.cronExpr).toBe("0 9 * * *");
+    expect(job.params.secretName).toBeUndefined();
   });
 
   test("non-owners may create playbook jobs with task, but never bind or edit secrets", async () => {
@@ -841,27 +976,120 @@ describe("job_manage playbook jobs", () => {
 
 // ---- Cordis plugin ------------------------------------------------------------------
 
-describe("playbooks-builtin plugin", () => {
-  test("registers the built-in playbooks and unregisters them on dispose", async () => {
+describe("watch providers", () => {
+  test("independent registration and reserved ownership", async () => {
     const registry = new PlaybookRegistry();
     const ctx = createKernel({ playbooks: registry });
-    const manager = new PluginManager(ctx, [playbooksBuiltin], silentLog);
-    expect(playbooksBuiltin.defaultEnabled).toBe(true);
-    await manager.enable("playbooks-builtin");
+    const manager = new PluginManager(ctx, WATCH_PROVIDERS, silentLog);
+    expect(() => registry.register(githubSecurityWatch, "other")).toThrow("duplicate playbook id");
+    await manager.startDefaults();
     expect(registry.list().map((p) => p.id)).toEqual([GITHUB_SECURITY_WATCH_ID, HTTP_JSON_WATCH_ID]);
-    expect(() => registry.register(BUILTIN_PLAYBOOKS[0]!)).toThrow("duplicate playbook id");
-    await manager.disable("playbooks-builtin");
-    expect(registry.list()).toEqual([]);
-    await manager.enable("playbooks-builtin", { disabled: [HTTP_JSON_WATCH_ID] });
-    expect(registry.list().map((p) => p.id)).toEqual([GITHUB_SECURITY_WATCH_ID]);
-    await manager.disposeAll();
+    await manager.disable("github-watch");
+    expect(registry.list().map((p) => p.id)).toEqual([HTTP_JSON_WATCH_ID]);
+    await manager.reload("github-watch", {});
     expect(registry.has(GITHUB_SECURITY_WATCH_ID)).toBe(false);
+    await manager.enable("github-watch");
+    expect(registry.get(GITHUB_SECURITY_WATCH_ID)?.pluginId).toBe("github-watch");
+    await manager.disposeAll();
+    expect(registry.list()).toEqual([]);
+  });
+
+  test("disable detaches cron immediately, waits for delivery and commit, and resumes only enabled jobs", async () => {
+    resetMock();
+    const w = world();
+    using _db = w.repos.db;
+    w.registry = new PlaybookRegistry();
+    const manager = new PluginManager(createKernel({ playbooks: w.registry }), WATCH_PROVIDERS, silentLog);
+    const job = playbookJob(w, HTTP_JSON_WATCH_ID, { url: BASE + "/api/releases", itemsPath: "data.releases" });
+    const paused = playbookJob(w, HTTP_JSON_WATCH_ID, job.params);
+    const port = makePort(w.repos).port;
+    const sending = Promise.withResolvers<void>();
+    const delivered = Promise.withResolvers<void>();
+    const runner = new PlaybookRunner({
+      registry: w.registry, taskStates: w.repos.taskStates,
+      port: { sendHtml: port.sendHtml.bind(port), sendDocumentBuffer: port.sendDocumentBuffer.bind(port),
+        sendRichMarkdown: async () => { sending.resolve(); await delivered.promise; return [42]; } },
+      llm: analysisLlm(), http: w.http, vault: w.vault, ownerId: OWNER_ID, log: silentLog, timeZone: "UTC",
+    });
+    const tasks = new TaskTracker();
+    const scheduler = new JobScheduler({
+      repos: w.repos, playbooks: w.registry, port, tasks, timeZone: "UTC", ownerId: OWNER_ID,
+      log: silentLog, shutdown: new AbortController().signal,
+      runner: { run: async (scheduled) => ({ status: "done", detail: (await runner.run(scheduled)).summary }) },
+    });
+    scheduler.start();
+    try {
+      expect(scheduler.nextRun(job.id)).toBeNull();
+      await manager.enable("http-json-watch");
+      expect(scheduler.nextRun(job.id)).toBeGreaterThan(Date.now());
+      expect(scheduler.runNow(job.id)).toBe(true);
+      await sending.promise;
+      let disposed = false;
+      const stopping = manager.disable("http-json-watch").then(() => { disposed = true; });
+      await Bun.sleep(0);
+      expect(disposed).toBe(false);
+      expect(scheduler.nextRun(job.id)).toBeNull();
+      expect(scheduler.runNow(job.id)).toBe(false);
+      expect(w.repos.taskStates.listRuns(job.id)).toEqual([]);
+      expect(w.repos.jobs.get(job.id)).toMatchObject({ enabled: true, failCount: 0 });
+      await scheduler.setEnabled(paused.id, false);
+      delivered.resolve();
+      await stopping;
+      expect(w.repos.taskStates.listRuns(job.id)).toMatchObject([{ status: "success" }]);
+      expect(w.repos.taskStates.getState(job.id)).not.toBeNull();
+      await manager.enable("http-json-watch");
+      expect(scheduler.nextRun(job.id)).toBeGreaterThan(Date.now());
+      expect(scheduler.nextRun(paused.id)).toBeNull();
+      expect(w.repos.jobs.get(paused.id)?.enabled).toBe(false);
+    } finally {
+      delivered.resolve();
+      scheduler.stop();
+      await tasks.idle(1000);
+      await manager.disposeAll();
+    }
+  });
+
+  test("a one-shot failure after admission is recorded during plugin disable", async () => {
+    const w = world();
+    using _db = w.repos.db;
+    const job = playbookJob(w, HTTP_JSON_WATCH_ID, {}, { cronExpr: null, runAt: Date.now() + DAY });
+    const tasks = new TaskTracker();
+    const finish = Promise.withResolvers<never>();
+    const admitted = Promise.withResolvers<void>();
+    const scheduler = new JobScheduler({
+      repos: w.repos, playbooks: w.registry, tasks, port: makePort(w.repos).port, timeZone: "UTC", ownerId: OWNER_ID,
+      log: silentLog, now: () => T0, shutdown: new AbortController().signal,
+      runner: { run: () => w.registry.use(HTTP_JSON_WATCH_ID, () => { admitted.resolve(); return finish.promise; }) },
+    });
+    expect(scheduler.runNow(job.id)).toBe(true);
+    await admitted.promise;
+    const draining = w.registry.drain("http-json-watch");
+    expect(scheduler.runNow(job.id)).toBe(false);
+    finish.reject(new Error("delivery failed"));
+    await draining;
+    expect(await tasks.idle(1000)).toBe(true);
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ enabled: false, failCount: 1, lastError: "delivery failed", lastRunAt: T0 });
+  });
+
+  test("child settings override legacy rows without rewriting either", () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    const settings = () => new Map(repos.plugins.list().map((row) => [row.pluginId, row]));
+    const enabled = () => WATCH_PROVIDERS.map((def) => initialPluginSettings(def, settings()).enabled);
+    expect(enabled()).toEqual([true, true]);
+    repos.plugins.upsert("playbooks-builtin", false);
+    expect(enabled()).toEqual([false, false]);
+    const legacy = repos.plugins.upsert("playbooks-builtin", true, { disabled: [GITHUB_SECURITY_WATCH_ID] });
+    expect(enabled()).toEqual([false, true]);
+    repos.plugins.upsert("github-watch", true);
+    expect(enabled()).toEqual([true, true]);
+    expect(repos.plugins.get("playbooks-builtin")).toEqual(legacy);
   });
 
   test("stays pending without a playbooks service", async () => {
     const ctx = createKernel({});
-    const manager = new PluginManager(ctx, [playbooksBuiltin], silentLog);
-    const status = await manager.enable("playbooks-builtin");
+    const manager = new PluginManager(ctx, WATCH_PROVIDERS, silentLog);
+    const status = await manager.enable("github-watch");
     expect(status).toMatchObject({ enabled: true, active: false });
     await manager.disposeAll();
   });

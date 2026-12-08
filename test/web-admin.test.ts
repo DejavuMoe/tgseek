@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { loadConfig } from "../src/config";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
-import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch, PlaybookRegistry } from "../src/playbooks";
+import { PlaybookRegistry } from "../src/playbooks";
+import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../src/plugins/github-watch/template";
 import { webAdminPlugin } from "../src/plugins/web-admin";
 import { SecretsVault } from "../src/secrets/vault";
 import { registerSecret } from "../src/logger";
@@ -37,6 +38,7 @@ function fixture(overrides: Partial<WebAdminDeps> = {}) {
       }),
     },
     jobs: {
+      update: async (id, patch) => repos.jobs.update(id, patch),
       nextRun: () => null,
       setEnabled: async (id, enabled) => (repos.jobs.setEnabled(id, enabled), repos.jobs.get(id)),
       runNow: (id) => { runs.push(id); return true; },
@@ -344,7 +346,14 @@ describe("web admin management API", () => {
     await browser.login();
     expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ id: job.id, title: "检测变化" }] });
     const url = "jobs/" + job.id;
-    expect((await browser.call(url + "/run", "POST")).status).toBe(202);
+    expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ enabled: true, effectiveStatus: "blocked", blockedReason: "template_unavailable", nextRunAt: null }] });
+    for (const body of [{}, { dryRun: true }]) expect((await browser.call(url + "/run", "POST", body)).status).toBe(409);
+    const registry = new PlaybookRegistry();
+    registry.register({ ...githubSecurityWatch, id: "sample" }, "sample-plugin");
+    deps.playbooks = registry;
+    const accepted = await browser.call(url + "/run", "POST");
+    expect(accepted.status).toBe(202);
+    expect(await accepted.json()).toEqual({ accepted: true });
     expect(runs).toEqual([job.id]);
     expect(await (await browser.call(url + "/state")).json()).toMatchObject({ state: { state: { count: 4 } } });
     expect(await (await browser.call(url + "/runs")).json()).toMatchObject({ runs: [{ coverageGaps: [{ area: "测试" }] }] });
@@ -362,7 +371,7 @@ describe("web admin management API", () => {
       paramsSchema: z.object({}), stateSchema: z.object({ count: z.number() }),
       collect: async () => ({ collected: 1, coverageGaps: [] }),
       render: () => ({ outcome: "deliver", markdown: "报告", summary: "找到一条记录", nextState: { count: 1 } }),
-    });
+    }, "demo-plugin");
     const job = repos.jobs.create({
       title: "试跑", scopeKey: "chat:-1", jobKind: "playbook", playbookId: "demo", cronExpr: null, runAt: Date.now(),
       instructionPrompt: "", allowedTools: [], params: {}, targetChatId: -1, createdBy: OWNER_ID,
@@ -391,7 +400,7 @@ describe("web admin management API", () => {
   test("templates describe readiness and create playbook jobs with shared validation", async () => {
     const { deps, repos } = fixture();
     const registry = new PlaybookRegistry();
-    registry.register(githubSecurityWatch);
+    registry.register(githubSecurityWatch, "github-watch");
     deps.playbooks = registry;
     deps.timeZone = "UTC";
     const created: unknown[] = [];
@@ -401,12 +410,11 @@ describe("web admin management API", () => {
     await browser.login();
 
     const before = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, any>> };
-    expect(before.playbooks[0]).toMatchObject({ id: GITHUB_SECURITY_WATCH_ID, ready: false, defaultCron: "0 9 * * *" });
-    expect(before.playbooks[0]!.missing[0]).toContain("凭据保险箱");
+    expect(before.playbooks[0]).toMatchObject({ id: GITHUB_SECURITY_WATCH_ID, pluginId: "github-watch", registered: true, ready: true, defaultCron: "0 9 * * *" });
+    expect(before.playbooks[0]!.fields.find((f: { key: string }) => f.key === "checks").choices)
+      .toEqual(["issues-prs", "dependabot", "code-scanning", "secret-scanning", "notifications"]);
     const body = { playbookId: GITHUB_SECURITY_WATCH_ID, cron: "0 9 * * *", targetChatId: -100123, params: { owner: "octocat" } };
-    const refused = await browser.call("jobs", "POST", body);
-    expect(refused.status).toBe(400);
-    expect(((await refused.json()) as { error: string }).error).toContain("凭据保险箱");
+    expect((await browser.call("jobs", "POST", body)).status).toBe(201);
 
     deps.secrets.set({ name: "gh-ro", kind: "github_pat", value: "ghp_templateTestToken1234567890", allowedPlaybooks: [GITHUB_SECURITY_WATCH_ID] });
     const after = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, any>> };
@@ -422,7 +430,20 @@ describe("web admin management API", () => {
       jobKind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, scopeKey: "chat:-100123", targetChatId: -100123,
       createdBy: OWNER_ID, cronExpr: "0 9 * * *", params: { owner: "octocat", secretName: "gh-ro" },
     });
-    expect(created).toHaveLength(1);
+    expect(created).toHaveLength(2);
+    const beforePatch = repos.jobs.get(job.id)!;
+    repos.taskStates.recordSkipped({ jobId: job.id, summary: "fixture", startedAt: 1, finishedAt: 2 });
+    const history = repos.taskStates.listRuns(job.id);
+    const patched = await browser.call("jobs/" + job.id, "PATCH", { params: { owner: "octocat", checks: ["issues-prs"] } });
+    expect(patched.status).toBe(200);
+    expect(await patched.json()).toMatchObject({ id: job.id, effectiveStatus: "scheduled", blockedReason: null });
+    const afterPatch = repos.jobs.get(job.id)!;
+    expect(afterPatch.params.secretName).toBeUndefined();
+    expect({ ...afterPatch, params: beforePatch.params }).toEqual(beforePatch);
+    expect(repos.taskStates.listRuns(job.id)).toEqual(history);
+    const delegated = repos.jobs.create({ ...beforePatch, createdBy: 7 });
+    expect((await browser.call("jobs/" + delegated.id, "PATCH", { params: { owner: "octocat", secretName: "gh-ro" } })).status).toBe(400);
+    expect((await browser.call("jobs/" + job.id, "PATCH", { params: { owner: "octocat", checks: ["other"] } })).status).toBe(400);
   });
 
   test("vault writes and lists only metadata", async () => {
@@ -475,7 +496,7 @@ test("Cordis mounts, reloads and disposes the listener and guards self-disable",
   expect((await browser.call("plugins/sample/toggle", "POST", { enabled: false })).status).toBe(200);
   expect(await (await browser.call("plugins")).json()).toMatchObject({ plugins: [{ active: true }, { active: false }] });
   expect(changes).toEqual([
-    { id: "sample", enabled: true, cfg: { message: "新配置" } },
+    { id: "sample", enabled: false, cfg: { message: "新配置" } },
     { id: "sample", enabled: false, cfg: { message: "新配置" } },
   ]);
   await manager.reload("web-admin");
@@ -492,17 +513,19 @@ test("Cordis mounts, reloads and disposes the listener and guards self-disable",
 
 test("extension plugins expose their config and explain failed changes", async () => {
   const registry = new PlaybookRegistry();
-  const { deps } = fixture({ playbooks: registry });
+  const { deps, repos } = fixture({ playbooks: registry });
   registerSecret("ext-private-token-123");
   const ext = definePlugin({
     id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0", defaultEnabled: false,
     configSchema: z.object({ limit: z.number().int().min(1).default(5), fail: z.boolean().default(false) }),
     contributions: () => ({ tools: ["ext_tool"], playbooks: ["ext-watch"], intervals: 0 }),
-    apply(_ctx, cfg) {
+    inject: ["playbooks"],
+    apply(ctx, cfg) {
+      ctx.effect(() => ctx.playbooks.register({ ...githubSecurityWatch, id: "ext-watch" }, "ext-demo"));
       if (cfg.fail) throw new Error("setup failed with ext-private-token-123");
     },
   });
-  const manager = new PluginManager(createKernel({}, silentLog), [ext], silentLog);
+  const manager = new PluginManager(createKernel({ playbooks: registry }, silentLog), [ext], silentLog);
   disposers.push(() => manager.disposeAll());
   deps.plugins = manager;
   const browser = client(serve(deps).base);
@@ -510,24 +533,25 @@ test("extension plugins expose their config and explain failed changes", async (
 
   expect(await (await browser.call("plugins")).json()).toEqual({ plugins: [{
     id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0",
-    contributes: { tools: ["ext_tool"], playbooks: ["ext-watch"], intervals: 0 }, enabled: false, active: false, config: {},
+    contributes: { tools: [], playbooks: [], intervals: 0 }, enabled: false, active: false, config: {},
   }] });
 
-  // Templates name the plugin that provides them; switched-off built-ins stay listed.
-  registry.register({ ...githubSecurityWatch, id: "ext-watch" });
-  const { playbooks } = (await (await browser.call("playbooks")).json()) as { playbooks: Array<Record<string, unknown>> };
-  expect(playbooks.map(({ id, registered, plugin }) => ({ id, registered, plugin }))).toEqual([
-    { id: "ext-watch", registered: true, plugin: "扩展示例" },
-    { id: GITHUB_SECURITY_WATCH_ID, registered: false, plugin: undefined },
-    { id: "http-json-watch", registered: false, plugin: undefined },
-  ]);
+  expect(await (await browser.call("playbooks")).json()).toEqual({ playbooks: [] });
+  expect((await browser.call("plugins/absent/config", "PUT", { config: {} })).status).toBe(404);
+  const saved = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 7 } });
+  expect(await saved.json()).toMatchObject({ enabled: false, active: false, config: { limit: 7 }, contributes: { playbooks: [] } });
+  expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: false, config: { limit: 7 } });
 
   const invalid = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 0 } });
   expect(invalid.status).toBe(400);
   expect((await invalid.json() as { error: string }).error).toStartWith("配置无效：limit:");
 
   const enabled = await browser.call("plugins/ext-demo/toggle", "POST", { enabled: true });
-  expect(await enabled.json()).toMatchObject({ enabled: true, active: true, config: { limit: 5, fail: false } });
+  expect(await enabled.json()).toMatchObject({ enabled: true, active: true, config: { limit: 7, fail: false } });
+
+  expect(await (await browser.call("playbooks")).json()).toMatchObject({
+    playbooks: [{ id: "ext-watch", plugin: "扩展示例", pluginId: "ext-demo", registered: true }],
+  });
 
   const failed = await browser.call("plugins/ext-demo/config", "PUT", { config: { limit: 2, fail: true } });
   expect(failed.status).toBe(409);
@@ -535,6 +559,12 @@ test("extension plugins expose their config and explain failed changes", async (
   expect(message).toStartWith("插件没有启动：setup failed with");
   expect(message).not.toContain("ext-private-token-123");
   expect(await (await browser.call("plugins")).json()).toMatchObject({
-    plugins: [{ enabled: false, active: false, error: "插件启动失败，请查看服务日志。" }],
+    plugins: [{ enabled: true, active: true, config: { limit: 7, fail: false } }],
   });
+  expect(registry.get("ext-watch")?.pluginId).toBe("ext-demo");
+  deps.onPluginConfigChange = () => { throw new Error("disk full"); };
+  expect((await browser.call("plugins/ext-demo/toggle", "POST", { enabled: false })).status).toBe(409);
+  expect(manager.status()[0]).toMatchObject({ enabled: true, active: true, contributes: { playbooks: ["ext-watch"] } });
+  expect(manager.configOf("ext-demo")).toMatchObject({ limit: 7 });
+  expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: true, config: { limit: 7 } });
 });

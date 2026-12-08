@@ -10,6 +10,7 @@
   import Login from "./views/Login.svelte";
   import Memory from "./views/Memory.svelte";
   import Models from "./views/Models.svelte";
+  import Plugins from "./views/Plugins.svelte";
   import Status from "./views/Status.svelte";
   import System from "./views/System.svelte";
 
@@ -23,6 +24,7 @@
     { id: "models", label: "模型", icon: "cpu" },
     { id: "memory", label: "会话与记忆", icon: "message" },
     { id: "automation", label: "自动化", icon: "clock" },
+    { id: "plugins", label: "插件与模板", icon: "plug" },
     { id: "system", label: "系统", icon: "settings" },
   ];
   const THEMES: Array<{ id: ThemePref; icon: string; label: string }> = [
@@ -110,6 +112,7 @@
           {:else if route.current === "models"}<Models />
           {:else if route.current === "memory"}<Memory />
           {:else if route.current === "automation"}<Automation />
+          {:else if route.current === "plugins"}<Plugins />
           {:else}<System />{/if}
         {/key}
       </div>

@@ -4,12 +4,13 @@
  * through a Cordis `ctx.effect()`, so disabling, reloading or stopping the
  * plugin undoes it in LIFO order like any built-in plugin.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "cordis";
 import { z } from "zod";
 import type { ReadOnlyHttpClient } from "../connectors";
 import type { PluginKvRepo } from "../db/repo/plugin-kv";
 import type { AnyPluginDefinition, PluginContributions } from "../kernel/plugin-manager";
-import type { AnyPlaybookDefinition } from "../playbooks/types";
+import type { PlaybookContext } from "../playbooks/types";
 import type { ScopeType } from "../scope";
 import type { SecretsVault } from "../secrets/vault";
 import type { AnyToolSpec } from "../tools/executor";
@@ -17,6 +18,7 @@ import type { ToolContext } from "../tools/types";
 import { PluginStorageError, PluginToolError } from "./errors";
 import type {
   AnyExtensionPlugin,
+  ExtensionPlaybookContext,
   ExtensionToolContext,
   ExtensionToolSpec,
   PluginApi,
@@ -32,6 +34,8 @@ export const MIN_INTERVAL_MS = 60_000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 export const MAX_TOOL_TIMEOUT_MS = 120_000;
 export const STORAGE_LIMITS = Object.freeze({ keyChars: 200, valueBytes: 64 * 1024, entries: 5_000 });
+// Apply stage restrictions even to plugin-wide handles captured during setup.
+const playbookStage = new AsyncLocalStorage<Pick<PlaybookContext, "byOwner" | "dryRun">>();
 const DEFAULT_SCOPES: readonly ScopeType[] = ["chat", "dm"];
 
 /** Services an extension plugin is mounted with; it stays pending until all exist. */
@@ -82,9 +86,21 @@ function createPluginApi(ctx: Context, pluginId: string, config: unknown, contri
       contributions.tools.push(internal.name);
     },
 
-    playbook(def: AnyPlaybookDefinition) {
+    playbook(def) {
       if (!PLAYBOOK_ID_RE.test(def.id)) throw new Error(`plugin ${pluginId}: invalid playbook id ${def.id}`);
-      ctx.effect(() => ctx.playbooks.register(def), `playbook:${def.id}`);
+      const scoped = <P>(run: PlaybookContext<P>): ExtensionPlaybookContext<P> => ({
+        params: run.params, now: run.now, signal: run.signal, timeZone: run.timeZone,
+        lastSuccessfulRunAt: run.lastSuccessfulRunAt, addGap: run.addGap,
+        storage: storageFor(run.job.scopeKey), http: httpFor(run.byOwner),
+      });
+      const stage = <P, R>(run: PlaybookContext<P>, fn: (ctx: ExtensionPlaybookContext<P>) => R) =>
+        playbookStage.run({ byOwner: run.byOwner, dryRun: run.dryRun }, () => fn(scoped(run)));
+      ctx.effect(() => ctx.playbooks.register({
+        ...def, secretConsumer: `plugin:${pluginId}`,
+        collect: (run, prev) => stage(run, (ctx) => def.collect(ctx, prev)),
+        analyze: def.analyze && ((run, collected, prev) => stage(run, (ctx) => def.analyze!(ctx, collected, prev))),
+        render: (run, input) => stage(run, (ctx) => def.render(ctx, input)),
+      }, pluginId), `playbook:${def.id}`);
       contributions.playbooks.push(def.id);
     },
 
@@ -176,6 +192,10 @@ function toToolSpec(
 }
 
 function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): PluginStorage {
+  const preview = playbookStage.getStore()?.dryRun;
+  const requireWritable = () => {
+    if (preview || playbookStage.getStore()?.dryRun) throw new PluginStorageError("试跑期间插件存储为只读。");
+  };
   const checkKey = (key: string) => {
     if (typeof key !== "string" || key.length === 0 || key.length > STORAGE_LIMITS.keyChars) {
       throw new PluginStorageError(`storage key must be 1–${STORAGE_LIMITS.keyChars} characters`);
@@ -193,6 +213,7 @@ function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): 
       }
     },
     set(key, value) {
+      requireWritable();
       checkKey(key);
       const json = JSON.stringify(value);
       if (json === undefined) throw new PluginStorageError("storage values must be JSON-serializable");
@@ -205,6 +226,7 @@ function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string): 
       repo.set(pluginId, scopeKey, key, json);
     },
     delete(key) {
+      requireWritable();
       checkKey(key);
       return repo.delete(pluginId, scopeKey, key);
     },
@@ -220,10 +242,14 @@ function createHttp(
   pluginId: string,
   byOwner: boolean,
 ): PluginHttp {
+  const delegatedPlaybook = playbookStage.getStore()?.byOwner === false;
   const headersFor = (options: PluginRequestOptions = {}): Record<string, string> => {
     const headers = { ...options.headers };
     const auth = options.auth;
     if (!auth) return headers;
+    if (delegatedPlaybook || playbookStage.getStore()?.byOwner === false) {
+      throw new PluginToolError("只有主人创建的任务可以使用凭据。");
+    }
     if (!vault?.configured) throw new PluginToolError("凭据保险箱还没有启用，无法使用凭据。");
     let value: string;
     try {
@@ -246,7 +272,7 @@ function createHttp(
       const res = await client.requestJson({ url, method: "HEAD", headers: headersFor(options), signal: options.signal, byOwner });
       return { status: res.status, ok: res.ok, url: res.url, headers: res.headers };
     },
-    graphql<T>(url: string, query: string, variables?: Record<string, unknown>, options: PluginRequestOptions = {}) {
+    async graphql<T>(url: string, query: string, variables?: Record<string, unknown>, options: PluginRequestOptions = {}) {
       return client.graphqlQuery<T>({
         url, query, variables, headers: headersFor(options), signal: options.signal, byOwner, maxBytes: options.maxBytes,
       });

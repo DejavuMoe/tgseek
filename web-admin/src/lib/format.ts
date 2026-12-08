@@ -64,5 +64,13 @@ export const CATEGORY_LABELS: Record<string, string> = { fact: "事实", prefere
 export const JOB_KIND_LABELS: Record<string, string> = {
   playbook: "模板", digest: "摘要", web_push: "网页推送", active_chat: "主动开话题", agent: "Agent", mod_curfew: "宵禁",
 };
+/** Friendly names for template choice values (GitHub patrol `checks`); unknown values show as-is. */
+export const CHOICE_LABELS: Record<string, { label: string; meta?: string }> = {
+  "issues-prs": { label: "Issues / PR 新动态", meta: "公开仓库无需凭据" },
+  dependabot: { label: "Dependabot 依赖漏洞告警", meta: "需要 PAT" },
+  "code-scanning": { label: "Code Scanning 代码扫描告警", meta: "需要 PAT" },
+  "secret-scanning": { label: "Secret Scanning 密钥泄露告警", meta: "需要 PAT" },
+  notifications: { label: "未读通知", meta: "需要经典 PAT" },
+};
 export const CAPABILITY_LABELS: Record<string, string> = { chat: "对话", mod: "管理", acl: "授权", task: "任务" };
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;

@@ -36,6 +36,8 @@ export class ConnectorHttpError extends ConnectorError {
     readonly bodySnippet: string,
     readonly rateLimitRemaining?: number,
     readonly rateLimitReset?: number,
+    readonly retryAfter?: string,
+    readonly acceptedPermissions?: string,
   ) {
     super(message);
   }
@@ -552,6 +554,8 @@ export function httpError(res: JsonResponse<unknown>): ConnectorHttpError {
     snippet,
     numHeader(res.headers, "x-ratelimit-remaining"),
     numHeader(res.headers, "x-ratelimit-reset"),
+    res.headers.get("retry-after") ?? undefined,
+    res.headers.get("x-accepted-github-permissions") ?? undefined,
   );
 }
 

@@ -17,6 +17,7 @@ export interface CoverageGap {
   repo?: string;
   status?: number;
   reason: string;
+  coverage?: Array<{ check: string; checked: number; requested: number }>;
 }
 
 export type ConnectorResult<T> = { ok: true; items: T[]; pages: number; truncated: boolean } | { ok: false; gap: CoverageGap };
@@ -231,7 +232,12 @@ function toNotification(r: Obj): GitHubNotification {
   };
 }
 
-/** Turns any failure into a CoverageGap with a human-readable (Chinese) reason. */
+function rateLimited(err: ConnectorHttpError): boolean {
+  return err.status === 429 || (err.status === 403 &&
+    (err.rateLimitRemaining === 0 || Boolean(err.retryAfter) || /rate limit|abuse detection/i.test(err.bodySnippet)));
+}
+
+/** Converts a connector failure into a diagnostic suitable for the patrol report. */
 export function gapFromError(area: string, err: unknown, repo?: string): CoverageGap {
   const base = repo ? { area, repo } : { area };
   if (err instanceof ConnectorHttpError) {
@@ -245,10 +251,9 @@ export function gapFromError(area: string, err: unknown, repo?: string): Coverag
     const suffix = apiMessage ? `（${apiMessage}）` : "";
     let reason: string;
     if (err.status === 401) reason = `凭据无效或已过期${suffix}`;
-    else if (err.status === 403 && err.rateLimitRemaining === 0) reason = `GitHub API 速率限制已耗尽${suffix}`;
-    else if (err.status === 403) reason = `无权限或功能未启用${suffix}`;
+    else if (rateLimited(err)) reason = `GitHub API 速率限制已耗尽${err.retryAfter ? `，Retry-After ${err.retryAfter}` : ""}${suffix}`;
+    else if (err.status === 403) reason = `无权限或功能未启用${err.acceptedPermissions ? `（需要 ${err.acceptedPermissions}）` : ""}${suffix}`;
     else if (err.status === 404) reason = `未启用、无分析结果或仓库不可见${suffix}`;
-    else if (err.status === 429) reason = `请求过于频繁${suffix}`;
     else reason = `请求失败 HTTP ${err.status}${suffix}`;
     return { ...base, status: err.status, reason };
   }
@@ -261,6 +266,7 @@ export class GitHubReadOnlyClient {
   readonly #byOwner: boolean | undefined;
   readonly #maxPages: number | undefined;
   readonly apiBase: string;
+  private stopped?: CoverageGap;
 
   constructor(http: ReadOnlyHttpClient, opts: GitHubReadOnlyClientOptions = {}) {
     this.#http = http;
@@ -270,8 +276,14 @@ export class GitHubReadOnlyClient {
     this.apiBase = (opts.apiBase ?? GITHUB_API_BASE).replace(/\/+$/, "");
   }
 
+  get fanoutStopped(): boolean { return Boolean(this.stopped); }
+
   get authenticated(): boolean {
     return this.#token !== undefined;
+  }
+
+  get fineGrainedPat(): boolean {
+    return this.#token?.startsWith("github_pat_") ?? false;
   }
 
   #headers(): Record<string, string> {
@@ -293,12 +305,19 @@ export class GitHubReadOnlyClient {
     return { items: res.items.map((r) => map(obj(r))), pages: res.pages, truncated: res.truncated };
   }
 
+  #failed(area: string, err: unknown, repo?: string) {
+    const gap = gapFromError(area, err, repo);
+    if (err instanceof ConnectorHttpError && (rateLimited(err) || err.status === 401)) this.stopped = gap;
+    return { ok: false as const, gap };
+  }
+
   async #guarded<T>(area: string, repo: string | undefined, needsToken: boolean, run: () => Promise<{ items: T[]; pages: number; truncated: boolean }>): Promise<ConnectorResult<T>> {
+    if (this.stopped) return { ok: false, gap: { ...this.stopped, area, repo } };
     if (needsToken && !this.#token) return { ok: false, gap: { area, ...(repo ? { repo } : {}), reason: "未配置 GitHub 凭据，无法查询" } };
     try {
       return { ok: true, ...(await run()) };
     } catch (err) {
-      return { ok: false, gap: gapFromError(area, err, repo) };
+      return this.#failed(area, err, repo);
     }
   }
 
@@ -324,8 +343,11 @@ export class GitHubReadOnlyClient {
 
   /** Unread notifications updated since `sinceIso`. */
   async listNotificationsSince(sinceIso: string, signal?: AbortSignal): Promise<ConnectorResult<GitHubNotification>> {
+    if (this.fineGrainedPat) {
+      return { ok: false, gap: { area: "notifications", reason: "细粒度 PAT 不支持通知，请关闭通知检查" } };
+    }
     return this.#guarded("notifications", undefined, true, () =>
-      this.#paginate(`/notifications?all=false&since=${encodeURIComponent(sinceIso)}&per_page=100`, toNotification, signal),
+      this.#paginate(`/notifications?all=false&since=${encodeURIComponent(sinceIso)}&per_page=50`, toNotification, signal),
     );
   }
 
@@ -374,6 +396,7 @@ export class GitHubReadOnlyClient {
   /** Reads one repository file (manifest / lockfile inspection), decoded and capped. */
   async readRepoFile(fullName: string, path: string, opts: { ref?: string; signal?: AbortSignal; maxBytes?: number } = {}): Promise<RepoFileResult> {
     assertRepo(fullName);
+    if (this.stopped) return { ok: false, gap: this.stopped };
     const segments = path.split("/");
     if (!path || path.startsWith("/") || path.includes("\\") || path.includes("\0") || segments.some((s) => s === ".." || s === "." || s === "")) {
       throw new Error(`非法的文件路径：${path}`);
@@ -390,9 +413,9 @@ export class GitHubReadOnlyClient {
         ...(this.#byOwner !== undefined ? { byOwner: this.#byOwner } : {}),
       });
     } catch (err) {
-      return { ok: false, gap: gapFromError("repo-file", err, fullName) };
+      return this.#failed("repo-file", err, fullName);
     }
-    if (!res.ok) return { ok: false, gap: gapFromError("repo-file", httpError(res), fullName) };
+    if (!res.ok) return this.#failed("repo-file", httpError(res), fullName);
     const body = obj(res.data);
     if (body.type !== "file") return { ok: false, gap: { area: "repo-file", repo: fullName, reason: `不是普通文件：${path}` } };
     const size = Number(body.size ?? 0);
