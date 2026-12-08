@@ -28,7 +28,7 @@ import { DraftStreamer } from "../format/draft";
 import { escapeHtml, mention } from "../format/html";
 import { collectInboundImages } from "../llm/media";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
-import { DEFAULT_PERSONA } from "../llm/prompts";
+import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmImagePart } from "../llm/types";
 import type { Logger } from "../logger";
 import { RollingSummaryService } from "../memory/summaries";
@@ -47,7 +47,6 @@ import {
   MAX_QUEUED_PER_CHAT,
   memoryLines,
   runConversationTurn,
-  toneFor,
   turnQueueKey,
   TurnScheduler,
   turnSessionKey,
@@ -322,6 +321,8 @@ export interface InboundDeps {
   rateLimiter?: Pick<ChatRateLimiter, "check"> | null;
   /** L1 rolling conversation summary. Defaults to a service on the `digest` slot; null disables it. */
   summaries?: Pick<RollingSummaryService, "schedule" | "summaryFor"> | null;
+  /** Catalog of the `SKILL.md` skills active in a scope (progressive disclosure through `skill_read`). */
+  skills?: { catalogFor(scopeKey: string): string | null } | null;
 }
 
 interface TurnInput {
@@ -536,7 +537,7 @@ export class InboundPipeline {
       createdAt: msg.timestampMs,
     };
     const isOwnerDm = scope.type === "dm" && t.caller.isOwner;
-    const persona = repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
+    const persona = personaFor(repos.settings, scope.key);
     const annotations = replyAnnotations(repos, msg, scope, t.caps, history, now);
     let images: LlmImagePart[] = [];
     const candidates = [...(msg.images ?? []), ...(msg.replyTo?.images ?? [])];
@@ -562,7 +563,7 @@ export class InboundPipeline {
       history,
       trigger,
       annotations,
-      tone: toneFor(persona),
+      skills: deps.skills?.catalogFor(scope.key) ?? null,
       runtime: deps.runtime?.(),
       images,
     });

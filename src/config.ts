@@ -3,7 +3,6 @@ import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
 import type { Repos } from "./db/repo";
 import type { ModelSlotName } from "./db/repo/providers";
-import { DEFAULT_PERSONA } from "./llm/prompts";
 
 declare const __TGSEEK_REVISION__: string | undefined;
 
@@ -18,7 +17,7 @@ export const USER_AGENT = `${APP_NAME}/${APP_VERSION} (+https://github.com/Dejav
 export const DB_FILE_NAME = "tgseek.sqlite";
 
 /** Wake keywords written into `chat_configs` the first time a group is seen. */
-export const DEFAULT_WAKE_KEYWORDS: readonly string[] = ["本鲸", "大肥鱼", "肥鱼", "胖头鱼", "鲸鱼娘"];
+export const DEFAULT_WAKE_KEYWORDS: readonly string[] = [];
 
 export const SLOT_DEFAULTS: Record<ModelSlotName, { temperature: number; maxTokens: number; timeoutMs: number }> = {
   chat: { temperature: 0.7, maxTokens: 4096, timeoutMs: 45_000 },
@@ -94,7 +93,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
  * channels stay empty until they are added in the Web Admin Console.
  */
 export function seedDefaults(repos: Repos): void {
-  if (repos.settings.get("base_persona") === null) repos.settings.set("base_persona", DEFAULT_PERSONA);
   if (repos.settings.get("guard_session_uuid") === null) {
     repos.settings.set("guard_session_uuid", Bun.randomUUIDv7());
   }

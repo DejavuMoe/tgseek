@@ -136,7 +136,7 @@ export async function resolveChat(ctx: ToolContext, input: string, opts: Resolve
   let checked: BotMembership | null = null;
 
   if (!cfg) {
-    const unknown = `本鲸不认识「${input}」：可以用 @用户名或 chat_id 指定，私有群/频道要先把本鲸拉进去。`;
+    const unknown = `机器人不认识「${input}」：可以用 @用户名或 chat_id 指定，私有群/频道要先把机器人拉进去。`;
     if (lookup === null || opts.localOnly) throw new ToolError(unknown);
     const directory = port.directory(instanceId);
     if (!directory?.lookupChat) throw new ToolError(unknown);
@@ -144,9 +144,9 @@ export async function resolveChat(ctx: ToolContext, input: string, opts: Resolve
     try {
       chat = await directory.lookupChat(lookup);
     } catch (err) {
-      throw new ToolError(`平台上找不到 ${input}（${errorText(err)}）。私有群/频道要先把本鲸拉进去。`);
+      throw new ToolError(`平台上找不到 ${input}（${errorText(err)}）。私有群/频道要先把机器人拉进去。`);
     }
-    if (!chat) throw new ToolError(`平台上找不到 ${input}。私有群/频道要先把本鲸拉进去。`);
+    if (!chat) throw new ToolError(`平台上找不到 ${input}。私有群/频道要先把机器人拉进去。`);
     if (chat.chatType === "private") throw new ToolError(`${input} 是个人账号，不是群或频道。`);
     checked = await botMembership(ctx, { instanceId, chatId: chat.chatId });
     cfg = repos.settings.rememberChat({
@@ -175,10 +175,10 @@ export async function resolveChat(ctx: ToolContext, input: string, opts: Resolve
     }
     const isChannel = cfg.chatType === "channel";
     if (!cfg.isMember) {
-      throw new ToolError(`本鲸不在${describeChat(cfg)}里，先把本鲸拉进去${isChannel ? "并设为能发帖的管理员" : ""}。`);
+      throw new ToolError(`机器人不在${describeChat(cfg)}里，先把机器人拉进去${isChannel ? "并设为能发帖的管理员" : ""}。`);
     }
     if (isChannel && checked && !checked.canPost) {
-      throw new ToolError(`本鲸在频道${describeChat(cfg)}不是能发帖的管理员，请给本鲸「发布消息」权限。`);
+      throw new ToolError(`机器人在频道${describeChat(cfg)}不是能发帖的管理员，请给机器人「发布消息」权限。`);
     }
   }
   return cfg;

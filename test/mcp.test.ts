@@ -25,7 +25,7 @@ function fixture(allowDangerousPlugins = false) {
   const vault = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const executor = new ToolExecutor([], silentLog);
   const options = { vault, allowDangerousPlugins, log: silentLog };
-  const manager = new McpManager(repos.settings, executor, options);
+  const manager = new McpManager(repos.mcpServers, executor, options);
   cleanup.push(() => repos.db.close(), () => manager.close());
   const ctx: ToolContext = toolCtx(makeServices(repos, makePort(repos).port, { tools: executor }), { caps: ["system"] });
   return { repos, vault, executor, manager, options, ctx };
@@ -78,7 +78,7 @@ test("MCP negotiates a session, paginates JSON, decodes SSE without waiting for 
   expect(calls).toHaveLength(0);
 
   vault.set({ name: "sample-key", allowedConsumers: ["mcp:sample"], bindings: [
-    { consumer: "mcp:sample", origin: new URL(config.url).origin, header: "Authorization" },
+    { consumer: "mcp:sample", origin: new URL(config.url!).origin, header: "Authorization" },
   ] });
   expect(() => vault.resolveForMcp("sample-key", "sample", { url: "http://other.example", header: "Authorization" }))
     .toThrow("not bound");
@@ -102,7 +102,7 @@ test("MCP negotiates a session, paginates JSON, decodes SSE without waiting for 
   expect(executor.has("mcp_sample_destroy")).toBe(false);
   const write = executor.specs().find((spec) => spec.name === "mcp_sample_write")!;
   expect((await executor.execute({ ...call, name: write.name }, ctx)).isError).toBe(false);
-  expect(JSON.parse(repos.settings.get("mcp.servers")!)[0]).toMatchObject({ allowedWriteTools: ["write", "destroy"] });
+  expect(repos.mcpServers.get("sample")).toMatchObject({ allowedWriteTools: ["write", "destroy"] });
   await manager.update("sample", { enabled: false });
   expect(executor.visibleNames(ctx)).toEqual([]);
   await expect(write.execute({}, ctx)).rejects.toThrow("no longer authorized");
@@ -118,7 +118,7 @@ test("MCP negotiates a session, paginates JSON, decodes SSE without waiting for 
 test("destructive MCP registration requires both the global switch and owner DM; private network requires opt-in", async () => {
   const { manager, executor } = fixture(true);
   const { config, calls } = mock();
-  const server = { ...config, secretName: null, allowPrivateNetwork: false, ownerDmOnly: false, allowedWriteTools: ["destroy"] };
+  const server = { ...config, secretName: null, allowPrivateNetwork: false, ownerDmOnly: false, allowedDestructiveTools: ["destroy"] };
   expect(await manager.create(server)).toMatchObject({ status: "error", lastError: expect.stringContaining("blocked") });
   expect(calls).toHaveLength(0);
   expect(await manager.update("sample", { allowPrivateNetwork: true })).toMatchObject({ status: "connected" });

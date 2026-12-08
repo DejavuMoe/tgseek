@@ -299,17 +299,21 @@ export default definePlugin({
 | `config` | 经 `instanceConfigSchema` 校验。凭据写的是保险箱密钥的**名称**，不是值。 |
 | `secrets.resolve(name)` | 已授权给 `channel:<instanceId>` 且类型在 `permissions.secrets` 内的密钥明文。它已登记到日志和聊天的脱敏器。只放在内存里，除了平台不要发往任何地方。 |
 | `http.fetch(url, init)` | 任意 HTTP 方法，只能访问 `permissions.network` 里的主机。不跟随重定向。遵守实例的代理模式。 |
-| `proxyMode` | `inherit`（配置了网页代理就使用）、`direct`（从不使用）、`proxy`（必须使用）。`inherit` 和 `proxy` 失败即关闭，不会退回直连。 |
+| `proxyMode` | `inherit`（跟随管理后台里 `channelsDefault` 的出站策略）、`direct`（从不使用代理）、`proxy`（必须使用）。出站路线按请求解析，改了代理不用重启实例就生效。`inherit`（解析为走代理时）和 `proxy` 失败即关闭，不会退回直连。 |
 | `storage` | 该实例的存储（需要 `storage: ["plugin"]`）。 |
 | `signal` | 实例停止时触发。 |
-| `webhookPath` | 管理后台监听端口上的 `/hooks/<instanceId>`。 |
+| `webhookPath` | 管理后台监听端口上的 `/webhooks/channel/<instanceId>`（子路径也会交给同一个实例）。 |
+| `wsPath` | `/ws/channel/<instanceId>`：WebSocket 端点（例如 OneBot v11 反向 WebSocket）。 |
+| `inbound.dispatch(event)` | 在 Webhook 或套接字处理函数里（`start` 的 sink 之外）把标准化事件送进核心。只接受本实例的事件；实例未运行时返回 `false`。 |
+| `actions.lookup(token)` | 核心在本实例某个聊天里发出的按钮令牌的类型、作用域和过期时间，找不到时为 `null`。 |
+| `verification.isPending(scopeKey, userId)` | 本实例某个聊天里的成员是否还要回答入群验证。 |
 | `reportStatus(status)` | 保存一个显示在管理后台里的小状态对象。 |
 
 返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`messageLink`、`directory`），还可以有 `streamPort`、`interactionPort` 和 `modPort`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
 
-**Webhook 与 WebSocket。** `handleWebhook(req)` 处理 `POST` 和 `GET /hooks/<instanceId>`（请求体最大 1 MiB）；`handleWebSocketUpgrade(req)` 处理 `GET /hooks/<instanceId>/ws`，返回套接字处理函数表示接受，返回 `null` 表示拒绝。这些路由**没有管理员会话**：驱动必须自己验证每个请求（签名、密钥令牌）。
+**Webhook 与 WebSocket。** `handleWebhook(req)` 处理 `POST`、`PUT` 和 `GET /webhooks/channel/<instanceId>[/<子路径>]`（请求体最大 1 MiB）；`handleWebSocketUpgrade(req)` 处理 `GET /ws/channel/<instanceId>` 的升级请求，返回套接字处理函数表示接受，返回 `null` 表示拒绝。这些路由**没有管理员会话**：驱动必须自己验证每个请求（签名、密钥令牌）。
 
-通道实例通过 `GET/POST /api/channels` 和 `PATCH/DELETE /api/channels/:id` 管理。停用插件会停止它的实例，重新启用后实例再次启动。
+通道实例由核心的 `ChannelManager` 管理，接口是 `GET/POST /api/channels`、`GET /api/channels/drivers`、`POST /api/channels/validate`、`GET/PATCH/DELETE /api/channels/:id`、`GET /api/channels/:id/status` 和 `POST /api/channels/:id/start|stop|restart`。设置在保存前按 `instanceConfigSchema` 校验。停用插件会停止它的实例，重新启用后实例再次启动。
 
 ---
 

@@ -1,12 +1,30 @@
+/**
+ * MCP servers configured by the operator (`mcp_servers`), their sessions and
+ * the tools they contribute.
+ *
+ * Each enabled server is connected over its transport, its tools are listed
+ * and the permitted ones are registered with the `ToolExecutor` as
+ * `mcp_<server>_<tool>`. Registration follows per-tool switches:
+ *
+ * - read-only tools (`readOnlyHint`) are offered unless switched off;
+ * - other tools only when listed in `allowedWriteTools`;
+ * - destructive tools (`destructiveHint`) only when listed in
+ *   `allowedDestructiveTools`, the dangerous-plugin switch is on and the server
+ *   is limited to the owner's direct chat.
+ *
+ * RBAC (`capabilities`, `scopes`, `ownerDmOnly`) is enforced by the executor
+ * like any other tool, and re-checked at call time.
+ */
 import { z } from "zod";
-import type { SettingsRepo } from "../db/repo/settings";
+import type { McpServerRecord, McpServersRepo } from "../db/repo/mcp-servers";
 import { redact, type Logger } from "../logger";
 import { ToolError } from "../tools/types";
 import type { ToolExecutor } from "../tools/executor";
 import { McpClient, type McpClientOptions } from "./client";
+import "./sse-client";
+import "./stdio-client";
 import { mcpServerConfigSchema, type McpServerConfig, type mcpToolSchema } from "./types";
 
-const SETTINGS_KEY = "mcp.servers";
 const MAX_SERVERS = 100;
 const argsSchema = z.record(z.string(), z.unknown());
 type RemoteTool = z.output<typeof mcpToolSchema>;
@@ -21,13 +39,16 @@ interface RunningServer {
   lastError: string | null;
 }
 
-interface McpToolView {
+export interface McpToolView {
   name: string;
   remoteName: string;
   description: string;
   readOnly: boolean;
   destructive: boolean;
+  /** Not switched off by the operator. */
+  enabled: boolean;
   writeAllowed: boolean;
+  destructiveAllowed: boolean;
   registered: boolean;
 }
 
@@ -45,29 +66,95 @@ export class McpManagerError extends Error {
   }
 }
 
+export interface McpManagerOptions extends McpClientOptions {
+  /** Read on every check, so the runtime switch applies at once. */
+  allowDangerousPlugins: boolean | (() => boolean);
+  log: Logger;
+}
+
+/** Stored row → validated configuration (columns plus `options_json`). */
+export function configOfRecord(record: McpServerRecord): McpServerConfig {
+  const options = record.options;
+  return mcpServerConfigSchema.parse({
+    id: record.id,
+    name: record.name,
+    transport: record.transport,
+    url: record.url,
+    command: record.command,
+    args: record.args,
+    env: options.env ?? {},
+    envSecrets: record.envSecrets,
+    headers: record.headers,
+    enabled: record.enabled,
+    allowPrivateNetwork: options.allowPrivateNetwork ?? false,
+    secretName: record.secretName,
+    ...(typeof options.headerName === "string" ? { headerName: options.headerName } : {}),
+    ...(typeof options.headerScheme === "string" ? { headerScheme: options.headerScheme } : {}),
+    capabilities: record.capabilities,
+    scopes: record.scopes,
+    ownerDmOnly: record.ownerDmOnly,
+    allowedWriteTools: record.allowedWriteTools,
+    allowedDestructiveTools: record.allowedDestructiveTools,
+    disabledTools: options.disabledTools ?? [],
+    proxyMode: record.proxyMode,
+    ...(typeof options.timeoutMs === "number" ? { timeoutMs: options.timeoutMs } : {}),
+  });
+}
+
+function recordOfConfig(config: McpServerConfig) {
+  return {
+    id: config.id,
+    name: config.name,
+    transport: config.transport,
+    command: config.command,
+    args: config.args,
+    url: config.url,
+    envSecrets: config.envSecrets,
+    headers: config.headers,
+    secretName: config.secretName ?? null,
+    enabled: config.enabled,
+    capabilities: config.capabilities,
+    scopes: config.scopes,
+    ownerDmOnly: config.ownerDmOnly,
+    allowedWriteTools: config.allowedWriteTools,
+    allowedDestructiveTools: config.allowedDestructiveTools,
+    proxyMode: config.proxyMode,
+    options: {
+      env: config.env,
+      allowPrivateNetwork: config.allowPrivateNetwork,
+      headerName: config.headerName,
+      headerScheme: config.headerScheme,
+      disabledTools: config.disabledTools,
+      timeoutMs: config.timeoutMs,
+    },
+  };
+}
+
 export class McpManager {
   private readonly servers = new Map<string, McpServerConfig>();
   private readonly running = new Map<string, RunningServer>();
   private closed = false;
 
   constructor(
-    private readonly settings: Pick<SettingsRepo, "get" | "set">,
+    private readonly repo: Pick<McpServersRepo, "list" | "upsert" | "delete">,
     private readonly executor: ToolExecutor,
-    private readonly options: McpClientOptions & { allowDangerousPlugins: boolean; log: Logger },
+    private readonly options: McpManagerOptions,
   ) {
-    const raw = settings.get(SETTINGS_KEY);
-    if (raw === null) return;
-    try {
-      const servers = z.array(mcpServerConfigSchema).max(MAX_SERVERS).parse(JSON.parse(raw));
-      if (new Set(servers.map(({ id }) => id)).size !== servers.length) throw new Error("Duplicate MCP server IDs.");
-      for (const server of servers) this.servers.set(server.id, server);
-    } catch {
-      this.options.log.warn("Stored MCP configuration is invalid.");
+    for (const record of repo.list().slice(0, MAX_SERVERS)) {
+      try {
+        this.servers.set(record.id, configOfRecord(record));
+      } catch {
+        this.options.log.warn("Stored MCP server configuration is invalid.", { serverId: record.id });
+      }
     }
   }
 
   list(): McpServerView[] {
     return [...this.servers.values()].map((server) => this.view(server));
+  }
+
+  get(id: string): McpServerView {
+    return this.view(this.requireServer(id));
   }
 
   view(server: McpServerConfig): McpServerView {
@@ -87,24 +174,39 @@ export class McpManager {
 
   close(): void {
     this.closed = true;
-    for (const id of this.running.keys()) this.unregister(id);
+    for (const id of [...this.running.keys()]) this.unregister(id);
   }
 
-  create(server: McpServerConfig): Promise<McpServerView> {
+  async create(input: unknown): Promise<McpServerView> {
+    const server = this.parse(input);
     if (this.servers.has(server.id)) throw new McpManagerError("MCP server ID already exists.", 409);
     if (this.servers.size >= MAX_SERVERS) throw new McpManagerError("MCP server limit reached.", 409);
     return this.save(server);
   }
 
-  update(id: string, patch: Partial<Omit<McpServerConfig, "id">>): Promise<McpServerView> {
-    return this.save(mcpServerConfigSchema.parse({ ...this.requireServer(id), ...patch }));
+  async update(id: string, patch: Partial<Omit<McpServerConfig, "id">>): Promise<McpServerView> {
+    return this.save(this.parse({ ...this.requireServer(id), ...patch, id }));
   }
 
   remove(id: string): void {
     this.requireServer(id);
-    this.settings.set(SETTINGS_KEY, JSON.stringify([...this.servers.values()].filter((server) => server.id !== id)));
+    this.repo.delete(id);
     this.servers.delete(id);
     this.unregister(id);
+  }
+
+  /** Re-applies the dangerous-plugin switch to every connected server (runtime settings changed). */
+  async refreshPolicies(): Promise<void> {
+    await Promise.allSettled([...this.servers.values()].filter((server) => server.enabled).map((server) => this.syncServer(server.id)));
+  }
+
+  private parse(input: unknown): McpServerConfig {
+    const parsed = mcpServerConfigSchema.safeParse(input);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new McpManagerError(`Invalid MCP server configuration${issue ? ` (${issue.path.join(".") || "server"}: ${issue.message})` : ""}.`, 400);
+    }
+    return parsed.data;
   }
 
   private requireServer(id: string): McpServerConfig {
@@ -114,8 +216,7 @@ export class McpManager {
   }
 
   private save(server: McpServerConfig): Promise<McpServerView> {
-    const updated = new Map(this.servers).set(server.id, server);
-    this.settings.set(SETTINGS_KEY, JSON.stringify([...updated.values()]));
+    this.repo.upsert(recordOfConfig(server));
     this.servers.set(server.id, server);
     if (!server.enabled) {
       this.unregister(server.id);
@@ -132,13 +233,21 @@ export class McpManager {
     for (const dispose of running.disposers) dispose();
   }
 
-  private writeAllowed(server: McpServerConfig, tool: Pick<McpToolView, "readOnly" | "remoteName">): boolean {
-    return tool.readOnly || server.allowedWriteTools.includes(tool.remoteName);
+  private dangerousAllowed(): boolean {
+    const { allowDangerousPlugins } = this.options;
+    return typeof allowDangerousPlugins === "function" ? allowDangerousPlugins() : allowDangerousPlugins;
+  }
+
+  private policyOf(server: McpServerConfig, tool: Pick<McpToolView, "readOnly" | "destructive" | "remoteName">) {
+    const enabled = !server.disabledTools.includes(tool.remoteName);
+    const writeAllowed = tool.readOnly || server.allowedWriteTools.includes(tool.remoteName) || server.allowedDestructiveTools.includes(tool.remoteName);
+    const destructiveAllowed = !tool.destructive ||
+      (server.allowedDestructiveTools.includes(tool.remoteName) && this.dangerousAllowed() && server.ownerDmOnly);
+    return { enabled, writeAllowed, destructiveAllowed, registered: server.enabled && enabled && writeAllowed && destructiveAllowed };
   }
 
   private allowed(server: McpServerConfig, tool: McpToolView): boolean {
-    return server.enabled && this.writeAllowed(server, tool) &&
-      (!tool.destructive || (this.options.allowDangerousPlugins && server.ownerDmOnly));
+    return this.policyOf(server, tool).registered;
   }
 
   async syncServer(id: string): Promise<McpServerView> {
@@ -146,12 +255,13 @@ export class McpManager {
     this.unregister(id);
     if (this.closed) return this.view(server);
 
-    const client = new McpClient(server, this.options);
     const running: RunningServer = {
-      client, disposers: [], tools: [], status: server.enabled ? "idle" : "disabled", lastSyncAt: null, lastError: null,
+      disposers: [], tools: [], status: server.enabled ? "idle" : "disabled", lastSyncAt: null, lastError: null,
     };
     this.running.set(id, running);
     try {
+      const client = new McpClient(server, this.options);
+      running.client = client;
       const tools = await client.discover();
       if (this.running.get(id) === running) {
         const names = new Set<string>();
@@ -198,7 +308,7 @@ export class McpManager {
         this.running.set(id, {
           status: server.enabled ? "error" : "disabled", lastSyncAt: Date.now(), lastError, tools: [], disposers: [],
         });
-        this.options.log.warn("MCP server sync failed", { serverId: id, reason: lastError });
+        this.options.log.warn("MCP server sync failed", { serverId: id, transport: server.transport, reason: lastError });
       }
     }
     return this.view(this.requireServer(id));
@@ -207,15 +317,11 @@ export class McpManager {
   private describe(server: McpServerConfig, tool: RemoteTool): McpToolView {
     const suffix = tool.name.replace(/[^a-zA-Z0-9_-]/g, "_");
     const name = `mcp_${server.id}_${suffix}`.slice(0, 64);
-    const view = {
+    const base = {
       name, remoteName: tool.name, description: tool.description ?? "",
       readOnly: tool.annotations?.readOnlyHint === true,
       destructive: tool.annotations?.destructiveHint === true,
-      writeAllowed: false,
-      registered: false,
     };
-    view.writeAllowed = this.writeAllowed(server, view);
-    view.registered = this.allowed(server, view);
-    return view;
+    return { ...base, ...this.policyOf(server, base) };
   }
 }

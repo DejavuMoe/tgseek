@@ -39,6 +39,101 @@ export function setLogSink(fn: (line: string) => void): void {
   sink = fn;
 }
 
+// ---- recent entries and live subscribers (Web Admin log view) ----------------
+
+/** One log line as the console sees it: already passed through every redactor. */
+export interface LogEntry {
+  /** Monotonic sequence number, for `?after=` and SSE `id:`. */
+  seq: number;
+  ts: string;
+  level: LogLevel;
+  msg: string;
+  /** The `mod` binding of the child logger that wrote the line, if any. */
+  mod?: string;
+  /** Every other field of the line (redacted). */
+  fields: Record<string, unknown>;
+}
+
+export interface LogFilter {
+  /** Minimum level. */
+  level?: LogLevel;
+  /** Exact `mod` binding (`mcp`, `channel-drivers`, …); a trailing `*` matches a prefix. */
+  mod?: string;
+  /** Only entries with a larger sequence number. */
+  after?: number;
+  limit?: number;
+}
+
+export const LOG_BUFFER_SIZE = 500;
+const ring: LogEntry[] = [];
+let nextSeq = 1;
+const subscribers = new Set<(entry: LogEntry) => void>();
+/** Extra redaction for lines that leave the process through the console (server addresses). */
+let viewRedactor: (text: string) => string = (text) => text;
+
+/** Adds a redactor applied to buffered and streamed entries (e.g. `PrivacyGuard.hideServerDetails`). */
+export function setLogViewRedactor(fn: (text: string) => string): void {
+  viewRedactor = fn;
+}
+
+export function isLogLevel(value: unknown): value is LogLevel {
+  return typeof value === "string" && Object.hasOwn(LEVEL_ORDER, value);
+}
+
+export function matchesLogFilter(entry: LogEntry, filter: LogFilter): boolean {
+  if (filter.level && LEVEL_ORDER[entry.level] < LEVEL_ORDER[filter.level]) return false;
+  if (filter.after !== undefined && entry.seq <= filter.after) return false;
+  if (filter.mod) {
+    const mod = entry.mod ?? "";
+    if (filter.mod.endsWith("*") ? !mod.startsWith(filter.mod.slice(0, -1)) : mod !== filter.mod) return false;
+  }
+  return true;
+}
+
+/** The newest buffered entries matching `filter`, oldest first. */
+export function recentLogs(filter: LogFilter = {}): LogEntry[] {
+  const limit = Math.min(Math.max(filter.limit ?? LOG_BUFFER_SIZE, 1), LOG_BUFFER_SIZE);
+  return ring.filter((entry) => matchesLogFilter(entry, filter)).slice(-limit);
+}
+
+/** Calls `fn` for every new entry; returns the unsubscribe function. A throwing subscriber is dropped. */
+export function subscribeLogs(fn: (entry: LogEntry) => void): () => void {
+  subscribers.add(fn);
+  return () => subscribers.delete(fn);
+}
+
+/** Number of live subscribers (tests, diagnostics). */
+export function logSubscriberCount(): number {
+  return subscribers.size;
+}
+
+function record(level: LogLevel, redactedLine: string): void {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(viewRedactor(redactedLine)) as Record<string, unknown>;
+  } catch {
+    parsed = { ts: new Date().toISOString(), msg: "unparseable log line" };
+  }
+  const { ts, level: _level, msg, mod, ...fields } = parsed;
+  const entry: LogEntry = {
+    seq: nextSeq++,
+    ts: typeof ts === "string" ? ts : new Date().toISOString(),
+    level,
+    msg: typeof msg === "string" ? msg : String(msg),
+    ...(typeof mod === "string" ? { mod } : {}),
+    fields,
+  };
+  ring.push(entry);
+  if (ring.length > LOG_BUFFER_SIZE) ring.splice(0, ring.length - LOG_BUFFER_SIZE);
+  for (const fn of subscribers) {
+    try {
+      fn(entry);
+    } catch {
+      subscribers.delete(fn);
+    }
+  }
+}
+
 /**
  * Masks registered secrets and credential-shaped strings. Log lines use
  * `<redacted…>` markers; pass `mask` for text bound for chats (it must be
@@ -109,7 +204,9 @@ export class Logger {
     } catch {
       line = JSON.stringify({ ts: new Date().toISOString(), level, msg, note: "unserializable fields" });
     }
-    sink(redact(line));
+    const redacted = redact(line);
+    sink(redacted);
+    record(level, redacted);
   }
 }
 

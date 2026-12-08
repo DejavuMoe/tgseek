@@ -34,6 +34,16 @@ export function baseHeaders(
   return headers;
 }
 
+/** Proxy of one provider's requests, or nothing for a direct connection; throws to refuse the request. */
+export type LlmEgressResolver = (providerId: string | undefined) => { proxy?: Exclude<Bun.FetchProxyOption, false> };
+
+let llmEgress: LlmEgressResolver = () => ({});
+
+/** Wires the `ProxyRouter` into provider requests (`llm` domain plus per-provider overrides). */
+export function setLlmEgress(resolver: LlmEgressResolver | null): void {
+  llmEgress = resolver ?? (() => ({}));
+}
+
 export function joinUrl(base: string, path: string): string {
   return `${base.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
 }
@@ -64,7 +74,15 @@ export async function requestJson(
   headers: Record<string, string>,
   body: unknown,
   signal: AbortSignal,
+  providerId?: string,
 ): Promise<unknown> {
+  let egress: { proxy?: Exclude<Bun.FetchProxyOption, false> };
+  try {
+    egress = llmEgress(providerId);
+  } catch (err) {
+    // Fail closed: a provider routed through an unusable proxy is never called directly.
+    throw new LlmError(`egress refused: ${(err as Error).message}`);
+  }
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await sleep(800, signal);
@@ -75,6 +93,7 @@ export async function requestJson(
         headers,
         body: method === "POST" ? JSON.stringify(body) : undefined,
         signal,
+        ...(egress.proxy ? { proxy: egress.proxy } : {}),
       });
     } catch (err) {
       if (signal.aborted) throw new LlmError(`request aborted: ${String(signal.reason ?? "timeout")}`);

@@ -12,14 +12,7 @@ import type { Memory, MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
 import { runAgentLoop, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
-import {
-  ACTION_TRUTHFULNESS_RULE,
-  DEFAULT_PERSONA,
-  FORMAT_RULES,
-  GROUNDING_RULE,
-  SECURITY_RULES,
-  WHALE_TONES,
-} from "../llm/prompts";
+import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES } from "../llm/prompts";
 import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY, parseScopeKey, type Capability, type Scope } from "../scope";
@@ -58,30 +51,6 @@ const WAKE_LABELS: Record<WakeReason, string> = {
   keyword: "命中了唤醒关键词",
   random: "随机接话（没人叫你，自然地插一句即可，简短，不要调用工具）",
 };
-
-// ---------------------------------------------------------------------------
-// Tone (anti persona-collapse)
-
-/** Draws one tone hint by weight; a fresh draw for every reply, so no tone sticks. */
-export function pickWhaleTone(rand: () => number = Math.random): string {
-  const total = WHALE_TONES.reduce((n, t) => n + t.weight, 0);
-  const roll = rand() * total;
-  let acc = 0;
-  for (const tone of WHALE_TONES) {
-    acc += tone.weight;
-    if (roll < acc) return tone.text;
-  }
-  return WHALE_TONES[WHALE_TONES.length - 1]!.text;
-}
-
-/**
- * Tone line for System layer 2. Random per-reply tone dice-rolls are retired
- * (they made replies feel scripted), so this always returns `null`. It stays
- * exported for callers; an explicit `PromptInput.tone` is still honored.
- */
-export function toneFor(_persona: string, _rand: () => number = Math.random): string | null {
-  return null;
-}
 
 // ---------------------------------------------------------------------------
 // Wake decision (§7.3), independent of the platform's update shape
@@ -194,8 +163,8 @@ export interface PromptInput {
   trigger: StoredMessage;
   /** Extra trusted context appended to the final user turn (reply/moderation helpers). */
   annotations: string[];
-  /** Per-reply tone line for System layer 2, if the persona uses tones. */
-  tone?: string | null;
+  /** Compact catalog of the skills active here (name + one line each), if any. */
+  skills?: string | null;
   /** Version, chat model and capability flags for accurate self-description (never keys or URLs). */
   runtime?: PromptRuntime;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
@@ -256,7 +225,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
       "- 主人可以跨会话调度：在任何群里都能让你为任意群/频道创建或修改定时任务（job_manage 的 target 直接写会话的 scope_key、@用户名、群名或 chat_id）、用 chat_lookup 查会话列表或读主人私聊里刚转发给你的内容、查导出任何会话的聊天记录。",
     );
     env.push(
-      "- 主人让你改名、改自称或调整人设时，用 sys_persona_update 改好（加一条规则用 append），群里私聊都行；主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须调用 memory_save 并传 scope: \"global\"（规则类传 category: \"rule\"），不要误存成本群记忆或假装改了群规。",
+      "- 主人让你改名、改自称或调整人设时，用 sys_persona_update 改好（加一条偏好用 append），群里私聊都行；主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须调用 memory_save 并传 scope: \"global\"（规则类传 category: \"rule\"），不要误存成本群记忆或假装改了群规。",
     );
     if (p.scope.type !== "dm") env.push("- 在群里替主人办跨会话的事时，只回一句执行确认，不要把其他会话或私聊的内容贴出来。");
   }
@@ -268,7 +237,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
       "- 群设置联动：有人提「主动插话」「多说点话」「晚上安静点」这类模糊要求时，先用 mod_config_chat 看当前设置，再给出具体数值并直接改好。免打扰时段只暂停随机插话和冷场开话题，被 @ 或回复时照常回答。",
     );
   }
-  const layer2 = [env.join("\n"), p.tone, SECURITY_RULES].filter(Boolean).join("\n\n");
+  const layer2 = [env.join("\n"), p.skills, SECURITY_RULES].filter(Boolean).join("\n\n");
 
   const sections: string[] = [];
   sections.push(

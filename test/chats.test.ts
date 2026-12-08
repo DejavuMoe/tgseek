@@ -130,7 +130,7 @@ describe("chat_lookup (owner cross-chat)", () => {
   test("owner_dm: \"I just DMed it to you\" yields the forwarded channel's chat id", async () => {
     const w = toolWorld();
     w.say(OWNER_DM, OWNER_ID, "主人", "随便说说", 3 * 60_000);
-    w.say(OWNER_DM, BOT.id, BOT.name, "本鲸收到", 2 * 60_000);
+    w.say(OWNER_DM, BOT.id, BOT.name, "收到", 2 * 60_000);
     w.say(OWNER_DM, OWNER_ID, "主人", "[转发自频道: Dejavu Blog | chat_id=-100888 | @dejavuBlog]\n新文章", 60_000);
     const r = await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "owner_dm", count: 5 });
     expect(r.data.count).toBe(2); // the bot's own replies are left out
@@ -191,8 +191,8 @@ describe("chat history tools", () => {
     const owner = await w.call("chat_history_query", mod, { sender: "主人" });
     expect(owner.data.messages).toHaveLength(1);
     expect(owner.data.oldestStored).not.toBeNull();
-    const bot = await w.call("chat_history_query", mod, { sender: "本鲸" });
-    expect(bot.data).toMatchObject({ sender: "本鲸", totalMatches: 0 });
+    const bot = await w.call("chat_history_query", mod, { sender: "机器人" });
+    expect(bot.data).toMatchObject({ sender: "机器人", totalMatches: 0 });
     expect((await w.call("chat_history_query", mod, { since: "2026-13-40" })).content).toContain("YYYY-MM-DD");
     expect((await w.call("chat_history_query", mod, { since: "2026-12-02", until: "2026-12-01" })).content).toContain("早于");
     expect((await w.call("chat_history_query", mod, { sender: "查无此人" })).content).toContain("不认识");
@@ -238,11 +238,11 @@ describe("chat history tools", () => {
     if (!r.isError) expect(r.data.messages.map((m: { text: string }) => m.text)).toEqual(["本群的话"]);
   });
 
-  test("export labels [主人] / [本鲸] / members and goes to the current chat", async () => {
+  test("export labels [主人] / [机器人] / members and goes to the current chat", async () => {
     const w = toolWorld();
     w.say(GROUP_SCOPE, "7", "小明昵称旧", "第一行\n第二行", 3 * H);
     w.say(GROUP_SCOPE, OWNER_ID, "主人", "收到", 2 * H);
-    w.say(GROUP_SCOPE, BOT.id, BOT.name, "本鲸在", 1 * H);
+    w.say(GROUP_SCOPE, BOT.id, BOT.name, "我在", 1 * H);
     w.say(GROUP_SCOPE, "8", "老王", "太早了", 30 * H); // outside the default 24 h
     const r = await w.call("chat_history_export", w.ctxFor("7", ["chat", "mod"]), { format: "md" });
     expect(r.data).toMatchObject({ sent: true, to: "当前会话", messages: 3 });
@@ -251,7 +251,7 @@ describe("chat history tools", () => {
     expect(doc.filename).toMatch(/^chat-测试群-\d{8}-\d{4}\.md$/);
     expect(doc.content).toContain("**[小明]**"); // current display name from known_users
     expect(doc.content).toContain("**[主人]**");
-    expect(doc.content).toContain("**[本鲸]**");
+    expect(doc.content).toContain("**[机器人]**");
     expect(doc.content).toContain("第一行\n  第二行");
     expect(doc.content).not.toContain("太早了");
     expect(doc.caption).toContain("3 条");

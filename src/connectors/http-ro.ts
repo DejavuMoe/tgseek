@@ -248,6 +248,8 @@ export interface ReadOnlyHttpClientOptions {
   redact?: (text: string) => string;
   /** The proxy's own reason for a failed request. */
   explainProxyError?: (url: URL) => string | undefined;
+  /** Per-request route from the `ProxyRouter`; overrides `proxy`, `remoteDns`, `directAccess` and `explainProxyError`. */
+  route?: () => import("../web/proxy-router").EgressRoute;
 }
 
 export type ReadOnlyMethod = "GET" | "HEAD";
@@ -352,6 +354,7 @@ export class ReadOnlyHttpClient {
   readonly #directAccess: DirectAccess;
   readonly #redact: (text: string) => string;
   readonly #explainProxyError: (url: URL) => string | undefined;
+  readonly #route: ReadOnlyHttpClientOptions["route"];
 
   constructor(opts: ReadOnlyHttpClientOptions = {}) {
     this.#lookup = opts.lookup ?? systemLookup;
@@ -364,10 +367,18 @@ export class ReadOnlyHttpClient {
     this.#directAccess = opts.directAccess ?? "all";
     this.#redact = opts.redact ?? ((t) => t);
     this.#explainProxyError = opts.explainProxyError ?? (() => undefined);
+    this.#route = opts.route;
+  }
+
+  /** The route of the next request: the router's when one is wired, else the fixed options. */
+  #egress(): { proxy?: Exclude<Bun.FetchProxyOption, false>; remoteDns: boolean; directAccess: DirectAccess; explain: (url: URL) => string | undefined; unavailable: boolean } {
+    if (!this.#route) return { proxy: this.#proxy, remoteDns: this.#remoteDns, directAccess: this.#directAccess, explain: this.#explainProxyError, unavailable: false };
+    const route = this.#route();
+    return { proxy: route.proxy, remoteDns: route.remoteDns, directAccess: route.directAccess, explain: route.explainProxyError ?? (() => undefined), unavailable: route.unavailable };
   }
 
   async assertPublicDestination(url: string): Promise<void> {
-    await assertPublicUrl(new URL(url), this.#lookup, this.#isAllowedIp, !this.#remoteDns);
+    await assertPublicUrl(new URL(url), this.#lookup, this.#isAllowedIp, !this.#egress().remoteDns);
   }
 
   async getBytes(input: Pick<RequestJsonInput, "url" | "headers" | "byOwner" | "maxBytes" | "signal"> & { httpsOnly?: boolean }) {
@@ -376,7 +387,7 @@ export class ReadOnlyHttpClient {
   }
 
   get proxied(): boolean {
-    return this.#proxy !== undefined;
+    return this.#egress().proxy !== undefined;
   }
 
   /**
@@ -488,9 +499,11 @@ export class ReadOnlyHttpClient {
   }
 
   async #send<T>(req: RawRequest, raw = false): Promise<JsonResponse<T> & { bytes?: Uint8Array }> {
-    if (!this.#proxy && this.#directAccess !== "all" && !(this.#directAccess === "owner" && req.byOwner)) {
+    const egress = this.#egress();
+    if (egress.unavailable) throw new ConnectorError("出站代理已配置但当前不可用，为了不暴露服务器 IP，已暂停访问外部接口。");
+    if (!egress.proxy && egress.directAccess !== "all" && !(egress.directAccess === "owner" && req.byOwner)) {
       throw new ConnectorError(
-        this.#directAccess === "none"
+        egress.directAccess === "none"
           ? "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，已禁止直接访问外部接口。"
           : "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，只有主人的任务可以直接访问外部接口。",
       );
@@ -527,7 +540,7 @@ export class ReadOnlyHttpClient {
     let method = req.method;
     for (let hop = 0; ; hop++) {
       if (req.httpsOnly && url.protocol !== "https:") throw new ReadOnlyViolationError("HTTPS is required");
-      await assertPublicUrl(url, this.#lookup, this.#isAllowedIp, !this.#remoteDns);
+      await assertPublicUrl(url, this.#lookup, this.#isAllowedIp, !egress.remoteDns);
       let res: Response;
       try {
         res = await this.#fetchImpl(url, {
@@ -536,14 +549,14 @@ export class ReadOnlyHttpClient {
           signal: abort,
           headers,
           ...(method === "POST" && req.body !== undefined ? { body: req.body } : {}),
-          ...(this.#proxy ? { proxy: this.#proxy } : {}),
+          ...(egress.proxy ? { proxy: egress.proxy } : {}),
         });
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(`请求超时或被取消：${url.host}`);
-        const detail = redactCredential((this.#proxy ? this.#explainProxyError(url) : undefined) ?? (err as Error).message);
-        throw new ConnectorError(`${this.#proxy ? "经代理请求失败" : "请求失败"}：${detail}`);
+        const detail = redactCredential((egress.proxy ? egress.explain(url) : undefined) ?? (err as Error).message);
+        throw new ConnectorError(`${egress.proxy ? "经代理请求失败" : "请求失败"}：${detail}`);
       }
-      const bridgeError = this.#proxy ? res.headers.get(BRIDGE_ERROR_HEADER) : null;
+      const bridgeError = egress.proxy ? res.headers.get(BRIDGE_ERROR_HEADER) : null;
       if (bridgeError !== null) {
         await res.body?.cancel();
         throw new ConnectorError(`经代理请求失败：${redactCredential(decodeURIComponent(bridgeError))}`);

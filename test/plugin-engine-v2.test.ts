@@ -188,13 +188,13 @@ describe("dynamic ESM bundles and host singletons", () => {
     expect(port.deleteMessage).toBeUndefined();
 
     // Webhooks reach the instance they name.
-    const hook = await w.channelDrivers.handleWebhook("echo-b", new Request("http://localhost/hooks/echo-b", { method: "POST", body: "ping" }));
+    const hook = await w.channelDrivers.handleWebhook("echo-b", new Request("http://localhost/webhooks/channel/echo-b", { method: "POST", body: "ping" }));
     expect(await hook?.text()).toBe("hook:echo-b:ping");
-    expect(await w.channelDrivers.handleWebhook("nope", new Request("http://localhost/hooks/nope", { method: "POST" }))).toBeNull();
+    expect(await w.channelDrivers.handleWebhook("nope", new Request("http://localhost/webhooks/channel/nope", { method: "POST" }))).toBeNull();
 
     // An instance reaches its platform's hosts and nothing else; its vault consumer is `channel:<instanceId>`.
     const instance = seen.instance!;
-    expect(instance).toMatchObject({ instanceId: "echo-b", platform: "echo", proxyMode: "inherit", webhookPath: "/hooks/echo-b", config: { greeting: "hi" } });
+    expect(instance).toMatchObject({ instanceId: "echo-b", platform: "echo", proxyMode: "inherit", webhookPath: "/webhooks/channel/echo-b", wsPath: "/ws/channel/echo-b", config: { greeting: "hi" } });
     await instance.http.fetch("https://api.echo.test/send", { method: "POST" });
     expect(w.platformCalls).toEqual([{ url: "https://api.echo.test/send", method: "POST", proxy: undefined }]);
     await expect(instance.http.fetch("https://evil.test/")).rejects.toBeInstanceOf(PluginPermissionError);

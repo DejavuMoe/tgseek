@@ -82,7 +82,8 @@ describe("environment configuration", () => {
     using _db = repos.db;
     seedDefaults(repos);
     const session = repos.settings.get("guard_session_uuid");
-    expect(repos.settings.get("base_persona")).toBeTruthy();
+    // The persona needs no seed: missing layers fall back to the defaults.
+    expect(repos.settings.get("agent_persona")).toBeNull();
     expect(session).toBeTruthy();
     seedDefaults(repos);
     expect(repos.settings.get("guard_session_uuid")).toBe(session);
