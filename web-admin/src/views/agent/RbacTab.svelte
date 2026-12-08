@@ -153,7 +153,7 @@
               </td>
               {#each grantable as cap (cap)}
                 <td class="center">
-                  <Checkbox checked={row.caps.includes(cap)} disabled={busy} label={capLabel(cap) + " · " + who(row.subject)} onchange={(on) => toggle(row, cap, on)} />
+                  <Checkbox checked={row.caps.includes(cap)} disabled={busy} hideLabel label={capLabel(cap) + " · " + who(row.subject)} title={capLabel(cap) + " · " + who(row.subject)} onchange={(on) => toggle(row, cap, on)} />
                 </td>
               {/each}
               <td class="right">{#if row.caps.length}<button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
