@@ -1,10 +1,8 @@
 import { randomInt } from "node:crypto";
-import type { SendOptions, TelegramActionPort } from "../bot/action-port";
+import type { ActionPort, SendOptions } from "../channels/action-port";
 
 export interface DraftOptions extends SendOptions {
   intervalMs?: number;
-  canStop?: boolean;
-  keepOnStop?: boolean;
 }
 
 /** Owns the ephemeral preview and cancellation signal for one generation turn. */
@@ -12,14 +10,14 @@ export class DraftStreamer {
   readonly draftId = randomInt(1, 2 ** 31);
   private readonly controller = new AbortController();
   private inFlight?: Promise<void>;
-  private final?: Promise<number[]>;
+  private final?: Promise<string[]>;
   private typing?: ReturnType<typeof setInterval>;
   private lastText?: string;
   private lastSentAt = -Infinity;
 
   constructor(
-    private readonly port: Pick<TelegramActionPort, "sendDraft" | "sendTyping" | "sendHtml">,
-    private readonly chatId: number,
+    private readonly port: Pick<ActionPort, "sendDraft" | "sendTyping" | "sendHtml">,
+    private readonly scopeKey: string,
     private readonly options: DraftOptions = {},
   ) {}
 
@@ -48,28 +46,26 @@ export class DraftStreamer {
   }
 
   private async send(html: string): Promise<void> {
-    const { threadId, canStop, keepOnStop } = this.options;
+    const { threadId } = this.options;
     try {
-      if (await this.port.sendDraft(this.chatId, this.draftId, html, {
-        threadId, canStop, keepOnStop, signal: this.signal,
-      })) return;
+      if (await this.port.sendDraft(this.scopeKey, this.draftId, html, { threadId, signal: this.signal })) return;
     } catch (err) {
       if (this.signal.aborted) return;
       throw err;
     }
     if (this.signal.aborted || this.final) return;
-    this.typing = setInterval(() => void this.port.sendTyping(this.chatId, threadId), 4_500);
+    this.typing = setInterval(() => void this.port.sendTyping(this.scopeKey, threadId), 4_500);
     this.typing.unref();
-    await this.port.sendTyping(this.chatId, threadId);
+    await this.port.sendTyping(this.scopeKey, threadId);
   }
 
-  finish(finalHtml: string): Promise<number[]> {
+  finish(finalHtml: string): Promise<string[]> {
     clearInterval(this.typing);
     this.final ??= (async () => {
       // A preview completing after the final send would briefly restore the draft.
       await this.inFlight?.catch(() => {});
       if (this.signal.aborted) return [];
-      return this.port.sendHtml(this.chatId, finalHtml, this.options);
+      return this.port.sendHtml(this.scopeKey, finalHtml, this.options);
     })();
     return this.final;
   }

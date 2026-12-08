@@ -248,6 +248,8 @@ export class VerifyPool {
     private readonly sessionKey: () => string,
     private readonly log: Logger,
     private readonly capacity = POOL_CAPACITY,
+    /** False while no guard model is configured: questions then come from the local bank, without a failed call. */
+    private readonly ready: () => boolean = () => true,
   ) {}
 
   get size(): number {
@@ -262,7 +264,7 @@ export class VerifyPool {
 
   /** Non-blocking: starts the refill worker if it is not running. */
   refill(): void {
-    if (this.refilling || this.stopped) return;
+    if (this.refilling || this.stopped || !this.ready()) return;
     this.refilling = true;
     void this.refillLoop().finally(() => {
       this.refilling = false;

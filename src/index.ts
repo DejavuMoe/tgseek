@@ -1,33 +1,32 @@
-import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { TelegramActionPort, type BotIdentity } from "./bot/action-port";
-import { createBot } from "./bot/instance";
-import { AdminCache, AuthService } from "./bot/middlewares/auth";
-import { StickerService } from "./bot/stickers";
-import { VerificationService } from "./bot/verification";
-import { VerifyPool } from "./bot/verify-pool";
+import { InboundPipeline } from "./agent/inbound";
+import { AdminCache, AuthService, OwnerDirectory } from "./auth";
+import { OwnerPairing } from "./auth/pairing";
+import { announceFirstBoot, healthcheckUrl, loadMasterKeys, openStorage, probeHealth, runResetAdmin } from "./bootstrap";
+import { ActionPort } from "./channels/action-port";
 import { ChannelRegistry } from "./channels/registry";
+import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
-import { APP_REVISION, APP_VERSION, ConfigError, loadConfig, seedDefaults } from "./config";
-import { closeDatabase, openDatabase } from "./db/client";
-import { migrate } from "./db/migrations";
-import { createRepos } from "./db/repo";
+import { closeDatabase } from "./db/client";
+import { MarketplaceService } from "./declarative/marketplace";
+import { DeclarativeStore } from "./declarative/store";
 import { DigestService } from "./features/digest";
+import { VerificationService } from "./features/verify";
+import { VerifyPool } from "./features/verify-pool";
 import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
-import { DeclarativeStore } from "./declarative/store";
-import { MarketplaceService } from "./declarative/marketplace";
-import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
+import { McpManager } from "./mcp/manager";
 import { ConsolidationCoordinator } from "./memory/consolidator";
+import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import { createPluginManager, initialPluginSettings } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
-import { HEARTBEAT_FILE, HEARTBEAT_MS } from "./scheduler/runner";
-import { SecretsVault } from "./secrets";
+import { Runner } from "./scheduler/runner";
+import { KeyfileError, SecretsVault } from "./secrets";
+import { RuntimeSettings } from "./settings";
 import { createToolExecutor } from "./tools";
 import { createSecretManageTool } from "./tools/secrets";
 import type { ToolServices } from "./tools/types";
@@ -35,73 +34,64 @@ import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
 import { checkWebProxy } from "./web/proxy-check";
-import { McpManager } from "./mcp/manager";
 import { SocksBridge } from "./web/socks";
-import { createPlaybookPreview, type WebAdminDeps } from "./web-admin";
+import { AdminConfigError, createPlaybookPreview, WebAdminServer, type WebAdminDeps } from "./web-admin";
 
 const INFLIGHT_GRACE_MS = 10_000;
 
-/** `tgseek --healthcheck`: exit 0 while the heartbeat file is fresh (distroless has no shell). */
-function healthcheck(): never {
-  const dataDir = process.env.DATA_DIR || "/data";
-  try {
-    const last = Number(readFileSync(join(dataDir, HEARTBEAT_FILE), "utf8"));
-    process.exit(Date.now() - last < HEARTBEAT_MS * 3 ? 0 : 1);
-  } catch {
-    process.exit(1);
-  }
-}
-
 async function main(): Promise<void> {
   const startedAt = Date.now();
-  if (process.argv.includes("--healthcheck")) healthcheck();
-  if (process.argv.includes("--version")) {
+  const args = new Set(process.argv.slice(2));
+  if (args.has("--version")) {
     console.log(APP_REVISION ? `${APP_VERSION} (${APP_REVISION})` : APP_VERSION);
     return;
   }
 
   const config = loadConfig();
-  setLogLevel(config.logLevel);
-  registerSecret(config.botToken);
-  registerSecret(config.seed.apiKey);
-  const proxy = config.web.proxy;
-  if (proxy?.kind === "socks") registerSecret(proxy.socks.password);
-  if (proxy?.kind === "http") registerSecret(new URL(proxy.url).password);
+  // `tgseek --healthcheck`: exit 0 while the Web Admin Console answers (the image's HEALTHCHECK).
+  if (args.has("--healthcheck")) process.exit((await probeHealth(healthcheckUrl(config.adminWeb))) ? 0 : 1);
+  // `tgseek --reset-admin`: new one-time token, forced setup, every session signed out.
+  if (args.has("--reset-admin")) {
+    runResetAdmin(config);
+    return;
+  }
+
   log.info("tgseek starting", { version: APP_VERSION, revision: APP_REVISION || undefined, dataDir: config.dataDir, timeZone: config.timeZone });
 
-  // ---- storage --------------------------------------------------------------
-  mkdirSync(config.dataDir, { recursive: true });
-  const db = openDatabase(config.dbPath);
-  const schema = migrate(db);
-  const repos = createRepos(db);
-  seedDefaults(repos, config, log);
+  // ---- storage, master key, admin account -----------------------------------
+  const { db, repos, schema } = openStorage(config);
+  const settings = new RuntimeSettings(repos.settings);
+  setLogLevel(settings.logLevel);
+  const keys = loadMasterKeys(config, repos, log.child({ mod: "keyfile" }));
+  const firstBoot = announceFirstBoot(repos, config.adminWeb.port);
   log.info("database ready", {
     path: config.dbPath,
     schemaFrom: schema.from,
     schemaTo: schema.to,
-    providers: repos.providers.list().map((p) => `${p.id}(${p.protocol}${p.enabled ? "" : ", disabled"})`),
-    slots: repos.providers.listSlots().map((s) => `${s.slot}=${s.providerId}/${s.modelId}`),
-    pendingVerifications: repos.verifications.count(),
+    channels: repos.channels.count(),
+    providers: repos.providers.count(),
+    owners: repos.owners.list().length,
+    adminSetupRequired: firstBoot || repos.adminAuth.get()?.mustSetup === true,
   });
 
-  // ---- telegram -------------------------------------------------------------
-  const bot = createBot(config.botToken, config.telegramApiRoot);
-  await bot.init(); // getMe: fails fast on a bad token
-  const identity: BotIdentity = {
-    id: bot.botInfo.id,
-    name: bot.botInfo.first_name,
-    username: bot.botInfo.username ?? "",
-  };
-  if (!bot.botInfo.can_read_all_group_messages) {
-    log.warn("Group Privacy is enabled in BotFather: the bot will only see commands and mentions in groups");
+  // ---- privacy and outbound web access (§6.5) ---------------------------------
+  const owners = new OwnerDirectory(repos.owners);
+  const privacy = new PrivacyGuard({
+    isOwnerDm: (scopeKey) => owners.isOwnerDm(scopeKey),
+    log: log.child({ mod: "privacy" }),
+    detectPublicIp: settings.values.detectPublicIp,
+  });
+  for (const value of settings.values.sensitiveValues) privacy.add(value);
+  let proxy: RuntimeSettings["proxy"];
+  try {
+    proxy = settings.proxy;
+  } catch (err) {
+    // A stored proxy that no longer parses must not lock the operator out of the console that fixes it.
+    log.error("stored web proxy is invalid; web fetching is disabled until it is corrected", { err });
   }
-
-  // ---- privacy and outbound web access (§6.5) -------------------------------------
-  const privacy = new PrivacyGuard({ ownerId: config.ownerId, log: log.child({ mod: "privacy" }), detectPublicIp: config.privacy.detectPublicIp });
-  for (const value of config.privacy.sensitiveValues) {
-    if (!privacy.add(value)) log.warn("ignored a SENSITIVE_VALUES entry (shorter than 4 characters or repeated)", { length: value.length });
-  }
-  const privacyReady = privacy.start();
+  const proxyBroken = settings.values.webProxy !== null && proxy === undefined;
+  if (proxy?.kind === "socks") registerSecret(proxy.socks.password);
+  if (proxy?.kind === "http") registerSecret(new URL(proxy.url).password);
   let bridge: SocksBridge | null = null;
   if (proxy?.kind === "socks") {
     bridge = new SocksBridge({ socks: proxy.socks, log: log.child({ mod: "proxy" }) });
@@ -110,7 +100,8 @@ async function main(): Promise<void> {
   const outbound = {
     proxy: bridge ? bridge.fetchProxy : proxy?.kind === "http" ? { url: proxy.url, respectNoProxy: false } : undefined,
     remoteDns: proxy?.kind === "socks" && proxy.socks.remoteDns,
-    directAccess: config.web.directAccess,
+    // Fail closed: a configured proxy that cannot be used never turns into direct egress.
+    directAccess: proxyBroken ? ("none" as const) : settings.values.webDirectAccess,
     redact: (text: string) => privacy.hideServerDetails(text),
     explainProxyError: bridge ? (url: URL) => bridge?.explain(url) : undefined,
   };
@@ -123,73 +114,69 @@ async function main(): Promise<void> {
     ...(outbound.explainProxyError ? { explainProxyError: outbound.explainProxyError } : {}),
   });
 
-  // ---- secrets vault (§12.3.1): the key lives only in the environment ----------------
-  const secrets = new SecretsVault(repos.secrets, { encryptionKey: config.secrets.encryptionKey, privacy });
+  // ---- secrets vault: sealed with a subkey of the master key file -----------------
+  const secrets = new SecretsVault(repos.secrets, { key: keys.vault, privacy });
   const preloaded = secrets.preloadRedaction();
-  log.info("secrets vault", { configured: secrets.configured, stored: preloaded.loaded + preloaded.failed, undecryptable: preloaded.failed || undefined });
-  log.info("web access", {
-    proxy: proxy ? (proxy.kind === "socks" ? `${proxy.socks.remoteDns ? "socks5h" : "socks5"}://${proxy.socks.host}:${proxy.socks.port}` : new URL(proxy.url).host) : "none",
-    proxied: proxy ? "web_fetch_clean, web push and agent jobs" : undefined,
-    direct: "Telegram Bot API, model providers",
-    directAccess: proxy ? undefined : config.web.directAccess,
-  });
+  log.info("secrets vault", { stored: preloaded.loaded + preloaded.failed, undecryptable: preloaded.failed || undefined });
 
-  // ---- services -------------------------------------------------------------
-  const port = new TelegramActionPort(bot.api, repos, log.child({ mod: "port" }), () => identity, privacy);
+  // ---- services ---------------------------------------------------------------
+  const channels = new ChannelRegistry(log.child({ mod: "channels" }));
+  const port = new ActionPort(channels, repos, log.child({ mod: "port" }), privacy);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
   const fallback = new FallbackManager({
     repos,
     llm,
-    preferredProviderId: config.seed.providerId,
     log: log.child({ mod: "fallback" }),
     notifyOwner: async (html) => {
-      await port.sendHtml(config.ownerId, html, { record: false });
+      await Promise.allSettled(owners.dmScopes().map((scope) => port.sendHtml(scope.key, html, { record: false })));
     },
   });
   llm.onFallback = (e) => fallback.reportFallbackUsed(e);
-  const admins = new AdminCache(port, log.child({ mod: "admins" }));
-  const auth = new AuthService(repos, admins, config.ownerId);
+  const admins = new AdminCache(channels, log.child({ mod: "admins" }));
+  const auth = new AuthService(repos.acl, admins, owners);
+  const pairing = new OwnerPairing(repos.pairingCodes, repos.owners);
   const pool = new VerifyPool(
     llm,
     () => repos.settings.get("guard_session_uuid") ?? "guard",
     log.child({ mod: "verify-pool" }),
+    undefined,
+    () => llm.describeSlot("guard") !== null,
   );
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }));
-  const stickers = new StickerService(repos, port, log.child({ mod: "stickers" }));
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   executor.register(createSecretManageTool(secrets));
   const mcp = new McpManager(repos.settings, executor, {
     vault: secrets,
     proxy: outbound.proxy,
-    allowDangerousPlugins: config.allowDangerousPlugins,
+    allowDangerousPlugins: settings.values.allowDangerousPlugins,
     log: log.child({ mod: "mcp" }),
   });
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
   const consolidation = new ConsolidationCoordinator(repos, { llm, log, signal: shutdown.signal }, tasks);
-  const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), () => identity.id);
+  const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), port);
   const scheduler = new JobScheduler({
     repos,
     playbooks,
     // Resolved lazily: the runner needs `services`, which needs the scheduler.
     runner: { run: (job, opts) => jobRunner.run(job, opts) },
     port,
+    owners,
     tasks,
     timeZone: config.timeZone,
-    ownerId: config.ownerId,
     shutdown: shutdown.signal,
     log: log.child({ mod: "jobs" }),
   });
   const services: ToolServices = {
-    runtimeInfo: { startedAt, isPolling: () => bot.isRunning() },
+    runtimeInfo: { startedAt, channels: () => channels.health() },
     repos,
     port,
     llm,
     fallback,
     admins,
+    owners,
     verification,
-    stickers,
     auth,
     jobs: scheduler,
     digest,
@@ -198,7 +185,6 @@ async function main(): Promise<void> {
     tools: executor,
     secrets,
     playbooks,
-    ownerId: config.ownerId,
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
@@ -213,10 +199,9 @@ async function main(): Promise<void> {
     jobs: scheduler,
     jobExists: (id) => repos.jobs.get(id) !== null,
     timeZone: config.timeZone,
-    ownerId: config.ownerId,
+    owners,
     log: log.child({ mod: "playbooks" }),
   };
-  const playbookRunner = new PlaybookRunner(playbookRunnerDeps);
   const jobRunner = new JobRunner({
     repos,
     port,
@@ -226,67 +211,52 @@ async function main(): Promise<void> {
     services,
     digest,
     web,
-    stickers,
+    owners,
     timeZone: config.timeZone,
-    ownerId: config.ownerId,
     log: log.child({ mod: "job-runner" }),
-    playbooks: playbookRunner,
+    playbooks: new PlaybookRunner(playbookRunnerDeps),
     playbookRegistry: playbooks,
   });
-
   const rateLimiter = new ChatRateLimiter({
-    chatPerMin: config.rateLimit.chatPerMin,
-    userPerMin: config.rateLimit.userPerMin,
-    ownerId: config.ownerId,
+    limits: () => ({ chatPerMin: settings.values.rateLimitChatPerMin, userPerMin: settings.values.rateLimitUserPerMin }),
   });
-
-  // ---- kernel: core services on the root context, channels as plugins (§12.2.1) ----
-  const channels = new ChannelRegistry(log.child({ mod: "channels" }));
-  const kernel = createKernel(
-    {
-      db,
-      repos,
-      appConfig: config,
-      privacy,
-      llm,
-      fallback,
-      tools: executor,
-      channels,
-      scheduler,
-      tasks,
-      log,
-      secrets,
-      playbooks,
-      http,
-    },
-    log,
-  );
-  kernel.provide("telegram", {
-    consolidation,
-    bot,
+  const inbound = new InboundPipeline({
+    timeZone: config.timeZone,
+    repos,
     port,
-    identity,
+    llm,
     auth,
     admins,
-    verification,
-    pool,
-    stickers,
+    executor,
     services,
+    verification,
+    tasks,
     shutdown: shutdown.signal,
-    // Evaluated per turn (after startup), so `plugins` below is initialized by then.
+    log: log.child({ mod: "inbound" }),
+    actions,
+    pairing,
+    rateLimiter,
     runtime: () => ({
       version: APP_VERSION,
       model: llm.describeSlot("chat"),
       vaultConfigured: secrets.configured,
       playbookCount: playbooks.list().length,
-      webAdminEnabled: plugins.status().some((p) => p.id === "web-admin" && p.active),
+      webAdminEnabled: true,
     }),
-    rateLimiter,
-    actions,
-    onPollingError: () => void stop("polling-error", 1),
   });
+  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation });
+  settings.onChange((next) => {
+    setLogLevel(next.logLevel);
+    for (const value of next.sensitiveValues) privacy.add(value);
+  });
+
+  // ---- kernel: core services on the root context; channels arrive as plugins (§12.2.1) ----
+  const kernel = createKernel(
+    { db, repos, appConfig: config, runtimeSettings: settings, privacy, llm, fallback, tools: executor, channels, scheduler, tasks, log, secrets, playbooks, http },
+    log,
+  );
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
-  const declarative = new DeclarativeStore(config.dataDir, plugins, playbooks, repos, log, config.allowDangerousPlugins);
+  const declarative = new DeclarativeStore(config.dataDir, plugins, playbooks, repos, log, settings.values.allowDangerousPlugins);
   declarative.loadAll();
   const marketplace = new MarketplaceService(repos.settings, http, declarative);
   const webAdminDeps: WebAdminDeps = {
@@ -294,23 +264,14 @@ async function main(): Promise<void> {
     marketplace,
     consolidation,
     repos,
-    ownerId: config.ownerId,
-    telegram: port,
+    owners,
+    pairing,
+    runtimeSettings: settings,
+    port,
     actions,
     llm,
     fallback,
-    runtimeInfo: {
-      startedAt,
-      isPolling: () => bot.isRunning(),
-      heartbeatAt: async () => {
-        try {
-          const ts = Number(readFileSync(join(config.dataDir, HEARTBEAT_FILE), "utf8"));
-          return Number.isFinite(ts) ? ts : null;
-        } catch {
-          return null;
-        }
-      },
-    },
+    runtimeInfo: { startedAt, channels: () => channels.health() },
     plugins,
     onPluginConfigChange: (id, enabled, cfg) => {
       repos.plugins.upsert(id, enabled, cfg);
@@ -322,19 +283,22 @@ async function main(): Promise<void> {
     secrets,
     mcp,
   };
-  kernel.provide("webAdminDeps", webAdminDeps);
+  const webAdmin = new WebAdminServer(config.adminWeb, webAdminDeps, { adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, keys });
 
-  // ---- lifecycle (PID 1 in distroless: handle signals ourselves) ------------
+  // ---- lifecycle (PID 1 in the container: handle signals ourselves) -------------------
   let stopping = false;
   const stop = async (signal: string, exitCode = 0): Promise<void> => {
     if (stopping) return;
     stopping = true;
     const started = performance.now();
     log.info("shutdown requested", { signal, inflight: tasks.size });
-    // Plugins go first: polling stops, the runner halts and the update pipeline detaches (LIFO).
-    const polling = plugins.disposeAll();
+    const listener = webAdmin.stop();
+    // Channels first: no new events arrive while the rest winds down.
+    const stopped = channels.stopAll();
+    const disposed = plugins.disposeAll();
     mcp.close();
     scheduler.stop();
+    runner.stop();
     fallback.stop();
     privacy.stop();
     pool.stop();
@@ -343,7 +307,7 @@ async function main(): Promise<void> {
       log.warn("in-flight work did not finish in time; aborting it", { remaining: tasks.size });
       shutdown.abort(new Error("shutdown"));
     }
-    await Promise.race([polling, Bun.sleep(3_000)]);
+    await Promise.race([Promise.allSettled([listener, stopped, disposed]), Bun.sleep(3_000)]);
     await bridge?.stop();
     try {
       closeDatabase(db);
@@ -355,9 +319,19 @@ async function main(): Promise<void> {
   };
   process.on("SIGTERM", () => void stop("SIGTERM"));
   process.on("SIGINT", () => void stop("SIGINT"));
-  void mcp.start();
   process.on("unhandledRejection", (reason) => log.error("unhandled promise rejection", { err: reason }));
 
+  // The console comes up before anything that needs the network: with no channel
+  // and no model provider configured it is the only way to configure either.
+  webAdmin.start();
+  log.info("web admin listening", { bind: config.adminWeb.bind, port: webAdmin.port, setupRequired: webAdmin.auth.setupRequired });
+
+  const privacyReady = privacy.start();
+  log.info("web access", {
+    proxy: proxy ? (proxy.kind === "socks" ? `${proxy.socks.remoteDns ? "socks5h" : "socks5"}://${proxy.socks.host}:${proxy.socks.port}` : new URL(proxy.url).host) : "none",
+    directAccess: proxy ? undefined : outbound.directAccess,
+  });
+  void mcp.start();
   fallback.start(); // first discovery shortly after start, then daily
   if (proxy) {
     void privacyReady.then(() =>
@@ -368,26 +342,28 @@ async function main(): Promise<void> {
       }),
     );
   }
-  tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
-  try {
-    const savedPlugins = new Map(repos.plugins.list().map((p) => [p.pluginId, p]));
-    const definitions = plugins.definitions().sort((a, b) => Number(b.source === "declarative") - Number(a.source === "declarative"));
-    for (const def of definitions) {
-      const saved = initialPluginSettings(def, savedPlugins);
-      const enabled = def.id === "web-admin" ? config.adminWeb.enabled && (savedPlugins.get(def.id)?.enabled ?? true) : saved.enabled;
-      if (!enabled) continue;
-      if (def.kind === "extension" || def.templateIds) await plugins.enable(def.id, saved.config).catch(() => undefined);
-      else await plugins.enable(def.id, saved.config);
-    }
-    scheduler.start();
-  } catch {
-    // Already logged by the plugin manager ("polling stopped with an error" / "plugin failed to start").
-    await stop("polling-error", 1);
+
+  // Events of every channel instance (present or added later by a plugin) enter the same pipeline.
+  await channels.startAll(inbound.handle);
+  const savedPlugins = new Map(repos.plugins.list().map((p) => [p.id, p]));
+  const definitions = plugins.definitions().sort((a, b) => Number(b.source === "declarative") - Number(a.source === "declarative"));
+  for (const def of definitions) {
+    const saved = initialPluginSettings(def, savedPlugins);
+    if (!saved.enabled) continue;
+    // One broken plugin must not keep the console, or the other plugins, from starting.
+    await plugins.enable(def.id, saved.config).catch(() => undefined);
   }
+  scheduler.start();
+  runner.start();
+  log.info("tgseek ready", {
+    channels: channels.size,
+    providers: repos.providers.count(),
+    ms: Date.now() - startedAt,
+  });
 }
 
 main().catch((err) => {
-  if (err instanceof ConfigError) log.error(err.message);
+  if (err instanceof ConfigError || err instanceof KeyfileError || err instanceof AdminConfigError) log.error(err.message);
   else log.error("fatal startup error", { err });
   process.exit(1);
 });

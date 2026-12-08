@@ -1,4 +1,4 @@
-import { escapeHtml, escapeTextKeepingEntities, htmlToPlain, sanitizeHtml } from "../bot/format";
+import { escapeHtml, escapeTextKeepingEntities, htmlToPlain, sanitizeHtml } from "./html";
 import { parseInline, parseMarkdown, type InlineNode, type MarkdownBlock, type MarkdownDocument } from "./markdown-ast";
 import { renderTable, type TableOptions, type TableRender } from "./table";
 
@@ -22,7 +22,7 @@ function renderInline(nodes: InlineNode[]): string {
   }).join("");
 }
 
-export function renderTelegramHtml(document: MarkdownDocument, options: TableOptions = {}): TableRender {
+export function renderRichHtml(document: MarkdownDocument, options: TableOptions = {}): TableRender {
   const attachments: string[] = [];
   function renderBlocks(blocks: MarkdownBlock[], inQuote = false): string {
     return blocks.map((block) => {
@@ -56,8 +56,8 @@ export function renderTelegramHtml(document: MarkdownDocument, options: TableOpt
   return attachments.length ? { html, suggestedMarkdownAttachment: attachments.join("\n\n") } : { html };
 }
 
-export function compileTelegramMarkdown(source: string, options?: TableOptions): TableRender {
-  return renderTelegramHtml(parseMarkdown(source), options);
+export function compileMarkdown(source: string, options?: TableOptions): TableRender {
+  return renderRichHtml(parseMarkdown(source), options);
 }
 
 export function renderMarkdown(document: MarkdownDocument): string {
@@ -65,5 +65,5 @@ export function renderMarkdown(document: MarkdownDocument): string {
 }
 
 export function renderPlainText(document: MarkdownDocument): string {
-  return htmlToPlain(renderTelegramHtml(document).html);
+  return htmlToPlain(renderRichHtml(document).html);
 }

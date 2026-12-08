@@ -1,4 +1,4 @@
-import { MAX_IMAGES_PER_TURN } from "../bot/media";
+import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
 import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName } from "./types";
 

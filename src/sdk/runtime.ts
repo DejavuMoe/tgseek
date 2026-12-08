@@ -170,7 +170,7 @@ function createPluginApi(ctx: Context, plugin: AnyExtensionPlugin, config: unkno
             let token: string | undefined;
             if (secretName) {
               if (!run.byOwner) throw new PluginToolError("Only the owner may bind credentials");
-              if (!run.vault?.configured) throw new PluginToolError("Missing SECRET_ENCRYPTION_KEY");
+              if (!run.vault?.configured) throw new PluginToolError("Secrets vault is unavailable");
               token = run.vault.resolveForPlugin(secretName, pluginId, { url: base, header: "authorization" }).value;
             }
             return {
@@ -258,7 +258,7 @@ function toToolSpec(
       const controller = new AbortController();
       const ctx: ExtensionToolContext = {
         caller: { id: t.caller.id, name: t.caller.displayName, isOwner: t.caller.isOwner, capabilities: [...t.caller.caps] },
-        chat: { scopeKey: t.scope.key, type: t.scope.type, chatId: t.scope.chatId, title: t.chatTitle },
+        chat: { scopeKey: t.scope.key, type: t.scope.type, instanceId: t.scope.instanceId, chatId: t.scope.chatId, title: t.chatTitle },
         isOwnerDm: t.isOwnerDm,
         ...(plugin.risk === "dangerous" && !t.job && t.isOwnerDm && t.caller.isOwner &&
           t.caller.caps.has("system") ? { runtimeInfo: { operation: "shell.runtime-info" as const,

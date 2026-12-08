@@ -7,13 +7,14 @@ import { expandV6, isPublicIPv6 } from "./web/ssrf";
 /**
  * Keeps the server's own details out of public chats (§6.5). Values come from
  * the server's network interfaces, its public egress addresses (asked from
- * Cloudflare's trace endpoint, bypassing any proxy) and `SENSITIVE_VALUES`.
+ * Cloudflare's trace endpoint, bypassing any proxy) and the sensitive values
+ * the admin configured.
  *
  * - Tool results and fetched pages are scrubbed before the model sees them,
  *   so the model normally never learns the values at all.
- * - Every message to a chat other than the owner's private chat is scrubbed
+ * - Every message to a chat other than an owner's direct chat is scrubbed
  *   again in the send gateway, whatever produced it.
- * - Registered secrets (bot token, API keys) and credential-shaped strings are
+ * - Registered secrets (channel tokens, API keys) and credential-shaped strings are
  *   masked everywhere, the owner's chat included.
  *
  * IPv4 addresses also match common obfuscations (`1[.]2[.]3[.]4`, `1。2。3。4`);
@@ -39,7 +40,8 @@ function v4Key(parts: string[]): string | null {
 }
 
 export interface PrivacyGuardOptions {
-  ownerId: number;
+  /** True when the scope key is the direct chat of an owner identity. */
+  isOwnerDm: (scopeKey: string) => boolean;
   log: Logger;
   /** Ask Cloudflare for the server's public IPv4 / IPv6 at start and every 6 hours. */
   detectPublicIp?: boolean;
@@ -136,7 +138,7 @@ export class PrivacyGuard {
     const detect = () =>
       this.detectPublicIps().then((ips) => {
         if (ips.length) this.opts.log.info("public egress addresses registered", { count: ips.length, protectedValues: this.size });
-        else this.opts.log.warn("could not detect the server's public IP; set SENSITIVE_VALUES to protect it");
+        else this.opts.log.warn("could not detect the server's public IP; add it to the sensitive values in the Web Admin Console to protect it");
       });
     this.timer = setInterval(() => void detect(), DETECT_INTERVAL_MS);
     return detect();
@@ -172,9 +174,9 @@ export class PrivacyGuard {
     return hit ? `${token.slice(0, lead)}${HIDDEN}${token.slice(trail)}` : token;
   }
 
-  /** For a message to `chatId`: only the owner's private chat may see the server's details. */
-  forChat(chatId: number, text: string): string {
-    return chatId === this.opts.ownerId ? maskSecrets(text, HIDDEN) : this.hideServerDetails(text);
+  /** For a message to a conversation: only an owner's direct chat may see the server's details. */
+  forChat(scopeKey: string, text: string): string {
+    return this.opts.isOwnerDm(scopeKey) ? maskSecrets(text, HIDDEN) : this.hideServerDetails(text);
   }
 
   /** For a tool result handed to the model. */

@@ -1,13 +1,12 @@
 /**
  * Platform-agnostic conversation core (§12.2.1): wake decision, per-scope turn
  * scheduling (serial queue + global concurrency bound + optional rate limit),
- * prompt assembly and the agent-loop turn itself. Channel adapters
- * (`src/bot/handlers/chat.ts` for Telegram) only translate platform updates
- * into these inputs and deliver the reply.
+ * prompt assembly and the agent-loop turn itself. The inbound pipeline
+ * (`src/agent/inbound.ts`) feeds it normalized channel events and delivers the
+ * reply through the action port.
  */
 import { createHash } from "node:crypto";
-import type { BotIdentity } from "../bot/action-port";
-import { extractWhaleStickers } from "../bot/format";
+import type { ChannelIdentity } from "../channels/types";
 import type { Repos } from "../db/repo";
 import type { Memory, MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
@@ -23,7 +22,7 @@ import {
 } from "../llm/prompts";
 import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import type { Logger } from "../logger";
-import type { Capability, Scope } from "../scope";
+import { GLOBAL_SCOPE_KEY, parseScopeKey, type Capability, type Scope } from "../scope";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { KeyedSerialQueue, Semaphore, type TaskTracker } from "../util/tasks";
 import { formatLocal, inQuietHours, localDate, localParts } from "../util/time";
@@ -35,7 +34,7 @@ export const PINNED_MEMORIES = 5;
 /** Owner-wide pinned rules injected into every chat (matches the tool-side cap). */
 export const GLOBAL_PINNED_MEMORIES = 10;
 /** Memory scope key of the owner's global rules. */
-export const GLOBAL_MEMORY_SCOPE = "global";
+export const GLOBAL_MEMORY_SCOPE = GLOBAL_SCOPE_KEY;
 /** Global bound on concurrently running turns across every chat and caller. */
 export const MAX_CONCURRENT_TURNS = 8;
 /** Depth (running + waiting) of one turn lane (see `turnQueueKey`); further turns are dropped. */
@@ -88,7 +87,7 @@ export function toneFor(_persona: string, _rand: () => number = Math.random): st
 // Wake decision (§7.3), independent of the platform's update shape
 
 export interface WakeSignals {
-  /** `private` / `group` / `supergroup` (anything else never wakes). */
+  /** `private` / `group` (channels never wake). */
   chatType: string;
   /** The message explicitly addresses the bot (@handle, text mention, platform mention). */
   mentioned: boolean;
@@ -104,7 +103,7 @@ export function decideWake(
   opts: { now: number; timeZone: string; lastRandomAt: number; rand?: () => number },
 ): WakeReason | null {
   if (s.chatType === "private") return "dm";
-  if (s.chatType !== "group" && s.chatType !== "supergroup") return null;
+  if (s.chatType !== "group") return null;
   if (s.mentioned) return "mention";
   if (s.repliedToBot) return "reply";
   const text = s.text.toLowerCase();
@@ -143,10 +142,10 @@ export function compactTime(ms: number, timeZone: string, now: number): string {
  * local time (`14:20 [msg_id=…]`), so the model can tell old talk from new.
  */
 export function formatHistoryLine(m: StoredMessage, opts?: { timeZone?: string; now?: number }): string {
-  const who = `${m.senderName || "匿名"}(tg_id:${m.senderId ?? "匿名"})`;
-  const reply = m.replyToMsgId ? ` 回复 msg_id=${m.replyToMsgId}` : "";
+  const who = `${m.senderName || "匿名"}(user_id:${m.senderId ?? "匿名"})`;
+  const reply = m.replyToId ? ` 回复 msg_id=${m.replyToId}` : "";
   const time = opts?.timeZone ? `${compactTime(m.createdAt, opts.timeZone, opts.now ?? Date.now())} ` : "";
-  return `${time}[msg_id=${m.msgId} | ${who}${reply}]: ${indentBody(m.content)}`;
+  return `${time}[msg_id=${m.messageId} | ${who}${reply}]: ${indentBody(m.content)}`;
 }
 
 /** Consecutive history messages at least this far apart get a separator line. */
@@ -167,7 +166,7 @@ export function gapMarker(gapMs: number): string {
 export interface PromptRuntime {
   version: string;
   model: string | null;
-  /** `SECRET_ENCRYPTION_KEY` is set, so the Secrets Vault can store credentials. */
+  /** The master key file is loaded, so the Secrets Vault can store credentials. */
   vaultConfigured?: boolean;
   /** Number of registered Playbooks (built-in + extension). */
   playbookCount?: number;
@@ -181,8 +180,8 @@ export interface PromptInput {
   timeZone: string;
   scope: Scope;
   chatTitle: string;
-  me: BotIdentity;
-  caller: { id: number | null; name: string; username?: string; isOwner: boolean; isAdmin: boolean };
+  me: ChannelIdentity;
+  caller: { id: string | null; name: string; username?: string; isOwner: boolean; isAdmin: boolean };
   caps: ReadonlySet<Capability>;
   wake: WakeReason;
   isOwnerDm: boolean;
@@ -199,8 +198,6 @@ export interface PromptInput {
   tone?: string | null;
   /** Version, chat model and capability flags for accurate self-description (never keys or URLs). */
   runtime?: PromptRuntime;
-  /** Sticker index block for System layer 2; omitted when unavailable or cooling down. */
-  stickers?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
 }
@@ -213,7 +210,7 @@ function ownerCapabilityLine(rt: PromptRuntime | undefined): string | null {
     parts.push(
       rt.vaultConfigured
         ? "密钥保险库已就绪（sys_secret_manage 可加密保存凭据，只写不读）"
-        : "密钥保险库未启用（需要先在 .env 里配置 SECRET_ENCRYPTION_KEY 并重启）",
+        : "密钥保险库未就绪（主密钥文件未加载，请检查数据目录）",
     );
   }
   if (rt.playbookCount !== undefined) {
@@ -235,7 +232,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     "【运行环境】",
     `- 现在：${formatLocal(p.now, p.timeZone, true)}（${p.timeZone}）`,
     `- 所在位置：${where}（chat_id: ${p.scope.chatId}）`,
-    `- 你自己：${p.me.name}（@${p.me.username}，tg_id: ${p.me.id}）`,
+    `- 你自己：${p.me.name}（${p.me.username ? `@${p.me.username}，` : ""}user_id: ${p.me.id}）`,
   ];
   if (p.runtime) {
     env.push(
@@ -243,20 +240,20 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     );
   }
   env.push(
-    `- 当前发言者：${p.caller.name}（tg_id: ${p.caller.id ?? "匿名管理员"}${p.caller.username ? `，@${p.caller.username}` : ""}）${callerRoles.length ? `，身份：${callerRoles.join("、")}` : ""}`,
+    `- 当前发言者：${p.caller.name}（user_id: ${p.caller.id ?? "匿名管理员"}${p.caller.username ? `，@${p.caller.username}` : ""}）${callerRoles.length ? `，身份：${callerRoles.join("、")}` : ""}`,
     `- 发言者在这里能让你做的事：${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join("、") || "无"}`,
     `- 本次被唤醒的原因：${WAKE_LABELS[p.wake]}`,
     GROUNDING_RULE,
     ACTION_TRUTHFULNESS_RULE,
   );
   if (p.isOwnerDm) {
-    env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设、本鲸贴纸，并跨群只读巡检。");
+    env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设，并跨群只读巡检。");
     const capability = ownerCapabilityLine(p.runtime);
     if (capability) env.push(capability);
   }
   if (p.caller.isOwner) {
     env.push(
-      "- 主人可以跨会话调度：在任何群里都能让你为任意群/频道创建或修改定时任务（job_manage 的 target 直接写 @用户名、t.me 链接、群名或 chat_id）、用 chat_lookup 查会话列表或读主人私聊里刚转发给你的内容、查导出任何会话的聊天记录。",
+      "- 主人可以跨会话调度：在任何群里都能让你为任意群/频道创建或修改定时任务（job_manage 的 target 直接写会话的 scope_key、@用户名、群名或 chat_id）、用 chat_lookup 查会话列表或读主人私聊里刚转发给你的内容、查导出任何会话的聊天记录。",
     );
     env.push(
       "- 主人让你改名、改自称或调整人设时，用 sys_persona_update 改好（加一条规则用 append），群里私聊都行；主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须调用 memory_save 并传 scope: \"global\"（规则类传 category: \"rule\"），不要误存成本群记忆或假装改了群规。",
@@ -271,7 +268,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
       "- 群设置联动：有人提「主动插话」「多说点话」「晚上安静点」这类模糊要求时，先用 mod_config_chat 看当前设置，再给出具体数值并直接改好。免打扰时段只暂停随机插话和冷场开话题，被 @ 或回复时照常回答。",
     );
   }
-  const layer2 = [env.join("\n"), p.tone, p.stickers, SECURITY_RULES].filter(Boolean).join("\n\n");
+  const layer2 = [env.join("\n"), p.tone, SECURITY_RULES].filter(Boolean).join("\n\n");
 
   const sections: string[] = [];
   sections.push(
@@ -292,7 +289,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     p.persona.trim() || DEFAULT_PERSONA,
     p.globalMemories?.length
       ? [
-          "【全局约定与说话准则】（主人设定的跨会话通用规则，优先于下面的格式与贴纸要求，所有群和私聊都遵守）",
+          "【全局约定与说话准则】（主人设定的跨会话通用规则，优先于下面的格式要求，所有群和私聊都遵守）",
           ...p.globalMemories,
         ].join("\n")
       : null,
@@ -307,7 +304,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     { role: "system", content: memoryBlock },
   ];
 
-  const history = p.history.some((m) => m.msgId === p.trigger.msgId) ? p.history : [...p.history, p.trigger];
+  const history = p.history.some((m) => m.messageId === p.trigger.messageId) ? p.history : [...p.history, p.trigger];
   let pending: string[] = [];
   const flushUser = () => {
     if (pending.length) messages.push({ role: "user", content: pending.join("\n") });
@@ -325,7 +322,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
       pending.push(formatHistoryLine(m, lineOpts));
     }
   }
-  const tail = [`[请回复 msg_id=${p.trigger.msgId} 这条消息]`, ...p.annotations].join("\n");
+  const tail = [`[请回复 msg_id=${p.trigger.messageId} 这条消息]`, ...p.annotations].join("\n");
   pending.push(`\n${tail}`);
   if (p.images?.length) {
     const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...p.images];
@@ -345,18 +342,25 @@ const CATEGORY_LABELS: Record<Exclude<MemoryCategory, "fact">, string> = {
   event: "事件",
 };
 
-/** One memory as a prompt line: `#12 [置顶规则] [关于 张三(tg_id:1)] 事实（有效至 12-31）`. */
-export function formatMemoryLine(repos: Repos, m: Memory, timeZone?: string): string {
+/** Display name of a user of the channel instance a scope belongs to, if the user has been seen. */
+function knownDisplayName(repos: Pick<Repos, "acl" | "channels">, scopeKey: string, userId: string): string | null {
+  const instanceId = parseScopeKey(scopeKey)?.instanceId;
+  const platform = instanceId ? repos.channels.platformOf(instanceId) : null;
+  return platform ? repos.acl.getUser(platform, userId)?.displayName ?? null : null;
+}
+
+/** One memory as a prompt line: `#12 [置顶规则] [关于 张三(user_id:1)] 事实（有效至 12-31）`. */
+export function formatMemoryLine(repos: Pick<Repos, "acl" | "channels">, m: Memory, timeZone?: string): string {
   const tags: string[] = [];
   if (m.pinned) tags.push(m.category === "rule" ? "[置顶规则]" : "[置顶]");
   if (m.category !== "fact" && !(m.pinned && m.category === "rule")) tags.push(`[${CATEGORY_LABELS[m.category]}]`);
-  if (m.targetUserId) tags.push(`[关于 ${repos.acl.getUser(m.targetUserId)?.displayName ?? "成员"}(tg_id:${m.targetUserId})]`);
+  if (m.targetUserId) tags.push(`[关于 ${knownDisplayName(repos, m.scopeKey, m.targetUserId) ?? "成员"}(user_id:${m.targetUserId})]`);
   const until = m.expiresAt && timeZone ? `（有效至 ${formatLocal(m.expiresAt, timeZone).slice(5, 10)}）` : "";
   return `#${m.id} ${tags.length ? `${tags.join(" ")} ` : ""}${m.fact}${until}`;
 }
 
 /** Pinned memories first, then the caller's profile, then memories related to the message; each once. */
-export function memoryLines(repos: Repos, scope: Scope, text: string, callerId: number | null, timeZone?: string): string[] {
+export function memoryLines(repos: Repos, scope: Scope, text: string, callerId: string | null, timeZone?: string): string[] {
   const pinned = repos.memories.listPinned(scope.key, PINNED_MEMORIES);
   const related = repos.memories.related(scope.key, text, RELATED_MEMORIES);
   const profile = callerId ? repos.memories.forUser(scope.key, callerId, PROFILE_MEMORIES) : [];
@@ -401,9 +405,9 @@ export type SubmitResult = "accepted" | "shutdown";
  *   lane (`MAX_QUEUED_PER_CHAT`) only drops their own excess turns. Anonymous
  *   admins (`callerId` null) share one lane per topic.
  */
-export function turnQueueKey(scope: Scope, callerId: number | null, threadId?: number): string {
-  if (scope.type === "dm") return `dm:${scope.chatId}`;
-  return `${scope.type}:${scope.chatId}:t:${threadId ?? 0}:u:${callerId ?? "anon"}`;
+export function turnQueueKey(scope: Scope, callerId: string | null, threadId?: string): string {
+  if (scope.type === "dm") return scope.key;
+  return `${scope.key}:t:${threadId ?? ""}:u:${callerId ?? "anon"}`;
 }
 
 /**
@@ -411,12 +415,12 @@ export function turnQueueKey(scope: Scope, callerId: number | null, threadId?: n
  * DMs keep the chat's base session unchanged. Group turns append a short
  * opaque hash of (topic, caller), so concurrent callers in one group never
  * share an upstream session, one caller's repeated turns keep cache affinity,
- * and raw Telegram user ids are never sent upstream. The suffix is hex, so it
+ * and raw platform user ids are never sent upstream. The suffix is hex, so it
  * survives `sessionHeaderValue` (alphanumerics only) unchanged.
  */
-export function turnSessionKey(baseSessionUuid: string, scope: Scope, callerId: number | null, threadId?: number): string {
+export function turnSessionKey(baseSessionUuid: string, scope: Scope, callerId: string | null, threadId?: string): string {
   if (scope.type === "dm") return baseSessionUuid;
-  const digest = createHash("sha256").update(`${baseSessionUuid}:${threadId ?? 0}:${callerId ?? "anon"}`).digest("hex");
+  const digest = createHash("sha256").update(`${baseSessionUuid}:${threadId ?? ""}:${callerId ?? "anon"}`).digest("hex");
   return `${baseSessionUuid}-${digest.slice(0, 12)}`;
 }
 
@@ -438,9 +442,12 @@ export class TurnScheduler {
     this.rateLimiter = opts.rateLimiter ?? null;
   }
 
-  /** Charges the rate limiter (if any) for one turn; owner traffic is exempt inside the limiter. */
-  admit(chatId: number, userId: number | null): { allowed: boolean; retryAfterMs: number } {
-    return this.rateLimiter ? this.rateLimiter.check(chatId, userId) : { allowed: true, retryAfterMs: 0 };
+  /**
+   * Charges the rate limiter (if any) for one turn. `chatKey` is the scope
+   * key, `userKey` is `<instanceId>:<userId>`; owners pass `exempt`.
+   */
+  admit(chatKey: string, userKey: string | null, exempt = false): { allowed: boolean; retryAfterMs: number } {
+    return this.rateLimiter ? this.rateLimiter.check(chatKey, userKey, exempt) : { allowed: true, retryAfterMs: 0 };
   }
 
   /** Turns currently holding a concurrency slot. */
@@ -509,17 +516,15 @@ export interface ConversationTurnInput {
 }
 
 export interface ConversationTurnOutcome {
-  /** Text to send (sticker tags stripped); empty when there is nothing to say. */
+  /** Text to send; empty when there is nothing to say. */
   reply: string;
-  /** Whale sticker ids referenced by the reply, to send after the text. */
-  stickerIds: string[];
   result: AgentLoopResult;
 }
 
 /**
- * Runs one model turn through the agent loop on the `chat` slot. Sticker tags
- * are always stripped; a silent turn that used tools gets a short status line.
- * Throws when the model is unavailable, so the adapter decides how to report it.
+ * Runs one model turn through the agent loop on the `chat` slot. A silent
+ * turn that used tools gets a short status line. Throws when the model is
+ * unavailable, so the caller decides how to report it.
  */
 export async function runConversationTurn(deps: ConversationTurnDeps, input: ConversationTurnInput): Promise<ConversationTurnOutcome> {
   const timeout = AbortSignal.timeout(input.timeoutMs ?? TURN_TIMEOUT_MS);
@@ -531,8 +536,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     log: deps.log,
   });
-  const { text: cleaned, ids: stickerIds } = extractWhaleStickers(result.text);
-  let reply = cleaned.trim();
+  let reply = result.text.trim();
   if (!reply && result.toolRuns.length > 0) reply = result.toolRuns.some((r) => r.isError) ? "⚠️ 部分操作未成功。" : "✅ 已处理。";
-  return { reply, stickerIds, result };
+  return { reply, result };
 }

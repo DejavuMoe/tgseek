@@ -1,7 +1,7 @@
 import type { Db } from "../client";
 
 /**
- * Key/value rows of extension plugins (`plugin_kv`, v11). `scopeKey` is `""`
+ * Key/value rows of extension plugins (`plugin_kv`). `scopeKey` is `""`
  * for plugin-wide data and the trusted chat scope key for tool data; the SDK
  * chooses it, never plugin code. Values are stored as JSON text.
  */

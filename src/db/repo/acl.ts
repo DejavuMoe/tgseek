@@ -1,23 +1,30 @@
 import type { Db } from "../client";
-import { GRANTABLE_CAPABILITIES, scopeForChatType, parseCapabilities, type GrantableCapability, type RoleSubject } from "../../scope";
+import { GRANTABLE_CAPABILITIES, parseCapabilities, type GrantableCapability } from "../../scope";
 
 export type SubjectType = "user" | "role";
 
 export interface AclRule {
   scopeKey: string;
   subjectType: SubjectType;
+  /**
+   * `user`: the platform user id inside a conversation scope, or
+   * `<instanceId>:<userId>` in the `global` scope. `role`: `chat_admin` or `everyone`.
+   */
   subjectId: string;
   capabilities: GrantableCapability[];
-  grantedBy: number;
+  /** Platform user id of the granter, or `ADMIN_ACTOR` for the Web Admin Console. */
+  grantedBy: string;
   createdAt: number;
 }
 
 export interface KnownUser {
-  tgId: number;
+  platform: string;
+  userId: string;
   username: string | null;
   displayName: string;
   isBot: boolean;
-  lastSeenChatId: number | null;
+  /** Scope key of the conversation the user was last seen in. */
+  lastSeenScope: string | null;
   updatedAt: number;
 }
 
@@ -26,16 +33,17 @@ interface AclRow {
   subject_type: string;
   subject_id: string;
   capabilities_json: string;
-  granted_by: number;
+  granted_by: string;
   created_at: number;
 }
 
 interface KnownUserRow {
-  tg_id: number;
+  platform: string;
+  user_id: string;
   username: string | null;
   display_name: string;
   is_bot: number;
-  last_seen_chat_id: number | null;
+  last_seen_scope: string | null;
   updated_at: number;
 }
 
@@ -52,11 +60,12 @@ function toRule(row: AclRow): AclRule {
 
 function toKnownUser(row: KnownUserRow): KnownUser {
   return {
-    tgId: row.tg_id,
+    platform: row.platform,
+    userId: row.user_id,
     username: row.username,
     displayName: row.display_name,
     isBot: row.is_bot === 1,
-    lastSeenChatId: row.last_seen_chat_id,
+    lastSeenScope: row.last_seen_scope,
     updatedAt: row.updated_at,
   };
 }
@@ -90,19 +99,26 @@ export class AclRepo {
     subjectType: SubjectType,
     subjectId: string,
     capabilities: readonly GrantableCapability[],
-    grantedBy: number,
+    grantedBy: string,
   ): AclRule {
     const existing = this.getRule(scopeKey, subjectType, subjectId);
     const merged = [...new Set([...(existing?.capabilities ?? []), ...capabilities])].sort();
     return this.writeRule(scopeKey, subjectType, subjectId, merged, grantedBy);
   }
 
-  setRule(scopeKey: string, subject: number | RoleSubject, capabilities: readonly GrantableCapability[], grantedBy: number): AclRule {
-    return this.writeRule(scopeKey, typeof subject === "number" ? "user" : "role", String(subject), [...new Set(capabilities)], grantedBy);
+  /** Replaces the subject's capabilities. */
+  setRule(
+    scopeKey: string,
+    subjectType: SubjectType,
+    subjectId: string,
+    capabilities: readonly GrantableCapability[],
+    grantedBy: string,
+  ): AclRule {
+    return this.writeRule(scopeKey, subjectType, subjectId, [...new Set(capabilities)], grantedBy);
   }
 
-  private writeRule(scopeKey: string, subjectType: SubjectType, subjectId: string, capabilities: readonly GrantableCapability[], grantedBy: number) {
-    if (!capabilities.every(c => GRANTABLE_CAPABILITIES.includes(c))) throw new Error("Capability cannot be granted");
+  private writeRule(scopeKey: string, subjectType: SubjectType, subjectId: string, capabilities: readonly GrantableCapability[], grantedBy: string) {
+    if (!capabilities.every((c) => GRANTABLE_CAPABILITIES.includes(c))) throw new Error("Capability cannot be granted");
     const saved = this.db
       .query<AclRow, Record<string, string | number>>(
         `INSERT INTO acl_rules (scope_key, subject_type, subject_id, capabilities_json, granted_by, created_at)
@@ -173,76 +189,81 @@ export class AclRepo {
   // ---- known_users ---------------------------------------------------------
 
   upsertUser(u: {
-    tgId: number;
+    platform: string;
+    userId: string;
     username?: string | null;
     displayName: string;
     isBot: boolean;
-    lastSeenChatId?: number | null;
+    lastSeenScope?: string | null;
   }): void {
     this.db
       .query(
-        `INSERT INTO known_users (tg_id, username, display_name, is_bot, last_seen_chat_id, updated_at)
-         VALUES ($tg_id, $username, $display_name, $is_bot, $last_seen_chat_id, $now)
-         ON CONFLICT(tg_id) DO UPDATE SET
+        `INSERT INTO known_users (platform, user_id, username, display_name, is_bot, last_seen_scope, updated_at)
+         VALUES ($platform, $user_id, $username, $display_name, $is_bot, $last_seen_scope, $now)
+         ON CONFLICT(platform, user_id) DO UPDATE SET
            username = excluded.username,
            display_name = excluded.display_name,
            is_bot = excluded.is_bot,
-           last_seen_chat_id = COALESCE(excluded.last_seen_chat_id, known_users.last_seen_chat_id),
+           last_seen_scope = COALESCE(excluded.last_seen_scope, known_users.last_seen_scope),
            updated_at = excluded.updated_at`,
       )
       .run({
-        tg_id: u.tgId,
+        platform: u.platform,
+        user_id: u.userId,
         username: u.username ? normalizeUsername(u.username) : null,
         display_name: u.displayName,
         is_bot: u.isBot ? 1 : 0,
-        last_seen_chat_id: u.lastSeenChatId ?? null,
+        last_seen_scope: u.lastSeenScope ?? null,
         now: Date.now(),
       });
   }
 
-  directory(directory: "users" | "chats", query: string, limit: number, offset: number) {
-    const users = directory === "users";
-    const from = users ? "known_users" : "chat_configs";
-    const id = users ? "tg_id" : "chat_id";
-    const label = users ? "display_name" : "title";
-    const fields = users ? "tg_id AS tgId, display_name AS displayName, username, is_bot AS isBot, last_seen_chat_id AS lastSeenChatId, updated_at AS updatedAt"
-      : "chat_id AS chatId, chat_type AS chatType, title, username, is_member AS isMember, last_message_at AS lastMessageAt";
-    const pattern = `%${escapeLike(query.trim().replace(/^@/, ""))}%`;
-    const where = ` FROM ${from} WHERE CAST(${id} AS TEXT) LIKE ?1 ESCAPE '\\' OR ${label} LIKE ?1 ESCAPE '\\' OR username LIKE ?1 ESCAPE '\\'`;
-    const total = this.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n" + where).get(pattern)!.n;
-    const rows = this.db.query<Record<string, string | number | null>, [string, number, number]>(`SELECT ${fields}${where} ORDER BY updated_at DESC, ${id} LIMIT ?2 OFFSET ?3`).all(pattern, limit, offset);
-    return { items: rows.map(row => users ? { ...row, isBot: Boolean(row.isBot) } :
-      { ...row, isMember: Boolean(row.isMember), scopeKey: scopeForChatType(Number(row.chatId), String(row.chatType))?.key }), total };
-  }
-
-  getUser(tgId: number): KnownUser | null {
+  getUser(platform: string, userId: string): KnownUser | null {
     const row = this.db
-      .query<KnownUserRow, { tg_id: number }>("SELECT * FROM known_users WHERE tg_id = $tg_id")
-      .get({ tg_id: tgId });
+      .query<KnownUserRow, { platform: string; user_id: string }>(
+        "SELECT * FROM known_users WHERE platform = $platform AND user_id = $user_id",
+      )
+      .get({ platform, user_id: userId });
     return row ? toKnownUser(row) : null;
   }
 
   /**
    * Exact (case-insensitive) username hits first, then fuzzy display-name or
-   * username matches. Users seen in `preferChatId` rank ahead of others.
+   * username matches, all within one platform. Users last seen in
+   * `preferScopeKey` rank ahead of others.
    */
-  searchUsers(query: string, limit = 5, preferChatId?: number): KnownUser[] {
+  searchUsers(platform: string, query: string, limit = 5, preferScopeKey?: string): KnownUser[] {
     const username = normalizeUsername(query);
     if (!username) return [];
     const exact = this.db
-      .query<KnownUserRow, { username: string }>("SELECT * FROM known_users WHERE username = $username")
-      .all({ username })
+      .query<KnownUserRow, { platform: string; username: string }>(
+        "SELECT * FROM known_users WHERE platform = $platform AND username = $username",
+      )
+      .all({ platform, username })
       .map(toKnownUser);
     if (exact.length > 0) return exact.slice(0, limit);
     const pattern = `%${escapeLike(query.trim().replace(/^@+/, ""))}%`;
     return this.db
-      .query<KnownUserRow, { pattern: string; prefer: number; limit: number }>(
+      .query<KnownUserRow, { platform: string; pattern: string; prefer: string; limit: number }>(
         `SELECT * FROM known_users
-         WHERE display_name LIKE $pattern ESCAPE '\\' OR username LIKE lower($pattern) ESCAPE '\\'
-         ORDER BY (last_seen_chat_id = $prefer) DESC, updated_at DESC
+         WHERE platform = $platform
+           AND (display_name LIKE $pattern ESCAPE '\\' OR username LIKE lower($pattern) ESCAPE '\\')
+         ORDER BY (last_seen_scope = $prefer) DESC, updated_at DESC
          LIMIT $limit`,
       )
-      .all({ pattern, prefer: preferChatId ?? 0, limit })
+      .all({ platform, pattern, prefer: preferScopeKey ?? "", limit })
       .map(toKnownUser);
+  }
+
+  /** Paged user directory for the Web Admin Console: matches id, display name or username. */
+  searchDirectory(query: string, limit: number, offset: number): { items: KnownUser[]; total: number } {
+    const pattern = `%${escapeLike(query.trim().replace(/^@+/, ""))}%`;
+    const where = " FROM known_users WHERE user_id LIKE ?1 ESCAPE '\\' OR display_name LIKE ?1 ESCAPE '\\' OR username LIKE ?1 ESCAPE '\\'";
+    const total = this.db.query<{ n: number }, [string]>(`SELECT COUNT(*) AS n${where}`).get(pattern)?.n ?? 0;
+    const items = this.db
+      .query<KnownUserRow, [string, number, number]>(`SELECT *${where} ORDER BY updated_at DESC, platform, user_id LIMIT ?2 OFFSET ?3`)
+      .all(pattern, limit, offset)
+      .map(toKnownUser);
+    return { items, total };
   }
 }

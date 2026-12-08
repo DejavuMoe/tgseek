@@ -1,15 +1,17 @@
 /**
- * Holds every connected chat platform. Starting, stopping and inbound
- * delivery are isolated per channel: one platform failing to connect, or a
- * handler throwing for one message, never affects the others.
+ * Holds every connected channel instance, keyed by instance id. Starting,
+ * stopping and inbound delivery are isolated per instance: one failing to
+ * connect, or a handler throwing for one event, never affects the others. An
+ * empty registry is a normal state (a fresh install has no channel yet).
  */
 import type { Logger } from "../logger";
-import type { PlatformId } from "../scope";
-import type { ChannelAdapter, ChannelPort, InboundMessage } from "./types";
+import { isValidInstanceId, type PlatformId } from "../scope";
+import type { ChannelAdapter, ChannelPort, InboundEvent } from "./types";
 
-export type InboundHandler = (msg: InboundMessage) => void | Promise<void>;
+export type InboundHandler = (event: InboundEvent) => void | Promise<void>;
 
 export interface ChannelHealth {
+  instanceId: string;
   platform: PlatformId;
   running: boolean;
   /** Last start/stop/handler error, if any. */
@@ -27,8 +29,16 @@ export interface RegistryHealth {
 }
 
 export interface LifecycleReport {
-  ok: PlatformId[];
-  failed: Array<{ platform: PlatformId; error: string }>;
+  ok: string[];
+  failed: Array<{ instanceId: string; error: string }>;
+}
+
+/** The channel instance a conversation belongs to is not connected (disabled, removed or not installed). */
+export class ChannelUnavailableError extends Error {
+  override name = "ChannelUnavailableError";
+  constructor(readonly instanceId: string) {
+    super(`channel instance is not connected: ${instanceId}`);
+  }
 }
 
 function errorText(err: unknown): string {
@@ -42,37 +52,49 @@ interface Entry {
 }
 
 export class ChannelRegistry {
-  private readonly entries = new Map<PlatformId, Entry>();
+  private readonly entries = new Map<string, Entry>();
+  private handler: InboundHandler | undefined;
 
   constructor(private readonly log?: Pick<Logger, "info" | "warn" | "error">) {}
 
-  /** Adds an adapter; one adapter per platform. */
+  /** Adds an adapter; one adapter per instance id. */
   register(adapter: ChannelAdapter): this {
-    if (this.entries.has(adapter.platform)) throw new Error(`channel already registered: ${adapter.platform}`);
-    if (adapter.port.platform !== adapter.platform) {
-      throw new Error(`channel ${adapter.platform} exposes a port for ${adapter.port.platform}`);
+    const id = adapter.instanceId;
+    if (!isValidInstanceId(id)) throw new Error(`invalid channel instance id: ${id}`);
+    if (this.entries.has(id)) throw new Error(`channel already registered: ${id}`);
+    if (adapter.port.instanceId !== id || adapter.port.platform !== adapter.platform) {
+      throw new Error(`channel ${id} exposes a port for ${adapter.port.instanceId} (${adapter.port.platform})`);
     }
-    this.entries.set(adapter.platform, { adapter });
+    this.entries.set(id, { adapter });
     return this;
   }
 
   /** Removes an adapter (stop it first); returns whether it was registered. */
-  unregister(platform: PlatformId): boolean {
-    return this.entries.delete(platform);
+  unregister(instanceId: string): boolean {
+    return this.entries.delete(instanceId);
   }
 
-  has(platform: PlatformId): boolean {
-    return this.entries.has(platform);
+  has(instanceId: string): boolean {
+    return this.entries.has(instanceId);
   }
 
-  get(platform: PlatformId): ChannelAdapter | undefined {
-    return this.entries.get(platform)?.adapter;
+  get size(): number {
+    return this.entries.size;
   }
 
-  /** Outbound port of a platform; throws when it is not registered. */
-  port(platform: PlatformId): ChannelPort {
-    const a = this.get(platform);
-    if (!a) throw new Error(`channel not registered: ${platform}`);
+  get(instanceId: string): ChannelAdapter | undefined {
+    return this.entries.get(instanceId)?.adapter;
+  }
+
+  /** Outbound port of an instance, or undefined when it is not connected. */
+  findPort(instanceId: string): ChannelPort | undefined {
+    return this.get(instanceId)?.port;
+  }
+
+  /** Outbound port of an instance; throws when it is not registered. */
+  port(instanceId: string): ChannelPort {
+    const a = this.get(instanceId);
+    if (!a) throw new ChannelUnavailableError(instanceId);
     return a.port;
   }
 
@@ -80,17 +102,18 @@ export class ChannelRegistry {
     return [...this.entries.values()].map((e) => e.adapter);
   }
 
-  health(platform: PlatformId): ChannelHealth | undefined;
+  health(instanceId: string): ChannelHealth | undefined;
   health(): RegistryHealth;
-  health(platform?: PlatformId): ChannelHealth | RegistryHealth | undefined {
+  health(instanceId?: string): ChannelHealth | RegistryHealth | undefined {
     const one = (e: Entry): ChannelHealth => ({
+      instanceId: e.adapter.instanceId,
       platform: e.adapter.platform,
       running: safeRunning(e.adapter),
       ...(e.lastError ? { lastError: e.lastError } : {}),
       ...(e.lastInboundAt ? { lastInboundAt: e.lastInboundAt } : {}),
     });
-    if (platform !== undefined) {
-      const e = this.entries.get(platform);
+    if (instanceId !== undefined) {
+      const e = this.entries.get(instanceId);
       return e ? one(e) : undefined;
     }
     const channels = [...this.entries.values()].map(one);
@@ -99,20 +122,61 @@ export class ChannelRegistry {
   }
 
   /**
-   * Starts every registered channel concurrently. Each channel's messages go
+   * Starts every registered channel concurrently. Each channel's events go
    * to `handler`; a handler error is logged and recorded for that channel only.
    */
   async startAll(handler: InboundHandler): Promise<LifecycleReport> {
-    return this.each("start", async (e) => {
-      await e.adapter.start(async (msg) => {
-        e.lastInboundAt = Date.now();
-        try {
-          await handler(msg);
-        } catch (err) {
-          e.lastError = errorText(err);
-          this.log?.error("channel handler failed", { platform: e.adapter.platform, err });
-        }
-      });
+    this.handler = handler;
+    return this.each("start", (e) => this.startEntry(e, handler));
+  }
+
+  /**
+   * Starts one registered channel when the registry is already running (a
+   * channel enabled at runtime); before `startAll` it does nothing. A failed
+   * start is recorded in the channel's health and rethrown.
+   */
+  async start(instanceId: string): Promise<void> {
+    const entry = this.entries.get(instanceId);
+    if (!entry) throw new ChannelUnavailableError(instanceId);
+    if (!this.handler) return;
+    try {
+      await this.startEntry(entry, this.handler);
+      this.log?.info("channel started", { instanceId, platform: entry.adapter.platform });
+    } catch (err) {
+      entry.lastError = errorText(err);
+      this.log?.warn("channel start failed", { instanceId, err });
+      throw err;
+    }
+  }
+
+  /** Registers and starts one more channel after `startAll`. */
+  async add(adapter: ChannelAdapter): Promise<void> {
+    this.register(adapter);
+    await this.start(adapter.instanceId);
+  }
+
+  /** Removes one channel at once (no further sends reach it), then stops it; returns whether it was registered. */
+  async remove(instanceId: string): Promise<boolean> {
+    const entry = this.entries.get(instanceId);
+    if (!entry) return false;
+    this.entries.delete(instanceId);
+    try {
+      await entry.adapter.stop();
+    } catch (err) {
+      this.log?.warn("channel stop failed", { instanceId, err });
+    }
+    return true;
+  }
+
+  private startEntry(e: Entry, handler: InboundHandler): Promise<void> {
+    return e.adapter.start(async (event) => {
+      e.lastInboundAt = Date.now();
+      try {
+        await handler(event);
+      } catch (err) {
+        e.lastError = errorText(err);
+        this.log?.error("channel handler failed", { instanceId: e.adapter.instanceId, err });
+      }
     });
   }
 
@@ -127,16 +191,16 @@ export class ChannelRegistry {
     const report: LifecycleReport = { ok: [], failed: [] };
     results.forEach((r, i) => {
       const e = entries[i] as Entry;
-      const platform = e.adapter.platform;
+      const instanceId = e.adapter.instanceId;
       if (r.status === "fulfilled") {
-        report.ok.push(platform);
+        report.ok.push(instanceId);
         if (action === "start") delete e.lastError;
-        this.log?.info(action === "start" ? "channel started" : "channel stopped", { platform });
+        this.log?.info(action === "start" ? "channel started" : "channel stopped", { instanceId });
       } else {
         const error = errorText(r.reason);
         e.lastError = error;
-        report.failed.push({ platform, error });
-        this.log?.warn(`channel ${action} failed`, { platform, err: r.reason });
+        report.failed.push({ instanceId, error });
+        this.log?.warn(`channel ${action} failed`, { instanceId, err: r.reason });
       }
     });
     return report;

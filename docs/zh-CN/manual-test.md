@@ -15,6 +15,26 @@
 
 下文 `-100…` 表示测试群 ID，可以在主人私聊里问「列出你所在的所有群」拿到；从 v0.1.1 起也可以直接说群名、`@用户名` 或 `https://t.me/…` 链接。下文「测试群」「@测试频道」换成你自己的。
 
+## 0A. v0.4.0 首次启动与管理员设置 ⚠️
+
+v0.4.0（开发中）启动时没有任何通道和模型供应商。请在一个全新的空 `./data` 目录（属主 `10001:10001`）上执行本节。下面第 1–18 节描述的是聊天行为，接入通道插件后才适用；其中提到 `OWNER_TG_ID`、`WEB_PROXY` 等 `.env` 变量的地方，请改用 Web 管理后台。
+
+| # | 操作 | 预期结果 |
+| --- | --- | --- |
+| 0A.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | 依次出现 `tgseek starting`、`generated master key file`、一段带 `ADMIN_AUTH_TOKEN: <token>` 的横幅、`database ready`（`schemaTo`: 1，`channels`: 0，`providers`: 0）、`web admin listening`、`tgseek ready`。没有任何一行 JSON 日志包含令牌。 |
+| 0A.2 | `ls -l ./data` | 有 `tgseek.sqlite` 和 `.secret_key`（权限 `-rw-------`，内容为 64 个十六进制字符），属主都是 `10001`。 |
+| 0A.3 | `curl -s http://127.0.0.1:8787/api/healthz` | `{"ok":true,"version":"vX.Y.Z","setupRequired":true}`；`docker compose ps` 显示容器 `healthy`。 |
+| 0A.4 ⚠️ | 打开后台并用令牌登录；另开终端执行 `curl -i http://127.0.0.1:8787/api/settings` | 浏览器里只有设置页面。匿名请求返回 `401`；带着设置会话的 Cookie 访问设置以外的任何接口都返回 `403` 和 `"code":"ADMIN_SETUP_REQUIRED"`。 |
+| 0A.5 | 完成设置：用户名、密码（至少 10 个字符），可选扫描 TOTP 密钥并保存恢复码 | 进入后台。`healthz` 返回 `"setupRequired":false`。再用令牌登录会失败。 |
+| 0A.6 | 退出后用用户名 + 密码（开启了就加上 TOTP 验证码）重新登录；再用一个恢复码登录一次 | 都能登录；同一个 TOTP 验证码或恢复码不能用第二次。连续输错 5 次密码，该地址被锁定 15 分钟（`429`）。 |
+| 0A.7 ⚠️ | `docker compose restart tgseek`，查看新增的日志 | 不再出现 `ADMIN_AUTH_TOKEN` 横幅。账户、设置和数据都保留。 |
+| 0A.8 | `docker compose exec tgseek bun run /app/dist/index.js --reset-admin` | 打印一次新令牌；所有会话下线；后台要求重新完成设置；旧密码无法登录。通道、凭据和聊天数据不受影响。 |
+| 0A.9 ⚠️ | 在「系统 → 凭据保险箱」里保存一条凭据，停止服务，把 `./data/.secret_key` 移走后再启动 | 服务报密钥文件错误并拒绝启动，**不会**生成新密钥。把文件放回去即可正常启动。 |
+| 0A.10 | `docker compose stop tgseek` | 日志以 `shutdown complete` 结束，退出码为 `0`。 |
+
+---
+
+
 ## 1. 启动与运维
 
 | # | 操作 | 预期 |

@@ -1,16 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { registerSecret } from "../src/logger";
 import { HIDDEN, PrivacyGuard } from "../src/privacy";
-import { scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
-import type { ToolContext } from "../src/tools/types";
-import { freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, silentLog, richText } from "./helpers";
+import { dmScope, freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_DM, silentLog, toolCtx } from "./helpers";
 
 const SERVER_V4 = "203.0.113.45";
 const SERVER_V6 = "2a01:4f8:c17:1234::1";
 
+/** Only the owner's own direct chat may see server details. */
+const options = { isOwnerDm: (scopeKey: string) => scopeKey === OWNER_DM, log: silentLog, detectPublicIp: false };
+
 function guard(): PrivacyGuard {
-  const g = new PrivacyGuard({ ownerId: OWNER_ID, log: silentLog });
+  const g = new PrivacyGuard(options);
   g.add(SERVER_V4);
   g.add(SERVER_V6);
   g.add("vps.example.org");
@@ -59,7 +60,7 @@ describe("privacy guard (§6.5)", () => {
   });
 
   test("link-local and short values are not registered", () => {
-    const g = new PrivacyGuard({ ownerId: OWNER_ID, log: silentLog });
+    const g = new PrivacyGuard(options);
     expect(g.add("fe80::1234")).toBe(false);
     expect(g.add("abc")).toBe(false);
     expect(g.add(" vps.example.org ")).toBe(true);
@@ -72,9 +73,11 @@ describe("privacy guard (§6.5)", () => {
     const g = guard();
     registerSecret("tok-very-secret-value-42");
     const text = `ip ${SERVER_V4} key tok-very-secret-value-42 sk-abcdefghijklmnop`;
-    expect(g.forChat(OWNER_ID, text)).toBe(`ip ${SERVER_V4} key ${HIDDEN} ${HIDDEN}`);
-    expect(g.forChat(GROUP_ID, text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`);
-    expect(g.forChat(4242, text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`); // someone else's private chat
+    expect(g.forChat(OWNER_DM, text)).toBe(`ip ${SERVER_V4} key ${HIDDEN} ${HIDDEN}`);
+    expect(g.forChat(GROUP_SCOPE, text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`);
+    expect(g.forChat(dmScope("4242"), text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`); // someone else's private chat
+    // The same user id on another channel instance is somebody else.
+    expect(g.forChat(dmScope("1000", "other"), text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`);
     expect(g.forModel(text, true)).toBe(`ip ${SERVER_V4} key ${HIDDEN} ${HIDDEN}`);
     expect(g.forModel(text, false)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`);
   });
@@ -86,30 +89,28 @@ describe("privacy guard (§6.5)", () => {
       if (url.includes("[")) throw new Error("no IPv6 route");
       return new Response("fl=1\nip=198.51.100.200\nwarp=off\n");
     }) as unknown as typeof fetch;
-    const g = new PrivacyGuard({ ownerId: OWNER_ID, log: silentLog, detectPublicIp: true, fetchImpl });
+    const g = new PrivacyGuard({ ...options, detectPublicIp: true, fetchImpl });
     await g.start();
     g.stop();
     expect(inits).toHaveLength(2);
     expect(inits.every((i) => (i as { proxy?: unknown }).proxy === false)).toBe(true);
-    expect(g.forChat(GROUP_ID, "我的 IP 是 198.51.100.200")).toBe(`我的 IP 是 ${HIDDEN}`);
+    expect(g.forChat(GROUP_SCOPE, "我的 IP 是 198.51.100.200")).toBe(`我的 IP 是 ${HIDDEN}`);
   });
 
   test("the send gateway scrubs messages to public chats", async () => {
     const repos = freshRepos();
     const g = guard();
-    const { fake } = makePort(repos);
-    const { TelegramActionPort } = await import("../src/bot/action-port");
-    const port = new TelegramActionPort(fake.api, repos, silentLog, () => ({ id: 999, name: "b", username: "b" }), g);
-    await port.sendHtml(GROUP_ID, `<b>服务器</b> ${SERVER_V4}`);
-    await port.sendPlain(GROUP_ID, `登录 vps.example.org`);
-    await port.sendHtml(OWNER_ID, `<b>服务器</b> ${SERVER_V4}`);
-    await port.editHtml(GROUP_ID, 1, `改成 ${SERVER_V6}`);
-    const texts = fake.calls.map((c) => richText(c.args[c.method === "editMessageText" ? 2 : 1]));
+    const { port, fake } = makePort(repos, undefined, g);
+    await port.sendHtml(GROUP_SCOPE, `<b>服务器</b> ${SERVER_V4}`);
+    await port.sendPlain(GROUP_SCOPE, `登录 vps.example.org`);
+    await port.sendHtml(OWNER_DM, `<b>服务器</b> ${SERVER_V4}`);
+    await port.editHtml(GROUP_SCOPE, "1", `改成 ${SERVER_V6}`);
+    const texts = fake.calls.map((c) => (c.args[c.method === "edit" ? 2 : 1] as { text: string }).text);
     expect(texts).toEqual([`<b>服务器</b> ${HIDDEN}`, `登录 ${HIDDEN}`, `<b>服务器</b> ${SERVER_V4}`, `改成 ${HIDDEN}`]);
     // The stored copy (later context for the model) is scrubbed too.
-    expect(repos.db.query<{ content: string }, []>("SELECT content FROM messages WHERE chat_id = -100123 ORDER BY msg_id").all().map((r) => r.content)).not.toContain(
-      `<b>服务器</b> ${SERVER_V4}`,
-    );
+    const stored = repos.db.query<{ content: string }, [string]>("SELECT content FROM messages WHERE scope_key = ? ORDER BY message_id").all(GROUP_SCOPE);
+    expect(stored.length).toBeGreaterThan(0);
+    expect(stored.map((r) => r.content).join("\n")).not.toContain(SERVER_V4);
   });
 
   test("tool results are scrubbed before the model sees them, except in the owner's chat", async () => {
@@ -117,22 +118,14 @@ describe("privacy guard (§6.5)", () => {
     const { port } = makePort(repos);
     const executor = createToolExecutor(silentLog);
     const services = makeServices(repos, port, { privacy: guard() });
-    const ctx = (chat: Parameters<typeof scopeForChat>[0], callerId: number): ToolContext => ({
-      caller: { id: callerId, displayName: "u", caps: new Set(["chat"]), isOwner: callerId === OWNER_ID },
-      scope: scopeForChat(chat),
-      chatTitle: "",
-      isOwnerDm: chat.type === "private" && callerId === OWNER_ID,
-      services,
-      log: silentLog,
-    });
-    const group = ctx({ id: GROUP_ID, type: "supergroup" }, 7);
+    const group = toolCtx(services, { callerId: "7", scopeKey: GROUP_SCOPE, caps: ["chat"] });
     const save = await executor.execute({ id: "1", name: "memory_save", argumentsJson: JSON.stringify({ fact: `机房在 ${SERVER_V4}` }) }, group);
     expect(save.isError).toBe(false);
     const found = await executor.execute({ id: "2", name: "memory_search", argumentsJson: JSON.stringify({ keyword: "机房" }) }, group);
     expect(found.content).toContain(HIDDEN);
     expect(found.content).not.toContain(SERVER_V4);
 
-    const dm = ctx({ id: OWNER_ID, type: "private" }, OWNER_ID);
+    const dm = toolCtx(services, { caps: ["chat"] });
     await executor.execute({ id: "3", name: "memory_save", argumentsJson: JSON.stringify({ fact: `机房在 ${SERVER_V4}` }) }, dm);
     const own = await executor.execute({ id: "4", name: "memory_search", argumentsJson: JSON.stringify({ keyword: "机房" }) }, dm);
     expect(own.content).toContain(SERVER_V4);

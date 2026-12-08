@@ -1,14 +1,19 @@
-import type { InputRichMessageWithoutUpload } from "grammy/types";
-import { compileTelegramMarkdown } from "../format/telegram-renderer";
+import { compileMarkdown } from "./renderer";
 
 /**
- * Telegram HTML pipeline (§7.5): sanitize model output to the tag whitelist,
- * split long messages into independently valid chunks, wrap them as rich
- * messages (`sendRichMessage`), and degrade to plain paragraph blocks when
- * Telegram still refuses to parse the markup.
+ * Canonical rich-text pipeline (§7.5). tgseek writes every outgoing message in
+ * one small HTML subset (`<b> <i> <u> <s> <code> <pre> <a> <blockquote>
+ * <tg-spoiler> <tg-time> <tg-emoji>`); this module sanitizes model output down
+ * to that subset and splits long messages into independently valid chunks.
+ * Channel plugins render the subset in their platform's own dialect
+ * (`src/channels/format.ts` converts it to Markdown or plain text).
  */
 
-export const TELEGRAM_SAFE_LIMIT = 4000;
+/** Chunk size used when a channel states no limit of its own. */
+export const DEFAULT_MESSAGE_LIMIT = 4000;
+
+/** `href` prefix of a user mention in canonical HTML: `<a href="tgseek://user/<id>">name</a>`. */
+export const MENTION_HREF_PREFIX = "tgseek://user/";
 
 // ---------------------------------------------------------------------------
 // Escaping helpers
@@ -39,7 +44,7 @@ function safeFromCodePoint(cp: number): string {
   }
 }
 
-/** Escapes text while keeping entities Telegram understands (&lt; &gt; &amp; &quot; and numeric). */
+/** Escapes text while keeping the entities of the subset (&lt; &gt; &amp; &quot; and numeric). */
 export function escapeTextKeepingEntities(text: string): string {
   return text
     .replace(/&(?!(?:lt|gt|amp|quot|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/g, "&amp;")
@@ -47,8 +52,12 @@ export function escapeTextKeepingEntities(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
-export function mention(userId: number, name: string): string {
-  return `<a href="tg://user?id=${userId}">${escapeHtml(name || String(userId))}</a>`;
+/**
+ * A user mention. Channels translate the anchor into a native mention; where
+ * they cannot, the display name remains as plain text.
+ */
+export function mention(userId: string, name: string): string {
+  return `<a href="${MENTION_HREF_PREFIX}${encodeURIComponent(userId)}">${escapeHtml(name || userId)}</a>`;
 }
 
 export function htmlToPlain(html: string): string {
@@ -59,7 +68,7 @@ export function htmlToPlain(html: string): string {
 // Light Markdown -> HTML conversion (models occasionally ignore instructions)
 
 export function markdownToHtml(input: string): string {
-  return compileTelegramMarkdown(input).html;
+  return compileMarkdown(input).html;
 }
 
 // ---------------------------------------------------------------------------
@@ -132,7 +141,7 @@ function normalizeTag(closing: boolean, rawName: string, rawAttrs: string): Toke
   }
   if (name === "a") {
     const href = attrs.get("href")?.trim() ?? "";
-    if (!/^(https?:\/\/|tg:\/\/|mailto:)/i.test(href) || href.length > MAX_HREF) return null;
+    if (!/^(https?:\/\/|tg:\/\/|tgseek:\/\/user\/|mailto:)/i.test(href) || href.length > MAX_HREF) return null;
     return { kind: "open", tag: { name, raw: `<a href="${escapeAttr(href)}">` } };
   }
   if (name === "code") {
@@ -177,7 +186,7 @@ function tokenize(input: string): Token[] {
 }
 
 /**
- * Reduces arbitrary model output to Telegram-valid HTML: whitelisted tags
+ * Reduces arbitrary model output to the canonical HTML subset: whitelisted tags
  * only, normalized attributes, escaped stray `<`/`&`, properly nested and
  * closed. Tags inside `<code>`/`<pre>` (other than `<pre><code>`) become text.
  */
@@ -305,7 +314,7 @@ function closers(stack: readonly OpenTag[]): string {
  * preferring paragraph, then line, then word boundaries. Tags open at a cut
  * are closed at the end of one chunk and reopened at the start of the next.
  */
-export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT, countVisible = false): string[] {
+export function splitHtml(html: string, limit = DEFAULT_MESSAGE_LIMIT, countVisible = false): string[] {
   const length = countVisible ? (value: string) => htmlToPlain(value).length : (value: string) => value.length;
   if (length(html) <= limit) return html.trim() ? [html] : [];
   const atoms = sanitizedAtoms(html, Math.max(12, Math.floor(limit / 4)));
@@ -365,116 +374,13 @@ export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT, countVisibl
   return chunks;
 }
 
-// ---------------------------------------------------------------------------
-// Whale sticker tags
-
-/**
- * Any `<whale-sticker …>` form, including closing tags, HTML-escaped variants
- * (`&lt;whale-sticker id=&quot;s1&quot;/&gt;`) and tags left unclosed at the
- * end of a line. Superset of `<whale-sticker\s+id=["']?(s\d+)["']?\s*\/?>`.
- */
-const WHALE_STICKER_TAG_SRC = String.raw`(?:<|&lt;)\s*(?:\/\s*)?whale-sticker\b(?:[^>&\n]|&(?!gt;))*(?:>|&gt;)?`;
-/**
- * Shorthand models write instead of the documented tag: `<s125/>`, `<s125>`,
- * `&lt;s125/&gt;`. Needs `s` directly followed by digits and a closed tag, so
- * `<s>strike</s>`, `<span>` and `<sup>` are never touched.
- */
-const SHORT_STICKER_TAG_SRC = String.raw`(?:<|&lt;)\s*s\d+\s*(?:\/\s*)?(?:>|&gt;)`;
-const STICKER_TAG_RE = new RegExp(`${WHALE_STICKER_TAG_SRC}|${SHORT_STICKER_TAG_SRC}`, "gi");
-const WHALE_STICKER_ID_RE = /\bid\s*=\s*(?:["']|&quot;|&#0*39;|&#x0*27;)?\s*(s\d+)\b/i;
-const SHORT_STICKER_ID_RE = /^(?:<|&lt;)\s*(s\d+)/i;
-/**
- * Text that must never be rewritten: fenced code (``` or ~~~), inline code
- * spans of one or two backticks, and quoted `href` attributes. Scanned with
- * `exec` (not `split`) so the backreference groups do not disturb the parts.
- */
-const PROTECTED_RE = /(`{3,}|~{3,})[\s\S]*?\1|(`{1,2})(?!`)[^\n]*?(?<!`)\2(?!`)|\bhref\s*=\s*(?:"[^"\n]*"|'[^'\n]*')/gi;
-
-/** Splits `text` into alternating unprotected / protected parts (even / odd indexes). */
-function splitProtected(text: string): string[] {
-  const parts: string[] = [];
-  let last = 0;
-  PROTECTED_RE.lastIndex = 0;
-  for (let m = PROTECTED_RE.exec(text); m; m = PROTECTED_RE.exec(text)) {
-    if (m[0] === "") {
-      PROTECTED_RE.lastIndex++;
-      continue;
-    }
-    parts.push(text.slice(last, m.index), m[0]);
-    last = m.index + m[0].length;
-  }
-  parts.push(text.slice(last));
-  return parts;
-}
-
-/**
- * Removes every whale-sticker tag from model output and returns the sticker
- * ids it referenced, in order. The tags never reach Telegram, whether or not a
- * sticker is sent afterwards. Code (fenced, inline) and `href` attributes are
- * not touched, and whitespace cleanup only applies outside them.
- */
-export function extractWhaleStickers(text: string): { text: string; ids: string[] } {
-  const ids: string[] = [];
-  let found = false;
-  const stripped = splitProtected(text)
-    .map((part, i) => {
-      if (i % 2 === 1) return part;
-      const out = part.replace(STICKER_TAG_RE, (tag) => {
-        found = true;
-        const id = (SHORT_STICKER_ID_RE.exec(tag) ?? WHALE_STICKER_ID_RE.exec(tag))?.[1];
-        if (id) ids.push(id.toLowerCase());
-        return "";
-      });
-      return out === part ? part : out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
-    })
-    .join("");
-  if (!found) return { text, ids };
-  return { text: stripped.trim(), ids };
-}
-
-/** Full pipeline used by the action port: strip sticker tags, sanitize, then split. */
-export function prepareHtmlChunks(text: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
-  // Defense in depth: sticker tags are stripped here too, so no send path can leak them.
-  return splitHtml(sanitizeHtml(extractWhaleStickers(text).text), limit);
-}
-
-/** True for Telegram's `400 Bad Request: can't parse ...` markup errors (classic and rich messages). */
-export function isParseEntitiesError(err: unknown): boolean {
-  const e = err as { error_code?: number; description?: string; message?: string } | null;
-  const text = `${e?.description ?? ""} ${e?.message ?? ""}`;
-  return e?.error_code === 400 && /can't parse|unsupported (?:start )?tag|can't find end tag|unexpected end tag/i.test(text);
-}
-
-// ---------------------------------------------------------------------------
-// Rich messages (Bot API `sendRichMessage`)
-
-const PRE_BLOCK_RE = /(<pre\b[^>]*>[\s\S]*?<\/pre>)/i;
-
-/**
- * Wraps sanitized Telegram HTML as a rich message. Rich HTML follows HTML
- * whitespace rules, so line breaks outside `<pre>` become explicit `<br>`.
- */
-export function richHtml(html: string): InputRichMessageWithoutUpload {
-  const body = html
-    .split(PRE_BLOCK_RE)
-    .map((part, i) => (i % 2 === 1 ? part : part.replace(/\r?\n/g, "<br>")))
-    .join("");
-  return { html: body };
-}
-
-/**
- * Plain text as explicit paragraph blocks: nothing is parsed, so Telegram
- * cannot reject the markup. Blank lines separate paragraphs.
- */
-export function richPlain(text: string): InputRichMessageWithoutUpload {
-  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  return {
-    blocks: (paragraphs.length ? paragraphs : [text.trim() || "…"]).map((p) => ({ type: "paragraph" as const, text: p })),
-  };
+/** Full pipeline used by the action port: sanitize, then split. */
+export function prepareHtmlChunks(text: string, limit = DEFAULT_MESSAGE_LIMIT): string[] {
+  return splitHtml(sanitizeHtml(text), limit);
 }
 
 /** Splits plain text (fallback path) on line boundaries. */
-export function splitPlain(text: string, limit = TELEGRAM_SAFE_LIMIT): string[] {
+export function splitPlain(text: string, limit = DEFAULT_MESSAGE_LIMIT): string[] {
   const chunks: string[] = [];
   let rest = text.trim();
   while (rest.length > limit) {

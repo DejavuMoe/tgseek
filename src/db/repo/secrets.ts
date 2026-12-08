@@ -3,7 +3,7 @@ import type { Db } from "../client";
 export interface SecretMetadata {
   name: string;
   kind: string;
-  allowedPlaybooks: string[];
+  allowedConsumers: string[];
   updatedAt: number;
   description?: string;
   headerHint?: string;
@@ -25,32 +25,32 @@ export interface EncryptedSecret extends Omit<SecretMetadata, "description" | "h
   policyJson: string | null;
 }
 
-type Row = Omit<EncryptedSecret, "allowedPlaybooks"> & { allowlist: string };
+type Row = Omit<EncryptedSecret, "allowedConsumers"> & { allowlist: string };
 const SELECT = `SELECT name, kind, iv, ciphertext, auth_tag AS authTag,
-  allowed_playbooks_json AS allowlist, updated_at AS updatedAt, policy_json AS policyJson FROM secrets`;
+  allowed_consumers_json AS allowlist, updated_at AS updatedAt, policy_json AS policyJson FROM secrets`;
 
 function toSecret({ allowlist, ...row }: Row): EncryptedSecret {
-  let allowedPlaybooks: string[] = [];
+  let allowedConsumers: string[] = [];
   try {
     const parsed: unknown = JSON.parse(allowlist);
-    if (Array.isArray(parsed) && parsed.every((id) => typeof id === "string")) allowedPlaybooks = parsed;
+    if (Array.isArray(parsed) && parsed.every((id) => typeof id === "string")) allowedConsumers = parsed;
   } catch {
     // A corrupt allowlist grants no access.
   }
-  return { ...row, allowedPlaybooks };
+  return { ...row, allowedConsumers };
 }
 
 export class SecretsRepo {
   constructor(private readonly db: Db) {}
 
-  upsert({ allowedPlaybooks, ...secret }: EncryptedSecret): void {
+  upsert({ allowedConsumers, ...secret }: EncryptedSecret): void {
     this.db.query(
-      `INSERT INTO secrets (name, kind, iv, ciphertext, auth_tag, allowed_playbooks_json, updated_at, policy_json)
+      `INSERT INTO secrets (name, kind, iv, ciphertext, auth_tag, allowed_consumers_json, updated_at, policy_json)
        VALUES ($name, $kind, $iv, $ciphertext, $authTag, $allowlist, $updatedAt, $policyJson)
        ON CONFLICT(name) DO UPDATE SET kind = excluded.kind, iv = excluded.iv, ciphertext = excluded.ciphertext,
-         auth_tag = excluded.auth_tag, allowed_playbooks_json = excluded.allowed_playbooks_json,
+         auth_tag = excluded.auth_tag, allowed_consumers_json = excluded.allowed_consumers_json,
          updated_at = excluded.updated_at, policy_json = excluded.policy_json`,
-    ).run({ ...secret, allowlist: JSON.stringify(allowedPlaybooks) });
+    ).run({ ...secret, allowlist: JSON.stringify(allowedConsumers) });
   }
 
   update(name: string, seal: (existing: EncryptedSecret | null) => EncryptedSecret): EncryptedSecret {

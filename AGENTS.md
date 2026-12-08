@@ -8,9 +8,9 @@
 
 ## 1. Project Identity & Scope
 
-**tgseek** is a security-first Telegram group assistant and 24/7 automation bot packaged as a single compiled Bun binary running inside a shell-less Distroless container.
+**tgseek** is a security-first group assistant and 24/7 automation bot: a platform-agnostic core (Bun bundle in a `debian:13-slim` container) configured entirely through its embedded Web Admin Console, with chat platforms attached as channel plugins.
 
-- **What tgseek IS**: AI join verification, natural-language group moderation, Scoped RBAC, tiered memory (owner global rules + per-chat isolated memory + rolling summaries + isolated task state), multi-protocol LLM gateway (with multimodal vision and free fallback chains), scheduled digests/jobs, read-only Secrets Vault + deterministic Hybrid Playbooks, an optional embedded Web Admin Console, and compile-time extension plugins built on `@tgseek/sdk`.
+- **What tgseek IS**: AI join verification, natural-language group moderation, Scoped RBAC, tiered memory (owner global rules + per-chat isolated memory + rolling summaries + isolated task state), multi-protocol LLM gateway (with multimodal vision and free fallback chains), scheduled digests/jobs, read-only Secrets Vault + deterministic Hybrid Playbooks, an always-on embedded Web Admin Console, and compile-time extension plugins built on `@tgseek/sdk`.
 - **What tgseek IS NOT**: It is **not** a host-shell or local-computer-control agent (not an OpenClaw replacement). Never add shell execution, arbitrary host filesystem access, dynamic runtime code loading, or uncontrolled write connectors.
 
 ---
@@ -19,33 +19,36 @@
 
 | Path | Responsibility |
 | --- | --- |
-| `src/index.ts` | Process entrypoint, PID 1 signal handling (`SIGTERM`/`SIGINT`), Cordis kernel bootstrap, CLI flags (`--version`, `--healthcheck`). |
-| `src/config.ts` | Zod-validated environment configuration (`TG_*`, `LLM_*`, `WEB_*`, `SECRET_ENCRYPTION_KEY`, `ADMIN_WEB_*`). |
+| `src/index.ts` | Process entrypoint, PID 1 signal handling (`SIGTERM`/`SIGINT`), Cordis kernel bootstrap, CLI flags (`--version`, `--healthcheck`, `--reset-admin`). |
+| `src/config.ts` | Zod-validated environment: only `TZ`, `ADMIN_WEB_BIND`, `ADMIN_WEB_PORT`, `ADMIN_WEB_TRUST_PROXY_BIND` and the internal `DATA_DIR`. |
+| `src/settings.ts` | Runtime settings stored in the database and edited in the Web Admin Console (rate limits, web proxy, direct web access, sensitive values, log level, plugin switches). |
+| `src/bootstrap.ts` | Network-free startup steps shared by the service, `--reset-admin`, `--healthcheck` and the tests: open storage, load the master key file, first-boot token banner. |
+| `src/auth/` | `OwnerDirectory` (owners per channel instance), `AdminCache`, `AuthService` (capability merge), `OwnerPairing` (one-time pairing codes). |
+| `src/scope.ts` | Scope keys: `<instanceId>:<chat\|channel\|dm>:<chatId>` or `global`; id validation. |
 | `src/kernel/` | Cordis microkernel wrapper (`createKernel`, typed `CoreServices`, `PluginManager`, `useTool`/`useChannel`/`useInterval`). |
-| `src/plugins/` | Built-in compiled plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`); mounts the extension plugins from `src/plugins/extensions.ts`. |
+| `src/plugins/` | Plugin registration: built-in list (`builtin.ts`, empty in the core), reserved ids, and the extension plugins from `src/plugins/extensions.ts`. |
 | `src/sdk/` | Extension plugin SDK (`@tgseek/sdk` tsconfig alias): `definePlugin`/`defineTool`/`definePlaybook`, `PluginApi` facade, and `runtime.ts` (`toPluginDefinition`: tool wrapping, storage quotas, vault-backed read-only HTTP). |
 | `plugins/` | Git submodule containing the official marketplace catalog and declarative bundles. |
-| `examples/plugins/` | Tested example extension plugins (`chat-notes`); not compiled into the binary. |
-| `src/agent/` | Platform-agnostic conversation core (`conversation.ts`: wake logic, rate limit, turn scheduler, prompt assembly) and personas (`persona.ts`). |
-| `src/bot/` | Telegram adapter layer (grammY wiring, callback router, HTML sanitizer/chunker, in-memory image download `media.ts`, sticker sync). |
-| `src/channels/` | Multi-platform channel abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`, cross-platform formatting). |
-| `src/format/` | Zero-dependency Markdown AST → Telegram HTML compiler, CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, `DraftStreamer`, `ActionTokenStore`. |
-| `src/llm/` | Multi-protocol LLM gateway (`openai`, `openai-responses`, `anthropic`, `gemini`), provider presets (`presets.ts`), probing, fallback chain, usage logging. |
-| `src/db/` | `bun:sqlite` (WAL) connection, additive schema migrations (`migrations.ts`, currently **v11**), and repositories (`src/db/repo/*`). |
+| `examples/plugins/` | Tested example extension plugins (`chat-notes`); not part of the bundle. |
+| `src/agent/` | Platform-agnostic conversation core: `inbound.ts` (`InboundPipeline`: inbound gate, archive, owner pairing, turns, member events, button presses) and `conversation.ts` (wake logic, turn scheduler, prompt assembly). |
+| `src/channels/` | Channel abstractions (`ChannelPort`, `ChannelAdapter`, `ChannelRegistry`), the core `ActionPort` (`action-port.ts`: sending, chunking, format fallback, privacy scrub, recording) and cross-platform formatting. No platform code lives in the core. |
+| `src/format/` | Zero-dependency Markdown AST → rich HTML compiler (`renderer.ts`), HTML sanitizer/chunker (`html.ts`), CJK adaptive tables, `<tg-time>`/`<tg-emoji>`, `DraftStreamer`, `ActionTokenStore`. |
+| `src/llm/` | Multi-protocol LLM gateway (`openai`, `openai-responses`, `anthropic`, `gemini`), provider presets (`presets.ts`), probing, fallback chain, usage logging, in-memory inbound images (`media.ts`). |
+| `src/db/` | `bun:sqlite` (WAL) connection, schema migrations (`migrations.ts`, currently **v1**: one `V1_INIT`), and typed repositories (`src/db/repo/*`) keyed by TEXT ids and `scope_key`. |
 | `src/memory/` | Tiered memory v3: L1 rolling summaries (`summaries.ts`), L2 nightly consolidation & deduplication (`consolidator.ts`). |
-| `src/secrets/` | AES-256-GCM + AAD write-only `SecretsVault` (`vault.ts`) with redaction preloading. |
+| `src/secrets/` | Master key file (`keyfile.ts`: `<DATA_DIR>/.secret_key`, HKDF-SHA256 subkeys `vault`/`totp`/`session`) and the AES-256-GCM + AAD write-only `SecretsVault` (`vault.ts`) with redaction preloading. |
 | `src/connectors/` | Strictly read-only HTTP/GraphQL client (`http-ro.ts`), GitHub read-only connector (`github.ts`), and vulnerability advisory lookup (`advisory.ts`). |
 | `src/playbooks/` | Hybrid Playbook engine (`PlaybookRunner`, `PlaybookRegistry`) and built-in playbooks (`github-security-watch`, `http-json-watch`). |
-| `src/features/` | Join verification (`verify.ts`), group/channel digests (`digest.ts`), channel publishing, chat history query/export. |
+| `src/features/` | Join verification (`verify.ts`, question pool `verify-pool.ts`) and group/channel digests (`digest.ts`). |
 | `src/scheduler/` | `croner`-backed persistent job scheduler (`JobRunner`, `mod_curfew`, `web_push`, `active_chat`, `digest`, `agent`, `playbook`). |
 | `src/tools/` | Tool specifications, Zod schemas, `ToolExecutor` (dynamic register/unregister, RBAC re-check, trusted context injection). |
 | `src/web/` | Outbound `WebFetcher`, SSRF guard (`ssrf.ts`), HTML/RSS extractor (`extract.ts`), in-process SOCKS5 CONNECT bridge (`socks.ts`), proxy self-check. |
-| `src/web-admin/` | Zero-CDN embedded Web Admin Console server (loopback/proxy-bind guard, auth/CSRF/CSP/lockout, REST API); serves `assets.generated.ts` (gitignored, built by `pnpm run build:ui`). |
+| `src/web-admin/` | Zero-CDN embedded Web Admin Console server (bind guard, first-boot token and forced setup, username + password + TOTP in `auth.ts`/`totp.ts`, CSRF/CSP/lockout, REST API); serves `assets.generated.ts` (gitignored, built by `pnpm run build:ui`). |
 | `web-admin/` | Svelte 5 + Vite source of the admin UI (devDependencies only; no `{@html}`, no inline styles, no external URLs). |
 | `src/util/` | Rate limiter (`ratelimit.ts`), time utilities, background task helpers. |
-| `test/` | Unit and integration tests (`bun test`), plus container smoke mock (`test/smoke/mock-upstream.ts`). |
+| `test/` | Unit and integration tests (`bun test`), including a real-process boot test (`boot.test.ts`). |
 | `docs/` | Canonical English engineering docs (`README.md`, `spec.md`, `roadmap.md`, `manual-test.md`) and Chinese companions (`docs/zh-CN/`). |
-| `scripts/smoke.sh` | End-to-end Distroless Docker container smoke test against mocked Telegram & LLM upstreams. |
+| `scripts/smoke.sh` | End-to-end container smoke test: zero-configuration first boot, key file, one-time token, forced setup, restart, `--reset-admin`. |
 
 ---
 
@@ -55,37 +58,38 @@
 
 - `plugins/` is the `DejavuMoe/tgseek-plugins` Git submodule. It holds official declarative plugins, templates, and `marketplace.json`.
 - Regenerate `marketplace.json` with `bun run scripts/build-index.ts` inside `plugins/`. Commit and push there before committing the updated submodule pointer in tgseek.
-- Core plugins such as `channel-telegram` and `web-admin` and the declarative primitives live in `src/` and ship with every release.
+- The Web Admin Console and the declarative primitives live in `src/` and ship with every release. Channel plugins are not part of the core.
 - Docker images bundle the core only and enable the official marketplace by default.
 
 Agents **MUST NOT** violate any of the following invariants:
 
-1. **Distroless No-Shell Runtime**:
-   - Runtime container is `gcr.io/distroless/cc-debian13:nonroot` (UID `65532`, no `/bin/sh`, `read_only: true`, `cap_drop: ALL`, `no-new-privileges`).
-   - Binary runs as PID 1 and must handle `SIGTERM` / `SIGINT` cleanly (stop polling, drain active turns, checkpoint WAL, close SQLite).
-   - Never depend on shell commands, external binaries, or writing outside `DATA_DIR` (`/data`) and `/tmp`.
-2. **Strict 5-Dependency Runtime Whitelist**:
-   - Production `dependencies` in `package.json` are strictly limited to: `grammy`, `@grammyjs/auto-retry`, `zod`, `croner`, `cordis`.
-   - **Forbidden**: ORMs (Prisma/Drizzle), heavy loggers, HTML/XML DOM libraries, external CDN assets, or native `.node` C++ addons. Use Bun built-ins (`bun:sqlite`, `fetch`, `crypto`, `Bun.serve`, `Bun.password`).
+1. **Hardened Container Runtime**:
+   - Runtime container is `debian:13-slim` running the Bun bundle as the non-root user `tgseek` (`10001:10001`) with `read_only: true`, `cap_drop: ALL`, `no-new-privileges`.
+   - The process runs as PID 1 and must handle `SIGTERM` / `SIGINT` cleanly (stop channels, drain active turns, checkpoint WAL, close SQLite).
+   - The core never runs shell commands and never writes outside `DATA_DIR` (`/data`) and `/tmp`. The `bunx`/`npx`/`uvx` binaries in the image exist only for stdio MCP servers an operator configures.
+   - The core must start with zero channels and zero model providers; the Web Admin Console comes up before anything that needs the network.
+2. **Strict 3-Dependency Runtime Whitelist**:
+   - Production `dependencies` in `package.json` are strictly limited to: `zod`, `croner`, `cordis`.
+   - **Forbidden**: platform SDKs in the core (a chat platform is a channel plugin), ORMs (Prisma/Drizzle), heavy loggers, HTML/XML DOM libraries, external CDN assets, or native `.node` C++ addons. Use Bun built-ins (`bun:sqlite`, `fetch`, `crypto`, `Bun.serve`, `Bun.password`).
 3. **Zero-Trust Prompting (Three-Layer Security Enforcement)**:
-   - Never rely on prompt wording for authorization. Enforce in code at: (a) inbound gate, (b) dynamic tool list pruning, and (c) `ToolExecutor` re-verification with trusted `chat_id`/`scope_key` injection (strip model-supplied overrides).
-   - `system` capability is hardcoded to `OWNER_TG_ID` only and never persisted to the database.
-   - Non-owner memory and data are strictly isolated per scope; owner global memory (`scope="global"`, cap 10) is writable only by `OWNER_TG_ID`.
+   - Never rely on prompt wording for authorization. Enforce in code at: (a) inbound gate (a direct message from a caller without `chat` is dropped before anything is stored), (b) dynamic tool list pruning, and (c) `ToolExecutor` re-verification with trusted `chat_id`/`scope_key` injection (strip model-supplied overrides).
+   - `system` capability belongs only to owners: identities in `owner_identities`, bound per channel instance through a one-time pairing code issued in the Web Admin Console. It is never grantable through ACL rules, and a user id means nothing on another channel instance.
+   - Non-owner memory and data are strictly isolated per scope (`<instanceId>:<chat|channel|dm>:<chatId>`); owner global memory (`scope="global"`, cap 10) is writable only by an owner.
 4. **SQLite WAL & Additive Migrations**:
-   - All persistent state lives in `/data/bot.sqlite` (current schema: **v11**).
-   - Migrations in `src/db/migrations.ts` must be strictly additive and idempotent. Never rewrite historical migrations. Reject startup if DB schema is newer than the binary.
+   - All persistent state lives in `<DATA_DIR>/tgseek.sqlite` (current schema: **v1**). v0.3.x databases are not migrated.
+   - From v1 on, migrations in `src/db/migrations.ts` must be strictly additive and idempotent. Never rewrite a released migration. Reject startup if DB schema is newer than the binary.
 5. **Secrets, Privacy & Network Guardrails**:
-   - `SECRET_ENCRYPTION_KEY` lives **only** in `.env` — never persist it to `/data` or SQLite.
-   - `SecretsVault` is write-only at the API/tool/UI boundary; plaintext secrets must never be returned to LLMs, Telegram chats, logs, or Web Admin responses, and must be registered with the privacy redactor on startup and write.
-   - When `WEB_PROXY` is configured, outbound web fetching and read-only connectors **fail closed** (never fall back to direct egress). Telegram Bot API and LLM providers bypass `WEB_PROXY`.
-   - `web-admin` is disabled by default (`ADMIN_WEB_ENABLED=false`) and refuses non-loopback binds unless `ADMIN_WEB_TRUST_PROXY_BIND=true` is explicitly set.
+   - The master key lives only in `<DATA_DIR>/.secret_key` (32 random bytes as hex, mode `0600`, written atomically). It is never read from the environment, never stored in SQLite and never logged. If encrypted rows exist and the key file is missing, damaged or foreign, startup **fails closed**; never generate a replacement key over existing data.
+   - `SecretsVault` is write-only at the API/tool/UI boundary; plaintext secrets must never be returned to LLMs, chats, logs, or Web Admin responses, and must be registered with the privacy redactor on startup and write. A secret is released only to a consumer it names (`channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>`, `tool:<name>`).
+   - When a web proxy is configured (runtime setting), outbound web fetching and read-only connectors **fail closed** (never fall back to direct egress). Channel platform APIs and LLM providers bypass the web proxy.
+   - The Web Admin Console is always on. It refuses non-loopback binds unless `ADMIN_WEB_TRUST_PROXY_BIND=true`. The first-boot `ADMIN_AUTH_TOKEN` is printed once and never again; until the admin account is set up, every route except the setup allow-list answers `403 ADMIN_SETUP_REQUIRED`. Never add an environment variable that carries a credential.
 6. **Playbook Safety & Atomic State**:
    - Playbook connectors are protocol-level read-only (`GET`/`HEAD` and GraphQL `query` only; mutations and write verbs throw `ReadOnlyViolationError`).
    - `task_states` must only commit after report delivery succeeds; any error or truncation preserves the previous baseline and records a failed `task_runs` entry.
 7. **Extension Plugins (`docs/plugin-sdk.md`)**:
    - Compiled extensions use static imports in `src/plugins/extensions.ts`. Declarative plugins and templates under `DATA_DIR` are validated JSON executed by built-in primitives. Never load runtime code with `import()`, `require`, `eval`, or `new Function`.
    - Plugin code imports only `@tgseek/sdk` and its own files, and never adds dependencies; `test/plugin-sdk-lint.test.ts` enforces this. Do not weaken that test to make a plugin pass.
-   - Plugins get `PluginApi`, never the Cordis `Context`, repositories, the bot or the LLM registry. New capabilities go into the SDK facade with the same guarantees (RBAC through `ToolExecutor`, scope-bound storage, read-only egress, vault plaintext never handed to plugin code).
+   - Plugins get `PluginApi`, never the Cordis `Context`, repositories, a channel adapter or the LLM registry. New capabilities go into the SDK facade with the same guarantees (RBAC through `ToolExecutor`, scope-bound storage, read-only egress, vault plaintext never handed to plugin code).
    - A vault secret is available to a plugin only when its allowed consumers list `plugin:<id>`; `*` never covers plugins.
    - Remote plugins over MCP are roadmap-only; do not implement them unless asked.
 8. **Versioning & CI Coupling**:
@@ -106,7 +110,7 @@ pnpm install --frozen-lockfile
 # Required checks before committing any code change:
 pnpm run typecheck          # tsc --noEmit (0 errors required)
 pnpm test                   # bun test (all tests must pass)
-pnpm run build              # bun build --compile -> ./dist/tgseek
+pnpm run build              # bun build --target=bun -> ./dist/index.js
 
 # Container end-to-end smoke test (Linux / WSL with Docker):
 pnpm run smoke              # bash scripts/smoke.sh
@@ -115,7 +119,7 @@ pnpm run smoke              # bash scripts/smoke.sh
 pnpm run release:check      # bun run scripts/check-release-notes.ts
 ```
 
-> **Windows note**: `pnpm run build` compiles a native binary; for Linux container verification or `scripts/smoke.sh`, run inside WSL/Linux or rely on GitHub Actions CI (`Container smoke test`).
+> **Windows note**: key-file permission tests only run on POSIX; for those, Linux container verification and `scripts/smoke.sh`, run inside WSL/Linux or rely on GitHub Actions CI (`Container smoke test`).
 
 ---
 

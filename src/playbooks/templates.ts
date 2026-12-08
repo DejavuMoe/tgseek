@@ -80,7 +80,7 @@ function authorized(def: AnyPlaybookDefinition, vault: TemplateVault | undefined
   if (!vault?.configured) return [];
   return vault
     .list()
-    .filter((m) => allowed(def, m.allowedPlaybooks))
+    .filter((m) => allowed(def, m.allowedConsumers))
     .sort((a, b) => Number(b.kind === kind) - Number(a.kind === kind) || a.name.localeCompare(b.name))
     .map((m) => m.name);
 }
@@ -127,7 +127,7 @@ export function describeTemplate(def: AnyPlaybookDefinition, vault: TemplateVaul
     missing.push(
       vault?.configured
         ? `还没有授权给「${def.title}」的${s.label}：在${VAULT_LOCATION}添加一条凭据（类型 ${s.kind}，授权模板勾选 ${def.id}）。${s.hint}`
-        : `凭据保险箱未启用：需要在 .env 设置 SECRET_ENCRYPTION_KEY 并重启，然后在${VAULT_LOCATION}保存${s.label}。`,
+        : `凭据保险箱不可用：请检查数据目录中的主密钥文件，然后在${VAULT_LOCATION}保存${s.label}。`,
     );
   }
 
@@ -184,13 +184,13 @@ export function validateTemplateParams(
   if (bound.length) {
     if (!opts.isOwner) throw new TemplateError("只有主人可以为任务绑定凭据（secretName）。");
     const vault = opts.vault;
-    if (!vault?.configured) throw new TemplateError("未配置 SECRET_ENCRYPTION_KEY，无法绑定凭据。");
+    if (!vault?.configured) throw new TemplateError("凭据保险库不可用，无法绑定凭据。");
     const secrets = new Map(vault.list().map((m) => [m.name, m]));
     for (const key of bound) {
       const name = String(params[key]);
       const meta = secrets.get(name);
       if (!meta) throw new TemplateError(`凭据「${name}」不存在，请先在${VAULT_LOCATION}保存。`);
-      if (!allowed(def, meta.allowedPlaybooks)) {
+      if (!allowed(def, meta.allowedConsumers)) {
         throw new TemplateError(`凭据「${name}」没有授权给 ${def.id}：在${VAULT_LOCATION}更新它的授权模板。`);
       }
     }

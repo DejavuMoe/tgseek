@@ -15,6 +15,7 @@ import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
+import type { RuntimeSettings } from "../settings";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobScheduler } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
@@ -26,6 +27,8 @@ export interface CoreServices {
   db: Db;
   repos: Repos;
   appConfig: AppConfig;
+  /** Operator settings kept in `kv_settings` (log level, rate limits, proxy, plugin policy). */
+  runtimeSettings: RuntimeSettings;
   privacy: PrivacyGuard;
   llm: LlmRegistry;
   fallback: FallbackManager;
@@ -48,6 +51,7 @@ export const CORE_SERVICES: readonly CoreServiceName[] = Object.freeze([
   "db",
   "repos",
   "appConfig",
+  "runtimeSettings",
   "privacy",
   "llm",
   "fallback",
@@ -119,14 +123,21 @@ export function useTool(ctx: Context, spec: AnyToolSpec, executor: ToolExecutor 
   executor.registerOn(ctx, spec);
 }
 
-/** Registers a channel adapter for the lifetime of `ctx`'s fiber (unregistered on dispose). */
+/**
+ * Connects one channel instance for the lifetime of `ctx`'s fiber. Registering
+ * is synchronous: an instance id that is already taken fails the plugin. When
+ * the registry is already running the adapter starts right away; a failed
+ * start is recorded in the registry's health and does not crash the plugin.
+ * Disposing the fiber removes and stops the instance.
+ */
 export function useChannel(ctx: Context, adapter: ChannelAdapter, registry: ChannelRegistry = ctx.channels): void {
   ctx.effect(() => {
     registry.register(adapter);
+    void registry.start(adapter.instanceId).catch(() => undefined);
     return () => {
-      if (registry.get(adapter.platform) === adapter) registry.unregister(adapter.platform);
+      if (registry.get(adapter.instanceId) === adapter) void registry.remove(adapter.instanceId);
     };
-  }, `channel:${adapter.platform}`);
+  }, `channel:${adapter.instanceId}`);
 }
 
 /** A `setInterval` cleared when `ctx`'s fiber is disposed. */

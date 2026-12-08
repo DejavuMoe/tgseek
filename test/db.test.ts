@@ -1,247 +1,373 @@
-import { describe, expect, test } from "bun:test";
-import { openDatabase } from "../src/db/client";
-import { currentSchemaVersion, LATEST_SCHEMA_VERSION, MIGRATIONS, migrate } from "../src/db/migrations";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
+import { openStorage } from "../src/bootstrap";
+import { DB_FILE_NAME } from "../src/config";
+import { closeDatabase, openDatabase } from "../src/db/client";
+import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos } from "../src/db/repo";
-import { MAX_STORED_CONTENT } from "../src/db/repo/messages";
-import { trigramsOf } from "../src/db/repo/memories";
-import { freshRepos } from "./helpers";
+import { ADMIN_ACTOR, globalSubjectId, scopeKeyOf } from "../src/scope";
+import { dmScope, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, INSTANCE, OWNER_DM, OWNER_ID, PLATFORM } from "./helpers";
 
-describe("migrations", () => {
-  test("creates all tables and is idempotent", () => {
-    const repos = freshRepos();
-    expect(currentSchemaVersion(repos.db)).toBe(LATEST_SCHEMA_VERSION);
-    expect(migrate(repos.db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
-    const tables = repos.db
-      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type IN ('table') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'memories_fts_%'")
-      .all()
-      .map((r) => r.name)
-      .sort();
-    expect(tables).toEqual([
-      "acl_rules",
-      "action_tokens",
-      "chat_configs",
-      "chat_summaries",
-      "consolidation_runs",
-      "known_users",
-      "kv_settings",
-      "memories",
-      "memories_fts",
-      "messages",
-      "model_slots",
-      "pending_verifications",
-      "plugin_configs",
-      "plugin_kv",
-      "provider_models",
-      "providers",
-      "scheduled_jobs",
-      "secrets",
-      "stickers",
-      "task_runs",
-      "task_states",
-      "usage_events",
-    ]);
-  });
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-describe("upgrades from v1", () => {
-  test("a v1 database gains the stickers table and job columns and keeps its data", () => {
+const TABLES = [
+  "acl_rules", "action_tokens", "admin_auth", "admin_sessions", "channel_instances", "chat_configs", "chat_summaries",
+  "consolidation_runs", "installed_plugins", "known_users", "kv_settings", "mcp_servers", "memories", "messages", "model_slots",
+  "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "provider_models", "providers", "scheduled_jobs",
+  "secrets", "skills", "task_runs", "task_states", "usage_events",
+];
+
+describe("schema v1", () => {
+  test("one init migration creates every table from an empty file", () => {
     const db = openDatabase(":memory:");
-    db.run(MIGRATIONS[0]!.sql);
-    db.run("PRAGMA user_version = 1");
-    db.run(
-      `INSERT INTO scheduled_jobs (id, scope_key, job_kind, cron_expr, instruction_prompt, allowed_tools_json, target_chat_id, created_by, created_at)
-       VALUES ('old', 'chat:-1', 'digest', '0 22 * * *', '', '[]', -1, 1, 0)`,
-    );
-    db.run("INSERT INTO kv_settings (key, value, updated_at) VALUES ('base_persona', 'keep me', 0)");
-    expect(migrate(db)).toEqual({ from: 1, to: LATEST_SCHEMA_VERSION });
-    const repos = createRepos(db);
-    expect(repos.settings.get("base_persona")).toBe("keep me");
-    expect(repos.stickers.count()).toBe(0);
-    expect(repos.jobs.get("old")).toMatchObject({ title: "", params: {}, state: {}, failCount: 0, cronExpr: "0 22 * * *" });
+    using _db = db;
+    expect(LATEST_SCHEMA_VERSION).toBe(1);
+    expect(MIGRATIONS.map(({ version, name }) => ({ version, name }))).toEqual([{ version: 1, name: "init" }]);
+    expect(currentSchemaVersion(db)).toBe(0);
+    expect(migrate(db)).toEqual({ from: 0, to: 1 });
+    expect(currentSchemaVersion(db)).toBe(1);
+    const names = (type: string) => db
+      .query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name")
+      .all(type).map((row) => row.name);
+    const tables = names("table").filter((name) => !name.startsWith("memories_fts"));
+    expect(tables).toEqual(TABLES);
+    // Nothing of the Telegram-only v0.3.x schema is created.
+    for (const legacy of ["stickers", "sticker_packs", "tg_users", "heartbeat", "schema_migrations"]) expect(tables).not.toContain(legacy);
+    // Running it again changes nothing.
+    expect(migrate(db)).toEqual({ from: 1, to: 1 });
+    expect(names("table").filter((name) => !name.startsWith("memories_fts"))).toEqual(TABLES);
   });
 
-  test("a populated v4 database (v0.1.1) upgrades to the latest and keeps memories searchable", () => {
+  test("ids are TEXT and conversations are keyed by scope_key", () => {
     const db = openDatabase(":memory:");
-    for (const m of MIGRATIONS.slice(0, 4)) db.run(m.sql);
-    db.run("PRAGMA user_version = 4");
-    db.run("INSERT INTO memories (scope_key, target_user_id, fact, created_by, created_at) VALUES ('chat:-1', NULL, '我们群每周五晚上打游戏', 1, 1000)");
-    db.run("INSERT INTO messages (chat_id, msg_id, sender_id, sender_name, kind, content, created_at) VALUES (-1, 7, 1, '张三', 'text', '旧消息', 2000)");
-    expect(migrate(db)).toEqual({ from: 4, to: LATEST_SCHEMA_VERSION });
-    const repos = createRepos(db);
-    const [old] = repos.memories.search("chat:-1", "打游戏", 5, 3000);
-    expect(old).toMatchObject({ fact: "我们群每周五晚上打游戏", category: "fact", pinned: false, expiresAt: null });
-    // Edits after the upgrade go through the FTS update trigger with the new columns.
-    repos.memories.update("chat:-1", old!.id, { fact: "我们群每周六晚上打游戏", pinned: true, updatedAt: 4000 });
-    expect(repos.memories.search("chat:-1", "周六", 5, 5000).map((m) => m.fact)).toEqual(["我们群每周六晚上打游戏"]);
-    expect(repos.memories.search("chat:-1", "周五", 5, 5000)).toEqual([]);
-    expect(repos.memories.listPinned("chat:-1", 5, 5000).map((m) => m.id)).toEqual([old!.id]);
-    expect(repos.messages.recent(-1, 20).map((m) => m.content)).toEqual(["旧消息"]);
-    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM usage_events").get()?.n).toBe(0);
-  });
-});
-
-describe("memories hybrid search (§4.3)", () => {
-  const A = "chat:-1001";
-  const B = "chat:-1002";
-
-  function seed() {
-    const repos = freshRepos();
-    repos.memories.save({ scopeKey: A, targetUserId: null, fact: "张三最喜欢吃火锅和烧烤", createdBy: 1 });
-    repos.memories.save({ scopeKey: A, targetUserId: 42, fact: "群里大家管老王叫王哥", createdBy: 1 });
-    repos.memories.save({ scopeKey: A, targetUserId: null, fact: "每周五晚上群友一起打游戏", createdBy: 1 });
-    repos.memories.save({ scopeKey: B, targetUserId: null, fact: "B 群的张三讨厌火锅", createdBy: 2 });
-    return repos;
-  }
-
-  test("2-character keywords use LIKE", () => {
-    const repos = seed();
-    const hits = repos.memories.search(A, "火锅");
-    expect(hits.map((m) => m.fact)).toEqual(["张三最喜欢吃火锅和烧烤"]);
-  });
-
-  test("1-character keyword works", () => {
-    const repos = seed();
-    expect(repos.memories.search(A, "王").length).toBe(1);
-  });
-
-  test("3+ character keywords use the FTS5 trigram index", () => {
-    const repos = seed();
-    const hits = repos.memories.search(A, "吃火锅");
-    expect(hits.map((m) => m.fact)).toEqual(["张三最喜欢吃火锅和烧烤"]);
-    expect(repos.memories.search(A, "打游戏")[0]?.fact).toBe("每周五晚上群友一起打游戏");
-  });
-
-  test("never leaks across scopes", () => {
-    const repos = seed();
-    for (const kw of ["火锅", "张三", "讨厌火锅", "火锅 王哥"]) {
-      for (const m of repos.memories.search(A, kw)) expect(m.scopeKey).toBe(A);
+    using _db = db;
+    migrate(db);
+    const columns = (table: string) => new Map(db
+      .query<{ name: string; type: string; pk: number }, []>(`PRAGMA table_info(${table})`).all().map((c) => [c.name, c]));
+    const expectText = (table: string, ...names: string[]) => {
+      const info = columns(table);
+      for (const name of names) expect(info.get(name)?.type, `${table}.${name}`).toBe("TEXT");
+    };
+    expectText("chat_configs", "scope_key", "channel_instance_id", "platform", "chat_id");
+    expectText("messages", "scope_key", "message_id", "thread_id", "sender_id", "reply_to_id");
+    expectText("known_users", "platform", "user_id");
+    expectText("owner_identities", "channel_instance_id", "platform_user_id");
+    expectText("acl_rules", "scope_key", "subject_id", "granted_by");
+    expectText("scheduled_jobs", "id", "scope_key", "channel_instance_id", "created_by");
+    expectText("memories", "scope_key", "target_user_id", "created_by");
+    expectText("pending_verifications", "scope_key", "user_id");
+    expectText("chat_summaries", "scope_key", "thread_id", "last_msg_id");
+    expect(columns("chat_configs").get("scope_key")?.pk).toBe(1);
+    // No table still carries a Telegram-shaped numeric chat or user column.
+    for (const table of TABLES) {
+      for (const name of columns(table).keys()) expect(name, table).not.toMatch(/^(tg_|target_chat_id$|chat_id_int$|owner_tg)/);
     }
-    expect(repos.memories.search(A, "讨厌火锅")).toEqual([]);
-    expect(repos.memories.search(B, "王哥")).toEqual([]);
-    expect(repos.memories.related(B, "大家喜欢吃火锅吗").every((m) => m.scopeKey === B)).toBe(true);
   });
 
-  test("mixed keywords combine FTS and LIKE results", () => {
-    const repos = seed();
-    const facts = repos.memories.search(A, "王哥 打游戏").map((m) => m.fact).sort();
-    expect(facts).toEqual(["每周五晚上群友一起打游戏", "群里大家管老王叫王哥"].sort());
+  test("a database written by a newer binary is refused untouched", () => {
+    const db = openDatabase(":memory:");
+    using _db = db;
+    migrate(db);
+    db.run(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`);
+    expect(() => migrate(db)).toThrow("newer than this binary supports");
+    expect(currentSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION + 1);
   });
 
-  test("FTS special characters are treated literally", () => {
-    const repos = seed();
-    expect(() => repos.memories.search(A, '"火锅" OR NOT *')).not.toThrow();
-    expect(() => repos.memories.related(A, 'AND OR NOT "(*)"')).not.toThrow();
-  });
+  test("storage lives in <DATA_DIR>/tgseek.sqlite in WAL mode and survives a reopen", () => {
+    const dataDir = join(mkdtempSync(join(tmpdir(), "tgseek-db-")), "nested", "data");
+    dirs.push(join(dataDir, "..", ".."));
+    const config = { dataDir, dbPath: join(dataDir, DB_FILE_NAME) };
+    const first = openStorage(config);
+    expect(first.schema).toEqual({ from: 0, to: 1 });
+    expect(existsSync(join(dataDir, "tgseek.sqlite"))).toBe(true);
+    expect(existsSync(join(dataDir, "bot.sqlite"))).toBe(false);
+    expect(first.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
+    expect(first.db.query<{ foreign_keys: number }, []>("PRAGMA foreign_keys").get()?.foreign_keys).toBe(1);
+    first.repos.settings.set("marker", "kept");
+    const session = first.repos.settings.get("guard_session_uuid");
+    closeDatabase(first.db);
 
-  test("deletes are scope-bound and keep the FTS index in sync", () => {
-    const repos = seed();
-    const target = repos.memories.search(A, "吃火锅")[0];
-    expect(target).toBeDefined();
-    expect(repos.memories.delete(B, target!.id)).toBe(false);
-    expect(repos.memories.delete(A, target!.id)).toBe(true);
-    expect(repos.memories.search(A, "吃火锅")).toEqual([]);
-  });
-
-  test("related() ranks by trigram overlap once the scope is large", () => {
-    const repos = freshRepos();
-    for (let i = 0; i < 20; i++) {
-      repos.memories.save({ scopeKey: A, targetUserId: null, fact: `无关的记忆条目编号${i}`, createdBy: 1 });
-    }
-    repos.memories.save({ scopeKey: A, targetUserId: null, fact: "小李养了一只橘猫叫大橘", createdBy: 1 });
-    const hits = repos.memories.related(A, "你还记得小李的橘猫叫什么吗", 3);
-    expect(hits[0]?.fact).toBe("小李养了一只橘猫叫大橘");
-  });
-
-  test("trigramsOf ignores punctuation and caps output", () => {
-    expect(trigramsOf("你好，世界！")).toEqual([]);
-    expect(trigramsOf("abcd")).toEqual(["abc", "bcd"]);
-    expect(trigramsOf("a".repeat(10) + "一二三四五六七八九十".repeat(10), 5).length).toBe(5);
+    const second = openStorage(config);
+    expect(second.schema).toEqual({ from: 1, to: 1 });
+    expect(second.repos.settings.get("marker")).toBe("kept");
+    expect(second.repos.settings.get("guard_session_uuid")).toBe(session);
+    closeDatabase(second.db);
   });
 });
 
-describe("acl repo", () => {
-  test("grant unions capabilities and revoke removes them", () => {
-    const repos = freshRepos();
-    repos.acl.grant("chat:-1", "user", "5", ["chat"], 1);
-    const rule = repos.acl.grant("chat:-1", "user", "5", ["mod", "chat"], 1);
-    expect(rule.capabilities).toEqual(["chat", "mod"]);
-    expect(repos.acl.revoke("chat:-1", "user", "5", ["mod"]).remaining?.capabilities).toEqual(["chat"]);
-    expect(repos.acl.revoke("chat:-1", "user", "5").removed).toBe(true);
-    expect(repos.acl.getRule("chat:-1", "user", "5")).toBeNull();
-    expect(repos.acl.revoke("chat:-1", "user", "5").removed).toBe(false);
+describe("v1 repositories", () => {
+  test("channel instances, owner identities and pairing codes", () => {
+    const repos = freshRepos({ owner: false });
+    using _db = repos.db;
+    expect(repos.channels.count()).toBe(0);
+    const main = repos.channels.create({ id: "main", pluginId: "channel-fake", platform: PLATFORM, name: "Main", config: { mode: "polling" } });
+    expect(main).toMatchObject({ id: "main", platform: PLATFORM, enabled: false, config: { mode: "polling" }, proxyMode: "inherit", status: {} });
+    repos.channels.create({ id: "second", pluginId: "channel-fake", platform: "other", name: "Second", enabled: true });
+    expect(() => repos.channels.create({ id: "main", pluginId: "x", platform: "x", name: "dup" })).toThrow();
+    expect(() => repos.channels.create({ id: "has:colon", pluginId: "x", platform: "x", name: "bad" })).toThrow("invalid channel instance id");
+    expect(repos.channels.list().map((c) => c.id)).toEqual(["main", "second"]);
+    expect(repos.channels.listEnabled().map((c) => c.id)).toEqual(["second"]);
+    expect(repos.channels.platformOf("second")).toBe("other");
+    expect(repos.channels.platformOf("missing")).toBeNull();
+    expect(repos.channels.update("main", { enabled: true, status: { lastError: "boom" }, proxyMode: "direct" }))
+      .toMatchObject({ enabled: true, status: { lastError: "boom" }, proxyMode: "direct", config: { mode: "polling" } });
+    expect(repos.channels.update("missing", { enabled: true })).toBeNull();
+
+    // The same platform user id is a different person on another channel instance.
+    repos.owners.add({ channelInstanceId: "main", platform: PLATFORM, platformUserId: "42", displayName: "Ann", verifiedVia: "pairing_code" });
+    repos.owners.add({ channelInstanceId: "second", platform: "other", platformUserId: "u-abc", displayName: "Bo", verifiedVia: "pairing_code" });
+    expect(repos.owners.isOwner("main", "42")).toBe(true);
+    expect(repos.owners.isOwner("second", "42")).toBe(false);
+    expect(repos.owners.isOwner("second", "u-abc")).toBe(true);
+    repos.owners.add({ channelInstanceId: "main", platform: PLATFORM, platformUserId: "42", displayName: "Ann B.", verifiedVia: "web_admin" });
+    expect(repos.owners.list("main")).toMatchObject([{ platformUserId: "42", displayName: "Ann B.", verifiedVia: "web_admin" }]);
+    expect(repos.owners.list()).toHaveLength(2);
+    expect(repos.owners.remove("main", "42")).toBe(true);
+    expect(repos.owners.remove("main", "42")).toBe(false);
+    // Deleting an instance takes its owner identities with it.
+    expect(repos.channels.delete("second")).toBe(true);
+    expect(repos.owners.list()).toEqual([]);
+    expect(repos.channels.delete("second")).toBe(false);
+
+    const now = 1_000_000;
+    repos.pairingCodes.create("ABCD-EFGH", now + 60_000);
+    repos.pairingCodes.create("OLD0-CODE", now - 1);
+    expect(repos.pairingCodes.listActive(now).map((c) => c.code)).toEqual(["ABCD-EFGH"]);
+    expect(repos.pairingCodes.consume("OLD0-CODE", now)).toBe(false);
+    expect(repos.pairingCodes.consume("ABCD-EFGH", now)).toBe(true);
+    expect(repos.pairingCodes.consume("ABCD-EFGH", now)).toBe(false);
+    expect(repos.pairingCodes.purgeExpired(now)).toBe(1);
   });
 
-  test("known users resolve by username and display name", () => {
-    const repos = freshRepos();
-    repos.acl.upsertUser({ tgId: 7, username: "@Alice_X", displayName: "爱丽丝", isBot: false, lastSeenChatId: -1 });
-    expect(repos.acl.searchUsers("alice_x")[0]?.tgId).toBe(7);
-    expect(repos.acl.searchUsers("@ALICE_X")[0]?.tgId).toBe(7);
-    expect(repos.acl.searchUsers("丽丝")[0]?.tgId).toBe(7);
-    expect(repos.acl.searchUsers("bob")).toEqual([]);
-    expect(repos.acl.searchUsers("%")).toEqual([]);
-  });
-});
-
-describe("messages repo", () => {
-  test("stores, truncates, orders and filters by sender/time", () => {
-    const repos = freshRepos();
-    const base = Date.now() - 60_000;
-    for (let i = 1; i <= 25; i++) {
-      repos.messages.upsert({
-        chatId: -1,
-        msgId: i,
-        senderId: i % 2 === 0 ? 10 : 20,
-        senderName: "x",
-        replyToMsgId: null,
-        kind: "text",
-        content: i === 25 ? "y".repeat(MAX_STORED_CONTENT + 100) : `m${i}`,
-        createdAt: base + i * 1000,
-      });
-    }
-    const recent = repos.messages.recent(-1, 20);
-    expect(recent.length).toBe(20);
-    expect(recent[0]?.msgId).toBe(6);
-    expect(recent[19]?.msgId).toBe(25);
-    expect(recent[19]?.content.length).toBe(MAX_STORED_CONTENT);
-    expect(repos.messages.userMessageIdsSince(-1, 10, base + 20_000)).toEqual([20, 22, 24]);
-    // Edits replace content only.
-    repos.messages.upsert({ ...recent[0]!, content: "edited", createdAt: 0 });
-    expect(repos.messages.get(-1, 6)?.content).toBe("edited");
-    expect(repos.messages.get(-1, 6)?.createdAt).toBe(base + 6000);
-    expect(repos.messages.purgeOlderThan(base + 10_500)).toBe(10);
-  });
-});
-
-describe("verifications repo", () => {
-  test("claim is exclusive and attempts count down", () => {
-    const repos = freshRepos();
-    repos.verifications.put({
-      chatId: -1,
-      userId: 5,
-      mode: "member",
-      promptChatId: -1,
-      promptMsgId: 77,
-      correctIdx: 2,
-      attemptsLeft: 2,
-      expiresAt: Date.now() + 1000,
+  test("admin account and sessions", () => {
+    const repos = freshRepos({ owner: false });
+    using _db = repos.db;
+    expect(repos.adminAuth.get()).toBeNull();
+    expect(() => repos.adminAuth.update({ username: "x" })).toThrow();
+    expect(repos.adminAuth.beginSetup("hash-1")).toMatchObject({
+      username: "admin", passwordHash: null, bootstrapTokenHash: "hash-1", mustSetup: true, totpSecretEnc: null, totpEnabled: false, recoveryCodeHashes: [],
     });
-    expect(repos.verifications.consumeAttempt(-1, 5)).toBe(1);
-    expect(repos.verifications.consumeAttempt(-1, 5)).toBe(0);
-    expect(repos.verifications.consumeAttempt(-1, 5)).toBeNull();
-    expect(repos.verifications.claim(-1, 5)?.promptMsgId).toBe(77);
-    expect(repos.verifications.claim(-1, 5)).toBeNull();
-  });
-});
+    expect(repos.adminAuth.hasEncryptedSecret()).toBe(false);
+    repos.adminAuth.update({
+      username: "root", passwordHash: "$argon2id$x", bootstrapTokenHash: null, mustSetup: false,
+      totpSecretEnc: "v1.a.b.c", totpEnabled: true, recoveryCodeHashes: ["h1", "h2"],
+    });
+    expect(repos.adminAuth.hasEncryptedSecret()).toBe(true);
+    expect(repos.adminAuth.consumeRecoveryCode("h1")).toBe(true);
+    expect(repos.adminAuth.consumeRecoveryCode("h1")).toBe(false);
+    expect(repos.adminAuth.consumeRecoveryCode("nope")).toBe(false);
+    expect(repos.adminAuth.get()).toMatchObject({ username: "root", recoveryCodeHashes: ["h2"], mustSetup: false });
+    // A reset keeps the username and drops every credential.
+    expect(repos.adminAuth.beginSetup("hash-2")).toMatchObject({
+      username: "root", passwordHash: null, bootstrapTokenHash: "hash-2", mustSetup: true, totpSecretEnc: null, totpEnabled: false, recoveryCodeHashes: [],
+    });
 
-describe("settings repo", () => {
-  test("ensureChat keeps a stable session uuid and updates titles", () => {
+    const now = Date.now();
+    const a = repos.adminSessions.create({ nonce: "nonce-a", scope: "setup_only", csrf: "csrf-a", expiresAt: now + 1000 });
+    repos.adminSessions.create({ nonce: "nonce-b", scope: "admin", csrf: "csrf-b", expiresAt: now + 1000 });
+    repos.adminSessions.create({ nonce: "nonce-old", scope: "admin", csrf: "csrf-c", expiresAt: now - 1 });
+    expect(a).toMatchObject({ scope: "setup_only", revoked: false });
+    expect(repos.adminSessions.setScope("nonce-a", "admin")).toBe(true);
+    expect(repos.adminSessions.get("nonce-a")?.scope).toBe("admin");
+    expect(repos.adminSessions.revoke("nonce-a")).toBe(true);
+    expect(repos.adminSessions.setScope("nonce-a", "setup_only")).toBe(false);
+    expect(repos.adminSessions.get("nonce-a")?.revoked).toBe(true);
+    expect(repos.adminSessions.purgeExpired(now)).toBe(1);
+    expect(repos.adminSessions.get("nonce-old")).toBeNull();
+    repos.adminSessions.create({ nonce: "nonce-c", scope: "admin", csrf: "csrf-d", expiresAt: now + 1000 });
+    expect(repos.adminSessions.revokeAll("nonce-b")).toBe(1);
+    expect(repos.adminSessions.get("nonce-b")?.revoked).toBe(false);
+    expect(repos.adminSessions.revokeAll()).toBe(1);
+  });
+
+  test("chats, messages and summaries are isolated per channel instance", () => {
     const repos = freshRepos();
-    const a = repos.settings.ensureChat(-5, "supergroup", "Old");
-    const b = repos.settings.ensureChat(-5, "supergroup", "New");
-    expect(b.sessionUuid).toBe(a.sessionUuid);
-    expect(b.title).toBe("New");
-    const updated = repos.settings.updateChatConfig(-5, { wakeKeywords: ["小助手"], randomReplyProb: 0.1 });
-    expect(updated?.wakeKeywords).toEqual(["小助手"]);
-    expect(updated?.verifyEnabled).toBe(true);
+    using _db = repos.db;
+    const here = { instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group" as const, title: "Here", username: "here_chat" };
+    const there = { instanceId: "second", platform: "other", chatId: GROUP_ID, chatType: "group" as const, title: "There" };
+    const cfg = repos.settings.ensureChat(here);
+    expect(cfg).toMatchObject({ scopeKey: GROUP_SCOPE, instanceId: INSTANCE, chatId: GROUP_ID, chatType: "group", title: "Here", username: "here_chat", isMember: true });
+    expect(cfg.wakeKeywords.length).toBeGreaterThan(0);
+    const other = repos.settings.ensureChat(there);
+    expect(other.scopeKey).toBe(groupScope(GROUP_ID, "second"));
+    expect(other.sessionUuid).not.toBe(cfg.sessionUuid);
+    // Seeing the chat again keeps its row, session and handle.
+    expect(repos.settings.ensureChat({ ...here, username: undefined, title: "Here 2" })).toMatchObject({ title: "Here 2", username: "here_chat", sessionUuid: cfg.sessionUuid });
+    expect(repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: OWNER_ID, chatType: "private", title: "Owner" }).scopeKey).toBe(OWNER_DM);
+    expect(repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: "-100555", chatType: "channel", title: "News" }).scopeKey)
+      .toBe(scopeKeyOf(INSTANCE, "channel", "-100555"));
+    expect(repos.settings.findChat(INSTANCE, GROUP_ID)?.scopeKey).toBe(GROUP_SCOPE);
+    expect(repos.settings.findChat("third", GROUP_ID)).toBeNull();
+    expect(repos.settings.findByUsername("HERE_CHAT", INSTANCE)?.scopeKey).toBe(GROUP_SCOPE);
+    expect(repos.settings.findByUsername("here_chat", "second")).toBeNull();
+    expect(repos.settings.listChats(["group"]).map((c) => c.scopeKey).sort()).toEqual([GROUP_SCOPE, other.scopeKey].sort());
+    expect(repos.settings.updateChatConfig(GROUP_SCOPE, { verifyEnabled: false, wakeKeywords: ["hey"] })).toMatchObject({ verifyEnabled: false, wakeKeywords: ["hey"] });
+    expect(repos.settings.getChat(other.scopeKey)).toMatchObject({ verifyEnabled: true });
+    repos.settings.setMembership(GROUP_SCOPE, false);
+    expect(repos.settings.getChat(GROUP_SCOPE)?.isMember).toBe(false);
+
+    for (const [scopeKey, text] of [[GROUP_SCOPE, "here"], [other.scopeKey, "there"]] as const) {
+      // Message ids only have to be unique inside one conversation, and need not be numbers.
+      repos.messages.upsert({ scopeKey, messageId: "m-1", senderId: "u-7", senderName: "Sam", replyToId: null, kind: "text", content: text, createdAt: 1 });
+      repos.messages.upsert({ scopeKey, messageId: "9007199254740993", threadId: "topic-a", senderId: null, senderName: "anon", replyToId: "m-1", kind: "text", content: text + " 2", createdAt: 2 });
+    }
+    expect(repos.messages.recent(GROUP_SCOPE, 10).map((m) => m.content)).toEqual(["here", "here 2"]);
+    expect(repos.messages.recent(other.scopeKey, 10, "topic-a")).toMatchObject([{ messageId: "9007199254740993", threadId: "topic-a", senderId: null, replyToId: "m-1" }]);
+    repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: "m-1", senderId: "u-7", senderName: "Sam", replyToId: null, kind: "text", content: "edited", createdAt: 99 });
+    expect(repos.messages.recent(GROUP_SCOPE, 10)[0]).toMatchObject({ content: "edited", createdAt: 1 });
+    expect(repos.messages.countByScope(GROUP_SCOPE)).toBe(2);
+
+    repos.summaries.upsert({ scopeKey: GROUP_SCOPE, summary: "main thread", lastMsgId: "m-1", msgCount: 1 });
+    repos.summaries.upsert({ scopeKey: GROUP_SCOPE, threadId: "topic-a", summary: "topic", lastMsgId: "9007199254740993", msgCount: 1 });
+    expect(repos.summaries.get(GROUP_SCOPE)).toMatchObject({ threadId: "", summary: "main thread" });
+    expect(repos.summaries.get(GROUP_SCOPE, "topic-a")).toMatchObject({ lastMsgId: "9007199254740993" });
+    expect(repos.summaries.get(other.scopeKey)).toBeNull();
+    expect(repos.summaries.delete(GROUP_SCOPE, "topic-a")).toBe(true);
+    expect(repos.summaries.list()).toHaveLength(1);
+
+    expect(repos.settings.deleteChat(GROUP_SCOPE)).toBe(true);
+    expect(repos.settings.getChat(GROUP_SCOPE)).toBeNull();
+    expect(repos.settings.getChat(other.scopeKey)).not.toBeNull();
+  });
+
+  test("ACL rules, known users and memories", () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat"], OWNER_ID);
+    expect(repos.acl.grant(GROUP_SCOPE, "user", "7", ["task"], ADMIN_ACTOR)).toMatchObject({ capabilities: ["chat", "task"], grantedBy: ADMIN_ACTOR });
+    repos.acl.grant("global", "user", globalSubjectId(INSTANCE, "7"), ["chat"], OWNER_ID);
+    repos.acl.grant(GROUP_SCOPE, "role", "chat_admin", ["mod"], OWNER_ID);
+    expect(repos.acl.getRule(GROUP_SCOPE, "user", "7")?.capabilities).toEqual(["chat", "task"]);
+    expect(repos.acl.getRule(groupScope(GROUP_ID, "second"), "user", "7")).toBeNull();
+    expect(repos.acl.getRule("global", "user", "7")).toBeNull();
+    expect(repos.acl.getRule("global", "user", `${INSTANCE}:7`)).not.toBeNull();
+    expect(repos.acl.list(GROUP_SCOPE)).toHaveLength(2);
+    expect(repos.acl.revoke(GROUP_SCOPE, "user", "7", ["task"])).toMatchObject({ removed: true, remaining: { capabilities: ["chat"] } });
+    expect(repos.acl.revoke(GROUP_SCOPE, "user", "7")).toEqual({ removed: true, remaining: null });
+
+    repos.acl.upsertUser({ platform: PLATFORM, userId: "7", username: "@Sam_7", displayName: "Sam", isBot: false, lastSeenScope: GROUP_SCOPE });
+    repos.acl.upsertUser({ platform: "other", userId: "7", displayName: "Other Sam", isBot: false });
+    expect(repos.acl.getUser(PLATFORM, "7")).toMatchObject({ displayName: "Sam", lastSeenScope: GROUP_SCOPE });
+    expect(repos.acl.getUser("other", "7")).toMatchObject({ displayName: "Other Sam", username: null, lastSeenScope: null });
+    repos.acl.upsertUser({ platform: PLATFORM, userId: "7", username: "sam_7", displayName: "Sam R.", isBot: false });
+    expect(repos.acl.getUser(PLATFORM, "7")).toMatchObject({ displayName: "Sam R.", lastSeenScope: GROUP_SCOPE });
+    expect(repos.acl.searchDirectory("sam", 10, 0).total).toBe(2);
+
+    const mine = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: "7", fact: "likes tea", createdBy: OWNER_ID });
+    repos.memories.save({ scopeKey: groupScope(GROUP_ID, "second"), targetUserId: "7", fact: "likes coffee", createdBy: "u-1" });
+    repos.memories.save({ scopeKey: "global", targetUserId: null, fact: "be kind", createdBy: ADMIN_ACTOR, category: "rule", pinned: true });
+    expect(mine).toMatchObject({ scopeKey: GROUP_SCOPE, targetUserId: "7", createdBy: OWNER_ID });
+    expect(repos.memories.forUser(GROUP_SCOPE, "7").map((m) => m.fact)).toEqual(["likes tea"]);
+    expect(repos.memories.search(GROUP_SCOPE, "coffee")).toEqual([]);
+    expect(repos.memories.listPinned("global")).toMatchObject([{ fact: "be kind", createdBy: ADMIN_ACTOR }]);
+    expect(repos.memories.get(groupScope(GROUP_ID, "second"), mine.id)).toBeNull();
+    expect(repos.memories.update(GROUP_SCOPE, mine.id, { fact: "likes green tea" })?.fact).toBe("likes green tea");
+    expect(repos.memories.delete(GROUP_SCOPE, mine.id)).toBe(true);
+    expect(repos.memories.listScopes().sort()).toEqual(["global", groupScope(GROUP_ID, "second")].sort());
+  });
+
+  test("jobs, task state, verifications, plugin storage and action tokens", () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    const job = repos.jobs.create({
+      title: "Digest", scopeKey: GROUP_SCOPE, jobKind: "digest", cronExpr: "0 22 * * *", runAt: null,
+      instructionPrompt: "", allowedTools: [], params: { hours: 24 }, createdBy: OWNER_ID,
+    });
+    expect(job).toMatchObject({ scopeKey: GROUP_SCOPE, channelInstanceId: INSTANCE, enabled: true, createdBy: OWNER_ID, state: {}, failCount: 0 });
+    expect(repos.jobs.find(job.id.slice(-8))?.id).toBe(job.id);
+    expect(repos.jobs.list(GROUP_SCOPE)).toHaveLength(1);
+    expect(repos.jobs.list(OWNER_DM)).toEqual([]);
+    // Moving a job to another conversation moves it to that conversation's channel instance.
+    expect(repos.jobs.update(job.id, { scopeKey: groupScope("-5", "second"), title: "Moved" }))
+      .toMatchObject({ scopeKey: groupScope("-5", "second"), channelInstanceId: "second", title: "Moved", params: { hours: 24 } });
+    repos.jobs.saveState(job.id, { locked: true, saved: { previous: "open" } });
+    expect(repos.jobs.get(job.id)?.state).toEqual({ locked: true, saved: { previous: "open" } });
+    expect(repos.jobs.recordRun(job.id, 5, "boom")).toBe(1);
+    expect(repos.jobs.recordRun(job.id, 6, null)).toBe(0);
+    expect(repos.jobs.setEnabled(job.id, false)).toBe(true);
+    expect(repos.jobs.countEnabled()).toBe(0);
+
+    repos.taskStates.commitSuccess({
+      jobId: job.id, playbookId: "watch", schemaVersion: 1, nextState: { seen: ["a"] }, lastSuccessfulRunAt: 10,
+      run: { startedAt: 9, finishedAt: 10, status: "success", summary: "ok", coverageGaps: [] },
+    });
+    repos.taskStates.recordFailure({ jobId: job.id, startedAt: 11, finishedAt: 12, error: "down" });
+    expect(repos.taskStates.getState(job.id)).toMatchObject({ playbookId: "watch", state: { seen: ["a"] }, lastSuccessfulRunAt: 10 });
+    expect(repos.taskStates.listRuns(job.id).map((r) => r.status)).toEqual(["failed", "success"]);
+    expect(repos.taskStates.resetState(job.id)).toBe(true);
+    expect(repos.jobs.delete(job.id)).toBe(true);
+
+    repos.verifications.put({
+      scopeKey: GROUP_SCOPE, userId: "77", mode: "member", promptRef: { instanceId: INSTANCE, chatId: GROUP_ID, messageId: "m-9" },
+      correctIdx: 2, attemptsLeft: 2, expiresAt: 1000,
+    });
+    expect(repos.verifications.get(GROUP_SCOPE, "77")).toMatchObject({ promptRef: { messageId: "m-9" }, attemptsLeft: 2 });
+    expect(repos.verifications.get(groupScope(GROUP_ID, "second"), "77")).toBeNull();
+    expect(repos.verifications.consumeAttempt(GROUP_SCOPE, "77")).toBe(1);
+    expect(repos.verifications.listExpired(2000).map((v) => v.userId)).toEqual(["77"]);
+    expect(repos.verifications.claim(GROUP_SCOPE, "77")?.userId).toBe("77");
+    expect(repos.verifications.claim(GROUP_SCOPE, "77")).toBeNull();
+    expect(repos.verifications.count()).toBe(0);
+
+    repos.pluginKv.set("notes", GROUP_SCOPE, "k", JSON.stringify({ n: 1 }));
+    repos.pluginKv.set("notes", dmScope("7"), "k", JSON.stringify({ n: 2 }));
+    expect(repos.pluginKv.get("notes", GROUP_SCOPE, "k")).toBe('{"n":1}');
+    expect(repos.pluginKv.get("other", GROUP_SCOPE, "k")).toBeNull();
+    expect(repos.pluginKv.keys("notes", dmScope("7"))).toEqual(["k"]);
+    expect(repos.pluginKv.count("notes")).toBe(2);
+    repos.pluginKv.purge("notes");
+    expect(repos.pluginKv.count("notes")).toBe(0);
+
+    repos.actionTokens.save({ token: "tok-1", actionKind: "demo", scopeKey: GROUP_SCOPE, payload: { a: 1 }, createdBy: "7", expiresAt: 500 });
+    repos.actionTokens.save({ token: "tok-2", actionKind: "demo", scopeKey: GROUP_SCOPE, payload: null, createdBy: null, expiresAt: 5000 });
+    expect(repos.actionTokens.get("tok-1")).toMatchObject({ payload: { a: 1 }, createdBy: "7" });
+    expect(repos.actionTokens.purgeExpired(1000)).toBe(1);
+    expect(repos.actionTokens.get("tok-2")).toMatchObject({ createdBy: null });
+    expect(repos.actionTokens.delete("tok-2")).toBe(true);
+  });
+
+  test("providers, slots, usage, secrets, plugins, skills and MCP servers", () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: "https://llm.example/v1", apiKey: "sk-one", extraHeaders: { "x-a": "b" }, enabled: true });
+    expect(repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: "https://llm.example/v2", apiKey: "sk-two", extraHeaders: {}, enabled: false }))
+      .toMatchObject({ baseUrl: "https://llm.example/v2", apiKey: "sk-two", enabled: false });
+    expect(repos.providers.count()).toBe(1);
+    repos.providers.upsertModel({ providerId: "gateway", modelId: "m-1", displayName: "M1", protocol: null, baseUrl: null, supportsVision: true, enabled: true });
+    expect(repos.providers.assignSlot({ slot: "chat", providerId: "gateway", modelId: "m-1", temperature: 0.5, maxTokens: 100, timeoutMs: 1000 }))
+      .toMatchObject({ slot: "chat", modelId: "m-1" });
+    expect(repos.providers.getSlot("digest")).toBeNull();
+    expect(repos.providers.listModels("gateway")).toMatchObject([{ modelId: "m-1", supportsVision: true }]);
+    expect(repos.providers.deleteModel("gateway", "m-1")).toBe(true);
+
+    repos.usage.record({ slot: "chat", providerId: "gateway", modelId: "m-1", inputTokens: 10, outputTokens: 5, latencyMs: 100 });
+    expect(repos.usage.summarize(0)).toMatchObject({ calls: 1, inputTokens: 10, outputTokens: 5 });
+
+    repos.secrets.upsert({ name: "s1", kind: "bearer", ciphertext: "c", iv: "i", authTag: "t", allowedConsumers: ["channel:main", "mcp:docs"], updatedAt: 1, policyJson: null });
+    expect(repos.secrets.get("s1")).toMatchObject({ allowedConsumers: ["channel:main", "mcp:docs"], ciphertext: "c" });
+    expect(repos.secrets.list()).toHaveLength(1);
+    expect(repos.secrets.delete("s1")).toBe(true);
+
+    expect(repos.plugins.upsert("chat-notes", true, { maxNotes: 3 })).toMatchObject({ id: "chat-notes", enabled: true, config: { maxNotes: 3 } });
+    expect(repos.plugins.setEnabled("chat-notes", false)).toBe(true);
+    expect(repos.plugins.list()).toMatchObject([{ id: "chat-notes", enabled: false, config: { maxNotes: 3 } }]);
+    expect(repos.plugins.delete("chat-notes")).toBe(true);
+
+    expect(repos.skills.upsert({ id: "triage", name: "Triage", contentMd: "# Steps", scopes: ["chat", GROUP_SCOPE] }))
+      .toMatchObject({ id: "triage", enabled: true, scopes: ["chat", GROUP_SCOPE], sourceUrl: null });
+    expect(repos.skills.setEnabled("triage", false)).toBe(true);
+    expect(repos.skills.listEnabled()).toEqual([]);
+    expect(repos.skills.delete("triage")).toBe(true);
+
+    expect(repos.mcpServers.upsert({ id: "docs", name: "Docs", transport: "http", url: "https://mcp.example/mcp", secretName: "s1" }))
+      .toMatchObject({ id: "docs", transport: "http", url: "https://mcp.example/mcp", secretName: "s1", enabled: true, proxyMode: "inherit" });
+    expect(repos.mcpServers.list()).toHaveLength(1);
+    expect(repos.mcpServers.delete("docs")).toBe(true);
+    expect(createRepos(repos.db).mcpServers.get("docs")).toBeNull();
   });
 });

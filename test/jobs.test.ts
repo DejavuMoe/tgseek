@@ -1,21 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import { AdminCache, AuthService } from "../src/bot/middlewares/auth";
+import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
 import type { LlmRegistry } from "../src/llm/registry";
-import { JobPermanentError, JobRunner, lockedPermissions, restrictLinks } from "../src/scheduler/job-runner";
+import { JobPermanentError, JobRunner, restrictLinks } from "../src/scheduler/job-runner";
 import { JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
 import { dailyCron, inDailyWindow, inspectCron, parseLocalDateTime, ScheduleError } from "../src/scheduler/schedule";
-import { CAPABILITIES, type Capability, type Scope, scopeForChat } from "../src/scope";
+import { CAPABILITIES, type Capability, scopeKeyOf } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext, ToolServices } from "../src/tools/types";
 import { TaskTracker } from "../src/util/tasks";
 import type { CleanResult } from "../src/web/fetch";
-import { BOT, FakeApi, FakeLlm, freshRepos, GROUP_ID, makePort, makeServices, OWNER_ID, RepoJobs, silentLog, richText } from "./helpers";
+import {
+  BOT, FakeChannel, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, RepoJobs, silentLog, toolCtx,
+} from "./helpers";
 
 const TZ = "Asia/Shanghai";
-const GROUP: Scope = scopeForChat({ id: GROUP_ID, type: "supergroup" });
-const OWNER_DM: Scope = scopeForChat({ id: OWNER_ID, type: "private" });
-const CHANNEL_ID = -100555;
+const CHANNEL_ID = "-100555";
+const CHANNEL_SCOPE = scopeKeyOf(INSTANCE, "channel", CHANNEL_ID);
+const ELSEWHERE = groupScope("-100999");
 
 // ---------------------------------------------------------------------------
 
@@ -51,14 +53,16 @@ describe("schedule helpers", () => {
 
 function world() {
   const repos = freshRepos();
-  const fake = new FakeApi();
-  fake.admins = [{ id: 50, status: "creator" }, { id: BOT.id, status: "administrator" }];
-  const { port } = makePort(repos, fake);
-  repos.settings.ensureChat(GROUP_ID, "supergroup", "测试群");
-  repos.settings.ensureChat(OWNER_ID, "private", "主人");
-  repos.settings.ensureChat(CHANNEL_ID, "channel", "测试频道");
-  const admins = new AdminCache(port, silentLog);
-  const auth = new AuthService(repos, admins, OWNER_ID);
+  const fake = new FakeChannel();
+  fake.admins = [{ id: "50", status: "owner" }, { id: BOT.id, status: "admin" }];
+  const { port, channels } = makePort(repos, fake);
+  const chat = { instanceId: INSTANCE, platform: PLATFORM };
+  repos.settings.ensureChat({ ...chat, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+  repos.settings.ensureChat({ ...chat, chatId: OWNER_ID, chatType: "private", title: "主人" });
+  repos.settings.ensureChat({ ...chat, chatId: CHANNEL_ID, chatType: "channel", title: "测试频道" });
+  const admins = new AdminCache(channels, silentLog);
+  const owners = new OwnerDirectory(repos.owners);
+  const auth = new AuthService(repos.acl, admins, owners);
   const jobs = new RepoJobs(repos);
   const fetched: string[] = [];
   const fetchedBy: Array<boolean | undefined> = [];
@@ -79,14 +83,8 @@ function world() {
     },
   });
   const executor = createToolExecutor(silentLog);
-  const ctxFor = (callerId: number, caps: Iterable<Capability>, scope: Scope = GROUP): ToolContext => ({
-    caller: { id: callerId, displayName: `u${callerId}`, caps: new Set(caps), isOwner: callerId === OWNER_ID },
-    scope,
-    chatTitle: "测试群",
-    isOwnerDm: scope.type === "dm" && callerId === OWNER_ID,
-    services,
-    log: silentLog,
-  });
+  const ctxFor = (callerId: string, caps: Iterable<Capability>, scopeKey: string = GROUP_SCOPE): ToolContext =>
+    toolCtx(services, { callerId, caps: [...caps], scopeKey, chatTitle: "测试群" });
   const manage = async (ctx: ToolContext, args: Record<string, unknown>) => {
     const out = await executor.execute({ id: "c", name: "job_manage", argumentsJson: JSON.stringify(args) }, ctx);
     return { ...out, data: (out.isError ? {} : JSON.parse(out.content)) as Record<string, any> };
@@ -107,12 +105,12 @@ const feed = (url: string, ids: string[]): CleanResult => ({
 describe("job_manage", () => {
   test("members with task create jobs in their own group only", async () => {
     const w = world();
-    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
-    const ctx = w.ctxFor(7, ["chat", "task"]);
+    w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
+    const ctx = w.ctxFor("7", ["chat", "task"]);
     const ok = await w.manage(ctx, { action: "create", kind: "digest", title: "每日群报", cron: "0 22 * * *" });
     expect(ok.isError).toBe(false);
     const job = w.repos.jobs.get(ok.data.job.id)!;
-    expect(job).toMatchObject({ jobKind: "digest", scopeKey: GROUP.key, targetChatId: GROUP_ID, cronExpr: "0 22 * * *", params: { hours: 24 }, createdBy: 7 });
+    expect(job).toMatchObject({ jobKind: "digest", scopeKey: GROUP_SCOPE, channelInstanceId: INSTANCE, cronExpr: "0 22 * * *", params: { hours: 24 }, createdBy: "7" });
 
     expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "*/2 * * * *" })).content).toContain("太频繁");
     expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "0 22 * * *", target: CHANNEL_ID })).content).toContain("只有主人");
@@ -124,8 +122,8 @@ describe("job_manage", () => {
 
   test("per-scope limit for non-owners", async () => {
     const w = world();
-    const ctx = w.ctxFor(7, ["chat", "task"]);
-    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
+    const ctx = w.ctxFor("7", ["chat", "task"]);
+    w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
     for (let i = 0; i < 5; i++) expect((await w.manage(ctx, { action: "create", kind: "digest", cron: `${i} 22 * * *` })).isError).toBe(false);
     expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "30 22 * * *" })).content).toContain("最多 5 个");
   });
@@ -135,15 +133,14 @@ describe("job_manage", () => {
     for (let i = 0; i < 100; i++) {
       w.repos.jobs.create({
         title: "x",
-        scopeKey: `chat:${-200000 - i}`,
+        scopeKey: groupScope(String(-200000 - i)),
         jobKind: "digest",
         cronExpr: "0 22 * * *",
         runAt: null,
         instructionPrompt: "",
         allowedTools: [],
         params: {},
-        targetChatId: -200000 - i,
-        createdBy: 7,
+        createdBy: "7",
       });
     }
     expect((await w.manage(w.ctxFor(OWNER_ID, CAPABILITIES), { action: "create", kind: "digest", cron: "0 22 * * *" })).content).toContain("全局上限 100");
@@ -167,8 +164,8 @@ describe("job_manage", () => {
     expect(bad.content).toContain("任务未创建");
     expect((await w.manage(owner, { action: "create", kind: "web_push", cron: "*/10 * * * *", urls: ["https://news.example/feed"] })).content).toContain("太频繁");
     const ok = await w.manage(owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: ["https://news.example/feed"], target: "测试频道", instruction: "简短" });
-    expect(ok.data.job.target).toEqual({ chatId: CHANNEL_ID, title: "测试频道" });
-    expect(w.repos.jobs.get(ok.data.job.id)?.scopeKey).toBe(`channel:${CHANNEL_ID}`);
+    expect(ok.data.job.target).toEqual({ scopeKey: CHANNEL_SCOPE, chatId: CHANNEL_ID, title: "测试频道" });
+    expect(w.repos.jobs.get(ok.data.job.id)?.scopeKey).toBe(CHANNEL_SCOPE);
     // The trial fetch says who asked, so the direct-access policy (§6.5) can tell the owner apart.
     expect(w.fetchedBy).toEqual([true, true]);
   });
@@ -188,9 +185,9 @@ describe("job_manage", () => {
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
     const created = await w.manage(owner, { action: "create", kind: "digest", cron: "0 22 * * *" });
     const id: string = created.data.job.id;
-    const member = w.ctxFor(7, ["chat", "task"]);
+    const member = w.ctxFor("7", ["chat", "task"]);
     expect((await w.manage(member, { action: "list" })).data.count).toBe(1);
-    const elsewhere = w.ctxFor(7, ["chat", "task"], scopeForChat({ id: -100999, type: "supergroup" }));
+    const elsewhere = w.ctxFor("7", ["chat", "task"], ELSEWHERE);
     expect((await w.manage(elsewhere, { action: "pause", jobId: id })).content).toContain("只能管理当前会话");
     expect((await w.manage(member, { action: "pause", jobId: id.slice(-8) })).data.job.enabled).toBe(false);
     expect((await w.manage(member, { action: "run_now", jobId: id })).content).toContain("先 resume");
@@ -232,23 +229,21 @@ function runnerWorld(reply: (call: number) => { text?: string; toolCalls?: Array
       },
     },
     web: w.services.web,
-    stickers: w.services.stickers,
+    owners: w.services.owners,
     timeZone: TZ,
-    ownerId: OWNER_ID,
     log: silentLog,
     now: () => clock,
   });
   const job = (over: Partial<NewJob>): ScheduledJob =>
     w.repos.jobs.create({
       title: "t",
-      scopeKey: GROUP.key,
+      scopeKey: GROUP_SCOPE,
       jobKind: "digest",
       cronExpr: "0 22 * * *",
       runAt: null,
       instructionPrompt: "",
       allowedTools: [],
       params: {},
-      targetChatId: GROUP_ID,
       createdBy: OWNER_ID,
       ...over,
     });
@@ -270,13 +265,13 @@ function runnerWorld(reply: (call: number) => { text?: string; toolCalls?: Array
 describe("JobRunner", () => {
   test("digest posts the generated HTML and re-checks the creator", async () => {
     const r = runnerWorld();
-    const j = r.job({ params: { hours: 168, sourceChatId: CHANNEL_ID } });
+    const j = r.job({ params: { hours: 168, sourceScopeKey: CHANNEL_SCOPE } });
     expect((await r.runner.run(j)).status).toBe("done");
-    expect(r.digested[0]).toMatchObject({ sourceChatId: CHANNEL_ID, hours: 168, sessionKey: j.id });
-    expect(r.fake.callsOf("sendRichMessage")[0]?.args.slice(0, 2)).toEqual([GROUP_ID, { html: "<b>摘要</b>" }]);
+    expect(r.digested[0]).toMatchObject({ sourceScopeKey: CHANNEL_SCOPE, hours: 168, sessionKey: j.id });
+    expect(r.fake.sent[0]).toMatchObject({ chatId: GROUP_ID, text: "<b>摘要</b>", format: "html" });
     r.setDigest(null);
     expect(await r.runner.run(j)).toEqual({ status: "skipped", detail: "太少" });
-    const memberJob = r.job({ createdBy: 7 });
+    const memberJob = r.job({ createdBy: "7" });
     await expect(r.runner.run(memberJob)).rejects.toBeInstanceOf(JobPermanentError);
   });
 
@@ -287,7 +282,7 @@ describe("JobRunner", () => {
     const j = r.job({ jobKind: "web_push", cronExpr: "0 * * * *", params: { urls: [url], maxItems: 2 } });
     expect((await r.runner.run(j)).status).toBe("done");
     expect(r.llm.calls[0]?.messages[1]?.content).toContain("以下是 2 条新内容");
-    const sent = richText(r.fake.callsOf("sendRichMessage")[0]?.args[1]);
+    const sent = r.fake.sent[0]!.text;
     expect(sent).toContain('href="https://news.example/n1"');
     expect(sent).not.toContain("evil.example");
     expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(["n1", "n2", "n3", "n4"]);
@@ -310,11 +305,10 @@ describe("JobRunner", () => {
     r.pages.set(url, feed(url, ["n1"]));
     const j = r.job({ jobKind: "web_push", cronExpr: "0 * * * *", params: { urls: [url], maxItems: 1 } });
     expect((await r.runner.run(j)).status).toBe("done");
-    const sent = richText(r.fake.callsOf("sendRichMessage")[0]?.args[1]);
-    expect(sent).toContain("原文");
-    expect(sent).toContain("点我");
-    expect(sent).toContain("也别点");
-    const html = (r.fake.callsOf("sendRichMessage")[0]?.args[1] as { html: string }).html;
+    const html = r.fake.sent[0]!.text;
+    expect(html).toContain("原文");
+    expect(html).toContain("点我");
+    expect(html).toContain("也别点");
     expect(html).toContain('href="https://news.example/n1"');
     expect(html).not.toContain("evil.example");
   });
@@ -327,41 +321,47 @@ describe("JobRunner", () => {
 
   test("curfew locks with a snapshot, unlocks by restoring it, reconciles by time", async () => {
     const r = runnerWorld();
-    r.fake.defaultPermissions = { can_send_messages: true, can_send_photos: false };
     const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: true } });
     expect((await r.runner.run(j, { action: "lock" })).status).toBe("done");
-    const locked = r.fake.callsOf("setChatPermissions")[0]!;
-    expect(locked.args[1]).toEqual(lockedPermissions({ can_send_messages: true, can_send_photos: false }));
-    expect(locked.args[2]).toEqual({ use_independent_chat_permissions: true });
-    expect(richText(r.fake.callsOf("sendRichMessage")[0]?.args[1])).toContain("07:00");
+    expect(r.fake.callsOf("lockChat")[0]?.args).toEqual([GROUP_ID, "all"]);
+    // Whatever the channel returned from the lock is kept to restore the chat later.
+    expect(r.repos.jobs.get(j.id)?.state).toMatchObject({ locked: true, saved: { previous: "open" } });
+    expect(r.fake.sent[0]?.text).toContain("07:00");
     expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "lock" })).status).toBe("skipped");
 
     // It is 12:00 local: reconcile lifts the curfew and restores the snapshot.
     expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("已解除宵禁");
-    expect(r.fake.callsOf("setChatPermissions")[1]?.args[1]).toEqual({ can_send_messages: true, can_send_photos: false });
+    expect(r.fake.callsOf("unlockChat")[0]?.args).toEqual([GROUP_ID, { previous: "open" }]);
     r.setClock(Date.parse("2026-12-07T16:00:00Z")); // 00:00 local
     expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("已开启宵禁");
   });
 
   test("a creator who lost mod cannot lock, but unlocking always works", async () => {
     const r = runnerWorld();
-    const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: false }, createdBy: 7 });
+    const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: false }, createdBy: "7" });
     await expect(r.runner.run(j, { action: "lock" })).rejects.toBeInstanceOf(JobPermanentError);
-    r.repos.jobs.saveState(j.id, { locked: true, saved: { can_send_messages: true } });
+    r.repos.jobs.saveState(j.id, { locked: true, saved: { previous: "members" } });
     expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "unlock" })).status).toBe("done");
-    expect(r.fake.callsOf("sendRichMessage").length).toBe(0);
+    expect(r.fake.callsOf("unlockChat")[0]?.args).toEqual([GROUP_ID, { previous: "members" }]);
+    expect(r.fake.sent.length).toBe(0);
+  });
+
+  test("a channel without chat locking pauses the curfew for good", async () => {
+    const r = runnerWorld();
+    r.fake.port.moderation!.lockChat = undefined;
+    const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } });
+    await expect(r.runner.run(j, { action: "lock" })).rejects.toBeInstanceOf(JobPermanentError);
   });
 
   test("active chat speaks only into a quiet group whose last word was not the bot's", async () => {
-    const r = runnerWorld(() => ({ text: '周末大家有什么安排？<whale-sticker id="s1"/>' }));
-    await r.services.stickers.syncStickerPack();
+    const r = runnerWorld(() => ({ text: "周末大家有什么安排？" }));
     // Outgoing messages are recorded with the real clock, so the scenario is anchored to it too.
     const base = Date.now();
     r.setClock(base);
     for (let i = 1; i <= 12; i++) {
-      r.repos.messages.upsert({ chatId: GROUP_ID, msgId: i, senderId: 7, senderName: "小明", replyToMsgId: null, kind: "text", content: `聊天${i}`, createdAt: base - 5 * 3_600_000 - 1000 + i });
+      r.repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: String(i), senderId: "7", senderName: "小明", replyToId: null, kind: "text", content: `聊天${i}`, createdAt: base - 5 * 3_600_000 - 1000 + i });
     }
-    r.repos.settings.touchLastMessage(GROUP_ID, base - 5 * 3_600_000);
+    r.repos.settings.touchLastMessage(GROUP_SCOPE, base - 5 * 3_600_000);
     const j = r.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 600 } });
     expect((await r.runner.run(j)).detail).toBe("群里还不算冷场");
     const j2 = r.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 180 }, instructionPrompt: "聊游戏" });
@@ -371,23 +371,22 @@ describe("JobRunner", () => {
     expect(prompt.messages[1]?.content).toContain("话题偏好：聊游戏");
     expect(prompt.messages.at(-1)?.content).toContain("安静了 5 个小时");
     expect(prompt.messages.at(-1)?.content).toContain("聊天12");
-    expect(richText(r.fake.callsOf("sendRichMessage")[0]?.args[1])).toBe("周末大家有什么安排？");
-    expect(r.fake.callsOf("sendSticker").length).toBe(1);
+    expect(r.fake.sent[0]).toMatchObject({ chatId: GROUP_ID, text: "周末大家有什么安排？" });
     expect((await r.runner.run(j2)).detail).toContain("上一条消息就是机器人发的");
     const hhmm = (ms: number) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
-    r.repos.settings.updateChatConfig(GROUP_ID, { quietHours: { enabled: true, start: hhmm(base - 3_600_000), end: hhmm(base + 3_600_000) } });
+    r.repos.settings.updateChatConfig(GROUP_SCOPE, { quietHours: { enabled: true, start: hhmm(base - 3_600_000), end: hhmm(base + 3_600_000) } });
     expect((await r.runner.run(j2)).detail).toBe("处于免打扰时段");
     const smallGroup = runnerWorld();
     smallGroup.setClock(base);
-    smallGroup.repos.messages.upsert({ chatId: GROUP_ID, msgId: 1, senderId: 7, senderName: "小明", replyToMsgId: null, kind: "text", content: "hi", createdAt: base - 5 * 3_600_000 });
-    smallGroup.repos.settings.touchLastMessage(GROUP_ID, base - 5 * 3_600_000);
+    smallGroup.repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: "1", senderId: "7", senderName: "小明", replyToId: null, kind: "text", content: "hi", createdAt: base - 5 * 3_600_000 });
+    smallGroup.repos.settings.touchLastMessage(GROUP_SCOPE, base - 5 * 3_600_000);
     expect((await smallGroup.runner.run(smallGroup.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 180 } }))).detail).toBe("聊天记录太少");
   });
 
   test("agent jobs only get their frozen tools and may skip", async () => {
     const r = runnerWorld((i) =>
       i === 0
-        ? { toolCalls: [{ id: "a", name: "mod_restrict", argumentsJson: JSON.stringify({ targetTgId: 66, durationSeconds: 60 }) }] }
+        ? { toolCalls: [{ id: "a", name: "mod_restrict", argumentsJson: JSON.stringify({ targetUserId: "66", durationSeconds: 60 }) }] }
         : i === 1
           ? { text: "早上好！今天也要好好干饭。" }
           : { text: "[SKIP]" },
@@ -398,8 +397,8 @@ describe("JobRunner", () => {
     expect(r.llm.calls[0]?.tools?.map((t) => t.name)).toEqual(["web_fetch_clean"]);
     expect(r.llm.calls[0]?.messages[1]?.content).toContain("【定时任务】");
     expect(r.llm.calls[1]?.messages.at(-1)?.content).toContain("不在本任务允许的范围内");
-    expect(r.fake.callsOf("restrictChatMember").length).toBe(0);
-    expect(richText(r.fake.callsOf("sendRichMessage")[0]?.args[1])).toBe("早上好！今天也要好好干饭。");
+    expect(r.fake.callsOf("mute").length).toBe(0);
+    expect(r.fake.sent[0]?.text).toBe("早上好！今天也要好好干饭。");
     expect((await r.runner.run(j)).status).toBe("skipped");
   });
 });
@@ -424,15 +423,15 @@ describe("job_manage update (§7.6.2)", () => {
 
   test("the owner moves a job to a channel named by @username; digests keep their source", async () => {
     const w = world();
-    w.repos.settings.ensureChat(CHANNEL_ID, "channel", "测试频道", "dejavuBlog");
+    w.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: CHANNEL_ID, chatType: "channel", title: "测试频道", username: "dejavuBlog" });
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
     const id: string = (await w.manage(owner, { action: "create", kind: "digest", cron: "0 22 * * *" })).data.job.id;
     const r = await w.manage(owner, { action: "update", jobId: id, target: "@dejavublog" });
     expect(r.data.changed[0]).toContain("目标改为「测试频道」");
-    expect(r.data.job.target).toEqual({ chatId: CHANNEL_ID, title: "测试频道", username: "@dejavuBlog" });
-    expect(w.repos.jobs.get(id)).toMatchObject({ targetChatId: CHANNEL_ID, scopeKey: `channel:${CHANNEL_ID}`, params: { hours: 24, sourceChatId: GROUP_ID } });
+    expect(r.data.job.target).toEqual({ scopeKey: CHANNEL_SCOPE, chatId: CHANNEL_ID, title: "测试频道", username: "@dejavuBlog" });
+    expect(w.repos.jobs.get(id)).toMatchObject({ scopeKey: CHANNEL_SCOPE, channelInstanceId: INSTANCE, params: { hours: 24, sourceScopeKey: GROUP_SCOPE } });
     // Pointing it back at its source drops the explicit source again.
-    await w.manage(owner, { action: "update", jobId: id, target: "https://t.me/c/123" });
+    await w.manage(owner, { action: "update", jobId: id, target: GROUP_SCOPE });
     expect(w.repos.jobs.get(id)?.params).toEqual({ hours: 24 });
   });
 
@@ -440,26 +439,27 @@ describe("job_manage update (§7.6.2)", () => {
     const w = world();
     w.pages.set("https://news.example/feed", feed("https://news.example/feed", ["a"]));
     w.pages.set("https://blog.example/atom", feed("https://blog.example/atom", ["b"]));
-    w.fake.publicChats.set("dejavublog", { id: -100888, type: "channel", title: "Dejavu Blog", username: "dejavuBlog" });
+    w.fake.publicChats.set("dejavublog", { chatId: "-100888", chatType: "channel", title: "Dejavu Blog", username: "dejavuBlog" });
+    const NEW_CHANNEL = scopeKeyOf(INSTANCE, "channel", "-100888");
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
     const id: string = (await w.manage(owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: ["https://news.example/feed"] })).data.job.id;
-    const r = await w.manage(owner, { action: "update", jobId: id, target: "https://t.me/dejavuBlog", urls: ["https://blog.example/atom"], maxItems: 3 });
+    const r = await w.manage(owner, { action: "update", jobId: id, target: "@dejavuBlog", urls: ["https://blog.example/atom"], maxItems: 3 });
     expect(r.isError).toBe(false);
-    expect(w.repos.jobs.get(id)).toMatchObject({ targetChatId: -100888, scopeKey: "channel:-100888", params: { urls: ["https://blog.example/atom"], maxItems: 3 } });
-    expect(w.repos.settings.getChat(-100888)).toMatchObject({ title: "Dejavu Blog", username: "dejavuBlog", isMember: true });
+    expect(w.repos.jobs.get(id)).toMatchObject({ scopeKey: NEW_CHANNEL, params: { urls: ["https://blog.example/atom"], maxItems: 3 } });
+    expect(w.repos.settings.getChat(NEW_CHANNEL)).toMatchObject({ title: "Dejavu Blog", username: "dejavuBlog", isMember: true });
   });
 
   test("non-owners stay in their own chat", async () => {
     const w = world();
-    w.repos.acl.grant(GROUP.key, "user", "7", ["chat", "task"], OWNER_ID);
-    const member = w.ctxFor(7, ["chat", "task"]);
+    w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
+    const member = w.ctxFor("7", ["chat", "task"]);
     const id: string = (await w.manage(member, { action: "create", kind: "digest", cron: "0 22 * * *" })).data.job.id;
     expect((await w.manage(member, { action: "update", jobId: id, target: CHANNEL_ID })).content).toContain("只有主人");
     expect((await w.manage(member, { action: "update", jobId: id, source: "测试频道" })).content).toContain("只有主人");
     expect((await w.manage(member, { action: "update", jobId: id, hours: 48 })).data.job.params).toEqual({ hours: 48 });
-    const elsewhere = w.ctxFor(7, ["chat", "task"], scopeForChat({ id: -100999, type: "supergroup" }));
+    const elsewhere = w.ctxFor("7", ["chat", "task"], ELSEWHERE);
     expect((await w.manage(elsewhere, { action: "update", jobId: id, hours: 12 })).content).toContain("只能管理当前会话");
-    expect(w.fake.callsOf("getChat").length).toBe(0);
+    expect(w.fake.callsOf("lookupChat").length).toBe(0);
   });
 
   test("curfew updates validate their window and kind", async () => {
@@ -492,21 +492,20 @@ describe("JobScheduler", () => {
       port: w.port,
       tasks,
       timeZone: TZ,
-      ownerId: OWNER_ID,
+      owners: w.services.owners,
       shutdown: new AbortController().signal,
       log: silentLog,
       now: () => now,
     });
     const input = (over: Partial<NewJob> = {}): NewJob => ({
       title: "任务",
-      scopeKey: GROUP.key,
+      scopeKey: GROUP_SCOPE,
       jobKind: "digest",
       cronExpr: "0 22 * * *",
       runAt: null,
       instructionPrompt: "",
       allowedTools: [],
       params: {},
-      targetChatId: GROUP_ID,
       createdBy: OWNER_ID,
       ...over,
     });
@@ -540,9 +539,9 @@ describe("JobScheduler", () => {
     const after = s.repos.jobs.get(job.id)!;
     expect(after.enabled).toBe(false);
     expect(after.lastError).toBe("upstream down");
-    const notice = s.fake.callsOf("sendRichMessage").at(-1)!;
-    expect(notice.args[0]).toBe(OWNER_ID);
-    expect(richText(notice.args[1])).toContain("已自动暂停");
+    const notice = s.fake.sent.at(-1)!;
+    expect(notice.chatId).toBe(OWNER_ID);
+    expect(notice.text).toContain("已自动暂停");
     s.scheduler.stop();
   });
 
@@ -603,10 +602,10 @@ describe("JobScheduler", () => {
     const curfew = s.scheduler.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
     await s.tasks.idle(2000);
     s.repos.jobs.saveState(curfew.id, { locked: true });
-    await s.scheduler.update(curfew.id, { targetChatId: -100999, scopeKey: "chat:-100999" });
+    await s.scheduler.update(curfew.id, { scopeKey: ELSEWHERE });
     const unlock = s.runs.findIndex((r) => r.id === curfew.id && r.action === "unlock");
     expect(unlock).toBeGreaterThan(-1);
-    expect(s.repos.jobs.get(curfew.id)).toMatchObject({ targetChatId: -100999, state: {} });
+    expect(s.repos.jobs.get(curfew.id)).toMatchObject({ scopeKey: ELSEWHERE, state: {} });
     s.scheduler.stop();
   });
 });

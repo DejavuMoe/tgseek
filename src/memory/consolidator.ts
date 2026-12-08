@@ -13,6 +13,7 @@
  */
 import { z } from "zod";
 import type { Repos } from "../db/repo";
+import type { ConsolidationMode, ConsolidationSource } from "../db/repo/consolidation-runs";
 import { MEMORY_CATEGORIES, normalizeFact, type Memory } from "../db/repo/memories";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient } from "../llm/types";
@@ -123,7 +124,7 @@ export const MergePlanSchema = z.object({
 });
 export type MergePlan = z.infer<typeof MergePlanSchema>;
 
-export const CONSOLIDATION_PROMPT = `你在整理一个 Telegram 会话的长期记忆库。输入是若干条记忆，每行格式为「#id [类别] [关于 tg_id] 内容」。
+export const CONSOLIDATION_PROMPT = `你在整理一个聊天会话的长期记忆库。输入是若干条记忆，每行格式为「#id [类别] [关于 user_id] 内容」。
 找出说的是同一件事的重复条目、可以合成一句的零散条目，以及前后矛盾的条目（以 id 更大、更新的为准），把它们合并成一句写清主语的记忆。
 只输出一个 JSON 对象，不要输出其他文字或代码块标记：
 {"merges":[{"mergeIds":[3,8],"mergedFact":"合并后的一句话","category":"fact"}]}
@@ -135,7 +136,7 @@ export const CONSOLIDATION_PROMPT = `你在整理一个 Telegram 会话的长期
 ${UNTRUSTED_DATA_RULE}`;
 
 function memoryLine(m: Memory): string {
-  const about = m.targetUserId ? ` [关于 tg_id:${m.targetUserId}]` : "";
+  const about = m.targetUserId ? ` [关于 user_id:${m.targetUserId}]` : "";
   return `#${m.id} [${m.category}]${about} ${m.fact.replace(/\s+/g, " ")}`;
 }
 
@@ -242,38 +243,31 @@ export async function consolidateMemories(repos: Repos, opts: ConsolidateOptions
   return report;
 }
 
-type RunMode = "deterministic" | "full";
-interface RunRow {
-  runId: string; source: "manual" | "nightly"; mode: RunMode; scopeKey: string | null;
-  status: "running" | "success" | "failed"; startedAt: number; finishedAt: number | null; reportJson: string | null;
-}
-
 /** One instance is shared by housekeeping and the admin API for the lifetime of the process. */
 export class ConsolidationCoordinator {
   private running = false;
 
   constructor(private readonly repos: Repos, private readonly options: Pick<ConsolidateOptions, "llm" | "log" | "signal"> = {},
     private readonly tasks = new TaskTracker()) {
-    repos.db.query("UPDATE consolidation_runs SET status='failed', finished_at=? WHERE status='running'").run(Date.now());
+    repos.consolidationRuns.failInterrupted();
   }
 
-  start(source: RunRow["source"], mode: RunMode, scopeKey?: string, now = Date.now()) {
+  start(source: ConsolidationSource, mode: ConsolidationMode, scopeKey?: string, now = Date.now()) {
     if (scopeKey === GLOBAL_SCOPE_KEY) throw new Error("Global memories cannot be consolidated");
     if (this.running || this.tasks.isClosed) return null;
     const runId = crypto.randomUUID();
-    this.repos.db.query("INSERT INTO consolidation_runs (id,source,mode,scope_key,status,started_at) VALUES (?,?,?,?,'running',?)")
-      .run(runId, source, mode, scopeKey ?? null, now);
+    const runs = this.repos.consolidationRuns;
+    runs.start({ runId, source, mode, scopeKey: scopeKey ?? null, startedAt: now });
     this.running = true;
     this.tasks.spawn(async () => {
-      const finish = this.repos.db.query("UPDATE consolidation_runs SET status=?, finished_at=?, report_json=? WHERE id=?");
       try {
         if (source === "manual") await Bun.sleep(0);
         const options = { ...this.options, scopeKeys: scopeKey ? [scopeKey] : undefined, now, manual: source === "manual" };
         const report = mode === "full" ? await consolidateMemories(this.repos, options) : consolidateDeterministic(this.repos, options);
         this.options.signal?.throwIfAborted();
-        finish.run(report.failedScopes ? "failed" : "success", Date.now(), JSON.stringify(report), runId);
+        runs.finish(runId, report.failedScopes ? "failed" : "success", JSON.stringify(report));
       } catch (err) {
-        finish.run("failed", Date.now(), null, runId);
+        runs.finish(runId, "failed", null);
         this.options.log?.warn("memory consolidation failed", { runId, err });
       } finally {
         this.running = false;
@@ -283,8 +277,7 @@ export class ConsolidationCoordinator {
   }
 
   get(runId: string) {
-    const row = this.repos.db.query<RunRow, [string]>(`SELECT id AS runId, source, mode, scope_key AS scopeKey, status,
-      started_at AS startedAt, finished_at AS finishedAt, report_json AS reportJson FROM consolidation_runs WHERE id=?`).get(runId);
+    const row = this.repos.consolidationRuns.get(runId);
     if (!row) return null;
     const { reportJson, ...run } = row;
     return { ...run, report: reportJson ? JSON.parse(reportJson) as ConsolidationReport : null };

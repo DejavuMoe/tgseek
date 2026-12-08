@@ -58,7 +58,7 @@
     if (first && !needs.has(consumer)) needs.set(consumer, first);
   }
 
-  const initial = [...new Set((secret?.allowedPlaybooks ?? []).map(normalize))];
+  const initial = [...new Set((secret?.allowedConsumers ?? []).map(normalize))];
   const isListedKind = (kind: string) => kind !== "custom" && SECRET_KINDS.some((item) => item.value === kind);
 
   let name = $state(secret?.name ?? "");
@@ -176,7 +176,7 @@
     busy = true;
     try {
       await api("secrets", "POST", {
-        name: cleanName, kind, allowedPlaybooks: allowed,
+        name: cleanName, kind, allowedConsumers: allowed,
         description: description.trim() || null,
         headerHint: header || null,
         // Leaving the value out keeps the stored ciphertext; only the metadata changes.

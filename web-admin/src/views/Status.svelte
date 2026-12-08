@@ -83,21 +83,21 @@
   const usage = $derived(data ? (range === "24h" ? data.usage24h : range === "7d" ? data.usage7d : data.usage30d) : null);
   const byModel = $derived(usage ? [...usage.byModel].sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens)) : []);
   const cooling = $derived((data?.cooldowns ?? []).filter((c) => c.until > now));
-  const heartbeatAge = $derived(data?.heartbeatAt ? now - data.heartbeatAt : null);
+  const lastInbound = $derived(Math.max(0, ...(data?.channels?.channels ?? []).map((c) => c.lastInboundAt ?? 0)) || null);
   const RANGE_LABEL: Record<Range, string> = { "24h": "24 小时", "7d": "7 天", "30d": "30 天" };
   const MODE: Record<string, string> = { auto: "自动选择", manual: "手动指定", off: "已关闭" };
 
   const health = $derived.by((): StatItem[] => {
     if (!data) return [];
     return [
-      data.polling === null
-        ? { label: "机器人", value: "未知", dot: "off", sub: "当前运行模式无法判断" }
-        : data.polling
-          ? { label: "机器人", value: "在线", dot: "ok", sub: "正在接收 Telegram 消息" }
-          : { label: "机器人", value: "未接收消息", dot: "warn", sub: "长轮询已停止" },
-      heartbeatAge === null
-        ? { label: "心跳", value: "—", dot: "off", sub: "没有心跳记录" }
-        : { label: "心跳", value: relative(data.heartbeatAt, now), dot: heartbeatAge < 120_000 ? "ok" : "warn", sub: heartbeatAge < 120_000 ? "后台维护正常" : "超过 2 分钟未更新" },
+      !data.channels || data.channels.total === 0
+        ? { label: "通道", value: "未连接", dot: "off", sub: "还没有安装或启用任何聊天通道" }
+        : data.channels.ok
+          ? { label: "通道", value: data.channels.running + " 个在线", dot: "ok", sub: data.channels.channels.map((c) => c.instanceId).join("、") }
+          : { label: "通道", value: data.channels.running + " / " + data.channels.total + " 在线", dot: "warn", sub: "未运行：" + data.channels.channels.filter((c) => !c.running).map((c) => c.instanceId).join("、") },
+      data.counts.providers === 0
+        ? { label: "模型", value: "未配置", dot: "warn", sub: "在“模型”里添加一个供应商" }
+        : { label: "模型", value: data.counts.providers + " 个供应商", dot: "ok", sub: lastInbound ? "最近消息 " + relative(lastInbound, now) : "还没有收到消息" },
       { label: "运行时长", value: duration(data.uptimeSec), sub: "启动于 " + datetime(loadedAt - data.uptimeSec * 1000) },
       { label: "内存", value: String(Math.round(data.memory.rss / MB)), unit: "MB", sub: "堆已用 " + Math.round(data.memory.heapUsed / MB) + " MB" },
       { label: "版本", value: data.version, sub: data.revision ? "构建 " + data.revision.slice(0, 7) : "本地构建" },
