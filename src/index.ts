@@ -28,9 +28,11 @@ import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
+import { SandboxRunner } from "./sandbox/runner";
 import { RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
 import { createToolExecutor } from "./tools";
+import { createSandboxTools } from "./tools/sandbox";
 import { createSecretManageTool } from "./tools/secrets";
 import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
@@ -128,6 +130,9 @@ async function main(): Promise<void> {
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }));
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   executor.register(createSecretManageTool(secrets));
+  // Owner-only sandbox: the tools stay invisible until an operator turns `sandboxEnabled` on (read per call).
+  const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values });
+  for (const tool of createSandboxTools(sandbox)) executor.register(tool);
   const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
     egress: (mode) => proxyRouter.fetchOptions("webAndPlugins", mode),
@@ -286,6 +291,7 @@ async function main(): Promise<void> {
     playbooks,
     secrets,
     mcp,
+    sandbox,
   };
   const webAdmin = new WebAdminServer(config.adminWeb, webAdminDeps, { adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, keys });
 

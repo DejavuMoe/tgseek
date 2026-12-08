@@ -113,6 +113,10 @@ export interface RuntimeSettingsValues {
   detectPublicIp: boolean;
   allowDangerousPlugins: boolean;
   proxyRouting: ProxyRouting;
+  /** Owner-only sandbox command and file tools. */
+  sandboxEnabled: boolean;
+  sandboxTimeoutSec: number;
+  sandboxMaxOutputBytes: number;
 }
 
 /** In a `private` chat the chat id is the peer's user id. */
