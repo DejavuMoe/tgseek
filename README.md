@@ -23,7 +23,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | **Six official channels** | Telegram, Discord, Feishu / Lark, Slack, OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp), and WeCom (企业微信), each with streaming or its closest fallback, buttons (or numbered replies), and platform-supported moderation. |
 | **Runtime plugin store** | Plugins are ES module bundles from the official marketplace ([`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins), branch `master`, MIT), your own sources, two HTTPS links or an upload. SHA-256 verified, permissions reviewed and approved before install, installed switched off, hot-upgraded without a restart. |
 | **Zero-Trust Prompting** | Authorization is enforced in code at three gates (inbound gate, tool pruning, executor re-check), never by prompt wording. Owners are bound per channel instance by a one-time pairing code. |
-| **Skills & MCP** | `SKILL.md` skills switched on globally or per chat. MCP servers over Streamable HTTP, legacy SSE or stdio (`bunx` / `npx` / `uvx`), with per-tool enable, write and destructive switches. |
+| **Skills, MCP & Sandbox** | `SKILL.md` skills installed one-click from the marketplace or edited in the console (enabled globally or per chat). MCP servers over Streamable HTTP, legacy SSE or stdio (`bunx` / `npx` / `uvx`), with per-tool enable, write and destructive switches. Optional **owner-only assistant sandbox** (off by default) for running real shell commands and workspace files inside `<DATA_DIR>/sandbox` with scrubbed env, timeouts and output redaction. |
 | **Egress control** | A web proxy that applies without a restart, with per-domain routing for web & plugins, model providers and channels, and per-provider / per-instance overrides. Traffic that should use the proxy fails closed. |
 
 ---
@@ -138,7 +138,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_BIND` | `0.0.0.0` | Address the console listens on inside the container. |
 | `ADMIN_WEB_PORT` | `8787` | Port of the console (and of the channel webhook / WebSocket ingress). |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
-| `TGSEEK_VERSION` | `v0.4.1` | Image tag picked by `compose.yaml` (not read by the service). |
+| `TGSEEK_VERSION` | `v0.4.2` | Image tag picked by `compose.yaml` (not read by the service). |
 
 `DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 
@@ -200,6 +200,7 @@ pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte console -> src/web-admin/assets.generated.ts
 pnpm run typecheck
 pnpm test                         # unit tests, boot test, v0.4.0 end-to-end test
+pnpm run accept:live              # optional live-platform probe (set LIVE_* env vars)
 DATA_DIR=./data pnpm run dev      # prints the setup token on the first start
 pnpm run build                    # Bun bundle -> ./dist/index.js
 pnpm run smoke                    # Linux + Docker: container smoke test

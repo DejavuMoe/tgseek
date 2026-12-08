@@ -6,7 +6,7 @@
   import Section from "../../components/Section.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { MarketplaceItem, MarketplaceResponse, PluginView } from "../../lib/types";
+  import type { MarketplaceItem, MarketplaceResponse, MarketplaceSkillItem, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
   import { CATEGORY_IDS, categoryName, type Category, kindLabel, matchesCategory, riskMeta } from "./meta";
@@ -21,6 +21,7 @@
   let query = $state("");
   let category = $state<Category>("all");
   let installing = $state<MarketplaceItem | null>(null);
+  let busySkill = $state("");
   let managing = $state(false);
   let seenKey = 0;
 
@@ -53,6 +54,22 @@
   });
   const legacy = $derived((store?.sources ?? []).reduce((n, s) => n + (s.enabled ? (s.legacy ?? 0) : 0), 0));
   const filtered = $derived(query !== "" || category !== "all");
+
+  /** A skill grants nothing, so it installs with one click and starts disabled. */
+  async function installSkill(item: MarketplaceSkillItem) {
+    busySkill = item.sourceId + "/" + item.id;
+    try {
+      const update = item.installedVersion !== null;
+      await api("marketplace/install", "POST", { sourceId: item.sourceId, itemId: item.id });
+      toast(t(update ? "market.skillUpdated" : "market.skillInstalled", { name: item.name }));
+      oninstalled();
+      await load();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      busySkill = "";
+    }
+  }
 
   function installed(_plugin: PluginView) {
     installing = null;
@@ -92,7 +109,7 @@
         {@const upToDate = item.installedVersion !== null && !item.updateAvailable}
         <article class="store-card">
           <header class="store-card-head">
-            <span class="store-card-icon"><Icon name={item.kind === "plugin" ? "plug" : "layers"} size={16} /></span>
+            <span class="store-card-icon"><Icon name={item.kind === "plugin" ? "plug" : item.kind === "skill" ? "book" : "layers"} size={16} /></span>
             <span class="grow stack"><span class="store-card-title truncate">{item.name}</span><span class="mono fg-3 truncate">{item.id}</span></span>
           </header>
           <div class="row wrap">
@@ -102,7 +119,7 @@
             <Badge outline>{categoryName(item.category)}</Badge>
           </div>
           <p class="store-card-desc">{item.description}</p>
-          {#if item.permissions.network.length || item.permissions.secrets.length}
+          {#if item.kind !== "skill" && (item.permissions.network.length || item.permissions.secrets.length)}
             <span class="store-card-meta">
               {#if item.permissions.network.length}<Icon name="globe" size={12} />{t("market.outbound")}{item.permissions.network.join(", ")}{/if}
               {#if item.permissions.secrets.length}<Icon name="key" size={12} />{t("market.secretKinds")}{item.permissions.secrets.join(", ")}{/if}
@@ -110,7 +127,12 @@
           {/if}
           <footer class="store-card-foot">
             <span class="fg-3 truncate">{item.author ? item.author + " · " : ""}{sourceName(item.sourceId)}</span>
-            {#if upToDate}
+            {#if item.kind === "skill" && item.compatible && (!upToDate)}
+              {@const skillUpdate = item.installedVersion !== null}
+              <button class="btn sm primary" type="button" disabled={busySkill !== ""} title={t("market.skillTip")} onclick={() => void installSkill(item)}>
+                <Icon name="download" size={14} />{t(skillUpdate ? "market.updateSkill" : "market.installSkill")}
+              </button>
+            {:else if upToDate}
               <Badge tone="ok" dot>{t("market.installed", { v: item.installedVersion ?? "" })}</Badge>
             {:else if !item.compatible}
               <button class="btn sm" type="button" disabled title={t("market.needsCoreTip", { v: item.minCoreVersion })}>{t("market.needsCore", { v: item.minCoreVersion })}</button>

@@ -1,6 +1,6 @@
 {
   "name": "tgseek",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Security-first multi-channel AI assistant and community bot: channel plugins for Telegram, Discord, Feishu/Lark, Slack and QQ (OneBot v11), AI join verification, moderation, scoped RBAC, memory, skills, MCP and an embedded Web Admin Console.",
   "private": true,
   "type": "module",
@@ -17,6 +17,7 @@
     "test": "bun run scripts/build-web-admin.ts --if-missing && bun test",
     "build": "pnpm run build:ui && bun build ./src/index.ts --target=bun --outdir=./dist --sourcemap",
     "smoke": "bash scripts/smoke.sh",
+    "accept:live": "bun run scripts/live-accept.ts",
     "release:check": "bun run scripts/check-release-notes.ts"
   },
   "dependencies": {
