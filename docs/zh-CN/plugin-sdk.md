@@ -299,6 +299,7 @@ export default definePlugin({
 | `config` | 经 `instanceConfigSchema` 校验。凭据写的是保险箱密钥的**名称**，不是值。 |
 | `secrets.resolve(name)` | 已授权给 `channel:<instanceId>` 且类型在 `permissions.secrets` 内的密钥明文。它已登记到日志和聊天的脱敏器。只放在内存里，除了平台不要发往任何地方。 |
 | `http.fetch(url, init)` | 任意 HTTP 方法，只能访问 `permissions.network` 里的主机。不跟随重定向。遵守实例的代理模式。 |
+| `ws.connect(url, { headers?, protocols? })` | 发起出站 `WebSocket`（例如平台网关）：只允许 `ws:`/`wss:`，只能连接 `permissions.network` 里的主机，按实例的代理模式走代理。与 `http.fetch` 一样失败即关闭。 |
 | `proxyMode` | `inherit`（跟随管理后台里 `channelsDefault` 的出站策略）、`direct`（从不使用代理）、`proxy`（必须使用）。出站路线按请求解析，改了代理不用重启实例就生效。`inherit`（解析为走代理时）和 `proxy` 失败即关闭，不会退回直连。 |
 | `storage` | 该实例的存储（需要 `storage: ["plugin"]`）。 |
 | `signal` | 实例停止时触发。 |

@@ -319,6 +319,7 @@ function createInstanceContext(ctx: Context, pluginId: string, grant: Permission
     }),
     secrets,
     http: base.http,
+    ws: base.ws,
     signal: base.signal,
     webhookPath: base.webhookPath,
     wsPath: base.wsPath,

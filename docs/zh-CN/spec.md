@@ -126,7 +126,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **首次启动**：随机一次性令牌以哈希形式保存，并在 JSON 日志之外向标准输出打印一次横幅（`ADMIN_AUTH_TOKEN: <token>`）。重启不再打印。
 - `POST /api/auth/login` 携带 `{ token }` 会打开 30 分钟的 `setup_only` 会话，只能访问 `/api/healthz`、`/api/auth/me`、`/api/auth/logout`、`/api/auth/totp/init` 和 `/api/auth/complete-setup`；其他路由一律返回 `403 { "error": "ADMIN_SETUP_REQUIRED", "code": "ADMIN_SETUP_REQUIRED" }`。
 - `POST /api/auth/totp/init` 向当前会话提供 TOTP 密钥和 `otpauth://` URI（不落库）。`POST /api/auth/complete-setup` 接收 `username`、`password`（至少 10 个字符，经 `Bun.password` 以 Argon2id 哈希）以及可选的 `totpCode`（确认所提供的密钥）；它会销毁令牌、吊销所有设置会话，并返回 12 小时的 `admin` 会话；若启用了 TOTP，还返回八个恢复码。
-- 此后登录使用用户名 + 密码；启用 TOTP 时还需 TOTP 验证码（`totp`）或恢复码（`recoveryCode`），否则返回 `401 TOTP_REQUIRED`。TOTP 遵循 RFC 6238（HMAC-SHA1、6 位、30 秒步长、允许前后一步），纯 TypeScript 实现；同一进程内已接受的步长不能重放；恢复码以哈希保存、只能用一次；TOTP 密钥用 `totp` 子密钥加密。
+- 此后登录使用用户名 + 密码；启用 TOTP 时还需 TOTP 验证码（`totp`）或恢复码（`recoveryCode`），否则返回 `401 TOTP_REQUIRED`。TOTP 遵循 RFC 6238（HMAC-SHA1、6 位、30 秒步长、允许前后一步），纯 TypeScript 实现；已接受的步长不能重放，重启后也一样（最后接受的步长保存在 `kv_settings` 的 `admin.totp_last_step`，更换或停用验证器以及 `--reset-admin` 时清除）；恢复码以哈希保存、只能用一次；TOTP 密钥用 `totp` 子密钥加密。
 - `POST /api/auth/password`、`/api/auth/totp/enable`、`/api/auth/totp/disable` 管理账户。Cookie 为 `HttpOnly; SameSite=Strict`（HTTPS 下另加 `Secure`），并用 `session` 子密钥做 HMAC 签名；每个写请求都需要 `x-csrf-token`；同一客户端地址失败五次锁定 15 分钟（`429`）。
 - `GET /api/healthz` 无需会话：`{ ok: true, version, setupRequired }`。
 
@@ -143,7 +143,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - 通道插件通过 `api.channel(defineChannelDriver(...))` 注册驱动。该平台在 `channel_instances`（`id`、`plugin_id`、`platform`、`name`、`config_json`、`proxy_mode`、`enabled`、`status_json`）中的每一行都会经 `createInstance(ctx)` 成为一个适配器。
 - `ChannelManager` 是创建、修改、启动、停止、重启和删除实例的唯一入口（最多 64 个）。设置先按驱动的 `instanceConfigSchema` 校验（`400 CHANNEL_CONFIG_INVALID`）；实例需要已注册的驱动（`409 CHANNEL_DRIVER_MISSING`）。`DriverInfo` 同时暴露插件 `permissions.secrets` 声明的 `secretKinds`，供后台自动预填保险箱类型并对不匹配凭据给出告警。视图附带实时 `state`（`running`、`registered`、`starting`、`stopped`、`disabled`、`unavailable`、`error`）、`running`、`driverAvailable`、`health`、`webhookPath` 和 `wsPath`。生命周期变更按实例串行执行。
-- **实例上下文**：校验后的设置、实例存储、以 `channel:<instanceId>` 身份调用的 `secrets.resolve()`、只能访问插件 `network` 主机且不跟随重定向并应用实例代理模式的 `http.fetch()`、`inbound.dispatch(event)`（只接受本实例的事件；已停止的实例返回 `false`）、`actions.lookup(token)` 与 `verification.isPending(scopeKey, userId)`（只限本实例作用域）、`proxyMode`、`webhookPath`、`wsPath`、`reportStatus()`。
+- **实例上下文**：校验后的设置、实例存储、以 `channel:<instanceId>` 身份调用的 `secrets.resolve()`、只能访问插件 `network` 主机且不跟随重定向并应用实例代理模式的 `http.fetch()`、遵守同样主机与代理规则并失败即关闭的出站 `ws:`/`wss:` WebSocket `ws.connect()`、`inbound.dispatch(event)`（只接受本实例的事件；已停止的实例返回 `false`）、`actions.lookup(token)` 与 `verification.isPending(scopeKey, userId)`（只限本实例作用域）、`proxyMode`、`webhookPath`、`wsPath`、`reportStatus()`。
 
 ### 6.3 统一入口（`src/web-admin/server.ts`）
 

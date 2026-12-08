@@ -236,6 +236,23 @@ export interface ChannelHttp {
   fetch(input: string | URL, init?: RequestInit): Promise<Response>;
 }
 
+/** Options of an outbound WebSocket opened through `ChannelInstanceContext.ws`. */
+export interface ChannelWebSocketOptions {
+  /** Extra handshake headers (e.g. `Authorization`). */
+  headers?: Record<string, string>;
+  /** Requested subprotocols. */
+  protocols?: string | string[];
+}
+
+/**
+ * Outbound WebSockets for a platform gateway: `ws:`/`wss:` only, to the hosts
+ * in `permissions.network`, through the proxy the instance's mode asks for
+ * (fails closed instead of falling back to a direct connection).
+ */
+export interface ChannelWebSocket {
+  connect(url: string, options?: ChannelWebSocketOptions): WebSocket;
+}
+
 export type ChannelProxyMode = "inherit" | "direct" | "proxy";
 
 export interface ChannelInboundDispatcher {
@@ -266,6 +283,8 @@ export interface ChannelInstanceContext<IC = unknown> {
   readonly storage: PluginStorage;
   readonly secrets: ChannelSecrets;
   readonly http: ChannelHttp;
+  /** Outbound WebSockets (same host and proxy rules as `http`). */
+  readonly ws: ChannelWebSocket;
   /** Aborts when the instance is stopped. */
   readonly signal: AbortSignal;
   /** Path of this instance's webhook on the console listener: `/webhooks/channel/<instanceId>` (sub-paths reach it too). */
