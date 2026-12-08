@@ -91,8 +91,8 @@ function fixture(overrides: Partial<WebAdminDeps> = {}) {
 }
 
 function serve(deps: WebAdminDeps, settings = config) {
-  const { adminAuth, adminSessions } = deps.repos as Repos;
-  const server = new WebAdminServer(settings, deps, { adminAuth, adminSessions, keys: TEST_KEYS });
+  const { adminAuth, adminSessions, settings: kv } = deps.repos as Repos;
+  const server = new WebAdminServer(settings, deps, { adminAuth, adminSessions, settings: kv, keys: TEST_KEYS });
   server.start();
   disposers.push(() => server.stop());
   const base = "http://127.0.0.1:" + server.port;
@@ -133,7 +133,7 @@ describe("web admin startup and assets", () => {
     const { deps } = fixture();
     for (const host of ["127.0.0.1", "::1", "localhost"]) expect(isLoopbackBind(host)).toBe(true);
     for (const host of ["0.0.0.0", "::", "127.0.0.1.example.org", "192.168.0.2"]) expect(isLoopbackBind(host)).toBe(false);
-    const auth = { adminAuth: (deps.repos as Repos).adminAuth, adminSessions: (deps.repos as Repos).adminSessions, keys: TEST_KEYS };
+    const auth = { adminAuth: (deps.repos as Repos).adminAuth, adminSessions: (deps.repos as Repos).adminSessions, settings: (deps.repos as Repos).settings, keys: TEST_KEYS };
     expect(() => new WebAdminServer({ ...config, bind: "0.0.0.0" }, deps, auth).start()).toThrow(AdminConfigError);
     expect(() => new WebAdminServer({ ...config, bind: "0.0.0.0" }, deps, auth).start()).toThrow("ADMIN_WEB_TRUST_PROXY_BIND=true");
     const trusted = new WebAdminServer({ ...config, bind: "0.0.0.0", trustProxyBind: true }, deps, auth);

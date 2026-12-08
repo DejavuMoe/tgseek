@@ -287,7 +287,7 @@ async function main(): Promise<void> {
     secrets,
     mcp,
   };
-  const webAdmin = new WebAdminServer(config.adminWeb, webAdminDeps, { adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, keys });
+  const webAdmin = new WebAdminServer(config.adminWeb, webAdminDeps, { adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys });
 
   // ---- lifecycle (PID 1 in the container: handle signals ourselves) -------------------
   let stopping = false;

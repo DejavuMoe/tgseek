@@ -83,6 +83,8 @@ export {
   type ChannelAdapter,
   type ChannelDriver,
   type ChannelHttp,
+  type ChannelWebSocket,
+  type ChannelWebSocketOptions,
   type ChannelActionLookup,
   type ChannelInboundDispatcher,
   type ChannelInstanceContext,

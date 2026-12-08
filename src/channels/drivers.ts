@@ -19,6 +19,8 @@ import type {
   ChannelHttp,
   ChannelInstanceContext,
   ChannelSocketHandlers,
+  ChannelWebSocket,
+  ChannelWebSocketOptions,
 } from "../sdk/types";
 import type { EgressRoute } from "../web/proxy-router";
 import type { ChannelRegistry } from "./registry";
@@ -38,7 +40,15 @@ export interface ChannelEgress {
   /** Per-request route from the `ProxyRouter` (`channelsDefault` plus the instance's mode); wins over `proxy`. */
   route?: (mode: ChannelInstance["proxyMode"]) => EgressRoute;
   fetchImpl?: typeof fetch;
+  /** WebSocket constructor for outbound sockets (tests inject a fake); defaults to Bun's `WebSocket`. */
+  webSocketImpl?: ChannelWebSocketConstructor;
 }
+
+/** Bun's `WebSocket` constructor with its extended init (`headers`, `proxy`, `protocols`). */
+export type ChannelWebSocketConstructor = new (
+  url: string,
+  init: { headers?: Record<string, string>; protocols?: string | string[]; proxy?: Exclude<Bun.FetchProxyOption, false> },
+) => WebSocket;
 
 /** Core services an instance reaches through narrow facades (never the services themselves). */
 export interface ChannelFacadeServices {
@@ -65,6 +75,8 @@ export interface InstanceBase {
   config: unknown;
   signal: AbortSignal;
   http: ChannelHttp;
+  /** Outbound WebSockets: only the plugin's hosts, through the proxy the instance's mode asks for. */
+  ws: ChannelWebSocket;
   webhookPath: string;
   wsPath: string;
   /** Feeds normalized events into the core pipeline (only events of this instance). */
@@ -264,28 +276,55 @@ export class ChannelDriverRegistry {
     return (await entry.adapter.handleWebSocketUpgrade(req)) ?? null;
   }
 
+  /**
+   * The proxy an instance's connection must use (undefined: direct). Throws
+   * instead of falling back to a direct connection when the proxy is required
+   * but missing or broken (fail closed).
+   */
+  private proxyFor(instance: Pick<ChannelInstance, "id" | "proxyMode">): Exclude<Bun.FetchProxyOption, false> | undefined {
+    const { proxy, proxyUnavailable, route } = this.egress;
+    const mode = instance.proxyMode;
+    if (route) {
+      // The router resolves `inherit` through the `channelsDefault` policy and fails closed itself.
+      const resolved = route(mode);
+      if (resolved.unavailable) throw new ChannelDriverError(`channel ${instance.id} requires the web proxy, but it is not configured or not working`);
+      return resolved.proxy;
+    }
+    if (mode !== "direct" && proxyUnavailable) throw new ChannelDriverError("the web proxy is configured but unusable");
+    if (mode === "proxy" && proxy === undefined) throw new ChannelDriverError(`channel ${instance.id} requires the web proxy, but none is configured`);
+    return mode !== "direct" ? proxy : undefined;
+  }
+
   /** HTTP of one instance: only the plugin's hosts, through the proxy its mode asks for. */
   httpFor(registration: Pick<DriverRegistration, "pluginId" | "hosts">, instance: Pick<ChannelInstance, "id" | "proxyMode">): ChannelHttp {
-    const { proxy: fixedProxy, proxyUnavailable, route, fetchImpl = fetch } = this.egress;
+    const fetchImpl = this.egress.fetchImpl ?? fetch;
     return {
       fetch: async (input, init) => {
         const url = new URL(String(input));
         if (url.protocol !== "https:" && url.protocol !== "http:") throw new ChannelDriverError(`unsupported URL scheme: ${url.protocol}`);
         if (!hostAllowed(registration.hosts, url.hostname)) throw new PluginPermissionError(registration.pluginId, "network", url.hostname);
-        const mode = instance.proxyMode;
-        if (route) {
-          // The router resolves `inherit` through the `channelsDefault` policy and fails closed itself.
-          const resolved = route(mode);
-          if (resolved.unavailable) throw new ChannelDriverError(`channel ${instance.id} requires the web proxy, but it is not configured or not working`);
-          return fetchImpl(url, { ...init, redirect: init?.redirect === "error" ? "error" : "manual", ...(resolved.proxy ? { proxy: resolved.proxy } : {}) });
-        }
-        const proxy = fixedProxy;
-        // Fail closed: an instance that should use the proxy never falls back to a direct connection.
-        if (mode !== "direct" && proxyUnavailable) throw new ChannelDriverError("the web proxy is configured but unusable");
-        if (mode === "proxy" && proxy === undefined) throw new ChannelDriverError(`channel ${instance.id} requires the web proxy, but none is configured`);
-        const viaProxy = mode !== "direct" && proxy !== undefined;
+        const proxy = this.proxyFor(instance);
         // Redirects are never followed for the plugin: the next hop may be a host it has no permission for.
-        return fetchImpl(url, { ...init, redirect: init?.redirect === "error" ? "error" : "manual", ...(viaProxy ? { proxy } : {}) });
+        return fetchImpl(url, { ...init, redirect: init?.redirect === "error" ? "error" : "manual", ...(proxy ? { proxy } : {}) });
+      },
+    };
+  }
+
+  /** Outbound WebSockets of one instance: `ws:`/`wss:` to the plugin's hosts only, through the proxy its mode asks for. */
+  wsFor(registration: Pick<DriverRegistration, "pluginId" | "hosts">, instance: Pick<ChannelInstance, "id" | "proxyMode">): ChannelWebSocket {
+    return {
+      connect: (rawUrl: string, options?: ChannelWebSocketOptions): WebSocket => {
+        const url = new URL(String(rawUrl));
+        if (url.protocol !== "wss:" && url.protocol !== "ws:") throw new ChannelDriverError(`unsupported WebSocket URL scheme: ${url.protocol}`);
+        if (!hostAllowed(registration.hosts, url.hostname)) throw new PluginPermissionError(registration.pluginId, "network", url.hostname);
+        const proxy = this.proxyFor(instance);
+        const init = {
+          ...(options?.headers ? { headers: { ...options.headers } } : {}),
+          ...(options?.protocols ? { protocols: options.protocols } : {}),
+          ...(proxy ? { proxy } : {}),
+        };
+        const Impl = this.egress.webSocketImpl ?? (WebSocket as unknown as ChannelWebSocketConstructor);
+        return new Impl(url.toString(), init);
       },
     };
   }
@@ -335,6 +374,7 @@ export class ChannelDriverRegistry {
         config,
         signal: controller.signal,
         http: this.httpFor(registration, row),
+        ws: this.wsFor(registration, row),
         webhookPath: channelWebhookPath(row.id),
         wsPath: channelSocketPath(row.id),
         inbound: { dispatch: (event) => this.dispatch(row.id, event) },
