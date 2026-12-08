@@ -7,7 +7,7 @@ import { baseHeaders, requestJson } from "./adapters/http";
 import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
-import { OPENCODE_GO_BASE_URLS } from "./presets";
+import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "./presets";
 import {
   LlmError,
   slotToTarget,
@@ -227,11 +227,20 @@ export class LlmRegistry implements LlmClient {
     const started = performance.now();
     let completed: Omit<LlmGenerateResult, "latencyMs"> | undefined;
     const providerTarget = `${target.provider.id}/${target.modelId}`;
+    const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
+    const supportsVision = hasToolImages && modelSupportsVision(
+      Object.hasOwn(PROVIDER_PRESETS, target.provider.id) ? target.provider.id : target.provider.protocol,
+      target.modelId,
+      this.repos.providers.getModel(target.provider.id, target.modelId)?.supportsVision ?? undefined,
+    );
     try {
       const result = await adapter.generate({
         target,
         sessionKey: params.sessionKey,
         messages: params.messages.map((message) => {
+          if (message.role === "user" && message.toolImages && !supportsVision) {
+            return { role: "user", content: "[当前模型不支持视觉，无法查看工具下载的图片。]" };
+          }
           if (message.role !== "assistant" || !message.providerTarget || message.providerTarget === providerTarget) return message;
           // Signed or encrypted reasoning is tied to the model that produced it.
           return { ...message, providerBlocks: undefined, providerData: undefined };
@@ -241,6 +250,14 @@ export class LlmRegistry implements LlmClient {
         jsonMode: params.jsonMode,
         signal: AbortSignal.any(signals),
       });
+      if (hasToolImages) {
+        for (const message of params.messages) {
+          if (message.role !== "user" || !message.toolImages || typeof message.content === "string") continue;
+          for (const part of message.content) {
+            if (part.type === "image" && part.base64) result.text = result.text.replaceAll(part.base64, "[图片数据]");
+          }
+        }
+      }
       completed = result;
       const latencyMs = Math.round(performance.now() - started);
       this.log.debug("llm call", {
@@ -254,6 +271,12 @@ export class LlmRegistry implements LlmClient {
       });
       return { ...result, latencyMs, providerTarget };
     } catch (err) {
+      if (supportsVision) {
+        // A provider error can echo a rejected image payload.
+        const status = err instanceof LlmError ? err.status : undefined;
+        const message = status === undefined ? "provider image request failed" : `upstream HTTP ${status}: image request failed`;
+        err = err instanceof LlmError ? new LlmError(message, status) : new Error(message);
+      }
       // Probes report their own failures; a failed candidate is not an incident.
       this.log[params.quiet ? "debug" : "warn"]("llm call failed", {
         slot: params.slot,

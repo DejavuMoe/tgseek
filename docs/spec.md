@@ -124,7 +124,8 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 - User messages accept `string | LlmContentPart[]` (text + base64 image parts) translated across all 4 protocol adapters.
 - `modelSupportsVision(providerId, model, override?)` detects vision capability using provider preset metadata and model-name patterns, honoring explicit per-model `supports_vision` overrides from `provider_models`.
 - Per-model catalog (`provider_models`, v10) lets multi-model gateways (e.g., `opencode-go`, `openrouter`) define multiple models under one API key with optional per-model `protocol`, `base_url` (auto-matched for `opencode-go`), and `supports_vision` overrides, manageable via `sys_provider_models` or Web Admin.
-- `src/bot/media.ts` downloads Telegram photos strictly in memory: max 2 images per turn, 4 MB streaming cap per image, JPEG/PNG/WebP magic-byte verification, zero disk writes. Non-vision models skip image downloads entirely and inform the user cleanly.
+- Telegram and web images share an eight-image conversation turn budget. Each download is capped at 4 MB while streaming, verified by JPEG/PNG/WebP magic bytes, and processed in memory. Telegram image downloads are skipped for text-only chat models.
+- `web_fetch_clean` lists up to ten image URLs from HTML metadata and image tags, or from a public X/Twitter post via FxTwitter. The X lookup shares a timeout with the HTML fallback. The read-only `web_inspect_images` tool requires the `chat` capability and vision support across the chat slot and available fallbacks. It is available in live chat, channel, and DM scopes. It downloads up to four images per call and sends them as transient multimodal input after the textual tool results.
 
 ---
 
@@ -140,7 +141,7 @@ Four logical slots decouple workloads from concrete models: `chat` (conversation
 
 ### 6.2 Outbound Network & Privacy Guard
 
-- **SSRF Protection**: `web_fetch_clean` and `ReadOnlyHttpClient` allow `http:`/`https:` only, resolve DNS before connecting, reject private/loopback/link-local/reserved ranges on every redirect hop, enforce 15s timeout and 2 MB size cap.
+- **SSRF Protection** for `web_fetch_clean`, `web_inspect_images`, and `ReadOnlyHttpClient` allows only HTTP(S) URLs without credentials. Requests check each redirect for blocked names and IPs, with a 15-second timeout and a 2 MB text or 4 MB image cap. Direct and HTTP proxy connections can resolve the destination again after validation. SOCKS5 sends a locally validated IP. SOCKS5h delegates DNS and the resulting address policy to the proxy, which must block private destinations.
 - **Fail-Closed Proxy (`WEB_PROXY`)**: Supports `socks5h://`, `socks5://`, `http(s)://`. Because Bun's `fetch` ignores SOCKS proxies, SOCKS5 runs through an in-process `127.0.0.1` authenticated HTTP CONNECT bridge (`src/web/socks.ts`) while preserving end-to-end TLS. Never falls back to direct egress when configured; Telegram and LLM APIs bypass `WEB_PROXY`.
 - **Direct-Access Gate**: Without `WEB_PROXY`, `WEB_DIRECT_ACCESS` defaults to `owner`.
 - **Redaction**: Server public IPv4/IPv6 (`/64`), interface IPs, and `SENSITIVE_VALUES` are redacted in tool results and outbound messages outside the owner's DM (including obfuscated forms like `1[.]2[.]3[.]4`). Bot tokens, API keys, and vault secrets are redacted everywhere.

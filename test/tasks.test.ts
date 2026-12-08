@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_IMAGE_BYTES } from "../src/bot/media";
+import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN } from "../src/bot/media";
+import { runAgentLoop } from "../src/llm/agent-loop";
 import { AdminCache, AuthService } from "../src/bot/middlewares/auth";
 import { CAPABILITIES, type Capability, type Scope, scopeForChat } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -195,6 +196,46 @@ describe("web_inspect_images", () => {
   const url = "https://image.example/picture";
   const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
+  test("the conversation caps downloads across calls, rounds and incoming images", async () => {
+    const requested: string[] = [];
+    const image = { type: "image", mimeType: "image/png", base64: Buffer.from(png).toString("base64") } as const;
+    const w = world({ web: new WebFetcher({
+      lookup: async () => ["93.184.216.34"],
+      fetchImpl: async (url) => { requested.push(url.href); return new Response(png); },
+    }) });
+    const providers = w.repos.providers;
+    providers.upsert({ id: "test", protocol: "openai", baseUrl: "https://llm.example", apiKey: "mock", extraHeaders: {}, enabled: true });
+    providers.assignSlot({ slot: "chat", providerId: "test", modelId: "gpt-4o", temperature: 0.5, maxTokens: 100, timeoutMs: 5000 });
+    const signal = new AbortController().signal;
+    const urls = Array.from({ length: 16 }, (_, i) => `${url}/${i}`);
+    const calls = Array.from({ length: 4 }, (_, i) => ({
+      id: String(i), name: "web_inspect_images", argumentsJson: JSON.stringify({ urls: urls.slice(i * 4, i * 4 + 4) }),
+    }));
+    let round = 0;
+    const outcome = await runAgentLoop({
+      async generate({ messages }) {
+        const index = round++;
+        if (index < 3) {
+          return { text: "", latencyMs: 0, toolCalls: index === 2 ? calls.slice(2) : [calls[index]!] };
+        }
+        const toolMessages = messages.filter((message) => message.role === "tool");
+        expect(toolMessages.map((message) => message.isError)).toEqual([false, false, true, true]);
+        expect(toolMessages[1]!.content).toContain("本轮图片数量已达上限");
+        expect(JSON.stringify(toolMessages)).not.toContain(image.base64);
+        const count = messages.flatMap((message) => message.role === "user" && Array.isArray(message.content) ? message.content : [])
+          .filter((part) => part.type === "image").length;
+        expect(count).toBe(MAX_IMAGES_PER_TURN);
+        return { text: "done", latencyMs: 0, toolCalls: [] };
+      },
+    }, {
+      slot: "chat", sessionKey: "vision", messages: [{ role: "user", content: [image] }], signal,
+      tools: w.executor.runner(w.ctxFor(7, ["chat"])),
+    });
+    expect(outcome.text).toBe("done");
+    expect(requested).toEqual(urls.slice(0, MAX_IMAGES_PER_TURN - 1));
+    expect(JSON.stringify(outcome)).not.toContain(image.base64);
+  });
+
   test("prunes and reauthorizes against chat capability and the current model", async () => {
     let requests = 0;
     const web = new WebFetcher({
@@ -236,6 +277,7 @@ describe("web_inspect_images", () => {
       },
     });
     await expect(web.fetchImage("http://127.0.0.1/image")).rejects.toBeInstanceOf(BlockedUrlError);
+    await expect(web.fetchImage("https://gateway.internal./image")).rejects.toBeInstanceOf(BlockedUrlError);
     await expect(web.fetchImage(url)).rejects.toBeInstanceOf(BlockedUrlError);
     expect(seen).toEqual([proxy]);
     const denied = new WebFetcher({ directAccess: "owner", fetchImpl: async () => { throw new Error("unexpected request"); } });

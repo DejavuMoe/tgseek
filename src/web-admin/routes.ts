@@ -12,6 +12,7 @@ import type { ActionTokenStore } from "../format/action-tokens";
 import { PluginDisabledError, type PluginManager, type PluginStatus } from "../kernel/plugin-manager";
 import type { FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
+import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
 import { DEFAULT_PERSONA } from "../llm/prompts";
 import type { LlmRegistry } from "../llm/registry";
 import { log, redact, registerSecret } from "../logger";
@@ -653,7 +654,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   if (resource === "memories" && id === "scopes" && !action && method === "GET") {
-    return json({ scopes: repos.memories.scopeStats() });
+    return json({ scopes: repos.memories.scopeStats().map((scope) => ({
+      ...scope,
+      nightlyEligible: scope.scopeKey !== "global" && scope.unreviewed >= LLM_CONSOLIDATION_MIN,
+    })) });
   }
   if (resource === "memories" && id === "consolidate" && !action && method === "POST") {
     const input = await read(req, z.strictObject({ scopeKey: scopeKey.refine(k => k !== "global").optional(),

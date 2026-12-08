@@ -39,7 +39,7 @@
 - [x] `ToolExecutor.register` / `registerOn` 动态工具注册与平台无关的 `src/agent/conversation.ts`、`src/plugins/channel-telegram.ts`
 - [x] 零依赖 Markdown AST → Telegram HTML 编译器（`src/format/*`）、CJK 三档自适应表格、`<tg-time>` 与 `<tg-emoji>`
 - [x] `DraftStreamer`（`sendMessageDraft` 250ms 节流与 `typing` 降级）与 RBAC 复验 `ActionTokenStore`（`act:*`）
-- [x] 四协议多模态视觉输入（`LlmContentPart[]`）、`modelSupportsVision()` 与内存拉图 `src/bot/media.ts`（≤2 张、≤4 MB、魔数校验）
+- [x] 四协议多模态视觉输入（`LlmContentPart[]`）、`modelSupportsVision()` 与 Telegram 和网页内存拉图（单轮最多 8 张、单张 4 MB、魔数校验）
 
 ### Phase 5 — 凭据保险箱与 Hybrid Playbook（PR #2 · `c48fb0b`）
 - [x] 迁移 `v7`（`secrets`、`task_states`、`task_runs`、`scheduled_jobs.playbook_id`）
