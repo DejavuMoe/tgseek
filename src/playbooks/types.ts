@@ -103,6 +103,8 @@ export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollec
   stateSchema: z.ZodType<TState>;
   /** Param keys that bind vault secrets: only the owner may set them. */
   secretConsumer?: string;
+  source?: "declarative";
+  version?: string;
   secretParams?: readonly string[];
   /** Template metadata for creating jobs; absent means "params only, daily 09:00". */
   setup?: PlaybookSetup;
@@ -154,6 +156,26 @@ export class PlaybookRegistry {
     const owner = this.owners.get(id);
     if (owner && owner !== pluginId) throw new Error(`duplicate playbook id: ${id} (owned by ${owner})`);
     this.owners.set(id, pluginId);
+  }
+
+  reserveAll(ids: readonly string[], pluginId: string): void {
+    for (const id of ids) {
+      const owner = this.owners.get(id);
+      if (owner && owner !== pluginId) throw new Error(`duplicate playbook id: ${id} (owned by ${owner})`);
+    }
+    for (const id of ids) this.reserve(id, pluginId);
+  }
+
+  releaseReservation(id: string, pluginId: string): void {
+    if (!this.templates.has(id) && this.owners.get(id) === pluginId) this.owners.delete(id);
+  }
+
+  async unregister(id: string, pluginId: string): Promise<void> {
+    if (this.templates.get(id)?.pluginId !== pluginId) return;
+    await this.drain(pluginId);
+    this.templates.delete(id);
+    this.releaseReservation(id, pluginId);
+    this.setAvailable(pluginId, true);
   }
 
   register(def: AnyPlaybookDefinition, pluginId: string): () => void {

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Web Admin can import, export and remove declarative JSON plugins and standalone templates. The marketplace checks SHA-256 and core version compatibility before installation.
+
 ## [v0.3.2] - 2026-12-08
 
 ### Added

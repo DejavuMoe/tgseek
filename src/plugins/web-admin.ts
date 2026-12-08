@@ -1,3 +1,4 @@
+import { WEB_ADMIN_PLUGIN_ID } from "./ids";
 import { z } from "zod";
 import { definePlugin } from "../kernel/plugin-manager";
 import { WebAdminServer, type WebAdminDeps } from "../web-admin";
@@ -11,7 +12,7 @@ declare module "cordis" {
 }
 
 export const webAdminPlugin = definePlugin({
-  id: "web-admin",
+  id: WEB_ADMIN_PLUGIN_ID,
   name: "管理后台",
   description: "内嵌的网页管理后台。",
   defaultEnabled: false,

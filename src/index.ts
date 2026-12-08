@@ -18,6 +18,8 @@ import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { LlmRegistry } from "./llm/registry";
 import { log, registerSecret, setLogLevel } from "./logger";
+import { DeclarativeStore } from "./declarative/store";
+import { MarketplaceService } from "./declarative/marketplace";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import { ConsolidationCoordinator } from "./memory/consolidator";
 import { createPluginManager, initialPluginSettings } from "./plugins";
@@ -277,7 +279,12 @@ async function main(): Promise<void> {
     onPollingError: () => void stop("polling-error", 1),
   });
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
+  const declarative = new DeclarativeStore(config.dataDir, plugins, playbooks, repos, log, config.allowDangerousPlugins);
+  declarative.loadAll();
+  const marketplace = new MarketplaceService(repos.settings, http, declarative);
   const webAdminDeps: WebAdminDeps = {
+    declarative,
+    marketplace,
     consolidation,
     repos,
     ownerId: config.ownerId,
@@ -341,7 +348,6 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => void stop("SIGINT"));
   process.on("unhandledRejection", (reason) => log.error("unhandled promise rejection", { err: reason }));
 
-  scheduler.start();
   fallback.start(); // first discovery shortly after start, then daily
   if (proxy) {
     void privacyReady.then(() =>
@@ -355,13 +361,15 @@ async function main(): Promise<void> {
   tasks.spawn(() => stickers.syncAll()); // best-effort; failures are logged per pack
   try {
     const savedPlugins = new Map(repos.plugins.list().map((p) => [p.pluginId, p]));
-    for (const def of plugins.definitions()) {
+    const definitions = plugins.definitions().sort((a, b) => Number(b.source === "declarative") - Number(a.source === "declarative"));
+    for (const def of definitions) {
       const saved = initialPluginSettings(def, savedPlugins);
       const enabled = def.id === "web-admin" ? config.adminWeb.enabled && (savedPlugins.get(def.id)?.enabled ?? true) : saved.enabled;
       if (!enabled) continue;
       if (def.kind === "extension" || def.templateIds) await plugins.enable(def.id, saved.config).catch(() => undefined);
       else await plugins.enable(def.id, saved.config);
     }
+    scheduler.start();
   } catch {
     // Already logged by the plugin manager ("polling stopped with an error" / "plugin failed to start").
     await stop("polling-error", 1);

@@ -40,7 +40,7 @@ export {
   type PluginStorage,
 } from "./types";
 
-/** Declares an extension plugin; list the result in `plugins/index.ts`. */
+/** Declares an extension plugin; list the result in `src/plugins/extensions.ts`. */
 export function definePlugin<C = Record<string, never>>(def: ExtensionPluginDefinition<C>): ExtensionPlugin<C> {
   return Object.freeze({ ...def, sdk: SDK_API_VERSION });
 }

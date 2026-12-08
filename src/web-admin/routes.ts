@@ -10,6 +10,9 @@ import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { PluginDisabledError, type PluginManager, type PluginStatus } from "../kernel/plugin-manager";
+import type { MarketplaceService } from "../declarative/marketplace";
+import { idSchema } from "../declarative/schema";
+import { DeclarativeError, type DeclarativeStore } from "../declarative/store";
 import type { FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { DEFAULT_PERSONA } from "../llm/prompts";
@@ -45,6 +48,8 @@ export interface WebAdminDeps {
       upsert?(id: string, enabled: boolean, config: Record<string, unknown>): unknown;
     };
   };
+  declarative?: DeclarativeStore;
+  marketplace?: MarketplaceService;
   ownerId: number;
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
@@ -204,6 +209,7 @@ function statusForView(status: PluginStatus, config?: unknown) {
       : {};
   return {
     id, name, description, kind, version, contributes, enabled, active, config: editable,
+    source: status.source ?? "compiled", removable: status.source === "declarative",
     risk: status.risk, available: status.available, blockedReason: status.blockedReason, templateIds: status.templateIds,
     state: status.state, stateSince: status.stateSince, generation: status.generation,
     lastMountedAt: status.lastMountedAt, lastStoppedAt: status.lastStoppedAt,
@@ -232,6 +238,7 @@ export interface Consumer {
   id: string;
   type: typeof customConsumerTypes[number];
   label: string;
+  installed?: boolean;
 }
 
 const githubPatGuidance = {
@@ -257,16 +264,23 @@ const githubPatGuidance = {
 };
 export type GithubPatGuidance = typeof githubPatGuidance;
 
-function secretConsumers({ playbooks, plugins }: WebAdminDeps) {
+function secretConsumers({ playbooks, plugins, marketplace }: WebAdminDeps) {
   const consumers: Consumer[] = playbooks.list()
     .filter((def) => !def.secretConsumer || def.secretConsumer === templateConsumer(def.id))
     .map(({ id, title }) => ({ id: templateConsumer(id), type: "template", label: title }));
   for (const plugin of plugins?.status() ?? []) {
     if (plugin.kind !== "extension") continue;
-    consumers.push({ id: pluginConsumer(plugin.id), type: "plugin", label: plugin.name });
+    consumers.push({ id: pluginConsumer(plugin.id), type: "plugin", label: plugin.name, installed: true });
     for (const tool of plugin.contributes?.tools ?? []) {
       consumers.push({ id: toolConsumer(tool), type: "tool", label: tool });
     }
+  }
+  const used = new Set(consumers.map((consumer) => consumer.id));
+  for (const item of marketplace?.cachedPluginSuggestions() ?? []) {
+    const id = pluginConsumer(item.id);
+    if (used.has(id)) continue;
+    used.add(id);
+    consumers.push({ id, type: "plugin", label: item.name, installed: false });
   }
   return { consumers, customConsumerTypes, guidance: { github_pat: githubPatGuidance } };
 }
@@ -274,7 +288,8 @@ function secretConsumers({ playbooks, plugins }: WebAdminDeps) {
 function templateViews({ playbooks, secrets, plugins }: WebAdminDeps) {
   const names = new Map(plugins?.status().map((plugin) => [plugin.id, plugin.name]));
   return playbooks.list().map((def) => ({
-    ...describeTemplate(def, secrets), registered: true, pluginId: def.pluginId, plugin: names.get(def.pluginId) ?? def.pluginId,
+    ...describeTemplate(def, secrets), registered: true,
+    source: def.source ?? "plugin", removable: def.source === "declarative", pluginId: def.pluginId, plugin: names.get(def.pluginId) ?? def.pluginId,
   }));
 }
 
@@ -331,6 +346,8 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
   try {
     return await dispatch(req, url, deps);
   } catch (err) {
+    if (err instanceof z.ZodError) return Response.json({ error: "请检查填写的内容和格式。" }, { status: 400 });
+    if (err instanceof DeclarativeError) return Response.json({ error: err.message }, { status: err.status });
     if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
     log.warn("web admin operation failed", { method: req.method, errorType: err instanceof Error ? err.name : "unknown" });
     return Response.json({ error: "操作失败，请查看服务日志或稍后重试。" }, { status: 500 });
@@ -338,7 +355,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
 }
 
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
-  const { repos, llm, jobs, plugins, secrets } = deps;
+  const { repos, llm, jobs, plugins, secrets, declarative, marketplace } = deps;
   const [, , resource, rawId, action, extra] = url.pathname.split("/");
   if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, "找不到这个页面。");
   let id: string | undefined;
@@ -424,8 +441,58 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         });
       }
       case "jobs": return json({ jobs: repos.jobs.list().map((job) => jobView(deps, job)) });
+      case "marketplace": return json(await available(marketplace).fetchCatalog({ force: query.get("refresh") === "1" }));
       case "playbooks": return json({ playbooks: templateViews(deps) });
       case "secrets": return json({ configured: secrets.configured, secrets: secrets.list() });
+    }
+  }
+
+  if ((resource === "plugins" || resource === "templates") && id === "import" && !action && method === "POST") {
+    const store = available(declarative);
+    const input = await read(req, z.strictObject({
+      manifest: z.unknown().optional(), url: z.string().optional(),
+      enable: resource === "plugins" ? z.boolean().optional() : z.never().optional(),
+    }));
+    if ((input.manifest === undefined) === (input.url === undefined)) throw new ApiError(400, "请选择一个清单或网址。");
+    const manifest = input.url === undefined ? input.manifest : await available(marketplace).downloadManifest(input.url);
+    if (resource === "plugins") {
+      const status = await store.installPlugin(manifest, input.enable);
+      return json({ plugin: statusForView(status, plugins?.configOf(status.id)) });
+    }
+    const def = await store.installTemplate(manifest);
+    return json({ template: found(templateViews(deps).find((template) => template.id === def.id)) });
+  }
+
+  if ((resource === "plugins" || resource === "templates") && id && action === "export" && method === "GET") {
+    const store = available(declarative);
+    const manifestId = validate(idSchema, id);
+    return json({ manifest: found(resource === "plugins" ? store.exportPlugin(manifestId) : store.exportTemplate(manifestId)) });
+  }
+
+  if ((resource === "plugins" || resource === "templates") && id && !action && method === "DELETE") {
+    const store = available(declarative);
+    const manifestId = validate(idSchema, id);
+    if (resource === "templates") return json(await store.removeTemplate(manifestId));
+    const body = req.body ? await read(req, z.strictObject({ purgeData: z.boolean().optional() })) : {};
+    const rawPurge = query.get("purgeData");
+    const purge = rawPurge === null ? undefined : validate(z.enum(["1", "0", "true", "false"]), rawPurge);
+    return json(await store.removePlugin(manifestId, { purgeData: body.purgeData ?? (purge === "1" || purge === "true") }));
+  }
+
+  if (resource === "marketplace") {
+    const service = available(marketplace);
+    if (id === "sources" && !action && method === "POST") {
+      const { name, url } = await read(req, z.strictObject({ name: z.string(), url: z.string() }));
+      return json({ sources: await service.addSource(name, url) });
+    }
+    if (id === "sources" && action && method === "DELETE") return json({ sources: service.removeSource(action) });
+    if (id === "sources" && action && method === "PATCH") {
+      const { enabled } = await read(req, z.strictObject({ enabled: z.boolean() }));
+      return json({ sources: service.setSourceEnabled(action, enabled) });
+    }
+    if (id === "install" && !action && method === "POST") {
+      const { sourceId, itemId, enable } = await read(req, z.strictObject({ sourceId: idSchema, itemId: idSchema, enable: z.boolean().optional() }));
+      return json(await service.installFromMarketplace(sourceId, itemId, enable));
     }
   }
 
@@ -467,13 +534,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       throw new ApiError(409, "关闭管理后台后，此页面将断开。请确认后再关闭。");
     }
     const nextConfig = action === "config" ? (await read(req, z.object({ config: jsonObject }))).config : undefined;
-    const queue = pluginChanges.get(manager) ?? new KeyedSerialQueue(8);
+    const queue = declarative?.pluginQueue ?? pluginChanges.get(manager) ?? new KeyedSerialQueue(8);
     pluginChanges.set(manager, queue);
     let response: Response | undefined;
     // Keep persistence in the same order as the live changes.
     const pending = queue.enqueue(id, async () => {
+      const wasEnabled = found(manager.status().find((plugin) => plugin.id === id)).enabled;
       const current = manager.configOf(id) ?? repos.plugins?.get(id)?.config ?? {};
-      const wasEnabled = manager.status().find((plugin) => plugin.id === id)!.enabled;
       let status: PluginStatus;
       try {
         status = toggle
