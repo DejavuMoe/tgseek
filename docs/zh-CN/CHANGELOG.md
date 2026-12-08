@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+## [v0.4.1] - 2026-12-08
+
+### 修复
+
+- **通道实例凭据绑定与创建体验。** `DriverInfo`（`GET /api/channels` / `GET /api/channels/drivers`）现在从通道插件的 `permissions.secrets` 暴露 `secretKinds`。新建/编辑通道实例抽屉将「凭据（保险箱）」区域移至「实例设置」上方，`SecretBinder` 在线新建凭据时自动预填通道所需的保险箱类型（如 `telegram_bot_token`），支持自定义类型输入并对类型不匹配的已有凭据给出告警；同时修正保存顺序——新建并勾选「创建后立即启动」时先以停用状态创建实例、写入并授权凭据后再启动，编辑实例时先授权凭据再提交更新。
+- **管理后台组件样式与布局统一。** 补齐「选择任务模板」（`.picker` / `.picker-item`）的卡片样式；修复 `.segmented` 分段开关宽度拉伸问题并统一悬停/聚焦/间距样式；增大相邻操作按钮与开关的间距避免粘黏；将主题色切换器从侧边栏左下角移入 **系统与安全 → 通用** 设置中。
+
+### 文档
+
+- 在 `README.md`、`README.zh-CN.md`、`docs/manual-test.md`、`docs/zh-CN/manual-test.md` 及官方插件市场仓库（`plugins` 子模块更新至 `6cc6e07`）中补充了通道实例凭据绑定与各平台所需保险箱 `kind` 说明。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.4.0
++TGSEEK_VERSION=v0.4.1
+```
+
+从 v0.4.0 升级时，将 `.env` 中的 `TGSEEK_VERSION` 改为 `v0.4.1` 并执行 `docker compose pull && docker compose up -d` 即可。
+
 ## [v0.4.0] - 2026-12-08
 
 ### 新增

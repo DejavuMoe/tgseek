@@ -11,8 +11,13 @@
    * Binds one vault secret to a settings field: pick an existing secret by name, or write a new one.
    * The value never comes back from the server; a new secret is created by the parent when the form saves.
    */
-  let { label, hint = "", name = $bindable(""), draft = $bindable(null), secrets, consumer, configured = true }: {
+  let { label, hint = "", name = $bindable(""), draft = $bindable(null), secrets, consumer, configured = true, suggestedKind = "", allowedKinds = [], required = false }: {
     label: string; hint?: string;
+    /** The kind this field expects; pre-fills a new secret. */
+    suggestedKind?: string;
+    /** Kinds the consumer may read (`*` = any); a secret of another kind is flagged. */
+    allowedKinds?: string[];
+    required?: boolean;
     /** Name of the chosen vault secret; empty = none. */
     name?: string;
     /** A secret that is about to be created; set while the "new secret" form is open. */
@@ -29,9 +34,27 @@
   const nameBad = $derived(draft !== null && draft.name !== "" && !SECRET_NAME_RE.test(draft.name));
   const taken = $derived(draft !== null && secrets.some((secret) => secret.name === draft!.name));
 
+  const wildcard = $derived(allowedKinds.includes("*"));
+  const expected = $derived([...new Set([suggestedKind, ...allowedKinds].filter((kind) => kind !== "" && kind !== "*"))]);
+  const kindOptions = $derived([
+    ...expected.map((id) => ({ value: id, label: id })),
+    ...SECRET_KIND_IDS.filter((id) => !expected.includes(id)).map((id) => ({ value: id as string, label: secretKindLabel(id) })),
+  ]);
+  /** Typing in the custom field, or "custom" picked and nothing typed yet. */
+  let customMode = $state(false);
+  const kindChoice = $derived(customMode || !kindOptions.some((option) => option.value === draft?.kind && option.value !== "custom") ? "custom" : (draft?.kind ?? ""));
+  const mismatch = $derived(chosen !== null && !wildcard && expected.length > 0 && !(allowedKinds.length ? allowedKinds.includes(chosen.kind) : chosen.kind === suggestedKind));
+
+  function pickKind(next: string) {
+    if (!draft) return;
+    customMode = next === "custom";
+    draft.kind = next === "custom" ? "" : next;
+  }
+
   function pick(next: string) {
     if (next === NEW) {
-      draft = { name: "", kind: "api_key", value: "" };
+      customMode = false;
+      draft = { name: "", kind: suggestedKind || allowedKinds.find((kind) => kind !== "*") || "api_key", value: "" };
       name = "";
     } else {
       draft = null;
@@ -49,10 +72,14 @@
       <Field label={t("chan.f.secretName")} hint={nameBad ? t("secret.nameRule") : taken ? t("secret.nameTaken") : ""}>
         <input class="input mono" autocomplete="off" spellcheck="false" bind:value={draft.name} oninput={() => { name = draft?.name ?? ""; }} />
       </Field>
-      <Field label={t("chan.f.secretKind")}>
-        <Select value={draft.kind} onchange={(next) => { if (draft) draft.kind = next; }} label={t("chan.f.secretKind")}
-          options={SECRET_KIND_IDS.map((id) => ({ value: id, label: secretKindLabel(id) }))} />
+      <Field label={t("chan.f.secretKind")} hint={expected.length ? t("chan.f.kindHint", { kinds: expected.join(", ") }) : ""}>
+        <Select value={kindChoice} onchange={pickKind} label={t("chan.f.secretKind")} options={kindOptions} />
       </Field>
+      {#if kindChoice === "custom"}
+        <Field label={t("chan.f.customKind")} span>
+          <input class="input mono" bind:value={draft.kind} maxlength="128" placeholder="custom" autocomplete="off" spellcheck="false" />
+        </Field>
+      {/if}
       <Field label={t("chan.f.secretValue")} hint={t("chan.f.secretValueHint")} span>
         <input class="input mono" type="password" autocomplete="new-password" spellcheck="false" bind:value={draft.value} />
       </Field>
@@ -60,7 +87,7 @@
     <Badge tone="accent">{t("chan.f.willRelease")}</Badge>
   </div>
 {:else}
-  <Field label={label} hint={hint}>
+  <Field label={label} hint={hint} optional={!required}>
     <Select value={name} onchange={pick} label={label} placeholder={t("chan.f.pickNone")}
       options={[
         { value: "", label: t("chan.f.pickNone") },
@@ -68,5 +95,10 @@
         { value: NEW, label: t("chan.f.createSecret") },
       ]} />
   </Field>
-  {#if chosen}<div class="secret-state"><Badge tone={released ? "ok" : "accent"} dot>{released ? t("chan.f.released") : t("chan.f.willRelease")}</Badge></div>{/if}
+  {#if chosen}
+    <div class="secret-state">
+      <Badge tone={released ? "ok" : "accent"} dot>{released ? t("chan.f.released") : t("chan.f.willRelease")}</Badge>
+      {#if mismatch}<Badge tone="warn">{t("chan.f.kindMismatch", { kind: chosen.kind, kinds: expected.join(", ") })}</Badge>{/if}
+    </div>
+  {/if}
 {/if}

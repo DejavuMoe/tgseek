@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.4.1] - 2026-12-08
+
+### Fixed
+
+- **Channel instance secret binding & creation UX.** Exposed `secretKinds` on `DriverInfo` (`GET /api/channels` / `GET /api/channels/drivers`) from each channel plugin's `permissions.secrets`. The channel instance drawer now shows **Credentials (vault)** above **Instance settings**, pre-fills the expected Vault secret `kind` (e.g. `telegram_bot_token`) with custom-kind input and mismatch warnings in `SecretBinder`, and writes/releases secrets before starting a newly created instance or patching an existing one.
+- **Web Admin UI polish.** Styled the task template picker (`.picker` / `.picker-item`) as cards, fixed `.segmented` controls to wrap their content with unified padding/gap/focus styling, increased spacing between adjacent buttons and switches, and moved the accent color swatches out of the sidebar footer into **System & Security → General**.
+
+### Documentation
+
+- Clarified channel instance Vault secret binding and required `kind` values in `README.md`, `README.zh-CN.md`, `docs/manual-test.md`, `docs/zh-CN/manual-test.md`, and the official marketplace (`plugins` submodule updated to `6cc6e07`).
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.4.0
++TGSEEK_VERSION=v0.4.1
+```
+
+Operators upgrading an existing v0.4.0 deployment can bump `TGSEEK_VERSION=v0.4.1` in `.env` and run `docker compose pull && docker compose up -d`.
+
 ## [v0.4.0] - 2026-12-08
 
 ### Added
