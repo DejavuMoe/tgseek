@@ -2,12 +2,20 @@
 
 # Toolchain versions (bun, pnpm) come from mise.toml, shared with development and CI.
 ARG MISE_VERSION=2026.12.4
+ARG BUN_VERSION=1.4.5
+ARG NODE_VERSION=22
+ARG UV_VERSION=latest
 
-# Stage 1: runs on the build machine's own architecture and cross-compiles the
-# single binary for the target one, so multi-arch builds need no emulation.
+# Runtime tools copied into the final image. Named stages resolve for the target
+# platform, so every binary matches the image architecture (amd64 / arm64).
+FROM oven/bun:${BUN_VERSION}-slim AS bun
+FROM node:${NODE_VERSION}-slim AS node
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+# Stage 1: build the JavaScript bundle. The output is plain JS for the Bun runtime
+# (no `--compile`), so the builder runs on the build machine's own architecture.
 FROM --platform=$BUILDPLATFORM jdxcode/mise:${MISE_VERSION}-debian AS builder
-ARG TARGETARCH
-# Git commit embedded in the binary (`tgseek --version`); set by CI.
+# Git commit embedded in the bundle (`tgseek --version`); set by CI.
 ARG REVISION=""
 WORKDIR /build
 
@@ -15,8 +23,7 @@ COPY mise.toml ./
 RUN mise trust ./mise.toml && mise install bun pnpm
 
 COPY package.json pnpm-lock.yaml ./
-# Dev dependencies (Svelte/Vite) build the embedded admin UI; they stay in this
-# builder stage and never reach the runtime image, which only gets the binary.
+# Dev dependencies (Svelte/Vite) build the embedded admin UI and stay in this stage.
 RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json ./
@@ -25,18 +32,19 @@ COPY scripts/build-web-admin.ts ./scripts/build-web-admin.ts
 COPY src ./src
 RUN pnpm run build:ui
 
-RUN case "${TARGETARCH:-amd64}" in \
-      amd64) target=bun-linux-x64 ;; \
-      arm64) target=bun-linux-arm64 ;; \
-      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac && \
-    mkdir -p /out /data && \
-    bun build ./src/index.ts --compile --target="$target" --minify --sourcemap \
-      --define "__TGSEEK_REVISION__=\"${REVISION}\"" --outfile /out/tgseek && \
-    chown -R 65532:65532 /data
+# Runtime bundle without AOT compilation: v0.4.0 loads ESM plugins at runtime,
+# and they share the host's module singletons from /app/node_modules.
+RUN bun build ./src/index.ts --target=bun --outdir=/out/dist --sourcemap \
+      --define "__TGSEEK_REVISION__=\"${REVISION}\""
 
-# Stage 2: distroless Debian 13 runtime (glibc + libstdc++ + ca-certificates + tzdata, no shell)
-FROM gcr.io/distroless/cc-debian13:nonroot
+# Production dependencies only (pure JavaScript, architecture independent).
+# Run from /build so mise resolves pnpm from mise.toml.
+RUN mkdir -p /out/prod && cp package.json pnpm-lock.yaml /out/prod/ && \
+    pnpm --dir /out/prod install --prod --frozen-lockfile --ignore-scripts
+
+# Stage 2: Debian 13 slim runtime with bun, node/npx and uv/uvx so stdio MCP
+# servers launched through bunx, npx or uvx work out of the box.
+FROM debian:13-slim
 WORKDIR /app
 
 LABEL org.opencontainers.image.title="tgseek" \
@@ -44,19 +52,43 @@ LABEL org.opencontainers.image.title="tgseek" \
       org.opencontainers.image.source="https://github.com/DejavuMoe/tgseek" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-COPY --from=builder --chown=65532:65532 /data /data
-COPY --from=builder /out/tgseek /app/tgseek
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates tzdata && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --gid 10001 tgseek && \
+    useradd --uid 10001 --gid 10001 --home-dir /data --no-create-home --shell /usr/sbin/nologin tgseek && \
+    mkdir -p /data/.cache && \
+    chown -R 10001:10001 /data
+
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=uv /uv /uvx /usr/local/bin/
+RUN ln -s bun /usr/local/bin/bunx && \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+COPY --from=builder /out/prod/package.json /app/package.json
+COPY --from=builder /out/prod/node_modules /app/node_modules
+COPY --from=builder /out/dist /app/dist
 
 ENV NODE_ENV=production \
     DATA_DIR=/data \
+    HOME=/data \
+    TMPDIR=/tmp \
+    XDG_CACHE_HOME=/data/.cache \
+    UV_CACHE_DIR=/data/.cache/uv \
+    NPM_CONFIG_CACHE=/data/.cache/npm \
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
     TZ=Asia/Shanghai
 
-USER nonroot:nonroot
+USER tgseek:tgseek
 VOLUME ["/data"]
+EXPOSE 8787
 
-# No shell in the image: the binary checks its own heartbeat file.
+# The process checks its own heartbeat file.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["/app/tgseek", "--healthcheck"]
+    CMD ["bun", "run", "/app/dist/index.js", "--healthcheck"]
 
 # Runs as PID 1; SIGTERM/SIGINT are handled in src/index.ts for a clean WAL checkpoint.
-ENTRYPOINT ["/app/tgseek"]
+ENTRYPOINT ["bun", "run", "/app/dist/index.js"]

@@ -1,6 +1,6 @@
 # Pinned toolchain for development, CI and the container build: one source of
 # truth. CI installs it with jdx/mise-action, the Dockerfile with `mise install`.
 [tools]
-bun = "1.4.5"     # runtime, test runner and single-binary compiler
+bun = "1.4.5"     # runtime, test runner and bundler
 pnpm = "12.26.0"  # package manager (standalone build, no Node.js needed)
-node = "26.14.0"  # runs dev tooling only (tsc); never part of the shipped image
+node = "26.14.0"  # runs dev tooling only (tsc); the image takes node from node:*-slim

@@ -6,6 +6,113 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 容器镜像改为 `debian:13-slim`（多架构 `linux/amd64`、`linux/arm64`），运行 Bun 运行时产物（`bun run /app/dist/index.js`），不再是 distroless 中的单文件编译二进制。镜像内置 `bun`/`bunx`、`node`/`npx` 与 `uv`/`uvx`，stdio MCP 服务器开箱即用；以非 root 用户 `tgseek`（`uid`/`gid` `10001`）运行。
+- `pnpm run build` 在 `./dist` 生成 Bun 产物（`bun build --target=bun`），不再编译可执行文件。
+- `compose.yaml` 默认在 `127.0.0.1:8787` 发布 Web 管理控制台端口。
+
+### 移除
+
+- 可选的 `tgseek-sandbox` MCP 旁路容器（`sandbox/`）及其 Compose 服务和 `sandbox` 网络。
+
+### 配置变更
+
+- `compose.yaml`：默认在宿主机回环地址发布 Web 管理端口；移除已注释的 `tgseek-sandbox` 服务和 `sandbox` 网络。
+- `.env.example`：精简为五项（`TZ`、`ADMIN_WEB_BIND`、`ADMIN_WEB_PORT`、`ADMIN_WEB_TRUST_PROXY_BIND`、`TGSEEK_VERSION`），其余设置均在 Web 管理控制台中配置。
+
+```diff
+-# tgseek environment template — see README.md for full documentation.
+-# Required
+-TG_BOT_TOKEN=
+-OWNER_TG_ID=
+-# First-boot LLM seed (choose Option A or Option B; editable at runtime afterwards)
+-# Option A: generic (presets: opencode-go, openai, openai-responses, anthropic, gemini, openrouter, deepseek, xai, groq, ollama)
+-LLM_PRESET=opencode-go
+-LLM_API_KEY=
+-LLM_DEFAULT_MODEL=
+-# LLM_PROVIDER_ID=
+-# LLM_PROTOCOL=openai
+-# LLM_BASE_URL=
+-# Option B: OpenCode Go shortcut (mutually exclusive with Option A)
+-# OPENCODE_GO_API_KEY=
+-# OPENCODE_GO_DEFAULT_MODEL=
+-# OPENCODE_GO_PROTOCOL=openai
+-# OPENCODE_GO_BASE_URL=
+-# Runtime defaults (uncomment to override)
+-# TZ=Asia/Shanghai
+-# LOG_LEVEL=info
+-# DATA_DIR=/data
+-# TG_API_ROOT=https://api.telegram.org
+-# RATE_LIMIT_CHAT_PER_MIN=20
+-# RATE_LIMIT_USER_PER_MIN=8
+-# Outbound web proxy & privacy (uncomment to override)
+-# WEB_PROXY=socks5h://warpsocks:1080
+-# WEB_DIRECT_ACCESS=owner
+-# SENSITIVE_VALUES=
+-# DETECT_PUBLIC_IP=true
+-# Secrets Vault master key (optional; generate with: openssl rand -hex 32)
+-# SECRET_ENCRYPTION_KEY=
+-# Embedded Web Admin Console (optional; uncomment to enable in Docker, choose ONE auth method)
+-# ADMIN_WEB_ENABLED=true
+-# ADMIN_WEB_BIND=0.0.0.0
+-# ADMIN_WEB_PORT=8787
+-# ADMIN_WEB_TRUST_PROXY_BIND=true
+-# Option 1: static token (e.g. openssl rand -hex 24)
+-# ADMIN_AUTH_TOKEN=
+-# Option 2: password hash (Bun.password.hash; mutually exclusive with ADMIN_AUTH_TOKEN)
+-# ADMIN_PASSWORD_HASH=
+-# Docker Compose image tag (defaults to latest)
+-# TGSEEK_VERSION=v0.3.3
++# tgseek environment template. Everything else is configured in the Web Admin Console.
++TZ=Asia/Shanghai
++ADMIN_WEB_BIND=0.0.0.0
++ADMIN_WEB_PORT=8787
++ADMIN_WEB_TRUST_PROXY_BIND=true
++TGSEEK_VERSION=v0.4.0
+```
+
+```diff
++    # Web Admin Console, published on host loopback only. Behind a reverse proxy
++    # on the same host, point it at 127.0.0.1:8787. Never publish it on 0.0.0.0
++    # without a TLS-terminating, authenticated proxy in front.
++    ports:
++      - "127.0.0.1:8787:8787"
+-    # Optional: Web Admin Console (loopback only; pair with ADMIN_WEB_* in .env)
+-    # ports:
+-    #   - "127.0.0.1:8787:8787"
+-    # Optional: uncomment both entries when enabling tgseek-sandbox below
+-    # networks:
+-    #   - default
+-    #   - sandbox
+-  # Optional MCP sandbox. Set SANDBOX_AUTH_TOKEN in the Compose environment.
+-  # tgseek-sandbox:
+-  #   build:
+-  #     context: .
+-  #     dockerfile: sandbox/Dockerfile
+-  #   restart: unless-stopped
+-  #   init: true
+-  #   environment:
+-  #     SANDBOX_AUTH_TOKEN: ${SANDBOX_AUTH_TOKEN:?set SANDBOX_AUTH_TOKEN}
+-  #   read_only: true
+-  #   tmpfs:
+-  #     - /tmp:size=64m
+-  #   cap_drop: [ALL]
+-  #   security_opt: [no-new-privileges:true]
+-  #   mem_limit: 256m
+-  #   cpus: 1.0
+-  #   pids_limit: 64
+-  #   networks:
+-  #     - sandbox
+-# networks:
+-#   sandbox:
+-#     internal: true
+```
+
+### 升级说明
+
+- v0.4.0 不迁移 v0.3.x 的配置或数据库。请使用全新的 `./data` 目录，并将其属主设为 `10001:10001`（`sudo chown -R 10001:10001 ./data`）。
+
 ## [v0.3.3] - 2026-12-08
 
 ### 新增
