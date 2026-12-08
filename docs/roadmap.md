@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `master` · Released `v0.3.0` (Phases 1–6, task templates, Web Admin redesign, compile-time plugin SDK) · DB Schema `v11`
+> **Current baseline**: `master` · Released `v0.3.1` (Phases 1–6, pluggable Cordis watch providers, separated Web Admin hub, multi-user group concurrency, natural tone & Markdown formatting) · DB Schema `v11`
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (507 pass / 0 fail across 32 test files) · `pnpm run release:check` · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (556 pass / 0 fail across 33 test files) · `pnpm run release:check` · `pnpm run build` (single binary compiles cleanly) · GitHub Actions CI (`Typecheck & unit tests` + `Container smoke test` Distroless smoke: green)
 
 ---
 

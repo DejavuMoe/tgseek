@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.3.1] - 2026-12-08
+
 ### Changed
 
 - **Pluggable Cordis watch providers**: removed the bundled `playbooks-builtin` plugin and `BUILTIN_PLAYBOOKS` so the core ships with zero hard-coded templates. `github-security-watch` (`github-watch`) and `http-json-watch` (`http-json-watch`) are now independent, hot-reloadable Cordis plugins with transparent startup compatibility for legacy `playbooks-builtin` settings, graceful in-flight draining on disable, blocked job status (`effectiveStatus: "blocked"`), and strict owner-only / read-only preview isolation for SDK extension playbooks.
@@ -28,7 +30,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`: only the commented image tag example now points to this release. No setting was added, removed or renamed.
+
+```diff
+-# TGSEEK_VERSION=v0.3.0
++# TGSEEK_VERSION=v0.3.1
+```
+
+### Upgrade Notes
+
+- Drop-in upgrade from `v0.3.0` (database schema remains `v11`). Existing `playbooks-builtin` settings and scheduled `github-security-watch` / `http-json-watch` jobs carry over transparently.
 
 ## [v0.3.0] - 2026-12-08
 
