@@ -53,7 +53,7 @@ LABEL org.opencontainers.image.title="tgseek" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates tzdata && \
+    apt-get install -y --no-install-recommends ca-certificates tzdata git curl jq && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --gid 10001 tgseek && \
     useradd --uid 10001 --gid 10001 --home-dir /data --no-create-home --shell /usr/sbin/nologin tgseek && \
