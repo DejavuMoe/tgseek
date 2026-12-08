@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Container smoke test against a mock Telegram Bot API + mock LLM.
-# Verifies: compiled binary runs in distroless (read-only, no caps), owner DM
+# Verifies: the Bun bundle runs in the Debian slim image (read-only, no caps), owner DM
 # round trip, silent drop of stranger DMs, join verification, web proxy over
 # SOCKS5 (never direct), server-detail scrubbing in public chats, free
 # fallback model discovery and failover, graceful SIGTERM shutdown and state
@@ -73,7 +73,7 @@ run_bot() {
 echo "==> start bot"
 run_bot
 wait_for 30 logs_have '"polling started"' || fail "bot did not start polling"
-version=$(docker exec tgseek-smoke-bot /app/tgseek --version) || fail "--version failed"
+version=$(docker exec tgseek-smoke-bot bun run /app/dist/index.js --version) || fail "--version failed"
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "unexpected version string: $version"
 echo "    version ${version}"
 wait_for 10 logs_have '"job scheduler started"' || fail "job scheduler did not start"
@@ -99,7 +99,7 @@ echo "==> new member is restricted and quizzed"
 enqueue "{\"update_id\":3,\"chat_member\":{\"chat\":{\"id\":-100555,\"type\":\"supergroup\",\"title\":\"Smoke\"},\"from\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"},\"date\":$now,\"old_chat_member\":{\"status\":\"left\",\"user\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"}},\"new_chat_member\":{\"status\":\"member\",\"user\":{\"id\":3000,\"is_bot\":false,\"first_name\":\"New\"}}}}"
 wait_for 20 has_calls sendRichMessage -100555 || fail "no verification prompt"
 [ "$(count restrictChatMember -100555)" -ge 1 ] || fail "member was not restricted"
-wait_for 10 docker exec tgseek-smoke-bot /app/tgseek --healthcheck || fail "healthcheck failed"
+wait_for 10 docker exec tgseek-smoke-bot bun run /app/dist/index.js --healthcheck || fail "healthcheck failed"
 
 echo "==> server details are hidden in public chats, not from the owner"
 enqueue "{\"update_id\":4,\"message\":{\"message_id\":50,\"date\":$now,\"chat\":{\"id\":-100555,\"type\":\"supergroup\",\"title\":\"Smoke\"},\"from\":{\"id\":1000,\"is_bot\":false,\"first_name\":\"Owner\"},\"text\":\"本鲸 机房在哪\"}}"
