@@ -102,6 +102,7 @@ export const anthropicAdapter: ProtocolAdapter = {
       headers,
       body,
       req.signal,
+      target.provider.id,
     )) as AnthropicResponse;
     if (!Array.isArray(raw.content)) throw new LlmError("Anthropic response has no content array");
 

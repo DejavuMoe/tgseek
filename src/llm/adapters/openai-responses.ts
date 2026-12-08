@@ -64,7 +64,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
     }
     if (jsonMode) body.text = { format: { type: "json_object" } };
     const headers = baseHeaders(target.provider, sessionKey, { authorization: `Bearer ${target.provider.apiKey}` });
-    const raw = await requestJson("POST", joinUrl(target.provider.baseUrl, "responses"), headers, body, signal) as ResponsesBody;
+    const raw = await requestJson("POST", joinUrl(target.provider.baseUrl, "responses"), headers, body, signal, target.provider.id) as ResponsesBody;
     if (raw?.status === "failed" || !Array.isArray(raw?.output)) {
       throw new LlmError("OpenAI Responses request failed or returned no output array");
     }

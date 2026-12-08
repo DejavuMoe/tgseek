@@ -20,8 +20,14 @@ import type {
   ChannelInstanceContext,
   ChannelSocketHandlers,
 } from "../sdk/types";
+import type { EgressRoute } from "../web/proxy-router";
 import type { ChannelRegistry } from "./registry";
-import type { ChannelAdapter, ChannelCapabilities, ChannelPort, InboundSink } from "./types";
+import type { ChannelAdapter, ChannelCapabilities, ChannelPort, InboundEvent, InboundSink } from "./types";
+
+/** Path of an instance's webhook on the console listener. */
+export const channelWebhookPath = (instanceId: string): string => `/webhooks/channel/${instanceId}`;
+/** Path of an instance's WebSocket endpoint (e.g. OneBot v11 reverse WS). */
+export const channelSocketPath = (instanceId: string): string => `/ws/channel/${instanceId}`;
 
 /** How channel instances leave the host. */
 export interface ChannelEgress {
@@ -29,7 +35,17 @@ export interface ChannelEgress {
   proxy?: Exclude<Bun.FetchProxyOption, false>;
   /** A proxy is configured but cannot be used: everything except `direct` instances fails closed. */
   proxyUnavailable?: boolean;
+  /** Per-request route from the `ProxyRouter` (`channelsDefault` plus the instance's mode); wins over `proxy`. */
+  route?: (mode: ChannelInstance["proxyMode"]) => EgressRoute;
   fetchImpl?: typeof fetch;
+}
+
+/** Core services an instance reaches through narrow facades (never the services themselves). */
+export interface ChannelFacadeServices {
+  /** Button tokens issued by the core. */
+  actions?: { get(token: string): { kind: string; scopeKey: string; expiresAt: number } | undefined };
+  /** Pending join verifications. */
+  verifications?: { get(scopeKey: string, userId: string): { expiresAt: number } | null };
 }
 
 /** What the SDK runtime hands over when a plugin calls `api.channel(driver)`. */
@@ -48,6 +64,13 @@ export interface InstanceBase {
   signal: AbortSignal;
   http: ChannelHttp;
   webhookPath: string;
+  wsPath: string;
+  /** Feeds normalized events into the core pipeline (only events of this instance). */
+  inbound: { dispatch(event: InboundEvent): Promise<boolean> };
+  /** Read-only lookup of a core button token of this instance. */
+  actions: { lookup(token: string): { kind: string; scopeKey: string; expiresAt: number } | null };
+  /** Whether a member of a chat of this instance still has to pass join verification. */
+  verification: { isPending(scopeKey: string, userId: string): boolean };
   reportStatus(status: Record<string, unknown>): void;
 }
 
@@ -139,6 +162,7 @@ export class ChannelDriverRegistry {
     private readonly repo: Pick<ChannelInstancesRepo, "get" | "list" | "update">,
     private readonly egress: ChannelEgress = {},
     private readonly log?: Pick<Logger, "info" | "warn" | "error">,
+    private readonly facades: ChannelFacadeServices = {},
   ) {}
 
   /**
@@ -222,14 +246,14 @@ export class ChannelDriverRegistry {
     await Promise.allSettled([...this.running.keys()].map((id) => this.apply(id)));
   }
 
-  /** `POST /hooks/<instanceId>`; null when the instance is not running or takes no webhooks. */
+  /** `/webhooks/channel/<instanceId>`; null when the instance is not running or takes no webhooks. */
   async handleWebhook(instanceId: string, req: Request): Promise<Response | null> {
     const handler = this.running.get(instanceId)?.adapter.handleWebhook;
     if (!handler) return null;
     return handler.call(this.running.get(instanceId)!.adapter, req);
   }
 
-  /** `GET /hooks/<instanceId>/ws`; null refuses the upgrade. */
+  /** `GET /ws/channel/<instanceId>`; null refuses the upgrade. */
   async handleWebSocketUpgrade(instanceId: string, req: Request): Promise<ChannelSocketHandlers | null> {
     const entry = this.running.get(instanceId);
     if (!entry?.adapter.handleWebSocketUpgrade) return null;
@@ -238,13 +262,20 @@ export class ChannelDriverRegistry {
 
   /** HTTP of one instance: only the plugin's hosts, through the proxy its mode asks for. */
   httpFor(registration: Pick<DriverRegistration, "pluginId" | "hosts">, instance: Pick<ChannelInstance, "id" | "proxyMode">): ChannelHttp {
-    const { proxy, proxyUnavailable, fetchImpl = fetch } = this.egress;
+    const { proxy: fixedProxy, proxyUnavailable, route, fetchImpl = fetch } = this.egress;
     return {
       fetch: async (input, init) => {
         const url = new URL(String(input));
         if (url.protocol !== "https:" && url.protocol !== "http:") throw new ChannelDriverError(`unsupported URL scheme: ${url.protocol}`);
         if (!hostAllowed(registration.hosts, url.hostname)) throw new PluginPermissionError(registration.pluginId, "network", url.hostname);
         const mode = instance.proxyMode;
+        if (route) {
+          // The router resolves `inherit` through the `channelsDefault` policy and fails closed itself.
+          const resolved = route(mode);
+          if (resolved.unavailable) throw new ChannelDriverError(`channel ${instance.id} requires the web proxy, but it is not configured or not working`);
+          return fetchImpl(url, { ...init, redirect: init?.redirect === "error" ? "error" : "manual", ...(resolved.proxy ? { proxy: resolved.proxy } : {}) });
+        }
+        const proxy = fixedProxy;
         // Fail closed: an instance that should use the proxy never falls back to a direct connection.
         if (mode !== "direct" && proxyUnavailable) throw new ChannelDriverError("the web proxy is configured but unusable");
         if (mode === "proxy" && proxy === undefined) throw new ChannelDriverError(`channel ${instance.id} requires the web proxy, but none is configured`);
@@ -253,6 +284,14 @@ export class ChannelDriverRegistry {
         return fetchImpl(url, { ...init, redirect: init?.redirect === "error" ? "error" : "manual", ...(viaProxy ? { proxy } : {}) });
       },
     };
+  }
+
+  /** Events an instance pushes outside its start sink: only its own events reach the pipeline. */
+  private async dispatch(instanceId: string, event: InboundEvent): Promise<boolean> {
+    const owner = event.type === "message" ? event.message.instanceId : event.type === "member" ? event.event.instanceId : event.action.instanceId;
+    if (owner !== instanceId) throw new ChannelDriverError(`channel ${instanceId} cannot dispatch events of ${String(owner)}`);
+    if (!this.running.has(instanceId)) return false;
+    return this.channels.dispatch(instanceId, event);
   }
 
   private instancesOf(registration: DriverRegistration): ChannelInstance[] {
@@ -292,7 +331,18 @@ export class ChannelDriverRegistry {
         config,
         signal: controller.signal,
         http: this.httpFor(registration, row),
-        webhookPath: `/hooks/${row.id}`,
+        webhookPath: channelWebhookPath(row.id),
+        wsPath: channelSocketPath(row.id),
+        inbound: { dispatch: (event) => this.dispatch(row.id, event) },
+        actions: {
+          lookup: (token) => {
+            const found = this.facades.actions?.get(token);
+            return found && found.scopeKey.startsWith(`${row.id}:`) ? { kind: found.kind, scopeKey: found.scopeKey, expiresAt: found.expiresAt } : null;
+          },
+        },
+        verification: {
+          isPending: (scopeKey, userId) => scopeKey.startsWith(`${row.id}:`) && (this.facades.verifications?.get(scopeKey, userId) ?? null) !== null,
+        },
         reportStatus: (status) => {
           if (!controller.signal.aborted) this.saveStatus(instanceId, status);
         },

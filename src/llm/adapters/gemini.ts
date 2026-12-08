@@ -125,6 +125,7 @@ export const geminiAdapter: ProtocolAdapter = {
       headers,
       body,
       req.signal,
+      target.provider.id,
     )) as GeminiResponse;
 
     const candidate = raw.candidates?.[0];

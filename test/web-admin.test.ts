@@ -9,10 +9,13 @@ import type { AppConfig } from "../src/config";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";
 import { ChannelDriverRegistry } from "../src/channels/drivers";
+import { ChannelManager } from "../src/channels/manager";
 import { ChannelRegistry } from "../src/channels/registry";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
-import { registerSecret } from "../src/logger";
+import { Logger, registerSecret } from "../src/logger";
+import { DEFAULT_PERSONA_LAYERS, personaFor } from "../src/llm/persona";
+import { Playground } from "../src/llm/playground";
 import { McpManager } from "../src/mcp/manager";
 import { ConsolidationCoordinator } from "../src/memory/consolidator";
 import { PlaybookRegistry } from "../src/playbooks";
@@ -21,10 +24,13 @@ import { JobScheduler } from "../src/scheduler/jobs";
 import { ADMIN_ACTOR, scopeKeyOf } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
 import { RuntimeSettings } from "../src/settings";
+import { SkillManager } from "../src/skills/manager";
 import { ToolExecutor } from "../src/tools/executor";
 import { TaskTracker } from "../src/util/tasks";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
+import { openLogStreams } from "../src/web-admin/agent-routes";
 import { maskProxyPassword } from "../src/web-admin/routes";
+import { ProxyRouter } from "../src/web/proxy-router";
 import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
 import type { MarketplaceResponse, PluginPreview, PluginView } from "../web-admin/src/lib/types";
 import { matchesCategory } from "../web-admin/src/views/plugins/meta";
@@ -261,10 +267,10 @@ describe("web admin sessions", () => {
     expect((await browser.call("overview", "GET", undefined, { cookie: tampered })).status).toBe(401);
     const otherSession = client(base);
     await otherSession.login();
-    const body = { persona: "测试人设" };
-    expect((await browser.call("persona", "PUT", body, { "x-csrf-token": "" })).status).toBe(403);
-    expect((await browser.call("persona", "PUT", body, { "x-csrf-token": otherSession.csrf })).status).toBe(403);
-    expect((await browser.call("persona", "PUT", body)).status).toBe(200);
+    const body = { ownerPrefs: "测试偏好" };
+    expect((await browser.call("agent/persona", "PUT", body, { "x-csrf-token": "" })).status).toBe(403);
+    expect((await browser.call("agent/persona", "PUT", body, { "x-csrf-token": otherSession.csrf })).status).toBe(403);
+    expect((await browser.call("agent/persona", "PUT", body)).status).toBe(200);
     const logout = await browser.call("auth/logout", "POST");
     expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
     expect((await browser.call("overview")).status).toBe(401);
@@ -357,9 +363,17 @@ describe("web admin management API", () => {
     const browser = client(serve(deps).base);
     await browser.login();
     const chat = groupScope("-10");
-    expect(await (await browser.call("persona")).json()).toMatchObject({ persona: expect.any(String) });
-    expect((await browser.call("persona", "PUT", { persona: "一只守时的鲸鱼" })).status).toBe(200);
-    expect(await (await browser.call("persona")).json()).toEqual({ persona: "一只守时的鲸鱼" });
+    // The persona has three layers; the old single-text route is gone.
+    expect((await browser.call("persona")).status).toBe(404);
+    expect(await (await browser.call("agent/persona")).json()).toMatchObject({
+      persona: { identity: expect.any(String), rules: expect.any(String), ownerPrefs: "" },
+      defaults: { ownerPrefs: "" },
+      rendered: expect.stringContaining("## Identity & style"),
+    });
+    expect((await browser.call("agent/persona", "PUT", { identity: "A punctual assistant." })).status).toBe(200);
+    expect(await (await browser.call("agent/persona")).json()).toMatchObject({ persona: { identity: "A punctual assistant.", ownerPrefs: "" } });
+    expect((await browser.call("agent/persona", "PUT", { persona: "old shape" })).status).toBe(400);
+    expect((await browser.call("agent/persona", "PUT", { rules: "" })).status).toBe(400);
     const create = await browser.call("memories", "POST", { scopeKey: "global", fact: "全局规则", category: "rule", pinned: true });
     expect(create.status).toBe(201);
     const { id, createdBy } = await create.json() as { id: number; createdBy: string };
@@ -622,6 +636,7 @@ describe("web admin management API", () => {
     expect(await (await browser.call("settings")).json()).toEqual({ settings: {
       logLevel: "info", rateLimitChatPerMin: 20, rateLimitUserPerMin: 8, webProxy: null, webDirectAccess: "owner",
       sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false,
+      proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", providers: {} },
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -674,7 +689,7 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
   const { deps, repos } = fixture();
   const vault = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const executor = new ToolExecutor([], silentLog);
-  deps.mcp = new McpManager(repos.settings, executor, { vault, allowDangerousPlugins: false, log: silentLog });
+  deps.mcp = new McpManager(repos.mcpServers, executor, { vault, allowDangerousPlugins: false, log: silentLog });
   disposers.push(() => deps.mcp!.close());
   const browser = client(serve(deps).base);
   expect((await browser.call("mcp/servers")).status).toBe(401);
@@ -685,8 +700,10 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
   const created = await browser.call("mcp/servers", "POST", server);
   expect(created.status).toBe(201);
   expect(await created.json()).toEqual({ server: {
-    ...server, enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
-    capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true, allowedWriteTools: [], timeoutMs: 20_000,
+    ...server, transport: "streamable-http", command: null, args: [], env: {}, envSecrets: {}, headers: {},
+    enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
+    capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true, allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [],
+    proxyMode: "inherit", timeoutMs: 20_000,
     status: "disabled", lastSyncAt: null, lastError: null, tools: [],
   } });
   expect((await browser.call("mcp/servers", "POST", server)).status).toBe(409);
@@ -1173,7 +1190,8 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   const dataDir = pluginDataDir();
   const pluginEngine = new PluginEngine({ dataDir, manager, repos, log: silentLog, coreVersion: "0.4.0" });
   const marketplace = new MarketplaceService(repos.settings, http, pluginEngine);
-  const { base, server } = serve({ ...deps, plugins: manager, pluginEngine, marketplace, channelDrivers });
+  const channelManager = new ChannelManager({ drivers: channelDrivers, repo: repos.channels, channels });
+  const { base, server } = serve({ ...deps, plugins: manager, pluginEngine, marketplace, channelDrivers, channelManager });
   const api = client(base);
   expect((await api.call("marketplace")).status).toBe(401);
   expect((await api.call("plugins/demo/enable", "POST")).status).toBe(401);
@@ -1313,15 +1331,30 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   expect(await created.json()).toMatchObject({ channel: { id: "echo-a", pluginId: "echo-channel", platform: "echo", enabled: true, proxyMode: "inherit", config: { greeting: "yo" }, status: { state: "running" } } });
   expect(await refused("channels", "POST", { id: "echo-a", platform: "echo", name: "Again" })).toEqual([409, "CHANNEL_EXISTS"]);
   expect(channels.has("echo-a")).toBe(true);
+  expect(await json("channels/echo-a")).toMatchObject({ channel: { state: "running", running: true, driverAvailable: true, webhookPath: "/webhooks/channel/echo-a", wsPath: "/ws/channel/echo-a" } });
+  expect(await json("channels/drivers")).toMatchObject({ drivers: [{ platform: "echo" }] });
+  expect(await json("channels/validate", "POST", { platform: "echo", config: {} })).toEqual({ ok: true, config: { greeting: "hello" } });
+  expect(await json("channels/validate", "POST", { platform: "echo", config: { greeting: "" } })).toMatchObject({ ok: false, error: expect.stringContaining("greeting") });
+  expect(await json("channels/echo-a/stop", "POST")).toMatchObject({ channel: { enabled: false, state: "disabled", running: false } });
+  expect(channels.has("echo-a")).toBe(false);
+  expect(await refused("channels/echo-a/restart", "POST")).toEqual([409, "CHANNEL_DISABLED"]);
+  expect(await json("channels/echo-a/start", "POST")).toMatchObject({ channel: { enabled: true, state: "running" } });
+  expect(await json("channels/echo-a/restart", "POST")).toMatchObject({ channel: { state: "running", running: true } });
+  expect(await refused("channels/nope/start", "POST")).toEqual([404, "CHANNEL_NOT_FOUND"]);
 
   // Webhooks and sockets of a channel are outside /api and carry no admin session.
-  const hook = await fetch(base + "/hooks/echo-a", { method: "POST", body: "ping" });
+  const hook = await fetch(base + "/webhooks/channel/echo-a", { method: "POST", body: "ping" });
   expect([hook.status, await hook.text()]).toEqual([200, "hook:echo-a:ping"]);
+  // Sub-paths reach the same instance (platforms that append their own path segment).
+  const sub = await fetch(base + "/webhooks/channel/echo-a/events", { method: "POST", body: "sub" });
+  expect([sub.status, await sub.text()]).toEqual([200, "hook:echo-a:sub"]);
+  // The old M2 path is gone.
+  expect((await fetch(base + "/hooks/echo-a", { method: "POST", body: "ping" })).status).toBe(404);
   expect(hook.headers.get("x-content-type-options")).toBe("nosniff");
-  expect((await fetch(base + "/hooks/echo-b", { method: "POST", body: "ping" })).status).toBe(404);
-  expect((await fetch(base + "/hooks/echo-a", { method: "DELETE" })).status).toBe(405);
-  expect((await fetch(base + "/hooks/echo-a", { method: "POST", body: "x".repeat(1024 * 1024 + 1) })).status).toBe(413);
-  const socket = new WebSocket(base.replace("http", "ws") + "/hooks/echo-a/ws?key=open");
+  expect((await fetch(base + "/webhooks/channel/echo-b", { method: "POST", body: "ping" })).status).toBe(404);
+  expect((await fetch(base + "/webhooks/channel/echo-a", { method: "DELETE" })).status).toBe(405);
+  expect((await fetch(base + "/webhooks/channel/echo-a", { method: "POST", body: "x".repeat(1024 * 1024 + 1) })).status).toBe(413);
+  const socket = new WebSocket(base.replace("http", "ws") + "/ws/channel/echo-a?key=open");
   const messages: string[] = [];
   const closed = Promise.withResolvers<number>();
   socket.onmessage = (event) => {
@@ -1333,12 +1366,12 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   expect(await closed.promise).toBe(1000);
   expect(messages).toEqual(["welcome:echo-a", "echo:bye"]);
   // The driver refuses an upgrade it does not recognise; a plain GET of the socket path is not a webhook.
-  expect((await fetch(base + "/hooks/echo-a/ws", { headers: { upgrade: "websocket", connection: "Upgrade" } })).status).toBe(404);
-  expect((await fetch(base + "/hooks/echo-a/ws")).status).toBe(404);
+  expect((await fetch(base + "/ws/channel/echo-a", { headers: { upgrade: "websocket", connection: "Upgrade" } })).status).toBe(404);
+  expect((await fetch(base + "/ws/channel/echo-a")).status).toBe(404);
 
   expect(await json("channels/echo-a", "PATCH", { enabled: false, proxyMode: "direct" })).toMatchObject({ channel: { enabled: false, proxyMode: "direct", status: { state: "disabled" } } });
   expect(channels.has("echo-a")).toBe(false);
-  expect((await fetch(base + "/hooks/echo-a", { method: "POST", body: "ping" })).status).toBe(404);
+  expect((await fetch(base + "/webhooks/channel/echo-a", { method: "POST", body: "ping" })).status).toBe(404);
   expect((await api.call("channels/echo-a", "PATCH", { config: { greeting: 1 } })).status).toBe(400);
   expect((await api.call("channels/nope", "PATCH", { enabled: true })).status).toBe(404);
 
@@ -1372,4 +1405,226 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   expect(await refused(`marketplace/sources/${custom}`, "DELETE")).toEqual([404, "SOURCE_NOT_FOUND"]);
   expect(await json("marketplace/sources/official", "DELETE")).toEqual({ sources: [{ ...OFFICIAL_SOURCE, enabled: false }] });
   expect(await json("marketplace")).toMatchObject({ sources: [{ id: "official", enabled: false }], items: [] });
+});
+
+describe("agent console API", () => {
+  test("persona layers, reset and per-scope overrides", async () => {
+    const { deps, repos } = fixture();
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const chat = groupScope("-10");
+    repos.settings.ensureChat(chatOf("-10", "测试群"));
+    expect((await browser.call("agent/persona", "PUT", { ownerPrefs: "- Prefer bullet lists." })).status).toBe(200);
+    expect(await (await browser.call("agent/persona/scopes")).json()).toEqual({ overrides: [] });
+
+    const put = await browser.call(`agent/persona/scopes/${encodeURIComponent(chat)}`, "PUT", { identity: "You are the group's release helper.", rules: "  " });
+    expect(put.status).toBe(200);
+    expect(await put.json()).toMatchObject({
+      scopeKey: chat,
+      override: { identity: "You are the group's release helper." },
+      effective: { identity: "You are the group's release helper.", rules: DEFAULT_PERSONA_LAYERS.rules, ownerPrefs: "- Prefer bullet lists." },
+    });
+    expect(await (await browser.call("agent/persona/scopes")).json()).toMatchObject({ overrides: [{ scopeKey: chat, title: "测试群" }] });
+    // The override reaches that conversation's prompt only.
+    expect(personaFor(repos.settings, chat)).toContain("release helper");
+    expect(personaFor(repos.settings, chat)).toContain("Prefer bullet lists.");
+    expect(personaFor(repos.settings, groupScope("-11"))).not.toContain("release helper");
+
+    expect((await browser.call(`agent/persona/scopes/${encodeURIComponent(groupScope("-99"))}`)).status).toBe(404);
+    expect((await browser.call("agent/persona/scopes/global", "PUT", { identity: "x" })).status).toBe(400);
+    expect((await browser.call(`agent/persona/scopes/${chat}`, "PUT", { mood: "grumpy" })).status).toBe(400);
+    expect(await (await browser.call(`agent/persona/scopes/${chat}`, "DELETE")).json()).toMatchObject({ override: null });
+    expect(personaFor(repos.settings, chat)).not.toContain("release helper");
+
+    const reset = await (await browser.call("agent/persona/reset", "POST")).json() as { persona: Record<string, string> };
+    expect(reset.persona).toEqual(DEFAULT_PERSONA_LAYERS);
+    // No whale role-play is left in the defaults.
+    expect(JSON.stringify(reset)).not.toMatch(/鲸|whale/i);
+  });
+
+  test("skills CRUD, scopes and switches", async () => {
+    const { deps, repos } = fixture({});
+    deps.skills = new SkillManager({ repo: repos.skills, log: silentLog });
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const content = ["---", "name: Release Notes", "description: Writes release notes.", "triggers: [release]", "---", "Steps."].join(String.fromCharCode(10));
+    const created = await browser.call("skills", "POST", { content });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ skill: { id: "release-notes", enabled: true, scopes: ["global"], triggers: ["release"] } });
+    expect((await browser.call("skills", "POST", { content })).status).toBe(409);
+    expect(await (await browser.call("skills", "POST", { content: "no frontmatter" })).json()).toMatchObject({ code: "SKILL_FRONTMATTER" });
+    expect(await (await browser.call("skills")).json()).toMatchObject({ skills: [{ id: "release-notes" }] });
+    expect(await (await browser.call("skills/release-notes")).json()).toMatchObject({ skill: { content } });
+    expect(await (await browser.call("skills/release-notes", "PATCH", { scopes: ["dm"] })).json()).toMatchObject({ skill: { scopes: ["dm"] } });
+    expect((await browser.call("skills/release-notes", "PATCH", { scopes: ["nowhere"] })).status).toBe(400);
+    expect(await (await browser.call("skills/release-notes/disable", "POST")).json()).toMatchObject({ skill: { enabled: false } });
+    expect(deps.skills.catalogFor(groupScope("-10"))).toBeNull();
+    expect(await (await browser.call("skills/release-notes/enable", "POST")).json()).toMatchObject({ skill: { enabled: true } });
+    // Without a downloader (tests) URL import is unavailable; only HTTPS is accepted anyway.
+    expect(await (await browser.call("skills/import-url", "POST", { url: "https://example.com/SKILL.md" })).json()).toMatchObject({ code: "SKILL_IMPORT_UNAVAILABLE" });
+    expect((await browser.call("skills/Bad_Id")).status).toBe(400);
+    expect(await (await browser.call("skills/release-notes", "DELETE")).json()).toEqual({ deleted: true });
+    expect((await browser.call("skills/release-notes", "DELETE")).status).toBe(404);
+  });
+
+  test("recent logs and the live log stream are filtered and redacted", async () => {
+    const { deps } = fixture();
+    const { base } = serve(deps);
+    const browser = client(base);
+    expect((await browser.call("logs/recent")).status).toBe(401);
+    await browser.login();
+    const secret = "log-stream-secret-9f8e7d6c5b4a";
+    registerSecret(secret);
+    const logger = new Logger({ mod: "m3-test" });
+    logger.warn("before stream", { token: secret });
+    const recent = await browser.call("logs/recent?mod=m3-test&level=warn");
+    const text = await recent.text();
+    expect(text).toContain("before stream");
+    expect(text).not.toContain(secret);
+    expect((await browser.call("logs/recent?level=loud")).status).toBe(400);
+
+    const abort = new AbortController();
+    const response = await fetch(base + "/api/logs/stream?mod=m3-*&backlog=1", { headers: { cookie: browser.cookie }, signal: abort.signal });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(openLogStreams()).toBe(1);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = "";
+    const readUntil = async (needle: string) => {
+      while (!received.includes(needle)) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("stream ended");
+        received += decoder.decode(value, { stream: true });
+      }
+    };
+    await readUntil("before stream");
+    new Logger({ mod: "other" }).warn("not for this stream");
+    logger.warn("live line", { token: secret });
+    await readUntil("live line");
+    expect(received).toContain("event: log");
+    expect(received).not.toContain(secret);
+    expect(received).not.toContain("not for this stream");
+    abort.abort();
+    await reader.cancel().catch(() => undefined);
+    for (let i = 0; i < 50 && openLogStreams() > 0; i++) await Bun.sleep(10);
+    expect(openLogStreams()).toBe(0);
+  });
+
+  test("the playground runs a model with persona, skills and mock tools without touching chats", async () => {
+    const { deps, repos } = fixture();
+    const skills = new SkillManager({ repo: repos.skills, log: silentLog });
+    skills.create({ id: "short", content: ["---", "name: Short", "description: Short one.", "---", "Do the thing."].join(String.fromCharCode(10)) });
+    const calls: { system: string; tools: string[] }[] = [];
+    const target = { provider: { id: "gateway", protocol: "openai" }, modelId: "test-model", temperature: 0.2, maxTokens: 100, timeoutMs: 1000 };
+    let configured = true;
+    deps.playground = new Playground({
+      repos,
+      skills,
+      llm: {
+        resolve: () => {
+          if (!configured) throw new Error("slot chat is not configured");
+          return target as never;
+        },
+        effectiveProvider: (provider) => provider,
+        generateWith: async (_target, params) => {
+          calls.push({ system: String(params.messages[0]?.content ?? ""), tools: (params.tools ?? []).map((tool) => tool.name) });
+          if (calls.length === 1) {
+            return {
+              text: "", latencyMs: 5, usage: { inputTokens: 10, outputTokens: 2 },
+              toolCalls: [
+                { id: "a", name: "lookup", argumentsJson: '{"q":"x"}' },
+                { id: "b", name: "skill_read", argumentsJson: '{"id":"short"}' },
+                { id: "c", name: "rm_rf", argumentsJson: "{}" },
+              ],
+            };
+          }
+          return { text: "all done", toolCalls: [], latencyMs: 7, usage: { inputTokens: 20, outputTokens: 4 }, finishReason: "stop" };
+        },
+      },
+    });
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const run = await browser.call("playground/run", "POST", {
+      message: "hello", skills: true, tools: [{ name: "lookup", description: "Looks things up", result: { hits: 3 } }],
+    });
+    expect(run.status).toBe(200);
+    const { result } = await run.json() as { result: Record<string, unknown> };
+    expect(result).toMatchObject({
+      text: "all done", rounds: 2, finishReason: "stop", callLatencyMs: [5, 7],
+      model: { providerId: "gateway", modelId: "test-model", slot: "chat" },
+      usage: { inputTokens: 30, outputTokens: 6 },
+      toolCalls: [
+        { name: "lookup", kind: "mock", isError: false, result: '{"hits":3}' },
+        { name: "skill_read", kind: "skill", isError: false, result: expect.stringContaining("Do the thing.") },
+        { name: "rm_rf", kind: "unknown", isError: true },
+      ],
+    });
+    expect(result.systemPrompt).toContain("## Identity & style");
+    expect(result.systemPrompt).toContain("【可用技能】");
+    expect(calls[0]!.tools).toEqual(["lookup", "skill_read"]);
+    // Nothing was sent to or stored for a chat.
+    expect(repos.settings.listChats()).toEqual([]);
+
+    expect((await browser.call("playground/run", "POST", { message: "" })).status).toBe(400);
+    expect((await browser.call("playground/run", "POST", { message: "x", providerId: "gateway" })).status).toBe(400);
+    configured = false;
+    expect(await (await browser.call("playground/run", "POST", { message: "x" })).json()).toMatchObject({ code: "SLOT_NOT_CONFIGURED" });
+  });
+
+  test("MCP per-tool switches and transports", async () => {
+    const { deps, repos } = fixture();
+    const vault = new SecretsVault(repos.secrets, { key: TEST_KEY });
+    const executor = new ToolExecutor([], silentLog);
+    deps.mcp = new McpManager(repos.mcpServers, executor, { vault, allowDangerousPlugins: false, log: silentLog });
+    disposers.push(() => deps.mcp!.close());
+    const remote = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const { id, method } = await req.json() as { id?: number; method: string };
+        if (method === "initialize") return Response.json({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18" } });
+        if (method === "tools/list") {
+          return Response.json({ jsonrpc: "2.0", id, result: { tools: [
+            { name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+            { name: "post", inputSchema: { type: "object" } },
+          ] } });
+        }
+        return new Response(null, { status: 202 });
+      },
+    });
+    disposers.push(() => remote.stop(true));
+    const browser = client(serve(deps).base);
+    await browser.login();
+    expect(await (await browser.call("mcp/transports")).json()).toMatchObject({ transports: ["streamable-http", "sse", "stdio"], stdioCommands: expect.arrayContaining(["npx", "uvx"]) });
+    const created = await browser.call("mcp/servers", "POST", { id: "remote", name: "Remote", url: remote.url.href, allowPrivateNetwork: true, enabled: true });
+    expect(await created.json()).toMatchObject({ server: { status: "connected", tools: [{ remoteName: "search", registered: true }, { remoteName: "post", registered: false }] } });
+    const toggle = (tool: string, body: unknown) => browser.call(`mcp/servers/remote/tools/${tool}`, "PUT", body);
+    expect(await (await toggle("post", { write: true })).json()).toMatchObject({ server: { allowedWriteTools: ["post"], tools: [{ registered: true }, { remoteName: "post", registered: true }] } });
+    expect(executor.has("mcp_remote_post")).toBe(true);
+    expect(await (await toggle("search", { enabled: false })).json()).toMatchObject({ server: { disabledTools: ["search"], tools: [{ remoteName: "search", enabled: false, registered: false }, {}] } });
+    expect(executor.has("mcp_remote_search")).toBe(false);
+    expect(await (await toggle("search", { enabled: true })).json()).toMatchObject({ server: { disabledTools: [] } });
+    expect((await toggle("post", { delete: true })).status).toBe(400);
+    expect((await browser.call("mcp/servers/missing/tools/post", "PUT", { write: true })).status).toBe(404);
+    // A stdio server needs an allowed command.
+    expect((await browser.call("mcp/servers", "POST", { id: "local", name: "Local", transport: "stdio", command: "bash" })).status).toBe(400);
+  });
+
+  test("proxy status never shows the proxy credentials", async () => {
+    const { deps, repos } = fixture();
+    const settings = deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    const router = deps.proxyRouter = new ProxyRouter({
+      settings, createBridge: () => ({ fetchProxy: "http://127.0.0.1:1", start: async () => {}, stop: async () => {}, explain: () => undefined }),
+    });
+    await router.start();
+    disposers.push(() => router.stop());
+    const browser = client(serve(deps).base);
+    await browser.login();
+    expect((await browser.call("settings", "PUT", { webProxy: "socks5h://u:proxy-pass-xyz@10.1.1.1:1080", proxyRouting: { llm: "proxy", providers: { local: "direct" } } })).status).toBe(200);
+    await router.settled();
+    const status = await browser.call("proxy/status");
+    const body = await status.text();
+    expect(body).not.toContain("proxy-pass-xyz");
+    expect(JSON.parse(body)).toMatchObject({ proxy: { kind: "socks5h", endpoint: "10.1.1.1:1080", broken: false, routing: { llm: "proxy", webAndPlugins: "inherit", providers: { local: "direct" } } } });
+  });
 });

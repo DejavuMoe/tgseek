@@ -15,15 +15,22 @@
 - **`--reset-admin`。** 打印新的一次性令牌，让所有会话下线，并要求重新完成设置；通道、凭据和聊天数据保留。
 - **`GET /api/healthz`。** 无需登录的存活检查接口，返回 `{ ok, version, setupRequired }`；`--healthcheck` 和镜像的 `HEALTHCHECK` 都探测它。
 - **主人配对。** 主人按通道实例绑定，使用后台签发的一次性配对码（10 分钟有效，按发送者限速），不再使用 `OWNER_TG_ID` 变量。
-- **后台里的运行设置。** 限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别和高危 MCP 工具开关。限流、日志级别和敏感值立即生效；代理、直连权限、公网 IP 检测和高危 MCP 工具开关在重启后生效。
+- **后台里的运行设置。** 限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别和高危 MCP 工具开关。限流、日志级别、敏感值、网页代理、直连权限、出站策略和高危 MCP 工具开关立即生效；公网 IP 检测在重启后生效。
 - 新增真实进程启动测试（`test/boot.test.ts`），并重写容器冒烟测试，覆盖首次启动、密钥文件、强制设置、重启和 `--reset-admin`。
 - **运行时插件引擎。** 插件是在服务运行中安装的 ES 模块文件，保存为 `<DATA_DIR>/plugins/<id>/<sha256>.mjs`，旁边是它的 `manifest.json`。插件与核心共用同一份 `@tgseek/sdk`、`cordis` 和 `zod`。安装、启用、停用、改配置、升级和卸载都不需要重新构建或重启；新安装的插件一律处于停用状态。升级后启动失败会恢复到上一个版本。
 - **插件 SDK v2。** `definePlugin`（含 `risk`、`category`、`permissions`、`configSchema`）、`defineTool`、`definePlaybook` 和 `defineChannelDriver`。通道驱动插件负责接入一个聊天平台；管理员可以为它创建任意多个实例，每个实例有自己的 id、设置、凭据和代理模式（`inherit`、`direct`、`proxy`）。详见 [plugin-sdk.md](plugin-sdk.md)。
 - **权限审阅与批准。** 每个插件声明一个风险等级（`safe`、`standard`、`elevated`）和六类权限：`channel`、`tools`、`storage`、`network`、`secrets`、`automation`。安装前后台会显示这些权限，以及升级新增的内容。首次安装、新增权限或提高等级的升级、降级，都需要管理员批准所审阅的内容；其他升级直接生效。超出已批准权限的调用会被拒绝。
 - **SHA-256 校验。** 插件文件在写入前与预期的 SHA-256 核对，每次启动时再核对一次；磁盘上被改动过的文件不会被加载。
 - **插件商店 v2。** 插件商店在线读取 `DejavuMoe/tgseek-plugins` 的 `master` 分支上的官方索引，以及管理员添加的市场源。也可以用两个 HTTPS 直链，或上传 `manifest.json` 和 `.mjs` 文件来安装。下载遵守网页代理和 SSRF 规则。
-- **插件与通道 REST API。** `GET /api/plugins`、`POST /api/plugins/preview|install|upload`、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`、`DELETE /api/plugins/:id`；`GET /api/marketplace`、`POST /api/marketplace/preview|install|sources`、`PATCH|DELETE /api/marketplace/sources/:id`；`POST /api/channels`、`PATCH|DELETE /api/channels/:id`。
-- **通道 Webhook。** 管理后台监听端口上的 `POST`/`GET /hooks/<instanceId>` 和 WebSocket 端点 `/hooks/<instanceId>/ws` 把请求交给通道实例的驱动。这些路由没有管理员会话，由驱动自行验证每个请求。
+- **插件 REST API。** `GET /api/plugins`、`POST /api/plugins/preview|install|upload`、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`、`DELETE /api/plugins/:id`；`GET /api/marketplace`、`POST /api/marketplace/preview|install|sources`、`PATCH|DELETE /api/marketplace/sources/:id`。
+- **多实例通道管理。** 每个已安装的通道驱动都可以同时运行任意多个实例。实例在后台创建、修改、启动、停止、重启和删除（`/api/channels`、`/api/channels/drivers`、`/api/channels/validate`、`/api/channels/:id`、`/api/channels/:id/status`、`/api/channels/:id/start|stop|restart`）；设置在保存前按驱动的结构校验，每个实例都显示实时状态。
+- **统一的通道入口。** 平台通过管理后台监听端口上的 `/webhooks/channel/<instanceId>`（包括子路径）和 `/ws/channel/<instanceId>`（WebSocket，例如 OneBot v11 反向 WS）访问实例。这些路由没有管理员会话，由驱动自行验证每个请求。驱动只能为自己的实例向核心送入事件，也只能看到自己聊天里的按钮令牌和待完成的入群验证。
+- **三层人设。** 人设分为「身份与风格」「行为规则」「主人偏好」三层，在后台编辑（`GET|PUT /api/agent/persona`、`POST /api/agent/persona/reset`）。任意会话都可以覆盖其中几层（`/api/agent/persona/scopes/:scopeKey`）。主人仍可在私聊里修改；说「记住我喜欢……」会在主人偏好里加一行。
+- **技能（`SKILL.md`）。** 技能是带简短 frontmatter（`name`、`description`，可选 `triggers`、`scopes`）的 Markdown 文件，可以在后台直接编写、从 HTTPS 链接导入（导入后默认关闭），或放进 `<DATA_DIR>/skills/<id>/SKILL.md`。每个技能可以全局开启，也可以只对选定的会话开启。机器人只看到适用技能的简短列表，需要时用只读工具 `skill_read` 读取全文。技能不会授予任何权限。接口：`/api/skills/*`。
+- **stdio 与旧版 SSE 的 MCP。** 除 Streamable HTTP 外，MCP 服务还可以作为本地子进程运行（`bunx`、`npx`、`uvx`、`bun`、`node`、`uv`、`python3`；不经过 shell 启动，工作目录 `<DATA_DIR>/mcp-work/<id>`，只带最小环境变量和授权给 `mcp:<id>` 的保险箱密钥），或使用旧版 HTTP+SSE 传输。每个工具都有独立的启用、写入和破坏性开关（`PUT /api/mcp/servers/:id/tools/:tool`）。
+- **无需重启的出站路由。** 保存网页代理后立即生效。每类流量有自己的策略（`inherit`、`proxy` 或 `direct`）：网页与插件、模型供应商（默认直连，可按供应商覆盖）、通道（可按实例覆盖）。代理缺失或故障时，本该走代理的流量会被拒绝，绝不改为直连。`GET /api/proxy/status` 显示当前状态，不含凭据。
+- **实时日志。** `GET /api/logs/recent` 返回最近 500 行（已脱敏）日志，`GET /api/logs/stream` 以 Server-Sent Events 推送新日志，可按级别和模块过滤。
+- **模型试运行。** `POST /api/playground/run` 用某个模型槽位或「供应商 + 模型」带上人设、技能列表和模拟工具试运行，返回回答、工具调用、token 用量和耗时。不会向任何聊天发送内容。
 
 ### 变更
 
@@ -36,6 +43,8 @@
 - **凭据。** 保险箱凭据只交给指名的使用方（`channel:<instanceId>`、`plugin:<id>`、`mcp:<id>`、`template:<id>`、`tool:<name>`）；通配符只覆盖模板。
 - 没有配置 guard 模型时，入群验证题库不再调用模型，直接使用本地题目；配置好模型后立即开始使用。
 - **插件风险等级**改为 `safe`、`standard` 和 `elevated`。
+- **默认人设。** 默认是一个直接、朴素、用用户的语言回答的助手；「本鲸」角色、随机语气和默认唤醒词都已移除。新群没有唤醒词：除非添加了唤醒词，机器人只在被 @ 或被回复时回答。
+- **模型供应商默认直连。** 如需经网页代理访问，可在 `llm` 出站策略里统一设置，或按供应商单独设置。
 - 管理 API 的请求体超过 64 KiB（插件上传约为 8 MiB）时返回 `413`，分块传输的请求体返回 `411`。
 
 ### 移除
@@ -46,6 +55,7 @@
 - `/data/.heartbeat` 文件、贴纸包功能，以及旧冒烟测试使用的 Telegram 模拟上游。
 - 编译期扩展插件（`src/plugins/extensions.ts`）、声明式 JSON 插件和独立模板（`src/declarative/`）、`/api/templates/*` 路由、`POST /api/plugins/import`、`GET /api/plugins/:id/export` 和 `POST /api/plugins/:id/toggle`。插件现在是运行时安装的文件，任务模板由插件提供。
 - `dangerous` 插件等级和 `shell-exec` 示例插件。
+- `GET|PUT /api/persona`（由 `/api/agent/persona` 取代），以及 M2 的通道 Webhook 路径 `/hooks/<instanceId>` 和 `/hooks/<instanceId>/ws`（由 `/webhooks/channel/<instanceId>` 和 `/ws/channel/<instanceId>` 取代）。
 
 ### 修复
 

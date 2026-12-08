@@ -83,7 +83,7 @@ describe("DigestService", () => {
     expect(call.sessionKey).toBe("sess");
     expect(call.messages[0]?.content).toContain("日报");
     expect(call.messages[0]?.content).toContain("额外关注：关注约饭");
-    expect(call.messages[0]?.content).toContain("本鲸点评");
+    expect(call.messages[0]?.content).not.toContain("点评");
     const material = call.messages[1]!.content;
     expect(material).toContain("[#1 ");
     expect(material).not.toContain("[图片]");

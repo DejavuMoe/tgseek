@@ -3,7 +3,7 @@ import { z } from "zod";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
-import { DEFAULT_PERSONA } from "../llm/prompts";
+import { loadPersona, MAX_PERSONA_LAYER_CHARS, PERSONA_LAYERS, resetPersona, savePersona } from "../llm/persona";
 import { registerSecret } from "../logger";
 import { formatLocal } from "../util/time";
 import { resolveChat, scopeOfChat } from "./resolve";
@@ -25,7 +25,6 @@ function providerView(p: Provider) {
   };
 }
 
-const MAX_PERSONA_CHARS = 4000;
 
 const OWNER_DM = { anyOf: ["system"], scopes: ["dm"], ownerDmOnly: true, phase: 1 } as const;
 
@@ -322,10 +321,13 @@ export const sysSlotAssign = defineTool({
 export const sysPersonaUpdate = defineTool({
   name: "sys_persona_update",
   description:
-    "查看或热更新全局人设（主人在群里或私聊都可以用）。不传参数时返回当前人设；append 在现有人设末尾追加一条规则（例如改自称：「以后自称「鱼鱼」，不再自称本鲸」），不用凭记忆重写全文；persona 整体替换；reset=true 恢复默认人设。",
+    "查看或热更新全局人设（主人在群里或私聊都可以用）。人设分三层：identity（身份与说话风格）、rules（工作规则）、ownerPrefs（主人偏好）。" +
+    "不传参数时返回三层当前内容；append 在 ownerPrefs 末尾追加一条偏好（例如改称呼、改语气），不用凭记忆重写全文；" +
+    "layer + text 整体替换某一层；reset=true 恢复默认人设。",
   schema: z.object({
-    persona: z.string().trim().min(10).max(MAX_PERSONA_CHARS).optional().describe("新的完整人设文本（整体替换）"),
-    append: z.string().trim().min(2).max(500).optional().describe("追加到现有人设末尾的一条简短规则"),
+    layer: z.enum(PERSONA_LAYERS).optional().describe("要整体替换的层：identity / rules / ownerPrefs"),
+    text: z.string().trim().max(MAX_PERSONA_LAYER_CHARS).optional().describe("该层的新全文（可为空字符串以清空 ownerPrefs）"),
+    append: z.string().trim().min(2).max(500).optional().describe("追加到 ownerPrefs 末尾的一条简短偏好"),
     reset: z.boolean().optional().describe("true 恢复默认人设"),
   }),
   // Owner-only by capability: `system` is never grantable. No secrets or other-chat data here, so groups are fine.
@@ -336,26 +338,28 @@ export const sysPersonaUpdate = defineTool({
   visible: (ctx) => ctx.caller.isOwner,
   async execute(args, ctx) {
     const { settings } = ctx.services.repos;
-    if ([args.persona !== undefined, args.append !== undefined, Boolean(args.reset)].filter(Boolean).length > 1) {
-      throw new ToolError("persona、append、reset 一次只能用一个。");
+    const replace = args.layer !== undefined || args.text !== undefined;
+    if ([replace, args.append !== undefined, Boolean(args.reset)].filter(Boolean).length > 1) {
+      throw new ToolError("layer/text、append、reset 一次只能用一个。");
     }
-    const current = settings.get("base_persona") ?? DEFAULT_PERSONA;
-    let next: string | null = null;
-    if (args.reset) next = DEFAULT_PERSONA;
-    else if (args.persona !== undefined) next = args.persona;
-    else if (args.append !== undefined) {
-      next = `${current.trimEnd()}\n${args.append}`;
-      if (next.length > MAX_PERSONA_CHARS) throw new ToolError(`人设太长了（上限 ${MAX_PERSONA_CHARS} 字），请先精简或整体替换。`);
+    if (replace && (args.layer === undefined || args.text === undefined)) throw new ToolError("整体替换需要同时给出 layer 和 text。");
+    if (replace && args.layer !== "ownerPrefs" && args.text!.length < 10) throw new ToolError("identity 和 rules 不能清空或过短。");
+    if (args.reset) return { updated: true, persona: resetPersona(settings) };
+    if (replace) return { updated: true, persona: savePersona(settings, { [args.layer!]: args.text! }) };
+    if (args.append !== undefined) {
+      const current = loadPersona(settings).ownerPrefs.trimEnd();
+      const next = current ? `${current}\n- ${args.append}` : `- ${args.append}`;
+      if (next.length > MAX_PERSONA_LAYER_CHARS) throw new ToolError(`主人偏好太长了（上限 ${MAX_PERSONA_LAYER_CHARS} 字），请先精简或整体替换。`);
+      return { updated: true, persona: savePersona(settings, { ownerPrefs: next }) };
     }
-    if (next !== null) settings.set("base_persona", next);
-    return { updated: next !== null, persona: next ?? current };
+    return { updated: false, persona: loadPersona(settings) };
   },
 });
 
 export const sysInspectChats = defineTool({
   name: "sys_inspect_chats",
   description:
-    "跨群只读巡检：不传 chat 时列出本鲸认识的所有群组/频道/私聊；传 chat（chat_id、@用户名、作用域键或名称）时返回该会话的配置、最近消息、记忆和授权。",
+    "跨群只读巡检：不传 chat 时列出机器人认识的所有群组/频道/私聊；传 chat（chat_id、@用户名、作用域键或名称）时返回该会话的配置、最近消息、记忆和授权。",
   schema: z.object({
     chat: z.coerce.string().trim().min(1).max(200).optional().describe("要查看的会话"),
     messages: z.number().int().min(1).max(50).default(20).describe("抽样的最近消息条数"),

@@ -41,7 +41,7 @@ function otherChatNote(ctx: ToolContext, scopeKey: string | null): string | unde
 export const chatLookup = defineTool({
   name: "chat_lookup",
   description:
-    "主人专用的跨会话查询（任何群里都能用）：list 列出本鲸认识的群和频道；resolve 把 @用户名、名称或 chat_id 解析成具体会话（必要时向平台查询并检查本鲸在那里的权限）；" +
+    "主人专用的跨会话查询（任何群里都能用）：list 列出机器人认识的群和频道；resolve 把 @用户名、名称或 chat_id 解析成具体会话（必要时向平台查询并检查机器人在那里的权限）；" +
     "owner_dm 读取主人私聊里最近几条消息（含转发来源，如「刚私聊发你了」「转发给你的那个频道」时使用）。在公开群里只用结果去办事，不要复述内容。",
   schema: z.object({
     action: z.enum(["list", "resolve", "owner_dm"]),
@@ -110,7 +110,7 @@ const HistoryFilters = {
   since: z.string().trim().max(32).optional().describe("开始时间 'YYYY-MM-DD' 或 'YYYY-MM-DD HH:MM'（机器人时区）"),
   until: z.string().trim().max(32).optional().describe("结束时间（不含），格式同 since；只写日期表示到那天结束"),
   hours: z.number().int().min(1).max(24 * 366).optional().describe("最近多少小时（没有 since 时生效）"),
-  sender: ChatRef.optional().describe("只看某人：user_id、@用户名、显示名，或「主人」「本鲸」"),
+  sender: ChatRef.optional().describe("只看某人：user_id、@用户名、显示名，或「主人」「机器人」"),
   keyword: z.string().trim().min(1).max(100).optional().describe("内容或昵称包含的关键词"),
 };
 
@@ -156,7 +156,7 @@ async function resolveHistory(args: HistoryArgs, ctx: ToolContext, defaultHours?
   } else {
     chat = repos.settings.getChat(ctx.scope.key);
   }
-  if (!chat) throw new ToolError("本鲸还不认识这个会话。");
+  if (!chat) throw new ToolError("机器人还不认识这个会话。");
 
   const now = Date.now();
   const from = args.since ? parseWhen(args.since, timeZone, false) : args.hours ? now - args.hours * 3_600_000 : defaultHours ? now - defaultHours * 3_600_000 : undefined;
@@ -173,14 +173,14 @@ async function resolveHistory(args: HistoryArgs, ctx: ToolContext, defaultHours?
       const ownerId = ctx.caller.isOwner && ctx.caller.id ? ctx.caller.id : owners.dmScopes(chat.instanceId)[0]?.chatId;
       if (!ownerId) throw new ToolError("这个通道还没有绑定主人。");
       [senderId, senderLabel] = [ownerId, "主人"];
-    } else if (me && (/^(本鲸|bot|你|你自己|机器人)$/i.test(s) || (me.username && s.replace(/^@/, "").toLowerCase() === me.username.toLowerCase()))) {
-      [senderId, senderLabel] = [me.id, "本鲸"];
+    } else if (me && (/^(bot|你|你自己|机器人)$/i.test(s) || (me.username && s.replace(/^@/, "").toLowerCase() === me.username.toLowerCase()))) {
+      [senderId, senderLabel] = [me.id, "机器人"];
     } else if (/^-?\d{1,32}$/.test(s) || repos.acl.getUser(platform, s)) {
       senderId = s;
       senderLabel = repos.acl.getUser(platform, s)?.displayName ?? s;
     } else {
       const hits = repos.acl.searchUsers(platform, s, 5, chat.scopeKey);
-      if (!hits.length) throw new ToolError(`本鲸不认识「${s}」这个人，换成 @用户名或 user_id 试试。`);
+      if (!hits.length) throw new ToolError(`机器人不认识「${s}」这个人，换成 @用户名或 user_id 试试。`);
       const exact = hits.filter((u) => u.displayName === s || (u.username && `@${u.username}` === s.toLowerCase()));
       const pick = exact.length === 1 ? exact[0]! : hits.length === 1 ? hits[0]! : null;
       if (!pick) throw new ToolError(`「${s}」对得上好几个人：${hits.map((u) => `${u.displayName}(user_id:${u.userId})`).join("、")}，请说得更具体些。`);
@@ -190,7 +190,7 @@ async function resolveHistory(args: HistoryArgs, ctx: ToolContext, defaultHours?
   return { chat, from, to, senderId, senderLabel };
 }
 
-/** Sender labels for exports: [主人], [本鲸], otherwise the member's known display name. */
+/** Sender labels for exports: [主人], [机器人], otherwise the member's known display name. */
 function labeler(ctx: ToolContext, chat: Pick<ChatConfig, "instanceId">): (m: StoredMessage) => string {
   const { repos, owners, port } = ctx.services;
   const botId = port.identity(chat.instanceId)?.id;
@@ -199,7 +199,7 @@ function labeler(ctx: ToolContext, chat: Pick<ChatConfig, "instanceId">): (m: St
   return (m) => {
     if (m.senderId === null) return m.senderName || "频道";
     if (owners.isOwner(chat.instanceId, m.senderId)) return "主人";
-    if (m.senderId === botId) return "本鲸";
+    if (m.senderId === botId) return "机器人";
     let name = names.get(m.senderId);
     if (name === undefined) {
       name = repos.acl.getUser(platform, m.senderId)?.displayName || m.senderName || `user:${m.senderId}`;
@@ -221,7 +221,7 @@ function rangeText(h: ResolvedHistory, timeZone: string, messages: StoredMessage
 export const chatHistoryQuery = defineTool({
   name: "chat_history_query",
   description:
-    `按时间段、发言人、关键词查询群聊记录（本鲸保存最近 ${RETENTION_DAYS} 天的全部消息，比聊天上下文里看到的多得多）。` +
+    `按时间段、发言人、关键词查询群聊记录（机器人保存最近 ${RETENTION_DAYS} 天的全部消息，比聊天上下文里看到的多得多）。` +
     "有人问更早说过什么、某人说过什么、某个话题时先查这里，不要说拿不到更早的记录。管理员和主人可用；只有主人能查别的会话。",
   schema: z.object({
     ...HistoryFilters,
@@ -362,7 +362,7 @@ export function buildExport(
 export const chatHistoryExport = defineTool({
   name: "chat_history_export",
   description:
-    "把聊天记录导出成 .md / .txt / .json 文件发出（文件由系统生成，发言人标为 [主人]、[本鲸] 或群友昵称）。默认导出最近 24 小时，可用 since / until / hours / sender / keyword 筛选。" +
+    "把聊天记录导出成 .md / .txt / .json 文件发出（文件由系统生成，发言人标为 [主人]、[机器人] 或群友昵称）。默认导出最近 24 小时，可用 since / until / hours / sender / keyword 筛选。" +
     "导出当前群的记录发到当前群；主人在群里导出别的会话时，文件会私聊发给主人。管理员和主人可用。",
   schema: z.object({
     ...HistoryFilters,

@@ -1,4 +1,5 @@
-import { formatHistoryLine, toneFor } from "../agent/conversation";
+import { formatHistoryLine } from "../agent/conversation";
+import { personaFor } from "../llm/persona";
 import type { AuthService, OwnerDirectory } from "../auth";
 import { type ActionPort, ChannelUnsupportedError } from "../channels/action-port";
 import type { Repos } from "../db/repo";
@@ -9,7 +10,6 @@ import { runAgentLoop } from "../llm/agent-loop";
 import {
   activeChatRules,
   agentJobRules,
-  DEFAULT_PERSONA,
   FORMAT_RULES,
   GROUNDING_RULE,
   SECURITY_RULES,
@@ -290,7 +290,7 @@ export class JobRunner {
     if (recent.at(-1)?.senderId === me.id) return { status: "skipped", detail: "上一条消息就是机器人发的，等群友先开口" };
     if (repos.messages.countByScope(scopeKey) < ACTIVE_CHAT_MIN_HISTORY) return { status: "skipped", detail: "聊天记录太少" };
 
-    const persona = repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
+    const persona = personaFor(repos.settings, scopeKey);
     const recentText = recent.map((m) => m.content).join("\n").slice(-600);
     const memories = repos.memories.related(scopeKey, recentText, 8).map((m) => `#${m.id} ${m.fact}`);
     const env = [
@@ -306,7 +306,6 @@ export class JobRunner {
         role: "system",
         content: [
           env,
-          toneFor(persona),
           activeChatRules(durationText(idleMs), job.instructionPrompt),
           SECURITY_RULES,
         ]
@@ -334,7 +333,7 @@ export class JobRunner {
     const cfg = repos.settings.getChat(job.scopeKey);
     const targetText = cfg ? (cfg.chatType === "private" ? "私聊" : `「${cfg.title}」`) : `会话 ${job.scopeKey}`;
     const now = this.now();
-    const persona = repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
+    const persona = personaFor(repos.settings, job.scopeKey);
     const creator = cfg ? repos.acl.getUser(cfg.platform, job.createdBy) : null;
     const tools = this.deps.executor.runner(
       {
@@ -358,7 +357,7 @@ export class JobRunner {
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },
       {
         role: "system",
-        content: [env, toneFor(persona), agentJobRules(job.title, targetText), SECURITY_RULES]
+        content: [env, agentJobRules(job.title, targetText), SECURITY_RULES]
           .filter(Boolean)
           .join("\n\n"),
       },

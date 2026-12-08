@@ -192,7 +192,8 @@ describe("v1 repositories", () => {
     const there = { instanceId: "second", platform: "other", chatId: GROUP_ID, chatType: "group" as const, title: "There" };
     const cfg = repos.settings.ensureChat(here);
     expect(cfg).toMatchObject({ scopeKey: GROUP_SCOPE, instanceId: INSTANCE, chatId: GROUP_ID, chatType: "group", title: "Here", username: "here_chat", isMember: true });
-    expect(cfg.wakeKeywords.length).toBeGreaterThan(0);
+    // No default wake keywords: a group wakes the bot by mention or reply unless the operator adds keywords.
+    expect(cfg.wakeKeywords).toEqual([]);
     const other = repos.settings.ensureChat(there);
     expect(other.scopeKey).toBe(groupScope(GROUP_ID, "second"));
     expect(other.sessionUuid).not.toBe(cfg.sessionUuid);
@@ -364,8 +365,8 @@ describe("v1 repositories", () => {
     expect(repos.skills.listEnabled()).toEqual([]);
     expect(repos.skills.delete("triage")).toBe(true);
 
-    expect(repos.mcpServers.upsert({ id: "docs", name: "Docs", transport: "http", url: "https://mcp.example/mcp", secretName: "s1" }))
-      .toMatchObject({ id: "docs", transport: "http", url: "https://mcp.example/mcp", secretName: "s1", enabled: true, proxyMode: "inherit" });
+    expect(repos.mcpServers.upsert({ id: "docs", name: "Docs", transport: "streamable-http", url: "https://mcp.example/mcp", secretName: "s1" }))
+      .toMatchObject({ id: "docs", transport: "streamable-http", url: "https://mcp.example/mcp", secretName: "s1", enabled: true, proxyMode: "inherit" });
     expect(repos.mcpServers.list()).toHaveLength(1);
     expect(repos.mcpServers.delete("docs")).toBe(true);
     expect(createRepos(repos.db).mcpServers.get("docs")).toBeNull();

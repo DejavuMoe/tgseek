@@ -299,17 +299,21 @@ export default definePlugin({
 | `config` | Validated by `instanceConfigSchema`. Credentials are vault secret **names**, never values. |
 | `secrets.resolve(name)` | The plaintext of a secret released to `channel:<instanceId>` and of a kind in `permissions.secrets`. Registered with the log and chat redactors. Keep it in memory and send it nowhere but the platform. |
 | `http.fetch(url, init)` | Any HTTP method, only to hosts in `permissions.network`. Redirects are not followed. Honours the instance's proxy mode. |
-| `proxyMode` | `inherit` (use the web proxy when one is configured), `direct` (never), `proxy` (required). `inherit` and `proxy` fail closed: no direct fallback. |
+| `proxyMode` | `inherit` (follow the console's `channelsDefault` routing policy), `direct` (never use the proxy), `proxy` (required). The route is resolved per request, so a proxy change applies without restarting the instance. `inherit` (when it resolves to the proxy) and `proxy` fail closed: no direct fallback. |
 | `storage` | Store of this instance (needs `storage: ["plugin"]`). |
 | `signal` | Aborts when the instance stops. |
-| `webhookPath` | `/hooks/<instanceId>` on the console listener. |
+| `webhookPath` | `/webhooks/channel/<instanceId>` on the console listener (sub-paths reach the same instance). |
+| `wsPath` | `/ws/channel/<instanceId>`: the WebSocket endpoint (e.g. a OneBot v11 reverse WebSocket). |
+| `inbound.dispatch(event)` | Feeds a normalized event into the core from a webhook or socket handler (outside the `start` sink). Only events of this instance are accepted; resolves `false` while the instance is not running. |
+| `actions.lookup(token)` | Kind, scope and expiry of a button token the core issued in a chat of this instance, or `null`. |
+| `verification.isPending(scopeKey, userId)` | Whether a member still has to answer join verification in a chat of this instance. |
 | `reportStatus(status)` | Saves a small status object shown in the console. |
 
 The returned adapter has `start(sink)`, `stop()`, a required `port` (`identity`, `send`, `edit`, and optionally `deleteMessage`, `sendDocument`, `sendTyping`, `messageLink`, `directory`) and optional `streamPort`, `interactionPort` and `modPort`. The host adds the instance id and the driver's capabilities and turns it into a core channel.
 
-**Webhooks and WebSockets.** `handleWebhook(req)` answers `POST` and `GET /hooks/<instanceId>` (bodies up to 1 MiB); `handleWebSocketUpgrade(req)` answers `GET /hooks/<instanceId>/ws` by returning socket handlers, or `null` to refuse. These routes have **no admin session**: the driver must authenticate every request itself (signature, secret token).
+**Webhooks and WebSockets.** `handleWebhook(req)` answers `POST`, `PUT` and `GET /webhooks/channel/<instanceId>[/<sub-path>]` (bodies up to 1 MiB); `handleWebSocketUpgrade(req)` answers the upgrade of `GET /ws/channel/<instanceId>` by returning socket handlers, or `null` to refuse. These routes have **no admin session**: the driver must authenticate every request itself (signature, secret token).
 
-Channel instances are managed through `GET/POST /api/channels` and `PATCH/DELETE /api/channels/:id`. Disabling the plugin stops its instances; they start again when it is enabled.
+Channel instances are managed by the core `ChannelManager` through `GET/POST /api/channels`, `GET /api/channels/drivers`, `POST /api/channels/validate`, `GET/PATCH/DELETE /api/channels/:id`, `GET /api/channels/:id/status` and `POST /api/channels/:id/start|stop|restart`. Settings are validated against `instanceConfigSchema` before they are saved. Disabling the plugin stops its instances; they start again when it is enabled.
 
 ---
 
