@@ -1,12 +1,10 @@
-import type { ChatPermissions } from "grammy/types";
-import type { TelegramActionPort } from "../bot/action-port";
-import { escapeHtml, extractWhaleStickers, sanitizeHtml } from "../bot/format";
-import { formatHistoryLine, toneFor } from "../bot/handlers/chat";
-import type { AuthService } from "../bot/middlewares/auth";
-import type { StickerService } from "../bot/stickers";
+import { formatHistoryLine, toneFor } from "../agent/conversation";
+import type { AuthService, OwnerDirectory } from "../auth";
+import { type ActionPort, ChannelUnsupportedError } from "../channels/action-port";
 import type { Repos } from "../db/repo";
 import type { ScheduledJob } from "../db/repo/jobs";
 import type { DigestService } from "../features/digest";
+import { escapeHtml, sanitizeHtml } from "../format/html";
 import { runAgentLoop } from "../llm/agent-loop";
 import {
   activeChatRules,
@@ -43,45 +41,21 @@ export class JobPermanentError extends Error {
 
 export interface JobRunnerDeps {
   repos: Repos;
-  port: TelegramActionPort;
+  port: ActionPort;
   llm: LlmClient;
   auth: Pick<AuthService, "capabilitiesFor">;
   executor: Pick<ToolExecutor, "runner">;
   services: ToolServices;
   digest: Pick<DigestService, "generate">;
   web: Pick<WebFetcher, "fetchClean">;
-  stickers: Pick<StickerService, "promptBlock" | "sendReferenced">;
+  owners: Pick<OwnerDirectory, "isOwner">;
   timeZone: string;
-  ownerId: number;
   log: Logger;
   /** Phase 5 Hybrid Playbook engine; `playbook` jobs fail permanently without it. */
   playbooks?: Pick<PlaybookRunner, "run">;
   /** Used to see which params bind vault secrets (owner-only). */
   playbookRegistry?: Pick<PlaybookRegistry, "get">;
   now?: () => number;
-}
-
-const SEND_FIELDS = [
-  "can_send_messages",
-  "can_send_audios",
-  "can_send_documents",
-  "can_send_photos",
-  "can_send_videos",
-  "can_send_video_notes",
-  "can_send_voice_notes",
-  "can_send_polls",
-  "can_send_other_messages",
-  "can_add_web_page_previews",
-] as const;
-
-/** Everything a normal member gets when no snapshot is available. */
-export const OPEN_PERMISSIONS: ChatPermissions = Object.fromEntries(SEND_FIELDS.map((f) => [f, true])) as ChatPermissions;
-
-/** The saved permissions with every send right switched off; other rights are kept. */
-export function lockedPermissions(saved: ChatPermissions | undefined): ChatPermissions {
-  const base: ChatPermissions = { ...(saved ?? {}) };
-  for (const f of SEND_FIELDS) base[f] = false;
-  return base;
 }
 
 const MAX_SEEN_IDS = 500;
@@ -117,7 +91,7 @@ function durationText(ms: number): string {
 /**
  * Executes one run of a scheduled job (§7.8). Every run re-checks that the
  * creator still holds the capabilities the job needs; outputs go through the
- * same HTML gateway and sticker handling as live replies.
+ * same HTML gateway as live replies.
  */
 export class JobRunner {
   private readonly now: () => number;
@@ -147,6 +121,10 @@ export class JobRunner {
 
   // ---- permissions ----------------------------------------------------------
 
+  private createdByOwner(job: ScheduledJob): boolean {
+    return this.deps.owners.isOwner(job.channelInstanceId, job.createdBy);
+  }
+
   private async creatorCaps(job: ScheduledJob): Promise<Set<Capability>> {
     return this.deps.auth.capabilitiesFor(job.createdBy, scopeFromKey(job.scopeKey));
   }
@@ -162,10 +140,10 @@ export class JobRunner {
 
   private async runDigest(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     await this.requireCaps(job, ["task"]);
-    const source = num(job.params.sourceChatId, job.targetChatId);
+    const source = str(job.params.sourceScopeKey, job.scopeKey);
     const hours = num(job.params.hours, 24);
     const r = await this.deps.digest.generate({
-      sourceChatId: source,
+      sourceScopeKey: source,
       hours,
       sessionKey: job.id,
       instruction: job.instructionPrompt || undefined,
@@ -174,7 +152,7 @@ export class JobRunner {
     });
     if (!r.html) return { status: "skipped", detail: r.reason ?? "没有可汇总的内容" };
     signal?.throwIfAborted();
-    await this.deps.port.sendHtml(job.targetChatId, r.html);
+    await this.deps.port.sendHtml(job.scopeKey, r.html);
     return { status: "done", detail: `已发送摘要（${r.messageCount} 条消息）` };
   }
 
@@ -192,7 +170,7 @@ export class JobRunner {
     const errors: string[] = [];
     for (const url of urls) {
       try {
-        const r = await this.deps.web.fetchClean(url, "auto", signal, { byOwner: job.createdBy === this.deps.ownerId });
+        const r = await this.deps.web.fetchClean(url, "auto", signal, { byOwner: this.createdByOwner(job) });
         const items: FeedItem[] =
           r.kind === "feed"
             ? r.items
@@ -221,7 +199,7 @@ export class JobRunner {
       this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
       return { status: "skipped", detail: "模型判断新内容不值得推送" };
     }
-    await this.deps.port.sendHtml(job.targetChatId, html);
+    await this.deps.port.sendHtml(job.scopeKey, html);
     this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
     return { status: "done", detail: `推送了 ${batch.length} 条${firstRun ? "（首次运行只推送最新几条）" : ""}${errors.length ? `；部分链接失败：${errors.join("；")}` : ""}` };
   }
@@ -239,7 +217,7 @@ export class JobRunner {
       ],
       abortSignal: signal,
     });
-    const text = extractWhaleStickers(res.text).text.trim();
+    const text = res.text.trim();
     if (!text || text === "[SKIP]") return null;
     // Compile Markdown first: `[label](url)` only becomes an anchor here, and the allowlist must see it.
     return restrictLinks(sanitizeHtml(text), new Set(items.map((i) => i.link).filter(Boolean)));
@@ -257,31 +235,38 @@ export class JobRunner {
       else await this.requireCaps(job, ["task", "mod"]);
     }
     const locked = job.state.locked === true;
-    const chatId = job.targetChatId;
+    const scopeKey = job.scopeKey;
     const notice = job.params.notice !== false;
+    let target: ReturnType<ActionPort["moderation"]>;
+    try {
+      target = this.deps.port.moderation(scopeKey);
+    } catch (err) {
+      if (err instanceof ChannelUnsupportedError) throw new JobPermanentError("这个通道不支持群管操作，无法执行宵禁");
+      throw err;
+    }
+    const { chatId, moderation } = target;
+    if (!moderation.lockChat || !moderation.unlockChat) throw new JobPermanentError("这个通道不支持全员禁言，无法执行宵禁");
 
     if (effective === "lock") {
       if (locked) return { status: "skipped", detail: "已处于宵禁状态" };
-      const chat = await this.deps.port.getChat(chatId);
-      const saved = ("permissions" in chat ? chat.permissions : undefined) ?? OPEN_PERMISSIONS;
       signal?.throwIfAborted();
-      await this.deps.port.setChatPermissions(chatId, lockedPermissions(saved));
-      this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: true, saved, lockedAt: this.now() });
+      // The channel returns whatever it needs to restore the chat afterwards.
+      const saved = await moderation.lockChat(chatId, "all");
+      this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: true, saved: saved ?? null, lockedAt: this.now() });
       if (notice && !signal?.aborted) {
         const text = str(job.params.lockMessage) || `🌙 夜间宵禁开始，${end} 自动恢复发言。晚安~`;
-        await this.deps.port.sendHtml(chatId, escapeHtml(text), { disableNotification: true });
+        await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
       }
       return { status: "done", detail: "已开启宵禁" };
     }
 
     if (!locked) return { status: "skipped", detail: "当前不在宵禁状态" };
-    const saved = (job.state.saved as ChatPermissions | undefined) ?? OPEN_PERMISSIONS;
     signal?.throwIfAborted();
-    await this.deps.port.setChatPermissions(chatId, saved);
+    await moderation.unlockChat(chatId, job.state.saved ?? null);
     this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: false, saved: undefined, unlockedAt: this.now() });
     if (notice && !signal?.aborted) {
       const text = str(job.params.unlockMessage) || "☀️ 宵禁结束，大家可以正常发言了。";
-      await this.deps.port.sendHtml(chatId, escapeHtml(text), { disableNotification: true });
+      await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
     }
     return { status: "done", detail: "已解除宵禁" };
   }
@@ -291,27 +276,28 @@ export class JobRunner {
   private async runActiveChat(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     await this.requireCaps(job, ["task"]);
     const { repos, timeZone } = this.deps;
-    const chatId = job.targetChatId;
+    const scopeKey = job.scopeKey;
     const now = this.now();
-    const cfg = repos.settings.getChat(chatId);
+    const cfg = repos.settings.getChat(scopeKey);
     if (!cfg || cfg.lastMessageAt === 0) return { status: "skipped", detail: "还没有聊天记录" };
     const idleMs = now - cfg.lastMessageAt;
     const threshold = num(job.params.idleMinutes, 180) * 60_000;
     if (idleMs < threshold) return { status: "skipped", detail: "群里还不算冷场" };
     if (inQuietHours(cfg.quietHours, now, timeZone)) return { status: "skipped", detail: "处于免打扰时段" };
-    const me = this.deps.port.identity;
-    const recent = repos.messages.recent(chatId, ACTIVE_CHAT_CONTEXT);
+    const me = this.deps.port.identity(job.channelInstanceId);
+    if (!me) return { status: "skipped", detail: "通道未连接" };
+    const recent = repos.messages.recent(scopeKey, ACTIVE_CHAT_CONTEXT);
     if (recent.at(-1)?.senderId === me.id) return { status: "skipped", detail: "上一条消息就是机器人发的，等群友先开口" };
-    if (repos.messages.countByChat(chatId) < ACTIVE_CHAT_MIN_HISTORY) return { status: "skipped", detail: "聊天记录太少" };
+    if (repos.messages.countByScope(scopeKey) < ACTIVE_CHAT_MIN_HISTORY) return { status: "skipped", detail: "聊天记录太少" };
 
     const persona = repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
     const recentText = recent.map((m) => m.content).join("\n").slice(-600);
-    const memories = repos.memories.related(`chat:${chatId}`, recentText, 8).map((m) => `#${m.id} ${m.fact}`);
+    const memories = repos.memories.related(scopeKey, recentText, 8).map((m) => `#${m.id} ${m.fact}`);
     const env = [
       "【运行环境】",
       `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
-      `- 所在位置：群组「${cfg.title}」（chat_id: ${chatId}）`,
-      `- 你自己：${me.name}（@${me.username}）`,
+      `- 所在位置：群组「${cfg.title}」（chat_id: ${cfg.chatId}）`,
+      `- 你自己：${me.name}${me.username ? `（@${me.username}）` : ""}`,
       GROUNDING_RULE,
     ].join("\n");
     const messages: LlmMessage[] = [
@@ -321,7 +307,6 @@ export class JobRunner {
         content: [
           env,
           toneFor(persona),
-          this.deps.stickers.promptBlock(chatId),
           activeChatRules(durationText(idleMs), job.instructionPrompt),
           SECURITY_RULES,
         ]
@@ -336,21 +321,21 @@ export class JobRunner {
     ];
     const res = await this.deps.llm.generate({ slot: "chat", sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
     signal?.throwIfAborted();
-    return this.deliver(chatId, res.text, "已抛出新话题");
+    return this.deliver(scopeKey, res.text, "已抛出新话题");
   }
 
   // ---- agent ----------------------------------------------------------------
 
   private async runAgent(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     const { repos, timeZone } = this.deps;
-    const isOwner = job.createdBy === this.deps.ownerId;
+    const isOwner = this.createdByOwner(job);
     const caps = isOwner ? await this.creatorCaps(job) : await this.requireCaps(job, ["task"]);
     const scope = scopeFromKey(job.scopeKey);
-    const cfg = repos.settings.getChat(job.targetChatId);
-    const targetText = cfg ? (cfg.chatType === "private" ? "私聊" : `「${cfg.title}」`) : `会话 ${job.targetChatId}`;
+    const cfg = repos.settings.getChat(job.scopeKey);
+    const targetText = cfg ? (cfg.chatType === "private" ? "私聊" : `「${cfg.title}」`) : `会话 ${job.scopeKey}`;
     const now = this.now();
     const persona = repos.settings.get("base_persona") ?? DEFAULT_PERSONA;
-    const creator = repos.acl.getUser(job.createdBy);
+    const creator = cfg ? repos.acl.getUser(cfg.platform, job.createdBy) : null;
     const tools = this.deps.executor.runner(
       {
         caller: { id: job.createdBy, displayName: creator?.displayName ?? "任务创建者", caps, isOwner },
@@ -373,7 +358,7 @@ export class JobRunner {
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },
       {
         role: "system",
-        content: [env, toneFor(persona), this.deps.stickers.promptBlock(job.targetChatId), agentJobRules(job.title, targetText), SECURITY_RULES]
+        content: [env, toneFor(persona), agentJobRules(job.title, targetText), SECURITY_RULES]
           .filter(Boolean)
           .join("\n\n"),
       },
@@ -388,7 +373,7 @@ export class JobRunner {
       log: this.deps.log,
     });
     signal?.throwIfAborted();
-    return this.deliver(job.targetChatId, result.text, `已发送（调用工具 ${result.toolRuns.length} 次）`);
+    return this.deliver(job.scopeKey, result.text, `已发送（调用工具 ${result.toolRuns.length} 次）`);
   }
 
   // ---- playbook ---------------------------------------------------------------
@@ -397,7 +382,7 @@ export class JobRunner {
     const runner = this.deps.playbooks;
     if (this.deps.playbookRegistry && !this.deps.playbookRegistry.get(job.playbookId ?? "")) throw new TemplateUnavailableError();
     if (!runner) throw new JobPermanentError("Playbook 引擎未启用");
-    const isOwner = job.createdBy === this.deps.ownerId;
+    const isOwner = this.createdByOwner(job);
     if (!isOwner) {
       await this.requireCaps(job, ["task"]);
       // Only the owner may bind vault secrets; a non-owner job that references one never runs.
@@ -411,20 +396,12 @@ export class JobRunner {
     return { status: "done", detail: result.summary };
   }
 
-  /** Sends model output (sticker tag stripped, sticker after the text) unless it is empty or [SKIP]. */
-  private async deliver(chatId: number, raw: string, doneText: string): Promise<JobOutcome> {
-    const { text, ids } = extractWhaleStickers(raw);
-    const body = text.trim();
-    if (!body && !ids.length) return { status: "skipped", detail: "模型没有输出内容" };
+  /** Sends model output unless it is empty or [SKIP]. */
+  private async deliver(scopeKey: string, raw: string, doneText: string): Promise<JobOutcome> {
+    const body = raw.trim();
+    if (!body) return { status: "skipped", detail: "模型没有输出内容" };
     if (body === "[SKIP]") return { status: "skipped", detail: "模型判断本次无需发送" };
-    if (body) await this.deps.port.sendHtml(chatId, body);
-    if (ids.length) {
-      try {
-        await this.deps.stickers.sendReferenced(chatId, ids);
-      } catch (err) {
-        this.deps.log.warn("job sticker send failed", { chatId, err });
-      }
-    }
+    await this.deps.port.sendHtml(scopeKey, body);
     return { status: "done", detail: doneText };
   }
 }

@@ -1,4 +1,4 @@
-import { escapeHtml } from "../bot/format";
+import { escapeHtml } from "../format/html";
 import type { Repos } from "../db/repo";
 import type { Protocol, Provider } from "../db/repo/providers";
 import type { Logger } from "../logger";
@@ -229,8 +229,8 @@ export interface FallbackDeps {
     listModelInfo(provider: Provider, signal?: AbortSignal): Promise<ModelInfo[]>;
     probe(providerId: string, modelId: string, opts?: { timeoutMs?: number }): Promise<ProbeReport>;
   };
-  /** Providers scanned first (the seed provider). */
-  preferredProviderId: string;
+  /** Provider scanned first, when the operator prefers one. */
+  preferredProviderId?: string;
   log: Logger;
   notifyOwner: (html: string) => Promise<void>;
   now?: () => number;

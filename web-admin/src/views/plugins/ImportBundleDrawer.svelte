@@ -173,7 +173,7 @@
     {/if}
 
     {#if kind !== "template"}
-      <Checkbox bind:checked={enable} label="安装后立即启用" description="危险等级的插件仍需在 .env 里允许后才能启用。" />
+      <Checkbox bind:checked={enable} label="安装后立即启用" description="危险等级的插件仍需在“系统 → 运行设置”里允许后才能启用。" />
     {/if}
 
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}

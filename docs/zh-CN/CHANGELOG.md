@@ -6,15 +6,39 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **零配置启动。** 服务在没有任何通道和模型供应商的情况下也能启动，Web 管理后台始终开启。以前写在环境变量里的设置，现在都在后台里配置。
+- **主密钥文件。** 首次启动生成 `<DATA_DIR>/.secret_key`（32 字节随机数的十六进制，权限 `0600`，原子写入）。保险箱、TOTP 密钥和会话签名各用一把 HKDF-SHA256 派生的子密钥。之后每次启动会收紧过宽的权限并告警。如果已有加密数据，而密钥文件缺失、损坏或来自别的实例，服务拒绝启动，不会生成新密钥。
+- **首次启动的管理员设置。** 首次启动打印一次性的 `ADMIN_AUTH_TOKEN` 横幅（重启不再打印）。用它登录后只得到「仅限设置」的会话：在设置好用户名和密码之前，除 `/api/healthz`、`/api/auth/me`、`/api/auth/logout`、`/api/auth/totp/init`、`/api/auth/complete-setup` 外的所有接口都返回 `403 ADMIN_SETUP_REQUIRED`。
+- **用户名 + 密码登录，可选 TOTP。** 零依赖的 RFC 6238 实现，带防重放和 8 个一次性恢复码；之后可通过 `POST /api/auth/password`、`/api/auth/totp/enable`、`/api/auth/totp/disable` 管理账户。
+- **`--reset-admin`。** 打印新的一次性令牌，让所有会话下线，并要求重新完成设置；通道、凭据和聊天数据保留。
+- **`GET /api/healthz`。** 无需登录的存活检查接口，返回 `{ ok, version, setupRequired }`；`--healthcheck` 和镜像的 `HEALTHCHECK` 都探测它。
+- **主人配对。** 主人按通道实例绑定，使用后台签发的一次性配对码（10 分钟有效，按发送者限速），不再使用 `OWNER_TG_ID` 变量。
+- **后台里的运行设置。** 限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别和危险插件开关。限流、日志级别和敏感值立即生效；代理、直连权限、公网 IP 检测和危险插件开关在重启后生效。
+- 新增真实进程启动测试（`test/boot.test.ts`），并重写容器冒烟测试，覆盖首次启动、密钥文件、强制设置、重启和 `--reset-admin`。
+
 ### 变更
 
 - 容器镜像改为 `debian:13-slim`（多架构 `linux/amd64`、`linux/arm64`），运行 Bun 运行时产物（`bun run /app/dist/index.js`），不再是 distroless 中的单文件编译二进制。镜像内置 `bun`/`bunx`、`node`/`npx` 与 `uv`/`uvx`，stdio MCP 服务器开箱即用；以非 root 用户 `tgseek`（`uid`/`gid` `10001`）运行。
 - `pnpm run build` 在 `./dist` 生成 Bun 产物（`bun build --target=bun`），不再编译可执行文件。
 - `compose.yaml` 默认在 `127.0.0.1:8787` 发布 Web 管理控制台端口。
+- **环境变量。** 服务只读取 `TZ`（默认 `Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）和内部使用的 `DATA_DIR`（`/data`），其他变量一律忽略。
+- **数据库。** 全新的 `v1` 结构保存在 `<DATA_DIR>/tgseek.sqlite`，取代 `bot.sqlite`（`v11`）。ID 均为 TEXT，会话以 `scope_key`（`<instanceId>:<chat|channel|dm>:<chatId>` 或 `global`）区分，同一个用户 ID 在另一个通道实例上不代表同一个人。
+- **与平台无关的核心。** 对话、群管、入群验证、摘要、定时任务和工具都经由核心的 `ActionPort` 调用 `ChannelPort`；聊天平台以通道插件接入。运行时依赖减少为 `zod`、`croner`、`cordis`。
+- **凭据。** 保险箱凭据只交给指名的使用方（`channel:<instanceId>`、`plugin:<id>`、`mcp:<id>`、`template:<id>`、`tool:<name>`）；通配符只覆盖模板。
+- 没有配置 guard 模型时，入群验证题库不再调用模型，直接使用本地题目；配置好模型后立即开始使用。
 
 ### 移除
 
 - 可选的 `tgseek-sandbox` MCP 旁路容器（`sandbox/`）及其 Compose 服务和 `sandbox` 网络。
+- 内置的 Telegram 适配层（`src/bot/`、`channel-telegram` 插件）以及 `grammy` / `@grammyjs/auto-retry` 依赖。Telegram 将在 v0.4.0 的后续里程碑以通道插件的形式回归；在此之前没有可用的聊天平台。
+- v0.3.x 的全部环境变量：`TG_BOT_TOKEN`、`OWNER_TG_ID`、`TG_API_ROOT`、`LLM_*`、`OPENCODE_GO_*`、`RATE_LIMIT_*`、`LOG_LEVEL`、`WEB_PROXY`、`WEB_DIRECT_ACCESS`、`SENSITIVE_VALUES`、`DETECT_PUBLIC_IP`、`SECRET_ENCRYPTION_KEY`、`ADMIN_WEB_ENABLED`、`ADMIN_AUTH_TOKEN`、`ADMIN_PASSWORD_HASH`。
+- `/data/.heartbeat` 文件、贴纸包功能，以及旧冒烟测试使用的 Telegram 模拟上游。
+
+### 修复
+
+- 私聊中模型调用失败时会如实告知对方。此前只要开始过流式预览，失败提示就会被吞掉。
 
 ### 配置变更
 
@@ -107,11 +131,16 @@
 -# networks:
 -#   sandbox:
 -#     internal: true
+-  # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set WEB_PROXY=socks5h://warpsocks:1080)
++  # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set the web proxy to socks5h://warpsocks:1080 in the Web Admin Console)
 ```
 
 ### 升级说明
 
 - v0.4.0 不迁移 v0.3.x 的配置或数据库。请使用全新的 `./data` 目录，并将其属主设为 `10001:10001`（`sudo chown -R 10001:10001 ./data`）。
+- 从首次启动的日志（`docker compose logs tgseek`）里读取一次性的 `ADMIN_AUTH_TOKEN`，在后台完成管理员设置。错过了就运行 `docker compose exec tgseek bun run /app/dist/index.js --reset-admin`。
+- 备份时把 `./data/.secret_key` 和 `./data/tgseek.sqlite` 一起备份：没有密钥文件，数据库无法读取。
+- 从 `.env` 中删除 v0.3.x 的变量，它们已不再生效。模型供应商、限流和网页代理都在后台里设置。
 
 ## [v0.3.3] - 2026-12-08
 

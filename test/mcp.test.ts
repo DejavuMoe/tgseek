@@ -5,7 +5,7 @@ import { mcpServerConfigSchema } from "../src/mcp/types";
 import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
 import type { ToolContext } from "../src/tools/types";
-import { freshRepos, makePort, makeServices, OWNER_ID, silentLog } from "./helpers";
+import { freshRepos, makePort, makeServices, silentLog, TEST_KEY, toolCtx } from "./helpers";
 
 const cleanup: (() => unknown)[] = [];
 const TOKEN = "mcp-test-credential";
@@ -22,19 +22,12 @@ afterEach(() => {
 
 function fixture(allowDangerousPlugins = false) {
   const repos = freshRepos();
-  const vault = new SecretsVault(repos.secrets, { encryptionKey: "mcp-test-vault-key" });
+  const vault = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const executor = new ToolExecutor([], silentLog);
   const options = { vault, allowDangerousPlugins, log: silentLog };
   const manager = new McpManager(repos.settings, executor, options);
   cleanup.push(() => repos.db.close(), () => manager.close());
-  const ctx: ToolContext = {
-    caller: { id: OWNER_ID, isOwner: true, displayName: "Owner", caps: new Set(["system"]) },
-    scope: { type: "dm", key: `dm:${OWNER_ID}`, chatId: OWNER_ID },
-    isOwnerDm: true,
-    chatTitle: "Owner",
-    services: makeServices(repos, makePort(repos).port, { tools: executor }),
-    log: silentLog,
-  };
+  const ctx: ToolContext = toolCtx(makeServices(repos, makePort(repos).port, { tools: executor }), { caps: ["system"] });
   return { repos, vault, executor, manager, options, ctx };
 }
 
@@ -78,13 +71,13 @@ function mock() {
 test("MCP negotiates a session, paginates JSON, decodes SSE without waiting for EOF, and redacts the Vault token", async () => {
   const { vault, manager, executor, ctx, repos } = fixture();
   const { config, calls } = mock();
-  vault.set({ name: "sample-key", kind: "bearer_token", value: TOKEN, allowedPlaybooks: ["*"] });
+  vault.set({ name: "sample-key", kind: "bearer_token", value: TOKEN, allowedConsumers: ["*"] });
   expect(() => vault.resolveForMcp("sample-key", "sample")).toThrow("not allowed");
   const denied = await manager.create(config);
   expect(denied).toMatchObject({ status: "error", tools: [] });
   expect(calls).toHaveLength(0);
 
-  vault.set({ name: "sample-key", allowedPlaybooks: ["mcp:sample"], bindings: [
+  vault.set({ name: "sample-key", allowedConsumers: ["mcp:sample"], bindings: [
     { consumer: "mcp:sample", origin: new URL(config.url).origin, header: "Authorization" },
   ] });
   expect(() => vault.resolveForMcp("sample-key", "sample", { url: "http://other.example", header: "Authorization" }))

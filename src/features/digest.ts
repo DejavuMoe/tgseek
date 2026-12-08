@@ -3,7 +3,9 @@ import type { StoredMessage } from "../db/repo/messages";
 import { DEFAULT_PERSONA, DIGEST_MAP_PROMPT, digestReducePrompt } from "../llm/prompts";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
-import { escapeHtml } from "../bot/format";
+import type { ActionPort } from "../channels/action-port";
+import { escapeHtml } from "../format/html";
+import { instanceIdOfScope } from "../scope";
 import { localParts } from "../util/time";
 
 /** Fewer messages than this in the window: nothing worth summarizing. */
@@ -14,7 +16,8 @@ const MAX_CHUNKS = 8;
 const MAX_SOURCE_MESSAGES = 5000;
 
 export interface DigestRequest {
-  sourceChatId: number;
+  /** Scope key of the group or channel to summarize. */
+  sourceScopeKey: string;
   /** Window length ending now: 24 = daily, 168 = weekly. */
   hours: number;
   sessionKey: string;
@@ -32,27 +35,27 @@ export interface DigestResult {
   reason?: string;
 }
 
-/** `https://t.me/c/<internal id>/<msg>` works for supergroups and channels (ids starting with -100). */
-export function messageLink(chatId: number, msgId: number): string | null {
-  const s = String(chatId);
-  return s.startsWith("-100") ? `https://t.me/c/${s.slice(4)}/${msgId}` : null;
-}
+/** Builds a link to a stored message, or null when the channel has no message links. */
+export type MessageLinker = (messageId: string) => string | null;
+
+const MSG_ID = "[A-Za-z0-9_.@!+=-]+";
 
 /**
  * Rewrites the model's `<a href="msg:ID">` (or Markdown `[…](msg:ID)`) placeholders into real message
  * links. Unknown ids (hallucinated) and chats without linkable ids lose the
  * anchor; a bare "↗" anchor disappears entirely.
  */
-export function resolveMessageLinks(html: string, chatId: number, known: ReadonlySet<number>): string {
+export function resolveMessageLinks(html: string, link: MessageLinker, known: ReadonlySet<string>): string {
+  const resolve = (id: string) => (known.has(id) ? link(id) : null);
   // Markdown `[text](msg:ID)` first (defense in depth: it would otherwise reach the sanitizer as an unsupported scheme).
-  const md = html.replace(/\[([^\]\n]*)\]\(\s*msg:#?(\d+)\s*\)/gi, (_m, text: string, id: string) => {
-    const link = known.has(Number(id)) ? messageLink(chatId, Number(id)) : null;
-    if (link) return `[${text}](${link})`;
+  const md = html.replace(new RegExp(`\\[([^\\]\\n]*)\\]\\(\\s*msg:#?(${MSG_ID})\\s*\\)`, "gi"), (_m, text: string, id: string) => {
+    const url = resolve(id);
+    if (url) return `[${text}](${url})`;
     return text.trim() === "↗" ? "" : text;
   });
-  return md.replace(/<a\s+href\s*=\s*["']msg:#?(\d+)["']\s*>([\s\S]*?)<\/a>/gi, (_m, id: string, text: string) => {
-    const link = known.has(Number(id)) ? messageLink(chatId, Number(id)) : null;
-    if (link) return `<a href="${link}">${text}</a>`;
+  return md.replace(new RegExp(`<a\\s+href\\s*=\\s*["']msg:#?(${MSG_ID})["']\\s*>([\\s\\S]*?)<\\/a>`, "gi"), (_m, id: string, text: string) => {
+    const url = resolve(id);
+    if (url) return `<a href="${escapeHtml(url)}">${text}</a>`;
     return text.trim() === "↗" ? "" : text;
   });
 }
@@ -71,10 +74,10 @@ function dateLabel(ms: number, timeZone: string): string {
 function transcriptLine(m: StoredMessage, timeZone: string): string {
   const p = localParts(m.createdAt, timeZone);
   const hhmm = `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
-  const reply = m.replyToMsgId ? ` ↩#${m.replyToMsgId}` : "";
+  const reply = m.replyToId ? ` ↩#${m.replyToId}` : "";
   const body = m.content.replace(/\s+/g, " ").trim();
   const clipped = body.length > MAX_LINE_CHARS ? `${body.slice(0, MAX_LINE_CHARS)}…` : body;
-  return `[#${m.msgId} ${hhmm} ${m.senderName || "匿名"}${reply}] ${clipped}`;
+  return `[#${m.messageId} ${hhmm} ${m.senderName || "匿名"}${reply}] ${clipped}`;
 }
 
 function chunk(lines: string[], size: number): string[] {
@@ -96,8 +99,8 @@ function chunk(lines: string[], size: number): string[] {
 
 /**
  * Daily/weekly digests for groups and channels (§7.6): transcript → (map:
- * per-chunk notes when long) → reduce: Telegram HTML with real message links,
- * under a header the code writes itself.
+ * per-chunk notes when long) → reduce: tgseek HTML with real message links
+ * (where the channel has them), under a header the code writes itself.
  */
 export class DigestService {
   constructor(
@@ -105,17 +108,19 @@ export class DigestService {
     private readonly llm: LlmClient,
     private readonly timeZone: string,
     private readonly log: Logger,
-    /** The bot's own user id; its messages are left out of the source. */
-    private readonly botId: () => number | null = () => null,
+    /** Identifies the bot's own messages (left out of the source) and builds message links. */
+    private readonly channel: Pick<ActionPort, "identity" | "messageLink"> | null = null,
   ) {}
 
   async generate(req: DigestRequest): Promise<DigestResult> {
     const now = req.now ?? Date.now();
     const from = now - req.hours * 3_600_000;
-    const cfg = this.repos.settings.getChat(req.sourceChatId);
+    const source = req.sourceScopeKey;
+    const cfg = this.repos.settings.getChat(source);
     const isChannel = cfg?.chatType === "channel";
-    const botId = this.botId();
-    const all = this.repos.messages.between(req.sourceChatId, from, now + 1, MAX_SOURCE_MESSAGES);
+    const instanceId = instanceIdOfScope(source);
+    const botId = (instanceId ? this.channel?.identity(instanceId)?.id : undefined) ?? null;
+    const all = this.repos.messages.between(source, from, now + 1, MAX_SOURCE_MESSAGES);
     // Media placeholders carry no content worth summarizing; the bot's own chatter is excluded too.
     const messages = all.filter((m) => m.kind !== "media" && m.senderId !== botId && m.content.trim());
     const participants = new Set(messages.map((m) => m.senderId ?? m.senderName)).size;
@@ -162,15 +167,16 @@ export class DigestService {
       ],
       abortSignal: req.signal,
     });
-    const known = new Set(messages.map((m) => m.msgId));
-    const body = resolveMessageLinks(res.text.trim(), req.sourceChatId, known);
+    const known = new Set(messages.map((m) => m.messageId));
+    const linker: MessageLinker = (id) => (cfg && this.channel ? this.channel.messageLink(source, cfg, id) : null);
+    const body = resolveMessageLinks(res.text.trim(), linker, known);
     if (!body) return { html: null, messageCount: messages.length, participants, reason: "模型没有返回内容" };
 
     const title = cfg?.title ? escapeHtml(cfg.title) : isChannel ? "频道" : "本群";
     const range = req.hours > 24 ? `${dateLabel(from, this.timeZone)} – ${dateLabel(now, this.timeZone)}` : dateLabel(now, this.timeZone);
     const stats = isChannel ? `${messages.length} 篇帖子` : `${messages.length} 条消息 · ${participants} 人参与`;
     const header = `<b>${isChannel ? "📰" : "📋"} ${title} ${label} · ${range}</b>\n<i>${stats}</i>`;
-    this.log.info("digest generated", { chatId: req.sourceChatId, hours: req.hours, messages: messages.length, chunks: chunks.length });
+    this.log.info("digest generated", { scopeKey: source, hours: req.hours, messages: messages.length, chunks: chunks.length });
     return { html: `${header}\n\n${body}`, messageCount: messages.length, participants };
   }
 }

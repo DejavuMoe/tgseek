@@ -1,0 +1,113 @@
+import { z } from "zod";
+import type { SettingsRepo } from "./db/repo/settings";
+import { registerSecret, type LogLevel } from "./logger";
+import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
+
+/** `kv_settings` key of the runtime settings document. */
+export const RUNTIME_SETTINGS_KEY = "runtime_settings";
+
+/**
+ * Operational settings that used to be environment variables in v0.3.x. They
+ * live in `kv_settings` and are edited in the Web Admin Console. Log level,
+ * rate limits, sensitive values and the dangerous-plugin switch for compiled
+ * plugins apply at once; the web proxy, direct-access policy and public-IP
+ * detection are read when the process starts. Every field has a safe default,
+ * so an empty database works.
+ */
+export const runtimeSettingsSchema = z.strictObject({
+  logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
+  /** Requests per minute per conversation (0 = unlimited). */
+  rateLimitChatPerMin: z.number().int().min(0).max(10_000).default(20),
+  /** Requests per minute per user (0 = unlimited). */
+  rateLimitUserPerMin: z.number().int().min(0).max(10_000).default(8),
+  /**
+   * Proxy for the bot's own web requests (`socks5://`, `socks5h://`, `http://`);
+   * null fetches directly. Channel and LLM traffic never uses it.
+   */
+  webProxy: z.string().trim().min(1).max(2048).nullable().default(null),
+  /** Without a proxy: who may make the bot fetch pages directly. */
+  webDirectAccess: z.enum(["owner", "all", "none"]).default("owner"),
+  /** Extra values (IPs, domains, host names) never shown outside an owner's direct chat. */
+  sensitiveValues: z.array(z.string().trim().min(1).max(253)).max(200).default([]),
+  /** Ask Cloudflare for the server's public addresses so they can be hidden. */
+  detectPublicIp: z.boolean().default(true),
+  /** Allows plugins and MCP tools flagged as dangerous. */
+  allowDangerousPlugins: z.boolean().default(false),
+});
+
+export type RuntimeSettingsValues = z.output<typeof runtimeSettingsSchema>;
+export type RuntimeSettingsPatch = Partial<RuntimeSettingsValues>;
+
+export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettingsValues = runtimeSettingsSchema.parse({});
+
+export class RuntimeSettingsError extends Error {
+  override name = "RuntimeSettingsError";
+}
+
+type Listener = (next: RuntimeSettingsValues, previous: RuntimeSettingsValues) => void;
+
+export class RuntimeSettings {
+  private current: RuntimeSettingsValues;
+  private readonly listeners = new Set<Listener>();
+
+  constructor(private readonly store: Pick<SettingsRepo, "get" | "set">) {
+    this.current = this.load();
+    registerSecret(this.current.webProxy);
+  }
+
+  private load(): RuntimeSettingsValues {
+    const raw = this.store.get(RUNTIME_SETTINGS_KEY);
+    if (raw === null) return { ...DEFAULT_RUNTIME_SETTINGS };
+    try {
+      return runtimeSettingsSchema.parse(JSON.parse(raw));
+    } catch {
+      // A damaged document must not keep the process from starting.
+      return { ...DEFAULT_RUNTIME_SETTINGS };
+    }
+  }
+
+  get values(): RuntimeSettingsValues {
+    return this.current;
+  }
+
+  get logLevel(): LogLevel {
+    return this.current.logLevel;
+  }
+
+  /** The parsed proxy, or undefined for direct egress. Throws `RuntimeSettingsError` on a stored value that no longer parses. */
+  get proxy(): ProxySetting | undefined {
+    return parseProxy(this.current.webProxy);
+  }
+
+  /** Validates and stores a partial change, then notifies listeners. */
+  update(patch: RuntimeSettingsPatch): RuntimeSettingsValues {
+    const parsed = runtimeSettingsSchema.safeParse({ ...this.current, ...patch });
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      throw new RuntimeSettingsError(`Invalid runtime setting${issue ? ` ${issue.path.join(".")}: ${issue.message}` : ""}`);
+    }
+    parseProxy(parsed.data.webProxy);
+    const previous = this.current;
+    this.store.set(RUNTIME_SETTINGS_KEY, JSON.stringify(parsed.data));
+    this.current = parsed.data;
+    registerSecret(parsed.data.webProxy);
+    for (const listener of this.listeners) listener(this.current, previous);
+    return this.current;
+  }
+
+  /** Calls `listener` after every successful update; returns the unsubscribe function. */
+  onChange(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+}
+
+function parseProxy(raw: string | null): ProxySetting | undefined {
+  if (!raw) return undefined;
+  try {
+    return parseProxyUrl(raw);
+  } catch (err) {
+    if (err instanceof ProxyConfigError) throw new RuntimeSettingsError(err.message);
+    throw err;
+  }
+}

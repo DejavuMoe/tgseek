@@ -10,9 +10,9 @@ import {
   parseLocalDateTime,
   ScheduleError,
 } from "../scheduler/schedule";
-import { type Capability, type Scope, scopeFromKey } from "../scope";
+import { ADMIN_ACTOR, type Capability, type Scope, scopeFromKey } from "../scope";
 import { formatLocal, HHMM_RE } from "../util/time";
-import { describeChat, resolveChat, scopeOfChat } from "./resolve";
+import { describeChat, platformOf, resolveChat, scopeOfChat } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
 
 /** Enabled jobs a non-owner may keep per conversation. */
@@ -24,7 +24,7 @@ const MAX_ONE_SHOT_AHEAD_MS = 366 * 86_400_000;
 /** Tools an agent job may never use, whatever its creator holds. */
 const NEVER_IN_JOBS = /^(job_manage|acl_|sys_|chat_lookup$)/;
 
-const SUMMARIZABLE = ["group", "supergroup", "channel"] as const;
+const SUMMARIZABLE = ["group", "channel"] as const;
 
 const NOT_OWNER_TARGET = "只有主人可以把任务指向别的群或频道。";
 
@@ -59,14 +59,15 @@ function describeSchedule(job: ScheduledJob, timeZone: string): string {
 function jobView(job: ScheduledJob, ctx: ToolContext) {
   const { repos, timeZone, jobs } = ctx.services;
   const next = job.enabled ? jobs.nextRun(job.id) : null;
-  const target = repos.settings.getChat(job.targetChatId);
+  const target = repos.settings.getChat(job.scopeKey);
   return {
     id: job.id,
     title: job.title,
     kind: `${job.jobKind}（${KIND_LABELS[job.jobKind] ?? job.jobKind}）`,
     schedule: describeSchedule(job, timeZone),
     target: {
-      chatId: job.targetChatId,
+      scopeKey: job.scopeKey,
+      chatId: target?.chatId,
       title: target?.title ?? "",
       ...(target?.username ? { username: `@${target.username}` } : {}),
     },
@@ -109,7 +110,7 @@ const Schema = z.object({
     .describe("5 段 cron「分 时 日 月 周」，时区为机器人配置的时区。例：每天 22:00 → '0 22 * * *'；每周日 21:00 → '0 21 * * 0'；工作日 9:30 → '30 9 * * 1-5'"),
   runAt: z.string().trim().optional().describe("一次性任务的执行时间 'YYYY-MM-DD HH:MM'（机器人时区）；与 cron 二选一，仅 digest / agent / playbook 可用"),
   target: ChatRef.optional().describe(
-    "任务结果发到哪里：chat_id、@用户名、t.me 链接或群/频道名都可以，直接照用户说的写，不需要先查数字 id；默认当前会话。只有主人可以指定别的会话",
+    "任务结果发到哪里：chat_id、@用户名或群/频道名都可以，直接照用户说的写，不需要先查 id；默认当前会话。只有主人可以指定别的会话",
   ),
   instruction: z
     .string()
@@ -151,14 +152,14 @@ interface Target {
 /** Where a job should post. Non-owners may only name the current conversation, and only by what the bot already knows. */
 async function resolveTarget(ctx: ToolContext, ref: string | undefined): Promise<Target> {
   if (ref === undefined) {
-    const cfg = ctx.services.repos.settings.getChat(ctx.scope.chatId);
+    const cfg = ctx.services.repos.settings.getChat(ctx.scope.key);
     if (!cfg) throw new ToolError("机器人还不认识当前会话。");
     return { cfg, scope: ctx.scope };
   }
   const owner = ctx.caller.isOwner;
   const cfg = await resolveChat(ctx, ref, owner ? { post: true } : { localOnly: true });
-  if (!owner && cfg.chatId !== ctx.scope.chatId) throw new ToolError(NOT_OWNER_TARGET);
-  return { cfg, scope: cfg.chatId === ctx.scope.chatId ? ctx.scope : scopeOfChat(cfg) };
+  if (!owner && cfg.scopeKey !== ctx.scope.key) throw new ToolError(NOT_OWNER_TARGET);
+  return { cfg, scope: cfg.scopeKey === ctx.scope.key ? ctx.scope : scopeOfChat(cfg) };
 }
 
 /** A digest's source: the owner may name any group or channel; others only the target itself. */
@@ -166,7 +167,7 @@ async function resolveSource(ctx: ToolContext, ref: string | undefined, target: 
   let source = target;
   if (ref !== undefined) {
     source = await resolveChat(ctx, ref, ctx.caller.isOwner ? { types: SUMMARIZABLE } : { localOnly: true });
-    if (!ctx.caller.isOwner && source.chatId !== target.chatId) throw new ToolError("只有主人可以汇总别的群或频道。");
+    if (!ctx.caller.isOwner && source.scopeKey !== target.scopeKey) throw new ToolError("只有主人可以汇总别的群或频道。");
   }
   if (!(SUMMARIZABLE as readonly string[]).includes(source.chatType)) throw new ToolError("摘要的来源必须是机器人所在的群组或频道。");
   return source;
@@ -268,7 +269,7 @@ function freezeTools(ctx: ToolContext, caller: ToolContext["caller"], scope: Sco
 function hasActiveTwin(ctx: ToolContext, kind: JobKind, target: Target, exceptId?: string): boolean {
   return ctx.services.repos.jobs
     .list(target.scope.key)
-    .some((j) => j.id !== exceptId && j.enabled && j.jobKind === kind && j.targetChatId === target.cfg.chatId);
+    .some((j) => j.id !== exceptId && j.enabled && j.jobKind === kind);
 }
 
 async function createJob(args: Args, ctx: ToolContext) {
@@ -306,7 +307,7 @@ async function createJob(args: Args, ctx: ToolContext) {
       const source = await resolveSource(ctx, args.source, target.cfg);
       needSchedule();
       params.hours = args.hours ?? 24;
-      if (source.chatId !== target.cfg.chatId) params.sourceChatId = source.chatId;
+      if (source.scopeKey !== target.cfg.scopeKey) params.sourceScopeKey = source.scopeKey;
       break;
     }
     case "web_push": {
@@ -363,7 +364,6 @@ async function createJob(args: Args, ctx: ToolContext) {
     instructionPrompt: instruction,
     allowedTools,
     params,
-    targetChatId: target.cfg.chatId,
     createdBy: creatorId,
   });
   return {
@@ -375,7 +375,7 @@ async function createJob(args: Args, ctx: ToolContext) {
 
 /** Changes a job in place (§7.8.1): target, schedule, instruction, title, enabled and kind parameters. */
 async function updateJob(args: Args, ctx: ToolContext) {
-  const { repos, jobs, auth, timeZone, ownerId } = ctx.services;
+  const { repos, jobs, auth, timeZone, owners } = ctx.services;
   const job = findJob(ctx, args.jobId);
   const updaterId = ctx.caller.id;
   if (updaterId === null) throw new ToolError("匿名管理员无法修改任务，请用个人身份发言。");
@@ -389,22 +389,22 @@ async function updateJob(args: Args, ctx: ToolContext) {
   const params: Record<string, unknown> = { ...job.params };
   let paramsChanged = false;
   let target: Target = (() => {
-    const cfg = repos.settings.getChat(job.targetChatId);
-    if (!cfg) throw new ToolError(`任务的目标会话 ${job.targetChatId} 已经不存在了。`);
+    const cfg = repos.settings.getChat(job.scopeKey);
+    if (!cfg) throw new ToolError(`任务的目标会话 ${job.scopeKey} 已经不存在了。`);
     return { cfg, scope: scopeFromKey(job.scopeKey) };
   })();
 
   // ---- target -----------------------------------------------------------------
   if (args.target !== undefined) {
     const next = await resolveTarget(ctx, args.target);
-    if (next.cfg.chatId !== job.targetChatId) {
+    if (next.cfg.scopeKey !== job.scopeKey) {
       if ((job.jobKind === "mod_curfew" || job.jobKind === "active_chat") && next.scope.type !== "chat") {
         throw new ToolError(`${KIND_LABELS[job.jobKind]}只能用于群组。`);
       }
       const updaterCaps = next.scope.key === ctx.scope.key ? ctx.caller.caps : await auth.capabilitiesFor(updaterId, next.scope);
       if (!updaterCaps.has("task")) throw new ToolError("你在目标会话没有 task 权限。");
       // The job keeps running on its creator's authority, so the creator must hold it there too.
-      const creatorIsOwner = job.createdBy === ownerId;
+      const creatorIsOwner = owners.isOwner(next.scope.instanceId, job.createdBy);
       const creatorCaps: ReadonlySet<Capability> =
         job.createdBy === updaterId ? updaterCaps : await auth.capabilitiesFor(job.createdBy, next.scope);
       if (!creatorCaps.has("task")) throw new ToolError("任务创建者在目标会话没有 task 权限，没法把任务搬过去。");
@@ -414,13 +414,13 @@ async function updateJob(args: Args, ctx: ToolContext) {
       }
       // A digest keeps summarizing what it summarized before.
       if (job.jobKind === "digest") {
-        const source = typeof params.sourceChatId === "number" ? params.sourceChatId : job.targetChatId;
-        if (source === next.cfg.chatId) delete params.sourceChatId;
-        else params.sourceChatId = source;
+        const source = typeof params.sourceScopeKey === "string" ? params.sourceScopeKey : job.scopeKey;
+        if (source === next.cfg.scopeKey) delete params.sourceScopeKey;
+        else params.sourceScopeKey = source;
         paramsChanged = true;
       }
       if (job.jobKind === "agent") {
-        const creator = repos.acl.getUser(job.createdBy);
+        const creator = repos.acl.getUser(platformOf(ctx, next.scope.instanceId), job.createdBy);
         patch.allowedTools = freezeTools(
           ctx,
           { id: job.createdBy, displayName: creator?.displayName ?? "任务创建者", caps: creatorCaps, isOwner: creatorIsOwner },
@@ -428,7 +428,6 @@ async function updateJob(args: Args, ctx: ToolContext) {
           args.title ?? job.title,
         );
       }
-      patch.targetChatId = next.cfg.chatId;
       patch.scopeKey = next.scope.key;
       target = next;
       changed.push(`目标改为${describeChat(next.cfg)}`);
@@ -469,8 +468,8 @@ async function updateJob(args: Args, ctx: ToolContext) {
       setParam("hours", args.hours, `汇总时长改为 ${args.hours} 小时`);
       if (args.source !== undefined) {
         const source = await resolveSource(ctx, args.source, target.cfg);
-        if (source.chatId === target.cfg.chatId) delete params.sourceChatId;
-        else params.sourceChatId = source.chatId;
+        if (source.scopeKey === target.cfg.scopeKey) delete params.sourceScopeKey;
+        else params.sourceScopeKey = source.scopeKey;
         paramsChanged = true;
         changed.push(`汇总来源改为${describeChat(source)}`);
       }
@@ -505,7 +504,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
         if (v === null) delete merged[k];
         else merged[k] = v;
       }
-      patch.params = playbookParams(ctx, def, merged, ctx.caller.isOwner && job.createdBy === ctx.services.ownerId);
+      patch.params = playbookParams(ctx, def, merged, ctx.caller.isOwner && (job.createdBy === ADMIN_ACTOR || owners.isOwner(job.channelInstanceId, job.createdBy)));
       changed.push(`Playbook 参数已更新（${Object.keys(args.playbookParams).join("、")}）`);
       break;
     }
@@ -529,7 +528,7 @@ export const jobManage = defineTool({
   name: "job_manage",
   description:
     "用自然语言管理持久化定时任务：templates 列出任务模板、所需参数和凭据是否就绪（用户提到某个模板或巡检时先调用它）、create 创建（kind 决定类型；kind=playbook 按任务模板创建只读巡检）、update 按 jobId 原地修改（目标会话、cron / runAt、指令、标题、启用状态和该类参数；不要删了重建）、list 列出、pause 暂停、resume 恢复、delete 删除、run_now 立即执行一次。" +
-    "target / source 直接写用户给的 @用户名、t.me 链接、群/频道名或 chat_id，系统会自己解析。时间一律按机器人配置的时区理解，创建前把用户说的时间换算成 cron 或 runAt。",
+    "target / source 直接写用户给的 @用户名、群/频道名或 chat_id，系统会自己解析。时间一律按机器人配置的时区理解，创建前把用户说的时间换算成 cron 或 runAt。",
   schema: Schema,
   anyOf: ["task", "system"],
   scopes: ["chat", "dm"],

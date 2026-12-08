@@ -1,17 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import {
-  escapeHtml,
-  extractWhaleStickers,
-  htmlToPlain,
-  isParseEntitiesError,
-  markdownToHtml,
-  prepareHtmlChunks,
-  sanitizeHtml,
-  splitHtml,
-  splitPlain,
-} from "../src/bot/format";
+import { escapeHtml, htmlToPlain, markdownToHtml, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain } from "../src/format/html";
 
-/** Verifies tags are properly nested and closed, mirroring Telegram's parser. */
+/** Verifies tags are properly nested and closed, the way a strict HTML parser expects. */
 function assertBalanced(html: string): void {
   const stack: string[] = [];
   for (const m of html.matchAll(/<(\/?)([a-z-]+)[^>]*>/g)) {
@@ -135,82 +125,6 @@ describe("folded sections", () => {
   });
 });
 
-describe("whale sticker tags", () => {
-  test("strips the documented forms and returns ids in order", () => {
-    expect(extractWhaleStickers('好嘞~ <whale-sticker id="s1"/>')).toEqual({ text: "好嘞~", ids: ["s1"] });
-    expect(extractWhaleStickers("<whale-sticker id='S2'>本鲸饿了")).toEqual({ text: "本鲸饿了", ids: ["s2"] });
-    expect(extractWhaleStickers('a<WHALE-STICKER id=s3 />b\n\n\n<whale-sticker id="s4" />')).toEqual({
-      text: "ab",
-      ids: ["s3", "s4"],
-    });
-  });
-
-  test("malformed, escaped and closing variants never leak", () => {
-    const out = extractWhaleStickers(
-      '嗯 &lt;whale-sticker id=&quot;s5&quot;/&gt;\n<whale-sticker id="s6"></whale-sticker>\n<whale-sticker id="oops"/>\n尾巴 <whale-sticker id="s7"',
-    );
-    expect(out.ids).toEqual(["s5", "s6", "s7"]);
-    expect(out.text).not.toContain("whale-sticker");
-    expect(out.text).toBe("嗯\n\n尾巴");
-  });
-
-  test("text without tags is untouched", () => {
-    const text = "  <b>保持原样</b>  \n\n\n";
-    expect(extractWhaleStickers(text)).toEqual({ text, ids: [] });
-  });
-
-  test("shorthand <s125/>, <s125> and escaped variants are stripped and their ids extracted", () => {
-    expect(extractWhaleStickers("好的 <s125/>")).toEqual({ text: "好的", ids: ["s125"] });
-    expect(extractWhaleStickers("好的\n<s125>")).toEqual({ text: "好的", ids: ["s125"] });
-    expect(extractWhaleStickers("好的 &lt;s125/&gt;")).toEqual({ text: "好的", ids: ["s125"] });
-    expect(extractWhaleStickers("a < S7 / > b <s8 >")).toEqual({ text: "a  b", ids: ["s7", "s8"] });
-    expect(prepareHtmlChunks("收到 <s125/>")).toEqual(["收到"]);
-  });
-
-  test("ordinary tags that merely start with s are never treated as stickers", () => {
-    for (const text of ["<s>strike</s>", "<span>x</span>", "<sup>2</sup>", "<s1x>", "a <s> b", "<strong>b</strong>"]) {
-      expect(extractWhaleStickers(text)).toEqual({ text, ids: [] });
-    }
-    expect(prepareHtmlChunks("<s>划掉</s> <s3/>")).toEqual(["<s>划掉</s>"]);
-  });
-
-  test("sticker-looking text inside Markdown code is kept", () => {
-    const text = "写法是 `<s12/>`，或者：\n```html\n<s13/>\n```";
-    expect(extractWhaleStickers(text)).toEqual({ text, ids: [] });
-  });
-
-  test("tilde fences, double-backtick spans and href attributes are protected", () => {
-    const tilde = "~~~html\n<s14/>\n~~~";
-    expect(extractWhaleStickers(tilde)).toEqual({ text: tilde, ids: [] });
-    const double = "写法是 ``<s15/> 和 `x` ``，别动";
-    expect(extractWhaleStickers(double)).toEqual({ text: double, ids: [] });
-    const href = '<a href="https://example.com/<s16/>">链接</a>';
-    expect(extractWhaleStickers(href)).toEqual({ text: href, ids: [] });
-  });
-
-  test("a real sticker is stripped elsewhere while code whitespace is preserved", () => {
-    const code = "```txt\nline  \n\n\n\nend\n```";
-    const out = extractWhaleStickers(`好的 <s20/>\n\n${code}\n\n行内 \`a  \n\` 不算 <s21/>`);
-    expect(out.ids).toEqual(["s20", "s21"]);
-    expect(out.text).toContain(code);
-    expect(out.text.startsWith("好的\n\n```txt")).toBe(true);
-    const tilde = "~~~\nkeep  \n\n\n\nme\n~~~";
-    expect(extractWhaleStickers(`<s22/>\n${tilde}`)).toEqual({ text: tilde, ids: ["s22"] });
-  });
-
-  test("sticker tag matching is linear on pathological whitespace", () => {
-    const evil = `<${" ".repeat(50_000)}x ${"&lt;".repeat(5_000)}`;
-    const started = performance.now();
-    expect(extractWhaleStickers(evil)).toEqual({ text: evil, ids: [] });
-    expect(extractWhaleStickers(`<s1${" ".repeat(50_000)}x`).ids).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
-
-  test("the send pipeline strips tags even when callers forget", () => {
-    expect(prepareHtmlChunks('<b>hi</b> <whale-sticker id="s1"/>')).toEqual(["<b>hi</b>"]);
-  });
-});
-
 describe("plain fallback", () => {
   test("htmlToPlain strips tags and unescapes entities", () => {
     expect(htmlToPlain('<b>a</b> &lt;b&gt; &amp; <a href="x">link</a> &#128512;')).toBe("a <b> & link 😀");
@@ -225,12 +139,6 @@ describe("plain fallback", () => {
     const chunks = splitPlain("word ".repeat(3000), 4000);
     for (const c of chunks) expect(c.length).toBeLessThanOrEqual(4000);
     expect(chunks.join(" ").split(" ").length).toBe(3000);
-  });
-
-  test("detects Telegram entity parse errors", () => {
-    expect(isParseEntitiesError({ error_code: 400, description: "Bad Request: can't parse entities: Unexpected end tag" })).toBe(true);
-    expect(isParseEntitiesError({ error_code: 400, description: "Bad Request: chat not found" })).toBe(false);
-    expect(isParseEntitiesError(new Error("x"))).toBe(false);
   });
 });
 

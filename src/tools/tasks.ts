@@ -1,12 +1,11 @@
 import { z } from "zod";
-import { MAX_IMAGES_PER_TURN } from "../bot/media";
+import { MAX_IMAGES_PER_TURN } from "../llm/media";
 import { loadFallbackState } from "../llm/fallback";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import type { LlmImagePart } from "../llm/types";
-import { scopeForChat } from "../scope";
 import { BlockedUrlError } from "../web/ssrf";
 import { FetchError } from "../web/fetch";
-import { describeChat, resolveChat } from "./resolve";
+import { describeChat, resolveChat, scopeOfChat } from "./resolve";
 import { defineTool, ToolError, ToolImageOutput } from "./types";
 
 /**
@@ -29,7 +28,7 @@ export const digestGenerate = defineTool({
   schema: z.object({
     hours: z.number().int().min(1).max(168).default(24).describe("汇总最近多少小时：日报 24，周报 168"),
     focus: z.string().trim().max(200).optional().describe("可选：希望摘要额外关注的方面"),
-    source: ChatRef.optional().describe("仅主人可用：要汇总的群/频道，chat_id、@用户名、t.me 链接或名称都行；默认当前群"),
+    source: ChatRef.optional().describe("仅主人可用：要汇总的群/频道，chat_id、@用户名或名称都行；默认当前群"),
     postTo: ChatRef.optional().describe("仅主人可用：摘要发到哪里（写法同 source）；默认当前会话"),
   }),
   anyOf: ["task", "system"],
@@ -42,22 +41,22 @@ export const digestGenerate = defineTool({
     if (!owner && (args.source !== undefined || args.postTo !== undefined)) {
       const here = [args.source, args.postTo].filter((r): r is string => r !== undefined);
       for (const ref of here) {
-        if ((await resolveChat(ctx, ref, { localOnly: true })).chatId !== ctx.scope.chatId) throw new ToolError(NOT_OWNER_ELSEWHERE);
+        if ((await resolveChat(ctx, ref, { localOnly: true })).scopeKey !== ctx.scope.key) throw new ToolError(NOT_OWNER_ELSEWHERE);
       }
     }
-    const source = args.source !== undefined ? await resolveChat(ctx, args.source) : ctx.scope.type === "chat" ? repos.settings.getChat(ctx.scope.chatId) : null;
-    if (!source) throw new ToolError("请用 source 指定要汇总的群或频道（@用户名、链接、名称或 chat_id 都行）。");
+    const source = args.source !== undefined ? await resolveChat(ctx, args.source) : ctx.scope.type === "chat" ? repos.settings.getChat(ctx.scope.key) : null;
+    if (!source) throw new ToolError("请用 source 指定要汇总的群或频道（@用户名、名称或 chat_id 都行）。");
     if (source.chatType === "private") throw new ToolError("只能汇总群组或频道。");
-    const post = args.postTo !== undefined ? await resolveChat(ctx, args.postTo, { post: true }) : repos.settings.getChat(ctx.scope.chatId);
+    const post = args.postTo !== undefined ? await resolveChat(ctx, args.postTo, { post: true }) : repos.settings.getChat(ctx.scope.key);
     if (!post) throw new ToolError("机器人还不认识当前会话。");
     const r = await ctx.services.digest.generate({
-      sourceChatId: source.chatId,
+      sourceScopeKey: source.scopeKey,
       hours: args.hours,
       sessionKey: ctx.job?.id ?? source.sessionUuid,
       instruction: args.focus,
     });
     if (!r.html) return { posted: false, reason: r.reason };
-    const ids = await ctx.services.port.sendHtml(post.chatId, r.html);
+    const ids = await ctx.services.port.sendHtml(post.scopeKey, r.html);
     return {
       posted: true,
       postedTo: post.chatId,
@@ -72,10 +71,10 @@ export const digestGenerate = defineTool({
 export const channelPublish = defineTool({
   name: "channel_publish",
   description:
-    "以 Telegram HTML 向频道发帖（机器人须是该频道管理员）。长内容可用 <blockquote expandable> 折叠。文风要求：像真人写的第三人称科技/资讯短文，不要「一句话概括」「有两点需要注意」「它给了什么」「为什么这么做」这类模板腔，除非主人要求，也不要硬套卖萌人设。非主人只能发到自己拥有 task 权限的频道。",
+    "以 HTML 向频道发帖（机器人须是该频道管理员）。长内容可用 <blockquote expandable> 折叠。文风要求：像真人写的第三人称科技/资讯短文，不要「一句话概括」「有两点需要注意」「它给了什么」「为什么这么做」这类模板腔，除非主人要求，也不要硬套卖萌人设。非主人只能发到自己拥有 task 权限的频道。",
   schema: z.object({
-    channel: ChatRef.describe("目标频道：@用户名、t.me 链接、频道名或 chat_id 都行，照用户说的写"),
-    html: z.string().min(1).max(12_000).describe("帖子正文（Telegram HTML）"),
+    channel: ChatRef.describe("目标频道：@用户名、频道名或 chat_id 都行，照用户说的写"),
+    html: z.string().min(1).max(12_000).describe("帖子正文（HTML：b / i / u / s / code / pre / a / blockquote）"),
     silent: z.boolean().default(false).describe("静默发送，不打扰订阅者"),
   }),
   anyOf: ["task", "system"],
@@ -85,12 +84,10 @@ export const channelPublish = defineTool({
     const owner = ctx.caller.isOwner;
     const cfg = await resolveChat(ctx, args.channel, owner ? { post: true, types: ["channel"] } : { localOnly: true, types: ["channel"] });
     if (!owner) {
-      const caps = await ctx.services.auth.capabilitiesFor(ctx.caller.id, scopeForChat({ id: cfg.chatId, type: "channel" }));
+      const caps = await ctx.services.auth.capabilitiesFor(ctx.caller.id, scopeOfChat(cfg));
       if (!caps.has("task")) throw new ToolError("你在这个频道没有 task 权限，不能代为发帖。");
     }
-    const ids = await ctx.services.port.sendHtml(cfg.chatId, args.html, {
-      disableNotification: args.silent,
-    });
+    const ids = await ctx.services.port.sendHtml(cfg.scopeKey, args.html, { silent: args.silent });
     return { ok: true, channelId: cfg.chatId, channel: cfg.title, messageIds: ids };
   },
 });

@@ -24,7 +24,7 @@ services:
     # depends_on:
     #   - warpsocks
 
-  # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set WEB_PROXY=socks5h://warpsocks:1080)
+  # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set the web proxy to socks5h://warpsocks:1080 in the Web Admin Console)
   # warpsocks:
   #   image: ghcr.io/dejavumoe/warpsocks:latest
   #   container_name: warpsocks

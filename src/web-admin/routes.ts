@@ -1,7 +1,8 @@
 import { z } from "zod";
-import type { TelegramActionPort } from "../bot/action-port";
-import { inspectPermissions } from "../bot/middlewares/auth";
-import { isInChat } from "../bot/handlers/member";
+import { inspectPermissions, type OwnerDirectory, type PermissionSubject } from "../auth";
+import type { OwnerPairing } from "../auth/pairing";
+import type { ActionPort } from "../channels/action-port";
+import type { RegistryHealth } from "../channels/registry";
 import { APP_REVISION, APP_VERSION } from "../config";
 import type { Repos } from "../db/repo";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
@@ -22,7 +23,19 @@ import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
 import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
-import { GRANTABLE_CAPABILITIES, isValidScopeKey, ROLE_SUBJECTS, scopeForChatType } from "../scope";
+import {
+  ADMIN_ACTOR,
+  GLOBAL_SCOPE_KEY,
+  GRANTABLE_CAPABILITIES,
+  globalSubjectId,
+  isValidInstanceId,
+  isValidRawId,
+  isValidScopeKey,
+  parseScopeKey,
+  ROLE_SUBJECTS,
+  type RoleSubject,
+} from "../scope";
+import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
 import { McpManagerError, type McpManager } from "../mcp/manager";
@@ -30,21 +43,22 @@ import { mcpServerConfigSchema, mcpServerPatchSchema } from "../mcp/types";
 import { KeyedSerialQueue } from "../util/tasks";
 
 export interface AdminSummary {
-  chatId: number;
-  threadId: number;
+  scopeKey: string;
+  /** `""` is the main conversation. */
+  threadId: string;
   summary: string;
-  lastMsgId: number;
+  lastMsgId: string;
   msgCount: number;
   updatedAt: number;
 }
 
 export interface WebAdminDeps {
-  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates"> & {
+  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & {
     summaries?: {
       list(limit?: number): AdminSummary[];
-      get?(chatId: number, threadId?: number | null): AdminSummary | null;
+      get?(scopeKey: string, threadId?: string | null): AdminSummary | null;
       upsert?(summary: Omit<AdminSummary, "updatedAt">): AdminSummary;
-      delete?(chatId: number, threadId?: number | null): boolean;
+      delete?(scopeKey: string, threadId?: string | null): boolean;
     };
     plugins?: {
       get(id: string): { config: Record<string, unknown> } | null | undefined;
@@ -53,17 +67,23 @@ export interface WebAdminDeps {
   };
   declarative?: DeclarativeStore;
   marketplace?: MarketplaceService;
-  ownerId: number;
+  /** Owner identities per channel instance; the console itself acts as `ADMIN_ACTOR`. */
+  owners: Pick<OwnerDirectory, "isOwner">;
+  /** Issues one-time owner pairing codes. */
+  pairing?: Pick<OwnerPairing, "issue">;
+  /** Operator settings that used to be environment variables. */
+  runtimeSettings?: RuntimeSettings;
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
   fallback?: Pick<FallbackManager, "status">;
-  runtimeInfo?: { startedAt: number; isPolling(): boolean; heartbeatAt?(): Promise<number | null> };
+  runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
   plugins?: Pick<PluginManager, "status" | "enable" | "disable" | "reload" | "configOf">;
   onPluginConfigChange?: (id: string, enabled: boolean, config: Record<string, unknown>) => void | Promise<void>;
   jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update">> & {
     detachPurgedJob?(id: string): void;
   };
-  telegram?: Pick<TelegramActionPort, "getChatMember" | "identity">;
+  /** Live lookups on connected channels (bot membership, chat administrators). */
+  port?: Pick<ActionPort, "directory" | "identity">;
   actions?: Pick<ActionTokenStore, "forgetScope">;
   /** Bot time zone for cron validation of jobs created here. */
   timeZone?: string;
@@ -88,9 +108,9 @@ export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<Web
         recordSkipped: () => {},
       },
       port: {
-        sendRichMarkdown: async (_chatId, text) => { markdown = text; return []; },
+        sendRichMarkdown: async (_scopeKey, text) => { markdown = text; return []; },
         sendHtml: async () => [],
-        sendDocumentBuffer: async () => 0,
+        sendDocumentBuffer: async () => "",
       },
     });
     const result = await runner.run(job, { signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
@@ -136,7 +156,29 @@ async function read<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
 const name = z.string().trim().min(1).max(128);
 const integer = z.int();
 const scopeKey = z.string().refine(isValidScopeKey);
-const permissionSubject = z.union([z.int().positive(), z.enum(ROLE_SUBJECTS)]);
+const platformIdInput = z.union([z.string().trim().min(1).max(128), z.int()]).transform((v) => String(v)).refine(isValidRawId);
+/** A role name (`chat_admin`, `everyone`) or a platform user id. */
+const permissionSubject = platformIdInput;
+const instanceIdInput = z.string().refine(isValidInstanceId);
+const isRole = (subject: string): subject is RoleSubject => (ROLE_SUBJECTS as readonly string[]).includes(subject);
+
+/**
+ * Resolves the subject of an ACL request. A user id belongs to one channel
+ * instance: the instance of the scope, or `instanceId` for the `global` scope
+ * (where the rule is stored as `<instanceId>:<userId>`).
+ */
+function aclSubject(scopeKey: string, subject: string, instance: string | undefined):
+  { type: "user" | "role"; storedId: string; who: PermissionSubject } {
+  if (isRole(subject)) return { type: "role", storedId: subject, who: { type: "role", role: subject } };
+  const owning = parseScopeKey(scopeKey)?.instanceId ?? instance;
+  if (!owning) throw new ApiError(400, "全局作用域下的用户授权需要指定通道实例（instanceId）。");
+  return {
+    type: "user",
+    storedId: scopeKey === GLOBAL_SCOPE_KEY ? globalSubjectId(owning, subject) : subject,
+    who: { type: "user", instanceId: owning, userId: subject },
+  };
+}
+const threadIdInput = z.union([z.literal(""), platformIdInput]);
 const capabilities = z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1);
 const presets = { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] } as const;
 const jsonObject = z.record(z.string(), z.unknown());
@@ -148,6 +190,7 @@ const memoryPatch = z.object({
   expiresAt: integer.positive().nullable(),
 });
 const chatPurgeInput = z.strictObject({
+  /** Must repeat the chat id of the conversation being purged. */
   confirmChatId: z.string(),
   memories: z.boolean().optional(),
   summaries: z.boolean().optional(),
@@ -206,11 +249,7 @@ function statusForView(status: PluginStatus, config?: unknown) {
   const { id, name, description, kind, version, contributes, enabled, active, error } = status;
   const fields = jsonObject.safeParse(config).data;
   // Extension configs are plain settings (secrets live in the vault), so the owner edits them whole.
-  const editable = kind === "extension"
-    ? (fields ?? {})
-    : id === "channel-telegram"
-      ? { polling: fields?.polling !== false, runner: fields?.runner !== false }
-      : {};
+  const editable = kind === "extension" ? (fields ?? {}) : {};
   return {
     id, name, description, kind, version, contributes, enabled, active, config: editable,
     source: status.source ?? "compiled", removable: status.source === "declarative",
@@ -302,6 +341,15 @@ function templateViews({ playbooks, secrets, plugins }: WebAdminDeps) {
   }));
 }
 
+/** `scheme://user:password@host` with the password replaced; the stored URL never leaves the server. */
+export function maskProxyPassword(url: string | null): string | null {
+  return url === null ? null : url.replace(/^([a-z][a-z0-9+.-]*:\/\/[^:@/]*):[^@/]*@/i, "$1:***@");
+}
+
+function settingsView(values: RuntimeSettingsValues): RuntimeSettingsValues {
+  return { ...values, webProxy: maskProxyPassword(values.webProxy) };
+}
+
 function jobView(deps: WebAdminDeps, job: ScheduledJob) {
   const blocked = job.enabled && job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "");
   return {
@@ -337,11 +385,11 @@ async function overview(deps: WebAdminDeps) {
     version: APP_VERSION, revision: APP_REVISION,
     uptimeSec: Math.floor(runtimeInfo ? (now - runtimeInfo.startedAt) / 1000 : process.uptime()),
     memory: { rss, heapUsed, heapTotal },
-    polling: runtimeInfo?.isPolling() ?? null,
-    heartbeatAt: await runtimeInfo?.heartbeatAt?.() ?? null,
+    channels: runtimeInfo?.channels?.() ?? null,
     counts: {
       chats: count("chat_configs"), messages: count("messages"), memories: count("memories"),
       jobs: count("scheduled_jobs"), providers: repos.providers.count(),
+      channels: repos.channels.count(), owners: repos.owners.list().length,
     },
     usage24h, usage7d, usage30d, usageTrend, usageTrendHourly,
     fallback: backup ? { ...backup, note: redact(backup.note), candidates: backup.candidates.map((item) => ({
@@ -359,6 +407,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
     if (err instanceof DeclarativeError) return Response.json({ error: err.message }, { status: err.status });
     if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
     if (err instanceof McpManagerError) return Response.json({ error: err.message }, { status: err.status });
+    if (err instanceof RuntimeSettingsError) return Response.json({ error: err.message }, { status: 400 });
     log.warn("web admin operation failed", { method: req.method, errorType: err instanceof Error ? err.name : "unknown" });
     return Response.json({ error: "操作失败，请查看服务日志或稍后重试。" }, { status: 500 });
   }
@@ -449,11 +498,21 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
       case "chats": return json({
-        chats: repos.settings.listChats().map(({ chatId, chatType, title, username, isMember, lastMessageAt }) => ({
-          chatId, chatType, title, username, isMember, lastMessageAt, scopeKey: scopeForChatType(chatId, chatType)?.key,
+        chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt }) => ({
+          scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt,
         })),
         acl: repos.acl.list(),
       });
+      case "channels": {
+        const health = new Map(deps.runtimeInfo?.channels?.().channels.map((c) => [c.instanceId, c]));
+        return json({
+          // `config` holds plain settings only; a channel's credentials live in the vault (`channel:<id>`).
+          channels: repos.channels.list().map((c) => ({ ...c, health: health.get(c.id) ?? null })),
+          owners: repos.owners.list(),
+        });
+      }
+      case "owners": return json({ owners: repos.owners.list() });
+      case "settings": return json({ settings: settingsView(available(deps.runtimeSettings).values) });
       case "persona": return json({ persona: repos.settings.get("base_persona") ?? DEFAULT_PERSONA });
       case "memories": {
         const category = validate(z.enum(MEMORY_CATEGORIES).optional(), query.get("category") ?? undefined);
@@ -525,33 +584,53 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
   }
 
-  if (resource === "chats" && id && action === "purge" && method === "POST") {
-    const chatId = validate(integer, Number(id));
-    const { confirmChatId, ...options } = await read(req, chatPurgeInput);
-    if (id !== String(chatId) || confirmChatId !== String(chatId)) {
-      throw new ApiError(400, "确认编号必须与会话编号完全一致。");
+  if (resource === "settings" && !id && method === "PUT") {
+    const runtime = available(deps.runtimeSettings);
+    const body = await read(req, jsonObject);
+    const patch = validate(runtimeSettingsSchema.partial(), body);
+    // The schema fills in defaults: only what the request named may change.
+    for (const key of Object.keys(patch) as Array<keyof typeof patch>) if (!Object.hasOwn(body, key)) delete patch[key];
+    // The console only ever saw the masked proxy URL; sending it back unchanged keeps the stored one.
+    if (patch.webProxy !== undefined && patch.webProxy === maskProxyPassword(runtime.values.webProxy)) delete patch.webProxy;
+    for (const value of patch.sensitiveValues ?? []) registerSecret(value);
+    return json({ settings: settingsView(runtime.update(patch)) });
+  }
+
+  if (resource === "owners") {
+    // One-time code the operator sends to the bot in a direct message to become an owner there.
+    if (id === "pairing-code" && !action && method === "POST") return json(available(deps.pairing).issue(), { status: 201 });
+    if (id && action && method === "DELETE") {
+      if (!repos.owners.remove(validate(instanceIdInput, id), validate(platformIdInput, action))) throw new ApiError(404, "找不到这个所有者身份。");
+      return json({ deleted: true });
     }
-    const chat = found(repos.settings.getChat(chatId));
+  }
+
+  if (resource === "chats" && id && action === "purge" && method === "POST") {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    const { confirmChatId, ...options } = await read(req, chatPurgeInput);
+    const chat = found(repos.settings.getChat(chatKey));
+    if (confirmChatId !== chat.chatId) throw new ApiError(400, "确认编号必须与会话编号完全一致。");
     let liveMembership: boolean | undefined;
-    if (deps.telegram) {
+    const me = deps.port?.identity(chat.instanceId);
+    const chatDirectory = deps.port?.directory(chat.instanceId);
+    if (me && chatDirectory?.getMember) {
       try {
-        liveMembership = isInChat(await deps.telegram.getChatMember(chatId, deps.telegram.identity.id, AbortSignal.timeout(5_000)));
+        const member = await chatDirectory.getMember(chat.chatId, me.id, AbortSignal.timeout(5_000));
+        liveMembership = member !== null && ["owner", "admin", "member", "restricted"].includes(member.status);
       } catch {
         // An unavailable probe is never proof that the bot left.
       }
     }
-    const current = found(repos.settings.getChat(chatId));
+    const current = found(repos.settings.getChat(chatKey));
     if ((liveMembership ?? current.isMember) ||
         (current.isMember && (current.updatedAt !== chat.updatedAt ||
           current.lastMessageAt !== chat.lastMessageAt || current.sessionUuid !== chat.sessionUuid))) {
       throw new ApiError(409, "机器人仍在会话中，或无法确认已退出。", "CHAT_STILL_MEMBER");
     }
-    const scope = scopeForChatType(chatId, current.chatType);
-    if (!scope) throw new ApiError(400, "不支持这种会话类型。");
-    const result = purgeDepartedChat(repos.db, scope, options);
+    const result = purgeDepartedChat(repos.db, chatKey, options);
     if (!result) throw new ApiError(409, "会话仍有关联任务，请先处理这些任务。", "CHAT_HAS_JOBS");
     for (const job of result.removedJobs) jobs.detachPurgedJob?.(job.id);
-    if (result.deleted.chatRemoved) deps.actions?.forgetScope(scope.key);
+    if (result.deleted.chatRemoved) deps.actions?.forgetScope(chatKey);
     return json({ ok: true, deleted: result.deleted });
   }
 
@@ -559,9 +638,6 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const manager = available(plugins);
     found(manager.status().find((plugin) => plugin.id === id));
     const toggle = action === "toggle" ? await read(req, enabledPatch) : undefined;
-    if (id === "web-admin" && toggle && !toggle.enabled && !toggle.confirmSelfDisable) {
-      throw new ApiError(409, "关闭管理后台后，此页面将断开。请确认后再关闭。");
-    }
     const nextConfig = action === "config" ? (await read(req, z.object({ config: jsonObject }))).config : undefined;
     const queue = declarative?.pluginQueue ?? pluginChanges.get(manager) ?? new KeyedSerialQueue(8);
     pluginChanges.set(manager, queue);
@@ -702,44 +778,51 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (!id && method === "GET") {
       if (query.has("subject") || query.has("scopeKey")) {
         const key = validate(scopeKey, query.get("scopeKey"));
-        const raw = query.get("subject") ?? "";
-        const subject = validate(permissionSubject, /^\d+$/.test(raw) ? Number(raw) : raw);
+        const subject = validate(permissionSubject, query.get("subject") ?? "");
+        const { who } = aclSubject(key, subject, validate(instanceIdInput.optional(), query.get("instanceId") ?? undefined));
+        const chat = parseScopeKey(key);
         let admin: boolean | null = null;
-        if (subject !== deps.ownerId && typeof subject === "number" && key.startsWith("chat:") && deps.telegram) {
+        if (who.type === "user" && chat?.type === "chat" && !deps.owners.isOwner(who.instanceId, who.userId)) {
+          const directory = deps.port?.directory(chat.instanceId);
           try {
-            const member = await deps.telegram.getChatMember(Number(key.slice(5)), subject, AbortSignal.timeout(5000));
-            admin = member.status === "creator" || member.status === "administrator";
-          } catch { /* The preview identifies unverified Telegram role membership. */ }
+            const member = await directory?.getMember?.(chat.chatId, who.userId, AbortSignal.timeout(5000));
+            if (member) admin = member.status === "owner" || member.status === "admin";
+          } catch { /* The preview reports that the platform role could not be verified. */ }
         }
-        return json(inspectPermissions(repos.acl, deps.ownerId, key, subject, admin));
+        return json(inspectPermissions(repos.acl, deps.owners, key, who, admin));
       }
       const directory = validate(z.enum(["users", "chats"]), query.get("directory") ?? "users");
       const offset = validate(z.coerce.number().int().nonnegative(), query.get("offset") ?? 0);
-      return json({ directory, ...repos.acl.directory(directory, query.get("q") ?? "", limit(), offset), presets, grantableCapabilities: GRANTABLE_CAPABILITIES });
+      const page = directory === "users"
+        ? repos.acl.searchDirectory(query.get("q") ?? "", limit(), offset)
+        : repos.settings.searchChats(query.get("q") ?? "", limit(), offset);
+      return json({ directory, ...page, presets, grantableCapabilities: GRANTABLE_CAPABILITIES, roles: ROLE_SUBJECTS });
     }
-    const target = { scopeKey, subject: permissionSubject };
+    const target = { scopeKey, subject: permissionSubject, instanceId: instanceIdInput.optional() };
     if (id === "grant" && method === "PUT") {
       const input = await read(req, z.union([z.strictObject({ ...target, preset: z.enum(["viewer", "moderator", "automation", "admin"]) }),
         z.strictObject({ ...target, capabilities })]));
-      return json(repos.acl.setRule(input.scopeKey, input.subject, "preset" in input ? presets[input.preset] : input.capabilities, deps.ownerId));
+      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
+      return json(repos.acl.setRule(input.scopeKey, type, storedId, "preset" in input ? presets[input.preset] : input.capabilities, ADMIN_ACTOR));
     }
     if (id === "revoke" && method === "DELETE") {
       const input = await read(req, z.strictObject({ ...target, capabilities: capabilities.optional() }));
-      return json(repos.acl.revoke(input.scopeKey, typeof input.subject === "number" ? "user" : "role", String(input.subject), input.capabilities));
+      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
+      return json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
     }
   }
 
   if (resource === "acl" && !id && (method === "PUT" || method === "DELETE")) {
     const input = await read(req, z.object({
       scopeKey,
-      subject: z.union([z.int().positive(), z.enum(ROLE_SUBJECTS)]),
+      subject: permissionSubject,
+      instanceId: instanceIdInput.optional(),
       capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional(),
     }));
-    const type = typeof input.subject === "number" ? "user" : "role";
-    const subject = String(input.subject);
+    const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
     return method === "PUT"
-      ? json(repos.acl.grant(input.scopeKey, type, subject, validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities), deps.ownerId))
-      : json(repos.acl.revoke(input.scopeKey, type, subject, input.capabilities));
+      ? json(repos.acl.grant(input.scopeKey, type, storedId, validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities), ADMIN_ACTOR))
+      : json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
   }
 
   if (resource === "persona" && !id && method === "PUT") {
@@ -770,10 +853,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const input = await read(req, memoryPatch.partial().extend({
         fact: memoryPatch.shape.fact,
         scopeKey: scopeKey.optional(),
-        targetUserId: integer.positive().nullable().optional(),
+        targetUserId: platformIdInput.nullable().optional(),
       }));
       return json(repos.memories.save({
-        ...input, scopeKey: input.scopeKey ?? scope(), targetUserId: input.targetUserId ?? null, createdBy: deps.ownerId,
+        ...input, scopeKey: input.scopeKey ?? scope(), targetUserId: input.targetUserId ?? null, createdBy: ADMIN_ACTOR,
       }), { status: 201 });
     }
     if (id && (method === "PATCH" || method === "DELETE")) {
@@ -788,16 +871,16 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const summaries = available(repos.summaries);
     if (method === "DELETE") {
       if (!summaries.delete) throw new ApiError(503, "当前摘要服务不支持清空。");
-      const body = await read(req, z.object({ chatId: integer, threadId: integer.nonnegative().default(0) }));
-      if (!summaries.delete(body.chatId, body.threadId)) throw new ApiError(404, "找不到这条摘要。");
+      const body = await read(req, z.object({ scopeKey, threadId: threadIdInput.default("") }));
+      if (!summaries.delete(body.scopeKey, body.threadId)) throw new ApiError(404, "找不到这条摘要。");
       return json({ deleted: true });
     }
     if (!summaries.get || !summaries.upsert) throw new ApiError(503, "当前摘要服务仅支持查看。");
     const { updatedAt, ...body } = await read(req, z.object({
-      chatId: integer, threadId: integer.nonnegative(), summary: z.string().trim().min(1).max(32_000),
+      scopeKey, threadId: threadIdInput, summary: z.string().trim().min(1).max(32_000),
       updatedAt: integer.optional(),
     }));
-    const current = found(summaries.get(body.chatId, body.threadId));
+    const current = found(summaries.get(body.scopeKey, body.threadId));
     if (updatedAt !== undefined && updatedAt !== current.updatedAt) {
       throw new ApiError(409, "摘要已更新，请刷新页面后再编辑。");
     }
@@ -810,13 +893,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       playbookId: name,
       title: z.string().trim().min(1).max(40).optional(),
       cron: z.string().trim().min(1).max(100),
-      targetChatId: integer,
+      targetScopeKey: scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY),
       params: jsonObject,
     }));
     const def = found(deps.playbooks.get(input.playbookId), "找不到这个任务模板，或模板已停用。");
-    const chat = found(repos.settings.getChat(input.targetChatId), "机器人还不认识这个会话。");
-    const scope = scopeForChatType(chat.chatId, chat.chatType);
-    if (!scope) throw new ApiError(400, "不支持这种会话类型。");
+    const chat = found(repos.settings.getChat(input.targetScopeKey), "机器人还不认识这个会话。");
     try {
       if (inspectCron(input.cron, deps.timeZone ?? "UTC").minGapMs < MIN_CRON_GAP_MS) {
         throw new ApiError(400, `执行太频繁：两次执行至少间隔 ${Math.round(MIN_CRON_GAP_MS / 60_000)} 分钟。`);
@@ -835,7 +916,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ApiError(409, `启用中的任务已达上限 ${MAX_JOBS_TOTAL} 个。`);
     const job = create({
       title: input.title ?? def.title,
-      scopeKey: scope.key,
+      scopeKey: chat.scopeKey,
       jobKind: "playbook",
       playbookId: def.id,
       cronExpr: input.cron,
@@ -843,8 +924,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       instructionPrompt: "",
       allowedTools: [],
       params,
-      targetChatId: chat.chatId,
-      createdBy: deps.ownerId,
+      createdBy: ADMIN_ACTOR,
     });
     return json(jobView(deps, job), { status: 201 });
   }
@@ -856,7 +936,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const def = deps.playbooks.get(job.playbookId ?? "");
     if (!def) throw new ApiError(409, "任务模板已停用。");
     try {
-      const validated = validateTemplateParams(def, params, { isOwner: job.createdBy === deps.ownerId, vault: secrets });
+      const validated = validateTemplateParams(def, params, { isOwner: deps.owners.isOwner(job.channelInstanceId, job.createdBy), vault: secrets });
       const update = available(jobs.update?.bind(jobs));
       return json(jobView(deps, found(await update(id, { params: validated }))));
     } catch (err) {
@@ -892,7 +972,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (id === "consumers" && method === "GET") return json(secretConsumers(deps));
     if (!id && method === "POST") {
       const input = await read(req, secretWriteSchema);
-      if (!secrets.configured) throw new ApiError(503, "凭据保险箱尚未配置。");
+      if (!secrets.configured) throw new ApiError(503, "凭据保险箱不可用。");
       try {
         return json(secrets.set(input), { status: 201 });
       } catch (err) {

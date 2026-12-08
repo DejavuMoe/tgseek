@@ -1,4 +1,5 @@
 import { DEFAULT_WAKE_KEYWORDS } from "../../config";
+import { chatTypeForScope, parseScopeKey, scopeForChat, type ChatType } from "../../scope";
 import type { Db } from "../client";
 import { escapeLike } from "./acl";
 
@@ -10,10 +11,13 @@ export interface QuietHours {
 }
 
 export interface ChatConfig {
-  chatId: number;
-  chatType: string;
+  scopeKey: string;
+  instanceId: string;
+  platform: string;
+  chatId: string;
+  chatType: ChatType;
   title: string;
-  /** Public @username without the "@", as Telegram reports it; null for private groups/channels. */
+  /** Public handle without the "@", as the platform reports it; null when the chat has none. */
   username: string | null;
   /** False once the bot left or was removed, and for chats known only from a forward or lookup. */
   isMember: boolean;
@@ -24,6 +28,8 @@ export interface ChatConfig {
   randomReplyProb: number;
   randomCooldownSec: number;
   quietHours: QuietHours;
+  /** Per-chat persona override (opaque JSON object); null uses the base persona. */
+  personaOverride: Record<string, unknown> | null;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -36,53 +42,92 @@ export interface ChatConfigPatch {
   randomReplyProb?: number;
   randomCooldownSec?: number;
   quietHours?: QuietHours;
+  personaOverride?: Record<string, unknown> | null;
+}
+
+/** Identity of a conversation as a channel reports it. */
+export interface ChatIdentity {
+  instanceId: string;
+  platform: string;
+  chatId: string;
+  chatType: ChatType;
+  title: string;
+  /** `undefined` keeps the stored handle; `null` clears it. */
+  username?: string | null;
 }
 
 interface ChatConfigRow {
-  chat_id: number;
+  scope_key: string;
+  channel_instance_id: string;
+  platform: string;
+  chat_id: string;
   chat_type: string;
   title: string;
   username: string | null;
   is_member: number;
   session_uuid: string;
-  verify_enabled: number;
-  verify_timeout_sec: number;
-  wake_keywords_json: string;
-  random_reply_prob: number;
-  random_cooldown_sec: number;
+  verify_config_json: string;
+  persona_override_json: string | null;
+  wake_config_json: string;
   quiet_hours_json: string;
   last_message_at: number;
   updated_at: number;
 }
 
-const DEFAULT_QUIET_HOURS: QuietHours = { enabled: false, start: "01:00", end: "08:00" };
+interface VerifyConfig {
+  enabled: boolean;
+  timeoutSec: number;
+}
 
-function parseJson<T>(raw: string, fallback: T): T {
+interface WakeConfig {
+  keywords: string[];
+  randomReplyProb: number;
+  randomCooldownSec: number;
+}
+
+const DEFAULT_QUIET_HOURS: QuietHours = { enabled: false, start: "01:00", end: "08:00" };
+const DEFAULT_VERIFY: VerifyConfig = { enabled: true, timeoutSec: 120 };
+const DEFAULT_WAKE: WakeConfig = { keywords: [], randomReplyProb: 0, randomCooldownSec: 300 };
+
+function parseObject(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
   try {
-    return JSON.parse(raw) as T;
+    const v: unknown = JSON.parse(raw);
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
   } catch {
-    return fallback;
+    return {};
   }
 }
 
 function toChatConfig(row: ChatConfigRow): ChatConfig {
-  const keywords = parseJson<unknown>(row.wake_keywords_json, []);
+  const verify = parseObject(row.verify_config_json);
+  const wake = parseObject(row.wake_config_json);
+  const quiet = parseObject(row.quiet_hours_json) as Partial<QuietHours>;
+  const scopeType = parseScopeKey(row.scope_key)?.type;
   return {
+    scopeKey: row.scope_key,
+    instanceId: row.channel_instance_id,
+    platform: row.platform,
     chatId: row.chat_id,
-    chatType: row.chat_type,
+    chatType: scopeType ? chatTypeForScope(scopeType) : (row.chat_type as ChatType),
     title: row.title,
     username: row.username,
     isMember: row.is_member === 1,
     sessionUuid: row.session_uuid,
-    verifyEnabled: row.verify_enabled === 1,
-    verifyTimeoutSec: row.verify_timeout_sec,
-    wakeKeywords: Array.isArray(keywords) ? keywords.filter((k): k is string => typeof k === "string") : [],
-    randomReplyProb: row.random_reply_prob,
-    randomCooldownSec: row.random_cooldown_sec,
-    quietHours: { ...DEFAULT_QUIET_HOURS, ...parseJson<Partial<QuietHours>>(row.quiet_hours_json, {}) },
+    verifyEnabled: typeof verify.enabled === "boolean" ? verify.enabled : DEFAULT_VERIFY.enabled,
+    verifyTimeoutSec: typeof verify.timeoutSec === "number" ? verify.timeoutSec : DEFAULT_VERIFY.timeoutSec,
+    wakeKeywords: Array.isArray(wake.keywords) ? wake.keywords.filter((k): k is string => typeof k === "string") : [],
+    randomReplyProb: typeof wake.randomReplyProb === "number" ? wake.randomReplyProb : DEFAULT_WAKE.randomReplyProb,
+    randomCooldownSec: typeof wake.randomCooldownSec === "number" ? wake.randomCooldownSec : DEFAULT_WAKE.randomCooldownSec,
+    quietHours: { ...DEFAULT_QUIET_HOURS, ...quiet },
+    personaOverride: row.persona_override_json ? parseObject(row.persona_override_json) : null,
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
+}
+
+function initialWake(chatType: ChatType): string {
+  return JSON.stringify({ ...DEFAULT_WAKE, keywords: chatType === "group" ? [...DEFAULT_WAKE_KEYWORDS] : [] });
 }
 
 export class SettingsRepo {
@@ -114,40 +159,45 @@ export class SettingsRepo {
 
   /**
    * Creates the chat row on first sight (fresh session UUID; groups start with
-   * the default wake keywords) and keeps title/type current afterwards. Called
-   * for chats the bot is in, so it also marks the bot as a member. `username`
-   * undefined keeps the stored one; null clears it.
+   * the default wake keywords) and keeps title and handle current afterwards.
+   * Called for chats the bot is in, so it also marks the bot as a member.
    */
-  ensureChat(chatId: number, chatType: string, title: string, username?: string | null): ChatConfig {
-    const now = Date.now();
-    const isGroup = chatType === "group" || chatType === "supergroup";
-    const keep = username === undefined ? 1 : 0;
+  ensureChat(c: ChatIdentity): ChatConfig {
+    const scope = scopeForChat(c.instanceId, c.chatId, c.chatType);
+    const keep = c.username === undefined ? 1 : 0;
     this.db
       .query(
-        `INSERT INTO chat_configs (chat_id, chat_type, title, username, is_member, session_uuid, wake_keywords_json, updated_at)
-         VALUES ($chat_id, $chat_type, $title, $username, 1, $session_uuid, $wake_keywords_json, $now)
-         ON CONFLICT(chat_id) DO UPDATE SET
-           chat_type = excluded.chat_type,
+        `INSERT INTO chat_configs (scope_key, channel_instance_id, platform, chat_id, chat_type, title, username, is_member,
+           session_uuid, verify_config_json, wake_config_json, quiet_hours_json, updated_at)
+         VALUES ($scope_key, $instance_id, $platform, $chat_id, $chat_type, $title, $username, 1,
+           $session_uuid, $verify, $wake, $quiet, $now)
+         ON CONFLICT(scope_key) DO UPDATE SET
+           platform = excluded.platform,
            title = excluded.title,
            username = CASE WHEN $keep = 1 THEN chat_configs.username ELSE excluded.username END,
            is_member = 1,
            updated_at = excluded.updated_at
-         WHERE chat_configs.title IS NOT excluded.title OR chat_configs.chat_type IS NOT excluded.chat_type
+         WHERE chat_configs.title IS NOT excluded.title OR chat_configs.platform IS NOT excluded.platform
            OR chat_configs.is_member = 0
            OR ($keep = 0 AND chat_configs.username IS NOT excluded.username)`,
       )
       .run({
-        chat_id: chatId,
-        chat_type: chatType,
-        title,
-        username: username ?? null,
+        scope_key: scope.key,
+        instance_id: c.instanceId,
+        platform: c.platform,
+        chat_id: c.chatId,
+        chat_type: c.chatType,
+        title: c.title,
+        username: c.username ?? null,
         keep,
         session_uuid: Bun.randomUUIDv7(),
-        wake_keywords_json: JSON.stringify(isGroup ? DEFAULT_WAKE_KEYWORDS : []),
-        now,
+        verify: JSON.stringify(DEFAULT_VERIFY),
+        wake: initialWake(c.chatType),
+        quiet: JSON.stringify(DEFAULT_QUIET_HOURS),
+        now: Date.now(),
       });
-    const cfg = this.getChat(chatId);
-    if (!cfg) throw new Error(`chat_configs row for ${chatId} vanished`);
+    const cfg = this.getChat(scope.key);
+    if (!cfg) throw new Error(`chat_configs row for ${scope.key} vanished`);
     return cfg;
   }
 
@@ -157,20 +207,25 @@ export class SettingsRepo {
    * stored membership alone (new rows start as non-member); an empty title
    * never overwrites a known one.
    */
-  rememberChat(c: { chatId: number; chatType: string; title: string; username: string | null; isMember?: boolean }): ChatConfig {
-    const isGroup = c.chatType === "group" || c.chatType === "supergroup";
+  rememberChat(c: Omit<ChatIdentity, "username"> & { username: string | null; isMember?: boolean }): ChatConfig {
+    const scope = scopeForChat(c.instanceId, c.chatId, c.chatType);
     this.db
       .query(
-        `INSERT INTO chat_configs (chat_id, chat_type, title, username, is_member, session_uuid, wake_keywords_json, updated_at)
-         VALUES ($chat_id, $chat_type, $title, $username, $is_member, $session_uuid, $wake_keywords_json, $now)
-         ON CONFLICT(chat_id) DO UPDATE SET
-           chat_type = excluded.chat_type,
+        `INSERT INTO chat_configs (scope_key, channel_instance_id, platform, chat_id, chat_type, title, username, is_member,
+           session_uuid, verify_config_json, wake_config_json, quiet_hours_json, updated_at)
+         VALUES ($scope_key, $instance_id, $platform, $chat_id, $chat_type, $title, $username, $is_member,
+           $session_uuid, $verify, $wake, $quiet, $now)
+         ON CONFLICT(scope_key) DO UPDATE SET
+           platform = excluded.platform,
            title = CASE WHEN excluded.title = '' THEN chat_configs.title ELSE excluded.title END,
            username = excluded.username,
            is_member = CASE WHEN $known = 1 THEN excluded.is_member ELSE chat_configs.is_member END,
            updated_at = excluded.updated_at`,
       )
       .run({
+        scope_key: scope.key,
+        instance_id: c.instanceId,
+        platform: c.platform,
         chat_id: c.chatId,
         chat_type: c.chatType,
         title: c.title,
@@ -178,63 +233,81 @@ export class SettingsRepo {
         is_member: c.isMember ? 1 : 0,
         known: c.isMember === undefined ? 0 : 1,
         session_uuid: Bun.randomUUIDv7(),
-        wake_keywords_json: JSON.stringify(isGroup ? DEFAULT_WAKE_KEYWORDS : []),
+        verify: JSON.stringify(DEFAULT_VERIFY),
+        wake: initialWake(c.chatType),
+        quiet: JSON.stringify(DEFAULT_QUIET_HOURS),
         now: Date.now(),
       });
-    const cfg = this.getChat(c.chatId);
-    if (!cfg) throw new Error(`chat_configs row for ${c.chatId} vanished`);
+    const cfg = this.getChat(scope.key);
+    if (!cfg) throw new Error(`chat_configs row for ${scope.key} vanished`);
     return cfg;
   }
 
-  setMembership(chatId: number, isMember: boolean): void {
+  setMembership(scopeKey: string, isMember: boolean): void {
     this.db
-      .query("UPDATE chat_configs SET is_member = $m, updated_at = $now WHERE chat_id = $chat_id")
-      .run({ chat_id: chatId, m: isMember ? 1 : 0, now: Date.now() });
+      .query("UPDATE chat_configs SET is_member = $m, updated_at = $now WHERE scope_key = $scope_key")
+      .run({ scope_key: scopeKey, m: isMember ? 1 : 0, now: Date.now() });
   }
 
-  /** Case-insensitive lookup by public @username (with or without the "@"). */
-  findByUsername(username: string): ChatConfig | null {
+  /** Case-insensitive lookup by public handle (with or without the "@"), optionally within one instance. */
+  findByUsername(username: string, instanceId?: string): ChatConfig | null {
     const u = username.trim().replace(/^@+/, "");
     if (!u) return null;
     const row = this.db
-      .query<ChatConfigRow, { u: string }>(
-        "SELECT * FROM chat_configs WHERE username = $u COLLATE NOCASE ORDER BY is_member DESC, last_message_at DESC LIMIT 1",
+      .query<ChatConfigRow, { u: string; instance: string }>(
+        `SELECT * FROM chat_configs WHERE username = $u COLLATE NOCASE
+           AND ($instance = '' OR channel_instance_id = $instance)
+         ORDER BY is_member DESC, last_message_at DESC LIMIT 1`,
       )
-      .get({ u });
+      .get({ u, instance: instanceId ?? "" });
     return row ? toChatConfig(row) : null;
   }
 
   /**
-   * Chats whose title matches: exact (case-insensitive) matches if any,
-   * otherwise substring matches. Chats the bot is in come first.
+   * Group and channel rows whose title matches: exact (case-insensitive)
+   * matches if any, otherwise substring matches. Chats the bot is in come first.
    */
-  findByTitle(title: string, limit = 5): ChatConfig[] {
+  findByTitle(title: string, limit = 5, instanceId?: string): ChatConfig[] {
     const t = title.trim();
     if (!t) return [];
+    const instance = instanceId ?? "";
     const exact = this.db
-      .query<ChatConfigRow, { t: string; limit: number }>(
+      .query<ChatConfigRow, { t: string; limit: number; instance: string }>(
         `SELECT * FROM chat_configs WHERE title = $t COLLATE NOCASE AND chat_type != 'private'
+           AND ($instance = '' OR channel_instance_id = $instance)
          ORDER BY is_member DESC, last_message_at DESC LIMIT $limit`,
       )
-      .all({ t, limit });
+      .all({ t, limit, instance });
     if (exact.length) return exact.map(toChatConfig);
     return this.db
-      .query<ChatConfigRow, { p: string; limit: number }>(
+      .query<ChatConfigRow, { p: string; limit: number; instance: string }>(
         `SELECT * FROM chat_configs WHERE title LIKE $p ESCAPE '\\' AND chat_type != 'private'
+           AND ($instance = '' OR channel_instance_id = $instance)
          ORDER BY is_member DESC, last_message_at DESC LIMIT $limit`,
       )
-      .all({ p: `%${escapeLike(t)}%`, limit })
+      .all({ p: `%${escapeLike(t)}%`, limit, instance })
       .map(toChatConfig);
   }
 
-  getChat(chatId: number): ChatConfig | null {
+  getChat(scopeKey: string): ChatConfig | null {
     const row = this.db
-      .query<ChatConfigRow, { chat_id: number }>("SELECT * FROM chat_configs WHERE chat_id = $chat_id")
-      .get({ chat_id: chatId });
+      .query<ChatConfigRow, { scope_key: string }>("SELECT * FROM chat_configs WHERE scope_key = $scope_key")
+      .get({ scope_key: scopeKey });
     return row ? toChatConfig(row) : null;
   }
 
-  listChats(types?: string[]): ChatConfig[] {
+  /** The conversation with this platform chat id on one instance, whatever its type. */
+  findChat(instanceId: string, chatId: string): ChatConfig | null {
+    const row = this.db
+      .query<ChatConfigRow, { instance: string; chat_id: string }>(
+        `SELECT * FROM chat_configs WHERE channel_instance_id = $instance AND chat_id = $chat_id
+         ORDER BY is_member DESC, last_message_at DESC LIMIT 1`,
+      )
+      .get({ instance: instanceId, chat_id: chatId });
+    return row ? toChatConfig(row) : null;
+  }
+
+  listChats(types?: readonly ChatType[]): ChatConfig[] {
     const rows = this.db
       .query<ChatConfigRow, []>("SELECT * FROM chat_configs ORDER BY last_message_at DESC")
       .all();
@@ -242,40 +315,56 @@ export class SettingsRepo {
     return types ? all.filter((c) => types.includes(c.chatType)) : all;
   }
 
-  updateChatConfig(chatId: number, patch: ChatConfigPatch): ChatConfig | null {
-    const current = this.getChat(chatId);
+  /** Paged chat directory for the Web Admin Console: matches id, title or handle. */
+  searchChats(query: string, limit: number, offset: number): { items: ChatConfig[]; total: number } {
+    const pattern = `%${escapeLike(query.trim().replace(/^@+/, ""))}%`;
+    const where = " FROM chat_configs WHERE chat_id LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' OR username LIKE ?1 ESCAPE '\\'";
+    const total = this.db.query<{ n: number }, [string]>(`SELECT COUNT(*) AS n${where}`).get(pattern)?.n ?? 0;
+    const items = this.db
+      .query<ChatConfigRow, [string, number, number]>(`SELECT *${where} ORDER BY updated_at DESC, scope_key LIMIT ?2 OFFSET ?3`)
+      .all(pattern, limit, offset)
+      .map(toChatConfig);
+    return { items, total };
+  }
+
+  updateChatConfig(scopeKey: string, patch: ChatConfigPatch): ChatConfig | null {
+    const current = this.getChat(scopeKey);
     if (!current) return null;
     const next = { ...current, ...patch };
     this.db
       .query(
         `UPDATE chat_configs SET
-           verify_enabled = $verify_enabled,
-           verify_timeout_sec = $verify_timeout_sec,
-           wake_keywords_json = $wake_keywords_json,
-           random_reply_prob = $random_reply_prob,
-           random_cooldown_sec = $random_cooldown_sec,
-           quiet_hours_json = $quiet_hours_json,
+           verify_config_json = $verify,
+           wake_config_json = $wake,
+           quiet_hours_json = $quiet,
+           persona_override_json = $persona,
            updated_at = $now
-         WHERE chat_id = $chat_id`,
+         WHERE scope_key = $scope_key`,
       )
       .run({
-        chat_id: chatId,
-        verify_enabled: next.verifyEnabled ? 1 : 0,
-        verify_timeout_sec: next.verifyTimeoutSec,
-        wake_keywords_json: JSON.stringify(next.wakeKeywords),
-        random_reply_prob: next.randomReplyProb,
-        random_cooldown_sec: next.randomCooldownSec,
-        quiet_hours_json: JSON.stringify(next.quietHours),
+        scope_key: scopeKey,
+        verify: JSON.stringify({ enabled: next.verifyEnabled, timeoutSec: next.verifyTimeoutSec } satisfies VerifyConfig),
+        wake: JSON.stringify({
+          keywords: next.wakeKeywords,
+          randomReplyProb: next.randomReplyProb,
+          randomCooldownSec: next.randomCooldownSec,
+        } satisfies WakeConfig),
+        quiet: JSON.stringify(next.quietHours),
+        persona: next.personaOverride ? JSON.stringify(next.personaOverride) : null,
         now: Date.now(),
       });
-    return this.getChat(chatId);
+    return this.getChat(scopeKey);
   }
 
-  touchLastMessage(chatId: number, at: number): void {
+  touchLastMessage(scopeKey: string, at: number): void {
     this.db
       .query(
-        "UPDATE chat_configs SET last_message_at = $at WHERE chat_id = $chat_id AND last_message_at < $at",
+        "UPDATE chat_configs SET last_message_at = $at WHERE scope_key = $scope_key AND last_message_at < $at",
       )
-      .run({ chat_id: chatId, at });
+      .run({ scope_key: scopeKey, at });
+  }
+
+  deleteChat(scopeKey: string): boolean {
+    return this.db.query("DELETE FROM chat_configs WHERE scope_key = $scope_key").run({ scope_key: scopeKey }).changes > 0;
   }
 }

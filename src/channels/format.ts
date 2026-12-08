@@ -1,15 +1,8 @@
 /**
- * Converts tgseek's canonical Telegram HTML into the dialect of other
- * platforms and chunks it to their message length limits.
+ * Converts tgseek's canonical HTML subset into the dialect a channel asks
+ * for and chunks it to the channel's message length limit.
  */
-import {
-  extractWhaleStickers,
-  htmlToPlain,
-  prepareHtmlChunks,
-  sanitizeHtml,
-  splitPlain,
-  unescapeHtml,
-} from "../bot/format";
+import { htmlToPlain, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain, unescapeHtml } from "../format/html";
 import type { ChannelCapabilities } from "./types";
 
 interface Frame {
@@ -82,14 +75,14 @@ function finish(f: Frame): string {
 }
 
 /**
- * Renders tgseek's canonical Telegram HTML subset (`<b> <i> <u> <s> <code>
+ * Renders tgseek's canonical HTML subset (`<b> <i> <u> <s> <code>
  * <pre><code class="language-…"> <a href> <blockquote> <tg-spoiler>`) as
  * standard Markdown for Discord / Slack / Feishu / Matrix adapters. Input is
  * sanitized first, so unknown tags become text and nesting is always valid;
  * HTML entities are decoded exactly once. Time and emoji entities use their
  * fallback text, and spoilers use the `||…||` convention.
  */
-export function renderTelegramHtmlToMarkdown(html: string): string {
+export function renderHtmlToMarkdown(html: string): string {
   const clean = sanitizeHtml(html, { markdown: false });
   const stack: Frame[] = [{ tag: "#root", out: "" }];
   const top = () => stack[stack.length - 1] as Frame;
@@ -150,25 +143,27 @@ export function splitMarkdown(md: string, maxLength: number): string[] {
 }
 
 /**
- * Prepares tgseek's canonical HTML for a platform: Telegram HTML is
- * sanitized and split as before; Markdown platforms get a converted,
- * fence-safe split; plain platforms get tag-free text. Whale-sticker tags
- * never leak in any format. Empty input yields no chunks.
+ * Prepares tgseek's canonical HTML for a platform: HTML platforms get the
+ * sanitized subset, split with balanced tags; Markdown platforms get a
+ * converted, fence-safe split; plain platforms get tag-free text. Empty input
+ * yields no chunks.
  */
 export function formatOutboundChunks(
   html: string,
   format: ChannelCapabilities["richFormat"],
   maxLength: number,
+  /** `markdown: false` when `html` is already compiled HTML (no Markdown left to convert). */
+  opts: { markdown?: boolean } = {},
 ): string[] {
   if (!Number.isFinite(maxLength) || maxLength < 32) throw new Error(`maxLength too small: ${maxLength}`);
   switch (format) {
-    case "telegram-html":
-      return prepareHtmlChunks(html, maxLength);
+    case "html":
+      return opts.markdown === false ? splitHtml(sanitizeHtml(html, opts), maxLength) : prepareHtmlChunks(html, maxLength);
     case "markdown": {
-      const md = renderTelegramHtmlToMarkdown(sanitizeHtml(extractWhaleStickers(html).text));
+      const md = renderHtmlToMarkdown(sanitizeHtml(html, opts));
       return md ? splitMarkdown(md, maxLength) : [];
     }
     case "plain":
-      return splitPlain(htmlToPlain(sanitizeHtml(extractWhaleStickers(html).text)), maxLength);
+      return splitPlain(htmlToPlain(sanitizeHtml(html, opts)), maxLength);
   }
 }

@@ -9,7 +9,7 @@ export type { CoverageGap };
 
 /**
  * Everything one playbook stage may use (§12.3.3). Stages never see the
- * Telegram port, the database or the tool executor: collection goes through
+ * channel port, the database or the tool executor: collection goes through
  * the read-only HTTP connector, secrets through the vault's playbook
  * allowlist, and delivery/commit stay in `PlaybookRunner`.
  */
@@ -123,8 +123,8 @@ export interface PlaybookRunResult {
   status: "success" | "skipped" | "failed";
   summary: string;
   coverageGaps: CoverageGap[];
-  /** Telegram message ids of the delivered report (or failure notice). */
-  messageIds: number[];
+  /** Message ids of the delivered report (or failure notice). */
+  messageIds: string[];
   error?: string;
 }
 

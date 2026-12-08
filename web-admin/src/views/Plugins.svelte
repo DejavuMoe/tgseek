@@ -45,7 +45,7 @@
     disabled: { tone: "neutral", label: "未启用", dot: "off", title: "已停用，工具不会注册" },
   };
   const BLOCKED: Record<string, string> = {
-    dangerous_plugins_disabled: "危险插件默认禁止启用。确认风险后，在 .env 里设置 TGSEEK_ALLOW_DANGEROUS_PLUGINS=true 并重启服务，才能打开它。",
+    dangerous_plugins_disabled: "危险插件默认禁止启用。确认风险后，在“系统 → 运行设置”里允许危险插件并重启服务，才能打开它。",
   };
 
   let tab = $state<Tab>("installed");
@@ -245,7 +245,6 @@
 
   const corePlugins = $derived((plugins ?? []).filter((p) => p.kind !== "extension"));
   const extensions = $derived((plugins ?? []).filter((p) => p.kind === "extension"));
-  const telegram = $derived(plugins?.find((p) => p.id === "channel-telegram") ?? null);
   const nameOf = (id: string) => plugins?.find((p) => p.id === id)?.name ?? id;
   const jobsUsing = (templateIds: string[]) => jobs.filter((j) => j.playbookId !== null && templateIds.includes(j.playbookId));
   const isStandalone = (t: TemplateView) => t.source === "declarative" || (!t.pluginId && t.source !== "plugin");
@@ -290,14 +289,11 @@
   }
 
   async function togglePlugin(p: PluginView, enabled: boolean) {
-    if (p.id === "web-admin" && !enabled) return disableAdmin();
     if (!enabled) {
       const affected = jobsUsing(p.contributes?.playbooks ?? []).filter((j) => j.enabled);
       const body = affected.length
         ? affected.length + " 个任务会显示为“已阻塞”并停止调度。重新启用后自动恢复调度，历史记录和状态基线不受影响。"
-        : p.id === "channel-telegram"
-          ? "机器人会停止接收消息，也不再执行定时清理与心跳。"
-          : "插件注册的工具、任务模板和后台循环会被立即卸载。";
+        : "插件注册的通道、工具、任务模板和后台循环会被立即卸载。";
       if (!(await confirmAction({ title: "停用 " + p.name + "？", body, confirmLabel: "停用" }))) return;
     }
     pending[p.id] = true;
@@ -353,30 +349,6 @@
     load();
     if (store) loadStore();
   }
-
-  async function setTelegram(key: "polling" | "runner", value: boolean) {
-    if (!telegram) return;
-    const config = { polling: telegram.config?.polling !== false, runner: telegram.config?.runner !== false, [key]: value };
-    try {
-      replacePlugin(await api<PluginView>("plugins/channel-telegram/config", "PUT", { config }));
-      toast("已保存");
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
-  }
-
-  async function disableAdmin() {
-    const ok = await confirmAction({
-      title: "关闭管理后台？",
-      body: "这个页面会立即断开。之后要在 Telegram 里或重启服务才能重新开启。",
-      confirmLabel: "关闭管理后台", danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api("plugins/web-admin/toggle", "POST", { enabled: false, confirmSelfDisable: true });
-    } catch { /* connection drops by design */ }
-    toast("管理后台已关闭", "info");
-  }
 </script>
 
 <PageHeader title="插件与模板" description="从插件商店一键安装，或导入 JSON 清单。插件和模板保存在数据卷 /data 里，可以在运行中热启停、热重载，无需重新编译或重启容器。">
@@ -423,7 +395,7 @@
         {:else}
           <div class="card">
             <Empty icon="box" title="还没有安装扩展插件"
-              hint="核心只包含 Telegram 通道和管理后台。GitHub 安全巡检、JSON 接口监控、群笔记等功能都可以从插件商店一键安装，或者导入别人分享的 JSON 清单。安装后保存在数据卷里，升级镜像不会丢失。">
+              hint="核心不内置任何聊天平台。Telegram 等聊天通道、GitHub 安全巡检、JSON 接口监控、群笔记等功能都可以从插件商店一键安装，或者导入别人分享的 JSON 清单。安装后保存在数据卷里，升级镜像不会丢失。">
               {#snippet action()}
                 <div class="row empty-actions">
                   <button class="btn primary" type="button" onclick={() => openTab("store")}><Icon name="store" size={14} />前往插件商店安装</button>
@@ -435,20 +407,12 @@
         {/if}
       </Section>
 
-      <Section title="核心插件" description="机器人自身的运行部件，不能卸载。">
+      <Section title="内置插件" description="随核心一起编译的插件，不能卸载。">
         <div class="card settings">
           {#each corePlugins as p (p.id)}
             {@render pluginRow(p)}
-            {#if p.id === "channel-telegram"}
-              <Setting title="接收新消息" description="长轮询拉取新消息。关闭后机器人不再回应。" nested>
-                <Switch checked={p.config?.polling !== false} disabled={!p.enabled} label="接收新消息" onchange={(v) => setTelegram("polling", v)} />
-              </Setting>
-              <Setting title="定时清理与心跳" description="清理过期数据、写入心跳文件、执行周期维护。" nested>
-                <Switch checked={p.config?.runner !== false} disabled={!p.enabled} label="定时清理与心跳" onchange={(v) => setTelegram("runner", v)} />
-              </Setting>
-            {/if}
           {:else}
-            <Empty title="没有核心插件信息" />
+            <Empty title="没有内置插件" hint="管理后台、调度器和凭据保险箱是核心的一部分，始终运行。" />
           {/each}
         </div>
       </Section>
@@ -611,7 +575,7 @@
         </span>
       {/if}
     {/snippet}
-    {#if state === "active" && p.id !== "web-admin"}
+    {#if state === "active"}
       <button class="btn sm" type="button" disabled={reloading[p.id] || pending[p.id]} onclick={() => reloadPlugin(p)} title="不重启服务：卸载后用当前配置重新挂载">
         <span class:spin={reloading[p.id]}><Icon name="refresh" size={14} /></span>热重载
       </button>

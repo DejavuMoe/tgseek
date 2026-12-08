@@ -9,7 +9,7 @@ const Schema = z.discriminatedUnion("action", [
     name: SecretName,
     kind: z.string().trim().min(1),
     value: z.string().min(1),
-    allowedPlaybooks: z.array(z.string().min(1)),
+    allowedConsumers: z.array(z.string().min(1)).describe("允许使用该凭据的消费者，如 template:<模板id>、plugin:<插件id>、mcp:<服务id>、channel:<通道实例id>"),
   }),
   z.object({ action: z.literal("list") }),
   z.object({ action: z.literal("delete"), name: SecretName }),
@@ -29,8 +29,8 @@ export function createSecretManageTool(vault: SecretsVault) {
       try {
         switch (args.action) {
           case "set": {
-            const { name, kind, value, allowedPlaybooks } = args;
-            return vault.set({ name, kind, value, allowedPlaybooks });
+            const { name, kind, value, allowedConsumers } = args;
+            return vault.set({ name, kind, value, allowedConsumers });
           }
           case "list": return vault.list();
           case "delete": return { deleted: vault.delete(args.name) };

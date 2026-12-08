@@ -1,38 +1,47 @@
 /**
- * Platform-agnostic chat channel contracts. Telegram is the first (and today
- * the only wired) implementation; other platforms (Discord, Slack,
- * Feishu/Lark, Matrix, WeCom, …) plug in by implementing `ChannelAdapter`, so
- * the agent loop, RBAC and memory code never depend on a platform SDK.
+ * Platform-agnostic chat channel contracts. The core ships no platform of its
+ * own: every chat platform (Telegram, Discord, Slack, Feishu/Lark, Matrix, …)
+ * is a channel plugin that implements `ChannelAdapter`, so the agent loop,
+ * RBAC, memory and scheduler never depend on a platform SDK.
  *
- * Ids are strings everywhere: Telegram's numeric ids are stringified, other
- * platforms use their native ids (snowflakes, `U01ABC23`, `oc_…`). Scope keys
- * for a conversation come from `platformScopeKey()` in `src/scope.ts`.
+ * A *channel instance* is one configured connection (one bot account) of a
+ * platform; its id is the first segment of every scope key it produces
+ * (`<instanceId>:<chat|channel|dm>:<chatId>`).
+ *
+ * Ids are opaque strings everywhere and must match `isValidRawId()` in
+ * `src/scope.ts` (no `:` and no whitespace). One rule applies to direct
+ * messages: **the chat id of a `dm` conversation is the peer's user id**. A
+ * platform whose DM channels have ids of their own maps between the two inside
+ * its adapter. The core relies on this to recognise "the owner's DM".
  */
-import type { ConversationScopeType, PlatformId } from "../scope";
+import type { MessageKind, StoredAttachment } from "../db/repo/messages";
+import type { ChatType, PlatformId } from "../scope";
 
 export type { PlatformId } from "../scope";
 
 /** What a platform can render and do; callers degrade gracefully on `false`. */
 export interface ChannelCapabilities {
   /**
-   * Rich text dialect the platform renders. tgseek always produces its
-   * canonical Telegram HTML subset; `formatOutboundChunks()` converts it.
+   * Rich text dialect the port accepts in `send()`. tgseek always writes its
+   * canonical HTML subset (`src/format/html.ts`); the core converts it to
+   * Markdown or plain text for ports that ask for those.
    */
-  richFormat: "telegram-html" | "markdown" | "plain";
+  richFormat: "html" | "markdown" | "plain";
   /** Hard per-message length limit (characters) the chunker must respect. */
   maxMessageLength: number;
-  /** Sub-conversations inside a chat (Telegram forum topics, Discord/Slack threads). */
+  /** Sub-conversations inside a chat (forum topics, threads). */
   supportsThreads: boolean;
   supportsEdit: boolean;
   supportsDelete: boolean;
   supportsFiles: boolean;
   supportsTyping: boolean;
-  supportsStickers: boolean;
+  /** Buttons under a message that report back as `action` events. */
+  supportsButtons: boolean;
   /** Restrict / ban / delete-for-others style moderation actions. */
   supportsModeration: boolean;
 }
 
-/** The bot's own account on a platform. */
+/** The bot's own account on a channel instance. */
 export interface ChannelIdentity {
   platform: PlatformId;
   id: string;
@@ -40,26 +49,22 @@ export interface ChannelIdentity {
   username?: string;
 }
 
-/** A normalized incoming message, independent of the platform SDK's update shape. */
-export interface InboundMessage {
-  platform: PlatformId;
-  chatId: string;
-  chatType: ConversationScopeType;
-  chatTitle: string;
-  /** Forum topic / thread id inside the chat, when the platform has threads. */
-  threadId?: string;
-  messageId: string;
-  senderId: string;
-  senderName: string;
-  senderUsername?: string;
-  isBot: boolean;
-  /** Plain text (or a caption / media placeholder such as `[图片]`). */
+/** A button under a message: `data` comes back in an `action` event, `url` opens a link. */
+export interface MessageButton {
   text: string;
-  replyToMessageId?: string;
-  /** Epoch milliseconds. */
-  timestampMs: number;
-  /** The platform's original update, for adapter-specific handling only. */
-  raw?: unknown;
+  data?: string;
+  url?: string;
+}
+export type ButtonRows = MessageButton[][];
+
+/**
+ * One ready-to-send message: either in the dialect the port declared in
+ * `capabilities.richFormat`, or `plain` (every port accepts plain text; it is
+ * the fallback when the platform rejects rich markup).
+ */
+export interface OutboundMessage {
+  format: ChannelCapabilities["richFormat"];
+  text: string;
 }
 
 export interface OutboundOptions {
@@ -69,38 +74,229 @@ export interface OutboundOptions {
   threadId?: string;
   /** Send without a notification sound, where supported. */
   silent?: boolean;
-  disableLinkPreview?: boolean;
-  /** Store the sent text in the message archive so it appears in later context. Default true. */
-  record?: boolean;
+  buttons?: ButtonRows;
 }
 
 /**
- * Outbound gateway of one platform. Every method takes the platform's own
- * chat id; content is always tgseek's canonical Telegram HTML (rich) or plain
- * text, and the implementation converts and chunks it for its platform.
+ * Thrown by `send()` / `edit()` when the platform rejected the markup of a
+ * rich message. The core retries the same content as plain text.
+ */
+export class ChannelFormatError extends Error {
+  override name = "ChannelFormatError";
+}
+
+/** A member of a conversation as the platform reports it. */
+export interface ChannelMember {
+  id: string;
+  name: string;
+  username?: string;
+  isBot: boolean;
+  /** `left` covers "never joined"; `restricted` members are present but limited. */
+  status: "owner" | "admin" | "member" | "restricted" | "left" | "banned";
+  /** In a broadcast channel: whether this member may publish posts. Absent means unknown. */
+  canPost?: boolean;
+}
+
+/** A conversation as the platform reports it (lookup result). */
+export interface ChannelChatInfo {
+  chatId: string;
+  chatType: ChatType;
+  title: string;
+  username?: string;
+}
+
+/** Moderation actions; a port without them simply omits `moderation`. */
+export interface ChannelModeration {
+  /** Stops the member from posting, optionally until `untilMs` (epoch ms). */
+  mute(chatId: string, userId: string, untilMs?: number): Promise<void>;
+  /** Restores the default member permissions of the chat. */
+  unmute(chatId: string, userId: string): Promise<void>;
+  ban(chatId: string, userId: string, opts?: { untilMs?: number; revokeMessages?: boolean }): Promise<void>;
+  unban(chatId: string, userId: string): Promise<void>;
+  /** Removes a member who may join again later. */
+  kick(chatId: string, userId: string): Promise<void>;
+  /**
+   * Limits what every non-admin member may do (`all`: nothing may be posted;
+   * `links`: no link previews or media). Returns an opaque snapshot that
+   * `unlockChat` uses to restore the previous state.
+   */
+  lockChat?(chatId: string, mode: "all" | "links"): Promise<unknown>;
+  unlockChat?(chatId: string, snapshot: unknown): Promise<void>;
+  approveJoinRequest?(chatId: string, userId: string): Promise<void>;
+  declineJoinRequest?(chatId: string, userId: string): Promise<void>;
+}
+
+/** Read-only lookups; a port without them simply omits `directory`. */
+export interface ChannelDirectory {
+  /** By chat id or public handle; null when the platform does not know the chat. */
+  lookupChat?(query: string): Promise<ChannelChatInfo | null>;
+  getMember?(chatId: string, userId: string, signal?: AbortSignal): Promise<ChannelMember | null>;
+  listAdministrators?(chatId: string): Promise<ChannelMember[]>;
+}
+
+/**
+ * Outbound gateway of one channel instance. Every method takes the platform's
+ * own chat id. `send()` and `edit()` receive one message that is already
+ * sanitized, converted to the declared dialect and within the length limit.
  */
 export interface ChannelPort {
+  readonly instanceId: string;
   readonly platform: PlatformId;
   readonly capabilities: ChannelCapabilities;
   readonly identity: ChannelIdentity;
-  /** Sends rich text, split into as many messages as needed; returns their ids. */
-  sendRichText(chatId: string, html: string, opts?: OutboundOptions): Promise<string[]>;
-  sendPlainText(chatId: string, text: string, opts?: OutboundOptions): Promise<string[]>;
-  editRichText?(chatId: string, messageId: string, html: string): Promise<void>;
+  /** Sends one message and returns its id. */
+  send(chatId: string, message: OutboundMessage, opts?: OutboundOptions): Promise<string>;
+  edit?(chatId: string, messageId: string, message: OutboundMessage, opts?: { buttons?: ButtonRows }): Promise<void>;
   /** Resolves false when the message could not be deleted. */
   deleteMessage?(chatId: string, messageId: string): Promise<boolean>;
-  /** Uploads in-memory UTF-8 text as a file; returns the message id. */
-  sendDocument?(chatId: string, filename: string, contentUtf8: string, caption?: string, opts?: OutboundOptions): Promise<string>;
+  /** Uploads bytes as a file; returns the message id. */
+  sendDocument?(chatId: string, file: { name: string; bytes: Uint8Array }, caption?: string, opts?: OutboundOptions): Promise<string>;
   /** Best-effort "typing…" indicator; never throws. */
   sendTyping?(chatId: string, threadId?: string): Promise<void>;
+  /**
+   * Shows or updates an ephemeral streaming preview. Resolves false when the
+   * conversation does not support previews (the core then shows "typing…").
+   */
+  sendDraft?(chatId: string, draftId: number, message: OutboundMessage, opts?: { threadId?: string; signal?: AbortSignal }): Promise<boolean>;
+  /** Acknowledges a button press, optionally with a short notice to the user. */
+  answerAction?(actionId: string, text?: string, alert?: boolean): Promise<void>;
+  /** A link that opens the message in the platform's client; null when there is none. */
+  messageLink?(chat: ChannelChatInfo, messageId: string): string | null;
+  readonly moderation?: ChannelModeration;
+  readonly directory?: ChannelDirectory;
 }
 
-/** Lifecycle of one platform connection (polling, websocket gateway, webhook server, …). */
+/** An image attached to an incoming message, loaded into memory only when a turn needs it. */
+export interface InboundImage {
+  mime: string;
+  /** Size in bytes when the platform reports it. */
+  size?: number;
+  /** Downloads the bytes (never written to disk). */
+  load(signal?: AbortSignal): Promise<Uint8Array>;
+}
+
+export interface InboundSender {
+  id: string;
+  name: string;
+  username?: string;
+  isBot: boolean;
+  /**
+   * `user` (default) is a person or a bot account. `anonymous_admin` is an
+   * administrator posting as the chat itself; `chat` is a post made on behalf
+   * of a channel or another chat. For the last two `id` is not a user id.
+   */
+  kind?: "user" | "anonymous_admin" | "chat";
+}
+
+/** Where a forwarded message originally came from, as far as the platform tells. */
+export interface InboundForward {
+  kind: "channel" | "chat" | "user" | "hidden_user";
+  /** Source conversation (kind `channel` / `chat`). */
+  chatId?: string;
+  title?: string;
+  username?: string | null;
+  /** Source user (kind `user`). */
+  userId?: string;
+  isBot?: boolean;
+  /** Display name (kind `user` / `hidden_user`). */
+  name?: string;
+}
+
+/** The message another message replies to. */
+export interface InboundReplyTarget {
+  messageId: string;
+  /** Author of the replied message; absent when the platform does not say. */
+  sender?: InboundSender;
+  text?: string;
+  /** True when the replied message was sent by the bot account itself. */
+  fromSelf?: boolean;
+  forwardedFrom?: InboundForward;
+  images?: InboundImage[];
+}
+
+/** A normalized incoming message, independent of the platform SDK's update shape. */
+export interface InboundMessage {
+  instanceId: string;
+  platform: PlatformId;
+  chatId: string;
+  chatType: ChatType;
+  chatTitle: string;
+  chatUsername?: string | null;
+  /** Forum topic / thread id inside the chat, when the platform has threads. */
+  threadId?: string;
+  messageId: string;
+  sender: InboundSender;
+  kind: MessageKind;
+  /** Plain text (or a caption / media placeholder such as `[图片]`). */
+  text: string;
+  /** The message this one replies to, as far as the platform reports it. */
+  replyTo?: InboundReplyTarget;
+  forwardedFrom?: InboundForward;
+  /** True when the message @-mentions the bot account. */
+  mentionsSelf?: boolean;
+  /** True for an edit of a message that was delivered before. */
+  isEdit?: boolean;
+  images?: InboundImage[];
+  attachments?: StoredAttachment[];
+  /** Epoch milliseconds. */
+  timestampMs: number;
+  /** The platform's original update, for adapter-specific handling only. */
+  raw?: unknown;
+}
+
+/** Someone joined, left or asked to join; or the bot itself was added or removed. */
+export interface InboundMemberEvent {
+  instanceId: string;
+  platform: PlatformId;
+  chatId: string;
+  chatType: ChatType;
+  chatTitle: string;
+  chatUsername?: string | null;
+  /**
+   * `updated` is a change that is neither a join nor a leave (a promotion,
+   * a restriction): it only refreshes cached administrator lists.
+   */
+  kind: "joined" | "left" | "join_request" | "self_added" | "self_removed" | "updated";
+  user: InboundSender;
+  /** Who caused the change, when it was not the user themselves. */
+  actor?: InboundSender;
+  /** The join is an approved join request (already vetted by an admin or by tgseek). */
+  viaJoinRequest?: boolean;
+  /** The change touched an administrator of the chat. */
+  adminChanged?: boolean;
+  /** Epoch milliseconds. */
+  timestampMs: number;
+}
+
+/** A press of a message button. */
+export interface InboundAction {
+  instanceId: string;
+  platform: PlatformId;
+  chatId: string;
+  chatType: ChatType;
+  /** Id to pass to `ChannelPort.answerAction`. */
+  actionId: string;
+  /** The `data` of the pressed button. */
+  data: string;
+  messageId?: string;
+  user: InboundSender;
+  timestampMs: number;
+}
+
+export type InboundEvent =
+  | { type: "message"; message: InboundMessage }
+  | { type: "member"; event: InboundMemberEvent }
+  | { type: "action"; action: InboundAction };
+
+export type InboundSink = (event: InboundEvent) => void | Promise<void>;
+
+/** Lifecycle of one channel instance (polling, websocket gateway, webhook server, …). */
 export interface ChannelAdapter {
+  readonly instanceId: string;
   readonly platform: PlatformId;
   readonly port: ChannelPort;
   isRunning(): boolean;
-  /** Connects and starts delivering normalized messages to `onMessage`. */
-  start(onMessage: (msg: InboundMessage) => void | Promise<void>): Promise<void>;
+  /** Connects and starts delivering normalized events to `sink`. */
+  start(sink: InboundSink): Promise<void>;
   stop(): Promise<void>;
 }

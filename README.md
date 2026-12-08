@@ -2,13 +2,15 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A security-first Telegram group AI assistant and 24/7 automation bot: AI-generated join verification, natural-language moderation, scoped permissions (RBAC), tiered memory, group/channel digests, scheduled jobs, read-only Secrets Vault & deterministic Playbooks, and an optional embedded Web Admin Console — compiled into a single binary running inside a shell-less Distroless container.
+A security-first group AI assistant and 24/7 automation bot: AI-generated join verification, natural-language moderation, scoped permissions (RBAC), tiered memory, group/channel digests, scheduled jobs, read-only Secrets Vault & deterministic Playbooks, and an embedded Web Admin Console where everything is configured.
 
-- **Runtime**: TypeScript + Bun (`bun build --compile` single binary) + `bun:sqlite` (WAL)
-- **Container**: `ghcr.io/dejavumoe/tgseek` (`linux/amd64` + `linux/arm64`), cross-compiled in the builder stage and shipped on `gcr.io/distroless/cc-debian13:nonroot` (UID `65532`, no shell)
+- **Runtime**: TypeScript + Bun (`bun build --target=bun` bundle) + `bun:sqlite` (WAL)
+- **Container**: `ghcr.io/dejavumoe/tgseek` (`linux/amd64` + `linux/arm64`) on `debian:13-slim`, running as the non-root user `tgseek` (`10001:10001`) with a read-only root filesystem and no capabilities
 - **Toolchain**: Managed by pnpm and pinned in `mise.toml` via [mise](https://mise.jdx.dev/) (shared across local dev, CI, and Docker builds)
 - **LLM Gateway**: First-class [OpenCode Go](https://opencode.ai/docs/go/) support plus any OpenAI (Chat Completions / Responses), Anthropic, or Gemini compatible provider — hot-swappable at runtime with built-in provider presets and multimodal vision
-- **Runtime Dependencies**: Strictly 5 pure JS/TS packages (`grammy`, `@grammyjs/auto-retry`, `zod`, `croner`, `cordis`) — no ORM, no native `.node` addons
+- **Runtime Dependencies**: Strictly 3 pure JS/TS packages (`zod`, `croner`, `cordis`) — no ORM, no native `.node` addons
+
+> **v0.4.0 is in development.** It is a clean break from v0.3.x: configuration moved from `.env` into the Web Admin Console, the database starts from a fresh schema, and the core no longer contains any platform code. The core starts with no channel and no model provider; chat platforms (Telegram first) connect as channel plugins, which arrive in a later v0.4.0 milestone. Sections below that describe chat features apply once a channel is connected. For a working Telegram bot today, use [v0.3.3](https://github.com/DejavuMoe/tgseek/releases/tag/v0.3.3).
 
 See the [Documentation Hub](docs/README.md), [Engineering Specification](docs/spec.md), and [Roadmap & Progress](docs/roadmap.md). For AI coding agents, start with [AGENTS.md](AGENTS.md).
 
@@ -28,7 +30,7 @@ See the [Documentation Hub](docs/README.md), [Engineering Specification](docs/sp
 | **Owner Cross-Chat Dispatch** | Privacy isolation restricts non-owners only. The owner can create/edit jobs for other groups/channels, look up chats, or reference messages forwarded to DM from any group — public groups receive only a brief confirmation without leaking other chats' content. |
 | **Free Fallback Chain** | Scans enabled providers at startup and daily for tool-capable free models, probes them, and keeps an ordered backup chain (up to 3). Automatically fails over on quota exhaustion or upstream errors and notifies the owner via DM. Training-data models are ranked last and can be disabled. |
 | **Silent Archiving & Context** | Archives group messages and channel posts (with media placeholders) for batch moderation and digests. Messages include compact timestamps and 2-hour gap dividers; Telegram Forum Topics keep isolated context per topic. |
-| **Rate Limiting & Stickers** | Sliding-window rate limits (default 20 triggers/min per group, 8/min per user; owner exempt). Syncs the `deepseek_whale_girl` sticker pack with per-group 60s cooldown and owner-annotated semantics. |
+| **Rate Limiting** | Sliding-window rate limits (default 20 triggers/min per group, 8/min per user; owner exempt). |
 
 ### Digests, Web Fetch & Channels (Phase 2)
 
@@ -59,10 +61,10 @@ Job guardrails: non-owners are limited to 5 jobs in scopes where they hold `task
 
 | Capability | Description |
 | --- | --- |
-| **Cordis Plugin Microkernel** | Built-in plugins (`channel-telegram`, `playbooks-builtin`, `web-admin`) run inside a `cordis` kernel compiled into the single binary, with safe runtime start/stop and LIFO cleanup of timers and listeners. |
+| **Cordis Plugin Microkernel** | Plugins run inside a `cordis` kernel with safe runtime start/stop and LIFO cleanup of timers and listeners. The core holds no platform code: a chat platform is a channel plugin behind `ChannelPort`. |
 | **Rich Formatting & Vision** | Zero-dependency Markdown → Telegram HTML compiler with CJK-width adaptive tables (auto-folds >20 rows with an in-memory `.md` attachment), `<tg-time>` local timestamps, `<tg-emoji>`, private-chat streaming drafts, RBAC-verified action buttons, and 4-protocol multimodal image understanding (up to 8 Telegram and web images per turn, 4 MB each, in memory). |
-| **Secrets Vault & Read-Only Playbooks** | `SECRET_ENCRYPTION_KEY` lives only in `.env` (never written to `/data`). Secrets are encrypted with AES-256-GCM + AAD and are strictly write-only. Built-in protocol-level read-only connectors (`GET`/`HEAD` & GraphQL `query` only) power two-phase atomic Playbooks, exposed as task templates (ask the bot "what templates are there?" or create a job from the Web Admin): `github-security-watch` (full-pagination star delta table, permanent exclusions, explicit coverage gaps, 4-state Dependabot triage) and `http-json-watch`. |
-| **Embedded Web Admin Console** | Zero-CDN Svelte 5 management console compiled into the binary and **off by default**. Binds to `127.0.0.1:8787` by default (non-loopback requires `ADMIN_WEB_TRUST_PROXY_BIND=true`), protected by constant-time token/password auth, `HttpOnly + SameSite=Strict` cookies, CSRF checks, strict CSP, and 5-failure/15m IP lockout. Includes 6 monochrome light/dark sections: Status, Models (slots + multi-model catalog & overrides), Chats & Memory (global/chat memory with auto-consolidation badges, L1 summary edit/clear, persona, ACL), Automation (scheduled jobs with scheduled/paused/blocked status, dry-run preview, and in-place template parameter editing), Plugins & Templates (Cordis plugins with hot on/off, config editing even while off, live contributions, and creating jobs from the registered templates), and System (write-only Secrets Vault). |
+| **Secrets Vault & Read-Only Playbooks** | The master key is generated on first start in `<DATA_DIR>/.secret_key` (mode `0600`); the vault, TOTP secrets and session signing each use their own HKDF-SHA256 subkey. Secrets are encrypted with AES-256-GCM + AAD, are strictly write-only, and are released only to the consumers they name (`channel:<id>`, `plugin:<id>`, `mcp:<id>`, `template:<id>`, `tool:<name>`). Built-in protocol-level read-only connectors (`GET`/`HEAD` & GraphQL `query` only) power two-phase atomic Playbooks, exposed as task templates (ask the bot "what templates are there?" or create a job from the Web Admin): `github-security-watch` (full-pagination star delta table, permanent exclusions, explicit coverage gaps, 4-state Dependabot triage) and `http-json-watch`. |
+| **Embedded Web Admin Console** | Zero-CDN Svelte 5 management console, **always on**: it is where the service is configured. First start prints a one-time `ADMIN_AUTH_TOKEN`; until a username and password are set, every other request answers `403 ADMIN_SETUP_REQUIRED`. Sign-in is username + password with optional TOTP (pure TypeScript, RFC 6238) and one-time recovery codes, protected by `HttpOnly + SameSite=Strict` cookies, CSRF checks, strict CSP, and 5-failure/15m IP lockout. Includes 6 monochrome light/dark sections: Status, Models (slots + multi-model catalog & overrides), Chats & Memory (global/chat memory with auto-consolidation badges, L1 summary edit/clear, persona, ACL), Automation (scheduled jobs with scheduled/paused/blocked status, dry-run preview, and in-place template parameter editing), Plugins & Templates (Cordis plugins with hot on/off, config editing even while off, live contributions, and creating jobs from the registered templates), and System (write-only Secrets Vault). |
 | **Plugin SDK** | Add your own tools, task templates, background loops and per-chat storage as extension plugins compiled into the binary. Plugins import only `@tgseek/sdk`, start disabled, and follow the same permission checks, chat isolation, read-only network access and write-only credentials as built-in code. Turn them on and configure them in Web Admin → System. See [docs/plugin-sdk.md](docs/plugin-sdk.md). |
 
 ---
@@ -75,64 +77,72 @@ Authorization never relies on prompt wording — it is enforced in code at three
 2. **Tool Pruning**: The model only sees tools the caller is authorized to use.
 3. **Executor Re-Verification**: Every tool call re-checks permissions against trusted context; `chat_id` and `scope_key` are injected by the executor (model-supplied overrides are stripped); moderation tools cannot target the owner, the bot itself, or group admins.
 
-`system` capability is hardcoded exclusively to `OWNER_TG_ID`. Sensitive `sys_*` tools (keys, providers, cross-chat inspection) are restricted to the owner's DM; non-sensitive `sys_persona_update` and owner global memory work in both groups and DMs.
+`system` capability belongs only to owners: identities paired per channel instance with a one-time code issued in the Web Admin Console. It is never stored as a grantable permission. Sensitive `sys_*` tools (keys, providers, cross-chat inspection) are restricted to the owner's DM; non-sensitive `sys_persona_update` and owner global memory work in both groups and DMs.
 
 ### Server Privacy Guard
 
-- **Outbound Proxy (`WEB_PROXY`)**: Route web fetches, RSS/web pushes, and read-only Playbook connectors through `socks5h://`, `socks5://`, or `http(s)://` (e.g., the commented [warpsocks](https://github.com/DejavuMoe/warpsocks) service in `compose.yaml`). Fails closed — if the proxy is unreachable, requests fail rather than falling back to direct egress. Telegram Bot API and LLM calls never use `WEB_PROXY`.
-- **Direct-Access Gate**: Without `WEB_PROXY`, only the owner can trigger direct outbound web fetches (`WEB_DIRECT_ACCESS=owner`).
-- **Outbound Redaction**: The server's public IPv4/IPv6 (IPv6 by `/64`), local interface addresses, and `SENSITIVE_VALUES` are redacted before leaving any chat other than the owner's DM (including obfuscated variants like `1[.]2[.]3[.]4`). Bot tokens, API keys, and vault secrets are redacted everywhere.
+- **Outbound Proxy (runtime setting)**: Route web fetches, RSS/web pushes, and read-only Playbook connectors through `socks5h://`, `socks5://`, or `http(s)://` (e.g., the commented [warpsocks](https://github.com/DejavuMoe/warpsocks) service in `compose.yaml`). Fails closed — if the proxy is unreachable, requests fail rather than falling back to direct egress. Channel platform APIs and LLM calls never use the web proxy.
+- **Direct-Access Gate**: Without a web proxy, only an owner can trigger direct outbound web fetches by default (runtime setting: `owner` / `all` / `none`).
+- **Outbound Redaction**: The server's public IPv4/IPv6 (IPv6 by `/64`), local interface addresses, and the sensitive values listed in the runtime settings are redacted before leaving any chat other than the owner's DM (including obfuscated variants like `1[.]2[.]3[.]4`). Bot tokens, API keys, and vault secrets are redacted everywhere.
 
 ---
 
 ## Quick Start
 
-### 1. Prepare the Telegram Bot
+### 1. Launch (Docker Compose)
 
-In [@BotFather](https://t.me/BotFather):
-
-- Create a bot and copy the Bot Token.
-- Disable **Group Privacy** (`Bot Settings → Group Privacy → Turn off`) so the bot can read normal group messages.
-- Add the bot to your group as an admin with **Delete messages**, **Ban users** (required for mute/curfew), and **Invite users** (required for join-request approval).
-- For channel digests or publishing, add the bot to the channel as an admin with **Post messages**.
-
-### 2. Configure & Launch (Docker Compose)
-
-No need to clone the repository:
+No need to clone the repository, and nothing to fill in before the first start:
 
 ```bash
 mkdir tgseek && cd tgseek
 curl -fsSLO https://raw.githubusercontent.com/DejavuMoe/tgseek/master/compose.yaml
 curl -fsSL -o .env https://raw.githubusercontent.com/DejavuMoe/tgseek/master/.env.example
-# Edit .env: set TG_BOT_TOKEN, OWNER_TG_ID, OPENCODE_GO_API_KEY, OPENCODE_GO_DEFAULT_MODEL
-mkdir -p ./data && sudo chown 65532:65532 ./data
-TGSEEK_VERSION=v0.3.3 docker compose up -d
-docker compose logs -f
+mkdir -p ./data && sudo chown 10001:10001 ./data
+docker compose up -d
+docker compose logs tgseek
 ```
 
-`OPENCODE_GO_API_KEY` / `LLM_API_KEY` and the default model only seed the database on first boot. All subsequent provider and slot changes happen live in the owner's DM (or Web Admin) without rebuilding.
+The service starts with no channel and no model provider. The Web Admin Console is always on and is published on `127.0.0.1:8787` by default.
 
-Without Docker, download `tgseek-vX.Y.Z-linux-{x64,arm64}.tar.gz` (plus `SHA256SUMS`) from [Releases](https://github.com/DejavuMoe/tgseek/releases) and run `DATA_DIR=./data ./tgseek` next to your `.env`.
+### 2. Finish the Admin Setup
 
-### 3. Talk to the Bot
+The first start prints a one-time token to the container log:
 
-DM the bot as the owner (only the owner has DM access by default):
+```text
+  ADMIN_AUTH_TOKEN: <token>
+```
+
+Open `http://127.0.0.1:8787` (or your reverse proxy), sign in with the token, then choose a username and password. An authenticator app (TOTP) with recovery codes is optional and can be turned on later.
+
+- The token is printed **once**. Restarts never print it again, and it stops working when the setup is finished.
+- Until the setup is finished, the console answers every other request with `403 ADMIN_SETUP_REQUIRED`.
+- Lost the token or locked out? Run `docker compose exec tgseek bun run /app/dist/index.js --reset-admin`. It prints a new token, signs every session out and asks for the setup again. Channels, secrets and chat data are kept.
+
+The first start also creates the master key file `./data/.secret_key` (mode `0600`). It encrypts stored secrets, so **back it up together with the database**: without it, encrypted data cannot be read and the service refuses to start rather than create a new key.
+
+### 3. Configure in the Console
+
+Add a model provider and assign the model slots, review the runtime settings (rate limits, web proxy, log level), and pair an owner once a channel is connected. Model providers and slots can also be managed in the owner's direct chat:
 
 - *"Test opencode-go's kimi-k3 and list available models"*
 - *"Switch the chat slot to opencode-go `<model-id>`"* (runs a two-step probe before switching)
 - *"Show system status and 7-day token usage"*
 - *"Add provider deepseek with key sk-…"*
-- *"Grant chat and mod to group admins in chat:-100123456"*
+- *"Grant chat and mod to the group admins of MyGroup"*
 - *"Send yesterday's digest of @mychannel every day at 22:00 to MyGroup"*
 
 ---
 
 ## Upgrading
 
+**From v0.3.x to v0.4.0 there is no upgrade path.** v0.4.0 does not read v0.3.x `.env` settings or databases: keep your old `./data` as a backup and start from an empty directory owned by `10001:10001`.
+
+Between v0.4.x releases:
+
 ```bash
 cp -a ./data ./data.bak-$(date +%Y%m%d)
-TGSEEK_VERSION=v0.3.3 docker compose pull
-TGSEEK_VERSION=v0.3.3 docker compose up -d
+docker compose pull
+docker compose up -d
 docker compose logs tgseek | grep '"database ready"'
 ```
 
@@ -142,38 +152,21 @@ SQLite migrations run automatically at startup and are strictly additive. If the
 
 ## Environment Variables
 
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `TG_BOT_TOKEN` | Yes | — | Bot token from BotFather |
-| `OWNER_TG_ID` | Yes | — | Immutable numeric Telegram ID of the owner |
-| `OPENCODE_GO_API_KEY` | First boot¹ | — | Seed provider API key |
-| `OPENCODE_GO_DEFAULT_MODEL` | First boot¹ | — | Initial model for all 4 slots (`chat`/`guard`/`digest`/`planner`) |
-| `OPENCODE_GO_PROTOCOL` | No | `openai` | `openai` / `openai-responses` / `anthropic` / `gemini` |
-| `OPENCODE_GO_BASE_URL` | No | Official endpoint | Override seed provider base URL |
-| `LLM_PRESET` | No | — | Cold-start preset: `opencode-go`, `openai`, `openai-responses`, `anthropic`, `gemini`, `openrouter`, `deepseek`, `xai`, `groq`, `ollama` |
-| `LLM_API_KEY` / `LLM_DEFAULT_MODEL` | First boot¹ | — | Generic seed API key and model (takes precedence over `OPENCODE_GO_*`) |
-| `LLM_PROVIDER_ID` / `LLM_PROTOCOL` / `LLM_BASE_URL` | No | From preset | Override seed provider id, protocol, or base URL |
-| `RATE_LIMIT_CHAT_PER_MIN` | No | `20` | Max triggers per group per minute (owner exempt; `0` disables) |
-| `RATE_LIMIT_USER_PER_MIN` | No | `8` | Max triggers per user per minute across groups (owner exempt; `0` disables) |
-| `TG_API_ROOT` | No | `https://api.telegram.org` | Self-hosted Bot API Server URL |
-| `DATA_DIR` | No | `/data` | Directory storing `bot.sqlite` and `.heartbeat` |
-| `TZ` | No | `Asia/Shanghai` | IANA timezone for quiet hours, scheduled jobs, and daily maintenance |
-| `LOG_LEVEL` | No | `info` | `debug` / `info` / `warn` / `error` (JSON lines, secrets redacted) |
-| `WEB_PROXY` | No | — | Outbound proxy for web fetches & playbooks: `socks5h://` (recommended), `socks5://`, `http(s)://` |
-| `WEB_DIRECT_ACCESS` | No | `owner` | Who can trigger direct web fetches when no proxy is set: `owner` / `all` / `none` |
-| `SENSITIVE_VALUES` | No | — | Comma-separated extra values (IPs, domains, hostnames; ≥4 chars) hidden outside owner DM |
-| `DETECT_PUBLIC_IP` | No | `true` | Auto-detect and redact server public IPv4/IPv6 at startup and every 6 hours |
-| `SECRET_ENCRYPTION_KEY` | No | — | Master encryption key for the Secrets Vault (kept in `.env` only, never written to `/data`) |
-| `ADMIN_WEB_ENABLED` | No | `false` | Enable the embedded Web Admin Console |
-| `ADMIN_WEB_BIND` / `ADMIN_WEB_PORT` | No | `127.0.0.1` / `8787` | Web Admin bind address & port (in Docker, bind `0.0.0.0` with `ADMIN_WEB_TRUST_PROXY_BIND=true` and publish only `127.0.0.1:8787:8787`) |
-| `ADMIN_WEB_TRUST_PROXY_BIND` | No | `false` | Explicit acknowledgement when binding non-loopback behind a reverse proxy or host loopback port mapping |
-| `ADMIN_AUTH_TOKEN` / `ADMIN_PASSWORD_HASH` | If Web Admin enabled | — | Static bearer/login token or `Bun.password.hash` for Web Admin login |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TZ` | `Asia/Shanghai` | IANA timezone for quiet hours, scheduled jobs, and daily maintenance |
+| `ADMIN_WEB_BIND` | `0.0.0.0` | Address the Web Admin Console listens on |
+| `ADMIN_WEB_PORT` | `8787` | Port the Web Admin Console listens on |
+| `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a reverse proxy or a host-loopback port mapping. With `false`, a non-loopback `ADMIN_WEB_BIND` stops the start |
+| `DATA_DIR` | `/data` | Where `tgseek.sqlite` and `.secret_key` live (set by the image; change it only outside Docker) |
 
-¹ Required only when the database has no providers yet. For `ollama`, use a container-reachable base URL rather than `localhost`.
+These are the only variables the service reads. `TGSEEK_VERSION` in `.env.example` is used by `compose.yaml` to pick the image tag. Everything else (model providers, rate limits, web proxy, direct web access, sensitive values, log level, secrets) is configured in the Web Admin Console and stored in the database. Variables from v0.3.x such as `TG_BOT_TOKEN`, `OWNER_TG_ID`, `LLM_*`, `WEB_PROXY`, `SECRET_ENCRYPTION_KEY` and `ADMIN_AUTH_TOKEN` are ignored.
+
+The console is reachable by anyone who can reach its port. Keep it on host loopback (the `compose.yaml` default) or behind a TLS-terminating reverse proxy.
 
 ### Using the `warpsocks` Proxy
 
-Uncomment the `warpsocks` service (and `depends_on`) in `compose.yaml`, run `mkdir -p ./warpsocks`, add `WEB_PROXY=socks5h://warpsocks:1080` to `.env`, and run `docker compose up -d`. Initial WARP registration takes a few seconds (transient `web proxy not reachable yet` logs are normal) before `web proxy ready` (`"warp":"on"`) appears.
+Uncomment the `warpsocks` service (and `depends_on`) in `compose.yaml`, run `mkdir -p ./warpsocks` and `docker compose up -d`, then set the web proxy to `socks5h://warpsocks:1080` in the Web Admin Console and restart tgseek. Initial WARP registration takes a few seconds (transient `web proxy not reachable yet` logs are normal) before `web proxy ready` (`"warp":"on"`) appears. With a proxy configured, web fetches and read-only connectors never fall back to a direct connection.
 
 ---
 
@@ -183,8 +176,8 @@ Git tags, GitHub Releases, container tags, and `tgseek --version` all share `vX.
 
 | Tag | Meaning |
 | --- | --- |
-| `v0.3.3` | Immutable release tag (recommended for production) |
-| `v0.3` | Latest patch on that minor line |
+| `vX.Y.Z` | Immutable release tag (recommended for production) |
+| `vX.Y` | Latest patch on that minor line |
 | `latest` | Latest stable release |
 | `edge` | Latest build from `master` (unreleased) |
 | `sha-<commit>` | Exact commit build |
@@ -193,9 +186,10 @@ Git tags, GitHub Releases, container tags, and `tgseek --version` all share `vX.
 
 ## Operations
 
-- **Backup & Migration**: All state lives in `./data/bot.sqlite`. Copy `./data` to back up or migrate.
-- **Graceful Shutdown**: Runs as PID 1 and handles `SIGTERM`/`SIGINT` (stops polling, waits up to 10s for in-flight turns, checkpoints WAL, closes SQLite).
-- **Healthcheck**: `HEALTHCHECK` runs `/app/tgseek --healthcheck` against `/data/.heartbeat` (refreshed only while polling is active).
+- **Backup & Migration**: All state lives in `./data`: the database `tgseek.sqlite` and the master key file `.secret_key`. Copy the whole directory to back up or migrate; the database is unreadable without its key file.
+- **Graceful Shutdown**: Runs as PID 1 and handles `SIGTERM`/`SIGINT` (stops channels, waits up to 10s for in-flight turns, checkpoints WAL, closes SQLite).
+- **Healthcheck**: `HEALTHCHECK` runs `bun run /app/dist/index.js --healthcheck`, which probes `http://127.0.0.1:<ADMIN_WEB_PORT>/api/healthz`. The endpoint needs no sign-in and returns `{ ok, version, setupRequired }`.
+- **Admin Reset**: `--reset-admin` prints a new one-time token, signs every session out and forces the setup again; other data is kept.
 - **Retention**: Messages are retained for 30 days (cleaned daily after 04:00); task runs for 90 days; long-term memories and scheduled jobs are retained permanently.
 - **Acceptance Testing**: Follow [docs/manual-test.md](docs/manual-test.md) after deploying to a VPS.
 
@@ -210,9 +204,9 @@ mise trust && mise install
 pnpm install
 pnpm run typecheck
 pnpm test                         # bun test
-DATA_DIR=./data pnpm run dev      # requires .env
-pnpm run build                    # compile single binary -> ./dist/tgseek
-pnpm run smoke                    # Linux + Docker: end-to-end Distroless smoke test
+DATA_DIR=./data pnpm run dev      # no .env needed; prints the setup token on first start
+pnpm run build                    # Bun bundle -> ./dist/index.js
+pnpm run smoke                    # Linux + Docker: end-to-end container smoke test
 ```
 
 To cut a release: set `version` in `package.json`, turn `[Unreleased]` in both changelogs into `## [vX.Y.Z] - date` (Added / Changed / Fixed / Configuration Changes / Upgrade Notes), run `pnpm run release:check`, commit, and push the `vX.Y.Z` tag. **Configuration Changes** must cover `compose.yaml` and `.env.example`: "No changes", or every changed line in a `diff` block. The tag build runs the same check against the previous tag and stops before publishing if it fails.
@@ -229,6 +223,4 @@ See [AGENTS.md](AGENTS.md) for engineering invariants, [docs/spec.md](docs/spec.
 
 ### Optional MCP tools
 
-Configure a Streamable HTTP MCP server in Web Admin. New servers start disabled and default to the owner's DM and `system` capability. The Vault grants access to an authentication credential only through the matching `mcp:<id>` consumer. Grant write access individually and enable `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true` for destructive tools, which remain restricted to the owner's DM.
-
-To add the Python and Bash sidecar, enable the commented service and network sections in `compose.yaml`. Provide `SANDBOX_AUTH_TOKEN` in the shell running Compose, store the same token in the Vault, and configure `http://tgseek-sandbox:8788/mcp` with private-network access enabled. The sidecar requires a Linux kernel with Landlock ABI 3 or newer and runs scripts without network access. `bash_exec` also requires an explicit write opt-in.
+Configure a Streamable HTTP MCP server in Web Admin. New servers start disabled and default to the owner's DM and `system` capability. The Vault grants access to an authentication credential only through the matching `mcp:<id>` consumer. Grant write access individually and turn on "allow dangerous plugins" in the runtime settings for destructive tools, which remain restricted to the owner's DM.

@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { Context } from "cordis";
-import { Bot } from "grammy";
-import type { Message, Update } from "grammy/types";
 import { z } from "zod";
 import { decideWake, runConversationTurn, TurnScheduler } from "../src/agent/conversation";
 import { ChannelRegistry } from "../src/channels/registry";
@@ -19,14 +17,7 @@ import {
   useTool,
   type AnyPluginDefinition,
 } from "../src/kernel";
-import {
-  BUILTIN_PLUGINS,
-  channelTelegram,
-  createPluginManager,
-  pipelineSlot,
-  toInboundMessage,
-  type TelegramRuntime,
-} from "../src/plugins";
+import { BUILTIN_PLUGINS, createPluginManager } from "../src/plugins";
 import { PlaybookRegistry } from "../src/playbooks";
 import { ToolExecutor, type AnyToolSpec } from "../src/tools/executor";
 import { TaskTracker } from "../src/util/tasks";
@@ -48,8 +39,9 @@ function toolSpec(name: string): AnyToolSpec {
 
 function fakeAdapter(platform = "fake"): ChannelAdapter {
   let running = false;
-  const port = { platform } as unknown as ChannelPort;
+  const port = { instanceId: platform, platform } as unknown as ChannelPort;
   return {
+    instanceId: platform,
     platform,
     port,
     isRunning: () => running,
@@ -424,140 +416,6 @@ describe("ChannelRegistry under plugins", () => {
   });
 });
 
-describe("channel-telegram plugin", () => {
-  function telegramKernel() {
-    const repos = freshRepos();
-    const { port, fake } = makePort(repos);
-    const bot = new Bot("123:test", {
-      botInfo: {
-        id: BOT.id,
-        is_bot: true,
-        first_name: BOT.name,
-        username: BOT.username,
-        can_join_groups: true,
-        can_read_all_group_messages: true,
-        supports_inline_queries: false,
-        can_connect_to_business: false,
-        has_main_web_app: false,
-      } as never,
-    });
-    const tools = new ToolExecutor([], silentLog);
-    const channels = new ChannelRegistry();
-    const tasks = new TaskTracker();
-    const config = { ownerId: OWNER_ID, timeZone: "Asia/Shanghai", dataDir: ".", rateLimit: { chatPerMin: 0, userPerMin: 0 } } as AppConfig;
-    const ctx = createKernel(
-      { repos, appConfig: config, tools, channels, tasks, log: silentLog, llm: new FakeLlm(() => ({ text: "hi" })) as never },
-      silentLog,
-    );
-    const auth = { capabilitiesFor: async () => new Set(), isOwner: () => false };
-    const runtime: TelegramRuntime = {
-      bot,
-      port,
-      identity: BOT,
-      auth: auth as never,
-      admins: {} as never,
-      verification: {} as never,
-      pool: {} as never,
-      stickers: {} as never,
-      services: {} as never,
-      shutdown: new AbortController().signal,
-    };
-    ctx.provide("telegram", runtime);
-    return { ctx, bot, channels, repos, fake };
-  }
-
-  test("an empty provider manifest boots the Telegram pipeline with zero templates", async () => {
-    const { ctx, bot, channels, repos } = telegramKernel();
-    using _db = repos.db;
-    const playbooks = new PlaybookRegistry();
-    ctx.provide("playbooks", playbooks);
-    const manager = createPluginManager(ctx, silentLog);
-    try {
-      await manager.startDefaults({ "channel-telegram": { polling: false, runner: false } });
-      expect(manager.status()).toMatchObject([{ id: "channel-telegram", active: true }, { id: "web-admin", active: false }]);
-      expect(pipelineSlot(bot).current).not.toBeNull();
-      expect(channels.has("telegram")).toBe(true);
-      expect(playbooks.list()).toEqual([]);
-    } finally {
-      await manager.disposeAll();
-    }
-  });
-
-  test("is a built-in plugin, on by default, mounted after the playbooks", () => {
-    expect(BUILTIN_PLUGINS.map((p) => [p.id, p.defaultEnabled])).toEqual([
-      ["channel-telegram", true],
-      ["web-admin", false],
-    ]);
-    expect(channelTelegram.configSchema.parse({})).toEqual({ polling: true, runner: true });
-  });
-
-  test("mounts the update pipeline and the Telegram adapter, and removes both on disable", async () => {
-    const { ctx, bot, channels, repos } = telegramKernel();
-    const manager = createPluginManager(ctx, silentLog);
-    const inbound: string[] = [];
-    await manager.enable("channel-telegram", { polling: false, runner: false });
-    expect(manager.status().find((p) => p.id === "channel-telegram")).toMatchObject({ id: "channel-telegram", name: "Telegram", enabled: true, active: true });
-    const adapter = channels.get("telegram");
-    expect(adapter?.port.identity).toMatchObject({ platform: "telegram", id: String(BOT.id), username: BOT.username });
-    expect(adapter?.isRunning()).toBe(false);
-    expect(pipelineSlot(bot).current).not.toBeNull();
-
-    // Feed one group message through the bot: the recorder (inside the pipeline) stores it.
-    (adapter as unknown as { listener?: (m: unknown) => void }).listener = (m) => inbound.push((m as { text: string }).text);
-    const date = Math.floor(Date.now() / 1000);
-    const update = (id: number, text: string) =>
-      ({
-        update_id: id,
-        message: { message_id: id, date, chat: { id: -100777, type: "supergroup", title: "G" }, from: { id: 5, is_bot: false, first_name: "U" }, text },
-      }) as Update;
-    await bot.handleUpdate(update(1, "first"));
-    expect(repos.messages.recent(-100777, 10).map((m) => m.content)).toEqual(["first"]);
-    await tick(1);
-    expect(inbound).toEqual(["first"]);
-
-    await manager.disable("channel-telegram");
-    expect(channels.has("telegram")).toBe(false);
-    expect(pipelineSlot(bot).current).toBeNull();
-    await bot.handleUpdate(update(2, "second"));
-    expect(repos.messages.recent(-100777, 10).map((m) => m.content)).toEqual(["first"]);
-
-    // Re-enabling reuses the one permanent dispatcher (no duplicate middleware).
-    await manager.enable("channel-telegram", { polling: false, runner: false });
-    await bot.handleUpdate(update(3, "third"));
-    expect(repos.messages.recent(-100777, 10).map((m) => m.content)).toEqual(["first", "third"]);
-    await manager.disposeAll();
-  });
-
-  test("toInboundMessage normalizes a Telegram message", () => {
-    const m = {
-      message_id: 7,
-      date: 1_700_000_000,
-      chat: { id: -1001, type: "supergroup", title: "Group", is_forum: true },
-      from: { id: 42, is_bot: false, first_name: "Ann", username: "ann" },
-      is_topic_message: true,
-      message_thread_id: 3,
-      reply_to_message: { message_id: 6 },
-      text: "hello",
-    } as unknown as Message;
-    expect(toInboundMessage(m)).toMatchObject({
-      platform: "telegram",
-      chatId: "-1001",
-      chatType: "chat",
-      chatTitle: "Group",
-      threadId: "3",
-      messageId: "7",
-      senderId: "42",
-      senderUsername: "ann",
-      isBot: false,
-      text: "hello",
-      replyToMessageId: "6",
-      timestampMs: 1_700_000_000_000,
-    });
-    const dm = toInboundMessage({ message_id: 1, date: 1, chat: { id: 9, type: "private", first_name: "Bo" }, from: { id: 9, is_bot: false, first_name: "Bo" }, text: "x" } as Message);
-    expect(dm).toMatchObject({ chatType: "dm", chatTitle: "Bo" });
-  });
-});
-
 describe("conversation core", () => {
   test("turns of one scope run strictly in order, one at a time", async () => {
     const scheduler = new TurnScheduler({ tasks: new TaskTracker(), maxConcurrent: 4, maxQueuedPerScope: 10 });
@@ -632,18 +490,18 @@ describe("conversation core", () => {
   });
 
   test("admit charges the rate limiter when one is configured", () => {
-    const calls: Array<[number, number | null]> = [];
+    const calls: Array<[string, string | null]> = [];
     const limited = new TurnScheduler({
       tasks: new TaskTracker(),
       rateLimiter: { check: (c, u) => (calls.push([c, u]), { allowed: calls.length < 2, retryAfterMs: calls.length < 2 ? 0 : 500 }) },
     });
-    expect(limited.admit(1, 2)).toEqual({ allowed: true, retryAfterMs: 0 });
-    expect(limited.admit(1, null)).toEqual({ allowed: false, retryAfterMs: 500 });
+    expect(limited.admit("main:chat:1", "main:2")).toEqual({ allowed: true, retryAfterMs: 0 });
+    expect(limited.admit("main:chat:1", null)).toEqual({ allowed: false, retryAfterMs: 500 });
     expect(calls).toEqual([
-      [1, 2],
-      [1, null],
+      ["main:chat:1", "main:2"],
+      ["main:chat:1", null],
     ]);
-    expect(new TurnScheduler({ tasks: new TaskTracker() }).admit(1, 2).allowed).toBe(true);
+    expect(new TurnScheduler({ tasks: new TaskTracker() }).admit("main:chat:1", "main:2").allowed).toBe(true);
   });
 
   test("decideWake is platform-agnostic", () => {
@@ -660,11 +518,10 @@ describe("conversation core", () => {
     expect(decideWake(base, null, opts)).toBeNull();
   });
 
-  test("runConversationTurn strips sticker tags and reports tool-only turns", async () => {
-    const llm = new FakeLlm(() => ({ text: '好的 <whale-sticker id="s3"/>' }));
+  test("runConversationTurn returns the reply and reports tool-only turns", async () => {
+    const llm = new FakeLlm(() => ({ text: " 好的 " }));
     const out = await runConversationTurn({ llm, log: silentLog }, { sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
     expect(out.reply).toBe("好的");
-    expect(out.stickerIds).toEqual(["s3"]);
     expect(out.result.llmCalls).toBe(1);
     expect(llm.calls[0]?.slot).toBe("chat");
 

@@ -14,7 +14,7 @@
   import PurgeChatDrawer from "./memory/PurgeChatDrawer.svelte";
   import SummaryPanel from "./memory/SummaryPanel.svelte";
 
-  type Selection = { kind: "global" } | { kind: "persona" } | { kind: "chat"; chatId: number };
+  type Selection = { kind: "global" } | { kind: "persona" } | { kind: "chat"; scopeKey: string };
   type Tab = "memory" | "summary" | "acl";
 
   let chats = $state<Chat[]>([]);
@@ -42,9 +42,9 @@
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
     if (!q) return chats;
-    return chats.filter((c) => c.title.toLowerCase().includes(q) || String(c.chatId).includes(q) || (c.username ?? "").toLowerCase().includes(q));
+    return chats.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q));
   });
-  const chat = $derived(selection.kind === "chat" ? chats.find((c) => c.chatId === (selection as { chatId: number }).chatId) ?? null : null);
+  const chat = $derived(selection.kind === "chat" ? chats.find((c) => c.scopeKey === (selection as { scopeKey: string }).scopeKey) ?? null : null);
   const chatRules = $derived(chat ? acl.filter((r) => r.scopeKey === chat.scopeKey) : []);
 
   function select(next: Selection) {
@@ -84,8 +84,8 @@
       <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder="名称、ID 或 @用户名" bind:value={query} /></div>
     </div>
     <div class="rail-list">
-      {#each filtered as c (c.chatId)}
-        <button class="rail-item" type="button" aria-current={selection.kind === "chat" && chat?.chatId === c.chatId} onclick={() => select({ kind: "chat", chatId: c.chatId })} title={c.title}>
+      {#each filtered as c (c.scopeKey)}
+        <button class="rail-item" type="button" aria-current={selection.kind === "chat" && chat?.scopeKey === c.scopeKey} onclick={() => select({ kind: "chat", scopeKey: c.scopeKey })} title={c.title + " · " + c.scopeKey}>
           <Icon name={chatIcon(c.chatType)} />
           <span class="truncate grow">{c.title || c.chatId}</span>
           <span class="meta">{c.isMember ? chatKind(c.chatType) : "已离开"}</span>
@@ -115,7 +115,7 @@
           <h2 class="truncate">{chat.title || chat.chatId}</h2>
           <span class="cell-sub">
             <Badge>{chatKind(chat.chatType)}</Badge>
-            <span class="mono">{chat.chatId}</span>
+            <span class="mono">{chat.scopeKey}</span>
             {#if chat.username}<span class="mono">@{chat.username}</span>{/if}
             {#if chat.lastMessageAt}<span>最近消息 {relative(chat.lastMessageAt)}</span>{/if}
             {#if !chat.isMember}<Badge tone="warn">机器人已不在这个会话</Badge>{/if}
@@ -138,15 +138,11 @@
         { value: "acl", label: "权限", count: chatRules.length },
       ]} />
       <div class="workspace-body">
-        {#if !chat.scopeKey}
-          <p class="fg-3">这种会话类型没有独立记忆。</p>
-        {:else}
-          {#key chat.chatId + tab + revision}
-            {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} />
-            {:else if tab === "summary"}<SummaryPanel chatId={chat.chatId} />
-            {:else}<AclPanel scopeKey={chat.scopeKey} rules={chatRules} />{/if}
-          {/key}
-        {/if}
+        {#key chat.scopeKey + tab + revision}
+          {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} />
+          {:else if tab === "summary"}<SummaryPanel scopeKey={chat.scopeKey} />
+          {:else}<AclPanel scopeKey={chat.scopeKey} rules={chatRules} />{/if}
+        {/key}
       </div>
     {/if}
   </section>

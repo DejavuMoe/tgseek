@@ -1,7 +1,7 @@
 /**
- * Background work bookkeeping. grammY's built-in long polling handles updates
- * one at a time, so slow work (LLM turns, verification API calls) is spawned
- * here instead of being awaited in middleware, and graceful shutdown waits for
+ * Background work bookkeeping. A channel adapter delivers events one at a
+ * time, so slow work (LLM turns, verification calls) is spawned here instead
+ * of being awaited by the inbound pipeline, and graceful shutdown waits for
  * whatever is still in flight.
  */
 export class TaskTracker {

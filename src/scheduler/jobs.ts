@@ -1,6 +1,7 @@
 import { Cron } from "croner";
-import { escapeHtml } from "../bot/format";
-import type { TelegramActionPort } from "../bot/action-port";
+import type { OwnerDirectory } from "../auth";
+import type { ActionPort } from "../channels/action-port";
+import { escapeHtml } from "../format/html";
 import { PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import type { Repos } from "../db/repo";
 import type { JobPatch, NewJob, ScheduledJob } from "../db/repo/jobs";
@@ -33,10 +34,11 @@ export interface JobSchedulerDeps {
   repos: Repos;
   playbooks?: PlaybookRegistry;
   runner: Pick<JobRunner, "run">;
-  port: Pick<TelegramActionPort, "sendHtml">;
+  port: Pick<ActionPort, "sendHtml">;
+  /** Owners are told when a job pauses itself. */
+  owners: Pick<OwnerDirectory, "dmScopes">;
   tasks: TaskTracker;
   timeZone: string;
-  ownerId: number;
   shutdown: AbortSignal;
   log: Logger;
   now?: () => number;
@@ -88,7 +90,7 @@ export class JobScheduler implements JobControl {
   async update(id: string, patch: JobPatch): Promise<ScheduledJob | null> {
     const before = this.deps.repos.jobs.get(id);
     if (!before) return null;
-    const moved = patch.targetChatId !== undefined && patch.targetChatId !== before.targetChatId;
+    const moved = patch.scopeKey !== undefined && patch.scopeKey !== before.scopeKey;
     // A curfew that moves or changes its window first lifts the lock it holds.
     if (before.jobKind === "mod_curfew" && (moved || patch.params !== undefined)) {
       this.unschedule(id);
@@ -253,14 +255,13 @@ export class JobScheduler implements JobControl {
 
   private async autoPause(job: ScheduledJob, reason: string): Promise<void> {
     await this.setEnabled(job.id, false);
-    try {
-      await this.deps.port.sendHtml(
-        this.deps.ownerId,
-        `⚠️ 定时任务「${escapeHtml(job.title || job.jobKind)}」已自动暂停\n<code>${escapeHtml(job.id)}</code>\n原因：${escapeHtml(reason)}`,
-        { record: false },
-      );
-    } catch (err) {
-      this.deps.log.warn("could not notify owner about a paused job", { jobId: job.id, err });
+    const html = `⚠️ 定时任务「${escapeHtml(job.title || job.jobKind)}」已自动暂停\n<code>${escapeHtml(job.id)}</code>\n原因：${escapeHtml(reason)}`;
+    for (const owner of this.deps.owners.dmScopes(job.channelInstanceId)) {
+      try {
+        await this.deps.port.sendHtml(owner.key, html, { record: false });
+      } catch (err) {
+        this.deps.log.warn("could not notify owner about a paused job", { jobId: job.id, err });
+      }
     }
   }
 

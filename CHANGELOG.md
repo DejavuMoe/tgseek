@@ -6,15 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Zero-configuration start.** The service boots with no channel and no model provider, and the Web Admin Console is always on. Everything that used to be an environment variable is configured in the console.
+- **Master key file.** The first start creates `<DATA_DIR>/.secret_key` (32 random bytes as hex, mode `0600`, written atomically). The vault, TOTP secrets and session signing each use their own HKDF-SHA256 subkey. Later starts tighten loose permissions and warn. If encrypted data exists and the key file is missing, damaged or belongs to another install, the service refuses to start instead of creating a new key.
+- **First-boot admin setup.** The first start prints a one-time `ADMIN_AUTH_TOKEN` banner (never again on restart). Signing in with it opens a setup-only session: every route except `/api/healthz`, `/api/auth/me`, `/api/auth/logout`, `/api/auth/totp/init` and `/api/auth/complete-setup` answers `403 ADMIN_SETUP_REQUIRED` until a username and password are set.
+- **Username + password sign-in with optional TOTP.** A dependency-free RFC 6238 implementation with replay protection and eight one-time recovery codes; `POST /api/auth/password`, `/api/auth/totp/enable` and `/api/auth/totp/disable` manage the account afterwards.
+- **`--reset-admin`.** Prints a new one-time token, signs every session out and forces the setup again. Channels, secrets and chat data are kept.
+- **`GET /api/healthz`.** Unauthenticated liveness endpoint returning `{ ok, version, setupRequired }`; `--healthcheck` and the image `HEALTHCHECK` probe it.
+- **Owner pairing.** Owners are bound per channel instance with a one-time pairing code issued in the console (10-minute lifetime, throttled per sender) instead of an `OWNER_TG_ID` variable.
+- **Runtime settings in the console.** Rate limits, web proxy, direct web access, sensitive values, public IP detection, log level and the dangerous-plugin switch. Rate limits, log level and sensitive values apply at once; proxy, direct access, public IP detection and the dangerous-plugin switch apply after a restart.
+- A real-process boot test (`test/boot.test.ts`) and a rewritten container smoke test covering the first boot, key file, forced setup, restart and `--reset-admin`.
+
 ### Changed
 
 - The container image is now `debian:13-slim` (multi-arch `linux/amd64` and `linux/arm64`) running the Bun runtime bundle (`bun run /app/dist/index.js`) instead of a compiled single binary in distroless. It ships `bun`/`bunx`, `node`/`npx` and `uv`/`uvx` so stdio MCP servers work out of the box, and runs as the non-root user `tgseek` (`uid`/`gid` `10001`).
 - `pnpm run build` produces a Bun bundle in `./dist` (`bun build --target=bun`) instead of a compiled executable.
 - The Web Admin Console port is published on `127.0.0.1:8787` by default in `compose.yaml`.
+- **Environment.** The service reads only `TZ` (default `Asia/Shanghai`), `ADMIN_WEB_BIND` (`0.0.0.0`), `ADMIN_WEB_PORT` (`8787`), `ADMIN_WEB_TRUST_PROXY_BIND` (`true`) and the internal `DATA_DIR` (`/data`). All other variables are ignored.
+- **Database.** A fresh schema `v1` in `<DATA_DIR>/tgseek.sqlite` replaces `bot.sqlite` (schema `v11`). Ids are TEXT, conversations are keyed by `scope_key` (`<instanceId>:<chat|channel|dm>:<chatId>` or `global`), and one user id means nothing on another channel instance.
+- **Platform-agnostic core.** Conversation handling, moderation, verification, digests, jobs and tools talk to `ChannelPort` through the core `ActionPort`; a chat platform is a channel plugin. Runtime dependencies are down to `zod`, `croner` and `cordis`.
+- **Secrets.** Vault secrets are released to named consumers (`channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>`, `tool:<name>`); the wildcard covers templates only.
+- The join-verification question pool no longer calls the model while no guard model is configured; it serves local questions and starts using the model as soon as one is set.
 
 ### Removed
 
 - The optional `tgseek-sandbox` MCP sidecar (`sandbox/`), its Compose service and its `sandbox` network.
+- The built-in Telegram adapter (`src/bot/`, the `channel-telegram` plugin) and the `grammy` / `@grammyjs/auto-retry` dependencies. Telegram returns as a channel plugin in a later v0.4.0 milestone; until then no chat platform is available.
+- All v0.3.x environment variables: `TG_BOT_TOKEN`, `OWNER_TG_ID`, `TG_API_ROOT`, `LLM_*`, `OPENCODE_GO_*`, `RATE_LIMIT_*`, `LOG_LEVEL`, `WEB_PROXY`, `WEB_DIRECT_ACCESS`, `SENSITIVE_VALUES`, `DETECT_PUBLIC_IP`, `SECRET_ENCRYPTION_KEY`, `ADMIN_WEB_ENABLED`, `ADMIN_AUTH_TOKEN`, `ADMIN_PASSWORD_HASH`.
+- The `/data/.heartbeat` file, the sticker pack feature, and the Telegram mock upstream used by the old smoke test.
+
+### Fixed
+
+- A failed model call in a direct chat now tells the person so. The failure notice was suppressed whenever a streaming preview had been started.
 
 ### Configuration Changes
 
@@ -107,11 +131,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 -# networks:
 -#   sandbox:
 -#     internal: true
+-  # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set WEB_PROXY=socks5h://warpsocks:1080)
++  # Optional: Cloudflare WARP SOCKS5 proxy for outbound web fetches (set the web proxy to socks5h://warpsocks:1080 in the Web Admin Console)
 ```
 
 ### Upgrade Notes
 
 - v0.4.0 does not migrate v0.3.x configuration or databases. Start from a fresh `./data` directory owned by `10001:10001` (`sudo chown -R 10001:10001 ./data`).
+- Read the one-time `ADMIN_AUTH_TOKEN` from the first start's log (`docker compose logs tgseek`) and finish the admin setup in the console. If you miss it, run `docker compose exec tgseek bun run /app/dist/index.js --reset-admin`.
+- Back up `./data/.secret_key` together with `./data/tgseek.sqlite`. The database cannot be read without its key file.
+- Remove v0.3.x variables from `.env`; they are ignored. Model providers, rate limits and the web proxy are set in the console.
 
 ## [v0.3.3] - 2026-12-08
 

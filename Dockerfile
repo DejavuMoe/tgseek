@@ -86,7 +86,7 @@ USER tgseek:tgseek
 VOLUME ["/data"]
 EXPOSE 8787
 
-# The process checks its own heartbeat file.
+# Probes the Web Admin Console liveness endpoint (http://127.0.0.1:<ADMIN_WEB_PORT>/api/healthz).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["bun", "run", "/app/dist/index.js", "--healthcheck"]
 

@@ -14,9 +14,9 @@ export interface Overview {
   version: string; revision: string;
   uptimeSec: number;
   memory: { rss: number; heapUsed: number; heapTotal: number };
-  polling: boolean | null;
-  heartbeatAt: number | null;
-  counts: { chats: number; messages: number; memories: number; jobs: number; providers: number };
+  /** Connection state of every channel instance; null when the runtime does not report it. */
+  channels: ChannelsHealth | null;
+  counts: { chats: number; messages: number; memories: number; jobs: number; providers: number; channels: number; owners: number };
   usage24h: UsageSummary; usage7d: UsageSummary; usage30d: UsageSummary;
   usageTrend: TrendPoint[];
   usageTrendHourly?: TrendPoint[];
@@ -48,13 +48,58 @@ export interface Preset {
   requiresApiKey: boolean; defaultVision: boolean; note: string;
 }
 
+/** What the session endpoints (`auth/me`, `auth/login`, `auth/complete-setup`) answer. */
+export interface AuthState {
+  authenticated: boolean;
+  /** `setup_only`: signed in with the one-time token, the admin account does not exist yet. */
+  scope?: "setup_only" | "admin";
+  csrfToken?: string;
+  setupRequired?: boolean;
+  username?: string;
+  totpEnabled?: boolean;
+  recoveryCodesLeft?: number;
+  /** Shown once, right after an authenticator was enabled. */
+  recoveryCodes?: string[];
+}
+
+export interface ChannelHealth { instanceId: string; platform: string; running: boolean; lastError?: string; lastInboundAt?: number }
+export interface ChannelsHealth { ok: boolean; running: number; total: number; channels: ChannelHealth[] }
+/** One configured connection (one bot account) of a chat platform. */
+export interface ChannelInstance {
+  id: string; pluginId: string; platform: string; name: string; enabled: boolean;
+  config: Record<string, unknown>; proxyMode: string; updatedAt: number;
+  health: ChannelHealth | null;
+}
+/** A platform account that owns this installation on one channel instance. */
+export interface OwnerIdentity {
+  channelInstanceId: string; platform: string; platformUserId: string; displayName: string;
+  verifiedVia: string; createdAt: number;
+}
+export interface RuntimeSettingsValues {
+  logLevel: "debug" | "info" | "warn" | "error";
+  rateLimitChatPerMin: number; rateLimitUserPerMin: number;
+  /** The password part is masked by the server. */
+  webProxy: string | null;
+  webDirectAccess: "owner" | "all" | "none";
+  sensitiveValues: string[];
+  detectPublicIp: boolean;
+  allowDangerousPlugins: boolean;
+}
+
+/** In a `private` chat the chat id is the peer's user id. */
+export type ChatType = "private" | "group" | "channel";
 export interface Chat {
-  chatId: number; chatType: string; title: string; username: string | null;
-  isMember: boolean; lastMessageAt: number; scopeKey?: string;
+  /** `<instanceId>:<chat|channel|dm>:<chatId>`; identifies the conversation everywhere. */
+  scopeKey: string;
+  instanceId: string; platform: string;
+  chatId: string; chatType: ChatType; title: string; username: string | null;
+  isMember: boolean; lastMessageAt: number;
 }
 export interface AclRule {
-  scopeKey: string; subjectType: "user" | "role"; subjectId: string;
-  capabilities: string[]; grantedBy: number; createdAt: number;
+  scopeKey: string; subjectType: "user" | "role";
+  /** A role name, a user id, or `<instanceId>:<userId>` for a user rule in the `global` scope. */
+  subjectId: string;
+  capabilities: string[]; grantedBy: string; createdAt: number;
 }
 export interface Memory {
   id: number; scopeKey: string; fact: string; category: MemoryCategory;
@@ -65,13 +110,13 @@ export interface Memory {
   supersedesId?: number | null;
 }
 export interface Summary {
-  chatId: number; threadId: number; summary: string; lastMsgId: number; msgCount: number; updatedAt: number;
+  scopeKey: string; threadId: string; summary: string; lastMsgId: string; msgCount: number; updatedAt: number;
 }
 
 export type JobStatus = "scheduled" | "disabled" | "blocked";
 export interface Job {
   id: string; title: string; scopeKey: string; jobKind: string; playbookId: string | null;
-  cronExpr: string | null; runAt: number | null; enabled: boolean; targetChatId: number;
+  cronExpr: string | null; runAt: number | null; enabled: boolean; channelInstanceId: string;
   lastRunAt: number | null; lastError: string | null; failCount: number;
   /** Null while paused or blocked. */
   nextRunAt: number | null;
@@ -115,8 +160,7 @@ export type PluginState = "registered" | "mounting" | "active" | "reloading" | "
 export interface PluginView {
   id: string; name: string; description?: string; kind?: "builtin" | "extension"; version?: string;
   contributes?: PluginContributions; enabled: boolean; active: boolean;
-  /** Built-ins expose a few known switches; extensions expose their whole config. */
-  config?: Record<string, unknown> & { polling?: boolean; runner?: boolean; disabled?: string[] };
+  config?: Record<string, unknown> & { disabled?: string[] };
   error?: string;
   /** Null for built-ins that declare no tier. */
   risk?: PluginRisk | null;
@@ -165,8 +209,8 @@ export interface ExportedManifest { manifest: Record<string, unknown> }
 export interface SecretBinding { consumer: string; origin: string; header?: string }
 export interface Secret {
   name: string; kind: string;
-  /** Consumers allowed to read it: `template:<id>`, `plugin:<id>`, `tool:<name>`, `mcp:<id>`, a legacy bare template id, or `*`. */
-  allowedPlaybooks: string[];
+  /** Consumers allowed to read it: `template:<id>`, `plugin:<id>`, `tool:<name>`, `mcp:<id>`, `channel:<instanceId>`, or `*` (templates only). */
+  allowedConsumers: string[];
   updatedAt: number;
   description?: string; headerHint?: string; bindings?: SecretBinding[];
 }
@@ -192,11 +236,15 @@ export interface SecretConsumers {
   guidance: { github_pat: GithubPatGuidance };
 }
 
-export type RoleSubject = "everyone" | "tg_admin";
-export type PermissionSubject = number | RoleSubject;
+export type RoleSubject = "everyone" | "chat_admin";
+/** Who a rule is about: a role, or a user of one channel instance. */
+export type PermissionSubject =
+  | { kind: "role"; role: RoleSubject }
+  | { kind: "user"; instanceId: string; userId: string };
 export interface KnownUser {
-  tgId: number; displayName: string; username: string | null; isBot: boolean;
-  lastSeenChatId: number | null; updatedAt: number;
+  platform: string; userId: string; displayName: string; username: string | null; isBot: boolean;
+  /** Scope key of the conversation the user was last seen in. */
+  lastSeenScope: string | null; updatedAt: number;
 }
 export type PermissionPreset = "viewer" | "moderator" | "automation" | "admin";
 export interface PermissionDirectory<T> {
@@ -208,14 +256,14 @@ export interface PermissionInspection {
   explicitRule: AclRule | null;
   effective: string[];
   sources: PermissionSource[];
-  /** `partial`: Telegram could not confirm whether the user is a group admin. */
+  /** `partial`: the platform could not confirm whether the user is a group admin. */
   previewStatus: "complete" | "partial";
 }
 
 export interface ScopeStats {
   nightlyEligible: boolean;
   scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number;
-  summaryThreads: Array<{ chatId: number; threadId: number; msgCount: number; updatedAt: number }>;
+  summaryThreads: Array<{ threadId: string; msgCount: number; updatedAt: number }>;
 }
 export type ConsolidationMode = "deterministic" | "full";
 export interface ConsolidationReport { scopes: number; expired: number; deduplicated: number; merged: number; failedScopes?: number }
