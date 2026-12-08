@@ -373,25 +373,63 @@ export function splitHtml(html: string, limit = TELEGRAM_SAFE_LIMIT, countVisibl
  * (`&lt;whale-sticker id=&quot;s1&quot;/&gt;`) and tags left unclosed at the
  * end of a line. Superset of `<whale-sticker\s+id=["']?(s\d+)["']?\s*\/?>`.
  */
-const WHALE_STICKER_TAG_RE = /(?:<|&lt;)\s*\/?\s*whale-sticker\b(?:[^>&\n]|&(?!gt;))*(?:>|&gt;)?/gi;
+const WHALE_STICKER_TAG_SRC = String.raw`(?:<|&lt;)\s*(?:\/\s*)?whale-sticker\b(?:[^>&\n]|&(?!gt;))*(?:>|&gt;)?`;
+/**
+ * Shorthand models write instead of the documented tag: `<s125/>`, `<s125>`,
+ * `&lt;s125/&gt;`. Needs `s` directly followed by digits and a closed tag, so
+ * `<s>strike</s>`, `<span>` and `<sup>` are never touched.
+ */
+const SHORT_STICKER_TAG_SRC = String.raw`(?:<|&lt;)\s*s\d+\s*(?:\/\s*)?(?:>|&gt;)`;
+const STICKER_TAG_RE = new RegExp(`${WHALE_STICKER_TAG_SRC}|${SHORT_STICKER_TAG_SRC}`, "gi");
 const WHALE_STICKER_ID_RE = /\bid\s*=\s*(?:["']|&quot;|&#0*39;|&#x0*27;)?\s*(s\d+)\b/i;
+const SHORT_STICKER_ID_RE = /^(?:<|&lt;)\s*(s\d+)/i;
+/**
+ * Text that must never be rewritten: fenced code (``` or ~~~), inline code
+ * spans of one or two backticks, and quoted `href` attributes. Scanned with
+ * `exec` (not `split`) so the backreference groups do not disturb the parts.
+ */
+const PROTECTED_RE = /(`{3,}|~{3,})[\s\S]*?\1|(`{1,2})(?!`)[^\n]*?(?<!`)\2(?!`)|\bhref\s*=\s*(?:"[^"\n]*"|'[^'\n]*')/gi;
+
+/** Splits `text` into alternating unprotected / protected parts (even / odd indexes). */
+function splitProtected(text: string): string[] {
+  const parts: string[] = [];
+  let last = 0;
+  PROTECTED_RE.lastIndex = 0;
+  for (let m = PROTECTED_RE.exec(text); m; m = PROTECTED_RE.exec(text)) {
+    if (m[0] === "") {
+      PROTECTED_RE.lastIndex++;
+      continue;
+    }
+    parts.push(text.slice(last, m.index), m[0]);
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last));
+  return parts;
+}
 
 /**
  * Removes every whale-sticker tag from model output and returns the sticker
  * ids it referenced, in order. The tags never reach Telegram, whether or not a
- * sticker is sent afterwards.
+ * sticker is sent afterwards. Code (fenced, inline) and `href` attributes are
+ * not touched, and whitespace cleanup only applies outside them.
  */
 export function extractWhaleStickers(text: string): { text: string; ids: string[] } {
   const ids: string[] = [];
   let found = false;
-  const stripped = text.replace(WHALE_STICKER_TAG_RE, (tag) => {
-    found = true;
-    const id = WHALE_STICKER_ID_RE.exec(tag)?.[1];
-    if (id) ids.push(id.toLowerCase());
-    return "";
-  });
+  const stripped = splitProtected(text)
+    .map((part, i) => {
+      if (i % 2 === 1) return part;
+      const out = part.replace(STICKER_TAG_RE, (tag) => {
+        found = true;
+        const id = (SHORT_STICKER_ID_RE.exec(tag) ?? WHALE_STICKER_ID_RE.exec(tag))?.[1];
+        if (id) ids.push(id.toLowerCase());
+        return "";
+      });
+      return out === part ? part : out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
+    })
+    .join("");
   if (!found) return { text, ids };
-  return { text: stripped.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), ids };
+  return { text: stripped.trim(), ids };
 }
 
 /** Full pipeline used by the action port: strip sticker tags, sanitize, then split. */

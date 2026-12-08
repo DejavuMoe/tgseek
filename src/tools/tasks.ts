@@ -68,7 +68,7 @@ export const digestGenerate = defineTool({
 export const channelPublish = defineTool({
   name: "channel_publish",
   description:
-    "以 Telegram HTML 向频道发帖（机器人须是该频道管理员）。长内容可用 <blockquote expandable> 折叠。非主人只能发到自己拥有 task 权限的频道。",
+    "以 Telegram HTML 向频道发帖（机器人须是该频道管理员）。长内容可用 <blockquote expandable> 折叠。文风要求：像真人写的第三人称科技/资讯短文，不要「一句话概括」「有两点需要注意」「它给了什么」「为什么这么做」这类模板腔，除非主人要求，也不要硬套卖萌人设。非主人只能发到自己拥有 task 权限的频道。",
   schema: z.object({
     channel: ChatRef.describe("目标频道：@用户名、t.me 链接、频道名或 chat_id 都行，照用户说的写"),
     html: z.string().min(1).max(12_000).describe("帖子正文（Telegram HTML）"),

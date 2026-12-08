@@ -125,6 +125,16 @@ describe("splitHtml", () => {
   });
 });
 
+describe("folded sections", () => {
+  test(":::details renders Markdown inside an expandable blockquote", () => {
+    const html = sanitizeHtml(":::details 更多\n**粗体** 和 [链接](https://a.example)\n:::");
+    expect(html).toContain("<blockquote expandable>");
+    expect(html).toContain("<b>粗体</b>");
+    expect(html).toContain('<a href="https://a.example">链接</a>');
+    expect(html).not.toContain("**");
+  });
+});
+
 describe("whale sticker tags", () => {
   test("strips the documented forms and returns ids in order", () => {
     expect(extractWhaleStickers('好嘞~ <whale-sticker id="s1"/>')).toEqual({ text: "好嘞~", ids: ["s1"] });
@@ -147,6 +157,53 @@ describe("whale sticker tags", () => {
   test("text without tags is untouched", () => {
     const text = "  <b>保持原样</b>  \n\n\n";
     expect(extractWhaleStickers(text)).toEqual({ text, ids: [] });
+  });
+
+  test("shorthand <s125/>, <s125> and escaped variants are stripped and their ids extracted", () => {
+    expect(extractWhaleStickers("好的 <s125/>")).toEqual({ text: "好的", ids: ["s125"] });
+    expect(extractWhaleStickers("好的\n<s125>")).toEqual({ text: "好的", ids: ["s125"] });
+    expect(extractWhaleStickers("好的 &lt;s125/&gt;")).toEqual({ text: "好的", ids: ["s125"] });
+    expect(extractWhaleStickers("a < S7 / > b <s8 >")).toEqual({ text: "a  b", ids: ["s7", "s8"] });
+    expect(prepareHtmlChunks("收到 <s125/>")).toEqual(["收到"]);
+  });
+
+  test("ordinary tags that merely start with s are never treated as stickers", () => {
+    for (const text of ["<s>strike</s>", "<span>x</span>", "<sup>2</sup>", "<s1x>", "a <s> b", "<strong>b</strong>"]) {
+      expect(extractWhaleStickers(text)).toEqual({ text, ids: [] });
+    }
+    expect(prepareHtmlChunks("<s>划掉</s> <s3/>")).toEqual(["<s>划掉</s>"]);
+  });
+
+  test("sticker-looking text inside Markdown code is kept", () => {
+    const text = "写法是 `<s12/>`，或者：\n```html\n<s13/>\n```";
+    expect(extractWhaleStickers(text)).toEqual({ text, ids: [] });
+  });
+
+  test("tilde fences, double-backtick spans and href attributes are protected", () => {
+    const tilde = "~~~html\n<s14/>\n~~~";
+    expect(extractWhaleStickers(tilde)).toEqual({ text: tilde, ids: [] });
+    const double = "写法是 ``<s15/> 和 `x` ``，别动";
+    expect(extractWhaleStickers(double)).toEqual({ text: double, ids: [] });
+    const href = '<a href="https://example.com/<s16/>">链接</a>';
+    expect(extractWhaleStickers(href)).toEqual({ text: href, ids: [] });
+  });
+
+  test("a real sticker is stripped elsewhere while code whitespace is preserved", () => {
+    const code = "```txt\nline  \n\n\n\nend\n```";
+    const out = extractWhaleStickers(`好的 <s20/>\n\n${code}\n\n行内 \`a  \n\` 不算 <s21/>`);
+    expect(out.ids).toEqual(["s20", "s21"]);
+    expect(out.text).toContain(code);
+    expect(out.text.startsWith("好的\n\n```txt")).toBe(true);
+    const tilde = "~~~\nkeep  \n\n\n\nme\n~~~";
+    expect(extractWhaleStickers(`<s22/>\n${tilde}`)).toEqual({ text: tilde, ids: ["s22"] });
+  });
+
+  test("sticker tag matching is linear on pathological whitespace", () => {
+    const evil = `<${" ".repeat(50_000)}x ${"&lt;".repeat(5_000)}`;
+    const started = performance.now();
+    expect(extractWhaleStickers(evil)).toEqual({ text: evil, ids: [] });
+    expect(extractWhaleStickers(`<s1${" ".repeat(50_000)}x`).ids).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   test("the send pipeline strips tags even when callers forget", () => {
@@ -174,5 +231,45 @@ describe("plain fallback", () => {
     expect(isParseEntitiesError({ error_code: 400, description: "Bad Request: can't parse entities: Unexpected end tag" })).toBe(true);
     expect(isParseEntitiesError({ error_code: 400, description: "Bad Request: chat not found" })).toBe(false);
     expect(isParseEntitiesError(new Error("x"))).toBe(false);
+  });
+});
+
+describe("Markdown output pipeline", () => {
+  test("fenced code and a table survive together with Chinese text", () => {
+    const md = [
+      "先看代码：",
+      "",
+      "```ts",
+      "const a = 1 < 2 && b > 3;",
+      "```",
+      "",
+      "| 名称 | 数量 |",
+      "| --- | --- |",
+      "| 苹果 | 3 |",
+      "| 香蕉 | 12 |",
+      "",
+      "**搞定**，详见 [文档](https://example.com)。",
+    ].join("\n");
+    const chunks = prepareHtmlChunks(md);
+    expect(chunks.length).toBe(1);
+    const html = chunks[0] as string;
+    assertBalanced(html);
+    expect(html).toContain('<pre><code class="language-ts">');
+    expect(html).toContain("1 &lt; 2 &amp;&amp; b &gt; 3");
+    expect(html).toContain("<b>搞定</b>");
+    expect(html).toContain('<a href="https://example.com">文档</a>');
+    // The table is kept as readable text, not dropped or left as raw pipes with markup.
+    for (const cell of ["名称", "数量", "苹果", "香蕉", "12"]) expect(html).toContain(cell);
+    expect(html).not.toContain("| --- |");
+  });
+
+  test("long Markdown output splits into balanced chunks", () => {
+    const md = Array.from({ length: 60 }, (_, i) => `**第${i}段** ` + "中文内容".repeat(30)).join("\n\n");
+    const chunks = prepareHtmlChunks(md, 1000);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) {
+      expect(c.length).toBeLessThanOrEqual(1000);
+      assertBalanced(c);
+    }
   });
 });

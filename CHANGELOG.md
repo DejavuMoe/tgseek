@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Multi-user summoning in groups**: members who @-mention the bot at the same time now get concurrent replies instead of waiting in one chat-wide line. Turns run in per-caller (and per-topic) lanes, one member's rapid messages stay in order, and a member flooding their own lane only drops their own excess turns, without spending the group's shared rate limit. Each group caller gets an opaque upstream session key (a short hash, never a raw Telegram user id), the "typing…" indicator is reference-counted per topic and only starts once a turn holds a global slot, and queued turns aborted by shutdown no longer send a placeholder.
+- **More natural default persona and owner awareness**: the default persona avoids stock AI phrasing, owner global rules are sent as high-priority System Layer 1 instructions, and the bot knows in the owner's DM which management capabilities it has.
+- **Natural Markdown replies**: `FORMAT_RULES` lets the model write plain Markdown (folded sections use `:::details 标题` … `:::`, so Markdown inside renders properly). Web Push and digest output may use Markdown too; Web Push links are checked against the feed allowlist after the Markdown is compiled, and digest `msg:` citations are resolved for both HTML and Markdown links.
+- **Slimmer sticker prompt**: the sticker list in the prompt shrinks from 120 to 32 entries, labeled stickers first.
+
+### Fixed
+
+- Unlisted Markdown links (`[label](https://…)`) in Web Push output are now stripped exactly like unlisted HTML links.
+- `Semaphore` no longer lets a newcomer steal a slot from a woken waiter, so the global turn limit is never exceeded.
+- A sticker shorthand such as `<s125/>` is now stripped instead of leaking into the reply; tags inside tilde fences, double-backtick code spans and `href` attributes are left alone, code whitespace is preserved, and the tag patterns no longer backtrack on long whitespace runs.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.3.0] - 2026-12-08
 
 ### Added

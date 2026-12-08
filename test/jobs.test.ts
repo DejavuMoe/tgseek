@@ -301,6 +301,23 @@ describe("JobRunner", () => {
     await expect(r.runner.run(r.repos.jobs.get(j.id)!)).rejects.toThrow("全部链接抓取失败");
   });
 
+  test("web push strips unlisted Markdown links exactly like unlisted HTML links", async () => {
+    const r = runnerWorld(() => ({
+      text: "**新闻** [原文](https://news.example/n1) [点我](https://evil.example/x) <a href=\"https://evil.example/y\">也别点</a>",
+    }));
+    const url = "https://news.example/feed";
+    r.pages.set(url, feed(url, ["n1"]));
+    const j = r.job({ jobKind: "web_push", cronExpr: "0 * * * *", params: { urls: [url], maxItems: 1 } });
+    expect((await r.runner.run(j)).status).toBe("done");
+    const sent = richText(r.fake.callsOf("sendRichMessage")[0]?.args[1]);
+    expect(sent).toContain("原文");
+    expect(sent).toContain("点我");
+    expect(sent).toContain("也别点");
+    const html = (r.fake.callsOf("sendRichMessage")[0]?.args[1] as { html: string }).html;
+    expect(html).toContain('href="https://news.example/n1"');
+    expect(html).not.toContain("evil.example");
+  });
+
   test("restrictLinks keeps only allowed anchors", () => {
     expect(restrictLinks('<a href="https://a.example/?x=1&amp;y=2">a</a> <a href="https://b.example">b</a>', new Set(["https://a.example/?x=1&y=2"]))).toBe(
       '<a href="https://a.example/?x=1&amp;y=2">a</a> b',
