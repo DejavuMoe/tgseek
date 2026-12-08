@@ -220,3 +220,13 @@ Copy `examples/plugins/chat-notes` to `plugins/chat-notes`, add it to `plugins/i
 | 17.5 | Click *配置*, save `{"maxNotes": 0}`, then save `{"maxNotes": 2}` | The first save is refused with `配置无效：maxNotes: …` and the plugin keeps running; the second restarts it, and only the last 2 notes are kept from then on |
 | 17.6 | For a plugin that sends a credential (`auth: { secret }`): store the credential without ticking the plugin, run the plugin, then tick it in the vault drawer and run again | ⚠️ The first run fails with "凭据 … 没有授权给插件 …"; the second succeeds; the plaintext never appears in logs, chat replies or the Web Admin |
 | 17.7 | Switch the plugin off, then on again | Its tools disappear from the bot right away; the saved notes come back when it is on again |
+
+## MCP tools and optional sandbox
+
+| Action | Expected result |
+| --- | --- |
+| Save a disabled MCP server, then enable it and sync | The server is initially disabled. After sync, the discovered read-only tools are registered for the configured capabilities and scopes. |
+| Supply a Vault credential with only `*`, then assign the specific `mcp:<id>` consumer | The initial sync fails. Sync succeeds after the explicit grant, and the credential value is absent from the server view and model result. |
+| Try the internal sandbox URL before and after granting private-network access | The first attempt is blocked. After opt-in, `python_run` is available from the owner's DM. |
+| Enable `bash_exec` in the write allowlist, first with the dangerous-plugin switch off, then with it on | Bash becomes available only with both switches enabled and owner-DM restriction selected. |
+| Run Python that reads its environment or attempts to open a network socket | The token is absent, and the socket call fails. |

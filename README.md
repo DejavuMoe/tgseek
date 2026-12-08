@@ -224,3 +224,9 @@ See [AGENTS.md](AGENTS.md) for engineering invariants, [docs/spec.md](docs/spec.
 ## License
 
 [Apache License 2.0](LICENSE)
+
+### Optional MCP tools
+
+Configure a Streamable HTTP MCP server in Web Admin. New servers start disabled and default to the owner's DM and `system` capability. The Vault grants access to an authentication credential only through the matching `mcp:<id>` consumer. Grant write access individually and enable `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true` for destructive tools, which remain restricted to the owner's DM.
+
+To add the Python and Bash sidecar, enable the commented service and network sections in `compose.yaml`. Provide `SANDBOX_AUTH_TOKEN` in the shell running Compose, store the same token in the Vault, and configure `http://tgseek-sandbox:8788/mcp` with private-network access enabled. The sidecar requires a Linux kernel with Landlock ABI 3 or newer and runs scripts without network access. `bash_exec` also requires an explicit write opt-in.

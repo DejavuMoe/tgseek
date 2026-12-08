@@ -1327,4 +1327,12 @@ Phase 2 / 3 的自动化覆盖：
 * **存储**：`plugin_kv`（v11）。`api.storage` 使用作用域 `""`；工具的 `ctx.storage` 绑定可信的 scope key。键不超过 200 字符，值不超过 64 KiB，每个插件最多 5 000 条。
 * **HTTP 与凭据**：`api.http` / `ctx.http` 封装 `ReadOnlyHttpClient`（GET、HEAD、GraphQL query）。`auth: { secret }` 通过 `SecretsVault.resolveForPlugin()` 解析，要求凭据的授权列表里有 `plugin:<id>`（`*` 只覆盖 Playbook，不包括插件），并且只把值写进请求头。
 * **管理后台**：`GET /api/plugins` 增加 `kind`、`description`、`version`、`contributes`，扩展插件还返回完整配置。`PUT /api/plugins/:id/config` 在配置不符合插件 schema 时返回 `400 配置无效：…`，`setup` 抛错时返回 `409 插件没有启动：…`（原因已脱敏）。`GET /api/playbooks` 增加 `registered` 和提供模板的插件名 `plugin`，被关闭的内置模板也保留在列表里，方便重新开启。
-* **远程插件**：基于 MCP 的远程插件只列入路线图，尚未实现。
+* **远程工具**：MCP 客户端在进程外调用远程工具，权限由 `ToolExecutor` 执行。
+
+### Streamable HTTP MCP 工具
+
+管理员配置保存在 `kv_settings` 的 `mcp.servers` 中。启动时发现已启用服务的工具，并按服务配置的能力、作用域和主人私聊限制，通过 `ToolExecutor` 注册。未明确标记为只读的工具须逐个放行，破坏性工具还须启用全局危险插件开关，并限制为主人私聊。远程结果按不可信数据处理，在交给模型前脱敏。
+
+公网连接检查目标地址防范 SSRF，拒绝跳转，并使用已配置的 `WEB_PROXY`。代理失效时请求失败。管理员显式开启私有网络访问后，仅该服务可以绕过公网地址检查和代理。凭据要求精确授权给 `mcp:<id>`，并遵守已配置的来源和请求头绑定。
+
+可选的 `tgseek-sandbox` 通过内部 Compose 网络连接主容器。每次执行使用独立临时目录，限制进程组最多运行 15 秒，合计最多收集 64 KiB 输出。Landlock 将写入限制在临时目录，seccomp 禁止创建套接字和脱离进程组，Python 额外禁止创建进程。解释器启动时只传入 `PATH`。
