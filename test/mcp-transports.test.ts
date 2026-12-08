@@ -11,6 +11,8 @@ import { ToolExecutor } from "../src/tools/executor";
 import { freshRepos, makePort, makeServices, silentLog, TEST_KEY, toolCtx } from "./helpers";
 
 const SECRET = "stdio-secret-value-0123456789";
+/** Windows has no catchable SIGTERM: `kill()` terminates the child at once, so the grace period cannot be observed there. */
+const posix = process.platform !== "win32";
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!();
@@ -133,7 +135,7 @@ describe("MCP stdio transport", () => {
     expect(denied).toMatchObject({ status: "error", lastError: expect.stringContaining("not allowed") });
   });
 
-  test("a child that ignores SIGTERM is killed after the grace period", async () => {
+  test.skipIf(!posix)("a child that ignores SIGTERM is killed after the grace period", async () => {
     const { script, vault, dataDir } = stdioFixture();
     const config = mcpServerConfigSchema.parse({ id: "stubborn", name: "Stubborn", transport: "stdio", command: "bun", args: [script, "--stubborn"], timeoutMs: 10_000 });
     const transport = new StdioTransport(config, { vault, dataDir });
@@ -167,8 +169,9 @@ describe("MCP stdio transport", () => {
 
   test("the child environment carries nothing of the host but PATH and TZ", () => {
     const config = mcpServerConfigSchema.parse({ id: "env", name: "E", transport: "stdio", command: "npx", env: { FOO: "bar" } });
-    const env = stdioEnvironment(config, "/data/mcp-work/env", { TOKEN: "t" });
-    expect(env).toMatchObject({ HOME: "/data/mcp-work/env/home", FOO: "bar", TOKEN: "t", LANG: "C.UTF-8" });
+    const workDir = join("/data", "mcp-work", "env");
+    const env = stdioEnvironment(config, workDir, { TOKEN: "t" });
+    expect(env).toMatchObject({ HOME: join(workDir, "home"), FOO: "bar", TOKEN: "t", LANG: "C.UTF-8" });
     for (const key of Object.keys(env)) {
       expect(["PATH", "TZ", "LANG", "HOME", "TMPDIR", "FOO", "TOKEN"].includes(key) || /CACHE|CONFIG|DATA|npm_config/.test(key)).toBe(true);
     }

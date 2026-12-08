@@ -43,11 +43,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - **System & Security.** Account with password change and authenticator management, the write-only credential vault with consumer bindings for `channel:*`, `plugin:*`, `mcp:*`, `template:*` and `tool:*`, network egress (proxy, per-domain routing and a self-check), rate limits, log level and privacy redaction, and the model playground.
 - `POST /api/owners` binds an owner by platform user id from the console (`{ instanceId, userId, displayName? }`), as an alternative to the pairing code.
 - `PUT /api/chats/:scopeKey/verification` edits join verification (`enabled`, `timeoutSec` 10 to 3600) of one chat; `GET /api/chats` now reports `verifyEnabled` and `verifyTimeoutSec`.
+- **Official channel plugins** in the marketplace (`DejavuMoe/tgseek-plugins`, `master`): `channel-telegram` (long polling or webhook, streamed drafts), `channel-discord` (Gateway or Interactions), `channel-feishu` (Feishu / Lark long connection or webhook, CardKit), `channel-slack` (Socket Mode or Events API) and `channel-onebot` (OneBot v11 forward WebSocket, reverse WebSocket or HTTP POST, for NapCat, Lagrange, LLOneBot and go-cqhttp). Where a platform lacks a feature the plugin says so and uses the closest equivalent: numbered answers for join verification on QQ, hiding or recalling messages instead of a mute on Slack and Feishu.
+- **Feature plugins rebuilt for SDK v2:** `chat-notes`, `web-toolkit`, `github-watch`, `http-json-watch`, `release-watch` and `rss-watch`.
+- **End-to-end test** (`test/e2e-v040.test.ts`): a real tgseek process from zero configuration through the token, setup with password and TOTP, a second-factor sign-in, upload and approval of the official OneBot v11 bundle (`test/fixtures/channel-onebot`), a channel instance, signed webhooks, owner pairing, a mock model reply delivered to the chat, skills, the playground, redacted recent logs and a clean `SIGTERM` shutdown.
+- **Container smoke test** (`scripts/smoke.sh`) now enrols TOTP, checks password-only, wrong-code, recovery-code and TOTP sign-ins across a restart, and verifies the hardened runtime: uid / gid `10001`, read-only root, `CapDrop ALL`, `no-new-privileges`, no effective capabilities, PID 1 and no environment beyond the image's.
 
 ### Changed
 
 - The container image is now `debian:13-slim` (multi-arch `linux/amd64` and `linux/arm64`) running the Bun runtime bundle (`bun run /app/dist/index.js`) instead of a compiled single binary in distroless. It ships `bun`/`bunx`, `node`/`npx` and `uv`/`uvx` so stdio MCP servers work out of the box, and runs as the non-root user `tgseek` (`uid`/`gid` `10001`).
 - `pnpm run build` produces a Bun bundle in `./dist` (`bun build --target=bun`) instead of a compiled executable.
+- **Release artifacts.** A GitHub Release attaches `tgseek-<tag>-bundle.tar.gz` (the runtime bundle with `package.json`, the lockfile, production `node_modules`, `README.md`, `LICENSE`, `NOTICE` and `.env.example`; run it with `bun run dist/index.js`) and `SHA256SUMS`, instead of per-platform compiled binaries. The CI test job also checks that the runtime bundle builds.
 - The Web Admin Console port is published on `127.0.0.1:8787` by default in `compose.yaml`.
 - **Environment.** The service reads only `TZ` (default `Asia/Shanghai`), `ADMIN_WEB_BIND` (`0.0.0.0`), `ADMIN_WEB_PORT` (`8787`), `ADMIN_WEB_TRUST_PROXY_BIND` (`true`) and the internal `DATA_DIR` (`/data`). All other variables are ignored.
 - **Database.** A fresh schema `v1` in `<DATA_DIR>/tgseek.sqlite` replaces `bot.sqlite` (schema `v11`). Ids are TEXT, conversations are keyed by `scope_key` (`<instanceId>:<chat|channel|dm>:<chatId>` or `global`), and one user id means nothing on another channel instance.
@@ -63,12 +68,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 
 - The optional `tgseek-sandbox` MCP sidecar (`sandbox/`), its Compose service and its `sandbox` network.
-- The built-in Telegram adapter (`src/bot/`, the `channel-telegram` plugin) and the `grammy` / `@grammyjs/auto-retry` dependencies. Telegram returns as a channel plugin in a later v0.4.0 milestone; until then no chat platform is available.
+- The built-in Telegram adapter (`src/bot/`, the `channel-telegram` plugin) and the `grammy` / `@grammyjs/auto-retry` dependencies. Telegram is now the `channel-telegram` plugin from the marketplace.
+- Compiled single-file release archives (`tgseek-<tag>-linux-<arch>.tar.gz`); use the container image or the bundle archive.
 - All v0.3.x environment variables: `TG_BOT_TOKEN`, `OWNER_TG_ID`, `TG_API_ROOT`, `LLM_*`, `OPENCODE_GO_*`, `RATE_LIMIT_*`, `LOG_LEVEL`, `WEB_PROXY`, `WEB_DIRECT_ACCESS`, `SENSITIVE_VALUES`, `DETECT_PUBLIC_IP`, `SECRET_ENCRYPTION_KEY`, `ADMIN_WEB_ENABLED`, `ADMIN_AUTH_TOKEN`, `ADMIN_PASSWORD_HASH`.
 - The `/data/.heartbeat` file, the sticker pack feature, and the Telegram mock upstream used by the old smoke test.
 - Compile-time extension plugins (`src/plugins/extensions.ts`), declarative JSON plugins and standalone templates (`src/declarative/`), the `/api/templates/*` routes, `POST /api/plugins/import`, `GET /api/plugins/:id/export` and `POST /api/plugins/:id/toggle`. Plugins are now runtime bundles; task templates come from plugins.
 - The `dangerous` plugin tier and the `shell-exec` example plugin.
 - `GET|PUT /api/persona` (replaced by `/api/agent/persona`) and the M2 channel webhook paths `/hooks/<instanceId>` and `/hooks/<instanceId>/ws` (replaced by `/webhooks/channel/<instanceId>` and `/ws/channel/<instanceId>`).
+
+### Breaking Changes
+
+- v0.4.0 is a clean break: v0.3.x `.env` settings, `bot.sqlite` databases and plugins are not read or migrated. Start with an empty `./data` owned by `10001:10001`.
+- No chat platform is built in. Install a channel plugin from the marketplace and create an instance before the bot can talk; `TG_BOT_TOKEN` and `OWNER_TG_ID` are gone, owners are paired per instance.
+- Secrets are encrypted with `<DATA_DIR>/.secret_key`, not `SECRET_ENCRYPTION_KEY`; losing the key file makes the database unreadable.
+- The Web Admin Console can no longer be switched off and requires its own account (username, password, optional TOTP); `ADMIN_AUTH_TOKEN` and `ADMIN_PASSWORD_HASH` are no longer read.
+- Plugins are runtime ES module bundles with a permission manifest; compile-time extensions, declarative JSON plugins and the `dangerous` tier are gone. Official plugins require core `0.4.0` or later.
+- The image runs `bun run /app/dist/index.js` on `debian:13-slim` as `10001:10001` (was `/app/tgseek` on distroless as `65532`); scripts that call `/app/tgseek` must change and `./data` must be owned by `10001:10001`.
 
 ### Fixed
 
@@ -174,6 +189,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - v0.4.0 does not migrate v0.3.x configuration or databases. Start from a fresh `./data` directory owned by `10001:10001` (`sudo chown -R 10001:10001 ./data`).
 - Read the one-time `ADMIN_AUTH_TOKEN` from the first start's log (`docker compose logs tgseek`) and finish the admin setup in the console. If you miss it, run `docker compose exec tgseek bun run /app/dist/index.js --reset-admin`.
 - Back up `./data/.secret_key` together with `./data/tgseek.sqlite`. The database cannot be read without its key file.
+- Install a channel plugin (for example `channel-telegram`) from **Extensions → Marketplace**, create an instance under **Channels**, then pair your owner account with a one-time code.
 - Installed plugins live in `./data/plugins`; include that directory in backups. Plugins built for v0.3.x (compile-time extensions and declarative JSON bundles) do not load: install v2 plugins from the plugin store or by upload.
 - Remove v0.3.x variables from `.env`; they are ignored. Model providers, rate limits and the web proxy are set in the console.
 

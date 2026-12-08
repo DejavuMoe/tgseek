@@ -3,9 +3,10 @@
 # Verifies: the Bun bundle runs read-only with no capabilities and no environment
 # variables, no channel and no model provider; the master key file is created
 # with mode 0600; the one-time ADMIN_AUTH_TOKEN banner is printed exactly once;
-# the forced-setup gate (403 ADMIN_SETUP_REQUIRED); completing the setup and
-# signing in with username + password; the image health check; a graceful
-# SIGTERM shutdown; state kept across restarts; and --reset-admin.
+# the forced-setup gate (403 ADMIN_SETUP_REQUIRED); completing the setup with
+# username + password + TOTP authenticator; signing in with the second factor
+# (TOTP code or recovery code); the image health check; a graceful SIGTERM
+# shutdown; state kept across restarts; and --reset-admin.
 set -Eeuo pipefail
 
 IMAGE=tgseek:smoke
@@ -37,6 +38,20 @@ banner_count() { docker logs "$NAME" 2>&1 | grep -cF 'ADMIN_AUTH_TOKEN: ' || tru
 tgseek() { docker exec "$NAME" bun run /app/dist/index.js "$@"; }
 healthz() { curl -fsS "${BASE}/api/healthz"; }
 healthz_has() { local out; out=$(healthz 2>/dev/null) && grep -qF -- "$1" <<<"$out"; }
+# totp <base32 secret>: the current RFC 6238 code, computed with the Bun inside the image.
+totp() {
+  docker exec -e TOTP_SECRET="$1" "$NAME" bun -e '
+    const { createHmac } = require("node:crypto");
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let bits = "";
+    for (const c of process.env.TOTP_SECRET.replace(/=+$/, "").toUpperCase()) bits += alphabet.indexOf(c).toString(2).padStart(5, "0");
+    const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((b) => parseInt(b, 2)));
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+    const mac = createHmac("sha1", key).update(counter).digest();
+    const offset = mac[19] & 15;
+    console.log(String((mac.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, "0"));'
+}
 # status <method> <path> [cookie] [csrf] [json body] -> HTTP status code
 status() {
   local args=(-s -o /dev/null -w '%{http_code}' -X "$1")
@@ -81,6 +96,17 @@ logs_have '"providers":0' || fail "expected a start with zero model providers"
 healthz_has '"setupRequired":true' || fail "a fresh install must require the admin setup"
 wait_for 10 tgseek --healthcheck || fail "healthcheck failed"
 [ "$(docker exec "$NAME" id -u)" = "10001" ] || fail "the process must not run as root"
+[ "$(docker exec "$NAME" id -g)" = "10001" ] || fail "the process must not run with the root group"
+
+echo "==> hardened runtime"
+[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$NAME")" = "true" ] || fail "the root filesystem is not read-only"
+docker inspect -f '{{json .HostConfig.CapDrop}}' "$NAME" | grep -qF '"ALL"' || fail "capabilities were not dropped"
+docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$NAME" | grep -qF 'no-new-privileges' || fail "no-new-privileges is not set"
+[ "$(docker inspect -f '{{len .Config.Env}}' "$NAME")" = "$(docker image inspect -f '{{len .Config.Env}}' "$IMAGE")" ] || fail "the container got environment variables beyond the image defaults"
+! docker exec "$NAME" sh -c 'touch /app/written 2>/dev/null' || fail "the application directory is writable"
+[ "$(docker exec "$NAME" sh -c 'grep "^CapEff" /proc/1/status | tr -d "[:space:]"')" = "CapEff:0000000000000000" ] || fail "PID 1 still holds capabilities"
+docker exec "$NAME" sh -c 'grep -q "^NoNewPrivs:[[:space:]]*1" /proc/1/status' || fail "PID 1 can gain privileges"
+[ "$(docker exec "$NAME" sh -c 'tr "\0" " " < /proc/1/cmdline')" = "bun run /app/dist/index.js " ] || fail "PID 1 is not the tgseek bundle"
 
 echo "==> master key file is private"
 [ "$(docker exec "$NAME" stat -c '%a' /data/.secret_key)" = "600" ] || fail "/data/.secret_key is not mode 0600"
@@ -109,16 +135,29 @@ grep -qF '"code":"ADMIN_SETUP_REQUIRED"' <<<"$gate" || fail "the gate did not an
 [ "$(status PUT /api/settings "$COOKIE" "$CSRF" '{"logLevel":"debug"}')" = "403" ] || fail "a setup-only session changed settings"
 [ "$(status GET /api/auth/me "$COOKIE")" = "200" ] || fail "/api/auth/me must stay reachable during setup"
 
-echo "==> complete the setup, then sign in with username and password"
+echo "==> complete the setup with password and authenticator, then sign in with both factors"
 [ "$(status POST /api/auth/complete-setup "$COOKIE" "$CSRF" '{"username":"admin","password":"short"}')" = "400" ] || fail "a weak password was accepted"
-[ "$(status POST /api/auth/complete-setup "$COOKIE" "$CSRF" "{\"username\":\"admin\",\"password\":\"${PASSWORD}\"}")" = "200" ] || fail "complete-setup failed"
+init=$(curl -s -X POST -H "cookie: ${COOKIE}" -H "x-csrf-token: ${CSRF}" -H "$JSON" --data '{"username":"admin"}' "${BASE}/api/auth/totp/init")
+TOTP_SECRET=$(sed -nE 's/.*"secret":"([A-Z2-7]+)".*/\1/p' <<<"$init")
+[ -n "$TOTP_SECRET" ] || fail "totp/init returned no secret: $init"
+grep -qF '"otpauthUri":"otpauth://totp/tgseek:admin?' <<<"$init" || fail "totp/init returned no otpauth URI: $init"
+[ "$(status POST /api/auth/complete-setup "$COOKIE" "$CSRF" "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totpCode\":\"000000\"}")" = "400" ] || fail "a wrong TOTP code was accepted"
+setup=$(curl -s -X POST -H "cookie: ${COOKIE}" -H "x-csrf-token: ${CSRF}" -H "$JSON" \
+  --data "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totpCode\":\"$(totp "$TOTP_SECRET")\"}" "${BASE}/api/auth/complete-setup")
+grep -qF '"totpEnabled":true' <<<"$setup" || fail "complete-setup did not enable the authenticator: $setup"
+mapfile -t RECOVERY < <(sed -nE 's/.*"recoveryCodes":\[([^]]*)\].*/\1/p' <<<"$setup" | tr ',' '\n' | tr -d '"')
+[ "${#RECOVERY[@]}" -ge 3 ] || fail "complete-setup returned no recovery codes"
 healthz_has '"setupRequired":false' || fail "setup is still required after complete-setup"
 [ "$(status GET /api/settings "$COOKIE")" = "401" ] || fail "the setup session survived the setup"
 login "{\"token\":\"${TOKEN}\"}"
 # Once the account exists, a token-only login is not even a valid request.
 [ "$LOGIN_STATUS" = "400" ] || fail "the one-time token still works after setup ($LOGIN_STATUS)"
 login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\"}"
-[ "$LOGIN_STATUS" = "200" ] || fail "password login failed ($LOGIN_STATUS)"
+[ "$LOGIN_STATUS" = "401" ] || fail "a password without the second factor was accepted ($LOGIN_STATUS)"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totp\":\"000000\"}"
+[ "$LOGIN_STATUS" = "401" ] || fail "a wrong TOTP code was accepted at sign-in ($LOGIN_STATUS)"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"recoveryCode\":\"${RECOVERY[0]}\"}"
+[ "$LOGIN_STATUS" = "200" ] || fail "password + recovery code login failed ($LOGIN_STATUS)"
 [ "$(status GET /api/settings "$COOKIE")" = "200" ] || fail "an admin session cannot read settings"
 [ "$(status PUT /api/settings "$COOKIE" "" '{"logLevel":"debug"}')" = "403" ] || fail "a write without the CSRF token was accepted"
 [ "$(status PUT /api/settings "$COOKIE" "$CSRF" '{"logLevel":"debug"}')" = "200" ] || fail "saving a runtime setting failed"
@@ -139,8 +178,10 @@ run_app
 wait_for 30 healthz_has '"setupRequired":false' || fail "the restart lost the admin account"
 wait_for 15 logs_have '"msg":"tgseek ready"' || fail "the restart did not finish"
 [ "$(banner_count)" = "0" ] || fail "the token banner was printed again on restart"
-login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\"}"
-[ "$LOGIN_STATUS" = "200" ] || fail "password login failed after the restart ($LOGIN_STATUS)"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"recoveryCode\":\"${RECOVERY[0]}\"}"
+[ "$LOGIN_STATUS" = "401" ] || fail "a used recovery code was accepted again ($LOGIN_STATUS)"
+login "{\"username\":\"admin\",\"password\":\"${PASSWORD}\",\"totp\":\"$(totp "$TOTP_SECRET")\"}"
+[ "$LOGIN_STATUS" = "200" ] || fail "password + TOTP login failed after the restart ($LOGIN_STATUS)"
 settings=$(curl -s -H "cookie: ${COOKIE}" "${BASE}/api/settings")
 grep -qF '"logLevel":"debug"' <<<"$settings" || fail "the runtime setting was not persisted: $settings"
 
