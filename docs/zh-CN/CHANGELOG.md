@@ -11,14 +11,16 @@
 - `web_fetch_clean` 返回公开 HTML 网页和 X/Twitter 帖子的图片链接。只读工具 `web_inspect_images` 每次最多下载四张图片，并通过四种协议传给支持视觉的模型。
 - 纯数据驱动的 JSON 声明式插件与独立任务模板引擎（持久化于 `/data/plugins/` 与 `/data/templates/`），内置只读内核原语（`http-json`、`rss-feed`、`github-security`、`github-releases`、`kv-notes`、`http-get-json`、`time-format`、`json-extract`）。
 - 默认启用远程 JSON 插件商店（内置 `DejavuMoe/tgseek-plugins` 官方源，支持自定义第三方 HTTPS 源），安装前校验 SHA-256 与核心版本兼容性，管理后台支持一键安装、升级、导入导出与数据卷卸载删除。
+- Web Admin 支持连接由所有者配置的 Streamable HTTP MCP 服务。每个服务独立配置能力与作用域，写工具逐项启用，保险箱按 `mcp:<id>` 授权。可选 `tgseek-sandbox` 沙箱 sidecar 在 Landlock ABI 3+ 隔离的临时目录中运行 Python 和 Bash（剥离环境变量，15 秒硬超时）。
 
 ### 变更
 
 - Telegram 与网页图片共用单轮八张、单张 4 MB 的上限，图片仅在内存中处理。
 - 管理后台换上重新设计的鲸鱼标志，内嵌 `/favicon.svg`，并将 `/favicon.ico` 请求永久重定向到 SVG。
-- 凭据保险箱可搜索已有使用方（含商店未安装插件提示），也可输入自定义标识。
+- 凭据保险箱可搜索已有使用方（含商店未安装插件与 MCP 服务提示），也可输入自定义标识。
 - 手动深度合并可复核未达夜间整理阈值的会话。任一会话有至少 15 条待复核记忆时，后台显示警示。
 - 编译期扩展清单迁至 `src/plugins/extensions.ts`，主仓 `plugins/` 目录预留给官方 `DejavuMoe/tgseek-plugins` 子模块。
+- 管理后台用统一设计的 `FilePicker` 拖放选择器替换浏览器原生文件输入框，并在插件安装确认页完整展示 64 位 SHA-256 指纹与一键复制按钮。
 
 ### 修复
 
@@ -28,9 +30,39 @@
 
 ### 配置变更
 
-- `compose.yaml`：无变更。
+- `compose.yaml`：新增可选 MCP sidecar 和私有网络。启用注释中的服务和两处网络配置，在 Compose 环境提供 `SANDBOX_AUTH_TOKEN`，并在保险箱为 MCP 服务绑定同一令牌。
 - `.env.example`：无变更。
 
+```diff
++    # Optional: uncomment both entries when enabling tgseek-sandbox below
++    # networks:
++    #   - default
++    #   - sandbox
+
++  # Optional MCP sandbox. Set SANDBOX_AUTH_TOKEN in the Compose environment.
++  # tgseek-sandbox:
++  #   build:
++  #     context: .
++  #     dockerfile: sandbox/Dockerfile
++  #   restart: unless-stopped
++  #   init: true
++  #   environment:
++  #     SANDBOX_AUTH_TOKEN: ${SANDBOX_AUTH_TOKEN:?set SANDBOX_AUTH_TOKEN}
++  #   read_only: true
++  #   tmpfs:
++  #     - /tmp:size=64m
++  #   cap_drop: [ALL]
++  #   security_opt: [no-new-privileges:true]
++  #   mem_limit: 256m
++  #   cpus: 1.0
++  #   pids_limit: 64
++  #   networks:
++  #     - sandbox
++
++# networks:
++#   sandbox:
++#     internal: true
+```
 ## [v0.3.2] - 2026-12-08
 
 ### 新增

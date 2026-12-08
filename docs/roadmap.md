@@ -94,7 +94,7 @@ Before bumping `package.json` and pushing a release tag:
 Candidate enhancements after the Phase 1–6 release (not yet scheduled):
 
 - [x] **Editable per-model vision & protocol override (Schema v10)**: Added `provider_models` catalog supporting multi-model providers (`opencode-go`, `openrouter`, etc.) with per-model `protocol`, `baseUrl`, and `supportsVision` overrides via `sys_provider_models` and Web Admin.
-- [ ] **Remote plugins over MCP** *(planned, not implemented)*: connect to owner-configured remote MCP servers (Streamable HTTP client) without loading code into the binary. Remote tools would register through `ToolExecutor` with owner-assigned capabilities and scopes per server, so pruning and re-authorization still apply; tool outputs are treated as untrusted data; server credentials come from the vault (`mcp:<server>` consumers); egress follows the SSRF and `WEB_PROXY` fail-closed rules; off by default and managed in the Web Admin. Write-capable remote tools need an explicit per-tool opt-in.
+- [x] **MCP remote tools** (Unreleased): owner-managed Streamable HTTP server configurations, scoped registration, per-tool write opt-in, Vault consumers, and an optional isolated sandbox sidecar.
 - [ ] **Additional channel plugins**: Discord and Feishu/Lark adapters built as Cordis plugins on top of `src/channels/` and `src/agent/conversation.ts`.
 - [ ] **Additional read-only Playbooks**: e.g., release-watcher, status-page monitor, or uptime/TLS certificate expiry watch using the `PlaybookRunner` contract.
 - [ ] **English UI toggle in Web Admin**: Optional i18n switch in the embedded Web Admin Console (currently Chinese UI).

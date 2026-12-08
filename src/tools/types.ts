@@ -74,6 +74,8 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   name: string;
   description: string;
   schema: S;
+  /** Tool definition advertised by a remote MCP server. */
+  parameters?: Record<string, unknown>;
   /** The caller must hold at least one of these capabilities. */
   anyOf: readonly Capability[];
   /** Scope types in which the tool is offered. */
