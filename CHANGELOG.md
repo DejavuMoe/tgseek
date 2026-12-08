@@ -6,6 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Web Admin can connect to owner-configured Streamable HTTP MCP servers, with per-server capabilities and scopes, per-tool write opt-in, and explicit `mcp:<id>` Vault access. The optional sandbox sidecar runs Python and Bash in isolated temporary directories.
+
+### Configuration Changes
+
+- `compose.yaml`: added an optional MCP sidecar and private network. Enable the commented service and both network sections, supply `SANDBOX_AUTH_TOKEN` in the Compose environment, and bind the same token to the MCP server in the Vault.
+- `.env.example`: No changes.
+
+```diff
++    # Optional: uncomment both entries when enabling tgseek-sandbox below
++    # networks:
++    #   - default
++    #   - sandbox
+
++  # Optional MCP sandbox. Set SANDBOX_AUTH_TOKEN in the Compose environment.
++  # tgseek-sandbox:
++  #   build:
++  #     context: .
++  #     dockerfile: sandbox/Dockerfile
++  #   restart: unless-stopped
++  #   init: true
++  #   environment:
++  #     SANDBOX_AUTH_TOKEN: ${SANDBOX_AUTH_TOKEN:?set SANDBOX_AUTH_TOKEN}
++  #   read_only: true
++  #   tmpfs:
++  #     - /tmp:size=64m
++  #   cap_drop: [ALL]
++  #   security_opt: [no-new-privileges:true]
++  #   mem_limit: 256m
++  #   cpus: 1.0
++  #   pids_limit: 64
++  #   networks:
++  #     - sandbox
++
++# networks:
++#   sandbox:
++#     internal: true
+```
+
 ## [v0.3.2] - 2026-12-08
 
 ### Added

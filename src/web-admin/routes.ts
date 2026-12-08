@@ -20,7 +20,9 @@ import type { JobControl } from "../scheduler/jobs";
 import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
 import { GRANTABLE_CAPABILITIES, isValidScopeKey, ROLE_SUBJECTS, scopeForChatType } from "../scope";
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
-import { pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
+import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
+import { McpManagerError, type McpManager } from "../mcp/manager";
+import { mcpServerConfigSchema, mcpServerPatchSchema } from "../mcp/types";
 import { KeyedSerialQueue } from "../util/tasks";
 
 export interface AdminSummary {
@@ -62,6 +64,7 @@ export interface WebAdminDeps {
   previewJob?: (job: ScheduledJob, signal: AbortSignal) => Promise<unknown>;
   playbooks: Pick<PlaybookRegistry, "list" | "get">;
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
+  mcp?: McpManager;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -227,11 +230,12 @@ function pluginChangeError(manager: NonNullable<WebAdminDeps["plugins"]>, id: st
   return new ApiError(409, cause ? "插件没有启动：" + cause : "插件没有启动，请查看服务日志。");
 }
 
-const customConsumerTypes = ["template", "plugin", "tool"] as const;
+const customConsumerTypes = ["template", "plugin", "tool", "mcp"] as const;
 export interface Consumer {
   id: string;
   type: typeof customConsumerTypes[number];
   label: string;
+  installed?: boolean;
 }
 
 const githubPatGuidance = {
@@ -257,7 +261,7 @@ const githubPatGuidance = {
 };
 export type GithubPatGuidance = typeof githubPatGuidance;
 
-function secretConsumers({ playbooks, plugins }: WebAdminDeps) {
+function secretConsumers({ playbooks, plugins, mcp }: WebAdminDeps) {
   const consumers: Consumer[] = playbooks.list()
     .filter((def) => !def.secretConsumer || def.secretConsumer === templateConsumer(def.id))
     .map(({ id, title }) => ({ id: templateConsumer(id), type: "template", label: title }));
@@ -267,6 +271,9 @@ function secretConsumers({ playbooks, plugins }: WebAdminDeps) {
     for (const tool of plugin.contributes?.tools ?? []) {
       consumers.push({ id: toolConsumer(tool), type: "tool", label: tool });
     }
+  }
+  for (const { id, name } of mcp?.list() ?? []) {
+    consumers.push({ id: mcpConsumer(id), type: "mcp", label: name, installed: true });
   }
   return { consumers, customConsumerTypes, guidance: { github_pat: githubPatGuidance } };
 }
@@ -332,6 +339,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
     return await dispatch(req, url, deps);
   } catch (err) {
     if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
+    if (err instanceof McpManagerError) return Response.json({ error: err.message }, { status: err.status });
     log.warn("web admin operation failed", { method: req.method, errorType: err instanceof Error ? err.name : "unknown" });
     return Response.json({ error: "操作失败，请查看服务日志或稍后重试。" }, { status: 500 });
   }
@@ -339,6 +347,25 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
 
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, plugins, secrets } = deps;
+  if (url.pathname === "/api/mcp/servers" && deps.mcp) {
+    if (req.method === "GET") return Response.json({ servers: deps.mcp.list() });
+    if (req.method === "POST") {
+      return Response.json({ server: await deps.mcp.create(await read(req, mcpServerConfigSchema)) }, { status: 201 });
+    }
+  }
+  const mcpRoute = /^\/api\/mcp\/servers\/([a-z][a-z0-9-]{1,31})(\/sync)?$/.exec(url.pathname);
+  const mcpId = mcpRoute?.[1];
+  if (mcpId && deps.mcp) {
+    const sync = mcpRoute[2];
+    if (sync && req.method === "POST") return Response.json({ server: await deps.mcp.syncServer(mcpId) });
+    if (!sync && req.method === "PATCH") {
+      return Response.json({ server: await deps.mcp.update(mcpId, await read(req, mcpServerPatchSchema)) });
+    }
+    if (!sync && req.method === "DELETE") {
+      deps.mcp.remove(mcpId);
+      return Response.json({ removed: true });
+    }
+  }
   const [, , resource, rawId, action, extra] = url.pathname.split("/");
   if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, "找不到这个页面。");
   let id: string | undefined;

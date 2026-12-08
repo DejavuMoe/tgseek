@@ -6,6 +6,46 @@
 
 ## [Unreleased]
 
+### 新增
+
+- Web Admin 支持连接由所有者配置的 Streamable HTTP MCP 服务。每个服务独立配置能力与作用域，写工具逐项启用，保险箱按 `mcp:<id>` 授权。可选沙箱 sidecar 在隔离的临时目录中运行 Python 和 Bash。
+
+### 配置变更
+
+- `compose.yaml`：新增可选 MCP sidecar 和私有网络。启用注释中的服务和两处网络配置，在 Compose 环境提供 `SANDBOX_AUTH_TOKEN`，并在保险箱为 MCP 服务绑定同一令牌。
+- `.env.example`：无变更。
+
+```diff
++    # Optional: uncomment both entries when enabling tgseek-sandbox below
++    # networks:
++    #   - default
++    #   - sandbox
+
++  # Optional MCP sandbox. Set SANDBOX_AUTH_TOKEN in the Compose environment.
++  # tgseek-sandbox:
++  #   build:
++  #     context: .
++  #     dockerfile: sandbox/Dockerfile
++  #   restart: unless-stopped
++  #   init: true
++  #   environment:
++  #     SANDBOX_AUTH_TOKEN: ${SANDBOX_AUTH_TOKEN:?set SANDBOX_AUTH_TOKEN}
++  #   read_only: true
++  #   tmpfs:
++  #     - /tmp:size=64m
++  #   cap_drop: [ALL]
++  #   security_opt: [no-new-privileges:true]
++  #   mem_limit: 256m
++  #   cpus: 1.0
++  #   pids_limit: 64
++  #   networks:
++  #     - sandbox
++
++# networks:
++#   sandbox:
++#     internal: true
+```
+
 ## [v0.3.2] - 2026-12-08
 
 ### 新增
