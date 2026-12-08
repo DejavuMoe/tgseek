@@ -228,6 +228,9 @@ describe("SOCKS5 bridge", () => {
     const web = new WebFetcher({ proxy: bridge.fetchProxy, remoteDns: true });
     await expect(web.fetchClean("http://10.1.2.3/admin")).rejects.toBeInstanceOf(BlockedUrlError);
     await expect(web.fetchClean("http://printer.local/")).rejects.toBeInstanceOf(BlockedUrlError);
+    const auth = bridge.fetchProxy.headers["proxy-authorization"];
+    const fqdn = await rawExchange(bridgePort(bridge), `CONNECT db.internal.:443 HTTP/1.1\r\nProxy-Authorization: ${auth}\r\n\r\n`);
+    expect(fqdn).toStartWith("HTTP/1.1 403");
     expect(socks.seen).toEqual([]);
     await bridge.stop();
     socks.close();

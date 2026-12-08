@@ -172,6 +172,7 @@ export interface PermissionInspection {
 }
 
 export interface ScopeStats {
+  nightlyEligible: boolean;
   scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number;
   summaryThreads: Array<{ chatId: number; threadId: number; msgCount: number; updatedAt: number }>;
 }

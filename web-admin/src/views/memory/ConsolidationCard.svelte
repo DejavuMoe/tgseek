@@ -50,6 +50,7 @@
     const sum = (pick: (item: ScopeStats) => number) => list.reduce((n, item) => n + (Number(pick(item)) || 0), 0);
     return {
       scopes: list.length,
+      nightlyEligible: list.some((item) => item.nightlyEligible),
       active: sum((item) => item.active), pinned: sum((item) => item.pinned),
       unreviewed: sum((item) => item.unreviewed), expired: sum((item) => item.expired),
       threads: sum((item) => item.summaryThreads.length),
@@ -61,7 +62,8 @@
     return [
       { label: "有效记忆", value: value(totals.active), sub: scopeKey ? "还会被想起" : totals.scopes + " 个会话合计" },
       { label: "置顶", value: value(totals.pinned), sub: "不参与自动整理" },
-      { label: "待整理", value: value(totals.unreviewed), dot: stats && totals.unreviewed ? "warn" : undefined, sub: "还没整理复核过" },
+      { label: "待整理", value: value(totals.unreviewed), dot: totals.nightlyEligible ? "warn" : undefined,
+        sub: totals.unreviewed > 0 && !totals.nightlyEligible ? "未达自动整理阈值，可选深度合并手动复核" : "还没整理复核过" },
       { label: "已过期", value: value(totals.expired), sub: "整理时清除" },
       { label: "摘要线程", value: value(totals.threads), sub: "滚动摘要的话题数" },
     ];

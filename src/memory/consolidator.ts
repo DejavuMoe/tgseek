@@ -38,6 +38,7 @@ export interface ConsolidationReport {
 
 export interface ConsolidateOptions {
   now?: number;
+  manual?: boolean;
   /** Enables the LLM-assisted pass. */
   llm?: LlmClient;
   log?: Logger;
@@ -192,15 +193,19 @@ export function applyMergePlan(repos: Repos, scopeKey: string, candidates: reado
 export async function consolidateMemories(repos: Repos, opts: ConsolidateOptions = {}): Promise<ConsolidationReport> {
   const now = opts.now ?? Date.now();
   const report = consolidateDeterministic(repos, { now, scopeKeys: opts.scopeKeys });
-  if (!opts.llm) return report;
-  const minForLlm = opts.minForLlm ?? LLM_CONSOLIDATION_MIN;
+  if (!opts.llm && !opts.manual) return report;
+  const minForLlm = opts.minForLlm ?? (opts.manual ? 2 : LLM_CONSOLIDATION_MIN);
   for (const scopeKey of eligibleScopes(repos, opts.scopeKeys)) {
     if (opts.signal?.aborted) break;
     const candidates = repos.memories
       .listForConsolidation(scopeKey, 5000, now)
       .filter((m) => m.consolidatedAt === null)
       .slice(-LLM_BATCH);
-    if (candidates.length < minForLlm) continue;
+    if (opts.manual && candidates.length === 1) {
+      repos.memories.markConsolidated(candidates[0]!.id, undefined, now);
+      continue;
+    }
+    if (!opts.llm || candidates.length < minForLlm) continue;
     try {
       const res = await opts.llm.generate({
         slot: "digest",
@@ -263,7 +268,7 @@ export class ConsolidationCoordinator {
       const finish = this.repos.db.query("UPDATE consolidation_runs SET status=?, finished_at=?, report_json=? WHERE id=?");
       try {
         if (source === "manual") await Bun.sleep(0);
-        const options = { ...this.options, scopeKeys: scopeKey ? [scopeKey] : undefined, now };
+        const options = { ...this.options, scopeKeys: scopeKey ? [scopeKey] : undefined, now, manual: source === "manual" };
         const report = mode === "full" ? await consolidateMemories(this.repos, options) : consolidateDeterministic(this.repos, options);
         this.options.signal?.throwIfAborted();
         finish.run(report.failedScopes ? "failed" : "success", Date.now(), JSON.stringify(report), runId);
