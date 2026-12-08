@@ -1,15 +1,16 @@
 /**
- * Compile-time plugin manifest and runtime hot enable/disable (§12.2.1).
+ * The plugin manifest of a running kernel and its hot lifecycle (§12.2.1).
  *
- * Every plugin is a static `PluginDefinition` compiled into the binary; there
- * is no dynamic code loading. "Hot plugging" means disposing a plugin's Cordis
- * fiber (which tears down every `ctx.effect()`, listener, timer, tool and
- * channel it registered, in LIFO order) and mounting it again with a new
- * config, without restarting the process.
+ * A `PluginDefinition` is either compiled into the core or built from an
+ * installed ESM bundle (`src/plugins/engine.ts`). "Hot plugging" means
+ * disposing a plugin's Cordis fiber (which tears down every `ctx.effect()`,
+ * listener, timer, tool, playbook and channel driver it registered, in LIFO
+ * order) and mounting it again, with a new config or a new definition,
+ * without restarting the process.
  */
 import type { Context, Fiber } from "cordis";
 import type { z } from "zod";
-import type { PluginRisk } from "../sdk/types";
+import type { PluginCategory, PluginPermissions, PluginRisk } from "../sdk/types";
 import type { Logger } from "../logger";
 import { FIBER_ACTIVE } from "./context";
 
@@ -17,6 +18,8 @@ import { FIBER_ACTIVE } from "./context";
 export interface PluginContributions {
   tools: string[];
   playbooks: string[];
+  /** Platforms of the channel drivers it registered. */
+  channels: string[];
   intervals: number;
 }
 
@@ -25,11 +28,12 @@ export interface PluginDefinition<TConfig = unknown> {
   id: string;
   name: string;
   description: string;
-  /** `builtin` (default) uses the full kernel; `extension` is an SDK plugin from `plugins/`. */
+  /** `builtin` (default) uses the full kernel; `extension` is an SDK plugin that only sees `PluginApi`. */
   kind?: "builtin" | "extension";
   /** The plugin's own version (extension plugins). */
   version?: string;
-  source?: "compiled" | "declarative";
+  /** `compiled` (default) is part of the binary; `installed` is a bundle under `<DATA_DIR>/plugins`. */
+  source?: "compiled" | "installed";
   /** Live registrations of the current mount, for status views. */
   contributions?(): PluginContributions;
   /** Stops admitting extension calls and waits for already admitted work. */
@@ -37,6 +41,10 @@ export interface PluginDefinition<TConfig = unknown> {
   /** Mounted by `PluginManager.startDefaults()`. */
   defaultEnabled: boolean;
   risk?: PluginRisk;
+  category?: PluginCategory;
+  /** The permissions the plugin runs with (extension plugins). */
+  permissions?: PluginPermissions;
+  /** Playbook ids the plugin may register; reserved for it while it is defined. */
   templateIds?: readonly string[];
   /** Validates and fills defaults of the plugin config before every mount. */
   configSchema: z.ZodType<TConfig>;
@@ -67,16 +75,15 @@ export class PluginDisabledError extends Error {}
 
 export interface PluginStatus extends Lifecycle {
   risk: PluginRisk;
-  available: boolean;
-  blockedReason: string | null;
+  category: PluginCategory;
   templateIds: readonly string[];
   id: string;
   name: string;
   description: string;
   kind: "builtin" | "extension";
   version?: string;
-  source?: "compiled" | "declarative";
-  contributes?: PluginContributions;
+  source: "compiled" | "installed";
+  contributes: PluginContributions;
   /** Requested on (the manager mounted it and has not disposed it). */
   enabled: boolean;
   /** Its fiber is running (applied, all injected services present). */
@@ -131,6 +138,44 @@ export class PluginManager {
       for (const templateId of e.def.templateIds ?? []) this.ctx.playbooks?.releaseReservation(templateId, id);
       this.ctx.playbooks?.setAvailable(id, true);
       this.entries.delete(id);
+    });
+  }
+
+  /**
+   * Swaps the definition of a plugin (a hot upgrade): the running fiber is
+   * disposed, the new definition takes its place and, when the plugin was
+   * enabled, is mounted with the stored config. If the new definition cannot
+   * be mounted the old one is restored and running again before this rejects.
+   */
+  replace(id: string, def: AnyPluginDefinition): Promise<PluginStatus> {
+    if (def.id !== id) throw new Error(`plugin ${id} cannot be replaced by ${def.id}`);
+    return this.locked(id, async () => {
+      const e = this.entry(id);
+      const previous = e.def;
+      const wasEnabled = e.enabled;
+      const config = e.config;
+      const registry = this.ctx.playbooks;
+      const swap = (from: AnyPluginDefinition, to: AnyPluginDefinition) => {
+        const kept = new Set(to.templateIds ?? []);
+        // Throws before anything changed when another plugin owns one of the ids.
+        registry?.reserveAll(to.templateIds ?? [], id);
+        for (const templateId of from.templateIds ?? []) if (!kept.has(templateId)) registry?.releaseReservation(templateId, id);
+        e.def = to;
+      };
+      if (wasEnabled) this.transition(e, "reloading");
+      await this.unmount(e, true);
+      try {
+        swap(previous, def);
+        // A disabled plugin keeps its stored config; it is validated against the new schema when it is enabled.
+        if (wasEnabled) await this.mount(e, this.parse(e, config));
+      } catch (err) {
+        const failed = e.lifecycle.lastError;
+        if (e.def === def) swap(def, previous);
+        if (wasEnabled) await this.mount(e, config);
+        e.lifecycle.lastError = failed;
+        throw err;
+      }
+      return this.statusOf(e);
     });
   }
 
@@ -248,16 +293,9 @@ export class PluginManager {
     if (!e.enabled) this.transition(e, "error");
   }
 
-  private blockedReason(e: Entry) {
-    return e.def.risk === "dangerous" && this.ctx.runtimeSettings?.values.allowDangerousPlugins !== true
-      ? "dangerous_plugins_disabled" : null;
-  }
-
   private statusOf(e: Entry): PluginStatus {
-    const blockedReason = this.blockedReason(e);
     return {
-      ...e.lifecycle, risk: e.def.risk ?? "safe", templateIds: e.def.templateIds ?? [],
-      available: !blockedReason, blockedReason,
+      ...e.lifecycle, risk: e.def.risk ?? "safe", category: e.def.category ?? "general", templateIds: e.def.templateIds ?? [],
       id: e.def.id,
       name: e.def.name,
       description: e.def.description,
@@ -265,7 +303,7 @@ export class PluginManager {
       source: e.def.source ?? "compiled",
       ...(e.def.version ? { version: e.def.version } : {}),
       contributes: {
-        tools: [], intervals: 0,
+        tools: [], channels: [], intervals: 0,
         ...(e.enabled ? e.def.contributions?.() : {}),
         playbooks: this.ctx.playbooks?.list().filter((p) => p.pluginId === e.def.id).map((p) => p.id) ?? [],
       },
@@ -287,11 +325,6 @@ export class PluginManager {
 
   private async mount(e: Entry, config: unknown): Promise<void> {
     const def = e.def;
-    const blocked = this.blockedReason(e);
-    if (blocked) {
-      this.failure(e, blocked, "dangerous plugins are not allowed (enable them in the runtime settings)");
-      throw new Error(e.error);
-    }
     this.transition(e, "mounting");
     const component = {
       name: def.id,

@@ -7,7 +7,14 @@ export const githubWatchPlugin = definePlugin({
   description: githubSecurityWatch.description,
   version: "1.0.0",
   risk: "elevated",
-  defaultEnabled: true,
-  templateIds: [githubSecurityWatch.id],
+  category: "monitoring",
+  permissions: {
+    // The operator chooses the endpoint and the credential of each task.
+    network: ["*"],
+    secrets: ["*"],
+    automation: [`playbook:${githubSecurityWatch.id}`],
+  },
   setup(api) { api.playbook(githubSecurityWatch); },
 });
+
+export default githubWatchPlugin;

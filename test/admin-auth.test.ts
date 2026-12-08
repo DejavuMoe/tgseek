@@ -222,6 +222,11 @@ describe("forced setup", () => {
       ["auth/totp/enable", "POST", { code: "123456" }],
       ["auth/totp/disable", "POST", { password: "x", code: "123456" }],
       ["secrets/anything", "DELETE"],
+      ["plugins/demo/enable", "POST"],
+      ["plugins/install", "POST", { manifestUrl: "https://example.com/plugin.json", bundleUrl: "https://example.com/plugin.mjs", bundleSha256: "0".repeat(64), approved: true, permissionsHash: "0".repeat(64) }],
+      ["marketplace/install", "POST", { sourceId: "official", itemId: "demo", approved: true, permissionsHash: "0".repeat(64) }],
+      ["marketplace/sources", "POST", { name: "Planted", url: "https://example.com/index.json" }],
+      ["channels", "POST", { id: "planted", platform: "telegram", name: "Planted" }],
     ];
     for (const [path, method, body] of blocked) {
       const result = await b.json(path, method, body);

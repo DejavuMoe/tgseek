@@ -11,17 +11,17 @@
   import Tabs from "../components/Tabs.svelte";
   import TemplateDrawer from "../components/TemplateDrawer.svelte";
   import Checkbox from "../components/Checkbox.svelte";
-  import { api, ApiError, deleteMcpServer, enc, errorText, exportBundle, listMcpServers, loadTemplates, syncMcpServer, updateMcpServer } from "../lib/api";
+  import { api, ApiError, deleteMcpServer, enc, errorText, listMcpServers, loadTemplates, syncMcpServer, updateMcpServer } from "../lib/api";
   import { CAPABILITY_LABELS, datetime, relative } from "../lib/format";
   import type {
-    Chat, Job, MarketplaceItem, MarketplaceKind, MarketplaceResponse,
+    Chat, Job, MarketplaceItem, MarketplaceResponse,
     McpServerInput, McpServerStatus, McpServerView, McpToolView, PluginState, PluginView, TemplateView,
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import ImportBundleDrawer from "./plugins/ImportBundleDrawer.svelte";
   import InstallConfirmDrawer from "./plugins/InstallConfirmDrawer.svelte";
+  import InstallPackageDrawer from "./plugins/InstallPackageDrawer.svelte";
   import McpServerDrawer, { SANDBOX_PRESET } from "./plugins/McpServerDrawer.svelte";
-  import { CATEGORIES, type Category, KIND_LABELS, matchesCategory, PLUGIN_SOURCES, RISKS, TEMPLATE_SOURCES, type Tone } from "./plugins/meta";
+  import { CATEGORIES, type Category, KIND_LABELS, matchesCategory, PERMISSION_DOMAINS, PERMISSIONS, PLUGIN_SOURCES, RISKS, type Tone } from "./plugins/meta";
   import PluginConfigDrawer from "./plugins/PluginConfigDrawer.svelte";
   import SourcesDrawer from "./plugins/SourcesDrawer.svelte";
   import UninstallModal from "./plugins/UninstallModal.svelte";
@@ -44,9 +44,6 @@
     error: { tone: "danger", label: "连接失败", dot: "danger", title: "上次连接或同步失败" },
     disabled: { tone: "neutral", label: "未启用", dot: "off", title: "已停用，工具不会注册" },
   };
-  const BLOCKED: Record<string, string> = {
-    dangerous_plugins_disabled: "危险插件默认禁止启用。确认风险后，在“系统 → 运行设置”里允许危险插件并重启服务，才能打开它。",
-  };
 
   let tab = $state<Tab>("installed");
   let plugins = $state<PluginView[] | null>(null);
@@ -57,11 +54,10 @@
   let error = $state("");
   let pending = $state<Record<string, boolean>>({});
   let reloading = $state<Record<string, boolean>>({});
-  let exporting = $state<Record<string, boolean>>({});
   let configuring = $state<PluginView | null>(null);
   let creating = $state<TemplateView | null>(null);
-  let importing = $state<{ kind: "auto" | MarketplaceKind } | null>(null);
-  let removing = $state<{ kind: MarketplaceKind; id: string; name: string; jobs: number } | null>(null);
+  let importing = $state(false);
+  let removing = $state<{ id: string; name: string; jobs: number } | null>(null);
 
   // Marketplace: fetched the first time the store opens, then on demand.
   let store = $state<MarketplaceResponse | null>(null);
@@ -247,18 +243,14 @@
   const extensions = $derived((plugins ?? []).filter((p) => p.kind === "extension"));
   const nameOf = (id: string) => plugins?.find((p) => p.id === id)?.name ?? id;
   const jobsUsing = (templateIds: string[]) => jobs.filter((j) => j.playbookId !== null && templateIds.includes(j.playbookId));
-  const isStandalone = (t: TemplateView) => t.source === "declarative" || (!t.pluginId && t.source !== "plugin");
 
-  /** Standalone templates first, then one group per providing plugin. */
+  /** One group per providing plugin. */
   const templateGroups = $derived.by(() => {
-    const standalone = templates.filter(isStandalone);
     const byPlugin = new Map<string, TemplateView[]>();
-    for (const t of templates) if (!isStandalone(t)) byPlugin.set(t.pluginId, [...(byPlugin.get(t.pluginId) ?? []), t]);
-    const groups = [...byPlugin].map(([pluginId, items]) => ({
-      key: "plugin:" + pluginId, standalone: false, title: items[0]?.plugin || nameOf(pluginId), meta: pluginId, items,
+    for (const t of templates) byPlugin.set(t.pluginId, [...(byPlugin.get(t.pluginId) ?? []), t]);
+    return [...byPlugin].map(([pluginId, items]) => ({
+      key: "plugin:" + pluginId, title: items[0]?.plugin || nameOf(pluginId), meta: pluginId, items,
     }));
-    if (standalone.length) groups.unshift({ key: "declarative", standalone: true, title: "独立模板", meta: "/data/templates", items: standalone });
-    return groups;
   });
 
   const sourceName = (id: string) => store?.sources.find((s) => s.id === id)?.name ?? id;
@@ -268,7 +260,8 @@
     return (store?.items ?? []).filter((item) => matchesCategory(item, category) && (!needle
       || [item.name, item.id, item.description, item.author ?? "", item.category ?? ""].some((text) => text.toLowerCase().includes(needle))));
   });
-  const updates = $derived((store?.items ?? []).filter((item) => item.updateAvailable && item.compatible).length);
+  const updates = $derived((store?.items ?? []).filter((item) => item.updateAvailable && item.installable).length);
+  const legacyEntries = $derived((store?.sources ?? []).reduce((n, s) => n + (s.enabled ? (s.legacy ?? 0) : 0), 0));
 
   const stats = $derived.by((): StatItem[] => {
     const list = plugins ?? [];
@@ -278,7 +271,7 @@
     const loops = list.reduce((n, p) => n + (p.active ? (p.contributes?.intervals ?? 0) : 0), 0);
     return [
       { label: "运行中插件", value: String(active), unit: "/ " + list.length, dot: failed ? "danger" : active ? "ok" : "off", sub: failed ? failed + " 个启动失败" : "热启停、热重载，无需重启容器" },
-      { label: "已注册任务模板", value: String(templates.length), sub: "来自插件和独立模板" },
+      { label: "已注册任务模板", value: String(templates.length), sub: "由运行中的插件提供" },
       { label: "插件工具", value: String(tools), sub: "供模型按权限调用" },
       { label: "后台循环", value: String(loops), sub: "插件注册的定时循环" },
     ];
@@ -298,7 +291,7 @@
     }
     pending[p.id] = true;
     try {
-      replacePlugin(await api<PluginView>("plugins/" + enc(p.id) + "/toggle", "POST", { enabled }));
+      replacePlugin((await api<{ plugin: PluginView }>("plugins/" + enc(p.id) + (enabled ? "/enable" : "/disable"), "POST")).plugin);
       toast(enabled ? "已热加载 " + p.name : "已卸载 " + p.name);
     } catch (err) {
       toast(errorText(err), "danger");
@@ -312,11 +305,11 @@
   async function reloadPlugin(p: PluginView) {
     reloading[p.id] = true;
     try {
-      const next = await api<PluginView>("plugins/" + enc(p.id) + "/reload", "POST");
+      const next = (await api<{ plugin: PluginView }>("plugins/" + enc(p.id) + "/reload", "POST")).plugin;
       replacePlugin(next);
       toast("已热重载 " + p.name + (next.generation ? "，现在是第 " + next.generation + " 次挂载" : ""));
     } catch (err) {
-      const disabled = err instanceof ApiError && err.data.code === "plugin_disabled";
+      const disabled = err instanceof ApiError && err.data.code === "PLUGIN_DISABLED";
       toast(disabled ? p.name + " 还没有启用，先打开开关再热重载。" : errorText(err), "danger");
     } finally {
       reloading[p.id] = false;
@@ -324,25 +317,8 @@
     load();
   }
 
-  async function exportItem(kind: MarketplaceKind, id: string) {
-    const key = kind + ":" + id;
-    exporting[key] = true;
-    try {
-      await exportBundle(kind, id);
-      toast("已导出 " + id + " 的 JSON 清单");
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      exporting[key] = false;
-    }
-  }
-
   function askUninstall(p: PluginView) {
-    removing = { kind: "plugin", id: p.id, name: p.name, jobs: jobsUsing(p.contributes?.playbooks ?? p.templateIds ?? []).length };
-  }
-
-  function askDeleteTemplate(t: TemplateView) {
-    removing = { kind: "template", id: t.id, name: t.title, jobs: jobsUsing([t.id]).length };
+    removing = { id: p.id, name: p.name, jobs: jobsUsing(p.contributes?.playbooks ?? p.templateIds ?? []).length };
   }
 
   function afterChange() {
@@ -351,9 +327,9 @@
   }
 </script>
 
-<PageHeader title="插件与模板" description="从插件商店一键安装，或导入 JSON 清单。插件和模板保存在数据卷 /data 里，可以在运行中热启停、热重载，无需重新编译或重启容器。">
+<PageHeader title="插件与模板" description="从插件商店安装，或手动上传插件文件。插件保存在数据卷 /data/plugins 里，安装前先审阅它的权限；可以在运行中热启停、热升级，无需重新编译或重启容器。">
   {#snippet actions()}
-    <button class="btn" type="button" onclick={() => (importing = { kind: "auto" })}><Icon name="upload" size={14} />导入 JSON</button>
+    <button class="btn" type="button" onclick={() => (importing = true)}><Icon name="upload" size={14} />手动安装</button>
     <button class="btn" type="button" disabled={storeLoading} onclick={refreshStore}>
       <span class:spin={storeLoading}><Icon name="refresh" size={14} /></span>刷新商店
     </button>
@@ -382,7 +358,7 @@
     {#if !plugins}
       <div class="card"><Empty icon="plug" title="当前运行模式不支持插件管理" /></div>
     {:else}
-      <Section title="扩展插件" description="从商店安装或导入的数据卷插件，以及编译进程序的插件。开关立即生效并在重启后保持。">
+      <Section title="扩展插件" description="从商店安装或手动上传的数据卷插件，以及编译进程序的插件。新安装的插件默认停用；开关立即生效并在重启后保持。">
         {#snippet actions()}
           <button class="btn sm" type="button" onclick={() => openTab("store")}><Icon name="store" size={14} />浏览商店</button>
         {/snippet}
@@ -395,11 +371,11 @@
         {:else}
           <div class="card">
             <Empty icon="box" title="还没有安装扩展插件"
-              hint="核心不内置任何聊天平台。Telegram 等聊天通道、GitHub 安全巡检、JSON 接口监控、群笔记等功能都可以从插件商店一键安装，或者导入别人分享的 JSON 清单。安装后保存在数据卷里，升级镜像不会丢失。">
+              hint="核心不内置任何聊天平台。Telegram 等聊天通道、GitHub 安全巡检、JSON 接口监控、群笔记等功能都可以从插件商店安装，或者手动上传插件文件。安装后保存在数据卷里，升级镜像不会丢失。">
               {#snippet action()}
                 <div class="row empty-actions">
                   <button class="btn primary" type="button" onclick={() => openTab("store")}><Icon name="store" size={14} />前往插件商店安装</button>
-                  <button class="btn" type="button" onclick={() => (importing = { kind: "plugin" })}><Icon name="upload" size={14} />导入 JSON 文件</button>
+                  <button class="btn" type="button" onclick={() => (importing = true)}><Icon name="upload" size={14} />手动安装</button>
                 </div>
               {/snippet}
             </Empty>
@@ -418,7 +394,7 @@
       </Section>
     {/if}
   {:else if tab === "store"}
-    <Section title="插件商店" description="官方商店默认启用，也可以添加自己的 JSON 市场源。安装前会显示风险等级、出站域名、凭据需求和 SHA-256 指纹。">
+    <Section title="插件商店" description="官方商店在线读取，默认启用，也可以添加自己的市场源。安装前会显示风险等级、六类权限和文件的 SHA-256；权限增加的升级需要再次批准。">
       {#snippet actions()}
         <button class="btn sm" type="button" disabled={!store} onclick={() => (managingSources = true)}><Icon name="settings" size={14} />管理市场源</button>
       {/snippet}
@@ -427,6 +403,9 @@
       {#each failedSources as source (source.id)}
         <Notice tone="warn"><span><strong>{source.name}</strong> 获取失败：{source.error}。这个源的条目暂时不可用，其它源不受影响。</span></Notice>
       {/each}
+      {#if legacyEntries}
+        <Notice>市场源里还有 {legacyEntries} 个旧格式（JSON 声明式）条目，这个版本不能安装，已隐藏。</Notice>
+      {/if}
 
       <div class="toolbar store-toolbar">
         <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder="搜索名称、ID、作者或描述" bind:value={query} aria-label="搜索插件商店" /></div>
@@ -453,8 +432,8 @@
         </div>
       {:else if store}
         <div class="card">
-          <Empty icon="search" title={query || category !== "全部" ? "没有匹配的条目" : "商店里还没有条目"}
-            hint={query || category !== "全部" ? "换个关键词或分类试试。" : "市场源可能还没有发布内容，稍后点“刷新商店”。"} />
+          <Empty icon="search" title={query || category !== "all" ? "没有匹配的条目" : "商店里还没有条目"}
+            hint={query || category !== "all" ? "换个关键词或分类试试。" : "市场源可能还没有发布内容，稍后点“刷新商店”。"} />
         </div>
       {/if}
     </Section>
@@ -491,17 +470,13 @@
       {/if}
     </Section>
   {:else}
-    <Section title="任务模板" description="模板本身不会运行，点“创建任务”才会生成定时任务。独立模板保存在 /data/templates，可以导出和删除。">
-      {#snippet actions()}
-        <button class="btn sm" type="button" onclick={() => (importing = { kind: "template" })}><Icon name="upload" size={14} />导入模板 JSON</button>
-      {/snippet}
+    <Section title="任务模板" description="模板由运行中的插件提供，本身不会运行，点“创建任务”才会生成定时任务。">
       {#if templateGroups.length}
         {#each templateGroups as group (group.key)}
-          {@const src = TEMPLATE_SOURCES[group.standalone ? "declarative" : "plugin"]}
           <div class="card settings">
             <div class="card-band">
-              <span class="band-title"><Icon name={group.standalone ? "layers" : "plug"} size={14} />{group.title}</span>
-              <span class="row"><Badge tone={src.tone} title={src.title}>{src.label}</Badge><span class="mono">{group.meta}</span></span>
+              <span class="band-title"><Icon name="plug" size={14} />{group.title}</span>
+              <span class="row"><Badge title="由插件注册，随插件启停">插件提供</Badge><span class="mono">{group.meta}</span></span>
             </div>
             {#each group.items as t (t.id)}
               {@render templateRow(t)}
@@ -510,11 +485,10 @@
         {/each}
       {:else}
         <div class="card">
-          <Empty icon="layers" title="没有可用的任务模板" hint="模板由插件提供，也可以单独导入。去插件商店安装带模板的插件，或者导入一份模板 JSON。">
+          <Empty icon="layers" title="没有可用的任务模板" hint="模板由插件提供。去插件商店安装带模板的插件并启用它。">
             {#snippet action()}
               <div class="row empty-actions">
                 <button class="btn primary" type="button" onclick={() => openTab("store")}><Icon name="store" size={14} />前往插件商店</button>
-                <button class="btn" type="button" onclick={() => (importing = { kind: "template" })}><Icon name="upload" size={14} />导入模板 JSON</button>
               </div>
             {/snippet}
           </Empty>
@@ -531,7 +505,6 @@
   {@const src = p.kind === "extension" && p.source ? PLUGIN_SOURCES[p.source] : null}
   {@const c = p.contributes}
   {@const used = jobsUsing(c?.playbooks ?? [])}
-  {@const blocked = p.blockedReason ? (BLOCKED[p.blockedReason] ?? "这个插件目前不能启用（" + p.blockedReason + "）。") : ""}
   <Setting title={p.name} description={p.description ?? ""}>
     {#snippet heading()}
       <span class="dot {st.dot}" class:live={state === "active"}></span>{p.name}<Badge mono>{p.id}</Badge>
@@ -544,9 +517,6 @@
       {#if p.generation}<Badge mono outline title={"第 " + p.generation + " 次挂载，每次启用或热重载加一"}>#{p.generation}</Badge>{/if}
     {/snippet}
     {#snippet extra()}
-      {#if blocked}
-        <span class="plugin-note danger"><Icon name="lock" size={14} /><span>{blocked}</span></span>
-      {/if}
       {#if p.lastError}
         <span class="plugin-note {state === 'error' ? 'danger' : 'warn'}">
           <Icon name="alert" size={14} />
@@ -561,8 +531,20 @@
           {#if p.lastStoppedAt}<span title={datetime(p.lastStoppedAt)}>上次停止 {relative(p.lastStoppedAt)}</span>{/if}
         </span>
       {/if}
-      {#if p.active && c && (c.tools.length || c.playbooks.length || c.intervals)}
+      {#if p.permissions && PERMISSION_DOMAINS.some((domain) => p.permissions?.[domain].length)}
         <span class="chips">
+          {#each PERMISSION_DOMAINS as domain (domain)}
+            {#if p.permissions[domain].length}
+              <Badge outline title={PERMISSIONS[domain].label + "权限：" + p.permissions[domain].join("、")}>
+                <Icon name={PERMISSIONS[domain].icon} size={12} />{PERMISSIONS[domain].label} ×{p.permissions[domain].length}
+              </Badge>
+            {/if}
+          {/each}
+        </span>
+      {/if}
+      {#if p.active && c && (c.tools.length || c.playbooks.length || c.channels?.length || c.intervals)}
+        <span class="chips">
+          {#each c.channels ?? [] as platform (platform)}<Badge outline title="通道驱动"><Icon name="plug" size={12} />通道驱动 <span class="mono">{platform}</span></Badge>{/each}
           {#each c.tools as tool (tool)}<Badge outline title="工具"><Icon name="zap" size={12} />工具 <span class="mono">{tool}</span></Badge>{/each}
           {#each c.playbooks as id (id)}<Badge outline title="任务模板"><Icon name="layers" size={12} />任务模板 <span class="mono">{id}</span></Badge>{/each}
           {#if c.intervals}<Badge outline title="后台循环"><Icon name="refresh" size={12} />后台循环 ×{c.intervals}</Badge>{/if}
@@ -584,14 +566,11 @@
       <button class="btn sm" type="button" onclick={() => (configuring = p)} title={p.enabled ? "修改后热重载" : "停用状态下也可修改，保存不会启用"}>配置</button>
     {/if}
     {#if p.removable}
-      <button class="btn sm" type="button" disabled={exporting["plugin:" + p.id]} onclick={() => exportItem("plugin", p.id)} title="下载这个插件的 JSON 清单，可在别的实例导入">
-        <Icon name="download" size={14} />导出 JSON
-      </button>
       <button class="btn sm danger" type="button" disabled={pending[p.id]} onclick={() => askUninstall(p)} title="从数据卷删除这个插件">
         <Icon name="trash" size={14} />卸载删除
       </button>
     {/if}
-    <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || (p.available === false && !p.enabled)} label={(p.enabled ? "停用 " : "启用 ") + p.name} onchange={(v) => togglePlugin(p, v)} />
+    <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || (state === "error" && !p.enabled && p.lastError?.code === "bundle_unusable")} label={(p.enabled ? "停用 " : "启用 ") + p.name} onchange={(v) => togglePlugin(p, v)} />
   </Setting>
 {/snippet}
 
@@ -612,12 +591,6 @@
         {#if used.length}<a class="chip-link" href="#/automation">{used.length} 个任务在用</a>{/if}
       </span>
     {/snippet}
-    {#if t.removable}
-      <button class="btn sm" type="button" disabled={exporting["template:" + t.id]} onclick={() => exportItem("template", t.id)} title="下载这个模板的 JSON 清单">
-        <Icon name="download" size={14} />导出 JSON
-      </button>
-      <button class="btn sm danger" type="button" onclick={() => askDeleteTemplate(t)} title="从数据卷删除这个模板"><Icon name="trash" size={14} />删除</button>
-    {/if}
     <button class="btn sm" type="button" onclick={() => (creating = t)}><Icon name="plus" size={14} />创建任务</button>
   </Setting>
 {/snippet}
@@ -637,18 +610,23 @@
       <Badge tone="accent">{KIND_LABELS[item.kind]}</Badge>
       <Badge mono outline>v{item.version}</Badge>
       <Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>
-      {#if item.category}<Badge outline>{item.category}</Badge>{/if}
+      <Badge outline>{CATEGORIES[item.category] ?? item.category}</Badge>
     </div>
     <p class="store-card-desc">{item.description}</p>
-    {#if item.requiredSecrets?.length}
-      <span class="store-card-meta"><Icon name="key" size={12} />需要凭据：{item.requiredSecrets.map((s) => s.label + (s.optional ? "（可选）" : "")).join("、")}</span>
+    {#if item.permissions.network.length || item.permissions.secrets.length}
+      <span class="store-card-meta">
+        {#if item.permissions.network.length}<Icon name="globe" size={12} />出站：{item.permissions.network.join("、")}{/if}
+        {#if item.permissions.secrets.length}<Icon name="key" size={12} />凭据类型：{item.permissions.secrets.join("、")}{/if}
+      </span>
     {/if}
     <footer class="store-card-foot">
       <span class="fg-3 truncate">{item.author ? item.author + " · " : ""}{sourceName(item.sourceId)}</span>
       {#if upToDate}
         <Badge tone="ok" dot>已安装 v{item.installedVersion}</Badge>
       {:else if !item.compatible}
-        <button class="btn sm" type="button" disabled title={"需要核心 ≥ v" + (item.minCoreVersion ?? "?") + "，请先升级 tgseek 镜像"}>需要核心 ≥ v{item.minCoreVersion ?? "?"}</button>
+        <button class="btn sm" type="button" disabled title={"需要核心 ≥ v" + item.minCoreVersion + "，请先升级 tgseek 镜像"}>需要核心 ≥ v{item.minCoreVersion}</button>
+      {:else if !item.installable}
+        <button class="btn sm" type="button" disabled title="这个版本只能安装插件类型的条目">暂不支持安装</button>
       {:else if item.updateAvailable}
         <button class="btn sm primary" type="button" onclick={() => (installing = item)} title={"当前已安装 v" + item.installedVersion}>升级到 v{item.version}</button>
       {:else}
@@ -734,18 +712,17 @@
   <TemplateDrawer template={creating} {chats} onclose={() => (creating = null)} onsaved={() => { creating = null; load(); }} />
 {/if}
 {#if importing}
-  <ImportBundleDrawer kind={importing.kind} onclose={() => (importing = null)}
-    onimported={(kind) => { importing = null; tab = kind === "plugin" ? "installed" : "templates"; afterChange(); }} />
+  <InstallPackageDrawer onclose={() => (importing = false)} oninstalled={() => { importing = false; tab = "installed"; afterChange(); }} />
 {/if}
 {#if installing}
   <InstallConfirmDrawer item={installing} sourceName={sourceName(installing.sourceId)} onclose={() => (installing = null)}
-    oninstalled={() => { installing = null; afterChange(); }} />
+    oninstalled={() => { installing = null; tab = "installed"; afterChange(); }} />
 {/if}
 {#if managingSources && store}
   <SourcesDrawer sources={store.sources} onclose={() => (managingSources = false)}
     onchange={(sources) => { if (store) store = { ...store, sources }; loadStore(); }} />
 {/if}
 {#if removing}
-  <UninstallModal kind={removing.kind} id={removing.id} name={removing.name} jobsUsing={removing.jobs}
+  <UninstallModal id={removing.id} name={removing.name} jobsUsing={removing.jobs}
     onclose={() => (removing = null)} ondone={() => { removing = null; afterChange(); }} />
 {/if}

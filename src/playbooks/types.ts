@@ -103,8 +103,6 @@ export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollec
   stateSchema: z.ZodType<TState>;
   /** Param keys that bind vault secrets: only the owner may set them. */
   secretConsumer?: string;
-  source?: "declarative";
-  version?: string;
   secretParams?: readonly string[];
   /** Template metadata for creating jobs; absent means "params only, daily 09:00". */
   setup?: PlaybookSetup;

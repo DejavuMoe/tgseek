@@ -146,29 +146,32 @@ export interface Playbook {
   /** Id and display name of the plugin that registered it. */
   pluginId: string;
   plugin: string;
-  /** `plugin`: registered by a plugin; `declarative`: a standalone JSON template under /data/templates. */
-  source?: TemplateSource;
-  /** True when it can be exported and deleted from the console (standalone templates). */
-  removable?: boolean;
 }
-export type TemplateSource = "plugin" | "declarative";
 /** The template shape the console works with; same as the API's `TemplateView`. */
 export type TemplateView = Playbook;
-export interface PluginContributions { tools: string[]; playbooks: string[]; intervals: number }
-export type PluginRisk = "safe" | "elevated" | "dangerous";
+
+export interface PluginContributions { tools: string[]; playbooks: string[]; channels: string[]; intervals: number }
+export type PluginRisk = "safe" | "standard" | "elevated";
+export type PluginCategory = "channel" | "security" | "monitoring" | "productivity" | "utility" | "general";
+export type PermissionDomain = "channel" | "tools" | "storage" | "network" | "secrets" | "automation";
+/** What a plugin may use, per domain. An empty list asks for nothing. */
+export type PluginPermissions = Record<PermissionDomain, string[]>;
 export type PluginState = "registered" | "mounting" | "active" | "reloading" | "draining" | "disabled" | "error";
+/** `compiled`: built into the binary; `installed`: an ES module bundle under /data/plugins. */
+export type PluginSource = "compiled" | "installed";
 export interface PluginView {
   id: string; name: string; description?: string; kind?: "builtin" | "extension"; version?: string;
   contributes?: PluginContributions; enabled: boolean; active: boolean;
-  config?: Record<string, unknown> & { disabled?: string[] };
+  config?: Record<string, unknown>;
+  /** JSON Schema of the settings; null when the plugin has none to show. */
+  configSchema?: Record<string, unknown> | null;
   error?: string;
-  /** Null for built-ins that declare no tier. */
+  /** The tier the plugin runs at; null for built-ins that declare none. */
   risk?: PluginRisk | null;
+  category?: PluginCategory;
+  permissions?: PluginPermissions | null;
   /** Templates the plugin registers while it runs. */
   templateIds?: string[];
-  /** False while `blockedReason` keeps it from being enabled. */
-  available?: boolean;
-  blockedReason?: string | null;
   /** Cordis lifecycle state and how many times it has been mounted. */
   state?: PluginState;
   generation?: number;
@@ -176,35 +179,69 @@ export interface PluginView {
   lastMountedAt?: number | null;
   lastStoppedAt?: number | null;
   lastError?: { code: string; message: string; at: number } | null;
-  /** `compiled`: built into the binary; `declarative`: a JSON bundle under /data/plugins. */
   source?: PluginSource;
-  /** True when it can be exported and uninstalled from the console (declarative plugins). */
+  /** True when it can be upgraded and uninstalled from the console (installed bundles). */
   removable?: boolean;
+  installed?: {
+    sha256: string; sourceId: string | null; author: string; minCoreVersion: string;
+    permissionsHash: string; installedAt: number; updatedAt: number;
+  } | null;
 }
-export type PluginSource = "compiled" | "declarative";
+
+/** What a new version adds to, or removes from, the installed permissions. */
+export interface PermissionDiff {
+  requiresApproval: boolean;
+  riskEscalated: boolean;
+  addedDomains: PermissionDomain[];
+  addedNetworkDomains: string[];
+  addedSecrets: string[];
+  addedTools: string[];
+  added: PluginPermissions;
+  removed: PluginPermissions;
+  risk: { from: PluginRisk | null; to: PluginRisk };
+  summary: string[];
+}
+export type PluginAction = "install" | "upgrade" | "downgrade" | "reinstall" | "current";
+/** The server's review of a plugin before it is installed or upgraded. */
+export interface PluginPreview {
+  action: PluginAction;
+  id: string; name: string; version: string; installedVersion: string | null;
+  risk: PluginRisk; category: PluginCategory;
+  permissions: PluginPermissions;
+  /** Sent back with `approved: true`: the approval covers exactly these permissions. */
+  permissionsHash: string;
+  requiresApproval: boolean;
+  minCoreVersion: string; compatible: boolean;
+  diff: PermissionDiff;
+  /** SHA-256 of the bundle. */
+  sha256?: string;
+}
 
 export interface MarketplaceSource {
   id: string; name: string; url: string; builtin: boolean; enabled: boolean;
   /** Last fetch failure, if any. */
   error?: string;
   fetchedAt?: number;
+  /** Entries of the old declarative format, which this version cannot install. */
+  legacy?: number;
+  /** Entries the server refused as invalid. */
+  skipped?: number;
 }
-export type MarketplaceKind = "plugin" | "template";
-export type MarketplaceCategory = "security" | "monitoring" | "productivity" | "utility" | "general";
-export interface MarketplaceSecret { kind: string; label: string; hint?: string; optional?: boolean }
+export type MarketplaceKind = "plugin" | "template" | "skill";
+export type MarketplaceCategory = PluginCategory;
 export interface MarketplaceItem {
-  sourceId: string; id: string; kind: MarketplaceKind; name: string; description: string;
-  version: string; minCoreVersion?: string; risk: PluginRisk;
-  category?: MarketplaceCategory; author?: string;
-  /** Egress domains the bundle declares. */
-  domains?: string[];
-  requiredSecrets?: MarketplaceSecret[];
+  sourceId: string; schemaVersion: 2; id: string; kind: MarketplaceKind; name: string; description: string;
+  version: string; minCoreVersion: string; risk: PluginRisk; category: MarketplaceCategory; author: string;
+  permissions: PluginPermissions;
+  /** The manifest and its SHA-256. */
   manifestUrl: string; sha256: string;
+  /** The ES module bundle and its SHA-256. */
+  bundleUrl: string; bundleSha256: string;
   installedVersion: string | null; updateAvailable: boolean; compatible: boolean;
+  /** False for kinds this version cannot install, or when the core is too old. */
+  installable: boolean;
 }
 export interface MarketplaceResponse { sources: MarketplaceSource[]; items: MarketplaceItem[] }
-export interface MarketplaceInstallResult { kind: MarketplaceKind; id: string; version: string }
-export interface ExportedManifest { manifest: Record<string, unknown> }
 
 export interface SecretBinding { consumer: string; origin: string; header?: string }
 export interface Secret {

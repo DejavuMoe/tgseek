@@ -1,22 +1,19 @@
 import type { Context } from "cordis";
 import { PluginManager, type AnyPluginDefinition } from "../kernel/plugin-manager";
-import { EXTENSION_PLUGINS } from "./extensions";
 import type { Logger } from "../logger";
-import { toPluginDefinition } from "../sdk/runtime";
-import type { AnyExtensionPlugin } from "../sdk/types";
 import { BUILTIN_PLUGINS } from "./builtin";
 
 export { BUILTIN_PLUGINS } from "./builtin";
-export function createPluginManager(
-  ctx: Context,
-  log?: Logger,
-  extra: readonly AnyPluginDefinition[] = [],
-  extensions: readonly AnyExtensionPlugin[] = EXTENSION_PLUGINS,
-): PluginManager {
-  const external = extensions.map(toPluginDefinition);
-  return new PluginManager(ctx, [...external, ...BUILTIN_PLUGINS, ...extra], log);
-}
+export { PluginEngine, type PluginCandidate, type PluginPackage, type PluginPreview, type PluginView } from "./engine";
+export { PluginOperationError } from "./errors";
+export { PluginBundleStore, registerHostVirtualModules } from "./esm-loader";
+export { MarketplaceService, OFFICIAL_SOURCE } from "./marketplace";
+export { diffPermissions, PluginApprovalError, permissionsHash, pluginManifestSchema, type PluginManifest } from "./permissions";
 
-export function initialPluginSettings(def: AnyPluginDefinition, rows: ReadonlyMap<string, { enabled: boolean; config: Record<string, unknown> }>) {
-  return rows.get(def.id) ?? { enabled: def.defaultEnabled, config: {} };
+/**
+ * The plugin manager of a kernel: the plugins compiled into the core plus
+ * `extra` (tests). Installed bundles are added by `PluginEngine.loadInstalled()`.
+ */
+export function createPluginManager(ctx: Context, log?: Logger, extra: readonly AnyPluginDefinition[] = []): PluginManager {
+  return new PluginManager(ctx, [...BUILTIN_PLUGINS, ...extra], log);
 }

@@ -1,18 +1,49 @@
 /**
- * Public types of the extension plugin SDK (§8.3, docs/plugin-sdk.md).
- * Everything an extension plugin sees is declared here; nothing exposes the
- * database, the channel adapters, the LLM registry or raw network access.
+ * Public types of the plugin SDK v2 (§8.3, docs/plugin-sdk.md).
+ *
+ * Everything a plugin sees is declared here. A plugin never receives the
+ * database, the Cordis context, the LLM registry or another plugin's data; a
+ * channel driver additionally receives what one chat platform connection
+ * needs (its own credentials and a platform HTTP client).
  */
+import type { z } from "zod";
+import type {
+  ChannelCapabilities,
+  ChannelIdentity,
+  ChannelModeration,
+  ChannelPort,
+  InboundSink,
+} from "../channels/types";
 import type { AdvisoryLookupClient, GitHubReadOnlyClient } from "../connectors";
 import type { AgentLoopOptions, AgentLoopResult } from "../llm/agent-loop";
-import type { z } from "zod";
-import type { PlaybookDefinition as InternalDefinition, PlaybookContext as InternalContext } from "../playbooks/types";
-import type { Capability, ScopeType } from "../scope";
+import type { PlaybookContext as InternalContext, PlaybookDefinition as InternalDefinition } from "../playbooks/types";
+import type { Capability, PlatformId, ScopeType } from "../scope";
 
 /** Version of the SDK surface; bumped on breaking changes to these types. */
-export const SDK_API_VERSION = 1;
+export const SDK_API_VERSION = 2;
+/** Generation of the plugin manifest (`plugin.json` / `manifest.json`) and of `definePlugin`. */
+export const PLUGIN_SCHEMA_VERSION = 2;
 
-export type PluginRisk = "safe" | "elevated" | "dangerous";
+export const PLUGIN_RISKS = ["safe", "standard", "elevated"] as const;
+export type PluginRisk = (typeof PLUGIN_RISKS)[number];
+
+export const PLUGIN_CATEGORIES = ["channel", "security", "monitoring", "productivity", "utility", "general"] as const;
+export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
+
+/**
+ * The six permission domains. Each lists what the plugin asks for; the host
+ * refuses everything that is not listed (docs/plugin-sdk.md §3):
+ *
+ * - `channel`: platform ids the plugin registers drivers for (`telegram`).
+ * - `tools`: names of the tools it registers (`notes_add`).
+ * - `storage`: `plugin` (plugin-wide store) and/or `chat` (one store per conversation).
+ * - `network`: hosts it talks to (`api.github.com`, `*.example.com`, or `*`).
+ * - `secrets`: kinds of vault secrets it may use (`github_pat`, or `*`).
+ * - `automation`: `interval` (timers) and `playbook:<id>` (schedulable templates).
+ */
+export const PERMISSION_DOMAINS = ["channel", "tools", "storage", "network", "secrets", "automation"] as const;
+export type PermissionDomain = (typeof PERMISSION_DOMAINS)[number];
+export type PluginPermissions = Record<PermissionDomain, readonly string[]>;
 
 export type LogFields = Record<string, unknown>;
 
@@ -35,7 +66,7 @@ export interface PluginStorage {
 
 /** Attaches a vault secret to the request; the plaintext never reaches plugin code. */
 export interface PluginHttpAuth {
-  /** Secret name; the secret must allow `plugin:<id>`. */
+  /** Secret name; the secret must allow `plugin:<id>` and be of a kind listed in `permissions.secrets`. */
   secret: string;
   /** Default `Authorization`. */
   header?: string;
@@ -65,7 +96,11 @@ export interface PluginJsonResponse<T> extends PluginHttpResponse {
   rawText: string;
 }
 
-/** Read-only HTTP: GET/HEAD and GraphQL queries, SSRF-checked, through `WEB_PROXY` when set. */
+/**
+ * Read-only HTTP for feature plugins: GET/HEAD and GraphQL queries to the
+ * hosts in `permissions.network`, SSRF-checked, through the web proxy when one
+ * is configured (never falling back to a direct connection).
+ */
 export interface PluginHttp {
   getText(url: string, options?: Pick<PluginRequestOptions, "headers" | "signal" | "maxBytes">):
     Promise<{ status: number; ok: boolean; url: string; text: string }>;
@@ -74,25 +109,38 @@ export interface PluginHttp {
   graphql<T = unknown>(url: string, query: string, variables?: Record<string, unknown>, options?: PluginRequestOptions): Promise<T>;
 }
 
-/** Trusted per-call context of an extension tool, built by the core from the channel event. */
-export interface ExtensionToolContext {
+/**
+ * The plugin's view of the Secrets Vault. It acts as one vault consumer
+ * (`plugin:<id>`): a secret is usable only when its owner released it to that
+ * consumer and its kind is listed in `permissions.secrets`. Feature plugins
+ * never read a plaintext; they attach a secret to a request with
+ * `http` → `auth: { secret }`.
+ */
+export interface PluginSecrets {
+  /** `plugin:<id>` or, inside a channel instance, `channel:<instanceId>`. */
+  readonly consumer: string;
+  /** Whether the named secret exists, is released to this consumer and is of a permitted kind. */
+  has(name: string): boolean;
+}
+
+/** Trusted per-call context of a plugin tool, built by the core from the channel event. */
+export interface PluginToolContext {
   caller: { id: string | null; name: string; isOwner: boolean; capabilities: readonly Capability[] };
   chat: { scopeKey: string; type: ScopeType; instanceId: string; chatId: string; title: string };
   /** True only in an owner's own direct chat. */
   isOwnerDm: boolean;
-  runtimeInfo?: { operation: "shell.runtime-info"; available: boolean; platform: string; arch: string };
   /** Set when a scheduled agent job runs the tool. */
   job?: { id: string; title: string };
-  /** Aborts when the tool times out. */
+  /** Aborts when the tool times out or the plugin stops. */
   signal: AbortSignal;
-  /** Storage bound to this plugin and this chat scope. */
+  /** Storage bound to this plugin and this chat scope (`permissions.storage`: `chat`). */
   storage: PluginStorage;
   /** Read-only HTTP acting on the caller's behalf. */
   http: PluginHttp;
 }
 
-export interface ExtensionToolSpec<S extends z.ZodObject = z.ZodObject> {
-  /** `^[a-z][a-z0-9_]{2,47}$`, not `sys_*`, unique across core and plugins. */
+export interface PluginToolSpec<S extends z.ZodObject = z.ZodObject> {
+  /** `^[a-z][a-z0-9_]{2,47}$`, not `sys_*`, unique across core and plugins, listed in `permissions.tools`. */
   name: string;
   description: string;
   /** Arguments the model must send; unknown keys are stripped. */
@@ -104,10 +152,10 @@ export interface ExtensionToolSpec<S extends z.ZodObject = z.ZodObject> {
   ownerDmOnly?: boolean;
   /** Default 30 000 ms, at most 120 000 ms. */
   timeoutMs?: number;
-  execute(args: z.output<S>, ctx: ExtensionToolContext): Promise<unknown>;
+  execute(args: z.output<S>, ctx: PluginToolContext): Promise<unknown>;
 }
 
-export interface ExtensionPlaybookContext<P = unknown> extends Pick<InternalContext<P>, "params" | "now" | "signal" | "timeZone" | "lastSuccessfulRunAt" | "addGap"> {
+export interface PluginPlaybookContext<P = unknown> extends Pick<InternalContext<P>, "params" | "now" | "signal" | "timeZone" | "lastSuccessfulRunAt" | "addGap"> {
   storage: PluginStorage;
   http: PluginHttp;
   instructionPrompt: string;
@@ -116,8 +164,116 @@ export interface ExtensionPlaybookContext<P = unknown> extends Pick<InternalCont
   githubReaders(options: { secretName?: string; apiBase?: string; osvApiBase?: string; nvdApiBase?: string; kevUrl?: string }): { github: GitHubReadOnlyClient; advisory: AdvisoryLookupClient };
 }
 
-export type ExtensionPlaybookDefinition<P = unknown, S = unknown, C = unknown, A = unknown> =
-  Omit<InternalDefinition<P, S, C, A, ExtensionPlaybookContext<P>>, "secretConsumer">;
+export type PluginPlaybookDefinition<P = unknown, S = unknown, C = unknown, A = unknown> =
+  Omit<InternalDefinition<P, S, C, A, PluginPlaybookContext<P>>, "secretConsumer">;
+
+// ---------------------------------------------------------------- channel drivers
+
+/** Sending, editing and looking things up on one platform account. */
+export type ChannelMessagePort = Pick<
+  ChannelPort,
+  "identity" | "send" | "edit" | "deleteMessage" | "sendDocument" | "sendTyping" | "messageLink" | "directory"
+>;
+/** Ephemeral streaming previews (the core shows "typing…" without it). */
+export interface ChannelStreamPort {
+  sendDraft: NonNullable<ChannelPort["sendDraft"]>;
+}
+/** Acknowledging button presses. */
+export interface ChannelInteractionPort {
+  answerAction: NonNullable<ChannelPort["answerAction"]>;
+}
+
+/** A server-side WebSocket connection accepted by `handleWebSocketUpgrade`. */
+export interface ChannelSocket {
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+}
+export interface ChannelSocketHandlers {
+  open?(socket: ChannelSocket): void;
+  message(socket: ChannelSocket, data: string | Uint8Array): void;
+  close?(socket: ChannelSocket, code: number, reason: string): void;
+}
+
+/**
+ * One running connection of a platform, created by `ChannelDriver.createInstance`.
+ * The host turns it into a core channel: it adds the instance id, the platform
+ * and the driver's capabilities, and stops it when the instance or the plugin
+ * is disabled.
+ */
+export interface ChannelAdapter {
+  /** Connects (polling, gateway, …) and delivers normalized events to `sink`. */
+  start(sink: InboundSink): Promise<void>;
+  stop(): Promise<void>;
+  /** Default: between a resolved `start()` and `stop()`. */
+  isRunning?(): boolean;
+  /**
+   * Handles `POST` and `GET /hooks/<instanceId>` (bodies up to 1 MiB). The route
+   * has no admin session: authenticate the request yourself (signature, secret token).
+   */
+  handleWebhook?(req: Request): Response | Promise<Response>;
+  /** Handles `GET /hooks/<instanceId>/ws`: return handlers to accept the socket, or null to refuse it. */
+  handleWebSocketUpgrade?(req: Request): ChannelSocketHandlers | null | Promise<ChannelSocketHandlers | null>;
+  readonly port: ChannelMessagePort;
+  readonly streamPort?: ChannelStreamPort;
+  readonly interactionPort?: ChannelInteractionPort;
+  readonly modPort?: ChannelModeration;
+}
+
+/** Vault access of one channel instance, as consumer `channel:<instanceId>`. */
+export interface ChannelSecrets extends PluginSecrets {
+  /**
+   * The plaintext of a secret released to this instance (a bot token, a
+   * signing key). The value is registered with the log and chat redactors;
+   * keep it in memory only and send it nowhere but the platform.
+   */
+  resolve(name: string): string;
+}
+
+/** HTTP for a platform API: any method, to the hosts in `permissions.network`, honouring the instance's proxy mode. */
+export interface ChannelHttp {
+  fetch(input: string | URL, init?: RequestInit): Promise<Response>;
+}
+
+export type ChannelProxyMode = "inherit" | "direct" | "proxy";
+
+export interface ChannelInstanceContext<IC = unknown> {
+  /** Also the first segment of every scope key of this instance. */
+  readonly instanceId: string;
+  readonly platform: PlatformId;
+  /** Operator-chosen display name. */
+  readonly name: string;
+  /** Validated by `instanceConfigSchema` (defaults applied). Credentials are vault secret names, never values. */
+  readonly config: IC;
+  readonly proxyMode: ChannelProxyMode;
+  readonly log: PluginLogger;
+  /** Storage of this instance (needs `permissions.storage`: `plugin`). */
+  readonly storage: PluginStorage;
+  readonly secrets: ChannelSecrets;
+  readonly http: ChannelHttp;
+  /** Aborts when the instance is stopped. */
+  readonly signal: AbortSignal;
+  /** Path of this instance's webhook on the console listener: `/hooks/<instanceId>`. */
+  readonly webhookPath: string;
+  /** Saves a small status object shown in the console (`{ state: "connected", … }`). */
+  reportStatus(status: Record<string, unknown>): void;
+}
+
+/** A reusable driver for one chat platform; the operator creates any number of instances of it. */
+export interface ChannelDriver<IC = unknown> {
+  /** Platform family (`telegram`); listed in `permissions.channel`. */
+  platform: PlatformId;
+  name: string;
+  description: string;
+  capabilities: ChannelCapabilities;
+  /** Settings of one instance; a `z.object`. */
+  instanceConfigSchema: z.ZodType<IC>;
+  createInstance(ctx: ChannelInstanceContext<IC>): ChannelAdapter | Promise<ChannelAdapter>;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of drivers with different configs
+export type AnyChannelDriver = ChannelDriver<any>;
+
+// ---------------------------------------------------------------- plugin
 
 export interface PluginApi<C = unknown> {
   readonly id: string;
@@ -126,38 +282,47 @@ export interface PluginApi<C = unknown> {
   /** Bot-wide IANA time zone. */
   readonly timeZone: string;
   readonly log: PluginLogger;
-  /** Plugin-wide storage (not bound to a chat). */
+  /** Plugin-wide storage, not bound to a chat (`permissions.storage`: `plugin`). */
   readonly storage: PluginStorage;
   /** Read-only HTTP acting on the owner's behalf. */
   readonly http: PluginHttp;
-  tool<S extends z.ZodObject>(spec: ExtensionToolSpec<S>): void;
-  playbook<P, S, T, A>(def: ExtensionPlaybookDefinition<P, S, T, A>): void;
+  readonly secrets: PluginSecrets;
+  tool<S extends z.ZodObject>(spec: PluginToolSpec<S>): void;
+  playbook<P, S, T, A>(def: PluginPlaybookDefinition<P, S, T, A>): void;
+  /** Registers a channel driver; the host starts every enabled instance of its platform. */
+  channel<IC>(driver: ChannelDriver<IC>): void;
   /** Runs `fn` every `ms` (≥ 60 000) without overlap; the signal aborts when the plugin stops. */
   every(ms: number, fn: (signal: AbortSignal) => unknown, options?: { immediate?: boolean }): void;
-  /** Extra cleanup when the plugin is disabled, reloaded or the process stops. */
+  /** Extra cleanup when the plugin is disabled, reloaded, upgraded or the process stops. */
   onDispose(fn: () => unknown): void;
 }
 
-export interface ExtensionPluginDefinition<C = Record<string, never>> {
-  /** `^[a-z][a-z0-9-]{1,31}$`; also the storage namespace and vault consumer `plugin:<id>`. */
+/** What `definePlugin` takes. */
+export interface PluginSpec<C = Record<string, never>> {
+  schemaVersion?: typeof PLUGIN_SCHEMA_VERSION;
+  /** `^[a-z][a-z0-9-]{1,31}$`; also the storage namespace and the vault consumer `plugin:<id>`. */
   id: string;
   name: string;
   description: string;
-  /** The plugin's own version, shown in the Web Admin. */
+  /** `MAJOR.MINOR.PATCH`. */
   version: string;
-  /** Default false: the owner turns extension plugins on. */
-  defaultEnabled?: boolean;
+  /** Default `safe`. An installed bundle must agree with its manifest. */
   risk?: PluginRisk;
-  templateIds?: readonly string[];
-  config?: z.ZodType<C>;
+  /** Default `general`. */
+  category?: PluginCategory;
+  /** Domains left out ask for nothing. An installed bundle must agree with its manifest. */
+  permissions?: Partial<PluginPermissions>;
+  /** Operator-editable settings; default: no settings. */
+  configSchema?: z.ZodType<C>;
   /** Runs on every enable and reload; registrations are undone in LIFO order on stop. */
   setup(api: PluginApi<C>): void | Promise<void>;
 }
 
-/** A plugin returned by `definePlugin`, ready for the `src/plugins/extensions.ts` manifest. */
-export interface ExtensionPlugin<C = Record<string, never>> extends ExtensionPluginDefinition<C> {
+/** A plugin returned by `definePlugin`: the default export of a plugin bundle. */
+export interface Plugin<C = Record<string, never>> extends PluginSpec<C> {
+  readonly schemaVersion: typeof PLUGIN_SCHEMA_VERSION;
   readonly sdk: typeof SDK_API_VERSION;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: heterogeneous manifest of plugins with different configs
-export type AnyExtensionPlugin = ExtensionPlugin<any>;
+// biome-ignore lint/suspicious/noExplicitAny: heterogeneous list of plugins with different configs
+export type AnyPlugin = Plugin<any>;

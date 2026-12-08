@@ -12,14 +12,14 @@
 
 ---
 
-## 0. v0.4.0 核心（里程碑 M1）
+## 0. v0.4.0 核心（里程碑 M1–M2）
 
-v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegram 专属代码。本节是 M1 核心的权威说明。**下文各章节如果仍提到 Telegram、grammY、`.env` 配置、`v11` 结构、`bot.sqlite`、心跳文件或 Distroless 单二进制，一律以本节为准**；这些章节会随 v0.4.0 的后续里程碑逐步改写。
+v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegram 专属代码。本节是 M1 核心和 M2 插件引擎的权威说明。**下文各章节如果仍提到 Telegram、grammY、`.env` 配置、`v11` 结构、`bot.sqlite`、心跳文件或 Distroless 单二进制，一律以本节为准**；这些章节会随 v0.4.0 的后续里程碑逐步改写。
 
 ### 0.1 配置
 
 - 进程只读取五个环境变量：`TZ`（`Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）以及内部使用的 `DATA_DIR`（`/data`）。环境变量全空也是一份完整的配置。
-- 其余设置都是保存在 `kv_settings` 里的运行设置，在 Web 管理后台里修改（`src/settings.ts`）：限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别、危险插件开关。
+- 其余设置都是保存在 `kv_settings` 里的运行设置，在 Web 管理后台里修改（`src/settings.ts`）：限流、网页代理、直连权限、敏感值、公网 IP 检测、日志级别、高危 MCP 工具开关（`allowDangerousPlugins`）。
 - 生产依赖：`zod`、`croner`、`cordis`。
 - 服务在没有任何通道和模型供应商时也能启动；Web 管理后台先于一切需要联网的步骤开始监听。
 
@@ -60,6 +60,24 @@ v0.4.0 与 v0.3.x 完全不兼容：不沿用任何配置、数据库或 Telegra
 - `InboundPipeline`（`src/agent/inbound.ts`）接收所有通道的事件：入站门控、存档、唤醒判定、限流、轮次调度、成员事件和按钮回调。
 - **入站门控**：没有 `chat` 权限的人发来的私聊，在存档和调用模型之前就被丢弃。
 - **主人**是 `owner_identities` 里的记录，通过兑换 Web 管理后台签发的一次性配对码（`XXXX-XXXX`，10 分钟有效，每个发送者 15 分钟内最多失败 5 次）绑定到一个通道实例。配对消息本身不会被存档。
+
+### 0.7 插件引擎（里程碑 M2）（`src/plugins/`、`src/sdk/`、`src/channels/drivers.ts`）
+
+开发者指南：[plugin-sdk.md](plugin-sdk.md)。本节取代 v0.3.x 的编译期扩展插件和声明式 JSON 插件。
+
+- **插件文件**（`esm-loader.ts`）：已安装的插件是一个 ES 模块，保存在 `<DATA_DIR>/plugins/<id>/<sha256>.mjs`，旁边是 `manifest.json`（文件权限 `0600`，原子写入；插件文件 ≤ 8 MiB，清单 ≤ 256 KiB）。文件名是内容的 SHA-256，所以每个版本有自己的模块身份。它通过 `import(pathToFileURL(file).href)` 导入，这是进程里唯一的运行时代码加载。
+- **宿主模块**：`registerHostVirtualModules()` 用 `Bun.plugin()` 把 `@tgseek/sdk`、`cordis` 和 `zod` 注册为虚拟模块，背后是宿主自己的实例，所以插件与核心共用同一份 `Context`、`z` 和 SDK。`inspectBundle()` 会在写入任何文件之前拒绝这样的插件文件：不是 UTF-8 JavaScript，导入了这三个包和 `ALLOWED_BUILTINS` 所列纯辅助模块之外的东西，或使用了 `import()` / `require`。这是筛查，不是沙箱。
+- **清单 v2**（`permissions.ts`）：`schemaVersion: 2`、`id`、`kind`（`plugin`；`template` 和 `skill` 为保留值，会以 `422 UNSUPPORTED_KIND` 拒绝）、`version`、`minCoreVersion`、`risk`（`safe` / `standard` / `elevated`）、`category`、`name`、`description`、`author`、`entry`、`permissions`，以及可选的 `configSchema`。它与插件市场仓库的 `plugins/scripts/schema.ts` 保持一致。插件文件的默认导出必须是 `definePlugin()` 的返回值，`id` 和 `version` 与清单相同；代码里声明了 `risk`、`category`、`permissions` 时也必须相同（`422 MANIFEST_MISMATCH`）。
+- **六个权限域**：`channel`（平台 id）、`tools`（工具名）、`storage`（`plugin`、`chat`）、`network`（主机名、`*.host`、`*`）、`secrets`（保险箱凭据类型、`*`）、`automation`（`interval`、`playbook:<id>`）。列表采用规范形式（去重、排序，最多 100 项）。有效风险等级取声明的等级与权限对应等级中较高的一个（有 `secrets` 或 `channel` → `elevated`，有 `network` → `standard`）。
+- **审批**：`diffPermissions(prev, next)` 返回 `{ requiresApproval, riskEscalated, addedDomains, addedNetworkDomains, addedSecrets, addedTools, added, removed, risk, summary }`；旧版本的通配符已经覆盖的条目不算新增。首次安装、有效风险等级提高、任何新增条目、降级，以及版本号相同但内容不同的重装，都需要审批。批准的形式是 `{ approved: true, permissionsHash }`，其中 `permissionsHash` 是规范化的风险等级与权限列表的 SHA-256；没有批准时 `assertApproved` 返回 `APPROVAL_REQUIRED`，哈希与将要安装的内容不一致时返回 `PERMISSIONS_CHANGED`。
+- **`PluginEngine`**（`engine.ts`）：`install`（一律 `enabled = false`）、`enable`、`disable`、`configure`、`reload`、`uninstall`（可选清除 `plugin_kv`；插件仍有通道实例时拒绝），升级就是对已有 id 再次 `install`。同一个插件的变更逐个执行。升级保留设置、数据和通道实例，把运行中的插件切换到新模块；新版本启动失败时恢复上一个版本；成功后删除旧文件。`loadInstalled()` 在启动时重新计算每个已保存文件的哈希，不一致的标记为损坏而不导入；`startEnabled()` 在管理后台就绪后挂载已启用的插件。状态保存在 `installed_plugins`（`version`、`sha256`、`bundle_path`、`manifest_json`、`permissions_json`、`source_id`、`enabled`、`config_json`）。
+- **接口层**（`src/sdk/runtime.ts`）：`toPluginDefinition()` 把插件转换成内核 `PluginDefinition`，等待 `repos`、`tools`、`tasks`、`log`、`appConfig`、`playbooks`、`secrets`、`http`（有 `channel` 权限时还有 `channelDrivers`）就绪。`setup(api)` 只拿到 `PluginApi`（`id`、`config`、`timeZone`、`log`、`tool`、`playbook`、`channel`、`every`、`onDispose`、`storage`、`http`、`secrets`）。每次调用都会对照已批准的权限检查（`PluginPermissionError`），每项注册都是一个 Cordis effect，在停用、重载、升级或关停时撤销。
+- **工具、playbook、循环、存储、HTTP**：工具名符合 `^[a-z][a-z0-9_]{2,47}$`，不能以 `sys_` 开头，全局唯一，`anyOf` 必填，默认作用域 `chat`/`dm`，30 秒超时（最长 120 秒）；执行器的工具裁剪、重新鉴权、可信上下文和隐私脱敏照常生效。Playbook id 符合 `^[a-z][a-z0-9-]{1,63}$`。`api.every()` 间隔至少 60 秒且不重叠。存储使用 `plugin_kv`（`api.storage` 为插件级，`ctx.storage` 绑定可信的作用域键；键 ≤ 200 字符，值 ≤ 64 KiB，每个插件 5 000 条）。`api.http` / `ctx.http` 封装 `ReadOnlyHttpClient`（GET、HEAD、GraphQL query），只能访问 `network` 里的主机；`auth: { secret }` 要求凭据的使用方里有 `plugin:<id>`，且凭据类型在 `secrets` 内，值只会写进请求头。
+- **通道驱动**（`src/channels/drivers.ts`）：`api.channel(defineChannelDriver(...))` 把驱动注册到 `ChannelDriverRegistry`。`channel_instances`（`id`、`plugin_id`、`platform`、`name`、`config_json`、`proxy_mode`、`enabled`、`status_json`）中该平台的每一行，都会由 `createInstance(ctx)` 创建一个适配器，并以实例 id 注册到 `ChannelRegistry`。实例上下文提供校验后的设置、实例存储、以 `channel:<instanceId>` 身份调用的 `secrets.resolve()`（插件代码唯一能读到保险箱明文的地方），以及只能访问 `network` 内主机、不跟随重定向的 `http.fetch()`。`proxy_mode` 为 `inherit`（配置了网页代理就使用）、`direct` 或 `proxy`（必须使用）；`inherit` 和 `proxy` 不会退回直连。停用插件或实例会停止适配器。
+- **插件商店**（`marketplace.ts`）：市场源是保存在 `kv_settings`（`marketplace.sources`，最多 20 个）里的 HTTPS 索引地址；官方源是 `DejavuMoe/tgseek-plugins` 的 `master` 分支上的 `marketplace.json`。索引（≤ 2 MiB，≤ 1 000 项，缓存 15 分钟）由只读客户端获取。第 2 代条目带有清单字段、`manifestUrl` + `sha256` 和 `bundleUrl` + `bundleSha256`；旧条目计入 `legacy`，不可安装。清单和插件文件在审阅前与索引里的哈希核对，安装时再核对一次。
+- **REST**（`src/web-admin/routes.ts`）：`GET /api/plugins`、`GET /api/plugins/:id`、`POST /api/plugins/preview`、`POST /api/plugins/install`、`POST /api/plugins/upload[?preview=1]`（multipart，`manifest` + `bundle`）、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`、`DELETE /api/plugins/:id[?purgeData=1]`；`GET /api/marketplace[?refresh=1]`、`POST /api/marketplace/sources`、`PATCH|DELETE /api/marketplace/sources/:id`、`POST /api/marketplace/preview`、`POST /api/marketplace/install`；`GET|POST /api/channels`、`PATCH|DELETE /api/channels/:id`。错误以 `{ error, code }` 返回，`code` 保持稳定（`APPROVAL_REQUIRED`、`PERMISSIONS_CHANGED`、`BUNDLE_SHA256_MISMATCH`、`BUNDLE_FORBIDDEN_IMPORT`、`MANIFEST_MISMATCH`、`CORE_TOO_OLD`、`PLUGIN_START_FAILED`、`PLUGIN_HAS_CHANNELS` 等）。带 `approved: true` 却没有 `permissionsHash` 时返回 `400 APPROVAL_HASH_REQUIRED`。
+- **Webhook**（`src/web-admin/server.ts`）：`POST|GET /hooks/<instanceId>` 和 WebSocket 升级 `GET /hooks/<instanceId>/ws` 交给该实例的驱动处理。它们不需要管理员会话和 CSRF 令牌，由驱动验证请求。实例不存在时返回 `404`。
+- **请求大小限制**：API 请求体 ≤ 64 KiB，插件上传 ≤ 插件文件与清单的上限之和，Webhook 请求体和 WebSocket 消息 ≤ 1 MiB（超出返回 `413`）；带 `Transfer-Encoding` 的请求返回 `411`。
 
 ---
 
@@ -229,15 +247,16 @@ tgseek/
 ├── .github/workflows/ci.yml      # 测试、冒烟、GHCR 多架构镜像、GitHub Release（§2.5）
 ├── scripts/smoke.sh              # 容器冒烟测试（mock Telegram + mock LLM）
 ├── test/                         # bun test 单元/集成测试；test/smoke/ 为冒烟测试 mock 上游
-├── plugins/                      # 编译进二进制的扩展插件清单（默认为空，§12.6）
-├── examples/plugins/             # 有测试的扩展插件示例（chat-notes）
+├── plugins/                      # 官方插件市场仓库的 Git 子模块（不编译进核心，§0.7）
+├── examples/plugins/             # 有测试的插件示例（chat-notes 带 manifest.json）
 └── src/
     ├── index.ts                  # PID 1 信号注册、启动自检、轮询生命周期与优雅停机、--healthcheck
     ├── config.ts                 # Zod 环境变量解析与首次冷启动种子数据注入
     ├── logger.ts                 # 零依赖 JSON 行日志器（自动脱敏 API Key 与 Bot Token）
     ├── privacy.ts                # 服务器地址 / 敏感值 / 密钥脱敏（出站消息与工具结果），公网 IP 探测
     ├── scope.ts                  # 作用域键与能力集定义
-    ├── sdk/                      # 扩展插件 SDK（@tgseek/sdk）：definePlugin / defineTool、PluginApi 门面与运行时（§12.6）
+    ├── sdk/                      # 插件 SDK v2（@tgseek/sdk）：definePlugin / defineTool / defineChannelDriver、PluginApi 接口层与运行时（§0.7）
+    ├── plugins/                  # 插件引擎：ESM 加载器、权限与审批、PluginEngine、MarketplaceService（§0.7）
     ├── db/
     │   ├── client.ts             # bun:sqlite 打开与 PRAGMA 初始化、关闭前 WAL Checkpoint
     │   ├── migrations.ts         # 基于 PRAGMA user_version 的幂等迁移
@@ -1369,19 +1388,9 @@ Phase 2 / 3 的自动化覆盖：
 
 ---
 
-### 12.6 编译期插件 SDK（`src/sdk/` + `plugins/`，迁移 v11）
+### 12.6 插件 SDK v2 与插件引擎
 
-开发者指南：[plugin-sdk.md](plugin-sdk.md)。
-
-* **声明式扩展**：启动时读取 `DATA_DIR/plugins/<id>/plugin.json` 和 `DATA_DIR/templates/<id>.json` 下的版本化 JSON 清单。插件工具沿用 SDK 执行器、作用域存储和 `plugin:<id>` 凭据。独立模板使用 `template:<id>` 凭据。商店和采集器使用受保护的只读连接器。商店安装在解析和注册前对清单原始字节做哈希校验。
-* **编译期扩展**：扩展插件是 `src/plugins/extensions.ts`（`EXTENSION_PLUGINS`）里登记的静态导入，由 `bun build --compile` 打包进二进制，运行时不加载任何代码。插件只能导入 `@tgseek/sdk`（tsconfig 路径别名，指向 `src/sdk/index.ts`，并重新导出 `z`）和自己目录下的文件；`test/plugin-sdk-lint.test.ts` 会拒绝其他导入，以及直接使用 `fetch`、`Bun`、`process`、`globalThis`、socket、`eval` 和动态 `import()`。5 项运行时依赖白名单不变。
-* **门面而非内核**：`toPluginDefinition()` 把每个插件转换成内核 `PluginDefinition`（`kind: "extension"`，除非显式设置否则 `defaultEnabled: false`，注入 `repos`、`tools`、`tasks`、`log`、`appConfig`、`playbooks`、`secrets`、`http`）。`setup(api)` 只拿到 `PluginApi`；每项注册都是一个 Cordis effect，关闭、重载或停机时撤销。扩展插件紧跟在 `playbooks-builtin` 之后挂载；启动时挂载失败只记日志并保持关闭，不影响机器人运行。
-* **工具**：`api.tool()` 把声明包装成核心 `ToolSpec`（`phase: 3`）。名称需符合 `^[a-z][a-z0-9_]{2,47}$`、不能以 `sys_` 开头且全局唯一；`anyOf` 必填，含 `system` 时强制 `ownerDmOnly`；默认作用域 `chat`/`dm`；默认 30 秒超时（最多 120 秒），超时中止工具的 signal。`ToolExecutor` 的工具裁剪、执行前二次鉴权、可信上下文和隐私脱敏全部照常生效。
-* **Playbook 与后台循环**：`api.playbook()` 注册进 `PlaybookRegistry`（id 需符合 `^[a-z][a-z0-9-]{1,63}$`）；`api.every()` 间隔至少 60 秒、不重叠执行、经 `TaskTracker` 运行，撤销时中止。
-* **存储**：`plugin_kv`（v11）。`api.storage` 使用作用域 `""`；工具的 `ctx.storage` 绑定可信的 scope key。键不超过 200 字符，值不超过 64 KiB，每个插件最多 5 000 条。
-* **HTTP 与凭据**：`api.http` / `ctx.http` 封装 `ReadOnlyHttpClient`（GET、HEAD、GraphQL query）。`auth: { secret }` 通过 `SecretsVault.resolveForPlugin()` 解析，要求凭据的授权列表里有 `plugin:<id>`（`*` 只覆盖 Playbook，不包括插件），并且只把值写进请求头。
-* **管理后台**：`GET /api/plugins` 增加 `kind`、`description`、`version`、`contributes`，扩展插件还返回完整配置。`PUT /api/plugins/:id/config` 在配置不符合插件 schema 时返回 `400 配置无效：…`，`setup` 抛错时返回 `409 插件没有启动：…`（原因已脱敏）。`GET /api/playbooks` 增加 `registered` 和提供模板的插件名 `plugin`，被关闭的内置模板也保留在列表里，方便重新开启。
-* **远程工具**：MCP 客户端在进程外调用远程工具，权限由 `ToolExecutor` 执行。
+见 §0.7 和开发者指南 [plugin-sdk.md](plugin-sdk.md)。
 
 ### Streamable HTTP MCP 工具
 

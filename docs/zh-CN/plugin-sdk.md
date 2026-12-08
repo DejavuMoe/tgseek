@@ -1,50 +1,51 @@
-# 插件 SDK（编译期扩展）
+# 插件 SDK v2
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK API v1，数据库 schema `v11`（`plugin_kv`）。
-> **范围**：只支持编译期插件。基于 MCP 的远程插件已列入[路线图](roadmap.md)，尚未实现。
+> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v1`（`installed_plugins`、`channel_instances`、`plugin_kv`）。
+> **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 
-tgseek 是运行在无 shell 容器里的单个编译产物。插件是**编译进**这个二进制的 TypeScript 代码：运行时不加载代码，没有插件市场，启动时也不会 `npm install`。SDK 给插件作者一个小而稳定的接口（`@tgseek/sdk`），而不是直接暴露机器人内部实现，因此核心的安全规则（RBAC、作用域隔离、只读出站、只写凭据）对插件代码同样成立。
+tgseek 插件是一个基于 `@tgseek/sdk` 构建的 ES 模块。管理员在 Web 管理后台里安装它（来自插件商店、两个 HTTPS 直链或上传文件），审阅它申请的权限，然后打开开关。不需要重新构建 tgseek，也不需要重启：插件的挂载、改配置、升级和卸载都在服务运行中完成。
+
+SDK 只给插件作者一个小接口，而不是核心的内部实现，所以核心的安全规则（RBAC、作用域隔离、只读出站、密钥只写）对插件代码同样成立。
 
 ---
 
 ## 1. 插件能做什么
 
-| 能力 | API | 边界 |
-| --- | --- | --- |
-| 添加模型可调用的工具 | `api.tool(spec)` | 注册进核心 `ToolExecutor`：能力（`anyOf`）与作用域校验、可信会话上下文、参数校验、隐私脱敏和审计日志全部照常生效。 |
-| 添加任务模板（Playbook） | `api.playbook(def)` | 与 `github-security-watch` 相同的 `PlaybookDefinition` 契约和执行器：只读采集、可选的模型研判、原子提交状态。出现在“插件与模板 › 可用任务模板”里，按提供它的插件分组。 |
-| 运行后台任务 | `api.every(ms, fn)` | 间隔至少 60 秒，不会重叠执行，关机时等待收尾，插件关闭时停止。 |
-| 保存状态 | `api.storage`、`ctx.storage` | SQLite `plugin_kv` 表，按插件隔离。工具里的存储还绑定**当前会话作用域**，一个群读不到另一个群的数据。 |
-| 读取网络数据 | `api.http`、`ctx.http` | 核心只读连接器：只允许 `GET`/`HEAD` 和 GraphQL 查询，经过 SSRF 检查和字节上限，配置 `WEB_PROXY` 时失败即关闭（不直连）。 |
-| 使用已保存的凭据 | `http` 选项 `auth: { secret }` | 保险箱在 SDK 内部解密，只把值放进请求头，插件代码拿不到明文。主人需要在“管理后台 › 系统 › 凭据保险箱”里为这条凭据勾选该插件（保存为 `plugin:<id>`）。 |
-| 接受配置 | `config`（zod schema） | 每次挂载都会校验；可在“管理后台 › 插件与模板”里以 JSON 编辑，插件停用时也可以改。不要把凭据写进配置。 |
+| 能力 | API | 权限域 | 边界 |
+| --- | --- | --- | --- |
+| 增加模型可调用的工具 | `api.tool(spec)` | `tools` | 注册到核心 `ToolExecutor`：能力（`anyOf`）与作用域检查、可信会话上下文、参数校验、隐私脱敏和审计日志照常生效。 |
+| 增加任务模板（playbook） | `api.playbook(def)` | `automation`：`playbook:<id>` | 与内置 playbook 共用执行器：只读采集、可选的模型分析、原子提交状态。 |
+| 运行后台任务 | `api.every(ms, fn)` | `automation`：`interval` | 间隔至少 60 秒，不会重叠执行，插件停止时结束。 |
+| 接入聊天平台 | `api.channel(driver)` | `channel`：平台 id | 管理员可为一个驱动创建任意多个实例，每个实例有自己的 id、设置、凭据和代理模式。 |
+| 保存状态 | `api.storage`、`ctx.storage` | `storage`：`plugin`、`chat` | SQLite `plugin_kv`，按插件隔离。工具里的存储还绑定当前会话作用域，一个群读不到另一个群的数据。 |
+| 读取网页 | `api.http`、`ctx.http` | `network`：主机名 | 只允许 `GET`/`HEAD` 和 GraphQL 查询，有 SSRF 检查和大小上限，配置了网页代理时失败即关闭。 |
+| 使用已保存的凭据 | `http` 选项 `auth: { secret }` | `secrets`：密钥类型 | 由保险箱把值填进请求头。功能插件拿不到明文。 |
+| 接受配置 | `configSchema` | — | 每次挂载都会校验；可在管理后台编辑，插件停用时也可以。不要把密钥写进配置。 |
 
-插件**不能**：执行 shell 命令、读写文件、打开 socket 或直接调用 `fetch`、在运行时加载代码、添加 npm 依赖、在工具结果或 Playbook 报告之外发送 Telegram 消息，也不能直接访问数据库、Telegram bot 或模型注册表。
+插件**不能**做的事：执行 shell 命令、读写文件、打开套接字、在运行时加载更多代码、增加 npm 依赖，也不能访问数据库、Cordis 上下文、其他插件的数据或 LLM 注册表。
 
 ---
 
 ## 2. 快速开始
 
-```text
-src/plugins/
-├── extensions.ts
-└── extensions/
-    └── chat-notes/
-        └── index.ts
-```
+一个插件目录里有两个文件：源码入口和清单。
 
 ```ts
-// src/plugins/extensions/chat-notes/index.ts
+// index.ts
 import { definePlugin, defineTool, z } from "@tgseek/sdk";
 
 export default definePlugin({
+  schemaVersion: 2,
   id: "chat-notes",
   name: "群笔记",
-  description: "在当前会话里记下和查看简短笔记。",
+  description: "按会话保存和列出简短笔记。",
   version: "1.0.0",
-  config: z.object({ maxNotes: z.number().int().min(1).max(200).default(50) }),
+  risk: "safe",
+  category: "productivity",
+  permissions: { tools: ["notes_add"], storage: ["chat"] },
+  configSchema: z.object({ maxNotes: z.number().int().min(1).max(200).default(50) }),
   setup(api) {
     api.tool(defineTool({
       name: "notes_add",
@@ -62,79 +63,173 @@ export default definePlugin({
 });
 ```
 
-```ts
-// src/plugins/extensions.ts
-import chatNotes from "./extensions/chat-notes";
-export const EXTENSION_PLUGINS = [chatNotes];
+```json
+{
+  "schemaVersion": 2,
+  "id": "chat-notes",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "safe",
+  "category": "productivity",
+  "name": "群笔记",
+  "description": "按会话保存和列出简短笔记。",
+  "author": "you",
+  "entry": "index.ts",
+  "permissions": {
+    "channel": [], "tools": ["notes_add"], "storage": ["chat"],
+    "network": [], "secrets": [], "automation": []
+  }
+}
 ```
 
-然后照常构建：`pnpm run typecheck && pnpm test && pnpm run build`。扩展插件默认**关闭**，除非设置了 `defaultEnabled: true`。在“管理后台 › 插件与模板 › 扩展插件”里开启，开关状态保存在 `plugin_configs`。同一页面会显示每个插件的版本、它注册了什么（工具、模板、后台任务）以及启动失败的原因，并可以用 JSON 编辑配置。保存配置会让运行中的插件热重载；插件关闭时只保存配置，下次打开时用这份配置启动。启动时某个插件挂载失败只会记录日志并保持关闭，机器人照常运行。
+构建成一个自包含的 ES 模块，三个宿主包保持 external：
 
-核心不内置任何功能插件（只有 `channel-telegram` 和 `web-admin`）。可运行的示例都在 `examples/plugins/`：
+```bash
+bun build index.ts --target=bun --format=esm \
+  --external @tgseek/sdk --external cordis --external zod \
+  --outfile chat-notes.mjs
+```
+
+在 Web 管理后台 → 插件与模板 里安装：**手动安装** → 上传 `manifest.json` 和 `chat-notes.mjs`（或填写两个 HTTPS 直链）→ 审阅权限 → 批准。新安装的插件一律**停用**，在列表里打开开关才会运行。页面会显示每个插件的版本、风险等级、权限、已注册的内容和启动失败的原因，并可编辑它的设置。
+
+可运行的示例在 `examples/plugins/`：
 
 | 示例 | 演示内容 |
 | --- | --- |
-| [`chat-notes`](../../examples/plugins/chat-notes/index.ts) | 按范围隔离的存储和工具（完整且有测试）。 |
-| `github-watch` | 使用保险箱 PAT 的 GitHub 只读巡检 Playbook。 |
-| `http-json-watch` | 只读 HTTP JSON 监控 Playbook。 |
-| `web-toolkit` | 安全的 JSON 与时区工具。 |
-| `shell-exec` | `risk: "dangerous"` 插件，见下文。 |
+| [`chat-notes`](../../examples/plugins/chat-notes/index.ts) | 绑定作用域的存储与工具，带清单（完整、有测试，测试套件会构建并安装它）。 |
+| `github-watch` | 使用保险箱密钥的 GitHub 只读巡检 playbook。 |
+| `http-json-watch` | 只读 HTTP JSON 监控 playbook。 |
+| `web-toolkit` | 只需要 `tools` 权限的 JSON 与时区工具。 |
 
-**风险等级。** 每个插件可以声明 `risk: "safe" | "elevated" | "dangerous"`（默认 `safe`），管理后台会显示为徽标。`dangerous` 插件只有在运维设置 `TGSEEK_ALLOW_DANGEROUS_PLUGINS=true` 时才会加载，并且应当默认关闭、把工具限制给主人（私聊 + `system`）、写审计日志。`shell-exec` 满足以上全部要求，并且在没有 shell 的 Distroless 镜像里拒绝运行。
+### 2.1 插件文件如何加载
+
+- 插件文件保存为 `<DATA_DIR>/plugins/<id>/<sha256>.mjs`，旁边是 `manifest.json`。文件名就是内容的 SHA-256，所以每个版本都是不同的模块，升级不会碰到旧模块的缓存。
+- 插件文件可以导入 `@tgseek/sdk`、`cordis` 和 `zod`。宿主用**自己的**模块实例回应这三个导入，所以核心和每个插件里的 `Context`、`z` 和 SDK 是同一批对象（`instanceof` 和 schema 检查可以跨边界工作）。
+- 除此之外，只接受对下列运行时辅助模块的静态导入：`assert`、`async_hooks`、`buffer`、`crypto`、`events`、`path`、`querystring`、`stream`、`string_decoder`、`timers`、`url`、`util`、`zlib`。其余一切（`fs`、`child_process`、`net`、`bun:*`、相对路径文件、`import()`、`require`）会在写入磁盘前被拒绝。
+- 上限：插件文件 ≤ 8 MiB，清单 ≤ 256 KiB。
+- 默认导出必须是 `definePlugin` 的返回值。它的 `id` 和 `version` 必须与清单一致；代码里若声明了 `risk`、`category`、`permissions`，也必须与清单一致。管理员批准的是清单，宿主执行的也是清单。
 
 ---
 
-## 3. API 参考
+## 3. 权限与审批
 
-### 3.1 `definePlugin(def)`
+### 3.1 六个权限域
+
+每份清单都要写全六个域，`[]` 表示不申请。没有列出的内容一律被宿主拒绝（`PluginPermissionError`）。
+
+| 权限域 | 条目 | 允许的操作 |
+| --- | --- | --- |
+| `channel` | 平台 id（`telegram`） | 为该平台调用 `api.channel()`。 |
+| `tools` | 工具名（`notes_add`），不支持通配符，不能以 `sys_` 开头 | 用该名字调用 `api.tool()`。 |
+| `storage` | `plugin`、`chat` | `api.storage` 和通道实例存储（`plugin`）；工具里的 `ctx.storage`（`chat`）。 |
+| `network` | 主机名（`api.github.com`）、`*.example.com` 或 `*` | 向这些主机发请求。`*.example.com` 覆盖子域名，不含 `example.com` 本身。 |
+| `secrets` | 保险箱密钥类型（`github_pat`）或 `*` | 使用该类型的密钥，前提是管理员还把这个密钥授权给了 `plugin:<id>`（通道实例则是 `channel:<instanceId>`）。 |
+| `automation` | `interval`、`playbook:<id>` | `api.every()`；用该 id 调用 `api.playbook()`。 |
+
+### 3.2 风险等级
+
+| 等级 | 含义 |
+| --- | --- |
+| `safe` | 不联网、不用密钥、不接入通道。 |
+| `standard` | 会访问网络。 |
+| `elevated` | 使用保险箱密钥，或接入聊天平台。 |
+
+清单可以声明比权限所需更高的等级，但不能更低：宿主显示和比较时，取声明的等级与权限对应等级中较高的一个。
+
+### 3.3 审批
+
+| 变更 | 是否需要审批 |
+| --- | --- |
+| 首次安装 | 需要 |
+| 升级，权限不变或减少 | 不需要 |
+| 升级，任一权限域新增条目，或风险等级提高 | 需要 |
+| 降级，或版本号相同但文件内容不同 | 需要 |
+
+管理后台（以及 `POST …/preview`）返回权限差异和一个 `permissionsHash`。批准的写法是 `{ "approved": true, "permissionsHash": "<该哈希>" }`。没有批准时请求返回 `409 APPROVAL_REQUIRED`；哈希与将要安装的内容不一致时返回 `409 PERMISSIONS_CHANGED`，所以一次批准只对审阅过的内容有效。
+
+已安装的通配符已经覆盖的条目不算新增：拥有 `network: ["*"]` 的插件之后列出 `api.github.com`，不需要再次审批。
+
+### 3.4 完整性
+
+- 下载或上传的内容的 SHA-256 必须与预期值一致（索引条目、审阅过的预览，或直链里的 `<sha256>.mjs` 文件名）。不一致时返回 `422 BUNDLE_SHA256_MISMATCH`，不会写入任何文件。
+- 每次启动都会重新计算已保存文件的哈希。磁盘上被改动过的文件不会被加载；该插件显示为损坏，重新安装后恢复。
+
+---
+
+## 4. 生命周期
+
+| 操作 | 行为 |
+| --- | --- |
+| 安装 | 校验清单，检查插件文件、哈希和审批，导入一次以便与清单比对，然后记录为已安装且**停用**。 |
+| 启用 / 停用 | 挂载或卸下插件。停用会移除它的工具、playbook、定时任务和通道驱动（运行中的实例会停止）。 |
+| 配置 | 保存设置；运行中的插件会用新设置重新挂载。schema 不接受的设置不会保存。 |
+| 升级 | 把新文件装在旧文件旁边，再把运行中的插件切换过去。设置、已保存的数据和通道实例都保留。新版本启动失败时恢复旧版本并继续运行。 |
+| 重载 | 重新挂载当前版本。 |
+| 卸载 | 移除插件、它的文件和记录。已保存的数据默认保留，管理员要求时才删除。仍有通道实例的插件不能卸载（`409 PLUGIN_HAS_CHANNELS`）。 |
+
+`setup(api)` 在每次挂载时运行。通过 `api` 注册的一切都会在卸下时撤销：同步清理按注册的相反顺序执行，异步清理会在卸下完成前等待结束。`setup` 抛出异常会中止挂载，并撤销已经注册的内容。
+
+---
+
+## 5. API 参考
+
+### 5.1 `definePlugin(spec)`
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`，唯一，不能与内置插件重名。同时也是存储命名空间和保险箱授权名（`plugin:<id>`）。 |
+| `schemaVersion` | `2?` | 代码里可省略，固定为 `2`。 |
+| `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`，不能是保留 id。同时是存储命名空间和保险箱使用方 `plugin:<id>`。 |
 | `name` / `description` | `string` | 显示在管理后台。 |
-| `version` | `string` | 插件自己的版本号，显示在管理后台。 |
-| `defaultEnabled` | `boolean?` | 默认 `false`。 |
-| `config` | `z.ZodType?` | 默认 `z.object({})`。默认值在 `setup` 之前填好。 |
-| `setup(api)` | `(api) => void \| Promise<void>` | 每次开启和重载时运行。通过 `api` 注册的一切，在插件关闭、重载或进程退出时按后进先出顺序撤销。抛错会中止挂载，并撤销已注册的部分。 |
+| `version` | `string` | `MAJOR.MINOR.PATCH`。 |
+| `risk` | `"safe" \| "standard" \| "elevated"?` | 默认 `safe`。 |
+| `category` | `"channel" \| "security" \| "monitoring" \| "productivity" \| "utility" \| "general"?` | 默认 `general`。 |
+| `permissions` | `Partial<PluginPermissions>?` | 省略的域表示不申请。 |
+| `configSchema` | `z.ZodType?` | 默认没有设置。默认值在 `setup` 之前应用。 |
+| `setup(api)` | `(api) => void \| Promise<void>` | 见第 4 节。 |
 
-### 3.2 `PluginApi`
+清单另有 `kind`（`plugin`；`template` 和 `skill` 留给后续里程碑，目前不可安装）、`minCoreVersion`、`author`、`entry`，以及可选的 JSON Schema 形式的 `configSchema`（供管理后台表单使用）。
+
+### 5.2 `PluginApi`
 
 | 成员 | 说明 |
 | --- | --- |
-| `id`、`config`、`timeZone` | 插件 id、校验后的配置、机器人时区。 |
-| `log` | `debug/info/warn/error(message, fields?)`，自动带上插件 id。保险箱里的凭据会被脱敏。 |
-| `tool(spec)` | 注册一个工具（见 3.3）。 |
-| `playbook(def)` | 注册一个 `PlaybookDefinition`（见 `src/playbooks/types.ts`）；id 需符合 `^[a-z][a-z0-9-]{1,63}$`。 |
-| `every(ms, fn, { immediate? })` | 后台循环，`ms ≥ 60_000`。`fn(signal)` 收到的 `AbortSignal` 在撤销时触发。出错只记日志，循环继续。 |
-| `onDispose(fn)` | 额外的清理逻辑，和其余注册一起按后进先出执行。 |
-| `storage` | 插件级键值存储（见 3.4）。 |
-| `http` | 只读 HTTP 客户端（见 3.5），以主人身份发起请求。 |
+| `id`、`config`、`timeZone` | 插件 id、校验后的设置、服务时区。 |
+| `log` | `debug/info/warn/error(message, fields?)`，带插件 id 标签。保险箱密钥会被脱敏。 |
+| `tool(spec)` | 注册工具（5.3）。 |
+| `playbook(def)` | 注册 playbook；id 遵循 `^[a-z][a-z0-9-]{1,63}$`。 |
+| `channel(driver)` | 注册通道驱动（第 6 节）。 |
+| `every(ms, fn, { immediate? })` | 后台循环；`ms ≥ 60_000`。`fn(signal)` 会拿到一个在插件停止时触发的 `AbortSignal`。出错只记日志，循环继续。 |
+| `onDispose(fn)` | 额外的清理。 |
+| `storage` | 插件级键值存储（5.4）。 |
+| `http` | 只读 HTTP 客户端（5.5），以主人身份访问。 |
+| `secrets` | `consumer`（`plugin:<id>`）和 `has(name)`：密钥是否存在、已授权给本插件且类型在许可范围内。 |
 
-### 3.3 工具：`defineTool(spec)`
+### 5.3 工具：`defineTool(spec)`
 
 | 字段 | 说明 |
 | --- | --- |
-| `name` | `^[a-z][a-z0-9_]{2,47}$`；不能以 `sys_` 开头；在核心和所有插件中唯一。建议用插件 id 作前缀。 |
-| `description`、`schema` | 模型看到的内容。`schema` 是 zod object，未知字段会被剔除。 |
-| `anyOf` | **必填**且非空：调用者至少要有其中一种能力（`chat`、`mod`、`acl`、`task`、`system`）。需要 `system` 的工具一律只在主人私聊中提供。 |
-| `scopes` | 默认 `["chat", "dm"]`，也可以是 `channel`、`global`。 |
-| `ownerDmOnly` | 只在主人私聊中提供该工具。 |
-| `timeoutMs` | 默认 30 000，最多 120 000。超时后工具的 `signal` 会中止，模型收到错误。 |
-| `execute(args, ctx)` | 返回任意可 JSON 序列化的值。预期内、需要告诉用户的失败请抛 `PluginToolError`。 |
+| `name` | `^[a-z][a-z0-9_]{2,47}$`；不能以 `sys_` 开头；在核心和所有插件中唯一；须列在 `permissions.tools` 里。 |
+| `description`、`schema` | 模型看到的内容。`schema` 是 zod 对象，未知字段会被去掉。 |
+| `anyOf` | **必填**且非空：调用者至少要有其中一种能力（`chat`、`mod`、`acl`、`task`、`system`）。需要 `system` 的工具只在主人私聊里可用。 |
+| `scopes` | 默认 `["chat", "dm"]`，另有 `channel`、`global`。 |
+| `ownerDmOnly` | 只在主人本人的私聊里提供该工具。 |
+| `timeoutMs` | 默认 30 000，最大 120 000。超时后工具的 `signal` 触发，模型收到错误。 |
+| `execute(args, ctx)` | 返回任意可 JSON 序列化的值。预期内、需要让调用者看到的失败请抛出 `PluginToolError`。 |
 
-`ctx`（由核心构造的可信上下文，绝不来自模型输出）：
+`ctx` 是可信的：由核心根据通道事件构建，绝不来自模型输出。
 
 | 成员 | 说明 |
 | --- | --- |
 | `caller` | `{ id, name, isOwner, capabilities }` |
-| `chat` | 当前会话的 `{ scopeKey, type, chatId, title }`。 |
-| `isOwnerDm` | 只有在主人私聊中才为真。 |
-| `job` | 由定时 agent 任务调用时为 `{ id, title }`。 |
-| `signal` | 超时时中止。 |
-| `storage` | 绑定本插件**和**当前会话作用域的键值存储。 |
-| `http` | 以调用者身份发起请求的只读 HTTP 客户端。 |
+| `chat` | 当前会话的 `{ scopeKey, type, instanceId, chatId, title }`。 |
+| `isOwnerDm` | 仅在主人本人的私聊里为真。 |
+| `job` | 由定时智能体任务调用时为 `{ id, title }`。 |
+| `signal` | 超时或插件停止时触发。 |
+| `storage` | 同时绑定本插件**和**当前会话作用域的键值存储。 |
+| `http` | 以调用者身份访问的只读 HTTP 客户端。 |
 
-### 3.4 存储
+### 5.4 存储
 
 ```ts
 get<T>(key): T | undefined
@@ -143,43 +238,118 @@ delete(key): boolean
 keys(prefix?): string[]
 ```
 
-限制：键不超过 200 个字符，值序列化成 JSON 后不超过 64 KiB，每个插件（所有作用域合计）最多 5 000 条。超出时 `set` 抛 `PluginStorageError`。插件关闭后数据保留。
+上限：键 ≤ 200 字符，值的 JSON ≤ 64 KiB，每个插件（所有作用域合计）5 000 条。超出时 `set` 抛出 `PluginStorageError`。插件停用、升级，或卸载时不删除数据，数据都会保留。
 
-### 3.5 HTTP
+### 5.5 HTTP
 
 ```ts
+getText(url, { headers?, signal?, maxBytes? }): Promise<{ status, ok, url, text }>
 getJson<T>(url, { headers?, auth?, signal?, maxBytes? }): Promise<{ status, ok, url, headers, data, rawText }>
 head(url, { headers?, auth?, signal? }): Promise<{ status, ok, url, headers }>
 graphql<T>(url, query, variables?, { headers?, auth?, signal?, maxBytes? }): Promise<T>
 ```
 
-`auth: { secret: "name", header?: "Authorization", scheme?: "Bearer" }` 会为本插件解析一条保险箱凭据，并以 `header: scheme value` 发送（`scheme: ""` 时只发送值本身）。mutation、其他 HTTP 方法和内网地址都会抛错。
+`auth: { secret: "name", header?: "Authorization", scheme?: "Bearer" }` 让保险箱以 `header: scheme value` 的形式发送密钥（`scheme: ""` 只发送值本身）。`permissions.network` 之外的主机、变更操作、其他请求方法和内网地址都会抛出异常。
 
 ---
 
-## 4. 安全模型
+## 6. 通道驱动
 
-插件是**可信代码**，由构建二进制的人审阅。SDK 并不对 JavaScript 做沙箱隔离；它保证只使用 SDK 的代码不会破坏核心的安全保证，并用一项 lint 测试把插件约束在这条路径上。
+通道驱动插件让 tgseek 接入一个聊天平台。驱动只注册一次，管理员为它创建**实例**（每个机器人账号一个），每个实例有自己的 id、名称、设置、保险箱密钥和代理模式。
 
-1. **只在编译期**：插件是在 `src/plugins/extensions.ts` 里登记的静态导入。不允许 `import()`、`require`、`eval` 或 `new Function`。
-2. **不增加运行时依赖**：插件只能导入 `@tgseek/sdk`（它重新导出了 zod 的 `z`）和自己目录下的文件。`package.json` 的 5 项依赖白名单不变。
-3. **零信任提示词**对插件工具和核心工具完全一致：按权限裁剪工具列表、`ToolExecutor` 执行时重新鉴权、注入可信上下文、`system` 固定为 `OWNER_TG_ID` 且只在主人私聊中可用。
-4. **作用域隔离**：工具存储以可信的 scope key 为键，工具无法访问其他会话的数据。
-5. **出站网络**：只能走只读连接器，因此 `WEB_PROXY` 失败即关闭和 SSRF 规则依然成立。
-6. **凭据**：在所有边界上只写不读。插件只能让保险箱把凭据附加到它自己的请求上，并且前提是主人为该凭据勾选了 `plugin:<id>`（`*` 不包含插件）。
-7. **没有 shell、文件和 socket**：`test/plugin-sdk-lint.test.ts` 会拒绝 `@tgseek/sdk` 和插件自身文件以外的导入（因此不能用 `node:`/`bun:` 模块），以及 `Bun.*`、`process.*`、`globalThis`、`fetch`、`WebSocket`、`XMLHttpRequest`、`EventSource` 和 `Worker`。
+```ts
+import { defineChannelDriver, definePlugin, z } from "@tgseek/sdk";
+
+export default definePlugin({
+  id: "channel-echo", name: "Echo", description: "Loopback channel.", version: "1.0.0",
+  risk: "elevated", category: "channel",
+  permissions: { channel: ["echo"], network: ["api.echo.example"], secrets: ["bot_token"] },
+  setup(api) {
+    api.channel(defineChannelDriver({
+      platform: "echo",
+      name: "Echo",
+      description: "Loopback channel.",
+      capabilities: {
+        richFormat: "plain", maxMessageLength: 1000, supportsThreads: false, supportsEdit: true, supportsDelete: false,
+        supportsFiles: false, supportsTyping: false, supportsButtons: false, supportsModeration: false,
+      },
+      instanceConfigSchema: z.object({ tokenSecret: z.string().min(1) }),
+      createInstance(instance) {
+        const token = instance.secrets.resolve(instance.config.tokenSecret);
+        return {
+          async start(sink) { /* 连接平台，然后把规范化的事件交给 sink */ },
+          async stop() { /* 断开连接 */ },
+          port: {
+            identity: { platform: "echo", id: "bot-" + instance.instanceId, name: instance.name },
+            async send(chatId, message) { /* 通过 instance.http.fetch 调用平台 */ return "message-id"; },
+            async edit() {},
+          },
+        };
+      },
+    }));
+  },
+});
+```
+
+`createInstance(instance)` 收到一个 `ChannelInstanceContext`：
+
+| 成员 | 说明 |
+| --- | --- |
+| `instanceId`、`platform`、`name` | 实例 id 也是该实例所有作用域键的第一段。 |
+| `config` | 经 `instanceConfigSchema` 校验。凭据写的是保险箱密钥的**名称**，不是值。 |
+| `secrets.resolve(name)` | 已授权给 `channel:<instanceId>` 且类型在 `permissions.secrets` 内的密钥明文。它已登记到日志和聊天的脱敏器。只放在内存里，除了平台不要发往任何地方。 |
+| `http.fetch(url, init)` | 任意 HTTP 方法，只能访问 `permissions.network` 里的主机。不跟随重定向。遵守实例的代理模式。 |
+| `proxyMode` | `inherit`（配置了网页代理就使用）、`direct`（从不使用）、`proxy`（必须使用）。`inherit` 和 `proxy` 失败即关闭，不会退回直连。 |
+| `storage` | 该实例的存储（需要 `storage: ["plugin"]`）。 |
+| `signal` | 实例停止时触发。 |
+| `webhookPath` | 管理后台监听端口上的 `/hooks/<instanceId>`。 |
+| `reportStatus(status)` | 保存一个显示在管理后台里的小状态对象。 |
+
+返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`messageLink`、`directory`），还可以有 `streamPort`、`interactionPort` 和 `modPort`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
+
+**Webhook 与 WebSocket。** `handleWebhook(req)` 处理 `POST` 和 `GET /hooks/<instanceId>`（请求体最大 1 MiB）；`handleWebSocketUpgrade(req)` 处理 `GET /hooks/<instanceId>/ws`，返回套接字处理函数表示接受，返回 `null` 表示拒绝。这些路由**没有管理员会话**：驱动必须自己验证每个请求（签名、密钥令牌）。
+
+通道实例通过 `GET/POST /api/channels` 和 `PATCH/DELETE /api/channels/:id` 管理。停用插件会停止它的实例，重新启用后实例再次启动。
 
 ---
 
-## 5. 测试插件
+## 7. 插件商店
 
-用 `test/helpers.ts` 里的工具函数把插件挂到测试内核上；完整示例见 `test/plugin-sdk.test.ts`（通过 `ToolExecutor` 调用工具、存储隔离、Playbook 注册、撤销）。运行 `pnpm test`，lint 测试会检查 `plugins/` 和 `examples/plugins/` 下的每个文件。
+市场源是一个 `marketplace.json` 索引的 HTTPS 地址。官方市场源是 `DejavuMoe/tgseek-plugins` 的 `master` 分支；管理员可以添加自己的市场源，也可以关闭任何一个市场源。
+
+第 2 代索引条目带有 `schemaVersion: 2`、清单字段、`manifestUrl` + `sha256`（清单的哈希）和 `bundleUrl` + `bundleSha256`。旧一代的条目会列出，但标为不可安装。所有内容都由核心的只读客户端下载（遵守网页代理与 SSRF 规则），并在显示权限审阅前与索引里的哈希核对。
+
+镜像里不内置任何插件：插件来自市场源、两个 HTTPS 直链，或上传的文件。
 
 ---
 
-## 6. 设计说明
+## 8. 安全模型
 
-- **为什么只在编译期？** 运行时是根文件系统只读的 Distroless 单二进制；运行时加载需要可写的插件目录，还会绕过代码审阅和依赖白名单。
-- **为什么用门面接口而不是 Cordis `Context`？** 内置插件使用完整内核（`src/kernel`）。扩展插件拿到的是 `PluginApi`：核心内部变化时它可以保持稳定，而且不暴露数据库仓库、bot 或模型的句柄。
-- **生命周期**：每个扩展插件都会变成普通的 `PluginDefinition`（`kind: "extension"`）。开启、关闭、重载、持久化、后进先出撤销以及管理后台开关都与内置插件共用同一套机制。
-- **v1 暂不提供**：从后台循环主动发消息、直接调用模型、通道适配器（Discord/飞书仍作为基于 `src/channels/` 的内置插件），以及基于 MCP 的远程插件（见路线图）。
+插件是**经管理员批准、运行在同一进程内的代码**。加载器不对 JavaScript 做沙箱隔离。保护服务的是：
+
+1. **代码运行前先审阅。** 没有批准就不会安装，批准绑定到确切的风险等级和权限列表，也绑定到文件内容的 SHA-256。
+2. **在接口层强制执行。** 每个 `PluginApi` 调用都会对照已批准的权限检查。插件拿到的是 `PluginApi`，拿不到 Cordis `Context`、仓储、核心通道适配器或 LLM 注册表。
+3. **导入筛查。** 插件文件只要导入了三个宿主包和 2.1 节所列纯辅助模块之外的东西，或在运行时加载代码，就会被拒绝。这是纵深防御，不是沙箱：只安装你信任的插件。
+4. **零信任提示**对插件工具和核心工具同样生效：裁剪工具列表、`ToolExecutor` 在执行时重新鉴权、注入可信上下文、`system` 只属于已配对的主人。
+5. **作用域隔离。** 工具存储以可信的作用域键为键，工具无法访问其他会话的数据。
+6. **出站。** 功能插件只能通过只读连接器访问它获批的主机。通道实例可以使用其他请求方法，但同样只能访问获批的主机。
+7. **密钥。** 功能插件只能让保险箱把密钥附加到自己的请求上。只有通道实例能读取明文，而且只限管理员授权给该实例的密钥。密钥使用方列表里的 `*` 永远不包含插件。
+8. **默认停用。** 新插件在管理员打开开关之前什么都不做。
+
+`test/plugin-sdk-lint.test.ts` 让 `examples/plugins/` 里的示例比加载器更严格：它们只导入 `@tgseek/sdk` 和自己的文件，不使用 `Bun.*`、`process.*`、`globalThis`、`fetch`、`WebSocket`、`XMLHttpRequest`、`EventSource` 或 `Worker`。
+
+---
+
+## 9. 测试插件
+
+`test/plugin-engine-v2.test.ts` 把真实的插件文件安装到临时 `DATA_DIR`（由 `test/plugin-bundles.ts` 生成），覆盖宿主单例、工具、通道驱动、热升级、审批关卡和哈希校验。`test/plugin-sdk.test.ts` 在测试内核里挂载 SDK 插件（经 `ToolExecutor` 调用工具、存储隔离、权限拒绝、playbook、清理）。运行 `pnpm test`。
+
+---
+
+## 10. 设计说明
+
+- **为什么在运行时安装？** 管理员运行的是发布好的镜像。安装、升级和卸载插件不应该需要重新构建或重启，通道也应该能在不改动核心的情况下替换。
+- **为什么用内容寻址的文件？** 一个版本对应一个文件、一个模块身份：升级和回滚不会拿到旧代码，文件名本身就是校验和。
+- **为什么由宿主提供模块？** 插件如果自带一份 `zod` 或 `cordis`，与核心之间的 `instanceof` 和 schema 检查就会失败。共享三个包让插件文件更小，也保持兼容。
+- **为什么是接口层而不是 Cordis `Context`？** 核心可以在内部变化时保持 `PluginApi` 稳定，而且它是执行权限检查的唯一位置。
+- **v2 不包含**：从后台循环发送消息、功能插件直接调用模型、`template` 和 `skill` 类型的包，以及基于 MCP 的远程插件（路线图）。

@@ -1,9 +1,14 @@
 /**
- * Example extension plugin (docs/plugin-sdk.md): short notes per chat.
+ * Example plugin (docs/plugin-sdk.md): short notes per chat.
  *
- * Copy this directory to `plugins/chat-notes/` and list it in
- * `plugins/index.ts` to compile it into the bot. Notes live in the plugin's
- * chat-scoped storage, so one group never sees another group's notes.
+ * `manifest.json` next to this file is what the operator reviews before
+ * installing; `permissions` here must say the same. Build the bundle with
+ *
+ *   bun build index.ts --target=bun --format=esm  *     --external @tgseek/sdk --external cordis --external zod --outfile chat-notes.mjs
+ *
+ * and upload `chat-notes.mjs` with `manifest.json` in Web Admin → Plugins.
+ * Notes live in the plugin's chat-scoped storage, so one group never sees
+ * another group's notes.
  */
 import { definePlugin, defineTool, PluginToolError, z } from "@tgseek/sdk";
 
@@ -20,7 +25,13 @@ export default definePlugin({
   name: "群笔记",
   description: "在当前会话里记下和查看简短笔记。",
   version: "1.0.0",
-  config: z.object({
+  risk: "safe",
+  category: "productivity",
+  permissions: {
+    tools: ["notes_add", "notes_clear", "notes_list"],
+    storage: ["chat"],
+  },
+  configSchema: z.object({
     /** Oldest notes are dropped beyond this count. */
     maxNotes: z.number().int().min(1).max(200).default(50),
   }),
