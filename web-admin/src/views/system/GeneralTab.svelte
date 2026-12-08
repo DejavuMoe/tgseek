@@ -1,0 +1,109 @@
+<script lang="ts">
+  import Appearance from "../../components/Appearance.svelte";
+  import Field from "../../components/Field.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import Section from "../../components/Section.svelte";
+  import Select from "../../components/Select.svelte";
+  import Setting from "../../components/Setting.svelte";
+  import Switch from "../../components/Switch.svelte";
+  import { api, errorText } from "../../lib/api";
+  import { t } from "../../lib/i18n.svelte";
+  import type { LogLevel, RuntimeSettingsValues } from "../../lib/types";
+  import { toast } from "../../lib/ui.svelte";
+
+  let saved = $state<RuntimeSettingsValues | null>(null);
+  let draft = $state<RuntimeSettingsValues | null>(null);
+  let sensitive = $state("");
+  let error = $state("");
+  let busy = $state(false);
+
+  const levels = $derived<Array<{ value: LogLevel; label: string; hint?: string }>>([
+    { value: "debug", label: "debug", hint: t("gen.log.debug") },
+    { value: "info", label: "info", hint: t("gen.log.info") },
+    { value: "warn", label: "warn" },
+    { value: "error", label: "error" },
+  ]);
+
+  function apply(values: RuntimeSettingsValues) {
+    saved = values;
+    draft = { ...values };
+    sensitive = values.sensitiveValues.join("\n");
+  }
+
+  api<{ settings: RuntimeSettingsValues }>("settings")
+    .then((data) => apply(data.settings))
+    .catch((err) => { error = errorText(err); });
+
+  const sensitiveList = $derived([...new Set(sensitive.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))]);
+  const dirty = $derived(!!saved && !!draft && JSON.stringify({ ...draft, sensitiveValues: sensitiveList }) !== JSON.stringify(saved));
+  /** Public-address detection is read when the process starts. */
+  const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (!draft || busy) return;
+    busy = true;
+    error = "";
+    const restart = needsRestart;
+    try {
+      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", {
+        logLevel: draft.logLevel, rateLimitChatPerMin: draft.rateLimitChatPerMin, rateLimitUserPerMin: draft.rateLimitUserPerMin,
+        sensitiveValues: sensitiveList, detectPublicIp: draft.detectPublicIp, allowDangerousPlugins: draft.allowDangerousPlugins,
+      });
+      apply(data.settings);
+      toast(restart ? t("gen.savedRestart") : t("gen.saved"));
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<Section title={t("gen.appearance")} description={t("gen.appearanceDesc")}>
+  <div class="card card-body"><Appearance labels /></div>
+</Section>
+
+<Section title={t("gen.title")} description={t("gen.desc")}>
+  {#if error}<Notice tone="danger">{error}</Notice>{/if}
+  {#if draft}
+    <form class="card" onsubmit={save}>
+      <div class="card-body form">
+        <span class="form-section-title">{t("gen.limits")}</span>
+        <span class="field-hint">{t("gen.limitsDesc")}</span>
+        <div class="form-grid three">
+          <Field label={t("gen.chatLimit")}>
+            <input class="input" type="number" min="0" max="10000" step="1" bind:value={draft.rateLimitChatPerMin} required />
+          </Field>
+          <Field label={t("gen.userLimit")}>
+            <input class="input" type="number" min="0" max="10000" step="1" bind:value={draft.rateLimitUserPerMin} required />
+          </Field>
+          <Field label={t("gen.logLevel")}>
+            <Select label={t("gen.logLevel")} options={levels} bind:value={draft.logLevel} />
+          </Field>
+        </div>
+        <span class="form-section-title">{t("gen.privacy")}</span>
+        <span class="field-hint">{t("gen.privacyDesc")}</span>
+        <Field label={t("gen.sensitive")} optional hint={t("gen.sensitiveHint")}>
+          <textarea class="textarea mono" rows="3" spellcheck="false" bind:value={sensitive}></textarea>
+        </Field>
+      </div>
+      <div class="settings">
+        <Setting title={t("gen.detectIp")} description={t("gen.detectIpDesc")}>
+          <Switch checked={draft.detectPublicIp} label={t("gen.detectIp")} onchange={(v) => { if (draft) draft.detectPublicIp = v; }} />
+        </Setting>
+        <Setting title={t("gen.dangerous")} description={t("gen.dangerousDesc")}>
+          <Switch checked={draft.allowDangerousPlugins} label={t("gen.dangerous")} onchange={(v) => { if (draft) draft.allowDangerousPlugins = v; }} />
+        </Setting>
+      </div>
+      <div class="card-footer">
+        {#if dirty && needsRestart}<span>{t("gen.restartNote")}</span>{/if}
+        <span class="grow"></span>
+        <button class="btn" type="button" disabled={busy || !dirty} onclick={() => saved && apply(saved)}>{t("common.reset")}</button>
+        <button class="btn primary" type="submit" disabled={busy || !dirty}>{busy ? t("common.saving") : t("common.save")}</button>
+      </div>
+    </form>
+  {:else if !error}
+    <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+  {/if}
+</Section>

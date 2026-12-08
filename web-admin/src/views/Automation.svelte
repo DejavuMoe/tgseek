@@ -1,27 +1,28 @@
 <script lang="ts">
   import Badge from "../components/Badge.svelte";
+  import Drawer from "../components/Drawer.svelte";
   import Empty from "../components/Empty.svelte";
   import Icon from "../components/Icon.svelte";
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
+  import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
   import Tabs from "../components/Tabs.svelte";
-  import TemplateDrawer from "../components/TemplateDrawer.svelte";
   import { api, loadTemplates, ApiError, enc, errorText } from "../lib/api";
-  import { datetime, JOB_KIND_LABELS, relative } from "../lib/format";
+  import { datetime, relative } from "../lib/format";
+  import { t } from "../lib/i18n.svelte";
   import type { Chat, Job, JobStatus, Playbook } from "../lib/types";
-  import { toast } from "../lib/ui.svelte";
+  import { navigate, toast } from "../lib/ui.svelte";
   import HistoryDrawer from "./automation/HistoryDrawer.svelte";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
+  import TemplateDrawer from "./automation/TemplateDrawer.svelte";
+  import { jobKindLabel } from "./labels";
 
   type Filter = "all" | JobStatus;
 
-  const BLOCKED_HINT = "对应插件已停用，重新启用后自动恢复调度，历史记录不受影响。";
-  const STATUS: Record<JobStatus, { tone: "ok" | "neutral" | "warn"; label: string; title: string }> = {
-    scheduled: { tone: "ok", label: "已调度", title: "按计划运行中" },
-    disabled: { tone: "neutral", label: "已暂停", title: "已手动暂停，打开开关后恢复调度" },
-    blocked: { tone: "warn", label: "插件未启用", title: BLOCKED_HINT },
-  };
+  const STATUS_TONE: Record<JobStatus, "ok" | "neutral" | "warn"> = { scheduled: "ok", disabled: "neutral", blocked: "warn" };
+  const statusLabel = (s: JobStatus) => t(s === "scheduled" ? "job.status.scheduled" : s === "blocked" ? "job.status.blocked" : "job.status.disabled");
+  const statusTip = (s: JobStatus) => t(s === "scheduled" ? "job.status.scheduled.tip" : s === "blocked" ? "job.status.blocked.tip" : "job.status.disabled.tip");
 
   let jobs = $state<Job[]>([]);
   let chats = $state<Chat[]>([]);
@@ -33,6 +34,8 @@
   let preview = $state<Job | null>(null);
   let historyJob = $state<Job | null>(null);
   let editing = $state<{ job: Job; template: Playbook } | null>(null);
+  let creating = $state<Playbook | null>(null);
+  let picking = $state(false);
 
   async function load() {
     try {
@@ -54,7 +57,7 @@
   load();
 
   const chatOf = (scopeKey: string) => chats.find((c) => c.scopeKey === scopeKey);
-  const templateOf = (job: Job) => (job.playbookId ? templates.find((t) => t.id === job.playbookId) : undefined);
+  const templateOf = (job: Job) => (job.playbookId ? templates.find((tpl) => tpl.id === job.playbookId) : undefined);
   const blocked = (job: Job) => job.effectiveStatus === "blocked";
 
   const counts = $derived({
@@ -68,7 +71,7 @@
   async function toggleJob(job: Job, enabled: boolean) {
     try {
       await api("jobs/" + enc(job.id) + "/toggle", "POST", { enabled });
-      toast((enabled ? "已启用 " : "已暂停 ") + job.title);
+      toast(t(enabled ? "auto.enabledToast" : "auto.pausedToast", { title: job.title }));
     } catch (err) {
       toast(errorText(err), "danger");
     }
@@ -79,11 +82,12 @@
     running[job.id] = true;
     try {
       await api("jobs/" + enc(job.id) + "/run", "POST");
-      toast("已开始运行 " + job.title);
+      toast(t("auto.started", { title: job.title }));
     } catch (err) {
       // 409: the template's plugin went away (or the job was paused) since the page loaded.
-      toast(err instanceof ApiError && err.status === 409 ? errorText(err) + BLOCKED_HINT : errorText(err), "danger");
-      if (err instanceof ApiError && err.status === 409) load();
+      const conflict = err instanceof ApiError && err.status === 409;
+      toast(conflict ? errorText(err) + " " + t("auto.blockedHint") : errorText(err), "danger");
+      if (conflict) load();
     } finally {
       running[job.id] = false;
     }
@@ -93,11 +97,16 @@
     const template = templateOf(job);
     if (template) editing = { job, template };
   }
+
+  function startFromTemplate(template: Playbook) {
+    picking = false;
+    creating = template;
+  }
 </script>
 
-<PageHeader title="自动化" description="按计划运行的任务。任务模板由插件提供，在“插件与模板”里启用插件并创建任务；也可以在聊天里用一句话创建。">
+<PageHeader title={t("auto.title")} description={t("auto.desc")}>
   {#snippet actions()}
-    <a class="btn primary" href="#/plugins"><Icon name="plus" size={15} />从模板创建</a>
+    <button class="btn primary" type="button" disabled={!templates.length} onclick={() => (templates.length === 1 ? startFromTemplate(templates[0]!) : (picking = true))}><Icon name="plus" size={15} />{t("auto.create")}</button>
   {/snippet}
 </PageHeader>
 
@@ -105,16 +114,16 @@
 
 {#if counts.blocked}
   <Notice tone="warn">
-    <span><strong>{counts.blocked} 个任务已阻塞：</strong>{BLOCKED_HINT}</span>
-    <span><a href="#/plugins">前往插件与模板</a></span>
+    <span><strong>{t("auto.blockedTitle", { n: counts.blocked })}</strong>{t("auto.blockedHint")}</span>
+    <span><a href="#/extensions/installed">{t("auto.toExt")}</a></span>
   </Notice>
 {/if}
 
-<Tabs label="任务状态" value={filter} onchange={(v) => (filter = v)} options={[
-  { value: "all", label: "全部", count: counts.all },
-  { value: "scheduled", label: "已调度", count: counts.scheduled },
-  { value: "disabled", label: "已暂停", count: counts.disabled },
-  { value: "blocked", label: "已阻塞", count: counts.blocked },
+<Tabs label={t("auto.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
+  { value: "all", label: t("auto.filter.all"), count: counts.all },
+  { value: "scheduled", label: t("auto.filter.scheduled"), count: counts.scheduled },
+  { value: "disabled", label: t("auto.filter.disabled"), count: counts.disabled },
+  { value: "blocked", label: t("auto.filter.blocked"), count: counts.blocked },
 ]} />
 
 <div class="tab-panel">
@@ -124,43 +133,46 @@
     <div class="card table-scroll">
       <table class="table">
         <thead>
-          <tr><th>任务</th><th>状态</th><th>发送到</th><th>时间</th><th>下次运行</th><th>启用</th><th class="right">操作</th></tr>
+          <tr>
+            <th>{t("auto.col.task")}</th><th>{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th>{t("auto.col.time")}</th>
+            <th>{t("auto.col.next")}</th><th>{t("auto.col.enabled")}</th><th class="right">{t("auto.col.actions")}</th>
+          </tr>
         </thead>
         <tbody>
           {#each visible as job (job.id)}
             {@const target = chatOf(job.scopeKey)}
-            {@const status = STATUS[job.effectiveStatus] ?? STATUS.disabled}
+            {@const status = job.effectiveStatus in STATUS_TONE ? job.effectiveStatus : "disabled"}
             {@const template = templateOf(job)}
             <tr class:row-muted={job.effectiveStatus !== "scheduled"}>
               <td>
                 <div class="cell">
-                  <span class="cell-title">{job.title}{#if job.lastError}<Badge tone="danger" dot title={job.lastError}>上次失败</Badge>{/if}</span>
+                  <span class="cell-title">{job.title}{#if job.lastError}<Badge tone="danger" dot title={job.lastError}>{t("auto.lastFailed")}</Badge>{/if}</span>
                   <span class="cell-sub">
-                    {JOB_KIND_LABELS[job.jobKind] ?? job.jobKind}
+                    {jobKindLabel(job.jobKind)}
                     {#if job.playbookId}<span class="mono">{job.playbookId}</span>{/if}
-                    {#if template}<span class="truncate" title={"由插件 " + template.plugin + " 提供"}>· {template.plugin}</span>{/if}
+                    {#if template}<span class="truncate" title={t("auto.providedBy", { name: template.plugin })}>· {template.plugin}</span>{/if}
                   </span>
                 </div>
               </td>
-              <td><Badge tone={status.tone} dot title={status.title}>{status.label}</Badge></td>
+              <td><Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge></td>
               <td><span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span></td>
-              <td class="nowrap">{#if job.cronExpr}<span class="mono">{job.cronExpr}</span>{:else if job.runAt}<span class="tnum">单次，{datetime(job.runAt)}</span>{:else}<span class="fg-3">—</span>{/if}</td>
+              <td class="nowrap">{#if job.cronExpr}<span class="mono">{job.cronExpr}</span>{:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-3">—</span>{/if}</td>
               <td class="nowrap tnum">
-                {#if job.effectiveStatus === "blocked"}<span class="warn-fg" title={BLOCKED_HINT}>插件启用后恢复</span>
-                {:else if job.effectiveStatus === "disabled"}<span class="fg-3">已暂停</span>
+                {#if job.effectiveStatus === "blocked"}<span class="warn-fg" title={t("auto.blockedHint")}>{t("auto.resumesOnEnable")}</span>
+                {:else if job.effectiveStatus === "disabled"}<span class="fg-3">{t("auto.pausedShort")}</span>
                 {:else if job.nextRunAt}<span title={datetime(job.nextRunAt)}>{relative(job.nextRunAt)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
-              <td><Switch checked={job.enabled} label={"启用 " + job.title} onchange={(v) => toggleJob(job, v)} /></td>
+              <td><Switch checked={job.enabled} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} /></td>
               <td>
                 <div class="row-actions">
                   <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || running[job.id]}
-                    title={blocked(job) ? BLOCKED_HINT : !job.enabled ? "先启用任务" : "立即运行一次并发送结果"} onclick={() => runJob(job)}>运行</button>
+                    title={blocked(job) ? t("auto.blockedHint") : !job.enabled ? t("auto.runNeedsEnable") : t("auto.runTip")} onclick={() => runJob(job)}>{t("auto.run")}</button>
                   {#if job.playbookId}
-                    <button class="btn ghost" type="button" disabled={blocked(job)} title={blocked(job) ? BLOCKED_HINT : "不发送、不改基线地试跑一次"} onclick={() => (preview = job)}>试跑</button>
-                    <button class="btn ghost" type="button" disabled={!template} title={template ? "修改检查项、凭据等参数" : BLOCKED_HINT} onclick={() => editParams(job)}>编辑参数</button>
+                    <button class="btn ghost" type="button" disabled={blocked(job)} title={blocked(job) ? t("auto.blockedHint") : t("auto.dryRunTip")} onclick={() => (preview = job)}>{t("auto.dryRun")}</button>
+                    <button class="btn ghost" type="button" disabled={!template} title={template ? t("auto.editParamsTip") : t("auto.blockedHint")} onclick={() => editParams(job)}>{t("auto.editParams")}</button>
                   {/if}
-                  <button class="btn ghost" type="button" onclick={() => (historyJob = job)}>记录</button>
+                  <button class="btn ghost" type="button" onclick={() => (historyJob = job)}>{t("auto.history")}</button>
                 </div>
               </td>
             </tr>
@@ -168,11 +180,9 @@
             <tr>
               <td class="empty-cell" colspan="7">
                 {#if filter === "all"}
-                  <Empty icon="clock" title="还没有定时任务" hint="在“插件与模板”里从模板创建，或在聊天里对机器人说“每天早上 9 点巡检 GitHub 安全告警”。">
-                    {#snippet action()}<a class="btn" href="#/plugins">查看可用模板</a>{/snippet}
-                  </Empty>
+                  <Empty icon="clock" title={t("auto.emptyTitle")} hint={t("auto.emptyHint")} />
                 {:else}
-                  <Empty icon="clock" title="没有这个状态的任务" />
+                  <Empty icon="clock" title={t("auto.emptyFiltered")} />
                 {/if}
               </td>
             </tr>
@@ -180,10 +190,55 @@
         </tbody>
       </table>
     </div>
+
+    <Section title={t("auto.tpl.title")} description={t("auto.tpl.desc")}>
+      {#if templates.length}
+        <div class="store-grid">
+          {#each templates as template (template.id)}
+            <article class="store-card">
+              <header class="store-card-head">
+                <span class="store-card-icon"><Icon name="layers" size={16} /></span>
+                <span class="grow stack"><span class="store-card-title truncate">{template.title}</span><span class="mono fg-3 truncate">{template.id}</span></span>
+              </header>
+              <p class="store-card-desc">{template.description}</p>
+              <footer class="store-card-foot">
+                <span class="fg-3 truncate">{template.plugin} · {t("auto.tpl.cron", { cron: template.defaultCron })}</span>
+                {#if template.ready}
+                  <button class="btn sm primary" type="button" onclick={() => startFromTemplate(template)}><Icon name="plus" size={14} />{t("auto.tpl.use")}</button>
+                {:else}
+                  <button class="btn sm" type="button" title={template.missing.join(" ")} onclick={() => startFromTemplate(template)}>{t("auto.tpl.notReady")}</button>
+                {/if}
+              </footer>
+            </article>
+          {/each}
+        </div>
+      {:else}
+        <div class="card">
+          <Empty icon="plug" title={t("auto.tpl.empty")} hint={t("auto.tpl.emptyHint")}>
+            {#snippet action()}<button class="btn" type="button" onclick={() => navigate("extensions", "market")}>{t("auto.tpl.goExt")}</button>{/snippet}
+          </Empty>
+        </div>
+      {/if}
+    </Section>
   {/if}
 </div>
 
+{#if picking}
+  <Drawer title={t("auto.pick.title")} subtitle={t("auto.pick.sub")} onclose={() => (picking = false)}>
+    <div class="picker">
+      {#each templates as template (template.id)}
+        <button class="picker-item" type="button" onclick={() => startFromTemplate(template)}>
+          <span class="stack grow"><span>{template.title}</span><span class="fg-3">{template.description}</span></span>
+          <span class="mono fg-3">{template.id}</span>
+        </button>
+      {/each}
+    </div>
+  </Drawer>
+{/if}
 {#if preview}<PreviewDrawer job={preview} onclose={() => (preview = null)} />{/if}
+{#if creating}
+  <TemplateDrawer template={creating} {chats} onclose={() => (creating = null)} onsaved={() => { creating = null; load(); }} />
+{/if}
 {#if editing}
   <TemplateDrawer template={editing.template} job={editing.job} {chats} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
 {/if}

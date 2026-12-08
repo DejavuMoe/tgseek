@@ -1,0 +1,94 @@
+<script lang="ts">
+  import { t } from "../lib/i18n.svelte";
+  import { fieldsOf, type FieldSpec } from "../lib/schema";
+  import type { JsonSchema } from "../lib/types";
+  import Checkbox from "./Checkbox.svelte";
+  import Field from "./Field.svelte";
+  import Select from "./Select.svelte";
+
+  /**
+   * Renders the fields of a JSON Schema (Zod `toJSONSchema` output) as a form bound to `value`.
+   * Unset fields are left out of `value` so the plugin's or driver's defaults apply.
+   */
+  let { schema, value = $bindable({}), exclude = [] }: {
+    schema: JsonSchema | null; value?: Record<string, unknown>; exclude?: string[];
+  } = $props();
+
+  const fields = $derived(fieldsOf(schema).filter((field) => !exclude.includes(field.key)));
+  /** Text of list and JSON fields while they are being typed. */
+  let drafts = $state<Record<string, string>>({});
+  let problems = $state<Record<string, boolean>>({});
+
+  function set(key: string, next: unknown): void {
+    const copy = { ...value };
+    if (next === undefined || next === "") delete copy[key];
+    else copy[key] = next;
+    value = copy;
+  }
+
+  const hint = (field: FieldSpec) => [field.description, field.default !== undefined ? t("schema.default", { value: JSON.stringify(field.default) }) : ""].filter(Boolean).join(" · ");
+
+  function listText(field: FieldSpec): string {
+    return drafts[field.key] ?? (Array.isArray(value[field.key]) ? (value[field.key] as string[]).join("\n") : "");
+  }
+  function jsonText(field: FieldSpec): string {
+    return drafts[field.key] ?? (value[field.key] === undefined ? "" : JSON.stringify(value[field.key], null, 2));
+  }
+
+  function onList(field: FieldSpec, text: string) {
+    drafts[field.key] = text;
+    const items = text.split("\n").map((line) => line.trim()).filter(Boolean);
+    set(field.key, items.length ? items : undefined);
+  }
+
+  function onJson(field: FieldSpec, text: string) {
+    drafts[field.key] = text;
+    if (!text.trim()) { problems[field.key] = false; set(field.key, undefined); return; }
+    try {
+      set(field.key, JSON.parse(text));
+      problems[field.key] = false;
+    } catch {
+      problems[field.key] = true;
+    }
+  }
+
+  function onNumber(field: FieldSpec, text: string) {
+    if (text.trim() === "") return set(field.key, undefined);
+    const n = Number(text);
+    if (Number.isFinite(n)) set(field.key, field.kind === "integer" ? Math.trunc(n) : n);
+  }
+</script>
+
+{#if fields.length === 0}
+  <p class="fg-3">{t("schema.noFields")}</p>
+{:else}
+  <div class="form">
+    {#each fields as field (field.key)}
+      {#if field.kind === "boolean"}
+        <Checkbox checked={typeof value[field.key] === "boolean" ? (value[field.key] as boolean) : field.default === true}
+          onchange={(next) => set(field.key, next)} label={field.key} description={hint(field)} />
+      {:else}
+        <Field label={field.key} hint={problems[field.key] ? t("common.invalidJson") : hint(field)} optional={!field.required} group={field.kind === "enum"}>
+          {#if field.kind === "enum"}
+            <Select options={(field.options ?? []).map((option) => ({ value: option, label: option }))}
+              value={typeof value[field.key] === "string" ? (value[field.key] as string) : (typeof field.default === "string" ? field.default : undefined)}
+              onchange={(next) => set(field.key, next)} label={field.key} />
+          {:else if field.kind === "number" || field.kind === "integer"}
+            <input class="input" type="number" min={field.min} max={field.max} step={field.kind === "integer" ? 1 : "any"}
+              placeholder={field.default === undefined ? "" : String(field.default)}
+              value={typeof value[field.key] === "number" ? String(value[field.key]) : ""} oninput={(event) => onNumber(field, event.currentTarget.value)} />
+          {:else if field.kind === "stringList"}
+            <textarea class="textarea mono" rows="3" spellcheck="false" placeholder={t("schema.listHint")} value={listText(field)}
+              oninput={(event) => onList(field, event.currentTarget.value)}></textarea>
+          {:else if field.kind === "json"}
+            <textarea class="textarea mono" rows="4" spellcheck="false" placeholder={t("schema.jsonHint")} value={jsonText(field)}
+              oninput={(event) => onJson(field, event.currentTarget.value)}></textarea>
+          {:else}
+            <input class="input" type="text" autocomplete="off" spellcheck="false" placeholder={typeof field.default === "string" ? field.default : ""}
+              value={typeof value[field.key] === "string" ? (value[field.key] as string) : ""} oninput={(event) => set(field.key, event.currentTarget.value)} />
+          {/if}
+        </Field>
+      {/if}
+    {/each}
+  </div>
+{/if}

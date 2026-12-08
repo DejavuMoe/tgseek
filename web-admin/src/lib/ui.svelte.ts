@@ -1,4 +1,5 @@
-/** Shared UI state: toasts, confirm dialog, theme, hash route. */
+/** Shared UI state: toasts, confirm dialog, theme + accent, hash routes and the log terminal. */
+import { t } from "./i18n.svelte";
 
 export interface Toast { id: number; kind: "ok" | "danger" | "info"; text: string }
 export const toasts = $state<Toast[]>([]);
@@ -25,8 +26,38 @@ export function confirmAction(options: Omit<ConfirmRequest, "resolve">): Promise
   });
 }
 
+/** Copies text and tells the operator; falls back to a hint when the clipboard is blocked. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t("common.copied"));
+    return true;
+  } catch {
+    toast(t("common.copyFailed"), "danger");
+    return false;
+  }
+}
+
+/** Offers `text` as a download; the sandbox of the console allows blob links created by the page itself. */
+export function downloadText(filename: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// ---- Appearance ---------------------------------------------------------------
+
 export type ThemePref = "system" | "light" | "dark";
+export const ACCENTS = ["blue", "emerald", "violet", "amber", "rose", "slate"] as const;
+export type Accent = (typeof ACCENTS)[number];
+
 const THEME_KEY = "tgseek-admin-theme";
+const ACCENT_KEY = "tgseek-admin-accent";
 
 function readTheme(): ThemePref {
   try {
@@ -37,7 +68,16 @@ function readTheme(): ThemePref {
   }
 }
 
-export const theme = $state<{ pref: ThemePref }>({ pref: readTheme() });
+function readAccent(): Accent {
+  try {
+    const stored = localStorage.getItem(ACCENT_KEY);
+    return (ACCENTS as readonly string[]).includes(stored ?? "") ? (stored as Accent) : "blue";
+  } catch {
+    return "blue";
+  }
+}
+
+export const theme = $state<{ pref: ThemePref; accent: Accent }>({ pref: readTheme(), accent: readAccent() });
 
 export function applyTheme(pref: ThemePref): void {
   theme.pref = pref;
@@ -49,22 +89,69 @@ export function applyTheme(pref: ThemePref): void {
   } catch { /* storage unavailable */ }
 }
 
-export const ROUTES = ["status", "models", "memory", "permissions", "automation", "plugins", "system"] as const;
-export type Route = (typeof ROUTES)[number];
-
-function parseRoute(): Route {
-  const path = location.hash.replace(/^#\/?/, "");
-  // Templates used to be a tab of Automation; old links land on their new page.
-  if (path.startsWith("automation/templates")) return "plugins";
-  const name = path.split(/[/?]/)[0] ?? "";
-  return (ROUTES as readonly string[]).includes(name) ? (name as Route) : "status";
+export function applyAccent(accent: Accent): void {
+  theme.accent = accent;
+  document.documentElement.setAttribute("data-accent", accent);
+  try {
+    localStorage.setItem(ACCENT_KEY, accent);
+  } catch { /* storage unavailable */ }
 }
 
-export const route = $state<{ current: Route }>({ current: parseRoute() });
-window.addEventListener("hashchange", () => { route.current = parseRoute(); });
+// ---- Routes ---------------------------------------------------------------------
 
-/** Query part of the hash route: `#/permissions?scope=chat:-100…` gives `scope`. */
+export const ROUTES = ["dashboard", "channels", "models", "agent", "extensions", "automation", "system"] as const;
+export type Route = (typeof ROUTES)[number];
+
+interface RouteState { current: Route; sub: string }
+
+function parseRoute(): RouteState {
+  const [path = ""] = location.hash.replace(/^#\/?/, "").split("?");
+  const [name = "", sub = ""] = path.split("/");
+  // Pre-0.4 links land on their new home.
+  const legacy: Record<string, RouteState> = {
+    status: { current: "dashboard", sub: "" },
+    memory: { current: "agent", sub: "memory" },
+    permissions: { current: "agent", sub: "rbac" },
+    plugins: { current: "extensions", sub: "" },
+  };
+  const found = legacy[name];
+  if (found) return found;
+  return { current: (ROUTES as readonly string[]).includes(name) ? (name as Route) : "dashboard", sub };
+}
+
+export const route = $state<RouteState>(parseRoute());
+window.addEventListener("hashchange", () => { Object.assign(route, parseRoute()); });
+
+export function navigate(to: Route, sub = ""): void {
+  location.hash = "#/" + to + (sub ? "/" + sub : "");
+}
+
+/** Query part of the hash route: `#/agent/rbac?scope=chat:-100…` gives `scope`. */
 export function hashParams(): URLSearchParams {
   const index = location.hash.indexOf("?");
   return new URLSearchParams(index >= 0 ? location.hash.slice(index + 1) : "");
+}
+
+// ---- Log terminal -----------------------------------------------------------------
+
+const TERMINAL_KEY = "tgseek-admin-terminal";
+export type TerminalSize = "md" | "lg";
+
+function readTerminal(): { open: boolean; size: TerminalSize } {
+  try {
+    const stored = localStorage.getItem(TERMINAL_KEY);
+    if (stored === "md" || stored === "lg") return { open: true, size: stored };
+  } catch { /* storage unavailable */ }
+  return { open: false, size: "md" };
+}
+
+export const terminal = $state<{ open: boolean; size: TerminalSize }>(readTerminal());
+
+export function setTerminal(open: boolean, size: TerminalSize = terminal.size): void {
+  terminal.open = open;
+  terminal.size = size;
+  try {
+    if (open) localStorage.setItem(TERMINAL_KEY, size);
+    else localStorage.removeItem(TERMINAL_KEY);
+  } catch { /* storage unavailable */ }
 }

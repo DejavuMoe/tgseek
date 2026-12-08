@@ -1,3 +1,5 @@
+import { i18n, t } from "./i18n.svelte";
+
 const pad = (n: number) => String(n).padStart(2, "0");
 
 export function compact(n: number | null | undefined): string {
@@ -17,9 +19,9 @@ export function duration(sec: number): string {
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  if (d) return d + " 天 " + h + " 小时";
-  if (h) return h + " 小时 " + m + " 分";
-  return Math.max(m, 1) + " 分钟";
+  if (d) return t("common.durationDays", { d, h });
+  if (h) return t("common.durationHours", { h, m });
+  return t("common.durationMinutes", { m: Math.max(m, 1) });
 }
 
 /** Share of a whole as a short percentage ("61%", "0.4%"). */
@@ -39,9 +41,10 @@ export function relative(ts: number | null | undefined, now = Date.now()): strin
   if (!ts) return "—";
   const diff = Math.round((ts - now) / 1000);
   const abs = Math.abs(diff);
-  const unit = abs < 60 ? [abs, "秒"] : abs < 3600 ? [Math.round(abs / 60), "分钟"] : abs < 86400 ? [Math.round(abs / 3600), "小时"] : [Math.round(abs / 86400), "天"];
-  if (abs < 5) return "刚刚";
-  return diff < 0 ? unit[0] + " " + unit[1] + "前" : unit[0] + " " + unit[1] + "后";
+  if (abs < 5) return t("common.justNow");
+  const [n, unit] = abs < 60 ? [abs, t("common.unitSec")] : abs < 3600 ? [Math.round(abs / 60), t("common.unitMin")]
+    : abs < 86400 ? [Math.round(abs / 3600), t("common.unitHour")] : [Math.round(abs / 86400), t("common.unitDay")];
+  return t(diff < 0 ? "common.ago" : "common.inFuture", { n, unit });
 }
 
 export function datetime(ts: number | null | undefined): string {
@@ -53,49 +56,26 @@ export function datetime(ts: number | null | undefined): string {
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + time;
 }
 
+/** `HH:MM:SS.mmm` for log lines. */
+export function clock(ts: number): string {
+  const d = new Date(ts);
+  return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()) + "." + String(d.getMilliseconds()).padStart(3, "0");
+}
+
 export function chatKind(type: string): string {
-  if (type === "channel") return "频道";
-  if (type === "private") return "私聊";
-  return "群";
+  if (type === "channel") return t("common.chatKindChannel");
+  if (type === "private") return t("common.chatKindPrivate");
+  return t("common.chatKindGroup");
 }
 
-export const SLOT_LABELS: Record<string, string> = { chat: "对话", guard: "入群审核", digest: "摘要", planner: "规划" };
-export const CATEGORY_LABELS: Record<string, string> = { fact: "事实", preference: "偏好", rule: "规则", event: "事件" };
-export const JOB_KIND_LABELS: Record<string, string> = {
-  playbook: "模板", digest: "摘要", web_push: "网页推送", active_chat: "主动开话题", agent: "Agent", mod_curfew: "宵禁",
-};
-/** Friendly names for template choice values (GitHub patrol `checks`); unknown values show as-is. */
-export const CHOICE_LABELS: Record<string, { label: string; meta?: string }> = {
-  "issues-prs": { label: "Issues / PR 新动态", meta: "公开仓库无需凭据" },
-  dependabot: { label: "Dependabot 依赖漏洞告警", meta: "需要 PAT" },
-  "code-scanning": { label: "Code Scanning 代码扫描告警", meta: "需要 PAT" },
-  "secret-scanning": { label: "Secret Scanning 密钥泄露告警", meta: "需要 PAT" },
-  notifications: { label: "未读通知", meta: "需要经典 PAT" },
-};
-export const CAPABILITY_LABELS: Record<string, string> = { chat: "对话", mod: "管理", task: "任务", acl: "授权", system: "系统" };
-export const CAPABILITY_HINTS: Record<string, string> = {
-  chat: "和机器人对话", mod: "禁言、踢人等群管理，只在群聊里生效", task: "创建和管理定时任务", acl: "给别人授权或撤销授权",
-};
-/** Display order of capabilities, weakest first. */
-export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "system"];
-export const ROLE_LABELS: Record<string, string> = { everyone: "所有人", chat_admin: "群管理员" };
-
-export function sortCapabilities(caps: readonly string[]): string[] {
-  const rank = (cap: string) => { const index = CAPABILITY_ORDER.indexOf(cap); return index < 0 ? CAPABILITY_ORDER.length : index; };
-  return [...caps].sort((a, b) => rank(a) - rank(b));
+/** Date-only label used by chart axes; follows the language for the month names. */
+export function dayLabel(date: string): string {
+  const [, month = "", day = ""] = date.split("-");
+  return i18n.lang === "en" ? `${month}/${day}` : `${Number(month)}月${Number(day)}日`;
 }
 
-/** Vault secret kinds offered in the form; anything else is kept as a custom kind. */
-export const SECRET_KINDS: Array<{ value: string; label: string; hint: string }> = [
-  { value: "github_pat", label: "GitHub PAT", hint: "GitHub 个人访问令牌" },
-  { value: "api_key", label: "API Key", hint: "服务商签发的接口密钥" },
-  { value: "bearer_token", label: "Bearer Token", hint: "以 Authorization: Bearer 发送" },
-  { value: "header_token", label: "请求头 Token", hint: "放在自定义请求头里发送" },
-  { value: "basic_auth", label: "Basic 认证", hint: "user:password 形式" },
-  { value: "webhook_secret", label: "Webhook 密钥", hint: "用于校验回调签名" },
-  { value: "custom", label: "自定义", hint: "填写模板或插件要求的类型标识" },
-];
-export function secretKindLabel(kind: string): string {
-  return SECRET_KINDS.find((item) => item.value === kind)?.label ?? kind;
+/** First line of a message, shortened. */
+export function oneLine(text: string, max = 140): string {
+  const line = text.split("\n")[0] ?? "";
+  return line.length > max ? line.slice(0, max - 1) + "…" : line;
 }
-export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;

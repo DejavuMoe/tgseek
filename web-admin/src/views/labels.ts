@@ -1,0 +1,106 @@
+/** Shared labels and tones for states that several screens show. */
+import { t } from "../lib/i18n.svelte";
+import type { ChannelState, JobStatus } from "../lib/types";
+
+export type DotTone = "ok" | "warn" | "danger" | "off";
+
+export const CHANNEL_TONE: Record<ChannelState, DotTone> = {
+  running: "ok", starting: "warn", registered: "off", stopped: "off", disabled: "off", unavailable: "warn", error: "danger",
+};
+
+export function channelStateLabel(state: ChannelState): string {
+  switch (state) {
+    case "running": return t("chan.state.running");
+    case "starting": return t("chan.state.starting");
+    case "registered": return t("chan.state.registered");
+    case "stopped": return t("chan.state.stopped");
+    case "disabled": return t("chan.state.disabled");
+    case "unavailable": return t("chan.state.unavailable");
+    default: return t("chan.state.error");
+  }
+}
+
+export function jobStatusLabel(status: JobStatus): string {
+  return t(status === "scheduled" ? "job.status.scheduled" : status === "blocked" ? "job.status.blocked" : "job.status.disabled");
+}
+
+const KIND_KEYS = {
+  api_key: "secret.kind.api_key", bearer_token: "secret.kind.bearer_token", header_token: "secret.kind.header_token",
+  github_pat: "secret.kind.github_pat", basic_auth: "secret.kind.basic_auth", webhook_secret: "secret.kind.webhook_secret", custom: "secret.kind.custom",
+} as const;
+
+export function secretKindLabel(kind: string): string {
+  const key = (KIND_KEYS as Record<string, (typeof KIND_KEYS)[keyof typeof KIND_KEYS]>)[kind];
+  return key ? t(key) : kind;
+}
+
+export const PROXY_MODES = ["inherit", "proxy", "direct"] as const;
+export function proxyModeLabel(mode: string): string {
+  return t(mode === "proxy" ? "common.proxyProxy" : mode === "direct" ? "common.proxyDirect" : "common.proxyInherit");
+}
+
+export const SLOT_ORDER = ["chat", "guard", "digest", "planner"] as const;
+export function slotLabel(slot: string): string {
+  return t(slot === "chat" ? "slot.chat" : slot === "guard" ? "slot.guard" : slot === "digest" ? "slot.digest" : slot === "planner" ? "slot.planner" : "slot.chat");
+}
+export function slotHint(slot: string): string {
+  return t(slot === "guard" ? "slot.guard.hint" : slot === "digest" ? "slot.digest.hint" : slot === "planner" ? "slot.planner.hint" : "slot.chat.hint");
+}
+export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;
+
+export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "system"] as const;
+export function capLabel(cap: string): string {
+  return cap === "chat" ? t("cap.chat") : cap === "mod" ? t("cap.mod") : cap === "task" ? t("cap.task") : cap === "acl" ? t("cap.acl") : cap === "system" ? t("cap.system") : cap;
+}
+export function capHint(cap: string): string {
+  return cap === "chat" ? t("cap.chat.hint") : cap === "mod" ? t("cap.mod.hint") : cap === "task" ? t("cap.task.hint") : cap === "acl" ? t("cap.acl.hint") : cap === "system" ? t("cap.system.hint") : "";
+}
+export function sortCapabilities(caps: readonly string[]): string[] {
+  const rank = (cap: string) => { const index = (CAPABILITY_ORDER as readonly string[]).indexOf(cap); return index < 0 ? CAPABILITY_ORDER.length : index; };
+  return [...caps].sort((a, b) => rank(a) - rank(b));
+}
+export function roleLabel(role: string): string {
+  return role === "everyone" ? t("role.everyone") : role === "chat_admin" ? t("role.chat_admin") : role;
+}
+export const MEMORY_CATEGORIES = ["fact", "preference", "rule", "event"] as const;
+export function categoryLabel(category: string): string {
+  return category === "fact" ? t("cat.fact") : category === "preference" ? t("cat.preference") : category === "rule" ? t("cat.rule") : category === "event" ? t("cat.event") : category;
+}
+
+export function skillScopeLabel(scope: string): string {
+  return scope === "global" ? t("skills.scope.global") : scope === "chat" ? t("skills.scope.chat") : scope === "channel" ? t("skills.scope.channel") : scope === "dm" ? t("skills.scope.dm") : scope;
+}
+
+/** Friendly names for template choice values (the GitHub patrol `checks`); unknown values show as they are. */
+export function choiceLabel(choice: string): string {
+  switch (choice) {
+    case "issues-prs": return t("tpl.choice.issues-prs");
+    case "dependabot": return t("tpl.choice.dependabot");
+    case "code-scanning": return t("tpl.choice.code-scanning");
+    case "secret-scanning": return t("tpl.choice.secret-scanning");
+    case "notifications": return t("tpl.choice.notifications");
+    default: return choice;
+  }
+}
+export function choiceMeta(choice: string): string {
+  switch (choice) {
+    case "issues-prs": return t("tpl.choice.issues-prs.meta");
+    case "dependabot": return t("tpl.choice.dependabot.meta");
+    case "code-scanning": return t("tpl.choice.code-scanning.meta");
+    case "secret-scanning": return t("tpl.choice.secret-scanning.meta");
+    case "notifications": return t("tpl.choice.notifications.meta");
+    default: return "";
+  }
+}
+
+export function jobKindLabel(kind: string): string {
+  switch (kind) {
+    case "playbook": return t("job.kind.playbook");
+    case "digest": return t("job.kind.digest");
+    case "web_push": return t("job.kind.web_push");
+    case "active_chat": return t("job.kind.active_chat");
+    case "agent": return t("job.kind.agent");
+    case "mod_curfew": return t("job.kind.mod_curfew");
+    default: return kind;
+  }
+}

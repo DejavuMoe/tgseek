@@ -1,8 +1,10 @@
 <script lang="ts">
+  import Appearance from "../components/Appearance.svelte";
   import Field from "../components/Field.svelte";
   import Mark from "../components/Mark.svelte";
   import Notice from "../components/Notice.svelte";
   import { api, ApiError, errorText } from "../lib/api";
+  import { t } from "../lib/i18n.svelte";
   import type { AuthState } from "../lib/types";
 
   let { onlogin, note = "", setupRequired = false }: {
@@ -49,7 +51,7 @@
         const retry = Number(err.data.retryAfterSec) || 60;
         lockedUntil = Date.now() + retry * 1000;
         now = Date.now();
-        error = "尝试次数过多，已暂时锁定。";
+        error = t("login.locked");
       } else if (err instanceof ApiError && err.data.code === "TOTP_REQUIRED") {
         // Not a failure: the account has an authenticator, so ask for the second factor.
         needsCode = true;
@@ -63,41 +65,42 @@
 </script>
 
 <main class="login">
+  <div class="login-tools"><Appearance accents={false} /></div>
   <div class="login-inner">
     <form class="login-card" onsubmit={submit}>
-      <div class="brand"><Mark size={26} /><span class="brand-name">tgseek</span></div>
+      <div class="brand"><Mark size={32} /><span class="brand-text"><span class="brand-name">tgseek</span><span class="brand-sub">{t("brand.tagline")}</span></span></div>
       {#if setupRequired}
         <div>
-          <h1>首次设置</h1>
-          <p class="lead">输入首次启动时日志里打印的 <code>ADMIN_AUTH_TOKEN</code>。它只显示一次，设置完成后即失效。</p>
+          <h1>{t("login.firstTitle")}</h1>
+          <p class="lead">{t("login.firstLead")}</p>
         </div>
         {#if note}<Notice>{note}</Notice>{/if}
-        <Field label="ADMIN_AUTH_TOKEN" hint="找不到了？在服务器上运行 tgseek --reset-admin 生成新的令牌。">
+        <Field label={t("login.tokenLabel")} hint={t("login.tokenHint")}>
           <input class="input mono" type="password" name="token" autocomplete="off" bind:value={token} disabled={locked} required />
         </Field>
       {:else}
         <div>
-          <h1>登录管理后台</h1>
-          <p class="lead">使用管理员用户名和密码登录。</p>
+          <h1>{t("login.title")}</h1>
+          <p class="lead">{t("login.lead")}</p>
         </div>
         {#if note}<Notice>{note}</Notice>{/if}
-        <Field label="用户名">
+        <Field label={t("login.username")}>
           <input class="input" type="text" name="username" autocomplete="username" bind:value={username} disabled={locked} required />
         </Field>
-        <Field label="密码">
+        <Field label={t("login.password")}>
           <input class="input" type="password" name="password" autocomplete="current-password" bind:value={password} disabled={locked} required />
         </Field>
         {#if needsCode}
-          <Field label="验证码" hint="验证器中的 6 位数字，或一个恢复码。">
+          <Field label={t("login.code")} hint={t("login.codeHint")}>
             <input class="input mono" type="text" name="code" inputmode="text" autocomplete="one-time-code" bind:value={code} disabled={locked} required />
           </Field>
         {/if}
       {/if}
       {#if error}
-        <p class="form-error" role="alert">{error}{#if locked}<span class="tnum">{remaining} 秒后可以重试</span>{/if}</p>
+        <p class="form-error" role="alert">{error}{#if locked}<span class="tnum">{t("login.retryIn", { n: remaining })}</span>{/if}</p>
       {/if}
-      <button class="btn primary" type="submit" disabled={busy || locked || !ready}>{busy ? "正在验证…" : setupRequired ? "继续" : "登录"}</button>
+      <button class="btn primary" type="submit" disabled={busy || locked || !ready}>{busy ? t("login.verifying") : setupRequired ? t("login.continue") : t("login.submit")}</button>
     </form>
-    <p class="login-foot">{setupRequired ? "设置管理员账户之前，后台的其他功能都不可用。" : "登录状态保留 12 小时。"}</p>
+    <p class="login-foot">{setupRequired ? t("login.footFirst") : t("login.footSession")}</p>
   </div>
 </main>
