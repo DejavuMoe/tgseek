@@ -11,7 +11,7 @@
   import Select from "../../components/Select.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import { fieldsOf } from "../../lib/schema";
+  import { fieldsOf, type FieldSpec } from "../../lib/schema";
   import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
   import type { ChannelInstance, DriverInfo, ProxyMode, Secret } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -58,6 +58,22 @@
     config = copy;
   }
 
+  /** The vault kind a secret field expects: the schema hint, the driver's only kind, or the best token match. */
+  function suggestKind(field: FieldSpec): string {
+    if (field.secretKind) return field.secretKind;
+    const kinds = (driver?.secretKinds ?? []).filter((kind) => kind !== "*");
+    if (kinds.length === 1) return kinds[0]!;
+    const tokens = field.key.replace(/Secret$/i, "").split(/(?=[A-Z])|[_-]/).map((token) => token.toLowerCase()).filter(Boolean);
+    let best = "";
+    let bestScore = 0;
+    for (const kind of kinds) {
+      const parts = kind.toLowerCase().split(/[_.-]/);
+      const score = tokens.filter((token) => parts.includes(token)).length;
+      if (score > bestScore) { best = kind; bestScore = score; }
+    }
+    return best;
+  }
+
   async function validate() {
     if (!driver) return;
     try {
@@ -79,15 +95,7 @@
     error = "";
     const channelId = editing ? instance!.id : id;
     const target = "channel:" + channelId;
-    try {
-      // The instance exists before secrets are released to it, so a failed validation leaves the vault untouched.
-      const body = { name: name.trim() || channelId, config, proxyMode };
-      let saved: ChannelInstance;
-      if (editing) {
-        saved = (await api<{ channel: ChannelInstance }>("channels/" + channelId, "PATCH", body)).channel;
-      } else {
-        saved = (await api<{ channel: ChannelInstance }>("channels", "POST", { id, platform, ...body, enabled: startNow })).channel;
-      }
+    const writeSecrets = async () => {
       for (const field of secretFields) {
         const draft = drafts[field.key];
         const chosen = secretName(field.key);
@@ -96,6 +104,20 @@
           const secret = secrets.find((item) => item.name === chosen);
           if (secret) await releaseSecret(secret, target);
         }
+      }
+    };
+    try {
+      const body = { name: name.trim() || channelId, config, proxyMode };
+      let saved: ChannelInstance;
+      if (editing) {
+        // The instance may be running: release secrets first so the restart triggered by the update can read them.
+        await writeSecrets();
+        saved = (await api<{ channel: ChannelInstance }>("channels/" + channelId, "PATCH", body)).channel;
+      } else {
+        // Create stopped (this validates the settings), release the secrets, then start.
+        saved = (await api<{ channel: ChannelInstance }>("channels", "POST", { id, platform, ...body, enabled: false })).channel;
+        await writeSecrets();
+        if (startNow) saved = (await api<{ channel: ChannelInstance }>("channels/" + channelId + "/start", "POST")).channel;
       }
       toast(editing ? t("chan.saved", { name: saved.name }) : t("chan.created", { name: saved.name }));
       onsaved();
@@ -130,21 +152,22 @@
     </div>
 
     {#if driver}
-      <div class="form-section">
-        <h3 class="form-section-title">{t("chan.f.config")}</h3>
-        <ConfigEditor {schema} bind:value={config} exclude={secretFields.map((field) => field.key)} label={t("chan.f.config")} />
-      </div>
       {#if secretFields.length}
         <div class="form-section">
           <h3 class="form-section-title">{t("chan.f.credentials")}</h3>
           <p class="panel-note">{t("chan.f.credentialsHint", { id: id || "…" })}</p>
           {#each secretFields as field (field.key)}
             <SecretBinder label={field.key} hint={field.description} {secrets} {consumer} configured={vaultConfigured}
+              suggestedKind={suggestKind(field)} allowedKinds={driver?.secretKinds ?? []} required={field.required}
               bind:name={() => secretName(field.key), (next) => setSecretName(field.key, next)}
               bind:draft={() => drafts[field.key] ?? null, (next) => (drafts[field.key] = next)} />
           {/each}
         </div>
       {/if}
+      <div class="form-section">
+        <h3 class="form-section-title">{t("chan.f.config")}</h3>
+        <ConfigEditor {schema} bind:value={config} exclude={secretFields.map((field) => field.key)} label={t("chan.f.config")} />
+      </div>
     {/if}
 
     <div class="form-section">
