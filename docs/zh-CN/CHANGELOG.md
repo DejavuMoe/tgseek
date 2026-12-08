@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+## [v0.4.4] - 2026-12-09
+
+### 新增
+
+- **管理后台直接配置备用模型。** 新增 `PUT /api/llm/fallback` 与 `POST /api/llm/fallback/refresh` 接口，并在 **模型 → 备用链路** 卡片增加「配置备用」抽屉（`FallbackDrawer.svelte`），支持在后台切换自动发现、手动指定模型（保存前先探测连通性）或关闭，以及一键立即探测。
+
+### 修复
+
+- **管理后台菜单与卡片对齐优化。** 将 **系统与安全** 下的「通用」移至第一个并设为默认标签页；对齐分区标题右侧操作组与双列并排卡片高度；居中权限矩阵表头，并隐藏矩阵单元格内冗余的复选框文字（保留无障碍标签）。
+- **升级后旧前端缓存与技能安装兜底。** 为内嵌静态资源自动追加内容哈希 `/app.js?v=<hash>` 与 `/app.css?v=<hash>` 并附加 `Cache-Control: no-cache`，彻底避免升级后浏览器/反代命中旧前端；同时在 `InstallConfirmDrawer.svelte` 中对 `kind: "skill"` 增加直装分支兜底。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.4.3
++TGSEEK_VERSION=v0.4.4
+```
+
+从 `v0.4.x` 升级时，将 `.env` 中的 `TGSEEK_VERSION` 改为 `v0.4.4` 并执行 `docker compose pull && docker compose up -d` 即可。
+
 ## [v0.4.3] - 2026-12-08
 
 ### 新增
