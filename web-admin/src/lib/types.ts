@@ -87,6 +87,8 @@ export type JsonSchema = Record<string, unknown>;
 export interface DriverInfo {
   platform: string; pluginId: string; name: string; description: string;
   capabilities: ChannelCapabilities; configSchema: JsonSchema | null;
+  /** Vault secret kinds the driver's plugin may read. */
+  secretKinds?: string[];
 }
 /** A platform account that owns this installation on one channel instance. */
 export interface OwnerIdentity {

@@ -37,6 +37,7 @@ function harness(egress: ConstructorParameters<typeof ChannelDriverRegistry>[2] 
   const registration: DriverRegistration = {
     pluginId: "multi-plugin",
     hosts: ["api.multi.example"],
+    secretKinds: ["multi_token"],
     driver: {
       platform: "multi",
       name: "Multi",
@@ -76,7 +77,7 @@ describe("ChannelManager", () => {
     // Without the driver nothing can be created.
     await expect(manager.create({ id: "alpha", platform: "multi", name: "A" })).rejects.toMatchObject({ status: 409, code: "CHANNEL_DRIVER_MISSING" });
     drivers.register(registration);
-    expect(manager.drivers()).toMatchObject([{ platform: "multi", pluginId: "multi-plugin", configSchema: { type: "object" } }]);
+    expect(manager.drivers()).toMatchObject([{ platform: "multi", pluginId: "multi-plugin", configSchema: { type: "object" }, secretKinds: ["multi_token"] }]);
 
     // Settings are validated against the driver's Zod schema; the defaults are stored.
     expect(manager.validateConfig("multi", { token: "abc" })).toEqual({ ok: true, config: { token: "abc", mode: "poll" } });
