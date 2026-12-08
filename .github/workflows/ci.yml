@@ -17,7 +17,7 @@ env:
   # mise itself; the tools it installs (bun, pnpm, node) are pinned in mise.toml.
   MISE_VERSION: "2026.12.4"
   MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-  IMAGE_DESCRIPTION: "Telegram agent bot: AI join verification, natural-language moderation, scheduled digests and jobs, scoped RBAC and per-group memory."
+  IMAGE_DESCRIPTION: "Security-first multi-channel AI assistant and community bot: Telegram, Discord, Feishu/Lark, Slack and QQ (OneBot v11) through channel plugins, AI join verification, moderation, scoped RBAC, memory, skills, MCP and an embedded Web Admin Console."
 
 jobs:
   test:
@@ -35,7 +35,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build:ui
       - run: pnpm run typecheck
+      # Unit tests, the real-process boot test and the v0.4.0 end-to-end test
+      # (test/e2e-v040.test.ts installs the official OneBot plugin from test/fixtures).
       - run: pnpm test
+      - name: Runtime bundle builds
+        run: bun build ./src/index.ts --target=bun --outdir=./dist --sourcemap
       - name: Tag matches package.json version
         if: github.ref_type == 'tag'
         run: |
@@ -124,16 +128,18 @@ jobs:
           version: ${{ env.MISE_VERSION }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build:ui
-      - name: Standalone binaries
+      # v0.4.0 ships the Bun runtime bundle, not a compiled binary: runtime plugins
+      # share the host's @tgseek/sdk, cordis and zod from node_modules. One
+      # architecture-independent archive; run it with `bun run dist/index.js`.
+      - name: Runtime bundle archive
         run: |
-          mkdir -p dist
-          for arch in x64 arm64; do
-            bun build ./src/index.ts --compile --target="bun-linux-${arch}" --minify --sourcemap \
-              --define "__TGSEEK_REVISION__=\"${GITHUB_SHA}\"" --outfile dist/tgseek
-            tar -czf "dist/tgseek-${GITHUB_REF_NAME}-linux-${arch}.tar.gz" \
-              -C dist tgseek -C .. LICENSE NOTICE README.md .env.example
-            rm dist/tgseek
-          done
+          pkg="tgseek-${GITHUB_REF_NAME}"
+          mkdir -p dist "release/${pkg}"
+          bun build ./src/index.ts --target=bun --outdir="release/${pkg}/dist" --sourcemap \
+            --define "__TGSEEK_REVISION__=\"${GITHUB_SHA}\""
+          cp package.json pnpm-lock.yaml LICENSE NOTICE README.md .env.example "release/${pkg}/"
+          pnpm --dir "release/${pkg}" install --prod --frozen-lockfile --ignore-scripts
+          tar -czf "dist/${pkg}-bundle.tar.gz" -C release "${pkg}"
           (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
       - name: Release notes from CHANGELOG.md
         run: |
