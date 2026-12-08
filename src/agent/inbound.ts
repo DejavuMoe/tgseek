@@ -583,7 +583,7 @@ export class InboundPipeline {
       isOwnerDm,
       services: deps.services,
       log: turnLog,
-      turn: { replyToUserId: replyTargetUser(msg) },
+      turn: { replyToUserId: replyTargetUser(msg), replyToMessageId: msg.replyTo?.messageId },
     };
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
     // Streaming previews exist in direct chats; a port that cannot show one falls back to "typing…".
