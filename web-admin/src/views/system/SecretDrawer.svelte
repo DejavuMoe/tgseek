@@ -57,16 +57,46 @@
   let allowed = $state<string[]>(initial);
   /** Saved or hand-added consumers that nothing live answers to right now (plugin switched off, not compiled in yet). */
   let extras = $state<string[]>(initial.filter((id) => !knownIds.has(id)));
-  let customType = $state<ConsumerType>(catalog?.customConsumerTypes[0] ?? "template");
-  let customId = $state("");
+  let query = $state("");
+  let comboOpen = $state(false);
+  let comboActive = $state(0);
+  let comboMenu = $state<HTMLElement>();
   let customError = $state("");
   let busy = $state(false);
   let error = $state("");
 
   const kind = $derived(kindChoice === "custom" ? customKind.trim() || "custom" : kindChoice);
   const need = $derived(allowed.map((id) => needs.get(id)).find(Boolean));
-  const typeOptions = (catalog?.customConsumerTypes ?? (["template", "plugin", "tool"] as const))
-    .map((type) => ({ value: type, label: TYPE_LABELS[type] ?? type, hint: TYPE_HINTS[type] }));
+  const customTypes: readonly ConsumerType[] = catalog?.customConsumerTypes ?? ["template", "plugin", "tool"];
+
+  interface Suggestion { id: string; type: ConsumerType; label: string; create: boolean }
+  /** Everything the combobox can suggest: live consumers, plus the templates and plugins behind them. */
+  const suggestions: Suggestion[] = (() => {
+    const byId = new Map<string, Suggestion>();
+    const add = (id: string, type: ConsumerType, label: string) => { if (!byId.has(id)) byId.set(id, { id, type, label, create: false }); };
+    for (const consumer of known) add(consumer.id, consumer.type, consumer.label);
+    for (const playbook of playbooks) {
+      if (playbook.pluginId) add("plugin:" + playbook.pluginId, "plugin", playbook.plugin || playbook.pluginId);
+      if (knownIds.has("template:" + playbook.id)) add("template:" + playbook.id, "template", playbook.title);
+    }
+    return [...byId.values()];
+  })();
+  const suggestionIds = new Set(suggestions.map((item) => item.id));
+
+  /** Filtered suggestions, then "create" rows for a typed id nothing installed answers to yet. */
+  const comboOptions = $derived.by((): Suggestion[] => {
+    const text = query.trim();
+    const needle = text.toLowerCase();
+    const matches = suggestions.filter((item) => !allowed.includes(item.id)
+      && (!needle || item.id.toLowerCase().includes(needle) || item.label.toLowerCase().includes(needle)));
+    const typed = /^([a-z]+):(.*)$/.exec(text);
+    const typedType = typed && customTypes.includes(typed[1] as ConsumerType) ? (typed[1] as ConsumerType) : null;
+    const bare = typedType ? typed![2]! : text;
+    const creates = !CONSUMER_ID_RE.test(bare) ? [] : (typedType ? [typedType] : customTypes)
+      .map((type) => ({ id: type + ":" + bare, type, label: bare, create: true }))
+      .filter((item) => !suggestionIds.has(item.id) && !allowed.includes(item.id));
+    return [...matches.slice(0, 50), ...creates];
+  });
 
   function setKind(next: string) {
     if (isListedKind(next)) { kindChoice = next; return; }
@@ -80,15 +110,46 @@
     if (wanted && !kindTouched) setKind(wanted.kind);
   }
 
-  function addCustom() {
-    const raw = customId.trim();
-    if (!CONSUMER_ID_RE.test(raw)) { customError = "标识只能用字母、数字、点、下划线和连字符，并以字母或数字开头。"; return; }
-    const id = customType + ":" + raw;
+  function addConsumer(id: string) {
     customError = "";
-    customId = "";
+    query = "";
+    comboActive = 0;
     if (!knownIds.has(id) && !extras.includes(id)) extras = [...extras, id];
     toggle(id, true);
   }
+
+  function openCombo() {
+    comboOpen = true;
+    comboActive = 0;
+  }
+
+  function onComboKey(event: KeyboardEvent) {
+    const { key } = event;
+    const count = comboOptions.length;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      event.preventDefault();
+      if (!comboOpen) { openCombo(); return; }
+      if (count) comboActive = (comboActive + (key === "ArrowDown" ? 1 : count - 1)) % count;
+    } else if (key === "Enter") {
+      // Never submit the drawer form from the combobox.
+      event.preventDefault();
+      const option = comboOpen ? comboOptions[comboActive] : undefined;
+      if (option) addConsumer(option.id);
+      else if (query.trim()) customError = "标识只能用字母、数字、点、下划线和连字符，并以字母或数字开头；需要时写成 plugin:标识 这样的形式。";
+    } else if (key === "Escape" && comboOpen) {
+      // Only the list closes; the drawer stays open.
+      event.preventDefault();
+      event.stopPropagation();
+      comboOpen = false;
+    } else if (key === "Tab") comboOpen = false;
+  }
+
+  $effect(() => {
+    if (comboActive >= comboOptions.length) comboActive = Math.max(0, comboOptions.length - 1);
+  });
+  $effect(() => {
+    if (comboOpen) comboMenu?.children[comboActive]?.scrollIntoView({ block: "nearest" });
+  });
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -182,14 +243,32 @@
       {/if}
       <div class="field" role="group" aria-label="添加自定义使用方">
         <span class="field-label">添加自定义使用方<span class="field-optional">可选</span></span>
-        <div class="consumer-add">
-          <Select label="使用方类型" options={typeOptions} bind:value={customType} />
-          <input class="input mono" bind:value={customId} placeholder="标识，例如 github-watch" aria-label="使用方标识" autocomplete="off" spellcheck="false"
-            onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCustom(); } }} />
-          <button class="btn" type="button" disabled={!customId.trim()} onclick={addCustom}>添加</button>
+        <div class="combo" class:open={comboOpen && comboOptions.length > 0}>
+          <input class="input mono" bind:value={query} placeholder="搜索或输入标识，例如 plugin:github-watch" autocomplete="off" spellcheck="false"
+            role="combobox" aria-label="使用方标识" aria-autocomplete="list" aria-controls="consumer-combo"
+            aria-expanded={comboOpen && comboOptions.length > 0}
+            aria-activedescendant={comboOpen && comboOptions.length ? "consumer-combo-" + comboActive : undefined}
+            onfocus={openCombo} onclick={() => (comboOpen = true)} onblur={() => (comboOpen = false)}
+            oninput={() => { customError = ""; comboOpen = true; comboActive = 0; }} onkeydown={onComboKey} />
+          {#if comboOpen && comboOptions.length}
+            <!-- Focus stays in the input (aria-activedescendant); mousedown is cancelled so picking never blurs it. -->
+            <div bind:this={comboMenu} class="select-menu" id="consumer-combo" role="listbox" tabindex="-1" aria-label="可选使用方"
+              onmousedown={(event) => event.preventDefault()}>
+              {#each comboOptions as option, index (option.id + (option.create ? "+" : ""))}
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <div id={"consumer-combo-" + index} class="select-option" class:active={index === comboActive} role="option" tabindex="-1"
+                  aria-selected={index === comboActive} onclick={() => addConsumer(option.id)} onpointermove={() => (comboActive = index)}>
+                  <span class="select-option-text">
+                    <span>{option.create ? "新建 " : ""}<span class="mono">{option.id}</span></span>
+                    <span class="select-option-hint">{option.create ? (TYPE_LABELS[option.type] ?? option.type) + "：" + TYPE_HINTS[option.type] : option.label}</span>
+                  </span>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
         {#if customError}<span class="field-hint danger-fg">{customError}</span>
-        {:else}<span class="field-hint">提前给还没启用的插件授权时使用，保存为 <span class="mono">{customType}:标识</span>。</span>{/if}
+        {:else}<span class="field-hint">搜索已安装的模板、插件和工具，或输入还没启用的插件标识提前授权（保存为 <span class="mono">plugin:标识</span> 等形式）。</span>{/if}
       </div>
       {#if !allowed.length}
         <Notice><span><strong>未分配。</strong>凭据会加密保存，但暂时没有任何模板、插件或工具能读取它。</span></Notice>
