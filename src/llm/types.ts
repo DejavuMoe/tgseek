@@ -29,7 +29,7 @@ export function messageTextOf(content: string | LlmContentPart[]): string {
 
 export type LlmMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string | LlmContentPart[] }
+  | { role: "user"; content: string | LlmContentPart[]; toolImages?: true }
   | {
       role: "assistant";
       content: string;
