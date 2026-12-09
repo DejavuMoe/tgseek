@@ -30,7 +30,7 @@ import { KnowledgeBase } from "./memory/kb";
 import { ReflectionService } from "./memory/reflection";
 import { indexMemoryEmbeddings } from "./memory/search";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
-import { createPluginManager, MarketplaceService, PluginEngine, registerHostVirtualModules } from "./plugins";
+import { createPluginManager, MarketplaceService, PluginEngine, PluginWebhookRegistry, registerHostVirtualModules } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
@@ -356,8 +356,13 @@ async function main(): Promise<void> {
   );
   const channelManager = new ChannelManager({ drivers: channelDrivers, repo: repos.channels, channels, log: log.child({ mod: "channels" }) });
   const playground = new Playground({ llm, repos, skills });
+  const pluginWebhooks = new PluginWebhookRegistry();
   const kernel = createKernel(
-    { db, repos, appConfig: config, runtimeSettings: settings, privacy, llm, fallback, tools: executor, channels, scheduler, tasks, log, secrets, playbooks, http, channelDrivers },
+    {
+      db, repos, appConfig: config, runtimeSettings: settings, privacy, llm, fallback, tools: executor,
+      channels, scheduler, tasks, log, secrets, playbooks, http, channelDrivers,
+      pluginWebhooks, actionPort: port, goals,
+    },
     log,
   );
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
@@ -368,6 +373,7 @@ async function main(): Promise<void> {
   const marketplace = new MarketplaceService(repos.settings, http, pluginEngine, log.child({ mod: "marketplace" }), { skills });
   const webAdminDeps: WebAdminDeps = {
     pluginEngine,
+    pluginWebhooks,
     marketplace,
     channelDrivers,
     channelManager,

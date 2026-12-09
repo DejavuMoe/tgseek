@@ -1,6 +1,7 @@
 import { APP_VERSION, type AdminWebConfig } from "../config";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH } from "../memory/kb";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
+import { isValidPluginId } from "../plugins/ids";
 import { isValidInstanceId } from "../scope";
 import type { ChannelSocket, ChannelSocketHandlers } from "../sdk/types";
 import { ADMIN_SETUP_REQUIRED, AdminAuth, SETUP_ALLOWED_PATHS, type AdminAuthDeps } from "./auth";
@@ -25,6 +26,8 @@ const UPLOAD_BODY_LIMIT = MAX_BUNDLE_BYTES + MAX_MANIFEST_BYTES + 64 * 1024;
 const UPLOAD_PATH = "/api/plugins/upload";
 /** Unified channel ingress: `/webhooks/channel/<instanceId>[/<sub-path>]` and `/ws/channel/<instanceId>`. */
 const WEBHOOK_PATH = /^\/webhooks\/channel\/([^/]+)(?:\/[^?#]*)?$/;
+/** Feature plugin inbound webhooks: `/webhooks/plugin/<pluginId>[/<sub-path>]`. */
+const PLUGIN_WEBHOOK_PATH = /^\/webhooks\/plugin\/([^/]+)(?:\/[^?#]*)?$/;
 const SOCKET_PATH = /^\/ws\/channel\/([^/]+)\/?$/;
 /** Long-lived responses (server-sent events): no idle timeout, the handler sends heartbeats. */
 const STREAM_ROUTES: ReadonlySet<string> = new Set(["/api/logs/stream"]);
@@ -176,6 +179,21 @@ export class WebAdminServer {
     }
   }
 
+  /**
+   * `/webhooks/plugin/<pluginId>[/<sub-path>]`: an external system calling a
+   * feature plugin. Outside `/api/` with no admin session: the plugin
+   * authenticates the request itself (Bearer token or HMAC).
+   */
+  private async pluginWebhook(req: Request, pluginId: string): Promise<Response> {
+    if (!isValidPluginId(pluginId)) return error(404, "找不到这个接口。");
+    if (req.method !== "POST" && req.method !== "GET" && req.method !== "PUT") return error(405, "不支持这种请求方式。");
+    try {
+      return (await this.deps.pluginWebhooks?.handle(pluginId, req)) ?? error(404, "找不到这个接口。");
+    } catch {
+      return error(500, "插件暂时无法处理该请求。");
+    }
+  }
+
   stop(): Promise<void> {
     if (!this.listener) return this.draining ?? Promise.resolve();
     const listener = this.listener;
@@ -190,17 +208,19 @@ export class WebAdminServer {
     const { method } = req;
     const { auth } = this;
     const hook = WEBHOOK_PATH.exec(pathname);
+    const pluginHook = hook ? null : PLUGIN_WEBHOOK_PATH.exec(pathname);
 
     // Body limits per route. A body without a declared length is refused, so the limit cannot be sidestepped by chunking.
     if (req.headers.has("transfer-encoding")) return error(411, "请求需要带 Content-Length。");
     const declared = req.headers.get("content-length");
     const limit = pathname === UPLOAD_PATH ? UPLOAD_BODY_LIMIT
-      : hook ? HOOK_BODY_LIMIT
+      : hook || pluginHook ? HOOK_BODY_LIMIT
       : pathname === "/api/kb/file" && method === "PUT" ? KB_BODY_LIMIT
       : API_BODY_LIMIT;
     if (declared !== null && !(Number(declared) <= limit)) return error(413, "请求内容过大。");
 
     if (hook) return this.webhook(req, hook[1] ?? "");
+    if (pluginHook) return this.pluginWebhook(req, pluginHook[1] ?? "");
     // A socket path without an upgrade is not a webhook.
     if (SOCKET_PATH.test(pathname)) return error(404, "找不到这个接口。");
     if (!pathname.startsWith("/api/")) {

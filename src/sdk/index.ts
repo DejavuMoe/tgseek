@@ -110,11 +110,13 @@ export {
   type Plugin,
   type PluginApi,
   type PluginCategory,
+  type PluginGoals,
   type PluginHttp,
   type PluginHttpAuth,
   type PluginHttpResponse,
   type PluginJsonResponse,
   type PluginLogger,
+  type PluginNotify,
   type PluginPermissions,
   type PluginPlaybookContext as PlaybookContext,
   type PluginPlaybookDefinition as PlaybookDefinition,
@@ -125,6 +127,7 @@ export {
   type PluginStorage,
   type PluginToolContext as ToolContext,
   type PluginToolSpec as ToolSpec,
+  type PluginWebhookHandler,
 } from "./types";
 
 /** Plugins that went through this host's `definePlugin`: the loader accepts nothing else as a default export. */

@@ -9,6 +9,7 @@ export { PluginOperationError } from "./errors";
 export { PluginBundleStore, registerHostVirtualModules } from "./esm-loader";
 export { MarketplaceService, OFFICIAL_SOURCE } from "./marketplace";
 export { diffPermissions, PluginApprovalError, permissionsHash, pluginManifestSchema, type PluginManifest } from "./permissions";
+export { PluginWebhookRegistry } from "./webhooks";
 
 /**
  * The plugin manager of a kernel: the plugins compiled into the core plus

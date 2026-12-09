@@ -5,6 +5,7 @@
  * down in LIFO order when the plugin's fiber is disposed.
  */
 import { Context } from "cordis";
+import type { ActionPort } from "../channels/action-port";
 import type { ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelRegistry } from "../channels/registry";
 import type { ChannelAdapter } from "../channels/types";
@@ -12,12 +13,14 @@ import type { ReadOnlyHttpClient } from "../connectors";
 import type { AppConfig } from "../config";
 import type { Db } from "../db/client";
 import type { Repos } from "../db/repo";
+import type { GoalEngine } from "../goals/engine";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
 import type { RuntimeSettings } from "../settings";
 import type { PlaybookRegistry } from "../playbooks/types";
+import type { PluginWebhookRegistry } from "../plugins/webhooks";
 import type { JobScheduler } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
 import type { AnyToolSpec, ToolExecutor } from "../tools/executor";
@@ -46,6 +49,12 @@ export interface CoreServices {
   http?: ReadOnlyHttpClient;
   /** Channel drivers registered by channel plugins and the instances they run. */
   channelDrivers?: ChannelDriverRegistry;
+  /** Inbound HTTP webhooks registered by feature plugins (`/webhooks/plugin/<id>`). */
+  pluginWebhooks?: PluginWebhookRegistry;
+  /** Outbound rich-Markdown delivery for plugin notifications (`permissions.automation`: `notify`). */
+  actionPort?: Pick<ActionPort, "sendRichMarkdown">;
+  /** Persistent goals engine for webhook event triggers (`permissions.automation`: `webhook`). */
+  goals?: Pick<GoalEngine, "onWebhook">;
 }
 
 export type CoreServiceName = keyof CoreServices;
@@ -67,14 +76,20 @@ export const CORE_SERVICES: readonly CoreServiceName[] = Object.freeze([
   "playbooks",
   "http",
   "channelDrivers",
+  "pluginWebhooks",
+  "actionPort",
+  "goals",
 ]);
 
 declare module "cordis" {
-  interface Context extends Omit<CoreServices, "secrets" | "playbooks" | "http" | "channelDrivers"> {
+  interface Context extends Omit<CoreServices, "secrets" | "playbooks" | "http" | "channelDrivers" | "pluginWebhooks" | "actionPort" | "goals"> {
     secrets: SecretsVault;
     playbooks: PlaybookRegistry;
     http: ReadOnlyHttpClient;
     channelDrivers: ChannelDriverRegistry;
+    pluginWebhooks?: PluginWebhookRegistry;
+    actionPort?: Pick<ActionPort, "sendRichMarkdown">;
+    goals?: Pick<GoalEngine, "onWebhook">;
   }
 }
 
