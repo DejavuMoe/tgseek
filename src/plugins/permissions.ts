@@ -36,7 +36,11 @@ const ENTRY_RULES: Record<PermissionDomain, (entry: string) => boolean> = {
   storage: (entry) => (STORAGE_SCOPES as readonly string[]).includes(entry),
   network: (entry) => entry === "*" || (entry.length <= 253 && HOST_RE.test(entry)),
   secrets: (entry) => entry === "*" || SECRET_KIND_RE.test(entry),
-  automation: (entry) => entry === "interval" || (entry.startsWith("playbook:") && PLAYBOOK_ID_RE.test(entry.slice(9))),
+  automation: (entry) =>
+    entry === "interval"
+    || entry === "webhook"
+    || entry === "notify"
+    || (entry.startsWith("playbook:") && PLAYBOOK_ID_RE.test(entry.slice(9))),
 };
 
 const domainSchema = (domain: PermissionDomain) =>
@@ -104,7 +108,11 @@ const RISK_RANK: Record<PluginRisk, number> = { safe: 0, standard: 1, elevated: 
 /** The lowest tier that honestly describes a permission set. */
 export function minimumRisk(permissions: PluginPermissions): PluginRisk {
   if (permissions.secrets.length > 0 || permissions.channel.length > 0) return "elevated";
-  if (permissions.network.length > 0) return "standard";
+  if (
+    permissions.network.length > 0
+    || permissions.automation.includes("webhook")
+    || permissions.automation.includes("notify")
+  ) return "standard";
   return "safe";
 }
 

@@ -21,6 +21,7 @@ import { redact } from "../logger";
 import type { PlaybookContext } from "../playbooks/types";
 import { PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
+import { parseScopeKey } from "../scope";
 import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, type SecretsVault } from "../secrets/vault";
 import { PluginPermissionError, PluginStorageError, PluginToolError } from "./errors";
 import { wrapPluginTool } from "./tool-wrap";
@@ -156,6 +157,41 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
     storage: storageFor("", "plugin"),
     http: httpFor(true),
     secrets: createSecrets(ctx.secrets, pluginConsumer(pluginId), grant),
+    webhookPath: `/webhooks/plugin/${pluginId}`,
+    notify: {
+      async sendMarkdown(scopeKey, markdown) {
+        allow("automation", "notify");
+        if (!parseScopeKey(scopeKey)) throw new PluginToolError(`Invalid scopeKey: ${scopeKey}`);
+        const text = typeof markdown === "string" ? markdown.trim() : "";
+        if (!text) return false;
+        if (!ctx.actionPort || !lifetime.active()) return false;
+        const sent = await lifetime.track(() => ctx.actionPort!.sendRichMarkdown(scopeKey, text.slice(0, 16_000), { record: false }));
+        return sent.length > 0;
+      },
+    },
+    goals: {
+      emitWebhook(tag, context) {
+        allow("automation", "webhook");
+        const cleanTag = typeof tag === "string" ? tag.trim().slice(0, 120) : "";
+        if (!cleanTag || !lifetime.active()) return 0;
+        const cleanContext = typeof context === "string" ? context.slice(0, 4_000) : "";
+        return ctx.goals?.onWebhook(cleanTag, cleanContext) ?? 0;
+      },
+    },
+
+    webhook(handler) {
+      allow("automation", "webhook");
+      if (typeof handler !== "function") throw new Error(`plugin ${pluginId}: webhook handler must be a function`);
+      const registry = ctx.pluginWebhooks;
+      if (!registry) throw new Error(`plugin ${pluginId}: plugin webhooks are not available in this runtime`);
+      ctx.effect(
+        () => registry.register(pluginId, async (req) => {
+          if (!lifetime.active()) return Response.json({ error: "Plugin is not active" }, { status: 503 });
+          return await lifetime.track(async () => await handler(req));
+        }),
+        "plugin:webhook",
+      );
+    },
 
     tool(spec) {
       if (typeof spec?.name !== "string") throw new Error(`plugin ${pluginId}: a tool needs a name`);

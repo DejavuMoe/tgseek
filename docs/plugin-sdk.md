@@ -125,14 +125,14 @@ Every manifest lists all six domains; `[]` asks for nothing. The host refuses wh
 | `storage` | `plugin`, `chat` | `api.storage` and channel instance storage (`plugin`); `ctx.storage` in tools (`chat`). |
 | `network` | Host names (`api.github.com`), `*.example.com`, or `*` | Requests to those hosts. `*.example.com` covers subdomains, not `example.com` itself. |
 | `secrets` | Vault secret kinds (`github_pat`), or `*` | Using secrets of that kind, once the operator also released the secret to `plugin:<id>` (or, for a channel instance, `channel:<instanceId>`). |
-| `automation` | `interval`, `playbook:<id>` | `api.every()`; `api.playbook()` with that id. |
+| `automation` | `interval`, `playbook:<id>`, `webhook`, `notify` | `api.every()`; `api.playbook()` with that id; `api.webhook()` + `api.goals.emitWebhook()` (`/webhooks/plugin/<id>`); `api.notify.sendMarkdown()`. |
 
 ### 3.2 Risk tiers
 
 | Tier | Meaning |
 | --- | --- |
-| `safe` | No network, no secrets, no channel. |
-| `standard` | Talks to the network. |
+| `safe` | No network, no webhooks/notifications, no secrets, no channel. |
+| `standard` | Talks to the network, accepts inbound webhooks, or sends proactive notifications. |
 | `elevated` | Uses vault secrets or connects a chat platform. |
 
 A manifest may declare a higher tier than its permissions need, never a lower one: the host shows and compares the higher of the declared tier and the tier its permissions imply.
