@@ -84,6 +84,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/connectors/` | 只读 HTTP / GraphQL 客户端、GitHub 只读客户端、漏洞公告查询。 |
 | `src/playbooks/` | `PlaybookRegistry`、`PlaybookRunner`、任务模板（Playbook 本身来自插件）。 |
 | `src/features/` | 入群验证及其题库；摘要。 |
+| `src/sandbox/` | 助手沙盒：`SandboxRunner`（分级预设、所有者与成员各自的工作区、`.inbox/` 暂存、Linux Landlock 启动器 `exec-linux.c`）与产物媒体类型识别。 |
 | `src/scheduler/` | 持久化 `croner` 任务调度器与各类执行器。 |
 | `src/tools/` | 工具定义与 `ToolExecutor`。 |
 | `src/format/` | Markdown AST、渲染器、HTML 清洗与分块、CJK 表格、`DraftStreamer`、`ActionTokenStore`。 |
@@ -139,11 +140,15 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - 平台是注册在 `ChannelRegistry` 中、以**实例 ID** 为键的 `ChannelAdapter`。能力声明包括 `richFormat`（`html`、`markdown` 或 `plain`）、`maxMessageLength`，以及是否支持话题、编辑、删除、文件、输入状态、按钮和群管理。
 - 核心 `ActionPort` 代表所有功能发送消息：按实例格式渲染 Markdown，按长度上限分块，平台拒绝标记时退回纯文本，在所有者私聊之外清除服务器信息，并记录发出的消息。缺少的能力表现为 `ChannelUnsupportedError`，绝不导致崩溃。
 
+- **媒体与互动（SDK v2.1）。** `ChannelPort` 新增可选的 `sendMedia`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`react`、`sendPoll` 和 `stopPoll`；`ActionPort.sendMedia` / `react` / `sendPoll` 负责大小上限（50 MiB）、说明文字脱敏、记录发送，并平滑降级（`document` 媒体改走 `sendDocument`，其余抛出 `ChannelUnsupportedError`）。`InboundMessage.attachments`（以及 `replyTo.attachments`）携带 `InboundAttachment` 元数据，字节通过只在内存中的懒加载 `load()` 获取。
+
 ### 6.2 通道管理器与驱动（`manager.ts`、`drivers.ts`）
 
 - 通道插件通过 `api.channel(defineChannelDriver(...))` 注册驱动。该平台在 `channel_instances`（`id`、`plugin_id`、`platform`、`name`、`config_json`、`proxy_mode`、`enabled`、`status_json`）中的每一行都会经 `createInstance(ctx)` 成为一个适配器。
 - `ChannelManager` 是创建、修改、启动、停止、重启和删除实例的唯一入口（最多 64 个）。设置先按驱动的 `instanceConfigSchema` 校验（`400 CHANNEL_CONFIG_INVALID`）；实例需要已注册的驱动（`409 CHANNEL_DRIVER_MISSING`）。`DriverInfo` 同时暴露插件 `permissions.secrets` 声明的 `secretKinds`，供后台自动预填保险箱类型并对不匹配凭据给出告警。视图附带实时 `state`（`running`、`registered`、`starting`、`stopped`、`disabled`、`unavailable`、`error`）、`running`、`driverAvailable`、`health`、`webhookPath` 和 `wsPath`。生命周期变更按实例串行执行。
 - **实例上下文**：校验后的设置、实例存储、以 `channel:<instanceId>` 身份调用的 `secrets.resolve()`、只能访问插件 `network` 主机且不跟随重定向并应用实例代理模式的 `http.fetch()`、遵守同样主机与代理规则并失败即关闭的出站 `ws:`/`wss:` WebSocket `ws.connect()`、`inbound.dispatch(event)`（只接受本实例的事件；已停止的实例返回 `false`）、`actions.lookup(token)` 与 `verification.isPending(scopeKey, userId)`（只限本实例作用域）、`proxyMode`、`webhookPath`、`wsPath`、`reportStatus()`。
+
+- **通道工具。** 驱动可以通过 `ChannelAdapter.tools`（`defineChannelTool`）返回绑定到该运行中实例的平台原生工具：实例启动时注册，停止时移除，必须列在 `permissions.tools` 中，且只在该实例自己的会话里可见；沿用标准 RBAC（`anyOf`、`scopes`、`ownerDmOnly`、超时、输出脱敏）。
 
 ### 6.3 统一入口（`src/web-admin/server.ts`）
 
@@ -181,7 +186,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 ### 7.1 分域 RBAC（`src/auth/`、`src/scope.ts`）
 
-- **能力**：`chat`、`mod`、`acl`、`task`、`system`。
+- **能力**：`chat`、`mod`、`acl`、`task`、`code`、`system`。`code` 允许非所有者使用隔离的沙盒工具（§7.3），只有所有者能授予。
 - **作用域**：`global` 或作用域键（`<instanceId>:chat:<id>`、`<instanceId>:channel:<id>`、`<instanceId>:dm:<userId>`）。
 - **主体**：某实例上的用户、角色 `chat_admin`（平台报告的该会话管理员）或 `everyone`。
 - **`system`** 只属于所有者，永远不能通过 `acl_rules` 授予。
@@ -193,6 +198,15 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **脱敏**：服务器公网 IPv4 / IPv6（按 `/64`）、网卡地址和配置的敏感值，在所有者私聊之外的工具结果与消息中都会被脱敏，包括变形写法（`1[.]2[.]3[.]4`）。机器人令牌、API 密钥、密码和保险箱凭据在任何地方都会被脱敏，包括日志和后台。
 - **SSRF 防护**覆盖网页抓取、图片检查、只读连接器、插件市场和技能下载：只允许 HTTP(S)，URL 中不得带凭据，每次重定向都检查被拦截的主机名和私有 / 链路本地 / 元数据地址，15 秒超时，文本 2 MB、图片 4 MB 上限。
 - **直连关口**：没有 Web 代理时，默认只有所有者可以触发直连网页抓取。
+
+### 7.3 助手沙盒（`src/sandbox/`）
+
+- **预设**（`sandboxMode`，在**系统 → 通用**里设置，立即生效）：`off`（默认）、`owner_dm`（所有者在私聊里）和 `owner_anywhere`（所有者在群聊和定时任务里也可用）。除 `off` 外的任何模式，也会给持有 `code` 的非所有者一个自己的工作区。`sandboxEnabled` 作为兼容标志保留。
+- **工作区**：所有者使用 `<DATA_DIR>/sandbox/owner`；每个成员使用 `<DATA_DIR>/sandbox/scopes/<hash>`（作用域与用户的哈希）。路径限制会拒绝 `..`、绝对路径、指向工作区外的符号链接和硬链接，以及主密钥、数据库和插件、技能、记忆存储。
+- **限制**：干净的环境变量、输出脱敏，所有者命令超时最多 600 秒（`sandboxTimeoutSec`）。成员命令（`sandboxCodeTimeoutSec` ≤ 60 秒、`sandboxCodeMaxOutputBytes` ≤ 64 KiB、除非开启 `sandboxCodeAllowNetwork` 否则禁用网络）只通过 Linux 启动器运行：启动器用 Landlock（ABI 1–6，启动时协商）限制它们，并施加 50 MiB 工作区配额和每分钟 6 条命令的限制；没有启动器时成员命令会被拒绝，绝不会不受限地运行。
+- **可选的 `/workspace` 挂载**：开启 `sandboxMountEnabled` 并在 `compose.yaml` 里把目录挂载到 `/workspace` 后，所有者可以用 `@workspace/…` 访问；成员永远不能，与 `DATA_DIR` 重叠的挂载会被拒绝。
+- **工具**：`sandbox_exec`、`sandbox_read_file`、`sandbox_write_file`、`sandbox_list_files`、`sandbox_edit_file`、`sandbox_send_file`。`sandbox_send_file`（≤ 10 MiB）按文件内容选择 `photo`（PNG/JPEG/WebP）、`animation`（GIF）、`audio`、`video` 或 `document`（PDF、CSV、文本及其他文件），可选 `kind` 和 `caption`，会对文本文件和说明文字脱敏；通道无法原生显示该媒体时降级为文件发送。
+- **入站文件**：消息（或被回复消息）附带的文档由 `collectInboundDocuments`（`src/llm/media.ts`）处理：UTF-8 文本、代码、日志、CSV、JSON 和 Markdown（每轮 ≤ 128 KiB，已脱敏）会作为带“不可信数据”框架的摘录显示，每轮最多四个文件。可以使用沙盒的调用者还会得到一份保存在自己工作区 `.inbox/<净化后的文件名>` 的副本（≤ 4 MiB，PDF 等二进制文件也可），脚本可以直接处理；内容相同的文件会复用。
 
 ---
 
@@ -292,7 +306,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **调度器**（`src/scheduler/`）：持久化 `croner` 任务 `digest`、`web_push`、`mod_curfew`（权限快照与恢复）、`active_chat`（遵守静默时段）、`agent`（冻结的安全工具子集，绝不含 `job_manage`、`acl_*`、`sys_*`）和 `playbook`。非所有者在拥有 `task` 的作用域内最多五个任务；每次运行都重新核对创建者当前权限；连续失败五次（或遇到永久性错误）即暂停并通知所有者。
 - **Playbook 与模板**（`src/playbooks/`）：Playbook 来自插件（`definePlaybook`）。一次运行包括采集（只读连接器、完整分页、明确的覆盖缺口）→ 可选的 `planner` 只读工具研判 → 渲染投递 → 仅在投递成功后**原子提交** `task_states`；任何错误或截断都保留上一基线，并记录一条失败的 `task_runs`。已注册的 Playbook 是模板；任务通过 `job_manage` 或 `POST /api/jobs` 创建，两条路径共享参数、凭据和时间表校验。
 - **只读连接器**（`src/connectors/`）：`ReadOnlyHttpClient`（只允许 `GET` / `HEAD` 和 GraphQL `query`，其他一律抛出 `ReadOnlyViolationError`）、`GitHubReadOnlyClient`、`AdvisoryLookupClient`（GHSA、OSV、NVD、CISA KEV）。
-- **格式化**（`src/format/`）：零依赖的 GFM 子集 Markdown AST，按通道格式编译；按 CJK 显示宽度排版的表格（对齐表、卡片布局，超过 20 行时摘要加附件）；用于流式预览的 `DraftStreamer`；`ActionTokenStore`（持久化的 `act:<id>` 令牌，每次点击都重新核对作用域、能力和用户）。
+- **格式化**（`src/format/`；面向模型的 `FORMAT_RULES` 位于 `src/llm/prompts.ts`，会教模型使用 `||剧透||`、`<tg-time>` 和 `:::details`，并指向 `chat_react`、`chat_send_poll` 和 `sandbox_send_file`）：零依赖的 GFM 子集 Markdown AST，按通道格式编译；按 CJK 显示宽度排版的表格（对齐表、卡片布局，超过 20 行时摘要加附件）；用于流式预览的 `DraftStreamer`；`ActionTokenStore`（持久化的 `act:<id>` 令牌，每次点击都重新核对作用域、能力和用户）。
 
 ---
 
@@ -304,6 +318,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步。
 - **表单中的凭据。** 表单从不读取凭据：凭据字段保存的是保险箱凭据名；保存时要么创建凭据（`POST /api/secrets`，带 `kind`、`value`、`allowedConsumers`），要么把使用方加到已有凭据上。
 - **两步验证设置。** `otpauth://` URI 由零依赖编码器（`web-admin/src/lib/qr.ts`）绘制为内联 SVG 二维码。
+- **权限与沙盒面板。** RBAC 矩阵（**智能体 → 权限**）在“对话、管理、任务、授权”旁新增“代码”列。**系统 → 通用**里有沙盒面板：自由度预设（`sandboxMode`）、最长 600 秒的所有者超时、成员配额（`sandboxCodeTimeoutSec`、`sandboxCodeMaxOutputBytes`、`sandboxCodeAllowNetwork`）、仅所有者可用的 `/workspace` 挂载开关和工作区重置；`PUT /api/settings` 会校验每个字段。
 - **其他接口**：概览、服务商与模型、槽位、会话与入群验证、ACL 与权限检查、记忆与摘要、任务与模板、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）

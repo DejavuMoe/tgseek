@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **SDK v2.1: channel media, reactions, polls and attachments.** `ChannelPort` gains optional `sendMedia` (`photo`, `audio`, `voice`, `video`, `animation`, `document`, `sticker`), `react`, `sendPoll` and `stopPoll`; `InboundMessage.attachments` / `replyTo.attachments` (`InboundAttachment` with a lazy, memory-only `load()`) carry voice notes, audio, video, animations, documents and stickers. `ActionPort` adds size caps, caption scrubbing, recording and a clean `document` fallback; the core tools `chat_react` and `chat_send_poll` use them.
+- **Channel-scoped native tools (`ChannelAdapter.tools`, `defineChannelTool`).** A channel driver can ship platform-native tools bound to its live instance. They are registered on start, removed on stop, need `permissions.tools` approval, follow standard RBAC and are visible only in conversations of that instance.
+- **Official channel plugins v2.0.** All seven official channel plugins (`channel-telegram`, `channel-discord`, `channel-feishu`, `channel-slack`, `channel-wecom`, `channel-onebot`, `channel-weixin`) move to the SDK v2.1 abilities: native media, reactions, polls, inbound attachments and platform-native tools, as far as each platform allows. Upgrade them in **Extensions → Marketplace**.
+- **Sandbox v2: tiered freedom, `code` RBAC and `/workspace` mount.** `sandboxMode` is `off` / `owner_dm` / `owner_anywhere`; the new grantable `code` capability (owners grant it) gives a non-owner their own isolated workspace with quotas (`sandboxCodeTimeoutSec`, `sandboxCodeMaxOutputBytes`, `sandboxCodeAllowNetwork`, 50 MiB disk, 6 commands per minute). Member commands run through the Linux Landlock launcher (ABI 1–6) and are refused where it is unavailable. Owners can reach an optional directory mounted at `/workspace` as `@workspace/…` (`sandboxMountEnabled`). New `sandbox_edit_file` tool; owner command timeout up to 600 s.
+- **Media artifact delivery.** `sandbox_send_file` now delivers charts, images, GIFs, audio, video, PDFs and CSV reports through `ActionPort.sendMedia`, picking `photo` / `animation` / `audio` / `video` / `document` from the file's bytes (optional `kind` and `caption`), and falls back to a document when the channel has no native support.
+- **Inbound GIFs and documents.** `image/gif` (`GIF87a` / `GIF89a`) is accepted for vision models. Text, code, log, CSV, JSON and Markdown documents (UTF-8, ≤ 128 KiB per turn, redacted) are shown to the model as untrusted-data excerpts, for the message and for the message it replies to. A caller who may use the sandbox also gets the file (≤ 4 MiB, PDFs included) saved as `.inbox/<sanitized name>` in their own workspace so scripts can process it.
+- **Richer format rules.** `FORMAT_RULES` now teach `||spoiler||`, `<tg-time unix="…" format="…">` (plain text where unsupported), `:::details` folds, and the native `chat_react`, `chat_send_poll` and `sandbox_send_file` tools.
+- **Web Admin.** The RBAC matrix has a **Code** column. **System → General** has a sandbox panel: freedom preset, owner timeout (5–600 s), member code quotas, the owner-only `/workspace` mount toggle and a workspace reset; `GET/PUT /api/settings` exposes and validates all of it.
+
+### Changed
+
+- `sandbox_send_file` is no longer limited to UTF-8 text: binary files are sent as they are (text is still redacted first). The owner's sandbox files now live in `<DATA_DIR>/sandbox/owner`; an existing workspace is moved there automatically on first use.
+
+### Fixed
+
+- The **System → General** sandbox section lost its form state and could not be saved; it is rebuilt around the new settings.
+
+### Configuration Changes
+
+- `compose.yaml`:
+
+```diff
+     volumes:
+       - ./data:/data
++      # Optional owner workspace. Enable its owner-only mount toggle in Web Admin.
++      # - ./workspace:/workspace
+```
+
+- `.env.example`: No changes.
+
+Operators who want the optional owner workspace mount uncomment the second line (and create the `./workspace` directory), then turn on **Mount the external workspace** under **System → General**. Without it nothing changes. The sandbox stays off until a preset other than **Off** is chosen.
+
 ## [v0.4.5] - 2026-12-09
 
 ### Added

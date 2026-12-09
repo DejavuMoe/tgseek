@@ -49,12 +49,12 @@ export function slotHint(slot: string): string {
 }
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;
 
-export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "system"] as const;
+export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "code", "system"] as const;
 export function capLabel(cap: string): string {
-  return cap === "chat" ? t("cap.chat") : cap === "mod" ? t("cap.mod") : cap === "task" ? t("cap.task") : cap === "acl" ? t("cap.acl") : cap === "system" ? t("cap.system") : cap;
+  return cap === "chat" ? t("cap.chat") : cap === "mod" ? t("cap.mod") : cap === "task" ? t("cap.task") : cap === "acl" ? t("cap.acl") : cap === "code" ? t("cap.code") : cap === "system" ? t("cap.system") : cap;
 }
 export function capHint(cap: string): string {
-  return cap === "chat" ? t("cap.chat.hint") : cap === "mod" ? t("cap.mod.hint") : cap === "task" ? t("cap.task.hint") : cap === "acl" ? t("cap.acl.hint") : cap === "system" ? t("cap.system.hint") : "";
+  return cap === "chat" ? t("cap.chat.hint") : cap === "mod" ? t("cap.mod.hint") : cap === "task" ? t("cap.task.hint") : cap === "acl" ? t("cap.acl.hint") : cap === "code" ? t("cap.code.hint") : cap === "system" ? t("cap.system.hint") : "";
 }
 export function sortCapabilities(caps: readonly string[]): string[] {
   const rank = (cap: string) => { const index = (CAPABILITY_ORDER as readonly string[]).indexOf(cap); return index < 0 ? CAPABILITY_ORDER.length : index; };

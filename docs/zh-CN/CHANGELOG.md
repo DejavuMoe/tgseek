@@ -6,6 +6,40 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **SDK v2.1：通道媒体、表情回应、投票与附件。** `ChannelPort` 新增可选的 `sendMedia`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`react`、`sendPoll` 和 `stopPoll`；`InboundMessage.attachments` / `replyTo.attachments`（带只在内存中懒加载 `load()` 的 `InboundAttachment`）承载语音、音频、视频、动图、文档和贴纸。`ActionPort` 增加大小上限、说明文字脱敏、发送记录和平滑的 `document` 降级；核心工具 `chat_react` 与 `chat_send_poll` 基于这些能力。
+- **通道专属原生工具（`ChannelAdapter.tools`、`defineChannelTool`）。** 通道驱动可以提供绑定到其运行中实例的平台原生工具：实例启动时注册、停止时移除，需要 `permissions.tools` 审批，沿用标准 RBAC，且只在该实例的会话里可见。
+- **官方通道插件 v2.0。** 七个官方通道插件（`channel-telegram`、`channel-discord`、`channel-feishu`、`channel-slack`、`channel-wecom`、`channel-onebot`、`channel-weixin`）全部升级到 SDK v2.1 能力：在各平台允许的范围内支持原生媒体、表情回应、投票、入站附件和平台原生工具。请在**扩展 → 插件市场**里升级。
+- **沙盒 v2：分级自由度、`code` 权限与 `/workspace` 挂载。** `sandboxMode` 取值 `off` / `owner_dm` / `owner_anywhere`；新增可授予的 `code` 能力（由所有者授予），让非所有者拥有自己隔离的工作区和配额（`sandboxCodeTimeoutSec`、`sandboxCodeMaxOutputBytes`、`sandboxCodeAllowNetwork`、50 MiB 磁盘、每分钟 6 条命令）。成员命令通过 Linux Landlock 启动器（ABI 1–6）运行，启动器不可用时会被拒绝。所有者可以用 `@workspace/…` 访问挂载在 `/workspace` 的可选目录（`sandboxMountEnabled`）。新增 `sandbox_edit_file` 工具；所有者命令超时最长 600 秒。
+- **媒体产物发送。** `sandbox_send_file` 现在通过 `ActionPort.sendMedia` 发送图表、图片、GIF、音频、视频、PDF 和 CSV 报告，按文件内容选择 `photo` / `animation` / `audio` / `video` / `document`（可选 `kind` 与 `caption`），通道没有原生支持时降级为文件发送。
+- **入站 GIF 与文档。** 视觉模型现在接受 `image/gif`（`GIF87a` / `GIF89a`）。文本、代码、日志、CSV、JSON 和 Markdown 文档（UTF-8，每轮 ≤ 128 KiB，已脱敏）会作为不可信数据的摘录展示给模型，包括被回复消息里的文件。可以使用沙盒的调用者还会得到一份保存在自己工作区 `.inbox/<净化后的文件名>` 的副本（≤ 4 MiB，PDF 也可），脚本可以直接处理。
+- **更丰富的格式规则。** `FORMAT_RULES` 现在会教模型使用 `||剧透||`、`<tg-time unix="…" format="…">`（平台不支持时显示为纯文本）、`:::details` 折叠块，以及原生的 `chat_react`、`chat_send_poll` 和 `sandbox_send_file` 工具。
+- **Web 管理控制台。** RBAC 矩阵新增**代码**列。**系统 → 通用**新增沙盒面板：自由度预设、所有者超时（5–600 秒）、成员代码配额、仅所有者可用的 `/workspace` 挂载开关和工作区重置；`GET/PUT /api/settings` 暴露并校验全部字段。
+
+### 变更
+
+- `sandbox_send_file` 不再只限 UTF-8 文本：二进制文件会原样发送（文本仍会先脱敏）。所有者的沙盒文件现在位于 `<DATA_DIR>/sandbox/owner`，已有的工作区会在首次使用时自动迁移过去。
+
+### 修复
+
+- **系统 → 通用**里的沙盒部分丢失了表单状态而无法保存；现已围绕新的设置重建。
+
+### 配置变更
+
+- `compose.yaml`：
+
+```diff
+     volumes:
+       - ./data:/data
++      # Optional owner workspace. Enable its owner-only mount toggle in Web Admin.
++      # - ./workspace:/workspace
+```
+
+- `.env.example`：无变更。
+
+想使用可选的所有者工作区挂载的运维人员，取消注释第二行（并创建 `./workspace` 目录），然后在**系统 → 通用**里开启**挂载外部工作区**。不使用时无需任何操作。在选择“关闭”以外的预设之前，沙盒保持关闭。
+
 ## [v0.4.5] - 2026-12-09
 
 ### 新增

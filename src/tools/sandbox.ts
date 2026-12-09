@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { ChannelUnsupportedError, OutboundValidationError } from "../channels/action-port";
+import { redact } from "../logger";
+import { ARTIFACT_KINDS, detectArtifactMedia } from "../sandbox/artifact";
 import { SANDBOX_MAX_WRITE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type SandboxRunner } from "../sandbox/runner";
 import { SANDBOX_TIMEOUT_MAX_SEC } from "../settings";
 import { defineTool, type ToolContext, ToolError } from "./types";
@@ -82,15 +85,38 @@ export function createSandboxTools(runner: SandboxRunner) {
     }),
     defineTool({
       name: "sandbox_send_file",
-      description: "把工作区里的 UTF-8 文本文件作为附件发送到当前会话，最多 10 MiB。发送前会打码敏感信息。",
-      schema: z.object({ path: relPath }),
+      description:
+        "把工作区里的文件发送到当前会话，最多 10 MiB：图表和图片（PNG/JPEG/WebP）作为图片，GIF 作为动图，MP3/OGG 等作为音频，MP4/WebM 作为视频，PDF、CSV、文本等作为文件。默认 kind=auto 按文件内容判断；平台不支持该类型时自动改为文件发送。文本文件发送前会打码敏感信息。可附 caption 说明。",
+      schema: z.object({
+        path: relPath,
+        kind: z.enum(ARTIFACT_KINDS).optional().describe("发送方式，默认 auto"),
+        caption: z.string().trim().max(1024).optional().describe("显示在文件下方的说明文字"),
+      }),
       ...ACCESS,
       visible,
       execute: (args, ctx) => guarded(async () => {
-        const { name, content } = runner.readArtifact(args.path, ctx);
+        const { name, bytes } = runner.readArtifact(args.path, ctx);
         const filename = ctx.services.privacy.forModel(name, ctx.isOwnerDm);
-        const messageId = await ctx.services.port.sendDocumentBuffer(ctx.scope.key, filename, content);
-        return { sent: true, filename, messageId };
+        const media = detectArtifactMedia(filename, bytes, args.kind);
+        const opts = ctx.turn?.threadId ? { threadId: ctx.turn.threadId } : {};
+        const upload = (kind: typeof media.kind) =>
+          ctx.services.port.sendMedia(ctx.scope.key, { kind, bytes, filename, mime: media.mime, ...(args.caption ? { caption: redact(args.caption) } : {}) }, opts);
+        try {
+          let kind = media.kind;
+          let messageId: string;
+          try {
+            messageId = await upload(kind);
+          } catch (err) {
+            // A channel that cannot show this media natively still takes the file.
+            if (!(err instanceof ChannelUnsupportedError) || kind === "document") throw err;
+            kind = "document";
+            messageId = await upload(kind);
+          }
+          return { sent: true, kind, filename, messageId };
+        } catch (err) {
+          if (err instanceof ChannelUnsupportedError || err instanceof OutboundValidationError) throw new ToolError(err.message);
+          throw err;
+        }
       }),
     }),
   ];

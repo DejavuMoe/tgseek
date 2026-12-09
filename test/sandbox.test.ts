@@ -198,10 +198,65 @@ describe("tool visibility and executor re-check", () => {
         expect((await executor.execute(call("sandbox_send_file", { path: bad }), member)).isError).toBe(true);
       }
     }
-    for (const bad of ["binary.gif", "big.txt"]) {
-      expect((await executor.execute(call("sandbox_send_file", { path: bad }), member)).isError).toBe(true);
+    // Binary files are delivered as they are (here as a document, since the channel has no native media).
+    expect((await executor.execute(call("sandbox_send_file", { path: "binary.gif" }), member)).isError).toBe(false);
+    expect((await executor.execute(call("sandbox_send_file", { path: "big.txt" }), member)).isError).toBe(true);
+    expect(fake.documents.map((d) => d.filename)).toEqual(["report.txt", "binary.gif"]);
+  });
+
+  test("send_file picks the media kind from the file and falls back to a document", async () => {
+    const { sandbox, executor, services, fake } = toolFixture(true);
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
+    const root = sandbox.ensureRoot(member);
+    const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), Buffer.alloc(16)]);
+    const files: Record<string, Buffer> = {
+      "chart.png": Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(8)]),
+      "photo.jpg": Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]),
+      "loop.gif": Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0]),
+      "song.mp3": Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]),
+      "clip.mp4": mp4,
+      "report.pdf": Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]),
+      "data.csv": Buffer.from("a,b\n1,2\n"),
+      "fake.png": Buffer.from("not really a png"),
+    };
+    for (const [name, bytes] of Object.entries(files)) writeFileSync(path.join(root, name), bytes);
+    const sent: Array<{ chatId: string; kind: string; filename: string; mime?: string; caption?: string; bytes: number }> = [];
+    fake.port.sendMedia = async (chatId, media) => {
+      sent.push({ chatId, kind: media.kind, filename: media.filename, mime: media.mime, caption: media.caption, bytes: media.bytes.byteLength });
+      return "900";
+    };
+    const run = async (file: string, extra: Record<string, unknown> = {}) => {
+      const out = await executor.execute(call("sandbox_send_file", { path: file, ...extra }), member);
+      expect(out.isError).toBe(false);
+      return JSON.parse(out.content) as { sent: boolean; kind: string; filename: string; messageId: string };
+    };
+    const secret = "sbx-caption-secret-4410";
+    registerSecret(secret);
+    expect(await run("chart.png", { caption: `Q3 ${secret}` })).toMatchObject({ sent: true, kind: "photo", filename: "chart.png", messageId: "900" });
+    for (const [file, kind] of [["photo.jpg", "photo"], ["loop.gif", "animation"], ["song.mp3", "audio"], ["clip.mp4", "video"],
+      ["report.pdf", "document"], ["data.csv", "document"], ["fake.png", "document"]] as const) {
+      expect((await run(file)).kind).toBe(kind);
     }
-    expect(fake.documents).toHaveLength(1);
+    expect(sent.map((s) => [s.filename, s.kind, s.mime])).toEqual([
+      ["chart.png", "photo", "image/png"], ["photo.jpg", "photo", "image/jpeg"], ["loop.gif", "animation", "image/gif"],
+      ["song.mp3", "audio", "audio/mpeg"], ["clip.mp4", "video", "video/mp4"], ["report.pdf", "document", "application/pdf"],
+      ["data.csv", "document", "text/csv"], ["fake.png", "document", "application/octet-stream"],
+    ]);
+    expect(sent[0]!.chatId).toBe(member.scope.chatId);
+    expect(sent[0]!.caption).toBeDefined();
+    expect(sent[0]!.caption).not.toContain(secret);
+    // A requested kind the content cannot honour becomes a document; a compatible one is honoured.
+    expect((await run("chart.png", { kind: "document" })).kind).toBe("document");
+    expect((await run("report.pdf", { kind: "photo" })).kind).toBe("document");
+    expect((await run("loop.gif", { kind: "photo" })).kind).toBe("document");
+    expect((await run("song.mp3", { kind: "voice" })).kind).toBe("voice");
+    expect((await run("clip.mp4", { kind: "animation" })).kind).toBe("animation");
+    // A channel without native media takes the file as a document.
+    fake.port.sendMedia = undefined;
+    expect(await run("chart.png")).toMatchObject({ sent: true, kind: "document", filename: "chart.png" });
+    expect(fake.documents.map((d) => d.filename)).toEqual(["chart.png"]);
+    // Oversized or unreadable arguments stay tool errors.
+    expect((await executor.execute(call("sandbox_send_file", { path: "chart.png", kind: "sticker" }), member)).isError).toBe(true);
   });
 });
 

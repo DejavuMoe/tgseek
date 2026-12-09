@@ -13,6 +13,9 @@ export const SANDBOX_MAX_WRITE_BYTES = 512 * 1024;
 export const SANDBOX_MAX_READ_BYTES = 65_536;
 export const SANDBOX_MAX_LIST_ENTRIES = 200;
 const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+/** Where files a user sent in chat are saved, inside the caller's own workspace. */
+export const SANDBOX_INBOX_DIR = ".inbox";
+export const SANDBOX_INBOX_MAX_BYTES = 4 * 1024 * 1024;
 export const SANDBOX_CODE_DISK_BYTES = 50 * 1024 * 1024;
 const CODE_EXEC_PER_MIN = 6;
 const MOUNT_PREFIX = "@workspace";
@@ -125,6 +128,16 @@ export function resolveSandboxPath(root: string, relPath: string): string {
     throw new SandboxError(`Path is protected: ${relPath}`);
   }
   return target;
+}
+
+/** A file name for an upload: one path segment of plain characters, never hidden, option-like or reserved. */
+export function sanitizeUploadName(name: string | undefined): string {
+  const leaf = (name ?? "").split(/[\\/]/).pop() ?? "";
+  let clean = leaf.normalize("NFC").replace(/[^\p{L}\p{N}._ +()\-]/gu, "_").replace(/ +/g, " ").trim().replace(/^[.\-\s_]+/, "");
+  const ext = path.extname(clean).slice(0, 16);
+  clean = clean.slice(0, clean.length - ext.length).slice(0, 100 - ext.length).trim() + ext;
+  if (!clean || clean === ext) clean = `upload${ext}`;
+  return PROTECTED_FILE.test(clean) ? `upload-${clean}` : clean;
 }
 
 /** A minimal environment: nothing of the parent's (credentials, tokens) is inherited. */
@@ -405,6 +418,49 @@ export class SandboxRunner {
     }
   }
 
+  /**
+   * Saves a file the user sent in chat as `.inbox/<sanitized name>` in the
+   * caller's own workspace and returns that workspace path. The bytes are
+   * written as they are (at most 4 MiB, member quota applies); a file with the
+   * same name and content is reused instead of saved again.
+   */
+  stageUpload(filename: string | undefined, bytes: Uint8Array, actor?: SandboxActor): string {
+    if (!this.canUse(actor)) throw new SandboxError("The sandbox is disabled for this caller or conversation.");
+    if (bytes.byteLength === 0) throw new SandboxError("The upload is empty.");
+    if (bytes.byteLength > SANDBOX_INBOX_MAX_BYTES) throw new SandboxError("The upload is too large (at most 4 MiB).");
+    const root = this.ensureRoot(actor);
+    const dir = path.join(root, SANDBOX_INBOX_DIR);
+    const existingDir = lstatSync(dir, { throwIfNoEntry: false });
+    if (existingDir && !existingDir.isDirectory()) throw new SandboxError("Invalid inbox directory.");
+    const member = this.memberId(actor) !== null;
+    if (member) this.assertQuota(root, Math.max(bytes.byteLength, 4096) + (existingDir ? 0 : 4096));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const realDir = realpathSync(dir);
+    if (!isInside(realpathSync(root), realDir)) throw new SandboxError("Invalid inbox directory.");
+    const original = sanitizeUploadName(filename);
+    const ext = path.extname(original);
+    const stem = original.slice(0, original.length - ext.length);
+    for (let n = 0; n < 100; n++) {
+      const name = n === 0 ? original : `${stem}-${n}${ext}`;
+      const rel = `${SANDBOX_INBOX_DIR}/${name}`;
+      const file = path.join(realDir, name);
+      resolveSandboxPath(root, rel);
+      const current = lstatSync(file, { throwIfNoEntry: false });
+      if (current) {
+        if (current.isFile() && current.nlink === 1 && current.size === bytes.byteLength
+          && Buffer.compare(this.readBytes(file, SANDBOX_INBOX_MAX_BYTES).bytes, bytes) === 0) return rel;
+        continue;
+      }
+      try {
+        writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+        return rel;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+    }
+    throw new SandboxError("Too many uploads with the same name.");
+  }
+
   readFile(relPath: string, maxBytes = SANDBOX_MAX_READ_BYTES, actor?: SandboxActor) {
     const { file, display } = this.target(this.prepare(actor), relPath, this.mount(actor));
     if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
@@ -415,18 +471,28 @@ export class SandboxRunner {
     return { path: display, content: this.clean(content), size, truncated };
   }
 
-  readArtifact(relPath: string, actor?: SandboxActor): { name: string; content: string } {
+  /**
+   * A workspace file to deliver to the conversation (at most 10 MiB). UTF-8
+   * text is redacted before it leaves; binary files (images, audio, PDF, …) are
+   * returned as they are.
+   */
+  readArtifact(relPath: string, actor?: SandboxActor): { name: string; bytes: Uint8Array; text: boolean } {
     const { file } = this.target(this.prepare(actor), relPath, this.mount(actor));
     const { bytes, size } = this.readBytes(file, MAX_ARTIFACT_BYTES);
     if (size > MAX_ARTIFACT_BYTES) throw new SandboxError("File is too large (at most 10 MiB).");
-    const content = this.decodeText(bytes);
-    // The current document gateway sends UTF-8 and applies text redaction to the entire file.
-    if (content.startsWith("%PDF-") || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(content)) {
-      throw new SandboxError("Only UTF-8 text files can be sent through this tool.");
+    const name = this.clean(path.basename(file)).replace(/[\x00-\x1F\x7F]/g, "_");
+    let content: string | undefined;
+    try {
+      content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      // not text
     }
-    const scrubbed = this.clean(content);
-    if (Buffer.byteLength(scrubbed) > MAX_ARTIFACT_BYTES) throw new SandboxError("The redacted file is too large (at most 10 MiB).");
-    return { name: this.clean(path.basename(file)).replace(/[\x00-\x1F\x7F]/g, "_"), content: scrubbed };
+    if (content === undefined || content.startsWith("%PDF-") || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(content)) {
+      return { name, bytes: new Uint8Array(bytes), text: false };
+    }
+    const scrubbed = new Uint8Array(Buffer.from(this.clean(content), "utf8"));
+    if (scrubbed.byteLength > MAX_ARTIFACT_BYTES) throw new SandboxError("The redacted file is too large (at most 10 MiB).");
+    return { name, bytes: scrubbed, text: true };
   }
 
   private decodeText(bytes: Buffer): string {

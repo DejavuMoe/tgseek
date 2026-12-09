@@ -84,6 +84,7 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 | `src/connectors/` | Read-only HTTP / GraphQL client, GitHub read-only client, advisory lookup. |
 | `src/playbooks/` | `PlaybookRegistry`, `PlaybookRunner`, task templates (playbooks themselves come from plugins). |
 | `src/features/` | Join verification and its question pool; digests. |
+| `src/sandbox/` | Assistant sandbox: `SandboxRunner` (tiered presets, owner and per-member workspaces, `.inbox/` staging, Linux Landlock launcher `exec-linux.c`) and artifact media-kind detection. |
 | `src/scheduler/` | Persistent `croner` job scheduler and runners. |
 | `src/tools/` | Tool specifications and `ToolExecutor`. |
 | `src/format/` | Markdown AST, renderers, HTML sanitizer and chunker, CJK tables, `DraftStreamer`, `ActionTokenStore`. |
@@ -139,11 +140,15 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 - A platform is a `ChannelAdapter` registered in `ChannelRegistry` under its **instance id**. Capabilities declare `richFormat` (`html`, `markdown` or `plain`), `maxMessageLength`, and support for threads, edits, deletes, files, typing, buttons and moderation.
 - The core `ActionPort` sends on behalf of every feature: renders Markdown to the instance's format, chunks to the length limit, falls back from rich to plain text when the platform rejects markup, scrubs server details outside the owner's private chat and records outgoing messages. A missing ability is a `ChannelUnsupportedError`, never a crash.
 
+- **Media and interaction (SDK v2.1).** `ChannelPort` has optional `sendMedia` (`photo`, `audio`, `voice`, `video`, `animation`, `document`, `sticker`), `react`, `sendPoll` and `stopPoll`; `ActionPort.sendMedia` / `react` / `sendPoll` add size caps (50 MiB), caption scrubbing, recording, and a clean fallback (`document` media goes through `sendDocument`; anything else raises `ChannelUnsupportedError`). `InboundMessage.attachments` (and `replyTo.attachments`) carry `InboundAttachment` metadata with a lazy, memory-only `load()`.
+
 ### 6.2 Channel manager and drivers (`manager.ts`, `drivers.ts`)
 
 - A channel plugin registers a driver with `api.channel(defineChannelDriver(...))`. Every row of `channel_instances` (`id`, `plugin_id`, `platform`, `name`, `config_json`, `proxy_mode`, `enabled`, `status_json`) of that platform becomes one adapter from `createInstance(ctx)`.
 - `ChannelManager` is the only place that creates, changes, starts, stops, restarts and deletes instances (at most 64). Settings are validated against the driver's `instanceConfigSchema` (`400 CHANNEL_CONFIG_INVALID`); an instance needs a registered driver (`409 CHANNEL_DRIVER_MISSING`). `DriverInfo` also exposes `secretKinds` from the plugin's `permissions.secrets` so the console can pre-fill matching Vault kinds and warn on mismatches. Views add the live `state` (`running`, `registered`, `starting`, `stopped`, `disabled`, `unavailable`, `error`), `running`, `driverAvailable`, `health`, `webhookPath` and `wsPath`. Lifecycle changes are serialized per instance.
 - **Instance context**: validated settings, instance storage, `secrets.resolve()` as consumer `channel:<instanceId>`, `http.fetch()` limited to the plugin's `network` hosts with redirects not followed and the instance's proxy mode applied, `ws.connect()` (outbound `ws:`/`wss:` WebSockets under the same host and proxy rules, failing closed), `inbound.dispatch(event)` (only events of its own instance; a stopped instance answers `false`), `actions.lookup(token)` and `verification.isPending(scopeKey, userId)` (own scopes only), `proxyMode`, `webhookPath`, `wsPath`, `reportStatus()`.
+
+- **Channel tools.** A driver may return `ChannelAdapter.tools` (`defineChannelTool`): platform-native tools bound to that live instance. They are registered when the instance starts, removed when it stops, listed in `permissions.tools`, and offered only in conversations of that very instance; standard RBAC (`anyOf`, `scopes`, `ownerDmOnly`, timeout, redaction) applies.
 
 ### 6.3 Unified ingress (`src/web-admin/server.ts`)
 
@@ -181,7 +186,7 @@ Every channel event goes through `InboundPipeline`: pairing codes in private cha
 
 ### 7.1 Scoped RBAC (`src/auth/`, `src/scope.ts`)
 
-- **Capabilities**: `chat`, `mod`, `acl`, `task`, `system`.
+- **Capabilities**: `chat`, `mod`, `acl`, `task`, `code`, `system`. `code` lets a non-owner use the isolated sandbox tools (§7.3); only owners can grant it.
 - **Scopes**: `global` or a scope key (`<instanceId>:chat:<id>`, `<instanceId>:channel:<id>`, `<instanceId>:dm:<userId>`).
 - **Subjects**: a user on an instance, the role `chat_admin` (the chat's admins as the platform reports them) or `everyone`.
 - **`system`** belongs to owners only and is never grantable through `acl_rules`.
@@ -193,6 +198,15 @@ Every channel event goes through `InboundPipeline`: pairing codes in private cha
 - **Redaction**: the server's public IPv4 / IPv6 (by `/64`), interface addresses and configured sensitive values are redacted from tool results and messages outside the owner's private chat, including obfuscated forms (`1[.]2[.]3[.]4`). Bot tokens, API keys, passwords and vault secrets are redacted everywhere, including logs and the console.
 - **SSRF guard** for web fetching, image inspection, read-only connectors, marketplace and skill downloads: HTTP(S) only, no credentials in URLs, blocked names and private / link-local / metadata addresses checked on every redirect, 15 s timeout, 2 MB text and 4 MB image caps.
 - **Direct-access gate**: without a web proxy only owners trigger direct web fetches by default.
+
+### 7.3 Assistant sandbox (`src/sandbox/`)
+
+- **Presets** (`sandboxMode`, edited in **System → General**, applied at once): `off` (default), `owner_dm` (owners in private chats) and `owner_anywhere` (owners also in groups and scheduled jobs). Any mode except `off` also gives a non-owner who holds `code` a workspace of their own. `sandboxEnabled` is kept as a compatibility flag.
+- **Workspaces**: the owner works in `<DATA_DIR>/sandbox/owner`; every member gets `<DATA_DIR>/sandbox/scopes/<hash>` (hash of scope and user). Path containment rejects `..`, absolute paths, symlinks and hard links that leave the workspace, the master key, the database and the plugin, skill and memory stores.
+- **Limits**: scrubbed environment, output redaction, owner command timeout up to 600 s (`sandboxTimeoutSec`). Member commands (`sandboxCodeTimeoutSec` ≤ 60 s, `sandboxCodeMaxOutputBytes` ≤ 64 KiB, network off unless `sandboxCodeAllowNetwork`) run only through the Linux launcher, which confines them with Landlock (ABI 1–6, negotiated at start), a 50 MiB workspace quota and 6 commands per minute; without the launcher a member command is refused, never run unconfined.
+- **Optional `/workspace` mount**: with `sandboxMountEnabled` and a directory mounted at `/workspace` (`compose.yaml`), owners reach it as `@workspace/…`. Members never can, and a mount that overlaps `DATA_DIR` is refused.
+- **Tools**: `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_list_files`, `sandbox_edit_file`, `sandbox_send_file`. `sandbox_send_file` (≤ 10 MiB) picks `photo` (PNG/JPEG/WebP), `animation` (GIF), `audio`, `video` or `document` (PDF, CSV, text, anything else) from the file's bytes, accepts an optional `kind` and `caption`, scrubs text files and captions, and falls back to a document when the channel cannot show the media natively.
+- **Inbound files**: a document attached to a message (or to the replied message) is read through `collectInboundDocuments` (`src/llm/media.ts`): UTF-8 text, code, logs, CSV, JSON and Markdown (≤ 128 KiB per turn, redacted) are shown as an excerpt framed as untrusted data, at most four files per turn. A caller who may use the sandbox also gets the file (≤ 4 MiB; also PDF and other binaries) saved as `.inbox/<sanitized name>` in their own workspace, so scripts can process it. Identical content is reused.
 
 ---
 
@@ -292,7 +306,7 @@ A skill is a `SKILL.md` file with frontmatter (`name`, `description` required; `
 - **Scheduler** (`src/scheduler/`): persistent `croner` jobs `digest`, `web_push`, `mod_curfew` (permission snapshot and restore), `active_chat` (quiet-hours aware), `agent` (frozen safe tool subset, never `job_manage`, `acl_*` or `sys_*`) and `playbook`. Non-owners hold at most five jobs where they have `task`; every run re-checks the creator's current permissions; five consecutive failures (or a permanent error) pause the job and notify the owner.
 - **Playbooks & templates** (`src/playbooks/`): playbooks come from plugins (`definePlaybook`). A run is collect (read-only connectors, full pagination, explicit coverage gaps) → optional `planner` triage with read-only tools → render and deliver → **atomic commit** of `task_states` only after delivery succeeds; any error or truncation keeps the previous baseline and records a failed `task_runs` row. A registered playbook is a template; jobs are created with `job_manage` or `POST /api/jobs` after shared parameter, credential and schedule validation.
 - **Read-only connectors** (`src/connectors/`): `ReadOnlyHttpClient` (`GET` / `HEAD`, GraphQL `query` only; anything else throws `ReadOnlyViolationError`), `GitHubReadOnlyClient`, `AdvisoryLookupClient` (GHSA, OSV, NVD, CISA KEV).
-- **Formatting** (`src/format/`): zero-dependency GFM-subset Markdown AST compiled per channel format, CJK display-width tables (aligned, card layout, or summary + attachment beyond 20 rows), `DraftStreamer` for streaming previews, `ActionTokenStore` (persisted `act:<id>` tokens re-checking scope, capabilities and user on every press).
+- **Formatting** (`src/format/`; the model-facing `FORMAT_RULES` in `src/llm/prompts.ts` teach `||spoiler||`, `<tg-time>` and `:::details`, and point to `chat_react`, `chat_send_poll` and `sandbox_send_file`): zero-dependency GFM-subset Markdown AST compiled per channel format, CJK display-width tables (aligned, card layout, or summary + attachment beyond 20 rows), `DraftStreamer` for streaming previews, `ActionTokenStore` (persisted `act:<id>` tokens re-checking scope, capabilities and user on every press).
 
 ---
 
@@ -304,6 +318,7 @@ A skill is a `SKILL.md` file with frontmatter (`name`, `description` required; `
 - **Look and language.** `data-theme` (light, dark, system) and `data-accent` (six colours) in local storage; zh-CN and en dictionaries in `web-admin/src/lib/i18n/`, kept in sync by `test/web-admin-i18n.test.ts`.
 - **Secrets in forms.** A form never reads a secret: a secret field stores a vault secret name; saving creates the secret (`POST /api/secrets` with `kind`, `value`, `allowedConsumers`) or adds the consumer to an existing one.
 - **Two-step setup.** The `otpauth://` URI is drawn as an inline SVG QR code by a dependency-free encoder (`web-admin/src/lib/qr.ts`).
+- **Permissions and sandbox panels.** The RBAC matrix (**Agent → Permissions**) has a `Code` column next to `Chat`, `Moderate`, `Tasks` and `Grant`. **System → General** holds the sandbox panel: the freedom preset (`sandboxMode`), owner timeout up to 600 s, member quotas (`sandboxCodeTimeoutSec`, `sandboxCodeMaxOutputBytes`, `sandboxCodeAllowNetwork`), the owner-only `/workspace` mount toggle and a workspace reset; `PUT /api/settings` validates every field.
 - **Other APIs**: overview, providers and models, slots, chats and verification, ACL and permission inspection, memories and summaries, jobs and templates, secrets, settings, owners and pairing codes (`POST /api/owners/pairing-code`).
 
 ### Logs (`src/logger.ts`)
