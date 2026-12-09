@@ -7,7 +7,7 @@ A security-first, multi-channel AI assistant and community platform. One self-ho
 - **Runtime**: TypeScript on Bun (`bun build --target=bun` bundle) with `bun:sqlite` (WAL). Three runtime dependencies: `zod`, `croner`, `cordis`.
 - **Container**: `ghcr.io/dejavumoe/tgseek` (`linux/amd64`, `linux/arm64`) on `debian:13-slim`, running as the non-root user `tgseek` (`10001:10001`) with a read-only root filesystem, no capabilities and `no-new-privileges`.
 - **Platform-agnostic core**: the core contains no chat platform code. Every platform is a channel plugin installed at runtime from the plugin store; one plugin can run several bot accounts as separate channel instances.
-- **Model gateway**: OpenAI Chat Completions and Responses, Anthropic and Gemini protocols, ten provider presets (first-class [OpenCode Go](https://opencode.ai/docs/go/)), free fallback chain and multimodal vision.
+- **Model gateway**: OpenAI Chat Completions and Responses, Anthropic and Gemini protocols, ten provider presets (first-class [OpenCode Go](https://opencode.ai/docs/go/)), free fallback chain, multimodal vision and optional speech-to-text, text-to-speech, image-generation and embedding slots.
 - **Toolchain**: pnpm, with versions pinned in `mise.toml` through [mise](https://mise.jdx.dev/) for development, CI and image builds.
 
 See the [Documentation Hub](docs/README.md), the [Engineering Specification](docs/spec.md) and the [Roadmap](docs/roadmap.md). AI coding agents start with [AGENTS.md](AGENTS.md).
@@ -40,9 +40,10 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | **Tiered memory & self-learning** | Owner global rules (up to 10), per-chat long-term memory (isolated per conversation, FTS5 full-text search with CJK support fused with embeddings when available, categories, pins, TTL, nightly deduplication), a Markdown knowledge base per chat and for the owner, rolling summaries every 40 messages, and task state kept apart from chat memory. Optional self-learning: facts and preferences extracted after each turn, and a daily reflection that writes lessons to `LESSONS.md` and proposes skills (applied at once or kept as drafts for approval). |
 | **Persona** | Three short layers — identity & style, operating rules, owner preferences — with optional per-chat overrides. The default is a plain, direct assistant that answers in the user's language. |
 | **Digests & web reading** | Topic-grouped daily or weekly digests of a group or channel, with links back to the original messages. `web_fetch_clean` reads public pages, RSS/Atom feeds and X/Twitter posts through the SSRF guard and the web proxy. |
+| **Goals & background tasks** | Persistent goals the bot pursues on its own: each keeps Markdown progress notes and wakes on a heartbeat (5 min to 30 days), a self-scheduled follow-up, chat keywords, a member joining or a webhook tag, then acts, reports or stays silent, re-checking its creator's permissions every time. Heavy research or coding can run as a cancellable background task outside the chat's turn queue ("run this in the background"), with progress in the console and the summary posted back to the chat. |
 | **Scheduled jobs** | `digest`, `web_push`, `mod_curfew`, `active_chat`, `agent` and `playbook` jobs created in plain language or in the console, persisted across restarts. Every run re-checks the creator's current permissions; five failures pause a job. |
 | **Read-only playbooks** | Deterministic collect → optional model triage → render and deliver → atomic state commit. Connectors are read-only at the protocol level (`GET`/`HEAD`, GraphQL `query`). Official playbook plugins: GitHub security watch, HTTP JSON watch, release watch, RSS watch. |
-| **Rich output & vision** | Markdown is compiled for each platform's format (HTML, Markdown dialect or plain text) with CJK-aware tables, streaming previews where the platform allows, and RBAC-checked buttons. Images from chats and the web are understood by vision models across all four protocols (in memory, up to 8 per turn). |
+| **Rich output & vision** | Markdown is compiled for each platform's format (HTML, Markdown dialect or plain text) with CJK-aware tables, streaming previews where the platform allows, and RBAC-checked buttons. Images from chats and the web are understood by vision models across all four protocols (in memory, up to 8 per turn). With the optional `stt`, `tts` and `image` slots, voice notes are transcribed, and the bot can send generated images and voice messages. |
 
 ### Official channel plugins
 
@@ -64,10 +65,10 @@ A zero-CDN Svelte 5 console embedded in the bundle, always on, in English and Ch
 
 - **Dashboard** — first-run checklist, channel health, 24 h / 7 d usage, jobs, and a live-log terminal docked under every page.
 - **Channels** — instances per platform with schema-driven settings, vault-bound credentials, proxy mode, webhook and WebSocket addresses, start / stop / restart, owner pairing and manual binding.
-- **Models** — four slots (`chat`, `guard`, `digest`, `planner`), providers and per-model overrides, connectivity probes.
+- **Models** — four text slots (`chat`, `guard`, `digest`, `planner`) and four optional multimodal slots (`stt`, `tts`, `image`, `embedding`), providers and per-model overrides, connectivity probes.
 - **Agent & RBAC** — persona layers and per-chat overrides, skills, memory and summaries, grant matrix, join verification.
 - **Extensions** — marketplace with permission review, installed plugins, MCP servers.
-- **Automation** — jobs, run now, dry run, history, template wizard.
+- **Automation** — scheduled jobs (run now, dry run, history, template wizard), persistent **Goals** (create, edit notes and triggers, run now, pause, run history) and a live **Background Tasks** monitor with cancel.
 - **System & Security** — account and authenticator, write-only credential vault, network egress and self-check, rate limits, log level, privacy redaction, model playground.
 
 ---
@@ -153,9 +154,9 @@ WebSocket transports (Discord Gateway, Slack Socket Mode, Feishu long connection
 
 ## Upgrading
 
-**Upgrading:** Within `v0.4.x`, update `TGSEEK_VERSION` in `.env` and run `docker compose pull && docker compose up -d`. Pre-v0.4 releases are incompatible (no migration path; start from an empty `./data` directory owned by `10001:10001`).
+**Upgrading:** Within `v0.4.x` and `v0.5.x`, update `TGSEEK_VERSION` in `.env` and run `docker compose pull && docker compose up -d`. Pre-v0.4 releases are incompatible (no migration path; start from an empty `./data` directory owned by `10001:10001`).
 
-Between v0.4.x releases:
+Between v0.4.x / v0.5.x releases:
 
 ```bash
 cp -a ./data ./data.bak-$(date +%Y%m%d)
@@ -200,7 +201,7 @@ mise trust && mise install        # Bun 1.4.5, pnpm 12.26.0, Node 26.14.0 (dev o
 pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte console -> src/web-admin/assets.generated.ts
 pnpm run typecheck
-pnpm test                         # unit tests, boot test, v0.4.0 end-to-end test
+pnpm test                         # unit tests, boot test, v0.4 and v0.5 end-to-end tests
 pnpm run accept:live              # optional live-platform probe (set LIVE_* env vars)
 DATA_DIR=./data pnpm run dev      # prints the setup token on the first start
 pnpm run build                    # Bun bundle -> ./dist/index.js

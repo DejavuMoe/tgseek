@@ -1,8 +1,8 @@
-# v0.4.x Acceptance Checklist
+# v0.5.x Acceptance Checklist
 
 English | [简体中文](zh-CN/manual-test.md)
 
-Run this checklist on a VPS after deploying `v0.4.x`. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. The automated counterparts are `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model) and `scripts/smoke.sh` (the container); this list covers what only live platforms can show.
+Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. The automated counterparts are `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model), `test/e2e-v050.test.ts` (one real process with a loopback channel plugin and scripted model endpoints: channel-native tools, multimodal slots, memory and knowledge base, skill evolution, goals, background tasks) and `scripts/smoke.sh` (the container); this list covers what only live platforms can show.
 
 ---
 
@@ -57,6 +57,9 @@ Run this checklist on a VPS after deploying `v0.4.x`. Quoted phrases (*"…"*) a
 | 3.2 | Assign the model to `chat` (and `guard`, `digest`, `planner` if you like) | Dashboard checklist marks the model step done. |
 | 3.3 | **System & Security → Playground**: send *"Say hello in one sentence"* to the `chat` slot | Answer, token usage, latency and the system prompt (persona included, no secrets). Nothing is posted to any chat. |
 | 3.4 | Playground with a mock tool `lookup` returning `{"answer":42}`, ask *"Use lookup and tell me the answer"* | A tool call with kind `mock`, then an answer that uses 42. |
+| 3.5 | **Models**: assign the optional slots `stt` (e.g. `whisper-1`), `tts`, `image` and `embedding` models of a provider that offers them, press **Test** on each | Every slot reports success; a slot you leave empty changes nothing. Clearing a slot removes the tools and behaviour that depend on it. |
+| 3.6 | With `stt` set, send the bot a voice note in a private chat | The bot answers what was said (the transcript is part of the turn, not stored as a file). Without `stt` the voice note is ignored. |
+| 3.7 | With `image` / `tts` set, ask *"Draw a blue circle"* and *"Say hello as a voice message"* | An image and a voice message arrive in the chat (on a channel that supports them); with the slot unset the model does not offer the tool. |
 
 ---
 
@@ -131,6 +134,9 @@ Run this checklist on a VPS after deploying `v0.4.x`. Quoted phrases (*"…"*) a
 | 9.4 | **Agent & RBAC → Skills → New**: a `SKILL.md` with `name: Release Notes`, `description: Writes release notes.` and a few steps; enable it globally | The skill is listed and mirrored to `./data/skills/release-notes/SKILL.md`. |
 | 9.5 | Ask *"Write release notes for: fixed login, added dark mode"* | The bot reads the skill with `skill_read` (visible in the logs) and follows its steps. Disabling the skill removes it from the catalog. |
 | 9.6 | Import a skill from an HTTPS URL | It arrives disabled. |
+| 9.7 | Owner (private) with an `embedding` slot: *"Remember that the zebrafish live in tank seven"*, wait about a minute, then ask *"Where do the fish live?"* | The memory is recalled (full-text plus semantic ranking); without an embedding slot recall still works by full-text search. |
+| 9.8 | **Agent & RBAC → Memory & chats → Knowledge Base (Markdown)**: create `ops/tanks.md`, then ask the bot to search its notes | The note is found by `kb_search`; another chat does not see it. |
+| 9.9 | **System → General → Self-Learning & Evolution**: with `learningMode` = `confirm`, tell the owner chat *"Remember this routine as a skill: …"* | A draft appears under **Skills → Pending drafts** and nothing changes until you approve it; with `auto` the skill is enabled at once with a revert button. |
 
 ---
 
@@ -154,6 +160,20 @@ Run this checklist on a VPS after deploying `v0.4.x`. Quoted phrases (*"…"*) a
 | 11.1 | In the group: *"Send a digest of this group every day at 22:00"* | A `digest` job appears under **Automation** with the next run time. **Run now** posts a topic-grouped digest. |
 | 11.2 | Install `rss-watch` (or `release-watch`) from the marketplace, enable it, create a job from its template in **Automation** | Dry run shows the items without posting; **Run now** posts them and stores a baseline; a second run posts nothing new. |
 | 11.3 ⚠️ | Revoke the creator's `task` capability, then run the job | The run is refused (permissions are re-checked on every run). |
+
+---
+
+## 11a. Goals & background tasks
+
+| # | Action | Expected result |
+| --- | --- | --- |
+| 11a.1 | In a private chat: *"Keep an eye on the release page every hour and tell me when something changes"* | A goal appears in **Automation → Goals** (active, heartbeat 60 min, next wakeup shown). |
+| 11a.2 | Open the goal, edit the notes and the keyword list, **Run now** | A run appears in the history (`manual`); the bot reports or stays silent (`[SKIP]`); the notes show what it recorded. |
+| 11a.3 | Send a message containing one of the goal's keywords | The goal wakes without delaying the normal reply (the history shows an `event` run; a 5-minute cooldown applies). |
+| 11a.4 | **Pause**, then **Resume**; **Delete** a goal | Pausing clears the next wakeup, resuming restores it; deleting removes the goal and its history. |
+| 11a.5 ⚠️ | Revoke the creator's `task` capability (a goal made by a non-owner), then **Run now** | The goal is paused and the run fails with a permission message (permissions are re-checked on every wakeup). |
+| 11a.6 | Ask *"Research X thoroughly in the background"* | An immediate answer with a task id; **Automation → Background Tasks** shows it running with its steps, and the summary is posted to the chat when it ends. The chat stays responsive meanwhile. |
+| 11a.7 | Start a long task and press **Cancel** | The task becomes `cancelled`; a finished task cannot be cancelled. |
 
 ---
 

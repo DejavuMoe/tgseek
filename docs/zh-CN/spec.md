@@ -2,14 +2,14 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.0.0`——对应 tgseek `v0.4.x`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.1.0`——对应 tgseek `v0.5.x`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
 * **官方插件**：[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master` 分支，MIT），即 `plugins/` 子模块
 * **许可证**：Apache License 2.0
 
-本文是 tgseek `v0.4.x` 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)。
+本文是 tgseek `v0.5.x` 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)。
 
 ---
 
@@ -73,12 +73,13 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/plugins/` | 插件引擎：ESM 加载器与宿主虚拟模块、清单与权限、`PluginEngine`、`MarketplaceService`、保留 ID；`BUILTIN_PLUGINS` 为空。 |
 | `src/sdk/` | `@tgseek/sdk`：`definePlugin`、`defineTool`、`definePlaybook`、`defineChannelDriver`，`PluginApi` 门面及其运行时。 |
 | `src/channels/` | `ChannelPort` / `ChannelAdapter` 类型、`ChannelRegistry`、`ChannelDriverRegistry`（插件驱动的实例）、`ChannelManager`、核心 `ActionPort`、按格式渲染。 |
-| `src/agent/` | `InboundPipeline`（关口、归档、配对、唤醒、对话轮次、成员事件、按钮）与对话核心（提示词组装、工具循环、流式输出）。 |
+| `src/agent/` | `InboundPipeline`（关口、归档、配对、唤醒、对话轮次、成员事件、按钮）、对话核心（提示词组装、工具循环、流式输出）与 `BackgroundTaskManager`（`background.ts`，异步子代理任务）。 |
+| `src/goals/` | `GoalEngine`：长期目标、30 秒心跳、自我跟进与事件触发（存储在 `src/db/repo/goals.ts`）。 |
 | `src/auth/`、`src/scope.ts` | 所有者目录、ACL 缓存与能力合并、所有者配对；作用域键。 |
-| `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、内存中的媒体、人设、提示词、试验场。 |
+| `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
 | `src/skills/` | `SKILL.md` 管理、提示词目录、`skill_read`、版本历史、草稿与 `proposeOrApply`（智能体和复盘产生的改动）。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
-| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v4`）、类型化仓库。 |
+| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v5`）、类型化仓库。 |
 | `src/memory/` | 滚动摘要、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`）、对话后自动提取（`auto-extract.ts`）和每日复盘引擎（`reflection.ts`）。 |
 | `src/secrets/` | 主密钥文件与 HKDF 子密钥；`SecretsVault`。 |
 | `src/connectors/` | 只读 HTTP / GraphQL 客户端、GitHub 只读客户端、漏洞公告查询。 |
@@ -101,7 +102,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ## 4. 数据模型（`src/db/`）
 
 - 唯一数据库 `<DATA_DIR>/tgseek.sqlite`：`journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。
-- **结构 `v4`**（`LATEST_SCHEMA_VERSION = 4`）由四个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）以及 `v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
+- **结构 `v5`**（`LATEST_SCHEMA_VERSION = 5`）由五个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）`v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引），以及 `v5` 长期目标（`goals`，按状态和 `next_wake_at` 建索引；`goal_runs`，每个目标的进展日志，每个目标保留 200 条；目标及其运行记录随会话一起删除）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
 - **所有 ID 都是 TEXT。** 会话以作用域键 `<instanceId>:<chat|channel|dm>:<chatId>` 标识；所有者全局记忆使用 `global`。用户按通道实例记录（`known_users`），所有者与 ACL 规则都绑定到实例。
 - **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝（v0.4 之前的数据库不兼容且不做迁移）。
 - **保留期**：消息 30 天，用量事件 30 天，`agent_traces` 30 天，任务运行记录 90 天（每天 04:00 后清理，随后执行被动 WAL 检查点并启动每日复盘）。
@@ -263,6 +264,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **协议**：`openai`（Chat Completions，推理模型 token 预算）、`openai-responses`（推理回放、缓存 token）、`anthropic`（工具循环中保留 thinking 块）、`gemini`。**预设**：`opencode-go`、`openai`、`openai-responses`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`xai`、`groq`、`ollama`。`provider_models` 保存按模型的协议、地址和视觉能力覆盖。
 - **免费备用链**：启动时和每天扫描支持工具调用的免费模型，探测后保留最多三个备用；网络错误、超时和服务端错误会切换到备用并让主模型冷却。
 - **视觉**：聊天和网页图片（按魔数识别 JPEG、PNG、WebP，每张不超过 4 MB，每轮不超过 8 张）只在内存中保存，并跨四种协议传给支持视觉的模型。
+- **可选的多模态槽位**（`multimodal.ts`，`MultimodalClient`）：`stt`、`tts`、`image`、`embedding` 复用同一批服务商（凭据、额外请求头和按服务商设置的代理模式），分配、探测（`POST /api/llm/slots/<slot>/test`）和清除的方式与文本槽位相同；未分配的槽位不改变任何行为。OpenAI 兼容服务商使用 `/audio/transcriptions`、`/audio/speech`、`/images/generations` 和 `/embeddings`；Gemini 使用 `generateContent`（音频输入、图片输出）、Imagen `predict` 和 `embedContent`。使用方：入站语音转写（`stt`：音频 ≤ 10 MiB，每轮 ≤ 4 个文件，30 秒超时，以脱敏后的 `[语音转写]` 注释交给模型，不落库）、`media_generate_image` 和 `media_generate_speech`（`image`、`tts`；只有槽位已配置、且通道的 `sendMedia` 支持该类型时才可见；生成文件 ≤ 16 MiB，通过 `ActionPort.sendMedia` 发送），以及记忆 v4 的索引与召回（`embedding`，见 10.4）。
 - 每次调用记录用量事件（token、缓存、延迟），供概览页和 `sys_status` 使用。
 
 ### 10.2 人设（`src/llm/persona.ts`）
@@ -297,6 +299,24 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 `POST /api/playground/run` 向某个槽位或服务商 + 模型发送一条消息，可附带人设（可选某个会话的覆盖）、技能目录和模拟工具。`skill_read` 真实运行（只读），模拟工具返回预设结果，其他什么都不执行，也不会向任何会话发送或存储内容。最多四轮；结果报告文本、工具调用、用量、每次调用的延迟以及脱敏后的系统提示词。
 
+### 10.7 长期目标（`src/goals/engine.ts`、`src/tools/goals.ts`）
+
+目标是一项长期运行的任务：会自己醒来，维护 Markdown 进度笔记，并向所属会话汇报。
+
+- **存储**（结构 `v5`）：`goals`（会话、创建者及其创建时是否为所有者、标题 ≤ 120、目标描述 ≤ 4 000、完成标准 ≤ 2 000、心跳 `cadence_min`、`event_trigger_json`、状态 `active` / `paused` / `completed` / `cancelled`、`state_md` ≤ 16 KiB、`next_wake_at`、`last_run_at`）与 `goal_runs`（触发方式 `heartbeat` / `followup` / `event` / `manual`，状态 `acted` / `skipped` / `completed` / `failed`，摘要 ≤ 500 字符）。
+- **唤醒。** `GoalEngine` 每 30 秒检查一次进行中且 `next_wake_at` 已到期的目标：同一目标不重叠，同时最多运行三个，单次运行超时 5 分钟，每个会话最多 20 个进行中的目标。心跳间隔为 0（不定时唤醒）或 5 至 43 200 分钟；一次性跟进（`schedule_followup`）触发后目标即完成。**事件触发**（`keywords`、`onMemberJoin`、`webhookTag`）由入站管线在对话轮次之外匹配，每个目标有 5 分钟冷却，因此不会阻塞正常聊天。`POST /api/goals/:id/run` 可以手动唤醒目标（暂停的目标也可以，已结束的不行）。
+- **一次运行** 是 `planner` 槽位上的代理循环，输入包括目标、完成标准、`state_md`、最近的运行记录和相关记忆；模型可以使用工具、更新笔记（`goal_manage` 的 `update_state`）、改约下次唤醒（`schedule_followup`）、完成目标，或回答 `[SKIP]` 保持安静。其余输出会以 `🎯 <标题>` 发到会话并记为 `acted`；定时运行失败会重试，连续失败三次后暂停目标。
+- **权限。** 每次唤醒都会重新查询创建者的权限，丢失后目标被暂停（所有者通过 `OwnerDirectory` 重新确认）。事件唤醒处理的是其他成员写的文字，因此永远不带所有者权限，也不带 `system`、`acl` 和 `code` 权限。在控制台创建的目标以 `ADMIN_ACTOR` 的所有者权限运行。
+- **工具。** `goal_manage`（`create`、`list`、`get`、`update`、`pause`、`resume`、`complete`、`cancel`、`update_state`；需要 `task` 或 `system`）和 `schedule_followup`（`chat` 及以上）。非所有者只能看到自己所在会话的目标，且只能修改自己创建的目标。
+
+### 10.8 后台任务（`src/agent/background.ts`、`src/tools/background.ts`）
+
+`BackgroundTaskManager` 把繁重的工作作为独立的代理循环（`chat` 槽位，使用调用者的工具权限）放在会话串行轮次队列之外运行，聊天因此保持响应。
+
+- **混合触发。** 模型可以自行判断，把耗时的调研或编码交给 `spawn_background_task`（`title`、`instruction`，可选 `timeoutSec` 30–1 800，默认 600），也可以按用户要求这样做；工具会立即返回任务 ID（`bg_<hex>`）。定时任务和后台任务自身看不到这个工具，因此任务不会层层展开。`manage_background_task` 用于列表、查看和取消（成员只能管理自己所在的会话，所有者可以管理全部）。
+- **生命周期。** `queued` → `running` → `done` / `failed` / `cancelled`。每个任务有独立的 `AbortController`（取消、超时、关机）和步骤日志（≤ 30 步、每步 ≤ 160 字符：开始和每次工具调用），每个会话最多同时运行两个、全局最多四个，内存中保留最近 100 个已结束的任务。任务结束时，结果摘要（≤ 2 000 字符）以及生成的文件或媒体会发回发起任务的会话；发送失败会把任务标记为失败。
+- **状态。** 任务只存在于内存中：关机时被取消，重启后不会恢复。控制台监控页使用 `GET /api/background-tasks` 和 `POST /api/background-tasks/:id/cancel`（任务结束后返回 `409`）。
+
 ---
 
 ## 11. MCP（`src/mcp/`）
@@ -325,12 +345,13 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - **始终开启。** 监听 `ADMIN_WEB_BIND:ADMIN_WEB_PORT`；非回环地址需要 `ADMIN_WEB_TRUST_PROXY_BIND=true`。严格 CSP（`script-src 'self'`），没有外部 URL；接口请求体不超过 64 KiB，插件上传约 8 MiB。
 - **前端包。** `web-admin/`（Svelte 5 + Vite）由 `pnpm run build:ui` 构建为一个 HTML、一个样式表、一个脚本和网站图标，嵌入为 `src/web-admin/assets.generated.ts`（不纳入 Git）。不使用 `{@html}`、内联样式、外部 URL 或字符串加载代码；`test/web-admin.test.ts` 会扫描源码和产物。
-- **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation`、`#/system[/account|vault|network|general|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
+- **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
 - **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步。
 - **表单中的凭据。** 表单从不读取凭据：凭据字段保存的是保险箱凭据名；保存时要么创建凭据（`POST /api/secrets`，带 `kind`、`value`、`allowedConsumers`），要么把使用方加到已有凭据上。
 - **两步验证设置。** `otpauth://` URI 由零依赖编码器（`web-admin/src/lib/qr.ts`）绘制为内联 SVG 二维码。
 - **权限与沙盒面板。** RBAC 矩阵（**智能体 → 权限**）在“对话、管理、任务、授权”旁新增“代码”列。**系统 → 通用**里有沙盒面板：自由度预设（`sandboxMode`）、最长 600 秒的所有者超时、成员配额（`sandboxCodeTimeoutSec`、`sandboxCodeMaxOutputBytes`、`sandboxCodeAllowNetwork`）、仅所有者可用的 `/workspace` 挂载开关和工作区重置；`PUT /api/settings` 会校验每个字段。
-- **其他接口**：概览、服务商与模型、槽位、会话与入群验证、ACL 与权限检查、记忆与摘要、任务与模板、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
+- **自动化标签页。** **定时任务**（模板、试跑、历史）、**长期目标**（`GET|POST /api/goals`、`GET|PATCH|DELETE /api/goals/:id`、`POST /api/goals/:id/run`、`GET /api/goals/:id/runs`：创建、查看并编辑目标描述、完成标准、心跳、事件触发、状态和 `state_md` 笔记，立即运行、暂停与恢复、删除、运行记录；有目标运行时自动轮询）和 **后台任务**（`GET /api/background-tasks`、`POST /api/background-tasks/:id/cancel`：状态、已用时、步骤列表、结果或错误、取消；有任务排队或运行时每隔几秒轮询）。在这里创建的目标以 `ADMIN_ACTOR` 的所有者权限运行。
+- **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要、任务与模板、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）
 
@@ -342,6 +363,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - **单元与集成测试**（`bun test`，`test/`）：仓库与迁移、认证与 TOTP、保险箱与密钥文件（POSIX 权限用例在 Windows 上跳过）、RBAC 与工具、入站管线、通道管理器与驱动、基于真实 ESM 包的插件引擎、插件市场、示例插件的 SDK 检查、MCP 传输（`SIGTERM` 宽限用例仅限 POSIX）、代理路由器、后台源码与多语言、发布说明。
 - **真实进程测试**：`test/boot.test.ts`（零配置首次启动、横幅只出现一次、强制设置、重启、`--reset-admin`、`--healthcheck`）和 `test/e2e-v040.test.ts`：空数据目录启动 → 令牌 → 密码 + TOTP 设置 → 用第二因素登录 → 上传并批准官方 OneBot v11 通道插件（`test/fixtures/channel-onebot`，与市场中的包逐字节一致）→ 保险箱凭据 → 指向模拟 OneBot HTTP API 的通道实例 → 向 `/webhooks/channel/<id>` 发送签名事件（错误签名被拒）→ `/pair` → 模拟的 OpenAI 兼容服务商 → 所有者消息在会话中得到回复 → 技能 → 试验场 → `/api/logs/recent` 中不含凭据 → `SIGTERM`。
+- **`test/e2e-v050.test.ts`**（v0.5 系列）：同样是真实进程，用一个像普通插件包那样上传并批准的回环通道插件，加上一个为所有模型提供脚本化回答的 OpenAI 兼容服务。流程：强制设置 → 该插件驱动的三个实例（它的原生工具只在声明了它的实例的会话中提供并路由）→ 四个多模态槽位（分配、探测、清除）→ 记忆 v4（FTS5 召回、后台向量索引、向量辅助召回）与 Markdown 知识库（工具和 `/api/kb`）→ `auto` 与 `confirm` 模式的技能进化及草稿批准 → 长期目标（由代理创建、在控制台运行、被关键词唤醒、暂停与恢复、完成、删除）→ 后台任务（聊天中启动、完成并汇报、在控制台取消）→ 语音转写、`media_generate_image`、`media_generate_speech` → `SIGTERM`。
 - **容器冒烟测试**（`scripts/smoke.sh`，Linux + Docker）：构建镜像并在不带任何 `-e`、`--read-only`、`--cap-drop ALL`、`no-new-privileges` 条件下运行；检查 `uid`/`gid` 为 `10001`、`CapEff` 为零、`NoNewPrivs`、PID 1、`.secret_key` 权限 `0600`、横幅只出现一次、`403 ADMIN_SETUP_REQUIRED`、带 TOTP 的设置（验证码由镜像内的 Bun 计算）、用恢复码和 TOTP 验证码登录、CSRF、`/api/healthz`、`SIGTERM` 在 5 秒内以 `0` 退出、重启不再打印横幅且状态保留，以及 `--reset-admin`。
 - **CI**（`.github/workflows/ci.yml`）：`test`（构建后台、类型检查、测试、打包；打标签时还核对标签与 `package.json` 版本并检查发布说明）、`smoke`、`image`（推送时构建多架构 GHCR 镜像）、`release`（打标签时生成运行时打包产物归档 `tgseek-vX.Y.Z-bundle.tar.gz`，含生产 `node_modules`、`README.md`、`LICENSE`、`NOTICE`、`.env.example`，外加 `SHA256SUMS`；发布说明从 `CHANGELOG.md` 提取）。
 - **发布说明规则**：`CHANGELOG.md` 与 `docs/zh-CN/CHANGELOG.md` 的每个 `## [vX.Y.Z]` 都有 `### Configuration Changes` / `### 配置变更`，覆盖自上一个标签以来 `compose.yaml` 和 `.env.example` 的变化（"No changes" / "无变更"，或在 `diff` 代码块中列出每一行改动）。`pnpm run release:check`（版本号设定前用 `bun run scripts/check-release-notes.ts Unreleased`）负责检查；`test/release-notes.test.ts` 和打标签时的 CI 任务强制执行。

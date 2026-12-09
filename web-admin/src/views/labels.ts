@@ -1,6 +1,6 @@
 /** Shared labels and tones for states that several screens show. */
 import { t } from "../lib/i18n.svelte";
-import type { ChannelState, JobStatus, MultimodalSlotName, SlotName } from "../lib/types";
+import type { ChannelState, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, MultimodalSlotName, SlotName } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
 
@@ -108,4 +108,24 @@ export function jobKindLabel(kind: string): string {
     case "mod_curfew": return t("job.kind.mod_curfew");
     default: return kind;
   }
+}
+
+export const GOAL_STATUS_TONE: Record<GoalStatus, "ok" | "neutral" | "warn" | "accent"> = {
+  active: "ok", paused: "warn", completed: "accent", cancelled: "neutral",
+};
+
+export function goalStatusLabel(status: GoalStatus): string {
+  return t(status === "active" ? "goal.status.active" : status === "paused" ? "goal.status.paused" : status === "completed" ? "goal.status.completed" : "goal.status.cancelled");
+}
+
+export function goalRunLabel(status: GoalRunStatus): string {
+  return t(status === "acted" ? "goal.run.acted" : status === "skipped" ? "goal.run.skipped" : status === "completed" ? "goal.run.completed" : "goal.run.failed");
+}
+
+export function goalRunTone(status: GoalRunStatus): "ok" | "neutral" | "danger" | "accent" {
+  return status === "failed" ? "danger" : status === "skipped" ? "neutral" : status === "completed" ? "accent" : "ok";
+}
+
+export function goalTriggerLabel(trigger: GoalRunTrigger): string {
+  return t(trigger === "heartbeat" ? "goal.trigger.heartbeat" : trigger === "followup" ? "goal.trigger.followup" : trigger === "event" ? "goal.trigger.event" : "goal.trigger.manual");
 }

@@ -441,3 +441,30 @@ export interface PlaygroundResult {
   usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
   rounds: number; latencyMs: number; callLatencyMs: number[]; finishReason?: string; systemPrompt: string;
 }
+
+// ---- goals and background tasks ---------------------------------------------------
+
+export type GoalStatus = "active" | "paused" | "completed" | "cancelled";
+export type GoalRunStatus = "acted" | "skipped" | "completed" | "failed";
+export type GoalRunTrigger = "heartbeat" | "followup" | "event" | "manual";
+export interface GoalEventTrigger { keywords?: string[]; onMemberJoin?: boolean; webhookTag?: string }
+export interface GoalRun {
+  id: number; goalId: string; trigger: GoalRunTrigger; status: GoalRunStatus; summary: string; startedAt: number; finishedAt: number;
+}
+export interface Goal {
+  id: string; scopeKey: string; ownerId: string; byOwner: boolean;
+  title: string; objective: string; successCriteria: string;
+  /** Heartbeat interval in minutes; 0 is a one-shot or event-only goal. */
+  cadenceMin: number;
+  eventTrigger: GoalEventTrigger;
+  status: GoalStatus; stateMd: string;
+  nextWakeAt: number | null; lastRunAt: number | null; createdAt: number; updatedAt: number;
+  running: boolean; latestRun: GoalRun | null;
+}
+
+export type BackgroundTaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export interface BackgroundTask {
+  id: string; scopeKey: string; instanceId: string; chatId: string; title: string; prompt: string;
+  status: BackgroundTaskStatus; steps: string[];
+  startedAt: number | null; finishedAt: number | null; resultSummary: string | null; error: string | null;
+}

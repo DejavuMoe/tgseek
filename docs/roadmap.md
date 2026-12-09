@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.5.1` released on `master`, schema `v4` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `01bddca`).
+> **Current baseline**: `v0.5.1` released on `master`; `[Unreleased]` carries the complete `v0.5.2` scope (5.2-A multimodal slots, 5.2-B goals, 5.2-C background tasks, 5.2-D console + end-to-end test), schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `01bddca`).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (768 tests across 54 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (263 pass / 0 fail) & `build-plugins.ts --check`.
 
@@ -53,12 +53,12 @@ Transforms memory and skills from static storage into a living, self-improving s
 
 Gives tgseek long-horizon initiative, non-blocking deep work, and full audio/image I/O.
 
-- [ ] **Persistent Goals & Proactive Heartbeat**
+- [x] **Persistent Goals & Proactive Heartbeat** (Automation → Goals console, `GoalEngine`, schema `v5`)
   - **Natural-Language Goals + Visual Console Management**: create long-horizon goals in chat or Web Admin (objective, success criteria, check cadence / event triggers, dedicated state notes, progress log). On each wakeup, the agent evaluates state and decides whether to act, research, report progress, stay silent, or mark complete.
   - **Self-Scheduling (`schedule_followup`) & Event Triggers**: let the agent schedule one-shot or conditional follow-ups for itself and react to configurable event triggers (chat patterns, member events, webhooks, plugin events).
-- [ ] **Hybrid Async Background Sub-Agents (`spawn_background_task`)**
+- [x] **Hybrid Async Background Sub-Agents (`spawn_background_task`)** (Automation → Background Tasks console)
   - Automatically (for heavy multi-step research/coding) or on explicit user request, offload long-running turns to a background worker: reply immediately with a task ID without blocking the chat queue, stream progress in Web Admin, allow cancellation, and push final results/artifacts back to the originating chat.
-- [ ] **Core Multimodal Model Slots (Zero Extra Plugin Config)**
+- [x] **Core Multimodal Model Slots (Zero Extra Plugin Config)** (verified by `test/e2e-v050.test.ts`)
   - Add optional **`stt`**, **`tts`**, **`image`**, and **`embedding`** slots directly under **Models** (reusing configured OpenAI/Gemini/compatible providers).
   - **Inbound Voice/Audio**: pass natively to audio-capable models or auto-transcribe via the `stt` slot.
   - **Outbound Image & Voice**: generate images via the `image` slot (or sandbox scripts), optionally self-inspect generated visuals with vision before sending, and send voice replies/briefings via the `tts` slot.

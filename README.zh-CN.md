@@ -7,7 +7,7 @@
 - **运行时**：TypeScript + Bun（`bun build --target=bun` 打包产物）+ `bun:sqlite`（WAL）。运行时依赖只有三个：`zod`、`croner`、`cordis`。
 - **容器**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），基于 `debian:13-slim`，以非 root 用户 `tgseek`（`10001:10001`）运行，根文件系统只读、去除全部 capabilities、开启 `no-new-privileges`。
 - **与平台无关的核心**：核心不含任何聊天平台代码。每个平台都是运行时从插件市场安装的通道插件；一个插件可以把多个机器人账号作为独立的通道实例运行。
-- **模型网关**：OpenAI Chat Completions 与 Responses、Anthropic、Gemini 四种协议，十个服务商预设（一等支持 [OpenCode Go](https://opencode.ai/docs/go/)），免费备用模型链和多模态视觉。
+- **模型网关**：OpenAI Chat Completions 与 Responses、Anthropic、Gemini 四种协议，十个服务商预设（一等支持 [OpenCode Go](https://opencode.ai/docs/go/)），免费备用模型链、多模态视觉，以及可选的语音转文字、文字转语音、图片生成和向量嵌入槽位。
 - **工具链**：pnpm；版本由 [mise](https://mise.jdx.dev/) 在 `mise.toml` 中固定，开发、CI 和镜像构建共用。
 
 参见 [文档中心](docs/zh-CN/README.md)、[工程规范](docs/zh-CN/spec.md) 和 [路线图](docs/zh-CN/roadmap.md)。AI 编程代理请先读 [AGENTS.md](AGENTS.md)。
@@ -40,9 +40,10 @@
 | **分层记忆与自我学习** | 所有者全局规则（最多 10 条）、按会话隔离的长期记忆（FTS5 全文检索，支持中日韩文本，可用时融合向量检索；分类、置顶、有效期、夜间去重）、每个会话和所有者各自的 Markdown 知识库、每 40 条消息的滚动摘要，以及与聊天记忆分离的任务状态。可选的自我学习：每轮对话后提取事实和偏好，每日复盘把经验写入 `LESSONS.md` 并提出技能（立即应用或存为草稿待审批）。 |
 | **人设** | 三层短文本——身份与风格、运行规则、所有者偏好——可按会话覆盖。默认是一个平实、直接、用用户语言回答的助理。 |
 | **摘要与网页阅读** | 按话题分组的群组或频道日报、周报，附原消息链接。`web_fetch_clean` 经 SSRF 防护和 Web 代理读取公开网页、RSS/Atom 订阅和 X/Twitter 帖子。 |
+| **长期目标与后台任务** | 机器人自己持续推进的长期目标：每个目标维护 Markdown 进度笔记，按心跳（5 分钟至 30 天）、自己预约的跟进、聊天关键词、新成员加入或 Webhook 标签醒来，然后行动、汇报或保持安静，并且每次都重新核对创建者的权限。繁重的调研或编码可以作为可取消的后台任务，在聊天的轮次队列之外运行（“放到后台做”），进度在控制台查看，完成后摘要发回聊天。 |
 | **定时任务** | `digest`、`web_push`、`mod_curfew`、`active_chat`、`agent`、`playbook` 任务可用自然语言或后台创建，重启后自动恢复。每次运行都会重新核对创建者当前的权限；连续失败五次自动暂停。 |
 | **只读 Playbook** | 确定性采集 → 可选的模型研判 → 渲染投递 → 原子提交状态。连接器在协议层只读（`GET`/`HEAD`、GraphQL `query`）。官方 Playbook 插件：GitHub 安全巡检、HTTP JSON 监视、Release 监视、RSS 监视。 |
-| **富文本输出与视觉** | Markdown 按各平台格式（HTML、Markdown 方言或纯文本）编译，表格适配 CJK 宽度；平台允许时流式预览；按钮经 RBAC 校验。聊天和网页中的图片可由四种协议的视觉模型理解（只在内存中处理，每轮最多 8 张）。 |
+| **富文本输出与视觉** | Markdown 按各平台格式（HTML、Markdown 方言或纯文本）编译，表格适配 CJK 宽度；平台允许时流式预览；按钮经 RBAC 校验。聊天和网页中的图片可由四种协议的视觉模型理解（只在内存中处理，每轮最多 8 张）。配置可选的 `stt`、`tts`、`image` 槽位后，语音消息会被转写，机器人也可以发送生成的图片和语音消息。 |
 
 ### 官方通道插件
 
@@ -64,10 +65,10 @@
 
 - **概览**——首次运行清单、通道健康、24 小时 / 7 天用量、任务，以及停靠在每个页面底部的实时日志终端。
 - **通道**——按平台分组的实例：依据插件 schema 生成的设置表单、绑定到保险箱的凭据、代理模式、Webhook 与 WebSocket 地址、启动 / 停止 / 重启、所有者配对与手动绑定。
-- **模型**——四个槽位（`chat`、`guard`、`digest`、`planner`）、服务商及按模型覆盖、连通性探测。
+- **模型**——四个文本槽位（`chat`、`guard`、`digest`、`planner`）和四个可选的多模态槽位（`stt`、`tts`、`image`、`embedding`）、服务商及按模型覆盖、连通性探测。
 - **智能体与权限**——人设分层与按会话覆盖、技能、记忆与摘要、授权矩阵、入群验证。
 - **扩展**——带权限审阅的插件市场、已安装插件、MCP 服务器。
-- **自动化**——任务、立即运行、试运行、历史、模板向导。
+- **自动化**——定时任务（立即运行、试运行、历史、模板向导）、长期**目标**（创建、编辑笔记与触发条件、立即运行、暂停、运行记录）和实时的**后台任务**监控（可取消）。
 - **系统与安全**——账户与验证器、只写凭据保险箱、网络出站与自检、频率限制、日志级别、隐私脱敏、模型试验场。
 
 ---
@@ -153,9 +154,9 @@ WebSocket 接入方式（Discord Gateway、Slack Socket Mode、飞书长连接�
 
 ## 升级
 
-**升级说明：** `v0.4.x` 系列内原地升级只需更新 `.env` 中的 `TGSEEK_VERSION` 并执行 `docker compose pull && docker compose up -d`。v0.4 之前的旧版本不兼容（无迁移路径，请从属主为 `10001:10001` 的空 `./data` 目录开始）。
+**升级说明：** `v0.4.x` 与 `v0.5.x` 系列内原地升级只需更新 `.env` 中的 `TGSEEK_VERSION` 并执行 `docker compose pull && docker compose up -d`。v0.4 之前的旧版本不兼容（无迁移路径，请从属主为 `10001:10001` 的空 `./data` 目录开始）。
 
-v0.4.x 版本之间：
+v0.4.x / v0.5.x 版本之间：
 
 ```bash
 cp -a ./data ./data.bak-$(date +%Y%m%d)
@@ -200,7 +201,7 @@ mise trust && mise install        # Bun 1.4.5、pnpm 12.26.0、Node 26.14.0（�
 pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte 后台 -> src/web-admin/assets.generated.ts
 pnpm run typecheck
-pnpm test                         # 单元测试、启动测试、v0.4.0 端到端测试
+pnpm test                         # 单元测试、启动测试、v0.4 与 v0.5 端到端测试
 pnpm run accept:live              # 可选真实平台连通验收（按需设置 LIVE_* 环境变量）
 DATA_DIR=./data pnpm run dev      # 首次启动打印设置令牌
 pnpm run build                    # Bun 打包 -> ./dist/index.js

@@ -24,6 +24,15 @@ export function duration(sec: number): string {
   return t("common.durationMinutes", { m: Math.max(m, 1) });
 }
 
+/** Elapsed seconds as `m:ss`, or `h:mm:ss` from one hour on. */
+export function stopwatch(sec: number): string {
+  const total = Math.max(0, Math.floor(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(s).padStart(2, "0");
+}
+
 /** Share of a whole as a short percentage ("61%", "0.4%"). */
 export function percent(part: number, whole: number): string {
   if (!whole) return "0%";

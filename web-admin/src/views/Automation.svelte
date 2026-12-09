@@ -12,13 +12,18 @@
   import { datetime, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Chat, Job, JobStatus, Playbook } from "../lib/types";
-  import { navigate, toast } from "../lib/ui.svelte";
+  import { navigate, route, toast } from "../lib/ui.svelte";
+  import BackgroundTasksTab from "./automation/BackgroundTasksTab.svelte";
+  import GoalsTab from "./automation/GoalsTab.svelte";
   import HistoryDrawer from "./automation/HistoryDrawer.svelte";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
   import TemplateDrawer from "./automation/TemplateDrawer.svelte";
   import { jobKindLabel } from "./labels";
 
   type Filter = "all" | JobStatus;
+  type Section = "jobs" | "goals" | "tasks";
+  const SECTIONS: Section[] = ["jobs", "goals", "tasks"];
+  const section = $derived<Section>((SECTIONS as string[]).includes(route.sub) ? (route.sub as Section) : "jobs");
 
   const STATUS_TONE: Record<JobStatus, "ok" | "neutral" | "warn"> = { scheduled: "ok", disabled: "neutral", blocked: "warn" };
   const statusLabel = (s: JobStatus) => t(s === "scheduled" ? "job.status.scheduled" : s === "blocked" ? "job.status.blocked" : "job.status.disabled");
@@ -106,10 +111,21 @@
 
 <PageHeader title={t("auto.title")} description={t("auto.desc")}>
   {#snippet actions()}
-    <button class="btn primary" type="button" disabled={!templates.length} onclick={() => (templates.length === 1 ? startFromTemplate(templates[0]!) : (picking = true))}><Icon name="plus" size={15} />{t("auto.create")}</button>
+    {#if section === "jobs"}<button class="btn primary" type="button" disabled={!templates.length} onclick={() => (templates.length === 1 ? startFromTemplate(templates[0]!) : (picking = true))}><Icon name="plus" size={15} />{t("auto.create")}</button>{/if}
   {/snippet}
 </PageHeader>
 
+<Tabs label={t("auto.sections")} value={section} onchange={(next) => navigate("automation", next)} options={[
+  { value: "jobs", label: t("auto.section.jobs"), count: loaded ? counts.all : undefined },
+  { value: "goals", label: t("auto.section.goals") },
+  { value: "tasks", label: t("auto.section.tasks") },
+]} />
+
+{#if section === "goals"}
+  <GoalsTab />
+{:else if section === "tasks"}
+  <BackgroundTasksTab />
+{:else}
 {#if error}<Notice tone="danger">{error}</Notice>{/if}
 
 {#if counts.blocked}
@@ -119,12 +135,12 @@
   </Notice>
 {/if}
 
-<Tabs label={t("auto.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
+<div class="tab-subtabs"><Tabs label={t("auto.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
   { value: "all", label: t("auto.filter.all"), count: counts.all },
   { value: "scheduled", label: t("auto.filter.scheduled"), count: counts.scheduled },
   { value: "disabled", label: t("auto.filter.disabled"), count: counts.disabled },
   { value: "blocked", label: t("auto.filter.blocked"), count: counts.blocked },
-]} />
+]} /></div>
 
 <div class="tab-panel">
   {#if !loaded}
@@ -222,6 +238,8 @@
     </Section>
   {/if}
 </div>
+
+{/if}
 
 {#if picking}
   <Drawer title={t("auto.pick.title")} subtitle={t("auto.pick.sub")} onclose={() => (picking = false)}>

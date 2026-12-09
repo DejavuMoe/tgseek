@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Optional multimodal model slots (5.2-A).** Four new optional slots, `stt`, `tts`, `image` and `embedding`, reuse the existing provider credentials, extra headers and proxy routing (OpenAI-compatible `/audio/transcriptions`, `/audio/speech`, `/images/generations`, `/embeddings`; Gemini `generateContent`, Imagen `predict` and `embedContent`). They are optional: nothing changes while a slot is unassigned.
+  - *Inbound voice*: with an `stt` slot, voice notes and audio files (≤ 10 MiB, up to four per turn, also on the message a user replies to) are transcribed in memory and shown to the model as `[语音转写]` untrusted-data annotations; a voice-only message wakes the bot.
+  - *Outbound media*: the new `media_generate_image` and `media_generate_speech` tools generate an image or a voice note and deliver it through `ActionPort.sendMedia`; they are offered only when the slot is configured and the channel can send that media.
+  - *Memory v4 embeddings*: the `embedding` slot feeds the background embedding index (every 30 s) and the query side of hybrid recall; without it recall stays FTS5-only.
+  - **Models** in the console can assign, test (`POST /api/llm/slots/<slot>/test`) and clear all four slots.
+- **Persistent goals with a proactive heartbeat (5.2-B).** Schema `v5` adds `goals` and `goal_runs`. A 30 s heartbeat wakes due goals (heartbeat interval 5 min to 30 days, one-shot follow-ups, at most three runs at once, 20 active goals per conversation); event triggers wake a goal on chat keywords, a member joining or a webhook tag (5 min cooldown) without blocking normal chat. A wakeup gets the goal, its Markdown notes (`state_md`), recent runs and memory, may act, report, reschedule or stay silent (`[SKIP]`), and re-checks the creator's capabilities every time (event wakeups never carry owner authority). New tools `goal_manage` and `schedule_followup`; Web Admin API `GET|POST /api/goals`, `GET|PATCH|DELETE /api/goals/:id`, `POST /api/goals/:id/run`, `GET /api/goals/:id/runs`.
+- **Hybrid asynchronous background sub-agents (5.2-C).** `BackgroundTaskManager` runs long work outside the chat's serial turn queue: the model offloads heavy research or coding itself, or on request ("run this in the background"), with `spawn_background_task` (answers at once with a task id) and `manage_background_task` (list, status, cancel). Each task has its own timeout (30–1 800 s, default 600 s), cancellation, a step log, a cap of two per conversation and four overall, runs under the caller's permissions, and posts its summary back to the originating chat. `GET /api/background-tasks` and `POST /api/background-tasks/:id/cancel` expose it.
+- **Web Admin: Automation → Goals and Background Tasks.** **Automation** has three tabs. **Goals** lists every goal with status, conversation, wake-up rules, next wakeup and latest run, and offers create, inspect/edit (title, objective, success criteria, heartbeat, event triggers, status, notes), run now, pause/resume, delete and the run history. **Background Tasks** is a live monitor (auto-refresh while something runs) with status, elapsed time, step progress, result or error and a cancel button. Both are fully translated (zh-CN and en).
+- **End-to-end acceptance test for the v0.5 line.** `test/e2e-v050.test.ts` boots the real process and drives a channel plugin with a native tool (offered and routed per instance), the four multimodal slots, Memory v4 with the knowledge base, skill evolution in `auto` and `confirm` mode, goals (chat tool, manual run, event trigger) and background tasks (finish and cancel) over HTTP against scripted model endpoints.
+
+### Changed
+
+- The database schema moves from `v4` to `v5` through one additive migration on first start; older binaries refuse the upgraded database.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
+The new features are configured in the Web Admin Console (**Models** for the multimodal slots, **Automation** for goals and background tasks).
+
 ## [v0.5.1] - 2026-12-09
 
 ### Added
