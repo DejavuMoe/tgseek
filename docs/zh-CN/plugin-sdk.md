@@ -211,7 +211,7 @@ bun build index.ts --target=bun --format=esm \
 | --- | --- |
 | `name` | `^[a-z][a-z0-9_]{2,47}$`；不能以 `sys_` 开头；在核心和所有插件中唯一；须列在 `permissions.tools` 里。 |
 | `description`、`schema` | 模型看到的内容。`schema` 是 zod 对象，未知字段会被去掉。 |
-| `anyOf` | **必填**且非空：调用者至少要有其中一种能力（`chat`、`mod`、`acl`、`task`、`system`）。需要 `system` 的工具只在主人私聊里可用。 |
+| `anyOf` | **必填**且非空：调用者至少要有其中一种能力（`chat`、`mod`、`acl`、`task`、`code`、`system`）。需要 `system` 的工具只在主人私聊里可用。 |
 | `scopes` | 默认 `["chat", "dm"]`，另有 `channel`、`global`。 |
 | `ownerDmOnly` | 只在主人本人的私聊里提供该工具。 |
 | `timeoutMs` | 默认 30 000，最大 120 000。超时后工具的 `signal` 触发，模型收到错误。 |
@@ -310,7 +310,41 @@ export default definePlugin({
 | `verification.isPending(scopeKey, userId)` | 本实例某个聊天里的成员是否还要回答入群验证。 |
 | `reportStatus(status)` | 保存一个显示在管理后台里的小状态对象。 |
 
-返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`messageLink`、`directory`），还可以有 `streamPort`、`interactionPort` 和 `modPort`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
+返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`messageLink`、`directory`、`sendMedia`、`react`、`sendPoll`、`stopPoll`），还可以有 `streamPort`、`interactionPort`、`modPort` 和 `tools`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
+
+**媒体、表情回应与投票（SDK v2.1）。** 这四个都是 `port` 的可选成员，平台能原生做到什么就实现什么。
+
+| 成员 | 说明 |
+| --- | --- |
+| `sendMedia(chatId, media, opts?)` | 上传一个 `OutboundMedia`：`kind`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`bytes`、`filename`，以及可选的 `mime`、`caption`、`durationSec`、`width`、`height`。把 `kind` 映射到最接近的原生消息类型，平台无法原生显示的就当作普通文件发送。返回消息 id。核心已经对 `caption` 做过脱敏并限制了大小（50 MiB）。没有 `sendMedia` 时，`document` 媒体仍然走 `sendDocument`，其他类型抛出 `ChannelUnsupportedError`。 |
+| `react(chatId, messageId, emoji)` | 设置机器人在某条消息上的表情回应；传 `null` 表示移除。 |
+| `sendPoll(chatId, poll, opts?)` | 发送一个 `OutboundPoll`（`question`、`options`、`isAnonymous`、`allowsMultipleAnswers`、`type` 为 `regular` 或 `quiz`、`correctOptionIndex`、`explanation`、`openPeriodSec`），返回消息 id。 |
+| `stopPoll(chatId, messageId)` | 关闭机器人发出的投票。 |
+
+通道支持时，核心把它们以 `chat_react`、`chat_send_poll` 和（用于沙盒文件的）`sandbox_send_file` 工具提供给模型。
+
+**入站附件。** 除 `images` 外，规范化后的 `InboundMessage`（以及它的 `replyTo`）可以带 `attachments: InboundAttachment[]`，涵盖语音、音频、视频、动图、文档和贴纸。`InboundAttachment` 包含 `kind`、可选的 `mime`、`filename`、`size` 和 `durationSec`，以及一个懒加载的 `load(signal?)`，用来把字节下载到内存；请在 `load` 里自行限制大小，平台提供大小时也请填写 `size`。核心自己从不把字节写入磁盘：文档只在一次对话轮次里被读取（文本摘录；调用者可以使用沙盒时，还会在其沙盒工作区的 `.inbox/` 里保存一份副本），历史里只保存元数据。
+
+**通道工具。** `adapter.tools` 是一组 `defineChannelTool(spec)` 工具（字段与 `defineTool` 相同，见 §5.3），它们闭包持有该实例已认证的平台客户端，例如 `tg_manage_topic` 或 `discord_manage_thread`。实例启动时宿主注册它们，停止时移除。名称必须列在 `permissions.tools` 中。通道工具只在它所属实例的会话里可见（`ctx.chat.instanceId`）；同一个驱动的多个实例可以声明同名工具，每次调用都会路由到该会话所属的实例。沿用标准 RBAC：`anyOf`、`scopes`、`ownerDmOnly`、超时和输出脱敏。
+
+```ts
+import { defineChannelTool, z } from "@tgseek/sdk";
+
+// 在 createInstance(instance) 里，与 `port` 并列：
+tools: [
+  defineChannelTool({
+    name: "echo_pin_topic",
+    description: "在当前 Echo 会话里置顶一个话题。",
+    schema: z.object({ topicId: z.string() }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      await callEchoApi(token, ctx.chat.chatId, args.topicId); // 你自己的已认证客户端
+      return { pinned: true };
+    },
+  }),
+],
+```
 
 **Webhook 与 WebSocket。** `handleWebhook(req)` 处理 `POST`、`PUT` 和 `GET /webhooks/channel/<instanceId>[/<子路径>]`（请求体最大 1 MiB）；`handleWebSocketUpgrade(req)` 处理 `GET /ws/channel/<instanceId>` 的升级请求，返回套接字处理函数表示接受，返回 `null` 表示拒绝。这些路由**没有管理员会话**：驱动必须自己验证每个请求（签名、密钥令牌）。
 

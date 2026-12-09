@@ -239,6 +239,7 @@ async function main(): Promise<void> {
     pairing,
     rateLimiter,
     skills,
+    sandbox,
     runtime: () => ({
       version: APP_VERSION,
       model: llm.describeSlot("chat"),

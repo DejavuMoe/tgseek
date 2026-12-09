@@ -8,7 +8,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { LogLevel, RuntimeSettingsValues } from "../../lib/types";
+  import type { LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
   let saved = $state<RuntimeSettingsValues | null>(null);
@@ -36,6 +36,7 @@
 
   const sensitiveList = $derived([...new Set(sensitive.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))]);
   const dirty = $derived(!!saved && !!draft && JSON.stringify({ ...draft, sensitiveValues: sensitiveList }) !== JSON.stringify(saved));
+  const sandboxDirty = $derived(!!saved && !!sandbox && JSON.stringify(sandbox) !== JSON.stringify(sandboxOf(saved)));
   /** Public-address detection is read when the process starts. */
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
@@ -56,6 +57,39 @@
       error = errorText(err);
     } finally {
       busy = false;
+    }
+  }
+  async function saveSandbox(event: SubmitEvent) {
+    event.preventDefault();
+    if (!sandbox || sandboxBusy) return;
+    sandboxBusy = true;
+    sandboxError = "";
+    try {
+      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", {
+        sandboxMode: sandbox.mode, sandboxTimeoutSec: sandbox.timeoutSec, sandboxMountEnabled: sandbox.mountEnabled,
+        sandboxCodeTimeoutSec: sandbox.codeTimeoutSec, sandboxCodeMaxOutputBytes: Math.round(sandbox.codeOutputKib * 1024),
+        sandboxCodeAllowNetwork: sandbox.codeAllowNetwork,
+      });
+      apply(data.settings);
+      toast(t("gen.saved"));
+    } catch (err) {
+      sandboxError = errorText(err);
+    } finally {
+      sandboxBusy = false;
+    }
+  }
+
+  async function resetSandbox() {
+    if (!(await confirmAction({ title: t("sbx.resetTitle"), body: t("sbx.resetBody"), confirmLabel: t("sbx.reset"), danger: true }))) return;
+    sandboxBusy = true;
+    sandboxError = "";
+    try {
+      await api("sandbox/reset", "POST");
+      toast(t("sbx.resetDone"));
+    } catch (err) {
+      sandboxError = errorText(err);
+    } finally {
+      sandboxBusy = false;
     }
   }
 </script>
@@ -113,26 +147,46 @@
   {#if sandboxError}<Notice tone="danger">{sandboxError}</Notice>{/if}
   {#if sandbox}
     <form class="card" onsubmit={saveSandbox}>
-      <div class="settings">
-        <Setting title={t("sbx.enabled")} description={t("sbx.enabledDesc")}>
-          <Switch checked={sandbox.enabled} label={t("sbx.enabled")} onchange={(v) => { if (sandbox) sandbox.enabled = v; }} />
-        </Setting>
-      </div>
       <div class="card-body form">
+        <span class="form-section-title">{t("sbx.mode")}</span>
+        <span class="field-hint">{t("sbx.modeDesc")}</span>
         <div class="form-grid three">
+          <Field label={t("sbx.mode")}>
+            <Select label={t("sbx.mode")} options={modes} bind:value={sandbox.mode} />
+          </Field>
           <Field label={t("sbx.timeout")} hint={t("sbx.timeoutHint")}>
-            <input class="input" type="number" min="5" max="120" step="1" bind:value={sandbox.timeoutSec} required />
+            <input class="input" type="number" min="5" max="600" step="1" bind:value={sandbox.timeoutSec} required />
           </Field>
         </div>
       </div>
       <div class="settings">
+        <Setting title={t("sbx.mount")} description={t("sbx.mountDesc")}>
+          <Switch checked={sandbox.mountEnabled} label={t("sbx.mount")} onchange={(v) => { if (sandbox) sandbox.mountEnabled = v; }} />
+        </Setting>
+      </div>
+      <div class="card-body form">
+        <span class="form-section-title">{t("sbx.codeTitle")}</span>
+        <span class="field-hint">{t("sbx.codeDesc")}</span>
+        <div class="form-grid three">
+          <Field label={t("sbx.codeTimeout")} hint={t("sbx.codeTimeoutHint")}>
+            <input class="input" type="number" min="1" max="60" step="1" bind:value={sandbox.codeTimeoutSec} required />
+          </Field>
+          <Field label={t("sbx.codeOutput")} hint={t("sbx.codeOutputHint")}>
+            <input class="input" type="number" min="1" max="64" step="1" bind:value={sandbox.codeOutputKib} required />
+          </Field>
+        </div>
+      </div>
+      <div class="settings">
+        <Setting title={t("sbx.codeNetwork")} description={t("sbx.codeNetworkDesc")}>
+          <Switch checked={sandbox.codeAllowNetwork} label={t("sbx.codeNetwork")} onchange={(v) => { if (sandbox) sandbox.codeAllowNetwork = v; }} />
+        </Setting>
         <Setting title={t("sbx.reset")} description={t("sbx.resetDesc")}>
           <button class="btn danger" type="button" disabled={sandboxBusy} onclick={resetSandbox}>{t("sbx.reset")}</button>
         </Setting>
       </div>
       <div class="card-footer">
         <span class="grow"></span>
-        <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = { enabled: saved.sandboxEnabled, timeoutSec: saved.sandboxTimeoutSec }; }}>{t("common.reset")}</button>
+        <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.reset")}</button>
         <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty}>{sandboxBusy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>

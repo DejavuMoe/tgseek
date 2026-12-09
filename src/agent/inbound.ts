@@ -26,11 +26,12 @@ import type { VerificationService } from "../features/verify";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { DraftStreamer } from "../format/draft";
 import { escapeHtml, mention } from "../format/html";
-import { collectInboundImages } from "../llm/media";
+import { collectInboundDocuments, collectInboundImages } from "../llm/media";
+import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmImagePart } from "../llm/types";
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { RollingSummaryService } from "../memory/summaries";
 import { isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
@@ -352,6 +353,8 @@ export interface InboundDeps {
   summaries?: Pick<RollingSummaryService, "schedule" | "summaryFor"> | null;
   /** Catalog of the `SKILL.md` skills active in a scope (progressive disclosure through `skill_read`). */
   skills?: { catalogFor(scopeKey: string): string | null } | null;
+  /** Saves uploaded files into the caller's sandbox workspace (`.inbox/`) when the caller may use the sandbox. */
+  sandbox?: Pick<SandboxRunner, "canUse" | "stageUpload"> | null;
 }
 
 interface TurnInput {
@@ -574,6 +577,17 @@ export class InboundPipeline {
       const vision = await collectInboundImages(candidates, { supportsVision: this.supportsVision() });
       images = vision.images;
       if (vision.notes.length) annotations.push(...vision.notes);
+    }
+    const documents = [...(msg.attachments ?? []), ...(msg.replyTo?.attachments ?? [])].filter((a) => a.kind === "document");
+    if (documents.length) {
+      const actor: SandboxActor = { caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps }, scope, isOwnerDm };
+      const sandbox = deps.sandbox?.canUse(actor) ? deps.sandbox : null;
+      annotations.push(
+        ...(await collectInboundDocuments(documents, {
+          scrub: (text) => deps.services.privacy.forModel(redact(text), isOwnerDm),
+          ...(sandbox ? { stage: (filename: string, bytes: Uint8Array) => sandbox.stageUpload(filename, bytes, actor) } : {}),
+        })),
+      );
     }
     const messages = buildChatPrompt({
       persona,

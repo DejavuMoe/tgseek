@@ -113,11 +113,21 @@ export interface RuntimeSettingsValues {
   detectPublicIp: boolean;
   allowDangerousPlugins: boolean;
   proxyRouting: ProxyRouting;
-  /** Owner-only sandbox command and file tools. */
+  /** Compatibility flag: true whenever `sandboxMode` is not `off`. */
   sandboxEnabled: boolean;
+  /** Who may use the sandbox tools and where. */
+  sandboxMode: SandboxMode;
+  /** Default time limit of one owner command (5-600 s). */
   sandboxTimeoutSec: number;
   sandboxMaxOutputBytes: number;
+  /** Lets owners reach the directory mounted at `/workspace`. */
+  sandboxMountEnabled: boolean;
+  /** Limits for non-owner members holding the `code` capability. */
+  sandboxCodeTimeoutSec: number;
+  sandboxCodeMaxOutputBytes: number;
+  sandboxCodeAllowNetwork: boolean;
 }
+export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
 
 /** In a `private` chat the chat id is the peer's user id. */
 export type ChatType = "private" | "group" | "channel";
@@ -361,7 +371,7 @@ export interface PurgeResult {
 }
 
 /** Capability names a remote MCP server can require of its callers. */
-export type Capability = "chat" | "mod" | "acl" | "task" | "system";
+export type Capability = "chat" | "mod" | "acl" | "task" | "code" | "system";
 export interface McpToolView {
   /** Name the tool is registered under in tgseek. */
   name: string;

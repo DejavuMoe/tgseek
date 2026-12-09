@@ -233,6 +233,13 @@ describe("prompt assembly", () => {
     expect(FORMAT_RULES).toContain(":::details");
     expect(FORMAT_RULES).not.toContain("<blockquote expandable>");
   });
+
+  test("the format rules teach spoilers, tg-time and the native media and interaction tools", () => {
+    expect(FORMAT_RULES).toContain("||");
+    expect(FORMAT_RULES).toContain('<tg-time unix="1735689600" format="wDT">');
+    for (const tool of ["chat_react", "chat_send_poll", "sandbox_send_file"]) expect(FORMAT_RULES).toContain(tool);
+    expect(FORMAT_RULES.length).toBeLessThan(900);
+  });
 });
 
 describe("time-aware history", () => {
