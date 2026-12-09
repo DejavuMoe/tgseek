@@ -125,14 +125,14 @@ bun build index.ts --target=bun --format=esm \
 | `storage` | `plugin`、`chat` | `api.storage` 和通道实例存储（`plugin`）；工具里的 `ctx.storage`（`chat`）。 |
 | `network` | 主机名（`api.github.com`）、`*.example.com` 或 `*` | 向这些主机发请求。`*.example.com` 覆盖子域名，不含 `example.com` 本身。 |
 | `secrets` | 保险箱密钥类型（`github_pat`）或 `*` | 使用该类型的密钥，前提是管理员还把这个密钥授权给了 `plugin:<id>`（通道实例则是 `channel:<instanceId>`）。 |
-| `automation` | `interval`、`playbook:<id>` | `api.every()`；用该 id 调用 `api.playbook()`。 |
+| `automation` | `interval`、`playbook:<id>`、`webhook`、`notify` | `api.every()`；用该 id 调用 `api.playbook()`；`api.webhook()` + `api.goals.emitWebhook()`（`/webhooks/plugin/<id>`）；`api.notify.sendMarkdown()`。 |
 
 ### 3.2 风险等级
 
 | 等级 | 含义 |
 | --- | --- |
-| `safe` | 不联网、不用密钥、不接入通道。 |
-| `standard` | 会访问网络。 |
+| `safe` | 不联网、不接收 Webhook/发主动通知、不用密钥、不接入通道。 |
+| `standard` | 会访问网络、接收入站 Webhook 或发送主动通知。 |
 | `elevated` | 使用保险箱密钥，或接入聊天平台。 |
 
 清单可以声明比权限所需更高的等级，但不能更低：宿主显示和比较时，取声明的等级与权限对应等级中较高的一个。

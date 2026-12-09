@@ -360,6 +360,21 @@ export type AnyChannelDriver = ChannelDriver<any>;
 
 // ---------------------------------------------------------------- plugin
 
+/** Inbound HTTP webhook handler for a feature plugin (`/webhooks/plugin/<pluginId>[/<sub-path>]`). */
+export type PluginWebhookHandler = (req: Request) => Response | Promise<Response>;
+
+/** Proactive Markdown notifications sent through the core ActionPort (`permissions.automation`: `notify`). */
+export interface PluginNotify {
+  /** Sends a scrubbed rich-Markdown message to a chat scope (`<instanceId>:<chat|channel|dm>:<chatId>`). */
+  sendMarkdown(scopeKey: string, markdown: string): Promise<boolean>;
+}
+
+/** Goal event emission (`permissions.automation`: `webhook`). */
+export interface PluginGoals {
+  /** Wakes active goals listening for `webhookTag`; returns how many goals were woken. */
+  emitWebhook(tag: string, context: string): number;
+}
+
 export interface PluginApi<C = unknown> {
   readonly id: string;
   /** Validated config (defaults applied). */
@@ -372,10 +387,18 @@ export interface PluginApi<C = unknown> {
   /** Read-only HTTP acting on the owner's behalf. */
   readonly http: PluginHttp;
   readonly secrets: PluginSecrets;
+  /** Path of this plugin's inbound webhook on the console listener: `/webhooks/plugin/<id>`. */
+  readonly webhookPath: string;
+  /** Proactive chat notifications (`permissions.automation`: `notify`). */
+  readonly notify: PluginNotify;
+  /** Goal webhook event emitter (`permissions.automation`: `webhook`). */
+  readonly goals: PluginGoals;
   tool<S extends z.ZodObject>(spec: PluginToolSpec<S>): void;
   playbook<P, S, T, A>(def: PluginPlaybookDefinition<P, S, T, A>): void;
   /** Registers a channel driver; the host starts every enabled instance of its platform. */
   channel<IC>(driver: ChannelDriver<IC>): void;
+  /** Registers an inbound HTTP webhook at `/webhooks/plugin/<id>[/<sub-path>]` (`permissions.automation`: `webhook`). */
+  webhook(handler: PluginWebhookHandler): void;
   /** Runs `fn` every `ms` (≥ 60 000) without overlap; the signal aborts when the plugin stops. */
   every(ms: number, fn: (signal: AbortSignal) => unknown, options?: { immediate?: boolean }): void;
   /** Extra cleanup when the plugin is disabled, reloaded, upgraded or the process stops. */

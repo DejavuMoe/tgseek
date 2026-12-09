@@ -19,6 +19,7 @@ import { PluginOperationError } from "../plugins/errors";
 import { inspectBundle, MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
 import type { MarketplaceService } from "../plugins/marketplace";
 import { PluginApprovalError, pluginIdSchema, type PluginApproval } from "../plugins/permissions";
+import type { PluginWebhookRegistry } from "../plugins/webhooks";
 import type { FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
@@ -72,6 +73,8 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "background" | "
   };
   /** Installs, upgrades, removes and switches plugins. */
   pluginEngine?: PluginEngine;
+  /** Inbound HTTP webhooks registered by feature plugins (`/webhooks/plugin/<id>`). */
+  pluginWebhooks?: PluginWebhookRegistry;
   marketplace?: MarketplaceService;
   /** Channel drivers registered by channel plugins, and the instances they run. */
   channelDrivers?: ChannelDriverRegistry;
