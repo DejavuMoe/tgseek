@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-09
+
 ### 新增
 
 - **记忆 v4：混合召回与 Markdown 知识库（5.1-A）。** 数据库 `v2` 重建 `memories_fts` 三元组索引（支持中日韩文本的 BM25 召回），并新增 `memory_embeddings`；有向量模型可用时，召回会用 RRF（倒数排名融合）合并 FTS5 与余弦相似度的结果，没有时自动只用 FTS5。`<DATA_DIR>/memory/` 下新增文件系统知识库（主人的 `global/` 和每个会话的 `scopes/<hash>/`；路径限制、拒绝符号链接、脱敏、单篇 ≤ 128 KiB、最多 200 篇），可通过 `kb_list`、`kb_read`、`kb_write`、`kb_search` 工具访问（全局笔记只有主人能写），也可以在**智能体 → 记忆**里管理：该页现在分为结构化记忆视图和 Markdown 知识库浏览/编辑器（`GET /api/kb`、`GET|PUT|DELETE /api/kb/file`）。
@@ -21,7 +23,12 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.5.0
++TGSEEK_VERSION=v0.5.1
+```
 
 新功能在 Web 管理控制台（**系统 → 通用 → 自我学习与进化**）中配置；只有配置了 `digest`、`guard` 或 `chat` 槽位时，自动提取和复盘才会调用模型。
 

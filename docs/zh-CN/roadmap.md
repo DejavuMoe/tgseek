@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.5.0`**，数据库结构 `v1`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`01bddca`）已上线 7 个 `v2.0.0` 官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
+> **当前基线**：`master` 已发布 **`v0.5.1`**，数据库结构 `v4`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`01bddca`）已上线 7 个 `v2.0.0` 官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（51 文件 733 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（263 通过 / 0 失败）与 `build-plugins.ts --check`。
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（54 文件 768 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（263 通过 / 0 失败）与 `build-plugins.ts --check`。
 
 ---
 
@@ -86,6 +86,7 @@
 | **`v0.4.4`** | 管理后台直接配置备用模型（`PUT /api/llm/fallback`、`FallbackDrawer.svelte`）；「通用」标签页置顶；分区标题、双列卡片与权限矩阵对齐修复；静态资源内容哈希（`?v=<hash>`）与 `Cache-Control: no-cache` 防旧缓存及技能安装兜底。 |
 | **`v0.4.5`** | 跨平台消息置顶/取消置顶能力（`ChannelModeration.pin`/`unpin`/`unpinAll`、`ctx.turn.replyToMessageId`、`mod_pin_message` 群管工具）与 `channel-telegram` v1.2.0 `unpinAllChatMessages` 支持。 |
 | **`v0.5.0`** | SDK v2.1（`sendMedia`/`react`/`sendPoll`/`stopPoll`、`InboundAttachment`、`ChannelAdapter.tools`/`defineChannelTool` 多实例原生工具路由、核心 `chat_react`/`chat_send_poll`）；全部 7 个官方通道插件升级 `v2.0.0`（含 `channel-telegram` v2.0 全量 Bot API 9.3–10.5 与 10 个 `tg_*` 原生工具）；Sandbox v2（分级自由度、`code` 权限隔离工作区与 Linux Landlock ABI 1–6 启动器、缓存路径修复、`sandbox_edit_file`、`sandbox_send_file` 富媒体回传、可选 `/workspace` 挂载）；入站 GIF/文档摘录与 `.inbox/` 暂存；新版 `FORMAT_RULES` 与管理后台 `code` 权限列及沙盒配置面板。 |
+| **`v0.5.1`** | 持久记忆 v4（数据库 `v2` FTS5 三元组索引 + `memory_embeddings` RRF 混合召回、`<DATA_DIR>/memory/` Markdown 知识库与 `kb_list`/`kb_read`/`kb_write`/`kb_search` 工具及后台双视图）；可自迭代 `SKILL.md`（数据库 `v3` `skill_revisions` + `skill_drafts`、仅主人可用的 `skill_create`/`skill_update`、`learningMode` `auto`/`confirm` 双模式审批按钮与版本回滚 UI）；两阶段自我学习（数据库 `v4` `agent_traces`、对话后异步 `AutoExtractService`、每日深度 `ReflectionService` 写 `global/LESSONS.md` 并提交技能提案、`POST /api/agent/reflect`、`GET /api/agent/traces`）。 |
 
 > **v0.4 之前历史（`v0.1.0` – `v0.3.3`）**：早期单 Telegram 平台架构，与 v0.4.x 的数据库及 `.env` 不兼容（无迁移路径），历史记录见 [CHANGELOG.md](CHANGELOG.md)。
 
