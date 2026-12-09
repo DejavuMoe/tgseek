@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-09
+
 ### Added
 
 - **Memory v4: hybrid recall and a Markdown knowledge base (5.1-A).** Schema `v2` rebuilds the `memories_fts` trigram index (CJK-aware BM25 recall) and adds `memory_embeddings`; recall fuses FTS5 and cosine similarity with Reciprocal Rank Fusion whenever an embedding provider is available and silently stays FTS5-only otherwise. A filesystem knowledge base under `<DATA_DIR>/memory/` (`global/` for the owner, `scopes/<hash>/` per conversation; path containment, symlink refusal, redaction, ≤ 128 KiB per note, ≤ 200 notes) is reachable through the `kb_list`, `kb_read`, `kb_write` and `kb_search` tools (the global notes are writable by the owner only) and through **Agent → Memory**, which now has a structured-memory view and a Markdown knowledge-base browser/editor (`GET /api/kb`, `GET|PUT|DELETE /api/kb/file`).
@@ -21,7 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.0
++TGSEEK_VERSION=v0.5.1
+```
 
 The new behaviour is configured in the Web Admin Console (**System → General → Self-Learning & Evolution**); auto-extract and reflection only call a model when a `digest`, `guard` or `chat` slot is configured.
 
