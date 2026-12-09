@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.2] - 2026-12-09
+
 ### 新增
 
 - **可选的多模态模型槽位（5.2-A）。** 新增 `stt`、`tts`、`image`、`embedding` 四个可选槽位，复用现有供应商的凭据、额外请求头和代理路由（OpenAI 兼容的 `/audio/transcriptions`、`/audio/speech`、`/images/generations`、`/embeddings`；Gemini 的 `generateContent`、Imagen `predict` 和 `embedContent`）。槽位为可选：未配置时行为完全不变。
@@ -25,7 +27,12 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.5.1
++TGSEEK_VERSION=v0.5.2
+```
 
 新功能在 Web 管理控制台中配置（多模态槽位在 **模型**，长期目标和后台任务在 **自动化**）。
 
