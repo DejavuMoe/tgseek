@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Immediate model cooldown recovery & clearer fallback status.** Passing a model probe (`sys_provider_test`, `POST /api/providers/:id/test`) or assigning a model slot (`sys_slot_assign`, `PUT /api/slots/:slot`) now automatically clears any active cooldown for that provider so healthy primary models take over immediately instead of waiting out the 10-minute cooldown. Added `POST /api/llm/cooldowns/clear`, a **Clear cooldown** button in **Models → Fallback chain** whenever any model is cooling down, `sys_fallback_manage(action="clear_cooldown")`, and `sys_runtime_config(clearCooldown=true)` (usable by owners in both DM and groups). Renamed the fallback card's misleading "In use" / "当前使用" label to "Selected backup" / "当前备用".
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.5.5] - 2026-12-09
 
 ### Fixed
