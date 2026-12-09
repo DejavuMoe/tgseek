@@ -34,7 +34,8 @@ export async function measureLayout() {
   if (document.documentElement.scrollWidth > innerWidth + 2) {
     errors.push("Page scrollWidth " + document.documentElement.scrollWidth + " exceeds viewport " + innerWidth);
   }
-  for (const container of document.querySelectorAll<HTMLElement>(".main, .drawer, .drawer-header, .drawer-body, .drawer-footer")) {
+  const containers = ".main, .drawer, .drawer-header, .drawer-body, .drawer-footer, .dialog, .mobile-bar, .sidebar, .nav, .terminal, .term-bar, .term-body";
+  for (const container of document.querySelectorAll<HTMLElement>(containers)) {
     if (isVisible(container) && container.scrollWidth > container.clientWidth + 2) {
       errors.push(container.className + " horizontally overflows by " + (container.scrollWidth - container.clientWidth) + "px");
     }
@@ -79,6 +80,47 @@ export async function measureLayout() {
       }
     }
   }
+
+  // Text and controls anywhere in the console must stay inside every box that clips them. Clipping is fine
+  // only where it is a deliberate preview (ellipsis or line clamp) or a scroll container, whose own
+  // scrollWidth is checked above or by the table checks.
+  function clippedBy(rect: DOMRect, from: Element | null): string | null {
+    if (rect.width === 0 && rect.height === 0) return null;
+    for (let element = from; element && element !== document.body; element = element.parentElement) {
+      const style = getComputedStyle(element);
+      if (element.classList.contains("sr-only") || style.textOverflow === "ellipsis") return null;
+      if (style.getPropertyValue("-webkit-line-clamp") !== "none" && style.getPropertyValue("-webkit-line-clamp") !== "") return null;
+      if (["auto", "scroll"].includes(style.overflowX)) return null;
+      if (style.display === "inline" || style.display === "contents" || !clipping(style.overflowX)) continue;
+      const box = element.getBoundingClientRect();
+      const clipLeft = box.left + element.clientLeft;
+      const clipRight = clipLeft + element.clientWidth;
+      const over = Math.max(rect.right - clipRight, clipLeft - rect.left);
+      if (over > 2) return "clipped by <" + element.localName + (element.className ? "." + String(element.className).trim().split(/\s+/).join(".") : "") + "> by " + Math.ceil(over) + "px";
+    }
+    return null;
+  }
+  const clipped = new Set<string>();
+  for (const root of document.querySelectorAll(".app, .drawer, .dialog")) {
+    if (!isVisible(root)) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!node.textContent?.trim() || !parent || !isVisible(parent)) continue;
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        const problem = clippedBy(rect, parent);
+        if (problem) { clipped.add("Text " + JSON.stringify(node.textContent.trim().slice(0, 70)) + " " + problem); break; }
+      }
+    }
+    for (const leaf of root.querySelectorAll("*")) {
+      if (leaf.childElementCount || leaf instanceof SVGElement && leaf.ownerSVGElement || !isVisible(leaf)) continue;
+      const problem = clippedBy(leaf.getBoundingClientRect(), leaf.parentElement);
+      if (problem) clipped.add("Element <" + leaf.localName + (leaf.className && typeof leaf.className === "string" ? "." + leaf.className.trim().split(/\s+/).join(".") : "") + "> " + problem);
+    }
+  }
+  errors.push(...clipped);
 
   for (const list of document.querySelectorAll(".rail-list, .kb-files")) {
     const items = [...list.children].filter(isVisible).map((item) => item.getBoundingClientRect());

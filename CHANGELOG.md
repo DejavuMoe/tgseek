@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Mobile navigation in the Web Admin.** At 860px and below the sidebar no longer collapses into a horizontally scrolling strip. A compact top bar shows the tgseek mark, the current section and a **Menu** button; the menu opens a slide-over drawer with all seven sections and the language and theme controls. It closes on navigation, backdrop tap, its close button or `Escape`.
+
+### Fixed
+
+- **Phone layouts and very long text in the Web Admin.** At 390px wide every section fits the screen: page and section headers, card footers, segmented filters and drawer footers wrap; tab strips scroll without a visible scrollbar; stats, key/value lists, forms and split panes stack; drawers become full-screen sheets; the log terminal toolbar wraps and log lines stack time, level and module above the message. Long unbroken model ids, URLs and CJK titles wrap or are shortened with an ellipsis instead of being cut off or widening the page; a long model id moves below its provider name.
+
+### Testing
+
+- `pnpm run test:ui-e2e` also runs at 390×844 (mobile emulation): it opens and closes the navigation drawer in every way, reaches all seven sections through it, opens the log terminal, and fails on hidden tab scrollbars and on any text or control clipped by its container. The fixture adds a 120-character model id, a CJK chat title without spaces and a long URL. Set `UI_E2E_SCREENSHOTS=<dir>` to save a screenshot of every checked screen.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.5.7] - 2026-12-09
 
 ### Fixed

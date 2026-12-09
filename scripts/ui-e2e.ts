@@ -6,7 +6,7 @@ import { chromium, type Page } from "playwright";
 import { ZH as zh } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LONG_MODEL, MEMBER_ID, MEMORY_FACT, MODEL_IDS,
-  OWNER_NAMES, PASSWORD, SECRET_NAME, SKILL_NAME, TASK_SUMMARY, TASK_TITLE, USERNAME,
+  OWNER_NAMES, PASSWORD, SECRET_NAME, SKILL_NAME, TASK_SUMMARY, TASK_TITLE, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
 import { measureLayout } from "./ui-e2e-geometry";
@@ -67,7 +67,14 @@ async function login(page: Page): Promise<string> {
   return session.csrfToken;
 }
 
-async function verifyViewport(page: Page, width: number, browserErrors: string[]) {
+/** Optional directory for a screenshot of every checked screen (manual review only). */
+const SHOTS = process.env.UI_E2E_SCREENSHOTS;
+
+/** Same breakpoint as the console's stylesheet: at or below it the sidebar is a slide-over drawer. */
+const NARROW = 860;
+
+async function verifyViewport(page: Page, width: number, height: number, browserErrors: string[]) {
+  const narrow = width <= NARROW;
   const main = page.locator("main.main");
   const heading = (name: string) => main.getByRole("heading", { name, exact: true });
   const visibleText = (value: string) => main.getByText(value, { exact: true });
@@ -76,6 +83,7 @@ async function verifyViewport(page: Page, width: number, browserErrors: string[]
   const violations: string[] = [];
   async function check(label: string, minimumTables = 0) {
     const layout = await page.evaluate(measureLayout);
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, width + "x" + height + "-" + String(tallies.screens).padStart(2, "0") + "-" + label.replace(/[^\p{L}\p{N}]+/gu, "_") + ".png") });
     assert.ok(layout.tables >= minimumTables, label + " rendered too few tables: " + layout.tables);
     tallies.screens++;
     tallies.tables += layout.tables;
@@ -83,13 +91,70 @@ async function verifyViewport(page: Page, width: number, browserErrors: string[]
     violations.push(...layout.errors.map((problem) => label + ": " + problem));
     violations.push(...browserErrors.splice(0).map((problem) => label + ": " + problem));
   }
-  const visit = (label: string) => page.locator(".nav").getByRole("link", { name: label, exact: true }).click();
-  const tab = (group: string, label: string | RegExp) => main.getByRole("tablist", { name: group, exact: true })
-    .getByRole("tab", { name: label, exact: typeof label === "string" }).click();
+  const menuButton = page.getByRole("button", { name: zh["app.openMenu"], exact: true });
+  const sidebar = page.locator("aside.sidebar");
+  async function assertMenuClosed(how: string) {
+    await sidebar.waitFor({ state: "hidden" });
+    assert.equal(await menuButton.getAttribute("aria-expanded"), "false", "Menu closes on " + how);
+    assert.equal(await page.locator(".nav-backdrop").count(), 0, "Backdrop removed on " + how);
+  }
+  async function openMenu() {
+    await menuButton.click();
+    await sidebar.waitFor({ state: "visible" });
+    assert.equal(await menuButton.getAttribute("aria-expanded"), "true", "Menu button reports the open drawer");
+  }
+  async function visit(label: string) {
+    if (narrow) await openMenu();
+    await page.locator(".nav").getByRole("link", { name: label, exact: true }).click();
+    await main.getByRole("heading", { level: 1 }).first().waitFor();
+    if (narrow) {
+      await assertMenuClosed("navigation");
+      await page.waitForFunction((name) => document.querySelector(".mobile-title")?.textContent === name, label);
+    }
+  }
+  async function checkTabs(label: string) {
+    const bars = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".main .tabs")]
+      .filter((element) => element.getClientRects().length > 0)
+      .map((element) => {
+        const style = getComputedStyle(element);
+        return element.offsetHeight - element.clientHeight - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);
+      }));
+    for (const bar of bars) if (bar > 0) violations.push(label + ": tab strip shows a " + bar + "px scrollbar");
+  }
+  async function tab(group: string, label: string | RegExp) {
+    await main.getByRole("tablist", { name: group, exact: true }).getByRole("tab", { name: label, exact: typeof label === "string" }).click();
+    await checkTabs(group);
+  }
 
   await heading(zh["dash.title"]).waitFor();
   await tableRows.getByText(LONG_MODEL, { exact: true }).waitFor();
   await check("Dashboard", 1);
+
+  if (narrow) {
+    const bar = page.locator("header.mobile-bar");
+    await bar.waitFor();
+    assert.ok(await sidebar.isHidden(), "Navigation drawer starts closed");
+    const header = await bar.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth, right: element.getBoundingClientRect().right }));
+    assert.ok(header.scroll <= header.client + 1, "Mobile header must not scroll sideways: " + JSON.stringify(header));
+    assert.ok(header.right <= width + 1, "Mobile header fits the viewport");
+    await openMenu();
+    assert.equal(await sidebar.locator(".nav a").count(), 7, "Drawer lists all sections");
+    await sidebar.getByRole("group", { name: zh["lang.label"], exact: true }).waitFor();
+    await sidebar.getByRole("group", { name: zh["theme.label"], exact: true }).waitFor();
+    const drawer = await sidebar.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth, right: element.getBoundingClientRect().right }));
+    assert.ok(drawer.scroll <= drawer.client + 1 && drawer.right <= width, "Navigation drawer must not overflow: " + JSON.stringify(drawer));
+    await check("Navigation drawer", 1);
+    await page.keyboard.press("Escape");
+    await assertMenuClosed("Escape");
+    await openMenu();
+    await page.locator(".nav-backdrop").click({ position: { x: width - 12, y: height / 2 } });
+    await assertMenuClosed("backdrop click");
+    await openMenu();
+    await sidebar.getByRole("button", { name: zh["app.closeMenu"], exact: true }).click();
+    await assertMenuClosed("close button");
+  } else {
+    assert.ok(await page.locator("header.mobile-bar").isHidden(), "Wide layout has no mobile top bar");
+  }
 
   await visit(zh["nav.channels"]);
   for (const name of [...CHANNEL_NAMES, ...OWNER_NAMES]) await visibleText(name).waitFor();
@@ -110,6 +175,8 @@ async function verifyViewport(page: Page, width: number, browserErrors: string[]
     await card.locator("table").getByText(id, { exact: true }).waitFor();
   }
   await usage.getByText(LONG_MODEL, { exact: true }).waitFor();
+  await usage.getByText(UNBROKEN_MODEL, { exact: true }).waitFor();
+  await slots.getByText(UNBROKEN_MODEL, { exact: true }).waitFor();
   await check("Models slots, catalogs, fallback and usage", 4);
   await slots.getByRole("row").filter({ hasText: "日常对话与工具调用" }).getByRole("button", { name: zh["slots.change"], exact: true }).click();
   const slotDrawer = page.getByRole("dialog", { name: /^分配模型/ });
@@ -127,6 +194,8 @@ async function verifyViewport(page: Page, width: number, browserErrors: string[]
   const group = main.locator(".rail-list").getByRole("button", { name: new RegExp(GROUP_TITLE) });
   await group.waitFor();
   await visibleText(MEMORY_FACT).waitFor();
+  await visibleText(URL_FACT).waitFor();
+  await main.locator(".rail-list").getByRole("button", { name: new RegExp(UNBROKEN_TITLE) }).waitFor();
   await check("Agent / Global memory");
   await main.getByRole("button", { name: zh["kb.markdown"], exact: true }).click();
   const files = main.locator(".kb-files");
@@ -204,11 +273,19 @@ async function verifyViewport(page: Page, width: number, browserErrors: string[]
   await visibleText("已收到。").waitFor();
   await check("System / Playground");
 
+  const terminal = page.locator("section.terminal");
+  await terminal.locator(".term-toggle").click();
+  await terminal.locator(".term-line").first().waitFor();
+  await check("Log terminal");
+  await terminal.locator(".term-toggle").click();
+  await terminal.locator(".term-body").waitFor({ state: "detached" });
+
   violations.push(...browserErrors);
-  assert.equal(violations.length, 0, "Browser and layout violations at " + width + "×900:\n" + violations.join("\n"));
-  if (width === 820) assert.ok(tallies.scrollableTables > 0, "Narrow fixture must exercise horizontal table scrolling");
-  console.log(width + "×900: 7 routes, " + tallies.screens + " screen checks, " + tallies.tables + " table checks, "
-    + tallies.scrollableTables + " horizontally scrollable table checks, 0 browser or layout errors");
+  const size = width + "×" + height;
+  assert.equal(violations.length, 0, "Browser and layout violations at " + size + ":\n" + [...new Set(violations)].join("\n"));
+  if (narrow) assert.ok(tallies.scrollableTables > 0, "Narrow fixture must exercise horizontal table scrolling");
+  console.log(size + ": 7 routes" + (narrow ? " via the navigation drawer" : "") + ", " + tallies.screens + " screen checks, "
+    + tallies.tables + " table checks, " + tallies.scrollableTables + " horizontally scrollable table checks, 0 browser or layout errors");
 }
 
 const dataDir = mkdtempSync(join(tmpdir(), "tgseek-ui-e2e-"));
@@ -220,9 +297,10 @@ try {
     const browser = await chromium.launch();
     try {
       console.log("Chromium " + browser.version());
-      for (const width of [1440, 820]) {
+      for (const { width, height } of [{ width: 1440, height: 900 }, { width: 820, height: 900 }, { width: 390, height: 844 }]) {
         const context = await browser.newContext({
-          baseURL: app.baseURL, viewport: { width, height: 900 }, locale: "zh-CN", reducedMotion: "reduce",
+          baseURL: app.baseURL, viewport: { width, height }, locale: "zh-CN", reducedMotion: "reduce",
+          ...(width < 500 && { isMobile: true, hasTouch: true, deviceScaleFactor: 3 }),
         });
         try {
           const page = await context.newPage();
@@ -232,7 +310,7 @@ try {
           page.on("pageerror", (error) => errors.push("pageerror: " + error.message));
           const csrfToken = await login(page);
           if (width === 1440) await seedBackgroundTask(context.request, csrfToken);
-          await verifyViewport(page, width, errors);
+          await verifyViewport(page, width, height, errors);
         } finally {
           await context.close();
         }

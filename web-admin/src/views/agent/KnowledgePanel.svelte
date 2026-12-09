@@ -138,7 +138,7 @@
   .kb-editor .input, .kb-editor .textarea { width: 100%; }
   .kb-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   @media (max-width: 1000px) {
-    .kb-layout { grid-template-columns: 1fr; }
+    .kb-layout { grid-template-columns: minmax(0, 1fr); }
     .kb-files { max-height: 14rem; }
   }
 </style>

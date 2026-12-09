@@ -8,7 +8,7 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 
 ## 0. Prerequisites
 
-- For browser layout regression checks, run `pnpm run test:ui-e2e` with Playwright Chromium installed. The suite signs in to a local test instance and verifies that long model descriptions stay inside their cells and wide tables scroll within their cards at 820×900.
+- For browser layout regression checks, run `pnpm run test:ui-e2e` with Playwright Chromium installed. The suite signs in to a local test instance and verifies at 1440×900, 820×900 and 390×844 that long model descriptions and unbroken ids, URLs and CJK titles stay inside their boxes, wide tables scroll within their cards, and the mobile navigation drawer opens and closes.
 - A host with Docker Compose v2, an empty `./data` owned by `10001:10001`, and an SSH tunnel or TLS reverse proxy to `127.0.0.1:8787`.
 - An authenticator app (any RFC 6238 TOTP app).
 - A model provider key (any preset, or OpenCode Go).

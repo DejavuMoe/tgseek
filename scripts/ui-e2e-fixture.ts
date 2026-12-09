@@ -21,9 +21,14 @@ export const CHANNEL_NAMES = ["浏览器验证频道 Alpha", "浏览器验证频
 export const OWNER_NAMES = ["负责人 Alpha", "负责人 Beta"] as const;
 export const GROUP_TITLE = "浏览器验证群组 Alpha " + "很长的群组名称".repeat(14);
 export const LONG_MODEL = "deepseek-v4.1-flash-instruct-" + "multilingual-reasoning-".repeat(6) + "preview";
-export const MODEL_IDS = ["deepseek-v4.1-flash", LONG_MODEL, "whisper-large-v3", "deepseek-v4-pro", "multilingual-embedding-v3"] as const;
+/** Extreme text without any break opportunity: a 120-character model id, a CJK title without spaces and a long URL. */
+export const UNBROKEN_MODEL = "deepseek" + "0123456789abcdef".repeat(7);
+export const UNBROKEN_TITLE = "无空格超长中文群组标题用于验证移动端换行与溢出".repeat(5);
+export const UNBROKEN_URL = "https://example.invalid/" + "reports/" + "a1b2c3d4e5f6a7b8c9d0".repeat(5) + "?token=" + "f".repeat(24);
+export const MODEL_IDS = ["deepseek-v4.1-flash", LONG_MODEL, "whisper-large-v3", "deepseek-v4-pro", "multilingual-embedding-v3", UNBROKEN_MODEL] as const;
 export const SKILL_NAME = "浏览器验证技能";
 export const MEMORY_FACT = "浏览器验证记忆 — Store operating notes before the next review.";
+export const URL_FACT = "运行手册链接：" + UNBROKEN_URL;
 export const SECRET_NAME = "browser-fixture-api-key";
 export const MEMBER_ID = "91008";
 export const KB_PATHS = [
@@ -60,11 +65,11 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     }
     const assignments = {
       chat: MODEL_IDS[0], guard: LONG_MODEL, digest: MODEL_IDS[3], planner: LONG_MODEL,
-      stt: MODEL_IDS[2], tts: MODEL_IDS[3], image: MODEL_IDS[3], embedding: MODEL_IDS[4],
+      stt: MODEL_IDS[2], tts: MODEL_IDS[3], image: UNBROKEN_MODEL, embedding: MODEL_IDS[4],
     };
     for (const slot of MODEL_SLOTS) {
       const modelId = assignments[slot];
-      const providerId = modelId === MODEL_IDS[3] || modelId === MODEL_IDS[4] ? "deepseek" : "opencode-go";
+      const providerId = MODEL_IDS.indexOf(modelId) < 3 ? "opencode-go" : "deepseek";
       repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
     }
     repos.settings.set("llm_fallback", JSON.stringify({ mode: "manual", providerId: "deepseek", modelId: MODEL_IDS[3] }));
@@ -77,7 +82,7 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       });
     }
     const group = repos.settings.ensureChat({ instanceId: "alpha", platform: "e2e", chatId: "7001", chatType: "group", title: GROUP_TITLE });
-    const other = repos.settings.ensureChat({ instanceId: "beta", platform: "e2e", chatId: "7002", chatType: "group", title: "浏览器验证群组 Beta" });
+    const other = repos.settings.ensureChat({ instanceId: "beta", platform: "e2e", chatId: "7002", chatType: "group", title: UNBROKEN_TITLE });
     repos.acl.upsertUser({ platform: "e2e", userId: MEMBER_ID, displayName: "浏览器验证成员", isBot: false, lastSeenScope: group.scopeKey });
     repos.acl.setRule("global", "user", "alpha:" + MEMBER_ID, ["chat"], OWNER_ID);
     repos.acl.setRule(other.scopeKey, "role", "everyone", ["chat"], OWNER_ID);
@@ -101,7 +106,7 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     for (const name of [SECRET_NAME, "browser-fixture-webhook"]) {
       vault.set({
         name, kind: "api_key", value: "synthetic-" + name,
-        allowedConsumers: ["channel:alpha", "channel:beta"], description: "浏览器验证凭据 — " + "operator instructions ".repeat(20),
+        allowedConsumers: ["channel:alpha", "channel:beta"], description: "浏览器验证凭据 — " + "operator instructions ".repeat(20) + UNBROKEN_URL,
       });
     }
     repos.skills.upsert({
@@ -110,6 +115,7 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     });
     for (const scopeKey of ["global", group.scopeKey]) {
       repos.memories.save({ scopeKey, targetUserId: null, fact: MEMORY_FACT, createdBy: OWNER_ID });
+      repos.memories.save({ scopeKey, targetUserId: null, fact: URL_FACT, createdBy: OWNER_ID });
     }
     repos.summaries.upsert({ scopeKey: group.scopeKey, summary: "浏览器验证摘要", lastMsgId: "1", msgCount: 1 });
     const kb = new KnowledgeBase(dataDir);
