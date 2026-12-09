@@ -21,6 +21,7 @@ import type { JobControl } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
 import { isValidRawId, type Capability, type Scope, type ScopeType } from "../scope";
 import type { PrivacyGuard } from "../privacy";
+import type { RuntimeSettings } from "../settings";
 import type { WebFetcher } from "../web/fetch";
 
 /** Long-lived dependencies shared by every tool invocation. */
@@ -56,6 +57,7 @@ export interface ToolServices {
   /** Persistent goals and follow-ups (`goal_manage`, `schedule_followup`); absent disables both tools. */
   goals?: GoalEngine;
   multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage">;
+  runtimeSettings?: Pick<RuntimeSettings, "values" | "update">;
   timeZone: string;
 }
 

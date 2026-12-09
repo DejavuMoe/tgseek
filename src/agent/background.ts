@@ -8,6 +8,7 @@ import type { Logger } from "../logger";
 import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
 import type { Capability } from "../scope";
+import { BG_MAX_ITERATIONS_DEFAULT } from "../settings";
 import type { ToolExecutor } from "../tools/executor";
 import { ToolError, type ToolContext } from "../tools/types";
 import { TaskTracker } from "../util/tasks";
@@ -41,6 +42,10 @@ interface BackgroundTaskDeps {
   executor: Pick<ToolExecutor, "runner">;
   privacy: Pick<PrivacyGuard, "hideServerDetails">;
   log: Logger;
+  /** Runtime background tool-iteration cap (defaults to `BG_MAX_ITERATIONS_DEFAULT`). */
+  maxIterations?: () => number;
+  /** Live runtime snapshot injected into the background worker's system prompt. */
+  snapshot?: (ctx: ToolContext) => string | null;
 }
 
 export class BackgroundTaskManager {
@@ -162,12 +167,14 @@ export class BackgroundTaskManager {
     try {
       const runner = this.deps.executor.runner(ctx);
       const persona = personaFor(ctx.services.repos.settings, task.scopeKey);
+      const runtimeSnap = this.deps.snapshot?.(ctx);
       const result = await runAgentLoop(this.deps.llm, {
         slot: "chat",
         sessionKey: task.id,
+        maxIterations: this.deps.maxIterations?.() ?? BG_MAX_ITERATIONS_DEFAULT,
         messages: [
-          { role: "system", content: [persona, FORMAT_RULES, SECURITY_RULES, ACTION_TRUTHFULNESS_RULE,
-            "你在执行一项独立后台任务。完成后用 Markdown 总结实际结果和未完成的部分。回复将发送到发起任务的会话。"].join("\n\n") },
+          { role: "system", content: [persona, runtimeSnap, FORMAT_RULES, SECURITY_RULES, ACTION_TRUTHFULNESS_RULE,
+            "你在执行一项独立后台任务。完成后用 Markdown 总结实际结果和未完成的部分。回复将发送到发起任务的会话。"].filter(Boolean).join("\n\n") },
           { role: "user", content: this.scrub(task.prompt) },
         ],
         signal,

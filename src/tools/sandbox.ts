@@ -36,7 +36,7 @@ export function createSandboxTools(runner: SandboxRunner) {
     defineTool({
       name: "sandbox_exec",
       description:
-        "在当前调用者的隔离工作区运行 shell 命令，返回退出码和经过打码的 stdout、stderr。cwd 默认为工作区根目录。运行 Bun 请用 exec bun。主人启用外部挂载后可使用 @workspace/ 相对路径。成员网络访问默认禁用。",
+        "在当前调用者的隔离工作区运行 shell 命令，返回退出码和经过打码的 stdout、stderr。cwd 默认为工作区根目录。运行 Bun 请用 exec bun。主人沙盒默认允许直连联网，启用外部挂载后可使用 @workspace/ 相对路径；仅非主人成员默认禁用网络。",
       schema: z.object({
         command: z.string().min(1).max(8000),
         cwd: relPath.optional().describe("相对于工作区的工作目录，默认工作区根目录"),

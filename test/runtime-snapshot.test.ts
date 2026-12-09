@@ -1,0 +1,166 @@
+import { describe, expect, test } from "bun:test";
+import { buildChatPrompt } from "../src/agent/conversation";
+import { buildRuntimeSnapshot } from "../src/agent/runtime-snapshot";
+import { openDatabase } from "../src/db/client";
+import { migrate } from "../src/db/migrations";
+import { createRepos } from "../src/db/repo";
+import { MAX_TOOL_ITERATIONS, runAgentLoop } from "../src/llm/agent-loop";
+import type { LlmClient, LlmMessage } from "../src/llm/types";
+import { AUTO_EXTRACT_PROMPT } from "../src/memory/auto-extract";
+import { DEFAULT_RUNTIME_SETTINGS, RuntimeSettings } from "../src/settings";
+import { sysRuntimeConfig } from "../src/tools/system";
+import { BOT, GROUP_SCOPE, OWNER_ID, silentLog } from "./helpers";
+import { scopeFromKey } from "../src/scope";
+
+describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets", () => {
+  test("buildRuntimeSnapshot states exact owner vs member sandbox network and precedence", () => {
+    const ownerSnap = buildRuntimeSnapshot({
+      callerIsOwner: true,
+      sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 600, mountEnabled: true },
+      chatMaxIterations: 15,
+      bgMaxIterations: 50,
+      canSpawnBackground: true,
+      multimodalSlots: ["stt", "image"],
+      vaultConfigured: true,
+      playbookCount: 4,
+      activePlugins: 7,
+      webAdminEnabled: true,
+      activeGoals: [{ id: "g1", title: "DMIT 补货监控" }],
+      runningTasks: [{ id: "bg_1", title: "接口调研" }],
+      kbPaths: ["global/LESSONS.md", "scope/notes.md"],
+    });
+    expect(ownerSnap).toContain("实时运行状态（最高优先级事实）");
+    expect(ownerSnap).toContain("主人沙盒默认允许直连联网");
+    expect(ownerSnap).toContain("前台最多 15 轮 / 后台子代理最多 50 轮");
+    expect(ownerSnap).toContain("DMIT 补货监控");
+    expect(ownerSnap).toContain("global/LESSONS.md");
+    expect(ownerSnap).toContain("stt、image");
+
+    const memberSnap = buildRuntimeSnapshot({
+      callerIsOwner: false,
+      sandbox: { available: true, isOwner: false, networkAllowed: false, timeoutMaxSec: 20, mountEnabled: false },
+      chatMaxIterations: 15,
+      bgMaxIterations: 50,
+      canSpawnBackground: false,
+      multimodalSlots: [],
+      vaultConfigured: true,
+    });
+    expect(memberSnap).toContain("成员网络：默认禁用");
+    expect(memberSnap).not.toContain("密钥保险箱");
+  });
+
+  test("buildChatPrompt injects runtimeSnapshot in group chats (not only owner DM)", () => {
+    const scope = scopeFromKey(GROUP_SCOPE)!;
+    const msgs = buildChatPrompt({
+      persona: "TestBot",
+      now: Date.now(),
+      timeZone: "UTC",
+      scope,
+      chatTitle: "Ops",
+      me: BOT,
+      caller: { id: OWNER_ID, name: "Owner", isOwner: true, isAdmin: true },
+      caps: new Set(["chat", "mod", "task", "system", "code"]),
+      wake: "mention",
+      isOwnerDm: false,
+      memories: [],
+      history: [],
+      trigger: {
+        scopeKey: GROUP_SCOPE,
+        messageId: "m1",
+        senderId: OWNER_ID,
+        senderName: "Owner",
+        replyToId: null,
+        kind: "text",
+        content: "hi",
+        createdAt: Date.now(),
+      },
+      annotations: [],
+      runtimeSnapshot: buildRuntimeSnapshot({
+        callerIsOwner: true,
+        sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 600, mountEnabled: false },
+        chatMaxIterations: 20,
+        bgMaxIterations: 60,
+      }),
+    });
+    const combined = msgs.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
+    expect(combined).toContain("主人沙盒默认允许直连联网");
+    expect(combined).toContain("前台最多 20 轮 / 后台子代理最多 60 轮");
+  });
+
+  test("runAgentLoop defaults to 15 rounds and injects softHandoffHint before the final round", async () => {
+    expect(MAX_TOOL_ITERATIONS).toBe(15);
+    expect(DEFAULT_RUNTIME_SETTINGS.chatMaxIterations).toBe(15);
+    expect(DEFAULT_RUNTIME_SETTINGS.bgMaxIterations).toBe(50);
+
+    const seenMessages: LlmMessage[][] = [];
+    let call = 0;
+    const llm: LlmClient = {
+      async generate(params) {
+        call++;
+        seenMessages.push([...params.messages]);
+        if (call <= 2) {
+          return {
+            text: "",
+            toolCalls: [{ id: `tc_${call}`, name: "ping", argumentsJson: "{}" }],
+            finishReason: "tool_calls",
+            latencyMs: 1,
+          };
+        }
+        return { text: "handed off", toolCalls: [], finishReason: "stop", latencyMs: 1 };
+      },
+    };
+
+    const res = await runAgentLoop(llm, {
+      slot: "chat",
+      sessionKey: "s1",
+      maxIterations: 3,
+      softHandoffHint: "LAST_ROUND_HANDOFF",
+      messages: [{ role: "user", content: "research" }],
+      tools: {
+        definitions: () => [{ name: "ping", description: "ping", parameters: { type: "object", properties: {} } }],
+        run: async () => ({ content: "pong", isError: false }),
+      },
+    });
+    expect(res.text).toBe("handed off");
+    expect(res.hitIterationLimit).toBe(false);
+    // Round 0 and 1 should not have hint; round 2 (final round) must have softHandoffHint
+    expect(seenMessages[0]!.some((m) => m.content === "LAST_ROUND_HANDOFF")).toBe(false);
+    expect(seenMessages[1]!.some((m) => m.content === "LAST_ROUND_HANDOFF")).toBe(false);
+    expect(seenMessages[2]!.some((m) => m.content === "LAST_ROUND_HANDOFF")).toBe(true);
+  });
+
+  test("sys_runtime_config reads and updates chatMaxIterations and bgMaxIterations", async () => {
+    const db = openDatabase(":memory:");
+    migrate(db);
+    try {
+      const repos = createRepos(db);
+      const runtimeSettings = new RuntimeSettings(repos.settings);
+      const ctx = {
+        caller: { id: OWNER_ID, displayName: "Owner", caps: new Set(["system" as const]), isOwner: true },
+        scope: scopeFromKey(GROUP_SCOPE)!,
+        chatTitle: "Ops",
+        isOwnerDm: false,
+        services: { runtimeSettings } as any,
+        log: silentLog,
+      };
+      const initial = await sysRuntimeConfig.execute({}, ctx) as any;
+      expect(initial.updated).toBe(false);
+      expect(initial.chatMaxIterations).toBe(15);
+      expect(initial.bgMaxIterations).toBe(50);
+
+      const updated = await sysRuntimeConfig.execute({ chatMaxIterations: 30, bgMaxIterations: 80 }, ctx) as any;
+      expect(updated.updated).toBe(true);
+      expect(updated.chatMaxIterations).toBe(30);
+      expect(updated.bgMaxIterations).toBe(80);
+      expect(runtimeSettings.values.chatMaxIterations).toBe(30);
+      expect(runtimeSettings.values.bgMaxIterations).toBe(80);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("AUTO_EXTRACT_PROMPT forbids persisting transient system capabilities/limits", () => {
+    expect(AUTO_EXTRACT_PROMPT).toContain("沙盒能否联网");
+    expect(AUTO_EXTRACT_PROMPT).toContain("轮次上限");
+  });
+});

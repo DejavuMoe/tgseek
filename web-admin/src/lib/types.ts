@@ -131,6 +131,9 @@ export interface RuntimeSettingsValues {
   learningMode: LearningMode;
   autoExtractEnabled: boolean;
   reflectionEnabled: boolean;
+  /** Foreground and background tool-calling round caps. */
+  chatMaxIterations: number;
+  bgMaxIterations: number;
 }
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
 export type LearningMode = "auto" | "confirm";

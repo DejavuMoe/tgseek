@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Unified live runtime snapshot (`buildRuntimeSnapshot`).** Foreground chat (both DM and groups), background sub-agents (`BackgroundTaskManager`), and persistent goal wakeups (`GoalEngine`) now share one code-computed runtime snapshot declaring live sandbox status (exact owner direct-network vs member offline/allowed state, timeout ceiling, `/workspace` mount), tool-iteration budgets, configured multimodal slots, active plugins/playbooks, current-scope active goals and running background tasks, and top-level Knowledge Base paths, with explicit precedence above long-term memory and rolling summaries.
+- **Configurable foreground & background tool-iteration budgets + soft handoff.** Added runtime settings `chatMaxIterations` (default raised from `5` to `15`, range `1–50`, presets `8`/`15`/`30`/`50`) and `bgMaxIterations` (default `50`, range `5–100`, presets `30`/`50`/`80`/`100`), hot-configurable in **System & Security → General** and via the new owner-only `sys_runtime_config` chat tool (DM & groups). Background tasks now honor `bgMaxIterations`, and foreground turns inject a soft handoff hint before their final round so unfinished multi-step work can continue via `spawn_background_task`.
+
+### Changed
+
+- **Memory hygiene & tool description alignment.** `AutoExtractService` and `memory_save` now explicitly forbid persisting transient system capabilities/limits into long-term memories; `sandbox_exec`'s description now clearly distinguishes owner direct network access from member default-offline isolation.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.5.3] - 2026-12-09
 
 ### Added

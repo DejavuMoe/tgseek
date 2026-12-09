@@ -5,6 +5,14 @@ import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
 import { loadPersona, MAX_PERSONA_LAYER_CHARS, PERSONA_LAYERS, resetPersona, savePersona } from "../llm/persona";
 import { registerSecret } from "../logger";
+import {
+  BG_MAX_ITERATIONS_DEFAULT,
+  BG_MAX_ITERATIONS_MAX,
+  BG_MAX_ITERATIONS_MIN,
+  CHAT_MAX_ITERATIONS_DEFAULT,
+  CHAT_MAX_ITERATIONS_MAX,
+  CHAT_MAX_ITERATIONS_MIN,
+} from "../settings";
 import { formatLocal } from "../util/time";
 import { resolveChat, scopeOfChat } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
@@ -401,6 +409,39 @@ export const sysInspectChats = defineTool({
   },
 });
 
+export const sysRuntimeConfig = defineTool({
+  name: "sys_runtime_config",
+  description:
+    "查看或修改运行时工具调用轮次上限（chatMaxIterations 前台对话轮次 1–50、bgMaxIterations 后台子代理轮次 5–100）。不传参数时返回当前值与推荐档位；传参数时立即生效。仅主人可用（私聊与群聊均可）。",
+  schema: z.object({
+    chatMaxIterations: z.number().int().min(CHAT_MAX_ITERATIONS_MIN).max(CHAT_MAX_ITERATIONS_MAX).optional()
+      .describe("前台对话每轮最多工具调用轮次（1–50，推荐 15，深度调研可设 30–50）"),
+    bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).optional()
+      .describe("后台子代理（spawn_background_task）最多工具调用轮次（5–100，推荐 50）"),
+  }),
+  anyOf: ["system"],
+  scopes: ["dm", "chat"],
+  phase: 1,
+  async execute(args, ctx) {
+    const rt = ctx.services.runtimeSettings;
+    if (!rt) throw new ToolError("当前运行环境不支持动态修改运行配置。");
+    const patch: Record<string, number> = {};
+    if (args.chatMaxIterations !== undefined) patch.chatMaxIterations = args.chatMaxIterations;
+    if (args.bgMaxIterations !== undefined) patch.bgMaxIterations = args.bgMaxIterations;
+    const values = Object.keys(patch).length > 0 ? rt.update(patch) : rt.values;
+    return {
+      updated: Object.keys(patch).length > 0,
+      chatMaxIterations: values.chatMaxIterations,
+      bgMaxIterations: values.bgMaxIterations,
+      recommended: {
+        chatMaxIterations: { default: CHAT_MAX_ITERATIONS_DEFAULT, presets: [8, 15, 30, 50] },
+        bgMaxIterations: { default: BG_MAX_ITERATIONS_DEFAULT, presets: [30, 50, 80, 100] },
+      },
+      sandboxMode: values.sandboxMode,
+    };
+  },
+});
+
 export const SYSTEM_TOOLS = [
   sysStatus,
   sysProviderList,
@@ -411,4 +452,5 @@ export const SYSTEM_TOOLS = [
   sysFallbackManage,
   sysPersonaUpdate,
   sysInspectChats,
+  sysRuntimeConfig,
 ];
