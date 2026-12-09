@@ -67,8 +67,14 @@ export class ChatSummariesRepo {
     return toSummary(row);
   }
 
-  /** Most recently updated first. */
-  list(limit = 50): ChatSummary[] {
+  /** Most recently updated first; `scopeKey` keeps only the threads of one conversation. */
+  list(limit = 50, scopeKey?: string): ChatSummary[] {
+    if (scopeKey !== undefined) {
+      return this.db
+        .query<SummaryRow, [string, number]>("SELECT * FROM chat_summaries WHERE scope_key = ? ORDER BY updated_at DESC LIMIT ?")
+        .all(scopeKey, limit)
+        .map(toSummary);
+    }
     return this.db
       .query<SummaryRow, [number]>("SELECT * FROM chat_summaries ORDER BY updated_at DESC LIMIT ?")
       .all(limit)

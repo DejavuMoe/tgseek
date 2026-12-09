@@ -8,6 +8,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { BackgroundTask, BackgroundTaskStatus, Chat } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { whileVisible } from "./poll";
 
   const TONE: Record<BackgroundTaskStatus, "ok" | "neutral" | "warn" | "danger" | "accent"> = {
     queued: "neutral", running: "accent", done: "ok", failed: "danger", cancelled: "warn",
@@ -44,12 +45,13 @@
   }
   load();
 
-  // Poll while something is queued or running; the clock ticks every second for the elapsed column.
+  // Poll only while something is queued or running and the page is visible; the clock ticks every second
+  // for the elapsed column. Both stop once the last task finishes.
   $effect(() => {
     if (liveCount === 0) return;
-    const poll = setInterval(load, REFRESH_MS);
-    const tick = setInterval(() => (now = Date.now()), 1000);
-    return () => { clearInterval(poll); clearInterval(tick); };
+    const stopPoll = whileVisible(() => void load(), REFRESH_MS);
+    const stopTick = whileVisible(() => (now = Date.now()), 1000);
+    return () => { stopPoll(); stopTick(); };
   });
 
   const chatTitle = (scopeKey: string) => chats.find((c) => c.scopeKey === scopeKey)?.title || scopeKey;
@@ -80,13 +82,13 @@
   }
 </script>
 
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{#if error}<Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice>{/if}
 
 <div class="tab-panel">
   <div class="tab-toolbar">
     <span class="fg-3">{t("bg.hint")}</span>
     {#if liveCount}<Badge tone="accent" dot>{t("bg.live", { n: liveCount })}</Badge>{/if}
-    <button class="btn ghost sm" type="button" onclick={load}>{t("common.refresh")}</button>
+    <button class="btn ghost sm" type="button" onclick={() => void load()}>{t("common.refresh")}</button>
   </div>
   {#if !loaded}
     <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
@@ -124,7 +126,7 @@
                 <div class="row-actions">
                   <button class="btn ghost" type="button" title={t("bg.detailsTip")} onclick={() => (detailId = task.id)}>{t("bg.details")}</button>
                   {#if live(task)}
-                    <button class="btn ghost danger" type="button" disabled={cancelling[task.id]} onclick={() => cancel(task)}>{t("bg.cancel")}</button>
+                    <button class="btn ghost danger" type="button" disabled={cancelling[task.id]} onclick={() => cancel(task)}>{cancelling[task.id] ? t("bg.stopping") : t("bg.cancel")}</button>
                   {/if}
                 </div>
               </td>

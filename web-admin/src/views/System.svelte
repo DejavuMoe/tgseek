@@ -2,7 +2,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Tabs from "../components/Tabs.svelte";
   import { t } from "../lib/i18n.svelte";
-  import { navigate, route } from "../lib/ui.svelte";
+  import { navigateSafely, route } from "../lib/ui.svelte";
   import AccountTab from "./system/AccountTab.svelte";
   import GeneralTab from "./system/GeneralTab.svelte";
   import NetworkTab from "./system/NetworkTab.svelte";
@@ -15,7 +15,8 @@
 </script>
 
 <PageHeader title={t("sys.title")} description={t("sys.desc")} />
-<Tabs label={t("sys.tabs")} value={tab} onchange={(next) => navigate("system", next)}
+<!-- Each tab unmounts when another opens: unsaved edits on the current one are confirmed first. -->
+<Tabs label={t("sys.tabs")} value={tab} onchange={(next) => void navigateSafely("system", next)}
   options={[
     { value: "general", label: t("sys.tab.general") }, { value: "account", label: t("sys.tab.account") }, { value: "vault", label: t("sys.tab.vault") },
     { value: "network", label: t("sys.tab.network") }, { value: "playground", label: t("sys.tab.playground") },

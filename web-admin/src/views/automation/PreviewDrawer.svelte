@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Icon from "../../components/Icon.svelte";
@@ -13,20 +14,27 @@
   let result = $state<Preview | null>(null);
   let error = $state("");
   let busy = $state(false);
+  /** The trial run in flight; closing the drawer aborts it, and the service stops collecting. */
+  let controller: AbortController | null = null;
 
   async function run() {
+    controller?.abort();
+    const own = new AbortController();
+    controller = own;
     busy = true;
     error = "";
     try {
-      result = await api<Preview>("jobs/" + enc(job.id) + "/run", "POST", { dryRun: true });
+      result = await api<Preview>("jobs/" + enc(job.id) + "/run", "POST", { dryRun: true }, own.signal);
     } catch (err) {
-      // 409: the plugin providing this template was switched off.
+      if (own.signal.aborted) return;
+      // 409 on a trial run: the plugin providing this template was switched off.
       error = err instanceof ApiError && err.status === 409 ? errorText(err) + " " + t("prev.blockedHint") : errorText(err);
     } finally {
-      busy = false;
+      if (controller === own) busy = false;
     }
   }
   run();
+  onDestroy(() => controller?.abort());
 
   const TONE: Record<string, "ok" | "danger" | "neutral"> = { success: "ok", failed: "danger", skipped: "neutral" };
   const label = (status: string) => (status === "success" ? t("prev.status.success") : status === "failed" ? t("prev.status.failed") : status === "skipped" ? t("prev.status.skipped") : status);

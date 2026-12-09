@@ -1,5 +1,5 @@
 import { t } from "../../lib/i18n.svelte";
-import type { MarketplaceItem, PermissionDomain, PluginRisk, PluginSource, PluginState } from "../../lib/types";
+import type { MarketplaceItem, PermissionDomain, PluginAction, PluginRisk, PluginSource, PluginState } from "../../lib/types";
 
 export type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
 
@@ -16,6 +16,16 @@ export function sourceMeta(source: PluginSource): { label: string; title: string
   return source === "installed"
     ? { label: t("psrc.installed"), title: t("psrc.installed.tip"), tone: "accent" }
     : { label: t("psrc.compiled"), title: t("psrc.compiled.tip"), tone: "neutral" };
+}
+
+/** Toast after an install, worded for what the server's review said it would do. */
+export function installedToast(action: PluginAction, name: string, v: string): string {
+  switch (action) {
+    case "install": return t("install.doneInstall", { name, v });
+    case "downgrade": return t("install.doneDowngrade", { name, v });
+    case "reinstall": return t("install.doneReinstall", { name, v });
+    default: return t("install.doneUpgrade", { name, v });
+  }
 }
 
 export function kindLabel(kind: MarketplaceItem["kind"]): string {

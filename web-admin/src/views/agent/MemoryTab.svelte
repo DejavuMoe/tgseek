@@ -8,11 +8,12 @@
   import { chatKind, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, Chat, PurgeResult } from "../../lib/types";
-  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { confirmDiscard, toast } from "../../lib/ui.svelte";
   import KnowledgePanel from "./KnowledgePanel.svelte";
   import MemoryPanel from "./MemoryPanel.svelte";
   import OverrideDrawer from "./OverrideDrawer.svelte";
   import PurgeChatDrawer from "./PurgeChatDrawer.svelte";
+  import { chatName } from "./scopes";
   import SummaryPanel from "./SummaryPanel.svelte";
 
   type Tab = "memory" | "summary";
@@ -20,17 +21,18 @@
 
   let chats = $state<Chat[]>([]);
   let acl = $state<AclRule[]>([]);
+  let loaded = $state(false);
   let error = $state("");
   let query = $state("");
   /** `global` or a scope key. */
   let selected = $state("global");
   let tab = $state<Tab>("memory");
   let mode = $state<Mode>("structured");
-  let dirtyNote = $state(false);
   let purging = $state<Chat | null>(null);
   let overriding = $state(false);
   /** Bumped after a purge so the open panels reload what is left. */
   let revision = $state(0);
+  let workspace = $state<HTMLElement>();
 
   async function loadChats() {
     try {
@@ -40,32 +42,36 @@
       error = "";
     } catch (err) {
       error = errorText(err);
+    } finally {
+      loaded = true;
     }
   }
   void loadChats();
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    return q ? chats.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q)) : chats;
+    return q ? chats.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.toLowerCase().includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q)) : chats;
   });
   const chat = $derived(selected === "global" ? null : (chats.find((c) => c.scopeKey === selected) ?? null));
   const chatIcon = (type: string) => (type === "channel" ? "radio" : type === "private" ? "user" : "users");
 
-  async function confirmDiscard() {
-    return !dirtyNote || await confirmAction({ title: t("persona.discardTitle"), confirmLabel: t("persona.discard"), danger: true });
-  }
-
+  // Every switch below asks first when an editor inside (note, summary, drawer) holds unsaved edits.
   async function select(next: string) {
     if (next === selected || !(await confirmDiscard())) return;
-    dirtyNote = false;
     selected = next;
     tab = "memory";
+    // Stacked layout (≤ 860px): the workspace sits below the list, so bring it into view.
+    if (window.matchMedia("(max-width: 860px)").matches) workspace?.scrollIntoView({ block: "start" });
   }
 
   async function switchMode(next: Mode) {
     if (mode === next || !(await confirmDiscard())) return;
-    dirtyNote = false;
     mode = next;
+  }
+
+  async function switchTab(next: Tab) {
+    if (tab === next || !(await confirmDiscard())) return;
+    tab = next;
   }
 
   async function purged(result: PurgeResult) {
@@ -77,79 +83,103 @@
   }
 </script>
 
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{#snippet chatHeader(c: Chat)}
+  <div class="stack grow">
+    <h2 class="truncate">{chatName(c)}</h2>
+    <span class="cell-sub">
+      <Badge>{chatKind(c.chatType)}</Badge>
+      <span class="mono">{c.scopeKey}</span>
+      {#if c.username}<span class="mono">@{c.username}</span>{/if}
+      {#if c.lastMessageAt}<span>{t("mem.lastMsg", { when: relative(c.lastMessageAt) })}</span>{/if}
+    </span>
+  </div>
+{/snippet}
 
-<div class="memory-modes">
-  <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[{ value: "structured", label: t("kb.structured") }, { value: "markdown", label: t("kb.markdown") }]} />
-</div>
-
-<div class="split">
-  <nav class="rail" aria-label={t(mode === "markdown" ? "kb.scope" : "mem.rail")}>
-    <div class="rail-group">
-      <button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t(mode === "markdown" ? "kb.global" : "mem.global")}</button>
-    </div>
-    <div class="rail-group">
-      <div class="rail-heading"><span>{t("mem.rail")}</span><span class="tnum">{chats.length}</span></div>
-      <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("mem.search")} aria-label={t("mem.search")} bind:value={query} /></div>
-    </div>
-    <div class="rail-list">
-      {#each filtered as c (c.scopeKey)}
-        <button class="rail-item" type="button" aria-current={selected === c.scopeKey} onclick={() => select(c.scopeKey)} title={c.title + " · " + c.scopeKey}>
-          <Icon name={chatIcon(c.chatType)} />
-          <span class="truncate grow">{c.title || c.chatId}</span>
-          <span class="meta">{c.isMember ? chatKind(c.chatType) : t("mem.left")}</span>
-        </button>
-      {:else}
-        <p class="rail-note">{query ? t("mem.noMatch") : t("mem.noChats")}</p>
-      {/each}
-    </div>
-  </nav>
-
-  <section class="workspace">
-    {#if mode === "markdown"}
-      <div class="workspace-header"><h2>{chat ? chat.title || chat.chatId : t("kb.global")}</h2></div>
-      <div class="workspace-body">
-        {#key selected}<KnowledgePanel scope={selected} bind:dirty={dirtyNote} />{/key}
+<div class="memory-tab">
+  {#if error}
+    <Notice tone="danger">
+      <div class="notice-row">
+        <span class="grow">{t("common.loadFailedWith", { error })}</span>
+        <button class="btn sm" type="button" onclick={loadChats}>{t("common.retry")}</button>
       </div>
-    {:else if selected === "global"}
-      <div class="workspace-header"><div class="stack"><h2>{t("mem.global")}</h2><span class="cell-sub">{t("mem.globalDesc")}</span></div></div>
-      <div class="workspace-body">{#key "global"}<MemoryPanel scope="global" />{/key}</div>
-    {:else if chat}
-      <div class="workspace-header">
-        <div class="stack grow">
-          <h2 class="truncate">{chat.title || chat.chatId}</h2>
-          <span class="cell-sub">
-            <Badge>{chatKind(chat.chatType)}</Badge>
-            <span class="mono">{chat.scopeKey}</span>
-            {#if chat.username}<span class="mono">@{chat.username}</span>{/if}
-            {#if chat.lastMessageAt}<span>{t("mem.lastMsg", { when: relative(chat.lastMessageAt) })}</span>{/if}
-          </span>
+    </Notice>
+  {/if}
+
+  <div class="split">
+    <nav class="rail" aria-label={t(mode === "markdown" ? "kb.scope" : "mem.rail")}>
+      <div class="rail-group">
+        <div class="rail-switch">
+          <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[{ value: "structured", label: t("kb.structured") }, { value: "markdown", label: t("kb.markdown") }]} />
         </div>
-        <button class="btn sm" type="button" onclick={() => (overriding = true)}><Icon name="bot" size={13} />{t("mem.tab.persona")}</button>
+        <button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t(mode === "markdown" ? "kb.global" : "mem.global")}</button>
       </div>
-      {#if !chat.isMember}
-        <div class="workspace-alert">
-          <Notice tone="warn">
-            <div class="notice-row">
-              <span class="grow"><strong>{t("mem.notMember")}</strong> {t("mem.notMemberBody")}</span>
-              <button class="btn danger-solid" type="button" onclick={() => (purging = chat)}><Icon name="trash" size={14} />{t("mem.purge")}</button>
-            </div>
-          </Notice>
+      <div class="rail-group">
+        <div class="rail-heading"><span>{t("mem.rail")}</span><span class="tnum">{query.trim() ? t("mem.railCount", { shown: filtered.length, total: chats.length }) : chats.length}</span></div>
+        <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("mem.search")} aria-label={t("mem.search")} bind:value={query} /></div>
+      </div>
+      <div class="rail-list">
+        {#each filtered as c (c.scopeKey)}
+          <button class="rail-item" type="button" aria-current={selected === c.scopeKey} onclick={() => select(c.scopeKey)} title={c.scopeKey}>
+            <Icon name={chatIcon(c.chatType)} />
+            <span class="truncate grow">{chatName(c)}</span>
+            <span class="meta">{c.isMember ? chatKind(c.chatType) : t("mem.left")}</span>
+          </button>
+        {:else}
+          {#if !loaded}<p class="rail-note" role="status">{t("common.loading")}</p>
+          {:else if error}<p class="rail-note">{t("mem.chatsUnavailable")}</p>
+          {:else}<p class="rail-note">{query.trim() ? t("mem.noMatch") : t("mem.noChats")}</p>{/if}
+        {/each}
+      </div>
+    </nav>
+
+    <section class="workspace" bind:this={workspace}>
+      {#if mode === "markdown"}
+        <div class="workspace-header">
+          {#if chat}{@render chatHeader(chat)}{:else}<h2>{t("kb.global")}</h2>{/if}
+        </div>
+        <div class="workspace-body">
+          {#key selected}<KnowledgePanel scope={selected} />{/key}
+        </div>
+      {:else if selected === "global"}
+        <div class="workspace-header"><div class="stack"><h2>{t("mem.global")}</h2><span class="cell-sub">{t("mem.globalDesc")}</span></div></div>
+        <div class="workspace-body"><MemoryPanel scope="global" scopeLabel={t("mem.global")} /></div>
+      {:else if chat}
+        <div class="workspace-header">
+          {@render chatHeader(chat)}
+          <button class="btn sm" type="button" onclick={() => (overriding = true)}><Icon name="bot" size={13} />{t("mem.tab.persona")}</button>
+        </div>
+        {#if !chat.isMember}
+          <div class="workspace-alert">
+            <Notice tone="warn">
+              <div class="notice-row">
+                <span class="grow"><strong>{t("mem.notMember")}</strong> {t("mem.notMemberBody")}</span>
+                <button class="btn danger-solid" type="button" onclick={() => (purging = chat)}><Icon name="trash" size={14} />{t("mem.purge")}</button>
+              </div>
+            </Notice>
+          </div>
+        {/if}
+        <Tabs label={t("mem.tabs")} value={tab} onchange={switchTab} options={[{ value: "memory", label: t("mem.tab.memory") }, { value: "summary", label: t("mem.tab.summary") }]} />
+        <div class="workspace-body">
+          {#key chat.scopeKey + "|" + tab + "|" + revision}
+            {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} scopeLabel={chatName(chat)} />{:else}<SummaryPanel scopeKey={chat.scopeKey} />{/if}
+          {/key}
         </div>
       {/if}
-      <Tabs label={t("mem.tabs")} value={tab} onchange={(v) => (tab = v)} options={[{ value: "memory", label: t("mem.tab.memory") }, { value: "summary", label: t("mem.tab.summary") }]} />
-      <div class="workspace-body">
-        {#key chat.scopeKey + tab + revision}
-          {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} />{:else}<SummaryPanel scopeKey={chat.scopeKey} />{/if}
-        {/key}
-      </div>
-    {/if}
-  </section>
+    </section>
+  </div>
 </div>
 
 {#if purging}<PurgeChatDrawer chat={purging} rules={acl.filter((rule) => rule.scopeKey === purging?.scopeKey)} onclose={() => (purging = null)} onpurged={purged} />{/if}
 {#if overriding && chat}<OverrideDrawer scopeKey={chat.scopeKey} {chats} onclose={() => (overriding = false)} onsaved={() => (overriding = false)} />{/if}
 
 <style>
-  .memory-modes { margin-bottom: 12px; }
+  .memory-tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 20px; }
+  /*
+   * Above 860px the split fills the window: shell margins and the collapsed log dock (~64px), the container's
+   * top and bottom padding (56px), the page header (~90px), the tab strip (40px) and this tab's top gap (20px).
+   * Below that the shared rules stack it and let the page scroll.
+   */
+  @media (min-width: 861px) {
+    .memory-tab .split { height: calc(100dvh - 270px); }
+  }
 </style>

@@ -10,8 +10,9 @@
   import { api, ApiError, enc, errorText } from "../../lib/api";
   import { datetime, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { Job, PluginState, PluginView } from "../../lib/types";
+  import type { Job, MarketplaceItem, MarketplaceResponse, PluginState, PluginView } from "../../lib/types";
   import { confirmAction, navigate, toast } from "../../lib/ui.svelte";
+  import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
   import { isPluginState, PERMISSION_DOMAINS, permissionMeta, riskMeta, sourceMeta, stateMeta } from "./meta";
   import PluginConfigDrawer from "./PluginConfigDrawer.svelte";
   import UninstallModal from "./UninstallModal.svelte";
@@ -19,6 +20,8 @@
   let { refreshKey = 0 }: { refreshKey?: number } = $props();
 
   let plugins = $state<PluginView[] | null>(null);
+  /** The service has no plugin engine in this mode (the route is missing or not enabled). */
+  let unsupported = $state(false);
   let jobs = $state<Job[]>([]);
   let templateCount = $state(0);
   let loaded = $state(false);
@@ -27,25 +30,57 @@
   let reloading = $state<Record<string, boolean>>({});
   let configuring = $state<PluginView | null>(null);
   let removing = $state<{ id: string; name: string; jobs: number } | null>(null);
+  /** Newer versions the enabled marketplace sources offer, by plugin id. */
+  let upgrades = $state<Record<string, { item: MarketplaceItem; sourceName: string }>>({});
+  let upgrading = $state<{ item: MarketplaceItem; sourceName: string } | null>(null);
 
   async function load() {
     try {
+      // Jobs and templates only add detail; the plugin list itself must load.
       const [pl, j, tpl] = await Promise.all([
-        api<{ plugins: PluginView[] }>("plugins").catch(() => null),
+        api<{ plugins: PluginView[] }>("plugins"),
         api<{ jobs: Job[] }>("jobs").catch(() => ({ jobs: [] as Job[] })),
         api<{ playbooks?: unknown[]; templates?: unknown[] }>("playbooks").catch(() => ({ playbooks: [] })),
       ]);
-      plugins = pl?.plugins ?? null;
+      plugins = pl.plugins;
       jobs = j.jobs;
       templateCount = (tpl.templates ?? tpl.playbooks ?? []).length;
       error = "";
+      unsupported = false;
     } catch (err) {
-      error = errorText(err);
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) unsupported = true;
+      else error = errorText(err);
     } finally {
       loaded = true;
     }
   }
-  $effect(() => { void refreshKey; void load(); });
+  $effect(() => { void refreshKey; void load(); void loadUpgrades(); });
+
+  /** Reads the cached marketplace index; without it the rows simply show no upgrade button. */
+  async function loadUpgrades() {
+    try {
+      const store = await api<MarketplaceResponse>("marketplace");
+      const next: typeof upgrades = {};
+      for (const item of store.items) {
+        if (item.kind === "skill" || !item.updateAvailable || !item.installable || !item.compatible) continue;
+        if (next[item.id]) continue; // several sources: the first one listed wins, as in the store
+
+        next[item.id] = { item, sourceName: store.sources.find((s) => s.id === item.sourceId)?.name ?? item.sourceId };
+      }
+      upgrades = next;
+    } catch {
+      upgrades = {};
+    }
+  }
+
+  function upgraded() {
+    upgrading = null;
+    void load();
+    void loadUpgrades();
+  }
+
+  /** Templates a plugin provides: registered ones while it runs, declared ones while it is off. */
+  const templatesOf = (p: PluginView) => [...new Set([...(p.contributes?.playbooks ?? []), ...(p.templateIds ?? [])])];
 
   const lifecycle = (p: PluginView): PluginState => (p.state && isPluginState(p.state) ? p.state : p.active ? "active" : p.error ? "error" : p.enabled ? "mounting" : "disabled");
   const inTransit = $derived((plugins ?? []).some((p) => stateMeta(lifecycle(p)).busy));
@@ -82,7 +117,7 @@
 
   async function toggle(p: PluginView, enabled: boolean) {
     if (!enabled) {
-      const affected = jobsUsing(p.contributes?.playbooks ?? []).filter((j) => j.enabled);
+      const affected = jobsUsing(templatesOf(p)).filter((j) => j.enabled);
       const body = affected.length ? t("inst.disableBlocked", { n: affected.length }) : t("inst.disableBody");
       if (!(await confirmAction({ title: t("inst.disableTitle", { name: p.name }), body, confirmLabel: t("common.disable") }))) return;
     }
@@ -113,12 +148,18 @@
   }
 </script>
 
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{#if error && plugins}<Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice>{/if}
 
 {#if !loaded}
   <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
-{:else if !plugins}
+{:else if unsupported}
   <div class="card"><Empty icon="plug" title={t("ext.noEngine")} /></div>
+{:else if !plugins}
+  <div class="card">
+    <Empty icon="alert" title={t("common.loadFailed")} hint={error}>
+      {#snippet action()}<button class="btn" type="button" onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.retry")}</button>{/snippet}
+    </Empty>
+  </div>
 {:else}
   <div class="card"><Stats items={stats} compact /></div>
 
@@ -135,11 +176,12 @@
     {/if}
   </Section>
 
-  <Section title={t("inst.coreTitle")} description={t("inst.coreDesc")}>
-    <div class="card settings">
-      {#each corePlugins as p (p.id)}{@render pluginRow(p)}{:else}<Empty title={t("inst.coreEmpty")} hint={t("inst.coreEmptyHint")} />{/each}
-    </div>
-  </Section>
+  <!-- The core ships no built-in plugins today: the section appears only when a build adds some. -->
+  {#if corePlugins.length}
+    <Section title={t("inst.coreTitle")} description={t("inst.coreDesc")}>
+      <div class="card settings">{#each corePlugins as p (p.id)}{@render pluginRow(p)}{/each}</div>
+    </Section>
+  {/if}
 {/if}
 
 {#snippet pluginRow(p: PluginView)}
@@ -149,16 +191,18 @@
   {@const src = p.kind === "extension" && p.source ? sourceMeta(p.source) : null}
   {@const c = p.contributes}
   {@const used = jobsUsing(c?.playbooks ?? [])}
+  {@const upgrade = p.removable ? upgrades[p.id] : undefined}
+  {@const configurable = Boolean(p.configSchema) || Object.keys(p.config ?? {}).length > 0}
+  {@const unusable = state === "error" && !p.enabled && p.lastError?.code === "bundle_unusable"}
   <Setting title={p.name} description={p.description ?? ""}>
     {#snippet heading()}
       <span class="dot {st.dot}" class:live={state === "active"}></span><span class="break-anywhere">{p.name}</span><Badge mono>{p.id}</Badge>
       {#if p.version}<Badge mono outline>v{p.version}</Badge>{/if}
       {#if src}<Badge tone={src.tone} title={src.title}>{src.label}</Badge>{/if}
-      {#if risk && p.risk}<Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label} <span class="mono">{p.risk}</span></Badge>{/if}
-      <Badge tone={st.tone} title={st.title + (p.stateSince ? t("inst.stateSince", { when: datetime(p.stateSince) }) : "")}>
-        {#if st.busy}<span class="spin"><Icon name="loader" size={12} /></span>{/if}{st.label} <span class="mono">{state}</span>
+      {#if risk}<Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>{/if}
+      <Badge tone={st.tone} title={st.title + (p.stateSince ? t("inst.stateSince", { when: datetime(p.stateSince) }) : "") + (p.generation ? " · " + t("inst.mountGen", { n: p.generation }) : "")}>
+        {#if st.busy}<span class="spin"><Icon name="loader" size={12} /></span>{/if}{st.label}
       </Badge>
-      {#if p.generation}<Badge mono outline title={t("inst.mountGen", { n: p.generation })}>#{p.generation}</Badge>{/if}
     {/snippet}
     {#snippet extra()}
       {#if p.lastError}
@@ -205,17 +249,25 @@
         <span class:spin={reloading[p.id]}><Icon name="refresh" size={14} /></span>{t("inst.reload")}
       </button>
     {/if}
-    {#if p.kind === "extension"}
+    {#if upgrade}
+      <button class="btn sm primary" type="button" disabled={pending[p.id]} onclick={() => (upgrading = upgrade)} title={t("inst.upgradeTip", { source: upgrade.sourceName, v: upgrade.item.version })}>
+        <Icon name="download" size={14} />{t("market.upgradeTo", { v: upgrade.item.version })}
+      </button>
+    {/if}
+    {#if p.kind === "extension" && configurable}
       <button class="btn sm" type="button" onclick={() => (configuring = p)} title={p.enabled ? t("inst.configTipOn") : t("inst.configTipOff")}>{t("inst.config")}</button>
     {/if}
     {#if p.removable}
-      <button class="btn sm danger-fg" type="button" disabled={pending[p.id]} onclick={() => (removing = { id: p.id, name: p.name, jobs: jobsUsing(p.contributes?.playbooks ?? p.templateIds ?? []).length })} title={t("inst.uninstallTip")}>
+      <button class="btn sm danger-fg" type="button" disabled={pending[p.id]} onclick={() => (removing = { id: p.id, name: p.name, jobs: jobsUsing(templatesOf(p)).length })} title={t("inst.uninstallTip")}>
         <Icon name="trash" size={14} />{t("inst.uninstall")}
       </button>
     {/if}
-    <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || (state === "error" && !p.enabled && p.lastError?.code === "bundle_unusable")} label={t(p.enabled ? "inst.disableLabel" : "inst.enableLabel", { name: p.name })} onchange={(v) => toggle(p, v)} />
+    <span class="inline-switch" title={unusable ? t("inst.unusableTip") : undefined}>
+      <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || unusable} label={t("inst.enableLabel", { name: p.name })} onchange={(v) => toggle(p, v)} />
+    </span>
   </Setting>
 {/snippet}
 
 {#if configuring}<PluginConfigDrawer plugin={configuring} onclose={() => (configuring = null)} onsaved={(next) => { configuring = null; replacePlugin(next); void load(); }} />{/if}
-{#if removing}<UninstallModal id={removing.id} name={removing.name} jobsUsing={removing.jobs} onclose={() => (removing = null)} ondone={() => { removing = null; void load(); }} />{/if}
+{#if removing}<UninstallModal id={removing.id} name={removing.name} jobsUsing={removing.jobs} onclose={() => (removing = null)} ondone={() => { removing = null; void load(); void loadUpgrades(); }} />{/if}
+{#if upgrading}<InstallConfirmDrawer item={upgrading.item} sourceName={upgrading.sourceName} onclose={() => (upgrading = null)} oninstalled={upgraded} />{/if}

@@ -1,15 +1,21 @@
 <script lang="ts">
+  import Empty from "../../components/Empty.svelte";
+  import Field from "../../components/Field.svelte";
+  import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import { ApiError, errorText, kbApi } from "../../lib/api";
-  import { relative } from "../../lib/format";
+  import { relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { KnowledgeNote } from "../../lib/types";
-  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { confirmAction, confirmDiscard, markUnsaved, toast } from "../../lib/ui.svelte";
 
-  let { scope, dirty = $bindable(false) }: { scope: string; dirty?: boolean } = $props();
+  let { scope }: { scope: string } = $props();
 
-  const sizeLimit = 128 * 1024;
+  /** `KB_MAX_FILE_BYTES` in src/memory/kb.ts. */
+  const SIZE_LIMIT = 128 * 1024;
+  const mark = "kb:" + scope;
   let notes = $state<KnowledgeNote[]>([]);
+  let listed = $state(false);
   let editor = $state<"new" | "existing" | null>(null);
   let path = $state("");
   let content = $state("");
@@ -17,9 +23,22 @@
   let busy = $state(false);
   let error = $state("");
   const contentBytes = $derived(new TextEncoder().encode(content).length);
+  const dirty = $derived(editor === "new" ? path !== "" || content !== "" : editor === "existing" && content !== savedContent);
 
+  /** The service checks the same and more (reserved names, secrets in the path). */
+  const pathError = $derived.by(() => {
+    if (editor !== "new" || path === "") return "";
+    if (!path.endsWith(".md")) return t("kb.pathMd");
+    if (path.split("/").some((part) => part === "" || part === "." || part === "..")) return t("kb.invalidPath");
+    if (notes.some((note) => note.path.toLowerCase() === path.toLowerCase())) return t("kb.duplicate");
+    return "";
+  });
+  const canSave = $derived(!busy && path !== "" && !pathError && dirty && contentBytes <= SIZE_LIMIT);
+
+  // Switching notes, scopes, tabs or pages asks before unsaved text is dropped.
   $effect(() => {
-    dirty = editor === "new" ? path !== "" || content !== "" : editor === "existing" && content !== savedContent;
+    markUnsaved(mark, dirty);
+    return () => markUnsaved(mark, false);
   });
 
   function failure(err: unknown): string {
@@ -49,12 +68,25 @@
 
   async function refresh() {
     notes = (await kbApi.list(scope)).notes;
+    listed = true;
   }
   void run(refresh);
 
+  /** Drops unsaved edits after the operator agreed, so the editor matches what is stored. */
+  function revert() {
+    if (editor === "existing") content = savedContent;
+    else {
+      editor = null;
+      path = content = savedContent = "";
+    }
+  }
+
   async function select(next?: string) {
     if (busy || (next === path && editor === "existing")) return;
-    if (dirty && !(await confirmAction({ title: t("persona.discardTitle"), confirmLabel: t("persona.discard"), danger: true }))) return;
+    if (dirty) {
+      if (!(await confirmDiscard())) return;
+      revert();
+    }
     await run(async () => {
       const data = next ? await kbApi.read(scope, next) : { content: "" };
       path = next ?? "";
@@ -63,72 +95,98 @@
     });
   }
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
+  async function cancelNew() {
+    if (dirty && !(await confirmDiscard())) return;
+    editor = null;
+    path = content = savedContent = "";
+  }
+
+  async function save(event?: SubmitEvent) {
+    event?.preventDefault();
+    if (!canSave) return;
     await run(async () => {
-      if (editor === "new" && notes.some((note) => note.path.toLowerCase() === path.toLowerCase())) {
-        error = t("kb.duplicate");
-        return;
-      }
-      const result = await kbApi.write(scope, path, content);
+      // The editor is read-only while saving, so it still holds exactly what was sent.
+      const sent = content;
+      const result = await kbApi.write(scope, path, sent);
       content = savedContent = result.content;
       editor = "existing";
-      toast(t("common.saved"));
+      // The service masks secrets it recognises before writing; say so when the text came back changed.
+      if (result.content === sent) toast(t("common.saved"));
+      else toast(t("kb.savedRedacted"), "info");
       await refresh();
     });
   }
 
+  /** Ctrl+S / Cmd+S in the path or the text saves. */
+  function shortcut(event: KeyboardEvent) {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      void save();
+    }
+  }
+
   async function remove() {
-    if (!(await confirmAction({ title: t("kb.deleteTitle", { path }), body: t("kb.deleteBody"), confirmLabel: t("common.delete"), danger: true }))) return;
+    if (busy || !(await confirmAction({ title: t("kb.deleteTitle", { path }), body: t("kb.deleteBody"), confirmLabel: t("common.delete"), danger: true }))) return;
     await run(async () => {
-      await kbApi.remove(scope, path);
+      const gone = path;
+      await kbApi.remove(scope, gone);
       editor = null;
       path = content = savedContent = "";
+      toast(t("kb.deleted", { path: gone }));
       await refresh();
     });
   }
 </script>
 
 <div class="kb-panel">
-  {#if error}<Notice tone="danger">{error}</Notice>{/if}
+  {#if error}
+    <Notice tone="danger">
+      <div class="notice-row">
+        <span class="grow">{error}</span>
+        {#if !listed}<button class="btn sm" type="button" disabled={busy} onclick={() => run(refresh)}>{t("common.retry")}</button>{/if}
+      </div>
+    </Notice>
+  {/if}
   <div class="kb-layout">
     <div class="stack">
-      <button class="btn sm" type="button" disabled={busy} onclick={() => select()}>{t("kb.new")}</button>
+      <button class="btn sm" type="button" disabled={busy || !listed} onclick={() => select()}><Icon name="plus" size={14} />{t("kb.new")}</button>
       <div class="kb-files" role="group" aria-label={t("kb.files")}>
         {#each notes as note (note.path)}
           <button class="rail-item kb-file" type="button" aria-current={editor === "existing" && path === note.path} disabled={busy} onclick={() => select(note.path)}>
             <span class="truncate mono" title={note.path}>{note.path}</span>
-            <span class="meta">{note.bytes.toLocaleString()} B · {t("common.updatedAt", { when: relative(note.updatedAt) })}</span>
+            <span class="meta">{t("kb.fileMeta", { size: size(note.bytes), when: relative(note.updatedAt) })}</span>
           </button>
         {:else}
-          {#if busy}<p class="rail-note" role="status">{t("common.loading")}</p>{:else if !error}<p class="rail-note">{t("kb.empty")}</p>{/if}
+          {#if !listed && !error}<p class="rail-note" role="status">{t("common.loading")}</p>{:else if listed}<p class="rail-note">{t("kb.empty")}</p>{/if}
         {/each}
       </div>
     </div>
 
     {#if editor}
       <form class="kb-editor" onsubmit={save}>
-        <label class="stack">
-          <span>{t("kb.path")}</span>
-          <input class="input mono" bind:value={path} required maxlength="512" placeholder="projects/notes.md" readonly={editor === "existing"} disabled={busy} />
-        </label>
-        <label class="stack">
-          <span>{t("kb.content")}</span>
-          <textarea class="textarea mono" rows="14" bind:value={content} spellcheck="false" disabled={busy}></textarea>
-        </label>
+        <Field label={t("kb.path")} hint={editor === "new" ? t("kb.pathHint") : ""} error={pathError}>
+          <input class="input mono" bind:value={path} required maxlength="512" placeholder="projects/notes.md" readonly={editor === "existing" || busy}
+            autocomplete="off" spellcheck="false" onkeydown={shortcut} />
+        </Field>
+        <Field label={t("kb.content")} hint={t("kb.sizeHint", { used: size(contentBytes), max: size(SIZE_LIMIT) })} error={contentBytes > SIZE_LIMIT ? t("kb.size") : ""}>
+          <textarea class="textarea mono" rows="14" bind:value={content} spellcheck="false" readonly={busy} onkeydown={shortcut}></textarea>
+        </Field>
         <div class="kb-actions">
-          <span class="meta">{contentBytes.toLocaleString()} B / 128 KiB</span>
-          {#if contentBytes > sizeLimit}<span class="form-error">{t("kb.size")}</span>{/if}
-          <button type="submit" class="btn primary" disabled={busy || !path || !dirty || contentBytes > sizeLimit}>{t("common.save")}</button>
-          {#if editor === "existing"}<button type="button" class="btn danger-solid" disabled={busy} onclick={remove}>{t("common.delete")}</button>{/if}
+          {#if editor === "existing"}<button type="button" class="btn ghost danger-fg" disabled={busy} onclick={remove}><Icon name="trash" size={14} />{t("common.delete")}</button>{/if}
+          <span class="grow"></span>
+          {#if editor === "new"}<button type="button" class="btn" disabled={busy} onclick={cancelNew}>{t("common.cancel")}</button>{/if}
+          <button type="submit" class="btn primary" disabled={!canSave}>{busy ? t("common.saving") : t("common.save")}</button>
         </div>
       </form>
+    {:else if listed}
+      <div class="kb-placeholder"><Empty icon="book" title={t("kb.pick")} hint={t("kb.pickHint")} /></div>
     {/if}
   </div>
 </div>
 
 <style>
   .kb-panel, .kb-editor { display: grid; gap: 12px; }
+  .kb-placeholder { border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--border); }
   .kb-layout { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 3fr); gap: 16px; }
   .kb-layout > .stack { align-content: start; }
   .kb-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 28rem; overflow-y: auto; }

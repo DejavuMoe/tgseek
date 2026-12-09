@@ -1,11 +1,12 @@
 /** Shared labels and tones for states that several screens show. */
 import { t } from "../lib/i18n.svelte";
 import type { ChannelState, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, MultimodalSlotName, SlotName } from "../lib/types";
+import type { ChannelInstance } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
 
 export const CHANNEL_TONE: Record<ChannelState, DotTone> = {
-  running: "ok", starting: "warn", registered: "off", stopped: "off", disabled: "off", unavailable: "warn", error: "danger", awaiting_qr: "warn",
+  running: "ok", starting: "warn", registered: "warn", stopped: "off", disabled: "off", unavailable: "warn", error: "danger", awaiting_qr: "warn",
 };
 
 export function channelStateLabel(state: ChannelState): string {
@@ -52,6 +53,28 @@ export function slotHint(slot: SlotName): string {
   return t(`slot.${slot}.hint`);
 }
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;
+/** Readable name of a model API protocol; an unknown id shows as it is. */
+export function protocolLabel(protocol: string): string {
+  switch (protocol) {
+    case "openai": return t("proto.openai");
+    case "openai-responses": return t("proto.openai-responses");
+    case "anthropic": return t("proto.anthropic");
+    case "gemini": return t("proto.gemini");
+    default: return protocol;
+  }
+}
+
+/** Words the service keeps for scope keys and actors: never valid as a channel instance id. */
+export const RESERVED_INSTANCE_IDS: readonly string[] = ["global", "chat", "channel", "dm", "system"];
+
+/**
+ * Why a channel instance is not working: the live adapter's last error, else the error recorded when it
+ * could not be created or started (then there is no live adapter and `health` is null).
+ */
+export function channelError(channel: ChannelInstance): string {
+  if (channel.health?.lastError) return channel.health.lastError;
+  return channel.state === "error" && typeof channel.status?.error === "string" ? channel.status.error : "";
+}
 
 export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "code", "system"] as const;
 export function capLabel(cap: string): string {
@@ -128,4 +151,26 @@ export function goalRunTone(status: GoalRunStatus): "ok" | "neutral" | "danger" 
 
 export function goalTriggerLabel(trigger: GoalRunTrigger): string {
   return t(trigger === "heartbeat" ? "goal.trigger.heartbeat" : trigger === "followup" ? "goal.trigger.followup" : trigger === "event" ? "goal.trigger.event" : "goal.trigger.manual");
+}
+
+// ---- System / sign-in ---------------------------------------------------------------
+
+/** Same minimum as `MIN_PASSWORD_LENGTH` in src/web-admin/auth.ts; the service answers WEAK_PASSWORD below it. */
+export const MIN_ADMIN_PASSWORD_LENGTH = 10;
+
+/** Password length the way the service counts it: code points, not UTF-16 units. */
+export function passwordLength(password: string): number {
+  return [...password].length;
+}
+
+/** File name of the downloaded recovery codes (setup and the account tab). */
+export const RECOVERY_CODES_FILE = "tgseek-recovery-codes.txt";
+
+/** An authenticator key in groups of four for typing by hand; authenticator apps ignore the spaces. */
+export function groupedKey(secret: string): string {
+  return secret.match(/.{1,4}/g)?.join(" ") ?? secret;
+}
+
+export function logLevelLabel(level: string): string {
+  return level === "debug" ? t("term.debug") : level === "info" ? t("term.info") : level === "warn" ? t("term.warn") : level === "error" ? t("term.error") : level;
 }

@@ -5,7 +5,7 @@
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import { api, enc, errorText, loadTemplates } from "../../lib/api";
-  import { datetime } from "../../lib/format";
+  import { datetime, datetimeFull, list } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { ChannelInstance, McpServerView, Playbook, Secret, SecretConsumer, SecretConsumers } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
@@ -18,10 +18,17 @@
   let catalog = $state<SecretConsumers | null>(null);
   let live = $state<SecretConsumer[]>([]);
   let loaded = $state(false);
+  /** False until the list arrived once: a failed first load is an error state, not an empty vault. */
+  let listed = $state(false);
+  let loading = $state(false);
   let error = $state("");
   let editing = $state<{ secret: Secret | null } | null>(null);
+  /** A save and a delete can reload at the same time; only the newest answer is shown. */
+  let loadSeq = 0;
 
   async function load() {
+    const seq = ++loadSeq;
+    loading = true;
     try {
       const [s, p, c, ch, mcp] = await Promise.all([
         api<{ configured: boolean; secrets: Secret[] }>("secrets"),
@@ -30,6 +37,8 @@
         api<{ channels: ChannelInstance[] }>("channels").catch(() => ({ channels: [] as ChannelInstance[] })),
         api<{ servers: McpServerView[] }>("mcp/servers").then((r) => r.servers).catch(() => [] as McpServerView[]),
       ]);
+      if (seq !== loadSeq) return;
+      listed = true;
       configured = s.configured;
       secrets = s.secrets;
       playbooks = p;
@@ -41,12 +50,12 @@
       ];
       error = "";
     } catch (err) {
-      error = errorText(err);
+      if (seq === loadSeq) error = errorText(err);
     } finally {
-      loaded = true;
+      if (seq === loadSeq) { loaded = true; loading = false; }
     }
   }
-  load();
+  void load();
 
   const CONSUMER_ICONS: Record<string, string> = { template: "layers", plugin: "box", tool: "zap", mcp: "plug", channel: "radio" };
   const typeLabel = (type: string) => t(type === "template" ? "vault.type.template" : type === "plugin" ? "vault.type.plugin" : type === "tool" ? "vault.type.tool" : type === "mcp" ? "vault.type.mcp" : "vault.type.channel");
@@ -65,28 +74,46 @@
   }
 
   async function removeSecret(secret: Secret) {
-    if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body: t("vault.deleteBody"), confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
+    // Name who loses access, so the operator sees what the deletion breaks.
+    const users = secret.allowedConsumers.map((raw) => consumerView(raw).label);
+    const body = users.length ? t("vault.deleteBodyUsed", { names: list(users) }) : t("vault.deleteBody");
+    if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body, confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
     try {
       await api("secrets/" + enc(secret.name), "DELETE");
       toast(t("vault.deleted", { name: secret.name }));
-      load();
+      void load();
     } catch (err) {
       toast(errorText(err), "danger");
     }
   }
 </script>
 
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
-
 {#if !loaded}
   <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
+{:else if !listed}
+  <!-- The first load failed: say so and offer a retry instead of an empty vault with an "Add" call to action. -->
+  <Section title={t("vault.title")} description={t("vault.desc")}>
+    <div class="card">
+      <Empty icon="alert" title={t("common.loadFailed")} hint={error}>
+        {#snippet action()}<button class="btn" type="button" disabled={loading} onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.retry")}</button>{/snippet}
+      </Empty>
+    </div>
+  </Section>
 {:else}
   <Section title={t("vault.title")} description={t("vault.desc")}>
     {#snippet actions()}
       <button class="btn primary" type="button" disabled={!configured} onclick={() => (editing = { secret: null })}><Icon name="plus" size={15} />{t("vault.add")}</button>
     {/snippet}
+    {#if error}
+      <Notice tone="danger">
+        <div class="notice-row">
+          <span class="grow">{t("common.loadFailedWith", { error })}</span>
+          <button class="btn sm" type="button" disabled={loading} onclick={() => void load()}>{t("common.retry")}</button>
+        </div>
+      </Notice>
+    {/if}
     {#if !configured}
-      <Notice tone="warn"><span><strong>{t("vault.unavailableTitle")}</strong>{t("vault.unavailableBody")}</span></Notice>
+      <Notice tone="warn"><span><strong>{t("vault.unavailableTitle")}</strong> {t("vault.unavailableBody")}</span></Notice>
     {/if}
     <div class="card table-scroll">
       <table class="table">
@@ -117,11 +144,11 @@
                   {/each}
                 </span>
               </td>
-              <td class="tnum fg-2 cell-nowrap">{datetime(secret.updatedAt)}</td>
+              <td class="tnum fg-2 cell-nowrap" title={datetimeFull(secret.updatedAt)}>{datetime(secret.updatedAt)}</td>
               <td class="cell-actions">
                 <div class="row-actions">
-                  <button class="btn ghost" type="button" disabled={!configured} onclick={() => (editing = { secret })}>{t("common.edit")}</button>
-                  <button class="btn ghost danger" type="button" disabled={!configured} onclick={() => removeSecret(secret)}>{t("common.delete")}</button>
+                  <button class="btn ghost" type="button" disabled={!configured} aria-label={t("common.editNamed", { name: secret.name })} onclick={() => (editing = { secret })}>{t("common.edit")}</button>
+                  <button class="btn ghost danger" type="button" disabled={!configured} aria-label={t("common.deleteNamed", { name: secret.name })} onclick={() => removeSecret(secret)}>{t("common.delete")}</button>
                 </div>
               </td>
             </tr>

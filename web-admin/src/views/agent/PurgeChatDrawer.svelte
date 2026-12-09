@@ -4,9 +4,10 @@
   import Field from "../../components/Field.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, ApiError, enc, errorText } from "../../lib/api";
-  import { chatKind } from "../../lib/format";
+  import { chatKind, count } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, Chat, Job, PurgeResult, ScopeStats } from "../../lib/types";
+  import { chatName } from "./scopes";
 
   /** Cleans up what a conversation left behind after the bot was removed; the server re-checks membership. */
   let { chat, rules = [], onclose, onpurged }: {
@@ -14,6 +15,7 @@
   } = $props();
 
   type Key = "memories" | "summaries" | "history" | "acl" | "deleteJobs" | "removeChat";
+  const DATA_KEYS: Key[] = ["memories", "summaries", "history", "acl", "deleteJobs"];
   const expected = chat.chatId;
 
   let picked = $state<Record<Key, boolean>>({ memories: true, summaries: true, history: true, acl: false, deleteJobs: false, removeChat: false });
@@ -22,18 +24,26 @@
   let error = $state<{ text: string; code: string } | null>(null);
   let result = $state<PurgeResult | null>(null);
   let stats = $state<ScopeStats | null>(null);
+  /** Jobs the server deletes or that block it: those whose own chat is this one. */
   let jobs = $state<Job[] | null>(null);
+  /** Jobs in other chats that read this chat (a digest of it, say); the cleanup leaves them alone. */
+  let sourceJobs = $state(0);
+  let countsFailed = $state(false);
 
   api<{ scopes: ScopeStats[] }>("memories/scopes")
     .then((data) => { stats = data.scopes.find((item) => item.scopeKey === chat.scopeKey) ?? { scopeKey: chat.scopeKey, nightlyEligible: false, active: 0, expired: 0, pinned: 0, unreviewed: 0, summaryThreads: [] }; })
-    .catch(() => {});
+    .catch(() => { countsFailed = true; });
   api<{ jobs: Job[] }>("jobs")
-    .then((data) => { jobs = data.jobs.filter((job) => job.scopeKey === chat.scopeKey || job.params?.sourceScopeKey === chat.scopeKey); })
-    .catch(() => {});
+    .then((data) => {
+      jobs = data.jobs.filter((job) => job.scopeKey === chat.scopeKey);
+      sourceJobs = data.jobs.filter((job) => job.scopeKey !== chat.scopeKey && job.params?.sourceScopeKey === chat.scopeKey).length;
+    })
+    .catch(() => { countsFailed = true; });
 
-  const enabledJobs = $derived(jobs?.filter((job) => job.enabled).length ?? 0);
-  const blockingJobs = $derived(picked.deleteJobs ? 0 : picked.removeChat ? (jobs?.length ?? 0) : enabledJobs);
-  const num = (n: number | undefined) => (n === undefined ? "" : String(n));
+  // Same rule as the server: without "related jobs", enabled jobs block, and every job blocks removing the chat.
+  const blockingJobs = $derived(!jobs || picked.deleteJobs ? 0 : picked.removeChat ? jobs.length : jobs.filter((job) => job.enabled).length);
+  /** Counts as of opening the drawer; the server deletes whatever is there when it runs. */
+  const num = (n: number | undefined) => (n === undefined ? "" : count(n));
 
   const OPTIONS = $derived<Array<{ key: Key; label: string; description: string; meta: string }>>([
     { key: "memories", label: t("purge.memories"), description: t("purge.memories.d"), meta: num(stats ? stats.active + stats.expired : undefined) },
@@ -46,10 +56,12 @@
 
   const anyPicked = $derived(Object.values(picked).some(Boolean));
   const confirmed = $derived(confirmText.trim() === expected);
+  /** Removing the chat while keeping some of its data leaves rows nothing in the console lists any more. */
+  const orphaned = $derived(picked.removeChat && DATA_KEYS.some((key) => !picked[key]));
 
   async function purge(event: SubmitEvent) {
     event.preventDefault();
-    if (!confirmed || !anyPicked) return;
+    if (busy || !confirmed || !anyPicked) return;
     busy = true;
     error = null;
     try {
@@ -61,23 +73,30 @@
     }
   }
 
+  /** The two refusals have their own explanation; anything else shows the service's message. */
+  function errorMessage(e: { text: string; code: string }): string {
+    if (e.code === "CHAT_STILL_MEMBER") return t("purge.stillMember");
+    if (e.code === "CHAT_HAS_JOBS") return t("purge.hasJobs");
+    return e.text;
+  }
+
   function close() {
     if (result) onpurged(result);
     else onclose();
   }
 </script>
 
-<Drawer title={t("purge.title")} subtitle={t("purge.sub", { name: chat.title || expected, kind: chatKind(chat.chatType) })} onclose={close}>
+<Drawer title={t("purge.title")} subtitle={t("purge.sub", { name: chatName(chat), kind: chatKind(chat.chatType) })} {busy} onclose={close}>
   {#if result}
     {@const d = result.deleted}
     <div class="form">
       <Notice><span>{t("purge.doneTitle")}</span></Notice>
       <dl class="kv plain">
-        <dt>{t("purge.memories")}</dt><dd class="tnum">{d.memories}</dd>
-        <dt>{t("purge.summaries")}</dt><dd class="tnum">{d.summaries}</dd>
-        <dt>{t("purge.history")}</dt><dd class="tnum">{d.messages}</dd>
-        <dt>{t("purge.acl")}</dt><dd class="tnum">{d.acl}</dd>
-        <dt>{t("purge.jobs")}</dt><dd class="tnum">{d.jobs}</dd>
+        <dt>{t("purge.memories")}</dt><dd class="tnum">{count(d.memories)}</dd>
+        <dt>{t("purge.summaries")}</dt><dd class="tnum">{count(d.summaries)}</dd>
+        <dt>{t("purge.history")}</dt><dd class="tnum">{count(d.messages)}</dd>
+        <dt>{t("purge.acl")}</dt><dd class="tnum">{count(d.acl)}</dd>
+        <dt>{t("purge.jobs")}</dt><dd class="tnum">{count(d.jobs)}</dd>
         <dt>{t("purge.chat")}</dt><dd>{d.chatRemoved ? t("purge.chatRemoved") : t("purge.chatKept")}</dd>
       </dl>
     </div>
@@ -91,26 +110,21 @@
           {/each}
         </div>
       </Field>
-      {#if blockingJobs > 0}<Notice tone="warn"><span>{t("purge.blocking", { n: blockingJobs })}</span></Notice>{/if}
+      {#if countsFailed}<p class="fg-3">{t("purge.countsUnknown")}</p>{/if}
+      {#if blockingJobs > 0}<Notice tone="warn"><span>{t("purge.blocking", { n: count(blockingJobs) })}</span></Notice>{/if}
+      {#if sourceJobs > 0}<Notice><span>{t("purge.sourceJobs", { n: count(sourceJobs) })}</span></Notice>{/if}
+      {#if orphaned}<Notice tone="warn"><span>{t("purge.orphan")}</span></Notice>{/if}
       <Field label={t("purge.confirmId")} hint={t("purge.confirmHint", { id: expected })}>
-        <input class="input mono" bind:value={confirmText} placeholder={expected} autocomplete="off" spellcheck="false" required />
+        <input class="input mono" bind:value={confirmText} placeholder={expected} autocomplete="off" spellcheck="false" required readonly={busy} />
       </Field>
-      {#if error}
-        <div class="form-error" role="alert">
-          <span class="stack">
-            <span>{error.text}</span>
-            {#if error.code === "CHAT_STILL_MEMBER"}<span>{t("purge.stillMember")}</span>
-            {:else if error.code === "CHAT_HAS_JOBS"}<span>{t("purge.hasJobs")}</span>{/if}
-          </span>
-        </div>
-      {/if}
+      {#if error}<p class="form-error" role="alert">{errorMessage(error)}</p>{/if}
     </form>
   {/if}
   {#snippet footer()}
     {#if result}
       <button class="btn primary" type="button" onclick={close}>{t("common.done")}</button>
     {:else}
-      <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
+      <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
       <button class="btn danger-solid" type="submit" form="purge-form" disabled={busy || !confirmed || !anyPicked}>{busy ? t("purge.running") : t("purge.run")}</button>
     {/if}
   {/snippet}

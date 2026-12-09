@@ -4,6 +4,7 @@
   import Mark from "../components/Mark.svelte";
   import Notice from "../components/Notice.svelte";
   import { api, ApiError, errorText } from "../lib/api";
+  import { stopwatch } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { AuthState } from "../lib/types";
 
@@ -16,7 +17,10 @@
   let password = $state("");
   let code = $state("");
   let needsCode = $state(false);
+  let codeInput = $state<HTMLInputElement>();
   let error = $state("");
+  /** Spoken once with the lock message; the visible countdown below it is not announced. */
+  let lockNote = $state("");
   let busy = $state(false);
   let lockedUntil = $state(0);
   let now = $state(Date.now());
@@ -25,9 +29,14 @@
     if (!lockedUntil) return;
     const timer = setInterval(() => {
       now = Date.now();
-      if (now >= lockedUntil) { lockedUntil = 0; error = ""; }
+      if (now >= lockedUntil) { lockedUntil = 0; error = ""; lockNote = ""; }
     }, 1000);
     return () => clearInterval(timer);
+  });
+
+  // The second-factor field appears after the password was accepted: put the cursor there.
+  $effect(() => {
+    if (needsCode && codeInput) codeInput.focus();
   });
 
   const locked = $derived(lockedUntil > now);
@@ -39,6 +48,7 @@
     if (!ready || busy || locked) return;
     busy = true;
     error = "";
+    lockNote = "";
     try {
       const body = setupRequired
         ? { token: token.trim() }
@@ -52,11 +62,14 @@
         lockedUntil = Date.now() + retry * 1000;
         now = Date.now();
         error = t("login.locked");
+        lockNote = t("login.lockedFor", { n: Math.max(1, Math.ceil(retry / 60)) });
       } else if (err instanceof ApiError && err.data.code === "TOTP_REQUIRED") {
         // Not a failure: the account has an authenticator, so ask for the second factor.
         needsCode = true;
       } else {
         error = errorText(err);
+        // A wrong code is typed again from scratch.
+        if (err instanceof ApiError && err.data.code === "INVALID_TOTP") { code = ""; codeInput?.focus(); }
       }
     } finally {
       busy = false;
@@ -81,7 +94,7 @@
       {:else}
         <div>
           <h1>{t("login.title")}</h1>
-          <p class="lead">{t("login.lead")}</p>
+          <p class="lead">{needsCode ? t("login.codeLead") : t("login.lead")}</p>
         </div>
         {#if note}<Notice>{note}</Notice>{/if}
         <Field label={t("login.username")}>
@@ -91,13 +104,19 @@
           <input class="input" type="password" name="password" autocomplete="current-password" bind:value={password} disabled={locked} required />
         </Field>
         {#if needsCode}
-          <Field label={t("login.code")} hint={t("login.codeHint")}>
-            <input class="input mono" type="text" name="code" inputmode="text" autocomplete="one-time-code" bind:value={code} disabled={locked} required />
+          <!-- Text, not numeric: a recovery code has letters. -->
+          <Field label={t("login.code")}>
+            <input class="input mono" type="text" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"
+              bind:this={codeInput} bind:value={code} disabled={locked} required />
           </Field>
         {/if}
       {/if}
       {#if error}
-        <p class="form-error" role="alert">{error}{#if locked}<span class="tnum">{t("login.retryIn", { n: remaining })}</span>{/if}</p>
+        <!-- Only the message is a live region; the countdown ticks every second and would be read out each time. -->
+        <div class="form-error">
+          <span role="alert">{error}{#if lockNote}<span class="sr-only"> {lockNote}</span>{/if}</span>
+          {#if locked}<span class="tnum" aria-hidden="true">{t("login.retryIn", { time: stopwatch(remaining) })}</span>{/if}
+        </div>
       {/if}
       <button class="btn primary" type="submit" disabled={busy || locked || !ready}>{busy ? t("login.verifying") : setupRequired ? t("login.continue") : t("login.submit")}</button>
     </form>

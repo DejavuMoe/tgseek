@@ -1,14 +1,18 @@
 <script lang="ts">
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
+  import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { datetime } from "../../lib/format";
+  import { datetime, datetimeFull, list } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { SkillDetail, SkillRevision, SkillRevisionSource } from "../../lib/types";
+  import type { Chat, SkillDetail, SkillRevision, SkillRevisionSource } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
-  import { skillScopeLabel } from "../labels";
+  import { skillScopeName } from "./scopes";
 
-  let { id, onrestored }: { id: string; onrestored: (skill: SkillDetail) => void } = $props();
+  /** `dirty`: the edit tab holds unsaved changes, which a rollback replaces. */
+  let { id, chats = [], dirty = false, onrestored }: {
+    id: string; chats?: Chat[]; dirty?: boolean; onrestored: (skill: SkillDetail) => void;
+  } = $props();
 
   let revisions = $state<SkillRevision[]>([]);
   let loaded = $state(false);
@@ -37,23 +41,38 @@
   void load();
 
   async function rollback(revision: SkillRevision) {
-    if (!(await confirmAction({ title: t("skills.history.rollbackTitle", { n: revision.id }), body: t("skills.history.rollbackBody"), confirmLabel: t("skills.history.rollback") }))) return;
+    if (busy) return;
+    const body = dirty ? t("skills.history.rollbackBodyDirty") : t("skills.history.rollbackBody");
+    if (!(await confirmAction({ title: t("skills.history.rollbackTitle", { n: revision.id }), body, confirmLabel: t("skills.history.rollback"), danger: dirty }))) return;
     busy = true;
     try {
       const { skill } = await api<{ skill: SkillDetail }>("skills/" + enc(id) + "/rollback", "POST", { revisionId: revision.id });
       toast(t("skills.history.restored", { n: revision.id }));
       onrestored(skill);
+      // The rollback is recorded as a new revision at the top.
+      await load();
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
       busy = false;
     }
   }
+
+  const scopeNames = (scopes: string[]) => list(scopes.map((scope) => skillScopeName(scope, chats)));
 </script>
 
-{#if error}<p class="form-error" role="alert">{error}</p>{/if}
-{#if loaded && revisions.length === 0}
-  <Empty icon="book" title={t("skills.history.empty")} />
+{#if error}
+  <Notice tone="danger">
+    <div class="notice-row">
+      <span class="grow">{t("common.loadFailedWith", { error })}</span>
+      <button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button>
+    </div>
+  </Notice>
+{/if}
+{#if !loaded}
+  <p class="fg-3" role="status">{t("common.loading")}</p>
+{:else if revisions.length === 0}
+  {#if !error}<Empty icon="book" title={t("skills.history.empty")} />{/if}
 {:else}
   <div class="list">
     {#each revisions as revision, index (revision.id)}
@@ -66,8 +85,8 @@
           </span>
           {#if revision.note}<span class="list-text fg-2 break-anywhere">{revision.note}</span>{/if}
           <span class="list-meta">
-            <span class="tnum">{datetime(revision.createdAt)}</span>
-            <span>{t("skills.scopes")}: {revision.scopes.map(skillScopeLabel).join(", ")}</span>
+            <span class="tnum" title={datetimeFull(revision.createdAt)}>{datetime(revision.createdAt)}</span>
+            <span>{t("skills.scopesIn", { list: scopeNames(revision.scopes) })}</span>
           </span>
           <details class="manual"><summary>{t("skills.history.view")}</summary><pre class="pre">{revision.content}</pre></details>
         </div>

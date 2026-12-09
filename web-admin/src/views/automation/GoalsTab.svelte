@@ -4,12 +4,13 @@
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { datetime, relative } from "../../lib/format";
+  import { datetime, minutes, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Goal } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { GOAL_STATUS_TONE, goalRunLabel, goalRunTone, goalStatusLabel, goalTriggerLabel } from "../labels";
   import GoalDrawer from "./GoalDrawer.svelte";
+  import { whileVisible } from "./poll";
 
   const REFRESH_MS = 4000;
 
@@ -20,6 +21,10 @@
   let busy = $state<Record<string, boolean>>({});
   let editing = $state<Goal | null>(null);
   let creating = $state(false);
+
+  // Keeps "in 5 min" current while the page is visible.
+  let now = $state(Date.now());
+  $effect(() => whileVisible(() => (now = Date.now()), 30_000));
 
   async function load() {
     try {
@@ -38,12 +43,11 @@
   }
   load();
 
-  // A manual run finishes in the background: poll while any goal is running.
+  // A manual run finishes in the background: poll while any goal is running and the page is visible.
   const anyRunning = $derived(goals.some((g) => g.running));
   $effect(() => {
     if (!anyRunning) return;
-    const poll = setInterval(load, REFRESH_MS);
-    return () => clearInterval(poll);
+    return whileVisible(() => void load(), REFRESH_MS);
   });
 
   const chatTitle = (scopeKey: string) => chats.find((c) => c.scopeKey === scopeKey)?.title || scopeKey;
@@ -52,7 +56,9 @@
   /** One line for how a goal wakes up: heartbeat interval plus the event triggers it listens to. */
   function wakeSummary(goal: Goal): string[] {
     const parts: string[] = [];
-    if (goal.cadenceMin > 0) parts.push(t("goal.every", { n: goal.cadenceMin }));
+    if (goal.cadenceMin > 0) parts.push(t("goal.every", { every: minutes(goal.cadenceMin) }));
+    // Without a heartbeat, a pending wake-up is a one-shot follow-up the goal scheduled for itself.
+    else if (goal.nextWakeAt) parts.push(t("goal.sumFollowup"));
     const trigger = goal.eventTrigger;
     if (trigger.keywords?.length) parts.push(t("goal.sumKeywords", { list: trigger.keywords.join(", ") }));
     if (trigger.onMemberJoin) parts.push(t("goal.sumJoin"));
@@ -86,7 +92,12 @@
   const counts = $derived({ active: goals.filter((g) => g.status === "active").length, total: goals.length });
 </script>
 
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{#if error}
+  <Notice tone="danger">
+    <span>{t("common.loadFailedWith", { error })}</span>
+    <span><button class="btn sm" type="button" onclick={() => void load()}>{t("common.retry")}</button></span>
+  </Notice>
+{/if}
 
 <div class="tab-panel">
   <div class="tab-toolbar">
@@ -123,14 +134,14 @@
                 {:else}<span class="fg-3">{t("goal.noWake")}</span>{/if}
               </td>
               <td class="cell-nowrap tnum">
-                {#if goal.status === "active" && goal.nextWakeAt}<span title={datetime(goal.nextWakeAt)}>{relative(goal.nextWakeAt)}</span>
+                {#if goal.status === "active" && goal.nextWakeAt}<span title={datetime(goal.nextWakeAt)}>{relative(goal.nextWakeAt, now)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
               <td>
                 {#if goal.latestRun}
                   <div class="cell">
                     <span class="cell-title"><Badge tone={goalRunTone(goal.latestRun.status)}>{goalRunLabel(goal.latestRun.status)}</Badge></span>
-                    <span class="cell-sub tnum nowrap" title={goal.latestRun.summary}>{goalTriggerLabel(goal.latestRun.trigger)} · {relative(goal.latestRun.startedAt)}</span>
+                    <span class="cell-sub tnum nowrap" title={goal.latestRun.summary}>{goalTriggerLabel(goal.latestRun.trigger)} · {relative(goal.latestRun.startedAt, now)}</span>
                   </div>
                 {:else}<span class="fg-3">{t("goal.neverRun")}</span>{/if}
               </td>
@@ -141,7 +152,7 @@
                     <button class="btn ghost" type="button" disabled={busy[goal.id]} onclick={() => toggle(goal)}>{goal.status === "paused" ? t("goal.resume") : t("goal.pause")}</button>
                   {/if}
                   <button class="btn ghost" type="button" onclick={() => (editing = goal)}>{t("goal.inspect")}</button>
-                  <button class="btn ghost danger" type="button" disabled={busy[goal.id]} onclick={() => remove(goal)}>{t("common.delete")}</button>
+                  <button class="btn ghost danger" type="button" disabled={busy[goal.id]} aria-label={t("common.deleteNamed", { name: goal.title })} onclick={() => remove(goal)}>{t("common.delete")}</button>
                 </div>
               </td>
             </tr>

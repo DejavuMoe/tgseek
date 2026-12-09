@@ -8,6 +8,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { PluginPreview, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
+  import { installedToast } from "./meta";
   import PermissionReview from "./PermissionReview.svelte";
 
   type Mode = "file" | "url";
@@ -29,6 +30,8 @@
   let error = $state("");
 
   const ready = $derived(Boolean(preview && preview.compatible && preview.action !== "current" && (!preview.requiresApproval || approved)));
+  /** Picked files or typed links would be lost on close. */
+  const dirty = $derived(mode === "file" ? Boolean(manifestFile || bundleFile) : Boolean(manifestUrl.trim() || bundleUrl.trim()));
 
   /** Any change to the inputs makes the last review stale. */
   function reset() { preview = null; approved = false; error = ""; }
@@ -98,8 +101,7 @@
         if (!pair) return;
         plugin = (await api<{ plugin: PluginView }>("plugins/install", "POST", { ...pair, bundleSha256: preview.sha256, ...approval })).plugin;
       }
-      const v = plugin.version ?? preview.version;
-      toast(preview.action === "install" ? t("install.doneInstall", { name: plugin.name, v }) : t("install.doneUpgrade", { name: plugin.name, v }));
+      toast(installedToast(preview.action, plugin.name, plugin.version ?? preview.version));
       oninstalled(plugin);
     } catch (err) {
       error = errorText(err);
@@ -109,7 +111,7 @@
   }
 </script>
 
-<Drawer title={t("pkg.title")} subtitle={t("pkg.sub")} {onclose}>
+<Drawer title={t("pkg.title")} subtitle={t("pkg.sub")} {dirty} {busy} {onclose}>
   <div class="form">
     <Field label={t("pkg.source")} group>
       <Segmented label={t("pkg.source")} value={mode} onchange={(next) => { mode = next; reset(); }}
@@ -141,7 +143,7 @@
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </div>
   {#snippet footer()}
-    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
+    <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
     {#if preview}
       <button class="btn primary" type="button" disabled={busy || !ready} onclick={install}>{busy ? t("install.installing") : t("install.confirm")}</button>
     {:else}
