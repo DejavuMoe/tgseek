@@ -65,9 +65,28 @@ Gives tgseek long-horizon initiative, non-blocking deep work, and full audio/ima
 
 ---
 
-## 2. Next & Long-Term Backlog
+### Milestone `v0.5.4` (Next) — Runtime Self-Awareness, Memory Alignment & Configurable Budgets
 
-- [ ] **Configurable foreground & background tool-iteration limits** — raise the foreground chat default above 5 rounds, expose foreground (`chat`) and background (`spawn_background_task`) tool-iteration caps with recommended presets in **System & Security → General** and via owner chat tools (so operators can tune them from the Web Admin Console or directly in conversation), and improve system guidance so multi-step research proactively offloads to background tasks.
+Eliminates state/memory drift between the core runtime and the model's self-perception so the agent always knows its exact live capabilities, never gets misled by stale memories or ambiguous tool descriptions, and has enough tool-calling headroom for proactive multi-step work.
+
+- [ ] **Unified Live Runtime Snapshot (`buildRuntimeSnapshot`)**
+  - Compute one authoritative, code-generated runtime snapshot per turn and inject it consistently across **foreground chat (DM & groups)**, **background sub-agents (`BackgroundTaskManager`)**, and **persistent goal wakeups (`GoalEngine`)**.
+  - Include caller-accurate live facts (never secrets or host IPs/URLs):
+    - **Sandbox**: whether enabled for this caller/scope, exact network status (`owner: direct network allowed` vs `member: offline/allowed`), command timeout ceiling, and external `/workspace` mount status.
+    - **Execution budgets**: foreground vs background tool-iteration caps and whether `spawn_background_task` is available.
+    - **Active capabilities & context index**: configured multimodal slots (`stt`/`tts`/`image`/`embedding`), active plugins/playbooks, active goals & running background tasks in this scope (titles + IDs), and top-level Knowledge Base file index (`global/*.md` + current scope).
+- [ ] **Memory Hygiene & Truth-Hierarchy Enforcement**
+  - Declare an explicit precedence hierarchy in system prompts: **Live Runtime Snapshot > Current Tool Outputs > Latest Messages > Long-Term Memory / L1 Summary**.
+  - Update `AutoExtractService` and `memory_save` guidance so transient system capabilities/limits (e.g. "sandbox has no network", "no pin tool", "no webhook") are never persisted into long-term memories.
+  - Align ambiguous tool descriptions (e.g. `sandbox_exec` explicitly states owner direct network vs member default-offline) with the live snapshot.
+- [ ] **Configurable Foreground & Background Tool-Iteration Limits + Soft Handoff**
+  - Add runtime settings `chatMaxIterations` (default **`15`**, range `1–50`, recommended presets `8` / `15` / `30` / `50`) and `bgMaxIterations` (default **`50`**, range `5–100`), hot-configurable in **System & Security → General** and via owner chat tools.
+  - Add a soft budget warning before the final foreground round so the model can seamlessly hand off unfinished multi-step research to `spawn_background_task` instead of abruptly stopping.
+
+---
+
+## 2. Long-Term Backlog
+
 - [ ] **Additional official channel plugins** — DingTalk (钉钉), Matrix, and LINE in `DejavuMoe/tgseek-plugins`.
 - [ ] **Marketplace `template` packages** — standalone playbook template packages (manifest `kind` reserved in `schemaVersion: 2`).
 - [ ] **Remote plugins over MCP** — roadmap-only until requested.
