@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.4.5` released on `master`, schema `v1` (`tgseek.sqlite`). Seven official channel plugins, six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`).
+> **Current baseline**: `v0.5.0` released on `master`, schema `v1` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `01bddca`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (681 tests across 49 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (196 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (733 tests across 51 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (263 pass / 0 fail) & `build-plugins.ts --check`.
 
 ---
 
@@ -85,6 +85,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.4.3`** | `ChannelDirectory.getUserProfile` (`channel-telegram` v1.1.0 avatar + bio lookup), `mod_inspect_user` visual moderation tool, and per-chat opt-in join visual anti-spam (`profileCheckEnabled`); generic `awaiting_qr` inline SVG QR code binding UI with 2.5s auto-polling; official **Personal WeChat ClawBot** channel plugin (`channel-weixin`, Tencent iLink Bot API). |
 | **`v0.4.4`** | Web Admin fallback model configuration (`PUT /api/llm/fallback`, `FallbackDrawer.svelte`); General tab first under System & Security; section header, two-column card and RBAC matrix alignment fixes; content-hashed asset URLs (`?v=<hash>`) with `Cache-Control: no-cache` and skill install fallback. |
 | **`v0.4.5`** | Cross-platform message pinning (`ChannelModeration.pin`/`unpin`/`unpinAll`, `ctx.turn.replyToMessageId`, `mod_pin_message` group moderation tool) and `channel-telegram` v1.2.0 `unpinAllChatMessages` support. |
+| **`v0.5.0`** | SDK v2.1 (`sendMedia`, `react`, `sendPoll`/`stopPoll`, `InboundAttachment`, `ChannelAdapter.tools` / `defineChannelTool` with multi-instance routing, core `chat_react` & `chat_send_poll`); all 7 official channel plugins upgraded to `v2.0.0` (including `channel-telegram` v2.0 Bot API 9.3–10.5 & 10 `tg_*` native tools); Sandbox v2 (`off`/`owner_dm`/`owner_anywhere`, `code` capability & isolated per-member workspaces with Linux Landlock ABI 1–6 launcher, cache env fixes, `sandbox_edit_file`, media artifact delivery via `sandbox_send_file`, optional `/workspace` mount); inbound GIFs & document excerpts / `.inbox/` staging; upgraded `FORMAT_RULES` and Web Admin Console (`code` RBAC column & Sandbox v2 panel). |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
