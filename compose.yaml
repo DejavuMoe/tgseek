@@ -7,6 +7,8 @@ services:
     env_file: .env
     volumes:
       - ./data:/data
+      # Optional owner workspace. Enable its owner-only mount toggle in Web Admin.
+      # - ./workspace:/workspace
     # Web Admin Console, published on host loopback only. Behind a reverse proxy
     # on the same host, point it at 127.0.0.1:8787. Never publish it on 0.0.0.0
     # without a TLS-terminating, authenticated proxy in front.

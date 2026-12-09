@@ -34,6 +34,10 @@ export const proxyRoutingSchema = z.strictObject({
   providers: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/), proxyPolicy).default({}),
 });
 export type ProxyRouting = z.output<typeof proxyRoutingSchema>;
+export const SANDBOX_MODES = ["off", "owner_dm", "owner_anywhere"] as const;
+export const SANDBOX_TIMEOUT_MAX_SEC = 600;
+export const SANDBOX_CODE_TIMEOUT_MAX_SEC = 60;
+export const SANDBOX_CODE_OUTPUT_MAX_BYTES = 65_536;
 
 export const runtimeSettingsSchema = z.strictObject({
   logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
@@ -56,18 +60,29 @@ export const runtimeSettingsSchema = z.strictObject({
   allowDangerousPlugins: z.boolean().default(false),
   /** Per-domain proxy policy; see `proxyRoutingSchema`. */
   proxyRouting: proxyRoutingSchema.default(() => proxyRoutingSchema.parse({})),
-  /** Owner-only sandbox command and workspace file tools in `<DATA_DIR>/sandbox` (off by default). */
-  sandboxEnabled: z.boolean().default(false),
+  /** Compatibility flag for clients that predate the sandbox presets. */
+  sandboxEnabled: z.boolean().optional(),
+  sandboxMode: z.enum(SANDBOX_MODES).optional(),
   /** Default time limit of one sandbox command, in seconds. */
-  sandboxTimeoutSec: z.number().int().min(5).max(120).default(30),
+  sandboxTimeoutSec: z.number().int().min(5).max(SANDBOX_TIMEOUT_MAX_SEC).default(30),
   /** Combined stdout/stderr cap of one sandbox command, in bytes. */
   sandboxMaxOutputBytes: z.number().int().min(4096).max(262_144).default(65_536),
+  sandboxMountEnabled: z.boolean().default(false),
+  sandboxCodeTimeoutSec: z.number().int().min(1).max(SANDBOX_CODE_TIMEOUT_MAX_SEC).default(20),
+  sandboxCodeMaxOutputBytes: z.number().int().min(1).max(SANDBOX_CODE_OUTPUT_MAX_BYTES).default(32_768),
+  /** Permits direct network access for member commands. Parent proxy variables are always stripped. */
+  sandboxCodeAllowNetwork: z.boolean().default(false),
 });
 
-export type RuntimeSettingsValues = z.output<typeof runtimeSettingsSchema>;
+function normalizeRuntimeSettings(values: z.output<typeof runtimeSettingsSchema>) {
+  const sandboxMode = values.sandboxMode ?? (values.sandboxEnabled ? "owner_dm" : "off");
+  return { ...values, sandboxMode, sandboxEnabled: sandboxMode !== "off" };
+}
+
+export type RuntimeSettingsValues = ReturnType<typeof normalizeRuntimeSettings>;
 export type RuntimeSettingsPatch = Partial<RuntimeSettingsValues>;
 
-export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettingsValues = runtimeSettingsSchema.parse({});
+export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettingsValues = normalizeRuntimeSettings(runtimeSettingsSchema.parse({}));
 
 export class RuntimeSettingsError extends Error {
   override name = "RuntimeSettingsError";
@@ -88,7 +103,7 @@ export class RuntimeSettings {
     const raw = this.store.get(RUNTIME_SETTINGS_KEY);
     if (raw === null) return { ...DEFAULT_RUNTIME_SETTINGS };
     try {
-      return runtimeSettingsSchema.parse(JSON.parse(raw));
+      return normalizeRuntimeSettings(runtimeSettingsSchema.parse(JSON.parse(raw)));
     } catch {
       // A damaged document must not keep the process from starting.
       return { ...DEFAULT_RUNTIME_SETTINGS };
@@ -110,16 +125,22 @@ export class RuntimeSettings {
 
   /** Validates and stores a partial change, then notifies listeners. */
   update(patch: RuntimeSettingsPatch): RuntimeSettingsValues {
-    const parsed = runtimeSettingsSchema.safeParse({ ...this.current, ...patch });
+    const merged = { ...this.current, ...patch };
+    if (patch.sandboxEnabled === false) merged.sandboxMode = "off";
+    if (patch.sandboxEnabled === true && patch.sandboxMode === undefined && this.current.sandboxMode === "off") {
+      merged.sandboxMode = "owner_dm";
+    }
+    const parsed = runtimeSettingsSchema.safeParse(merged);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
       throw new RuntimeSettingsError(`Invalid runtime setting${issue ? ` ${issue.path.join(".")}: ${issue.message}` : ""}`);
     }
-    parseProxy(parsed.data.webProxy);
+    const next = normalizeRuntimeSettings(parsed.data);
+    parseProxy(next.webProxy);
     const previous = this.current;
-    this.store.set(RUNTIME_SETTINGS_KEY, JSON.stringify(parsed.data));
-    this.current = parsed.data;
-    registerSecret(parsed.data.webProxy);
+    this.store.set(RUNTIME_SETTINGS_KEY, JSON.stringify(next));
+    this.current = next;
+    registerSecret(next.webProxy);
     for (const listener of this.listeners) listener(this.current, previous);
     return this.current;
   }
