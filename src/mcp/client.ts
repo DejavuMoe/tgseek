@@ -316,8 +316,9 @@ export class McpClient {
     throw new Error("MCP tool list exceeded the discovery limit.");
   }
 
-  async call(name: string, args: Record<string, unknown>): Promise<unknown> {
-    const result = await this.transport.request("tools/call", { name, arguments: args }, AbortSignal.timeout(this.config.timeoutMs));
+  async call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    const timeout = AbortSignal.timeout(this.config.timeoutMs);
+    const result = await this.transport.request("tools/call", { name, arguments: args }, signal ? AbortSignal.any([signal, timeout]) : timeout);
     return clean(result, this.transport.secrets ?? []);
   }
 }

@@ -59,6 +59,7 @@ export interface ExecOptions {
   cwd?: string;
   timeoutSec?: number;
   maxOutputBytes?: number;
+  signal?: AbortSignal;
 }
 
 export interface ExecResult {
@@ -288,6 +289,7 @@ export class SandboxRunner {
   }
 
   async exec(command: string, opts: ExecOptions = {}, actor?: SandboxActor): Promise<ExecResult> {
+    opts.signal?.throwIfAborted();
     const root = this.prepare(actor);
     if (typeof command !== "string" || !command.trim()) throw new SandboxError("Empty command.");
     if (PROTECTED_COMMAND_RE.test(command)) throw new SandboxError("The command names a protected file (master key or database).");
@@ -320,15 +322,16 @@ export class SandboxRunner {
 
     this.running.add(root);
     try {
-      const result = await this.run(argv, cwd, root, timeoutSec, maxOutput, isolated);
+      const result = await this.run(argv, cwd, root, timeoutSec, maxOutput, isolated, opts.signal);
       if (member) this.assertQuota(root);
+      opts.signal?.throwIfAborted();
       return result;
     } finally {
       this.running.delete(root);
     }
   }
 
-  private async run(argv: string[], cwd: string, root: string, timeoutSec: number, maxOutput: number, isolated: boolean): Promise<ExecResult> {
+  private async run(argv: string[], cwd: string, root: string, timeoutSec: number, maxOutput: number, isolated: boolean, signal?: AbortSignal): Promise<ExecResult> {
     const started = performance.now();
     const proc = Bun.spawn(argv, {
       cwd,
@@ -350,11 +353,16 @@ export class SandboxRunner {
     };
     let timedOut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const terminate = () => {
+      if (killTimer !== undefined) return;
       kill("SIGTERM");
       killTimer = setTimeout(() => kill("SIGKILL"), KILL_GRACE_MS);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminate();
     }, timeoutSec * 1000);
+    signal?.addEventListener("abort", terminate, { once: true });
 
     const budget = { left: maxOutput, truncated: false };
     const readers: Array<{ cancel(): Promise<void> }> = [];
@@ -364,6 +372,7 @@ export class SandboxRunner {
     try {
       exitCode = await proc.exited;
     } finally {
+      signal?.removeEventListener("abort", terminate);
       clearTimeout(timer);
       clearTimeout(killTimer);
       kill("SIGKILL");

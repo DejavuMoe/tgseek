@@ -1,0 +1,210 @@
+import { randomBytes } from "node:crypto";
+import type { ActionPort } from "../channels/action-port";
+import { runAgentLoop } from "../llm/agent-loop";
+import { personaFor } from "../llm/persona";
+import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, SECURITY_RULES } from "../llm/prompts";
+import type { LlmClient } from "../llm/types";
+import type { Logger } from "../logger";
+import { mdText } from "../playbooks/util";
+import type { PrivacyGuard } from "../privacy";
+import type { Capability } from "../scope";
+import type { ToolExecutor } from "../tools/executor";
+import { ToolError, type ToolContext } from "../tools/types";
+import { TaskTracker } from "../util/tasks";
+
+export const MAX_CONCURRENT_BG_TASKS = 4;
+const MAX_TASKS_PER_SCOPE = 2;
+const MAX_FINISHED_TASKS = 100;
+const MAX_STEPS = 30;
+const DEFAULT_TIMEOUT_MS = 600_000;
+
+export interface BackgroundTask {
+  id: string;
+  scopeKey: string;
+  instanceId: string;
+  chatId: string;
+  threadId?: string;
+  title: string;
+  prompt: string;
+  caller: { id: string | null; name: string; isOwner: boolean; caps: Capability[] };
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  steps: string[];
+  startedAt: number | null;
+  finishedAt: number | null;
+  resultSummary: string | null;
+  error: string | null;
+}
+
+interface BackgroundTaskDeps {
+  llm: LlmClient;
+  port: Pick<ActionPort, "sendRichMarkdown">;
+  executor: Pick<ToolExecutor, "runner">;
+  privacy: Pick<PrivacyGuard, "hideServerDetails">;
+  log: Logger;
+}
+
+export class BackgroundTaskManager {
+  private readonly active = new Map<string, { task: BackgroundTask; controller: AbortController }>();
+  private readonly finished: BackgroundTask[] = [];
+  private readonly work = new TaskTracker();
+
+  constructor(private readonly deps: BackgroundTaskDeps) {}
+
+  spawn(input: { title: string; instruction: string; timeoutSec?: number }, ctx: ToolContext): string {
+    if (this.work.isClosed) throw new ToolError("服务正在停止，无法启动后台任务。");
+    if (this.active.size >= MAX_CONCURRENT_BG_TASKS) throw new ToolError("后台任务已达全局并发上限，请稍后重试。");
+    const { scope, caller } = ctx;
+    if ([...this.active.values()].filter(({ task }) => task.scopeKey === scope.key).length >= MAX_TASKS_PER_SCOPE) {
+      throw new ToolError("本会话已有两个后台任务，请等待或取消其中一个。");
+    }
+
+    let id: string;
+    do {
+      id = `bg_${randomBytes(4).toString("hex")}`;
+    } while (this.active.has(id) || this.finished.some((task) => task.id === id));
+    const task: BackgroundTask = {
+      id,
+      scopeKey: scope.key,
+      instanceId: scope.instanceId,
+      chatId: scope.chatId,
+      threadId: ctx.turn?.threadId,
+      title: this.scrub(input.title),
+      prompt: this.scrub(input.instruction),
+      caller: { id: caller.id, name: this.scrub(caller.displayName), isOwner: caller.isOwner, caps: [...caller.caps] },
+      status: "queued",
+      steps: [],
+      startedAt: null,
+      finishedAt: null,
+      resultSummary: null,
+      error: null,
+    };
+    const controller = new AbortController();
+    const timeout = Math.min(1_800_000, Math.max(30_000, (input.timeoutSec ?? DEFAULT_TIMEOUT_MS / 1_000) * 1_000));
+    const taskCtx: ToolContext = {
+      ...ctx,
+      caller: { ...caller, caps: new Set(task.caller.caps) },
+      scope: { ...scope },
+      turn: ctx.turn && { ...ctx.turn },
+      limits: undefined,
+      backgroundTaskId: id,
+      log: this.deps.log.child({ taskId: id, scopeKey: scope.key }),
+    };
+    this.active.set(id, { task, controller });
+    this.work.spawn(async () => {
+      try {
+        await Bun.sleep(0);
+        await this.run(task, taskCtx, controller.signal, timeout);
+      } finally {
+        task.finishedAt = Date.now();
+        this.active.delete(id);
+        this.finished.push(task);
+        if (this.finished.length > MAX_FINISHED_TASKS) this.finished.shift();
+      }
+    }, () => taskCtx.log.error("background task cleanup failed"));
+    return id;
+  }
+
+  list(scopeKey?: string): BackgroundTask[] {
+    return [...Array.from(this.active.values(), ({ task }) => task), ...this.finished.toReversed()]
+      .filter((task) => scopeKey === undefined || task.scopeKey === scopeKey)
+      .map((task) => this.view(task));
+  }
+
+  get(id: string, scopeKey?: string): BackgroundTask | undefined {
+    const task = this.active.get(id)?.task ?? this.finished.find((candidate) => candidate.id === id);
+    return task && (scopeKey === undefined || task.scopeKey === scopeKey) ? this.view(task) : undefined;
+  }
+
+  cancel(id: string, scopeKey?: string): boolean {
+    const entry = this.active.get(id);
+    if (!entry || (scopeKey !== undefined && entry.task.scopeKey !== scopeKey)) return false;
+    if (entry.task.status !== "queued" && entry.task.status !== "running") return false;
+    entry.task.status = "cancelled";
+    entry.controller.abort();
+    return true;
+  }
+
+  drain(timeoutMs = 10_000): Promise<boolean> {
+    const drained = this.work.drain(timeoutMs);
+    for (const id of this.active.keys()) this.cancel(id);
+    return drained;
+  }
+
+  private scrub(text: string): string {
+    return this.deps.privacy.hideServerDetails(text);
+  }
+
+  private view(task: BackgroundTask): BackgroundTask {
+    return {
+      ...task,
+      title: this.scrub(task.title),
+      prompt: this.scrub(task.prompt),
+      caller: { ...task.caller, name: this.scrub(task.caller.name), caps: [...task.caller.caps] },
+      steps: task.steps.map((step) => this.scrub(step)),
+      resultSummary: task.resultSummary === null ? null : this.scrub(task.resultSummary),
+      error: task.error === null ? null : this.scrub(task.error),
+    };
+  }
+
+  private step(task: BackgroundTask, text: string): void {
+    task.steps.push(this.scrub(text).slice(0, 160));
+    if (task.steps.length > MAX_STEPS) task.steps.shift();
+  }
+
+  private async run(task: BackgroundTask, ctx: ToolContext, cancelled: AbortSignal, timeoutMs: number): Promise<void> {
+    if (cancelled.aborted) return;
+    task.status = "running";
+    task.startedAt = Date.now();
+    this.step(task, "开始执行");
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([cancelled, timeout]);
+    let body: string;
+    try {
+      const runner = this.deps.executor.runner(ctx);
+      const persona = personaFor(ctx.services.repos.settings, task.scopeKey);
+      const result = await runAgentLoop(this.deps.llm, {
+        slot: "chat",
+        sessionKey: task.id,
+        messages: [
+          { role: "system", content: [persona, FORMAT_RULES, SECURITY_RULES, ACTION_TRUTHFULNESS_RULE,
+            "你在执行一项独立后台任务。完成后用 Markdown 总结实际结果和未完成的部分。回复将发送到发起任务的会话。"].join("\n\n") },
+          { role: "user", content: this.scrub(task.prompt) },
+        ],
+        signal,
+        log: ctx.log,
+        tools: {
+          definitions: runner.definitions,
+          run: async (call, limits) => {
+            signal.throwIfAborted();
+            this.step(task, `执行 ${call.name}`);
+            const outcome = await runner.run(call, limits);
+            signal.throwIfAborted();
+            this.step(task, `${call.name}${outcome.isError ? " 失败" : " 完成"}`);
+            return outcome;
+          },
+        },
+      });
+      signal.throwIfAborted();
+      body = this.scrub(result.text.trim()) || "模型未返回文字结果。";
+      task.resultSummary = body.length > 2_000 ? `${body.slice(0, 2_000)}…` : body;
+      task.status = "done";
+    } catch (err) {
+      if (cancelled.aborted) return;
+      body = timeout.aborted ? "执行超时。" : "执行失败。详情可通过管理工具查看。";
+      task.error = timeout.aborted ? body : this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 500);
+      task.status = "failed";
+    }
+
+    try {
+      const heading = task.status === "done" ? "后台任务完成" : "后台任务失败";
+      await this.deps.port.sendRichMarkdown(task.scopeKey, `**${heading}** \`${task.id}\` · ${mdText(this.scrub(task.title))}\n\n${body}`, {
+        threadId: task.threadId,
+      });
+    } catch (err) {
+      task.status = "failed";
+      const detail = this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 300);
+      task.error = task.error ? `${task.error}\n发送失败：${detail}` : `发送失败：${detail}`;
+      ctx.log.warn("background task delivery failed", { error: detail });
+    }
+  }
+}
