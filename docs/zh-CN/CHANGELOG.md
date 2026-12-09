@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-09
+
 ### 新增
 
 - **SDK v2.1：通道媒体、表情回应、投票与附件。** `ChannelPort` 新增可选的 `sendMedia`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`react`、`sendPoll` 和 `stopPoll`；`InboundMessage.attachments` / `replyTo.attachments`（带只在内存中懒加载 `load()` 的 `InboundAttachment`）承载语音、音频、视频、动图、文档和贴纸。`ActionPort` 增加大小上限、说明文字脱敏、发送记录和平滑的 `document` 降级；核心工具 `chat_react` 与 `chat_send_poll` 基于这些能力。
@@ -36,7 +38,12 @@
 +      # - ./workspace:/workspace
 ```
 
-- `.env.example`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.4.5
++TGSEEK_VERSION=v0.5.0
+```
 
 想使用可选的所有者工作区挂载的运维人员，取消注释第二行（并创建 `./workspace` 目录），然后在**系统 → 通用**里开启**挂载外部工作区**。不使用时无需任何操作。在选择“关闭”以外的预设之前，沙盒保持关闭。
 

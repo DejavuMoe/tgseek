@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-09
+
 ### Added
 
 - **SDK v2.1: channel media, reactions, polls and attachments.** `ChannelPort` gains optional `sendMedia` (`photo`, `audio`, `voice`, `video`, `animation`, `document`, `sticker`), `react`, `sendPoll` and `stopPoll`; `InboundMessage.attachments` / `replyTo.attachments` (`InboundAttachment` with a lazy, memory-only `load()`) carry voice notes, audio, video, animations, documents and stickers. `ActionPort` adds size caps, caption scrubbing, recording and a clean `document` fallback; the core tools `chat_react` and `chat_send_poll` use them.
@@ -36,7 +38,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 +      # - ./workspace:/workspace
 ```
 
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.4.5
++TGSEEK_VERSION=v0.5.0
+```
 
 Operators who want the optional owner workspace mount uncomment the second line (and create the `./workspace` directory), then turn on **Mount the external workspace** under **System → General**. Without it nothing changes. The sandbox stays off until a preset other than **Off** is chosen.
 
