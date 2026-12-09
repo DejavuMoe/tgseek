@@ -346,12 +346,13 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **始终开启。** 监听 `ADMIN_WEB_BIND:ADMIN_WEB_PORT`；非回环地址需要 `ADMIN_WEB_TRUST_PROXY_BIND=true`。严格 CSP（`script-src 'self'`），没有外部 URL；接口请求体不超过 64 KiB，插件上传约 8 MiB。
 - **前端包。** `web-admin/`（Svelte 5 + Vite）由 `pnpm run build:ui` 构建为一个 HTML、一个样式表、一个脚本和网站图标，嵌入为 `src/web-admin/assets.generated.ts`（不纳入 Git）。不使用 `{@html}`、内联样式、外部 URL 或字符串加载代码；`test/web-admin.test.ts` 会扫描源码和产物。
 - **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
-- **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步。
+- **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步（英文复数写作 `"{n} item|{n} items"`）。
+- **错误与未保存的修改。** 请求内容不合法时返回 `400 { "error", "code": "INVALID_INPUT", "field" }`，`field` 是第一个问题字段的路径（以点分隔）；意外故障返回 `500` 并带 `"code": "INTERNAL"`。后台按界面语言显示已知错误码，字段错误显示在对应字段下方。抽屉或编辑器里有未保存的修改时，按 Escape、点击遮罩、切换分区或标签页、退出登录或关闭页面前都会先确认；保存过程中抽屉不能关闭。
 - **表单中的凭据。** 表单从不读取凭据：凭据字段保存的是保险箱凭据名；保存时要么创建凭据（`POST /api/secrets`，带 `kind`、`value`、`allowedConsumers`），要么把使用方加到已有凭据上。
 - **两步验证设置。** `otpauth://` URI 由零依赖编码器（`web-admin/src/lib/qr.ts`）绘制为内联 SVG 二维码。
 - **权限与沙盒面板。** RBAC 矩阵（**智能体 → 权限**）在“对话、管理、任务、授权”旁新增“代码”列。**系统 → 通用**里有沙盒面板：自由度预设（`sandboxMode`）、最长 600 秒的所有者超时、成员配额（`sandboxCodeTimeoutSec`、`sandboxCodeMaxOutputBytes`、`sandboxCodeAllowNetwork`）、仅所有者可用的 `/workspace` 挂载开关和工作区重置；`PUT /api/settings` 会校验每个字段。
 - **自动化标签页。** **定时任务**（模板、试跑、历史）、**长期目标**（`GET|POST /api/goals`、`GET|PATCH|DELETE /api/goals/:id`、`POST /api/goals/:id/run`、`GET /api/goals/:id/runs`：创建、查看并编辑目标描述、完成标准、心跳、事件触发、状态和 `state_md` 笔记，立即运行、暂停与恢复、删除、运行记录；有目标运行时自动轮询）和 **后台任务**（`GET /api/background-tasks`、`POST /api/background-tasks/:id/cancel`：状态、已用时、步骤列表、结果或错误、取消；有任务排队或运行时每隔几秒轮询）。在这里创建的目标以 `ADMIN_ACTOR` 的所有者权限运行。
-- **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要、任务与模板、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
+- **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要（`GET /api/summaries?scope=<scopeKey>` 只列出一个会话的各个话题）、任务与模板（`GET /api/jobs` 同时返回 cron 计划所用的 `timeZone`；运行模板已不可用的任务时返回 `409` 和 `code: "TEMPLATE_UNAVAILABLE"`）、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）
 

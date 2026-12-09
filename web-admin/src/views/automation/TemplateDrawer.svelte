@@ -6,7 +6,7 @@
   import Notice from "../../components/Notice.svelte";
   import Select, { type SelectOption } from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { chatKind } from "../../lib/format";
+  import { chatKind, cronText } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Job, Playbook, SecretConsumers, TemplateField, TemplateSecret } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -18,8 +18,11 @@
    * - edit (`job` given): PATCH /api/jobs/:id replaces only the params, keeping
    *   the job's id, schedule, target, history and baseline.
    */
-  let { template, chats = [], job = null, onclose, onsaved }: {
-    template: Playbook; chats?: Chat[]; job?: Job | null; onclose: () => void; onsaved: () => void;
+  let { template, chats = [], job = null, timeZone = null, onclose, onsaved }: {
+    template: Playbook; chats?: Chat[]; job?: Job | null;
+    /** The zone the schedule runs in, when the service reports it. */
+    timeZone?: string | null;
+    onclose: () => void; onsaved: () => void;
   } = $props();
 
   const editing = job !== null;
@@ -56,6 +59,16 @@
   );
   let busy = $state(false);
   let error = $state("");
+
+  const snapshot = () => JSON.stringify([title, cron, targetScopeKey, values, picked]);
+  const initialForm = snapshot();
+  const dirty = $derived(snapshot() !== initialForm);
+  /** The schedule in words plus its zone, for the cron field's hint. */
+  const cronHint = $derived.by(() => {
+    const human = cronText(cron);
+    const rule = timeZone ? t("tpl.cronHintZone", { zone: timeZone, cron: template.defaultCron }) : t("tpl.cronHint", { cron: template.defaultCron });
+    return human ? human + " · " + rule : rule;
+  });
 
   const target = $derived(job ? chats.find((c) => c.scopeKey === job.scopeKey) : undefined);
   const targetOptions = $derived(targets.map((c): SelectOption<string> => ({
@@ -141,6 +154,8 @@
 <Drawer
   title={editing ? t("tpl.editTitle") : t("tpl.createTitle")}
   subtitle={editing ? t("tpl.editSub", { title: job?.title ?? "" }) : template.title}
+  {dirty}
+  {busy}
   {onclose}
 >
   <form id="template-form" class="form" onsubmit={save}>
@@ -154,7 +169,15 @@
       <dl class="kv plain">
         <dt>{t("tpl.job")}</dt><dd>{job.title}</dd>
         <dt>{t("tpl.template")}</dt><dd>{template.title}<span class="mono fg-3">{template.id}</span></dd>
-        <dt>{t("tpl.schedule")}</dt><dd class="mono">{job.cronExpr ?? "—"}</dd>
+        <dt>{t("tpl.schedule")}</dt>
+        <dd>
+          {#if job.cronExpr}
+            {@const human = cronText(job.cronExpr)}
+            {#if human}<span>{human}</span>{/if}
+            <span class="mono" class:fg-3={Boolean(human)}>{job.cronExpr}</span>
+            {#if timeZone}<span class="fg-3">· {timeZone}</span>{/if}
+          {:else}—{/if}
+        </dd>
         <dt>{t("tpl.sendTo")}</dt><dd>{target?.title || job.scopeKey}</dd>
       </dl>
     {:else}
@@ -162,8 +185,8 @@
         <Field label={t("tpl.name")}>
           <input class="input" bind:value={title} maxlength="40" required />
         </Field>
-        <Field label={t("tpl.cron")} hint={t("tpl.cronHint", { cron: template.defaultCron })}>
-          <input class="input mono" bind:value={cron} required />
+        <Field label={t("tpl.cron")} hint={cronHint}>
+          <input class="input mono" bind:value={cron} required maxlength="100" spellcheck="false" />
         </Field>
         <Field label={t("tpl.target")} span>
           <Select options={targetOptions} bind:value={targetScopeKey} placeholder={t("tpl.pickChat")} />
@@ -180,7 +203,7 @@
               <Field label={f.label} optional={isOptional(f)} group hint={(f.hint ?? "") + (f.hint ? " · " : "") + t("tpl.choicesEmpty")}>
                 <div class="check-list">
                   {#each f.choices as choice (choice)}
-                                        <Checkbox checked={(picked[f.key] ?? []).includes(choice)} onchange={(on) => toggleChoice(f.key, choice, on)}
+                    <Checkbox checked={(picked[f.key] ?? []).includes(choice)} onchange={(on) => toggleChoice(f.key, choice, on)}
                       label={choiceLabel(choice)} description={choiceMeta(choice)} meta={choice} metaMono />
                   {/each}
                 </div>
@@ -216,7 +239,7 @@
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
-    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
+    <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
     {#if editing}
       <button class="btn primary" type="submit" form="template-form" disabled={busy}>{busy ? t("common.saving") : t("tpl.saveParams")}</button>
     {:else}

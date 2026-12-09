@@ -68,8 +68,18 @@ describe("web admin i18n", () => {
     expect(scanned).toBeGreaterThan(300);
   });
 
+  test("singular|plural forms appear only in English texts that take {n}", () => {
+    const zhForms = Object.entries(ZH as Record<string, string>).filter(([, text]) => text.includes("|")).map(([key]) => key);
+    const enBroken = Object.entries(EN as Record<string, string>)
+      .filter(([, text]) => text.includes("|") && (text.split("|").length !== 2 || !text.split("|").every((form) => form.includes("{n}"))))
+      .map(([key]) => key);
+    expect(zhForms).toEqual([]);
+    expect(enBroken).toEqual([]);
+  });
+
   test("placeholders match between languages", () => {
-    const names = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!).sort().join(",");
+    // An English text may repeat a placeholder in its singular and plural forms ("{n} job|{n} jobs").
+    const names = (text: string) => [...new Set([...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!))].sort().join(",");
     const mismatched = Object.keys(ZH).filter((key) => names((ZH as Record<string, string>)[key]!) !== names((EN as Record<string, string>)[key]!));
     expect(mismatched).toEqual([]);
   });

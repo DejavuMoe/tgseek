@@ -207,7 +207,8 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 13.1 | Open the live-log terminal, filter by level `warn` and module `channel*`, pause, search, download | Works on every page; no secret, token or password in any entry. |
+| 13.1 | Open the live-log terminal, filter by level `warn` and module `channel*`, pause, search, download | Works on every page; no secret, token or password in any entry. Text in a line can be selected; clicking the time (or the line) opens its details. |
+| 13.1a | Edit a provider in a drawer, then press `Escape`, click another section and reload the page | Each time the console asks before the edit is dropped; **Cancel** keeps the drawer open with the edit. A wrong value in a form shows its message under the field. |
 | 13.2 | `docker compose stop tgseek` | `shutdown complete` within a few seconds; exit code `0`. |
 | 13.3 | `docker compose exec tgseek bun run /app/dist/index.js --reset-admin` (while running) | A new token is printed once; every session is signed out; the setup is required again; channels, secrets and chats are untouched. |
 | 13.4 ⚠️ | Stop the service, move `./data/.secret_key` away, start it | Startup fails with a key file error and **no** new key is created. Put the file back and it starts. |

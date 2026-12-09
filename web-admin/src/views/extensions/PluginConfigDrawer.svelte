@@ -12,11 +12,16 @@
   // Snapshot at open time: the drawer edits this copy, the list keeps the live state.
   const wasEnabled = plugin.enabled;
   let config = $state<Record<string, unknown>>({ ...(plugin.config ?? {}) });
+  const initial = JSON.stringify(plugin.config ?? {});
+  // False while the JSON text or a form field does not parse: `config` then still holds the last good settings.
+  let valid = $state(true);
   let busy = $state(false);
   let error = $state("");
+  const dirty = $derived(!valid || JSON.stringify(config) !== initial);
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    if (!valid) return;
     error = "";
     busy = true;
     try {
@@ -31,14 +36,14 @@
   }
 </script>
 
-<Drawer title={t("pcfg.title", { name: plugin.name })} subtitle={wasEnabled ? t("pcfg.subOn") : t("pcfg.subOff")} wide {onclose}>
+<Drawer title={t("pcfg.title", { name: plugin.name })} subtitle={wasEnabled ? t("pcfg.subOn") : t("pcfg.subOff")} wide {dirty} {busy} {onclose}>
   <form id="plugin-config-form" class="form" onsubmit={save}>
     {#if !wasEnabled}<Notice>{t("pcfg.noteOff")}</Notice>{/if}
-    <ConfigEditor schema={plugin.configSchema ?? null} bind:value={config} label={t("pcfg.label", { name: plugin.name })} />
+    <ConfigEditor schema={plugin.configSchema ?? null} bind:value={config} bind:valid label={t("pcfg.label", { name: plugin.name })} />
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
-    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
-    <button class="btn primary" type="submit" form="plugin-config-form" disabled={busy}>{busy ? t("common.saving") : wasEnabled ? t("pcfg.saveReload") : t("pcfg.saveOnly")}</button>
+    <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
+    <button class="btn primary" type="submit" form="plugin-config-form" disabled={busy || !valid} title={valid ? undefined : t("pcfg.invalid")}>{busy ? t("common.saving") : wasEnabled ? t("pcfg.saveReload") : t("pcfg.saveOnly")}</button>
   {/snippet}
 </Drawer>

@@ -384,6 +384,13 @@ describe("web admin management API", () => {
     expect(data).toContain("oc_s…PHYB");
     expect(data).not.toContain(apiKey);
     expect(data).not.toContain("private-header");
+    // A key inside the address is masked too, and the masked address sent back (a toggle, an edit) keeps the real one.
+    const keyed = { id: "keyed", protocol: "gemini", baseUrl: `https://example.test/key/${apiKey}/v1`, apiKey };
+    expect((await browser.call("providers", "POST", keyed)).status).toBe(200);
+    const listed = (await (await browser.call("providers")).json() as { providers: Array<{ id: string; baseUrl: string }> }).providers.find((p) => p.id === "keyed")!;
+    expect(listed.baseUrl).toBe("https://example.test/key/…/v1");
+    expect((await browser.call("providers", "POST", { id: "keyed", protocol: "gemini", baseUrl: listed.baseUrl, enabled: false })).status).toBe(200);
+    expect(repos.providers.get("keyed")).toMatchObject({ baseUrl: keyed.baseUrl, enabled: false });
     expect((await browser.call("slots/chat", "PUT", { providerId: "gateway", modelId: "gpt-4o", temperature: 0.5, maxTokens: 2048, timeoutMs: 30_000 })).status).toBe(200);
     const probe = await browser.call("providers/gateway/test", "POST", { modelId: "gpt-4o" });
     expect(await probe.json()).toEqual({ ok: true, steps: [{ name: "basic_inference", ok: true, latencyMs: 12 }] });
@@ -459,6 +466,11 @@ describe("web admin management API", () => {
       .toMatchObject({ subjectType: "user", subjectId: `${INSTANCE}:7` });
 
     expect(await (await browser.call("summaries")).json()).toMatchObject({ editable: true, deletable: true, summaries: [stored] });
+    // `?scope=` keeps one conversation, so a busy neighbour never pushes its threads out of the page.
+    const neighbour = repos.summaries.upsert({ scopeKey: groupScope("-11"), threadId: "", summary: "隔壁", lastMsgId: "1", msgCount: 1 });
+    expect((await (await browser.call("summaries?scope=" + encodeURIComponent(scopeKey))).json()).summaries).toEqual([stored]);
+    expect((await (await browser.call("summaries")).json()).summaries).toEqual([neighbour, stored]);
+    expect((await browser.call("summaries?scope=bad%20scope")).status).toBe(400);
     const edit = { scopeKey, threadId: "3", summary: "新摘要" };
     expect((await browser.call("summaries", "PUT", { ...edit, summary: "过期编辑", updatedAt: 9 })).status).toBe(409);
     expect(await (await browser.call("summaries", "PUT", { ...edit, updatedAt: stored.updatedAt })).json())
@@ -480,10 +492,15 @@ describe("web admin management API", () => {
     });
     const browser = client(serve(deps).base);
     await browser.login();
-    expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ id: job.id, title: "检测变化", channelInstanceId: INSTANCE }] });
+    expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ id: job.id, title: "检测变化", channelInstanceId: INSTANCE }], timeZone: "UTC" });
     const url = "jobs/" + job.id;
     expect(await (await browser.call("jobs")).json()).toMatchObject({ jobs: [{ enabled: true, effectiveStatus: "blocked", blockedReason: "template_unavailable", nextRunAt: null }] });
-    for (const body of [{}, { dryRun: true }]) expect((await browser.call(url + "/run", "POST", body)).status).toBe(409);
+    for (const body of [{}, { dryRun: true }]) {
+      const refused = await browser.call(url + "/run", "POST", body);
+      expect(refused.status).toBe(409);
+      // The console explains a missing template only for this code.
+      expect(await refused.json()).toMatchObject({ code: "TEMPLATE_UNAVAILABLE" });
+    }
     const registry = new PlaybookRegistry();
     registry.register({ ...sampleTemplate, id: "sample" }, "sample-plugin");
     deps.playbooks = registry;
@@ -1752,7 +1769,7 @@ describe("agent console API", () => {
     const browser = client(serve(deps).base);
     await browser.login();
     expect((await browser.call("settings", "PUT", { webProxy: "socks5h://u:proxy-pass-xyz@10.1.1.1:1080", proxyRouting: { llm: "proxy", providers: { local: "direct" } } })).status).toBe(200);
-    await router.settled();
+    // No wait here: the status route itself waits for the reload the save started.
     const status = await browser.call("proxy/status");
     const body = await status.text();
     expect(body).not.toContain("proxy-pass-xyz");

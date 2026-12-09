@@ -2,33 +2,40 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { relative } from "../../lib/format";
+  import { datetimeFull, list, relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { SkillDraft, SkillView } from "../../lib/types";
+  import type { Chat, SkillDraft, SkillView } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
-  import { skillScopeLabel } from "../labels";
+  import { skillScopeName } from "./scopes";
   import SkillDrawer from "./SkillDrawer.svelte";
   import SkillImportDrawer from "./SkillImportDrawer.svelte";
 
   let skills = $state<SkillView[]>([]);
+  /** Known chats, to show chat scopes by name; the drawers pick from them too. */
+  let chats = $state<Chat[]>([]);
   let loaded = $state(false);
   let error = $state("");
   let editing = $state<{ id: string | null } | null>(null);
   let importing = $state(false);
   let drafts = $state<SkillDraft[]>([]);
   let draftBusy = $state<string | null>(null);
+  /** Skills whose on/off switch is being saved. */
+  let toggling = $state<Record<string, boolean>>({});
 
   async function load() {
     try {
-      const [list, pending] = await Promise.all([
+      const [listed, pending, known] = await Promise.all([
         api<{ skills: SkillView[] }>("skills"),
         api<{ drafts: SkillDraft[] }>("skill-drafts?status=pending").catch(() => ({ drafts: [] as SkillDraft[] })),
+        api<{ chats: Chat[] }>("chats").catch(() => null),
       ]);
-      skills = list.skills;
+      skills = listed.skills;
       drafts = pending.drafts;
+      if (known) chats = known.chats;
       error = "";
     } catch (err) {
       error = errorText(err);
@@ -38,13 +45,19 @@
   }
   void load();
 
+  const scopeNames = (scopes: string[]) => list(scopes.map((scope) => skillScopeName(scope, chats)));
+
   async function toggle(skill: SkillView, enabled: boolean) {
+    if (toggling[skill.id]) return;
+    toggling[skill.id] = true;
     try {
       await api("skills/" + enc(skill.id) + "/" + (enabled ? "enable" : "disable"), "POST");
       skill.enabled = enabled;
       toast(t(enabled ? "skills.enabledToast" : "skills.disabledToast", { name: skill.name }));
     } catch (err) {
       toast(errorText(err), "danger");
+    } finally {
+      delete toggling[skill.id];
     }
   }
 
@@ -87,14 +100,14 @@
               </span>
               {#if draft.reason}<span class="list-text fg-2 break-anywhere">{draft.reason}</span>{/if}
               <span class="list-meta">
-                <span>{t("skills.scopes")}: {draft.scopes.map(skillScopeLabel).join(", ")}</span>
-                <span>{relative(draft.createdAt)}</span>
+                <span>{t("skills.scopesIn", { list: scopeNames(draft.scopes) })}</span>
+                <span title={datetimeFull(draft.createdAt)}>{relative(draft.createdAt)}</span>
               </span>
               <details class="manual"><summary>{t("skills.drafts.preview")}</summary><pre class="pre">{draft.content}</pre></details>
             </div>
             <div class="row-actions">
               <button class="btn primary sm" type="button" disabled={draftBusy !== null} onclick={() => resolveDraft(draft, true)}>{t("skills.drafts.approve")}</button>
-              <button class="btn ghost danger-fg" type="button" disabled={draftBusy !== null} onclick={() => resolveDraft(draft, false)}>{t("skills.drafts.reject")}</button>
+              <button class="btn sm danger-fg" type="button" disabled={draftBusy !== null} onclick={() => resolveDraft(draft, false)}>{t("skills.drafts.reject")}</button>
             </div>
           </div>
         {/each}
@@ -108,28 +121,40 @@
     <button class="btn sm" type="button" onclick={() => (importing = true)}><Icon name="download" size={13} />{t("skills.import")}</button>
     <button class="btn primary sm" type="button" onclick={() => (editing = { id: null })}><Icon name="plus" size={13} />{t("skills.new")}</button>
   {/snippet}
-  {#if error}<p class="form-error">{error}</p>{/if}
-  <div class="card">
-    {#if loaded && skills.length === 0}
+  {#if error}
+    <Notice tone="danger">
+      <div class="notice-row">
+        <span class="grow">{t("common.loadFailedWith", { error })}</span>
+        <button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button>
+      </div>
+    </Notice>
+  {/if}
+  <div class="card skills-card">
+    {#if !loaded}
+      <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+    {:else if skills.length === 0}
       <Empty icon="book" title={t("skills.empty")} hint={t("skills.emptyHint")} />
     {:else}
       <div class="list">
         {#each skills as skill (skill.id)}
           <div class="list-item">
             <div class="list-body">
-              <span class="cell-title"><span class="break-anywhere">{skill.name}</span><Badge mono outline>{skill.id}</Badge></span>
+              <span class="cell-title">
+                <span class="break-anywhere">{skill.name}</span><Badge mono outline>{skill.id}</Badge>
+                {#if !skill.enabled}<Badge>{t("common.disabled")}</Badge>{/if}
+              </span>
               <span class="list-text fg-2 clamp-3" title={skill.description}>{skill.description}</span>
               <span class="list-meta">
-                <span>{t("skills.scopes")}: {skill.scopes.map(skillScopeLabel).join(", ")}</span>
-                {#if skill.triggers.length}<span>{t("skills.triggers")}: {skill.triggers.join(", ")}</span>{/if}
-                <span class="tnum">{t("skills.bytes", { n: skill.bytes })}</span>
-                {#if skill.sourceUrl}<span class="truncate mono" title={skill.sourceUrl}>{t("skills.source")}: {skill.sourceUrl}</span>{/if}
+                <span>{t("skills.scopesIn", { list: scopeNames(skill.scopes) })}</span>
+                {#if skill.triggers.length}<span>{t("skills.triggersList", { list: list(skill.triggers) })}</span>{/if}
+                <span class="tnum">{size(skill.bytes)}</span>
+                {#if skill.sourceUrl}<span class="truncate mono" title={skill.sourceUrl}>{t("skills.sourceUrl", { url: skill.sourceUrl })}</span>{/if}
               </span>
             </div>
             <div class="row-actions">
-              <Switch checked={skill.enabled} label={t("skills.enableLabel", { name: skill.name })} onchange={(v) => toggle(skill, v)} />
-              <button class="btn ghost" type="button" onclick={() => (editing = { id: skill.id })}>{t("common.edit")}</button>
-              <button class="btn ghost danger-fg" type="button" onclick={() => remove(skill)}>{t("common.delete")}</button>
+              <Switch checked={skill.enabled} disabled={toggling[skill.id] === true} label={t("skills.enableLabel", { name: skill.name })} onchange={(v) => toggle(skill, v)} />
+              <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: skill.name })} onclick={() => (editing = { id: skill.id })}>{t("common.edit")}</button>
+              <button class="btn ghost danger-fg" type="button" aria-label={t("common.deleteNamed", { name: skill.name })} onclick={() => remove(skill)}>{t("common.delete")}</button>
             </div>
           </div>
         {/each}
@@ -138,5 +163,9 @@
   </div>
 </Section>
 
-{#if editing}<SkillDrawer id={editing.id} onclose={() => (editing = null)} onsaved={() => { editing = null; void load(); }} />{/if}
-{#if importing}<SkillImportDrawer onclose={() => (importing = false)} onsaved={() => { importing = false; void load(); }} />{/if}
+{#if editing}<SkillDrawer id={editing.id} {chats} onclose={() => (editing = null)} onsaved={() => { editing = null; void load(); }} onchanged={() => void load()} />{/if}
+{#if importing}<SkillImportDrawer {chats} onclose={() => (importing = false)} onsaved={() => { importing = false; void load(); }} />{/if}
+
+<style>
+  :global(.notice) + .skills-card { margin-top: 12px; }
+</style>

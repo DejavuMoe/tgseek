@@ -2,56 +2,108 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { datetime } from "../../lib/format";
+  import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Memory } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { categoryLabel, MEMORY_CATEGORIES } from "../labels";
   import ConsolidationCard from "./ConsolidationCard.svelte";
   import MemoryDrawer from "./MemoryDrawer.svelte";
+  import { PINNED_IN_PROMPT } from "./scopes";
 
-  let { scope }: { scope: string } = $props();
+  /** `scopeLabel`: how the drawer names the scope ("Global rules" or the chat's name). */
+  let { scope, scopeLabel }: { scope: string; scopeLabel: string } = $props();
 
+  const PAGE = 100;
   let memories = $state<Memory[]>([]);
   let loaded = $state(false);
+  let loading = $state(false);
+  let hasMore = $state(false);
   let error = $state("");
   let category = $state("");
   let query = $state("");
   let editing = $state<{ memory: Memory | null } | null>(null);
+  /** Id of the memory whose pin is being changed; one change at a time. */
+  let pinning = $state<number | null>(null);
+  /** Bumped after every change, so the statistics in the card above reload. */
+  let revision = $state(0);
+  /** Only the newest request may write the list (switching the category quickly). */
+  let seq = 0;
 
-  async function load() {
+  /** First page, or the next one (`more`); the service lists newest first. */
+  async function load(more = false) {
+    const mine = ++seq;
+    loading = true;
+    const offset = more ? memories.length : 0;
     try {
-      memories = (await api<{ memories: Memory[] }>("memories?scope=" + enc(scope) + "&limit=200" + (category ? "&category=" + category : ""))).memories;
+      const batch = (await api<{ memories: Memory[] }>("memories?scope=" + enc(scope) + "&limit=" + PAGE + "&offset=" + offset + (category ? "&category=" + enc(category) : ""))).memories;
+      if (mine !== seq) return;
+      if (more) {
+        const known = new Set(memories.map((m) => m.id));
+        memories = [...memories, ...batch.filter((m) => !known.has(m.id))];
+      } else memories = batch;
+      hasMore = batch.length === PAGE;
       error = "";
     } catch (err) {
-      error = errorText(err);
+      if (mine === seq) error = errorText(err);
     } finally {
-      loaded = true;
+      if (mine === seq) {
+        loading = false;
+        loaded = true;
+      }
     }
   }
   $effect(() => { void category; void load(); });
 
-  // Pinned first (they always reach the prompt), then the server's order; the search runs on the loaded list.
+  function changed() {
+    revision++;
+    void load();
+  }
+
+  const isGlobal = $derived(scope === "global");
+  const noun = $derived(isGlobal ? t("mem.noun.rule") : t("mem.noun.memory"));
+  const nouns = $derived(isGlobal ? t("mem.nouns.rule") : t("mem.nouns.memory"));
+  const pinLimit = $derived(isGlobal ? PINNED_IN_PROMPT.global : PINNED_IN_PROMPT.chat);
+  const isExpired = (memory: Memory) => memory.expiresAt !== null && memory.expiresAt < Date.now();
+
+  /**
+   * Place of each active pinned entry in the order the prompt takes them (newest id first). Exact for the
+   * loaded pages because they are the newest entries; unknown while a category filter hides some.
+   */
+  const pinRank = $derived.by(() => {
+    const rank = new Map<number, number>();
+    if (category) return rank;
+    for (const memory of [...memories].sort((a, b) => b.id - a.id)) if (memory.pinned && !isExpired(memory)) rank.set(memory.id, rank.size + 1);
+    return rank;
+  });
+
+  // Pinned first, then the service's order; the search runs on the loaded entries.
   const visible = $derived([...(query.trim() ? memories.filter((m) => m.fact.toLowerCase().includes(query.trim().toLowerCase())) : memories)].sort((a, b) => Number(b.pinned) - Number(a.pinned)));
-  const noun = scope === "global" ? t("mem.noun.rule") : t("mem.noun.memory");
   const tidied = $derived(memories.filter((m) => m.consolidatedAt || m.supersedesId).length);
 
   async function togglePin(memory: Memory) {
+    if (pinning !== null) return;
+    pinning = memory.id;
     try {
-      await api("memories/" + memory.id + "?scope=" + enc(scope), "PATCH", { pinned: !memory.pinned });
-      memory.pinned = !memory.pinned;
+      const updated = await api<Memory>("memories/" + memory.id + "?scope=" + enc(scope), "PATCH", { pinned: !memory.pinned });
+      memory.pinned = updated.pinned;
+      revision++;
     } catch (err) {
       toast(errorText(err), "danger");
+    } finally {
+      pinning = null;
     }
   }
 
   async function remove(memory: Memory) {
-    if (!(await confirmAction({ title: t("mem.deleteTitle", { noun }), body: memory.fact.slice(0, 120), confirmLabel: t("common.delete"), danger: true }))) return;
+    if (!(await confirmAction({ title: t("mem.deleteTitle", { noun }), body: oneLine(memory.fact, 120), confirmLabel: t("common.delete"), danger: true }))) return;
     try {
       await api("memories/" + memory.id + "?scope=" + enc(scope), "DELETE");
       memories = memories.filter((m) => m.id !== memory.id);
+      revision++;
       toast(t("mem.deleted"));
     } catch (err) {
       toast(errorText(err), "danger");
@@ -59,7 +111,7 @@
   }
 </script>
 
-<ConsolidationCard scopeKey={scope === "global" ? undefined : scope} ondone={load} />
+<ConsolidationCard scopeKey={isGlobal ? undefined : scope} {revision} ondone={() => load()} />
 
 <div class="toolbar">
   <Select class="w-category" size="sm" label={t("mem.category")} bind:value={category}
@@ -68,39 +120,71 @@
   <button class="btn primary sm" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />{t("mem.add", { noun })}</button>
 </div>
 
-{#if tidied}<p class="panel-note"><Icon name="layers" size={14} />{t("mem.tidied", { n: tidied, noun })}</p>{/if}
-{#if error}<p class="form-error">{error}</p>{/if}
+<p class="panel-note"><Icon name="pin" size={14} />{isGlobal ? t("mem.pinNoteGlobal", { max: pinLimit }) : t("mem.pinNoteChat", { max: pinLimit })}</p>
+{#if tidied}<p class="panel-note"><Icon name="layers" size={14} />{t("mem.tidied", { count: t(isGlobal ? "mem.count.rule" : "mem.count.memory", { n: count(tidied) }) })}</p>{/if}
+{#if query.trim() && hasMore}<p class="panel-note"><Icon name="search" size={14} />{t("mem.searchLoaded", { n: count(memories.length) })}</p>{/if}
+{#if error}
+  <Notice tone="danger">
+    <div class="notice-row">
+      <span class="grow">{t("common.loadFailedWith", { error })}</span>
+      <button class="btn sm" type="button" disabled={loading} onclick={() => load()}>{t("common.retry")}</button>
+    </div>
+  </Notice>
+{/if}
 
-<div class="card list-card">
-  {#if visible.length}
-    <div class="list">
-      {#each visible as memory (memory.id)}
-        {@const expired = memory.expiresAt !== null && memory.expiresAt < Date.now()}
-        <div class="list-item">
-          <button class="pin" type="button" aria-pressed={memory.pinned} title={memory.pinned ? t("mem.unpin") : t("mem.pin")} aria-label={memory.pinned ? t("mem.unpin") : t("mem.pin")} onclick={() => togglePin(memory)}><Icon name="pin" size={15} /></button>
-          <div class="list-body">
-            <div class="list-text" class:fg-3={expired}>{memory.fact}</div>
-            <div class="list-meta">
-              <Badge>{categoryLabel(memory.category)}</Badge>
-              {#if memory.pinned}<Badge tone="accent">{t("mem.pinned")}</Badge>{/if}
-              {#if memory.supersedesId}<Badge tone="ok" title={t("mem.mergedTip", { id: memory.supersedesId })}><Icon name="layers" size={12} />{t("mem.merged", { id: memory.supersedesId })}</Badge>{/if}
-              {#if memory.consolidatedAt}<Badge title={t("mem.reviewedTip", { when: datetime(memory.consolidatedAt) })}><Icon name="check" size={12} />{t("mem.reviewed")}</Badge>{/if}
-              {#if memory.expiresAt}<Badge tone={expired ? "warn" : "neutral"}>{expired ? t("mem.expired") : t("mem.expires", { when: datetime(memory.expiresAt) })}</Badge>{/if}
-              <span class="tnum">#{memory.id}</span>
-              <span class="tnum">{datetime(memory.updatedAt || memory.createdAt)}</span>
+{#if visible.length || !error}
+  <div class="card list-card">
+    {#if visible.length}
+      <div class="list">
+        {#each visible as memory (memory.id)}
+          {@const expired = isExpired(memory)}
+          {@const rank = pinRank.get(memory.id)}
+          <div class="list-item">
+            <button class="pin" type="button" aria-pressed={memory.pinned} disabled={pinning === memory.id} aria-busy={pinning === memory.id}
+              title={memory.pinned ? t("mem.unpin") : isGlobal ? t("mem.pinGlobal") : t("mem.pin")} aria-label={memory.pinned ? t("mem.unpin") : isGlobal ? t("mem.pinGlobal") : t("mem.pin")}
+              onclick={() => togglePin(memory)}><Icon name="pin" size={15} /></button>
+            <div class="list-body">
+              <div class="list-text" class:fg-3={expired}>{memory.fact}</div>
+              <div class="list-meta">
+                <Badge>{categoryLabel(memory.category)}</Badge>
+                {#if memory.pinned}<Badge tone="accent">{t("mem.pinned")}</Badge>{/if}
+                {#if isGlobal && !memory.pinned && !expired}<Badge tone="warn" title={t("mem.inactiveTip")}>{t("mem.inactive")}</Badge>{/if}
+                {#if rank !== undefined && rank > pinLimit}<Badge tone="warn" title={t("mem.overLimitTip", { max: pinLimit })}>{t("mem.overLimit")}</Badge>{/if}
+                {#if memory.supersedesId}<Badge tone="ok" title={t("mem.mergedTip", { id: memory.supersedesId })}><Icon name="layers" size={12} />{t("mem.merged", { id: memory.supersedesId })}</Badge>{/if}
+                {#if memory.consolidatedAt}<Badge title={t("mem.reviewedTip", { when: datetime(memory.consolidatedAt) })}><Icon name="check" size={12} />{t("mem.reviewed")}</Badge>{/if}
+                {#if memory.expiresAt}<Badge tone={expired ? "warn" : "neutral"}>{expired ? t("mem.expired") : t("mem.expires", { when: datetime(memory.expiresAt) })}</Badge>{/if}
+                <span class="tnum">#{memory.id}</span>
+                <span class="tnum" title={datetimeFull(memory.updatedAt || memory.createdAt)}>{t("common.updatedAt", { when: datetime(memory.updatedAt || memory.createdAt) })}</span>
+              </div>
+            </div>
+            <div class="row-actions">
+              <button class="btn ghost" type="button" onclick={() => (editing = { memory })}>{t("common.edit")}</button>
+              <button class="btn ghost danger-fg" type="button" onclick={() => remove(memory)}>{t("common.delete")}</button>
             </div>
           </div>
-          <div class="row-actions">
-            <button class="btn ghost" type="button" onclick={() => (editing = { memory })}>{t("common.edit")}</button>
-            <button class="btn ghost danger-fg" type="button" onclick={() => remove(memory)}>{t("common.delete")}</button>
-          </div>
-        </div>
-      {/each}
-    </div>
-  {:else if loaded}
-    <Empty icon="inbox" title={query || category ? t("mem.emptyFiltered", { noun }) : t("mem.empty", { noun })}
-      hint={query || category ? t("mem.emptyHintFilter") : scope === "global" ? t("mem.emptyHintGlobal") : t("mem.emptyHintChat")} />
-  {/if}
-</div>
+        {/each}
+      </div>
+    {:else if loaded}
+      <Empty icon="inbox" title={query.trim() || category ? t("mem.emptyFiltered", { noun: nouns }) : t("mem.empty", { noun: nouns })}
+        hint={query.trim() || category ? t("mem.emptyHintFilter") : isGlobal ? t("mem.emptyHintGlobal") : t("mem.emptyHintChat")} />
+    {:else}
+      <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+    {/if}
+  </div>
+{/if}
+{#if hasMore}
+  <div class="load-more">
+    <button class="btn sm" type="button" disabled={loading} onclick={() => load(true)}>{loading ? t("common.loading") : t("mem.loadMore")}</button>
+  </div>
+{/if}
 
-{#if editing}<MemoryDrawer {scope} memory={editing.memory} onclose={() => (editing = null)} onsaved={() => { editing = null; void load(); }} />{/if}
+{#if editing}<MemoryDrawer {scope} {scopeLabel} memory={editing.memory} onclose={() => (editing = null)} onsaved={() => { editing = null; changed(); }} />{/if}
+
+<style>
+  /* Inside the scrolling workspace column nothing here may shrink. */
+  .toolbar, .panel-note, .load-more, .list-card { flex-shrink: 0; }
+  .panel-note + .panel-note { margin-top: 6px; }
+  .toolbar + :global(.notice), .panel-note + :global(.notice) { margin-top: 16px; }
+  :global(.notice) + .list-card { margin-top: 12px; }
+  .load-more { display: flex; justify-content: center; margin-top: 12px; }
+</style>

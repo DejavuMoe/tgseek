@@ -65,7 +65,7 @@ export interface AdminSummary {
 export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "background" | "goals" | "reflection"> {
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & {
     summaries?: {
-      list(limit?: number): AdminSummary[];
+      list(limit?: number, scopeKey?: string): AdminSummary[];
       get?(scopeKey: string, threadId?: string | null): AdminSummary | null;
       upsert?(summary: Omit<AdminSummary, "updatedAt">): AdminSummary;
       delete?(scopeKey: string, threadId?: string | null): boolean;
@@ -149,7 +149,12 @@ export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<Web
 }
 
 class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) { super(message); }
+}
+
+/** Dotted path of the first invalid input field, so the console can name it. */
+function issueField(error: z.ZodError): string {
+  return error.issues[0]?.path.map(String).join(".") ?? "";
 }
 
 function found<T>(value: T | null | undefined, message = "找不到这条记录。"): T {
@@ -164,7 +169,7 @@ function available<T>(value: T | undefined): T {
 
 function validate<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new ApiError(400, "请检查填写的内容和格式。");
+  if (!parsed.success) throw new ApiError(400, "请检查填写的内容和格式。", "INVALID_INPUT", issueField(parsed.error));
   return parsed.data;
 }
 
@@ -457,15 +462,15 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
   try {
     return await dispatch(req, url, deps);
   } catch (err) {
-    if (err instanceof z.ZodError) return Response.json({ error: "请检查填写的内容和格式。" }, { status: 400 });
+    if (err instanceof z.ZodError) return Response.json({ error: "请检查填写的内容和格式。", code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
     if (err instanceof PluginOperationError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
     if (err instanceof PluginApprovalError) return Response.json({ error: err.message, code: err.code }, { status: 409 });
     if (err instanceof ChannelDriverError) return Response.json({ error: err.message }, { status: 400 });
-    if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
+    if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code, ...(err.field ? { field: err.field } : {}) }, { status: err.status });
     if (err instanceof McpManagerError) return Response.json({ error: err.message }, { status: err.status });
     if (err instanceof RuntimeSettingsError) return Response.json({ error: err.message }, { status: 400 });
     log.warn("web admin operation failed", { method: req.method, errorType: err instanceof Error ? err.name : "unknown" });
-    return Response.json({ error: "操作失败，请查看服务日志或稍后重试。" }, { status: 500 });
+    return Response.json({ error: "操作失败，请查看服务日志或稍后重试。", code: "INTERNAL" }, { status: 500 });
   }
 }
 
@@ -562,10 +567,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           available: Boolean(summaries),
           editable: Boolean(summaries?.get && summaries.upsert),
           deletable: Boolean(summaries?.delete),
-          summaries: summaries?.list(limit()) ?? [],
+          // `?scope=` keeps one conversation; without it the newest summaries of every conversation.
+          summaries: summaries?.list(limit(), query.has("scope") ? scope() : undefined) ?? [],
         });
       }
-      case "jobs": return json({ jobs: repos.jobs.list().map((job) => jobView(deps, job)) });
+      // `timeZone`: the zone cron expressions run in, so the console can say "09:00 Asia/Shanghai".
+      case "jobs": return json({ jobs: repos.jobs.list().map((job) => jobView(deps, job)), timeZone: deps.timeZone ?? "UTC" });
       case "marketplace": return json(await available(marketplace).fetchCatalog({ force: query.get("refresh") === "1" }));
       case "playbooks": return json({ playbooks: templateViews(deps) });
       case "secrets": return json({ configured: secrets.configured, secrets: secrets.list() });
@@ -739,6 +746,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (!id && method === "POST") {
       const input = await read(req, providerInput);
       const existing = repos.providers.get(input.id);
+      // The console only ever saw the address with the key masked out: sending that back unchanged keeps the stored one.
+      if (existing && input.baseUrl !== existing.baseUrl && input.baseUrl === maskProvider(existing).baseUrl) input.baseUrl = existing.baseUrl;
       const apiKey = input.apiKey ?? existing?.apiKey;
       if (!apiKey) throw new ApiError(400, "新增供应商时需要填写密钥。");
       registerSecret(apiKey);
@@ -1034,7 +1043,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const job = found(repos.jobs.get(id));
     if (job.jobKind !== "playbook") throw new ApiError(400, "只有任务模板支持编辑参数。");
     const def = deps.playbooks.get(job.playbookId ?? "");
-    if (!def) throw new ApiError(409, "任务模板已停用。");
+    if (!def) throw new ApiError(409, "任务模板已停用。", "TEMPLATE_UNAVAILABLE");
     try {
       const validated = validateTemplateParams(def, params, { isOwner: deps.owners.isOwner(job.channelInstanceId, job.createdBy), vault: secrets });
       const update = available(jobs.update?.bind(jobs));
@@ -1049,7 +1058,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const job = found(repos.jobs.get(id));
     if (action === "run" && method === "POST") {
       const opts = req.body ? await read(req, z.object({ dryRun: z.boolean().optional() })) : {};
-      if (job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "")) throw new ApiError(409, "任务模板已停用。");
+      if (job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "")) throw new ApiError(409, "任务模板已停用。", "TEMPLATE_UNAVAILABLE");
       if (opts.dryRun) {
         if (!job.playbookId) throw new ApiError(400, "只有任务模板支持试跑。");
         return json(await available(deps.previewJob)(job, req.signal));

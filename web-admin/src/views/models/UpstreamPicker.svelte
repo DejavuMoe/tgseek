@@ -16,26 +16,35 @@
   let loading = $state(true);
   let error = $state("");
   let query = $state("");
-  let adding = $state<string | null>(null);
+  /** Models being added; several can be added at once. */
+  let adding = $state(new Set<string>());
+  /** The running fetch: fetching again or closing the drawer cancels it. */
+  let controller: AbortController | null = null;
 
   async function load() {
+    controller?.abort();
+    const mine = (controller = new AbortController());
     loading = true;
     try {
-      const data = await api<{ upstream: typeof upstream; upstreamError?: string }>("providers/" + enc(provider.id) + "/models");
+      const data = await api<{ upstream: typeof upstream; upstreamError?: string }>("providers/" + enc(provider.id) + "/models", "GET", undefined, mine.signal);
       upstream = data.upstream;
       error = data.upstreamError ?? "";
     } catch (err) {
+      if (mine.signal.aborted) return;
+      upstream = [];
       error = errorText(err);
     } finally {
-      loading = false;
+      if (controller === mine) { loading = false; controller = null; }
     }
   }
   void load();
+  $effect(() => () => controller?.abort());
 
   const filtered = $derived(query.trim() ? upstream.filter((m) => m.id.toLowerCase().includes(query.trim().toLowerCase())) : upstream);
 
   async function add(id: string) {
-    adding = id;
+    if (adding.has(id)) return;
+    adding = new Set([...adding, id]);
     try {
       await api("providers/" + enc(provider.id) + "/models", "POST", { modelId: id });
       saved = new Set([...saved, id]);
@@ -43,7 +52,9 @@
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      adding = null;
+      const next = new Set(adding);
+      next.delete(id);
+      adding = next;
     }
   }
 </script>
@@ -62,16 +73,17 @@
         {#each filtered as m (m.id)}
           <div class="picker-item">
             <span class="mono grow truncate" title={m.id}>{m.id}</span>
-            {#if m.supportsVision}<Badge>{t("common.vision")}</Badge>{/if}
+            {#if m.supportsVision}<Badge>{t("slots.vision")}</Badge>{/if}
             {#if saved.has(m.id)}
               <Badge tone="ok"><Icon name="check" size={12} />{t("upstream.added")}</Badge>
             {:else}
-              <button class="btn ghost sm" type="button" disabled={adding === m.id} onclick={() => add(m.id)}><Icon name="plus" size={14} />{t("common.add")}</button>
+              <button class="btn ghost sm" type="button" disabled={adding.has(m.id)} aria-label={t("upstream.addNamed", { id: m.id })} onclick={() => add(m.id)}><Icon name="plus" size={14} />{t("common.add")}</button>
             {/if}
           </div>
         {/each}
       </div>
-    {:else}
+    {:else if !error}
+      <!-- A failed fetch already says why the list is empty. -->
       <Empty title={query ? t("upstream.noMatch") : t("upstream.noModels")} hint={query ? t("upstream.tryOther") : ""} />
     {/if}
   </div>

@@ -6,54 +6,73 @@
   import OwnerPanel from "../components/OwnerPanel.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
+  import { tick, untrack } from "svelte";
   import { api, enc, errorText } from "../lib/api";
-  import { relative } from "../lib/format";
+  import { datetimeFull, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { ChannelInstance, DriverInfo, OwnerIdentity, Secret } from "../lib/types";
-  import { confirmAction, navigate, toast } from "../lib/ui.svelte";
+  import { confirmAction, navigateSafely, route, toast } from "../lib/ui.svelte";
   import QrPanel from "./channels/QrPanel.svelte";
   import ChannelDrawer from "./channels/ChannelDrawer.svelte";
-  import { CHANNEL_TONE, channelStateLabel, proxyModeLabel } from "./labels";
+  import { reportStart } from "./channels/report";
+  import { CHANNEL_TONE, channelError, channelStateLabel, proxyModeLabel } from "./labels";
 
   let channels = $state<ChannelInstance[]>([]);
   let drivers = $state<DriverInfo[]>([]);
   let owners = $state<OwnerIdentity[]>([]);
   let secrets = $state<Secret[]>([]);
   let vaultConfigured = $state(false);
+  /** Set by the first successful load: until then a failure shows an error with a retry, not empty lists. */
   let loaded = $state(false);
   let error = $state("");
+  let refreshing = $state(false);
   let now = $state(Date.now());
   let busyId = $state("");
+  /** The open drawer; `instance` is the snapshot its form starts from (live state comes from `channels`). */
   let drawer = $state<{ instance: ChannelInstance | null; platform: string } | null>(null);
+  /** Refreshes overlap (two polls, actions, the button): only the answer to the newest request is applied. */
+  let seq = 0;
 
   async function load() {
+    const mine = ++seq;
+    refreshing = true;
     try {
       const [c, s] = await Promise.all([
         api<{ channels: ChannelInstance[]; drivers: DriverInfo[]; owners: OwnerIdentity[] }>("channels"),
         api<{ configured: boolean; secrets: Secret[] }>("secrets").catch(() => ({ configured: false, secrets: [] as Secret[] })),
       ]);
+      if (mine !== seq) return;
       channels = c.channels; drivers = c.drivers; owners = c.owners;
       secrets = s.secrets; vaultConfigured = s.configured;
       error = "";
+      loaded = true;
       now = Date.now();
     } catch (err) {
-      error = errorText(err);
+      if (mine === seq) error = errorText(err);
     } finally {
-      loaded = true;
+      if (mine === seq) refreshing = false;
     }
   }
 
+  // Polls while the tab is visible; faster while an instance waits for its QR code to be scanned.
+  const awaitingQr = $derived(channels.some((channel) => channel.state === "awaiting_qr"));
   $effect(() => {
-    void load();
-    const poll = setInterval(load, 10_000);
+    untrack(() => void load());
+    const poll = setInterval(() => { if (!document.hidden) void load(); }, 10_000);
+    const onVisibility = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => { clearInterval(poll); document.removeEventListener("visibilitychange", onVisibility); };
+  });
+  $effect(() => {
+    if (!awaitingQr) return;
+    const poll = setInterval(() => { if (!document.hidden) void load(); }, 2500);
     return () => clearInterval(poll);
   });
 
-  const awaitingQr = $derived(channels.some((channel) => channel.state === "awaiting_qr"));
+  // `#/channels/owners` (the dashboard's "pair an owner" step) scrolls to the owner panel once it is shown.
   $effect(() => {
-    if (!awaitingQr) return;
-    const poll = setInterval(load, 2500);
-    return () => clearInterval(poll);
+    if (!loaded || route.sub !== "owners") return;
+    void tick().then(() => document.getElementById("owners")?.scrollIntoView({ block: "start" }));
   });
 
   /** Drivers first, in plugin order; instances whose driver is gone come last. */
@@ -72,8 +91,9 @@
   async function lifecycle(channel: ChannelInstance, action: "start" | "stop" | "restart") {
     busyId = channel.id;
     try {
-      await api("channels/" + enc(channel.id) + "/" + action, "POST");
-      toast(t(action === "start" ? "chan.started" : action === "stop" ? "chan.stoppedToast" : "chan.restarted", { name: channel.name }));
+      const { channel: after } = await api<{ channel: ChannelInstance }>("channels/" + enc(channel.id) + "/" + action, "POST");
+      if (action === "stop") toast(t("chan.stoppedToast", { name: channel.name }));
+      else reportStart(after, t(action === "start" ? "chan.started" : "chan.restarted", { name: channel.name }));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
@@ -84,51 +104,75 @@
 
   async function remove(channel: ChannelInstance) {
     if (!(await confirmAction({ title: t("chan.deleteTitle", { name: channel.name }), body: t("chan.deleteBody"), confirmLabel: t("common.delete"), danger: true }))) return;
+    busyId = channel.id;
     try {
       await api("channels/" + enc(channel.id), "DELETE");
       toast(t("chan.deleted", { name: channel.name }));
     } catch (err) {
       toast(errorText(err), "danger");
+    } finally {
+      busyId = "";
     }
     await load();
   }
+
+  const open = (instance: ChannelInstance | null, platform: string) => {
+    drawer = { instance: instance ? $state.snapshot(instance) : null, platform };
+  };
 </script>
 
 <PageHeader title={t("chan.title")} description={t("chan.desc")}>
   {#snippet actions()}
-    <button class="btn icon" type="button" onclick={load} title={t("chan.refresh")} aria-label={t("chan.refresh")}><Icon name="refresh" size={15} /></button>
-    <button class="btn primary" type="button" disabled={drivers.length === 0} onclick={() => (drawer = { instance: null, platform: drivers[0]?.platform ?? "" })}><Icon name="plus" size={15} />{t("chan.new")}</button>
+    <button class="btn icon" type="button" onclick={load} disabled={refreshing} title={t("chan.refresh")} aria-label={t("chan.refresh")}>
+      <span class:spin={refreshing}><Icon name="refresh" size={15} /></span>
+    </button>
+    <button class="btn primary" type="button" disabled={drivers.length === 0} title={drivers.length === 0 ? t("chan.noDrivers.title") : undefined}
+      onclick={() => open(null, drivers[0]?.platform ?? "")}><Icon name="plus" size={15} />{t("chan.new")}</button>
   {/snippet}
 </PageHeader>
 
+{#snippet retry(tone: "warn" | "danger")}
+  <Notice {tone}>
+    <div class="notice-row">
+      <span class="grow">{t("common.loadFailedWith", { error })}</span>
+      <button class="btn sm" type="button" onclick={load} disabled={refreshing}>{t("common.retry")}</button>
+    </div>
+  </Notice>
+{/snippet}
+
 {#if error && !loaded}
-  <Notice tone="danger">{error}</Notice>
+  {@render retry("danger")}
 {:else if !loaded}
   <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
 {:else}
-  {#if error}<Notice tone="warn">{error}</Notice>{/if}
+  {#if error}{@render retry("warn")}{/if}
 
   {#if drivers.length === 0 && channels.length === 0}
     <div class="card">
       <Empty icon="hub" title={t("chan.noDrivers.title")} hint={t("chan.noDrivers.body")}>
-        {#snippet action()}<button class="btn primary" type="button" onclick={() => navigate("extensions", "marketplace")}>{t("chan.noDrivers.cta")}<Icon name="arrow-right" size={14} /></button>{/snippet}
+        {#snippet action()}<button class="btn primary" type="button" onclick={() => navigateSafely("extensions", "marketplace")}>{t("chan.noDrivers.cta")}<Icon name="arrow-right" size={14} /></button>{/snippet}
       </Empty>
     </div>
   {/if}
 
   {#each groups as group (group.driver.platform)}
+    {@const capList = caps(group.driver)}
     <Section title={group.driver.name} description={group.driver.description}>
       {#snippet actions()}
         <Badge mono outline>{group.driver.platform}</Badge>
-        <button class="btn sm" type="button" onclick={() => (drawer = { instance: null, platform: group.driver.platform })}><Icon name="plus" size={13} />{t("chan.group.add")}</button>
+        <button class="btn sm" type="button" onclick={() => open(null, group.driver.platform)}><Icon name="plus" size={13} />{t("chan.group.add")}</button>
       {/snippet}
       <div class="card">
         <div class="card-band">
           <span class="break-anywhere">{t("chan.group.plugin", { plugin: group.driver.pluginId })}</span>
-          <span class="chips">{#each caps(group.driver) as cap}<Badge outline>{cap}</Badge>{/each}</span>
+          {#if capList.length}
+            <span class="chips" role="group" aria-label={t("chan.group.caps")}><span>{t("chan.group.caps")}</span>{#each capList as cap (cap)}<Badge outline>{cap}</Badge>{/each}</span>
+          {/if}
         </div>
         {#if group.items.length === 0}
-          <Empty icon="hub" title={t("chan.group.empty")} />
+          <Empty icon="hub" title={t("chan.group.empty")} hint={t("chan.group.emptyHint")}>
+            {#snippet action()}<button class="btn sm" type="button" onclick={() => open(null, group.driver.platform)}><Icon name="plus" size={13} />{t("chan.group.add")}</button>{/snippet}
+          </Empty>
         {:else}
           <div class="list">
             {#each group.items as channel (channel.id)}
@@ -146,10 +190,12 @@
     </Section>
   {/if}
 
-  <OwnerPanel {owners} {channels} onchange={load} />
+  <div id="owners" class="anchor-target"><OwnerPanel {owners} {channels} onchange={load} /></div>
 {/if}
 
 {#snippet instanceRow(channel: ChannelInstance)}
+  {@const failure = channelError(channel)}
+  {@const busy = busyId === channel.id}
   <div class="list-item">
     <div class="list-body">
       <span class="cell-title">
@@ -160,24 +206,29 @@
       <span class="list-meta">
         <span class="mono break-anywhere">{channel.id}</span>
         <span>{t("chan.row.proxy", { mode: proxyModeLabel(channel.proxyMode) })}</span>
-        <span>{channel.health?.lastInboundAt ? t("chan.row.lastMsg", { when: relative(channel.health.lastInboundAt, now) }) : t("chan.row.noMsg")}</span>
+        {#if channel.health?.lastInboundAt}
+          <span title={datetimeFull(channel.health.lastInboundAt)}>{t("chan.row.lastMsg", { when: relative(channel.health.lastInboundAt, now) })}</span>
+        {:else}
+          <span>{t("chan.row.noMsg")}</span>
+        {/if}
       </span>
-      {#if channel.health?.lastError}<span class="cell-error clamp-3" title={channel.health.lastError}>{channel.health.lastError}</span>{/if}
+      {#if failure}<span class="cell-error clamp-3" title={failure}>{failure}</span>{/if}
       <QrPanel {channel} />
     </div>
+    <!-- An enabled instance can always be stopped, also while it fails or waits for a QR scan; restarting it retries. -->
     <div class="row-actions">
-      {#if channel.running}
-        <button class="btn ghost sm" type="button" disabled={busyId === channel.id} onclick={() => lifecycle(channel, "restart")}><Icon name="refresh" size={13} />{t("common.restart")}</button>
-        <button class="btn ghost sm" type="button" disabled={busyId === channel.id} onclick={() => lifecycle(channel, "stop")}><Icon name="stop" size={13} />{t("common.stop")}</button>
+      {#if channel.enabled}
+        <button class="btn ghost sm" type="button" disabled={busy || !channel.driverAvailable} onclick={() => lifecycle(channel, "restart")}><Icon name="refresh" size={13} />{t("common.restart")}</button>
+        <button class="btn ghost sm" type="button" disabled={busy} onclick={() => lifecycle(channel, "stop")}><Icon name="stop" size={13} />{t("common.stop")}</button>
       {:else}
-        <button class="btn ghost sm" type="button" disabled={busyId === channel.id || !channel.driverAvailable} onclick={() => lifecycle(channel, "start")}><Icon name="play" size={13} />{t("common.start")}</button>
+        <button class="btn ghost sm" type="button" disabled={busy || !channel.driverAvailable} onclick={() => lifecycle(channel, "start")}><Icon name="play" size={13} />{t("common.start")}</button>
       {/if}
-      <button class="btn ghost sm" type="button" onclick={() => (drawer = { instance: channel, platform: channel.platform })}><Icon name="edit" size={13} />{t("common.edit")}</button>
-      <button class="btn ghost icon sm danger-fg" type="button" title={t("common.delete")} aria-label={t("common.delete")} onclick={() => remove(channel)}><Icon name="trash" size={14} /></button>
+      <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: channel.name })} onclick={() => open(channel, channel.platform)}><Icon name="edit" size={13} />{t("common.edit")}</button>
+      <button class="btn ghost icon sm danger-fg" type="button" disabled={busy} title={t("common.deleteNamed", { name: channel.name })} aria-label={t("common.deleteNamed", { name: channel.name })} onclick={() => remove(channel)}><Icon name="trash" size={14} /></button>
     </div>
   </div>
 {/snippet}
 
 {#if drawer}
-  <ChannelDrawer instance={drawer.instance} platform={drawer.platform} {drivers} {secrets} {vaultConfigured} onclose={() => (drawer = null)} onsaved={load} />
+  <ChannelDrawer instance={drawer.instance} {channels} platform={drawer.platform} {drivers} {secrets} {vaultConfigured} onclose={() => (drawer = null)} onsaved={load} />
 {/if}

@@ -4,7 +4,9 @@
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
+  import { untrack } from "svelte";
   import { api, errorText } from "../../lib/api";
+  import { list } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { MarketplaceItem, MarketplaceResponse, MarketplaceSkillItem, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -23,7 +25,8 @@
   let installing = $state<MarketplaceItem | null>(null);
   let busySkill = $state("");
   let managing = $state(false);
-  let seenKey = 0;
+  // The key the page header had when this tab mounted: only a later click refreshes the sources.
+  let seenKey = untrack(() => refreshKey);
 
   async function load(refresh = false) {
     loading = true;
@@ -39,10 +42,13 @@
       onloading?.(false);
     }
   }
+  void load();
 
+  // Only the header's refresh button reloads on its own; a failure waits for Retry instead of looping.
   $effect(() => {
-    if (refreshKey !== seenKey) { seenKey = refreshKey; void load(true); }
-    else if (!store && !loading) void load();
+    if (refreshKey === seenKey) return;
+    seenKey = refreshKey;
+    untrack(() => void load(true));
   });
 
   const sourceName = (id: string) => store?.sources.find((s) => s.id === id)?.name ?? id;
@@ -81,7 +87,7 @@
 <Section title={t("market.title")} description={t("market.desc")}>
   {#snippet actions()}<button class="btn sm" type="button" disabled={!store} onclick={() => (managing = true)}><Icon name="settings" size={14} />{t("market.sources")}</button>{/snippet}
 
-  {#if error}<Notice tone="danger">{error}</Notice>{/if}
+  {#if error && store}<Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice>{/if}
   {#each failed as source (source.id)}
     <Notice tone="warn"><span>{t("market.sourceFailed", { name: source.name, error: source.error ?? "" })}</span></Notice>
   {/each}
@@ -96,6 +102,12 @@
 
   {#if !store && loading}
     <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
+  {:else if !store && error}
+    <div class="card">
+      <Empty icon="alert" title={t("common.loadFailed")} hint={error}>
+        {#snippet action()}<button class="btn" type="button" onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.retry")}</button>{/snippet}
+      </Empty>
+    </div>
   {:else if store && !store.sources.some((s) => s.enabled)}
     <div class="card">
       <Empty icon="store" title={t("market.allOff")} hint={t("market.allOffHint")}>
@@ -121,16 +133,17 @@
           <p class="store-card-desc clamp-3" title={item.description}>{item.description}</p>
           {#if item.kind !== "skill" && (item.permissions.network.length || item.permissions.secrets.length)}
             <span class="store-card-meta">
-              {#if item.permissions.network.length}<Icon name="globe" size={12} />{t("market.outbound")}{item.permissions.network.join(", ")}{/if}
-              {#if item.permissions.secrets.length}<Icon name="key" size={12} />{t("market.secretKinds")}{item.permissions.secrets.join(", ")}{/if}
+              {#if item.permissions.network.length}<span class="store-card-perm"><Icon name="globe" size={12} />{t("market.outbound")}{list(item.permissions.network)}</span>{/if}
+              {#if item.permissions.secrets.length}<span class="store-card-perm"><Icon name="key" size={12} />{t("market.secretKinds")}{list(item.permissions.secrets)}</span>{/if}
             </span>
           {/if}
           <footer class="store-card-foot">
             <span class="fg-3 truncate" title={(item.author ? item.author + " · " : "") + sourceName(item.sourceId)}>{item.author ? item.author + " · " : ""}{sourceName(item.sourceId)}</span>
             {#if item.kind === "skill" && item.compatible && (!upToDate)}
               {@const skillUpdate = item.installedVersion !== null}
+              {@const working = busySkill === item.sourceId + "/" + item.id}
               <button class="btn sm primary" type="button" disabled={busySkill !== ""} title={t("market.skillTip")} onclick={() => void installSkill(item)}>
-                <Icon name="download" size={14} />{t(skillUpdate ? "market.updateSkill" : "market.installSkill")}
+                <span class:spin={working}><Icon name={working ? "loader" : "download"} size={14} /></span>{working ? t("install.installing") : t(skillUpdate ? "market.updateSkill" : "market.installSkill")}
               </button>
             {:else if upToDate}
               <Badge tone="ok" dot>{t("market.installed", { v: item.installedVersion ?? "" })}</Badge>
@@ -139,7 +152,7 @@
             {:else if !item.installable}
               <button class="btn sm" type="button" disabled title={t("market.unsupportedTip")}>{t("market.unsupported")}</button>
             {:else if item.updateAvailable}
-              <button class="btn sm primary" type="button" onclick={() => (installing = item)} title={t("market.upgradeTip", { v: item.installedVersion ?? "" })}>{t("market.upgradeTo", { v: item.version })}</button>
+              <button class="btn sm primary" type="button" onclick={() => (installing = item)} title={t("market.upgradeTip", { v: item.installedVersion ?? "" })}><Icon name="download" size={14} />{t("market.upgradeTo", { v: item.version })}</button>
             {:else}
               <button class="btn sm primary" type="button" onclick={() => (installing = item)}><Icon name="download" size={14} />{t("common.install")}</button>
             {/if}

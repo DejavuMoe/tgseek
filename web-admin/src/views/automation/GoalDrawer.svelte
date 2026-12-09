@@ -6,7 +6,7 @@
   import Field from "../../components/Field.svelte";
   import Select, { type SelectOption } from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { chatKind, datetime, ms } from "../../lib/format";
+  import { chatKind, datetime, minutes, ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Goal, GoalRun, GoalStatus } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -46,20 +46,36 @@
   let stateMd = $state(goal?.stateMd ?? "");
   let busy = $state(false);
   let error = $state("");
+  /** Field errors of the last save attempt, by field. */
+  let errors = $state<Record<string, string>>({});
+
+  const snapshot = () => JSON.stringify([scopeKey, title, objective, successCriteria, cadenceMin, keywords, onMemberJoin, webhookTag, status, stateMd]);
+  const initialForm = snapshot();
+  const dirty = $derived(snapshot() !== initialForm);
+  const cadenceHint = $derived.by(() => {
+    const value = Number(cadenceMin);
+    return Number.isInteger(value) && value >= 5 && value <= 43_200 ? t("goal.cadenceEvery", { every: minutes(value) }) + " " + t("goal.cadenceHint") : t("goal.cadenceHint");
+  });
 
   let runs = $state<GoalRun[]>([]);
   let runsLoaded = $state(false);
+  let runsError = $state("");
   async function loadRuns() {
     if (!goal) return;
     try {
       runs = (await api<{ runs: GoalRun[] }>("goals/" + enc(goal.id) + "/runs?limit=50")).runs;
+      runsError = "";
     } catch (err) {
-      error = errorText(err);
+      runsError = errorText(err);
     } finally {
       runsLoaded = true;
     }
   }
   loadRuns();
+
+  const WEBHOOK_TAG_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+  const MAX_KEYWORDS = 10;
+  const MAX_KEYWORD_CHARS = 64;
 
   function trigger() {
     const list = keywords.split(/[\n,]/).map((k) => k.trim()).filter(Boolean);
@@ -67,20 +83,46 @@
     return { keywords: list, onMemberJoin, ...(tag ? { webhookTag: tag } : {}) };
   }
 
+  /** The goal's own trigger in the same shape as `trigger()`, to tell whether it changed. */
+  function savedTrigger(saved: Goal) {
+    const tag = saved.eventTrigger.webhookTag?.trim();
+    return { keywords: saved.eventTrigger.keywords ?? [], onMemberJoin: saved.eventTrigger.onMemberJoin === true, ...(tag ? { webhookTag: tag } : {}) };
+  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     error = "";
+    const found: Record<string, string> = {};
     const cadence = Number(cadenceMin);
-    if (!Number.isInteger(cadence) || cadence < 0 || cadence > 43_200 || (cadence > 0 && cadence < 5)) { error = t("goal.errCadence"); return; }
-    if (!editing && scopeKey === null) { error = t("goal.errScope"); return; }
+    if (!Number.isInteger(cadence) || cadence < 0 || cadence > 43_200 || (cadence > 0 && cadence < 5)) found.cadence = t("goal.errCadence");
+    if (!editing && scopeKey === null) found.scope = t("goal.errScope");
+    if (!title.trim()) found.title = t("goal.errRequired");
+    if (!objective.trim()) found.objective = t("goal.errRequired");
+    const events = trigger();
+    if (events.keywords.length > MAX_KEYWORDS || events.keywords.some((k) => k.length > MAX_KEYWORD_CHARS)) found.keywords = t("goal.errKeywords", { n: MAX_KEYWORDS, max: MAX_KEYWORD_CHARS });
+    if (events.webhookTag && !WEBHOOK_TAG_RE.test(events.webhookTag)) found.webhookTag = t("goal.errWebhookTag");
+    errors = found;
+    if (Object.keys(found).length) return;
+    const fields = {
+      title: title.trim(), objective: objective.trim(), successCriteria: successCriteria.trim(),
+      cadenceMin: cadence, eventTrigger: events, status,
+    };
+    // Editing sends only what changed: the view masks private text, and sending it back would save the mask.
+    const changes: Record<string, unknown> = {};
+    if (goal) {
+      if (fields.title !== goal.title.trim()) changes.title = fields.title;
+      if (fields.objective !== goal.objective.trim()) changes.objective = fields.objective;
+      if (fields.successCriteria !== goal.successCriteria.trim()) changes.successCriteria = fields.successCriteria;
+      if (fields.cadenceMin !== goal.cadenceMin) changes.cadenceMin = fields.cadenceMin;
+      if (JSON.stringify(events) !== JSON.stringify(savedTrigger(goal))) changes.eventTrigger = events;
+      if (status !== goal.status) changes.status = status;
+      if (stateMd !== goal.stateMd) changes.stateMd = stateMd;
+      if (!Object.keys(changes).length) { onclose(); return; }
+    }
     busy = true;
     try {
-      const fields = {
-        title: title.trim(), objective: objective.trim(), successCriteria: successCriteria.trim(),
-        cadenceMin: cadence, eventTrigger: trigger(), status,
-      };
       if (goal) {
-        await api("goals/" + enc(goal.id), "PATCH", { ...fields, stateMd });
+        await api("goals/" + enc(goal.id), "PATCH", changes);
         toast(t("goal.updated", { title: fields.title }));
       } else {
         await api("goals", "POST", { ...fields, scopeKey });
@@ -95,8 +137,8 @@
   }
 </script>
 
-<Drawer title={editing ? t("goal.editTitle") : t("goal.createTitle")} subtitle={goal ? goal.id : t("goal.createSub")} wide {onclose}>
-  <form id="goal-form" class="form" onsubmit={save}>
+<Drawer title={editing ? t("goal.editTitle") : t("goal.createTitle")} subtitle={goal ? goal.id : t("goal.createSub")} wide {dirty} {busy} {onclose}>
+  <form id="goal-form" class="form" onsubmit={save} novalidate>
     {#if goal}
       <dl class="kv plain">
         <dt>{t("goal.scope")}</dt><dd class="mono">{goal.scopeKey}</dd>
@@ -105,21 +147,21 @@
         <dt>{t("goal.nextWake")}</dt><dd class="tnum">{datetime(goal.nextWakeAt)}</dd>
       </dl>
     {:else}
-      <Field label={t("goal.scope")} hint={t("goal.scopeHint")}>
+      <Field label={t("goal.scope")} hint={t("goal.scopeHint")} error={errors.scope}>
         <Select options={targetOptions} bind:value={scopeKey} placeholder={t("goal.pickChat")} />
       </Field>
     {/if}
     <div class="form-grid">
-      <Field label={t("goal.name")} span>
+      <Field label={t("goal.name")} span error={errors.title}>
         <input class="input" bind:value={title} maxlength="120" required />
       </Field>
-      <Field label={t("goal.objective")} hint={t("goal.objectiveHint")} span>
+      <Field label={t("goal.objective")} hint={t("goal.objectiveHint")} span error={errors.objective}>
         <textarea class="textarea" rows="4" bind:value={objective} maxlength="4000" required></textarea>
       </Field>
       <Field label={t("goal.criteria")} hint={t("goal.criteriaHint")} optional span>
         <textarea class="textarea" rows="2" bind:value={successCriteria} maxlength="2000"></textarea>
       </Field>
-      <Field label={t("goal.cadence")} hint={t("goal.cadenceHint")}>
+      <Field label={t("goal.cadence")} hint={cadenceHint} error={errors.cadence}>
         <input class="input mono" type="number" min="0" max="43200" step="1" bind:value={cadenceMin} required />
       </Field>
       <Field label={t("goal.status")}>
@@ -130,27 +172,29 @@
     <div class="form-section">
       <span class="form-section-title">{t("goal.events")}</span>
       <div class="form">
-        <Field label={t("goal.keywords")} hint={t("goal.keywordsHint")} optional>
+        <Field label={t("goal.keywords")} hint={t("goal.keywordsHint")} optional error={errors.keywords}>
           <textarea class="textarea mono" rows="3" bind:value={keywords} placeholder={t("goal.keywordsPlaceholder")}></textarea>
         </Field>
         <Checkbox bind:checked={onMemberJoin} label={t("goal.onJoin")} description={t("goal.onJoinHint")} />
-        <Field label={t("goal.webhookTag")} hint={t("goal.webhookTagHint")} optional>
-          <input class="input mono" bind:value={webhookTag} maxlength="64" />
+        <Field label={t("goal.webhookTag")} hint={t("goal.webhookTagHint")} optional error={errors.webhookTag}>
+          <input class="input mono" bind:value={webhookTag} maxlength="64" spellcheck="false" />
         </Field>
       </div>
     </div>
 
     {#if goal}
       <Field label={t("goal.state")} hint={t("goal.stateHint")} optional>
-        <textarea class="textarea mono" rows="8" bind:value={stateMd}></textarea>
+        <textarea class="textarea mono" rows="8" bind:value={stateMd} maxlength="16384"></textarea>
       </Field>
     {/if}
-    {#if error}<p class="form-error">{error}</p>{/if}
+    {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
 
   {#if goal}
     <div class="block-title">{t("goal.history")}</div>
-    {#if runsLoaded && runs.length === 0}
+    {#if runsError}
+      <p class="form-error" role="alert">{t("common.loadFailedWith", { error: runsError })}</p>
+    {:else if runsLoaded && runs.length === 0}
       <div class="card"><Empty title={t("goal.historyEmpty")} hint={t("goal.historyEmptyHint")} /></div>
     {:else}
       <div class="timeline">
@@ -173,7 +217,7 @@
   {/if}
 
   {#snippet footer()}
-    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
-    <button class="btn primary" type="submit" form="goal-form" disabled={busy}>{editing ? t("common.save") : t("goal.createAction")}</button>
+    <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
+    <button class="btn primary" type="submit" form="goal-form" disabled={busy}>{busy ? t("common.saving") : editing ? t("common.save") : t("goal.createAction")}</button>
   {/snippet}
 </Drawer>

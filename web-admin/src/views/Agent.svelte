@@ -2,7 +2,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Tabs from "../components/Tabs.svelte";
   import { t } from "../lib/i18n.svelte";
-  import { navigate, route } from "../lib/ui.svelte";
+  import { navigateSafely, route } from "../lib/ui.svelte";
   import MemoryTab from "./agent/MemoryTab.svelte";
   import PersonaTab from "./agent/PersonaTab.svelte";
   import RbacTab from "./agent/RbacTab.svelte";
@@ -14,7 +14,7 @@
 </script>
 
 <PageHeader title={t("agent.title")} description={t("agent.desc")} />
-<Tabs label={t("agent.tabs")} value={tab} onchange={(next) => navigate("agent", next)}
+<Tabs label={t("agent.tabs")} value={tab} onchange={(next) => void navigateSafely("agent", next)}
   options={[{ value: "persona", label: t("agent.tab.persona") }, { value: "skills", label: t("agent.tab.skills") }, { value: "memory", label: t("agent.tab.memory") }, { value: "rbac", label: t("agent.tab.rbac") }]} />
 
 <div class="tab-body">

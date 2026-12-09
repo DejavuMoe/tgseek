@@ -10,14 +10,16 @@
    * Renders the fields of a JSON Schema (Zod `toJSONSchema` output) as a form bound to `value`.
    * Unset fields are left out of `value` so the plugin's or driver's defaults apply.
    */
-  let { schema, value = $bindable({}), exclude = [] }: {
-    schema: JsonSchema | null; value?: Record<string, unknown>; exclude?: string[];
+  let { schema, value = $bindable({}), valid = $bindable(true), exclude = [] }: {
+    schema: JsonSchema | null; value?: Record<string, unknown>; valid?: boolean; exclude?: string[];
   } = $props();
 
   const fields = $derived(fieldsOf(schema).filter((field) => !exclude.includes(field.key)));
   /** Text of list and JSON fields while they are being typed. */
   let drafts = $state<Record<string, string>>({});
-  let problems = $state<Record<string, boolean>>({});
+  /** Fields whose text does not parse; `value` keeps their last good value meanwhile. */
+  let problems = $state<Record<string, string>>({});
+  $effect(() => { valid = !fields.some((field) => problems[field.key]); });
 
   function set(key: string, next: unknown): void {
     const copy = { ...value };
@@ -43,19 +45,28 @@
 
   function onJson(field: FieldSpec, text: string) {
     drafts[field.key] = text;
-    if (!text.trim()) { problems[field.key] = false; set(field.key, undefined); return; }
+    if (!text.trim()) { problems[field.key] = ""; set(field.key, undefined); return; }
     try {
       set(field.key, JSON.parse(text));
-      problems[field.key] = false;
+      problems[field.key] = "";
     } catch {
-      problems[field.key] = true;
+      problems[field.key] = t("common.invalidJson");
     }
   }
 
   function onNumber(field: FieldSpec, text: string) {
-    if (text.trim() === "") return set(field.key, undefined);
+    if (text.trim() === "") { problems[field.key] = ""; return set(field.key, undefined); }
     const n = Number(text);
-    if (Number.isFinite(n)) set(field.key, field.kind === "integer" ? Math.trunc(n) : n);
+    if (!Number.isFinite(n) || (field.kind === "integer" && !Number.isInteger(n))) {
+      problems[field.key] = t(field.kind === "integer" ? "schema.integerNeeded" : "schema.numberNeeded");
+      return;
+    }
+    if ((field.min !== undefined && n < field.min) || (field.max !== undefined && n > field.max)) {
+      problems[field.key] = t("schema.outOfRange", { min: field.min ?? "−∞", max: field.max ?? "∞" });
+      return;
+    }
+    problems[field.key] = "";
+    set(field.key, n);
   }
 </script>
 
@@ -68,7 +79,7 @@
         <Checkbox checked={typeof value[field.key] === "boolean" ? (value[field.key] as boolean) : field.default === true}
           onchange={(next) => set(field.key, next)} label={field.key} description={hint(field)} />
       {:else}
-        <Field label={field.key} hint={problems[field.key] ? t("common.invalidJson") : hint(field)} optional={!field.required} group={field.kind === "enum"}>
+        <Field label={field.key} hint={hint(field)} error={problems[field.key] ?? ""} optional={!field.required} group={field.kind === "enum"}>
           {#if field.kind === "enum"}
             <Select options={(field.options ?? []).map((option) => ({ value: option, label: option }))}
               value={typeof value[field.key] === "string" ? (value[field.key] as string) : (typeof field.default === "string" ? field.default : undefined)}

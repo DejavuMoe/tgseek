@@ -9,13 +9,14 @@
   import Switch from "../components/Switch.svelte";
   import Tabs from "../components/Tabs.svelte";
   import { api, loadTemplates, ApiError, enc, errorText } from "../lib/api";
-  import { datetime, relative } from "../lib/format";
+  import { cronText, datetime, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Chat, Job, JobStatus, Playbook } from "../lib/types";
   import { navigate, route, toast } from "../lib/ui.svelte";
   import BackgroundTasksTab from "./automation/BackgroundTasksTab.svelte";
   import GoalsTab from "./automation/GoalsTab.svelte";
   import HistoryDrawer from "./automation/HistoryDrawer.svelte";
+  import { whileVisible } from "./automation/poll";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
   import TemplateDrawer from "./automation/TemplateDrawer.svelte";
   import { jobKindLabel } from "./labels";
@@ -36,20 +37,28 @@
   let error = $state("");
   let filter = $state<Filter>("all");
   let running = $state<Record<string, boolean>>({});
+  let toggling = $state<Record<string, boolean>>({});
   let preview = $state<Job | null>(null);
   let historyJob = $state<Job | null>(null);
   let editing = $state<{ job: Job; template: Playbook } | null>(null);
   let creating = $state<Playbook | null>(null);
   let picking = $state(false);
+  /** The zone cron expressions run in, when the service reports it. */
+  let timeZone = $state<string | null>(null);
+
+  // "In 5 min" goes stale: re-render relative times every 30 s while the page is visible.
+  let now = $state(Date.now());
+  $effect(() => whileVisible(() => (now = Date.now()), 30_000));
 
   async function load() {
     try {
       const [j, c, p] = await Promise.all([
-        api<{ jobs: Job[] }>("jobs"),
+        api<{ jobs: Job[]; timeZone?: string }>("jobs"),
         api<{ chats: Chat[] }>("chats").catch(() => ({ chats: [] })),
         loadTemplates<Playbook>().catch(() => [] as Playbook[]),
       ]);
       jobs = j.jobs;
+      timeZone = j.timeZone ?? null;
       chats = c.chats;
       templates = p;
       error = "";
@@ -74,13 +83,15 @@
   const visible = $derived(filter === "all" ? jobs : jobs.filter((j) => j.effectiveStatus === filter));
 
   async function toggleJob(job: Job, enabled: boolean) {
+    toggling[job.id] = true;
     try {
       await api("jobs/" + enc(job.id) + "/toggle", "POST", { enabled });
       toast(t(enabled ? "auto.enabledToast" : "auto.pausedToast", { title: job.title }));
     } catch (err) {
       toast(errorText(err), "danger");
     }
-    load();
+    await load();
+    toggling[job.id] = false;
   }
 
   async function runJob(job: Job) {
@@ -89,10 +100,13 @@
       await api("jobs/" + enc(job.id) + "/run", "POST");
       toast(t("auto.started", { title: job.title }));
     } catch (err) {
-      // 409: the template's plugin went away (or the job was paused) since the page loaded.
-      const conflict = err instanceof ApiError && err.status === 409;
-      toast(conflict ? errorText(err) + " " + t("auto.blockedHint") : errorText(err), "danger");
-      if (conflict) load();
+      if (err instanceof ApiError && err.status === 409) {
+        // The job changed since the page loaded (paused, or its template's plugin went away): reload, and
+        // explain the plugin only when that is what happened.
+        await load();
+        const unavailable = err.data.code === "TEMPLATE_UNAVAILABLE";
+        toast(unavailable ? errorText(err) + " " + t("auto.blockedHint") : errorText(err), "danger");
+      } else toast(errorText(err), "danger");
     } finally {
       running[job.id] = false;
     }
@@ -126,7 +140,12 @@
 {:else if section === "tasks"}
   <BackgroundTasksTab />
 {:else}
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{#if error}
+  <Notice tone="danger">
+    <span>{t("common.loadFailedWith", { error })}</span>
+    <span><button class="btn sm" type="button" onclick={() => void load()}>{t("common.retry")}</button></span>
+  </Notice>
+{/if}
 
 {#if counts.blocked}
   <Notice tone="warn">
@@ -150,7 +169,7 @@
       <table class="table">
         <thead>
           <tr>
-            <th>{t("auto.col.task")}</th><th class="cell-nowrap">{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th class="cell-nowrap">{t("auto.col.time")}</th>
+            <th>{t("auto.col.task")}</th><th class="cell-nowrap">{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th class="cell-nowrap" title={timeZone ? t("auto.zoneTip", { zone: timeZone }) : undefined}>{timeZone ? t("auto.col.timeZone", { zone: timeZone }) : t("auto.col.time")}</th>
             <th class="cell-nowrap">{t("auto.col.next")}</th><th class="cell-nowrap">{t("auto.col.enabled")}</th><th class="cell-actions">{t("auto.col.actions")}</th>
           </tr>
         </thead>
@@ -172,14 +191,19 @@
               </td>
               <td class="cell-nowrap"><Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge></td>
               <td><span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span></td>
-              <td class="cell-nowrap">{#if job.cronExpr}<span class="mono">{job.cronExpr}</span>{:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-3">—</span>{/if}</td>
+              <td class="cell-nowrap">
+                {#if job.cronExpr}
+                  {@const human = cronText(job.cronExpr)}
+                  {#if human}<span class="cell"><span>{human}</span><span class="mono fg-3">{job.cronExpr}</span></span>{:else}<span class="mono">{job.cronExpr}</span>{/if}
+                {:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-3">—</span>{/if}
+              </td>
               <td class="cell-nowrap tnum">
                 {#if job.effectiveStatus === "blocked"}<span class="warn-fg" title={t("auto.blockedHint")}>{t("auto.resumesOnEnable")}</span>
                 {:else if job.effectiveStatus === "disabled"}<span class="fg-3">{t("auto.pausedShort")}</span>
-                {:else if job.nextRunAt}<span title={datetime(job.nextRunAt)}>{relative(job.nextRunAt)}</span>
+                {:else if job.nextRunAt}<span title={datetime(job.nextRunAt)}>{relative(job.nextRunAt, now)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
-              <td class="cell-nowrap"><Switch checked={job.enabled} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} /></td>
+              <td class="cell-nowrap"><Switch checked={job.enabled} disabled={toggling[job.id]} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} /></td>
               <td class="cell-actions">
                 <div class="row-actions">
                   <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || running[job.id]}
@@ -218,7 +242,7 @@
               </header>
               <p class="store-card-desc clamp-3" title={template.description}>{template.description}</p>
               <footer class="store-card-foot">
-                <span class="fg-3 truncate">{template.plugin} · {t("auto.tpl.cron", { cron: template.defaultCron })}</span>
+                <span class="fg-3 truncate" title={template.defaultCron}>{template.plugin} · {t("auto.tpl.cron", { cron: cronText(template.defaultCron) || template.defaultCron })}</span>
                 {#if template.ready}
                   <button class="btn sm primary" type="button" onclick={() => startFromTemplate(template)}><Icon name="plus" size={14} />{t("auto.tpl.use")}</button>
                 {:else}
@@ -255,9 +279,9 @@
 {/if}
 {#if preview}<PreviewDrawer job={preview} onclose={() => (preview = null)} />{/if}
 {#if creating}
-  <TemplateDrawer template={creating} {chats} onclose={() => (creating = null)} onsaved={() => { creating = null; load(); }} />
+  <TemplateDrawer template={creating} {chats} {timeZone} onclose={() => (creating = null)} onsaved={() => { creating = null; load(); }} />
 {/if}
 {#if editing}
-  <TemplateDrawer template={editing.template} job={editing.job} {chats} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
+  <TemplateDrawer template={editing.template} job={editing.job} {chats} {timeZone} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
 {/if}
 {#if historyJob}<HistoryDrawer job={historyJob} onclose={() => (historyJob = null)} />{/if}

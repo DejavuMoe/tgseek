@@ -8,6 +8,6 @@
 </script>
 
 <span class="badge {tone === 'neutral' ? '' : tone}" class:mono class:outline {title}>
-  {#if dot}<span class="dot {tone === 'neutral' ? 'off' : tone === 'accent' ? '' : tone}"></span>{/if}
+  {#if dot}<span class="dot {tone === 'neutral' ? 'off' : tone}"></span>{/if}
   {@render children()}
 </span>

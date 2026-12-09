@@ -1,6 +1,29 @@
 /** Same-origin JSON client: session cookie + CSRF header, 401 drops back to the login screen. */
-import { t } from "./i18n.svelte";
+import { i18n, t, type Key } from "./i18n.svelte";
 import type { KnowledgeNote } from "./types";
+import { connection } from "./ui.svelte";
+
+/**
+ * Error codes the service sends with its message. The service words its messages in Chinese, so the
+ * English console shows its own wording for these codes; input errors always name the field.
+ * Codes without an entry keep the service's message.
+ */
+const CODE_TEXT: Partial<Record<string, Key>> = {
+  INVALID_INPUT: "err.invalidInput",
+  INVALID_CREDENTIALS: "err.invalidCredentials",
+  TOTP_REQUIRED: "err.totpRequired",
+  INVALID_TOTP: "err.invalidTotp",
+  TOO_MANY_ATTEMPTS: "err.tooManyAttempts",
+  WEAK_PASSWORD: "err.weakPassword",
+  INVALID_USERNAME: "err.invalidUsername",
+  TOTP_NOT_INITIALISED: "err.totpNotInitialised",
+  TOTP_ALREADY_ENABLED: "err.totpAlreadyEnabled",
+  TOTP_NOT_ENABLED: "err.totpNotEnabled",
+  SETUP_ALREADY_COMPLETED: "err.setupDone",
+  UNAUTHENTICATED: "err.unauthenticated",
+  INVALID_CSRF: "err.invalidCsrf",
+  INTERNAL: "err.internal",
+};
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly data: Record<string, unknown> = {}) {
@@ -21,12 +44,20 @@ async function send<T>(path: string, init: RequestInit, headers: Record<string, 
   } catch (err) {
     // A request the caller cancelled is not a connection problem.
     if (err instanceof DOMException && err.name === "AbortError") throw err;
+    connection.online = false;
     throw new ApiError(0, t("common.connectFailed"));
   }
+  connection.online = true;
   const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith("auth/")) onUnauthorized();
-    const message = typeof data.error === "string" ? data.error : t("common.requestFailed", { status: response.status });
+    // An expired session also ends the sign-in screens that call auth/* routes (password change, setup).
+    if (response.status === 401 && (data.code === "UNAUTHENTICATED" || !path.startsWith("auth/"))) onUnauthorized();
+    const known = typeof data.code === "string" ? CODE_TEXT[data.code] : undefined;
+    const field = typeof data.field === "string" && data.field ? data.field : "";
+    const serverText = typeof data.error === "string" ? data.error : "";
+    const message = known === "err.invalidInput" ? (field ? t("err.invalidField", { field }) : t(known))
+      : known && (i18n.lang === "en" || !serverText) ? t(known)
+      : serverText || t("common.requestFailed", { status: response.status });
     throw new ApiError(response.status, message, data);
   }
   return data as T;

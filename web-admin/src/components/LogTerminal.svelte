@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api } from "../lib/api";
+  import { api, ApiError } from "../lib/api";
   import { clock } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { LogEntry, LogLevel } from "../lib/types";
@@ -36,7 +36,14 @@
       return (entry.msg + " " + (entry.mod ?? "") + " " + fieldsText(entry)).toLowerCase().includes(needle);
     });
   });
-  const waiting = $derived(frozen ? entries.length - frozen.length : 0);
+  /** Lines that arrived after the pause, counted by sequence number (the buffer may have dropped older ones). */
+  const waiting = $derived.by(() => {
+    if (!frozen) return 0;
+    const last = frozen.length ? frozen[frozen.length - 1]!.seq : 0;
+    let count = 0;
+    for (let index = entries.length - 1; index >= 0 && entries[index]!.seq > last; index--) count++;
+    return count;
+  });
 
   interface FieldToken { key: string; value: string; kind: "bool" | "num" | "err" | "str" }
 
@@ -85,11 +92,20 @@
     }, 120);
   }
 
-  async function backfill(minLevel: LogLevel): Promise<void> {
+  async function backfill(minLevel: LogLevel): Promise<LogEntry[]> {
     try {
-      const data = await api<{ entries: LogEntry[] }>("logs/recent?limit=300&level=" + minLevel);
-      merge(data.entries);
-    } catch { /* the stream below reports connectivity */ }
+      return (await api<{ entries: LogEntry[] }>("logs/recent?limit=300&level=" + minLevel)).entries;
+    } catch { return []; /* the stream below reports connectivity */ }
+  }
+
+  /** Whether the session still holds; a 401 here also signs the console out. */
+  async function signedIn(): Promise<boolean> {
+    try {
+      await api("logs/recent?limit=1&level=error");
+      return true;
+    } catch (err) {
+      return !(err instanceof ApiError && err.status === 401);
+    }
   }
 
   // One live stream while the panel is open; reconnects with the level that is selected now.
@@ -103,8 +119,10 @@
     let source: EventSource | undefined;
     let closed = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    void backfill(minLevel).then(() => {
+    void backfill(minLevel).then((recent) => {
+      // A level switch while this request ran started a newer stream: these lines belong to the old level.
       if (closed) return;
+      merge(recent);
       source = new EventSource("/api/logs/stream?level=" + minLevel);
       source.onopen = () => { link = "live"; };
       source.addEventListener("log", (event) => {
@@ -115,7 +133,10 @@
       source.onerror = () => {
         link = "offline";
         // The browser retries dropped connections itself; a refused stream (HTTP error) is closed for good, so reopen it later.
-        if (source?.readyState === EventSource.CLOSED && !closed) retry = setTimeout(() => { attempt++; }, 5000);
+        // An expired session is not retried: the console returns to the sign-in page.
+        if (source?.readyState === EventSource.CLOSED && !closed) {
+          void signedIn().then((ok) => { if (ok && !closed) retry = setTimeout(() => { attempt++; }, 5000); });
+        }
       };
     });
     return () => {
@@ -147,6 +168,16 @@
     } else {
       frozen = entries;
     }
+  }
+
+  function toggle(seq: number) {
+    expanded = expanded === seq ? null : seq;
+  }
+
+  /** A click on a line opens its details, unless it ended a text selection. */
+  function rowClick(seq: number) {
+    if (window.getSelection()?.toString()) return;
+    toggle(seq);
   }
 
   function clear() {
@@ -189,7 +220,7 @@
         <button class="btn ghost icon sm" type="button" title={t("term.download")} aria-label={t("term.download")} onclick={() => downloadText("tgseek-" + stamp() + ".log", text() + "\n")}><Icon name="download" size={14} /></button>
         <button class="btn ghost icon sm" type="button" title={t("term.clear")} aria-label={t("term.clear")} onclick={clear}><Icon name="trash" size={14} /></button>
         <button class="btn ghost icon sm" type="button" title={terminal.size === "lg" ? t("term.smaller") : t("term.bigger")} aria-label={terminal.size === "lg" ? t("term.smaller") : t("term.bigger")}
-          onclick={() => setTerminal(true, terminal.size === "lg" ? "md" : "lg")}><Icon name="layers" size={14} /></button>
+          onclick={() => setTerminal(true, terminal.size === "lg" ? "md" : "lg")}><Icon name={terminal.size === "lg" ? "minimize" : "maximize"} size={14} /></button>
       </div>
     {/if}
   </header>
@@ -197,8 +228,10 @@
     <div class="term-body" bind:this={body} {onscroll} role="log" aria-live="off">
       {#each shown as entry (entry.seq)}
         <div class="term-line {entry.level}" class:open={expanded === entry.seq}>
-          <button class="term-row" type="button" onclick={() => (expanded = expanded === entry.seq ? null : entry.seq)}>
-            <span class="term-time">{clock(Date.parse(entry.ts) || Date.now())}</span>
+          <!-- The time is the keyboard control; the rest of the line stays selectable text. -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="term-row" onclick={() => rowClick(entry.seq)}>
+            <button class="term-time" type="button" aria-expanded={expanded === entry.seq} title={t("term.details")} onclick={(event) => { event.stopPropagation(); toggle(entry.seq); }}>{clock(Date.parse(entry.ts) || Date.now())}</button>
             <span class="term-level">{entry.level}</span>
             <span class="term-mod">{entry.mod ?? "—"}</span>
             <span class="term-content">
@@ -211,7 +244,7 @@
                 </span>
               {/if}
             </span>
-          </button>
+          </div>
           {#if expanded === entry.seq}<pre class="term-json">{JSON.stringify({ ts: entry.ts, level: entry.level, mod: entry.mod, msg: entry.msg, ...entry.fields }, null, 2)}</pre>{/if}
         </div>
       {:else}

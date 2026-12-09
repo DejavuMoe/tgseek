@@ -1,6 +1,8 @@
 <script lang="ts">
   import Appearance from "../../components/Appearance.svelte";
+  import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
+  import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Select from "../../components/Select.svelte";
@@ -9,22 +11,34 @@
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
   import type { LearningMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
-  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
+  import { logLevelLabel } from "../labels";
 
-  let saved = $state<RuntimeSettingsValues | null>(null);
-  let draft = $state<RuntimeSettingsValues | null>(null);
+  type Settings = RuntimeSettingsValues;
+
+  /** What the service last answered. Each of the three forms below compares itself with it. */
+  let saved = $state<Settings | null>(null);
+  let loadError = $state("");
+  let loading = $state(false);
+
+  interface GeneralForm {
+    logLevel: LogLevel; rateLimitChatPerMin: number; rateLimitUserPerMin: number;
+    chatMaxIterations: number; bgMaxIterations: number; detectPublicIp: boolean; allowDangerousPlugins: boolean;
+  }
+  let draft = $state<GeneralForm | null>(null);
   let sensitive = $state("");
   let error = $state("");
   let busy = $state(false);
 
-  const levels = $derived<Array<{ value: LogLevel; label: string; hint?: string }>>([
-    { value: "debug", label: "debug", hint: t("gen.log.debug") },
-    { value: "info", label: "info", hint: t("gen.log.info") },
-    { value: "warn", label: "warn" },
-    { value: "error", label: "error" },
+  const levels = $derived<Array<{ value: LogLevel; label: string; hint: string }>>([
+    { value: "debug", label: logLevelLabel("debug"), hint: t("gen.log.debug") },
+    { value: "info", label: logLevelLabel("info"), hint: t("gen.log.info") },
+    { value: "warn", label: logLevelLabel("warn"), hint: t("gen.log.warn") },
+    { value: "error", label: logLevelLabel("error"), hint: t("gen.log.error") },
   ]);
-  const chatIterPresets = [8, 15, 30, 50] as const;
-  const bgIterPresets = [30, 50, 80, 100] as const;
+  /** Same presets and defaults as src/settings.ts and the chat tool that changes them. */
+  const CHAT_ITER = { presets: [8, 15, 30, 50], recommended: 15 } as const;
+  const BG_ITER = { presets: [30, 50, 80, 100], recommended: 50 } as const;
 
   interface SandboxForm {
     mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
@@ -49,7 +63,15 @@
     { value: "confirm", label: t("learn.mode.confirm"), hint: t("learn.mode.confirmHint") },
   ]);
 
-  function sandboxOf(values: RuntimeSettingsValues): SandboxForm {
+  function generalOf(values: Settings): GeneralForm {
+    return {
+      logLevel: values.logLevel, rateLimitChatPerMin: values.rateLimitChatPerMin, rateLimitUserPerMin: values.rateLimitUserPerMin,
+      chatMaxIterations: values.chatMaxIterations, bgMaxIterations: values.bgMaxIterations,
+      detectPublicIp: values.detectPublicIp, allowDangerousPlugins: values.allowDangerousPlugins,
+    };
+  }
+
+  function sandboxOf(values: Settings): SandboxForm {
     return {
       mode: values.sandboxMode, timeoutSec: values.sandboxTimeoutSec, mountEnabled: values.sandboxMountEnabled,
       codeTimeoutSec: values.sandboxCodeTimeoutSec, codeOutputKib: Math.round(values.sandboxCodeMaxOutputBytes / 1024),
@@ -57,42 +79,93 @@
     };
   }
 
-  function learningOf(values: RuntimeSettingsValues): LearningForm {
+  /** The sandbox form in the service's field names and units. */
+  function sandboxSettings(form: SandboxForm): Partial<Settings> {
+    return {
+      sandboxMode: form.mode, sandboxTimeoutSec: form.timeoutSec, sandboxMountEnabled: form.mountEnabled,
+      sandboxCodeTimeoutSec: form.codeTimeoutSec, sandboxCodeMaxOutputBytes: Math.round(form.codeOutputKib * 1024),
+      sandboxCodeAllowNetwork: form.codeAllowNetwork,
+    };
+  }
+
+  function learningOf(values: Settings): LearningForm {
     return { learningMode: values.learningMode, autoExtractEnabled: values.autoExtractEnabled, reflectionEnabled: values.reflectionEnabled };
   }
 
-  function apply(values: RuntimeSettingsValues) {
-    saved = values;
-    draft = { ...values };
-    sensitive = values.sensitiveValues.join("\n");
-    sandbox = sandboxOf(values);
-    learning = learningOf(values);
+  /**
+   * Only the fields the operator changed. A save then never writes back values that changed elsewhere in the
+   * meantime (another tab, or an owner asking the bot in chat to change the iteration budgets).
+   */
+  function changed<T extends object>(next: T, base: T): Partial<T> {
+    const patch: Partial<T> = {};
+    for (const key of Object.keys(next) as Array<keyof T>) {
+      if (JSON.stringify(next[key]) !== JSON.stringify(base[key])) patch[key] = next[key];
+    }
+    return patch;
   }
 
-  api<{ settings: RuntimeSettingsValues }>("settings")
-    .then((data) => apply(data.settings))
-    .catch((err) => { error = errorText(err); });
-
   const sensitiveList = $derived([...new Set(sensitive.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))]);
-  const dirty = $derived(!!saved && !!draft && JSON.stringify({ ...draft, sensitiveValues: sensitiveList }) !== JSON.stringify(saved));
-  const sandboxDirty = $derived(!!saved && !!sandbox && JSON.stringify(sandbox) !== JSON.stringify(sandboxOf(saved)));
-  const learningDirty = $derived(!!saved && !!learning && JSON.stringify(learning) !== JSON.stringify(learningOf(saved)));
+  const generalPatch = $derived<Partial<GeneralForm & { sensitiveValues: string[] }>>(saved && draft
+    ? changed({ ...draft, sensitiveValues: sensitiveList }, { ...generalOf(saved), sensitiveValues: saved.sensitiveValues })
+    : {});
+  // Comparing the converted values means an untouched KiB field is never rounded and sent back.
+  const sandboxPatch = $derived<Partial<Settings>>(saved && sandbox ? changed(sandboxSettings(sandbox), sandboxSettings(sandboxOf(saved))) : {});
+  const learningPatch = $derived<Partial<LearningForm>>(saved && learning ? changed({ ...learning }, learningOf(saved)) : {});
+  const dirty = $derived(Object.keys(generalPatch).length > 0);
+  const sandboxDirty = $derived(Object.keys(sandboxPatch).length > 0);
+  const learningDirty = $derived(Object.keys(learningPatch).length > 0);
   /** Public-address detection is read when the process starts. */
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
+  $effect(() => {
+    markUnsaved("system-general", dirty || sandboxDirty || learningDirty);
+    return () => markUnsaved("system-general", false);
+  });
+
+  /**
+   * Takes a new answer from the service. `own` is the form that was just saved (or `all` on load): it shows
+   * the stored values; the other forms keep their unsaved edits and only follow the service when untouched.
+   */
+  function rebase(values: Settings, own: "general" | "sandbox" | "learning" | "all") {
+    const keepGeneral = own !== "general" && own !== "all" && dirty;
+    const keepSandbox = own !== "sandbox" && own !== "all" && sandboxDirty;
+    const keepLearning = own !== "learning" && own !== "all" && learningDirty;
+    saved = values;
+    if (!keepGeneral) { draft = generalOf(values); sensitive = values.sensitiveValues.join("\n"); }
+    if (!keepSandbox) sandbox = sandboxOf(values);
+    if (!keepLearning) learning = learningOf(values);
+  }
+
+  async function load() {
+    loading = true;
+    loadError = "";
+    try {
+      rebase((await api<{ settings: Settings }>("settings")).settings, "all");
+    } catch (err) {
+      loadError = errorText(err);
+    } finally {
+      loading = false;
+    }
+  }
+  void load();
+
+  /** Changes that widen what the bot may do are confirmed before they are sent. */
+  function confirmRisks(risks: string[]): Promise<boolean> {
+    if (!risks.length) return Promise.resolve(true);
+    return confirmAction({ title: t("gen.riskyTitle"), body: risks.join(" "), confirmLabel: t("gen.riskyConfirm"), danger: true });
+  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!draft || busy) return;
+    if (!draft || busy || !dirty) return;
+    const patch = { ...generalPatch };
+    if (!(await confirmRisks(patch.allowDangerousPlugins === true ? [t("gen.risk.dangerous")] : []))) return;
     busy = true;
     error = "";
     const restart = needsRestart;
     try {
-      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", {
-        logLevel: draft.logLevel, rateLimitChatPerMin: draft.rateLimitChatPerMin, rateLimitUserPerMin: draft.rateLimitUserPerMin,
-        chatMaxIterations: draft.chatMaxIterations, bgMaxIterations: draft.bgMaxIterations,
-        sensitiveValues: sensitiveList, detectPublicIp: draft.detectPublicIp, allowDangerousPlugins: draft.allowDangerousPlugins,
-      });
-      apply(data.settings);
+      const data = await api<{ settings: Settings }>("settings", "PUT", patch);
+      rebase(data.settings, "general");
       toast(restart ? t("gen.savedRestart") : t("gen.saved"));
     } catch (err) {
       error = errorText(err);
@@ -100,18 +173,21 @@
       busy = false;
     }
   }
+
   async function saveSandbox(event: SubmitEvent) {
     event.preventDefault();
-    if (!sandbox || sandboxBusy) return;
+    if (!sandbox || sandboxBusy || !sandboxDirty) return;
+    const patch = { ...sandboxPatch };
+    const risks = [
+      ...(patch.sandboxMode === "owner_anywhere" ? [t("sbx.risk.anywhere")] : []),
+      ...(patch.sandboxCodeAllowNetwork === true ? [t("sbx.risk.network")] : []),
+    ];
+    if (!(await confirmRisks(risks))) return;
     sandboxBusy = true;
     sandboxError = "";
     try {
-      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", {
-        sandboxMode: sandbox.mode, sandboxTimeoutSec: sandbox.timeoutSec, sandboxMountEnabled: sandbox.mountEnabled,
-        sandboxCodeTimeoutSec: sandbox.codeTimeoutSec, sandboxCodeMaxOutputBytes: Math.round(sandbox.codeOutputKib * 1024),
-        sandboxCodeAllowNetwork: sandbox.codeAllowNetwork,
-      });
-      apply(data.settings);
+      const data = await api<{ settings: Settings }>("settings", "PUT", patch);
+      rebase(data.settings, "sandbox");
       toast(t("gen.saved"));
     } catch (err) {
       sandboxError = errorText(err);
@@ -122,18 +198,24 @@
 
   async function saveLearning(event: SubmitEvent) {
     event.preventDefault();
-    if (!learning || learningBusy) return;
+    if (!learning || learningBusy || !learningDirty) return;
     learningBusy = true;
     learningError = "";
     try {
-      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { ...learning });
-      apply(data.settings);
+      const data = await api<{ settings: Settings }>("settings", "PUT", { ...learningPatch });
+      rebase(data.settings, "learning");
       toast(t("gen.saved"));
     } catch (err) {
       learningError = errorText(err);
     } finally {
       learningBusy = false;
     }
+  }
+
+  function revertGeneral() {
+    if (!saved) return;
+    draft = generalOf(saved);
+    sensitive = saved.sensitiveValues.join("\n");
   }
 
   async function resetSandbox() {
@@ -155,52 +237,72 @@
   <div class="card card-body"><Appearance labels accents /></div>
 </Section>
 
-<Section title={t("gen.title")} description={t("gen.desc")}>
-  {#if error}<Notice tone="danger">{error}</Notice>{/if}
-  {#if draft}
+<!-- The three forms below share one load: while it runs or after it failed, one placeholder stands in for all of them. -->
+{#if !saved || !draft || !sandbox || !learning}
+  <Section title={t("gen.title")} description={t("gen.desc")}>
+    {#if loadError}
+      <div class="card">
+        <Empty icon="alert" title={t("common.loadFailed")} hint={loadError}>
+          {#snippet action()}<button class="btn" type="button" disabled={loading} onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.retry")}</button>{/snippet}
+        </Empty>
+      </div>
+    {:else}
+      <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+    {/if}
+  </Section>
+{:else}
+  <Section title={t("gen.title")} description={t("gen.desc")}>
+    {#if error}<Notice tone="danger">{error}</Notice>{/if}
     <form class="card" onsubmit={save}>
       <div class="card-body form">
         <span class="form-section-title">{t("gen.limits")}</span>
         <span class="field-hint">{t("gen.limitsDesc")}</span>
-        <div class="form-grid three">
+        <div class="form-grid">
           <Field label={t("gen.chatLimit")}>
-            <input class="input" type="number" min="0" max="10000" step="1" bind:value={draft.rateLimitChatPerMin} required />
+            <input class="input" type="number" min="0" max="10000" step="1" inputmode="numeric" bind:value={draft.rateLimitChatPerMin} required />
           </Field>
           <Field label={t("gen.userLimit")}>
-            <input class="input" type="number" min="0" max="10000" step="1" bind:value={draft.rateLimitUserPerMin} required />
-          </Field>
-          <Field label={t("gen.logLevel")}>
-            <Select label={t("gen.logLevel")} options={levels} bind:value={draft.logLevel} />
+            <input class="input" type="number" min="0" max="10000" step="1" inputmode="numeric" bind:value={draft.rateLimitUserPerMin} required />
           </Field>
         </div>
         <span class="form-section-title">{t("gen.budgets")}</span>
         <span class="field-hint">{t("gen.budgetsDesc")}</span>
         <div class="form-grid">
-          <Field label={t("gen.chatMaxIter")} hint={t("gen.chatMaxIterHint")}>
-            <input class="input" type="number" min="1" max="50" step="1" bind:value={draft.chatMaxIterations} required />
+          <!-- `group`: the preset buttons may not sit inside the input's <label>; the input names itself. -->
+          <Field label={t("gen.chatMaxIter")} hint={t("gen.chatMaxIterHint")} group>
+            <input class="input" type="number" min="1" max="50" step="1" inputmode="numeric" aria-label={t("gen.chatMaxIter")} bind:value={draft.chatMaxIterations} required />
             <div class="row-actions">
-              {#each chatIterPresets as preset}
+              {#each CHAT_ITER.presets as preset (preset)}
                 <button
                   class="btn sm"
                   class:primary={draft.chatMaxIterations === preset}
                   type="button"
+                  aria-pressed={draft.chatMaxIterations === preset}
                   onclick={() => { if (draft) draft.chatMaxIterations = preset; }}
-                >{preset === 15 ? t("gen.presetRec", { n: preset }) : preset}</button>
+                >{preset === CHAT_ITER.recommended ? t("gen.presetRec", { n: preset }) : preset}</button>
               {/each}
             </div>
           </Field>
-          <Field label={t("gen.bgMaxIter")} hint={t("gen.bgMaxIterHint")}>
-            <input class="input" type="number" min="5" max="100" step="1" bind:value={draft.bgMaxIterations} required />
+          <Field label={t("gen.bgMaxIter")} hint={t("gen.bgMaxIterHint")} group>
+            <input class="input" type="number" min="5" max="100" step="1" inputmode="numeric" aria-label={t("gen.bgMaxIter")} bind:value={draft.bgMaxIterations} required />
             <div class="row-actions">
-              {#each bgIterPresets as preset}
+              {#each BG_ITER.presets as preset (preset)}
                 <button
                   class="btn sm"
                   class:primary={draft.bgMaxIterations === preset}
                   type="button"
+                  aria-pressed={draft.bgMaxIterations === preset}
                   onclick={() => { if (draft) draft.bgMaxIterations = preset; }}
-                >{preset === 50 ? t("gen.presetRec", { n: preset }) : preset}</button>
+                >{preset === BG_ITER.recommended ? t("gen.presetRec", { n: preset }) : preset}</button>
               {/each}
             </div>
+          </Field>
+        </div>
+        <span class="form-section-title">{t("gen.log")}</span>
+        <span class="field-hint">{t("gen.logDesc")}</span>
+        <div class="form-grid">
+          <Field label={t("gen.logLevel")}>
+            <Select label={t("gen.logLevel")} options={levels} bind:value={draft.logLevel} />
           </Field>
         </div>
         <span class="form-section-title">{t("gen.privacy")}</span>
@@ -218,20 +320,16 @@
         </Setting>
       </div>
       <div class="card-footer">
-        {#if dirty && needsRestart}<span>{t("gen.restartNote")}</span>{/if}
+        {#if needsRestart}<span class="warn-fg">{t("gen.restartNote")}</span>{/if}
         <span class="grow"></span>
-        <button class="btn" type="button" disabled={busy || !dirty} onclick={() => saved && apply(saved)}>{t("common.reset")}</button>
+        <button class="btn" type="button" disabled={busy || !dirty} onclick={revertGeneral}>{t("common.revert")}</button>
         <button class="btn primary" type="submit" disabled={busy || !dirty}>{busy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
-  {:else if !error}
-    <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
-  {/if}
-</Section>
+  </Section>
 
-<Section title={t("learn.title")} description={t("learn.desc")}>
-  {#if learningError}<Notice tone="danger">{learningError}</Notice>{/if}
-  {#if learning}
+  <Section title={t("learn.title")} description={t("learn.desc")}>
+    {#if learningError}<Notice tone="danger">{learningError}</Notice>{/if}
     <form class="card" onsubmit={saveLearning}>
       <div class="card-body form">
         <div class="form-grid three">
@@ -250,27 +348,25 @@
       </div>
       <div class="card-footer">
         <span class="grow"></span>
-        <button class="btn" type="button" disabled={learningBusy || !learningDirty} onclick={() => { if (saved) learning = learningOf(saved); }}>{t("common.reset")}</button>
+        <button class="btn" type="button" disabled={learningBusy || !learningDirty} onclick={() => { if (saved) learning = learningOf(saved); }}>{t("common.revert")}</button>
         <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty}>{learningBusy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
-  {/if}
-</Section>
+  </Section>
 
-<Section title={t("sbx.title")} description={t("sbx.desc")}>
-  <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>
-  {#if sandboxError}<Notice tone="danger">{sandboxError}</Notice>{/if}
-  {#if sandbox}
+  <Section title={t("sbx.title")} description={t("sbx.desc")}>
+    <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>
+    {#if sandboxError}<Notice tone="danger">{sandboxError}</Notice>{/if}
     <form class="card" onsubmit={saveSandbox}>
       <div class="card-body form">
-        <span class="form-section-title">{t("sbx.mode")}</span>
+        <span class="form-section-title">{t("sbx.ownerTitle")}</span>
         <span class="field-hint">{t("sbx.modeDesc")}</span>
-        <div class="form-grid three">
+        <div class="form-grid">
           <Field label={t("sbx.mode")}>
             <Select label={t("sbx.mode")} options={modes} bind:value={sandbox.mode} />
           </Field>
           <Field label={t("sbx.timeout")} hint={t("sbx.timeoutHint")}>
-            <input class="input" type="number" min="5" max="600" step="1" bind:value={sandbox.timeoutSec} required />
+            <input class="input" type="number" min="5" max="600" step="1" inputmode="numeric" bind:value={sandbox.timeoutSec} required />
           </Field>
         </div>
       </div>
@@ -278,16 +374,20 @@
         <Setting title={t("sbx.mount")} description={t("sbx.mountDesc")}>
           <Switch checked={sandbox.mountEnabled} label={t("sbx.mount")} onchange={(v) => { if (sandbox) sandbox.mountEnabled = v; }} />
         </Setting>
+        <!-- Acts at once (not part of Save) and only on the owner workspace, so it sits with the owner settings. -->
+        <Setting title={t("sbx.reset")} description={t("sbx.resetDesc")}>
+          <button class="btn danger" type="button" disabled={sandboxBusy} onclick={resetSandbox}>{t("sbx.reset")}</button>
+        </Setting>
       </div>
       <div class="card-body form">
         <span class="form-section-title">{t("sbx.codeTitle")}</span>
         <span class="field-hint">{t("sbx.codeDesc")}</span>
-        <div class="form-grid three">
+        <div class="form-grid">
           <Field label={t("sbx.codeTimeout")} hint={t("sbx.codeTimeoutHint")}>
-            <input class="input" type="number" min="1" max="60" step="1" bind:value={sandbox.codeTimeoutSec} required />
+            <input class="input" type="number" min="1" max="60" step="1" inputmode="numeric" bind:value={sandbox.codeTimeoutSec} required />
           </Field>
           <Field label={t("sbx.codeOutput")} hint={t("sbx.codeOutputHint")}>
-            <input class="input" type="number" min="1" max="64" step="1" bind:value={sandbox.codeOutputKib} required />
+            <input class="input" type="number" min="1" max="64" step="1" inputmode="numeric" bind:value={sandbox.codeOutputKib} required />
           </Field>
         </div>
       </div>
@@ -295,15 +395,12 @@
         <Setting title={t("sbx.codeNetwork")} description={t("sbx.codeNetworkDesc")}>
           <Switch checked={sandbox.codeAllowNetwork} label={t("sbx.codeNetwork")} onchange={(v) => { if (sandbox) sandbox.codeAllowNetwork = v; }} />
         </Setting>
-        <Setting title={t("sbx.reset")} description={t("sbx.resetDesc")}>
-          <button class="btn danger" type="button" disabled={sandboxBusy} onclick={resetSandbox}>{t("sbx.reset")}</button>
-        </Setting>
       </div>
       <div class="card-footer">
         <span class="grow"></span>
-        <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.reset")}</button>
+        <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.revert")}</button>
         <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty}>{sandboxBusy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
-  {/if}
-</Section>
+  </Section>
+{/if}

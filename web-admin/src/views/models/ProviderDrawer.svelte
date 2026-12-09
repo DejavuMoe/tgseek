@@ -8,10 +8,14 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Preset, Protocol, Provider, ProxyMode, ProxyRouting } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
-  import { PROTOCOL_OPTIONS, PROXY_MODES, proxyModeLabel } from "../labels";
+  import { PROTOCOL_OPTIONS, protocolLabel, PROXY_MODES, proxyModeLabel } from "../labels";
+  import { endpointProblem, HEADER_NAME_RE, PROVIDER_ID_RE } from "./validate";
 
-  let { provider, presets, routing, onclose, onsaved }: {
-    provider: Provider | null; presets: Preset[]; routing: ProxyRouting | null; onclose: () => void; onsaved: () => void;
+  let { provider, existing, presets, routing, onclose, onsaved }: {
+    provider: Provider | null;
+    /** Ids already in use: the service saves a provider by id, so adding one with a taken id would replace it. */
+    existing: string[];
+    presets: Preset[]; routing: ProxyRouting | null; onclose: () => void; onsaved: () => void;
   } = $props();
 
   const editing = provider !== null;
@@ -21,89 +25,143 @@
   let baseUrl = $state(provider?.baseUrl ?? presets[0]?.baseUrl ?? "");
   let apiKey = $state("");
   let headers = $state("");
+  let clearHeaders = $state(false);
   let enabled = $state(provider?.enabled ?? true);
-  let proxy = $state<ProxyMode>(routing?.providers[provider?.id ?? ""] ?? "inherit");
+  const initialProxy: ProxyMode = routing?.providers[provider?.id ?? ""] ?? "inherit";
+  let proxy = $state<ProxyMode>(initialProxy);
   let busy = $state(false);
+  let submitted = $state(false);
   let error = $state("");
 
   const presetInfo = $derived(presets.find((p) => p.id === preset));
+  const key = $derived(id.trim());
+  const keyRequired = $derived(!editing && presetInfo?.requiresApiKey !== false);
 
-  function applyPreset(value: string) {
-    preset = value;
-    const p = presets.find((item) => item.id === value);
-    if (!p) return;
-    id = p.id; protocol = p.protocol; baseUrl = p.baseUrl;
-  }
-
-  function parseHeaders(): Record<string, string> | undefined | null {
+  const idError = $derived.by(() => {
+    if (editing) return "";
+    if (!key) return submitted ? t("pdrawer.idRequired") : "";
+    if (!PROVIDER_ID_RE.test(key)) return t("pdrawer.idInvalid");
+    return existing.includes(key) ? t("pdrawer.idTaken") : "";
+  });
+  const baseUrlError = $derived.by(() => {
+    const value = baseUrl.trim();
+    if (!value) return submitted ? t("pdrawer.baseUrlRequired") : "";
+    const problem = endpointProblem(value);
+    return problem === "invalid" ? t("pdrawer.baseUrlInvalid") : problem === "parts" ? t("pdrawer.baseUrlParts") : "";
+  });
+  const keyError = $derived(submitted && keyRequired && !apiKey.trim() ? t("pdrawer.keyRequired") : "");
+  /** One `Name: value` per line; blank leaves the saved headers as they are. */
+  const parsedHeaders = $derived.by((): { value?: Record<string, string>; error: string } => {
+    if (clearHeaders) return { error: "" };
     const lines = headers.split("\n").map((l) => l.trim()).filter(Boolean);
-    if (!lines.length) return undefined;
+    if (!lines.length) return { error: "" };
     const out: Record<string, string> = {};
     for (const line of lines) {
       const index = line.indexOf(":");
-      if (index <= 0) return null;
-      out[line.slice(0, index).trim()] = line.slice(index + 1).trim();
+      if (index <= 0) return { error: t("pdrawer.headerFormat") };
+      const name = line.slice(0, index).trim();
+      if (!HEADER_NAME_RE.test(name)) return { error: t("pdrawer.headerName", { name }) };
+      out[name] = line.slice(index + 1).trim();
     }
-    return out;
+    return { value: out, error: "" };
+  });
+  const invalid = $derived(Boolean(idError || baseUrlError || keyError || parsedHeaders.error));
+
+  const snapshot = () => JSON.stringify([id, protocol, baseUrl, apiKey, headers, clearHeaders, enabled, proxy]);
+  const baseline = snapshot();
+  const dirty = $derived(snapshot() !== baseline);
+
+  /** A preset fills in the id, protocol and endpoint; "Custom" empties them so nothing of the last preset stays. */
+  function applyPreset(value: string) {
+    preset = value;
+    const p = presets.find((item) => item.id === value);
+    if (p) { id = p.id; protocol = p.protocol; baseUrl = p.baseUrl; }
+    else { id = ""; protocol = "openai"; baseUrl = ""; }
+  }
+
+  async function saveRoute(): Promise<void> {
+    // Read the routing again right before writing it: the System page may have changed it since this page loaded.
+    const { settings } = await api<{ settings: { proxyRouting: ProxyRouting } }>("settings");
+    const latest = settings.proxyRouting;
+    if ((latest.providers[key] ?? "inherit") === proxy) return;
+    const providers = { ...latest.providers };
+    if (proxy === "inherit") delete providers[key];
+    else providers[key] = proxy;
+    await api("settings", "PUT", { proxyRouting: { ...latest, providers } });
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    const extraHeaders = parseHeaders();
-    if (extraHeaders === null) { error = t("pdrawer.headerFormat"); return; }
-    if (!editing && !apiKey.trim() && presetInfo?.requiresApiKey !== false) { error = t("pdrawer.keyRequired"); return; }
+    if (busy) return;
+    submitted = true;
+    if (invalid) { error = ""; return; }
     busy = true;
     error = "";
-    const key = id.trim();
     try {
       await api("providers", "POST", {
         id: key, protocol, baseUrl: baseUrl.trim(), enabled,
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : !editing ? { apiKey: "none" } : {}),
-        ...(extraHeaders ? { extraHeaders } : {}),
+        ...(clearHeaders ? { extraHeaders: {} } : parsedHeaders.value ? { extraHeaders: parsedHeaders.value } : {}),
       });
-      if (routing) {
-        const providers = { ...routing.providers };
-        if (proxy === "inherit") delete providers[key];
-        else providers[key] = proxy;
-        if ((routing.providers[key] ?? "inherit") !== proxy) await api("settings", "PUT", { proxyRouting: { ...routing, providers } });
-      }
-      toast(t(editing ? "pdrawer.savedToast" : "pdrawer.addedToast", { id: key }));
-      onsaved();
     } catch (err) {
       error = errorText(err);
+      busy = false;
+      return;
+    }
+    // The provider is saved at this point: a failed route change is reported, not retried as a second save.
+    try {
+      if (routing && proxy !== initialProxy) await saveRoute();
+      toast(t(editing ? "pdrawer.savedToast" : "pdrawer.addedToast", { id: key }));
+    } catch (err) {
+      toast(t("pdrawer.routeFailed", { id: key, error: errorText(err) }), "danger");
     } finally {
       busy = false;
     }
+    onsaved();
   }
 </script>
 
-<Drawer title={editing ? t("pdrawer.editTitle") : t("pdrawer.createTitle")} subtitle={editing ? t("pdrawer.editSub", { id: provider!.id }) : t("pdrawer.createSub")} {onclose}>
-  <form id="provider-form" class="form" onsubmit={save}>
+<Drawer title={editing ? t("pdrawer.editTitle") : t("pdrawer.createTitle")} subtitle={editing ? t("pdrawer.editSub", { id: provider!.id }) : t("pdrawer.createSub")} {dirty} {busy} {onclose}>
+  <form id="provider-form" class="form" onsubmit={save} novalidate>
     {#if !editing}
       <Field label={t("pdrawer.preset")} hint={presetInfo?.note ?? ""}>
         <Select label={t("pdrawer.preset")} value={preset} onchange={applyPreset} options={[...presets.map((p) => ({ value: p.id, label: p.name })), { value: "", label: t("pdrawer.custom") }]} />
       </Field>
     {/if}
     <div class="form-grid">
-      <Field label={t("pdrawer.id")} hint={t("pdrawer.idHint")}><input class="input mono" bind:value={id} readonly={editing} required /></Field>
-      <Field label={t("pdrawer.protocol")}><Select label={t("pdrawer.protocol")} bind:value={protocol} options={PROTOCOL_OPTIONS.map((p) => ({ value: p as Protocol, label: p as string }))} /></Field>
-      <Field label={t("pdrawer.baseUrl")} span><input class="input mono" type="url" bind:value={baseUrl} placeholder="https://api.example.com/v1" required /></Field>
-      <Field label={t("pdrawer.apiKey")} span hint={t("pdrawer.apiKeyHint")}>
-        <input class="input mono" type="password" bind:value={apiKey} autocomplete="off"
-          placeholder={editing ? t("pdrawer.apiKeyKeep", { mask: provider!.apiKey }) : presetInfo?.requiresApiKey === false ? t("pdrawer.apiKeyOptional") : "sk-…"} />
+      <Field label={t("pdrawer.id")} hint={t("pdrawer.idHint")} error={idError}>
+        <input class="input mono" bind:value={id} readonly={editing} required maxlength="32" autocomplete="off" spellcheck="false" placeholder="my-provider" aria-invalid={Boolean(idError)} />
       </Field>
-      <Field label={t("pdrawer.headers")} optional span hint={t("pdrawer.headersHint")}>
-        <textarea class="textarea mono" rows="3" bind:value={headers} placeholder={editing && provider!.headerNames.length ? t("pdrawer.headersKeep", { names: provider!.headerNames.join(", ") }) : "HTTP-Referer: https://example.com"}></textarea>
+      <Field label={t("pdrawer.protocol")}>
+        <Select label={t("pdrawer.protocol")} bind:value={protocol} options={PROTOCOL_OPTIONS.map((p) => ({ value: p as Protocol, label: protocolLabel(p), hint: p }))} />
+      </Field>
+      <Field label={t("pdrawer.baseUrl")} span error={baseUrlError}>
+        <input class="input mono" type="url" bind:value={baseUrl} placeholder="https://api.example.com/v1" required spellcheck="false" aria-invalid={Boolean(baseUrlError)} />
+      </Field>
+      <Field label={t("pdrawer.apiKey")} span hint={t("pdrawer.apiKeyHint")} error={keyError}>
+        <!-- new-password: browsers must not offer a saved login password here. -->
+        <input class="input mono" type="password" bind:value={apiKey} autocomplete="new-password" spellcheck="false" aria-invalid={Boolean(keyError)}
+          placeholder={editing ? t("pdrawer.apiKeyKeep", { mask: provider!.apiKey }) : keyRequired ? "sk-…" : t("pdrawer.apiKeyOptional")} />
+      </Field>
+      <Field label={t("pdrawer.headers")} optional span hint={t("pdrawer.headersHint")} error={parsedHeaders.error}>
+        <textarea class="textarea mono" rows="3" bind:value={headers} disabled={clearHeaders} spellcheck="false" aria-invalid={Boolean(parsedHeaders.error)}
+          placeholder={editing && provider!.headerNames.length ? t("pdrawer.headersKeep", { names: provider!.headerNames.join(", ") }) : "HTTP-Referer: https://example.com"}></textarea>
       </Field>
     </div>
-    <Field label={t("pdrawer.proxy")} hint={t("pdrawer.proxyHint")} group>
-      <Segmented label={t("pdrawer.proxy")} value={proxy} onchange={(next) => (proxy = next)} options={PROXY_MODES.map((mode) => ({ value: mode, label: proxyModeLabel(mode) }))} />
-    </Field>
+    {#if editing && provider!.headerNames.length}
+      <Checkbox bind:checked={clearHeaders} label={t("pdrawer.clearHeaders", { n: provider!.headerNames.length })} />
+    {/if}
+    <!-- Without the routing settings (they failed to load) the current route is unknown, so it is not offered. -->
+    {#if routing}
+      <Field label={t("pdrawer.proxy")} hint={t("pdrawer.proxyHint")} group>
+        <Segmented label={t("pdrawer.proxy")} value={proxy} onchange={(next) => (proxy = next)} options={PROXY_MODES.map((mode) => ({ value: mode, label: proxyModeLabel(mode) }))} />
+      </Field>
+    {/if}
     <Checkbox bind:checked={enabled} label={t("pdrawer.enabled")} description={t("pdrawer.enabledHint")} />
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
-    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
-    <button class="btn primary" type="submit" form="provider-form" disabled={busy}>{busy ? t("common.saving") : editing ? t("common.save") : t("pdrawer.add")}</button>
+    <button class="btn" type="button" onclick={onclose} disabled={busy}>{t("common.cancel")}</button>
+    <button class="btn primary" type="submit" form="provider-form" disabled={busy || invalid}>{busy ? t("common.saving") : editing ? t("common.save") : t("pdrawer.add")}</button>
   {/snippet}
 </Drawer>

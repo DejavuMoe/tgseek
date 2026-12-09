@@ -10,9 +10,35 @@ export function compact(n: number | null | undefined): string {
   return v.toLocaleString("en-US");
 }
 
+/** Process memory in MB/GB (values under 1 MB keep one decimal instead of showing "0 MB"). */
 export function bytes(n: number): string {
   if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + " GB";
+  if (n < 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + " MB";
   return Math.round(n / 1024 ** 2) + " MB";
+}
+
+/** File and text sizes: B, KiB, MiB (the units the service limits use). */
+export function size(n: number): string {
+  if (n < 1024) return n + " B";
+  if (n < 1024 ** 2) return (n / 1024).toFixed(n < 10 * 1024 ? 1 : 0).replace(/\.0$/, "") + " KiB";
+  return (n / 1024 ** 2).toFixed(1).replace(/\.0$/, "") + " MiB";
+}
+
+/** Items joined the way the interface language lists them: "a, b and c" / "a、b和c"; `or` for alternatives. */
+export function list(items: string[], kind: "and" | "or" = "and"): string {
+  return new Intl.ListFormat(i18n.lang === "en" ? "en" : "zh-CN", { type: kind === "or" ? "disjunction" : "conjunction" }).format(items);
+}
+
+/** An exact count with the grouping of the interface language ("16,384"). */
+export function count(n: number | null | undefined): string {
+  return Number(n ?? 0).toLocaleString(i18n.lang === "en" ? "en-US" : "zh-CN");
+}
+
+/** A whole number of minutes as the largest even unit: "90 分钟", "2 小时", "1 天". */
+export function minutes(total: number): string {
+  if (total > 0 && total % 1440 === 0) return t("common.everyDays", { n: total / 1440 });
+  if (total > 0 && total % 60 === 0) return t("common.everyHours", { n: total / 60 });
+  return t("common.everyMinutes", { n: total });
 }
 
 export function duration(sec: number): string {
@@ -63,6 +89,47 @@ export function datetime(ts: number | null | undefined): string {
   const time = pad(d.getHours()) + ":" + pad(d.getMinutes());
   if (d.getFullYear() === now.getFullYear()) return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + time;
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + time;
+}
+
+/** Full local date and time with seconds, for tooltips next to a short or relative time. */
+export function datetimeFull(ts: number | null | undefined): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+}
+
+/**
+ * Reads a five-field cron expression aloud for the common shapes (every N minutes or hours, daily, on
+ * weekdays, weekly, monthly). Anything else returns "" and the caller shows the raw expression.
+ */
+export function cronText(expr: string): string {
+  const parts = expr.trim().split(/\s+/);
+  if (parts.length !== 5) return "";
+  const [min = "", hour = "", dom = "", mon = "", dow = ""] = parts;
+  const num = (v: string) => /^\d+$/.test(v) ? Number(v) : NaN;
+  const step = (v: string) => /^\*\/\d+$/.test(v) ? Number(v.slice(2)) : NaN;
+  if (mon !== "*") return "";
+  if (dom === "*" && dow === "*") {
+    if (min === "*" && hour === "*") return t("cron.everyMinute");
+    if (!Number.isNaN(step(min)) && hour === "*") return t("cron.everyMinutes", { n: step(min) });
+    if (!Number.isNaN(num(min)) && hour === "*") return num(min) === 0 ? t("cron.hourly") : t("cron.hourlyAt", { m: num(min) });
+    if (!Number.isNaN(num(min)) && !Number.isNaN(step(hour))) return t("cron.everyHours", { n: step(hour), m: pad(num(min)) });
+  }
+  if (Number.isNaN(num(min)) || Number.isNaN(num(hour))) return "";
+  const time = pad(num(hour)) + ":" + pad(num(min));
+  if (dom === "*" && dow === "*") return t("cron.daily", { time });
+  if (dom === "*" && (dow === "1-5" || dow === "MON-FRI")) return t("cron.weekdays", { time });
+  if (dom === "*" && /^[0-7](,[0-7])*$/.test(dow)) {
+    const names = dow.split(",").map((d) => weekday(Number(d) % 7));
+    return t("cron.weekly", { days: list(names), time });
+  }
+  if (!Number.isNaN(num(dom)) && dow === "*") return t("cron.monthly", { day: num(dom), time });
+  return "";
+}
+
+function weekday(day: number): string {
+  // 2023-01-01 was a Sunday.
+  return new Date(2023, 0, 1 + day).toLocaleDateString(i18n.lang === "en" ? "en-US" : "zh-CN", { weekday: "short" });
 }
 
 /** `HH:MM:SS.mmm` for log lines. */

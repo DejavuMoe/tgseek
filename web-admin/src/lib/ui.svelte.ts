@@ -4,14 +4,33 @@ import { t } from "./i18n.svelte";
 export interface Toast { id: number; kind: "ok" | "danger" | "info"; text: string }
 export const toasts = $state<Toast[]>([]);
 let seq = 0;
+/** More than this many toasts at once: the oldest goes first. */
+const MAX_TOASTS = 4;
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
+
+export function dismissToast(id: number): void {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  const index = toasts.findIndex((item) => item.id === id);
+  if (index >= 0) toasts.splice(index, 1);
+}
+
+/** Restarts the countdown of a toast (after the pointer or focus left it). */
+export function holdToast(id: number, hold: boolean): void {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  const item = toasts.find((entry) => entry.id === id);
+  if (!hold && item) timers.set(id, setTimeout(() => dismissToast(id), item.kind === "danger" ? 6000 : 3200));
+}
 
 export function toast(text: string, kind: Toast["kind"] = "ok"): void {
+  // The same message twice in a row (a double click, a retry loop) shows once, with a fresh timer.
+  const same = toasts.find((item) => item.text === text && item.kind === kind);
+  if (same) { holdToast(same.id, false); return; }
   const id = ++seq;
   toasts.push({ id, kind, text });
-  setTimeout(() => {
-    const index = toasts.findIndex((item) => item.id === id);
-    if (index >= 0) toasts.splice(index, 1);
-  }, kind === "danger" ? 6000 : 3200);
+  while (toasts.length > MAX_TOASTS) dismissToast(toasts[0]!.id);
+  holdToast(id, false);
 }
 
 export interface ConfirmRequest {
@@ -21,16 +40,57 @@ export interface ConfirmRequest {
 export const dialog = $state<{ current: ConfirmRequest | null }>({ current: null });
 
 export function confirmAction(options: Omit<ConfirmRequest, "resolve">): Promise<boolean> {
+  // A second request never leaves the first caller waiting forever: the first one counts as cancelled.
+  dialog.current?.resolve(false);
   return new Promise((resolve) => {
-    dialog.current = { ...options, resolve: (ok) => { dialog.current = null; resolve(ok); } };
+    const request: ConfirmRequest = { ...options, resolve: (ok) => { if (dialog.current === request) dialog.current = null; resolve(ok); } };
+    dialog.current = request;
   });
 }
 
-/** Copies text and tells the operator; falls back to a hint when the clipboard is blocked. */
-export async function copyText(text: string): Promise<boolean> {
+// ---- Unsaved changes --------------------------------------------------------------
+
+/** Editors with unsaved changes, by a key of their choosing. Leaving the page or the tab asks first. */
+const unsaved = new Set<string>();
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+  event.returnValue = "";
+}
+
+export function markUnsaved(key: string, dirty: boolean): void {
+  const before = unsaved.size;
+  if (dirty) unsaved.add(key);
+  else unsaved.delete(key);
+  if (!before && unsaved.size) window.addEventListener("beforeunload", beforeUnload);
+  if (before && !unsaved.size) window.removeEventListener("beforeunload", beforeUnload);
+}
+
+export function clearUnsaved(): void {
+  for (const key of [...unsaved]) markUnsaved(key, false);
+}
+
+/** True when nothing is unsaved or the operator agreed to discard it (which clears every mark). */
+export async function confirmDiscard(): Promise<boolean> {
+  if (!unsaved.size) return true;
+  const ok = await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true });
+  if (ok) clearUnsaved();
+  return ok;
+}
+
+// ---- Connection -------------------------------------------------------------------
+
+/** Last outcome of a request to the service; the sidebar shows it. */
+export const connection = $state<{ online: boolean }>({ online: true });
+
+/**
+ * Copies text and tells the operator; falls back to a hint when the clipboard is blocked.
+ * `quiet`: the caller shows success itself (a copy button turning into a check mark).
+ */
+export async function copyText(text: string, quiet = false): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
-    toast(t("common.copied"));
+    if (!quiet) toast(t("common.copied"));
     return true;
   } catch {
     toast(t("common.copyFailed"), "danger");
@@ -124,6 +184,11 @@ window.addEventListener("hashchange", () => { Object.assign(route, parseRoute())
 
 export function navigate(to: Route, sub = ""): void {
   location.hash = "#/" + to + (sub ? "/" + sub : "");
+}
+
+/** `navigate`, but asks before unsaved edits on the current screen are dropped. */
+export async function navigateSafely(to: Route, sub = ""): Promise<void> {
+  if (await confirmDiscard()) navigate(to, sub);
 }
 
 /** Query part of the hash route: `#/agent/rbac?scope=chat:-100…` gives `scope`. */

@@ -1,28 +1,73 @@
 <script lang="ts">
   import { t } from "../lib/i18n.svelte";
+  import { confirmAction, markUnsaved } from "../lib/ui.svelte";
   import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
-  let { title, subtitle = "", wide = false, onclose, children, footer }: {
-    title: string; subtitle?: string; wide?: boolean; onclose: () => void;
+  /**
+   * Side sheet. `dirty`: the form holds unsaved edits, so Escape, the backdrop and the close button ask before
+   * dropping them (an explicit Cancel button in the footer still closes at once). `busy`: an operation runs
+   * and the sheet cannot be dismissed until it ends.
+   */
+  let { title, subtitle = "", wide = false, dirty = false, busy = false, onclose, children, footer }: {
+    title: string; subtitle?: string; wide?: boolean; dirty?: boolean; busy?: boolean; onclose: () => void;
     children: Snippet; footer?: Snippet;
   } = $props();
 
+  let sheet = $state<HTMLElement>();
+  const key = "drawer-" + Math.random().toString(36).slice(2);
+
+  // Leaving the page or switching the route also asks while the form is dirty.
+  $effect(() => {
+    markUnsaved(key, dirty);
+    return () => markUnsaved(key, false);
+  });
+
+  // Focus moves into the sheet when it opens and back to the control that opened it when it closes.
+  $effect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const initial = sheet?.querySelector<HTMLElement>("[autofocus]");
+    (initial ?? sheet)?.focus({ preventScroll: true });
+    return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
+  });
+
+  async function requestClose() {
+    if (busy) return;
+    if (dirty && !(await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true }))) return;
+    onclose();
+  }
+
   function onkeydown(event: KeyboardEvent) {
-    // An open dropdown inside the drawer handles Escape first and marks it as handled.
-    if (event.key === "Escape" && !event.defaultPrevented) onclose();
+    // An open dropdown or the confirm dialog handles Escape first and marks it as handled.
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      void requestClose();
+    }
+  }
+
+  /** Tab and Shift+Tab cycle inside the sheet instead of reaching the page behind it. */
+  function trap(event: KeyboardEvent) {
+    if (event.key !== "Tab" || !sheet) return;
+    const focusable = [...sheet.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])")]
+      .filter((element) => element.getClientRects().length > 0);
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!first || !last) return;
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === sheet)) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   }
 </script>
 
 <svelte:window {onkeydown} />
-<div class="backdrop" role="presentation" onclick={onclose}></div>
-<div class="drawer" class:wide role="dialog" aria-modal="true" aria-label={title}>
+<div class="backdrop" role="presentation" onclick={requestClose}></div>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div class="drawer" class:wide role="dialog" aria-modal="true" aria-labelledby="{key}-title" tabindex="-1" bind:this={sheet} onkeydown={trap}>
   <header class="drawer-header">
     <div class="stack">
-      <h2>{title}</h2>
+      <h2 id="{key}-title">{title}</h2>
       {#if subtitle}<p>{subtitle}</p>{/if}
     </div>
-    <button class="btn ghost icon sm" type="button" aria-label={t("common.close")} onclick={onclose}><Icon name="x" /></button>
+    <button class="btn ghost icon sm" type="button" aria-label={t("common.close")} disabled={busy} onclick={requestClose}><Icon name="x" /></button>
   </header>
   <div class="drawer-body">{@render children()}</div>
   {#if footer}<footer class="drawer-footer">{@render footer()}</footer>{/if}

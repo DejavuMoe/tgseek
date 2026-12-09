@@ -16,9 +16,16 @@
     oncancel: () => void;
     onclose: () => void;
   } = $props();
+
+  /** Earlier steps are done; the last one is in progress, or carries how the task ended. */
+  function stepDot(index: number): string {
+    if (index < task.steps.length - 1) return "ok";
+    if (live) return "accent live";
+    return task.status === "failed" ? "danger" : task.status === "cancelled" ? "warn" : "ok";
+  }
 </script>
 
-<Drawer title={task.title} subtitle={task.id} wide {onclose}>
+<Drawer title={task.title} subtitle={task.id} wide busy={cancelling} {onclose}>
   <dl class="kv plain">
     <dt>{t("bg.col.status")}</dt><dd><Badge {tone} dot>{statusLabel(task.status)}</Badge><span class="tnum fg-3">{elapsed}</span></dd>
     <dt>{t("bg.col.scope")}</dt><dd><span>{chatTitle}</span>{#if chatTitle !== task.scopeKey}<span class="mono fg-3">{task.scopeKey}</span>{/if}</dd>
@@ -47,7 +54,7 @@
     <div class="timeline">
       {#each task.steps as step, index (index)}
         <div class="timeline-item">
-          <span class="dot {index === task.steps.length - 1 && live ? '' : 'ok'}"></span>
+          <span class="dot {stepDot(index)}"></span>
           <div class="pre-wrap">{step}</div>
         </div>
       {/each}
@@ -58,7 +65,7 @@
 
   {#snippet footer()}
     {#if live}
-      <button class="btn danger start" type="button" disabled={cancelling} onclick={oncancel}>{t("bg.cancel")}</button>
+      <button class="btn danger start" type="button" disabled={cancelling} onclick={oncancel}>{cancelling ? t("bg.stopping") : t("bg.cancel")}</button>
     {/if}
     <button class="btn primary" type="button" onclick={onclose}>{t("common.close")}</button>
   {/snippet}

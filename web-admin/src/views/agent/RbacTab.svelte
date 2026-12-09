@@ -2,21 +2,27 @@
   import Badge from "../../components/Badge.svelte";
   import Checkbox from "../../components/Checkbox.svelte";
   import Empty from "../../components/Empty.svelte";
+  import Field from "../../components/Field.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Select, { type SelectOption } from "../../components/Select.svelte";
   import Switch from "../../components/Switch.svelte";
-  import { api, errorText } from "../../lib/api";
+  import { api, enc, errorText } from "../../lib/api";
   import { chatKind } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, ChannelInstance, Chat } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { capHint, capLabel, roleLabel, sortCapabilities } from "../labels";
+  import { chatName } from "./scopes";
 
   type Subject = { kind: "role"; role: string } | { kind: "user"; instanceId: string; userId: string };
+  type Row = { subject: Subject; caps: string[]; explicit: boolean };
 
   const RAW_ID = /^[^\s:]{1,128}$/;
+  /** Capabilities that let a member act on other people or run code: granting them to everyone asks first. */
+  const SENSITIVE = ["acl", "code"];
+  const TIMEOUT = { min: 10, max: 3600, fallback: 120 };
   const instanceOf = (key: string) => (key !== "global" && key.includes(":") ? key.slice(0, key.indexOf(":")) : "");
   const subjectKey = (s: Subject) => (s.kind === "role" ? s.role : s.instanceId + ":" + s.userId);
   const body = (s: Subject) => (s.kind === "role" ? { subject: s.role } : { subject: s.userId, ...(s.instanceId ? { instanceId: s.instanceId } : {}) });
@@ -25,12 +31,17 @@
   let rules = $state<AclRule[]>([]);
   let channels = $state<ChannelInstance[]>([]);
   let grantable = $state<string[]>(["chat", "mod", "task", "acl", "code"]);
+  let loaded = $state(false);
   let scopeKey = $state("global");
   let error = $state("");
   let busy = $state(false);
   let newUser = $state("");
   let newInstance = $state("");
-  let userError = $state("");
+  /**
+   * Checkboxes flip themselves when clicked; when the change is refused or cancelled, a new version
+   * re-creates them from the stored rules.
+   */
+  let matrixVersion = $state(0);
 
   async function load() {
     try {
@@ -46,13 +57,15 @@
       error = "";
     } catch (err) {
       error = errorText(err);
+    } finally {
+      loaded = true;
     }
   }
   void load();
 
   const scopeOptions = $derived<Array<SelectOption<string>>>([
     { value: "global", label: t("rbac.scopeGlobal"), hint: t("rbac.scopeGlobalHint") },
-    ...chats.map((chat) => ({ value: chat.scopeKey, label: chat.title || chat.chatId, hint: chatKind(chat.chatType) + " · " + chat.scopeKey })),
+    ...chats.map((chat) => ({ value: chat.scopeKey, label: t("agent.chatWithKind", { name: chatName(chat), kind: chatKind(chat.chatType) }), hint: chat.scopeKey })),
   ]);
 
   function ruleSubject(rule: AclRule): Subject {
@@ -63,71 +76,130 @@
       : { kind: "user", instanceId: instanceOf(rule.scopeKey), userId: rule.subjectId };
   }
 
-  /** Everyone and group admins are always rows; every user rule of the scope joins them. */
+  const isDm = $derived(/^[^:]+:dm:/.test(scopeKey));
+  /**
+   * Everyone and group admins are rows even without a rule (group admins not in direct chats, where
+   * there are none); every user rule of the scope joins them.
+   */
   const rows = $derived.by(() => {
     const scoped = rules.filter((rule) => rule.scopeKey === scopeKey);
-    const list: Array<{ subject: Subject; caps: string[] }> = (["everyone", "chat_admin"] as const).map((role) => ({
-      subject: { kind: "role", role }, caps: scoped.find((rule) => rule.subjectType === "role" && rule.subjectId === role)?.capabilities ?? [],
-    }));
-    for (const rule of scoped) if (rule.subjectType === "user") list.push({ subject: ruleSubject(rule), caps: rule.capabilities });
+    const list: Row[] = [];
+    for (const role of ["everyone", "chat_admin"]) {
+      const rule = scoped.find((item) => item.subjectType === "role" && item.subjectId === role);
+      if (role === "chat_admin" && isDm && !rule) continue;
+      list.push({ subject: { kind: "role", role }, caps: rule?.capabilities ?? [], explicit: Boolean(rule) });
+    }
+    for (const rule of scoped) if (rule.subjectType === "user") list.push({ subject: ruleSubject(rule), caps: rule.capabilities, explicit: true });
     return list;
   });
-  const instanceChoice = $derived(newInstance || instanceOf(scopeKey) || channels[0]?.id || "");
+
+  /** In a chat the rule always belongs to the chat's own channel instance; only global rules pick one. */
+  const scopeInstance = $derived(instanceOf(scopeKey));
+  const instanceChoice = $derived(scopeInstance || newInstance || channels[0]?.id || "");
+  const instanceError = $derived(!scopeInstance && loaded && channels.length === 0 ? t("rbac.noChannels") : "");
+  const userError = $derived.by(() => {
+    const userId = newUser.trim();
+    if (!userId) return "";
+    if (!RAW_ID.test(userId)) return t("rbac.invalidUser");
+    if (rows.some((row) => row.subject.kind === "user" && row.subject.userId === userId && row.subject.instanceId === instanceChoice)) return t("rbac.userExists");
+    return "";
+  });
+  const canAdd = $derived(!busy && newUser.trim() !== "" && !userError && instanceChoice !== "");
+
   const who = (s: Subject) => (s.kind === "role" ? roleLabel(s.role) : t("rbac.rowUser", { id: s.userId }));
   const scopeName = $derived(scopeKey === "global" ? t("rbac.scopeGlobal") : (chats.find((chat) => chat.scopeKey === scopeKey)?.title || scopeKey));
 
-  async function setCaps(subject: Subject, caps: string[]) {
+  /** Saves the capabilities of one subject; `false` when the service refused. */
+  async function setCaps(subject: Subject, caps: string[]): Promise<boolean> {
     busy = true;
     try {
       if (caps.length) await api("permissions/grant", "PUT", { scopeKey, ...body(subject), capabilities: sortCapabilities(caps) });
       else await api("permissions/revoke", "DELETE", { scopeKey, ...body(subject) });
       toast(caps.length ? t("rbac.saved") : t("rbac.revoked"));
       await load();
+      return true;
     } catch (err) {
       toast(errorText(err), "danger");
+      matrixVersion++;
+      return false;
     } finally {
       busy = false;
     }
   }
 
-  const toggle = (row: { subject: Subject; caps: string[] }, cap: string, on: boolean) => setCaps(row.subject, on ? [...row.caps, cap] : row.caps.filter((item) => item !== cap));
+  async function toggle(row: Row, cap: string, on: boolean) {
+    if (on && row.subject.kind === "role" && row.subject.role === "everyone" && SENSITIVE.includes(cap)) {
+      const sure = await confirmAction({ title: t("rbac.everyoneTitle", { cap: capLabel(cap) }), body: t("rbac.everyoneBody"), confirmLabel: t("rbac.grant"), danger: true });
+      if (!sure) { matrixVersion++; return; }
+    }
+    await setCaps(row.subject, on ? [...row.caps, cap] : row.caps.filter((item) => item !== cap));
+  }
 
-  async function revokeRow(row: { subject: Subject; caps: string[] }) {
+  async function revokeRow(row: Row) {
     if (!(await confirmAction({ title: t("rbac.revokeTitle", { who: who(row.subject), scope: scopeName }), body: t("rbac.revokeBody"), confirmLabel: t("rbac.revoke"), danger: true }))) return;
     await setCaps(row.subject, []);
   }
 
+  /** A new user starts with "chat"; an existing one is edited in its row instead (blocked above). */
   async function addUser() {
-    userError = "";
-    const userId = newUser.trim();
-    if (!RAW_ID.test(userId)) { userError = t("rbac.invalidUser"); return; }
-    await setCaps({ kind: "user", instanceId: instanceChoice, userId }, ["chat"]);
-    newUser = "";
+    if (!canAdd) return;
+    if (await setCaps({ kind: "user", instanceId: instanceChoice, userId: newUser.trim() }, ["chat"])) newUser = "";
   }
 
   // ---- Join verification (per group chat) ----
   const groups = $derived(chats.filter((chat) => chat.chatType === "group"));
-  let drafts = $state<Record<string, number>>({});
+  /** Unsaved answer times as typed, so an empty or partial entry is shown as it is. */
+  let drafts = $state<Record<string, string>>({});
+  /** Chats with a verification change on its way; their controls wait. */
+  let verifying = $state<Record<string, boolean>>({});
+
+  const storedTimeout = (chat: Chat) => chat.verifyTimeoutSec ?? TIMEOUT.fallback;
+  function draftTimeout(chat: Chat): { value: number; error: string; changed: boolean } {
+    const raw = drafts[chat.scopeKey];
+    if (raw === undefined) return { value: storedTimeout(chat), error: "", changed: false };
+    const value = Number(raw.trim());
+    const valid = raw.trim() !== "" && Number.isInteger(value) && value >= TIMEOUT.min && value <= TIMEOUT.max;
+    return { value, error: valid ? "" : t("ver.timeoutRange", { min: TIMEOUT.min, max: TIMEOUT.max }), changed: !valid || value !== storedTimeout(chat) };
+  }
 
   async function saveVerify(chat: Chat, patch: { enabled?: boolean; timeoutSec?: number; profileCheckEnabled?: boolean }) {
+    if (verifying[chat.scopeKey]) return;
+    verifying[chat.scopeKey] = true;
     try {
-      const saved = await api<{ verifyEnabled: boolean; verifyTimeoutSec: number; profileCheckEnabled: boolean }>("chats/" + encodeURIComponent(chat.scopeKey) + "/verification", "PUT", patch);
+      const saved = await api<{ verifyEnabled: boolean; verifyTimeoutSec: number; profileCheckEnabled: boolean }>("chats/" + enc(chat.scopeKey) + "/verification", "PUT", patch);
       chat.verifyEnabled = saved.verifyEnabled;
       chat.verifyTimeoutSec = saved.verifyTimeoutSec;
       chat.profileCheckEnabled = saved.profileCheckEnabled;
-      delete drafts[chat.scopeKey];
+      if (patch.timeoutSec !== undefined) delete drafts[chat.scopeKey];
       toast(t("ver.saved"));
     } catch (err) {
       toast(errorText(err), "danger");
+    } finally {
+      delete verifying[chat.scopeKey];
     }
+  }
+
+  function saveTimeout(chat: Chat) {
+    const draft = draftTimeout(chat);
+    if (draft.changed && !draft.error) void saveVerify(chat, { timeoutSec: draft.value });
   }
 </script>
 
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{#if error}
+  <Notice tone="danger">
+    <div class="notice-row">
+      <span class="grow">{t("common.loadFailedWith", { error })}</span>
+      <button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button>
+    </div>
+  </Notice>
+{/if}
 
 <Section title={t("rbac.title")} description={t("rbac.desc")}>
   {#snippet actions()}
-    <div class="scope-select"><Select size="sm" label={t("rbac.scope")} value={scopeKey} onchange={(next) => (scopeKey = next)} options={scopeOptions} /></div>
+    <div class="rbac-scope">
+      <span class="rbac-scope-label" aria-hidden="true">{t("rbac.scope")}</span>
+      <div class="scope-select"><Select size="sm" label={t("rbac.scope")} value={scopeKey} onchange={(next) => (scopeKey = next)} options={scopeOptions} /></div>
+    </div>
   {/snippet}
   <div class="card">
     <div class="table-scroll">
@@ -142,23 +214,26 @@
         <tbody>
           <tr class="row-muted">
             <td><span class="cell-title">{t("rbac.owner")}</span><span class="cell-sub">{t("rbac.ownerNote")}</span></td>
-            {#each grantable as cap (cap)}<td class="center"><span class="ok-fg"><Icon name="check" size={15} /></span></td>{/each}
+            {#each grantable as cap (cap)}<td class="center"><span class="ok-fg"><Icon name="check" size={15} /></span><span class="sr-only">{t("rbac.ownerHas", { cap: capLabel(cap) })}</span></td>{/each}
             <td></td>
           </tr>
-          {#each rows as row (subjectKey(row.subject))}
-            <tr>
-              <td>
-                <span class="cell-title">{who(row.subject)}</span>
-                {#if row.subject.kind === "user"}<span class="cell-sub mono break-anywhere">{row.subject.instanceId ? row.subject.instanceId + ":" : ""}{row.subject.userId}</span>{/if}
-              </td>
-              {#each grantable as cap (cap)}
-                <td class="center">
-                  <Checkbox checked={row.caps.includes(cap)} disabled={busy} hideLabel label={capLabel(cap) + " · " + who(row.subject)} title={capLabel(cap) + " · " + who(row.subject)} onchange={(on) => toggle(row, cap, on)} />
+          {#key matrixVersion}
+            {#each rows as row (subjectKey(row.subject))}
+              <tr>
+                <td>
+                  <span class="cell-title">{who(row.subject)}</span>
+                  {#if row.subject.kind === "user"}<span class="cell-sub mono break-anywhere">{row.subject.instanceId ? row.subject.instanceId + ":" : ""}{row.subject.userId}</span>{/if}
                 </td>
-              {/each}
-              <td class="cell-actions">{#if row.caps.length}<button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
-            </tr>
-          {/each}
+                {#each grantable as cap (cap)}
+                  {@const cell = t("rbac.cell", { cap: capLabel(cap), who: who(row.subject) })}
+                  <td class="center">
+                    <Checkbox checked={row.caps.includes(cap)} disabled={busy} hideLabel label={cell} title={cell} onchange={(on) => toggle(row, cap, on)} />
+                  </td>
+                {/each}
+                <td class="cell-actions">{#if row.explicit}<button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
+              </tr>
+            {/each}
+          {/key}
         </tbody>
       </table>
     </div>
@@ -168,16 +243,22 @@
     <div class="card-body form">
       <span class="form-section-title">{t("rbac.addUser")}</span>
       <div class="form-grid three">
-        <label class="field"><span class="field-label">{t("rbac.userInstance")}</span>
-          <Select label={t("rbac.userInstance")} value={instanceChoice} onchange={(next) => (newInstance = next)}
-            options={channels.map((channel) => ({ value: channel.id, label: channel.name, hint: channel.id }))} />
-        </label>
-        <label class="field"><span class="field-label">{t("rbac.userId")}</span>
-          <input class="input mono" bind:value={newUser} autocomplete="off" spellcheck="false" onkeydown={(event) => { if (event.key === "Enter") void addUser(); }} />
-        </label>
-        <div class="field end"><button class="btn" type="button" disabled={busy || !newUser.trim()} onclick={addUser}><Icon name="plus" size={14} />{t("rbac.addRule")}</button></div>
+        {#if scopeInstance}
+          <Field label={t("rbac.userInstance")} hint={t("rbac.instanceFromChat")}>
+            <input class="input mono" value={scopeInstance} readonly />
+          </Field>
+        {:else}
+          <Field label={t("rbac.userInstance")} group error={instanceError}>
+            <Select label={t("rbac.userInstance")} value={instanceChoice} disabled={channels.length === 0} onchange={(next) => (newInstance = next)}
+              options={channels.map((channel) => ({ value: channel.id, label: channel.name, hint: channel.id }))} />
+          </Field>
+        {/if}
+        <Field label={t("rbac.userId")} error={userError}>
+          <input class="input mono" bind:value={newUser} autocomplete="off" spellcheck="false" readonly={busy}
+            onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); void addUser(); } }} />
+        </Field>
+        <div class="field end"><button class="btn" type="button" disabled={!canAdd} onclick={addUser}><Icon name="plus" size={14} />{t("rbac.addRule")}</button></div>
       </div>
-      {#if userError}<p class="form-error" role="alert">{userError}</p>{/if}
     </div>
   </div>
 </Section>
@@ -185,19 +266,28 @@
 <Section title={t("ver.title")} description={t("ver.desc")}>
   <div class="card">
     {#if groups.length === 0}
-      <Empty icon="shield" title={t("ver.empty")} hint={t("ver.emptyHint")} />
+      {#if loaded}<Empty icon="shield" title={t("ver.empty")} hint={t("ver.emptyHint")} />{:else}<p class="card-body fg-3" role="status">{t("common.loading")}</p>{/if}
     {:else}
       <div class="table-scroll">
         <table class="table">
           <thead><tr><th>{t("ver.col.chat")}</th><th class="cell-nowrap">{t("ver.col.enabled")}</th><th class="cell-nowrap">{t("ver.col.timeout")}</th><th class="cell-nowrap">{t("ver.col.profile")}</th><th class="cell-actions"></th></tr></thead>
           <tbody>
             {#each groups as chat (chat.scopeKey)}
+              {@const name = chatName(chat)}
+              {@const draft = draftTimeout(chat)}
+              {@const pending = verifying[chat.scopeKey] === true}
               <tr>
-                <td class="cell-primary"><span class="cell-title"><span class="break-anywhere">{chat.title || chat.chatId}</span>{#if !chat.isMember}<Badge tone="warn">{t("mem.left")}</Badge>{/if}</span><span class="cell-sub mono break-anywhere">{chat.scopeKey}</span></td>
-                <td><Switch checked={chat.verifyEnabled !== false} label={t("ver.enabledLabel", { name: chat.title || chat.chatId })} onchange={(on) => saveVerify(chat, { enabled: on })} /></td>
-                <td><input class="input sm tnum timeout" type="number" min="10" max="3600" step="1" aria-label={t("ver.col.timeout")} value={drafts[chat.scopeKey] ?? chat.verifyTimeoutSec ?? 120} oninput={(event) => (drafts[chat.scopeKey] = Number(event.currentTarget.value))} /></td>
-                <td><Switch checked={chat.profileCheckEnabled === true} label={t("ver.profileLabel", { name: chat.title || chat.chatId })} onchange={(on) => saveVerify(chat, { profileCheckEnabled: on })} /></td>
-                <td class="cell-actions">{#if drafts[chat.scopeKey] !== undefined && drafts[chat.scopeKey] !== chat.verifyTimeoutSec}<button class="btn primary sm" type="button" onclick={() => saveVerify(chat, { timeoutSec: drafts[chat.scopeKey] })}>{t("ver.save")}</button>{/if}</td>
+                <td class="cell-primary"><span class="cell-title"><span class="break-anywhere">{name}</span>{#if !chat.isMember}<Badge tone="warn">{t("mem.left")}</Badge>{/if}</span><span class="cell-sub mono break-anywhere">{chat.scopeKey}</span></td>
+                <td><Switch checked={chat.verifyEnabled !== false} disabled={pending} label={t("ver.enabledLabel", { name })} onchange={(on) => saveVerify(chat, { enabled: on })} /></td>
+                <td>
+                  <input class="input sm tnum timeout" type="number" min={TIMEOUT.min} max={TIMEOUT.max} step="1" inputmode="numeric" readonly={pending}
+                    aria-label={t("ver.timeoutLabel", { name })} aria-invalid={draft.error ? "true" : undefined} title={draft.error || undefined}
+                    value={drafts[chat.scopeKey] ?? String(storedTimeout(chat))} oninput={(event) => (drafts[chat.scopeKey] = event.currentTarget.value)}
+                    onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); saveTimeout(chat); } }} />
+                  {#if draft.error}<span class="field-error" role="alert">{draft.error}</span>{/if}
+                </td>
+                <td><Switch checked={chat.profileCheckEnabled === true} disabled={pending} label={t("ver.profileLabel", { name })} onchange={(on) => saveVerify(chat, { profileCheckEnabled: on })} /></td>
+                <td class="cell-actions">{#if draft.changed}<button class="btn primary sm" type="button" disabled={pending || !!draft.error} onclick={() => saveTimeout(chat)}>{t("ver.save")}</button>{/if}</td>
               </tr>
             {/each}
           </tbody>
@@ -209,3 +299,13 @@
     {/if}
   </div>
 </Section>
+
+<style>
+  /* The scope picker is the matrix's main control, so it carries a visible label. */
+  .rbac-scope { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+  .rbac-scope-label { font-size: 13px; font-weight: 500; color: var(--fg-2); white-space: nowrap; }
+  td > .field-error { display: block; max-width: 160px; margin-top: 4px; }
+  @media (max-width: 860px) {
+    .rbac-scope { flex-wrap: wrap; }
+  }
+</style>

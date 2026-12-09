@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { list } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { SECRET_KIND_IDS, SECRET_NAME_RE, type SecretDraft } from "../lib/secrets";
   import type { Secret } from "../lib/types";
@@ -37,12 +38,14 @@
   const wildcard = $derived(allowedKinds.includes("*"));
   const expected = $derived([...new Set([suggestedKind, ...allowedKinds].filter((kind) => kind !== "" && kind !== "*"))]);
   const kindOptions = $derived([
-    ...expected.map((id) => ({ value: id, label: id })),
+    // Kinds the consumer reads come first; a known kind shows its name, its id as the hint.
+    ...expected.map((id) => ({ value: id, label: secretKindLabel(id), hint: secretKindLabel(id) === id ? undefined : id })),
     ...SECRET_KIND_IDS.filter((id) => !expected.includes(id)).map((id) => ({ value: id as string, label: secretKindLabel(id) })),
   ]);
   /** Typing in the custom field, or "custom" picked and nothing typed yet. */
   let customMode = $state(false);
   const kindChoice = $derived(customMode || !kindOptions.some((option) => option.value === draft?.kind && option.value !== "custom") ? "custom" : (draft?.kind ?? ""));
+  const expectedText = $derived(list(expected.map(secretKindLabel), "or"));
   const mismatch = $derived(chosen !== null && !wildcard && expected.length > 0 && !(allowedKinds.length ? allowedKinds.includes(chosen.kind) : chosen.kind === suggestedKind));
 
   function pickKind(next: string) {
@@ -69,10 +72,10 @@
   <div class="secret-draft" role="group" aria-label={label}>
     <div class="row"><span class="field-label grow">{label}</span><button class="btn ghost sm" type="button" onclick={() => { draft = null; }}>{t("chan.f.backToPick")}</button></div>
     <div class="form-grid">
-      <Field label={t("chan.f.secretName")} hint={nameBad ? t("secret.nameRule") : taken ? t("secret.nameTaken") : ""}>
+      <Field label={t("chan.f.secretName")} error={nameBad ? t("secret.nameRule") : taken ? t("secret.nameTaken") : ""}>
         <input class="input mono" autocomplete="off" spellcheck="false" bind:value={draft.name} oninput={() => { name = draft?.name ?? ""; }} />
       </Field>
-      <Field label={t("chan.f.secretKind")} hint={expected.length ? t("chan.f.kindHint", { kinds: expected.join(", ") }) : ""}>
+      <Field label={t("chan.f.secretKind")} hint={expected.length ? t("chan.f.kindHint", { kinds: expectedText }) : ""}>
         <Select value={kindChoice} onchange={pickKind} label={t("chan.f.secretKind")} options={kindOptions} />
       </Field>
       {#if kindChoice === "custom"}
@@ -98,7 +101,7 @@
   {#if chosen}
     <div class="secret-state">
       <Badge tone={released ? "ok" : "accent"} dot>{released ? t("chan.f.released") : t("chan.f.willRelease")}</Badge>
-      {#if mismatch}<Badge tone="warn">{t("chan.f.kindMismatch", { kind: chosen.kind, kinds: expected.join(", ") })}</Badge>{/if}
+      {#if mismatch}<Badge tone="warn">{t("chan.f.kindMismatch", { kind: secretKindLabel(chosen.kind), kinds: expectedText })}</Badge>{/if}
     </div>
   {/if}
 {/if}

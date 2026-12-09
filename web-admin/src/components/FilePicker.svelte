@@ -47,8 +47,10 @@
       : rule.endsWith("/*") ? type.startsWith(rule.slice(0, -1)) : type === rule);
   }
 
+  /** The system dialog can be switched to "all files", so a picked file is checked like a dropped one. */
   function take(next: File | undefined) {
     if (!next || disabled) return;
+    if (!allowed(next)) { rejected = t("file.rejected", { name: next.name }); return; }
     rejected = "";
     file = next;
     onpick?.(next);
@@ -90,8 +92,7 @@
     dragging = false;
     const dropped = event.dataTransfer?.files?.[0];
     if (!dropped) return;
-    if (allowed(dropped)) { rejected = ""; take(dropped); }
-    else rejected = t("file.rejected", { name: dropped.name });
+    take(dropped);
   }
 
   function clear(event: MouseEvent) {
@@ -116,7 +117,7 @@
     {:else}
       <span class="file-drop-text">
         <span class="file-drop-label">{dragging ? t("file.drop") : label ?? t("file.label")}</span>
-        {#if rejected}<span class="file-drop-hint danger-fg">{rejected}</span>
+        {#if rejected}<span class="file-drop-hint danger-fg" role="alert">{rejected}</span>
         {:else if hint}<span class="file-drop-hint">{hint}</span>{/if}
       </span>
     {/if}

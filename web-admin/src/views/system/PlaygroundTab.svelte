@@ -39,6 +39,9 @@
   let result = $state<Result | null>(null);
   let abort: AbortController | null = null;
 
+  // Leaving the tab cancels a run: nobody would see the result, and the model call would keep costing tokens.
+  $effect(() => () => abort?.abort());
+
   api<{ providers: Provider[] }>("providers").then((data) => { providers = data.providers.filter((p) => p.enabled); }).catch((err) => { error = errorText(err); });
 
   const providerOptions = $derived(providers.map((p) => ({ value: p.id, label: p.id, hint: p.protocol })));
