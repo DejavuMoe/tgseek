@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.5.6`**，数据库结构 `v5`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`3e36d90`）已上线 7 个 `v2.0.0` 官方通道插件、7 个工具/任务插件（含 `webhook-ingress` v1.0.0）与 4 个精选 `SKILL.md` 技能包。
+> **当前基线**：`master` 已发布 **`v0.5.7`**，数据库结构 `v5`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`8114c73`）已上线 7 个 `v2.0.0` 官方通道插件、7 个工具/任务插件（含 `webhook-ingress` v1.0.0 与 `github-watch` v2.1.0）与 4 个精选 `SKILL.md` 技能包。
 >
 > **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（60 文件 803 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（271 通过 / 0 失败）与 `build-plugins.ts --check`。
 
@@ -93,7 +93,7 @@
 
 ---
 
-## 3. 已完成里程碑（v0.4.0 – v0.5.6）
+## 3. 已完成里程碑（v0.4.0 – v0.5.7）
 
 详细架构见 [spec.md](spec.md) 与 [plugin-sdk.md](plugin-sdk.md)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -112,6 +112,7 @@
 | **`v0.5.4`** | 统一实时运行时快照（`buildRuntimeSnapshot`）覆盖前台私聊/群聊、后台子代理与长期目标唤醒，明确权威性高于长期记忆与历史摘要；`AutoExtractService`/`memory_save` 记忆卫生与 `sandbox_exec` 主人联网描述对齐；可配置 `chatMaxIterations`（默认 `15`，`1–50`）与 `bgMaxIterations`（默认 `50`，`5–100`），支持 **系统与安全 → 通用** 后台页面及所有者 `sys_runtime_config` 对话工具热调，并增加前台末轮软交棒提醒。 |
 | **`v0.5.5`** | 按用途优化默认最大输出 Token（`chat`/`digest`/`planner` 默认 `16384`、超时 `120s`）、`SlotDrawer` 占位符推荐值与清空自动回落、诚实上报 `finish=length` 截断；全站 7 大分区 Web 管理后台长内容排版与溢出系统性修复（`.clamp-1/2/3`、`.table-wrap`、`.cell-*` 通用类、实时 `BackgroundTaskDrawer` 详情抽屉、模型目录/知识库/抽屉/卡片溢出修复）。 |
 | **`v0.5.6`** | 模型冷却立即解除与备用链路体验修复：探针通过或分配槽位后自动清冷却，新增 `POST /api/llm/cooldowns/clear`、**模型 → 备用链路** 解除冷却按钮、`sys_fallback_manage(action="clear_cooldown")` 与 `sys_runtime_config(clearCooldown=true)`（私聊与群聊均可用），并修正「当前使用」为「当前备用」。 |
+| **`v0.5.7`** | 修复 `.table td.cell-nowrap` 文字重叠回归并接入 CI 门禁的无头 Chromium Playwright UI E2E（`pnpm run test:ui-e2e`，1440×900 与 820×900 双视口全路由几何检测）；标准化 `LogTerminal` 间距与级别/字段彩色高亮；放宽 Telegram `<pre>` 表格宽度阈值至 52；`github-watch` v2.1.0 区分仓库未开启安全功能与真实权限错误（不再产生误报覆盖缺口或阻断基线）并精简 Star 表格。 |
 
 > **v0.4 之前历史（`v0.1.0` – `v0.3.3`）**：早期单 Telegram 平台架构，与 v0.4.x 的数据库及 `.env` 不兼容（无迁移路径），历史记录见 [CHANGELOG.md](CHANGELOG.md)。
 
