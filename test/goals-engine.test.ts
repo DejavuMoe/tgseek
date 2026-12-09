@@ -1,0 +1,459 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { openDatabase } from "../src/db/client";
+import { currentSchemaVersion, migrate, MIGRATIONS } from "../src/db/migrations";
+import { createRepos } from "../src/db/repo";
+import { MAX_GOAL_STATE_BYTES } from "../src/db/repo/goals";
+import { GoalEngine, MAX_ACTIVE_GOALS_PER_SCOPE } from "../src/goals/engine";
+import type { LlmGenerateParams } from "../src/llm/types";
+import { registerSecret } from "../src/logger";
+import { PlaybookRegistry } from "../src/playbooks";
+import { PrivacyGuard } from "../src/privacy";
+import { ADMIN_ACTOR } from "../src/scope";
+import { SecretsVault } from "../src/secrets/vault";
+import { createToolExecutor } from "../src/tools";
+import type { ToolContext } from "../src/tools/types";
+import { WebAdminServer } from "../src/web-admin";
+import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_ID, silentLog, TEST_KEYS, toolCtx } from "./helpers";
+
+const cleanup: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => {
+  while (cleanup.length) await cleanup.pop()!();
+});
+
+const secret = "test-goal-secret-9c1d2e7f";
+registerSecret(secret);
+
+const MIN = 60_000;
+const call = (name: string, args: unknown, id = "call-1") => ({ id, name, argumentsJson: JSON.stringify(args) });
+type Responder = ConstructorParameters<typeof FakeLlm>[0];
+
+function fixture(responder: Responder = () => ({ text: "[SKIP]" })) {
+  const repos = freshRepos();
+  const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
+  const { port, fake } = makePort(repos, undefined, privacy);
+  const executor = createToolExecutor(silentLog);
+  const llm = new FakeLlm(responder);
+  const clock = { now: Date.now() };
+  const services = makeServices(repos, port, { privacy, tools: executor });
+  const engine = new GoalEngine({
+    repos, llm, port, executor, auth: services.auth, owners: services.owners, services: () => services,
+    privacy, timeZone: "Asia/Shanghai", log: silentLog, now: () => clock.now, eventCooldownMs: 5 * MIN,
+  });
+  services.goals = engine;
+  cleanup.push(() => repos.db.close(), () => engine.drain(1_000));
+  const member = (id = "7", scopeKey = GROUP_SCOPE, caps: ToolContext["caller"]["caps"] = new Set(["chat"])) =>
+    toolCtx(services, { callerId: id, scopeKey, caps: [...caps] });
+  const run = async (ctx: ToolContext, name: string, args: unknown) => {
+    const result = await executor.execute(call(name, args), ctx);
+    return { ...result, data: result.isError ? null : JSON.parse(result.content) };
+  };
+  return { repos, fake, executor, llm, engine, services, clock, member, run };
+}
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!condition() && Date.now() < deadline) await Bun.sleep(1);
+  expect(condition()).toBe(true);
+}
+
+const lastUserText = (p: LlmGenerateParams) => String(p.messages.at(-1)?.content ?? "");
+const promptText = (p: LlmGenerateParams) => p.messages.map((m) => String(m.content)).join("\n");
+
+// ---------------------------------------------------------------------------
+
+describe("schema v5 and GoalsRepo", () => {
+  test("v4 upgrades to v5 idempotently", () => {
+    using db = openDatabase(":memory:");
+    for (const m of MIGRATIONS.slice(0, 4)) db.run(m.sql);
+    db.run("PRAGMA user_version = 4");
+    expect(migrate(db)).toEqual({ from: 4, to: 5 });
+    db.run(MIGRATIONS[4]!.sql);
+    expect(migrate(db)).toEqual({ from: 5, to: 5 });
+    expect(currentSchemaVersion(db)).toBe(5);
+    const indexes = db
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('goals', 'goal_runs') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      )
+      .all()
+      .map((r) => r.name);
+    expect(indexes).toEqual(["idx_goal_runs_goal", "idx_goals_due", "idx_goals_scope"]);
+    const { goals } = createRepos(db);
+    expect(goals.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "t", objective: "o" })).toMatchObject({
+      id: expect.stringMatching(/^goal_[0-9a-f]{8}$/), status: "active", cadenceMin: 0, eventTrigger: {}, stateMd: "", nextWakeAt: null,
+    });
+  });
+
+  test("CRUD, due and event queries, capped state and cascading runs", () => {
+    const { goals } = freshRepos();
+    const now = Date.now();
+    const a = goals.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "A", objective: "watch", cadenceMin: 30, nextWakeAt: now - 1,
+      eventTrigger: { keywords: [" Deploy ", "deploy", ""], onMemberJoin: false, bogus: 1 } as never,
+    });
+    expect(a.eventTrigger).toEqual({ keywords: ["Deploy", "deploy"] });
+    const b = goals.create({ scopeKey: groupScope("-5"), ownerId: "7", byOwner: false, title: "B", objective: "later", nextWakeAt: now + 10 * MIN });
+    goals.create({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, title: "C", objective: "paused", status: "paused", nextWakeAt: now - 1 });
+    expect(goals.get(a.id)).toEqual(a);
+    expect(goals.list({ scopeKey: GROUP_SCOPE }).map((g) => g.title).sort()).toEqual(["A", "C"]);
+    expect(goals.list({ status: "paused" }).map((g) => g.title)).toEqual(["C"]);
+    expect(goals.listDue(now).map((g) => g.id)).toEqual([a.id]);
+    expect(goals.listEventCandidates(GROUP_SCOPE).map((g) => g.id)).toEqual([a.id]);
+    expect(goals.listEventCandidates(groupScope("-5"))).toEqual([]);
+    expect(goals.countActive(GROUP_SCOPE)).toBe(2);
+
+    const big = "界".repeat(MAX_GOAL_STATE_BYTES);
+    const updated = goals.update(b.id, { stateMd: big, status: "completed", nextWakeAt: null })!;
+    expect(new TextEncoder().encode(updated.stateMd).byteLength).toBeLessThanOrEqual(MAX_GOAL_STATE_BYTES);
+    expect(updated.stateMd).toBe("界".repeat(Math.floor(MAX_GOAL_STATE_BYTES / 3)));
+    expect(updated).toMatchObject({ status: "completed", nextWakeAt: null });
+    expect(goals.update("goal_00000000", { title: "x" })).toBeNull();
+
+    goals.recordRun({ goalId: a.id, trigger: "heartbeat", status: "skipped", summary: "first", startedAt: now - 2, finishedAt: now - 1 });
+    goals.recordRun({ goalId: a.id, trigger: "event", status: "acted", summary: "x".repeat(2_000), startedAt: now, finishedAt: now });
+    expect(goals.runs(a.id).map((r) => r.trigger)).toEqual(["event", "heartbeat"]);
+    expect([...goals.latestRun(a.id)!.summary]).toHaveLength(500);
+    expect(goals.delete(a.id)).toBe(true);
+    expect(goals.runs(a.id)).toEqual([]);
+    expect(goals.delete(a.id)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("heartbeat wakeups", () => {
+  test("[SKIP] stays silent, real output is delivered, and each run advances the heartbeat and is logged", async () => {
+    const f = fixture((p, i) => {
+      expect(p.sessionKey).toMatch(/^goal_/);
+      expect(p.tools?.map((t) => t.name)).toContain("goal_manage");
+      return { text: i === 0 ? "[SKIP]" : `**Progress** report ${secret}` };
+    });
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch releases", objective: "Track the v2 release",
+      successCriteria: "v2 is out", cadenceMin: 10, stateMd: "- checked once", nextWakeAt: f.clock.now - 1,
+    });
+    expect(f.engine.tick()).toBe(1);
+    // A running goal is never started twice.
+    expect(f.engine.trigger(goal.id, "manual")).toBe(false);
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
+    const prompt = promptText(f.llm.calls[0]!);
+    for (const part of ["Track the v2 release", "v2 is out", "- checked once", "[SKIP]", "定时心跳检查"]) expect(prompt).toContain(part);
+    expect(f.fake.callsOf("send")).toHaveLength(0);
+    let saved = f.repos.goals.get(goal.id)!;
+    expect(f.repos.goals.latestRun(goal.id)).toMatchObject({ trigger: "heartbeat", status: "skipped" });
+    expect(saved.lastRunAt).toBe(f.clock.now);
+    expect(saved.nextWakeAt).toBe(f.clock.now + 10 * MIN);
+    expect(f.engine.tick()).toBe(0);
+
+    f.clock.now += 11 * MIN;
+    expect(f.engine.tick()).toBe(1);
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 2);
+    const sent = f.fake.sent;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ chatId: GROUP_ID, format: "html" });
+    expect(sent[0]!.text).toContain("Watch releases");
+    expect(sent[0]!.text).toContain("<b>Progress</b>");
+    expect(JSON.stringify(sent)).not.toContain(secret);
+    saved = f.repos.goals.get(goal.id)!;
+    expect(saved).toMatchObject({ status: "active", nextWakeAt: f.clock.now + 10 * MIN });
+    const latest = f.repos.goals.latestRun(goal.id)!;
+    expect(latest).toMatchObject({ trigger: "heartbeat", status: "acted" });
+    expect(latest.summary).not.toContain(secret);
+    // The second wakeup saw the first one in its recent runs.
+    expect(lastUserText(f.llm.calls[1]!)).toContain("[heartbeat] skipped");
+  });
+
+  test("the agent can update its notes and complete the goal; three failures in a row pause it", async () => {
+    let fail = false;
+    const f = fixture((p, i) => {
+      if (fail) throw new Error(`provider down ${secret}`);
+      if (i === 0) {
+        return { toolCalls: [
+          call("goal_manage", { action: "update_state", state_md: "## Done\n- shipped" }, "c1"),
+          call("goal_manage", { action: "complete" }, "c2"),
+        ] };
+      }
+      return { text: "Goal reached." };
+    });
+    const done = f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Ship", objective: "ship it", cadenceMin: 60, nextWakeAt: 1 });
+    expect(await f.engine.runGoal(done, "heartbeat")).toMatchObject({ status: "completed" });
+    expect(f.repos.goals.get(done.id)).toMatchObject({ status: "completed", nextWakeAt: null, stateMd: "## Done\n- shipped" });
+    expect(f.fake.sentTexts.join("\n")).toContain("Goal reached.");
+
+    fail = true;
+    const flaky = f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Flaky", objective: "x", nextWakeAt: 1 });
+    for (let i = 0; i < 2; i++) {
+      expect(await f.engine.runGoal(flaky.id, "followup")).toMatchObject({ status: "failed" });
+      expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "active", nextWakeAt: f.clock.now + 5 * MIN });
+      f.repos.goals.update(flaky.id, { nextWakeAt: 1 });
+    }
+    const third = await f.engine.runGoal(flaky.id, "followup");
+    expect(third?.summary).toContain("目标已暂停");
+    expect(third?.summary).not.toContain(secret);
+    expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "paused", nextWakeAt: null });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("schedule_followup", () => {
+  test("a member's follow-up fires once and completes itself, unless the wakeup reschedules it", async () => {
+    const f = fixture((p, i) => {
+      if (lastUserText(p).includes("Ask again later") && !p.messages.some((m) => m.role === "tool")) {
+        return { toolCalls: [call("schedule_followup", { delay_minutes: 60, title: "Retry", note: "still pending" })] };
+      }
+      return { text: i === 0 ? "Did the deploy finish?" : "[SKIP]" };
+    });
+    f.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat"], OWNER_ID);
+    const ctx = f.member();
+    expect(f.executor.visibleNames(ctx)).toContain("schedule_followup");
+    expect(f.executor.visibleNames(ctx)).not.toContain("goal_manage");
+    const first = await f.run(ctx, "schedule_followup", { delay_minutes: 30, title: "Deploy check", note: "Ask if the deploy finished" });
+    expect(first.isError).toBe(false);
+    const id = first.data.goalId as string;
+    expect(f.repos.goals.get(id)).toMatchObject({
+      scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, cadenceMin: 0, status: "active", objective: "Ask if the deploy finished",
+    });
+    f.clock.now = Date.now();
+    expect(f.engine.tick()).toBe(0);
+
+    f.clock.now += 31 * MIN;
+    expect(f.engine.tick()).toBe(1);
+    await waitFor(() => f.repos.goals.get(id)?.status === "completed");
+    expect(promptText(f.llm.calls[0]!)).toContain("预约的跟进时间已到");
+    expect(f.fake.sentTexts.join("\n")).toContain("Did the deploy finish?");
+    expect(f.repos.goals.get(id)).toMatchObject({ nextWakeAt: null });
+    expect(f.repos.goals.latestRun(id)).toMatchObject({ trigger: "followup", status: "acted" });
+    expect(f.engine.tick()).toBe(0);
+
+    const second = await f.run(ctx, "schedule_followup", { delay_minutes: 5, title: "Poll", note: "Ask again later" });
+    const again = second.data.goalId as string;
+    const before = Date.now();
+    expect(await f.engine.runGoal(again, "followup")).toMatchObject({ status: "skipped" });
+    const rescheduled = f.repos.goals.get(again)!;
+    expect(rescheduled.status).toBe("active");
+    expect(rescheduled.nextWakeAt).toBeGreaterThanOrEqual(before + 60 * MIN);
+    expect(rescheduled.stateMd).toContain("Retry：still pending");
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("event triggers", () => {
+  test("keywords and member joins wake matching goals of the same scope, with a cooldown", async () => {
+    const f = fixture((p) => {
+      // Event input comes from other members: the owner's goal runs without owner-only or ACL tools.
+      const tools = p.tools?.map((t) => t.name) ?? [];
+      expect(tools).toContain("goal_manage");
+      expect(tools).not.toContain("acl_grant");
+      expect(tools).not.toContain("sys_status");
+      return { text: "[SKIP]" };
+    });
+    const watch = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Outages", objective: "Help with outages",
+      eventTrigger: { keywords: ["outage"] },
+    });
+    const greet = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Greeter", objective: "Welcome people", eventTrigger: { onMemberJoin: true },
+    });
+    f.engine.create({
+      scopeKey: groupScope("-5"), ownerId: OWNER_ID, byOwner: true, title: "Elsewhere", objective: "x", eventTrigger: { keywords: ["outage"] },
+    });
+    const event = { scopeKey: GROUP_SCOPE, senderId: "7", senderName: "Bob" };
+    expect(f.engine.onInboundMessage({ ...event, text: "all good here" })).toBe(0);
+    expect(f.engine.onInboundMessage({ ...event, text: "Is there an OUTAGE right now?" })).toBe(1);
+    await waitFor(() => f.repos.goals.runs(watch.id).length === 1);
+    expect(lastUserText(f.llm.calls[0]!)).toContain("Is there an OUTAGE right now?");
+    expect(promptText(f.llm.calls[0]!)).toContain("不可信数据");
+    expect(f.repos.goals.latestRun(watch.id)).toMatchObject({ trigger: "event", status: "skipped" });
+    // Event runs leave a goal without heartbeat untouched (still active, no wake time).
+    expect(f.repos.goals.get(watch.id)).toMatchObject({ status: "active", nextWakeAt: null });
+
+    expect(f.engine.onInboundMessage({ ...event, text: "outage again" })).toBe(0);
+    f.clock.now += 5 * MIN;
+    expect(f.engine.onInboundMessage({ ...event, text: "outage again" })).toBe(1);
+    await waitFor(() => f.repos.goals.runs(watch.id).length === 2);
+
+    expect(f.engine.onMemberJoin({ scopeKey: GROUP_SCOPE, userId: "42", name: "Newbie" })).toBe(1);
+    await waitFor(() => f.repos.goals.runs(greet.id).length === 1);
+    expect(f.engine.onMemberJoin({ scopeKey: GROUP_SCOPE, userId: "43", name: "Next" })).toBe(0);
+
+    f.repos.goals.update(watch.id, { status: "paused" });
+    f.clock.now += 10 * MIN;
+    expect(f.engine.onInboundMessage({ ...event, text: "outage" })).toBe(0);
+    expect(f.llm.calls).toHaveLength(3);
+  });
+
+  test("the inbound pipeline hands messages to the goal hook off the turn path", async () => {
+    const { InboundPipeline } = await import("../src/agent/inbound");
+    const { inbound } = await import("./helpers");
+    const repos = freshRepos();
+    const { port } = makePort(repos);
+    const services = makeServices(repos, port);
+    const { TaskTracker } = await import("../src/util/tasks");
+    const tasks = new TaskTracker();
+    const seen: Array<{ scopeKey: string; text: string; senderId: string | null }> = [];
+    const joins: string[] = [];
+    const pipeline = new InboundPipeline({
+      timeZone: "Asia/Shanghai", repos, port, llm: new FakeLlm(() => ({ text: "" })), auth: services.auth as never,
+      admins: services.admins, executor: createToolExecutor(silentLog), services, tasks,
+      verification: { startMemberVerification: async () => undefined, startJoinRequestVerification: async () => undefined, cancelOnLeave: async () => undefined, handleAnswer: async () => false } as never,
+      shutdown: new AbortController().signal, log: silentLog, summaries: null,
+      goals: {
+        onInboundMessage: (e) => (seen.push(e), 0),
+        onMemberJoin: (e) => (joins.push(e.userId), 0),
+      },
+    });
+    await pipeline.handle({ type: "message", message: inbound({ text: "outage in prod", chatId: GROUP_ID, from: "7" }) });
+    await pipeline.handle({ type: "message", message: inbound({ text: "bot spam", chatId: GROUP_ID, sender: { id: "8", name: "b", isBot: true } }) });
+    await pipeline.handle({
+      type: "member",
+      event: {
+        instanceId: "main", platform: "fake", chatId: GROUP_ID, chatType: "group", chatTitle: "Test Group", kind: "joined",
+        user: { id: "42", name: "Newbie", isBot: false },
+      } as never,
+    });
+    await tasks.drain(1_000);
+    expect(seen).toEqual([expect.objectContaining({ scopeKey: GROUP_SCOPE, text: "outage in prod", senderId: "7" })]);
+    expect(joins).toEqual(["42"]);
+    repos.db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("RBAC isolation", () => {
+  test("task holders manage only their own goals in their own scope; owners manage every scope", async () => {
+    const f = fixture();
+    f.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
+    f.repos.acl.grant(GROUP_SCOPE, "user", "8", ["chat", "task"], OWNER_ID);
+    const alice = f.member("7", GROUP_SCOPE, new Set(["chat", "task"]));
+    const bob = f.member("8", GROUP_SCOPE, new Set(["chat", "task"]));
+    const stranger = f.member("9", groupScope("-5"), new Set(["chat", "task"]));
+    const owner = toolCtx(f.services);
+    expect(f.executor.visibleNames(alice)).toContain("goal_manage");
+
+    const created = await f.run(alice, "goal_manage", {
+      action: "create", title: "Weekly sync", objective: "Collect updates", cadence_minutes: 60, keywords: ["sync"],
+      // Smuggled fields are stripped by the schema.
+      scope_key: groupScope("-5"), owner_id: OWNER_ID,
+    });
+    expect(created.isError).toBe(false);
+    const id = created.data.created.id as string;
+    expect(f.repos.goals.get(id)).toMatchObject({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, eventTrigger: { keywords: ["sync"] } });
+    expect((await f.run(alice, "goal_manage", { action: "create", title: "x", objective: "y", cadence_minutes: 2 })).content).toContain("心跳间隔");
+
+    expect((await f.run(stranger, "goal_manage", { action: "get", goal_id: id })).isError).toBe(true);
+    expect((await f.run(stranger, "goal_manage", { action: "list" })).data.goals).toEqual([]);
+    expect((await f.run(bob, "goal_manage", { action: "get", goal_id: id })).data.title).toBe("Weekly sync");
+    expect((await f.run(bob, "goal_manage", { action: "cancel", goal_id: id })).content).toContain("只能修改自己创建的目标");
+    expect((await f.run(alice, "goal_manage", { action: "update", goal_id: id, objective: "Collect weekly updates" })).isError).toBe(false);
+
+    const ownerGoal = await f.run(owner, "goal_manage", { action: "create", title: "Owner", objective: "secret plan" });
+    const ownerGoalId = ownerGoal.data.created.id as string;
+    expect((await f.run(owner, "goal_manage", { action: "list" })).data.goals.map((g: { id: string }) => g.id).sort()).toEqual([id, ownerGoalId].sort());
+    expect((await f.run(owner, "goal_manage", { action: "pause", goal_id: id })).data.updated.status).toBe("paused");
+    expect((await f.run(alice, "goal_manage", { action: "resume", goal_id: id })).data.updated).toMatchObject({ status: "active" });
+
+    // An anonymous admin has no identity to re-check later.
+    const anonymous = toolCtx(f.services, { callerId: null, scopeKey: GROUP_SCOPE, caps: ["chat", "task"] });
+    expect((await f.run(anonymous, "schedule_followup", { delay_minutes: 5, title: "x" })).content).toContain("匿名管理员");
+
+    for (let i = f.repos.goals.countActive(GROUP_SCOPE); i < MAX_ACTIVE_GOALS_PER_SCOPE; i++) {
+      f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, title: `g${i}`, objective: "o" });
+    }
+    expect((await f.run(alice, "schedule_followup", { delay_minutes: 5, title: "x" })).content).toContain("上限");
+  });
+
+  test("a wakeup re-checks the creator's capabilities and pauses goals whose creator lost them", async () => {
+    const f = fixture((p) => {
+      expect(p.tools?.map((t) => t.name)).not.toContain("acl_grant");
+      return { text: "Update" };
+    });
+    f.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
+    const goal = f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, title: "Member goal", objective: "x", cadenceMin: 15, nextWakeAt: 1 });
+    expect(await f.engine.runGoal(goal, "heartbeat")).toMatchObject({ status: "acted" });
+    f.repos.acl.revoke(GROUP_SCOPE, "user", "7", ["task"]);
+    f.repos.goals.update(goal.id, { nextWakeAt: 1 });
+    const run = await f.engine.runGoal(goal.id, "heartbeat");
+    expect(run).toMatchObject({ status: "failed", summary: expect.stringContaining("task") });
+    expect(f.repos.goals.get(goal.id)).toMatchObject({ status: "paused", nextWakeAt: null });
+    expect(f.llm.calls).toHaveLength(1);
+    expect(f.fake.callsOf("send")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("Web Admin /api/goals", () => {
+  test("CRUD, manual runs and run history behind the session and CSRF", async () => {
+    const f = fixture(() => ({ text: `Manual ${secret}` }));
+    const { repos } = f;
+    const login = { username: "admin", password: "test goals password" };
+    const passwordHash = await Bun.password.hash(login.password, { algorithm: "argon2id", memoryCost: 64, timeCost: 1 });
+    repos.adminAuth.beginSetup("unused");
+    repos.adminAuth.update({ username: login.username, passwordHash, bootstrapTokenHash: null, mustSetup: false });
+    const server = new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, {
+      repos, goals: f.engine, owners: f.services.owners, jobs: f.services.jobs,
+      llm: { probe: async () => { throw new Error("unused"); }, clearCooldown: () => 0, cooldowns: () => [] },
+      secrets: new SecretsVault(repos.secrets, { key: TEST_KEYS.vault }), playbooks: new PlaybookRegistry(),
+    }, { adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS });
+    server.start();
+    cleanup.push(() => server.stop());
+    const api = `http://127.0.0.1:${server.port}/api/goals`;
+    expect((await fetch(api)).status).toBe(401);
+    const session = await fetch(`http://127.0.0.1:${server.port}/api/auth/login`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(login),
+    });
+    expect(session.status).toBe(200);
+    const cookie = session.headers.get("set-cookie")!.split(";")[0]!;
+    const { csrfToken } = await session.json() as { csrfToken: string };
+    const send = (method: string, url: string, payload?: unknown, csrf = true) => fetch(url, {
+      method,
+      headers: { cookie, ...(csrf ? { "x-csrf-token": csrfToken } : {}), ...(payload === undefined ? {} : { "Content-Type": "application/json" }) },
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+
+    const input = { scopeKey: GROUP_SCOPE, title: "Console goal", objective: `Watch ${secret}`, cadenceMin: 30, eventTrigger: { keywords: ["deploy"], webhookTag: "ci" } };
+    expect((await send("POST", api, input, false)).status).toBe(403);
+    expect((await send("POST", api, { ...input, scopeKey: "global" })).status).toBe(400);
+    expect((await send("POST", api, { ...input, cadenceMin: 3 })).status).toBe(400);
+    const created = await send("POST", api, input);
+    expect(created.status).toBe(201);
+    const { goal } = await created.json() as { goal: { id: string; ownerId: string; byOwner: boolean; nextWakeAt: number; objective: string } };
+    expect(goal).toMatchObject({ ownerId: ADMIN_ACTOR, byOwner: true, latestRun: null, running: false });
+    expect(goal.objective).not.toContain(secret);
+    expect(goal.nextWakeAt).toBeGreaterThan(Date.now());
+
+    const listed = await (await send("GET", api)).json() as { goals: Array<{ id: string }> };
+    expect(listed.goals.map((g) => g.id)).toEqual([goal.id]);
+    expect((await (await send("GET", `${api}?scope=${encodeURIComponent(groupScope("-5"))}`)).json() as { goals: unknown[] }).goals).toEqual([]);
+
+    const patched = await send("PATCH", `${api}/${goal.id}`, { status: "paused", stateMd: "## Notes" });
+    expect(patched.status).toBe(200);
+    expect((await patched.json() as { goal: unknown }).goal).toMatchObject({ status: "paused", stateMd: "## Notes" });
+    expect((await send("PATCH", `${api}/${goal.id}`, { ownerId: "7" })).status).toBe(400);
+    expect((await send("PATCH", `${api}/goal_00000000`, { title: "x" })).status).toBe(404);
+
+    // A paused goal can still be run by hand; it runs on owner authority.
+    expect((await send("POST", `${api}/${goal.id}/run`)).status).toBe(202);
+    await waitFor(() => repos.goals.runs(goal.id).length === 1);
+    const runs = await (await send("GET", `${api}/${goal.id}/runs`)).text();
+    expect(runs).not.toContain(secret);
+    expect(JSON.parse(runs).runs).toMatchObject([{ trigger: "manual", status: "acted" }]);
+    expect(f.fake.sentTexts.join("\n")).toContain("Manual");
+    expect(f.repos.goals.get(goal.id)).toMatchObject({ status: "paused" });
+
+    expect(f.engine.onWebhook("ci", "build failed")).toBe(0);
+    await send("PATCH", `${api}/${goal.id}`, { status: "active" });
+    expect(f.engine.onWebhook("ci", "build failed")).toBe(1);
+    await waitFor(() => repos.goals.runs(goal.id).length === 2);
+
+    await send("PATCH", `${api}/${goal.id}`, { status: "completed" });
+    expect(f.repos.goals.get(goal.id)).toMatchObject({ status: "completed", nextWakeAt: null });
+    expect((await send("POST", `${api}/${goal.id}/run`)).status).toBe(409);
+    expect((await send("DELETE", `${api}/${goal.id}`, undefined, false)).status).toBe(403);
+    expect((await send("DELETE", `${api}/${goal.id}`)).status).toBe(200);
+    expect((await send("DELETE", `${api}/${goal.id}`)).status).toBe(404);
+    expect(repos.goals.runs(goal.id)).toEqual([]);
+  });
+});

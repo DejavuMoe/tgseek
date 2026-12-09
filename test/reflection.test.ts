@@ -53,10 +53,10 @@ describe("schema v4 and TracesRepo", () => {
     using db = openDatabase(":memory:");
     for (const m of MIGRATIONS.slice(0, 3)) db.run(m.sql);
     db.run("PRAGMA user_version = 3");
-    expect(migrate(db)).toEqual({ from: 3, to: 4 });
+    expect(migrate(db)).toEqual({ from: 3, to: 5 });
     db.run(MIGRATIONS[3]!.sql);
-    expect(migrate(db)).toEqual({ from: 4, to: 4 });
-    expect(currentSchemaVersion(db)).toBe(4);
+    expect(migrate(db)).toEqual({ from: 5, to: 5 });
+    expect(currentSchemaVersion(db)).toBe(5);
     const indexes = db
       .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agent_traces' AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all()

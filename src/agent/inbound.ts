@@ -36,6 +36,7 @@ import type { LlmClient, LlmImagePart } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import type { AutoExtractService } from "../memory/auto-extract";
 import type { ReflectionService } from "../memory/reflection";
+import type { GoalEngine } from "../goals/engine";
 import { searchMemoriesHybrid } from "../memory/search";
 import { RollingSummaryService } from "../memory/summaries";
 import { isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
@@ -385,6 +386,8 @@ export interface InboundDeps {
   autoExtract?: Pick<AutoExtractService, "schedule"> | null;
   /** Records multi-step tool workflows as traces for the daily reflection (self-learning stage 2). */
   reflection?: Pick<ReflectionService, "recordWorkflow"> | null;
+  /** Event triggers of persistent goals (keywords, member joins); evaluated off the turn path. */
+  goals?: Pick<GoalEngine, "onInboundMessage" | "onMemberJoin"> | null;
 }
 
 interface TurnInput {
@@ -494,6 +497,11 @@ export class InboundPipeline {
     if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
     if (sender.isBot || sender.kind === "chat") return;
     const hasText = Boolean(msg.text.trim());
+    const goals = this.deps.goals;
+    if (goals && hasText) {
+      const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
+      this.background(async () => goals.onInboundMessage(event), "goal event trigger");
+    }
     if (!hasText && !(this.deps.services.multimodal?.configured("stt")
       && (msg.attachments?.some(isAudio) || msg.replyTo?.attachments?.some(isAudio)))) return;
     const me = port.identity(msg.instanceId);
@@ -836,6 +844,11 @@ export class InboundPipeline {
     if (ev.kind === "left") {
       this.background(() => verification.cancelOnLeave(chat, user.id), "verification cleanup");
       return;
+    }
+    const goals = this.deps.goals;
+    if (goals && ev.kind === "joined" && !user.isBot) {
+      const event = { scopeKey: scopeForChat(ev.instanceId, ev.chatId, ev.chatType).key, userId: user.id, name: user.name };
+      this.background(async () => goals.onMemberJoin(event), "goal member trigger");
     }
     if (user.isBot || auth.isOwner(ev.instanceId, user.id)) return;
     // Approved join requests were already verified (by us or by a human admin).

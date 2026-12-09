@@ -59,13 +59,13 @@ describe("schema v3", () => {
     db.run(MIGRATIONS[0]!.sql);
     db.run(MIGRATIONS[1]!.sql);
     db.run("PRAGMA user_version = 2");
-    expect(migrate(db)).toEqual({ from: 2, to: 4 });
+    expect(migrate(db)).toEqual({ from: 2, to: 5 });
     const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'skill_*' ORDER BY name").all().map((r) => r.name);
     expect(tables).toEqual(["skill_drafts", "skill_revisions"]);
     // Re-running the migration body and the migrator changes nothing.
     db.run(MIGRATIONS[2]!.sql);
-    expect(migrate(db)).toEqual({ from: 4, to: 4 });
-    expect(currentSchemaVersion(db)).toBe(4);
+    expect(migrate(db)).toEqual({ from: 5, to: 5 });
+    expect(currentSchemaVersion(db)).toBe(5);
     const repos = createRepos(db);
     const rev = repos.skillRevisions.add({ skillId: "x", content: "c", scopes: ["global"], source: "agent" });
     expect(repos.skillRevisions.get(rev.id)).toMatchObject({ skillId: "x", source: "agent", scopes: ["global"], note: "" });
