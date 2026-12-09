@@ -18,15 +18,25 @@
   const initialModel = current?.modelId ?? initialCatalog[0]?.modelId ?? "";
   const inCatalog = initialCatalog.some((m) => m.modelId === initialModel);
 
+  const slotDefaults: Record<SlotName, { temperature: number; maxTokens: number; timeoutSec: number }> = {
+    chat: { temperature: 0.7, maxTokens: 16384, timeoutSec: 120 },
+    guard: { temperature: 0.9, maxTokens: 4096, timeoutSec: 60 },
+    digest: { temperature: 0.3, maxTokens: 16384, timeoutSec: 120 },
+    planner: { temperature: 0.4, maxTokens: 16384, timeoutSec: 120 },
+    stt: { temperature: 0, maxTokens: 4096, timeoutSec: 30 },
+    tts: { temperature: 0, maxTokens: 4096, timeoutSec: 60 },
+    image: { temperature: 0, maxTokens: 4096, timeoutSec: 120 },
+    embedding: { temperature: 0, maxTokens: 4096, timeoutSec: 10 },
+  };
+  const rec = $derived(slotDefaults[slot]);
+  const multimodal = $derived(isMultimodalSlot(slot));
+
   let providerId = $state(initialProvider);
   let choice = $state(inCatalog || !initialModel ? initialModel : CUSTOM);
   let custom = $state(inCatalog ? "" : initialModel);
-  let temperature = $state(current?.temperature ?? (slot === "stt" ? 0 : 0.7));
-  let maxTokens = $state(current?.maxTokens ?? 4096);
-  const defaults = { stt: 30, tts: 60, image: 120, embedding: 10 };
-  const multimodal = $derived(isMultimodalSlot(slot));
-  const defaultTimeout = isMultimodalSlot(slot) ? defaults[slot] : 60;
-  let timeoutSec = $state(current ? Math.min(600, Math.max(1, Math.round(current.timeoutMs / 1000))) : defaultTimeout);
+  let temperature = $state(String(current?.temperature ?? slotDefaults[slot].temperature));
+  let maxTokens = $state(String(current?.maxTokens ?? slotDefaults[slot].maxTokens));
+  let timeoutSec = $state(String(current ? Math.min(600, Math.max(1, Math.round(current.timeoutMs / 1000))) : slotDefaults[slot].timeoutSec));
   let busy = $state(false);
   let error = $state("");
 
@@ -46,9 +56,12 @@
     busy = true;
     error = "";
     try {
+      const parsedTimeout = String(timeoutSec).trim() === "" ? rec.timeoutSec : Number(timeoutSec);
+      const parsedTemp = String(temperature).trim() === "" ? rec.temperature : Number(temperature);
+      const parsedMaxTokens = String(maxTokens).trim() === "" ? rec.maxTokens : Number(maxTokens);
       await api("llm/slots/" + enc(slot), "PUT", {
-        providerId, modelId, timeoutMs: Math.round(Number(timeoutSec) * 1000),
-        ...(!multimodal || slot === "stt" ? { temperature: Number(temperature), maxTokens: Math.round(Number(maxTokens)) } : {}),
+        providerId, modelId, timeoutMs: Math.round(parsedTimeout * 1000),
+        ...(!multimodal || slot === "stt" ? { temperature: parsedTemp, maxTokens: Math.round(parsedMaxTokens) } : {}),
       });
       toast(t("slots.switched", { slot: slotLabel(slot), model: modelId }));
       onsaved();
@@ -98,10 +111,10 @@
       <span class="form-section-title">{t("sdrawer.params")}</span>
       <div class="form-grid three">
         {#if !multimodal || slot === "stt"}
-          <Field label={t("sdrawer.temp")} hint={t("sdrawer.tempHint")}><input class="input tnum" type="number" min="0" max="2" step="0.1" bind:value={temperature} required /></Field>
-          <Field label={t("sdrawer.maxTokens")}><input class="input tnum" type="number" min="1" step="1" bind:value={maxTokens} required /></Field>
+          <Field label={t("sdrawer.temp")} hint={t("sdrawer.tempHint")}><input class="input tnum" type="number" min="0" max="2" step="0.1" bind:value={temperature} placeholder={String(rec.temperature)} /></Field>
+          <Field label={t("sdrawer.maxTokens")}><input class="input tnum" type="number" min="1" step="1" bind:value={maxTokens} placeholder={String(rec.maxTokens)} /></Field>
         {/if}
-        <Field label={t("sdrawer.timeout")}><input class="input tnum" type="number" min="1" max="600" step="1" bind:value={timeoutSec} required /></Field>
+        <Field label={t("sdrawer.timeout")}><input class="input tnum" type="number" min="1" max="600" step="1" bind:value={timeoutSec} placeholder={String(rec.timeoutSec)} /></Field>
       </div>
     </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}

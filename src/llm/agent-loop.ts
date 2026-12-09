@@ -41,6 +41,8 @@ export interface AgentLoopResult {
   toolRuns: Array<{ name: string; isError: boolean }>;
   llmCalls: number;
   hitIterationLimit: boolean;
+  /** True when the final model response stopped at `finishReason === "length"` with empty text. */
+  truncatedByLength?: boolean;
   usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
 }
 
@@ -128,6 +130,9 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         continue;
       }
       result.text = response.text;
+      if (!response.text.trim() && response.finishReason === "length") {
+        result.truncatedByLength = true;
+      }
       return result;
     }
 

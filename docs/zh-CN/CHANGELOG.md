@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+### 修复
+
+- **按用途优化默认最大输出 Token，并修复 `finish=length` 误报 `✅ 已处理。`。** 将 `SLOT_DEFAULTS` 中 `chat`、`digest`、`planner` 槽位的默认 `maxTokens` 提升至 `16384`（`chat`/`planner` 默认超时提升至 `120s`），避免推理模型思考链占满 `4096` 导致截断。管理后台 `SlotDrawer` 现按用途在输入框中以占位符显示推荐默认值（温度 / 最大输出 Token / 超时秒数），清空直接保存即自动回落至对应用途推荐值。当模型最终回复因 `finishReason === "length"` 截断且正文为空时，前台不再误发 `✅ 已处理。` 或静默不回，而是明确提示被 Token 上限截断。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：无变更。
+
 ## [v0.5.4] - 2026-12-09
 
 ### 新增

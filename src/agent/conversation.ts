@@ -523,6 +523,10 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     log: deps.log,
   });
   let reply = result.text.trim();
-  if (!reply && result.toolRuns.length > 0) reply = result.toolRuns.some((r) => r.isError) ? "⚠️ 部分操作未成功。" : "✅ 已处理。";
+  if (!reply && result.truncatedByLength) {
+    reply = "⚠️ 模型输出达到最大 Token 上限（finish=length），思考或生成过程被截断，未能输出完整回复。请在管理后台 → 模型 中调大该槽位的最大输出 Token（推理模型建议 ≥ 16384）。";
+  } else if (!reply && result.toolRuns.length > 0) {
+    reply = result.toolRuns.some((r) => r.isError) ? "⚠️ 部分操作未成功。" : "✅ 已处理。";
+  }
   return { reply, result };
 }
