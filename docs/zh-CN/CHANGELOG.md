@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.6] - 2026-12-09
+
 ### 修复
 
 - **模型冷却立即解除与备用链路文案修正。** 探针通过（`sys_provider_test`、`POST /api/providers/:id/test`）或重新分配槽位（`sys_slot_assign`、`PUT /api/slots/:slot`）后自动清除该供应商的冷却记录，主模型恢复后不再白等 10 分钟。新增 `POST /api/llm/cooldowns/clear` 接口、**模型 → 备用链路** 卡片的 **解除冷却** 按钮、`sys_fallback_manage(action="clear_cooldown")`，以及 `sys_runtime_config(clearCooldown=true)`（主人在私聊和群聊均可一句话解除冷却切回主模型）。同时将备用链路卡片易误解的「当前使用」文案修正为「当前备用」。
@@ -13,7 +15,12 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.5.5
++TGSEEK_VERSION=v0.5.6
+```
 
 ## [v0.5.5] - 2026-12-09
 
