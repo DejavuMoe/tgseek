@@ -33,7 +33,7 @@ import { KeyfileError, SecretsVault } from "./secrets";
 import { SandboxRunner } from "./sandbox/runner";
 import { RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
-import { createToolExecutor } from "./tools";
+import { createSkillTools, createToolExecutor, registerSkillActions } from "./tools";
 import { createSandboxTools } from "./tools/sandbox";
 import { createSecretManageTool } from "./tools/secrets";
 import type { ToolServices } from "./tools/types";
@@ -150,7 +150,9 @@ async function main(): Promise<void> {
     dataDir: config.dataDir,
     log: log.child({ mod: "mcp" }),
   });
-  const skills = new SkillManager({ repo: repos.skills, dataDir: config.dataDir, http, log: log.child({ mod: "skills" }) });
+  const skills = new SkillManager({
+    repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts, dataDir: config.dataDir, http, log: log.child({ mod: "skills" }),
+  });
   const adopted = skills.syncFromDisk();
   if (adopted.imported.length) log.info("skill files adopted from the data directory (disabled)", { skills: adopted.imported });
   executor.register(skills.tool());
@@ -193,6 +195,9 @@ async function main(): Promise<void> {
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
+  // Owner-only self-authoring of skills; `learningMode` decides between applying at once and drafts.
+  for (const tool of createSkillTools({ skills, learningMode: () => settings.values.learningMode, actions })) executor.register(tool);
+  registerSkillActions(actions, skills, port, log.child({ mod: "skills" }));
   const playbookRunnerDeps: PlaybookRunnerDeps = {
     registry: playbooks,
     taskStates: repos.taskStates,
