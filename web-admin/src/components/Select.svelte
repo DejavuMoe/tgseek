@@ -96,10 +96,20 @@
     onchange?.(option.value);
   }
 
+  /** Typed characters within a short pause form one search string ("ope" finds "openai"). */
+  let typed = "";
+  let typedAt = 0;
+
   function jumpTo(letter: string) {
-    const wanted = letter.toLowerCase();
+    const now = Date.now();
+    typed = now - typedAt > 700 ? letter.toLowerCase() : typed + letter.toLowerCase();
+    typedAt = now;
+    // A repeated single letter cycles through matches; a longer string searches from the current option.
+    const cycling = typed.length > 1 && [...typed].every((char) => char === typed[0]);
+    const wanted = cycling ? typed[0]! : typed;
     const order = [...options.keys()];
-    const rotated = [...order.slice(active + 1), ...order.slice(0, active + 1)];
+    const from = Math.max(wanted.length > 1 ? active : active + 1, 0);
+    const rotated = [...order.slice(from), ...order.slice(0, from)];
     const hit = rotated.find((index) => !options[index]!.disabled && options[index]!.label.toLowerCase().startsWith(wanted));
     if (hit !== undefined) active = hit;
   }
@@ -154,7 +164,7 @@
     role="combobox"
     aria-haspopup="listbox"
     aria-expanded={open}
-    aria-controls={id}
+    aria-controls={open ? id : undefined}
     aria-label={label || undefined}
     aria-activedescendant={open && active >= 0 ? id + "-" + active : undefined}
     {disabled}

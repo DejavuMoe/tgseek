@@ -7,11 +7,11 @@
   import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
   import { api, enc, errorText } from "../lib/api";
-  import { compact, ms, relative } from "../lib/format";
+  import { compact, datetimeFull, list, ms, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Overview, Preset, Protocol, Provider, ProviderModel, ProxyRouting, Slot, SlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import { isMultimodalSlot, MULTIMODAL_SLOT_ORDER, proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
+  import { isMultimodalSlot, MULTIMODAL_SLOT_ORDER, protocolLabel, proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -24,9 +24,18 @@
   let goUrls = $state<Record<Protocol, string>>({} as Record<Protocol, string>);
   let routing = $state<ProxyRouting | null>(null);
   let overview = $state<Overview | null>(null);
+  /** Set by the first successful load: until then a failure shows an error with a retry, not empty tables. */
   let loaded = $state(false);
   let error = $state("");
+  /** The fallback card and the usage table come from the overview; they say so when it failed. */
+  let overviewError = $state("");
+  let refreshing = $state(false);
+  let loadedAt = $state(0);
   let now = $state(Date.now());
+  /** Provider whose enable switch is being saved. */
+  let toggling = $state("");
+  /** Only the answer to the newest refresh is applied (a drawer's save can overlap the button). */
+  let seq = 0;
 
   type ProbeStep = { name: string; ok: boolean; latencyMs: number; detail?: string };
   type TestState = { busy: boolean; ok?: boolean; latency?: number; steps?: ProbeStep[]; detail?: string };
@@ -37,27 +46,33 @@
   let modelEdit = $state<{ provider: Provider; model: ProviderModel | null } | null>(null);
   let picker = $state<Provider | null>(null);
   let fallbackEdit = $state(false);
-  let polling = $state(false);
 
   async function load() {
+    const mine = ++seq;
+    refreshing = true;
     try {
-      const [p, pre, s, o] = await Promise.all([
+      const [p, pre, s, o] = await Promise.allSettled([
         api<{ providers: Provider[]; slots: Slot[] }>("providers"),
         presets.length ? Promise.resolve(null) : api<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets"),
-        api<{ settings: { proxyRouting: ProxyRouting } }>("settings").catch(() => null),
-        api<Overview>("overview").catch(() => null),
+        api<{ settings: { proxyRouting: ProxyRouting } }>("settings"),
+        api<Overview>("overview"),
       ]);
-      providers = p.providers;
-      slots = p.slots;
-      if (pre) { presets = pre.presets; goUrls = pre.opencodeGoBaseUrls; }
-      routing = s?.settings.proxyRouting ?? null;
-      overview = o;
-      now = Date.now();
+      if (mine !== seq) return;
+      if (p.status === "rejected") {
+        error = errorText(p.reason);
+        return;
+      }
+      providers = p.value.providers;
+      slots = p.value.slots;
+      // Without presets the provider drawer still offers a custom provider; without settings it hides the route.
+      if (pre.status === "fulfilled" && pre.value) { presets = pre.value.presets; goUrls = pre.value.opencodeGoBaseUrls; }
+      if (s.status === "fulfilled") routing = s.value.settings.proxyRouting;
+      if (o.status === "fulfilled") { overview = o.value; overviewError = ""; } else overviewError = errorText(o.reason);
       error = "";
-    } catch (err) {
-      error = errorText(err);
-    } finally {
       loaded = true;
+      loadedAt = now = Date.now();
+    } finally {
+      if (mine === seq) refreshing = false;
     }
   }
   void load();
@@ -65,8 +80,43 @@
   const slotRows = $derived([...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
   const byModel = $derived([...(overview?.usage7d.byModel ?? [])].sort((a, b) => b.calls - a.calls).slice(0, 8));
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
+  const hasCooling = $derived(cooling.length > 0);
+  const probing = $derived(Boolean(overview?.fallback?.refreshing));
   const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : name);
   const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
+  /** Slots whose model comes from this provider: disabling or deleting it breaks them. */
+  const slotsUsing = (providerId: string) => slots.filter((slot) => slot.providerId === providerId).map((slot) => slotLabel(slot.slot));
+  const providerOff = (providerId: string) => providers.find((p) => p.id === providerId)?.enabled === false;
+
+  // Cooldowns end on their own: keep the list current while one is shown.
+  $effect(() => {
+    if (!hasCooling) return;
+    const timer = setInterval(() => (now = Date.now()), 5_000);
+    return () => clearInterval(timer);
+  });
+
+  // Discovery probes the candidates one by one in the background (it can take minutes): poll the overview
+  // while it runs, whoever started it (the button, or switching to auto-discovery in the drawer).
+  $effect(() => {
+    if (!probing) return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const timer = setInterval(async () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const next = await api<Overview>("overview", "GET", undefined, controller.signal);
+        overview = next;
+        overviewError = "";
+        if (!next.fallback?.refreshing) toast(t("fb.refreshDone"));
+      } catch {
+        // The next tick tries again; leaving the page aborts the request.
+      } finally {
+        inFlight = false;
+      }
+    }, 3000);
+    return () => { clearInterval(timer); controller.abort(); };
+  });
 
   /** Two-step probe: basic inference, then tool calling. */
   async function runTest(key: string, providerId: string, modelId: string, slot?: SlotName) {
@@ -86,17 +136,28 @@
   }
 
   async function toggleProvider(provider: Provider, enabled: boolean) {
+    if (toggling) return;
+    // Slots that use a disabled provider fail on every call: say which ones before switching it off.
+    const users = enabled ? [] : slotsUsing(provider.id);
+    if (users.length && !(await confirmAction({ title: t("providers.disableTitle", { id: provider.id }), body: t("providers.disableBody", { slots: list(users) }), confirmLabel: t("providers.disableConfirm"), danger: true }))) return;
+    toggling = provider.id;
     try {
       await api("providers", "POST", { id: provider.id, protocol: provider.protocol, baseUrl: provider.baseUrl, enabled });
       provider.enabled = enabled;
       toast(t(enabled ? "providers.enabledToast" : "providers.disabledToast", { id: provider.id }));
     } catch (err) {
       toast(errorText(err), "danger");
+    } finally {
+      toggling = "";
     }
   }
 
   async function deleteProvider(provider: Provider) {
-    if (!(await confirmAction({ title: t("providers.deleteTitle", { id: provider.id }), body: t("providers.deleteBody", { n: provider.models.length }), confirmLabel: t("providers.deleteConfirm"), danger: true }))) return;
+    // The service refuses to delete a provider a slot still uses; say so before asking to confirm.
+    const users = slotsUsing(provider.id);
+    if (users.length) { toast(t("providers.inUse", { id: provider.id, slots: list(users) }), "danger"); return; }
+    const body = provider.models.length ? t("providers.deleteBody", { n: provider.models.length }) : t("providers.deleteBodyEmpty");
+    if (!(await confirmAction({ title: t("providers.deleteTitle", { id: provider.id }), body, confirmLabel: t("providers.deleteConfirm"), danger: true }))) return;
     try {
       await api("providers/" + enc(provider.id), "DELETE");
       toast(t("providers.deleted", { id: provider.id }));
@@ -117,23 +178,13 @@
     }
   }
 
-  /** Discovery probes models one by one, so the request returns at once and the console polls until it finishes. */
+  /** Discovery probes models one by one: the request returns at once and the effect above polls until it ends. */
   async function refreshFallback() {
     try {
-      await api("llm/fallback/refresh", "POST", {});
-      toast(t("fb.refreshStarted"));
-      if (polling) return;
-      polling = true;
-      for (let i = 0; i < 40; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-        const o = await api<Overview>("overview").catch(() => null);
-        if (o) overview = o;
-        if (o && !o.fallback?.refreshing) break;
-      }
-      polling = false;
-      void load();
+      const { fallback } = await api<{ fallback: NonNullable<Overview["fallback"]> }>("llm/fallback/refresh", "POST", {});
+      if (overview) overview.fallback = fallback;
+      toast(t("fb.refreshStarted"), "info");
     } catch (err) {
-      polling = false;
       toast(errorText(err), "danger");
     }
   }
@@ -169,15 +220,29 @@
 
 <PageHeader title={t("models.title")} description={t("models.desc")}>
   {#snippet actions()}
+    <button class="btn icon" type="button" onclick={load} disabled={refreshing} title={loadedAt ? t("common.updatedAt", { when: datetimeFull(loadedAt) }) : t("common.refresh")} aria-label={t("common.refresh")}>
+      <span class:spin={refreshing}><Icon name="refresh" size={15} /></span>
+    </button>
     <button class="btn primary" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />{t("models.addProvider")}</button>
   {/snippet}
 </PageHeader>
 
-{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{#snippet retry(tone: "warn" | "danger", text: string)}
+  <Notice {tone}>
+    <div class="notice-row">
+      <span class="grow">{text}</span>
+      <button class="btn sm" type="button" onclick={load} disabled={refreshing}>{t("common.retry")}</button>
+    </div>
+  </Notice>
+{/snippet}
 
-{#if !loaded}
+{#if error && !loaded}
+  {@render retry("danger", t("common.loadFailedWith", { error }))}
+{:else if !loaded}
   <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
 {:else}
+  {#if error}{@render retry("warn", t("common.loadFailedWith", { error }))}{/if}
+
   <Section title={t("slots.title")} description={t("slots.desc")}>
     <div class="card table-scroll">
       <table class="table">
@@ -192,7 +257,11 @@
                 <td class="cell-primary">
                   <div class="cell">
                     <span class="model-name"><span class="provider">{s.providerId}</span><span class="cell-title">{s.modelId}</span></span>
-                    <span class="cell-sub"><span class="mono">{s.effectiveProtocol || "—"}</span>{#if !multimodal}{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}{/if}</span>
+                    <span class="cell-sub">
+                      <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol) : "—"}</span>
+                      {#if !multimodal}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
+                    </span>
+                    {#if providerOff(s.providerId)}<span><Badge tone="warn" dot>{t("slots.providerOff")}</Badge></span>{/if}
                     {@render testError("slot:" + row.name)}
                   </div>
                 </td>
@@ -209,13 +278,18 @@
                 <td class="cell-actions">
                   <div class="row-actions">
                     {@render testResult("slot:" + row.name)}
-                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
+                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} aria-label={t("probe.testNamed", { name: slotLabel(row.name) })} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
                     <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => (slotEdit = row.name)}>{t("slots.change")}</button>
                   </div>
                 </td>
               {:else}
-                <td colspan="2"><span class="fg-3">{t("slots.unassigned")}</span></td>
-                <td class="cell-actions"><div class="row-actions"><button class="btn sm" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.assign")}</button></div></td>
+                <td colspan="2">
+                  <div class="cell">
+                    <span class="fg-3">{t("slots.unassigned")}</span>
+                    {#if row.name === "chat"}<span><Badge tone="warn" dot>{t("slots.chatRequired")}</Badge></span>{/if}
+                  </div>
+                </td>
+                <td class="cell-actions"><div class="row-actions"><button class="btn ghost" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.assign")}</button></div></td>
               {/if}
             </tr>
           {/each}
@@ -224,46 +298,62 @@
     </div>
   </Section>
 
+  {#if overviewError}{@render retry("warn", t("fb.overviewFailed", { error: overviewError }))}{/if}
+
   <div class="two-col">
     <Section title={t("fb.title")} description={t("fb.desc")}>
       {#snippet actions()}
         {#if cooling.length > 0}<button class="btn sm" type="button" onclick={clearCooldowns}>{t("fb.clearCooldown")}</button>{/if}
-        {#if overview?.fallback?.mode === "auto"}<button class="btn sm" type="button" disabled={overview.fallback.refreshing || polling} onclick={refreshFallback}><Icon name="refresh" size={13} />{t("fb.refresh")}</button>{/if}
-        <button class="btn sm" type="button" onclick={() => (fallbackEdit = true)}>{t("fb.configure")}</button>
+        {#if overview?.fallback?.mode === "auto"}
+          <button class="btn sm" type="button" disabled={probing} onclick={refreshFallback}>
+            <span class:spin={probing}><Icon name={probing ? "loader" : "refresh"} size={13} /></span>{probing ? t("fb.probing") : t("fb.refresh")}
+          </button>
+        {/if}
+        <!-- The drawer starts from the current setting: without the overview it would show defaults as if they were saved. -->
+        <button class="btn sm" type="button" disabled={!overview} onclick={() => (fallbackEdit = true)}>{t("fb.configure")}</button>
       {/snippet}
       <div class="card">
-        <dl class="kv">
-          <dt>{t("fb.mode")}</dt>
-          <dd>{#if overview?.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
-          <dt>{t("fb.current")}</dt>
-          <dd>{#if overview?.fallback?.modelId}<span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span class="break-anywhere">{overview.fallback.modelId}</span></span>{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
-          <dt>{t("fb.backups")}</dt>
-          <dd>{#each overview?.fallback?.backups ?? [] as backup (backup.providerId + backup.modelId)}<Badge mono outline title={backup.providerId + "/" + backup.modelId}>{backup.providerId}/{backup.modelId}</Badge>{:else}<span class="fg-3">—</span>{/each}</dd>
-          <dt>{t("fb.cooldowns")}</dt>
-          <dd>{#each cooling as item (item.target)}<Badge tone="warn" title={t("fb.cooldownLeft", { when: relative(item.until, now) })}>{item.target}</Badge>{:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}</dd>
-        </dl>
-        {#if overview?.fallback?.checkedAt}<div class="card-footer fg-3">{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
+        {#if overview}
+          <dl class="kv">
+            <dt>{t("fb.mode")}</dt>
+            <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
+            <dt>{t("fb.current")}</dt>
+            <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span class="break-anywhere">{overview.fallback.modelId}</span></span>{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
+            <dt>{t("fb.backups")}</dt>
+            <dd>{#each overview.fallback?.backups ?? [] as backup (backup.providerId + "/" + backup.modelId)}<Badge mono outline title={backup.providerId + "/" + backup.modelId}>{backup.providerId}/{backup.modelId}</Badge>{:else}<span class="fg-3">{t("fb.none")}</span>{/each}</dd>
+            <dt>{t("fb.cooldowns")}</dt>
+            <dd>{#each cooling as item (item.target)}<Badge tone="warn" title={datetimeFull(item.until)}><span class="mono">{item.target}</span>{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge>{:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}</dd>
+          </dl>
+          {#if overview.fallback?.checkedAt}<div class="card-footer fg-3" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
+        {:else}
+          <Empty icon="alert" title={t("common.loadFailed")} />
+        {/if}
       </div>
     </Section>
 
     <Section title={t("usage.title")} description={t("usage.desc")}>
       <div class="card table-scroll">
-        <table class="table">
-          <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")}/{t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
-          <tbody>
-            {#each byModel as row (row.providerId + "/" + row.modelId)}
-              <tr>
-                <td><span class="model-name"><span class="provider">{row.providerId}</span><span class="cell-title">{row.modelId}</span></span></td>
-                <td class="num">{compact(row.calls)}</td>
-                <td class="num" class:danger-fg={row.failures > 0}>{row.failures || "—"}</td>
-                <td class="num">{compact(row.inputTokens)} / {compact(row.outputTokens)}</td>
-                <td class="num">{ms(row.calls ? row.latencyMs / row.calls : 0)}</td>
-              </tr>
-            {:else}
-              <tr><td class="empty-cell" colspan="5"><Empty icon="chart" title={t("usage.empty")} /></td></tr>
-            {/each}
-          </tbody>
-        </table>
+        {#if overview}
+          <table class="table">
+            <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")} / {t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
+            <tbody>
+              {#each byModel as row (row.providerId + "/" + row.modelId)}
+                <tr>
+                  <td><span class="model-name"><span class="provider">{row.providerId}</span><span class="cell-title">{row.modelId}</span></span></td>
+                  <td class="num">{compact(row.calls)}</td>
+                  <td class="num" class:danger-fg={row.failures > 0}>{row.failures ? compact(row.failures) : "—"}</td>
+                  <td class="num">{compact(row.inputTokens)} / {compact(row.outputTokens)}</td>
+                  <!-- The service already averages the latency per model. -->
+                  <td class="num">{ms(row.latencyMs)}</td>
+                </tr>
+              {:else}
+                <tr><td class="empty-cell" colspan="5"><Empty icon="chart" title={t("usage.empty")} /></td></tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <Empty icon="alert" title={t("common.loadFailed")} />
+        {/if}
       </div>
     </Section>
   </div>
@@ -276,9 +366,9 @@
             <span class="cell-title">
               <span class="dot {provider.enabled ? 'ok' : 'off'}"></span>
               <span class="card-title break-anywhere">{provider.id}</span>
-              <Badge mono>{provider.protocol}</Badge>
+              <Badge title={provider.protocol}>{protocolLabel(provider.protocol)}</Badge>
               {#if !provider.enabled}<Badge>{t("common.disabled")}</Badge>{/if}
-              <Badge outline>{t("providers.network", { mode: proxyModeLabel(routeOf(provider)) })}</Badge>
+              {#if routing}<Badge outline>{t("providers.network", { mode: proxyModeLabel(routeOf(provider)) })}</Badge>{/if}
             </span>
             <span class="cell-sub">
               <span class="mono truncate" title={provider.baseUrl}>{provider.baseUrl}</span>
@@ -287,9 +377,9 @@
             </span>
           </div>
           <div class="row-actions">
-            <Switch checked={provider.enabled} label={t("providers.enableLabel", { id: provider.id })} onchange={(v) => toggleProvider(provider, v)} />
-            <button class="btn ghost" type="button" onclick={() => (providerEdit = { provider })}>{t("common.edit")}</button>
-            <button class="btn ghost danger-fg" type="button" onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
+            <Switch checked={provider.enabled} disabled={toggling === provider.id} label={t("providers.enableLabel", { id: provider.id })} onchange={(v) => toggleProvider(provider, v)} />
+            <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: provider.id })} onclick={() => (providerEdit = { provider })}>{t("common.edit")}</button>
+            <button class="btn ghost danger-fg" type="button" aria-label={t("common.deleteNamed", { name: provider.id })} onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
           </div>
         </div>
         <div class="card-band">
@@ -308,14 +398,19 @@
                   {@const key = "m:" + provider.id + "/" + model.modelId}
                   <tr>
                     <td class="cell-primary"><div class="cell"><span class="cell-title break-anywhere">{model.modelId}</span>{#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}{@render testError(key)}</div></td>
-                    <td class="cell-nowrap"><span class="mono fg-2">{model.effectiveProtocol}</span>{#if model.protocol}<span class="fg-3">{t("catalog.override")}</span>{/if}</td>
+                    <td class="cell-nowrap">
+                      <div class="cell">
+                        <span class="fg-2" title={model.effectiveProtocol}>{protocolLabel(model.effectiveProtocol)}</span>
+                        {#if model.protocol}<span class="cell-sub">{t("catalog.override")}</span>{/if}
+                      </div>
+                    </td>
                     <td class="cell-nowrap fg-2">{model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</td>
                     <td class="cell-actions">
                       <div class="row-actions">
                         {@render testResult(key)}
-                        <button class="btn ghost" type="button" disabled={tests[key]?.busy} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
-                        <button class="btn ghost" type="button" onclick={() => (modelEdit = { provider, model })}>{t("common.edit")}</button>
-                        <button class="btn ghost danger-fg" type="button" onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
+                        <button class="btn ghost" type="button" disabled={tests[key]?.busy} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
+                        <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: model.modelId })} onclick={() => (modelEdit = { provider, model })}>{t("common.edit")}</button>
+                        <button class="btn ghost danger-fg" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
                       </div>
                     </td>
                   </tr>
@@ -347,7 +442,7 @@
   })} />
 {/if}
 {#if providerEdit}
-  <ProviderDrawer provider={providerEdit.provider} {presets} {routing} onclose={() => (providerEdit = null)} onsaved={closeAndReload(() => (providerEdit = null))} />
+  <ProviderDrawer provider={providerEdit.provider} existing={providers.map((p) => p.id)} {presets} {routing} onclose={() => (providerEdit = null)} onsaved={closeAndReload(() => (providerEdit = null))} />
 {/if}
 {#if modelEdit}
   <ModelDrawer provider={modelEdit.provider} model={modelEdit.model} {goUrls} onclose={() => (modelEdit = null)} onsaved={closeAndReload(() => (modelEdit = null))} />

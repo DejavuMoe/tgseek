@@ -22,13 +22,15 @@
   <Badge mono>{preview.id}</Badge>
   <Badge tone="accent">{actionLabel(preview.action)}</Badge>
   <Badge mono outline>{preview.installedVersion && preview.installedVersion !== preview.version ? "v" + preview.installedVersion + " → " : ""}v{preview.version}</Badge>
-  <Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label} <span class="mono">{preview.risk}</span></Badge>
+  <Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>
 </div>
 
 {#if !preview.compatible}
   <Notice tone="danger">{t("review.needsCore", { v: preview.minCoreVersion })}</Notice>
+{:else if preview.action === "current"}
+  <Notice>{t("review.current")}</Notice>
 {:else if preview.diff.riskEscalated}
-  <Notice tone="warn">{t("review.riskUp", { from: preview.diff.risk.from ?? "—", to: preview.diff.risk.to })}</Notice>
+  <Notice tone="warn">{t("review.riskUp", { from: preview.diff.risk.from ? riskMeta(preview.diff.risk.from).label : "—", to: riskMeta(preview.diff.risk.to).label })}</Notice>
 {:else if preview.action === "downgrade"}
   <Notice tone="warn">{t("review.downgrade")}</Notice>
 {:else if preview.action === "reinstall"}
@@ -67,7 +69,7 @@
 {#if preview.sha256}
   <Field label={t("review.sha")} group hint={t("review.shaHint")}>
     <div class="hash-box">
-      <span class="hash-full" aria-label={"SHA-256 " + preview.sha256}>
+      <span class="hash-full" role="img" aria-label={"SHA-256 " + preview.sha256}>
         {#each hashGroups(preview.sha256) as group, index (index)}<span>{group}</span>{/each}
       </span>
       <CopyButton value={preview.sha256} text size="sm" />

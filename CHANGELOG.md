@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Unsaved edits are never dropped silently in the Web Admin.** Drawers and inline editors (persona, knowledge base, rolling summaries, System settings, account) ask before `Escape`, the backdrop, the close button, another section or tab, sign-out or closing the page discards an edit; a drawer cannot be dismissed while it saves. Focus moves into a drawer or dialog, stays there on `Tab` and returns to the control that opened it; a destructive confirmation starts on **Cancel**.
+- **Form errors where they happen.** A wrong value shows its message under the field (ids already taken or reserved, addresses, header names, `.md` paths, number ranges); plugin settings check whole numbers and limits instead of truncating, and invalid JSON can no longer be saved. Service errors appear in the interface language (wrong password or code, too many attempts, weak password, invalid field).
+- **Edits send only what changed.** System settings save each form separately and send only changed fields, so a value changed in chat meanwhile is not overwritten; a goal edit no longer writes back redacted text.
+- **Clearer status everywhere.** Enum values (risk tiers, protocols, log levels, secret kinds, job kinds) show as names; cron schedules read as text with the expression and the server time zone beside them; goal cadences say "every day"; delete buttons are red again; English texts use singular and plural forms. A failed load shows the error with **Retry** instead of an empty list.
+- **Feedback and accessibility.** At most four toasts, repeated messages shown once, errors announced at once and kept longer, a close button, paused while hovered or focused, at the top on phones. A skip link, visible focus on every control, Windows high-contrast support, and form hints no longer read out as part of a field's name. The sidebar dot turns red while the service is unreachable and recovers on its own. Polling pauses while the tab is hidden.
+- **Live log terminal.** Text in a line can be selected (the time opens the details); the paused counter stays right after the buffer rolls over; switching the level never mixes in lines of the old level; an expired session returns to sign-in; the size button shows a maximize / minimize icon.
+- **Owner pairing.** The countdown reads m:ss, stops when the code expires and is not announced every second; manual binding submits with Enter.
+- **Memory, skills and permissions.** Memory lists load more on demand and explain the pin limits (5 per chat, 10 global); adding an existing user to the permission matrix is refused instead of resetting their capabilities; the purge drawer counts jobs as the service does; skills say that the enabled scopes override the `scopes` frontmatter.
+- **MCP and plugins.** A new MCP server is created before a secret is released to it, so a clashing id can never hand the secret to another server; the `code` capability can be granted; stdio servers no longer show credential and proxy settings that do not apply. Installed plugins show available upgrades; install, upgrade and downgrade messages say which one happened.
+
+### Fixed
+
+- Saving a model provider whose address contains its API key (masked as `…` in the console) no longer overwrites the stored address with the masked one.
+- Models showed the average latency divided twice; the dashboard repeated a chart key across a daylight-saving change and counted disabled providers as configured.
+- A masked proxy password (`***`) could be saved as the real password; the proxy status right after a save could show the previous endpoint.
+- Channel start and stop followed the running state instead of the enabled flag, and start errors were not reported.
+- Phone and tablet layouts: master/detail panes scroll with the page instead of inside a short box, recovery codes use one column, row actions wrap, and the sidebar's current-page marker is no longer clipped.
+
+### API
+
+- `GET /api/summaries?scope=<scopeKey>` lists the threads of one conversation.
+- `GET /api/jobs` also returns `timeZone`, the zone cron schedules run in.
+- Running a job whose template is unavailable answers `409` with `code: "TEMPLATE_UNAVAILABLE"`.
+- A rejected request body answers `400` with `code: "INVALID_INPUT"` and `field` (the first problem's path); an unexpected failure answers `500` with `code: "INTERNAL"`.
+- `GET /api/proxy/status` waits until a proxy change that is still being applied has finished.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.5.8] - 2026-12-09
 
 ### Changed

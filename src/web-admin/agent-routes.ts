@@ -32,7 +32,7 @@ export interface AgentApiDeps {
   skills?: SkillManager;
   mcp?: McpManager;
   playground?: Pick<Playground, "run">;
-  proxyRouter?: Pick<ProxyRouter, "status">;
+  proxyRouter?: Pick<ProxyRouter, "status"> & Partial<Pick<ProxyRouter, "settled">>;
   kb?: KnowledgeBase;
   background?: BackgroundTaskManager;
   /** Persistent goals (heartbeat, follow-ups, event triggers). */
@@ -41,8 +41,13 @@ export interface AgentApiDeps {
   reflection?: Pick<ReflectionService, "run" | "recentTraces">;
 }
 
+/** Dotted path of the first invalid input field, so the console can name it. */
+function issueField(error: z.ZodError): string {
+  return error.issues[0]?.path.map(String).join(".") ?? "";
+}
+
 class RouteError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) {
+  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) {
     super(message);
   }
 }
@@ -59,7 +64,7 @@ function need<T>(value: T | undefined): T {
 
 function validate<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new RouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT");
+  if (!parsed.success) throw new RouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", issueField(parsed.error));
   return parsed.data;
 }
 
@@ -89,14 +94,14 @@ export async function handleAgentApi(req: Request, url: URL, deps: AgentApiDeps)
   try {
     return await dispatch(req, url, deps);
   } catch (err) {
-    if (err instanceof RouteError) return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
+    if (err instanceof RouteError) return json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
     if (err instanceof KnowledgeBaseError) return json({ error: err.message, code: err.code }, { status: err.status });
     if (err instanceof ChannelManagerError || err instanceof SkillError || err instanceof PlaygroundError) {
       return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
     }
     if (err instanceof McpManagerError || err instanceof GoalError) return json({ error: err.message }, { status: err.status });
     if (err instanceof LlmError) return json({ error: redact(err.message).slice(0, 300), code: "LLM_ERROR" }, { status: 502 });
-    if (err instanceof z.ZodError) return json({ error: "请检查填写的内容和格式。" }, { status: 400 });
+    if (err instanceof z.ZodError) return json({ error: "请检查填写的内容和格式。", code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
     throw err;
   }
 }
@@ -134,7 +139,12 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       }
       return null;
     case "proxy":
-      if (rest.length === 1 && rest[0] === "status" && method === "GET") return json({ proxy: need(deps.proxyRouter).status() });
+      if (rest.length === 1 && rest[0] === "status" && method === "GET") {
+        // A proxy saved a moment ago is still being applied: answer with the result, not the previous endpoint.
+        const router = need(deps.proxyRouter);
+        await router.settled?.();
+        return json({ proxy: router.status() });
+      }
       return null;
     default: return null;
   }

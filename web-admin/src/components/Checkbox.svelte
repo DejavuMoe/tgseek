@@ -30,8 +30,9 @@
 
   function toggle() {
     if (disabled) return;
-    checked = !checked;
-    onchange?.(checked);
+    // Controlled (`checked` + `onchange`): the parent owns the value, so a refused change leaves the box as it was.
+    if (onchange) onchange(!checked);
+    else checked = !checked;
   }
 </script>
 

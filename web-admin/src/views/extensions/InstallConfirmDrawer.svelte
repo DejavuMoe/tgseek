@@ -1,10 +1,12 @@
 <script lang="ts">
   import Checkbox from "../../components/Checkbox.svelte";
   import Drawer from "../../components/Drawer.svelte";
+  import Icon from "../../components/Icon.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
   import type { MarketplaceItem, PluginPreview, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
+  import { installedToast } from "./meta";
   import PermissionReview from "./PermissionReview.svelte";
 
   let { item, sourceName, onclose, oninstalled }: {
@@ -18,13 +20,23 @@
   let busy = $state(false);
   let error = $state("");
 
+  let reviewing = $state(false);
+
   // The review comes from the server: it compares the entry with what is installed right now.
   // A skill has no bundle or permissions to preview: it never reaches the plugin preview.
-  if (!isSkill) {
-    api<{ preview: PluginPreview }>("marketplace/preview", "POST", { sourceId: item.sourceId, itemId: item.id })
-      .then((result) => { preview = result.preview; })
-      .catch((err) => { error = errorText(err); });
+  async function loadPreview() {
+    if (isSkill) return;
+    error = "";
+    reviewing = true;
+    try {
+      preview = (await api<{ preview: PluginPreview }>("marketplace/preview", "POST", { sourceId: item.sourceId, itemId: item.id })).preview;
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      reviewing = false;
+    }
   }
+  void loadPreview();
 
   const ready = $derived(isSkill ? item.compatible : Boolean(preview && preview.compatible && preview.action !== "current" && (!preview.requiresApproval || approved)));
 
@@ -37,8 +49,7 @@
         sourceId: item.sourceId, itemId: item.id,
         ...(preview?.requiresApproval ? { approved: true, permissionsHash: preview.permissionsHash } : {}),
       });
-      const v = plugin.version ?? item.version;
-      toast(upgrade ? t("install.doneUpgrade", { name: item.name, v }) : t("install.doneInstall", { name: item.name, v }));
+      toast(installedToast(preview?.action ?? (upgrade ? "upgrade" : "install"), item.name, plugin.version ?? item.version));
       oninstalled(plugin);
     } catch (err) {
       error = errorText(err);
@@ -49,7 +60,7 @@
 </script>
 
 <Drawer title={upgrade ? t("install.titleUpgrade", { name: item.name }) : t("install.titleInstall", { name: item.name })}
-  subtitle={t("install.sub", { version: upgrade ? "v" + item.installedVersion + " → v" + item.version : "v" + item.version, source: sourceName }) + (item.author ? t("install.subAuthor", { author: item.author }) : "")} {onclose}>
+  subtitle={t("install.sub", { version: upgrade ? "v" + item.installedVersion + " → v" + item.version : "v" + item.version, source: sourceName }) + (item.author ? t("install.subAuthor", { author: item.author }) : "")} {busy} {onclose}>
   <div class="form">
     {#if item.description}<p class="fg-2">{item.description}</p>{/if}
     {#if item.kind === "skill"}
@@ -63,15 +74,19 @@
       {#if preview.requiresApproval && preview.compatible}
         <Checkbox bind:checked={approved} label={t("review.approve")} description={upgrade ? t("review.approveUpgrade") : t("review.approveNew")} />
       {/if}
-    {:else if !error}
+    {:else if reviewing}
       <div class="skeleton"><span></span><span></span><span></span></div>
     {/if}
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </div>
   {#snippet footer()}
-    <button class="btn" type="button" onclick={onclose}>{t("common.cancel")}</button>
-    <button class="btn primary" type="button" disabled={busy || !ready} onclick={install}>
-      {busy ? (upgrade ? t("install.upgrading") : t("install.installing")) : upgrade ? t("install.upgradeTo", { v: item.version }) : t("install.confirm")}
-    </button>
+    <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
+    {#if !isSkill && !preview && !reviewing}
+      <button class="btn primary" type="button" onclick={() => void loadPreview()}><Icon name="refresh" size={14} />{t("common.retry")}</button>
+    {:else}
+      <button class="btn primary" type="button" disabled={busy || !ready} onclick={install}>
+        {busy ? (upgrade ? t("install.upgrading") : t("install.installing")) : upgrade ? t("install.upgradeTo", { v: item.version }) : t("install.confirm")}
+      </button>
+    {/if}
   {/snippet}
 </Drawer>

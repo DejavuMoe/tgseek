@@ -71,6 +71,11 @@
   const need = $derived(allowed.map((id) => needs.get(id)).find(Boolean));
   const kindOptions = $derived(SECRET_KIND_IDS.map((id) => ({ value: id as string, label: secretKindLabel(id) })));
 
+  /** The form as one comparable value; the drawer asks before closing when it differs from the opening state. */
+  const formState = () => JSON.stringify({ name, kindChoice, customKind, value, description, headerHint, allowed: [...allowed].sort() });
+  const opened = formState();
+  const dirty = $derived(formState() !== opened);
+
   function setKind(next: string) {
     if (isListedKind(next)) { kindChoice = next; return; }
     kindChoice = "custom";
@@ -124,12 +129,20 @@
 <Drawer
   title={editing ? t("vd.editTitle") : t("vd.createTitle")}
   subtitle={editing ? t("vd.editSub", { name: secret?.name ?? "" }) : t("vd.createSub")}
+  {dirty}
+  {busy}
   {onclose}
 >
+  <!-- data-*-ignore: keeps password managers from filling the console login into the name and value. -->
   <form id="secret-form" class="form" onsubmit={save}>
     <div class="form-grid">
       <Field label={t("vd.name")} hint={t("vd.nameHint")}>
-        <input class="input mono" bind:value={name} readonly={editing} placeholder="github-ro-pat" autocomplete="off" spellcheck="false" required />
+        {#if editing}
+          <input class="input mono" value={name} readonly autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore />
+        {:else}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="input mono" bind:value={name} placeholder="github-ro-pat" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore required autofocus />
+        {/if}
       </Field>
       <Field label={t("vd.kind")} hint={t("vd.kindHint")}>
         <Select label={t("vd.kind")} options={kindOptions} value={kindChoice} onchange={(next) => { kindChoice = next; kindTouched = true; }} />
@@ -143,8 +156,16 @@
 
     {#if kind === "github_pat"}<GithubPatGuide guidance={catalog?.guidance.github_pat ?? null} />{/if}
 
+    <!-- new-password, not off: browsers ignore off on password fields and would offer the saved console login. -->
     <Field label={need?.label ?? t("vd.value")} optional={editing} hint={editing ? t("vd.valueHintEdit") : (need?.hint ?? t("vd.valueHintNew"))}>
-      <input class="input mono" type="password" bind:value={value} autocomplete="off" placeholder={editing ? t("vd.valuePlaceholderEdit") : t("vd.valuePlaceholderNew")} />
+      {#if editing}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="input mono" type="password" bind:value={value} maxlength="32000" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore
+          placeholder={t("vd.valuePlaceholderEdit")} autofocus />
+      {:else}
+        <input class="input mono" type="password" bind:value={value} maxlength="32000" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore
+          placeholder={t("vd.valuePlaceholderNew")} />
+      {/if}
     </Field>
 
     <div class="form-grid">
@@ -166,7 +187,7 @@
               {@const suggested = consumer.installed === false}
               <Checkbox checked={allowed.includes(consumer.id)} onchange={(on) => toggle(consumer.id, on)} label={consumer.label}
                 title={suggested ? t("vd.notInstalledTip") : undefined}
-                description={needs.has(consumer.id) ? t("vd.needsKind", { kind: needs.get(consumer.id)?.kind ?? "" }) : suggested ? t("vd.notInstalled") : ""} meta={consumer.id} metaMono>
+                description={needs.has(consumer.id) ? t("vd.needsKind", { kind: secretKindLabel(needs.get(consumer.id)?.kind ?? "") }) : suggested ? t("vd.notInstalled") : ""} meta={consumer.id} metaMono>
                 {consumer.label}{#if suggested}<span class="consumer-tag"><Badge outline>{t("vd.market")}</Badge></span>{/if}
               </Checkbox>
             {/each}
@@ -184,14 +205,15 @@
         </Field>
       {/if}
       {#if !groups.length && !shownExtras.length}<Notice>{t("vd.noConsumers")}</Notice>{/if}
-      <Field label={t("vd.custom")} optional hint={customError || t("vd.customHint")}>
+      <Field label={t("vd.custom")} optional hint={t("vd.customHint")} error={customError} group>
         <div class="row">
-          <input class="input mono grow" bind:value={custom} placeholder={t("vd.customPlaceholder")} autocomplete="off" spellcheck="false"
+          <input class="input mono grow" bind:value={custom} aria-label={t("vd.custom")} placeholder={t("vd.customPlaceholder")} autocomplete="off" spellcheck="false"
+            oninput={() => (customError = "")}
             onkeydown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCustom(); } }} />
           <button class="btn" type="button" onclick={addCustom}>{t("vd.customAdd")}</button>
         </div>
       </Field>
-      {#if !allowed.length}<Notice><span><strong>{t("vd.unassignedTitle")}</strong>{t("vd.unassignedBody")}</span></Notice>{/if}
+      {#if !allowed.length}<Notice><span><strong>{t("vd.unassignedTitle")}</strong> {t("vd.unassignedBody")}</span></Notice>{/if}
     </div>
 
     {#if secret?.bindings?.length}

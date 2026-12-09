@@ -20,12 +20,15 @@
   const max = $derived(Math.max(0, ...points.map((p) => p.value)));
   const total = $derived(points.reduce((sum, p) => sum + p.value, 0));
 
-  /** Smallest "nice" step (1/2/2.5/5 × 10ⁿ) that covers the max in at most 4 intervals. */
+  /**
+   * Smallest "nice" step (1/2/2.5/5 × 10ⁿ) that covers the max in at most 4 intervals. The values are
+   * counts, so a step is never fractional (no 2.5 requests, no 0.5 line under a max of 2).
+   */
   const ticks = $derived.by(() => {
     if (max <= 0) return [0, 1, 2, 3, 4];
     const rough = max / 4;
-    const mag = 10 ** Math.floor(Math.log10(rough));
-    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= rough) ?? 10 * mag;
+    const mag = 10 ** Math.max(0, Math.floor(Math.log10(rough)));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= rough && Number.isInteger(s)) ?? 10 * mag;
     const count = Math.max(1, Math.ceil(max / step));
     return Array.from({ length: count + 1 }, (_, i) => i * step);
   });
@@ -55,7 +58,7 @@
       <line class={i === 0 ? "baseline" : "grid"} x1={PAD_L} x2={W} y1={y(tick)} y2={y(tick)} />
       <text class="tick" x={PAD_L - 10} y={y(tick) + 4} text-anchor="end">{compact(tick)}</text>
     {/each}
-    {#each points as point, i (point.full)}
+    {#each points as point, i (i)}
       {@const x = PAD_L + slot * i + (slot - barW) / 2}
       {@const h = point.value > 0 ? Math.max(2, (point.value / top) * plotH) : 0}
       {#if hover === i}<rect class="band" x={PAD_L + slot * i} y={PAD_T} width={slot} height={plotH} />{/if}
@@ -69,7 +72,7 @@
   <!-- Hover columns are HTML laid over the plot (offsets mirror PAD_* in .chart-cols), so the tooltip
        is positioned by classes alone: the CSP forbids inline styles. -->
   <div class="chart-cols" role="presentation" onmouseleave={() => (hover = null)}>
-    {#each points as point, i (point.full)}
+    {#each points as point, i (i)}
       <div class="chart-col" role="presentation" onmouseenter={() => (hover = i)}>
         {#if hover === i}
           <div class="chart-tip" class:flip={flip(i)} aria-hidden="true">

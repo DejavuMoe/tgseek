@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../components/Badge.svelte";
   import BarChart from "../components/BarChart.svelte";
   import Empty from "../components/Empty.svelte";
@@ -9,14 +10,18 @@
   import Segmented from "../components/Segmented.svelte";
   import Stats, { type StatItem } from "../components/Stats.svelte";
   import { api, errorText } from "../lib/api";
-  import { compact, dayLabel, datetime, duration, ms, percent, relative } from "../lib/format";
+  import { compact, dayLabel, datetime, datetimeFull, duration, list, ms, percent, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { ChannelInstance, DriverInfo, Job, Overview, OwnerIdentity, Provider, Slot, TrendPoint } from "../lib/types";
   import { navigate } from "../lib/ui.svelte";
-  import { CHANNEL_TONE, channelStateLabel, jobStatusLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel } from "./labels";
 
   type Range = "24h" | "7d";
   type Metric = "tokens" | "calls";
+  /** The four requests behind the page; each card reports its own failure. */
+  type Part = "overview" | "providers" | "channels" | "jobs";
+
+  const POLL_MS = 30_000;
 
   let overview = $state<Overview | null>(null);
   let providers = $state<Provider[]>([]);
@@ -25,7 +30,10 @@
   let drivers = $state<DriverInfo[]>([]);
   let owners = $state<OwnerIdentity[]>([]);
   let jobs = $state<Job[]>([]);
-  let error = $state("");
+  /** Errors of the last refresh, per request. */
+  let errors = $state<Partial<Record<Part, string>>>({});
+  /** Parts that answered at least once: until then a failure shows instead of empty data. */
+  let have = $state<Record<Part, boolean>>({ overview: false, providers: false, channels: false, jobs: false });
   let range = $state<Range>("7d");
   let metric = $state<Metric>("tokens");
   let now = $state(Date.now());
@@ -33,75 +41,115 @@
   let refreshing = $state(false);
   /** The finished checklist stays folded away unless asked for. */
   let showChecklist = $state(false);
+  /** When the last refresh started; returning to the tab refreshes only when the data is older than one poll. */
+  let lastAttempt = 0;
 
   async function load() {
+    if (refreshing) return;
     refreshing = true;
+    lastAttempt = Date.now();
     try {
-      const [o, p, c, j] = await Promise.all([
+      const [o, p, c, j] = await Promise.allSettled([
         api<Overview>("overview"),
         api<{ providers: Provider[]; slots: Slot[] }>("providers"),
         api<{ channels: ChannelInstance[]; drivers: DriverInfo[]; owners: OwnerIdentity[] }>("channels"),
         api<{ jobs: Job[] }>("jobs"),
       ]);
-      overview = o; providers = p.providers; slots = p.slots;
-      channels = c.channels; drivers = c.drivers; owners = c.owners; jobs = j.jobs;
-      error = "";
-      now = loadedAt = Date.now();
-    } catch (err) {
-      error = errorText(err);
+      const failed: Partial<Record<Part, string>> = {};
+      if (o.status === "fulfilled") { overview = o.value; loadedAt = Date.now(); } else failed.overview = errorText(o.reason);
+      if (p.status === "fulfilled") { providers = p.value.providers; slots = p.value.slots; } else failed.providers = errorText(p.reason);
+      if (c.status === "fulfilled") { channels = c.value.channels; drivers = c.value.drivers; owners = c.value.owners; } else failed.channels = errorText(c.reason);
+      if (j.status === "fulfilled") jobs = j.value.jobs; else failed.jobs = errorText(j.reason);
+      have = {
+        overview: have.overview || o.status === "fulfilled", providers: have.providers || p.status === "fulfilled",
+        channels: have.channels || c.status === "fulfilled", jobs: have.jobs || j.status === "fulfilled",
+      };
+      errors = failed;
+      now = Date.now();
     } finally {
       refreshing = false;
     }
   }
 
+  // Polls while the tab is visible; coming back to a hidden tab refreshes at once when the data is stale.
   $effect(() => {
-    load();
-    const poll = setInterval(load, 30_000);
-    const tick = setInterval(() => (now = Date.now()), 5_000);
-    return () => { clearInterval(poll); clearInterval(tick); };
+    untrack(() => void load());
+    const poll = setInterval(() => { if (!document.hidden) void load(); }, POLL_MS);
+    const tick = setInterval(() => { if (!document.hidden) now = Date.now(); }, 5_000);
+    const onVisibility = () => {
+      if (document.hidden) return;
+      now = Date.now();
+      if (now - lastAttempt >= POLL_MS) void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => { clearInterval(poll); clearInterval(tick); document.removeEventListener("visibilitychange", onVisibility); };
   });
 
   const pad = (n: number) => String(n).padStart(2, "0");
   const MB = 1024 ** 2;
+  const driverName = (platform: string) => drivers.find((driver) => driver.platform === platform)?.name ?? platform;
 
   // ---- First-boot checklist ----
-  const hasModel = $derived(providers.length > 0 && slots.some((slot) => slot.slot === "chat"));
+  const chatSlot = $derived(slots.find((slot) => slot.slot === "chat") ?? null);
+  const chatModel = $derived(chatSlot ? chatSlot.providerId + "/" + chatSlot.modelId : "");
+  /** The bot answers only when the chat slot points at an enabled provider (a disabled one fails every call). */
+  const chatReady = $derived(chatSlot !== null && providers.some((p) => p.id === chatSlot.providerId && p.enabled));
   const hasChannel = $derived(channels.length > 0);
   const hasOwner = $derived(owners.length > 0);
+  /** The checklist needs the provider and channel lists; without them every step would look undone. */
+  const setupKnown = $derived(have.providers && have.channels);
   const steps = $derived([
-    { n: 1, done: hasModel, title: t("dash.s1.title"), desc: t("dash.s1.desc"), cta: t("dash.s1.cta"), go: () => navigate("models") },
+    { n: 1, done: chatReady, title: t("dash.s1.title"), desc: t("dash.s1.desc"), cta: t("dash.s1.cta"), go: () => navigate("models") },
     {
       n: 2, done: hasChannel, title: t("dash.s2.title"), desc: t("dash.s2.desc"),
       cta: drivers.length ? t("dash.s2.cta") : t("dash.s2.ctaInstall"),
       go: () => (drivers.length ? navigate("channels") : navigate("extensions", "marketplace")),
     },
-    { n: 3, done: hasOwner, title: t("dash.s3.title"), desc: t("dash.s3.desc"), cta: t("dash.s3.cta"), go: () => navigate("channels") },
+    { n: 3, done: hasOwner, title: t("dash.s3.title"), desc: t("dash.s3.desc"), cta: t("dash.s3.cta"), go: () => navigate("channels", "owners") },
   ]);
   const doneCount = $derived(steps.filter((step) => step.done).length);
   const current = $derived(steps.find((step) => !step.done)?.n ?? 0);
   const allDone = $derived(doneCount === steps.length);
 
   // ---- Usage ----
+  const utcDate = (d: Date) => d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
+  const localDate = (d: Date) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+
+  /** The local offset from UTC at one moment: "UTC+8", "UTC−4", "UTC+5:30". */
+  function utcOffset(d: Date): string {
+    const total = -d.getTimezoneOffset();
+    const abs = Math.abs(total);
+    return "UTC" + (total < 0 ? "−" : "+") + Math.floor(abs / 60) + (abs % 60 ? ":" + pad(abs % 60) : "");
+  }
+
+  /** Days are UTC days (the service groups by them); the axis and the tooltip use the same date format. */
   function daily(trend: TrendPoint[], days: number) {
     const byDate = new Map(trend.map((p) => [p.date, p]));
     const out = [];
     for (let i = days - 1; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 86_400_000);
-      const key = d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
-      out.push({ label: key.slice(5), full: dayLabel(key), p: byDate.get(key) });
+      const key = utcDate(new Date(Date.now() - i * 86_400_000));
+      const label = dayLabel(key);
+      out.push({ label, full: label, p: byDate.get(key) });
     }
     return out;
   }
 
+  /** UTC hours from the service, labelled with the local time at which each one starts. */
   function hourly(trend: TrendPoint[]) {
     const byHour = new Map(trend.map((p) => [p.date, p]));
     const out = [];
+    const seen = new Set<string>();
     const base = Math.floor(Date.now() / 3_600_000) * 3_600_000;
     for (let i = 23; i >= 0; i--) {
       const d = new Date(base - i * 3_600_000);
-      const key = d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) + " " + pad(d.getUTCHours()) + ":00";
-      const label = pad(d.getHours()) + ":00";
-      out.push({ label, full: pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + label, p: byHour.get(key) });
+      const key = utcDate(d) + " " + pad(d.getUTCHours()) + ":00";
+      const label = pad(d.getHours()) + ":" + pad(d.getMinutes());
+      // When the clocks go back, one local hour happens twice: the UTC offset tells them apart, which
+      // also keeps the chart's keys unique.
+      let full = dayLabel(localDate(d)) + " " + label;
+      if (seen.has(full)) full += " (" + utcOffset(d) + ")";
+      seen.add(full);
+      out.push({ label, full, p: byHour.get(key) });
     }
     return out;
   }
@@ -112,7 +160,7 @@
     return buckets.map(({ label, full, p }) => ({
       label, full,
       value: metric === "tokens" ? Number(p?.tokens ?? 0) : Number(p?.calls ?? 0),
-      sub: metric === "tokens" ? t("dash.usage.callsOf", { n: compact(p?.calls ?? 0) }) : compact(p?.tokens ?? 0) + " tokens",
+      sub: metric === "tokens" ? t("dash.usage.callsOf", { n: compact(p?.calls ?? 0) }) : t("dash.usage.tokensOf", { n: compact(p?.tokens ?? 0) }),
     }));
   });
 
@@ -123,19 +171,36 @@
   const lastInbound = $derived(Math.max(0, ...channels.map((c) => c.health?.lastInboundAt ?? 0)) || null);
   const recentJobs = $derived([...jobs].sort((a, b) => (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0)).slice(0, 6));
 
+  const channelStat = $derived.by((): StatItem => {
+    const label = t("dash.kpi.channels");
+    if (!have.channels) return { label, value: "—", sub: t("common.loadFailed") };
+    if (channels.length === 0) return { label, value: t("dash.kpi.channelsNone"), dot: "off", sub: t("dash.kpi.channelsNoneSub") };
+    const enabled = channels.filter((c) => c.enabled);
+    const running = channels.filter((c) => c.running).length;
+    const offline = enabled.filter((c) => !c.running).map((c) => c.name);
+    const lastMsg = lastInbound ? t("dash.kpi.lastMsg", { when: relative(lastInbound, now) }) : t("dash.kpi.noMsg");
+    if (enabled.length === 0) return { label, value: t("dash.kpi.allDisabled"), dot: "off", sub: lastMsg };
+    if (offline.length === 0) return { label, value: t("dash.kpi.online", { n: running }), dot: "ok", sub: lastMsg };
+    const sub = t("dash.kpi.offlineList", { list: list(offline) });
+    return { label, value: t("dash.kpi.onlinePartial", { running, total: enabled.length }), dot: "warn", sub, title: sub };
+  });
+
+  /** Providers in use, and whether the chat slot can answer: the one model the bot cannot do without. */
+  const modelStat = $derived.by((): StatItem => {
+    const label = t("dash.kpi.models");
+    if (!have.providers) return { label, value: "—", sub: t("common.loadFailed") };
+    if (providers.length === 0) return { label, value: t("dash.kpi.modelsNone"), dot: "warn", sub: t("dash.kpi.modelsNoneSub") };
+    const value = t("dash.kpi.providers", { n: providers.length });
+    if (!chatSlot) return { label, value, dot: "warn", sub: t("dash.kpi.noChatModel") };
+    if (!chatReady) return { label, value, dot: "warn", sub: t("dash.kpi.chatProviderOff", { model: chatModel }), title: chatModel };
+    return { label, value, dot: "ok", sub: t("dash.kpi.chatModel", { model: chatModel }), title: chatModel };
+  });
+
   const health = $derived.by((): StatItem[] => {
     if (!overview) return [];
-    const running = channels.filter((c) => c.running).length;
-    const offline = channels.filter((c) => c.enabled && !c.running).map((c) => c.id);
     return [
-      channels.length === 0
-        ? { label: t("dash.kpi.channels"), value: t("dash.kpi.channelsNone"), dot: "off", sub: t("dash.kpi.channelsNoneSub") }
-        : offline.length === 0
-          ? { label: t("dash.kpi.channels"), value: t("dash.kpi.online", { n: running }), dot: running ? "ok" : "off", sub: channels.map((c) => c.id).join(", ") }
-          : { label: t("dash.kpi.channels"), value: t("dash.kpi.onlinePartial", { running, total: channels.filter((c) => c.enabled).length }), dot: "warn", sub: t("dash.kpi.offlineList", { list: offline.join(", ") }) },
-      providers.length === 0
-        ? { label: t("dash.kpi.models"), value: t("dash.kpi.modelsNone"), dot: "warn", sub: t("dash.kpi.modelsNoneSub") }
-        : { label: t("dash.kpi.models"), value: t("dash.kpi.providers", { n: providers.length }), dot: "ok", sub: lastInbound ? t("dash.kpi.lastMsg", { when: relative(lastInbound, now) }) : t("dash.kpi.noMsg") },
+      channelStat,
+      modelStat,
       { label: t("dash.kpi.uptime"), value: duration(overview.uptimeSec), sub: t("dash.kpi.startedAt", { when: datetime(loadedAt - overview.uptimeSec * 1000) }) },
       { label: t("dash.kpi.memory"), value: String(Math.round(overview.memory.rss / MB)), unit: "MB", sub: t("dash.kpi.heap", { n: Math.round(overview.memory.heapUsed / MB) }) },
       { label: t("dash.kpi.version"), value: overview.version, sub: overview.revision ? t("dash.kpi.build", { rev: overview.revision.slice(0, 7) }) : t("dash.kpi.localBuild") },
@@ -158,7 +223,7 @@
     if (!usage) return [];
     return [
       { label: t("dash.usage.calls"), value: compact(usage.calls), sub: usage.fallbackCalls ? t("dash.usage.callsFallback", { n: compact(usage.fallbackCalls) }) : t("dash.usage.callsPrimary") },
-      { label: "Token", value: compact(usage.inputTokens + usage.outputTokens), sub: t("dash.usage.tokensSub", { i: compact(usage.inputTokens), o: compact(usage.outputTokens) }) },
+      { label: t("dash.usage.tokens"), value: compact(usage.inputTokens + usage.outputTokens), sub: t("dash.usage.tokensSub", { i: compact(usage.inputTokens), o: compact(usage.outputTokens) }) },
       { label: t("dash.usage.cache"), value: compact(usage.cachedTokens), sub: t("dash.usage.cacheSub", { p: percent(usage.cachedTokens, usage.inputTokens) }) },
       { label: t("dash.usage.failRate"), value: percent(usage.failures, usage.calls), sub: t("dash.usage.latencySub", { v: ms(usage.latencyMs) }) },
     ];
@@ -174,15 +239,26 @@
   {/snippet}
 </PageHeader>
 
-{#if error && !overview}
-  <Notice tone="danger">{error}</Notice>
+{#snippet retry(tone: "warn" | "danger", text: string)}
+  <Notice {tone}>
+    <div class="notice-row">
+      <span class="grow">{text}</span>
+      <button class="btn sm" type="button" onclick={load} disabled={refreshing}>{t("common.retry")}</button>
+    </div>
+  </Notice>
+{/snippet}
+
+{#if errors.overview && !overview}
+  {@render retry("danger", t("common.loadFailedWith", { error: errors.overview }))}
 {:else if !overview}
   <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
 {:else}
-  {#if error}<Notice tone="warn">{t("dash.staleWarn", { when: relative(loadedAt, now), error })}</Notice>{/if}
+  {#if errors.overview}{@render retry("warn", t("dash.staleWarn", { when: relative(loadedAt, now), error: errors.overview }))}{/if}
 
   <!-- 1. Guided first-boot checklist: folds away once every step is done. -->
-  {#if !allDone || showChecklist}
+  {#if !setupKnown}
+    <!-- Without the provider and channel lists the steps cannot be judged; the KPI cards below say what failed. -->
+  {:else if !allDone || showChecklist}
     <section class="card setup-card" aria-label={t("dash.setup.title")}>
       <div class="card-header">
         <Icon name="sparkles" size={16} />
@@ -224,21 +300,25 @@
   <!-- 2. Live channel instance health -->
   <Section title={t("dash.channels.title")} description={t("dash.channels.desc")}>
     {#snippet actions()}<a class="btn sm" href="#/channels">{t("dash.channels.manage")}<Icon name="arrow-right" size={13} /></a>{/snippet}
-    {#if channels.length === 0}
+    {#if errors.channels}{@render retry(have.channels ? "warn" : "danger", t("common.loadFailedWith", { error: errors.channels }))}{/if}
+    {#if !have.channels}
+      <!-- Nothing loaded yet: the notice above explains why. -->
+    {:else if channels.length === 0}
       <div class="card"><Empty icon="hub" title={t("dash.channels.empty")} hint={t("dash.channels.emptyHint")} /></div>
     {:else}
       <div class="tile-grid">
         {#each channels as channel (channel.id)}
+          {@const failure = channelError(channel)}
           <a class="tile" href="#/channels">
             <span class="tile-head">
               <span class="dot {CHANNEL_TONE[channel.state]} {channel.state === 'running' ? 'live' : ''}"></span>
               <span class="tile-title truncate" title={channel.name}>{channel.name}</span>
               <Badge tone={CHANNEL_TONE[channel.state] === 'off' ? 'neutral' : CHANNEL_TONE[channel.state]}>{channelStateLabel(channel.state)}</Badge>
             </span>
-            <span class="tile-meta"><Badge mono outline>{channel.platform}</Badge><span class="mono fg-3 truncate" title={channel.id}>{channel.id}</span></span>
+            <span class="tile-meta"><Badge outline title={channel.platform}>{driverName(channel.platform)}</Badge><span class="mono fg-3 truncate" title={channel.id}>{channel.id}</span></span>
             <span class="tile-foot fg-3">
-              {#if channel.health?.lastError}<span class="danger-fg truncate" title={channel.health.lastError}>{channel.health.lastError}</span>
-              {:else if channel.health?.lastInboundAt}{t("dash.channels.lastMsg")} {relative(channel.health.lastInboundAt, now)}
+              {#if failure}<span class="danger-fg truncate" title={failure}>{failure}</span>
+              {:else if channel.health?.lastInboundAt}<span title={datetimeFull(channel.health.lastInboundAt)}>{t("dash.channels.lastMsg", { when: relative(channel.health.lastInboundAt, now) })}</span>
               {:else}{t("dash.channels.noMsg")}{/if}
             </span>
           </a>
@@ -250,13 +330,13 @@
   <!-- 3. 24h / 7d token and request metrics -->
   <Section title={t("dash.usage.title")} description={range === "24h" ? t("dash.usage.desc24") : t("dash.usage.descDays")}>
     {#snippet actions()}
-      <Segmented label={t("dash.usage.metric")} value={metric} onchange={(v) => (metric = v)} options={[{ value: "tokens", label: "Token" }, { value: "calls", label: t("dash.usage.calls") }]} />
+      <Segmented label={t("dash.usage.metric")} value={metric} onchange={(v) => (metric = v)} options={[{ value: "tokens", label: t("dash.usage.tokens") }, { value: "calls", label: t("dash.usage.calls") }]} />
       <Segmented label={t("dash.usage.range")} value={range} onchange={(v) => (range = v)} options={[{ value: "24h", label: t("dash.usage.r24h") }, { value: "7d", label: t("dash.usage.r7d") }]} />
     {/snippet}
     <div class="card">
       <Stats items={usageStats} />
       <div class="card-band"><span>{metric === "tokens" ? t("dash.usage.chartTokens", { range: rangeLabel }) : t("dash.usage.chartCalls", { range: rangeLabel })}</span></div>
-      <BarChart {points} unit={metric === "tokens" ? "tokens" : t("dash.usage.times")} empty={t("dash.usage.emptyRange", { range: rangeLabel })} />
+      <BarChart {points} unit={metric === "tokens" ? t("dash.usage.tokenUnit") : t("dash.usage.times")} empty={t("dash.usage.emptyRange", { range: rangeLabel })} />
       <div class="table-scroll">
         <table class="table">
           <thead>
@@ -294,8 +374,11 @@
   <div class="two-col">
     <Section title={t("dash.jobs.title")} description={t("dash.jobs.desc")}>
       {#snippet actions()}<a class="btn sm" href="#/automation">{t("dash.jobs.all")}<Icon name="arrow-right" size={13} /></a>{/snippet}
+      {#if errors.jobs}{@render retry(have.jobs ? "warn" : "danger", t("common.loadFailedWith", { error: errors.jobs }))}{/if}
       <div class="card">
-        {#if recentJobs.length === 0}
+        {#if !have.jobs}
+          <Empty icon="clock" title={t("common.loadFailed")} />
+        {:else if recentJobs.length === 0}
           <Empty icon="clock" title={t("dash.jobs.empty")} hint={t("dash.jobs.emptyHint")} />
         {:else}
           <div class="list">
@@ -316,23 +399,24 @@
       </div>
     </Section>
 
-    <Section title={t("dash.fallback.title")} description={t("dash.fallback.desc")}>
+    <!-- Same terms as the fallback card under Models (fb.* keys). -->
+    <Section title={t("fb.title")} description={t("dash.fallback.desc")}>
       {#snippet actions()}<a class="btn sm" href="#/models">{t("nav.models")}<Icon name="arrow-right" size={13} /></a>{/snippet}
       <div class="card">
         <dl class="kv">
-          <dt>{t("dash.fallback.mode")}</dt>
-          <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "dash.fallback.auto" : overview.fallback.mode === "manual" ? "dash.fallback.manual" : "dash.fallback.off")}</Badge>{:else}<Badge>{t("dash.fallback.disabled")}</Badge>{/if}</dd>
-          <dt>{t("dash.fallback.current")}</dt>
+          <dt>{t("fb.mode")}</dt>
+          <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
+          <dt>{t("fb.current")}</dt>
           <dd>
             {#if overview.fallback?.modelId}
               <span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span>{overview.fallback.modelId}</span></span>
-            {:else}<span class="fg-3">{t("dash.fallback.none")}</span>{/if}
+            {:else}<span class="fg-3">{t("fb.none")}</span>{/if}
           </dd>
-          <dt>{t("dash.fallback.cooling")}</dt>
+          <dt>{t("fb.cooldowns")}</dt>
           <dd>
             {#each cooling as c (c.target)}
-              <Badge tone="warn" title={datetime(c.until)}><span class="mono">{c.target}</span>{relative(c.until, now)}</Badge>
-            {:else}<span class="fg-3">{t("dash.fallback.noCooling")}</span>{/each}
+              <Badge tone="warn" title={datetimeFull(c.until)}><span class="mono">{c.target}</span>{t("fb.cooldownEnds", { when: relative(c.until, now) })}</Badge>
+            {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
           </dd>
         </dl>
       </div>

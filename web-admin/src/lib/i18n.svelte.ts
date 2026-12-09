@@ -28,9 +28,19 @@ export function setLang(lang: Lang): void {
   } catch { /* storage unavailable */ }
 }
 
+const plural = new Intl.PluralRules("en");
+
+/**
+ * Looks up `key` and fills `{name}` placeholders. An English text may hold a singular and a plural form
+ * separated by `|` ("{n} job|{n} jobs"): the `n` parameter picks one. Chinese texts need no forms.
+ */
 export function t(key: Key, params?: Record<string, string | number>): string {
   const table: Record<string, string> = i18n.lang === "en" ? EN : ZH;
-  const text = table[key] ?? (ZH as Record<string, string>)[key] ?? key;
+  let text = table[key] ?? (ZH as Record<string, string>)[key] ?? key;
+  if (params && text.includes("|") && params.n !== undefined) {
+    const [one, other = one] = text.split("|") as [string, string?];
+    text = plural.select(Number(params.n)) === "one" ? one : other;
+  }
   return params ? text.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? "")) : text;
 }
 
