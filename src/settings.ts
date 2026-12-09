@@ -35,6 +35,8 @@ export const proxyRoutingSchema = z.strictObject({
 });
 export type ProxyRouting = z.output<typeof proxyRoutingSchema>;
 export const SANDBOX_MODES = ["off", "owner_dm", "owner_anywhere"] as const;
+export const LEARNING_MODES = ["auto", "confirm"] as const;
+export type LearningMode = (typeof LEARNING_MODES)[number];
 export const SANDBOX_TIMEOUT_MAX_SEC = 600;
 export const SANDBOX_CODE_TIMEOUT_MAX_SEC = 60;
 export const SANDBOX_CODE_OUTPUT_MAX_BYTES = 65_536;
@@ -72,6 +74,16 @@ export const runtimeSettingsSchema = z.strictObject({
   sandboxCodeMaxOutputBytes: z.number().int().min(1).max(SANDBOX_CODE_OUTPUT_MAX_BYTES).default(32_768),
   /** Permits direct network access for member commands. Parent proxy variables are always stripped. */
   sandboxCodeAllowNetwork: z.boolean().default(false),
+  /**
+   * How skill changes written by the agent or the reflection job land:
+   * `auto` applies them at once (with a revision and a revert button),
+   * `confirm` keeps them as drafts until the owner approves.
+   */
+  learningMode: z.enum(LEARNING_MODES).default("auto"),
+  /** Post-turn extraction of facts and preferences into memory. */
+  autoExtractEnabled: z.boolean().default(true),
+  /** Nightly reflection over recent traces (lessons and skill proposals). */
+  reflectionEnabled: z.boolean().default(true),
 });
 
 function normalizeRuntimeSettings(values: z.output<typeof runtimeSettingsSchema>) {

@@ -687,6 +687,7 @@ describe("web admin management API", () => {
       sandboxEnabled: false, sandboxTimeoutSec: 30, sandboxMaxOutputBytes: 65536,
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
       sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false,
+      learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });

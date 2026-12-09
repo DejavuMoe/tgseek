@@ -9,6 +9,7 @@ import { z } from "zod";
 import { ChannelManagerError, type ChannelManager } from "../channels/manager";
 import { PROXY_MODES } from "../db/repo/channels";
 import type { Repos } from "../db/repo";
+import { SKILL_DRAFT_STATUSES } from "../db/repo/skill-evolution";
 import { DEFAULT_PERSONA_LAYERS, loadPersona, MAX_PERSONA_LAYER_CHARS, mergePersona, overrideOf, personaOverrideSchema, renderPersona, resetPersona, savePersona } from "../llm/persona";
 import { PlaygroundError, type Playground } from "../llm/playground";
 import { LlmError } from "../llm/types";
@@ -97,6 +98,7 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
     case "channels": return deps.channelManager ? channels(req, method, rest, deps.channelManager, deps) : null;
     case "agent": return rest[0] === "persona" ? persona(req, method, rest.slice(1), deps) : null;
     case "skills": return skills(req, method, rest, need(deps.skills));
+    case "skill-drafts": return skillDrafts(req, url, rest, need(deps.skills));
     case "kb": return knowledgeBase(req, url, rest, need(deps.kb));
     case "mcp": return deps.mcp ? mcp(req, method, rest, deps.mcp) : null;
     case "logs": return logs(req, method, rest, url);
@@ -277,6 +279,28 @@ async function skills(req: Request, method: string, path: string[], manager: Ski
   if ((action === "enable" || action === "disable") && method === "POST") {
     return json({ skill: manager.update(skillId, { enabled: action === "enable" }) });
   }
+  if (action === "revisions" && method === "GET") return json({ revisions: manager.listRevisions(skillId) });
+  if (action === "rollback" && method === "POST") {
+    const { revisionId } = await body(req, z.strictObject({ revisionId: z.number().int().positive() }));
+    return json(manager.rollback(skillId, revisionId));
+  }
+  return null;
+}
+
+const draftId = z.string().regex(/^[0-9a-f-]{36}$/);
+
+async function skillDrafts(req: Request, url: URL, path: string[], manager: SkillManager): Promise<Response | null> {
+  const [id, action, extra] = path;
+  if (extra !== undefined) return null;
+  if (id === undefined) {
+    if (req.method !== "GET") return null;
+    const status = validate(z.enum(SKILL_DRAFT_STATUSES).optional(), url.searchParams.get("status") ?? undefined);
+    return json({ drafts: manager.listDrafts(status) });
+  }
+  const target = validate(draftId, id);
+  if (!action && req.method === "GET") return json({ draft: found(manager.getDraft(target), "找不到这个草稿。") });
+  if (action === "approve" && req.method === "POST") return json(manager.approveDraft(target));
+  if (action === "reject" && req.method === "POST") return json({ draft: manager.rejectDraft(target) });
   return null;
 }
 

@@ -8,7 +8,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
+  import type { LearningMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
   let saved = $state<RuntimeSettingsValues | null>(null);
@@ -24,10 +24,47 @@
     { value: "error", label: "error" },
   ]);
 
+  interface SandboxForm {
+    mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
+    codeTimeoutSec: number; codeOutputKib: number; codeAllowNetwork: boolean;
+  }
+  interface LearningForm { learningMode: LearningMode; autoExtractEnabled: boolean; reflectionEnabled: boolean }
+
+  let sandbox = $state<SandboxForm | null>(null);
+  let sandboxBusy = $state(false);
+  let sandboxError = $state("");
+  let learning = $state<LearningForm | null>(null);
+  let learningBusy = $state(false);
+  let learningError = $state("");
+
+  const modes = $derived<Array<{ value: SandboxMode; label: string; hint?: string }>>([
+    { value: "off", label: t("sbx.mode.off"), hint: t("sbx.mode.offHint") },
+    { value: "owner_dm", label: t("sbx.mode.ownerDm"), hint: t("sbx.mode.ownerDmHint") },
+    { value: "owner_anywhere", label: t("sbx.mode.ownerAnywhere"), hint: t("sbx.mode.ownerAnywhereHint") },
+  ]);
+  const learningModes = $derived<Array<{ value: LearningMode; label: string; hint?: string }>>([
+    { value: "auto", label: t("learn.mode.auto"), hint: t("learn.mode.autoHint") },
+    { value: "confirm", label: t("learn.mode.confirm"), hint: t("learn.mode.confirmHint") },
+  ]);
+
+  function sandboxOf(values: RuntimeSettingsValues): SandboxForm {
+    return {
+      mode: values.sandboxMode, timeoutSec: values.sandboxTimeoutSec, mountEnabled: values.sandboxMountEnabled,
+      codeTimeoutSec: values.sandboxCodeTimeoutSec, codeOutputKib: Math.round(values.sandboxCodeMaxOutputBytes / 1024),
+      codeAllowNetwork: values.sandboxCodeAllowNetwork,
+    };
+  }
+
+  function learningOf(values: RuntimeSettingsValues): LearningForm {
+    return { learningMode: values.learningMode, autoExtractEnabled: values.autoExtractEnabled, reflectionEnabled: values.reflectionEnabled };
+  }
+
   function apply(values: RuntimeSettingsValues) {
     saved = values;
     draft = { ...values };
     sensitive = values.sensitiveValues.join("\n");
+    sandbox = sandboxOf(values);
+    learning = learningOf(values);
   }
 
   api<{ settings: RuntimeSettingsValues }>("settings")
@@ -37,6 +74,7 @@
   const sensitiveList = $derived([...new Set(sensitive.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))]);
   const dirty = $derived(!!saved && !!draft && JSON.stringify({ ...draft, sensitiveValues: sensitiveList }) !== JSON.stringify(saved));
   const sandboxDirty = $derived(!!saved && !!sandbox && JSON.stringify(sandbox) !== JSON.stringify(sandboxOf(saved)));
+  const learningDirty = $derived(!!saved && !!learning && JSON.stringify(learning) !== JSON.stringify(learningOf(saved)));
   /** Public-address detection is read when the process starts. */
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
@@ -76,6 +114,22 @@
       sandboxError = errorText(err);
     } finally {
       sandboxBusy = false;
+    }
+  }
+
+  async function saveLearning(event: SubmitEvent) {
+    event.preventDefault();
+    if (!learning || learningBusy) return;
+    learningBusy = true;
+    learningError = "";
+    try {
+      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { ...learning });
+      apply(data.settings);
+      toast(t("gen.saved"));
+    } catch (err) {
+      learningError = errorText(err);
+    } finally {
+      learningBusy = false;
     }
   }
 
@@ -139,6 +193,34 @@
     </form>
   {:else if !error}
     <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+  {/if}
+</Section>
+
+<Section title={t("learn.title")} description={t("learn.desc")}>
+  {#if learningError}<Notice tone="danger">{learningError}</Notice>{/if}
+  {#if learning}
+    <form class="card" onsubmit={saveLearning}>
+      <div class="card-body form">
+        <div class="form-grid three">
+          <Field label={t("learn.mode")} hint={t("learn.modeHint")}>
+            <Select label={t("learn.mode")} options={learningModes} bind:value={learning.learningMode} />
+          </Field>
+        </div>
+      </div>
+      <div class="settings">
+        <Setting title={t("learn.autoExtract")} description={t("learn.autoExtractDesc")}>
+          <Switch checked={learning.autoExtractEnabled} label={t("learn.autoExtract")} onchange={(v) => { if (learning) learning.autoExtractEnabled = v; }} />
+        </Setting>
+        <Setting title={t("learn.reflection")} description={t("learn.reflectionDesc")}>
+          <Switch checked={learning.reflectionEnabled} label={t("learn.reflection")} onchange={(v) => { if (learning) learning.reflectionEnabled = v; }} />
+        </Setting>
+      </div>
+      <div class="card-footer">
+        <span class="grow"></span>
+        <button class="btn" type="button" disabled={learningBusy || !learningDirty} onclick={() => { if (saved) learning = learningOf(saved); }}>{t("common.reset")}</button>
+        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty}>{learningBusy ? t("common.saving") : t("common.save")}</button>
+      </div>
+    </form>
   {/if}
 </Section>
 
