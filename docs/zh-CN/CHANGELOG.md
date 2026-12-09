@@ -6,6 +6,32 @@
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-09
+
+### 新增
+
+- **记忆 v4：混合召回与 Markdown 知识库（5.1-A）。** 数据库 `v2` 重建 `memories_fts` 三元组索引（支持中日韩文本的 BM25 召回），并新增 `memory_embeddings`；有向量模型可用时，召回会用 RRF（倒数排名融合）合并 FTS5 与余弦相似度的结果，没有时自动只用 FTS5。`<DATA_DIR>/memory/` 下新增文件系统知识库（主人的 `global/` 和每个会话的 `scopes/<hash>/`；路径限制、拒绝符号链接、脱敏、单篇 ≤ 128 KiB、最多 200 篇），可通过 `kb_list`、`kb_read`、`kb_write`、`kb_search` 工具访问（全局笔记只有主人能写），也可以在**智能体 → 记忆**里管理：该页现在分为结构化记忆视图和 Markdown 知识库浏览/编辑器（`GET /api/kb`、`GET|PUT|DELETE /api/kb/file`）。
+- **自主编写 `SKILL.md`，支持历史版本与审批（5.1-C）。** 数据库 `v3` 新增 `skill_revisions`（每次内容或范围变更都会留存快照；可在**智能体 → 技能 → 历史**一键回滚，`GET /api/skills/:id/revisions`、`POST /api/skills/:id/rollback`）和 `skill_drafts`。新增仅主人可用的 `skill_create` 与 `skill_update` 工具，让智能体自己写技能。新的运行时设置 `learningMode` 决定智能体和复盘产生的改动如何生效：`auto`（默认）立即应用、记录版本并给主人发送带撤销按钮的通知；`confirm` 先存为草稿，附带**批准 / 拒绝**按钮，并在**待审批草稿**列表中管理（`GET /api/skill-drafts`、`POST /api/skill-drafts/:id/approve|reject`）。**系统 → 通用**新增**自我学习与进化**卡片，用于设置 `learningMode`、`autoExtractEnabled` 和 `reflectionEnabled`。
+- **两阶段自我学习（5.1-B）。**
+  - *对话后自动提取*：一轮对话正常结束且用户发了实际内容时（不含随机插话、寒暄或少于 12 个字的消息），在后台用 `digest` 槽位（没有则用 `guard`）以严格 JSON 提取值得长期记住的事实和偏好。新事实会先和本会话已有记忆去重，再写入发言者自己的会话范围（主人在私聊里定下的规则写入 `global`，不置顶）；主人的纠正会记为执行记录。开关：`autoExtractEnabled`。
+  - *每日深度复盘*：数据库 `v4` 新增 `agent_traces`，保存工具失败、主人纠正和多步工具流程的精简脱敏记录（30 天后清理）。每日例行维护之后（`reflectionEnabled`）或按需触发（`POST /api/agent/reflect`）时，`digest` 槽位（没有则用 `chat`）会结合主人的全局约定、已有经验和技能目录复盘最近 72 小时的记录：新经验去重后合并进 `<DATA_DIR>/memory/global/LESSONS.md`（≤ 32 KiB），最多三个技能提案按 `learningMode` 的审批流程处理。有改动时会私聊主人一条简短总结。`GET /api/agent/traces` 列出最近的执行记录（≤ 100 条，已脱敏）。
+
+### 变更
+
+- 每日例行维护还会清理 30 天前的 `agent_traces`，然后启动复盘。首次启动时数据库会通过三个只增不改的迁移从 `v1` 升级到 `v4`；旧版本程序会拒绝打开升级后的数据库。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.5.0
++TGSEEK_VERSION=v0.5.1
+```
+
+新功能在 Web 管理控制台（**系统 → 通用 → 自我学习与进化**）中配置；只有配置了 `digest`、`guard` 或 `chat` 槽位时，自动提取和复盘才会调用模型。
+
 ## [v0.5.0] - 2026-12-09
 
 ### 新增

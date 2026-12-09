@@ -1,0 +1,309 @@
+import { afterEach, expect, test } from "bun:test";
+import { InboundPipeline } from "../src/agent/inbound";
+import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
+import type { InboundAttachment, OutboundMedia } from "../src/channels/types";
+import { SLOT_DEFAULTS } from "../src/config";
+import { MULTIMODAL_SLOTS, type MultimodalSlotName } from "../src/db/repo/providers";
+import { setLlmEgress } from "../src/llm/adapters/http";
+import { MAX_TRANSCRIPTION_BYTES, MultimodalClient } from "../src/llm/multimodal";
+import { LlmRegistry } from "../src/llm/registry";
+import { messageTextOf } from "../src/llm/types";
+import { indexMemoryEmbeddings, searchMemoriesHybrid } from "../src/memory/search";
+import { PlaybookRegistry } from "../src/playbooks";
+import { SecretsVault } from "../src/secrets/vault";
+import { RuntimeSettings } from "../src/settings";
+import { createToolExecutor } from "../src/tools";
+import { ToolError } from "../src/tools/types";
+import { TaskTracker } from "../src/util/tasks";
+import { WebAdminServer } from "../src/web-admin";
+import { ProxyRouter } from "../src/web/proxy-router";
+import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, inbound, makePort, OWNER_ID, makeServices, silentLog, TEST_KEY, TEST_KEYS, toolCtx } from "./helpers";
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+const API_KEY = "multimodal-test-secret-472";
+const AUDIO = new Uint8Array([1, 2, 3, 4]);
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const IMAGE_DATA = Buffer.from(PNG).toString("base64");
+
+function fixture() {
+  const repos = freshRepos();
+  cleanups.push(() => repos.db.close());
+  const seen: Array<{ path: string; headers: Headers; body: unknown }> = [];
+  const mock = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      const body = req.method === "GET" ? null
+        : req.headers.get("content-type")?.startsWith("multipart/form-data") ? await req.formData() : await req.json();
+      seen.push({ path, headers: req.headers, body });
+      switch (path) {
+        case "/v1/audio/transcriptions": return Response.json({ text: `你好，语音已转写 ${API_KEY}` });
+        case "/v1/audio/speech": return new Response(AUDIO, { headers: { "content-type": "audio/ogg" } });
+        case "/v1/images/generations":
+          return (body as { model: string }).model === "url-image"
+            ? Response.json({ data: [{ url: new URL("/private.png", req.url).href }] })
+            : Response.json({ data: [{ b64_json: IMAGE_DATA, revised_prompt: "A blue circle" }] });
+        case "/v1/embeddings":
+          return (body as { model: string }).model === "failing"
+            ? new Response(API_KEY, { status: 503 })
+            : Response.json({ data: [{ embedding: [1, 0, 0.5] }], usage: { prompt_tokens: 9 } });
+        case "/v1beta/models/asr:generateContent":
+          return Response.json({ candidates: [{ content: { parts: [{ thought: true, text: "hidden" }, { text: "录音内容" }] } }] });
+        case "/v1beta/models/visual:generateContent":
+          return Response.json({ candidates: [{ content: { parts: [{ thought: true, inlineData: { data: "ignored" } }, { inlineData: { data: IMAGE_DATA, mimeType: "image/png" } }] } }] });
+        case "/v1beta/models/imagen-test:predict":
+          return Response.json({ predictions: [{ bytesBase64Encoded: IMAGE_DATA }] });
+        case "/v1beta/models/vectors:embedContent":
+          return Response.json({ embedding: { values: [0, 0.25, 1] } });
+        default: return new Response(null, { status: 404 });
+      }
+    },
+  });
+  cleanups.push(() => mock.stop(true));
+  repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: `${mock.url}v1`, apiKey: API_KEY, enabled: true, extraHeaders: { "x-vendor": "configured" } });
+  repos.providers.upsert({ id: "google", protocol: "gemini", baseUrl: `${mock.url}v1beta`, apiKey: API_KEY, enabled: true, extraHeaders: {} });
+  const llm = new LlmRegistry(repos, silentLog);
+  const multimodal = new MultimodalClient(llm, repos);
+  const assign = (slot: MultimodalSlotName, modelId: string = slot, providerId = "gateway") =>
+    repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
+  return { repos, mock, seen, assign, llm, multimodal };
+}
+
+test("OpenAI-compatible slots use provider auth and the multipart, speech, image and embeddings endpoints", async () => {
+  const { assign, multimodal, seen, repos } = fixture();
+  for (const slot of MULTIMODAL_SLOTS) assign(slot);
+  const transcript = await multimodal.transcribe(AUDIO, { mime: "audio/ogg", filename: "memo.ogg" });
+  const speech = await multimodal.synthesize("Read aloud", { voice: "nova", format: "opus" });
+  const image = await multimodal.generateImage("Circle", { size: "1024x1024", quality: "high" });
+  expect(transcript?.text ?? "").toContain("你好，语音已转写");
+  expect(transcript?.text ?? "").not.toContain(API_KEY);
+  expect(transcript?.latencyMs).toBeGreaterThanOrEqual(0);
+  expect(speech).toEqual({ bytes: AUDIO, mime: "audio/ogg" });
+  expect(image.bytes).toEqual(Buffer.from(PNG));
+  expect(image).toMatchObject({ mime: "image/png", revisedPrompt: "A blue circle" });
+  expect(await multimodal.embed("Semantic query")).toEqual(new Float32Array([1, 0, 0.5]));
+  expect(seen.map(({ path }) => path)).toEqual(["/v1/audio/transcriptions", "/v1/audio/speech", "/v1/images/generations", "/v1/embeddings"]);
+  const multipart = seen[0]!.body as FormData;
+  const file = multipart.get("file") as File;
+  expect(multipart.get("model")).toBe("stt");
+  expect(file).toMatchObject({ name: "memo.ogg", type: "audio/ogg" });
+  expect(new Uint8Array(await file.arrayBuffer())).toEqual(AUDIO);
+  expect(seen[1]!.body).toEqual({ model: "tts", input: "Read aloud", voice: "nova", response_format: "opus" });
+  expect(seen[2]!.body).toMatchObject({ model: "image", prompt: "Circle", size: "1024x1024", quality: "high", response_format: "b64_json" });
+  expect(seen[3]!.body).toEqual({ model: "embedding", input: "Semantic query" });
+  expect(seen.every(({ headers }) => headers.get("authorization") === `Bearer ${API_KEY}` && headers.get("x-vendor") === "configured")).toBe(true);
+  expect(repos.usage.summarize(0).bySlot.find((x) => x.slot === "embedding")).toMatchObject({ calls: 1, failures: 0, inputTokens: 9 });
+
+  assign("image", "gpt-image-2");
+  await multimodal.generateImage("Circle");
+  expect(seen.at(-1)!.body).not.toHaveProperty("response_format");
+  assign("image", "url-image");
+  await expect(multimodal.generateImage("Circle")).rejects.toThrow(ToolError);
+  expect(seen.at(-1)!.path).toBe("/v1/images/generations");
+});
+
+test("Gemini sends inline audio, parses generated images, and uses embedContent", async () => {
+  const { assign, multimodal, seen } = fixture();
+  assign("stt", "models/asr", "google");
+  assign("image", "visual", "google");
+  assign("embedding", "vectors", "google");
+  expect(await multimodal.transcribe(AUDIO, { filename: "recording.wav" })).toMatchObject({ text: "录音内容" });
+  expect((await multimodal.generateImage("A circle")).bytes).toEqual(Buffer.from(PNG));
+  expect(await multimodal.embed("vector input")).toEqual(new Float32Array([0, 0.25, 1]));
+  expect(seen[0]!.body).toMatchObject({
+    contents: [{ parts: [expect.any(Object), { inlineData: { mimeType: "audio/wav", data: Buffer.from(AUDIO).toString("base64") } }] }],
+  });
+  expect(seen[1]!.body).toMatchObject({ generationConfig: { responseModalities: ["TEXT", "IMAGE"] } });
+  expect(seen[2]!.body).toEqual({ content: { parts: [{ text: "vector input" }] } });
+  expect(seen.every(({ headers }) => headers.get("x-goog-api-key") === API_KEY && !headers.has("authorization"))).toBe(true);
+  assign("image", "imagen-test", "google");
+  expect((await multimodal.generateImage("A circle")).mime).toBe("image/png");
+  expect(seen.at(-1)!.path).toBe("/v1beta/models/imagen-test:predict");
+});
+
+test("image URL downloads use the provider's proxy and omit provider credentials", async () => {
+  const { assign, multimodal } = fixture();
+  const requests: { url: string; headers: Headers }[] = [];
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      requests.push({ url: req.url, headers: new Headers(req.headers) });
+      if (req.method === "POST") return Response.json({ data: [{ url: "http://8.8.8.8/generated.png?signature=test" }] });
+      return new Response(PNG);
+    },
+  });
+  cleanups.push(() => proxy.stop(true), () => setLlmEgress(null));
+  const routed: (string | undefined)[] = [];
+  setLlmEgress((id) => {
+    routed.push(id);
+    return { proxy: { url: proxy.url.href, respectNoProxy: false } };
+  });
+  assign("image");
+  const image = await multimodal.generateImage("Circle");
+  expect(image.mime).toBe("image/png");
+  expect(new Uint8Array(image.bytes)).toEqual(PNG);
+  expect(routed).toEqual(["gateway", "gateway"]);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]!.headers.get("authorization")).toBe(`Bearer ${API_KEY}`);
+  expect(requests[1]!.url).toContain("/generated.png?signature=test");
+  expect(requests[1]!.headers.has("authorization")).toBe(false);
+  expect(requests[1]!.headers.has("x-vendor")).toBe(false);
+});
+
+test("unassigned slots and failed egress degrade safely", async () => {
+  const { assign, multimodal, seen, repos } = fixture();
+  expect(await multimodal.transcribe(AUDIO, {})).toBeNull();
+  expect(await multimodal.embed("query")).toBeNull();
+  await expect(multimodal.synthesize("test")).rejects.toThrow(ToolError);
+  await expect(multimodal.generateImage("test")).rejects.toThrow(ToolError);
+  expect(seen).toHaveLength(0);
+
+  assign("embedding", "failing");
+  expect(await multimodal.embed("query")).toBeNull();
+  expect(repos.usage.summarize(0).bySlot[0]).toMatchObject({ calls: 1, failures: 1 });
+  const settings = new RuntimeSettings(repos.settings);
+  settings.update({ proxyRouting: { ...settings.values.proxyRouting, providers: { gateway: "proxy" } } });
+  const router = new ProxyRouter({ settings });
+  await router.start();
+  setLlmEgress((id) => router.fetchOptions("llm", id ? settings.values.proxyRouting.providers[id] : undefined));
+  cleanups.push(async () => { setLlmEgress(null); await router.stop(); });
+  assign("embedding");
+  expect(await multimodal.embed("blocked")).toBeNull();
+  expect(seen).toHaveLength(1);
+});
+
+test("an authorized turn transcribes incoming and replied audio, skips oversize and redacts", async () => {
+  const { assign, multimodal, repos, seen } = fixture();
+  const { port, channels } = makePort(repos);
+  const admins = new AdminCache(channels, silentLog);
+  const services = makeServices(repos, port, { admins, multimodal });
+  const tasks = new TaskTracker();
+  const llm = new FakeLlm(() => ({ text: "收到" }));
+  const shutdown = new AbortController();
+  cleanups.push(() => shutdown.abort());
+  const pipeline = new InboundPipeline({
+    timeZone: "Asia/Shanghai", repos, port, llm, auth: new AuthService(repos.acl, admins, new OwnerDirectory(repos.owners)), admins,
+    executor: createToolExecutor(silentLog), services,
+    verification: { startMemberVerification: async () => {}, startJoinRequestVerification: async () => {}, cancelOnLeave: async () => {}, handleAnswer: async () => {} },
+    tasks, shutdown: shutdown.signal, log: silentLog, summaries: null,
+  });
+  let loads = 0;
+  const voice: InboundAttachment = {
+    kind: "voice", filename: "voice.ogg", mime: "audio/ogg", load: async () => { loads++; return AUDIO; },
+  };
+  await pipeline.handle({ type: "message", message: inbound({ text: "", kind: "media", attachments: [voice] }) });
+  expect(loads).toBe(0);
+  assign("stt");
+  await pipeline.handle({ type: "message", message: inbound({ from: "375", text: "", kind: "media", attachments: [voice] }) });
+  expect(loads).toBe(0);
+  const oversize = { ...voice, size: MAX_TRANSCRIPTION_BYTES + 1 };
+  const message = inbound({
+    text: "", kind: "media", attachments: [voice, oversize],
+    replyTo: { messageId: "531", attachments: [{ ...voice, kind: "audio" }] },
+  });
+  await pipeline.handle({ type: "message", message });
+  expect(await tasks.idle(5_000)).toBe(true);
+  expect(loads).toBe(2);
+  expect(seen).toHaveLength(2);
+  const context = messageTextOf(llm.calls.at(-1)!.messages.at(-1)!.content);
+  expect(context).toContain("[语音转写]: 你好，语音已转写");
+  expect(context).toContain("[语音转写]: （被回复消息的语音，仅作引用）你好，语音已转写");
+  expect(context).toContain("超过 10 MiB");
+  expect(context).not.toContain(API_KEY);
+  expect(repos.messages.get("main:dm:" + OWNER_ID, message.messageId)?.content).toBe("[语音]");
+});
+
+test("generation tools require slots and chat permission, deliver through ActionPort and hide again on clear", async () => {
+  const { assign, multimodal, repos } = fixture();
+  const { port, fake } = makePort(repos);
+  const sent: Array<{ chatId: string; media: OutboundMedia }> = [];
+  fake.port.sendMedia = async (chatId, media) => { sent.push({ chatId, media }); return String(500 + sent.length); };
+  const services = makeServices(repos, port, { multimodal });
+  const executor = createToolExecutor(silentLog);
+  const ctx = toolCtx(services, { scopeKey: GROUP_SCOPE, caps: ["chat"] });
+  const image = "media_generate_image";
+  const speech = "media_generate_speech";
+  const run = (name: string, args: object) => executor.execute({ id: "c1", name, argumentsJson: JSON.stringify(args) }, ctx);
+  expect(executor.visibleNames(ctx)).not.toContain(image);
+  expect(executor.visibleNames(ctx)).not.toContain(speech);
+  assign("image");
+  assign("tts");
+  expect(executor.visibleNames(ctx)).toEqual(expect.arrayContaining([image, speech]));
+  expect(executor.visibleNames(toolCtx(services, { scopeKey: GROUP_SCOPE, caps: [] }))).not.toContain(image);
+  expect((await run(image, { prompt: "A circle", caption: "Example" })).isError).toBe(false);
+  expect((await run(speech, { text: "A voice message" })).isError).toBe(false);
+  expect(sent.map(({ chatId, media }) => [chatId, media.kind, media.mime, media.caption])).toEqual([
+    [GROUP_ID, "photo", "image/png", "Example"], [GROUP_ID, "voice", "audio/ogg", undefined],
+  ]);
+  repos.providers.clearSlot("tts");
+  expect(executor.visibleNames(ctx)).not.toContain(speech);
+  expect((await run(speech, { text: "Blocked" })).isError).toBe(true);
+  expect(sent).toHaveLength(2);
+});
+
+test("the active embedding slot indexes old facts and updates hybrid recall after reassignment", async () => {
+  const { assign, multimodal, repos, seen } = fixture();
+  const memory = repos.memories.save({ scopeKey: GROUP_SCOPE, fact: "Conference location", createdBy: OWNER_ID, targetUserId: null });
+  const signal = new AbortController().signal;
+  const current = () => multimodal.memoryEmbedder(signal);
+  await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
+  expect(seen).toHaveLength(0);
+  assign("embedding");
+  const openai = current()!;
+  await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
+  expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "Where is the venue?", ...openai })).toEqual([memory]);
+  assign("embedding", "vectors", "google");
+  const gemini = current()!;
+  expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "Where is the venue?", ...gemini })).toEqual([]);
+  await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
+  expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "Where is the venue?", ...gemini })).toEqual([memory]);
+  expect(repos.memories.hasEmbeddings(GROUP_SCOPE, openai.model, Date.now())).toBe(false);
+});
+
+test("the authenticated Web Admin API assigns, probes and clears all four optional slots", async () => {
+  const { llm, multimodal, repos } = fixture();
+  const { owners, jobs } = makeServices(repos, makePort(repos).port);
+  const username = "admin";
+  const password = "test-only multimodal password";
+  repos.adminAuth.beginSetup("unused");
+  repos.adminAuth.update({
+    username, passwordHash: await Bun.password.hash(password, { algorithm: "argon2id", memoryCost: 64, timeCost: 1 }),
+    bootstrapTokenHash: null, mustSetup: false,
+  });
+  const server = new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, {
+    repos, llm, multimodal, owners, jobs, playbooks: new PlaybookRegistry(), secrets: new SecretsVault(repos.secrets, { key: TEST_KEY }),
+  }, { adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS });
+  server.start();
+  cleanups.push(() => server.stop());
+  const base = `http://127.0.0.1:${server.port}/api/`;
+  const login = await fetch(base + "auth/login", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username, password }),
+  });
+  expect(login.status).toBe(200);
+  const { csrfToken } = await login.json() as { csrfToken: string };
+  const headers = { cookie: login.headers.get("set-cookie")!.split(";")[0]!, "x-csrf-token": csrfToken };
+  for (const slot of MULTIMODAL_SLOTS) {
+    const url = base + "llm/slots/" + slot;
+    const saved = await fetch(url, {
+      method: "PUT", headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ providerId: "gateway", modelId: slot }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ slot, providerId: "gateway", modelId: slot });
+    expect((await fetch(url + "/test", { method: "POST", headers })).status).toBe(200);
+  }
+  const list = async () => (await (await fetch(base + "llm/slots", { headers })).json()) as { slots: { slot: string }[] };
+  expect((await list()).slots.map((slot) => slot.slot)).toEqual(expect.arrayContaining([...MULTIMODAL_SLOTS]));
+  for (const slot of MULTIMODAL_SLOTS) {
+    const url = base + "llm/slots/" + slot;
+    expect((await fetch(url, { method: "DELETE", headers: { cookie: headers.cookie } })).status).toBe(403);
+    expect(await (await fetch(url, { method: "DELETE", headers })).json()).toEqual({ cleared: true });
+    expect(multimodal.configured(slot)).toBe(false);
+  }
+  expect((await list()).slots).toEqual([]);
+  expect((await fetch(base + "llm/slots/chat", { method: "DELETE", headers })).status).toBe(400);
+});

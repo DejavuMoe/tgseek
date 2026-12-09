@@ -10,12 +10,11 @@
  * allows private networks), vault credentials released only to `mcp:<id>`,
  * and results scrubbed of the credential and anything secret-shaped.
  */
-import { isIP } from "node:net";
 import { z } from "zod";
 import { redact } from "../logger";
 import type { SecretsVault } from "../secrets/vault";
 import { BRIDGE_ERROR_HEADER } from "../web/socks";
-import { assertPublicUrl, systemLookup } from "../web/ssrf";
+import { pinPublicDestination } from "../web/ssrf";
 import { mcpToolSchema, type McpServerConfig } from "./types";
 
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -78,17 +77,6 @@ export function clean(value: unknown, secrets: readonly string[] = []): unknown 
   return value;
 }
 
-/** Rejects with `signal.reason` once `signal` aborts. */
-function cancelled(signal: AbortSignal): { promise: Promise<never>; dispose(): void } {
-  let onAbort: () => void = () => {};
-  const promise = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  promise.catch(() => undefined);
-  return { promise, dispose: () => signal.removeEventListener("abort", onAbort) };
-}
-
 /**
  * Resolves and checks an HTTP destination, then pins the checked address for
  * the connection (proxy CONNECT included): returns the URL to fetch plus the
@@ -96,25 +84,12 @@ function cancelled(signal: AbortSignal): { promise: Promise<never>; dispose(): v
  */
 export async function pinDestination(endpoint: URL, allowPrivateNetwork: boolean, signal: AbortSignal):
   Promise<{ url: URL; host?: string; serverName: string }> {
-  const serverName = endpoint.hostname.replace(/^\[|\]$/g, "");
-  const url = new URL(endpoint);
-  if (allowPrivateNetwork) return { url, serverName };
-  const host = serverName;
-  const abort = cancelled(signal);
+  if (allowPrivateNetwork) return { url: new URL(endpoint), serverName: endpoint.hostname.replace(/^\[|\]$/g, "") };
   try {
-    await assertPublicUrl(url, async () => {
-      signal.throwIfAborted();
-      const ips = await Promise.race([systemLookup(host), abort.promise]);
-      const address = ips.find((ip) => isIP(ip) === 4) ?? ips[0];
-      if (address) url.hostname = isIP(address) === 6 ? `[${address}]` : address;
-      return ips;
-    });
+    return await pinPublicDestination(endpoint, signal);
   } catch {
     throw new Error("MCP destination is blocked or could not be resolved.");
-  } finally {
-    abort.dispose();
   }
-  return { url, host: endpoint.host, serverName };
 }
 
 /** Headers shared by the HTTP transports: the operator's extra headers and the vault credential. */

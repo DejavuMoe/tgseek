@@ -407,9 +407,62 @@ WHEN old.fact IS NOT new.fact BEGIN
 END;
 `;
 
+/**
+ * v3: skill evolution. Every saved `SKILL.md` is snapshotted into
+ * `skill_revisions` (rollback in the Web Admin Console), and changes proposed
+ * by the agent while `learningMode` is `confirm` wait in `skill_drafts`.
+ */
+const V3_SKILL_EVOLUTION = `
+CREATE TABLE IF NOT EXISTS skill_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  skill_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  source TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_skill_revisions_skill ON skill_revisions(skill_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS skill_drafts (
+  id TEXT PRIMARY KEY,
+  skill_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  content TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_skill_drafts_status ON skill_drafts(status, created_at DESC);
+`;
+
+/**
+ * v4: self-learning traces. Compact, redacted records of tool failures, owner
+ * corrections and multi-step tool workflows, read by the daily reflection job
+ * and pruned after 30 days by housekeeping.
+ */
+const V4_AGENT_TRACES = `
+CREATE TABLE IF NOT EXISTS agent_traces (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  caller_is_owner INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  tool_name TEXT,
+  ok INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_traces_created ON agent_traces(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_traces_scope ON agent_traces(scope_key, created_at DESC);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
+  { version: 3, name: "skill-evolution", sql: V3_SKILL_EVOLUTION },
+  { version: 4, name: "agent-traces", sql: V4_AGENT_TRACES },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

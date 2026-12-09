@@ -18,12 +18,16 @@ import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { setLlmEgress } from "./llm/adapters/http";
+import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
 import { log, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
+import { AutoExtractService } from "./memory/auto-extract";
 import { ConsolidationCoordinator } from "./memory/consolidator";
 import { KnowledgeBase } from "./memory/kb";
+import { ReflectionService } from "./memory/reflection";
+import { indexMemoryEmbeddings } from "./memory/search";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import { createPluginManager, MarketplaceService, PluginEngine, registerHostVirtualModules } from "./plugins";
 import { PrivacyGuard } from "./privacy";
@@ -34,7 +38,7 @@ import { KeyfileError, SecretsVault } from "./secrets";
 import { SandboxRunner } from "./sandbox/runner";
 import { RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
-import { createToolExecutor } from "./tools";
+import { createSkillTools, createToolExecutor, registerSkillActions } from "./tools";
 import { createSandboxTools } from "./tools/sandbox";
 import { createSecretManageTool } from "./tools/secrets";
 import type { ToolServices } from "./tools/types";
@@ -112,6 +116,7 @@ async function main(): Promise<void> {
   const channels = new ChannelRegistry(log.child({ mod: "channels" }));
   const port = new ActionPort(channels, repos, log.child({ mod: "port" }), privacy);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
+  const multimodal = new MultimodalClient(llm, repos);
   const fallback = new FallbackManager({
     repos,
     llm,
@@ -152,13 +157,32 @@ async function main(): Promise<void> {
     dataDir: config.dataDir,
     log: log.child({ mod: "mcp" }),
   });
-  const skills = new SkillManager({ repo: repos.skills, dataDir: config.dataDir, http, log: log.child({ mod: "skills" }) });
+  const skills = new SkillManager({
+    repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts, dataDir: config.dataDir, http, log: log.child({ mod: "skills" }),
+  });
   const adopted = skills.syncFromDisk();
   if (adopted.imported.length) log.info("skill files adopted from the data directory (disabled)", { skills: adopted.imported });
   executor.register(skills.tool());
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
+  const embeddingShutdown = new AbortController();
+  let embeddingTimer: ReturnType<typeof setInterval> | undefined;
+  let embeddingCursor = 0;
+  let indexing = false;
+  const indexEmbeddings = () => {
+    if (indexing) return;
+    tasks.spawn(async () => {
+      indexing = true;
+      try {
+        embeddingCursor = await indexMemoryEmbeddings(
+          repos, () => multimodal.memoryEmbedder(embeddingShutdown.signal), embeddingCursor, redactOutbound, embeddingShutdown.signal,
+        );
+      } finally {
+        indexing = false;
+      }
+    }, () => log.warn("memory embedding indexing failed"));
+  };
   const consolidation = new ConsolidationCoordinator(repos, { llm, log, signal: shutdown.signal }, tasks);
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), port);
   const scheduler = new JobScheduler({
@@ -193,9 +217,49 @@ async function main(): Promise<void> {
     profiles,
     kb,
     background,
+    multimodal,
+    get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
+  // Self-learning: post-turn extraction (stage 1) and the daily reflection over traces (stage 2).
+  const slotAvailable = (slot: Parameters<LlmRegistry["describeSlot"]>[0]) => llm.describeSlot(slot) !== null;
+  const autoExtract = new AutoExtractService({
+    repos,
+    llm,
+    slotAvailable,
+    enabled: () => settings.values.autoExtractEnabled,
+    tasks,
+    log: log.child({ mod: "auto-extract" }),
+    scrub: redactOutbound,
+    signal: shutdown.signal,
+  });
+  const reflection = new ReflectionService({
+    repos,
+    llm,
+    slotAvailable,
+    kb,
+    skills,
+    settings: () => settings.values,
+    timeZone: config.timeZone,
+    tasks,
+    log: log.child({ mod: "reflection" }),
+    scrub: redactOutbound,
+    signal: shutdown.signal,
+    notify: async (r) => {
+      const parts = [
+        r.lessonsAdded ? `新增 ${r.lessonsAdded} 条经验（global/LESSONS.md）` : null,
+        r.applied ? `已应用 ${r.applied} 个技能改动` : null,
+        r.drafts ? `${r.drafts} 个技能草稿待审批（Web 管理后台 → 技能 → 待审批草稿）` : null,
+      ].filter(Boolean);
+      const html = `🧠 每日复盘完成：${parts.join("；")}。`;
+      await Promise.allSettled(owners.dmScopes().map((scope) => port.sendHtml(scope.key, html, { record: false })));
+    },
+  });
+  executor.onFailure((failure) => reflection.recordToolError(failure));
+  // Owner-only self-authoring of skills; `learningMode` decides between applying at once and drafts.
+  for (const tool of createSkillTools({ skills, learningMode: () => settings.values.learningMode, actions })) executor.register(tool);
+  registerSkillActions(actions, skills, port, log.child({ mod: "skills" }));
   const playbookRunnerDeps: PlaybookRunnerDeps = {
     registry: playbooks,
     taskStates: repos.taskStates,
@@ -246,6 +310,8 @@ async function main(): Promise<void> {
     rateLimiter,
     skills,
     sandbox,
+    autoExtract,
+    reflection,
     runtime: () => ({
       version: APP_VERSION,
       model: llm.describeSlot("chat"),
@@ -254,7 +320,7 @@ async function main(): Promise<void> {
       webAdminEnabled: true,
     }),
   });
-  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation });
+  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection });
   settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
     for (const value of next.sensitiveValues) privacy.add(value);
@@ -293,8 +359,10 @@ async function main(): Promise<void> {
     kb,
     background,
     playground,
+    multimodal,
     proxyRouter,
     consolidation,
+    reflection,
     repos,
     owners,
     pairing,
@@ -330,6 +398,8 @@ async function main(): Promise<void> {
     mcp.close();
     scheduler.stop();
     runner.stop();
+    clearInterval(embeddingTimer);
+    embeddingShutdown.abort();
     fallback.stop();
     privacy.stop();
     pool.stop();
@@ -384,6 +454,8 @@ async function main(): Promise<void> {
   await pluginEngine.startEnabled();
   scheduler.start();
   runner.start();
+  indexEmbeddings();
+  embeddingTimer = setInterval(indexEmbeddings, 30_000);
   log.info("tgseek ready", {
     channels: channels.size,
     providers: repos.providers.count(),

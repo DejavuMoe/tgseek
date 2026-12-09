@@ -7,6 +7,7 @@ import { JOB_TOOLS } from "./jobs";
 import { MEDIA_TOOLS } from "./media";
 import { KB_TOOLS, MEMORY_TOOLS } from "./memory";
 import { MOD_TOOLS } from "./mod";
+export { createSkillTools, registerSkillActions } from "./skills";
 import { SYSTEM_TOOLS } from "./system";
 import { TASK_TOOLS } from "./tasks";
 
