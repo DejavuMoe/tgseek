@@ -138,7 +138,7 @@ async function main(): Promise<void> {
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }), profiles);
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   executor.register(createSecretManageTool(secrets));
-  // Owner-only sandbox: the tools stay invisible until an operator turns `sandboxEnabled` on (read per call).
+  // Sandbox presets and member access are checked on each tool call.
   const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values });
   for (const tool of createSandboxTools(sandbox)) executor.register(tool);
   const mcp = new McpManager(repos.mcpServers, executor, {

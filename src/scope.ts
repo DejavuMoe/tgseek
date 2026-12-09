@@ -8,11 +8,11 @@
  * conversation. Every id is an opaque string; nothing here assumes a platform.
  */
 
-export const CAPABILITIES = ["chat", "mod", "acl", "task", "system"] as const;
+export const CAPABILITIES = ["chat", "mod", "acl", "task", "code", "system"] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
 /** Capabilities that may be stored in `acl_rules`. `system` is owner-only and never persisted. */
-export const GRANTABLE_CAPABILITIES = ["chat", "mod", "acl", "task"] as const;
+export const GRANTABLE_CAPABILITIES = ["chat", "mod", "acl", "task", "code"] as const;
 export type GrantableCapability = (typeof GRANTABLE_CAPABILITIES)[number];
 
 /** Capabilities that a non-owner `acl` holder may hand out or take away inside their own scope. */

@@ -12,6 +12,11 @@ FROM oven/bun:${BUN_VERSION}-slim AS bun
 FROM node:${NODE_VERSION}-slim AS node
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
+FROM debian:13-slim AS sandbox-exec
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
+COPY src/sandbox/exec-linux.c /tmp/exec-linux.c
+RUN cc -O2 -Wall -Wextra -Werror -o /tgseek-sandbox-exec /tmp/exec-linux.c
+
 # Stage 1: build the JavaScript bundle. The output is plain JS for the Bun runtime
 # (no `--compile`), so the builder runs on the build machine's own architecture.
 FROM --platform=$BUILDPLATFORM jdxcode/mise:${MISE_VERSION}-debian AS builder
@@ -64,6 +69,7 @@ COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=uv /uv /uvx /usr/local/bin/
+COPY --from=sandbox-exec /tgseek-sandbox-exec /usr/local/bin/tgseek-sandbox-exec
 RUN ln -s bun /usr/local/bin/bunx && \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx

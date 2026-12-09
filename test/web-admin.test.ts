@@ -685,6 +685,8 @@ describe("web admin management API", () => {
       sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false,
       proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", providers: {} },
       sandboxEnabled: false, sandboxTimeoutSec: 30, sandboxMaxOutputBytes: 65536,
+      sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
+      sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false,
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -718,7 +720,7 @@ describe("web admin management API", () => {
     const saved = await browser.call("settings", "PUT", { sandboxEnabled: true, sandboxTimeoutSec: 60 });
     expect(saved.status).toBe(200);
     expect(runtimeSettings.values).toMatchObject({ sandboxEnabled: true, sandboxTimeoutSec: 60, sandboxMaxOutputBytes: 65536 });
-    for (const bad of [{ sandboxTimeoutSec: 4 }, { sandboxTimeoutSec: 121 }, { sandboxMaxOutputBytes: 1024 }, { sandboxEnabled: "yes" }]) {
+    for (const bad of [{ sandboxTimeoutSec: 4 }, { sandboxTimeoutSec: 601 }, { sandboxMaxOutputBytes: 1024 }, { sandboxEnabled: "yes" }]) {
       expect((await browser.call("settings", "PUT", bad)).status).toBe(400);
     }
     expect((await browser.call("sandbox/reset", "POST", undefined, { "x-csrf-token": "wrong" })).status).toBe(403);
@@ -1159,7 +1161,7 @@ test("permissions directory searches literal text, pages results, and reports in
   expect(await (await browser.call("permissions?directory=chats&q=People")).json()).toMatchObject({
     directory: "chats", total: 1, items: [{ chatId: "-17", scopeKey, instanceId: INSTANCE }],
     presets: { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] },
-    grantableCapabilities: ["chat", "mod", "acl", "task"],
+    grantableCapabilities: ["chat", "mod", "acl", "task", "code"],
     roles: ["chat_admin", "everyone"],
   });
   // Numeric ids are accepted and stored as strings.

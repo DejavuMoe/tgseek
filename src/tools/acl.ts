@@ -82,7 +82,7 @@ function describeRule(ctx: ToolContext, r: AclRule) {
 export const aclGrant = defineTool({
   name: "acl_grant",
   description:
-    "在当前会话作用域内给用户或角色授予能力（chat=对话、mod=群管、acl=授权管理、task=自动任务）。非主人只能授予自己拥有的 chat/mod。",
+    "在当前会话作用域内给用户或角色授予能力（chat=对话、mod=群管、acl=授权管理、task=自动任务、code=隔离代码沙盒）。非主人只能授予自己拥有的 chat/mod。",
   schema: z.object({
     ...Subject,
     capabilities: z
