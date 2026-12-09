@@ -2,13 +2,70 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.4.4` released on `master`, schema `v1` (`tgseek.sqlite`). Seven official channel plugins, six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`).
+> **Current baseline**: `v0.4.5` released on `master`, schema `v1` (`tgseek.sqlite`). Seven official channel plugins, six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (677 tests across 48 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (196 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (681 tests across 49 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (196 pass / 0 fail) & `build-plugins.ts --check`.
 
 ---
 
-## 1. v0.4.5+ Backlog
+## 1. v0.5.x Roadmap — Persistent, Autonomous & Pluggable Agent
+
+Inspired by persistent agent architectures (long-horizon goals, two-layer filesystem + structured memory, self-authoring procedural skills, real execution sandboxes, and continuous reflection), `v0.5.x` evolves tgseek from a reactive, tightly-constrained bot into an **autonomous, self-learning, multi-modal personal & community agent** — while preserving zero-trust boundaries against untrusted users and prompt injection.
+
+Delivery is split into **three independently releasable milestones**:
+
+### Milestone `v0.5.0` — Native Channel Liberation & Usable Execution Workspace
+
+Eliminates the "add one platform API → modify core → release core" bottleneck and turns the sandbox into a first-class, daily-usable execution environment.
+
+- [ ] **SDK v2.1: Two-Layer Channel Capabilities & Channel-Scoped Native Tools**
+  - Expand the core cross-platform `ChannelPort` intersection: `sendMedia` (photo / audio / voice / video / animation / document), `react` (emoji reaction), `sendPoll` / `stopPoll`, and inbound rich attachments (voice, audio, video, PDF/code/text documents, GIF).
+  - Add **`channelTools`** on `ChannelDriver` so channel plugins can directly register platform-native LLM tools bound to the live `instanceId` and its authenticated platform client — exposed only in chats of that platform, evolving via hot plugin upgrades with zero core changes.
+  - Upgrade `FORMAT_RULES` and `src/format/` to expose all canonical rich-text capabilities (`<tg-time>`, `||spoiler||`, underline, expandable quotes, custom emoji where supported).
+- [ ] **Official Channel Plugins v2.0 (Telegram Benchmark + Full 7-Channel Alignment)**
+  - **`channel-telegram` v2.0** (aligned with Bot API 9.3–10.5): full rich-media send/receive (`sendPhoto`, `sendVoice`, `sendAudio`, `sendVideo`, `sendAnimation`, `sendMediaGroup`, `sendSticker`, `sendLocation`, `sendDice`), interactive (`sendPoll`/`stopPoll`, `setMessageReaction`, `sendChecklist`), full moderation (`deleteMessages` batch up to 100, `banChatSenderChat`/`unbanChatSenderChat`, `setChatTitle`/`setChatDescription`/`setChatPhoto`, fine-grained `setChatPermissions`, `createChatInviteLink`/`revokeChatInviteLink`, `promoteChatMember`/`setChatAdministratorCustomTitle`, `getChatMemberCount`), Forum Topics CRUD (`createForumTopic`/`editForumTopic`/`closeForumTopic`/`reopenForumTopic`/`deleteForumTopic`), and `sendMessageDraft` `can_stop` / `MessageGenerationStopped` handling.
+  - **All 6 other official channel plugins** (`channel-discord`, `channel-feishu`, `channel-slack`, `channel-wecom`, `channel-onebot`, `channel-weixin`): implement core `sendMedia` / `react` / `sendPoll` where supported + register each platform's high-frequency native tools (Discord threads/roles/embeds, Feishu cards/docs/media, WeCom/Slack/OneBot/WeChat media & native actions).
+- [ ] **Sandbox v2 — Tiered Workspace & Artifact Delivery**
+  - **Tiered Freedom & RBAC (`code` capability)**:
+    - Owners get full access to `<DATA_DIR>/sandbox/owner` across **DM, groups, scheduled jobs, and background tasks** (configurable freedom preset in Web Admin: Conservative / Standard / Unrestricted Owner).
+    - Non-owner members explicitly granted the new **`code`** capability run inside **isolated per-scope/per-user workspaces** (`<DATA_DIR>/sandbox/scopes/<hash>`) with stricter rate limits, quotas, timeouts, restricted network policy, prompt-injection output framing, and hard isolation from owner files, `SKILL.md` skills, and global memory.
+  - **Out-of-the-Box Tooling & Optional Host Mount**:
+    - Wire `UV_CACHE_DIR`, `NPM_CONFIG_CACHE`, `XDG_CACHE_HOME` inside the sandbox so `uv run --with ... python`, `bun`, and `node` work smoothly under read-only rootfs.
+    - Add `sandbox_edit_file` (targeted edits), configurable higher timeout ceiling (up to 600s), and **`send_media` / `send_file`** tools so the agent can deliver generated charts, PDFs, reports, and files directly back to the chat.
+    - Support optional `compose.yaml` bind mount (e.g. `/workspace`) gated behind an explicit owner-only toggle in the Web Admin Console.
+  - **Inbound Document & GIF Support**: fix `image/gif` handling in `src/llm/media.ts`; pass inbound PDFs/code/logs/CSVs into the model (when natively supported) or into the workspace for script analysis.
+
+### Milestone `v0.5.1` — Persistent Memory v4 & Self-Evolution Loop
+
+Transforms memory and skills from static storage into a living, self-improving system.
+
+- [ ] **Memory v4 — Hybrid Search + Dual-Track Filesystem Knowledge Base**
+  - **SQLite FTS5 + Optional Embedding Hybrid Retrieval**: upgrade structured short memories (`memories` table) with SQLite FTS5 full-text search (BM25) plus optional `embedding` model slot for semantic recall.
+  - **Markdown Knowledge Base (`<DATA_DIR>/memory/`)**: structured long-form Markdown notes (people profiles, project context, SOPs, lessons learned, reflection logs) readable, writable, and searchable by the agent via unified memory tools, with a dual view (structured table + Markdown editor) in the Web Admin Console.
+- [ ] **Two-Stage Self-Learning & Reflection Loop**
+  - **Stage 1 — Post-Turn Lightweight Auto-Extract**: after substantive conversations or owner corrections, asynchronously extract durable facts, preferences, and decisions using a low-cost slot (`digest`/`guard`) so key context is never lost when the main model forgets `memory_write`.
+  - **Stage 2 — Daily Deep Reflection**: nightly review of failed tool calls, repeated workflows, and owner corrections to update knowledge notes and propose or refine procedural skills.
+- [ ] **Self-Authoring Procedural Skills (`SKILL.md` Evolution)**
+  - Add `skill_create` / `skill_update` tools for owner-authorized contexts so the agent can codify working workflows and lessons directly into `SKILL.md`.
+  - **Configurable Approval Policy** (in Web Admin): choose between **autonomous learning** (auto-apply with full version history & one-click rollback in console) or **owner confirmation** (save as draft + send interactive approval buttons to the owner).
+
+### Milestone `v0.5.2` — Proactive Goal Engine, Async Sub-Agents & Full Multimodal Slots
+
+Gives tgseek long-horizon initiative, non-blocking deep work, and full audio/image I/O.
+
+- [ ] **Persistent Goals & Proactive Heartbeat**
+  - **Natural-Language Goals + Visual Console Management**: create long-horizon goals in chat or Web Admin (objective, success criteria, check cadence / event triggers, dedicated state notes, progress log). On each wakeup, the agent evaluates state and decides whether to act, research, report progress, stay silent, or mark complete.
+  - **Self-Scheduling (`schedule_followup`) & Event Triggers**: let the agent schedule one-shot or conditional follow-ups for itself and react to configurable event triggers (chat patterns, member events, webhooks, plugin events).
+- [ ] **Hybrid Async Background Sub-Agents (`spawn_background_task`)**
+  - Automatically (for heavy multi-step research/coding) or on explicit user request, offload long-running turns to a background worker: reply immediately with a task ID without blocking the chat queue, stream progress in Web Admin, allow cancellation, and push final results/artifacts back to the originating chat.
+- [ ] **Core Multimodal Model Slots (Zero Extra Plugin Config)**
+  - Add optional **`stt`**, **`tts`**, **`image`**, and **`embedding`** slots directly under **Models** (reusing configured OpenAI/Gemini/compatible providers).
+  - **Inbound Voice/Audio**: pass natively to audio-capable models or auto-transcribe via the `stt` slot.
+  - **Outbound Image & Voice**: generate images via the `image` slot (or sandbox scripts), optionally self-inspect generated visuals with vision before sending, and send voice replies/briefings via the `tts` slot.
+
+---
+
+## 2. Long-Term Backlog
 
 - [ ] **Additional official channel plugins** — DingTalk (钉钉), Matrix, and LINE in `DejavuMoe/tgseek-plugins`.
 - [ ] **Marketplace `template` packages** — standalone playbook template packages (manifest `kind` reserved in `schemaVersion: 2`).
@@ -16,7 +73,7 @@ English | [简体中文](zh-CN/roadmap.md)
 
 ---
 
-## 2. Shipped (v0.4.0 – v0.4.4)
+## 3. Shipped (v0.4.0 – v0.4.5)
 
 Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.md); full release notes live in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -27,6 +84,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.4.2`** | Proxied WebSocket facade (`ctx.ws.connect`) wired to `ProxyRouter` across all 5 WS channel plugins; persistent TOTP replay protection (`admin.totp_last_step`); opt-in owner-only assistant sandbox (`sandbox_exec` / file tools in `<DATA_DIR>/sandbox`, `git`/`curl`/`jq` in image); marketplace `SKILL.md` skill packs (SHA-256 verified, 4 official skills); official **WeCom (企业微信)** channel plugin (`channel-wecom`); opt-in live-platform acceptance script (`scripts/live-accept.ts`). |
 | **`v0.4.3`** | `ChannelDirectory.getUserProfile` (`channel-telegram` v1.1.0 avatar + bio lookup), `mod_inspect_user` visual moderation tool, and per-chat opt-in join visual anti-spam (`profileCheckEnabled`); generic `awaiting_qr` inline SVG QR code binding UI with 2.5s auto-polling; official **Personal WeChat ClawBot** channel plugin (`channel-weixin`, Tencent iLink Bot API). |
 | **`v0.4.4`** | Web Admin fallback model configuration (`PUT /api/llm/fallback`, `FallbackDrawer.svelte`); General tab first under System & Security; section header, two-column card and RBAC matrix alignment fixes; content-hashed asset URLs (`?v=<hash>`) with `Cache-Control: no-cache` and skill install fallback. |
+| **`v0.4.5`** | Cross-platform message pinning (`ChannelModeration.pin`/`unpin`/`unpinAll`, `ctx.turn.replyToMessageId`, `mod_pin_message` group moderation tool) and `channel-telegram` v1.2.0 `unpinAllChatMessages` support. |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
