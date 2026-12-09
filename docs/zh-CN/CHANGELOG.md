@@ -9,6 +9,8 @@
 ### 修复
 
 - Web 管理后台的表格会为模型分工说明等不换行的文字留足空间。窄窗口下，较宽的表格可在卡片内横向滚动。
+- **实时日志格式标准化与语法高亮。** 修复 `LogTerminal` 中日志消息与结构化 `key=value` 字段紧贴无空格的问题，为日志级别（`DEBUG`/`INFO`/`WARN`/`ERROR`）增加配色徽章，并对字段键名与不同类型的值（数字、布尔、错误、字符串）进行清晰着色区分。
+- **Telegram 表格紧凑排版与 `github-watch` v2.1.0。** 将 `<pre>` 等宽对齐表格的宽度阈值从 42 放宽至 52 列。官方 `github-watch` v2.1.0 在 Star 表格中去除重复的 `owner/` 前缀，并将仓库本身未开启安全功能（`Dependabot alerts are disabled`、`no analysis found`、`Secret scanning is disabled`）与真实凭据权限错误区分开，不再产生大量误报警告或阻断基线更新。
 
 ### 测试
 

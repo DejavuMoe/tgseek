@@ -38,10 +38,25 @@
   });
   const waiting = $derived(frozen ? entries.length - frozen.length : 0);
 
+  interface FieldToken { key: string; value: string; kind: "bool" | "num" | "err" | "str" }
+
+  function fieldPairs(entry: LogEntry): FieldToken[] {
+    return Object.entries(entry.fields).map(([key, value]) => {
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      const lower = key.toLowerCase();
+      const kind: FieldToken["kind"] =
+        lower === "err" || lower === "error" || (lower === "ok" && value === false) ? "err"
+        : typeof value === "boolean" ? "bool"
+        : typeof value === "number" ? "num"
+        : "str";
+      return { key, value: text, kind };
+    });
+  }
+
   function fieldsText(entry: LogEntry): string {
-    const pairs = Object.entries(entry.fields);
+    const pairs = fieldPairs(entry);
     if (!pairs.length) return "";
-    return pairs.map(([key, value]) => key + "=" + (typeof value === "string" ? value : JSON.stringify(value))).join(" ");
+    return pairs.map(({ key, value }) => key + "=" + value).join(" ");
   }
 
   function lineText(entry: LogEntry): string {
@@ -186,7 +201,16 @@
             <span class="term-time">{clock(Date.parse(entry.ts) || Date.now())}</span>
             <span class="term-level">{entry.level}</span>
             <span class="term-mod">{entry.mod ?? "—"}</span>
-            <span class="term-msg">{entry.msg}{#if Object.keys(entry.fields).length}<span class="term-fields"> {fieldsText(entry)}</span>{/if}</span>
+            <span class="term-content">
+              <span class="term-msg">{entry.msg}</span>
+              {#if Object.keys(entry.fields).length}
+                <span class="term-fields">
+                  {#each fieldPairs(entry) as pair (pair.key)}
+                    <span class="term-kv"><span class="term-k">{pair.key}</span><span class="term-eq">=</span><span class="term-v {pair.kind}">{pair.value}</span></span>
+                  {/each}
+                </span>
+              {/if}
+            </span>
           </button>
           {#if expanded === entry.seq}<pre class="term-json">{JSON.stringify({ ts: entry.ts, level: entry.level, mod: entry.mod, msg: entry.msg, ...entry.fields }, null, 2)}</pre>{/if}
         </div>

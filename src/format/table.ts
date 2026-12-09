@@ -61,7 +61,7 @@ export function renderTable(table: TableNode, renderCell: (cell: string) => stri
   for (const row of plain) {
     for (const [i, cell] of row.entries()) widths[i] = Math.max(widths[i] ?? 0, displayWidth(cell));
   }
-  if (widths.reduce((sum, width) => sum + width, 0) + (widths.length - 1) * 3 <= 42) {
+  if (widths.reduce((sum, width) => sum + width, 0) + (widths.length - 1) * 3 <= 52) {
     const lines = plain.map((row) => widths.map((width, i) => {
       const cell = row[i] ?? "";
       return cell + " ".repeat(width - displayWidth(cell));
