@@ -151,7 +151,7 @@
   {@const used = jobsUsing(c?.playbooks ?? [])}
   <Setting title={p.name} description={p.description ?? ""}>
     {#snippet heading()}
-      <span class="dot {st.dot}" class:live={state === "active"}></span>{p.name}<Badge mono>{p.id}</Badge>
+      <span class="dot {st.dot}" class:live={state === "active"}></span><span class="break-anywhere">{p.name}</span><Badge mono>{p.id}</Badge>
       {#if p.version}<Badge mono outline>v{p.version}</Badge>{/if}
       {#if src}<Badge tone={src.tone} title={src.title}>{src.label}</Badge>{/if}
       {#if risk && p.risk}<Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label} <span class="mono">{p.risk}</span></Badge>{/if}

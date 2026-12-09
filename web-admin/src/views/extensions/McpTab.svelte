@@ -142,14 +142,14 @@
           <div class="mcp-head">
             <div class="grow stack">
               <span class="setting-title">
-                <span class="dot {st.tone === 'neutral' ? 'off' : st.tone}" class:live={server.status === "connected"}></span>{server.name}
+                <span class="dot {st.tone === 'neutral' ? 'off' : st.tone}" class:live={server.status === "connected"}></span><span class="break-anywhere">{server.name}</span>
                 <Badge mono>{server.id}</Badge>
                 <Badge tone={st.tone} title={st.tip()}>{st.label()}</Badge>
                 <Badge outline>{transportLabel(server.transport)}</Badge>
                 {#if server.allowPrivateNetwork}<Badge tone="warn" title={t("mcp.privNetTip")}>{t("mcp.privNet")}</Badge>{/if}
                 {#if server.ownerDmOnly}<Badge title={t("mcp.dmOnlyTip")}><Icon name="lock" size={12} />{t("mcp.dmOnly")}</Badge>{/if}
               </span>
-              <span class="setting-desc mono truncate">{endpoint(server)}</span>
+              <span class="setting-desc mono truncate" title={endpoint(server)}>{endpoint(server)}</span>
               <span class="chips">
                 <Badge outline>{server.secretName ? t("mcp.secret", { name: server.secretName }) : t("mcp.noSecret")}</Badge>
                 <Badge outline>{proxyModeLabel(server.proxyMode)}</Badge>
@@ -179,7 +179,7 @@
                 <div class="setting nested">
                   <div class="setting-text">
                     <span class="setting-title">
-                      <span class="mono">{tool.name}</span>
+                      <span class="mono break-anywhere">{tool.name}</span>
                       <Badge tone={tool.readOnly ? "ok" : "warn"}>{tool.readOnly ? t("mcp.tool.readonly") : t("mcp.tool.write")}</Badge>
                       {#if tool.destructive}<Badge tone="danger" title={t("mcp.tool.destructiveTip")}>{t("mcp.tool.destructive")}</Badge>{/if}
                       {#if tool.enabled && !tool.registered}<Badge outline title={t("mcp.tool.unregisteredTip")}>{t("mcp.tool.unregistered")}</Badge>{/if}

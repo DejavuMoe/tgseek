@@ -40,13 +40,13 @@
   {:else if result}
     <dl class="kv plain">
       <dt>{t("prev.result")}</dt><dd><Badge tone={TONE[result.status] ?? "neutral"} dot>{label(result.status)}</Badge></dd>
-      <dt>{t("prev.summary")}</dt><dd>{result.summary || "—"}</dd>
+      <dt>{t("prev.summary")}</dt><dd><span class="pre-wrap">{result.summary || "—"}</span></dd>
     </dl>
     {#if result.coverageGaps.length}
       <div class="block-title">{t("prev.gaps")}</div>
       <div class="picker">
         {#each result.coverageGaps as gap, i (i)}
-          <div class="picker-item"><span class="mono">{gap.area ?? ""}</span><span class="fg-3 grow">{gap.reason ?? ""}</span></div>
+          <div class="picker-item"><span class="mono">{gap.area ?? ""}</span><span class="fg-3 grow break-anywhere">{gap.reason ?? ""}</span></div>
         {/each}
       </div>
     {/if}

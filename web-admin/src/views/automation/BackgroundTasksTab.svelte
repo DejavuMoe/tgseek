@@ -1,5 +1,6 @@
 <script lang="ts">
   import Badge from "../../components/Badge.svelte";
+  import BackgroundTaskDrawer from "./BackgroundTaskDrawer.svelte";
   import Empty from "../../components/Empty.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
@@ -17,12 +18,14 @@
   let chats = $state<Chat[]>([]);
   let loaded = $state(false);
   let error = $state("");
-  let open = $state<Record<string, boolean>>({});
+  let detailId = $state<string | null>(null);
   let cancelling = $state<Record<string, boolean>>({});
   let now = $state(Date.now());
 
   const live = (task: BackgroundTask) => task.status === "queued" || task.status === "running";
   const liveCount = $derived(tasks.filter(live).length);
+  // The drawer follows the polled list, so a running task's steps and result update while it is open.
+  const detail = $derived(detailId ? tasks.find((task) => task.id === detailId) ?? null : null);
 
   async function load() {
     try {
@@ -92,60 +95,40 @@
       <table class="table">
         <thead>
           <tr>
-            <th>{t("bg.col.task")}</th><th>{t("bg.col.status")}</th><th>{t("bg.col.scope")}</th>
-            <th>{t("bg.col.elapsed")}</th><th>{t("bg.col.result")}</th><th class="right">{t("bg.col.actions")}</th>
+            <th>{t("bg.col.task")}</th><th class="cell-nowrap">{t("bg.col.status")}</th><th>{t("bg.col.scope")}</th>
+            <th class="cell-nowrap">{t("bg.col.elapsed")}</th><th>{t("bg.col.result")}</th><th class="cell-actions">{t("bg.col.actions")}</th>
           </tr>
         </thead>
         <tbody>
           {#each tasks as task (task.id)}
+            {@const latest = task.steps.length ? task.steps[task.steps.length - 1] : ""}
             <tr class:row-muted={!live(task)}>
-              <td>
+              <td class="cell-primary">
                 <div class="cell">
-                  <span class="cell-title">{task.title}</span>
+                  <span class="cell-title"><span class="clamp-2" title={task.title}>{task.title}</span></span>
                   <span class="cell-sub"><span class="mono">{task.id}</span></span>
                 </div>
               </td>
-              <td><Badge tone={TONE[task.status]} dot>{statusLabel(task.status)}</Badge></td>
+              <td class="cell-nowrap"><Badge tone={TONE[task.status]} dot>{statusLabel(task.status)}</Badge></td>
               <td><span class="truncate job-target" title={task.scopeKey}>{chatTitle(task.scopeKey)}</span></td>
-              <td class="nowrap tnum" title={task.startedAt ? datetime(task.startedAt) : ""}>{elapsed(task)}</td>
+              <td class="cell-nowrap tnum" title={task.startedAt ? datetime(task.startedAt) : ""}>{elapsed(task)}</td>
               <td>
-                {#if task.error}<span class="danger-fg">{task.error}</span>
-                {:else if task.resultSummary}<span>{task.resultSummary}</span>
-                {:else if task.steps.length}<span class="fg-3">{task.steps[task.steps.length - 1]}</span>
-                {:else}<span class="fg-3">—</span>{/if}
+                <div class="cell-text">
+                  {#if task.error}<span class="danger-fg clamp-2">{task.error}</span>
+                  {:else if task.resultSummary}<span class="clamp-2">{task.resultSummary}</span>
+                  {:else if latest}<span class="fg-3 clamp-2">{latest}</span>
+                  {:else}<span class="fg-3">—</span>{/if}
+                </div>
               </td>
-              <td>
+              <td class="cell-actions">
                 <div class="row-actions">
-                  <button class="btn ghost" type="button" aria-expanded={!!open[task.id]} onclick={() => (open[task.id] = !open[task.id])}>
-                    {open[task.id] ? t("bg.hideSteps") : t("bg.steps", { n: task.steps.length })}
-                  </button>
+                  <button class="btn ghost" type="button" title={t("bg.detailsTip")} onclick={() => (detailId = task.id)}>{t("bg.details")}</button>
                   {#if live(task)}
                     <button class="btn ghost danger" type="button" disabled={cancelling[task.id]} onclick={() => cancel(task)}>{t("bg.cancel")}</button>
                   {/if}
                 </div>
               </td>
             </tr>
-            {#if open[task.id]}
-              <tr class="detail-row">
-                <td colspan="6">
-                  <div class="block-title">{t("bg.prompt")}</div>
-                  <pre class="pre">{task.prompt}</pre>
-                  <div class="block-title">{t("bg.progress")}</div>
-                  {#if task.steps.length}
-                    <div class="timeline">
-                      {#each task.steps as step, index (index)}
-                        <div class="timeline-item">
-                          <span class="dot {index === task.steps.length - 1 && live(task) ? '' : 'ok'}"></span>
-                          <div>{step}</div>
-                        </div>
-                      {/each}
-                    </div>
-                  {:else}
-                    <p class="fg-3">{t("bg.noSteps")}</p>
-                  {/if}
-                </td>
-              </tr>
-            {/if}
           {:else}
             <tr>
               <td class="empty-cell" colspan="6"><Empty icon="clock" title={t("bg.emptyTitle")} hint={t("bg.emptyHint")} /></td>
@@ -156,3 +139,8 @@
     </div>
   {/if}
 </div>
+
+{#if detail}
+  <BackgroundTaskDrawer task={detail} tone={TONE[detail.status]} {statusLabel} elapsed={elapsed(detail)} chatTitle={chatTitle(detail.scopeKey)}
+    live={live(detail)} cancelling={cancelling[detail.id]} oncancel={() => detail && cancel(detail)} onclose={() => (detailId = null)} />
+{/if}

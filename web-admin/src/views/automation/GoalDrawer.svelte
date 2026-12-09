@@ -164,7 +164,7 @@
                 <span class="tnum">{datetime(run.startedAt)}</span>
                 <span class="tnum">{t("goal.took", { time: ms(run.finishedAt - run.startedAt) })}</span>
               </div>
-              {#if run.summary}<div>{run.summary}</div>{/if}
+              {#if run.summary}<div class="pre-wrap">{run.summary}</div>{/if}
             </div>
           </div>
         {/each}
