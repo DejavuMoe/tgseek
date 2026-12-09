@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_CONCURRENT_TURNS, MAX_QUEUED_PER_CHAT, turnQueueKey, turnSessionKey } from "../src/agent/conversation";
-import { forwardTag, InboundPipeline, parseForwardTag, recordInbound, storedContent, TypingKeeper } from "../src/agent/inbound";
+import { forwardTag, InboundPipeline, parseForwardTag, recordInbound, storedContent, TypingKeeper, type InboundDeps } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import { OwnerPairing } from "../src/auth/pairing";
 import type { InboundAction, InboundMemberEvent, InboundMessage, InboundSender } from "../src/channels/types";
@@ -72,7 +72,7 @@ type Reply = (call: number, params: LlmGenerateParams) => Partial<LlmGenerateRes
  * The inbound pipeline over one fake channel. With `gated`, a turn stays "in
  * the model" until the test calls `reply(msgId, text)`.
  */
-function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; everyoneChats?: boolean } = {}) {
+function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; everyoneChats?: boolean; extra?: Partial<InboundDeps> } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -129,6 +129,7 @@ function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; ev
     runtime: () => ({ version: "v0.0.0-test", model: "mock-model" }),
     rateLimiter: opts.limits ? new ChatRateLimiter({ limits: opts.limits }) : null,
     summaries: null,
+    ...opts.extra,
   });
   if (opts.everyoneChats !== false) repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
 
@@ -168,6 +169,36 @@ function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; ev
     sessionUuid: () => repos.settings.getChat(GROUP_SCOPE)!.sessionUuid,
   };
 }
+
+describe("self-learning hooks", () => {
+  test("a finished turn queues auto-extract and records its tool workflow; failed turns do neither", async () => {
+    const extracts: unknown[] = [];
+    const workflows: unknown[] = [];
+    const h = harness({
+      reply: (call) => (call === 1 ? { text: "" } : { text: "好的，记住了" }),
+      extra: {
+        autoExtract: { schedule: (turn) => (extracts.push(turn), true) },
+        reflection: { recordWorkflow: (scopeKey, owner, tools) => void workflows.push([scopeKey, owner, tools.length]) },
+      },
+    });
+    await h.send(dm("1", OWNER, "以后回答我的时候请尽量简洁一点"));
+    expect(extracts).toEqual([{
+      scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, isOwnerDm: true, wake: "dm", userText: "以后回答我的时候请尽量简洁一点", reply: "好的，记住了",
+    }]);
+    expect(workflows).toEqual([[OWNER_DM, true, 0]]);
+    // An empty model answer still completes the turn (nothing to mine, but the hook decides that).
+    await h.send(dm("2", OWNER, "第二条消息"));
+    expect(extracts).toHaveLength(2);
+    const broken = harness({
+      reply: () => {
+        throw new Error("model down");
+      },
+      extra: { autoExtract: { schedule: (turn) => (extracts.push(turn), true) } },
+    });
+    await broken.send(dm("3", OWNER, "这一轮会失败的消息内容"));
+    expect(extracts).toHaveLength(2);
+  });
+});
 
 describe("archive (recordInbound)", () => {
   test("stores the message, the sender and the conversation in one go", () => {

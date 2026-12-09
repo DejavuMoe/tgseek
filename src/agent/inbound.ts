@@ -32,6 +32,8 @@ import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmImagePart } from "../llm/types";
 import { redact, type Logger } from "../logger";
+import type { AutoExtractService } from "../memory/auto-extract";
+import type { ReflectionService } from "../memory/reflection";
 import { searchMemoriesHybrid } from "../memory/search";
 import { RollingSummaryService } from "../memory/summaries";
 import { isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
@@ -357,6 +359,10 @@ export interface InboundDeps {
   skills?: { catalogFor(scopeKey: string): string | null } | null;
   /** Saves uploaded files into the caller's sandbox workspace (`.inbox/`) when the caller may use the sandbox. */
   sandbox?: Pick<SandboxRunner, "canUse" | "stageUpload"> | null;
+  /** Post-turn background extraction of facts and preferences (self-learning stage 1). */
+  autoExtract?: Pick<AutoExtractService, "schedule"> | null;
+  /** Records multi-step tool workflows as traces for the daily reflection (self-learning stage 2). */
+  reflection?: Pick<ReflectionService, "recordWorkflow"> | null;
 }
 
 interface TurnInput {
@@ -670,6 +676,7 @@ export class InboundPipeline {
         if (placeholderId !== undefined) void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
       this.summaries?.schedule(scope.key, msg.threadId);
+      this.learnFrom(t, reply, result.toolRuns);
       turnLog.info("chat turn done", {
         wake: t.wake,
         llmCalls: result.llmCalls,
@@ -697,6 +704,25 @@ export class InboundPipeline {
       } else if (placeholderId !== undefined) {
         void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
+    }
+  }
+
+  /** Self-learning hooks after a completed turn; both only queue or record, never block the reply. */
+  private learnFrom(t: TurnInput, reply: string, toolRuns: readonly { name: string; isError: boolean }[]): void {
+    const { scope, msg, caller } = t;
+    try {
+      this.deps.reflection?.recordWorkflow(scope.key, caller.isOwner, toolRuns);
+      this.deps.autoExtract?.schedule({
+        scopeKey: scope.key,
+        callerId: caller.id,
+        callerIsOwner: caller.isOwner,
+        isOwnerDm: scope.type === "dm" && caller.isOwner,
+        wake: t.wake,
+        userText: msg.text,
+        reply,
+      });
+    } catch (err) {
+      this.deps.log.debug("self-learning hooks failed", { scopeKey: scope.key, err });
     }
   }
 

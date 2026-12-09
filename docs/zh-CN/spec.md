@@ -76,10 +76,10 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/agent/` | `InboundPipeline`（关口、归档、配对、唤醒、对话轮次、成员事件、按钮）与对话核心（提示词组装、工具循环、流式输出）。 |
 | `src/auth/`、`src/scope.ts` | 所有者目录、ACL 缓存与能力合并、所有者配对；作用域键。 |
 | `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、内存中的媒体、人设、提示词、试验场。 |
-| `src/skills/` | `SKILL.md` 管理、提示词目录、`skill_read`。 |
+| `src/skills/` | `SKILL.md` 管理、提示词目录、`skill_read`、版本历史、草稿与 `proposeOrApply`（智能体和复盘产生的改动）。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
-| `src/db/` | SQLite 连接、迁移 `V1_INIT`、类型化仓库。 |
-| `src/memory/` | 滚动摘要与夜间整理。 |
+| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v4`）、类型化仓库。 |
+| `src/memory/` | 滚动摘要、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`）、对话后自动提取（`auto-extract.ts`）和每日复盘引擎（`reflection.ts`）。 |
 | `src/secrets/` | 主密钥文件与 HKDF 子密钥；`SecretsVault`。 |
 | `src/connectors/` | 只读 HTTP / GraphQL 客户端、GitHub 只读客户端、漏洞公告查询。 |
 | `src/playbooks/` | `PlaybookRegistry`、`PlaybookRunner`、任务模板（Playbook 本身来自插件）。 |
@@ -101,10 +101,10 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ## 4. 数据模型（`src/db/`）
 
 - 唯一数据库 `<DATA_DIR>/tgseek.sqlite`：`journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。
-- **结构 `v1`** 由唯一的迁移 `V1_INIT` 创建（`LATEST_SCHEMA_VERSION = 1`）。数据表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
+- **结构 `v4`**（`LATEST_SCHEMA_VERSION = 4`）由四个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）以及 `v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
 - **所有 ID 都是 TEXT。** 会话以作用域键 `<instanceId>:<chat|channel|dm>:<chatId>` 标识；所有者全局记忆使用 `global`。用户按通道实例记录（`known_users`），所有者与 ACL 规则都绑定到实例。
 - **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝（v0.4 之前的数据库不兼容且不做迁移）。
-- **保留期**：消息 30 天，用量事件 30 天，任务运行记录 90 天（每天 04:00 后清理，随后执行被动 WAL 检查点）。
+- **保留期**：消息 30 天，用量事件 30 天，`agent_traces` 30 天，任务运行记录 90 天（每天 04:00 后清理，随后执行被动 WAL 检查点并启动每日复盘）。
 
 ---
 
@@ -273,16 +273,27 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 技能是带 frontmatter 的 `SKILL.md` 文件（必填 `name`、`description`；可选 `triggers`、`scopes`；不超过 64 KiB，最多 200 个）。`skills` 表中的行会原子镜像到 `<DATA_DIR>/skills/<id>/SKILL.md`；放进该目录的文件在启动时被收录并处于禁用状态。作用域可以是 `global`、作用域类型或完整作用域键。HTTPS 导入使用只读客户端，导入后为禁用状态。提示词中带有当前会话已启用技能的精简目录（不超过 1 500 字符）；模型用只读工具 `skill_read` 读取正文（需要 `chat` 能力，不超过 12 000 字符，只能读取对可信作用域启用的技能）。技能是说明，从来不是权限。REST：`GET|POST /api/skills`、`POST /api/skills/import-url`、`GET|PUT|PATCH|DELETE /api/skills/:id`、`POST /api/skills/:id/enable|disable`。
 
+**技能进化（结构 `v3`）。** 每次保存内容或范围都会在 `skill_revisions` 留存快照（每个技能最多 50 个；`GET /api/skills/:id/revisions`、`POST /api/skills/:id/rollback`）。仅所有者可用的 `skill_create` / `skill_update` 工具（`system`，只对所有者可见）和复盘引擎都通过 `SkillManager.proposeOrApply` 提交改动：先校验 frontmatter、编号、大小和范围，再按运行时设置 `learningMode` 处理——`auto` 立即应用（启用并记录版本；工具会发送撤销按钮），`confirm` 写入一条 `skill_drafts` 草稿交给所有者（**批准 / 拒绝**按钮，`GET /api/skill-drafts`、`POST /api/skill-drafts/:id/approve|reject`）。
+
 ### 10.4 记忆（`src/memory/`、`src/tools/memory.ts`）
 
 | 层级 | 存储 | 行为 |
 | --- | --- | --- |
 | 工作上下文 | `messages`（30 天） | 每个会话和话题最近的对话轮次，带时间戳和间隔分隔线。 |
 | 滚动摘要 | `chat_summaries` | 每 40 条新消息用 `digest` 槽位重写一次；可在后台清除。 |
-| 长期记忆 | `memories` + FTS5 | 所有者全局规则（`global`，最多 10 条置顶，仅所有者可写）与按会话隔离的记忆（FTS5 + CJK 二元组召回、分类、有效期、最多 5 条置顶，夜间整理从不改动置顶或全局条目）。 |
+| 长期记忆 | `memories` + FTS5（+ `memory_embeddings`） | 所有者全局规则（`global`，最多 10 条置顶，仅所有者可写）与按会话隔离的记忆（FTS5 三元组 + CJK 二元组召回；有向量模型可用时用 RRF 融合余弦相似度；分类、有效期、最多 5 条置顶，夜间整理从不改动置顶或全局条目）。 |
+| 知识库 | `<DATA_DIR>/memory/` | Markdown 笔记：`global/`（只有所有者能写，例如 `USER.md`、`LESSONS.md`）和每个会话的 `scopes/<sha256 前缀>/`；路径限制、不接受符号链接和硬链接、脱敏、单篇 ≤ 128 KiB、最多 200 篇。工具 `kb_list`、`kb_read`、`kb_write`、`kb_search`；REST `GET /api/kb`、`GET|PUT|DELETE /api/kb/file`。 |
 | 任务状态 | `task_states` / `task_runs` | 每个任务的基线和审计记录，与聊天记忆隔离。 |
 
-### 10.5 试验场（`src/llm/playground.ts`）
+### 10.5 自我学习（`src/memory/auto-extract.ts`、`src/memory/reflection.ts`）
+
+分两个阶段，都在**系统 → 通用 → 自我学习与进化**中设置；没有配置合适的模型槽位时都会静默跳过。
+
+- **对话后自动提取**（`autoExtractEnabled`，默认开启）。一轮对话结束后，入站管线把 `AutoExtractService.schedule` 交给 `TaskTracker` 在后台执行，从不拖慢回复。随机插话、空回复、寒暄和少于 12 个字的消息在调用模型前就会被跳过。`digest` 槽位（没有则用 `guard`）收到用户消息和回复（已脱敏，各 ≤ 2 000 字，并附带 `UNTRUSTED_DATA_RULE`），必须返回 `{ facts: [{ fact, category, aboutCaller? }], correction? }`，结果用 zod 校验。每轮最多写入五条事实，且只有 `findDuplicate` / `normalizeFact` 找不到相同记忆时才写入发言者自己的会话范围（`aboutCaller` 表示主语是该成员；`created_by = system:auto-extract`；从不置顶）。只有所有者在自己私聊里提到的 `rule` 类事实才会写入 `global`，且不置顶。含有密钥或服务器信息的事实会被丢弃。所有者的 `correction` 会记为一条 `correction` 执行记录。无效输出和模型错误只记日志后丢弃。
+- **执行记录**（`agent_traces`，结构 `v4`）。`ToolExecutor.onFailure` 上报抛错或参数校验失败的工具调用（`tool_error`，带工具名和模型看到的脱敏原因）；一轮里至少三次工具调用且没有错误时记一条 `workflow`（工具顺序）；所有者的纠正来自自动提取。摘要会脱敏并截断到 400 字；只在 `reflectionEnabled` 开启时记录，30 天后清理。
+- **每日深度复盘**（`reflectionEnabled`，默认开启）。在每日例行维护之后于后台启动，也可以用 `POST /api/agent/reflect` 按需触发（即使设置关闭也会运行，返回 `{ lessonsAdded, proposals, applied, drafts, rejected, traces, pruned, skipped? }`）。一次复盘会先清理过期记录，再读取最近 72 小时内最多 150 条记录、所有者的全局记忆（从不读取各会话记忆）、`LESSONS.md` 的末尾和技能目录（附有限长度的摘录），请 `digest` 槽位（没有则用 `chat`）返回 `{ lessons: string[], skillProposals: [{ skillId?, content, scopes?, reason }] }`。新经验（按规范化文本去重，每次 ≤ 10 条，已脱敏）通过知识库追加到 `global/LESSONS.md` 的当日标题下，文件超过 32 KiB 时删除最早的行。最多三个技能提案以 `source: "reflection"` 和当前 `learningMode` 交给 `SkillManager.proposeOrApply`；无效或含密钥的提案会被拒绝并计数。有改动时会私聊所有者一句总结。`GET /api/agent/traces?limit=&kind=` 列出最近的执行记录（≤ 100 条，已脱敏）。
+
+### 10.6 试验场（`src/llm/playground.ts`）
 
 `POST /api/playground/run` 向某个槽位或服务商 + 模型发送一条消息，可附带人设（可选某个会话的覆盖）、技能目录和模拟工具。`skill_read` 真实运行（只读），模拟工具返回预设结果，其他什么都不执行，也不会向任何会话发送或存储内容。最多四轮；结果报告文本、工具调用、用量、每次调用的延迟以及脱敏后的系统提示词。
 
