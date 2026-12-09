@@ -6,6 +6,28 @@ export interface MemoryEmbedder {
   embed: (text: string) => Promise<Float32Array | null>;
 }
 
+const INDEX_BATCH_SIZE = 8;
+
+/** A rotating cursor lets a rejected fact be retried without blocking later memories. */
+export async function indexMemoryEmbeddings(
+  { memories }: Pick<Repos, "memories">,
+  currentEmbedder: () => MemoryEmbedder | undefined,
+  cursor: number,
+  scrub: (text: string) => string,
+  signal: AbortSignal,
+): Promise<number> {
+  const embedder = currentEmbedder();
+  if (!embedder || signal.aborted) return 0;
+  const pending = memories.pendingEmbeddings(embedder.model, cursor, INDEX_BATCH_SIZE);
+  for (const memory of pending) {
+    if (signal.aborted || currentEmbedder()?.model !== embedder.model) return 0;
+    const vector = await embedder.embed(scrub(memory.fact));
+    if (signal.aborted || currentEmbedder()?.model !== embedder.model) return 0;
+    if (vector) memories.saveEmbedding(memory, embedder.model, vector);
+  }
+  return pending.length < INDEX_BATCH_SIZE ? 0 : pending[pending.length - 1]!.id;
+}
+
 interface SearchOptions {
   scopeKey: string;
   query: string;

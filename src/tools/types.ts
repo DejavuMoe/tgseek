@@ -10,6 +10,7 @@ import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { LlmImagePart } from "../llm/types";
 import type { ToolRunLimits } from "../llm/agent-loop";
+import type { MultimodalClient } from "../llm/multimodal";
 import type { Logger } from "../logger";
 import type { KnowledgeBase } from "../memory/kb";
 import type { MemoryEmbedder } from "../memory/search";
@@ -49,6 +50,7 @@ export interface ToolServices {
   profiles?: Pick<ProfileInspector, "inspect">;
   kb?: KnowledgeBase;
   memoryEmbedder?: MemoryEmbedder;
+  multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage">;
   timeZone: string;
 }
 

@@ -89,4 +89,57 @@ export const chatSendPoll = defineTool({
   },
 });
 
-export const MEDIA_TOOLS = [chatReact, chatSendPoll];
+export const mediaGenerateImage = defineTool({
+  name: "media_generate_image",
+  description: "根据描述生成一张图片并发送到当前会话，可附加说明文字。",
+  schema: z.object({
+    prompt: z.string().trim().min(1).max(8_000),
+    caption: z.string().trim().max(1_000).optional(),
+  }),
+  anyOf: ["chat"],
+  scopes: ["chat", "dm"],
+  phase: 1,
+  visible: (ctx) => ctx.services.multimodal?.configured("image") === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "photo"),
+  async execute(args, ctx) {
+    const { multimodal, privacy, port } = ctx.services;
+    if (!multimodal) throw new ToolError("请先在模型设置中配置 image 槽位。");
+    const signal = ctx.limits?.signal;
+    const { bytes, mime } = await multimodal.generateImage(privacy.forModel(args.prompt, false), { signal });
+    signal?.throwIfAborted();
+    const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
+    const messageId = await delivered(() => port.sendMedia(
+      ctx.scope.key, { kind: "photo", bytes, mime, filename: `image.${extension}`, caption: args.caption },
+      { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId },
+    ));
+    return { ok: true, messageId };
+  },
+});
+
+export const mediaGenerateSpeech = defineTool({
+  name: "media_generate_speech",
+  description: "把文字转成语音消息并发送到当前会话。",
+  schema: z.object({
+    text: z.string().trim().min(1).max(4_096),
+    voice: z.string().trim().min(1).max(80).optional(),
+  }),
+  anyOf: ["chat"],
+  scopes: ["chat", "dm"],
+  phase: 1,
+  visible: (ctx) => ctx.services.multimodal?.configured("tts") === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "voice"),
+  async execute(args, ctx) {
+    const { multimodal, privacy, port } = ctx.services;
+    if (!multimodal) throw new ToolError("请先在模型设置中配置 tts 槽位。");
+    const signal = ctx.limits?.signal;
+    const { bytes, mime } = await multimodal.synthesize(privacy.forModel(args.text, false), {
+      voice: args.voice, format: "opus", signal,
+    });
+    signal?.throwIfAborted();
+    const messageId = await delivered(() => port.sendMedia(
+      ctx.scope.key, { kind: "voice", bytes, mime, filename: "voice.ogg" },
+      { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId },
+    ));
+    return { ok: true, messageId };
+  },
+});
+
+export const MEDIA_TOOLS = [chatReact, chatSendPoll, mediaGenerateImage, mediaGenerateSpeech];

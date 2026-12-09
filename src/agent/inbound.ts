@@ -14,6 +14,7 @@ import type { ActionPort } from "../channels/action-port";
 import type {
   ChannelIdentity,
   InboundAction,
+  InboundAttachment,
   InboundEvent,
   InboundForward,
   InboundMemberEvent,
@@ -27,6 +28,7 @@ import type { ActionTokenStore } from "../format/action-tokens";
 import { DraftStreamer } from "../format/draft";
 import { escapeHtml, mention } from "../format/html";
 import { collectInboundDocuments, collectInboundImages } from "../llm/media";
+import { MAX_TRANSCRIPTION_BYTES } from "../llm/multimodal";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
@@ -62,6 +64,26 @@ const FLOOD_WINDOW_MS = 10 * 60_000;
 const TYPING_INTERVAL_MS = 4_500;
 const THINKING_HTML = "<i>思考中…</i>";
 const MODEL_UNAVAILABLE_HTML = "⚠️ 模型暂时不可用，请稍后再试。";
+const TRANSCRIPTION_TIMEOUT_MS = 30_000;
+const MAX_AUDIO_PER_TURN = 4;
+
+function isAudio(attachment: InboundAttachment): boolean {
+  return attachment.kind === "voice" || attachment.kind === "audio";
+}
+
+async function loadAudio(attachment: InboundAttachment, signal: AbortSignal): Promise<Uint8Array> {
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const canceled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([attachment.load(signal), canceled]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
 
 /**
  * One "typing…" indicator per (conversation, thread), shared by every turn
@@ -221,7 +243,7 @@ function isPerson(sender: InboundSender): boolean {
  */
 export function recordInbound(repos: Pick<Repos, "db" | "settings" | "acl" | "messages">, msg: InboundMessage): Scope {
   const scope = scopeForChat(msg.instanceId, msg.chatId, msg.chatType);
-  const content = storedContent(msg);
+  const content = storedContent(msg) || (msg.attachments?.some(isAudio) ? "[语音]" : "");
   const { sender } = msg;
   repos.db.transaction(() => {
     repos.settings.ensureChat({
@@ -464,7 +486,10 @@ export class InboundPipeline {
     }
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
     if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
-    if (sender.isBot || sender.kind === "chat" || !msg.text.trim()) return;
+    if (sender.isBot || sender.kind === "chat") return;
+    const hasText = Boolean(msg.text.trim());
+    if (!hasText && !(this.deps.services.multimodal?.configured("stt")
+      && (msg.attachments?.some(isAudio) || msg.replyTo?.attachments?.some(isAudio)))) return;
     const me = port.identity(msg.instanceId);
     if (!me) return;
 
@@ -476,7 +501,7 @@ export class InboundPipeline {
       { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
     );
     // Media without words can wake the bot in DMs or by replying to it, never at random.
-    if (!wake || (wake === "random" && msg.kind === "media")) return;
+    if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
     const caps = dmCaps ?? (await auth.capabilitiesFor(uid, scope));
     if (!caps.has("chat")) {
@@ -580,7 +605,8 @@ export class InboundPipeline {
       images = vision.images;
       if (vision.notes.length) annotations.push(...vision.notes);
     }
-    const documents = [...(msg.attachments ?? []), ...(msg.replyTo?.attachments ?? [])].filter((a) => a.kind === "document");
+    const attachments = [...(msg.attachments ?? []), ...(msg.replyTo?.attachments ?? [])];
+    const documents = attachments.filter((a) => a.kind === "document");
     if (documents.length) {
       const actor: SandboxActor = { caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps }, scope, isOwnerDm };
       const sandbox = deps.sandbox?.canUse(actor) ? deps.sandbox : null;
@@ -590,6 +616,34 @@ export class InboundPipeline {
           ...(sandbox ? { stage: (filename: string, bytes: Uint8Array) => sandbox.stageUpload(filename, bytes, actor) } : {}),
         })),
       );
+    }
+    const multimodal = deps.services.multimodal;
+    if (multimodal?.configured("stt")) {
+      const signal = AbortSignal.any([deps.shutdown, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
+      const audio = [...new Set(attachments.filter(isAudio))];
+      for (const attachment of audio.slice(0, MAX_AUDIO_PER_TURN)) {
+        if (signal.aborted) break;
+        if ((attachment.size ?? 0) > MAX_TRANSCRIPTION_BYTES) {
+          annotations.push("[提示：语音文件超过 10 MiB，已跳过]");
+          continue;
+        }
+        try {
+          const bytes = await loadAudio(attachment, signal);
+          if (bytes.byteLength > MAX_TRANSCRIPTION_BYTES) {
+            annotations.push("[提示：语音文件超过 10 MiB，已跳过]");
+            continue;
+          }
+          const result = await multimodal.transcribe(bytes, { mime: attachment.mime, filename: attachment.filename, signal });
+          if (result?.text) {
+            const text = deps.services.privacy.forModel(redact(result.text), isOwnerDm).slice(0, 8_000);
+            const quoted = msg.attachments?.includes(attachment) ? "" : "（被回复消息的语音，仅作引用）";
+            annotations.push(`[语音转写]: ${quoted}${indentBody(text)}`);
+          }
+        } catch {
+          annotations.push("[提示：语音转写失败，已跳过]");
+        }
+      }
+      if (audio.length > MAX_AUDIO_PER_TURN) annotations.push(`[提示：本次最多转写 ${MAX_AUDIO_PER_TURN} 个语音文件]`);
     }
     const embedder = deps.services.memoryEmbedder;
     const related = await searchMemoriesHybrid(repos, {

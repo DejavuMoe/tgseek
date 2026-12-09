@@ -68,7 +68,7 @@ export function shouldFallBack(err: unknown, callerSignal?: AbortSignal): boolea
   return !NO_FALLBACK_STATUSES.has(err.status);
 }
 
-function authHeaders(provider: Provider): Record<string, string> {
+export function authHeaders(provider: Provider): Record<string, string> {
   switch (provider.protocol) {
     case "anthropic":
       return { "x-api-key": provider.apiKey, "anthropic-version": "2023-06-01" };

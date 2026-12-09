@@ -148,3 +148,27 @@ export async function assertPublicUrl(
   const bad = addresses.find((a) => !isAllowedIp(a));
   if (bad) throw new BlockedUrlError(`禁止访问内网或保留地址：${host} → ${bad}`);
 }
+
+/** Pin a checked public address while preserving the original HTTP host and TLS name. */
+export async function pinPublicDestination(endpoint: URL, signal: AbortSignal) {
+  const serverName = endpoint.hostname.replace(/^\[|\]$/g, "");
+  const url = new URL(endpoint);
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await assertPublicUrl(url, async () => {
+      const ips = await Promise.race([systemLookup(serverName), aborted]);
+      const address = ips.find((ip) => isIP(ip) === 4) ?? ips[0];
+      if (address) url.hostname = isIP(address) === 6 ? `[${address}]` : address;
+      return ips;
+    });
+    signal.throwIfAborted();
+    return { url, host: endpoint.host, serverName };
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}

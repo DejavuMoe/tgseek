@@ -3,12 +3,12 @@ import { inspectPermissions, type OwnerDirectory, type PermissionSubject } from 
 import type { OwnerPairing } from "../auth/pairing";
 import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
-import { APP_REVISION, APP_VERSION } from "../config";
+import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
 import type { ChatConfig } from "../db/repo/settings";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
@@ -23,6 +23,7 @@ import type { FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
 import type { LlmRegistry } from "../llm/registry";
+import type { MultimodalClient } from "../llm/multimodal";
 import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
@@ -42,6 +43,7 @@ import {
 import type { SandboxRunner } from "../sandbox/runner";
 import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
+import { ToolError } from "../tools/types";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
 import { McpManagerError, type McpManager } from "../mcp/manager";
 import type { Playground } from "../llm/playground";
@@ -89,6 +91,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb"> {
   runtimeSettings?: RuntimeSettings;
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
+  multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
   /** Live plugin status, for views that only name plugins (vault consumers, templates). */
@@ -253,6 +256,8 @@ const slotInput = z.object({
   maxTokens: integer.positive(),
   timeoutMs: integer.min(100).max(600_000),
 });
+const optionalSlotInput = slotInput.partial({ temperature: true, maxTokens: true, timeoutMs: true });
+const multimodalSlot = z.enum(MULTIMODAL_SLOTS);
 
 function maskProvider({ apiKey, extraHeaders, ...provider }: Provider) {
   return {
@@ -465,7 +470,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
   const agent = await handleAgentApi(req, url, deps);
   if (agent) return agent;
-  const [, , resource, rawId, action, extra] = url.pathname.split("/");
+  const [, , section, first, second, third, ...rest] = url.pathname.split("/");
+  const llmSlots = section === "llm" && first === "slots";
+  const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];
   if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, "找不到这个页面。");
   let id: string | undefined;
   try {
@@ -814,11 +821,25 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
   }
 
-  if (resource === "slots" && id && !action && method === "PUT") {
-    const slot = validate(z.enum(MODEL_SLOTS), id);
-    const input = await read(req, slotInput);
-    found(repos.providers.get(input.providerId));
-    return json(repos.providers.assignSlot({ slot, ...input }));
+  if (resource === "slots") {
+    if (!id && !action && method === "GET") return json({ slots: repos.providers.listSlots() });
+    if (id && !action && method === "PUT") {
+      const slot = validate(z.enum(MODEL_SLOTS), id);
+      const input = await read(req, multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
+      found(repos.providers.get(input.providerId));
+      return json(repos.providers.assignSlot({ slot, ...SLOT_DEFAULTS[slot], ...input }));
+    }
+    if (id && !action && method === "DELETE") {
+      return json({ cleared: repos.providers.clearSlot(validate(multimodalSlot, id)) });
+    }
+    if (id && action === "test" && method === "POST" && deps.multimodal) {
+      try {
+        return json(await deps.multimodal.probe(validate(multimodalSlot, id), req.signal));
+      } catch (err) {
+        if (err instanceof ToolError) throw new ApiError(400, err.message);
+        throw err;
+      }
+    }
   }
 
   if (resource === "llm" && id === "fallback") {
