@@ -32,6 +32,7 @@ import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmImagePart } from "../llm/types";
 import { redact, type Logger } from "../logger";
+import { searchMemoriesHybrid } from "../memory/search";
 import { RollingSummaryService } from "../memory/summaries";
 import { isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
@@ -47,6 +48,7 @@ import {
   MAX_CONCURRENT_TURNS,
   MAX_QUEUED_PER_CHAT,
   memoryLines,
+  RELATED_MEMORIES,
   runConversationTurn,
   turnQueueKey,
   TurnScheduler,
@@ -589,6 +591,15 @@ export class InboundPipeline {
         })),
       );
     }
+    const embedder = deps.services.memoryEmbedder;
+    const related = await searchMemoriesHybrid(repos, {
+      scopeKey: scope.key,
+      query: msg.text,
+      limit: RELATED_MEMORIES,
+      related: true,
+      model: embedder?.model,
+      embed: embedder ? (query) => embedder.embed(deps.services.privacy.forModel(query, false)) : undefined,
+    });
     const messages = buildChatPrompt({
       persona,
       now,
@@ -600,7 +611,7 @@ export class InboundPipeline {
       caps: t.caps,
       wake: t.wake,
       isOwnerDm,
-      memories: memoryLines(repos, scope, msg.text, t.caller.id, deps.timeZone),
+      memories: memoryLines(repos, scope, msg.text, t.caller.id, deps.timeZone, related),
       globalMemories: globalMemoryLines(repos, deps.timeZone),
       summary: this.summaries?.summaryFor(scope.key, msg.threadId) ?? null,
       history,

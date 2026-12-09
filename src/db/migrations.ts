@@ -389,7 +389,28 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 );
 `;
 
-export const MIGRATIONS: readonly Migration[] = [{ version: 1, name: "init", sql: V1_INIT }];
+const V2_MEMORY = `
+-- v1 already includes the trigram index and its synchronization triggers.
+INSERT INTO memories_fts(memories_fts) VALUES ('rebuild');
+
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+  memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vector BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_memory_embeddings_fact AFTER UPDATE OF fact ON memories
+WHEN old.fact IS NOT new.fact BEGIN
+  DELETE FROM memory_embeddings WHERE memory_id = new.id;
+END;
+`;
+
+export const MIGRATIONS: readonly Migration[] = [
+  { version: 1, name: "init", sql: V1_INIT },
+  { version: 2, name: "memory-v4", sql: V2_MEMORY },
+];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
 

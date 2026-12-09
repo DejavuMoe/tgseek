@@ -1,4 +1,5 @@
 import { APP_VERSION, type AdminWebConfig } from "../config";
+import { KB_MAX_FILE_BYTES, KB_MAX_PATH } from "../memory/kb";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
 import { isValidInstanceId } from "../scope";
 import type { ChannelSocket, ChannelSocketHandlers } from "../sdk/types";
@@ -15,6 +16,8 @@ const SECURITY_HEADERS = {
 };
 
 const API_BODY_LIMIT = 64 * 1024;
+/** JSON may encode each byte of a note or path as a six-byte escape. */
+const KB_BODY_LIMIT = 6 * (KB_MAX_FILE_BYTES + KB_MAX_PATH) + 1024;
 /** A platform's webhook delivery (one event, sometimes a small batch). */
 const HOOK_BODY_LIMIT = 1024 * 1024;
 /** A plugin upload: the bundle, its manifest and the multipart framing. */
@@ -190,7 +193,10 @@ export class WebAdminServer {
     // Body limits per route. A body without a declared length is refused, so the limit cannot be sidestepped by chunking.
     if (req.headers.has("transfer-encoding")) return error(411, "请求需要带 Content-Length。");
     const declared = req.headers.get("content-length");
-    const limit = pathname === UPLOAD_PATH ? UPLOAD_BODY_LIMIT : hook ? HOOK_BODY_LIMIT : API_BODY_LIMIT;
+    const limit = pathname === UPLOAD_PATH ? UPLOAD_BODY_LIMIT
+      : hook ? HOOK_BODY_LIMIT
+      : pathname === "/api/kb/file" && method === "PUT" ? KB_BODY_LIMIT
+      : API_BODY_LIMIT;
     if (declared !== null && !(Number(declared) <= limit)) return error(413, "请求内容过大。");
 
     if (hook) return this.webhook(req, hook[1] ?? "");

@@ -1,5 +1,6 @@
 /** Same-origin JSON client: session cookie + CSRF header, 401 drops back to the login screen. */
 import { t } from "./i18n.svelte";
+import type { KnowledgeNote } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly data: Record<string, unknown> = {}) {
@@ -39,6 +40,17 @@ export async function api<T = unknown>(path: string, method = "GET", body?: unkn
 }
 
 export const enc = encodeURIComponent;
+
+function noteUrl(scope: string, path: string): string {
+  return "kb/file?" + new URLSearchParams({ scope, path });
+}
+
+export const kbApi = {
+  list: (scope: string) => api<{ notes: KnowledgeNote[] }>("kb?scope=" + enc(scope)),
+  read: (scope: string, path: string) => api<{ content: string }>(noteUrl(scope, path)),
+  write: (scope: string, path: string, content: string) => api<{ content: string }>("kb/file", "PUT", { scope, path, content }),
+  remove: (scope: string, path: string) => api(noteUrl(scope, path), "DELETE"),
+};
 
 export function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

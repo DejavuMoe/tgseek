@@ -11,6 +11,8 @@ import type { LlmRegistry } from "../llm/registry";
 import type { LlmImagePart } from "../llm/types";
 import type { ToolRunLimits } from "../llm/agent-loop";
 import type { Logger } from "../logger";
+import type { KnowledgeBase } from "../memory/kb";
+import type { MemoryEmbedder } from "../memory/search";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
@@ -45,6 +47,8 @@ export interface ToolServices {
   playbooks?: Pick<PlaybookRegistry, "get" | "list">;
   /** Profile / avatar spam assessment (`mod_inspect_user`); absent disables the tool. */
   profiles?: Pick<ProfileInspector, "inspect">;
+  kb?: KnowledgeBase;
+  memoryEmbedder?: MemoryEmbedder;
   timeZone: string;
 }
 
@@ -98,6 +102,8 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   ownerDmOnly?: boolean;
   /** Delivery phase; tools beyond `ACTIVE_PHASE` are declared but never offered. */
   phase: 1 | 2 | 3;
+  /** Explicit output budget for core tools whose bounded results exceed the default. */
+  maxResultChars?: number;
   /** Extra visibility predicate on top of capabilities and scopes. */
   visible?: (ctx: ToolContext) => boolean;
   execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;

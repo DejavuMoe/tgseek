@@ -17,20 +17,20 @@ afterEach(() => {
 
 const TABLES = [
   "acl_rules", "action_tokens", "admin_auth", "admin_sessions", "channel_instances", "chat_configs", "chat_summaries",
-  "consolidation_runs", "installed_plugins", "known_users", "kv_settings", "mcp_servers", "memories", "messages", "model_slots",
+  "consolidation_runs", "installed_plugins", "known_users", "kv_settings", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots",
   "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "provider_models", "providers", "scheduled_jobs",
   "secrets", "skills", "task_runs", "task_states", "usage_events",
 ];
 
-describe("schema v1", () => {
-  test("one init migration creates every table from an empty file", () => {
+describe("schema v2", () => {
+  test("fresh migrations create every table from an empty file", () => {
     const db = openDatabase(":memory:");
     using _db = db;
-    expect(LATEST_SCHEMA_VERSION).toBe(1);
-    expect(MIGRATIONS.map(({ version, name }) => ({ version, name }))).toEqual([{ version: 1, name: "init" }]);
+    expect(LATEST_SCHEMA_VERSION).toBe(2);
+    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2]);
     expect(currentSchemaVersion(db)).toBe(0);
-    expect(migrate(db)).toEqual({ from: 0, to: 1 });
-    expect(currentSchemaVersion(db)).toBe(1);
+    expect(migrate(db)).toEqual({ from: 0, to: 2 });
+    expect(currentSchemaVersion(db)).toBe(2);
     const names = (type: string) => db
       .query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all(type).map((row) => row.name);
@@ -39,8 +39,21 @@ describe("schema v1", () => {
     // Nothing of the Telegram-only v0.3.x schema is created.
     for (const legacy of ["stickers", "sticker_packs", "tg_users", "heartbeat", "schema_migrations"]) expect(tables).not.toContain(legacy);
     // Running it again changes nothing.
-    expect(migrate(db)).toEqual({ from: 1, to: 1 });
+    expect(migrate(db)).toEqual({ from: 2, to: 2 });
     expect(names("table").filter((name) => !name.startsWith("memories_fts"))).toEqual(TABLES);
+  });
+
+  test("v1 upgrades to v2 with populated trigram recall", () => {
+    using db = openDatabase(":memory:");
+    db.run(MIGRATIONS[0]!.sql);
+    db.run("PRAGMA user_version = 1");
+    const { memories } = createRepos(db);
+    const note = memories.save({ scopeKey: GROUP_SCOPE, fact: "部署指南", createdBy: OWNER_ID, targetUserId: null });
+    // Emulate an old database whose memories predate its populated FTS index.
+    db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
+    expect(memories.search(GROUP_SCOPE, "部署指")).toEqual([]);
+    expect(migrate(db)).toEqual({ from: 1, to: 2 });
+    expect(memories.search(GROUP_SCOPE, "部署指")).toEqual([note]);
   });
 
   test("ids are TEXT and conversations are keyed by scope_key", () => {
@@ -83,7 +96,7 @@ describe("schema v1", () => {
     dirs.push(join(dataDir, "..", ".."));
     const config = { dataDir, dbPath: join(dataDir, DB_FILE_NAME) };
     const first = openStorage(config);
-    expect(first.schema).toEqual({ from: 0, to: 1 });
+    expect(first.schema).toEqual({ from: 0, to: 2 });
     expect(existsSync(join(dataDir, "tgseek.sqlite"))).toBe(true);
     expect(existsSync(join(dataDir, "bot.sqlite"))).toBe(false);
     expect(first.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
@@ -93,7 +106,7 @@ describe("schema v1", () => {
     closeDatabase(first.db);
 
     const second = openStorage(config);
-    expect(second.schema).toEqual({ from: 1, to: 1 });
+    expect(second.schema).toEqual({ from: 2, to: 2 });
     expect(second.repos.settings.get("marker")).toBe("kept");
     expect(second.repos.settings.get("guard_session_uuid")).toBe(session);
     closeDatabase(second.db);

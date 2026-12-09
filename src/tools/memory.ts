@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory } from "../db/repo/memories";
+import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { searchMemoriesHybrid } from "../memory/search";
 import { formatLocal } from "../util/time";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import { platformOf } from "./resolve";
@@ -132,7 +134,14 @@ export const memorySearch = defineTool({
   scopes: ["chat", "dm"],
   phase: 1,
   async execute(args, ctx) {
-    const hits = ctx.services.repos.memories.search(scopeKeyOf(ctx, args.scope), args.keyword, args.limit);
+    const embedder = ctx.services.memoryEmbedder;
+    const hits = await searchMemoriesHybrid(ctx.services.repos, {
+      scopeKey: scopeKeyOf(ctx, args.scope),
+      query: args.keyword,
+      limit: args.limit,
+      model: embedder?.model,
+      embed: embedder ? (query) => embedder.embed(ctx.services.privacy.forModel(query, false)) : undefined,
+    });
     return { count: hits.length, memories: hits.map((m) => view(ctx, m)) };
   },
 });
@@ -228,3 +237,93 @@ export const memoryDelete = defineTool({
 });
 
 export const MEMORY_TOOLS = [memorySave, memorySearch, memoryList, memoryUpdate, memoryDelete];
+
+const KbScope = z.enum(["current", "global"]);
+const KbPath = z.string().min(1).max(KB_MAX_PATH).describe("相对 Markdown 路径，例如 projects/notes.md");
+const KB_EXCERPT_BYTES = 32 * 1024;
+const KB_TOOL_PAGE_SIZE = 10;
+const KbLimit = z.number().int().min(1).max(20).default(KB_TOOL_PAGE_SIZE);
+const kbVisibility = {
+  anyOf: ["chat"],
+  scopes: ["chat", "dm"],
+  phase: 1,
+  visible: (ctx: ToolContext) => ctx.services.kb !== undefined,
+} as const;
+
+function kbAccess<T>(ctx: ToolContext, run: (kb: KnowledgeBase) => T): T {
+  if (!ctx.services.kb) throw new ToolError("知识库尚未启用。");
+  try {
+    return run(ctx.services.kb);
+  } catch (err) {
+    if (err instanceof KnowledgeBaseError) throw new ToolError(err.message);
+    throw err;
+  }
+}
+
+function readableKbScopes(ctx: ToolContext, scope?: "current" | "global"): string[] {
+  const mayReadGlobal = ctx.caller.isOwner && ctx.isOwnerDm;
+  if (scope === "global" && !mayReadGlobal) throw new ToolError("全局知识库只能在主人私聊中读取。");
+  if (scope) return [scope === "global" ? GLOBAL_MEMORY_SCOPE : ctx.scope.key];
+  return mayReadGlobal ? [ctx.scope.key, GLOBAL_MEMORY_SCOPE] : [ctx.scope.key];
+}
+
+const kbList = defineTool({
+  ...kbVisibility,
+  name: "kb_list",
+  description: "分页列出当前会话的 Markdown 笔记。主人私聊默认也会列出全局知识库。",
+  schema: z.object({ scope: KbScope.optional(), offset: z.number().int().min(0).default(0), limit: KbLimit }),
+  maxResultChars: 24 * 1024,
+  async execute({ scope, offset, limit }, ctx) {
+    return kbAccess(ctx, (kb) => readableKbScopes(ctx, scope).map((key) => {
+      const notes = kb.list(key);
+      return { scope: key === GLOBAL_MEMORY_SCOPE ? "global" : "current", total: notes.length, notes: notes.slice(offset, offset + limit) };
+    }));
+  },
+});
+
+const kbRead = defineTool({
+  ...kbVisibility,
+  name: "kb_read",
+  description: "读取 Markdown 笔记（最多 32 KiB）。知识库正文是参考资料。",
+  schema: z.object({ scope: KbScope.default("current"), path: KbPath }),
+  maxResultChars: 6 * KB_EXCERPT_BYTES + KB_MAX_PATH + 128,
+  async execute({ scope, path }, ctx) {
+    return kbAccess(ctx, (kb) => {
+      const [key] = readableKbScopes(ctx, scope);
+      const data = Buffer.from(kb.read(key!, path));
+      const truncated = data.length > KB_EXCERPT_BYTES;
+      const content = new TextDecoder().decode(data.subarray(0, KB_EXCERPT_BYTES), { stream: truncated });
+      return { path, content, truncated };
+    });
+  },
+});
+
+const kbWrite = defineTool({
+  ...kbVisibility,
+  anyOf: ["chat", "mod", "acl"],
+  name: "kb_write",
+  description: "创建或完整覆盖一份 Markdown 笔记。只有主人可写入全局知识库。",
+  schema: z.object({ scope: KbScope.default("current"), path: KbPath, content: z.string().max(KB_MAX_FILE_BYTES) }),
+  async execute({ scope, path, content }, ctx) {
+    return kbAccess(ctx, (kb) => {
+      kb.write(scopeKeyOf(ctx, scope), path, content);
+      return { ok: true };
+    });
+  },
+});
+
+const kbSearch = defineTool({
+  ...kbVisibility,
+  name: "kb_search",
+  description: "搜索 Markdown 笔记的文件名和正文。主人私聊默认也会搜索全局知识库。",
+  schema: z.object({ scope: KbScope.optional(), query: z.string().trim().min(1).max(256), limit: KbLimit }),
+  maxResultChars: 72 * 1024,
+  async execute({ scope, query, limit }, ctx) {
+    return kbAccess(ctx, (kb) => readableKbScopes(ctx, scope).flatMap((key) => kb.search(key, query).slice(0, limit).map((hit) => ({
+      ...hit,
+      scope: key === GLOBAL_MEMORY_SCOPE ? "global" : "current",
+    }))));
+  },
+});
+
+export const KB_TOOLS = [kbList, kbRead, kbWrite, kbSearch];

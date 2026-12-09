@@ -148,6 +148,12 @@ export interface AclRule {
   subjectId: string;
   capabilities: string[]; grantedBy: string; createdAt: number;
 }
+export interface KnowledgeNote {
+  path: string;
+  bytes: number;
+  updatedAt: number;
+}
+
 export interface Memory {
   id: number; scopeKey: string; fact: string; category: MemoryCategory;
   pinned: boolean; expiresAt: number | null; createdAt: number; updatedAt: number;

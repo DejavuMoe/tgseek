@@ -22,6 +22,7 @@ import { LlmRegistry } from "./llm/registry";
 import { log, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
 import { ConsolidationCoordinator } from "./memory/consolidator";
+import { KnowledgeBase } from "./memory/kb";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import { createPluginManager, MarketplaceService, PluginEngine, registerHostVirtualModules } from "./plugins";
 import { PrivacyGuard } from "./privacy";
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
   const proxyRouter = new ProxyRouter({ settings, log: log.child({ mod: "proxy-router" }) });
   await proxyRouter.start();
   const redactOutbound = (text: string) => privacy.hideServerDetails(text);
+  const kb = new KnowledgeBase(config.dataDir, redactOutbound);
   const web = new WebFetcher({ route: () => proxyRouter.route("webAndPlugins"), redact: redactOutbound });
   // Playbook connectors, plugin HTTP and marketplace downloads share the fetcher's SSRF policy, egress and redaction (§12.3.3).
   const http = new ReadOnlyHttpClient({ route: () => proxyRouter.route("webAndPlugins"), redact: redactOutbound });
@@ -187,6 +189,7 @@ async function main(): Promise<void> {
     secrets,
     playbooks,
     profiles,
+    kb,
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
@@ -284,6 +287,7 @@ async function main(): Promise<void> {
     channelDrivers,
     channelManager,
     skills,
+    kb,
     playground,
     proxyRouter,
     consolidation,
