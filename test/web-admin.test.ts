@@ -1285,7 +1285,7 @@ test("manual and nightly consolidation share one run, retain protected rows, and
 test("plugin and marketplace REST contract: review, approval, install, hot upgrade, upload, channels and removal", async () => {
   const { deps, repos } = fixture();
   const root = "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/";
-  const served = new Map<string, Uint8Array | string>();
+  const served = new Map<string, TestPackage["bundle"] | string>();
   const publish = (packages: TestPackage[]) => {
     const items = packages.map((pkg) => {
       const id = String(pkg.manifest.id);

@@ -483,6 +483,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
    take everything and crush its neighbours: short columns shrink to their content and never wrap, the primary
    column keeps a readable minimum, and long text is previewed in a width-capped .cell-text block. */
 .table th.cell-nowrap, .table td.cell-nowrap, .table th.cell-actions, .table td.cell-actions { width: 1%; white-space: nowrap; }
+/* The grid's usual min-width: 0 would let its unwrapped children paint across columns. */
+.table td.cell-nowrap > .cell { min-width: max-content; }
 .table th.cell-actions, .table td.cell-actions { text-align: right; }
 .table td.cell-primary { min-width: 200px; }
 .table td.cell-primary > :is(.cell, .cell-title) { min-width: 180px; }

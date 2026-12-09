@@ -202,6 +202,8 @@ pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte 后台 -> src/web-admin/assets.generated.ts
 pnpm run typecheck
 pnpm test                         # 单元测试、启动测试、v0.4 与 v0.5 端到端测试
+pnpm exec playwright install --with-deps chromium --only-shell  # 在 Linux 上首次运行前安装
+pnpm run test:ui-e2e              # 在 1440×900 和 820×900 下检查管理后台各分区的布局
 pnpm run accept:live              # 可选真实平台连通验收（按需设置 LIVE_* 环境变量）
 DATA_DIR=./data pnpm run dev      # 首次启动打印设置令牌
 pnpm run build                    # Bun 打包 -> ./dist/index.js

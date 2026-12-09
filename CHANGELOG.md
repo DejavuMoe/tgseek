@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Web Admin table cells reserve enough room for unwrapped text, including the model slot descriptions. Wide tables scroll inside their cards on narrow screens.
+
+### Testing
+
+- CI signs in to the real Web Admin in headless Chromium and checks all seven sections, their tabs, and the model slot and background task drawers at 1440×900 and 820×900.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.5.6] - 2026-12-09
 
 ### Fixed

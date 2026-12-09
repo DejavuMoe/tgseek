@@ -8,6 +8,7 @@
 
 ## 0. 准备
 
+- 布局回归可在安装 Playwright Chromium 后运行 `pnpm run test:ui-e2e`。测试会登录本地测试实例，确认较长的模型分工说明留在单元格内，宽表格在 820×900 下可于卡片内横向滚动。
 - 一台装有 Docker Compose v2 的主机，属主为 `10001:10001` 的空 `./data`，以及到 `127.0.0.1:8787` 的 SSH 隧道或 TLS 反向代理。
 - 一个验证器 App（任何 RFC 6238 TOTP App）。
 - 一个模型服务商密钥（任一预设，或 OpenCode Go）。

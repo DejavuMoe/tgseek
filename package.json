@@ -15,6 +15,7 @@
     "build:ui": "bun run scripts/build-web-admin.ts",
     "typecheck": "bun run scripts/build-web-admin.ts --if-missing && tsc --noEmit",
     "test": "bun run scripts/build-web-admin.ts --if-missing && bun test",
+    "test:ui-e2e": "pnpm run build:ui && bun run scripts/ui-e2e.ts",
     "build": "pnpm run build:ui && bun build ./src/index.ts --target=bun --outdir=./dist --sourcemap",
     "smoke": "bash scripts/smoke.sh",
     "accept:live": "bun run scripts/live-accept.ts",
@@ -28,6 +29,7 @@
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/bun": "^1.4.5",
+    "playwright": "1.65.2",
     "svelte": "^5.60.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.1"
