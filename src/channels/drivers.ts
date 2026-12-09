@@ -11,17 +11,21 @@
 import { z } from "zod";
 import type { ChannelInstance, ChannelInstancesRepo } from "../db/repo/channels";
 import { redact, type Logger } from "../logger";
-import { hostAllowed } from "../plugins/permissions";
+import { hostAllowed, permits } from "../plugins/permissions";
 import { PluginPermissionError } from "../sdk/errors";
+import { validatePluginTool, wrapPluginTool } from "../sdk/tool-wrap";
 import type {
   AnyChannelDriver,
   ChannelAdapter as DriverAdapter,
+  ChannelToolSpec,
   ChannelHttp,
   ChannelInstanceContext,
   ChannelSocketHandlers,
   ChannelWebSocket,
   ChannelWebSocketOptions,
 } from "../sdk/types";
+import type { AnyToolSpec } from "../tools/executor";
+import { ToolError, type ToolContext } from "../tools/types";
 import type { EgressRoute } from "../web/proxy-router";
 import type { ChannelRegistry } from "./registry";
 import type { ChannelAdapter, ChannelCapabilities, ChannelPort, InboundEvent, InboundSink } from "./types";
@@ -66,8 +70,21 @@ export interface DriverRegistration {
   hosts: readonly string[];
   /** Vault secret kinds the plugin may read (`permissions.secrets`); shown so the UI can create a matching secret. */
   secretKinds?: readonly string[];
+  /** Tool names the plugin may register (`permissions.tools`); a channel tool outside it is refused. */
+  toolPermissions?: readonly string[];
   /** Builds the context of one instance; `base` carries what the registry itself provides. */
   context(base: InstanceBase): ChannelInstanceContext;
+  /**
+   * Turns a native tool of one instance into a core tool (timeout, abort on
+   * stop, plugin storage and HTTP). The SDK runtime provides it; without it a
+   * minimal wrapper with no storage or HTTP is used.
+   */
+  wrapTool?(spec: ChannelToolSpec, base: InstanceBase): AnyToolSpec;
+}
+
+/** Where channel tools are registered: the core `ToolExecutor`. */
+export interface ChannelToolHost {
+  register(spec: AnyToolSpec): () => void;
 }
 
 export interface InstanceBase {
@@ -109,6 +126,24 @@ interface Running {
   adapter: DriverAdapter;
   core: ChannelAdapter;
   controller: AbortController;
+  /** Removes this instance's native tools from the executor. */
+  unbindTools: () => void;
+  toolNames: string[];
+}
+
+/**
+ * One native tool name shared by every running instance that declares it.
+ * The executor sees a single dispatcher; each call goes to the instance of
+ * the conversation (`ctx.scope.instanceId`), and the tool is visible only in
+ * conversations of an instance that has a route.
+ */
+interface ChannelToolEntry {
+  pluginId: string;
+  platform: string;
+  /** Instance id → that instance's wrapped tool, in start order. */
+  routes: Map<string, AnyToolSpec>;
+  /** Removes the dispatcher currently registered in the executor. */
+  unregister?: () => void;
 }
 
 const MAX_STATUS_BYTES = 4 * 1024;
@@ -146,6 +181,10 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
     ...(source.sendDocument ? { sendDocument: (chatId, file, caption, opts) => source.sendDocument!(chatId, file, caption, opts) } : {}),
     ...(source.sendTyping ? { sendTyping: (chatId, threadId) => source.sendTyping!(chatId, threadId) } : {}),
     ...(source.messageLink ? { messageLink: (chat, messageId) => source.messageLink!(chat, messageId) } : {}),
+    ...(source.sendMedia ? { sendMedia: (chatId, media, opts) => source.sendMedia!(chatId, media, opts) } : {}),
+    ...(source.react ? { react: (chatId, messageId, emoji) => source.react!(chatId, messageId, emoji) } : {}),
+    ...(source.sendPoll ? { sendPoll: (chatId, poll, opts) => source.sendPoll!(chatId, poll, opts) } : {}),
+    ...(source.stopPoll ? { stopPoll: (chatId, messageId) => source.stopPoll!(chatId, messageId) } : {}),
     ...(streamPort ? { sendDraft: (chatId, draftId, message, opts) => streamPort.sendDraft(chatId, draftId, message, opts) } : {}),
     ...(interactionPort ? { answerAction: (actionId, text, alert) => interactionPort.answerAction(actionId, text, alert) } : {}),
     ...(modPort ? { moderation: modPort } : {}),
@@ -167,11 +206,28 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
   };
 }
 
+/** A channel tool without the SDK runtime (tests, compiled-in drivers): no plugin storage or HTTP, stops with the instance. */
+function minimalChannelTool(spec: ChannelToolSpec, pluginId: string, instanceSignal: AbortSignal): AnyToolSpec {
+  const unavailable = (): never => {
+    throw new ToolError(`工具 ${spec.name} 无法使用插件存储或网络。`);
+  };
+  return wrapPluginTool(spec, pluginId, {
+    signal: instanceSignal,
+    active: () => !instanceSignal.aborted,
+    track: (work) => work(),
+  }, {
+    storageFor: () => ({ get: unavailable, set: unavailable, delete: unavailable, keys: unavailable }),
+    httpFor: () => ({ getText: unavailable, getJson: unavailable, head: unavailable, graphql: unavailable }),
+  });
+}
+
 export class ChannelDriverRegistry {
   private readonly drivers = new Map<string, DriverRegistration>();
   private readonly running = new Map<string, Running>();
   /** Serializes start/stop per instance id, so an upgrade never overlaps two adapters of one account. */
   private readonly chains = new Map<string, Promise<unknown>>();
+  /** Native channel tools by name (see `ChannelToolEntry`). */
+  private readonly channelTools = new Map<string, ChannelToolEntry>();
 
   constructor(
     private readonly channels: ChannelRegistry,
@@ -179,6 +235,8 @@ export class ChannelDriverRegistry {
     private readonly egress: ChannelEgress = {},
     private readonly log?: Pick<Logger, "info" | "warn" | "error">,
     private readonly facades: ChannelFacadeServices = {},
+    /** Where native channel tools go; without it a driver that declares tools cannot start an instance. */
+    private readonly tools?: ChannelToolHost,
   ) {}
 
   /**
@@ -223,6 +281,16 @@ export class ChannelDriverRegistry {
 
   isRunning(instanceId: string): boolean {
     return this.running.has(instanceId);
+  }
+
+  /** Names of the native tools a running instance offers (empty when it is stopped). */
+  toolsOf(instanceId: string): string[] {
+    return [...(this.running.get(instanceId)?.toolNames ?? [])];
+  }
+
+  /** Instances that currently route a native tool, in start order. */
+  toolRoutes(name: string): string[] {
+    return [...(this.channelTools.get(name)?.routes.keys() ?? [])];
   }
 
   /** Validates instance settings against the registered driver; throws `ChannelDriverError` with the first problems. */
@@ -351,10 +419,121 @@ export class ChannelDriverRegistry {
     }
   }
 
+  /**
+   * Checks and registers the native tools of a new instance. Every tool is
+   * validated first (shape, `permissions.tools`, no clash with another plugin
+   * or a core tool), so a refused tool leaves nothing registered. Returns the
+   * undo, which is idempotent.
+   */
+  private bindTools(registration: DriverRegistration, base: InstanceBase, adapter: DriverAdapter): { unbind: () => void; names: string[] } {
+    const declared = adapter.tools;
+    if (declared === undefined) return { unbind: () => {}, names: [] };
+    if (!Array.isArray(declared)) throw new ChannelDriverError(`driver ${registration.driver.platform} declared tools that are not a list`);
+    if (declared.length === 0) return { unbind: () => {}, names: [] };
+    const { pluginId } = registration;
+    const instanceId = base.instance.id;
+    const wrapped: AnyToolSpec[] = [];
+    const seen = new Set<string>();
+    for (const spec of declared as readonly ChannelToolSpec[]) {
+      validatePluginTool(spec, pluginId);
+      if (!permits("tools", registration.toolPermissions ?? [], spec.name)) throw new PluginPermissionError(pluginId, "tools", spec.name);
+      if (seen.has(spec.name)) throw new ChannelDriverError(`channel ${instanceId} declares tool ${spec.name} twice`);
+      seen.add(spec.name);
+      const owner = this.channelTools.get(spec.name);
+      if (owner && owner.pluginId !== pluginId) throw new ChannelDriverError(`tool ${spec.name} is already provided by plugin ${owner.pluginId}`);
+      wrapped.push(registration.wrapTool ? registration.wrapTool(spec, base) : minimalChannelTool(spec, pluginId, base.signal));
+    }
+    if (!this.tools) throw new ChannelDriverError(`channel ${instanceId} declares tools, but this runtime has no tool executor`);
+    const bound: string[] = [];
+    const unbind = () => {
+      for (const name of bound.splice(0).reverse()) this.removeRoute(name, instanceId);
+    };
+    try {
+      for (const spec of wrapped) {
+        this.addRoute(spec, pluginId, registration.driver.platform, instanceId);
+        bound.push(spec.name);
+      }
+    } catch (err) {
+      unbind();
+      throw err;
+    }
+    this.log?.info("channel tools registered", { instanceId, tools: wrapped.map((spec) => spec.name) });
+    return { unbind, names: wrapped.map((spec) => spec.name) };
+  }
+
+  private addRoute(spec: AnyToolSpec, pluginId: string, platform: string, instanceId: string): void {
+    let entry = this.channelTools.get(spec.name);
+    const created = !entry;
+    if (!entry) {
+      entry = { pluginId, platform, routes: new Map() };
+      this.channelTools.set(spec.name, entry);
+    }
+    entry.routes.set(instanceId, spec);
+    try {
+      this.publish(spec.name, entry);
+    } catch (err) {
+      entry.routes.delete(instanceId);
+      if (created) this.channelTools.delete(spec.name);
+      else this.publish(spec.name, entry);
+      throw err;
+    }
+  }
+
+  private removeRoute(name: string, instanceId: string): void {
+    const entry = this.channelTools.get(name);
+    if (!entry?.routes.delete(instanceId)) return;
+    if (entry.routes.size === 0) {
+      entry.unregister?.();
+      this.channelTools.delete(name);
+      return;
+    }
+    this.publish(name, entry);
+  }
+
+  /** (Re)registers the dispatcher of one tool name for its current routes. */
+  private publish(name: string, entry: ChannelToolEntry): void {
+    entry.unregister?.();
+    entry.unregister = undefined;
+    const routes = [...entry.routes.values()];
+    const primary = routes[0];
+    if (!primary || !this.tools) return;
+    const routeOf = (ctx: ToolContext) => entry.routes.get(ctx.scope.instanceId);
+    const dispatcher: AnyToolSpec = {
+      name,
+      description: primary.description,
+      schema: primary.schema,
+      ...(primary.parameters ? { parameters: primary.parameters } : {}),
+      // The executor's first pass uses the widest grant of all routes; `visible` then applies the route's own rules.
+      anyOf: [...new Set(routes.flatMap((route) => route.anyOf))],
+      scopes: [...new Set(routes.flatMap((route) => route.scopes))],
+      ownerDmOnly: routes.every((route) => route.ownerDmOnly),
+      phase: 3,
+      visible: (ctx) => {
+        const route = routeOf(ctx);
+        if (!route) return false;
+        if (!route.scopes.includes(ctx.scope.type)) return false;
+        if (route.ownerDmOnly && !ctx.isOwnerDm) return false;
+        if (!route.anyOf.some((cap) => ctx.caller.caps.has(cap))) return false;
+        return route.visible ? route.visible(ctx) : true;
+      },
+      async execute(args, ctx) {
+        const route = routeOf(ctx);
+        if (!route) throw new ToolError(`工具 ${name} 在这个会话的通道里不可用。`);
+        // Instances of one driver may describe a tool differently: the route's own schema decides.
+        if (route.schema === primary.schema) return route.execute(args, ctx);
+        const parsed = route.schema.safeParse(args);
+        if (!parsed.success) throw new ToolError(`参数校验失败：${parsed.error.issues.slice(0, 3).map((issue: { message: string }) => issue.message).join("; ")}`);
+        return route.execute(parsed.data, ctx);
+      },
+    };
+    entry.unregister = this.tools.register(dispatcher);
+  }
+
   private async reconcile(instanceId: string): Promise<void> {
     const current = this.running.get(instanceId);
     if (current) {
       this.running.delete(instanceId);
+      current.unbindTools();
       current.controller.abort(new Error("channel instance stopped"));
       if (this.channels.get(instanceId) === current.core) await this.channels.remove(instanceId);
     }
@@ -367,9 +546,11 @@ export class ChannelDriverRegistry {
     const controller = new AbortController();
     let core: ChannelAdapter;
     let adapter: DriverAdapter;
+    let unbindTools: () => void = () => {};
+    let toolNames: string[] = [];
     try {
       const config = this.parseConfig(row.platform, row.config);
-      adapter = await registration.driver.createInstance(registration.context({
+      const base: InstanceBase = {
         instance: row,
         config,
         signal: controller.signal,
@@ -390,15 +571,22 @@ export class ChannelDriverRegistry {
         reportStatus: (status) => {
           if (!controller.signal.aborted) this.saveStatus(instanceId, status);
         },
-      }));
+      };
+      adapter = await registration.driver.createInstance(registration.context(base));
       core = composeChannelAdapter(row.id, registration.driver, adapter);
-      this.channels.register(core);
+      ({ unbind: unbindTools, names: toolNames } = this.bindTools(registration, base, adapter));
+      try {
+        this.channels.register(core);
+      } catch (err) {
+        unbindTools();
+        throw err;
+      }
     } catch (err) {
       controller.abort(err);
       this.log?.warn("channel instance was not created", { instanceId, platform: row.platform, err });
       return this.saveStatus(instanceId, { state: "error", error: errorText(err) });
     }
-    this.running.set(instanceId, { registration, adapter, core, controller });
+    this.running.set(instanceId, { registration, adapter, core, controller, unbindTools, toolNames });
     try {
       await this.channels.start(instanceId);
       this.saveStatus(instanceId, { state: core.isRunning() ? "running" : "registered" });

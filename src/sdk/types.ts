@@ -20,6 +20,9 @@ import type { AgentLoopOptions, AgentLoopResult } from "../llm/agent-loop";
 import type { PlaybookContext as InternalContext, PlaybookDefinition as InternalDefinition } from "../playbooks/types";
 import type { Capability, PlatformId, ScopeType } from "../scope";
 
+/** Cross-platform media, polls and inbound files a driver may handle. */
+export type { InboundAttachment, OutboundMedia, OutboundPoll } from "../channels/types";
+
 /** Directory lookups a driver may offer (`getUserProfile` feeds profile/avatar inspection). */
 export type { ChannelDirectory, ChannelUserProfile } from "../channels/types";
 
@@ -135,7 +138,22 @@ export interface PluginToolContext {
   isOwnerDm: boolean;
   /** Set when a scheduled agent job runs the tool. */
   job?: { id: string; title: string };
-  /** Aborts when the tool times out or the plugin stops. */
+  /**
+   * Facts about the live trigger message, taken from the channel event (never
+   * from model output): lets a tool act on the replied-to message or user
+   * without asking for raw ids. Absent in scheduled jobs.
+   */
+  turn?: {
+    /** Author of the message the trigger replies to, when it is a user. */
+    replyToUserId?: string;
+    /** Message the trigger replies to. */
+    replyToMessageId?: string;
+    /** The trigger message itself. */
+    triggerMessageId?: string;
+    /** Thread / forum topic the trigger was posted in. */
+    threadId?: string;
+  };
+  /** Aborts when the tool times out, the plugin stops or (for a channel tool) its instance stops. */
   signal: AbortSignal;
   /** Storage bound to this plugin and this chat scope (`permissions.storage`: `chat`). */
   storage: PluginStorage;
@@ -173,10 +191,25 @@ export type PluginPlaybookDefinition<P = unknown, S = unknown, C = unknown, A = 
 
 // ---------------------------------------------------------------- channel drivers
 
+/**
+ * A tool a channel instance offers next to the core tools (`tg_manage_topic`,
+ * `discord_manage_thread`, …). Declared on the adapter `createInstance`
+ * returns, so it closes over that instance's authenticated platform client.
+ *
+ * The name must be listed in `permissions.tools`. The host registers the tool
+ * while the instance runs and offers it only in conversations of that very
+ * instance (`ctx.chat.instanceId`); several instances of one driver may
+ * declare the same name, and each call is routed to the instance of the
+ * conversation. Standard RBAC applies (`anyOf`, `scopes`, `ownerDmOnly`,
+ * timeout, output redaction).
+ */
+export type ChannelToolSpec<S extends z.ZodObject = z.ZodObject> = PluginToolSpec<S>;
+
 /** Sending, editing and looking things up on one platform account. */
 export type ChannelMessagePort = Pick<
   ChannelPort,
-  "identity" | "send" | "edit" | "deleteMessage" | "sendDocument" | "sendTyping" | "messageLink" | "directory"
+  | "identity" | "send" | "edit" | "deleteMessage" | "sendDocument" | "sendTyping" | "messageLink" | "directory"
+  | "sendMedia" | "react" | "sendPoll" | "stopPoll"
 >;
 /** Ephemeral streaming previews (the core shows "typing…" without it). */
 export interface ChannelStreamPort {
@@ -222,6 +255,8 @@ export interface ChannelAdapter {
   readonly streamPort?: ChannelStreamPort;
   readonly interactionPort?: ChannelInteractionPort;
   readonly modPort?: ChannelModeration;
+  /** Native tools of this instance (see `ChannelToolSpec`); registered on start, removed on stop. */
+  readonly tools?: readonly ChannelToolSpec[];
 }
 
 /** Vault access of one channel instance, as consumer `channel:<instanceId>`. */
