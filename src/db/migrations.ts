@@ -407,9 +407,41 @@ WHEN old.fact IS NOT new.fact BEGIN
 END;
 `;
 
+/**
+ * v3: skill evolution. Every saved `SKILL.md` is snapshotted into
+ * `skill_revisions` (rollback in the Web Admin Console), and changes proposed
+ * by the agent while `learningMode` is `confirm` wait in `skill_drafts`.
+ */
+const V3_SKILL_EVOLUTION = `
+CREATE TABLE IF NOT EXISTS skill_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  skill_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  source TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_skill_revisions_skill ON skill_revisions(skill_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS skill_drafts (
+  id TEXT PRIMARY KEY,
+  skill_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  content TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_skill_drafts_status ON skill_drafts(status, created_at DESC);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
+  { version: 3, name: "skill-evolution", sql: V3_SKILL_EVOLUTION },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

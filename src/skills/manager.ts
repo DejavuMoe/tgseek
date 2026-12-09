@@ -15,6 +15,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type {
+  SkillDraft, SkillDraftsRepo, SkillDraftStatus, SkillRevision, SkillRevisionSource, SkillRevisionsRepo,
+} from "../db/repo/skill-evolution";
 import type { Skill, SkillsRepo } from "../db/repo/skills";
 import type { Logger } from "../logger";
 import { isValidScopeKey, parseScopeKey } from "../scope";
@@ -163,7 +166,38 @@ export interface SkillInputFields {
   scopes?: string[];
   /** `update` only: where the new content came from (omitted: unchanged). */
   sourceUrl?: string | null;
+  /** Recorded on the revision this save creates (default `admin`). */
+  source?: SkillRevisionSource;
+  /** Short note recorded on the revision. */
+  note?: string;
 }
+
+/** How agent-written skill changes land: at once, or as drafts the owner approves. */
+export type SkillLearningMode = "auto" | "confirm";
+
+export interface SkillProposal {
+  /** Target skill; derived from the frontmatter `name` when omitted. */
+  skillId?: string;
+  /** Full `SKILL.md`; omitted keeps the current content of an existing skill. */
+  content?: string;
+  scopes?: string[];
+  reason?: string;
+  source: Exclude<SkillRevisionSource, "rollback" | "admin">;
+  mode: SkillLearningMode;
+  /** Refuse unless the skill is new (`create`) or already exists (`update`). */
+  expect?: "create" | "update";
+}
+
+export type SkillProposalResult =
+  | {
+    applied: true;
+    action: "create" | "update";
+    skill: SkillDetail;
+    revisionId: number | null;
+    /** The revision that was current before an update (the revert target). */
+    previousRevisionId: number | null;
+  }
+  | { applied: false; action: "create" | "update"; draft: SkillDraft };
 
 /** Fetches a skill file for `importUrl` (HTTPS, read-only, SSRF-guarded, routed through the proxy policy). */
 export interface SkillDownloader {
@@ -173,6 +207,10 @@ export interface SkillDownloader {
 
 export interface SkillManagerOptions {
   repo: SkillsRepo;
+  /** Version history; omitted: saves are not snapshotted (tests, minimal runtimes). */
+  revisions?: SkillRevisionsRepo;
+  /** Pending agent proposals for `learningMode: "confirm"`. */
+  drafts?: SkillDraftsRepo;
   /** `<DATA_DIR>`; the files live in `<DATA_DIR>/skills/<id>/SKILL.md`. Omitted: no file mirror (tests). */
   dataDir?: string;
   http?: SkillDownloader;
@@ -228,23 +266,145 @@ export class SkillManager {
       enabled: input.enabled ?? true,
       scopes: this.scopes(input.scopes) ?? this.initialScopes(meta),
       sourceUrl: input.sourceUrl ?? null,
-    });
+    }, { source: input.source ?? "admin", note: input.note ?? "" });
   }
 
   update(id: string, patch: SkillInputFields): SkillDetail {
     const current = this.opts.repo.get(id);
     if (!current) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
+    // A skill saved before revisions existed gets its current text as the first entry, so it can be restored.
+    this.ensureBaseline(current);
     return this.save(id, patch.content ?? current.contentMd, {
       enabled: patch.enabled ?? current.enabled,
       scopes: this.scopes(patch.scopes) ?? current.scopes,
       sourceUrl: patch.sourceUrl !== undefined ? patch.sourceUrl : current.sourceUrl,
-    });
+    }, { source: patch.source ?? "admin", note: patch.note ?? "" });
   }
 
   delete(id: string): boolean {
     const removed = this.opts.repo.delete(id);
+    if (removed) this.opts.revisions?.deleteForSkill(id);
     if (removed && this.root) rmSync(join(this.root, id), { recursive: true, force: true });
     return removed;
+  }
+
+  // ---- versions --------------------------------------------------------------
+
+  /** Revisions of a skill, newest first. */
+  listRevisions(skillId: string): SkillRevision[] {
+    const current = this.opts.repo.get(skillId);
+    if (!current) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
+    this.ensureBaseline(current);
+    return this.revisionsRepo().list(skillId);
+  }
+
+  /** Restores the content and scopes of `revisionId` and records that as a new `rollback` revision. */
+  rollback(skillId: string, revisionId: number): { skill: SkillDetail; revisionId: number | null } {
+    const revisions = this.revisionsRepo();
+    if (!this.opts.repo.get(skillId)) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
+    const revision = revisions.get(revisionId);
+    if (!revision || revision.skillId !== skillId) throw new SkillError("找不到这个修订版本。", 404, "SKILL_REVISION_NOT_FOUND");
+    const skill = this.update(skillId, { content: revision.content, scopes: revision.scopes, source: "rollback", note: `#${revision.id}` });
+    return { skill, revisionId: revisions.latest(skillId)?.id ?? null };
+  }
+
+  // ---- agent proposals and drafts ---------------------------------------------
+
+  /**
+   * Validates a skill change written by the agent (or the reflection job) and
+   * applies it at once (`auto`: enabled, with a revision) or stores it as a
+   * pending draft (`confirm`). Throws `SkillError` on invalid input.
+   */
+  proposeOrApply(input: SkillProposal): SkillProposalResult {
+    const requestedId = input.skillId;
+    if (requestedId !== undefined && !skillIdSchema.safeParse(requestedId).success) {
+      throw new SkillError("技能编号只能包含小写字母、数字和连字符。", 400, "SKILL_ID_INVALID");
+    }
+    const existingById = requestedId ? this.opts.repo.get(requestedId) : null;
+    if (input.content === undefined && !existingById) {
+      throw new SkillError(requestedId ? "找不到这个技能。" : "需要提供完整的 SKILL.md 内容。", requestedId ? 404 : 400, requestedId ? "SKILL_NOT_FOUND" : "SKILL_CONTENT_REQUIRED");
+    }
+    const content = input.content ?? existingById!.contentMd;
+    const { meta } = this.parse(content);
+    const id = requestedId ?? skillIdFromName(meta.name);
+    const current = existingById ?? this.opts.repo.get(id);
+    const action = current ? "update" : "create";
+    if (input.expect === "create" && current) throw new SkillError(`技能 ${id} 已存在，请改用更新。`, 409, "SKILL_EXISTS");
+    if (input.expect === "update" && !current) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
+    if (!current && this.opts.repo.list().length >= MAX_SKILLS) throw new SkillError(`技能数量已达上限 ${MAX_SKILLS} 个。`, 409, "SKILL_LIMIT");
+    const scopes = this.scopes(input.scopes) ?? current?.scopes ?? this.initialScopes(meta);
+    const reason = (input.reason ?? "").trim().slice(0, 1_000);
+    if (input.mode === "confirm") {
+      const draft = this.draftsRepo().create({ skillId: id, action, content, scopes, reason });
+      this.opts.log?.info("skill draft saved for approval", { skill: id, action, draft: draft.id, source: input.source });
+      return { applied: false, action, draft };
+    }
+    const previousRevisionId = current ? this.ensureBaseline(current) : null;
+    const fields = { content, scopes, source: input.source, note: reason };
+    const skill = current ? this.update(id, fields) : this.create({ ...fields, id, enabled: true });
+    const revisionId = this.opts.revisions?.latest(id)?.id ?? null;
+    this.opts.log?.info("skill applied by the agent", { skill: id, action, source: input.source });
+    return { applied: true, action, skill, revisionId, previousRevisionId };
+  }
+
+  listDrafts(status?: SkillDraftStatus): SkillDraft[] {
+    return this.draftsRepo().list(status);
+  }
+
+  getDraft(draftId: string): SkillDraft | null {
+    return this.draftsRepo().get(draftId);
+  }
+
+  /** Applies a pending draft (creating or updating the skill) and marks it approved. */
+  approveDraft(draftId: string): { draft: SkillDraft; skill: SkillDetail; revisionId: number | null } {
+    const drafts = this.draftsRepo();
+    const draft = this.pendingDraft(draftId);
+    const note = draft.reason ? `草稿 ${draft.id.slice(0, 8)}：${draft.reason}` : `草稿 ${draft.id.slice(0, 8)}`;
+    const fields = { content: draft.content, scopes: draft.scopes, source: "agent" as const, note };
+    let skill: SkillDetail;
+    if (this.opts.repo.get(draft.skillId)) {
+      skill = this.update(draft.skillId, fields);
+    } else if (draft.action === "update") {
+      throw new SkillError("这个技能已被删除，无法应用草稿。", 409, "SKILL_NOT_FOUND");
+    } else {
+      skill = this.create({ ...fields, id: draft.skillId, enabled: true });
+    }
+    drafts.resolve(draft.id, "approved");
+    return { draft: drafts.get(draft.id) ?? draft, skill, revisionId: this.opts.revisions?.latest(draft.skillId)?.id ?? null };
+  }
+
+  /** Marks a pending draft rejected; the skill is not touched. */
+  rejectDraft(draftId: string): SkillDraft {
+    const drafts = this.draftsRepo();
+    const draft = this.pendingDraft(draftId);
+    drafts.resolve(draft.id, "rejected");
+    return drafts.get(draft.id) ?? draft;
+  }
+
+  private pendingDraft(draftId: string): SkillDraft {
+    const draft = this.draftsRepo().get(draftId);
+    if (!draft) throw new SkillError("找不到这个草稿。", 404, "SKILL_DRAFT_NOT_FOUND");
+    if (draft.status !== "pending") throw new SkillError("这个草稿已经处理过了。", 409, "SKILL_DRAFT_RESOLVED");
+    return draft;
+  }
+
+  private revisionsRepo(): SkillRevisionsRepo {
+    if (!this.opts.revisions) throw new SkillError("当前运行环境未启用技能版本历史。", 503, "SKILL_REVISIONS_UNAVAILABLE");
+    return this.opts.revisions;
+  }
+
+  private draftsRepo(): SkillDraftsRepo {
+    if (!this.opts.drafts) throw new SkillError("当前运行环境未启用技能草稿。", 503, "SKILL_DRAFTS_UNAVAILABLE");
+    return this.opts.drafts;
+  }
+
+  /** The id of the newest revision, recording the current text first when the skill has none. */
+  private ensureBaseline(skill: Skill): number | null {
+    const revisions = this.opts.revisions;
+    if (!revisions) return null;
+    const latest = revisions.latest(skill.id);
+    if (latest) return latest.id;
+    return revisions.add({ skillId: skill.id, content: skill.contentMd, scopes: skill.scopes, source: "admin", note: "baseline" }).id;
   }
 
   /** Downloads a `SKILL.md` over HTTPS and stores it (disabled unless `enabled` is set). */
@@ -367,13 +527,23 @@ export class SkillManager {
     return valid.length ? [...new Set(valid)] : ["global"];
   }
 
-  private save(id: string, content: string, fields: { enabled: boolean; scopes: string[]; sourceUrl: string | null }): SkillDetail {
+  private save(
+    id: string,
+    content: string,
+    fields: { enabled: boolean; scopes: string[]; sourceUrl: string | null },
+    revision: { source: SkillRevisionSource; note: string },
+  ): SkillDetail {
     const { meta } = this.parse(content);
     this.writeFile(id, content);
     const skill = this.opts.repo.upsert({
       id, name: meta.name, description: meta.description, contentMd: content,
       enabled: fields.enabled, scopes: fields.scopes, sourceUrl: fields.sourceUrl,
     });
+    // Enabling or disabling alone is not a new version.
+    const latest = this.opts.revisions?.latest(id);
+    if (this.opts.revisions && (!latest || latest.content !== content || !sameScopes(latest.scopes, fields.scopes) || revision.source === "rollback")) {
+      this.opts.revisions.add({ skillId: id, content, scopes: fields.scopes, source: revision.source, note: revision.note });
+    }
     return { ...this.view(skill), content: skill.contentMd };
   }
 
@@ -386,6 +556,10 @@ export class SkillManager {
     writeFileSync(temp, content, { mode: 0o600 });
     renameSync(temp, join(dir, SKILL_FILE));
   }
+}
+
+function sameScopes(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((scope, i) => scope === b[i]);
 }
 
 function oneLine(text: string, max: number): string {

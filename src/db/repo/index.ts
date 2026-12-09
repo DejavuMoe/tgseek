@@ -13,6 +13,7 @@ import { InstalledPluginsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
 import { SecretsRepo } from "./secrets";
 import { SettingsRepo } from "./settings";
+import { SkillDraftsRepo, SkillRevisionsRepo } from "./skill-evolution";
 import { SkillsRepo } from "./skills";
 import { ChatSummariesRepo } from "./summaries";
 import { TaskStatesRepo } from "./task-states";
@@ -43,6 +44,10 @@ export interface Repos {
   taskStates: TaskStatesRepo;
   secrets: SecretsRepo;
   skills: SkillsRepo;
+  /** `skill_revisions`: version history of every skill. */
+  skillRevisions: SkillRevisionsRepo;
+  /** `skill_drafts`: agent skill changes waiting for approval. */
+  skillDrafts: SkillDraftsRepo;
   mcpServers: McpServersRepo;
   plugins: InstalledPluginsRepo;
   pluginKv: PluginKvRepo;
@@ -70,6 +75,8 @@ export function createRepos(db: Db): Repos {
     taskStates: new TaskStatesRepo(db),
     secrets: new SecretsRepo(db),
     skills: new SkillsRepo(db),
+    skillRevisions: new SkillRevisionsRepo(db),
+    skillDrafts: new SkillDraftsRepo(db),
     mcpServers: new McpServersRepo(db),
     plugins: new InstalledPluginsRepo(db),
     pluginKv: new PluginKvRepo(db),
