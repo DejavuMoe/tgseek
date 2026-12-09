@@ -38,11 +38,11 @@ test("v2 idempotently rebuilds legacy trigram data and maintains edits and delet
   const repos = createRepos(db);
   const a = save(repos, "服务器配置指引");
   db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
-  expect(migrate(db)).toEqual({ from: 1, to: 2 });
+  expect(migrate(db)).toEqual({ from: 1, to: 4 });
   expect(repos.memories.search(GROUP_SCOPE, "务器配")).toEqual([a]);
   expect(repos.memories.saveEmbedding(a, "mock", new Float32Array([3, 4]))).toBe(true);
   db.run(MIGRATIONS[1]!.sql);
-  expect(migrate(db)).toEqual({ from: 2, to: 2 });
+  expect(migrate(db)).toEqual({ from: 4, to: 4 });
   expect(repos.memories.search(GROUP_SCOPE, "务器配")).toEqual([a]);
   expect(repos.memories.embeddings(GROUP_SCOPE, "mock", Date.now())).toHaveLength(1);
   const b = repos.memories.update(GROUP_SCOPE, a.id, { fact: "backup rotation" })!;

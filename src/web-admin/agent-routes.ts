@@ -9,13 +9,16 @@ import { z } from "zod";
 import { ChannelManagerError, type ChannelManager } from "../channels/manager";
 import { PROXY_MODES } from "../db/repo/channels";
 import type { Repos } from "../db/repo";
+import { SKILL_DRAFT_STATUSES } from "../db/repo/skill-evolution";
 import { DEFAULT_PERSONA_LAYERS, loadPersona, MAX_PERSONA_LAYER_CHARS, mergePersona, overrideOf, personaOverrideSchema, renderPersona, resetPersona, savePersona } from "../llm/persona";
 import { PlaygroundError, type Playground } from "../llm/playground";
 import { LlmError } from "../llm/types";
 import { isLogLevel, matchesLogFilter, recentLogs, redact, subscribeLogs, type LogEntry, type LogFilter } from "../logger";
 import { McpManagerError, type McpManager } from "../mcp/manager";
 import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/types";
+import { TRACE_KINDS } from "../db/repo/traces";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import type { ReflectionService } from "../memory/reflection";
 import { GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey } from "../scope";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
@@ -28,6 +31,8 @@ export interface AgentApiDeps {
   playground?: Pick<Playground, "run">;
   proxyRouter?: Pick<ProxyRouter, "status">;
   kb?: KnowledgeBase;
+  /** Daily deep reflection (on-demand runs and recent traces). */
+  reflection?: Pick<ReflectionService, "run" | "recentTraces">;
 }
 
 class RouteError extends Error {
@@ -95,8 +100,13 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
   const method = req.method;
   switch (resource) {
     case "channels": return deps.channelManager ? channels(req, method, rest, deps.channelManager, deps) : null;
-    case "agent": return rest[0] === "persona" ? persona(req, method, rest.slice(1), deps) : null;
+    case "agent":
+      if (rest[0] === "persona") return persona(req, method, rest.slice(1), deps);
+      if (rest.length === 1 && rest[0] === "reflect" && method === "POST") return json(await need(deps.reflection).run({ manual: true }));
+      if (rest.length === 1 && rest[0] === "traces" && method === "GET") return traces(url, need(deps.reflection));
+      return null;
     case "skills": return skills(req, method, rest, need(deps.skills));
+    case "skill-drafts": return skillDrafts(req, url, rest, need(deps.skills));
     case "kb": return knowledgeBase(req, url, rest, need(deps.kb));
     case "mcp": return deps.mcp ? mcp(req, method, rest, deps.mcp) : null;
     case "logs": return logs(req, method, rest, url);
@@ -110,6 +120,19 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       return null;
     default: return null;
   }
+}
+
+const traceQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  kind: z.enum(TRACE_KINDS).optional(),
+});
+
+function traces(url: URL, reflection: Pick<ReflectionService, "recentTraces">): Response {
+  const q = validate(traceQuery, {
+    limit: url.searchParams.get("limit") ?? undefined,
+    kind: url.searchParams.get("kind") ?? undefined,
+  });
+  return json({ traces: reflection.recentTraces(q).map((t) => ({ ...t, summary: redact(t.summary) })) });
 }
 
 const kbScope = z.string().refine(isValidScopeKey);
@@ -277,6 +300,28 @@ async function skills(req: Request, method: string, path: string[], manager: Ski
   if ((action === "enable" || action === "disable") && method === "POST") {
     return json({ skill: manager.update(skillId, { enabled: action === "enable" }) });
   }
+  if (action === "revisions" && method === "GET") return json({ revisions: manager.listRevisions(skillId) });
+  if (action === "rollback" && method === "POST") {
+    const { revisionId } = await body(req, z.strictObject({ revisionId: z.number().int().positive() }));
+    return json(manager.rollback(skillId, revisionId));
+  }
+  return null;
+}
+
+const draftId = z.string().regex(/^[0-9a-f-]{36}$/);
+
+async function skillDrafts(req: Request, url: URL, path: string[], manager: SkillManager): Promise<Response | null> {
+  const [id, action, extra] = path;
+  if (extra !== undefined) return null;
+  if (id === undefined) {
+    if (req.method !== "GET") return null;
+    const status = validate(z.enum(SKILL_DRAFT_STATUSES).optional(), url.searchParams.get("status") ?? undefined);
+    return json({ drafts: manager.listDrafts(status) });
+  }
+  const target = validate(draftId, id);
+  if (!action && req.method === "GET") return json({ draft: found(manager.getDraft(target), "找不到这个草稿。") });
+  if (action === "approve" && req.method === "POST") return json(manager.approveDraft(target));
+  if (action === "reject" && req.method === "POST") return json({ draft: manager.rejectDraft(target) });
   return null;
 }
 

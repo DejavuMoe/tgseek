@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-09
+
+### Added
+
+- **Memory v4: hybrid recall and a Markdown knowledge base (5.1-A).** Schema `v2` rebuilds the `memories_fts` trigram index (CJK-aware BM25 recall) and adds `memory_embeddings`; recall fuses FTS5 and cosine similarity with Reciprocal Rank Fusion whenever an embedding provider is available and silently stays FTS5-only otherwise. A filesystem knowledge base under `<DATA_DIR>/memory/` (`global/` for the owner, `scopes/<hash>/` per conversation; path containment, symlink refusal, redaction, ≤ 128 KiB per note, ≤ 200 notes) is reachable through the `kb_list`, `kb_read`, `kb_write` and `kb_search` tools (the global notes are writable by the owner only) and through **Agent → Memory**, which now has a structured-memory view and a Markdown knowledge-base browser/editor (`GET /api/kb`, `GET|PUT|DELETE /api/kb/file`).
+- **Self-authoring `SKILL.md` with history and approval (5.1-C).** Schema `v3` adds `skill_revisions` (every content or scope change is snapshotted; one-click rollback in **Agent → Skills → History**, `GET /api/skills/:id/revisions`, `POST /api/skills/:id/rollback`) and `skill_drafts`. Owner-only `skill_create` and `skill_update` tools let the agent write skills. The new runtime setting `learningMode` decides how agent and reflection changes land: `auto` (default) applies them with a revision and a revert button sent to the owner; `confirm` keeps them as drafts with **Approve / Reject** buttons and a **Pending Drafts** list (`GET /api/skill-drafts`, `POST /api/skill-drafts/:id/approve|reject`). **System → General** gains a **Self-Learning & Evolution** card for `learningMode`, `autoExtractEnabled` and `reflectionEnabled`.
+- **Two-stage self-learning (5.1-B).**
+  - *Post-turn auto-extract*: after a completed turn with real user text (no random wake-ups, no greetings or messages under 12 characters), the `digest` slot (else `guard`) proposes durable facts and preferences as strict JSON in the background. New facts are deduplicated against the conversation's memories and stored in the caller's own scope (owner rules from the owner's DM go to `global`, unpinned); owner corrections are recorded as traces. Toggle: `autoExtractEnabled`.
+  - *Daily deep reflection*: schema `v4` adds `agent_traces`, compact redacted records of tool failures, owner corrections and multi-step tool workflows (pruned after 30 days). After daily housekeeping (`reflectionEnabled`) or on demand (`POST /api/agent/reflect`), the `digest` slot (else `chat`) reviews the last 72 hours of traces with the owner's global rules, existing lessons and the skill catalog; new lessons are merged into `<DATA_DIR>/memory/global/LESSONS.md` (deduplicated, ≤ 32 KiB) and up to three skill proposals go through the `learningMode` approval flow. The owner gets a short DM summary when something changed. `GET /api/agent/traces` lists recent traces (≤ 100, redacted).
+
+### Changed
+
+- Daily housekeeping also prunes `agent_traces` older than 30 days and then starts the reflection pass. The database schema moves from `v1` to `v4` through three additive migrations on first start; older binaries refuse the upgraded database.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.0
++TGSEEK_VERSION=v0.5.1
+```
+
+The new behaviour is configured in the Web Admin Console (**System → General → Self-Learning & Evolution**); auto-extract and reflection only call a model when a `digest`, `guard` or `chat` slot is configured.
+
 ## [v0.5.0] - 2026-12-09
 
 ### Added

@@ -61,7 +61,7 @@ export interface AdminSummary {
   updatedAt: number;
 }
 
-export interface WebAdminDeps extends Pick<AgentApiDeps, "kb"> {
+export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "reflection"> {
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & {
     summaries?: {
       list(limit?: number): AdminSummary[];

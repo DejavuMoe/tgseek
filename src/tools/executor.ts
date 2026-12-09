@@ -25,6 +25,15 @@ function stringifyResult(value: unknown, maxChars = MAX_RESULT_CHARS): string {
   return text.length > maxChars ? `${text.slice(0, maxChars)}…(已截断)` : text;
 }
 
+/** A tool call that threw or whose arguments failed validation (self-learning traces). */
+export interface ToolFailure {
+  tool: string;
+  scopeKey: string;
+  callerIsOwner: boolean;
+  /** Short reason as shown to the model (already privacy-scrubbed for the caller). */
+  reason: string;
+}
+
 /**
  * Enforces the second and third prompt-injection defences (§6.4): the model
  * only sees tools the caller may use, and every call is re-authorized against
@@ -34,6 +43,7 @@ function stringifyResult(value: unknown, maxChars = MAX_RESULT_CHARS): string {
 export class ToolExecutor {
   private readonly byName = new Map<string, AnyToolSpec>();
   private readonly schemaCache = new Map<string, Record<string, unknown>>();
+  private failureListener: ((failure: ToolFailure) => void) | null = null;
 
   constructor(
     specs: readonly AnyToolSpec[],
@@ -42,6 +52,20 @@ export class ToolExecutor {
     for (const s of specs) {
       if (this.byName.has(s.name)) throw new Error(`duplicate tool name: ${s.name}`);
       this.byName.set(s.name, s);
+    }
+  }
+
+  /** Observes failed tool calls (the reflection engine records them as traces). The listener must not throw. */
+  onFailure(listener: ((failure: ToolFailure) => void) | null): void {
+    this.failureListener = listener;
+  }
+
+  private reportFailure(call: LlmToolCall, ctx: ToolContext, reason: string): void {
+    if (!this.failureListener) return;
+    try {
+      this.failureListener({ tool: call.name, scopeKey: ctx.scope.key, callerIsOwner: ctx.caller.isOwner, reason });
+    } catch {
+      // observers never break a tool call
     }
   }
 
@@ -138,7 +162,9 @@ export class ToolExecutor {
     }
     const parsed = spec.schema.safeParse(rawArgs);
     if (!parsed.success) {
-      return { content: `参数校验失败：${summarizeIssues(parsed.error)}`, isError: true };
+      const content = `参数校验失败：${summarizeIssues(parsed.error)}`;
+      this.reportFailure(call, ctx, content);
+      return { content, isError: true };
     }
     try {
       const result = await spec.execute(parsed.data, ctx);
@@ -159,7 +185,9 @@ export class ToolExecutor {
       });
       const e = err as { description?: string; message?: string };
       const reason = e.description ?? e.message ?? String(err);
-      return { content: ctx.services.privacy.forModel(expected ? reason : `执行失败：${reason}`, ctx.isOwnerDm), isError: true };
+      const content = ctx.services.privacy.forModel(expected ? reason : `执行失败：${reason}`, ctx.isOwnerDm);
+      this.reportFailure(call, ctx, content);
+      return { content, isError: true };
     }
   }
 

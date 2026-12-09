@@ -127,8 +127,13 @@ export interface RuntimeSettingsValues {
   sandboxCodeTimeoutSec: number;
   sandboxCodeMaxOutputBytes: number;
   sandboxCodeAllowNetwork: boolean;
+  /** How agent-written skill changes land: at once (`auto`) or as drafts the owner approves (`confirm`). */
+  learningMode: LearningMode;
+  autoExtractEnabled: boolean;
+  reflectionEnabled: boolean;
 }
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
+export type LearningMode = "auto" | "confirm";
 
 /** In a `private` chat the chat id is the peer's user id. */
 export type ChatType = "private" | "group" | "channel";
@@ -419,6 +424,14 @@ export interface SkillView {
   enabled: boolean; sourceUrl: string | null; bytes: number; updatedAt: number;
 }
 export interface SkillDetail extends SkillView { content: string }
+export type SkillRevisionSource = "admin" | "agent" | "reflection" | "rollback";
+export interface SkillRevision {
+  id: number; skillId: string; content: string; scopes: string[]; source: SkillRevisionSource; note: string; createdAt: number;
+}
+export interface SkillDraft {
+  id: string; skillId: string; action: "create" | "update"; content: string; scopes: string[]; reason: string;
+  status: "pending" | "approved" | "rejected"; createdAt: number; resolvedAt: number | null;
+}
 
 export interface PlaygroundToolCall { round: number; name: string; arguments: unknown; kind: "skill" | "mock" | "unknown"; isError: boolean; result: string }
 export interface PlaygroundResult {
