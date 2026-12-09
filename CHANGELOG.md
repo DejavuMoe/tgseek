@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Web Admin table cells reserve enough room for unwrapped text, including the model slot descriptions. Wide tables scroll inside their cards on narrow screens.
+- **Live log terminal formatting & syntax highlighting.** Fixed missing whitespace between log messages and structured `key=value` fields in `LogTerminal`, added pill badges for log levels (`DEBUG`/`INFO`/`WARN`/`ERROR`), and color-coded keys and typed values (numbers, booleans, errors, strings).
+- **Compact Telegram tables & `github-watch` v2.1.0.** Widened aligned monospace `<pre>` table rendering threshold from 42 to 52 display columns. Official `github-watch` v2.1.0 now strips redundant owner prefixes in the Star table and distinguishes disabled GitHub security features (`Dependabot alerts are disabled`, `no analysis found`, `Secret scanning is disabled`) from real token permission errors so unaffected repos no longer trigger false coverage-gap warnings or block baseline updates.
 
 ### Testing
 
