@@ -136,21 +136,36 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
     try {
       const repos = createRepos(db);
       const runtimeSettings = new RuntimeSettings(repos.settings);
+      let clearedArg: string | undefined = "sentinel";
+      let cooling = [{ target: "opencode-go/deepseek-v4.1-flash", until: Date.now() + 600_000 }];
+      const llmMock = {
+        clearCooldown: (providerId?: string) => {
+          clearedArg = providerId;
+          const n = cooling.length;
+          cooling = [];
+          return n;
+        },
+        cooldowns: () => cooling,
+      };
       const ctx = {
         caller: { id: OWNER_ID, displayName: "Owner", caps: new Set(["system" as const]), isOwner: true },
         scope: scopeFromKey(GROUP_SCOPE)!,
         chatTitle: "Ops",
         isOwnerDm: false,
-        services: { runtimeSettings } as any,
+        services: { runtimeSettings, llm: llmMock, timeZone: "UTC" } as any,
         log: silentLog,
       };
       const initial = await sysRuntimeConfig.execute({}, ctx) as any;
       expect(initial.updated).toBe(false);
       expect(initial.chatMaxIterations).toBe(15);
       expect(initial.bgMaxIterations).toBe(50);
+      expect(initial.coolingDown).toHaveLength(1);
 
-      const updated = await sysRuntimeConfig.execute({ chatMaxIterations: 30, bgMaxIterations: 80 }, ctx) as any;
+      const updated = await sysRuntimeConfig.execute({ chatMaxIterations: 30, bgMaxIterations: 80, clearCooldown: true }, ctx) as any;
       expect(updated.updated).toBe(true);
+      expect(updated.clearedCooldowns).toBe(1);
+      expect(updated.coolingDown).toEqual([]);
+      expect(clearedArg).toBeUndefined();
       expect(updated.chatMaxIterations).toBe(30);
       expect(updated.bgMaxIterations).toBe(80);
       expect(runtimeSettings.values.chatMaxIterations).toBe(30);

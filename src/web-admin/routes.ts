@@ -762,6 +762,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       found(repos.providers.get(id));
       const { modelId } = await read(req, z.object({ modelId: name }));
       const report = await llm.probe(id, modelId);
+      if (report.ok) llm.clearCooldown(id);
       return json({
         ok: report.ok,
         steps: report.steps.map(({ name: stepName, ok, latencyMs, detail }) => ({
@@ -830,7 +831,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const slot = validate(z.enum(MODEL_SLOTS), id);
       const input = await read(req, multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
       found(repos.providers.get(input.providerId));
-      return json(repos.providers.assignSlot({ slot, ...SLOT_DEFAULTS[slot], ...input }));
+      const saved = repos.providers.assignSlot({ slot, ...SLOT_DEFAULTS[slot], ...input });
+      llm.clearCooldown(input.providerId);
+      return json(saved);
     }
     if (id && !action && method === "DELETE") {
       return json({ cleared: repos.providers.clearSlot(validate(multimodalSlot, id)) });
@@ -843,6 +846,14 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         throw err;
       }
     }
+  }
+
+  if (resource === "llm" && id === "cooldowns" && action === "clear" && method === "POST") {
+    const body = req.headers.get("content-length") && Number(req.headers.get("content-length")) > 0
+      ? await read(req, z.strictObject({ providerId: name.optional() }))
+      : {};
+    const cleared = llm.clearCooldown(body.providerId);
+    return json({ cleared, cooldowns: llm.cooldowns() });
   }
 
   if (resource === "llm" && id === "fallback") {
