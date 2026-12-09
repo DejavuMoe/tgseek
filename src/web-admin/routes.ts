@@ -47,7 +47,7 @@ import { McpManagerError, type McpManager } from "../mcp/manager";
 import type { Playground } from "../llm/playground";
 import { skillIdSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
-import { handleAgentApi } from "./agent-routes";
+import { handleAgentApi, type AgentApiDeps } from "./agent-routes";
 
 export interface AdminSummary {
   scopeKey: string;
@@ -59,7 +59,7 @@ export interface AdminSummary {
   updatedAt: number;
 }
 
-export interface WebAdminDeps {
+export interface WebAdminDeps extends Pick<AgentApiDeps, "kb"> {
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & {
     summaries?: {
       list(limit?: number): AdminSummary[];

@@ -330,9 +330,11 @@ export function formatMemoryLine(repos: Pick<Repos, "acl" | "channels">, m: Memo
 }
 
 /** Pinned memories first, then the caller's profile, then memories related to the message; each once. */
-export function memoryLines(repos: Repos, scope: Scope, text: string, callerId: string | null, timeZone?: string): string[] {
+export function memoryLines(
+  repos: Repos, scope: Scope, text: string, callerId: string | null, timeZone?: string,
+  related = repos.memories.related(scope.key, text, RELATED_MEMORIES),
+): string[] {
   const pinned = repos.memories.listPinned(scope.key, PINNED_MEMORIES);
-  const related = repos.memories.related(scope.key, text, RELATED_MEMORIES);
   const profile = callerId ? repos.memories.forUser(scope.key, callerId, PROFILE_MEMORIES) : [];
   const seen = new Set<number>();
   const lines: string[] = [];

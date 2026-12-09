@@ -40,6 +40,12 @@ interface MemoryRow {
   consolidated_at: number | null;
 }
 
+interface EmbeddingRow extends MemoryRow {
+  model: string;
+  dim: number;
+  vector: Uint8Array;
+}
+
 function toCategory(raw: string): MemoryCategory {
   return (MEMORY_CATEGORIES as readonly string[]).includes(raw) ? (raw as MemoryCategory) : "fact";
 }
@@ -334,6 +340,35 @@ export class MemoriesRepo {
     return null;
   }
 
+  /** Discard results from embedding requests that finished after the fact changed. */
+  saveEmbedding(memory: Pick<Memory, "scopeKey" | "id" | "fact">, model: string, vector: Float32Array): boolean {
+    let sum = 0;
+    for (const value of vector) sum += value * value;
+    if (!model.trim() || !Number.isFinite(sum) || sum === 0) return false;
+    const norm = Math.sqrt(sum);
+    const normalized = vector.map((value) => value / norm);
+    const blob = new Uint8Array(normalized.buffer);
+    return this.db.query(`INSERT INTO memory_embeddings (memory_id, model, dim, vector, updated_at)
+      SELECT id, $model, $dim, $blob, $now FROM memories WHERE id = $id AND scope_key = $scope AND fact = $fact
+      ON CONFLICT(memory_id) DO UPDATE SET model = excluded.model, dim = excluded.dim,
+        vector = excluded.vector, updated_at = excluded.updated_at`).run({
+      model, dim: vector.length, blob, now: Date.now(), id: memory.id, scope: memory.scopeKey, fact: memory.fact,
+    }).changes > 0;
+  }
+
+  embeddings(scopeKey: string, model: string | null, now: number) {
+    return this.db.query<EmbeddingRow, [string, string | null, number]>(`
+      SELECT m.*, e.model, e.dim, e.vector FROM memories m JOIN memory_embeddings e ON e.memory_id = m.id
+      WHERE m.scope_key = ?1 AND (?2 IS NULL OR e.model = ?2) AND (m.expires_at IS NULL OR m.expires_at > ?3)
+    `).all(scopeKey, model, now).map(({ model, dim, vector, ...row }) => ({ memory: toMemory(row), model, dim, vector }));
+  }
+
+  hasEmbeddings(scopeKey: string, model: string | null, now: number): boolean {
+    return this.db.query(`SELECT 1 FROM memories m JOIN memory_embeddings e ON e.memory_id = m.id
+      WHERE m.scope_key = ?1 AND (?2 IS NULL OR e.model = ?2)
+        AND (m.expires_at IS NULL OR m.expires_at > ?3) LIMIT 1`).get(scopeKey, model, now) !== null;
+  }
+
   /** Include scopes that have summary threads even when they have no long-term memories. */
   scopeStats(now = Date.now()) {
     type Counts = { scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number };
@@ -443,7 +478,7 @@ export class MemoriesRepo {
         this.db
           .query<MemoryRow, { scope_key: string; pattern: string; limit: number; now: number }>(
             `SELECT * FROM memories WHERE scope_key = $scope_key AND fact LIKE $pattern ESCAPE '\\' AND ${ACTIVE}
-             ORDER BY id DESC LIMIT $limit`,
+             ORDER BY pinned DESC, max(created_at, updated_at) DESC, id DESC LIMIT $limit`,
           )
           .all({ scope_key: scopeKey, pattern: `%${escapeLike(term)}%`, limit, now })
           .map(toMemory),
@@ -457,8 +492,7 @@ export class MemoriesRepo {
    * trigrams, then CJK 2-character words (bounded LIKE pass ranked by the
    * number of matching words), topped up with the most recent memories.
    */
-  related(scopeKey: string, text: string, limit = 8, now = Date.now()): Memory[] {
-    if (this.countByScope(scopeKey, now) <= limit) return this.listRecent(scopeKey, limit, now);
+  related(scopeKey: string, text: string, limit = 8, now = Date.now(), fillRecent = true): Memory[] {
     const grams = trigramsOf(text);
     const hits = grams.length > 0 ? this.ftsQuery(scopeKey, grams.map(ftsPhrase).join(" OR "), limit, now) : [];
     if (hits.length >= limit) return hits;
@@ -472,8 +506,10 @@ export class MemoriesRepo {
         }
       }
     };
-    add(this.bigramQuery(scopeKey, cjkBigramsOf(text), limit, now));
-    if (hits.length < limit) add(this.listRecent(scopeKey, limit, now));
+    const keyword = cleanKeyword(text);
+    if (hits.length < limit && charLength(keyword) < TRIGRAM_MIN_CHARS) add(this.search(scopeKey, keyword, limit, now));
+    if (hits.length < limit) add(this.bigramQuery(scopeKey, cjkBigramsOf(text), limit, now));
+    if (fillRecent && hits.length < limit) add(this.listRecent(scopeKey, limit, now));
     return hits;
   }
 
@@ -489,7 +525,7 @@ export class MemoriesRepo {
       .query<MemoryRow, Record<string, string | number>>(
         `SELECT * FROM (
            SELECT *, (${terms.join(" + ")}) AS score FROM memories WHERE scope_key = $scope_key AND ${ACTIVE}
-         ) WHERE score > 0 ORDER BY score DESC, id DESC LIMIT $limit`,
+         ) WHERE score > 0 ORDER BY score DESC, pinned DESC, max(created_at, updated_at) DESC, id DESC LIMIT $limit`,
       )
       .all(params)
       .map(toMemory);
@@ -502,7 +538,7 @@ export class MemoriesRepo {
          JOIN memories m ON m.id = memories_fts.rowid
          WHERE memories_fts MATCH $match AND m.scope_key = $scope_key
            AND (m.expires_at IS NULL OR m.expires_at > $now)
-         ORDER BY bm25(memories_fts) LIMIT $limit`,
+         ORDER BY bm25(memories_fts), m.pinned DESC, max(m.created_at, m.updated_at) DESC, m.id DESC LIMIT $limit`,
       )
       .all({ match, scope_key: scopeKey, limit, now })
       .map(toMemory);

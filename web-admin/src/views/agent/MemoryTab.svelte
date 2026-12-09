@@ -2,18 +2,21 @@
   import Badge from "../../components/Badge.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
+  import Segmented from "../../components/Segmented.svelte";
   import Tabs from "../../components/Tabs.svelte";
   import { api, errorText } from "../../lib/api";
   import { chatKind, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, Chat, PurgeResult } from "../../lib/types";
-  import { toast } from "../../lib/ui.svelte";
+  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import KnowledgePanel from "./KnowledgePanel.svelte";
   import MemoryPanel from "./MemoryPanel.svelte";
   import OverrideDrawer from "./OverrideDrawer.svelte";
   import PurgeChatDrawer from "./PurgeChatDrawer.svelte";
   import SummaryPanel from "./SummaryPanel.svelte";
 
   type Tab = "memory" | "summary";
+  type Mode = "structured" | "markdown";
 
   let chats = $state<Chat[]>([]);
   let acl = $state<AclRule[]>([]);
@@ -22,6 +25,8 @@
   /** `global` or a scope key. */
   let selected = $state("global");
   let tab = $state<Tab>("memory");
+  let mode = $state<Mode>("structured");
+  let dirtyNote = $state(false);
   let purging = $state<Chat | null>(null);
   let overriding = $state(false);
   /** Bumped after a purge so the open panels reload what is left. */
@@ -46,9 +51,21 @@
   const chat = $derived(selected === "global" ? null : (chats.find((c) => c.scopeKey === selected) ?? null));
   const chatIcon = (type: string) => (type === "channel" ? "radio" : type === "private" ? "user" : "users");
 
-  function select(next: string) {
+  async function confirmDiscard() {
+    return !dirtyNote || await confirmAction({ title: t("persona.discardTitle"), confirmLabel: t("persona.discard"), danger: true });
+  }
+
+  async function select(next: string) {
+    if (next === selected || !(await confirmDiscard())) return;
+    dirtyNote = false;
     selected = next;
     tab = "memory";
+  }
+
+  async function switchMode(next: Mode) {
+    if (mode === next || !(await confirmDiscard())) return;
+    dirtyNote = false;
+    mode = next;
   }
 
   async function purged(result: PurgeResult) {
@@ -62,10 +79,14 @@
 
 {#if error}<Notice tone="danger">{error}</Notice>{/if}
 
+<div class="memory-modes">
+  <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[{ value: "structured", label: t("kb.structured") }, { value: "markdown", label: t("kb.markdown") }]} />
+</div>
+
 <div class="split">
-  <nav class="rail" aria-label={t("mem.rail")}>
+  <nav class="rail" aria-label={t(mode === "markdown" ? "kb.scope" : "mem.rail")}>
     <div class="rail-group">
-      <button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t("mem.global")}</button>
+      <button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t(mode === "markdown" ? "kb.global" : "mem.global")}</button>
     </div>
     <div class="rail-group">
       <div class="rail-heading"><span>{t("mem.rail")}</span><span class="tnum">{chats.length}</span></div>
@@ -85,7 +106,12 @@
   </nav>
 
   <section class="workspace">
-    {#if selected === "global"}
+    {#if mode === "markdown"}
+      <div class="workspace-header"><h2>{chat ? chat.title || chat.chatId : t("kb.global")}</h2></div>
+      <div class="workspace-body">
+        {#key selected}<KnowledgePanel scope={selected} bind:dirty={dirtyNote} />{/key}
+      </div>
+    {:else if selected === "global"}
       <div class="workspace-header"><div class="stack"><h2>{t("mem.global")}</h2><span class="cell-sub">{t("mem.globalDesc")}</span></div></div>
       <div class="workspace-body">{#key "global"}<MemoryPanel scope="global" />{/key}</div>
     {:else if chat}
@@ -123,3 +149,7 @@
 
 {#if purging}<PurgeChatDrawer chat={purging} rules={acl.filter((rule) => rule.scopeKey === purging?.scopeKey)} onclose={() => (purging = null)} onpurged={purged} />{/if}
 {#if overriding && chat}<OverrideDrawer scopeKey={chat.scopeKey} {chats} onclose={() => (overriding = false)} onsaved={() => (overriding = false)} />{/if}
+
+<style>
+  .memory-modes { margin-bottom: 12px; }
+</style>
