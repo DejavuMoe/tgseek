@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.5.3`**，数据库结构 `v5`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`3e36d90`）已上线 7 个 `v2.0.0` 官方通道插件、7 个工具/任务插件（含 `webhook-ingress` v1.0.0）与 4 个精选 `SKILL.md` 技能包。
+> **当前基线**：`master` 已发布 **`v0.5.4`**，数据库结构 `v5`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`3e36d90`）已上线 7 个 `v2.0.0` 官方通道插件、7 个工具/任务插件（含 `webhook-ingress` v1.0.0）与 4 个精选 `SKILL.md` 技能包。
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（59 文件 797 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（271 通过 / 0 失败）与 `build-plugins.ts --check`。
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（60 文件 802 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（271 通过 / 0 失败）与 `build-plugins.ts --check`。
 
 ---
 
@@ -65,21 +65,21 @@
 
 ---
 
-### 里程碑 `v0.5.4`（下一步）— 运行时自省、记忆对齐与可配置执行预算
+### 里程碑 `v0.5.4` — 运行时自省、记忆对齐与可配置执行预算
 
 彻底消除“代码里的真实状态”与“模型认知 / 历史记忆”之间的割裂，让智能体在任意场景都能准确掌握自身实时能力，不再被过时记忆或歧义工具描述误导，同时放宽并开放工具调用预算以释放主动性。
 
-- [ ] **统一的实时运行时快照（`buildRuntimeSnapshot`）**
+- [x] **统一的实时运行时快照（`buildRuntimeSnapshot`）**
   - 抽取单一权威的运行时快照生成器，在每次唤醒前由代码实时计算，并**统一注入前台对话（私聊与群聊）、后台子代理（`BackgroundTaskManager`）与长期目标唤醒（`GoalEngine`）**。
   - 注入按当前调用者精确计算的事实（严禁泄露密钥、宿主 IP/域名）：
     - **沙盒真实状态**：对当前发言者/会话是否可用、**精确网络权限（主人默认直连联网 vs 非主人成员默认断网/已放通）**、单次命令超时上限、外部 `/workspace` 挂载状态。
     - **执行预算**：当前前台/后台工具调用轮次上限，以及是否可调用 `spawn_background_task`。
     - **就绪能力与轻量索引**：已配置的多模态槽位（`stt`/`tts`/`image`/`embedding`）、已启用的插件/Playbook、当前会话活跃的长期目标与运行中的后台任务（仅标题与 ID），以及知识库顶层目录索引（`global/*.md` 与当前会话文件）。
-- [ ] **记忆卫生（Memory Hygiene）与事实优先级对齐**
+- [x] **记忆卫生（Memory Hygiene）与事实优先级对齐**
   - 在系统提示词中明确事实权威层级：**实时运行时快照 > 当前工具返回 > 最新消息 > 长期记忆 / 历史滚动摘要**。
   - 约束 `AutoExtractService` 与 `memory_save` 提示：禁止将“机器人自身版本、工具列表、沙盒开关、网络/权限限制”等易变系统状态写入长期记忆，防止升级或改配置后旧记忆污染当前认知。
   - 修正歧义工具描述（如 `sandbox_exec` 明确区分“主人默认允许直连联网、仅非主人成员默认禁用网络”），与运行时快照 100% 自洽。
-- [ ] **可配置的前台 / 后台工具调用轮次限制 + 软交棒提醒**
+- [x] **可配置的前台 / 后台工具调用轮次限制 + 软交棒提醒**
   - 新增运行时配置项：`chatMaxIterations`（前台默认从 `5` 提升至 **`15`**，范围 `1–50`，提供 `8` / `15` / `30` / `50` 推荐档位）与 `bgMaxIterations`（后台默认从 `30` 提升至 **`50`**，范围 `5–100`），支持在 **系统与安全 → 通用** 后台页面与所有者对话工具中热修改。
   - 在前台工具循环到达最后一轮前注入软预算提醒，引导模型主动将未完成的多步调研无缝交棒给 `spawn_background_task`，而非硬撞上限后中断。
 
@@ -93,7 +93,7 @@
 
 ---
 
-## 3. 已完成里程碑（v0.4.0 – v0.5.3）
+## 3. 已完成里程碑（v0.4.0 – v0.5.4）
 
 详细架构见 [spec.md](spec.md) 与 [plugin-sdk.md](plugin-sdk.md)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -109,6 +109,7 @@
 | **`v0.5.1`** | 持久记忆 v4（数据库 `v2` FTS5 三元组索引 + `memory_embeddings` RRF 混合召回、`<DATA_DIR>/memory/` Markdown 知识库与 `kb_list`/`kb_read`/`kb_write`/`kb_search` 工具及后台双视图）；可自迭代 `SKILL.md`（数据库 `v3` `skill_revisions` + `skill_drafts`、仅主人可用的 `skill_create`/`skill_update`、`learningMode` `auto`/`confirm` 双模式审批按钮与版本回滚 UI）；两阶段自我学习（数据库 `v4` `agent_traces`、对话后异步 `AutoExtractService`、每日深度 `ReflectionService` 写 `global/LESSONS.md` 并提交技能提案、`POST /api/agent/reflect`、`GET /api/agent/traces`）。 |
 | **`v0.5.2`** | 核心可选多模态模型槽位（`stt`/`tts`/`image`/`embedding` 复用现有供应商与 `ProxyRouter`、入站语音自动转写、`media_generate_image`/`media_generate_speech` 工具、记忆 v4 向量索引与召回、模型分工配置 UI）；持久目标引擎（数据库 `v5` `goals`/`goal_runs`、30 秒主动心跳、`goal_manage`/`schedule_followup` 工具、关键词/入群/Webhook 事件触发、自动化 → 长期目标面板）；混合式异步后台子代理（`BackgroundTaskManager`、`spawn_background_task`/`manage_background_task`、自动化 → 后台任务实时监控）；真实进程 `test/e2e-v050.test.ts` 端到端验收测试。 |
 | **`v0.5.3`** | 功能插件入站 Webhook（`/webhooks/plugin/<pluginId>[/<sub-path>]`）、`api.goals.emitWebhook(tag, context)`（对接 `GoalEngine.onWebhook`）与 `api.notify.sendMarkdown(scopeKey, markdown)`（受 `permissions.automation` `webhook`/`notify` 权限管控，最低风险 `standard`）；官方 **`webhook-ingress`** 插件（`v1.0.0`，Bearer / HMAC-SHA256 鉴权、去重、Uptime Kuma / Alertmanager / Changedetection / 通用 JSON 智能格式化、直推群通知 + 唤醒目标、所有者专属 `webhook_*` 管理工具）。 |
+| **`v0.5.4`** | 统一实时运行时快照（`buildRuntimeSnapshot`）覆盖前台私聊/群聊、后台子代理与长期目标唤醒，明确权威性高于长期记忆与历史摘要；`AutoExtractService`/`memory_save` 记忆卫生与 `sandbox_exec` 主人联网描述对齐；可配置 `chatMaxIterations`（默认 `15`，`1–50`）与 `bgMaxIterations`（默认 `50`，`5–100`），支持 **系统与安全 → 通用** 后台页面及所有者 `sys_runtime_config` 对话工具热调，并增加前台末轮软交棒提醒。 |
 
 > **v0.4 之前历史（`v0.1.0` – `v0.3.3`）**：早期单 Telegram 平台架构，与 v0.4.x 的数据库及 `.env` 不兼容（无迁移路径），历史记录见 [CHANGELOG.md](CHANGELOG.md)。
 

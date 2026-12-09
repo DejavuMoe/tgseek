@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.4] - 2026-12-09
+
 ### 新增
 
 - **统一实时运行时快照（`buildRuntimeSnapshot`）。** 前台对话（私聊与群聊）、后台子代理（`BackgroundTaskManager`）与长期目标唤醒（`GoalEngine`）现共用同一份由代码实时计算的运行状态快照，明确告知当前调用者的真实沙盒权限（主人默认直连联网 vs 非主人成员默认断网/放通、超时上限、外部 `/workspace` 挂载）、工具调用轮次预算、已配置多模态槽位、已启用插件/Playbook、当前会话活跃目标与运行中后台任务及知识库目录索引，并显式声明其权威性高于长期记忆与历史摘要。
@@ -18,7 +20,12 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.5.3
++TGSEEK_VERSION=v0.5.4
+```
 
 ## [v0.5.3] - 2026-12-09
 
