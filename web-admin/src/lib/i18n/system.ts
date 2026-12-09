@@ -231,6 +231,14 @@ export const system = messages({
   "sbx.resetBody": "所有者工作区里的所有文件和目录都会被删除，无法恢复。",
   "sbx.resetDone": "所有者工作区已清空",
 
+  "gen.budgets": "工具调用轮次预算",
+  "gen.budgetsDesc": "控制前台聊天与后台子代理每轮最多调用多少轮工具，保存后即时生效（也可以在聊天里让机器人直接调整）。",
+  "gen.chatMaxIter": "前台对话最大轮次",
+  "gen.chatMaxIterHint": "1–50 轮，推荐 15 轮（不介意耗时可设为 30 或 50）。",
+  "gen.bgMaxIter": "后台任务最大轮次",
+  "gen.bgMaxIterHint": "5–100 轮，推荐 50 轮（用于 spawn_background_task 深度调研与编码）。",
+  "gen.presetRec": "{n}（推荐）",
+
   "pg.title": "模型试验场",
   "pg.desc": "用真实的模型配置发一条消息，查看回复、工具调用轨迹、用量和耗时。工具是模拟的，不会执行任何操作。",
   "pg.target": "模型来源",
@@ -508,6 +516,14 @@ export const system = messages({
   "sbx.resetTitle": "Clear the owner workspace?",
   "sbx.resetBody": "Every file and folder in the owner workspace is deleted. This cannot be undone.",
   "sbx.resetDone": "Owner workspace cleared",
+
+  "gen.budgets": "Tool-iteration budgets",
+  "gen.budgetsDesc": "Caps how many tool-calling rounds a foreground turn or background sub-agent may take. Applies immediately (owners can also tune these in chat).",
+  "gen.chatMaxIter": "Foreground chat max rounds",
+  "gen.chatMaxIterHint": "1–50 rounds; recommended 15 (30–50 for deep foreground work).",
+  "gen.bgMaxIter": "Background task max rounds",
+  "gen.bgMaxIterHint": "5–100 rounds; recommended 50 (for spawn_background_task research and coding).",
+  "gen.presetRec": "{n} (rec)",
 
   "pg.title": "Model playground",
   "pg.desc": "Send a message through a real model setup and inspect the reply, the tool-call trace, usage and latency. Tools are mocked and run nothing.",

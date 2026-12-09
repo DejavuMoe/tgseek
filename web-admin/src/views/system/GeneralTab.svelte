@@ -23,6 +23,8 @@
     { value: "warn", label: "warn" },
     { value: "error", label: "error" },
   ]);
+  const chatIterPresets = [8, 15, 30, 50] as const;
+  const bgIterPresets = [30, 50, 80, 100] as const;
 
   interface SandboxForm {
     mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
@@ -87,6 +89,7 @@
     try {
       const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", {
         logLevel: draft.logLevel, rateLimitChatPerMin: draft.rateLimitChatPerMin, rateLimitUserPerMin: draft.rateLimitUserPerMin,
+        chatMaxIterations: draft.chatMaxIterations, bgMaxIterations: draft.bgMaxIterations,
         sensitiveValues: sensitiveList, detectPublicIp: draft.detectPublicIp, allowDangerousPlugins: draft.allowDangerousPlugins,
       });
       apply(data.settings);
@@ -168,6 +171,36 @@
           </Field>
           <Field label={t("gen.logLevel")}>
             <Select label={t("gen.logLevel")} options={levels} bind:value={draft.logLevel} />
+          </Field>
+        </div>
+        <span class="form-section-title">{t("gen.budgets")}</span>
+        <span class="field-hint">{t("gen.budgetsDesc")}</span>
+        <div class="form-grid">
+          <Field label={t("gen.chatMaxIter")} hint={t("gen.chatMaxIterHint")}>
+            <input class="input" type="number" min="1" max="50" step="1" bind:value={draft.chatMaxIterations} required />
+            <div class="row-actions">
+              {#each chatIterPresets as preset}
+                <button
+                  class="btn sm"
+                  class:primary={draft.chatMaxIterations === preset}
+                  type="button"
+                  onclick={() => { if (draft) draft.chatMaxIterations = preset; }}
+                >{preset === 15 ? t("gen.presetRec", { n: preset }) : preset}</button>
+              {/each}
+            </div>
+          </Field>
+          <Field label={t("gen.bgMaxIter")} hint={t("gen.bgMaxIterHint")}>
+            <input class="input" type="number" min="5" max="100" step="1" bind:value={draft.bgMaxIterations} required />
+            <div class="row-actions">
+              {#each bgIterPresets as preset}
+                <button
+                  class="btn sm"
+                  class:primary={draft.bgMaxIterations === preset}
+                  type="button"
+                  onclick={() => { if (draft) draft.bgMaxIterations = preset; }}
+                >{preset === 50 ? t("gen.presetRec", { n: preset }) : preset}</button>
+              {/each}
+            </div>
           </Field>
         </div>
         <span class="form-section-title">{t("gen.privacy")}</span>

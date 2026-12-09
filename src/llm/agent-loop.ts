@@ -2,8 +2,8 @@ import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
 import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName } from "./types";
 
-/** Hard cap on tool rounds per user trigger (§5.3). */
-export const MAX_TOOL_ITERATIONS = 5;
+/** Default cap on tool rounds per foreground user trigger (§5.3). */
+export const MAX_TOOL_ITERATIONS = 15;
 /** Hard cap on tool calls executed from a single model response. */
 export const MAX_CALLS_PER_ROUND = 8;
 
@@ -31,6 +31,8 @@ export interface AgentLoopOptions {
   tools?: ToolRunner;
   signal?: AbortSignal;
   maxIterations?: number;
+  /** Optional system hint injected once right before the final tool round (e.g. hand off to background task). */
+  softHandoffHint?: string;
   log?: Logger;
 }
 
@@ -88,9 +90,14 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
   };
 
   let nudgedActionClaim = false;
+  let softHandoffSent = false;
 
   for (let round = 0; round < max; round++) {
     opts.signal?.throwIfAborted();
+    if (!softHandoffSent && opts.softHandoffHint && max >= 2 && round === max - 1 && result.toolRuns.length > 0) {
+      softHandoffSent = true;
+      messages.push({ role: "system", content: opts.softHandoffHint });
+    }
     const response = await llm.generate({
       slot: opts.slot,
       sessionKey: opts.sessionKey,

@@ -374,6 +374,14 @@ export interface InboundDeps {
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
   runtime?: () => PromptRuntime;
+  /** Live authoritative runtime snapshot (sandbox, budgets, active goals/tasks, KB index). */
+  runtimeSnapshot?: (ctx: {
+    scope: Scope;
+    caller: { id: string | null; isOwner: boolean; caps: ReadonlySet<Capability> };
+    isOwnerDm: boolean;
+  }) => string | null;
+  /** Runtime foreground tool-iteration limit (defaults to `MAX_TOOL_ITERATIONS`). */
+  chatMaxIterations?: () => number;
   /** Per-conversation / per-user rate limiter; null disables limiting. */
   rateLimiter?: Pick<ChatRateLimiter, "check"> | null;
   /** L1 rolling conversation summary. Defaults to a service on the `digest` slot; null disables it. */
@@ -687,6 +695,11 @@ export class InboundPipeline {
       annotations,
       skills: deps.skills?.catalogFor(scope.key) ?? null,
       runtime: deps.runtime?.(),
+      runtimeSnapshot: deps.runtimeSnapshot?.({
+        scope,
+        caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps },
+        isOwnerDm,
+      }) ?? null,
       images,
     });
     // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
@@ -726,6 +739,7 @@ export class InboundPipeline {
           messages,
           tools: deps.executor.runner(toolCtx),
           signal: turnSignal,
+          maxIterations: deps.chatMaxIterations?.(),
         },
       );
       const placeholderId = await placeholderPromise;

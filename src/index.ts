@@ -1,6 +1,7 @@
 import { BackgroundTaskManager } from "./agent/background";
 import { GoalEngine } from "./goals/engine";
 import { InboundPipeline } from "./agent/inbound";
+import { buildRuntimeSnapshot } from "./agent/runtime-snapshot";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
 import { announceFirstBoot, healthcheckUrl, loadMasterKeys, openStorage, probeHealth, runResetAdmin } from "./bootstrap";
@@ -11,6 +12,7 @@ import { ChannelRegistry } from "./channels/registry";
 import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
 import { closeDatabase } from "./db/client";
+import { MULTIMODAL_SLOTS } from "./db/repo/providers";
 import { DigestService } from "./features/digest";
 import { ProfileInspector, slotSupportsVision } from "./features/profile-inspect";
 import { VerificationService } from "./features/verify";
@@ -37,7 +39,8 @@ import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
 import { SandboxRunner } from "./sandbox/runner";
-import { RuntimeSettings } from "./settings";
+import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "./scope";
+import { RuntimeSettings, SANDBOX_TIMEOUT_MAX_SEC } from "./settings";
 import { SkillManager } from "./skills/manager";
 import { createSkillTools, createToolExecutor, registerSkillActions } from "./tools";
 import { createSandboxTools } from "./tools/sandbox";
@@ -146,10 +149,58 @@ async function main(): Promise<void> {
   });
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }), profiles);
   const executor = createToolExecutor(log.child({ mod: "tools" }));
-  const background = new BackgroundTaskManager({ llm, port, executor, privacy, log: log.child({ mod: "background" }) });
-  executor.register(createSecretManageTool(secrets));
   // Sandbox presets and member access are checked on each tool call.
   const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values });
+  let pluginsRef: { status(): Array<{ active: boolean }> } | undefined;
+  const snapshotFor = (actor: {
+    scope: Scope;
+    caller: { id: string | null; isOwner: boolean; caps: ReadonlySet<Capability> };
+    isOwnerDm: boolean;
+  }) => {
+    const s = settings.values;
+    const isOwner = actor.caller.isOwner;
+    const sandboxAvailable = sandbox.canUse(actor);
+    const activeGoals = goals.store.list({ scopeKey: actor.scope.key, status: "active" })
+      .map((g) => ({ id: g.id, title: g.title }));
+    const runningTasks = background.list(actor.scope.key)
+      .filter((t) => t.status === "queued" || t.status === "running")
+      .map((t) => ({ id: t.id, title: t.title }));
+    const kbPaths = [
+      ...(isOwner ? kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path) : []),
+      ...kb.list(actor.scope.key).map((e) => e.path),
+    ];
+    return buildRuntimeSnapshot({
+      callerIsOwner: isOwner,
+      sandbox: {
+        available: sandboxAvailable,
+        isOwner,
+        networkAllowed: isOwner || s.sandboxCodeAllowNetwork,
+        timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
+        mountEnabled: isOwner && s.sandboxMountEnabled,
+      },
+      chatMaxIterations: s.chatMaxIterations,
+      bgMaxIterations: s.bgMaxIterations,
+      canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),
+      multimodalSlots: MULTIMODAL_SLOTS.filter((slot) => multimodal.configured(slot)),
+      vaultConfigured: secrets.configured,
+      playbookCount: playbooks.list().length,
+      activePlugins: pluginsRef?.status().filter((p) => p.active).length,
+      webAdminEnabled: true,
+      activeGoals,
+      runningTasks,
+      kbPaths,
+    });
+  };
+  const background = new BackgroundTaskManager({
+    llm,
+    port,
+    executor,
+    privacy,
+    log: log.child({ mod: "background" }),
+    maxIterations: () => settings.values.bgMaxIterations,
+    snapshot: (ctx) => snapshotFor(ctx),
+  });
+  executor.register(createSecretManageTool(secrets));
   for (const tool of createSandboxTools(sandbox)) executor.register(tool);
   const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
@@ -210,6 +261,8 @@ async function main(): Promise<void> {
     privacy,
     timeZone: config.timeZone,
     log: log.child({ mod: "goals" }),
+    maxIterations: () => settings.values.chatMaxIterations,
+    snapshot: (ctx) => snapshotFor(ctx),
   });
   const services: ToolServices = {
     runtimeInfo: { startedAt, channels: () => channels.health() },
@@ -233,6 +286,7 @@ async function main(): Promise<void> {
     background,
     goals,
     multimodal,
+    runtimeSettings: settings,
     get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
     timeZone: config.timeZone,
   };
@@ -335,6 +389,8 @@ async function main(): Promise<void> {
       playbookCount: playbooks.list().length,
       webAdminEnabled: true,
     }),
+    runtimeSnapshot: (actor) => snapshotFor(actor),
+    chatMaxIterations: () => settings.values.chatMaxIterations,
   });
   const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection });
   settings.onChange((next, previous) => {
@@ -366,6 +422,7 @@ async function main(): Promise<void> {
     log,
   );
   const plugins = createPluginManager(kernel, log.child({ mod: "plugins" }));
+  pluginsRef = plugins;
   // Installed bundles import `@tgseek/sdk`, `cordis` and `zod`: all three must resolve to this process's own modules.
   registerHostVirtualModules();
   const pluginEngine = new PluginEngine({ dataDir: config.dataDir, manager: plugins, repos, log: log.child({ mod: "plugin-engine" }) });

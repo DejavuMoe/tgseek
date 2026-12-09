@@ -88,6 +88,10 @@ export interface GoalEngineDeps {
   now?: () => number;
   pollIntervalMs?: number;
   eventCooldownMs?: number;
+  /** Runtime tool-iteration cap for goal wakeups. */
+  maxIterations?: () => number;
+  /** Live runtime snapshot injected into each goal wakeup. */
+  snapshot?: (ctx: ToolContext) => string | null;
 }
 
 export function assertCadence(cadenceMin: number): void {
@@ -354,7 +358,7 @@ export class GoalEngine {
       goalId: goal.id,
     };
     const target = cfg ? (cfg.chatType === "private" ? "私聊" : `「${cfg.title}」`) : `会话 ${goal.scopeKey}`;
-    const messages = this.prompt(goal, trigger, target, eventContext);
+    const messages = this.prompt(goal, trigger, target, eventContext, this.deps.snapshot?.(ctx));
 
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(RUN_TIMEOUT_MS)]);
     let text: string;
@@ -362,6 +366,7 @@ export class GoalEngine {
       const result = await runAgentLoop(this.deps.llm, {
         slot: "planner",
         sessionKey: goal.id,
+        maxIterations: this.deps.maxIterations?.(),
         messages,
         tools: this.deps.executor.runner(ctx),
         signal,
@@ -435,7 +440,7 @@ export class GoalEngine {
     return this.record(goal, trigger, "failed", reason, startedAt, patch);
   }
 
-  private prompt(goal: Goal, trigger: GoalTrigger, target: string, eventContext?: string): LlmMessage[] {
+  private prompt(goal: Goal, trigger: GoalTrigger, target: string, eventContext?: string, runtimeSnapshot?: string | null): LlmMessage[] {
     const { repos, timeZone } = this.deps;
     const scope = parseScopeKey(goal.scopeKey)!;
     const now = this.now();
@@ -460,7 +465,7 @@ export class GoalEngine {
     if (eventContext) body.push(`触发事件：\n${this.scrub(eventContext).slice(0, MAX_EVENT_CONTEXT_CHARS)}`);
     return [
       { role: "system", content: [personaFor(repos.settings, goal.scopeKey), FORMAT_RULES].join("\n\n") },
-      { role: "system", content: [env, goalRules(goal, target, trigger), SECURITY_RULES, ACTION_TRUTHFULNESS_RULE].join("\n\n") },
+      { role: "system", content: [env, runtimeSnapshot, goalRules(goal, target, trigger), SECURITY_RULES, ACTION_TRUTHFULNESS_RULE].filter(Boolean).join("\n\n") },
       { role: "user", content: body.join("\n\n") },
     ];
   }
