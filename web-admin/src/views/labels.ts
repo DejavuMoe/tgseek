@@ -1,6 +1,6 @@
 /** Shared labels and tones for states that several screens show. */
 import { t } from "../lib/i18n.svelte";
-import type { ChannelState, JobStatus } from "../lib/types";
+import type { ChannelState, JobStatus, MultimodalSlotName, SlotName } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
 
@@ -41,11 +41,15 @@ export function proxyModeLabel(mode: string): string {
 }
 
 export const SLOT_ORDER = ["chat", "guard", "digest", "planner"] as const;
-export function slotLabel(slot: string): string {
-  return t(slot === "chat" ? "slot.chat" : slot === "guard" ? "slot.guard" : slot === "digest" ? "slot.digest" : slot === "planner" ? "slot.planner" : "slot.chat");
+export const MULTIMODAL_SLOT_ORDER = ["stt", "tts", "image", "embedding"] as const;
+export function isMultimodalSlot(slot: SlotName): slot is MultimodalSlotName {
+  return MULTIMODAL_SLOT_ORDER.some((name) => name === slot);
 }
-export function slotHint(slot: string): string {
-  return t(slot === "guard" ? "slot.guard.hint" : slot === "digest" ? "slot.digest.hint" : slot === "planner" ? "slot.planner.hint" : "slot.chat.hint");
+export function slotLabel(slot: SlotName): string {
+  return t(`slot.${slot}`);
+}
+export function slotHint(slot: SlotName): string {
+  return t(`slot.${slot}.hint`);
 }
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;
 
