@@ -2,13 +2,70 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.4.4`**，数据库结构 `v1`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`）已上线 7 个官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
+> **当前基线**：`master` 已发布 **`v0.4.5`**，数据库结构 `v1`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`）已上线 7 个官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（48 文件 677 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（196 通过 / 0 失败）与 `build-plugins.ts --check`。
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（49 文件 681 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（196 通过 / 0 失败）与 `build-plugins.ts --check`。
 
 ---
 
-## 1. v0.4.5+ 待办
+## 1. v0.5.x 路线图 — 持久自主、可插拔进化的智能体架构
+
+对标现代持久智能体架构（长期目标、双层记忆、可自迭代过程技能、真正可用的执行工作区与持续反思闭环），`v0.5.x` 将 tgseek 从“被动响应 + 强约束”的机器人演进为**高自由度、强主动性、可自我学习与进化的多模态智能助手与群管核心**——同时对非授权用户与提示词注入保持严格隔离。
+
+整体拆分为 **3 个清晰可验收、独立发版的里程碑**：
+
+### 里程碑 `v0.5.0` — 通道原生能力解放与可用执行工作区
+
+彻底解决“缺一个平台功能就要改核心发版”的过度解耦问题，并让代码与命令执行环境真正开箱即用。
+
+- [ ] **SDK v2.1：双层通道能力与通道级原生工具（Channel-Scoped Tools）**
+  - 补齐核心跨平台公共交集：`sendMedia`（图片 / 语音 / 音频 / 视频 / 动图 / 文件）、`react`（表情回应）、`sendPoll` / `stopPoll`（投票），以及入站富媒体附件（语音、音频、视频、PDF/代码/文本文档、GIF）。
+  - 在 `ChannelDriver` 上支持 **`channelTools`**，允许通道插件直接注册绑定到当前 `instanceId` 与已认证平台客户端的原生 LLM 工具——仅在对应平台会话中暴露，后续平台新 API 只需热更新插件即可生效，**零核心改动、零核心发版**。
+  - 升级 `FORMAT_RULES` 与 `src/format/`，全面释放官方富文本格式能力（`<tg-time>` 本地时区时间、剧透 `||spoiler||`、下划线、折叠块、自定义表情等）。
+- [ ] **官方通道插件 v2.0（Telegram 全量标杆 + 全 7 通道对齐）**
+  - **`channel-telegram` v2.0**（全面对齐最新 Bot API 9.3–10.5）：完整富媒体收发（`sendPhoto`、`sendVoice`、`sendAudio`、`sendVideo`、`sendAnimation`、`sendMediaGroup`、`sendSticker`、`sendLocation`、`sendDice`）、原生互动（`sendPoll`/`stopPoll`、`setMessageReaction`、`sendChecklist`）、完整群管（`deleteMessages` 批量删 100 条、`banChatSenderChat`/`unbanChatSenderChat` 封禁频道马甲广告、`setChatTitle`/`setChatDescription`/`setChatPhoto`、精细 `setChatPermissions`、`createChatInviteLink`/`revokeChatInviteLink`、`promoteChatMember`/`setChatAdministratorCustomTitle`、`getChatMemberCount`）、论坛话题 CRUD（`createForumTopic`/`editForumTopic`/`closeForumTopic`/`reopenForumTopic`/`deleteForumTopic`）以及 `sendMessageDraft` 的 `can_stop` / `MessageGenerationStopped` 中止支持。
+  - **其余 6 个官方通道插件**（`channel-discord`、`channel-feishu`、`channel-slack`、`channel-wecom`、`channel-onebot`、`channel-weixin`）：同步补齐核心 `sendMedia` / `react` / `sendPoll` 并注册各自平台的高频原生工具（Discord Thread/Role/Embed、飞书富文本/文档/媒体、企微/Slack/OneBot/微信媒体与专属操作）。
+- [ ] **Sandbox v2 — 分层隔离工作区与产物回传闭环**
+  - **分层自由度与独立 `code` 能力位**：
+    - **主人**拥有最高权限，可在**私聊、群聊、定时任务与后台目标**全场景使用主工作区 `<DATA_DIR>/sandbox/owner`（后台提供清晰的自由度档位配置）。
+    - 被主人显式授予 **`code`** 能力的**普通成员**，运行在**按会话/用户隔离的独立工作区**（`<DATA_DIR>/sandbox/scopes/<hash>`），受更严格的速率/配额/超时/网络限制与防提示词注入输出封装，物理隔离主人文件、`SKILL.md` 技能与全局记忆。
+  - **开箱即用工具链与可选宿主目录挂载**：
+    - 修复沙盒内 `UV_CACHE_DIR` / `NPM_CONFIG_CACHE` / `XDG_CACHE_HOME` 路径，使 `uv run --with ... python`、`bun`、`node` 在只读根容器下开箱即用。
+    - 新增 `sandbox_edit_file`（局部精准编辑）、提高可调超时上限（最高 600s），并开放 **`send_media` / `send_file`** 工具，支持把沙盒生成的图表、PDF、报告、音频直接发回当前聊天。
+    - 支持 `compose.yaml` 可选挂载外部宿主工作目录（如 `/workspace`），默认关闭，仅主人可在后台显式启用。
+  - **入站文档与 GIF 支持**：修复 `src/llm/media.ts` 对 `image/gif` 的拦截；支持将入站 PDF / 代码 / 日志 / CSV 交给原生支持文档的模型或落入工作区供脚本分析。
+
+### 里程碑 `v0.5.1` — 持久记忆 v4 与自我学习进化闭环
+
+把记忆与技能从“静态只读存储”升级为“越用越聪明的双轨记忆与反思系统”。
+
+- [ ] **Memory v4 — 混合检索 + 双轨文件系统知识库**
+  - **SQLite FTS5 + 可选 Embedding 混合检索**：结构化短条目记忆（`memories` 表）升级 SQLite FTS5 全文检索（BM25），配合可选 `embedding` 模型槽位实现语义召回。
+  - **Markdown 知识库空间（`<DATA_DIR>/memory/`）**：存放长文项目上下文、人物画像、SOP、经验教训与反思日志；Agent 通过统一工具读写检索，Web 后台提供**双视图管理（结构化条目表 + Markdown 编辑器）**。
+- [ ] **双阶段自我学习与反思循环（Reflection Loop）**
+  - **阶段一 · 对话后异步轻量提取（Auto-Extract）**：有实质信息或主人纠错的对话结束后，异步调用低成本模型（`digest`/`guard` 槽位）提取事实、偏好与决策，不再全指望主模型自己记得调用 `memory_write`。
+  - **阶段二 · 每日夜间深度反思**：定期复盘失败的工具调用、高频重复任务与主人纠错记录，更新知识库笔记并自动提炼或修订过程技能。
+- [ ] **可自迭代的过程记忆（Self-Authoring `SKILL.md`）**
+  - 向主人授权场景开放 `skill_create` / `skill_update`，Agent 可将验证过的好流程、踩坑经验直接沉淀或修订为 `SKILL.md`。
+  - **可配置审批模式**（Web 后台切换）：支持**默认自主学习生效**（保留完整历史版本与一键回滚），也支持**主人确认制**（写入草稿并向主人发送确认按钮，一键批准后生效）。
+
+### 里程碑 `v0.5.2` — 主动目标引擎、后台异步子代理与全模态释放
+
+赋予 tgseek 长期自主推进能力、不阻塞聊天的后台深水区作业能力，以及完整的语音/图像多模态输入输出。
+
+- [ ] **持久目标引擎（Persistent Goals）与主动心跳**
+  - **自然语言创建 + 后台可视化管理**：聊天里一句话即可建立长期目标（目标描述、完成标准、心跳周期 / 事件触发条件、独立状态笔记与进度日志）；每次唤醒由 Agent 自主判断继续调研、执行动作、汇报进展、静默跳过或标记完成，后台可随时暂停、编辑与查看轨迹。
+  - **自主跟进（`schedule_followup`）与事件触发**：Agent 可在任意对话或任务中给自己设定一次性或条件跟进提醒，并响应可配置的事件触发器（群内特定话题模式、新成员、Webhook、插件事件）。
+- [ ] **智能自动 + 显式混合的后台异步长任务（Background Sub-Agent）**
+  - 当 Agent 判定任务耗时较长（深度调研、编写/调试代码、批量分析）或用户明确要求后台执行时，通过 `spawn_background_task` 转入后台异步运行：主会话立刻返回任务 ID 不阻塞队列，后台可看实时进度、支持随时取消，完成后自动将结果与产物推送回原聊天。
+- [ ] **核心多模态模型槽位（零额外插件配置）**
+  - 直接在核心 **模型分工（Model Slots）** 中新增可选的 **`stt`**、**`tts`**、**`image`**、**`embedding`** 槽位，无缝复用已配置的 OpenAI / Gemini / 兼容供应商。
+  - **全模态入站（语音/音频）**：原生支持音频的模型直传音频，或经 `stt` 槽位自动转写后交给 Agent。
+  - **全模态出站（生图/语音播报）**：支持经 `image` 槽位生图或沙盒脚本画图（发送前可由视觉模型自检），以及经 `tts` 槽位主动播报或语音回复。
+
+---
+
+## 2. 远期待办（Backlog）
 
 - [ ] **更多官方通道插件** — 在 `DejavuMoe/tgseek-plugins` 补充钉钉（DingTalk）、Matrix、LINE。
 - [ ] **插件市场独立 `template` 包** — 独立任务模板包（清单 `kind` 已在 `schemaVersion: 2` 预留）。
@@ -16,7 +73,7 @@
 
 ---
 
-## 2. 已完成里程碑（v0.4.0 – v0.4.4）
+## 3. 已完成里程碑（v0.4.0 – v0.4.5）
 
 详细架构见 [spec.md](spec.md) 与 [plugin-sdk.md](plugin-sdk.md)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -27,6 +84,7 @@
 | **`v0.4.2`** | `@tgseek/sdk` 可代理 WebSocket 门面（`ctx.ws.connect`，覆盖 5 个长连接通道）；跨重启持久化 TOTP 防重放（`admin.totp_last_step`）；默认关闭、仅所有者可用的助手沙盒（`sandbox_exec` 与工作区文件工具、镜像内置 `git`/`curl`/`jq`）；插件市场 `SKILL.md` 技能包（SHA-256 校验、首批 4 个官方精选技能）；企业微信官方通道（`channel-wecom`）；按环境变量触发的真实平台验收脚本（`scripts/live-accept.ts`）。 |
 | **`v0.4.3`** | `ChannelDirectory.getUserProfile`（`channel-telegram` v1.1.0 头像与简介拉取）、`mod_inspect_user` 群管视觉审查工具与按群可选的入群头像/简介视觉反广告（`profileCheckEnabled`）；平台无关的通用 `awaiting_qr` 二维码绑定 UI（内联 SVG + 2.5s 自动轮询）；官方 **个人微信 ClawBot** 通道插件（`channel-weixin`，腾讯官方 iLink Bot API）。 |
 | **`v0.4.4`** | 管理后台直接配置备用模型（`PUT /api/llm/fallback`、`FallbackDrawer.svelte`）；「通用」标签页置顶；分区标题、双列卡片与权限矩阵对齐修复；静态资源内容哈希（`?v=<hash>`）与 `Cache-Control: no-cache` 防旧缓存及技能安装兜底。 |
+| **`v0.4.5`** | 跨平台消息置顶/取消置顶能力（`ChannelModeration.pin`/`unpin`/`unpinAll`、`ctx.turn.replyToMessageId`、`mod_pin_message` 群管工具）与 `channel-telegram` v1.2.0 `unpinAllChatMessages` 支持。 |
 
 > **v0.4 之前历史（`v0.1.0` – `v0.3.3`）**：早期单 Telegram 平台架构，与 v0.4.x 的数据库及 `.env` 不兼容（无迁移路径），历史记录见 [CHANGELOG.md](CHANGELOG.md)。
 
