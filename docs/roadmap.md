@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.5.5` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `3e36d90`).
+> **Current baseline**: `v0.5.6` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `3e36d90`).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (803 tests across 60 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
 
@@ -93,7 +93,7 @@ Eliminates state/memory drift between the core runtime and the model's self-perc
 
 ---
 
-## 3. Shipped (v0.4.0 – v0.5.5)
+## 3. Shipped (v0.4.0 – v0.5.6)
 
 Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.md); full release notes live in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -111,6 +111,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.5.3`** | Feature plugin inbound webhooks (`/webhooks/plugin/<pluginId>[/<sub-path>]`), `api.goals.emitWebhook(tag, context)` (`GoalEngine.onWebhook`), and `api.notify.sendMarkdown(scopeKey, markdown)` gated by `permissions.automation` (`webhook`, `notify`, minimum risk `standard`); official **`webhook-ingress`** plugin (`v1.0.0`, Bearer / HMAC-SHA256 auth, dedup, smart Uptime Kuma / Alertmanager / Changedetection / JSON formatting, direct chat notify + goal wakeups, owner-only `webhook_*` tools). |
 | **`v0.5.4`** | Unified live runtime snapshot (`buildRuntimeSnapshot`) shared across foreground DM/groups, background sub-agents and persistent goal wakeups with explicit truth hierarchy above long-term memory/summaries; memory hygiene in `AutoExtractService` / `memory_save` and clarified `sandbox_exec` network wording; configurable `chatMaxIterations` (default `15`, `1–50`) and `bgMaxIterations` (default `50`, `5–100`) in **System & Security → General** and via owner-only `sys_runtime_config` chat tool, plus soft handoff hint before the final foreground round. |
 | **`v0.5.5`** | Per-slot output token defaults (`16384` for `chat`/`digest`/`planner`, `120s` timeout) with `SlotDrawer` placeholder fallback and honest `finish=length` truncation reporting; full Web Admin long-content layout & overflow fix across all 7 sections (`.clamp-1/2/3`, `.table-wrap`, `.cell-*` utilities, live `BackgroundTaskDrawer`, fixed catalog/KB/drawer/card overflows). |
+| **`v0.5.6`** | Immediate model cooldown recovery: auto-clear provider cooldown on passing probe or slot assignment, `POST /api/llm/cooldowns/clear` + **Clear cooldown** button in **Models → Fallback chain**, `sys_fallback_manage(action="clear_cooldown")` and `sys_runtime_config(clearCooldown=true)` (DM & groups), plus clearer "Selected backup" / "当前备用" label. |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
