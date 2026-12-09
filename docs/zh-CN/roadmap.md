@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.5.1`**，数据库结构 `v4`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`01bddca`）已上线 7 个 `v2.0.0` 官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
+> **当前基线**：`master` 已发布 **`v0.5.1`**；`[Unreleased]` 已包含完整的 `v0.5.2` 范围（5.2-A 多模态槽位、5.2-B 持久目标、5.2-C 后台任务、5.2-D 控制台与端到端测试），数据库结构 `v5`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`01bddca`）已上线 7 个 `v2.0.0` 官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
 >
 > **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（54 文件 768 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（263 通过 / 0 失败）与 `build-plugins.ts --check`。
 
@@ -53,12 +53,12 @@
 
 赋予 tgseek 长期自主推进能力、不阻塞聊天的后台深水区作业能力，以及完整的语音/图像多模态输入输出。
 
-- [ ] **持久目标引擎（Persistent Goals）与主动心跳**
+- [x] **持久目标引擎（Persistent Goals）与主动心跳**（自动化 → 目标控制台、`GoalEngine`、数据库 `v5`）
   - **自然语言创建 + 后台可视化管理**：聊天里一句话即可建立长期目标（目标描述、完成标准、心跳周期 / 事件触发条件、独立状态笔记与进度日志）；每次唤醒由 Agent 自主判断继续调研、执行动作、汇报进展、静默跳过或标记完成，后台可随时暂停、编辑与查看轨迹。
   - **自主跟进（`schedule_followup`）与事件触发**：Agent 可在任意对话或任务中给自己设定一次性或条件跟进提醒，并响应可配置的事件触发器（群内特定话题模式、新成员、Webhook、插件事件）。
-- [ ] **智能自动 + 显式混合的后台异步长任务（Background Sub-Agent）**
+- [x] **智能自动 + 显式混合的后台异步长任务（Background Sub-Agent）**（自动化 → 后台任务控制台）
   - 当 Agent 判定任务耗时较长（深度调研、编写/调试代码、批量分析）或用户明确要求后台执行时，通过 `spawn_background_task` 转入后台异步运行：主会话立刻返回任务 ID 不阻塞队列，后台可看实时进度、支持随时取消，完成后自动将结果与产物推送回原聊天。
-- [ ] **核心多模态模型槽位（零额外插件配置）**
+- [x] **核心多模态模型槽位（零额外插件配置）**（由 `test/e2e-v050.test.ts` 验证）
   - 直接在核心 **模型分工（Model Slots）** 中新增可选的 **`stt`**、**`tts`**、**`image`**、**`embedding`** 槽位，无缝复用已配置的 OpenAI / Gemini / 兼容供应商。
   - **全模态入站（语音/音频）**：原生支持音频的模型直传音频，或经 `stt` 槽位自动转写后交给 Agent。
   - **全模态出站（生图/语音播报）**：支持经 `image` 槽位生图或沙盒脚本画图（发送前可由视觉模型自检），以及经 `tts` 槽位主动播报或语音回复。

@@ -1046,3 +1046,11 @@ a.tile:hover { box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-card); }
 .channel-qr-title { font-weight: 600; }
 .channel-qr-hint { color: var(--fg); }
 .channel-qr-msg { opacity: 0.7; font-size: 12px; }
+
+/* ---------- Automation: goals and background tasks ---------- */
+.tab-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; font-size: 12.5px; }
+.tab-toolbar > .fg-3 { margin-right: auto; }
+.table tbody tr.detail-row:hover { background: transparent; }
+.table tbody tr.detail-row > td { height: auto; padding: 4px 16px 16px; white-space: normal; }
+.tab-subtabs { margin-top: 16px; }
+.tab-subtabs + .tab-panel { margin-top: 20px; }
