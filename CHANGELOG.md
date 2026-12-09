@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.5] - 2026-12-09
+
 ### Fixed
 
 - **Per-slot output token defaults & honest `finish=length` truncation reporting.** Raised `SLOT_DEFAULTS` `maxTokens` for `chat`, `digest` and `planner` to `16384` (and `chat`/`planner` timeout to `120s`) to accommodate reasoning models whose thinking tokens share `max_tokens`. `SlotDrawer` now displays each slot's recommended `temperature`, `maxTokens` and `timeoutSec` as input placeholders and falls back to those recommendations when left blank. When a turn stops with `finishReason === "length"` and empty visible text, `runConversationTurn` now reports the truncation clearly instead of replying `✅ 已处理。` or staying silent.
@@ -14,7 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.4
++TGSEEK_VERSION=v0.5.5
+```
 
 ## [v0.5.4] - 2026-12-09
 
