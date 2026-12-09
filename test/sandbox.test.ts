@@ -206,7 +206,7 @@ describe("tool visibility and executor re-check", () => {
 });
 
 describe("command execution", () => {
-  test.skipIf(!LINUX)("runs commands, reports exit codes and captures stderr", async () => {
+  test("runs commands, reports exit codes and captures stderr", async () => {
     const { runner: r } = runner();
     const ok = await r.exec("echo hello");
     expect(ok.exitCode).toBe(0);
@@ -217,6 +217,31 @@ describe("command execution", () => {
     const err = await r.exec("echo oops 1>&2");
     expect(err.stderr.trim()).toBe("oops");
     expect(err.stdout).toBe("");
+  });
+
+  test("a missing launcher permits the local owner shell and refuses member execution", async () => {
+    const { services } = toolFixture(true);
+    const { runner: r } = runner({}, { launcher: path.join(tempDataDir(), "absent-launcher") });
+    const owner = toolCtx(services);
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
+    const command = "echo legacy-shell > marker.txt";
+    expect((await r.exec(command, {}, owner)).exitCode).toBe(0);
+    expect(r.readFile("marker.txt").content.trim()).toBe("legacy-shell");
+    await expect(r.exec(command, {}, member)).rejects.toThrow(/requires the Linux Landlock launcher/);
+    expect(() => r.readFile("marker.txt", undefined, member)).toThrow(/not found/);
+  });
+
+  test.skipIf(!LINUX)("a present launcher that refuses execution never falls back to the local shell", async () => {
+    const { services } = toolFixture(true);
+    const unavailable = path.join(tempDataDir(), "unavailable-launcher");
+    writeFileSync(unavailable, "#!/bin/sh\necho 'Landlock unavailable' >&2\nexit 125\n", { mode: 0o700 });
+    const { runner: r } = runner({}, { launcher: unavailable });
+    const owner = toolCtx(services);
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
+    for (const ctx of [owner, member]) {
+      const out = await r.exec("echo local-fallback", {}, ctx);
+      expect(out).toMatchObject({ exitCode: 125, stdout: "", stderr: "Landlock unavailable\n" });
+    }
   });
 
   test.skipIf(!LINUX)("runs in the workspace with a clean environment and writable caches", async () => {
@@ -257,7 +282,7 @@ describe("command execution", () => {
     await expect(r.exec("cp /data/tgseek.sqlite-wal x")).rejects.toThrow(/protected/);
   });
 
-  test.skipIf(!LINUX)("registered secrets printed by a command are redacted", async () => {
+  test("registered secrets printed by a command are redacted", async () => {
     const { runner: r } = runner();
     const secret = "sbx-vault-secret-value-8812";
     registerSecret(secret);

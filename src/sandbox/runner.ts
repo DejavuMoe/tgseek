@@ -130,7 +130,7 @@ export function resolveSandboxPath(root: string, relPath: string): string {
 /** A minimal environment: nothing of the parent's (credentials, tokens) is inherited. */
 function childEnv(root: string): Record<string, string> {
   const cache = path.join(root, ".cache");
-  return {
+  const env: Record<string, string> = {
     PATH: "/usr/local/bin:/usr/bin:/bin",
     HOME: root,
     TMPDIR: path.join(root, ".tmp"),
@@ -142,6 +142,13 @@ function childEnv(root: string): Record<string, string> {
     LANG: "C.UTF-8",
     TERM: "dumb",
   };
+  if (process.platform === "win32") {
+    env.PATH = process.env.PATH ?? "";
+    env.SystemRoot = process.env.SystemRoot ?? "C:\\Windows";
+    env.TEMP = env.TMPDIR!;
+    env.TMP = env.TMPDIR!;
+  }
+  return env;
 }
 
 /** Reads a stream into a shared byte budget; bytes past the budget are drained and dropped. */
@@ -274,13 +281,12 @@ export class SandboxRunner {
     const mount = this.mount(actor);
     const { file: cwd } = this.target(root, opts.cwd ?? ".", mount);
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new SandboxError(`Working directory does not exist: ${opts.cwd ?? "."}`);
-    const launcher = this.opts.launcher ?? "/usr/local/bin/tgseek-sandbox-exec";
-    if (process.platform !== "linux" || !existsSync(launcher)) {
-      throw new SandboxError("Sandbox execution requires the Linux sandbox launcher and Landlock ABI 6.");
-    }
     const settings = this.opts.settings();
     const user = this.memberId(actor);
     const member = user !== null;
+    const launcher = this.opts.launcher ?? "/usr/local/bin/tgseek-sandbox-exec";
+    const isolated = process.platform === "linux" && existsSync(launcher);
+    if (member && !isolated) throw new SandboxError("Member sandbox execution requires the Linux Landlock launcher.");
     const maxTime = member ? Math.min(settings.sandboxCodeTimeoutSec, SANDBOX_CODE_TIMEOUT_MAX_SEC) : SANDBOX_TIMEOUT_MAX_SEC;
     const outputLimit = member ? Math.min(settings.sandboxCodeMaxOutputBytes, SANDBOX_CODE_OUTPUT_MAX_BYTES) : SANDBOX_MAX_OUTPUT_LIMIT;
     const timeoutSec = clamp(opts.timeoutSec ?? (member ? maxTime : settings.sandboxTimeoutSec), SANDBOX_TIMEOUT_MIN_SEC, maxTime);
@@ -292,12 +298,16 @@ export class SandboxRunner {
       }
     }
     const network = !member || settings.sandboxCodeAllowNetwork;
-    const argv = [launcher, realpathSync(root), mount ?? "", realpathSync(this.opts.dataDir),
-      network ? "network" : "offline", member ? String(SANDBOX_CODE_DISK_BYTES) : "0", command];
+    // A missing launcher allows the legacy local owner shell. A failed launcher never retries unsandboxed.
+    const shell = process.platform === "win32" ? ["cmd", "/d", "/s", "/c"] : ["/bin/sh", "-c"];
+    const argv = isolated
+      ? [launcher, realpathSync(root), mount ?? "", realpathSync(this.opts.dataDir),
+        network ? "network" : "offline", member ? String(SANDBOX_CODE_DISK_BYTES) : "0", command]
+      : [...shell, command];
 
     this.running.add(root);
     try {
-      const result = await this.run(argv, cwd, root, timeoutSec, maxOutput);
+      const result = await this.run(argv, cwd, root, timeoutSec, maxOutput, isolated);
       if (member) this.assertQuota(root);
       return result;
     } finally {
@@ -305,7 +315,7 @@ export class SandboxRunner {
     }
   }
 
-  private async run(argv: string[], cwd: string, root: string, timeoutSec: number, maxOutput: number): Promise<ExecResult> {
+  private async run(argv: string[], cwd: string, root: string, timeoutSec: number, maxOutput: number, isolated: boolean): Promise<ExecResult> {
     const started = performance.now();
     const proc = Bun.spawn(argv, {
       cwd,
@@ -314,20 +324,23 @@ export class SandboxRunner {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const killGroup = (signal: NodeJS.Signals) => {
-      try {
-        process.kill(-proc.pid, signal);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
-        if (proc.exitCode === null && proc.signalCode === null) proc.kill(signal);
+    const kill = (signal: NodeJS.Signals) => {
+      if (isolated) {
+        try {
+          process.kill(-proc.pid, signal);
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+        }
       }
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill(signal);
     };
     let timedOut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup("SIGTERM");
-      killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+      kill("SIGTERM");
+      killTimer = setTimeout(() => kill("SIGKILL"), KILL_GRACE_MS);
     }, timeoutSec * 1000);
 
     const budget = { left: maxOutput, truncated: false };
@@ -340,7 +353,7 @@ export class SandboxRunner {
     } finally {
       clearTimeout(timer);
       clearTimeout(killTimer);
-      killGroup("SIGKILL");
+      kill("SIGKILL");
     }
     // Background children may keep the pipes open: give them a moment, then stop reading.
     const drained = Promise.all([outP, errP]);

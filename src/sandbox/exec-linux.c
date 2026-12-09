@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -68,10 +69,22 @@ static void allow_path(int rules, const char *path, uint64_t access, const char 
     close(fd);
 }
 
-#define DENY(call) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_##call, 0, 1), \
+#define DENY_IF(call, condition) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_##call, (condition) ? 0 : 1, 1), \
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM)
+#define DENY(call) DENY_IF(call, 1)
 
-static void restrict_syscalls(int network) {
+// Before ABI 3, Landlock mediates writes on open but does not cover truncation by itself.
+#define REQUIRE_WRITE_FOR_TRUNCATION(call, arg) \
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_##call, abi < 3 ? 0 : 6, 6), \
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[arg])), \
+    BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_TRUNC, 0, 4), \
+    BPF_STMT(BPF_ALU | BPF_AND | BPF_K, O_ACCMODE), \
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, O_RDONLY, 1, 0), \
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, O_ACCMODE, 0, 1), \
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM), \
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr))
+
+static void restrict_syscalls(int network, int abi) {
     struct sock_filter filter[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SANDBOX_ARCH, 1, 0),
@@ -84,6 +97,16 @@ static void restrict_syscalls(int network) {
         DENY(setpgid), DENY(setsid), DENY(mount), DENY(unshare), DENY(setns),
         DENY(open_tree), DENY(move_mount), DENY(fsopen), DENY(fsconfig), DENY(fsmount), DENY(mount_setattr),
         DENY(process_madvise), DENY(process_mrelease), DENY(setpriority),
+        DENY_IF(truncate, abi < 3),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat2, abi < 3 ? 0 : 1, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+#ifdef SYS_open
+        REQUIRE_WRITE_FOR_TRUNCATION(open, 1),
+#endif
+        REQUIRE_WRITE_FOR_TRUNCATION(openat, 2),
+        // Older kernels cannot scope signals to descendants of this sandbox.
+        DENY_IF(kill, abi < 6), DENY_IF(tkill, abi < 6), DENY_IF(tgkill, abi < 6),
+        DENY_IF(pidfd_send_signal, abi < 6), DENY_IF(rt_sigqueueinfo, abi < 6), DENY_IF(rt_tgsigqueueinfo, abi < 6),
         DENY(fchmodat), DENY(fchownat), DENY(utimensat), DENY(setxattr), DENY(lsetxattr),
         DENY(removexattr), DENY(lremovexattr),
 #ifdef SYS_chmod
@@ -108,8 +131,11 @@ static void restrict_syscalls(int network) {
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),  // Query or change limits only for the current process.
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, network ? SECCOMP_RET_ALLOW : SECCOMP_RET_ERRNO | EPERM),
+        DENY_IF(socket, !network),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, abi < 6 ? 0 : 3, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 0, 1),  // Older kernels cannot scope abstract Unix sockets.
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
     struct sock_fprog program = { .len = sizeof(filter) / sizeof(filter[0]), .filter = filter };
@@ -125,21 +151,25 @@ int main(int argc, char **argv) {
         struct rlimit limit = { .rlim_cur = max_file_bytes, .rlim_max = max_file_bytes };
         if (setrlimit(RLIMIT_FSIZE, &limit) < 0) fail("Sandbox cannot cap file size");
     }
-    if (syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) < 6) {
+    int abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi < 1) {
         errno = ENOTSUP;
-        fail("Sandbox requires Linux Landlock ABI 6");
+        fail("Sandbox requires Linux Landlock");
     }
     const uint64_t read = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
     const uint64_t workspace_access = read | LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE |
         LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_DIR |
         LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_SYM |
-        LANDLOCK_ACCESS_FS_REFER | LL_TRUNCATE;
-    struct { uint64_t fs, net, scoped; } policy = {
+        (abi >= 2 ? LANDLOCK_ACCESS_FS_REFER : 0) | (abi >= 3 ? LL_TRUNCATE : 0);
+    struct ruleset_policy { uint64_t fs, net, scoped; } policy = {
         .fs = workspace_access | LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_BLOCK |
-            LANDLOCK_ACCESS_FS_MAKE_SOCK | LL_DEVICE_IOCTL,
-        .scoped = LL_ABSTRACT_SOCKET | LL_SIGNAL,
+            LANDLOCK_ACCESS_FS_MAKE_SOCK | (abi >= 5 ? LL_DEVICE_IOCTL : 0),
+        .scoped = abi >= 6 ? LL_ABSTRACT_SOCKET | LL_SIGNAL : 0,
     };
-    int rules = syscall(SYS_landlock_create_ruleset, &policy, sizeof(policy), 0);
+    size_t policy_size = sizeof(policy);
+    if (abi < 4) policy_size = offsetof(struct ruleset_policy, net);
+    else if (abi < 6) policy_size = offsetof(struct ruleset_policy, scoped);
+    int rules = syscall(SYS_landlock_create_ruleset, &policy, policy_size, 0);
     if (rules < 0) fail("Sandbox cannot create a Landlock ruleset");
     const char *runtime_paths[] = { "/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64",
         "/usr/local/bin", "/usr/local/lib", "/usr/share", "/etc/ld.so.cache", "/etc/localtime",
@@ -155,7 +185,7 @@ int main(int argc, char **argv) {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || syscall(SYS_landlock_restrict_self, rules, 0) < 0)
         fail("Sandbox cannot enforce the Landlock ruleset");
     close(rules);
-    restrict_syscalls(strcmp(argv[4], "network") == 0);
+    restrict_syscalls(strcmp(argv[4], "network") == 0, abi);
     execl("/bin/sh", "sh", "-c", command, (char *)NULL);
     fail("Sandbox could not start the shell");
 }
