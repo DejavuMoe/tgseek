@@ -500,11 +500,16 @@ export interface ConversationTurnOutcome {
  */
 export async function runConversationTurn(deps: ConversationTurnDeps, input: ConversationTurnInput): Promise<ConversationTurnOutcome> {
   const timeout = AbortSignal.timeout(input.timeoutMs ?? TURN_TIMEOUT_MS);
+  const tools = input.tools;
+  const definitions = tools?.definitions() ?? [];
+  const messages = definitions.some((tool) => tool.name === "spawn_background_task")
+    ? [{ role: "system" as const, content: "耗时的多步研究、编程或分析，可主动或应用户要求用 spawn_background_task 后台执行；启动成功后立即回复任务 ID，结果稍后发送。" }, ...input.messages]
+    : input.messages;
   const result = await runAgentLoop(deps.llm, {
     slot: "chat",
     sessionKey: input.sessionKey,
-    messages: input.messages,
-    tools: input.tools,
+    messages,
+    tools: tools && { definitions: () => definitions, run: (call, limits) => tools.run(call, limits) },
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     log: deps.log,
   });
