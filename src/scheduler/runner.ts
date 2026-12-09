@@ -3,7 +3,9 @@ import type { VerifyPool } from "../features/verify-pool";
 import type { Repos } from "../db/repo";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
+import { TRACE_RETENTION_MS } from "../db/repo/traces";
 import { ConsolidationCoordinator } from "../memory/consolidator";
+import type { ReflectionService } from "../memory/reflection";
 import { localDate, localParts } from "../util/time";
 
 export const VERIFY_SWEEP_MS = 10_000;
@@ -26,6 +28,8 @@ export interface RunnerDeps {
    */
   memoryLlm?: LlmClient;
   consolidation?: ConsolidationCoordinator;
+  /** Daily deep reflection, started in the background after housekeeping (when `reflectionEnabled`). */
+  reflection?: Pick<ReflectionService, "startNightly">;
 }
 
 /**
@@ -68,7 +72,11 @@ export class Runner {
     }
   }
 
-  /** Once per local day after 04:00: drop messages and usage older than 30 days and playbook runs older than 90, then checkpoint. */
+  /**
+   * Once per local day after 04:00: drop messages, usage and self-learning traces
+   * older than 30 days and playbook runs older than 90, checkpoint, then start
+   * the daily reflection pass.
+   */
   housekeeping(now = Date.now()): boolean {
     const { repos, timeZone, log } = this.deps;
     const today = localDate(now, timeZone);
@@ -82,6 +90,7 @@ export class Runner {
       const purgedTaskRuns = repos.taskStates.pruneRuns(now - TASK_RUN_RETENTION_MS);
       const purgedActionTokens = repos.actionTokens.purgeExpired(now);
       const purgedSessions = repos.adminSessions.purgeExpired(now);
+      const purgedTraces = repos.traces.pruneOlderThan(now - TRACE_RETENTION_MS);
       repos.pairingCodes.purgeExpired(now);
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
@@ -92,7 +101,9 @@ export class Runner {
         purgedTaskRuns,
         purgedActionTokens,
         purgedSessions,
+        purgedTraces,
       });
+      this.deps.reflection?.startNightly(now);
       return true;
     } catch (err) {
       log.error("housekeeping failed", { err });

@@ -16,7 +16,9 @@ import { LlmError } from "../llm/types";
 import { isLogLevel, matchesLogFilter, recentLogs, redact, subscribeLogs, type LogEntry, type LogFilter } from "../logger";
 import { McpManagerError, type McpManager } from "../mcp/manager";
 import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/types";
+import { TRACE_KINDS } from "../db/repo/traces";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import type { ReflectionService } from "../memory/reflection";
 import { GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey } from "../scope";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
@@ -29,6 +31,8 @@ export interface AgentApiDeps {
   playground?: Pick<Playground, "run">;
   proxyRouter?: Pick<ProxyRouter, "status">;
   kb?: KnowledgeBase;
+  /** Daily deep reflection (on-demand runs and recent traces). */
+  reflection?: Pick<ReflectionService, "run" | "recentTraces">;
 }
 
 class RouteError extends Error {
@@ -96,7 +100,11 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
   const method = req.method;
   switch (resource) {
     case "channels": return deps.channelManager ? channels(req, method, rest, deps.channelManager, deps) : null;
-    case "agent": return rest[0] === "persona" ? persona(req, method, rest.slice(1), deps) : null;
+    case "agent":
+      if (rest[0] === "persona") return persona(req, method, rest.slice(1), deps);
+      if (rest.length === 1 && rest[0] === "reflect" && method === "POST") return json(await need(deps.reflection).run({ manual: true }));
+      if (rest.length === 1 && rest[0] === "traces" && method === "GET") return traces(url, need(deps.reflection));
+      return null;
     case "skills": return skills(req, method, rest, need(deps.skills));
     case "skill-drafts": return skillDrafts(req, url, rest, need(deps.skills));
     case "kb": return knowledgeBase(req, url, rest, need(deps.kb));
@@ -112,6 +120,19 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       return null;
     default: return null;
   }
+}
+
+const traceQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  kind: z.enum(TRACE_KINDS).optional(),
+});
+
+function traces(url: URL, reflection: Pick<ReflectionService, "recentTraces">): Response {
+  const q = validate(traceQuery, {
+    limit: url.searchParams.get("limit") ?? undefined,
+    kind: url.searchParams.get("kind") ?? undefined,
+  });
+  return json({ traces: reflection.recentTraces(q).map((t) => ({ ...t, summary: redact(t.summary) })) });
 }
 
 const kbScope = z.string().refine(isValidScopeKey);

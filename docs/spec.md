@@ -76,10 +76,10 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 | `src/agent/` | `InboundPipeline` (gate, archive, pairing, wake, turns, member events, buttons) and the conversation core (prompt assembly, tool loop, streaming). |
 | `src/auth/`, `src/scope.ts` | Owner directory, ACL cache and capability merge, owner pairing; scope keys. |
 | `src/llm/` | Protocol adapters, presets, registry and probes, fallback chain, usage, in-memory media, persona, prompts, playground. |
-| `src/skills/` | `SKILL.md` manager, prompt catalog, `skill_read`. |
+| `src/skills/` | `SKILL.md` manager, prompt catalog, `skill_read`, revisions, drafts and `proposeOrApply` (agent and reflection changes). |
 | `src/mcp/` | MCP client (Streamable HTTP, SSE, stdio) and `McpManager`. |
-| `src/db/` | SQLite connection, migration `V1_INIT`, typed repositories. |
-| `src/memory/` | Rolling summaries and nightly consolidation. |
+| `src/db/` | SQLite connection, additive migrations (`V1_INIT` … `v4`), typed repositories. |
+| `src/memory/` | Rolling summaries, nightly consolidation, hybrid recall (`search.ts`), Markdown knowledge base (`kb.ts`), post-turn auto-extract (`auto-extract.ts`) and the daily reflection engine (`reflection.ts`). |
 | `src/secrets/` | Master key file and HKDF subkeys; `SecretsVault`. |
 | `src/connectors/` | Read-only HTTP / GraphQL client, GitHub read-only client, advisory lookup. |
 | `src/playbooks/` | `PlaybookRegistry`, `PlaybookRunner`, task templates (playbooks themselves come from plugins). |
@@ -101,10 +101,10 @@ Production `dependencies` are exactly `zod` (validation, JSON Schema via `z.toJS
 ## 4. Data Model (`src/db/`)
 
 - One database, `<DATA_DIR>/tgseek.sqlite`: `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000`.
-- **Schema `v1`** is created by the single migration `V1_INIT` (`LATEST_SCHEMA_VERSION = 1`). Tables: `channel_instances`, `owner_identities`, `pairing_codes`, `admin_auth`, `admin_sessions`, `chat_configs`, `messages`, `chat_summaries`, `memories` (+ FTS5), `consolidation_runs`, `acl_rules`, `known_users`, `pending_verifications`, `action_tokens`, `scheduled_jobs`, `task_states`, `task_runs`, `providers`, `provider_models`, `model_slots`, `usage_events`, `secrets`, `installed_plugins`, `plugin_kv`, `skills`, `mcp_servers`, `kv_settings`.
+- **Schema `v4`** (`LATEST_SCHEMA_VERSION = 4`) is reached through four migrations: `v1` `V1_INIT` (the base tables below), `v2` memory v4 (rebuilds the `memories_fts` trigram index, adds `memory_embeddings`), `v3` skill evolution (`skill_revisions`, `skill_drafts`) and `v4` self-learning traces (`agent_traces`, indexed by `created_at` and `(scope_key, created_at)`). Base tables of `v1`: `channel_instances`, `owner_identities`, `pairing_codes`, `admin_auth`, `admin_sessions`, `chat_configs`, `messages`, `chat_summaries`, `memories` (+ FTS5), `consolidation_runs`, `acl_rules`, `known_users`, `pending_verifications`, `action_tokens`, `scheduled_jobs`, `task_states`, `task_runs`, `providers`, `provider_models`, `model_slots`, `usage_events`, `secrets`, `installed_plugins`, `plugin_kv`, `skills`, `mcp_servers`, `kv_settings`.
 - **Ids are TEXT.** A conversation is a scope key `<instanceId>:<chat|channel|dm>:<chatId>`; owner-wide memory uses `global`. Users are known per channel instance (`known_users`), and owners and ACL rules are bound to an instance.
 - **Migrations** from `v1` on are strictly additive and idempotent; a released migration is never rewritten. A database whose version is newer than the binary is refused untouched (pre-v0.4 databases are incompatible and not migrated).
-- **Retention**: messages 30 days, usage events 30 days, task runs 90 days (daily after 04:00, followed by a passive WAL checkpoint).
+- **Retention**: messages 30 days, usage events 30 days, `agent_traces` 30 days, task runs 90 days (daily after 04:00, followed by a passive WAL checkpoint and the daily reflection pass).
 
 ---
 
@@ -273,16 +273,27 @@ Three layers in `kv_settings.agent_persona`: `identity`, `rules` and `ownerPrefs
 
 A skill is a `SKILL.md` file with frontmatter (`name`, `description` required; `triggers`, `scopes` optional; ≤ 64 KiB, ≤ 200 skills). Rows in `skills` are mirrored atomically to `<DATA_DIR>/skills/<id>/SKILL.md`; a file dropped there is adopted, disabled, at startup. Scopes are `global`, a scope type or a full scope key. HTTPS import uses the read-only client and stores the skill disabled. The prompt carries a compact catalog of the skills active in the conversation (≤ 1 500 characters); the model reads a body with the read-only `skill_read` tool (`chat` capability, ≤ 12 000 characters, only skills enabled for the trusted scope). Skills are instructions, never permissions. REST: `GET|POST /api/skills`, `POST /api/skills/import-url`, `GET|PUT|PATCH|DELETE /api/skills/:id`, `POST /api/skills/:id/enable|disable`.
 
+**Skill evolution (schema `v3`).** Every content or scope save is snapshotted in `skill_revisions` (≤ 50 per skill; `GET /api/skills/:id/revisions`, `POST /api/skills/:id/rollback`). The owner-only `skill_create` / `skill_update` tools (`system`, owner callers only) and the reflection engine submit changes through `SkillManager.proposeOrApply`, which validates frontmatter, id, size and scopes and then follows the runtime setting `learningMode`: `auto` applies the change at once (enabled, with a revision; the tools send a revert button), `confirm` stores a `skill_drafts` row for the owner (**Approve / Reject** buttons, `GET /api/skill-drafts`, `POST /api/skill-drafts/:id/approve|reject`).
+
 ### 10.4 Memory (`src/memory/`, `src/tools/memory.ts`)
 
 | Tier | Storage | Behaviour |
 | --- | --- | --- |
 | Working context | `messages` (30 days) | Recent turns per conversation and thread, with timestamps and gap dividers. |
 | Rolling summary | `chat_summaries` | Rewritten every 40 new messages with the `digest` slot; clearable in the console. |
-| Long-term memory | `memories` + FTS5 | Owner global rules (`global`, ≤ 10 pinned, owner-only) and per-conversation memory (isolated, FTS5 + CJK bigram recall, categories, TTL, ≤ 5 pinned, nightly consolidation that never touches pinned or global entries). |
+| Long-term memory | `memories` + FTS5 (+ `memory_embeddings`) | Owner global rules (`global`, ≤ 10 pinned, owner-only) and per-conversation memory (isolated, FTS5 trigram + CJK bigram recall fused with cosine similarity by Reciprocal Rank Fusion when an embedding provider is available, categories, TTL, ≤ 5 pinned, nightly consolidation that never touches pinned or global entries). |
+| Knowledge base | `<DATA_DIR>/memory/` | Markdown notes: `global/` (owner-writable only, e.g. `USER.md`, `LESSONS.md`) and `scopes/<sha256-prefix>/` per conversation; path containment, no symlinks or hard links, redaction, ≤ 128 KiB per note, ≤ 200 notes. Tools `kb_list`, `kb_read`, `kb_write`, `kb_search`; REST `GET /api/kb`, `GET|PUT|DELETE /api/kb/file`. |
 | Task state | `task_states` / `task_runs` | Per-job baselines and audit rows, isolated from chat memory. |
 
-### 10.5 Playground (`src/llm/playground.ts`)
+### 10.5 Self-learning (`src/memory/auto-extract.ts`, `src/memory/reflection.ts`)
+
+Two stages, both configured under **System → General → Self-Learning & Evolution** and both silent no-ops while no suitable model slot is configured.
+
+- **Post-turn auto-extract** (`autoExtractEnabled`, default on). After a completed turn the inbound pipeline queues `AutoExtractService.schedule` on the `TaskTracker`, so the reply is never delayed. Random wake-ups, empty replies, greetings and messages under 12 characters are skipped before any model call. The `digest` slot (else `guard`) receives the user message and the reply (redacted, ≤ 2 000 characters each, framed with `UNTRUSTED_DATA_RULE`) and must answer `{ facts: [{ fact, category, aboutCaller? }], correction? }`; the reply is validated with zod. At most five facts per turn are written, each only when `findDuplicate` / `normalizeFact` finds no equal memory, into the caller's own scope (`aboutCaller` sets the member as subject; `created_by = system:auto-extract`; never pinned). The `global` scope is written only for `rule` facts from the owner's own DM, unpinned. A fact that would carry a secret or server detail is dropped. An owner `correction` becomes a `correction` trace. Invalid output and model errors are logged and dropped.
+- **Traces** (`agent_traces`, schema `v4`). `ToolExecutor.onFailure` reports tool calls that threw or failed argument validation (`tool_error`, with tool name and the redacted reason the model saw); a turn with at least three tool calls and no error is a `workflow` trace (the tool sequence); owner corrections come from auto-extract. Summaries are redacted and capped at 400 characters; traces are recorded only while `reflectionEnabled` and pruned after 30 days.
+- **Daily deep reflection** (`reflectionEnabled`, default on). Started in the background after daily housekeeping, or on demand with `POST /api/agent/reflect` (runs even when the setting is off and returns `{ lessonsAdded, proposals, applied, drafts, rejected, traces, pruned, skipped? }`). One pass prunes old traces, reads up to 150 traces of the last 72 hours, the owner's global memories (never per-chat memories), the tail of `LESSONS.md` and the skill catalog (with bounded excerpts), and asks the `digest` slot (else `chat`) for `{ lessons: string[], skillProposals: [{ skillId?, content, scopes?, reason }] }`. New lessons (deduplicated by normalized text, ≤ 10 per pass, redacted) are appended under a dated heading to `global/LESSONS.md` through the knowledge base, which is kept below 32 KiB by dropping the oldest lines. Up to three proposals go through `SkillManager.proposeOrApply` with `source: "reflection"` and the current `learningMode`; invalid or secret-bearing proposals are refused and counted. When something changed the owner gets a one-line DM summary. `GET /api/agent/traces?limit=&kind=` lists recent traces (≤ 100, redacted).
+
+### 10.6 Playground (`src/llm/playground.ts`)
 
 `POST /api/playground/run` sends one message to a slot or a provider + model with the persona (optionally a conversation's override), the skills catalog and mock tools. `skill_read` runs for real (read-only), mock tools return their canned result, nothing else runs and nothing is sent to or stored for a chat. Up to four rounds; the result reports text, tool calls, usage, per-call latency and the redacted system prompt.
 
