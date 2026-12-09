@@ -164,20 +164,29 @@ export const FALLBACK_REFRESH_WAIT_MS = 60_000;
 export const sysFallbackManage = defineTool({
   name: "sys_fallback_manage",
   description:
-    "管理保底模型：主模型因额度用尽、订阅失效、故障或超时失败时，请求会按顺序尝试最多三个保底模型。status 查看状态；refresh 重新扫描各供应商的免费模型并用探针挑选（会恢复自动模式，allowTraining=false 表示不选会把请求用于训练的模型）；set 手动指定（先跑探针）；off 关闭保底。",
+    "管理保底模型与主模型冷却：主模型因额度用尽、订阅失效、故障或超时失败时，请求会按顺序尝试最多三个保底模型。status 查看状态；refresh 重新扫描各供应商的免费模型并用探针挑选（会恢复自动模式，allowTraining=false 表示不选会把请求用于训练的模型）；set 手动指定（先跑探针）；off 关闭保底；clear_cooldown 立即解除冷却中的主模型（可选传 providerId 只清该供应商）以立刻切回主模型。",
   schema: z.object({
-    action: z.enum(["status", "refresh", "set", "off"]),
-    providerId: z.string().min(1).optional().describe("set 时必填"),
+    action: z.enum(["status", "refresh", "set", "off", "clear_cooldown"]),
+    providerId: z.string().min(1).optional().describe("set 时必填；clear_cooldown 时可选（不填则清空全部冷却）"),
     modelId: z.string().min(1).optional().describe("set 时必填"),
     allowTraining: z.boolean().optional().describe("refresh：是否允许自动选择会把请求用于训练的免费模型（默认允许，但排在最后）"),
     skipProbe: z.boolean().default(false).describe("set：跳过探针（不推荐）"),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
-    const { fallback } = ctx.services;
+    const { fallback, llm } = ctx.services;
     switch (args.action) {
       case "status":
         return fallbackView(ctx);
+      case "clear_cooldown": {
+        const cleared = llm.clearCooldown(args.providerId);
+        return {
+          ok: true,
+          cleared,
+          fallback: fallbackView(ctx),
+          note: cleared > 0 ? `已解除 ${cleared} 条冷却记录，后续请求将立即优先走主模型。` : "当前没有处于冷却中的模型。",
+        };
+      }
       case "refresh": {
         // Probing several slow models can outlast the conversation timeout; the scan keeps going regardless.
         const run = fallback.refresh({ force: true, allowTraining: args.allowTraining });
@@ -276,6 +285,7 @@ export const sysProviderTest = defineTool({
   async execute(args, ctx) {
     if (!ctx.services.repos.providers.get(args.providerId)) throw new ToolError(`供应商 ${args.providerId} 不存在。`);
     const report = await ctx.services.llm.probe(args.providerId, args.modelId, { listModels: args.listModels });
+    if (report.ok) ctx.services.llm.clearCooldown(args.providerId);
     if (report.models && report.models.length > 60) {
       return { ...report, models: report.models.slice(0, 60), modelsTruncated: report.models.length };
     }
@@ -322,7 +332,8 @@ export const sysSlotAssign = defineTool({
       maxTokens: args.maxTokens ?? current?.maxTokens ?? defaults.maxTokens,
       timeoutMs: args.timeoutMs ?? current?.timeoutMs ?? defaults.timeoutMs,
     });
-    return { ok: true, switched: true, previous: current, slot: saved, probe };
+    const clearedCooldowns = llm.clearCooldown(args.providerId);
+    return { ok: true, switched: true, clearedCooldowns, previous: current, slot: saved, probe };
   },
 });
 
@@ -412,12 +423,16 @@ export const sysInspectChats = defineTool({
 export const sysRuntimeConfig = defineTool({
   name: "sys_runtime_config",
   description:
-    "查看或修改运行时工具调用轮次上限（chatMaxIterations 前台对话轮次 1–50、bgMaxIterations 后台子代理轮次 5–100）。不传参数时返回当前值与推荐档位；传参数时立即生效。仅主人可用（私聊与群聊均可）。",
+    "查看或修改运行时工具调用轮次上限（chatMaxIterations 前台对话轮次 1–50、bgMaxIterations 后台子代理轮次 5–100），或立即解除主模型冷却（clearCooldown=true）以切回主模型。不传参数时返回当前值、冷却状态与推荐档位；传参数时立即生效。仅主人可用（私聊与群聊均可）。",
   schema: z.object({
     chatMaxIterations: z.number().int().min(CHAT_MAX_ITERATIONS_MIN).max(CHAT_MAX_ITERATIONS_MAX).optional()
       .describe("前台对话每轮最多工具调用轮次（1–50，推荐 15，深度调研可设 30–50）"),
     bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).optional()
       .describe("后台子代理（spawn_background_task）最多工具调用轮次（5–100，推荐 50）"),
+    clearCooldown: z.boolean().optional()
+      .describe("true 立即解除所有主模型的冷却限制，让后续请求立刻切回主槽位模型"),
+    clearCooldownProvider: z.string().trim().min(1).max(64).optional()
+      .describe("只解除指定供应商的模型冷却（搭配 clearCooldown 使用或单独传入）"),
   }),
   anyOf: ["system"],
   scopes: ["dm", "chat"],
@@ -429,8 +444,18 @@ export const sysRuntimeConfig = defineTool({
     if (args.chatMaxIterations !== undefined) patch.chatMaxIterations = args.chatMaxIterations;
     if (args.bgMaxIterations !== undefined) patch.bgMaxIterations = args.bgMaxIterations;
     const values = Object.keys(patch).length > 0 ? rt.update(patch) : rt.values;
+    let clearedCooldowns = 0;
+    if (args.clearCooldown || args.clearCooldownProvider) {
+      clearedCooldowns = ctx.services.llm.clearCooldown(args.clearCooldownProvider);
+    }
+    const coolingDown = ctx.services.llm.cooldowns().map((c) => ({
+      model: c.target,
+      until: formatLocal(c.until, ctx.services.timeZone),
+    }));
     return {
       updated: Object.keys(patch).length > 0,
+      clearedCooldowns: args.clearCooldown || args.clearCooldownProvider ? clearedCooldowns : undefined,
+      coolingDown,
       chatMaxIterations: values.chatMaxIterations,
       bgMaxIterations: values.bgMaxIterations,
       recommended: {

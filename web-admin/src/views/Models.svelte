@@ -138,6 +138,16 @@
     }
   }
 
+  async function clearCooldowns() {
+    try {
+      await api("llm/cooldowns/clear", "POST", {});
+      toast(t("fb.cooldownCleared"));
+      void load();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    }
+  }
+
   const closeAndReload = (close: () => void) => () => { close(); void load(); };
 </script>
 
@@ -217,6 +227,7 @@
   <div class="two-col">
     <Section title={t("fb.title")} description={t("fb.desc")}>
       {#snippet actions()}
+        {#if cooling.length > 0}<button class="btn sm" type="button" onclick={clearCooldowns}>{t("fb.clearCooldown")}</button>{/if}
         {#if overview?.fallback?.mode === "auto"}<button class="btn sm" type="button" disabled={overview.fallback.refreshing || polling} onclick={refreshFallback}><Icon name="refresh" size={13} />{t("fb.refresh")}</button>{/if}
         <button class="btn sm" type="button" onclick={() => (fallbackEdit = true)}>{t("fb.configure")}</button>
       {/snippet}
