@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { buildChatPrompt } from "../src/agent/conversation";
+import { buildChatPrompt, runConversationTurn } from "../src/agent/conversation";
 import { buildRuntimeSnapshot } from "../src/agent/runtime-snapshot";
+import { SLOT_DEFAULTS } from "../src/config";
 import { openDatabase } from "../src/db/client";
 import { migrate } from "../src/db/migrations";
 import { createRepos } from "../src/db/repo";
@@ -162,5 +163,37 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
   test("AUTO_EXTRACT_PROMPT forbids persisting transient system capabilities/limits", () => {
     expect(AUTO_EXTRACT_PROMPT).toContain("沙盒能否联网");
     expect(AUTO_EXTRACT_PROMPT).toContain("轮次上限");
+  });
+
+  test("SLOT_DEFAULTS gives reasoning-friendly maxTokens and runConversationTurn reports length truncation honestly", async () => {
+    expect(SLOT_DEFAULTS.chat.maxTokens).toBe(16_384);
+    expect(SLOT_DEFAULTS.digest.maxTokens).toBe(16_384);
+    expect(SLOT_DEFAULTS.planner.maxTokens).toBe(16_384);
+    expect(SLOT_DEFAULTS.guard.maxTokens).toBe(4096);
+
+    let step = 0;
+    const llm: LlmClient = {
+      async generate() {
+        step++;
+        if (step === 1) {
+          return { text: "", toolCalls: [{ id: "tc1", name: "ping", argumentsJson: "{}" }], finishReason: "tool_calls", latencyMs: 1 };
+        }
+        return { text: "", toolCalls: [], finishReason: "length", latencyMs: 1 };
+      },
+    };
+    const { reply, result } = await runConversationTurn(
+      { llm, log: silentLog },
+      {
+        sessionKey: "s-len",
+        messages: [{ role: "user", content: "draw svg" }],
+        tools: {
+          definitions: () => [{ name: "ping", description: "ping", parameters: { type: "object", properties: {} } }],
+          run: async () => ({ content: "ok", isError: false }),
+        },
+      },
+    );
+    expect(result.truncatedByLength).toBe(true);
+    expect(reply).toContain("finish=length");
+    expect(reply).not.toBe("✅ 已处理。");
   });
 });

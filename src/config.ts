@@ -20,11 +20,11 @@ export const DB_FILE_NAME = "tgseek.sqlite";
 export const DEFAULT_WAKE_KEYWORDS: readonly string[] = [];
 
 export const SLOT_DEFAULTS: Record<ModelSlotName, { temperature: number; maxTokens: number; timeoutMs: number }> = {
-  chat: { temperature: 0.7, maxTokens: 4096, timeoutMs: 45_000 },
-  // Reasoning models spend much of the budget thinking before the JSON question appears.
+  // Reasoning models share max_tokens between thinking and visible output, so chat/digest/planner default to 16384.
+  chat: { temperature: 0.7, maxTokens: 16_384, timeoutMs: 120_000 },
   guard: { temperature: 0.9, maxTokens: 4096, timeoutMs: 60_000 },
-  digest: { temperature: 0.3, maxTokens: 8192, timeoutMs: 120_000 },
-  planner: { temperature: 0.4, maxTokens: 4096, timeoutMs: 60_000 },
+  digest: { temperature: 0.3, maxTokens: 16_384, timeoutMs: 120_000 },
+  planner: { temperature: 0.4, maxTokens: 16_384, timeoutMs: 120_000 },
   stt: { temperature: 0, maxTokens: 4096, timeoutMs: 30_000 },
   tts: { temperature: 0, maxTokens: 4096, timeoutMs: 60_000 },
   image: { temperature: 0, maxTokens: 4096, timeoutMs: 120_000 },
