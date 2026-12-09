@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.9] - 2026-12-09
+
 ### Changed
 
 - **Unsaved edits are never dropped silently in the Web Admin.** Drawers and inline editors (persona, knowledge base, rolling summaries, System settings, account) ask before `Escape`, the backdrop, the close button, another section or tab, sign-out or closing the page discards an edit; a drawer cannot be dismissed while it saves. Focus moves into a drawer or dialog, stays there on `Tab` and returns to the control that opened it; a destructive confirmation starts on **Cancel**.
@@ -37,7 +39,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.8
++TGSEEK_VERSION=v0.5.9
+```
 
 ## [v0.5.8] - 2026-12-09
 
