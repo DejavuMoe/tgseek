@@ -438,10 +438,31 @@ CREATE TABLE IF NOT EXISTS skill_drafts (
 CREATE INDEX IF NOT EXISTS idx_skill_drafts_status ON skill_drafts(status, created_at DESC);
 `;
 
+/**
+ * v4: self-learning traces. Compact, redacted records of tool failures, owner
+ * corrections and multi-step tool workflows, read by the daily reflection job
+ * and pruned after 30 days by housekeeping.
+ */
+const V4_AGENT_TRACES = `
+CREATE TABLE IF NOT EXISTS agent_traces (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  caller_is_owner INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  tool_name TEXT,
+  ok INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_traces_created ON agent_traces(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_traces_scope ON agent_traces(scope_key, created_at DESC);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
   { version: 3, name: "skill-evolution", sql: V3_SKILL_EVOLUTION },
+  { version: 4, name: "agent-traces", sql: V4_AGENT_TRACES },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
