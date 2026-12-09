@@ -7,6 +7,8 @@
  */
 import { z } from "zod";
 import type { BackgroundTaskManager } from "../agent/background";
+import { GOAL_STATUSES, MAX_GOAL_KEYWORD_CHARS, MAX_GOAL_KEYWORDS, MAX_GOAL_STATE_BYTES, type Goal, type GoalRun } from "../db/repo/goals";
+import { GOAL_CRITERIA_MAX, GOAL_OBJECTIVE_MAX, GOAL_TITLE_MAX, GoalError, MAX_GOAL_CADENCE_MIN, type GoalEngine } from "../goals/engine";
 import { ChannelManagerError, type ChannelManager } from "../channels/manager";
 import { PROXY_MODES } from "../db/repo/channels";
 import type { Repos } from "../db/repo";
@@ -20,7 +22,7 @@ import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/typ
 import { TRACE_KINDS } from "../db/repo/traces";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import type { ReflectionService } from "../memory/reflection";
-import { GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey } from "../scope";
+import { ADMIN_ACTOR, GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey, parseScopeKey } from "../scope";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
 
@@ -33,6 +35,8 @@ export interface AgentApiDeps {
   proxyRouter?: Pick<ProxyRouter, "status">;
   kb?: KnowledgeBase;
   background?: BackgroundTaskManager;
+  /** Persistent goals (heartbeat, follow-ups, event triggers). */
+  goals?: GoalEngine;
   /** Daily deep reflection (on-demand runs and recent traces). */
   reflection?: Pick<ReflectionService, "run" | "recentTraces">;
 }
@@ -90,7 +94,7 @@ export async function handleAgentApi(req: Request, url: URL, deps: AgentApiDeps)
     if (err instanceof ChannelManagerError || err instanceof SkillError || err instanceof PlaygroundError) {
       return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
     }
-    if (err instanceof McpManagerError) return json({ error: err.message }, { status: err.status });
+    if (err instanceof McpManagerError || err instanceof GoalError) return json({ error: err.message }, { status: err.status });
     if (err instanceof LlmError) return json({ error: redact(err.message).slice(0, 300), code: "LLM_ERROR" }, { status: 502 });
     if (err instanceof z.ZodError) return json({ error: "请检查填写的内容和格式。" }, { status: 400 });
     throw err;
@@ -121,6 +125,7 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       }
       return null;
     }
+    case "goals": return goals(req, url, rest, need(deps.goals));
     case "mcp": return deps.mcp ? mcp(req, method, rest, deps.mcp) : null;
     case "logs": return logs(req, method, rest, url);
     case "playground":
@@ -133,6 +138,108 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       return null;
     default: return null;
   }
+}
+
+const goalTriggerSchema = z.object({
+  keywords: z.array(z.string().trim().min(1).max(MAX_GOAL_KEYWORD_CHARS)).max(MAX_GOAL_KEYWORDS).optional(),
+  onMemberJoin: z.boolean().optional(),
+  webhookTag: z.string().trim().regex(/^[A-Za-z0-9_.:-]{1,64}$/).optional(),
+}).strict();
+const goalFields = {
+  title: z.string().trim().min(1).max(GOAL_TITLE_MAX),
+  objective: z.string().trim().min(1).max(GOAL_OBJECTIVE_MAX),
+  successCriteria: z.string().trim().max(GOAL_CRITERIA_MAX),
+  cadenceMin: z.number().int().min(0).max(MAX_GOAL_CADENCE_MIN),
+  eventTrigger: goalTriggerSchema,
+  stateMd: z.string().max(MAX_GOAL_STATE_BYTES),
+  nextWakeAt: z.number().int().positive().nullable(),
+};
+const goalCreateSchema = z.object({
+  scopeKey: z.string().refine((key) => parseScopeKey(key) !== null),
+  title: goalFields.title,
+  objective: goalFields.objective,
+  successCriteria: goalFields.successCriteria.optional(),
+  cadenceMin: goalFields.cadenceMin.optional(),
+  eventTrigger: goalTriggerSchema.optional(),
+  stateMd: goalFields.stateMd.optional(),
+  nextWakeAt: goalFields.nextWakeAt.optional(),
+  status: z.enum(["active", "paused"]).optional(),
+}).strict();
+const goalPatchSchema = z.object({
+  title: goalFields.title.optional(),
+  objective: goalFields.objective.optional(),
+  successCriteria: goalFields.successCriteria.optional(),
+  cadenceMin: goalFields.cadenceMin.optional(),
+  eventTrigger: goalTriggerSchema.optional(),
+  stateMd: goalFields.stateMd.optional(),
+  nextWakeAt: goalFields.nextWakeAt.optional(),
+  status: z.enum(GOAL_STATUSES).optional(),
+}).strict().refine((patch) => Object.keys(patch).length > 0);
+const goalListQuery = z.object({ scope: z.string().refine(isValidScopeKey).optional() });
+const goalRunsQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });
+
+function runView(r: GoalRun): GoalRun {
+  return { ...r, summary: redact(r.summary) };
+}
+
+function goalView(engine: GoalEngine, g: Goal) {
+  const latest = engine.store.latestRun(g.id);
+  return {
+    ...g,
+    title: redact(g.title),
+    objective: redact(g.objective),
+    successCriteria: redact(g.successCriteria),
+    stateMd: redact(g.stateMd),
+    running: engine.isRunning(g.id),
+    latestRun: latest ? runView(latest) : null,
+  };
+}
+
+/** Goals created here act on owner authority (`ADMIN_ACTOR`). */
+async function goals(req: Request, url: URL, rest: string[], engine: GoalEngine): Promise<Response | null> {
+  const method = req.method;
+  if (rest.length === 0) {
+    if (method === "GET") {
+      const q = validate(goalListQuery, { scope: url.searchParams.get("scope") ?? undefined });
+      return json({ goals: engine.store.list({ scopeKey: q.scope }).map((g) => goalView(engine, g)) });
+    }
+    if (method === "POST") {
+      const input = await body(req, goalCreateSchema);
+      const goal = engine.create({ ...input, ownerId: ADMIN_ACTOR, byOwner: true });
+      return json({ goal: goalView(engine, goal) }, { status: 201 });
+    }
+    return null;
+  }
+  const id = rest[0]!;
+  const goal = engine.store.get(id);
+  if (rest.length === 1) {
+    if (method === "PATCH") {
+      if (!goal) throw new RouteError(404, "未找到此目标。");
+      return json({ goal: goalView(engine, engine.update(id, await body(req, goalPatchSchema))) });
+    }
+    if (method === "DELETE") {
+      if (!engine.delete(id)) throw new RouteError(404, "未找到此目标。");
+      return json({ ok: true });
+    }
+    if (method === "GET") {
+      if (!goal) throw new RouteError(404, "未找到此目标。");
+      return json({ goal: goalView(engine, goal) });
+    }
+    return null;
+  }
+  if (rest.length !== 2) return null;
+  if (rest[1] === "run" && method === "POST") {
+    if (!goal) throw new RouteError(404, "未找到此目标。");
+    if (goal.status === "completed" || goal.status === "cancelled") throw new RouteError(409, "目标已结束，请先恢复后再运行。");
+    if (!engine.trigger(id, "manual")) throw new RouteError(409, "目标正在运行，或同时运行的目标已达上限，请稍后再试。");
+    return json({ started: true }, { status: 202 });
+  }
+  if (rest[1] === "runs" && method === "GET") {
+    if (!goal) throw new RouteError(404, "未找到此目标。");
+    const q = validate(goalRunsQuery, { limit: url.searchParams.get("limit") ?? undefined });
+    return json({ runs: engine.store.runs(id, q.limit).map(runView) });
+  }
+  return null;
 }
 
 const traceQuery = z.object({

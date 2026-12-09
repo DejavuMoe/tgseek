@@ -3,6 +3,7 @@ import { ACL_TOOLS } from "./acl";
 import { BACKGROUND_TOOLS } from "./background";
 import { CHAT_TOOLS } from "./chats";
 import { ToolExecutor, type AnyToolSpec } from "./executor";
+import { GOAL_TOOLS } from "./goals";
 import { JOB_TOOLS } from "./jobs";
 import { MEDIA_TOOLS } from "./media";
 import { KB_TOOLS, MEMORY_TOOLS } from "./memory";
@@ -22,6 +23,7 @@ export const ALL_TOOLS: readonly AnyToolSpec[] = [
   ...CHAT_TOOLS,
   ...MEDIA_TOOLS,
   ...BACKGROUND_TOOLS,
+  ...GOAL_TOOLS,
 ];
 
 export function createToolExecutor(log: Logger): ToolExecutor {

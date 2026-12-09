@@ -1,4 +1,5 @@
 import { BackgroundTaskManager } from "./agent/background";
+import { GoalEngine } from "./goals/engine";
 import { InboundPipeline } from "./agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
@@ -197,6 +198,19 @@ async function main(): Promise<void> {
     shutdown: shutdown.signal,
     log: log.child({ mod: "jobs" }),
   });
+  const goals = new GoalEngine({
+    repos,
+    llm,
+    port,
+    executor,
+    auth,
+    owners,
+    // Resolved lazily: `services` holds the engine itself.
+    services: () => services,
+    privacy,
+    timeZone: config.timeZone,
+    log: log.child({ mod: "goals" }),
+  });
   const services: ToolServices = {
     runtimeInfo: { startedAt, channels: () => channels.health() },
     repos,
@@ -217,6 +231,7 @@ async function main(): Promise<void> {
     profiles,
     kb,
     background,
+    goals,
     multimodal,
     get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
     timeZone: config.timeZone,
@@ -312,6 +327,7 @@ async function main(): Promise<void> {
     sandbox,
     autoExtract,
     reflection,
+    goals,
     runtime: () => ({
       version: APP_VERSION,
       model: llm.describeSlot("chat"),
@@ -358,6 +374,7 @@ async function main(): Promise<void> {
     skills,
     kb,
     background,
+    goals,
     playground,
     multimodal,
     proxyRouter,
@@ -392,6 +409,7 @@ async function main(): Promise<void> {
     log.info("shutdown requested", { signal, inflight: tasks.size });
     const listener = webAdmin.stop();
     const backgroundDrain = background.drain(INFLIGHT_GRACE_MS);
+    const goalsDrain = goals.drain(INFLIGHT_GRACE_MS);
     // Channels first: no new events arrive while the rest winds down.
     const stopped = channels.stopAll();
     const disposed = plugins.disposeAll();
@@ -403,8 +421,9 @@ async function main(): Promise<void> {
     fallback.stop();
     privacy.stop();
     pool.stop();
-    const [drained, backgroundDrained] = await Promise.all([tasks.drain(INFLIGHT_GRACE_MS), backgroundDrain]);
+    const [drained, backgroundDrained, goalsDrained] = await Promise.all([tasks.drain(INFLIGHT_GRACE_MS), backgroundDrain, goalsDrain]);
     if (!backgroundDrained) log.warn("background tasks did not settle before shutdown");
+    if (!goalsDrained) log.warn("goal wakeups did not settle before shutdown");
     if (!drained) {
       log.warn("in-flight work did not finish in time; aborting it", { remaining: tasks.size });
       shutdown.abort(new Error("shutdown"));
@@ -453,6 +472,7 @@ async function main(): Promise<void> {
   // One broken plugin must not keep the console, or the other plugins, from starting.
   await pluginEngine.startEnabled();
   scheduler.start();
+  goals.start();
   runner.start();
   indexEmbeddings();
   embeddingTimer = setInterval(indexEmbeddings, 30_000);

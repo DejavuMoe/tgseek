@@ -458,11 +458,50 @@ CREATE INDEX IF NOT EXISTS idx_agent_traces_created ON agent_traces(created_at D
 CREATE INDEX IF NOT EXISTS idx_agent_traces_scope ON agent_traces(scope_key, created_at DESC);
 `;
 
+/**
+ * v5: persistent goals. A goal wakes on its heartbeat (`cadence_min`), on a
+ * one-shot follow-up time (`next_wake_at`) or on a matching chat event, and
+ * keeps its own Markdown progress notes; `goal_runs` logs every wakeup.
+ */
+const V5_GOALS = `
+CREATE TABLE IF NOT EXISTS goals (
+  id TEXT PRIMARY KEY,
+  scope_key TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  by_owner INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL,
+  objective TEXT NOT NULL,
+  success_criteria TEXT NOT NULL DEFAULT '',
+  cadence_min INTEGER NOT NULL DEFAULT 0,
+  event_trigger_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'active',
+  state_md TEXT NOT NULL DEFAULT '',
+  next_wake_at INTEGER,
+  last_run_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_goals_due ON goals(status, next_wake_at);
+CREATE INDEX IF NOT EXISTS idx_goals_scope ON goals(scope_key, status);
+
+CREATE TABLE IF NOT EXISTS goal_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+  trigger TEXT NOT NULL,
+  status TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_goal_runs_goal ON goal_runs(goal_id, started_at DESC);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
   { version: 3, name: "skill-evolution", sql: V3_SKILL_EVOLUTION },
   { version: 4, name: "agent-traces", sql: V4_AGENT_TRACES },
+  { version: 5, name: "goals", sql: V5_GOALS },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

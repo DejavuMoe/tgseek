@@ -4,6 +4,7 @@ import { ActionTokensRepo } from "./action-tokens";
 import { AdminAuthRepo, AdminSessionsRepo } from "./admin-auth";
 import { ChannelInstancesRepo, OwnerIdentitiesRepo, PairingCodesRepo } from "./channels";
 import { ConsolidationRunsRepo } from "./consolidation-runs";
+import { GoalsRepo } from "./goals";
 import { JobsRepo } from "./jobs";
 import { McpServersRepo } from "./mcp-servers";
 import { MemoriesRepo } from "./memories";
@@ -51,6 +52,8 @@ export interface Repos {
   skillDrafts: SkillDraftsRepo;
   /** `agent_traces`: compact self-learning traces read by the reflection job. */
   traces: TracesRepo;
+  /** `goals` and `goal_runs`: persistent goals and their wakeup log. */
+  goals: GoalsRepo;
   mcpServers: McpServersRepo;
   plugins: InstalledPluginsRepo;
   pluginKv: PluginKvRepo;
@@ -81,6 +84,7 @@ export function createRepos(db: Db): Repos {
     skillRevisions: new SkillRevisionsRepo(db),
     skillDrafts: new SkillDraftsRepo(db),
     traces: new TracesRepo(db),
+    goals: new GoalsRepo(db),
     mcpServers: new McpServersRepo(db),
     plugins: new InstalledPluginsRepo(db),
     pluginKv: new PluginKvRepo(db),
