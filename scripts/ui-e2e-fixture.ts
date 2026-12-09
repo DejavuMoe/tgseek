@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import type { APIRequestContext } from "playwright";
+import { loadMasterKeys, openStorage } from "../src/bootstrap";
+import { DB_FILE_NAME, SLOT_DEFAULTS } from "../src/config";
+import { closeDatabase } from "../src/db/client";
+import { MODEL_SLOTS } from "../src/db/repo/providers";
+import { KnowledgeBase } from "../src/memory/kb";
+import { OFFICIAL_SOURCE } from "../src/plugins/marketplace";
+import { SecretsVault } from "../src/secrets/vault";
+import { RuntimeSettings } from "../src/settings";
+import { ensureAdminBootstrap } from "../src/web-admin/auth";
+import { channelPlugin, INGRESS_KEY } from "../test/fixtures/loopback-channel";
+
+export const USERNAME = "ui-operator";
+export const PASSWORD = "ui-fixture-passphrase-0042";
+export const TASK_TITLE = "后台巡检任务 — Long background research " + "长标题与多行结果".repeat(10);
+export const JOB_TITLE = "例行检查 — Scheduled review " + "检查文档与运行状态".repeat(12);
+export const GOAL_TITLE = "持续巡检 — Follow release notes " + "确认更新与渠道状态".repeat(12);
+export const CHANNEL_NAMES = ["浏览器验证频道 Alpha", "浏览器验证频道 Beta"] as const;
+export const OWNER_NAMES = ["负责人 Alpha", "负责人 Beta"] as const;
+export const GROUP_TITLE = "浏览器验证群组 Alpha " + "很长的群组名称".repeat(14);
+export const LONG_MODEL = "deepseek-v4.1-flash-instruct-" + "multilingual-reasoning-".repeat(6) + "preview";
+export const MODEL_IDS = ["deepseek-v4.1-flash", LONG_MODEL, "whisper-large-v3", "deepseek-v4-pro", "multilingual-embedding-v3"] as const;
+export const SKILL_NAME = "浏览器验证技能";
+export const MEMORY_FACT = "浏览器验证记忆 — Store operating notes before the next review.";
+export const SECRET_NAME = "browser-fixture-api-key";
+export const MEMBER_ID = "91008";
+export const KB_PATHS = [
+  "guides/channels/" + "long-operating-instructions-".repeat(6) + "alpha.md",
+  "guides/automation/后台任务与定时调度.md",
+  "operations/playground/模型供应商运行手册.md",
+];
+
+const OWNER_ID = "9001";
+const TASK_PROMPT = "ui-e2e background fixture";
+const TASK_STEPS = 30;
+export const TASK_SUMMARY = ("后台巡检结果包含中文说明与长链接：https://example.invalid/reports/" + "details".repeat(26) + "\n").repeat(10).slice(0, 2_000).trimEnd().padEnd(2_000, "。");
+
+export async function seedStorage(dataDir: string, baseUrl: string): Promise<void> {
+  const config = { dataDir, dbPath: join(dataDir, DB_FILE_NAME) };
+  const { db, repos } = openStorage(config);
+  try {
+    const keys = loadMasterKeys(config, repos);
+    ensureAdminBootstrap(repos.adminAuth);
+    repos.adminAuth.update({
+      username: USERNAME, passwordHash: await Bun.password.hash(PASSWORD, { algorithm: "argon2id" }),
+      bootstrapTokenHash: null, mustSetup: false,
+    });
+    new RuntimeSettings(repos.settings).update({ detectPublicIp: false, autoExtractEnabled: false, reflectionEnabled: false });
+    repos.settings.set("marketplace.sources", JSON.stringify([{ ...OFFICIAL_SOURCE, enabled: false }]));
+
+    for (const id of ["opencode-go", "deepseek"]) {
+      repos.providers.upsert({ id, protocol: "openai", baseUrl, apiKey: "local-fixture-model-key", extraHeaders: {}, enabled: true });
+    }
+    for (const [index, modelId] of MODEL_IDS.entries()) {
+      const providerId = index < 3 ? "opencode-go" : "deepseek";
+      repos.providers.upsertModel({ providerId, modelId, displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true });
+      repos.usage.record({ slot: "chat", providerId, modelId, inputTokens: 120, outputTokens: 55, latencyMs: 410 });
+    }
+    const assignments = {
+      chat: MODEL_IDS[0], guard: LONG_MODEL, digest: MODEL_IDS[3], planner: LONG_MODEL,
+      stt: MODEL_IDS[2], tts: MODEL_IDS[3], image: MODEL_IDS[3], embedding: MODEL_IDS[4],
+    };
+    for (const slot of MODEL_SLOTS) {
+      const modelId = assignments[slot];
+      const providerId = modelId === MODEL_IDS[3] || modelId === MODEL_IDS[4] ? "deepseek" : "opencode-go";
+      repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
+    }
+    repos.settings.set("llm_fallback", JSON.stringify({ mode: "manual", providerId: "deepseek", modelId: MODEL_IDS[3] }));
+
+    for (const [index, id] of ["alpha", "beta"].entries()) {
+      repos.channels.create({ id, pluginId: "e2e-chan", platform: "e2e", name: CHANNEL_NAMES[index]!, config: { nativeTool: false } });
+      repos.owners.add({
+        channelInstanceId: id, platform: "e2e", platformUserId: index === 0 ? OWNER_ID : "9002",
+        displayName: OWNER_NAMES[index]!, verifiedVia: "web_admin",
+      });
+    }
+    const group = repos.settings.ensureChat({ instanceId: "alpha", platform: "e2e", chatId: "7001", chatType: "group", title: GROUP_TITLE });
+    const other = repos.settings.ensureChat({ instanceId: "beta", platform: "e2e", chatId: "7002", chatType: "group", title: "浏览器验证群组 Beta" });
+    repos.acl.upsertUser({ platform: "e2e", userId: MEMBER_ID, displayName: "浏览器验证成员", isBot: false, lastSeenScope: group.scopeKey });
+    repos.acl.setRule("global", "user", "alpha:" + MEMBER_ID, ["chat"], OWNER_ID);
+    repos.acl.setRule(other.scopeKey, "role", "everyone", ["chat"], OWNER_ID);
+    repos.jobs.create({
+      title: JOB_TITLE, scopeKey: group.scopeKey, jobKind: "agent", cronExpr: null,
+      runAt: Date.now() + 86_400_000, instructionPrompt: "Review the operating notes.", allowedTools: [], params: {}, createdBy: OWNER_ID,
+    });
+    const paused = repos.jobs.create({
+      title: "已暂停的状态报告", scopeKey: other.scopeKey, jobKind: "digest", cronExpr: "0 4 * * 1",
+      runAt: null, instructionPrompt: "", allowedTools: [], params: {}, createdBy: OWNER_ID,
+    });
+    repos.jobs.setEnabled(paused.id, false);
+    for (const [scopeKey, title] of [[group.scopeKey, GOAL_TITLE], [other.scopeKey, "跟进知识库变更 — Keep nested guides current"]] as const) {
+      repos.goals.create({
+        scopeKey, ownerId: OWNER_ID, byOwner: true, title, status: "active",
+        objective: "检查新版本与文档并确认运行情况。 " + "Verify the release, catalog and notes. ".repeat(30),
+        cadenceMin: 60, nextWakeAt: Date.now() + 3_600_000,
+      });
+    }
+    const vault = new SecretsVault(repos.secrets, { key: keys.vault });
+    for (const name of [SECRET_NAME, "browser-fixture-webhook"]) {
+      vault.set({
+        name, kind: "api_key", value: "synthetic-" + name,
+        allowedConsumers: ["channel:alpha", "channel:beta"], description: "浏览器验证凭据 — " + "operator instructions ".repeat(20),
+      });
+    }
+    repos.skills.upsert({
+      id: "browser-fixture-skill", name: SKILL_NAME, description: "Review the operating notes.", scopes: ["global"],
+      contentMd: "---\nname: " + SKILL_NAME + "\ndescription: Review the operating notes.\n---\n\nCheck the notes.",
+    });
+    for (const scopeKey of ["global", group.scopeKey]) {
+      repos.memories.save({ scopeKey, targetUserId: null, fact: MEMORY_FACT, createdBy: OWNER_ID });
+    }
+    repos.summaries.upsert({ scopeKey: group.scopeKey, summary: "浏览器验证摘要", lastMsgId: "1", msgCount: 1 });
+    const kb = new KnowledgeBase(dataDir);
+    for (const path of KB_PATHS) kb.write("global", path, "# 浏览器知识库笔记\n\nLocal fixture for wrapping and scroll checks.");
+  } finally {
+    closeDatabase(db);
+  }
+}
+
+/** The real agent loop records two progress steps per tool call. */
+export function startModelFixture() {
+  return Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/embeddings") return Response.json({ data: [{ embedding: [1, 0, 0.5] }] });
+      if (path !== "/v1/chat/completions") return new Response(null, { status: 404 });
+      const { messages } = await request.json() as { messages: Array<{ role: string; content: unknown }> };
+      const userMessage = messages.findLastIndex((message) => message.role === "user");
+      const prompt = messages[userMessage]?.content;
+      const calls = messages.slice(userMessage + 1).filter((message) => message.role === "tool").length;
+      const inTask = prompt === TASK_PROMPT;
+      const tool = inTask && calls < TASK_STEPS / 2 ? { name: "kb_list", arguments: "{}" }
+        : !inTask && calls === 0 && JSON.stringify(prompt).includes("[ui-e2e-spawn]")
+          ? { name: "spawn_background_task", arguments: JSON.stringify({ title: TASK_TITLE, instruction: TASK_PROMPT }) }
+          : null;
+      return Response.json({
+        model: MODEL_IDS[0],
+        choices: [{
+          index: 0, finish_reason: tool ? "tool_calls" : "stop",
+          message: {
+            role: "assistant", content: tool ? null : inTask ? TASK_SUMMARY : "已收到。",
+            ...(tool && { tool_calls: [{ id: "call_ui_" + calls, type: "function", function: tool }] }),
+          },
+        }],
+        usage: { prompt_tokens: 12, completion_tokens: 6 },
+      });
+    },
+  });
+}
+
+export async function seedBackgroundTask(request: APIRequestContext, csrfToken: string): Promise<void> {
+  const headers = { "x-csrf-token": csrfToken };
+  const multipart = {
+    manifest: JSON.stringify(channelPlugin.manifest),
+    bundle: { name: "bundle.mjs", mimeType: "text/javascript", buffer: Buffer.from(channelPlugin.bundle) },
+    bundleSha256: channelPlugin.sha256,
+  };
+  const preview = await request.post("/api/plugins/upload?preview=1", { headers, multipart, failOnStatusCode: true });
+  const { preview: { permissionsHash } } = await preview.json();
+  await request.post("/api/plugins/upload", { headers, multipart: { ...multipart, approved: "true", permissionsHash }, failOnStatusCode: true });
+  await request.post("/api/plugins/e2e-chan/enable", { headers, failOnStatusCode: true });
+  for (const id of ["alpha", "beta"]) await request.post("/api/channels/" + id + "/start", { headers, failOnStatusCode: true });
+  const ingress = await request.post("/webhooks/channel/alpha", {
+    headers: { "x-e2e-key": INGRESS_KEY }, data: { userId: OWNER_ID, seq: 1, text: "[ui-e2e-spawn]" }, failOnStatusCode: true,
+  });
+  assert.deepEqual(await ingress.json(), { accepted: true });
+
+  const deadline = Date.now() + 15_000;
+  type Task = { status: string; title: string; resultSummary: string; steps: string[]; error: string | null };
+  let task: Task | undefined;
+  do {
+    const response = await request.get("/api/background-tasks", { failOnStatusCode: true });
+    const { tasks } = await response.json() as { tasks: Task[] };
+    task = tasks.find(({ title }) => title === TASK_TITLE);
+    if (task?.status === "done" || task?.status === "failed") break;
+    await Bun.sleep(50);
+  } while (Date.now() < deadline);
+  assert.equal(task?.status, "done", "Background fixture did not finish: " + JSON.stringify(task));
+  assert.equal(task.resultSummary, TASK_SUMMARY);
+  assert.equal(task.steps.length, TASK_STEPS);
+}

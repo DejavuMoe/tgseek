@@ -608,7 +608,7 @@ describe("SHA-256 verification and Marketplace v2", () => {
     expect(OFFICIAL_SOURCE.url).toBe("https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/marketplace.json");
     const root = "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/";
     const custom = "https://plugins.example.com/";
-    const served = new Map<string, Uint8Array | string>();
+    const served = new Map<string, TestPackage["bundle"] | string>();
     const requests: string[] = [];
     const http = new ReadOnlyHttpClient({
       lookup: async () => ["93.184.216.34"],

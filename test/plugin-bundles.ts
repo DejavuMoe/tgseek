@@ -81,7 +81,7 @@ ${spec.setup ?? ""}
 
 export interface TestPackage {
   manifest: Record<string, unknown>;
-  bundle: Uint8Array;
+  bundle: Uint8Array<ArrayBuffer>;
   sha256: string;
   source: string;
 }

@@ -202,6 +202,8 @@ pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte console -> src/web-admin/assets.generated.ts
 pnpm run typecheck
 pnpm test                         # unit tests, boot test, v0.4 and v0.5 end-to-end tests
+pnpm exec playwright install --with-deps chromium --only-shell  # first run on Linux
+pnpm run test:ui-e2e              # browser layout checks across all Web Admin sections at 1440×900 and 820×900
 pnpm run accept:live              # optional live-platform probe (set LIVE_* env vars)
 DATA_DIR=./data pnpm run dev      # prints the setup token on the first start
 pnpm run build                    # Bun bundle -> ./dist/index.js

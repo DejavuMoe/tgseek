@@ -33,7 +33,10 @@ jobs:
         with:
           version: ${{ env.MISE_VERSION }}
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build:ui
+      - name: Install headless Chromium
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Build Web Admin and run browser E2E
+        run: pnpm run test:ui-e2e
       - run: pnpm run typecheck
       # Unit tests, the real-process boot test and the v0.4.0 end-to-end test
       # (test/e2e-v040.test.ts installs the official OneBot plugin from test/fixtures).
