@@ -366,10 +366,11 @@ describe("github-security-watch", () => {
     expect(text).not.toContain("WEIR-SECRET-TITLE");
     expect(text).not.toContain("private-notes");
     expect(text).not.toContain("DejavuMoe/old");
-    // Every tracked repository has a row, zero-star ones included, then the total.
-    for (const repo of ["DejavuMoe/alpha", "DejavuMoe/beta", "DejavuMoe/gamma"]) expect(text).toContain(`<b>${repo}</b>`);
-    expect(text).toContain("<b>DejavuMoe/gamma</b>  — | 0 | 首次记录");
-    expect(text).toContain("<b>合计</b>  — | 15 | 首次记录");
+    // Every tracked repository has a row, zero-star ones included, then the total (rendered as an aligned <pre> table).
+    expect(text).toContain("<pre>");
+    for (const repo of ["DejavuMoe/alpha", "DejavuMoe/beta", "DejavuMoe/gamma"]) expect(text).toContain(repo);
+    expect(text).toMatch(/DejavuMoe\/gamma\s*\|\s*—\s*\|\s*0\s*\|\s*首次记录/);
+    expect(text).toMatch(/合计\s*\|\s*—\s*\|\s*15\s*\|\s*首次记录/);
     expect(first.coverageGaps).toEqual([]);
     // Action items first: the open alert with its four-state verdict, the new issue, the notification.
     expect(text.indexOf("需要处理")).toBeLessThan(text.indexOf("Star 变化"));
@@ -422,10 +423,10 @@ describe("github-security-watch", () => {
 
     const text2 = sentTexts(w.fake).join("\n");
     expect(text2).toContain("需要处理（0）");
-    expect(text2).toContain("<b>DejavuMoe/alpha</b>  10 | 12 | +2");
-    expect(text2).toContain("<b>DejavuMoe/beta</b>  5 | 5 | 0");
-    expect(text2).toContain("<b>DejavuMoe/gamma</b>  0 | 0 | 0");
-    expect(text2).toContain("<b>合计</b>  15 | 17 | +2");
+    expect(text2).toMatch(/DejavuMoe\/alpha\s*\|\s*10\s*\|\s*12\s*\|\s*\+2/);
+    expect(text2).toMatch(/DejavuMoe\/beta\s*\|\s*5\s*\|\s*5\s*\|\s*0/);
+    expect(text2).toMatch(/DejavuMoe\/gamma\s*\|\s*0\s*\|\s*0\s*\|\s*0/);
+    expect(text2).toMatch(/合计\s*\|\s*15\s*\|\s*17\s*\|\s*\+2/);
     expect(text2).toContain("总 Star：15 → 17（+2）");
     expect(text2).toContain("安全告警已解决");
     expect(text2).not.toContain("安全研判");
@@ -671,7 +672,7 @@ describe("github-security-watch", () => {
     mock.repos[0]!.stars = 11;
     const recovered = await runnerFor(w, analysisLlm()).run(job);
     expect(recovered.status).toBe("success");
-    expect(sentTexts(w.fake).join("\n")).toContain("<b>DejavuMoe/alpha</b>  10 | 11 | +1");
+    expect(sentTexts(w.fake).join("\n")).toMatch(/DejavuMoe\/alpha\s*\|\s*10\s*\|\s*11\s*\|\s*\+1/);
     expect(w.repos.taskStates.listRuns(job.id).map((r) => r.status)).toEqual(["success", "failed", "failed", "failed", "success"]);
   });
 
