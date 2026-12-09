@@ -1,0 +1,249 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Page } from "playwright";
+import { ZH as zh } from "../web-admin/src/lib/i18n";
+import {
+  CHANNEL_NAMES, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LONG_MODEL, MEMBER_ID, MEMORY_FACT, MODEL_IDS,
+  OWNER_NAMES, PASSWORD, SECRET_NAME, SKILL_NAME, TASK_SUMMARY, TASK_TITLE, USERNAME,
+  seedBackgroundTask, seedStorage, startModelFixture,
+} from "./ui-e2e-fixture";
+import { measureLayout } from "./ui-e2e-geometry";
+
+async function startApp(dataDir: string) {
+  const hostEnv = Object.fromEntries(["PATH", "Path", "SystemRoot", "TEMP", "TMP", "HOME", "USERPROFILE"]
+    .flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
+  const child = Bun.spawn([process.execPath, "run", "src/index.ts"], {
+    cwd: join(import.meta.dir, ".."),
+    env: { ...hostEnv, DATA_DIR: dataDir, ADMIN_WEB_BIND: "127.0.0.1", ADMIN_WEB_PORT: "0", TZ: "UTC" },
+    stdout: "pipe", stderr: "inherit",
+  });
+  let stdout = "";
+  const collect = (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of child.stdout) stdout += decoder.decode(chunk, { stream: true });
+  })();
+
+  async function stop() {
+    child.kill();
+    const timer = setTimeout(() => child.kill("SIGKILL"), 12_000);
+    try {
+      await child.exited;
+      await collect;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  try {
+    const deadline = Date.now() + 20_000;
+    do {
+      const port = /"msg":"web admin listening"[^\n]*"port":(\d+)/.exec(stdout)?.[1];
+      if (port && stdout.includes('"msg":"tgseek ready"')) return { baseURL: "http://127.0.0.1:" + port, stop };
+      if (child.exitCode !== null) break;
+      await Bun.sleep(50);
+    } while (Date.now() < deadline);
+    throw new Error("tgseek did not become ready:\n" + stdout);
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+async function login(page: Page): Promise<string> {
+  await page.goto("/");
+  const form = page.locator("form.login-card");
+  await form.getByLabel(zh["login.username"], { exact: true }).fill(USERNAME);
+  await form.getByLabel(zh["login.password"], { exact: true }).fill(PASSWORD);
+  const [response] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST"),
+    form.getByRole("button", { name: zh["login.submit"], exact: true }).click(),
+  ]);
+  assert.equal(response.status(), 200, "UI login status");
+  const session = await response.json() as { authenticated: boolean; scope: string; csrfToken: string };
+  assert.equal(session.authenticated, true);
+  assert.equal(session.scope, "admin");
+  return session.csrfToken;
+}
+
+async function verifyViewport(page: Page, width: number, browserErrors: string[]) {
+  const main = page.locator("main.main");
+  const heading = (name: string) => main.getByRole("heading", { name, exact: true });
+  const visibleText = (value: string) => main.getByText(value, { exact: true });
+  const tableRows = main.locator("table tbody tr");
+  const tallies = { screens: 0, tables: 0, scrollableTables: 0 };
+  const violations: string[] = [];
+  async function check(label: string, minimumTables = 0) {
+    const layout = await page.evaluate(measureLayout);
+    assert.ok(layout.tables >= minimumTables, label + " rendered too few tables: " + layout.tables);
+    tallies.screens++;
+    tallies.tables += layout.tables;
+    tallies.scrollableTables += layout.scrollableTables;
+    violations.push(...layout.errors.map((problem) => label + ": " + problem));
+    violations.push(...browserErrors.splice(0).map((problem) => label + ": " + problem));
+  }
+  const visit = (label: string) => page.locator(".nav").getByRole("link", { name: label, exact: true }).click();
+  const tab = (group: string, label: string | RegExp) => main.getByRole("tablist", { name: group, exact: true })
+    .getByRole("tab", { name: label, exact: typeof label === "string" }).click();
+
+  await heading(zh["dash.title"]).waitFor();
+  await tableRows.getByText(LONG_MODEL, { exact: true }).waitFor();
+  await check("Dashboard", 1);
+
+  await visit(zh["nav.channels"]);
+  for (const name of [...CHANNEL_NAMES, ...OWNER_NAMES]) await visibleText(name).waitFor();
+  await check("Channels and owners", 1);
+
+  await visit(zh["nav.models"]);
+  for (const key of ["slots.title", "providers.title", "fb.title", "usage.title"] as const) await heading(zh[key]).waitFor();
+  const [slots, usage, ...catalogs] = await main.locator("table").all();
+  assert.ok(slots && usage, "Models must show slot and usage tables");
+  assert.equal(catalogs.length, 2, "Provider catalog count");
+  assert.equal(await slots.locator("tbody tr").count(), 8, "Assigned core and multimodal slot rows");
+  assert.equal(await slots.getByRole("button", { name: zh["slots.change"], exact: true }).count(), 8, "All slots have assignments");
+  await slots.getByText("日常对话与工具调用", { exact: true }).waitFor();
+  await slots.getByText(MODEL_IDS[0], { exact: true }).waitFor();
+  for (const [index, id] of MODEL_IDS.entries()) {
+    const provider = index < 3 ? /^opencode-go$/ : /^deepseek$/;
+    const card = main.locator(".card").filter({ has: page.locator(".card-header .card-title").filter({ hasText: provider }) });
+    await card.locator("table").getByText(id, { exact: true }).waitFor();
+  }
+  await usage.getByText(LONG_MODEL, { exact: true }).waitFor();
+  await check("Models slots, catalogs, fallback and usage", 4);
+  await slots.getByRole("row").filter({ hasText: "日常对话与工具调用" }).getByRole("button", { name: zh["slots.change"], exact: true }).click();
+  const slotDrawer = page.getByRole("dialog", { name: /^分配模型/ });
+  await slotDrawer.waitFor();
+  await check("Slot drawer", 4);
+  await slotDrawer.getByRole("button", { name: zh["common.close"], exact: true }).click();
+
+  await visit(zh["nav.agent"]);
+  await heading(zh["persona.title"]).waitFor();
+  await check("Agent / Persona");
+  await tab(zh["agent.tabs"], zh["agent.tab.skills"]);
+  await visibleText(SKILL_NAME).waitFor();
+  await check("Agent / Skills");
+  await tab(zh["agent.tabs"], zh["agent.tab.memory"]);
+  const group = main.locator(".rail-list").getByRole("button", { name: new RegExp(GROUP_TITLE) });
+  await group.waitFor();
+  await visibleText(MEMORY_FACT).waitFor();
+  await check("Agent / Global memory");
+  await main.getByRole("button", { name: zh["kb.markdown"], exact: true }).click();
+  const files = main.locator(".kb-files");
+  for (const path of KB_PATHS) await files.getByText(path, { exact: true }).waitFor();
+  await files.getByText(KB_PATHS[0]!, { exact: true }).click();
+  await main.getByLabel(zh["kb.content"], { exact: true }).waitFor();
+  await check("Agent / Knowledge base");
+  await main.getByRole("button", { name: zh["kb.structured"], exact: true }).click();
+  await group.click();
+  await visibleText(MEMORY_FACT).waitFor();
+  await check("Agent / Group memory");
+  await tab(zh["mem.tabs"], zh["mem.tab.summary"]);
+  await visibleText("浏览器验证摘要").waitFor();
+  await check("Agent / Group summary");
+  await tab(zh["agent.tabs"], zh["agent.tab.rbac"]);
+  await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
+  await tableRows.getByText(GROUP_TITLE, { exact: true }).waitFor();
+  await check("Agent / RBAC and join verification", 2);
+
+  await visit(zh["nav.extensions"]);
+  await visibleText(zh["market.allOff"]).waitFor();
+  await check("Extensions / Marketplace");
+  await tab(zh["ext.tabs"], zh["ext.tab.installed"]);
+  await visibleText("Plugin e2e-chan").waitFor();
+  await check("Extensions / Installed");
+  await tab(zh["ext.tabs"], zh["ext.tab.mcp"]);
+  await visibleText(zh["mcp.empty"]).waitFor();
+  await check("Extensions / MCP");
+
+  await visit(zh["nav.automation"]);
+  await tableRows.getByText(JOB_TITLE, { exact: true }).waitFor();
+  await check("Automation / Scheduled jobs", 1);
+  for (const [key, content] of [
+    ["auto.filter.disabled", "已暂停的状态报告"],
+    ["auto.filter.scheduled", JOB_TITLE],
+    ["auto.filter.blocked", zh["auto.emptyFiltered"]],
+    ["auto.filter.all", JOB_TITLE],
+  ] as const) {
+    await tab(zh["auto.filterTabs"], new RegExp("^" + zh[key]));
+    await tableRows.getByText(content, { exact: true }).waitFor();
+    await check("Automation / Jobs / " + zh[key], 1);
+  }
+  await tab(zh["auto.sections"], zh["auto.section.goals"]);
+  await tableRows.getByText(GOAL_TITLE, { exact: true }).waitFor();
+  await check("Automation / Goals", 1);
+  await tab(zh["auto.sections"], zh["auto.section.tasks"]);
+  const task = tableRows.filter({ hasText: TASK_TITLE });
+  await task.waitFor();
+  await check("Automation / Background tasks", 1);
+  await task.getByRole("button", { name: zh["bg.details"], exact: true }).click();
+  const taskDrawer = page.getByRole("dialog", { name: TASK_TITLE, exact: true });
+  await taskDrawer.waitFor();
+  assert.equal(await taskDrawer.locator(".text-block").last().textContent(), TASK_SUMMARY, "Full task summary rendered");
+  assert.equal(await taskDrawer.locator(".timeline-item").count(), 30, "30 task steps rendered");
+  await check("Background task drawer", 1);
+  await taskDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+
+  await visit(zh["nav.system"]);
+  await visibleText(zh["gen.limits"]).waitFor();
+  await check("System / General");
+  await tab(zh["sys.tabs"], zh["sys.tab.account"]);
+  await heading(zh["acct.title"]).waitFor();
+  await visibleText(USERNAME).waitFor();
+  await check("System / Account");
+  await tab(zh["sys.tabs"], zh["sys.tab.vault"]);
+  await tableRows.getByText(SECRET_NAME, { exact: true }).waitFor();
+  await check("System / Vault", 1);
+  await tab(zh["sys.tabs"], zh["sys.tab.network"]);
+  await visibleText(zh["net.routing"]).waitFor();
+  await visibleText(zh["net.generation"]).waitFor();
+  await check("System / Network");
+  await tab(zh["sys.tabs"], zh["sys.tab.playground"]);
+  await main.getByPlaceholder(zh["pg.messagePlaceholder"]).fill("浏览器验证试验场");
+  await main.getByRole("button", { name: zh["pg.run"], exact: true }).click();
+  await visibleText("已收到。").waitFor();
+  await check("System / Playground");
+
+  violations.push(...browserErrors);
+  assert.equal(violations.length, 0, "Browser and layout violations at " + width + "×900:\n" + violations.join("\n"));
+  if (width === 820) assert.ok(tallies.scrollableTables > 0, "Narrow fixture must exercise horizontal table scrolling");
+  console.log(width + "×900: 7 routes, " + tallies.screens + " screen checks, " + tallies.tables + " table checks, "
+    + tallies.scrollableTables + " horizontally scrollable table checks, 0 browser or layout errors");
+}
+
+const dataDir = mkdtempSync(join(tmpdir(), "tgseek-ui-e2e-"));
+const model = startModelFixture();
+try {
+  await seedStorage(dataDir, "http://127.0.0.1:" + model.port + "/v1");
+  const app = await startApp(dataDir);
+  try {
+    const browser = await chromium.launch();
+    try {
+      console.log("Chromium " + browser.version());
+      for (const width of [1440, 820]) {
+        const context = await browser.newContext({
+          baseURL: app.baseURL, viewport: { width, height: 900 }, locale: "zh-CN", reducedMotion: "reduce",
+        });
+        try {
+          const page = await context.newPage();
+          page.setDefaultTimeout(10_000);
+          const errors: string[] = [];
+          page.on("console", (message) => { if (message.type() === "error") errors.push("console.error: " + message.text()); });
+          page.on("pageerror", (error) => errors.push("pageerror: " + error.message));
+          const csrfToken = await login(page);
+          if (width === 1440) await seedBackgroundTask(context.request, csrfToken);
+          await verifyViewport(page, width, errors);
+        } finally {
+          await context.close();
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await app.stop();
+  }
+} finally {
+  await model.stop(true);
+  rmSync(dataDir, { recursive: true, force: true });
+}
