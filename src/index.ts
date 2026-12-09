@@ -1,3 +1,4 @@
+import { BackgroundTaskManager } from "./agent/background";
 import { InboundPipeline } from "./agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
@@ -139,6 +140,7 @@ async function main(): Promise<void> {
   });
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }), profiles);
   const executor = createToolExecutor(log.child({ mod: "tools" }));
+  const background = new BackgroundTaskManager({ llm, port, executor, privacy, log: log.child({ mod: "background" }) });
   executor.register(createSecretManageTool(secrets));
   // Sandbox presets and member access are checked on each tool call.
   const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values });
@@ -190,6 +192,7 @@ async function main(): Promise<void> {
     playbooks,
     profiles,
     kb,
+    background,
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
@@ -288,6 +291,7 @@ async function main(): Promise<void> {
     channelManager,
     skills,
     kb,
+    background,
     playground,
     proxyRouter,
     consolidation,
@@ -319,6 +323,7 @@ async function main(): Promise<void> {
     const started = performance.now();
     log.info("shutdown requested", { signal, inflight: tasks.size });
     const listener = webAdmin.stop();
+    const backgroundDrain = background.drain(INFLIGHT_GRACE_MS);
     // Channels first: no new events arrive while the rest winds down.
     const stopped = channels.stopAll();
     const disposed = plugins.disposeAll();
@@ -328,7 +333,8 @@ async function main(): Promise<void> {
     fallback.stop();
     privacy.stop();
     pool.stop();
-    const drained = await tasks.drain(INFLIGHT_GRACE_MS);
+    const [drained, backgroundDrained] = await Promise.all([tasks.drain(INFLIGHT_GRACE_MS), backgroundDrain]);
+    if (!backgroundDrained) log.warn("background tasks did not settle before shutdown");
     if (!drained) {
       log.warn("in-flight work did not finish in time; aborting it", { remaining: tasks.size });
       shutdown.abort(new Error("shutdown"));

@@ -365,6 +365,15 @@ describe("command execution", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
+  test.skipIf(!LINUX)("aborting a command releases the workspace", async () => {
+    const { runner: r } = runner();
+    const controller = new AbortController();
+    const pending = r.exec("exec sleep 30", { signal: controller.signal });
+    controller.abort(new Error("cancelled"));
+    await expect(pending).rejects.toThrow("cancelled");
+    expect((await r.exec("true")).exitCode).toBe(0);
+  });
+
   test.skipIf(!LINUX)("a command ignoring SIGTERM is killed after the grace period", async () => {
     const { runner: r } = runner();
     const started = Date.now();

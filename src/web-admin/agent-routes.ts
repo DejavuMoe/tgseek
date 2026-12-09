@@ -6,6 +6,7 @@
  * not own so `routes.ts` can carry on.
  */
 import { z } from "zod";
+import type { BackgroundTaskManager } from "../agent/background";
 import { ChannelManagerError, type ChannelManager } from "../channels/manager";
 import { PROXY_MODES } from "../db/repo/channels";
 import type { Repos } from "../db/repo";
@@ -28,6 +29,7 @@ export interface AgentApiDeps {
   playground?: Pick<Playground, "run">;
   proxyRouter?: Pick<ProxyRouter, "status">;
   kb?: KnowledgeBase;
+  background?: BackgroundTaskManager;
 }
 
 class RouteError extends Error {
@@ -98,6 +100,17 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
     case "agent": return rest[0] === "persona" ? persona(req, method, rest.slice(1), deps) : null;
     case "skills": return skills(req, method, rest, need(deps.skills));
     case "kb": return knowledgeBase(req, url, rest, need(deps.kb));
+    case "background-tasks": {
+      if (rest.length === 0 && method === "GET") return json({ tasks: need(deps.background).list() });
+      if (rest.length === 2 && rest[0] && rest[1] === "cancel" && method === "POST") {
+        const background = need(deps.background);
+        const task = background.get(rest[0]);
+        if (!task) throw new RouteError(404, "未找到此后台任务。");
+        if (!background.cancel(task.id)) throw new RouteError(409, "此后台任务已经结束。");
+        return json({ ok: true });
+      }
+      return null;
+    }
     case "mcp": return deps.mcp ? mcp(req, method, rest, deps.mcp) : null;
     case "logs": return logs(req, method, rest, url);
     case "playground":

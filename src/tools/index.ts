@@ -1,5 +1,6 @@
 import type { Logger } from "../logger";
 import { ACL_TOOLS } from "./acl";
+import { BACKGROUND_TOOLS } from "./background";
 import { CHAT_TOOLS } from "./chats";
 import { ToolExecutor, type AnyToolSpec } from "./executor";
 import { JOB_TOOLS } from "./jobs";
@@ -19,6 +20,7 @@ export const ALL_TOOLS: readonly AnyToolSpec[] = [
   ...JOB_TOOLS,
   ...CHAT_TOOLS,
   ...MEDIA_TOOLS,
+  ...BACKGROUND_TOOLS,
 ];
 
 export function createToolExecutor(log: Logger): ToolExecutor {

@@ -44,7 +44,7 @@ export function createSandboxTools(runner: SandboxRunner) {
       }),
       ...ACCESS,
       visible,
-      execute: (args, ctx) => guarded(async () => frame(ctx, await runner.exec(args.command, args, ctx))),
+      execute: (args, ctx) => guarded(async () => frame(ctx, await runner.exec(args.command, { ...args, signal: ctx.limits?.signal }, ctx))),
     }),
     defineTool({
       name: "sandbox_read_file",

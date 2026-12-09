@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BackgroundTaskManager } from "../agent/background";
 import type { AdminCache, AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
@@ -49,6 +50,7 @@ export interface ToolServices {
   profiles?: Pick<ProfileInspector, "inspect">;
   kb?: KnowledgeBase;
   memoryEmbedder?: MemoryEmbedder;
+  background?: BackgroundTaskManager;
   timeZone: string;
 }
 
@@ -75,6 +77,7 @@ export interface ToolContext {
   limits?: ToolRunLimits;
   /** Set when a scheduled job (not a live message) is running the tools. */
   job?: { id: string; title: string };
+  backgroundTaskId?: string;
   /** Facts about the live trigger message, taken from the channel event (never from model output). */
   turn?: {
     /** Author of the message the trigger replies to, when it is a user. */

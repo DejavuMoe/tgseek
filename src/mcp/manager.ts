@@ -287,7 +287,7 @@ export class McpManager {
                 }
                 const { chat_id, scope_key, chatId, scopeKey, ...safeArgs } = args;
                 try {
-                  return { untrustedMcpResult: await client.call(view.remoteName, safeArgs) };
+                  return { untrustedMcpResult: await client.call(view.remoteName, safeArgs, ctx.limits?.signal) };
                 } catch (error) {
                   throw new ToolError(redact(error instanceof Error ? error.message : "MCP tool call failed."));
                 }
