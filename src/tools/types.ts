@@ -77,6 +77,10 @@ export interface ToolContext {
     replyToUserId?: string;
     /** Message id of the message the trigger replies to. */
     replyToMessageId?: string;
+    /** Message id of the trigger message itself. */
+    triggerMessageId?: string;
+    /** Thread / forum topic the trigger was posted in. */
+    threadId?: string;
   };
 }
 

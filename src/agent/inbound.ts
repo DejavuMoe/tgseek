@@ -21,7 +21,7 @@ import type {
   InboundSender,
 } from "../channels/types";
 import type { Repos } from "../db/repo";
-import type { StoredMessage } from "../db/repo/messages";
+import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
 import type { VerificationService } from "../features/verify";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { DraftStreamer } from "../format/draft";
@@ -184,6 +184,28 @@ export function storedContent(msg: Pick<InboundMessage, "text" | "forwardedFrom"
   return tag ? (body ? `${tag}\n${body}` : tag) : body;
 }
 
+/**
+ * Metadata of inbound files for the history table: the lazy loader is never
+ * stored. Older drivers reported plain `{ kind, name }` objects; those are kept.
+ */
+export function storedAttachments(list: readonly unknown[] | undefined): StoredAttachment[] | undefined {
+  if (!Array.isArray(list) || list.length === 0) return undefined;
+  const out: StoredAttachment[] = [];
+  for (const item of list.slice(0, 20)) {
+    if (!item || typeof item !== "object") continue;
+    const a = item as { kind?: unknown; filename?: unknown; name?: unknown; mime?: unknown; size?: unknown };
+    if (typeof a.kind !== "string" || !a.kind) continue;
+    const name = typeof a.filename === "string" ? a.filename : typeof a.name === "string" ? a.name : undefined;
+    out.push({
+      kind: a.kind.slice(0, 32),
+      ...(name ? { name: name.slice(0, 200) } : {}),
+      ...(typeof a.mime === "string" ? { mime: a.mime.slice(0, 100) } : {}),
+      ...(typeof a.size === "number" && Number.isFinite(a.size) ? { size: a.size } : {}),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
 function isPerson(sender: InboundSender): boolean {
   return (sender.kind ?? "user") === "user";
 }
@@ -251,7 +273,7 @@ export function recordInbound(repos: Pick<Repos, "db" | "settings" | "acl" | "me
         replyToId: msg.replyTo?.messageId ?? null,
         kind: msg.kind,
         content,
-        attachments: msg.attachments,
+        attachments: storedAttachments(msg.attachments),
         createdAt: msg.timestampMs,
       });
     }
@@ -583,7 +605,12 @@ export class InboundPipeline {
       isOwnerDm,
       services: deps.services,
       log: turnLog,
-      turn: { replyToUserId: replyTargetUser(msg), replyToMessageId: msg.replyTo?.messageId },
+      turn: {
+        replyToUserId: replyTargetUser(msg),
+        replyToMessageId: msg.replyTo?.messageId,
+        triggerMessageId: msg.messageId,
+        ...(msg.threadId ? { threadId: msg.threadId } : {}),
+      },
     };
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
     // Streaming previews exist in direct chats; a port that cannot show one falls back to "typing…".

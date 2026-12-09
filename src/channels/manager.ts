@@ -41,6 +41,8 @@ export interface ChannelInstanceView extends ChannelInstance {
   health: ChannelHealth | null;
   webhookPath: string;
   wsPath: string;
+  /** Native tools the running instance offers in its own chats. */
+  tools: string[];
 }
 
 export interface NewInstanceInput {
@@ -197,6 +199,9 @@ export class ChannelManager {
     else if (stored === "error") state = "error";
     else if (this.deps.drivers.isRunning(row.id)) state = "registered";
     else state = stored === "running" ? "stopped" : "starting";
-    return { ...row, state, running, driverAvailable, health, webhookPath: channelWebhookPath(row.id), wsPath: channelSocketPath(row.id) };
+    return {
+      ...row, state, running, driverAvailable, health,
+      webhookPath: channelWebhookPath(row.id), wsPath: channelSocketPath(row.id), tools: this.deps.drivers.toolsOf(row.id),
+    };
   }
 }

@@ -11,6 +11,7 @@ import {
   PLUGIN_SCHEMA_VERSION,
   SDK_API_VERSION,
   type ChannelDriver,
+  type ChannelToolSpec,
   type Plugin,
   type PluginPlaybookDefinition,
   type PluginSpec,
@@ -31,6 +32,8 @@ export type {
   ChannelModeration,
   ChannelUserProfile,
   InboundAction,
+  InboundAttachment,
+  InboundAttachmentKind,
   InboundEvent,
   InboundForward,
   InboundImage,
@@ -40,9 +43,13 @@ export type {
   InboundSender,
   InboundSink,
   MessageButton,
+  OutboundMedia,
+  OutboundMediaKind,
   OutboundMessage,
   OutboundOptions,
+  OutboundPoll,
 } from "../channels/types";
+export { OUTBOUND_MEDIA_KINDS } from "../channels/types";
 export type { MessageKind, StoredAttachment } from "../db/repo/messages";
 
 // Read-only connectors and playbooks.
@@ -97,6 +104,7 @@ export {
   type ChannelSocket,
   type ChannelSocketHandlers,
   type ChannelStreamPort,
+  type ChannelToolSpec,
   type LogFields,
   type PermissionDomain,
   type Plugin,
@@ -139,6 +147,11 @@ export function isPlugin(value: unknown): value is Plugin<unknown> {
 
 /** Keeps the argument type of a tool inferred from its schema. */
 export function defineTool<S extends zod.ZodObject>(spec: PluginToolSpec<S>): PluginToolSpec<S> {
+  return spec;
+}
+
+/** Keeps the argument type of a channel instance's native tool inferred from its schema. */
+export function defineChannelTool<S extends zod.ZodObject>(spec: ChannelToolSpec<S>): ChannelToolSpec<S> {
   return spec;
 }
 

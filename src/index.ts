@@ -262,6 +262,8 @@ async function main(): Promise<void> {
     { route: (mode) => proxyRouter.route("channelsDefault", mode) },
     log.child({ mod: "channel-drivers" }),
     { actions, verifications: repos.verifications },
+    // Native tools of running instances (e.g. `tg_manage_topic`), offered only in that instance's chats.
+    executor,
   );
   const channelManager = new ChannelManager({ drivers: channelDrivers, repo: repos.channels, channels, log: log.child({ mod: "channels" }) });
   const playground = new Playground({ llm, repos, skills });

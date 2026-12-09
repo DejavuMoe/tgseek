@@ -14,7 +14,7 @@
  * platform whose DM channels have ids of their own maps between the two inside
  * its adapter. The core relies on this to recognise "the owner's DM".
  */
-import type { MessageKind, StoredAttachment } from "../db/repo/messages";
+import type { MessageKind } from "../db/repo/messages";
 import type { ChatType, PlatformId } from "../scope";
 
 export type { PlatformId } from "../scope";
@@ -75,6 +75,45 @@ export interface OutboundOptions {
   /** Send without a notification sound, where supported. */
   silent?: boolean;
   buttons?: ButtonRows;
+}
+
+/** Kinds of media a channel can upload (`OutboundMedia.kind`). */
+export const OUTBOUND_MEDIA_KINDS = ["photo", "audio", "voice", "video", "animation", "document", "sticker"] as const;
+export type OutboundMediaKind = (typeof OUTBOUND_MEDIA_KINDS)[number];
+
+/**
+ * One file to upload as a platform media message. Bytes stay in memory; the
+ * core scrubs `caption` before the port sees it. A port maps `kind` to the
+ * closest native message type and may send anything it cannot show natively
+ * as a plain document.
+ */
+export interface OutboundMedia {
+  kind: OutboundMediaKind;
+  bytes: Uint8Array;
+  filename: string;
+  mime?: string;
+  /** Plain text shown under the media (already scrubbed). */
+  caption?: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+}
+
+/** A poll to post (Telegram, Discord, …); text fields are already scrubbed. */
+export interface OutboundPoll {
+  question: string;
+  options: string[];
+  /** Default: the platform's default (usually anonymous). */
+  isAnonymous?: boolean;
+  allowsMultipleAnswers?: boolean;
+  /** `quiz` has exactly one correct option (`correctOptionIndex`). */
+  type?: "regular" | "quiz";
+  /** Zero-based index into `options`; required for `quiz`. */
+  correctOptionIndex?: number;
+  /** Shown after a wrong quiz answer. */
+  explanation?: string;
+  /** Closes the poll automatically after this many seconds. */
+  openPeriodSec?: number;
 }
 
 /**
@@ -181,6 +220,17 @@ export interface ChannelPort {
   sendDraft?(chatId: string, draftId: number, message: OutboundMessage, opts?: { threadId?: string; signal?: AbortSignal }): Promise<boolean>;
   /** Acknowledges a button press, optionally with a short notice to the user. */
   answerAction?(actionId: string, text?: string, alert?: boolean): Promise<void>;
+  /**
+   * Uploads one media message and returns its id. A port without it can still
+   * send `document` media through `sendDocument`.
+   */
+  sendMedia?(chatId: string, media: OutboundMedia, opts?: OutboundOptions): Promise<string>;
+  /** Sets the bot's reaction on a message; `null` removes it. */
+  react?(chatId: string, messageId: string, emoji: string | null): Promise<void>;
+  /** Posts a poll and returns its message id. */
+  sendPoll?(chatId: string, poll: OutboundPoll, opts?: OutboundOptions): Promise<string>;
+  /** Closes a poll the bot posted. */
+  stopPoll?(chatId: string, messageId: string): Promise<void>;
   /** A link that opens the message in the platform's client; null when there is none. */
   messageLink?(chat: ChannelChatInfo, messageId: string): string | null;
   readonly moderation?: ChannelModeration;
@@ -193,6 +243,26 @@ export interface InboundImage {
   /** Size in bytes when the platform reports it. */
   size?: number;
   /** Downloads the bytes (never written to disk). */
+  load(signal?: AbortSignal): Promise<Uint8Array>;
+}
+
+/** Kinds of non-image files attached to an incoming message. */
+export type InboundAttachmentKind = "voice" | "audio" | "video" | "animation" | "document" | "sticker";
+
+/**
+ * A non-image file attached to an incoming message (voice note, document,
+ * sticker, …). Only metadata travels with the message; the bytes are
+ * downloaded into memory when a turn asks for them and are never written to
+ * disk by the core.
+ */
+export interface InboundAttachment {
+  kind: InboundAttachmentKind;
+  mime?: string;
+  filename?: string;
+  /** Size in bytes when the platform reports it. */
+  size?: number;
+  durationSec?: number;
+  /** Downloads the bytes; a driver should enforce its own size cap. */
   load(signal?: AbortSignal): Promise<Uint8Array>;
 }
 
@@ -233,6 +303,7 @@ export interface InboundReplyTarget {
   fromSelf?: boolean;
   forwardedFrom?: InboundForward;
   images?: InboundImage[];
+  attachments?: InboundAttachment[];
 }
 
 /** A normalized incoming message, independent of the platform SDK's update shape. */
@@ -258,7 +329,8 @@ export interface InboundMessage {
   /** True for an edit of a message that was delivered before. */
   isEdit?: boolean;
   images?: InboundImage[];
-  attachments?: StoredAttachment[];
+  /** Non-image files (metadata plus a lazy loader); only their metadata is stored in history. */
+  attachments?: InboundAttachment[];
   /** Epoch milliseconds. */
   timestampMs: number;
   /** The platform's original update, for adapter-specific handling only. */

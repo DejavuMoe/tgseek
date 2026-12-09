@@ -21,11 +21,9 @@ import { redact } from "../logger";
 import type { PlaybookContext } from "../playbooks/types";
 import { PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
-import type { ScopeType } from "../scope";
 import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, type SecretsVault } from "../secrets/vault";
-import type { AnyToolSpec } from "../tools/executor";
-import type { ToolContext } from "../tools/types";
 import { PluginPermissionError, PluginStorageError, PluginToolError } from "./errors";
+import { wrapPluginTool } from "./tool-wrap";
 import {
   PLUGIN_SCHEMA_VERSION,
   type AnyPlugin,
@@ -38,18 +36,15 @@ import {
   type PluginRequestOptions,
   type PluginSecrets,
   type PluginStorage,
-  type PluginToolContext,
   type PluginToolSpec,
 } from "./types";
 
 export { PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
 export const MIN_INTERVAL_MS = 60_000;
-export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
-export const MAX_TOOL_TIMEOUT_MS = 120_000;
+export { DEFAULT_TOOL_TIMEOUT_MS, MAX_TOOL_TIMEOUT_MS } from "./tool-wrap";
 export const STORAGE_LIMITS = Object.freeze({ keyChars: 200, valueBytes: 64 * 1024, entries: 5_000 });
 // Apply stage restrictions even to plugin-wide handles captured during setup.
 const playbookStage = new AsyncLocalStorage<{ run: PlaybookContext; byOwner: boolean; dryRun?: boolean; active: boolean }>();
-const DEFAULT_SCOPES: readonly ScopeType[] = ["chat", "dm"];
 
 /** Services a plugin is mounted with; it stays pending until all exist. */
 export const PLUGIN_INJECT = ["repos", "tools", "tasks", "log", "appConfig", "playbooks", "secrets", "http"];
@@ -165,7 +160,7 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
     tool(spec) {
       if (typeof spec?.name !== "string") throw new Error(`plugin ${pluginId}: a tool needs a name`);
       allow("tools", spec.name);
-      const internal = toToolSpec(spec as PluginToolSpec, plugin, lifetime, (scopeKey) => storageFor(scopeKey, "chat"), httpFor);
+      const internal = wrapPluginTool(spec as PluginToolSpec, pluginId, lifetime, { storageFor: (scopeKey) => storageFor(scopeKey, "chat"), httpFor });
       ctx.tools.registerOn(ctx, internal);
       contributions.tools.push(internal.name);
     },
@@ -250,7 +245,14 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
         driver,
         hosts: grant.permissions.network,
         secretKinds: grant.permissions.secrets,
+        toolPermissions: grant.permissions.tools,
         context: (base) => createInstanceContext(ctx, pluginId, grant, base),
+        // A channel tool lives as long as both the plugin and its instance.
+        wrapTool: (spec, base) => wrapPluginTool(spec, pluginId, {
+          signal: AbortSignal.any([lifetime.signal, base.signal]),
+          active: () => lifetime.active() && !base.signal.aborted,
+          track: (work) => lifetime.track(work),
+        }, { storageFor: (scopeKey) => storageFor(scopeKey, "chat"), httpFor }),
       }), `channel-driver:${driver.platform}`);
       contributions.channels.push(driver.platform);
     },
@@ -328,57 +330,6 @@ function createInstanceContext(ctx: Context, pluginId: string, grant: Permission
     verification: base.verification,
     reportStatus: base.reportStatus,
   });
-}
-
-/** Wraps a plugin tool in a core `ToolSpec`: the executor's RBAC, scope and privacy rules apply unchanged. */
-function toToolSpec(
-  spec: PluginToolSpec,
-  plugin: AnyPlugin,
-  lifetime: MountLifetime,
-  storageFor: (scopeKey: string) => PluginStorage,
-  httpFor: (byOwner: boolean, toolName?: string) => PluginHttp,
-): AnyToolSpec {
-  const where = `plugin ${plugin.id}: tool ${spec.name}`;
-  if (!TOOL_NAME_RE.test(spec.name) || spec.name.startsWith("sys_")) throw new Error(`${where}: invalid name`);
-  if (!spec.anyOf?.length) throw new Error(`${where}: anyOf needs at least one capability`);
-  if (!(spec.schema instanceof z.ZodObject)) throw new Error(`${where}: schema must be a z.object`);
-  const timeoutMs = Math.min(Math.max(spec.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS, 1_000), MAX_TOOL_TIMEOUT_MS);
-  const ownerDmOnly = Boolean(spec.ownerDmOnly) || spec.anyOf.includes("system");
-
-  return {
-    name: spec.name,
-    description: spec.description,
-    schema: spec.schema,
-    anyOf: [...spec.anyOf],
-    scopes: [...(spec.scopes ?? DEFAULT_SCOPES)],
-    ownerDmOnly,
-    visible: () => lifetime.active(),
-    phase: 3,
-    async execute(args: unknown, t: ToolContext) {
-      const controller = new AbortController();
-      const ctx: PluginToolContext = {
-        caller: { id: t.caller.id, name: t.caller.displayName, isOwner: t.caller.isOwner, capabilities: [...t.caller.caps] },
-        chat: { scopeKey: t.scope.key, type: t.scope.type, instanceId: t.scope.instanceId, chatId: t.scope.chatId, title: t.chatTitle },
-        isOwnerDm: t.isOwnerDm,
-        ...(t.job ? { job: { id: t.job.id, title: t.job.title } } : {}),
-        signal: AbortSignal.any([controller.signal, lifetime.signal]),
-        storage: storageFor(t.scope.key),
-        http: httpFor(t.caller.isOwner, spec.name),
-      };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          controller.abort(new Error("timeout"));
-          reject(new PluginToolError(`工具 ${spec.name} 超过 ${Math.round(timeoutMs / 1000)} 秒没有完成，已停止。`));
-        }, timeoutMs);
-      });
-      try {
-        return await lifetime.track(() => Promise.race([spec.execute(args as never, ctx), timeout]));
-      } finally {
-        clearTimeout(timer);
-      }
-    },
-  };
 }
 
 function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string, allow: () => void): PluginStorage {

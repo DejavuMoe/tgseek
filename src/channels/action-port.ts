@@ -1,4 +1,5 @@
 import type { Repos } from "../db/repo";
+import type { StoredAttachment } from "../db/repo/messages";
 import { htmlToPlain, sanitizeHtml, splitPlain } from "../format/html";
 import type { TableOptions } from "../format/table";
 import { compileMarkdown } from "../format/renderer";
@@ -15,7 +16,9 @@ import {
   type ChannelIdentity,
   type ChannelModeration,
   type ChannelPort,
+  type OutboundMedia,
   type OutboundMessage,
+  type OutboundPoll,
 } from "./types";
 
 export interface SendOptions {
@@ -44,6 +47,22 @@ export interface SendDraftOptions {
 export class ChannelUnsupportedError extends Error {
   override name = "ChannelUnsupportedError";
 }
+
+/** Outgoing media or a poll is malformed (empty file, too large, a quiz without an answer, …). */
+export class OutboundValidationError extends Error {
+  override name = "OutboundValidationError";
+}
+
+/** Optional outbound abilities a conversation's channel may have. */
+export type ChannelFeature = "sendDocument" | "sendMedia" | "react" | "sendPoll" | "stopPoll";
+
+/** Largest media upload the core hands to a channel (bytes); platforms may enforce less. */
+export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+export const POLL_LIMITS = Object.freeze({ questionChars: 300, optionChars: 100, minOptions: 2, maxOptions: 12, explanationChars: 200 });
+
+const MEDIA_LABELS: Record<OutboundMedia["kind"], string> = {
+  photo: "图片", audio: "音频", voice: "语音", video: "视频", animation: "动图", document: "文件", sticker: "贴纸",
+};
 
 /** How many message ids one `deleteMessages` round reports on. */
 export const DELETE_BATCH_SIZE = 100;
@@ -99,6 +118,18 @@ export class ActionPort {
 
   capabilities(scopeKey: string): ChannelCapabilities {
     return this.target(scopeKey).port.capabilities;
+  }
+
+  /** Whether the conversation's channel is connected and offers `feature` (sending media also counts documents). */
+  supports(scopeKey: string, feature: ChannelFeature): boolean {
+    let port: ChannelPort;
+    try {
+      port = this.target(scopeKey).port;
+    } catch {
+      return false;
+    }
+    if (feature === "sendMedia") return typeof port.sendMedia === "function" || typeof port.sendDocument === "function";
+    return typeof port[feature] === "function";
   }
 
   /** Moderation actions of the conversation's channel, with the platform chat id to pass to them. */
@@ -305,6 +336,94 @@ export class ActionPort {
     return id;
   }
 
+  /**
+   * Uploads one media message. The caption passes the privacy scrub; the bytes
+   * are sent as they are (size-capped). A channel without `sendMedia` can
+   * still take `document` media through `sendDocument`; anything else throws
+   * `ChannelUnsupportedError`.
+   */
+  async sendMedia(scopeKey: string, media: OutboundMedia, opts: SendOptions = {}): Promise<string> {
+    const { scope, port } = this.target(scopeKey);
+    if (!(media.bytes instanceof Uint8Array) || media.bytes.byteLength === 0) throw new OutboundValidationError("media has no content");
+    if (media.bytes.byteLength > MAX_MEDIA_BYTES) throw new OutboundValidationError(`media is larger than ${MAX_MEDIA_BYTES / 1024 / 1024} MiB`);
+    const filename = media.filename?.trim();
+    if (!filename) throw new OutboundValidationError("media needs a file name");
+    const caption = media.caption ? this.scrub(scopeKey, media.caption) : undefined;
+    const sendOpts = { replyTo: opts.replyTo, threadId: opts.threadId, silent: opts.silent, buttons: opts.buttons };
+    let id: string;
+    if (port.sendMedia) {
+      id = await port.sendMedia(scope.chatId, { ...media, filename, caption }, sendOpts);
+    } else if (media.kind === "document" && port.sendDocument) {
+      id = await port.sendDocument(scope.chatId, { name: filename, bytes: media.bytes }, caption, sendOpts);
+    } else {
+      throw new ChannelUnsupportedError(`channel ${port.platform} cannot send ${media.kind} media`);
+    }
+    if (opts.record !== false) {
+      const attachment: StoredAttachment = { kind: media.kind, name: filename, size: media.bytes.byteLength, ...(media.mime ? { mime: media.mime } : {}) };
+      this.recordOutgoing(port, scopeKey, id, `[${MEDIA_LABELS[media.kind] ?? "文件"} ${filename}]${caption ? ` ${caption}` : ""}`, opts.replyTo, "media", opts.threadId, [attachment]);
+    }
+    return id;
+  }
+
+  /** Sets (or with `null` / an empty string removes) the bot's reaction on a message. */
+  async react(scopeKey: string, messageId: string, emoji: string | null): Promise<void> {
+    const { scope, port } = this.target(scopeKey);
+    if (!port.react) throw new ChannelUnsupportedError(`channel ${port.platform} cannot react to messages`);
+    const value = emoji?.trim() ? emoji.trim() : null;
+    await port.react(scope.chatId, messageId, value);
+  }
+
+  /** Posts a poll; every text passes the privacy scrub. Returns the poll's message id. */
+  async sendPoll(scopeKey: string, poll: OutboundPoll, opts: SendOptions = {}): Promise<string> {
+    const { scope, port } = this.target(scopeKey);
+    if (!port.sendPoll) throw new ChannelUnsupportedError(`channel ${port.platform} cannot send polls`);
+    const clean = this.checkedPoll(scopeKey, poll);
+    const id = await port.sendPoll(scope.chatId, clean, { replyTo: opts.replyTo, threadId: opts.threadId, silent: opts.silent });
+    if (opts.record !== false) {
+      const label = clean.type === "quiz" ? "测验" : "投票";
+      const lines = [`[${label}] ${clean.question}`, ...clean.options.map((option, i) => `${i + 1}. ${option}`)];
+      this.recordOutgoing(port, scopeKey, id, lines.join("\n"), opts.replyTo, "media", opts.threadId, [{ kind: "poll" }]);
+    }
+    return id;
+  }
+
+  /** Closes a poll the bot posted. */
+  async stopPoll(scopeKey: string, messageId: string): Promise<void> {
+    const { scope, port } = this.target(scopeKey);
+    if (!port.stopPoll) throw new ChannelUnsupportedError(`channel ${port.platform} cannot close polls`);
+    await port.stopPoll(scope.chatId, messageId);
+  }
+
+  private checkedPoll(scopeKey: string, poll: OutboundPoll): OutboundPoll {
+    const question = this.scrub(scopeKey, String(poll.question ?? "").trim());
+    if (!question) throw new OutboundValidationError("a poll needs a question");
+    if (question.length > POLL_LIMITS.questionChars) throw new OutboundValidationError(`a poll question has at most ${POLL_LIMITS.questionChars} characters`);
+    const options = (Array.isArray(poll.options) ? poll.options : []).map((option) => this.scrub(scopeKey, String(option ?? "").trim()));
+    if (options.length < POLL_LIMITS.minOptions || options.length > POLL_LIMITS.maxOptions) {
+      throw new OutboundValidationError(`a poll needs ${POLL_LIMITS.minOptions}–${POLL_LIMITS.maxOptions} options`);
+    }
+    if (options.some((option) => !option || option.length > POLL_LIMITS.optionChars)) {
+      throw new OutboundValidationError(`poll options must be 1–${POLL_LIMITS.optionChars} characters`);
+    }
+    const type = poll.type ?? "regular";
+    const index = poll.correctOptionIndex;
+    if (type === "quiz" && (index === undefined || !Number.isInteger(index) || index < 0 || index >= options.length)) {
+      throw new OutboundValidationError("a quiz needs correctOptionIndex pointing at one of its options");
+    }
+    if (type === "quiz" && poll.allowsMultipleAnswers) throw new OutboundValidationError("a quiz cannot allow multiple answers");
+    const explanation = poll.explanation?.trim() ? this.scrub(scopeKey, poll.explanation.trim()).slice(0, POLL_LIMITS.explanationChars) : undefined;
+    return {
+      question,
+      options,
+      type,
+      ...(poll.isAnonymous !== undefined ? { isAnonymous: poll.isAnonymous } : {}),
+      ...(poll.allowsMultipleAnswers !== undefined ? { allowsMultipleAnswers: poll.allowsMultipleAnswers } : {}),
+      ...(type === "quiz" ? { correctOptionIndex: index } : {}),
+      ...(explanation && type === "quiz" ? { explanation } : {}),
+      ...(poll.openPeriodSec !== undefined ? { openPeriodSec: poll.openPeriodSec } : {}),
+    };
+  }
+
   /** Acknowledges a button press; best effort. */
   async answerAction(instanceId: string, actionId: string, text?: string, alert = false): Promise<void> {
     try {
@@ -348,6 +467,7 @@ export class ActionPort {
     kind: "text" | "media" = "text",
     /** Thread the message was sent into (stored so thread histories stay separate). */
     threadId?: string,
+    attachments?: StoredAttachment[],
   ): void {
     try {
       const me = port.identity;
@@ -360,6 +480,7 @@ export class ActionPort {
         replyToId: replyTo ?? null,
         kind,
         content,
+        ...(attachments ? { attachments } : {}),
         createdAt: Date.now(),
       });
     } catch (err) {
