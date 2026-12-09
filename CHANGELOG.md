@@ -6,14 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.3] - 2026-12-09
+
 ### Added
 
 - **Feature plugin inbound webhooks, Goal emission, and proactive notifications (`@tgseek/sdk`).** Feature plugins can now declare `"webhook"` and/or `"notify"` in `permissions.automation` (raising minimum risk to `standard`), mount an unauthenticated ingress handler at `/webhooks/plugin/<pluginId>[/<sub-path>]` via `api.webhook(handler)` (1 MiB body limit; the plugin authenticates requests itself), wake persistent goals via `api.goals.emitWebhook(tag, context)` (`GoalEngine.onWebhook`), and push scrubbed rich-Markdown notifications via `api.notify.sendMarkdown(scopeKey, markdown)`.
+- **Official `webhook-ingress` plugin (`v1.0.0`, `DejavuMoe/tgseek-plugins`).** Generic authenticated HTTP webhook receiver (`bearer` or `hmac-sha256`) supporting payload deduplication, smart formatting (Uptime Kuma, Alertmanager/Grafana, Changedetection, generic JSON/form/text), direct chat Markdown notifications, persistent goal wakeups, and owner-only management tools (`webhook_create`, `webhook_list`, `webhook_delete`, `webhook_recent`).
 
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.2
++TGSEEK_VERSION=v0.5.3
+```
 
 ## [v0.5.2] - 2026-12-09
 
