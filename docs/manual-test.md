@@ -168,6 +168,20 @@ Run this checklist on a VPS after deploying `v0.4.x`. Quoted phrases (*"…"*) a
 
 ---
 
+## 12a. Sandbox, files & media ⚠️
+
+| # | Action | Expected result |
+| --- | --- | --- |
+| 12a.1 | **System → General → Assistant sandbox**: pick **Owner private chats only**, save | Saved at once; in an owner private chat the assistant can run `sandbox_exec`; in a group it cannot. |
+| 12a.2 | Pick **Owner anywhere**, save; ask the assistant in a group to run `echo hi` | It answers with the output. Pick **Off** and the tools disappear immediately. |
+| 12a.3 | **Agent → Permissions**: tick **Code** for a member, ask them to run a command | Works in their own workspace; they cannot read the owner's files or another member's; the network is blocked unless the member network switch is on. |
+| 12a.4 | Send the bot a `.csv` file with a question (private chat, sandbox on) | The assistant reads the content and can run a script on `.inbox/<name>`; with the sandbox off it still reads text files and says a PDF cannot be read. |
+| 12a.5 | Send a GIF to a vision model | The model describes it. |
+| 12a.6 | Ask the assistant to plot a chart and send it | A native photo (or a document on a channel without native media) arrives with the caption. |
+| 12a.7 | Mount a directory at `/workspace` (`compose.yaml`), turn on **Mount the external workspace** | Only owners reach it as `@workspace/…`; members never do. |
+
+---
+
 ## 13. Logs, operations & recovery
 
 | # | Action | Expected result |

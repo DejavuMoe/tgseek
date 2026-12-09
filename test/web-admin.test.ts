@@ -731,6 +731,32 @@ describe("web admin management API", () => {
     expect(resets).toHaveLength(1);
   });
 
+  test("sandbox v2 settings: presets, quotas and the workspace mount validate through /api/settings", async () => {
+    const { deps, repos } = fixture();
+    const runtimeSettings = deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const patch = {
+      sandboxMode: "owner_anywhere", sandboxTimeoutSec: 600, sandboxMountEnabled: true,
+      sandboxCodeTimeoutSec: 45, sandboxCodeMaxOutputBytes: 16384, sandboxCodeAllowNetwork: true,
+    };
+    const saved = await browser.call("settings", "PUT", patch);
+    expect(saved.status).toBe(200);
+    expect(((await saved.json()) as { settings: unknown }).settings).toMatchObject({ ...patch, sandboxEnabled: true });
+    expect(runtimeSettings.values).toMatchObject(patch);
+    expect(new RuntimeSettings(repos.settings).values).toMatchObject(patch);
+    expect(((await (await browser.call("settings")).json()) as { settings: unknown }).settings).toMatchObject({ ...patch, sandboxEnabled: true });
+    // Switching the preset off keeps the quotas and reports the compatibility flag.
+    expect(((await (await browser.call("settings", "PUT", { sandboxMode: "off" })).json()) as { settings: unknown }).settings).toMatchObject({ sandboxMode: "off", sandboxEnabled: false, sandboxCodeTimeoutSec: 45 });
+    for (const bad of [
+      { sandboxMode: "everywhere" }, { sandboxTimeoutSec: 601 }, { sandboxCodeTimeoutSec: 61 }, { sandboxCodeTimeoutSec: 0 },
+      { sandboxCodeMaxOutputBytes: 65537 }, { sandboxCodeAllowNetwork: "yes" }, { sandboxMountEnabled: 1 },
+    ]) {
+      expect((await browser.call("settings", "PUT", bad)).status).toBe(400);
+    }
+    expect(runtimeSettings.values).toMatchObject({ sandboxMode: "off", sandboxTimeoutSec: 600 });
+  });
+
   test("channels, owner identities and pairing codes", async () => {
     const { deps, repos } = fixture();
     const pairing = deps.pairing = new OwnerPairing(repos.pairingCodes, repos.owners);

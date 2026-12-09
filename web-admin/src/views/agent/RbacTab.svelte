@@ -24,7 +24,7 @@
   let chats = $state<Chat[]>([]);
   let rules = $state<AclRule[]>([]);
   let channels = $state<ChannelInstance[]>([]);
-  let grantable = $state<string[]>(["chat", "mod", "task", "acl"]);
+  let grantable = $state<string[]>(["chat", "mod", "task", "acl", "code"]);
   let scopeKey = $state("global");
   let error = $state("");
   let busy = $state(false);

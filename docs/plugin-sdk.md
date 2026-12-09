@@ -211,7 +211,7 @@ The manifest adds `kind` (`plugin`; `template` and `skill` are reserved for late
 | --- | --- |
 | `name` | `^[a-z][a-z0-9_]{2,47}$`; must not start with `sys_`; unique across the core and all plugins; listed in `permissions.tools`. |
 | `description`, `schema` | What the model sees. `schema` is a zod object; unknown keys are stripped. |
-| `anyOf` | **Required**, non-empty: the caller needs at least one of these capabilities (`chat`, `mod`, `acl`, `task`, `system`). Tools requiring `system` are always owner-DM-only. |
+| `anyOf` | **Required**, non-empty: the caller needs at least one of these capabilities (`chat`, `mod`, `acl`, `task`, `code`, `system`). Tools requiring `system` are always owner-DM-only. |
 | `scopes` | Default `["chat", "dm"]`. Also `channel`, `global`. |
 | `ownerDmOnly` | Offer the tool only in an owner's own direct chat. |
 | `timeoutMs` | Default 30 000, at most 120 000. On timeout the tool's `signal` aborts and the model gets an error. |
@@ -310,7 +310,41 @@ export default definePlugin({
 | `verification.isPending(scopeKey, userId)` | Whether a member still has to answer join verification in a chat of this instance. |
 | `reportStatus(status)` | Saves a small status object shown in the console. |
 
-The returned adapter has `start(sink)`, `stop()`, a required `port` (`identity`, `send`, `edit`, and optionally `deleteMessage`, `sendDocument`, `sendTyping`, `messageLink`, `directory`) and optional `streamPort`, `interactionPort` and `modPort`. The host adds the instance id and the driver's capabilities and turns it into a core channel.
+The returned adapter has `start(sink)`, `stop()`, a required `port` (`identity`, `send`, `edit`, and optionally `deleteMessage`, `sendDocument`, `sendTyping`, `messageLink`, `directory`, `sendMedia`, `react`, `sendPoll`, `stopPoll`) and optional `streamPort`, `interactionPort`, `modPort` and `tools`. The host adds the instance id and the driver's capabilities and turns it into a core channel.
+
+**Media, reactions and polls (SDK v2.1).** All four are optional members of `port`; implement what the platform can do natively.
+
+| Member | Description |
+| --- | --- |
+| `sendMedia(chatId, media, opts?)` | Uploads one `OutboundMedia`: `kind` (`photo`, `audio`, `voice`, `video`, `animation`, `document`, `sticker`), `bytes`, `filename`, optional `mime`, `caption`, `durationSec`, `width`, `height`. Map `kind` to the closest native message type and send what the platform cannot show natively as a plain document. Returns the message id. The core has already scrubbed `caption` and capped the size (50 MiB). Without `sendMedia`, `document` media still goes through `sendDocument`; other kinds fail with `ChannelUnsupportedError`. |
+| `react(chatId, messageId, emoji)` | Sets the bot's reaction on a message; `null` removes it. |
+| `sendPoll(chatId, poll, opts?)` | Posts an `OutboundPoll` (`question`, `options`, `isAnonymous`, `allowsMultipleAnswers`, `type` `regular` or `quiz`, `correctOptionIndex`, `explanation`, `openPeriodSec`) and returns its message id. |
+| `stopPoll(chatId, messageId)` | Closes a poll the bot posted. |
+
+The core exposes them to the model as `chat_react`, `chat_send_poll` and (for sandbox files) `sandbox_send_file` where the channel supports them.
+
+**Inbound attachments.** Besides `images`, a normalized `InboundMessage` (and its `replyTo`) may carry `attachments: InboundAttachment[]` for voice notes, audio, video, animations, documents and stickers. An `InboundAttachment` has `kind`, optional `mime`, `filename`, `size` and `durationSec`, and a lazy `load(signal?)` that downloads the bytes into memory; enforce your own size cap in `load` and report `size` when the platform does. The core never writes the bytes to disk by itself: documents are read for a turn (text excerpts, and a copy in the caller's sandbox workspace `.inbox/` when the caller may use the sandbox), and only the metadata is stored in history.
+
+**Channel tools.** `adapter.tools` is a list of `defineChannelTool(spec)` tools (same fields as `defineTool`, §5.3) that close over this instance's authenticated platform client, for example `tg_manage_topic` or `discord_manage_thread`. The host registers them when the instance starts and removes them when it stops. Names must be listed in `permissions.tools`. A channel tool is offered only in conversations of its own instance (`ctx.chat.instanceId`); several instances of one driver may declare the same name and each call is routed to the instance of the conversation. Standard RBAC applies: `anyOf`, `scopes`, `ownerDmOnly`, timeout and output redaction.
+
+```ts
+import { defineChannelTool, z } from "@tgseek/sdk";
+
+// inside createInstance(instance), next to `port`:
+tools: [
+  defineChannelTool({
+    name: "echo_pin_topic",
+    description: "Pin a topic in the current Echo chat.",
+    schema: z.object({ topicId: z.string() }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      await callEchoApi(token, ctx.chat.chatId, args.topicId); // your authenticated client
+      return { pinned: true };
+    },
+  }),
+],
+```
 
 **Webhooks and WebSockets.** `handleWebhook(req)` answers `POST`, `PUT` and `GET /webhooks/channel/<instanceId>[/<sub-path>]` (bodies up to 1 MiB); `handleWebSocketUpgrade(req)` answers the upgrade of `GET /ws/channel/<instanceId>` by returning socket handlers, or `null` to refuse. These routes have **no admin session**: the driver must authenticate every request itself (signature, secret token).
 
