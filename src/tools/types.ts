@@ -7,6 +7,7 @@ import type { Repos } from "../db/repo";
 import type { DigestService } from "../features/digest";
 import type { ProfileInspector } from "../features/profile-inspect";
 import type { VerificationService } from "../features/verify";
+import type { GoalEngine } from "../goals/engine";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
 import type { LlmImagePart } from "../llm/types";
@@ -52,6 +53,8 @@ export interface ToolServices {
   kb?: KnowledgeBase;
   memoryEmbedder?: MemoryEmbedder;
   background?: BackgroundTaskManager;
+  /** Persistent goals and follow-ups (`goal_manage`, `schedule_followup`); absent disables both tools. */
+  goals?: GoalEngine;
   multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage">;
   timeZone: string;
 }
@@ -80,6 +83,8 @@ export interface ToolContext {
   /** Set when a scheduled job (not a live message) is running the tools. */
   job?: { id: string; title: string };
   backgroundTaskId?: string;
+  /** Set while a persistent goal wakeup is running the tools (trusted: set by `GoalEngine`). */
+  goalId?: string;
   /** Facts about the live trigger message, taken from the channel event (never from model output). */
   turn?: {
     /** Author of the message the trigger replies to, when it is a user. */

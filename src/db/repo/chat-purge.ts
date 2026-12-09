@@ -32,6 +32,7 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       db.query("DELETE FROM pending_verifications WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM action_tokens WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM plugin_kv WHERE scope_key = ?").run(scopeKey);
+      db.query("DELETE FROM goals WHERE scope_key = ?").run(scopeKey);
       db.query("UPDATE known_users SET last_seen_scope = NULL WHERE last_seen_scope = ?").run(scopeKey);
       deleted.chatRemoved = db.query("DELETE FROM chat_configs WHERE scope_key = ?").run(scopeKey).changes > 0;
     }
