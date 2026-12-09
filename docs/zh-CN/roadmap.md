@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.5.2`**，数据库结构 `v5`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`01bddca`）已上线 7 个 `v2.0.0` 官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
+> **当前基线**：`master` 已发布 **`v0.5.3`**，数据库结构 `v5`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`3e36d90`）已上线 7 个 `v2.0.0` 官方通道插件、7 个工具/任务插件（含 `webhook-ingress` v1.0.0）与 4 个精选 `SKILL.md` 技能包。
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（58 文件 794 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（263 通过 / 0 失败）与 `build-plugins.ts --check`。
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（59 文件 797 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（271 通过 / 0 失败）与 `build-plugins.ts --check`。
 
 ---
 
@@ -65,15 +65,16 @@
 
 ---
 
-## 2. 远期待办（Backlog）
+## 2. 下一步计划与远期待办（Next & Backlog）
 
+- [ ] **可配置的前台 / 后台工具调用轮次限制** — 提高前台默认轮次（高于当前 5 轮），提供推荐档位与自定义上限，支持在 **系统与安全 → 通用** 后台页面及所有者对话工具中动态调整前台对话与后台子代理（`spawn_background_task`）的轮次限制，并强化引导让多步调研更主动切入后台任务。
 - [ ] **更多官方通道插件** — 在 `DejavuMoe/tgseek-plugins` 补充钉钉（DingTalk）、Matrix、LINE。
 - [ ] **插件市场独立 `template` 包** — 独立任务模板包（清单 `kind` 已在 `schemaVersion: 2` 预留）。
 - [ ] **基于 MCP 的远程插件** — 仅作远期路线图储备，有需求时再实施。
 
 ---
 
-## 3. 已完成里程碑（v0.4.0 – v0.4.5）
+## 3. 已完成里程碑（v0.4.0 – v0.5.3）
 
 详细架构见 [spec.md](spec.md) 与 [plugin-sdk.md](plugin-sdk.md)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -88,6 +89,7 @@
 | **`v0.5.0`** | SDK v2.1（`sendMedia`/`react`/`sendPoll`/`stopPoll`、`InboundAttachment`、`ChannelAdapter.tools`/`defineChannelTool` 多实例原生工具路由、核心 `chat_react`/`chat_send_poll`）；全部 7 个官方通道插件升级 `v2.0.0`（含 `channel-telegram` v2.0 全量 Bot API 9.3–10.5 与 10 个 `tg_*` 原生工具）；Sandbox v2（分级自由度、`code` 权限隔离工作区与 Linux Landlock ABI 1–6 启动器、缓存路径修复、`sandbox_edit_file`、`sandbox_send_file` 富媒体回传、可选 `/workspace` 挂载）；入站 GIF/文档摘录与 `.inbox/` 暂存；新版 `FORMAT_RULES` 与管理后台 `code` 权限列及沙盒配置面板。 |
 | **`v0.5.1`** | 持久记忆 v4（数据库 `v2` FTS5 三元组索引 + `memory_embeddings` RRF 混合召回、`<DATA_DIR>/memory/` Markdown 知识库与 `kb_list`/`kb_read`/`kb_write`/`kb_search` 工具及后台双视图）；可自迭代 `SKILL.md`（数据库 `v3` `skill_revisions` + `skill_drafts`、仅主人可用的 `skill_create`/`skill_update`、`learningMode` `auto`/`confirm` 双模式审批按钮与版本回滚 UI）；两阶段自我学习（数据库 `v4` `agent_traces`、对话后异步 `AutoExtractService`、每日深度 `ReflectionService` 写 `global/LESSONS.md` 并提交技能提案、`POST /api/agent/reflect`、`GET /api/agent/traces`）。 |
 | **`v0.5.2`** | 核心可选多模态模型槽位（`stt`/`tts`/`image`/`embedding` 复用现有供应商与 `ProxyRouter`、入站语音自动转写、`media_generate_image`/`media_generate_speech` 工具、记忆 v4 向量索引与召回、模型分工配置 UI）；持久目标引擎（数据库 `v5` `goals`/`goal_runs`、30 秒主动心跳、`goal_manage`/`schedule_followup` 工具、关键词/入群/Webhook 事件触发、自动化 → 长期目标面板）；混合式异步后台子代理（`BackgroundTaskManager`、`spawn_background_task`/`manage_background_task`、自动化 → 后台任务实时监控）；真实进程 `test/e2e-v050.test.ts` 端到端验收测试。 |
+| **`v0.5.3`** | 功能插件入站 Webhook（`/webhooks/plugin/<pluginId>[/<sub-path>]`）、`api.goals.emitWebhook(tag, context)`（对接 `GoalEngine.onWebhook`）与 `api.notify.sendMarkdown(scopeKey, markdown)`（受 `permissions.automation` `webhook`/`notify` 权限管控，最低风险 `standard`）；官方 **`webhook-ingress`** 插件（`v1.0.0`，Bearer / HMAC-SHA256 鉴权、去重、Uptime Kuma / Alertmanager / Changedetection / 通用 JSON 智能格式化、直推群通知 + 唤醒目标、所有者专属 `webhook_*` 管理工具）。 |
 
 > **v0.4 之前历史（`v0.1.0` – `v0.3.3`）**：早期单 Telegram 平台架构，与 v0.4.x 的数据库及 `.env` 不兼容（无迁移路径），历史记录见 [CHANGELOG.md](CHANGELOG.md)。
 
