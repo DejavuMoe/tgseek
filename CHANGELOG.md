@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.7] - 2026-12-09
+
 ### Fixed
 
 - Web Admin table cells reserve enough room for unwrapped text, including the model slot descriptions. Wide tables scroll inside their cards on narrow screens.
@@ -19,7 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.6
++TGSEEK_VERSION=v0.5.7
+```
 
 ## [v0.5.6] - 2026-12-09
 
