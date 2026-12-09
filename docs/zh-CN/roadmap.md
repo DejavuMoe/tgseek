@@ -2,9 +2,9 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.4.5`**，数据库结构 `v1`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`）已上线 7 个官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
+> **当前基线**：`master` 已发布 **`v0.5.0`**，数据库结构 `v1`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`01bddca`）已上线 7 个 `v2.0.0` 官方通道插件、6 个工具/任务插件与 4 个精选 `SKILL.md` 技能包。
 >
-> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（49 文件 681 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（196 通过 / 0 失败）与 `build-plugins.ts --check`。
+> **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（51 文件 733 项测试）· `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（263 通过 / 0 失败）与 `build-plugins.ts --check`。
 
 ---
 
@@ -85,6 +85,7 @@
 | **`v0.4.3`** | `ChannelDirectory.getUserProfile`（`channel-telegram` v1.1.0 头像与简介拉取）、`mod_inspect_user` 群管视觉审查工具与按群可选的入群头像/简介视觉反广告（`profileCheckEnabled`）；平台无关的通用 `awaiting_qr` 二维码绑定 UI（内联 SVG + 2.5s 自动轮询）；官方 **个人微信 ClawBot** 通道插件（`channel-weixin`，腾讯官方 iLink Bot API）。 |
 | **`v0.4.4`** | 管理后台直接配置备用模型（`PUT /api/llm/fallback`、`FallbackDrawer.svelte`）；「通用」标签页置顶；分区标题、双列卡片与权限矩阵对齐修复；静态资源内容哈希（`?v=<hash>`）与 `Cache-Control: no-cache` 防旧缓存及技能安装兜底。 |
 | **`v0.4.5`** | 跨平台消息置顶/取消置顶能力（`ChannelModeration.pin`/`unpin`/`unpinAll`、`ctx.turn.replyToMessageId`、`mod_pin_message` 群管工具）与 `channel-telegram` v1.2.0 `unpinAllChatMessages` 支持。 |
+| **`v0.5.0`** | SDK v2.1（`sendMedia`/`react`/`sendPoll`/`stopPoll`、`InboundAttachment`、`ChannelAdapter.tools`/`defineChannelTool` 多实例原生工具路由、核心 `chat_react`/`chat_send_poll`）；全部 7 个官方通道插件升级 `v2.0.0`（含 `channel-telegram` v2.0 全量 Bot API 9.3–10.5 与 10 个 `tg_*` 原生工具）；Sandbox v2（分级自由度、`code` 权限隔离工作区与 Linux Landlock ABI 1–6 启动器、缓存路径修复、`sandbox_edit_file`、`sandbox_send_file` 富媒体回传、可选 `/workspace` 挂载）；入站 GIF/文档摘录与 `.inbox/` 暂存；新版 `FORMAT_RULES` 与管理后台 `code` 权限列及沙盒配置面板。 |
 
 > **v0.4 之前历史（`v0.1.0` – `v0.3.3`）**：早期单 Telegram 平台架构，与 v0.4.x 的数据库及 `.env` 不兼容（无迁移路径），历史记录见 [CHANGELOG.md](CHANGELOG.md)。
 
