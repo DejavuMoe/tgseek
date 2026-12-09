@@ -90,13 +90,13 @@
     {/if}
     <div class="card table-scroll">
       <table class="table">
-        <thead><tr><th>{t("vault.col.secret")}</th><th>{t("vault.col.consumers")}</th><th>{t("vault.col.updated")}</th><th class="right">{t("vault.col.actions")}</th></tr></thead>
+        <thead><tr><th>{t("vault.col.secret")}</th><th>{t("vault.col.consumers")}</th><th class="cell-nowrap">{t("vault.col.updated")}</th><th class="cell-actions">{t("vault.col.actions")}</th></tr></thead>
         <tbody>
           {#each secrets as secret (secret.name)}
             <tr>
-              <td>
+              <td class="cell-primary">
                 <div class="cell">
-                  <span class="cell-title"><Icon name="lock" size={14} /><span class="mono">{secret.name}</span></span>
+                  <span class="cell-title"><Icon name="lock" size={14} /><span class="mono break-anywhere">{secret.name}</span></span>
                   <span class="cell-sub">
                     <span title={secret.kind}>{secretKindLabel(secret.kind)}</span>
                     {#if secret.headerHint}<span class="mono" title={t("vault.headerHint")}>{secret.headerHint}</span>{/if}
@@ -117,8 +117,8 @@
                   {/each}
                 </span>
               </td>
-              <td class="tnum fg-2 nowrap">{datetime(secret.updatedAt)}</td>
-              <td>
+              <td class="tnum fg-2 cell-nowrap">{datetime(secret.updatedAt)}</td>
+              <td class="cell-actions">
                 <div class="row-actions">
                   <button class="btn ghost" type="button" disabled={!configured} onclick={() => (editing = { secret })}>{t("common.edit")}</button>
                   <button class="btn ghost danger" type="button" disabled={!configured} onclick={() => removeSecret(secret)}>{t("common.delete")}</button>

@@ -124,7 +124,7 @@
       {/snippet}
       <div class="card">
         <div class="card-band">
-          <span>{t("chan.group.plugin", { plugin: group.driver.pluginId })}</span>
+          <span class="break-anywhere">{t("chan.group.plugin", { plugin: group.driver.pluginId })}</span>
           <span class="chips">{#each caps(group.driver) as cap}<Badge outline>{cap}</Badge>{/each}</span>
         </div>
         {#if group.items.length === 0}
@@ -154,15 +154,15 @@
     <div class="list-body">
       <span class="cell-title">
         <span class="dot {CHANNEL_TONE[channel.state]} {channel.state === 'running' ? 'live' : ''}"></span>
-        {channel.name}
+        <span class="break-anywhere">{channel.name}</span>
         <Badge tone={CHANNEL_TONE[channel.state] === "off" ? "neutral" : CHANNEL_TONE[channel.state]}>{channelStateLabel(channel.state)}</Badge>
       </span>
       <span class="list-meta">
-        <span class="mono">{channel.id}</span>
+        <span class="mono break-anywhere">{channel.id}</span>
         <span>{t("chan.row.proxy", { mode: proxyModeLabel(channel.proxyMode) })}</span>
         <span>{channel.health?.lastInboundAt ? t("chan.row.lastMsg", { when: relative(channel.health.lastInboundAt, now) }) : t("chan.row.noMsg")}</span>
       </span>
-      {#if channel.health?.lastError}<span class="cell-error">{channel.health.lastError}</span>{/if}
+      {#if channel.health?.lastError}<span class="cell-error clamp-3" title={channel.health.lastError}>{channel.health.lastError}</span>{/if}
       <QrPanel {channel} />
     </div>
     <div class="row-actions">

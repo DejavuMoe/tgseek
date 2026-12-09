@@ -55,7 +55,7 @@
     {#if item.kind === "skill"}
       <dl class="kv plain">
         <dt>{t("install.skillName")}</dt><dd>{item.name}</dd>
-        <dt>{t("install.skillSha")}</dt><dd><span class="mono truncate" title={item.skillSha256}>{item.skillSha256}</span></dd>
+        <dt>{t("install.skillSha")}</dt><dd><span class="mono break-anywhere">{item.skillSha256}</span></dd>
       </dl>
       <p class="fg-3">{t("install.skillNote")}</p>
     {:else if preview}

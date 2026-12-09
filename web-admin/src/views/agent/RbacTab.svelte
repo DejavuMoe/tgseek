@@ -149,14 +149,14 @@
             <tr>
               <td>
                 <span class="cell-title">{who(row.subject)}</span>
-                {#if row.subject.kind === "user"}<span class="cell-sub mono">{row.subject.instanceId ? row.subject.instanceId + ":" : ""}{row.subject.userId}</span>{/if}
+                {#if row.subject.kind === "user"}<span class="cell-sub mono break-anywhere">{row.subject.instanceId ? row.subject.instanceId + ":" : ""}{row.subject.userId}</span>{/if}
               </td>
               {#each grantable as cap (cap)}
                 <td class="center">
                   <Checkbox checked={row.caps.includes(cap)} disabled={busy} hideLabel label={capLabel(cap) + " · " + who(row.subject)} title={capLabel(cap) + " · " + who(row.subject)} onchange={(on) => toggle(row, cap, on)} />
                 </td>
               {/each}
-              <td class="right">{#if row.caps.length}<button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
+              <td class="cell-actions">{#if row.caps.length}<button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
             </tr>
           {/each}
         </tbody>
@@ -189,15 +189,15 @@
     {:else}
       <div class="table-scroll">
         <table class="table">
-          <thead><tr><th>{t("ver.col.chat")}</th><th>{t("ver.col.enabled")}</th><th>{t("ver.col.timeout")}</th><th>{t("ver.col.profile")}</th><th></th></tr></thead>
+          <thead><tr><th>{t("ver.col.chat")}</th><th class="cell-nowrap">{t("ver.col.enabled")}</th><th class="cell-nowrap">{t("ver.col.timeout")}</th><th class="cell-nowrap">{t("ver.col.profile")}</th><th class="cell-actions"></th></tr></thead>
           <tbody>
             {#each groups as chat (chat.scopeKey)}
               <tr>
-                <td><span class="cell-title">{chat.title || chat.chatId}{#if !chat.isMember}<Badge tone="warn">{t("mem.left")}</Badge>{/if}</span><span class="cell-sub mono">{chat.scopeKey}</span></td>
+                <td class="cell-primary"><span class="cell-title"><span class="break-anywhere">{chat.title || chat.chatId}</span>{#if !chat.isMember}<Badge tone="warn">{t("mem.left")}</Badge>{/if}</span><span class="cell-sub mono break-anywhere">{chat.scopeKey}</span></td>
                 <td><Switch checked={chat.verifyEnabled !== false} label={t("ver.enabledLabel", { name: chat.title || chat.chatId })} onchange={(on) => saveVerify(chat, { enabled: on })} /></td>
                 <td><input class="input sm tnum timeout" type="number" min="10" max="3600" step="1" aria-label={t("ver.col.timeout")} value={drafts[chat.scopeKey] ?? chat.verifyTimeoutSec ?? 120} oninput={(event) => (drafts[chat.scopeKey] = Number(event.currentTarget.value))} /></td>
                 <td><Switch checked={chat.profileCheckEnabled === true} label={t("ver.profileLabel", { name: chat.title || chat.chatId })} onchange={(on) => saveVerify(chat, { profileCheckEnabled: on })} /></td>
-                <td class="right">{#if drafts[chat.scopeKey] !== undefined && drafts[chat.scopeKey] !== chat.verifyTimeoutSec}<button class="btn primary sm" type="button" onclick={() => saveVerify(chat, { timeoutSec: drafts[chat.scopeKey] })}>{t("ver.save")}</button>{/if}</td>
+                <td class="cell-actions">{#if drafts[chat.scopeKey] !== undefined && drafts[chat.scopeKey] !== chat.verifyTimeoutSec}<button class="btn primary sm" type="button" onclick={() => saveVerify(chat, { timeoutSec: drafts[chat.scopeKey] })}>{t("ver.save")}</button>{/if}</td>
               </tr>
             {/each}
           </tbody>

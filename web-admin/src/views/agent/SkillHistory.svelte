@@ -64,7 +64,7 @@
             <Badge tone={revision.source === "agent" || revision.source === "reflection" ? "accent" : revision.source === "rollback" ? "warn" : "neutral"}>{sourceLabel(revision.source)}</Badge>
             {#if index === 0}<Badge tone="ok">{t("skills.history.current")}</Badge>{/if}
           </span>
-          {#if revision.note}<span class="list-text fg-2">{revision.note}</span>{/if}
+          {#if revision.note}<span class="list-text fg-2 break-anywhere">{revision.note}</span>{/if}
           <span class="list-meta">
             <span class="tnum">{datetime(revision.createdAt)}</span>
             <span>{t("skills.scopes")}: {revision.scopes.map(skillScopeLabel).join(", ")}</span>

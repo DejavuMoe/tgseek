@@ -66,7 +66,7 @@
   {#each summaries as s (s.threadId)}
     <div class="card summary">
       <div class="card-band">
-        <span class="row">
+        <span class="row wrap">
           <span class="card-title">{s.threadId ? t("sum.thread", { id: s.threadId }) : t("sum.main")}</span>
           <Badge>{t("sum.msgs", { n: s.msgCount })}</Badge>
           <span class="tnum">{t("sum.updated", { when: datetime(s.updatedAt) })}</span>
