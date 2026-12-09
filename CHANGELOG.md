@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.2] - 2026-12-09
+
 ### Added
 
 - **Optional multimodal model slots (5.2-A).** Four new optional slots, `stt`, `tts`, `image` and `embedding`, reuse the existing provider credentials, extra headers and proxy routing (OpenAI-compatible `/audio/transcriptions`, `/audio/speech`, `/images/generations`, `/embeddings`; Gemini `generateContent`, Imagen `predict` and `embedContent`). They are optional: nothing changes while a slot is unassigned.
@@ -25,7 +27,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.1
++TGSEEK_VERSION=v0.5.2
+```
 
 The new features are configured in the Web Admin Console (**Models** for the multimodal slots, **Automation** for goals and background tasks).
 

@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.5.1` released on `master`; `[Unreleased]` carries the complete `v0.5.2` scope (5.2-A multimodal slots, 5.2-B goals, 5.2-C background tasks, 5.2-D console + end-to-end test), schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `01bddca`).
+> **Current baseline**: `v0.5.2` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), six feature/playbook plugins, and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `01bddca`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (768 tests across 54 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (263 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (794 tests across 58 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (263 pass / 0 fail) & `build-plugins.ts --check`.
 
 ---
 
@@ -87,6 +87,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.4.5`** | Cross-platform message pinning (`ChannelModeration.pin`/`unpin`/`unpinAll`, `ctx.turn.replyToMessageId`, `mod_pin_message` group moderation tool) and `channel-telegram` v1.2.0 `unpinAllChatMessages` support. |
 | **`v0.5.0`** | SDK v2.1 (`sendMedia`, `react`, `sendPoll`/`stopPoll`, `InboundAttachment`, `ChannelAdapter.tools` / `defineChannelTool` with multi-instance routing, core `chat_react` & `chat_send_poll`); all 7 official channel plugins upgraded to `v2.0.0` (including `channel-telegram` v2.0 Bot API 9.3–10.5 & 10 `tg_*` native tools); Sandbox v2 (`off`/`owner_dm`/`owner_anywhere`, `code` capability & isolated per-member workspaces with Linux Landlock ABI 1–6 launcher, cache env fixes, `sandbox_edit_file`, media artifact delivery via `sandbox_send_file`, optional `/workspace` mount); inbound GIFs & document excerpts / `.inbox/` staging; upgraded `FORMAT_RULES` and Web Admin Console (`code` RBAC column & Sandbox v2 panel). |
 | **`v0.5.1`** | Persistent Memory v4 (schema `v2` SQLite FTS5 trigram + `memory_embeddings` RRF hybrid recall, `<DATA_DIR>/memory/` Markdown KB with `kb_list`/`kb_read`/`kb_write`/`kb_search` & Web Admin dual view); self-authoring `SKILL.md` (schema `v3` `skill_revisions` + `skill_drafts`, owner-only `skill_create`/`skill_update`, `learningMode` `auto`/`confirm` dual approval with interactive buttons & rollback UI); two-stage self-learning (schema `v4` `agent_traces`, post-turn `AutoExtractService`, daily deep `ReflectionService` writing `global/LESSONS.md` & proposing skills, `POST /api/agent/reflect`, `GET /api/agent/traces`). |
+| **`v0.5.2`** | Core optional multimodal model slots (`stt`, `tts`, `image`, `embedding` reusing configured providers & `ProxyRouter`, inbound voice auto-transcription, `media_generate_image` & `media_generate_speech` tools, Memory v4 embedding indexing & recall, Models UI); Persistent Goals engine (schema `v5` `goals` & `goal_runs`, 30s heartbeat, `goal_manage` & `schedule_followup` tools, keyword/member-join/webhookTag event triggers, Automation → Goals UI); Hybrid async background sub-agents (`BackgroundTaskManager`, `spawn_background_task` / `manage_background_task`, Automation → Background Tasks live monitor); real-process `test/e2e-v050.test.ts` acceptance test. |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
