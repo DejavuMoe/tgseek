@@ -41,6 +41,7 @@ const CAPABILITY_LABELS: Record<Capability, string> = {
   mod: "mod(群管)",
   acl: "acl(授权管理)",
   task: "task(自动任务)",
+  code: "code(代码沙盒)",
   system: "system(系统管理)",
 };
 
