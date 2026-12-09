@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.5.3` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `3e36d90`).
+> **Current baseline**: `v0.5.4` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `3e36d90`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (797 tests across 59 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (802 tests across 60 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
 
 ---
 
@@ -65,21 +65,21 @@ Gives tgseek long-horizon initiative, non-blocking deep work, and full audio/ima
 
 ---
 
-### Milestone `v0.5.4` (Next) — Runtime Self-Awareness, Memory Alignment & Configurable Budgets
+### Milestone `v0.5.4` — Runtime Self-Awareness, Memory Alignment & Configurable Budgets
 
 Eliminates state/memory drift between the core runtime and the model's self-perception so the agent always knows its exact live capabilities, never gets misled by stale memories or ambiguous tool descriptions, and has enough tool-calling headroom for proactive multi-step work.
 
-- [ ] **Unified Live Runtime Snapshot (`buildRuntimeSnapshot`)**
+- [x] **Unified Live Runtime Snapshot (`buildRuntimeSnapshot`)**
   - Compute one authoritative, code-generated runtime snapshot per turn and inject it consistently across **foreground chat (DM & groups)**, **background sub-agents (`BackgroundTaskManager`)**, and **persistent goal wakeups (`GoalEngine`)**.
   - Include caller-accurate live facts (never secrets or host IPs/URLs):
     - **Sandbox**: whether enabled for this caller/scope, exact network status (`owner: direct network allowed` vs `member: offline/allowed`), command timeout ceiling, and external `/workspace` mount status.
     - **Execution budgets**: foreground vs background tool-iteration caps and whether `spawn_background_task` is available.
     - **Active capabilities & context index**: configured multimodal slots (`stt`/`tts`/`image`/`embedding`), active plugins/playbooks, active goals & running background tasks in this scope (titles + IDs), and top-level Knowledge Base file index (`global/*.md` + current scope).
-- [ ] **Memory Hygiene & Truth-Hierarchy Enforcement**
+- [x] **Memory Hygiene & Truth-Hierarchy Enforcement**
   - Declare an explicit precedence hierarchy in system prompts: **Live Runtime Snapshot > Current Tool Outputs > Latest Messages > Long-Term Memory / L1 Summary**.
   - Update `AutoExtractService` and `memory_save` guidance so transient system capabilities/limits (e.g. "sandbox has no network", "no pin tool", "no webhook") are never persisted into long-term memories.
   - Align ambiguous tool descriptions (e.g. `sandbox_exec` explicitly states owner direct network vs member default-offline) with the live snapshot.
-- [ ] **Configurable Foreground & Background Tool-Iteration Limits + Soft Handoff**
+- [x] **Configurable Foreground & Background Tool-Iteration Limits + Soft Handoff**
   - Add runtime settings `chatMaxIterations` (default **`15`**, range `1–50`, recommended presets `8` / `15` / `30` / `50`) and `bgMaxIterations` (default **`50`**, range `5–100`), hot-configurable in **System & Security → General** and via owner chat tools.
   - Add a soft budget warning before the final foreground round so the model can seamlessly hand off unfinished multi-step research to `spawn_background_task` instead of abruptly stopping.
 
@@ -93,7 +93,7 @@ Eliminates state/memory drift between the core runtime and the model's self-perc
 
 ---
 
-## 3. Shipped (v0.4.0 – v0.5.3)
+## 3. Shipped (v0.4.0 – v0.5.4)
 
 Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.md); full release notes live in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -109,6 +109,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.5.1`** | Persistent Memory v4 (schema `v2` SQLite FTS5 trigram + `memory_embeddings` RRF hybrid recall, `<DATA_DIR>/memory/` Markdown KB with `kb_list`/`kb_read`/`kb_write`/`kb_search` & Web Admin dual view); self-authoring `SKILL.md` (schema `v3` `skill_revisions` + `skill_drafts`, owner-only `skill_create`/`skill_update`, `learningMode` `auto`/`confirm` dual approval with interactive buttons & rollback UI); two-stage self-learning (schema `v4` `agent_traces`, post-turn `AutoExtractService`, daily deep `ReflectionService` writing `global/LESSONS.md` & proposing skills, `POST /api/agent/reflect`, `GET /api/agent/traces`). |
 | **`v0.5.2`** | Core optional multimodal model slots (`stt`, `tts`, `image`, `embedding` reusing configured providers & `ProxyRouter`, inbound voice auto-transcription, `media_generate_image` & `media_generate_speech` tools, Memory v4 embedding indexing & recall, Models UI); Persistent Goals engine (schema `v5` `goals` & `goal_runs`, 30s heartbeat, `goal_manage` & `schedule_followup` tools, keyword/member-join/webhookTag event triggers, Automation → Goals UI); Hybrid async background sub-agents (`BackgroundTaskManager`, `spawn_background_task` / `manage_background_task`, Automation → Background Tasks live monitor); real-process `test/e2e-v050.test.ts` acceptance test. |
 | **`v0.5.3`** | Feature plugin inbound webhooks (`/webhooks/plugin/<pluginId>[/<sub-path>]`), `api.goals.emitWebhook(tag, context)` (`GoalEngine.onWebhook`), and `api.notify.sendMarkdown(scopeKey, markdown)` gated by `permissions.automation` (`webhook`, `notify`, minimum risk `standard`); official **`webhook-ingress`** plugin (`v1.0.0`, Bearer / HMAC-SHA256 auth, dedup, smart Uptime Kuma / Alertmanager / Changedetection / JSON formatting, direct chat notify + goal wakeups, owner-only `webhook_*` tools). |
+| **`v0.5.4`** | Unified live runtime snapshot (`buildRuntimeSnapshot`) shared across foreground DM/groups, background sub-agents and persistent goal wakeups with explicit truth hierarchy above long-term memory/summaries; memory hygiene in `AutoExtractService` / `memory_save` and clarified `sandbox_exec` network wording; configurable `chatMaxIterations` (default `15`, `1–50`) and `bgMaxIterations` (default `50`, `5–100`) in **System & Security → General** and via owner-only `sys_runtime_config` chat tool, plus soft handoff hint before the final foreground round. |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
