@@ -26,6 +26,10 @@
   let loginNote = $state("");
   let version = $state("");
   let main = $state<HTMLElement>();
+  /** Narrow screens: the sidebar is a slide-over drawer opened from the top bar. */
+  let menuOpen = $state(false);
+  let menuButton = $state<HTMLButtonElement>();
+  let menuClose = $state<HTMLButtonElement>();
 
   const NAV: Array<{ id: Route; label: Key; icon: string }> = [
     { id: "dashboard", label: "nav.dashboard", icon: "grid" },
@@ -71,29 +75,64 @@
     document.title = phase === "app" && item ? t(item.label) + " - tgseek" : "tgseek " + t("brand.console");
   });
 
-  // Each page starts at the top of the scrolling panel.
+  // Each page starts at the top of the scrolling panel, with the navigation drawer closed.
   $effect(() => {
     void route.current;
     main?.scrollTo({ top: 0 });
+    menuOpen = false;
   });
+
+  const currentLabel = $derived(t(NAV.find((entry) => entry.id === route.current)?.label ?? "nav.dashboard"));
+
+  function openMenu() {
+    menuOpen = true;
+    queueMicrotask(() => menuClose?.focus());
+  }
+
+  function closeMenu() {
+    if (!menuOpen) return;
+    menuOpen = false;
+    menuButton?.focus();
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && menuOpen && !event.defaultPrevented) { event.preventDefault(); closeMenu(); }
+  }
 
   boot();
 </script>
 
+<svelte:window {onkeydown} />
 {#if phase === "login"}
   <Login onlogin={enter} note={loginNote} {setupRequired} />
 {:else if phase === "setup"}
   <Setup ondone={enter} oncancel={logout} />
 {:else if phase === "app"}
-  <div class="app">
-    <aside class="sidebar">
-      <a class="brand" href="#/dashboard" aria-label={"tgseek " + t("brand.console")}>
-        <Mark size={32} />
-        <span class="brand-text"><span class="brand-name">tgseek</span><span class="brand-sub">{t("brand.tagline")}</span></span>
+  <div class="app" class:menu-open={menuOpen}>
+    <header class="mobile-bar">
+      <a class="mobile-brand" href="#/dashboard" aria-label={"tgseek " + t("brand.console")}>
+        <Mark size={26} /><span class="brand-name">tgseek</span>
       </a>
+      <span class="mobile-title truncate" aria-hidden="true">{currentLabel}</span>
+      <button class="btn ghost sm mobile-menu" type="button" bind:this={menuButton} aria-controls="app-sidebar"
+        aria-expanded={menuOpen} aria-label={t("app.openMenu")} onclick={openMenu}>
+        <Icon name="menu" size={18} /><span>{t("app.menu")}</span>
+      </button>
+    </header>
+    {#if menuOpen}<div class="backdrop nav-backdrop" role="presentation" onclick={closeMenu}></div>{/if}
+    <aside class="sidebar" id="app-sidebar">
+      <div class="sidebar-head">
+        <a class="brand" href="#/dashboard" aria-label={"tgseek " + t("brand.console")}>
+          <Mark size={32} />
+          <span class="brand-text"><span class="brand-name">tgseek</span><span class="brand-sub">{t("brand.tagline")}</span></span>
+        </a>
+        <button class="btn ghost icon sm sidebar-close" type="button" bind:this={menuClose} aria-label={t("app.closeMenu")} onclick={closeMenu}>
+          <Icon name="x" />
+        </button>
+      </div>
       <nav class="nav" aria-label={t("nav.main")}>
         {#each NAV as item (item.id)}
-          <a href="#/{item.id}" aria-current={route.current === item.id ? "page" : undefined}>
+          <a href="#/{item.id}" aria-current={route.current === item.id ? "page" : undefined} onclick={() => (menuOpen = false)}>
             <Icon name={item.icon} />{t(item.label)}
           </a>
         {/each}

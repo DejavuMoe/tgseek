@@ -16,6 +16,8 @@
     <path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" />
   {:else if name === "plus"}
     <path d="M12 5v14M5 12h14" />
+  {:else if name === "menu"}
+    <path d="M4 7h16M4 12h16M4 17h16" />
   {:else if name === "x"}
     <path d="M18 6 6 18M6 6l12 12" />
   {:else if name === "search"}
