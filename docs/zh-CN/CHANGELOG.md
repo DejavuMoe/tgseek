@@ -6,14 +6,22 @@
 
 ## [Unreleased]
 
+## [v0.5.3] - 2026-12-09
+
 ### 新增
 
 - **功能插件入站 Webhook、长期目标触发与主动通知（`@tgseek/sdk`）。** 功能插件现在可以在 `permissions.automation` 中声明 `"webhook"` 和/或 `"notify"`（最低风险等级提升为 `standard`），通过 `api.webhook(handler)` 在 `/webhooks/plugin/<pluginId>[/<sub-path>]` 挂载入站路由（1 MiB 请求体上限，由插件自行鉴权），通过 `api.goals.emitWebhook(tag, context)` 唤醒监听该标签的长期目标（`GoalEngine.onWebhook`），并通过 `api.notify.sendMarkdown(scopeKey, markdown)` 推送脱敏后的富文本 Markdown 通知。
+- **官方 `webhook-ingress` 插件（`v1.0.0`，`DejavuMoe/tgseek-plugins`）。** 通用鉴权入站 Webhook 接收器（支持 `bearer` 与 `hmac-sha256` 验签），内置去重、智能格式化（兼容 Uptime Kuma、Alertmanager/Grafana、Changedetection 及通用 JSON/表单/纯文本）、直接推送群/私聊 Markdown 通知、唤醒长期目标，以及所有者管理工具（`webhook_create`、`webhook_list`、`webhook_delete`、`webhook_recent`）。
 
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.5.2
++TGSEEK_VERSION=v0.5.3
+```
 
 ## [v0.5.2] - 2026-12-09
 
