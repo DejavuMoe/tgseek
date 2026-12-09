@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.8] - 2026-12-09
+
 ### Changed
 
 - **Mobile navigation in the Web Admin.** At 860px and below the sidebar no longer collapses into a horizontally scrolling strip. A compact top bar shows the tgseek mark, the current section and a **Menu** button; the menu opens a slide-over drawer with all seven sections and the language and theme controls. It closes on navigation, backdrop tap, its close button or `Escape`.
@@ -21,7 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.7
++TGSEEK_VERSION=v0.5.8
+```
 
 ## [v0.5.7] - 2026-12-09
 

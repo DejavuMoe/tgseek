@@ -1,6 +1,6 @@
 {
   "name": "tgseek",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "Security-first multi-channel AI assistant and community bot: channel plugins for Telegram, Discord, Feishu/Lark, Slack and QQ (OneBot v11), AI join verification, moderation, scoped RBAC, memory, skills, MCP and an embedded Web Admin Console.",
   "private": true,
   "type": "module",
