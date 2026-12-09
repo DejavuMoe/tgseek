@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.5.4] - 2026-12-09
+
 ### Added
 
 - **Unified live runtime snapshot (`buildRuntimeSnapshot`).** Foreground chat (both DM and groups), background sub-agents (`BackgroundTaskManager`), and persistent goal wakeups (`GoalEngine`) now share one code-computed runtime snapshot declaring live sandbox status (exact owner direct-network vs member offline/allowed state, timeout ceiling, `/workspace` mount), tool-iteration budgets, configured multimodal slots, active plugins/playbooks, current-scope active goals and running background tasks, and top-level Knowledge Base paths, with explicit precedence above long-term memory and rolling summaries.
@@ -18,7 +20,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.3
++TGSEEK_VERSION=v0.5.4
+```
 
 ## [v0.5.3] - 2026-12-09
 
