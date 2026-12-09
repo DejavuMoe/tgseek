@@ -15,6 +15,7 @@ import { LlmError } from "../llm/types";
 import { isLogLevel, matchesLogFilter, recentLogs, redact, subscribeLogs, type LogEntry, type LogFilter } from "../logger";
 import { McpManagerError, type McpManager } from "../mcp/manager";
 import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/types";
+import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey } from "../scope";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
@@ -26,6 +27,7 @@ export interface AgentApiDeps {
   mcp?: McpManager;
   playground?: Pick<Playground, "run">;
   proxyRouter?: Pick<ProxyRouter, "status">;
+  kb?: KnowledgeBase;
 }
 
 class RouteError extends Error {
@@ -77,6 +79,7 @@ export async function handleAgentApi(req: Request, url: URL, deps: AgentApiDeps)
     return await dispatch(req, url, deps);
   } catch (err) {
     if (err instanceof RouteError) return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
+    if (err instanceof KnowledgeBaseError) return json({ error: err.message, code: err.code }, { status: err.status });
     if (err instanceof ChannelManagerError || err instanceof SkillError || err instanceof PlaygroundError) {
       return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
     }
@@ -94,6 +97,7 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
     case "channels": return deps.channelManager ? channels(req, method, rest, deps.channelManager, deps) : null;
     case "agent": return rest[0] === "persona" ? persona(req, method, rest.slice(1), deps) : null;
     case "skills": return skills(req, method, rest, need(deps.skills));
+    case "kb": return knowledgeBase(req, url, rest, need(deps.kb));
     case "mcp": return deps.mcp ? mcp(req, method, rest, deps.mcp) : null;
     case "logs": return logs(req, method, rest, url);
     case "playground":
@@ -106,6 +110,29 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       return null;
     default: return null;
   }
+}
+
+const kbScope = z.string().refine(isValidScopeKey);
+const kbPath = z.string().min(1).max(KB_MAX_PATH);
+const kbWrite = z.object({ scope: kbScope, path: kbPath, content: z.string().max(KB_MAX_FILE_BYTES) });
+
+async function knowledgeBase(req: Request, url: URL, rest: string[], kb: KnowledgeBase): Promise<Response | null> {
+  if (rest.length === 0 && req.method === "GET") {
+    return json({ notes: kb.list(validate(kbScope, url.searchParams.get("scope"))) });
+  }
+  if (rest.length !== 1 || rest[0] !== "file") return null;
+  if (req.method === "PUT") {
+    const { scope, path, content } = await body(req, kbWrite);
+    return json({ content: kb.write(scope, path, content) });
+  }
+  if (req.method === "GET" || req.method === "DELETE") {
+    const scope = validate(kbScope, url.searchParams.get("scope"));
+    const path = validate(kbPath, url.searchParams.get("path"));
+    if (req.method === "GET") return json({ content: kb.read(scope, path) });
+    kb.remove(scope, path);
+    return json({ ok: true });
+  }
+  return null;
 }
 
 // ---- channels ------------------------------------------------------------------

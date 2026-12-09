@@ -20,9 +20,9 @@ function summarizeIssues(error: z.ZodError): string {
     .join("; ");
 }
 
-function stringifyResult(value: unknown): string {
+function stringifyResult(value: unknown, maxChars = MAX_RESULT_CHARS): string {
   const text = typeof value === "string" ? value : JSON.stringify(value ?? { ok: true });
-  return text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}…(已截断)` : text;
+  return text.length > maxChars ? `${text.slice(0, maxChars)}…(已截断)` : text;
 }
 
 /**
@@ -145,7 +145,7 @@ export class ToolExecutor {
       const data = result instanceof ToolImageOutput ? result.data : result;
       this.log.info("tool executed", { ...audit, ok: true, ms: Math.round(performance.now() - started) });
       return {
-        content: ctx.services.privacy.forModel(stringifyResult(data), ctx.isOwnerDm),
+        content: ctx.services.privacy.forModel(stringifyResult(data, spec.maxResultChars), ctx.isOwnerDm),
         isError: false,
         ...(result instanceof ToolImageOutput ? { images: result.images } : {}),
       };
