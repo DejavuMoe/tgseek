@@ -40,6 +40,12 @@ export type LearningMode = (typeof LEARNING_MODES)[number];
 export const SANDBOX_TIMEOUT_MAX_SEC = 600;
 export const SANDBOX_CODE_TIMEOUT_MAX_SEC = 60;
 export const SANDBOX_CODE_OUTPUT_MAX_BYTES = 65_536;
+export const CHAT_MAX_ITERATIONS_DEFAULT = 15;
+export const CHAT_MAX_ITERATIONS_MIN = 1;
+export const CHAT_MAX_ITERATIONS_MAX = 50;
+export const BG_MAX_ITERATIONS_DEFAULT = 50;
+export const BG_MAX_ITERATIONS_MIN = 5;
+export const BG_MAX_ITERATIONS_MAX = 100;
 
 export const runtimeSettingsSchema = z.strictObject({
   logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
@@ -84,6 +90,10 @@ export const runtimeSettingsSchema = z.strictObject({
   autoExtractEnabled: z.boolean().default(true),
   /** Nightly reflection over recent traces (lessons and skill proposals). */
   reflectionEnabled: z.boolean().default(true),
+  /** Foreground conversation tool-calling round limit per turn. */
+  chatMaxIterations: z.number().int().min(CHAT_MAX_ITERATIONS_MIN).max(CHAT_MAX_ITERATIONS_MAX).default(CHAT_MAX_ITERATIONS_DEFAULT),
+  /** Background sub-agent (`spawn_background_task`) tool-calling round limit. */
+  bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).default(BG_MAX_ITERATIONS_DEFAULT),
 });
 
 function normalizeRuntimeSettings(values: z.output<typeof runtimeSettingsSchema>) {

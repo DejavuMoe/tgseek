@@ -140,8 +140,8 @@ describe("tool visibility (§6.4 line 2)", () => {
   test("owner sees system tools only in the owner DM (persona excepted); task tools follow the task capability", () => {
     const { executor, ctxFor } = setup();
     const inGroup = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES)));
-    // Only the secret-free persona tool follows the owner into groups.
-    expect(inGroup.filter((n) => n.startsWith("sys_"))).toEqual(["sys_persona_update"]);
+    // Only the secret-free persona and runtime-budget tools follow the owner into groups.
+    expect(inGroup.filter((n) => n.startsWith("sys_"))).toEqual(["sys_persona_update", "sys_runtime_config"]);
     expect(names(executor.getVisibleTools(ctxFor("8", ["chat", "mod", "acl", "task"])))).not.toContain("sys_persona_update");
     const inDm = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM)));
     expect(inDm).toContain("sys_provider_upsert");

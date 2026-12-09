@@ -168,6 +168,8 @@ export interface PromptInput {
   skills?: string | null;
   /** Version, chat model and capability flags for accurate self-description (never keys or URLs). */
   runtime?: PromptRuntime;
+  /** Live authoritative runtime snapshot (sandbox, budgets, active goals/tasks, KB index). */
+  runtimeSnapshot?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
 }
@@ -238,7 +240,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
       "- 群设置联动：有人提「主动插话」「多说点话」「晚上安静点」这类模糊要求时，先用 mod_config_chat 看当前设置，再给出具体数值并直接改好。免打扰时段只暂停随机插话和冷场开话题，被 @ 或回复时照常回答。",
     );
   }
-  const layer2 = [env.join("\n"), p.skills, SECURITY_RULES].filter(Boolean).join("\n\n");
+  const layer2 = [env.join("\n"), p.runtimeSnapshot, p.skills, SECURITY_RULES].filter(Boolean).join("\n\n");
 
   const sections: string[] = [];
   sections.push(
@@ -485,6 +487,8 @@ export interface ConversationTurnInput {
   /** Aborts the turn (shutdown); combined with `timeoutMs`. */
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Override for foreground tool-calling round limit (from `runtimeSettings.chatMaxIterations`). */
+  maxIterations?: number;
 }
 
 export interface ConversationTurnOutcome {
@@ -502,7 +506,8 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
   const timeout = AbortSignal.timeout(input.timeoutMs ?? TURN_TIMEOUT_MS);
   const tools = input.tools;
   const definitions = tools?.definitions() ?? [];
-  const messages = definitions.some((tool) => tool.name === "spawn_background_task")
+  const hasBgTool = definitions.some((tool) => tool.name === "spawn_background_task");
+  const messages = hasBgTool
     ? [{ role: "system" as const, content: "耗时的多步研究、编程或分析，可主动或应用户要求用 spawn_background_task 后台执行；启动成功后立即回复任务 ID，结果稍后发送。" }, ...input.messages]
     : input.messages;
   const result = await runAgentLoop(deps.llm, {
@@ -511,6 +516,10 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     messages,
     tools: tools && { definitions: () => definitions, run: (call, limits) => tools.run(call, limits) },
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
+    maxIterations: input.maxIterations,
+    softHandoffHint: hasBgTool
+      ? "[预算提醒] 本次前台回复仅剩最后 1 轮工具调用。若调研或执行尚未完成，可以直接调用 spawn_background_task 将剩余步骤转入后台异步继续（不阻塞聊天），然后先向用户简报当前进展。"
+      : undefined,
     log: deps.log,
   });
   let reply = result.text.trim();
