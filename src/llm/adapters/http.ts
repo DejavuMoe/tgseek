@@ -44,6 +44,10 @@ export function setLlmEgress(resolver: LlmEgressResolver | null): void {
   llmEgress = resolver ?? (() => ({}));
 }
 
+export function llmFetchOptions(providerId: string | undefined): ReturnType<LlmEgressResolver> {
+  return llmEgress(providerId);
+}
+
 export function joinUrl(base: string, path: string): string {
   return `${base.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
 }
@@ -78,7 +82,7 @@ export async function requestJson(
 ): Promise<unknown> {
   let egress: { proxy?: Exclude<Bun.FetchProxyOption, false> };
   try {
-    egress = llmEgress(providerId);
+    egress = llmFetchOptions(providerId);
   } catch (err) {
     // Fail closed: a provider routed through an unusable proxy is never called directly.
     throw new LlmError(`egress refused: ${(err as Error).message}`);

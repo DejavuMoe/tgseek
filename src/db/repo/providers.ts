@@ -3,8 +3,11 @@ import type { Db } from "../client";
 export const PROTOCOLS = ["openai", "anthropic", "gemini", "openai-responses"] as const;
 export type Protocol = (typeof PROTOCOLS)[number];
 
-export const MODEL_SLOTS = ["chat", "guard", "digest", "planner"] as const;
+export const TEXT_MODEL_SLOTS = ["chat", "guard", "digest", "planner"] as const;
+export const MULTIMODAL_SLOTS = ["stt", "tts", "image", "embedding"] as const;
+export const MODEL_SLOTS = [...TEXT_MODEL_SLOTS, ...MULTIMODAL_SLOTS] as const;
 export type ModelSlotName = (typeof MODEL_SLOTS)[number];
+export type MultimodalSlotName = (typeof MULTIMODAL_SLOTS)[number];
 
 export interface Provider {
   id: string;
@@ -173,6 +176,10 @@ export class ProvidersRepo {
 
   listSlots(): ModelSlot[] {
     return this.db.query<SlotRow, []>("SELECT * FROM model_slots ORDER BY slot").all().map(toSlot);
+  }
+
+  clearSlot(slot: MultimodalSlotName): boolean {
+    return this.db.query("DELETE FROM model_slots WHERE slot = ?").run(slot).changes > 0;
   }
 
   assignSlot(s: Omit<ModelSlot, "updatedAt">): ModelSlot {

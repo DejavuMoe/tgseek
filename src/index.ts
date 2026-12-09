@@ -17,6 +17,7 @@ import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { setLlmEgress } from "./llm/adapters/http";
+import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
 import { log, setLogLevel, setLogViewRedactor } from "./logger";
@@ -25,6 +26,7 @@ import { AutoExtractService } from "./memory/auto-extract";
 import { ConsolidationCoordinator } from "./memory/consolidator";
 import { KnowledgeBase } from "./memory/kb";
 import { ReflectionService } from "./memory/reflection";
+import { indexMemoryEmbeddings } from "./memory/search";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import { createPluginManager, MarketplaceService, PluginEngine, registerHostVirtualModules } from "./plugins";
 import { PrivacyGuard } from "./privacy";
@@ -113,6 +115,7 @@ async function main(): Promise<void> {
   const channels = new ChannelRegistry(log.child({ mod: "channels" }));
   const port = new ActionPort(channels, repos, log.child({ mod: "port" }), privacy);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
+  const multimodal = new MultimodalClient(llm, repos);
   const fallback = new FallbackManager({
     repos,
     llm,
@@ -161,6 +164,23 @@ async function main(): Promise<void> {
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
+  const embeddingShutdown = new AbortController();
+  let embeddingTimer: ReturnType<typeof setInterval> | undefined;
+  let embeddingCursor = 0;
+  let indexing = false;
+  const indexEmbeddings = () => {
+    if (indexing) return;
+    tasks.spawn(async () => {
+      indexing = true;
+      try {
+        embeddingCursor = await indexMemoryEmbeddings(
+          repos, () => multimodal.memoryEmbedder(embeddingShutdown.signal), embeddingCursor, redactOutbound, embeddingShutdown.signal,
+        );
+      } finally {
+        indexing = false;
+      }
+    }, () => log.warn("memory embedding indexing failed"));
+  };
   const consolidation = new ConsolidationCoordinator(repos, { llm, log, signal: shutdown.signal }, tasks);
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), port);
   const scheduler = new JobScheduler({
@@ -194,6 +214,8 @@ async function main(): Promise<void> {
     playbooks,
     profiles,
     kb,
+    multimodal,
+    get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
@@ -333,6 +355,7 @@ async function main(): Promise<void> {
     skills,
     kb,
     playground,
+    multimodal,
     proxyRouter,
     consolidation,
     reflection,
@@ -370,6 +393,8 @@ async function main(): Promise<void> {
     mcp.close();
     scheduler.stop();
     runner.stop();
+    clearInterval(embeddingTimer);
+    embeddingShutdown.abort();
     fallback.stop();
     privacy.stop();
     pool.stop();
@@ -423,6 +448,8 @@ async function main(): Promise<void> {
   await pluginEngine.startEnabled();
   scheduler.start();
   runner.start();
+  indexEmbeddings();
+  embeddingTimer = setInterval(indexEmbeddings, 30_000);
   log.info("tgseek ready", {
     channels: channels.size,
     providers: repos.providers.count(),

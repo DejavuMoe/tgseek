@@ -9,7 +9,7 @@
  */
 import { z } from "zod";
 import { SLOT_DEFAULTS } from "../config";
-import { MODEL_SLOTS, type ModelSlotName, type ProvidersRepo } from "../db/repo/providers";
+import { TEXT_MODEL_SLOTS, type ModelSlotName, type ProvidersRepo } from "../db/repo/providers";
 import type { SettingsRepo } from "../db/repo/settings";
 import { redact } from "../logger";
 import { isValidScopeKey } from "../scope";
@@ -25,7 +25,7 @@ const toolNameSchema = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/);
 
 export const playgroundInputSchema = z.strictObject({
   /** A configured model slot … */
-  slot: z.enum(MODEL_SLOTS).optional(),
+  slot: z.enum(TEXT_MODEL_SLOTS).optional(),
   /** … or a provider and model (slot settings default to the `chat` slot's). */
   providerId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
   modelId: z.string().trim().min(1).max(128).optional(),

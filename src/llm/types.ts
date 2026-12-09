@@ -1,6 +1,6 @@
 import type { ModelSlot, ModelSlotName, Provider } from "../db/repo/providers";
 
-export type { ModelSlotName };
+export type { ModelSlotName, MultimodalSlotName } from "../db/repo/providers";
 
 export interface LlmToolCall {
   id: string;

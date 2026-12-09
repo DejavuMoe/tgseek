@@ -121,14 +121,16 @@ export class ActionPort {
   }
 
   /** Whether the conversation's channel is connected and offers `feature` (sending media also counts documents). */
-  supports(scopeKey: string, feature: ChannelFeature): boolean {
+  supports(scopeKey: string, feature: ChannelFeature, mediaKind?: OutboundMedia["kind"]): boolean {
     let port: ChannelPort;
     try {
       port = this.target(scopeKey).port;
     } catch {
       return false;
     }
-    if (feature === "sendMedia") return typeof port.sendMedia === "function" || typeof port.sendDocument === "function";
+    if (feature === "sendMedia") {
+      return typeof port.sendMedia === "function" || ((mediaKind === undefined || mediaKind === "document") && typeof port.sendDocument === "function");
+    }
     return typeof port[feature] === "function";
   }
 

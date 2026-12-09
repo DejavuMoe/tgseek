@@ -9,9 +9,9 @@
   import { api, enc, errorText } from "../lib/api";
   import { compact, ms, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
-  import type { Overview, Preset, Protocol, Provider, ProviderModel, ProxyRouting, Slot } from "../lib/types";
+  import type { Overview, Preset, Protocol, Provider, ProviderModel, ProxyRouting, Slot, SlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import { proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
+  import { isMultimodalSlot, MULTIMODAL_SLOT_ORDER, proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -32,7 +32,7 @@
   type TestState = { busy: boolean; ok?: boolean; latency?: number; steps?: ProbeStep[]; detail?: string };
   let tests = $state<Record<string, TestState>>({});
 
-  let slotEdit = $state<string | null>(null);
+  let slotEdit = $state<SlotName | null>(null);
   let providerEdit = $state<{ provider: Provider | null } | null>(null);
   let modelEdit = $state<{ provider: Provider; model: ProviderModel | null } | null>(null);
   let picker = $state<Provider | null>(null);
@@ -62,16 +62,21 @@
   }
   void load();
 
-  const slotRows = $derived(SLOT_ORDER.map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
+  const slotRows = $derived([...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
   const byModel = $derived([...(overview?.usage7d.byModel ?? [])].sort((a, b) => b.calls - a.calls).slice(0, 8));
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
   const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : name);
   const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
 
   /** Two-step probe: basic inference, then tool calling. */
-  async function runTest(key: string, providerId: string, modelId: string) {
+  async function runTest(key: string, providerId: string, modelId: string, slot?: SlotName) {
     tests[key] = { busy: true };
     try {
+      if (slot && isMultimodalSlot(slot)) {
+        const result = await api<{ ok: boolean; latencyMs: number }>("llm/slots/" + enc(slot) + "/test", "POST");
+        tests[key] = { busy: false, ok: result.ok, latency: result.latencyMs };
+        return;
+      }
       const report = await api<{ ok: boolean; steps: ProbeStep[] }>("providers/" + enc(providerId) + "/test", "POST", { modelId });
       const failed = report.steps.find((s) => !s.ok);
       tests[key] = { busy: false, ok: report.ok, steps: report.steps, latency: report.steps.reduce((sum, s) => sum + (s.latencyMs || 0), 0), detail: failed ? (failed.detail ?? stepName(failed.name)) : undefined };
@@ -170,27 +175,32 @@
         <tbody>
           {#each slotRows as row (row.name)}
             {@const s = row.slot}
+            {@const multimodal = isMultimodalSlot(row.name)}
             <tr>
               <td class="nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
               {#if s}
                 <td>
                   <div class="cell">
                     <span class="model-name"><span class="provider">{s.providerId}</span><span class="cell-title">{s.modelId}</span></span>
-                    <span class="cell-sub"><span class="mono">{s.effectiveProtocol || "—"}</span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>
+                    <span class="cell-sub"><span class="mono">{s.effectiveProtocol || "—"}</span>{#if !multimodal}{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}{/if}</span>
                     {@render testError("slot:" + row.name)}
                   </div>
                 </td>
                 <td class="nowrap">
                   <div class="cell">
-                    <span class="tnum">{t("slots.temp", { v: s.temperature })}</span>
-                    <span class="cell-sub tnum">{t("slots.limits", { tokens: compact(s.maxTokens), timeout: ms(s.timeoutMs) })}</span>
+                    {#if !multimodal || row.name === "stt"}
+                      <span class="tnum">{t("slots.temp", { v: s.temperature })}</span>
+                      <span class="cell-sub tnum">{t("slots.limits", { tokens: compact(s.maxTokens), timeout: ms(s.timeoutMs) })}</span>
+                    {:else}
+                      <span class="tnum">{t("slots.timeout", { timeout: ms(s.timeoutMs) })}</span>
+                    {/if}
                   </div>
                 </td>
                 <td>
                   <div class="row-actions">
                     {@render testResult("slot:" + row.name)}
-                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId)}>{t("probe.test")}</button>
-                    <button class="btn ghost" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.change")}</button>
+                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
+                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => (slotEdit = row.name)}>{t("slots.change")}</button>
                   </div>
                 </td>
               {:else}
@@ -320,7 +330,10 @@
   <FallbackDrawer current={overview?.fallback ?? null} {providers} onclose={() => (fallbackEdit = false)} onsaved={closeAndReload(() => (fallbackEdit = false))} />
 {/if}
 {#if slotEdit}
-  <SlotDrawer slot={slotEdit} current={slots.find((s) => s.slot === slotEdit) ?? null} {providers} onclose={() => (slotEdit = null)} onsaved={closeAndReload(() => (slotEdit = null))} />
+  <SlotDrawer slot={slotEdit} current={slots.find((s) => s.slot === slotEdit) ?? null} {providers} onclose={() => (slotEdit = null)} onsaved={closeAndReload(() => {
+    delete tests["slot:" + slotEdit];
+    slotEdit = null;
+  })} />
 {/if}
 {#if providerEdit}
   <ProviderDrawer provider={providerEdit.provider} {presets} {routing} onclose={() => (providerEdit = null)} onsaved={closeAndReload(() => (providerEdit = null))} />

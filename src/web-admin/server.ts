@@ -32,6 +32,7 @@ const STREAM_ROUTES: ReadonlySet<string> = new Set(["/api/logs/stream"]);
 /** Requests that wait on a download, a model provider or a plugin's own startup. */
 const SLOW_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["POST", /^\/api\/(providers\/[^/]+\/test|jobs\/[^/]+\/run|playground\/run|skills\/import-url)$/],
+  ["POST", /^\/api\/(?:llm\/)?slots\/[^/]+\/test$/],
   ["POST", /^\/api\/(mcp\/servers|mcp\/servers\/[^/]+\/(sync|test)|channels|channels\/[^/]+\/(start|stop|restart))$/],
   ["PATCH", /^\/api\/(mcp\/servers|channels)\/[^/]+$/],
   ["GET", /^\/api\/providers\/[^/]+\/models$/],

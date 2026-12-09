@@ -1,5 +1,6 @@
 export type Protocol = "openai" | "openai-responses" | "anthropic" | "gemini";
-export type SlotName = "chat" | "guard" | "digest" | "planner";
+export type MultimodalSlotName = "stt" | "tts" | "image" | "embedding";
+export type SlotName = "chat" | "guard" | "digest" | "planner" | MultimodalSlotName;
 export type MemoryCategory = "fact" | "preference" | "rule" | "event";
 
 export interface UsageTotals {

@@ -369,6 +369,15 @@ export class MemoriesRepo {
         AND (m.expires_at IS NULL OR m.expires_at > ?3) LIMIT 1`).get(scopeKey, model, now) !== null;
   }
 
+  pendingEmbeddings(model: string, afterId: number, limit: number, now = Date.now()): Memory[] {
+    return this.db.query<MemoryRow, [string, number, number, number]>(`
+      SELECT m.* FROM memories m LEFT JOIN memory_embeddings e ON e.memory_id = m.id
+      WHERE (e.model IS NULL OR e.model != ?1) AND m.id > ?2
+        AND (m.expires_at IS NULL OR m.expires_at > ?3)
+      ORDER BY m.id LIMIT ?4
+    `).all(model, afterId, now, limit).map(toMemory);
+  }
+
   /** Include scopes that have summary threads even when they have no long-term memories. */
   scopeStats(now = Date.now()) {
     type Counts = { scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number };
