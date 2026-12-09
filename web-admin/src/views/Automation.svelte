@@ -150,8 +150,8 @@
       <table class="table">
         <thead>
           <tr>
-            <th>{t("auto.col.task")}</th><th>{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th>{t("auto.col.time")}</th>
-            <th>{t("auto.col.next")}</th><th>{t("auto.col.enabled")}</th><th class="right">{t("auto.col.actions")}</th>
+            <th>{t("auto.col.task")}</th><th class="cell-nowrap">{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th class="cell-nowrap">{t("auto.col.time")}</th>
+            <th class="cell-nowrap">{t("auto.col.next")}</th><th class="cell-nowrap">{t("auto.col.enabled")}</th><th class="cell-actions">{t("auto.col.actions")}</th>
           </tr>
         </thead>
         <tbody>
@@ -160,27 +160,27 @@
             {@const status = job.effectiveStatus in STATUS_TONE ? job.effectiveStatus : "disabled"}
             {@const template = templateOf(job)}
             <tr class:row-muted={job.effectiveStatus !== "scheduled"}>
-              <td>
+              <td class="cell-primary">
                 <div class="cell">
-                  <span class="cell-title">{job.title}{#if job.lastError}<Badge tone="danger" dot title={job.lastError}>{t("auto.lastFailed")}</Badge>{/if}</span>
+                  <span class="cell-title"><span class="clamp-2" title={job.title}>{job.title}</span>{#if job.lastError}<Badge tone="danger" dot title={job.lastError}>{t("auto.lastFailed")}</Badge>{/if}</span>
                   <span class="cell-sub">
                     {jobKindLabel(job.jobKind)}
-                    {#if job.playbookId}<span class="mono">{job.playbookId}</span>{/if}
+                    {#if job.playbookId}<span class="mono break-anywhere">{job.playbookId}</span>{/if}
                     {#if template}<span class="truncate" title={t("auto.providedBy", { name: template.plugin })}>· {template.plugin}</span>{/if}
                   </span>
                 </div>
               </td>
-              <td><Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge></td>
+              <td class="cell-nowrap"><Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge></td>
               <td><span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span></td>
-              <td class="nowrap">{#if job.cronExpr}<span class="mono">{job.cronExpr}</span>{:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-3">—</span>{/if}</td>
-              <td class="nowrap tnum">
+              <td class="cell-nowrap">{#if job.cronExpr}<span class="mono">{job.cronExpr}</span>{:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-3">—</span>{/if}</td>
+              <td class="cell-nowrap tnum">
                 {#if job.effectiveStatus === "blocked"}<span class="warn-fg" title={t("auto.blockedHint")}>{t("auto.resumesOnEnable")}</span>
                 {:else if job.effectiveStatus === "disabled"}<span class="fg-3">{t("auto.pausedShort")}</span>
                 {:else if job.nextRunAt}<span title={datetime(job.nextRunAt)}>{relative(job.nextRunAt)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
-              <td><Switch checked={job.enabled} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} /></td>
-              <td>
+              <td class="cell-nowrap"><Switch checked={job.enabled} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} /></td>
+              <td class="cell-actions">
                 <div class="row-actions">
                   <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || running[job.id]}
                     title={blocked(job) ? t("auto.blockedHint") : !job.enabled ? t("auto.runNeedsEnable") : t("auto.runTip")} onclick={() => runJob(job)}>{t("auto.run")}</button>
@@ -216,7 +216,7 @@
                 <span class="store-card-icon"><Icon name="layers" size={16} /></span>
                 <span class="grow stack"><span class="store-card-title truncate">{template.title}</span><span class="mono fg-3 truncate">{template.id}</span></span>
               </header>
-              <p class="store-card-desc">{template.description}</p>
+              <p class="store-card-desc clamp-3" title={template.description}>{template.description}</p>
               <footer class="store-card-foot">
                 <span class="fg-3 truncate">{template.plugin} · {t("auto.tpl.cron", { cron: template.defaultCron })}</span>
                 {#if template.ready}
@@ -246,7 +246,7 @@
     <div class="picker">
       {#each templates as template (template.id)}
         <button class="picker-item" type="button" onclick={() => startFromTemplate(template)}>
-          <span class="stack grow"><span>{template.title}</span><span class="fg-3">{template.description}</span></span>
+          <span class="stack grow"><span>{template.title}</span><span class="fg-3 clamp-2" title={template.description}>{template.description}</span></span>
           <span class="mono fg-3">{template.id}</span>
         </button>
       {/each}

@@ -154,7 +154,7 @@
 
 {#snippet testError(key: string)}
   {@const r = tests[key]}
-  {#if r && !r.busy && !r.ok && r.detail}<span class="cell-error">{r.detail}</span>{/if}
+  {#if r && !r.busy && !r.ok && r.detail}<span class="cell-error clamp-3" title={r.detail}>{r.detail}</span>{/if}
 {/snippet}
 
 <PageHeader title={t("models.title")} description={t("models.desc")}>
@@ -171,22 +171,22 @@
   <Section title={t("slots.title")} description={t("slots.desc")}>
     <div class="card table-scroll">
       <table class="table">
-        <thead><tr><th>{t("slots.col.slot")}</th><th>{t("slots.col.model")}</th><th>{t("slots.col.params")}</th><th class="right">{t("common.actions")}</th></tr></thead>
+        <thead><tr><th>{t("slots.col.slot")}</th><th>{t("slots.col.model")}</th><th class="cell-nowrap">{t("slots.col.params")}</th><th class="cell-actions">{t("common.actions")}</th></tr></thead>
         <tbody>
           {#each slotRows as row (row.name)}
             {@const s = row.slot}
             {@const multimodal = isMultimodalSlot(row.name)}
             <tr>
-              <td class="nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
+              <td class="cell-nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
               {#if s}
-                <td>
+                <td class="cell-primary">
                   <div class="cell">
                     <span class="model-name"><span class="provider">{s.providerId}</span><span class="cell-title">{s.modelId}</span></span>
                     <span class="cell-sub"><span class="mono">{s.effectiveProtocol || "—"}</span>{#if !multimodal}{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}{/if}</span>
                     {@render testError("slot:" + row.name)}
                   </div>
                 </td>
-                <td class="nowrap">
+                <td class="cell-nowrap">
                   <div class="cell">
                     {#if !multimodal || row.name === "stt"}
                       <span class="tnum">{t("slots.temp", { v: s.temperature })}</span>
@@ -196,7 +196,7 @@
                     {/if}
                   </div>
                 </td>
-                <td>
+                <td class="cell-actions">
                   <div class="row-actions">
                     {@render testResult("slot:" + row.name)}
                     <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
@@ -205,7 +205,7 @@
                 </td>
               {:else}
                 <td colspan="2"><span class="fg-3">{t("slots.unassigned")}</span></td>
-                <td><div class="row-actions"><button class="btn sm" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.assign")}</button></div></td>
+                <td class="cell-actions"><div class="row-actions"><button class="btn sm" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.assign")}</button></div></td>
               {/if}
             </tr>
           {/each}
@@ -225,9 +225,9 @@
           <dt>{t("fb.mode")}</dt>
           <dd>{#if overview?.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
           <dt>{t("fb.current")}</dt>
-          <dd>{#if overview?.fallback?.modelId}<span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span>{overview.fallback.modelId}</span></span>{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
+          <dd>{#if overview?.fallback?.modelId}<span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span class="break-anywhere">{overview.fallback.modelId}</span></span>{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
           <dt>{t("fb.backups")}</dt>
-          <dd>{#each overview?.fallback?.backups ?? [] as backup (backup.providerId + backup.modelId)}<Badge mono outline>{backup.providerId}/{backup.modelId}</Badge>{:else}<span class="fg-3">—</span>{/each}</dd>
+          <dd>{#each overview?.fallback?.backups ?? [] as backup (backup.providerId + backup.modelId)}<Badge mono outline title={backup.providerId + "/" + backup.modelId}>{backup.providerId}/{backup.modelId}</Badge>{:else}<span class="fg-3">—</span>{/each}</dd>
           <dt>{t("fb.cooldowns")}</dt>
           <dd>{#each cooling as item (item.target)}<Badge tone="warn" title={t("fb.cooldownLeft", { when: relative(item.until, now) })}>{item.target}</Badge>{:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}</dd>
         </dl>
@@ -264,7 +264,7 @@
           <div class="cell grow">
             <span class="cell-title">
               <span class="dot {provider.enabled ? 'ok' : 'off'}"></span>
-              <span class="card-title">{provider.id}</span>
+              <span class="card-title break-anywhere">{provider.id}</span>
               <Badge mono>{provider.protocol}</Badge>
               {#if !provider.enabled}<Badge>{t("common.disabled")}</Badge>{/if}
               <Badge outline>{t("providers.network", { mode: proxyModeLabel(routeOf(provider)) })}</Badge>
@@ -290,16 +290,16 @@
         </div>
         {#if provider.models.length}
           <div class="table-scroll">
-            <table class="table catalog">
-              <thead><tr><th>{t("catalog.col.model")}</th><th>{t("catalog.col.protocol")}</th><th>{t("catalog.col.cap")}</th><th class="right">{t("common.actions")}</th></tr></thead>
+            <table class="table">
+              <thead><tr><th>{t("catalog.col.model")}</th><th class="cell-nowrap">{t("catalog.col.protocol")}</th><th class="cell-nowrap">{t("catalog.col.cap")}</th><th class="cell-actions">{t("common.actions")}</th></tr></thead>
               <tbody>
                 {#each provider.models as model (model.modelId)}
                   {@const key = "m:" + provider.id + "/" + model.modelId}
                   <tr>
-                    <td><div class="cell"><span class="cell-title">{model.modelId}</span>{#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}{@render testError(key)}</div></td>
-                    <td class="nowrap"><span class="mono fg-2">{model.effectiveProtocol}</span>{#if model.protocol}<span class="fg-3">{t("catalog.override")}</span>{/if}</td>
-                    <td class="nowrap fg-2">{model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</td>
-                    <td>
+                    <td class="cell-primary"><div class="cell"><span class="cell-title break-anywhere">{model.modelId}</span>{#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}{@render testError(key)}</div></td>
+                    <td class="cell-nowrap"><span class="mono fg-2">{model.effectiveProtocol}</span>{#if model.protocol}<span class="fg-3">{t("catalog.override")}</span>{/if}</td>
+                    <td class="cell-nowrap fg-2">{model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</td>
+                    <td class="cell-actions">
                       <div class="row-actions">
                         {@render testResult(key)}
                         <button class="btn ghost" type="button" disabled={tests[key]?.busy} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>

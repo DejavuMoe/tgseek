@@ -110,7 +110,7 @@
         <article class="store-card">
           <header class="store-card-head">
             <span class="store-card-icon"><Icon name={item.kind === "plugin" ? "plug" : item.kind === "skill" ? "book" : "layers"} size={16} /></span>
-            <span class="grow stack"><span class="store-card-title truncate">{item.name}</span><span class="mono fg-3 truncate">{item.id}</span></span>
+            <span class="grow stack"><span class="store-card-title truncate" title={item.name}>{item.name}</span><span class="mono fg-3 truncate" title={item.id}>{item.id}</span></span>
           </header>
           <div class="row wrap">
             <Badge tone="accent">{kindLabel(item.kind)}</Badge>
@@ -118,7 +118,7 @@
             <Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>
             <Badge outline>{categoryName(item.category)}</Badge>
           </div>
-          <p class="store-card-desc">{item.description}</p>
+          <p class="store-card-desc clamp-3" title={item.description}>{item.description}</p>
           {#if item.kind !== "skill" && (item.permissions.network.length || item.permissions.secrets.length)}
             <span class="store-card-meta">
               {#if item.permissions.network.length}<Icon name="globe" size={12} />{t("market.outbound")}{item.permissions.network.join(", ")}{/if}
@@ -126,7 +126,7 @@
             </span>
           {/if}
           <footer class="store-card-foot">
-            <span class="fg-3 truncate">{item.author ? item.author + " · " : ""}{sourceName(item.sourceId)}</span>
+            <span class="fg-3 truncate" title={(item.author ? item.author + " · " : "") + sourceName(item.sourceId)}>{item.author ? item.author + " · " : ""}{sourceName(item.sourceId)}</span>
             {#if item.kind === "skill" && item.compatible && (!upToDate)}
               {@const skillUpdate = item.installedVersion !== null}
               <button class="btn sm primary" type="button" disabled={busySkill !== ""} title={t("market.skillTip")} onclick={() => void installSkill(item)}>

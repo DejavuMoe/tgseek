@@ -1,0 +1,65 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Drawer from "../../components/Drawer.svelte";
+  import { datetime } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
+  import type { BackgroundTask, BackgroundTaskStatus } from "../../lib/types";
+
+  let { task, tone, statusLabel, elapsed, chatTitle, live, cancelling = false, oncancel, onclose }: {
+    task: BackgroundTask;
+    tone: "ok" | "neutral" | "warn" | "danger" | "accent";
+    statusLabel: (status: BackgroundTaskStatus) => string;
+    elapsed: string;
+    chatTitle: string;
+    live: boolean;
+    cancelling?: boolean;
+    oncancel: () => void;
+    onclose: () => void;
+  } = $props();
+</script>
+
+<Drawer title={task.title} subtitle={task.id} wide {onclose}>
+  <dl class="kv plain">
+    <dt>{t("bg.col.status")}</dt><dd><Badge {tone} dot>{statusLabel(task.status)}</Badge><span class="tnum fg-3">{elapsed}</span></dd>
+    <dt>{t("bg.col.scope")}</dt><dd><span>{chatTitle}</span>{#if chatTitle !== task.scopeKey}<span class="mono fg-3">{task.scopeKey}</span>{/if}</dd>
+    <dt>{t("bg.startedAt")}</dt><dd class="tnum">{datetime(task.startedAt)}</dd>
+    <dt>{t("bg.finishedAt")}</dt><dd class="tnum">{datetime(task.finishedAt)}</dd>
+    <dt>{t("bg.taskId")}</dt><dd class="mono">{task.id}</dd>
+  </dl>
+
+  <div class="block-title">{t("bg.prompt")}</div>
+  <div class="text-block">{task.prompt}</div>
+
+  {#if task.error}
+    <div class="block-title">{t("bg.error")}</div>
+    <div class="text-block danger">{task.error}</div>
+  {/if}
+
+  <div class="block-title">{t("bg.result")}</div>
+  {#if task.resultSummary}
+    <div class="text-block">{task.resultSummary}</div>
+  {:else}
+    <p class="fg-3">{t("bg.noResult")}</p>
+  {/if}
+
+  <div class="block-title">{t("bg.progress")} <span class="fg-3 tnum">({task.steps.length})</span></div>
+  {#if task.steps.length}
+    <div class="timeline">
+      {#each task.steps as step, index (index)}
+        <div class="timeline-item">
+          <span class="dot {index === task.steps.length - 1 && live ? '' : 'ok'}"></span>
+          <div class="pre-wrap">{step}</div>
+        </div>
+      {/each}
+    </div>
+  {:else}
+    <p class="fg-3">{t("bg.noSteps")}</p>
+  {/if}
+
+  {#snippet footer()}
+    {#if live}
+      <button class="btn danger start" type="button" disabled={cancelling} onclick={oncancel}>{t("bg.cancel")}</button>
+    {/if}
+    <button class="btn primary" type="button" onclick={onclose}>{t("common.close")}</button>
+  {/snippet}
+</Drawer>

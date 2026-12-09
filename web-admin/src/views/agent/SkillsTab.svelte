@@ -85,7 +85,7 @@
                 <Badge tone={draft.action === "create" ? "accent" : "warn"}>{t(draft.action === "create" ? "skills.drafts.create" : "skills.drafts.update")}</Badge>
                 <Badge mono outline>{draft.skillId}</Badge>
               </span>
-              {#if draft.reason}<span class="list-text fg-2">{draft.reason}</span>{/if}
+              {#if draft.reason}<span class="list-text fg-2 break-anywhere">{draft.reason}</span>{/if}
               <span class="list-meta">
                 <span>{t("skills.scopes")}: {draft.scopes.map(skillScopeLabel).join(", ")}</span>
                 <span>{relative(draft.createdAt)}</span>
@@ -117,8 +117,8 @@
         {#each skills as skill (skill.id)}
           <div class="list-item">
             <div class="list-body">
-              <span class="cell-title">{skill.name}<Badge mono outline>{skill.id}</Badge></span>
-              <span class="list-text fg-2">{skill.description}</span>
+              <span class="cell-title"><span class="break-anywhere">{skill.name}</span><Badge mono outline>{skill.id}</Badge></span>
+              <span class="list-text fg-2 clamp-3" title={skill.description}>{skill.description}</span>
               <span class="list-meta">
                 <span>{t("skills.scopes")}: {skill.scopes.map(skillScopeLabel).join(", ")}</span>
                 {#if skill.triggers.length}<span>{t("skills.triggers")}: {skill.triggers.join(", ")}</span>{/if}

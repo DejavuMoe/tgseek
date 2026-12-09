@@ -232,12 +232,12 @@
           <a class="tile" href="#/channels">
             <span class="tile-head">
               <span class="dot {CHANNEL_TONE[channel.state]} {channel.state === 'running' ? 'live' : ''}"></span>
-              <span class="tile-title truncate">{channel.name}</span>
+              <span class="tile-title truncate" title={channel.name}>{channel.name}</span>
               <Badge tone={CHANNEL_TONE[channel.state] === 'off' ? 'neutral' : CHANNEL_TONE[channel.state]}>{channelStateLabel(channel.state)}</Badge>
             </span>
-            <span class="tile-meta"><Badge mono outline>{channel.platform}</Badge><span class="mono fg-3 truncate">{channel.id}</span></span>
+            <span class="tile-meta"><Badge mono outline>{channel.platform}</Badge><span class="mono fg-3 truncate" title={channel.id}>{channel.id}</span></span>
             <span class="tile-foot fg-3">
-              {#if channel.health?.lastError}<span class="danger-fg truncate">{channel.health.lastError}</span>
+              {#if channel.health?.lastError}<span class="danger-fg truncate" title={channel.health.lastError}>{channel.health.lastError}</span>
               {:else if channel.health?.lastInboundAt}{t("dash.channels.lastMsg")} {relative(channel.health.lastInboundAt, now)}
               {:else}{t("dash.channels.noMsg")}{/if}
             </span>
@@ -302,12 +302,12 @@
             {#each recentJobs as job (job.id)}
               <div class="list-item">
                 <div class="list-body">
-                  <span class="cell-title">{job.title}<Badge tone={job.effectiveStatus === "scheduled" ? "ok" : job.effectiveStatus === "blocked" ? "warn" : "neutral"}>{jobStatusLabel(job.effectiveStatus)}</Badge></span>
+                  <span class="cell-title"><span class="break-anywhere">{job.title}</span><Badge tone={job.effectiveStatus === "scheduled" ? "ok" : job.effectiveStatus === "blocked" ? "warn" : "neutral"}>{jobStatusLabel(job.effectiveStatus)}</Badge></span>
                   <span class="list-meta">
                     <span>{job.lastRunAt ? t("dash.jobs.lastRun", { when: relative(job.lastRunAt, now) }) : t("dash.jobs.never")}</span>
                     {#if job.nextRunAt}<span>{t("dash.jobs.next", { when: relative(job.nextRunAt, now) })}</span>{/if}
                   </span>
-                  {#if job.lastError}<span class="cell-error">{job.lastError}</span>{/if}
+                  {#if job.lastError}<span class="cell-error clamp-3" title={job.lastError}>{job.lastError}</span>{/if}
                 </div>
               </div>
             {/each}

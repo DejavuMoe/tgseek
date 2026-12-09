@@ -101,28 +101,28 @@
       <table class="table">
         <thead>
           <tr>
-            <th>{t("goal.col.goal")}</th><th>{t("goal.col.status")}</th><th>{t("goal.col.scope")}</th><th>{t("goal.col.wake")}</th>
-            <th>{t("goal.col.next")}</th><th>{t("goal.col.latest")}</th><th class="right">{t("goal.col.actions")}</th>
+            <th>{t("goal.col.goal")}</th><th class="cell-nowrap">{t("goal.col.status")}</th><th>{t("goal.col.scope")}</th><th>{t("goal.col.wake")}</th>
+            <th class="cell-nowrap">{t("goal.col.next")}</th><th>{t("goal.col.latest")}</th><th class="cell-actions">{t("goal.col.actions")}</th>
           </tr>
         </thead>
         <tbody>
           {#each goals as goal (goal.id)}
             {@const wake = wakeSummary(goal)}
             <tr class:row-muted={goal.status !== "active"}>
-              <td>
+              <td class="cell-primary">
                 <div class="cell">
-                  <span class="cell-title">{goal.title}{#if goal.running}<Badge tone="accent" dot>{t("goal.running")}</Badge>{/if}</span>
-                  <span class="cell-sub truncate job-target" title={goal.objective}>{goal.objective}</span>
+                  <span class="cell-title"><span class="clamp-2" title={goal.title}>{goal.title}</span>{#if goal.running}<Badge tone="accent" dot>{t("goal.running")}</Badge>{/if}</span>
+                  <span class="cell-sub"><span class="cell-text clamp-2" title={goal.objective}>{goal.objective}</span></span>
                 </div>
               </td>
-              <td><Badge tone={GOAL_STATUS_TONE[goal.status]} dot>{goalStatusLabel(goal.status)}</Badge></td>
+              <td class="cell-nowrap"><Badge tone={GOAL_STATUS_TONE[goal.status]} dot>{goalStatusLabel(goal.status)}</Badge></td>
               <td><span class="truncate job-target" title={goal.scopeKey}>{chatTitle(goal.scopeKey)}</span></td>
               <td>
                 {#if wake.length}
                   <div class="stack">{#each wake as part (part)}<span class="truncate job-target" title={part}>{part}</span>{/each}</div>
                 {:else}<span class="fg-3">{t("goal.noWake")}</span>{/if}
               </td>
-              <td class="nowrap tnum">
+              <td class="cell-nowrap tnum">
                 {#if goal.status === "active" && goal.nextWakeAt}<span title={datetime(goal.nextWakeAt)}>{relative(goal.nextWakeAt)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
@@ -130,11 +130,11 @@
                 {#if goal.latestRun}
                   <div class="cell">
                     <span class="cell-title"><Badge tone={goalRunTone(goal.latestRun.status)}>{goalRunLabel(goal.latestRun.status)}</Badge></span>
-                    <span class="cell-sub tnum" title={goal.latestRun.summary}>{goalTriggerLabel(goal.latestRun.trigger)} · {relative(goal.latestRun.startedAt)}</span>
+                    <span class="cell-sub tnum nowrap" title={goal.latestRun.summary}>{goalTriggerLabel(goal.latestRun.trigger)} · {relative(goal.latestRun.startedAt)}</span>
                   </div>
                 {:else}<span class="fg-3">{t("goal.neverRun")}</span>{/if}
               </td>
-              <td>
+              <td class="cell-actions">
                 <div class="row-actions">
                   <button class="btn ghost" type="button" disabled={finished(goal) || goal.running || busy[goal.id]} title={t("goal.runTip")} onclick={() => runNow(goal)}>{t("goal.run")}</button>
                   {#if !finished(goal)}

@@ -122,16 +122,16 @@
     {:else}
       <div class="table-scroll">
         <table class="table">
-          <thead><tr><th>{t("own.col.instance")}</th><th>{t("own.col.user")}</th><th>{t("own.col.name")}</th><th>{t("own.col.via")}</th><th>{t("own.col.created")}</th><th></th></tr></thead>
+          <thead><tr><th>{t("own.col.instance")}</th><th>{t("own.col.user")}</th><th>{t("own.col.name")}</th><th class="cell-nowrap">{t("own.col.via")}</th><th class="cell-nowrap">{t("own.col.created")}</th><th class="cell-actions"></th></tr></thead>
           <tbody>
             {#each owners as owner (owner.channelInstanceId + "/" + owner.platformUserId)}
               <tr>
                 <td><span class="cell-title">{owner.channelInstanceId}</span><span class="cell-sub">{owner.platform}</span></td>
-                <td class="mono">{owner.platformUserId}</td>
-                <td>{owner.displayName || "—"}</td>
-                <td><Badge>{owner.verifiedVia === "pairing_code" ? t("own.via.pairing_code") : owner.verifiedVia === "web_admin" ? t("own.via.web_admin") : owner.verifiedVia}</Badge></td>
-                <td class="fg-3 nowrap">{datetime(owner.createdAt)}</td>
-                <td class="right"><button class="btn ghost sm danger-fg" type="button" onclick={() => revoke(owner)}>{t("own.revoke")}</button></td>
+                <td class="mono break-anywhere">{owner.platformUserId}</td>
+                <td class="break-anywhere">{owner.displayName || "—"}</td>
+                <td class="cell-nowrap"><Badge>{owner.verifiedVia === "pairing_code" ? t("own.via.pairing_code") : owner.verifiedVia === "web_admin" ? t("own.via.web_admin") : owner.verifiedVia}</Badge></td>
+                <td class="fg-3 cell-nowrap">{datetime(owner.createdAt)}</td>
+                <td class="cell-actions"><button class="btn ghost sm danger-fg" type="button" onclick={() => revoke(owner)}>{t("own.revoke")}</button></td>
               </tr>
             {/each}
           </tbody>

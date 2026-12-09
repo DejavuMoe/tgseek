@@ -130,8 +130,11 @@
 <style>
   .kb-panel, .kb-editor { display: grid; gap: 12px; }
   .kb-layout { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 3fr); gap: 16px; }
-  .kb-files { display: grid; gap: 2px; max-height: 28rem; overflow-y: auto; }
-  .kb-file { display: grid; text-align: left; }
+  .kb-layout > .stack { align-content: start; }
+  .kb-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 28rem; overflow-y: auto; }
+  /* Two lines (path + size/date): the shared rail item is a fixed 34px row, so it grows here. */
+  .kb-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; height: auto; min-height: 34px; padding-block: 6px; text-align: left; }
+  .kb-file .meta { margin-left: 0; white-space: normal; overflow-wrap: anywhere; }
   .kb-editor .input, .kb-editor .textarea { width: 100%; }
   .kb-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   @media (max-width: 1000px) {

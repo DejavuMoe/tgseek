@@ -124,7 +124,7 @@
         {#each overrides as item (item.scopeKey)}
           <div class="list-item">
             <div class="list-body">
-              <span class="cell-title">{item.title || item.scopeKey}</span>
+              <span class="cell-title"><span class="break-anywhere">{item.title || item.scopeKey}</span></span>
               <span class="list-meta"><span class="mono">{item.scopeKey}</span><span>{t("persona.overrides.layers", { layers: Object.keys(item.override).map(layerName).join(" / ") })}</span></span>
             </div>
             <div class="row-actions"><button class="btn ghost" type="button" onclick={() => (editing = item.scopeKey)}>{t("common.edit")}</button></div>

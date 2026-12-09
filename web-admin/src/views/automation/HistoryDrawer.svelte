@@ -53,7 +53,7 @@
   <dl class="kv plain">
     <dt>{t("hist.id")}</dt><dd class="mono">{job.id}</dd>
     <dt>{t("hist.lastRun")}</dt><dd class="tnum">{datetime(job.lastRunAt)}</dd>
-    {#if job.lastError}<dt>{t("hist.lastError")}</dt><dd class="danger-fg">{job.lastError}</dd>{/if}
+    {#if job.lastError}<dt>{t("hist.lastError")}</dt><dd class="danger-fg"><span class="pre-wrap">{job.lastError}</span></dd>{/if}
   </dl>
 
   <div class="block-title">{t("hist.recent")}</div>
@@ -71,8 +71,8 @@
               <span class="tnum">{t("hist.took", { time: ms(run.finishedAt - run.startedAt) })}</span>
               {#if run.coverageGaps.length}<Badge tone="warn">{t("hist.gaps", { n: run.coverageGaps.length })}</Badge>{/if}
             </div>
-            {#if run.summary}<div>{run.summary}</div>{/if}
-            {#if run.error}<div class="danger-fg">{run.error}</div>{/if}
+            {#if run.summary}<div class="pre-wrap">{run.summary}</div>{/if}
+            {#if run.error}<div class="danger-fg pre-wrap">{run.error}</div>{/if}
           </div>
         </div>
       {/each}
