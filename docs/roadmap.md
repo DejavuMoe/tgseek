@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.5.4` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `3e36d90`).
+> **Current baseline**: `v0.5.5` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `3e36d90`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (802 tests across 60 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (803 tests across 60 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
 
 ---
 
@@ -18,14 +18,14 @@ Delivery is split into **three independently releasable milestones**:
 
 Eliminates the "add one platform API → modify core → release core" bottleneck and turns the sandbox into a first-class, daily-usable execution environment.
 
-- [ ] **SDK v2.1: Two-Layer Channel Capabilities & Channel-Scoped Native Tools**
+- [x] **SDK v2.1: Two-Layer Channel Capabilities & Channel-Scoped Native Tools**
   - Expand the core cross-platform `ChannelPort` intersection: `sendMedia` (photo / audio / voice / video / animation / document), `react` (emoji reaction), `sendPoll` / `stopPoll`, and inbound rich attachments (voice, audio, video, PDF/code/text documents, GIF).
   - Add **`channelTools`** on `ChannelDriver` so channel plugins can directly register platform-native LLM tools bound to the live `instanceId` and its authenticated platform client — exposed only in chats of that platform, evolving via hot plugin upgrades with zero core changes.
   - Upgrade `FORMAT_RULES` and `src/format/` to expose all canonical rich-text capabilities (`<tg-time>`, `||spoiler||`, underline, expandable quotes, custom emoji where supported).
-- [ ] **Official Channel Plugins v2.0 (Telegram Benchmark + Full 7-Channel Alignment)**
+- [x] **Official Channel Plugins v2.0 (Telegram Benchmark + Full 7-Channel Alignment)**
   - **`channel-telegram` v2.0** (aligned with Bot API 9.3–10.5): full rich-media send/receive (`sendPhoto`, `sendVoice`, `sendAudio`, `sendVideo`, `sendAnimation`, `sendMediaGroup`, `sendSticker`, `sendLocation`, `sendDice`), interactive (`sendPoll`/`stopPoll`, `setMessageReaction`, `sendChecklist`), full moderation (`deleteMessages` batch up to 100, `banChatSenderChat`/`unbanChatSenderChat`, `setChatTitle`/`setChatDescription`/`setChatPhoto`, fine-grained `setChatPermissions`, `createChatInviteLink`/`revokeChatInviteLink`, `promoteChatMember`/`setChatAdministratorCustomTitle`, `getChatMemberCount`), Forum Topics CRUD (`createForumTopic`/`editForumTopic`/`closeForumTopic`/`reopenForumTopic`/`deleteForumTopic`), and `sendMessageDraft` `can_stop` / `MessageGenerationStopped` handling.
   - **All 6 other official channel plugins** (`channel-discord`, `channel-feishu`, `channel-slack`, `channel-wecom`, `channel-onebot`, `channel-weixin`): implement core `sendMedia` / `react` / `sendPoll` where supported + register each platform's high-frequency native tools (Discord threads/roles/embeds, Feishu cards/docs/media, WeCom/Slack/OneBot/WeChat media & native actions).
-- [ ] **Sandbox v2 — Tiered Workspace & Artifact Delivery**
+- [x] **Sandbox v2 — Tiered Workspace & Artifact Delivery**
   - **Tiered Freedom & RBAC (`code` capability)**:
     - Owners get full access to `<DATA_DIR>/sandbox/owner` across **DM, groups, scheduled jobs, and background tasks** (configurable freedom preset in Web Admin: Conservative / Standard / Unrestricted Owner).
     - Non-owner members explicitly granted the new **`code`** capability run inside **isolated per-scope/per-user workspaces** (`<DATA_DIR>/sandbox/scopes/<hash>`) with stricter rate limits, quotas, timeouts, restricted network policy, prompt-injection output framing, and hard isolation from owner files, `SKILL.md` skills, and global memory.
@@ -39,13 +39,13 @@ Eliminates the "add one platform API → modify core → release core" bottlenec
 
 Transforms memory and skills from static storage into a living, self-improving system.
 
-- [ ] **Memory v4 — Hybrid Search + Dual-Track Filesystem Knowledge Base**
+- [x] **Memory v4 — Hybrid Search + Dual-Track Filesystem Knowledge Base**
   - **SQLite FTS5 + Optional Embedding Hybrid Retrieval**: upgrade structured short memories (`memories` table) with SQLite FTS5 full-text search (BM25) plus optional `embedding` model slot for semantic recall.
   - **Markdown Knowledge Base (`<DATA_DIR>/memory/`)**: structured long-form Markdown notes (people profiles, project context, SOPs, lessons learned, reflection logs) readable, writable, and searchable by the agent via unified memory tools, with a dual view (structured table + Markdown editor) in the Web Admin Console.
-- [ ] **Two-Stage Self-Learning & Reflection Loop**
+- [x] **Two-Stage Self-Learning & Reflection Loop**
   - **Stage 1 — Post-Turn Lightweight Auto-Extract**: after substantive conversations or owner corrections, asynchronously extract durable facts, preferences, and decisions using a low-cost slot (`digest`/`guard`) so key context is never lost when the main model forgets `memory_write`.
   - **Stage 2 — Daily Deep Reflection**: nightly review of failed tool calls, repeated workflows, and owner corrections to update knowledge notes and propose or refine procedural skills.
-- [ ] **Self-Authoring Procedural Skills (`SKILL.md` Evolution)**
+- [x] **Self-Authoring Procedural Skills (`SKILL.md` Evolution)**
   - Add `skill_create` / `skill_update` tools for owner-authorized contexts so the agent can codify working workflows and lessons directly into `SKILL.md`.
   - **Configurable Approval Policy** (in Web Admin): choose between **autonomous learning** (auto-apply with full version history & one-click rollback in console) or **owner confirmation** (save as draft + send interactive approval buttons to the owner).
 
@@ -93,7 +93,7 @@ Eliminates state/memory drift between the core runtime and the model's self-perc
 
 ---
 
-## 3. Shipped (v0.4.0 – v0.5.4)
+## 3. Shipped (v0.4.0 – v0.5.5)
 
 Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.md); full release notes live in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -110,6 +110,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.5.2`** | Core optional multimodal model slots (`stt`, `tts`, `image`, `embedding` reusing configured providers & `ProxyRouter`, inbound voice auto-transcription, `media_generate_image` & `media_generate_speech` tools, Memory v4 embedding indexing & recall, Models UI); Persistent Goals engine (schema `v5` `goals` & `goal_runs`, 30s heartbeat, `goal_manage` & `schedule_followup` tools, keyword/member-join/webhookTag event triggers, Automation → Goals UI); Hybrid async background sub-agents (`BackgroundTaskManager`, `spawn_background_task` / `manage_background_task`, Automation → Background Tasks live monitor); real-process `test/e2e-v050.test.ts` acceptance test. |
 | **`v0.5.3`** | Feature plugin inbound webhooks (`/webhooks/plugin/<pluginId>[/<sub-path>]`), `api.goals.emitWebhook(tag, context)` (`GoalEngine.onWebhook`), and `api.notify.sendMarkdown(scopeKey, markdown)` gated by `permissions.automation` (`webhook`, `notify`, minimum risk `standard`); official **`webhook-ingress`** plugin (`v1.0.0`, Bearer / HMAC-SHA256 auth, dedup, smart Uptime Kuma / Alertmanager / Changedetection / JSON formatting, direct chat notify + goal wakeups, owner-only `webhook_*` tools). |
 | **`v0.5.4`** | Unified live runtime snapshot (`buildRuntimeSnapshot`) shared across foreground DM/groups, background sub-agents and persistent goal wakeups with explicit truth hierarchy above long-term memory/summaries; memory hygiene in `AutoExtractService` / `memory_save` and clarified `sandbox_exec` network wording; configurable `chatMaxIterations` (default `15`, `1–50`) and `bgMaxIterations` (default `50`, `5–100`) in **System & Security → General** and via owner-only `sys_runtime_config` chat tool, plus soft handoff hint before the final foreground round. |
+| **`v0.5.5`** | Per-slot output token defaults (`16384` for `chat`/`digest`/`planner`, `120s` timeout) with `SlotDrawer` placeholder fallback and honest `finish=length` truncation reporting; full Web Admin long-content layout & overflow fix across all 7 sections (`.clamp-1/2/3`, `.table-wrap`, `.cell-*` utilities, live `BackgroundTaskDrawer`, fixed catalog/KB/drawer/card overflows). |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
