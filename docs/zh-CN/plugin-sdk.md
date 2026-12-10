@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v7`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有）。
+> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v8`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有）。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 
 tgseek 插件是一个基于 `@tgseek/sdk` 构建的 ES 模块。管理员在 Web 管理后台里安装它（来自插件商店、两个 HTTPS 直链或上传文件），审阅它申请的权限，然后打开开关。不需要重新构建 tgseek，也不需要重启：插件的挂载、改配置、升级和卸载都在服务运行中完成。
@@ -332,6 +332,8 @@ export default definePlugin({
 通道支持时，核心把它们以 `chat_react`、`chat_send_poll` 和（用于沙盒文件的）`sandbox_send_file` 工具提供给模型。
 
 **入站附件。** 除 `images` 外，规范化后的 `InboundMessage`（以及它的 `replyTo`）可以带 `attachments: InboundAttachment[]`，涵盖语音、音频、视频、动图、文档和贴纸。`InboundAttachment` 包含 `kind`、可选的 `mime`、`filename`、`size` 和 `durationSec`，以及一个懒加载的 `load(signal?)`，用来把字节下载到内存；请在 `load` 里自行限制大小，平台提供大小时也请填写 `size`。核心自己从不把字节写入磁盘：文档只在一次对话轮次里被读取（文本摘录；调用者可以使用沙盒时，还会在其沙盒工作区的 `.inbox/` 里保存一份副本），历史里只保存元数据。
+
+**入站表情回应**（核心 ≥ `0.6.2`）。驱动可以用 `{ type: "reaction", reaction }` 报告某条消息上的表情回应，其中 `InboundReaction` 包含 `instanceId`、`platform`、`chatId`、`chatType`、`messageId`、`user`（一个 `InboundSender`）、`added` 和 `removed`（emoji 或平台的短名称，例如 `+1`；可选的 `current` 是这个人改动后的完整集合）以及 `timestampMs`。请使用与消息以及 `send` 结果相同的会话 ID 和消息 ID，这样核心才能把表情回应对应到它自己的回复。每个事件最多 `MAX_REACTIONS_PER_EVENT`（20）项，每项最多 `MAX_REACTION_CHARS`（64）个字符，并且不要报告机器人自己的表情回应。这个事件是可选的。核心只把它用于一件事：回复所针对的人或主人对机器人某条回复点的赞或踩，就是对那一轮的反馈（规范 §10.5）。其他消息上的表情回应会被丢弃，什么都不保存。
 
 **通道工具。** `adapter.tools` 是一组 `defineChannelTool(spec)` 工具（字段与 `defineTool` 相同，见 §5.3），它们闭包持有该实例已认证的平台客户端，例如 `tg_manage_topic` 或 `discord_manage_thread`。实例启动时宿主注册它们，停止时移除。名称必须列在 `permissions.tools` 中。通道工具只在它所属实例的会话里可见（`ctx.chat.instanceId`）；同一个驱动的多个实例可以声明同名工具，每次调用都会路由到该会话所属的实例。沿用标准 RBAC：`anyOf`、`scopes`、`ownerDmOnly`、超时和输出脱敏。
 

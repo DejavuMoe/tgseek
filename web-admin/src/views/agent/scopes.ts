@@ -1,4 +1,5 @@
 /** Helpers shared by the Agent views: chat names, skill scopes and the pinned-memory limits. */
+import { t } from "../../lib/i18n.svelte";
 import type { Chat } from "../../lib/types";
 import { RESERVED_INSTANCE_IDS, skillScopeLabel } from "../labels";
 
@@ -8,6 +9,20 @@ const CHAT_SCOPE_KEY = /^([a-z][a-z0-9_-]{1,31}):(chat|channel|dm):([A-Za-z0-9_.
 export function isChatScopeKey(key: string): boolean {
   const match = CHAT_SCOPE_KEY.exec(key);
   return match !== null && !RESERVED_INSTANCE_IDS.includes(match[1]!);
+}
+
+const PROFILE_SCOPE_KEY = /^([a-z][a-z0-9_-]{1,31}):user:(.+)$/;
+
+/**
+ * Where something learned lives, for display: the global scope, a known conversation by name, a person's profile
+ * (`<instanceId>:user:<userId>`, named by `personName` when known), or the raw key.
+ */
+export function learningScopeName(scope: string, chats: readonly Chat[], personName?: string | null): string {
+  if (scope === "global") return t("lrn.scope.global");
+  const chat = chats.find((item) => item.scopeKey === scope);
+  if (chat) return chatName(chat);
+  const profile = PROFILE_SCOPE_KEY.exec(scope);
+  return profile ? t("lrn.scope.profile", { name: personName || profile[2]! }) : scope;
 }
 
 /** Same rule as `skillIdSchema` in src/skills/manager.ts. */

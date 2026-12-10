@@ -28,7 +28,7 @@ import type { AnyToolSpec } from "../tools/executor";
 import { ToolError, type ToolContext } from "../tools/types";
 import type { EgressRoute } from "../web/proxy-router";
 import type { ChannelRegistry } from "./registry";
-import type { ChannelAdapter, ChannelCapabilities, ChannelPort, InboundEvent, InboundSink } from "./types";
+import { inboundInstanceId, type ChannelAdapter, type ChannelCapabilities, type ChannelPort, type InboundEvent, type InboundSink } from "./types";
 
 /** Path of an instance's webhook on the console listener. */
 export const channelWebhookPath = (instanceId: string): string => `/webhooks/channel/${instanceId}`;
@@ -399,7 +399,7 @@ export class ChannelDriverRegistry {
 
   /** Events an instance pushes outside its start sink: only its own events reach the pipeline. */
   private async dispatch(instanceId: string, event: InboundEvent): Promise<boolean> {
-    const owner = event.type === "message" ? event.message.instanceId : event.type === "member" ? event.event.instanceId : event.action.instanceId;
+    const owner = inboundInstanceId(event);
     if (owner !== instanceId) throw new ChannelDriverError(`channel ${instanceId} cannot dispatch events of ${String(owner)}`);
     if (!this.running.has(instanceId)) return false;
     return this.channels.dispatch(instanceId, event);

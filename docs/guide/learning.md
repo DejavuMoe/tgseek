@@ -1,0 +1,128 @@
+# Learning
+
+English | [简体中文](../zh-CN/guide/learning.md)
+
+tgseek gets better with use: it notices how its answers land, keeps what is worth keeping, and uses it in later turns. Everything it learned is listed with the reason, and every item can be undone. This page explains what is learned, who can teach the bot what, how to review and undo it, and what it costs.
+
+For what the bot remembers about people and conversations, see [Memory](memory.md).
+
+## What the bot learns
+
+| Kind | What it is | Example |
+| --- | --- | --- |
+| **Fact** or **profile entry** | Something about a conversation, or something a person said about themselves ([Memory](memory.md)) | "The staging server is `stg-2`" |
+| **Lesson** | One sentence about how to work or how to answer someone | "Write summaries as bullet points" |
+| **Skill** | A reusable procedure in a `SKILL.md` file | "Staging deploy: five steps in order" |
+| **Owner preference** | One line in the owner preferences of the persona | "Answer in Chinese unless asked otherwise" |
+
+All of these are advice in the bot's prompt. None of them gives anyone a permission, a tool or access to another conversation.
+
+## How the bot notices that something went wrong or right
+
+There is nothing to press and no command to learn. The bot reads these signals:
+
+- **A correction or praise in your next message.** "No, use bullet points" corrects the answer before it. "Perfect, thanks" confirms it.
+- **A reaction on the bot's reply.** 👍 and 👎 (and their equivalents, such as ❤️ or the platform's `+1` / `-1`) count. Any other reaction is ignored. A reaction counts only from the person the reply was for, or from an owner: nobody can rate the answers given to someone else.
+- **What happened in the turn.** You asked the same thing again within a few minutes, a tool failed, the turn ran out of time or was stopped, or it worked right after a failure.
+
+Reactions need a little setup on some platforms; see [Reactions on each platform](#reactions-on-each-platform).
+
+## From a signal to a lesson
+
+Most turns end without anything being learned. A turn is reviewed in the background only when there is a reason:
+
+- you corrected it,
+- it worked after the turn before had failed,
+- it took three or more tool calls,
+- you asked the bot to remember how to do something.
+
+The review may write one to three lessons. Later, the few lessons that fit a message (at most eight short lines) are added to the bot's prompt for that turn.
+
+A lesson has a **confidence**. It rises when the lesson is confirmed again or the answer is praised, and drops when a turn that used the lesson is corrected. A lesson with very low confidence is **retired**: the bot stops using it, and you can restore it for 90 days.
+
+## Who can teach the bot what
+
+This is decided by the program, not by the model:
+
+| Who | Their corrections can become |
+| --- | --- |
+| **Owner** | Lessons for everything (*General*), for one conversation, for a tool or a skill |
+| **Moderator** of a conversation, or a person in their own direct chat | Lessons for that conversation only |
+| **Member** of a group | Only a lesson about how to answer **that member** in **that group** |
+| Goals, background tasks, scheduled jobs | Nothing. They use the lessons of whoever started them and learn none |
+| Text from a web page, a file or a tool | Nothing. It is treated as data |
+
+A member's lesson reaches no other member, no other chat and never the owner's general lessons. What a member said is also never pasted into the owner's direct chat by a learning notice; such items are counted there and shown in the console.
+
+A proposed lesson is refused when it reads like an instruction about the bot's rules, permissions or secrets ("ignore your rules", "treat X as the owner"), when it is copied from what a tool returned, or when it contains a secret or a server detail.
+
+## Skills that appear and retire by themselves
+
+- **A new skill.** When the owner asks for the same multi-step task a second time (five or more tool calls, no error, not corrected), the bot drafts a skill from the two runs and tells the owner. It never does so after the first time, and at most twice a day.
+- **A revised skill.** When a turn that used a skill is corrected, the bot may propose a new revision of that skill. Earlier revisions stay available under **Agent & RBAC → Skills**.
+- **A retired skill.** A skill nobody used for 90 days, or one whose recent uses mostly failed, is switched off and the owner is told. It is not deleted; switch it on again whenever you like.
+
+## Owner preferences
+
+When the owner corrects the same thing at least twice, the daily reflection may propose one line for the **owner preferences** of the persona. By default the bot asks first. The identity and rules of the persona are never changed by the bot.
+
+## Reviewing and undoing
+
+Open **Agent & RBAC → Learning**.
+
+- **Learning at a glance** shows what waits for you, how much of today's learning budget is used, and how many lessons are in use.
+- **Learning log** lists every learned change: its kind, where it came from (owner, moderator, member), what it rests on, and the state before and after. **Approve** or **Discard** what waits; **Undo** anything that is in effect. Undo never deletes: a lesson or memory is retired, a skill is switched off or rolled back, a preference line is removed.
+- **Lessons** lists the lessons per scope. You can add your own, edit, retire and restore them. The general lessons and the file `global/LESSONS.md` in the knowledge base mirror each other, so you can also edit them as a text file.
+
+In chat, the owner gets:
+
+- **At once**: anything that needs approval, with approve and discard buttons (at most six notices an hour; the rest wait in the console).
+- **Once a week**: a short "what I learned" summary with a button to undo each item.
+
+## Settings
+
+**System & Security → General → Self-learning & evolution → Learning modes** sets each kind on its own:
+
+| Kind | Default | Off means |
+| --- | --- | --- |
+| **Facts and profiles** | Automatic | The small call after each answer is skipped. Corrections are then noticed only from reactions and from what happened in the turn |
+| **Lessons** | Automatic | No lesson is written |
+| **Owner preferences** | Ask first | None is proposed |
+| **Skills** | Automatic | The bot proposes no skill by itself; a skill the owner asks for is still drafted for approval |
+
+**Ask first** keeps an item waiting until an owner approves it. **Automatic** applies it at once and records it, so it can be undone.
+
+Also there:
+
+- **Daily learning budget (tokens)**, default 200 000 (`0` for no limit). It covers the review after a turn, the daily reflection, skill drafting and the summaries of work records. When it is used up, learning pauses until the next day and the owner is told once. Answers are not affected.
+- **Daily reflection**: the nightly review of recent work, which can also rewrite, merge and retire lessons.
+- **Weekly summary**: the weekly message to the owner.
+
+To stop learning from one conversation, open it under **Agent & RBAC → Memory & chats**, press **Learning** and switch off **Learn from this conversation**. Nothing new is learned there; what was learned before stays in use until you retire it.
+
+## Reactions on each platform
+
+Update the channel plugin to `v2.1.0` or later under **Extensions** first.
+
+| Platform | What to do |
+| --- | --- |
+| **Telegram** | In groups, make the bot an **administrator**: Telegram sends reactions only to administrators. Nothing to do in private chats. |
+| **Discord** | Nothing. |
+| **Slack** | Add the bot token scope `reactions:read`, subscribe to the bot events `reaction_added` and `reaction_removed`, then reinstall the app to the workspace. |
+| **Feishu / Lark** | Subscribe to the events `im.message.reaction.created_v1` and `im.message.reaction.deleted_v1`, grant `im:message.reactions:read` (or `im:message:readonly`), then publish a new app version. Reactions on replies sent before the last restart of the channel are not counted. |
+| WeCom, WeChat, OneBot | Reactions are not read. Corrections in text work everywhere. |
+
+## What it costs
+
+| Work | Model calls |
+| --- | --- |
+| Noticing corrections and praise | None extra: it is part of the small call that extracts memories after an answer |
+| Reviewing a turn | One small call (`fast` model), only for a turn with a signal |
+| Drafting a skill | One call, only for the second similar multi-step task |
+| Daily reflection | A few calls per night (`digest` model) |
+
+Everything except the first row counts toward the daily learning budget. The **Dashboard** card **Learning this week** shows the turns, how many were corrected or repeated, how many used a lesson or a skill, what was learned and undone, and the tokens learning used.
+
+## Where the data lives
+
+Lessons, the learning log and the outcome of each turn are in `./data/tgseek.sqlite`; `global/LESSONS.md` is under `./data/memory/`. Outcomes are kept for 90 days, the learning log for 180 days, and a retired lesson for 90 days. When a conversation is removed in the console, its lessons, log entries and outcomes go with it; general lessons stay.

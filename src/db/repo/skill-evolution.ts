@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Db } from "../client";
 
 /** Who saved a skill revision. */
-export const SKILL_REVISION_SOURCES = ["admin", "agent", "reflection", "rollback"] as const;
+export const SKILL_REVISION_SOURCES = ["admin", "agent", "reflection", "learning", "rollback"] as const;
 export type SkillRevisionSource = (typeof SKILL_REVISION_SOURCES)[number];
 
 export const SKILL_DRAFT_ACTIONS = ["create", "update"] as const;

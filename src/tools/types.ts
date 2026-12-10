@@ -108,6 +108,8 @@ export interface ToolContext {
     replyToMessageId?: string;
     /** Message id of the trigger message itself. */
     triggerMessageId?: string;
+    /** The turn's id in the session transcript (self-learning traces). */
+    turnId?: string;
     /** Thread / forum topic the trigger was posted in. */
     threadId?: string;
     /** Marks of the knowledge-base passages shown in this turn, so `kb_search` continues the numbering of automatic retrieval. */

@@ -16,12 +16,14 @@
    - 上传和下载图片、文件；
    - 创建和更新卡片（流式卡片和按钮需要）；
    - 置顶消息，读取群信息和群成员；
-   - 读取用户基本信息（用来显示名字）。
+   - 读取用户基本信息（用来显示名字）；
+   - 要把表情回应当作反馈（见[学习](../learning.md)）：读取消息上的表情回应（`im:message.reactions:read`），除非应用已经可以读取单聊和群聊消息（`im:message:readonly`）。
 4. 订阅这些事件：
    - `im.message.receive_v1`（新消息）；
    - `im.chat.member.user.added_v1`、`im.chat.member.user.deleted_v1` 和 `im.chat.member.user.withdrawn_v1`（成员加入与离开，入群验证需要）；
    - `im.chat.member.bot.added_v1` 和 `im.chat.member.bot.deleted_v1`（机器人被拉进群或被移出群）；
-   - `card.action.trigger`（卡片上的按钮点击）。
+   - `card.action.trigger`（卡片上的按钮点击）；
+   - `im.message.reaction.created_v1` 和 `im.message.reaction.deleted_v1`（消息上的表情回应，用作对回答的反馈）。
 5. 选择事件的送达方式：
    - 长连接（默认）：由 tgseek 去连接平台，不需要公网地址。在应用的事件设置里选择长连接方式。
    - Webhook：由平台来调用你的服务器，需要公网 HTTPS 地址。在事件设置里复制 Verification Token；如果开启了加密，还要复制 Encrypt Key。
@@ -65,4 +67,5 @@ Webhook 模式至少需要 Verification Token 和 Encrypt Key 之一。
 - 飞书机器人不能禁言成员。“禁言”会在期限内撤回该成员的消息。“封禁”会把成员移出，成员重新加入时会再次被移出。
 - 如果你的应用用不了卡片流式，回答会退回为编辑卡片。
 - 支持话题（topic）。
+- 只有通道实例上次启动以来机器人发出的回复，其上的表情回应才算反馈：表情回应事件不带会话信息，插件只在内存里记住自己最近的回复。
 - 上面的权限列表按功能描述，没有写确切的权限名，因为名称由平台定义。

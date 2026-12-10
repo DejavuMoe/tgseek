@@ -3,7 +3,8 @@
   import { compact } from "../lib/format";
 
   interface Point { label: string; full: string; value: number; sub: string }
-  let { points, unit, empty }: { points: Point[]; unit: string; empty?: string } = $props();
+  /** `label`: the chart's accessible name; by default the usage total ("Usage trend: 1,234 tokens in total"). */
+  let { points, unit, empty, label }: { points: Point[]; unit: string; empty?: string; label?: string } = $props();
 
   const PAD_X = 20;
   const H = 200;
@@ -53,7 +54,7 @@
 </script>
 
 <div class="chart" class:hovering={hover !== null} bind:clientWidth={boxW}>
-  <svg viewBox="0 0 {W} {H}" role="img" aria-label={t("chart.aria", { total: compact(total), unit })}>
+  <svg viewBox="0 0 {W} {H}" role="img" aria-label={label ?? t("chart.aria", { total: compact(total), unit })}>
     {#each ticks as tick, i (tick)}
       <line class={i === 0 ? "baseline" : "grid"} x1={PAD_L} x2={W} y1={y(tick)} y2={y(tick)} />
       <text class="tick" x={PAD_L - 10} y={y(tick) + 4} text-anchor="end">{compact(tick)}</text>

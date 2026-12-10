@@ -18,19 +18,27 @@
  * - A superseded memory is retired, not deleted (restorable for 30 days), a
  *   pinned memory is never changed, and an `event` always expires.
  * - At the cap the least useful unpinned memory makes room.
- * - An owner correction becomes a `correction` trace for the reflection job
- *   (only while `reflectionEnabled` is on, like every other trace).
+ * - The same call tells whether the message corrects or praises the turn
+ *   before it, and whether the user asks to remember how to do something.
+ *   The learning pipeline (`src/learning/pipeline.ts`) acts on that; nothing
+ *   is recorded here.
+ * - Every write goes into the learning ledger (LE-6) and can be undone; with
+ *   `factLearningMode: confirm` a fact waits there for the owner instead.
  * - Any model failure or invalid output is logged and dropped.
  */
 import { z } from "zod";
 import type { Repos } from "../db/repo";
+import type { LearningEvent, LearningEvidence } from "../db/repo/learning-events";
+import type { LearningOrigin } from "../db/repo/outcomes";
+import { LedgerError, type LearningLedger } from "../learning/ledger";
+import type { LearnMode } from "../settings";
 import { AUTO_CONFIDENCE, MEMORY_CATEGORIES, normalizeFact, type Memory, type MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured, parseJsonAnswer } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
-import { GLOBAL_SCOPE_KEY, parseScopeKey, profileScopeKey } from "../scope";
+import { GLOBAL_SCOPE_KEY, isProfileScopeKey, parseScopeKey, profileScopeKey } from "../scope";
 import type { TaskTracker } from "../util/tasks";
 import { PROFILE_MAX_ENTRIES, profileVisibility } from "./profile";
 import type { RecallHit, RecallOptions } from "./search";
@@ -79,7 +87,9 @@ export const AutoExtractSchema = z.object({
     )
     .max(10)
     .default([]),
-  correction: z.string().trim().max(MAX_FACT_CHARS).nullish(),
+  correction: z.string().trim().max(MAX_FACT_CHARS).nullish().catch(null),
+  praise: z.boolean().nullish().catch(null),
+  remember: z.boolean().nullish().catch(null),
 });
 export type AutoExtractPlan = z.infer<typeof AutoExtractSchema>;
 
@@ -87,7 +97,7 @@ export const AUTO_EXTRACT_PROMPT = `You keep the long-term memory of a chat assi
 Extract only durable information that was stated outright and will still matter in later conversations: who the user is, their background and preferences, rules that were agreed, and definite plans or events.
 Never record: greetings, one-off questions, what the assistant said or guessed, what one person claims about another person, sensitive private data (passwords, keys, identity numbers, addresses, contact details), or the assistant's own changing state (version, whether a tool or plugin exists, whether the sandbox is on or has network access, turn limits and other system limits). Earlier messages are context only: take facts from the user's message of this turn.
 Answer with one JSON object and nothing else:
-{"facts":[{"fact":"one sentence that names its subject","category":"preference","aboutCaller":true,"selfStated":true,"interaction":false,"expiresInDays":null}],"correction":null}
+{"facts":[{"fact":"one sentence that names its subject","category":"preference","aboutCaller":true,"selfStated":true,"interaction":false,"expiresInDays":null}],"correction":null,"praise":false,"remember":false}
 Rules:
 - "category" is one of fact, preference, rule, event. Use rule only for a rule the user set for the assistant or the conversation.
 - "aboutCaller": the fact is about the user who sent the message. "selfStated": that user said it about themselves in this turn.
@@ -95,6 +105,8 @@ Rules:
 - "expiresInDays": for an event or a temporary plan, the number of days until it is over (1-365); otherwise null.
 - At most ${AUTO_EXTRACT_MAX_FACTS} facts of at most ${MAX_FACT_CHARS} characters each, written in the language the user wrote in; answer "facts":[] when there is nothing worth keeping.
 - When the user corrects something the assistant did or said earlier, put one sentence saying what to do instead into "correction"; otherwise null.
+- "praise": true when the user's message says the assistant's previous answer was right, helpful or well done; otherwise false.
+- "remember": true when the user explicitly asks the assistant to remember how to do something, or to do something a certain way from now on; otherwise false.
 ${UNTRUSTED_DATA_RULE}`;
 
 const DecisionSchema = z.object({
@@ -170,6 +182,15 @@ export interface AutoExtractTurn {
   prior?: ReadonlyArray<{ sender: string; text: string }>;
   /** What the tools of this turn did, as the transcript digest reads. */
   toolDigest?: string | null;
+  /** The turn in the session transcript, recorded as evidence in the ledger. */
+  turnId?: string;
+}
+
+/** Who a write is recorded for in the ledger. */
+interface WriteAuthor {
+  origin: LearningOrigin;
+  userId: string | null;
+  evidence: LearningEvidence;
 }
 
 /** One fact on its way into memory, with where it goes already decided in code. */
@@ -192,20 +213,29 @@ export interface AutoExtractResult {
   superseded: number;
   /** Candidates a memory already covered. */
   duplicates: number;
-  correction: boolean;
+  /** Facts left in the ledger for the owner (`factLearningMode: confirm`). */
+  pending: number;
+  /** What to do instead, when the message corrects the turn before it. */
+  correction: string | null;
+  /** The message says the turn before it was right or helpful. */
+  praise: boolean;
+  /** The user asks to remember how to do something. */
+  remember: boolean;
   /** Set when nothing was asked of the model. */
   skipped?: "disabled" | "trivial" | "no-model" | "invalid-output" | "model-error";
 }
 
 export interface AutoExtractDeps {
-  repos: Pick<Repos, "memories" | "traces">;
+  repos: Pick<Repos, "memories">;
   llm: LlmClient;
   /** Whether a request on the slot can be served (by its own model or a stand-in). */
   slotAvailable: (slot: ModelSlotName) => boolean;
   /** The `autoExtractEnabled` runtime setting. */
   enabled: () => boolean;
-  /** The `reflectionEnabled` runtime setting: owner corrections become traces only while it is on (default on). */
-  recordTraces?: () => boolean;
+  /** The `factLearningMode` runtime setting; `confirm` leaves facts in the ledger for the owner. Defaults to `auto`. */
+  mode?: () => LearnMode;
+  /** The learning ledger; without it writes are not recorded (tests, minimal runtimes). */
+  ledger?: Pick<LearningLedger, "record" | "registerKind">;
   /** Finds the existing memories a candidate may repeat or contradict; lexical search when absent. */
   recall?: (opts: Pick<RecallOptions, "scopeKey" | "query" | "limit" | "related" | "now">) => Promise<RecallHit[]>;
   /** Told about an owner's rule saved unpinned to `global`, so the owner can be offered to pin it. Must not throw. */
@@ -234,10 +264,23 @@ function clip(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
 }
 
-const emptyResult = (): AutoExtractResult => ({ saved: [], updated: [], superseded: 0, duplicates: 0, correction: false });
+const emptyResult = (): AutoExtractResult => ({
+  saved: [], updated: [], superseded: 0, duplicates: 0, pending: 0, correction: null, praise: false, remember: false,
+});
+
+function memoryState(memory: Memory): Record<string, unknown> {
+  return { memoryId: memory.id, scopeKey: memory.scopeKey, fact: memory.fact, category: memory.category, targetUserId: memory.targetUserId ?? null };
+}
 
 export class AutoExtractService {
-  constructor(private readonly deps: AutoExtractDeps) {}
+  constructor(private readonly deps: AutoExtractDeps) {
+    const handler = {
+      apply: (event: LearningEvent) => this.applyPending(event),
+      undo: (event: LearningEvent) => this.undo(event),
+    };
+    deps.ledger?.registerKind("fact", handler);
+    deps.ledger?.registerKind("profile", handler);
+  }
 
   private scrub(text: string): string {
     const once = redact(text);
@@ -308,7 +351,12 @@ export class AutoExtractService {
       return { ...emptyResult(), skipped: "model-error" };
     }
 
-    const result = await this.write(turn.scopeKey, this.route(turn, plan), now, (memory) => {
+    const author: WriteAuthor = {
+      origin: turn.callerIsOwner ? "owner" : (turn.callerCanManage ?? false) ? "moderator" : "member",
+      userId: turn.callerId,
+      evidence: turn.turnId ? { turnId: turn.turnId } : {},
+    };
+    const result = await this.write(turn.scopeKey, this.route(turn, plan), now, author, (memory) => {
       if (memory.scopeKey !== GLOBAL_SCOPE_KEY) return;
       try {
         this.deps.onOwnerRule?.(memory, turn);
@@ -317,19 +365,13 @@ export class AutoExtractService {
       }
     });
     const said = plan.correction?.trim();
-    if (said && turn.callerIsOwner && (this.deps.recordTraces?.() ?? true)) {
-      result.correction = this.deps.repos.traces.record({
-        scopeKey: turn.scopeKey,
-        callerIsOwner: true,
-        kind: "correction",
-        summary: this.scrub(said),
-        createdAt: now,
-      }) !== null;
-    }
-    if (result.saved.length || result.updated.length || result.superseded || result.correction) {
+    result.correction = said ? this.scrub(said) : null;
+    result.praise = plan.praise === true && !result.correction;
+    result.remember = plan.remember === true;
+    if (result.saved.length || result.updated.length || result.superseded || result.pending) {
       this.deps.log?.info("auto-extract saved", {
         scopeKey: turn.scopeKey, added: result.saved.length, updated: result.updated.length,
-        superseded: result.superseded, duplicates: result.duplicates, correction: result.correction || undefined,
+        superseded: result.superseded, duplicates: result.duplicates, pending: result.pending || undefined,
       });
     }
     return result;
@@ -422,7 +464,8 @@ export class AutoExtractService {
       // Only someone who spoke in the segment can be the subject; anything else is a conversation-level fact.
       targetUserId: item.aboutUserId && speakers.has(item.aboutUserId) ? item.aboutUserId : null,
     }));
-    const result = await this.write(segment.scopeKey, candidates, now);
+    // A segment holds many speakers: its facts are recorded as members' evidence.
+    const result = await this.write(segment.scopeKey, candidates, now, { origin: "member", userId: null, evidence: { reason: "memory flush before compaction" } });
     if (result.saved.length || result.updated.length || result.superseded) {
       this.deps.log?.info("memory flush saved", {
         scopeKey: segment.scopeKey, added: result.saved.length, updated: result.updated.length,
@@ -451,10 +494,17 @@ export class AutoExtractService {
     usageScopeKey: string,
     raw: readonly WriteCandidate[],
     now: number,
+    author: WriteAuthor,
     onAdded?: (memory: Memory) => void,
   ): Promise<AutoExtractResult> {
     const { memories } = this.deps.repos;
     const result = emptyResult();
+    const ledger = this.deps.ledger;
+    const kindOf = (candidate: WriteCandidate) => (candidate.interaction !== undefined ? "profile" as const : "fact" as const);
+    const entry = (candidate: WriteCandidate) => ({
+      kind: kindOf(candidate), scopeKey: candidate.scopeKey, origin: author.origin, originUserId: author.userId,
+      source: "turn" as const, evidence: author.evidence, createdAt: now,
+    });
     const seen = new Set<string>();
     const pending: Array<{ candidate: WriteCandidate; near: Memory[] }> = [];
     for (const candidate of raw) {
@@ -465,6 +515,12 @@ export class AutoExtractService {
       seen.add(key);
       if (memories.findDuplicate(candidate.scopeKey, candidate.fact, now)) {
         result.duplicates++;
+        continue;
+      }
+      // In `confirm` mode nothing is written: the fact waits in the ledger, and is compared again when it is approved.
+      if (ledger && this.deps.mode?.() === "confirm") {
+        ledger.record({ ...entry(candidate), action: "add", status: "pending", summary: candidate.fact, after: { candidate: { ...candidate } } });
+        result.pending++;
         continue;
       }
       pending.push({ candidate, near: await this.neighbours(candidate, now) });
@@ -531,6 +587,10 @@ export class AutoExtractService {
             const updated = memories.update(candidate.scopeKey, live.id, { fact: merged, updatedAt: now });
             if (updated) {
               result.updated.push(updated);
+              ledger?.record({
+                ...entry(candidate), action: "update", status: "applied", summary: merged, targetId: String(updated.id),
+                before: memoryState(live), after: memoryState(updated),
+              });
               continue;
             }
           }
@@ -540,11 +600,51 @@ export class AutoExtractService {
       if (!added) continue;
       result.saved.push(added);
       onAdded?.(added);
-      if (decision?.action === "SUPERSEDE" && live && memories.retire(candidate.scopeKey, live.id, "superseded", { by: added.id, at: now })) {
-        result.superseded++;
-      }
+      const replaced = decision?.action === "SUPERSEDE" && live && memories.retire(candidate.scopeKey, live.id, "superseded", { by: added.id, at: now }) ? live : null;
+      if (replaced) result.superseded++;
+      ledger?.record({
+        ...entry(candidate), action: replaced ? "supersede" : "add", status: "applied", summary: added.fact, targetId: String(added.id),
+        before: replaced ? memoryState(replaced) : null, after: memoryState(added),
+      });
     }
     return result;
+  }
+
+  /** Approval of a fact that waited in the ledger: it is stored unless a memory says it by now. */
+  private applyPending(event: LearningEvent): { targetId: string; after: Record<string, unknown> } {
+    const raw = event.after?.candidate as Partial<WriteCandidate> | undefined;
+    const fact = typeof raw?.fact === "string" ? raw.fact.trim() : "";
+    const scopeKey = typeof raw?.scopeKey === "string" ? raw.scopeKey : "";
+    const category = (MEMORY_CATEGORIES as readonly string[]).includes(String(raw?.category)) ? (raw!.category as MemoryCategory) : null;
+    if (!fact || !category || scopeKey !== event.scopeKey) throw new LedgerError("the stored fact is incomplete", "FAILED");
+    const candidate: WriteCandidate = {
+      scopeKey, fact, category,
+      targetUserId: typeof raw?.targetUserId === "string" ? raw.targetUserId : null,
+      ...(isProfileScopeKey(scopeKey) ? { interaction: raw?.interaction === true } : {}),
+      expiresInDays: typeof raw?.expiresInDays === "number" ? raw.expiresInDays : null,
+    };
+    const now = Date.now();
+    const duplicate = this.deps.repos.memories.findDuplicate(scopeKey, fact, now);
+    const memory = duplicate ?? this.add(candidate, now);
+    if (!memory) throw new LedgerError("this memory is full of pinned entries", "FAILED");
+    return { targetId: String(memory.id), after: memoryState(memory) };
+  }
+
+  /** Takes a learned fact back: an added one is retired, a changed one gets its earlier text, a replaced one returns. */
+  private undo(event: LearningEvent): void {
+    const { memories } = this.deps.repos;
+    const id = Number(event.targetId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new LedgerError("this entry names no memory", "FAILED");
+    if (event.action === "update") {
+      const before = typeof event.before?.fact === "string" ? event.before.fact : null;
+      if (before === null || !memories.update(event.scopeKey, id, { fact: before })) throw new LedgerError("the memory no longer exists", "FAILED");
+      return;
+    }
+    if (event.action !== "add" && event.action !== "supersede") throw new LedgerError(`a memory ${event.action} cannot be undone`, "UNSUPPORTED", 501);
+    // An entry the owner pinned meanwhile is theirs: it is taken back only because they ask for exactly that here.
+    memories.retire(event.scopeKey, id, "forgotten", { force: true });
+    const replacedId = Number(event.before?.memoryId);
+    if (event.action === "supersede" && Number.isSafeInteger(replacedId) && replacedId > 0) memories.restore(event.scopeKey, replacedId);
   }
 
   /** Stores one new memory, making room at the cap. Null when the scope is full of pinned memories. */

@@ -1,13 +1,20 @@
 import type { Db } from "../client";
+import { toOrigin, type LearningOrigin } from "./outcomes";
 
 /**
- * Kinds of compact self-learning traces (`agent_traces`, schema v4):
+ * Kinds of compact self-learning traces (`agent_traces`, schema v4; v8 adds
+ * the last three and the turn, caller and origin of every trace):
  * - `tool_error`: a tool call that threw or was rejected for bad arguments;
- * - `correction`: an owner corrected the assistant (found by auto-extract);
- * - `workflow`: a turn that chained several tools successfully.
+ * - `correction`: the caller corrected the assistant in plain language;
+ * - `workflow`: a turn that chained several tools successfully;
+ * - `feedback`: a reaction on the assistant's reply, or praise (`ok` says which way);
+ * - `retry`: the caller asked the same thing again right after a turn;
+ * - `success`: a turn that worked after the one before it had failed.
  */
-export const TRACE_KINDS = ["tool_error", "correction", "workflow"] as const;
+export const TRACE_KINDS = ["tool_error", "correction", "workflow", "feedback", "retry", "success"] as const;
 export type TraceKind = (typeof TRACE_KINDS)[number];
+/** Traces that say something went wrong: they count toward an early reflection. */
+export const SIGNAL_TRACE_KINDS: readonly TraceKind[] = ["tool_error", "correction", "retry"];
 
 /** Traces older than this are pruned by daily housekeeping and the reflection job. */
 export const TRACE_RETENTION_MS = 30 * 86_400_000;
@@ -24,12 +31,21 @@ export interface AgentTrace {
   summary: string;
   toolName: string | null;
   ok: boolean;
+  /** The transcript turn the trace belongs to, when it came from a conversation turn. */
+  turnId: string | null;
+  callerId: string | null;
+  /** Whose evidence it is (E16); decides how far anything learned from it may reach. */
+  origin: LearningOrigin;
   createdAt: number;
 }
 
 export interface NewAgentTrace {
   scopeKey: string;
   callerIsOwner?: boolean;
+  turnId?: string | null;
+  callerId?: string | null;
+  /** Defaults to `owner` or `member` after `callerIsOwner`. */
+  origin?: LearningOrigin;
   kind: TraceKind;
   /** Already redacted by the caller; trimmed and capped here. */
   summary: string;
@@ -42,7 +58,14 @@ export interface TraceQuery {
   /** Only traces created at or after this epoch ms. */
   since?: number;
   kind?: TraceKind;
+  /** Any of these kinds. */
+  kinds?: readonly TraceKind[];
   scopeKey?: string;
+  /** Only traces with an id above this one (what a reflection has not read yet). */
+  afterId?: number;
+  /** Only traces of these origins. */
+  origins?: readonly LearningOrigin[];
+  callerId?: string;
   limit?: number;
 }
 
@@ -54,6 +77,9 @@ interface TraceRow {
   summary: string;
   tool_name: string | null;
   ok: number;
+  turn_id: string | null;
+  caller_id: string | null;
+  origin: string;
   created_at: number;
 }
 
@@ -66,6 +92,9 @@ function toTrace(row: TraceRow): AgentTrace {
     summary: row.summary,
     toolName: row.tool_name,
     ok: row.ok === 1,
+    turnId: row.turn_id,
+    callerId: row.caller_id,
+    origin: toOrigin(row.origin, row.caller_is_owner === 1 ? "owner" : "member"),
     createdAt: row.created_at,
   };
 }
@@ -84,12 +113,15 @@ export class TracesRepo {
     if (!summary) return null;
     const row = this.db
       .query<TraceRow, Record<string, string | number | null>>(
-        `INSERT INTO agent_traces (scope_key, caller_is_owner, kind, summary, tool_name, ok, created_at)
-         VALUES ($scope_key, $owner, $kind, $summary, $tool, $ok, $at) RETURNING *`,
+        `INSERT INTO agent_traces (scope_key, caller_is_owner, kind, summary, tool_name, ok, turn_id, caller_id, origin, created_at)
+         VALUES ($scope_key, $owner, $kind, $summary, $tool, $ok, $turn, $caller, $origin, $at) RETURNING *`,
       )
       .get({
         scope_key: t.scopeKey,
         owner: t.callerIsOwner ? 1 : 0,
+        turn: t.turnId ?? null,
+        caller: t.callerId ?? null,
+        origin: t.origin ?? (t.callerIsOwner ? "owner" : "member"),
         kind: t.kind,
         summary,
         tool: t.toolName ? clip(t.toolName, MAX_TOOL_NAME_CHARS) : null,
@@ -115,12 +147,46 @@ export class TracesRepo {
       where.push("scope_key = $scope");
       params.scope = q.scopeKey;
     }
+    if (q.afterId !== undefined) {
+      where.push("id > $after");
+      params.after = q.afterId;
+    }
+    if (q.callerId !== undefined) {
+      where.push("caller_id = $caller");
+      params.caller = q.callerId;
+    }
+    // Kinds and origins come from the fixed lists above, never from a request.
+    const kinds = (q.kinds ?? []).filter((k) => (TRACE_KINDS as readonly string[]).includes(k));
+    if (kinds.length) where.push(`kind IN (${kinds.map((k) => `'${k}'`).join(",")})`);
+    const origins = (q.origins ?? []).filter((o) => /^[a-z]+$/.test(o));
+    if (origins.length) where.push(`origin IN (${origins.map((o) => `'${o}'`).join(",")})`);
     return this.db
       .query<TraceRow, Record<string, string | number>>(
         `SELECT * FROM agent_traces ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, id DESC LIMIT $n`,
       )
       .all(params)
       .map(toTrace);
+  }
+
+  /** Conversations with signal traces newer than `afterId`, with how many and when the newest was written. */
+  pendingSignals(afterId: number): Array<{ scopeKey: string; signals: number; lastAt: number; maxId: number }> {
+    return this.db
+      .query<{ scopeKey: string; signals: number; lastAt: number; maxId: number }, [number]>(
+        `SELECT scope_key AS scopeKey, COUNT(*) AS signals, MAX(created_at) AS lastAt, MAX(id) AS maxId
+         FROM agent_traces
+         WHERE id > ? AND (kind IN (${SIGNAL_TRACE_KINDS.map((k) => `'${k}'`).join(",")}) OR (kind = 'feedback' AND ok = 0))
+         GROUP BY scope_key`,
+      )
+      .all(afterId);
+  }
+
+  /** The highest trace id (0 when there is none). */
+  maxId(): number {
+    return this.db.query<{ id: number | null }, []>("SELECT MAX(id) AS id FROM agent_traces").get()?.id ?? 0;
+  }
+
+  deleteScope(scopeKey: string): number {
+    return this.db.query("DELETE FROM agent_traces WHERE scope_key = ?").run(scopeKey).changes;
   }
 
   /** Deletes traces created before `cutoff`; returns how many were removed. */

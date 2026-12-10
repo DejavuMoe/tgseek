@@ -376,10 +376,52 @@ export interface InboundAction {
   timestampMs: number;
 }
 
+/** Most reactions one event may carry, and the longest one; more is cut by the core. */
+export const MAX_REACTIONS_PER_EVENT = 20;
+export const MAX_REACTION_CHARS = 64;
+
+/**
+ * Someone changed their reactions on a message. The core uses it as feedback
+ * on its own replies only: a reaction on any other message is ignored and
+ * nothing of it is stored.
+ *
+ * A reaction is the emoji itself where the platform has one ("👍"), else the
+ * platform's name for it ("thumbsup", "+1"). A driver that knows only what
+ * changed fills `added` / `removed`; one that knows everything the user has
+ * on the message now also fills `current`.
+ */
+export interface InboundReaction {
+  instanceId: string;
+  platform: PlatformId;
+  chatId: string;
+  chatType: ChatType;
+  /** The message that was reacted to. */
+  messageId: string;
+  /** Who reacted. Reactions of anonymous administrators and of chats are not delivered. */
+  user: InboundSender;
+  /** Everything this user has on the message after the change, when the platform says so. */
+  current?: string[];
+  added: string[];
+  removed: string[];
+  /** Epoch milliseconds. */
+  timestampMs: number;
+}
+
 export type InboundEvent =
   | { type: "message"; message: InboundMessage }
   | { type: "member"; event: InboundMemberEvent }
-  | { type: "action"; action: InboundAction };
+  | { type: "action"; action: InboundAction }
+  | { type: "reaction"; reaction: InboundReaction };
+
+/** The channel instance an inbound event says it comes from. */
+export function inboundInstanceId(event: InboundEvent): string {
+  switch (event.type) {
+    case "message": return event.message.instanceId;
+    case "member": return event.event.instanceId;
+    case "action": return event.action.instanceId;
+    case "reaction": return event.reaction.instanceId;
+  }
+}
 
 export type InboundSink = (event: InboundEvent) => void | Promise<void>;
 

@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK API v2, plugin manifest `schemaVersion: 2`, database schema `v7` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`).
+> **Status**: SDK API v2, plugin manifest `schemaVersion: 2`, database schema `v8` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`).
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 
 A tgseek plugin is one ES module built against `@tgseek/sdk`. The operator installs it in the Web Admin Console (from a marketplace source, two HTTPS URLs, or an upload), reviews what it asks for, and switches it on. No rebuild of tgseek and no restart is needed: plugins are mounted, reconfigured, upgraded and removed while the service runs.
@@ -332,6 +332,8 @@ The returned adapter has `start(sink)`, `stop()`, a required `port` (`identity`,
 The core exposes them to the model as `chat_react`, `chat_send_poll` and (for sandbox files) `sandbox_send_file` where the channel supports them.
 
 **Inbound attachments.** Besides `images`, a normalized `InboundMessage` (and its `replyTo`) may carry `attachments: InboundAttachment[]` for voice notes, audio, video, animations, documents and stickers. An `InboundAttachment` has `kind`, optional `mime`, `filename`, `size` and `durationSec`, and a lazy `load(signal?)` that downloads the bytes into memory; enforce your own size cap in `load` and report `size` when the platform does. The core never writes the bytes to disk by itself: documents are read for a turn (text excerpts, and a copy in the caller's sandbox workspace `.inbox/` when the caller may use the sandbox), and only the metadata is stored in history.
+
+**Inbound reactions** (core ≥ `0.6.2`). A driver may report a reaction on a message with `{ type: "reaction", reaction }`, where `InboundReaction` holds `instanceId`, `platform`, `chatId`, `chatType`, `messageId`, `user` (an `InboundSender`), `added` and `removed` (emoji or the platform's short names such as `+1`; optionally `current`, the person's whole set after the change) and `timestampMs`. Use the chat id and message id you use for messages and for the result of `send`, so the core can match the reaction to its own reply. Send at most `MAX_REACTIONS_PER_EVENT` (20) entries of at most `MAX_REACTION_CHARS` (64) characters, and do not report the bot's own reactions. The event is optional. The core uses it for one thing: a like or dislike on one of the bot's replies, from the person the reply was for or from an owner, is feedback on that turn (spec §10.5). A reaction on any other message is dropped and nothing is stored.
 
 **Channel tools.** `adapter.tools` is a list of `defineChannelTool(spec)` tools (same fields as `defineTool`, §5.3) that close over this instance's authenticated platform client, for example `tg_manage_topic` or `discord_manage_thread`. The host registers them when the instance starts and removes them when it stops. Names must be listed in `permissions.tools`. A channel tool is offered only in conversations of its own instance (`ctx.chat.instanceId`); several instances of one driver may declare the same name and each call is routed to the instance of the conversation. Standard RBAC applies: `anyOf`, `scopes`, `ownerDmOnly`, timeout and output redaction.
 

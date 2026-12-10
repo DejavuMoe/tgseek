@@ -8,9 +8,12 @@ import { EpisodesRepo } from "./episodes";
 import { GoalsRepo } from "./goals";
 import { JobsRepo } from "./jobs";
 import { KbRepo } from "./kb";
+import { LearningEventsRepo } from "./learning-events";
+import { LessonsRepo } from "./lessons";
 import { McpServersRepo } from "./mcp-servers";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
+import { OutcomesRepo } from "./outcomes";
 import { PluginKvRepo } from "./plugin-kv";
 import { InstalledPluginsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
@@ -61,6 +64,12 @@ export interface Repos {
   skillDrafts: SkillDraftsRepo;
   /** `agent_traces`: compact self-learning traces read by the reflection job. */
   traces: TracesRepo;
+  /** `turn_outcomes` and `turn_replies`: how every turn ended, the feedback it got and which message answered it. */
+  outcomes: OutcomesRepo;
+  /** `lessons`: what the agent learned about how to work, by reach. */
+  lessons: LessonsRepo;
+  /** `learning_events`: the ledger of every learned change (approve, reject, undo). */
+  learningEvents: LearningEventsRepo;
   /** `goals` and `goal_runs`: persistent goals and their wakeup log. */
   goals: GoalsRepo;
   mcpServers: McpServersRepo;
@@ -96,6 +105,9 @@ export function createRepos(db: Db): Repos {
     skillRevisions: new SkillRevisionsRepo(db),
     skillDrafts: new SkillDraftsRepo(db),
     traces: new TracesRepo(db),
+    outcomes: new OutcomesRepo(db),
+    lessons: new LessonsRepo(db),
+    learningEvents: new LearningEventsRepo(db),
     goals: new GoalsRepo(db),
     mcpServers: new McpServersRepo(db),
     plugins: new InstalledPluginsRepo(db),
