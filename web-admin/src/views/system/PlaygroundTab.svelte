@@ -2,6 +2,7 @@
   import Badge from "../../components/Badge.svelte";
   import Field from "../../components/Field.svelte";
   import Icon from "../../components/Icon.svelte";
+  import ModelName from "../../components/ModelName.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Segmented from "../../components/Segmented.svelte";
@@ -143,7 +144,7 @@
     <div class="card">
       <div class="card-body stack">
         <div class="row wrap">
-          <Badge mono>{result.model.providerId}/{result.model.modelId}</Badge>
+          <ModelName provider={result.model.providerId} model={result.model.modelId} />
           <Badge outline>{result.model.protocol}</Badge>
           {#if result.model.slot}<Badge outline>{slotLabel(result.model.slot as SlotName)}</Badge>{/if}
           <Badge outline title={t("pg.latency")}>{ms(result.latencyMs)}</Badge>

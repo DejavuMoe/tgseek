@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { z } from "zod";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
 import { loadPersona, MAX_PERSONA_LAYER_CHARS, PERSONA_LAYERS, resetPersona, savePersona } from "../llm/persona";
 import { registerSecret } from "../logger";
@@ -166,11 +167,13 @@ export const FALLBACK_REFRESH_WAIT_MS = 60_000;
 export const sysFallbackManage = defineTool({
   name: "sys_fallback_manage",
   description:
-    "Manage fallback models and primary-model cooldowns: when a primary model fails because its quota ran out, its subscription lapsed, it broke or it timed out, requests try up to three fallback models in order. status shows the state; refresh rescans every provider's free models and picks them with probes (restores automatic mode; allowTraining=false means models that use requests for training are not picked); set picks one manually (runs a probe first); off turns fallback off; clear_cooldown lifts the cooldown of primary models at once (optionally only for providerId) to switch back to the primary model immediately.",
+    `Manage fallback models and primary-model cooldowns: when a primary model fails because its quota ran out, its subscription lapsed, it broke or it timed out, requests try the fallback chain in order (up to three models picked automatically, or up to ${MAX_MANUAL_FALLBACKS} pinned by the owner). status shows the state; refresh rescans every provider's free models and picks them with probes (restores automatic mode; allowTraining=false means models that use requests for training are not picked); set pins the chain manually: one model with providerId and modelId (always probed), or an ordered list in models (models not already pinned are probed; the list replaces the whole chain, so send it complete to add, remove or reorder); off turns fallback off; clear_cooldown lifts the cooldown of primary models at once (optionally only for providerId) to switch back to the primary model immediately.`,
   schema: z.object({
     action: z.enum(["status", "refresh", "set", "off", "clear_cooldown"]),
-    providerId: z.string().min(1).optional().describe("Required for set; optional for clear_cooldown (omit to clear every cooldown)"),
-    modelId: z.string().min(1).optional().describe("Required for set"),
+    providerId: z.string().min(1).optional().describe("set (one model): the provider; optional for clear_cooldown (omit to clear every cooldown)"),
+    modelId: z.string().min(1).optional().describe("set (one model): the model id"),
+    models: z.array(z.object({ providerId: z.string().min(1), modelId: z.string().min(1) })).min(1).max(MAX_MANUAL_FALLBACKS).optional()
+      .describe(`set: the whole ordered chain, first tried first (1 to ${MAX_MANUAL_FALLBACKS} models); use instead of providerId and modelId`),
     allowTraining: z.boolean().optional().describe("refresh: whether auto selection may pick free models that train on requests (off by default; when allowed they rank last). Omit to keep the current choice."),
     skipProbe: z.boolean().default(false).describe("set: skip the probe (not recommended)"),
   }),
@@ -204,7 +207,19 @@ export const sysFallbackManage = defineTool({
         return fallbackView(ctx);
       }
       case "set": {
-        if (!args.providerId || !args.modelId) throw new ToolError("set needs providerId and modelId.");
+        if (args.models) {
+          let result: Awaited<ReturnType<typeof fallback.setChain>>;
+          try {
+            result = await fallback.setChain(args.models, { skipProbe: args.skipProbe });
+          } catch (err) {
+            throw new ToolError((err as Error).message);
+          }
+          if (result.failed) {
+            return { ok: false, reason: `The connectivity probe of ${result.failed.providerId}/${result.failed.modelId} failed; the fallback chain is unchanged`, probe: result.failed.probe };
+          }
+          return { ok: true, fallback: fallbackView(ctx), probes: result.probes.length ? result.probes.map((entry) => entry.probe) : undefined };
+        }
+        if (!args.providerId || !args.modelId) throw new ToolError("set needs providerId and modelId, or models.");
         let result: Awaited<ReturnType<typeof fallback.pin>>;
         try {
           result = await fallback.pin(args.providerId, args.modelId, { skipProbe: args.skipProbe });

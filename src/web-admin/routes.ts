@@ -21,7 +21,7 @@ import { inspectBundle, MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/
 import type { MarketplaceService } from "../plugins/marketplace";
 import { PluginApprovalError, pluginIdSchema, type PluginApproval } from "../plugins/permissions";
 import type { PluginWebhookRegistry } from "../plugins/webhooks";
-import type { FallbackManager } from "../llm/fallback";
+import { MAX_MANUAL_FALLBACKS, type FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
 import type { LlmRegistry } from "../llm/registry";
@@ -63,7 +63,7 @@ export interface AdminSummary {
   updatedAt: number;
 }
 
-export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "goals" | "reflection"> {
+export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "goals" | "reflection" | "proxyTest"> {
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];
@@ -96,7 +96,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
   multimodal?: Pick<MultimodalClient, "probe">;
-  fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "disable" | "setAuto" | "refresh" | "refreshing">>;
+  fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
   /** Live plugin status, for views that only name plugins (vault consumers, templates). */
   plugins?: Pick<PluginManager, "status">;
@@ -423,7 +423,11 @@ function fallbackView(fallback: WebAdminDeps["fallback"]) {
 
 const fallbackInput = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("auto"), allowTraining: z.boolean().optional() }),
-  z.object({ mode: z.literal("manual"), providerId: name, modelId: name }),
+  // One model (`providerId` + `modelId`, always probed), or the whole ordered chain in `chain`.
+  z.object({
+    mode: z.literal("manual"), providerId: name.optional(), modelId: name.optional(),
+    chain: z.array(z.strictObject({ providerId: name, modelId: name })).min(1).max(MAX_MANUAL_FALLBACKS).optional(),
+  }),
   z.object({ mode: z.literal("off") }),
 ]);
 
@@ -909,7 +913,23 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (!manager?.pin || !manager.disable || !manager.setAuto || !manager.refresh) throw new ApiError(404, "找不到这个页面。");
     if (!action && method === "PUT") {
       const input = await read(req, fallbackInput);
-      if (input.mode === "manual") {
+      if (input.mode === "manual" && input.chain) {
+        // An ordered chain: models not pinned yet are probed; keeping, removing or reordering pinned ones is not.
+        if (!manager.setChain) throw new ApiError(404, "找不到这个页面。");
+        if (new Set(input.chain.map((target) => target.providerId + "/" + target.modelId)).size !== input.chain.length) {
+          throw new ApiError(400, "同一个模型在备用链路里出现了不止一次。", "INVALID_INPUT", "chain");
+        }
+        for (const target of input.chain) {
+          const provider = found(repos.providers.get(target.providerId), "找不到供应商 " + target.providerId + "。");
+          if (!provider.enabled) throw new ApiError(400, "供应商 " + target.providerId + " 已禁用，请先启用它。");
+        }
+        const { failed } = await manager.setChain(input.chain);
+        if (failed) {
+          const step = failed.probe.steps.find((item) => !item.ok);
+          throw new ApiError(400, failed.providerId + "/" + failed.modelId + " 没有通过探针，备用链路没有改动" + (step?.detail ? "：" + redact(step.detail).slice(0, 200) : "。"));
+        }
+      } else if (input.mode === "manual") {
+        if (!input.providerId || !input.modelId) throw new ApiError(400, "请检查填写的内容和格式。", "INVALID_INPUT", "modelId");
         const provider = found(repos.providers.get(input.providerId), "找不到这个供应商。");
         if (!provider.enabled) throw new ApiError(400, "这个供应商已禁用，请先启用它。");
         const { probe } = await manager.pin(input.providerId, input.modelId);

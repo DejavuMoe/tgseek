@@ -74,7 +74,12 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       const providerId = MODEL_IDS.indexOf(modelId) < 3 ? "opencode-go" : "deepseek";
       repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
     }
-    repos.settings.set("llm_fallback", JSON.stringify({ mode: "manual", providerId: "deepseek", modelId: MODEL_IDS[3] }));
+    // A manual chain of three, two of them with very long model names.
+    const chain = [["deepseek", MODEL_IDS[3]], ["opencode-go", LONG_MODEL], ["deepseek", UNBROKEN_MODEL]] as const;
+    repos.settings.set("llm_fallback", JSON.stringify({
+      mode: "manual", providerId: chain[0][0], modelId: chain[0][1],
+      backups: chain.map(([providerId, modelId]) => ({ providerId, modelId, training: null })),
+    }));
 
     for (const [index, id] of ["alpha", "beta"].entries()) {
       repos.channels.create({ id, pluginId: "e2e-chan", platform: "e2e", name: CHANNEL_NAMES[index]!, config: { nativeTool: false } });

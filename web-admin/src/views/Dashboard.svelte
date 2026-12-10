@@ -4,13 +4,14 @@
   import BarChart from "../components/BarChart.svelte";
   import Empty from "../components/Empty.svelte";
   import Icon from "../components/Icon.svelte";
+  import ModelName from "../components/ModelName.svelte";
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
   import Segmented from "../components/Segmented.svelte";
   import Stats, { type StatItem } from "../components/Stats.svelte";
   import { api, errorText } from "../lib/api";
-  import { compact, dayLabel, datetime, datetimeFull, duration, list, ms, percent, relative } from "../lib/format";
+  import { compact, dayLabel, datetime, datetimeFull, duration, list, ms, percent, relative, splitModelKey } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { ChannelInstance, DriverInfo, Job, Overview, OwnerIdentity, Provider, Slot, TrendPoint } from "../lib/types";
   import { navigate } from "../lib/ui.svelte";
@@ -353,7 +354,7 @@
           <tbody>
             {#each byModel as row (row.providerId + "/" + row.modelId)}
               <tr>
-                <td><span class="model-name"><span class="provider">{row.providerId}</span><span class="cell-title">{row.modelId}</span></span></td>
+                <td><ModelName provider={row.providerId} model={row.modelId} strong /></td>
                 <td class="num">{compact(row.calls)}</td>
                 <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
                 <td class="num">{compact(row.inputTokens)}</td>
@@ -409,13 +410,14 @@
           <dt>{t("fb.current")}</dt>
           <dd>
             {#if overview.fallback?.modelId}
-              <span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span>{overview.fallback.modelId}</span></span>
+              <span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} />
             {:else}<span class="fg-3">{t("fb.none")}</span>{/if}
           </dd>
           <dt>{t("fb.cooldowns")}</dt>
           <dd>
             {#each cooling as c (c.target)}
-              <Badge tone="warn" title={datetimeFull(c.until)}><span class="mono">{c.target}</span>{t("fb.cooldownEnds", { when: relative(c.until, now) })}</Badge>
+              {@const target = splitModelKey(c.target)}
+              <span class="row" title={datetimeFull(c.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(c.until, now) })}</Badge></span>
             {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
           </dd>
         </dl>

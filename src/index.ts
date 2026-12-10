@@ -59,7 +59,7 @@ import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
-import { checkWebProxy } from "./web/proxy-check";
+import { checkWebProxy, createEgressTester, EGRESS_TEST_TIMEOUT_MS, PROXY_PROBE_URL } from "./web/proxy-check";
 import { ProxyRouter } from "./web/proxy-router";
 import { AdminConfigError, createPlaybookPreview, WebAdminServer, type WebAdminDeps } from "./web-admin";
 
@@ -120,6 +120,12 @@ async function main(): Promise<void> {
   const http = new ReadOnlyHttpClient({ route: () => proxyRouter.route("webAndPlugins"), redact: redactOutbound });
   // Model providers: the `llm` policy (direct by default) or a per-provider override; a closed route never goes direct.
   setLlmEgress((providerId) => proxyRouter.fetchOptions("llm", providerId ? settings.values.proxyRouting.providers[providerId] ?? null : null));
+  // Console latency test: the self-check's fixed target, each request pinned to exactly one route (no fallback).
+  const egressTest = createEgressTester({
+    router: proxyRouter,
+    fetchTrace: async (route, signal) =>
+      (await new WebFetcher({ route: () => route, redact: redactOutbound, timeoutMs: EGRESS_TEST_TIMEOUT_MS }).fetchDocument(PROXY_PROBE_URL, signal, { byOwner: true })).body,
+  });
 
   // ---- secrets vault: sealed with a subkey of the master key file -----------------
   const secrets = new SecretsVault(repos.secrets, { key: keys.vault, privacy });
@@ -569,6 +575,7 @@ async function main(): Promise<void> {
     playground,
     multimodal,
     proxyRouter,
+    proxyTest: egressTest,
     consolidation,
     reflection,
     repos,
@@ -652,7 +659,7 @@ async function main(): Promise<void> {
   if (egress.kind !== "none" && !egress.broken) {
     void privacyReady.then(() =>
       checkWebProxy({
-        fetchTrace: async (signal) => (await web.fetchDocument("https://www.cloudflare.com/cdn-cgi/trace", signal, { byOwner: true })).body,
+        fetchTrace: async (signal) => (await web.fetchDocument(PROXY_PROBE_URL, signal, { byOwner: true })).body,
         log,
         signal: shutdown.signal,
       }),

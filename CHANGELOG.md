@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Ordered fallback chain.** **Models → Fallback chain → Configure** in manual mode builds a chain of up to five models: add, remove and reorder them; requests try them from the top. Each model new to the chain is probed before the chain is saved, and if one fails nothing changes; reordering or removing needs no probe. The card lists the chain in order. Auto discovery, Off, the training-data policy and cooldowns work as before. `sys_fallback_manage` accepts `models` (an ordered list) beside the single `providerId` / `modelId`.
+- **Egress latency test.** **System & Security → Network egress → Active egress → Test latency** measures the saved settings: one request through the proxy and, when some traffic may go direct, one direct request, to the fixed target `www.cloudflare.com`. It shows the round trip, the Cloudflare location, WARP, and a warning when the proxy leaves from the server's own address. An unusable proxy is reported as such; nothing is sent around it. With unsaved edits in the form the console says so instead of testing.
+
+### Changed
+
+- **Agent & RBAC → Memory & chats**: the view switcher stays on one line in both languages (Memories / Knowledge / Sessions, 结构化记忆 / 知识库 / 会话记录); the full name is in the tooltip.
+- **Provider / model names and long ids stay on one line** in tables and cards (slots, usage, fallback card and cooldowns, dashboard, playground result, provider catalogs, permission subjects and chats, job templates, secrets, background task ids, MCP tools), shortened with an ellipsis and shown in full on hover, instead of breaking after the slash.
+
+### Fixed
+
+- **Confirmation dialogs closed on no answer.** Since v0.5.9 every confirmation in the Web Admin (deleting a goal, job, memory, secret, provider and the like, discarding unsaved edits, leaving a page with unsaved edits) stayed on screen after **Cancel** or the confirm button, although the choice itself was carried out. The dialog now closes on either answer.
+
+### API
+
+- `PUT /api/llm/fallback` with `mode: "manual"` accepts `chain`, an ordered list of `{ providerId, modelId }` (1–5, no repeats); only models new to the manual chain are probed, and a failed probe answers `400` naming the model. The single `providerId` / `modelId` form still works.
+- `POST /api/proxy/test` (empty body) measures the saved egress routes and returns `{ test: { testedAt, generation, proxy, direct, directDomains } }`. It takes no target and never returns the proxy address or password.
+
+### Testing
+
+- `pnpm run test:ui-e2e` checks that a confirmation dialog and a drawer discard prompt close on either answer, that the memory switcher stays on one row in both languages, the fallback chain card and drawer, and the latency test's unsaved-edit notice.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.0] - 2026-12-10
 
 Foundation milestone of the `v0.6` line ([roadmap](docs/roadmap.md)): the agent remembers what its tools returned, a turn carries a bounded amount of conversation, slow turns end properly, and the model reads English.

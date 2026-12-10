@@ -27,6 +27,7 @@ import type { ReflectionService } from "../memory/reflection";
 import type { RetirementNotice } from "../plugins/retired";
 import { ADMIN_ACTOR, GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey, parseScopeKey } from "../scope";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
+import type { EgressTestResult } from "../web/proxy-check";
 import type { ProxyRouter } from "../web/proxy-router";
 
 export interface AgentApiDeps {
@@ -36,6 +37,8 @@ export interface AgentApiDeps {
   mcp?: McpManager;
   playground?: Pick<Playground, "run">;
   proxyRouter?: Pick<ProxyRouter, "status"> & Partial<Pick<ProxyRouter, "settled">>;
+  /** Latency test of the saved egress routes against the fixed probe target (one run at a time). */
+  proxyTest?: () => Promise<EgressTestResult>;
   kb?: KnowledgeBase;
   /** Knowledge-base index and importer (documents, passages, test box, uploads). */
   kbIndex?: KbApiDeps["index"];
@@ -166,6 +169,11 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
         const router = need(deps.proxyRouter);
         await router.settled?.();
         return json({ proxy: router.status() });
+      }
+      if (rest.length === 1 && rest[0] === "test" && method === "POST") {
+        // The saved settings against a fixed probe target: the request carries nothing, least of all a URL.
+        await optionalBody(req, z.strictObject({}));
+        return json({ test: await need(deps.proxyTest)() });
       }
       return null;
     default: return null;
