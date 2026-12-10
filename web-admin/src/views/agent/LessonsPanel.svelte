@@ -11,7 +11,7 @@
   import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Lesson, LessonKind, LessonScope } from "../../lib/types";
-  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { toast, undoToast } from "../../lib/ui.svelte";
   import { LESSON_KINDS, learningOriginHint, learningOriginLabel, lessonKindHint, lessonKindLabel, lessonRetireLabel, lessonSourceLabel } from "../labels";
   import LessonDrawer from "./LessonDrawer.svelte";
   import { chatName } from "./scopes";
@@ -109,14 +109,17 @@
   const isGlobal = $derived(scope === "global");
   const groups = $derived(LESSON_KINDS.map((kind) => ({ kind, items: lessons.filter((l) => l.kind === kind) })).filter((g) => g.items.length > 0));
 
+  /** Retiring is reversible on the service, so it happens at once and the toast offers Undo (a restore). */
   async function retire(lesson: Lesson) {
     if (busy !== null) return;
-    if (!(await confirmAction({ title: t("lsn.retireTitle"), body: t("lsn.retireBody", { text: oneLine(lesson.text, 160) }), confirmLabel: t("lsn.retire"), danger: true }))) return;
     busy = lesson.id;
     try {
       await learningApi.retireLesson(lesson.id);
       lessons = lessons.filter((l) => l.id !== lesson.id);
-      toast(t("lsn.retired"));
+      undoToast(t("lsn.retiredUndo", { text: oneLine(lesson.text, 40) }), async () => {
+        await learningApi.restoreLesson(lesson.id);
+        changed();
+      });
       changed();
     } catch (err) {
       toast(errorText(err), "danger");

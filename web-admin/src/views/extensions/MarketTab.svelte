@@ -161,7 +161,13 @@
       {/each}
     </div>
   {:else if store}
-    <div class="card"><Empty icon="search" title={filtered ? t("market.noMatch") : t("market.emptyStore")} hint={filtered ? t("market.tryOther") : t("market.maybeLater")} /></div>
+    <div class="card">
+      <Empty icon="search" title={filtered ? t("market.noMatch") : t("market.emptyStore")} hint={filtered ? t("market.tryOther") : t("market.maybeLater")}>
+        {#snippet action()}
+          {#if filtered}<button class="btn sm" type="button" onclick={() => { query = ""; category = "all"; }}><Icon name="x" size={14} />{t("common.clearFilters")}</button>{/if}
+        {/snippet}
+      </Empty>
+    </div>
   {/if}
 </Section>
 

@@ -7,7 +7,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
   import { tick, untrack } from "svelte";
-  import { api, enc, errorText } from "../lib/api";
+  import { api, enc, errorText, peek } from "../lib/api";
   import { datetimeFull, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { ChannelInstance, DriverInfo, OwnerIdentity, Secret } from "../lib/types";
@@ -32,6 +32,17 @@
   let drawer = $state<{ instance: ChannelInstance | null; platform: string } | null>(null);
   /** Refreshes overlap (two polls, actions, the button): only the answer to the newest request is applied. */
   let seq = 0;
+
+  // Stale-while-revalidate: the last answers show at once (a revisit, a prefetch), the first refresh replaces them.
+  {
+    const c = peek<{ channels: ChannelInstance[]; drivers: DriverInfo[]; owners: OwnerIdentity[] }>("channels");
+    const s = peek<{ configured: boolean; secrets: Secret[] }>("secrets");
+    if (c) {
+      channels = c.data.channels; drivers = c.data.drivers; owners = c.data.owners;
+      if (s) { secrets = s.data.secrets; vaultConfigured = s.data.configured; }
+      loaded = true;
+    }
+  }
 
   async function load() {
     const mine = ++seq;

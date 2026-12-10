@@ -309,6 +309,9 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | --- | --- | --- |
 | 13.1 | Open the live-log terminal, filter by level `warn` and module `channel*`, pause, search, download | Works on every page; no secret, token or password in any entry. Text in a line can be selected; clicking the time (or the line) opens its details. |
 | 13.1a | Edit a provider in a drawer, then press `Escape`, click another section and reload the page | Each time the console asks before the edit is dropped; **Cancel** keeps the drawer open with the edit. A wrong value in a form shows its message under the field. |
+| 13.1b | Press `Ctrl K` (or `/`), type `vault`, press `Enter`; open it again with an empty box; type `zzz` | The palette finds **System & Security › Credential vault** (also with the Chinese name) and opens it; an empty box lists recent commands; no match says so and offers common places. `Escape` closes it and focus returns. |
+| 13.1c | Delete a memory, then press **Undo**; delete another and wait six seconds; delete a third and reload at once | No confirmation; the first comes back and is never deleted; the second is gone after the countdown; the third is deleted although the page was reloaded. |
+| 13.1d | Scroll the Dashboard down, open Models from the sidebar, press the browser's Back button | Models opens at the top; the Dashboard returns to the same scroll position, with its data shown at once. |
 | 13.2 | `docker compose stop tgseek` | `shutdown complete` within a few seconds; exit code `0`. |
 | 13.3 | `docker compose exec tgseek bun run /app/dist/index.js --reset-admin` (while running) | A new token is printed once; every session is signed out; the setup is required again; channels, secrets and chats are untouched. |
 | 13.4 ⚠️ | Stop the service, move `./data/.secret_key` away, start it | Startup fails with a key file error and **no** new key is created. Put the file back and it starts. |

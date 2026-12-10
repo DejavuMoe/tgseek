@@ -1,14 +1,16 @@
 <script lang="ts">
   import Appearance from "./components/Appearance.svelte";
+  import CommandPalette, { MOD_KEY } from "./components/CommandPalette.svelte";
   import Dialog from "./components/Dialog.svelte";
   import Icon from "./components/Icon.svelte";
   import LogTerminal from "./components/LogTerminal.svelte";
   import Mark from "./components/Mark.svelte";
   import Toasts from "./components/Toasts.svelte";
-  import { api, ApiError, errorText, handleUnauthorized, setCsrf } from "./lib/api";
+  import { api, ApiError, errorText, handleUnauthorized, prefetch, setCsrf } from "./lib/api";
   import { t, type Key } from "./lib/i18n.svelte";
   import type { AuthState } from "./lib/types";
-  import { clearUnsaved, confirmDiscard, connection, route, toast, type Route } from "./lib/ui.svelte";
+  import { clearUnsaved, confirmDiscard, connection, flushRemovals, navIntent, route, setTerminal, terminal, toast, type Route } from "./lib/ui.svelte";
+  import { tick } from "svelte";
   import Agent from "./views/Agent.svelte";
   import Automation from "./views/Automation.svelte";
   import Channels from "./views/Channels.svelte";
@@ -30,6 +32,8 @@
   let menuOpen = $state(false);
   let menuButton = $state<HTMLButtonElement>();
   let menuClose = $state<HTMLButtonElement>();
+  /** The command palette (Ctrl K / ⌘K, or "/" outside a text field). */
+  let paletteOpen = $state(false);
 
   const NAV: Array<{ id: Route; label: Key; icon: string }> = [
     { id: "dashboard", label: "nav.dashboard", icon: "grid" },
@@ -74,6 +78,8 @@
 
   async function logout() {
     if (!(await confirmDiscard())) return;
+    // Removals still inside their Undo window go out while the session is valid.
+    await flushRemovals();
     try {
       await api("auth/logout", "POST");
     } catch (err) {
@@ -89,9 +95,10 @@
   async function go(event: MouseEvent, id: Route) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    if (route.current === id) { menuOpen = false; return; }
+    if (route.current === id && !route.sub) { menuOpen = false; return; }
     if (!(await confirmDiscard())) return;
     menuOpen = false;
+    navIntent.forward = true;
     location.hash = "#/" + id;
     // Keyboard and screen-reader users land on the new page, not on a link that is now hidden.
     queueMicrotask(() => main?.focus({ preventScroll: true }));
@@ -110,12 +117,96 @@
     document.title = phase === "app" && item ? t(item.label) + " - tgseek" : "tgseek " + t("brand.console");
   });
 
-  // Each page starts at the top of the scrolling panel, with the navigation drawer closed.
+  // ---- Where the operator is: page direction and scroll positions ------------------------
+
+  /** Pages enter from the side of the navigation they are on: further down the list slides up, and back. */
+  let enterFrom = $state<"below" | "above" | "">("");
+  let lastIndex = NAV.findIndex((entry) => entry.id === route.current);
+  $effect.pre(() => {
+    const index = NAV.findIndex((entry) => entry.id === route.current);
+    enterFrom = index === lastIndex ? "" : index > lastIndex ? "below" : "above";
+    lastIndex = index;
+  });
+
+  /**
+   * Scroll position of every screen visited in this session (by its hash). A link or a command opens a screen at
+   * the top; Back and Forward return to where the operator was, also once a slow list has grown tall enough.
+   */
+  const positions = new Map<string, number>();
+  let restoring: (() => void) | null = null;
+  const screenKey = () => location.hash.split("?")[0] || "#/dashboard";
+  let shown = screenKey();
+
+  function onscroll() {
+    if (main && !restoring) positions.set(shown, main.scrollTop);
+  }
+
+  // A click on an in-console link goes forward too.
+  $effect(() => {
+    const mark = (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest("a[href^='#/']")) navIntent.forward = true;
+    };
+    document.addEventListener("click", mark, true);
+    return () => document.removeEventListener("click", mark, true);
+  });
+
+  /** Scrolls to `top` as soon as the page is tall enough; gives up after 1.5 s or when the operator scrolls. */
+  function restore(top: number) {
+    restoring?.();
+    const panel = main;
+    if (!panel) return;
+    const content = panel.firstElementChild;
+    const attempt = () => {
+      panel.scrollTo({ top });
+      return panel.scrollHeight - panel.clientHeight >= top - 1;
+    };
+    if (attempt() || !content) return;
+    const observer = new ResizeObserver(() => { if (attempt()) stop(); });
+    const timer = setTimeout(() => stop(), 1500);
+    const stop = () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      for (const type of ["wheel", "touchstart", "keydown"] as const) panel.removeEventListener(type, stop);
+      restoring = null;
+    };
+    observer.observe(content);
+    for (const type of ["wheel", "touchstart", "keydown"] as const) panel.addEventListener(type, stop, { passive: true });
+    restoring = stop;
+  }
+
+  // A new screen opens at the top (or where Back left it), with the navigation drawer closed.
   $effect(() => {
     void route.current;
-    main?.scrollTo({ top: 0 });
+    void route.sub;
+    const key = screenKey();
+    if (key === shown) return;
+    shown = key;
+    const back = !navIntent.forward;
+    navIntent.forward = false;
     menuOpen = false;
+    void tick().then(() => {
+      if (back && positions.has(key)) restore(positions.get(key)!);
+      else { restoring?.(); main?.scrollTo({ top: 0 }); }
+    });
   });
+
+  // ---- Prefetch on hover intent ---------------------------------------------------------
+
+  /** What each page asks for first; resting on its link fetches it, so the page opens with its data. */
+  const PREFETCH: Partial<Record<Route, readonly string[]>> = {
+    dashboard: ["overview", "providers", "channels", "jobs", "onboarding"],
+    channels: ["channels", "secrets"],
+    models: ["providers", "presets", "settings", "overview"],
+  };
+  let intent: ReturnType<typeof setTimeout> | undefined;
+  /** A pointer passing over the list is not interest: only resting on a link for 80 ms (or focusing it) is. */
+  function hoverIntent(id: Route, now = false) {
+    clearTimeout(intent);
+    const paths = PREFETCH[id];
+    if (!paths || id === route.current) return;
+    if (now) prefetch(paths);
+    else intent = setTimeout(() => prefetch(paths), 80);
+  }
 
   // While the service is unreachable, check every 10 s so the status dot recovers without another click.
   $effect(() => {
@@ -137,8 +228,34 @@
     menuButton?.focus();
   }
 
+  /** True when typing goes into a field (where "/" is a character, not a shortcut). */
+  const typing = (target: EventTarget | null) =>
+    target instanceof HTMLElement && (target.isContentEditable || /^(?:INPUT|TEXTAREA)$/.test(target.tagName));
+
   function onkeydown(event: KeyboardEvent) {
+    if (phase !== "app") return;
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      paletteOpen = !paletteOpen;
+      return;
+    }
+    if (event.key === "/" && !mod && !event.altKey && !paletteOpen && !typing(event.target) && !document.querySelector("[aria-modal='true']")) {
+      event.preventDefault();
+      paletteOpen = true;
+      return;
+    }
+    if (mod && event.code === "Backquote") {
+      event.preventDefault();
+      setTerminal(!terminal.open);
+      return;
+    }
     if (event.key === "Escape" && menuOpen && !event.defaultPrevented) { event.preventDefault(); closeMenu(); }
+  }
+
+  function openPalette() {
+    menuOpen = false;
+    paletteOpen = true;
   }
 
   boot();
@@ -157,6 +274,7 @@
         <Mark size={26} /><span class="brand-name">tgseek</span>
       </a>
       <span class="mobile-title truncate" aria-hidden="true">{currentLabel}</span>
+      <button class="btn ghost icon sm" type="button" aria-label={t("palette.title")} aria-haspopup="dialog" onclick={openPalette}><Icon name="search" size={17} /></button>
       <button class="btn ghost sm mobile-menu" type="button" bind:this={menuButton} aria-controls="app-sidebar"
         aria-expanded={menuOpen} aria-label={t("app.openMenu")} onclick={openMenu}>
         <Icon name="menu" size={18} /><span>{t("app.menu")}</span>
@@ -173,9 +291,13 @@
           <Icon name="x" />
         </button>
       </div>
+      <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts={MOD_KEY === "⌘" ? "Meta+K" : "Control+K"} onclick={openPalette}>
+        <Icon name="search" size={15} /><span class="grow truncate">{t("palette.trigger")}</span><kbd class="kbd">{MOD_KEY} K</kbd>
+      </button>
       <nav class="nav" aria-label={t("nav.main")}>
         {#each NAV as item (item.id)}
-          <a href="#/{item.id}" aria-current={route.current === item.id ? "page" : undefined} onclick={(event) => go(event, item.id)}>
+          <a href="#/{item.id}" aria-current={route.current === item.id ? "page" : undefined} onclick={(event) => go(event, item.id)}
+            onpointerenter={() => hoverIntent(item.id)} onpointerleave={() => clearTimeout(intent)} onfocus={() => hoverIntent(item.id, true)}>
             <Icon name={item.icon} />{t(item.label)}
           </a>
         {/each}
@@ -192,16 +314,18 @@
       </div>
     </aside>
     <div class="workbench">
-      <main class="main" id="main" tabindex="-1" bind:this={main}>
+      <main class="main" id="main" tabindex="-1" bind:this={main} {onscroll}>
         <div class="container">
           {#key route.current}
-            {#if route.current === "dashboard"}<Dashboard />
-            {:else if route.current === "channels"}<Channels />
-            {:else if route.current === "models"}<Models />
-            {:else if route.current === "agent"}<Agent />
-            {:else if route.current === "extensions"}<Extensions />
-            {:else if route.current === "automation"}<Automation />
-            {:else}<System />{/if}
+            <div class="page" class:from-below={enterFrom === "below"} class:from-above={enterFrom === "above"}>
+              {#if route.current === "dashboard"}<Dashboard />
+              {:else if route.current === "channels"}<Channels />
+              {:else if route.current === "models"}<Models />
+              {:else if route.current === "agent"}<Agent />
+              {:else if route.current === "extensions"}<Extensions />
+              {:else if route.current === "automation"}<Automation />
+              {:else}<System />{/if}
+            </div>
           {/key}
         </div>
       </main>
@@ -209,5 +333,6 @@
     </div>
   </div>
 {/if}
+{#if phase === "app" && paletteOpen}<CommandPalette onclose={() => (paletteOpen = false)} onlogout={logout} />{/if}
 <Dialog />
 <Toasts />

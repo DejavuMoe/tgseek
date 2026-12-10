@@ -8,7 +8,7 @@
   import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Memory } from "../../lib/types";
-  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { removed, removeWithUndo, toast } from "../../lib/ui.svelte";
   import { categoryLabel, MEMORY_CATEGORIES, memorySourceLabel } from "../labels";
   import ConsolidationCard from "./ConsolidationCard.svelte";
   import MemoryDrawer from "./MemoryDrawer.svelte";
@@ -94,33 +94,36 @@
   });
 
   // Pinned first, then the service's order; the search runs on the loaded entries.
-  const visible = $derived([...(query.trim() ? memories.filter((m) => m.fact.toLowerCase().includes(query.trim().toLowerCase())) : memories)].sort((a, b) => Number(b.pinned) - Number(a.pinned)));
+  const key = (memory: Memory) => "memory:" + memory.id;
+  // Removed entries leave at once (their delete waits out the Undo window); search ignores case and extra spaces.
+  const needle = $derived(query.trim().toLowerCase().replace(/\s+/g, " "));
+  const visible = $derived(memories.filter((m) => !removed.has(key(m)) && (!needle || m.fact.toLowerCase().replace(/\s+/g, " ").includes(needle)))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned)));
   const tidied = $derived(memories.filter((m) => m.consolidatedAt || m.supersedesId).length);
 
+  /** Optimistic: the pin flips at once and flips back when the service refuses. */
   async function togglePin(memory: Memory) {
     if (pinning !== null) return;
     pinning = memory.id;
+    const before = memory.pinned;
+    memory.pinned = !before;
     try {
-      const updated = await api<Memory>("memories/" + memory.id + "?scope=" + enc(scope), "PATCH", { pinned: !memory.pinned });
+      const updated = await api<Memory>("memories/" + memory.id + "?scope=" + enc(scope), "PATCH", { pinned: !before });
       memory.pinned = updated.pinned;
       revision++;
     } catch (err) {
+      memory.pinned = before;
       toast(errorText(err), "danger");
     } finally {
       pinning = null;
     }
   }
 
-  async function remove(memory: Memory) {
-    if (!(await confirmAction({ title: t("mem.deleteTitle", { noun }), body: oneLine(memory.fact, 120), confirmLabel: t("common.delete"), danger: true }))) return;
-    try {
-      await api("memories/" + memory.id + "?scope=" + enc(scope), "DELETE");
-      memories = memories.filter((m) => m.id !== memory.id);
-      revision++;
-      toast(t("mem.deleted"));
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
+  /** Undo instead of a confirmation: the entry leaves at once and is deleted when the Undo window ends. */
+  function remove(memory: Memory) {
+    removeWithUndo(key(memory), t("mem.deletedUndo", { noun, text: oneLine(memory.fact, 40) }),
+      () => api("memories/" + memory.id + "?scope=" + enc(scope), "DELETE"),
+      () => { memories = memories.filter((m) => m.id !== memory.id); revision++; });
   }
 </script>
 
@@ -186,7 +189,12 @@
       </div>
     {:else if loaded}
       <Empty icon="inbox" title={query.trim() || category ? t("mem.emptyFiltered", { noun: nouns }) : t("mem.empty", { noun: nouns })}
-        hint={query.trim() || category ? t("mem.emptyHintFilter") : isGlobal ? t("mem.emptyHintGlobal") : t("mem.emptyHintChat")} />
+        hint={query.trim() || category ? t("mem.emptyHintFilter") : isGlobal ? t("mem.emptyHintGlobal") : t("mem.emptyHintChat")}>
+        {#snippet action()}
+          {#if query.trim() || category}<button class="btn sm" type="button" onclick={() => { query = ""; category = ""; }}><Icon name="x" size={14} />{t("common.clearFilters")}</button>
+          {:else}<button class="btn sm primary" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />{t("mem.add", { noun })}</button>{/if}
+        {/snippet}
+      </Empty>
     {:else}
       <p class="card-body fg-3" role="status">{t("common.loading")}</p>
     {/if}

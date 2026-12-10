@@ -10,7 +10,7 @@
   import Section from "../components/Section.svelte";
   import Segmented from "../components/Segmented.svelte";
   import Stats, { type StatItem } from "../components/Stats.svelte";
-  import { api, ApiError, errorText } from "../lib/api";
+  import { api, ApiError, errorText, peek } from "../lib/api";
   import { compact, dayLabel, datetime, datetimeFull, duration, list, ms, percent, relative, splitModelKey } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type {
@@ -56,6 +56,25 @@
   /** What the last test message did; shown under step 5 until the page is left. */
   let testResult = $state<TestMessageResult | null>(null);
   let testError = $state("");
+
+  /**
+   * Stale-while-revalidate: a page opened again (or prefetched from its navigation link) shows the last answers at
+   * once; the refresh that follows replaces them, and "updated" keeps saying how old they are.
+   */
+  function seed() {
+    const o = peek<Overview>("overview");
+    const p = peek<{ providers: Provider[]; slots: Slot[] }>("providers");
+    const c = peek<{ channels: ChannelInstance[]; drivers: DriverInfo[]; owners: OwnerIdentity[] }>("channels");
+    const j = peek<{ jobs: Job[] }>("jobs");
+    const b = peek<OnboardingView>("onboarding");
+    if (o) { overview = o.data; loadedAt = o.at; }
+    if (p) { providers = p.data.providers; slots = p.data.slots; }
+    if (c) { channels = c.data.channels; drivers = c.data.drivers; owners = c.data.owners; }
+    if (j) jobs = j.data.jobs;
+    if (b) onboarding = b.data;
+    have = { overview: Boolean(o), providers: Boolean(p), channels: Boolean(c), jobs: Boolean(j), onboarding: Boolean(b) };
+  }
+  seed();
 
   async function load() {
     if (refreshing) return;

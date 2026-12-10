@@ -1,37 +1,132 @@
-/** Shared UI state: toasts, confirm dialog, theme + accent, hash routes and the log terminal. */
+/** Shared UI state: toasts, undo, confirm dialog, theme + accent, hash routes and the log terminal. */
+import { SvelteSet } from "svelte/reactivity";
 import { t } from "./i18n.svelte";
 
-export interface Toast { id: number; kind: "ok" | "danger" | "info"; text: string }
+/** A button inside a toast (Undo). Running it closes the toast. */
+export interface ToastAction { label: string; run: () => void }
+export interface Toast { id: number; kind: "ok" | "danger" | "info"; text: string; action?: ToastAction }
 export const toasts = $state<Toast[]>([]);
 let seq = 0;
 /** More than this many toasts at once: the oldest goes first. */
 const MAX_TOASTS = 4;
-const timers = new Map<number, ReturnType<typeof setTimeout>>();
+/** How long an Undo stays offered. */
+export const UNDO_MS = 6000;
+/** Each toast's countdown; `timer` is unset while the pointer or focus holds the toast. */
+const clocks = new Map<number, { timer?: ReturnType<typeof setTimeout>; deadline: number; remaining: number }>();
+
+const lifetime = (item: Toast) => (item.action || item.kind === "danger" ? UNDO_MS : 3200);
+
+function arm(id: number, ms: number): void {
+  clearTimeout(clocks.get(id)?.timer);
+  clocks.set(id, { timer: setTimeout(() => dismissToast(id), ms), deadline: Date.now() + ms, remaining: ms });
+}
 
 export function dismissToast(id: number): void {
-  clearTimeout(timers.get(id));
-  timers.delete(id);
+  clearTimeout(clocks.get(id)?.timer);
+  clocks.delete(id);
   const index = toasts.findIndex((item) => item.id === id);
   if (index >= 0) toasts.splice(index, 1);
 }
 
-/** Restarts the countdown of a toast (after the pointer or focus left it). */
+/**
+ * Pauses a toast's countdown while the pointer or focus is on it and resumes it with the time that was left,
+ * so the countdown line of an Undo toast and the toast itself end together.
+ */
 export function holdToast(id: number, hold: boolean): void {
-  clearTimeout(timers.get(id));
-  timers.delete(id);
-  const item = toasts.find((entry) => entry.id === id);
-  if (!hold && item) timers.set(id, setTimeout(() => dismissToast(id), item.kind === "danger" ? 6000 : 3200));
+  const clock = clocks.get(id);
+  if (!clock) return;
+  if (hold) {
+    if (clock.timer === undefined) return;
+    clearTimeout(clock.timer);
+    clock.timer = undefined;
+    clock.remaining = Math.max(0, clock.deadline - Date.now());
+  } else if (clock.timer === undefined) {
+    arm(id, Math.max(clock.remaining, 800));
+  }
 }
 
-export function toast(text: string, kind: Toast["kind"] = "ok"): void {
+export function toast(text: string, kind: Toast["kind"] = "ok", action?: ToastAction): number {
   // The same message twice in a row (a double click, a retry loop) shows once, with a fresh timer.
-  const same = toasts.find((item) => item.text === text && item.kind === kind);
-  if (same) { holdToast(same.id, false); return; }
+  const same = action ? undefined : toasts.find((item) => item.text === text && item.kind === kind && !item.action);
+  if (same) { arm(same.id, lifetime(same)); return same.id; }
   const id = ++seq;
-  toasts.push({ id, kind, text });
+  const item: Toast = { id, kind, text, ...(action ? { action } : {}) };
+  toasts.push(item);
   while (toasts.length > MAX_TOASTS) dismissToast(toasts[0]!.id);
-  holdToast(id, false);
+  arm(id, lifetime(item));
+  return id;
 }
+
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+// ---- Undo instead of confirm ------------------------------------------------------
+
+/**
+ * The change is already done and the service can take it back (a retired lesson): the toast offers Undo,
+ * which runs `undo` (the restore request) and says how that went.
+ */
+export function undoToast(text: string, undo: () => Promise<unknown>): void {
+  let used = false;
+  toast(text, "ok", {
+    label: t("common.undo"),
+    run: () => {
+      if (used) return;
+      used = true;
+      undo().then(() => toast(t("common.undone")), (err) => toast(errorMessage(err), "danger"));
+    },
+  });
+}
+
+/**
+ * Keys (`memory:12`) of items removed in the console: hidden at once, while their delete request is still
+ * waiting and after it went through. Lists filter on it, so a reload in the meantime cannot bring one back.
+ */
+export const removed = new SvelteSet<string>();
+/** Delete requests still waiting for their Undo window to end. */
+const waiting = new Map<string, () => Promise<void>>();
+
+/**
+ * Undo for a delete the service cannot take back: the item disappears at once (`removed`), the request is
+ * sent when the Undo window ends, and Undo puts the item back without sending anything. A failed request
+ * brings the item back and says why. `done` runs after the request went through (refresh counters).
+ */
+export function removeWithUndo(key: string, text: string, commit: () => Promise<unknown>, done?: () => void): void {
+  if (waiting.has(key) || removed.has(key)) return;
+  removed.add(key);
+  let settled = false;
+  const send = async () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    waiting.delete(key);
+    try {
+      await commit();
+      done?.();
+    } catch (err) {
+      removed.delete(key);
+      toast(errorMessage(err), "danger");
+    }
+  };
+  const timer = setTimeout(() => void send(), UNDO_MS);
+  waiting.set(key, send);
+  toast(text, "ok", {
+    label: t("common.undo"),
+    run: () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      waiting.delete(key);
+      removed.delete(key);
+    },
+  });
+}
+
+/** Sends every delete still inside its Undo window (before signing out; the page closing does it too). */
+export async function flushRemovals(): Promise<void> {
+  await Promise.all([...waiting.values()].map((send) => send()));
+}
+// The page is going away: what the operator removed is removed (DELETE requests are sent with `keepalive`).
+window.addEventListener("pagehide", () => { void flushRemovals(); });
 
 export interface ConfirmRequest {
   title: string; body?: string; confirmLabel?: string; danger?: boolean;
@@ -190,7 +285,14 @@ function parseRoute(): RouteState {
 export const route = $state<RouteState>(parseRoute());
 window.addEventListener("hashchange", () => { Object.assign(route, parseRoute()); });
 
+/**
+ * Set by every navigation the console makes (a link, a tab, a command); a hash change without it came from the
+ * browser's Back or Forward, which returns to the scroll position the screen had.
+ */
+export const navIntent = { forward: false };
+
 export function navigate(to: Route, sub = ""): void {
+  navIntent.forward = true;
   location.hash = "#/" + to + (sub ? "/" + sub : "");
 }
 

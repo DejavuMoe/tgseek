@@ -1,12 +1,32 @@
 <script lang="ts" generics="T extends string">
+  /**
+   * Tab strip with a roving tab index: Tab reaches the selected tab only, Left/Right (and Home/End) move between
+   * tabs and select them, as in every desktop tab control.
+   */
   let { options, value, onchange, label }: {
     options: Array<{ value: T; label: string; count?: number }>; value: T; onchange: (value: T) => void; label: string;
   } = $props();
+
+  let list = $state<HTMLElement>();
+
+  function onkeydown(event: KeyboardEvent) {
+    const index = options.findIndex((option) => option.value === value);
+    const last = options.length - 1;
+    const next = event.key === "ArrowRight" ? (index >= last ? 0 : index + 1)
+      : event.key === "ArrowLeft" ? (index <= 0 ? last : index - 1)
+      : event.key === "Home" ? 0 : event.key === "End" ? last : -1;
+    if (next < 0 || next === index) return;
+    event.preventDefault();
+    onchange(options[next]!.value);
+    // The selection may wait for an unsaved-changes question: focus follows the tab that was asked for.
+    list?.querySelectorAll<HTMLElement>("[role='tab']")[next]?.focus();
+  }
 </script>
 
-<div class="tabs" role="tablist" aria-label={label}>
+<div class="tabs" role="tablist" aria-label={label} tabindex="-1" bind:this={list} {onkeydown}>
   {#each options as option (option.value)}
-    <button class="tab" type="button" role="tab" aria-selected={option.value === value} onclick={() => onchange(option.value)}>
+    <button class="tab" type="button" role="tab" aria-selected={option.value === value} tabindex={option.value === value ? 0 : -1}
+      onclick={() => onchange(option.value)}>
       {option.label}{#if option.count !== undefined}<span class="count">{option.count}</span>{/if}
     </button>
   {/each}

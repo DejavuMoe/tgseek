@@ -8,7 +8,7 @@
   import { count, datetime, datetimeFull, oneLine, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Memory, PersonProfile } from "../../lib/types";
-  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { confirmAction, flushRemovals, removed, removeWithUndo, toast } from "../../lib/ui.svelte";
   import { categoryLabel, memorySourceLabel } from "../labels";
   import RetiredDrawer from "./RetiredDrawer.svelte";
 
@@ -84,27 +84,25 @@
     void load();
   }
 
-  async function removeEntry(memory: Memory) {
+  /** Entries still shown: one removed here leaves at once, while its delete waits out the Undo window. */
+  const shown = $derived(entries.filter((m) => !removed.has("memory:" + m.id)));
+
+  /** Undo instead of a confirmation: the entry leaves at once and is deleted when the Undo window ends. */
+  function removeEntry(memory: Memory) {
     const person = open;
     if (!person || busy) return;
-    if (!(await confirmAction({ title: t("ppl.deleteEntryTitle"), body: oneLine(memory.fact, 120), confirmLabel: t("common.delete"), danger: true }))) return;
-    busy = true;
-    try {
-      await api("memories/profile?scope=" + enc(person.scopeKey) + "&id=" + memory.id, "DELETE");
-      entries = entries.filter((m) => m.id !== memory.id);
-      toast(t("mem.deleted"));
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      busy = false;
-    }
+    removeWithUndo("memory:" + memory.id, t("ppl.entryDeletedUndo", { text: oneLine(memory.fact, 40) }),
+      () => api("memories/profile?scope=" + enc(person.scopeKey) + "&id=" + memory.id, "DELETE"),
+      () => { entries = entries.filter((m) => m.id !== memory.id); });
   }
 
   async function removeAll() {
     const person = open;
     if (!person || busy) return;
     const name = nameOf(person);
-    if (!(await confirmAction({ title: t("ppl.deleteAllTitle", { name }), body: t("ppl.deleteAllBody", { n: entries.length }), confirmLabel: t("ppl.deleteAll"), danger: true }))) return;
+    if (!(await confirmAction({ title: t("ppl.deleteAllTitle", { name }), body: t("ppl.deleteAllBody", { n: shown.length }), confirmLabel: t("ppl.deleteAll"), danger: true }))) return;
+    // Single removals still waiting go first, so they do not fail on entries this request already deleted.
+    await flushRemovals();
     busy = true;
     try {
       await api("memories/profile?scope=" + enc(person.scopeKey), "DELETE");
@@ -131,7 +129,7 @@
       <button class="btn sm" type="button" disabled={busy} onclick={back}>{t("ppl.back")}</button>
       <span class="grow"></span>
       <button class="btn sm" type="button" title={t("ret.buttonTip")} onclick={() => (showRetired = true)}><Icon name="history" size={14} />{t("ret.button", { n: count(retiredCount) })}</button>
-      <button class="btn sm danger-fg" type="button" disabled={busy || entries.length === 0} onclick={removeAll}><Icon name="trash" size={14} />{t("ppl.deleteAll")}</button>
+      <button class="btn sm danger-fg" type="button" disabled={busy || shown.length === 0} onclick={removeAll}><Icon name="trash" size={14} />{t("ppl.deleteAll")}</button>
     </div>
     {#if entriesError}
       <Notice tone="danger">
@@ -148,9 +146,9 @@
           <span class="cell-sub">{@render identity(person)}</span>
         </div>
       </div>
-      {#if entries.length}
+      {#if shown.length}
         <div class="list">
-          {#each entries as memory (memory.id)}
+          {#each shown as memory (memory.id)}
             {@const everywhere = memory.visibility === "everywhere"}
             <div class="list-item">
               <div class="list-body">

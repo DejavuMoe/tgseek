@@ -87,14 +87,48 @@ export class ApiError extends Error {
 let csrf = "";
 let onUnauthorized: () => void = () => {};
 
-export function setCsrf(token: string): void { csrf = token; }
+export function setCsrf(token: string): void {
+  csrf = token;
+  // A new session (or none) never sees answers fetched for the previous one.
+  cache.clear();
+}
 export function handleUnauthorized(fn: () => void): void { onUnauthorized = fn; }
+
+// ---- Stale-while-revalidate -------------------------------------------------------
+
+/**
+ * Answers of the page-level GET requests, kept for this session in memory only: a page shows the last answer at
+ * once and its own refresh replaces it a moment later; pointing at a navigation link fetches them ahead.
+ */
+const CACHED = new Set(["overview", "providers", "channels", "jobs", "onboarding", "secrets", "presets", "settings"]);
+const cache = new Map<string, { at: number; data: unknown }>();
+/** GET requests on the way, by path: a prefetch and the page's own load share one request. */
+const inflight = new Map<string, Promise<unknown>>();
+
+/** The last answer to `path` (a copy the caller may change) and when it came; undefined when there is none. */
+export function peek<T>(path: string): { data: T; at: number } | undefined {
+  const hit = cache.get(path);
+  return hit ? { data: structuredClone(hit.data) as T, at: hit.at } : undefined;
+}
+
+/** Fetches `paths` ahead of a page that needs them, unless a recent answer is cached or one is on the way. */
+export function prefetch(paths: readonly string[], maxAge = 15_000): void {
+  if (!csrf) return;
+  for (const path of paths) {
+    const hit = cache.get(path);
+    if ((hit && Date.now() - hit.at < maxAge) || inflight.has(path)) continue;
+    api(path).catch(() => {});
+  }
+}
 
 async function send<T>(path: string, init: RequestInit, headers: Record<string, string>): Promise<T> {
   let response: Response;
   try {
-    // The service words its errors in the console's language.
-    response = await fetch("/api/" + path, { ...init, headers: { ...headers, "x-tgseek-locale": i18n.lang }, credentials: "same-origin" });
+    // The service words its errors in the console's language. A DELETE also goes out while the page closes
+    // (a removal whose Undo window had not ended yet).
+    response = await fetch("/api/" + path, {
+      ...init, headers: { ...headers, "x-tgseek-locale": i18n.lang }, credentials: "same-origin", keepalive: init.method === "DELETE",
+    });
   } catch (err) {
     // A request the caller cancelled is not a connection problem.
     if (err instanceof DOMException && err.name === "AbortError") throw err;
@@ -123,7 +157,26 @@ export async function api<T = unknown>(path: string, method = "GET", body?: unkn
   const headers: Record<string, string> = { accept: "application/json" };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (method !== "GET" && csrf) headers["x-csrf-token"] = csrf;
-  return send<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) }, headers);
+  const request = () => send<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) }, headers);
+  if (method !== "GET") {
+    const result = await request();
+    // Something changed: cached answers would show the state before it for a moment.
+    cache.clear();
+    return result;
+  }
+  if (!CACHED.has(path)) return request();
+  // One request per path at a time (a double click, a prefetch racing the page's own load).
+  const shared = !signal && inflight.get(path);
+  if (shared) return structuredClone(await shared) as T;
+  const pending = request();
+  if (!signal) inflight.set(path, pending);
+  try {
+    const data = await pending;
+    cache.set(path, { at: Date.now(), data: structuredClone(data) });
+    return data;
+  } finally {
+    if (inflight.get(path) === pending) inflight.delete(path);
+  }
 }
 
 export const enc = encodeURIComponent;

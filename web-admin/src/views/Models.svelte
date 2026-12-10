@@ -8,7 +8,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
-  import { api, enc, errorText } from "../lib/api";
+  import { api, enc, errorText, peek } from "../lib/api";
   import { compact, datetimeFull, list, ms, relative, splitModelKey, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
@@ -50,6 +50,22 @@
   let modelEdit = $state<{ provider: Provider; model: ProviderModel | null } | null>(null);
   let picker = $state<Provider | null>(null);
   let fallbackEdit = $state(false);
+
+  // Stale-while-revalidate: the last answers show at once (a revisit, a prefetch), the first refresh replaces them.
+  {
+    const p = peek<ProvidersResponse>("providers");
+    const pre = peek<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets");
+    const s = peek<{ settings: { proxyRouting: ProxyRouting } }>("settings");
+    const o = peek<Overview>("overview");
+    if (p) {
+      providers = p.data.providers; slots = p.data.slots; serving = p.data.serving ?? {};
+      if (pre) { presets = pre.data.presets; goUrls = pre.data.opencodeGoBaseUrls; }
+      if (s) routing = s.data.settings.proxyRouting;
+      if (o) overview = o.data;
+      loaded = true;
+      loadedAt = p.at;
+    }
+  }
 
   async function load() {
     const mine = ++seq;
