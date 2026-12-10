@@ -2,6 +2,7 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import { api, enc, errorText, loadTemplates } from "../../lib/api";
@@ -123,7 +124,7 @@
             <tr>
               <td class="cell-primary">
                 <div class="cell">
-                  <span class="cell-title"><Icon name="lock" size={14} /><span class="mono break-anywhere">{secret.name}</span></span>
+                  <span class="cell-title"><Icon name="lock" size={14} /><IdText text={secret.name} /></span>
                   <span class="cell-sub">
                     <span title={secret.kind}>{secretKindLabel(secret.kind)}</span>
                     {#if secret.headerHint}<span class="mono" title={t("vault.headerHint")}>{secret.headerHint}</span>{/if}

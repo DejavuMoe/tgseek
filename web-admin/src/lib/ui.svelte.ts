@@ -37,7 +37,15 @@ export interface ConfirmRequest {
   title: string; body?: string; confirmLabel?: string; danger?: boolean;
   resolve: (ok: boolean) => void;
 }
-export const dialog = $state<{ current: ConfirmRequest | null }>({ current: null });
+/**
+ * The open confirm request. Raw state on purpose: a deep `$state` proxy would hand back a proxy of the request,
+ * which never equals the object `confirmAction` created, so `resolve` could not tell its own request is open and
+ * the dialog stayed on screen after every choice.
+ */
+class DialogState {
+  current = $state.raw<ConfirmRequest | null>(null);
+}
+export const dialog = new DialogState();
 
 export function confirmAction(options: Omit<ConfirmRequest, "resolve">): Promise<boolean> {
   // A second request never leaves the first caller waiting forever: the first one counts as cancelled.

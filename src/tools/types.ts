@@ -30,7 +30,7 @@ export interface ToolServices {
   port: ActionPort;
   llm: LlmRegistry;
   /** Free fallback model selection (§5.5). */
-  fallback: Pick<FallbackManager, "status" | "refresh" | "pin" | "disable">;
+  fallback: Pick<FallbackManager, "status" | "refresh" | "pin" | "setChain" | "disable">;
   admins: Pick<AdminCache, "isAdmin" | "invalidate">;
   /** Owner identities per channel instance; ownership is never taken from model output. */
   owners: Pick<OwnerDirectory, "isOwner" | "isOwnerDm" | "dmScopes">;

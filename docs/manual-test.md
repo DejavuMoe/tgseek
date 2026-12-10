@@ -136,7 +136,7 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 | 9.5 | Ask *"Write release notes for: fixed login, added dark mode"* | The bot reads the skill with `skill_read` (visible in the logs) and follows its steps. Disabling the skill removes it from the catalog. |
 | 9.6 | Import a skill from an HTTPS URL | It arrives disabled. |
 | 9.7 | Owner (private) with an `embedding` slot: *"Remember that the zebrafish live in tank seven"*, wait about a minute, then ask *"Where do the fish live?"* | The memory is recalled (full-text plus semantic ranking); without an embedding slot recall still works by full-text search. |
-| 9.8 | **Agent & RBAC → Memory & chats → Knowledge Base (Markdown)**: create `ops/tanks.md`, then ask the bot to search its notes | The note is found by `kb_search`; another chat does not see it. |
+| 9.8 | **Agent & RBAC → Memory & chats → Knowledge**: create `ops/tanks.md`, then ask the bot to search its notes | The note is found by `kb_search`; another chat does not see it. |
 | 9.9 | **System → General → Self-Learning & Evolution**: with `learningMode` = `confirm`, tell the owner chat *"Remember this routine as a skill: …"* | A draft appears under **Skills → Pending drafts** and nothing changes until you approve it; with `auto` the skill is enabled at once with a revert button. |
 
 ---
@@ -198,7 +198,7 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 12.1 | Enable `warpsocks` in `compose.yaml`, set the web proxy to `socks5h://warpsocks:1080` in **System & Security → Network egress**, run the self-check | Applies without a restart; the self-check reports the proxy egress. `GET /api/proxy/status` shows no credentials. |
+| 12.1 | Enable `warpsocks` in `compose.yaml`, set the web proxy to `socks5h://warpsocks:1080` in **System & Security → Network egress**, run the self-check, then **Active egress → Test latency** | Applies without a restart; the self-check reports the proxy egress. The latency test shows a round trip through the proxy with WARP `on`, and a direct one for model providers (direct by default). `GET /api/proxy/status` and the test show no credentials. |
 | 12.2 ⚠️ | Stop `warpsocks`, ask the bot to fetch a web page | The fetch fails; there is no direct connection. Model calls keep working (`llm` policy is `direct` by default). |
 | 12.3 ⚠️ | Ask the bot in a group to fetch a page that echoes the client IP | The server's public IP is redacted in the group answer. |
 | 12.4 ⚠️ | Add an extra sensitive value in **System & Security → General**, make the bot repeat it in a group | Redacted outside the owner's private chat. |

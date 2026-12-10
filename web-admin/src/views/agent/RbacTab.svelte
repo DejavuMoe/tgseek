@@ -4,6 +4,7 @@
   import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
   import Icon from "../../components/Icon.svelte";
+  import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Select, { type SelectOption } from "../../components/Select.svelte";
@@ -222,7 +223,7 @@
               <tr>
                 <td>
                   <span class="cell-title">{who(row.subject)}</span>
-                  {#if row.subject.kind === "user"}<span class="cell-sub mono break-anywhere">{row.subject.instanceId ? row.subject.instanceId + ":" : ""}{row.subject.userId}</span>{/if}
+                  {#if row.subject.kind === "user"}<span class="cell-sub"><IdText text={(row.subject.instanceId ? row.subject.instanceId + ":" : "") + row.subject.userId} /></span>{/if}
                 </td>
                 {#each grantable as cap (cap)}
                   {@const cell = t("rbac.cell", { cap: capLabel(cap), who: who(row.subject) })}
@@ -277,7 +278,7 @@
               {@const draft = draftTimeout(chat)}
               {@const pending = verifying[chat.scopeKey] === true}
               <tr>
-                <td class="cell-primary"><span class="cell-title"><span class="break-anywhere">{name}</span>{#if !chat.isMember}<Badge tone="warn">{t("mem.left")}</Badge>{/if}</span><span class="cell-sub mono break-anywhere">{chat.scopeKey}</span></td>
+                <td class="cell-primary"><span class="cell-title"><span class="break-anywhere">{name}</span>{#if !chat.isMember}<Badge tone="warn">{t("mem.left")}</Badge>{/if}</span><span class="cell-sub"><IdText text={chat.scopeKey} /></span></td>
                 <td><Switch checked={chat.verifyEnabled !== false} disabled={pending} label={t("ver.enabledLabel", { name })} onchange={(on) => saveVerify(chat, { enabled: on })} /></td>
                 <td>
                   <input class="input sm tnum timeout" type="number" min={TIMEOUT.min} max={TIMEOUT.max} step="1" inputmode="numeric" readonly={pending}

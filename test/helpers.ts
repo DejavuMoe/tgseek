@@ -286,6 +286,9 @@ export function makeServices(repos: Repos, port: ActionPort, over: Partial<ToolS
       pin: async function () {
         return { state: this.status() };
       },
+      setChain: async function () {
+        return { state: this.status(), probes: [] };
+      },
       disable: function () {
         return { ...this.status(), mode: "off" as const };
       },

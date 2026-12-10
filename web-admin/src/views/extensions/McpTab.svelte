@@ -2,6 +2,7 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Switch from "../../components/Switch.svelte";
@@ -217,7 +218,7 @@
                 <div class="setting nested">
                   <div class="setting-text">
                     <span class="setting-title">
-                      <span class="mono break-anywhere">{tool.name}</span>
+                      <IdText text={tool.name} />
                       <Badge tone={tool.readOnly ? "ok" : "warn"}>{tool.readOnly ? t("mcp.tool.readonly") : t("mcp.tool.write")}</Badge>
                       {#if tool.destructive}<Badge tone="danger" title={t("mcp.tool.destructiveTip")}>{t("mcp.tool.destructive")}</Badge>{/if}
                       {#if heldBack(server, tool)}<Badge tone="warn" outline title={t("mcp.tool.heldBackTip")}>{t("mcp.tool.heldBack")}</Badge>

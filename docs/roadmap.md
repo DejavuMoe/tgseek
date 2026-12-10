@@ -451,7 +451,7 @@ The gateway learns what each model can do and what it costs, and spends accordin
   - A turn starts with the core set (at most 15 schemas) and a one-line catalog of the other groups the caller may use. `tool_load(group)` attaches a group for the rest of the lane. RBAC pruning happens first, so a group the caller cannot use is never listed. MCP tools are always deferred.
   - Target: an owner's private-chat turn starts with fewer than 20 schemas (about 48 today).
 - [ ] **MG-6 · Fallback hygiene**
-  - Operator-chosen fallback chains per slot, in addition to the free-model scan.
+  - Operator-chosen fallback chains per slot, in addition to the free-model scan. (A single ordered manual chain of up to five models is in `[Unreleased]`; per-slot chains remain.)
   - Cooldowns are persisted in `kv_settings`.
   - Several API keys per provider with per-key cooldown on `401` and `429`.
 - [ ] **MG-7 · Structured output**

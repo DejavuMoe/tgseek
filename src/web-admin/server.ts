@@ -42,6 +42,10 @@ const SLOW_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["GET", /^\/api\/(marketplace|plugins\/[^/]+\/upgrade)$/],
   ["POST", /^\/api\/(marketplace\/(sources|preview|install)|plugins\/(preview|install|upload)|plugins\/[^/]+\/(upgrade|enable|reload))$/],
   ["PUT", /^\/api\/plugins\/[^/]+\/config$/],
+  // Pinning fallback models probes each new one (up to 30 s; side by side for a chain).
+  ["PUT", /^\/api\/llm\/fallback$/],
+  // The egress latency test waits on the proxy and the probe target (10 s each, side by side).
+  ["POST", /^\/api\/proxy\/test$/],
   ["DELETE", /^\/api\/plugins\/[^/]+$/],
 ];
 

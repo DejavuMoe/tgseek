@@ -9,8 +9,9 @@
   import Select from "../../components/Select.svelte";
   import Setting from "../../components/Setting.svelte";
   import { api, errorText } from "../../lib/api";
+  import { datetimeFull, list, ms, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { ProxyMode, ProxyRouting, ProxyStatus, RuntimeSettingsValues } from "../../lib/types";
+  import type { EgressProbe, EgressTestResult, ProxyMode, ProxyRouting, ProxyStatus, RuntimeSettingsValues } from "../../lib/types";
   import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
   import { PROXY_MODES, proxyModeLabel } from "../labels";
 
@@ -36,6 +37,15 @@
   let checking = $state(false);
   /** Only the newest status request may update the card (the first load and a save can overlap). */
   let checkSeq = 0;
+  let testing = $state(false);
+  let testResult = $state<EgressTestResult | null>(null);
+  let testError = $state("");
+  /** The test was asked for while the form held unsaved edits: it says so instead of testing. */
+  let testBlocked = $state(false);
+  /** The service gives each probe this long (`EGRESS_TEST_TIMEOUT_MS`). */
+  const TEST_TIMEOUT_SEC = 10;
+  /** The fixed target of every probe (`PROXY_PROBE_URL`); the console never chooses one. */
+  const PROBE_HOST = "www.cloudflare.com";
 
   function apply(values: RuntimeSettingsValues) {
     saved = values;
@@ -96,6 +106,24 @@
     if (routing) routing[domain] = mode;
   }
 
+  /** Measures the saved routes; with unsaved edits it would test something other than the form shows. */
+  async function runTest() {
+    if (testing) return;
+    testError = "";
+    testBlocked = dirty;
+    if (dirty) return;
+    testing = true;
+    try {
+      testResult = (await api<{ test: EgressTestResult }>("proxy/test", "POST", {})).test;
+    } catch (err) {
+      testError = errorText(err);
+    } finally {
+      testing = false;
+    }
+  }
+  // The notice goes once the edits are saved or reverted.
+  $effect(() => { if (!dirty) testBlocked = false; });
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!saved || !routing || busy || !dirty || maskedPassword) return;
@@ -112,6 +140,8 @@
     try {
       const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", patch);
       apply(data.settings);
+      // A result measured on the previous settings would now describe routes that are gone.
+      testResult = null;
       toast(t("net.saved"));
       void check();
     } catch (err) {
@@ -122,8 +152,25 @@
   }
 </script>
 
+{#snippet probe(result: EgressProbe, isDirect: boolean)}
+  {#if result.status === "ok"}
+    <Badge tone="ok" dot mono>{ms(Math.max(1, result.ms))}</Badge>
+    {#if result.colo}<span class="fg-3">{t("net.test.colo", { colo: result.colo })}</span>{/if}
+    {#if result.warp && !isDirect}<span class="fg-3">{t("net.test.warp", { warp: result.warp })}</span>{/if}
+    {#if result.ownIp}<Badge tone="warn" title={t("net.test.ownIpTip")}>{t("net.test.ownIp")}</Badge>{/if}
+  {:else if result.status === "failed"}
+    <Badge tone="danger" dot>{result.reason === "unavailable" ? t("net.test.unavailable") : result.reason === "timeout" ? t("net.test.timeout", { sec: TEST_TIMEOUT_SEC }) : t("net.test.failed")}</Badge>
+    {#if result.detail}<span class="mono break-anywhere fg-3">{result.detail}</span>{/if}
+  {:else}
+    <span class="fg-3">{result.reason === "notConfigured" ? t("net.test.notConfigured") : t("net.test.notAllowed")}</span>
+  {/if}
+{/snippet}
+
 <Section title={t("net.status")} description={t("net.statusDesc")}>
   {#snippet actions()}
+    <button class="btn sm" type="button" disabled={testing || !saved} onclick={() => void runTest()}>
+      <span class:spin={testing}><Icon name={testing ? "loader" : "activity"} size={14} /></span>{testing ? t("net.testing") : t("net.test")}
+    </button>
     <button class="btn sm" type="button" disabled={checking} onclick={() => void check()}><span class:spin={checking}><Icon name="refresh" size={14} /></span>{t("net.check")}</button>
   {/snippet}
   {#if statusError}<Notice tone="danger">{t("common.loadFailedWith", { error: statusError })}</Notice>{/if}
@@ -148,6 +195,22 @@
     </div>
   {:else if !statusError}
     <div class="card card-body"><div class="skeleton"><span></span></div></div>
+  {/if}
+  {#if testBlocked}<Notice tone="warn">{t("net.testUnsaved")}</Notice>{/if}
+  {#if testError}<Notice tone="danger">{t("net.testFailed", { error: testError })}</Notice>{/if}
+  {#if testResult}
+    <div class="card" aria-live="polite">
+      <dl class="kv">
+        <dt>{t("net.test.proxy")}</dt>
+        <dd>{@render probe(testResult.proxy, false)}</dd>
+        <dt>{t("net.test.direct")}</dt>
+        <dd>
+          {@render probe(testResult.direct, true)}
+          {#if testResult.directDomains.length}<span class="fg-3">{t("net.test.directFor", { list: list(testResult.directDomains.map(domainLabel)) })}</span>{/if}
+        </dd>
+      </dl>
+      <div class="card-footer" title={datetimeFull(testResult.testedAt)}>{t("net.test.footer", { host: PROBE_HOST, when: relative(testResult.testedAt) })}</div>
+    </div>
   {/if}
 </Section>
 

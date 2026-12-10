@@ -3,6 +3,7 @@
   import Drawer from "../components/Drawer.svelte";
   import Empty from "../components/Empty.svelte";
   import Icon from "../components/Icon.svelte";
+  import IdText from "../components/IdText.svelte";
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
@@ -184,7 +185,7 @@
                   <span class="cell-title"><span class="clamp-2" title={job.title}>{job.title}</span>{#if job.lastError}<Badge tone="danger" dot title={job.lastError}>{t("auto.lastFailed")}</Badge>{/if}</span>
                   <span class="cell-sub">
                     {jobKindLabel(job.jobKind)}
-                    {#if job.playbookId}<span class="mono break-anywhere">{job.playbookId}</span>{/if}
+                    {#if job.playbookId}<IdText text={job.playbookId} />{/if}
                     {#if template}<span class="truncate" title={t("auto.providedBy", { name: template.plugin })}>· {template.plugin}</span>{/if}
                   </span>
                 </div>

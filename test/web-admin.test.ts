@@ -32,7 +32,8 @@ import { TaskTracker } from "../src/util/tasks";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { openLogStreams } from "../src/web-admin/agent-routes";
 import { maskProxyPassword } from "../src/web-admin/routes";
-import { ProxyRouter } from "../src/web/proxy-router";
+import { createEgressTester } from "../src/web/proxy-check";
+import { ProxyRouter, type EgressRoute } from "../src/web/proxy-router";
 import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
 import type { MarketplaceResponse, PluginPreview, PluginView } from "../web-admin/src/lib/types";
 import { matchesCategory } from "../web-admin/src/views/extensions/category";
@@ -354,6 +355,26 @@ describe("web admin management API", () => {
     expect((await put({ mode: "manual", providerId: "gateway", modelId: "other" })).status).toBe(400);
     expect(manager.status().modelId).toBe("gpt-4o");
     probeOk = true;
+
+    // An ordered chain: new models are probed, pinned ones are not; a failing probe names the model.
+    const chainOf = (...ids: string[]) => ids.map((modelId) => ({ providerId: "gateway", modelId }));
+    const chain = await put({ mode: "manual", chain: chainOf("gpt-4o", "mini", "nano") });
+    expect(chain.status).toBe(200);
+    expect(await chain.json()).toMatchObject({ fallback: { mode: "manual", modelId: "gpt-4o", backups: chainOf("gpt-4o", "mini", "nano") } });
+    probeOk = false;
+    expect((await put({ mode: "manual", chain: chainOf("nano", "gpt-4o") })).status).toBe(200);
+    expect(manager.status().backups.map((backup) => backup.modelId)).toEqual(["nano", "gpt-4o"]);
+    const refused = await put({ mode: "manual", chain: chainOf("nano", "gpt-4o", "turbo") });
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error).toContain("gateway/turbo");
+    expect(manager.status().backups.map((backup) => backup.modelId)).toEqual(["nano", "gpt-4o"]);
+    probeOk = true;
+    expect((await put({ mode: "manual", chain: chainOf("a", "b", "c", "d", "e", "f") })).status).toBe(400);
+    expect((await put({ mode: "manual", chain: chainOf("a", "a") })).status).toBe(400);
+    expect((await put({ mode: "manual", chain: [] })).status).toBe(400);
+    expect((await put({ mode: "manual", chain: [{ providerId: "dormant", modelId: "a" }] })).status).toBe(400);
+    expect((await put({ mode: "manual", chain: [{ providerId: "missing", modelId: "a" }] })).status).toBe(404);
+    expect(manager.status().backups.map((backup) => backup.modelId)).toEqual(["nano", "gpt-4o"]);
 
     const auto = await put({ mode: "auto", allowTraining: false });
     expect(auto.status).toBe(200);
@@ -1779,6 +1800,45 @@ describe("agent console API", () => {
     const body = await status.text();
     expect(body).not.toContain("proxy-pass-xyz");
     expect(JSON.parse(body)).toMatchObject({ proxy: { kind: "socks5h", endpoint: "10.1.1.1:1080", broken: false, routing: { llm: "proxy", webAndPlugins: "inherit", providers: { local: "direct" } } } });
+  });
+
+  test("the egress latency test needs the session and CSRF, takes no target, and never shows the proxy password", async () => {
+    const { deps, repos } = fixture();
+    const settings = deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    const router = deps.proxyRouter = new ProxyRouter({
+      settings, createBridge: () => ({ fetchProxy: "http://127.0.0.1:1", start: async () => {}, stop: async () => {}, explain: () => undefined }),
+    });
+    await router.start();
+    disposers.push(() => router.stop());
+    const seen: EgressRoute[] = [];
+    deps.proxyTest = createEgressTester({
+      router,
+      fetchTrace: async (route) => {
+        seen.push(route);
+        if (route.proxy) throw new Error("经代理请求失败：proxy-pass-xyz was rejected");
+        return "ip=203.0.113.9\ncolo=AMS\n";
+      },
+    });
+    const { base } = serve(deps);
+    expect((await fetch(base + "/api/proxy/test", { method: "POST" })).status).toBe(401);
+    const browser = client(base);
+    await browser.login();
+    expect((await browser.call("proxy/test", "POST", {}, { "x-csrf-token": "forged" })).status).toBe(403);
+    expect((await browser.call("proxy/test")).status).toBe(404);
+    // A caller cannot point the probe anywhere: any field is refused before a request is made.
+    expect((await browser.call("proxy/test", "POST", { url: "http://169.254.169.254/" })).status).toBe(400);
+    expect(seen).toEqual([]);
+
+    expect((await browser.call("settings", "PUT", { webProxy: "socks5h://u:proxy-pass-xyz@10.1.1.1:1080" })).status).toBe(200);
+    const response = await browser.call("proxy/test", "POST", {});
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain("proxy-pass-xyz");
+    expect(text).not.toContain("203.0.113.9");
+    expect(JSON.parse(text)).toMatchObject({
+      test: { proxy: { status: "failed", reason: "error" }, direct: { status: "ok", colo: "AMS" }, directDomains: ["llm"], generation: router.status().generation },
+    });
+    expect(seen.map((route) => route.proxy ?? "direct").sort()).toEqual(["direct", "http://127.0.0.1:1"]);
   });
 });
 

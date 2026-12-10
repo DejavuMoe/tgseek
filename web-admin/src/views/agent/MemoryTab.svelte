@@ -112,7 +112,11 @@
     <nav class="rail" aria-label={t(mode === "markdown" ? "kb.scope" : "mem.rail")}>
       <div class="rail-group">
         <div class="rail-switch">
-          <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[{ value: "structured", label: t("kb.structured") }, { value: "markdown", label: t("kb.markdown") }, { value: "sessions", label: t("sess.mode") }]} />
+          <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[
+            { value: "structured", label: t("kb.structured"), title: t("kb.structuredTip") },
+            { value: "markdown", label: t("kb.markdown"), title: t("kb.markdownTip") },
+            { value: "sessions", label: t("sess.mode"), title: t("sess.modeTip") },
+          ]} />
         </div>
         {#if mode !== "sessions"}<button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t(mode === "markdown" ? "kb.global" : "mem.global")}</button>{/if}
       </div>

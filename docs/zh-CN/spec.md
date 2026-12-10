@@ -254,6 +254,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **策略**（`proxyRouting`）：`webAndPlugins`（网页抓取、只读连接器、Playbook、插件市场与技能下载；默认 `inherit`）、`llm`（模型服务商；默认 `direct`，可按服务商覆盖）、`channelsDefault`（`proxy_mode = inherit` 的实例；默认 `inherit`，可按实例覆盖）。`inherit` 在配置了代理时使用代理；`proxy` 要求必须有代理；`direct` 从不使用代理。
 - 使用方按请求询问路由器。应走代理的请求在代理缺失或损坏时**直接失败**；代理损坏也会关闭直连网页访问。MCP HTTP 服务器在 `webAndPlugins` 范围内遵循自己的 `proxyMode`；stdio MCP 服务器自身的网络流量不经 tgseek 路由。WebSocket 通道接入见 §6.4。
 - `GET /api/proxy/status` 报告类型、端点（从不含凭据）、健康状态、代次和策略；后台自检会探测出站连通性。
+- `POST /api/proxy/test`（需要管理员会话和 CSRF，请求体为空，带任何字段都会被拒绝）按已保存的路线测量，目标固定为 `https://www.cloudflare.com/cdn-cgi/trace`，每次探测 10 秒，同一时间只跑一次测试：经代理一次（没有代理为 `skipped`；代理无法使用为 `failed`、原因 `unavailable`，不经过也不绕过它发送任何请求），并且只有在已保存的策略让某类流量直连时，再直连一次。每次探测返回往返时间、Cloudflare 节点、WARP，以及是否从服务器自己的地址出去；错误文本经过脱敏，从不返回代理地址和密码。
 
 ---
 
@@ -299,7 +300,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - **槽位**：`chat`（对话与工具）、`guard`（验证题目）、`digest`（摘要）、`planner`（结构化推理与 Playbook 研判），各自绑定服务商、模型、温度、最大 token 和超时，经两步探测（推理 + 工具调用）后切换。对未设置的 `digest` 或 `planner` 槽位的请求由 `chat` 槽位按其设置处理，因此摘要、整理、日报、目标、代理任务和 Playbook 研判只配置一个模型也能工作。
 - **协议**：`openai`（Chat Completions，推理模型 token 预算）、`openai-responses`（推理回放、缓存 token）、`anthropic`（工具循环中保留 thinking 块）、`gemini`。**预设**：`opencode-go`、`openai`、`openai-responses`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`xai`、`groq`、`ollama`。`provider_models` 保存按模型的协议、地址和视觉能力覆盖、模型的上下文窗口和输出上限，以及学到的 token 比例（§6.8）。
-- **免费备用链**：启动时和每天扫描支持工具调用的免费模型，探测后保留最多三个备用；会用请求做训练的模型默认被排除，除非运维人员允许（`allowTraining`，默认关闭）；网络错误、超时和服务端错误会切换到备用并让主模型冷却。
+- **免费备用链**：启动时和每天扫描支持工具调用的免费模型，探测后保留最多三个备用；会用请求做训练的模型默认被排除，除非运维人员允许（`allowTraining`，默认关闭）；网络错误、超时和服务端错误会切换到备用并让主模型冷却。手动模式下，运维人员可以设定一条最多 5 个模型的有序链路（控制台，或 `sys_fallback_manage` 的 `models`）；链路里新加入的模型先经过探测，探测失败则已保存的链路不变，请求按顺序依次尝试。
 - **视觉**：聊天和网页图片（按魔数识别 JPEG、PNG、WebP，每张不超过 4 MB，每轮不超过 8 张）只在内存中保存，并跨四种协议传给支持视觉的模型。
 - **可选的多模态槽位**（`multimodal.ts`，`MultimodalClient`）：`stt`、`tts`、`image`、`embedding` 复用同一批服务商（凭据、额外请求头和按服务商设置的代理模式），分配、探测（`POST /api/llm/slots/<slot>/test`）和清除的方式与文本槽位相同；未分配的槽位不改变任何行为。OpenAI 兼容服务商使用 `/audio/transcriptions`、`/audio/speech`、`/images/generations` 和 `/embeddings`；Gemini 使用 `generateContent`（音频输入、图片输出）、Imagen `predict` 和 `embedContent`。使用方：入站语音转写（`stt`：音频 ≤ 10 MiB，每轮 ≤ 4 个文件，30 秒超时，以脱敏后的 `[voice transcript]` 注释交给模型，不落库）、`media_generate_image` 和 `media_generate_speech`（`image`、`tts`；只有槽位已配置、且通道的 `sendMedia` 支持该类型时才可见；生成文件 ≤ 16 MiB，通过 `ActionPort.sendMedia` 发送），以及记忆 v4 的索引与召回（`embedding`，见 10.4）。
 - 每次调用记录用量事件（token、缓存、延迟），供概览页和 `sys_status` 使用。
@@ -391,6 +392,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **权限与沙盒面板。** RBAC 矩阵（**智能体 → 权限**）在“对话、管理、任务、授权”旁新增“代码”列。**系统 → 通用**里有沙盒面板：自由度预设（`sandboxMode`）、最长 600 秒的所有者超时、成员配额（`sandboxCodeTimeoutSec`、`sandboxCodeMaxOutputBytes`、`sandboxCodeAllowNetwork`）、仅所有者可用的 `/workspace` 挂载开关和工作区重置；`PUT /api/settings` 会校验每个字段。
 - **自动化标签页。** **定时任务**（模板、试跑、历史）、**长期目标**（`GET|POST /api/goals`、`GET|PATCH|DELETE /api/goals/:id`、`POST /api/goals/:id/run`、`GET /api/goals/:id/runs`：创建、查看并编辑目标描述、完成标准、心跳、事件触发、状态和 `state_md` 笔记，立即运行、暂停与恢复、删除、运行记录；有目标运行时自动轮询）和 **后台任务**（`GET /api/background-tasks`、`POST /api/background-tasks/:id/cancel`：状态、已用时、步骤列表、结果或错误、取消；有任务排队或运行时每隔几秒轮询）。在这里创建的目标以 `ADMIN_ACTOR` 的所有者权限运行。
 - **上下文与会话记录。** **系统与安全 → 通用 → 预算与时限**中有上下文预算预设和单次回复时限；会话自己的预设在**智能体与权限 → 记忆与会话**中设置（`GET|PUT /api/chats/<scopeKey>/context` → `{ scopeKey, contextBudget, effective, budgetTokens }`，`null` 表示跟随全局设置）。模型表单可编辑 `contextWindow` 和 `maxOutputTokens`（`POST /api/providers/<id>/models`；列表会为上游模型返回这两项，并为没有这两项的已保存模型回填），并显示学到的 `tokenRatio`。会话记录视图读取 `GET /api/sessions`（§6.7）。
+- **备用链路与出口测试。** **模型 → 备用链路**编辑模式；手动模式下 `PUT /api/llm/fallback` 接受 `chain`：1–5 个不重复、供应商已启用的 `{ providerId, modelId }` 有序列表（单个 `providerId` / `modelId` 的写法仍然可用）；手动链路里新加入的模型会被探测，探测失败返回 `400` 并指出是哪个模型。**系统与安全 → 网络出口 → 当前出口 → 测试延迟**针对已保存的设置调用 `POST /api/proxy/test`（§8）；表单有未保存的修改时，控制台会提示而不进行测试。
 - **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要（`GET /api/summaries?scope=<scopeKey>` 只列出一个会话的各个话题）、任务与模板（`GET /api/jobs` 同时返回 cron 计划所用的 `timeZone`；运行模板已不可用的任务时返回 `409` 和 `code: "TEMPLATE_UNAVAILABLE"`）、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）

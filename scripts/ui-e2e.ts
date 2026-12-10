@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
-import { ZH as zh } from "../web-admin/src/lib/i18n";
+import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LONG_MODEL, MEMBER_ID, MEMORY_FACT, MODEL_IDS,
   OWNER_NAMES, PASSWORD, SECRET_NAME, SKILL_NAME, TASK_SUMMARY, TASK_TITLE, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
@@ -121,6 +121,32 @@ async function verifyViewport(page: Page, width: number, height: number, browser
       }));
     for (const bar of bars) if (bar > 0) violations.push(label + ": tab strip shows a " + bar + "px scrollbar");
   }
+  /** Switches the console language from the sidebar (the slide-over drawer on narrow screens). */
+  async function setLanguage(lang: "zh-CN" | "en") {
+    const [from, to] = lang === "en" ? [zh, "EN"] : [en, "中"];
+    if (narrow) {
+      await page.getByRole("button", { name: from["app.openMenu"], exact: true }).click();
+      await sidebar.waitFor({ state: "visible" });
+    }
+    await sidebar.getByRole("group", { name: from["lang.label"], exact: true }).getByRole("button", { name: to, exact: true }).click();
+    await page.waitForFunction((value) => document.documentElement.lang === value, lang);
+    if (narrow) {
+      await page.keyboard.press("Escape");
+      await sidebar.waitFor({ state: "hidden" });
+    }
+  }
+  /** A segmented switcher stays one row, and no label is cut off. */
+  async function checkSwitcher(label: string, selector: string) {
+    const layout = await main.locator(selector).evaluate((group) => {
+      const buttons = [...group.querySelectorAll("button")];
+      return {
+        rows: new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().top))).size,
+        clipped: buttons.filter((button) => button.scrollWidth > button.clientWidth + 1).map((button) => button.textContent),
+      };
+    });
+    if (layout.rows !== 1) violations.push(label + ": switcher wraps onto " + layout.rows + " rows");
+    if (layout.clipped.length) violations.push(label + ": switcher labels cut off: " + layout.clipped.join(", "));
+  }
   async function tab(group: string, label: string | RegExp) {
     await main.getByRole("tablist", { name: group, exact: true }).getByRole("tab", { name: label, exact: typeof label === "string" }).click();
     await checkTabs(group);
@@ -184,6 +210,23 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Slot drawer", 4);
   await slotDrawer.getByRole("button", { name: zh["common.close"], exact: true }).click();
 
+  // The fallback card lists the manual chain in order; the drawer reorders it.
+  const chainIds = (scope: ReturnType<Page["locator"]>) => scope.locator("li .model-id").allTextContents();
+  assert.deepEqual(await chainIds(main.locator(".model-chain")), [MODEL_IDS[3], LONG_MODEL, UNBROKEN_MODEL], "Fallback chain listed in order");
+  await main.getByRole("button", { name: zh["fb.configure"], exact: true }).click();
+  const fallbackDrawer = page.getByRole("dialog", { name: zh["fbdrawer.title"], exact: true });
+  await fallbackDrawer.waitFor();
+  const editor = fallbackDrawer.locator(".chain-editor");
+  assert.deepEqual(await chainIds(editor), [MODEL_IDS[3], LONG_MODEL, UNBROKEN_MODEL], "Drawer starts from the saved chain");
+  await editor.getByRole("button", { name: zh["fbdrawer.moveUp"].replace("{name}", "deepseek/" + UNBROKEN_MODEL), exact: true }).click();
+  assert.deepEqual(await chainIds(editor), [MODEL_IDS[3], UNBROKEN_MODEL, LONG_MODEL], "Move up reorders the chain");
+  await check("Fallback drawer", 4);
+  await fallbackDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  const discardFallback = page.getByRole("alertdialog");
+  await discardFallback.getByRole("button", { name: zh["common.discard"], exact: true }).click();
+  await fallbackDrawer.waitFor({ state: "detached" });
+  await discardFallback.waitFor({ state: "detached" });
+
   await visit(zh["nav.agent"]);
   await heading(zh["persona.title"]).waitFor();
   await check("Agent / Persona");
@@ -197,6 +240,12 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await visibleText(URL_FACT).waitFor();
   await main.locator(".rail-list").getByRole("button", { name: new RegExp(UNBROKEN_TITLE) }).waitFor();
   await check("Agent / Global memory");
+  await checkSwitcher("Memory view switcher (zh-CN)", ".rail-switch .segmented");
+  await setLanguage("en");
+  await main.getByRole("button", { name: en["kb.markdown"], exact: true }).waitFor();
+  await checkSwitcher("Memory view switcher (en)", ".rail-switch .segmented");
+  await check("Agent / Global memory (en)");
+  await setLanguage("zh-CN");
   await main.getByRole("button", { name: zh["kb.markdown"], exact: true }).click();
   const files = main.locator(".kb-files");
   for (const path of KB_PATHS) await files.getByText(path, { exact: true }).waitFor();
@@ -241,6 +290,28 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tab(zh["auto.sections"], zh["auto.section.goals"]);
   await tableRows.getByText(GOAL_TITLE, { exact: true }).waitFor();
   await check("Automation / Goals", 1);
+  // The shared confirm dialog must close on either answer (v0.6.0 left it on screen until a reload).
+  const goalRow = tableRows.filter({ hasText: GOAL_TITLE });
+  const confirmDialog = page.getByRole("alertdialog");
+  await goalRow.getByRole("button", { name: zh["common.deleteNamed"].replace("{name}", GOAL_TITLE), exact: true }).click();
+  await confirmDialog.getByRole("heading", { name: zh["goal.deleteTitle"], exact: true }).waitFor();
+  await check("Goal delete confirmation", 1);
+  await confirmDialog.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
+  await confirmDialog.waitFor({ state: "detached" });
+  await goalRow.waitFor();
+  // A drawer with unsaved edits asks before closing: keep editing, then discard.
+  await goalRow.getByRole("button", { name: zh["goal.inspect"], exact: true }).click();
+  const goalDrawer = page.getByRole("dialog", { name: zh["goal.editTitle"], exact: true });
+  await goalDrawer.getByLabel(zh["goal.name"], { exact: true }).fill("浏览器验证草稿");
+  const closeGoal = goalDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true });
+  await closeGoal.click();
+  await confirmDialog.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
+  await confirmDialog.waitFor({ state: "detached" });
+  assert.equal(await goalDrawer.getByLabel(zh["goal.name"], { exact: true }).inputValue(), "浏览器验证草稿", "Cancel keeps the edits");
+  await closeGoal.click();
+  await confirmDialog.getByRole("button", { name: zh["common.discard"], exact: true }).click();
+  await confirmDialog.waitFor({ state: "detached" });
+  await goalDrawer.waitFor({ state: "detached" });
   await tab(zh["auto.sections"], zh["auto.section.tasks"]);
   const task = tableRows.filter({ hasText: TASK_TITLE });
   await task.waitFor();
@@ -267,6 +338,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await visibleText(zh["net.routing"]).waitFor();
   await visibleText(zh["net.generation"]).waitFor();
   await check("System / Network");
+  // The latency test measures saved settings only: with an edit pending it says so and sends nothing.
+  await main.getByPlaceholder("socks5h://user:pass@host:1080").fill("http://127.0.0.1:9");
+  await main.getByRole("button", { name: zh["net.test"], exact: true }).click();
+  await visibleText(zh["net.testUnsaved"]).waitFor();
+  await check("System / Network latency test with unsaved edits");
+  await main.getByRole("button", { name: zh["common.revert"], exact: true }).click();
+  await visibleText(zh["net.testUnsaved"]).waitFor({ state: "detached" });
   await tab(zh["sys.tabs"], zh["sys.tab.playground"]);
   await main.getByPlaceholder(zh["pg.messagePlaceholder"]).fill("浏览器验证试验场");
   await main.getByRole("button", { name: zh["pg.run"], exact: true }).click();
