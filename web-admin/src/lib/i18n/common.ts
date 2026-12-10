@@ -3,6 +3,8 @@ import { messages } from "./define";
 /** Words and phrases shared by every screen, plus time and unit formatting. */
 export const common = messages({
   "common.cancel": "取消",
+  "common.undo": "撤销",
+  "common.undone": "已撤销",
   "common.confirm": "确认",
   "common.save": "保存",
   "common.saving": "保存中…",
@@ -58,6 +60,7 @@ export const common = messages({
   "common.upload": "上传",
   "common.download": "下载",
   "common.clear": "清空",
+  "common.clearFilters": "清除筛选",
   "common.pause": "暂停",
   "common.resume": "继续",
   "common.never": "从未",
@@ -181,6 +184,8 @@ export const common = messages({
   "err.lessonNotFound": "找不到这条经验，它可能已经被永久删除。",
 }, {
   "common.cancel": "Cancel",
+  "common.undo": "Undo",
+  "common.undone": "Undone",
   "common.confirm": "Confirm",
   "common.save": "Save",
   "common.saving": "Saving…",
@@ -236,6 +241,7 @@ export const common = messages({
   "common.upload": "Upload",
   "common.download": "Download",
   "common.clear": "Clear",
+  "common.clearFilters": "Clear filters",
   "common.pause": "Pause",
   "common.resume": "Resume",
   "common.never": "Never",

@@ -166,7 +166,10 @@
     {#if !error}
       <div class="card">
         {#if status === "pending" && kind === ""}<Empty icon="check" title={t("lrn.empty.pending")} hint={t("lrn.empty.pendingHint")} />
-        {:else if filtered}<Empty icon="search" title={t("lrn.emptyFiltered")} hint={t("lrn.emptyFilteredHint")} />
+        {:else if filtered}
+          <Empty icon="search" title={t("lrn.emptyFiltered")} hint={t("lrn.emptyFilteredHint")}>
+            {#snippet action()}<button class="btn sm" type="button" onclick={() => { status = ""; kind = ""; }}><Icon name="x" size={14} />{t("common.clearFilters")}</button>{/snippet}
+          </Empty>
         {:else}<Empty icon="sparkles" title={t("lrn.empty")} hint={t("lrn.emptyHint")} />{/if}
       </div>
     {/if}

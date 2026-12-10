@@ -31,10 +31,15 @@
     return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
   });
 
+  /** Set while the sheet slides back out to the edge it came from; the parent removes it afterwards. */
+  let closing = $state(false);
+
   async function requestClose() {
-    if (busy) return;
+    if (busy || closing) return;
     if (dirty && !(await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true }))) return;
-    onclose();
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { onclose(); return; }
+    closing = true;
+    setTimeout(onclose, 160);
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -59,9 +64,9 @@
 </script>
 
 <svelte:window {onkeydown} />
-<div class="backdrop" role="presentation" onclick={requestClose}></div>
+<div class="backdrop" class:closing role="presentation" onclick={requestClose}></div>
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="drawer" class:wide role="dialog" aria-modal="true" aria-labelledby="{key}-title" tabindex="-1" bind:this={sheet} onkeydown={trap}>
+<div class="drawer" class:wide class:closing role="dialog" aria-modal="true" aria-labelledby="{key}-title" tabindex="-1" bind:this={sheet} onkeydown={trap}>
   <header class="drawer-header">
     <div class="stack">
       <h2 id="{key}-title">{title}</h2>
