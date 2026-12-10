@@ -78,7 +78,7 @@ export function estimatePromptTokens(messages: readonly LlmMessage[], tools?: re
 }
 
 /** What providers say when a request does not fit the model's window. */
-const OVERFLOW_RE =
+const OVERFLOW_RE = // i18n-exempt: matches upstream error text
   /context[_ ]length[_ ]exceeded|context[_ -]?window|maximum context|max(?:imum)? (?:input )?tokens|too many (?:input )?tokens|prompt is too long|input (?:is )?too long|request too large|exceeds? (?:the )?(?:model'?s? )?(?:maximum |max )?(?:context|token|input)|reduce the length|string too long|token limit|上下文长度|超出.{0,12}(?:上下文|token|长度)/i;
 
 /**

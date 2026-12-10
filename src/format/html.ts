@@ -64,6 +64,28 @@ export function htmlToPlain(html: string): string {
   return unescapeHtml(html.replace(/<br\s*\/?>/gi, "\n").replace(/<\/?[a-zA-Z][^<>]*>/g, ""));
 }
 
+const bareUrl = (url: string) => url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+
+/**
+ * Plain text for a platform without rich text. Like `htmlToPlain`, but a web
+ * link keeps its address as "title (https://…)": on such a platform nothing
+ * else would carry it, and a list of sources without addresses is no use.
+ * A link whose text already is its address is written once; a mention or any
+ * other non-web link keeps its text only.
+ */
+export function htmlToPlainWithLinks(html: string): string {
+  const kept = html.replace(/<a\s+href="([^"<>]*)"[^<>]*>([\s\S]*?)<\/a>/gi, (_all, href: string, inner: string) => {
+    const url = unescapeHtml(href);
+    if (!/^https?:\/\//i.test(url)) return inner;
+    const label = htmlToPlain(inner).trim();
+    if (!label || bareUrl(label) === bareUrl(url)) return href;
+    // The text may name the address among other words; a longer address that merely contains it is another page.
+    const named = label.split(/\s+/).some((word) => bareUrl(word.replace(/^[(<[]+|[)>\].,;:!?]+$/g, "")) === bareUrl(url));
+    return named ? inner : `${inner} (${href})`;
+  });
+  return htmlToPlain(kept);
+}
+
 // ---------------------------------------------------------------------------
 // Light Markdown -> HTML conversion (models occasionally ignore instructions)
 

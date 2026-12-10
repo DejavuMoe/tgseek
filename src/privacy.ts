@@ -1,7 +1,8 @@
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { USER_AGENT } from "./config";
-import { type Logger, redact as maskSecrets } from "./logger";
+import { LOCALES, t, td } from "./i18n";
+import { type Logger, prefixOverlap, redact as maskSecrets, unfinishedSecretTail } from "./logger";
 import { expandV6, isPublicIPv6 } from "./web/ssrf";
 
 /**
@@ -17,18 +18,38 @@ import { expandV6, isPublicIPv6 } from "./web/ssrf";
  * - Registered secrets (channel tokens, API keys) and credential-shaped strings are
  *   masked everywhere, the owner's chat included.
  *
- * IPv4 addresses also match common obfuscations (`1[.]2[.]3[.]4`, `1。2。3。4`);
- * a public IPv6 address hides its whole /64, which identifies the host.
+ * IPv4 addresses also match common obfuscations such as `1[.]2[.]3[.]4` and
+ * full-width stops; a public IPv6 address hides its whole /64, which
+ * identifies the host. What replaces a hidden value is `hiddenMarker()`.
  */
 
-export const HIDDEN = "[已隐藏]";
+/** The marker that replaces a hidden value, read at each use: it follows the installation's default locale. */
+export function hiddenMarker(): string {
+  return td("misc.hidden");
+}
+
+const HIDDEN_FORMS = new Set(LOCALES.map((locale) => t(locale, "misc.hidden")));
+
+/** True when `text` is the marker in any locale (text written before a locale change keeps the old one). */
+export function isHiddenMarker(text: string | null | undefined): boolean {
+  return typeof text === "string" && HIDDEN_FORMS.has(text);
+}
+
+/**
+ * The zh-CN marker.
+ * @deprecated Use `hiddenMarker()` to write the marker and `isHiddenMarker()` to recognise it.
+ */
+export const HIDDEN = t("zh-CN", "misc.hidden");
 
 const TRACE_URLS = ["https://1.1.1.1/cdn-cgi/trace", "https://[2606:4700:4700::1111]/cdn-cgi/trace"];
 const DETECT_INTERVAL_MS = 6 * 3_600_000;
 const MIN_LITERAL_LENGTH = 4;
 
+// i18n-exempt: full-width and Chinese separators people use to obfuscate an address
 const SEP = String.raw`\s*(?:\.|\[\.\]|\(\.\)|。|．|点|\[dot\]|\(dot\)|\sdot\s)\s*`;
 const V4_RE = new RegExp(String.raw`(?<![\d.])(\d{1,3})${SEP}(\d{1,3})${SEP}(\d{1,3})${SEP}(\d{1,3})(?!\d)`, "gi");
+// i18n-exempt: the same separators, as single characters, for an address that is still being written
+const PARTIAL_V4_RE = /(?<![\d.])\d[\d\s.[\]()。．点dot]*$/i;
 /** Runs of hex digits, colons and dots with at least two colons: IPv6 candidates. */
 const V6_CANDIDATE_RE = /[0-9a-f.]*:[0-9a-f.]*:[0-9a-f:.]*/gi;
 
@@ -54,6 +75,7 @@ export class PrivacyGuard {
   private readonly v6Prefixes = new Set<string>();
   private readonly literals = new Set<string>();
   private literalRe: RegExp | null = null;
+  private longestLiteral = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly fetchImpl: typeof fetch;
 
@@ -93,6 +115,7 @@ export class PrivacyGuard {
     const lower = value.toLowerCase();
     if (this.literals.has(lower)) return false;
     this.literals.add(lower);
+    this.longestLiteral = Math.max(this.longestLiteral, lower.length);
     const alternation = [...this.literals]
       .sort((a, b) => b.length - a.length)
       .map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -151,19 +174,20 @@ export class PrivacyGuard {
 
   /** Replaces the server's addresses and configured values, and masks secrets. */
   hideServerDetails(text: string): string {
-    let out = maskSecrets(text, HIDDEN);
+    const hidden = hiddenMarker();
+    let out = maskSecrets(text, hidden);
     if (this.v4.size) {
       out = out.replace(V4_RE, (m, a: string, b: string, c: string, d: string) => {
         const key = v4Key([a, b, c, d]);
-        return key && this.v4.has(key) ? HIDDEN : m;
+        return key && this.v4.has(key) ? hidden : m;
       });
     }
-    if (this.v6.size) out = out.replace(V6_CANDIDATE_RE, (m) => this.hideV6(m));
-    if (this.literalRe) out = out.replace(this.literalRe, HIDDEN);
+    if (this.v6.size) out = out.replace(V6_CANDIDATE_RE, (m) => this.hideV6(m, hidden));
+    if (this.literalRe) out = out.replace(this.literalRe, hidden);
     return out;
   }
 
-  private hideV6(token: string): string {
+  private hideV6(token: string, hidden: string): string {
     // Trim sentence punctuation and a stray leading/trailing single colon around the address.
     const lead = /^:(?!:)/.test(token) ? 1 : 0;
     const trail = token.length - (/(?<!:):$/.test(token) ? 1 : (/\.+$/.exec(token)?.[0].length ?? 0));
@@ -171,16 +195,36 @@ export class PrivacyGuard {
     const h = expandV6(core);
     if (!h) return token;
     const hit = this.v6.has(hex(h)) || this.v6Prefixes.has(hex(h.slice(0, 4)));
-    return hit ? `${token.slice(0, lead)}${HIDDEN}${token.slice(trail)}` : token;
+    return hit ? `${token.slice(0, lead)}${hidden}${token.slice(trail)}` : token;
+  }
+
+  /**
+   * The part of a text that is still being written which may be shown. The
+   * scrub cannot match half a value, so an end that may be the beginning of a
+   * protected one (a registered secret, a configured literal, an address
+   * written with separators) is left out until what follows settles it.
+   */
+  settled(text: string): string {
+    let tail = unfinishedSecretTail(text);
+    if (this.literals.size) {
+      // Only the end can overlap, and no further back than the longest literal reaches.
+      const end = text.slice(-this.longestLiteral);
+      const lower = end.toLowerCase();
+      // Lower-casing changes the length of a few characters: then no position in that end can be trusted.
+      if (lower.length !== end.length) tail = Math.max(tail, end.length);
+      else for (const literal of this.literals) tail = Math.max(tail, prefixOverlap(lower, literal));
+    }
+    if (this.v4.size) tail = Math.max(tail, PARTIAL_V4_RE.exec(text)?.[0].length ?? 0);
+    return tail ? text.slice(0, text.length - tail) : text;
   }
 
   /** For a message to a conversation: only an owner's direct chat may see the server's details. */
   forChat(scopeKey: string, text: string): string {
-    return this.opts.isOwnerDm(scopeKey) ? maskSecrets(text, HIDDEN) : this.hideServerDetails(text);
+    return this.opts.isOwnerDm(scopeKey) ? maskSecrets(text, hiddenMarker()) : this.hideServerDetails(text);
   }
 
   /** For a tool result handed to the model. */
   forModel(text: string, ownerDm: boolean): string {
-    return ownerDm ? maskSecrets(text, HIDDEN) : this.hideServerDetails(text);
+    return ownerDm ? maskSecrets(text, hiddenMarker()) : this.hideServerDetails(text);
   }
 }

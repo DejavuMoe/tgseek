@@ -18,7 +18,7 @@ Welcome to the **tgseek** documentation index. Repository documentation defaults
 
 ## User Guide
 
-The [User Guide](guide/README.md) is for operators: getting started, one page per chat platform, memory, the knowledge base and learning, attaching a browser through MCP, and troubleshooting.
+The [User Guide](guide/README.md) is for operators: getting started, one page per chat platform, who may talk to the bot, web search, memory, the knowledge base and learning, attaching a browser through MCP, and troubleshooting.
 
 ## Documentation Maintenance Rules
 

@@ -66,6 +66,7 @@ const DAY_MS = 86_400_000;
 const SLOT: ModelSlotName = "fast";
 
 /** Greetings, thanks and acknowledgements that never carry a durable fact. */
+// i18n-exempt: matches greetings people write in Chinese
 const TRIVIAL = /^(?:[\s\p{P}\p{S}]|hi|hello|hey|thanks?|thank you|ok(?:ay)?|good (?:morning|night)|lol|haha|你好|您好|嗨|哈+|嗯+|好的?|谢谢|多谢|收到|早上好|晚安|在吗|是的|对的?)+$/iu;
 
 const ExpiresInDays = z.number().int().min(1).max(365).nullish().catch(null);

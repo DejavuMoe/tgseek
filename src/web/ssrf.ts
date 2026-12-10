@@ -1,5 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { LocalizedError, msg, type Msg } from "../i18n";
 
 /**
  * SSRF guard for `web_fetch_clean` and web-push jobs (§9): only http(s), and
@@ -7,8 +8,11 @@ import { isIP } from "node:net";
  * the first request and again for every redirect hop.
  */
 
-export class BlockedUrlError extends Error {
+export class BlockedUrlError extends LocalizedError {
   override name = "BlockedUrlError";
+  constructor(message?: string | Msg, options?: ErrorOptions) {
+    super(message ?? "", options);
+  }
 }
 
 function v4ToInt(ip: string): number {
@@ -125,12 +129,12 @@ export async function assertPublicUrl(
   isAllowedIp: (ip: string) => boolean = isPublicIp,
   resolve = true,
 ): Promise<void> {
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new BlockedUrlError(`只允许 http/https 链接：${url.protocol}`);
-  if (url.username || url.password) throw new BlockedUrlError("链接里不能包含用户名或密码");
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new BlockedUrlError(msg("net.url.protocol", { protocol: url.protocol }));
+  if (url.username || url.password) throw new BlockedUrlError(msg("net.url.credentials"));
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (!host) throw new BlockedUrlError("链接缺少主机名");
+  if (!host) throw new BlockedUrlError(msg("net.url.noHost"));
   if (isInternalHostname(host)) {
-    throw new BlockedUrlError(`禁止访问内网主机：${host}`);
+    throw new BlockedUrlError(msg("net.url.internalHost", { host }));
   }
   let addresses: string[];
   if (isIP(host)) {
@@ -141,12 +145,12 @@ export async function assertPublicUrl(
     try {
       addresses = await lookup(host);
     } catch {
-      throw new BlockedUrlError(`无法解析域名：${host}`);
+      throw new BlockedUrlError(msg("net.url.unresolved", { host }));
     }
   }
-  if (!addresses.length) throw new BlockedUrlError(`无法解析域名：${host}`);
+  if (!addresses.length) throw new BlockedUrlError(msg("net.url.unresolved", { host }));
   const bad = addresses.find((a) => !isAllowedIp(a));
-  if (bad) throw new BlockedUrlError(`禁止访问内网或保留地址：${host} → ${bad}`);
+  if (bad) throw new BlockedUrlError(msg("net.url.privateAddress", { host, address: bad }));
 }
 
 /** Pin a checked public address while preserving the original HTTP host and TLS name. */

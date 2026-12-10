@@ -1,11 +1,12 @@
 import { APP_VERSION, type AdminWebConfig } from "../config";
+import { t, td } from "../i18n";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH } from "../memory/kb";
 import { KB_IMPORT_BODY_LIMIT, KB_IMPORT_PATH } from "./kb-routes";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
 import { isValidPluginId } from "../plugins/ids";
 import { isValidInstanceId } from "../scope";
 import type { ChannelSocket, ChannelSocketHandlers } from "../sdk/types";
-import { ADMIN_SETUP_REQUIRED, AdminAuth, SETUP_ALLOWED_PATHS, type AdminAuthDeps } from "./auth";
+import { ADMIN_SETUP_REQUIRED, AdminAuth, requestLocale, SETUP_ALLOWED_PATHS, type AdminAuthDeps } from "./auth";
 import { handleAdminApi, type WebAdminDeps } from "./routes";
 import { ADMIN_ASSETS, FAVICON_FALLBACK } from "./ui";
 
@@ -101,7 +102,12 @@ export class WebAdminServer {
     private readonly deps: WebAdminDeps,
     auth: AdminAuth | AdminAuthDeps,
   ) {
-    this.auth = auth instanceof AdminAuth ? auth : new AdminAuth(auth);
+    // The language chosen during setup becomes the installation's default (E12), through the runtime settings.
+    const settings = deps.runtimeSettings;
+    this.auth = auth instanceof AdminAuth ? auth : new AdminAuth({
+      ...auth,
+      setupLocale: auth.setupLocale ?? (settings ? (locale) => { settings.update({ defaultLocale: locale }); } : undefined),
+    });
   }
 
   get running(): boolean { return Boolean(this.listener); }
@@ -112,7 +118,7 @@ export class WebAdminServer {
     const { bind, port, trustProxyBind } = this.config;
     if (!isLoopbackBind(bind) && !trustProxyBind) {
       throw new AdminConfigError(
-        "非回环监听需要 ADMIN_WEB_TRUST_PROXY_BIND=true。Docker 部署仅可映射 127.0.0.1:8787:8787，或只通过内部反向代理访问。",
+        "A non-loopback bind needs ADMIN_WEB_TRUST_PROXY_BIND=true. With Docker, publish only 127.0.0.1:8787:8787, or reach the console only through an internal reverse proxy.",
       );
     }
     this.listener = Bun.serve<HookSocket>({
@@ -128,9 +134,9 @@ export class WebAdminServer {
         const socket = SOCKET_PATH.exec(url.pathname);
         if (socket && req.method === "GET" && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
           const handlers = await this.socketHandlers(socket[1] ?? "", req);
-          if (!handlers) return secured(error(404, "找不到这个接口。"));
+          if (!handlers) return secured(error(404, t(requestLocale(req), "api.server.notFound")));
           if (server.upgrade(req, { data: { handlers } })) return undefined;
-          return secured(error(400, "无法建立 WebSocket 连接。"));
+          return secured(error(400, t(requestLocale(req), "api.server.socketFailed")));
         }
         // Forwarded client addresses are untrusted. A reverse proxy shares its socket IP.
         const ip = server.requestIP(req)?.address ?? "unknown";
@@ -153,7 +159,8 @@ export class WebAdminServer {
           guardSocket(ws, () => ws.data.handlers.close?.(ws.data.socket!, code, reason));
         },
       },
-      error: () => secured(error(500, "管理后台暂时无法处理该请求。")),
+      // No request at hand here: the installation's default language.
+      error: () => secured(error(500, td("api.server.unavailable"))),
     });
   }
 
@@ -179,12 +186,13 @@ export class WebAdminServer {
    * instance that is not running or takes no webhooks answers 404.
    */
   private async webhook(req: Request, instanceId: string): Promise<Response> {
-    if (!isValidInstanceId(instanceId)) return error(404, "找不到这个接口。");
-    if (req.method !== "POST" && req.method !== "GET" && req.method !== "PUT") return error(405, "不支持这种请求方式。");
+    const locale = requestLocale(req);
+    if (!isValidInstanceId(instanceId)) return error(404, t(locale, "api.server.notFound"));
+    if (req.method !== "POST" && req.method !== "GET" && req.method !== "PUT") return error(405, t(locale, "api.server.methodNotAllowed"));
     try {
-      return (await this.ingress()?.handleWebhook(instanceId, req)) ?? error(404, "找不到这个接口。");
+      return (await this.ingress()?.handleWebhook(instanceId, req)) ?? error(404, t(locale, "api.server.notFound"));
     } catch {
-      return error(500, "通道暂时无法处理该请求。");
+      return error(500, t(locale, "api.server.channelFailed"));
     }
   }
 
@@ -194,12 +202,13 @@ export class WebAdminServer {
    * authenticates the request itself (Bearer token or HMAC).
    */
   private async pluginWebhook(req: Request, pluginId: string): Promise<Response> {
-    if (!isValidPluginId(pluginId)) return error(404, "找不到这个接口。");
-    if (req.method !== "POST" && req.method !== "GET" && req.method !== "PUT") return error(405, "不支持这种请求方式。");
+    const locale = requestLocale(req);
+    if (!isValidPluginId(pluginId)) return error(404, t(locale, "api.server.notFound"));
+    if (req.method !== "POST" && req.method !== "GET" && req.method !== "PUT") return error(405, t(locale, "api.server.methodNotAllowed"));
     try {
-      return (await this.deps.pluginWebhooks?.handle(pluginId, req)) ?? error(404, "找不到这个接口。");
+      return (await this.deps.pluginWebhooks?.handle(pluginId, req)) ?? error(404, t(locale, "api.server.notFound"));
     } catch {
-      return error(500, "插件暂时无法处理该请求。");
+      return error(500, t(locale, "api.server.pluginFailed"));
     }
   }
 
@@ -216,30 +225,31 @@ export class WebAdminServer {
     const { pathname } = url;
     const { method } = req;
     const { auth } = this;
+    const locale = requestLocale(req);
     const hook = WEBHOOK_PATH.exec(pathname);
     const pluginHook = hook ? null : PLUGIN_WEBHOOK_PATH.exec(pathname);
 
     // Body limits per route. A body without a declared length is refused, so the limit cannot be sidestepped by chunking.
-    if (req.headers.has("transfer-encoding")) return error(411, "请求需要带 Content-Length。");
+    if (req.headers.has("transfer-encoding")) return error(411, t(locale, "api.server.lengthRequired"));
     const declared = req.headers.get("content-length");
     const limit = pathname === UPLOAD_PATH ? UPLOAD_BODY_LIMIT
       : hook || pluginHook ? HOOK_BODY_LIMIT
       : pathname === "/api/kb/file" && method === "PUT" ? KB_BODY_LIMIT
       : pathname === KB_IMPORT_PATH && method === "POST" ? KB_IMPORT_BODY_LIMIT
       : API_BODY_LIMIT;
-    if (declared !== null && !(Number(declared) <= limit)) return error(413, "请求内容过大。");
+    if (declared !== null && !(Number(declared) <= limit)) return error(413, t(locale, "api.server.tooLarge"));
 
     if (hook) return this.webhook(req, hook[1] ?? "");
     if (pluginHook) return this.pluginWebhook(req, pluginHook[1] ?? "");
     // A socket path without an upgrade is not a webhook.
-    if (SOCKET_PATH.test(pathname)) return error(404, "找不到这个接口。");
+    if (SOCKET_PATH.test(pathname)) return error(404, t(locale, "api.server.notFound"));
     if (!pathname.startsWith("/api/")) {
       const asset = ADMIN_ASSETS.get(pathname);
       if (!asset && pathname === FAVICON_FALLBACK && (method === "GET" || method === "HEAD")) {
         return new Response(null, { status: 301, headers: { Location: "/favicon.svg" } });
       }
-      if (!asset) return error(404, "找不到这个页面。");
-      if (method !== "GET" && method !== "HEAD") return error(405, "此页面仅支持查看。");
+      if (!asset) return error(404, t(locale, "api.common.pageNotFound"));
+      if (method !== "GET" && method !== "HEAD") return error(405, t(locale, "api.server.viewOnly"));
       return new Response(method === "HEAD" ? null : asset.body, { headers: { "Content-Type": asset.type, "Cache-Control": "no-cache" } });
     }
 
@@ -250,9 +260,9 @@ export class WebAdminServer {
     if (pathname === "/api/auth/login" && method === "POST") return auth.login(req, ip);
     const session = auth.session(req);
     if (pathname === "/api/auth/me" && method === "GET") return auth.me(session);
-    if (!session) return error(401, "请先登录。", "UNAUTHENTICATED");
+    if (!session) return error(401, t(locale, "api.server.unauthenticated"), "UNAUTHENTICATED");
     if (method !== "GET" && method !== "HEAD" && !auth.validCsrf(req, session)) {
-      return error(403, "登录校验已失效，请刷新页面后重试。", "INVALID_CSRF");
+      return error(403, t(locale, "api.server.invalidCsrf"), "INVALID_CSRF");
     }
 
     // Hard gate: until the admin account exists, a session can only finish the setup.
@@ -270,7 +280,7 @@ export class WebAdminServer {
         case "/api/auth/totp/disable": return auth.totpDisable(req, session, ip);
       }
     }
-    if (pathname.startsWith("/api/auth/")) return error(404, "找不到这个接口。");
+    if (pathname.startsWith("/api/auth/")) return error(404, t(locale, "api.server.notFound"));
     // Defence in depth: nothing below this line is reachable without a full admin session.
     if (session.scope !== "admin") return error(403, ADMIN_SETUP_REQUIRED, ADMIN_SETUP_REQUIRED);
 

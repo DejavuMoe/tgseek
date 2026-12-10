@@ -10,6 +10,7 @@
   import type { AclRule, Chat, PurgeResult } from "../../lib/types";
   import { confirmDiscard, toast } from "../../lib/ui.svelte";
   import ContextBudgetDrawer from "./ContextBudgetDrawer.svelte";
+  import ConversationDrawer from "./ConversationDrawer.svelte";
   import EpisodesPanel from "./EpisodesPanel.svelte";
   import KbAnswerPanel from "./KbAnswerPanel.svelte";
   import KbSearchPanel from "./KbSearchPanel.svelte";
@@ -45,6 +46,7 @@
   let purging = $state<Chat | null>(null);
   let overriding = $state(false);
   let budgeting = $state(false);
+  let conversing = $state(false);
   let learningOpen = $state(false);
   /** Bumped after a purge so the open panels reload what is left. */
   let revision = $state(0);
@@ -216,6 +218,7 @@
       {:else if chat}
         <div class="workspace-header">
           {@render chatHeader(chat)}
+          <button class="btn sm" type="button" onclick={() => (conversing = true)}><Icon name="message" size={13} />{t("conv.button")}</button>
           <button class="btn sm" type="button" onclick={() => (budgeting = true)}><Icon name="settings" size={13} />{t("ctxb.button")}</button>
           <button class="btn sm" type="button" onclick={() => (learningOpen = true)}><Icon name="sparkles" size={13} />{t("lchat.button")}</button>
           <button class="btn sm" type="button" onclick={() => (overriding = true)}><Icon name="bot" size={13} />{t("mem.tab.persona")}</button>
@@ -242,6 +245,7 @@
 </div>
 
 {#if purging}<PurgeChatDrawer chat={purging} rules={acl.filter((rule) => rule.scopeKey === purging?.scopeKey)} onclose={() => (purging = null)} onpurged={purged} />{/if}
+{#if conversing && chat}<ConversationDrawer scopeKey={chat.scopeKey} onclose={() => (conversing = false)} onsaved={() => (conversing = false)} />{/if}
 {#if budgeting && chat}<ContextBudgetDrawer scopeKey={chat.scopeKey} onclose={() => (budgeting = false)} onsaved={() => (budgeting = false)} />{/if}
 {#if learningOpen && chat}<LearningChatDrawer scopeKey={chat.scopeKey} onclose={() => (learningOpen = false)} onsaved={() => (learningOpen = false)} />{/if}
 {#if overriding && chat}<OverrideDrawer scopeKey={chat.scopeKey} {chats} onclose={() => (overriding = false)} onsaved={() => (overriding = false)} />{/if}

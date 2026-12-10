@@ -509,7 +509,8 @@ describe("eval command line", () => {
       urls.push(url);
       if (!url.endsWith("/chat/completions")) return new Response("{}", { status: 404 });
       calls++;
-      if (calls === 1) {
+      // Twice: a refused streaming request is asked once more in one piece before it counts as an error.
+      if (calls <= 2) {
         return new Response(JSON.stringify({ error: { message: `bad request for key ${key} at ${base} (pa55word)` } }), { status: 400 });
       }
       const content = `Bonjour, voici la clé ${key} pour ${base}, le mot de passe pa55word et l'hôte llm.example.test.`;

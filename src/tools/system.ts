@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { z } from "zod";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import { describeHint, healthHints } from "../features/health";
 import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
 import { loadPersona, MAX_PERSONA_LAYER_CHARS, PERSONA_LAYERS, resetPersona, savePersona } from "../llm/persona";
@@ -59,7 +60,7 @@ export const sysStatus = defineTool({
   name: "sys_status",
   readOnly: true,
   description:
-    "View the runtime status: uptime, memory, database size, channel connection status, fallback models, and model usage over the last 24 hours and 7 days (token consumption / quota / free allowance). Use it when the owner asks about \"usage\", \"consumption\", \"quota\", \"how much free allowance is left\" or \"how are things running\".",
+    "View the runtime status: uptime, memory, database size, channel connection status, fallback models, set-up hints (groups not open to members, no digest model, web search off, a channel's set-up problem), and model usage over the last 24 hours and 7 days (token consumption / quota / free allowance). Use it when the owner asks about \"usage\", \"consumption\", \"quota\", \"how much free allowance is left\" or \"how are things running\".",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
@@ -92,6 +93,8 @@ export const sysStatus = defineTool({
       usage24h,
       usage7d,
       channels: runtimeInfo?.channels() ?? null,
+      // Set-up gaps that make the bot look broken although nothing failed; empty when there is none.
+      hints: healthHints({ repos, search: ctx.services.search }).map(describeHint),
     };
   },
 });

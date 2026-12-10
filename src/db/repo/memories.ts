@@ -206,16 +206,19 @@ export function trigramsOf(text: string, max = MAX_RELATED_TRIGRAMS): string[] {
 const MAX_RELATED_BIGRAMS = 24;
 
 /** Very common 2-character words that would match almost every memory. */
+// i18n-exempt-begin: Chinese stop words, matched against stored text
 const BIGRAM_STOPWORDS = new Set([
   "什么", "怎么", "为什", "我们", "你们", "他们", "她们", "大家", "这个", "那个", "一个", "一下", "没有", "不是",
   "就是", "可以", "知道", "现在", "还是", "因为", "所以", "如果", "但是", "然后", "还记", "记得", "是不", "有没",
   "的人", "了吗", "的吗", "是什", "么时", "时候", "一起", "觉得", "这样", "那样", "怎样", "哪里", "哪个", "自己",
 ]);
+// i18n-exempt-end
 
 /**
  * Distinct 2-character windows of CJK runs (Han, kana, hangul). The trigram
- * index cannot see 2-character words such as「火锅」「群规」, so recall uses
- * these for a bounded LIKE pass. Very common function words are skipped.
+ * index cannot see 2-character words (i18n-exempt: Chinese examples follow)
+ * such as「火锅」「群规」, so recall uses these for a bounded LIKE pass. Very
+ * common function words are skipped.
  */
 export function cjkBigramsOf(text: string, max = MAX_RELATED_BIGRAMS): string[] {
   const out = new Set<string>();

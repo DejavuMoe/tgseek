@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
+import { render } from "../src/i18n";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";
 import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
@@ -280,6 +281,7 @@ function runnerFor(w: World, llm: FakeLlm, vault: SecretsVault = w.vault) {
     },
     timeZone: "Asia/Taipei",
     owners: new OwnerDirectory(w.repos.owners),
+    chats: w.repos.settings,
     log: silentLog,
     now: () => w.clock.now,
   });
@@ -706,6 +708,27 @@ describe("github-security-watch", () => {
     await w.actions.get(rerunToken!)!.run(scopeFromKey(OWNER_DM), OWNER_ID);
     expect(w.reruns).toEqual([job.id]);
   });
+
+  test("the failure notice and the report buttons follow the chat's locale; stored reasons the default one", async () => {
+    primeGithub();
+    const w = await world();
+    const runner = runnerFor(w, analysisLlm());
+    const bad = playbookJob(w, GITHUB_SECURITY_WATCH_ID, { owner: "-bad-" });
+    w.repos.settings.updateChatConfig(OWNER_DM, { locale: "en" });
+    const failed = await runner.run(bad);
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toStartWith("任务参数无效：owner: ");
+    expect(w.repos.taskStates.listRuns(bad.id)[0]).toMatchObject({ status: "failed", error: failed.error });
+    // The reason travels with the result, so an owner notice about the job can word it again.
+    expect(render("en", failed.reason!)).toStartWith("Invalid job parameters: owner: ");
+    expect(sentTexts(w.fake)).toEqual([
+      `⚠️ <b>巡检</b> failed this time\nReason: ${render("en", failed.reason!)}\nThe baseline and state were not updated (last success: never).`,
+    ]);
+
+    const job = playbookJob(w, GITHUB_SECURITY_WATCH_ID, ghParams());
+    expect((await runner.run(job)).status).toBe("success");
+    expect(w.fake.sent[1]?.opts?.buttons?.[0]?.map((b) => b.text)).toEqual(["Export full Markdown", "Run again now"]);
+  });
 });
 
 // ---- http-json-watch ----------------------------------------------------------------
@@ -842,7 +865,7 @@ describe("job_manage playbook jobs", () => {
     expect(updated.data.changed.join()).toContain("Playbook parameters updated");
     expect(w.repos.jobs.get(job.id)!.params).toMatchObject({ excludeRepos: ["xjetry/weir", "DejavuMoe/old"], timeZone: "Asia/Taipei" });
 
-    expect((await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { maxAnalysisIterations: 99 } })).content).toContain("参数无效");
+    expect((await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { maxAnalysisIterations: 99 } })).content).toContain("Invalid parameters");
     expect((await w.manage(owner, { action: "update", jobId: job.id, playbookId: HTTP_JSON_WATCH_ID })).content).toContain("The Playbook cannot be changed");
     expect((await w.manage(owner, { action: "update", jobId: job.id, hours: 3 })).content).toContain("do not apply to playbook");
     expect((await w.manage(owner, { action: "run_now", jobId: job.id })).isError).toBe(false);
@@ -851,13 +874,13 @@ describe("job_manage playbook jobs", () => {
     // Errors: unknown playbook, bad params, unknown secret, secret not allowed for the playbook, missing playbookId.
     expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: "nope", cron: "0 9 * * *" })).content).toContain('Playbook "nope" not found');
     expect((await w.manage(owner, { action: "create", kind: "playbook", cron: "0 9 * * *" })).content).toContain("needs playbookId");
-    expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "-bad-" }, cron: "0 9 * * *" })).content).toContain("参数无效");
+    expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "-bad-" }, cron: "0 9 * * *" })).content).toContain("Invalid parameters");
     expect(
       (await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "x", secretName: "missing_one" }, cron: "0 9 * * *" })).content,
-    ).toContain("不存在");
+    ).toContain('The credential "missing_one" does not exist');
     expect(
       (await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "x", secretName: "release_ro" }, cron: "0 9 * * *" })).content,
-    ).toContain("没有授权");
+    ).toContain('The credential "release_ro" is not authorized');
     expect(
       (await w.manage(owner, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: { url: "https://example.com/a.json" }, cron: "*/2 * * * *" })).content,
     ).toContain("Runs too often");
@@ -906,12 +929,12 @@ describe("job_manage playbook jobs", () => {
     const params = { url: "https://example.com/releases.json", itemsPath: "releases" };
     const withSecret = await w.manage(member, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: { ...params, secretName: "release_ro" }, cron: "0 * * * *" });
     expect(withSecret.isError).toBe(true);
-    expect(withSecret.content).toContain("只有主人可以为任务绑定凭据");
+    expect(withSecret.content).toContain("Only the owner can bind a credential to a job");
     const plain = await w.manage(member, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: params, cron: "0 * * * *" });
     expect(plain.isError).toBe(false);
     expect(w.repos.jobs.get(plain.data.job.id)).toMatchObject({ createdBy: "7", scopeKey: GROUP_SCOPE, playbookId: HTTP_JSON_WATCH_ID });
     const addSecret = await w.manage(member, { action: "update", jobId: plain.data.job.id, playbookParams: { secretName: "release_ro" } });
-    expect(addSecret.content).toContain("只有主人可以为任务绑定凭据");
+    expect(addSecret.content).toContain("Only the owner can bind a credential to a job");
 
     // Without task: refused.
     expect((await w.manage(w.ctxFor("8", ["chat"]), { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: params, cron: "0 * * * *" })).isError).toBe(true);

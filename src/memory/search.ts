@@ -191,10 +191,12 @@ function wordsOf(text: string): Set<string> {
 }
 
 /** Characters of grammar, not of topic: a bigram holding one says little about what a question is about. */
+// i18n-exempt: Chinese function characters, matched against queries
 const CJK_FUNCTION_CHARS = new Set([..."的了是在有和与或也都就还吗呢吧啊呀么什怎哪谁这那我你他她它们个请问"]);
 
 export function queryTermsOf(text: string): QueryTerms {
   const grams = cjkBigramsOf(text, 64);
+  // i18n-exempt: the Chinese example is the point of the comment
   // "群规是什么" is about 群规; 规是, 是什 and 什么 would only raise the bar for the fact that answers it.
   const topical = grams.filter((gram) => ![...gram].some((char) => CJK_FUNCTION_CHARS.has(char)));
   return { words: wordsOf(text), grams: new Set(topical.length > 0 ? topical : grams) };

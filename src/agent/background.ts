@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { ActionPort } from "../channels/action-port";
+import { chatLocale, t, td } from "../i18n";
 import { runAgentLoop } from "../llm/agent-loop";
 import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, SECURITY_RULES } from "../llm/prompts";
@@ -169,10 +170,12 @@ export class BackgroundTaskManager {
     if (cancelled.aborted) return;
     task.status = "running";
     task.startedAt = Date.now();
-    this.step(task, "开始执行");
+    this.step(task, td("chat.background.stepStart"));
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([cancelled, timeout]);
     let body: string;
+    // The result is posted to the conversation that started the task, in its language.
+    const locale = chatLocale(ctx.services.repos.settings, task.scopeKey);
     try {
       const runner = this.deps.executor.runner(ctx);
       const persona = personaFor(ctx.services.repos.settings, task.scopeKey);
@@ -202,36 +205,37 @@ export class BackgroundTaskManager {
           readOnly: (name) => runner.readOnly?.(name) ?? false,
           run: async (call, limits) => {
             signal.throwIfAborted();
-            this.step(task, `执行 ${call.name}`);
+            this.step(task, td("chat.background.stepRun", { tool: call.name }));
             const outcome = await runner.run(call, limits);
             transcript.tool(call, outcome);
             signal.throwIfAborted();
-            this.step(task, `${call.name}${outcome.isError ? " 失败" : " 完成"}`);
+            this.step(task, td(outcome.isError ? "chat.background.stepFailed" : "chat.background.stepDone", { tool: call.name }));
             return outcome;
           },
         },
       });
       signal.throwIfAborted();
-      body = this.scrub(result.text.trim()) || "模型未返回文字结果。";
+      body = this.scrub(result.text.trim()) || t(locale, "chat.background.noText");
       transcript.assistant(body);
       task.resultSummary = body.length > 2_000 ? `${body.slice(0, 2_000)}…` : body;
       task.status = "done";
     } catch (err) {
       if (cancelled.aborted) return;
-      body = timeout.aborted ? "执行超时。" : "执行失败。详情可通过管理工具查看。";
+      body = t(locale, timeout.aborted ? "chat.background.timeout" : "chat.background.failed");
       task.error = timeout.aborted ? body : this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 500);
       task.status = "failed";
     }
 
     try {
-      const heading = task.status === "done" ? "后台任务完成" : "后台任务失败";
+      const heading = t(locale, task.status === "done" ? "chat.background.headingDone" : "chat.background.headingFailed");
       await this.deps.port.sendRichMarkdown(task.scopeKey, `**${heading}** \`${task.id}\` · ${mdText(this.scrub(task.title))}\n\n${body}`, {
         threadId: task.threadId,
       });
     } catch (err) {
       task.status = "failed";
       const detail = this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 300);
-      task.error = task.error ? `${task.error}\n发送失败：${detail}` : `发送失败：${detail}`;
+      const failed = td("chat.background.deliveryFailed", { detail });
+      task.error = task.error ? `${task.error}\n${failed}` : failed;
       ctx.log.warn("background task delivery failed", { error: detail });
     }
   }

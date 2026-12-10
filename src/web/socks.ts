@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import net, { isIP } from "node:net";
+import { errorParam, LocalizedError, msg, render, type Key, type Msg, type Param } from "../i18n";
 import type { Logger } from "../logger";
 import { BlockedUrlError, isInternalHostname, isPublicIp, type LookupFn, systemLookup } from "./ssrf";
 
@@ -24,8 +25,11 @@ export interface SocksEndpoint {
 
 export type ProxySetting = { kind: "socks"; socks: SocksEndpoint } | { kind: "http"; url: string };
 
-export class ProxyConfigError extends Error {
+export class ProxyConfigError extends LocalizedError {
   override name = "ProxyConfigError";
+  constructor(message?: string | Msg, options?: ErrorOptions) {
+    super(message ?? "", options);
+  }
 }
 
 /** Parses `WEB_PROXY`: socks5h://, socks5://, http:// or https://, credentials allowed. */
@@ -34,17 +38,17 @@ export function parseProxyUrl(raw: string): ProxySetting {
   try {
     u = new URL(raw);
   } catch {
-    throw new ProxyConfigError(`WEB_PROXY 不是合法的地址：${raw.replace(/\/\/[^@/]*@/, "//***@")}`);
+    throw new ProxyConfigError(msg("net.proxy.invalidUrl", { url: raw.replace(/\/\/[^@/]*@/, "//***@") }));
   }
   if (u.protocol === "http:" || u.protocol === "https:") return { kind: "http", url: u.toString() };
   if (u.protocol !== "socks5:" && u.protocol !== "socks5h:") {
-    throw new ProxyConfigError(`WEB_PROXY 只支持 socks5h://、socks5://、http:// 和 https://，收到 ${u.protocol}`);
+    throw new ProxyConfigError(msg("net.proxy.unsupportedScheme", { protocol: u.protocol }));
   }
   const host = u.hostname.replace(/^\[|\]$/g, "");
-  if (!host) throw new ProxyConfigError("WEB_PROXY 缺少主机名");
+  if (!host) throw new ProxyConfigError(msg("net.proxy.noHost"));
   const username = decodeURIComponent(u.username);
   const password = decodeURIComponent(u.password);
-  if (username.length > 255 || password.length > 255) throw new ProxyConfigError("SOCKS5 用户名和密码不能超过 255 字节");
+  if (username.length > 255 || password.length > 255) throw new ProxyConfigError(msg("net.proxy.credentialsTooLong"));
   return {
     kind: "socks",
     socks: { host, port: u.port ? Number(u.port) : 1080, username: username || undefined, password: password || undefined, remoteDns: u.protocol === "socks5h:" },
@@ -73,10 +77,10 @@ class HandshakeReader {
 
   private readonly onData = (chunk: Buffer) => {
     this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
-    if (this.buf.length > MAX_HEAD_BYTES) this.fail(new Error("握手数据过长"));
+    if (this.buf.length > MAX_HEAD_BYTES) this.fail(new LocalizedError(msg("net.socks.handshakeTooLong")));
     else this.check();
   };
-  private readonly onEnd = () => this.fail(new Error("连接在握手完成前被关闭"));
+  private readonly onEnd = () => this.fail(new LocalizedError(msg("net.socks.closedEarly")));
   private readonly onError = (err: Error) => this.fail(err);
 
   private fail(err: Error): void {
@@ -118,15 +122,16 @@ const exactly = (n: number) => (b: Buffer) => (b.length >= n ? n : null);
 
 // ---- SOCKS5 client (RFC 1928 / RFC 1929) ----------------------------------------
 
-const SOCKS_REPLIES: Record<number, string> = {
-  1: "代理内部错误",
-  2: "代理规则不允许该连接",
-  3: "网络不可达",
-  4: "主机不可达",
-  5: "连接被拒绝",
-  6: "连接超时",
-  7: "代理不支持 CONNECT",
-  8: "代理不支持该地址类型",
+/** RFC 1928 reply codes. */
+const SOCKS_REPLIES: Record<number, Key> = {
+  1: "net.socks.serverFailure",
+  2: "net.socks.notAllowed",
+  3: "net.socks.networkUnreachable",
+  4: "net.socks.hostUnreachable",
+  5: "net.socks.connectionRefused",
+  6: "net.socks.timedOut",
+  7: "net.socks.commandUnsupported",
+  8: "net.socks.addressUnsupported",
 };
 
 function encodeDestination(host: string, port: number): Buffer {
@@ -150,7 +155,7 @@ function encodeDestination(host: string, port: number): Buffer {
     return Buffer.concat([Buffer.from([4]), addr, portBytes]);
   }
   const name = Buffer.from(host, "utf8");
-  if (name.length > 255) throw new Error("域名过长");
+  if (name.length > 255) throw new LocalizedError(msg("net.socks.nameTooLong"));
   return Buffer.concat([Buffer.from([3, name.length]), name, portBytes]);
 }
 
@@ -171,7 +176,7 @@ export async function socksConnect(
   const socket = net.connect({ host: proxy.host, port: proxy.port });
   socket.setNoDelay(true);
   const reader = new HandshakeReader(socket);
-  const timer = setTimeout(() => socket.destroy(new Error(`连接代理超时（${timeoutMs} ms）`)), timeoutMs);
+  const timer = setTimeout(() => socket.destroy(new LocalizedError(msg("net.socks.connectTimeout", { ms: timeoutMs }))), timeoutMs);
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", resolve);
@@ -180,21 +185,24 @@ export async function socksConnect(
     const auth = proxy.username !== undefined;
     socket.write(Buffer.from([5, 1, auth ? 2 : 0]));
     const [, method] = await reader.read(exactly(2));
-    if (method === 0xff) throw new Error(auth ? "代理不接受用户名密码认证" : "代理要求认证，请在 WEB_PROXY 里提供用户名和密码");
+    if (method === 0xff) throw new LocalizedError(msg(auth ? "net.socks.authRejected" : "net.socks.authRequired"));
     if (method === 2) {
-      if (!auth) throw new Error("代理要求认证，请在 WEB_PROXY 里提供用户名和密码");
+      if (!auth) throw new LocalizedError(msg("net.socks.authRequired"));
       const user = Buffer.from(proxy.username ?? "", "utf8");
       const pass = Buffer.from(proxy.password ?? "", "utf8");
       socket.write(Buffer.concat([Buffer.from([1, user.length]), user, Buffer.from([pass.length]), pass]));
       const [, status] = await reader.read(exactly(2));
-      if (status !== 0) throw new Error("代理用户名或密码错误");
+      if (status !== 0) throw new LocalizedError(msg("net.socks.authFailed"));
     } else if (method !== 0) {
-      throw new Error(`代理选择了不支持的认证方式 ${method}`);
+      throw new LocalizedError(msg("net.socks.authMethod", { method: String(method) }));
     }
     socket.write(Buffer.concat([Buffer.from([5, 1, 0]), encodeDestination(host, port)]));
     const reply = await reader.read(socksReplyLength);
     const code = reply[1] ?? 1;
-    if (code !== 0) throw new Error(`代理无法连接目标：${SOCKS_REPLIES[code] ?? `错误码 ${code}`}`);
+    if (code !== 0) {
+      const known = SOCKS_REPLIES[code];
+      throw new LocalizedError(msg("net.socks.connectFailed", { reason: known ? msg(known) : msg("net.socks.unknownReply", { code }) }));
+    }
     return { socket, early: reader.release() };
   } catch (err) {
     reader.release();
@@ -231,6 +239,26 @@ function splitHostPort(target: string, defaultPort: number): { host: string; por
 
 /** Marks responses produced by the bridge itself, so a fetcher can tell them from the target's. */
 export const BRIDGE_ERROR_HEADER = "x-tgseek-proxy-error";
+
+/**
+ * Reasons the bridges gave, by their English text. A reason reaches the
+ * fetcher as text (the error header, or `explain`); the fetcher looks it up
+ * here so that it is worded in its own reader's language.
+ */
+const reasons = new Map<string, Msg>();
+
+function reasonText(reason: Param): string {
+  if (typeof reason !== "object") return String(reason);
+  const text = render("en", reason);
+  if (reasons.size >= 200) reasons.clear();
+  reasons.set(text, reason);
+  return text;
+}
+
+/** A reason from a bridge's error header or `explain`, as a text parameter: its `Msg` when this process gave it. */
+export function proxyReason(text: string): Param {
+  return reasons.get(text) ?? text;
+}
 
 function reply(socket: net.Socket, status: string, reason: string): void {
   const body = Buffer.from(`${reason}\n`, "utf8");
@@ -282,7 +310,8 @@ export class SocksBridge {
     return f && Date.now() - f.at < 30_000 ? f.reason : undefined;
   }
 
-  private fail(client: net.Socket, target: string, status: string, reason: string): void {
+  private fail(client: net.Socket, target: string, status: string, why: Param): void {
+    const reason = reasonText(why);
     if (this.failures.size >= 200) this.failures.clear();
     this.failures.set(target, { reason, at: Date.now() });
     reply(client, status, reason);
@@ -304,22 +333,22 @@ export class SocksBridge {
   /** Addresses to try for a destination, already checked against the address policy. */
   private async destinations(host: string): Promise<string[]> {
     if (isIP(host)) {
-      if (!this.isAllowedIp(host)) throw new BlockedUrlError(`禁止访问内网或保留地址：${host}`);
+      if (!this.isAllowedIp(host)) throw new BlockedUrlError(msg("net.url.privateIp", { host }));
       return [host];
     }
     if (isInternalHostname(host)) {
-      throw new BlockedUrlError(`禁止访问内网主机：${host}`);
+      throw new BlockedUrlError(msg("net.url.internalHost", { host }));
     }
     if (this.opts.socks.remoteDns) return [host]; // socks5h: the proxy resolves it
     let addresses: string[];
     try {
       addresses = await this.lookup(host);
     } catch {
-      throw new BlockedUrlError(`无法解析域名：${host}`);
+      throw new BlockedUrlError(msg("net.url.unresolved", { host }));
     }
-    if (!addresses.length) throw new BlockedUrlError(`无法解析域名：${host}`);
+    if (!addresses.length) throw new BlockedUrlError(msg("net.url.unresolved", { host }));
     const bad = addresses.find((a) => !this.isAllowedIp(a));
-    if (bad) throw new BlockedUrlError(`禁止访问内网或保留地址：${host} → ${bad}`);
+    if (bad) throw new BlockedUrlError(msg("net.url.privateAddress", { host, address: bad }));
     return [...addresses.filter((a) => isIP(a) === 4), ...addresses.filter((a) => isIP(a) === 6)];
   }
 
@@ -363,7 +392,7 @@ export class SocksBridge {
         addresses = await this.destinations(dest.host);
       } catch (err) {
         this.opts.log.warn("proxy bridge refused a destination", { target, reason: (err as Error).message });
-        return this.fail(client, target, "403 Forbidden", (err as Error).message);
+        return this.fail(client, target, "403 Forbidden", errorParam(err));
       }
 
       let tunnel: { socket: net.Socket; early: Buffer } | null = null;
@@ -378,7 +407,7 @@ export class SocksBridge {
       }
       if (!tunnel) {
         this.opts.log.warn("proxy bridge could not open a tunnel", { target, reason: lastError?.message });
-        return this.fail(client, target, "502 Bad Gateway", lastError?.message ?? "代理连接失败");
+        return this.fail(client, target, "502 Bad Gateway", lastError ? errorParam(lastError) : msg("net.socks.tunnelFailed"));
       }
       this.pipe(client, reader.release(), tunnel.socket, tunnel.early, method === "CONNECT" ? null : forward);
     } catch {

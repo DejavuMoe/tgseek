@@ -183,7 +183,8 @@ describe("chat history tools", () => {
     const mod = w.ctxFor("7", ["chat", "mod"]);
     const kw = await w.call("chat_history_query", mod, { keyword: "火锅" });
     expect(kw.data.totalMatches).toBe(2);
-    expect(kw.data.messages.map((m: { from: string }) => m.from)).toEqual(["小明", "主人"]);
+    // Tool results are for the model: the owner and the bot are named in English.
+    expect(kw.data.messages.map((m: { from: string }) => m.from)).toEqual(["小明", "owner"]);
     const bySender = await w.call("chat_history_query", mod, { sender: "@xiaoming", hours: 10, order: "oldest" });
     expect(bySender.data.sender).toBe("小明");
     expect(bySender.data.messages.every((m: { from: string }) => m.from === "小明")).toBe(true);
@@ -192,7 +193,7 @@ describe("chat history tools", () => {
     expect(owner.data.messages).toHaveLength(1);
     expect(owner.data.oldestStored).not.toBeNull();
     const bot = await w.call("chat_history_query", mod, { sender: "机器人" });
-    expect(bot.data).toMatchObject({ sender: "机器人", totalMatches: 0 });
+    expect(bot.data).toMatchObject({ sender: "bot", totalMatches: 0 });
     expect((await w.call("chat_history_query", mod, { since: "2026-13-40" })).content).toContain("YYYY-MM-DD");
     expect((await w.call("chat_history_query", mod, { since: "2026-12-02", until: "2026-12-01" })).content).toContain("earlier than");
     expect((await w.call("chat_history_query", mod, { sender: "查无此人" })).content).toContain("does not know");

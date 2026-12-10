@@ -1,4 +1,5 @@
 import type { QuietHours } from "../db/repo/settings";
+import { defaultLocale, weekdayName, type Locale } from "../i18n";
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
@@ -41,21 +42,15 @@ export function localParts(ms: number, timeZone: string): LocalParts {
   };
 }
 
-const WEEKDAY_ZH: Record<string, string> = {
-  Mon: "星期一",
-  Tue: "星期二",
-  Wed: "星期三",
-  Thu: "星期四",
-  Fri: "星期五",
-  Sat: "星期六",
-  Sun: "星期日",
-};
-
-/** "2026-12-07 14:03 星期一" in the given zone. */
-export function formatLocal(ms: number, timeZone: string, withWeekday = false): string {
+/**
+ * "2026-12-07 14:03" in the given zone, with the weekday on request
+ * ("2026-12-07 14:03 Monday"). The weekday is written in the installation's
+ * default locale unless one is given; text for a model passes `"en"`.
+ */
+export function formatLocal(ms: number, timeZone: string, withWeekday = false, locale: Locale = defaultLocale()): string {
   const p = localParts(ms, timeZone);
   const base = `${p.year}-${p.month}-${p.day} ${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
-  return withWeekday ? `${base} ${WEEKDAY_ZH[p.weekday] ?? p.weekday}` : base;
+  return withWeekday ? `${base} ${weekdayName(locale, p.weekday)}` : base;
 }
 
 /** "YYYY-MM-DD" in the given zone (used for once-a-day housekeeping). */

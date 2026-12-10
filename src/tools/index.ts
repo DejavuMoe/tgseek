@@ -9,6 +9,7 @@ import { MEDIA_TOOLS } from "./media";
 import { KB_TOOLS } from "./kb";
 import { MEMORY_TOOLS } from "./memory";
 import { MOD_TOOLS } from "./mod";
+import { SEARCH_TOOLS } from "./search";
 import { SESSION_TOOLS } from "./sessions";
 export { createSkillTools, registerSkillActions } from "./skills";
 import { SYSTEM_TOOLS } from "./system";
@@ -21,6 +22,7 @@ export const ALL_TOOLS: readonly AnyToolSpec[] = [
   ...KB_TOOLS,
   ...SYSTEM_TOOLS,
   ...TASK_TOOLS,
+  ...SEARCH_TOOLS,
   ...JOB_TOOLS,
   ...CHAT_TOOLS,
   ...SESSION_TOOLS,

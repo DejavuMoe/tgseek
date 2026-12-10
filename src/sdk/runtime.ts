@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "cordis";
 import { z } from "zod";
 import type { InstanceBase } from "../channels/drivers";
+import { msg } from "../i18n";
 import { AdvisoryLookupClient, GITHUB_API_BASE, GitHubReadOnlyClient, type ReadOnlyHttpClient } from "../connectors";
 import type { RequestCredential } from "../connectors/http-ro";
 import type { PluginKvRepo } from "../db/repo/plugin-kv";
@@ -371,7 +372,7 @@ function createInstanceContext(ctx: Context, pluginId: string, grant: Permission
 function createStorage(repo: PluginKvRepo, pluginId: string, scopeKey: string, allow: () => void): PluginStorage {
   const preview = playbookStage.getStore()?.dryRun;
   const requireWritable = () => {
-    if (preview || playbookStage.getStore()?.dryRun) throw new PluginStorageError("试跑期间插件存储为只读。");
+    if (preview || playbookStage.getStore()?.dryRun) throw new PluginStorageError(msg("plugins.storage.readOnlyPreview"));
   };
   const checkKey = (key: string) => {
     if (typeof key !== "string" || key.length === 0 || key.length > STORAGE_LIMITS.keyChars) {
@@ -455,13 +456,13 @@ export function createHttp({ client, vault, pluginId, byOwner, toolName, grant }
     if (!auth) return undefined;
     const current = playbookStage.getStore();
     if (boundStage?.byOwner === false || current?.byOwner === false || current?.active === false || (boundStage && boundStage.run !== current?.run)) {
-      throw new PluginToolError("只有主人创建的任务可以使用凭据。");
+      throw new PluginToolError(msg("plugins.secrets.ownerOnly"));
     }
-    if (!vault?.configured) throw new PluginToolError("凭据保险箱还没有启用，无法使用凭据。");
+    if (!vault?.configured) throw new PluginToolError(msg("plugins.secrets.vaultOff"));
     const header = auth.header ?? "Authorization";
     const scheme = auth.scheme ?? "Bearer";
     const target = { url, header };
-    const denied = () => new PluginToolError(`凭据 ${auth.secret} 不存在，或没有授权给插件 ${pluginId}。请在管理后台的凭据保险箱里勾选它。`);
+    const denied = () => new PluginToolError(msg("plugins.secrets.denied", { secret: auth.secret, plugin: pluginId }));
     let resolved: { kind: string; value: string } | undefined;
     try {
       resolved = vault.resolveForPlugin(auth.secret, pluginId, target);

@@ -28,7 +28,24 @@ const MARKERS = { "**": "bold", "*": "italic", _: "italic", "~~": "strike", "||"
 type Marker = keyof typeof MARKERS;
 
 export function parseInline(source: string, depth = 0): InlineNode[] {
+  return scanInline(source, depth).nodes;
+}
+
+/**
+ * What is still open at the end of `source`: the emphasis markers without
+ * their closing half, outermost first, and a code span without its closing
+ * backticks. With an open code span the markers are those opened before it. A
+ * partial text closes them to preview the way the finished text will render.
+ */
+export function unclosedInline(source: string): { markers: string[]; code?: string } {
+  const scan = scanInline(source, 0);
+  if (!scan.openCode) return { markers: scan.open };
+  return { markers: scanInline(source.slice(0, scan.openCode.index), 0).open, code: scan.openCode.run };
+}
+
+function scanInline(source: string, depth: number): { nodes: InlineNode[]; open: string[]; openCode?: { run: string; index: number } } {
   const root: InlineNode[] = [];
+  let openCode: { run: string; index: number } | undefined;
   const stack: { marker: Marker; nodes: InlineNode[] }[] = [];
   const current = () => stack.at(-1)?.nodes ?? root;
   const append = (value: string) => {
@@ -55,7 +72,11 @@ export function parseInline(source: string, depth = 0): InlineNode[] {
         const value = source.slice(end, closing.index).replace(/\n/g, " ");
         current().push({ kind: "code", value: /^ .* $/.test(value) && /\S/.test(value) ? value.slice(1, -1) : value });
         end = closing.index + raw.length;
-      } else append(raw);
+      } else {
+        // Everything after an unclosed run is literal for this scan, as it will be code once the run closes.
+        openCode ??= { run: raw, index: match.index };
+        append(raw);
+      }
     } else if (raw.startsWith("[") && depth < 8) {
       const close = raw.indexOf("](");
       current().push({ kind: "link", href: raw.slice(close + 2, -1), children: parseInline(raw.slice(1, close), depth + 1) });
@@ -88,12 +109,13 @@ export function parseInline(source: string, depth = 0): InlineNode[] {
     } else append(raw);
   }
   append(source.slice(end));
+  const open: string[] = stack.map((entry) => entry.marker);
   while (stack.length) {
     const { marker, nodes } = stack.pop()!;
     append(marker);
     current().push(...nodes);
   }
-  return root;
+  return { nodes: root, open, openCode };
 }
 
 function tableCells(line: string): string[] {

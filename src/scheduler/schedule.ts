@@ -1,7 +1,9 @@
 import { Cron } from "croner";
+import { errorParam, LocalizedError, msg } from "../i18n";
 import { HHMM_RE, inQuietHours, localParts } from "../util/time";
 
-export class ScheduleError extends Error {
+/** A schedule a person wrote that cannot be used; worded for whoever reads it. */
+export class ScheduleError extends LocalizedError {
   override name = "ScheduleError";
 }
 
@@ -23,11 +25,11 @@ export function inspectCron(expr: string, timeZone: string, from = new Date()): 
   try {
     cron = new Cron(expr.trim(), { ...CRON_OPTIONS, timezone: timeZone, paused: true });
   } catch (err) {
-    throw new ScheduleError(`cron 表达式无效：${(err as Error).message}（需要 5 段：分 时 日 月 周）`);
+    throw new ScheduleError(msg("jobs.schedule.invalidCron", { error: errorParam(err) }));
   }
   try {
     const next = cron.nextRuns(50, from);
-    if (!next.length) throw new ScheduleError("这个 cron 表达式以后不会再触发");
+    if (!next.length) throw new ScheduleError(msg("jobs.schedule.neverFires"));
     let minGapMs = Number.POSITIVE_INFINITY;
     for (let i = 1; i < next.length; i++) {
       minGapMs = Math.min(minGapMs, (next[i] as Date).getTime() - (next[i - 1] as Date).getTime());
@@ -40,7 +42,7 @@ export function inspectCron(expr: string, timeZone: string, from = new Date()): 
 
 /** `"23:30"` → `"30 23 * * *"`. */
 export function dailyCron(hhmm: string): string {
-  if (!HHMM_RE.test(hhmm)) throw new ScheduleError(`时间格式应为 HH:MM：${hhmm}`);
+  if (!HHMM_RE.test(hhmm)) throw new ScheduleError(msg("jobs.schedule.badTime", { value: hhmm }));
   const [h, m] = hhmm.split(":");
   return `${Number(m)} ${Number(h)} * * *`;
 }
@@ -64,7 +66,7 @@ export function parseLocalDateTime(text: string, timeZone: string): number {
   const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::\d{2})?$/.exec(t);
   if (!m) {
     const parsed = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(t) ? Date.parse(t) : Number.NaN;
-    if (Number.isNaN(parsed)) throw new ScheduleError(`时间格式应为 YYYY-MM-DD HH:MM：${text}`);
+    if (Number.isNaN(parsed)) throw new ScheduleError(msg("jobs.schedule.badDateTime", { value: text }));
     return parsed;
   }
   const [, y, mo, d, h, mi] = m.map(Number) as [number, number, number, number, number, number];
@@ -72,11 +74,11 @@ export function parseLocalDateTime(text: string, timeZone: string): number {
   // Date.UTC rolls 2026-02-30 over into March; refuse dates that do not exist.
   const check = new Date(asUtc);
   if (h > 23 || mi > 59 || check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) {
-    throw new ScheduleError(`没有这个日期或时间：${text}（格式 YYYY-MM-DD HH:MM）`);
+    throw new ScheduleError(msg("jobs.schedule.noSuchDate", { value: text }));
   }
   // Resolve the zone offset at that wall-clock time (two passes settle DST edges).
   let guess = asUtc - (localAsUtc(asUtc, timeZone) - asUtc);
   guess = asUtc - (localAsUtc(guess, timeZone) - guess);
-  if (localAsUtc(guess, timeZone) !== asUtc) throw new ScheduleError(`${text} 在时区 ${timeZone} 中不存在（夏令时跳过）`);
+  if (localAsUtc(guess, timeZone) !== asUtc) throw new ScheduleError(msg("jobs.schedule.skippedByDst", { value: text, timeZone }));
   return guess;
 }

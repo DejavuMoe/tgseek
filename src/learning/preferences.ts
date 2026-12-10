@@ -16,6 +16,7 @@ import type { Repos } from "../db/repo";
 import type { LearningEvent, LearningEvidence } from "../db/repo/learning-events";
 import { normalizeFact } from "../db/repo/memories";
 import { escapeHtml } from "../format/html";
+import { t } from "../i18n";
 import { loadPersona, MAX_PERSONA_LAYER_CHARS, savePersona } from "../llm/persona";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY } from "../scope";
@@ -122,10 +123,7 @@ export class PreferenceLearner {
       throw err;
     }
     const event = this.deps.ledger.record({ ...base, status: "applied" });
-    void this.deps.ledger.notice(
-      `🧠 你多次这样纠正过我，我把它记进了所有者偏好：\n<blockquote>${escapeHtml(text)}</blockquote>\n可以在管理后台 → 智能体与权限 → 人设 中修改。`,
-      event.id,
-    );
+    void this.deps.ledger.notice((locale) => t(locale, "learning.preference.learned", { text: escapeHtml(text) }), event.id);
     this.deps.log?.info("owner preference learned", { event: event.id });
     return { status: "applied", event };
   }

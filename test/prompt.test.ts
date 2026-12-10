@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   buildChatPrompt, compactTime, decideWake, formatHistoryLine, gapMarker, promptNow, type PromptInput,
 } from "../src/agent/conversation";
 import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
-import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../src/llm/prompts";
+import { setDefaultLocale } from "../src/i18n";
+import {
+  ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, GUARD_SYSTEM_PROMPT, guardUserPrompt, LANGUAGE_RULE, SECURITY_RULES,
+} from "../src/llm/prompts";
 import { estimateTokens } from "../src/llm/tokens";
 import { messageTextOf } from "../src/llm/types";
 import { scopeFromKey, type Capability } from "../src/scope";
@@ -342,6 +345,27 @@ describe("prompt assembly", () => {
     for (const tool of ["chat_react", "chat_send_poll", "sandbox_send_file"]) expect(FORMAT_RULES).toContain(tool);
     // Compact: about 400 tokens of English.
     expect(estimateTokens(FORMAT_RULES)).toBeLessThan(450);
+  });
+});
+
+describe("join-verification question prompt", () => {
+  afterEach(() => setDefaultLocale("zh-CN"));
+
+  test("the generator's rules are English and fix the JSON shape and the limits", () => {
+    expect(GUARD_SYSTEM_PROMPT).not.toMatch(/[\u2e80-\u9fff\uff00-\uffef]/);
+    expect(GUARD_SYSTEM_PROMPT).toContain('{"question":"the question (at most 60 characters)","options":["option A","option B","option C","option D"],"answerIndex":0}');
+    expect(GUARD_SYSTEM_PROMPT).toContain("exactly 4 options, all different, each at most 16 characters");
+    expect(GUARD_SYSTEM_PROMPT).toContain("in the language the request names");
+  });
+
+  test("each request names the language of the chat, the default locale's when none is given", () => {
+    expect(guardUserPrompt([], "en")).toStartWith("Write a new join verification question in English.");
+    expect(guardUserPrompt([])).toStartWith("Write a new join verification question in Simplified Chinese.");
+    setDefaultLocale("en");
+    expect(guardUserPrompt([])).toStartWith("Write a new join verification question in English.");
+    const avoid = guardUserPrompt(["Q1", "Q2"], "zh-CN");
+    expect(avoid).toContain("in Simplified Chinese.");
+    expect(avoid).toEndWith("Do not repeat these earlier questions or write one very similar to them:\n- Q1\n- Q2");
   });
 });
 

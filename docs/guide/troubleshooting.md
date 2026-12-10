@@ -8,12 +8,36 @@ Find your symptom below. When in doubt, read the log first: see "Where are the l
 
 Check these in order. Most cases end at the first or second.
 
-1. **The sender has no Chat permission.** Only owners can talk to the bot at first. A person without **Chat** is ignored silently: nothing is stored and nothing is sent. Open **Agent & RBAC → RBAC & verification**, pick the group (or **Global (every chat)**) as the **Scope**, and tick **Chat** for **Everyone** or **Group admins**, or add the person with **Add a user rule**. Private chats follow the same rule.
+1. **The sender has no Chat permission.** Only owners can talk to the bot at first. A person without **Chat** is ignored silently: nothing is stored and nothing is sent. The quickest way is the **Dashboard**: the step **Decide who may talk to the bot** sets **Owners only**, **Group admins** or **Everyone** for each group. When such a person mentions the bot, they get a short "not enabled for members here yet" notice (once every six hours) and the owners get a private message with buttons; see [Who may talk to the bot](access.md). For finer control open **Agent & RBAC → RBAC & verification**, pick the group (or **Global (every chat)**) as the **Scope**, and tick **Chat** for **Everyone** or **Group admins**, or add the person with **Add a user rule**. Private chats follow the same rule. A stranger's private message gets no notice at all.
 2. **The platform hides the message from the bot.** On Telegram, group privacy mode is on by default, and the bot only sees messages that mention it or reply to it; after changing the setting you must remove the bot and add it again. WeCom delivers only messages that mention the bot. Discord needs the Message Content intent to read other messages. See the page of your platform under [the channel pages](README.md).
-3. **The message did not mention the bot.** In a group the bot answers a mention or a reply to one of its messages. Other wake-ups (keywords, random remarks) are off until turned on for that chat. On QQ, use a real at (@), not typed text.
+3. **The message did not mention the bot.** In a group the bot answers a mention or a reply to one of its messages. After it answered a member it also listens to that member's next messages for a few minutes (180 seconds by default), unless the conversation is set to **Only when called**, another member spoke in between, or the member turned to someone else. Other wake-ups (keywords, random remarks) are off until turned on for that chat. On QQ, use a real at (@), not typed text. See [Who may talk to the bot](access.md#when-the-bot-joins-in).
 4. **The instance is not running.** Open **Channels**: the state must be **Running**. If it shows **Error**, read **Last error**. **Driver unavailable** means the channel plugin is switched off or missing: check **Extensions → Installed**.
 5. **No model for the Chat slot.** Under **Models → Model slots**, **Chat** must have a model, and its provider must be enabled. The **Dashboard** warns when this is missing.
 6. **You are being rate limited.** See the next section.
+
+## Answers do not stream
+
+By default an answer appears while it is written. If it arrives in one piece:
+
+- **The conversation is set to the finished answer only.** Check **Agent & RBAC → Memory & chats →** pick the conversation **→ Conversation → How answers appear**.
+- **The platform cannot show it.** A direct chat needs drafts and a group needs message edits. Where a platform can do neither (for example QQ through OneBot), the bot shows the typing indicator and sends the finished answer. See the page of your platform under [the channel pages](README.md).
+- **The answer is short.** In a group the first edit waits for 80 or more new characters, and edits come at most every 1.5 seconds.
+- **The model or gateway refused streaming.** The bot then asks again in one piece and remembers that for 7 days for that model. Check that the provider or gateway allows streamed responses.
+- **The channel plugin is old.** Update it under **Extensions → Installed**. The stop button of Telegram needs `channel-telegram` `2.2.0`.
+
+See [Who may talk to the bot](access.md#streaming-answers).
+
+## The bot has no web search
+
+Web search is off until you set it up, and the tool is hidden from a person who may not use it. Check these in order:
+
+1. **System & Security → Web search**: the mode must not be **Off**, and the card at the top must say **Ready**. If it names a missing piece (service, SearXNG address, API key, credential vault, chat model), fix that. The **Dashboard** hint "Web search is off" or "Web search is on but cannot run" points to it.
+2. **Who may have the bot search** is **Owners only**, and the person is not an owner.
+3. The person has no **Chat** permission in that conversation.
+4. Run **Test search**. HTTP 403 from SearXNG means `json` is missing under `search.formats`; a SearXNG on the same machine needs **SearXNG is on a private network**; Brave and Tavily need an API key from the vault whose consumers include `tool:web_search`.
+5. With a web proxy set, search never goes out directly; see [I set a proxy and now requests fail](#i-set-a-proxy-and-now-requests-fail).
+
+See [Web search](web-search.md). Reading a whole page is a separate tool (`web_fetch_clean`); it needs **Chat** and follows **Who may fetch directly without a proxy**.
 
 ## Reactions on messages the bot did not answer
 
@@ -33,7 +57,7 @@ The bot says two different things, and they have different causes:
 
 When a turn is still using tools near the end of its time (at 80 percent), an owner, or a person holding the **Tasks** or **Code** permission, gets the rest of the work continued as a background task. The bot says so in its answer and posts the result in the chat when it is finished. Other people get a wrap-up answer instead.
 
-Both notices are currently written in Chinese, whatever the language of the chat.
+Both notices follow the notice language of the conversation (Chinese or English): **System & Security → General → Default notice language**, or **Conversation → Notice language** for one chat. A turn nobody addressed (a random remark or a follow-up) does not post these notices at all.
 
 If answers lose track of earlier conversation, the runtime setting `contextBudget` (`compact`, `balanced` or `generous`) controls how much conversation a turn carries. Set it in **System & Security → General → Budgets & limits → Context budget**. A single chat may override it: **Agent & RBAC → Memory & chats →** (pick a conversation) **→ Context budget**.
 

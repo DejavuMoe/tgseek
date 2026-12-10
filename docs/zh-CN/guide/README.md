@@ -18,6 +18,11 @@
 - [微信（ClawBot）](channels/weixin.md)：扫码绑定，只有私聊。
 - [OneBot v11（QQ）](channels/onebot.md)：对接 NapCat、Lagrange.OneBot、LLOneBot 或 go-cqhttp。
 
+## 谁可以对话，以及它能查什么
+
+- [谁可以和机器人对话](access.md)：所有者、每个群的选择、未开放的群里的提示和按钮、继续听还是严格接话、提示语言、流式回答。
+- [联网搜索](web-search.md)：SearXNG、Brave、Tavily 或模型自带搜索，谁可以搜索，带来源的回答，读取整个网页。
+
 ## 记忆与知识
 
 - [记忆](memory.md)：机器人记得一个会话和每个人的什么、谁能看到、过往工作记录，以及它的成本。
@@ -30,4 +35,4 @@
 
 ## 出了问题怎么办
 
-- [问题排查](troubleshooting.md)：机器人不出声、模型报错、打不开后台、忘记密码、密钥文件、代理、记忆、知识库、MCP、沙盒和日志。
+- [问题排查](troubleshooting.md)：机器人不出声、群里成员得不到回答、回答不流式显示、没有联网搜索、模型报错、打不开后台、忘记密码、密钥文件、代理、记忆、知识库、MCP、沙盒和日志。

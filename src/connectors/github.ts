@@ -1,3 +1,4 @@
+import { errorParam, LocalizedError, msg, td, type Param } from "../i18n";
 import { ConnectorHttpError, type JsonResponse, httpError, type ReadOnlyHttpClient } from "./http-ro";
 
 /**
@@ -122,7 +123,7 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 function assertRepo(fullName: string): void {
   if (!REPO_RE.test(fullName) || fullName.split("/").some((p) => p === "." || p === "..")) {
-    throw new Error(`无效的仓库名：${fullName}`);
+    throw new LocalizedError(msg("connectors.github.invalidRepo", { name: fullName }));
   }
 }
 
@@ -248,16 +249,17 @@ export function gapFromError(area: string, err: unknown, repo?: string): Coverag
     } catch {
       // snippet may be truncated or non-JSON
     }
-    const suffix = apiMessage ? `（${apiMessage}）` : "";
+    // A coverage gap is a stored record that plugins render into reports: worded in the installation's language.
+    const suffix: Param = apiMessage ? msg("connectors.gap.apiMessage", { message: apiMessage }) : "";
     let reason: string;
-    if (err.status === 401) reason = `凭据无效或已过期${suffix}`;
-    else if (rateLimited(err)) reason = `GitHub API 速率限制已耗尽${err.retryAfter ? `，Retry-After ${err.retryAfter}` : ""}${suffix}`;
-    else if (err.status === 403) reason = `无权限或功能未启用${err.acceptedPermissions ? `（需要 ${err.acceptedPermissions}）` : ""}${suffix}`;
-    else if (err.status === 404) reason = `未启用、无分析结果或仓库不可见${suffix}`;
-    else reason = `请求失败 HTTP ${err.status}${suffix}`;
+    if (err.status === 401) reason = td("connectors.gap.unauthorized", { suffix });
+    else if (rateLimited(err)) reason = td("connectors.gap.rateLimited", { retry: err.retryAfter ? msg("connectors.gap.retryAfter", { after: err.retryAfter }) : "", suffix });
+    else if (err.status === 403) reason = td("connectors.gap.forbidden", { needs: err.acceptedPermissions ? msg("connectors.gap.needs", { permissions: err.acceptedPermissions }) : "", suffix });
+    else if (err.status === 404) reason = td("connectors.gap.notFound", { suffix });
+    else reason = td("connectors.gap.httpFailed", { status: err.status, suffix });
     return { ...base, status: err.status, reason };
   }
-  return { ...base, reason: `请求失败：${err instanceof Error ? err.message : String(err)}` };
+  return { ...base, reason: td("net.request.failed", { reason: errorParam(err) }) };
 }
 
 export class GitHubReadOnlyClient {
@@ -314,7 +316,7 @@ export class GitHubReadOnlyClient {
 
   async #guarded<T>(area: string, repo: string | undefined, needsToken: boolean, run: () => Promise<{ items: T[]; pages: number; truncated: boolean }>): Promise<ConnectorResult<T>> {
     if (this.stopped) return { ok: false, gap: { ...this.stopped, area, repo } };
-    if (needsToken && !this.#token) return { ok: false, gap: { area, ...(repo ? { repo } : {}), reason: "未配置 GitHub 凭据，无法查询" } };
+    if (needsToken && !this.#token) return { ok: false, gap: { area, ...(repo ? { repo } : {}), reason: td("connectors.gap.noToken") } };
     try {
       return { ok: true, ...(await run()) };
     } catch (err) {
@@ -335,7 +337,7 @@ export class GitHubReadOnlyClient {
     let path: string;
     if (this.#token) path = "/user/repos?affiliation=owner&per_page=100&sort=full_name";
     else if (opts.owner && /^[A-Za-z0-9-]+$/.test(opts.owner)) path = `/users/${opts.owner}/repos?type=owner&per_page=100&sort=full_name`;
-    else throw new Error("未配置 GitHub 凭据时必须提供合法的 owner 用户名");
+    else throw new LocalizedError(msg("connectors.github.ownerRequired"));
     const exclude = new Set((opts.excludeRepos ?? []).map((r) => r.trim().toLowerCase()));
     const res = await this.#paginate(path, toRepo, opts.signal);
     const repos = res.items.filter((r) => !r.archived && !r.fork && !exclude.has(r.fullName.toLowerCase()));
@@ -345,7 +347,7 @@ export class GitHubReadOnlyClient {
   /** Unread notifications updated since `sinceIso`. */
   async listNotificationsSince(sinceIso: string, signal?: AbortSignal): Promise<ConnectorResult<GitHubNotification>> {
     if (this.fineGrainedPat) {
-      return { ok: false, gap: { area: "notifications", reason: "细粒度 PAT 不支持通知，请关闭通知检查" } };
+      return { ok: false, gap: { area: "notifications", reason: td("connectors.gap.notificationsPat") } };
     }
     return this.#guarded("notifications", undefined, true, () =>
       this.#paginate(`/notifications?all=false&since=${encodeURIComponent(sinceIso)}&per_page=50`, toNotification, signal),
@@ -400,7 +402,7 @@ export class GitHubReadOnlyClient {
     if (this.stopped) return { ok: false, gap: this.stopped };
     const segments = path.split("/");
     if (!path || path.startsWith("/") || path.includes("\\") || path.includes("\0") || segments.some((s) => s === ".." || s === "." || s === "")) {
-      throw new Error(`非法的文件路径：${path}`);
+      throw new LocalizedError(msg("connectors.github.invalidPath", { path }));
     }
     const cap = Math.min(opts.maxBytes ?? REPO_FILE_MAX_BYTES, REPO_FILE_MAX_BYTES);
     const encoded = segments.map(encodeURIComponent).join("/");
@@ -419,10 +421,10 @@ export class GitHubReadOnlyClient {
     }
     if (!res.ok) return this.#failed("repo-file", httpError(res), fullName);
     const body = obj(res.data);
-    if (body.type !== "file") return { ok: false, gap: { area: "repo-file", repo: fullName, reason: `不是普通文件：${path}` } };
+    if (body.type !== "file") return { ok: false, gap: { area: "repo-file", repo: fullName, reason: td("connectors.gap.notAFile", { path }) } };
     const size = Number(body.size ?? 0);
     if (body.encoding !== "base64" || typeof body.content !== "string") {
-      return { ok: false, gap: { area: "repo-file", repo: fullName, reason: `文件过大或内容不可用（${size} 字节）：${path}` } };
+      return { ok: false, gap: { area: "repo-file", repo: fullName, reason: td("connectors.gap.fileUnavailable", { size, path }) } };
     }
     const bytes = Buffer.from(body.content.replace(/\s+/g, ""), "base64");
     const truncated = bytes.byteLength > cap;

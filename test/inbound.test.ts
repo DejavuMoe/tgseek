@@ -4,10 +4,13 @@ import {
   forwardTag, InboundPipeline, parseForwardTag, recordInbound, storedContent, TypingKeeper, type InboundDeps, type TurnDoneInfo,
 } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
+import { ACCESS_NOTICE_INTERVAL_MS, AccessGuide } from "../src/agent/access-guide";
+import { chatAccess, closedChats } from "../src/auth/chat-access";
 import { OwnerPairing } from "../src/auth/pairing";
-import type { InboundAction, InboundMemberEvent, InboundMessage, InboundReaction, InboundSender } from "../src/channels/types";
+import type { ButtonRows, InboundAction, InboundMemberEvent, InboundMessage, InboundReaction, InboundSender, OutboundMessage } from "../src/channels/types";
 import type { FinishedTurn, ReactionSignal } from "../src/learning/pipeline";
 import { ActionTokenStore } from "../src/format/action-tokens";
+import { setDefaultLocale } from "../src/i18n";
 import { sessionHeaderValue } from "../src/llm/adapters/http";
 import { GROUNDING_RULE } from "../src/llm/prompts";
 import type { LlmRegistry } from "../src/llm/registry";
@@ -17,7 +20,7 @@ import { createToolExecutor } from "../src/tools";
 import { ChatRateLimiter, type RateLimits } from "../src/util/ratelimit";
 import { Semaphore, TaskTracker } from "../src/util/tasks";
 import {
-  BOT, dmScope, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, INSTANCE, logLines, makePort, makeServices, OWNER_DM, OWNER_ID,
+  BOT, dmScope, FakeLlm, type FakeLlmAnswer, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, INSTANCE, logLines, makePort, makeServices, OWNER_DM, OWNER_ID,
   PLATFORM, sender, silentLog,
 } from "./helpers";
 
@@ -69,13 +72,13 @@ function dm(id: string, from: InboundSender, text: string, over: Partial<Inbound
   return inbound({ messageId: id, sender: from, text, ...over });
 }
 
-type Reply = (call: number, params: LlmGenerateParams) => Partial<LlmGenerateResult> | Promise<Partial<LlmGenerateResult>>;
+type Reply = (call: number, params: LlmGenerateParams) => FakeLlmAnswer | Promise<FakeLlmAnswer>;
 
 /**
  * The inbound pipeline over one fake channel. With `gated`, a turn stays "in
  * the model" until the test calls `reply(msgId, text)`.
  */
-function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; everyoneChats?: boolean; extra?: Partial<InboundDeps> } = {}) {
+function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; everyoneChats?: boolean; accessGuide?: boolean; extra?: Partial<InboundDeps> } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -106,6 +109,12 @@ function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; ev
   const verification: Array<[string, string, string]> = [];
   const actions = new ActionTokenStore();
   const pairing = new OwnerPairing(repos.pairingCodes, repos.owners);
+  // The access guide's own clock, so a test can let the six-hour notice interval pass.
+  const guideClock = { now: Date.now() };
+  const accessGuide = opts.accessGuide
+    ? new AccessGuide({ repos, actions, port, ownerDms: (instanceId) => owners.dmScopes(instanceId), now: () => guideClock.now })
+    : undefined;
+  accessGuide?.register();
   const pipeline = new InboundPipeline({
     timeZone: "Asia/Shanghai",
     repos,
@@ -129,6 +138,7 @@ function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; ev
     log: silentLog,
     actions,
     pairing,
+    accessGuide,
     runtime: () => ({ version: "v0.0.0-test", model: "mock-model" }),
     rateLimiter: opts.limits ? new ChatRateLimiter({ limits: opts.limits }) : null,
     compactor: null,
@@ -165,7 +175,7 @@ function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; ev
   };
   const editsOf = (placeholderId: string) => fake.callsOf("edit").filter((c) => c.args[1] === placeholderId).map((c) => (c.args[2] as { text: string }).text);
   return {
-    repos, fake, llm, tasks, shutdown, pipeline, pairing, actions, verification, placeholderFor, dispatch, send, member, press, editsOf,
+    repos, fake, llm, tasks, shutdown, pipeline, pairing, actions, verification, placeholderFor, dispatch, send, member, press, editsOf, guideClock,
     triggers: () => llm.calls.map(triggerOf),
     reply: (msgId: string, text: string) => gate(msgId).resolve(text),
     peak: () => peak,
@@ -531,7 +541,7 @@ describe("group conversation turns", () => {
     expect(h.llm.calls).toHaveLength(1);
     expect(h.llm.calls[0]!.slot).toBe("chat");
     expect(h.llm.calls[0]!.tools?.map((t) => t.name).sort()).toEqual([
-      "chat_history_search", "memory_list", "memory_profile", "memory_save", "memory_search", "session_forget", "session_search",
+      "chat_history_search", "memory_list", "memory_profile", "memory_save", "memory_search", "session_forget", "session_search", "web_fetch_clean",
     ]);
     expect(h.fake.sent[0]).toMatchObject({ chatId: GROUP_ID, text: PLACEHOLDER, opts: { replyTo: "10", threadId: "3" } });
     const placeholder = h.placeholderFor.get("10")!;
@@ -1129,5 +1139,398 @@ describe("button presses", () => {
     expect(await h.press({ data: failing, user: OWNER })).toEqual(["cb1", "处理失败，请稍后再试", true]);
     h.actions.revoke(ownerOnly);
     expect(await h.press({ data: ownerOnly, user: OWNER })).toEqual(expired);
+  });
+});
+
+describe("chat notices in the reader's locale", () => {
+  function english(h: ReturnType<typeof harness>, chatId: string, chatType: "private" | "group", scopeKey: string) {
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId, chatType, title: "Chat" });
+    h.repos.settings.updateChatConfig(scopeKey, { locale: "en" });
+  }
+
+  test("pairing replies follow the installation's default locale when the direct chat has none", async () => {
+    const h = harness();
+    setDefaultLocale("en");
+    try {
+      const { code } = h.pairing.issue();
+      await h.send(dm("1", ALICE, `/pair ${code}`));
+      expect(h.fake.sent.at(-1)).toMatchObject({ chatId: "7", text: "✅ Paired: you are now an owner of this channel." });
+      await h.send(dm("2", BOB, code));
+      expect(h.fake.sent.at(-1)).toMatchObject({ chatId: "8", text: "❌ The pairing code is invalid or has expired. Generate a new one in the console." });
+    } finally {
+      setDefaultLocale("zh-CN");
+    }
+  });
+
+  test("a direct chat set to English hears that the model is unavailable in English", async () => {
+    const h = harness({ reply: () => { throw new Error("upstream 503"); } });
+    english(h, OWNER_ID, "private", OWNER_DM);
+    await h.send(dm("1", OWNER, "hello?"));
+    expect(h.fake.sent.map((m) => m.text)).toEqual(["⚠️ The model is unavailable right now. Please try again later."]);
+  });
+
+  test("a group set to English gets an English placeholder and English button answers", async () => {
+    const h = harness({ reply: () => ({ text: "fine" }) });
+    english(h, GROUP_ID, "group", GROUP_SCOPE);
+    await h.send(mention("10", ALICE));
+    expect(h.fake.sent.map((m) => m.text)).toEqual(["<i>Thinking…</i>"]);
+    expect(await h.press({ data: "act:unknown", user: ALICE })).toEqual(["cb1", "This action has expired.", true]);
+  });
+
+  test("the membership notice is worded per owner chat", async () => {
+    const h = harness();
+    english(h, OWNER_ID, "private", OWNER_DM);
+    await h.member({ kind: "self_added", user: sender(BOT.id, { isBot: true }), actor: sender("90", { name: "Stranger" }), chatTitle: "New group" });
+    expect(h.fake.sent).toHaveLength(1);
+    expect(h.fake.sent[0]!.text).toContain("added me to the group <b>New group</b>");
+    expect(h.fake.sent[0]!.text).toContain(`(chat_id: <code>${GROUP_ID}</code>)`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v0.6.3: streamed replies, engagement, guidance instead of silence
+
+describe("streamed replies (CV-1)", () => {
+  const draftTexts = (h: ReturnType<typeof harness>) => h.fake.callsOf("sendDraft").map((c) => (c.args[2] as OutboundMessage).text);
+
+  test("a direct chat sees the answer arrive in draft frames, then the reply", async () => {
+    const h = harness({
+      reply: () => ({ chunks: ["Hello ", "**bold wor", "ds** and ", "some more ", "text."] }),
+      extra: { streamTiming: { draftIntervalMs: 5 } },
+    });
+    h.llm.chunkDelayMs = 30;
+    h.fake.handlers.sendDraft = () => true;
+    await h.send(dm("1", OWNER, "hi"));
+    expect(h.llm.calls[0]!.onDelta).toBeDefined();
+    const frames = draftTexts(h);
+    expect(frames[0]).toBe(PLACEHOLDER);
+    expect(frames.length).toBeGreaterThanOrEqual(4);
+    // A frame cut in the middle of a mark is shown with the mark closed, and without the word still being written.
+    expect(frames).toContain("Hello <b>bold</b>");
+    expect(frames.at(-1)).toBe("Hello <b>bold words</b> and some more");
+    expect(h.fake.sent.map((m) => [m.chatId, m.text, m.opts?.replyTo])).toEqual([[OWNER_ID, "Hello <b>bold words</b> and some more text.", "1"]]);
+    expect(h.repos.messages.countByScope(OWNER_DM)).toBe(2);
+  });
+
+  test("while a tool runs the draft shows its status line, never its arguments", async () => {
+    const h = harness({
+      reply: (call) =>
+        call === 0
+          // The second answer takes a moment to start, as a model does: the status line is on screen meanwhile.
+          ? { chunks: ["Let me check."], toolCalls: [{ id: "c1", name: "memory_search", argumentsJson: '{"query":"secret-argument-77"}' }] }
+          : Bun.sleep(60).then(() => ({ chunks: ["Nothing ", "found."] })),
+      extra: { streamTiming: { draftIntervalMs: 5 } },
+    });
+    h.llm.chunkDelayMs = 25;
+    h.fake.handlers.sendDraft = () => true;
+    await h.send(dm("1", OWNER, "what do you know about me?"));
+    const frames = draftTexts(h);
+    expect(frames.some((frame) => frame.includes("🧠 正在查找记忆…"))).toBe(true);
+    expect(frames.join("\n")).not.toContain("secret-argument-77");
+    expect(frames.at(-1)).toBe("Nothing");
+    expect(h.fake.sent.at(-1)!.text).toBe("Nothing found.");
+  });
+
+  test("a group sees the placeholder edited as the answer grows, then turned into the reply", async () => {
+    const h = harness({
+      reply: () => ({ chunks: ["First part of it. ", "Second part of it. ", "Third part of it. ", "The end."] }),
+      extra: { streamTiming: { editIntervalMs: 10, editMinNewChars: 10 } },
+    });
+    h.llm.chunkDelayMs = 30;
+    await h.send(mention("10", ALICE));
+    const edits = h.editsOf(h.placeholderFor.get("10")!);
+    expect(edits.length).toBeGreaterThanOrEqual(3);
+    expect(edits[0]).toStartWith("First part of it.");
+    expect(edits.at(-1)).toBe("First part of it. Second part of it. Third part of it. The end.");
+    // One message carries it all: the placeholder, edited.
+    expect(h.fake.callsOf("send")).toHaveLength(1);
+    expect(h.repos.messages.countByScope(GROUP_SCOPE)).toBe(2);
+  });
+
+  test("stopping the draft ends the turn and keeps what was written as the reply", async () => {
+    const ended: FinishedTurn[] = [];
+    const h = harness({
+      reply: () => ({ chunks: ["One. ", "Two. ", "Three. ", "Four. ", "Five. ", "Six."] }),
+      extra: { streamTiming: { draftIntervalMs: 5 }, learning: { turnEnded: (turn: FinishedTurn) => void ended.push(turn), onReaction: () => false } },
+    });
+    h.llm.chunkDelayMs = 30;
+    let frames = 0;
+    // The reader presses stop while the third frame is on screen.
+    h.fake.handlers.sendDraft = () => (++frames >= 3 ? "stopped" : true);
+    await h.send(dm("1", OWNER, "count for me"));
+    expect(h.fake.sent).toHaveLength(1);
+    const kept = h.fake.sent[0]!.text;
+    expect(kept).toStartWith("One.");
+    expect(kept).not.toContain("Six.");
+    expect(h.fake.sent[0]!.opts?.replyTo).toBe("1");
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ status: "stopped", reply: kept });
+    expect(ended[0]!.replyMessageIds).toHaveLength(1);
+    // The partial reply is part of the conversation from now on.
+    await h.send(dm("2", OWNER, "go on"));
+    expect(h.llm.calls.at(-1)!.messages.map((m) => messageTextOf(m.content)).join("\n")).toContain(kept);
+  });
+
+  test("a chat with streaming switched off asks for the whole answer at once", async () => {
+    const h = harness({ reply: () => ({ chunks: ["never ", "streamed"] }), extra: { streamTiming: { draftIntervalMs: 5 } } });
+    h.fake.handlers.sendDraft = () => true;
+    await h.send(dm("1", OWNER, "first"));
+    h.repos.settings.updateChatConfig(OWNER_DM, { streaming: "off" });
+    h.fake.calls.length = 0;
+    await h.send(dm("2", OWNER, "second"));
+    expect(h.llm.calls[1]!.onDelta).toBeUndefined();
+    expect(draftTexts(h)).toEqual([PLACEHOLDER]);
+    expect(h.fake.sent.at(-1)!.text).toBe("never streamed");
+  });
+});
+
+describe("a stopped draft that claims an action", () => {
+  test("is not kept as the reply when no tool did what it says", async () => {
+    const ended: FinishedTurn[] = [];
+    const h = harness({
+      reply: () => ({ chunks: ["I have banned ", "that user and ", "removed every ", "one of their ", "messages from ", "the group."] }),
+      extra: { streamTiming: { draftIntervalMs: 5 }, learning: { turnEnded: (turn: FinishedTurn) => void ended.push(turn), onReaction: () => false } },
+    });
+    h.llm.chunkDelayMs = 30;
+    let frames = 0;
+    h.fake.handlers.sendDraft = () => (++frames >= 3 ? "stopped" : true);
+    await h.send(dm("1", OWNER, "ban the spammer"));
+    // The check that would have caught the claim never ran: nothing is sent, nothing joins the conversation.
+    expect(h.fake.sent).toEqual([]);
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ status: "stopped" });
+    expect(ended[0]!.reply ?? "").toBe("");
+    await h.send(dm("2", OWNER, "and now?"));
+    expect(h.llm.calls.at(-1)!.messages.map((m) => messageTextOf(m.content)).join("\n")).not.toContain("I have banned");
+  });
+});
+
+describe("engagement modes (CV-4)", () => {
+  const env = (params: LlmGenerateParams) => params.messages.map((m) => messageTextOf(m.content)).join("\n");
+
+  test("a member's next message after an answer wakes the bot; someone else speaking ends that", async () => {
+    const h = harness({ reply: () => ({ text: "answer" }) });
+    await h.send(mention("1", ALICE));
+    expect(h.llm.calls).toHaveLength(1);
+    await h.send(groupMsg("2", ALICE, "那明天呢"));
+    expect(h.llm.calls).toHaveLength(2);
+    expect(env(h.llm.calls[1]!)).toContain("went on right after your answer");
+    // No "thinking" message for a follow-up: the reply simply arrives, threaded to it.
+    expect(h.placeholderFor.has("2")).toBe(false);
+    expect(h.fake.sent.at(-1)).toMatchObject({ text: "answer", opts: { replyTo: "2" } });
+    // A third party's message is ignored and closes the window.
+    await h.send(groupMsg("3", BOB, "我插一句"));
+    await h.send(groupMsg("4", ALICE, "还有吗"));
+    expect(h.llm.calls).toHaveLength(2);
+  });
+
+  test("turning to someone else, or wordless media, is no follow-up; three in a row are the limit", async () => {
+    const h = harness({ reply: () => ({ text: "answer" }) });
+    await h.send(mention("1", ALICE));
+    await h.send(groupMsg("2", ALICE, "[图片]", { kind: "media" }));
+    expect(h.llm.calls).toHaveLength(1);
+    await h.send(groupMsg("3", ALICE, "@bob 你觉得呢"));
+    await h.send(groupMsg("4", ALICE, "那我再问一句"));
+    expect(h.llm.calls).toHaveLength(1);
+
+    await h.send(mention("5", ALICE));
+    for (const id of ["6", "7", "8"]) await h.send(groupMsg(id, ALICE, `追问 ${id}`));
+    expect(h.llm.calls).toHaveLength(5);
+    await h.send(groupMsg("9", ALICE, "第四句追问"));
+    expect(h.llm.calls).toHaveLength(5);
+    // A reply to someone else's message is "turning to someone else" too.
+    await h.send(mention("10", ALICE));
+    await h.send(groupMsg("11", ALICE, "同意", { replyTo: { messageId: "3", fromSelf: false } as InboundMessage["replyTo"] }));
+    expect(h.llm.calls).toHaveLength(6);
+  });
+
+  test("a follow-up the model has nothing to say to stays silent; a failing one too", async () => {
+    let fail = false;
+    const h = harness({
+      reply: (call) => {
+        if (fail) throw new Error("upstream 503");
+        return { text: call === 0 ? "answer" : "" };
+      },
+    });
+    await h.send(mention("1", ALICE));
+    const sent = h.fake.callsOf("send").length;
+    await h.send(groupMsg("2", ALICE, "哈哈"));
+    expect(h.llm.calls).toHaveLength(2);
+    fail = true;
+    await h.send(groupMsg("3", ALICE, "然后呢"));
+    expect(h.llm.calls.length).toBeGreaterThanOrEqual(3);
+    expect(h.fake.callsOf("send")).toHaveLength(sent);
+  });
+
+  test("strict mode wakes only on an address; the window length follows the chat's setting", async () => {
+    const h = harness({ reply: () => ({ text: "answer" }) });
+    await h.send(mention("1", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+    await h.send(groupMsg("2", ALICE, "然后呢"));
+    expect(h.llm.calls).toHaveLength(1);
+    expect(h.repos.settings.getChat(GROUP_SCOPE)).toMatchObject({ engagement: "strict", followupWindowSec: 180 });
+
+    let now = Date.now();
+    const timed = harness({ reply: () => ({ text: "answer" }), extra: { now: () => now } });
+    await timed.send(mention("1", ALICE));
+    timed.repos.settings.updateChatConfig(GROUP_SCOPE, { followupWindowSec: 30 });
+    await timed.send(mention("2", ALICE));
+    now += 31_000;
+    await timed.send(groupMsg("3", ALICE, "太晚的追问"));
+    expect(timed.llm.calls).toHaveLength(2);
+    expect(timed.repos.settings.getChat(GROUP_SCOPE)!.followupWindowSec).toBe(30);
+  });
+
+  test("a random remark runs without any tool attached", async () => {
+    const h = harness({ reply: () => ({ text: "插句话" }) });
+    await h.send(mention("1", ALICE));
+    expect(h.llm.calls[0]!.tools!.length).toBeGreaterThan(0);
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict", randomReplyProb: 1, randomCooldownSec: 0, quietHours: { enabled: false, start: "01:00", end: "08:00" } });
+    await h.send(groupMsg("2", BOB, "今天天气不错"));
+    expect(h.llm.calls).toHaveLength(2);
+    expect(h.llm.calls[1]!.tools ?? []).toEqual([]);
+    expect(env(h.llm.calls[1]!)).toContain("you have no tools in this turn");
+  });
+});
+
+describe("guidance instead of silence (OB-2, OB-3)", () => {
+  type Sent = ReturnType<typeof harness>["fake"]["sent"][number];
+  const buttonsOf = (message: Sent | undefined) => (message?.opts as { buttons?: ButtonRows } | undefined)?.buttons;
+  const toOwner = (h: ReturnType<typeof harness>) => h.fake.sent.filter((m) => m.chatId === OWNER_ID);
+  const toGroup = (h: ReturnType<typeof harness>) => h.fake.sent.filter((m) => m.chatId === GROUP_ID);
+  const ownerPress = (h: ReturnType<typeof harness>, data: string) => h.press({ data, user: OWNER, chatId: OWNER_ID, chatType: "private" });
+
+  test("a member the group is not open to is told once; the owner opens it with a button", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true, reply: () => ({ text: "你好" }) });
+    await h.send(mention("1", ALICE));
+    expect(h.llm.calls).toHaveLength(0);
+    expect(toGroup(h)).toHaveLength(1);
+    expect(toGroup(h)[0]).toMatchObject({ text: expect.stringContaining("还没有对成员开放"), opts: { replyTo: "1" } });
+    const prompt = toOwner(h)[0]!;
+    expect(prompt.text).toContain("测试群");
+    // What the member wrote is not passed on.
+    expect(prompt.text).not.toContain("帮我查点东西");
+    const buttons = buttonsOf(prompt)!;
+    expect(buttons.map((row) => row.map((b) => b.text))).toEqual([["所有成员", "仅群管理员"], ["保持不开放"]]);
+    // Neither notice is part of any history.
+    expect(h.repos.messages.countByScope(OWNER_DM)).toBe(0);
+    expect(h.repos.messages.countByScope(GROUP_SCOPE)).toBe(1);
+
+    // Another member within six hours: no second notice anywhere.
+    await h.send(mention("2", BOB));
+    expect(h.fake.sent).toHaveLength(2);
+
+    // Only the owner the button was issued to may press it, in their own chat.
+    const everyone = buttons[0]![0]!.data!;
+    expect(await h.press({ data: everyone, user: ALICE, chatId: "7", chatType: "private" })).toEqual(["cb1", "你没有权限执行此操作", true]);
+    expect(await h.press({ data: everyone, user: ALICE, chatId: OWNER_ID, chatType: "private" })).toEqual(["cb1", "你没有权限执行此操作", true]);
+    expect(h.repos.acl.getRule(GROUP_SCOPE, "role", "everyone")).toBeNull();
+
+    await ownerPress(h, everyone);
+    expect(await h.tasks.idle(5_000)).toBe(true);
+    expect(h.repos.acl.getRule(GROUP_SCOPE, "role", "everyone")).toMatchObject({ capabilities: ["chat"], grantedBy: OWNER_ID });
+    expect(toOwner(h).at(-1)!.text).toContain("所有成员现在都可以和我对话");
+    await h.send(mention("3", ALICE));
+    expect(h.llm.calls).toHaveLength(1);
+  });
+
+  test("admins only, keeping a group closed, and the notice coming back after six hours", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true });
+    await h.send(mention("1", ALICE));
+    const [, ignoreRow] = buttonsOf(toOwner(h)[0])!;
+    await ownerPress(h, ignoreRow![0]!.data!);
+    expect(await h.tasks.idle(5_000)).toBe(true);
+    expect(toOwner(h).at(-1)!.text).toContain("保持不开放");
+    expect(h.repos.acl.list(GROUP_SCOPE)).toEqual([]);
+    // Later the member is told again, but the owner who chose to keep it closed is not asked again.
+    h.guideClock.now += ACCESS_NOTICE_INTERVAL_MS + 1;
+    const ownerMessages = toOwner(h).length;
+    await h.send(mention("2", ALICE));
+    expect(toGroup(h)).toHaveLength(2);
+    expect(toOwner(h)).toHaveLength(ownerMessages);
+
+    const admins = harness({ everyoneChats: false, accessGuide: true });
+    await admins.send(mention("1", ALICE));
+    await ownerPress(admins, buttonsOf(toOwner(admins)[0])![0]![1]!.data!);
+    expect(await admins.tasks.idle(5_000)).toBe(true);
+    expect(admins.repos.acl.getRule(GROUP_SCOPE, "role", "chat_admin")).toMatchObject({ capabilities: ["chat"] });
+    expect(admins.repos.acl.getRule(GROUP_SCOPE, "role", "everyone")).toBeNull();
+    expect(toOwner(admins).at(-1)!.text).toContain("群管理员现在可以和我对话");
+  });
+
+  test("a button makes the same change as the console, and a group's title is never read as Markdown", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true });
+    const title = "[free coins](https://evil.example) **now**";
+    await h.send(mention("1", ALICE, { chatTitle: title }));
+    const prompt = toOwner(h)[0]!;
+    expect(prompt.text).toContain(title);
+    expect(prompt.text).not.toContain("<a ");
+    expect(prompt.text).not.toContain("<b>");
+    const rows = buttonsOf(prompt)!;
+    const [everyone, admins, keep] = [rows[0]![0]!, rows[0]![1]!, rows[1]![0]!].map((button) => button.data!) as [string, string, string];
+    const press = async (data: string) => {
+      await ownerPress(h, data);
+      expect(await h.tasks.idle(5_000)).toBe(true);
+    };
+    await press(everyone);
+    expect(chatAccess(h.repos.acl, GROUP_SCOPE)).toBe("everyone");
+    // "Group admins only" on a group that is open to everyone narrows it, as the reply says.
+    await press(admins);
+    expect(chatAccess(h.repos.acl, GROUP_SCOPE)).toBe("chat_admin");
+    expect(h.repos.acl.getRule(GROUP_SCOPE, "role", "everyone")?.capabilities ?? []).not.toContain("chat");
+    // "Keep it closed" closes it and is remembered as the owner's decision.
+    await press(keep);
+    expect(chatAccess(h.repos.acl, GROUP_SCOPE)).toBe("owner");
+    expect(GROUP_SCOPE in closedChats(h.repos.settings)).toBe(true);
+    await h.send(mention("2", ALICE));
+    expect(h.llm.calls).toHaveLength(0);
+  });
+
+  test("only an address gets the notice, and a stranger's private message is still dropped unseen", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { wakeKeywords: ["小助手"] });
+    await h.send(groupMsg("1", ALICE, "小助手在吗"));
+    await h.send(groupMsg("2", ALICE, "随便说说"));
+    expect(h.fake.sent).toEqual([]);
+    await h.send(dm("3", ALICE, "@tgseek_bot hello", { mentionsSelf: true }));
+    expect(h.fake.sent).toEqual([]);
+    expect(h.repos.messages.countByScope(dmScope("7"))).toBe(0);
+    expect(h.llm.calls).toHaveLength(0);
+  });
+
+  test("the added-to-a-group notice asks the same question, also when an owner added the bot", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true });
+    const added = (actor: InboundSender) => h.member({ kind: "self_added", user: sender(BOT.id, { isBot: true }), actor });
+    await added(BOB);
+    expect(toOwner(h)).toHaveLength(1);
+    expect(toOwner(h)[0]!.text).toContain("要允许谁在这个群里和我对话");
+    expect(buttonsOf(toOwner(h)[0])).toHaveLength(2);
+    await added(OWNER);
+    expect(toOwner(h)).toHaveLength(2);
+    expect(buttonsOf(toOwner(h)[1])).toHaveLength(2);
+
+    // A group that is already open: the plain notice for a stranger's doing, nothing for the owner's own.
+    h.repos.acl.grant(GROUP_SCOPE, "role", "chat_admin", ["chat"], OWNER_ID);
+    await added(BOB);
+    expect(toOwner(h)).toHaveLength(3);
+    expect(buttonsOf(toOwner(h)[2])).toBeUndefined();
+    expect(toOwner(h)[2]!.text).not.toContain("要允许谁");
+    await added(OWNER);
+    expect(toOwner(h)).toHaveLength(3);
+    // Leaving a group and joining a channel never ask.
+    await h.member({ kind: "self_removed", user: sender(BOT.id, { isBot: true }), actor: BOB });
+    expect(buttonsOf(toOwner(h).at(-1))).toBeUndefined();
+  });
+
+  test("a button for a group on another channel instance, or one the bot has left, changes nothing", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true });
+    await h.send(mention("1", ALICE));
+    const everyone = buttonsOf(toOwner(h)[0])![0]![0]!.data!;
+    h.repos.settings.rememberChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群", username: null, isMember: false });
+    await ownerPress(h, everyone);
+    expect(await h.tasks.idle(5_000)).toBe(true);
+    expect(h.repos.acl.list(GROUP_SCOPE)).toEqual([]);
+    expect(toOwner(h).at(-1)!.text).toContain("已经不在里面");
   });
 });

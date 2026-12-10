@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "./agent/context";
 import type { SettingsRepo } from "./db/repo/settings";
+import { FALLBACK_LOCALE, LocalizedError, LOCALES } from "./i18n";
 import { registerSecret, type LogLevel } from "./logger";
 import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
 
@@ -35,6 +36,32 @@ export const proxyRoutingSchema = z.strictObject({
   providers: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/), proxyPolicy).default({}),
 });
 export type ProxyRouting = z.output<typeof proxyRoutingSchema>;
+/**
+ * Web search (`web_search`). `off` offers no search; `backend` uses the
+ * configured search service; `native` asks the chat model's provider to search;
+ * `auto` uses the backend when one is configured, else the provider's search
+ * where the chat model is known to have it.
+ */
+export const SEARCH_MODES = ["off", "auto", "native", "backend"] as const;
+export type SearchMode = (typeof SEARCH_MODES)[number];
+export const SEARCH_BACKENDS = ["searxng", "brave", "tavily"] as const;
+export type SearchBackend = (typeof SEARCH_BACKENDS)[number];
+export const SEARCH_MAX_RESULTS_DEFAULT = 5;
+export const searchSettingsSchema = z.strictObject({
+  mode: z.enum(SEARCH_MODES).default("off"),
+  backend: z.enum(SEARCH_BACKENDS).nullable().default(null),
+  /** Address of the SearXNG instance (`https://search.example.org`); unused by the other backends. */
+  baseUrl: z.string().trim().max(2048).regex(/^https?:\/\/[^\s]+$/i).nullable().default(null),
+  /** The SearXNG address is on a private network: reached directly, without the public-address check. */
+  allowPrivateNetwork: z.boolean().default(false),
+  /** Name of the vault secret with the API key; it must be released to the consumer `tool:web_search`. */
+  secret: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,47}$/).nullable().default(null),
+  /** Results a search returns unless the model asks for fewer. */
+  maxResults: z.number().int().min(1).max(10).default(SEARCH_MAX_RESULTS_DEFAULT),
+  /** Who may search: everyone who may talk to the bot, or owners only. */
+  access: z.enum(["all", "owner"]).default("all"),
+});
+export type SearchSettings = z.output<typeof searchSettingsSchema>;
 export const SANDBOX_MODES = ["off", "owner_dm", "owner_anywhere"] as const;
 export const EPISODE_MODES = ["summary", "outline", "off"] as const;
 export type EpisodeMode = (typeof EPISODE_MODES)[number];
@@ -140,6 +167,14 @@ export const runtimeSettingsSchema = z.strictObject({
   kbAutoRetrieve: z.boolean().default(true),
   /** Chunks the knowledge-base index may hold across the installation. */
   kbMaxChunks: z.number().int().min(1_000).max(500_000).default(50_000),
+  /**
+   * Language of the notices the core writes when a conversation has no locale
+   * of its own. A database from before `v0.6.3` keeps Chinese (E12); a new
+   * installation stores the language chosen during setup.
+   */
+  defaultLocale: z.enum(LOCALES).default(FALLBACK_LOCALE),
+  /** Web search; see `searchSettingsSchema`. Off until the operator configures it. */
+  search: searchSettingsSchema.default(() => searchSettingsSchema.parse({})),
   /** Background sub-agent (`spawn_background_task`) tool-calling round limit. */
   bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).default(BG_MAX_ITERATIONS_DEFAULT),
 });
@@ -155,7 +190,7 @@ export type RuntimeSettingsPatch = Partial<RuntimeSettingsValues>;
 
 export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettingsValues = normalizeRuntimeSettings(runtimeSettingsSchema.parse({}));
 
-export class RuntimeSettingsError extends Error {
+export class RuntimeSettingsError extends LocalizedError {
   override name = "RuntimeSettingsError";
 }
 
@@ -232,7 +267,7 @@ function parseProxy(raw: string | null): ProxySetting | undefined {
   try {
     return parseProxyUrl(raw);
   } catch (err) {
-    if (err instanceof ProxyConfigError) throw new RuntimeSettingsError(err.message);
+    if (err instanceof ProxyConfigError) throw new RuntimeSettingsError(err.msg ?? err.message);
     throw err;
   }
 }

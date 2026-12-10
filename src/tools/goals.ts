@@ -8,6 +8,7 @@ import {
   MAX_GOAL_CADENCE_MIN,
   type GoalEngine,
 } from "../goals/engine";
+import { td } from "../i18n";
 import { formatLocal } from "../util/time";
 import { defineTool, ToolError, type ToolContext } from "./types";
 
@@ -25,13 +26,13 @@ function guard<T>(fn: () => T): T {
   try {
     return fn();
   } catch (err) {
-    if (err instanceof GoalError) throw new ToolError(err.message);
+    if (err instanceof GoalError) throw new ToolError(err.msg ?? err.message);
     throw err;
   }
 }
 
 function at(ctx: ToolContext, ms: number | null): string | null {
-  return ms === null ? null : formatLocal(ms, ctx.services.timeZone, true);
+  return ms === null ? null : formatLocal(ms, ctx.services.timeZone, true, "en");
 }
 
 /**
@@ -192,7 +193,9 @@ const scheduleFollowup = defineTool({
     const wakeAt = Date.now() + delay_minutes * 60_000;
     if (ctx.goalId) {
       const goal = load(ctx, ctx.goalId, true);
-      const line = `- 跟进（${at(ctx, wakeAt)}）：${title}${note ? `：${note}` : ""}`;
+      // The progress notes are a stored record: written in the installation's default locale.
+      const when = formatLocal(wakeAt, ctx.services.timeZone, true);
+      const line = note ? td("goals.followup.noteWithDetail", { at: when, title, note }) : td("goals.followup.note", { at: when, title });
       const updated = guard(() => goals.update(goal.id, {
         nextWakeAt: wakeAt,
         stateMd: goal.stateMd ? `${goal.stateMd}\n${line}` : line,

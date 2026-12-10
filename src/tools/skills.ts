@@ -14,6 +14,7 @@ import type { ButtonRows } from "../channels/types";
 import type { SkillDraft } from "../db/repo/skill-evolution";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { escapeHtml } from "../format/html";
+import { chatLocale, errorText, t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
 import {
   MAX_SKILL_BYTES, SkillError, skillIdSchema, skillScopeSchema, type SkillLearningMode, type SkillManager, type SkillProposalResult,
@@ -66,12 +67,12 @@ function preview(text: string, max = 600): string {
   return body.length > max ? `${body.slice(0, max)}…` : body;
 }
 
-function draftHtml(draft: SkillDraft): string {
-  const verb = draft.action === "create" ? "新建" : "更新";
+function draftHtml(draft: SkillDraft, locale: Locale): string {
+  const action = t(locale, draft.action === "create" ? "skills.notice.draftCreate" : "skills.notice.draftUpdate");
   return [
-    `📝 <b>技能草稿待审批</b>：${verb} <code>${escapeHtml(draft.skillId)}</code>`,
-    draft.reason ? `原因：${escapeHtml(draft.reason)}` : "",
-    `作用域：${escapeHtml(draft.scopes.join(", "))}`,
+    t(locale, "skills.notice.draft", { action, id: escapeHtml(draft.skillId) }),
+    draft.reason ? t(locale, "skills.notice.reason", { reason: escapeHtml(draft.reason) }) : "",
+    t(locale, "skills.notice.scopes", { scopes: escapeHtml(draft.scopes.join(", ")) }),
     `<pre>${escapeHtml(preview(draft.content))}</pre>`,
   ].filter(Boolean).join("\n");
 }
@@ -91,11 +92,14 @@ function issue(actions: SkillToolsOptions["actions"], ctx: ToolContext, kind: st
 }
 
 async function afterProposal(opts: SkillToolsOptions, ctx: ToolContext, result: SkillProposalResult): Promise<void> {
+  const locale = chatLocale(ctx.services.repos.settings, ctx.scope.key);
   if (!result.applied) {
     const approve = issue(opts.actions, ctx, SKILL_ACTION_APPROVE, { draftId: result.draft.id });
     const reject = issue(opts.actions, ctx, SKILL_ACTION_REJECT, { draftId: result.draft.id });
-    const buttons = approve && reject ? [[{ text: "✅ 批准", data: approve }, { text: "❌ 拒绝", data: reject }]] : undefined;
-    await notify(ctx, draftHtml(result.draft), buttons);
+    const buttons = approve && reject
+      ? [[{ text: t(locale, "skills.button.approve"), data: approve }, { text: t(locale, "skills.button.reject"), data: reject }]]
+      : undefined;
+    await notify(ctx, draftHtml(result.draft, locale), buttons);
     return;
   }
   if (result.action !== "update" || result.previousRevisionId === null || sameRevision(result)) return;
@@ -103,8 +107,8 @@ async function afterProposal(opts: SkillToolsOptions, ctx: ToolContext, result: 
   if (!revert) return;
   await notify(
     ctx,
-    `🧠 已更新技能 <code>${escapeHtml(result.skill.id)}</code>（${escapeHtml(result.skill.name)}）。如不合适可一键回滚到上一版本。`,
-    [[{ text: "↩️ 回滚", data: revert }]],
+    t(locale, "skills.notice.updated", { id: escapeHtml(result.skill.id), name: escapeHtml(result.skill.name) }),
+    [[{ text: t(locale, "skills.button.revert"), data: revert }]],
   );
 }
 
@@ -116,7 +120,7 @@ function run(opts: SkillToolsOptions, ctx: ToolContext, proposal: Parameters<Ski
       ...(ctx.turn?.turnId ? { evidence: { turnId: ctx.turn.turnId, turns: [ctx.turn.turnId] } } : {}),
     });
   } catch (err) {
-    if (err instanceof SkillError) throw new ToolError(err.message);
+    if (err instanceof SkillError) throw new ToolError(err.msg ?? err.message);
     throw err;
   }
 }
@@ -177,35 +181,36 @@ export function createSkillTools(opts: SkillToolsOptions): ToolSpec[] {
 export function registerSkillActions(
   actions: Pick<ActionTokenStore, "registerKind">,
   skills: SkillTarget,
-  port: Pick<ActionPort, "sendHtml">,
+  port: Pick<ActionPort, "sendHtml" | "localeOf">,
   log?: Pick<Logger, "warn">,
 ): () => void {
   const reply = (scopeKey: string, html: string) =>
     port.sendHtml(scopeKey, html, { record: false }).then(() => undefined, (err: unknown) => log?.warn("skill action reply failed", { err }));
-  const guarded = async (scopeKey: string, fn: () => string) => {
+  const guarded = async (scopeKey: string, fn: (locale: Locale) => string) => {
+    const locale = port.localeOf(scopeKey);
     let html: string;
     try {
-      html = fn();
+      html = fn(locale);
     } catch (err) {
       if (!(err instanceof SkillError)) throw err;
-      html = `⚠️ ${escapeHtml(err.message)}`;
+      html = `⚠️ ${escapeHtml(errorText(err, locale))}`;
     }
     await reply(scopeKey, html);
   };
   const draftId = (payload: unknown) => z.object({ draftId: z.string().min(1).max(64) }).parse(payload).draftId;
   const disposers = [
-    actions.registerKind(SKILL_ACTION_APPROVE, ({ scope, payload }) => guarded(scope.key, () => {
+    actions.registerKind(SKILL_ACTION_APPROVE, ({ scope, payload }) => guarded(scope.key, (locale) => {
       const { skill } = skills.approveDraft(draftId(payload));
-      return `✅ 已批准，技能 <code>${escapeHtml(skill.id)}</code>（${escapeHtml(skill.name)}）已生效。`;
+      return t(locale, "skills.notice.approved", { id: escapeHtml(skill.id), name: escapeHtml(skill.name) });
     })),
-    actions.registerKind(SKILL_ACTION_REJECT, ({ scope, payload }) => guarded(scope.key, () => {
+    actions.registerKind(SKILL_ACTION_REJECT, ({ scope, payload }) => guarded(scope.key, (locale) => {
       const draft = skills.rejectDraft(draftId(payload));
-      return `❌ 已拒绝技能 <code>${escapeHtml(draft.skillId)}</code> 的草稿。`;
+      return t(locale, "skills.notice.rejected", { id: escapeHtml(draft.skillId) });
     })),
-    actions.registerKind(SKILL_ACTION_REVERT, ({ scope, payload }) => guarded(scope.key, () => {
+    actions.registerKind(SKILL_ACTION_REVERT, ({ scope, payload }) => guarded(scope.key, (locale) => {
       const target = z.object({ skillId: skillIdSchema, revisionId: z.number().int().positive() }).parse(payload);
       const { skill } = skills.rollback(target.skillId, target.revisionId);
-      return `↩️ 技能 <code>${escapeHtml(skill.id)}</code> 已回滚到修订 #${target.revisionId}。`;
+      return t(locale, "skills.notice.reverted", { id: escapeHtml(skill.id), revision: target.revisionId });
     })),
   ];
   return () => {

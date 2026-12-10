@@ -3,6 +3,8 @@ import type { ActionPort, SendOptions } from "../channels/action-port";
 
 export interface DraftOptions extends SendOptions {
   intervalMs?: number;
+  /** The previews are an answer still being written (Markdown), not compiled HTML. */
+  markdown?: boolean;
 }
 
 /** Owns the ephemeral preview and cancellation signal for one generation turn. */
@@ -14,6 +16,7 @@ export class DraftStreamer {
   private typing?: ReturnType<typeof setInterval>;
   private lastText?: string;
   private lastSentAt = -Infinity;
+  private stoppedByReader = false;
 
   constructor(
     private readonly port: Pick<ActionPort, "sendDraft" | "sendTyping" | "sendHtml">,
@@ -23,6 +26,11 @@ export class DraftStreamer {
 
   get signal(): AbortSignal {
     return this.controller.signal;
+  }
+
+  /** The reader stopped the draft on the platform: generation is cancelled, what was written is kept. */
+  get stopped(): boolean {
+    return this.stoppedByReader;
   }
 
   abort(): void {
@@ -46,9 +54,14 @@ export class DraftStreamer {
   }
 
   private async send(html: string): Promise<void> {
-    const { threadId } = this.options;
+    const { threadId, markdown } = this.options;
     try {
-      if (await this.port.sendDraft(this.scopeKey, this.draftId, html, { threadId, signal: this.signal })) return;
+      const shown = await this.port.sendDraft(this.scopeKey, this.draftId, html, { threadId, signal: this.signal, ...(markdown ? { markdown } : {}) });
+      if (shown === "stopped" && !this.final) {
+        this.stoppedByReader = true;
+        this.controller.abort();
+      }
+      if (shown) return;
     } catch (err) {
       if (this.signal.aborted) return;
       throw err;
@@ -64,8 +77,10 @@ export class DraftStreamer {
     this.final ??= (async () => {
       // A preview completing after the final send would briefly restore the draft.
       await this.inFlight?.catch(() => {});
-      if (this.signal.aborted) return [];
-      return this.port.sendHtml(this.scopeKey, finalHtml, this.options);
+      // A draft the reader stopped still gets its final message: the part that was written.
+      if (this.signal.aborted && !this.stoppedByReader) return [];
+      const { intervalMs: _interval, markdown: _markdown, ...send } = this.options;
+      return this.port.sendHtml(this.scopeKey, finalHtml, send);
     })();
     return this.final;
   }

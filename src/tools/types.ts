@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LocalizedError } from "../i18n";
 import type { BackgroundTaskManager } from "../agent/background";
 import type { AdminCache, AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
@@ -28,6 +29,7 @@ import type { KbIndex } from "../kb/index";
 import type { PrivacyGuard } from "../privacy";
 import type { RuntimeSettings } from "../settings";
 import type { WebFetcher } from "../web/fetch";
+import type { SearchService } from "../web/search";
 
 /** Long-lived dependencies shared by every tool invocation. */
 export interface ToolServices {
@@ -44,7 +46,9 @@ export interface ToolServices {
   auth: Pick<AuthService, "capabilitiesFor">;
   jobs: JobControl;
   digest: Pick<DigestService, "generate">;
-  web: Pick<WebFetcher, "fetchClean" | "fetchImage">;
+  web: Pick<WebFetcher, "fetchClean" | "fetchImage"> & Partial<Pick<WebFetcher, "allows">>;
+  /** Web search (`web_search`); absent or unconfigured hides the tool. */
+  search?: Pick<SearchService, "available" | "search" | "status">;
   /** Scrubs server details and secrets from tool results before the model sees them (§6.5). */
   privacy: Pick<PrivacyGuard, "forModel">;
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
@@ -119,6 +123,13 @@ export interface ToolContext {
   };
 }
 
+/**
+ * What a reader is told while a tool runs (the status line of a streamed
+ * reply). A fixed label per tool: the line never shows a tool's arguments.
+ */
+export const TOOL_ACTIVITIES = ["search", "read", "memory", "kb", "code", "media", "work"] as const;
+export type ToolActivity = (typeof TOOL_ACTIVITIES)[number];
+
 export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   name: string;
   description: string;
@@ -142,6 +153,8 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   readOnly?: boolean;
   /** Explicit output budget for core tools whose bounded results exceed the default. */
   maxResultChars?: number;
+  /** The status line shown while the tool runs; unset shows the general "working" line. */
+  activity?: ToolActivity;
   /** Extra visibility predicate on top of capabilities and scopes. */
   visible?: (ctx: ToolContext) => boolean;
   execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;
@@ -156,8 +169,12 @@ export class ToolImageOutput {
   constructor(readonly data: unknown, readonly images: LlmImagePart[]) {}
 }
 
-/** An expected, user-facing failure: its message is returned to the model verbatim. */
-export class ToolError extends Error {
+/**
+ * An expected failure of a tool: its (English) message is returned to the model
+ * verbatim. Built from a `Msg` it can also be worded for a person, where the
+ * same failure reaches the console.
+ */
+export class ToolError extends LocalizedError {
   override name = "ToolError";
 }
 

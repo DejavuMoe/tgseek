@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { escapeHtml, htmlToPlain, markdownToHtml, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain } from "../src/format/html";
+import { escapeHtml, htmlToPlain, htmlToPlainWithLinks, markdownToHtml, mention, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain } from "../src/format/html";
 
 /** Verifies tags are properly nested and closed, the way a strict HTML parser expects. */
 function assertBalanced(html: string): void {
@@ -128,6 +128,18 @@ describe("folded sections", () => {
 describe("plain fallback", () => {
   test("htmlToPlain strips tags and unescapes entities", () => {
     expect(htmlToPlain('<b>a</b> &lt;b&gt; &amp; <a href="x">link</a> &#128512;')).toBe("a <b> & link 😀");
+  });
+
+  test("plain text for a platform without rich text keeps the address of a web link", () => {
+    expect(htmlToPlainWithLinks('See <a href="https://bun.sh/blog?a=1&amp;b=2">the <b>notes</b></a>.')).toBe("See the notes (https://bun.sh/blog?a=1&b=2).");
+    // A link that already shows its address is written once.
+    expect(htmlToPlainWithLinks('<a href="https://bun.sh/">https://bun.sh</a> and <a href="https://bun.sh/docs">bun.sh/docs</a>')).toBe("https://bun.sh/ and https://bun.sh/docs");
+    expect(htmlToPlainWithLinks('<a href="https://a.example/x">read https://a.example/x here</a>')).toBe("read https://a.example/x here");
+    // A text that shows a longer address is not this one: the real destination is written out.
+    expect(htmlToPlainWithLinks('<a href="https://a.example/x">https://a.example/x.evil.example/login</a>')).toBe("https://a.example/x.evil.example/login (https://a.example/x)");
+    // A mention or another non-web link keeps its text only; text without links is untouched.
+    expect(htmlToPlainWithLinks(`${mention("42", "Ann")} <a href="mailto:a@b.example">mail</a> &lt;b&gt;`)).toBe("Ann mail <b>");
+    expect(htmlToPlainWithLinks("1. <a href=\"https://a.example/\">One</a>\n2. <a href=\"https://b.example/\">Two</a>")).toBe("1. One (https://a.example/)\n2. Two (https://b.example/)");
   });
 
   test("escapeHtml round-trips through htmlToPlain", () => {

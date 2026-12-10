@@ -238,8 +238,10 @@ export function parseDocument(markdown: string): ParsedDocument {
 // Sentence and size splitting
 // ---------------------------------------------------------------------------
 
+// i18n-exempt-begin: CJK sentence punctuation the splitter recognises
 const CJK_END = new Set([..."。！？；…"]);
 const CLOSERS = new Set([..."\"'”’」』）)》〉】]"]);
+// i18n-exempt-end
 const ABBREVIATIONS = new Set(["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "inc", "ltd", "co", "no", "fig"]);
 
 function isAbbreviation(before: string): boolean {

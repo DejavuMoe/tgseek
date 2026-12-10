@@ -120,7 +120,7 @@ In a group the bot answers when someone:
 - mentions it by name (an @mention), or
 - replies to one of its messages.
 
-It does not answer every message. Other ways to wake it, such as keywords or random remarks, are off until you turn them on for that chat.
+It does not answer every message. After it answered a member, it also listens to that member's next messages for a few minutes without a mention. Other ways to wake it, such as keywords or random remarks, are off until you turn them on for that chat. See [Who may talk to the bot](access.md).
 
 ## 9. Let members talk to the bot
 
@@ -132,6 +132,8 @@ This is the most common reason for a silent bot. Only owners can talk to the bot
    - **Group admins** lets only the administrators of that group talk to the bot.
    - **Everyone** lets every member talk to it, including newcomers.
 4. You can also add a single person with **Add a user rule**, using the **Platform user ID**.
+
+On the **Dashboard**, the checklist step **Decide who may talk to the bot** does the same in one click per group: **Owners only**, **Group admins** or **Everyone**. When a member without **Chat** mentions the bot in a closed group, the owners are asked in their private chat. See [Who may talk to the bot](access.md).
 
 As the owner you can do the same in plain language in a private chat with the bot, for example: "grant chat to the admins of this group".
 

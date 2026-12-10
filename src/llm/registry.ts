@@ -8,11 +8,14 @@ import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "./presets";
+import { isContextOverflowError } from "./tokens";
 import {
   LlmError,
   slotToTarget,
+  type AdapterRequest,
   type JsonSchemaTool,
   type LlmClient,
+  type LlmDelta,
   type LlmGenerateParams,
   type LlmGenerateResult,
   type LlmMessage,
@@ -59,6 +62,28 @@ const QUOTA_STATUSES = new Set([401, 402, 403, 429]);
 const NO_FALLBACK_STATUSES = new Set([400, 413, 422]);
 export const QUOTA_COOLDOWN_MS = 10 * 60_000;
 export const TRANSIENT_COOLDOWN_MS = 60_000;
+/** How a provider answers a streaming request it does not serve: the request is then made once more in one piece. */
+const STREAM_REFUSAL_STATUSES = new Set([400, 404, 405, 415, 422, 501]);
+/** `kv_settings` key: `{ "<provider>/<model>": <until epoch ms> }` of models that refused to stream. */
+export const STREAM_REFUSALS_KEY = "llm_stream_refusals";
+/** A refusal is remembered this long, then streaming is tried again (the provider may have caught up). */
+export const STREAM_REFUSAL_TTL_MS = 7 * 24 * 3_600_000;
+
+/** Aborts after `ms` without a `touch`: the longest silence a stream may have. */
+function idleTimeout(ms: number): { signal: AbortSignal; touch: () => void; stop: () => void } {
+  const controller = new AbortController();
+  const fire = () => controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  let timer = setTimeout(fire, ms);
+  return {
+    signal: controller.signal,
+    touch: () => {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(fire, ms);
+    },
+    stop: () => clearTimeout(timer),
+  };
+}
 
 /**
  * The one fallback table of the model slots: the slots whose model answers,
@@ -111,6 +136,8 @@ export class LlmRegistry implements LlmClient {
   private readonly cooldownUntil = new Map<string, number>();
   /** Set at startup: told whenever a request fails over from its primary model. */
   onFallback: ((e: FallbackEvent) => void) | null = null;
+  /** Models that refused a streaming request, keyed `provider/model`, with the time the memory lapses. */
+  private streamRefusals: Map<string, number> | null = null;
 
   constructor(
     private readonly repos: Repos,
@@ -233,12 +260,77 @@ export class LlmRegistry implements LlmClient {
     return [...this.cooldownUntil].map(([target, until]) => ({ target, until }));
   }
 
+  private refusals(): Map<string, number> {
+    if (this.streamRefusals) return this.streamRefusals;
+    const map = new Map<string, number>();
+    try {
+      const stored: unknown = JSON.parse(this.repos.settings.get(STREAM_REFUSALS_KEY) ?? "{}");
+      if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+        for (const [key, until] of Object.entries(stored)) if (typeof until === "number") map.set(key, until);
+      }
+    } catch {
+      // A damaged record only costs one refused request per model.
+    }
+    this.streamRefusals = map;
+    return map;
+  }
+
+  /** Whether `provider/model` refused to stream recently, so requests go straight to the blocking path. */
+  streamRefused(target: string): boolean {
+    const until = this.refusals().get(target);
+    if (until === undefined) return false;
+    if (until > this.now()) return true;
+    this.forgetStreamRefusal(target);
+    return false;
+  }
+
+  private saveRefusals(): void {
+    try {
+      this.repos.settings.set(STREAM_REFUSALS_KEY, JSON.stringify(Object.fromEntries(this.refusals())));
+    } catch {
+      // The memory still holds for this process.
+    }
+  }
+
+  private rememberStreamRefusal(target: string): void {
+    const now = this.now();
+    const map = this.refusals();
+    for (const [key, until] of map) if (until <= now) map.delete(key);
+    map.set(target, now + STREAM_REFUSAL_TTL_MS);
+    this.saveRefusals();
+  }
+
+  /** Lets streaming be tried again for one model, or for all of a provider's models. */
+  forgetStreamRefusal(target: string): void {
+    const map = this.refusals();
+    let changed = false;
+    for (const key of [...map.keys()]) {
+      if (key === target || key.startsWith(`${target}/`)) changed = map.delete(key) || changed;
+    }
+    if (changed) this.saveRefusals();
+  }
+
   /**
    * Calls the slot's model, then tries the ordered backup chain on provider-side failures. After a failure the primary cools down (10 min for
    * quota / billing / auth errors, 1 min otherwise) and requests go to the
    * fallback first, with the primary as the last resort.
+   *
+   * With `onDelta` the answer is streamed. A failure before any text was sent
+   * fails over as silently as without streaming; after text was sent the
+   * caller gets a `reset` delta first, so a preview never mixes two answers.
    */
-  async generate(params: LlmGenerateParams): Promise<LlmGenerateResult> {
+  async generate(request: LlmGenerateParams): Promise<LlmGenerateResult> {
+    let dirty = false;
+    const sink = request.onDelta;
+    const params: LlmGenerateParams = sink
+      ? {
+          ...request,
+          onDelta: (delta) => {
+            dirty = delta.type !== "reset";
+            sink(delta);
+          },
+        }
+      : request;
     const primary = this.resolveForRequest(params.slot);
     const fallbacks = this.resolveFallbacks(primary);
     const fallback = fallbacks[0];
@@ -255,6 +347,7 @@ export class LlmRegistry implements LlmClient {
       } catch (err) {
         if (i === order.length - 1 || params.abortSignal?.aborted || !(err instanceof LlmError)) throw err;
         if (target === primary && !shouldFallBack(err)) throw err;
+        if (dirty) params.onDelta?.({ type: "reset" });
         if (target === primary) {
           const current = this.repos.providers.get(primary.provider.id);
           if (current?.updatedAt !== primary.provider.updatedAt) continue;
@@ -282,12 +375,35 @@ export class LlmRegistry implements LlmClient {
   ): Promise<LlmGenerateResult> {
     const adapter = ADAPTERS[target.provider.protocol];
     if (!adapter) throw new LlmError(`unsupported protocol "${target.provider.protocol}"`);
-    const timeout = AbortSignal.timeout(target.timeoutMs);
-    const signals = [timeout];
-    if (params.abortSignal) signals.push(params.abortSignal);
     const started = performance.now();
     let completed: Omit<LlmGenerateResult, "latencyMs"> | undefined;
+    let timedOut = false;
     const providerTarget = `${target.provider.id}/${target.modelId}`;
+    const sink = params.jsonMode || params.nativeSearch ? undefined : params.onDelta;
+    let emitted = false;
+    const emit = (delta: LlmDelta): void => {
+      emitted = true;
+      try {
+        sink?.(delta);
+      } catch (err) {
+        // A preview that cannot be shown must not cost the answer.
+        this.log.debug("llm delta consumer failed", { err });
+      }
+    };
+    /** One request: streamed with the slot timeout as the longest silence, or in one piece with it as the deadline. */
+    const attempt = async (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean): Promise<Omit<LlmGenerateResult, "latencyMs">> => {
+      const idle = streamed ? idleTimeout(target.timeoutMs) : null;
+      const timeout = idle?.signal ?? AbortSignal.timeout(target.timeoutMs);
+      const signal = params.abortSignal ? AbortSignal.any([timeout, params.abortSignal]) : timeout;
+      try {
+        return idle ? await adapter.stream({ ...request, signal, onActivity: idle.touch }, emit) : await adapter.generate({ ...request, signal });
+      } catch (err) {
+        if (timeout.aborted) timedOut = true;
+        throw err;
+      } finally {
+        idle?.stop();
+      }
+    };
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
     const supportsVision = hasToolImages && modelSupportsVision(
       Object.hasOwn(PROVIDER_PRESETS, target.provider.id) ? target.provider.id : target.provider.protocol,
@@ -295,7 +411,7 @@ export class LlmRegistry implements LlmClient {
       this.repos.providers.getModel(target.provider.id, target.modelId)?.supportsVision ?? undefined,
     );
     try {
-      const result = await adapter.generate({
+      const request: Omit<AdapterRequest, "signal" | "onActivity"> = {
         target,
         sessionKey: params.sessionKey,
         messages: params.messages.map((message) => {
@@ -309,8 +425,23 @@ export class LlmRegistry implements LlmClient {
         tools: params.tools,
         toolChoice: params.toolChoice,
         jsonMode: params.jsonMode,
-        signal: AbortSignal.any(signals),
-      });
+        nativeSearch: params.nativeSearch,
+      };
+      let streamed = sink !== undefined && !this.streamRefused(providerTarget);
+      let result: Omit<LlmGenerateResult, "latencyMs">;
+      try {
+        result = await attempt(request, streamed);
+      } catch (err) {
+        // A provider or gateway that does not stream this model says so before it sends anything.
+        const refusal = streamed && !emitted && !params.abortSignal?.aborted && err instanceof LlmError
+          && err.status !== undefined && STREAM_REFUSAL_STATUSES.has(err.status) && !isContextOverflowError(err);
+        if (!refusal) throw err;
+        streamed = false;
+        timedOut = false;
+        result = await attempt(request, false);
+        this.rememberStreamRefusal(providerTarget);
+        this.log.info("model does not stream; its answers come in one piece from now on", { provider: target.provider.id, model: target.modelId, status: err.status });
+      }
       if (hasToolImages) {
         for (const message of params.messages) {
           if (message.role !== "user" || !message.toolImages || typeof message.content === "string") continue;
@@ -329,6 +460,7 @@ export class LlmRegistry implements LlmClient {
         toolCalls: result.toolCalls.length,
         usage: result.usage,
         finish: result.finishReason,
+        streamed,
       });
       return { ...result, latencyMs, providerTarget };
     } catch (err) {
@@ -346,7 +478,7 @@ export class LlmRegistry implements LlmClient {
         latencyMs: Math.round(performance.now() - started),
         err,
       });
-      if (timeout.aborted && !(err instanceof LlmError)) throw new LlmError("provider request timed out");
+      if (timedOut && !(err instanceof LlmError)) throw new LlmError("provider request timed out");
       throw err;
     } finally {
       try {

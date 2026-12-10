@@ -9,6 +9,7 @@
 import { z } from "zod";
 
 import type { Repos } from "../db/repo";
+import { errorText, LocalizedError, msg, type Msg } from "../i18n";
 import { KB_GLOBAL_SCOPE, type KbDocument } from "../db/repo/kb";
 import { KB_ANSWER_MODES } from "../db/repo/settings";
 import { KB_IMPORT_MAX_BYTES } from "../kb/convert";
@@ -17,6 +18,7 @@ import { isReservedNote, KbIndexError, type KbIndex } from "../kb/index";
 import { redact } from "../logger";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { GLOBAL_SCOPE_KEY, isValidScopeKey } from "../scope";
+import { requestLocale } from "./auth";
 
 /** Raw upload route; its body limit is set in the server. */
 export const KB_IMPORT_PATH = "/api/kb/import";
@@ -37,8 +39,9 @@ export interface KbApiDeps {
   maxChunks?: () => number;
 }
 
-class KbRouteError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) {
+/** A failure of these routes; its message is worded for the console's language when the answer is sent. */
+class KbRouteError extends LocalizedError {
+  constructor(readonly status: number, message: string | Msg, readonly code?: string, readonly field?: string) {
     super(message);
   }
 }
@@ -58,18 +61,18 @@ const bindingPath = z
 function validate<T>(schema: z.ZodType<T>, value: unknown, field?: string): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
-    throw new KbRouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", field ?? parsed.error.issues[0]?.path.map(String).join(".") ?? "");
+    throw new KbRouteError(400, msg("api.common.invalidInput"), "INVALID_INPUT", field ?? parsed.error.issues[0]?.path.map(String).join(".") ?? "");
   }
   return parsed.data;
 }
 
 async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
-  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new KbRouteError(415, "请求需要使用 JSON 格式。");
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new KbRouteError(415, msg("api.common.jsonRequired"));
   return validate(schema, await req.json().catch(() => null));
 }
 
 function need<T>(value: T | undefined): T {
-  if (value === undefined) throw new KbRouteError(503, "当前服务尚未启用。");
+  if (value === undefined) throw new KbRouteError(503, msg("api.common.unavailable"));
   return value;
 }
 
@@ -95,12 +98,14 @@ export async function handleKbApi(req: Request, url: URL, rest: string[], deps: 
   try {
     return await dispatch(req, url, rest, deps);
   } catch (err) {
+    // The console sends its language with each request; errors are worded for it.
+    const error = errorText(err, requestLocale(req));
     if (err instanceof KbRouteError) {
-      return json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
+      return json({ error, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
     }
-    if (err instanceof KnowledgeBaseError) return json({ error: err.message, code: err.code }, { status: err.status });
-    if (err instanceof KbImportError) return json({ error: redact(err.message).slice(0, 300), code: err.code }, { status: err.status });
-    if (err instanceof KbIndexError) return json({ error: err.message, code: err.code }, { status: 409 });
+    if (err instanceof KnowledgeBaseError) return json({ error, code: err.code }, { status: err.status });
+    if (err instanceof KbImportError) return json({ error: redact(error).slice(0, 300), code: err.code }, { status: err.status });
+    if (err instanceof KbIndexError) return json({ error, code: err.code }, { status: 409 });
     throw err;
   }
 }
@@ -167,7 +172,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
       const path = validate(pathInput, query("path"), "path");
       const offset = validate(z.coerce.number().int().min(0).max(1_000_000), query("offset") ?? "0", "offset");
       const doc = repos.kb.getDocument(scope, path);
-      if (!doc) throw new KbRouteError(404, "这个文档还没有被索引。", "KB_NOT_INDEXED");
+      if (!doc) throw new KbRouteError(404, msg("api.kb.notIndexed"), "KB_NOT_INDEXED");
       return json({
         document: documentView(doc),
         chunks: repos.kb.chunksOf(doc.id, CHUNK_PAGE, offset).map((chunk) => ({
@@ -198,7 +203,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
       const filename = validate(z.string().trim().min(1).max(255), query("filename"), "filename");
       const path = query("path") === null ? undefined : validate(pathInput, query("path"), "path");
       const bytes = new Uint8Array(await req.arrayBuffer());
-      if (bytes.byteLength > KB_IMPORT_BODY_LIMIT) throw new KbRouteError(413, "上传的文件过大。", "KB_TOO_LARGE");
+      if (bytes.byteLength > KB_IMPORT_BODY_LIMIT) throw new KbRouteError(413, msg("api.common.tooLarge"), "KB_TOO_LARGE");
       const mime = req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
       const result = await importer.importFile({
         scopeKey: scope,
@@ -264,15 +269,15 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
       }
       if (method === "POST") {
         const input = await body(req, z.strictObject({ path: bindingPath, scope: chatScopeInput }));
-        if (isReservedNote(input.path)) throw new KbRouteError(400, "这个文件是机器人自己的笔记，不能共享给会话。", "KB_PATH", "path");
-        if (!repos.settings.getChat(input.scope)) throw new KbRouteError(404, "找不到这个会话。", "CHAT_NOT_FOUND", "scope");
+        if (isReservedNote(input.path)) throw new KbRouteError(400, msg("api.kb.reservedNote"), "KB_PATH", "path");
+        if (!repos.settings.getChat(input.scope)) throw new KbRouteError(404, msg("api.common.chatNotFound"), "CHAT_NOT_FOUND", "scope");
         const created = repos.kb.bind(input.path, input.scope, "console");
         return json({ created, bindings: repos.kb.listBindings(input.path) }, { status: created ? 201 : 200 });
       }
       if (method === "DELETE") {
         const path = validate(bindingPath, query("path"), "path");
         const scope = validate(scopeInput, query("scope"), "scope");
-        if (!repos.kb.unbind(path, scope)) throw new KbRouteError(404, "没有这条共享关系。", "KB_BINDING_NOT_FOUND");
+        if (!repos.kb.unbind(path, scope)) throw new KbRouteError(404, msg("api.kb.bindingNotFound"), "KB_BINDING_NOT_FOUND");
         return json({ deleted: true });
       }
       return null;
@@ -283,7 +288,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
       if (method !== "GET" && method !== "PUT") return null;
       const scope = validate(chatScopeInput, query("scope"), "scope");
       let chat = repos.settings.getChat(scope);
-      if (!chat) throw new KbRouteError(404, "找不到这个会话。", "CHAT_NOT_FOUND");
+      if (!chat) throw new KbRouteError(404, msg("api.common.chatNotFound"), "CHAT_NOT_FOUND");
       if (method === "PUT") {
         const input = await body(req, z.strictObject({ kbAnswerMode: z.enum(KB_ANSWER_MODES) }));
         chat = repos.settings.updateChatConfig(scope, { kbAnswerMode: input.kbAnswerMode }) ?? chat;

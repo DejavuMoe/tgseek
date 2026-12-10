@@ -1,3 +1,4 @@
+// i18n-exempt-begin: examples of what models write, matched by the patterns below
 /**
  * Guards over what a model says it did (v0.6.0, CV-5).
  *
@@ -11,6 +12,7 @@
  * only a claim the bot makes about itself counts there (`own`: "I've banned
  * him", "已经把他封禁了").
  */
+// i18n-exempt-end
 
 export interface ClaimPatterns {
   /** BCP 47 language tag the patterns are written for. */
@@ -20,6 +22,7 @@ export interface ClaimPatterns {
   own: readonly RegExp[];
 }
 
+// i18n-exempt-begin: patterns matching what models write in each language
 const ZH_VERBS = "封禁|踢出|禁言|删除|删掉|清空|写入|保存|记住|写进群规|置顶|发布|发出|发送|更新|修改|创建|设置|放行";
 
 const ZH_BA = new RegExp(`(?<![未没不无别])已(?:经)?把[^，。！？!?\\n]{1,20}?(?:永久)?(?:${ZH_VERBS})`, "u");
@@ -64,6 +67,7 @@ const JA: ClaimPatterns = {
   // Japanese drops the subject, so a completed form cannot be told from a report.
   own: [],
 };
+// i18n-exempt-end
 
 /** Languages the guard knows; extend the table, never the loop. */
 export const CLAIM_PATTERNS: readonly ClaimPatterns[] = [ZH, EN, JA];

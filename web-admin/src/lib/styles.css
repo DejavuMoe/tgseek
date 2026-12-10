@@ -1060,6 +1060,8 @@ details.manual, .disclosure { border-radius: var(--r-lg); box-shadow: inset 0 0 
 .setup-title { font-weight: 600; }
 .setup-step:not(.current):not(.done) .setup-title { color: var(--fg-2); }
 .setup-desc { color: var(--fg-3); font-size: 13px; overflow-wrap: anywhere; }
+/* The step's badge or button keeps its size; the description wraps instead. */
+.setup-step > .badge, .setup-step > .btn { flex-shrink: 0; }
 .setup-done { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; padding: 10px 14px; border-radius: var(--r-lg); background: var(--ok-soft); font-size: 13.5px; }
 .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .tile { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding: 14px 16px; border-radius: var(--r-lg); background: var(--bg); box-shadow: 0 0 0 1px var(--border); color: inherit; text-decoration: none; transition: box-shadow 0.15s, transform 0.15s var(--ease); }
@@ -1161,15 +1163,17 @@ a.tile:hover { box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-card); }
   .list-item { flex-wrap: wrap; padding: 14px 16px; }
   .list-item > .row-actions { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-start; width: 100%; }
   .recovery-codes { grid-template-columns: minmax(0, 1fr); }
-  /* Toasts appear at the top on phones, clear of full-screen sheet footers. */
-  .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  /*
+   * Toasts appear at the top on phones, clear of full-screen sheet footers. Only `top` is set: with a bottom too,
+   * the grid stretched a single toast over the whole screen and it caught every tap until it closed.
+   */
+  .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; right: 12px; width: calc(100vw - 24px); }
   .store-grid, .tile-grid { grid-template-columns: minmax(0, 1fr); }
   .store-toolbar .search { min-width: 0; flex: 1 1 100%; }
   .workspace-header, .workspace-body { padding-left: 16px; padding-right: 16px; }
   .workspace .tabs { padding: 0 16px; }
   .scope-select { min-width: 0; max-width: 100%; }
   .totp-qr { align-self: center; }
-  .toasts { right: 12px; bottom: 12px; width: calc(100vw - 24px); }
 
   /* Drawers become full-screen sheets; dialogs keep a margin. */
   .drawer, .drawer.wide { top: 0; right: 0; bottom: 0; width: 100%; max-width: 100vw; border-radius: 0; }

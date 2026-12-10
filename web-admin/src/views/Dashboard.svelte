@@ -10,18 +10,21 @@
   import Section from "../components/Section.svelte";
   import Segmented from "../components/Segmented.svelte";
   import Stats, { type StatItem } from "../components/Stats.svelte";
-  import { api, errorText } from "../lib/api";
+  import { api, ApiError, errorText } from "../lib/api";
   import { compact, dayLabel, datetime, datetimeFull, duration, list, ms, percent, relative, splitModelKey } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
-  import type { ChannelInstance, DriverInfo, Job, Overview, OwnerIdentity, Provider, Slot, TrendPoint } from "../lib/types";
-  import { navigate } from "../lib/ui.svelte";
+  import type {
+    ChannelInstance, ChatAccess, DriverInfo, HealthHint, Job, OnboardingView, Overview, OwnerIdentity, Provider, Slot, TestMessageResult, TrendPoint,
+  } from "../lib/types";
+  import { navigate, toast } from "../lib/ui.svelte";
+  import GroupAccessDrawer from "./agent/GroupAccessDrawer.svelte";
   import LearningWeekCard from "./agent/LearningWeekCard.svelte";
-  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, usagePurposeLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, searchProblemLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
   type Metric = "tokens" | "calls";
-  /** The four requests behind the page; each card reports its own failure. */
-  type Part = "overview" | "providers" | "channels" | "jobs";
+  /** The five requests behind the page; each card reports its own failure. */
+  type Part = "overview" | "providers" | "channels" | "jobs" | "onboarding";
 
   const POLL_MS = 30_000;
 
@@ -32,10 +35,12 @@
   let drivers = $state<DriverInfo[]>([]);
   let owners = $state<OwnerIdentity[]>([]);
   let jobs = $state<Job[]>([]);
+  /** Group access, health hints and the test message (v0.6.3). */
+  let onboarding = $state<OnboardingView | null>(null);
   /** Errors of the last refresh, per request. */
   let errors = $state<Partial<Record<Part, string>>>({});
   /** Parts that answered at least once: until then a failure shows instead of empty data. */
-  let have = $state<Record<Part, boolean>>({ overview: false, providers: false, channels: false, jobs: false });
+  let have = $state<Record<Part, boolean>>({ overview: false, providers: false, channels: false, jobs: false, onboarding: false });
   let range = $state<Range>("7d");
   let metric = $state<Metric>("tokens");
   let now = $state(Date.now());
@@ -45,26 +50,35 @@
   let showChecklist = $state(false);
   /** When the last refresh started; returning to the tab refreshes only when the data is older than one poll. */
   let lastAttempt = 0;
+  /** The drawer of step 4 (who may talk to the bot in each group). */
+  let accessOpen = $state(false);
+  let sending = $state(false);
+  /** What the last test message did; shown under step 5 until the page is left. */
+  let testResult = $state<TestMessageResult | null>(null);
+  let testError = $state("");
 
   async function load() {
     if (refreshing) return;
     refreshing = true;
     lastAttempt = Date.now();
     try {
-      const [o, p, c, j] = await Promise.allSettled([
+      const [o, p, c, j, b] = await Promise.allSettled([
         api<Overview>("overview"),
         api<{ providers: Provider[]; slots: Slot[] }>("providers"),
         api<{ channels: ChannelInstance[]; drivers: DriverInfo[]; owners: OwnerIdentity[] }>("channels"),
         api<{ jobs: Job[] }>("jobs"),
+        api<OnboardingView>("onboarding"),
       ]);
       const failed: Partial<Record<Part, string>> = {};
       if (o.status === "fulfilled") { overview = o.value; loadedAt = Date.now(); } else failed.overview = errorText(o.reason);
       if (p.status === "fulfilled") { providers = p.value.providers; slots = p.value.slots; } else failed.providers = errorText(p.reason);
       if (c.status === "fulfilled") { channels = c.value.channels; drivers = c.value.drivers; owners = c.value.owners; } else failed.channels = errorText(c.reason);
       if (j.status === "fulfilled") jobs = j.value.jobs; else failed.jobs = errorText(j.reason);
+      if (b.status === "fulfilled") onboarding = b.value; else failed.onboarding = errorText(b.reason);
       have = {
         overview: have.overview || o.status === "fulfilled", providers: have.providers || p.status === "fulfilled",
         channels: have.channels || c.status === "fulfilled", jobs: have.jobs || j.status === "fulfilled",
+        onboarding: have.onboarding || b.status === "fulfilled",
       };
       errors = failed;
       now = Date.now();
@@ -98,6 +112,9 @@
   const chatReady = $derived(chatSlot !== null && providers.some((p) => p.id === chatSlot.providerId && p.enabled));
   const hasChannel = $derived(channels.length > 0);
   const hasOwner = $derived(owners.length > 0);
+  const groups = $derived(onboarding?.access ?? []);
+  /** Groups nobody has chosen for yet (a group open to a role, or kept closed on purpose, counts as chosen). */
+  const pendingGroups = $derived(groups.filter((group) => !group.decided).length);
   /** The checklist needs the provider and channel lists; without them every step would look undone. */
   const setupKnown = $derived(have.providers && have.channels);
   const steps = $derived([
@@ -108,10 +125,79 @@
       go: () => (drivers.length ? navigate("channels") : navigate("extensions", "marketplace")),
     },
     { n: 3, done: hasOwner, title: t("dash.s3.title"), desc: t("dash.s3.desc"), cta: t("dash.s3.cta"), go: () => navigate("channels", "owners") },
+    // Steps 4 and 5 need GET /api/onboarding; while it has never answered they are left out (a notice says why).
+    ...(onboarding
+      ? [
+          {
+            // With no group yet there is nothing to choose: the owners are asked in private chat when the bot joins one.
+            n: 4, done: hasOwner && pendingGroups === 0, title: t("dash.s4.title"),
+            desc: groups.length === 0 ? t("dash.s4.descNone") : pendingGroups > 0 ? t("dash.s4.descPending", { n: pendingGroups }) : t("dash.s4.desc"),
+            cta: t("dash.s4.cta"), go: () => (accessOpen = true),
+          },
+          {
+            n: 5, done: onboarding.testMessage.sentAt !== null, title: t("dash.s5.title"),
+            desc: onboarding.testMessage.sentAt !== null ? t("dash.s5.descSent", { when: relative(onboarding.testMessage.sentAt, now) }) : t("dash.s5.desc"),
+            cta: sending ? t("dash.s5.sending") : t("dash.s5.cta"), go: () => void sendTest(),
+          },
+        ]
+      : []),
   ]);
   const doneCount = $derived(steps.filter((step) => step.done).length);
   const current = $derived(steps.find((step) => !step.done)?.n ?? 0);
   const allDone = $derived(doneCount === steps.length);
+
+  /** A choice in the access drawer was saved: the step and the hints follow at once, the next refresh confirms. */
+  function accessChanged(scopeKey: string, access: ChatAccess) {
+    if (!onboarding) return;
+    onboarding.access = onboarding.access.map((group) => (group.scopeKey === scopeKey ? { ...group, access, decided: true } : group));
+  }
+
+  function closeAccess() {
+    accessOpen = false;
+    // The "only owners" hint depends on every group's choice: the service words it again.
+    void load();
+  }
+
+  async function sendTest() {
+    if (sending) return;
+    sending = true;
+    testError = "";
+    try {
+      const result = await api<TestMessageResult>("onboarding/test-message", "POST");
+      testResult = result;
+      if (onboarding) onboarding.testMessage.sentAt = result.sentAt;
+      if (result.sent > 0) toast(t("dash.s5.sent", { n: result.sent }));
+    } catch (err) {
+      testResult = null;
+      testError = err instanceof ApiError && err.data.code === "NO_OWNER" ? t("dash.s5.noOwner") : errorText(err);
+    } finally {
+      sending = false;
+    }
+  }
+
+  const instanceName = (id: string) => channels.find((channel) => channel.id === id)?.name || id;
+
+  /** One health hint as a sentence plus where to fix it. */
+  function hintView(hint: HealthHint): { text: string; cta: string; go: () => void } {
+    switch (hint.code) {
+      case "access_closed":
+        return { text: t("dash.hint.access_closed", { n: hint.groups }), cta: t("dash.hint.access_closedCta"), go: () => (accessOpen = true) };
+      case "digest_unset":
+        return { text: t("dash.hint.digest_unset"), cta: t("dash.hint.digest_unsetCta"), go: () => navigate("models") };
+      case "search_off":
+        return {
+          text: hint.problem ? t("dash.hint.search_broken", { problem: searchProblemLabel(hint.problem) }) : t("dash.hint.search_off"),
+          cta: t("dash.hint.search_offCta"), go: () => navigate("system", "search"),
+        };
+      case "channel_problem":
+        // The message is the plugin's own (English) text, shown as it is.
+        return {
+          text: t("dash.hint.channel_problem", { name: instanceName(hint.instanceId), message: hint.message }),
+          cta: t("dash.hint.channel_problemCta"), go: () => navigate("channels"),
+        };
+    }
+  }
+  const hints = $derived(onboarding?.hints ?? []);
 
   // ---- Usage ----
   const utcDate = (d: Date) => d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate());
@@ -281,11 +367,28 @@
             <div class="setup-text">
               <span class="setup-title">{step.title}</span>
               <span class="setup-desc">{step.desc}</span>
+              {#if step.n === 5}
+                {#if testError}<span class="setup-desc danger-fg" role="alert">{testError}</span>{/if}
+                {#if testResult}
+                  {#if testResult.sent > 0}<span class="setup-desc ok-fg" role="status">{t("dash.s5.sent", { n: testResult.sent })}</span>{/if}
+                  {#if testResult.failed.length}
+                    <span class="setup-desc danger-fg" role="alert">{t("dash.s5.failed", { n: testResult.failed.length })}</span>
+                    {#each testResult.failed as failure, index (index)}
+                      <span class="setup-desc"><span class="mono">{instanceName(failure.instanceId)}</span> · <span class="break-anywhere">{failure.error}</span></span>
+                    {/each}
+                  {/if}
+                {/if}
+              {/if}
             </div>
-            {#if step.done}
+            {#if step.n === 4 && step.done && groups.length > 0}
+              <!-- Done, but the choices stay reachable from here. -->
+              <button class="btn ghost sm" type="button" onclick={step.go}>{t("dash.s4.change")}</button>
+            {:else if step.done}
               <Badge tone="ok">{t("dash.setup.done")}</Badge>
             {:else}
-              <button class="btn {step.n === current ? 'primary' : ''} sm" type="button" onclick={step.go}>{step.cta}<Icon name="arrow-right" size={13} /></button>
+              <button class="btn {step.n === current ? 'primary' : ''} sm" type="button" disabled={step.n === 5 && sending} onclick={step.go}>
+                {#if step.n === 5 && sending}<span class="spin"><Icon name="loader" size={13} /></span>{/if}{step.cta}<Icon name="arrow-right" size={13} />
+              </button>
             {/if}
           </li>
         {/each}
@@ -297,6 +400,28 @@
       <span class="grow"><strong>{t("dash.setup.allDone")}</strong> <span class="fg-3">{t("dash.setup.allDoneHint")}</span></span>
       <button class="btn ghost sm" type="button" onclick={() => (showChecklist = true)}>{t("dash.setup.show")}</button>
     </div>
+  {/if}
+
+  {#if errors.onboarding}{@render retry(have.onboarding ? "warn" : "danger", t("common.loadFailedWith", { error: errors.onboarding }))}{/if}
+
+  <!-- Health hints: set-up gaps that make the bot look broken although nothing failed. -->
+  {#if hints.length > 0}
+    <section class="card hints-card" aria-label={t("dash.hints.title")}>
+      <div class="card-header">
+        <Icon name="alert" size={16} />
+        <h3 class="grow">{t("dash.hints.title")}</h3>
+        <Badge tone="warn">{hints.length}</Badge>
+      </div>
+      <div class="list">
+        {#each hints as hint, index (index)}
+          {@const view = hintView(hint)}
+          <div class="list-item">
+            <div class="list-body"><span class="list-text">{view.text}</span></div>
+            <div class="row-actions"><button class="btn sm" type="button" onclick={view.go}>{view.cta}<Icon name="arrow-right" size={13} /></button></div>
+          </div>
+        {/each}
+      </div>
+    </section>
   {/if}
 
   <!-- System health KPIs -->
@@ -470,3 +595,12 @@
     </Section>
   </div>
 {/if}
+
+{#if accessOpen && onboarding}
+  <GroupAccessDrawer groups={onboarding.access} onclose={closeAccess} onchange={accessChanged} />
+{/if}
+
+<style>
+  .hints-card { margin-bottom: 24px; }
+  .hints-card .card-header :global(svg) { color: var(--warn-fg); }
+</style>

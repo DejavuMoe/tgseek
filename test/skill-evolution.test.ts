@@ -6,6 +6,7 @@ import { openDatabase } from "../src/db/client";
 import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
 import { ActionTokenStore } from "../src/format/action-tokens";
+import { errorText } from "../src/i18n";
 import { scopeFromKey } from "../src/scope";
 import { DEFAULT_RUNTIME_SETTINGS, RuntimeSettings } from "../src/settings";
 import { SkillManager, type SkillLearningMode } from "../src/skills/manager";
@@ -23,6 +24,16 @@ scopes: [dm]
 
 1. ${step}
 `;
+
+/** The message of what `fn` throws, as a reader in zh-CN sees it (the default locale). */
+function zhError(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    return errorText(err, "zh-CN");
+  }
+  throw new Error("expected a throw");
+}
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -97,11 +108,12 @@ describe("revisions and rollback", () => {
     // A revision of another skill or an unknown id is refused.
     skills.create({ content: NOTES().replace("Release Notes", "Other") });
     const foreign = skills.listRevisions("other")[0]!;
-    expect(() => skills.rollback("release-notes", foreign.id)).toThrow("找不到这个修订版本");
-    expect(() => skills.rollback("release-notes", 9_999)).toThrow("找不到这个修订版本");
+    expect(() => skills.rollback("release-notes", foreign.id)).toThrow("Revision not found");
+    expect(zhError(() => skills.rollback("release-notes", foreign.id))).toContain("找不到这个修订版本");
+    expect(zhError(() => skills.rollback("release-notes", 9_999))).toContain("找不到这个修订版本");
     // Deleting a skill drops its history.
     skills.delete("release-notes");
-    expect(() => skills.listRevisions("release-notes")).toThrow("找不到这个技能");
+    expect(zhError(() => skills.listRevisions("release-notes"))).toContain("找不到这个技能");
   });
 
   test("a skill saved before v3 gets its old text as a baseline revision on the first update", () => {
@@ -132,10 +144,11 @@ describe("proposeOrApply and drafts", () => {
     const { skills } = setup();
     expect(() => skills.proposeOrApply({ content: "# no frontmatter", source: "agent", mode: "auto" })).toThrow("frontmatter");
     expect(() => skills.proposeOrApply({ content: NOTES() + "x".repeat(70_000), source: "agent", mode: "auto" })).toThrow("64 KiB");
-    expect(() => skills.proposeOrApply({ content: NOTES(), scopes: ["nowhere"], source: "agent", mode: "confirm" })).toThrow("作用域");
-    expect(() => skills.proposeOrApply({ skillId: "missing", content: NOTES(), source: "agent", mode: "auto", expect: "update" })).toThrow("找不到");
+    expect(zhError(() => skills.proposeOrApply({ content: NOTES(), scopes: ["nowhere"], source: "agent", mode: "confirm" }))).toContain("作用域");
+    expect(zhError(() => skills.proposeOrApply({ skillId: "missing", content: NOTES(), source: "agent", mode: "auto", expect: "update" }))).toContain("找不到");
     skills.proposeOrApply({ content: NOTES(), source: "agent", mode: "auto" });
-    expect(() => skills.proposeOrApply({ content: NOTES(), source: "agent", mode: "auto", expect: "create" })).toThrow("已存在");
+    expect(zhError(() => skills.proposeOrApply({ content: NOTES(), source: "agent", mode: "auto", expect: "create" }))).toContain("已存在");
+    expect(() => skills.proposeOrApply({ content: NOTES(), source: "agent", mode: "auto", expect: "create" })).toThrow("already exists");
     expect(skills.listDrafts()).toEqual([]);
   });
 
@@ -150,7 +163,7 @@ describe("proposeOrApply and drafts", () => {
     expect(approved.skill).toMatchObject({ id: "release-notes", enabled: true });
     expect(approved.draft.status).toBe("approved");
     expect(approved.draft.resolvedAt).toBeNumber();
-    expect(() => skills.approveDraft(proposal.draft.id)).toThrow("已经处理过");
+    expect(zhError(() => skills.approveDraft(proposal.draft.id))).toContain("已经处理过");
 
     const change = skills.proposeOrApply({ skillId: "release-notes", content: NOTES("Rejected step."), source: "agent", mode: "confirm" });
     if (change.applied) throw new Error("expected a draft");
@@ -159,7 +172,7 @@ describe("proposeOrApply and drafts", () => {
     expect(skills.get("release-notes")!.content).toBe(NOTES());
     expect(skills.listDrafts("pending")).toEqual([]);
     expect(skills.listDrafts().map((d) => d.status).sort()).toEqual(["approved", "rejected"]);
-    expect(() => skills.rejectDraft("00000000-0000-0000-0000-000000000000")).toThrow("找不到这个草稿");
+    expect(zhError(() => skills.rejectDraft("00000000-0000-0000-0000-000000000000"))).toContain("找不到这个草稿");
   });
 });
 
