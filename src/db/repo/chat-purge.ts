@@ -33,6 +33,17 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
     };
     // The cursors of its lanes point into the transcript that was just deleted.
     if (options.history) db.query("DELETE FROM episode_cursors WHERE scope_key = ?").run(scopeKey);
+    // What the turns' outcomes and traces describe is gone with the transcript.
+    if (options.history) {
+      db.query("DELETE FROM turn_replies WHERE scope_key = ?").run(scopeKey);
+      db.query("DELETE FROM turn_outcomes WHERE scope_key = ?").run(scopeKey);
+      db.query("DELETE FROM agent_traces WHERE scope_key = ?").run(scopeKey);
+    }
+    // Lessons are long-term memory of the conversation; their ledger entries leave with them.
+    if (options.memories) {
+      db.query("DELETE FROM lessons WHERE scope_key = ?").run(scopeKey);
+      db.query("DELETE FROM learning_events WHERE scope_key = ?").run(scopeKey);
+    }
     if (options.removeChat) {
       db.query("DELETE FROM pending_verifications WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM action_tokens WHERE scope_key = ?").run(scopeKey);

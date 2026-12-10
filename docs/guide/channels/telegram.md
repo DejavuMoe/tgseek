@@ -12,6 +12,7 @@ Plugin: `channel-telegram`. Install it from **Extensions → Marketplace** and s
    - Webhook: Telegram calls your server. You need a public HTTPS address that reaches the console port (see [Getting started](../getting-started.md)). Telegram only delivers webhooks to a few ports (443, 80, 88 and 8443); see the Bot API documentation.
 3. Check the group privacy mode. It is on by default for every bot. With it on, in a group the bot only sees commands meant for it, replies to its own messages and messages that mention it. That is enough for "mention the bot and get an answer". To let the bot see every message (needed for keyword wake-ups, random remarks and digests of a whole group), either make the bot an administrator of the group, or send `/setprivacy` to `@BotFather` and turn privacy off. After changing the privacy setting, remove the bot from the group and add it again. Telegram only applies the change to groups the bot joins afterwards.
 4. For moderation and join verification, make the bot an administrator with the rights it needs, such as restricting members and deleting messages.
+5. For reactions as feedback (👍 or 👎 on an answer, see [Learning](../learning.md)), the bot must be an administrator of the group: Telegram sends reactions in groups only to administrators. Private chats need nothing.
 
 ## Fields and secrets
 
@@ -49,3 +50,4 @@ If the bot is silent, see [Troubleshooting](../troubleshooting.md).
 - A bot cannot start a private chat with someone who has never written to it.
 - Files and media sent to the bot are read in memory with a 20 MiB cap.
 - With group privacy on, messages that do not mention the bot or reply to it are invisible to the bot, so it cannot summarize them.
+- Only emoji reactions by a person count as feedback. Custom and paid reactions, anonymous reactions made in the name of a group or channel, and reaction counts are ignored.

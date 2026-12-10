@@ -279,6 +279,20 @@ export class EpisodesRepo {
     return rows.map(toEpisode);
   }
 
+  /**
+   * The newest episodes one person's lanes wrote on one channel instance,
+   * across its conversations. For the skill lifecycle only (LE-4), which reads
+   * an owner's own work; a prompt never gets episodes through this.
+   */
+  recentOfCaller(instanceId: string, callerId: string, limit = 200): Episode[] {
+    return this.db
+      .query<Row, [string, string, number]>(
+        "SELECT * FROM episodes WHERE caller_id = ? AND scope_key LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?",
+      )
+      .all(callerId, `${instanceId.replace(/[\\%_]/g, "\\$&")}:%`, limit)
+      .map(toEpisode);
+  }
+
   markUsed(ids: readonly number[], now = Date.now()): void {
     if (ids.length === 0) return;
     this.db

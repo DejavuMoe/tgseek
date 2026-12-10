@@ -280,30 +280,38 @@ describe("prompt assembly", () => {
     expect(unrelated[2]!.content).toBe(`${memoryHeader}\n(nothing related to this message)`);
   });
 
-  test("layer 2 orders the curated sections after the owner rules: owner note, lessons, notes, then the speaker's profile", () => {
+  test("layer 2 orders the curated sections after the owner rules: owner note, notes, then the speaker's profile; lessons sit in layer 3", () => {
     const sections = {
       globalMemories: ["#9 [pinned] 不要用颜文字"],
       ownerNote: "Call me boss.",
-      lessons: "- Group PRs by repository.",
+      lessons: "## Lessons from earlier work\n- Group PRs by repository.",
       notes: "## What this chat is about\n- Hiking",
       profile: ["- Prefers short answers"],
     };
     const owner = { id: OWNER_ID, name: "主人", isOwner: true, isAdmin: true };
-    const l2 = messageTextOf(buildChatPrompt(base([], stored("50", OWNER_ID, "hi"), { ...sections, caller: owner }))[1]!.content);
+    const ownerPrompt = buildChatPrompt(base([], stored("50", OWNER_ID, "hi"), { ...sections, caller: owner }));
+    const l2 = messageTextOf(ownerPrompt[1]!.content);
     const order = [
-      "## Environment", "## Owner's global rules", "## The owner's note about themselves", "## Lessons from earlier work",
+      "## Environment", "## Owner's global rules", "## The owner's note about themselves",
       "## Notes on this conversation", "## About the speaker",
     ].map((heading) => l2.indexOf(heading));
     expect(order.every((at) => at >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(l2.endsWith("- Prefers short answers")).toBe(true);
     expect(l2).toContain("Call me boss.");
-    expect(l2).toContain("- Group PRs by repository.");
-    // The owner's own note and the reflection lessons never reach anyone else's turn; notes and the caller's profile do.
-    const member = messageTextOf(buildChatPrompt(base([], stored("50", "7", "hi"), sections))[1]!.content);
+    // Lessons are picked per message, so they sit in the volatile layer and leave the cacheable one alone.
+    expect(l2).not.toContain("Lessons from earlier work");
+    const l3 = messageTextOf(ownerPrompt[2]!.content);
+    expect(l3).toContain("## Lessons from earlier work\n- Group PRs by repository.");
+    expect(l3.indexOf("## Lessons from earlier work")).toBeGreaterThan(l3.indexOf("## Long-term memory of this conversation"));
+    // The owner's own note never reaches anyone else's turn; notes and the caller's profile do. Which lessons a
+    // turn carries was decided before the prompt is built (`LessonStore.forTurn`), so the section is shown as given.
+    const memberPrompt = buildChatPrompt(base([], stored("50", "7", "hi"), sections));
+    const member = messageTextOf(memberPrompt[1]!.content);
     expect(member).not.toContain("## The owner's note about themselves");
     expect(member).not.toContain("Call me boss.");
-    expect(member).not.toContain("## Lessons from earlier work");
+    expect(messageTextOf(memberPrompt[2]!.content)).toContain("- Group PRs by repository.");
+    expect(messageTextOf(buildChatPrompt(base([], stored("50", "7", "hi"), { ...sections, lessons: null }))[2]!.content)).not.toContain("Lessons from earlier work");
     expect(member).toContain("## Notes on this conversation");
     expect(member).toContain("## About the speaker");
     expect(member).toContain("What 小明 said about themselves");

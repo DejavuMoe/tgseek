@@ -22,7 +22,7 @@ import { type PlaybookRegistry, TemplateUnavailableError } from "../playbooks/ty
 import type { PlaybookRunner } from "../playbooks/runner";
 import { type Capability, scopeFromKey } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
-import type { ToolServices } from "../tools/types";
+import type { ToolContext, ToolServices } from "../tools/types";
 import { formatLocal, inQuietHours } from "../util/time";
 import type { FeedItem } from "../web/extract";
 import type { WebFetcher } from "../web/fetch";
@@ -58,6 +58,11 @@ export interface JobRunnerDeps {
   playbookRegistry?: Pick<PlaybookRegistry, "get">;
   /** Tool-calling round limit of `agent` jobs (the `chatMaxIterations` runtime setting), read on every run. */
   maxIterations?: () => number;
+  /**
+   * The lessons an autonomous run carries (LE-3), as a complete prompt section: those of the conversation, of the
+   * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
+   */
+  lessons?: (ctx: ToolContext, query: string) => string | null;
   now?: () => number;
 }
 
@@ -341,18 +346,17 @@ export class JobRunner {
     const now = this.now();
     const persona = personaFor(repos.settings, job.scopeKey);
     const creator = cfg ? repos.acl.getUser(cfg.platform, job.createdBy) : null;
-    const tools = this.deps.executor.runner(
-      {
-        caller: { id: job.createdBy, displayName: creator?.displayName ?? "任务创建者", caps, isOwner },
-        scope,
-        chatTitle: cfg?.title ?? "",
-        isOwnerDm: false,
-        services: this.deps.services,
-        log: this.deps.log.child({ jobId: job.id }),
-        job: { id: job.id, title: job.title },
-      },
-      new Set(job.allowedTools),
-    );
+    const ctx: ToolContext = {
+      caller: { id: job.createdBy, displayName: creator?.displayName ?? "任务创建者", caps, isOwner },
+      scope,
+      chatTitle: cfg?.title ?? "",
+      isOwnerDm: false,
+      services: this.deps.services,
+      log: this.deps.log.child({ jobId: job.id }),
+      job: { id: job.id, title: job.title },
+    };
+    const tools = this.deps.executor.runner(ctx, new Set(job.allowedTools));
+    const lessons = this.deps.lessons?.(ctx, `${job.title} ${job.instructionPrompt}`);
     const env = [
       "## Runtime environment",
       `- Now: ${formatLocal(now, timeZone, true)} (${timeZone})`,
@@ -363,7 +367,7 @@ export class JobRunner {
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },
       {
         role: "system",
-        content: [env, agentJobRules(job.title, targetText), SECURITY_RULES]
+        content: [env, agentJobRules(job.title, targetText), SECURITY_RULES, lessons]
           .filter(Boolean)
           .join("\n\n"),
       },

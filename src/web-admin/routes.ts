@@ -5,6 +5,7 @@ import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
+import type { Learning } from "../learning/wiring";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
@@ -52,6 +53,7 @@ import { McpManagerError, type McpManager } from "../mcp/manager";
 import type { Playground } from "../llm/playground";
 import { skillIdSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
+import { handleLearningApi } from "./learning-routes";
 import { handleMemoryApi } from "./memory-routes";
 import { handleAgentApi, type AgentApiDeps } from "./agent-routes";
 
@@ -66,7 +68,7 @@ export interface AdminSummary {
 }
 
 export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "goals" | "reflection" | "proxyTest"> {
-  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes">> & {
+  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes">> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];
       get?(scopeKey: string, threadId?: string | null): AdminSummary | null;
@@ -74,6 +76,8 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
       delete?(scopeKey: string, threadId?: string | null): boolean;
     };
   };
+  /** The learning ledger, the lessons and the daily learning budget (`/api/learning/*`). */
+  learning?: Pick<Learning, "ledger" | "lessons" | "budget">;
   /** Installs, upgrades, removes and switches plugins. */
   pluginEngine?: PluginEngine;
   /** Inbound HTTP webhooks registered by feature plugins (`/webhooks/plugin/<id>`). */
@@ -492,6 +496,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (agent) return agent;
   const memory = await handleMemoryApi(req, url, { repos, recordEpisodes: deps.recordEpisodes });
   if (memory) return memory;
+  const learned = await handleLearningApi(req, url, { repos, learning: deps.learning, settings: deps.runtimeSettings ? () => deps.runtimeSettings!.values : undefined });
+  if (learned) return learned;
   const [, , section, first, second, third, ...rest] = url.pathname.split("/");
   const llmSlots = section === "llm" && first === "slots";
   const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];

@@ -151,9 +151,20 @@ export interface RuntimeSettingsValues {
   sandboxCodeTimeoutSec: number;
   sandboxCodeMaxOutputBytes: number;
   sandboxCodeAllowNetwork: boolean;
-  /** How agent-written skill changes land: at once (`auto`) or as drafts the owner approves (`confirm`). */
+  /** How agent-written skill changes land: at once (`auto`), as drafts the owner approves (`confirm`), or never (`off`). */
   learningMode: LearningMode;
+  /** Compatibility flag: true whenever `factLearningMode` is not `off`. The console no longer sends it. */
   autoExtractEnabled: boolean;
+  /** Facts and profile entries picked up after a turn. */
+  factLearningMode: LearnMode;
+  /** Lessons about how to work (from corrections, failures and the reflection). */
+  lessonLearningMode: LearnMode;
+  /** Changes to the owner-preference layer of the persona. */
+  preferenceLearningMode: LearnMode;
+  /** Tokens one local day may spend on learning (0 = no limit). */
+  learningDailyTokens: number;
+  /** The weekly "what I learned" message to the owner. */
+  learningWeeklySummary: boolean;
   reflectionEnabled: boolean;
   /** Foreground and background tool-calling round caps. */
   chatMaxIterations: number;
@@ -179,7 +190,9 @@ export interface SessionEvent {
 }
 export interface SessionTurn { turnId: string; laneKey: string; callerId: string; startedAt: number; events: SessionEvent[] }
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
-export type LearningMode = "auto" | "confirm";
+export type LearningMode = "auto" | "confirm" | "off";
+/** One mode per kind of learned item: never, only after an owner approves, or at once (with an undo). */
+export type LearnMode = "off" | "confirm" | "auto";
 export type EpisodeMode = "summary" | "outline" | "off";
 
 /** In a `private` chat the chat id is the peer's user id. */
@@ -248,6 +261,77 @@ export interface Episode {
   turnCount: number; startedAt: number; endedAt: number; useCount: number; lastUsedAt?: number | null;
 }
 export interface EpisodeScope { scopeKey: string; episodes: number; lastAt: number }
+
+// ---- learning (v0.6.2) ------------------------------------------------------------
+
+export type LearningKind = "fact" | "profile" | "lesson" | "skill" | "preference";
+export type LearningAction = "add" | "update" | "supersede" | "merge" | "retire" | "create" | "disable" | "append";
+/** `pending` waits for an owner, `applied` is in effect, `rejected` was declined, `undone` was taken back. */
+export type LearningStatus = "pending" | "applied" | "rejected" | "undone";
+export type LearningSource = "turn" | "reflection" | "skill-lifecycle" | "tool" | "admin";
+/** Whose evidence it is: `autonomous` is a goal, background or scheduled run, `untrusted` text from a tool result or a page. */
+export type LearningOrigin = "owner" | "moderator" | "member" | "autonomous" | "untrusted";
+export interface LearningEvidence { turnId?: string; turns?: string[]; traces?: number[]; episodes?: number[]; reason?: string }
+/** One entry of the ledger (`GET /api/learning/events`). */
+export interface LearningEvent {
+  id: number; kind: LearningKind; action: LearningAction; status: LearningStatus;
+  /** `global`, a conversation or a profile scope (`<instanceId>:user:<userId>`). */
+  scopeKey: string;
+  targetId: string | null;
+  summary: string;
+  before: Record<string, unknown> | null; after: Record<string, unknown> | null;
+  evidence: LearningEvidence;
+  origin: LearningOrigin; originUserId: string | null;
+  /** The name the person is known by, when the bot has seen one. */
+  originName: string | null;
+  source: LearningSource;
+  /** `auto`, `admin`, `owner:<userId>` or `expired`. */
+  resolvedBy: string | null;
+  createdAt: number; resolvedAt: number | null;
+}
+export interface LearningEventsResponse { events: LearningEvent[]; pending: number; nextBefore: number | null }
+
+/** How far a lesson reaches: the subject is a user id (`member`), a tool name (`tool`) or a skill id (`skill`). */
+export type LessonKind = "global" | "chat" | "member" | "tool" | "skill";
+export type LessonSource = "turn" | "reflection" | "admin" | "file";
+export type LessonRetireReason = "low-confidence" | "merged" | "replaced" | "evicted" | "removed" | "undone" | "forgotten";
+export interface Lesson {
+  id: number; kind: LessonKind; scopeKey: string; subject: string;
+  /** For a `member` lesson: the member's name, when known. */
+  subjectName?: string | null;
+  text: string; origin: LearningOrigin; source: LessonSource;
+  evidence: { turns?: string[]; traces?: number[]; episodes?: number[] };
+  confidence: number; useCount: number; lastUsedAt: number | null;
+  createdAt: number; updatedAt: number;
+  retiredAt: number | null; retiredReason: LessonRetireReason | null; supersededBy: number | null;
+}
+export interface LessonScope { scopeKey: string; live: number; retired: number }
+export interface LessonsResponse { lessons: Lesson[]; scopes: LessonScope[]; caps: Record<LessonKind, number>; nextBefore: number | null }
+
+export interface LearningModes {
+  factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
+  reflectionEnabled: boolean; learningDailyTokens: number; learningWeeklySummary: boolean;
+}
+/** One rolling 7-day window of `GET /api/learning/overview`. */
+export interface LearningWeek {
+  since: number; until: number;
+  turns: number; failed: number; corrected: number; praised: number; retried: number; toolErrorTurns: number; hitLimit: number;
+  withLessons: number; withSkills: number;
+  lessonsAdded: number; lessonsRetired: number; facts: number;
+  skillsCreated: number; skillsUpdated: number; skillsRetired: number; preferences: number;
+  undone: number; rejected: number; tokens: number;
+}
+export interface LearningOverview {
+  modes: LearningModes | null;
+  /** Today's learning tokens; `limit` 0 = no limit. */
+  budget: { used: number; limit: number; exhausted: boolean };
+  pending: number;
+  /** Lessons added and retired in the last 7 days, and those in use now. */
+  lessons: { added: number; retired: number; live: number };
+  /** Eight rolling weeks, oldest first. */
+  weeks: LearningWeek[];
+}
+export interface LearningChatView { scopeKey: string; learningEnabled: boolean }
 
 // ---- knowledge base ---------------------------------------------------------------
 

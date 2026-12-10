@@ -15,6 +15,7 @@
   import { t } from "../lib/i18n.svelte";
   import type { ChannelInstance, DriverInfo, Job, Overview, OwnerIdentity, Provider, Slot, TrendPoint } from "../lib/types";
   import { navigate } from "../lib/ui.svelte";
+  import LearningWeekCard from "./agent/LearningWeekCard.svelte";
   import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
@@ -412,7 +413,10 @@
     </div>
   </Section>
 
-  <!-- 4. Recent jobs + fallback/cooldown health -->
+  <!-- 4. Learning this week (hidden when the service has no learning) -->
+  <LearningWeekCard refresh={loadedAt} />
+
+  <!-- 5. Recent jobs + fallback/cooldown health -->
   <div class="two-col">
     <Section title={t("dash.jobs.title")} description={t("dash.jobs.desc")}>
       {#snippet actions()}<a class="btn sm" href="#/automation">{t("dash.jobs.all")}<Icon name="arrow-right" size={13} /></a>{/snippet}

@@ -1,0 +1,255 @@
+import type { Db } from "../client";
+
+/** How a conversation turn ended. */
+export const TURN_STATUSES = ["ok", "failed", "timeout", "stopped"] as const;
+export type TurnStatus = (typeof TURN_STATUSES)[number];
+
+/**
+ * Whose evidence something is (E16). `owner` is a paired owner, `moderator`
+ * someone who may manage the conversation, `member` anyone else. `autonomous`
+ * marks a goal, background or scheduled run (it learns under its creator's
+ * authority only) and `untrusted` text that came from a tool result or a page.
+ */
+export const LEARNING_ORIGINS = ["owner", "moderator", "member", "autonomous", "untrusted"] as const;
+export type LearningOrigin = (typeof LEARNING_ORIGINS)[number];
+
+export function toOrigin(raw: string | null | undefined, fallback: LearningOrigin = "member"): LearningOrigin {
+  return (LEARNING_ORIGINS as readonly string[]).includes(raw ?? "") ? (raw as LearningOrigin) : fallback;
+}
+
+/** Where an explicit feedback signal came from. */
+export type FeedbackSource = "reaction" | "message";
+
+/** Outcomes older than this are pruned by daily housekeeping (the weekly figures look back a quarter at most). */
+export const OUTCOME_RETENTION_MS = 90 * 86_400_000;
+/** The reply → turn map follows the retention of the messages themselves. */
+export const REPLY_RETENTION_MS = 30 * 86_400_000;
+
+export interface TurnOutcome {
+  turnId: string;
+  scopeKey: string;
+  threadId: string;
+  laneKey: string;
+  callerId: string | null;
+  origin: LearningOrigin;
+  triggerMessageId: string | null;
+  status: TurnStatus;
+  toolCalls: number;
+  toolErrors: number;
+  hitLimit: boolean;
+  guardFired: boolean;
+  /** -1 corrected or disliked, 0 no explicit feedback, 1 praised or liked. */
+  feedback: -1 | 0 | 1;
+  feedbackSource: FeedbackSource | null;
+  /** The caller asked the same thing again right after this turn. */
+  retried: boolean;
+  /** Ids of the lessons the turn's prompt carried. */
+  lessons: number[];
+  /** Ids of the skills the turn read. */
+  skills: string[];
+  startedAt: number;
+  endedAt: number;
+}
+
+export type NewTurnOutcome = Omit<TurnOutcome, "feedback" | "feedbackSource" | "retried" | "threadId"> & { threadId?: string };
+
+interface Row {
+  turn_id: string;
+  scope_key: string;
+  thread_id: string;
+  lane_key: string;
+  caller_id: string | null;
+  origin: string;
+  trigger_message_id: string | null;
+  status: string;
+  tool_calls: number;
+  tool_errors: number;
+  hit_limit: number;
+  guard_fired: number;
+  feedback: number;
+  feedback_source: string | null;
+  retried: number;
+  lessons_json: string;
+  skills_json: string;
+  started_at: number;
+  ended_at: number;
+}
+
+function parseList<T>(raw: string, keep: (v: unknown) => v is T): T[] {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? value.filter(keep) : [];
+  } catch {
+    return [];
+  }
+}
+
+const isId = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+function toOutcome(row: Row): TurnOutcome {
+  return {
+    turnId: row.turn_id,
+    scopeKey: row.scope_key,
+    threadId: row.thread_id,
+    laneKey: row.lane_key,
+    callerId: row.caller_id,
+    origin: toOrigin(row.origin),
+    triggerMessageId: row.trigger_message_id,
+    status: (TURN_STATUSES as readonly string[]).includes(row.status) ? (row.status as TurnStatus) : "failed",
+    toolCalls: row.tool_calls,
+    toolErrors: row.tool_errors,
+    hitLimit: row.hit_limit === 1,
+    guardFired: row.guard_fired === 1,
+    feedback: row.feedback > 0 ? 1 : row.feedback < 0 ? -1 : 0,
+    feedbackSource: row.feedback_source === "reaction" || row.feedback_source === "message" ? row.feedback_source : null,
+    retried: row.retried === 1,
+    lessons: parseList(row.lessons_json, isId),
+    skills: parseList(row.skills_json, isText),
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+  };
+}
+
+/** Figures of a period for the dashboard (LE-9). Rates are derived by the caller. */
+export interface OutcomeStats {
+  turns: number;
+  failed: number;
+  corrected: number;
+  praised: number;
+  retried: number;
+  toolErrorTurns: number;
+  hitLimit: number;
+  withLessons: number;
+  withSkills: number;
+}
+
+/** `turn_outcomes` and `turn_replies`: how every turn ended and which message answered it. */
+export class OutcomesRepo {
+  constructor(private readonly db: Db) {}
+
+  /** Stores the outcome of a finished turn; a turn is recorded once. */
+  record(o: NewTurnOutcome): void {
+    this.db
+      .query(
+        `INSERT OR IGNORE INTO turn_outcomes
+           (turn_id, scope_key, thread_id, lane_key, caller_id, origin, trigger_message_id, status, tool_calls, tool_errors,
+            hit_limit, guard_fired, lessons_json, skills_json, started_at, ended_at)
+         VALUES ($turn_id, $scope_key, $thread_id, $lane_key, $caller_id, $origin, $trigger, $status, $tool_calls, $tool_errors,
+            $hit_limit, $guard_fired, $lessons, $skills, $started_at, $ended_at)`,
+      )
+      .run({
+        turn_id: o.turnId,
+        scope_key: o.scopeKey,
+        thread_id: o.threadId ?? "",
+        lane_key: o.laneKey,
+        caller_id: o.callerId,
+        origin: o.origin,
+        trigger: o.triggerMessageId,
+        status: o.status,
+        tool_calls: o.toolCalls,
+        tool_errors: o.toolErrors,
+        hit_limit: o.hitLimit ? 1 : 0,
+        guard_fired: o.guardFired ? 1 : 0,
+        lessons: JSON.stringify([...new Set(o.lessons)].slice(0, 50)),
+        skills: JSON.stringify([...new Set(o.skills)].slice(0, 50)),
+        started_at: o.startedAt,
+        ended_at: o.endedAt,
+      });
+  }
+
+  get(turnId: string): TurnOutcome | null {
+    const row = this.db.query<Row, [string]>("SELECT * FROM turn_outcomes WHERE turn_id = ?").get(turnId);
+    return row ? toOutcome(row) : null;
+  }
+
+  /** The newest turn of a lane that ended before `before` (the turn a follow-up message answers). */
+  previousInLane(laneKey: string, before: number, excludeTurnId?: string): TurnOutcome | null {
+    const row = this.db
+      .query<Row, { lane: string; before: number; exclude: string }>(
+        `SELECT * FROM turn_outcomes WHERE lane_key = $lane AND ended_at <= $before AND turn_id <> $exclude
+         ORDER BY ended_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get({ lane: laneKey, before, exclude: excludeTurnId ?? "" });
+    return row ? toOutcome(row) : null;
+  }
+
+  /**
+   * Sets the explicit feedback of a turn. Returns false when nothing changed
+   * (the same value again), so a repeated reaction is recorded once.
+   */
+  setFeedback(turnId: string, feedback: -1 | 0 | 1, source: FeedbackSource | null): boolean {
+    return this.db
+      .query("UPDATE turn_outcomes SET feedback = ?, feedback_source = ? WHERE turn_id = ? AND feedback <> ?")
+      .run(feedback, feedback === 0 ? null : source, turnId, feedback).changes > 0;
+  }
+
+  /** Marks a turn as asked again; false when it already was. */
+  markRetried(turnId: string): boolean {
+    return this.db.query("UPDATE turn_outcomes SET retried = 1 WHERE turn_id = ? AND retried = 0").run(turnId).changes > 0;
+  }
+
+  /** Remembers which messages the agent sent for a turn. */
+  linkReplies(scopeKey: string, turnId: string, messageIds: readonly string[], now = Date.now()): void {
+    const insert = this.db.query(
+      "INSERT OR REPLACE INTO turn_replies (scope_key, message_id, turn_id, created_at) VALUES (?, ?, ?, ?)",
+    );
+    for (const id of new Set(messageIds)) if (id) insert.run(scopeKey, id, turnId, now);
+  }
+
+  /** The turn a message of the agent belongs to, if it is still known. */
+  turnOfReply(scopeKey: string, messageId: string): TurnOutcome | null {
+    const row = this.db
+      .query<Row, [string, string]>(
+        `SELECT o.* FROM turn_replies r JOIN turn_outcomes o ON o.turn_id = r.turn_id
+         WHERE r.scope_key = ? AND r.message_id = ?`,
+      )
+      .get(scopeKey, messageId);
+    return row ? toOutcome(row) : null;
+  }
+
+  /** Newest outcomes of a conversation's turns inside an id range of the transcript are found through their turn ids. */
+  byTurns(turnIds: readonly string[]): TurnOutcome[] {
+    if (turnIds.length === 0) return [];
+    const ids = [...new Set(turnIds)].slice(0, 200);
+    return this.db
+      .query<Row, string[]>(`SELECT * FROM turn_outcomes WHERE turn_id IN (${ids.map(() => "?").join(",")})`)
+      .all(...ids)
+      .map(toOutcome);
+  }
+
+  /** Turns that ended in `[since, until)`, optionally in one conversation. */
+  stats(since: number, until: number, scopeKey?: string): OutcomeStats {
+    const scoped = scopeKey === undefined ? "" : "AND scope_key = $scope";
+    const row = this.db
+      .query<Record<keyof OutcomeStats, number | null>, Record<string, string | number>>(
+        `SELECT COUNT(*) AS turns,
+           SUM(status <> 'ok') AS failed,
+           SUM(feedback < 0) AS corrected,
+           SUM(feedback > 0) AS praised,
+           SUM(retried) AS retried,
+           SUM(tool_errors > 0) AS toolErrorTurns,
+           SUM(hit_limit) AS hitLimit,
+           SUM(lessons_json <> '[]') AS withLessons,
+           SUM(skills_json <> '[]') AS withSkills
+         FROM turn_outcomes WHERE ended_at >= $since AND ended_at < $until ${scoped}`,
+      )
+      .get({ since, until, ...(scopeKey === undefined ? {} : { scope: scopeKey }) });
+    const n = (v: number | null | undefined) => v ?? 0;
+    return {
+      turns: n(row?.turns), failed: n(row?.failed), corrected: n(row?.corrected), praised: n(row?.praised), retried: n(row?.retried),
+      toolErrorTurns: n(row?.toolErrorTurns), hitLimit: n(row?.hitLimit), withLessons: n(row?.withLessons), withSkills: n(row?.withSkills),
+    };
+  }
+
+  /** Drops old outcomes and reply links; returns how many outcomes went. */
+  prune(now = Date.now()): number {
+    this.db.query("DELETE FROM turn_replies WHERE created_at < ?").run(now - REPLY_RETENTION_MS);
+    return this.db.query("DELETE FROM turn_outcomes WHERE ended_at < ?").run(now - OUTCOME_RETENTION_MS).changes;
+  }
+
+  deleteScope(scopeKey: string): number {
+    this.db.query("DELETE FROM turn_replies WHERE scope_key = ?").run(scopeKey);
+    return this.db.query("DELETE FROM turn_outcomes WHERE scope_key = ?").run(scopeKey).changes;
+  }
+}

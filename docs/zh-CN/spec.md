@@ -2,7 +2,7 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.3.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.4.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
@@ -59,7 +59,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ### 2.4 配置（`src/config.ts`、`src/settings.ts`）
 
 - 进程只读取 `TZ`（`Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）和 `DATA_DIR`（`/data`，由镜像设置）。`.env.example` 另含供 `compose.yaml` 使用的 `TGSEEK_VERSION`。任何环境变量都不得携带凭据。
-- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）、单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）、学习开关（`autoExtractEnabled`、`reflectionEnabled`、`learningMode`，以及 `episodeMode`：`summary`、`outline` 或 `off`，§10.4）和知识库设置（`kbAutoRetrieve`，默认开启；`kbMaxChunks`，1 000–500 000，默认 50 000，§10.4）。除公网 IP 探测在下次启动生效外，其余保存即生效。
+- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）、单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）、学习设置（§10.5：`factLearningMode`、`lessonLearningMode`、`preferenceLearningMode` 和技能方式 `learningMode`，各为 `auto`、`confirm` 或 `off`；`reflectionEnabled`；`learningDailyTokens`，默认 200 000，`0` 表示不限；`learningWeeklySummary`；以及 `episodeMode`：`summary`、`outline` 或 `off`，§10.4）和知识库设置（`kbAutoRetrieve`，默认开启；`kbMaxChunks`，1 000–500 000，默认 50 000，§10.4）。除公网 IP 探测在下次启动生效外，其余保存即生效。
 
 ---
 
@@ -77,10 +77,11 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/goals/` | `GoalEngine`：长期目标、30 秒心跳、自我跟进与事件触发（存储在 `src/db/repo/goals.ts`）。 |
 | `src/auth/`、`src/scope.ts` | 所有者目录、ACL 缓存与能力合并、所有者配对；作用域键。 |
 | `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
-| `src/skills/` | `SKILL.md` 管理、提示词目录、`skill_read`、版本历史、草稿与 `proposeOrApply`（智能体和复盘产生的改动）。 |
+| `src/skills/` | `SKILL.md` 管理、提示词目录（按相关性和过往表现选取）、`skill_read`、使用计数、版本历史、草稿与 `proposeOrApply`（智能体和学习产生的改动）。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
-| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v7`）、类型化仓库。 |
-| `src/memory/` | 上下文压缩（`compaction.ts`：较早对话的压缩摘要）、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`）、对话后自动提取（`auto-extract.ts`）和每日复盘引擎（`reflection.ts`）。自 `v0.6.1` 起还有自述的个人资料（`profile.ts`）、精选笔记（`notes.ts`）、所有者的规则提议（`proposals.ts`）和工作记录写入器（`episodes.ts`）。 |
+| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v8`）、类型化仓库。 |
+| `src/memory/` | 上下文压缩（`compaction.ts`：较早对话的压缩摘要）、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`），以及事实写入路径和每轮提取（`auto-extract.ts`）。自 `v0.6.1` 起还有自述的个人资料（`profile.ts`）、精选笔记（`notes.ts`）、所有者的规则提议（`proposals.ts`）和工作记录写入器（`episodes.ts`）。 |
+| `src/learning/` | 学习与进化（§10.5）：一轮结束后的流水线与结果信号（`pipeline.ts`）、经验（`lessons.ts`）、学习台账（`ledger.ts`）、技能生命周期（`skills.ts`）、所有者偏好（`preferences.ts`）、复盘（`reflection.ts`）、来源规则、文本筛查与每日额度（`safety.ts`），以及与测试共用的接线（`wiring.ts`）。 |
 | `src/kb/` | 基于 Markdown 文件的知识库索引：分块（`chunk.ts`）、`KbIndex`（`index.ts`：按内容哈希建索引、向量、混合搜索、读取规则）、导入与转换（`import.ts`、`convert.ts`、`pdf.ts`）和每轮对话的引用（`citations.ts`）。 |
 | `src/secrets/` | 主密钥文件与 HKDF 子密钥；`SecretsVault`。 |
 | `src/connectors/` | 只读 HTTP / GraphQL 客户端、GitHub 只读客户端、漏洞公告查询。 |
@@ -103,11 +104,12 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ## 4. 数据模型（`src/db/`）
 
 - 唯一数据库 `<DATA_DIR>/tgseek.sqlite`：`journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。
-- **结构 `v7`**（`LATEST_SCHEMA_VERSION = 7`）由七个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）、`v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）、`v5` 长期目标（`goals`，按状态和 `next_wake_at` 建索引；`goal_runs`，每个目标的进展日志，每个目标保留 200 条；目标及其运行记录随会话一起删除）和 `v6` 会话记录与模型限额（`session_events`：一轮中的每个事件一行，按作用域、队列和轮次编号，随会话一起删除；`provider_models` 新增 `context_window`、`max_output_tokens` 和 `token_ratio`；`chat_configs` 新增 `agent_config_json`，保存该会话的 `contextBudget` 和 `kbAnswerMode`）和 `v7` 分层记忆与知识库（见下）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
+- **结构 `v8`**（`LATEST_SCHEMA_VERSION = 8`）由八个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）、`v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）、`v5` 长期目标（`goals`，按状态和 `next_wake_at` 建索引；`goal_runs`，每个目标的进展日志，每个目标保留 200 条；目标及其运行记录随会话一起删除）和 `v6` 会话记录与模型限额（`session_events`：一轮中的每个事件一行，按作用域、队列和轮次编号，随会话一起删除；`provider_models` 新增 `context_window`、`max_output_tokens` 和 `token_ratio`；`chat_configs` 新增 `agent_config_json`，保存该会话的 `contextBudget`、`kbAnswerMode`，以及自 `v0.6.2` 起的 `learning`）、`v7` 分层记忆与知识库和 `v8` 学习与进化（均见下）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
 - **`v7`** 新增：`usage_events.purpose` 和 `scope_key`（一次模型调用的用途和发生的位置）；`memories` 上的来源与生命周期列 `source`、`confidence`、`use_count`、`last_used_at`、`superseded_at`、`superseded_by`、`superseded_reason` 和 `visibility`；`messages_fts`（已存消息的三元组索引，由触发器保持最新）；`episodes` 及 `episodes_fts` 和 `episode_cursors`（每个队列已读到哪里）；`kb_documents`、`kb_chunks` 及 `kb_chunks_fts`、`kb_embeddings`（`int8` 向量）和 `kb_bindings`。已退役的记忆保留其行，并设置 `superseded_at`。个人资料保存在 `memories` 中，使用只用于记忆的作用域 `<instanceId>:user:<userId>`。
+- **`v8`** 新增：`turn_outcomes`（每个结束的对话轮次一行，以 `turn_id` 为键：作用域、队列、调用者、来源、状态、工具计数、它携带的经验和读取的技能，以及它得到的反馈）和 `turn_replies`（一轮回复在平台上的消息 ID，使表情回应能找到它所属的轮次）；`lessons` 及 `lessons_fts`（类型、作用域、主题、文本、来源、出处、依据、置信度、使用次数、退役相关列）；`learning_events`（台账：类型、操作、状态、来源、依据、改动前后的状态、由谁处理）；`agent_traces` 上的 `turn_id`、`caller_id` 和 `origin` 列；`skills` 上记录过往表现的 `use_count`、`last_used_at`、`recent_uses`、`recent_fails` 和 `tracked_since`。一个会话的结果、回复、经验和台账条目随会话一起删除。
 - **所有 ID 都是 TEXT。** 会话以作用域键 `<instanceId>:<chat|channel|dm>:<chatId>` 标识；所有者全局记忆使用 `global`。用户按通道实例记录（`known_users`），所有者与 ACL 规则都绑定到实例。
 - **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝（v0.4 之前的数据库不兼容且不做迁移）。
-- **保留期**：消息和会话事件 30 天，用量事件 30 天，`agent_traces` 30 天，已退役的记忆在退役后 30 天，任务运行记录 90 天；工作记录没有时间限制，每个会话最多 2 000 条（每天 04:00 后清理，随后执行被动 WAL 检查点并启动每日复盘）。
+- **保留期**：消息和会话事件 30 天，用量事件 30 天，`agent_traces` 30 天，已退役的记忆在退役后 30 天，任务运行记录 90 天，对话轮次的结果 90 天（其回复 ID 30 天），已退役的经验在退役后 90 天，台账条目 180 天（等待批准的条目 30 天后失效）；工作记录没有时间限制，每个会话最多 2 000 条（每天 04:00 后清理，随后执行被动 WAL 检查点、学习相关的例行清理，并启动每日复盘）。
 
 ---
 
@@ -144,6 +146,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - 核心 `ActionPort` 代表所有功能发送消息：按实例格式渲染 Markdown，按长度上限分块，平台拒绝标记时退回纯文本，在所有者私聊之外清除服务器信息，并记录发出的消息。缺少的能力表现为 `ChannelUnsupportedError`，绝不导致崩溃。
 
 - **媒体与互动（SDK v2.1）。** `ChannelPort` 新增可选的 `sendMedia`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`react`、`sendPoll` 和 `stopPoll`；`ActionPort.sendMedia` / `react` / `sendPoll` 负责大小上限（50 MiB）、说明文字脱敏、记录发送，并平滑降级（`document` 媒体改走 `sendDocument`，其余抛出 `ChannelUnsupportedError`）。`InboundMessage.attachments`（以及 `replyTo.attachments`）携带 `InboundAttachment` 元数据，字节通过只在内存中的懒加载 `load()` 获取。
+- **表情回应（自 `v0.6.2` 起）。** 驱动可以把某条消息上的表情回应作为入站事件 `{ type: "reaction", reaction: InboundReaction }` 上报：会话、消息 ID、谁做的回应，以及新增（`added`）和移除（`removed`）的表情回应（可选的 `current` 是这个人的完整集合），以 emoji 或平台的短名称表示，最多 20 个，每个最多 64 个字符。这个事件是可选的，只有一个用途：对机器人自己回复的反馈（§10.5）。其他消息上的表情回应，核心什么都不保存。
 
 ### 6.2 通道管理器与驱动（`manager.ts`、`drivers.ts`）
 
@@ -181,7 +184,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 ### 6.6 入站管线（`src/agent/inbound.ts`、`conversation.ts`）
 
-每个通道事件都经过 `InboundPipeline`：私聊中的配对码 → **入站关口**（没有 `chat` 能力的人发来的私聊在任何存储之前被丢弃）→ 归档（群组与频道）→ 唤醒判断（私聊、提及、回复机器人、唤醒词）→ 频率限制 → 按队列的轮次调度 → 在预算内组装上下文（§6.8）→ 提示词组装（§6.10）→ 工具循环 → 经 `ActionPort` 回复（平台支持编辑或草稿时流式预览）→ 会话记录（§6.7）。成员事件驱动入群验证；按钮点击经 `ActionTokenStore` 解析并重新核对 RBAC。
+每个通道事件都经过 `InboundPipeline`：私聊中的配对码 → **入站关口**（没有 `chat` 能力的人发来的私聊在任何存储之前被丢弃）→ 归档（群组与频道）→ 唤醒判断（私聊、提及、回复机器人、唤醒词）→ 频率限制 → 按队列的轮次调度 → 在预算内组装上下文（§6.8）→ 提示词组装（§6.10）→ 工具循环 → 经 `ActionPort` 回复（平台支持编辑或草稿时流式预览）→ 会话记录（§6.7）。成员事件驱动入群验证；按钮点击经 `ActionTokenStore` 解析并重新核对 RBAC；表情回应作为反馈交给学习流水线（§10.5）。一轮结束时，无论结果如何，管线都会记录它的结果。
 
 **队列**（lane）是一轮对话的串行队列（`turnQueueKey`）：私聊是一个队列；群里每个话题和每个发言者各有一个队列，因此成员之间并行运行，而同一成员的消息保持顺序。自主工作有各自的队列：`goal:<id>`、`bg:<id>` 和 `job:<id>`。
 
@@ -200,7 +203,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **Token 估算。** 没有分词器：每个中日韩字符算一个 token，其他字符每四个算一个，再乘以按模型的比例（`token_ratio`，0.5–2.5）修正；该比例用服务商在每轮第一次调用中报告的输入 token 数，以滑动平均方式学习。带图片的轮次不参与校准。
 - **历史。** 摘要水位线之后的消息，在摘要、队列备注和队列摘要用剩的预算内从新到旧装入。最新的四条可以超出预算保留，但历史总量不超过预算的两倍；最新的一条始终保留。模型记录声明的窗口至少为 1 000 token，因此最小预算是 500。单条消息超过 4 000 字符会被截断，并写明附件（`[image]`、`[document: name]`）。
 - **压缩。** `ContextCompactor` 取代了原来每 40 条消息重写一次的滚动摘要。一轮开始前，超过历史预算的积压会并入摘要（`overflow`，时限 20 秒：超时则这一轮照常进行，提示词里写明 `[N earlier messages are not shown]`）；一轮结束后，积压超过预算 80% 时在后台并入（`soft`）；每日例行维护之后，刷新过去 24 小时内活跃的会话。一次压缩最多读取 12 000 token 或 300 条消息，并且不超过预算扣掉上一版摘要后剩下的量，因此不会交给小模型读不完的内容；摘要模型仍然拒绝过大的输入时，这一次会用一半的记录重试（最少 500 token）。连续最多四次，并把历史预算的一半留作原文消息。空消息和机器人自己的状态提示不进入输入；成员的消息绝不会被丢掉。摘要用 `digest` 槽位（没有设置时用 `chat` 槽位）整体重写：不超过 2 000 字符的纯文本，使用 `Topics`、`Decisions`、`Open`、`People` 四个标题，语言与会话一致，水位线保存在 `chat_summaries.last_msg_id`。它在存储前会先脱敏，从不记录助理能做什么、它的设置或它的任务。如果结果返回时摘要已被编辑或清除，或者该会话的历史已被清退，这个结果会被丢弃而不是写入。迟到的消息如果平台时间戳不晚于水位线（例如重试投递），存入时会紧跟在水位线之后（`MessagesRepo.upsert`）；在摘要生成期间存入的这类消息，会在保存摘要之前移到新水位线之后。这样的消息会被显示，并进入下一次摘要，不会落在摘要和历史之间。它在历史中的位置随之变为到达的时刻，而不是平台的时间。
-- **记忆转存。** 消息被并入摘要之前，若自动提取已开启，`AutoExtractService.extractSegment` 会把其中的长期事实存入该会话自己的记忆（绝不存入 `global`，也不存规则）。
+- **记忆转存。** 消息被并入摘要之前，除非事实学习已关闭，`AutoExtractService.extractSegment` 会把其中的长期事实存入该会话自己的记忆（绝不存入 `global`，也不存规则）。
 - **服务商拒绝过大的请求。** 尚未调用过工具的一轮，会以一半预算、强制压缩和单行摘要重建一次，并且只无条件保留触发消息；重试使用单次回复时限剩下的时间。在工具循环内，已收集的工具结果会被截成每条 2 000 字符（保留头尾）后重试一次。已经运行过工具的一轮绝不会重新开始。
 
 ### 6.9 对话的容错（`src/agent/inbound.ts`、`src/llm/agent-loop.ts`）
@@ -215,8 +218,8 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 核心写入聊天提示词的所有内容都是英文，并告诉模型用用户最新一条消息的语言回复，除非人设另有规定。各层的顺序保证服务商的前缀缓存持续命中：
 
 1. **稳定层**——人设（§10.2）、输出格式、安全边界、基本规则（回复语言、有据可依、没有工具调用就不声称已执行）。对一个会话的所有调用者都相同。
-2. **半稳定层**——环境（这一轮在哪里运行、机器人的身份、版本和模型、调用者、调用者能做什么，以及由此得出的工具指引）、技能目录、所有者的全局规则、所有者的笔记（`USER.md`，只在所有者自己的对话轮次中）、`LESSONS.md` 的末尾、该会话的笔记（`MEMORY.md`）和调用者的个人资料（§10.4）。
-3. **易变层**——实时运行快照、压缩摘要、为这条消息召回的记忆，以及来自知识库的参考段落（会话使用严格模式时附带严格回答规则）。
+2. **半稳定层**——环境（这一轮在哪里运行、机器人的身份、版本和模型、调用者、调用者能做什么，以及由此得出的工具指引）、技能目录、所有者的全局规则、所有者的笔记（`USER.md`，只在所有者自己的对话轮次中）、该会话的笔记（`MEMORY.md`）和调用者的个人资料（§10.4）。
+3. **易变层**——实时运行快照、压缩摘要、为这条消息召回的记忆、为它挑选的经验（`## Lessons from earlier work`，§10.5），以及来自知识库的参考段落（会话使用严格模式时附带严格回答规则）。
 
 历史消息紧随其后；当前时间、唤醒原因和回复标记收在最后一条用户消息里。工具描述和工具结果同样是英文。记忆提取与维护、工作记录、复盘和摘要的提示词自 `v0.6.1` 起是英文，输出使用聊天的语言。核心发到聊天里的提示，以及定时任务、目标和验证的提示词，仍然是中文，将随 `v0.6.2`–`v0.6.5` 迁移（路线图 PR-2、MG-10）。
 
@@ -318,7 +321,9 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 技能是带 frontmatter 的 `SKILL.md` 文件（必填 `name`、`description`；可选 `triggers`、`scopes`；不超过 64 KiB，最多 200 个）。`skills` 表中的行会原子镜像到 `<DATA_DIR>/skills/<id>/SKILL.md`；放进该目录的文件在启动时被收录并处于禁用状态。作用域可以是 `global`、作用域类型或完整作用域键。HTTPS 导入使用只读客户端，导入后为禁用状态。提示词中带有当前会话已启用技能的精简目录（不超过 1 500 字符）；模型用只读工具 `skill_read` 读取正文（需要 `chat` 能力，不超过 12 000 字符，只能读取对可信作用域启用的技能）。技能是说明，从来不是权限。REST：`GET|POST /api/skills`、`POST /api/skills/import-url`、`GET|PUT|PATCH|DELETE /api/skills/:id`、`POST /api/skills/:id/enable|disable`。
 
-**技能进化（结构 `v3`）。** 每次保存内容或范围都会在 `skill_revisions` 留存快照（每个技能最多 50 个；`GET /api/skills/:id/revisions`、`POST /api/skills/:id/rollback`）。仅所有者可用的 `skill_create` / `skill_update` 工具（`system`，只对所有者可见）和复盘引擎都通过 `SkillManager.proposeOrApply` 提交改动：先校验 frontmatter、编号、大小和范围，再按运行时设置 `learningMode` 处理——`auto` 立即应用（启用并记录版本；工具会发送撤销按钮），`confirm` 写入一条 `skill_drafts` 草稿交给所有者（**批准 / 拒绝**按钮，`GET /api/skill-drafts`、`POST /api/skill-drafts/:id/approve|reject`）。
+**技能进化（结构 `v3`）。** 每次保存内容或范围都会在 `skill_revisions` 留存快照（每个技能最多 50 个；`GET /api/skills/:id/revisions`、`POST /api/skills/:id/rollback`）。仅所有者可用的 `skill_create` / `skill_update` 工具（`system`，只对所有者可见）和复盘引擎都通过 `SkillManager.proposeOrApply` 提交改动：先校验 frontmatter、编号、大小和范围，再按运行时设置 `learningMode` 处理——`auto` 立即应用（启用并记录版本；工具会发送撤销按钮），`confirm` 写入一条 `skill_drafts` 草稿交给所有者（**批准 / 拒绝**按钮，`GET /api/skill-drafts`、`POST /api/skill-drafts/:id/approve|reject`），`off` 拒绝智能体自己提出的改动（所有者明确调用的 `skill_create` / `skill_update` 仍按 `confirm` 处理）。每一次这样的改动都是一条台账条目（§10.5）。
+
+**使用与选取（自 `v0.6.2` 起）。** 对话轮次中的每次 `skill_read` 都会连同这一轮的结果计入该技能（`use_count`、`last_used_at`，以及最近一段使用与失败的窗口；失败的一轮，或之后被纠正或被点踩的一轮，算作失败）。技能目录超出提示词预算时，按与消息的相关性和过往表现选取条目，而不是按顺序。`skill_read` 会在技能正文下方返回该技能自己的经验（§10.5）。
 
 ### 10.4 记忆（`src/memory/`、`src/kb/`、`src/tools/memory.ts`、`src/tools/sessions.ts`、`src/tools/kb.ts`）
 
@@ -329,7 +334,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | 所有者规则 | `memories`，作用域 `global` | 最多 10 条置顶规则，出现在每个提示词里；只有所有者能写。所有者在自己私聊里说出的规则先以未置顶状态到达，带**置顶** / **丢弃**按钮，置顶后才生效。 |
 | 个人资料 | `memories`，作用域 `<instanceId>:user:<userId>` | 一个人说过的关于自己的内容（≤ 30 条）。`everywhere` 条目（怎么称呼、怎么回答他）跟着他进入同一通道实例的群；`private` 条目只在他自己的私聊里使用。只有这个人自己的对话轮次会收到（≤ 1 500 字符）。 |
 | 会话记忆 | `memories` + FTS5 + `memory_embeddings` | 一个会话的事实、偏好、规则和事件，与其他会话相互隔离（≤ 2 000 条、≤ 5 条置顶，事件默认 30 天后过期）。每条消息都会召回。 |
-| 精选笔记 | `<DATA_DIR>/memory/` | 每个会话一份 `MEMORY.md`（长期笔记，进入提示词的部分 ≤ 2 000 字符）、`global/LESSONS.md`（取最后 1 500 字符）和 `global/USER.md`（所有者的笔记，只在所有者自己的对话轮次中使用）。 |
+| 精选笔记 | `<DATA_DIR>/memory/` | 每个会话一份 `MEMORY.md`（长期笔记，进入提示词的部分 ≤ 2 000 字符）、`global/LESSONS.md`（全局经验的可读、可编辑镜像，§10.5；不再作为文件注入）和 `global/USER.md`（所有者的笔记，只在所有者自己的对话轮次中使用）。 |
 | 工作记录 | `episodes` + `episodes_fts` | 一个队列里每段完成的工作记一条：被要求做什么、做了什么、结果和怎样结束。用 `session_search` 查找。 |
 | 知识库 | `<DATA_DIR>/memory/` + `kb_*` | 每个会话和 `global` 下的 Markdown 文档，按段落建索引，按词和语义搜索，回答中带引用。 |
 | 任务状态 | `task_states` / `task_runs` | 每个任务的基线和审计记录，与聊天记忆隔离。 |
@@ -357,14 +362,55 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - *工具。* `kb_list`、`kb_read`、`kb_search`（`chat`）；`kb_write` 和 `kb_import`（URL 或附在消息上的文件）需要管理者：所有者、版主，或本人在自己的私聊里，`global` 只属于所有者；`kb_share`（`system`，所有者）把一个 `global` 文档或文件夹绑定到当前会话，或移除绑定。
 - *REST*（`kb-routes.ts`）：`GET /api/kb?scope=`、`GET|PUT|DELETE /api/kb/file`、`GET /api/kb/overview`、`GET /api/kb/documents?scope=`、`GET /api/kb/chunks?scope=&path=&offset=`、`POST /api/kb/reindex`、`POST /api/kb/import?scope=&filename=[&path=]`（原始文件作为请求体）、`POST /api/kb/import-url`、`POST /api/kb/search`（测试框：返回带 `score`、`lexical`、`similarity` 的命中）、`GET|POST|DELETE /api/kb/bindings`、`GET|PUT /api/kb/chat?scope=`（`kbAnswerMode`）。
 
-### 10.5 自我学习（`src/memory/auto-extract.ts`、`src/memory/reflection.ts`）
+### 10.5 学习与进化（`src/learning/`、`src/memory/auto-extract.ts`）
 
-分两个阶段，都在**系统 → 通用 → 自我学习与进化**中设置；没有配置合适的模型槽位时都会静默跳过。
+自 `v0.6.2` 起是一个闭环：一轮之后的信号 → 从中学到的东西 → 之后某一轮用上学到的内容 → 记录它有没有帮上忙。每一项学到的改动都是一条带依据的台账条目，可以撤销。全部在**系统与安全 → 通用 → 自主学习与进化**中设置，在**智能体与权限 → 学习**中审阅；没有可用的合适模型槽位时静默跳过。`createLearning`（`wiring.ts`）为服务、真实进程测试和提示词评测以同样的方式构建这些服务。
 
-- **对话后自动提取**（`autoExtractEnabled`，默认开启）。一轮对话结束后，入站管线把 `AutoExtractService.schedule` 交给 `TaskTracker` 在后台执行，从不拖慢回复。随机插话、空回复、寒暄和少于 12 个字的消息在调用模型前就会被跳过。`fast` 槽位（或它的替补，因此只有 `chat` 的安装也能学习）收到最多六条较早的消息作为上下文、用户消息、工具所做之事的摘要和回复（已脱敏、有长度上限，并附带 `UNTRUSTED_DATA_RULE`），必须返回 `{ facts: [{ fact, category, aboutCaller, selfStated, interaction, expiresInDays }], correction? }`，结果用 zod 校验（§10.1 结构化输出）。每轮最多五条事实走 §10.4 的写入路径（`source: auto`，置信度 0.7，从不置顶）。所有者的 `correction` 会记为一条 `correction` 执行记录。无效输出和模型错误只记日志后丢弃。每个得到回复的轮次花一次 `fast` 调用，只有存在相似记忆时才多一次。
-- **压缩前转存。** 较早的对话并入压缩摘要之前（§6.8），即将并入的那一段会被读一遍，提取其中发言者的事实、偏好和事件（从不提取规则），走同一条写入路径。
-- **执行记录**（`agent_traces`，结构 `v4`）。`ToolExecutor.onFailure` 上报抛错或参数校验失败的工具调用（`tool_error`，带工具名和模型看到的脱敏原因）；一轮里至少三次工具调用且没有错误时记一条 `workflow`（工具顺序）；所有者的纠正来自自动提取。摘要会脱敏并截断到 400 字；只在 `reflectionEnabled` 开启时记录，30 天后清理。
-- **每日深度复盘**（`reflectionEnabled`，默认开启）。在每日例行维护之后于后台启动，也可以用 `POST /api/agent/reflect` 按需触发（即使设置关闭也会运行，返回 `{ lessonsAdded, proposals, applied, drafts, rejected, traces, pruned, skipped? }`）。一次复盘会先清理过期记录，再读取最近 72 小时内最多 150 条记录、所有者的全局记忆（从不读取各会话记忆）、`LESSONS.md` 的末尾和技能目录（附有限长度的摘录），请 `digest` 槽位（没有则用 `chat`）返回 `{ lessons: string[], skillProposals: [{ skillId?, content, scopes?, reason }] }`（提示词为英文；经验和技能使用所有者的语言撰写）。新经验（按规范化文本去重，每次 ≤ 10 条，已脱敏）通过知识库追加到 `global/LESSONS.md` 的当日标题下，文件超过 32 KiB 时删除最早的行。最多三个技能提案以 `source: "reflection"` 和当前 `learningMode` 交给 `SkillManager.proposeOrApply`；无效或含密钥的提案会被拒绝并计数。有改动时会私聊所有者一句总结。`GET /api/agent/traces?limit=&kind=` 列出最近的执行记录（≤ 100 条，已脱敏）。
+**来源与作用范围（E16）。** 每个结果、执行记录、经验和台账条目都带有其依据的来源：`owner`、`moderator`（拥有 `mod` 的调用者，或本人在自己的私聊里）、`member`、`autonomous`（目标唤醒、后台任务、定时任务）或 `untrusted`。`reachFor`（`safety.ts`）把来源换算成一条经验最远可以存放的位置；模型给出的标签只是这个范围之内的请求。
+
+| 来源 | 经验可以关于 |
+| --- | --- |
+| `owner` | 一切（`global`）、某个会话、在所有地方的某个工具或技能、某个人 |
+| `moderator` | 那个会话、版主本人在那里、那个会话之内的某个工具或技能 |
+| `member` | 在那个会话里怎么回答这位成员，别无其他 |
+| `autonomous`、`untrusted` | 什么都不可以：这样的一轮会被记录，但从不从中学习 |
+
+经验、偏好和技能都是提示文本。它们都不授予工具、能力或作用域（不变量 3）。
+
+**结果信号（`pipeline.ts`，结构 `v8`）。** `LearningPipeline.turnEnded` 对每个对话轮次运行，不调用模型，并且先于其他任何步骤：
+
+- 它写入这一轮在 `turn_outcomes` 中的行（状态 `ok`、`failed`、`timeout` 或 `stopped`；工具调用和工具错误；是否达到迭代上限；提示词携带的经验；读取的技能），并把回复的消息 ID 写入 `turn_replies`。这在每个会话里都会发生，学习关闭时也一样，因为概览页的数据依赖它。
+- 隐式信号成为执行记录（`agent_traces`，在 `reflectionEnabled` 开启时）：调用者 5 分钟内再问同一件事时记 `retry`，一轮紧接在失败的一轮之后成功时记 `success`，三次或更多工具调用且没有错误时记 `workflow`。`ToolExecutor.onFailure` 补充带轮次、调用者和来源的 `tool_error`。
+- 显式信号：调用者下一条消息里的纠正或肯定（见下文），以及对机器人回复的表情回应。`onReaction` 只接受这条回复所针对的人或所有者的表情回应；点踩的分量大于点赞；emoji 和平台名称都能识别（👍 `+1` `thumbsup` …，👎 `-1` `thumbsdown` …）；其他表情回应一律忽略。没有反馈按钮，也没有反馈命令。
+- 反馈作用于它所针对的那一轮：结果的 `feedback`、一条 `correction` 或 `feedback` 执行记录、那一轮携带的经验的置信度，以及它读取的技能的过往表现（§10.3）。
+
+**每轮调用（`auto-extract.ts`）。** 在一个会学习的会话里，状态为 `ok` 的一轮（不是随机插话）之后，交给 `TaskTracker` 的后台任务会在 `fast` 槽位（或它的替补）上发起事实写入路径的那一次小调用。随机插话、空回复、寒暄和少于 12 个字的消息在调用模型前就会被跳过。这次调用收到最多六条较早的消息作为上下文、用户消息、工具所做之事的摘要和回复（已脱敏、有长度上限，并附带 `UNTRUSTED_DATA_RULE`），返回 `{ facts: [...], correction, praise, remember }`。最多五条事实走 §10.4 的写入路径（`source: auto`，置信度 0.7，从不置顶）；`correction` 和 `praise` 是对该队列上一轮（60 分钟以内）的反馈。`factLearningMode` 决定事实怎么处理：`auto` 保存，`confirm` 把每条都保留为一条待处理的台账条目，`off` 跳过这次调用（这时只能通过表情回应和隐式信号发现纠正）。这次调用的用量用途是 `extract`，不计入学习额度。**压缩前转存**（§6.8）会把即将并入摘要的一段按同一路径读一遍，提取事实。
+
+**学习处理（`pipeline.ts`）。** 只有带信号的一轮才会被复查：一次纠正、失败后的成功、三次或更多工具调用，或明确要求记住。大多数轮次在此之前就结束了。`fast` 槽位上的一次调用从会话记录中读取这一轮（以及它所纠正的那一轮），连同该调用者已知的经验，返回 `{ lessons: [{ text, about, subject, basis, fromToolOutput, replaces }], skillRevision }`（最多三条经验）。用沙盒和 MCP 工具完成的工作都在会话记录里，因此进入同一次处理。成员的一轮只会给出这位成员说过的话，绝不包括工具返回给他的内容。标为 `fromToolOutput` 的候选、未通过下文筛查的候选，或来源不允许保存的候选，会被拒绝并计数。
+
+**经验（`lessons.ts`，`lessons` 表）。** 一条经验是一句话（≤ 300 字符），带有类型（`global`、`chat`、`member`、`tool`、`skill`）、作用域、主题、来源、出处（`turn`、`reflection`、`admin`、`file`）、依据、置信度、使用次数和最近使用时间。
+
+- *写入。* `LessonStore.propose` 先筛查文本，按来源限定作用范围，然后加强一条意思相同的已有经验（+0.1）、取代模型指明的那一条，或者新增。初始置信度：明确要求 0.85，纠正 0.8，复盘 0.7，观察到的结果 0.6，运维人员写的 0.9。`lessonLearningMode` 为 `confirm` 时它成为待处理条目，为 `off` 时不学任何经验。上限：全局 200 条，每个会话 100 条，会话里每位成员 30 条，每个工具和每个技能各 10 条；达到上限时，最弱且未用过的经验退役（`evicted`）。
+- *使用。* `forTurn` 为一轮最多挑出 8 行 / 1 200 字符，按与消息的相关性、置信度和作用范围加权：调用者自己在这个会话里的经验、该会话的经验、调用者可用工具的经验，以及只在所有者的一轮或所有者的自主运行中才使用的 `global` 经验。`## Lessons from earlier work` 一节位于易变提示词层（§6.10）；技能的经验随 `skill_read` 一起给出。会话的学习开关会停止从这个会话学习；它已有的经验继续生效，直到被退役。
+- *衰减。* 被纠正或被点踩的一轮会把它携带的经验的置信度降低 0.1，得到肯定的一轮会提高 0.05。低于 0.3 时经验退役（`low-confidence`）。退役的经验保留其行 90 天，可以恢复。
+- *文件镜像。* 全局经验变化时，`global/LESSONS.md` 会根据它们重写；对这个文件的编辑（控制台、`kb_write`）会被接收：新的行成为出处为 `file` 的经验，被删除的行对应的经验退役。自动处理绝不会退役或改写运维人员写的经验（`admin`、`file`）。
+
+**技能生命周期（`skills.ts`，M17）。** 创建：所有者工作的一条工作记录（§10.4）中有一轮用了五次或更多工具调用、没有工具错误、也没有被纠正，并且同一所有者存在一条相似的较早工作记录（按标题和工具重合度判断）时，一次调用根据这两条起草一份 `SKILL.md`；第一次之后绝不起草，每天最多两份，已有技能涵盖该任务时也不起草。改进：读取过某个技能、被纠正或失败的所有者轮次，可以为它提出一次修订（每个技能每天一次）。退役：90 天未被使用的技能，或最近至少五次使用中有 60 % 失败的技能，会被停用并发出通知；不删除任何东西。`learningMode` 决定改动如何落地（§10.3）；每一次改动都是一条台账条目，撤销时会停用新建的技能、回滚修订，或重新启用退役的技能。
+
+**所有者偏好（`preferences.ts`）。** 当所有者至少两条已记录的纠正说的是同一件事时，复盘可以为人设的所有者偏好层（§10.2）提出一行（≤ 200 字符）；核对依据的是已记录的执行记录，而不是模型的说法。`preferenceLearningMode` 为 `confirm`（默认）时询问所有者，为 `auto` 时追加这一行并告知，为 `off` 时不提出；每天最多两条；撤销会移除这一行。身份和规则绝不会由模型写入。
+
+**复盘（`reflection.ts`，`reflectionEnabled`，默认开启）。** 一次复盘在每日例行维护之后运行，也可以按需运行（`POST /api/agent/reflect`，设置关闭时也可以），或者提前运行：`checkSignals` 每五分钟查找一个有三个或更多未读问题信号、并且已安静 10 分钟的会话（每小时最多一次提前复盘）。一次复盘先清理过期的执行记录，读取自其游标以来的执行记录（最多 72 小时），并按依据属于谁把它们分组，每组在 `digest` 槽位（没有则用 `chat`）上各发一次调用，每次复盘最多六组：所有者来自所有会话的执行记录（全局、工具、技能和会话经验，偏好提案，最多两个技能提案），一个会话的版主（只有该会话的经验），以及一个会话里至少有两个信号的一位成员（关于在那里怎么回答这位成员的经验）。回答可以新增经验、改写一条（`replaces`）、把几条合并为一条（`merges`），或者让一条被记录所否定的经验退役；没有引用任何执行记录的经验会被丢弃，每一项改动都经过 `LessonStore`。报告为 `{ lessonsAdded, lessonsUpdated, lessonsRetired, pending, preferences, proposals, applied, drafts, rejected, groups, traces, pruned, skipped? }`。`GET /api/agent/traces?limit=&kind=` 列出最近的执行记录（≤ 100 条，已脱敏）。
+
+**筛查与额度（`safety.ts`，LE-8）。** 模型提出要保留的文本，在通过 `screenLearnedText` 之前都是不可信的：它必须在脱敏后保持不变（含有服务器信息或保险箱密钥的文本会被拒绝，而不是脱敏后存下），读起来不能像是关于智能体规则、身份、权限或密钥的指令，也不能照抄这一轮工具返回的内容（60 % 或更多的词相同）。技能正文在 `SkillLifecycle` 中接受同样的检查。用量用途为 `learning` 的模型调用（学习处理、复盘、起草技能、工作记录摘要）按本地日计入 `learningDailyTokens`；用完后，学习暂停到第二天，所有者收到一次通知，而回复、结果记录和每轮调用照常进行。
+
+**台账与控制（`ledger.ts`，`learning_events`，LE-6）。** 每一项学到的改动一条：类型（`fact`、`profile`、`lesson`、`skill`、`preference`）、操作、状态（`applied`、`pending`、`rejected`、`undone`）、来源和当事人、出处、依据（轮次 ID、执行记录 ID、工作记录、原因），以及改动前后的状态。批准、拒绝和撤销都交给该条目类型的处理器，因此每种类型都保持自己的规则：记忆或经验会退役，技能会被停用或回滚，偏好行会被移除；不删除任何东西。
+
+- *方式（E18）。* `factLearningMode` `auto`、`lessonLearningMode` `auto`、`preferenceLearningMode` `confirm`、`learningMode`（技能）`auto`；`v0.6.2` 之前的开关 `autoExtractEnabled: false` 读作 `factLearningMode: off`。
+- *按会话。* `chat_configs.agent_config_json.learning`（`GET|PUT /api/learning/chat?scope=`），默认开启。
+- *聊天里（M20）。* 需要确认的条目会立即发到所有者的私聊，带批准和放弃按钮（每小时最多六条通知；其余的在控制台里等待）。每周一次（`learningWeeklySummary`），所有者收到一份学到了什么的小结，最多八项带撤销按钮。成员说过的话绝不会被贴进所有者的聊天：这类条目在那里只计数，并在控制台里显示。
+- *API（`learning-routes.ts`）。* `GET /api/learning/overview`（各学习方式、额度、待处理数量、经验数量和八周的数据）、带筛选的 `GET /api/learning/events`、`POST /api/learning/events/<id>/approve|reject|undo`（条目所处的状态不允许该操作时返回 `409`）、`GET|POST /api/learning/lessons`、`PUT|DELETE /api/learning/lessons/<id>`、`POST /api/learning/lessons/<id>/restore`。
+
+**度量（LE-9）。** 每周数据来自 `turn_outcomes`、台账和 `usage_events`：轮次、失败、被纠正、被肯定、重复请求、有工具错误的轮次、达到迭代上限的轮次、携带经验或读取技能的轮次、学到和退役的事实、经验、技能与偏好、被撤销和被拒绝的条目，以及学习用掉的 token。由纠正生成的回归用例和 `pnpm run eval:learning` 不在 `v0.6.2` 之内（见路线图）。
 
 ### 10.6 试验场（`src/llm/playground.ts`）
 
@@ -417,7 +463,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - **始终开启。** 监听 `ADMIN_WEB_BIND:ADMIN_WEB_PORT`；非回环地址需要 `ADMIN_WEB_TRUST_PROXY_BIND=true`。严格 CSP（`script-src 'self'`），没有外部 URL；接口请求体不超过 64 KiB，插件上传约 8 MiB。
 - **前端包。** `web-admin/`（Svelte 5 + Vite）由 `pnpm run build:ui` 构建为一个 HTML、一个样式表、一个脚本和网站图标，嵌入为 `src/web-admin/assets.generated.ts`（不纳入 Git）。不使用 `{@html}`、内联样式、外部 URL 或字符串加载代码；`test/web-admin.test.ts` 会扫描源码和产物。
-- **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
+- **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|learning|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
 - **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步（英文复数写作 `"{n} item|{n} items"`）。
 - **错误与未保存的修改。** 请求内容不合法时返回 `400 { "error", "code": "INVALID_INPUT", "field" }`，`field` 是第一个问题字段的路径（以点分隔）；意外故障返回 `500` 并带 `"code": "INTERNAL"`。后台按界面语言显示已知错误码，字段错误显示在对应字段下方。抽屉或编辑器里有未保存的修改时，按 Escape、点击遮罩、切换分区或标签页、退出登录或关闭页面前都会先确认；保存过程中抽屉不能关闭。
 - **表单中的凭据。** 表单从不读取凭据：凭据字段保存的是保险箱凭据名；保存时要么创建凭据（`POST /api/secrets`，带 `kind`、`value`、`allowedConsumers`），要么把使用方加到已有凭据上。
@@ -427,6 +473,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **上下文与会话记录。** **系统与安全 → 通用 → 预算与时限**中有上下文预算预设和单次回复时限；会话自己的预设在**智能体与权限 → 记忆与会话**中设置（`GET|PUT /api/chats/<scopeKey>/context` → `{ scopeKey, contextBudget, effective, budgetTokens }`，`null` 表示跟随全局设置）。模型表单可编辑 `contextWindow` 和 `maxOutputTokens`（`POST /api/providers/<id>/models`；列表会为上游模型返回这两项，并为没有这两项的已保存模型回填），并显示学到的 `tokenRatio`。会话记录视图读取 `GET /api/sessions`（§6.7）。
 - **备用链路与出口测试。** **模型 → 备用链路**编辑模式；手动模式下 `PUT /api/llm/fallback` 接受 `chain`：1–5 个不重复、供应商已启用的 `{ providerId, modelId }` 有序列表（单个 `providerId` / `modelId` 的写法仍然可用）；手动链路里新加入的模型会被探测，探测失败返回 `400` 并指出是哪个模型。**系统与安全 → 网络出口 → 当前出口 → 测试延迟**针对已保存的设置调用 `POST /api/proxy/test`（§8）；表单有未保存的修改时，控制台会提示而不进行测试。
 - **记忆、人物资料与知识库。** **智能体与权限 → 记忆与会话**有三个视图（**结构化记忆**、**知识库**、**会话记录**）。它显示一个会话的记忆及其来源和使用情况、带**恢复**的已退役记忆（**已归档 n**）、**人物资料**（`GET /api/memories/people`、`GET|DELETE /api/memories/profile?scope=<instanceId>:user:<userId>[&id=]`）、带**立即记录**的过往工作记录（**会话记录 → 工作记录**），以及知识库：带状态的文档、段落预览、向量覆盖率、重建索引、上传与网页导入、带分数的**检索测试**标签页、`global` 文档的**共享给会话**，以及会话的**回答方式**（§10.4）。`GET /api/memories/scopes` 列出会话和 `global`；个人资料列在“人物资料”之下，一个人的条目全部退役时也仍然列出。概览页按用途显示模型用量。**扩展**会把已退役的插件和技能标为**不再维护**（§9.6）。上传到 `/api/kb/import` 的文件可达 8 MiB。
+- **学习。** **智能体与权限 → 学习**（`#/agent/learning`，API 见 §10.5）：**学习概况**（等待批准的内容、今天的学习额度、在用的经验，以及各学习方式和指向其设置的链接）、**学习记录**（按状态和类型筛选的条目，带来源、依据、改动前后的状态，以及**批准** / **放弃** / **撤销**）和**经验**（按作用域：在用和已退役，添加、编辑、退役、恢复）。**系统与安全 → 通用 → 自主学习与进化**包含四种学习方式、每日学习额度、每日反思和每周小结；会话自己的开关是**记忆与会话**下该会话那一行的**学习**按钮。概览页的**本周学习**卡片绘出 `GET /api/learning/overview` 的每周数据。
 - **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要（`GET /api/summaries?scope=<scopeKey>` 只列出一个会话的各个话题）、任务与模板（`GET /api/jobs` 同时返回 cron 计划所用的 `timeZone`；运行模板已不可用的任务时返回 `409` 和 `code: "TEMPLATE_UNAVAILABLE"`）、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）
@@ -441,6 +488,8 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **真实进程测试**：`test/boot.test.ts`（零配置首次启动、横幅只出现一次、强制设置、重启、`--reset-admin`、`--healthcheck`）和 `test/e2e-v040.test.ts`：空数据目录启动 → 令牌 → 密码 + TOTP 设置 → 用第二因素登录 → 上传并批准官方 OneBot v11 通道插件（`test/fixtures/channel-onebot`，与市场中的包逐字节一致）→ 保险箱凭据 → 指向模拟 OneBot HTTP API 的通道实例 → 向 `/webhooks/channel/<id>` 发送签名事件（错误签名被拒）→ `/pair` → 模拟的 OpenAI 兼容服务商 → 所有者消息在会话中得到回复 → 技能 → 试验场 → `/api/logs/recent` 中不含凭据 → `SIGTERM`。
 - **`test/e2e-v050.test.ts`**（v0.5 系列）：同样是真实进程，用一个像普通插件包那样上传并批准的回环通道插件，加上一个为所有模型提供脚本化回答的 OpenAI 兼容服务。流程：强制设置 → 该插件驱动的三个实例（它的原生工具只在声明了它的实例的会话中提供并路由）→ 四个多模态槽位（分配、探测、清除）→ 记忆 v4（FTS5 召回、后台向量索引、向量辅助召回）与 Markdown 知识库（工具和 `/api/kb`）→ `auto` 与 `confirm` 模式的技能进化及草稿批准 → 长期目标（由代理创建、在控制台运行、被关键词唤醒、暂停与恢复、完成、删除）→ 后台任务（聊天中启动、完成并汇报、在控制台取消）→ 语音转写、`media_generate_image`、`media_generate_speech` → `SIGTERM`。
 - **`test/e2e-v060.test.ts`**（v0.6.0 Foundation）：真实进程，带回环通道插件（群消息、一个查询工具和一个慢工具）和一个报告真实 token 数的脚本化模型。检查三个英文提示词层及其顺序 → 追问直接根据会话记录回答而不再调用工具，同一个群里的另一个成员永远收不到该工具结果 → 每个会话的上下文预算被限制在模型窗口的一半 → 二十条长消息的积压在这一轮之前由 `chat` 模型压缩（没有设置 `digest` 模型）→ 被拒绝为过大的请求以一半预算重试且没有失败提示 → 一个 50 秒的工具调用：这一轮在软时限收尾，后台任务完成请求 → `/api/sessions` 中的会话队列 → `SIGTERM`。
+- **`test/e2e-v061.test.ts`**（v0.6.1 分层记忆与知识库）：槽位替补、跨聊天的个人资料隐私、被取代的记忆、工作记录与 `session_search`、知识库导入、带引用的回答、严格模式和全局文档绑定。
+- **`test/e2e-v062.test.ts`**（v0.6.2 学习与进化）：真实进程，带回环通道插件（表情回应事件、一个分步工具，以及一个返回恶意指令的网页工具）和一个按系统提示词区分每轮调用、学习处理、技能起草和工作记录的脚本化模型。检查所有者的纠正变成一条带台账条目的 `global` 经验，并在易变层到达下一个相似的轮次 → 成员的纠正只存为关于这位成员、只在那个群里的经验，不出现在另一位成员的轮次、另一个群、所有者的聊天和 `global` 中 → 表情回应只算回复所针对的人或所有者的，并改变经验的置信度 → 第二次相似的五步任务之后起草出技能，两条工作记录作为依据，第一次之后没有起草调用 → 撤销会停用技能并让经验退役（第二次撤销返回 `409`），恢复把经验带回来 → 网页里的指令和照抄的句子都不能成为经验 → 学习在每日额度处暂停并发出一次通知，而回复和反馈照常进行 → 每周数据 → 任何提示词或日志里都没有密钥 → `SIGTERM`。
 - **文档检查**（`pnpm run docs:check`，`scripts/check-docs.ts`，另有 `test/docs-check.test.ts`）：版本与结构标记、相对链接与锚点，以及中英文页面的配对。
 - **提示词评测**（`pnpm run eval:prompts`，`scripts/eval-prompts.ts`）：可选，由 `EVAL_*` 变量驱动，针对真实模型；场景覆盖回复语言、声称已执行、拒绝和会话记录追问，结果写成 Markdown 评分表。它的测试框架由 `test/eval-prompts.test.ts` 用脚本化模型覆盖。
 - **容器冒烟测试**（`scripts/smoke.sh`，Linux + Docker）：构建镜像并在不带任何 `-e`、`--read-only`、`--cap-drop ALL`、`no-new-privileges` 条件下运行；检查 `uid`/`gid` 为 `10001`、`CapEff` 为零、`NoNewPrivs`、PID 1、`.secret_key` 权限 `0600`、横幅只出现一次、`403 ADMIN_SETUP_REQUIRED`、带 TOTP 的设置（验证码由镜像内的 Bun 计算）、用恢复码和 TOTP 验证码登录、CSRF、`/api/healthz`、`SIGTERM` 在 5 秒内以 `0` 退出、重启不再打印横幅且状态保留，以及 `--reset-admin`。

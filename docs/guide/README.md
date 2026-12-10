@@ -22,6 +22,7 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 
 - [Memory](memory.md): what the bot remembers about a conversation and about each person, who can see it, records of earlier work, and what it costs.
 - [Knowledge base](knowledge-base.md): importing documents, cited answers, strict mode for FAQ groups, sharing global documents.
+- [Learning](learning.md): how the bot learns from corrections and reactions, who can teach it what, the learning log with undo, skills that write and retire themselves, and what it costs.
 
 ## Extending the bot
 

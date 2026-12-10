@@ -50,6 +50,11 @@ interface BackgroundTaskDeps {
   maxIterations?: () => number;
   /** Live runtime snapshot injected into the background worker's system prompt. */
   snapshot?: (ctx: ToolContext) => string | null;
+  /**
+   * The lessons an autonomous run carries (LE-3), as a complete prompt section: those of the conversation, of the
+   * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
+   */
+  lessons?: (ctx: ToolContext, query: string) => string | null;
 }
 
 export class BackgroundTaskManager {
@@ -172,6 +177,7 @@ export class BackgroundTaskManager {
       const runner = this.deps.executor.runner(ctx);
       const persona = personaFor(ctx.services.repos.settings, task.scopeKey);
       const runtimeSnap = this.deps.snapshot?.(ctx);
+      const lessons = this.deps.lessons?.(ctx, task.prompt);
       // Session transcript: a background task is one turn of its own lane `bg:<id>`.
       const transcript = new TurnTranscript(
         { repo: ctx.services.repos.sessionEvents, scrub: (value) => this.scrub(redact(value)), log: ctx.log },
@@ -186,7 +192,7 @@ export class BackgroundTaskManager {
         maxIterations: this.deps.maxIterations?.() ?? BG_MAX_ITERATIONS_DEFAULT,
         messages: [
           // Fixed text first, the live runtime state last, so a provider's prefix cache keeps hitting.
-          { role: "system", content: [persona, FORMAT_RULES, SECURITY_RULES, `## Ground rules\n${ACTION_TRUTHFULNESS_RULE}`, BACKGROUND_TASK_RULES, runtimeSnap].filter(Boolean).join("\n\n") },
+          { role: "system", content: [persona, FORMAT_RULES, SECURITY_RULES, `## Ground rules\n${ACTION_TRUTHFULNESS_RULE}`, BACKGROUND_TASK_RULES, runtimeSnap, lessons].filter(Boolean).join("\n\n") },
           { role: "user", content: this.scrub(task.prompt) },
         ],
         signal,

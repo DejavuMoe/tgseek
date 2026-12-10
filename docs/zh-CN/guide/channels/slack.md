@@ -14,7 +14,7 @@
    - 读取消息：`app_mentions:read`，以及机器人要监听的位置对应的历史记录 scope（`channels:history`、`groups:history`、`im:history`、`mpim:history`）。
    - 读取频道和用户信息（`conversations.info`、`users.info`、`users.list`）：`channels:read`、`groups:read`、`im:read`、`mpim:read` 和 `users:read`。
    - 打开私信（`conversations.open`）：`im:write` 和 `mpim:write`。
-   - 表情回应和置顶：`reactions:read`、`reactions:write`、`pins:write`。
+   - 表情回应和置顶：`reactions:read`（把表情回应当作反馈时需要，见[学习](../learning.md)）、`reactions:write`、`pins:write`。
    - 文件：`files:read`（必需：没有它，Slack 会返回登录页面）和 `files:write`。
    - 管理和频道信息（`conversations.kick`、`conversations.setTopic`、`conversations.setPurpose`）：`channels:manage` 和 `groups:write`。
 
@@ -23,7 +23,7 @@
 4. 选择 tgseek 接收事件的方式：
    - Socket Mode（默认）：由 tgseek 主动连接 Slack，不需要公网地址。在应用里打开 Socket Mode，并创建一个带 Socket Mode 连接权限的应用级令牌（以 `xapp-` 开头）。
    - Events API：由 Slack 来调用你的服务器，需要公网 HTTPS 地址。从应用的基本信息页复制 signing secret。
-5. 让应用订阅这些机器人事件：`message.channels`、`message.groups`、`message.im`、`message.mpim`、`app_mention`、`member_joined_channel` 和 `member_left_channel`。Socket Mode 下还要打开 Interactivity，按钮才能用。Events API 模式下的地址见下文。
+5. 让应用订阅这些机器人事件：`message.channels`、`message.groups`、`message.im`、`message.mpim`、`app_mention`、`member_joined_channel` 和 `member_left_channel`；要把表情回应当作反馈，还要订阅 `reaction_added` 和 `reaction_removed`（Socket Mode 下也一样）。添加 scope 或事件后，要把应用重新安装到工作区。Socket Mode 下还要打开 Interactivity，按钮才能用。Events API 模式下的地址见下文。
 6. 把机器人邀请进它要回答的每个频道（在频道里输入 `/invite @yourbot`）。要在私信里和它说话，请确认应用的 Home 标签页允许发送消息，详见 Slack 文档。
 
 ## 字段与凭据
@@ -62,4 +62,5 @@ Socket Mode 什么都不用登记。Events API 模式下，在应用设置的两
 - Slack 机器人不能禁言成员。“禁言”会在期限内隐藏该成员的消息。“封禁”会把成员移出，成员重新加入时会再次被移出。
 - 话题按 Slack 的 `thread_ts` 处理：在某个话题里的回复会留在那个话题里。
 - 流式显示靠 `chat.update` 反复更新同一条消息。
+- 只有消息上的表情回应才算反馈；文件上的表情回应会被忽略。
 - 上面的 scope 列表来自插件调用的方法，请在依赖它之前，逐项对照 Slack 文档确认。

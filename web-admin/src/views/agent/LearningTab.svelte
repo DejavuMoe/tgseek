@@ -1,0 +1,155 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import Section from "../../components/Section.svelte";
+  import Stats, { type StatItem } from "../../components/Stats.svelte";
+  import Tabs from "../../components/Tabs.svelte";
+  import { api, errorText, learningApi, learningUnavailable } from "../../lib/api";
+  import { compact, count, percent } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
+  import type { Chat, LearningModes, LearningOverview } from "../../lib/types";
+  import { confirmDiscard } from "../../lib/ui.svelte";
+  import { learnModeLabel } from "../labels";
+  import LearningLedger from "./LearningLedger.svelte";
+  import LessonsPanel from "./LessonsPanel.svelte";
+
+  /** Agent → Learning: what waits for an owner, today's budget and the modes, then the ledger and the lessons. */
+  type Part = "ledger" | "lessons";
+
+  let overview = $state<LearningOverview | null>(null);
+  let loaded = $state(false);
+  let error = $state("");
+  /** The service has no learning endpoints (an older build): nothing below can work. */
+  let unavailable = $state(false);
+  let chats = $state<Chat[]>([]);
+  let part = $state<Part>("ledger");
+  /** Kept current by the ledger, whose every answer carries the count. */
+  let pending = $state(0);
+
+  async function load() {
+    try {
+      overview = await learningApi.overview();
+      pending = overview.pending;
+      unavailable = false;
+      error = "";
+    } catch (err) {
+      if (learningUnavailable(err)) unavailable = true;
+      else error = errorText(err);
+    } finally {
+      loaded = true;
+    }
+  }
+  void load();
+
+  // Conversation names for scope keys; without them the keys show as they are.
+  void api<{ chats: Chat[] }>("chats").then((data) => { chats = data.chats; }).catch(() => {});
+
+  async function switchPart(next: Part) {
+    if (part === next || !(await confirmDiscard())) return;
+    part = next;
+  }
+
+  const stats = $derived.by((): StatItem[] => {
+    if (!overview) return [];
+    const { budget, lessons } = overview;
+    return [
+      {
+        label: t("lrn.stat.pending"), value: count(pending),
+        sub: pending > 0 ? t("lrn.stat.pendingSub") : t("lrn.stat.pendingNone"), dot: pending > 0 ? "warn" : undefined,
+      },
+      {
+        label: t("lrn.stat.budget"),
+        value: budget.limit > 0 ? compact(budget.used) + " / " + compact(budget.limit) : compact(budget.used), unit: t("lrn.tokenUnit"),
+        sub: budget.exhausted ? t("lrn.stat.budgetPaused") : budget.limit > 0 ? t("lrn.stat.budgetShare", { p: percent(budget.used, budget.limit) }) : t("lrn.stat.budgetNoLimit"),
+        dot: budget.exhausted ? "danger" : undefined,
+        title: budget.exhausted ? t("lrn.stat.budgetPaused") : undefined,
+      },
+      {
+        label: t("lrn.stat.lessons"), value: count(lessons.live),
+        sub: t("lrn.stat.lessonsWeek", { added: count(lessons.added), retired: count(lessons.retired) }),
+      },
+    ];
+  });
+
+  type ModeRow = { label: string; value: string; tone: "neutral" | "ok" | "accent" };
+  function modeRows(modes: LearningModes): ModeRow[] {
+    const mode = (label: string, value: string): ModeRow => ({ label, value: learnModeLabel(value), tone: value === "off" ? "neutral" : value === "confirm" ? "accent" : "ok" });
+    const flag = (label: string, on: boolean): ModeRow => ({ label, value: on ? t("common.on") : t("common.off"), tone: on ? "ok" : "neutral" });
+    return [
+      mode(t("lrn.modes.fact"), modes.factLearningMode),
+      mode(t("lrn.modes.lesson"), modes.lessonLearningMode),
+      mode(t("lrn.modes.preference"), modes.preferenceLearningMode),
+      mode(t("lrn.modes.skill"), modes.learningMode),
+      flag(t("lrn.modes.reflection"), modes.reflectionEnabled),
+      flag(t("lrn.modes.weekly"), modes.learningWeeklySummary),
+    ];
+  }
+</script>
+
+{#if unavailable}
+  <Section title={t("lrn.title")} description={t("lrn.desc")}>
+    <div class="card"><Empty icon="sparkles" title={t("lrn.unavailable")} hint={t("lrn.unavailableHint")} /></div>
+  </Section>
+{:else}
+  <Section title={t("lrn.title")} description={t("lrn.desc")}>
+    {#snippet actions()}
+      <a class="btn sm" href="#/system/general?section=learning"><Icon name="settings" size={13} />{t("lrn.modesEdit")}</a>
+    {/snippet}
+    {#if error}
+      <Notice tone="danger">
+        <div class="notice-row">
+          <span class="grow">{t("common.loadFailedWith", { error })}</span>
+          <button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button>
+        </div>
+      </Notice>
+    {/if}
+    {#if overview}
+      <div class="card lrn-head">
+        <Stats items={stats} />
+        {#if overview.modes}
+          <div class="card-band"><span class="band-title">{t("lrn.modes")}</span></div>
+          <dl class="lrn-modes">
+            {#each modeRows(overview.modes) as row (row.label)}
+              <div class="lrn-mode"><dt>{row.label}</dt><dd><Badge tone={row.tone}>{row.value}</Badge></dd></div>
+            {/each}
+          </dl>
+        {/if}
+      </div>
+    {:else if !loaded}
+      <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+    {/if}
+  </Section>
+
+  {#if loaded}
+    <div class="tab-subtabs lrn-parts">
+      <Tabs label={t("lrn.parts")} value={part} onchange={switchPart} options={[
+        { value: "ledger", label: t("lrn.part.ledger"), count: pending > 0 ? pending : undefined },
+        { value: "lessons", label: t("lrn.part.lessons"), count: overview ? overview.lessons.live : undefined },
+      ]} />
+    </div>
+    <div class="tab-panel">
+      {#if part === "ledger"}
+        <LearningLedger {chats} initialPending={pending} onchanged={load} onpending={(n) => (pending = n)} />
+      {:else}
+        <LessonsPanel {chats} onchanged={load} />
+      {/if}
+    </div>
+  {/if}
+{/if}
+
+<style>
+  :global(.notice) + .lrn-head { margin-top: 12px; }
+  .lrn-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 0; padding: 16px 20px; }
+  .lrn-mode { display: grid; gap: 4px; justify-items: start; min-width: 0; }
+  .lrn-mode dt { font-size: 12.5px; color: var(--fg-3); overflow-wrap: anywhere; }
+  .lrn-mode dd { margin: 0; }
+  .lrn-parts { margin-top: 32px; }
+  @media (max-width: 860px) {
+    .lrn-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .lrn-modes { padding: 14px 16px; }
+  }
+</style>

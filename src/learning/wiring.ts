@@ -1,0 +1,248 @@
+/**
+ * Builds the learning services in the one order they depend on each other,
+ * for `src/index.ts`, the real-process tests and the prompt evaluation:
+ * ledger → budget → lessons → fact write path → skill lifecycle → owner
+ * preferences → post-turn pipeline → reflection.
+ *
+ * Nothing here decides a permission: the services only record what was
+ * learned and hand prompt text to turns that are already authorized.
+ */
+import type { OwnerDirectory } from "../auth";
+import type { ActionPort } from "../channels/action-port";
+import type { Repos } from "../db/repo";
+import { LEDGER_PENDING_MS } from "../db/repo/learning-events";
+import { LESSON_RETIRED_RETENTION_MS } from "../db/repo/lessons";
+import type { ActionTokenStore } from "../format/action-tokens";
+import type { LlmClient, ModelSlotName } from "../llm/types";
+import { redact, type Logger } from "../logger";
+import { AutoExtractService, type AutoExtractDeps } from "../memory/auto-extract";
+import type { KnowledgeBase } from "../memory/kb";
+import { GLOBAL_SCOPE_KEY } from "../scope";
+import type { RuntimeSettingsValues } from "../settings";
+import type { SkillManager } from "../skills/manager";
+import type { ToolExecutor } from "../tools/executor";
+import type { ToolContext } from "../tools/types";
+import type { TaskTracker } from "../util/tasks";
+import { LearningLedger } from "./ledger";
+import { LESSONS_FILE, LessonStore } from "./lessons";
+import { LearningPipeline } from "./pipeline";
+import { PreferenceLearner } from "./preferences";
+import { ReflectionService } from "./reflection";
+import { LearningBudget } from "./safety";
+import { SkillLifecycle } from "./skills";
+
+/** How often the early-reflection check runs. */
+export const SIGNAL_CHECK_MS = 5 * 60_000;
+
+export interface LearningWiringDeps {
+  repos: Repos;
+  llm: LlmClient;
+  /** Whether a request on the slot can be served (by its own model or a stand-in). */
+  slotAvailable: (slot: ModelSlotName) => boolean;
+  settings: { readonly values: RuntimeSettingsValues };
+  port: Pick<ActionPort, "sendHtml">;
+  actions?: Pick<ActionTokenStore, "issue" | "registerKind">;
+  owners: Pick<OwnerDirectory, "dmScopes">;
+  kb?: Pick<KnowledgeBase, "read" | "write">;
+  skills: SkillManager;
+  executor: Pick<ToolExecutor, "has" | "visibleNames" | "onFailure">;
+  recall?: AutoExtractDeps["recall"];
+  onOwnerRule?: AutoExtractDeps["onOwnerRule"];
+  tasks: TaskTracker;
+  timeZone: string;
+  /** Redaction something learned must pass unchanged (server details, sensitive values). */
+  scrub: (text: string) => string;
+  /** Redaction of prompt text for a turn (`PrivacyGuard.forModel`). */
+  forModel?: (text: string, isOwnerDm: boolean) => string;
+  signal?: AbortSignal;
+  log: Logger;
+  now?: () => number;
+}
+
+export interface Learning {
+  ledger: LearningLedger;
+  budget: LearningBudget;
+  lessons: LessonStore;
+  autoExtract: AutoExtractService;
+  skillLifecycle: SkillLifecycle;
+  preferences: PreferenceLearner;
+  pipeline: LearningPipeline;
+  reflection: ReflectionService;
+  /** Whether a conversation learns at all (its own switch; default on). */
+  enabledFor(scopeKey: string): boolean;
+  /** The lessons section of an autonomous run (a goal wakeup, a background task, an agent job). */
+  autonomousLessons(ctx: ToolContext, query: string): string | null;
+  /** Knowledge-base file hook: an edit of `global/LESSONS.md` is taken over. */
+  onKbChange(scopeKey: string, path: string, content: string | null): void;
+  /** Daily housekeeping: retention, skill retirement, the weekly summary. Never throws. */
+  nightly(now?: number): void;
+  /** Registers the buttons and the tool-failure listener, reconciles `LESSONS.md` and starts the signal check. Returns the stop function. */
+  start(): () => void;
+}
+
+export function createLearning(deps: LearningWiringDeps): Learning {
+  const { repos, llm, settings, skills, log } = deps;
+  const now = deps.now ?? Date.now;
+  const values = () => settings.values;
+  const enabledFor = (scopeKey: string) => scopeKey === GLOBAL_SCOPE_KEY || repos.settings.getChat(scopeKey)?.learningEnabled !== false;
+
+  const ledger = new LearningLedger({
+    repos,
+    ownerScopes: () => deps.owners.dmScopes(),
+    port: deps.port,
+    actions: deps.actions,
+    weeklySummary: () => values().learningWeeklySummary,
+    log: log.child({ mod: "learning" }),
+    now,
+  });
+  const budget = new LearningBudget({
+    usage: repos.usage,
+    limit: () => values().learningDailyTokens,
+    timeZone: deps.timeZone,
+    onExhausted: ({ limit }) => {
+      log.info("the daily learning budget is used up; learning pauses until tomorrow", { limit });
+      void ledger.notice(`🧠 今天的学习额度（${limit} tokens）已用完，学习暂停到明天；回复不受影响。可以在管理后台 → 系统与安全 → 通用 → 自主学习与进化 中调整额度。`);
+    },
+    now,
+  });
+  const lessons = new LessonStore({
+    repos,
+    ledger,
+    mode: () => values().lessonLearningMode,
+    kb: deps.kb,
+    scrub: deps.scrub,
+    toolExists: (name) => deps.executor.has(name),
+    skillExists: (id) => skills.get(id) !== null,
+    log: log.child({ mod: "lessons" }),
+    now,
+  });
+  const autoExtract = new AutoExtractService({
+    repos,
+    llm,
+    slotAvailable: deps.slotAvailable,
+    enabled: () => values().factLearningMode !== "off",
+    mode: () => values().factLearningMode,
+    ledger,
+    recall: deps.recall,
+    onOwnerRule: deps.onOwnerRule,
+    tasks: deps.tasks,
+    log: log.child({ mod: "auto-extract" }),
+    scrub: deps.scrub,
+    signal: deps.signal,
+  });
+  const skillLifecycle = new SkillLifecycle({
+    repos,
+    skills,
+    ledger,
+    llm,
+    slotAvailable: deps.slotAvailable,
+    budget,
+    mode: () => values().learningMode,
+    tasks: deps.tasks,
+    scrub: deps.scrub,
+    log: log.child({ mod: "skill-lifecycle" }),
+    signal: deps.signal,
+    now,
+  });
+  skills.onProposal = (input, result) => skillLifecycle.onProposal(input, result);
+  skills.onDraftResolved = (draft, status, applied) => skillLifecycle.onDraftResolved(draft, status, applied);
+  skills.lessonsFor = (skillId, scopeKey) => lessons.forSkill(skillId, scopeKey);
+  skills.onRollback = (skillId, revisionId) => skillLifecycle.onRollback(skillId, revisionId);
+  const preferences = new PreferenceLearner({
+    repos,
+    ledger,
+    mode: () => values().preferenceLearningMode,
+    scrub: deps.scrub,
+    log: log.child({ mod: "preferences" }),
+    now,
+  });
+  const pipeline = new LearningPipeline({
+    repos,
+    llm,
+    slotAvailable: deps.slotAvailable,
+    autoExtract,
+    lessons,
+    skills: skillLifecycle,
+    budget,
+    settings: values,
+    tasks: deps.tasks,
+    scrub: deps.scrub,
+    log: log.child({ mod: "learning" }),
+    signal: deps.signal,
+    now,
+  });
+  const reflection = new ReflectionService({
+    repos,
+    llm,
+    slotAvailable: deps.slotAvailable,
+    lessons,
+    preferences,
+    skillLifecycle,
+    skills,
+    budget,
+    learningEnabled: enabledFor,
+    settings: values,
+    timeZone: deps.timeZone,
+    tasks: deps.tasks,
+    log: log.child({ mod: "reflection" }),
+    scrub: deps.scrub,
+    signal: deps.signal,
+    now,
+  });
+
+  return {
+    ledger, budget, lessons, autoExtract, skillLifecycle, preferences, pipeline, reflection, enabledFor,
+    autonomousLessons(ctx, query) {
+      try {
+        const picked = lessons.forTurn({
+          scopeKey: ctx.scope.key, callerId: ctx.caller.id, includeGlobal: ctx.caller.isOwner, query,
+          tools: deps.executor.visibleNames(ctx), now: now(),
+        });
+        if (!picked.section) return null;
+        const clean = redact(picked.section);
+        return deps.forModel ? deps.forModel(clean, ctx.isOwnerDm) : clean;
+      } catch (err) {
+        log.debug("loading lessons for an autonomous run failed", { scopeKey: ctx.scope.key, err });
+        return null;
+      }
+    },
+    onKbChange(scopeKey, path, content) {
+      if (scopeKey !== GLOBAL_SCOPE_KEY || path !== LESSONS_FILE) return;
+      try {
+        lessons.onFileChanged(content);
+      } catch (err) {
+        log.warn("an edit of LESSONS.md was not taken over", { err });
+      }
+    },
+    nightly(at = now()) {
+      try {
+        const outcomes = repos.outcomes.prune(at);
+        const lapsedFirst = ledger.lapse(LEDGER_PENDING_MS, at);
+        const pruned = repos.learningEvents.prune(at);
+        const ledgerPruned = { lapsed: pruned.lapsed + lapsedFirst, deleted: pruned.deleted };
+        const lessonsPurged = repos.lessons.purgeRetired(at - LESSON_RETIRED_RETENTION_MS);
+        const skillsRetired = skillLifecycle.retireStale(at);
+        if (outcomes || ledgerPruned.lapsed || ledgerPruned.deleted || lessonsPurged || skillsRetired) {
+          log.info("learning housekeeping done", { outcomes, ...ledgerPruned, lessonsPurged, skillsRetired });
+        }
+      } catch (err) {
+        log.warn("learning housekeeping failed", { err });
+      }
+      deps.tasks.spawn(
+        () => ledger.weeklySummary(at),
+        (err) => log.warn("the weekly learning summary failed", { err }),
+      );
+    },
+    start() {
+      const unregister = ledger.registerActions();
+      deps.executor.onFailure((failure) => reflection.recordToolError(failure));
+      lessons.reconcileMirror();
+      const timer = setInterval(() => reflection.checkSignals(), SIGNAL_CHECK_MS);
+      return () => {
+        clearInterval(timer);
+        deps.executor.onFailure(null);
+        unregister();
+      };
+    },
+  };
+}

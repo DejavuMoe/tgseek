@@ -2,6 +2,9 @@ import { randomBytes } from "node:crypto";
 import type { ActionTokensRepo } from "../db/repo/action-tokens";
 import type { Capability, Scope } from "../scope";
 
+/** Longest life one token may ask for (`ActionSpec.ttlMs`). */
+export const MAX_TOKEN_TTL_MS = 30 * 86_400_000;
+
 export interface ActionContext<T> {
   kind: string;
   scope: Scope;
@@ -27,6 +30,8 @@ export interface ActionSpec<T> {
   handler?: ActionHandler<T>;
   /** Recorded on persisted tokens; defaults to `allowedUserId`. */
   createdBy?: string;
+  /** How long this token lives, when it should outlast the store's default (a weekly summary's buttons); at most 30 days. */
+  ttlMs?: number;
 }
 
 export interface ActionToken extends Omit<ActionSpec<unknown>, "handler" | "createdBy"> {
@@ -88,9 +93,12 @@ export class ActionTokenStore {
       this.tokens.delete(this.tokens.keys().next().value!);
     }
     const { kind, scopeKey, requiredCaps, allowedUserId, handler, payload } = spec;
+    if (spec.ttlMs !== undefined && !(Number.isFinite(spec.ttlMs) && spec.ttlMs > 0 && spec.ttlMs <= MAX_TOKEN_TTL_MS)) {
+      throw new RangeError("ttlMs must be positive and at most 30 days");
+    }
     if (!handler && !this.kinds.has(kind)) throw new Error(`action kind not registered: ${kind}`);
     const id = "act:" + randomBytes(16).toString("base64url");
-    const expiresAt = now + (this.options.ttlMs ?? 86_400_000);
+    const expiresAt = now + (spec.ttlMs ?? this.options.ttlMs ?? 86_400_000);
     const caps = requiredCaps === "owner" ? "owner" : [...requiredCaps];
     this.tokens.set(id, this.build(kind, scopeKey, caps, allowedUserId, payload, expiresAt, handler as ActionHandler | undefined));
     if (!handler && this.options.repo) {

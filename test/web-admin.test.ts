@@ -755,6 +755,8 @@ describe("web admin management API", () => {
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
       sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
+      factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
+      learningDailyTokens: 200000, learningWeeklySummary: true,
       chatMaxIterations: 15, bgMaxIterations: 50, chatTurnTimeoutSec: 180, contextBudget: "balanced",
       episodeMode: "summary", kbAutoRetrieve: true, kbMaxChunks: 50000,
     } });
@@ -768,6 +770,18 @@ describe("web admin management API", () => {
     // Saving the form again sends the masked URL back: the stored password survives.
     expect((await browser.call("settings", "PUT", { webProxy: "socks5h://relay:***@10.0.0.2:1080", logLevel: "debug" })).status).toBe(200);
     expect(runtimeSettings.values).toMatchObject({ webProxy: proxy, logLevel: "debug", sensitiveValues: ["vps.example.org"] });
+    // The fact-learning mode and the switch it replaced move together, whichever one a client sends.
+    expect((await browser.call("settings", "PUT", { factLearningMode: "confirm" })).status).toBe(200);
+    expect(runtimeSettings.values).toMatchObject({ factLearningMode: "confirm", autoExtractEnabled: true });
+    expect((await browser.call("settings", "PUT", { autoExtractEnabled: false })).status).toBe(200);
+    expect(runtimeSettings.values).toMatchObject({ factLearningMode: "off", autoExtractEnabled: false });
+    expect((await browser.call("settings", "PUT", { autoExtractEnabled: true })).status).toBe(200);
+    expect(runtimeSettings.values).toMatchObject({ factLearningMode: "auto", autoExtractEnabled: true });
+    expect((await browser.call("settings", "PUT", { learningMode: "off", learningDailyTokens: 0 })).status).toBe(200);
+    expect(runtimeSettings.values).toMatchObject({ learningMode: "off", learningDailyTokens: 0 });
+    for (const bad of [{ factLearningMode: "always" }, { learningDailyTokens: -5 }]) {
+      expect((await browser.call("settings", "PUT", bad)).status).toBe(400);
+    }
     // A second instance reads the same document back from the database.
     expect(new RuntimeSettings(repos.settings).values).toEqual(runtimeSettings.values);
     for (const bad of [{ webProxy: "ftp://x" }, { logLevel: "loud" }, { rateLimitUserPerMin: -1 }, { unknown: true }]) {

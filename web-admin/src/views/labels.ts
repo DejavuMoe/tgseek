@@ -1,6 +1,8 @@
 /** Shared labels and tones for states that several screens show. */
 import { t } from "../lib/i18n.svelte";
-import type { ChannelState, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, MultimodalSlotName, Retirement, SlotName } from "../lib/types";
+import type {
+  ChannelState, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
+} from "../lib/types";
 import type { ChannelInstance } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
@@ -226,6 +228,133 @@ export function goalRunTone(status: GoalRunStatus): "ok" | "neutral" | "danger" 
 
 export function goalTriggerLabel(trigger: GoalRunTrigger): string {
   return t(trigger === "heartbeat" ? "goal.trigger.heartbeat" : trigger === "followup" ? "goal.trigger.followup" : trigger === "event" ? "goal.trigger.event" : "goal.trigger.manual");
+}
+
+// ---- Learning (v0.6.2) ---------------------------------------------------------------
+
+export const LEARNING_KINDS = ["fact", "profile", "lesson", "skill", "preference"] as const;
+export const LEARNING_STATUSES = ["pending", "applied", "rejected", "undone"] as const;
+export const LEARNING_STATUS_TONE: Record<LearningStatus, "accent" | "ok" | "neutral" | "warn"> = {
+  pending: "accent", applied: "ok", rejected: "neutral", undone: "warn",
+};
+
+export function learningKindLabel(kind: string): string {
+  switch (kind) {
+    case "fact": return t("lrn.kind.fact");
+    case "profile": return t("lrn.kind.profile");
+    case "lesson": return t("lrn.kind.lesson");
+    case "skill": return t("lrn.kind.skill");
+    case "preference": return t("lrn.kind.preference");
+    default: return kind;
+  }
+}
+
+export function learningActionLabel(action: string): string {
+  switch (action) {
+    case "add": return t("lrn.action.add");
+    case "update": return t("lrn.action.update");
+    case "supersede": return t("lrn.action.supersede");
+    case "merge": return t("lrn.action.merge");
+    case "retire": return t("lrn.action.retire");
+    case "create": return t("lrn.action.create");
+    case "disable": return t("lrn.action.disable");
+    case "append": return t("lrn.action.append");
+    default: return action;
+  }
+}
+
+export function learningStatusLabel(status: string): string {
+  switch (status) {
+    case "pending": return t("lrn.status.pending");
+    case "applied": return t("lrn.status.applied");
+    case "rejected": return t("lrn.status.rejected");
+    case "undone": return t("lrn.status.undone");
+    default: return status;
+  }
+}
+
+/** Whose evidence something was: a paired owner, a moderator, a member, an autonomous run or untrusted text. */
+export function learningOriginLabel(origin: string): string {
+  switch (origin) {
+    case "owner": return t("lrn.origin.owner");
+    case "moderator": return t("lrn.origin.moderator");
+    case "member": return t("lrn.origin.member");
+    case "autonomous": return t("lrn.origin.autonomous");
+    case "untrusted": return t("lrn.origin.untrusted");
+    default: return origin;
+  }
+}
+export function learningOriginHint(origin: string): string {
+  switch (origin) {
+    case "owner": return t("lrn.origin.ownerHint");
+    case "moderator": return t("lrn.origin.moderatorHint");
+    case "member": return t("lrn.origin.memberHint");
+    case "autonomous": return t("lrn.origin.autonomousHint");
+    case "untrusted": return t("lrn.origin.untrustedHint");
+    default: return "";
+  }
+}
+
+export function learningSourceLabel(source: string): string {
+  switch (source) {
+    case "turn": return t("lrn.source.turn");
+    case "reflection": return t("lrn.source.reflection");
+    case "skill-lifecycle": return t("lrn.source.skill-lifecycle");
+    case "tool": return t("lrn.source.tool");
+    case "admin": return t("lrn.source.admin");
+    default: return source;
+  }
+}
+
+/** A learning mode (`off` / `confirm` / `auto`) in a word; the skill mode uses the same words. */
+export function learnModeLabel(mode: string): string {
+  return mode === "off" ? t("learn.lm.off") : mode === "confirm" ? t("learn.lm.confirm") : mode === "auto" ? t("learn.lm.auto") : mode;
+}
+
+export const LESSON_KINDS = ["global", "chat", "member", "tool", "skill"] as const;
+export function lessonKindLabel(kind: string): string {
+  switch (kind) {
+    case "global": return t("lsn.kind.global");
+    case "chat": return t("lsn.kind.chat");
+    case "member": return t("lsn.kind.member");
+    case "tool": return t("lsn.kind.tool");
+    case "skill": return t("lsn.kind.skill");
+    default: return kind;
+  }
+}
+/** Where a lesson of this kind is used; `inGlobal`: the lesson lives in the global scope rather than one conversation. */
+export function lessonKindHint(kind: string, inGlobal: boolean): string {
+  switch (kind) {
+    case "global": return t("lsn.kind.globalHint");
+    case "chat": return t("lsn.kind.chatHint");
+    case "member": return t("lsn.kind.memberHint");
+    case "tool": return inGlobal ? t("lsn.kind.toolHintGlobal") : t("lsn.kind.toolHint");
+    case "skill": return inGlobal ? t("lsn.kind.skillHintGlobal") : t("lsn.kind.skillHint");
+    default: return "";
+  }
+}
+
+export function lessonSourceLabel(source: string): string {
+  switch (source) {
+    case "turn": return t("lsn.source.turn");
+    case "reflection": return t("lsn.source.reflection");
+    case "admin": return t("lsn.source.admin");
+    case "file": return t("lsn.source.file");
+    default: return source;
+  }
+}
+
+export function lessonRetireLabel(reason: string | null | undefined): string {
+  switch (reason) {
+    case "low-confidence": return t("lsn.reason.low-confidence");
+    case "merged": return t("lsn.reason.merged");
+    case "replaced": return t("lsn.reason.replaced");
+    case "evicted": return t("lsn.reason.evicted");
+    case "removed": return t("lsn.reason.removed");
+    case "undone": return t("lsn.reason.undone");
+    case "forgotten": return t("lsn.reason.forgotten");
+    default: return reason ?? "";
+  }
 }
 
 // ---- System / sign-in ---------------------------------------------------------------

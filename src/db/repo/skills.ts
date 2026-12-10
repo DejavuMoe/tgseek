@@ -11,6 +11,14 @@ export interface Skill {
   scopes: string[];
   contentMd: string;
   updatedAt: number;
+  /** Times `skill_read` loaded the skill (schema v8). */
+  useCount: number;
+  lastUsedAt: number | null;
+  /** Uses since the text last changed, and how many of those turns failed or were corrected. */
+  recentUses: number;
+  recentFails: number;
+  /** When counting began for the current text. */
+  trackedSince: number | null;
 }
 
 export type SkillInput = Pick<Skill, "id" | "name" | "contentMd"> &
@@ -25,6 +33,11 @@ interface Row {
   scopes_json: string;
   content_md: string;
   updated_at: number;
+  use_count: number;
+  last_used_at: number | null;
+  recent_uses: number;
+  recent_fails: number;
+  tracked_since: number | null;
 }
 
 function parseScopes(raw: string): string[] {
@@ -46,6 +59,11 @@ function toSkill(row: Row): Skill {
     scopes: parseScopes(row.scopes_json),
     contentMd: row.content_md,
     updatedAt: row.updated_at,
+    useCount: row.use_count ?? 0,
+    lastUsedAt: row.last_used_at ?? null,
+    recentUses: row.recent_uses ?? 0,
+    recentFails: row.recent_fails ?? 0,
+    trackedSince: row.tracked_since ?? null,
   };
 }
 
@@ -55,10 +73,14 @@ export class SkillsRepo {
   upsert(s: SkillInput): Skill {
     const row = this.db
       .query<Row, Record<string, string | number | null>>(
-        `INSERT INTO skills (id, name, description, source_url, enabled, scopes_json, content_md, updated_at)
-         VALUES ($id, $name, $description, $source_url, $enabled, $scopes, $content_md, $now)
+        `INSERT INTO skills (id, name, description, source_url, enabled, scopes_json, content_md, updated_at, tracked_since)
+         VALUES ($id, $name, $description, $source_url, $enabled, $scopes, $content_md, $now, $now)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description,
            source_url = excluded.source_url, enabled = excluded.enabled, scopes_json = excluded.scopes_json,
+           -- A changed text starts a new track record; so does switching a disabled skill back on.
+           recent_uses = CASE WHEN skills.content_md <> excluded.content_md OR skills.enabled < excluded.enabled THEN 0 ELSE skills.recent_uses END,
+           recent_fails = CASE WHEN skills.content_md <> excluded.content_md OR skills.enabled < excluded.enabled THEN 0 ELSE skills.recent_fails END,
+           tracked_since = CASE WHEN skills.content_md <> excluded.content_md OR skills.enabled < excluded.enabled THEN excluded.updated_at ELSE skills.tracked_since END,
            content_md = excluded.content_md, updated_at = excluded.updated_at
          RETURNING *`,
       )
@@ -90,9 +112,29 @@ export class SkillsRepo {
   }
 
   setEnabled(id: string, enabled: boolean): boolean {
+    const now = Date.now();
     return this.db
-      .query("UPDATE skills SET enabled = ?, updated_at = ? WHERE id = ?")
-      .run(enabled ? 1 : 0, Date.now(), id).changes > 0;
+      .query(
+        `UPDATE skills SET
+           recent_uses = CASE WHEN enabled < $on THEN 0 ELSE recent_uses END,
+           recent_fails = CASE WHEN enabled < $on THEN 0 ELSE recent_fails END,
+           tracked_since = CASE WHEN enabled < $on THEN $now ELSE tracked_since END,
+           enabled = $on, updated_at = $now
+         WHERE id = $id`,
+      )
+      .run({ on: enabled ? 1 : 0, now, id }).changes > 0;
+  }
+
+  /** Counts one read of each skill by a turn (LE-4). */
+  markUsed(ids: readonly string[], now = Date.now()): void {
+    const stmt = this.db.query("UPDATE skills SET use_count = use_count + 1, recent_uses = recent_uses + 1, last_used_at = ? WHERE id = ?");
+    for (const id of new Set(ids)) stmt.run(now, id);
+  }
+
+  /** Counts a turn that read the skill and then failed or was corrected. */
+  markFailed(ids: readonly string[]): void {
+    const stmt = this.db.query("UPDATE skills SET recent_fails = MIN(recent_uses, recent_fails + 1) WHERE id = ?");
+    for (const id of new Set(ids)) stmt.run(id);
   }
 
   delete(id: string): boolean {

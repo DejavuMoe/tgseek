@@ -43,6 +43,11 @@ export interface ChatConfig {
    * `strict` (answer only from it, otherwise say it is not covered).
    */
   kbAnswerMode: KbAnswerMode;
+  /**
+   * Whether the agent learns from this conversation (facts, lessons, skill
+   * drafts). Off stops learning here; what was learned before stays in use.
+   */
+  learningEnabled: boolean;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -59,6 +64,7 @@ export interface ChatConfigPatch {
   personaOverride?: Record<string, unknown> | null;
   contextBudget?: ContextBudgetPreset | null;
   kbAnswerMode?: KbAnswerMode;
+  learningEnabled?: boolean;
 }
 
 /** Identity of a conversation as a channel reports it. */
@@ -145,6 +151,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     personaOverride: row.persona_override_json ? parseObject(row.persona_override_json) : null,
     contextBudget: isContextBudgetPreset(agent.contextBudget) ? agent.contextBudget : null,
     kbAnswerMode: agent.kbAnswerMode === "strict" ? "strict" : "assist",
+    learningEnabled: agent.learning !== false,
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
@@ -383,6 +390,7 @@ export class SettingsRepo {
         agent: JSON.stringify({
           ...(next.contextBudget ? { contextBudget: next.contextBudget } : {}),
           ...(next.kbAnswerMode === "strict" ? { kbAnswerMode: "strict" } : {}),
+          ...(next.learningEnabled === false ? { learning: false } : {}),
         }),
         now: Date.now(),
       });

@@ -2,7 +2,8 @@
 import { i18n, t, type Key } from "./i18n.svelte";
 import type {
   KbAnswerMode, KbBinding, KbChatView, KbChunk, KbCoverage, KbDocument, KbDocumentsResponse, KbImportResult, KbOverview, KbSearchHit,
-  KnowledgeNote,
+  KnowledgeNote, LearningChatView, LearningEvent, LearningEventsResponse, LearningKind, LearningOverview, LearningStatus, Lesson, LessonKind,
+  LessonsResponse,
 } from "./types";
 import { connection } from "./ui.svelte";
 
@@ -52,6 +53,12 @@ const CODE_TEXT: Partial<Record<string, Key>> = {
   PDF_TRUNCATED: "err.pdfTruncated",
   PDF_EMPTY: "err.pdfEmpty",
   PDF_FAILED: "err.pdfFailed",
+  LEARNING_WRONG_STATUS: "err.learningResolved",
+  LEARNING_NOT_FOUND: "err.learningNotFound",
+  LEARNING_UNSUPPORTED: "err.learningUnsupported",
+  LEARNING_FAILED: "err.learningFailed",
+  LESSON_REACH_INVALID: "err.lessonReach",
+  LESSON_NOT_FOUND: "err.lessonNotFound",
 };
 
 /**
@@ -60,12 +67,15 @@ const CODE_TEXT: Partial<Record<string, Key>> = {
  */
 const ALWAYS_LOCAL = /^(?:KB_|PDF_)|^ITEM_RETIRED$/;
 /** Codes whose service message carries a useful reason (what the fetch or the model said): it follows the wording. */
-const WITH_DETAIL = new Set(["KB_FETCH_FAILED", "PDF_FAILED"]);
+const WITH_DETAIL = new Set(["KB_FETCH_FAILED", "PDF_FAILED", "LEARNING_FAILED", "LEARNING_UNSUPPORTED"]);
 
-/** The part of a service message after its first colon: "The address could not be fetched: timeout" gives "timeout". */
+/**
+ * The part of a service message after its first colon: "The address could not be fetched: timeout" gives "timeout",
+ * and so does a Chinese message with a full-width colon ("没能完成：timeout").
+ */
 function detailOf(text: string): string {
-  const at = text.indexOf(": ");
-  return (at >= 0 ? text.slice(at + 2) : text).trim().replace(/\.$/, "");
+  const colon = /: |：/.exec(text);
+  return (colon ? text.slice(colon.index + colon[0].length) : text).trim().replace(/\.$/, "");
 }
 
 export class ApiError extends Error {
@@ -146,6 +156,30 @@ export const kbApi = {
   chat: (scope: string) => api<KbChatView>("kb/chat?scope=" + enc(scope)),
   setAnswerMode: (scope: string, kbAnswerMode: KbAnswerMode) => api<KbChatView>("kb/chat?scope=" + enc(scope), "PUT", { kbAnswerMode }),
 };
+
+/** Learning (v0.6.2): the ledger, the lessons and one conversation's own switch. */
+export const learningApi = {
+  overview: () => api<LearningOverview>("learning/overview"),
+  events: (q: { status?: LearningStatus; kind?: LearningKind; scope?: string; limit?: number; before?: number }, signal?: AbortSignal) =>
+    api<LearningEventsResponse>("learning/events?" + query(q), "GET", undefined, signal),
+  resolve: (id: number, step: "approve" | "reject" | "undo") => api<{ event: LearningEvent }>("learning/events/" + id + "/" + step, "POST"),
+  lessons: (q: { scope?: string; kind?: LessonKind; retired?: boolean; limit?: number; before?: number }, signal?: AbortSignal) =>
+    api<LessonsResponse>("learning/lessons?" + query({ ...q, retired: q.retired ? 1 : undefined }), "GET", undefined, signal),
+  addLesson: (input: { scopeKey: string; kind: LessonKind; subject?: string; text: string }) => api<{ lesson: Lesson }>("learning/lessons", "POST", input),
+  editLesson: (id: number, text: string) => api<{ lesson: Lesson }>("learning/lessons/" + id, "PUT", { text }),
+  retireLesson: (id: number) => api<{ retired: boolean }>("learning/lessons/" + id, "DELETE"),
+  restoreLesson: (id: number) => api<{ lesson: Lesson }>("learning/lessons/" + id + "/restore", "POST"),
+  chat: (scope: string) => api<LearningChatView>("learning/chat?scope=" + enc(scope)),
+  setChat: (scope: string, learningEnabled: boolean) => api<LearningChatView>("learning/chat?scope=" + enc(scope), "PUT", { learningEnabled }),
+};
+
+/**
+ * The service has no learning (503: not wired up; 404 without a code: an older build without the routes). The console
+ * hides what depends on it. A 404 with a code (a conversation or a lesson that is gone) is an ordinary error.
+ */
+export function learningUnavailable(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 503 || (err.status === 404 && !err.data.code));
+}
 
 export function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

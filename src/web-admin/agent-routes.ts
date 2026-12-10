@@ -23,7 +23,7 @@ import type { SessionEventsRepo } from "../db/repo/session-events";
 import { TRACE_KINDS } from "../db/repo/traces";
 import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { handleKbApi, type KbApiDeps } from "./kb-routes";
-import type { ReflectionService } from "../memory/reflection";
+import type { ReflectionService } from "../learning/reflection";
 import type { RetirementNotice } from "../plugins/retired";
 import { ADMIN_ACTOR, GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey, parseScopeKey } from "../scope";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";

@@ -21,7 +21,8 @@ Everything below happens in the Discord Developer Portal. Menu names change from
    - Manage Channels, Manage Threads and Manage Webhooks only if you want the Discord-specific tools that lock channels or manage threads.
 
    Give only what you need. The bot's role must also sit above the roles it is supposed to manage.
-4. Optional: to use the Interactions endpoint (buttons answered over HTTP instead of the gateway), copy the application's public key from the portal's general information page. You do not need it for normal use: the gateway connection also receives button presses.
+4. Reactions as feedback (👍 or 👎 on an answer, see [Learning](../learning.md)) need nothing: the two reaction intents are not privileged and the plugin asks for them when it connects. There is no switch in the portal and no need to invite the bot again.
+5. Optional: to use the Interactions endpoint (buttons answered over HTTP instead of the gateway), copy the application's public key from the portal's general information page. You do not need it for normal use: the gateway connection also receives button presses.
 
 ## Fields and secrets
 

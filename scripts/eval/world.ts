@@ -388,8 +388,7 @@ export function buildWorld(o: WorldOptions): World {
     }),
     skills,
     sandbox,
-    autoExtract: null,
-    reflection: null,
+    learning: null,
     goals,
     compactor: null,
     runtime: () => ({

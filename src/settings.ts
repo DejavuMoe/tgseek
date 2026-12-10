@@ -38,8 +38,13 @@ export type ProxyRouting = z.output<typeof proxyRoutingSchema>;
 export const SANDBOX_MODES = ["off", "owner_dm", "owner_anywhere"] as const;
 export const EPISODE_MODES = ["summary", "outline", "off"] as const;
 export type EpisodeMode = (typeof EPISODE_MODES)[number];
-export const LEARNING_MODES = ["auto", "confirm"] as const;
+/** How skill changes the agent writes land; `off` also stops it from proposing any by itself. */
+export const LEARNING_MODES = ["auto", "confirm", "off"] as const;
 export type LearningMode = (typeof LEARNING_MODES)[number];
+/** One mode per kind of learned item (E18): never, only after the owner approves, or at once. */
+export const LEARN_MODES = ["off", "confirm", "auto"] as const;
+export type LearnMode = (typeof LEARN_MODES)[number];
+export const LEARNING_DAILY_TOKENS_DEFAULT = 200_000;
 export const SANDBOX_TIMEOUT_MAX_SEC = 600;
 export const SANDBOX_CODE_TIMEOUT_MAX_SEC = 60;
 export const SANDBOX_CODE_OUTPUT_MAX_BYTES = 65_536;
@@ -92,8 +97,25 @@ export const runtimeSettingsSchema = z.strictObject({
    * `confirm` keeps them as drafts until the owner approves.
    */
   learningMode: z.enum(LEARNING_MODES).default("auto"),
-  /** Post-turn extraction of facts and preferences into memory. */
+  /**
+   * Post-turn extraction of facts and preferences into memory. Kept for
+   * clients that predate `factLearningMode`: false is the same as `off`.
+   */
   autoExtractEnabled: z.boolean().default(true),
+  /**
+   * Facts and profile entries picked up after a turn. While it is not `off`,
+   * one small `fast` call per turn also tells whether the message corrects or
+   * praises the turn before it.
+   */
+  factLearningMode: z.enum(LEARN_MODES).optional(),
+  /** Lessons about how to work (from corrections, failures and the reflection). */
+  lessonLearningMode: z.enum(LEARN_MODES).default("auto"),
+  /** Changes to the owner-preference layer of the persona proposed from repeated corrections. */
+  preferenceLearningMode: z.enum(LEARN_MODES).default("confirm"),
+  /** Tokens a local day may spend on the purpose `learning` (0 = no limit); learning pauses when they are used up. */
+  learningDailyTokens: z.number().int().min(0).max(100_000_000).default(LEARNING_DAILY_TOKENS_DEFAULT),
+  /** The weekly "what I learned" message to the owner. */
+  learningWeeklySummary: z.boolean().default(true),
   /**
    * Episode records of finished work (`session_search`): `summary` lets the `fast` model write the title and
    * the three summary lines, `outline` keeps only what the transcript says by itself (no model call), `off` writes none.
@@ -124,7 +146,8 @@ export const runtimeSettingsSchema = z.strictObject({
 
 function normalizeRuntimeSettings(values: z.output<typeof runtimeSettingsSchema>) {
   const sandboxMode = values.sandboxMode ?? (values.sandboxEnabled ? "owner_dm" : "off");
-  return { ...values, sandboxMode, sandboxEnabled: sandboxMode !== "off" };
+  const factLearningMode: LearnMode = values.factLearningMode ?? (values.autoExtractEnabled ? "auto" : "off");
+  return { ...values, sandboxMode, sandboxEnabled: sandboxMode !== "off", factLearningMode, autoExtractEnabled: factLearningMode !== "off" };
 }
 
 export type RuntimeSettingsValues = ReturnType<typeof normalizeRuntimeSettings>;
@@ -177,6 +200,10 @@ export class RuntimeSettings {
     if (patch.sandboxEnabled === false) merged.sandboxMode = "off";
     if (patch.sandboxEnabled === true && patch.sandboxMode === undefined && this.current.sandboxMode === "off") {
       merged.sandboxMode = "owner_dm";
+    }
+    // The old switch still works: it turns fact learning off, or back on in the mode it had.
+    if (patch.autoExtractEnabled !== undefined && patch.factLearningMode === undefined) {
+      merged.factLearningMode = patch.autoExtractEnabled ? (this.current.factLearningMode === "off" ? "auto" : this.current.factLearningMode) : "off";
     }
     const parsed = runtimeSettingsSchema.safeParse(merged);
     if (!parsed.success) {

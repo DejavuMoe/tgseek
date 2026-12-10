@@ -5,7 +5,8 @@ import {
 } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import { OwnerPairing } from "../src/auth/pairing";
-import type { InboundAction, InboundMemberEvent, InboundMessage, InboundSender } from "../src/channels/types";
+import type { InboundAction, InboundMemberEvent, InboundMessage, InboundReaction, InboundSender } from "../src/channels/types";
+import type { FinishedTurn, ReactionSignal } from "../src/learning/pipeline";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { sessionHeaderValue } from "../src/llm/adapters/http";
 import { GROUNDING_RULE } from "../src/llm/prompts";
@@ -173,38 +174,100 @@ function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; ev
 }
 
 describe("self-learning hooks", () => {
-  test("a finished turn queues auto-extract and records its tool workflow; failed turns do neither", async () => {
-    const extracts: unknown[] = [];
-    const workflows: unknown[] = [];
+  test("every turn that ends is handed to the learning pipeline: answered, empty and failed", async () => {
+    const ended: FinishedTurn[] = [];
+    const learning = { turnEnded: (turn: FinishedTurn) => void ended.push(turn), onReaction: () => false };
     const h = harness({
       reply: (call) => (call === 1 ? { text: "" } : { text: "好的，记住了" }),
-      extra: {
-        autoExtract: { schedule: (turn) => (extracts.push(turn), true) },
-        reflection: { recordWorkflow: (scopeKey, owner, tools) => void workflows.push([scopeKey, owner, tools.length]) },
-      },
+      extra: { learning },
     });
     await h.send(dm("1", OWNER, "以后回答我的时候请尽量简洁一点"));
-    expect(extracts).toEqual([{
-      scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, isOwnerDm: true, callerCanManage: true, wake: "dm",
-      userText: "以后回答我的时候请尽量简洁一点", reply: "好的，记住了", prior: [], toolDigest: null,
-    }]);
-    expect(workflows).toEqual([[OWNER_DM, true, 0]]);
-    // An empty model answer still completes the turn (nothing to mine, but the hook decides that).
+    expect(ended).toHaveLength(1);
+    const first = ended[0]!;
+    expect(first).toMatchObject({
+      scopeKey: OWNER_DM, laneKey: turnQueueKey(scopeForChat(INSTANCE, OWNER_ID, "private"), OWNER_ID), messageId: "1", callerId: OWNER_ID, callerIsOwner: true, isOwnerDm: true, callerCanManage: true,
+      wake: "dm", status: "ok", userText: "以后回答我的时候请尽量简洁一点", reply: "好的，记住了", prior: [], toolDigest: null,
+      toolRuns: [], hitLimit: false, guardFired: false, lessonIds: [], skillIds: [], learningEnabled: true,
+    });
+    // The reply is linked to its turn, so a reaction on it can be told apart from one on any other message.
+    expect(first.replyMessageIds.length).toBeGreaterThan(0);
+    expect(first.turnId).toBeTruthy();
+    expect(first.endedAt).toBeGreaterThanOrEqual(first.startedAt);
     await h.send(dm("2", OWNER, "第二条消息"));
-    expect(extracts).toHaveLength(2);
+    expect(ended).toHaveLength(2);
+    const second = ended[1]!;
+    expect(second).toMatchObject({ status: "ok", userText: "第二条消息" });
+    expect(second.turnId).not.toBe(first.turnId);
     // The second turn sees the first exchange as context (never the trigger itself).
-    const second = extracts[1] as { prior: Array<{ sender: string; text: string }>; userText: string };
-    expect(second.userText).toBe("第二条消息");
-    expect(second.prior.map((m) => m.text)).toContain("以后回答我的时候请尽量简洁一点");
-    expect(second.prior.map((m) => m.text)).not.toContain("第二条消息");
+    expect(second.prior!.map((m) => m.text)).toContain("以后回答我的时候请尽量简洁一点");
+    expect(second.prior!.map((m) => m.text)).not.toContain("第二条消息");
+    // The conversation's own switch travels with the turn.
+    h.repos.settings.updateChatConfig(OWNER_DM, { learningEnabled: false });
+    await h.send(dm("3", OWNER, "第三条消息不用学"));
+    expect(ended[2]).toMatchObject({ status: "ok", learningEnabled: false });
+
     const broken = harness({
       reply: () => {
         throw new Error("model down");
       },
-      extra: { autoExtract: { schedule: (turn) => (extracts.push(turn), true) } },
+      extra: { learning },
     });
-    await broken.send(dm("3", OWNER, "这一轮会失败的消息内容"));
-    expect(extracts).toHaveLength(2);
+    await broken.send(dm("4", OWNER, "这一轮会失败的消息内容"));
+    expect(ended).toHaveLength(4);
+    expect(ended[3]).toMatchObject({ status: "failed", reply: "", replyMessageIds: [], userText: "这一轮会失败的消息内容" });
+  });
+
+  test("the turn's prompt carries the lessons picked for it, in the last layer, and the pipeline is told which", async () => {
+    const ended: FinishedTurn[] = [];
+    const asked: Array<{ scopeKey: string; callerId: string | null; includeGlobal: boolean; query: string }> = [];
+    const h = harness({
+      extra: {
+        learning: { turnEnded: (turn) => void ended.push(turn), onReaction: () => false },
+        lessons: {
+          forTurn: (q) => {
+            asked.push({ scopeKey: q.scopeKey, callerId: q.callerId, includeGlobal: q.includeGlobal, query: q.query });
+            return { ids: [7, 9], section: "## Lessons from earlier work\n- Answer in one paragraph." };
+          },
+        },
+      },
+    });
+    await h.send(dm("1", OWNER, "帮我总结一下这篇文章"));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ scopeKey: OWNER_DM, callerId: OWNER_ID, includeGlobal: true });
+    expect(asked[0]!.query).toContain("帮我总结一下这篇文章");
+    const system = h.llm.calls[0]!.messages.filter((m) => m.role === "system").map((m) => (typeof m.content === "string" ? m.content : ""));
+    expect(system.at(-1)).toContain("## Lessons from earlier work\n- Answer in one paragraph.");
+    expect(system.slice(0, -1).join("\n")).not.toContain("Lessons from earlier work");
+    expect(ended[0]!.lessonIds).toEqual([7, 9]);
+  });
+
+  test("a reaction reaches the pipeline only from a person, with trusted ids and whether an owner gave it", async () => {
+    const reactions: ReactionSignal[] = [];
+    const h = harness({ extra: { learning: { turnEnded: () => undefined, onReaction: (r) => (reactions.push(r), true) } } });
+    const react = (reaction: Partial<InboundReaction>) => h.pipeline.handle({
+      type: "reaction",
+      reaction: {
+        instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", messageId: "900",
+        user: { id: "7", name: "Member", isBot: false }, added: ["👍"], removed: [], timestampMs: Date.now(), ...reaction,
+      },
+    });
+    await react({});
+    await react({ user: { id: OWNER_ID, name: "Owner", isBot: false }, current: ["👎"], added: ["👎"], removed: ["👍"] });
+    expect(reactions.map((r) => [r.scopeKey, r.messageId, r.userId, r.byOwner, r.current ?? null, r.added, r.removed])).toEqual([
+      [GROUP_SCOPE, "900", "7", false, null, ["👍"], []],
+      [GROUP_SCOPE, "900", OWNER_ID, true, ["👎"], ["👎"], ["👍"]],
+    ]);
+    // Bots, anonymous administrators, malformed ids and oversized payloads never get that far.
+    await react({ user: { id: "8", name: "Bot", isBot: true } });
+    await react({ user: { id: GROUP_ID, name: "Group", isBot: false, kind: "anonymous_admin" } });
+    await react({ user: { id: "bad id", name: "X", isBot: false } });
+    await react({ messageId: "bad id" });
+    // A private chat belongs to one person: a reaction that claims another chat's id is dropped.
+    await react({ chatId: OWNER_ID, chatType: "private", user: { id: "7", name: "Member", isBot: false } });
+    expect(reactions).toHaveLength(2);
+    await react({ added: ["x".repeat(65), ...Array.from({ length: 30 }, () => "👍")] });
+    expect(reactions[2]!.added).toHaveLength(20);
+    expect(reactions[2]!.added.every((e) => e === "👍")).toBe(true);
   });
 });
 

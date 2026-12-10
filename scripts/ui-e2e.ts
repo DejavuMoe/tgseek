@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
-  CHANNEL_NAMES, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LONG_MODEL, MEMBER_ID, MEMORY_FACT, MODEL_IDS,
-  OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
+  CHANNEL_NAMES, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
+  MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
+  RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
   TASK_SUMMARY, TASK_TITLE, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
@@ -160,6 +161,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await purposes.getByText(zh["purpose.extract"], { exact: true }).waitFor();
   await purposes.getByText(zh["purpose.plugin"].replace("{id}", "e2e-chan"), { exact: true }).waitFor();
   await purposes.getByText(PURPOSES[PURPOSES.length - 1]!, { exact: true }).waitFor();
+  // Learning this week: last week's figures against the week before and eight weeks of the correction rate.
+  await heading(zh["dash.learn.title"]).waitFor();
+  await main.getByRole("img", { name: zh["dash.learn.chartAria"], exact: true }).waitFor();
   await check("Dashboard", 2);
 
   if (narrow) {
@@ -349,10 +353,53 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await group.click();
   await visibleText(MEMORY_FACT).waitFor();
   await check("Agent / Group memory");
+  // The conversation's own learning switch.
+  await main.getByRole("button", { name: zh["lchat.button"], exact: true }).click();
+  const learningDrawer = page.getByRole("dialog", { name: zh["lchat.title"], exact: true });
+  assert.equal(await learningDrawer.getByRole("switch", { name: zh["lchat.switch"], exact: true }).getAttribute("aria-checked"), "true", "A conversation learns by default");
+  await check("Conversation learning drawer");
+  await learningDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await learningDrawer.waitFor({ state: "detached" });
   await openRetired(5, RETIRED_FACT, "Agent / Retired group memories");
   await tab(zh["mem.tabs"], zh["mem.tab.summary"]);
   await visibleText("浏览器验证摘要").waitFor();
   await check("Agent / Group summary");
+
+  // Learning: the entries that wait for an owner come first, then the whole ledger, the lessons of each scope and the retired ones.
+  await tab(zh["agent.tabs"], zh["agent.tab.learning"]);
+  await heading(zh["lrn.title"]).waitFor();
+  const ledger = main.locator(".lrn-ledger");
+  const entries = ledger.locator(".list-item");
+  await entries.filter({ hasText: LEARNING_PENDING }).getByRole("button", { name: zh["lrn.approve"], exact: true }).waitFor();
+  assert.equal(await entries.count(), await ledger.getByRole("button", { name: zh["lrn.approve"], exact: true }).count(), "The ledger opens on the waiting entries only");
+  await check("Agent / Learning, waiting entries");
+  await ledger.getByRole("combobox", { name: zh["lrn.filter.status"], exact: true }).click();
+  await page.getByRole("option", { name: zh["lrn.filter.allStatus"], exact: true }).click();
+  const applied = entries.filter({ hasText: LEARNING_FACT });
+  await applied.getByRole("button", { name: zh["lrn.undo"], exact: true }).waitFor();
+  await applied.locator(".lrn-diff").waitFor();
+  await ledger.getByText(zh["lrn.by.expired"]).first().waitFor();
+  assert.ok(await entries.count() >= 7, "Every ledger entry is listed");
+  await check("Agent / Learning log");
+  await tab(zh["lrn.parts"], new RegExp("^" + zh["lrn.part.lessons"]));
+  const lessons = main.locator(".lsn");
+  await lessons.getByText(LESSON_TEXT, { exact: true }).waitFor();
+  await lessons.getByText(zh["lsn.mirror"], { exact: true }).waitFor();
+  await check("Agent / Global lessons");
+  await lessons.getByRole("combobox", { name: zh["lsn.scope"], exact: true }).click();
+  await page.getByRole("option", { name: new RegExp("^" + GROUP_TITLE) }).click();
+  await lessons.getByText(MEMBER_LESSON, { exact: true }).waitFor();
+  await check("Agent / Conversation lessons");
+  await lessons.getByRole("button", { name: zh["lsn.view.retired"].replace("{n}", "1"), exact: true }).click();
+  await lessons.getByText(RETIRED_LESSON, { exact: true }).waitFor();
+  await check("Agent / Retired lessons");
+  await lessons.getByRole("button", { name: zh["lsn.add"], exact: true }).click();
+  const lessonDrawer = page.getByRole("dialog", { name: zh["lsn.drawer.add"], exact: true });
+  await lessonDrawer.getByRole("combobox", { name: zh["lsn.f.kind"], exact: true }).waitFor();
+  await check("Lesson drawer");
+  await lessonDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await lessonDrawer.waitFor({ state: "detached" });
+
   await tab(zh["agent.tabs"], zh["agent.tab.rbac"]);
   await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
   await tableRows.getByText(GROUP_TITLE, { exact: true }).waitFor();
@@ -431,6 +478,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await visibleText(zh["gen.limits"]).waitFor();
   await visibleText(zh["learn.memoryTitle"]).waitFor();
   await main.getByRole("switch", { name: zh["learn.kbAuto"], exact: true }).waitFor();
+  await main.getByRole("combobox", { name: zh["learn.fact"], exact: true }).waitFor();
+  await main.getByRole("switch", { name: zh["learn.weekly"], exact: true }).waitFor();
   await check("System / General");
   await tab(zh["sys.tabs"], zh["sys.tab.account"]);
   await heading(zh["acct.title"]).waitFor();

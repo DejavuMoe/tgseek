@@ -50,6 +50,12 @@ export const RETIRED_SKILL_NAME = "代码审查（已停止维护）";
 /** An official plugin the catalog retired, as an installation from the marketplace left it. */
 export const RETIRED_PLUGIN_ID = "chat-notes";
 export const PURPOSES = ["chat", "extract", "learning", "kb-import", "plugin:e2e-chan", "custom-purpose-" + "x".repeat(40)] as const;
+/** v0.6.2 learning: ledger entries in every status, lessons of each reach and eight weeks of turn outcomes. */
+export const LEARNING_PENDING = "建议新增经验：群里报告故障时先确认影响范围 — Confirm the impact before " + "suggesting a fix. ".repeat(4).trim();
+export const LEARNING_FACT = "更新了运行手册地址 — Runbook moved to " + UNBROKEN_URL;
+export const LESSON_TEXT = "回答运维问题时先给结论，再列检查步骤 — Lead with the conclusion, then list the checks.";
+export const MEMBER_LESSON = "这位成员喜欢先看命令再看解释 — Show the command first, then explain it.";
+export const RETIRED_LESSON = "旧经验：总是附上完整日志（已被替换）— Always attach the full log.";
 
 const OWNER_ID = "9001";
 const TASK_PROMPT = "ui-e2e background fixture";
@@ -178,6 +184,56 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
         turnCount: 2 + index, firstEventId: index * 10 + 1, lastEventId: index * 10 + 5, startedAt: now - (index + 2) * 3_600_000, endedAt: now - (index + 1) * 3_600_000,
       });
     }
+
+    // Learning: eight weeks of turns in the group, some corrected, asked again, failed or with tool errors.
+    const lane = group.scopeKey + ":" + OWNER_ID;
+    for (let week = 0; week < 8; week++) {
+      for (let i = 0; i < 10; i++) {
+        const turnId = "ui-turn-" + week + "-" + i;
+        const endedAt = now - week * 7 * 86_400_000 - (i + 1) * 3_600_000;
+        repos.outcomes.record({
+          turnId, scopeKey: group.scopeKey, laneKey: lane, callerId: OWNER_ID, origin: "owner", triggerMessageId: null,
+          status: i === 9 && week % 2 === 0 ? "failed" : "ok", toolCalls: 2, toolErrors: i === 8 ? 1 : 0, hitLimit: false, guardFired: false,
+          lessons: [], skills: [], startedAt: endedAt - 30_000, endedAt,
+        });
+        if (i <= week % 4) repos.outcomes.setFeedback(turnId, -1, "message");
+        if (i === 7 && week < 4) repos.outcomes.markRetried(turnId);
+      }
+    }
+    // Lessons: global advice and a tool lesson (mirrored to global/LESSONS.md on start), then the group's own reaches and a retired one.
+    const lessonOf = (kind: "global" | "chat" | "member" | "tool" | "skill", scopeKey: string, text: string, subject?: string) =>
+      repos.lessons.add({ kind, scopeKey, subject, text, origin: "owner", source: kind === "tool" ? "reflection" : "admin" }).lesson;
+    lessonOf("global", "global", LESSON_TEXT);
+    lessonOf("tool", "global", "搜索知识库时先用具体的关键词 — Search with specific terms first.", "kb_search");
+    const chatLesson = lessonOf("chat", group.scopeKey, "这个群的回答保持简短，附上链接 — Keep answers short here and link the source.");
+    lessonOf("member", group.scopeKey, MEMBER_LESSON, MEMBER_ID);
+    lessonOf("skill", group.scopeKey, "使用技能时附上报告链接：" + UNBROKEN_URL, "browser-fixture-skill");
+    const oldLesson = lessonOf("chat", group.scopeKey, RETIRED_LESSON);
+    repos.lessons.retire(oldLesson.id, "replaced", { by: chatLesson.id });
+    // Ledger: two entries wait for an owner, the others are in effect, discarded, expired or undone.
+    const ledger = { origin: "owner", originUserId: OWNER_ID, source: "turn" } as const;
+    repos.learningEvents.record({
+      ...ledger, kind: "lesson", action: "add", status: "pending", scopeKey: group.scopeKey, summary: LEARNING_PENDING,
+      after: { text: LEARNING_PENDING }, evidence: { turns: ["ui-turn-0-0", "ui-turn-0-1"], traces: [1], reason: "成员两次纠正了排查顺序。" },
+    });
+    repos.learningEvents.record({
+      ...ledger, kind: "preference", action: "add", status: "pending", scopeKey: "global", source: "reflection",
+      summary: "所有者偏好：回答用简体中文 — Answer in Simplified Chinese.", after: { text: "回答用简体中文。" },
+    });
+    repos.learningEvents.record({
+      ...ledger, kind: "fact", action: "update", status: "applied", scopeKey: group.scopeKey, summary: LEARNING_FACT,
+      before: { fact: "运行手册在旧的维基页面。" }, after: { fact: LEARNING_FACT }, evidence: { turnId: "ui-turn-0-2" },
+    });
+    repos.learningEvents.record({
+      kind: "profile", action: "add", status: "applied", scopeKey: "alpha:user:" + PERSON_ID, origin: "member", originUserId: PERSON_ID, source: "turn",
+      summary: PROFILE_FACT, after: { fact: PROFILE_FACT },
+    });
+    repos.learningEvents.record({
+      ...ledger, kind: "skill", action: "create", status: "applied", scopeKey: "global", source: "reflection",
+      summary: "新建技能 browser-fixture-skill — " + UNBROKEN_URL, evidence: { episodes: [1, 2] },
+    });
+    repos.learningEvents.record({ ...ledger, kind: "lesson", action: "add", status: "rejected", scopeKey: group.scopeKey, summary: "建议的经验没有被采纳", resolvedBy: "expired" });
+    repos.learningEvents.record({ ...ledger, kind: "lesson", action: "add", status: "undone", scopeKey: group.scopeKey, summary: RETIRED_LESSON, resolvedBy: "admin" });
 
     // An official skill pack the catalog no longer maintains: it keeps working, the console suggests deleting it.
     repos.skills.upsert({

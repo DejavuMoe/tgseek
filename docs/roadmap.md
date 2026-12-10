@@ -2,19 +2,19 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.1` released on `master`, schema `v7` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`) and five feature/playbook plugins (including `webhook-ingress` v1.0.1 & `github-watch` v2.1.0) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `65af645`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs).
+> **Current baseline**: `v0.6.1` released on `master`, schema `v7` (unreleased: `v8`) (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`) and five feature/playbook plugins (including `webhook-ingress` v1.0.1 & `github-watch` v2.1.0) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `65af645`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 300 tests across 87 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (257 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.2` — Learning & Evolution (§1). `v0.6.0` Foundation and `v0.6.1` Layered Memory & Knowledge shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
+> **Next**: `v0.6.2` — Learning & Evolution (§1), implemented on its branch and waiting for release. `v0.6.0` Foundation and `v0.6.1` Layered Memory & Knowledge shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
 ## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
 
-> **Status**: in progress. `v0.6.0` (Foundation) and `v0.6.1` (Layered Memory & Knowledge) shipped on 2026-12-10; `v0.6.2` is next and nothing after `v0.6.1` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+> **Status**: in progress. `v0.6.0` (Foundation) and `v0.6.1` (Layered Memory & Knowledge) shipped on 2026-12-10; `v0.6.2` (Learning & Evolution) is implemented and waits for its release; nothing after `v0.6.1` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
-> **Level of detail**: `v0.6.0`, `v0.6.1` and `v0.6.3` are specified item by item. The learning milestone (`v0.6.2`) and the items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
+> **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
 
 `v0.5.x` gave tgseek persistence, autonomy and a plugin engine. In daily use it still feels dull next to personal agents such as OpenClaw and Hermes Agent: it forgets what it just did, its memory does not improve answers, and it is no smarter after a month of use than on the first day. `v0.6.x` positions tgseek as a **self-hosted agent that learns from use and is reached through chat platforms**: a server-side alternative to OpenClaw and Hermes Agent. The work is ordered by that goal: layered memory, automatic learning and evolution, then the plugin surface. The foundation they depend on comes first. Streaming, search and onboarding follow the learning milestone, and the remaining model-gateway work comes last.
 
@@ -111,7 +111,7 @@ Every row was verified against the `v0.5.9` source.
 | --- | --- | --- | --- | --- |
 | `v0.6.0` | Foundation: session transcript, context budget and compaction, turn resilience, English prompts, hygiene | `v6` | — | Shipped 2026-12-10 |
 | `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` | Shipped 2026-12-10 |
-| `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Next |
+| `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Implemented, not released |
 | `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Planned |
 | `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Planned |
 | `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
@@ -281,57 +281,56 @@ Memory gets explicit layers, becomes selective and self-correcting, recognizes p
 
 ### Milestone `v0.6.2` — Learning & Evolution
 
-> **Outline.** The items below fix the direction. Their details (thresholds, table columns, defaults) are confirmed with the maintainer before work starts.
+> **Status.** Implemented on `feat/v0.6.2-learning` (schema `v8`), not released yet. Three points differ from the outline and were agreed with the maintainer: the small per-turn call stays (it now also notices corrections and praise) and the heavier learning pass runs only on a signal; reactions are read on Telegram, Discord, Slack and Feishu; regression cases and `pnpm run eval:learning` are left for a later release.
 
-The agent gets better with use, and the operator can see why. `v0.5.x` already has the parts: `agent_traces`, a daily reflection that writes `LESSONS.md`, skill drafts with revisions and rollback, and the `learningMode` setting. This milestone connects them into one loop: a signal after a turn, something learned from it, the learned item used in a later turn, and a measurement of whether it helped. Every step is recorded and can be undone.
+The agent gets better with use, and the operator can see why. `v0.5.x` already had the parts: `agent_traces`, a daily reflection that wrote `LESSONS.md`, skill drafts with revisions and rollback, and the `learningMode` setting. This milestone connects them into one loop: a signal after a turn, something learned from it, the learned item used in a later turn, and a measurement of whether it helped. Every step is recorded and can be undone.
 
 - [ ] **Carried over from `v0.6.1`**
-  - Run `pnpm run eval:prompts` on at least two model families, attach the scorecard to the release and fix what it shows. Open since `v0.6.0`; the evaluation now shares its wiring with the service (`src/agent/wiring.ts`).
+  - Run `pnpm run eval:prompts` on at least two model families, attach the scorecard to the release and fix what it shows. Open since `v0.6.0`; the evaluation shares its wiring with the service (`src/agent/wiring.ts`, `src/learning/wiring.ts`).
 
-- [ ] **LE-1 · Outcome signals** (schema `v8`)
-  - Every turn gets an outcome linked to its transcript (`turn_id`).
-  - Explicit signals (M18): a reaction on the agent's reply (this needs an optional reaction event in the channel driver contract), and a correction or praise in the caller's next message. There are no feedback buttons and no feedback commands.
-  - Implicit signals: the caller rephrases the same request within minutes, a tool error, the iteration limit, a stopped draft, a timeout.
-  - `agent_traces` gains the kinds `feedback`, `retry` and `success` next to `tool_error`, `correction` and `workflow`. Corrections are recorded for every caller, not only owners. A member's correction applies to that member only (M16).
-- [ ] **LE-2 · Learning after the turn**
-  - One pass on the `fast` slot reads the finished turn from the transcript and decides what is worth keeping: a fact (through ME-3), a lesson (LE-3) or a skill draft (LE-4).
-  - It runs only when there is a signal: a correction, a failure followed by a success, three or more tool calls, or an explicit request to remember. Most turns cost nothing extra.
+- [x] **LE-1 · Outcome signals** (schema `v8`: `turn_outcomes`, `turn_replies`)
+  - Every conversation turn gets an outcome linked to its transcript (`turn_id`): status, tool calls and errors, the lessons it carried, the skills it read, the feedback it got.
+  - Explicit signals (M18): a reaction on the agent's reply (the optional `reaction` event of the channel driver contract; `channel-telegram`, `channel-discord`, `channel-slack` and `channel-feishu` `v2.1.0` send it), and a correction or praise in the caller's next message. Only the person the reply was for, or an owner, can give feedback on it. There are no feedback buttons and no feedback commands.
+  - Implicit signals: the caller asks the same thing again within five minutes, a tool error, the iteration limit, a stopped draft, a timeout, a success right after a failure.
+  - `agent_traces` gains the kinds `feedback`, `retry` and `success`, and the columns `turn_id`, `caller_id` and `origin`. Corrections are recorded for every caller. A member's correction applies to that member only (M16).
+- [x] **LE-2 · Learning after the turn**
+  - One pipeline (`src/learning/pipeline.ts`) replaces the two separate hooks. The per-turn call on the `fast` slot keeps extracting facts (through ME-3) and now also says whether the message corrects or praises the turn before it.
+  - The learning pass reads the finished turn from the transcript and proposes lessons (LE-3) and a skill revision (LE-4). It runs only when there is a signal: a correction, a failure followed by a success, three or more tool calls, or an explicit request to remember.
   - Work done with the sandbox tools and with MCP tools is part of the transcript, so it feeds the same pass (M19).
-  - It replaces today's two separate hooks (auto-extract and the workflow trace) with one pipeline.
-- [ ] **LE-3 · Lessons as retrievable memory** (schema `v8`: `lessons`)
-  - A lesson is a row: text, scope (global, one conversation, one member in one conversation, one tool or one skill), evidence (trace ids), confidence, use count and last use. `LESSONS.md` stays as the readable and editable mirror of the global lessons.
-  - Injection is by relevance and bounded: a tool's lessons travel with that tool, a conversation's lessons with that conversation, a member's lessons with that member's turns in that conversation, and global lessons with owner turns and autonomous runs.
-  - A lesson loses confidence when a turn that used it is corrected, and is retired below a floor. Reflection merges and rewrites lessons instead of only appending.
-- [ ] **LE-4 · Skill lifecycle**
-  - Creation (M17): the agent drafts a skill by itself when an owner's turn used five or more tool calls, had no tool error, was not corrected afterwards, and a similar task appears at least twice among the episodes (ME-10). The turns are attached as evidence. An owner can still ask for a skill at any time. Today the agent proposes a skill unasked only in the daily reflection, at most three per run.
+- [x] **LE-3 · Lessons as retrievable memory** (schema `v8`: `lessons`)
+  - A lesson is a row: text, reach (global, one conversation, one member in one conversation, one tool or one skill), origin, evidence, confidence, use count and last use. `LESSONS.md` is the readable and editable mirror of the global lessons, both ways.
+  - Injection is by relevance and bounded (8 lines, 1 200 characters, in the volatile prompt layer): a tool's lessons travel with that tool, a conversation's lessons with that conversation, a member's lessons with that member's turns in that conversation, global lessons with owner turns and the owner's autonomous runs, a skill's lessons with `skill_read`.
+  - A lesson loses confidence when a turn that carried it is corrected and is retired below a floor (restorable for 90 days). Reflection rewrites, merges and retires lessons instead of only appending.
+- [x] **LE-4 · Skill lifecycle**
+  - Creation (M17): the agent drafts a skill by itself when an owner's turn used five or more tool calls, had no tool error, was not corrected, and a similar task is already among that owner's episodes (ME-10). Both episodes are attached as evidence; at most two drafts a day. An owner can still ask for a skill at any time.
   - Use: each `skill_read` is counted, together with the outcome of the turn that read it.
-  - Refinement: a corrected or failed turn that used a skill proposes a revision. Revisions and rollback exist today.
+  - Refinement: a corrected or failed owner turn that used a skill proposes a revision (one per skill per day).
   - Selection: when the catalog outgrows its prompt budget, entries are chosen by relevance to the turn and by track record.
-  - Retirement: a skill that is unused or keeps failing is disabled with a notice to the owner. Nothing is deleted automatically.
-  - The format stays plain `SKILL.md`, so a skill can be read, edited and copied between installations.
-- [ ] **LE-5 · Reflection v2**
-  - Triggered by accumulated signals or idle time, in addition to the daily run.
-  - Reads episodes (ME-10) and transcript excerpts instead of short trace summaries.
-  - Reflection on one conversation writes lessons for that conversation from the evidence of its moderators and owners; a member's evidence yields lessons for that member only (M16). Global reflection reads only evidence that came from an owner (E16).
-  - Uses structured output (ME-0).
-- [ ] **LE-6 · Learning ledger and controls** (schema `v8`: `learning_events`)
-  - One ledger for every learned change (a fact, a lesson, a skill revision, a profile entry, an owner preference): what changed, the evidence, the state before and after, and who approved it. Each entry can be undone.
-  - A mode per kind of item (E18) and a switch per conversation.
-  - Console **Agent → Learning**: pending approvals, history, undo. In chat (M20): the owner gets a weekly "what I learned" summary with a way to undo each item, and items that need confirmation are sent at once. `/learned` shows the caller's own conversation once the command router exists (PL-3).
-- [ ] **LE-7 · Owner preferences that evolve**
-  - Repeated corrections of style or procedure become proposals for the owner-preference layer of the persona, confirmed by the owner.
+  - Retirement: a skill unused for 90 days, or failing in most of its recent uses, is disabled with a notice to the owner. Nothing is deleted automatically.
+  - The format stays plain `SKILL.md`.
+- [x] **LE-5 · Reflection v2** (`src/learning/reflection.ts`)
+  - Runs daily, on demand, and early when a conversation gathered three trouble signals and then fell quiet.
+  - The evidence is split by whose it is, one structured call (ME-0) per group: the owner's records write global, tool, skill and conversation lessons, preference proposals and skill proposals; a conversation's moderators write lessons for that conversation; a member's records yield lessons for that member only (M16, E16).
+  - Still open: reading whole episodes and transcript excerpts instead of trace summaries. Reflection reads traces (now with turn, caller and origin); episodes feed the skill drafts.
+- [x] **LE-6 · Learning ledger and controls** (schema `v8`: `learning_events`)
+  - One ledger for every learned change (a fact, a profile entry, a lesson, a skill change, an owner preference): what changed, the evidence, the state before and after, and who resolved it. Each entry can be undone.
+  - A mode per kind of item (E18: `factLearningMode`, `lessonLearningMode`, `preferenceLearningMode`, `learningMode`) and a switch per conversation.
+  - Console **Agent & RBAC → Learning**: pending approvals, history, undo, lessons. In chat (M20): items that need confirmation are sent to the owner at once, and a weekly "what I learned" summary carries an undo button per item.
+  - Still open: `/learned` for the caller's own conversation, once the command router exists (PL-3).
+- [x] **LE-7 · Owner preferences that evolve**
+  - At least two recorded corrections by an owner that say the same become a proposal for the owner-preference layer of the persona, confirmed by the owner by default.
   - The identity and rules layers of the persona are never changed automatically.
-- [ ] **LE-8 · Learning safety** (E16)
-  - Every learned item carries its origin: an owner, a member, an autonomous run, or untrusted content. The origin decides how far the item may travel, and code enforces it.
-  - Proposed lessons and skills are treated as untrusted text: they are redacted, checked for instructions aimed at the agent, and refused when they carry a vault secret.
-  - A goal or background run learns only under its creator's authority, as invariant 3 already requires for its tools.
-  - A daily token budget for the purpose `learning`; learning pauses when it is used up and the owner is told.
-- [ ] **LE-9 · Measuring improvement**
-  - Weekly figures on the dashboard: correction rate, rephrase rate, tool-error rate, turns that used a lesson or a skill, items learned and retired.
-  - Regression cases: an owner's correction can be saved as a case (the request and the expected behaviour). `pnpm run eval:learning` and a console self-check replay the cases against the current lessons and skills.
-- [ ] **Exit criteria**
+- [x] **LE-8 · Learning safety** (E16)
+  - Every learned item carries its origin (an owner, a moderator, a member, an autonomous run, untrusted content). The origin decides how far the item may travel, and code enforces it (`reachFor`).
+  - Proposed lessons, preferences and skills are untrusted text: refused when redaction would change them, when they read as instructions aimed at the agent, or when they are copied from a tool result.
+  - A goal or background run carries its creator's lessons and learns nothing by itself.
+  - A daily token budget for the purpose `learning` (`learningDailyTokens`); learning pauses when it is used up and the owner is told once.
+- [x] **LE-9 · Measuring improvement** (figures only)
+  - Weekly figures on the dashboard (**Learning this week**): corrected, repeated, failed and tool-error turns, turns that used a lesson or a skill, items learned, retired and undone, learning tokens.
+  - Moved to a later release: regression cases (an owner's correction saved as a case) with `pnpm run eval:learning` and a console self-check.
+- [x] **Exit criteria** (met, except the scorecard)
   - `test/e2e-v062.test.ts`: an owner's correction becomes a lesson and the scripted model receives it in the next similar turn; a member's correction changes later answers to that member only and reaches neither another member nor the global scope; a skill draft appears after the second similar multi-step turn, with its evidence, and not after the first; undo restores the earlier state; an instruction inside a fetched page does not become a lesson; learning stops at its budget.
-  - Learning pages in the user guide (DOC-2): what is learned, how to review it and how to undo it. `docs/spec.md` §10 and invariant 3 updated.
+  - Learning page in the user guide (DOC-2): what is learned, how to review it and how to undo it. `docs/spec.md` §10.5 and invariant 3 updated.
 
 ### Milestone `v0.6.3` — Streaming, Search & Onboarding
 

@@ -162,8 +162,8 @@ function mockModels() {
     baseUrl: `http://127.0.0.1:${server.port}/v1`,
     chat,
     hits,
-    /** Requests that acted on `marker`. */
-    of: (marker: string) => chat.filter((r) => r.marker === marker),
+    /** Requests of the turns that acted on `marker` (the tool-less reviews of such a turn, like the learning pass, are left out). */
+    of: (marker: string) => chat.filter((r) => r.marker === marker && r.toolNames.length > 0),
   };
 }
 

@@ -27,7 +27,6 @@ import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
 import { containsRegisteredSecret, log, redact, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
-import { AutoExtractService } from "./memory/auto-extract";
 import { activeConversations, ContextCompactor } from "./memory/compaction";
 import { ConsolidationCoordinator } from "./memory/consolidator";
 import { EPISODE_SWEEP_MS, EpisodeWriter } from "./memory/episodes";
@@ -35,7 +34,7 @@ import { KbImporter } from "./kb/import";
 import { KbIndex } from "./kb/index";
 import { documentSlot } from "./kb/pdf";
 import { KnowledgeBase } from "./memory/kb";
-import { ReflectionService } from "./memory/reflection";
+import { createLearning } from "./learning/wiring";
 import { CuratedNotes } from "./memory/notes";
 import { ProfileStore } from "./memory/profile";
 import { proposeOwnerRule, registerRuleProposalActions } from "./memory/proposals";
@@ -174,6 +173,7 @@ async function main(): Promise<void> {
     maxIterations: () => settings.values.bgMaxIterations,
     // Resolved lazily: `snapshotFor` is built once the goals and the knowledge-base index exist.
     snapshot: (ctx) => snapshotFor(ctx),
+    lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
   });
   const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
@@ -210,8 +210,10 @@ async function main(): Promise<void> {
   const episodeWriter = new EpisodeWriter({
     repos,
     llm,
-    summaryAvailable: () => llm.usable("fast"),
+    // Episode summaries count toward the daily learning budget; past it an episode keeps its skeleton.
+    summaryAvailable: () => llm.usable("fast") && learning.budget.allow(),
     mode: () => settings.values.episodeMode,
+    onEpisode: (episode, turns) => learning.skillLifecycle.onEpisode(episode, turns),
     scrub: (text) => privacy.forModel(text, false),
     // Resolved lazily: the pipeline is built further down.
     busy: (laneKey) => inbound.scheduler.depth(laneKey) > 0,
@@ -219,6 +221,7 @@ async function main(): Promise<void> {
     log: log.child({ mod: "episodes" }),
   });
   let episodeTimer: ReturnType<typeof setInterval> | undefined;
+  let stopLearning: (() => void) | undefined;
   // Knowledge base: the files stay the source of truth, the index follows them (hook on write, sync at start).
   const kbIndex = new KbIndex({
     repos,
@@ -239,6 +242,7 @@ async function main(): Promise<void> {
       // A full index leaves the file in place; the document row says why it is not searchable.
       log.debug("knowledge base file was not indexed", { scopeKey, path, err });
     }
+    learning.onKbChange(scopeKey, path, content);
   };
   const kbImport = new KbImporter({
     repos,
@@ -301,6 +305,7 @@ async function main(): Promise<void> {
     log: log.child({ mod: "goals" }),
     maxIterations: () => settings.values.chatMaxIterations,
     snapshot: (ctx) => snapshotFor(ctx),
+    lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
   });
   const snapshotFor = createSnapshotFor({
     settings,
@@ -347,49 +352,32 @@ async function main(): Promise<void> {
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const ruleProposals = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
-  // Self-learning: post-turn extraction (stage 1) and the daily reflection over traces (stage 2).
-  // "Available" here means a request can be served, by the slot's own model or by its stand-in (`SLOT_FALLBACKS`).
-  const slotAvailable = (slot: Parameters<LlmRegistry["usable"]>[0]) => llm.usable(slot);
-  const autoExtract = new AutoExtractService({
+  // Self-learning (v0.6.2): the ledger, lessons, the fact write path, the skill lifecycle, the post-turn pipeline and
+  // the reflection. "Available" means a request can be served, by the slot's own model or by its stand-in (`SLOT_FALLBACKS`).
+  const learning = createLearning({
     repos,
     llm,
-    slotAvailable,
-    enabled: () => settings.values.autoExtractEnabled,
+    slotAvailable: (slot) => llm.usable(slot),
+    settings,
+    port,
+    actions,
+    owners,
+    kb,
+    skills,
+    executor,
     recall: (query) => memoryRecall.recall(query),
     // A rule picked up from an owner's direct chat is only a proposal until the owner pins it.
     onOwnerRule: (memory, turn) => {
       if (!turn.callerId) return;
       tasks.spawn(() => proposeOwnerRule(ruleProposals, turn.scopeKey, turn.callerId!, memory));
     },
-    recordTraces: () => settings.values.reflectionEnabled,
     tasks,
-    log: log.child({ mod: "auto-extract" }),
-    scrub: redactOutbound,
-    signal: shutdown.signal,
-  });
-  const reflection = new ReflectionService({
-    repos,
-    llm,
-    slotAvailable,
-    kb,
-    skills,
-    settings: () => settings.values,
     timeZone: config.timeZone,
-    tasks,
-    log: log.child({ mod: "reflection" }),
     scrub: redactOutbound,
+    forModel: (text, isOwnerDm) => privacy.forModel(text, isOwnerDm),
     signal: shutdown.signal,
-    notify: async (r) => {
-      const parts = [
-        r.lessonsAdded ? `新增 ${r.lessonsAdded} 条经验（global/LESSONS.md）` : null,
-        r.applied ? `已应用 ${r.applied} 个技能改动` : null,
-        r.drafts ? `${r.drafts} 个技能草稿待审批（Web 管理后台 → 技能 → 待审批草稿）` : null,
-      ].filter(Boolean);
-      const html = `🧠 每日复盘完成：${parts.join("；")}。`;
-      await Promise.allSettled(owners.dmScopes().map((scope) => port.sendHtml(scope.key, html, { record: false })));
-    },
+    log,
   });
-  executor.onFailure((failure) => reflection.recordToolError(failure));
   // The vault, sandbox and skill tools; MCP, plugins and channel drivers add theirs once they start.
   registerCoreTools(executor, { vault: secrets, sandbox, skills, actions, settings });
   registerSkillActions(actions, skills, port, log.child({ mod: "skills" }));
@@ -422,6 +410,7 @@ async function main(): Promise<void> {
     playbooks: new PlaybookRunner(playbookRunnerDeps),
     playbookRegistry: playbooks,
     maxIterations: () => settings.values.chatMaxIterations,
+    lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
   });
   const rateLimiter = new ChatRateLimiter({
     limits: () => ({ chatPerMin: settings.values.rateLimitChatPerMin, userPerMin: settings.values.rateLimitUserPerMin }),
@@ -434,7 +423,7 @@ async function main(): Promise<void> {
     log: log.child({ mod: "compaction" }),
     tasks,
     flush: async (segment, signal) => {
-      await autoExtract.extractSegment(segment, signal);
+      await learning.autoExtract.extractSegment(segment, signal);
     },
     isSelf: (message) => message.senderId !== null && port.identity(instanceIdOfScope(message.scopeKey) ?? "")?.id === message.senderId,
     scrub: (text) => redactOutbound(redact(text)),
@@ -472,8 +461,8 @@ async function main(): Promise<void> {
     rateLimiter,
     skills,
     sandbox,
-    autoExtract,
-    reflection,
+    lessons: learning.lessons,
+    learning: learning.pipeline,
     goals,
     notes,
     runtime: () => ({
@@ -490,7 +479,7 @@ async function main(): Promise<void> {
     compactor,
     chatTurnTimeoutSec: () => settings.values.chatTurnTimeoutSec,
   });
-  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection, compaction: nightlyCompaction });
+  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection: learning.reflection, learning, compaction: nightlyCompaction });
   settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
     for (const value of next.sensitiveValues) privacy.add(value);
@@ -546,7 +535,8 @@ async function main(): Promise<void> {
     proxyRouter,
     proxyTest: egressTest,
     consolidation,
-    reflection,
+    reflection: learning.reflection,
+    learning,
     repos,
     owners,
     pairing,
@@ -585,6 +575,7 @@ async function main(): Promise<void> {
     runner.stop();
     clearInterval(embeddingTimer);
     clearInterval(episodeTimer);
+    stopLearning?.();
     embeddingShutdown.abort();
     fallback.stop();
     privacy.stop();
@@ -642,6 +633,7 @@ async function main(): Promise<void> {
   scheduler.start();
   goals.start();
   runner.start();
+  stopLearning = learning.start();
   memoryIndexer.tick();
   embeddingTimer = setInterval(() => {
     memoryIndexer.tick();

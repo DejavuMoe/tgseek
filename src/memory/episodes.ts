@@ -214,6 +214,8 @@ export interface EpisodeWriterDeps {
   scrub: (text: string) => string;
   /** Whether a turn is running or waiting on this lane right now (the turn scheduler knows). */
   busy?: (laneKey: string) => boolean;
+  /** Told about every episode that was written, with the turns it covers (the skill lifecycle reads it). Must not throw. */
+  onEpisode?: (episode: NewEpisode & { id: number }, turns: readonly SessionTurn[]) => void;
   signal?: AbortSignal;
   log?: Pick<Logger, "debug" | "warn">;
   now?: () => number;
@@ -311,9 +313,14 @@ export class EpisodeWriter {
         if (this.deps.signal?.aborted) break;
         // The lane may have been cleared while the model was writing.
         if (episodes.coveredThrough(outline.laneKey) >= outline.lastEventId) continue;
-        episodes.insert({ ...episode, createdAt: now });
+        const id = episodes.insert({ ...episode, createdAt: now });
         touched.add(outline.scopeKey);
         report.written++;
+        try {
+          this.deps.onEpisode?.({ ...episode, id, createdAt: now }, stretch);
+        } catch (err) {
+          this.deps.log?.debug("episode observer failed", { laneKey: outline.laneKey, err });
+        }
       }
     }
     for (const scopeKey of touched) episodes.prune(scopeKey, EPISODES_PER_SCOPE);

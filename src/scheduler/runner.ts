@@ -5,7 +5,7 @@ import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 import { TRACE_RETENTION_MS } from "../db/repo/traces";
 import { ConsolidationCoordinator } from "../memory/consolidator";
-import type { ReflectionService } from "../memory/reflection";
+import type { ReflectionService } from "../learning/reflection";
 import { localDate, localParts } from "../util/time";
 
 export const VERIFY_SWEEP_MS = 10_000;
@@ -32,6 +32,8 @@ export interface RunnerDeps {
   compaction?: { startNightly(now: number): void };
   /** Daily deep reflection, started in the background after housekeeping (when `reflectionEnabled`). */
   reflection?: Pick<ReflectionService, "startNightly">;
+  /** Learning housekeeping: retention of outcomes and ledger entries, skill retirement, the weekly summary. */
+  learning?: { nightly(now?: number): void };
 }
 
 /**
@@ -109,6 +111,7 @@ export class Runner {
         purgedTraces,
       });
       this.deps.compaction?.startNightly(now);
+      this.deps.learning?.nightly(now);
       this.deps.reflection?.startNightly(now);
       return true;
     } catch (err) {

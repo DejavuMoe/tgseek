@@ -29,6 +29,11 @@ export interface ToolFailure {
   callerIsOwner: boolean;
   /** Short reason as shown to the model (already privacy-scrubbed for the caller). */
   reason: string;
+  callerId: string | null;
+  /** The transcript turn the call belongs to, for a conversation turn. */
+  turnId: string | null;
+  /** Whose work it was (E16): a scheduled job, a goal wakeup and a background task are `autonomous`. */
+  origin: "owner" | "moderator" | "member" | "autonomous";
 }
 
 /**
@@ -60,7 +65,14 @@ export class ToolExecutor {
   private reportFailure(call: LlmToolCall, ctx: ToolContext, reason: string): void {
     if (!this.failureListener) return;
     try {
-      this.failureListener({ tool: call.name, scopeKey: ctx.scope.key, callerIsOwner: ctx.caller.isOwner, reason });
+      const { caller, scope } = ctx;
+      const origin = ctx.job || ctx.goalId || ctx.backgroundTaskId ? "autonomous"
+        : caller.isOwner ? "owner"
+          : caller.caps.has("mod") || (scope.type === "dm" && scope.chatId === caller.id) ? "moderator" : "member";
+      this.failureListener({
+        tool: call.name, scopeKey: scope.key, callerIsOwner: caller.isOwner, reason,
+        callerId: caller.id, turnId: ctx.turn?.turnId ?? null, origin,
+      });
     } catch {
       // observers never break a tool call
     }

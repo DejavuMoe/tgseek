@@ -8,11 +8,12 @@
   import Select from "../../components/Select.svelte";
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
+  import { tick } from "svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { ContextBudget, EpisodeMode, LearningMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
-  import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
-  import { logLevelLabel } from "../labels";
+  import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
+  import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
+  import { learnModeLabel, logLevelLabel } from "../labels";
 
   type Settings = RuntimeSettingsValues;
 
@@ -50,13 +51,17 @@
     codeTimeoutSec: number; codeOutputKib: number; codeAllowNetwork: boolean;
   }
   interface LearningForm {
-    learningMode: LearningMode; autoExtractEnabled: boolean; reflectionEnabled: boolean;
+    factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
+    reflectionEnabled: boolean; learningWeeklySummary: boolean;
     episodeMode: EpisodeMode; kbAutoRetrieve: boolean;
     /** A cleared number input binds null; the field then shows its error and Save stays off. */
     kbMaxChunks: number | null;
+    learningDailyTokens: number | null;
   }
   /** Same bounds as `kbMaxChunks` in src/settings.ts. */
   const KB_MAX_CHUNKS = { min: 1_000, max: 500_000 } as const;
+  /** Same bounds and default as `learningDailyTokens` in src/settings.ts (0 = no limit). */
+  const LEARNING_TOKENS = { min: 0, max: 100_000_000, default: 200_000 } as const;
 
   let sandbox = $state<SandboxForm | null>(null);
   let sandboxBusy = $state(false);
@@ -70,9 +75,16 @@
     { value: "owner_dm", label: t("sbx.mode.ownerDm"), hint: t("sbx.mode.ownerDmHint") },
     { value: "owner_anywhere", label: t("sbx.mode.ownerAnywhere"), hint: t("sbx.mode.ownerAnywhereHint") },
   ]);
+  /** Facts, lessons and owner preferences share one set of modes: never, after an owner approves, or at once with an undo. */
+  const learnModes = $derived<Array<{ value: LearnMode; label: string; hint?: string }>>([
+    { value: "off", label: learnModeLabel("off"), hint: t("learn.lm.offHint") },
+    { value: "confirm", label: learnModeLabel("confirm"), hint: t("learn.lm.confirmHint") },
+    { value: "auto", label: learnModeLabel("auto"), hint: t("learn.lm.autoHint") },
+  ]);
   const learningModes = $derived<Array<{ value: LearningMode; label: string; hint?: string }>>([
-    { value: "auto", label: t("learn.mode.auto"), hint: t("learn.mode.autoHint") },
-    { value: "confirm", label: t("learn.mode.confirm"), hint: t("learn.mode.confirmHint") },
+    { value: "off", label: learnModeLabel("off"), hint: t("learn.mode.offHint") },
+    { value: "confirm", label: learnModeLabel("confirm"), hint: t("learn.mode.confirmHint") },
+    { value: "auto", label: learnModeLabel("auto"), hint: t("learn.mode.autoHint") },
   ]);
   const episodeModes = $derived<Array<{ value: EpisodeMode; label: string; hint?: string }>>([
     { value: "summary", label: t("learn.episode.summary"), hint: t("learn.episode.summaryHint") },
@@ -108,7 +120,11 @@
 
   function learningOf(values: Settings): LearningForm {
     return {
-      learningMode: values.learningMode, autoExtractEnabled: values.autoExtractEnabled, reflectionEnabled: values.reflectionEnabled,
+      // A service from before v0.6.2 only knows the extraction switch.
+      factLearningMode: values.factLearningMode ?? (values.autoExtractEnabled === false ? "off" : "auto"),
+      lessonLearningMode: values.lessonLearningMode ?? "auto", preferenceLearningMode: values.preferenceLearningMode ?? "confirm",
+      learningMode: values.learningMode, reflectionEnabled: values.reflectionEnabled, learningWeeklySummary: values.learningWeeklySummary ?? true,
+      learningDailyTokens: values.learningDailyTokens ?? LEARNING_TOKENS.default,
       episodeMode: values.episodeMode ?? "summary", kbAutoRetrieve: values.kbAutoRetrieve ?? true, kbMaxChunks: values.kbMaxChunks ?? 50_000,
     };
   }
@@ -139,6 +155,10 @@
     const value = learning?.kbMaxChunks;
     return typeof value === "number" && Number.isInteger(value) && value >= KB_MAX_CHUNKS.min && value <= KB_MAX_CHUNKS.max ? "" : t("learn.kbMaxInvalid");
   });
+  const budgetError = $derived.by(() => {
+    const value = learning?.learningDailyTokens;
+    return typeof value === "number" && Number.isInteger(value) && value >= LEARNING_TOKENS.min && value <= LEARNING_TOKENS.max ? "" : t("learn.budgetInvalid");
+  });
   /** Public-address detection is read when the process starts. */
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
@@ -161,11 +181,15 @@
     if (!keepLearning) learning = learningOf(values);
   }
 
+  /** `#/system/general?section=learning` (the Learning tab's link) scrolls to the learning form once it is shown. */
+  let learningSection = $state<HTMLElement>();
+
   async function load() {
     loading = true;
     loadError = "";
     try {
       rebase((await api<{ settings: Settings }>("settings")).settings, "all");
+      if (hashParams().get("section") === "learning") void tick().then(() => learningSection?.scrollIntoView({ block: "start" }));
     } catch (err) {
       loadError = errorText(err);
     } finally {
@@ -223,7 +247,7 @@
 
   async function saveLearning(event: SubmitEvent) {
     event.preventDefault();
-    if (!learning || learningBusy || !learningDirty || kbMaxError) return;
+    if (!learning || learningBusy || !learningDirty || kbMaxError || budgetError) return;
     learningBusy = true;
     learningError = "";
     try {
@@ -361,22 +385,41 @@
     </form>
   </Section>
 
+  <div id="learning" class="anchor-target" bind:this={learningSection}>
   <Section title={t("learn.title")} description={t("learn.desc")}>
+    {#snippet actions()}<a class="btn sm" href="#/agent/learning">{t("learn.ledgerLink")}<Icon name="arrow-right" size={13} /></a>{/snippet}
     {#if learningError}<Notice tone="danger">{learningError}</Notice>{/if}
     <form class="card" onsubmit={saveLearning}>
       <div class="card-body form">
-        <div class="form-grid three">
+        <span class="form-section-title">{t("learn.modesTitle")}</span>
+        <span class="field-hint">{t("learn.modesDesc")}</span>
+        <div class="form-grid">
+          <Field label={t("learn.fact")} hint={t("learn.factHint")}>
+            <Select label={t("learn.fact")} options={learnModes} bind:value={learning.factLearningMode} />
+          </Field>
+          <Field label={t("learn.lesson")} hint={t("learn.lessonHint")}>
+            <Select label={t("learn.lesson")} options={learnModes} bind:value={learning.lessonLearningMode} />
+          </Field>
+          <Field label={t("learn.preference")} hint={t("learn.preferenceHint")}>
+            <Select label={t("learn.preference")} options={learnModes} bind:value={learning.preferenceLearningMode} />
+          </Field>
           <Field label={t("learn.mode")} hint={t("learn.modeHint")}>
             <Select label={t("learn.mode")} options={learningModes} bind:value={learning.learningMode} />
           </Field>
         </div>
+        <div class="form-grid">
+          <Field label={t("learn.budget")} hint={t("learn.budgetHint")} error={budgetError}>
+            <input class="input tnum" type="number" min={LEARNING_TOKENS.min} max={LEARNING_TOKENS.max} step="1" inputmode="numeric"
+              bind:value={learning.learningDailyTokens} aria-invalid={Boolean(budgetError)} required />
+          </Field>
+        </div>
       </div>
       <div class="settings">
-        <Setting title={t("learn.autoExtract")} description={t("learn.autoExtractDesc")}>
-          <Switch checked={learning.autoExtractEnabled} label={t("learn.autoExtract")} onchange={(v) => { if (learning) learning.autoExtractEnabled = v; }} />
-        </Setting>
         <Setting title={t("learn.reflection")} description={t("learn.reflectionDesc")}>
           <Switch checked={learning.reflectionEnabled} label={t("learn.reflection")} onchange={(v) => { if (learning) learning.reflectionEnabled = v; }} />
+        </Setting>
+        <Setting title={t("learn.weekly")} description={t("learn.weeklyDesc")}>
+          <Switch checked={learning.learningWeeklySummary} label={t("learn.weekly")} onchange={(v) => { if (learning) learning.learningWeeklySummary = v; }} />
         </Setting>
       </div>
       <div class="card-body form">
@@ -400,10 +443,11 @@
       <div class="card-footer">
         <span class="grow"></span>
         <button class="btn" type="button" disabled={learningBusy || !learningDirty} onclick={() => { if (saved) learning = learningOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty || Boolean(kbMaxError)}>{learningBusy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty || Boolean(kbMaxError) || Boolean(budgetError)}>{learningBusy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
   </Section>
+  </div>
 
   <Section title={t("sbx.title")} description={t("sbx.desc")}>
     <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>

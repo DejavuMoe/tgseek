@@ -6,6 +6,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Learning & Evolution ([roadmap](docs/roadmap.md), milestone `v0.6.2`): the bot learns from how its answers land, uses what it learned in later turns, and shows every learned change with its evidence and an undo. The database moves to schema `v8` on first start (additive; see Upgrade notes).
+
+### Added
+
+- **The bot notices how a turn went.** Every turn gets an outcome: whether it worked, which tools ran and failed, whether the person corrected it in their next message, asked the same thing again, or reacted to the reply. A 👍 or 👎 on the bot's reply counts as feedback, but only from the person the reply was for, or from an owner. There are no feedback buttons and no commands to learn.
+- **Lessons.** A correction ("no, use bullet points"), an explicit request ("remember to always check the staging log first") or a task that needed several tools is reviewed in the background, and what is worth keeping becomes a *lesson*: one sentence about how to work or how to answer someone. The few lessons that fit a message are added to the prompt of later turns. A lesson that keeps getting corrected loses confidence and is retired; a retired lesson can be restored for 90 days.
+- **Who may teach what is fixed in code.** An owner's lessons can apply everywhere. A moderator's lessons apply to that conversation. A member can only teach the bot how to answer *them* in that conversation: it reaches no other member, no other chat and never the owner's global lessons. Goals, background tasks, scheduled jobs and anything read from a web page, a file or a tool teach nothing; a sentence copied from a tool result, or one that reads like an instruction about the bot's rules, permissions or secrets, is refused.
+- **Skills that write and retire themselves.** When the owner asks for the same multi-step task a second time (five or more tool calls, no error, not corrected), the bot drafts a skill from the two runs and says so. A skill that was corrected proposes a revision of itself. A skill nobody used for 90 days, or that keeps failing, is switched off with a notice. Nothing is deleted. When there are more skills than fit the prompt, the ones relevant to the message and with the better track record are listed.
+- **Owner preferences that evolve.** When the owner corrects the same thing twice, the bot proposes one line for the owner preferences of the persona and asks first. Identity and rules are never changed by the bot.
+- **A ledger of everything learned, with undo.** **Agent & RBAC → Learning** lists every learned change (a fact, a profile entry, a lesson, a skill change, an owner preference) with where it came from and what it rests on, what waits for approval, and an **Undo** for each. Lessons can be added, edited, retired and restored there. Items that need confirmation are sent to the owner's chat at once with approve and discard buttons; once a week the owner gets a "what I learned" summary with an undo button per item.
+- **Controls.** A mode per kind of learning (facts, lessons, owner preferences, skills: automatic, ask first, off), a switch per conversation (**Agent & RBAC → Memory & chats**), and a daily token budget for learning (`learningDailyTokens`, default 200 000). When the budget is used up, learning pauses until the next day and the owner is told once; replies are not affected.
+- **Weekly figures.** The dashboard card **Learning this week** shows the last 7 days against the 7 before, and the share of corrected answers for eight weeks: turns, corrected and repeated requests, failed turns and tool errors, turns that used a lesson or a skill, what was learned, retired and undone, and the tokens learning used.
+- **Reactions from four platforms.** The official `channel-telegram`, `channel-discord`, `channel-slack` and `channel-feishu` plugins (`v2.1.0`, core ≥ `0.6.2`) report reactions on the bot's replies. Telegram needs the bot to be an administrator in groups; Slack and Feishu need one more event subscription and permission (see the channel pages of the user guide); Discord needs nothing.
+
+### Changed
+
+- **Reflection reads evidence per source.** The daily review (and an early one, when a conversation ran into trouble and then fell quiet) looks at the owner's records, each conversation's moderators and each member separately, so one person's corrections never shape what is kept for another. It can rewrite, merge and retire lessons instead of only appending to a file.
+- **`LESSONS.md` mirrors the lessons.** `global/LESSONS.md` now lists the global lessons and is rewritten when they change; editing the file adds or retires lessons. Its tail is no longer pasted into prompts: lessons are picked per message.
+- **The per-turn memory call also notices corrections and praise** of the previous answer, for every caller. The heavier review runs only when there is something to learn from (a correction, a success after a failure, three or more tool calls, a request to remember), so most turns cost nothing extra.
+- **Setting renamed.** *Extract memories after conversations* (`autoExtractEnabled`) became **Facts and profiles**: automatic, ask first, or off (`factLearningMode`). An installation that had it switched off stays off.
+- The skill learning mode (`learningMode`) gains `off`: the bot then proposes no skill by itself; a skill the owner asks for explicitly is still drafted for approval.
+
+### API
+
+- Learning: `GET /api/learning/overview`, `GET /api/learning/events` (filters `status`, `kind`, `scope`, `before`, `limit`), `POST /api/learning/events/<id>/approve|reject|undo` (`409` when the entry is not in a state for it), `GET|POST /api/learning/lessons`, `PUT|DELETE /api/learning/lessons/<id>`, `POST /api/learning/lessons/<id>/restore`, `GET|PUT /api/learning/chat?scope=`.
+- Settings: `factLearningMode`, `lessonLearningMode`, `preferenceLearningMode`, `learningDailyTokens`, `learningWeeklySummary`; `learningMode` accepts `off`. `autoExtractEnabled` is still accepted and mapped.
+- `POST /api/agent/reflect` reports `lessonsUpdated`, `lessonsRetired`, `pending`, `preferences` and `groups` as well.
+- Channel drivers (`@tgseek/sdk`): the optional inbound event `{ type: "reaction", reaction: InboundReaction }` and the limits `MAX_REACTIONS_PER_EVENT`, `MAX_REACTION_CHARS`.
+- Usage purposes: `learning` (the review after a turn, reflection, skill drafting, episode summaries) next to `extract`.
+
+### Upgrade notes
+
+- **Schema `v8`** is applied on first start and is additive; a database opened by this version cannot be opened by an older one, so back up `<DATA_DIR>` first if you may need to go back.
+- **Existing `LESSONS.md` lines become lessons.** On first start the bullet lines of `global/LESSONS.md` are taken over as global lessons (the file gets its new layout the next time a lesson changes). Check **Agent & RBAC → Learning → Lessons** afterwards and retire what no longer applies.
+- **To receive reactions**, update the four channel plugins to `v2.1.0` in **Extensions**, then follow the platform steps in the user guide (Telegram: make the bot a group administrator; Slack: scope `reactions:read` and the `reaction_added` / `reaction_removed` events, then reinstall the app; Feishu: the two reaction events and a new app version). Without them everything else still works; the bot then learns from corrections in text only.
+- Learning adds background model calls only on a signal and stays within `learningDailyTokens`. Set a mode to **Ask first** or **Off** under **System & Security → General → Self-learning & evolution** if you prefer to approve changes.
+
+### Testing
+
+- `test/e2e-v062.test.ts` runs the real process against scripted models: an owner's correction becomes a lesson and reaches the next similar turn; a member's correction changes only the answers to that member in that group; reactions count only from the person the reply was for or an owner; a skill is drafted after the second similar five-step task, with its evidence, and not after the first; undo and restore; an instruction in a fetched page does not become a lesson; learning stops at its budget while replies go on.
+- Unit tests for the learning modules (origin and reach, text screening, the ledger, lessons, the pipeline, the skill lifecycle, owner preferences, reflection, the API) and the `v7` → `v8` migration.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.1] - 2026-12-10
 
 Layered Memory & Knowledge ([roadmap](docs/roadmap.md), milestone `v0.6.1`): the bot keeps what it learns in layers with clear owners, forgets nothing silently, can look up its own earlier work, and answers from documents with their sources. The database moves to schema `v7` on first start (additive; see Upgrade notes).

@@ -99,10 +99,13 @@ Also check that the person has the permission: owners depend on the **Who can us
 
 See [Memory](memory.md) for how the layers work.
 
-- **Nothing is learned**: check **System & Security → General → Self-learning & evolution → Extract memories after conversations**, and that a model answers for the `fast` slot (**Models** shows which slot stands in when it is empty).
+- **Nothing is learned**: check **System & Security → General → Self-learning & evolution → Learning modes** (a kind set to **Off** is never learned, one set to **Ask first** waits under **Agent & RBAC → Learning**), that the conversation's own **Learning** switch is on, that today's learning budget is not used up (**Agent & RBAC → Learning**), and that a model answers for the `fast` slot (**Models** shows which slot stands in when it is empty).
 - **A fact from one group is unknown in another**: this is by design. Memory is kept per conversation. Only what a person says about how to address and answer them follows that person.
 - **An old fact came back, or a memory disappeared**: open the conversation under **Agent & RBAC → Memory & chats** and press **Retired (n)**. Retired memories can be restored for 30 days.
 - **A member's "rule" was not kept**: only an owner, a moderator or a person in their own direct chat can set a rule.
+- **The bot learned something wrong**: open **Agent & RBAC → Learning**, find the entry in the **Learning log** and press **Undo**, or retire the lesson under **Lessons**. See [Learning](learning.md).
+- **A 👍 or 👎 on an answer changes nothing**: a reaction counts only from the person the answer was for, or from an owner, and only on the bot's own reply. The channel plugin must be `v2.1.0` or later, and Telegram, Slack and Feishu need a platform setting ([Learning](learning.md#reactions-on-each-platform)).
+- **A correction by a member is not used for others**: this is by design. A member can only teach the bot how to answer them in that group.
 
 ## The bot does not answer from the knowledge base
 

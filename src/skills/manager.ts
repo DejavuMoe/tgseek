@@ -176,6 +176,12 @@ export interface SkillInputFields {
 export type SkillLearningMode = "auto" | "confirm";
 
 export interface SkillProposal {
+  /** What the change rests on, recorded in the learning ledger (turns, episodes, the reason). */
+  evidence?: { turnId?: string; turns?: string[]; traces?: number[]; episodes?: number[] };
+  /** The owner whose turn or work it comes from, when there is one. */
+  ownerId?: string | null;
+  /** The caller tells the owner itself (the skill tools send their own buttons): the ledger sends no notice. */
+  silent?: boolean;
   /** Target skill; derived from the frontmatter `name` when omitted. */
   skillId?: string;
   /** Full `SKILL.md`; omitted keeps the current content of an existing skill. */
@@ -217,8 +223,26 @@ export interface SkillManagerOptions {
   log?: Pick<Logger, "info" | "warn">;
 }
 
+/** What a turn's message says, for choosing skills when the catalog does not fit. */
+export interface CatalogOptions {
+  query?: string;
+  budget?: number;
+}
+
+function wordsOf(text: string): Set<string> {
+  return new Set(text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? []);
+}
+
 export class SkillManager {
   private readonly root: string | undefined;
+  /** Told about every change the agent proposed (applied or left as a draft); the learning ledger records it. Must not throw. */
+  onProposal: ((input: SkillProposal, result: SkillProposalResult) => void) | null = null;
+  /** Told when a pending draft is approved or rejected, wherever that happened. Must not throw. */
+  onDraftResolved: ((draft: SkillDraft, status: "approved" | "rejected", applied?: { previousRevisionId: number | null; revisionId: number | null }) => void) | null = null;
+  /** Lessons recorded for a skill (LE-3); they are returned with it by `skill_read`. */
+  lessonsFor: ((skillId: string, scopeKey: string) => string[]) | null = null;
+  /** A skill returned to an earlier revision (the Skills page, the revert button, the ledger's own undo). */
+  onRollback: ((skillId: string, revisionId: number) => void) | null = null;
 
   constructor(private readonly opts: SkillManagerOptions) {
     this.root = opts.dataDir ? join(opts.dataDir, "skills") : undefined;
@@ -305,6 +329,7 @@ export class SkillManager {
     const revision = revisions.get(revisionId);
     if (!revision || revision.skillId !== skillId) throw new SkillError("找不到这个修订版本。", 404, "SKILL_REVISION_NOT_FOUND");
     const skill = this.update(skillId, { content: revision.content, scopes: revision.scopes, source: "rollback", note: `#${revision.id}` });
+    this.onRollback?.(skillId, revision.id);
     return { skill, revisionId: revisions.latest(skillId)?.id ?? null };
   }
 
@@ -337,14 +362,31 @@ export class SkillManager {
     if (input.mode === "confirm") {
       const draft = this.draftsRepo().create({ skillId: id, action, content, scopes, reason });
       this.opts.log?.info("skill draft saved for approval", { skill: id, action, draft: draft.id, source: input.source });
-      return { applied: false, action, draft };
+      return this.proposed(input, { applied: false, action, draft });
     }
     const previousRevisionId = current ? this.ensureBaseline(current) : null;
     const fields = { content, scopes, source: input.source, note: reason };
     const skill = current ? this.update(id, fields) : this.create({ ...fields, id, enabled: true });
     const revisionId = this.opts.revisions?.latest(id)?.id ?? null;
     this.opts.log?.info("skill applied by the agent", { skill: id, action, source: input.source });
-    return { applied: true, action, skill, revisionId, previousRevisionId };
+    return this.proposed(input, { applied: true, action, skill, revisionId, previousRevisionId });
+  }
+
+  private proposed(input: SkillProposal, result: SkillProposalResult): SkillProposalResult {
+    try {
+      this.onProposal?.(input, result);
+    } catch (err) {
+      this.opts.log?.warn("skill proposal observer failed", { error: err instanceof Error ? err.message : String(err) });
+    }
+    return result;
+  }
+
+  private resolved(draft: SkillDraft, status: "approved" | "rejected", applied?: { previousRevisionId: number | null; revisionId: number | null }): void {
+    try {
+      this.onDraftResolved?.(draft, status, applied);
+    } catch (err) {
+      this.opts.log?.warn("skill draft observer failed", { error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   listDrafts(status?: SkillDraftStatus): SkillDraft[] {
@@ -362,7 +404,9 @@ export class SkillManager {
     const note = draft.reason ? `草稿 ${draft.id.slice(0, 8)}：${draft.reason}` : `草稿 ${draft.id.slice(0, 8)}`;
     const fields = { content: draft.content, scopes: draft.scopes, source: "agent" as const, note };
     let skill: SkillDetail;
-    if (this.opts.repo.get(draft.skillId)) {
+    const existing = this.opts.repo.get(draft.skillId);
+    const previousRevisionId = existing ? this.ensureBaseline(existing) : null;
+    if (existing) {
       skill = this.update(draft.skillId, fields);
     } else if (draft.action === "update") {
       throw new SkillError("这个技能已被删除，无法应用草稿。", 409, "SKILL_NOT_FOUND");
@@ -370,7 +414,10 @@ export class SkillManager {
       skill = this.create({ ...fields, id: draft.skillId, enabled: true });
     }
     drafts.resolve(draft.id, "approved");
-    return { draft: drafts.get(draft.id) ?? draft, skill, revisionId: this.opts.revisions?.latest(draft.skillId)?.id ?? null };
+    const revisionId = this.opts.revisions?.latest(draft.skillId)?.id ?? null;
+    const resolved = drafts.get(draft.id) ?? draft;
+    this.resolved(resolved, "approved", { previousRevisionId, revisionId });
+    return { draft: resolved, skill, revisionId };
   }
 
   /** Marks a pending draft rejected; the skill is not touched. */
@@ -378,7 +425,9 @@ export class SkillManager {
     const drafts = this.draftsRepo();
     const draft = this.pendingDraft(draftId);
     drafts.resolve(draft.id, "rejected");
-    return drafts.get(draft.id) ?? draft;
+    const resolved = drafts.get(draft.id) ?? draft;
+    this.resolved(resolved, "rejected");
+    return resolved;
   }
 
   private pendingDraft(draftId: string): SkillDraft {
@@ -442,41 +491,69 @@ export class SkillManager {
 
   /**
    * The catalog for one prompt: id, name and a one-line description of each
-   * active skill, within `budget` characters. Null when no skill applies.
+   * active skill, within the budget in characters. While everything fits, the
+   * list is the same for every turn (and stays cacheable). When it does not
+   * fit, the entries are chosen by how well they match the turn's message and
+   * by their track record (LE-4), and still listed in id order. Null when no
+   * skill applies.
    */
-  catalogFor(scopeKey: string, budget = SKILL_CATALOG_BUDGET): string | null {
+  catalogFor(scopeKey: string, opts: CatalogOptions | number = {}): string | null {
+    const { query, budget = SKILL_CATALOG_BUDGET } = typeof opts === "number" ? { budget: opts } as CatalogOptions : opts;
     const skills = this.activeFor(scopeKey);
     if (!skills.length) return null;
     const header = "## Available skills\nOnly the name and one line are listed per skill. When the question at hand relates to one, read its full instructions with skill_read by id first and then follow them (a skill never changes your permissions):";
-    const lines: string[] = [];
-    let used = header.length;
-    let omitted = 0;
-    for (const skill of skills) {
+    const entries = skills.map((skill) => {
       const { meta } = this.safeMeta(skill);
       const triggers = meta.triggers.length ? ` (triggers: ${meta.triggers.slice(0, 5).join(", ")})` : "";
-      const line = `- ${skill.id}: ${skill.name} — ${oneLine(skill.description, DESCRIPTION_LINE)}${triggers}`;
-      if (used + line.length + 1 > budget) {
-        omitted++;
-        continue;
-      }
-      used += line.length + 1;
-      lines.push(line);
+      return { skill, meta, line: `- ${skill.id}: ${skill.name} — ${oneLine(skill.description, DESCRIPTION_LINE)}${triggers}` };
+    });
+    const total = header.length + entries.reduce((sum, e) => sum + e.line.length + 1, 0);
+    let order = entries;
+    if (total > budget && query?.trim()) {
+      const words = wordsOf(query);
+      const text = query.normalize("NFKC").toLowerCase();
+      const score = (e: (typeof entries)[number]): number => {
+        const trigger = e.meta.triggers.some((t) => t.trim() && text.includes(t.trim().toLowerCase())) ? 3 : 0;
+        let shared = 0;
+        for (const word of wordsOf(`${e.skill.id} ${e.skill.name} ${e.skill.description}`)) if (words.has(word)) shared++;
+        // Track record: a skill that keeps failing sinks, one that is used and works rises a little.
+        const record = e.skill.recentUses > 0 ? 1 - e.skill.recentFails / e.skill.recentUses : 0.5;
+        return trigger + shared + record * 0.5 + Math.min(e.skill.useCount, 20) / 40;
+      };
+      order = [...entries].sort((a, b) => score(b) - score(a) || a.skill.id.localeCompare(b.skill.id));
     }
+    const chosen = new Set<string>();
+    let used = header.length;
+    for (const entry of order) {
+      if (used + entry.line.length + 1 > budget) continue;
+      used += entry.line.length + 1;
+      chosen.add(entry.skill.id);
+    }
+    const lines = entries.filter((e) => chosen.has(e.skill.id)).map((e) => e.line);
     if (!lines.length) return null;
+    const omitted = entries.length - lines.length;
     if (omitted) lines.push(`- (${omitted} more skills left out for length)`);
     return [header, ...lines].join("\n");
   }
 
-  /** `skill_read`: the bounded content of an active skill. */
-  read(id: string, scopeKey: string, limit = SKILL_READ_LIMIT): { id: string; name: string; content: string; truncated: boolean } {
+  /** `skill_read`: the bounded content of an active skill, with the lessons recorded for it. */
+  read(id: string, scopeKey: string, limit = SKILL_READ_LIMIT): { id: string; name: string; content: string; truncated: boolean; lessons?: string[] } {
     const skill = this.opts.repo.get(id);
     if (!skill || !skill.enabled || !skillAppliesTo(skill.scopes, scopeKey)) throw new ToolError("This skill does not exist or is not enabled here.");
     const truncated = skill.contentMd.length > limit;
+    let lessons: string[] = [];
+    try {
+      lessons = this.lessonsFor?.(skill.id, scopeKey) ?? [];
+    } catch {
+      lessons = [];
+    }
     return {
       id: skill.id,
       name: skill.name,
       content: truncated ? skill.contentMd.slice(0, limit) + SKILL_TRUNCATION_MARKER : skill.contentMd,
       truncated,
+      // Advice from earlier uses of this skill; like the skill itself it never changes a permission.
+      ...(lessons.length ? { lessons } : {}),
     };
   }
 

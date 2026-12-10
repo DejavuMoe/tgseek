@@ -1,0 +1,266 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import IdText from "../../components/IdText.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import Segmented from "../../components/Segmented.svelte";
+  import Select from "../../components/Select.svelte";
+  import { errorText, learningApi } from "../../lib/api";
+  import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
+  import type { Chat, Lesson, LessonKind, LessonScope } from "../../lib/types";
+  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { LESSON_KINDS, learningOriginHint, learningOriginLabel, lessonKindHint, lessonKindLabel, lessonRetireLabel, lessonSourceLabel } from "../labels";
+  import LessonDrawer from "./LessonDrawer.svelte";
+  import { chatName } from "./scopes";
+
+  /**
+   * Lessons by scope: the global ones (mirrored to `global/LESSONS.md`) and those of each conversation, grouped by how
+   * far they reach. Retired lessons stay restorable for 90 days. `onchanged` refreshes the figures above.
+   */
+  let { chats = [], onchanged }: { chats?: Chat[]; onchanged?: () => void } = $props();
+
+  const PAGE = 100;
+  /** `LESSON_RETIRED_RETENTION_MS` in src/db/repo/lessons.ts. */
+  const RETENTION_MS = 90 * 86_400_000;
+  type View = "live" | "retired";
+
+  let scope = $state("global");
+  let view = $state<View>("live");
+  let lessons = $state<Lesson[]>([]);
+  let scopes = $state<LessonScope[]>([]);
+  let caps = $state<Partial<Record<LessonKind, number>>>({});
+  let nextBefore = $state<number | null>(null);
+  let loaded = $state(false);
+  let loading = $state(false);
+  let error = $state("");
+  let editing = $state<{ lesson: Lesson | null } | null>(null);
+  /** The lesson being retired or restored; one at a time. */
+  let busy = $state<number | null>(null);
+  let controller: AbortController | null = null;
+  $effect(() => () => controller?.abort());
+
+  async function load(before: number | null = null) {
+    controller?.abort();
+    const mine = (controller = new AbortController());
+    loading = true;
+    try {
+      const data = await learningApi.lessons({ scope, retired: view === "retired", limit: PAGE, before: before ?? undefined }, mine.signal);
+      if (before === null) lessons = data.lessons;
+      else {
+        const known = new Set(lessons.map((l) => l.id));
+        lessons = [...lessons, ...data.lessons.filter((l) => !known.has(l.id))];
+      }
+      scopes = data.scopes;
+      caps = data.caps;
+      nextBefore = data.nextBefore;
+      error = "";
+    } catch (err) {
+      if (!mine.signal.aborted) error = errorText(err);
+    } finally {
+      if (controller === mine) {
+        loading = false;
+        loaded = true;
+        controller = null;
+      }
+    }
+  }
+  $effect(() => {
+    void scope;
+    void view;
+    untrack(() => void load());
+  });
+
+  function changed() {
+    void load();
+    onchanged?.();
+  }
+
+  /** A saved lesson is in use: the list switches back to the live view (which loads it) or reloads. */
+  function saved() {
+    editing = null;
+    if (view === "live") changed();
+    else {
+      view = "live";
+      onchanged?.();
+    }
+  }
+
+  const scopeTitle = (key: string) => {
+    if (key === "global") return t("lsn.global");
+    const chat = chats.find((c) => c.scopeKey === key);
+    return chat ? chatName(chat) : key;
+  };
+  const countsOf = (key: string) => scopes.find((s) => s.scopeKey === key) ?? { scopeKey: key, live: 0, retired: 0 };
+  /** Global first, then the scopes that hold lessons, then every other known conversation (so a first lesson can be added). */
+  const scopeOptions = $derived.by(() => {
+    const keys = ["global", ...scopes.map((s) => s.scopeKey).filter((key) => key !== "global")];
+    for (const chat of chats) if (!keys.includes(chat.scopeKey)) keys.push(chat.scopeKey);
+    if (!keys.includes(scope)) keys.push(scope);
+    return keys.map((key) => {
+      const c = countsOf(key);
+      const counts = t("lsn.scopeCounts", { live: count(c.live), retired: count(c.retired) });
+      return { value: key, label: scopeTitle(key), hint: key === "global" ? counts : counts + " · " + key };
+    });
+  });
+  const current = $derived(countsOf(scope));
+  const isGlobal = $derived(scope === "global");
+  const groups = $derived(LESSON_KINDS.map((kind) => ({ kind, items: lessons.filter((l) => l.kind === kind) })).filter((g) => g.items.length > 0));
+
+  async function retire(lesson: Lesson) {
+    if (busy !== null) return;
+    if (!(await confirmAction({ title: t("lsn.retireTitle"), body: t("lsn.retireBody", { text: oneLine(lesson.text, 160) }), confirmLabel: t("lsn.retire"), danger: true }))) return;
+    busy = lesson.id;
+    try {
+      await learningApi.retireLesson(lesson.id);
+      lessons = lessons.filter((l) => l.id !== lesson.id);
+      toast(t("lsn.retired"));
+      changed();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function restore(lesson: Lesson) {
+    if (busy !== null) return;
+    busy = lesson.id;
+    try {
+      await learningApi.restoreLesson(lesson.id);
+      lessons = lessons.filter((l) => l.id !== lesson.id);
+      toast(t("lsn.restored"));
+      changed();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      busy = null;
+    }
+  }
+</script>
+
+{#snippet subjectOf(lesson: Lesson)}
+  {#if lesson.kind === "member"}
+    <span class="break-anywhere" title={lesson.subject}>{t("lsn.member", { name: lesson.subjectName || lesson.subject })}</span>
+  {:else if lesson.subject}
+    <Badge outline><Icon name={lesson.kind === "tool" ? "zap" : "book"} size={12} /><IdText text={lesson.subject} /></Badge>
+  {/if}
+{/snippet}
+
+<div class="lsn">
+  <div class="toolbar">
+    <Select size="sm" class="lsn-scope" label={t("lsn.scope")} bind:value={scope} options={scopeOptions} />
+    <Segmented label={t("lsn.view")} value={view} onchange={(next) => (view = next)} options={[
+      { value: "live", label: t("lsn.view.live", { n: count(current.live) }) },
+      { value: "retired", label: t("lsn.view.retired", { n: count(current.retired) }) },
+    ]} />
+    <span class="grow"></span>
+    <button class="btn primary sm" type="button" onclick={() => (editing = { lesson: null })}><Icon name="plus" size={14} />{t("lsn.add")}</button>
+  </div>
+
+  <p class="panel-note"><Icon name="info" size={14} />{view === "retired" ? t("lsn.retiredNote") : t("lsn.note")}</p>
+  {#if isGlobal}<p class="panel-note"><Icon name="file" size={14} />{t("lsn.mirror")}</p>{/if}
+
+  {#if error}
+    <Notice tone="danger">
+      <div class="notice-row">
+        <span class="grow">{t("common.loadFailedWith", { error })}</span>
+        <button class="btn sm" type="button" disabled={loading} onclick={() => load()}>{t("common.retry")}</button>
+      </div>
+    </Notice>
+  {/if}
+
+  {#if !loaded}
+    <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+  {:else if lessons.length === 0}
+    {#if !error}
+      <div class="card">
+        {#if view === "retired"}<Empty icon="history" title={t("lsn.emptyRetired")} hint={t("lsn.emptyRetiredHint")} />
+        {:else}<Empty icon="book" title={t("lsn.empty")} hint={t("lsn.emptyHint")} />{/if}
+      </div>
+    {/if}
+  {:else if view === "retired"}
+    <div class="card">
+      <div class="list">
+        {#each lessons as lesson (lesson.id)}
+          {@const at = lesson.retiredAt ?? lesson.updatedAt}
+          <div class="list-item">
+            <div class="list-body">
+              <span class="list-text break-anywhere">{lesson.text}</span>
+              <span class="list-meta">
+                <Badge tone="warn">{lessonRetireLabel(lesson.retiredReason)}</Badge>
+                <span>{lessonKindLabel(lesson.kind)}</span>
+                {@render subjectOf(lesson)}
+                {#if lesson.supersededBy}<span class="tnum">{t("lsn.replacedBy", { id: lesson.supersededBy })}</span>{/if}
+                <span class="tnum" title={datetimeFull(at)}>{t("lsn.retiredAt", { when: datetime(at) })}</span>
+                <span class="tnum warn-fg" title={datetimeFull(at + RETENTION_MS)}>{t("lsn.purgeAt", { when: datetime(at + RETENTION_MS) })}</span>
+                <span class="tnum">#{lesson.id}</span>
+              </span>
+            </div>
+            <div class="row-actions">
+              <button class="btn sm" type="button" disabled={busy !== null} aria-label={t("lsn.restoreNamed", { id: lesson.id })} onclick={() => restore(lesson)}>
+                <span class:spin={busy === lesson.id}><Icon name={busy === lesson.id ? "loader" : "history"} size={14} /></span>{t("lsn.restore")}
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {:else}
+    {#each groups as group (group.kind)}
+      <div class="card">
+        <div class="card-band">
+          <span class="band-title">{lessonKindLabel(group.kind)}<span class="fg-3 tnum">{count(group.items.length)}</span></span>
+          <span class="lsn-band-hint">{lessonKindHint(group.kind, isGlobal)}</span>
+        </div>
+        <div class="list">
+          {#each group.items as lesson (lesson.id)}
+            <div class="list-item">
+              <div class="list-body">
+                <span class="list-text break-anywhere">{lesson.text}</span>
+                <span class="list-meta">
+                  {@render subjectOf(lesson)}
+                  <span class="tnum" title={t("lsn.confidenceTip")}>{t("lsn.confidence", { p: Math.round(lesson.confidence * 100) + "%" })}</span>
+                  {#if lesson.useCount}
+                    <span class="tnum" title={lesson.lastUsedAt ? t("mem.usedTip", { when: datetimeFull(lesson.lastUsedAt) }) : undefined}>{t("mem.used", { n: lesson.useCount })}</span>
+                  {:else}<span>{t("lsn.unused")}</span>{/if}
+                  <span title={learningOriginHint(lesson.origin)}>{t("lsn.from", { origin: learningOriginLabel(lesson.origin) })}</span>
+                  <span>{lessonSourceLabel(lesson.source)}</span>
+                  <span class="tnum" title={datetimeFull(lesson.updatedAt)}>{t("common.updatedAt", { when: datetime(lesson.updatedAt) })}</span>
+                  <span class="tnum">#{lesson.id}</span>
+                </span>
+              </div>
+              <div class="row-actions">
+                <button class="btn ghost" type="button" disabled={busy !== null} onclick={() => (editing = { lesson })}>{t("common.edit")}</button>
+                <button class="btn ghost danger-fg" type="button" disabled={busy !== null} onclick={() => retire(lesson)}>{t("lsn.retire")}</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/each}
+  {/if}
+  {#if loaded && loading && lessons.length}<p class="fg-3" role="status">{t("common.loading")}</p>{/if}
+  {#if nextBefore !== null && !loading}
+    <div class="lsn-more"><button class="btn sm" type="button" onclick={() => load(nextBefore)}>{t("mem.loadMore")}</button></div>
+  {/if}
+</div>
+
+{#if editing}
+  <LessonDrawer scopeKey={scope} scopeLabel={scopeTitle(scope)} lesson={editing.lesson} {caps} onclose={() => (editing = null)}
+    onsaved={saved} />
+{/if}
+
+<style>
+  .lsn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+  .lsn > :global(*) { margin-top: 0; }
+  .lsn :global(.lsn-scope) { flex: 0 1 320px; min-width: 0; }
+  .lsn .band-title > span { font-weight: 400; }
+  .lsn-band-hint { min-width: 0; overflow-wrap: anywhere; }
+  .lsn-more { display: flex; justify-content: center; }
+  @media (max-width: 640px) {
+    .lsn :global(.lsn-scope) { flex: 1 1 100%; }
+  }
+</style>

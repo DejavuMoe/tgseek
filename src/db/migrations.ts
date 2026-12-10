@@ -722,6 +722,122 @@ function applyV7(db: Db): void {
   db.run("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')");
 }
 
+/**
+ * v8: learning and evolution (v0.6.2).
+ *
+ * - `turn_outcomes`: one row per conversation turn, keyed by the transcript's
+ *   `turn_id`: how it ended, what its tools did, the feedback it got later (a
+ *   reaction, a correction or praise in the next message, a rephrased request)
+ *   and which lessons and skills it carried. No message text is stored here.
+ * - `turn_replies`: which message the agent sent for which turn, so a
+ *   reaction on a reply finds its turn.
+ * - `lessons`: what the agent learned about how to work, one row per lesson,
+ *   with its reach (`kind`, `scope_key`, `subject`), its origin, evidence,
+ *   confidence and use. A lesson is retired, not deleted.
+ * - `learning_events`: the ledger of every learned change with the state
+ *   before and after, so each entry can be approved, rejected or undone.
+ * - `agent_traces` gains the turn, the caller and the origin of a trace;
+ *   `skills` gains use counters.
+ */
+const V8_LEARNING = `
+CREATE TABLE IF NOT EXISTS turn_outcomes (
+  turn_id TEXT PRIMARY KEY,
+  scope_key TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '',
+  lane_key TEXT NOT NULL,
+  caller_id TEXT,
+  origin TEXT NOT NULL DEFAULT 'member',
+  trigger_message_id TEXT,
+  status TEXT NOT NULL DEFAULT 'ok',
+  tool_calls INTEGER NOT NULL DEFAULT 0,
+  tool_errors INTEGER NOT NULL DEFAULT 0,
+  hit_limit INTEGER NOT NULL DEFAULT 0,
+  guard_fired INTEGER NOT NULL DEFAULT 0,
+  feedback INTEGER NOT NULL DEFAULT 0,
+  feedback_source TEXT,
+  retried INTEGER NOT NULL DEFAULT 0,
+  lessons_json TEXT NOT NULL DEFAULT '[]',
+  skills_json TEXT NOT NULL DEFAULT '[]',
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_outcomes_lane ON turn_outcomes(lane_key, ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_turn_outcomes_scope ON turn_outcomes(scope_key, ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_turn_outcomes_ended ON turn_outcomes(ended_at);
+
+CREATE TABLE IF NOT EXISTS turn_replies (
+  scope_key TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (scope_key, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_replies_created ON turn_replies(created_at);
+
+CREATE TABLE IF NOT EXISTS lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'turn',
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  confidence REAL NOT NULL DEFAULT 0.7,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  retired_at INTEGER,
+  retired_reason TEXT,
+  superseded_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_lessons_reach ON lessons(scope_key, kind, subject, retired_at);
+CREATE INDEX IF NOT EXISTS idx_lessons_retired ON lessons(retired_at);
+
+CREATE TABLE IF NOT EXISTS learning_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  target_id TEXT,
+  summary TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  origin TEXT NOT NULL,
+  origin_user_id TEXT,
+  source TEXT NOT NULL DEFAULT 'turn',
+  resolved_by TEXT,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_learning_events_created ON learning_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_learning_events_status ON learning_events(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_learning_events_scope ON learning_events(scope_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_learning_events_target ON learning_events(kind, target_id);
+`;
+
+function applyV8(db: Db): void {
+  const hadOrigin = db.query<{ name: string }, []>("PRAGMA table_info(agent_traces)").all().some((c) => c.name === "origin");
+  addColumn(db, "agent_traces", "turn_id", "TEXT");
+  addColumn(db, "agent_traces", "caller_id", "TEXT");
+  addColumn(db, "agent_traces", "origin", "TEXT NOT NULL DEFAULT 'member'");
+  db.run("CREATE INDEX IF NOT EXISTS idx_agent_traces_turn ON agent_traces(turn_id)");
+  // Traces written before v8 know only whether an owner was the caller.
+  if (!hadOrigin) db.run("UPDATE agent_traces SET origin = 'owner' WHERE caller_is_owner = 1");
+
+  addColumn(db, "skills", "use_count", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "skills", "last_used_at", "INTEGER");
+  // Uses and failed uses since the skill's text last changed (its track record).
+  addColumn(db, "skills", "recent_uses", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "skills", "recent_fails", "INTEGER NOT NULL DEFAULT 0");
+  // When counting began for this text; an unused skill is judged from here, not from before v8.
+  addColumn(db, "skills", "tracked_since", "INTEGER");
+  db.run("UPDATE skills SET tracked_since = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE tracked_since IS NULL");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -730,6 +846,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 5, name: "goals", sql: V5_GOALS },
   { version: 6, name: "session-transcript", sql: V6_SESSION, apply: applyV6 },
   { version: 7, name: "layered-memory", sql: V7_LAYERED_MEMORY, apply: applyV7 },
+  { version: 8, name: "learning", sql: V8_LEARNING, apply: applyV8 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
