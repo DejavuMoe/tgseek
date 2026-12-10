@@ -34,6 +34,10 @@ export interface ProviderModel {
   providerId: string; modelId: string; displayName: string;
   protocol: Protocol | null; baseUrl: string | null; supportsVision: boolean | null; enabled: boolean;
   effectiveProtocol: Protocol; effectiveBaseUrl: string; effectiveVision: boolean;
+  /** Tokens; null = the built-in family default (32 000 for an unknown model). */
+  contextWindow: number | null; maxOutputTokens: number | null;
+  /** Learned calibration of the token estimate (read-only). */
+  tokenRatio: number | null;
 }
 export interface Provider {
   id: string; protocol: Protocol; baseUrl: string; apiKey: string; headerNames: string[];
@@ -134,7 +138,20 @@ export interface RuntimeSettingsValues {
   /** Foreground and background tool-calling round caps. */
   chatMaxIterations: number;
   bgMaxIterations: number;
+  /** How much conversation one turn carries. */
+  contextBudget: ContextBudget;
+  /** Time limit of one reply (60-900 s). */
+  chatTurnTimeoutSec: number;
 }
+export type ContextBudget = "compact" | "balanced" | "generous";
+export interface ChatContextView { scopeKey: string; contextBudget: ContextBudget | null; effective: ContextBudget; budgetTokens: number }
+export interface SessionScope { scopeKey: string; title: string; turns: number; lastAt: number }
+export type SessionEventKind = "user" | "assistant" | "tool_call" | "tool_result" | "compaction";
+export interface SessionEvent {
+  id: number; seq: number; kind: SessionEventKind; messageId: string | null; toolName: string | null;
+  content: string; isError: boolean; tokensEst: number; createdAt: number;
+}
+export interface SessionTurn { turnId: string; laneKey: string; callerId: string; startedAt: number; events: SessionEvent[] }
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
 export type LearningMode = "auto" | "confirm";
 
@@ -382,7 +399,7 @@ export interface ConsolidationRun {
 }
 export interface PurgeResult {
   ok: true;
-  deleted: { memories: number; summaries: number; messages: number; acl: number; jobs: number; chatRemoved: boolean };
+  deleted: { memories: number; summaries: number; messages: number; acl: number; jobs: number; sessionEvents: number; chatRemoved: boolean };
 }
 
 /** Capability names a remote MCP server can require of its callers. */
@@ -396,6 +413,7 @@ export interface McpToolView {
   readOnly: boolean; destructive: boolean;
   /** False when the operator switched the tool off. */
   enabled: boolean;
+  /** Approved to be offered: a read-only tool by the operator (or a trusted server), any other by "allow write". */
   writeAllowed: boolean; destructiveAllowed: boolean;
   registered: boolean;
 }
@@ -409,6 +427,10 @@ export interface McpServerView {
   enabled: boolean; allowPrivateNetwork: boolean;
   secretName: string | null; headerName: string; headerScheme: string;
   capabilities: Capability[]; scopes: McpScope[]; ownerDmOnly: boolean;
+  /** Trusts the server's own read-only hints: its read-only tools need no approval. */
+  trusted: boolean;
+  /** Approved read-only tools; `null` on a server stored before approvals, until its first sync. */
+  allowedReadTools: string[] | null;
   allowedWriteTools: string[]; allowedDestructiveTools: string[]; disabledTools: string[];
   proxyMode: ProxyMode; timeoutMs: number;
   status: McpServerStatus; lastSyncAt: number | null; lastError: string | null;

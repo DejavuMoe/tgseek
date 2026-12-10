@@ -10,7 +10,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { LearningMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
+  import type { ContextBudget, LearningMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
   import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
   import { logLevelLabel } from "../labels";
 
@@ -23,7 +23,7 @@
 
   interface GeneralForm {
     logLevel: LogLevel; rateLimitChatPerMin: number; rateLimitUserPerMin: number;
-    chatMaxIterations: number; bgMaxIterations: number; detectPublicIp: boolean; allowDangerousPlugins: boolean;
+    chatMaxIterations: number; bgMaxIterations: number; contextBudget: ContextBudget; chatTurnTimeoutSec: number; detectPublicIp: boolean; allowDangerousPlugins: boolean;
   }
   let draft = $state<GeneralForm | null>(null);
   let sensitive = $state("");
@@ -35,6 +35,11 @@
     { value: "info", label: logLevelLabel("info"), hint: t("gen.log.info") },
     { value: "warn", label: logLevelLabel("warn"), hint: t("gen.log.warn") },
     { value: "error", label: logLevelLabel("error"), hint: t("gen.log.error") },
+  ]);
+  const budgets = $derived<Array<{ value: ContextBudget; label: string; hint: string }>>([
+    { value: "compact", label: t("budget.compact"), hint: t("budget.compactHint") },
+    { value: "balanced", label: t("budget.balanced"), hint: t("budget.balancedHint") },
+    { value: "generous", label: t("budget.generous"), hint: t("budget.generousHint") },
   ]);
   /** Same presets and defaults as src/settings.ts and the chat tool that changes them. */
   const CHAT_ITER = { presets: [8, 15, 30, 50], recommended: 15 } as const;
@@ -67,6 +72,7 @@
     return {
       logLevel: values.logLevel, rateLimitChatPerMin: values.rateLimitChatPerMin, rateLimitUserPerMin: values.rateLimitUserPerMin,
       chatMaxIterations: values.chatMaxIterations, bgMaxIterations: values.bgMaxIterations,
+      contextBudget: values.contextBudget, chatTurnTimeoutSec: values.chatTurnTimeoutSec,
       detectPublicIp: values.detectPublicIp, allowDangerousPlugins: values.allowDangerousPlugins,
     };
   }
@@ -296,6 +302,14 @@
                 >{preset === BG_ITER.recommended ? t("gen.presetRec", { n: preset }) : preset}</button>
               {/each}
             </div>
+          </Field>
+        </div>
+        <div class="form-grid">
+          <Field label={t("gen.ctxBudget")} hint={t("gen.ctxBudgetHint")}>
+            <Select label={t("gen.ctxBudget")} options={budgets} bind:value={draft.contextBudget} />
+          </Field>
+          <Field label={t("gen.turnTimeout")} hint={t("gen.turnTimeoutHint")}>
+            <input class="input" type="number" min="60" max="900" step="1" inputmode="numeric" bind:value={draft.chatTurnTimeoutSec} required />
           </Field>
         </div>
         <span class="form-section-title">{t("gen.log")}</span>

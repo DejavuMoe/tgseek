@@ -155,3 +155,10 @@ export function oneLine(text: string, max = 140): string {
   const line = text.split("\n")[0] ?? "";
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
 }
+
+/** Token counts in short form: 128000 -> "128k", 1000000 -> "1M". */
+export function tokensShort(n: number): string {
+  if (n >= 1_000_000) return +(n / 1_000_000).toFixed(1) + "M";
+  if (n >= 1000) return +(n / 1000).toFixed(1) + "k";
+  return String(n);
+}
