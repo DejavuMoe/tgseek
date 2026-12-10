@@ -9,9 +9,10 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Memory } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
-  import { categoryLabel, MEMORY_CATEGORIES } from "../labels";
+  import { categoryLabel, MEMORY_CATEGORIES, memorySourceLabel } from "../labels";
   import ConsolidationCard from "./ConsolidationCard.svelte";
   import MemoryDrawer from "./MemoryDrawer.svelte";
+  import RetiredDrawer from "./RetiredDrawer.svelte";
   import { PINNED_IN_PROMPT } from "./scopes";
 
   /** `scopeLabel`: how the drawer names the scope ("Global rules" or the chat's name). */
@@ -57,6 +58,18 @@
     }
   }
   $effect(() => { void category; void load(); });
+
+  /** How many memories of this scope wait in the retired list; it reloads with the statistics. */
+  let retiredCount = $state(0);
+  let showRetired = $state(false);
+  async function loadRetiredCount() {
+    try {
+      retiredCount = (await api<{ total: number }>("memories/retired?scope=" + enc(scope) + "&limit=1")).total;
+    } catch {
+      retiredCount = 0;
+    }
+  }
+  $effect(() => { void revision; void loadRetiredCount(); });
 
   function changed() {
     revision++;
@@ -111,12 +124,13 @@
   }
 </script>
 
-<ConsolidationCard scopeKey={isGlobal ? undefined : scope} {revision} ondone={() => load()} />
+<ConsolidationCard scopeKey={isGlobal ? undefined : scope} {revision} ondone={() => { void load(); void loadRetiredCount(); }} />
 
 <div class="toolbar">
   <Select class="w-category" size="sm" label={t("mem.category")} bind:value={category}
     options={[{ value: "", label: t("mem.allCategories") }, ...MEMORY_CATEGORIES.map((value) => ({ value: value as string, label: categoryLabel(value) }))]} />
   <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("mem.searchText")} aria-label={t("mem.searchText")} bind:value={query} /></div>
+  <button class="btn sm" type="button" title={t("ret.buttonTip")} onclick={() => (showRetired = true)}><Icon name="history" size={14} />{t("ret.button", { n: count(retiredCount) })}</button>
   <button class="btn primary sm" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />{t("mem.add", { noun })}</button>
 </div>
 
@@ -154,6 +168,12 @@
                 {#if memory.consolidatedAt}<Badge title={t("mem.reviewedTip", { when: datetime(memory.consolidatedAt) })}><Icon name="check" size={12} />{t("mem.reviewed")}</Badge>{/if}
                 {#if memory.expiresAt}<Badge tone={expired ? "warn" : "neutral"}>{expired ? t("mem.expired") : t("mem.expires", { when: datetime(memory.expiresAt) })}</Badge>{/if}
                 <span class="tnum">#{memory.id}</span>
+                {#if memory.source}
+                  <span title={t("mem.sourceTip", { source: memorySourceLabel(memory.source) }) + (memory.confidence !== undefined && memory.confidence < 1 ? " · " + t("mem.confidenceTip", { p: Math.round(memory.confidence * 100) + "%" }) : "")}>{memorySourceLabel(memory.source)}</span>
+                {/if}
+                {#if memory.useCount}
+                  <span class="tnum" title={memory.lastUsedAt ? t("mem.usedTip", { when: datetimeFull(memory.lastUsedAt) }) : undefined}>{t("mem.used", { n: memory.useCount })}</span>
+                {/if}
                 <span class="tnum" title={datetimeFull(memory.updatedAt || memory.createdAt)}>{t("common.updatedAt", { when: datetime(memory.updatedAt || memory.createdAt) })}</span>
               </div>
             </div>
@@ -179,6 +199,7 @@
 {/if}
 
 {#if editing}<MemoryDrawer {scope} {scopeLabel} memory={editing.memory} onclose={() => (editing = null)} onsaved={() => { editing = null; changed(); }} />{/if}
+{#if showRetired}<RetiredDrawer {scope} {scopeLabel} onclose={() => (showRetired = false)} onrestored={changed} />{/if}
 
 <style>
   /* Inside the scrolling workspace column nothing here may shrink. */

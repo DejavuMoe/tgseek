@@ -1,0 +1,382 @@
+/**
+ * The knowledge-base index (KB-1, KB-4, KB-5).
+ *
+ * The Markdown files of `KnowledgeBase` stay the source of truth. This class
+ * derives the searchable index from them: a `kb_documents` row per file, its
+ * heading-aware chunks, the trigram index and, when an embedding model is
+ * assigned, one `int8` vector per chunk. It is rebuilt by content hash, so it
+ * can be thrown away at any time.
+ *
+ * Reading follows one rule everywhere (`readableFor`): a conversation reads
+ * its own documents and the `global` documents bound to it; the owner in
+ * their own direct chat reads all of `global`. Curated notes (`MEMORY.md`,
+ * `LESSONS.md`, `USER.md`) are injected by other means and are not indexed.
+ */
+import { createHash } from "node:crypto";
+import type { Repos } from "../db/repo";
+import { KB_GLOBAL_SCOPE, KbRepo, type KbChunkRow, type KbDocument, type KbReadable, type KbSourceKind } from "../db/repo/kb";
+import type { Logger } from "../logger";
+import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { RESERVED_NOTE_PATHS } from "../memory/notes";
+import { defaultThresholdFor, passesLexicalFloor, queryTermsOf, type MemoryEmbedder, type SimilarityCalibrator } from "../memory/search";
+import type { TaskTracker } from "../util/tasks";
+import { chunkMarkdown, HEADING_SEPARATOR, parseDocument } from "./chunk";
+
+/** Chunks an installation may hold (the `kbMaxChunks` setting overrides it). */
+export const KB_DEFAULT_MAX_CHUNKS = 50_000;
+const EMBED_BATCH = 16;
+const VECTOR_CACHE_ENTRIES = 16;
+const RRF_K = 60;
+const RANK_DEPTH = 40;
+/** Text sent to the embedding model for one chunk. */
+const EMBED_TEXT_CHARS = 6_000;
+
+export function isReservedNote(path: string): boolean {
+  return RESERVED_NOTE_PATHS.includes(path);
+}
+
+/** A unit vector as `int8` (each component × 127): a quarter of the float size, and a dot product still ranks by cosine. */
+export function quantize(vector: Float32Array): Int8Array | null {
+  let sum = 0;
+  for (const value of vector) sum += value * value;
+  if (!Number.isFinite(sum) || sum === 0) return null;
+  const norm = Math.sqrt(sum);
+  const out = new Int8Array(vector.length);
+  for (let i = 0; i < vector.length; i++) out[i] = Math.max(-127, Math.min(127, Math.round((vector[i]! / norm) * 127)));
+  return out;
+}
+
+function unit(vector: Float32Array): Float32Array | null {
+  let sum = 0;
+  for (const value of vector) sum += value * value;
+  if (!Number.isFinite(sum) || sum === 0) return null;
+  const norm = Math.sqrt(sum);
+  return vector.map((value) => value / norm);
+}
+
+export interface KbHit {
+  chunk: KbChunkRow;
+  score: number;
+  /** Matched the query's words. */
+  lexical: boolean;
+  /** Cosine similarity to the query, when vectors were compared. */
+  similarity?: number;
+}
+
+export interface KbSearchOptions {
+  readable: KbReadable;
+  query: string;
+  limit?: number;
+  /**
+   * Automatic retrieval for a free-text message: a lexical hit must pass the
+   * relevance floor. False for a search someone asked for.
+   */
+  related?: boolean;
+  /** Longest wait for the query embedding; after it the search goes on without vectors. */
+  embedBudgetMs?: number;
+  /** Similarity floor override (the console's test box). */
+  threshold?: number;
+}
+
+export interface KbIndexDeps {
+  repos: Pick<Repos, "kb">;
+  files: Pick<KnowledgeBase, "list" | "read">;
+  embedder: () => MemoryEmbedder | null;
+  /** Per-model similarity floor shared with memory recall. */
+  calibrator?: Pick<SimilarityCalibrator, "thresholdFor">;
+  /** Redaction applied to text sent to the embedding provider. */
+  scrub: (text: string) => string;
+  maxChunks?: () => number;
+  tasks: Pick<TaskTracker, "spawn">;
+  signal: AbortSignal;
+  log?: Pick<Logger, "debug" | "warn">;
+  now?: () => number;
+}
+
+interface CachedVectors {
+  stamp: string;
+  dim: number;
+  ids: number[];
+  scopes: string[];
+  paths: string[];
+  matrix: Int8Array;
+}
+
+export interface KbDocumentMeta {
+  sourceKind?: KbSourceKind;
+  sourceRef?: string;
+  createdBy?: string;
+}
+
+export class KbIndexError extends Error {
+  constructor(readonly code: "KB_CHUNK_LIMIT", message: string) {
+    super(message);
+  }
+}
+
+export class KbIndex {
+  private readonly vectors = new Map<string, CachedVectors>();
+  private embedding = false;
+  private sweptModel: string | null = null;
+
+  constructor(private readonly deps: KbIndexDeps) {}
+
+  private get kb(): KbRepo {
+    return this.deps.repos.kb;
+  }
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  // ---------------------------------------------------------------- reading rule
+
+  /** What a turn in `scopeKey` may read. `ownerDm`: the caller is an owner in their own direct chat. */
+  readableFor(scopeKey: string, ownerDm: boolean): KbReadable {
+    if (scopeKey === KB_GLOBAL_SCOPE) return { scopeKey, globalPaths: "all" };
+    return { scopeKey, globalPaths: ownerDm ? "all" : this.kb.boundPaths(scopeKey) };
+  }
+
+  /** Whether `readable` may read one file (`kb_read`). */
+  mayRead(readable: KbReadable, scopeKey: string, path: string): boolean {
+    return KbRepo.covers(readable, scopeKey, path);
+  }
+
+  // ---------------------------------------------------------------- indexing
+
+  /**
+   * Indexes one file from its content. Unchanged content (same SHA-256 and an
+   * existing index) is left alone. Throws `KbIndexError` when the installation
+   * is at its chunk limit; the file itself is not affected.
+   */
+  indexContent(scopeKey: string, path: string, content: string, meta: KbDocumentMeta = {}): KbDocument | null {
+    if (isReservedNote(path)) return null;
+    const sha256 = createHash("sha256").update(content).digest("hex");
+    const existing = this.kb.getDocument(scopeKey, path);
+    if (existing && existing.sha256 === sha256 && existing.status === "ready" && !meta.sourceKind && !meta.sourceRef) return existing;
+    const parsed = parseDocument(content);
+    const frontmatter = parsed.frontmatter;
+    const kind = meta.sourceKind ?? (existing ? undefined : sourceKindOf(frontmatter.source_kind));
+    const document = this.kb.upsertDocument({
+      scopeKey,
+      path,
+      title: (parsed.title || titleFromPath(path)).slice(0, 200),
+      sourceKind: kind,
+      sourceRef: meta.sourceRef ?? (existing ? undefined : frontmatter.source?.slice(0, 2_048)),
+      sha256,
+      bytes: Buffer.byteLength(content),
+      createdBy: meta.createdBy,
+      now: this.now(),
+    });
+    const chunks = chunkMarkdown(content);
+    const limit = this.deps.maxChunks?.() ?? KB_DEFAULT_MAX_CHUNKS;
+    const others = this.kb.countChunks() - (existing?.chunkCount ?? 0);
+    if (others + chunks.length > limit) {
+      // The passages of the previous version no longer match the file: better not searchable than stale.
+      if (existing && existing.chunkCount > 0) {
+        this.kb.replaceChunks(document.id, scopeKey, [], this.now());
+        this.vectors.clear();
+      }
+      this.kb.failDocument(document.id, "The knowledge base is at its chunk limit.", this.now());
+      throw new KbIndexError("KB_CHUNK_LIMIT", `The knowledge base holds ${others} chunks and this document adds ${chunks.length}; the limit is ${limit}.`);
+    }
+    this.kb.replaceChunks(document.id, scopeKey, chunks, this.now());
+    this.vectors.clear();
+    this.embedPending();
+    return this.kb.getDocument(scopeKey, path);
+  }
+
+  remove(scopeKey: string, path: string): void {
+    if (this.kb.deleteDocument(scopeKey, path)) this.vectors.clear();
+  }
+
+  /**
+   * Brings one scope's index in line with its files: new and changed files are
+   * indexed, rows of files that are gone are dropped. A file that cannot be
+   * read or indexed is recorded as failed and does not stop the rest.
+   */
+  syncScope(scopeKey: string): { indexed: number; removed: number; failed: number } {
+    const report = { indexed: 0, removed: 0, failed: 0 };
+    const rows = new Map(this.kb.listDocuments(scopeKey).map((doc) => [doc.path, doc]));
+    for (const file of this.deps.files.list(scopeKey)) {
+      if (this.deps.signal.aborted) return report;
+      if (isReservedNote(file.path)) continue;
+      const row = rows.get(file.path);
+      rows.delete(file.path);
+      // Same size and not touched since it was indexed: skip the read.
+      if (row && row.status === "ready" && row.bytes === file.bytes && (row.indexedAt ?? 0) >= file.updatedAt) continue;
+      try {
+        const before = row?.sha256;
+        const doc = this.indexContent(scopeKey, file.path, this.deps.files.read(scopeKey, file.path));
+        if (doc && doc.sha256 !== before) report.indexed++;
+      } catch (err) {
+        report.failed++;
+        if (!(err instanceof KnowledgeBaseError) && !(err instanceof KbIndexError)) this.deps.log?.warn("knowledge base file was not indexed", { scopeKey, path: file.path, err });
+      }
+    }
+    for (const path of rows.keys()) {
+      this.remove(scopeKey, path);
+      report.removed++;
+    }
+    return report;
+  }
+
+  // ---------------------------------------------------------------- embeddings
+
+  /** Cheap periodic check: embeds what is missing when an embedding model appeared or changed. */
+  tick(): void {
+    const model = this.deps.embedder()?.model ?? null;
+    if (model !== this.sweptModel) this.sweptModel = null;
+    if (model) this.embedPending();
+  }
+
+  /** Embeds chunks that have no vector of the current model, in the background, one batch after another. */
+  embedPending(): void {
+    if (this.embedding || this.deps.signal.aborted || !this.deps.embedder()) return;
+    this.embedding = true;
+    const started = this.deps.tasks.spawn(async () => {
+      try {
+        for (;;) {
+          const embedder = this.deps.embedder();
+          if (!embedder || this.deps.signal.aborted) return;
+          const batch = this.kb.pendingEmbeddings(embedder.model, EMBED_BATCH);
+          if (batch.length === 0) {
+            this.sweptModel = embedder.model;
+            return;
+          }
+          for (const chunk of batch) {
+            if (this.deps.signal.aborted) return;
+            try {
+              const text = `${chunk.headingPath ? `${chunk.headingPath}\n` : ""}${chunk.text}`.slice(0, EMBED_TEXT_CHARS);
+              const raw = await embedder.embed(this.deps.scrub(text));
+              const vector = raw && quantize(raw);
+              // A chunk the provider returns nothing usable for would be asked again forever: stop this pass.
+              if (!vector) return;
+              if (this.deps.embedder()?.model !== embedder.model) break;
+              this.kb.saveEmbedding(chunk.id, embedder.model, vector, this.now());
+            } catch (err) {
+              // The next tick tries again; a failing provider is not hammered.
+              this.deps.log?.debug("knowledge base embedding failed", { chunkId: chunk.id, err });
+              return;
+            }
+          }
+          this.vectors.clear();
+        }
+      } finally {
+        this.embedding = false;
+      }
+    }, () => {
+      this.embedding = false;
+    });
+    if (!started) this.embedding = false;
+  }
+
+  private loadVectors(scopeKeys: string[], model: string, dim: number): CachedVectors {
+    const key = `${scopeKeys.join("\n")}\n${model}`;
+    const stamp = this.kb.embeddingStamp(scopeKeys, model);
+    const cached = this.vectors.get(key);
+    if (cached && cached.stamp === stamp && cached.dim === dim) return cached;
+    const rows = this.kb.embeddingVectors(scopeKeys, model).filter((row) => row.dim === dim && row.vector.byteLength === dim);
+    const matrix = new Int8Array(rows.length * dim);
+    rows.forEach((row, index) => matrix.set(new Int8Array(row.vector.buffer, row.vector.byteOffset, dim), index * dim));
+    const entry: CachedVectors = { stamp, dim, ids: rows.map((r) => r.id), scopes: rows.map((r) => r.scopeKey), paths: rows.map((r) => r.path), matrix };
+    this.vectors.delete(key);
+    this.vectors.set(key, entry);
+    if (this.vectors.size > VECTOR_CACHE_ENTRIES) this.vectors.delete(this.vectors.keys().next().value as string);
+    return entry;
+  }
+
+  // ---------------------------------------------------------------- search
+
+  /** Hybrid search over the chunks `readable` may read: words and vectors, fused by rank. May be empty. */
+  async search(opts: KbSearchOptions): Promise<KbHit[]> {
+    const { readable, limit = 5, related = false } = opts;
+    const query = opts.query.trim();
+    if (!query || limit < 1) return [];
+    const depth = Math.max(limit, RANK_DEPTH);
+
+    const terms = queryTermsOf(query);
+    const lexical = this.kb
+      .searchChunks(readable, query, depth)
+      .filter((chunk) => !related || passesLexicalFloor(terms, `${chunk.headingPath} ${chunk.text}`));
+
+    const semantic: Array<{ id: number; similarity: number }> = [];
+    const embedder = this.deps.embedder();
+    const scopeKeys = readable.scopeKey === KB_GLOBAL_SCOPE || (readable.globalPaths !== "all" && readable.globalPaths.length === 0)
+      ? [readable.scopeKey]
+      : [readable.scopeKey, KB_GLOBAL_SCOPE];
+    if (embedder && this.kb.embeddingModels(scopeKeys).includes(embedder.model)) {
+      const queryVector = unit((await this.embedQuery(embedder, query, opts.embedBudgetMs)) ?? new Float32Array(0));
+      if (queryVector) {
+        const vectors = this.loadVectors(scopeKeys, embedder.model, queryVector.length);
+        const threshold = opts.threshold ?? this.deps.calibrator?.thresholdFor(embedder.model) ?? defaultThresholdFor(embedder.model);
+        const { dim, matrix } = vectors;
+        for (let row = 0; row < vectors.ids.length; row++) {
+          if (!KbRepo.covers(readable, vectors.scopes[row]!, vectors.paths[row]!)) continue;
+          let sum = 0;
+          const offset = row * dim;
+          for (let i = 0; i < dim; i++) sum += queryVector[i]! * matrix[offset + i]!;
+          const similarity = sum / 127;
+          if (Number.isFinite(similarity) && similarity >= threshold) semantic.push({ id: vectors.ids[row]!, similarity });
+        }
+        semantic.sort((a, b) => b.similarity - a.similarity || a.id - b.id);
+        semantic.length = Math.min(semantic.length, depth);
+      }
+    }
+
+    const byId = new Map<number, KbHit>();
+    for (const [rank, chunk] of lexical.entries()) byId.set(chunk.id, { chunk, score: 1 / (RRF_K + rank + 1), lexical: true });
+    const missing = semantic.filter((hit) => !byId.has(hit.id)).map((hit) => hit.id);
+    const fetched = new Map(this.kb.chunksByIds(readable, missing).map((chunk) => [chunk.id, chunk]));
+    for (const [rank, { id, similarity }] of semantic.entries()) {
+      const score = 1 / (RRF_K + rank + 1);
+      const hit = byId.get(id);
+      if (hit) {
+        hit.score += score;
+        hit.similarity = similarity;
+      } else {
+        const chunk = fetched.get(id);
+        if (chunk) byId.set(id, { chunk, score, lexical: false, similarity });
+      }
+    }
+    return [...byId.values()].sort((a, b) => b.score - a.score || a.chunk.id - b.chunk.id).slice(0, limit);
+  }
+
+  private async embedQuery(embedder: MemoryEmbedder, query: string, budgetMs?: number): Promise<Float32Array | null> {
+    const request = embedder.embed(this.deps.scrub(query)).catch(() => null);
+    if (!budgetMs) return request;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), budgetMs);
+    });
+    try {
+      return await Promise.race([request, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function sourceKindOf(value: string | undefined): KbSourceKind | undefined {
+  return value === "upload" || value === "url" || value === "import" ? value : undefined;
+}
+
+function titleFromPath(path: string): string {
+  return (path.split("/").pop() ?? path).replace(/\.md$/i, "");
+}
+
+// ---------------------------------------------------------------------------
+// Citations
+
+/** `document › heading` of a chunk, for a citation line. */
+export function chunkLabel(chunk: Pick<KbChunkRow, "title" | "path" | "headingPath">): string {
+  const title = chunk.title || titleFromPath(chunk.path);
+  // The first heading usually repeats the title.
+  const headings = chunk.headingPath.split(HEADING_SEPARATOR).filter((part) => part && part !== title);
+  return [title, ...headings].join(HEADING_SEPARATOR);
+}
+
+/** The address of a document's source when it is a web address; nothing else is ever shown as a link. */
+export function sourceUrlOf(chunk: Pick<KbChunkRow, "sourceRef">): string | undefined {
+  return /^https:\/\/[^\s<>"]+$/i.test(chunk.sourceRef) ? chunk.sourceRef : undefined;
+}

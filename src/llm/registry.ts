@@ -61,13 +61,26 @@ export const QUOTA_COOLDOWN_MS = 10 * 60_000;
 export const TRANSIENT_COOLDOWN_MS = 60_000;
 
 /**
- * Text slots that answer with another slot's model while they are not
- * configured: summaries, consolidation and digests (`digest`) and jobs, goals
- * and playbooks (`planner`) use the `chat` model instead of failing.
+ * The one fallback table of the model slots: the slots whose model answers,
+ * in order, while a slot has no model of its own. Summaries, consolidation
+ * and digests (`digest`) and playbooks (`planner`) use the `chat` model;
+ * `fast` (memory extraction, episode records) prefers the cheaper `digest`
+ * and `guard` models; `agent` (background tasks, goals, agent jobs) prefers
+ * `planner`. `chat`, `guard` and the multimodal slots have no stand-in: join
+ * verification falls back to its built-in questions, and a missing
+ * multimodal slot turns its feature off.
  */
-export const SLOT_FALLBACKS: Partial<Record<ModelSlotName, readonly ModelSlotName[]>> = {
+export const SLOT_FALLBACKS: Readonly<Record<ModelSlotName, readonly ModelSlotName[]>> = {
+  chat: [],
+  guard: [],
   digest: ["chat"],
   planner: ["chat"],
+  fast: ["digest", "guard", "chat"],
+  agent: ["planner", "chat"],
+  stt: [],
+  tts: [],
+  image: [],
+  embedding: [],
 };
 
 /** Whether a failed slot request should be retried on the fallback model. */
@@ -133,11 +146,34 @@ export class LlmRegistry implements LlmClient {
    * (with that slot's settings). `resolve` and `describeSlot` stay strict.
    */
   resolveForRequest(slot: ModelSlotName): ResolvedTarget {
-    if (!this.repos.providers.getSlot(slot)) {
-      const stand = SLOT_FALLBACKS[slot]?.find((next) => this.repos.providers.getSlot(next) !== null);
-      if (stand) return this.resolve(stand);
+    return this.resolve(this.servingSlot(slot) ?? slot);
+  }
+
+  /** The slot whose model answers a request on `slot` (itself, or its first assigned stand-in); null when none is assigned. */
+  servingSlot(slot: ModelSlotName): ModelSlotName | null {
+    const assigned = [slot, ...SLOT_FALLBACKS[slot]].filter((next) => this.repos.providers.getSlot(next) !== null);
+    // A slot whose provider is switched off or gone is passed over like an empty one; when nothing
+    // works, the first assigned slot is named so that the error says what to repair.
+    return assigned.find((next) => this.resolvable(next)) ?? assigned[0] ?? null;
+  }
+
+  private resolvable(slot: ModelSlotName): boolean {
+    try {
+      this.resolve(slot);
+      return true;
+    } catch {
+      return false;
     }
-    return this.resolve(slot);
+  }
+
+  /** Whether a request on `slot` can be served right now, by its own model or a stand-in. */
+  usable(slot: ModelSlotName): boolean {
+    try {
+      this.resolveForRequest(slot);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   resolveFallbacks(primary: ResolvedTarget): ResolvedTarget[] {
@@ -264,7 +300,7 @@ export class LlmRegistry implements LlmClient {
         sessionKey: params.sessionKey,
         messages: params.messages.map((message) => {
           if (message.role === "user" && message.toolImages && !supportsVision) {
-            return { role: "user", content: "[当前模型不支持视觉，无法查看工具下载的图片。]" };
+            return { role: "user", content: "[The current model has no vision, so the images the tool downloaded cannot be viewed.]" };
           }
           if (message.role !== "assistant" || !message.providerTarget || message.providerTarget === providerTarget) return message;
           // Signed or encrypted reasoning is tied to the model that produced it.
@@ -279,7 +315,7 @@ export class LlmRegistry implements LlmClient {
         for (const message of params.messages) {
           if (message.role !== "user" || !message.toolImages || typeof message.content === "string") continue;
           for (const part of message.content) {
-            if (part.type === "image" && part.base64) result.text = result.text.replaceAll(part.base64, "[图片数据]");
+            if (part.type === "image" && part.base64) result.text = result.text.replaceAll(part.base64, "[image data]");
           }
         }
       }
@@ -317,6 +353,8 @@ export class LlmRegistry implements LlmClient {
         this.repos.usage.record({
           createdAt: this.now(),
           slot: params.slot ?? "probe",
+          purpose: params.purpose ?? (params.slot ? "other" : "probe"),
+          scopeKey: params.scopeKey,
           providerId: target.provider.id,
           modelId: target.modelId,
           latencyMs: Math.round(performance.now() - started),

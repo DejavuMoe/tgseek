@@ -17,60 +17,154 @@ afterEach(() => {
 
 const TABLES = [
   "acl_rules", "action_tokens", "admin_auth", "admin_sessions", "agent_traces", "channel_instances", "chat_configs", "chat_summaries",
-  "consolidation_runs", "goal_runs", "goals", "installed_plugins", "known_users", "kv_settings", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots",
+  "consolidation_runs", "episode_cursors", "episodes", "goal_runs", "goals", "installed_plugins", "kb_bindings", "kb_chunks", "kb_documents", "kb_embeddings",
+  "known_users", "kv_settings", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots",
   "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "provider_models", "providers", "scheduled_jobs",
   "secrets", "session_events", "skill_drafts", "skill_revisions", "skills", "task_runs", "task_states", "usage_events",
 ];
+/** The trigram indexes (FTS5 virtual tables; their shadow tables are left out of `TABLES`). */
+const FTS_TABLES = ["episodes_fts", "kb_chunks_fts", "memories_fts", "messages_fts"];
+const isFts = (name: string) => /_fts($|_)/.test(name);
 
-describe("schema v6", () => {
+const columnsOf = (db: ReturnType<typeof openDatabase>, table: string) =>
+  db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+
+describe("schema v7", () => {
   test("fresh migrations create every table from an empty file", () => {
     const db = openDatabase(":memory:");
     using _db = db;
-    expect(LATEST_SCHEMA_VERSION).toBe(6);
-    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(LATEST_SCHEMA_VERSION).toBe(7);
+    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(currentSchemaVersion(db)).toBe(0);
-    expect(migrate(db)).toEqual({ from: 0, to: 6 });
-    expect(currentSchemaVersion(db)).toBe(6);
+    expect(migrate(db)).toEqual({ from: 0, to: 7 });
+    expect(currentSchemaVersion(db)).toBe(7);
     const names = (type: string) => db
       .query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all(type).map((row) => row.name);
-    const tables = names("table").filter((name) => !name.startsWith("memories_fts"));
+    const tables = names("table").filter((name) => !isFts(name));
     expect(tables).toEqual(TABLES);
+    expect(names("table").filter((name) => FTS_TABLES.includes(name))).toEqual(FTS_TABLES);
     // Nothing of the Telegram-only v0.3.x schema is created.
     for (const legacy of ["stickers", "sticker_packs", "tg_users", "heartbeat", "schema_migrations"]) expect(tables).not.toContain(legacy);
     // Running it again changes nothing.
-    expect(migrate(db)).toEqual({ from: 6, to: 6 });
-    expect(names("table").filter((name) => !name.startsWith("memories_fts"))).toEqual(TABLES);
+    expect(migrate(db)).toEqual({ from: 7, to: 7 });
+    expect(names("table").filter((name) => !isFts(name))).toEqual(TABLES);
   });
 
   test("v1 upgrades to v2 with populated trigram recall", () => {
     using db = openDatabase(":memory:");
     db.run(MIGRATIONS[0]!.sql);
     db.run("PRAGMA user_version = 1");
-    const { memories } = createRepos(db);
-    const note = memories.save({ scopeKey: GROUP_SCOPE, fact: "部署指南", createdBy: OWNER_ID, targetUserId: null });
+    // A v1 row, written with the v1 columns only.
+    const id = db
+      .query<{ id: number }, [string, string]>(
+        "INSERT INTO memories (scope_key, target_user_id, fact, created_by, created_at, updated_at) VALUES (?, NULL, '部署指南', ?, 1, 0) RETURNING id",
+      )
+      .get(GROUP_SCOPE, OWNER_ID)!.id;
     // Emulate an old database whose memories predate its populated FTS index.
     db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
-    expect(memories.search(GROUP_SCOPE, "部署指")).toEqual([]);
-    expect(migrate(db)).toEqual({ from: 1, to: 6 });
+    expect(migrate(db)).toEqual({ from: 1, to: 7 });
+    const { memories } = createRepos(db);
+    const note = memories.get(GROUP_SCOPE, id)!;
+    expect(note).toMatchObject({ fact: "部署指南", source: "tool", confidence: 1, supersededAt: null, visibility: "scope" });
     expect(memories.search(GROUP_SCOPE, "部署指")).toEqual([note]);
   });
 
-  test("v5 upgrades to v6 keeping its rows, and the column steps can run again", () => {
+  test("v5 upgrades keeping its rows, and the column steps can run again", () => {
     using db = openDatabase(":memory:");
     for (const m of MIGRATIONS.slice(0, 5)) db.run(m.sql);
     db.run("PRAGMA user_version = 5");
     db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://example.com', 'k', 1)");
     db.run("INSERT INTO provider_models (provider_id, model_id, updated_at) VALUES ('p', 'm', 1)");
-    expect(migrate(db)).toEqual({ from: 5, to: 6 });
-    const columns = (table: string) => db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    expect(migrate(db)).toEqual({ from: 5, to: 7 });
+    const columns = (table: string) => columnsOf(db, table);
     expect(columns("provider_models")).toEqual(expect.arrayContaining(["context_window", "max_output_tokens", "token_ratio"]));
     expect(columns("chat_configs")).toContain("agent_config_json");
     expect(columns("session_events")).toEqual(expect.arrayContaining(["lane_key", "turn_id", "kind", "tokens_est"]));
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM provider_models WHERE context_window IS NULL").get()?.n).toBe(1);
     // A crash between the statements and the version bump must not break the next start.
     db.run("PRAGMA user_version = 5");
-    expect(migrate(db)).toEqual({ from: 5, to: 6 });
+    expect(migrate(db)).toEqual({ from: 5, to: 7 });
+  });
+
+  test("v6 upgrades to v7 on a populated database: rows kept, new columns defaulted, provenance backfilled, history indexed", () => {
+    using db = openDatabase(":memory:");
+    for (const m of MIGRATIONS.slice(0, 6)) {
+      db.run(m.sql);
+      m.apply?.(db);
+    }
+    db.run("PRAGMA user_version = 6");
+    const insertMemory = db.query<{ id: number }, [string, number, string]>(
+      `INSERT INTO memories (scope_key, target_user_id, fact, category, pinned, created_by, created_at, updated_at)
+       VALUES ('${GROUP_SCOPE}', NULL, ?, 'fact', ?, ?, 1000, 0) RETURNING id`,
+    );
+    const auto = insertMemory.get("Alice drinks oat milk", 0, "system:auto-extract")!.id;
+    const admin = insertMemory.get("The group meets on Fridays", 1, ADMIN_ACTOR)!.id;
+    const tool = insertMemory.get("Bob is the release manager", 0, "42")!.id;
+    db.run(`INSERT INTO memory_embeddings (memory_id, model, dim, vector, updated_at) VALUES (${tool}, 'm', 1, x'0000803f', 1)`);
+    const insertMessage = db.query<unknown, [string, string, number]>(
+      `INSERT INTO messages (scope_key, message_id, sender_id, sender_name, kind, content, created_at) VALUES ('${GROUP_SCOPE}', ?, '7', 'Alice', 'text', ?, ?)`,
+    );
+    insertMessage.run("1", "the staging deployment broke again", 1_000);
+    insertMessage.run("2", "部署流水线明天修", 2_000);
+    db.run(`INSERT INTO messages (scope_key, message_id, sender_id, sender_name, kind, content, created_at)
+      VALUES ('${groupScope("-100456")}', '1', '9', 'Eve', 'text', 'deployment elsewhere', 3000)`);
+    db.run("INSERT INTO usage_events (created_at, slot, provider_id, model_id, input_tokens, output_tokens) VALUES (5000, 'chat', 'p', 'm', 10, 2)");
+
+    expect(migrate(db)).toEqual({ from: 6, to: 7 });
+    const columns = (table: string) => columnsOf(db, table);
+    expect(columns("usage_events")).toEqual(expect.arrayContaining(["scope_key", "purpose"]));
+    expect(columns("memories")).toEqual(expect.arrayContaining([
+      "source", "confidence", "use_count", "last_used_at", "superseded_at", "superseded_by", "superseded_reason", "visibility",
+    ]));
+
+    const repos = createRepos(db);
+    // Provenance comes from the actor that wrote the row; everything else keeps the defaults.
+    expect(repos.memories.get(GROUP_SCOPE, auto)).toMatchObject({ source: "auto", confidence: 0.7, useCount: 0, lastUsedAt: null, supersededAt: null, visibility: "scope" });
+    expect(repos.memories.get(GROUP_SCOPE, admin)).toMatchObject({ source: "admin", confidence: 1, pinned: true });
+    expect(repos.memories.get(GROUP_SCOPE, tool)).toMatchObject({ source: "tool", confidence: 1, fact: "Bob is the release manager" });
+    expect(repos.memories.countByScope(GROUP_SCOPE, 2_000)).toBe(3);
+    expect(repos.memories.embeddingModels(GROUP_SCOPE)).toEqual(["m"]);
+    // Old usage rows have no purpose and no conversation; they are reported as `other`.
+    expect(db.query<{ purpose: string; scope_key: string | null }, []>("SELECT purpose, scope_key FROM usage_events").get())
+      .toEqual({ purpose: "", scope_key: null });
+    expect(repos.usage.summarize(0).byPurpose).toMatchObject([{ purpose: "other", calls: 1, inputTokens: 10 }]);
+
+    // The rebuilt history index finds the old messages, scoped to their conversation.
+    const fts = (text: string) => db
+      .query<{ scope_key: string; message_id: string }, [string]>(
+        `SELECT m.scope_key, m.message_id FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+         WHERE messages_fts MATCH ? ORDER BY m.scope_key, m.message_id`,
+      )
+      .all(`"${text}"`)
+      .map((row) => `${row.scope_key}/${row.message_id}`);
+    expect(fts("deployment")).toEqual([`${GROUP_SCOPE}/1`, `${groupScope("-100456")}/1`]);
+    expect(fts("流水线")).toEqual([`${GROUP_SCOPE}/2`]);
+    expect(repos.messages.searchText({ scopeKey: GROUP_SCOPE, text: "deployment", limit: 10 }).map((m) => m.message.messageId)).toEqual(["1"]);
+    // ...and follows inserts, edits and deletes from now on.
+    repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: "3", senderId: "8", senderName: "Bob", replyToId: null, kind: "text", content: "rollback plan ready", createdAt: 4_000 });
+    expect(fts("rollback")).toEqual([`${GROUP_SCOPE}/3`]);
+    repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: "3", senderId: "8", senderName: "Bob", replyToId: null, kind: "text", content: "hotfix plan ready", createdAt: 4_000 });
+    expect(fts("rollback")).toEqual([]);
+    expect(fts("hotfix")).toEqual([`${GROUP_SCOPE}/3`]);
+    expect(repos.messages.deleteMany(GROUP_SCOPE, ["3"])).toBe(1);
+    expect(fts("hotfix")).toEqual([]);
+
+    // Running the v7 steps again is harmless: no new rows, no second backfill, the index stays exact.
+    repos.memories.update(GROUP_SCOPE, auto, { confidence: 0.95 });
+    const v7 = MIGRATIONS[6]!;
+    for (let i = 0; i < 2; i++) {
+      db.transaction(() => {
+        db.run(v7.sql);
+        v7.apply?.(db);
+      })();
+    }
+    db.run("PRAGMA user_version = 6");
+    expect(migrate(db)).toEqual({ from: 6, to: 7 });
+    expect(repos.memories.get(GROUP_SCOPE, auto)).toMatchObject({ source: "auto", confidence: 0.95 });
+    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memories").get()?.n).toBe(3);
+    expect(fts("deployment")).toEqual([`${GROUP_SCOPE}/1`, `${groupScope("-100456")}/1`]);
+    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM usage_events").get()?.n).toBe(1);
   });
 
   test("ids are TEXT and conversations are keyed by scope_key", () => {
@@ -113,7 +207,7 @@ describe("schema v6", () => {
     dirs.push(join(dataDir, "..", ".."));
     const config = { dataDir, dbPath: join(dataDir, DB_FILE_NAME) };
     const first = openStorage(config);
-    expect(first.schema).toEqual({ from: 0, to: 6 });
+    expect(first.schema).toEqual({ from: 0, to: 7 });
     expect(existsSync(join(dataDir, "tgseek.sqlite"))).toBe(true);
     expect(existsSync(join(dataDir, "bot.sqlite"))).toBe(false);
     expect(first.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
@@ -123,7 +217,7 @@ describe("schema v6", () => {
     closeDatabase(first.db);
 
     const second = openStorage(config);
-    expect(second.schema).toEqual({ from: 6, to: 6 });
+    expect(second.schema).toEqual({ from: 7, to: 7 });
     expect(second.repos.settings.get("marker")).toBe("kept");
     expect(second.repos.settings.get("guard_session_uuid")).toBe(session);
     closeDatabase(second.db);

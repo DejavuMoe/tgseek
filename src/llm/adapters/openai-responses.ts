@@ -1,4 +1,4 @@
-import { LlmError, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { documentFilename, LlmError, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, cleanSchema, joinUrl, requestJson } from "./http";
 import { openAiAdapter } from "./openai";
 
@@ -31,7 +31,9 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
           input.push({
             role: "user",
             content: typeof message.content === "string" ? message.content : message.content.map((part) =>
-              part.type === "text" ? { type: "input_text", text: part.text } : {
+              part.type === "text" ? { type: "input_text", text: part.text } : part.type === "document" ? {
+                type: "input_file", filename: documentFilename(part), file_data: `data:${part.mimeType};base64,${part.base64}`,
+              } : {
                 type: "input_image", image_url: `data:${part.mimeType};base64,${part.base64}`,
               }),
           });

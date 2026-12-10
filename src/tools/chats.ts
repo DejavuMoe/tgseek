@@ -2,12 +2,13 @@ import { z } from "zod";
 import { parseForwardTag } from "../agent/inbound";
 import type { StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
+import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { parseLocalDateTime, ScheduleError } from "../scheduler/schedule";
 import { MESSAGE_RETENTION_MS } from "../scheduler/runner";
 import { scopeKeyOf } from "../scope";
 import { formatLocal, localParts } from "../util/time";
 import { CHAT_TYPE_LABELS, describeChat, platformOf, resolveChat } from "./resolve";
-import { defineTool, type ToolContext, ToolError } from "./types";
+import { defineTool, idArg, type ToolContext, ToolError } from "./types";
 
 /**
  * Cross-chat lookup for the owner and chat-history tools (§8.4). Privacy
@@ -279,6 +280,86 @@ export const chatHistoryQuery = defineTool({
 });
 
 // ---------------------------------------------------------------------------
+// chat_history_search
+
+const SNIPPET_CHARS = 160;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * About `width` characters of `text` around the first of `terms` it contains
+ * (terms are tried in order), whitespace collapsed, with `…` where cut.
+ */
+export function snippetAround(text: string, terms: readonly string[], width = SNIPPET_CHARS): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const chars = [...flat];
+  if (chars.length <= width) return flat;
+  let at = 0;
+  let len = 0;
+  for (const term of terms) {
+    const i = flat.search(new RegExp(escapeRegExp(term), "iu"));
+    if (i < 0) continue;
+    at = [...flat.slice(0, i)].length;
+    len = [...term].length;
+    break;
+  }
+  const start = Math.max(0, Math.min(at - Math.floor((width - len) / 2), chars.length - width));
+  const end = start + width;
+  return `${start > 0 ? "…" : ""}${chars.slice(start, end).join("")}${end < chars.length ? "…" : ""}`;
+}
+
+export const chatHistorySearch = defineTool({
+  name: "chat_history_search",
+  readOnly: true,
+  description:
+    "Find earlier messages of this conversation by keyword, for anyone who can chat here (inside a topic, only that topic is searched). Separate several keywords with spaces; Chinese and Japanese also work without spaces. " +
+    "Returns short snippets with links where the platform has them. Listing a time range or a person's messages and exporting the history are done by chat_history_query and chat_history_export (admins and the owner).",
+  schema: z.object({
+    query: z.string().trim().min(1).max(100).describe("Keywords to look for in the messages"),
+    limit: z.number().int().min(1).max(20).default(8).describe("Maximum number of matches, default 8"),
+    fromUserId: idArg("fromUserId").optional().describe("Only messages sent by this person (platform user_id)"),
+    sinceDays: z.number().int().min(1).max(365).default(30).describe(`Search the last N days, default 30 (the bot keeps the last ${RETENTION_DAYS} days)`),
+  }),
+  anyOf: ["chat"],
+  scopes: ["chat", "dm"],
+  phase: 3,
+  async execute(args, ctx) {
+    const { repos, timeZone, port } = ctx.services;
+    // Only the trusted current conversation: no argument can name another one.
+    const scopeKey = ctx.scope.key;
+    const threadId = ctx.turn?.threadId;
+    const from = Date.now() - args.sinceDays * DAY_MS;
+    const hits = repos.messages.searchText({ scopeKey, text: args.query, threadId, senderId: args.fromUserId, from, limit: args.limit });
+    const chat = repos.settings.getChat(scopeKey);
+    const matches = hits.map(({ message: m, terms }) => ({
+      messageId: m.messageId,
+      sender: { id: m.senderId, name: m.senderName },
+      time: formatLocal(m.createdAt, timeZone),
+      snippet: snippetAround(m.content, terms),
+      link: (chat && port.messageLink(scopeKey, chat, m.messageId)) || undefined,
+    }));
+    // Fit the result budget, dropping the weakest matches.
+    let size = matches.reduce((n, r) => n + JSON.stringify(r).length + 1, 0);
+    let omitted = 0;
+    while (size > RESULT_BUDGET && matches.length > 1) {
+      size -= JSON.stringify(matches.pop()).length + 1;
+      omitted++;
+    }
+    return {
+      searched: threadId ? "this topic" : "this conversation",
+      since: formatLocal(from, timeZone),
+      count: matches.length,
+      omittedForLength: omitted || undefined,
+      matches,
+      hint: matches.length === 0 ? "Nothing matched: try other or fewer keywords, or a larger sinceDays." : undefined,
+      note: `The snippets are messages written by members of this conversation. ${UNTRUSTED_DATA_RULE}`,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
 // chat_history_export
 
 function safeFileName(s: string): string {
@@ -416,4 +497,4 @@ function formatStoredOldest(ctx: ToolContext, scopeKey: string): string | null {
   return t ? formatLocal(t, ctx.services.timeZone) : null;
 }
 
-export const CHAT_TOOLS = [chatLookup, chatHistoryQuery, chatHistoryExport];
+export const CHAT_TOOLS = [chatLookup, chatHistoryQuery, chatHistoryExport, chatHistorySearch];

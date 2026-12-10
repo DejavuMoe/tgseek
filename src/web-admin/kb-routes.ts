@@ -1,0 +1,302 @@
+/**
+ * Knowledge-base console API (`/api/kb/*`): the files themselves, what the
+ * index made of them (status, passages, embedding coverage), imports, the test
+ * box, and which conversations may read which shared document.
+ *
+ * Everything here is behind the admin session. Text that goes back to the
+ * browser passes the log redactor, like every other console response.
+ */
+import { z } from "zod";
+
+import type { Repos } from "../db/repo";
+import { KB_GLOBAL_SCOPE, type KbDocument } from "../db/repo/kb";
+import { KB_ANSWER_MODES } from "../db/repo/settings";
+import { KB_IMPORT_MAX_BYTES } from "../kb/convert";
+import { KbImportError, type KbImporter } from "../kb/import";
+import { isReservedNote, KbIndexError, type KbIndex } from "../kb/index";
+import { redact } from "../logger";
+import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { GLOBAL_SCOPE_KEY, isValidScopeKey } from "../scope";
+
+/** Raw upload route; its body limit is set in the server. */
+export const KB_IMPORT_PATH = "/api/kb/import";
+/** Body limit of the upload route (the file itself). */
+export const KB_IMPORT_BODY_LIMIT = KB_IMPORT_MAX_BYTES;
+/** Passages shown per page in the document preview. */
+const CHUNK_PAGE = 50;
+/** Longest passage text sent to the console for one search hit. */
+const HIT_TEXT_CHARS = 1_200;
+
+export interface KbApiDeps {
+  kb: KnowledgeBase;
+  repos: Pick<Repos, "kb" | "settings">;
+  index?: Pick<KbIndex, "readableFor" | "search" | "syncScope" | "tick">;
+  importer?: Pick<KbImporter, "importFile" | "importUrl">;
+  /** The embedding model in use right now, or null. */
+  embeddingModel?: () => string | null;
+  maxChunks?: () => number;
+}
+
+class KbRouteError extends Error {
+  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) {
+    super(message);
+  }
+}
+
+const json = Response.json;
+const scopeInput = z.string().refine(isValidScopeKey);
+const chatScopeInput = scopeInput.refine((key) => key !== GLOBAL_SCOPE_KEY);
+const pathInput = z.string().min(1).max(KB_MAX_PATH);
+/** A shared document, or a folder of them (ending in `/`). */
+const bindingPath = z
+  .string()
+  .min(1)
+  .max(KB_MAX_PATH)
+  .refine((path) => !path.startsWith("/") && !path.includes("\\") && !path.split("/").some((part, i, all) => part === "." || part === ".." || (part === "" && i !== all.length - 1)))
+  .refine((path) => path.endsWith("/") || path.toLowerCase().endsWith(".md"));
+
+function validate<T>(schema: z.ZodType<T>, value: unknown, field?: string): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw new KbRouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", field ?? parsed.error.issues[0]?.path.map(String).join(".") ?? "");
+  }
+  return parsed.data;
+}
+
+async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new KbRouteError(415, "请求需要使用 JSON 格式。");
+  return validate(schema, await req.json().catch(() => null));
+}
+
+function need<T>(value: T | undefined): T {
+  if (value === undefined) throw new KbRouteError(503, "当前服务尚未启用。");
+  return value;
+}
+
+function documentView(doc: KbDocument) {
+  return {
+    path: doc.path,
+    title: redact(doc.title),
+    sourceKind: doc.sourceKind,
+    sourceRef: redact(doc.sourceRef),
+    bytes: doc.bytes,
+    status: doc.status,
+    error: redact(doc.error),
+    chunkCount: doc.chunkCount,
+    createdBy: doc.createdBy,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+    indexedAt: doc.indexedAt,
+  };
+}
+
+/** Handles `/api/kb/*`; null when the path is not one of ours. */
+export async function handleKbApi(req: Request, url: URL, rest: string[], deps: KbApiDeps): Promise<Response | null> {
+  try {
+    return await dispatch(req, url, rest, deps);
+  } catch (err) {
+    if (err instanceof KbRouteError) {
+      return json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
+    }
+    if (err instanceof KnowledgeBaseError) return json({ error: err.message, code: err.code }, { status: err.status });
+    if (err instanceof KbImportError) return json({ error: redact(err.message).slice(0, 300), code: err.code }, { status: err.status });
+    if (err instanceof KbIndexError) return json({ error: err.message, code: err.code }, { status: 409 });
+    throw err;
+  }
+}
+
+async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps): Promise<Response | null> {
+  const { kb, repos } = deps;
+  const method = req.method;
+  const query = (key: string) => url.searchParams.get(key);
+  const model = () => deps.embeddingModel?.() ?? null;
+
+  if (rest.length === 0 && method === "GET") {
+    return json({ notes: kb.list(validate(scopeInput, query("scope"), "scope")) });
+  }
+  if (rest.length !== 1) return null;
+
+  switch (rest[0]) {
+    case "file": {
+      if (method === "PUT") {
+        const input = await body(req, z.object({ scope: scopeInput, path: pathInput, content: z.string().max(KB_MAX_FILE_BYTES) }));
+        return json({ content: kb.write(input.scope, input.path, input.content) });
+      }
+      if (method !== "GET" && method !== "DELETE") return null;
+      const scope = validate(scopeInput, query("scope"), "scope");
+      const path = validate(pathInput, query("path"), "path");
+      if (method === "GET") return json({ content: kb.read(scope, path) });
+      kb.remove(scope, path);
+      return json({ ok: true });
+    }
+
+    // What is indexed where, and how far the embeddings are.
+    case "overview": {
+      if (method !== "GET") return null;
+      const embeddingModel = model();
+      const scopes = [...new Set([KB_GLOBAL_SCOPE, ...repos.kb.documentScopes()])].map((scopeKey) => ({
+        scopeKey,
+        documents: repos.kb.countDocuments(scopeKey),
+        ...repos.kb.coverage(scopeKey, embeddingModel),
+      }));
+      return json({
+        scopes,
+        chunks: repos.kb.countChunks(),
+        maxChunks: deps.maxChunks?.() ?? null,
+        embeddingModel,
+        indexing: deps.index !== undefined,
+      });
+    }
+
+    case "documents": {
+      if (method !== "GET") return null;
+      const scope = validate(scopeInput, query("scope"), "scope");
+      // The list is what the index knows; a file changed by hand shows up after this sync.
+      deps.index?.syncScope(scope);
+      return json({
+        documents: repos.kb.listDocuments(scope).map(documentView),
+        coverage: repos.kb.coverage(scope, model()),
+        embeddingModel: model(),
+        bindings: scope === KB_GLOBAL_SCOPE ? repos.kb.listBindings() : repos.kb.boundPaths(scope).map((path) => ({ path, scopeKey: scope })),
+      });
+    }
+
+    case "chunks": {
+      if (method !== "GET") return null;
+      const scope = validate(scopeInput, query("scope"), "scope");
+      const path = validate(pathInput, query("path"), "path");
+      const offset = validate(z.coerce.number().int().min(0).max(1_000_000), query("offset") ?? "0", "offset");
+      const doc = repos.kb.getDocument(scope, path);
+      if (!doc) throw new KbRouteError(404, "这个文档还没有被索引。", "KB_NOT_INDEXED");
+      return json({
+        document: documentView(doc),
+        chunks: repos.kb.chunksOf(doc.id, CHUNK_PAGE, offset).map((chunk) => ({
+          id: chunk.id,
+          seq: chunk.seq,
+          headingPath: redact(chunk.headingPath),
+          text: redact(chunk.text),
+          tokensEst: chunk.tokensEst,
+        })),
+        nextOffset: offset + CHUNK_PAGE < doc.chunkCount ? offset + CHUNK_PAGE : null,
+      });
+    }
+
+    case "reindex": {
+      if (method !== "POST") return null;
+      const { scope } = await body(req, z.strictObject({ scope: scopeInput }));
+      const index = need(deps.index);
+      const result = index.syncScope(scope);
+      index.tick();
+      return json({ ...result, coverage: repos.kb.coverage(scope, model()) });
+    }
+
+    // A file as the request body; where it goes and what it is called travel in the query.
+    case "import": {
+      if (method !== "POST") return null;
+      const importer = need(deps.importer);
+      const scope = validate(scopeInput, query("scope"), "scope");
+      const filename = validate(z.string().trim().min(1).max(255), query("filename"), "filename");
+      const path = query("path") === null ? undefined : validate(pathInput, query("path"), "path");
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      if (bytes.byteLength > KB_IMPORT_BODY_LIMIT) throw new KbRouteError(413, "上传的文件过大。", "KB_TOO_LARGE");
+      const mime = req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+      const result = await importer.importFile({
+        scopeKey: scope,
+        bytes,
+        filename,
+        mime: mime && mime !== "application/octet-stream" ? mime : undefined,
+        createdBy: "console",
+        path,
+      });
+      return json({ document: documentView(result.document), kind: result.kind, replaced: result.replaced }, { status: 201 });
+    }
+
+    case "import-url": {
+      if (method !== "POST") return null;
+      const input = await body(req, z.strictObject({ scope: scopeInput, url: z.string().trim().url().max(2_048), path: pathInput.optional() }));
+      // The console's operator is the owner: the address follows the owner's web access rule.
+      const result = await need(deps.importer).importUrl({ scopeKey: input.scope, url: input.url, createdBy: "console", byOwner: true, path: input.path });
+      return json({ document: documentView(result.document), kind: result.kind, replaced: result.replaced }, { status: 201 });
+    }
+
+    // The test box: what a question would find in a conversation, with the scores behind the order.
+    case "search": {
+      if (method !== "POST") return null;
+      const input = await body(req, z.strictObject({
+        scope: scopeInput,
+        query: z.string().trim().min(1).max(500),
+        limit: z.number().int().min(1).max(20).optional(),
+        threshold: z.number().min(0).max(1).optional(),
+        /** Search as the owner in their own direct chat (reads every shared document). */
+        asOwner: z.boolean().optional(),
+        /** Apply the relevance floor of automatic retrieval. */
+        related: z.boolean().optional(),
+      }));
+      const index = need(deps.index);
+      const hits = await index.search({
+        readable: index.readableFor(input.scope, input.asOwner === true),
+        query: input.query,
+        limit: input.limit ?? 8,
+        threshold: input.threshold,
+        related: input.related,
+      });
+      return json({
+        embeddingModel: model(),
+        hits: hits.map((hit) => ({
+          chunkId: hit.chunk.id,
+          scopeKey: hit.chunk.scopeKey,
+          path: hit.chunk.path,
+          title: redact(hit.chunk.title),
+          headingPath: redact(hit.chunk.headingPath),
+          text: redact(hit.chunk.text.slice(0, HIT_TEXT_CHARS)),
+          score: hit.score,
+          lexical: hit.lexical,
+          similarity: hit.similarity ?? null,
+        })),
+      });
+    }
+
+    // Which conversation may read which shared (`global`) document or folder.
+    case "bindings": {
+      if (method === "GET") {
+        const path = query("path");
+        return json({ bindings: repos.kb.listBindings(path === null ? undefined : validate(bindingPath, path, "path")) });
+      }
+      if (method === "POST") {
+        const input = await body(req, z.strictObject({ path: bindingPath, scope: chatScopeInput }));
+        if (isReservedNote(input.path)) throw new KbRouteError(400, "这个文件是机器人自己的笔记，不能共享给会话。", "KB_PATH", "path");
+        if (!repos.settings.getChat(input.scope)) throw new KbRouteError(404, "找不到这个会话。", "CHAT_NOT_FOUND", "scope");
+        const created = repos.kb.bind(input.path, input.scope, "console");
+        return json({ created, bindings: repos.kb.listBindings(input.path) }, { status: created ? 201 : 200 });
+      }
+      if (method === "DELETE") {
+        const path = validate(bindingPath, query("path"), "path");
+        const scope = validate(scopeInput, query("scope"), "scope");
+        if (!repos.kb.unbind(path, scope)) throw new KbRouteError(404, "没有这条共享关系。", "KB_BINDING_NOT_FOUND");
+        return json({ deleted: true });
+      }
+      return null;
+    }
+
+    // How one conversation answers from its knowledge base.
+    case "chat": {
+      if (method !== "GET" && method !== "PUT") return null;
+      const scope = validate(chatScopeInput, query("scope"), "scope");
+      let chat = repos.settings.getChat(scope);
+      if (!chat) throw new KbRouteError(404, "找不到这个会话。", "CHAT_NOT_FOUND");
+      if (method === "PUT") {
+        const input = await body(req, z.strictObject({ kbAnswerMode: z.enum(KB_ANSWER_MODES) }));
+        chat = repos.settings.updateChatConfig(scope, { kbAnswerMode: input.kbAnswerMode }) ?? chat;
+      }
+      return json({
+        scopeKey: scope,
+        kbAnswerMode: chat.kbAnswerMode,
+        documents: repos.kb.countDocuments(scope),
+        boundPaths: repos.kb.boundPaths(scope),
+      });
+    }
+
+    default:
+      return null;
+  }
+}

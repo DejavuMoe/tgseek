@@ -10,9 +10,14 @@
   import type { AclRule, Chat, PurgeResult } from "../../lib/types";
   import { confirmDiscard, toast } from "../../lib/ui.svelte";
   import ContextBudgetDrawer from "./ContextBudgetDrawer.svelte";
+  import EpisodesPanel from "./EpisodesPanel.svelte";
+  import KbAnswerPanel from "./KbAnswerPanel.svelte";
+  import KbSearchPanel from "./KbSearchPanel.svelte";
+  import KbSharingPanel from "./KbSharingPanel.svelte";
   import KnowledgePanel from "./KnowledgePanel.svelte";
   import MemoryPanel from "./MemoryPanel.svelte";
   import OverrideDrawer from "./OverrideDrawer.svelte";
+  import PeoplePanel from "./PeoplePanel.svelte";
   import PurgeChatDrawer from "./PurgeChatDrawer.svelte";
   import { chatName } from "./scopes";
   import SessionsPanel from "./SessionsPanel.svelte";
@@ -20,16 +25,22 @@
 
   type Tab = "memory" | "summary";
   type Mode = "structured" | "markdown" | "sessions";
+  type KbTab = "docs" | "search" | "sharing" | "answer";
+  type SessTab = "turns" | "episodes";
 
   let chats = $state<Chat[]>([]);
   let acl = $state<AclRule[]>([]);
   let loaded = $state(false);
   let error = $state("");
   let query = $state("");
-  /** `global` or a scope key. */
+  /** `global`, `people` (structured memories only) or a scope key. */
   let selected = $state("global");
   let tab = $state<Tab>("memory");
   let mode = $state<Mode>("structured");
+  let kbTab = $state<KbTab>("docs");
+  let sessTab = $state<SessTab>("turns");
+  /** How many people have a profile; null until known. */
+  let peopleCount = $state<number | null>(null);
   let purging = $state<Chat | null>(null);
   let overriding = $state(false);
   let budgeting = $state(false);
@@ -51,18 +62,35 @@
   }
   void loadChats();
 
+  async function loadPeopleCount() {
+    try {
+      peopleCount = (await api<{ people: unknown[] }>("memories/people")).people.length;
+    } catch {
+      peopleCount = null;
+    }
+  }
+  void loadPeopleCount();
+
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return q ? chats.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.toLowerCase().includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q)) : chats;
   });
-  const chat = $derived(selected === "global" ? null : (chats.find((c) => c.scopeKey === selected) ?? null));
+  const chat = $derived(selected === "global" || selected === "people" ? null : (chats.find((c) => c.scopeKey === selected) ?? null));
   const chatIcon = (type: string) => (type === "channel" ? "radio" : type === "private" ? "user" : "users");
+  /** Sharing exists only for the global knowledge base, the answer mode only for a conversation. */
+  const kbTabs = $derived<Array<{ value: KbTab; label: string }>>([
+    { value: "docs", label: t("kb.tab.docs") },
+    { value: "search", label: t("kb.tab.search") },
+    selected === "global" ? { value: "sharing", label: t("kb.tab.sharing") } : { value: "answer", label: t("kb.tab.answer") },
+  ]);
 
   // Every switch below asks first when an editor inside (note, summary, drawer) holds unsaved edits.
   async function select(next: string) {
     if (next === selected || !(await confirmDiscard())) return;
     selected = next;
     tab = "memory";
+    if (kbTab === "sharing" || kbTab === "answer") kbTab = "docs";
+    if (next === "people") void loadPeopleCount();
     // Stacked layout (≤ 860px): the workspace sits below the list, so bring it into view.
     if (window.matchMedia("(max-width: 860px)").matches) workspace?.scrollIntoView({ block: "start" });
   }
@@ -70,11 +98,23 @@
   async function switchMode(next: Mode) {
     if (mode === next || !(await confirmDiscard())) return;
     mode = next;
+    // People have no knowledge base of their own: the knowledge view opens on the global one.
+    if (next !== "structured" && selected === "people") selected = "global";
   }
 
   async function switchTab(next: Tab) {
     if (tab === next || !(await confirmDiscard())) return;
     tab = next;
+  }
+
+  async function switchKbTab(next: KbTab) {
+    if (kbTab === next || !(await confirmDiscard())) return;
+    kbTab = next;
+  }
+
+  async function switchSessTab(next: SessTab) {
+    if (sessTab === next || !(await confirmDiscard())) return;
+    sessTab = next;
   }
 
   async function purged(result: PurgeResult) {
@@ -119,6 +159,11 @@
           ]} />
         </div>
         {#if mode !== "sessions"}<button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t(mode === "markdown" ? "kb.global" : "mem.global")}</button>{/if}
+        {#if mode === "structured"}
+          <button class="rail-item" type="button" aria-current={selected === "people"} onclick={() => select("people")}>
+            <Icon name="user" /><span class="truncate grow">{t("mem.people")}</span>{#if peopleCount !== null}<span class="meta tnum">{peopleCount}</span>{/if}
+          </button>
+        {/if}
       </div>
       {#if mode !== "sessions"}
       <div class="rail-group">
@@ -143,14 +188,26 @@
 
     <section class="workspace" bind:this={workspace}>
       {#if mode === "sessions"}
-        <div class="workspace-body"><SessionsPanel /></div>
+        <Tabs label={t("sess.tabs")} value={sessTab} onchange={switchSessTab} options={[{ value: "turns", label: t("sess.tab.turns") }, { value: "episodes", label: t("sess.tab.episodes") }]} />
+        <div class="workspace-body">
+          {#if sessTab === "turns"}<SessionsPanel />{:else}<EpisodesPanel {chats} />{/if}
+        </div>
       {:else if mode === "markdown"}
         <div class="workspace-header">
-          {#if chat}{@render chatHeader(chat)}{:else}<h2>{t("kb.global")}</h2>{/if}
+          {#if chat}{@render chatHeader(chat)}{:else}<div class="stack"><h2>{t("kb.global")}</h2><span class="cell-sub">{t("kb.globalDesc")}</span></div>{/if}
         </div>
+        <Tabs label={t("kb.tabs")} value={kbTab} onchange={switchKbTab} options={kbTabs} />
         <div class="workspace-body">
-          {#key selected}<KnowledgePanel scope={selected} />{/key}
+          {#key selected + "|" + kbTab}
+            {#if kbTab === "search"}<KbSearchPanel scope={selected} />
+            {:else if kbTab === "sharing"}<KbSharingPanel {chats} />
+            {:else if kbTab === "answer"}<KbAnswerPanel scope={selected} />
+            {:else}<KnowledgePanel scope={selected} scopeLabel={chat ? chatName(chat) : t("kb.global")} />{/if}
+          {/key}
         </div>
+      {:else if selected === "people"}
+        <div class="workspace-header"><div class="stack"><h2>{t("ppl.title")}</h2><span class="cell-sub">{t("ppl.desc")}</span></div></div>
+        <div class="workspace-body"><PeoplePanel /></div>
       {:else if selected === "global"}
         <div class="workspace-header"><div class="stack"><h2>{t("mem.global")}</h2><span class="cell-sub">{t("mem.globalDesc")}</span></div></div>
         <div class="workspace-body"><MemoryPanel scope="global" scopeLabel={t("mem.global")} /></div>

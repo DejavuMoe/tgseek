@@ -149,7 +149,7 @@ export class MultimodalClient {
     } finally {
       try {
         this.repos.usage.record({
-          slot, providerId: target.provider.id, modelId: target.modelId, ok,
+          slot, purpose: slot === "embedding" ? "embedding" : "media", providerId: target.provider.id, modelId: target.modelId, ok,
           latencyMs: Math.round(performance.now() - started), ...usage,
         });
       } catch {

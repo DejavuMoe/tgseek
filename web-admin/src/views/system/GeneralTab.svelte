@@ -10,7 +10,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { ContextBudget, LearningMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
+  import type { ContextBudget, EpisodeMode, LearningMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
   import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
   import { logLevelLabel } from "../labels";
 
@@ -49,7 +49,14 @@
     mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
     codeTimeoutSec: number; codeOutputKib: number; codeAllowNetwork: boolean;
   }
-  interface LearningForm { learningMode: LearningMode; autoExtractEnabled: boolean; reflectionEnabled: boolean }
+  interface LearningForm {
+    learningMode: LearningMode; autoExtractEnabled: boolean; reflectionEnabled: boolean;
+    episodeMode: EpisodeMode; kbAutoRetrieve: boolean;
+    /** A cleared number input binds null; the field then shows its error and Save stays off. */
+    kbMaxChunks: number | null;
+  }
+  /** Same bounds as `kbMaxChunks` in src/settings.ts. */
+  const KB_MAX_CHUNKS = { min: 1_000, max: 500_000 } as const;
 
   let sandbox = $state<SandboxForm | null>(null);
   let sandboxBusy = $state(false);
@@ -66,6 +73,11 @@
   const learningModes = $derived<Array<{ value: LearningMode; label: string; hint?: string }>>([
     { value: "auto", label: t("learn.mode.auto"), hint: t("learn.mode.autoHint") },
     { value: "confirm", label: t("learn.mode.confirm"), hint: t("learn.mode.confirmHint") },
+  ]);
+  const episodeModes = $derived<Array<{ value: EpisodeMode; label: string; hint?: string }>>([
+    { value: "summary", label: t("learn.episode.summary"), hint: t("learn.episode.summaryHint") },
+    { value: "outline", label: t("learn.episode.outline"), hint: t("learn.episode.outlineHint") },
+    { value: "off", label: t("learn.episode.off"), hint: t("learn.episode.offHint") },
   ]);
 
   function generalOf(values: Settings): GeneralForm {
@@ -95,7 +107,10 @@
   }
 
   function learningOf(values: Settings): LearningForm {
-    return { learningMode: values.learningMode, autoExtractEnabled: values.autoExtractEnabled, reflectionEnabled: values.reflectionEnabled };
+    return {
+      learningMode: values.learningMode, autoExtractEnabled: values.autoExtractEnabled, reflectionEnabled: values.reflectionEnabled,
+      episodeMode: values.episodeMode ?? "summary", kbAutoRetrieve: values.kbAutoRetrieve ?? true, kbMaxChunks: values.kbMaxChunks ?? 50_000,
+    };
   }
 
   /**
@@ -120,6 +135,10 @@
   const dirty = $derived(Object.keys(generalPatch).length > 0);
   const sandboxDirty = $derived(Object.keys(sandboxPatch).length > 0);
   const learningDirty = $derived(Object.keys(learningPatch).length > 0);
+  const kbMaxError = $derived.by(() => {
+    const value = learning?.kbMaxChunks;
+    return typeof value === "number" && Number.isInteger(value) && value >= KB_MAX_CHUNKS.min && value <= KB_MAX_CHUNKS.max ? "" : t("learn.kbMaxInvalid");
+  });
   /** Public-address detection is read when the process starts. */
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
@@ -204,7 +223,7 @@
 
   async function saveLearning(event: SubmitEvent) {
     event.preventDefault();
-    if (!learning || learningBusy || !learningDirty) return;
+    if (!learning || learningBusy || !learningDirty || kbMaxError) return;
     learningBusy = true;
     learningError = "";
     try {
@@ -360,10 +379,28 @@
           <Switch checked={learning.reflectionEnabled} label={t("learn.reflection")} onchange={(v) => { if (learning) learning.reflectionEnabled = v; }} />
         </Setting>
       </div>
+      <div class="card-body form">
+        <span class="form-section-title">{t("learn.memoryTitle")}</span>
+        <span class="field-hint">{t("learn.memoryDesc")}</span>
+        <div class="form-grid">
+          <Field label={t("learn.episodeMode")} hint={t("learn.episodeModeHint")}>
+            <Select label={t("learn.episodeMode")} options={episodeModes} bind:value={learning.episodeMode} />
+          </Field>
+          <Field label={t("learn.kbMax")} hint={t("learn.kbMaxHint")} error={kbMaxError}>
+            <input class="input tnum" type="number" min={KB_MAX_CHUNKS.min} max={KB_MAX_CHUNKS.max} step="1" inputmode="numeric"
+              bind:value={learning.kbMaxChunks} aria-invalid={Boolean(kbMaxError)} required />
+          </Field>
+        </div>
+      </div>
+      <div class="settings">
+        <Setting title={t("learn.kbAuto")} description={t("learn.kbAutoDesc")}>
+          <Switch checked={learning.kbAutoRetrieve} label={t("learn.kbAuto")} onchange={(v) => { if (learning) learning.kbAutoRetrieve = v; }} />
+        </Setting>
+      </div>
       <div class="card-footer">
         <span class="grow"></span>
         <button class="btn" type="button" disabled={learningBusy || !learningDirty} onclick={() => { if (saved) learning = learningOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty}>{learningBusy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty || Boolean(kbMaxError)}>{learningBusy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
   </Section>

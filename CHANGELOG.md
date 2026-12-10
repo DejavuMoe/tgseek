@@ -6,28 +6,72 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Layered Memory & Knowledge ([roadmap](docs/roadmap.md), milestone `v0.6.1`): the bot keeps what it learns in layers with clear owners, forgets nothing silently, can look up its own earlier work, and answers from documents with their sources. The database moves to schema `v7` on first start (additive; see Upgrade notes).
+
 ### Added
+
+- **A profile per person.** What someone says about themselves is kept for that person: how to address and answer them (name, language, tone, length) follows them into every group on the same channel, everything else stays in their own direct chat. Nobody else's turn ever receives it. People can ask the bot what it knows about them and to forget it (`memory_profile`); the console lists profiles under **Agent → Memory → People**.
+- **Nothing is forgotten silently.** A memory that is replaced by a newer fact, merged, pushed out at the cap or archived after half a year without use is *retired*: it leaves recall but stays restorable for 30 days (**Agent & RBAC → Memory & chats → Retired (n)**, **Restore**). When a new fact is close to existing ones, a model decides whether to add it, fold it into an existing memory, replace the old one or skip it, within limits the code enforces: never a pinned memory, never a rule unless the speaker may set rules, never a memory about somebody else.
+- **Recall that knows when to stay quiet.** Memories are added to a prompt only when they are about the message: shared words must pass a floor, and with an embedding model the similarity must pass a floor measured for that model on your own data. An unrelated question gets no memories instead of the five most recent. Every memory shows where it came from and how often it was used.
+- **Standing notes.** Each conversation gets a short `MEMORY.md` written from its memories and refreshed nightly when they change; a note you write yourself is never overwritten. The owner's `USER.md` and the latest lessons in `LESSONS.md` are read on every turn where they apply.
+- **Episodes: the bot can look up its own earlier work.** When a conversation goes quiet for half an hour (or after 12 turns) a record is written: what was asked, which tools ran, the result and how it ended. `session_search` finds them later ("what did you find when you checked the server last week?") and can show the steps. A person sees only their own records; an owner can clear a conversation's records and anyone can delete their own (`session_forget`). **Agent & RBAC → Memory & chats → Sessions → Work records** lists them, with **Record now**. Setting `episodeMode`: `summary` (default: one cheap model call per stretch that did real work), `outline` (no model) or `off`.
+- **History search for every member.** `chat_history_search` finds earlier messages of the conversation by keyword and returns snippets with links. Listing by time or person and exporting stay with moderators and owners.
+- **Knowledge base with import, search and sources.**
+  - Import Markdown, text, HTML, CSV, JSON, DOCX and PDF files (up to 8 MiB) or a web page, in the console (**Agent → Memory → Knowledge**) or by sending the bot a file or link (`kb_import`, moderators and owners in a group, anyone in their own direct chat). Everything is stored as Markdown you can read and edit. A PDF is transcribed by a model that reads PDF files; without one the import says so.
+  - Documents are split into passages and searched by words and, with an embedding model, by meaning. Questions get the relevant passages automatically (`kbAutoRetrieve`), and answers cite them: the reply ends with the list of sources.
+  - **Strict mode** per conversation: answer only from the knowledge base and say so when it is not covered, for FAQ and support groups.
+  - **Sharing.** The owner can make a document or folder of the global knowledge base readable in chosen conversations (`kb_share`, or the console); it stays read-only there.
+  - The console shows each document's status, its passages, how much is embedded, a reindex button and a test box that shows what a question would retrieve, with scores.
+- **Two optional model slots.** `fast` for cheap background work (memory extraction and decisions, episode summaries) and `agent` for background tasks and goals. Left empty, they are answered by `digest` → `guard` → `chat` and `planner` → `chat`, so one model is still enough. Every slot except `chat` can be cleared. The dashboard shows model use by purpose (chat, memory extraction, compaction, learning, digests, goals, background tasks, jobs, imports).
+- **Retired extensions are pointed out.** When an official plugin or skill you installed from the marketplace is no longer maintained, the Extensions page says so on its card (with what replaces it, if anything) and suggests uninstalling it. It keeps working until you do; it can no longer be installed from the marketplace. A plugin you uploaded yourself, or one from a source you added, is never marked.
 
 - **Ordered fallback chain.** **Models → Fallback chain → Configure** in manual mode builds a chain of up to five models: add, remove and reorder them; requests try them from the top. Each model new to the chain is probed before the chain is saved, and if one fails nothing changes; reordering or removing needs no probe. The card lists the chain in order. Auto discovery, Off, the training-data policy and cooldowns work as before. `sys_fallback_manage` accepts `models` (an ordered list) beside the single `providerId` / `modelId`.
 - **Egress latency test.** **System & Security → Network egress → Active egress → Test latency** measures the saved settings: one request through the proxy and, when some traffic may go direct, one direct request, to the fixed target `www.cloudflare.com`. It shows the round trip, the Cloudflare location, WARP, and a warning when the proxy leaves from the server's own address. An unusable proxy is reported as such; nothing is sent around it. With unsaved edits in the form the console says so instead of testing.
 
 ### Changed
 
+- **Learning from conversations works with a single model.** Post-turn extraction now runs on the `fast` slot or its stand-in, so an installation with only a chat model learns too. This costs one small model call per answered turn (and a second one when similar memories exist). Turn it off with **System → General → Self-learning & evolution → Extract memories after conversations**, or assign a cheap model to `fast`.
+- **A member can no longer set a group rule by saying it.** Rules are learned only from an owner, a moderator, or a person in their own direct chat. A rule the owner states in their own direct chat is proposed with **Pin** / **Discard** buttons and applies everywhere once pinned.
+- **Nightly consolidation retires instead of deleting**, never merges memories about different people, and leaves the owner's global rules alone apart from removing exact unpinned duplicates.
+- **Knowledge-base limits**: a document may be 1 MiB (was 128 KiB) and a conversation may hold 2 000 files (was 200); a note written by the bot with `kb_write` stays at 128 KiB. An installation indexes up to 50 000 passages (`kbMaxChunks`).
+- **The model reads English** in memory extraction and maintenance, episodes, the daily reflection and digests as well; what they write is in the language of the chat.
+- A text slot whose provider is switched off is answered by its stand-in, like an empty one.
+- **"Done" is checked after a lookup too.** A reply that says the bot did something ("I've banned him") although the turn only looked things up is sent back to the model once, like a reply with no tool call at all. A reply that reports what the lookup found is left alone.
+- The official marketplace no longer offers `chat-notes`, `web-toolkit` and the four skill packs (`code-review`, `daily-briefing`, `log-triage`, `tech-translator`); installed copies keep working and are marked **No longer maintained**.
 - **Agent & RBAC → Memory & chats**: the view switcher stays on one line in both languages (Memories / Knowledge / Sessions, 结构化记忆 / 知识库 / 会话记录); the full name is in the tooltip.
 - **Provider / model names and long ids stay on one line** in tables and cards (slots, usage, fallback card and cooldowns, dashboard, playground result, provider catalogs, permission subjects and chats, job templates, secrets, background task ids, MCP tools), shortened with an ellipsis and shown in full on hover, instead of breaking after the slash.
 
 ### Fixed
 
+- The runtime snapshot listed global knowledge-base files that `kb_read` then refused; it now lists only what the conversation may read.
+- Memories saved before an embedding model was assigned could wait up to ten minutes for their vectors; they are indexed as soon as the model appears.
+- Two placeholders the model could see were still Chinese (an empty user message, images a non-vision model cannot view).
+- **A late message could vanish from a long conversation.** A message delivered late with an older platform timestamp (a retried webhook, a slow relay) sorted before the point the conversation's summary had reached, so the bot neither saw it nor summarized it. Such a message is now placed right after that point: it is shown, and the next summary takes it in.
 - **Confirmation dialogs closed on no answer.** Since v0.5.9 every confirmation in the Web Admin (deleting a goal, job, memory, secret, provider and the like, discarding unsaved edits, leaving a page with unsaved edits) stayed on screen after **Cancel** or the confirm button, although the choice itself was carried out. The dialog now closes on either answer.
 
 ### API
 
+- Slots: `fast` and `agent` in `PUT /api/llm/slots/<slot>`; `DELETE /api/llm/slots/<slot>` for every slot except `chat`; `GET /api/providers` adds `serving` (the slot answering for each text slot).
+- `GET /api/overview`: usage summaries add `byPurpose`.
+- Memory: `GET /api/memories/people` (a person whose entries are all retired is listed too, with `entries: 0` and a `retired` count), `GET|DELETE /api/memories/profile?scope=`, `GET /api/memories/retired?scope=`, `POST /api/memories/restore`; memory rows add `source`, `confidence`, `useCount`, `lastUsedAt`, `visibility` and the retirement fields; `GET /api/memories/scopes` adds `retired` and no longer lists profiles.
+- Episodes: `GET /api/episodes?scope=` (each record carries `callerName` when the bot knows the caller's name), `GET /api/episodes/scopes`, `POST /api/episodes/sweep`, `DELETE /api/episodes/<id>?scope=`, `DELETE /api/episodes?scope=[&callerId=]`.
+- Knowledge base: `GET /api/kb/overview`, `GET /api/kb/documents?scope=`, `GET /api/kb/chunks?scope=&path=`, `POST /api/kb/reindex`, `POST /api/kb/import?scope=&filename=` (raw file body, up to 8 MiB), `POST /api/kb/import-url`, `POST /api/kb/search`, `GET|POST|DELETE /api/kb/bindings`, `GET|PUT /api/kb/chat?scope=`.
+- `GET /api/plugins` and `GET /api/skills` items add `retired` (`null` or `{ reason, replacedBy? }`); installing a retired marketplace item answers `410` with `code: "ITEM_RETIRED"`.
+- Settings: `episodeMode`, `kbAutoRetrieve`, `kbMaxChunks`.
+- Tools: `memory_profile`, `session_search`, `session_forget`, `chat_history_search`, `kb_import`, `kb_share`; `kb_search` returns passages with citation marks.
 - `PUT /api/llm/fallback` with `mode: "manual"` accepts `chain`, an ordered list of `{ providerId, modelId }` (1–5, no repeats); only models new to the manual chain are probed, and a failed probe answers `400` naming the model. The single `providerId` / `modelId` form still works.
 - `POST /api/proxy/test` (empty body) measures the saved egress routes and returns `{ test: { testedAt, generation, proxy, direct, directDomains } }`. It takes no target and never returns the proxy address or password.
 
+### Upgrade notes
+
+- **Schema `v7`** is applied on first start and is additive; a database opened by this version cannot be opened by an older one, so back up `<DATA_DIR>` first if you may need to go back.
+- **Model use in the background grows a little**: automatic memory (one small call per answered turn) and episode summaries (one per stretch of real work) now run even when only a chat model is configured. Both have switches in **System → General → Self-learning & evolution**, and both use the `fast` slot when you assign one.
+- The knowledge-base index is built from the existing files on first start; with an embedding model assigned, their passages are embedded in the background.
+
 ### Testing
 
-- `pnpm run test:ui-e2e` checks that a confirmation dialog and a drawer discard prompt close on either answer, that the memory switcher stays on one row in both languages, the fallback chain card and drawer, and the latency test's unsaved-edit notice.
+- `test/e2e-v061.test.ts` runs the real process against scripted models: slot stand-ins, a preference that follows a person into a group, a private fact that does not, a superseded fact, an empty recall, an episode found by its owner and hidden from others, Markdown and PDF import, a cited answer, strict mode and global document sharing.
+- `pnpm run test:ui-e2e` walks the new views (people, retired memories, work records, knowledge-base import, search test, sharing, answer mode, the notice for extensions that are no longer maintained) at three widths, and checks that a confirmation dialog and a drawer discard prompt close on either answer, that the memory switcher stays on one row in both languages, the fallback chain card and drawer, and the latency test's unsaved-edit notice.
 
 ### Configuration Changes
 

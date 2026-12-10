@@ -16,6 +16,15 @@ export const MESSAGE_OVERHEAD_TOKENS = 4;
 /** Flat estimate for one image part; providers bill images by size, not by text. */
 export const IMAGE_TOKENS = 1_000;
 
+/**
+ * Rough cost of a native PDF part: about 400 tokens per kilobyte of the decoded file
+ * (providers read both the text layer and page images; the real figure varies widely).
+ */
+export const DOCUMENT_TOKENS_PER_KB = 400;
+export function estimateDocumentTokens(base64Length: number): number {
+  return Math.ceil(base64Length * 3 / 4 / 1000) * DOCUMENT_TOKENS_PER_KB;
+}
+
 export const TOKEN_RATIO_MIN = 0.5;
 export const TOKEN_RATIO_MAX = 2.5;
 /** Weight of a new observation in the moving average of a model's ratio. */
@@ -58,7 +67,7 @@ export function estimatePromptTokens(messages: readonly LlmMessage[], tools?: re
     if (typeof m.content === "string") {
       total += estimateTokens(m.content);
     } else if (Array.isArray(m.content)) {
-      for (const part of m.content) total += part.type === "text" ? estimateTokens(part.text) : IMAGE_TOKENS;
+      for (const part of m.content) total += part.type === "text" ? estimateTokens(part.text) : part.type === "document" ? estimateDocumentTokens(part.base64.length) : IMAGE_TOKENS;
     }
     if (m.role === "assistant" && m.toolCalls) {
       for (const call of m.toolCalls) total += estimateTokens(call.name) + estimateTokens(call.argumentsJson);

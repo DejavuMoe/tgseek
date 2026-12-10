@@ -10,6 +10,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, SkillDraft, SkillView } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { retirementText } from "../labels";
   import { skillScopeName } from "./scopes";
   import SkillDrawer from "./SkillDrawer.svelte";
   import SkillImportDrawer from "./SkillImportDrawer.svelte";
@@ -142,13 +143,21 @@
               <span class="cell-title">
                 <span class="break-anywhere">{skill.name}</span><Badge mono outline>{skill.id}</Badge>
                 {#if !skill.enabled}<Badge>{t("common.disabled")}</Badge>{/if}
+                {#if skill.retired}<Badge tone="warn" title={retirementText(skill.retired)}>{t("retired.badge")}</Badge>{/if}
               </span>
               <span class="list-text fg-2 clamp-3" title={skill.description}>{skill.description}</span>
+              {#if skill.retired}
+                <span class="plugin-note warn retired-note">
+                  <Icon name="info" size={14} />
+                  <span>{retirementText(skill.retired)} {t("retired.keepsWorkingSkill")}</span>
+                  <button class="btn sm danger-fg" type="button" onclick={() => remove(skill)}><Icon name="trash" size={14} />{t("common.delete")}</button>
+                </span>
+              {/if}
               <span class="list-meta">
                 <span>{t("skills.scopesIn", { list: scopeNames(skill.scopes) })}</span>
                 {#if skill.triggers.length}<span>{t("skills.triggersList", { list: list(skill.triggers) })}</span>{/if}
                 <span class="tnum">{size(skill.bytes)}</span>
-                {#if skill.sourceUrl}<span class="truncate mono" title={skill.sourceUrl}>{t("skills.sourceUrl", { url: skill.sourceUrl })}</span>{/if}
+                {#if skill.sourceUrl}<span class="line-clip mono" title={skill.sourceUrl}><span>{t("skills.sourceUrl", { url: skill.sourceUrl })}</span></span>{/if}
               </span>
             </div>
             <div class="row-actions">
@@ -168,4 +177,7 @@
 
 <style>
   :global(.notice) + .skills-card { margin-top: 12px; }
+  .retired-note { align-items: center; flex-wrap: wrap; }
+  .retired-note > span { flex: 1 1 220px; }
+  .retired-note > .btn { flex-shrink: 0; }
 </style>

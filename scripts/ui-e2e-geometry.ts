@@ -83,7 +83,10 @@ export async function measureLayout() {
 
   // Text and controls anywhere in the console must stay inside every box that clips them. Clipping is fine
   // only where it is a deliberate preview (ellipsis or line clamp) or a scroll container, whose own
-  // scrollWidth is checked above or by the table checks.
+  // scrollWidth is checked above or by the table checks. A fixed box (a drawer or its backdrop, even when the
+  // panel that opens it sits inside a clipping split view) is placed against the viewport, so the boxes
+  // around it do not clip it.
+  const isFixed = (style: CSSStyleDeclaration) => style.position === "fixed";
   function clippedBy(rect: DOMRect, from: Element | null): string | null {
     if (rect.width === 0 && rect.height === 0) return null;
     for (let element = from; element && element !== document.body; element = element.parentElement) {
@@ -91,12 +94,14 @@ export async function measureLayout() {
       if (element.classList.contains("sr-only") || style.textOverflow === "ellipsis") return null;
       if (style.getPropertyValue("-webkit-line-clamp") !== "none" && style.getPropertyValue("-webkit-line-clamp") !== "") return null;
       if (["auto", "scroll"].includes(style.overflowX)) return null;
-      if (style.display === "inline" || style.display === "contents" || !clipping(style.overflowX)) continue;
-      const box = element.getBoundingClientRect();
-      const clipLeft = box.left + element.clientLeft;
-      const clipRight = clipLeft + element.clientWidth;
-      const over = Math.max(rect.right - clipRight, clipLeft - rect.left);
-      if (over > 2) return "clipped by <" + element.localName + (element.className ? "." + String(element.className).trim().split(/\s+/).join(".") : "") + "> by " + Math.ceil(over) + "px";
+      if (style.display !== "inline" && style.display !== "contents" && clipping(style.overflowX)) {
+        const box = element.getBoundingClientRect();
+        const clipLeft = box.left + element.clientLeft;
+        const clipRight = clipLeft + element.clientWidth;
+        const over = Math.max(rect.right - clipRight, clipLeft - rect.left);
+        if (over > 2) return "clipped by <" + element.localName + (element.className ? "." + String(element.className).trim().split(/\s+/).join(".") : "") + "> by " + Math.ceil(over) + "px";
+      }
+      if (isFixed(style)) return null;
     }
     return null;
   }
@@ -115,7 +120,7 @@ export async function measureLayout() {
       }
     }
     for (const leaf of root.querySelectorAll("*")) {
-      if (leaf.childElementCount || leaf instanceof SVGElement && leaf.ownerSVGElement || !isVisible(leaf)) continue;
+      if (leaf.childElementCount || leaf instanceof SVGElement && leaf.ownerSVGElement || !isVisible(leaf) || isFixed(getComputedStyle(leaf))) continue;
       const problem = clippedBy(leaf.getBoundingClientRect(), leaf.parentElement);
       if (problem) clipped.add("Element <" + leaf.localName + (leaf.className && typeof leaf.className === "string" ? "." + leaf.className.trim().split(/\s+/).join(".") : "") + "> " + problem);
     }

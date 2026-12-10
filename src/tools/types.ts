@@ -15,11 +15,16 @@ import type { ToolRunLimits } from "../llm/agent-loop";
 import type { MultimodalClient } from "../llm/multimodal";
 import type { Logger } from "../logger";
 import type { KnowledgeBase } from "../memory/kb";
-import type { MemoryEmbedder } from "../memory/search";
+import type { ProfileStore } from "../memory/profile";
+import type { MemoryEmbedder, MemoryRecall } from "../memory/search";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
 import { isValidRawId, type Capability, type Scope, type ScopeType } from "../scope";
+import type { InboundAttachment } from "../channels/types";
+import type { KbCitations } from "../kb/citations";
+import type { KbImporter } from "../kb/import";
+import type { KbIndex } from "../kb/index";
 import type { PrivacyGuard } from "../privacy";
 import type { RuntimeSettings } from "../settings";
 import type { WebFetcher } from "../web/fetch";
@@ -52,7 +57,15 @@ export interface ToolServices {
   /** Profile / avatar spam assessment (`mod_inspect_user`); absent disables the tool. */
   profiles?: Pick<ProfileInspector, "inspect">;
   kb?: KnowledgeBase;
+  /** The searchable index of the knowledge base; without it `kb_search` scans the files. */
+  kbIndex?: Pick<KbIndex, "readableFor" | "search" | "syncScope">;
+  /** Imports files and web pages into the knowledge base (`kb_import`). */
+  kbImport?: Pick<KbImporter, "importFile" | "importUrl">;
   memoryEmbedder?: MemoryEmbedder;
+  /** Recall with the shared vector cache and thresholds; absent in minimal setups, where tools search lexically. */
+  memoryRecall?: Pick<MemoryRecall, "recall">;
+  /** Self-stated user profiles (`memory_save` with `scope: "me"`, `memory_profile`). */
+  profileStore?: ProfileStore;
   background?: BackgroundTaskManager;
   /** Persistent goals and follow-ups (`goal_manage`, `schedule_followup`); absent disables both tools. */
   goals?: GoalEngine;
@@ -97,6 +110,10 @@ export interface ToolContext {
     triggerMessageId?: string;
     /** Thread / forum topic the trigger was posted in. */
     threadId?: string;
+    /** Marks of the knowledge-base passages shown in this turn, so `kb_search` continues the numbering of automatic retrieval. */
+    citations?: KbCitations;
+    /** Files attached to the trigger message or to the message it replies to (`kb_import`). */
+    documents?: ReadonlyArray<Pick<InboundAttachment, "mime" | "filename" | "size" | "load">>;
   };
 }
 

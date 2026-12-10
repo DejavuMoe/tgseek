@@ -66,6 +66,13 @@ export function digestLabel(hours: number): string {
   return `近 ${hours} 小时摘要`;
 }
 
+/** The digest's name as the model sees it (the header the code writes stays localized in `digestLabel`). */
+function promptLabel(hours: number): string {
+  if (hours === 24) return "daily digest";
+  if (hours === 168) return "weekly digest";
+  return `digest of the last ${hours} hours`;
+}
+
 function dateLabel(ms: number, timeZone: string): string {
   const p = localParts(ms, timeZone);
   return `${Number(p.month)}月${Number(p.day)}日`;
@@ -77,7 +84,7 @@ function transcriptLine(m: StoredMessage, timeZone: string): string {
   const reply = m.replyToId ? ` ↩#${m.replyToId}` : "";
   const body = m.content.replace(/\s+/g, " ").trim();
   const clipped = body.length > MAX_LINE_CHARS ? `${body.slice(0, MAX_LINE_CHARS)}…` : body;
-  return `[#${m.messageId} ${hhmm} ${m.senderName || "匿名"}${reply}] ${clipped}`;
+  return `[#${m.messageId} ${hhmm} ${m.senderName || "anonymous"}${reply}] ${clipped}`;
 }
 
 function chunk(lines: string[], size: number): string[] {
@@ -141,26 +148,30 @@ export class DigestService {
       for (const [i, c] of chunks.entries()) {
         const res = await this.llm.generate({
           slot: "digest",
+          purpose: "digest",
+          scopeKey: req.sourceScopeKey,
           sessionKey: req.sessionKey,
           messages: [
             { role: "system", content: DIGEST_MAP_PROMPT },
-            { role: "user", content: `第 ${i + 1}/${chunks.length} 段聊天记录：\n${c}` },
+            { role: "user", content: `Chat log segment ${i + 1}/${chunks.length}:\n${c}` },
           ],
           abortSignal: req.signal,
         });
         notes.push(res.text.trim());
       }
-      material = `（以下是按时间顺序分段整理的要点笔记${dropped ? "，最早的一部分记录因篇幅省略" : ""}）\n${notes.join("\n")}`;
+      material = `(Key-point notes below, written segment by segment in chronological order${dropped ? "; the earliest part of the log was left out for length" : ""})\n${notes.join("\n")}`;
     }
 
     const label = digestLabel(req.hours);
     const res = await this.llm.generate({
       slot: "digest",
+      purpose: "digest",
+      scopeKey: req.sourceScopeKey,
       sessionKey: req.sessionKey,
       messages: [
         {
           role: "system",
-          content: digestReducePrompt({ label, isChannel, focus: req.instruction }),
+          content: digestReducePrompt({ label: promptLabel(req.hours), isChannel, focus: req.instruction }),
         },
         { role: "user", content: material },
       ],

@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v6`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有）。
+> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v7`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有）。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 
 tgseek 插件是一个基于 `@tgseek/sdk` 构建的 ES 模块。管理员在 Web 管理后台里安装它（来自插件商店、两个 HTTPS 直链或上传文件），审阅它申请的权限，然后打开开关。不需要重新构建 tgseek，也不需要重启：插件的挂载、改配置、升级和卸载都在服务运行中完成。

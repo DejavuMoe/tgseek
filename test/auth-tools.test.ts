@@ -123,9 +123,11 @@ describe("capability merging (§6.3)", () => {
 describe("tool visibility (§6.4 line 2)", () => {
   const names = (tools: Array<{ name: string }>) => tools.map((t) => t.name).sort();
 
-  test("plain chat users only see memory tools", () => {
+  test("plain chat users only see memory tools, their own profile and sessions, and this chat's history search", () => {
     const { executor, ctxFor } = setup();
-    expect(names(executor.getVisibleTools(ctxFor("7", ["chat"])))).toEqual(["memory_list", "memory_save", "memory_search"]);
+    expect(names(executor.getVisibleTools(ctxFor("7", ["chat"])))).toEqual([
+      "chat_history_search", "memory_list", "memory_profile", "memory_save", "memory_search", "session_forget", "session_search",
+    ]);
   });
 
   test("moderators see group tools but no system tools", () => {

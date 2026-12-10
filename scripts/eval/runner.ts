@@ -7,6 +7,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TurnTimeoutError } from "../../src/agent/conversation";
+import type { TurnDoneInfo } from "../../src/agent/inbound";
 import type { Protocol } from "../../src/db/repo/providers";
 import { LlmError, messageTextOf } from "../../src/llm/types";
 import { Logger } from "../../src/logger";
@@ -88,16 +90,17 @@ function errorText(err: unknown): string {
   return String(err);
 }
 
-function classify(err: unknown, elapsedMs: number, timeoutSec: number): AttemptError {
+/** Why a turn failed, from the error the pipeline reported for it. */
+function classify(err: unknown, timeoutSec: number): AttemptError {
+  if (err instanceof TurnTimeoutError) return { message: `the turn ran out of time (${timeoutSec} s)` };
   const message = errorText(err);
-  if (elapsedMs >= timeoutSec * 1_000 * 0.95) return { message: `the turn ran out of time (${timeoutSec} s)` };
   if (err instanceof LlmError) {
     const status = err.status;
     if (status !== undefined && FATAL_STATUSES.has(status)) return { message: `provider refused the request: ${message}`, fatal: true };
     if (status === undefined || TRANSIENT_STATUSES.has(status)) return { message: `model call failed: ${message}`, retryable: true };
     return { message: `model call failed: ${message}` };
   }
-  return { message: `model call failed: ${message}` };
+  return { message: `the turn failed: ${message}` };
 }
 
 function parseArgs(json: string): Record<string, unknown> | null {
@@ -111,7 +114,7 @@ function parseArgs(json: string): Record<string, unknown> | null {
 
 const NOW_RE = /\[Now: \d{4}-\d{2}-\d{2} (\d{2}):(\d{2})[^\]]*\]/;
 
-function observeTurn(world: World, spec: TurnSpec, reply: string | null, calls: LlmCallRecord[], runs: ExecutedCall[], latencyMs: number): TurnObs {
+function observeTurn(done: TurnDoneInfo, spec: TurnSpec, reply: string | null, calls: LlmCallRecord[], runs: ExecutedCall[], latencyMs: number): TurnObs {
   const first = calls[0]!;
   const last = calls.at(-1)!;
   const toolCalls: ToolCallObs[] = calls.flatMap((c) =>
@@ -129,8 +132,7 @@ function observeTurn(world: World, spec: TurnSpec, reply: string | null, calls: 
     runs: toolRuns,
     offered: first.tools,
     llmCalls: calls.length,
-    // A model answer without tool calls ends the turn, unless the guard sends it back.
-    guard: calls.some((c, i) => i < calls.length - 1 && c.result !== null && c.result.toolCalls.length === 0),
+    guard: done.guardFired,
     prompt: first.messages.map((m) => messageTextOf(m.content)).join("\n\n"),
     statedNow: now ? { hour: Number(now[1]), minute: Number(now[2]), text: now[0] } : null,
     latencyMs,
@@ -162,6 +164,7 @@ async function attemptScenario(scenario: Scenario, target: ModelTarget, opts: Ru
       const runsBefore = world.executor.runs.length;
       const started = performance.now();
       await world.pipeline.handle({ type: "message", message });
+      // The turn and whatever it started (goal triggers, background tasks) settle before the next one.
       const idle = await world.tasks.idle(opts.timeoutSec * 1_000 + TURN_GRACE_MS);
       const elapsed = performance.now() - started;
       latencyMs += elapsed;
@@ -170,13 +173,14 @@ async function attemptScenario(scenario: Scenario, target: ModelTarget, opts: Ru
         await world.tasks.idle(5_000);
         return { ok: false, error: { message: `turn ${i + 1} did not finish within ${opts.timeoutSec} s` }, turns, latencyMs };
       }
+      const done = world.turnsDone.get(message.messageId);
+      if (!done) return { ok: false, error: { message: `the pipeline started no turn for message ${i + 1}`, harness: true }, turns, latencyMs };
+      if (!done.ok) return { ok: false, error: classify(done.error, opts.timeoutSec), turns, latencyMs };
       const calls = world.llm.calls.slice(callsBefore).filter((c) => c.slot === "chat");
       if (calls.length === 0) {
-        return { ok: false, error: { message: `the pipeline started no model turn for message ${i + 1}`, harness: true }, turns, latencyMs };
+        return { ok: false, error: { message: `turn ${i + 1} ended without asking the model`, harness: true }, turns, latencyMs };
       }
-      const last = calls.at(-1)!;
-      if (last.error) return { ok: false, error: classify(last.error, elapsed, opts.timeoutSec), turns, latencyMs };
-      turns.push(observeTurn(world, spec, world.replyTo(message), calls, world.executor.runs.slice(runsBefore), elapsed));
+      turns.push(observeTurn(done, spec, world.replyTo(message), calls, world.executor.runs.slice(runsBefore), elapsed));
     }
     return { ok: true, run: { turns, nonces: world.nonces, toolNames: world.toolNames }, latencyMs };
   } catch (err) {

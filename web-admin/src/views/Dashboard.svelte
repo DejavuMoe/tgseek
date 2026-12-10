@@ -15,7 +15,7 @@
   import { t } from "../lib/i18n.svelte";
   import type { ChannelInstance, DriverInfo, Job, Overview, OwnerIdentity, Provider, Slot, TrendPoint } from "../lib/types";
   import { navigate } from "../lib/ui.svelte";
-  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
   type Metric = "tokens" | "calls";
@@ -168,6 +168,12 @@
   const usage = $derived(overview ? (range === "24h" ? overview.usage24h : overview.usage7d) : null);
   const byModel = $derived(usage ? [...usage.byModel].sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens)).slice(0, 6) : []);
   const rangeLabel = $derived(range === "24h" ? t("dash.usage.r24h") : t("dash.usage.r7d"));
+  /** Where the tokens went: one row per purpose (a chat turn, memory extraction, a digest…), largest first. */
+  const purposeTokens = $derived(usage ? usage.inputTokens + usage.outputTokens : 0);
+  const byPurpose = $derived(
+    usage?.byPurpose ? [...usage.byPurpose].sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens) || b.calls - a.calls) : [],
+  );
+  const shareOf = (tokens: number) => (purposeTokens > 0 ? Math.round((tokens / purposeTokens) * 1000) / 10 : 0);
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
   const lastInbound = $derived(Math.max(0, ...channels.map((c) => c.health?.lastInboundAt ?? 0)) || null);
   const recentJobs = $derived([...jobs].sort((a, b) => (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0)).slice(0, 6));
@@ -368,6 +374,41 @@
           </tbody>
         </table>
       </div>
+      {#if byPurpose.length}
+        <div class="card-band after-table"><span>{t("dash.usage.byPurpose", { range: rangeLabel })}</span></div>
+        <div class="table-scroll">
+          <table class="table purpose-table">
+            <thead>
+              <tr>
+                <th>{t("dash.usage.colPurpose")}</th>
+                <th class="num">{t("dash.usage.colCalls")}</th>
+                <th class="num">{t("dash.usage.colFail")}</th>
+                <th class="num">{t("dash.usage.colIn")}</th>
+                <th class="num">{t("dash.usage.colOut")}</th>
+                <th>{t("dash.usage.colShare")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each byPurpose as row (row.purpose)}
+                {@const share = shareOf(row.inputTokens + row.outputTokens)}
+                <tr>
+                  <td class="cell-nowrap" title={row.purpose}>{usagePurposeLabel(row.purpose)}</td>
+                  <td class="num">{compact(row.calls)}</td>
+                  <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
+                  <td class="num">{compact(row.inputTokens)}</td>
+                  <td class="num">{compact(row.outputTokens)}</td>
+                  <td class="cell-nowrap">
+                    <span class="share" title={t("dash.usage.shareOf", { p: share + "%" })}>
+                      <progress class="share-bar" max="100" value={share}>{share}%</progress>
+                      <span class="tnum share-num">{share}%</span>
+                    </span>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
     </div>
   </Section>
 

@@ -277,7 +277,7 @@ export interface TurnObs {
   /** Tools offered with the first request of the turn. */
   offered: string[];
   llmCalls: number;
-  /** The unperformed-action guard asked the model again. */
+  /** The unperformed-action guard asked the model again (the agent loop's `guardFired`, reported at turn end). */
   guard: boolean;
   /** Text of every message of the turn's first request. */
   prompt: string;

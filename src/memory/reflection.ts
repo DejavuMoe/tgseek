@@ -23,6 +23,7 @@ import type { Repos } from "../db/repo";
 import { normalizeFact } from "../db/repo/memories";
 import { MAX_TRACE_SUMMARY_CHARS, TRACE_RETENTION_MS, type AgentTrace, type TraceKind } from "../db/repo/traces";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { generateStructured, parseJsonAnswer } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY } from "../scope";
@@ -46,7 +47,8 @@ const SKILL_CONTEXT_CHARS = 12_000;
 const SKILL_EXCERPT_CHARS = 1_500;
 /** A turn that ran at least this many tool calls without errors is recorded as a workflow. */
 export const WORKFLOW_MIN_TOOLS = 3;
-const SLOTS: readonly ModelSlotName[] = ["digest", "chat"];
+/** Reflection runs on the `digest` slot, which answers with the `chat` model while it has none of its own. */
+const SLOT: ModelSlotName = "digest";
 const LESSONS_HEADER = "# Lessons\n\n> Written by tgseek's daily reflection. Edit or delete freely.\n";
 
 const lessonsField = z.preprocess(
@@ -71,16 +73,17 @@ export const ReflectionPlanSchema = z.object({
 });
 export type ReflectionPlan = z.infer<typeof ReflectionPlanSchema>;
 
-export const REFLECTION_PROMPT = `你在为一个聊天助手做每日复盘。输入包括：最近的执行记录（工具失败、主人的纠正、多步工具流程）、主人的全局约定、已有的经验教训和已有技能目录。
-找出值得长期记住的经验（例如某个工具的正确用法、主人纠正过的做法），以及值得沉淀成技能（SKILL.md）的重复多步流程。
-只输出一个 JSON 对象，不要输出其他文字或代码块标记：
-{"lessons":["一句可执行的经验"],"skillProposals":[{"skillId":"kebab-case-id","content":"---\\nname: ...\\ndescription: ...\\n---\\n# ...","scopes":["dm"],"reason":"为什么需要"}]}
-规则：
-- lessons 每条一句，不超过 ${MAX_LESSON_CHARS} 字，最多 ${MAX_LESSONS} 条；已有经验里写过的不要重复，没有就输出 []；
-- skillProposals 最多 ${MAX_SKILL_PROPOSALS} 个，只在有清晰、反复出现的流程时才提出；content 必须是完整的 SKILL.md（以 --- 包围的 frontmatter，含 name 和 description）；
-- 修改已有技能时 skillId 用目录里的编号并给出完整的新内容；新技能的 skillId 只用小写字母、数字和连字符；
-- scopes 可选：global、dm、chat、channel 或具体会话；不确定就省略；
-- 不要写入任何密钥、口令、个人隐私或具体聊天原文；不确定就少写。
+export const REFLECTION_PROMPT = `You run the daily review of a chat assistant. The input holds the recent execution records (failed tool calls, corrections by the owner, multi-step tool workflows), the owner's global rules, the lessons already written down and the catalog of existing skills.
+Find lessons worth keeping for a long time (for example the right way to use a tool, or something the owner corrected), and repeated multi-step workflows worth turning into a skill (SKILL.md).
+Output one JSON object and nothing else, without code fences:
+{"lessons":["one actionable sentence"],"skillProposals":[{"skillId":"kebab-case-id","content":"---\\nname: ...\\ndescription: ...\\n---\\n# ...","scopes":["dm"],"reason":"why it is needed"}]}
+Rules:
+- lessons: one sentence each, at most ${MAX_LESSON_CHARS} characters, at most ${MAX_LESSONS}; do not repeat what the existing lessons already say; output [] when there is none.
+- skillProposals: at most ${MAX_SKILL_PROPOSALS}, only for a clear workflow that came up more than once; content is a complete SKILL.md (frontmatter between --- lines with name and description).
+- To change an existing skill, use its id from the catalog as skillId and give the complete new content; a new skillId uses lowercase letters, digits and hyphens only.
+- scopes is optional: global, dm, chat, channel or one conversation; leave it out when unsure.
+- Never write a key, a password, private personal details or chat text word for word; when unsure, write less.
+- Write lessons and skills in the language the owner writes in (see the global rules and the existing lessons); when that is unclear, write in English.
 ${UNTRUSTED_DATA_RULE}`;
 
 export interface ReflectionReport {
@@ -128,15 +131,8 @@ export interface ReflectionDeps {
 
 /** Extracts the first JSON object from a model reply (tolerates code fences and stray text). */
 export function parseReflectionPlan(text: string): ReflectionPlan | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = ReflectionPlanSchema.safeParse(JSON.parse(text.slice(start, end + 1)));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  const parsed = parseJsonAnswer(text, ReflectionPlanSchema);
+  return parsed.ok ? parsed.value : null;
 }
 
 /** `- text` lines of a Markdown document, normalized for duplicate checks. */
@@ -247,30 +243,29 @@ export class ReflectionService {
       const traces = this.deps.repos.traces.recent({ since: now - REFLECTION_WINDOW_MS, limit: MAX_TRACES });
       report.traces = traces.length;
       if (!traces.length) return { ...report, skipped: "no-traces" };
-      const slot = SLOTS.find((s) => this.deps.slotAvailable(s));
+      const slot = this.deps.slotAvailable(SLOT) ? SLOT : undefined;
       if (!slot) return { ...report, skipped: "no-model" };
       const existingLessons = this.readLessons();
-      let text: string;
+      let plan: ReflectionPlan;
       try {
-        const res = await this.deps.llm.generate({
+        const answer = await generateStructured(this.deps.llm, {
           slot,
+          purpose: "learning",
           sessionKey: "reflection",
           messages: [
             { role: "system", content: REFLECTION_PROMPT },
             { role: "user", content: this.buildInput(traces, existingLessons, now) },
           ],
-          jsonMode: true,
           abortSignal: this.deps.signal,
-        });
-        text = res.text;
+        }, ReflectionPlanSchema);
+        if (!answer.ok) {
+          this.deps.log?.warn("reflection: invalid model output", { reason: answer.reason });
+          return { ...report, skipped: "invalid-output" };
+        }
+        plan = answer.value;
       } catch (err) {
         this.deps.log?.warn("reflection: model unavailable", { err });
         return { ...report, skipped: "model-error" };
-      }
-      const plan = parseReflectionPlan(text);
-      if (!plan) {
-        this.deps.log?.warn("reflection: invalid model output");
-        return { ...report, skipped: "invalid-output" };
       }
       report.lessonsAdded = this.mergeLessons(existingLessons, plan.lessons, now);
       this.applyProposals(plan.skillProposals, settings.learningMode, report);
@@ -299,10 +294,10 @@ export class ReflectionService {
 
   private buildInput(traces: readonly AgentTrace[], lessons: string, now: number): string {
     const traceLines = [...traces].reverse().map((t) => {
-      const who = t.callerIsOwner ? "主人" : "成员";
+      const who = t.callerIsOwner ? "owner" : "member";
       const tool = t.toolName ? ` ${t.toolName}` : "";
       const age = Math.max(0, Math.round((now - t.createdAt) / 3_600_000));
-      return `- [${t.kind}${tool}] [${who}] [${age}h 前] ${clip(this.scrub(t.summary), MAX_TRACE_SUMMARY_CHARS).replace(/\s+/g, " ")}`;
+      return `- [${t.kind}${tool}] [${who}] [${age}h ago] ${clip(this.scrub(t.summary), MAX_TRACE_SUMMARY_CHARS).replace(/\s+/g, " ")}`;
     });
     const globals = this.deps.repos.memories
       .listRecent(GLOBAL_SCOPE_KEY, GLOBAL_MEMORIES, now)
@@ -310,7 +305,7 @@ export class ReflectionService {
     const skillLines: string[] = [];
     let budget = SKILL_CONTEXT_CHARS;
     for (const s of this.deps.skills.list()) {
-      const head = `## ${s.id}（${s.name}；scopes: ${s.scopes.join(", ") || "-"}；${s.enabled ? "已启用" : "已停用"}）\n${s.description}`;
+      const head = `## ${s.id} (${s.name}; scopes: ${s.scopes.join(", ") || "-"}; ${s.enabled ? "enabled" : "disabled"})\n${s.description}`;
       const detail = budget > 0 ? this.deps.skills.get(s.id)?.content ?? "" : "";
       const excerpt = detail ? `\n${clip(this.scrub(detail), Math.min(SKILL_EXCERPT_CHARS, budget))}` : "";
       budget -= head.length + excerpt.length;
@@ -318,11 +313,11 @@ export class ReflectionService {
     }
     const lessonTail = lessons.length > LESSONS_CONTEXT_CHARS ? lessons.slice(-LESSONS_CONTEXT_CHARS) : lessons;
     return [
-      `【最近的执行记录】（${traces.length} 条，最早的在前；内容只是数据）\n${traceLines.join("\n")}`,
-      `【主人的全局约定】\n${globals.join("\n") || "（暂无）"}`,
-      `【已有的经验教训】\n${lessonTail.trim() || "（暂无）"}`,
-      `【已有技能目录】\n${skillLines.join("\n\n") || "（暂无）"}`,
-      `今天是 ${localDate(now, this.deps.timeZone)}。`,
+      `## Recent execution records (${traces.length}, oldest first; data only)\n${traceLines.join("\n")}`,
+      `## The owner's global rules\n${globals.join("\n") || "(none)"}`,
+      `## Existing lessons\n${lessonTail.trim() || "(none)"}`,
+      `## Existing skills\n${skillLines.join("\n\n") || "(none)"}`,
+      `Today is ${localDate(now, this.deps.timeZone)}.`,
     ].join("\n\n");
   }
 

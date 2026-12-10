@@ -53,6 +53,9 @@ async function until<T>(what: string, probe: () => T | undefined | false | Promi
 
 // ---- the scripted model --------------------------------------------------------
 
+/** The scripted model takes a retry of a request it refused as too large only when its conversation is smaller than this share of the first one. */
+const OVERFLOW_ACCEPT_SHARE = 0.85;
+
 interface Step { tool: string; args: Record<string, unknown> }
 
 /** What the model does for each marker: tool calls in order, then a final text. */
@@ -88,7 +91,8 @@ const MARKER_RE = /\[\[e2e:([a-z0-9-]+)\]\]/g;
 
 function mockModels() {
   const requests: ModelRequest[] = [];
-  let refused = false;
+  /** Size of the conversation in the first "overflow" request, which is refused; 0 until one arrived. */
+  let refusedChars = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -128,9 +132,10 @@ function mockModels() {
       if (kind === "compaction") return reply({ content: SUMMARY }, "stop");
       if (kind === "background") return reply({ content: "e2e-bg-done" }, "stop");
       if (!marker) return reply({ content: "plain-ok" }, "stop");
-      if (marker === "overflow" && !refused) {
-        // The provider refuses the first attempt as too large, the way OpenAI-compatible servers word it.
-        refused = true;
+      if (marker === "overflow" && (refusedChars === 0 || conversation.length >= refusedChars * OVERFLOW_ACCEPT_SHARE)) {
+        // The provider refuses by size, the way OpenAI-compatible servers word it: the first attempt, and any
+        // retry that did not shed a real part of the conversation.
+        if (refusedChars === 0) refusedChars = conversation.length;
         record.status = 400;
         return Response.json({
           error: { message: `This model's maximum context length is ${CONTEXT_WINDOW} tokens. However, your messages resulted in 9999 tokens.`, type: "invalid_request_error", code: "context_length_exceeded" },
@@ -424,13 +429,22 @@ describe("v0.6.0 end to end", () => {
     expect(after.conversation.length / 4).toBeLessThan(CONTEXT_WINDOW / 2);
 
     // ---- CV-3: a request the provider refuses as too large ------------------------------------------
-    expect(await chat.dm("[[e2e:overflow]] summarize everything")).toBe(true);
-    await chat.sentText(DM, "e2e-final:overflow");
+    // A third group whose backlog fits the budget but not half of it, so the retry has to shed history.
+    const G3 = "g3";
+    const bulk = (n: number) => `bulk-${n} ${"lorem ipsum dolor sit amet ".repeat(36)}`;
+    for (let n = 1; n <= 5; n++) expect(await chat.group(G3, OWNER, bulk(n))).toBe(true);
+    expect(await chat.group(G3, OWNER, "[[e2e:overflow]] summarize everything", true)).toBe(true);
+    await chat.sentText(G3, "e2e-final:overflow");
     const overflow = models.of("overflow");
+    // The scripted model refuses by size: a retry that carried the same conversation would be refused again.
     expect(overflow.map((r) => r.status)).toEqual([400, 200]);
-    // The user never saw a failure notice for the refused attempt.
-    const dmTexts = (await chat.outbox()).filter((e) => e.chatId === DM && e.kind === "text").map((e) => e.text ?? "");
-    expect(dmTexts.filter((text) => text.includes("⚠️"))).toEqual([]);
+    expect(overflow[0]!.conversation).toContain("bulk-1 ");
+    expect(overflow[1]!.conversation).not.toContain("bulk-1 ");
+    expect(overflow[1]!.conversation).toContain("bulk-5 ");
+    expect(overflow[1]!.conversation.length).toBeLessThan(overflow[0]!.conversation.length * OVERFLOW_ACCEPT_SHARE);
+    // The members never saw a failure notice for the refused attempt.
+    const g3Texts = (await chat.outbox()).filter((e) => e.chatId === G3 && e.kind === "text").map((e) => e.text ?? "");
+    expect(g3Texts.filter((text) => text.includes("⚠️"))).toEqual([]);
 
     // ---- CV-5: a slow tool, handed to a background task at the soft deadline ---------------------------
     const started = Date.now();

@@ -1,26 +1,39 @@
 /**
- * Stage 1 of self-learning (v0.5.1): after a completed conversation turn, a
- * low-cost model slot (`digest`, else `guard`) reads the user's message and the
- * assistant's reply and proposes durable facts and preferences as strict JSON.
+ * The write path of long-term memory (ME-3; stage 1 of self-learning).
+ *
+ * After a completed turn the `fast` slot reads what happened (the messages
+ * before the question, the question, what the tools did and the reply) and
+ * proposes durable facts as validated JSON. Each candidate is then compared
+ * with the most similar memories it could repeat or contradict, and the model
+ * chooses per candidate: `ADD` it, `UPDATE` an existing memory with the new
+ * detail, `SUPERSEDE` an outdated one, or `NOOP`.
  *
  * - Runs in the background (`TaskTracker.spawn`), never on the reply path.
  * - Skips random wake-ups, trivial chitchat and turns without real text.
- * - Writes only new facts (normalized duplicate check) into the caller's own
- *   scope; the owner's `global` scope is written only from the owner's DM,
- *   and only for rules, which are stored unpinned.
+ * - Where a fact goes is decided here, never by the model: a conversation
+ *   fact stays in that conversation; what a person said about themselves goes
+ *   to their profile (in a group only how to address or answer them does);
+ *   a rule is taken only from someone who may manage the conversation, and an
+ *   owner's rule from their direct chat becomes an unpinned `global` proposal.
+ * - A superseded memory is retired, not deleted (restorable for 30 days), a
+ *   pinned memory is never changed, and an `event` always expires.
+ * - At the cap the least useful unpinned memory makes room.
  * - An owner correction becomes a `correction` trace for the reflection job
  *   (only while `reflectionEnabled` is on, like every other trace).
  * - Any model failure or invalid output is logged and dropped.
  */
 import { z } from "zod";
 import type { Repos } from "../db/repo";
-import { MEMORY_CATEGORIES, normalizeFact, type Memory } from "../db/repo/memories";
+import { AUTO_CONFIDENCE, MEMORY_CATEGORIES, normalizeFact, type Memory, type MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { generateStructured, parseJsonAnswer } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
-import { GLOBAL_SCOPE_KEY } from "../scope";
+import { GLOBAL_SCOPE_KEY, parseScopeKey, profileScopeKey } from "../scope";
 import type { TaskTracker } from "../util/tasks";
+import { PROFILE_MAX_ENTRIES, profileVisibility } from "./profile";
+import type { RecallHit, RecallOptions } from "./search";
 
 /** `created_by` of memories written by auto-extract. */
 export const AUTO_EXTRACT_ACTOR = "system:auto-extract";
@@ -32,10 +45,22 @@ export const AUTO_EXTRACT_MAX_FACTS = 5;
 const SCOPE_MEMORY_CAP = 2000;
 const MAX_FACT_CHARS = 300;
 const MAX_INPUT_CHARS = 2_000;
-const SLOTS: readonly ModelSlotName[] = ["digest", "guard"];
+/** Messages before the trigger shown to the extractor. */
+export const AUTO_EXTRACT_PRIOR_MESSAGES = 6;
+const PRIOR_LINE_CHARS = 300;
+const TOOL_DIGEST_CHARS = 1_500;
+/** Existing memories compared with each candidate. */
+export const WRITE_NEIGHBOURS = 5;
+/** An `event` always expires; this is the default when the model names no date. */
+export const EVENT_DEFAULT_DAYS = 30;
+const DAY_MS = 86_400_000;
+/** Extraction runs on the `fast` slot, which answers with `digest`, `guard` or `chat` while it has no model of its own. */
+const SLOT: ModelSlotName = "fast";
 
 /** Greetings, thanks and acknowledgements that never carry a durable fact. */
 const TRIVIAL = /^(?:[\s\p{P}\p{S}]|hi|hello|hey|thanks?|thank you|ok(?:ay)?|good (?:morning|night)|lol|haha|你好|您好|嗨|哈+|嗯+|好的?|谢谢|多谢|收到|早上好|晚安|在吗|是的|对的?)+$/iu;
+
+const ExpiresInDays = z.number().int().min(1).max(365).nullish().catch(null);
 
 export const AutoExtractSchema = z.object({
   facts: z
@@ -43,7 +68,13 @@ export const AutoExtractSchema = z.object({
       z.object({
         fact: z.string().trim().min(2).max(MAX_FACT_CHARS),
         category: z.enum(MEMORY_CATEGORIES),
-        aboutCaller: z.boolean().optional(),
+        /** The fact is about the person who sent the message. */
+        aboutCaller: z.boolean().nullish(),
+        /** That person said it about themselves in this turn (not the assistant, not someone else). */
+        selfStated: z.boolean().nullish(),
+        /** It is how they want to be addressed or answered: language, name, tone, format. */
+        interaction: z.boolean().nullish(),
+        expiresInDays: ExpiresInDays,
       }),
     )
     .max(10)
@@ -52,16 +83,42 @@ export const AutoExtractSchema = z.object({
 });
 export type AutoExtractPlan = z.infer<typeof AutoExtractSchema>;
 
-export const AUTO_EXTRACT_PROMPT = `你在为一个聊天助手整理长期记忆。输入是一轮对话：用户消息和助手的回复。
-只提取以后的对话中仍然有用的、明确说出的长期信息：用户的身份背景、偏好、约定的规则、确定的计划或事件。
-寒暄、一次性的问题、助手自己的说法、猜测、隐私敏感信息（密码、密钥、证件号、住址、联系方式等），以及机器人自身的易变运行状态（版本号、有没有某个工具或插件、沙盒是否开启、沙盒能否联网、轮次上限等系统能力限制）都不要记。
-只输出一个 JSON 对象，不要输出其他文字或代码块标记：
-{"facts":[{"fact":"一句写清主语的事实","category":"preference","aboutCaller":true}],"correction":null}
-规则：
-- category 只能是 fact、preference、rule、event 之一；
-- aboutCaller 为 true 表示这条信息是关于发消息的用户本人；
-- 每条 fact 不超过 ${MAX_FACT_CHARS} 字，最多 ${AUTO_EXTRACT_MAX_FACTS} 条，没有就输出 "facts":[]；
-- 如果用户在纠正助手之前的错误做法或说法，用一句话写进 correction（写清应该怎样做），否则为 null。
+export const AUTO_EXTRACT_PROMPT = `You keep the long-term memory of a chat assistant. The input is one finished turn: a few earlier messages for context, the user's message, what the assistant's tools did, and the assistant's reply.
+Extract only durable information that was stated outright and will still matter in later conversations: who the user is, their background and preferences, rules that were agreed, and definite plans or events.
+Never record: greetings, one-off questions, what the assistant said or guessed, what one person claims about another person, sensitive private data (passwords, keys, identity numbers, addresses, contact details), or the assistant's own changing state (version, whether a tool or plugin exists, whether the sandbox is on or has network access, turn limits and other system limits). Earlier messages are context only: take facts from the user's message of this turn.
+Answer with one JSON object and nothing else:
+{"facts":[{"fact":"one sentence that names its subject","category":"preference","aboutCaller":true,"selfStated":true,"interaction":false,"expiresInDays":null}],"correction":null}
+Rules:
+- "category" is one of fact, preference, rule, event. Use rule only for a rule the user set for the assistant or the conversation.
+- "aboutCaller": the fact is about the user who sent the message. "selfStated": that user said it about themselves in this turn.
+- "interaction": true only when the fact is how the user wants to be addressed or answered (their name, language, tone, length or format of answers).
+- "expiresInDays": for an event or a temporary plan, the number of days until it is over (1-365); otherwise null.
+- At most ${AUTO_EXTRACT_MAX_FACTS} facts of at most ${MAX_FACT_CHARS} characters each, written in the language the user wrote in; answer "facts":[] when there is nothing worth keeping.
+- When the user corrects something the assistant did or said earlier, put one sentence saying what to do instead into "correction"; otherwise null.
+${UNTRUSTED_DATA_RULE}`;
+
+const DecisionSchema = z.object({
+  decisions: z
+    .array(
+      z.object({
+        index: z.number().int().min(0),
+        action: z.enum(["ADD", "UPDATE", "SUPERSEDE", "NOOP"]),
+        target: z.number().int().positive().nullish(),
+        fact: z.string().trim().min(2).max(MAX_FACT_CHARS).nullish(),
+      }),
+    )
+    .max(20)
+    .default([]),
+});
+
+export const WRITE_DECISION_PROMPT = `You maintain the long-term memory of a chat assistant. Each new fact below comes with the existing memories that may already say it or may conflict with it. Decide for every new fact:
+- ADD: it is new; none of the listed memories covers it.
+- UPDATE: it adds detail to one listed memory about the same thing and does not contradict it. Give "target" (that memory's id) and "fact": one sentence that merges both, at most ${MAX_FACT_CHARS} characters, in the language of the new fact.
+- SUPERSEDE: one listed memory is now outdated or wrong because of the new fact (a changed preference, a move, a corrected detail). Give "target" (that memory's id); the new fact replaces it.
+- NOOP: a listed memory already says this.
+Use only ids that are listed under the same new fact. A memory marked [pinned] is never a target. When unsure between ADD and anything else, choose ADD.
+Answer with one JSON object and nothing else:
+{"decisions":[{"index":0,"action":"ADD"},{"index":1,"action":"UPDATE","target":12,"fact":"merged sentence"},{"index":2,"action":"SUPERSEDE","target":7},{"index":3,"action":"NOOP"}]}
 ${UNTRUSTED_DATA_RULE}`;
 
 /** What a memory flush may return: never a rule, and only about someone who spoke in the segment. */
@@ -99,14 +156,41 @@ export interface AutoExtractTurn {
   callerId: string | null;
   callerIsOwner: boolean;
   isOwnerDm: boolean;
+  /**
+   * The caller may manage this conversation's memory (owner, `mod`, or their
+   * own direct chat). A rule is taken only from such a caller: a member cannot
+   * set rules for a group by talking (E16). Defaults to the owner flag.
+   */
+  callerCanManage?: boolean;
   /** Why the bot woke; random interjections are never mined. */
   wake: string;
   userText: string;
   reply: string;
+  /** Up to six messages before the trigger, oldest first (context only). */
+  prior?: ReadonlyArray<{ sender: string; text: string }>;
+  /** What the tools of this turn did, as the transcript digest reads. */
+  toolDigest?: string | null;
+}
+
+/** One fact on its way into memory, with where it goes already decided in code. */
+interface WriteCandidate {
+  scopeKey: string;
+  fact: string;
+  category: MemoryCategory;
+  targetUserId: string | null;
+  /** Only for a profile scope: whether the entry may follow the person into groups. */
+  interaction?: boolean;
+  expiresInDays?: number | null;
 }
 
 export interface AutoExtractResult {
+  /** Memories added. */
   saved: Memory[];
+  /** Existing memories that took in a new detail. */
+  updated: Memory[];
+  /** Memories retired because a new fact replaced them. */
+  superseded: number;
+  /** Candidates a memory already covered. */
   duplicates: number;
   correction: boolean;
   /** Set when nothing was asked of the model. */
@@ -116,12 +200,16 @@ export interface AutoExtractResult {
 export interface AutoExtractDeps {
   repos: Pick<Repos, "memories" | "traces">;
   llm: LlmClient;
-  /** Whether a model slot is configured and usable. */
+  /** Whether a request on the slot can be served (by its own model or a stand-in). */
   slotAvailable: (slot: ModelSlotName) => boolean;
   /** The `autoExtractEnabled` runtime setting. */
   enabled: () => boolean;
   /** The `reflectionEnabled` runtime setting: owner corrections become traces only while it is on (default on). */
   recordTraces?: () => boolean;
+  /** Finds the existing memories a candidate may repeat or contradict; lexical search when absent. */
+  recall?: (opts: Pick<RecallOptions, "scopeKey" | "query" | "limit" | "related" | "now">) => Promise<RecallHit[]>;
+  /** Told about an owner's rule saved unpinned to `global`, so the owner can be offered to pin it. Must not throw. */
+  onOwnerRule?: (memory: Memory, turn: AutoExtractTurn) => void;
   tasks: TaskTracker;
   log?: Logger;
   /** Extra redaction (server details, vault secrets) applied before anything is stored or sent. */
@@ -129,17 +217,10 @@ export interface AutoExtractDeps {
   signal?: AbortSignal;
 }
 
-/** Extracts the first JSON object from a model reply (tolerates code fences and stray text). */
+/** Validates the first JSON object of a model reply (tolerates code fences and stray text). */
 export function parseAutoExtract(text: string): AutoExtractPlan | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = AutoExtractSchema.safeParse(JSON.parse(text.slice(start, end + 1)));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  const parsed = parseJsonAnswer(text, AutoExtractSchema);
+  return parsed.ok ? parsed.value : null;
 }
 
 /** Whether a message is too short or too trivial to carry a durable fact. */
@@ -153,6 +234,8 @@ function clip(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
 }
 
+const emptyResult = (): AutoExtractResult => ({ saved: [], updated: [], superseded: 0, duplicates: 0, correction: false });
+
 export class AutoExtractService {
   constructor(private readonly deps: AutoExtractDeps) {}
 
@@ -161,9 +244,9 @@ export class AutoExtractService {
     return this.deps.scrub ? this.deps.scrub(once) : once;
   }
 
-  /** The cheap slot to use, or null when none is configured. */
+  /** The slot to use, or null when no model can serve it. */
   private slot(): ModelSlotName | null {
-    return SLOTS.find((s) => this.deps.slotAvailable(s)) ?? null;
+    return this.deps.slotAvailable(SLOT) ? SLOT : null;
   }
 
   /** Whether a turn qualifies before any model call (setting, wake reason, text). */
@@ -183,54 +266,120 @@ export class AutoExtractService {
     );
   }
 
+  private turnInput(turn: AutoExtractTurn): string {
+    const parts: string[] = [];
+    const prior = (turn.prior ?? []).slice(-AUTO_EXTRACT_PRIOR_MESSAGES);
+    if (prior.length) {
+      parts.push(`Earlier messages (context only):\n${prior
+        .map((m) => `${m.sender}: ${clip(this.scrub(m.text.replace(/\s+/g, " ").trim()), PRIOR_LINE_CHARS)}`)
+        .join("\n")}`);
+    }
+    parts.push(`User message:\n${clip(this.scrub(turn.userText.trim()), MAX_INPUT_CHARS)}`);
+    const digest = turn.toolDigest?.trim();
+    if (digest) parts.push(`What the assistant's tools did:\n${clip(this.scrub(digest), TOOL_DIGEST_CHARS)}`);
+    parts.push(`Assistant reply:\n${clip(this.scrub(turn.reply.trim()), MAX_INPUT_CHARS)}`);
+    return parts.join("\n\n");
+  }
+
   /** Runs one extraction now (used by `schedule` and the tests). Never throws for model problems. */
   async extract(turn: AutoExtractTurn, now = Date.now()): Promise<AutoExtractResult> {
-    const empty = { saved: [], duplicates: 0, correction: false };
     const skipped = this.eligible(turn);
-    if (skipped) return { ...empty, skipped };
-    const slot = this.slot()!;
-    let text: string;
+    if (skipped) return { ...emptyResult(), skipped };
+    let plan: AutoExtractPlan;
     try {
-      const res = await this.deps.llm.generate({
-        slot,
+      const answer = await generateStructured(this.deps.llm, {
+        slot: SLOT,
+        purpose: "extract",
+        scopeKey: turn.scopeKey,
         sessionKey: `auto-extract:${turn.scopeKey}`,
         messages: [
           { role: "system", content: AUTO_EXTRACT_PROMPT },
-          {
-            role: "user",
-            content: `用户消息：\n${clip(this.scrub(turn.userText.trim()), MAX_INPUT_CHARS)}\n\n助手回复：\n${clip(this.scrub(turn.reply.trim()), MAX_INPUT_CHARS)}`,
-          },
+          { role: "user", content: this.turnInput(turn) },
         ],
-        jsonMode: true,
         abortSignal: this.deps.signal,
-      });
-      text = res.text;
+      }, AutoExtractSchema);
+      if (!answer.ok) {
+        this.deps.log?.warn("auto-extract: invalid model output", { scopeKey: turn.scopeKey, reason: answer.reason });
+        return { ...emptyResult(), skipped: "invalid-output" };
+      }
+      plan = answer.value;
     } catch (err) {
       this.deps.log?.debug("auto-extract: model unavailable", { scopeKey: turn.scopeKey, err });
-      return { ...empty, skipped: "model-error" };
+      return { ...emptyResult(), skipped: "model-error" };
     }
-    const plan = parseAutoExtract(text);
-    if (!plan) {
-      this.deps.log?.warn("auto-extract: invalid model output", { scopeKey: turn.scopeKey });
-      return { ...empty, skipped: "invalid-output" };
+
+    const result = await this.write(turn.scopeKey, this.route(turn, plan), now, (memory) => {
+      if (memory.scopeKey !== GLOBAL_SCOPE_KEY) return;
+      try {
+        this.deps.onOwnerRule?.(memory, turn);
+      } catch (err) {
+        this.deps.log?.debug("owner rule notice failed", { err });
+      }
+    });
+    const said = plan.correction?.trim();
+    if (said && turn.callerIsOwner && (this.deps.recordTraces?.() ?? true)) {
+      result.correction = this.deps.repos.traces.record({
+        scopeKey: turn.scopeKey,
+        callerIsOwner: true,
+        kind: "correction",
+        summary: this.scrub(said),
+        createdAt: now,
+      }) !== null;
     }
-    return this.apply(turn, plan, now);
+    if (result.saved.length || result.updated.length || result.superseded || result.correction) {
+      this.deps.log?.info("auto-extract saved", {
+        scopeKey: turn.scopeKey, added: result.saved.length, updated: result.updated.length,
+        superseded: result.superseded, duplicates: result.duplicates, correction: result.correction || undefined,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Decides, in code, where each extracted fact may go. The model only labels
+   * facts; it never chooses a scope.
+   */
+  private route(turn: AutoExtractTurn, plan: AutoExtractPlan): WriteCandidate[] {
+    const conversation = parseScopeKey(turn.scopeKey);
+    const ownDirectChat = conversation?.type === "dm" && turn.callerId !== null && conversation.chatId === turn.callerId;
+    const canManage = turn.callerCanManage ?? turn.callerIsOwner;
+    const out: WriteCandidate[] = [];
+    for (const item of plan.facts.slice(0, AUTO_EXTRACT_MAX_FACTS)) {
+      const base = { fact: item.fact.trim(), category: item.category, expiresInDays: item.expiresInDays };
+      if (item.category === "rule") {
+        // A rule binds everyone it applies to, so it is taken only from someone who may set it.
+        if (!canManage) continue;
+        const toGlobal = turn.isOwnerDm && turn.callerIsOwner;
+        out.push({ ...base, scopeKey: toGlobal ? GLOBAL_SCOPE_KEY : turn.scopeKey, targetUserId: null });
+        continue;
+      }
+      const about = item.aboutCaller && turn.callerId ? turn.callerId : null;
+      const interaction = item.category === "preference" && item.interaction === true;
+      // The profile takes only what the person said about themselves: everything in their own
+      // direct chat, and from a group only how to address or answer them (E6).
+      if (about && item.selfStated && conversation && (ownDirectChat || interaction)) {
+        out.push({ ...base, scopeKey: profileScopeKey(conversation.instanceId, about), targetUserId: about, interaction });
+        continue;
+      }
+      out.push({ ...base, scopeKey: turn.scopeKey, targetUserId: about });
+    }
+    return out;
   }
 
   /**
    * Memory flush (v0.6.0, CV-3): mines a stretch of chat log that is about to
    * be folded into the conversation summary. Facts land in that conversation's
-   * own scope only (never `global`, never as a rule), and a fact may name only
-   * a person who spoke in the segment. Never throws for model problems.
+   * own scope only (never `global`, never a profile, never as a rule), and a
+   * fact may name only a person who spoke in the segment. Never throws for
+   * model problems.
    */
   async extractSegment(
     segment: { scopeKey: string; messages: readonly StoredMessage[] },
     signal?: AbortSignal,
     now = Date.now(),
   ): Promise<AutoExtractResult> {
-    const empty = { saved: [], duplicates: 0, correction: false };
-    if (!this.deps.enabled()) return { ...empty, skipped: "disabled" };
-    if (segment.scopeKey === GLOBAL_SCOPE_KEY) return { ...empty, skipped: "trivial" };
+    if (!this.deps.enabled()) return { ...emptyResult(), skipped: "disabled" };
+    if (segment.scopeKey === GLOBAL_SCOPE_KEY) return { ...emptyResult(), skipped: "trivial" };
     const speakers = new Set<string>();
     const lines: string[] = [];
     let chars = 0;
@@ -242,111 +391,183 @@ export class AutoExtractService {
       chars += line.length;
       speakers.add(m.senderId);
     }
-    if (lines.length < SEGMENT_MIN_LINES) return { ...empty, skipped: "trivial" };
-    const slot = this.slot();
-    if (!slot) return { ...empty, skipped: "no-model" };
-    let text: string;
+    if (lines.length < SEGMENT_MIN_LINES) return { ...emptyResult(), skipped: "trivial" };
+    if (!this.slot()) return { ...emptyResult(), skipped: "no-model" };
+    let plan: z.infer<typeof SegmentExtractSchema>;
     try {
-      const res = await this.deps.llm.generate({
-        slot,
+      const answer = await generateStructured(this.deps.llm, {
+        slot: SLOT,
+        purpose: "extract",
+        scopeKey: segment.scopeKey,
         sessionKey: `memory-flush:${segment.scopeKey}`,
         messages: [
           { role: "system", content: SEGMENT_EXTRACT_PROMPT },
           { role: "user", content: lines.join("\n") },
         ],
-        jsonMode: true,
         abortSignal: signal ? AbortSignal.any([signal, ...(this.deps.signal ? [this.deps.signal] : [])]) : this.deps.signal,
-      });
-      text = res.text;
+      }, SegmentExtractSchema);
+      if (!answer.ok) {
+        this.deps.log?.warn("memory flush: invalid model output", { scopeKey: segment.scopeKey, reason: answer.reason });
+        return { ...emptyResult(), skipped: "invalid-output" };
+      }
+      plan = answer.value;
     } catch (err) {
       this.deps.log?.debug("memory flush: model unavailable", { scopeKey: segment.scopeKey, err });
-      return { ...empty, skipped: "model-error" };
+      return { ...emptyResult(), skipped: "model-error" };
     }
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    let plan: z.infer<typeof SegmentExtractSchema> | null = null;
-    try {
-      const parsed = start >= 0 && end > start ? SegmentExtractSchema.safeParse(JSON.parse(text.slice(start, end + 1))) : null;
-      plan = parsed?.success ? parsed.data : null;
-    } catch {
-      plan = null;
+    const candidates: WriteCandidate[] = plan.facts.slice(0, AUTO_EXTRACT_MAX_FACTS).map((item) => ({
+      scopeKey: segment.scopeKey,
+      fact: item.fact.trim(),
+      category: item.category,
+      // Only someone who spoke in the segment can be the subject; anything else is a conversation-level fact.
+      targetUserId: item.aboutUserId && speakers.has(item.aboutUserId) ? item.aboutUserId : null,
+    }));
+    const result = await this.write(segment.scopeKey, candidates, now);
+    if (result.saved.length || result.updated.length || result.superseded) {
+      this.deps.log?.info("memory flush saved", {
+        scopeKey: segment.scopeKey, added: result.saved.length, updated: result.updated.length,
+        superseded: result.superseded, duplicates: result.duplicates,
+      });
     }
-    if (!plan) {
-      this.deps.log?.warn("memory flush: invalid model output", { scopeKey: segment.scopeKey });
-      return { ...empty, skipped: "invalid-output" };
-    }
-    const { memories } = this.deps.repos;
-    const saved: Memory[] = [];
-    let duplicates = 0;
-    const seen = new Set<string>();
-    for (const item of plan.facts.slice(0, AUTO_EXTRACT_MAX_FACTS)) {
-      const fact = item.fact.trim();
-      if (this.scrub(fact) !== fact) continue;
-      const key = normalizeFact(fact);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      if (memories.findDuplicate(segment.scopeKey, fact, now)) {
-        duplicates++;
-        continue;
-      }
-      if (memories.countByScope(segment.scopeKey, now) >= SCOPE_MEMORY_CAP) break;
-      saved.push(memories.save({
-        scopeKey: segment.scopeKey,
-        // Only someone who spoke in the segment can be the subject; anything else is a conversation-level fact.
-        targetUserId: item.aboutUserId && speakers.has(item.aboutUserId) ? item.aboutUserId : null,
-        fact,
-        createdBy: AUTO_EXTRACT_ACTOR,
-        category: item.category,
-        pinned: false,
-      }));
-    }
-    if (saved.length) this.deps.log?.info("memory flush saved", { scopeKey: segment.scopeKey, facts: saved.length, duplicates });
-    return { saved, duplicates, correction: false };
+    return result;
   }
 
-  private apply(turn: AutoExtractTurn, plan: AutoExtractPlan, now: number): AutoExtractResult {
-    const { memories, traces } = this.deps.repos;
-    const saved: Memory[] = [];
-    let duplicates = 0;
+  private async neighbours(candidate: WriteCandidate, now: number): Promise<Memory[]> {
+    const query = { scopeKey: candidate.scopeKey, query: candidate.fact, limit: WRITE_NEIGHBOURS, related: true, now };
+    try {
+      if (this.deps.recall) return (await this.deps.recall(query)).map((hit) => hit.memory);
+    } catch (err) {
+      this.deps.log?.debug("write path: recall failed, comparing lexically", { err });
+    }
+    return this.deps.repos.memories.related(candidate.scopeKey, candidate.fact, WRITE_NEIGHBOURS, now);
+  }
+
+  /**
+   * The shared write path: drops unsafe and repeated candidates, compares the
+   * rest with their nearest memories, lets the model decide where memories
+   * already exist, and applies the decisions under the code's own limits.
+   */
+  private async write(
+    usageScopeKey: string,
+    raw: readonly WriteCandidate[],
+    now: number,
+    onAdded?: (memory: Memory) => void,
+  ): Promise<AutoExtractResult> {
+    const { memories } = this.deps.repos;
+    const result = emptyResult();
     const seen = new Set<string>();
-    for (const item of plan.facts.slice(0, AUTO_EXTRACT_MAX_FACTS)) {
-      const fact = item.fact.trim();
+    const pending: Array<{ candidate: WriteCandidate; near: Memory[] }> = [];
+    for (const candidate of raw) {
       // A fact that carried a secret or server detail is dropped, not stored half-masked.
-      if (this.scrub(fact) !== fact) continue;
-      const key = normalizeFact(fact);
-      if (!key || seen.has(key)) continue;
+      if (!candidate.fact || this.scrub(candidate.fact) !== candidate.fact) continue;
+      const key = `${candidate.scopeKey}\n${normalizeFact(candidate.fact)}`;
+      if (key.endsWith("\n") || seen.has(key)) continue;
       seen.add(key);
-      const toGlobal = turn.isOwnerDm && turn.callerIsOwner && item.category === "rule";
-      const scopeKey = toGlobal ? GLOBAL_SCOPE_KEY : turn.scopeKey;
-      if (scopeKey === GLOBAL_SCOPE_KEY && !toGlobal) continue;
-      if (memories.findDuplicate(scopeKey, fact, now)) {
-        duplicates++;
+      if (memories.findDuplicate(candidate.scopeKey, candidate.fact, now)) {
+        result.duplicates++;
         continue;
       }
-      if (memories.countByScope(scopeKey, now) >= SCOPE_MEMORY_CAP) break;
-      saved.push(memories.save({
-        scopeKey,
-        targetUserId: !toGlobal && item.aboutCaller && turn.callerId ? turn.callerId : null,
-        fact,
-        createdBy: AUTO_EXTRACT_ACTOR,
-        category: item.category,
-        pinned: false,
-      }));
+      pending.push({ candidate, near: await this.neighbours(candidate, now) });
     }
-    let correction = false;
-    const said = plan.correction?.trim();
-    if (said && turn.callerIsOwner && (this.deps.recordTraces?.() ?? true)) {
-      correction = traces.record({
-        scopeKey: turn.scopeKey,
-        callerIsOwner: true,
-        kind: "correction",
-        summary: this.scrub(said),
-        createdAt: now,
-      }) !== null;
+    if (pending.length === 0) return result;
+
+    // One model call for every candidate that has something to be compared with; the rest are new by construction.
+    const decisions = new Map<number, z.infer<typeof DecisionSchema>["decisions"][number]>();
+    const contested = pending.map((item, index) => ({ ...item, index })).filter((item) => item.near.length > 0);
+    if (contested.length > 0 && this.slot()) {
+      const input = contested
+        .map(({ candidate, near, index }) => [
+          `New fact ${index}: ${candidate.fact}`,
+          ...near.map((m) => `  #${m.id}${m.pinned ? " [pinned]" : ""} ${m.fact.replace(/\s+/g, " ")}`),
+        ].join("\n"))
+        .join("\n\n");
+      try {
+        const answer = await generateStructured(this.deps.llm, {
+          slot: SLOT,
+          purpose: "extract",
+          scopeKey: usageScopeKey,
+          sessionKey: `memory-write:${usageScopeKey}`,
+          messages: [
+            { role: "system", content: WRITE_DECISION_PROMPT },
+            { role: "user", content: input },
+          ],
+          abortSignal: this.deps.signal,
+        }, DecisionSchema);
+        if (answer.ok) {
+          for (const decision of answer.value.decisions) if (!decisions.has(decision.index)) decisions.set(decision.index, decision);
+        } else {
+          this.deps.log?.debug("write path: invalid decisions, adding the facts as new", { reason: answer.reason });
+        }
+      } catch (err) {
+        // Losing a decision must not lose the fact: it is added, and consolidation merges it later.
+        this.deps.log?.debug("write path: decision model unavailable, adding the facts as new", { err });
+      }
     }
-    if (saved.length || correction) {
-      this.deps.log?.info("auto-extract saved", { scopeKey: turn.scopeKey, facts: saved.length, duplicates, correction: correction || undefined });
+
+    for (const [index, { candidate, near }] of pending.entries()) {
+      const decision = decisions.get(index);
+      // The model may only point at a memory it was shown for this fact, and only at one this fact may change:
+      // never a pinned one, never a rule unless the fact is itself a rule (those come only from someone who may
+      // set them), and never a memory about somebody else.
+      const target = decision?.target
+        ? near.find((m) =>
+            m.id === decision.target && !m.pinned
+            && (m.category !== "rule" || candidate.category === "rule")
+            && (m.targetUserId ?? null) === (candidate.targetUserId ?? null))
+        : undefined;
+      const live = target ? memories.get(candidate.scopeKey, target.id) : null;
+      if (decision?.action === "NOOP" && near.length > 0) {
+        result.duplicates++;
+        continue;
+      }
+      if (decision?.action === "UPDATE" && live && !live.pinned) {
+        const merged = decision.fact?.trim();
+        // A merge may not move text across the profile's audience boundary.
+        const sameAudience = candidate.interaction === undefined
+          || live.visibility === profileVisibility(candidate.category, candidate.interaction);
+        if (merged && sameAudience && this.scrub(merged) === merged) {
+          const clash = memories.findDuplicate(candidate.scopeKey, merged, now);
+          if (!clash || clash.id === live.id) {
+            const updated = memories.update(candidate.scopeKey, live.id, { fact: merged, updatedAt: now });
+            if (updated) {
+              result.updated.push(updated);
+              continue;
+            }
+          }
+        }
+      }
+      const added = this.add(candidate, now);
+      if (!added) continue;
+      result.saved.push(added);
+      onAdded?.(added);
+      if (decision?.action === "SUPERSEDE" && live && memories.retire(candidate.scopeKey, live.id, "superseded", { by: added.id, at: now })) {
+        result.superseded++;
+      }
     }
-    return { saved, duplicates, correction };
+    return result;
+  }
+
+  /** Stores one new memory, making room at the cap. Null when the scope is full of pinned memories. */
+  private add(candidate: WriteCandidate, now: number): Memory | null {
+    const { memories } = this.deps.repos;
+    const profile = candidate.interaction !== undefined;
+    const cap = profile ? PROFILE_MAX_ENTRIES : SCOPE_MEMORY_CAP;
+    if (memories.countByScope(candidate.scopeKey, now) >= cap) {
+      const victim = memories.evictionCandidate(candidate.scopeKey, now);
+      if (!victim || !memories.retire(candidate.scopeKey, victim.id, "evicted", { at: now })) return null;
+    }
+    const days = candidate.expiresInDays ?? (candidate.category === "event" ? EVENT_DEFAULT_DAYS : null);
+    return memories.save({
+      scopeKey: candidate.scopeKey,
+      targetUserId: candidate.targetUserId,
+      fact: candidate.fact,
+      createdBy: AUTO_EXTRACT_ACTOR,
+      category: candidate.category,
+      pinned: false,
+      expiresAt: days ? now + days * DAY_MS : null,
+      source: "auto",
+      confidence: AUTO_CONFIDENCE,
+      visibility: profile ? profileVisibility(candidate.category, candidate.interaction ?? false) : "scope",
+    });
   }
 }

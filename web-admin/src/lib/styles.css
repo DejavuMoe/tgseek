@@ -525,6 +525,14 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .table .muted-zero { color: var(--fg-4); }
 .table .rate { margin-left: 4px; color: var(--fg-3); font-weight: 400; }
+/* A share of a whole as a thin bar plus its percentage (usage by purpose). */
+.card-band.after-table { border-top: 1px solid var(--border); }
+.share { display: inline-flex; align-items: center; gap: 8px; }
+.share-bar { appearance: none; width: 96px; height: 6px; border: 0; border-radius: 3px; background: var(--border); overflow: hidden; }
+.share-bar::-webkit-progress-bar { background: var(--border); border-radius: 3px; }
+.share-bar::-webkit-progress-value { background: var(--accent); border-radius: 3px; }
+.share-bar::-moz-progress-bar { background: var(--accent); border-radius: 3px; }
+.share-num { min-width: 3.5em; text-align: right; color: var(--fg-2); }
 .table td.empty-cell { height: auto; padding: 0; }
 .table tbody tr:has(.empty-cell):hover { background: transparent; }
 .cell { display: grid; gap: 2px; min-width: 0; }

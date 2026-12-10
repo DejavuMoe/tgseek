@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/manual-test.md)
 
-Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. The automated counterparts are `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model), `test/e2e-v050.test.ts` (one real process with a loopback channel plugin and scripted model endpoints: channel-native tools, multimodal slots, memory and knowledge base, skill evolution, goals, background tasks) and `scripts/smoke.sh` (the container); this list covers what only live platforms can show.
+Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. The automated counterparts are `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model), `test/e2e-v050.test.ts` (one real process with a loopback channel plugin and scripted model endpoints: channel-native tools, multimodal slots, memory and knowledge base, skill evolution, goals, background tasks), `test/e2e-v060.test.ts` (transcript follow-up, lane privacy, compaction, overflow retry, a slow tool handed to a background task), `test/e2e-v061.test.ts` (slot stand-ins, profiles across chats, superseded memories, episodes, knowledge-base import, cited answers, strict mode, shared global documents) and `scripts/smoke.sh` (the container); this list covers what only live platforms can show.
 
 ---
 
@@ -27,7 +27,7 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 6`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
+| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 7`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.0","setupRequired":true}`; `healthy` after the start period. |
@@ -55,7 +55,7 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 | # | Action | Expected result |
 | --- | --- | --- |
 | 3.1 | **Models**: add a provider (preset), fetch its model list, save a model, run the connectivity test | The key is masked after saving; the two-step probe (reasoning + tool call) passes. |
-| 3.2 | Assign the model to `chat` (and `guard`, `digest`, `planner` if you like) | Dashboard checklist marks the model step done. |
+| 3.2 | Assign the model to `chat` (and `guard`, `digest`, `planner`, `fast`, `agent` if you like) | Dashboard checklist marks the model step done. An empty `digest`, `planner`, `fast` or `agent` slot shows which slot answers for it; every slot except `chat` can be cleared again. |
 | 3.3 | **System & Security → Playground**: send *"Say hello in one sentence"* to the `chat` slot | Answer, token usage, latency and the system prompt (persona included, no secrets). Nothing is posted to any chat. |
 | 3.4 | Playground with a mock tool `lookup` returning `{"answer":42}`, ask *"Use lookup and tell me the answer"* | A tool call with kind `mock`, then an answer that uses 42. |
 | 3.5 | **Models**: assign the optional slots `stt` (e.g. `whisper-1`), `tts`, `image` and `embedding` models of a provider that offers them, press **Test** on each | Every slot reports success; a slot you leave empty changes nothing. Clearing a slot removes the tools and behaviour that depend on it. |
@@ -73,7 +73,7 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 | 4.3 ⚠️ | Install it, approving the permissions | Installed and **disabled**; `./data/plugins/<id>/<sha256>.mjs` and `manifest.json` exist (`0600`). |
 | 4.4 | Enable it | **Channels** offers the platform. Logs show the plugin started. |
 | 4.5 ⚠️ | Edit the stored `.mjs` by one byte (`docker compose exec` is read-only, so edit `./data/plugins/...` on the host), restart | The plugin is listed as broken (`BUNDLE_SHA256_MISMATCH`) and not loaded. Reinstall it from the marketplace to recover. |
-| 4.6 | Upload `manifest.json` + `.mjs` of a feature plugin (e.g. `web-toolkit` from the `plugins/` submodule) with **Extensions → Manual install** | Same review and approval; installs disabled. |
+| 4.6 | Upload `manifest.json` + `.mjs` of a feature plugin (e.g. `chat-notes` built from `examples/plugins/chat-notes`, see the [Plugin SDK guide](plugin-sdk.md)) with **Extensions → Manual install** | Same review and approval; installs disabled. |
 
 ---
 
@@ -136,7 +136,6 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 | 9.5 | Ask *"Write release notes for: fixed login, added dark mode"* | The bot reads the skill with `skill_read` (visible in the logs) and follows its steps. Disabling the skill removes it from the catalog. |
 | 9.6 | Import a skill from an HTTPS URL | It arrives disabled. |
 | 9.7 | Owner (private) with an `embedding` slot: *"Remember that the zebrafish live in tank seven"*, wait about a minute, then ask *"Where do the fish live?"* | The memory is recalled (full-text plus semantic ranking); without an embedding slot recall still works by full-text search. |
-| 9.8 | **Agent & RBAC → Memory & chats → Knowledge**: create `ops/tanks.md`, then ask the bot to search its notes | The note is found by `kb_search`; another chat does not see it. |
 | 9.9 | **System → General → Self-Learning & Evolution**: with `learningMode` = `confirm`, tell the owner chat *"Remember this routine as a skill: …"* | A draft appears under **Skills → Pending drafts** and nothing changes until you approve it; with `auto` the skill is enabled at once with a revert button. |
 
 ---
@@ -154,6 +153,33 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 | 9a.7 | **Models**: open a saved model | The context window and output limit are shown (filled from the provider's listing where available) and can be edited; after a few turns a calibration factor appears. |
 | 9a.8 | Set the reply time limit to 60 s; as Owner ask for something slow (e.g. a long sandbox command or several large fetches) | After about 48 s the bot says the work continues in the background and names a task id; the result arrives as a background task. A caller without `task` / `code` gets a wrap-up of what was finished instead. |
 | 9a.9 | With rate limits on, send messages faster than the per-user limit | One notice (a reaction where the platform has them), not silence and not one notice per message. |
+
+---
+
+## 9b. Layered memory, episodes & knowledge base ⚠️
+
+| # | Action | Expected result |
+| --- | --- | --- |
+| 9b.1 | Alt (private chat with the bot): *"Call me Sam and keep your answers short. I live in Lisbon."* Wait a minute | **Agent & RBAC → Memory & chats → People** lists Alt with three entries: name and answer style marked **Everywhere**, the city **Direct chat only**. |
+| 9b.2 ⚠️ | Alt in a group: *"What do you know about me?"*, then asks any question | The bot lists only the name and the answer style, and addresses Alt as Sam. The city is not mentioned in the group. |
+| 9b.3 ⚠️ | Owner in the same group: *"What do you know about Alt?"* / *"Where does Alt live?"* | The bot does not know: a profile reaches only its own person's turns. |
+| 9b.4 | Alt (private): *"Actually I moved to Porto."* Wait a minute, then ask *"Where do I live?"* | Porto. Under **People → Alt → Retired (1)** the Lisbon entry is listed as **Replaced**, with **Restore**. |
+| 9b.5 | Alt (private): *"Forget everything about me."* | The profile is empty in the console (its entries are under **Retired** as **Forgotten**); the next answer no longer uses the name. |
+| 9b.6 ⚠️ | Alt in a group: *"From now on, always answer in French here."* Then the Owner says the same | Nothing is stored after Alt's message. After the Owner's, the rule appears in that conversation's memory. |
+| 9b.7 | Owner (private): *"From now on, never use emoji."* | A proposal with **Pin** and **Discard** buttons. **Pin** adds a global rule; it applies in every conversation. |
+| 9b.8 | In a conversation with memories about one topic, ask about something unrelated; check the turn under **Sessions** or the debug log | No memories are added to the prompt for the unrelated question (pinned ones and rules aside). |
+| 9b.9 | Owner (private): ask for something that needs tools (e.g. *"Fetch https://example.com and list its headings"*). In **Memory & chats → Sessions → Work records** press **Record now** | A record appears with a title, the request, what was done and the result. With **Work records** set to **Outline** it is written without a model call. |
+| 9b.10 ⚠️ | Next day (or after clearing the visible history), Owner: *"What did you find on example.com?"* Then Alt asks the same in the same group | The Owner gets the earlier result through `session_search`. Alt gets nothing from the Owner's record. |
+| 9b.11 | Alt in a group: *"Find the message about the invoice"* | Snippets with links from `chat_history_search`. *"Export the chat history"* is refused for Alt. |
+| 9b.12 | **Memory & chats → Knowledge**: pick a group, **Import** a Markdown or DOCX file | The document is listed as **Ready**, with its passages. With an embedding model the embedded count reaches the passage count. |
+| 9b.13 | Import a PDF with a model that reads PDF files in `digest`, `chat` or `agent`; then with none | The PDF is stored as Markdown. Without such a model the import explains what is missing and stores nothing. |
+| 9b.14 | Moderator in the group: send a file or a link and *"Add this to the knowledge base"*; Alt tries the same | The moderator's document is imported; Alt is refused. |
+| 9b.15 | Ask a question the document answers | The answer carries `[K1]`-style marks and ends with the source list (document title and heading). The **Search test** tab in the console shows the same passage with its score. |
+| 9b.16 | On the group's **Answer mode** tab choose **Strict**; ask something the knowledge base does not cover | The bot says the knowledge base does not cover it and does not answer from general knowledge. |
+| 9b.17 ⚠️ | Put `handbook/faq.md` into the **Global knowledge base**; ask about it in group A. Then share `handbook/` with group A only on its **Sharing** tab and ask in A and in B | Before sharing nobody in a group finds it. After sharing, group A answers from it with a citation; group B still does not. Members of A cannot change the document. |
+| 9b.18 ⚠️ | Import a document that contains a secret stored in the credential vault | The import is refused and nothing is stored. |
+| 9b.19 | **Dashboard**: look at the usage summary | Model use is broken down by purpose (chat, memory extraction, compaction, learning, digests, goals, background tasks, jobs, imports). |
+| 9b.20 | With a retired official plugin or skill installed from the marketplace by an earlier version (e.g. `chat-notes`), open **Extensions** | A notice and a badge on its card say it is no longer maintained and suggest uninstalling it. It keeps working; the marketplace no longer offers it. A plugin you uploaded yourself under the same id (row 4.6) carries no badge. |
 
 ---
 

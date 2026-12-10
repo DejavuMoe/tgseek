@@ -7,6 +7,7 @@ import { cleanSchema, sessionHeaderValue } from "../src/llm/adapters/http";
 import { openAiResponsesAdapter } from "../src/llm/adapters/openai-responses";
 import { openAiAdapter } from "../src/llm/adapters/openai";
 import { looksLikeUnperformedActionClaim, MAX_TOOL_ITERATIONS, runAgentLoop, type ToolRunner } from "../src/llm/agent-loop";
+import { looksLikeOwnActionClaim } from "../src/llm/guards";
 import { LlmRegistry } from "../src/llm/registry";
 import type { AdapterRequest, LlmGenerateParams, LlmMessage, ResolvedTarget } from "../src/llm/types";
 import { FakeLlm, freshRepos, silentLog } from "./helpers";
@@ -28,6 +29,7 @@ describe("agent loop (§5.3)", () => {
     const r = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], tools: tools([]) });
     expect(r.text).toBe("你好");
     expect(r.llmCalls).toBe(1);
+    expect(r.guardFired).toBe(false);
   });
 
   test("executes tool calls and feeds results back, errors included", async () => {
@@ -89,6 +91,8 @@ describe("agent loop (§5.3)", () => {
     expect(ran).toEqual(["noop"]);
     expect(r.llmCalls).toBe(3);
     expect(r.text).toBe("这次真的封禁并写入全局记忆了。");
+    // The result says so, for the turn's observers (the prompt evaluation reads it).
+    expect(r.guardFired).toBe(true);
   });
 
   test("does not infinite-loop if the model refuses to call tools on the retry", async () => {
@@ -103,6 +107,67 @@ describe("agent loop (§5.3)", () => {
     });
     expect(r.llmCalls).toBe(2);
     expect(r.text).toBe("抱歉，刚才没调工具，目前无法删除。");
+    expect(r.guardFired).toBe(true);
+  });
+
+  test("after tools that only read, a claim about the bot's own act is checked once; a reported state is not", async () => {
+    // The bot's own act, in the languages that name the actor.
+    expect(looksLikeOwnActionClaim("Done. I've banned the spammer.")).toBe(true);
+    expect(looksLikeOwnActionClaim("已经把他封禁了。")).toBe(true);
+    expect(looksLikeOwnActionClaim("我已经删除了那条消息。")).toBe(true);
+    // A state read from somewhere is a report, in any language.
+    expect(looksLikeOwnActionClaim("The issue has been closed and the release is now published.")).toBe(false);
+    expect(looksLikeOwnActionClaim("该仓库已更新，问题已被删除。")).toBe(false);
+    expect(looksLikeOwnActionClaim("I have not deleted anything yet.")).toBe(false);
+    expect(looksLikeOwnActionClaim("\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u524A\u9664\u3057\u307E\u3057\u305F\u3002")).toBe(false);
+
+    const runner = (log: string[]): ToolRunner => ({
+      definitions: () => [
+        { name: "lookup", description: "reads", parameters: { type: "object", properties: {} } },
+        { name: "ban", description: "acts", parameters: { type: "object", properties: {} } },
+      ],
+      run: async (c) => {
+        log.push(c.name);
+        return { content: '{"ok":true}', isError: false };
+      },
+      readOnly: (name) => name === "lookup",
+    });
+    const ask = async (script: Array<{ text?: string; call?: string }>) => {
+      const ran: string[] = [];
+      const llm = new FakeLlm((_p, i) => {
+        const step = script[Math.min(i, script.length - 1)]!;
+        return step.call ? { toolCalls: [{ id: `c${i}`, name: step.call, argumentsJson: "{}" }] } : { text: step.text! };
+      });
+      const r = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "ban the spammer" }], tools: runner(ran) });
+      return { r, ran, llm };
+    };
+
+    // Looked the member up, then said it had banned them: asked once more, and this time the tool runs.
+    const claimed = await ask([{ call: "lookup" }, { text: "Done. I've banned the spammer." }, { call: "ban" }, { text: "The spammer is banned now." }]);
+    expect(claimed.ran).toEqual(["lookup", "ban"]);
+    expect(claimed.r.llmCalls).toBe(4);
+    const notice = claimed.llm.calls[2]!.messages.at(-1)!;
+    expect(notice.role).toBe("user");
+    expect(String(notice.content)).toContain("only read data");
+    expect(claimed.r.guardFired).toBe(true);
+
+    // A report of what the lookup found is an answer, not a claim.
+    const reported = await ask([{ call: "lookup" }, { text: "The account has been banned since March, according to the log." }]);
+    expect(reported.ran).toEqual(["lookup"]);
+    expect(reported.r.llmCalls).toBe(2);
+    expect(reported.r.text).toContain("since March");
+    expect(reported.r.guardFired).toBe(false);
+
+    // Once a tool that acts has run, the reply is taken at its word.
+    const acted = await ask([{ call: "ban" }, { text: "Done. I've banned the spammer." }]);
+    expect(acted.r.llmCalls).toBe(2);
+    expect(acted.r.guardFired).toBe(false);
+
+    // The check is made once per turn.
+    const stubborn = await ask([{ call: "lookup" }, { text: "I've banned him." }, { text: "I've banned him, really." }]);
+    expect(stubborn.r.llmCalls).toBe(3);
+    expect(stubborn.r.text).toBe("I've banned him, really.");
+    expect(stubborn.r.guardFired).toBe(true);
   });
 
   test("provider_models overrides protocol and auto-selects OpenCode Go protocol URL", () => {
@@ -223,9 +288,9 @@ describe("protocol adapters (§5.1)", () => {
         slot: "chat", sessionKey: "vision", messages: [{ role: "user", toolImages: true,
           content: [{ type: "image", mimeType: "image/png", base64 }] }],
       };
-      expect((await registry.generateWith({ ...dest, modelId: "deepseek-chat" }, params)).text).toBe("echo [图片数据]");
+      expect((await registry.generateWith({ ...dest, modelId: "deepseek-chat" }, params)).text).toBe("echo [image data]");
       expect(JSON.stringify(captured[0]?.body)).not.toContain(base64);
-      expect((await registry.generateWith(dest, params)).text).toBe("echo [图片数据]");
+      expect((await registry.generateWith(dest, params)).text).toBe("echo [image data]");
       expect(JSON.stringify(captured[1]?.body)).toContain(base64);
       nextStatus = 400;
       nextResponse = { error: { message: base64 } };

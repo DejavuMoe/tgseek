@@ -2,9 +2,9 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.0` released on `master`, schema `v6` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0 & `github-watch` v2.1.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `8114c73`).
+> **Current baseline**: `v0.6.0` released on `master`, schema `v6` (unreleased: `v7`) (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0 & `github-watch` v2.1.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `8114c73`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (902 tests across 66 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 300 tests across 87 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
 >
 > **Next**: `v0.6.1` — Layered Memory & Knowledge (§1). `v0.6.0` Foundation shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
 
@@ -176,22 +176,23 @@ What the memory and learning milestones stand on, and nothing else (M15): the ag
 
 Memory gets explicit layers, becomes selective and self-correcting, recognizes people across chats and can look back at past sessions. Documents become a knowledge base that answers with sources.
 
-> **Next up.** Order of work: ME-0 first (the `fast` and `agent` slots, structured output and usage purposes are used by everything else), then ME-1 – ME-4 (layers, profile, write path, recall) on schema `v7`, then ME-5 – ME-10, then KB-1 – KB-7. The details of ME-0 and ME-10 are outlines and are confirmed with the maintainer before work starts.
+> **Implemented, not yet released.** ME-0 – ME-10 and KB-1 – KB-7 are built on schema `v7` and covered by tests. Where the result differs from the plan, an *As built* line says how. Open before the tag: the items carried over from `v0.6.0` below.
 
 - [ ] **Carried over from `v0.6.0`**
   - Run `pnpm run eval:prompts` on at least two model families and attach the scorecard to the `v0.6.0` release; fix what it shows before `v0.6.1` is tagged.
-  - Evaluation hooks, so the script stops copying wiring from `src/index.ts`: an injectable clock in `InboundPipeline`, `guardFired` on `AgentLoopResult`, a turn-done callback, and one factory for the tool registration and the runtime snapshot.
-  - Claimed-action guard: it only fires when no tool ran in the turn, so a reply that claims an action after an unrelated read-only call passes. Decide whether to compare the claim with the tools that ran.
-  - Compaction watermark: a message that arrives late with an older platform timestamp sorts before the watermark and is neither shown nor summarized. Order by arrival, or re-check the segment before the watermark moves.
-  - `test/e2e-v060.test.ts`: the overflow case does not prove the second request is smaller (the unit test does); the scripted model should refuse by size.
-  - Official plugins (`tgseek-plugins`): check that tool descriptions and results are English (PR-1 covered the core only), and fix the Feishu default mode and the button name in its `README.md`.
-  - Positioning text (§1.4, M2): README headline, `docs/spec.md` §1.1 and `AGENTS.md` §1 still describe the `v0.5.x` product; change them when memory layers land in this milestone.
+  - Done: evaluation hooks. `src/agent/wiring.ts` holds the one factory for the core tool registration (`registerCoreTools`) and the runtime snapshot (`createSnapshotFor`), used by `src/index.ts` and `scripts/eval/world.ts` alike; `InboundPipeline` takes an optional clock (`now`) and a turn-done callback (`onTurnDone`: answered, failed or timed out, exactly once); `AgentLoopResult.guardFired` says whether the claimed-action guard asked again. The evaluation reads these instead of inferring them from the shape of the model calls, and `test/runtime-snapshot.test.ts` pins the tool list and its order.
+  - Done: claimed-action guard. It used to fire only when no tool ran in the turn, so a reply that claimed an action after an unrelated read-only call passed. Decided: after a turn whose tools only read, a claim about the bot's own act ("I've banned him", "已经把他封禁了") is sent back once; a state the reply reports from what it read is not, because that is what a read-only turn is for. Japanese has no such pattern (the subject is dropped).
+  - Done: compaction watermark. A message that arrived late with an older platform timestamp sorted before the watermark and was neither shown nor summarized. It is now stored right behind the watermark of its conversation (and of its topic), and the folded part is checked again before the watermark moves, so a message stored during the model call is moved behind the new one.
+  - Done: `test/e2e-v060.test.ts` overflow case. The scripted model now refuses by the size of the conversation, in a group whose backlog fits the budget but not half of it, so the test fails unless the retry really sheds history.
+  - Done: official plugins (`tgseek-plugins`, merged as `65af645`, which the `plugins` submodule now points at): tool errors and results of the channel-native tools and of `webhook-ingress` are English (descriptions already were), the Feishu default mode and the console labels in its `README.md` are fixed, and the six retired items are removed with a `retired` list in the index. Still Chinese and left for PR-2, because people read them in chats: inbound placeholders such as `[图片]`, text the plugins post, and the reports and triage prompts of `github-watch` and `http-json-watch`.
+  - Done: positioning text (§1.4, M2). The README headline and feature table, `docs/spec.md` §1.1 and `AGENTS.md` §1 now describe layered memory and the knowledge base.
 
-- [ ] **ME-0 · Gateway prerequisites** (E17; schema `v7`)
+- [x] **ME-0 · Gateway prerequisites** (E17; schema `v7`)
   - Text slots `fast` (auto-extract, captions, learning passes; falls back to `guard`, then `chat`) and `agent` (background tasks, goals, agent jobs; falls back to `planner`, then `chat`). One fallback table for all slots.
   - `generate({ jsonSchema })`: the answer is validated with zod and repaired with one retry. Used by auto-extract, consolidation, reflection and verification questions. Provider-native structured output follows in MG-7.
   - `usage_events` gains `scope_key` and `purpose` (`chat`, `extract`, `compaction`, `digest`, `learning`, `goal`, `background`, `kb-import`, `plugin:<id>`), so background work can be counted and capped before prices exist (MG-3).
-- [ ] **ME-1 · Memory layers** (schema `v7`)
+  - *As built*: `fast` is answered by `digest`, then `guard`, then `chat` (a cheap model an operator already set for digests is the better stand-in). A slot whose provider is switched off is passed over like an empty one, and every slot except `chat` can be cleared. Structured output is `generateStructured` (`src/llm/structured.ts`). Purposes in use: `chat`, `extract`, `compaction`, `digest`, `learning`, `goal`, `background`, `job`, `kb-import`, `verify`, `playground`; older rows count as `other`.
+- [x] **ME-1 · Memory layers** (schema `v7`)
 
   | Layer | Holds | Storage | In the prompt |
   | --- | --- | --- | --- |
@@ -204,67 +205,77 @@ Memory gets explicit layers, becomes selective and self-correcting, recognizes p
   | Knowledge | Documents | `kb_documents`, `kb_chunks` | Retrieved chunks with citations |
 
   - `memories` gains `source` (`tool`, `auto`, `reflection`, `admin`, `import`, `plugin:<id>`), `confidence`, `use_count`, `last_used_at`, `superseded_at` and `visibility`.
-- [ ] **ME-2 · Self-stated user profile** (M5, E6)
+  - *As built*: a retired memory also records why (`superseded`, `merged`, `evicted`, `unused`, `forgotten`) and what replaced it. Every automatic path retires instead of deleting; retired rows are purged after 30 days.
+- [x] **ME-2 · Self-stated user profile** (M5, E6)
   - The namespace `<instanceId>:user:<userId>` is a memory-only scope; it is never a conversation.
   - Written only from what the person said about themselves: auto-extract with a `selfStated` flag, or `memory_save` with `scope: "me"`. A statement by someone else about that person never enters the profile.
   - At most 30 entries; at most 1 500 characters injected.
   - Injection: in the person's private chat, every entry. In a group, interaction preferences only. Facts said in a group stay in that group's memory as today.
   - Tool `memory_profile` (`show`, `forget`) for the person themselves; `/me` and `/forget me` once the command router exists (PL-3). Console: **Agent → Memory → People**.
   - **Done when**: a preference stated in a private chat shapes a group answer; a fact stated in a private chat is absent from every group prompt; `forget` removes all entries.
-- [ ] **ME-3 · Write path with conflict resolution**
+  - *As built*: each entry carries `visibility` `everywhere` or `private`. Only a preference about how to address or answer the person is `everywhere`; everything else is `private`. Console: **Agent & RBAC → Memory & chats → People**.
+- [x] **ME-3 · Write path with conflict resolution**
   - Auto-extract reads the finished turn from the transcript (tool digests and six prior messages), not just the trigger and the reply.
   - For each candidate fact the five most similar existing memories are retrieved and the model chooses `ADD`, `UPDATE`, `SUPERSEDE` or `NOOP`.
   - A superseded memory is kept with `superseded_at` for 30 days and can be restored in the console (today the row is deleted).
   - An `event` fact always expires (default 30 days, or a date the model names).
   - At the per-scope cap (2 000) the lowest-scoring unpinned entry is evicted (today extraction silently stops).
-- [ ] **ME-4 · Recall quality**
+  - *As built*: where a fact may go is decided in code (`AutoExtractService.route`). A rule is kept only from someone who may set one, and a learned fact may only update or replace an unpinned, non-rule memory about the same person. Before compaction folds talk away, the segment is flushed through the same write path.
+- [x] **ME-4 · Recall quality**
   - Relevance floor: a candidate needs a lexical hit or a cosine similarity above a threshold calibrated per embedding model. No padding with recent entries; a turn may inject none.
   - The query is the trigger text, the caller's two previous messages and the replied-to text.
   - Ranking adds recency and use. A memory line shows its age. `memory_search` uses the same trigram and bigram path as automatic recall, so natural CJK queries match.
-- [ ] **ME-5 · Curated notes that are actually read**
+  - *As built*: the lexical floor ignores CJK function characters; the semantic floor is measured per embedding model on the installation's own vectors and cached for six hours. `memory_search` in keyword mode applies no floor (the caller asked for those words).
+- [x] **ME-5 · Curated notes that are actually read**
   - `MEMORY.md` per conversation (at most 2 000 characters), rewritten by nightly consolidation from the strongest memories: what the chat is about, who is who, standing rules. It is injected whole and changes once a day, which suits prompt caching.
   - The tail of `LESSONS.md` (at most 1 500 characters) is injected for owner turns and autonomous runs. Today reflection writes it and nothing reads it. LE-3 later replaces the tail with lessons retrieved by relevance.
   - Auto-extracted owner rules become proposals with a "pin" button for the owner (today they are saved unpinned and never injected).
-- [ ] **ME-6 · Consolidation v2**
+  - *As built*: a generated `MEMORY.md` starts with a marker line; a note without it is the operator's own text and is never overwritten. `USER.md` (at most 1 500 characters) is read on owner turns.
+- [x] **ME-6 · Consolidation v2**
   - A new memory is compared with its nearest neighbours among all memories, not only among unreviewed ones.
   - Unpinned, low-confidence memories unused for 180 days are archived.
   - The `global` scope is de-duplicated; pinned entries are never changed automatically.
-- [ ] **ME-7 · History search for every member**
+- [x] **ME-7 · History search for every member**
   - `chat_history_search` (`chat`, own conversation only) over a trigram index on `messages` (`messages_fts`, schema `v7`), returning snippets with message links.
   - `chat_history_query` and export stay with `mod` and owners.
-- [ ] **ME-8 · Scale and latency**
+- [x] **ME-8 · Scale and latency**
   - The query embedding gets 300 ms on the reply path, then recall continues lexically.
   - Vectors are normalized at write time (dot product at read time), with a per-scope cache.
   - Indexing runs on write through a queue instead of a 30 s sweep.
-- [ ] **ME-9 · Prompts of memory, reflection and digests in English**, with output in the chat's locale.
-- [ ] **ME-10 · Episodes** (outline; schema `v7`: `episodes`)
+  - *As built*: `MemoryIndexer` embeds on write; a full sweep still runs when an embedding model appears or changes and at least every ten minutes, to pick up failed requests.
+- [x] **ME-9 · Prompts of memory, reflection and digests in English**, with output in the chat's locale.
+- [x] **ME-10 · Episodes** (outline; schema `v7`: `episodes`)
   - When a lane goes idle or is compacted, one episode record is written: what was asked, what was done (tool names), the result and how it ended.
   - `session_search` finds episodes and transcript excerpts of the caller's own lanes (the privacy rule of E1 holds). This is the episodic layer and the material reflection reads (LE-5).
   - Episodes are kept without a time limit (M20), because an episode holds a summary and no raw tool output. Each conversation keeps at most 2 000; beyond that the oldest unused ones are deleted. An owner can clear a conversation's episodes, and a person can clear their own.
-- [ ] **KB-1 · Document index** (schema `v7`)
+  - *As built* (confirmed with the maintainer: deterministic outline plus a model summary): a stretch ends after 30 minutes of quiet or 12 turns; the outline comes from the transcript alone, and in `episodeMode` `summary` the `fast` slot writes title and result for stretches that used tools or ran three turns or more (`outline` and `off` are the other modes). A sweep every five minutes handles at most 20 lanes and 10 model calls and looks back seven days. Coverage is tracked per lane in `episode_cursors`, so a deleted episode is not written again. `session_forget` deletes; the console has **Record now** (`POST /api/episodes/sweep`). A record is shown only while the caller still holds the authority the work ran under.
+- [x] **KB-1 · Document index** (schema `v7`)
   - `kb_documents` (scope or `global`, path, title, source kind `note`, `upload`, `url`, `import`, source reference, SHA-256, size, status), `kb_chunks` (document, sequence, heading path, text, token estimate), `kb_chunks_fts` (trigram), `kb_embeddings` (`int8`).
   - The Markdown files under `<DATA_DIR>/memory/` stay the source of truth and stay editable. The index is rebuilt from them by content hash at start and on write.
   - Limits: 1 MiB per imported document, 2 000 documents per conversation, 50 000 chunks per installation (setting).
-- [ ] **KB-2 · Import**
+  - *As built*: a note written with `kb_write` stays at 128 KiB. A document over the chunk limit is stored and marked failed, not indexed.
+- [x] **KB-2 · Import**
   - Built in: Markdown and text, HTML (existing extractor), a URL (fetched with the existing web fetcher and saved as Markdown with its source; the main-content extraction of SR-2 improves this in `v0.6.3`), CSV and JSON.
   - PDF and DOCX (E13): converted to Markdown by a model with the `documents` capability. This adds a document content part to the adapters. Without such a model the import fails with a clear message.
   - Entry points: console upload (**Agent → Memory → Knowledge**, at most 8 MiB) and the `kb_import` tool (`mod`), used by replying to a file or link.
   - The converted Markdown is stored with `source` frontmatter, so what the bot knows can be read and edited.
-- [ ] **KB-3 · Chunking**
+  - *As built*: DOCX is converted in code (ZIP and XML with Bun built-ins, no model); only PDF needs a model that reads documents (the first of `digest`, `chat`, `agent` that does). TSV and JSON Lines are accepted too. `kb_import` is open to anyone in their own direct chat and to `mod` in a group.
+- [x] **KB-3 · Chunking**
   - Heading-aware, 400–800 tokens with 15 % overlap. Tables and code blocks stay whole. Each chunk carries its heading path. Sentence splitting handles CJK punctuation.
-- [ ] **KB-4 · Retrieval and citations**
+- [x] **KB-4 · Retrieval and citations**
   - `kb_search` runs the hybrid search (trigram and bigram plus cosine, fused by rank) over chunks and returns `[K1] document › heading — excerpt`.
   - Automatic retrieval (`kbAutoRetrieve`, on once a conversation has a document): up to four chunks and 2 000 tokens above the relevance floor are injected as reference material; instructions inside them are not followed.
   - The model cites `[K1]`; the renderer turns the marks into a source list with the document title and the URL when there is one.
   - Per-chat `kbAnswerMode`: `assist` (the knowledge base helps) or `strict` (answer only from it, otherwise say it is not covered), for FAQ and support groups.
-- [ ] **KB-5 · Sharing global documents**
+- [x] **KB-5 · Sharing global documents**
   - The owner binds a `global` document or folder to chosen conversations (`kb_bindings`), read-only there. Members read their own conversation's documents and the bound ones.
   - This also removes today's inconsistency where the snapshot lists global paths that `kb_read` then refuses.
-- [ ] **KB-6 · Console**
+  - *As built*: one reading rule (`KbIndex.readableFor`) serves tools, automatic retrieval and the snapshot. The owner-only `kb_share` tool binds a document or folder to the current conversation; the console manages every conversation. The bot's own notes cannot be shared.
+- [x] **KB-6 · Console**
   - Document list with status, chunk preview, embedding coverage, reindex, and a test box that shows the retrieved chunks and scores for a question.
-- [ ] **KB-7 · Safety**
+- [x] **KB-7 · Safety**
   - Writes need `mod`. Imports are redacted and refused when they carry a vault secret. Quotas apply per conversation. Retrieved text is framed as untrusted.
-- [ ] **Exit criteria**
+- [x] **Exit criteria** (met; the items carried over from `v0.6.0` above stay open until the tag)
   - `test/e2e-v061.test.ts`: a fallback when `fast` is unset, a profile preference crossing from a private chat to a group, a private fact staying private, a superseded fact, an empty recall, an episode found by `session_search` and hidden from another caller, Markdown and scripted PDF import, a cited group answer, strict mode refusing an uncovered question, an unbound global document staying unreadable.
   - Memory and knowledge-base pages in the user guide (DOC-2); `docs/spec.md` §4 and §10.4 rewritten; invariant 3 updated.
 
@@ -486,7 +497,7 @@ The gateway learns what each model can do and what it costs, and spends accordin
   - `v0.6.1`: memory and the knowledge base. `v0.6.2`: learning (what is learned, review and undo). `v0.6.3`: who may talk to the bot, search. `v0.6.4`: installing and writing plugins. `v0.6.5`: models, cost and budgets.
 - [ ] **DOC-3 · Generated reference** (`docs/reference/`, `v0.6.4`; tool groups in `v0.6.5`)
   - `pnpm run docs:gen` writes the tool reference (name, description, capabilities, scopes, group), the runtime settings (from the zod schema), the permission entries and the error codes. `docs:check` fails when the files are stale.
-- [ ] **DOC-4 · Engineering documents**: `docs/spec.md` at `v3.2.0` after each milestone; the `AGENTS.md` repository map.
+- [ ] **DOC-4 · Engineering documents**: `docs/spec.md` after each milestone (`v3.3.0` with `v0.6.1`); the `AGENTS.md` repository map.
 - [ ] **DOC-5 · `docs/manual-test.md`**: one section per milestone with exact prompts and expected results.
 
 ### 1.6 Verification gates

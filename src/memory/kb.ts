@@ -7,9 +7,13 @@ import { join, resolve } from "node:path";
 import { redact } from "../logger";
 import { GLOBAL_SCOPE_KEY, isValidScopeKey } from "../scope";
 
-export const KB_MAX_FILE_BYTES = 128 * 1024;
+/** Largest file the knowledge base holds (an imported document after conversion to Markdown). */
+export const KB_MAX_FILE_BYTES = 1024 * 1024;
+/** Largest note written by hand or by a tool in one call. */
+export const KB_NOTE_MAX_BYTES = 128 * 1024;
 export const KB_MAX_PATH = 512;
-const MAX_FILES = 200;
+/** Files per conversation (and in `global`). */
+export const KB_MAX_FILES = 2_000;
 const LINUX = process.platform === "linux";
 const INVALID_SEGMENT = /[<>:"\\|?*\p{Cc}]|^\.{1,2}$|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu;
 
@@ -26,7 +30,7 @@ export class KnowledgeBaseError extends Error {
 }
 
 const badPath = () => new KnowledgeBaseError(400, "KB_PATH", "Use a relative Markdown path inside this knowledge base.");
-const tooLarge = () => new KnowledgeBaseError(413, "KB_SIZE", "Markdown notes are limited to 128 KiB.");
+const tooLarge = () => new KnowledgeBaseError(413, "KB_SIZE", "A knowledge base file is limited to 1 MiB.");
 const notFound = () => new KnowledgeBaseError(404, "KB_NOT_FOUND", "Markdown note not found.");
 
 function stat(path: string) {
@@ -72,13 +76,32 @@ function checkFile(entry: NonNullable<ReturnType<typeof stat>>) {
 
 export class KnowledgeBase {
   private readonly dataDir: string;
+  /**
+   * Called after a file was written (`content`: what was stored) or removed
+   * (`null`), so the document index follows the files. It must not throw: the
+   * file operation has already happened.
+   */
+  onChange?: (scope: string, path: string, content: string | null) => void;
 
-  constructor(dataDir: string, private readonly scrub: (text: string) => string = redact) {
+  constructor(
+    dataDir: string,
+    private readonly scrub: (text: string) => string = redact,
+    /** Files per conversation; lowered only by tests. */
+    private readonly maxFiles = KB_MAX_FILES,
+  ) {
     this.dataDir = resolve(dataDir);
   }
 
   private redact(text: string): string {
     return this.scrub(redact(text));
+  }
+
+  private changed(scope: string, path: string, content: string | null): void {
+    try {
+      this.onChange?.(scope, path, content);
+    } catch {
+      // The index is derived data: the next sync repairs it.
+    }
   }
 
   private pathParts(path: string): string[] {
@@ -113,7 +136,7 @@ export class KnowledgeBase {
       else if (entry.isFile() && entry.nlink === 1 && path.endsWith(".md")) {
         result.push({ path, bytes: entry.size, updatedAt: Math.trunc(entry.mtimeMs) });
       }
-      if (result.length >= MAX_FILES) break;
+      if (result.length >= this.maxFiles) break;
     }
     return result;
   }
@@ -165,8 +188,8 @@ export class KnowledgeBase {
     if (Buffer.byteLength(safe) > KB_MAX_FILE_BYTES) throw tooLarge();
     this.inNamespace(scope, true, (root) => {
       const exists = descend(root, parts, false, (dir) => !!stat(join(dir, name)));
-      if (!exists && this.notes(root).length >= MAX_FILES) {
-        throw new KnowledgeBaseError(409, "KB_LIMIT", "This knowledge base already contains 200 notes.");
+      if (!exists && this.notes(root).length >= this.maxFiles) {
+        throw new KnowledgeBaseError(409, "KB_LIMIT", `This knowledge base already contains ${this.maxFiles} files.`);
       }
       descend(root, parts, true, (dir) => {
         const target = join(dir, name);
@@ -187,6 +210,7 @@ export class KnowledgeBase {
         }
       });
     });
+    this.changed(scope, path, safe);
     return safe;
   }
 
@@ -202,6 +226,7 @@ export class KnowledgeBase {
       return true;
     }));
     if (!removed) throw notFound();
+    this.changed(scope, path, null);
   }
 
   search(scope: string, query: string): Array<KnowledgeNote & { snippet: string }> {

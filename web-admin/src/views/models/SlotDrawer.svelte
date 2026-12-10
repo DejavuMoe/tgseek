@@ -7,7 +7,8 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Provider, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
-  import { isMultimodalSlot, protocolLabel, slotLabel } from "../labels";
+  import { list } from "../../lib/format";
+  import { isMultimodalSlot, OPTIONAL_TEXT_SLOTS, protocolLabel, SLOT_STAND_INS, slotLabel } from "../labels";
 
   let { slot, current, providers, onclose, onsaved }: {
     slot: SlotName; current: Slot | null; providers: Provider[]; onclose: () => void; onsaved: () => void;
@@ -25,6 +26,8 @@
     guard: { temperature: 0.9, maxTokens: 4096, timeoutSec: 60 },
     digest: { temperature: 0.3, maxTokens: 16384, timeoutSec: 120 },
     planner: { temperature: 0.4, maxTokens: 16384, timeoutSec: 120 },
+    fast: { temperature: 0.2, maxTokens: 8192, timeoutSec: 45 },
+    agent: { temperature: 0.5, maxTokens: 16384, timeoutSec: 120 },
     stt: { temperature: 0, maxTokens: 4096, timeoutSec: 30 },
     tts: { temperature: 0, maxTokens: 4096, timeoutSec: 60 },
     image: { temperature: 0, maxTokens: 4096, timeoutSec: 120 },
@@ -94,9 +97,17 @@
     }
   }
 
+  /** What happens once the slot is empty: a feature stops, a stand-in answers, or join verification uses its built-in questions. */
+  function clearBody(): string {
+    if (multimodal) return t("sdrawer.clearBody");
+    const standIns = SLOT_STAND_INS[slot] ?? [];
+    if (standIns.length) return t("sdrawer.clearBodyStandIn", { slot: slotLabel(slot), list: list(standIns.map(slotLabel), "or") });
+    return t("sdrawer.clearBodyGuard");
+  }
+
   async function clear() {
-    if (busy || !current) return;
-    if (!(await confirmAction({ title: t("sdrawer.clearTitle", { slot: slotLabel(slot) }), body: t("sdrawer.clearBody"), confirmLabel: t("slots.clear"), danger: true }))) return;
+    if (busy || !current || slot === "chat") return;
+    if (!(await confirmAction({ title: t("sdrawer.clearTitle", { slot: slotLabel(slot) }), body: clearBody(), confirmLabel: t("slots.clear"), danger: true }))) return;
     busy = true;
     error = "";
     try {
@@ -111,7 +122,7 @@
   }
 </script>
 
-<Drawer title={t("sdrawer.title", { slot: slotLabel(slot) })} subtitle={t(multimodal ? "sdrawer.multimodalSub" : "sdrawer.sub")} {dirty} {busy} {onclose}>
+<Drawer title={t("sdrawer.title", { slot: slotLabel(slot) })} subtitle={t(multimodal ? "sdrawer.multimodalSub" : OPTIONAL_TEXT_SLOTS.includes(slot) ? "sdrawer.optionalSub" : "sdrawer.sub")} {dirty} {busy} {onclose}>
   <form id="slot-form" class="form" onsubmit={save} novalidate>
     {#if !providers.some((p) => p.enabled) && !current}
       <Notice tone="warn">{t("fbdrawer.noProvider")}</Notice>
@@ -154,8 +165,8 @@
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
-    {#if multimodal && current}
-      <button class="btn" type="button" onclick={clear} disabled={busy}>{t("slots.clear")}</button>
+    {#if slot !== "chat" && current}
+      <button class="btn start danger-fg" type="button" onclick={clear} disabled={busy}>{t("slots.clear")}</button>
     {/if}
     <button class="btn" type="button" onclick={onclose} disabled={busy}>{t("common.cancel")}</button>
     <button class="btn primary" type="submit" form="slot-form" disabled={busy || invalid}>{busy ? t("common.saving") : t("common.save")}</button>

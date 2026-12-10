@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { GUARD_SYSTEM_PROMPT, guardUserPrompt } from "../llm/prompts";
+import { generateStructured, parseJsonAnswer } from "../llm/structured";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 
@@ -213,16 +214,8 @@ export function generateLocalQuestion(rand: Rand = Math.random): VerifyQuestion 
 
 /** Extracts and validates a question object from model output. */
 export function parseAiQuestion(text: string): VerifyQuestion | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = AiQuestionSchema.safeParse(JSON.parse(text.slice(start, end + 1)));
-    if (!parsed.success) return null;
-    return { ...parsed.data, source: "ai" };
-  } catch {
-    return null;
-  }
+  const parsed = parseJsonAnswer(text, AiQuestionSchema);
+  return parsed.ok ? { ...parsed.value, source: "ai" } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -309,16 +302,17 @@ export class VerifyPool {
 
   private async generateOne(): Promise<VerifyQuestion | null> {
     try {
-      const res = await this.llm.generate({
+      const answer = await generateStructured(this.llm, {
         slot: "guard",
+        purpose: "verify",
         sessionKey: this.sessionKey(),
-        jsonMode: true,
         messages: [
           { role: "system", content: GUARD_SYSTEM_PROMPT },
           { role: "user", content: guardUserPrompt(this.recent.slice(-5)) },
         ],
-      });
-      const q = parseAiQuestion(res.text);
+      }, AiQuestionSchema);
+      const res = answer.result;
+      const q: VerifyQuestion | null = answer.ok ? { ...answer.value, source: "ai" } : null;
       if (!q && res.finishReason === "length") {
         // Typical of reasoning models: the thinking used up max_tokens before any JSON appeared.
         this.log.warn("guard model hit its token limit before answering; raise the guard slot maxTokens", {

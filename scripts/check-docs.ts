@@ -130,12 +130,14 @@ export function checkStamps(): Problem[] {
   if (!specVersion) problems.push({ file: "docs/spec.md", line: 1, message: "stamp not found: Specification version" });
   const spec = specVersion ?? "";
   /**
-   * Allow-list entry. The roadmap baseline names the released version (`package.json` still says 0.5.9) and is
-   * not edited together with the code. While the unreleased schema `v6` is in the tree the baseline may still
-   * say `v5`; once the baseline says anything else it must equal `LATEST_SCHEMA_VERSION`. Remove this when the
-   * baseline moves to `v0.6.0`.
+   * The roadmap baseline names the released version (`package.json`) and its schema. While a migration that is
+   * not released yet is in the tree, the line keeps the released schema and names the new one as unreleased
+   * ("schema `v6` (unreleased: `v7`)" / "数据库结构 `v6`（未发布：`v7`）"). Without that note the schema must
+   * equal `LATEST_SCHEMA_VERSION`, so the note has to go when the release moves the baseline.
    */
-  const roadmapSchema = schema === 6 && /Current baseline\*\*: `v0\.5\.[^`]*`[^\n]*schema `v5`/.test(read("docs/roadmap.md")) ? "v5" : `v${schema}`;
+  const ahead = (file: string, pattern: string) => new RegExp(pattern).test(read(file)) ? `v${schema - 1}` : `v${schema}`;
+  const roadmapSchema = ahead("docs/roadmap.md", `Current baseline\\*\\*: [^\\n]*?schema \`v${schema - 1}\` \\(unreleased: \`v${schema}\`\\)`);
+  const roadmapSchemaZh = ahead("docs/zh-CN/roadmap.md", `当前基线\\*\\*：[^\\n]*?数据库结构 \`v${schema - 1}\`（未发布：\`v${schema}\`）`);
 
   for (const file of ["README.md", "README.zh-CN.md"]) {
     need(file, /\| `TGSEEK_VERSION` \| `(v[^`]+)` \|/, `v${version}`, "TGSEEK_VERSION default");
@@ -166,7 +168,7 @@ export function checkStamps(): Problem[] {
   need("docs/roadmap.md", /Current baseline\*\*: `(v\d+\.\d+\.\d+)`/, `v${version}`, "version in the Current baseline line");
   need("docs/roadmap.md", /Current baseline\*\*: `v[\d.]+`[^\n]*?schema `(v\d+)`/, roadmapSchema, "schema in the Current baseline line");
   need("docs/zh-CN/roadmap.md", /当前基线\*\*：[^\n]*?\*\*`(v\d+\.\d+\.\d+)`\*\*/, `v${version}`, "version in the 当前基线 line");
-  need("docs/zh-CN/roadmap.md", /当前基线\*\*：[^\n]*?数据库结构 `(v\d+)`/, roadmapSchema, "schema in the 当前基线 line");
+  need("docs/zh-CN/roadmap.md", /当前基线\*\*：[^\n]*?数据库结构 `(v\d+)`/, roadmapSchemaZh, "schema in the 当前基线 line");
 
   for (const file of ["docs/manual-test.md", "docs/zh-CN/manual-test.md"]) {
     need(file, /^# (v\d+\.\d+\.x) /, series, "series in the title");

@@ -27,17 +27,21 @@ import type { VerificationService } from "../features/verify";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { DraftStreamer } from "../format/draft";
 import { escapeHtml, mention } from "../format/html";
-import { collectInboundDocuments, collectInboundImages } from "../llm/media";
+import { collectInboundDocuments, collectInboundImages, MAX_DOCS_PER_TURN } from "../llm/media";
 import { MAX_TRANSCRIPTION_BYTES } from "../llm/multimodal";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmImagePart } from "../llm/types";
 import { redact, type Logger } from "../logger";
-import type { AutoExtractService } from "../memory/auto-extract";
+import { AUTO_EXTRACT_PRIOR_MESSAGES, type AutoExtractService, type AutoExtractTurn } from "../memory/auto-extract";
 import type { ReflectionService } from "../memory/reflection";
 import type { GoalEngine } from "../goals/engine";
-import { searchMemoriesHybrid } from "../memory/search";
+import type { CuratedNotes } from "../memory/notes";
+import { isOwnDirectChat, profileLines, ProfileStore } from "../memory/profile";
+import { recallMemories, recallQueryOf } from "../memory/search";
+import { KbCitations } from "../kb/citations";
+import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
 import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
@@ -46,7 +50,7 @@ import {
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
   type TurnAuthority,
 } from "./transcript";
-import { isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
+import { GLOBAL_SCOPE_KEY, isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
@@ -87,6 +91,20 @@ const RATE_NOTICE_WINDOW_MS = 60_000;
 const MAX_RATE_NOTICE_KEYS = 5_000;
 const TRANSCRIPTION_TIMEOUT_MS = 30_000;
 const MAX_AUDIO_PER_TURN = 4;
+/** One line of at most `max` characters, for notes about tool work. */
+function clipText(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const chars = [...flat];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : flat;
+}
+
+/** The caller's messages before the trigger that widen the recall query (ME-4). */
+const RECALL_PREVIOUS_MESSAGES = 2;
+/** Longest wait for the recall query's embedding on the reply path (ME-8); after it recall is lexical. */
+const RECALL_EMBED_BUDGET_MS = 300;
+/** Automatic knowledge-base retrieval (KB-4): passages and tokens of reference text one turn may carry. */
+const KB_AUTO_PASSAGES = 4;
+const KB_AUTO_TOKENS = 2_000;
 
 function isAudio(attachment: InboundAttachment): boolean {
   return attachment.kind === "voice" || attachment.kind === "audio";
@@ -401,6 +419,8 @@ export interface InboundDeps {
   }) => string | null;
   /** Runtime foreground tool-iteration limit (defaults to `MAX_TOOL_ITERATIONS`). */
   chatMaxIterations?: () => number;
+  /** The `kbAutoRetrieve` runtime setting; default on. */
+  kbAutoRetrieve?: () => boolean;
   /** Per-conversation / per-user rate limiter; null disables limiting. */
   rateLimiter?: Pick<ChatRateLimiter, "check"> | null;
   /** Time limit of one conversation turn in seconds (`chatTurnTimeoutSec`); defaults to `TURN_TIMEOUT_MS`. */
@@ -413,12 +433,36 @@ export interface InboundDeps {
   skills?: { catalogFor(scopeKey: string): string | null } | null;
   /** Saves uploaded files into the caller's sandbox workspace (`.inbox/`) when the caller may use the sandbox. */
   sandbox?: Pick<SandboxRunner, "canUse" | "stageUpload"> | null;
+  /** Curated notes injected whole: a conversation's `MEMORY.md`, and for owner turns `LESSONS.md` and `USER.md`. */
+  notes?: Pick<CuratedNotes, "memoryNote" | "lessonsTail" | "userNote"> | null;
   /** Post-turn background extraction of facts and preferences (self-learning stage 1). */
   autoExtract?: Pick<AutoExtractService, "schedule"> | null;
   /** Records multi-step tool workflows as traces for the daily reflection (self-learning stage 2). */
   reflection?: Pick<ReflectionService, "recordWorkflow"> | null;
   /** Event triggers of persistent goals (keywords, member joins); evaluated off the turn path. */
   goals?: Pick<GoalEngine, "onInboundMessage" | "onMemberJoin"> | null;
+  /** The pipeline's clock: wake decisions, the time the prompt states, the turn's time limit. Defaults to `Date.now`. */
+  now?: () => number;
+  /** Called once when a conversation turn ends (answered, failed or timed out). Errors it throws are logged and dropped. */
+  onTurnDone?: (info: TurnDoneInfo) => void;
+}
+
+/** How a conversation turn ended (`InboundDeps.onTurnDone`). */
+export interface TurnDoneInfo {
+  scopeKey: string;
+  /** The turn's lane (`turnQueueKey`). */
+  laneKey: string;
+  /** The turn's id in the session transcript; absent when it crashed before the transcript existed. */
+  turnId?: string;
+  /** The message that started the turn. */
+  messageId: string;
+  callerId: string | null;
+  /** The turn ran to its end; false when it failed or ran out of time. */
+  ok: boolean;
+  /** The claimed-action guard sent the model back in this turn (false when the turn failed). */
+  guardFired: boolean;
+  /** Why the turn failed (`TurnTimeoutError` when it ran out of time). */
+  error?: unknown;
 }
 
 /** A lane's replayable transcript: its turns (oldest first) and the note of tool work older than them. */
@@ -465,10 +509,12 @@ export class InboundPipeline {
   private readonly rateNoticeUntil = new Map<string, number>();
   private readonly typing: TypingKeeper;
   private readonly compactor: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
+  private readonly now: () => number;
   readonly scheduler: TurnScheduler;
 
   constructor(private readonly deps: InboundDeps) {
     const { port, repos, log } = deps;
+    this.now = deps.now ?? Date.now;
     this.typing = new TypingKeeper((scopeKey, threadId) => port.sendTyping(scopeKey, threadId), TYPING_INTERVAL_MS, deps.shutdown);
     this.compactor =
       deps.compactor === undefined
@@ -561,7 +607,7 @@ export class InboundPipeline {
     const me = port.identity(msg.instanceId);
     if (!me) return;
 
-    const now = Date.now();
+    const now = this.now();
     const cfg = repos.settings.getChat(scope.key);
     const wake = decideWake(
       { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text },
@@ -611,10 +657,16 @@ export class InboundPipeline {
     // Typing starts only once the turn holds a global slot, so queued turns never show it early.
     const turn = async () => {
       const release = this.typing.acquire(scope.key, msg.threadId);
+      let done: TurnDoneInfo | null = null;
       try {
-        await this.respond(input);
+        done = await this.respond(input);
+      } catch (err) {
+        // A crash outside the turn's own error handling still ends the turn.
+        done = { scopeKey: scope.key, laneKey: lane, messageId: msg.messageId, callerId: uid, ok: false, guardFired: false, error: err };
+        throw err;
       } finally {
         release();
+        if (done) this.turnDone(done);
       }
     };
     const submitted = this.scheduler.submit(lane, turn, {
@@ -637,13 +689,14 @@ export class InboundPipeline {
     );
   }
 
-  private async respond(t: TurnInput): Promise<void> {
+  /** Runs one conversation turn; null when it did not start (shutdown). */
+  private async respond(t: TurnInput): Promise<TurnDoneInfo | null> {
     const { deps } = this;
     const { repos, port, log } = deps;
     // Work that waited for a slot across a shutdown must not send a placeholder it can never finish.
-    if (deps.shutdown.aborted) return;
+    if (deps.shutdown.aborted) return null;
     const { msg, scope } = t;
-    const now = Date.now();
+    const now = this.now();
     const cfg =
       repos.settings.getChat(scope.key) ??
       repos.settings.ensureChat({
@@ -728,18 +781,37 @@ export class InboundPipeline {
       }
       if (audio.length > MAX_AUDIO_PER_TURN) annotations.push(`[note: at most ${MAX_AUDIO_PER_TURN} voice messages are transcribed per turn]`);
     }
-    const embedder = deps.services.memoryEmbedder;
-    const related = await searchMemoriesHybrid(repos, {
+    // Recall: the question, what it replies to and the caller's two previous messages. A memory is shown
+    // only when it is relevant, so the list may be empty; the query embedding gets a short budget.
+    const previous = t.caller.id === null ? [] : context.history
+      .filter((m) => m.senderId === t.caller.id && m.messageId !== msg.messageId)
+      .slice(-RECALL_PREVIOUS_MESSAGES)
+      .map((m) => m.content);
+    const recallQuery = {
       scopeKey: scope.key,
-      query: msg.text,
+      query: recallQueryOf(msg.text, previous, msg.replyTo?.text),
       limit: RELATED_MEMORIES,
       related: true,
-      model: embedder?.model,
-      embed: embedder ? (query) => embedder.embed(deps.services.privacy.forModel(query, false)) : undefined,
-    });
+      embedBudgetMs: RECALL_EMBED_BUDGET_MS,
+      now,
+    };
+    // Memories and knowledge-base passages are looked up side by side; both share the query embedding.
+    const citations = new KbCitations();
+    const [recallHits, knowledge] = await Promise.all([
+      deps.services.memoryRecall ? deps.services.memoryRecall.recall(recallQuery) : recallMemories(repos, recallQuery),
+      this.retrieveKnowledge(scope.key, isOwnerDm, cfg.kbAnswerMode === "strict", recallQuery.query, citations),
+    ]);
+    const recalled = recallHits.map((hit) => hit.memory);
+    repos.memories.markUsed(recalled.map((m) => m.id), now);
     transcript.user(trigger.content, msg.messageId);
-    const memories = memoryLines(repos, scope, msg.text, t.caller.id, deps.timeZone, related);
+    const memories = memoryLines(repos, scope, msg.text, t.caller.id, deps.timeZone, recalled, now);
+    const memoriesNotShown = memories.length === 0 && repos.memories.countByScope(scope.key, now) > 0;
     const globalMemories = globalMemoryLines(repos, deps.timeZone);
+    // The caller's own profile only, filtered by where the turn happens (private facts stay in their direct chat).
+    const profile = profileLines((deps.services.profileStore ?? new ProfileStore(repos)).visibleTo(scope, t.caller.id, now));
+    const notes = deps.notes?.memoryNote(scope.key) ?? null;
+    const lessons = t.caller.isOwner ? deps.notes?.lessonsTail() ?? null : null;
+    const ownerNote = t.caller.isOwner ? deps.notes?.userNote() ?? null : null;
     const skills = deps.skills?.catalogFor(scope.key) ?? null;
     const runtime = deps.runtime?.();
     const runtimeSnapshot =
@@ -756,7 +828,13 @@ export class InboundPipeline {
       wake: t.wake,
       isOwnerDm,
       memories,
+      memoriesNotShown,
       globalMemories,
+      profile,
+      notes,
+      lessons,
+      ownerNote,
+      knowledge,
       summary: c.summary,
       history: c.history,
       trigger,
@@ -784,6 +862,8 @@ export class InboundPipeline {
         replyToMessageId: msg.replyTo?.messageId,
         triggerMessageId: msg.messageId,
         ...(msg.threadId ? { threadId: msg.threadId } : {}),
+        citations,
+        ...(documents.length ? { documents: documents.slice(0, MAX_DOCS_PER_TURN) } : {}),
       },
     };
     const canSpawnBackground = deps.executor.visibleNames(toolCtx).includes("spawn_background_task");
@@ -801,14 +881,18 @@ export class InboundPipeline {
         : Promise.resolve(undefined);
     const turnSignal = draft ? AbortSignal.any([deps.shutdown, draft.signal]) : deps.shutdown;
     let toolsRan = 0;
+    // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
+    const toolNotes: string[] = [];
     const timeoutSec = deps.chatTurnTimeoutSec?.();
     const turnTimeoutMs = timeoutSec ? timeoutSec * 1_000 : TURN_TIMEOUT_MS;
-    const turnStartedAt = Date.now();
+    const turnStartedAt = this.now();
+    const ended = { scopeKey: scope.key, laneKey: lane, turnId: transcript.turnId, messageId: msg.messageId, callerId: t.caller.id };
     const runTurn = (c: TurnContext, timeoutMs = turnTimeoutMs) =>
       runConversationTurn(
         { llm: deps.llm, log: turnLog },
         {
           sessionKey: turnSessionKey(cfg.sessionUuid, scope, t.caller.id, msg.threadId),
+          scopeKey: scope.key,
           messages: promptFor(c),
           tools: deps.executor.runner(toolCtx),
           signal: turnSignal,
@@ -817,6 +901,7 @@ export class InboundPipeline {
           onToolRun: (call, outcome) => {
             toolsRan++;
             transcript.tool(call, outcome);
+            toolNotes.push(`- ${call.name}(${clipText(call.argumentsJson, 120)}) → ${outcome.isError ? "error: " : ""}${clipText(outcome.content, 160)}`);
           },
           onSoftDeadline: () => this.handOver(toolCtx, transcript, trigger, t.wake),
         },
@@ -835,9 +920,12 @@ export class InboundPipeline {
           scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
         });
         // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
-        outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (Date.now() - turnStartedAt)));
+        outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (this.now() - turnStartedAt)));
       }
-      const { reply, result } = outcome;
+      const { result } = outcome;
+      // The source list names the documents behind the [K1] marks the reply uses.
+      const sources = outcome.reply ? citations.footer(outcome.reply) : null;
+      const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
       if (images.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
       const placeholderId = await placeholderPromise;
@@ -850,7 +938,13 @@ export class InboundPipeline {
         if (placeholderId !== undefined) void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
       this.compactor?.schedule(scope.key, msg.threadId, budget);
-      this.learnFrom(t, reply, result.toolRuns);
+      this.learnFrom(t, reply, result.toolRuns, {
+        prior: context.history
+          .filter((m) => m.messageId !== msg.messageId)
+          .slice(-AUTO_EXTRACT_PRIOR_MESSAGES)
+          .map((m) => ({ sender: m.senderId === t.me.id ? "assistant" : m.senderName || "member", text: m.content })),
+        toolDigest: toolNotes.slice(0, 12).join("\n") || null,
+      });
       turnLog.info("chat turn done", {
         wake: t.wake,
         llmCalls: result.llmCalls,
@@ -859,6 +953,7 @@ export class InboundPipeline {
         usage: result.usage,
         hitLimit: result.hitIterationLimit,
       });
+      return { ...ended, ok: true, guardFired: result.guardFired };
     } catch (err) {
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = draft?.signal.aborted ?? false;
@@ -880,7 +975,51 @@ export class InboundPipeline {
       } else if (placeholderId !== undefined) {
         void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
+      return { ...ended, ok: false, guardFired: false, error: err };
     }
+  }
+
+  /** Tells the observer a turn ended; an observer that throws never reaches the pipeline. */
+  private turnDone(info: TurnDoneInfo): void {
+    try {
+      this.deps.onTurnDone?.(info);
+    } catch (err) {
+      this.deps.log.debug("turn-done observer failed", { scopeKey: info.scopeKey, err });
+    }
+  }
+
+  /**
+   * Knowledge-base passages for a message (KB-4). Only what the turn may read
+   * is searched (the conversation's own documents and the shared ones bound to
+   * it); a passage must pass the relevance floor, so the list may be empty.
+   * Null when the conversation has nothing to retrieve from.
+   */
+  private async retrieveKnowledge(
+    scopeKey: string, isOwnerDm: boolean, strict: boolean, query: string, citations: KbCitations,
+  ): Promise<{ passages: string[]; strict: boolean } | null> {
+    const { kbIndex, repos } = this.deps.services;
+    if (!kbIndex) return null;
+    const readable = kbIndex.readableFor(scopeKey, isOwnerDm);
+    const hasDocuments = repos.kb.hasReadableDocuments(scopeKey) || (readable.globalPaths === "all" && repos.kb.hasReadableDocuments(GLOBAL_SCOPE_KEY));
+    if (!hasDocuments) return null;
+    if (this.deps.kbAutoRetrieve?.() === false) return strict ? { passages: [], strict } : null;
+    let hits: Awaited<ReturnType<typeof kbIndex.search>>;
+    try {
+      hits = await kbIndex.search({ readable, query, limit: KB_AUTO_PASSAGES, related: true, embedBudgetMs: RECALL_EMBED_BUDGET_MS });
+    } catch (err) {
+      this.deps.log.debug("knowledge base retrieval failed", { scopeKey, err });
+      hits = [];
+    }
+    const passages: string[] = [];
+    let tokens = 0;
+    for (const { chunk } of hits) {
+      if (tokens + chunk.tokensEst > KB_AUTO_TOKENS && passages.length > 0) break;
+      tokens += chunk.tokensEst;
+      const text = this.deps.services.privacy.forModel(redact(chunk.text.trim()), isOwnerDm);
+      // Every line of the passage is indented, the first one too: a heading inside a document must not read as a section of the prompt.
+      passages.push(`[${citations.mark(chunk)}] ${chunkLabel(chunk)}\n    ${indentBody(text)}`);
+    }
+    return { passages, strict };
   }
 
   /**
@@ -1033,7 +1172,10 @@ export class InboundPipeline {
   }
 
   /** Self-learning hooks after a completed turn; both only queue or record, never block the reply. */
-  private learnFrom(t: TurnInput, reply: string, toolRuns: readonly { name: string; isError: boolean }[]): void {
+  private learnFrom(
+    t: TurnInput, reply: string, toolRuns: readonly { name: string; isError: boolean }[],
+    seen: Pick<AutoExtractTurn, "prior" | "toolDigest"> = {},
+  ): void {
     const { scope, msg, caller } = t;
     try {
       this.deps.reflection?.recordWorkflow(scope.key, caller.isOwner, toolRuns);
@@ -1042,9 +1184,12 @@ export class InboundPipeline {
         callerId: caller.id,
         callerIsOwner: caller.isOwner,
         isOwnerDm: scope.type === "dm" && caller.isOwner,
+        // Whoever may manage this conversation's memory may also set its rules by saying them.
+        callerCanManage: caller.isOwner || t.caps.has("mod") || isOwnDirectChat(scope, caller.id),
         wake: t.wake,
         userText: msg.text,
         reply,
+        ...seen,
       });
     } catch (err) {
       this.deps.log.debug("self-learning hooks failed", { scopeKey: scope.key, err });

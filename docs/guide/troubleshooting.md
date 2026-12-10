@@ -95,6 +95,25 @@ The assistant sandbox is off by default and is switched on under **System & Secu
 
 Also check that the person has the permission: owners depend on the **Who can use it** setting (private chats only, or anywhere), and other members need the **Code** permission granted by an owner.
 
+## The bot does not remember, or remembers the wrong thing
+
+See [Memory](memory.md) for how the layers work.
+
+- **Nothing is learned**: check **System & Security → General → Self-learning & evolution → Extract memories after conversations**, and that a model answers for the `fast` slot (**Models** shows which slot stands in when it is empty).
+- **A fact from one group is unknown in another**: this is by design. Memory is kept per conversation. Only what a person says about how to address and answer them follows that person.
+- **An old fact came back, or a memory disappeared**: open the conversation under **Agent & RBAC → Memory & chats** and press **Retired (n)**. Retired memories can be restored for 30 days.
+- **A member's "rule" was not kept**: only an owner, a moderator or a person in their own direct chat can set a rule.
+
+## The bot does not answer from the knowledge base
+
+See [Knowledge base](knowledge-base.md).
+
+- Open **Agent & RBAC → Memory & chats**, switch to the **Knowledge** view and check the document's status. **Indexing failed** shows the reason; a document over the passage limit is stored but not searchable.
+- Type the question into the **Search test** tab. If the passage is not found, the wording differs too much: add an embedding model under **Models**, or make the heading and first sentence say what the passage is about.
+- A document in the **global** knowledge base is visible in a group only after the owner shared it there.
+- "No configured model reads PDF files": assign a model that accepts PDF input to the `digest`, `chat` or `agent` slot, or convert the PDF to text first.
+- "The document contains a secret stored in the vault": remove the secret from the document, then import it again.
+
 ## Where are the logs
 
 - On the server: `docker compose logs tgseek`. They are JSON lines.

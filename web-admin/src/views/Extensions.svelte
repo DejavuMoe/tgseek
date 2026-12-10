@@ -1,8 +1,12 @@
 <script lang="ts">
   import Icon from "../components/Icon.svelte";
+  import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Tabs from "../components/Tabs.svelte";
+  import { api } from "../lib/api";
+  import { list } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
+  import type { PluginView, SkillView } from "../lib/types";
   import { navigate, route } from "../lib/ui.svelte";
   import InstalledTab from "./extensions/InstalledTab.svelte";
   import InstallPackageDrawer from "./extensions/InstallPackageDrawer.svelte";
@@ -17,6 +21,18 @@
   let installedKey = $state(0);
   let loadingStore = $state(false);
   let manual = $state(false);
+
+  /** Installed plugins and skills the official catalog no longer maintains; they keep working. */
+  let retired = $state<{ plugins: string[]; skills: string[] }>({ plugins: [], skills: [] });
+  async function loadRetired() {
+    const [plugins, skills] = await Promise.all([
+      api<{ plugins: PluginView[] }>("plugins").then((data) => data.plugins).catch(() => [] as PluginView[]),
+      api<{ skills: SkillView[] }>("skills").then((data) => data.skills).catch(() => [] as SkillView[]),
+    ]);
+    retired = { plugins: plugins.filter((p) => p.retired).map((p) => p.name), skills: skills.filter((s) => s.retired).map((s) => s.name) };
+  }
+  $effect(() => { void installedKey; void loadRetired(); });
+  const retiredCount = $derived(retired.plugins.length + retired.skills.length);
 </script>
 
 <PageHeader title={t("ext.title")} description={t("ext.desc")}>
@@ -29,6 +45,22 @@
     <button class="btn sm" type="button" onclick={() => (manual = true)}><Icon name="upload" size={14} />{t("ext.manual")}</button>
   {/snippet}
 </PageHeader>
+{#if retiredCount}
+  <div class="retired-banner">
+    <Notice tone="warn">
+      <div class="notice-row">
+        <span class="grow">
+          <strong>{t("retired.banner", { n: retiredCount })}</strong>
+          {t("retired.bannerBody", { names: list([...retired.plugins, ...retired.skills]) })}
+        </span>
+        <span class="row wrap">
+          {#if retired.plugins.length && tab !== "installed"}<button class="btn sm" type="button" onclick={() => navigate("extensions", "installed")}>{t("retired.viewPlugins")}</button>{/if}
+          {#if retired.skills.length}<button class="btn sm" type="button" onclick={() => navigate("agent", "skills")}>{t("retired.viewSkills")}</button>{/if}
+        </span>
+      </div>
+    </Notice>
+  </div>
+{/if}
 <Tabs label={t("ext.tabs")} value={tab} onchange={(next) => navigate("extensions", next)}
   options={[{ value: "market", label: t("ext.tab.market") }, { value: "installed", label: t("ext.tab.installed") }, { value: "mcp", label: t("ext.tab.mcp") }]} />
 
@@ -36,10 +68,17 @@
   {#if tab === "market"}
     <MarketTab {refreshKey} onloading={(v) => (loadingStore = v)} oninstalled={() => installedKey++} />
   {:else if tab === "installed"}
-    <InstalledTab refreshKey={installedKey} />
+    <InstalledTab refreshKey={installedKey} onchanged={loadRetired} />
   {:else}
     <McpTab />
   {/if}
 </div>
 
 {#if manual}<InstallPackageDrawer onclose={() => (manual = false)} oninstalled={() => { manual = false; installedKey++; navigate("extensions", "installed"); }} />{/if}
+
+<style>
+  .retired-banner { margin-bottom: 20px; }
+  /* The text and the buttons share one row while there is room, then the buttons move below. */
+  .retired-banner .notice-row { flex-wrap: wrap; }
+  .retired-banner .notice-row > .grow { flex: 1 1 260px; }
+</style>

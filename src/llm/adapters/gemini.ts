@@ -55,11 +55,11 @@ export function toGeminiPayload(messages: LlmMessage[]): { system: string; conte
         system.push(m.content);
         break;
       case "user": {
-        const parts = userPartsOf(m.content || "(空消息)").map((part) =>
+        const parts = userPartsOf(m.content || "(empty message)").map((part) =>
           part.type === "text" ? { text: part.text } : {
             inlineData: { mimeType: part.mimeType, data: part.base64 },
           });
-        push("user", parts.length ? parts : [{ text: "(空消息)" }]);
+        push("user", parts.length ? parts : [{ text: "(empty message)" }]);
         break;
       }
       case "assistant": {

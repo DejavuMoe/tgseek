@@ -36,6 +36,8 @@ export const proxyRoutingSchema = z.strictObject({
 });
 export type ProxyRouting = z.output<typeof proxyRoutingSchema>;
 export const SANDBOX_MODES = ["off", "owner_dm", "owner_anywhere"] as const;
+export const EPISODE_MODES = ["summary", "outline", "off"] as const;
+export type EpisodeMode = (typeof EPISODE_MODES)[number];
 export const LEARNING_MODES = ["auto", "confirm"] as const;
 export type LearningMode = (typeof LEARNING_MODES)[number];
 export const SANDBOX_TIMEOUT_MAX_SEC = 600;
@@ -92,6 +94,11 @@ export const runtimeSettingsSchema = z.strictObject({
   learningMode: z.enum(LEARNING_MODES).default("auto"),
   /** Post-turn extraction of facts and preferences into memory. */
   autoExtractEnabled: z.boolean().default(true),
+  /**
+   * Episode records of finished work (`session_search`): `summary` lets the `fast` model write the title and
+   * the three summary lines, `outline` keeps only what the transcript says by itself (no model call), `off` writes none.
+   */
+  episodeMode: z.enum(EPISODE_MODES).default("summary"),
   /** Nightly reflection over recent traces (lessons and skill proposals). */
   reflectionEnabled: z.boolean().default(true),
   /** Foreground conversation tool-calling round limit per turn. */
@@ -104,6 +111,13 @@ export const runtimeSettingsSchema = z.strictObject({
    * conversation may override it.
    */
   contextBudget: z.enum(CONTEXT_BUDGET_PRESETS).default(DEFAULT_CONTEXT_BUDGET),
+  /**
+   * Automatic knowledge-base retrieval: a turn in a conversation that has
+   * documents gets the passages related to the message as reference material.
+   */
+  kbAutoRetrieve: z.boolean().default(true),
+  /** Chunks the knowledge-base index may hold across the installation. */
+  kbMaxChunks: z.number().int().min(1_000).max(500_000).default(50_000),
   /** Background sub-agent (`spawn_background_task`) tool-calling round limit. */
   bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).default(BG_MAX_ITERATIONS_DEFAULT),
 });

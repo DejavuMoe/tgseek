@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory } from "../db/repo/memories";
-import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
-import { searchMemoriesHybrid } from "../memory/search";
+import { isOwnDirectChat, PROFILE_MAX_ENTRIES, ProfileStore } from "../memory/profile";
+import { recallMemories } from "../memory/search";
 import { formatLocal } from "../util/time";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import { platformOf } from "./resolve";
@@ -14,6 +14,8 @@ export const MAX_PINNED_PER_SCOPE = 5;
 export const MAX_GLOBAL_PINNED = 10;
 export const GLOBAL_MEMORY_SCOPE = GLOBAL_SCOPE_KEY;
 const DAY_MS = 86_400_000;
+/** An `event` memory always expires (ME-3); this is the default when no date is given. */
+export const EVENT_DEFAULT_DAYS = 30;
 const GLOBAL_OWNER_ONLY = "Only the owner can manage global memory.";
 
 const CATEGORY_HELP = "Category: fact (default), preference, rule (group rule or agreement), event (a time-bound event or plan)";
@@ -28,6 +30,7 @@ function view(ctx: ToolContext, m: Memory) {
     pinned: m.pinned || undefined,
     about: m.targetUserId ? { userId: m.targetUserId, name: target?.displayName } : undefined,
     expiresAt: m.expiresAt ? formatLocal(m.expiresAt, tz) : undefined,
+    source: m.source === "tool" ? undefined : m.source,
     createdAt: formatLocal(m.createdAt, tz),
     updatedAt: m.updatedAt ? formatLocal(m.updatedAt, tz) : undefined,
   };
@@ -80,43 +83,94 @@ const notFound = (scopeKey: string) =>
 const Category = z.enum(MEMORY_CATEGORIES);
 const ExpiresInDays = z.number().int().min(1).max(365);
 
+const SaveScope = z
+  .enum(["current", "global", "me"])
+  .default("current")
+  .describe(
+    "current = this group/direct chat (default); global = global memory set by the owner, in effect in every group and direct chat (owner only); " +
+    "me = the speaker's own profile, which follows them to other conversations: use it only for something the speaker just said about themselves",
+  );
+
+function profilesOf(ctx: ToolContext): ProfileStore {
+  return ctx.services.profileStore ?? new ProfileStore(ctx.services.repos);
+}
+
+function profileView(ctx: ToolContext, m: Memory) {
+  return {
+    id: m.id,
+    fact: m.fact,
+    category: m.category,
+    shownInGroups: m.visibility === "everywhere",
+    createdAt: formatLocal(m.createdAt, ctx.services.timeZone),
+  };
+}
+
+/** Makes room in a full scope by retiring the memory recall would miss least; throws when everything left is pinned. */
+function makeRoom(ctx: ToolContext, scopeKey: string): void {
+  const { memories } = ctx.services.repos;
+  if (memories.countByScope(scopeKey) < MAX_MEMORIES_PER_SCOPE) return;
+  const victim = memories.evictionCandidate(scopeKey);
+  if (!victim || !memories.retire(scopeKey, victim.id, "evicted")) {
+    throw new ToolError(`Memories here have reached the limit of ${MAX_MEMORIES_PER_SCOPE}. Delete outdated memories first.`);
+  }
+}
+
 export const memorySave = defineTool({
   name: "memory_save",
   description:
     "Remember a long-term fact that will help later conversations: group in-jokes, shared agreements, or how a member wants to be called / their preferences (pass aboutUserId). Save only benign information, never private or sensitive data, and do not write the bot's own changing runtime state (version number, whether some tool/plugin exists, whether the sandbox has network access, turn limits, etc.) into long-term memory. " +
     "category defaults to fact; use rule only for a rule the group explicitly set, or when someone explicitly asks to \"save it as a group rule\"; do not record speaking styles from casual chat or your own impressions as group rules on your own. " +
     "For a temporary plan or event, set expiresInDays so it expires automatically; a pinned memory is included in every conversation (in a group only admins can pin; at most 5 per conversation). " +
-    "When the owner asks for a rule, red line or preference that applies across groups, such as \"save this to global memory\", \"remember globally that…\" or \"from now on in every group…\", you must pass scope: \"global\" (owner only, pinned by default, at most 10; pass category: \"rule\" for rules).",
+"When the owner asks for a rule, red line or preference that applies across groups, such as \"save this to global memory\", \"remember globally that…\" or \"from now on in every group…\", you must pass scope: \"global\" (owner only, pinned by default, at most 10; pass category: \"rule\" for rules). " +
+    "When the speaker says something lasting about themselves (\"call me …\", \"answer me in English\", \"I am a nurse\"), pass scope: \"me\": it is kept in their own profile and is used only when they are the one speaking. Set interaction: true only for how they want to be addressed or answered (name, language, tone, format); those follow them into groups, everything else is shown in their direct chat only. Never use scope: \"me\" for what someone else said about a person.",
   schema: z.object({
     fact: z.string().trim().min(2).max(300).describe("The fact to remember, in one sentence with a clear subject"),
     aboutUserId: idArg("aboutUserId").optional().describe("If the memory is about a member, their platform user_id"),
     category: Category.optional().describe(CATEGORY_HELP),
     pinned: z.boolean().optional().describe("Pinned: injected into every conversation (in a group only admins can use it)"),
-    expiresInDays: ExpiresInDays.optional().describe("Days until it expires (1–365), for temporary events or plans; omit to keep it indefinitely"),
-    scope: ScopeParam,
+    expiresInDays: ExpiresInDays.optional().describe(`Days until it expires (1–365), for temporary events or plans; an event without it expires after ${EVENT_DEFAULT_DAYS} days, anything else is kept`),
+    interaction: z.boolean().optional().describe("Only with scope: \"me\": true when this is how the speaker wants to be addressed or answered"),
+    scope: SaveScope,
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
   async execute(args, ctx) {
     const { repos } = ctx.services;
+    if (args.scope === "me") {
+      if (ctx.caller.id === null) throw new ToolError("An anonymous admin has no profile; post as yourself to use scope: \"me\".");
+      if (args.pinned || args.aboutUserId) throw new ToolError("scope: \"me\" takes neither pinned nor aboutUserId: the profile is always about the speaker.");
+      const result = profilesOf(ctx).save(ctx.scope.instanceId, ctx.caller.id, {
+        fact: args.fact,
+        category: args.category ?? (args.interaction ? "preference" : "fact"),
+        interaction: args.interaction,
+      });
+      return {
+        ok: true,
+        profile: true,
+        deduplicated: result.status === "duplicate" || undefined,
+        memory: profileView(ctx, result.memory),
+        limit: PROFILE_MAX_ENTRIES,
+      };
+    }
     const scopeKey = scopeKeyOf(ctx, args.scope);
     const pinned = args.pinned ?? scopeKey === GLOBAL_MEMORY_SCOPE;
     if (pinned) assertCanPin(ctx, scopeKey);
     const existing = repos.memories.findDuplicate(scopeKey, args.fact);
     if (existing) return { ok: true, deduplicated: true, memory: view(ctx, existing) };
-    if (repos.memories.countByScope(scopeKey) >= MAX_MEMORIES_PER_SCOPE) {
-      throw new ToolError(`Memories here have reached the limit of ${MAX_MEMORIES_PER_SCOPE}. Delete outdated memories first.`);
-    }
     if (pinned) assertPinRoom(ctx, scopeKey);
+    makeRoom(ctx, scopeKey);
+    const category = args.category ?? "fact";
+    const days = args.expiresInDays ?? (category === "event" ? EVENT_DEFAULT_DAYS : null);
     const saved = repos.memories.save({
       scopeKey,
       targetUserId: args.aboutUserId ?? null,
       fact: args.fact,
       createdBy: ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR,
-      category: args.category ?? "fact",
+      category,
       pinned,
-      expiresAt: args.expiresInDays ? Date.now() + args.expiresInDays * DAY_MS : null,
+      expiresAt: days ? Date.now() + days * DAY_MS : null,
+      source: "tool",
     });
     return { ok: true, global: scopeKey === GLOBAL_MEMORY_SCOPE || undefined, memory: view(ctx, saved) };
   },
@@ -125,9 +179,9 @@ export const memorySave = defineTool({
 export const memorySearch = defineTool({
   name: "memory_search",
   readOnly: true,
-  description: "Search long-term memory here by keyword (separate several keywords with spaces); the owner may pass scope: \"global\" to search global memory.",
+  description: "Search long-term memory here by keyword or by a short question (separate several keywords with spaces); the owner may pass scope: \"global\" to search global memory. Memory shown in the prompt is only what matched the latest message, so search before saying something is not remembered.",
   schema: z.object({
-    keyword: z.string().trim().min(1).max(50).describe("Keywords, such as a person's name or a topic"),
+    keyword: z.string().trim().min(1).max(100).describe("Keywords or a short question, such as a person's name or a topic"),
     limit: z.number().int().min(1).max(20).default(8),
     scope: ScopeParam,
   }),
@@ -135,15 +189,18 @@ export const memorySearch = defineTool({
   scopes: ["chat", "dm"],
   phase: 1,
   async execute(args, ctx) {
+    const scopeKey = scopeKeyOf(ctx, args.scope);
+    const query = { scopeKey, query: args.keyword, limit: args.limit };
     const embedder = ctx.services.memoryEmbedder;
-    const hits = await searchMemoriesHybrid(ctx.services.repos, {
-      scopeKey: scopeKeyOf(ctx, args.scope),
-      query: args.keyword,
-      limit: args.limit,
-      model: embedder?.model,
-      embed: embedder ? (query) => embedder.embed(ctx.services.privacy.forModel(query, false)) : undefined,
-    });
-    return { count: hits.length, memories: hits.map((m) => view(ctx, m)) };
+    const hits = ctx.services.memoryRecall
+      ? await ctx.services.memoryRecall.recall(query)
+      : await recallMemories(ctx.services.repos, {
+          ...query,
+          model: embedder?.model,
+          embed: embedder ? (text) => embedder.embed(ctx.services.privacy.forModel(text, false)) : undefined,
+        });
+    ctx.services.repos.memories.markUsed(hits.map((hit) => hit.memory.id));
+    return { count: hits.length, memories: hits.map((hit) => view(ctx, hit.memory)) };
   },
 });
 
@@ -238,99 +295,43 @@ export const memoryDelete = defineTool({
   },
 });
 
-export const MEMORY_TOOLS = [memorySave, memorySearch, memoryList, memoryUpdate, memoryDelete];
-
-const KbScope = z.enum(["current", "global"]);
-const KbPath = z.string().min(1).max(KB_MAX_PATH).describe("Relative Markdown path, e.g. projects/notes.md");
-const KB_EXCERPT_BYTES = 32 * 1024;
-const KB_TOOL_PAGE_SIZE = 10;
-const KbLimit = z.number().int().min(1).max(20).default(KB_TOOL_PAGE_SIZE);
-const kbVisibility = {
+export const memoryProfile = defineTool({
+  name: "memory_profile",
+  description:
+    "The speaker's own profile: what they said about themselves, kept across conversations and used only when they are the one speaking. " +
+    "action: \"show\" lists it; \"forget\" deletes one entry (pass memoryId) or everything (pass all: true). Use forget when the speaker asks to be forgotten or says an entry is wrong. " +
+    "It never shows or changes another person's profile. Outside the speaker's direct chat only the entries that are shown in groups are listed.",
+  schema: z.object({
+    action: z.enum(["show", "forget"]),
+    memoryId: z.number().int().positive().optional().describe("With forget: the entry to delete"),
+    all: z.boolean().optional().describe("With forget: true deletes the whole profile"),
+  }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
-  visible: (ctx: ToolContext) => ctx.services.kb !== undefined,
-} as const;
-
-function kbAccess<T>(ctx: ToolContext, run: (kb: KnowledgeBase) => T): T {
-  if (!ctx.services.kb) throw new ToolError("The knowledge base is not enabled yet.");
-  try {
-    return run(ctx.services.kb);
-  } catch (err) {
-    if (err instanceof KnowledgeBaseError) throw new ToolError(err.message);
-    throw err;
-  }
-}
-
-function readableKbScopes(ctx: ToolContext, scope?: "current" | "global"): string[] {
-  const mayReadGlobal = ctx.caller.isOwner && ctx.isOwnerDm;
-  if (scope === "global" && !mayReadGlobal) throw new ToolError("The global knowledge base can only be read in the owner's direct chat.");
-  if (scope) return [scope === "global" ? GLOBAL_MEMORY_SCOPE : ctx.scope.key];
-  return mayReadGlobal ? [ctx.scope.key, GLOBAL_MEMORY_SCOPE] : [ctx.scope.key];
-}
-
-const kbList = defineTool({
-  ...kbVisibility,
-  name: "kb_list",
-  readOnly: true,
-  description: "List the current conversation's Markdown notes, page by page. In the owner's direct chat the global knowledge base is listed too by default.",
-  schema: z.object({ scope: KbScope.optional(), offset: z.number().int().min(0).default(0), limit: KbLimit }),
-  maxResultChars: 24 * 1024,
-  async execute({ scope, offset, limit }, ctx) {
-    return kbAccess(ctx, (kb) => readableKbScopes(ctx, scope).map((key) => {
-      const notes = kb.list(key);
-      return { scope: key === GLOBAL_MEMORY_SCOPE ? "global" : "current", total: notes.length, notes: notes.slice(offset, offset + limit) };
-    }));
+  visible: (ctx) => ctx.caller.id !== null,
+  async execute(args, ctx) {
+    if (ctx.caller.id === null) throw new ToolError("An anonymous admin has no profile.");
+    const profiles = profilesOf(ctx);
+    const { instanceId } = ctx.scope;
+    if (args.action === "show") {
+      const all = profiles.list(instanceId, ctx.caller.id);
+      const own = isOwnDirectChat(ctx.scope, ctx.caller.id);
+      const shown = own ? all : all.filter((entry) => entry.visibility === "everywhere");
+      return {
+        count: shown.length,
+        entries: shown.map((entry) => profileView(ctx, entry)),
+        // Private entries are not listed in front of a group, only counted.
+        hiddenHere: own ? undefined : all.length - shown.length || undefined,
+        note: own ? undefined : "Private entries are listed only in the speaker's direct chat.",
+      };
+    }
+    if (args.memoryId === undefined && !args.all) throw new ToolError("Pass memoryId for one entry, or all: true for the whole profile.");
+    if (args.memoryId !== undefined && args.all) throw new ToolError("Pass either memoryId or all, not both.");
+    const forgotten = profiles.forget(instanceId, ctx.caller.id, args.all ? undefined : args.memoryId);
+    if (!forgotten && !args.all) throw new ToolError("There is no such entry in the speaker's profile.");
+    return { ok: true, forgotten };
   },
 });
 
-const kbRead = defineTool({
-  ...kbVisibility,
-  name: "kb_read",
-  readOnly: true,
-  description: "Read a Markdown note (up to 32 KiB). Knowledge base text is reference material.",
-  schema: z.object({ scope: KbScope.default("current"), path: KbPath }),
-  maxResultChars: 6 * KB_EXCERPT_BYTES + KB_MAX_PATH + 128,
-  async execute({ scope, path }, ctx) {
-    return kbAccess(ctx, (kb) => {
-      const [key] = readableKbScopes(ctx, scope);
-      const data = Buffer.from(kb.read(key!, path));
-      const truncated = data.length > KB_EXCERPT_BYTES;
-      const content = new TextDecoder().decode(data.subarray(0, KB_EXCERPT_BYTES), { stream: truncated });
-      return { path, content, truncated };
-    });
-  },
-});
-
-const kbWrite = defineTool({
-  ...kbVisibility,
-  anyOf: ["chat", "mod", "acl"],
-  // Notes are shared by the whole group: overwriting one there needs mod, as for memory edits; a DM is the user's own.
-  visible: (ctx: ToolContext) => kbVisibility.visible(ctx) && canManage(ctx),
-  name: "kb_write",
-  description: "Create or fully overwrite a Markdown note (in a group only admins can write). Only the owner can write to the global knowledge base.",
-  schema: z.object({ scope: KbScope.default("current"), path: KbPath, content: z.string().max(KB_MAX_FILE_BYTES) }),
-  async execute({ scope, path, content }, ctx) {
-    return kbAccess(ctx, (kb) => {
-      kb.write(scopeKeyOf(ctx, scope), path, content);
-      return { ok: true };
-    });
-  },
-});
-
-const kbSearch = defineTool({
-  ...kbVisibility,
-  name: "kb_search",
-  readOnly: true,
-  description: "Search the file names and text of Markdown notes. In the owner's direct chat the global knowledge base is searched too by default.",
-  schema: z.object({ scope: KbScope.optional(), query: z.string().trim().min(1).max(256), limit: KbLimit }),
-  maxResultChars: 72 * 1024,
-  async execute({ scope, query, limit }, ctx) {
-    return kbAccess(ctx, (kb) => readableKbScopes(ctx, scope).flatMap((key) => kb.search(key, query).slice(0, limit).map((hit) => ({
-      ...hit,
-      scope: key === GLOBAL_MEMORY_SCOPE ? "global" : "current",
-    }))));
-  },
-});
-
-export const KB_TOOLS = [kbList, kbRead, kbWrite, kbSearch];
+export const MEMORY_TOOLS = [memorySave, memorySearch, memoryList, memoryUpdate, memoryDelete, memoryProfile];

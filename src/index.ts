@@ -1,8 +1,9 @@
 import { BackgroundTaskManager } from "./agent/background";
 import { chatBudget } from "./agent/context";
+import { knownDisplayName } from "./agent/conversation";
 import { GoalEngine } from "./goals/engine";
 import { InboundPipeline } from "./agent/inbound";
-import { buildRuntimeSnapshot } from "./agent/runtime-snapshot";
+import { createSnapshotFor, registerCoreTools } from "./agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
 import { announceFirstBoot, healthcheckUrl, loadMasterKeys, openStorage, probeHealth, runResetAdmin } from "./bootstrap";
@@ -13,7 +14,6 @@ import { ChannelRegistry } from "./channels/registry";
 import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
 import { closeDatabase } from "./db/client";
-import { MULTIMODAL_SLOTS } from "./db/repo/providers";
 import { DigestService } from "./features/digest";
 import { ProfileInspector, slotSupportsVision } from "./features/profile-inspect";
 import { VerificationService } from "./features/verify";
@@ -25,14 +25,21 @@ import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
-import { log, redact, setLogLevel, setLogViewRedactor } from "./logger";
+import { containsRegisteredSecret, log, redact, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
 import { AutoExtractService } from "./memory/auto-extract";
 import { activeConversations, ContextCompactor } from "./memory/compaction";
 import { ConsolidationCoordinator } from "./memory/consolidator";
+import { EPISODE_SWEEP_MS, EpisodeWriter } from "./memory/episodes";
+import { KbImporter } from "./kb/import";
+import { KbIndex } from "./kb/index";
+import { documentSlot } from "./kb/pdf";
 import { KnowledgeBase } from "./memory/kb";
 import { ReflectionService } from "./memory/reflection";
-import { indexMemoryEmbeddings } from "./memory/search";
+import { CuratedNotes } from "./memory/notes";
+import { ProfileStore } from "./memory/profile";
+import { proposeOwnerRule, registerRuleProposalActions } from "./memory/proposals";
+import { MemoryIndexer, MemoryRecall } from "./memory/search";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import { createPluginManager, MarketplaceService, PluginEngine, PluginWebhookRegistry, registerHostVirtualModules } from "./plugins";
 import { PrivacyGuard } from "./privacy";
@@ -41,12 +48,10 @@ import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
 import { SandboxRunner } from "./sandbox/runner";
-import { GLOBAL_SCOPE_KEY, instanceIdOfScope, type Capability, type Scope } from "./scope";
-import { RuntimeSettings, SANDBOX_TIMEOUT_MAX_SEC } from "./settings";
+import { GLOBAL_SCOPE_KEY, instanceIdOfScope } from "./scope";
+import { RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
-import { createSkillTools, createToolExecutor, registerSkillActions } from "./tools";
-import { createSandboxTools } from "./tools/sandbox";
-import { createSecretManageTool } from "./tools/secrets";
+import { createToolExecutor, registerSkillActions } from "./tools";
 import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
@@ -160,45 +165,6 @@ async function main(): Promise<void> {
   // Sandbox presets and member access are checked on each tool call.
   const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values });
   let pluginsRef: { status(): Array<{ active: boolean }> } | undefined;
-  const snapshotFor = (actor: {
-    scope: Scope;
-    caller: { id: string | null; isOwner: boolean; caps: ReadonlySet<Capability> };
-    isOwnerDm: boolean;
-  }) => {
-    const s = settings.values;
-    const isOwner = actor.caller.isOwner;
-    const sandboxAvailable = sandbox.canUse(actor);
-    const activeGoals = goals.store.list({ scopeKey: actor.scope.key, status: "active" })
-      .map((g) => ({ id: g.id, title: g.title }));
-    const runningTasks = background.list(actor.scope.key)
-      .filter((t) => t.status === "queued" || t.status === "running")
-      .map((t) => ({ id: t.id, title: t.title }));
-    const kbPaths = [
-      ...(isOwner ? kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path) : []),
-      ...kb.list(actor.scope.key).map((e) => e.path),
-    ];
-    return buildRuntimeSnapshot({
-      callerIsOwner: isOwner,
-      sandbox: {
-        available: sandboxAvailable,
-        isOwner,
-        networkAllowed: isOwner || s.sandboxCodeAllowNetwork,
-        timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
-        mountEnabled: isOwner && s.sandboxMountEnabled,
-      },
-      chatMaxIterations: s.chatMaxIterations,
-      bgMaxIterations: s.bgMaxIterations,
-      canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),
-      multimodalSlots: MULTIMODAL_SLOTS.filter((slot) => multimodal.configured(slot)),
-      vaultConfigured: secrets.configured,
-      playbookCount: playbooks.list().length,
-      activePlugins: pluginsRef?.status().filter((p) => p.active).length,
-      webAdminEnabled: true,
-      activeGoals,
-      runningTasks,
-      kbPaths,
-    });
-  };
   const background = new BackgroundTaskManager({
     llm,
     port,
@@ -206,10 +172,9 @@ async function main(): Promise<void> {
     privacy,
     log: log.child({ mod: "background" }),
     maxIterations: () => settings.values.bgMaxIterations,
+    // Resolved lazily: `snapshotFor` is built once the goals and the knowledge-base index exist.
     snapshot: (ctx) => snapshotFor(ctx),
   });
-  executor.register(createSecretManageTool(secrets));
-  for (const tool of createSandboxTools(sandbox)) executor.register(tool);
   const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
     egress: (mode) => proxyRouter.fetchOptions("webAndPlugins", mode),
@@ -222,28 +187,93 @@ async function main(): Promise<void> {
   });
   const adopted = skills.syncFromDisk();
   if (adopted.imported.length) log.info("skill files adopted from the data directory (disabled)", { skills: adopted.imported });
-  executor.register(skills.tool());
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
   const embeddingShutdown = new AbortController();
   let embeddingTimer: ReturnType<typeof setInterval> | undefined;
-  let embeddingCursor = 0;
-  let indexing = false;
-  const indexEmbeddings = () => {
-    if (indexing) return;
-    tasks.spawn(async () => {
-      indexing = true;
-      try {
-        embeddingCursor = await indexMemoryEmbeddings(
-          repos, () => multimodal.memoryEmbedder(embeddingShutdown.signal), embeddingCursor, redactOutbound, embeddingShutdown.signal,
-        );
-      } finally {
-        indexing = false;
-      }
-    }, () => log.warn("memory embedding indexing failed"));
+  // Memories are embedded as they are written; a sweep picks up what a start, a newly assigned model or a failed request left behind.
+  const memoryIndexer = new MemoryIndexer({
+    repos,
+    embedder: () => multimodal.memoryEmbedder(embeddingShutdown.signal),
+    scrub: redactOutbound,
+    tasks,
+    signal: embeddingShutdown.signal,
+    log: log.child({ mod: "memory-index" }),
+  });
+  repos.memories.onChange = (memory) => memoryIndexer.enqueue(memory);
+  const memoryRecall = new MemoryRecall({
+    repos,
+    embedder: () => multimodal.memoryEmbedder(shutdown.signal),
+    scrub: (query) => privacy.forModel(query, false),
+  });
+  const episodeWriter = new EpisodeWriter({
+    repos,
+    llm,
+    summaryAvailable: () => llm.usable("fast"),
+    mode: () => settings.values.episodeMode,
+    scrub: (text) => privacy.forModel(text, false),
+    // Resolved lazily: the pipeline is built further down.
+    busy: (laneKey) => inbound.scheduler.depth(laneKey) > 0,
+    signal: shutdown.signal,
+    log: log.child({ mod: "episodes" }),
+  });
+  let episodeTimer: ReturnType<typeof setInterval> | undefined;
+  // Knowledge base: the files stay the source of truth, the index follows them (hook on write, sync at start).
+  const kbIndex = new KbIndex({
+    repos,
+    files: kb,
+    embedder: () => multimodal.memoryEmbedder(embeddingShutdown.signal) ?? null,
+    calibrator: memoryRecall.calibrator,
+    scrub: (text) => privacy.forModel(text, false),
+    maxChunks: () => settings.values.kbMaxChunks,
+    tasks,
+    signal: embeddingShutdown.signal,
+    log: log.child({ mod: "kb" }),
+  });
+  kb.onChange = (scopeKey, path, content) => {
+    try {
+      if (content === null) kbIndex.remove(scopeKey, path);
+      else kbIndex.indexContent(scopeKey, path, content);
+    } catch (err) {
+      // A full index leaves the file in place; the document row says why it is not searchable.
+      log.debug("knowledge base file was not indexed", { scopeKey, path, err });
+    }
   };
-  const consolidation = new ConsolidationCoordinator(repos, { llm, log, signal: shutdown.signal }, tasks);
+  const kbImport = new KbImporter({
+    repos,
+    files: kb,
+    index: kbIndex,
+    web,
+    llm,
+    documentSlot: () =>
+      documentSlot(
+        (["digest", "chat", "agent"] as const).flatMap((slot) => {
+          try {
+            const target = llm.resolveForRequest(slot);
+            return [{ slot, protocolOrProvider: target.provider.protocol, modelId: target.modelId }];
+          } catch {
+            return [];
+          }
+        }),
+      ),
+    carriesSecret: containsRegisteredSecret,
+    signal: shutdown.signal,
+  });
+  const profileStore = new ProfileStore(repos);
+  const notes = new CuratedNotes(kb);
+  const consolidation = new ConsolidationCoordinator(
+    repos,
+    {
+      llm,
+      log,
+      signal: shutdown.signal,
+      notes,
+      nameOf: (scopeKey, userId) => knownDisplayName(repos, scopeKey, userId),
+      scrub: (text) => privacy.forModel(text, false),
+    },
+    tasks,
+  );
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), port);
   const scheduler = new JobScheduler({
     repos,
@@ -272,6 +302,18 @@ async function main(): Promise<void> {
     maxIterations: () => settings.values.chatMaxIterations,
     snapshot: (ctx) => snapshotFor(ctx),
   });
+  const snapshotFor = createSnapshotFor({
+    settings,
+    sandbox,
+    multimodal,
+    vault: secrets,
+    playbooks,
+    goals,
+    background,
+    kb,
+    kbIndex,
+    activePlugins: () => pluginsRef?.status().filter((p) => p.active).length,
+  });
   const services: ToolServices = {
     runtimeInfo: { startedAt, channels: () => channels.health() },
     repos,
@@ -296,16 +338,29 @@ async function main(): Promise<void> {
     multimodal,
     runtimeSettings: settings,
     get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
+    memoryRecall,
+    profileStore,
+    kbIndex,
+    kbImport,
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
+  const ruleProposals = { repos, actions, port, log: log.child({ mod: "memory" }) };
+  registerRuleProposalActions(ruleProposals);
   // Self-learning: post-turn extraction (stage 1) and the daily reflection over traces (stage 2).
-  const slotAvailable = (slot: Parameters<LlmRegistry["describeSlot"]>[0]) => llm.describeSlot(slot) !== null;
+  // "Available" here means a request can be served, by the slot's own model or by its stand-in (`SLOT_FALLBACKS`).
+  const slotAvailable = (slot: Parameters<LlmRegistry["usable"]>[0]) => llm.usable(slot);
   const autoExtract = new AutoExtractService({
     repos,
     llm,
     slotAvailable,
     enabled: () => settings.values.autoExtractEnabled,
+    recall: (query) => memoryRecall.recall(query),
+    // A rule picked up from an owner's direct chat is only a proposal until the owner pins it.
+    onOwnerRule: (memory, turn) => {
+      if (!turn.callerId) return;
+      tasks.spawn(() => proposeOwnerRule(ruleProposals, turn.scopeKey, turn.callerId!, memory));
+    },
     recordTraces: () => settings.values.reflectionEnabled,
     tasks,
     log: log.child({ mod: "auto-extract" }),
@@ -335,8 +390,8 @@ async function main(): Promise<void> {
     },
   });
   executor.onFailure((failure) => reflection.recordToolError(failure));
-  // Owner-only self-authoring of skills; `learningMode` decides between applying at once and drafts.
-  for (const tool of createSkillTools({ skills, learningMode: () => settings.values.learningMode, actions })) executor.register(tool);
+  // The vault, sandbox and skill tools; MCP, plugins and channel drivers add theirs once they start.
+  registerCoreTools(executor, { vault: secrets, sandbox, skills, actions, settings });
   registerSkillActions(actions, skills, port, log.child({ mod: "skills" }));
   const playbookRunnerDeps: PlaybookRunnerDeps = {
     registry: playbooks,
@@ -420,6 +475,7 @@ async function main(): Promise<void> {
     autoExtract,
     reflection,
     goals,
+    notes,
     runtime: () => ({
       version: APP_VERSION,
       model: llm.describeSlot("chat"),
@@ -430,6 +486,7 @@ async function main(): Promise<void> {
     runtimeSnapshot: (actor) => snapshotFor(actor),
     chatMaxIterations: () => settings.values.chatMaxIterations,
     contextBudget: () => settings.values.contextBudget,
+    kbAutoRetrieve: () => settings.values.kbAutoRetrieve,
     compactor,
     chatTurnTimeoutSec: () => settings.values.chatTurnTimeoutSec,
   });
@@ -477,6 +534,11 @@ async function main(): Promise<void> {
     channelManager,
     skills,
     kb,
+    kbIndex,
+    kbImport,
+    embeddingModel: () => multimodal.memoryEmbedder()?.model ?? null,
+    kbMaxChunks: () => settings.values.kbMaxChunks,
+    recordEpisodes: () => episodeWriter.sweep({ force: true }),
     background,
     goals,
     playground,
@@ -522,6 +584,7 @@ async function main(): Promise<void> {
     scheduler.stop();
     runner.stop();
     clearInterval(embeddingTimer);
+    clearInterval(episodeTimer);
     embeddingShutdown.abort();
     fallback.stop();
     privacy.stop();
@@ -579,8 +642,31 @@ async function main(): Promise<void> {
   scheduler.start();
   goals.start();
   runner.start();
-  indexEmbeddings();
-  embeddingTimer = setInterval(indexEmbeddings, 30_000);
+  memoryIndexer.tick();
+  embeddingTimer = setInterval(() => {
+    memoryIndexer.tick();
+    kbIndex.tick();
+  }, 30_000);
+  // The knowledge-base index is rebuilt from the files by content hash: what changed while the service was down is picked up here.
+  tasks.spawn(async () => {
+    for (const scopeKey of new Set([GLOBAL_SCOPE_KEY, ...repos.kb.documentScopes(), ...repos.settings.listChats().map((chat) => chat.scopeKey)])) {
+      if (shutdown.signal.aborted) return;
+      try {
+        kbIndex.syncScope(scopeKey);
+      } catch (err) {
+        log.debug("knowledge base sync failed", { scopeKey, err });
+      }
+      await Bun.sleep(0); // one scope at a time, without holding the event loop
+    }
+    kbIndex.tick();
+  });
+  // Episodes: a lane that went quiet half an hour ago gets its record; the first pass waits for the start to settle.
+  episodeTimer = setInterval(() => {
+    tasks.spawn(async () => {
+      const report = await episodeWriter.sweep();
+      if (report.written > 0) log.debug("episodes written", { ...report });
+    });
+  }, EPISODE_SWEEP_MS);
   log.info("tgseek ready", {
     channels: channels.size,
     providers: repos.providers.count(),

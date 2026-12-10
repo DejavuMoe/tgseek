@@ -25,6 +25,8 @@ export const SLOT_DEFAULTS: Record<ModelSlotName, { temperature: number; maxToke
   guard: { temperature: 0.9, maxTokens: 4096, timeoutMs: 60_000 },
   digest: { temperature: 0.3, maxTokens: 16_384, timeoutMs: 120_000 },
   planner: { temperature: 0.4, maxTokens: 16_384, timeoutMs: 120_000 },
+  fast: { temperature: 0.2, maxTokens: 8192, timeoutMs: 45_000 },
+  agent: { temperature: 0.5, maxTokens: 16_384, timeoutMs: 120_000 },
   stt: { temperature: 0, maxTokens: 4096, timeoutMs: 30_000 },
   tts: { temperature: 0, maxTokens: 4096, timeoutMs: 60_000 },
   image: { temperature: 0, maxTokens: 4096, timeoutMs: 120_000 },
