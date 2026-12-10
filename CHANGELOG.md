@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.2] - 2026-12-10
+
 Learning & Evolution ([roadmap](docs/roadmap.md), milestone `v0.6.2`): the bot learns from how its answers land, uses what it learned in later turns, and shows every learned change with its evidence and an undo. The database moves to schema `v8` on first start (additive; see Upgrade notes).
 
 ### Added
@@ -51,7 +53,12 @@ Learning & Evolution ([roadmap](docs/roadmap.md), milestone `v0.6.2`): the bot l
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.1
++TGSEEK_VERSION=v0.6.2
+```
 
 ## [v0.6.1] - 2026-12-10
 
