@@ -121,7 +121,9 @@ describe("learning API: overview", () => {
     record({ kind: "preference", action: "append", status: "undone" });
     record({ status: "rejected" });
     record({ status: "pending" });
-    repos.usage.record({ slot: "fast", purpose: "learning", providerId: "p", modelId: "m", inputTokens: 300, outputTokens: 100, createdAt: now - HOUR });
+    // The budget counts from local midnight and the week ends before `now`: a millisecond earlier is inside both,
+    // also when the suite runs in the first hour of a local day.
+    repos.usage.record({ slot: "fast", purpose: "learning", providerId: "p", modelId: "m", inputTokens: 300, outputTokens: 100, createdAt: now - 1 });
 
     const response = await api.call("learning/overview");
     expect(response.status).toBe(200);

@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Command palette.** Press `Ctrl K` (`⌘K` on a Mac), or `/` outside a text field, or the search box at the top of the sidebar (the search icon in the top bar on a narrow screen), to reach every page, tab and console action (appearance, language, the live log, sign out) by typing. It matches labels in both console languages and the route (`agent/memory`), ignores case, spaces and punctuation, accepts letters typed in order, and lists the last five commands while the box is empty. When nothing matches it says so and offers common places. `Ctrl` + `` ` `` opens and closes the live log from anywhere.
+- **Undo instead of a confirmation** for deleting a memory or a rule (**Agent & RBAC → Memory**) and an entry of a person's profile: the entry disappears at once and the notice offers **Undo** for six seconds (with a countdown line that stops while the pointer or focus rests on it). The delete is sent when the window ends, when the console signs out, or when the page is closed. Retiring a lesson happens at once and **Undo** restores it. Deleting a whole profile, secrets, channels, providers and other changes that cannot be taken back still ask first.
+
+### Changed
+
+- **Pages open with their data.** The Dashboard, Channels and Models pages show the last answers at once when opened again, and resting the pointer on their navigation link fetches them ahead; the page refreshes behind them as before. A request the same page or a prefetch already started is shared instead of sent twice.
+- **Back and Forward return to where you were**: the browser's Back button restores the scroll position of the screen, also once a slow list has loaded. A link, a tab or a command still opens a screen at the top.
+- **Motion with a direction.** A page enters from the side of the navigation it sits on, and a side sheet slides back out to the edge it came from when closed. Every animation is dropped when the system asks for reduced motion.
+- **Fewer flashes.** Loading placeholders appear only when an answer takes longer than 300 ms.
+- **Keyboard.** Tab strips use a roving tab index: `Tab` reaches the selected tab, `←` / `→` / `Home` / `End` move between tabs.
+- **Touch and small targets.** Small icon buttons, switches, check boxes and pins take a larger hit area; on touch screens controls are 40 px high and small targets reach 44 px. Scrolling to the end of a sheet, menu or the log no longer scrolls the page behind it.
+- **Optimistic pins.** Pinning a memory changes at once and changes back if the service refuses.
+- **Empty search results** offer **Clear filters** (memories, marketplace, learning ledger); an empty memory list offers to add the first one.
+- **Type and colour.** Headings break into balanced lines and running text avoids a lone last word; accent tints are mixed in OKLCH so every accent colour fades evenly; menu items follow the corner radius of their menu.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.3] - 2026-12-10
 
 Streaming, Search & Onboarding ([roadmap](docs/roadmap.md), milestone `v0.6.3`): answers appear while they are written, the bot keeps listening to a member after answering them, it can search the web with cited sources, new installations are guided to the point where members can talk to the bot, and what the bot says on its own comes in the language of the chat. There is no database migration (the schema stays `v8`); of the configuration files only the image tag in `.env.example` changes.
