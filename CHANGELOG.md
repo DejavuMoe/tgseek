@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.0] - 2026-12-10
+
 Foundation milestone of the `v0.6` line ([roadmap](docs/roadmap.md)): the agent remembers what its tools returned, a turn carries a bounded amount of conversation, slow turns end properly, and the model reads English.
 
 ### Added
@@ -59,7 +61,12 @@ Foundation milestone of the `v0.6` line ([roadmap](docs/roadmap.md)): the agent 
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.5.9
++TGSEEK_VERSION=v0.6.0
+```
 
 ## [v0.5.9] - 2026-12-09
 

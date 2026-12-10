@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/spec.md)
 
-* **Specification version**: `v3.2.0` — describes tgseek `v0.5.x` (see [roadmap.md](roadmap.md))
+* **Specification version**: `v3.2.0` — describes tgseek `v0.6.x` (see [roadmap.md](roadmap.md))
 * **Runtime**: TypeScript on Bun `1.4.5`, shipped as a `bun build --target=bun` bundle (`dist/index.js`); `bun:sqlite` in WAL mode
 * **Container**: builder `jdxcode/mise:<version>-debian` on `$BUILDPLATFORM` → runtime `debian:13-slim`, user `tgseek` (`10001:10001`)
 * **Distribution**: `ghcr.io/dejavumoe/tgseek` (`linux/amd64`, `linux/arm64`) and a runtime bundle archive per GitHub Release

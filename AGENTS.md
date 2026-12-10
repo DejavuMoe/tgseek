@@ -161,7 +161,7 @@ pnpm run docs:check         # bun run scripts/check-docs.ts
 
 - [README.md](README.md) ([简体中文](README.zh-CN.md)) — Overview, features, quick start, configuration, and operations.
 - [docs/README.md](docs/README.md) ([简体中文](docs/zh-CN/README.md)) — Documentation hub and reading guide.
-- [docs/spec.md](docs/spec.md) ([简体中文](docs/zh-CN/spec.md)) — Canonical engineering specification (`v3.2.0`, tgseek `v0.5.x`).
+- [docs/spec.md](docs/spec.md) ([简体中文](docs/zh-CN/spec.md)) — Canonical engineering specification (`v3.2.0`, tgseek `v0.6.x`).
 - [docs/guide/README.md](docs/guide/README.md) ([简体中文](docs/zh-CN/guide/README.md)) — User guide for operators: getting started, one page per channel, browser automation through MCP, troubleshooting.
 - [docs/roadmap.md](docs/roadmap.md) ([简体中文](docs/zh-CN/roadmap.md)) — Implementation progress, verification metrics, and backlog tracker.
 - [docs/manual-test.md](docs/manual-test.md) ([简体中文](docs/zh-CN/manual-test.md)) — VPS acceptance test checklist.

@@ -2,7 +2,7 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.2.0`——对应 tgseek `v0.5.x`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.2.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档

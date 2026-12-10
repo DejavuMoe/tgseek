@@ -2,17 +2,17 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.5.9` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0 & `github-watch` v2.1.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `8114c73`).
+> **Current baseline**: `v0.6.0` released on `master`, schema `v6` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0 & `github-watch` v2.1.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `8114c73`).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (804 tests across 60 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (902 tests across 66 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.x` — Self-Learning Server-Side Agent (§1, planned; decisions recorded 2026-12-09, direction revised 2026-12-10).
+> **Next**: `v0.6.1` — Layered Memory & Knowledge (§1). `v0.6.0` Foundation shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
 ## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
 
-> **Status**: planned. Nothing in this section has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+> **Status**: in progress. `v0.6.0` (Foundation) shipped on 2026-12-10; `v0.6.1` is next and nothing after `v0.6.0` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
 > **Level of detail**: `v0.6.0`, `v0.6.1` and `v0.6.3` are specified item by item. The learning milestone (`v0.6.2`) and the items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
 
@@ -107,18 +107,20 @@ Every row was verified against the `v0.5.9` source.
 
 ### 1.5 Milestones at a glance
 
-| Milestone | Theme | Schema | Needs |
-| --- | --- | --- | --- |
-| `v0.6.0` | Foundation: session transcript, context budget and compaction, turn resilience, English prompts, hygiene | `v6` | — |
-| `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` |
-| `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` |
-| `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them |
-| `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` |
-| `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — |
+| Milestone | Theme | Schema | Needs | Status |
+| --- | --- | --- | --- | --- |
+| `v0.6.0` | Foundation: session transcript, context budget and compaction, turn resilience, English prompts, hygiene | `v6` | — | Shipped 2026-12-10 |
+| `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` | Next |
+| `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Planned |
+| `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Planned |
+| `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Planned |
+| `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
 
 The documentation track (DOC-0 – DOC-5) ships inside these milestones.
 
 ### Milestone `v0.6.0` — Foundation: Transcript & Context
+
+> **Shipped** in `v0.6.0` on 2026-12-10 ([#65](https://github.com/DejavuMoe/tgseek/pull/65)). What was left open is listed under the exit criteria and carried into `v0.6.1`.
 
 What the memory and learning milestones stand on, and nothing else (M15): the agent remembers what it did in earlier turns, long conversations are compacted instead of cut off, a slow turn is handed over instead of failing, and the prompts are in English. The session transcript (CV-2) is also the record that learning reads.
 
@@ -164,13 +166,26 @@ What the memory and learning milestones stand on, and nothing else (M15): the ag
   - FX-5: on Linux the owner sandbox refuses to run without the Landlock launcher. The unconfined shell remains only on non-Linux development hosts.
   - FX-6: MCP. A server's own `readOnly` annotation no longer enables a tool by itself: new tools wait for the operator unless the server is marked trusted. stdio and HTTP sessions reconnect, and the status reflects a dead process.
   - FX-7: remove the dead phase gate (`ACTIVE_PHASE`) and the unused `purgeExpired`; agent jobs honour `chatMaxIterations`; correction traces honour `reflectionEnabled`; the image fetcher's GIF error text matches what it accepts.
-- [ ] **Exit criteria**
+- [x] **Exit criteria** (met, except the scorecard)
   - `test/e2e-v060.test.ts` (real process, scripted model): a follow-up answered from the transcript, another member not receiving it, compaction, the overflow retry, a slow tool handed to a background task.
   - `pnpm run typecheck`, `pnpm test`, `pnpm run build`, `pnpm run smoke`, `pnpm run eval:prompts` scorecard attached to the release, DOC-0 and DOC-1 merged, the `v0.6.0` pages of DOC-2.
+  - **Not met**: no `pnpm run eval:prompts` scorecard was attached. The script and its 32 scenarios shipped and pass against scripted models; no run against real models was made before the tag, because no model credentials were configured. It is the first carried-over item of `v0.6.1`.
+  - An independent review of the new core before the merge found 14 issues; 12 were fixed with tests in `v0.6.0` (lane privacy for background-task status, anonymous admins and revoked authority; redaction before the cut; no tool started after its turn ended; compaction races and sizing; session paging). The other two are carried over below.
 
 ### Milestone `v0.6.1` — Layered Memory & Knowledge
 
 Memory gets explicit layers, becomes selective and self-correcting, recognizes people across chats and can look back at past sessions. Documents become a knowledge base that answers with sources.
+
+> **Next up.** Order of work: ME-0 first (the `fast` and `agent` slots, structured output and usage purposes are used by everything else), then ME-1 – ME-4 (layers, profile, write path, recall) on schema `v7`, then ME-5 – ME-10, then KB-1 – KB-7. The details of ME-0 and ME-10 are outlines and are confirmed with the maintainer before work starts.
+
+- [ ] **Carried over from `v0.6.0`**
+  - Run `pnpm run eval:prompts` on at least two model families and attach the scorecard to the `v0.6.0` release; fix what it shows before `v0.6.1` is tagged.
+  - Evaluation hooks, so the script stops copying wiring from `src/index.ts`: an injectable clock in `InboundPipeline`, `guardFired` on `AgentLoopResult`, a turn-done callback, and one factory for the tool registration and the runtime snapshot.
+  - Claimed-action guard: it only fires when no tool ran in the turn, so a reply that claims an action after an unrelated read-only call passes. Decide whether to compare the claim with the tools that ran.
+  - Compaction watermark: a message that arrives late with an older platform timestamp sorts before the watermark and is neither shown nor summarized. Order by arrival, or re-check the segment before the watermark moves.
+  - `test/e2e-v060.test.ts`: the overflow case does not prove the second request is smaller (the unit test does); the scripted model should refuse by size.
+  - Official plugins (`tgseek-plugins`): check that tool descriptions and results are English (PR-1 covered the core only), and fix the Feishu default mode and the button name in its `README.md`.
+  - Positioning text (§1.4, M2): README headline, `docs/spec.md` §1.1 and `AGENTS.md` §1 still describe the `v0.5.x` product; change them when memory layers land in this milestone.
 
 - [ ] **ME-0 · Gateway prerequisites** (E17; schema `v7`)
   - Text slots `fast` (auto-extract, captions, learning passes; falls back to `guard`, then `chat`) and `agent` (background tasks, goals, agent jobs; falls back to `planner`, then `chat`). One fallback table for all slots.
@@ -544,9 +559,9 @@ Not committed and not scheduled (M14). A first-party client (web, desktop or mob
 
 ---
 
-## 3. Shipped (v0.4.0 – v0.5.9)
+## 3. Shipped (v0.4.0 – v0.6.0)
 
-Completed work: the `v0.5.x` milestone record first, then one line per release.
+Completed work: the `v0.5.x` milestone record first, then one line per release. The `v0.6.x` milestones are recorded in §1 as they ship.
 
 ### 3.1 `v0.5.x` milestone record — Persistent, Autonomous & Pluggable Agent
 
@@ -647,6 +662,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.5.7`** | Fixed `.table td.cell-nowrap` text overlap regression and added CI-gated headless Chromium Playwright UI E2E (`pnpm run test:ui-e2e`, 27 screen + 21 table checks at 1440×900 & 820×900); standardized `LogTerminal` spacing and typed `key=value` syntax highlighting; widened Telegram `<pre>` table width threshold to 52; `github-watch` v2.1.0 skips feature-disabled repos without false coverage-gap warnings or blocking baselines and compacts the Star table. |
 | **`v0.5.8`** | Mobile-first Web Admin top bar + slide-over navigation drawer (`<= 860px`, zero nav scrollbar), phone (`<= 640px`) responsive stacking and extreme long-text overflow hardening across all 7 sections, plus `390×844` mobile emulation & clipped-control checks in `pnpm run test:ui-e2e`. |
 | **`v0.5.9`** | Console-wide Web Admin audit: unsaved-edit guards on drawers, editors, navigation and page unload; field-level validation errors; localized API error codes (`INVALID_INPUT` + `field`, `INTERNAL`); changed-fields-only saves; enum names, cron text with time zone and English plural forms; toast, focus, forced-colors and live-log polish; a masked provider base URL no longer overwrites the stored one. |
+| **`v0.6.0`** | Foundation of the `v0.6` line (schema `v6`): session transcript with per-lane privacy (`session_events`, `GET /api/sessions`, a read-only Sessions view); context budget presets capped at half of the model's window, model limits and token calibration; `ContextCompactor` in place of the rolling summary, with a memory flush and one retry on a provider's context-overflow refusal; reply time limit with a soft deadline that hands work to a background task, read-only tools in parallel; every model-facing text in English in three cache-ordered prompt layers; `pnpm run eval:prompts` and `pnpm run docs:check`; hygiene fixes FX-1 – FX-7; the user guide (`docs/guide/`). |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 

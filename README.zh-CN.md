@@ -140,7 +140,7 @@ docker compose logs tgseek
 | `ADMIN_WEB_BIND` | `0.0.0.0` | 后台在容器内监听的地址。 |
 | `ADMIN_WEB_PORT` | `8787` | 后台端口（同时承载通道 Webhook / WebSocket 入口）。 |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | 确认非回环监听位于宿主机回环端口映射或反向代理之后。设为 `false` 时，非回环监听会阻止启动。 |
-| `TGSEEK_VERSION` | `v0.5.9` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
+| `TGSEEK_VERSION` | `v0.6.0` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
 
 `DATA_DIR`（`/data`）由镜像设置，只有在 Docker 之外运行打包产物时才需要修改。其余一切——模型服务商、通道、频率限制、Web 代理与路由、直连访问、敏感值、日志级别、凭据——都保存在数据库中，在后台编辑。v0.4 之前的旧环境变量都会被忽略。
 
@@ -154,7 +154,7 @@ WebSocket 接入方式（Discord Gateway、Slack Socket Mode、飞书长连接�
 
 ## 升级
 
-**升级说明：** `v0.4.x` 与 `v0.5.x` 系列内原地升级只需更新 `.env` 中的 `TGSEEK_VERSION` 并执行 `docker compose pull && docker compose up -d`。v0.4 之前的旧版本不兼容（无迁移路径，请从属主为 `10001:10001` 的空 `./data` 目录开始）。
+**升级说明：** `v0.4.x`、`v0.5.x` 与 `v0.6.x` 系列内升级，以及从 `v0.5.x` 升到 `v0.6.x`，都只需更新 `.env` 中的 `TGSEEK_VERSION` 并执行 `docker compose pull && docker compose up -d`。v0.4 之前的旧版本不兼容（无迁移路径，请从属主为 `10001:10001` 的空 `./data` 目录开始）。
 
 v0.4.x / v0.5.x 版本之间：
 
