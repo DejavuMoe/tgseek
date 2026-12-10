@@ -59,13 +59,36 @@ export interface JsonSchemaTool {
 
 export type ToolChoice = "auto" | "none";
 
+/** Asks the provider to search the web itself (its server-side search tool) while it answers. */
+export interface NativeSearchRequest {
+  /** Searches the provider may run for this answer. */
+  maxUses: number;
+  /** Restrict the search to this domain. */
+  site?: string;
+}
+
+/** A source a provider's own web search gave for an answer. */
+export interface LlmCitation {
+  url: string;
+  title: string;
+  /** The passage the answer rests on, when the provider gives one. */
+  snippet?: string;
+  /** When the page was published or last changed, as the provider words it. */
+  publishedAt?: string;
+}
+
+/** Whether a protocol can run the provider's own web search (Chat Completions has no such tool). */
+export function protocolHasNativeSearch(protocol: string): boolean {
+  return protocol === "anthropic" || protocol === "openai-responses" || protocol === "gemini";
+}
+
 /**
  * What a model call is for, recorded with its usage so background work can be
  * told apart from conversation. A plugin's calls are `plugin:<id>`.
  */
 export const USAGE_PURPOSES = [
   "chat", "extract", "compaction", "digest", "learning", "goal", "background", "job", "kb-import",
-  "verify", "media", "embedding", "playground", "probe", "other",
+  "verify", "media", "embedding", "playground", "probe", "search", "other",
 ] as const;
 export type UsagePurpose = (typeof USAGE_PURPOSES)[number] | `plugin:${string}`;
 
@@ -83,7 +106,24 @@ export interface LlmGenerateParams {
   purpose?: UsagePurpose;
   /** Conversation this call belongs to, recorded with its usage. */
   scopeKey?: string;
+  /**
+   * Asks for the answer as it is generated. The result is the same as without
+   * it; JSON mode and a model that refuses streaming answer in one piece and
+   * never call it.
+   */
+  onDelta?: (delta: LlmDelta) => void;
+  /** Lets the provider search the web for this answer; the sources come back as `citations`. Never streamed. */
+  nativeSearch?: NativeSearchRequest;
 }
+
+/** A piece of an answer on its way. */
+export type LlmDelta =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
+  /** The model started to call this tool. */
+  | { type: "tool_call"; name: string }
+  /** Everything sent so far is void: the request starts over on another path or another model. */
+  | { type: "reset" };
 
 export interface LlmUsage {
   inputTokens: number;
@@ -106,6 +146,8 @@ export interface LlmGenerateResult {
   usage?: LlmUsage;
   latencyMs: number;
   finishReason?: string;
+  /** Sources of an answer made with `nativeSearch`, in the order the provider gave them, without duplicates. */
+  citations?: LlmCitation[];
 }
 
 /** Everything an adapter needs for one request, resolved from a slot (or an ad-hoc probe). */
@@ -125,10 +167,30 @@ export interface AdapterRequest {
   toolChoice?: ToolChoice;
   jsonMode?: boolean;
   signal: AbortSignal;
+  /** Streaming only: called for every chunk received, so the caller can tell silence from a slow answer. */
+  onActivity?: () => void;
+  nativeSearch?: NativeSearchRequest;
+}
+
+/** Keeps the first citation of every URL, at most `limit` of them. */
+export function uniqueCitations(citations: readonly LlmCitation[], limit = 20): LlmCitation[] {
+  const seen = new Map<string, LlmCitation>();
+  for (const citation of citations) {
+    if (!/^https?:\/\//i.test(citation.url)) continue;
+    const known = seen.get(citation.url);
+    if (!known) seen.set(citation.url, { ...citation });
+    else {
+      known.snippet ??= citation.snippet;
+      known.publishedAt ??= citation.publishedAt;
+    }
+  }
+  return [...seen.values()].slice(0, limit);
 }
 
 export interface ProtocolAdapter {
   generate(req: AdapterRequest): Promise<Omit<LlmGenerateResult, "latencyMs">>;
+  /** The same request answered as a stream; resolves to what `generate` would have returned. */
+  stream(req: AdapterRequest, onDelta: (delta: LlmDelta) => void): Promise<Omit<LlmGenerateResult, "latencyMs">>;
   /** URL of the provider's model listing endpoint. */
   modelsUrl(provider: Provider): string;
 }

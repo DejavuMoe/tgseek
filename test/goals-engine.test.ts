@@ -3,7 +3,8 @@ import { openDatabase } from "../src/db/client";
 import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos } from "../src/db/repo";
 import { MAX_GOAL_STATE_BYTES } from "../src/db/repo/goals";
-import { GoalEngine, MAX_ACTIVE_GOALS_PER_SCOPE } from "../src/goals/engine";
+import { GoalEngine, GoalError, MAX_ACTIVE_GOALS_PER_SCOPE } from "../src/goals/engine";
+import { errorText, setDefaultLocale } from "../src/i18n";
 import type { LlmGenerateParams } from "../src/llm/types";
 import { registerSecret } from "../src/logger";
 import { PlaybookRegistry } from "../src/playbooks";
@@ -18,6 +19,8 @@ import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeS
 const cleanup: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!();
+  // The default locale is module state shared by every test file.
+  setDefaultLocale("zh-CN");
 });
 
 const secret = "test-goal-secret-9c1d2e7f";
@@ -345,7 +348,7 @@ describe("RBAC isolation", () => {
     expect(created.isError).toBe(false);
     const id = created.data.created.id as string;
     expect(f.repos.goals.get(id)).toMatchObject({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, eventTrigger: { keywords: ["sync"] } });
-    expect((await f.run(alice, "goal_manage", { action: "create", title: "x", objective: "y", cadence_minutes: 2 })).content).toContain("心跳间隔");
+    expect((await f.run(alice, "goal_manage", { action: "create", title: "x", objective: "y", cadence_minutes: 2 })).content).toContain("heartbeat interval must be 0");
 
     expect((await f.run(stranger, "goal_manage", { action: "get", goal_id: id })).isError).toBe(true);
     expect((await f.run(stranger, "goal_manage", { action: "list" })).data.goals).toEqual([]);
@@ -366,7 +369,31 @@ describe("RBAC isolation", () => {
     for (let i = f.repos.goals.countActive(GROUP_SCOPE); i < MAX_ACTIVE_GOALS_PER_SCOPE; i++) {
       f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, title: `g${i}`, objective: "o" });
     }
-    expect((await f.run(alice, "schedule_followup", { delay_minutes: 5, title: "x" })).content).toContain("上限");
+    expect((await f.run(alice, "schedule_followup", { delay_minutes: 5, title: "x" })).content).toContain(`maximum of ${MAX_ACTIVE_GOALS_PER_SCOPE} active goals`);
+  });
+
+  test("goal errors read in English for the model and in each reader's locale elsewhere", () => {
+    const f = fixture();
+    let caught: unknown;
+    try {
+      f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, title: "x", objective: "y", cadenceMin: 2 });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(GoalError);
+    expect(caught).toMatchObject({ name: "GoalError", status: 400 });
+    expect((caught as Error).message).toBe("The heartbeat interval must be 0 (no fixed schedule) or 5 to 43200 minutes.");
+    expect(errorText(caught, "zh-CN")).toBe("心跳间隔必须为 0（不定时）或 5 至 43200 分钟。");
+    expect(() => f.engine.update("goal-missing", { title: "x" })).toThrow("Goal not found.");
+    // Plain strings still work (callers outside the core).
+    expect(errorText(new GoalError("as written", 409), "zh-CN")).toBe("as written");
+  });
+
+  test("run summaries are stored in the installation's default locale", async () => {
+    setDefaultLocale("en");
+    const f = fixture(() => ({ text: "[SKIP]" }));
+    const goal = f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Quiet", objective: "x", nextWakeAt: 1 });
+    expect(await f.engine.runGoal(goal.id, "manual")).toMatchObject({ status: "skipped", summary: "The model decided nothing needed sending this time ([SKIP])." });
   });
 
   test("a wakeup re-checks the creator's capabilities and pauses goals whose creator lost them", async () => {

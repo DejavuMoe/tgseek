@@ -6,13 +6,13 @@ English | [简体中文](zh-CN/roadmap.md)
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 490 tests across 96 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (266 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.3` — Streaming, Search & Onboarding (§1). `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge and `v0.6.2` Learning & Evolution shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
+> **Next**: `v0.6.3` — Streaming, Search & Onboarding (§1), built on its branch and waiting for release. `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge and `v0.6.2` Learning & Evolution shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
 ## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
 
-> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge) and `v0.6.2` (Learning & Evolution) shipped on 2026-12-10; `v0.6.3` is next and nothing after `v0.6.2` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge) and `v0.6.2` (Learning & Evolution) shipped on 2026-12-10; `v0.6.3` is built on its branch and not released yet; nothing after `v0.6.2` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
 > **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
 
@@ -112,7 +112,7 @@ Every row was verified against the `v0.5.9` source.
 | `v0.6.0` | Foundation: session transcript, context budget and compaction, turn resilience, English prompts, hygiene | `v6` | — | Shipped 2026-12-10 |
 | `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` | Shipped 2026-12-10 |
 | `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Shipped 2026-12-10 |
-| `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Next |
+| `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Built, not released |
 | `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Planned |
 | `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
 
@@ -336,7 +336,9 @@ The agent gets better with use, and the operator can see why. `v0.5.x` already h
 
 The release that changes the daily experience: answers stream, the agent follows a conversation, can search, writes its notices in the chat's language, and tells people why it stays silent. Nothing here depends on memory or learning, so it can be developed in parallel with `v0.6.1` and `v0.6.2`; it is released after them (M15).
 
-- [ ] **CV-1 · Streaming generation**
+> **Built** on the branch `feat/v0.6.3-streaming-search-onboarding` (2026-12-10), not released yet. CV-1, CV-4, SR-1, SR-2, OB-1 – OB-4 and PR-2 are implemented without a schema change (E15) and covered by tests, including the exit test `test/e2e-v063.test.ts`. Where the result differs from the plan, an *As built* line says how. The stop button and the group-privacy hint on Telegram need `channel-telegram` `2.2.0`, which waits in the plugin repository.
+
+- [x] **CV-1 · Streaming generation**
   - Add `ProtocolAdapter.stream()` for `openai`, `openai-responses`, `anthropic` and `gemini`. Server-sent events are parsed by hand in `src/llm/adapters/sse.ts`; no dependency.
   - `LlmClient.generate()` gains an optional `onDelta` callback (text, reasoning, tool-call start). JSON mode, probes and models that refuse streaming keep the blocking path; a refusal is remembered per model.
   - Fallback: before the first text delta the chain fails over as today. After it there is no silent switch; the preview is replaced by the retry result or an error.
@@ -347,40 +349,48 @@ The release that changes the daily experience: answers stream, the agent follows
   - Stopping a draft (Telegram `can_stop`) keeps the partial text as the reply.
   - Per-chat `streaming: auto | off`.
   - **Done when**: with a scripted SSE model the end-to-end test sees at least three draft frames in a private chat and two placeholder edits in a group; stopping keeps the partial reply; a model that rejects streaming answers through the blocking path.
-- [ ] **CV-4 · Engagement modes** (`wake_config_json.engagement`)
+  - *As built*: a driver tells the core that the reader stopped a draft by resolving `sendDraft` with `"stopped"` (compatible in both directions with older cores and plugins). The preview shows one status line at a time, for the first running tool with a label of its own, not one line per tool. A refusal to stream is remembered for seven days per model. A follow-up wake shows no "thinking" message before there is text.
+- [x] **CV-4 · Engagement modes** (`wake_config_json.engagement`)
   - `strict`: mention, reply, keyword, random (the `v0.5` behaviour).
   - `followup` (default, M9 and E11): after the bot answers a member, that member's next messages in the same conversation and thread wake it for `followupWindowSec` (default 180, range 30–900). The window closes when the member replies to or mentions someone else, when another member speaks in between, or after three follow-ups without an explicit address. New `WakeReason` `followup`. Media without text never follows up.
   - No model-judged mode (M9): whether a message wakes the agent is always decided by rules.
   - A random wake attaches no tools (today the prompt forbids them while they stay attached).
   - Configured with `mod_config_chat` and in the console's chat drawer.
   - **Done when**: table-driven tests cover every close condition; the end-to-end test shows a follow-up answered without a mention and a third party's message ignored.
-- [ ] **SR-1 · `web_search`**
+  - *As built*: a message from an anonymous admin closes the window like another member's. Turns nobody asked for (random, follow-up) fail silently: no queue-full reaction, no rate-limit or error notice, and an empty answer sends nothing.
+- [x] **SR-1 · `web_search`**
   - Runtime setting `search`: `mode` (`off`, `auto`, `native`, `backend`), `backend` (`searxng`, `brave`, `tavily`), `baseUrl`, a vault secret released to the consumer `tool:web_search`, `maxResults` (default 5, range 1–10), `access` (`all`, `owner`; default `all`).
   - Native: when the chat model has the `native_search` capability, the adapter passes the provider's own server-side search tool and normalizes its citations. Request shapes are checked against each provider's documentation when implemented; the flag is off unless detected or set by hand.
   - Backends: `src/web/search/{searxng,brave,tavily}.ts`, routed by `ProxyRouter` under `webAndPlugins` and failing closed with it. A SearXNG address on a private network needs an explicit switch, as MCP servers do.
   - Tool `web_search({ query, freshness?, site?, count? })`: capability `chat`, hidden while search is off or limited to owners; 10 calls per minute per chat. Results (`title`, `url`, `snippet`, `publishedAt`) are framed as untrusted data. The query passes the privacy scrubber before it leaves.
   - `FORMAT_RULES`: an answer that used search or a fetched page lists its sources as numbered links.
   - **Done when**: each backend has a scripted test; the tool is absent without configuration; a broken proxy fails closed; the end-to-end test shows a group question answered with numbered sources.
-- [ ] **SR-2 · `web_fetch_clean` v2**
+  - *As built*: native search is a side request that the `web_search` tool makes on the chat slot (usage purpose `search`, at most three provider searches), with the citations normalized into the same result list, instead of the provider's tool being passed inside the chat turn. One tool, one permission check, one rate limit and one untrusted-data frame then cover every provider. There is no `native_search` flag on models: `auto` uses it on the three official hosts (Anthropic, OpenAI Responses, Gemini) when no backend is configured, and `native` forces it on those protocols. On plain-text platforms a link is written as `title (address)`, so sources keep their addresses.
+- [x] **SR-2 · `web_fetch_clean` v2**
   - Capability `task` → `chat` (E14); the `webDirectAccess` and proxy rules are unchanged.
   - Paged output: `offset` and `maxChars` (default 6 000, at most 20 000), returning `nextOffset`.
   - Main-content extraction (article and main regions, text density) in `src/web/extract.ts`.
   - A ten-minute in-memory cache per URL.
+  - *As built*: the tool is hidden from a caller whom the direct-access rule would refuse anyway (owner-only direct access without a proxy); the access check runs before the cache.
   - PDF links are read once document input exists (KB-2). Rendering JavaScript stays out of scope until `v0.7`.
-- [ ] **OB-1 · A fourth setup step: "Who may talk to the bot"**
+- [x] **OB-1 · A fourth setup step: "Who may talk to the bot"**
   - The dashboard checklist (today: model, channel, owner) gains a per-chat choice of owner only, chat admins or everyone, written to `acl_rules`, and a last step that sends a test message to the owner's private chat.
-- [ ] **OB-2 · Guidance instead of silence**
+  - *As built*: the choice reads and writes only the `chat` capability of the `everyone` and `chat_admin` roles of a group (`src/auth/chat-access.ts`); other capabilities and rules for single users stay as they are. API: `GET /api/onboarding`, `PUT /api/onboarding/access`, `POST /api/onboarding/test-message`.
+- [x] **OB-2 · Guidance instead of silence**
   - A member without `chat` who mentions the bot in a group gets one localized notice per chat every six hours ("not enabled for members here yet"). The owners get a private message with buttons: allow everyone here, allow chat admins, ignore. The buttons go through `ActionTokenStore` and re-check ownership.
   - Private messages from strangers are still dropped before anything is stored (invariant 3a is untouched).
-- [ ] **OB-3 · A useful "bot was added" notice**
+  - *As built*: "ignore" reads "keep it closed" and is remembered, so the owners are not asked about that group again; the member notice still appears every six hours. Nothing the member wrote is passed on to the owner.
+- [x] **OB-3 · A useful "bot was added" notice**
   - The existing owner notice gets the same buttons. An owner who adds the bot themselves also gets them (today nothing is sent in that case).
-- [ ] **OB-4 · Health hints**
+- [x] **OB-4 · Health hints**
   - The dashboard and `sys_status` warn when no chat has an `everyone` or `chat_admin` rule, when `digest` is unset, when search is not configured, and when a channel driver reports a setup problem through `reportStatus` (for example Telegram group privacy still on).
-- [ ] **PR-2 · Localized notices** (`src/i18n/`)
+  - *As built*: a driver reports set-up problems as `reportStatus({ …, problems: [{ code, message }] })`; `channel-telegram` `2.2.0` reports `group_privacy`. The access hint appears only once the bot is in at least one group, the digest hint only once a chat model is set.
+- [x] **PR-2 · Localized notices** (`src/i18n/`)
   - `zh-CN` and `en` dictionaries for every string the core sends to a chat: pairing, errors, status lines, rate limits, goal headers, verification, and the messages of the error classes that both the console and tool results show (`GoalError`, `ScheduleError`, `TemplateError`, `KnowledgeBaseError`, `SandboxError`, `SkillError` and the like, left Chinese by PR-1). Key parity is tested the way `test/web-admin-i18n.test.ts` tests the console.
   - `defaultLocale` (E12) and a per-chat `locale`, set with `mod_config_chat` or in the console. Verification questions are generated in the chat's locale.
   - A lint test forbids CJK literals in `src/` outside `src/i18n/`.
-- [ ] **Exit criteria**
+  - *As built*: the reader decides the language: a chat's `locale` or `defaultLocale` for text sent to a chat, the console's own language (sent with every request) for API errors. Model-facing text stays English.
+- [x] **Exit criteria**
   - `test/e2e-v063.test.ts` (real process, scripted SSE model and search backend): streaming, a follow-up wake, cited search, the no-permission notice with owner buttons, one notice in each locale.
   - The access and search pages of the user guide (DOC-2).
 

@@ -1,0 +1,399 @@
+<script lang="ts">
+  import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
+  import Field from "../../components/Field.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Notice from "../../components/Notice.svelte";
+  import SecretBinder from "../../components/SecretBinder.svelte";
+  import Section from "../../components/Section.svelte";
+  import Select from "../../components/Select.svelte";
+  import Setting from "../../components/Setting.svelte";
+  import Switch from "../../components/Switch.svelte";
+  import { api, ApiError, errorText } from "../../lib/api";
+  import { ms } from "../../lib/format";
+  import { t } from "../../lib/i18n.svelte";
+  import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
+  import type { RuntimeSettingsValues, SearchBackend, SearchMode, SearchSettings, SearchStatus, SearchTestResult, Secret } from "../../lib/types";
+  import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
+  import { searchProblemLabel, searchProviderLabel } from "../labels";
+
+  /** The vault consumer a search API key is released to (`SEARCH_TOOL_NAME` in src/web/search/index.ts). */
+  const CONSUMER = "tool:web_search";
+  /** Same rules as `searchSettingsSchema` in src/settings.ts. */
+  const BASE_URL_RE = /^https?:\/\/[^\s]+$/i;
+  const BASE_URL_MAX = 2048;
+  const MAX_RESULTS = { min: 1, max: 10, default: 5 } as const;
+  const QUERY_MAX = 200;
+
+  /** The search settings as the form edits them: empty strings stand for null. */
+  interface Form {
+    mode: SearchMode; backend: SearchBackend | ""; baseUrl: string; allowPrivateNetwork: boolean;
+    secret: string; maxResults: number | null; access: SearchSettings["access"];
+  }
+
+  let saved = $state<SearchSettings | null>(null);
+  let form = $state<Form | null>(null);
+  let secretDraft = $state<SecretDraft | null>(null);
+  let secrets = $state<Secret[]>([]);
+  let secretsLoaded = $state(false);
+  let vaultReady = $state(true);
+  let loadError = $state("");
+  let loading = $state(false);
+  let busy = $state(false);
+  let error = $state("");
+
+  let status = $state<SearchStatus | null>(null);
+  let statusError = $state("");
+  /** The service has no search (503, or an older build without the routes). */
+  let unavailable = $state(false);
+  let checking = $state(false);
+  /** Only the newest status request may update the card (the first load and a save can overlap). */
+  let checkSeq = 0;
+
+  let query = $state("");
+  let testing = $state(false);
+  let result = $state<SearchTestResult | null>(null);
+  let testError = $state("");
+  /** The test was asked for while the form held unsaved edits: it says so instead of searching. */
+  let testBlocked = $state(false);
+
+  const DEFAULTS: SearchSettings = { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, maxResults: MAX_RESULTS.default, access: "all" };
+
+  function formOf(values: SearchSettings): Form {
+    return {
+      mode: values.mode, backend: values.backend ?? "", baseUrl: values.baseUrl ?? "", allowPrivateNetwork: values.allowPrivateNetwork,
+      secret: values.secret ?? "", maxResults: values.maxResults, access: values.access,
+    };
+  }
+
+  function apply(values: SearchSettings | undefined) {
+    saved = { ...DEFAULTS, ...values };
+    form = formOf(saved);
+    secretDraft = null;
+  }
+
+  const urlValid = (url: string) => url.length <= BASE_URL_MAX && BASE_URL_RE.test(url);
+
+  /**
+   * The whole object the service stores. An address that is not valid while its field is hidden (another backend
+   * is chosen) goes back as it was saved, so it cannot block a save the operator cannot see the reason for.
+   */
+  function settingsOf(f: Form): SearchSettings {
+    const url = f.baseUrl.trim();
+    return {
+      mode: f.mode, backend: f.backend || null,
+      baseUrl: url === "" ? null : urlValid(url) || !saved ? url : saved.baseUrl,
+      allowPrivateNetwork: f.allowPrivateNetwork,
+      secret: f.secret.trim() || null,
+      maxResults: f.maxResults ?? MAX_RESULTS.default,
+      access: f.access,
+    };
+  }
+
+  const next = $derived(form ? settingsOf(form) : null);
+  const dirty = $derived(!!saved && !!next && (JSON.stringify(next) !== JSON.stringify(saved) || secretDraft !== null));
+  /** Backend fields matter in these modes. */
+  const usesBackend = $derived(form?.mode === "auto" || form?.mode === "backend");
+
+  const backendError = $derived(form?.mode === "backend" && !form.backend ? t("srch.backendRequired") : "");
+  const urlError = $derived.by(() => {
+    if (!form || !usesBackend || form.backend !== "searxng") return "";
+    const url = form.baseUrl.trim();
+    return url === "" ? t("srch.baseUrlRequired") : urlValid(url) ? "" : t("srch.baseUrlInvalid");
+  });
+  const secretError = $derived.by(() => {
+    if (!form || !usesBackend || !form.backend) return "";
+    if (secretDraft) return draftValid(secretDraft) ? "" : t("secret.draftIncomplete", { field: t("srch.secret") });
+    const name = form.secret.trim();
+    if (!name) return form.backend === "searxng" ? "" : t("srch.secretRequired", { service: searchProviderLabel(form.backend) });
+    return secretsLoaded && vaultReady && !secrets.some((secret) => secret.name === name) ? t("srch.secretMissing", { name }) : "";
+  });
+  const maxError = $derived.by(() => {
+    const value = form?.maxResults;
+    return typeof value === "number" && Number.isInteger(value) && value >= MAX_RESULTS.min && value <= MAX_RESULTS.max ? "" : t("srch.maxResultsInvalid");
+  });
+  const blocked = $derived(Boolean(backendError || urlError || secretError || maxError));
+
+  $effect(() => {
+    markUnsaved("system-search", dirty);
+    return () => markUnsaved("system-search", false);
+  });
+  // The notice goes once the edits are saved or reverted.
+  $effect(() => { if (!dirty) testBlocked = false; });
+
+  const modeLabel = (mode: string) => t(mode === "auto" ? "srch.mode.auto" : mode === "native" ? "srch.mode.native" : mode === "backend" ? "srch.mode.backend" : "srch.mode.off");
+  const modeOptions = $derived<Array<{ value: SearchMode; label: string; hint: string }>>([
+    { value: "off", label: modeLabel("off"), hint: t("srch.mode.offHint") },
+    { value: "auto", label: modeLabel("auto"), hint: t("srch.mode.autoHint") },
+    { value: "native", label: modeLabel("native"), hint: t("srch.mode.nativeHint") },
+    { value: "backend", label: modeLabel("backend"), hint: t("srch.mode.backendHint") },
+  ]);
+  const backendOptions = $derived<Array<{ value: SearchBackend | ""; label: string; hint: string }>>([
+    { value: "", label: t("srch.backend.none"), hint: t("srch.backend.noneHint") },
+    { value: "searxng", label: searchProviderLabel("searxng"), hint: t("srch.backend.searxngHint") },
+    { value: "brave", label: searchProviderLabel("brave"), hint: t("srch.backend.braveHint") },
+    { value: "tavily", label: searchProviderLabel("tavily"), hint: t("srch.backend.tavilyHint") },
+  ]);
+  const accessOptions = $derived<Array<{ value: SearchSettings["access"]; label: string; hint: string }>>([
+    { value: "all", label: t("srch.access.all"), hint: t("srch.access.allHint") },
+    { value: "owner", label: t("srch.access.owner"), hint: t("srch.access.ownerHint") },
+  ]);
+
+  async function loadSecrets() {
+    try {
+      const data = await api<{ configured: boolean; secrets: Secret[] }>("secrets");
+      secrets = data.secrets;
+      vaultReady = data.configured;
+    } catch {
+      vaultReady = false;
+    } finally {
+      secretsLoaded = true;
+    }
+  }
+
+  async function load() {
+    loading = true;
+    loadError = "";
+    try {
+      apply((await api<{ settings: RuntimeSettingsValues }>("settings")).settings.search);
+    } catch (err) {
+      loadError = errorText(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function check() {
+    const seq = ++checkSeq;
+    checking = true;
+    try {
+      const next = (await api<{ status: SearchStatus }>("search/status")).status;
+      if (seq !== checkSeq) return;
+      status = next;
+      statusError = "";
+      unavailable = false;
+    } catch (err) {
+      if (seq !== checkSeq) return;
+      if (err instanceof ApiError && (err.status === 503 || err.status === 404)) unavailable = true;
+      else statusError = errorText(err);
+    } finally {
+      if (seq === checkSeq) checking = false;
+    }
+  }
+
+  void load();
+  void loadSecrets();
+  void check();
+
+  /** Releases the key to web search before the settings point at it, so the next search can read it. */
+  async function grant(name: string | null) {
+    if (secretDraft && draftValid(secretDraft)) {
+      const draft = secretDraft;
+      // A name that exists already is reused as it is ("secret.nameTaken"): its value and other consumers stay.
+      const existing = secrets.find((secret) => secret.name === draft.name);
+      if (existing) await releaseSecret(existing, CONSUMER);
+      else await createSecret(draft, CONSUMER);
+      // Written: if the save below fails, saving again picks this secret instead of creating it twice.
+      secretDraft = null;
+      if (form) form.secret = draft.name;
+      await loadSecrets();
+      return;
+    }
+    const secret = name ? secrets.find((item) => item.name === name) : undefined;
+    if (secret) await releaseSecret(secret, CONSUMER);
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (!form || !next || busy || !dirty || blocked) return;
+    busy = true;
+    error = "";
+    try {
+      // The key matters only where a backend is used; elsewhere it is stored but nothing is released.
+      if (usesBackend && form.backend) await grant(next.secret ?? secretDraft?.name ?? null);
+      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { search: settingsOf(form) });
+      apply(data.settings.search);
+      // A result found with the previous settings would describe a search that no longer runs that way.
+      result = null;
+      testError = "";
+      toast(t("srch.saved"));
+      void check();
+      void loadSecrets();
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Searches with the saved settings; with unsaved edits it would test something other than the form shows. */
+  async function runTest(event: SubmitEvent) {
+    event.preventDefault();
+    const text = query.trim();
+    if (testing || !text) return;
+    testError = "";
+    testBlocked = dirty;
+    if (dirty) return;
+    testing = true;
+    try {
+      result = await api<SearchTestResult>("search/test", "POST", { query: text.slice(0, QUERY_MAX) });
+    } catch (err) {
+      result = null;
+      if (err instanceof ApiError && (err.status === 503 || err.status === 404)) unavailable = true;
+      testError = errorText(err);
+    } finally {
+      testing = false;
+    }
+  }
+</script>
+
+<Section title={t("srch.status")} description={t("srch.statusDesc")}>
+  {#snippet actions()}
+    <button class="btn sm" type="button" disabled={checking} onclick={() => void check()}><span class:spin={checking}><Icon name="refresh" size={14} /></span>{t("common.refresh")}</button>
+  {/snippet}
+  {#if unavailable}
+    <Notice><span>{t("srch.unavailable")}</span></Notice>
+  {:else if statusError}
+    <Notice tone="danger">{t("common.loadFailedWith", { error: statusError })}</Notice>
+  {:else if status}
+    <div class="card search-status">
+      <dl class="kv">
+        <dt>{t("common.status")}</dt>
+        <dd>
+          {#if status.mode === "off"}<Badge dot>{t("srch.off")}</Badge>
+          {:else if status.provider}<Badge tone="ok" dot>{t("srch.ready")}</Badge>
+          {:else}<Badge tone="warn" dot>{t("srch.cannotRun")}</Badge>{/if}
+        </dd>
+        <dt>{t("srch.mode")}</dt>
+        <dd>{modeLabel(status.mode)}</dd>
+        {#if status.provider}<dt>{t("srch.provider")}</dt><dd>{searchProviderLabel(status.provider)}</dd>{/if}
+        {#if status.problem}<dt>{t("srch.why")}</dt><dd class="warn-fg">{searchProblemLabel(status.problem)}</dd>{/if}
+      </dl>
+    </div>
+  {:else}
+    <div class="card card-body"><div class="skeleton"><span></span></div></div>
+  {/if}
+</Section>
+
+<Section title={t("srch.title")} description={t("srch.desc")}>
+  {#if error}<Notice tone="danger">{error}</Notice>{/if}
+  {#if loadError && !form}
+    <div class="card">
+      <Empty icon="alert" title={t("common.loadFailed")} hint={loadError}>
+        {#snippet action()}<button class="btn" type="button" disabled={loading} onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.retry")}</button>{/snippet}
+      </Empty>
+    </div>
+  {:else if form}
+    <form class="card" onsubmit={save} novalidate>
+      <div class="card-body form">
+        <div class="form-grid">
+          <Field label={t("srch.mode")}>
+            <Select label={t("srch.mode")} options={modeOptions} bind:value={form.mode} disabled={busy} />
+          </Field>
+          <Field label={t("srch.access")}>
+            <Select label={t("srch.access")} options={accessOptions} bind:value={form.access} disabled={busy} />
+          </Field>
+          {#if form.mode !== "off"}
+            <Field label={t("srch.maxResults")} hint={t("srch.maxResultsHint")} error={maxError}>
+              <input class="input tnum" type="number" min={MAX_RESULTS.min} max={MAX_RESULTS.max} step="1" inputmode="numeric" readonly={busy}
+                bind:value={form.maxResults} aria-invalid={Boolean(maxError)} required />
+            </Field>
+          {/if}
+        </div>
+        {#if form.mode === "native" || form.mode === "auto"}<span class="field-hint">{t("srch.nativeNote")}</span>{/if}
+        {#if usesBackend}
+          <div class="form-section">
+            <div class="form-grid">
+              <Field label={t("srch.backend")} error={backendError}>
+                <Select label={t("srch.backend")} options={backendOptions} bind:value={form.backend} disabled={busy} />
+              </Field>
+              {#if form.backend === "searxng"}
+                <Field label={t("srch.baseUrl")} hint={t("srch.baseUrlHint")} error={urlError}>
+                  <input class="input mono" type="url" autocomplete="off" spellcheck="false" maxlength={BASE_URL_MAX} placeholder="https://search.example.org"
+                    readonly={busy} bind:value={form.baseUrl} aria-invalid={Boolean(urlError)} />
+                </Field>
+              {/if}
+            </div>
+            {#if form.backend}
+              <SecretBinder label={t("srch.secret")} hint={t("srch.secretHint")} bind:name={form.secret} bind:draft={secretDraft} {secrets}
+                consumer={CONSUMER} configured={vaultReady} suggestedKind="api_key" required={form.backend !== "searxng"} />
+              {#if secretError}<p class="form-error" role="alert">{secretError}</p>{/if}
+              <div><button class="btn ghost sm" type="button" onclick={() => void navigateSafely("system", "vault")}><Icon name="lock" size={13} />{t("srch.vaultLink")}</button></div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      {#if usesBackend && form.backend === "searxng"}
+        <div class="settings">
+          <Setting title={t("srch.private")} description={t("srch.privateDesc")}>
+            <Switch checked={form.allowPrivateNetwork} disabled={busy} label={t("srch.private")} onchange={(v) => { if (form) form.allowPrivateNetwork = v; }} />
+          </Setting>
+        </div>
+      {/if}
+      <div class="card-footer">
+        <span class="grow"></span>
+        <button class="btn" type="button" disabled={busy || !dirty} onclick={() => { if (saved) apply(saved); }}>{t("common.revert")}</button>
+        <button class="btn primary" type="submit" disabled={busy || !dirty || blocked}>{busy ? t("common.saving") : t("common.save")}</button>
+      </div>
+    </form>
+  {:else}
+    <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+  {/if}
+</Section>
+
+<Section title={t("srch.test")} description={t("srch.testDesc")}>
+  <form class="card card-body form" onsubmit={runTest}>
+    <Field label={t("srch.query")} group>
+      <div class="search-row">
+        <input class="input" type="search" bind:value={query} placeholder={t("srch.queryPlaceholder")} maxlength={QUERY_MAX} autocomplete="off" aria-label={t("srch.query")} />
+        <button class="btn primary" type="submit" disabled={testing || !query.trim() || unavailable}>
+          <span class:spin={testing}><Icon name={testing ? "loader" : "search"} size={14} /></span>{testing ? t("srch.running") : t("srch.run")}
+        </button>
+      </div>
+    </Field>
+  </form>
+  {#if testBlocked}<Notice tone="warn">{t("srch.testUnsaved")}</Notice>{/if}
+  {#if testError}<Notice tone="danger"><span>{testError}</span></Notice>{/if}
+  {#if result}
+    {#if result.ok}
+      <div class="card search-result" aria-live="polite">
+        <div class="card-band"><span>{t("srch.resultHead", { source: searchProviderLabel(result.source), n: result.results.length, latency: ms(Math.max(1, result.latencyMs)) })}</span></div>
+        {#if result.answer}
+          <div class="card-body stack">
+            <span class="form-section-title">{t("srch.answer")}</span>
+            <div class="list-text">{result.answer}</div>
+          </div>
+        {/if}
+        {#if result.results.length}
+          <div class="list">
+            {#each result.results as hit, index (index)}
+              <div class="list-item">
+                <div class="list-body">
+                  <span class="cell-title"><span class="break-anywhere">{hit.title}</span></span>
+                  <span class="mono fg-3 break-anywhere">{hit.url}</span>
+                  {#if hit.snippet}<div class="list-text clamp-3" title={hit.snippet}>{hit.snippet}</div>{/if}
+                  {#if hit.publishedAt}<div class="list-meta"><span>{t("srch.published", { when: hit.publishedAt })}</span></div>{/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <Empty icon="search" title={t("srch.noResults")} />
+        {/if}
+      </div>
+    {:else}
+      <Notice tone="danger">
+        <strong>{t("srch.testFailed", { latency: ms(Math.max(1, result.latencyMs)) })}</strong>
+        <span class="mono break-anywhere">{result.error}</span>
+        {#if result.status}<span>{t("srch.httpStatus", { status: result.status })}</span>{/if}
+      </Notice>
+    {/if}
+  {/if}
+</Section>
+
+<style>
+  .search-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .search-row > .input { flex: 1 1 240px; min-width: 0; }
+  .search-row > .btn { flex-shrink: 0; }
+  .search-result .card-body + .list { border-top: 1px solid var(--border); }
+</style>

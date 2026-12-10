@@ -25,6 +25,8 @@ import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
+import { AccessGuide } from "./agent/access-guide";
+import { chatLocale, setDefaultLocale } from "./i18n";
 import { containsRegisteredSecret, log, redact, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
 import { activeConversations, ContextCompactor } from "./memory/compaction";
@@ -55,6 +57,7 @@ import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
 import { WebFetcher } from "./web/fetch";
+import { SearchService } from "./web/search";
 import { checkWebProxy, createEgressTester, EGRESS_TEST_TIMEOUT_MS, PROXY_PROBE_URL } from "./web/proxy-check";
 import { ProxyRouter } from "./web/proxy-router";
 import { AdminConfigError, createPlaybookPreview, WebAdminServer, type WebAdminDeps } from "./web-admin";
@@ -84,6 +87,7 @@ async function main(): Promise<void> {
   const { db, repos, schema } = openStorage(config);
   const settings = new RuntimeSettings(repos.settings);
   setLogLevel(settings.logLevel);
+  setDefaultLocale(settings.values.defaultLocale);
   const keys = loadMasterKeys(config, repos, log.child({ mod: "keyfile" }));
   const firstBoot = announceFirstBoot(repos, config.adminWeb.port);
   log.info("database ready", {
@@ -137,8 +141,9 @@ async function main(): Promise<void> {
     repos,
     llm,
     log: log.child({ mod: "fallback" }),
-    notifyOwner: async (html) => {
-      await Promise.allSettled(owners.dmScopes().map((scope) => port.sendHtml(scope.key, html, { record: false })));
+    // Each owner reads the notice in the language of their own direct chat.
+    notifyOwners: async (compose) => {
+      await Promise.allSettled(owners.dmScopes().map((scope) => port.sendHtml(scope.key, compose(chatLocale(repos.settings, scope.key)), { record: false })));
     },
   });
   llm.onFallback = (e) => fallback.reportFallbackUsed(e);
@@ -319,6 +324,14 @@ async function main(): Promise<void> {
     kbIndex,
     activePlugins: () => pluginsRef?.status().filter((p) => p.active).length,
   });
+  // Web search: a configured backend, or the chat model's own search; follows the web proxy policy.
+  const search = new SearchService({
+    settings: () => settings.values.search,
+    vault: secrets,
+    llm,
+    route: () => proxyRouter.route("webAndPlugins"),
+    scrub: redactOutbound,
+  });
   const services: ToolServices = {
     runtimeInfo: { startedAt, channels: () => channels.health() },
     repos,
@@ -332,6 +345,7 @@ async function main(): Promise<void> {
     jobs: scheduler,
     digest,
     web,
+    search,
     privacy,
     tools: executor,
     secrets,
@@ -352,6 +366,9 @@ async function main(): Promise<void> {
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const ruleProposals = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
+  // A group that is not open to its members: one notice there, and the owners are asked who may talk (OB-2, OB-3).
+  const accessGuide = new AccessGuide({ repos, actions, port, ownerDms: (instanceId) => owners.dmScopes(instanceId), log: log.child({ mod: "access" }) });
+  accessGuide.register();
   // Self-learning (v0.6.2): the ledger, lessons, the fact write path, the skill lifecycle, the post-turn pipeline and
   // the reflection. "Available" means a request can be served, by the slot's own model or by its stand-in (`SLOT_FALLBACKS`).
   const learning = createLearning({
@@ -393,6 +410,7 @@ async function main(): Promise<void> {
     jobExists: (id) => repos.jobs.get(id) !== null,
     timeZone: config.timeZone,
     owners,
+    chats: repos.settings,
     log: log.child({ mod: "playbooks" }),
   };
   const jobRunner = new JobRunner({
@@ -447,6 +465,7 @@ async function main(): Promise<void> {
     timeZone: config.timeZone,
     repos,
     port,
+    accessGuide,
     llm,
     auth,
     admins,
@@ -482,6 +501,7 @@ async function main(): Promise<void> {
   const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection: learning.reflection, learning, compaction: nightlyCompaction });
   settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
+    setDefaultLocale(next.defaultLocale);
     for (const value of next.sensitiveValues) privacy.add(value);
     if (next.allowDangerousPlugins !== previous.allowDangerousPlugins) void mcp.refreshPolicies();
   });
@@ -539,6 +559,7 @@ async function main(): Promise<void> {
     learning,
     repos,
     owners,
+    search,
     pairing,
     runtimeSettings: settings,
     port,

@@ -16,6 +16,7 @@ import { runAgentLoop, type AgentLoopOptions, type AgentLoopResult, type ToolRun
 import { estimatePromptTokens } from "../llm/tokens";
 import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../llm/prompts";
 import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
+import { defaultLocale, t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY, parseScopeKey, type Capability, type Scope } from "../scope";
 import type { ChatRateLimiter } from "../util/ratelimit";
@@ -37,7 +38,7 @@ export const TURN_TIMEOUT_MS = 180_000;
 /** Earlier turns of a lane whose tool work is offered back to the model (the newest few with excerpts). */
 export const LANE_REPLAY_TURNS = 12;
 
-export type WakeReason = "dm" | "mention" | "reply" | "keyword" | "random";
+export type WakeReason = "dm" | "mention" | "reply" | "keyword" | "followup" | "random";
 
 const CAPABILITY_LABELS: Record<Capability, string> = {
   chat: "chat (conversation and memory)",
@@ -53,7 +54,8 @@ const WAKE_LABELS: Record<WakeReason, string> = {
   mention: "the speaker mentioned you in the group",
   reply: "the speaker replied to one of your messages",
   keyword: "the message matched a wake keyword",
-  random: "a random reply (nobody called you: drop in one short, natural remark and call no tools)",
+  followup: "the speaker went on right after your answer to them, without addressing you again (answer if it continues that exchange; if it is plainly meant for someone else, reply with nothing)",
+  random: "a random reply (nobody called you: drop in one short, natural remark; you have no tools in this turn)",
 };
 
 // ---------------------------------------------------------------------------
@@ -68,6 +70,8 @@ export interface WakeSignals {
   repliedToBot: boolean;
   /** Message text or caption, for keyword matching. */
   text: string;
+  /** The message continues the sender's conversation with the bot (`FollowupTracker`; engagement mode `followup`). */
+  followup?: boolean;
 }
 
 export function decideWake(
@@ -81,6 +85,7 @@ export function decideWake(
   if (s.repliedToBot) return "reply";
   const text = s.text.toLowerCase();
   if (cfg?.wakeKeywords.some((k) => k && text.includes(k.toLowerCase()))) return "keyword";
+  if (s.followup) return "followup";
   if (
     cfg &&
     cfg.randomReplyProb > 0 &&
@@ -600,6 +605,8 @@ export interface ConversationTurnInput {
   sessionKey: string;
   /** Conversation of the turn, recorded with its model usage. */
   scopeKey?: string;
+  /** Language of the status line a silent turn gets (default: the installation's). */
+  locale?: Locale;
   messages: LlmMessage[];
   tools?: ToolRunner;
   /** Aborts the turn (shutdown); combined with `timeoutMs`. */
@@ -609,6 +616,8 @@ export interface ConversationTurnInput {
   maxIterations?: number;
   /** Observes every tool call with its outcome (session transcript). */
   onToolRun?: AgentLoopOptions["onToolRun"];
+  /** Receives the answer while it is written (`ReplyStream.sink`); without it the model is asked for the whole answer at once. */
+  stream?: AgentLoopOptions["stream"];
   /**
    * Called once when 80 % of the time is used and tools have run: may hand the
    * rest of the work to a background task and returns the notice for the
@@ -663,6 +672,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     maxIterations: input.maxIterations,
     onToolRun: input.onToolRun,
+    stream: input.stream,
     softDeadline: { signal: soft, onReached: input.onSoftDeadline },
     softHandoffHint: hasBgTool ? LAST_ROUND_HANDOFF_HINT : undefined,
     log: deps.log,
@@ -672,10 +682,11 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     throw err;
   });
   let reply = result.text.trim();
+  const locale = input.locale ?? defaultLocale();
   if (!reply && result.truncatedByLength) {
-    reply = "⚠️ 模型输出达到最大 Token 上限（finish=length），思考或生成过程被截断，未能输出完整回复。请在管理后台 → 模型 中调大该槽位的最大输出 Token（推理模型建议 ≥ 16384）。";
+    reply = t(locale, "chat.turn.truncated");
   } else if (!reply && result.toolRuns.length > 0) {
-    reply = result.toolRuns.some((r) => r.isError) ? "⚠️ 部分操作未成功。" : "✅ 已处理。";
+    reply = t(locale, result.toolRuns.some((r) => r.isError) ? "chat.turn.partlyFailed" : "chat.turn.done");
   }
   return { reply, result, promptEstimate: estimatePromptTokens(messages, definitions) };
 }

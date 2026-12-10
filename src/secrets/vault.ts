@@ -47,8 +47,8 @@ export const secretWriteSchema = z.strictObject({
 
 type SecretWrite = z.input<typeof secretWriteSchema>;
 type SecretPolicy = z.output<typeof policySchema>;
-interface SecretTarget { url: string; header: string }
-interface ResolvedSecret { name: string; kind: string; value: string }
+export interface SecretTarget { url: string; header: string }
+export interface ResolvedSecret { name: string; kind: string; value: string }
 
 /** Channels, plugins, MCP servers and tools must be listed by name; `*` only covers templates. */
 export function isSecretConsumerAllowed(allowed: readonly string[], consumer: string): boolean {

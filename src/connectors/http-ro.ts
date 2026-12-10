@@ -1,5 +1,6 @@
 import { USER_AGENT } from "../config";
-import { BRIDGE_ERROR_HEADER } from "../web/socks";
+import { errorParam, LocalizedError, msg, type Msg, type Param } from "../i18n";
+import { BRIDGE_ERROR_HEADER, proxyReason } from "../web/socks";
 import { assertPublicUrl, isPublicIp, type LookupFn, systemLookup } from "../web/ssrf";
 
 /**
@@ -18,20 +19,26 @@ const SNIPPET_BYTES = 2048;
 const JSON_SCALAR = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
 
 /** A request that could change remote state was attempted. Never retried. */
-export class ReadOnlyViolationError extends Error {
+export class ReadOnlyViolationError extends LocalizedError {
   override name = "ReadOnlyViolationError";
+  constructor(message?: string | Msg, options?: ErrorOptions) {
+    super(message ?? "", options);
+  }
 }
 
 /** Transport, policy or decoding failure (no HTTP status to report). */
-export class ConnectorError extends Error {
+export class ConnectorError extends LocalizedError {
   override name = "ConnectorError";
+  constructor(message?: string | Msg, options?: ErrorOptions) {
+    super(message ?? "", options);
+  }
 }
 
 /** The server answered with a non-2xx status. */
 export class ConnectorHttpError extends ConnectorError {
   override name = "ConnectorHttpError";
   constructor(
-    message: string,
+    message: string | Msg,
     readonly status: number,
     readonly url: string,
     readonly bodySnippet: string,
@@ -48,7 +55,7 @@ export class ConnectorHttpError extends ConnectorError {
 export class GraphqlResponseError extends ConnectorError {
   override name = "GraphqlResponseError";
   constructor(
-    message: string,
+    message: string | Msg,
     readonly errors: Array<{ message: string; type?: string; path?: unknown }>,
     readonly data: unknown,
   ) {
@@ -77,7 +84,7 @@ function lexGraphql(src: string): GqlToken[] {
     }
     if (src.startsWith('"""', i)) {
       const end = findBlockStringEnd(src, i + 3);
-      if (end < 0) throw new ReadOnlyViolationError("GraphQL 文档包含未闭合的块字符串");
+      if (end < 0) throw new ReadOnlyViolationError(msg("connectors.graphql.unclosedBlockString"));
       i = end + 3;
       continue;
     }
@@ -98,7 +105,7 @@ function lexGraphql(src: string): GqlToken[] {
         }
         i++;
       }
-      if (!closed) throw new ReadOnlyViolationError("GraphQL 文档包含未闭合的字符串");
+      if (!closed) throw new ReadOnlyViolationError(msg("connectors.graphql.unclosedString"));
       continue;
     }
     if (/[A-Za-z_]/.test(c)) {
@@ -124,7 +131,7 @@ function lexGraphql(src: string): GqlToken[] {
       i++;
       continue;
     }
-    throw new ReadOnlyViolationError(`GraphQL 文档包含无法识别的字符：${JSON.stringify(c)}`);
+    throw new ReadOnlyViolationError(msg("connectors.graphql.badCharacter", { char: JSON.stringify(c) }));
   }
   return out;
 }
@@ -147,9 +154,9 @@ function findBlockStringEnd(src: string, from: number): number {
  * all refused, so a write can never be smuggled through the POST transport.
  */
 export function assertReadOnlyGraphql(query: string): void {
-  if (typeof query !== "string" || !query.trim()) throw new ReadOnlyViolationError("GraphQL 查询为空");
+  if (typeof query !== "string" || !query.trim()) throw new ReadOnlyViolationError(msg("connectors.graphql.empty"));
   const tokens = lexGraphql(query);
-  if (!tokens.length) throw new ReadOnlyViolationError("GraphQL 查询为空");
+  if (!tokens.length) throw new ReadOnlyViolationError(msg("connectors.graphql.empty"));
   let i = 0;
   let operations = 0;
   const isPunct = (t: GqlToken | undefined, v: string) => t?.kind === "punct" && t.value === v;
@@ -165,13 +172,13 @@ export function assertReadOnlyGraphql(query: string): void {
       else if (t.value === "}") brace--;
       else if (t.value === "(") paren++;
       else if (t.value === ")") paren--;
-      if (brace < 0 || paren < 0) throw new ReadOnlyViolationError("GraphQL 文档括号不匹配");
+      if (brace < 0 || paren < 0) throw new ReadOnlyViolationError(msg("connectors.graphql.unbalanced"));
       if (brace === 0) {
-        if (paren !== 0) throw new ReadOnlyViolationError("GraphQL 文档括号不匹配");
+        if (paren !== 0) throw new ReadOnlyViolationError(msg("connectors.graphql.unbalanced"));
         return k + 1;
       }
     }
-    throw new ReadOnlyViolationError("GraphQL 文档括号不匹配");
+    throw new ReadOnlyViolationError(msg("connectors.graphql.unbalanced"));
   };
 
   while (i < tokens.length) {
@@ -181,13 +188,13 @@ export function assertReadOnlyGraphql(query: string): void {
       i = skipSelectionSet(i);
       continue;
     }
-    if (t.kind !== "name") throw new ReadOnlyViolationError(`GraphQL 文档顶层出现意外的符号：${t.value}`);
+    if (t.kind !== "name") throw new ReadOnlyViolationError(msg("connectors.graphql.unexpectedToken", { token: t.value }));
     const keyword = t.value;
     if (keyword === "mutation" || keyword === "subscription") {
-      throw new ReadOnlyViolationError(`只读连接器禁止 GraphQL ${keyword} 操作`);
+      throw new ReadOnlyViolationError(msg("connectors.graphql.writeOperation", { keyword }));
     }
     if (keyword !== "query" && keyword !== "fragment") {
-      throw new ReadOnlyViolationError(`GraphQL 文档顶层只允许 query 与 fragment：${keyword}`);
+      throw new ReadOnlyViolationError(msg("connectors.graphql.topLevel", { keyword }));
     }
     if (keyword === "query") operations++;
     // Header: name, variable definitions (may contain object defaults), directives.
@@ -199,14 +206,14 @@ export function assertReadOnlyGraphql(query: string): void {
       if (h.value === "(") paren++;
       else if (h.value === ")") {
         paren--;
-        if (paren < 0) throw new ReadOnlyViolationError("GraphQL 文档括号不匹配");
+        if (paren < 0) throw new ReadOnlyViolationError(msg("connectors.graphql.unbalanced"));
       } else if (h.value === "{" && paren === 0) break;
-      else if (h.value === "}" && paren === 0) throw new ReadOnlyViolationError("GraphQL 文档括号不匹配");
+      else if (h.value === "}" && paren === 0) throw new ReadOnlyViolationError(msg("connectors.graphql.unbalanced"));
     }
-    if (k >= tokens.length) throw new ReadOnlyViolationError(`GraphQL ${keyword} 缺少选择集`);
+    if (k >= tokens.length) throw new ReadOnlyViolationError(msg("connectors.graphql.noSelection", { keyword }));
     i = skipSelectionSet(k);
   }
-  if (operations === 0) throw new ReadOnlyViolationError("GraphQL 文档没有任何 query 操作");
+  if (operations === 0) throw new ReadOnlyViolationError(msg("connectors.graphql.noQuery"));
 }
 
 // ---------------------------------------------------------------- Link header
@@ -397,9 +404,9 @@ export class ReadOnlyHttpClient {
   async requestJson<T = unknown>(input: RequestJsonInput): Promise<JsonResponse<T>> {
     const method: unknown = input.method ?? "GET";
     if (method !== "GET" && method !== "HEAD") {
-      throw new ReadOnlyViolationError(`只读连接器禁止 ${String(method)} 请求，仅允许 GET / HEAD`);
+      throw new ReadOnlyViolationError(msg("connectors.http.methodNotAllowed", { method: String(method) }));
     }
-    if ((input as { body?: unknown }).body !== undefined) throw new ReadOnlyViolationError("只读连接器的请求不能携带请求体");
+    if ((input as { body?: unknown }).body !== undefined) throw new ReadOnlyViolationError(msg("connectors.http.bodyNotAllowed"));
     return this.#send<T>({
       url: input.url,
       method,
@@ -426,12 +433,12 @@ export class ReadOnlyHttpClient {
     });
     if (!res.ok) throw httpError(res);
     const body = res.data;
-    if (!body || typeof body !== "object") throw new ConnectorError(`GraphQL 响应格式无效：${new URL(res.url).host}`);
+    if (!body || typeof body !== "object") throw new ConnectorError(msg("connectors.graphql.invalidResponse", { host: new URL(res.url).host }));
     if (Array.isArray(body.errors) && body.errors.length) {
       const errors = body.errors.map((e) => ({ ...e, message: String(e?.message ?? "unknown error") }));
-      throw new GraphqlResponseError(`GraphQL 错误：${errors.map((e) => e.message).join("; ")}`, errors, body.data ?? null);
+      throw new GraphqlResponseError(msg("connectors.graphql.errors", { errors: errors.map((e) => e.message).join("; ") }), errors, body.data ?? null);
     }
-    if (body.data === undefined || body.data === null) throw new ConnectorError("GraphQL 响应缺少 data");
+    if (body.data === undefined || body.data === null) throw new ConnectorError(msg("connectors.graphql.noData"));
     return body.data;
   }
 
@@ -457,12 +464,12 @@ export class ReadOnlyHttpClient {
       if (!res.ok) throw httpError(res);
       pages++;
       const pageItems = opts.extract ? opts.extract(res.data) : res.data;
-      if (!Array.isArray(pageItems)) throw new ConnectorError(`分页响应不是数组：${new URL(res.url).pathname}`);
+      if (!Array.isArray(pageItems)) throw new ConnectorError(msg("connectors.http.pageNotArray", { path: new URL(res.url).pathname }));
       items.push(...(pageItems as T[]));
       const link = parseNextLink(res.headers.get("link"));
       if (!link) return { items, pages, truncated: false };
       const nextUrl = new URL(link, res.url);
-      if (nextUrl.origin !== origin) throw new ConnectorError(`分页链接跨域，已拒绝：${nextUrl.origin}`);
+      if (nextUrl.origin !== origin) throw new ConnectorError(msg("connectors.http.crossOriginPage", { origin: nextUrl.origin }));
       next = nextUrl.toString();
     }
     return { items, pages, truncated: false };
@@ -500,19 +507,15 @@ export class ReadOnlyHttpClient {
 
   async #send<T>(req: RawRequest, raw = false): Promise<JsonResponse<T> & { bytes?: Uint8Array }> {
     const egress = this.#egress();
-    if (egress.unavailable) throw new ConnectorError("出站代理已配置但当前不可用，为了不暴露服务器 IP，已暂停访问外部接口。");
+    if (egress.unavailable) throw new ConnectorError(msg("connectors.http.proxyUnavailable"));
     if (!egress.proxy && egress.directAccess !== "all" && !(egress.directAccess === "owner" && req.byOwner)) {
-      throw new ConnectorError(
-        egress.directAccess === "none"
-          ? "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，已禁止直接访问外部接口。"
-          : "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，只有主人的任务可以直接访问外部接口。",
-      );
+      throw new ConnectorError(msg(egress.directAccess === "none" ? "connectors.http.directBlocked" : "connectors.http.directOwnerOnly"));
     }
     let url: URL;
     try {
       url = new URL(req.url);
     } catch {
-      throw new ConnectorError(`不是合法的链接：${req.url}`);
+      throw new ConnectorError(msg("net.request.invalidUrl", { url: req.url }));
     }
     const headers: Record<string, string> = Object.assign(Object.create(null), { "user-agent": USER_AGENT });
     for (const [k, v] of Object.entries(req.headers)) headers[k.toLowerCase()] = v;
@@ -522,11 +525,14 @@ export class ReadOnlyHttpClient {
       if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(credentialHeader) ||
           ["host", "connection", "content-length", "transfer-encoding", "proxy-authorization"].includes(credentialHeader) ||
           /[\r\n\0]/.test(credential.value + (credential.scheme ?? ""))) {
-        throw new ConnectorError("凭据无法作为请求头发送。");
+        throw new ConnectorError(msg("connectors.http.credentialHeader"));
       }
       headers[credentialHeader] = credential.scheme ? `${credential.scheme} ${credential.value}` : credential.value;
     }
     const redactCredential = (text: string) => credential?.value ? text.split(credential.value).join("[redacted]") : text;
+    const redactParam = (value: Param): Param => typeof value === "string" ? redactCredential(value)
+      : typeof value === "number" ? value
+      : msg(value.key, value.params && Object.fromEntries(Object.entries(value.params).map(([name, inner]) => [name, redactParam(inner)])));
     const redactBody = (body: string) => {
       if (!credential?.value) return this.#redact(body);
       // Scrub decoded JSON strings without breaking syntax for short or escaped credentials.
@@ -552,27 +558,28 @@ export class ReadOnlyHttpClient {
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
         });
       } catch (err) {
-        if (abort.aborted) throw new ConnectorError(`请求超时或被取消：${url.host}`);
-        const detail = redactCredential((egress.proxy ? egress.explain(url) : undefined) ?? (err as Error).message);
-        throw new ConnectorError(`${egress.proxy ? "经代理请求失败" : "请求失败"}：${detail}`);
+        if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));
+        const why = egress.proxy ? egress.explain(url) : undefined;
+        const detail = redactParam(why === undefined ? errorParam(err) : proxyReason(why));
+        throw new ConnectorError(msg(egress.proxy ? "net.request.viaProxyFailed" : "net.request.failed", { reason: detail }));
       }
       const bridgeError = egress.proxy ? res.headers.get(BRIDGE_ERROR_HEADER) : null;
       if (bridgeError !== null) {
         await res.body?.cancel();
-        throw new ConnectorError(`经代理请求失败：${redactCredential(decodeURIComponent(bridgeError))}`);
+        throw new ConnectorError(msg("net.request.viaProxyFailed", { reason: redactParam(proxyReason(decodeURIComponent(bridgeError))) }));
       }
       const location = res.headers.get("location");
       if (res.status >= 300 && res.status < 400 && location) {
         await res.body?.cancel();
-        if (hop >= CONNECTOR_MAX_REDIRECTS) throw new ConnectorError("重定向次数过多");
+        if (hop >= CONNECTOR_MAX_REDIRECTS) throw new ConnectorError(msg("net.request.tooManyRedirects"));
         // Never turn a GraphQL POST into something else, and never replay it via 301/302/303.
         if (method === "POST" && res.status !== 307 && res.status !== 308) {
-          throw new ConnectorError(`GraphQL 请求被重定向（HTTP ${res.status}），已拒绝跟随`);
+          throw new ConnectorError(msg("connectors.http.postRedirect", { status: res.status }));
         }
         const next = new URL(location, url);
         const destination = next.pathname + next.search;
         if (credential?.value && (destination.includes(credential.value) || destination.includes(encodeURIComponent(credential.value)))) {
-          throw new ConnectorError("重定向地址包含凭据，已拒绝跟随。");
+          throw new ConnectorError(msg("connectors.http.credentialRedirect"));
         }
         if (next.origin !== url.origin) {
           delete headers.authorization;
@@ -591,7 +598,7 @@ export class ReadOnlyHttpClient {
         return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "" };
       }
       const { bytes, truncated } = await readCapped(res, res.ok ? maxBytes : SNIPPET_BYTES);
-      if (truncated && res.ok) throw new ConnectorError(`响应超过 ${maxBytes} 字节上限：${url.host}${url.pathname}`);
+      if (truncated && res.ok) throw new ConnectorError(msg("connectors.http.tooLarge", { max: maxBytes, target: `${url.host}${url.pathname}` }));
       if (raw) return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "", bytes };
       const text = new TextDecoder("utf-8").decode(bytes);
       let rawText = "";
@@ -600,7 +607,7 @@ export class ReadOnlyHttpClient {
         rawText = redactBody(text);
         if (rawText.trim()) data = JSON.parse(rawText) as T;
       } catch {
-        if (res.ok) throw new ConnectorError(`响应不是合法的 JSON：${url.host}${url.pathname}`);
+        if (res.ok) throw new ConnectorError(msg("connectors.http.invalidJson", { target: `${url.host}${url.pathname}` }));
         rawText = this.#redact(redactCredential(text));
       }
       return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data, rawText };
@@ -612,11 +619,12 @@ export class ReadOnlyHttpClient {
 export function httpError(res: JsonResponse<unknown>): ConnectorHttpError {
   const snippet = res.rawText.slice(0, 500);
   const u = new URL(res.url);
-  let detail = "";
+  const target = `${u.host}${u.pathname}`;
   const message = (res.data as { message?: unknown } | null)?.message;
-  if (typeof message === "string") detail = `：${message.slice(0, 200)}`;
   return new ConnectorHttpError(
-    `HTTP ${res.status}：${u.host}${u.pathname}${detail}`,
+    typeof message === "string"
+      ? msg("connectors.http.statusDetail", { status: res.status, target, detail: message.slice(0, 200) })
+      : msg("connectors.http.status", { status: res.status, target }),
     res.status,
     res.url,
     snippet,

@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AdminAuthRepo, AdminSessionScope, AdminSessionsRepo } from "../db/repo/admin-auth";
 import type { SettingsRepo } from "../db/repo/settings";
-import { registerSecret } from "../logger";
+import { defaultLocale, isLocale, msg, parseLocale, render, t, type Locale, type Msg } from "../i18n";
+import { log, registerSecret } from "../logger";
 import { openValue, sealValue, type MasterKeys } from "../secrets/keyfile";
 import { KeyedSerialQueue } from "../util/tasks";
 import { generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, otpauthUri, verifyTotp } from "./totp";
@@ -38,6 +39,14 @@ export interface AdminSession {
   scope: AdminSessionScope;
   csrf: string;
   exp: number;
+}
+
+/** The header in which the console sends its language (`zh-CN` or `en`) with every request. */
+export const LOCALE_HEADER = "x-tgseek-locale";
+
+/** The language of whoever reads the answer to a console request: the console's own, else the installation's default. */
+export function requestLocale(req: Request): Locale {
+  return parseLocale(req.headers.get(LOCALE_HEADER)) ?? defaultLocale();
 }
 
 /** Hash of a setup token as stored in `admin_auth.bootstrap_token_hash`. */
@@ -128,6 +137,11 @@ export interface AdminAuthDeps {
   /** `kv_settings`: persists the last accepted TOTP step. */
   settings: TotpStepStore;
   keys: Pick<MasterKeys, "session" | "totp">;
+  /**
+   * Stores the language the operator used during the first-run setup as the
+   * installation's default locale (E12). Without it the setup stores none.
+   */
+  setupLocale?: (locale: Locale) => void;
 }
 
 function fail(status: number, error: string, code: string, extra: Record<string, unknown> = {}, headers?: Record<string, string>): Response {
@@ -145,9 +159,9 @@ function field(body: Record<string, unknown> | null, name: string): string | und
   return typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= MAX_CREDENTIAL_BYTES ? value : undefined;
 }
 
-function passwordProblem(password: string | undefined): string | null {
-  if (password === undefined) return "请输入密码。";
-  if ([...password].length < MIN_PASSWORD_LENGTH) return `密码至少需要 ${MIN_PASSWORD_LENGTH} 个字符。`;
+function passwordProblem(password: string | undefined): Msg | null {
+  if (password === undefined) return msg("api.auth.passwordRequired");
+  if ([...password].length < MIN_PASSWORD_LENGTH) return msg("api.auth.passwordTooShort", { n: MIN_PASSWORD_LENGTH });
   return null;
 }
 
@@ -194,7 +208,8 @@ export class AdminAuth {
   // ---- sign-in ---------------------------------------------------------------
 
   async login(req: Request, ip: string): Promise<Response> {
-    const throttled = (retryAfterSec: number) => fail(429, "登录尝试过多，请稍后再试。", "TOO_MANY_ATTEMPTS", { retryAfterSec }, {
+    const locale = requestLocale(req);
+    const throttled = (retryAfterSec: number) => fail(429, t(locale, "api.auth.tooManyLogins"), "TOO_MANY_ATTEMPTS", { retryAfterSec }, {
       "Retry-After": String(retryAfterSec),
     });
     let response: Response | undefined;
@@ -204,7 +219,7 @@ export class AdminAuth {
         response = throttled(retry);
         return;
       }
-      const result = await this.authenticate(await readJson(req));
+      const result = await this.authenticate(await readJson(req), locale);
       if ("scope" in result) {
         this.attempts.clear(ip);
         response = this.startSession(req, result.scope);
@@ -224,15 +239,16 @@ export class AdminAuth {
 
   private async authenticate(
     body: Record<string, unknown> | null,
+    locale: Locale,
   ): Promise<{ scope: AdminSessionScope } | { response: Response; countsAsFailure: boolean }> {
     const account = this.deps.adminAuth.get();
-    if (!account) return { response: fail(503, "管理后台尚未初始化。", "NOT_INITIALISED"), countsAsFailure: false };
+    if (!account) return { response: fail(503, t(locale, "api.auth.notInitialised"), "NOT_INITIALISED"), countsAsFailure: false };
 
     if (account.mustSetup) {
       const token = field(body, "token");
       if (!token) {
         return {
-          response: fail(400, "请输入首次启动时打印的 ADMIN_AUTH_TOKEN。", "SETUP_TOKEN_REQUIRED", { setupRequired: true }),
+          response: fail(400, t(locale, "api.auth.tokenRequired"), "SETUP_TOKEN_REQUIRED", { setupRequired: true }),
           countsAsFailure: false,
         };
       }
@@ -240,15 +256,15 @@ export class AdminAuth {
       const ok = expected !== null && timingSafeEqual(digest(hashBootstrapToken(token)), digest(expected));
       return ok
         ? { scope: "setup_only" }
-        : { response: fail(401, "ADMIN_AUTH_TOKEN 不正确。", "INVALID_CREDENTIALS", { setupRequired: true }), countsAsFailure: true };
+        : { response: fail(401, t(locale, "api.auth.tokenInvalid"), "INVALID_CREDENTIALS", { setupRequired: true }), countsAsFailure: true };
     }
 
     const username = field(body, "username");
     const password = field(body, "password");
     if (!username || !password) {
-      return { response: fail(400, "请输入用户名和密码。", "CREDENTIALS_REQUIRED"), countsAsFailure: false };
+      return { response: fail(400, t(locale, "api.auth.credentialsRequired"), "CREDENTIALS_REQUIRED"), countsAsFailure: false };
     }
-    const invalid = { response: fail(401, "用户名或密码不正确。", "INVALID_CREDENTIALS"), countsAsFailure: true };
+    const invalid = { response: fail(401, t(locale, "api.auth.credentialsInvalid"), "INVALID_CREDENTIALS"), countsAsFailure: true };
     // Always run the password hash so a wrong username costs the same time.
     const usernameOk = timingSafeEqual(digest(username), digest(account.username));
     const passwordOk = account.passwordHash ? await verifyPassword(password, account.passwordHash) : false;
@@ -257,10 +273,10 @@ export class AdminAuth {
     if (account.totpEnabled) {
       const code = field(body, "totp") ?? field(body, "recoveryCode") ?? field(body, "code");
       if (!code) {
-        return { response: fail(401, "请输入验证器中的 6 位验证码，或一个恢复码。", "TOTP_REQUIRED"), countsAsFailure: false };
+        return { response: fail(401, t(locale, "api.auth.totpRequired"), "TOTP_REQUIRED"), countsAsFailure: false };
       }
       if (!this.checkSecondFactor(code)) {
-        return { response: fail(401, "验证码或恢复码不正确。", "INVALID_TOTP"), countsAsFailure: true };
+        return { response: fail(401, t(locale, "api.auth.totpInvalid"), "INVALID_TOTP"), countsAsFailure: true };
       }
     }
     return { scope: "admin" };
@@ -345,7 +361,7 @@ export class AdminAuth {
     const body = await readJson(req);
     const account = this.deps.adminAuth.get();
     if (session.scope === "admin" && account?.totpEnabled) {
-      return fail(409, "验证器已启用；如需更换请先停用。", "TOTP_ALREADY_ENABLED");
+      return fail(409, t(requestLocale(req), "api.auth.totpReplace"), "TOTP_ALREADY_ENABLED");
     }
     const requested = field(body, "username");
     const username = requested && USERNAME_RE.test(requested) ? requested : account?.username ?? DEFAULT_ADMIN_USERNAME;
@@ -358,13 +374,13 @@ export class AdminAuth {
 
   /** Confirms the pending secret of this session with a code from the authenticator. */
   /** Checks the first code of a pending secret; the caller records its step once the secret is stored. */
-  private confirmPendingTotp(session: AdminSession, code: string | undefined): { secret: string; step: number } | Response {
+  private confirmPendingTotp(session: AdminSession, code: string | undefined, locale: Locale): { secret: string; step: number } | Response {
     const pending = this.pendingTotp.get(session.nonce);
     if (!pending || pending.exp <= Date.now()) {
-      return fail(400, "验证器设置已过期，请重新生成二维码。", "TOTP_NOT_INITIALISED");
+      return fail(400, t(locale, "api.auth.totpExpired"), "TOTP_NOT_INITIALISED");
     }
     const step = code ? verifyTotp(pending.secret, code) : null;
-    if (step === null) return fail(400, "验证码不正确，请检查验证器中的 6 位数字。", "INVALID_TOTP");
+    if (step === null) return fail(400, t(locale, "api.auth.totpCodeInvalid"), "INVALID_TOTP");
     return { secret: pending.secret, step };
   }
 
@@ -380,32 +396,35 @@ export class AdminAuth {
   /**
    * Finishes the first-run setup: stores the username and Argon2id password
    * hash (and the confirmed authenticator, if one was set up), burns the setup
-   * token and replaces the `setup_only` session with an `admin` session.
+   * token and replaces the `setup_only` session with an `admin` session. An
+   * optional `locale` (`zh-CN` or `en`, the console's language) becomes the
+   * installation's default locale.
    */
   async completeSetup(req: Request, session: AdminSession): Promise<Response> {
+    const locale = requestLocale(req);
     if (session.scope !== "setup_only" || !this.setupRequired) {
-      return fail(409, "管理员账户已完成设置。", "SETUP_ALREADY_COMPLETED");
+      return fail(409, t(locale, "api.auth.setupDone"), "SETUP_ALREADY_COMPLETED");
     }
     const body = await readJson(req);
     const username = field(body, "username") ?? DEFAULT_ADMIN_USERNAME;
     if (!USERNAME_RE.test(username)) {
-      return fail(400, "用户名只能包含字母、数字和 . _ @ -，最长 64 个字符。", "INVALID_USERNAME");
+      return fail(400, t(locale, "api.auth.usernameInvalid"), "INVALID_USERNAME");
     }
     const password = field(body, "password");
     const problem = passwordProblem(password);
-    if (problem) return fail(400, problem, "WEAK_PASSWORD");
+    if (problem) return fail(400, render(locale, problem), "WEAK_PASSWORD");
 
     const totpCode = field(body, "totpCode");
     let enrolment: (ReturnType<AdminAuth["enrolTotp"]> & { step: number }) | undefined;
     if (totpCode !== undefined) {
-      const confirmed = this.confirmPendingTotp(session, totpCode);
+      const confirmed = this.confirmPendingTotp(session, totpCode, locale);
       if (confirmed instanceof Response) return confirmed;
       enrolment = { ...this.enrolTotp(confirmed), step: confirmed.step };
     }
     const passwordHash = await hashPassword(password!);
     registerSecret(passwordHash);
     // The setup may have been finished by another tab while the hash was computed.
-    if (!this.setupRequired) return fail(409, "管理员账户已完成设置。", "SETUP_ALREADY_COMPLETED");
+    if (!this.setupRequired) return fail(409, t(locale, "api.auth.setupDone"), "SETUP_ALREADY_COMPLETED");
     this.deps.adminAuth.update({
       username,
       passwordHash,
@@ -419,6 +438,15 @@ export class AdminAuth {
     if (enrolment) this.lastTotpStep = enrolment.step;
     else this.deps.settings.delete(TOTP_LAST_STEP_KEY);
     this.pendingTotp.delete(session.nonce);
+    // A new installation speaks the language its operator set it up in (E12). The account is stored either way.
+    const chosen = body?.locale;
+    if (isLocale(chosen) && this.deps.setupLocale) {
+      try {
+        this.deps.setupLocale(chosen);
+      } catch (err) {
+        log.warn("could not store the setup language", { errorType: err instanceof Error ? err.name : "unknown" });
+      }
+    }
     // Every setup session (this one included) ends here; the caller gets a fresh admin session.
     this.deps.adminSessions.revokeAll();
     return this.startSession(req, "admin", {
@@ -430,18 +458,19 @@ export class AdminAuth {
   }
 
   async changePassword(req: Request, session: AdminSession, ip: string): Promise<Response> {
+    const locale = requestLocale(req);
     const retry = this.attempts.retryAfter(ip, Date.now());
-    if (retry) return fail(429, "尝试次数过多，请稍后再试。", "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
+    if (retry) return fail(429, t(locale, "api.auth.tooManyAttempts"), "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
     const body = await readJson(req);
     const account = this.deps.adminAuth.get();
     const current = field(body, "currentPassword");
     if (!account?.passwordHash || !current || !(await verifyPassword(current, account.passwordHash))) {
       this.attempts.fail(ip, Date.now());
-      return fail(401, "当前密码不正确。", "INVALID_CREDENTIALS");
+      return fail(401, t(locale, "api.auth.currentPasswordInvalid"), "INVALID_CREDENTIALS");
     }
     const next = field(body, "newPassword");
     const problem = passwordProblem(next);
-    if (problem) return fail(400, problem, "WEAK_PASSWORD");
+    if (problem) return fail(400, render(locale, problem), "WEAK_PASSWORD");
     const passwordHash = await hashPassword(next!);
     registerSecret(passwordHash);
     this.deps.adminAuth.update({ passwordHash });
@@ -450,10 +479,11 @@ export class AdminAuth {
   }
 
   async totpEnable(req: Request, session: AdminSession): Promise<Response> {
+    const locale = requestLocale(req);
     const account = this.deps.adminAuth.get();
-    if (!account || account.totpEnabled) return fail(409, "验证器已启用。", "TOTP_ALREADY_ENABLED");
+    if (!account || account.totpEnabled) return fail(409, t(locale, "api.auth.totpAlreadyEnabled"), "TOTP_ALREADY_ENABLED");
     const body = await readJson(req);
-    const confirmed = this.confirmPendingTotp(session, field(body, "code") ?? field(body, "totpCode"));
+    const confirmed = this.confirmPendingTotp(session, field(body, "code") ?? field(body, "totpCode"), locale);
     if (confirmed instanceof Response) return confirmed;
     const enrolment = this.enrolTotp(confirmed);
     this.deps.adminAuth.update({
@@ -469,17 +499,18 @@ export class AdminAuth {
 
   /** Turning the second factor off needs the password and a current code or recovery code. */
   async totpDisable(req: Request, _session: AdminSession, ip: string): Promise<Response> {
+    const locale = requestLocale(req);
     const retry = this.attempts.retryAfter(ip, Date.now());
-    if (retry) return fail(429, "尝试次数过多，请稍后再试。", "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
+    if (retry) return fail(429, t(locale, "api.auth.tooManyAttempts"), "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
     const account = this.deps.adminAuth.get();
-    if (!account?.totpEnabled) return fail(409, "验证器尚未启用。", "TOTP_NOT_ENABLED");
+    if (!account?.totpEnabled) return fail(409, t(locale, "api.auth.totpNotEnabled"), "TOTP_NOT_ENABLED");
     const body = await readJson(req);
     const password = field(body, "password");
     const code = field(body, "code") ?? field(body, "totp") ?? field(body, "recoveryCode");
     const passwordOk = Boolean(password && account.passwordHash && (await verifyPassword(password, account.passwordHash)));
     if (!passwordOk || !code || !this.checkSecondFactor(code)) {
       this.attempts.fail(ip, Date.now());
-      return fail(401, "密码或验证码不正确。", "INVALID_CREDENTIALS");
+      return fail(401, t(locale, "api.auth.passwordOrCodeInvalid"), "INVALID_CREDENTIALS");
     }
     this.deps.adminAuth.update({ totpSecretEnc: null, totpEnabled: false, recoveryCodeHashes: [] });
     this.deps.settings.delete(TOTP_LAST_STEP_KEY);

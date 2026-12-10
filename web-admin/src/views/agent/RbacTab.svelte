@@ -8,13 +8,15 @@
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Select, { type SelectOption } from "../../components/Select.svelte";
+  import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { chatKind } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { AclRule, ChannelInstance, Chat } from "../../lib/types";
+  import type { AclRule, ChannelInstance, Chat, ChatAccess } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { capHint, capLabel, roleLabel, sortCapabilities } from "../labels";
+  import GroupAccess from "./GroupAccess.svelte";
   import { chatName } from "./scopes";
 
   type Subject = { kind: "role"; role: string } | { kind: "user"; instanceId: string; userId: string };
@@ -109,6 +111,12 @@
 
   const who = (s: Subject) => (s.kind === "role" ? roleLabel(s.role) : t("rbac.rowUser", { id: s.userId }));
   const scopeName = $derived(scopeKey === "global" ? t("rbac.scopeGlobal") : (chats.find((chat) => chat.scopeKey === scopeKey)?.title || scopeKey));
+  const isGroup = $derived(chats.find((chat) => chat.scopeKey === scopeKey)?.chatType === "group");
+  /** Same reading as `chatAccess` in src/auth/chat-access.ts: the widest role whose rule holds `chat`. */
+  const groupAccess = $derived.by((): ChatAccess => {
+    const holds = (role: string) => rules.some((rule) => rule.scopeKey === scopeKey && rule.subjectType === "role" && rule.subjectId === role && rule.capabilities.includes("chat"));
+    return holds("everyone") ? "everyone" : holds("chat_admin") ? "chat_admin" : "owner";
+  });
 
   /** Saves the capabilities of one subject; `false` when the service refused. */
   async function setCaps(subject: Subject, caps: string[]): Promise<boolean> {
@@ -202,6 +210,13 @@
       <div class="scope-select"><Select size="sm" label={t("rbac.scope")} value={scopeKey} onchange={(next) => (scopeKey = next)} options={scopeOptions} /></div>
     </div>
   {/snippet}
+  {#if isGroup}
+    <div class="card settings">
+      <Setting title={t("gacc.label")} description={t("gacc.rbacDesc")}>
+        <GroupAccess {scopeKey} access={groupAccess} name={scopeName} onsaved={() => void load().then(() => matrixVersion++)} />
+      </Setting>
+    </div>
+  {/if}
   <div class="card">
     <div class="table-scroll">
       <table class="table matrix">

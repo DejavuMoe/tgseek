@@ -8,9 +8,9 @@ import type {
 import { connection } from "./ui.svelte";
 
 /**
- * Error codes the service sends with its message. The service words its messages in Chinese, so the
- * English console shows its own wording for these codes; input errors always name the field.
- * Codes without an entry keep the service's message.
+ * Error codes the service sends with its message. The service words its message in the language the console
+ * sends with every request (`X-Tgseek-Locale`), so the console shows that message as it is; these entries stand
+ * in when the service sent none, and input errors always name the field.
  */
 const CODE_TEXT: Partial<Record<string, Key>> = {
   INVALID_INPUT: "err.invalidInput",
@@ -62,16 +62,16 @@ const CODE_TEXT: Partial<Record<string, Key>> = {
 };
 
 /**
- * Codes whose service message is written in English (or differs by where the error came from): the console
- * always shows its own wording for them, in either language.
+ * Codes whose service message differs by where the error came from (the importer, the converter, the model, the
+ * marketplace): the console always shows its own wording for them.
  */
 const ALWAYS_LOCAL = /^(?:KB_|PDF_)|^ITEM_RETIRED$/;
-/** Codes whose service message carries a useful reason (what the fetch or the model said): it follows the wording. */
-const WITH_DETAIL = new Set(["KB_FETCH_FAILED", "PDF_FAILED", "LEARNING_FAILED", "LEARNING_UNSUPPORTED"]);
+/** Of those, the codes whose service message carries a useful reason (what the fetch or the model said): it follows the wording. */
+const WITH_DETAIL = new Set(["KB_FETCH_FAILED", "PDF_FAILED"]);
 
 /**
  * The part of a service message after its first colon: "The address could not be fetched: timeout" gives "timeout",
- * and so does a Chinese message with a full-width colon ("没能完成：timeout").
+ * and so does a Chinese message with a full-width colon ("请求失败：timeout").
  */
 function detailOf(text: string): string {
   const colon = /: |：/.exec(text);
@@ -93,7 +93,8 @@ export function handleUnauthorized(fn: () => void): void { onUnauthorized = fn; 
 async function send<T>(path: string, init: RequestInit, headers: Record<string, string>): Promise<T> {
   let response: Response;
   try {
-    response = await fetch("/api/" + path, { ...init, headers, credentials: "same-origin" });
+    // The service words its errors in the console's language.
+    response = await fetch("/api/" + path, { ...init, headers: { ...headers, "x-tgseek-locale": i18n.lang }, credentials: "same-origin" });
   } catch (err) {
     // A request the caller cancelled is not a connection problem.
     if (err instanceof DOMException && err.name === "AbortError") throw err;
@@ -111,7 +112,7 @@ async function send<T>(path: string, init: RequestInit, headers: Record<string, 
     const serverText = typeof data.error === "string" ? data.error : "";
     const detail = WITH_DETAIL.has(code) && serverText ? detailOf(serverText) : "";
     const message = known === "err.invalidInput" ? (field ? t("err.invalidField", { field }) : t(known))
-      : known && (i18n.lang === "en" || !serverText || ALWAYS_LOCAL.test(code)) ? t(known) + (detail ? " " + t("err.detail", { detail }) : "")
+      : known && (!serverText || ALWAYS_LOCAL.test(code)) ? t(known) + (detail ? " " + t("err.detail", { detail }) : "")
       : serverText || t("common.requestFailed", { status: response.status });
     throw new ApiError(response.status, message, data);
   }

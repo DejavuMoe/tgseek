@@ -149,3 +149,98 @@ export const channelPluginV062 = pluginPackage({
   head: 'import { defineChannelTool } from "@tgseek/sdk";',
   setup: driver(V060_TOOLS + V062_TOOLS),
 });
+
+/**
+ * The loopback driver of the v0.6.3 end-to-end test: a platform with drafts in
+ * direct chats, message edits, deletes and buttons. Besides messages it takes
+ * `action` (`{ data, messageId? }`: `userId` presses a button in their direct
+ * chat, or in `chatId`) and `control: "stop-drafts"` (the reader of `chatId`
+ * stops the draft: the next frame resolves "stopped"). The outbox also lists
+ * draft frames, edits, deletes and button acknowledgements, and the buttons
+ * and the message a text was sent in reply to.
+ */
+const driverV063 = `
+    api.channel(defineChannelDriver({
+      platform: "e2e",
+      name: "E2E loopback",
+      description: "Loopback channel of the v0.6.3 end-to-end test.",
+      capabilities: {
+        richFormat: "plain", maxMessageLength: 4000, supportsThreads: false, supportsEdit: true, supportsDelete: true,
+        supportsFiles: false, supportsTyping: false, supportsButtons: true, supportsModeration: false,
+      },
+      instanceConfigSchema: z.object({ nativeTool: z.boolean().default(true) }),
+      createInstance(ctx) {
+        const outbox = [];
+        const stopped = new Set();
+        let nextId = 100;
+        return {
+          async start() {},
+          async stop() {},
+          async handleWebhook(req) {
+            if (req.headers.get("x-e2e-key") !== ${JSON.stringify(INGRESS_KEY)}) return new Response("denied", { status: 401 });
+            if (req.method === "GET") return Response.json({ outbox });
+            const event = await req.json();
+            if (event.control === "stop-drafts") {
+              stopped.add(String(event.chatId));
+              return Response.json({ accepted: true });
+            }
+            const chatId = event.chatId ?? event.userId;
+            const chatType = event.chatId ? "group" : "private";
+            const user = { id: event.userId, name: event.name ?? "Owner", isBot: false };
+            if (event.action) {
+              const accepted = await ctx.inbound.dispatch({
+                type: "action",
+                action: {
+                  instanceId: ctx.instanceId, platform: "e2e", chatId, chatType, actionId: "act-" + event.seq, data: String(event.action.data),
+                  ...(event.action.messageId ? { messageId: String(event.action.messageId) } : {}), user, timestampMs: Date.now(),
+                },
+              });
+              return Response.json({ accepted });
+            }
+            const accepted = await ctx.inbound.dispatch({
+              type: "message",
+              message: {
+                instanceId: ctx.instanceId, platform: "e2e", chatId, chatType,
+                chatTitle: event.chatId ? (event.title ?? "Group") : "DM " + event.userId,
+                messageId: String(event.seq), sender: user, kind: "text", text: event.text ?? "", timestampMs: Date.now(),
+                ...(event.mention ? { mentionsSelf: true } : {}),
+              },
+            });
+            return Response.json({ accepted });
+          },
+          port: {
+            identity: { platform: "e2e", id: "bot-" + ctx.instanceId, name: "E2E bot" },
+            async send(chatId, message, opts) {
+              const id = String(nextId++);
+              outbox.push({
+                kind: "text", chatId, text: message.text, id,
+                ...(opts && opts.buttons ? { buttons: opts.buttons } : {}), ...(opts && opts.replyTo ? { replyTo: opts.replyTo } : {}),
+              });
+              return id;
+            },
+            async edit(chatId, messageId, message) { outbox.push({ kind: "edit", chatId, id: messageId, text: message.text }); },
+            async deleteMessage(chatId, messageId) { outbox.push({ kind: "delete", chatId, id: messageId }); return true; },
+          },
+          streamPort: {
+            async sendDraft(chatId, draftId, message) {
+              // One press stops the draft that is on screen; the next reply streams again.
+              if (stopped.delete(String(chatId))) return "stopped";
+              outbox.push({ kind: "draft", chatId, draftId, text: message.text });
+              return true;
+            },
+          },
+          interactionPort: {
+            async answerAction(actionId, text) { outbox.push({ kind: "answer", chatId: "", id: actionId, text: text ?? "" }); },
+          },
+        };
+      },
+    }));`;
+
+/** A platform with drafts, edits and buttons, for the v0.6.3 end-to-end test. */
+export const channelPluginV063 = pluginPackage({
+  id: "e2e-chan",
+  risk: "elevated",
+  category: "channel",
+  permissions: { channel: ["e2e"] },
+  setup: driverV063,
+});

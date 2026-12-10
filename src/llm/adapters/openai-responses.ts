@@ -1,12 +1,12 @@
-import { documentFilename, LlmError, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, joinUrl, requestJson } from "./http";
+import { documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
 interface ResponsesBody {
   status?: string;
   output?: Array<{
     type: string;
-    content?: Array<{ type: string; text?: string }>;
+    content?: Array<{ type: string; text?: string; annotations?: Array<{ type?: string; url?: string; title?: string }> }>;
     call_id?: string;
     name?: string;
     arguments?: string;
@@ -18,84 +18,145 @@ interface ResponsesBody {
   };
 }
 
-export const openAiResponsesAdapter: ProtocolAdapter = {
-  async generate({ target, sessionKey, messages, tools, toolChoice, jsonMode, signal }) {
-    const instructions: string[] = [];
-    const input: unknown[] = [];
-    for (const message of messages) {
-      switch (message.role) {
-        case "system":
-          instructions.push(message.content);
-          break;
-        case "user":
-          input.push({
-            role: "user",
-            content: typeof message.content === "string" ? message.content : message.content.map((part) =>
-              part.type === "text" ? { type: "input_text", text: part.text } : part.type === "document" ? {
-                type: "input_file", filename: documentFilename(part), file_data: `data:${part.mimeType};base64,${part.base64}`,
-              } : {
-                type: "input_image", image_url: `data:${part.mimeType};base64,${part.base64}`,
-              }),
-          });
-          break;
-        case "assistant":
-          input.push(...(message.providerData?.reasoningItems ?? []));
-          if (message.content) input.push({ role: "assistant", content: message.content });
-          for (const call of message.toolCalls ?? []) {
-            input.push({ type: "function_call", call_id: call.id, name: call.name, arguments: call.argumentsJson || "{}" });
-          }
-          break;
-        case "tool":
-          input.push({ type: "function_call_output", call_id: message.toolCallId, output: message.content });
-          break;
-      }
-    }
-    const body: Record<string, unknown> = {
-      model: target.modelId,
-      input,
-      max_output_tokens: target.maxTokens,
-      store: false,
-      include: ["reasoning.encrypted_content"],
-    };
-    if (instructions.length) body.instructions = instructions.join("\n\n");
-    if (tools?.length) {
-      body.tools = tools.map(({ name, description, parameters }) => ({
-        type: "function", name, description, parameters: cleanSchema(parameters, "standard"), strict: false,
-      }));
-      body.tool_choice = toolChoice ?? "auto";
-    }
-    if (jsonMode) body.text = { format: { type: "json_object" } };
-    const headers = baseHeaders(target.provider, sessionKey, { authorization: `Bearer ${target.provider.apiKey}` });
-    const raw = await requestJson("POST", joinUrl(target.provider.baseUrl, "responses"), headers, body, signal, target.provider.id) as ResponsesBody;
-    if (raw?.status === "failed" || !Array.isArray(raw?.output)) {
-      throw new LlmError("OpenAI Responses request failed or returned no output array");
-    }
+interface ResponsesEvent {
+  type?: string;
+  delta?: string;
+  item?: { type?: string; name?: string };
+  response?: ResponsesBody & { error?: unknown };
+  error?: unknown;
+  message?: string;
+}
 
-    let text = "";
-    const toolCalls: LlmToolCall[] = [];
-    const reasoningItems: unknown[] = [];
-    for (const item of raw.output) {
-      if (item.type === "message") {
-        for (const part of item.content ?? []) {
-          if (part.type === "output_text" && typeof part.text === "string") text += part.text;
+function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nativeSearch }: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+  const instructions: string[] = [];
+  const input: unknown[] = [];
+  for (const message of messages) {
+    switch (message.role) {
+      case "system":
+        instructions.push(message.content);
+        break;
+      case "user":
+        input.push({
+          role: "user",
+          content: typeof message.content === "string" ? message.content : message.content.map((part) =>
+            part.type === "text" ? { type: "input_text", text: part.text } : part.type === "document" ? {
+              type: "input_file", filename: documentFilename(part), file_data: `data:${part.mimeType};base64,${part.base64}`,
+            } : {
+              type: "input_image", image_url: `data:${part.mimeType};base64,${part.base64}`,
+            }),
+        });
+        break;
+      case "assistant":
+        input.push(...(message.providerData?.reasoningItems ?? []));
+        if (message.content) input.push({ role: "assistant", content: message.content });
+        for (const call of message.toolCalls ?? []) {
+          input.push({ type: "function_call", call_id: call.id, name: call.name, arguments: call.argumentsJson || "{}" });
         }
-      } else if (item.type === "function_call" && item.call_id && item.name) {
-        toolCalls.push({ id: item.call_id, name: item.name, argumentsJson: item.arguments ?? "{}" });
-      } else if (item.type === "reasoning") {
-        reasoningItems.push(item);
+        break;
+      case "tool":
+        input.push({ type: "function_call_output", call_id: message.toolCallId, output: message.content });
+        break;
+    }
+  }
+  const body: Record<string, unknown> = {
+    model: target.modelId,
+    input,
+    max_output_tokens: target.maxTokens,
+    store: false,
+    include: ["reasoning.encrypted_content"],
+  };
+  if (instructions.length) body.instructions = instructions.join("\n\n");
+  if (tools?.length) {
+    body.tools = tools.map(({ name, description, parameters }) => ({
+      type: "function", name, description, parameters: cleanSchema(parameters, "standard"), strict: false,
+    }));
+    body.tool_choice = toolChoice ?? "auto";
+  }
+  if (nativeSearch) {
+    body.tools = [
+      ...((body.tools as unknown[] | undefined) ?? []),
+      { type: "web_search", ...(nativeSearch.site ? { filters: { allowed_domains: [nativeSearch.site] } } : {}) },
+    ];
+    body.max_tool_calls = nativeSearch.maxUses;
+    body.tool_choice ??= "auto";
+  }
+  if (jsonMode) body.text = { format: { type: "json_object" } };
+  const headers = baseHeaders(target.provider, sessionKey, { authorization: `Bearer ${target.provider.apiKey}` });
+  return { url: joinUrl(target.provider.baseUrl, "responses"), headers, body };
+}
+
+function parse(raw: ResponsesBody | null | undefined): Omit<LlmGenerateResult, "latencyMs"> {
+  if (raw?.status === "failed" || !Array.isArray(raw?.output)) {
+    throw new LlmError("OpenAI Responses request failed or returned no output array");
+  }
+
+  let text = "";
+  const toolCalls: LlmToolCall[] = [];
+  const reasoningItems: unknown[] = [];
+  const citations: LlmCitation[] = [];
+  for (const item of raw.output) {
+    if (item.type === "message") {
+      for (const part of item.content ?? []) {
+        if (part.type !== "output_text" || typeof part.text !== "string") continue;
+        text += part.text;
+        for (const a of part.annotations ?? []) {
+          if (a.type === "url_citation" && a.url) citations.push({ url: a.url, title: a.title ?? "" });
+        }
+      }
+    } else if (item.type === "function_call" && item.call_id && item.name) {
+      toolCalls.push({ id: item.call_id, name: item.name, argumentsJson: item.arguments ?? "{}" });
+    } else if (item.type === "reasoning") {
+      reasoningItems.push(item);
+    }
+  }
+  return {
+    text,
+    toolCalls,
+    providerData: reasoningItems.length ? { reasoningItems } : undefined,
+    finishReason: raw.status,
+    ...(citations.length ? { citations: uniqueCitations(citations) } : {}),
+    usage: raw.usage ? {
+      inputTokens: raw.usage.input_tokens ?? 0,
+      outputTokens: raw.usage.output_tokens ?? 0,
+      cachedTokens: raw.usage.input_tokens_details?.cached_tokens,
+    } : undefined,
+  };
+}
+
+/** OpenAI Responses API (`/responses`). */
+export const openAiResponsesAdapter: ProtocolAdapter = {
+  async generate(req) {
+    const { url, headers, body } = build(req);
+    return parse(await requestJson("POST", url, headers, body, req.signal, req.target.provider.id) as ResponsesBody);
+  },
+
+  async stream(req, onDelta) {
+    const { url, headers, body } = build(req);
+    const response = await requestStream(url, headers, { ...body, stream: true }, req.signal, req.target.provider.id, req.onActivity);
+    if ("json" in response) return parse(response.json as ResponsesBody);
+
+    // The closing event carries the whole response, so the deltas only feed the preview.
+    let final: ResponsesBody | undefined;
+    for await (const event of response.events) {
+      const data = eventJson<ResponsesEvent>(event);
+      if (!data) continue;
+      const type = data.type ?? event.event;
+      if (type === "response.output_text.delta" && data.delta) onDelta({ type: "text", text: data.delta });
+      else if ((type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") && data.delta) {
+        onDelta({ type: "reasoning", text: data.delta });
+      } else if (type === "response.output_item.added" && data.item?.type === "function_call" && data.item.name) {
+        onDelta({ type: "tool_call", name: data.item.name });
+      } else if (type === "response.completed" || type === "response.incomplete") {
+        final = data.response;
+      } else if (type === "response.failed") {
+        throw streamError(data.response?.error ?? "the response failed");
+      } else if (type === "error") {
+        throw streamError(data.error ?? data.message ?? data);
       }
     }
-    return {
-      text,
-      toolCalls,
-      providerData: reasoningItems.length ? { reasoningItems } : undefined,
-      finishReason: raw.status,
-      usage: raw.usage ? {
-        inputTokens: raw.usage.input_tokens ?? 0,
-        outputTokens: raw.usage.output_tokens ?? 0,
-        cachedTokens: raw.usage.input_tokens_details?.cached_tokens,
-      } : undefined,
-    };
+    if (!final) throw new LlmError("stream interrupted: the OpenAI response never completed");
+    return parse(final);
   },
+
   modelsUrl: openAiAdapter.modelsUrl,
 };

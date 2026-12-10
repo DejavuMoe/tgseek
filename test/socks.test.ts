@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import net from "node:net";
+import { errorText } from "../src/i18n";
 import { BlockedUrlError } from "../src/web/ssrf";
 import { FetchError, WebFetcher } from "../src/web/fetch";
 import { parseProxyUrl, ProxyConfigError, SocksBridge, type SocksEndpoint } from "../src/web/socks";
@@ -21,8 +22,22 @@ describe("WEB_PROXY parsing", () => {
   test("rejects other schemes and garbage without echoing credentials", () => {
     expect(() => parseProxyUrl("socks4://h:1080")).toThrow(ProxyConfigError);
     expect(() => parseProxyUrl("not a url")).toThrow(ProxyConfigError);
+    // The message is English (logs, tool results) and is worded for a Chinese reader on request.
+    const err = (() => { try { parseProxyUrl("socks4://u:pw@h:1080"); } catch (e) { return e; } })();
+    expect((err as Error).message).toBe("WEB_PROXY supports only socks5h://, socks5://, http:// and https://, got socks4:");
+    expect(errorText(err, "zh-CN")).toBe("WEB_PROXY 只支持 socks5h://、socks5://、http:// 和 https://，收到 socks4:");
   });
 });
+
+/** The error a promise rejects with, so a test can read it in either language. */
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    return err;
+  }
+  throw new Error("expected a rejection");
+}
 
 // ---------------------------------------------------------------------------
 // A tiny SOCKS5 server (CONNECT only) that sends every destination to 127.0.0.1.
@@ -245,12 +260,17 @@ describe("SOCKS5 bridge", () => {
 
     const bad = await bridgeFor(socks.endpoint({ username: "bot", password: "wrong" }));
     const web2 = new WebFetcher({ proxy: bad.fetchProxy, remoteDns: true });
-    await expect(web2.fetchClean(`http://a.example:${target.port}/denied`)).rejects.toThrow("经代理请求失败：代理用户名或密码错误");
+    const denied = await rejection(web2.fetchClean(`http://a.example:${target.port}/denied`));
+    expect(denied).toBeInstanceOf(FetchError);
+    expect(errorText(denied, "zh-CN")).toContain("经代理请求失败：代理用户名或密码错误");
+    expect((denied as Error).message).toContain("The request through the proxy failed: The proxy username or password is wrong");
     await bad.stop();
 
     const none = await bridgeFor(socks.endpoint());
     const web3 = new WebFetcher({ proxy: none.fetchProxy, remoteDns: true });
-    await expect(web3.fetchClean(`http://a.example:${target.port}/noauth`)).rejects.toThrow("代理要求认证");
+    const noAuth = await rejection(web3.fetchClean(`http://a.example:${target.port}/noauth`));
+    expect(errorText(noAuth, "zh-CN")).toContain("代理要求认证");
+    expect(errorText(noAuth, "en")).toContain("The proxy requires authentication");
     await none.stop();
     socks.close();
     expect(targetHits).not.toContain(`a.example:${target.port}/denied`);
@@ -261,9 +281,13 @@ describe("SOCKS5 bridge", () => {
     const bridge = await bridgeFor(socks.endpoint());
     const web = new WebFetcher({ proxy: bridge.fetchProxy, remoteDns: true, explainProxyError: (u) => bridge.explain(u) });
     const before = targetHits.length;
-    await expect(web.fetchClean(`http://b.example:${target.port}/refused`)).rejects.toThrow("代理无法连接目标：连接被拒绝");
+    const refused = await rejection(web.fetchClean(`http://b.example:${target.port}/refused`));
+    expect(errorText(refused, "zh-CN")).toContain("代理无法连接目标：连接被拒绝");
+    expect((refused as Error).message).toContain("The proxy could not reach the target: connection refused");
     // https goes through CONNECT; the bridge's refusal must surface the same way.
-    await expect(web.fetchClean("https://b.example/refused")).rejects.toThrow("代理无法连接目标：连接被拒绝");
+    const refusedTls = await rejection(web.fetchClean("https://b.example/refused"));
+    expect(errorText(refusedTls, "zh-CN")).toContain("代理无法连接目标：连接被拒绝");
+    expect((refusedTls as Error).message).toContain("The proxy could not reach the target: connection refused");
     await bridge.stop();
     socks.close();
 
@@ -273,7 +297,9 @@ describe("SOCKS5 bridge", () => {
     dead.close();
     const bridge2 = await bridgeFor({ host: "127.0.0.1", port: deadPort, remoteDns: true });
     const web2 = new WebFetcher({ proxy: bridge2.fetchProxy, remoteDns: true });
-    await expect(web2.fetchClean(`http://c.example:${target.port}/dead`)).rejects.toThrow("经代理请求失败");
+    const dead2 = await rejection(web2.fetchClean(`http://c.example:${target.port}/dead`));
+    expect(errorText(dead2, "zh-CN")).toContain("经代理请求失败");
+    expect((dead2 as Error).message).toContain("The request through the proxy failed");
     await bridge2.stop();
     expect(targetHits.length).toBe(before);
   });
@@ -287,10 +313,14 @@ describe("direct access policy and redaction", () => {
 
   test("without a proxy only the owner may fetch by default", async () => {
     const web = new WebFetcher({ fetchImpl, lookup, directAccess: "owner" });
-    await expect(web.fetchClean("https://example.com/")).rejects.toThrow("只有主人");
+    const ownerOnly = await rejection(web.fetchClean("https://example.com/"));
+    expect(errorText(ownerOnly, "zh-CN")).toContain("只有主人");
+    expect((ownerOnly as Error).message).toContain("only the owner");
     expect((await web.fetchClean("https://example.com/", "article", undefined, { byOwner: true })).text).toContain("your ip");
     const none = new WebFetcher({ fetchImpl, lookup, directAccess: "none" });
-    await expect(none.fetchClean("https://example.com/", "auto", undefined, { byOwner: true })).rejects.toThrow("已禁止直接访问");
+    const blocked = await rejection(none.fetchClean("https://example.com/", "auto", undefined, { byOwner: true }));
+    expect(errorText(blocked, "zh-CN")).toContain("已禁止直接访问");
+    expect((blocked as Error).message).toContain("does not open outside websites directly");
     const all = new WebFetcher({ fetchImpl, lookup, directAccess: "all" });
     expect((await all.fetchClean("https://example.com/", "article")).text).toContain("your ip");
   });

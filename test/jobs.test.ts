@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
+import { errorText, msg, setDefaultLocale } from "../src/i18n";
 import type { LlmRegistry } from "../src/llm/registry";
 import { JobPermanentError, JobRunner, type JobRunnerDeps, restrictLinks } from "../src/scheduler/job-runner";
 import { JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
@@ -18,6 +19,9 @@ const TZ = "Asia/Shanghai";
 const CHANNEL_ID = "-100555";
 const CHANNEL_SCOPE = scopeKeyOf(INSTANCE, "channel", CHANNEL_ID);
 const ELSEWHERE = groupScope("-100999");
+
+// The default locale is module state shared by every test file.
+afterEach(() => setDefaultLocale("zh-CN"));
 
 // ---------------------------------------------------------------------------
 
@@ -43,9 +47,22 @@ describe("schedule helpers", () => {
     expect(parseLocalDateTime("2026-12-08T09:00:00+08:00", TZ)).toBe(at("2026-12-08T01:00:00Z"));
     expect(() => parseLocalDateTime("2026-03-08 02:30", "America/New_York")).toThrow(ScheduleError); // skipped by DST
     expect(() => parseLocalDateTime("明天早上", TZ)).toThrow(ScheduleError);
-    expect(() => parseLocalDateTime("2026-02-30 10:00", TZ)).toThrow("没有这个日期");
-    expect(() => parseLocalDateTime("2026-12-07 24:00", TZ)).toThrow("没有这个日期");
+    expect(() => parseLocalDateTime("2026-02-30 10:00", TZ)).toThrow("No such date or time: 2026-02-30 10:00");
+    expect(() => parseLocalDateTime("2026-12-07 24:00", TZ)).toThrow("No such date or time");
     expect(parseLocalDateTime("2028-02-29 00:00", TZ)).toBe(at("2028-02-28T16:00:00Z"));
+  });
+
+  test("schedule errors keep an English message and are worded for each reader", () => {
+    let caught: unknown;
+    try {
+      parseLocalDateTime("2026-02-30 10:00", TZ);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ScheduleError);
+    expect((caught as Error).message).toBe("No such date or time: 2026-02-30 10:00 (format YYYY-MM-DD HH:MM)");
+    expect(errorText(caught, "zh-CN")).toBe("没有这个日期或时间：2026-02-30 10:00（格式 YYYY-MM-DD HH:MM）");
+    expect(errorText(caught, "en")).toBe((caught as Error).message);
   });
 });
 
@@ -115,7 +132,7 @@ describe("job_manage", () => {
     expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "*/2 * * * *" })).content).toContain("Runs too often");
     expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "0 22 * * *", target: CHANNEL_ID })).content).toContain("Only the owner");
     expect((await w.manage(ctx, { action: "create", kind: "digest", runAt: "2020-01-01 10:00" })).content).toContain("in the future");
-    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "bad" })).content).toContain("cron 表达式无效");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "bad" })).content).toContain("Invalid cron expression");
     expect((await w.manage(ctx, { action: "create", kind: "agent", cron: "0 9 * * *" })).content).toContain("instruction");
     expect((await w.manage(ctx, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).content).toContain("mod permission");
   });
@@ -291,14 +308,17 @@ describe("JobRunner", () => {
     expect(sent).not.toContain("evil.example");
     expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(["n1", "n2", "n3", "n4"]);
 
-    expect((await r.runner.run(r.repos.jobs.get(j.id)!)).detail).toBe("没有新内容");
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!)).detail).toBe("no new items");
     r.pages.set(url, feed(url, ["n0", "n1"]));
     expect((await r.runner.run(r.repos.jobs.get(j.id)!)).status).toBe("done");
     expect(r.llm.calls.at(-1)?.messages[1]?.content).toContain("1 new item:");
     expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(expect.arrayContaining(["n0", "n1", "n4"]));
 
     r.pages.delete(url);
-    await expect(r.runner.run(r.repos.jobs.get(j.id)!)).rejects.toThrow("全部链接抓取失败");
+    const failed = await r.runner.run(r.repos.jobs.get(j.id)!).catch((err: unknown) => err);
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toStartWith("None of the links could be fetched: https://news.example/feed: ");
+    expect(errorText(failed, "zh-CN")).toStartWith("全部链接抓取失败：https://news.example/feed：");
   });
 
   test("web push strips unlisted Markdown links exactly like unlisted HTML links", async () => {
@@ -334,10 +354,31 @@ describe("JobRunner", () => {
     expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "lock" })).status).toBe("skipped");
 
     // It is 12:00 local: reconcile lifts the curfew and restores the snapshot.
-    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("已解除宵禁");
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("curfew lifted");
     expect(r.fake.callsOf("unlockChat")[0]?.args).toEqual([GROUP_ID, { previous: "open" }]);
     r.setClock(Date.parse("2026-12-07T16:00:00Z")); // 00:00 local
-    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("已开启宵禁");
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!, { action: "reconcile" })).detail).toBe("curfew started");
+    // Default notices are chat text: the default locale here.
+    expect(r.fake.sent.map((m) => m.text)).toEqual([
+      "🌙 夜间宵禁开始，07:00 自动恢复发言。晚安~",
+      "☀️ 宵禁结束，大家可以正常发言了。",
+      "🌙 夜间宵禁开始，07:00 自动恢复发言。晚安~",
+    ]);
+  });
+
+  test("curfew notices follow the group's locale; the operator's own messages win", async () => {
+    const r = runnerWorld();
+    r.repos.settings.updateChatConfig(GROUP_SCOPE, { locale: "en" });
+    const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: true } });
+    await r.runner.run(j, { action: "lock" });
+    await r.runner.run(r.repos.jobs.get(j.id)!, { action: "unlock" });
+    expect(r.fake.sent.map((m) => m.text)).toEqual([
+      "🌙 The night curfew has started; everyone can talk again at 07:00. Good night~",
+      "☀️ The curfew is over; everyone can talk again.",
+    ]);
+    const own = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", lockMessage: "Lights out <3" } });
+    await r.runner.run(own, { action: "lock" });
+    expect(r.fake.sent.at(-1)?.text).toBe("Lights out &lt;3");
   });
 
   test("a creator who lost mod cannot lock, but unlocking always works", async () => {
@@ -367,7 +408,7 @@ describe("JobRunner", () => {
     }
     r.repos.settings.touchLastMessage(GROUP_SCOPE, base - 5 * 3_600_000);
     const j = r.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 600 } });
-    expect((await r.runner.run(j)).detail).toBe("群里还不算冷场");
+    expect((await r.runner.run(j)).detail).toBe("the group is not quiet yet");
     const j2 = r.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 180 }, instructionPrompt: "聊游戏" });
     expect((await r.runner.run(j2)).status).toBe("done");
     const prompt = r.llm.calls[0]!;
@@ -376,15 +417,15 @@ describe("JobRunner", () => {
     expect(prompt.messages.at(-1)?.content).toContain("quiet for 5 hours");
     expect(prompt.messages.at(-1)?.content).toContain("聊天12");
     expect(r.fake.sent[0]).toMatchObject({ chatId: GROUP_ID, text: "周末大家有什么安排？" });
-    expect((await r.runner.run(j2)).detail).toContain("上一条消息就是机器人发的");
+    expect((await r.runner.run(j2)).detail).toContain("the last message is the bot's own");
     const hhmm = (ms: number) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
     r.repos.settings.updateChatConfig(GROUP_SCOPE, { quietHours: { enabled: true, start: hhmm(base - 3_600_000), end: hhmm(base + 3_600_000) } });
-    expect((await r.runner.run(j2)).detail).toBe("处于免打扰时段");
+    expect((await r.runner.run(j2)).detail).toBe("quiet hours");
     const smallGroup = runnerWorld();
     smallGroup.setClock(base);
     smallGroup.repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: "1", senderId: "7", senderName: "小明", replyToId: null, kind: "text", content: "hi", createdAt: base - 5 * 3_600_000 });
     smallGroup.repos.settings.touchLastMessage(GROUP_SCOPE, base - 5 * 3_600_000);
-    expect((await smallGroup.runner.run(smallGroup.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 180 } }))).detail).toBe("聊天记录太少");
+    expect((await smallGroup.runner.run(smallGroup.job({ jobKind: "active_chat", cronExpr: null, params: { idleMinutes: 180 } }))).detail).toBe("too little chat history");
   });
 
   test("agent jobs only get their frozen tools and may skip", async () => {
@@ -417,7 +458,7 @@ describe("JobRunner", () => {
     const fetch = { id: "f", name: "web_fetch_clean", argumentsJson: JSON.stringify({ url: "https://news.example/" }) };
     const r = runnerWorld((i) => (i < 2 ? { toolCalls: [fetch] } : { text: "summary" }), { maxIterations: () => limit });
     const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "research", allowedTools: ["web_fetch_clean"] });
-    expect(await r.runner.run(j)).toEqual({ status: "done", detail: "已发送（调用工具 2 次）" });
+    expect(await r.runner.run(j)).toEqual({ status: "done", detail: "sent (2 tool calls)" });
     expect(r.llm.calls.map((call) => call.toolChoice)).toEqual(["auto", "auto", "none"]);
     limit = 1;
     r.llm.calls.length = 0;
@@ -565,6 +606,37 @@ describe("JobScheduler", () => {
     const notice = s.fake.sent.at(-1)!;
     expect(notice.chatId).toBe(OWNER_ID);
     expect(notice.text).toContain("已自动暂停");
+    s.scheduler.stop();
+  });
+
+  test("the pause notice follows each owner chat's locale; the stored error the default one", async () => {
+    const s = schedulerWorld(async () => {
+      throw new JobPermanentError(msg("jobs.error.noUrls"));
+    });
+    s.repos.settings.updateChatConfig(OWNER_DM, { locale: "en" });
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ title: "<Feed>" }));
+    s.scheduler.runNow(job.id);
+    await s.tasks.idle(2000);
+    expect(s.repos.jobs.get(job.id)).toMatchObject({ enabled: false, lastError: "任务没有配置抓取链接" });
+    const notice = s.fake.sent.at(-1)!;
+    expect(notice.chatId).toBe(OWNER_ID);
+    expect(notice.text).toBe(`⚠️ The scheduled job "&lt;Feed&gt;" was paused automatically\n<code>${job.id}</code>\nReason: The job has no links to fetch`);
+    s.scheduler.stop();
+  });
+
+  test("repeated failures are counted in the notice of an English installation", async () => {
+    setDefaultLocale("en");
+    const s = schedulerWorld(async () => {
+      throw new Error("upstream down");
+    });
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input());
+    for (let i = 0; i < MAX_CONSECUTIVE_FAILURES; i++) {
+      s.scheduler.runNow(job.id);
+      await s.tasks.idle(2000);
+    }
+    expect(s.fake.sent.at(-1)!.text).toContain(`Reason: Failed ${MAX_CONSECUTIVE_FAILURES} times in a row; the last error: upstream down`);
     s.scheduler.stop();
   });
 

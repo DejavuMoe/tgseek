@@ -7,6 +7,7 @@ import type { Repos } from "../db/repo";
 import type { ScheduledJob } from "../db/repo/jobs";
 import type { DigestService } from "../features/digest";
 import { escapeHtml, sanitizeHtml } from "../format/html";
+import { chatLocale, errorParam, LocalizedError, msg, t, type Param } from "../i18n";
 import { runAgentLoop } from "../llm/agent-loop";
 import {
   activeChatRules,
@@ -19,6 +20,7 @@ import {
 import type { LlmClient, LlmMessage } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { type PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
+import { listMsg, paramText } from "../playbooks/util";
 import type { PlaybookRunner } from "../playbooks/runner";
 import { type Capability, scopeFromKey } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
@@ -32,11 +34,12 @@ export type CurfewAction = "lock" | "unlock" | "reconcile";
 
 export interface JobOutcome {
   status: "done" | "skipped";
+  /** What happened, for the log only (English). */
   detail: string;
 }
 
 /** A failure that retrying cannot fix (lost permission, bad target): the job is paused at once. */
-export class JobPermanentError extends Error {
+export class JobPermanentError extends LocalizedError {
   override name = "JobPermanentError";
 }
 
@@ -124,7 +127,7 @@ export class JobRunner {
       case "playbook":
         return this.runPlaybook(job, opts.signal);
       default:
-        throw new JobPermanentError(`未知的任务类型：${String(job.jobKind)}`);
+        throw new JobPermanentError(msg("jobs.error.unknownKind", { kind: String(job.jobKind) }));
     }
   }
 
@@ -141,7 +144,7 @@ export class JobRunner {
   private async requireCaps(job: ScheduledJob, needed: Capability[]): Promise<Set<Capability>> {
     const caps = await this.creatorCaps(job);
     const missing = needed.filter((c) => !caps.has(c));
-    if (missing.length) throw new JobPermanentError(`任务创建者在目标会话已不再拥有 ${missing.join("、")} 权限`);
+    if (missing.length) throw new JobPermanentError(msg("jobs.error.creatorLostCaps", { caps: listMsg("jobs.list.comma", missing) }));
     return caps;
   }
 
@@ -156,13 +159,15 @@ export class JobRunner {
       hours,
       sessionKey: job.id,
       instruction: job.instructionPrompt || undefined,
+      // The header is read where the digest is posted.
+      locale: chatLocale(this.deps.repos.settings, job.scopeKey),
       now: this.now(),
       signal,
     });
-    if (!r.html) return { status: "skipped", detail: r.reason ?? "没有可汇总的内容" };
+    if (!r.html) return { status: "skipped", detail: r.reason ?? "nothing to summarize" };
     signal?.throwIfAborted();
     await this.deps.port.sendHtml(job.scopeKey, r.html);
-    return { status: "done", detail: `已发送摘要（${r.messageCount} 条消息）` };
+    return { status: "done", detail: `digest sent (${r.messageCount} messages)` };
   }
 
   // ---- web push -------------------------------------------------------------
@@ -170,13 +175,13 @@ export class JobRunner {
   private async runWebPush(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     await this.requireCaps(job, ["task"]);
     const urls = strArray(job.params.urls);
-    if (!urls.length) throw new JobPermanentError("任务没有配置抓取链接");
+    if (!urls.length) throw new JobPermanentError(msg("jobs.error.noUrls"));
     const maxItems = Math.min(10, Math.max(1, num(job.params.maxItems, 5)));
     const firstRun = !Array.isArray(job.state.seen);
     const seen = new Set(strArray(job.state.seen));
 
     const fresh: FeedItem[] = [];
-    const errors: string[] = [];
+    const errors: Array<{ url: string; error: Param }> = [];
     for (const url of urls) {
       try {
         const r = await this.deps.web.fetchClean(url, "auto", signal, { byOwner: this.createdByOwner(job) });
@@ -193,11 +198,14 @@ export class JobRunner {
               ];
         for (const item of items) if (!seen.has(item.id) && !fresh.some((f) => f.id === item.id)) fresh.push(item);
       } catch (err) {
-        errors.push(`${url}：${(err as Error).message}`);
+        errors.push({ url, error: errorParam(err) });
       }
     }
-    if (errors.length === urls.length) throw new Error(`全部链接抓取失败：${errors.join("；")}`);
-    if (!fresh.length) return { status: "skipped", detail: "没有新内容" };
+    if (errors.length === urls.length) {
+      const each = errors.map(({ url, error }) => msg("jobs.webPush.linkError", { url, error }));
+      throw new LocalizedError(msg("jobs.webPush.allFailed", { errors: listMsg("jobs.list.semicolon", each) }));
+    }
+    if (!fresh.length) return { status: "skipped", detail: "no new items" };
 
     // Feeds list newest first; a flood (or the first run) only pushes the newest few, the rest are marked seen.
     const batch = fresh.slice(0, maxItems);
@@ -206,11 +214,15 @@ export class JobRunner {
     const nextSeen = [...fresh.map((f) => f.id), ...seen].slice(0, MAX_SEEN_IDS);
     if (html === null) {
       this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
-      return { status: "skipped", detail: "模型判断新内容不值得推送" };
+      return { status: "skipped", detail: "the model found nothing worth pushing" };
     }
     await this.deps.port.sendHtml(job.scopeKey, html);
     this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
-    return { status: "done", detail: `推送了 ${batch.length} 条${firstRun ? "（首次运行只推送最新几条）" : ""}${errors.length ? `；部分链接失败：${errors.join("；")}` : ""}` };
+    const failedLinks = errors.map(({ url, error }) => `${url}: ${paramText("en", error)}`);
+    return {
+      status: "done",
+      detail: `pushed ${batch.length} item(s)${firstRun ? " (the first run only pushes the newest few)" : ""}${failedLinks.length ? `; some links failed: ${failedLinks.join("; ")}` : ""}`,
+    };
   }
 
   private async composePush(job: ScheduledJob, items: FeedItem[], signal?: AbortSignal): Promise<string | null> {
@@ -252,34 +264,34 @@ export class JobRunner {
     try {
       target = this.deps.port.moderation(scopeKey);
     } catch (err) {
-      if (err instanceof ChannelUnsupportedError) throw new JobPermanentError("这个通道不支持群管操作，无法执行宵禁");
+      if (err instanceof ChannelUnsupportedError) throw new JobPermanentError(msg("jobs.error.curfewNoModeration"));
       throw err;
     }
     const { chatId, moderation } = target;
-    if (!moderation.lockChat || !moderation.unlockChat) throw new JobPermanentError("这个通道不支持全员禁言，无法执行宵禁");
+    if (!moderation.lockChat || !moderation.unlockChat) throw new JobPermanentError(msg("jobs.error.curfewNoLock"));
 
     if (effective === "lock") {
-      if (locked) return { status: "skipped", detail: "已处于宵禁状态" };
+      if (locked) return { status: "skipped", detail: "already locked" };
       signal?.throwIfAborted();
       // The channel returns whatever it needs to restore the chat afterwards.
       const saved = await moderation.lockChat(chatId, "all");
       this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: true, saved: saved ?? null, lockedAt: this.now() });
       if (notice && !signal?.aborted) {
-        const text = str(job.params.lockMessage) || `🌙 夜间宵禁开始，${end} 自动恢复发言。晚安~`;
+        const text = str(job.params.lockMessage) || t(chatLocale(this.deps.repos.settings, scopeKey), "jobs.curfew.lockNotice", { end });
         await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
       }
-      return { status: "done", detail: "已开启宵禁" };
+      return { status: "done", detail: "curfew started" };
     }
 
-    if (!locked) return { status: "skipped", detail: "当前不在宵禁状态" };
+    if (!locked) return { status: "skipped", detail: "not locked" };
     signal?.throwIfAborted();
     await moderation.unlockChat(chatId, job.state.saved ?? null);
     this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: false, saved: undefined, unlockedAt: this.now() });
     if (notice && !signal?.aborted) {
-      const text = str(job.params.unlockMessage) || "☀️ 宵禁结束，大家可以正常发言了。";
+      const text = str(job.params.unlockMessage) || t(chatLocale(this.deps.repos.settings, scopeKey), "jobs.curfew.unlockNotice");
       await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
     }
-    return { status: "done", detail: "已解除宵禁" };
+    return { status: "done", detail: "curfew lifted" };
   }
 
   // ---- proactive topic ------------------------------------------------------
@@ -290,23 +302,23 @@ export class JobRunner {
     const scopeKey = job.scopeKey;
     const now = this.now();
     const cfg = repos.settings.getChat(scopeKey);
-    if (!cfg || cfg.lastMessageAt === 0) return { status: "skipped", detail: "还没有聊天记录" };
+    if (!cfg || cfg.lastMessageAt === 0) return { status: "skipped", detail: "no chat history yet" };
     const idleMs = now - cfg.lastMessageAt;
     const threshold = num(job.params.idleMinutes, 180) * 60_000;
-    if (idleMs < threshold) return { status: "skipped", detail: "群里还不算冷场" };
-    if (inQuietHours(cfg.quietHours, now, timeZone)) return { status: "skipped", detail: "处于免打扰时段" };
+    if (idleMs < threshold) return { status: "skipped", detail: "the group is not quiet yet" };
+    if (inQuietHours(cfg.quietHours, now, timeZone)) return { status: "skipped", detail: "quiet hours" };
     const me = this.deps.port.identity(job.channelInstanceId);
-    if (!me) return { status: "skipped", detail: "通道未连接" };
+    if (!me) return { status: "skipped", detail: "the channel is not connected" };
     const recent = repos.messages.recent(scopeKey, ACTIVE_CHAT_CONTEXT);
-    if (recent.at(-1)?.senderId === me.id) return { status: "skipped", detail: "上一条消息就是机器人发的，等群友先开口" };
-    if (repos.messages.countByScope(scopeKey) < ACTIVE_CHAT_MIN_HISTORY) return { status: "skipped", detail: "聊天记录太少" };
+    if (recent.at(-1)?.senderId === me.id) return { status: "skipped", detail: "the last message is the bot's own; waiting for members to speak first" };
+    if (repos.messages.countByScope(scopeKey) < ACTIVE_CHAT_MIN_HISTORY) return { status: "skipped", detail: "too little chat history" };
 
     const persona = personaFor(repos.settings, scopeKey);
     const recentText = recent.map((m) => m.content).join("\n").slice(-600);
     const memories = repos.memories.related(scopeKey, recentText, 8).map((m) => `#${m.id} ${m.fact}`);
     const env = [
       "## Runtime environment",
-      `- Now: ${formatLocal(now, timeZone, true)} (${timeZone})`,
+      `- Now: ${formatLocal(now, timeZone, true, "en")} (${timeZone})`,
       `- Location: group "${cfg.title}" (chat_id: ${cfg.chatId})`,
       `- You: ${me.name}${me.username ? ` (@${me.username})` : ""}`,
       GROUNDING_RULE,
@@ -331,7 +343,7 @@ export class JobRunner {
     ];
     const res = await this.deps.llm.generate({ slot: "chat", purpose: "job", scopeKey, sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
     signal?.throwIfAborted();
-    return this.deliver(scopeKey, res.text, "已抛出新话题");
+    return this.deliver(scopeKey, res.text, "new topic posted");
   }
 
   // ---- agent ----------------------------------------------------------------
@@ -347,7 +359,7 @@ export class JobRunner {
     const persona = personaFor(repos.settings, job.scopeKey);
     const creator = cfg ? repos.acl.getUser(cfg.platform, job.createdBy) : null;
     const ctx: ToolContext = {
-      caller: { id: job.createdBy, displayName: creator?.displayName ?? "任务创建者", caps, isOwner },
+      caller: { id: job.createdBy, displayName: creator?.displayName ?? "job creator", caps, isOwner },
       scope,
       chatTitle: cfg?.title ?? "",
       isOwnerDm: false,
@@ -359,7 +371,7 @@ export class JobRunner {
     const lessons = this.deps.lessons?.(ctx, `${job.title} ${job.instructionPrompt}`);
     const env = [
       "## Runtime environment",
-      `- Now: ${formatLocal(now, timeZone, true)} (${timeZone})`,
+      `- Now: ${formatLocal(now, timeZone, true, "en")} (${timeZone})`,
       `- Your output is sent to: ${targetText} (scope: ${scope.key})`,
       GROUNDING_RULE,
     ].join("\n");
@@ -394,7 +406,7 @@ export class JobRunner {
     });
     signal?.throwIfAborted();
     transcript.assistant(result.text);
-    return this.deliver(job.scopeKey, result.text, `已发送（调用工具 ${result.toolRuns.length} 次）`);
+    return this.deliver(job.scopeKey, result.text, `sent (${result.toolRuns.length} tool calls)`);
   }
 
   // ---- playbook ---------------------------------------------------------------
@@ -402,17 +414,18 @@ export class JobRunner {
   private async runPlaybook(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     const runner = this.deps.playbooks;
     if (this.deps.playbookRegistry && !this.deps.playbookRegistry.get(job.playbookId ?? "")) throw new TemplateUnavailableError();
-    if (!runner) throw new JobPermanentError("Playbook 引擎未启用");
+    if (!runner) throw new JobPermanentError(msg("jobs.error.noPlaybookEngine"));
     const isOwner = this.createdByOwner(job);
     if (!isOwner) {
       await this.requireCaps(job, ["task"]);
       // Only the owner may bind vault secrets; a non-owner job that references one never runs.
       const def = job.playbookId ? this.deps.playbookRegistry?.get(job.playbookId) : undefined;
       const bound = (def?.secretParams ?? ["secretName"]).filter((k) => job.params[k] !== undefined);
-      if (bound.length) throw new JobPermanentError("只有主人创建的任务可以使用凭据（secretName）");
+      if (bound.length) throw new JobPermanentError(msg("jobs.error.ownerOnlySecret"));
     }
     const result = await runner.run(job, signal ? { signal } : {});
-    if (result.status === "failed") throw new Error(result.error ?? result.summary);
+    // The run's own reason keeps its words for every reader (stored error, owner notice).
+    if (result.status === "failed") throw new LocalizedError(result.reason ?? result.error ?? result.summary);
     if (result.status === "skipped") return { status: "skipped", detail: result.summary };
     return { status: "done", detail: result.summary };
   }
@@ -420,8 +433,8 @@ export class JobRunner {
   /** Sends model output unless it is empty or [SKIP]. */
   private async deliver(scopeKey: string, raw: string, doneText: string): Promise<JobOutcome> {
     const body = raw.trim();
-    if (!body) return { status: "skipped", detail: "模型没有输出内容" };
-    if (body === "[SKIP]") return { status: "skipped", detail: "模型判断本次无需发送" };
+    if (!body) return { status: "skipped", detail: "the model produced no output" };
+    if (body === "[SKIP]") return { status: "skipped", detail: "the model decided nothing needed sending" };
     await this.deps.port.sendHtml(scopeKey, body);
     return { status: "done", detail: doneText };
   }

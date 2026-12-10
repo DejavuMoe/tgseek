@@ -1,6 +1,6 @@
 import type { Provider } from "../../db/repo/providers";
-import { LlmError, userPartsOf, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, joinUrl, parseArgs, requestJson } from "./http";
+import { LlmError, uniqueCitations, userPartsOf, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { baseHeaders, cleanSchema, eventJson, joinUrl, parseArgs, requestJson, requestStream, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
 type Part =
@@ -14,20 +14,25 @@ interface Content {
   parts: Part[];
 }
 
+interface GeminiPart {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  functionCall?: { name?: string; args?: Record<string, unknown>; id?: string };
+}
+
 interface GeminiResponse {
   candidates?: Array<{
-    content?: {
-      parts?: Array<{
-        text?: string;
-        thought?: boolean;
-        thoughtSignature?: string;
-        functionCall?: { name?: string; args?: Record<string, unknown>; id?: string };
-      }>;
-    };
+    content?: { parts?: GeminiPart[] };
     finishReason?: string;
+    groundingMetadata?: {
+      groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+      groundingSupports?: Array<{ segment?: { text?: string }; groundingChunkIndices?: number[] }>;
+    };
   }>;
   promptFeedback?: { blockReason?: string };
   usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; cachedContentTokenCount?: number };
+  error?: unknown;
 }
 
 function toolResponseObject(content: string, isError: boolean | undefined): Record<string, unknown> {
@@ -72,7 +77,7 @@ export function toGeminiPayload(messages: LlmMessage[]): { system: string; conte
             ...(typeof sig === "string" ? { thoughtSignature: sig } : {}),
           });
         }
-        push("model", parts.length ? parts : [{ text: "(无内容)" }]);
+        push("model", parts.length ? parts : [{ text: "(no content)" }]);
         break;
       }
       case "tool":
@@ -88,77 +93,116 @@ export function toGeminiPayload(messages: LlmMessage[]): { system: string; conte
         break;
     }
   }
-  if (contents[0]?.role === "model") contents.unshift({ role: "user", parts: [{ text: "(对话开始)" }] });
+  if (contents[0]?.role === "model") contents.unshift({ role: "user", parts: [{ text: "(conversation start)" }] });
   return { system: system.join("\n\n"), contents };
+}
+
+function build(req: AdapterRequest, method: "generateContent" | "streamGenerateContent"): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+  const { target } = req;
+  const { system, contents } = toGeminiPayload(req.messages);
+  const generationConfig: Record<string, unknown> = {
+    temperature: target.temperature,
+    maxOutputTokens: target.maxTokens,
+  };
+  if (req.jsonMode) generationConfig.responseMimeType = "application/json";
+  const body: Record<string, unknown> = { contents, generationConfig };
+  if (system) body.systemInstruction = { parts: [{ text: system }] };
+  if (req.tools?.length) {
+    body.tools = [
+      {
+        functionDeclarations: req.tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: cleanSchema(t.parameters, "gemini"),
+        })),
+      },
+    ];
+    body.toolConfig = { functionCallingConfig: { mode: req.toolChoice === "none" ? "NONE" : "AUTO" } };
+  }
+  // Grounding with Google Search has no per-request limit or domain filter; a site restriction goes into the query.
+  if (req.nativeSearch) body.tools = [...((body.tools as unknown[] | undefined) ?? []), { googleSearch: {} }];
+
+  const model = target.modelId.replace(/^models\//, "");
+  const headers = baseHeaders(target.provider, req.sessionKey, { "x-goog-api-key": target.provider.apiKey });
+  const url = joinUrl(target.provider.baseUrl, `models/${encodeURIComponent(model)}:${method}`) + (method === "streamGenerateContent" ? "?alt=sse" : "");
+  return { url, headers, body };
+}
+
+function parse(raw: GeminiResponse): Omit<LlmGenerateResult, "latencyMs"> {
+  const candidate = raw.candidates?.[0];
+  if (!candidate) {
+    throw new LlmError(`Gemini returned no candidates (${raw.promptFeedback?.blockReason ?? "unknown reason"})`);
+  }
+  let text = "";
+  const toolCalls: LlmToolCall[] = [];
+  for (const part of candidate.content?.parts ?? []) {
+    if (part.thought) continue;
+    if (part.functionCall?.name) {
+      toolCalls.push({
+        id: part.functionCall.id || `fc_${toolCalls.length}_${Date.now().toString(36)}`,
+        name: part.functionCall.name,
+        argumentsJson: JSON.stringify(part.functionCall.args ?? {}),
+        ...(part.thoughtSignature ? { providerData: { thoughtSignature: part.thoughtSignature } } : {}),
+      });
+    } else if (typeof part.text === "string") {
+      text += part.text;
+    }
+  }
+  // The passage a source supports is the nearest thing to a snippet that grounding gives.
+  const chunks = candidate.groundingMetadata?.groundingChunks ?? [];
+  const snippets = new Map<number, string>();
+  for (const support of candidate.groundingMetadata?.groundingSupports ?? []) {
+    for (const index of support.groundingChunkIndices ?? []) {
+      if (support.segment?.text && !snippets.has(index)) snippets.set(index, support.segment.text);
+    }
+  }
+  const citations = uniqueCitations(chunks.flatMap((chunk, index) =>
+    chunk.web?.uri ? [{ url: chunk.web.uri, title: chunk.web.title ?? "", snippet: snippets.get(index) }] : []));
+  return {
+    text,
+    toolCalls,
+    finishReason: candidate.finishReason,
+    ...(citations.length ? { citations } : {}),
+    usage: raw.usageMetadata
+      ? {
+          inputTokens: raw.usageMetadata.promptTokenCount ?? 0,
+          outputTokens: raw.usageMetadata.candidatesTokenCount ?? 0,
+          cachedTokens: raw.usageMetadata.cachedContentTokenCount,
+        }
+      : undefined,
+  };
 }
 
 /** Google Gemini `generateContent`. */
 export const geminiAdapter: ProtocolAdapter = {
   async generate(req: AdapterRequest) {
-    const { target } = req;
-    const { system, contents } = toGeminiPayload(req.messages);
-    const generationConfig: Record<string, unknown> = {
-      temperature: target.temperature,
-      maxOutputTokens: target.maxTokens,
-    };
-    if (req.jsonMode) generationConfig.responseMimeType = "application/json";
-    const body: Record<string, unknown> = { contents, generationConfig };
-    if (system) body.systemInstruction = { parts: [{ text: system }] };
-    if (req.tools?.length) {
-      body.tools = [
-        {
-          functionDeclarations: req.tools.map((t) => ({
-            name: t.name,
-            description: t.description,
-            parameters: cleanSchema(t.parameters, "gemini"),
-          })),
-        },
-      ];
-      body.toolConfig = { functionCallingConfig: { mode: req.toolChoice === "none" ? "NONE" : "AUTO" } };
-    }
+    const { url, headers, body } = build(req, "generateContent");
+    return parse((await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as GeminiResponse);
+  },
 
-    const model = target.modelId.replace(/^models\//, "");
-    const headers = baseHeaders(target.provider, req.sessionKey, { "x-goog-api-key": target.provider.apiKey });
-    const raw = (await requestJson(
-      "POST",
-      joinUrl(target.provider.baseUrl, `models/${encodeURIComponent(model)}:generateContent`),
-      headers,
-      body,
-      req.signal,
-      target.provider.id,
-    )) as GeminiResponse;
-
-    const candidate = raw.candidates?.[0];
-    if (!candidate) {
-      throw new LlmError(`Gemini returned no candidates (${raw.promptFeedback?.blockReason ?? "unknown reason"})`);
+  async stream(req, onDelta) {
+    const { url, headers, body } = build(req, "streamGenerateContent");
+    const response = await requestStream(url, headers, body, req.signal, req.target.provider.id, req.onActivity);
+    if ("json" in response) {
+      // Without `alt=sse` support a gateway answers with the array form of the stream.
+      const json = response.json;
+      return parse(Array.isArray(json) ? merge(json as GeminiResponse[]) : (json as GeminiResponse));
     }
-    let text = "";
-    const toolCalls: LlmToolCall[] = [];
-    for (const part of candidate.content?.parts ?? []) {
-      if (part.thought) continue;
-      if (part.functionCall?.name) {
-        toolCalls.push({
-          id: part.functionCall.id || `fc_${toolCalls.length}_${Date.now().toString(36)}`,
-          name: part.functionCall.name,
-          argumentsJson: JSON.stringify(part.functionCall.args ?? {}),
-          ...(part.thoughtSignature ? { providerData: { thoughtSignature: part.thoughtSignature } } : {}),
-        });
-      } else if (typeof part.text === "string") {
-        text += part.text;
+    const chunks: GeminiResponse[] = [];
+    for await (const event of response.events) {
+      const chunk = eventJson<GeminiResponse>(event);
+      if (!chunk) continue;
+      if (chunk.error) throw streamError(chunk.error);
+      chunks.push(chunk);
+      for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+        if (part.functionCall?.name) onDelta({ type: "tool_call", name: part.functionCall.name });
+        else if (typeof part.text === "string" && part.text) onDelta({ type: part.thought ? "reasoning" : "text", text: part.text });
       }
     }
-    return {
-      text,
-      toolCalls,
-      finishReason: candidate.finishReason,
-      usage: raw.usageMetadata
-        ? {
-            inputTokens: raw.usageMetadata.promptTokenCount ?? 0,
-            outputTokens: raw.usageMetadata.candidatesTokenCount ?? 0,
-            cachedTokens: raw.usageMetadata.cachedContentTokenCount,
-          }
-        : undefined,
-    };
+    if (chunks.length === 0) throw new LlmError("Gemini stream ended without a chunk");
+    const merged = merge(chunks);
+    if (merged.candidates?.length && !merged.candidates[0]?.finishReason) throw new LlmError("stream interrupted: the Gemini answer never finished");
+    return parse(merged);
   },
 
   modelsUrl(provider: Provider): string {
@@ -166,3 +210,26 @@ export const geminiAdapter: ProtocolAdapter = {
     return joinUrl(provider.baseUrl, "models");
   },
 };
+
+/** One response from the chunks of a stream: parts in order, the last finish reason and usage. */
+function merge(chunks: GeminiResponse[]): GeminiResponse {
+  const parts: GeminiPart[] = [];
+  let finishReason: string | undefined;
+  let usageMetadata: GeminiResponse["usageMetadata"];
+  let promptFeedback: GeminiResponse["promptFeedback"];
+  let sawCandidate = false;
+  for (const chunk of chunks) {
+    if (chunk.usageMetadata) usageMetadata = chunk.usageMetadata;
+    if (chunk.promptFeedback) promptFeedback = chunk.promptFeedback;
+    const candidate = chunk.candidates?.[0];
+    if (!candidate) continue;
+    sawCandidate = true;
+    if (candidate.finishReason) finishReason = candidate.finishReason;
+    parts.push(...(candidate.content?.parts ?? []));
+  }
+  return {
+    candidates: sawCandidate ? [{ content: { parts }, finishReason }] : undefined,
+    promptFeedback,
+    usageMetadata,
+  };
+}

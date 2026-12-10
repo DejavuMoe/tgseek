@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
-import { ToolError, ToolImageOutput, type ToolContext, type ToolSpec } from "./types";
+import { ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
 export type AnyToolSpec = ToolSpec<any>;
@@ -81,6 +81,11 @@ export class ToolExecutor {
   /** Whether a tool with this name is currently registered. */
   has(name: string): boolean {
     return this.byName.has(name);
+  }
+
+  /** The status line for a running tool: its own label, or the general one (plugin and MCP tools, unknown names). */
+  activityOf(name: string): ToolActivity {
+    return this.byName.get(name)?.activity ?? "work";
   }
 
   /** Every registered tool, in registration order. */

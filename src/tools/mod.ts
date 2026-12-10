@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, STREAMING_MODES } from "../db/repo/settings";
+import { LOCALES } from "../i18n";
 import { HHMM_RE } from "../util/time";
 import { describeUser, platformOf } from "./resolve";
 import { defineTool, idArg, ToolError, type ToolContext } from "./types";
@@ -203,7 +205,7 @@ export const modInspectUser = defineTool({
 export const modConfigChat = defineTool({
   name: "mod_config_chat",
   description:
-    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, random reply probability and cooldown, quiet hours. With no fields it only returns the current settings. " +
+    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, whether a member's next messages after an answer count as addressed to the bot (engagement), random reply probability and cooldown, quiet hours, the language of the bot's own notices, and whether answers are shown while they are written. With no fields it only returns the current settings. " +
     "When someone makes a vague request like \"learn to chime in\", \"talk more\", \"talk less\" or \"keep it down at night\": first call it once without arguments to see the current values, then pick concrete values and apply them directly (for chiming in, randomReplyProb 0.05–0.15 and randomCooldownSec 300–900 are typical; for starting topics when the group goes quiet, create an active_chat job with job_manage instead), and finally say exactly what you changed. " +
     "Quiet hours only pause random replies and proactive topics; when @-mentioned, replied to, or a wake keyword matches, the bot answers as usual.",
   schema: z.object({
@@ -215,6 +217,17 @@ export const modConfigChat = defineTool({
       .max(20)
       .optional()
       .describe("List of wake keywords (replaces the whole list); an empty array clears it"),
+    engagement: z
+      .enum(ENGAGEMENT_MODES)
+      .optional()
+      .describe("followup (default): after an answer, the same member's next messages are answered without an @-mention for a short while; strict: only an @-mention, a reply to the bot or a wake keyword"),
+    followupWindowSec: z
+      .number()
+      .int()
+      .min(FOLLOWUP_WINDOW_MIN_SEC)
+      .max(FOLLOWUP_WINDOW_MAX_SEC)
+      .optional()
+      .describe(`How long after an answer a follow-up still counts, in seconds (${FOLLOWUP_WINDOW_MIN_SEC}-${FOLLOWUP_WINDOW_MAX_SEC})`),
     randomReplyProb: z.number().min(0).max(0.5).optional().describe("Probability of a random reply when not addressed (0-0.5); 0 turns it off"),
     randomCooldownSec: z.number().int().min(30).max(86_400).optional().describe("Minimum seconds between two random replies"),
     quietHours: z
@@ -225,6 +238,12 @@ export const modConfigChat = defineTool({
       })
       .optional()
       .describe("Quiet hours (local time): no random replies and no proactive topics during them; @-mentions and replies are answered as usual"),
+    locale: z
+      .enum(LOCALES)
+      .nullable()
+      .optional()
+      .describe("Language of the bot's own notices in this group (status lines, verification, error notices); null follows the default. It does not change the language of answers."),
+    streaming: z.enum(STREAMING_MODES).optional().describe("auto (default): an answer is shown while it is written where the platform allows it; off: only the finished answer is sent"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -244,9 +263,13 @@ export const modConfigChat = defineTool({
         verifyTimeoutSec: cfg.verifyTimeoutSec,
         profileCheckEnabled: cfg.profileCheckEnabled,
         wakeKeywords: cfg.wakeKeywords,
+        engagement: cfg.engagement,
+        followupWindowSec: cfg.followupWindowSec,
         randomReplyProb: cfg.randomReplyProb,
         randomCooldownSec: cfg.randomCooldownSec,
         quietHours: cfg.quietHours,
+        locale: cfg.locale,
+        streaming: cfg.streaming,
       },
     };
   },

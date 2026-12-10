@@ -1,6 +1,6 @@
 import type { Provider } from "../../db/repo/providers";
-import { documentFilename, LlmError, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, joinUrl, requestJson } from "./http";
+import { documentFilename, LlmError, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, streamError } from "./http";
 
 interface OpenAiToolCall {
   id?: string;
@@ -68,63 +68,156 @@ function textOf(content: string | Array<{ type?: string; text?: string }> | null
     .join("");
 }
 
+interface OpenAiChunk {
+  choices?: Array<{
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
+    };
+    finish_reason?: string | null;
+  }>;
+  usage?: OpenAiResponse["usage"] | null;
+  error?: unknown;
+}
+
+function build(req: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+  const { target } = req;
+  if (req.nativeSearch) throw new LlmError("the Chat Completions protocol has no web search of its own");
+  const reasoningModel = /^(o1|o3|o4|gpt-5)([-./]|$)/i.test(target.modelId) ||
+    /^openai\/(o1|o3|o4|gpt-5)/i.test(target.modelId);
+  const body: Record<string, unknown> = {
+    model: target.modelId,
+    messages: toOpenAiMessages(req.messages),
+    ...(reasoningModel
+      ? { max_completion_tokens: target.maxTokens }
+      : { max_tokens: target.maxTokens, temperature: target.temperature }),
+  };
+  if (req.tools?.length) {
+    body.tools = req.tools.map((t) => ({
+      type: "function",
+      function: { name: t.name, description: t.description, parameters: cleanSchema(t.parameters, "standard") },
+    }));
+    body.tool_choice = req.toolChoice ?? "auto";
+  }
+  if (req.jsonMode) body.response_format = { type: "json_object" };
+
+  const headers = baseHeaders(target.provider, req.sessionKey, {
+    authorization: `Bearer ${target.provider.apiKey}`,
+  });
+  return { url: joinUrl(target.provider.baseUrl, "chat/completions"), headers, body };
+}
+
+function parse(raw: OpenAiResponse): Omit<LlmGenerateResult, "latencyMs"> {
+  const choice = raw.choices?.[0];
+  if (!choice?.message) throw new LlmError("OpenAI response has no choices[0].message");
+  const toolCalls: LlmToolCall[] = (choice.message.tool_calls ?? [])
+    .filter((tc) => tc.function?.name)
+    .map((tc, i) => ({
+      id: tc.id || `call_${i}_${Date.now().toString(36)}`,
+      name: tc.function?.name ?? "",
+      argumentsJson: tc.function?.arguments ?? "{}",
+    }));
+  const reasoning = choice.message.reasoning_content ?? choice.message.reasoning;
+  return {
+    text: textOf(choice.message.content),
+    toolCalls,
+    reasoning: reasoning || undefined,
+    finishReason: choice.finish_reason,
+    usage: raw.usage
+      ? {
+          inputTokens: raw.usage.prompt_tokens ?? 0,
+          outputTokens: raw.usage.completion_tokens ?? 0,
+          cachedTokens: raw.usage.prompt_tokens_details?.cached_tokens,
+        }
+      : undefined,
+  };
+}
+
 /** OpenAI Chat Completions; also the default wire format for OpenCode Go. */
 export const openAiAdapter: ProtocolAdapter = {
   async generate(req: AdapterRequest) {
-    const { target } = req;
-    const reasoningModel = /^(o1|o3|o4|gpt-5)([-./]|$)/i.test(target.modelId) ||
-      /^openai\/(o1|o3|o4|gpt-5)/i.test(target.modelId);
-    const body: Record<string, unknown> = {
-      model: target.modelId,
-      messages: toOpenAiMessages(req.messages),
-      ...(reasoningModel
-        ? { max_completion_tokens: target.maxTokens }
-        : { max_tokens: target.maxTokens, temperature: target.temperature }),
-    };
-    if (req.tools?.length) {
-      body.tools = req.tools.map((t) => ({
-        type: "function",
-        function: { name: t.name, description: t.description, parameters: cleanSchema(t.parameters, "standard") },
-      }));
-      body.tool_choice = req.toolChoice ?? "auto";
-    }
-    if (req.jsonMode) body.response_format = { type: "json_object" };
+    const { url, headers, body } = build(req);
+    return parse((await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as OpenAiResponse);
+  },
 
-    const headers = baseHeaders(target.provider, req.sessionKey, {
-      authorization: `Bearer ${target.provider.apiKey}`,
-    });
-    const raw = (await requestJson(
-      "POST",
-      joinUrl(target.provider.baseUrl, "chat/completions"),
+  async stream(req, onDelta) {
+    const { url, headers, body } = build(req);
+    const response = await requestStream(
+      url,
       headers,
-      body,
+      { ...body, stream: true, stream_options: { include_usage: true } },
       req.signal,
-      target.provider.id,
-    )) as OpenAiResponse;
+      req.target.provider.id,
+      req.onActivity,
+    );
+    if ("json" in response) return parse(response.json as OpenAiResponse);
 
-    const choice = raw.choices?.[0];
-    if (!choice?.message) throw new LlmError("OpenAI response has no choices[0].message");
-    const toolCalls: LlmToolCall[] = (choice.message.tool_calls ?? [])
-      .filter((tc) => tc.function?.name)
-      .map((tc, i) => ({
-        id: tc.id || `call_${i}_${Date.now().toString(36)}`,
-        name: tc.function?.name ?? "",
-        argumentsJson: tc.function?.arguments ?? "{}",
-      }));
-    const reasoning = choice.message.reasoning_content ?? choice.message.reasoning;
-    return {
-      text: textOf(choice.message.content),
-      toolCalls,
-      reasoning: reasoning || undefined,
-      finishReason: choice.finish_reason,
-      usage: raw.usage
-        ? {
-            inputTokens: raw.usage.prompt_tokens ?? 0,
-            outputTokens: raw.usage.completion_tokens ?? 0,
-            cachedTokens: raw.usage.prompt_tokens_details?.cached_tokens,
-          }
-        : undefined,
-    };
+    let text = "";
+    let reasoning = "";
+    let finishReason: string | undefined;
+    let usage: OpenAiResponse["usage"];
+    let seen = false;
+    let done = false;
+    const calls = new Map<number, { id: string; name: string; args: string }>();
+    for await (const event of response.events) {
+      if (event.data === "[DONE]") {
+        done = true;
+        break;
+      }
+      const chunk = eventJson<OpenAiChunk>(event);
+      if (!chunk) continue;
+      if (chunk.error) throw streamError(chunk.error);
+      if (chunk.usage) usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      if (!choice) continue;
+      seen = true;
+      const delta = choice.delta ?? {};
+      const thought = delta.reasoning_content ?? delta.reasoning;
+      if (thought) {
+        reasoning += thought;
+        onDelta({ type: "reasoning", text: thought });
+      }
+      if (delta.content) {
+        text += delta.content;
+        onDelta({ type: "text", text: delta.content });
+      }
+      for (const part of delta.tool_calls ?? []) {
+        const index = part.index ?? calls.size;
+        let call = calls.get(index);
+        if (!call) {
+          call = { id: "", name: "", args: "" };
+          calls.set(index, call);
+        }
+        if (part.id) call.id = part.id;
+        if (part.function?.name) {
+          const started = !call.name;
+          call.name += part.function.name;
+          if (started) onDelta({ type: "tool_call", name: call.name });
+        }
+        if (part.function?.arguments) call.args += part.function.arguments;
+      }
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+    }
+    if (!seen) throw new LlmError("OpenAI stream ended without a choice");
+    // A stream that just stops is a cut connection, not a short answer.
+    if (!done && !finishReason) throw new LlmError("stream interrupted: the OpenAI answer never finished");
+    return parse({
+      choices: [{
+        message: {
+          content: text,
+          reasoning_content: reasoning || undefined,
+          tool_calls: [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => ({
+            id: call.id || undefined,
+            type: "function",
+            function: { name: call.name, arguments: call.args || "{}" },
+          })),
+        },
+        finish_reason: finishReason,
+      }],
+      usage,
+    });
   },
 
   modelsUrl(provider: Provider): string {

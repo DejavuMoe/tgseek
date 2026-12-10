@@ -201,7 +201,166 @@ export function extractImageUrls(html: string, base: string): string[] {
   return [...images];
 }
 
-/** Picks the most article-like region (article > main > role=main > body) and flattens it. */
+/** Elements a page's main text may sit in. */
+const CONTAINERS = new Set(["div", "section", "article", "main", "td", "body"]);
+/** Class and id words of blocks that surround an article without being part of it. */
+const BOILERPLATE =
+  /(?:^|[\s_-])(?:comments?|sidebar|share|sharing|social|related|recommend(?:ed|ations?)?|promo|advert(?:isement)?|ads?|banner|cookies?|breadcrumbs?|newsletter|subscribe|popup|modal|menu|nav|navbar|footer|pagination|pager)(?:$|[\s_-])/i;
+/** A run of text at least this long outside a link counts as prose. */
+const PROSE_MIN_CHARS = 25;
+/** A region picked by text density must hold at least this much text, else the whole body is used. */
+const DENSITY_MIN_CHARS = 250;
+
+interface Region {
+  tag: string;
+  parent: Region | null;
+  /** Start of the opening tag and end of the closing tag. */
+  open: number;
+  close: number;
+  /** The content between the two tags. */
+  start: number;
+  end: number;
+  /** Characters of text inside, and how many of them are link text. */
+  text: number;
+  linkText: number;
+  /** Prose found directly inside, plus half of the prose of its direct children. */
+  score: number;
+  role: boolean;
+  boilerplate: boolean;
+}
+
+/** One pass over the tags: every container with where it sits and how much prose and link text it holds. */
+function regionsOf(html: string): Region[] {
+  // The root opens before everything else, so every container lies inside it.
+  const root: Region = { tag: "", parent: null, open: -1, close: html.length, start: 0, end: html.length, text: 0, linkText: 0, score: 0, role: false, boilerplate: false };
+  const all: Region[] = [root];
+  let top = root;
+  let links = 0;
+  let last = 0;
+  // Open containers by tag: a closing tag with nothing to close is told apart without walking the stack.
+  const open = new Map<string, number>();
+  const closeTop = (end: number, close: number) => {
+    top.end = end;
+    top.close = close;
+    open.set(top.tag, (open.get(top.tag) ?? 1) - 1);
+    const parent = top.parent!;
+    parent.text += top.text;
+    parent.linkText += top.linkText;
+    top = parent;
+  };
+  const addText = (to: number) => {
+    if (to <= last) return;
+    const length = html.slice(last, to).replace(/\s+/g, " ").trim().length;
+    if (!length) return;
+    top.text += length;
+    if (links > 0) {
+      top.linkText += length;
+    } else if (length >= PROSE_MIN_CHARS) {
+      const prose = 1 + Math.min(3, length / 100);
+      top.score += prose;
+      if (top.parent) top.parent.score += prose / 2;
+    }
+  };
+  for (const m of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    const index = m.index;
+    const tag = m[2]!.toLowerCase();
+    const closing = m[1] === "/";
+    addText(index);
+    last = index + m[0].length;
+    if (tag === "a") {
+      links = closing ? Math.max(0, links - 1) : links + 1;
+      continue;
+    }
+    if (!CONTAINERS.has(tag)) continue;
+    if (closing) {
+      if (!open.get(tag)) continue; // a stray closing tag
+      while (top.tag !== tag) closeTop(index, index);
+      closeTop(index, last);
+      continue;
+    }
+    if (m[3]!.trimEnd().endsWith("/")) continue;
+    // Table cells are often left open: the next cell ends the one before it.
+    if (tag === "td" && top.tag === "td") closeTop(index, index);
+    const attrs = m[3]!;
+    const names = `${attr(attrs, "class") ?? ""} ${attr(attrs, "id") ?? ""}`;
+    const region: Region = {
+      tag, parent: top, open: index, close: html.length, start: last, end: html.length, text: 0, linkText: 0, score: 0,
+      role: /\brole\s*=\s*["']?main\b/i.test(attrs),
+      boilerplate: tag !== "body" && tag !== "main" && tag !== "article" && BOILERPLATE.test(names),
+    };
+    all.push(region);
+    open.set(tag, (open.get(tag) ?? 0) + 1);
+    top = region;
+  }
+  addText(html.length);
+  while (top !== root) closeTop(html.length, html.length);
+  return all;
+}
+
+/** Containers nest, so one lies inside another exactly when it opens between the other's tags. */
+const inside = (region: Region, ancestor: Region): boolean =>
+  region.open > ancestor.open && region.open < ancestor.close;
+
+/** Of regions in document order, those that lie inside no other region of the list. */
+function outermost(regions: Region[]): Region[] {
+  const out: Region[] = [];
+  let end = -1;
+  for (const region of regions) {
+    if (region.open < end) continue;
+    out.push(region);
+    end = region.close;
+  }
+  return out;
+}
+
+/**
+ * The part of a page that carries its main text: the article element(s), else
+ * the main region, else the container with the densest prose, else the body.
+ * Blocks inside it that are mostly links or are named like page furniture
+ * (comments, sharing, related posts) are left out.
+ */
+export function mainContent(html: string): string {
+  const regions = regionsOf(html);
+  const root = regions[0]!;
+  // A hostile page may hold hundreds of thousands of containers: every step below is one pass over them.
+  const articles = outermost(regions.filter((r) => r.tag === "article"));
+  let picked: Region[];
+  if (articles.length) {
+    // One article that dwarfs the rest is the page (the others are comments or teasers); otherwise it is a list of them.
+    const total = articles.reduce((sum, r) => sum + r.text, 0);
+    const largest = articles.reduce((a, b) => (b.text > a.text ? b : a));
+    picked = articles.length === 1 || largest.text >= total * 0.6 ? [largest] : articles;
+  } else {
+    const main = regions.find((r) => r.tag === "main") ?? regions.find((r) => r.role);
+    // Where the page furniture seen so far ends: a container that opens before that lies inside it.
+    let furnitureEnd = -1;
+    const dense = regions
+      .filter((r) => {
+        const inFurniture = r.open < furnitureEnd;
+        if (r.boilerplate) furnitureEnd = Math.max(furnitureEnd, r.close);
+        return r !== root && r.tag !== "body" && !r.boilerplate && r.text >= DENSITY_MIN_CHARS && !inFurniture;
+      })
+      .map((r) => ({ r, value: r.score * (1 - r.linkText / Math.max(1, r.text)) }))
+      .reduce<{ r: Region; value: number } | null>((best, next) => (!best || next.value > best.value ? next : best), null);
+    picked = [main ?? (dense && dense.value > 0 ? dense.r : undefined) ?? regions.find((r) => r.tag === "body") ?? root];
+  }
+  return picked
+    .map((region) => {
+      const drop = outermost(
+        regions.filter((r) => inside(r, region) && r.text <= region.text * 0.5 && (r.boilerplate || (r.text >= 40 && r.linkText / r.text > 0.66))),
+      );
+      let out = "";
+      let at = region.start;
+      for (const r of drop) {
+        out += `${html.slice(at, r.open)}\n`;
+        at = r.close;
+      }
+      return out + html.slice(at, region.end);
+    })
+    .join("\n<hr>\n");
+}
+
+/** A page's title, description and main text (`mainContent`), flattened to plain text. */
 export function extractArticle(html: string, maxChars = 12_000): ParsedArticle {
   const title =
     metaContent(html, "og:title") || htmlToText(firstTag(html, ["title"]) ?? "") || htmlToText(firstTag(html, ["h1"]) ?? "");
@@ -210,11 +369,5 @@ export function extractArticle(html: string, maxChars = 12_000): ParsedArticle {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(script|style|noscript|svg|template|iframe|canvas|form)\b[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1\s*>/gi, "");
-  const region =
-    firstTag(cleaned, ["article"]) ??
-    firstTag(cleaned, ["main"]) ??
-    /<([a-z0-9]+)\b[^>]*role\s*=\s*["']main["'][^>]*>([\s\S]*?)<\/\1>/i.exec(cleaned)?.[2] ??
-    firstTag(cleaned, ["body"]) ??
-    cleaned;
-  return { title: clip(title, 200), description: clip(htmlToText(description), 500), text: clip(htmlToText(region), maxChars) };
+  return { title: clip(title, 200), description: clip(htmlToText(description), 500), text: clip(htmlToText(mainContent(cleaned)), maxChars) };
 }

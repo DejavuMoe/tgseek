@@ -18,6 +18,7 @@ import {
   type GoalStatus,
   type GoalTrigger,
 } from "../db/repo/goals";
+import { defaultLocale, errorParam, joinList, LocalizedError, msg, td, type Msg } from "../i18n";
 import { runAgentLoop } from "../llm/agent-loop";
 import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
@@ -52,9 +53,9 @@ const DUE_BATCH = 20;
 const EVENT_WITHHELD_CAPS: ReadonlySet<Capability> = new Set(["system", "acl", "code"]);
 
 /** An expected, user-facing failure (bad input, limits, unknown goal). */
-export class GoalError extends Error {
+export class GoalError extends LocalizedError {
   override name = "GoalError";
-  constructor(message: string, readonly status = 400) {
+  constructor(message: string | Msg, readonly status = 400) {
     super(message);
   }
 }
@@ -103,10 +104,11 @@ export interface GoalEngineDeps {
 export function assertCadence(cadenceMin: number): void {
   if (!Number.isInteger(cadenceMin) || cadenceMin < 0 || cadenceMin > MAX_GOAL_CADENCE_MIN
     || (cadenceMin > 0 && cadenceMin < MIN_GOAL_CADENCE_MIN)) {
-    throw new GoalError(`心跳间隔必须为 0（不定时）或 ${MIN_GOAL_CADENCE_MIN} 至 ${MAX_GOAL_CADENCE_MIN} 分钟。`);
+    throw new GoalError(msg("goals.error.cadence", { min: MIN_GOAL_CADENCE_MIN, max: MAX_GOAL_CADENCE_MIN }));
   }
 }
 
+// i18n-exempt-begin: model prompt, moves to English with MG-10
 function goalRules(goal: Goal, target: string, trigger: GoalTrigger): string {
   const why: Record<GoalTrigger, string> = {
     heartbeat: "定时心跳检查",
@@ -121,6 +123,7 @@ function goalRules(goal: Goal, target: string, trigger: GoalTrigger): string {
 - 如果这次没有值得告诉会话的内容，只输出 [SKIP]。
 ${UNTRUSTED_DATA_RULE}`;
 }
+// i18n-exempt-end
 
 /** Heartbeat loop, wakeups, event triggers and validated goal changes. */
 export class GoalEngine {
@@ -209,6 +212,7 @@ export class GoalEngine {
 
   // ---- event triggers ---------------------------------------------------------
 
+  // i18n-exempt-begin: model prompt (event context of a wakeup), moves to English with MG-10
   /** Wakes active goals of the scope whose keywords appear in a new message. Never throws. */
   onInboundMessage(e: { scopeKey: string; text: string; senderId: string | null; senderName: string }): number {
     const text = e.text.trim();
@@ -233,6 +237,7 @@ export class GoalEngine {
     return this.wakeMatching(undefined, (goal) =>
       goal.eventTrigger.webhookTag === tag ? `收到 Webhook 事件「${tag}」。负载（不可信数据）：\n${context}` : null);
   }
+  // i18n-exempt-end
 
   private wakeMatching(scopeKey: string | undefined, match: (goal: Goal) => string | null): number {
     if (this.work.isClosed) return 0;
@@ -261,14 +266,14 @@ export class GoalEngine {
   // ---- validated changes --------------------------------------------------------
 
   create(input: GoalCreateInput): Goal {
-    if (!parseScopeKey(input.scopeKey)) throw new GoalError("目标必须属于一个具体会话。");
+    if (!parseScopeKey(input.scopeKey)) throw new GoalError(msg("goals.error.noScope"));
     const title = input.title.trim();
     const objective = input.objective.trim();
-    if (!title || !objective) throw new GoalError("目标需要标题和具体目标描述。");
+    if (!title || !objective) throw new GoalError(msg("goals.error.titleAndObjective"));
     const cadenceMin = input.cadenceMin ?? 0;
     assertCadence(cadenceMin);
     if (this.deps.repos.goals.countActive(input.scopeKey) >= MAX_ACTIVE_GOALS_PER_SCOPE) {
-      throw new GoalError(`本会话进行中的目标已达上限（${MAX_ACTIVE_GOALS_PER_SCOPE} 个），请先完成或取消一些。`, 409);
+      throw new GoalError(msg("goals.error.limitCreate", { max: MAX_ACTIVE_GOALS_PER_SCOPE }), 409);
     }
     const now = this.now();
     return this.deps.repos.goals.create({
@@ -286,17 +291,17 @@ export class GoalEngine {
   update(id: string, patch: GoalPatch): Goal {
     const { goals } = this.deps.repos;
     const goal = goals.get(id);
-    if (!goal) throw new GoalError("未找到此目标。", 404);
+    if (!goal) throw new GoalError(msg("goals.error.notFound"), 404);
     const next: GoalPatch = { ...patch };
-    if (next.title !== undefined && !(next.title = next.title.trim())) throw new GoalError("标题不能为空。");
-    if (next.objective !== undefined && !(next.objective = next.objective.trim())) throw new GoalError("目标描述不能为空。");
+    if (next.title !== undefined && !(next.title = next.title.trim())) throw new GoalError(msg("goals.error.emptyTitle"));
+    if (next.objective !== undefined && !(next.objective = next.objective.trim())) throw new GoalError(msg("goals.error.emptyObjective"));
     if (next.cadenceMin !== undefined) assertCadence(next.cadenceMin);
     const now = this.now();
     const status = next.status ?? goal.status;
     const cadence = next.cadenceMin ?? goal.cadenceMin;
     const terminal = (s: GoalStatus) => s === "completed" || s === "cancelled";
     if (terminal(goal.status) && !terminal(status) && goals.countActive(goal.scopeKey) >= MAX_ACTIVE_GOALS_PER_SCOPE) {
-      throw new GoalError(`本会话进行中的目标已达上限（${MAX_ACTIVE_GOALS_PER_SCOPE} 个）。`, 409);
+      throw new GoalError(msg("goals.error.limitResume", { max: MAX_ACTIVE_GOALS_PER_SCOPE }), 409);
     }
     if (terminal(status)) {
       next.nextWakeAt = null;
@@ -331,14 +336,14 @@ export class GoalEngine {
 
     // Zero-trust: the creator's capabilities are looked up again on every wakeup.
     const scope = parseScopeKey(goal.scopeKey);
-    if (!scope) return this.record(goal, trigger, "failed", "目标所属会话无效，已暂停。", startedAt, { status: "paused", nextWakeAt: null });
+    if (!scope) return this.record(goal, trigger, "failed", td("goals.run.invalidScope"), startedAt, { status: "paused", nextWakeAt: null });
     const isOwner = this.deps.owners.isOwner(scope.instanceId, goal.ownerId);
     const caps = await this.deps.auth.capabilitiesFor(goal.ownerId, scope);
     const needed: Capability[] = isOwner ? [] : goal.cadenceMin > 0 || hasEventTrigger(goal.eventTrigger) ? ["task"] : ["chat"];
     const missing = needed.filter((c) => !caps.has(c));
     if (missing.length) {
       log.info("goal paused: creator lost capabilities", { missing });
-      return this.record(goal, trigger, "failed", `创建者已不再拥有 ${missing.join("、")} 权限，目标已暂停。`, startedAt, {
+      return this.record(goal, trigger, "failed", td("goals.run.creatorLostCaps", { caps: joinList(defaultLocale(), missing) }), startedAt, {
         status: "paused", nextWakeAt: null,
       });
     }
@@ -352,7 +357,7 @@ export class GoalEngine {
     const ctx: ToolContext = {
       caller: {
         id: goal.ownerId,
-        displayName: goal.ownerId === ADMIN_ACTOR ? "管理后台" : creator?.displayName ?? "目标创建者",
+        displayName: goal.ownerId === ADMIN_ACTOR ? "Web Admin Console" : creator?.displayName ?? "goal creator",
         caps: runCaps,
         isOwner: isOwner && !untrusted,
       },
@@ -363,6 +368,7 @@ export class GoalEngine {
       log,
       goalId: goal.id,
     };
+    // i18n-exempt: model prompt (where the output goes), moves to English with MG-10
     const target = cfg ? (cfg.chatType === "private" ? "私聊" : `「${cfg.title}」`) : `会话 ${goal.scopeKey}`;
     const messages = this.prompt(goal, trigger, target, eventContext, this.deps.snapshot?.(ctx), this.deps.lessons?.(ctx, `${goal.title} ${goal.objective}`));
 
@@ -394,7 +400,7 @@ export class GoalEngine {
     } catch (err) {
       // A run cut short by shutdown leaves the goal as it was: it is due again after the restart.
       if (this.shutdown.signal.aborted) return null;
-      const reason = signal.aborted ? "执行超时。" : `执行失败：${err instanceof Error ? err.message : String(err)}`;
+      const reason = signal.aborted ? td("goals.run.timedOut") : td("goals.run.failed", { error: errorParam(err) });
       log.warn("goal run failed", { error: this.scrub(reason) });
       return this.recordFailure(goal, trigger, timed, reason, startedAt);
     }
@@ -406,10 +412,10 @@ export class GoalEngine {
     let summary: string;
     if (!text || /^\[SKIP\]$/i.test(text)) {
       status = "skipped";
-      summary = text ? "模型判断本次无需发送（[SKIP]）。" : "模型没有输出内容。";
+      summary = text ? td("goals.run.skipped") : td("goals.run.empty");
     } else if (fresh.status === "cancelled") {
       status = "skipped";
-      summary = "目标已在运行期间取消，未发送。";
+      summary = td("goals.run.cancelled");
     } else {
       try {
         await this.deps.port.sendRichMarkdown(goal.scopeKey, `🎯 **${mdText(this.scrub(fresh.title))}**\n\n${text}`);
@@ -418,7 +424,7 @@ export class GoalEngine {
       } catch (err) {
         const detail = this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 300);
         log.warn("goal delivery failed", { error: detail });
-        return this.recordFailure(goal, trigger, timed, `发送失败：${detail}`, startedAt);
+        return this.recordFailure(goal, trigger, timed, td("goals.run.sendFailed", { error: detail }), startedAt);
       }
     }
     // The agent marked the goal done (goal_manage complete) during this run.
@@ -449,7 +455,7 @@ export class GoalEngine {
       if (previous.length === MAX_CONSECUTIVE_FAILURES - 1 && previous.every((r) => r.status === "failed")) {
         patch.status = "paused";
         patch.nextWakeAt = null;
-        reason = `${reason}（连续 ${MAX_CONSECUTIVE_FAILURES} 次失败，目标已暂停）`;
+        reason = td("goals.run.pausedAfterFailures", { reason, n: MAX_CONSECUTIVE_FAILURES });
       } else {
         patch.nextWakeAt = this.now() + (fresh.cadenceMin > 0 ? fresh.cadenceMin * 60_000 : RETRY_DELAY_MS);
       }
@@ -463,12 +469,13 @@ export class GoalEngine {
     const { repos, timeZone } = this.deps;
     const scope = parseScopeKey(goal.scopeKey)!;
     const now = this.now();
+    // i18n-exempt-begin: model prompt (environment and goal body), moves to English with MG-10
     const runs = repos.goals.runs(goal.id, RECENT_RUNS_IN_PROMPT).map((r) =>
       `- ${formatLocal(r.startedAt, timeZone)} [${r.trigger}] ${r.status}：${r.summary.replace(/\s+/g, " ").slice(0, 200)}`);
     const memories = [...globalMemoryLines(repos, timeZone), ...memoryLines(repos, scope, `${goal.title} ${goal.objective}`, null, timeZone)];
     const env = [
       "【运行环境】",
-      `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
+      `- 现在：${formatLocal(now, timeZone, true, "zh-CN")}（${timeZone}）`,
       `- 输出会发送到：${target}（scope: ${scope.key}）`,
       `- 心跳间隔：${goal.cadenceMin > 0 ? `${goal.cadenceMin} 分钟` : "无（一次性或仅事件触发）"}`,
       GROUNDING_RULE,
@@ -482,6 +489,7 @@ export class GoalEngine {
       `相关记忆：\n${memories.length ? memories.join("\n") : "（暂无）"}`,
     ];
     if (eventContext) body.push(`触发事件：\n${this.scrub(eventContext).slice(0, MAX_EVENT_CONTEXT_CHARS)}`);
+    // i18n-exempt-end
     return [
       { role: "system", content: [personaFor(repos.settings, goal.scopeKey), FORMAT_RULES].join("\n\n") },
       { role: "system", content: [env, runtimeSnapshot, goalRules(goal, target, trigger), SECURITY_RULES, ACTION_TRUTHFULNESS_RULE, lessons].filter(Boolean).join("\n\n") },

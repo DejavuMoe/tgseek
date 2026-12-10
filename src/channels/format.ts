@@ -2,7 +2,7 @@
  * Converts tgseek's canonical HTML subset into the dialect a channel asks
  * for and chunks it to the channel's message length limit.
  */
-import { htmlToPlain, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain, unescapeHtml } from "../format/html";
+import { htmlToPlain, htmlToPlainWithLinks, prepareHtmlChunks, sanitizeHtml, splitHtml, splitPlain, unescapeHtml } from "../format/html";
 import type { ChannelCapabilities } from "./types";
 
 interface Frame {
@@ -145,8 +145,8 @@ export function splitMarkdown(md: string, maxLength: number): string[] {
 /**
  * Prepares tgseek's canonical HTML for a platform: HTML platforms get the
  * sanitized subset, split with balanced tags; Markdown platforms get a
- * converted, fence-safe split; plain platforms get tag-free text. Empty input
- * yields no chunks.
+ * converted, fence-safe split; plain platforms get tag-free text in which a
+ * web link keeps its address. Empty input yields no chunks.
  */
 export function formatOutboundChunks(
   html: string,
@@ -164,6 +164,6 @@ export function formatOutboundChunks(
       return md ? splitMarkdown(md, maxLength) : [];
     }
     case "plain":
-      return splitPlain(htmlToPlain(sanitizeHtml(html, opts)), maxLength);
+      return splitPlain(htmlToPlainWithLinks(sanitizeHtml(html, opts)), maxLength);
   }
 }

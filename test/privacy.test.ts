@@ -131,3 +131,35 @@ describe("privacy guard (§6.5)", () => {
     expect(own.content).toContain(SERVER_V4);
   });
 });
+
+describe("a text that is still being written", () => {
+  test("shows nothing that may be the beginning of a protected value", () => {
+    registerSecret("s3cr3t! pass$word");
+    const g = guard();
+    g.add("Acme Internal");
+    // A registered secret with characters no word has: its first half is held back, the whole is the scrub's to hide.
+    expect(g.settled("the key is s3cr3t! pa")).toBe("the key is ");
+    expect(g.settled("the key is s3")).toBe("the key is ");
+    expect(g.settled("the key is s3cr3t! pass$word. ")).toBe("the key is s3cr3t! pass$word. ");
+    expect(g.forChat(GROUP_SCOPE, "the key is s3cr3t! pass$word. ")).not.toContain("pass$word");
+    // A configured literal, whatever its case.
+    expect(g.settled("we work at ACME Int")).toBe("we work at ");
+    expect(g.settled("hosted on vps.exam")).toBe("hosted on ");
+    // A character whose lower-case form is longer only holds back the end a literal could reach.
+    expect(g.settled(`${"A long sentence that is safely in the past. ".repeat(3)}\u0130stanbul`)).toStartWith("A long sentence that is safely in the past. A long");
+    // An address written with separators.
+    expect(g.settled("it is 203 . 0 . 11")).toBe("it is ");
+    expect(g.settled("it is 203。0。")).toBe("it is ");
+    expect(g.settled("it is 203 dot 0 dot")).toBe("it is ");
+    // Ordinary text is shown as it comes; a number only waits for what follows it. (The texts end in a
+    // space: any letter may be the first of some secret registered elsewhere in this test run.)
+    expect(g.settled("There are three dots here. ")).toBe("There are three dots here. ");
+    expect(g.settled("Step 2")).toBe("Step ");
+    expect(g.settled("Step 2 is next. ")).toBe("Step 2 is next. ");
+  });
+
+  test("a guard that protects no address holds no number back", () => {
+    const g = new PrivacyGuard(options);
+    expect(g.settled("Step 2 ")).toBe("Step 2 ");
+  });
+});

@@ -2,7 +2,7 @@ import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
 import { looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
 import { isContextOverflowError } from "./tokens";
-import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
+import type { JsonSchemaTool, LlmClient, LlmDelta, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
 
 /** Default cap on tool rounds per foreground user trigger (§5.3). */
 export const MAX_TOOL_ITERATIONS = 15;
@@ -55,7 +55,21 @@ export interface AgentLoopOptions {
   softDeadline?: { signal: AbortSignal; onReached?: () => Promise<string | null> | string | null };
   /** Observes every tool call with its outcome, in execution order (session transcript). Must not throw. */
   onToolRun?: (call: LlmToolCall, outcome: ToolRunOutcome) => void;
+  /** Watches the answer while it is generated; with it the model calls are streamed. */
+  stream?: AgentLoopStream;
   log?: Logger;
+}
+
+/**
+ * What a preview of the turn is fed with. The text of one model response comes
+ * in pieces; `activity` (the model starts calling tools, or they start to run)
+ * ends it, and the next piece of text belongs to a new response. `reset` voids
+ * what was shown: the response is being produced again. None of these may throw.
+ */
+export interface AgentLoopStream {
+  text(delta: string): void;
+  activity(toolNames: string[]): void;
+  reset(): void;
 }
 
 export interface AgentLoopResult {
@@ -147,14 +161,24 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
   let shrunk = false;
   // A request that outgrew the model's window through tool results is retried once with them shrunk.
   // The first request carries no tool result of this turn: that overflow is the caller's to handle.
+  const stream = opts.stream;
+  const onDelta = stream
+    ? (delta: LlmDelta) => {
+        if (delta.type === "text") stream.text(delta.text);
+        else if (delta.type === "tool_call") stream.activity([delta.name]);
+        else if (delta.type === "reset") stream.reset();
+      }
+    : undefined;
   const generate = async (request: Parameters<LlmClient["generate"]>[0]) => {
-    const params = opts.purpose || opts.scopeKey ? { ...request, purpose: opts.purpose, scopeKey: opts.scopeKey } : request;
+    const params = { ...request, ...(opts.purpose || opts.scopeKey ? { purpose: opts.purpose, scopeKey: opts.scopeKey } : {}), ...(onDelta ? { onDelta } : {}) };
     try {
       return await llm.generate(params);
     } catch (err) {
       if (shrunk || !isContextOverflowError(err) || !shrinkToolResults(messages)) throw err;
       shrunk = true;
       opts.log?.warn("model refused the request as too large; retrying with shorter tool results", { slot: opts.slot });
+      // Whatever the refused attempt wrote is not part of the answer.
+      stream?.reset();
       return await llm.generate(params);
     }
   };
@@ -214,6 +238,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         });
         messages.push({ role: "assistant", content: response.text });
         messages.push({ role: "user", content: readOnlyTurn ? READ_ONLY_ACTION_NOTICE : HALLUCINATED_ACTION_NOTICE });
+        stream?.reset();
         continue;
       }
       result.text = response.text;
@@ -277,6 +302,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         while (end < calls.length && end < MAX_CALLS_PER_ROUND && end - i < MAX_PARALLEL_READS && runner.readOnly(calls[end]!.name)) end++;
       }
       const limits = { remainingImages: Math.max(0, remainingImages), signal: opts.signal };
+      stream?.activity(calls.slice(i, end).map((call) => call.name));
       const batch = await Promise.all(calls.slice(i, end).map((call) => runner.run(call, limits)));
       for (const [k, outcome] of batch.entries()) record(calls[i + k]!, outcome);
       i = end;

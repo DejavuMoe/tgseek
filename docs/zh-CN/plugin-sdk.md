@@ -316,7 +316,7 @@ export default definePlugin({
 | `inbound.dispatch(event)` | 在 Webhook 或套接字处理函数里（`start` 的 sink 之外）把标准化事件送进核心。只接受本实例的事件；实例未运行时返回 `false`。 |
 | `actions.lookup(token)` | 核心在本实例某个聊天里发出的按钮令牌的类型、作用域和过期时间，找不到时为 `null`。 |
 | `verification.isPending(scopeKey, userId)` | 本实例某个聊天里的成员是否还要回答入群验证。 |
-| `reportStatus(status)` | 保存一个显示在管理后台里的小状态对象。 |
+| `reportStatus(status)` | 保存一个显示在管理后台里的小状态对象。按约定（核心 ≥ `0.6.3`），`status.problems` 是一组 `{ code, message }` 形式的设置问题，例如 `{ code: "group_privacy", message: "…" }`：`code` 用 lower_snake_case，`message` 是不超过 300 个字符的朴素英文，最多 5 条。概览和 `sys_status` 会把它们显示成健康提示；每次请上报完整的列表；没有 `problems` 的状态不显示任何提示。 |
 
 返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`messageLink`、`directory`、`sendMedia`、`react`、`sendPoll`、`stopPoll`），还可以有 `streamPort`、`interactionPort`、`modPort` 和 `tools`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
 
@@ -332,6 +332,10 @@ export default definePlugin({
 通道支持时，核心把它们以 `chat_react`、`chat_send_poll` 和（用于沙盒文件的）`sandbox_send_file` 工具提供给模型。
 
 **入站附件。** 除 `images` 外，规范化后的 `InboundMessage`（以及它的 `replyTo`）可以带 `attachments: InboundAttachment[]`，涵盖语音、音频、视频、动图、文档和贴纸。`InboundAttachment` 包含 `kind`、可选的 `mime`、`filename`、`size` 和 `durationSec`，以及一个懒加载的 `load(signal?)`，用来把字节下载到内存；请在 `load` 里自行限制大小，平台提供大小时也请填写 `size`。核心自己从不把字节写入磁盘：文档只在一次对话轮次里被读取（文本摘录；调用者可以使用沙盒时，还会在其沙盒工作区的 `.inbox/` 里保存一份副本），历史里只保存元数据。
+
+**流式草稿与停止**（核心 ≥ `0.6.3`）。`port.sendDraft(chatId, draftId, message, opts?)` 是可选的，用来在回答生成期间显示或更新一个临时预览（私聊里核心最快每 250 毫秒调用一次）。它返回 `Promise<boolean | "stopped">`：`true` 表示预览已显示，`false` 表示这个会话不能显示预览（核心随后改用“正在输入”），`"stopped"` 表示读者在平台上停止了这份草稿，例如点了 Telegram 的停止按钮。收到 `"stopped"` 时，核心结束生成，并把已写出的部分作为回复发送，不会发出错提示。这个约定双向兼容：早于 `0.6.3` 的核心把 `"stopped"` 当作“已显示”，仍然返回 `true` 或 `false` 的插件继续可用，只是无法报告停止。在群里核心不调用 `sendDraft`，而是通过 `edit` 编辑它的“思考中”消息，所以请如实声明 `supportsEdit`。
+
+**纯文本平台上的链接**（核心 ≥ `0.6.3`）。对声明 `richFormat: "plain"` 的驱动，核心会把每个网页链接的地址以 `标题 (https://…)` 的形式附在文字里。纯文本驱动不用做任何事，也不要自己改写链接。
 
 **入站表情回应**（核心 ≥ `0.6.2`）。驱动可以用 `{ type: "reaction", reaction }` 报告某条消息上的表情回应，其中 `InboundReaction` 包含 `instanceId`、`platform`、`chatId`、`chatType`、`messageId`、`user`（一个 `InboundSender`）、`added` 和 `removed`（emoji 或平台的短名称，例如 `+1`；可选的 `current` 是这个人改动后的完整集合）以及 `timestampMs`。请使用与消息以及 `send` 结果相同的会话 ID 和消息 ID，这样核心才能把表情回应对应到它自己的回复。每个事件最多 `MAX_REACTIONS_PER_EVENT`（20）项，每项最多 `MAX_REACTION_CHARS`（64）个字符，并且不要报告机器人自己的表情回应。这个事件是可选的。核心只把它用于一件事：回复所针对的人或主人对机器人某条回复点的赞或踩，就是对那一轮的反馈（规范 §10.5）。其他消息上的表情回应会被丢弃，什么都不保存。
 

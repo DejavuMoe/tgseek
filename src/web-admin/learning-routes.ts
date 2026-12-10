@@ -16,6 +16,7 @@
 import { z } from "zod";
 
 import type { Repos } from "../db/repo";
+import { errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import { LEARNING_KINDS, LEARNING_STATUSES, type LearningEvent } from "../db/repo/learning-events";
 import { LESSON_CAPS, LESSON_KINDS, MAX_LESSON_CHARS, validReach, type Lesson } from "../db/repo/lessons";
 import { LedgerError } from "../learning/ledger";
@@ -23,6 +24,7 @@ import type { Learning } from "../learning/wiring";
 import { redact } from "../logger";
 import { GLOBAL_SCOPE_KEY, isValidScopeKey, parseScopeKey } from "../scope";
 import type { RuntimeSettingsValues } from "../settings";
+import { requestLocale } from "./auth";
 
 export interface LearningApiDeps {
   repos: Pick<Repos, "acl" | "channels" | "settings" | "usage"> & Partial<Pick<Repos, "learningEvents" | "lessons" | "outcomes">>;
@@ -30,8 +32,9 @@ export interface LearningApiDeps {
   settings?: () => RuntimeSettingsValues;
 }
 
-class LearningRouteError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) {
+/** A failure of these routes; its message is worded for the console's language when the answer is sent. */
+class LearningRouteError extends LocalizedError {
+  constructor(readonly status: number, message: string | Msg, readonly code?: string, readonly field?: string) {
     super(message);
   }
 }
@@ -46,15 +49,15 @@ const lessonText = z.string().trim().min(4).max(MAX_LESSON_CHARS);
 
 function validate<T>(schema: z.ZodType<T>, value: unknown, field: string): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new LearningRouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", field);
+  if (!parsed.success) throw new LearningRouteError(400, msg("api.common.invalidInput"), "INVALID_INPUT", field);
   return parsed.data;
 }
 
 async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
-  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new LearningRouteError(415, "请求需要使用 JSON 格式。");
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new LearningRouteError(415, msg("api.common.jsonRequired"));
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
-    throw new LearningRouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", parsed.error.issues[0]?.path.map(String).join(".") ?? "");
+    throw new LearningRouteError(400, msg("api.common.invalidInput"), "INVALID_INPUT", parsed.error.issues[0]?.path.map(String).join(".") ?? "");
   }
   return parsed.data;
 }
@@ -74,11 +77,14 @@ export async function handleLearningApi(req: Request, url: URL, deps: LearningAp
   try {
     return await dispatch(req, url, deps);
   } catch (err) {
+    const locale = requestLocale(req);
     if (err instanceof LearningRouteError) {
-      return json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
+      return json({ error: errorText(err, locale), ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
     }
     if (err instanceof LedgerError) {
-      const message = err.code === "WRONG_STATUS" ? "这一条已经处理过了。" : err.code === "NOT_FOUND" ? "找不到这条学习记录。" : `没能完成：${redact(err.message)}`;
+      const message = err.code === "WRONG_STATUS" ? t(locale, "api.learning.resolved")
+        : err.code === "NOT_FOUND" ? t(locale, "api.learning.notFound")
+        : t(locale, "api.learning.failed", { reason: redact(errorText(err, locale)) });
       return json({ error: message, code: `LEARNING_${err.code}` }, { status: err.code === "NOT_FOUND" ? 404 : err.status });
     }
     throw err;
@@ -91,7 +97,7 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
   const { repos } = deps;
   const { learningEvents, lessons, outcomes } = repos;
   const learning = deps.learning;
-  if (!learning || !learningEvents || !lessons || !outcomes) throw new LearningRouteError(503, "当前服务尚未启用学习。", "LEARNING_UNAVAILABLE");
+  if (!learning || !learningEvents || !lessons || !outcomes) throw new LearningRouteError(503, msg("api.learning.unavailable"), "LEARNING_UNAVAILABLE");
   const method = req.method;
   const query = (key: string) => url.searchParams.get(key);
 
@@ -200,23 +206,23 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
         scopeKey: anyScope, kind: z.enum(LESSON_KINDS), subject: z.string().trim().max(64).optional(), text: lessonText,
       }));
       const reach = { kind: input.kind, scopeKey: input.scopeKey, subject: input.subject ?? "" };
-      if (!validReach(reach)) throw new LearningRouteError(400, "这个范围和类型不能搭配，或者缺少工具、技能、成员的名称。", "LESSON_REACH_INVALID", "kind");
+      if (!validReach(reach)) throw new LearningRouteError(400, msg("api.learning.lessonReach"), "LESSON_REACH_INVALID", "kind");
       return json({ lesson: lessonView(learning.lessons.adminAdd(reach, input.text)) }, { status: 201 });
     }
     if (second !== undefined && third === undefined && (method === "PUT" || method === "DELETE")) {
       const id = validate(positiveId, second, "id");
       if (method === "DELETE") {
-        if (!learning.lessons.adminRetire(id)) throw new LearningRouteError(404, "找不到这条经验。", "LESSON_NOT_FOUND");
+        if (!learning.lessons.adminRetire(id)) throw new LearningRouteError(404, msg("api.learning.lessonNotFound"), "LESSON_NOT_FOUND");
         return json({ retired: true });
       }
       const input = await body(req, z.strictObject({ text: lessonText }));
       const lesson = learning.lessons.adminEdit(id, input.text);
-      if (!lesson) throw new LearningRouteError(404, "找不到这条经验。", "LESSON_NOT_FOUND");
+      if (!lesson) throw new LearningRouteError(404, msg("api.learning.lessonNotFound"), "LESSON_NOT_FOUND");
       return json({ lesson: lessonView(lesson) });
     }
     if (second !== undefined && third === "restore" && method === "POST") {
       const lesson = learning.lessons.adminRestore(validate(positiveId, second, "id"));
-      if (!lesson) throw new LearningRouteError(404, "找不到这条已退役的经验。", "LESSON_NOT_FOUND");
+      if (!lesson) throw new LearningRouteError(404, msg("api.learning.retiredLessonNotFound"), "LESSON_NOT_FOUND");
       return json({ lesson: lessonView(lesson) });
     }
     return null;
@@ -226,7 +232,7 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
   if (first === "chat" && second === undefined && (method === "GET" || method === "PUT")) {
     const scopeKey = validate(conversationScope, query("scope"), "scope");
     let chat = repos.settings.getChat(scopeKey);
-    if (!chat) throw new LearningRouteError(404, "找不到这个会话。", "CHAT_NOT_FOUND");
+    if (!chat) throw new LearningRouteError(404, msg("api.common.chatNotFound"), "CHAT_NOT_FOUND");
     if (method === "PUT") {
       const input = await body(req, z.strictObject({ learningEnabled: z.boolean() }));
       chat = repos.settings.updateChatConfig(scopeKey, { learningEnabled: input.learningEnabled }) ?? chat;

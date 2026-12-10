@@ -35,6 +35,7 @@ export function createSandboxTools(runner: SandboxRunner) {
   return [
     defineTool({
       name: "sandbox_exec",
+      activity: "code",
       description:
         "Run a shell command in the current caller's isolated workspace; returns the exit code and the redacted stdout and stderr. cwd defaults to the workspace root. To run Bun, use exec bun. The owner's sandbox allows direct network access by default, and with the external mount enabled can use @workspace/ relative paths; only non-owner members have the network disabled by default.",
       schema: z.object({
@@ -48,6 +49,7 @@ export function createSandboxTools(runner: SandboxRunner) {
     }),
     defineTool({
       name: "sandbox_read_file",
+      activity: "code",
       description: "Read a text file in the sandbox workspace (UTF-8, up to 64 KiB; sensitive information is redacted). path is relative to the workspace.",
       schema: z.object({ path: relPath }),
       ...ACCESS,
@@ -56,6 +58,7 @@ export function createSandboxTools(runner: SandboxRunner) {
     }),
     defineTool({
       name: "sandbox_write_file",
+      activity: "code",
       description: "Write a text file in the sandbox workspace (UTF-8, overwrites existing content, up to 512 KiB); parent directories are created automatically. path is relative to the workspace.",
       schema: z.object({ path: relPath, content: z.string().max(SANDBOX_MAX_WRITE_BYTES) }),
       ...ACCESS,
@@ -64,6 +67,7 @@ export function createSandboxTools(runner: SandboxRunner) {
     }),
     defineTool({
       name: "sandbox_list_files",
+      activity: "code",
       description: "List the files and subdirectories (type and size) in a directory of the sandbox workspace. path is relative to the workspace, default the root.",
       schema: z.object({ path: relPath.optional() }),
       ...ACCESS,
@@ -72,6 +76,7 @@ export function createSandboxTools(runner: SandboxRunner) {
     }),
     defineTool({
       name: "sandbox_edit_file",
+      activity: "code",
       description: "Replace exact text in a UTF-8 file in the workspace. If it matches in several places, give a longer original text, or use replaceAll to replace every match.",
       schema: z.object({
         path: relPath,

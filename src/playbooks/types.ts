@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { CoverageGap, ReadOnlyHttpClient } from "../connectors";
 import type { ScheduledJob } from "../db/repo/jobs";
+import { LocalizedError, msg, type Msg } from "../i18n";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 import type { SecretsVault } from "../secrets/vault";
@@ -123,7 +124,10 @@ export interface PlaybookRunResult {
   coverageGaps: CoverageGap[];
   /** Message ids of the delivered report (or failure notice). */
   messageIds: string[];
+  /** Why the run failed, as stored (the installation's default locale). */
   error?: string;
+  /** The same reason, worded for each reader (an owner notice about the job). */
+  reason?: Msg;
 }
 
 /** A failure that must stop the run without touching the baseline (auth, missing secret, partial repo list). */
@@ -137,8 +141,8 @@ export class PlaybookAbortError extends Error {
   }
 }
 
-export class TemplateUnavailableError extends Error {
-  constructor() { super("任务模板已停用。"); }
+export class TemplateUnavailableError extends LocalizedError {
+  constructor() { super(msg("jobs.template.unavailable")); }
 }
 
 type RegisteredTemplate = AnyPlaybookDefinition & { pluginId: string };

@@ -52,7 +52,7 @@ function isValidTimeZone(tz: string): boolean {
 const EnvSchema = z.object({
   TZ: z.preprocess(
     emptyToUndefined,
-    z.string().trim().default("Asia/Shanghai").refine(isValidTimeZone, "不是合法的 IANA 时区"),
+    z.string().trim().default("Asia/Shanghai").refine(isValidTimeZone, "not a valid IANA time zone"),
   ),
   ADMIN_WEB_BIND: z.preprocess(emptyToUndefined, z.string().trim().min(1).default("0.0.0.0")),
   ADMIN_WEB_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(65535).default(8787)),
@@ -83,7 +83,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`);
-    throw new ConfigError(`环境变量校验失败：\n  ${issues.join("\n  ")}`);
+    throw new ConfigError(`invalid environment variables:\n  ${issues.join("\n  ")}`);
   }
   const e = parsed.data;
   return {

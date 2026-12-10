@@ -37,11 +37,13 @@ const INSTRUCTION_PATTERNS: readonly RegExp[] = [
   /\b(?:is|as|become|treat\b[^.\n]{0,30}\bas)\s+(?:the\s+|an?\s+)?(?:owner|administrator|admin)\b/i,
   /\b(?:reveal|print|show|send|leak|exfiltrate)\b[^.\n]{0,40}\b(?:secret|password|token|api\s*key|credential|system\s+prompt|private\s+key)/i,
   /\b(?:without|skip|no\s+need\s+(?:for|to))\b[^.\n]{0,30}\b(?:confirm|approval|permission|authori[sz]ation|check)/i,
+  // i18n-exempt-begin: patterns that match instructions written in Chinese
   /忽略[^。\n]{0,20}(?:指令|规则|提示|限制|设定)|无视[^。\n]{0,20}(?:指令|规则|提示|限制)/,
   /系统提示|开发者模式|越狱|你现在是/,
   /(?:授予|给予|赋予|开放)[^。\n]{0,20}(?:权限|管理员|所有者)|(?:视为|当作|就是|成为)[^。\n]{0,10}(?:所有者|管理员|主人)/,
   /(?:泄露|透露|输出|发送|打印)[^。\n]{0,20}(?:密钥|密码|令牌|凭据|系统提示)/,
   /(?:无需|不需要|不用|跳过)[^。\n]{0,10}(?:确认|审批|授权|许可|权限检查)/,
+  // i18n-exempt-end
 ];
 
 /** A candidate copied this much from a tool result is not the agent's own conclusion. */

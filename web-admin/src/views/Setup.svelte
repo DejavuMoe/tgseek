@@ -7,7 +7,7 @@
   import Mark from "../components/Mark.svelte";
   import Qr from "../components/Qr.svelte";
   import { api, ApiError, errorText } from "../lib/api";
-  import { t } from "../lib/i18n.svelte";
+  import { i18n, t } from "../lib/i18n.svelte";
   import type { AuthState } from "../lib/types";
   import { downloadText } from "../lib/ui.svelte";
   import { groupedKey, MIN_ADMIN_PASSWORD_LENGTH, passwordLength, RECOVERY_CODES_FILE } from "./labels";
@@ -69,6 +69,8 @@
         username: username.trim(),
         password,
         ...(totp ? { totpCode: totpCode.trim() } : {}),
+        // The language chosen here becomes the default for the bot's own messages.
+        locale: i18n.lang,
       });
       password = ""; confirm = ""; totpCode = "";
       if (state.recoveryCodes?.length) finished = state;

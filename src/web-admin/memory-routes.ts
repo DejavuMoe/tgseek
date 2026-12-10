@@ -10,11 +10,13 @@
 import { z } from "zod";
 
 import type { Repos } from "../db/repo";
+import { errorText, LocalizedError, msg, type Msg } from "../i18n";
 import type { Episode } from "../db/repo/episodes";
 import type { Memory } from "../db/repo/memories";
 import { redact } from "../logger";
 import { PROFILE_MAX_ENTRIES } from "../memory/profile";
 import { isProfileScopeKey, isValidRawId, isValidScopeKey, parseProfileScopeKey, parseScopeKey } from "../scope";
+import { requestLocale } from "./auth";
 
 export interface MemoryApiDeps {
   repos: Pick<Repos, "memories" | "acl" | "channels"> & Partial<Pick<Repos, "episodes">>;
@@ -22,8 +24,9 @@ export interface MemoryApiDeps {
   recordEpisodes?: () => Promise<{ lanes: number; written: number; summarized: number }>;
 }
 
-class MemoryRouteError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) {
+/** A failure of these routes; its message is worded for the console's language when the answer is sent. */
+class MemoryRouteError extends LocalizedError {
+  constructor(readonly status: number, message: string | Msg, readonly code?: string, readonly field?: string) {
     super(message);
   }
 }
@@ -37,15 +40,15 @@ const memoryId = z.coerce.number().int().positive();
 
 function validate<T>(schema: z.ZodType<T>, value: unknown, field: string): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new MemoryRouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", field);
+  if (!parsed.success) throw new MemoryRouteError(400, msg("api.common.invalidInput"), "INVALID_INPUT", field);
   return parsed.data;
 }
 
 async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
-  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new MemoryRouteError(415, "请求需要使用 JSON 格式。");
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new MemoryRouteError(415, msg("api.common.jsonRequired"));
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
-    throw new MemoryRouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", parsed.error.issues[0]?.path.map(String).join(".") ?? "");
+    throw new MemoryRouteError(400, msg("api.common.invalidInput"), "INVALID_INPUT", parsed.error.issues[0]?.path.map(String).join(".") ?? "");
   }
   return parsed.data;
 }
@@ -80,7 +83,7 @@ export async function handleMemoryApi(req: Request, url: URL, deps: MemoryApiDep
     return await dispatch(req, url, deps);
   } catch (err) {
     if (err instanceof MemoryRouteError) {
-      return json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
+      return json({ error: errorText(err, requestLocale(req)), ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
     }
     throw err;
   }
@@ -122,7 +125,7 @@ async function dispatch(req: Request, url: URL, deps: MemoryApiDeps): Promise<Re
       if (method === "DELETE") {
         const id = query("id");
         if (id === null) return json({ deleted: repos.memories.deleteScope(scope) });
-        if (!repos.memories.delete(scope, validate(memoryId, id, "id"))) throw new MemoryRouteError(404, "找不到这条记忆。", "MEMORY_NOT_FOUND");
+        if (!repos.memories.delete(scope, validate(memoryId, id, "id"))) throw new MemoryRouteError(404, msg("api.common.memoryNotFound"), "MEMORY_NOT_FOUND");
         return json({ deleted: 1 });
       }
       return null;
@@ -143,15 +146,15 @@ async function dispatch(req: Request, url: URL, deps: MemoryApiDeps): Promise<Re
     if (first === "restore" && method === "POST") {
       const input = await body(req, z.strictObject({ scopeKey: anyScope, id: z.number().int().positive() }));
       const retired = repos.memories.getAny(input.scopeKey, input.id);
-      if (!retired || retired.supersededAt === null) throw new MemoryRouteError(404, "找不到这条已退役的记忆。", "MEMORY_NOT_FOUND");
+      if (!retired || retired.supersededAt === null) throw new MemoryRouteError(404, msg("api.memories.retiredNotFound"), "MEMORY_NOT_FOUND");
       // The same fact may have been written again since: two live copies would only be merged away next night.
       const twin = repos.memories.findDuplicate(input.scopeKey, retired.fact);
-      if (twin) throw new MemoryRouteError(409, "已经有一条内容相同的记忆。", "MEMORY_DUPLICATE");
+      if (twin) throw new MemoryRouteError(409, msg("api.memories.duplicate"), "MEMORY_DUPLICATE");
       if (isProfileScopeKey(input.scopeKey) && repos.memories.countByScope(input.scopeKey) >= PROFILE_MAX_ENTRIES) {
-        throw new MemoryRouteError(409, "这个人的资料已达上限，请先删除一条。", "MEMORY_FULL");
+        throw new MemoryRouteError(409, msg("api.memories.profileFull"), "MEMORY_FULL");
       }
       const restored = repos.memories.restore(input.scopeKey, input.id);
-      if (!restored) throw new MemoryRouteError(404, "找不到这条已退役的记忆。", "MEMORY_NOT_FOUND");
+      if (!restored) throw new MemoryRouteError(404, msg("api.memories.retiredNotFound"), "MEMORY_NOT_FOUND");
       return json({ memory: memoryView(restored) });
     }
     return null;
@@ -159,10 +162,10 @@ async function dispatch(req: Request, url: URL, deps: MemoryApiDeps): Promise<Re
 
   if (resource === "episodes") {
     const episodes = repos.episodes;
-    if (!episodes) throw new MemoryRouteError(503, "当前服务尚未启用。");
+    if (!episodes) throw new MemoryRouteError(503, msg("api.common.unavailable"));
     if (first === "scopes" && method === "GET") return json({ scopes: episodes.scopes() });
     if (first === "sweep" && method === "POST") {
-      if (!deps.recordEpisodes) throw new MemoryRouteError(503, "当前服务尚未启用。");
+      if (!deps.recordEpisodes) throw new MemoryRouteError(503, msg("api.common.unavailable"));
       return json(await deps.recordEpisodes());
     }
     if (first === undefined && method === "GET") {
@@ -192,12 +195,12 @@ async function dispatch(req: Request, url: URL, deps: MemoryApiDeps): Promise<Re
     if (first === undefined && method === "DELETE") {
       const scope = validate(conversationScope, query("scope"), "scope");
       const callerId = query("callerId");
-      if (callerId !== null && !isValidRawId(callerId)) throw new MemoryRouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", "callerId");
+      if (callerId !== null && !isValidRawId(callerId)) throw new MemoryRouteError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "callerId");
       return json({ deleted: episodes.clear(scope, callerId ?? undefined) });
     }
     if (first !== undefined && first !== "scopes" && first !== "sweep" && method === "DELETE") {
       const scope = validate(conversationScope, query("scope"), "scope");
-      if (!episodes.delete(scope, validate(memoryId, first, "id"))) throw new MemoryRouteError(404, "找不到这条记录。", "EPISODE_NOT_FOUND");
+      if (!episodes.delete(scope, validate(memoryId, first, "id"))) throw new MemoryRouteError(404, msg("api.common.notFound"), "EPISODE_NOT_FOUND");
       return json({ deleted: 1 });
     }
     return null;

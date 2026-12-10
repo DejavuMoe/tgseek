@@ -52,8 +52,8 @@ describe("formatOutboundChunks", () => {
     expect(chunks.join("\n")).toContain("line_59 = 59");
   });
 
-  test("plain channels get tag-free text split to the limit", () => {
-    expect(formatOutboundChunks('<b>粗</b> &amp; <a href="https://x.dev">链接</a>', "plain", 100)).toEqual(["粗 & 链接"]);
+  test("plain channels get tag-free text split to the limit; a link keeps its address", () => {
+    expect(formatOutboundChunks('<b>粗</b> &amp; <a href="https://x.dev">链接</a>', "plain", 100)).toEqual(["粗 & 链接 (https://x.dev)"]);
     const long = Array.from({ length: 50 }, (_, i) => `第${i}段文字内容`).join("\n\n");
     const chunks = formatOutboundChunks(long, "plain", 64);
     expect(chunks.length).toBeGreaterThan(1);
@@ -282,6 +282,8 @@ describe("ActionPort", () => {
     fake.handlers.edit = () => { throw new Error("message to edit not found"); };
     expect(await port.replaceHtml(GROUP_SCOPE, "79", "回复")).toEqual([String(fake.nextMessageId - 1)]);
     expect(fake.sent.map((m) => m.text)).toEqual(["回复"]);
+    // The reply stands on its own: the placeholder with its preview is removed.
+    expect(fake.callsOf("deleteMessage").map((c) => c.args)).toEqual([[GROUP_ID, "79"]]);
     // A markup rejection on edit retries as plain text before giving up on the placeholder.
     fake.calls.length = 0;
     fake.handlers.edit = (_c: string, _id: string, message: { format: string }) => {

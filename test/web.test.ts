@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { decodeEntities, extractArticle, htmlToText, parseFeed } from "../src/web/extract";
+import { errorText } from "../src/i18n";
 import { FetchError, WebFetcher } from "../src/web/fetch";
 import { assertPublicUrl, BlockedUrlError, isPublicIp } from "../src/web/ssrf";
 
@@ -135,6 +136,134 @@ describe("extraction", () => {
       <body><nav>menu</nav><header>head</header><article><h1>Heading</h1><p>Body text.</p></article><footer>foot</footer></body></html>`;
     expect(extractArticle(html)).toEqual({ title: "OG & Title", description: "Desc", text: "Heading\n\nBody text." });
   });
+
+  const prose = (label: string, n = 4) => Array.from({ length: n }, (_, i) => `<p>${label} paragraph ${i} has enough words in it to count as prose, with a comma or two.</p>`).join("");
+
+  test("without an article element the container with the densest prose is the page", () => {
+    const html = `<html><body>
+      <div id="top"><a href="/">Home</a> <a href="/a">Section A</a> <a href="/b">Section B</a> <a href="/c">Section C</a></div>
+      <div class="layout">
+        <div class="content"><h1>Story</h1>${prose("story")}
+          <div class="share-buttons"><a href="#">Share on X</a> <a href="#">Share by mail</a></div>
+          <div class="post-related"><p>Related: something else entirely that is long enough to look like prose.</p></div>
+        </div>
+        <div class="sidebar"><p>Sidebar text that is also quite long and wordy, enough to be counted as prose here.</p></div>
+        <div class="links"><a href="/1">One more link to another page</a><a href="/2">Yet another link to another page</a></div>
+      </div>
+      <div class="page-footer">Copyright and legal text that goes on for a while, long enough to be prose too.</div>
+    </body></html>`;
+    const { text } = extractArticle(html);
+    expect(text).toStartWith("Story\n\nstory paragraph 0");
+    expect(text).toContain("story paragraph 3");
+    for (const noise of ["Home", "Share on X", "Related:", "Sidebar text", "One more link", "Copyright"]) expect(text).not.toContain(noise);
+  });
+
+  test("one article that dwarfs the others is the page; articles of a kind are a list", () => {
+    const story = `<body><article class="post">${prose("main", 6)}</article>
+      <section id="comments"><article>First comment, short.</article><article>Second comment, short.</article></section></body>`;
+    const one = extractArticle(story).text;
+    expect(one).toContain("main paragraph 5");
+    expect(one).not.toContain("comment");
+    const list = extractArticle(`<body><article>${prose("alpha", 2)}</article><article>${prose("beta", 2)}</article><article>${prose("gamma", 2)}</article></body>`).text;
+    for (const label of ["alpha paragraph 1", "beta paragraph 1", "gamma paragraph 1"]) expect(list).toContain(label);
+  });
+
+  test("link lists and page furniture inside the main region are left out, the bulk of it never", () => {
+    const html = `<body><main><h1>Guide</h1>${prose("guide")}
+      <div class="toc-links"><a href="#a">Jump to the first chapter</a><a href="#b">Jump to the second chapter</a></div>
+      <div id="newsletter"><p>Subscribe to our newsletter to get more of this in your inbox every week.</p></div>
+      <div class="note"><p>A note with <a href="/x">one link</a> in a sentence stays, because it is mostly text.</p></div></main></body>`;
+    const { text } = extractArticle(html);
+    expect(text).toContain("guide paragraph 3");
+    expect(text).toContain("A note with one link");
+    expect(text).not.toContain("Jump to");
+    expect(text).not.toContain("Subscribe");
+    // A page that is all links (an index) is still returned rather than emptied.
+    const index = `<body><main><div class="nav-list">${Array.from({ length: 6 }, (_, i) => `<a href="/${i}">Entry number ${i} of the index</a>`).join(" ")}</div></main></body>`;
+    expect(extractArticle(index).text).toContain("Entry number 5");
+  });
+
+  test("a short page, unclosed cells and stray closing tags fall back to the whole body", () => {
+    expect(extractArticle("<body><div>Short.</div><div>Also short.</div></body>").text).toBe("Short.\n\nAlso short.");
+    expect(extractArticle("<table><tr><td>One cell<td>Next cell</tr></table></div></section>").text).toContain("Next cell");
+    expect(extractArticle("plain text, no tags at all").text).toBe("plain text, no tags at all");
+    expect(extractArticle(`<body><div>${"x".repeat(500)}</div></body>`, 100).text).toBe(`${"x".repeat(100)}…`);
+  });
+});
+
+describe("WebFetcher page cache", () => {
+  function counting(over: ConstructorParameters<typeof WebFetcher>[0] = {}) {
+    const clock = { now: 1_000_000 };
+    const hits: string[] = [];
+    const web = new WebFetcher({
+      lookup: async () => ["93.184.216.34"],
+      now: () => clock.now,
+      fetchImpl: async (url) => {
+        hits.push(url.pathname);
+        return new Response(`<body><article>${url.pathname} ${"long text ".repeat(3000)}</article></body>`, { headers: { "content-type": "text/html" } });
+      },
+      ...over,
+    });
+    return { web, hits, clock };
+  }
+
+  test("a page asked for with the cache is fetched once in ten minutes; without it every time", async () => {
+    const { web, hits, clock } = counting();
+    const first = await web.fetchClean("https://c.example/a", "auto", undefined, { cache: true, full: true });
+    expect(first.text.length).toBeGreaterThan(12_000);
+    expect(await web.fetchClean("https://c.example/a", "auto", undefined, { cache: true, full: true })).toBe(first);
+    expect(hits).toEqual(["/a"]);
+    // The short form, another mode and a plain request are their own fetches.
+    expect((await web.fetchClean("https://c.example/a", "auto", undefined, { cache: true })).text.length).toBe(12_001);
+    await web.fetchClean("https://c.example/a", "article", undefined, { cache: true, full: true });
+    await web.fetchClean("https://c.example/a");
+    expect(hits).toHaveLength(4);
+    clock.now += 10 * 60_000;
+    await web.fetchClean("https://c.example/a", "auto", undefined, { cache: true, full: true });
+    expect(hits).toHaveLength(5);
+  });
+
+  test("a page is kept per route: one fetched directly is not handed out once a proxy is in use", async () => {
+    let proxy: string | undefined;
+    const { web, hits } = counting({ route: () => ({ remoteDns: false, unavailable: false, directAccess: "all", ...(proxy ? { proxy } : {}) }) });
+    const direct = await web.fetchClean("https://c.example/r", "auto", undefined, { cache: true });
+    proxy = "http://127.0.0.1:9";
+    const proxied = await web.fetchClean("https://c.example/r", "auto", undefined, { cache: true });
+    expect(proxied).not.toBe(direct);
+    expect(hits).toEqual(["/r", "/r"]);
+    expect(await web.fetchClean("https://c.example/r", "auto", undefined, { cache: true })).toBe(proxied);
+    proxy = undefined;
+    expect(await web.fetchClean("https://c.example/r", "auto", undefined, { cache: true })).toBe(direct);
+    expect(hits).toHaveLength(2);
+  });
+
+  test("a kept page is not handed to a request the access rules refuse, and failures are not kept", async () => {
+    const { web, hits } = counting({ directAccess: "owner" });
+    await web.fetchClean("https://c.example/p", "auto", undefined, { cache: true, byOwner: true });
+    await expect(web.fetchClean("https://c.example/p", "auto", undefined, { cache: true })).rejects.toBeInstanceOf(FetchError);
+    expect(hits).toEqual(["/p"]);
+    // The same rule decides whether the tool is offered at all.
+    expect(web.allows({ byOwner: true })).toBe(true);
+    expect(web.allows()).toBe(false);
+    expect(new WebFetcher({ route: () => ({ remoteDns: false, unavailable: true, directAccess: "none" }) }).allows({ byOwner: true })).toBe(false);
+
+    let fail = true;
+    const flaky = new WebFetcher({
+      lookup: async () => ["93.184.216.34"],
+      fetchImpl: async () => (fail ? new Response("no", { status: 500 }) : new Response("<body><main>fine now</main></body>", { headers: { "content-type": "text/html" } })),
+    });
+    await expect(flaky.fetchClean("https://c.example/f", "auto", undefined, { cache: true })).rejects.toBeInstanceOf(FetchError);
+    fail = false;
+    expect((await flaky.fetchClean("https://c.example/f", "auto", undefined, { cache: true })).text).toBe("fine now");
+  });
+
+  test("the cache holds a bounded number of pages", async () => {
+    const { web, hits } = counting();
+    for (let i = 0; i < 30; i++) await web.fetchClean(`https://c.example/${i}`, "auto", undefined, { cache: true });
+    await web.fetchClean("https://c.example/29", "auto", undefined, { cache: true });
+    await web.fetchClean("https://c.example/0", "auto", undefined, { cache: true });
+    expect(hits).toHaveLength(31);
+  });
 });
 
 describe("WebFetcher against a local server", () => {
@@ -167,11 +296,14 @@ describe("WebFetcher against a local server", () => {
 
   test("redirects are re-validated and bounded", async () => {
     await expect(fetcher.fetchClean(`${base}/to-metadata`)).rejects.toBeInstanceOf(BlockedUrlError);
-    await expect(fetcher.fetchClean(`${base}/loop`)).rejects.toThrow("重定向次数过多");
+    const loop = await fetcher.fetchClean(`${base}/loop`).catch((e: unknown) => e);
+    expect(loop).toBeInstanceOf(FetchError);
+    expect((loop as Error).message).toBe("Too many redirects");
+    expect(errorText(loop, "zh-CN")).toBe("重定向次数过多");
   });
 
   test("rejects binary content and caps the body", async () => {
-    await expect(fetcher.fetchClean(`${base}/image`)).rejects.toThrow("不支持的内容类型");
+    await expect(fetcher.fetchClean(`${base}/image`)).rejects.toThrow("Unsupported content type");
     await expect(fetcher.fetchClean(`${base}/missing`)).rejects.toThrow("HTTP 404");
     const big = await fetcher.fetchDocument(`${base}/big`);
     expect(big.truncated).toBe(true);
@@ -180,5 +312,75 @@ describe("WebFetcher against a local server", () => {
 
   test("the default policy refuses loopback", async () => {
     await expect(new WebFetcher().fetchClean(`${base}/page`)).rejects.toBeInstanceOf(BlockedUrlError);
+  });
+});
+
+describe("WebFetcher connects to the address it checked", () => {
+  const page = `<body><article>${"pinned text ".repeat(40)}</article></body>`;
+
+  test("a name is resolved once; the request goes to that address under the page's own name", async () => {
+    const hosts: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) => {
+        hosts.push(req.headers.get("host") ?? "");
+        return new Response(page, { headers: { "content-type": "text/html" } });
+      },
+    });
+    try {
+      const lookups: string[] = [];
+      // The name exists nowhere: only the pinned address can reach the server.
+      const web = new WebFetcher({ lookup: async (host) => (lookups.push(host), ["127.0.0.1"]), isAllowedIp: () => true });
+      const result = await web.fetchClean(`http://pinned.test:${server.port}/a`);
+      expect(result.url).toBe(`http://pinned.test:${server.port}/a`);
+      expect(result.text).toContain("pinned text");
+      expect(hosts).toEqual([`pinned.test:${server.port}`]);
+      expect(lookups).toEqual(["pinned.test"]);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  test("the TLS name and the Host header stay the page's; every redirect hop is pinned anew", async () => {
+    const seen: Array<{ host: string; serverName?: string; header?: string }> = [];
+    const addresses: Record<string, string[]> = { "a.example": ["2001:db8::1", "93.184.216.34"], "b.example": ["2606:2800:220:1:248:1893:25c8:1946"] };
+    const web = new WebFetcher({
+      pin: true,
+      lookup: async (host) => addresses[host] ?? [],
+      isAllowedIp: () => true,
+      fetchImpl: async (url, init) => {
+        seen.push({ host: url.host, serverName: init.tls?.serverName, header: (init.headers as Record<string, string>).host });
+        return url.pathname === "/go"
+          ? new Response(null, { status: 302, headers: { location: "https://b.example:8443/there" } })
+          : new Response(page, { headers: { "content-type": "text/html" } });
+      },
+    });
+    expect((await web.fetchClean("https://a.example/go")).url).toBe("https://b.example:8443/there");
+    expect(seen).toEqual([
+      { host: "93.184.216.34", serverName: "a.example", header: "a.example" },
+      { host: "[2606:2800:220:1:248:1893:25c8:1946]:8443", serverName: "b.example", header: "b.example:8443" },
+    ]);
+    // An address literal, and a proxy that resolves names itself, leave nothing to pin.
+    seen.length = 0;
+    const remote = new WebFetcher({
+      pin: true, proxy: "socks5h://127.0.0.1:9", remoteDns: true, lookup: async () => ["93.184.216.34"],
+      fetchImpl: async (url, init) => (seen.push({ host: url.host, serverName: init.tls?.serverName }), new Response(page, { headers: { "content-type": "text/html" } })),
+    });
+    await remote.fetchClean("https://a.example/x");
+    expect(seen).toEqual([{ host: "a.example", serverName: undefined }]);
+  });
+});
+
+describe("main-content extraction on a page built to be slow", () => {
+  test("hundreds of thousands of containers, deep nesting and stray closing tags stay one pass", () => {
+    const started = performance.now();
+    const siblings = `<body>${'<div class="row"><p>Some words of a paragraph that is long enough to count as prose here.</p></div>'.repeat(60_000)}</body>`;
+    expect(extractArticle(siblings).text).toContain("Some words of a paragraph");
+    const deep = `<body>${"<div>".repeat(40_000)}${"<p>The innermost text of a very deep page, long enough to count as prose.</p>"}${"</span></li></section>".repeat(40_000)}</body>`;
+    expect(extractArticle(deep).text).toContain("The innermost text");
+    const furniture = `<body>${'<div class="sidebar"><div><a href="/x">link</a></div></div>'.repeat(30_000)}<article>${"The article itself, with enough words to be the main text. ".repeat(20)}</article></body>`;
+    expect(extractArticle(furniture).text).toStartWith("The article itself");
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });

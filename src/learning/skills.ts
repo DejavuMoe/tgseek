@@ -26,6 +26,7 @@ import type { SessionTurn } from "../db/repo/session-events";
 import type { SkillDraft } from "../db/repo/skill-evolution";
 import type { Skill } from "../db/repo/skills";
 import { escapeHtml } from "../format/html";
+import { t } from "../i18n";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
@@ -180,11 +181,12 @@ export class SkillLifecycle {
       after: { skillId: result.skill.id, revisionId: result.revisionId },
     });
     if (input.silent) return;
-    const what = result.action === "create" ? "整理出了一个新技能" : "修订了技能";
-    void this.deps.ledger.notice(
-      `🧠 我${what} <code>${escapeHtml(result.skill.id)}</code>（${escapeHtml(result.skill.name)}）${reason ? `：${escapeHtml(reason)}` : "。"}`,
-      event.id,
-    );
+    const created = result.action === "create";
+    const key = reason
+      ? created ? "learning.skill.createdBecause" : "learning.skill.revisedBecause"
+      : created ? "learning.skill.created" : "learning.skill.revised";
+    const params = { id: escapeHtml(result.skill.id), name: escapeHtml(result.skill.name), reason: escapeHtml(reason) };
+    void this.deps.ledger.notice((locale) => t(locale, key, params), event.id);
   }
 
   /** `SkillManager.onDraftResolved`: a draft approved or rejected on the Skills page or with the skill buttons. */
@@ -223,7 +225,7 @@ export class SkillLifecycle {
       const previousRevisionId = this.resolving.get(draftId)?.previousRevisionId ?? null;
       return { targetId: skill.id, after: { skillId: skill.id, revisionId, previousRevisionId } };
     } catch (err) {
-      if (err instanceof SkillError) throw new LedgerError(err.message, "FAILED", err.status);
+      if (err instanceof SkillError) throw new LedgerError(err.msg ?? err.message, "FAILED", err.status, { cause: err });
       throw err;
     } finally {
       this.resolving.delete(draftId);
@@ -278,7 +280,7 @@ export class SkillLifecycle {
         throw new LedgerError(`a skill ${event.action} cannot be undone`, "UNSUPPORTED", 501);
       }
     } catch (err) {
-      if (err instanceof SkillError) throw new LedgerError(err.message, "FAILED", err.status);
+      if (err instanceof SkillError) throw new LedgerError(err.msg ?? err.message, "FAILED", err.status, { cause: err });
       throw err;
     }
   }
@@ -424,7 +426,6 @@ export class SkillLifecycle {
       if (!reason) continue;
       const pending = this.deps.repos.learningEvents.latestFor("skill", skill.id, "pending");
       if (pending?.action === "disable") continue;
-      const why = reason === "unused" ? "90 天没有被用到" : `最近 ${skill.recentUses} 次使用里有 ${skill.recentFails} 次失败或被纠正`;
       const base = {
         kind: "skill" as const, action: "disable" as const, scopeKey: "global", targetId: skill.id, origin: "owner" as const,
         source: "skill-lifecycle" as const, summary: `${skill.id}: ${reason === "unused" ? "not used for 90 days" : "its recent uses keep failing"}`,
@@ -436,10 +437,9 @@ export class SkillLifecycle {
       } else {
         this.deps.skills.update(skill.id, { enabled: false });
         const event = this.deps.ledger.record({ ...base, status: "applied" });
-        void this.deps.ledger.notice(
-          `🧠 技能 <code>${escapeHtml(skill.id)}</code>（${escapeHtml(skill.name)}）${why}，我先把它停用了。技能文件没有删除，可以随时重新启用。`,
-          event.id,
-        );
+        const params = { id: escapeHtml(skill.id), name: escapeHtml(skill.name), uses: skill.recentUses, fails: skill.recentFails };
+        const key = reason === "unused" ? "learning.skill.disabledUnused" : "learning.skill.disabledFailing";
+        void this.deps.ledger.notice((locale) => t(locale, key, params), event.id);
       }
       touched++;
     }

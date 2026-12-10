@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Logger, registerSecret } from "../src/logger";
-import { HIDDEN } from "../src/privacy";
+import { hiddenMarker } from "../src/privacy";
+
+const HIDDEN = hiddenMarker();
 import { RuntimeSettings } from "../src/settings";
 import { checkWebProxy, createEgressTester, PROXY_CHECK_RETRY_MS, testEgress } from "../src/web/proxy-check";
 import { ProxyRouter, type BridgeLike, type EgressRoute } from "../src/web/proxy-router";

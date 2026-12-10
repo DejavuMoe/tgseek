@@ -156,6 +156,7 @@ export function usagePurposeLabel(purpose: string): string {
     case "embedding": return t("purpose.embedding");
     case "playground": return t("purpose.playground");
     case "probe": return t("purpose.probe");
+    case "search": return t("purpose.search");
     case "other": return t("purpose.other");
     default: return purpose.startsWith("plugin:") ? t("purpose.plugin", { id: purpose.slice(7) }) : purpose;
   }
@@ -354,6 +355,43 @@ export function lessonRetireLabel(reason: string | null | undefined): string {
     case "undone": return t("lsn.reason.undone");
     case "forgotten": return t("lsn.reason.forgotten");
     default: return reason ?? "";
+  }
+}
+
+// ---- Web search and group access (v0.6.3) ----------------------------------------------
+
+/** Who may talk to the bot in one group, widest last. */
+export const CHAT_ACCESS = ["owner", "chat_admin", "everyone"] as const;
+export function chatAccessLabel(access: string): string {
+  return access === "everyone" ? t("gacc.everyone") : access === "chat_admin" ? t("gacc.chat_admin") : t("gacc.owner");
+}
+export function chatAccessHint(access: string): string {
+  return access === "everyone" ? t("gacc.everyoneTip") : access === "chat_admin" ? t("gacc.chat_adminTip") : t("gacc.ownerTip");
+}
+
+/** What answers a search, in plain words; an unknown id shows as it is. */
+export function searchProviderLabel(provider: string): string {
+  switch (provider) {
+    case "searxng": return t("srch.provider.searxng");
+    case "brave": return t("srch.provider.brave");
+    case "tavily": return t("srch.provider.tavily");
+    case "native": return t("srch.provider.native");
+    default: return provider;
+  }
+}
+
+/** Why web search cannot run although it is switched on; an unknown code shows as it is. */
+export function searchProblemLabel(problem: string): string {
+  switch (problem) {
+    case "no_backend": return t("srch.problem.no_backend");
+    case "no_address": return t("srch.problem.no_address");
+    case "no_key": return t("srch.problem.no_key");
+    case "no_vault": return t("srch.problem.no_vault");
+    case "no_chat_model": return t("srch.problem.no_chat_model");
+    case "no_native_search": return t("srch.problem.no_native_search");
+    case "native_unknown": return t("srch.problem.native_unknown");
+    case "nothing_available": return t("srch.problem.nothing_available");
+    default: return problem;
   }
 }
 

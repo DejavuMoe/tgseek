@@ -215,9 +215,11 @@ export interface ChannelPort {
   sendTyping?(chatId: string, threadId?: string): Promise<void>;
   /**
    * Shows or updates an ephemeral streaming preview. Resolves false when the
-   * conversation does not support previews (the core then shows "typing…").
+   * conversation does not support previews (the core then shows "typing…"),
+   * and `"stopped"` when the reader stopped this draft: the core then ends the
+   * turn and keeps what was written so far as the reply.
    */
-  sendDraft?(chatId: string, draftId: number, message: OutboundMessage, opts?: { threadId?: string; signal?: AbortSignal }): Promise<boolean>;
+  sendDraft?(chatId: string, draftId: number, message: OutboundMessage, opts?: { threadId?: string; signal?: AbortSignal }): Promise<boolean | "stopped">;
   /** Acknowledges a button press, optionally with a short notice to the user. */
   answerAction?(actionId: string, text?: string, alert?: boolean): Promise<void>;
   /**
@@ -319,7 +321,7 @@ export interface InboundMessage {
   messageId: string;
   sender: InboundSender;
   kind: MessageKind;
-  /** Plain text (or a caption / media placeholder such as `[图片]`). */
+  /** Plain text (or a caption / media placeholder such as `[photo]`). */
   text: string;
   /** The message this one replies to, as far as the platform reports it. */
   replyTo?: InboundReplyTarget;

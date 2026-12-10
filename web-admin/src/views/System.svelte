@@ -7,10 +7,11 @@
   import GeneralTab from "./system/GeneralTab.svelte";
   import NetworkTab from "./system/NetworkTab.svelte";
   import PlaygroundTab from "./system/PlaygroundTab.svelte";
+  import SearchTab from "./system/SearchTab.svelte";
   import VaultTab from "./system/VaultTab.svelte";
 
-  type Tab = "general" | "account" | "vault" | "network" | "playground";
-  const TABS: Tab[] = ["general", "account", "vault", "network", "playground"];
+  type Tab = "general" | "account" | "vault" | "network" | "search" | "playground";
+  const TABS: Tab[] = ["general", "account", "vault", "network", "search", "playground"];
   const tab = $derived<Tab>((TABS as string[]).includes(route.sub) ? (route.sub as Tab) : "general");
 </script>
 
@@ -19,7 +20,7 @@
 <Tabs label={t("sys.tabs")} value={tab} onchange={(next) => void navigateSafely("system", next)}
   options={[
     { value: "general", label: t("sys.tab.general") }, { value: "account", label: t("sys.tab.account") }, { value: "vault", label: t("sys.tab.vault") },
-    { value: "network", label: t("sys.tab.network") }, { value: "playground", label: t("sys.tab.playground") },
+    { value: "network", label: t("sys.tab.network") }, { value: "search", label: t("sys.tab.search") }, { value: "playground", label: t("sys.tab.playground") },
   ]} />
 
 <div class="tab-body">
@@ -27,5 +28,6 @@
   {:else if tab === "account"}<AccountTab />
   {:else if tab === "vault"}<VaultTab />
   {:else if tab === "network"}<NetworkTab />
+  {:else if tab === "search"}<SearchTab />
   {:else}<PlaygroundTab />{/if}
 </div>

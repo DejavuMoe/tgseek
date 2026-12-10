@@ -117,6 +117,7 @@ function makeRoom(ctx: ToolContext, scopeKey: string): void {
 
 export const memorySave = defineTool({
   name: "memory_save",
+  activity: "memory",
   description:
     "Remember a long-term fact that will help later conversations: group in-jokes, shared agreements, or how a member wants to be called / their preferences (pass aboutUserId). Save only benign information, never private or sensitive data, and do not write the bot's own changing runtime state (version number, whether some tool/plugin exists, whether the sandbox has network access, turn limits, etc.) into long-term memory. " +
     "category defaults to fact; use rule only for a rule the group explicitly set, or when someone explicitly asks to \"save it as a group rule\"; do not record speaking styles from casual chat or your own impressions as group rules on your own. " +
@@ -178,6 +179,7 @@ export const memorySave = defineTool({
 
 export const memorySearch = defineTool({
   name: "memory_search",
+  activity: "memory",
   readOnly: true,
   description: "Search long-term memory here by keyword or by a short question (separate several keywords with spaces); the owner may pass scope: \"global\" to search global memory. Memory shown in the prompt is only what matched the latest message, so search before saying something is not remembered.",
   schema: z.object({
@@ -206,6 +208,7 @@ export const memorySearch = defineTool({
 
 export const memoryList = defineTool({
   name: "memory_list",
+  activity: "memory",
   readOnly: true,
   description: "List long-term memory here (newest first), filtered by category, pinned state or the member it is about; the owner may pass scope: \"global\" to view global memory.",
   schema: z.object({
@@ -238,6 +241,7 @@ export const memoryList = defineTool({
 
 export const memoryUpdate = defineTool({
   name: "memory_update",
+  activity: "memory",
   description: "Change one memory here by id: rewrite its content, category, pinned state or expiry (at most 5 pinned per conversation); the owner may pass scope: \"global\" to change global memory.",
   schema: z.object({
     memoryId: z.number().int().positive().describe("Memory id"),
@@ -279,6 +283,7 @@ export const memoryUpdate = defineTool({
 
 export const memoryDelete = defineTool({
   name: "memory_delete",
+  activity: "memory",
   description: "Delete one wrong or outdated memory here by id; the owner may pass scope: \"global\" to delete from global memory.",
   schema: z.object({ memoryId: z.number().int().positive().describe("Memory id"), scope: ScopeParam }),
   anyOf: ["mod", "system", "chat"],
@@ -297,6 +302,7 @@ export const memoryDelete = defineTool({
 
 export const memoryProfile = defineTool({
   name: "memory_profile",
+  activity: "memory",
   description:
     "The speaker's own profile: what they said about themselves, kept across conversations and used only when they are the one speaking. " +
     "action: \"show\" lists it; \"forget\" deletes one entry (pass memoryId) or everything (pass all: true). Use forget when the speaker asks to be forgotten or says an entry is wrong. " +

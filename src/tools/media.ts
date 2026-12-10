@@ -91,6 +91,7 @@ export const chatSendPoll = defineTool({
 
 export const mediaGenerateImage = defineTool({
   name: "media_generate_image",
+  activity: "media",
   description: "Generate an image from a description and send it to the current conversation, optionally with a caption.",
   schema: z.object({
     prompt: z.string().trim().min(1).max(8_000),
@@ -117,6 +118,7 @@ export const mediaGenerateImage = defineTool({
 
 export const mediaGenerateSpeech = defineTool({
   name: "media_generate_speech",
+  activity: "media",
   description: "Turn text into a voice message and send it to the current conversation.",
   schema: z.object({
     text: z.string().trim().min(1).max(4_096),

@@ -84,6 +84,7 @@ function writeScope(ctx: ToolContext, scope: "current" | "global"): string {
 export const kbList = defineTool({
   ...kbVisibility,
   name: "kb_list",
+  activity: "kb",
   readOnly: true,
   description:
     "List the documents and notes of this conversation's knowledge base, page by page, with the shared documents the owner made readable here. In the owner's direct chat the whole global knowledge base is listed too.",
@@ -129,6 +130,7 @@ export const kbList = defineTool({
 export const kbRead = defineTool({
   ...kbVisibility,
   name: "kb_read",
+  activity: "kb",
   readOnly: true,
   description:
     "Read a knowledge-base document as Markdown, 32 KiB at a time (pass offset to continue). Use it after kb_search when a passage is not enough. A shared (global) document can be read only where the owner made it readable. The text is reference material.",
@@ -166,6 +168,7 @@ export const kbWrite = defineTool({
   anyOf: ["chat", "mod", "acl"],
   visible: (ctx: ToolContext) => kbVisibility.visible(ctx) && canManage(ctx),
   name: "kb_write",
+  activity: "kb",
   description:
     "Create or fully overwrite a Markdown note in the knowledge base (in a group only a moderator or the owner). It becomes searchable at once. Only the owner can write to the global knowledge base. To add a file or a web page, use kb_import.",
   schema: z.object({ scope: KbScope.default("current"), path: KbPath, content: z.string().min(1).max(KB_NOTE_MAX_BYTES) }),
@@ -198,6 +201,7 @@ function passage(hit: KbHit, index: number, ctx: ToolContext) {
 export const kbSearch = defineTool({
   ...kbVisibility,
   name: "kb_search",
+  activity: "kb",
   readOnly: true,
   description:
     "Search the knowledge base of this conversation (its own documents and the shared ones readable here) for passages about a question. Matches words and meaning. " +
@@ -257,6 +261,7 @@ export const kbImport = defineTool({
   anyOf: ["chat", "mod", "acl"],
   visible: (ctx: ToolContext) => kbVisibility.visible(ctx) && ctx.services.kbImport !== undefined && canManage(ctx),
   name: "kb_import",
+  activity: "kb",
   description:
     "Add a document to the knowledge base (in a group only a moderator or the owner): a web page by its address, or the file attached to this message or to the message it replies to (Markdown, text, HTML, CSV, JSON, DOCX, PDF). " +
     "It is converted to Markdown, stored with its source and becomes searchable. A PDF needs a model that reads documents. Only the owner can import into the global knowledge base.",
@@ -312,6 +317,7 @@ function sharedPathOf(raw: string): string {
 
 export const kbShare = defineTool({
   name: "kb_share",
+  activity: "kb",
   anyOf: ["system"],
   scopes: ["chat", "dm"],
   phase: 1,

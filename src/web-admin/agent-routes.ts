@@ -10,6 +10,7 @@ import type { BackgroundTaskManager } from "../agent/background";
 import { GOAL_STATUSES, MAX_GOAL_KEYWORD_CHARS, MAX_GOAL_KEYWORDS, MAX_GOAL_STATE_BYTES, type Goal, type GoalRun } from "../db/repo/goals";
 import { GOAL_CRITERIA_MAX, GOAL_OBJECTIVE_MAX, GOAL_TITLE_MAX, GoalError, MAX_GOAL_CADENCE_MIN, type GoalEngine } from "../goals/engine";
 import { ChannelManagerError, type ChannelManager } from "../channels/manager";
+import { errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import { PROXY_MODES } from "../db/repo/channels";
 import type { Repos } from "../db/repo";
 import { SKILL_DRAFT_STATUSES } from "../db/repo/skill-evolution";
@@ -22,6 +23,7 @@ import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/typ
 import type { SessionEventsRepo } from "../db/repo/session-events";
 import { TRACE_KINDS } from "../db/repo/traces";
 import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { requestLocale } from "./auth";
 import { handleKbApi, type KbApiDeps } from "./kb-routes";
 import type { ReflectionService } from "../learning/reflection";
 import type { RetirementNotice } from "../plugins/retired";
@@ -60,8 +62,9 @@ function issueField(error: z.ZodError): string {
   return error.issues[0]?.path.map(String).join(".") ?? "";
 }
 
-class RouteError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) {
+/** A failure of these routes; its message is worded for the console's language when the answer is sent. */
+class RouteError extends LocalizedError {
+  constructor(readonly status: number, message: string | Msg, readonly code?: string, readonly field?: string) {
     super(message);
   }
 }
@@ -72,18 +75,18 @@ const LOG_HEARTBEAT_MS = 10_000;
 let openStreams = 0;
 
 function need<T>(value: T | undefined): T {
-  if (value === undefined) throw new RouteError(503, "当前服务尚未启用。");
+  if (value === undefined) throw new RouteError(503, msg("api.common.unavailable"));
   return value;
 }
 
 function validate<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new RouteError(400, "请检查填写的内容和格式。", "INVALID_INPUT", issueField(parsed.error));
+  if (!parsed.success) throw new RouteError(400, msg("api.common.invalidInput"), "INVALID_INPUT", issueField(parsed.error));
   return parsed.data;
 }
 
 async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
-  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new RouteError(415, "请求需要使用 JSON 格式。");
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new RouteError(415, msg("api.common.jsonRequired"));
   return validate(schema, await req.json().catch(() => null));
 }
 
@@ -95,7 +98,7 @@ function segments(pathname: string): string[] {
   try {
     return pathname.split("/").slice(2).map((part) => decodeURIComponent(part));
   } catch {
-    throw new RouteError(400, "编号格式不正确。");
+    throw new RouteError(400, msg("api.common.badId"));
   }
 }
 
@@ -108,14 +111,17 @@ export async function handleAgentApi(req: Request, url: URL, deps: AgentApiDeps)
   try {
     return await dispatch(req, url, deps);
   } catch (err) {
-    if (err instanceof RouteError) return json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
-    if (err instanceof KnowledgeBaseError) return json({ error: err.message, code: err.code }, { status: err.status });
+    // The console sends its language with each request; errors are worded for it.
+    const locale = requestLocale(req);
+    const error = errorText(err, locale);
+    if (err instanceof RouteError) return json({ error, ...(err.code ? { code: err.code } : {}), ...(err.field ? { field: err.field } : {}) }, { status: err.status });
+    if (err instanceof KnowledgeBaseError) return json({ error, code: err.code }, { status: err.status });
     if (err instanceof ChannelManagerError || err instanceof SkillError || err instanceof PlaygroundError) {
-      return json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
+      return json({ error, ...(err.code ? { code: err.code } : {}) }, { status: err.status });
     }
-    if (err instanceof McpManagerError || err instanceof GoalError) return json({ error: err.message }, { status: err.status });
-    if (err instanceof LlmError) return json({ error: redact(err.message).slice(0, 300), code: "LLM_ERROR" }, { status: 502 });
-    if (err instanceof z.ZodError) return json({ error: "请检查填写的内容和格式。", code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
+    if (err instanceof McpManagerError || err instanceof GoalError) return json({ error }, { status: err.status });
+    if (err instanceof LlmError) return json({ error: redact(error).slice(0, 300), code: "LLM_ERROR" }, { status: 502 });
+    if (err instanceof z.ZodError) return json({ error: t(locale, "api.common.invalidInput"), code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
     throw err;
   }
 }
@@ -149,8 +155,8 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       if (rest.length === 2 && rest[0] && rest[1] === "cancel" && method === "POST") {
         const background = need(deps.background);
         const task = background.get(rest[0]);
-        if (!task) throw new RouteError(404, "未找到此后台任务。");
-        if (!background.cancel(task.id)) throw new RouteError(409, "此后台任务已经结束。");
+        if (!task) throw new RouteError(404, msg("api.background.notFound"));
+        if (!background.cancel(task.id)) throw new RouteError(409, msg("api.background.finished"));
         return json({ ok: true });
       }
       return null;
@@ -254,28 +260,28 @@ async function goals(req: Request, url: URL, rest: string[], engine: GoalEngine)
   const goal = engine.store.get(id);
   if (rest.length === 1) {
     if (method === "PATCH") {
-      if (!goal) throw new RouteError(404, "未找到此目标。");
+      if (!goal) throw new RouteError(404, msg("api.goals.notFound"));
       return json({ goal: goalView(engine, engine.update(id, await body(req, goalPatchSchema))) });
     }
     if (method === "DELETE") {
-      if (!engine.delete(id)) throw new RouteError(404, "未找到此目标。");
+      if (!engine.delete(id)) throw new RouteError(404, msg("api.goals.notFound"));
       return json({ ok: true });
     }
     if (method === "GET") {
-      if (!goal) throw new RouteError(404, "未找到此目标。");
+      if (!goal) throw new RouteError(404, msg("api.goals.notFound"));
       return json({ goal: goalView(engine, goal) });
     }
     return null;
   }
   if (rest.length !== 2) return null;
   if (rest[1] === "run" && method === "POST") {
-    if (!goal) throw new RouteError(404, "未找到此目标。");
-    if (goal.status === "completed" || goal.status === "cancelled") throw new RouteError(409, "目标已结束，请先恢复后再运行。");
-    if (!engine.trigger(id, "manual")) throw new RouteError(409, "目标正在运行，或同时运行的目标已达上限，请稍后再试。");
+    if (!goal) throw new RouteError(404, msg("api.goals.notFound"));
+    if (goal.status === "completed" || goal.status === "cancelled") throw new RouteError(409, msg("api.goals.ended"));
+    if (!engine.trigger(id, "manual")) throw new RouteError(409, msg("api.goals.busy"));
     return json({ started: true }, { status: 202 });
   }
   if (rest[1] === "runs" && method === "GET") {
-    if (!goal) throw new RouteError(404, "未找到此目标。");
+    if (!goal) throw new RouteError(404, msg("api.goals.notFound"));
     const q = validate(goalRunsQuery, { limit: url.searchParams.get("limit") ?? undefined });
     return json({ runs: engine.store.runs(id, q.limit).map(runView) });
   }
@@ -366,17 +372,17 @@ async function channels(req: Request, method: string, path: string[], manager: C
     const { platform, config } = await body(req, z.strictObject({ platform: z.string().max(32), config: jsonObject }));
     return json(manager.validateConfig(platform, config));
   }
-  if (!isValidInstanceId(id)) throw new RouteError(404, "找不到这个通道实例。", "CHANNEL_NOT_FOUND");
+  if (!isValidInstanceId(id)) throw new RouteError(404, msg("api.common.channelNotFound"), "CHANNEL_NOT_FOUND");
   if (!action) {
-    if (method === "GET") return json({ channel: found(manager.get(id), "找不到这个通道实例。") });
+    if (method === "GET") return json({ channel: found(manager.get(id), msg("api.common.channelNotFound")) });
     if (method === "PATCH") return json({ channel: await manager.update(id, await body(req, z.strictObject(settings).partial())) });
     if (method === "DELETE") {
-      if (!(await manager.delete(id))) throw new RouteError(404, "找不到这个通道实例。", "CHANNEL_NOT_FOUND");
+      if (!(await manager.delete(id))) throw new RouteError(404, msg("api.common.channelNotFound"), "CHANNEL_NOT_FOUND");
       return json({ deleted: true });
     }
     return null;
   }
-  if (action === "status" && method === "GET") return json({ channel: found(manager.get(id), "找不到这个通道实例。") });
+  if (action === "status" && method === "GET") return json({ channel: found(manager.get(id), msg("api.common.channelNotFound")) });
   if (method === "POST") {
     if (action === "start") return json({ channel: await manager.start(id) });
     if (action === "stop") return json({ channel: await manager.stop(id) });
@@ -385,7 +391,7 @@ async function channels(req: Request, method: string, path: string[], manager: C
   return null;
 }
 
-function found<T>(value: T | null | undefined, message: string): T {
+function found<T>(value: T | null | undefined, message: Msg): T {
   if (value === null || value === undefined) throw new RouteError(404, message);
   return value;
 }
@@ -426,7 +432,7 @@ async function persona(req: Request, method: string, path: string[], deps: Agent
   }
   const scopeKey = validate(z.string().refine((key) => isValidScopeKey(key) && key !== GLOBAL_SCOPE_KEY), rawScope);
   const chat = store.getChat(scopeKey);
-  if (!chat) throw new RouteError(404, "机器人还不认识这个会话。", "CHAT_NOT_FOUND");
+  if (!chat) throw new RouteError(404, msg("api.common.chatUnknown"), "CHAT_NOT_FOUND");
   const view = (override: ReturnType<typeof overrideOf>) => {
     const effective = mergePersona(loadPersona(store), override);
     return { scopeKey, override, effective, rendered: renderPersona(effective) };
@@ -473,13 +479,13 @@ async function skills(
   }
   const skillId = validate(skillIdSchema, id);
   if (!action) {
-    if (method === "GET") return json({ skill: found(manager.get(skillId), "找不到这个技能。") });
+    if (method === "GET") return json({ skill: found(manager.get(skillId), msg("api.skills.notFound")) });
     if (method === "PUT" || method === "PATCH") {
       const patch = await body(req, z.strictObject({ content: z.string().min(1).max(64 * 1024).optional(), enabled: z.boolean().optional(), scopes: skillScopes.optional() }));
       return json({ skill: manager.update(skillId, patch) });
     }
     if (method === "DELETE") {
-      if (!manager.delete(skillId)) throw new RouteError(404, "找不到这个技能。", "SKILL_NOT_FOUND");
+      if (!manager.delete(skillId)) throw new RouteError(404, msg("api.skills.notFound"), "SKILL_NOT_FOUND");
       return json({ deleted: true });
     }
   }
@@ -505,7 +511,7 @@ async function skillDrafts(req: Request, url: URL, path: string[], manager: Skil
     return json({ drafts: manager.listDrafts(status) });
   }
   const target = validate(draftId, id);
-  if (!action && req.method === "GET") return json({ draft: found(manager.getDraft(target), "找不到这个草稿。") });
+  if (!action && req.method === "GET") return json({ draft: found(manager.getDraft(target), msg("api.skills.draftNotFound")) });
   if (action === "approve" && req.method === "POST") return json(manager.approveDraft(target));
   if (action === "reject" && req.method === "POST") return json({ draft: manager.rejectDraft(target) });
   return null;
@@ -529,7 +535,7 @@ async function mcp(req: Request, method: string, path: string[], manager: McpMan
     if (method === "GET") return json({ server: manager.get(serverId) });
     if (method === "PATCH") {
       const patch = await body(req, jsonObject);
-      if (Object.hasOwn(patch, "id")) throw new RouteError(400, "不能修改 MCP 服务的编号。");
+      if (Object.hasOwn(patch, "id")) throw new RouteError(400, msg("api.mcp.idReadOnly"));
       return json({ server: await manager.update(serverId, validate(mcpServerPatchSchema, patch)) });
     }
     if (method === "DELETE") {
@@ -566,9 +572,9 @@ async function mcp(req: Request, method: string, path: string[], manager: McpMan
 function logFilter(url: URL): LogFilter {
   const query = url.searchParams;
   const level = query.get("level");
-  if (level !== null && !isLogLevel(level)) throw new RouteError(400, "日志级别只能是 debug、info、warn 或 error。");
+  if (level !== null && !isLogLevel(level)) throw new RouteError(400, msg("api.logs.badLevel"));
   const mod = query.get("mod");
-  if (mod !== null && !/^[a-z0-9:_*-]{1,64}$/i.test(mod)) throw new RouteError(400, "模块名格式不正确。");
+  if (mod !== null && !/^[a-z0-9:_*-]{1,64}$/i.test(mod)) throw new RouteError(400, msg("api.logs.badModule"));
   const limit = validate(z.coerce.number().int().min(1).max(500), query.get("limit") ?? 200);
   const after = query.get("after");
   return {
@@ -584,7 +590,7 @@ function logs(req: Request, method: string, path: string[], url: URL): Response 
   if (path[0] === "recent") return json({ entries: recentLogs(logFilter(url)) });
   if (path[0] !== "stream") return null;
   const filter = logFilter(url);
-  if (openStreams >= MAX_LOG_STREAMS) throw new RouteError(429, "打开的实时日志太多了，请先关闭其他日志页面。", "TOO_MANY_STREAMS");
+  if (openStreams >= MAX_LOG_STREAMS) throw new RouteError(429, msg("api.logs.tooManyStreams"), "TOO_MANY_STREAMS");
   const backlog = validate(z.coerce.number().int().min(0).max(500), url.searchParams.get("backlog") ?? 0);
   const encoder = new TextEncoder();
   let cleanup = () => {};

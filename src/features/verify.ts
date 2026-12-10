@@ -3,6 +3,7 @@ import type { ButtonRows } from "../channels/types";
 import type { Repos } from "../db/repo";
 import type { PendingVerification } from "../db/repo/verifications";
 import { escapeHtml, mention } from "../format/html";
+import { chatLocale, defaultLocale, t, type Key, type Locale, type Params } from "../i18n";
 import type { Logger } from "../logger";
 import { PROFILE_SPAM_THRESHOLD, type ProfileInspector } from "./profile-inspect";
 import { isValidRawId, scopeKeyOf } from "../scope";
@@ -79,6 +80,18 @@ export class VerificationService {
     return p.mode === "member" ? p.scopeKey : scopeKeyOf(p.promptRef.instanceId, "dm", p.promptRef.chatId);
   }
 
+  /**
+   * The language of the quiz: the group's. A join request is answered in the
+   * applicant's direct chat, which keeps its own locale when it has one.
+   */
+  private localeFor(groupKey: string, dmKey?: string): Locale {
+    return (dmKey ? this.repos.settings.getChat(dmKey)?.locale : null) ?? chatLocale(this.repos.settings, groupKey);
+  }
+
+  private promptLocale(p: PendingVerification): Locale {
+    return this.localeFor(p.scopeKey, p.mode === "member" ? undefined : this.promptKey(p));
+  }
+
   /** Mode A: the member joined directly. */
   async startMemberVerification(chat: VerifyChat, user: VerifyUser): Promise<void> {
     const scopeKey = this.groupKey(chat);
@@ -97,10 +110,14 @@ export class VerificationService {
     }
     if (cfg.profileCheckEnabled && (await this.blockedByProfile(chat, user, scopeKey, "member"))) return;
     if (!muted) return;
-    const q = this.pool.take();
-    const text =
-      `👋 欢迎 ${mention(user.id, user.name)}！为防止广告机器人，请在 <b>${cfg.verifyTimeoutSec} 秒</b>内` +
-      `点击正确答案完成验证（共 ${DEFAULT_ATTEMPTS} 次机会）：\n\n<b>${escapeHtml(q.question)}</b>`;
+    const locale = this.localeFor(scopeKey);
+    const q = this.pool.take(locale);
+    const text = t(locale, "verify.member.prompt", {
+      user: mention(user.id, user.name),
+      seconds: cfg.verifyTimeoutSec,
+      attempts: DEFAULT_ATTEMPTS,
+      question: escapeHtml(q.question),
+    });
     try {
       const [messageId] = await this.port.sendHtml(scopeKey, text, { buttons: buttons(chat.chatId, user.id, q), record: false });
       if (messageId === undefined) throw new Error("no message id returned");
@@ -127,13 +144,17 @@ export class VerificationService {
     if (!cfg || (!cfg.verifyEnabled && !cfg.profileCheckEnabled)) return;
     if (cfg.profileCheckEnabled && (await this.blockedByProfile(chat, user, scopeKey, "join_request"))) return;
     if (!cfg.verifyEnabled) return;
-    const q = this.pool.take();
-    const text =
-      `你好，${escapeHtml(user.name)}！你申请加入「<b>${escapeHtml(chat.title)}</b>」。\n` +
-      `请在 <b>${cfg.verifyTimeoutSec} 秒</b>内点击正确答案完成入群验证（共 ${DEFAULT_ATTEMPTS} 次机会）：\n\n` +
-      `<b>${escapeHtml(q.question)}</b>`;
+    const dmKey = scopeKeyOf(chat.instanceId, "dm", user.id);
+    const locale = this.localeFor(scopeKey, dmKey);
+    const q = this.pool.take(locale);
+    const text = t(locale, "verify.joinRequest.prompt", {
+      name: escapeHtml(user.name),
+      chat: escapeHtml(chat.title),
+      seconds: cfg.verifyTimeoutSec,
+      attempts: DEFAULT_ATTEMPTS,
+      question: escapeHtml(q.question),
+    });
     try {
-      const dmKey = scopeKeyOf(chat.instanceId, "dm", user.id);
       const [messageId] = await this.port.sendHtml(dmKey, text, { buttons: buttons(chat.chatId, user.id, q), record: false });
       if (messageId === undefined) throw new Error("no message id returned");
       this.repos.verifications.put({
@@ -197,45 +218,48 @@ export class VerificationService {
   }
 
   async handleAnswer(action: VerifyActionInput): Promise<void> {
-    const answer = (text: string, alert = false) => this.port.answerAction(action.instanceId, action.actionId, text, alert);
+    // The toast is read where the button was pressed: the quiz's conversation once it is known.
+    let locale = defaultLocale();
+    const answer = (key: Key, params?: Params, alert = false) => this.port.answerAction(action.instanceId, action.actionId, t(locale, key, params), alert);
     const parsed = decodeVerifyAction(action.data);
     if (!parsed) {
-      await answer("无效的按钮");
+      await answer("verify.answer.invalidButton");
       return;
     }
     const groupKey = scopeKeyOf(action.instanceId, "chat", parsed.chatId);
     const channelKey = scopeKeyOf(action.instanceId, "channel", parsed.chatId);
     const pending = this.repos.verifications.get(groupKey, parsed.userId) ?? this.repos.verifications.get(channelKey, parsed.userId);
     const scopeKey = pending?.scopeKey ?? groupKey;
+    locale = pending ? this.promptLocale(pending) : this.localeFor(groupKey);
     if (!pending) {
-      await answer("这条验证已失效");
+      await answer("verify.answer.expired");
       return;
     }
     if (action.fromId !== parsed.userId) {
-      await answer("这不是你的入群验证题");
+      await answer("verify.answer.notYours");
       return;
     }
     if (parsed.optionIdx === pending.correctIdx) {
       const claimed = this.repos.verifications.claim(scopeKey, parsed.userId);
       if (!claimed) {
-        await answer("这条验证已失效");
+        await answer("verify.answer.expired");
         return;
       }
-      await answer("✅ 验证通过，欢迎！");
+      await answer("verify.answer.passed");
       await this.succeed(claimed);
       return;
     }
     const left = this.repos.verifications.consumeAttempt(scopeKey, parsed.userId);
     if (left === null) {
-      await answer("这条验证已失效");
+      await answer("verify.answer.expired");
       return;
     }
     if (left > 0) {
-      await answer(`❌ 答错了，还剩 ${left} 次机会`, true);
+      await answer("verify.answer.wrong", { n: left }, true);
       return;
     }
     const claimed = this.repos.verifications.claim(scopeKey, parsed.userId);
-    await answer("❌ 验证未通过", true);
+    await answer("verify.answer.failed", undefined, true);
     if (claimed) await this.fail(claimed, "wrong");
   }
 
@@ -270,22 +294,22 @@ export class VerificationService {
       await this.restoreMember(p.scopeKey, p.userId);
       await this.deletePrompt(p);
     } else {
-      const title = this.repos.settings.getChat(p.scopeKey)?.title ?? "群组";
+      const locale = this.promptLocale(p);
+      const title = this.repos.settings.getChat(p.scopeKey)?.title ?? t(locale, "verify.joinRequest.someGroup");
       try {
         const { chatId, moderation } = this.port.moderation(p.scopeKey);
         if (!moderation.approveJoinRequest) throw new Error("channel cannot approve join requests");
         await moderation.approveJoinRequest(chatId, p.userId);
-        await this.safeEdit(p, `✅ 验证通过，已批准你加入「<b>${escapeHtml(title)}</b>」。`);
+        await this.safeEdit(p, t(locale, "verify.joinRequest.approved", { chat: escapeHtml(title) }));
       } catch (err) {
         this.log.warn("approving the join request failed", { scopeKey: p.scopeKey, userId: p.userId, err });
-        await this.safeEdit(p, "⚠️ 验证通过，但入群申请已失效或已被处理，请重新申请。");
+        await this.safeEdit(p, t(locale, "verify.joinRequest.gone"));
       }
     }
     this.log.info("verification passed", { scopeKey: p.scopeKey, userId: p.userId, mode: p.mode });
   }
 
   private async fail(p: PendingVerification, reason: "wrong" | "timeout"): Promise<void> {
-    const why = reason === "timeout" ? "超时" : "答错次数过多";
     if (p.mode === "member") {
       try {
         const { chatId, moderation } = this.port.moderation(p.scopeKey);
@@ -302,7 +326,9 @@ export class VerificationService {
       } catch (err) {
         this.log.warn("declining the join request failed", { scopeKey: p.scopeKey, userId: p.userId, err });
       }
-      await this.safeEdit(p, `❌ 验证未通过（${why}），入群申请已被拒绝。你可以稍后重新申请。`);
+      const locale = this.promptLocale(p);
+      const why = t(locale, reason === "timeout" ? "verify.reason.timeout" : "verify.reason.wrong");
+      await this.safeEdit(p, t(locale, "verify.joinRequest.declined", { why }));
     }
     this.log.info("verification failed", { scopeKey: p.scopeKey, userId: p.userId, mode: p.mode, reason });
   }

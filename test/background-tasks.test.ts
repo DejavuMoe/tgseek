@@ -79,7 +79,8 @@ test("a background spawn releases the originating turn queue and sends redacted 
     expect(req.sessionKey).toMatch(/^bg_[0-9a-f]{8}$/);
     expect(req.messages.at(-1)?.content).not.toContain(secret);
     expect(req.tools?.map((tool) => tool.name)).not.toContain("spawn_background_task");
-    expect(req.tools?.map((tool) => tool.name)).not.toContain("web_fetch_clean");
+    // The task runs under its starter's capabilities: nothing that needs `task` is on offer.
+    expect(req.tools?.map((tool) => tool.name)).not.toContain("channel_publish");
     started.resolve(req.abortSignal!);
     await Promise.race([release.promise, untilAbort(req.abortSignal)]);
     return reply(`**Evidence** ${secret}`);

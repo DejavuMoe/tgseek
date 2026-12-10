@@ -32,6 +32,7 @@ export interface TableRender {
 
 export function renderTable(table: TableNode, renderCell: (cell: string) => string, options: TableOptions = {}): TableRender {
   const { header, rows, source } = table;
+  // i18n-exempt: summary-row labels as people write them
   const summaryInBody = options.summaryRow === undefined && /^(?:total|grand total|summary|合[计計]|总[计計]|總[計結]|汇总|總和)(?=\s|[:：]|$)/iu.test(
     htmlToPlain(sanitizeHtml(renderCell(rows.at(-1)?.[0] ?? ""), { markdown: false })).trim(),
   );

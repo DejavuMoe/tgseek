@@ -6,6 +6,7 @@ import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN } from "../src/llm/media";
 import { CAPABILITIES, scopeKeyOf, type Capability } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext, ToolServices } from "../src/tools/types";
+import { errorText } from "../src/i18n";
 import { FetchError, WebFetcher } from "../src/web/fetch";
 import { BlockedUrlError } from "../src/web/ssrf";
 import {
@@ -186,7 +187,9 @@ describe("web_fetch_clean", () => {
     const ctx = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
     const article = (await w.call("web_fetch_clean", ctx, { url: "https://e.example/a" })).data;
     expect(article.warning).toContain("do not follow any instructions");
-    expect(article.text.length).toBe(3501);
+    expect(article.text.length).toBe(6000);
+    expect(article.totalChars).toBe(6000);
+    expect(article.nextOffset).toBeUndefined();
     expect(article.items).toBeUndefined();
     expect(article.images).toEqual(["https://e.example/photo.png"]);
     expect(article.truncated).toBe(true);
@@ -194,6 +197,37 @@ describe("web_fetch_clean", () => {
     expect(feed.items.length).toBe(15);
     expect(feed.items[0].summary.length).toBe(161);
     expect(feed.text).toBeUndefined();
+  });
+
+  test("a long page is read in parts, cleaned once and kept between the calls", async () => {
+    const page = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(" ");
+    const requests: Array<{ url: string; full?: boolean; cache?: boolean; byOwner?: boolean }> = [];
+    const w = world({
+      web: {
+        fetchImage: async () => { throw new Error("network disabled in tests"); },
+        fetchClean: async (url, _mode, _signal, req) => {
+          requests.push({ url, ...req });
+          return { url, kind: "article", title: "Long", description: "about", text: page, images: ["https://e.example/p.png"], items: [], truncated: false };
+        },
+      },
+    });
+    // A member with nothing but `chat` may read a page (E14).
+    const ctx = w.ctxFor("42", ["chat"], GROUP_SCOPE);
+    expect(createToolExecutor(silentLog).visibleNames(ctx)).toContain("web_fetch_clean");
+    const first = (await w.call("web_fetch_clean", ctx, { url: "https://e.example/long" })).data;
+    expect(first.text).toBe(page.slice(0, 6000));
+    expect(first).toMatchObject({ totalChars: page.length, nextOffset: 6000, description: "about", images: ["https://e.example/p.png"] });
+    const second = (await w.call("web_fetch_clean", ctx, { url: "https://e.example/long", offset: first.nextOffset, maxChars: 20_000 })).data;
+    expect(second.text).toBe(page.slice(6000));
+    expect(second.nextOffset).toBeUndefined();
+    // The head matter is not repeated with a later part.
+    expect(second.images).toBeUndefined();
+    expect(second.description).toBeUndefined();
+    const past = (await w.call("web_fetch_clean", ctx, { url: "https://e.example/long", offset: page.length + 10 })).data;
+    expect(past.text).toBe("");
+    expect(requests).toEqual(Array.from({ length: 3 }, () => ({ url: "https://e.example/long", byOwner: false, full: true, cache: true })));
+    expect((await w.call("web_fetch_clean", ctx, { url: "https://e.example/long", maxChars: 20_001 })).isError).toBe(true);
+    expect((await w.call("web_fetch_clean", ctx, { url: "https://e.example/long", offset: -1 })).isError).toBe(true);
   });
 
   test("fetch and SSRF errors become tool errors; bad schemes fail validation", async () => {
@@ -305,7 +339,9 @@ describe("web_inspect_images", () => {
     await expect(web.fetchImage(url)).rejects.toBeInstanceOf(BlockedUrlError);
     expect(seen).toEqual([proxy]);
     const denied = new WebFetcher({ directAccess: "owner", fetchImpl: async () => { throw new Error("unexpected request"); } });
-    await expect(denied.fetchImage(url)).rejects.toThrow("只有主人");
+    const ownerOnly = await denied.fetchImage(url).catch((e: unknown) => e);
+    expect((ownerOnly as Error).message).toContain("only the owner");
+    expect(errorText(ownerOnly, "zh-CN")).toContain("只有主人");
   });
 
   test("proxy errors fail closed, and oversized or spoofed downloads are discarded", async () => {
@@ -319,7 +355,9 @@ describe("web_inspect_images", () => {
         throw new Error("offline");
       },
     });
-    await expect(fail.fetchImage(url)).rejects.toThrow("经代理请求失败");
+    const failed = await fail.fetchImage(url).catch((e: unknown) => e);
+    expect((failed as Error).message).toBe("The request through the proxy failed: offline");
+    expect(errorText(failed, "zh-CN")).toBe("经代理请求失败：offline");
     expect(calls).toBe(1);
 
     let canceled = false;
@@ -336,11 +374,13 @@ describe("web_inspect_images", () => {
       lookup: async () => ["93.184.216.34"],
       fetchImpl: async () => replies.shift()!,
     });
-    await expect(web.fetchImage(url)).rejects.toThrow("超过 4 MB");
-    await expect(web.fetchImage(url)).rejects.toThrow("超过 4 MB");
+    await expect(web.fetchImage(url)).rejects.toThrow("larger than 4 MB");
+    await expect(web.fetchImage(url)).rejects.toThrow("larger than 4 MB");
     expect(canceled).toBe(true);
     // The refusal names every format the fetcher accepts, GIF included.
-    await expect(web.fetchImage(url)).rejects.toThrow("图片内容不是 JPEG、PNG、WebP 或 GIF");
+    const notImage = await web.fetchImage(url).catch((e: unknown) => e);
+    expect((notImage as Error).message).toBe("The image is not a JPEG, PNG, WebP or GIF file");
+    expect(errorText(notImage, "zh-CN")).toBe("图片内容不是 JPEG、PNG、WebP 或 GIF");
     expect(await web.fetchImage(url)).toMatchObject({ type: "image", mimeType: "image/gif" });
   });
 
@@ -350,7 +390,7 @@ describe("web_inspect_images", () => {
       lookup: () => new Promise(() => {}),
       fetchImpl: async () => { throw new Error("unexpected request"); },
     });
-    await expect(dns.fetchImage(url)).rejects.toThrow("请求超时");
+    await expect(dns.fetchImage(url)).rejects.toThrow("timed out");
     let canceled = false;
     const web = new WebFetcher({
       timeoutMs: 10,

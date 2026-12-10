@@ -10,8 +10,8 @@
   import Switch from "../../components/Switch.svelte";
   import { tick } from "svelte";
   import { api, errorText } from "../../lib/api";
-  import { t } from "../../lib/i18n.svelte";
-  import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
+  import { LANGS, t } from "../../lib/i18n.svelte";
+  import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, Locale, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
   import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { learnModeLabel, logLevelLabel } from "../labels";
 
@@ -23,6 +23,7 @@
   let loading = $state(false);
 
   interface GeneralForm {
+    defaultLocale: Locale;
     logLevel: LogLevel; rateLimitChatPerMin: number; rateLimitUserPerMin: number;
     chatMaxIterations: number; bgMaxIterations: number; contextBudget: ContextBudget; chatTurnTimeoutSec: number; detectPublicIp: boolean; allowDangerousPlugins: boolean;
   }
@@ -94,6 +95,8 @@
 
   function generalOf(values: Settings): GeneralForm {
     return {
+      // A service from before v0.6.3 has no setting and writes its notices in Chinese.
+      defaultLocale: values.defaultLocale ?? "zh-CN",
       logLevel: values.logLevel, rateLimitChatPerMin: values.rateLimitChatPerMin, rateLimitUserPerMin: values.rateLimitUserPerMin,
       chatMaxIterations: values.chatMaxIterations, bgMaxIterations: values.bgMaxIterations,
       contextBudget: values.contextBudget, chatTurnTimeoutSec: values.chatTurnTimeoutSec,
@@ -304,6 +307,13 @@
     {#if error}<Notice tone="danger">{error}</Notice>{/if}
     <form class="card" onsubmit={save}>
       <div class="card-body form">
+        <span class="form-section-title">{t("gen.chatLang")}</span>
+        <span class="field-hint">{t("gen.chatLangDesc")}</span>
+        <div class="form-grid">
+          <Field label={t("gen.defaultLocale")} hint={t("gen.defaultLocaleHint")}>
+            <Select label={t("gen.defaultLocale")} options={LANGS.map((lang) => ({ value: lang.id, label: lang.label }))} bind:value={draft.defaultLocale} />
+          </Field>
+        </div>
         <span class="form-section-title">{t("gen.limits")}</span>
         <span class="field-hint">{t("gen.limitsDesc")}</span>
         <div class="form-grid">

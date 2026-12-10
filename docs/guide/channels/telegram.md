@@ -12,7 +12,8 @@ Plugin: `channel-telegram`. Install it from **Extensions → Marketplace** and s
    - Webhook: Telegram calls your server. You need a public HTTPS address that reaches the console port (see [Getting started](../getting-started.md)). Telegram only delivers webhooks to a few ports (443, 80, 88 and 8443); see the Bot API documentation.
 3. Check the group privacy mode. It is on by default for every bot. With it on, in a group the bot only sees commands meant for it, replies to its own messages and messages that mention it. That is enough for "mention the bot and get an answer". To let the bot see every message (needed for keyword wake-ups, random remarks and digests of a whole group), either make the bot an administrator of the group, or send `/setprivacy` to `@BotFather` and turn privacy off. After changing the privacy setting, remove the bot from the group and add it again. Telegram only applies the change to groups the bot joins afterwards.
 4. For moderation and join verification, make the bot an administrator with the rights it needs, such as restricting members and deleting messages.
-5. For reactions as feedback (👍 or 👎 on an answer, see [Learning](../learning.md)), the bot must be an administrator of the group: Telegram sends reactions in groups only to administrators. Private chats need nothing.
+5. For the stop button under a streamed answer and a hint on the **Dashboard** when group privacy hides messages from the bot, update `channel-telegram` to `2.2.0`: from that version the plugin reports when a reader stopped a draft, and reports `group_privacy` when `getMe` says the bot cannot read all group messages. Older versions keep working; the stop button then does not end generation.
+6. For reactions as feedback (👍 or 👎 on an answer, see [Learning](../learning.md)), the bot must be an administrator of the group: Telegram sends reactions in groups only to administrators. Private chats need nothing.
 
 ## Fields and secrets
 
@@ -25,7 +26,7 @@ In **Channels → New instance**, choose the platform **Telegram**. The form lab
 | `publicUrl` | Webhook mode only. The public HTTPS address of your console, for example `https://bot.example.com`. A path prefix is allowed. |
 | `webhookSecret` (credential, optional) | Webhook mode only. A secret of kind `telegram_webhook_secret` that Telegram sends with every call. Leave it empty and tgseek derives one from the bot token. |
 | `streaming` | On by default. Streams the answer as it is written, where Telegram allows it (private chats). |
-| `draftStopButton` | Off by default. Shows a stop button under a streamed answer. |
+| `draftStopButton` | Off by default. Shows a stop button under a streamed answer. Pressing it ends generation and keeps what was written as the reply from `channel-telegram` `2.2.0` on. |
 | `draftKeepOnStop` | On by default. Keeps the partial answer visible for a moment after the stop button is pressed. |
 | `dropPendingUpdates` | Off by default. When on, messages that arrived while the bot was offline are skipped at start. |
 | `pollTimeoutSec` | 1 to 50, default 30. How long one polling request waits. |
@@ -42,11 +43,11 @@ Long polling needs nothing. In webhook mode you do not register the address your
 2. Open a private chat with the bot and send `/pair XXXX-XXXX` with a code from **Channels → Owner identities → Generate pairing code**. The bot confirms.
 3. Add the bot to a group, grant **Chat** as described in [Getting started](../getting-started.md), and mention it by its `@username`.
 
-If the bot is silent, see [Troubleshooting](../troubleshooting.md).
+If the bot is silent, see [Troubleshooting](../troubleshooting.md). Who may talk in a group is set on the **Dashboard**: [Who may talk to the bot](../access.md).
 
 ## Known limits
 
-- Streamed answers work in private chats. In groups the answer arrives as one message.
+- Streamed drafts work in private chats. In groups the bot edits its "thinking" message instead, at most every 1.5 seconds. A conversation can turn streaming off ([Who may talk to the bot](../access.md#streaming-answers)).
 - A bot cannot start a private chat with someone who has never written to it.
 - Files and media sent to the bot are read in memory with a 20 MiB cap.
 - With group privacy on, messages that do not mention the bot or reply to it are invisible to the bot, so it cannot summarize them.

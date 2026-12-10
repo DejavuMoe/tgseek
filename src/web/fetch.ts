@@ -1,13 +1,21 @@
+import { isIP } from "node:net";
 import { USER_AGENT } from "../config";
 import { imageMime, MAX_IMAGE_BYTES } from "../llm/media";
 import type { LlmImagePart } from "../llm/types";
 import { extractArticle, extractImageUrls, type FeedItem, imageUrl, parseFeed } from "./extract";
-import { BRIDGE_ERROR_HEADER } from "./socks";
+import { errorParam, LocalizedError, msg, type Msg } from "../i18n";
+import { BRIDGE_ERROR_HEADER, proxyReason } from "./socks";
 import { assertPublicUrl, BlockedUrlError, isPublicIp, type LookupFn, systemLookup } from "./ssrf";
 
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 15_000;
 export const MAX_REDIRECTS = 3;
+/** Article text kept by default, and for a caller that pages through a long page (`full`). */
+export const ARTICLE_MAX_CHARS = 12_000;
+export const ARTICLE_FULL_MAX_CHARS = 200_000;
+/** How long a cleaned page is kept for a caller that asks for the cache, and how many are kept. */
+export const CLEAN_CACHE_TTL_MS = 10 * 60_000;
+export const CLEAN_CACHE_ENTRIES = 24;
 
 const ACCEPTED_TYPES = [
   "text/html",
@@ -20,8 +28,11 @@ const ACCEPTED_TYPES = [
   "text/plain",
 ];
 
-export class FetchError extends Error {
+export class FetchError extends LocalizedError {
   override name = "FetchError";
+  constructor(message?: string | Msg, options?: ErrorOptions) {
+    super(message ?? "", options);
+  }
 }
 
 export interface FetchedDocument {
@@ -40,7 +51,7 @@ export interface CleanResult {
   title: string;
   /** Article: description; feed: empty. */
   description: string;
-  /** Article text (≤12k chars); empty for feeds. */
+  /** Article text (at most `ARTICLE_MAX_CHARS`, or `ARTICLE_FULL_MAX_CHARS` when asked in full); empty for feeds. */
   text: string;
   items: FeedItem[];
   images?: string[];
@@ -49,13 +60,19 @@ export interface CleanResult {
 
 /** Who may make the bot fetch a page without a proxy (the target sees the server's IP). */
 export type DirectAccess = "owner" | "all" | "none";
-type FetchImpl = (url: URL, init: RequestInit & { proxy?: Bun.FetchProxyOption }) => Promise<Response>;
+type FetchImpl = (url: URL, init: RequestInit & { proxy?: Bun.FetchProxyOption; tls?: { serverName: string } }) => Promise<Response>;
 
 export interface WebFetcherOptions {
   lookup?: LookupFn;
   /** Address policy; tests may relax it to reach a local server. */
   isAllowedIp?: (ip: string) => boolean;
   fetchImpl?: FetchImpl;
+  /**
+   * Connect to the address the public-address check saw, with the page's own
+   * host name in the `Host` header and the TLS handshake. On unless `fetchImpl`
+   * replaces the network (a stand-in has no connection to pin).
+   */
+  pin?: boolean;
   timeoutMs?: number;
   maxBytes?: number;
   /** Proxy for every request; never falls back to a direct connection. Unset: direct. */
@@ -68,6 +85,8 @@ export interface WebFetcherOptions {
   redact?: (text: string) => string;
   /** Per-request route from the `ProxyRouter`; overrides `proxy`, `remoteDns`, `directAccess` and `explainProxyError`. */
   route?: () => import("./proxy-router").EgressRoute;
+  /** Clock of the page cache, for tests. */
+  now?: () => number;
   /** The proxy's own reason for a failed request (fetch only says the CONNECT was refused). */
   explainProxyError?: (url: URL) => string | undefined;
 }
@@ -75,6 +94,10 @@ export interface WebFetcherOptions {
 export interface FetchRequestOptions {
   /** The owner asked for it (directly or through a job the owner created). */
   byOwner?: boolean;
+  /** Keep the whole article text (for paging) instead of its first part. */
+  full?: boolean;
+  /** Reuse a page cleaned in the last ten minutes, and keep this one. The access rules are checked first either way. */
+  cache?: boolean;
 }
 
 function charsetOf(contentType: string, head: Uint8Array): string {
@@ -102,6 +125,7 @@ export class WebFetcher {
   private readonly lookup: LookupFn;
   private readonly isAllowedIp: (ip: string) => boolean;
   private readonly fetchImpl: FetchImpl;
+  private readonly pin: boolean;
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly proxy: WebFetcherOptions["proxy"];
@@ -110,11 +134,15 @@ export class WebFetcher {
   private readonly redact: (text: string) => string;
   private readonly explainProxyError: (url: URL) => string | undefined;
   private readonly routeOf: (() => import("./proxy-router").EgressRoute) | undefined;
+  private readonly now: () => number;
+  /** Cleaned pages by URL and mode, oldest first. */
+  private readonly cleaned = new Map<string, { at: number; result: CleanResult }>();
 
   constructor(opts: WebFetcherOptions = {}) {
     this.lookup = opts.lookup ?? systemLookup;
     this.isAllowedIp = opts.isAllowedIp ?? isPublicIp;
     this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.pin = opts.pin ?? opts.fetchImpl === undefined;
     this.timeoutMs = opts.timeoutMs ?? FETCH_TIMEOUT_MS;
     this.maxBytes = opts.maxBytes ?? MAX_RESPONSE_BYTES;
     this.proxy = opts.proxy;
@@ -123,6 +151,7 @@ export class WebFetcher {
     this.redact = opts.redact ?? ((t) => t);
     this.explainProxyError = opts.explainProxyError ?? (() => undefined);
     this.routeOf = opts.route;
+    this.now = opts.now ?? Date.now;
   }
 
   /** The route of the next request: the router's when one is wired, else the fixed options. */
@@ -147,28 +176,40 @@ export class WebFetcher {
 
   async fetchImage(rawUrl: string, signal?: AbortSignal, req: FetchRequestOptions = {}): Promise<LlmImagePart> {
     const { bytes, truncated } = await this.fetchBytes(rawUrl, signal, req, "image");
-    if (truncated) throw new FetchError("图片超过 4 MB");
+    if (truncated) throw new FetchError(msg("net.fetch.imageTooLarge"));
     const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const mimeType = imageMime(buffer);
-    if (!mimeType) throw new FetchError("图片内容不是 JPEG、PNG、WebP 或 GIF");
+    if (!mimeType) throw new FetchError(msg("net.fetch.notImage"));
     return { type: "image", mimeType, base64: buffer.toString("base64") };
   }
 
-  private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "image") {
-    const egress = this.egress();
-    if (egress.unavailable) throw new FetchError("出站代理已配置但当前不可用，为了不暴露服务器 IP，已暂停访问外部网站。");
-    if (!egress.proxy && egress.directAccess !== "all" && !(egress.directAccess === "owner" && req.byOwner)) {
-      throw new FetchError(
-        egress.directAccess === "none"
-          ? "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，已禁止直接访问外部网站。"
-          : "机器人没有配置出站代理（WEB_PROXY），为了不暴露服务器 IP，只有主人可以让它直接访问外部网站。",
-      );
+  /** Whether the proxy and direct-access rules let this caller fetch at all (a tool that could only fail is not offered). */
+  allows(req: FetchRequestOptions = {}): boolean {
+    try {
+      this.admit(req);
+      return true;
+    } catch {
+      return false;
     }
+  }
+
+  /** The route of this request, or a `FetchError` when the proxy and direct-access rules refuse it. */
+  private admit(req: FetchRequestOptions) {
+    const egress = this.egress();
+    if (egress.unavailable) throw new FetchError(msg("net.fetch.proxyUnavailable"));
+    if (!egress.proxy && egress.directAccess !== "all" && !(egress.directAccess === "owner" && req.byOwner)) {
+      throw new FetchError(msg(egress.directAccess === "none" ? "net.fetch.directBlocked" : "net.fetch.directOwnerOnly"));
+    }
+    return egress;
+  }
+
+  private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "image") {
+    const egress = this.admit(req);
     let url: URL;
     try {
       url = new URL(rawUrl);
     } catch {
-      throw new FetchError(`不是合法的链接：${rawUrl}`);
+      throw new FetchError(msg("net.request.invalidUrl", { url: rawUrl }));
     }
     const abort = AbortSignal.any([AbortSignal.timeout(this.timeoutMs), ...(signal ? [signal] : [])]);
     const accept = kind === "image" ? "image/jpeg,image/png,image/webp" : kind === "json" ? "application/json"
@@ -176,58 +217,70 @@ export class WebFetcher {
     for (let hop = 0; ; hop++) {
       abort.throwIfAborted();
       let onAbort: (() => void) | undefined;
+      let resolved: string[] = [];
       try {
         const canceled = new Promise<never>((_resolve, reject) => {
-          onAbort = () => reject(new FetchError("请求超时或被取消"));
+          onAbort = () => reject(new FetchError(msg("net.request.canceled")));
           abort.addEventListener("abort", onAbort, { once: true });
         });
-        await Promise.race([assertPublicUrl(url, this.lookup, this.isAllowedIp, !egress.remoteDns), canceled]);
+        const lookup: LookupFn = async (host) => (resolved = await this.lookup(host));
+        await Promise.race([assertPublicUrl(url, lookup, this.isAllowedIp, !egress.remoteDns), canceled]);
       } finally {
         if (onAbort) abort.removeEventListener("abort", onAbort);
       }
       abort.throwIfAborted();
+      // The address that was checked is the one connected to: a name that resolves elsewhere a moment
+      // later leads nowhere new. A proxy that resolves names itself gives nothing to pin.
+      const address = this.pin ? (resolved.find((ip) => isIP(ip) === 4) ?? resolved[0]) : undefined;
+      const target = new URL(url);
+      if (address) target.hostname = isIP(address) === 6 ? `[${address}]` : address;
       let res: Response;
       try {
-        res = await this.fetchImpl(url, {
+        res = await this.fetchImpl(target, {
           redirect: "manual",
           signal: abort,
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
+          ...(address ? { tls: { serverName: url.hostname } } : {}),
           headers: {
             "user-agent": USER_AGENT,
             accept,
             "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+            ...(address ? { host: url.host } : {}),
           },
         });
       } catch (err) {
-        if (abort.aborted) throw new FetchError(`请求超时或被取消：${url.host}`);
-        if (egress.proxy) throw new FetchError(`经代理请求失败：${egress.explain(url) ?? (err as Error).message}`);
-        throw new FetchError(`请求失败：${(err as Error).message}`);
+        if (abort.aborted) throw new FetchError(msg("net.request.canceledHost", { host: url.host }));
+        if (egress.proxy) {
+          const why = egress.explain(target);
+          throw new FetchError(msg("net.request.viaProxyFailed", { reason: why === undefined ? errorParam(err) : proxyReason(why) }));
+        }
+        throw new FetchError(msg("net.request.failed", { reason: errorParam(err) }));
       }
       const bridgeError = egress.proxy ? res.headers.get(BRIDGE_ERROR_HEADER) : null;
       if (bridgeError !== null) {
         await res.body?.cancel();
-        throw new FetchError(`经代理请求失败：${decodeURIComponent(bridgeError)}`);
+        throw new FetchError(msg("net.request.viaProxyFailed", { reason: proxyReason(decodeURIComponent(bridgeError)) }));
       }
       if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
         await res.body?.cancel();
-        if (hop >= MAX_REDIRECTS) throw new FetchError("重定向次数过多");
+        if (hop >= MAX_REDIRECTS) throw new FetchError(msg("net.request.tooManyRedirects"));
         url = new URL(res.headers.get("location") as string, url);
         continue;
       }
       if (!res.ok) {
         await res.body?.cancel();
-        throw new FetchError(`HTTP ${res.status}：${url.host}`);
+        throw new FetchError(msg("net.fetch.httpStatus", { status: res.status, host: url.host }));
       }
       const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
       const mime = contentType.split(";")[0]?.trim() ?? "";
       if (mime && (kind === "document" && !ACCEPTED_TYPES.includes(mime) && !mime.endsWith("+xml")
         || kind === "json" && mime !== "application/json" && !mime.endsWith("+json"))) {
         await res.body?.cancel();
-        throw new FetchError(`不支持的内容类型：${mime}`);
+        throw new FetchError(msg("net.fetch.unsupportedType", { mime }));
       }
       if (kind === "image" && Number(res.headers.get("content-length")) > MAX_IMAGE_BYTES) {
         await res.body?.cancel();
-        throw new FetchError("图片超过 4 MB");
+        throw new FetchError(msg("net.fetch.imageTooLarge"));
       }
       const { bytes, truncated } = await this.readCapped(res, kind === "image" ? MAX_IMAGE_BYTES : this.maxBytes, abort);
       return { url: url.toString(), contentType, bytes, truncated };
@@ -236,6 +289,27 @@ export class WebFetcher {
 
   /** Fetches and cleans: feeds become items, pages become article text. */
   async fetchClean(rawUrl: string, mode: CleanMode = "auto", signal?: AbortSignal, req: FetchRequestOptions = {}): Promise<CleanResult> {
+    if (!req.cache) return this.clean(rawUrl, mode, signal, req);
+    // A kept page is only handed to a request that would have been allowed to fetch it.
+    const egress = this.admit(req);
+    // A site may answer the proxy's address and the server's own differently: a page is kept per route.
+    const key = `${mode}${req.full ? "+full" : ""} ${egress.proxy ? "proxy" : "direct"} ${URL.parse(rawUrl)?.href ?? rawUrl}`;
+    const now = this.now();
+    for (const [k, entry] of this.cleaned) {
+      if (now - entry.at < CLEAN_CACHE_TTL_MS) break;
+      this.cleaned.delete(k);
+    }
+    const kept = this.cleaned.get(key);
+    if (kept) return kept.result;
+    const result = await this.clean(rawUrl, mode, signal, req);
+    this.cleaned.delete(key);
+    this.cleaned.set(key, { at: this.now(), result });
+    while (this.cleaned.size > CLEAN_CACHE_ENTRIES) this.cleaned.delete(this.cleaned.keys().next().value!);
+    return result;
+  }
+
+  private async clean(rawUrl: string, mode: CleanMode, signal: AbortSignal | undefined, req: FetchRequestOptions): Promise<CleanResult> {
+    const maxChars = req.full ? ARTICLE_FULL_MAX_CHARS : ARTICLE_MAX_CHARS;
     const url = URL.parse(rawUrl);
     const status = url && !url.username && !url.password && !url.port && ["https:", "http:"].includes(url.protocol)
       && /^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(url.hostname)
@@ -255,8 +329,8 @@ export class WebFetcher {
             if (images.size >= 10) break;
           }
           return {
-            url: url.href, kind: "article", title: "X / Twitter", description: "", text: tweet.text.slice(0, 12_000),
-            items: [], images: [...images], truncated: tweet.text.length > 12_000,
+            url: url.href, kind: "article", title: "X / Twitter", description: "", text: tweet.text.slice(0, maxChars),
+            items: [], images: [...images], truncated: tweet.text.length > maxChars,
           };
         }
       } catch {
@@ -270,9 +344,9 @@ export class WebFetcher {
       if (feed) {
         return { url: doc.url, kind: "feed", title: feed.title, description: "", text: "", items: feed.items, truncated: doc.truncated };
       }
-      if (mode === "rss") throw new FetchError("该链接不是 RSS/Atom 订阅源");
+      if (mode === "rss") throw new FetchError(msg("net.fetch.notFeed"));
     }
-    const article = extractArticle(doc.body);
+    const article = extractArticle(doc.body, maxChars);
     return {
       url: doc.url,
       kind: "article",

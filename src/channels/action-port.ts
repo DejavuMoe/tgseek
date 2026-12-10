@@ -1,8 +1,10 @@
 import type { Repos } from "../db/repo";
 import type { StoredAttachment } from "../db/repo/messages";
-import { htmlToPlain, sanitizeHtml, splitPlain } from "../format/html";
+import { htmlToPlain, htmlToPlainWithLinks, sanitizeHtml, splitPlain } from "../format/html";
+import { completeMarkdown } from "../format/partial";
 import type { TableOptions } from "../format/table";
 import { compileMarkdown } from "../format/renderer";
+import { chatLocale, td, type Locale } from "../i18n";
 import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
 import { scopeFromKey, type Scope } from "../scope";
@@ -10,6 +12,7 @@ import { formatOutboundChunks } from "./format";
 import { ChannelUnavailableError, type ChannelRegistry } from "./registry";
 import {
   ChannelFormatError,
+  OUTBOUND_MEDIA_KINDS,
   type ButtonRows,
   type ChannelCapabilities,
   type ChannelDirectory,
@@ -29,6 +32,11 @@ export interface SendOptions {
   silent?: boolean;
   /** Store the sent text in `messages` so it appears in later context windows. Default true. */
   record?: boolean;
+  /**
+   * `false` for a fixed notice that carries a name somebody else chose (a group
+   * title): the text is HTML only, and nothing in it is read as Markdown.
+   */
+  markdown?: boolean;
 }
 
 export interface RichMarkdownOptions extends SendOptions, TableOptions {
@@ -41,6 +49,8 @@ export interface RichMarkdownOptions extends SendOptions, TableOptions {
 export interface SendDraftOptions {
   threadId?: string;
   signal?: AbortSignal;
+  /** The preview is an answer still being written (Markdown, possibly cut mid-mark), not compiled HTML. */
+  markdown?: boolean;
 }
 
 /** The channel of the conversation cannot do what was asked (no moderation, no files, …). */
@@ -60,9 +70,14 @@ export type ChannelFeature = "sendDocument" | "sendMedia" | "react" | "sendPoll"
 export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 export const POLL_LIMITS = Object.freeze({ questionChars: 300, optionChars: 100, minOptions: 2, maxOptions: 12, explanationChars: 200 });
 
-const MEDIA_LABELS: Record<OutboundMedia["kind"], string> = {
-  photo: "图片", audio: "音频", voice: "语音", video: "视频", animation: "动图", document: "文件", sticker: "贴纸",
-};
+/**
+ * The history placeholder of an outgoing file (`[photo chart.png]`). Stored
+ * without a reader at hand, so it is written in the installation's default locale.
+ */
+function mediaPlaceholder(kind: OutboundMedia["kind"], filename: string): string {
+  const known = (OUTBOUND_MEDIA_KINDS as readonly string[]).includes(kind) ? kind : "document";
+  return `[${td(`chat.history.media.${known}`)} ${filename}]`;
+}
 
 /** How many message ids one `deleteMessages` round reports on. */
 export const DELETE_BATCH_SIZE = 100;
@@ -84,11 +99,16 @@ interface Target {
 export class ActionPort {
   constructor(
     private readonly channels: Pick<ChannelRegistry, "findPort">,
-    private readonly repos: Pick<Repos, "messages">,
+    private readonly repos: Pick<Repos, "messages" | "settings">,
     private readonly log: Logger,
     /** Scrubs server details and secrets from every outgoing text (§6.5). */
-    private readonly privacy?: Pick<PrivacyGuard, "forChat">,
+    private readonly privacy?: Pick<PrivacyGuard, "forChat"> & Partial<Pick<PrivacyGuard, "settled">>,
   ) {}
+
+  /** What of a text that is still being written may be shown (see `PrivacyGuard.settled`). */
+  settle(text: string): string {
+    return this.privacy?.settled?.(text) ?? text;
+  }
 
   private scrub(scopeKey: string, text: string): string {
     return this.privacy ? this.privacy.forChat(scopeKey, text) : text;
@@ -99,6 +119,11 @@ export class ActionPort {
     const port = this.channels.findPort(scope.instanceId);
     if (!port) throw new ChannelUnavailableError(scope.instanceId);
     return { scope, port };
+  }
+
+  /** The language of a conversation's notices: its own locale, else the installation's default. */
+  localeOf(scopeKey: string): Locale {
+    return chatLocale(this.repos.settings, scopeKey);
   }
 
   /** True when the channel instance of the conversation is connected. */
@@ -164,7 +189,8 @@ export class ActionPort {
   async sendHtml(scopeKey: string, html: string, opts: SendOptions = {}): Promise<string[]> {
     const target = this.target(scopeKey);
     const { richFormat, maxMessageLength } = target.port.capabilities;
-    return this.sendChunks(target, formatOutboundChunks(this.scrub(scopeKey, html), richFormat, maxMessageLength), opts);
+    const chunks = formatOutboundChunks(this.scrub(scopeKey, html), richFormat, maxMessageLength, opts.markdown === false ? { markdown: false } : {});
+    return this.sendChunks(target, chunks, opts);
   }
 
   async sendRichMarkdown(scopeKey: string, markdown: string, opts: RichMarkdownOptions = {}): Promise<string[]> {
@@ -181,6 +207,11 @@ export class ActionPort {
       }));
     }
     return ids;
+  }
+
+  /** What is sent when a platform refuses the markup: plain text in which a web link keeps its address. */
+  private plainFallback(format: OutboundMessage["format"], chunk: string): string {
+    return format === "html" ? htmlToPlainWithLinks(chunk) : chunk;
   }
 
   private plainOf(format: OutboundMessage["format"], chunk: string): string {
@@ -204,7 +235,7 @@ export class ActionPort {
       } catch (err) {
         if (!(err instanceof ChannelFormatError) || format === "plain") throw err;
         this.log.warn("channel rejected rich text, falling back to plain text", { scopeKey: scope.key, err, sample: chunk.slice(0, 300) });
-        id = await port.send(scope.chatId, { format: "plain", text: this.plainOf(format, chunk) }, sendOpts);
+        id = await port.send(scope.chatId, { format: "plain", text: this.plainFallback(format, chunk) }, sendOpts);
       }
       ids.push(id);
       if (opts.record !== false) this.recordOutgoing(port, scope.key, id, this.plainOf(format, chunk), first ? opts.replyTo : undefined, "text", opts.threadId);
@@ -240,7 +271,7 @@ export class ActionPort {
       await port.edit(scope.chatId, messageId, { format, text: chunk }, opts);
     } catch (err) {
       if (!(err instanceof ChannelFormatError) || format === "plain") throw err;
-      await port.edit(scope.chatId, messageId, { format: "plain", text: this.plainOf(format, chunk) }, opts);
+      await port.edit(scope.chatId, messageId, { format: "plain", text: this.plainFallback(format, chunk) }, opts);
     }
   }
 
@@ -265,11 +296,14 @@ export class ActionPort {
       } catch (err) {
         if (!(err instanceof ChannelFormatError) || format === "plain") throw err;
         this.log.warn("channel rejected rich text on edit, falling back to plain text", { scopeKey, messageId, err, sample: first.slice(0, 300) });
-        await port.edit(scope.chatId, messageId, { format: "plain", text: this.plainOf(format, first) }, editOpts);
+        await port.edit(scope.chatId, messageId, { format: "plain", text: this.plainFallback(format, first) }, editOpts);
       }
     } catch (err) {
       this.log.warn("placeholder edit failed, sending new messages instead", { scopeKey, messageId, err });
-      return this.sendChunks(target, chunks, opts);
+      const ids = await this.sendChunks(target, chunks, opts);
+      // The reply stands on its own now: the placeholder with its preview goes away.
+      await this.deleteMessage(scopeKey, messageId);
+      return ids;
     }
     if (opts.record !== false) this.recordOutgoing(port, scopeKey, messageId, this.plainOf(format, first), opts.replyTo, "text", opts.threadId);
     const restIds = rest.length ? await this.sendChunks(target, rest, { ...opts, replyTo: undefined, buttons: undefined }) : [];
@@ -334,7 +368,7 @@ export class ActionPort {
     const bytes = new Uint8Array(Buffer.from(this.scrub(scopeKey, contentUtf8), "utf-8"));
     const text = caption ? this.scrub(scopeKey, caption) : undefined;
     const id = await port.sendDocument(scope.chatId, { name: filename, bytes }, text, opts);
-    this.recordOutgoing(port, scopeKey, id, `[文件 ${filename}]${text ? ` ${text}` : ""}`, opts.replyTo, "media", opts.threadId);
+    this.recordOutgoing(port, scopeKey, id, `${mediaPlaceholder("document", filename)}${text ? ` ${text}` : ""}`, opts.replyTo, "media", opts.threadId);
     return id;
   }
 
@@ -362,7 +396,7 @@ export class ActionPort {
     }
     if (opts.record !== false) {
       const attachment: StoredAttachment = { kind: media.kind, name: filename, size: media.bytes.byteLength, ...(media.mime ? { mime: media.mime } : {}) };
-      this.recordOutgoing(port, scopeKey, id, `[${MEDIA_LABELS[media.kind] ?? "文件"} ${filename}]${caption ? ` ${caption}` : ""}`, opts.replyTo, "media", opts.threadId, [attachment]);
+      this.recordOutgoing(port, scopeKey, id, `${mediaPlaceholder(media.kind, filename)}${caption ? ` ${caption}` : ""}`, opts.replyTo, "media", opts.threadId, [attachment]);
     }
     return id;
   }
@@ -382,7 +416,7 @@ export class ActionPort {
     const clean = this.checkedPoll(scopeKey, poll);
     const id = await port.sendPoll(scope.chatId, clean, { replyTo: opts.replyTo, threadId: opts.threadId, silent: opts.silent });
     if (opts.record !== false) {
-      const label = clean.type === "quiz" ? "测验" : "投票";
+      const label = td(clean.type === "quiz" ? "chat.history.quiz" : "chat.history.poll");
       const lines = [`[${label}] ${clean.question}`, ...clean.options.map((option, i) => `${i + 1}. ${option}`)];
       this.recordOutgoing(port, scopeKey, id, lines.join("\n"), opts.replyTo, "media", opts.threadId, [{ kind: "poll" }]);
     }
@@ -444,19 +478,29 @@ export class ActionPort {
     }
   }
 
-  /** Returns false when the channel or the conversation does not support streaming previews. */
-  async sendDraft(scopeKey: string, draftId: number, html: string, opts: SendDraftOptions = {}): Promise<boolean> {
+  /**
+   * Returns false when the channel or the conversation does not support
+   * streaming previews, and `"stopped"` when the reader stopped this draft.
+   */
+  async sendDraft(scopeKey: string, draftId: number, html: string, opts: SendDraftOptions = {}): Promise<boolean | "stopped"> {
     const { scope, port } = this.target(scopeKey);
     if (!port.sendDraft) return false;
     const format = port.capabilities.richFormat;
-    // A preview may end in the middle of a tag; drop the unfinished tag before sanitizing.
-    const clean = sanitizeHtml(this.scrub(scopeKey, html).replace(/<\/?[a-z][^<>]*$/i, ""), { markdown: false });
-    const chunk = formatOutboundChunks(clean, format, port.capabilities.maxMessageLength, { markdown: false })[0] ?? "";
+    const { markdown, ...portOpts } = opts;
+    let chunk: string;
+    if (markdown) {
+      // An answer in the making: open marks are closed first, then it is compiled like a finished reply.
+      chunk = formatOutboundChunks(this.scrub(scopeKey, completeMarkdown(html)), format, port.capabilities.maxMessageLength)[0] ?? "";
+    } else {
+      // A preview may end in the middle of a tag; drop the unfinished tag before sanitizing.
+      const clean = sanitizeHtml(this.scrub(scopeKey, html).replace(/<\/?[a-z][^<>]*$/i, ""), { markdown: false });
+      chunk = formatOutboundChunks(clean, format, port.capabilities.maxMessageLength, { markdown: false })[0] ?? "";
+    }
     try {
-      return await port.sendDraft(scope.chatId, draftId, { format, text: chunk }, opts);
+      return await port.sendDraft(scope.chatId, draftId, { format, text: chunk }, portOpts);
     } catch (err) {
       if (opts.signal?.aborted || !(err instanceof ChannelFormatError) || format === "plain") throw err;
-      return port.sendDraft(scope.chatId, draftId, { format: "plain", text: this.plainOf(format, chunk) }, opts);
+      return port.sendDraft(scope.chatId, draftId, { format: "plain", text: this.plainOf(format, chunk) }, portOpts);
     }
   }
 

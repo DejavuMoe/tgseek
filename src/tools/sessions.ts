@@ -46,6 +46,7 @@ function view(episode: Episode, timeZone: string) {
 
 export const sessionSearch = defineTool({
   name: "session_search",
+  activity: "memory",
   readOnly: true,
   description:
     "Find work you did earlier for the person you are talking to, in this conversation: each record says what they asked, what you did (the tools), the result and how it ended. " +

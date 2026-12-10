@@ -48,6 +48,8 @@
       live = [
         ...ch.channels.map((channel) => ({ id: "channel:" + channel.id, type: "channel" as const, label: channel.name || channel.id, installed: true })),
         ...mcp.map((server) => ({ id: "mcp:" + server.id, type: "mcp" as const, label: server.name, installed: true })).filter((consumer) => !known.has(consumer.id)),
+        // The core web search tool reads its API key as `tool:web_search` (System → Web search).
+        ...[{ id: "tool:web_search", type: "tool" as const, label: t("srch.consumer"), installed: true }].filter((consumer) => !known.has(consumer.id)),
       ];
       error = "";
     } catch (err) {

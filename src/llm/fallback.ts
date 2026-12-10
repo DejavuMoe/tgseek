@@ -1,5 +1,6 @@
 import { escapeHtml } from "../format/html";
 import type { Repos } from "../db/repo";
+import { defaultLocale, errorParam, errorText, joinList, t, td, type Key, type Locale, type Param } from "../i18n";
 import type { Protocol, Provider } from "../db/repo/providers";
 import type { Logger } from "../logger";
 import type { ProbeReport } from "./registry";
@@ -38,25 +39,42 @@ export interface ModelInfo {
 
 export type FallbackMode = "auto" | "manual" | "off";
 
-const PROBE_STEP_LABELS: Record<string, string> = { basic_inference: "基础推理", tool_calling: "工具调用" };
+const PROBE_STEP_KEYS: Record<string, Key> = { basic_inference: "llm.fallback.step.basicInference", tool_calling: "llm.fallback.step.toolCalling" };
 const TRAINING_REJECTED_RE = /trains? on (?:request|prompt|user) data/i;
 
-/** One owner-readable line on why a free candidate cannot serve as the fallback. */
-export function candidateReason(result: string): string {
-  if (TRAINING_REJECTED_RE.test(result)) {
-    return "会用请求数据训练的模型，供应商账户的隐私设置不允许使用（不建议为了保底去打开）";
-  }
-  const step = /^探针未通过（(.+?)）/.exec(result)?.[1];
-  const http = /HTTP (\d{3})/.exec(result)?.[1];
-  if (step) return `${step}测试没通过${http ? `（上游 HTTP ${http}）` : ""}`;
-  return result.slice(0, 80);
+function stepLabel(locale: Locale, step: string): string {
+  const key = PROBE_STEP_KEYS[step];
+  return key ? t(locale, key) : step;
 }
 
 export interface FallbackCandidateResult {
   providerId: string;
   modelId: string;
   training: boolean | null;
+  /** The probe outcome as stored and shown, in the installation's default locale. */
   result: string;
+}
+
+/** A probe outcome of one discovery run, with the data its stored `result` text was written from. */
+export interface FallbackProbeOutcome extends FallbackCandidateResult {
+  /** The probe step that failed (`basic_inference`, `tool_calling`). */
+  step?: string;
+  /** What the failing step reported. */
+  detail?: string;
+  /** Why the probe could not run at all. */
+  error?: Param;
+}
+
+/** One line, for a reader in `locale`, on why a free candidate cannot serve as the fallback. */
+export function candidateReason(outcome: Pick<FallbackProbeOutcome, "result" | "step" | "detail" | "error">, locale: Locale = defaultLocale()): string {
+  if (TRAINING_REJECTED_RE.test(outcome.detail ?? outcome.result)) return t(locale, "llm.fallback.reason.training");
+  if (outcome.step) {
+    const step = stepLabel(locale, outcome.step);
+    const http = /HTTP (\d{3})/.exec(outcome.detail ?? "")?.[1];
+    return http ? t(locale, "llm.fallback.reason.stepHttp", { step, status: http }) : t(locale, "llm.fallback.reason.step", { step });
+  }
+  const text = outcome.error !== undefined ? t(locale, "llm.fallback.probe.error", { error: outcome.error }) : outcome.result;
+  return text.slice(0, 80);
 }
 
 interface BackupModel {
@@ -298,12 +316,18 @@ export interface FallbackDeps {
   /** Provider scanned first, when the operator prefers one. */
   preferredProviderId?: string;
   log: Logger;
-  notifyOwner: (html: string) => Promise<void>;
+  /**
+   * Sends a notice to every owner's direct chat, worded per chat:
+   * `compose(chatLocale(repos.settings, scopeKey))`. Preferred over `notifyOwner`.
+   */
+  notifyOwners?: (compose: (locale: Locale) => string) => Promise<void>;
+  /** Sends one HTML text to every owner (worded in the installation's default locale). */
+  notifyOwner?: (html: string) => Promise<void>;
   now?: () => number;
 }
 
-function trainingText(training: boolean | null): string {
-  return training === true ? "会把请求用于训练" : "没有声明是否会把请求用于训练";
+function trainingText(locale: Locale, training: boolean | null): string {
+  return t(locale, training === true ? "llm.fallback.training.yes" : "llm.fallback.training.unknown");
 }
 
 export class FallbackManager {
@@ -392,7 +416,7 @@ export class FallbackManager {
       modelId: first.modelId,
       training: first.training,
       selectedAt: this.now(),
-      note: "主人手动指定",
+      note: td("llm.fallback.note.manual"),
     };
     saveFallbackState(this.deps.repos, state);
     return { state, probes };
@@ -423,7 +447,7 @@ export class FallbackManager {
   }
 
   disable(): FallbackState {
-    const state: FallbackState = { ...this.status(), mode: "off", note: "主人关闭了保底模型" };
+    const state: FallbackState = { ...this.status(), mode: "off", note: td("llm.fallback.note.off") };
     saveFallbackState(this.deps.repos, state);
     return state;
   }
@@ -434,11 +458,13 @@ export class FallbackManager {
     const last = this.lastNotice.get(key) ?? Number.NEGATIVE_INFINITY;
     if (this.now() - last < FALLBACK_NOTICE_INTERVAL_MS) return;
     this.lastNotice.set(key, this.now());
-    const html = [
-      `🛟 主模型 <code>${escapeHtml(key)}</code> 暂时不可用（${escapeHtml(e.reason)}），${escapeHtml(e.slot)} 槽位的请求已切换到保底模型 <code>${escapeHtml(`${e.to.providerId}/${e.to.modelId}`)}</code>。`,
-      "主模型会在冷却后自动重试；6 小时内不再重复提醒。",
-    ].join("\n");
-    this.deps.notifyOwner(html).catch((err) => this.deps.log.warn("could not notify owner about fallback use", { err }));
+    const compose = (locale: Locale) => t(locale, "llm.fallback.notice.used", {
+      primary: escapeHtml(key),
+      reason: escapeHtml(e.reason),
+      slot: escapeHtml(e.slot),
+      fallback: escapeHtml(`${e.to.providerId}/${e.to.modelId}`),
+    });
+    this.send(compose).catch((err) => this.deps.log.warn("could not notify owner about fallback use", { err }));
   }
 
   private async discover(opts: { force?: boolean; allowTraining?: boolean }): Promise<FallbackState> {
@@ -461,14 +487,14 @@ export class FallbackManager {
       .filter((p) => p.enabled)
       .sort((a, b) => Number(b.id === this.deps.preferredProviderId) - Number(a.id === this.deps.preferredProviderId));
     const found: FallbackCandidate[] = [];
-    const listErrors: string[] = [];
+    const listErrors: Array<{ provider: string; err: unknown }> = [];
     for (const provider of providers) {
       if (this.abort.signal.aborted) return prev;
       try {
         const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(15_000)]);
         for (const model of await this.deps.llm.listModelInfo(provider, signal)) found.push({ provider, model });
       } catch (err) {
-        listErrors.push(`${provider.id}：${(err as Error).message}`);
+        listErrors.push({ provider: provider.id, err });
       }
     }
     const seen = new Set<string>();
@@ -479,33 +505,45 @@ export class FallbackManager {
       return true;
     });
 
-    const tried: FallbackCandidateResult[] = [];
+    const tried: FallbackProbeOutcome[] = [];
     const backups: BackupModel[] = [];
     for (const c of ranked.slice(0, MAX_FALLBACK_PROBES)) {
       if (this.abort.signal.aborted) return prev;
       try {
         const report = await this.deps.llm.probe(c.provider.id, c.model.id, { timeoutMs: PROBE_TIMEOUT_MS });
         const failed = report.steps.find((s) => !s.ok);
-        const failedStep = failed ? (PROBE_STEP_LABELS[failed.name] ?? failed.name) : "";
+        const failedStep = failed ? stepLabel(defaultLocale(), failed.name) : "";
         tried.push({
           providerId: c.provider.id,
           modelId: c.model.id,
           training: c.model.training,
-          result: report.ok ? "探针通过" : `探针未通过（${failedStep}）：${failed?.detail ?? "未知原因"}`,
+          result: report.ok
+            ? td("llm.fallback.probe.passed")
+            : td("llm.fallback.probe.failed", { step: failedStep, detail: failed?.detail ?? td("llm.fallback.probe.unknown") }),
+          ...(failed ? { step: failed.name, detail: failed.detail } : {}),
         });
         if (report.ok) {
           backups.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training });
           if (backups.length === MAX_AUTO_FALLBACKS) break;
         }
       } catch (err) {
-        tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: `探针出错：${(err as Error).message}` });
+        const error = errorParam(err);
+        tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: td("llm.fallback.probe.error", { error }), error });
       }
     }
 
     if (this.abort.signal.aborted || repos.settings.get(STATE_KEY) !== previousSetting) return this.status();
 
     const checkedAt = this.now();
-    const errorsNote = listErrors.length ? `；模型列表获取失败：${listErrors.join("；")}` : "";
+    // The stored state keeps the outcome texts; the data behind them only serves this run's notices.
+    const candidates: FallbackCandidateResult[] = tried.map(({ providerId, modelId, training, result }) => ({ providerId, modelId, training, result }));
+    const errorsNote = (locale: Locale) => listErrors.length
+      ? t(locale, "llm.fallback.note.listErrors", {
+        errors: listErrors
+          .map(({ provider, err }) => t(locale, "llm.fallback.note.listError", { provider, error: errorText(err, locale) }))
+          .join(t(locale, "llm.fallback.note.separator")),
+      })
+      : "";
     const chosen = backups[0];
     if (chosen) {
       const changed = chosen.providerId !== prev.providerId || chosen.modelId !== prev.modelId;
@@ -515,8 +553,8 @@ export class FallbackManager {
         ...chosen,
         selectedAt: changed ? checkedAt : (prev.selectedAt ?? checkedAt),
         checkedAt,
-        note: `从 ${ranked.length} 个免费候选中选定${errorsNote}`,
-        candidates: tried,
+        note: td("llm.fallback.note.selected", { n: ranked.length, errors: errorsNote(defaultLocale()) }),
+        candidates,
       };
       saveFallbackState(repos, state);
       log.info("fallback model selected", { provider: chosen.providerId, model: chosen.modelId, backups, candidates: ranked.length });
@@ -525,46 +563,54 @@ export class FallbackManager {
           prior.providerId === backup.providerId && prior.modelId === backup.modelId && prior.training === backup.training)
       ));
       if (risks.length) {
-        const labels = risks.map(({ providerId, modelId, training }) =>
-          `<code>${escapeHtml(`${providerId}/${modelId}`)}</code>（${trainingText(training)}）`);
-        await this.notify([
-          `⚠️ 已选用保底模型 ${labels.join("、")}。主模型不可用时，群聊和私聊内容可能会发给它们。`,
-          "可以私聊我「保底不要用训练型模型」或「关闭保底模型」。",
-        ].join("\n"));
+        await this.notify((locale) => {
+          const labels = risks.map(({ providerId, modelId, training }) =>
+            t(locale, "llm.fallback.notice.trainingModel", { model: escapeHtml(`${providerId}/${modelId}`), training: trainingText(locale, training) }));
+          return t(locale, "llm.fallback.notice.trainingSelected", { models: joinList(locale, labels) });
+        });
       }
       return state;
     }
 
     const retained = prev.backups.filter((backup) => backupAllowed(state, backup));
-    const retainedNote = retained.length ? "，保留上一次的保底模型" : "";
-    const note = ranked.length
-      ? `${ranked.length} 个免费候选都没有通过探针${retainedNote}${errorsNote}`
-      : `没有发现免费的对话模型${retainedNote}${errorsNote}`;
+    const noteFor = (locale: Locale) => {
+      const parts = { retained: retained.length ? t(locale, "llm.fallback.note.retained") : "", errors: errorsNote(locale) };
+      return ranked.length
+        ? t(locale, "llm.fallback.note.allFailed", { n: ranked.length, ...parts })
+        : t(locale, "llm.fallback.note.noneFound", parts);
+    };
+    const note = noteFor(defaultLocale());
     state = {
-      ...state, checkedAt, note, candidates: tried, backups: retained,
+      ...state, checkedAt, note, candidates, backups: retained,
       providerId: retained[0]?.providerId ?? null,
       modelId: retained[0]?.modelId ?? null,
       training: retained[0]?.training ?? null,
       selectedAt: retained[0] ? prev.selectedAt : null,
     };
     saveFallbackState(repos, state);
-    const reasons = tried.map((c) => ({ model: `${c.providerId}/${c.modelId}`, reason: candidateReason(c.result) }));
-    log.warn("no fallback model available", { note, candidates: reasons.map((r) => `${r.model}: ${r.reason}`) });
+    const modelOf = (c: FallbackProbeOutcome) => `${c.providerId}/${c.modelId}`;
+    log.warn("no fallback model available", { note, candidates: tried.map((c) => `${modelOf(c)}: ${candidateReason(c, "en")}`) });
     if (!retained.length && prev.note !== note) {
-      await this.notify(
-        [
-          `⚠️ 没有找到可用的免费保底模型：${escapeHtml(note)}。`,
-          ...reasons.slice(0, 6).map((r) => `• <code>${escapeHtml(r.model)}</code>：${escapeHtml(r.reason)}`),
-          "主模型额度用尽或故障时，机器人将无法回复。可以私聊我指定一个保底模型。",
-        ].join("\n"),
-      );
+      await this.notify((locale) => [
+        t(locale, "llm.fallback.notice.none", { note: escapeHtml(noteFor(locale)) }),
+        ...tried.slice(0, 6).map((c) =>
+          t(locale, "llm.fallback.notice.candidate", { model: escapeHtml(modelOf(c)), reason: escapeHtml(candidateReason(c, locale)) })),
+        t(locale, "llm.fallback.notice.noneFooter"),
+      ].join("\n"));
     }
     return state;
   }
 
-  private async notify(html: string): Promise<void> {
+  /** Sends an owner notice, worded per owner chat when the wiring supports it. */
+  private send(compose: (locale: Locale) => string): Promise<void> {
+    if (this.deps.notifyOwners) return this.deps.notifyOwners(compose);
+    if (this.deps.notifyOwner) return this.deps.notifyOwner(compose(defaultLocale()));
+    return Promise.resolve();
+  }
+
+  private async notify(compose: (locale: Locale) => string): Promise<void> {
     try {
-      await this.deps.notifyOwner(html);
+      await this.send(compose);
     } catch (err) {
       this.deps.log.warn("could not notify owner about the fallback model", { err });
     }

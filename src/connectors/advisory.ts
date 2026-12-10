@@ -1,3 +1,4 @@
+import { LocalizedError, msg, td } from "../i18n";
 import { type CoverageGap, GITHUB_API_BASE, GITHUB_API_VERSION, gapFromError } from "./github";
 import { httpError, type ReadOnlyHttpClient } from "./http-ro";
 
@@ -251,10 +252,10 @@ export class AdvisoryLookupClient {
         ...(maxBytes !== undefined ? { maxBytes } : {}),
       });
       if (!res.ok) {
-        if (res.status === 404) return { ok: false, gap: { area, status: 404, reason: "未收录" } };
+        if (res.status === 404) return { ok: false, gap: { area, status: 404, reason: td("connectors.gap.notListed") } };
         return { ok: false, gap: gapFromError(area, httpError(res)) };
       }
-      if (res.data === null) return { ok: false, gap: { area, reason: "响应为空" } };
+      if (res.data === null) return { ok: false, gap: { area, reason: td("connectors.gap.emptyResponse") } };
       return { ok: true, data: res.data };
     } catch (err) {
       return { ok: false, gap: gapFromError(area, err) };
@@ -263,7 +264,7 @@ export class AdvisoryLookupClient {
 
   /** GitHub Advisory Database entry. */
   async lookupGhsa(ghsaId: string, signal?: AbortSignal): Promise<SourceResult<GhsaAdvisory>> {
-    if (!GHSA_RE.test(ghsaId)) return { ok: false, gap: { area: "ghsa", reason: `无效的 GHSA 编号：${ghsaId}` } };
+    if (!GHSA_RE.test(ghsaId)) return { ok: false, gap: { area: "ghsa", reason: td("connectors.gap.invalidGhsa", { id: ghsaId }) } };
     const id = `GHSA${ghsaId.slice(4).toLowerCase()}`;
     const res = await this.#get<Obj>(
       "ghsa",
@@ -279,19 +280,19 @@ export class AdvisoryLookupClient {
 
   /** OSV entry by any OSV id (GHSA-*, CVE-*, PYSEC-*, RUSTSEC-*, GO-*, …). */
   async lookupOsv(id: string, signal?: AbortSignal): Promise<SourceResult<OsvVulnerability>> {
-    if (!OSV_ID_RE.test(id)) return { ok: false, gap: { area: "osv", reason: `无效的漏洞编号：${id}` } };
+    if (!OSV_ID_RE.test(id)) return { ok: false, gap: { area: "osv", reason: td("connectors.gap.invalidVulnId", { id }) } };
     const res = await this.#get<Obj>("osv", `${this.#osvApiBase}/v1/vulns/${encodeURIComponent(id)}`, {}, signal);
     return res.ok ? { ok: true, data: parseOsv(obj(res.data)) } : res;
   }
 
   /** NVD CVE record (API 2.0). */
   async lookupNvd(cveId: string, signal?: AbortSignal): Promise<SourceResult<NvdCve>> {
-    if (!CVE_RE.test(cveId)) return { ok: false, gap: { area: "nvd", reason: `无效的 CVE 编号：${cveId}` } };
+    if (!CVE_RE.test(cveId)) return { ok: false, gap: { area: "nvd", reason: td("connectors.gap.invalidCve", { id: cveId }) } };
     const id = cveId.toUpperCase();
     const res = await this.#get<Obj>("nvd", `${this.#nvdApiBase}/rest/json/cves/2.0?cveId=${encodeURIComponent(id)}`, {}, signal);
     if (!res.ok) return { ok: false, gap: { ...res.gap, area: "nvd" } };
     const first = arr(obj(res.data).vulnerabilities)[0];
-    if (!first) return { ok: false, gap: { area: "nvd", status: 404, reason: "未收录" } };
+    if (!first) return { ok: false, gap: { area: "nvd", status: 404, reason: td("connectors.gap.notListed") } };
     return { ok: true, data: parseNvd(obj(first)) };
   }
 
@@ -307,7 +308,7 @@ export class AdvisoryLookupClient {
         });
         if (!res.ok) throw httpError(res);
         const list = obj(res.data).vulnerabilities;
-        if (!Array.isArray(list)) throw new Error("CISA KEV 目录格式无效");
+        if (!Array.isArray(list)) throw new LocalizedError(msg("connectors.advisory.kevInvalid"));
         const entries = new Map<string, KevEntry>();
         for (const raw of list) {
           const e = parseKevEntry(obj(raw));
@@ -324,7 +325,7 @@ export class AdvisoryLookupClient {
 
   /** Whether the CVE is in CISA's Known Exploited Vulnerabilities catalog (cached 6 h). */
   async isInCisaKev(cveId: string, signal?: AbortSignal): Promise<KevLookup> {
-    if (!CVE_RE.test(cveId)) return { inKev: false, gap: { area: "cisa-kev", reason: `无效的 CVE 编号：${cveId}` } };
+    if (!CVE_RE.test(cveId)) return { inKev: false, gap: { area: "cisa-kev", reason: td("connectors.gap.invalidCve", { id: cveId }) } };
     try {
       const entry = (await this.#kevCatalog(signal)).get(cveId.toUpperCase());
       return entry ? { inKev: true, entry } : { inKev: false };
@@ -348,7 +349,7 @@ export class AdvisoryLookupClient {
     const sources: AdvisoryLookupResult["sources"] = { ghsa: "skipped", osv: "skipped", nvd: "skipped", kev: "skipped" };
     const status = <T>(r: SourceResult<T>): SourceStatus => (r.ok ? "ok" : r.gap.status === 404 ? "not_found" : "error");
     const note = <T>(r: SourceResult<T>) => {
-      if (!r.ok) gaps.push({ ...r.gap, reason: `${id}：${r.gap.reason}` });
+      if (!r.ok) gaps.push({ ...r.gap, reason: td("connectors.gap.withId", { id, reason: r.gap.reason }) });
     };
 
     let ghsa: GhsaAdvisory | undefined;
@@ -402,7 +403,7 @@ export class AdvisoryLookupClient {
       else if (kevGap) inKev = null;
       else inKev = false;
       sources.kev = kevGap ? "error" : "ok";
-      if (kevGap) gaps.push({ ...kevGap, reason: `${id}：${kevGap.reason}` });
+      if (kevGap) gaps.push({ ...kevGap, reason: td("connectors.gap.withId", { id, reason: kevGap.reason }) });
     }
 
     const firstNvd = nvd[0];

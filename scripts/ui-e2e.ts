@@ -149,6 +149,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     if (layout.rows !== 1) violations.push(label + ": switcher wraps onto " + layout.rows + " rows");
     if (layout.clipped.length) violations.push(label + ": switcher labels cut off: " + layout.clipped.join(", "));
   }
+  /** On a phone a toast covers the top of the screen and stays while the pointer rests on it: close it before the next click. */
+  async function closeToasts() {
+    const close = page.locator(".toasts").getByRole("button", { name: zh["common.dismiss"], exact: true });
+    for (let round = 0; round < 5 && await close.count() > 0; round++) await close.first().click({ timeout: 2_000 }).catch(() => undefined);
+  }
   async function tab(group: string, label: string | RegExp) {
     await main.getByRole("tablist", { name: group, exact: true }).getByRole("tab", { name: label, exact: typeof label === "string" }).click();
     await checkTabs(group);
@@ -165,6 +170,34 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await heading(zh["dash.learn.title"]).waitFor();
   await main.getByRole("img", { name: zh["dash.learn.chartAria"], exact: true }).waitFor();
   await check("Dashboard", 2);
+
+  // v0.6.3 checklist: step 4 waits for the fixture's undecided group, step 5 for a test message; search is off, so a hint says so.
+  const setup = main.locator("section.setup-card");
+  await setup.getByText(zh["dash.s4.title"], { exact: true }).waitFor();
+  await setup.getByText(zh["dash.s5.title"], { exact: true }).waitFor();
+  await main.locator("section.hints-card").getByText(zh["dash.hint.search_off"], { exact: true }).waitFor();
+  await setup.getByRole("button", { name: zh["dash.s4.cta"], exact: true }).click();
+  const accessDrawer = page.getByRole("dialog", { name: zh["dash.access.title"], exact: true });
+  const pendingGroup = accessDrawer.locator(".list-item").filter({ hasText: GROUP_TITLE });
+  await pendingGroup.getByText(zh["dash.access.pending"], { exact: true }).waitFor();
+  await check("Dashboard group access drawer");
+  // Only on the last screen: "owners only" is a decision, so the group stops waiting and the step is done.
+  if (width < 500) {
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/onboarding/access" && response.request().method() === "PUT"),
+      pendingGroup.getByRole("button", { name: zh["gacc.owner"], exact: true }).click(),
+    ]);
+    assert.equal(saved.status(), 200, "Group access save failed: " + await saved.text());
+    await pendingGroup.getByText(zh["dash.access.pending"], { exact: true }).waitFor({ state: "detached" });
+    // The saved toast is a small card at the top, not a sheet over the whole screen that swallows taps.
+    const toast = page.locator(".toasts .toast").first();
+    await toast.waitFor();
+    const box = await toast.boundingBox();
+    assert.ok(box && box.height < height / 4, "Toast height on a phone: " + JSON.stringify(box));
+  }
+  // The footer button: on a phone the saved toast sits over the header's close button for a moment.
+  await accessDrawer.getByRole("button", { name: zh["common.done"], exact: true }).click();
+  await accessDrawer.waitFor({ state: "detached" });
 
   if (narrow) {
     const bar = page.locator("header.mobile-bar");
@@ -360,6 +393,23 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Conversation learning drawer");
   await learningDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
   await learningDrawer.waitFor({ state: "detached" });
+  // The conversation's own settings: each screen flips streaming and saves, so the runs alternate between both values.
+  await main.getByRole("button", { name: zh["conv.button"], exact: true }).click();
+  const conversationDrawer = page.getByRole("dialog", { name: zh["conv.title"], exact: true });
+  await conversationDrawer.getByRole("combobox", { name: zh["conv.engagement"], exact: true }).waitFor();
+  const streaming = conversationDrawer.getByRole("combobox", { name: zh["conv.streaming"], exact: true });
+  await check("Conversation settings drawer");
+  const streamingOff = (await streaming.textContent())?.includes(zh["conv.streaming.off"]) ?? false;
+  await streaming.click();
+  await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.streaming.auto" : "conv.streaming.off"]) }).click();
+  const [conversationSaved] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/conversation") && response.request().method() === "PUT"),
+    conversationDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
+  ]);
+  assert.equal(conversationSaved.status(), 200, "Conversation settings save failed: " + await conversationSaved.text());
+  assert.equal((await conversationSaved.json() as { streaming: string }).streaming, streamingOff ? "auto" : "off", "Streaming saved");
+  await conversationDrawer.waitFor({ state: "detached" });
+  await closeToasts();
   await openRetired(5, RETIRED_FACT, "Agent / Retired group memories");
   await tab(zh["mem.tabs"], zh["mem.tab.summary"]);
   await visibleText("浏览器验证摘要").waitFor();
@@ -499,6 +549,24 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("System / Network latency test with unsaved edits");
   await main.getByRole("button", { name: zh["common.revert"], exact: true }).click();
   await visibleText(zh["net.testUnsaved"]).waitFor({ state: "detached" });
+  await tab(zh["sys.tabs"], zh["sys.tab.search"]);
+  await heading(zh["srch.title"]).waitFor();
+  await visibleText(zh["srch.off"]).waitFor();
+  await check("System / Web search");
+  // Switch to automatic and back to off: the whole search object is saved each time.
+  for (const next of ["auto", "off"] as const) {
+    await main.getByRole("combobox", { name: zh["srch.mode"], exact: true }).click();
+    await page.getByRole("option", { name: new RegExp("^" + zh[next === "auto" ? "srch.mode.auto" : "srch.mode.off"]) }).click();
+    const [searchSaved] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/settings" && response.request().method() === "PUT"),
+      main.getByRole("button", { name: zh["common.save"], exact: true }).click(),
+    ]);
+    assert.equal(searchSaved.status(), 200, "Web search save failed: " + await searchSaved.text());
+    assert.equal((await searchSaved.json() as { settings: { search: { mode: string } } }).settings.search.mode, next, "Search mode saved");
+    await closeToasts();
+    if (next === "auto") await check("System / Web search switched on");
+  }
+  await visibleText(zh["srch.off"]).waitFor();
   await tab(zh["sys.tabs"], zh["sys.tab.playground"]);
   await main.getByPlaceholder(zh["pg.messagePlaceholder"]).fill("浏览器验证试验场");
   await main.getByRole("button", { name: zh["pg.run"], exact: true }).click();

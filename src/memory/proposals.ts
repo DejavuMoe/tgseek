@@ -11,6 +11,7 @@ import type { Repos } from "../db/repo";
 import type { Memory } from "../db/repo/memories";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { escapeHtml } from "../format/html";
+import { chatLocale, t, type Key, type Params } from "../i18n";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 
@@ -22,7 +23,7 @@ const GLOBAL_PINNED_CAP = 10;
 const payloadSchema = z.object({ memoryId: z.number().int().positive() });
 
 export interface RuleProposalDeps {
-  repos: Pick<Repos, "memories">;
+  repos: Pick<Repos, "memories" | "settings">;
   actions: Pick<ActionTokenStore, "issue" | "registerKind">;
   port: Pick<ActionPort, "sendHtml">;
   log?: Pick<Logger, "warn" | "debug">;
@@ -34,10 +35,11 @@ export async function proposeOwnerRule(deps: RuleProposalDeps, dmScopeKey: strin
   const spec = { scopeKey: dmScopeKey, requiredCaps: "owner" as const, allowedUserId: ownerId, payload: { memoryId: memory.id } };
   const pin = deps.actions.issue({ ...spec, kind: MEMORY_ACTION_PIN });
   const dismiss = deps.actions.issue({ ...spec, kind: MEMORY_ACTION_DISMISS });
-  const html = `📝 我从刚才的对话里记下了一条全局约定（尚未生效）：\n<blockquote>${escapeHtml(memory.fact)}</blockquote>\n置顶后它会在所有会话中生效。`;
+  const locale = chatLocale(deps.repos.settings, dmScopeKey);
+  const html = t(locale, "learning.rule.proposal", { fact: escapeHtml(memory.fact) });
   try {
     await deps.port.sendHtml(dmScopeKey, html, {
-      buttons: [[{ text: "📌 置顶生效", data: pin }, { text: "🗑 丢弃", data: dismiss }]],
+      buttons: [[{ text: t(locale, "learning.rule.pinButton"), data: pin }, { text: t(locale, "learning.button.discard"), data: dismiss }]],
       record: false,
     });
   } catch (err) {
@@ -52,27 +54,29 @@ export async function proposeOwnerRule(deps: RuleProposalDeps, dmScopeKey: strin
  */
 export function registerRuleProposalActions(deps: RuleProposalDeps): () => void {
   const { memories } = deps.repos;
-  const reply = (scopeKey: string, html: string) =>
-    deps.port.sendHtml(scopeKey, html, { record: false }).then(() => undefined, (err: unknown) => deps.log?.warn("rule proposal reply failed", { err }));
+  const reply = (scopeKey: string, key: Key, params?: Params) =>
+    deps.port
+      .sendHtml(scopeKey, t(chatLocale(deps.repos.settings, scopeKey), key, params), { record: false })
+      .then(() => undefined, (err: unknown) => deps.log?.warn("rule proposal reply failed", { err }));
   const disposers = [
     deps.actions.registerKind(MEMORY_ACTION_PIN, async ({ scope, payload }) => {
       const { memoryId } = payloadSchema.parse(payload);
       const memory = memories.get(GLOBAL_SCOPE_KEY, memoryId);
-      if (!memory) return reply(scope.key, "⚠️ 这条约定已经不存在了。");
-      if (memory.pinned) return reply(scope.key, "📌 这条约定已经置顶生效。");
+      if (!memory) return reply(scope.key, "learning.rule.gone");
+      if (memory.pinned) return reply(scope.key, "learning.rule.alreadyPinned");
       if (memories.countPinned(GLOBAL_SCOPE_KEY) >= GLOBAL_PINNED_CAP) {
-        return reply(scope.key, `⚠️ 全局约定最多 ${GLOBAL_PINNED_CAP} 条，请先删除或合并一条。`);
+        return reply(scope.key, "learning.rule.full", { max: GLOBAL_PINNED_CAP });
       }
       memories.update(GLOBAL_SCOPE_KEY, memoryId, { pinned: true, confidence: 1 });
-      return reply(scope.key, `📌 已置顶，在所有会话中生效：${escapeHtml(memory.fact)}`);
+      return reply(scope.key, "learning.rule.pinned", { fact: escapeHtml(memory.fact) });
     }),
     deps.actions.registerKind(MEMORY_ACTION_DISMISS, async ({ scope, payload }) => {
       const { memoryId } = payloadSchema.parse(payload);
       const memory = memories.get(GLOBAL_SCOPE_KEY, memoryId);
       // Only a proposal is discarded here; a rule the owner pinned meanwhile is theirs to delete.
-      if (memory?.pinned) return reply(scope.key, "📌 这条约定已经置顶生效，没有丢弃。需要删除时请直接告诉我。");
+      if (memory?.pinned) return reply(scope.key, "learning.rule.keptPinned");
       if (memory) memories.delete(GLOBAL_SCOPE_KEY, memoryId);
-      return reply(scope.key, "🗑 已丢弃这条约定。");
+      return reply(scope.key, "learning.rule.dismissed");
     }),
   ];
   return () => {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { parseForwardTag } from "../agent/inbound";
 import type { StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
+import { chatLocale, defaultLocale, t, type Locale } from "../i18n";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { parseLocalDateTime, ScheduleError } from "../scheduler/schedule";
 import { MESSAGE_RETENTION_MS } from "../scheduler/runner";
@@ -127,7 +128,7 @@ function parseWhen(text: string, timeZone: string, endOfDay: boolean): number {
     }
     return parseLocalDateTime(t, timeZone);
   } catch (err) {
-    if (err instanceof ScheduleError) throw new ToolError(err.message);
+    if (err instanceof ScheduleError) throw new ToolError(err.msg ?? err.message);
     throw err;
   }
 }
@@ -143,7 +144,10 @@ interface ResolvedHistory {
   from?: number;
   to?: number;
   senderId?: string;
+  /** Who the messages are from, for the model: a display name, or `owner` / `bot`. */
   senderLabel?: string;
+  /** Set when the filter names the owner or the bot (worded per reader in the export caption). */
+  senderRole?: "owner" | "bot";
 }
 
 async function resolveHistory(args: HistoryArgs, ctx: ToolContext, defaultHours?: number): Promise<ResolvedHistory> {
@@ -166,16 +170,18 @@ async function resolveHistory(args: HistoryArgs, ctx: ToolContext, defaultHours?
 
   let senderId: string | undefined;
   let senderLabel: string | undefined;
+  let senderRole: "owner" | "bot" | undefined;
   if (args.sender) {
     const s = args.sender.trim();
     const me = port.identity(chat.instanceId);
     const platform = platformOf(ctx, chat.instanceId);
+    // i18n-exempt: matches how people name the owner in a request
     if (/^(主人|owner)$/i.test(s)) {
       const ownerId = ctx.caller.isOwner && ctx.caller.id ? ctx.caller.id : owners.dmScopes(chat.instanceId)[0]?.chatId;
       if (!ownerId) throw new ToolError("This channel instance has no owner bound yet.");
-      [senderId, senderLabel] = [ownerId, "主人"];
-    } else if (me && (/^(bot|你|你自己|机器人)$/i.test(s) || (me.username && s.replace(/^@/, "").toLowerCase() === me.username.toLowerCase()))) {
-      [senderId, senderLabel] = [me.id, "机器人"];
+      [senderId, senderLabel, senderRole] = [ownerId, "owner", "owner"];
+    } else if (me && (/^(bot|你|你自己|机器人)$/i.test(s) || (me.username && s.replace(/^@/, "").toLowerCase() === me.username.toLowerCase()))) { // i18n-exempt: matches how people name the bot
+      [senderId, senderLabel, senderRole] = [me.id, "bot", "bot"];
     } else if (/^-?\d{1,32}$/.test(s) || repos.acl.getUser(platform, s)) {
       senderId = s;
       senderLabel = repos.acl.getUser(platform, s)?.displayName ?? s;
@@ -188,19 +194,34 @@ async function resolveHistory(args: HistoryArgs, ctx: ToolContext, defaultHours?
       [senderId, senderLabel] = [pick.userId, pick.displayName];
     }
   }
-  return { chat, from, to, senderId, senderLabel };
+  return { chat, from, to, senderId, senderLabel, senderRole };
 }
 
-/** Sender labels for exports: [主人], [机器人], otherwise the member's known display name. */
-function labeler(ctx: ToolContext, chat: Pick<ChatConfig, "instanceId">): (m: StoredMessage) => string {
+/** What a sender label calls the owner, the bot and an unsigned channel post. */
+interface SenderWords {
+  owner: string;
+  bot: string;
+  channel: string;
+}
+
+/** For the model (tool results). */
+const MODEL_WORDS: SenderWords = { owner: "owner", bot: "bot", channel: "channel" };
+
+/** For an export file read in a chat. */
+function exportWords(locale: Locale): SenderWords {
+  return { owner: t(locale, "tools.chatExport.owner"), bot: t(locale, "tools.chatExport.bot"), channel: t(locale, "tools.chatExport.channel") };
+}
+
+/** Sender labels: the owner, the bot, otherwise the member's known display name. */
+function labeler(ctx: ToolContext, chat: Pick<ChatConfig, "instanceId">, words: SenderWords): (m: StoredMessage) => string {
   const { repos, owners, port } = ctx.services;
   const botId = port.identity(chat.instanceId)?.id;
   const platform = platformOf(ctx, chat.instanceId);
   const names = new Map<string, string>();
   return (m) => {
-    if (m.senderId === null) return m.senderName || "频道";
-    if (owners.isOwner(chat.instanceId, m.senderId)) return "主人";
-    if (m.senderId === botId) return "机器人";
+    if (m.senderId === null) return m.senderName || words.channel;
+    if (owners.isOwner(chat.instanceId, m.senderId)) return words.owner;
+    if (m.senderId === botId) return words.bot;
     let name = names.get(m.senderId);
     if (name === undefined) {
       name = repos.acl.getUser(platform, m.senderId)?.displayName || m.senderName || `user:${m.senderId}`;
@@ -210,10 +231,11 @@ function labeler(ctx: ToolContext, chat: Pick<ChatConfig, "instanceId">): (m: St
   };
 }
 
-function rangeText(h: ResolvedHistory, timeZone: string, messages: StoredMessage[]): string {
+/** The time range searched; `earliest` names an open start. */
+function rangeText(h: ResolvedHistory, timeZone: string, messages: StoredMessage[], earliest: string): string {
   const start = h.from ?? messages[0]?.createdAt;
   const end = h.to ?? Date.now();
-  return `${start !== undefined ? formatLocal(start, timeZone) : "最早"} — ${formatLocal(end, timeZone)}`;
+  return `${start !== undefined ? formatLocal(start, timeZone) : earliest} — ${formatLocal(end, timeZone)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +243,7 @@ function rangeText(h: ResolvedHistory, timeZone: string, messages: StoredMessage
 
 export const chatHistoryQuery = defineTool({
   name: "chat_history_query",
+  activity: "memory",
   readOnly: true,
   description:
     `Search group chat history by time range, sender and keyword (the bot keeps every message of the last ${RETENTION_DAYS} days, far more than the chat context shows). ` +
@@ -245,7 +268,7 @@ export const chatHistoryQuery = defineTool({
       limit: args.limit,
       newest: args.order === "newest",
     });
-    const label = labeler(ctx, h.chat);
+    const label = labeler(ctx, h.chat, MODEL_WORDS);
     const rows = messages.map((m) => ({
       msgId: m.messageId,
       at: formatLocal(m.createdAt, timeZone),
@@ -265,7 +288,7 @@ export const chatHistoryQuery = defineTool({
     const oldest = repos.messages.oldestAt(h.chat.scopeKey);
     return {
       chat: describeChat(h.chat),
-      range: rangeText(h, timeZone, messages),
+      range: rangeText(h, timeZone, messages, "the beginning"),
       sender: h.senderLabel,
       keyword: args.keyword,
       totalMatches: total,
@@ -312,6 +335,7 @@ export function snippetAround(text: string, terms: readonly string[], width = SN
 
 export const chatHistorySearch = defineTool({
   name: "chat_history_search",
+  activity: "memory",
   readOnly: true,
   description:
     "Find earlier messages of this conversation by keyword, for anyone who can chat here (inside a topic, only that topic is searched). Separate several keywords with spaces; Chinese and Japanese also work without spaces. " +
@@ -382,17 +406,24 @@ export function buildExport(
   chat: ChatConfig,
   messages: StoredMessage[],
   label: (m: StoredMessage) => string,
-  meta: { range: string; timeZone: string; truncated: boolean; now: number },
+  /** `locale` is the language of the chat that receives the file (default: the installation's). */
+  meta: { range: string; timeZone: string; truncated: boolean; now: number; locale?: Locale },
 ): ExportDoc {
+  const locale = meta.locale ?? defaultLocale();
   const p = localParts(meta.now, meta.timeZone);
   const stamp = `${p.year}${p.month}${p.day}-${String(p.hour).padStart(2, "0")}${String(p.minute).padStart(2, "0")}`;
   const base = `chat-${safeFileName(chat.title) || safeFileName(chat.chatId) || "export"}-${stamp}`;
   const time = (ms: number) => formatLocal(ms, meta.timeZone);
+  const title = chat.title || t(locale, "tools.chatExport.untitled");
   const header = [
-    `会话：${chat.title || "未命名"}（chat_id ${chat.chatId}${chat.username ? `，@${chat.username}` : ""}）`,
-    `时间范围：${meta.range}（${meta.timeZone}）`,
-    `消息数：${messages.length}${meta.truncated ? `（超过 ${MAX_EXPORT_ROWS} 条，只导出了最近的 ${MAX_EXPORT_ROWS} 条）` : ""}`,
-    `导出时间：${time(meta.now)}`,
+    chat.username
+      ? t(locale, "tools.chatExport.chatWithUsername", { title, chatId: chat.chatId, username: chat.username })
+      : t(locale, "tools.chatExport.chat", { title, chatId: chat.chatId }),
+    t(locale, "tools.chatExport.range", { range: meta.range, timeZone: meta.timeZone }),
+    meta.truncated
+      ? t(locale, "tools.chatExport.countTruncated", { n: messages.length, max: MAX_EXPORT_ROWS })
+      : t(locale, "tools.chatExport.count", { n: messages.length }),
+    t(locale, "tools.chatExport.exportedAt", { time: time(meta.now) }),
   ];
   switch (format) {
     case "json": {
@@ -424,7 +455,7 @@ export function buildExport(
       return { filename: `${base}.txt`, content: `${header.join("\n")}\n${"-".repeat(40)}\n${lines.join("\n")}\n` };
     }
     case "md": {
-      const out = [`# 聊天记录：${chat.title || chat.chatId}`, "", ...header.map((l) => `- ${l}`)];
+      const out = [`# ${t(locale, "tools.chatExport.title", { title: chat.title || chat.chatId })}`, "", ...header.map((l) => `- ${l}`)];
       let day = "";
       for (const m of messages) {
         const stampText = time(m.createdAt);
@@ -434,7 +465,7 @@ export function buildExport(
           out.push("", `## ${d}`, "");
         }
         const reply = m.replyToId ? ` ↩#${m.replyToId}` : "";
-        out.push(`- \`${stampText.slice(11)}\` **[${label(m)}]** #${m.messageId}${reply}：${indent(m.content, "  ")}`);
+        out.push(t(locale, "tools.chatExport.mdLine", { time: stampText.slice(11), sender: label(m), id: m.messageId, reply, content: indent(m.content, "  ") }));
       }
       return { filename: `${base}.md`, content: `${out.join("\n")}\n` };
     }
@@ -468,18 +499,25 @@ export const chatHistoryExport = defineTool({
     });
     if (!messages.length) return { sent: false, reason: "There are no messages in this range.", oldestStored: formatStoredOldest(ctx, h.chat.scopeKey) };
     const now = Date.now();
-    const doc = buildExport(args.format, h.chat, messages, labeler(ctx, h.chat), {
-      range: rangeText(h, timeZone, messages),
-      timeZone,
-      truncated: total > messages.length,
-      now,
-    });
     // Another chat's history never lands in a public group: it goes to the owner privately.
     const here = h.chat.scopeKey === ctx.scope.key || ctx.isOwnerDm;
     // Only an owner can name another chat (see `resolveHistory`), so the caller's direct chat is the owner DM.
     if (!here && !ctx.caller.id) throw new ToolError("Cannot determine the owner's direct chat.");
     const dest = here ? ctx.scope.key : scopeKeyOf(ctx.scope.instanceId, "dm", ctx.caller.id as string);
-    const caption = `${h.chat.title || h.chat.chatId} 的聊天记录（${messages.length} 条${h.senderLabel ? `，只含 ${h.senderLabel}` : ""}${args.keyword ? `，关键词「${args.keyword}」` : ""}）`;
+    // The file and its caption are read in the chat that receives them.
+    const locale = chatLocale(repos.settings, dest);
+    const doc = buildExport(args.format, h.chat, messages, labeler(ctx, h.chat, exportWords(locale)), {
+      range: rangeText(h, timeZone, messages, t(locale, "tools.chatExport.earliest")),
+      timeZone,
+      truncated: total > messages.length,
+      now,
+      locale,
+    });
+    const sender = h.senderRole ? exportWords(locale)[h.senderRole] : h.senderLabel;
+    const filters =
+      (sender ? t(locale, "tools.chatExport.captionSender", { sender }) : "") +
+      (args.keyword ? t(locale, "tools.chatExport.captionKeyword", { keyword: args.keyword }) : "");
+    const caption = t(locale, "tools.chatExport.caption", { title: h.chat.title || h.chat.chatId, n: messages.length, filters });
     await port.sendDocumentBuffer(dest, doc.filename, doc.content, caption);
     return {
       sent: true,

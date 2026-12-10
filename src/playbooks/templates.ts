@@ -5,15 +5,18 @@
  * validator guards both creation paths.
  */
 import { z } from "zod";
+import { defaultLocale, LocalizedError, msg, render, type Key, type Locale, type Msg, type Param } from "../i18n";
 import { isSecretConsumerAllowed, templateConsumer, type SecretsVault } from "../secrets/vault";
 import type { AnyPlaybookDefinition, PlaybookSecretRequirement, PlaybookSetupField } from "./types";
+import { issuesParam, listMsg } from "./util";
 
 export const DEFAULT_TEMPLATE_CRON = "0 9 * * *";
 
-/** Where the owner stores a credential; used in every "missing" hint. */
-export const VAULT_LOCATION = "管理后台「系统 → 凭据保险箱」";
+/** Dictionary key of where the owner stores a credential; used in every "missing" hint. */
+export const VAULT_LOCATION: Key = "jobs.template.vaultLocation";
 
-export class TemplateError extends Error {
+/** A template that cannot be used as asked; worded for whoever reads it (tool result, console). */
+export class TemplateError extends LocalizedError {
   override name = "TemplateError";
 }
 
@@ -85,8 +88,26 @@ function authorized(def: AnyPlaybookDefinition, vault: TemplateVault | undefined
     .map((m) => m.name);
 }
 
-/** Describes a template for forms and the model; `vault` adds credential readiness. */
-export function describeTemplate(def: AnyPlaybookDefinition, vault: TemplateVault | undefined): TemplateView {
+/** What is still missing before a job can be created from the template, each worded for any reader. */
+function missingFor(def: AnyPlaybookDefinition, secrets: readonly TemplateSecretView[], vault: TemplateVault | undefined): Msg[] {
+  const where = msg(VAULT_LOCATION);
+  return secrets
+    .filter((s) => !s.optional && !s.candidates.length)
+    .map((s) => {
+      // A template that declares no credential metadata gets the generic label, worded per reader.
+      const label: Param = def.setup?.secrets ? s.label : msg("jobs.template.secretLabel");
+      if (!vault?.configured) return msg("jobs.template.vaultUnavailable", { vault: where, label });
+      const params = { title: def.title, label, vault: where, kind: s.kind, id: def.id };
+      return s.hint ? msg("jobs.template.missingSecretHint", { ...params, hint: s.hint }) : msg("jobs.template.missingSecret", params);
+    });
+}
+
+/**
+ * Describes a template for forms and the model; `vault` adds credential
+ * readiness. `locale` words the default credential label and what is missing:
+ * the console passes the operator's, a tool result `"en"`.
+ */
+export function describeTemplate(def: AnyPlaybookDefinition, vault: TemplateVault | undefined, locale: Locale = defaultLocale()): TemplateView {
   const schema = z.toJSONSchema(def.paramsSchema, { target: "draft-07", io: "input", unrepresentable: "any" }) as {
     properties?: Record<string, JsonProp>;
     required?: string[];
@@ -94,7 +115,7 @@ export function describeTemplate(def: AnyPlaybookDefinition, vault: TemplateVaul
   const props = schema.properties ?? {};
   const required = new Set(schema.required ?? []);
   const secretReqs: readonly PlaybookSecretRequirement[] =
-    def.setup?.secrets ?? (def.secretParams ?? []).map((param) => ({ param, kind: "token", label: "凭据", hint: "" }));
+    def.setup?.secrets ?? (def.secretParams ?? []).map((param) => ({ param, kind: "token", label: render(locale, msg("jobs.template.secretLabel")), hint: "" }));
   const secretKeys = new Set(secretReqs.map((s) => s.param));
 
   const secrets: TemplateSecretView[] = secretReqs.map((req) => ({
@@ -121,15 +142,7 @@ export function describeTemplate(def: AnyPlaybookDefinition, vault: TemplateVaul
     };
   });
 
-  const missing: string[] = [];
-  for (const s of secrets) {
-    if (s.optional || s.candidates.length) continue;
-    missing.push(
-      vault?.configured
-        ? `还没有授权给「${def.title}」的${s.label}：在${VAULT_LOCATION}添加一条凭据（类型 ${s.kind}，授权模板勾选 ${def.id}）。${s.hint}`
-        : `凭据保险箱不可用：请检查数据目录中的主密钥文件，然后在${VAULT_LOCATION}保存${s.label}。`,
-    );
-  }
+  const missing = missingFor(def, secrets, vault).map((m) => render(locale, m));
 
   return {
     id: def.id,
@@ -168,30 +181,31 @@ export function validateTemplateParams(
   const view = describeTemplate(def, opts.vault);
   const unboundRequired = view.secrets.filter((s) => !s.optional && raw[s.param] === undefined);
   if (unboundRequired.length) {
-    if (view.missing.length) throw new TemplateError(view.missing.join("\n"));
-    if (!opts.isOwner) throw new TemplateError(`「${def.title}」需要绑定凭据，只有主人可以创建这类任务。`);
-    const names = unboundRequired.map((s) => `${s.param}（可选：${s.candidates.join("、")}）`).join("；");
-    throw new TemplateError(`有多条可用凭据，请指定 ${names}。`);
+    const missing = missingFor(def, view.secrets, opts.vault);
+    if (missing.length) {
+      const joined = listMsg("jobs.list.lines", missing);
+      throw new TemplateError(typeof joined === "object" ? joined : String(joined));
+    }
+    if (!opts.isOwner) throw new TemplateError(msg("jobs.template.ownerOnly", { title: def.title }));
+    const names = unboundRequired.map((s) => msg("jobs.template.secretChoice", { param: s.param, choices: listMsg("jobs.list.comma", s.candidates) }));
+    throw new TemplateError(msg("jobs.template.pickSecret", { names: listMsg("jobs.list.semicolon", names) }));
   }
 
   const parsed = def.paramsSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "(参数)"}: ${i.message}`).join("; ");
-    throw new TemplateError(`参数无效：${issues}`);
-  }
+  if (!parsed.success) throw new TemplateError(msg("jobs.template.invalidParams", { issues: issuesParam(parsed.error.issues, 5) }));
   const params = parsed.data as Record<string, unknown>;
   const bound = (def.secretParams ?? []).filter((k) => params[k] !== undefined);
   if (bound.length) {
-    if (!opts.isOwner) throw new TemplateError("只有主人可以为任务绑定凭据（secretName）。");
+    if (!opts.isOwner) throw new TemplateError(msg("jobs.template.ownerOnlyBind"));
     const vault = opts.vault;
-    if (!vault?.configured) throw new TemplateError("凭据保险库不可用，无法绑定凭据。");
+    if (!vault?.configured) throw new TemplateError(msg("jobs.template.vaultMissing"));
     const secrets = new Map(vault.list().map((m) => [m.name, m]));
     for (const key of bound) {
       const name = String(params[key]);
       const meta = secrets.get(name);
-      if (!meta) throw new TemplateError(`凭据「${name}」不存在，请先在${VAULT_LOCATION}保存。`);
+      if (!meta) throw new TemplateError(msg("jobs.template.secretNotFound", { name, vault: msg(VAULT_LOCATION) }));
       if (!allowed(def, meta.allowedConsumers)) {
-        throw new TemplateError(`凭据「${name}」没有授权给 ${def.id}：在${VAULT_LOCATION}更新它的授权模板。`);
+        throw new TemplateError(msg("jobs.template.secretNotAllowed", { name, id: def.id, vault: msg(VAULT_LOCATION) }));
       }
     }
   }

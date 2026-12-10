@@ -1,5 +1,6 @@
 import { isContextBudgetPreset, type ContextBudgetPreset } from "../../agent/context";
 import { DEFAULT_WAKE_KEYWORDS } from "../../config";
+import { isLocale, type Locale } from "../../i18n";
 import { chatTypeForScope, parseScopeKey, scopeForChat, type ChatType } from "../../scope";
 import type { Db } from "../client";
 import { escapeLike } from "./acl";
@@ -13,6 +14,18 @@ export interface QuietHours {
 
 export const KB_ANSWER_MODES = ["assist", "strict"] as const;
 export type KbAnswerMode = (typeof KB_ANSWER_MODES)[number];
+
+/** How a group wakes the agent: `strict` needs an address every time, `followup` also follows the member it just answered. */
+export const ENGAGEMENT_MODES = ["strict", "followup"] as const;
+export type EngagementMode = (typeof ENGAGEMENT_MODES)[number];
+export const DEFAULT_ENGAGEMENT: EngagementMode = "followup";
+export const FOLLOWUP_WINDOW_DEFAULT_SEC = 180;
+export const FOLLOWUP_WINDOW_MIN_SEC = 30;
+export const FOLLOWUP_WINDOW_MAX_SEC = 900;
+
+/** Whether an answer is shown while it is written: `auto` where the channel can, `off` never. */
+export const STREAMING_MODES = ["auto", "off"] as const;
+export type StreamingMode = (typeof STREAMING_MODES)[number];
 
 export interface ChatConfig {
   scopeKey: string;
@@ -33,6 +46,10 @@ export interface ChatConfig {
   wakeKeywords: string[];
   randomReplyProb: number;
   randomCooldownSec: number;
+  /** Engagement mode of a group; a chat that never chose one follows up (E11). */
+  engagement: EngagementMode;
+  /** How long after an answer the same member's next messages wake the agent, in seconds. */
+  followupWindowSec: number;
   quietHours: QuietHours;
   /** Per-chat persona override (opaque JSON object); null uses the base persona. */
   personaOverride: Record<string, unknown> | null;
@@ -48,6 +65,10 @@ export interface ChatConfig {
    * drafts). Off stops learning here; what was learned before stays in use.
    */
   learningEnabled: boolean;
+  /** Language of the notices the core writes here; null follows the installation's default. */
+  locale: Locale | null;
+  /** Whether answers are shown while they are written. */
+  streaming: StreamingMode;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -60,11 +81,15 @@ export interface ChatConfigPatch {
   wakeKeywords?: string[];
   randomReplyProb?: number;
   randomCooldownSec?: number;
+  engagement?: EngagementMode;
+  followupWindowSec?: number;
   quietHours?: QuietHours;
   personaOverride?: Record<string, unknown> | null;
   contextBudget?: ContextBudgetPreset | null;
   kbAnswerMode?: KbAnswerMode;
   learningEnabled?: boolean;
+  locale?: Locale | null;
+  streaming?: StreamingMode;
 }
 
 /** Identity of a conversation as a channel reports it. */
@@ -92,7 +117,7 @@ interface ChatConfigRow {
   persona_override_json: string | null;
   wake_config_json: string;
   quiet_hours_json: string;
-  /** Agent options of the conversation (schema v6): `{ contextBudget? }`. */
+  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming? }`. */
   agent_config_json: string | null;
   last_message_at: number;
   updated_at: number;
@@ -109,6 +134,9 @@ interface WakeConfig {
   keywords: string[];
   randomReplyProb: number;
   randomCooldownSec: number;
+  /** Absent until a mode other than the default was chosen. */
+  engagement?: EngagementMode;
+  followupWindowSec?: number;
 }
 
 const DEFAULT_QUIET_HOURS: QuietHours = { enabled: false, start: "01:00", end: "08:00" };
@@ -147,14 +175,23 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     wakeKeywords: Array.isArray(wake.keywords) ? wake.keywords.filter((k): k is string => typeof k === "string") : [],
     randomReplyProb: typeof wake.randomReplyProb === "number" ? wake.randomReplyProb : DEFAULT_WAKE.randomReplyProb,
     randomCooldownSec: typeof wake.randomCooldownSec === "number" ? wake.randomCooldownSec : DEFAULT_WAKE.randomCooldownSec,
+    engagement: wake.engagement === "strict" ? "strict" : DEFAULT_ENGAGEMENT,
+    followupWindowSec: followupWindow(wake.followupWindowSec),
     quietHours: { ...DEFAULT_QUIET_HOURS, ...quiet },
     personaOverride: row.persona_override_json ? parseObject(row.persona_override_json) : null,
     contextBudget: isContextBudgetPreset(agent.contextBudget) ? agent.contextBudget : null,
     kbAnswerMode: agent.kbAnswerMode === "strict" ? "strict" : "assist",
     learningEnabled: agent.learning !== false,
+    locale: isLocale(agent.locale) ? agent.locale : null,
+    streaming: agent.streaming === "off" ? "off" : "auto",
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
+}
+
+function followupWindow(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return FOLLOWUP_WINDOW_DEFAULT_SEC;
+  return Math.min(FOLLOWUP_WINDOW_MAX_SEC, Math.max(FOLLOWUP_WINDOW_MIN_SEC, Math.round(value)));
 }
 
 function initialWake(chatType: ChatType): string {
@@ -384,6 +421,8 @@ export class SettingsRepo {
           keywords: next.wakeKeywords,
           randomReplyProb: next.randomReplyProb,
           randomCooldownSec: next.randomCooldownSec,
+          ...(next.engagement !== DEFAULT_ENGAGEMENT ? { engagement: next.engagement } : {}),
+          ...(followupWindow(next.followupWindowSec) !== FOLLOWUP_WINDOW_DEFAULT_SEC ? { followupWindowSec: followupWindow(next.followupWindowSec) } : {}),
         } satisfies WakeConfig),
         quiet: JSON.stringify(next.quietHours),
         persona: next.personaOverride ? JSON.stringify(next.personaOverride) : null,
@@ -391,6 +430,8 @@ export class SettingsRepo {
           ...(next.contextBudget ? { contextBudget: next.contextBudget } : {}),
           ...(next.kbAnswerMode === "strict" ? { kbAnswerMode: "strict" } : {}),
           ...(next.learningEnabled === false ? { learning: false } : {}),
+          ...(next.locale ? { locale: next.locale } : {}),
+          ...(next.streaming === "off" ? { streaming: "off" } : {}),
         }),
         now: Date.now(),
       });

@@ -7,6 +7,7 @@ import type { Repos } from "../src/db/repo";
 import { createKernel, PluginManager } from "../src/kernel";
 import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
 import { createPluginManager } from "../src/plugins";
+import { errorText } from "../src/i18n";
 import { OwnerDirectory } from "../src/auth";
 import { CAPABILITIES, type Capability } from "../src/scope";
 import {
@@ -192,7 +193,7 @@ describe("extension plugins", () => {
         verify(ctx, "collect");
         const count = ctx.storage.get<number>("count") ?? 0;
         ctx.storage.set("count", count + 1);
-        await expect(ctx.http.head(base, { auth: { secret: "wild" } })).rejects.toThrow("没有授权");
+        await expect(ctx.http.head(base, { auth: { secret: "wild" } })).rejects.toThrow("is not granted");
         expect((await ctx.http.head(base, { auth: { secret: "explicit" } })).status).toBe(200);
         return { collected: count, coverageGaps: [] };
       },
@@ -368,7 +369,9 @@ describe("extension plugins", () => {
     expect(receivedHeaders.get("x-api-key")).toBe("tok-123");
     // `*` covers playbooks, never plugins.
     await expect(api.http.getJson(`${base}/a`, { auth: { secret: "wild" } })).rejects.toBeInstanceOf(PluginToolError);
-    await expect(api.http.getJson(`${base}/a`, { auth: { secret: "missing" } })).rejects.toThrow("没有授权给插件 fetcher");
+    const missing = await api.http.getJson(`${base}/a`, { auth: { secret: "missing" } }).catch((e: unknown) => e);
+    expect((missing as Error).message).toContain("is not granted to plugin fetcher");
+    expect(errorText(missing, "zh-CN")).toContain("没有授权给插件 fetcher");
   });
 
   test("tool grants only resolve inside the explicitly named owner tool", async () => {
@@ -484,7 +487,7 @@ describe("extension plugins", () => {
     h.secrets.set({ name: "basic-login", kind: "basic", value: "user:fixture-pass", allowedConsumers: ["plugin:kinds"] });
     h.secrets.set({ name: "api-token", kind: "bearer", value: "fixture-bearer", allowedConsumers: ["plugin:kinds"] });
     receivedHeaders = new Headers();
-    await expect(api.http.getJson(base, { auth: { secret: "basic-login" } })).rejects.toThrow("没有授权给插件 kinds");
+    await expect(api.http.getJson(base, { auth: { secret: "basic-login" } })).rejects.toThrow("is not granted to plugin kinds");
     expect(receivedHeaders.get("authorization")).toBeNull();
     await api.http.getJson(base, { auth: { secret: "api-token" } });
     expect(receivedHeaders.get("authorization")).toBe("Bearer fixture-bearer");

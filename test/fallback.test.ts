@@ -393,16 +393,43 @@ describe("fallback discovery (§5.5)", () => {
   });
 
   test("candidate reasons name account-level training refusals and the failing step", () => {
-    expect(
-      candidateReason(
-        '探针未通过（基础推理）：upstream HTTP 400: Every provider serving this model trains on request data. Turn on "Allow paid endpoints that train on request data" to use it.',
-      ),
-    ).toContain("隐私设置不允许使用");
-    expect(candidateReason("探针未通过（工具调用）：upstream HTTP 400: Upstream request failed: [validation_error] input/3/output: must be string")).toBe(
-      "工具调用测试没通过（上游 HTTP 400）",
+    // A reason is worded from the probe's own data (failed step, its detail), never parsed back out of the stored text.
+    const trains = 'upstream HTTP 400: Every provider serving this model trains on request data. Turn on "Allow paid endpoints that train on request data" to use it.';
+    expect(candidateReason({ result: `探针未通过（基础推理）：${trains}`, step: "basic_inference", detail: trains })).toContain("隐私设置不允许使用");
+    const invalid = "upstream HTTP 400: Upstream request failed: [validation_error] input/3/output: must be string";
+    expect(candidateReason({ result: `探针未通过（工具调用）：${invalid}`, step: "tool_calling", detail: invalid })).toBe("工具调用测试没通过（上游 HTTP 400）");
+    expect(candidateReason({ result: "探针未通过（基础推理）：network error: timed out", step: "basic_inference", detail: "network error: timed out" })).toBe(
+      "基础推理测试没通过",
     );
-    expect(candidateReason("探针未通过（基础推理）：network error: timed out")).toBe("基础推理测试没通过");
-    expect(candidateReason("探针出错：boom")).toBe("探针出错：boom");
+    expect(candidateReason({ result: "探针出错：boom", error: "boom" })).toBe("探针出错：boom");
+    // The same data, worded for an English reader.
+    expect(candidateReason({ result: "", step: "basic_inference", detail: trains }, "en")).toContain("privacy settings of the provider account");
+    expect(candidateReason({ result: "", step: "tool_calling", detail: invalid }, "en")).toBe("The tool calling test failed (upstream HTTP 400)");
+    expect(candidateReason({ result: "", error: "boom" }, "en")).toBe("Probe error: boom");
+  });
+
+  test("owner notices are worded in each owner chat's locale; the stored note in the default one", async () => {
+    const worded: Array<{ zh: string; en: string }> = [];
+    const h = harness({ notifyOwners: async (compose) => { worded.push({ zh: compose("zh-CN"), en: compose("en") }); } }, { allowTraining: true });
+    await h.manager.refresh();
+    // The per-chat sender wins over the single-text one.
+    expect(h.notices).toEqual([]);
+    expect(worded).toHaveLength(1);
+    expect(worded[0]!.en).toContain("⚠️ No usable free fallback model was found: None of the 3 free candidates passed the probe.");
+    expect(worded[0]!.en).toContain("<code>opencode-go/subq-savant-1.4-free</code>: The tool calling test failed");
+    expect(worded[0]!.en).toContain("You can name a fallback model to me in a private chat.");
+    expect(worded[0]!.zh).toContain("<code>opencode-go/subq-savant-1.4-free</code>：工具调用测试没通过");
+    expect(h.manager.status().note).toBe("3 个免费候选都没有通过探针");
+
+    h.manager.reportFallbackUsed({
+      slot: "chat", from: { providerId: "opencode-go", modelId: "kimi-k2.6" }, to: { providerId: "opencode-go", modelId: "glm-5" }, reason: "HTTP 429",
+    });
+    await Bun.sleep(0);
+    expect(worded[1]!.en).toBe(
+      "🛟 The primary model <code>opencode-go/kimi-k2.6</code> is unavailable for now (HTTP 429); requests of the chat slot switched to the fallback model <code>opencode-go/glm-5</code>.\n"
+        + "The primary model is retried automatically after a cooldown; no further reminder for 6 hours.",
+    );
+    expect(worded[1]!.zh).toContain("🛟 主模型 <code>opencode-go/kimi-k2.6</code> 暂时不可用（HTTP 429）");
   });
 
   test("concurrent refreshes share one run", async () => {

@@ -5,13 +5,14 @@ import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
+import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES, msg, t, type Locale, type Msg } from "../i18n";
 import type { Learning } from "../learning/wiring";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, TEXT_MODEL_SLOTS, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
-import type { ChatConfig } from "../db/repo/settings";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -53,8 +54,11 @@ import { McpManagerError, type McpManager } from "../mcp/manager";
 import type { Playground } from "../llm/playground";
 import { skillIdSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
+import type { SearchService } from "../web/search";
+import { requestLocale } from "./auth";
 import { handleLearningApi } from "./learning-routes";
 import { handleMemoryApi } from "./memory-routes";
+import { handleOnboardingApi } from "./onboarding-routes";
 import { handleAgentApi, type AgentApiDeps } from "./agent-routes";
 
 export interface AdminSummary {
@@ -94,7 +98,9 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   /** Egress routing status. */
   proxyRouter?: Pick<ProxyRouter, "status">;
   /** Owner identities per channel instance; the console itself acts as `ADMIN_ACTOR`. */
-  owners: Pick<OwnerDirectory, "isOwner">;
+  owners: Pick<OwnerDirectory, "isOwner"> & Partial<Pick<OwnerDirectory, "dmScopes">>;
+  /** Web search: its status and the console's test search. */
+  search?: Pick<SearchService, "status" | "search">;
   /** Issues one-time owner pairing codes. */
   pairing?: Pick<OwnerPairing, "issue">;
   /** Operator settings that used to be environment variables. */
@@ -112,7 +118,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
     detachPurgedJob?(id: string): void;
   };
   /** Live lookups on connected channels (bot membership, chat administrators). */
-  port?: Pick<ActionPort, "directory" | "identity">;
+  port?: Pick<ActionPort, "directory" | "identity"> & Partial<Pick<ActionPort, "sendHtml">>;
   actions?: Pick<ActionTokenStore, "forgetScope">;
   /** Bot time zone for cron validation of jobs created here. */
   timeZone?: string;
@@ -157,8 +163,15 @@ export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<Web
   };
 }
 
-class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly field?: string) { super(message); }
+/** An API failure; its message is worded for the console's language when the answer is sent. */
+class ApiError extends LocalizedError {
+  constructor(readonly status: number, message: string | Msg, readonly code?: string, readonly field?: string) { super(message); }
+}
+
+/** Another module's error as the message of an `ApiError`: a localized one keeps its key. */
+function passOn(err: unknown): string | Msg {
+  const param = errorParam(err);
+  return typeof param === "number" ? String(param) : param;
 }
 
 /** Dotted path of the first invalid input field, so the console can name it. */
@@ -166,25 +179,25 @@ function issueField(error: z.ZodError): string {
   return error.issues[0]?.path.map(String).join(".") ?? "";
 }
 
-function found<T>(value: T | null | undefined, message = "找不到这条记录。"): T {
+function found<T>(value: T | null | undefined, message: Msg = msg("api.common.notFound")): T {
   if (value === null || value === undefined) throw new ApiError(404, message);
   return value;
 }
 
 function available<T>(value: T | undefined): T {
-  if (value === undefined) throw new ApiError(503, "当前服务尚未启用。");
+  if (value === undefined) throw new ApiError(503, msg("api.common.unavailable"));
   return value;
 }
 
 function validate<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new ApiError(400, "请检查填写的内容和格式。", "INVALID_INPUT", issueField(parsed.error));
+  if (!parsed.success) throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", issueField(parsed.error));
   return parsed.data;
 }
 
 async function read<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
   if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
-    throw new ApiError(415, "请求需要使用 JSON 格式。");
+    throw new ApiError(415, msg("api.common.jsonRequired"));
   }
   return validate(schema, await req.json().catch(() => null));
 }
@@ -212,7 +225,7 @@ function aclSubject(scopeKey: string, subject: string, instance: string | undefi
   { type: "user" | "role"; storedId: string; who: PermissionSubject } {
   if (isRole(subject)) return { type: "role", storedId: subject, who: { type: "role", role: subject } };
   const owning = parseScopeKey(scopeKey)?.instanceId ?? instance;
-  if (!owning) throw new ApiError(400, "全局作用域下的用户授权需要指定通道实例（instanceId）。");
+  if (!owning) throw new ApiError(400, msg("api.acl.instanceRequired"));
   return {
     type: "user",
     storedId: scopeKey === GLOBAL_SCOPE_KEY ? globalSubjectId(owning, subject) : subject,
@@ -294,7 +307,7 @@ const approvalFields = { approved: z.boolean().optional(), permissionsHash: sha2
 function approvalOf(input: { approved?: boolean; permissionsHash?: string }): PluginApproval | undefined {
   if (input.approved === undefined && input.permissionsHash === undefined) return undefined;
   if (input.approved === true && input.permissionsHash === undefined) {
-    throw new ApiError(400, "批准安装时需要带上已审阅的权限摘要（permissionsHash）。", "APPROVAL_HASH_REQUIRED");
+    throw new ApiError(400, msg("api.plugins.hashRequired"), "APPROVAL_HASH_REQUIRED");
   }
   return { approved: input.approved, permissionsHash: input.permissionsHash };
 }
@@ -302,21 +315,21 @@ function approvalOf(input: { approved?: boolean; permissionsHash?: string }): Pl
 /** A manifest and a bundle sent as `multipart/form-data` (`manifest` and `bundle` parts). */
 async function readUpload(req: Request) {
   if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "multipart/form-data") {
-    throw new ApiError(415, "请以 multipart/form-data 上传 manifest.json 和 .mjs 文件。");
+    throw new ApiError(415, msg("api.plugins.multipartRequired"));
   }
   const form = await req.formData().catch(() => null);
   const manifestPart = form?.get("manifest");
   const bundlePart = form?.get("bundle");
   if (!form || manifestPart === null || manifestPart === undefined || !(bundlePart instanceof Blob)) {
-    throw new ApiError(400, "需要同时上传 manifest.json 和 .mjs 文件。");
+    throw new ApiError(400, msg("api.plugins.partsRequired"));
   }
   const manifestSize = typeof manifestPart === "string" ? manifestPart.length : manifestPart.size;
-  if (bundlePart.size > MAX_BUNDLE_BYTES || manifestSize > MAX_MANIFEST_BYTES) throw new ApiError(413, "上传的文件过大。");
+  if (bundlePart.size > MAX_BUNDLE_BYTES || manifestSize > MAX_MANIFEST_BYTES) throw new ApiError(413, msg("api.common.tooLarge"));
   let manifest: unknown;
   try {
     manifest = JSON.parse(typeof manifestPart === "string" ? manifestPart : await manifestPart.text());
   } catch {
-    throw new ApiError(400, "manifest.json 不是合法的 JSON。");
+    throw new ApiError(400, msg("api.plugins.manifestInvalid"));
   }
   const text = (key: string) => {
     const value = form.get(key);
@@ -387,10 +400,10 @@ function secretConsumers({ playbooks, plugins, marketplace, mcp }: WebAdminDeps)
   return { consumers, customConsumerTypes, guidance: { github_pat: githubPatGuidance } };
 }
 
-function templateViews({ playbooks, secrets, plugins }: WebAdminDeps) {
+function templateViews({ playbooks, secrets, plugins }: WebAdminDeps, locale: Locale) {
   const names = new Map(plugins?.status().map((plugin) => [plugin.id, plugin.name]));
   return playbooks.list().map((def) => ({
-    ...describeTemplate(def, secrets), registered: true,
+    ...describeTemplate(def, secrets, locale), registered: true,
     pluginId: def.pluginId, plugin: names.get(def.pluginId) ?? def.pluginId,
   }));
 }
@@ -478,35 +491,48 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
   try {
     return await dispatch(req, url, deps);
   } catch (err) {
-    if (err instanceof z.ZodError) return Response.json({ error: "请检查填写的内容和格式。", code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
-    if (err instanceof PluginOperationError) return Response.json({ error: err.message, code: err.code }, { status: err.status });
-    if (err instanceof PluginApprovalError) return Response.json({ error: err.message, code: err.code }, { status: 409 });
-    if (err instanceof ChannelDriverError) return Response.json({ error: err.message }, { status: 400 });
-    if (err instanceof ApiError) return Response.json({ error: err.message, code: err.code, ...(err.field ? { field: err.field } : {}) }, { status: err.status });
-    if (err instanceof McpManagerError) return Response.json({ error: err.message }, { status: err.status });
-    if (err instanceof RuntimeSettingsError) return Response.json({ error: err.message }, { status: 400 });
+    // The console sends its language with each request; errors are worded for it.
+    const locale = requestLocale(req);
+    const error = errorText(err, locale);
+    if (err instanceof z.ZodError) return Response.json({ error: t(locale, "api.common.invalidInput"), code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
+    if (err instanceof PluginOperationError) return Response.json({ error, code: err.code }, { status: err.status });
+    if (err instanceof PluginApprovalError) return Response.json({ error, code: err.code }, { status: 409 });
+    if (err instanceof ChannelDriverError) return Response.json({ error }, { status: 400 });
+    if (err instanceof ApiError) return Response.json({ error, code: err.code, ...(err.field ? { field: err.field } : {}) }, { status: err.status });
+    if (err instanceof McpManagerError) return Response.json({ error }, { status: err.status });
+    if (err instanceof RuntimeSettingsError) return Response.json({ error }, { status: 400 });
     log.warn("web admin operation failed", { method: req.method, errorType: err instanceof Error ? err.name : "unknown" });
-    return Response.json({ error: "操作失败，请查看服务日志或稍后重试。", code: "INTERNAL" }, { status: 500 });
+    return Response.json({ error: t(locale, "api.common.internal"), code: "INTERNAL" }, { status: 500 });
   }
 }
 
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
+  const locale = requestLocale(req);
   const agent = await handleAgentApi(req, url, { ...deps, retiredSkill: (skill) => marketplace?.retirements.forSkill(skill) ?? null });
   if (agent) return agent;
   const memory = await handleMemoryApi(req, url, { repos, recordEpisodes: deps.recordEpisodes });
   if (memory) return memory;
   const learned = await handleLearningApi(req, url, { repos, learning: deps.learning, settings: deps.runtimeSettings ? () => deps.runtimeSettings!.values : undefined });
   if (learned) return learned;
+  const { port } = deps;
+  const onboarding = await handleOnboardingApi(req, url, {
+    repos,
+    search: deps.search,
+    // A minimal runtime (some tests) has no owner directory at all.
+    ownerDms: deps.owners?.dmScopes ? () => deps.owners.dmScopes!() : undefined,
+    send: port?.sendHtml ? (scopeKey, html) => port.sendHtml!(scopeKey, html, { record: false }) : undefined,
+  });
+  if (onboarding) return onboarding;
   const [, , section, first, second, third, ...rest] = url.pathname.split("/");
   const llmSlots = section === "llm" && first === "slots";
   const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];
-  if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, "找不到这个页面。");
+  if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, msg("api.common.pageNotFound"));
   let id: string | undefined;
   try {
     id = rawId === undefined ? undefined : decodeURIComponent(rawId);
   } catch {
-    throw new ApiError(400, "编号格式不正确。");
+    throw new ApiError(400, msg("api.common.badId"));
   }
   const method = req.method;
   const json = Response.json;
@@ -598,7 +624,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       // `timeZone`: the zone cron expressions run in, so the console can say "09:00 Asia/Shanghai".
       case "jobs": return json({ jobs: repos.jobs.list().map((job) => jobView(deps, job)), timeZone: deps.timeZone ?? "UTC" });
       case "marketplace": return json(await available(marketplace).fetchCatalog({ force: query.get("refresh") === "1" }));
-      case "playbooks": return json({ playbooks: templateViews(deps) });
+      case "playbooks": return json({ playbooks: templateViews(deps, locale) });
       case "secrets": return json({ configured: secrets.configured, secrets: secrets.list() });
     }
   }
@@ -663,7 +689,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (action === "upgrade" && method === "POST") {
         const approval = await readOptional(req, z.strictObject(approvalFields));
         const upgrade = await available(marketplace).upgradeFor(id);
-        if (!upgrade) throw new ApiError(409, "没有可用的新版本。", "NO_UPGRADE");
+        if (!upgrade) throw new ApiError(409, msg("api.plugins.noUpgrade"), "NO_UPGRADE");
         return json({ plugin: await available(marketplace).install(upgrade.sourceId, id, approvalOf(approval)) });
       }
       if (action === "enable" && method === "POST") return json({ plugin: await engine.enable(id) });
@@ -698,7 +724,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // Manual binding by platform user id: the console is the root of trust, so no pairing code is needed.
     if (!id && method === "POST") {
       const input = await read(req, z.strictObject({ instanceId: instanceIdInput, userId: platformIdInput, displayName: z.string().trim().max(128).optional() }));
-      const channel = found(repos.channels.get(input.instanceId), "找不到这个通道实例。");
+      const channel = found(repos.channels.get(input.instanceId), msg("api.common.channelNotFound"));
       const owner = repos.owners.add({
         channelInstanceId: channel.id, platform: channel.platform, platformUserId: input.userId,
         displayName: input.displayName ?? "", verifiedVia: "web_admin",
@@ -706,9 +732,33 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       return json({ owner }, { status: 201 });
     }
     if (id && action && method === "DELETE") {
-      if (!repos.owners.remove(validate(instanceIdInput, id), validate(platformIdInput, action))) throw new ApiError(404, "找不到这个所有者身份。");
+      if (!repos.owners.remove(validate(instanceIdInput, id), validate(platformIdInput, action))) throw new ApiError(404, msg("api.owners.notFound"));
       return json({ deleted: true });
     }
+  }
+
+  // How the assistant behaves in one conversation: engagement, the language of its notices, streaming.
+  if (resource === "chats" && id && action === "conversation" && (method === "GET" || method === "PUT")) {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    let chat = found(repos.settings.getChat(chatKey));
+    if (method === "PUT") {
+      const input = await read(req, z.strictObject({
+        engagement: z.enum(ENGAGEMENT_MODES).optional(),
+        followupWindowSec: z.number().int().min(FOLLOWUP_WINDOW_MIN_SEC).max(FOLLOWUP_WINDOW_MAX_SEC).optional(),
+        locale: z.enum(LOCALES).nullable().optional(),
+        streaming: z.enum(STREAMING_MODES).optional(),
+      }));
+      chat = found(repos.settings.updateChatConfig(chatKey, input));
+    }
+    return json({
+      scopeKey: chatKey,
+      chatType: chat.chatType,
+      engagement: chat.engagement,
+      followupWindowSec: chat.followupWindowSec,
+      locale: chat.locale,
+      streaming: chat.streaming,
+      defaultLocale: deps.runtimeSettings?.values.defaultLocale ?? defaultLocale(),
+    });
   }
 
   // Context budget of one conversation: its own preset, or null to follow the runtime setting.
@@ -758,7 +808,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
     const { confirmChatId, ...options } = await read(req, chatPurgeInput);
     const chat = found(repos.settings.getChat(chatKey));
-    if (confirmChatId !== chat.chatId) throw new ApiError(400, "确认编号必须与会话编号完全一致。");
+    if (confirmChatId !== chat.chatId) throw new ApiError(400, msg("api.chats.confirmMismatch"));
     let liveMembership: boolean | undefined;
     const me = deps.port?.identity(chat.instanceId);
     const chatDirectory = deps.port?.directory(chat.instanceId);
@@ -774,10 +824,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if ((liveMembership ?? current.isMember) ||
         (current.isMember && (current.updatedAt !== chat.updatedAt ||
           current.lastMessageAt !== chat.lastMessageAt || current.sessionUuid !== chat.sessionUuid))) {
-      throw new ApiError(409, "机器人仍在会话中，或无法确认已退出。", "CHAT_STILL_MEMBER");
+      throw new ApiError(409, msg("api.chats.stillMember"), "CHAT_STILL_MEMBER");
     }
     const result = purgeDepartedChat(repos.db, chatKey, options);
-    if (!result) throw new ApiError(409, "会话仍有关联任务，请先处理这些任务。", "CHAT_HAS_JOBS");
+    if (!result) throw new ApiError(409, msg("api.chats.hasJobs"), "CHAT_HAS_JOBS");
     for (const job of result.removedJobs) jobs.detachPurgedJob?.(job.id);
     if (result.deleted.chatRemoved) deps.actions?.forgetScope(chatKey);
     return json({ ok: true, deleted: result.deleted });
@@ -790,7 +840,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       // The console only ever saw the address with the key masked out: sending that back unchanged keeps the stored one.
       if (existing && input.baseUrl !== existing.baseUrl && input.baseUrl === maskProvider(existing).baseUrl) input.baseUrl = existing.baseUrl;
       const apiKey = input.apiKey ?? existing?.apiKey;
-      if (!apiKey) throw new ApiError(400, "新增供应商时需要填写密钥。");
+      if (!apiKey) throw new ApiError(400, msg("api.providers.keyRequired"));
       registerSecret(apiKey);
       const extraHeaders = input.extraHeaders ?? existing?.extraHeaders ?? {};
       for (const value of Object.values(extraHeaders)) registerSecret(value);
@@ -802,7 +852,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       found(repos.providers.get(id));
       const inUse = repos.providers.listSlots().filter((s) => s.providerId === id).map((s) => s.slot);
       if (inUse.length > 0) {
-        throw new ApiError(409, `该供应商仍被槽位使用（${inUse.join("、")}），请先切换槽位后再删除。`);
+        throw new ApiError(409, msg("api.providers.inUse", { slots: joinList(locale, inUse) }));
       }
       repos.providers.delete(id);
       llm.clearCooldown(id);
@@ -858,10 +908,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               supportsVision: modelSupportsVision(providerHint, modelId),
             }));
           } else {
-            upstreamError = "当前运行模式不支持拉取上游模型列表。";
+            upstreamError = t(locale, "api.providers.listUnsupported");
           }
         } catch (err) {
-          upstreamError = redact(err instanceof Error ? err.message : String(err)).slice(0, 200);
+          upstreamError = redact(errorText(err, locale)).slice(0, 200);
         }
         return json({ saved, upstream, ...(upstreamError ? { upstreamError } : {}) });
       }
@@ -884,7 +934,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       if (method === "DELETE") {
         const { modelId } = await read(req, z.object({ modelId: name }));
-        if (!repos.providers.deleteModel(id, modelId)) throw new ApiError(404, "找不到这条模型配置。");
+        if (!repos.providers.deleteModel(id, modelId)) throw new ApiError(404, msg("api.providers.modelNotFound"));
         llm.clearCooldown(id);
         return json({ deleted: true });
       }
@@ -910,7 +960,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       try {
         return json(await deps.multimodal.probe(validate(multimodalSlot, id), req.signal));
       } catch (err) {
-        if (err instanceof ToolError) throw new ApiError(400, err.message);
+        if (err instanceof ToolError) throw new ApiError(400, passOn(err));
         throw err;
       }
     }
@@ -926,32 +976,37 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
 
   if (resource === "llm" && id === "fallback") {
     const manager = deps.fallback;
-    if (!manager?.pin || !manager.disable || !manager.setAuto || !manager.refresh) throw new ApiError(404, "找不到这个页面。");
+    if (!manager?.pin || !manager.disable || !manager.setAuto || !manager.refresh) throw new ApiError(404, msg("api.common.pageNotFound"));
     if (!action && method === "PUT") {
       const input = await read(req, fallbackInput);
       if (input.mode === "manual" && input.chain) {
         // An ordered chain: models not pinned yet are probed; keeping, removing or reordering pinned ones is not.
-        if (!manager.setChain) throw new ApiError(404, "找不到这个页面。");
+        if (!manager.setChain) throw new ApiError(404, msg("api.common.pageNotFound"));
         if (new Set(input.chain.map((target) => target.providerId + "/" + target.modelId)).size !== input.chain.length) {
-          throw new ApiError(400, "同一个模型在备用链路里出现了不止一次。", "INVALID_INPUT", "chain");
+          throw new ApiError(400, msg("api.fallback.duplicate"), "INVALID_INPUT", "chain");
         }
         for (const target of input.chain) {
-          const provider = found(repos.providers.get(target.providerId), "找不到供应商 " + target.providerId + "。");
-          if (!provider.enabled) throw new ApiError(400, "供应商 " + target.providerId + " 已禁用，请先启用它。");
+          const provider = found(repos.providers.get(target.providerId), msg("api.fallback.providerNotFound", { provider: target.providerId }));
+          if (!provider.enabled) throw new ApiError(400, msg("api.fallback.providerOff", { provider: target.providerId }));
         }
         const { failed } = await manager.setChain(input.chain);
         if (failed) {
           const step = failed.probe.steps.find((item) => !item.ok);
-          throw new ApiError(400, failed.providerId + "/" + failed.modelId + " 没有通过探针，备用链路没有改动" + (step?.detail ? "：" + redact(step.detail).slice(0, 200) : "。"));
+          const model = failed.providerId + "/" + failed.modelId;
+          throw new ApiError(400, step?.detail
+            ? msg("api.fallback.chainProbeFailedDetail", { model, detail: redact(step.detail).slice(0, 200) })
+            : msg("api.fallback.chainProbeFailed", { model }));
         }
       } else if (input.mode === "manual") {
-        if (!input.providerId || !input.modelId) throw new ApiError(400, "请检查填写的内容和格式。", "INVALID_INPUT", "modelId");
-        const provider = found(repos.providers.get(input.providerId), "找不到这个供应商。");
-        if (!provider.enabled) throw new ApiError(400, "这个供应商已禁用，请先启用它。");
+        if (!input.providerId || !input.modelId) throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "modelId");
+        const provider = found(repos.providers.get(input.providerId), msg("api.fallback.providerMissing"));
+        if (!provider.enabled) throw new ApiError(400, msg("api.fallback.providerDisabled"));
         const { probe } = await manager.pin(input.providerId, input.modelId);
         if (probe && !probe.ok) {
           const failed = probe.steps.find((step) => !step.ok);
-          throw new ApiError(400, "这个模型没有通过探针，未设为备用" + (failed?.detail ? "：" + redact(failed.detail).slice(0, 200) : "。"));
+          throw new ApiError(400, failed?.detail
+            ? msg("api.fallback.pinProbeFailedDetail", { detail: redact(failed.detail).slice(0, 200) })
+            : msg("api.fallback.pinProbeFailed"));
         }
       } else if (input.mode === "off") manager.disable();
       else manager.setAuto(input.allowTraining);
@@ -1026,7 +1081,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const input = await read(req, z.strictObject({ scopeKey: scopeKey.refine(k => k !== "global").optional(),
       mode: z.enum(["deterministic", "full"]).default("deterministic") }));
     const run = available(deps.consolidation).start("manual", input.mode, input.scopeKey);
-    if (!run) throw new ApiError(409, "已有整理任务正在运行。", "consolidation_running");
+    if (!run) throw new ApiError(409, msg("api.memories.consolidationRunning"), "consolidation_running");
     return json(run, { status: 202 });
   }
   if (resource === "memories" && id === "consolidation" && action && method === "GET") {
@@ -1047,7 +1102,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (id && (method === "PATCH" || method === "DELETE")) {
       const memoryId = validate(z.coerce.number().int().positive(), id);
       if (method === "PATCH") return json(found(repos.memories.update(scope(), memoryId, await read(req, memoryPatch.partial()))));
-      if (!repos.memories.delete(scope(), memoryId)) throw new ApiError(404, "找不到这条记忆。");
+      if (!repos.memories.delete(scope(), memoryId)) throw new ApiError(404, msg("api.common.memoryNotFound"));
       return json({ deleted: true });
     }
   }
@@ -1055,19 +1110,19 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (resource === "summaries" && !id && (method === "PUT" || method === "DELETE")) {
     const summaries = available(repos.summaries);
     if (method === "DELETE") {
-      if (!summaries.delete) throw new ApiError(503, "当前摘要服务不支持清空。");
+      if (!summaries.delete) throw new ApiError(503, msg("api.summaries.clearUnsupported"));
       const body = await read(req, z.object({ scopeKey, threadId: threadIdInput.default("") }));
-      if (!summaries.delete(body.scopeKey, body.threadId)) throw new ApiError(404, "找不到这条摘要。");
+      if (!summaries.delete(body.scopeKey, body.threadId)) throw new ApiError(404, msg("api.summaries.notFound"));
       return json({ deleted: true });
     }
-    if (!summaries.get || !summaries.upsert) throw new ApiError(503, "当前摘要服务仅支持查看。");
+    if (!summaries.get || !summaries.upsert) throw new ApiError(503, msg("api.summaries.readOnly"));
     const { updatedAt, ...body } = await read(req, z.object({
       scopeKey, threadId: threadIdInput, summary: z.string().trim().min(1).max(32_000),
       updatedAt: integer.optional(),
     }));
     const current = found(summaries.get(body.scopeKey, body.threadId));
     if (updatedAt !== undefined && updatedAt !== current.updatedAt) {
-      throw new ApiError(409, "摘要已更新，请刷新页面后再编辑。");
+      throw new ApiError(409, msg("api.summaries.stale"));
     }
     return json(summaries.upsert({ ...body, lastMsgId: current.lastMsgId, msgCount: current.msgCount }));
   }
@@ -1081,24 +1136,24 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       targetScopeKey: scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY),
       params: jsonObject,
     }));
-    const def = found(deps.playbooks.get(input.playbookId), "找不到这个任务模板，或模板已停用。");
-    const chat = found(repos.settings.getChat(input.targetScopeKey), "机器人还不认识这个会话。");
+    const def = found(deps.playbooks.get(input.playbookId), msg("api.jobs.templateNotFound"));
+    const chat = found(repos.settings.getChat(input.targetScopeKey), msg("api.common.chatUnknown"));
     try {
       if (inspectCron(input.cron, deps.timeZone ?? "UTC").minGapMs < MIN_CRON_GAP_MS) {
-        throw new ApiError(400, `执行太频繁：两次执行至少间隔 ${Math.round(MIN_CRON_GAP_MS / 60_000)} 分钟。`);
+        throw new ApiError(400, msg("api.jobs.tooFrequent", { n: Math.round(MIN_CRON_GAP_MS / 60_000) }));
       }
     } catch (err) {
-      if (err instanceof ScheduleError) throw new ApiError(400, err.message);
+      if (err instanceof ScheduleError) throw new ApiError(400, passOn(err));
       throw err;
     }
     let params: Record<string, unknown>;
     try {
       params = validateTemplateParams(def, input.params, { isOwner: true, vault: secrets });
     } catch (err) {
-      if (err instanceof TemplateError) throw new ApiError(400, err.message);
+      if (err instanceof TemplateError) throw new ApiError(400, passOn(err));
       throw err;
     }
-    if (repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ApiError(409, `启用中的任务已达上限 ${MAX_JOBS_TOTAL} 个。`);
+    if (repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ApiError(409, msg("api.jobs.limit", { n: MAX_JOBS_TOTAL }));
     const job = create({
       title: input.title ?? def.title,
       scopeKey: chat.scopeKey,
@@ -1117,15 +1172,15 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (resource === "jobs" && id && !action && method === "PATCH") {
     const { params } = await read(req, z.strictObject({ params: jsonObject }));
     const job = found(repos.jobs.get(id));
-    if (job.jobKind !== "playbook") throw new ApiError(400, "只有任务模板支持编辑参数。");
+    if (job.jobKind !== "playbook") throw new ApiError(400, msg("api.jobs.paramsTemplateOnly"));
     const def = deps.playbooks.get(job.playbookId ?? "");
-    if (!def) throw new ApiError(409, "任务模板已停用。", "TEMPLATE_UNAVAILABLE");
+    if (!def) throw new ApiError(409, msg("api.jobs.templateOff"), "TEMPLATE_UNAVAILABLE");
     try {
       const validated = validateTemplateParams(def, params, { isOwner: deps.owners.isOwner(job.channelInstanceId, job.createdBy), vault: secrets });
       const update = available(jobs.update?.bind(jobs));
       return json(jobView(deps, found(await update(id, { params: validated }))));
     } catch (err) {
-      if (err instanceof TemplateError) throw new ApiError(400, err.message);
+      if (err instanceof TemplateError) throw new ApiError(400, passOn(err));
       throw err;
     }
   }
@@ -1134,13 +1189,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const job = found(repos.jobs.get(id));
     if (action === "run" && method === "POST") {
       const opts = req.body ? await read(req, z.object({ dryRun: z.boolean().optional() })) : {};
-      if (job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "")) throw new ApiError(409, "任务模板已停用。", "TEMPLATE_UNAVAILABLE");
+      if (job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "")) throw new ApiError(409, msg("api.jobs.templateOff"), "TEMPLATE_UNAVAILABLE");
       if (opts.dryRun) {
-        if (!job.playbookId) throw new ApiError(400, "只有任务模板支持试跑。");
+        if (!job.playbookId) throw new ApiError(400, msg("api.jobs.dryRunTemplateOnly"));
         return json(await available(deps.previewJob)(job, req.signal));
       }
-      if (!job.enabled) throw new ApiError(409, "请先启用这项任务。");
-      if (!jobs.runNow(id)) throw new ApiError(409, "当前无法运行这项任务。");
+      if (!job.enabled) throw new ApiError(409, msg("api.jobs.enableFirst"));
+      if (!jobs.runNow(id)) throw new ApiError(409, msg("api.jobs.cannotRun"));
       return json({ accepted: true }, { status: 202 });
     }
     if ((action === "toggle" || action === "reload") && method === "POST") {
@@ -1157,19 +1212,19 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (id === "consumers" && method === "GET") return json(secretConsumers(deps));
     if (!id && method === "POST") {
       const input = await read(req, secretWriteSchema);
-      if (!secrets.configured) throw new ApiError(503, "凭据保险箱不可用。");
+      if (!secrets.configured) throw new ApiError(503, msg("api.secrets.vaultUnavailable"));
       try {
         return json(secrets.set(input), { status: 201 });
       } catch (err) {
-        if (err instanceof SecretVaultError) throw new ApiError(400, err.message);
+        if (err instanceof SecretVaultError) throw new ApiError(400, passOn(err));
         throw err;
       }
     }
     if (id && method === "DELETE") {
-      if (!secrets.delete(id)) throw new ApiError(404, "找不到这条凭据。");
+      if (!secrets.delete(id)) throw new ApiError(404, msg("api.secrets.notFound"));
       return json({ deleted: true });
     }
   }
 
-  throw new ApiError(404, "找不到这个页面。");
+  throw new ApiError(404, msg("api.common.pageNotFound"));
 }

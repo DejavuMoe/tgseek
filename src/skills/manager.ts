@@ -19,6 +19,7 @@ import type {
   SkillDraft, SkillDraftsRepo, SkillDraftStatus, SkillRevision, SkillRevisionSource, SkillRevisionsRepo,
 } from "../db/repo/skill-evolution";
 import type { Skill, SkillsRepo } from "../db/repo/skills";
+import { LocalizedError, msg, td, type Msg } from "../i18n";
 import type { Logger } from "../logger";
 import { isValidScopeKey, parseScopeKey } from "../scope";
 import { defineTool, ToolError, type ToolSpec } from "../tools/types";
@@ -38,10 +39,10 @@ export const skillIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 export const skillScopeSchema = z.string().max(256).refine((value) =>
   value === "global" || value === "chat" || value === "channel" || value === "dm" || (isValidScopeKey(value) && value !== "global"));
 
-export class SkillError extends Error {
+export class SkillError extends LocalizedError {
   override name = "SkillError";
-  constructor(message: string, readonly status = 400, readonly code?: string) {
-    super(message);
+  constructor(message: string | Msg, readonly status = 400, readonly code?: string, options?: ErrorOptions) {
+    super(message, options);
   }
 }
 
@@ -86,7 +87,7 @@ function inlineList(raw: string): string[] {
 export function parseSkillMarkdown(text: string): ParsedSkill {
   const source = (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n?/g, "\n");
   const match = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(source);
-  if (!match) throw new SkillError("SKILL.md 需要以 --- 包围的 YAML frontmatter 开头。", 400, "SKILL_FRONTMATTER");
+  if (!match) throw new SkillError(msg("skills.error.frontmatter"), 400, "SKILL_FRONTMATTER");
   const fields = new Map<string, string | string[]>();
   let listKey: string | null = null;
   for (const rawLine of (match[1] ?? "").split("\n")) {
@@ -123,9 +124,9 @@ export function parseSkillMarkdown(text: string): ParsedSkill {
   };
   const name = scalar("name");
   const description = scalar("description");
-  if (!name) throw new SkillError("SKILL.md 的 frontmatter 缺少 name。", 400, "SKILL_NAME_REQUIRED");
-  if (!description) throw new SkillError("SKILL.md 的 frontmatter 缺少 description。", 400, "SKILL_DESCRIPTION_REQUIRED");
-  if (name.length > 128 || description.length > 1_024) throw new SkillError("name 或 description 过长。", 400, "SKILL_FIELD_TOO_LONG");
+  if (!name) throw new SkillError(msg("skills.error.nameRequired"), 400, "SKILL_NAME_REQUIRED");
+  if (!description) throw new SkillError(msg("skills.error.descriptionRequired"), 400, "SKILL_DESCRIPTION_REQUIRED");
+  if (name.length > 128 || description.length > 1_024) throw new SkillError(msg("skills.error.fieldTooLong"), 400, "SKILL_FIELD_TOO_LONG");
   return {
     meta: { name, description, triggers: list("triggers").slice(0, 32), scopes: list("scopes").slice(0, 32) },
     body: source.slice(match[0].length),
@@ -283,9 +284,9 @@ export class SkillManager {
   create(input: SkillInputFields & { id?: string; content: string; sourceUrl?: string | null }): SkillDetail {
     const { meta } = this.parse(input.content);
     const id = input.id ?? skillIdFromName(meta.name);
-    if (!skillIdSchema.safeParse(id).success) throw new SkillError("技能编号只能包含小写字母、数字和连字符。", 400, "SKILL_ID_INVALID");
-    if (this.opts.repo.get(id)) throw new SkillError("这个技能编号已被使用。", 409, "SKILL_EXISTS");
-    if (this.opts.repo.list().length >= MAX_SKILLS) throw new SkillError(`技能数量已达上限 ${MAX_SKILLS} 个。`, 409, "SKILL_LIMIT");
+    if (!skillIdSchema.safeParse(id).success) throw new SkillError(msg("skills.error.idInvalid"), 400, "SKILL_ID_INVALID");
+    if (this.opts.repo.get(id)) throw new SkillError(msg("skills.error.idTaken"), 409, "SKILL_EXISTS");
+    if (this.opts.repo.list().length >= MAX_SKILLS) throw new SkillError(msg("skills.error.limit", { max: MAX_SKILLS }), 409, "SKILL_LIMIT");
     return this.save(id, input.content, {
       enabled: input.enabled ?? true,
       scopes: this.scopes(input.scopes) ?? this.initialScopes(meta),
@@ -295,7 +296,7 @@ export class SkillManager {
 
   update(id: string, patch: SkillInputFields): SkillDetail {
     const current = this.opts.repo.get(id);
-    if (!current) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
+    if (!current) throw new SkillError(msg("skills.error.notFound"), 404, "SKILL_NOT_FOUND");
     // A skill saved before revisions existed gets its current text as the first entry, so it can be restored.
     this.ensureBaseline(current);
     return this.save(id, patch.content ?? current.contentMd, {
@@ -317,7 +318,7 @@ export class SkillManager {
   /** Revisions of a skill, newest first. */
   listRevisions(skillId: string): SkillRevision[] {
     const current = this.opts.repo.get(skillId);
-    if (!current) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
+    if (!current) throw new SkillError(msg("skills.error.notFound"), 404, "SKILL_NOT_FOUND");
     this.ensureBaseline(current);
     return this.revisionsRepo().list(skillId);
   }
@@ -325,9 +326,9 @@ export class SkillManager {
   /** Restores the content and scopes of `revisionId` and records that as a new `rollback` revision. */
   rollback(skillId: string, revisionId: number): { skill: SkillDetail; revisionId: number | null } {
     const revisions = this.revisionsRepo();
-    if (!this.opts.repo.get(skillId)) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
+    if (!this.opts.repo.get(skillId)) throw new SkillError(msg("skills.error.notFound"), 404, "SKILL_NOT_FOUND");
     const revision = revisions.get(revisionId);
-    if (!revision || revision.skillId !== skillId) throw new SkillError("找不到这个修订版本。", 404, "SKILL_REVISION_NOT_FOUND");
+    if (!revision || revision.skillId !== skillId) throw new SkillError(msg("skills.error.revisionNotFound"), 404, "SKILL_REVISION_NOT_FOUND");
     const skill = this.update(skillId, { content: revision.content, scopes: revision.scopes, source: "rollback", note: `#${revision.id}` });
     this.onRollback?.(skillId, revision.id);
     return { skill, revisionId: revisions.latest(skillId)?.id ?? null };
@@ -343,20 +344,20 @@ export class SkillManager {
   proposeOrApply(input: SkillProposal): SkillProposalResult {
     const requestedId = input.skillId;
     if (requestedId !== undefined && !skillIdSchema.safeParse(requestedId).success) {
-      throw new SkillError("技能编号只能包含小写字母、数字和连字符。", 400, "SKILL_ID_INVALID");
+      throw new SkillError(msg("skills.error.idInvalid"), 400, "SKILL_ID_INVALID");
     }
     const existingById = requestedId ? this.opts.repo.get(requestedId) : null;
     if (input.content === undefined && !existingById) {
-      throw new SkillError(requestedId ? "找不到这个技能。" : "需要提供完整的 SKILL.md 内容。", requestedId ? 404 : 400, requestedId ? "SKILL_NOT_FOUND" : "SKILL_CONTENT_REQUIRED");
+      throw new SkillError(msg(requestedId ? "skills.error.notFound" : "skills.error.contentRequired"), requestedId ? 404 : 400, requestedId ? "SKILL_NOT_FOUND" : "SKILL_CONTENT_REQUIRED");
     }
     const content = input.content ?? existingById!.contentMd;
     const { meta } = this.parse(content);
     const id = requestedId ?? skillIdFromName(meta.name);
     const current = existingById ?? this.opts.repo.get(id);
     const action = current ? "update" : "create";
-    if (input.expect === "create" && current) throw new SkillError(`技能 ${id} 已存在，请改用更新。`, 409, "SKILL_EXISTS");
-    if (input.expect === "update" && !current) throw new SkillError("找不到这个技能。", 404, "SKILL_NOT_FOUND");
-    if (!current && this.opts.repo.list().length >= MAX_SKILLS) throw new SkillError(`技能数量已达上限 ${MAX_SKILLS} 个。`, 409, "SKILL_LIMIT");
+    if (input.expect === "create" && current) throw new SkillError(msg("skills.error.exists", { id }), 409, "SKILL_EXISTS");
+    if (input.expect === "update" && !current) throw new SkillError(msg("skills.error.notFound"), 404, "SKILL_NOT_FOUND");
+    if (!current && this.opts.repo.list().length >= MAX_SKILLS) throw new SkillError(msg("skills.error.limit", { max: MAX_SKILLS }), 409, "SKILL_LIMIT");
     const scopes = this.scopes(input.scopes) ?? current?.scopes ?? this.initialScopes(meta);
     const reason = (input.reason ?? "").trim().slice(0, 1_000);
     if (input.mode === "confirm") {
@@ -401,7 +402,10 @@ export class SkillManager {
   approveDraft(draftId: string): { draft: SkillDraft; skill: SkillDetail; revisionId: number | null } {
     const drafts = this.draftsRepo();
     const draft = this.pendingDraft(draftId);
-    const note = draft.reason ? `草稿 ${draft.id.slice(0, 8)}：${draft.reason}` : `草稿 ${draft.id.slice(0, 8)}`;
+    // The revision note is stored without a reader at hand: the installation's default locale.
+    const note = draft.reason
+      ? td("skills.revision.draftBecause", { id: draft.id.slice(0, 8), reason: draft.reason })
+      : td("skills.revision.draft", { id: draft.id.slice(0, 8) });
     const fields = { content: draft.content, scopes: draft.scopes, source: "agent" as const, note };
     let skill: SkillDetail;
     const existing = this.opts.repo.get(draft.skillId);
@@ -409,7 +413,7 @@ export class SkillManager {
     if (existing) {
       skill = this.update(draft.skillId, fields);
     } else if (draft.action === "update") {
-      throw new SkillError("这个技能已被删除，无法应用草稿。", 409, "SKILL_NOT_FOUND");
+      throw new SkillError(msg("skills.error.deleted"), 409, "SKILL_NOT_FOUND");
     } else {
       skill = this.create({ ...fields, id: draft.skillId, enabled: true });
     }
@@ -432,18 +436,18 @@ export class SkillManager {
 
   private pendingDraft(draftId: string): SkillDraft {
     const draft = this.draftsRepo().get(draftId);
-    if (!draft) throw new SkillError("找不到这个草稿。", 404, "SKILL_DRAFT_NOT_FOUND");
-    if (draft.status !== "pending") throw new SkillError("这个草稿已经处理过了。", 409, "SKILL_DRAFT_RESOLVED");
+    if (!draft) throw new SkillError(msg("skills.error.draftNotFound"), 404, "SKILL_DRAFT_NOT_FOUND");
+    if (draft.status !== "pending") throw new SkillError(msg("skills.error.draftResolved"), 409, "SKILL_DRAFT_RESOLVED");
     return draft;
   }
 
   private revisionsRepo(): SkillRevisionsRepo {
-    if (!this.opts.revisions) throw new SkillError("当前运行环境未启用技能版本历史。", 503, "SKILL_REVISIONS_UNAVAILABLE");
+    if (!this.opts.revisions) throw new SkillError(msg("skills.error.revisionsUnavailable"), 503, "SKILL_REVISIONS_UNAVAILABLE");
     return this.opts.revisions;
   }
 
   private draftsRepo(): SkillDraftsRepo {
-    if (!this.opts.drafts) throw new SkillError("当前运行环境未启用技能草稿。", 503, "SKILL_DRAFTS_UNAVAILABLE");
+    if (!this.opts.drafts) throw new SkillError(msg("skills.error.draftsUnavailable"), 503, "SKILL_DRAFTS_UNAVAILABLE");
     return this.opts.drafts;
   }
 
@@ -459,10 +463,10 @@ export class SkillManager {
   /** Downloads a `SKILL.md` over HTTPS and stores it (disabled unless `enabled` is set). */
   async importUrl(url: string, opts: { id?: string; enabled?: boolean; scopes?: string[]; signal?: AbortSignal } = {}): Promise<SkillDetail> {
     const http = this.opts.http;
-    if (!http) throw new SkillError("当前运行环境不支持从链接导入技能。", 503, "SKILL_IMPORT_UNAVAILABLE");
+    if (!http) throw new SkillError(msg("skills.error.importUnavailable"), 503, "SKILL_IMPORT_UNAVAILABLE");
     const parsed = URL.parse(url);
     if (!parsed || parsed.protocol !== "https:" || parsed.username || parsed.password) {
-      throw new SkillError("只能从 HTTPS 链接导入技能。", 400, "INVALID_URL");
+      throw new SkillError(msg("skills.error.httpsOnly"), 400, "INVALID_URL");
     }
     let response: Awaited<ReturnType<SkillDownloader["getBytes"]>>;
     try {
@@ -471,15 +475,16 @@ export class SkillManager {
         maxBytes: MAX_SKILL_BYTES + 1, httpsOnly: true, ...(opts.signal ? { signal: opts.signal } : {}),
       });
     } catch (err) {
-      throw new SkillError(`下载失败：${err instanceof Error ? err.message : String(err)}`.slice(0, 300), 502, "SKILL_DOWNLOAD_FAILED");
+      const error = (err instanceof Error ? err.message : String(err)).slice(0, 280);
+      throw new SkillError(msg("skills.error.downloadFailed", { error }), 502, "SKILL_DOWNLOAD_FAILED", { cause: err });
     }
-    if (!response.ok) throw new SkillError(`下载失败（HTTP ${response.status}）。`, 502, "SKILL_DOWNLOAD_FAILED");
-    if (response.bytes.byteLength > MAX_SKILL_BYTES) throw new SkillError("SKILL.md 超过 64 KiB。", 413, "SKILL_TOO_LARGE");
+    if (!response.ok) throw new SkillError(msg("skills.error.downloadStatus", { status: response.status }), 502, "SKILL_DOWNLOAD_FAILED");
+    if (response.bytes.byteLength > MAX_SKILL_BYTES) throw new SkillError(msg("skills.error.tooLarge"), 413, "SKILL_TOO_LARGE");
     let content: string;
     try {
       content = new TextDecoder("utf-8", { fatal: true }).decode(response.bytes);
     } catch {
-      throw new SkillError("SKILL.md 不是 UTF-8 文本。", 400, "SKILL_NOT_TEXT");
+      throw new SkillError(msg("skills.error.notText"), 400, "SKILL_NOT_TEXT");
     }
     return this.create({ id: opts.id, content, enabled: opts.enabled ?? false, scopes: opts.scopes, sourceUrl: parsed.href });
   }
@@ -588,15 +593,15 @@ export class SkillManager {
   }
 
   private parse(content: string): ParsedSkill {
-    if (Buffer.byteLength(content) > MAX_SKILL_BYTES) throw new SkillError("SKILL.md 超过 64 KiB。", 413, "SKILL_TOO_LARGE");
-    if (content.includes("\0")) throw new SkillError("SKILL.md 不能包含空字符。", 400, "SKILL_NOT_TEXT");
+    if (Buffer.byteLength(content) > MAX_SKILL_BYTES) throw new SkillError(msg("skills.error.tooLarge"), 413, "SKILL_TOO_LARGE");
+    if (content.includes("\0")) throw new SkillError(msg("skills.error.nullChar"), 400, "SKILL_NOT_TEXT");
     return parseSkillMarkdown(content);
   }
 
   private scopes(scopes: string[] | undefined): string[] | undefined {
     if (scopes === undefined) return undefined;
     const parsed = z.array(skillScopeSchema).min(1).max(32).safeParse(scopes);
-    if (!parsed.success) throw new SkillError("技能作用域只能是 global、chat、channel、dm 或完整的会话作用域键。", 400, "SKILL_SCOPES_INVALID");
+    if (!parsed.success) throw new SkillError(msg("skills.error.scopesInvalid"), 400, "SKILL_SCOPES_INVALID");
     return [...new Set(parsed.data)];
   }
 

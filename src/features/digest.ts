@@ -5,6 +5,7 @@ import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 import type { ActionPort } from "../channels/action-port";
 import { escapeHtml } from "../format/html";
+import { chatLocale, defaultLocale, msg, t, td, type Locale, type Msg } from "../i18n";
 import { instanceIdOfScope } from "../scope";
 import { localParts } from "../util/time";
 
@@ -23,6 +24,8 @@ export interface DigestRequest {
   sessionKey: string;
   /** Optional extra focus from the requester. */
   instruction?: string;
+  /** Language of the header: the chat the digest is posted to (default: the source's). */
+  locale?: Locale;
   now?: number;
   signal?: AbortSignal;
 }
@@ -32,7 +35,10 @@ export interface DigestResult {
   html: string | null;
   messageCount: number;
   participants: number;
+  /** Why the digest was skipped, in the installation's default locale (a job's stored detail). */
   reason?: string;
+  /** The same reason, to be worded for its reader (`render`). */
+  reasonMsg?: Msg;
 }
 
 /** Builds a link to a stored message, or null when the channel has no message links. */
@@ -60,10 +66,10 @@ export function resolveMessageLinks(html: string, link: MessageLinker, known: Re
   });
 }
 
-export function digestLabel(hours: number): string {
-  if (hours === 24) return "日报";
-  if (hours === 168) return "周报";
-  return `近 ${hours} 小时摘要`;
+export function digestLabel(hours: number, locale: Locale = defaultLocale()): string {
+  if (hours === 24) return t(locale, "digest.label.daily");
+  if (hours === 168) return t(locale, "digest.label.weekly");
+  return t(locale, "digest.label.hours", { n: hours });
 }
 
 /** The digest's name as the model sees it (the header the code writes stays localized in `digestLabel`). */
@@ -73,9 +79,15 @@ function promptLabel(hours: number): string {
   return `digest of the last ${hours} hours`;
 }
 
-function dateLabel(ms: number, timeZone: string): string {
+function dateLabel(ms: number, timeZone: string, locale: Locale): string {
   const p = localParts(ms, timeZone);
-  return `${Number(p.month)}月${Number(p.day)}日`;
+  // English names the month ("Dec 7"); Chinese writes its number.
+  const month = locale === "en" ? new Intl.DateTimeFormat("en-US", { timeZone, month: "short" }).format(ms) : Number(p.month);
+  return t(locale, "digest.date", { month, day: Number(p.day) });
+}
+
+function skipped(messageCount: number, participants: number, reason: Msg): DigestResult {
+  return { html: null, messageCount, participants, reason: td(reason.key, reason.params), reasonMsg: reason };
 }
 
 function transcriptLine(m: StoredMessage, timeZone: string): string {
@@ -132,7 +144,7 @@ export class DigestService {
     const messages = all.filter((m) => m.kind !== "media" && m.senderId !== botId && m.content.trim());
     const participants = new Set(messages.map((m) => m.senderId ?? m.senderName)).size;
     if (messages.length < DIGEST_MIN_MESSAGES) {
-      return { html: null, messageCount: messages.length, participants, reason: `这段时间只有 ${messages.length} 条消息，不值得生成摘要` };
+      return skipped(messages.length, participants, msg("digest.skip.tooFew", { n: messages.length }));
     }
 
     const lines = messages.map((m) => transcriptLine(m, this.timeZone));
@@ -162,7 +174,8 @@ export class DigestService {
       material = `(Key-point notes below, written segment by segment in chronological order${dropped ? "; the earliest part of the log was left out for length" : ""})\n${notes.join("\n")}`;
     }
 
-    const label = digestLabel(req.hours);
+    const locale = req.locale ?? chatLocale(this.repos.settings, source);
+    const label = digestLabel(req.hours, locale);
     const res = await this.llm.generate({
       slot: "digest",
       purpose: "digest",
@@ -180,11 +193,14 @@ export class DigestService {
     const known = new Set(messages.map((m) => m.messageId));
     const linker: MessageLinker = (id) => (cfg && this.channel ? this.channel.messageLink(source, cfg, id) : null);
     const body = resolveMessageLinks(res.text.trim(), linker, known);
-    if (!body) return { html: null, messageCount: messages.length, participants, reason: "模型没有返回内容" };
+    if (!body) return skipped(messages.length, participants, msg("digest.skip.empty"));
 
-    const title = cfg?.title ? escapeHtml(cfg.title) : isChannel ? "频道" : "本群";
-    const range = req.hours > 24 ? `${dateLabel(from, this.timeZone)} – ${dateLabel(now, this.timeZone)}` : dateLabel(now, this.timeZone);
-    const stats = isChannel ? `${messages.length} 篇帖子` : `${messages.length} 条消息 · ${participants} 人参与`;
+    const title = cfg?.title ? escapeHtml(cfg.title) : t(locale, isChannel ? "digest.title.channel" : "digest.title.group");
+    const date = (ms: number) => dateLabel(ms, this.timeZone, locale);
+    const range = req.hours > 24 ? `${date(from)} – ${date(now)}` : date(now);
+    const stats = isChannel
+      ? t(locale, "digest.stats.posts", { n: messages.length })
+      : t(locale, "digest.stats.messages", { n: messages.length, people: participants });
     const header = `<b>${isChannel ? "📰" : "📋"} ${title} ${label} · ${range}</b>\n<i>${stats}</i>`;
     this.log.info("digest generated", { scopeKey: source, hours: req.hours, messages: messages.length, chunks: chunks.length });
     return { html: `${header}\n\n${body}`, messageCount: messages.length, participants };

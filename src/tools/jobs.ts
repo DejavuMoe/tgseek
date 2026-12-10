@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JOB_KINDS, type JobKind, type JobPatch, type ScheduledJob } from "../db/repo/jobs";
 import type { ChatConfig } from "../db/repo/settings";
+import { td, type Key } from "../i18n";
 import { autofillSecrets, DEFAULT_TEMPLATE_CRON, describeTemplate, TemplateError, validateTemplateParams } from "../playbooks/templates";
 import type { AnyPlaybookDefinition } from "../playbooks/types";
 import {
@@ -28,14 +29,14 @@ const SUMMARIZABLE = ["group", "channel"] as const;
 
 const NOT_OWNER_TARGET = "Only the owner can point a job at another group or channel.";
 
-/** Default job titles: stored with the job and shown to people (chat notices, console). */
-const KIND_LABELS: Record<JobKind, string> = {
-  digest: "群聊/频道摘要",
-  web_push: "网页/RSS 推送",
-  mod_curfew: "夜间宵禁",
-  active_chat: "冷场主动开话题",
-  agent: "自定义指令",
-  playbook: "Playbook 巡检",
+/** Default job titles: stored with the job (installation's default locale) and shown to people (chat notices, console). */
+const KIND_LABELS: Record<JobKind, Key> = {
+  digest: "jobs.kind.digest",
+  web_push: "jobs.kind.webPush",
+  mod_curfew: "jobs.kind.modCurfew",
+  active_chat: "jobs.kind.activeChat",
+  agent: "jobs.kind.agent",
+  playbook: "jobs.kind.playbook",
 };
 
 /** Kind names in model-facing tool results and errors. */
@@ -233,7 +234,7 @@ function playbookParams(ctx: ToolContext, def: AnyPlaybookDefinition, raw: Recor
   try {
     return validateTemplateParams(def, raw, { isOwner, vault: ctx.services.secrets });
   } catch (err) {
-    if (err instanceof TemplateError) throw new ToolError(err.message);
+    if (err instanceof TemplateError) throw new ToolError(err.msg ?? err.message);
     throw err;
   }
 }
@@ -244,7 +245,7 @@ function listTemplates(ctx: ToolContext) {
   if (!registry) throw new ToolError("The job template service is not enabled.");
   const owner = ctx.caller.isOwner;
   const templates = registry.list().map((def) => {
-    const view = describeTemplate(def, ctx.services.secrets);
+    const view = describeTemplate(def, ctx.services.secrets, "en");
     return {
       id: view.id,
       title: view.title,
@@ -354,7 +355,7 @@ async function createJob(args: Args, ctx: ToolContext) {
     case "playbook": {
       const def = findPlaybook(ctx, args.playbookId);
       const raw = args.playbookParams ?? {};
-      Object.assign(params, playbookParams(ctx, def, owner ? autofillSecrets(describeTemplate(def, ctx.services.secrets), raw) : raw));
+      Object.assign(params, playbookParams(ctx, def, owner ? autofillSecrets(describeTemplate(def, ctx.services.secrets, "en"), raw) : raw));
       if (!args.cron && !args.runAt) args.cron = def.setup?.defaultCron ?? DEFAULT_TEMPLATE_CRON;
       needSchedule();
       playbookId = def.id;
@@ -363,7 +364,7 @@ async function createJob(args: Args, ctx: ToolContext) {
     }
   }
 
-  const title = args.title ?? defaultTitle ?? KIND_LABELS[kind];
+  const title = args.title ?? defaultTitle ?? td(KIND_LABELS[kind]);
   const allowedTools = kind === "agent" ? freezeTools(ctx, { ...ctx.caller, caps }, targetScope, title) : [];
   const job = jobs.create({
     title,
@@ -578,7 +579,7 @@ export const jobManage = defineTool({
         }
       }
     } catch (err) {
-      if (err instanceof ScheduleError) throw new ToolError(err.message);
+      if (err instanceof ScheduleError) throw new ToolError(err.msg ?? err.message);
       throw err;
     }
   },

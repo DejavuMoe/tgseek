@@ -18,6 +18,11 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 - [WeChat (ClawBot)](channels/weixin.md): QR code binding, private chats only.
 - [OneBot v11 (QQ)](channels/onebot.md): connecting NapCat, Lagrange.OneBot, LLOneBot or go-cqhttp.
 
+## Who may talk, and what it can look up
+
+- [Who may talk to the bot](access.md): owners, the choice per group, the notice and buttons for a closed group, follow-up or strict answering, the language of notices, streaming answers.
+- [Web search](web-search.md): SearXNG, Brave, Tavily or the model's own search, who may search, cited sources, reading whole pages.
+
 ## Memory and knowledge
 
 - [Memory](memory.md): what the bot remembers about a conversation and about each person, who can see it, records of earlier work, and what it costs.
@@ -30,4 +35,4 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 
 ## When something goes wrong
 
-- [Troubleshooting](troubleshooting.md): silent bot, model errors, console access, lost password, key file, proxy, memory, knowledge base, MCP, sandbox and logs.
+- [Troubleshooting](troubleshooting.md): silent bot, members not answered in a group, answers that do not stream, missing web search, model errors, console access, lost password, key file, proxy, memory, knowledge base, MCP, sandbox and logs.

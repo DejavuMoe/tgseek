@@ -141,6 +141,26 @@ function record(level: LogLevel, redactedLine: string): void {
 }
 
 /**
+ * How many characters at the end of `text` are the beginning of `value` without
+ * being all of it: what a text that is still being written may yet turn into.
+ */
+export function prefixOverlap(text: string, value: string): number {
+  if (!value) return 0;
+  const first = value[0]!;
+  for (let i = text.indexOf(first, Math.max(0, text.length - value.length + 1)); i !== -1; i = text.indexOf(first, i + 1)) {
+    if (value.startsWith(text.slice(i))) return text.length - i;
+  }
+  return 0;
+}
+
+/** The longest end of `text` that may be the beginning of a registered secret (see `prefixOverlap`). */
+export function unfinishedSecretTail(text: string): number {
+  let longest = 0;
+  for (const s of secrets) longest = Math.max(longest, prefixOverlap(text, s));
+  return longest;
+}
+
+/**
  * Masks registered secrets and credential-shaped strings. Log lines use
  * `<redacted…>` markers; pass `mask` for text bound for chats (it must be
  * HTML-safe and contain no `$`).

@@ -9,6 +9,7 @@
  * channel plugin and replies leave through `ActionPort`.
  */
 import type { AdminCache, AuthService } from "../auth";
+import { chatAccess } from "../auth/chat-access";
 import type { OwnerPairing } from "../auth/pairing";
 import type { ActionPort } from "../channels/action-port";
 import {
@@ -26,10 +27,11 @@ import {
 } from "../channels/types";
 import type { Repos } from "../db/repo";
 import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
+import type { ChatConfig } from "../db/repo/settings";
 import type { VerificationService } from "../features/verify";
 import type { ActionTokenStore } from "../format/action-tokens";
-import { DraftStreamer } from "../format/draft";
 import { escapeHtml, mention } from "../format/html";
+import { chatLocale, defaultLocale, msg as message, t, td, type Key, type Locale, type Params } from "../i18n";
 import { collectInboundDocuments, collectInboundImages, MAX_DOCS_PER_TURN } from "../llm/media";
 import { MAX_TRANSCRIPTION_BYTES } from "../llm/multimodal";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
@@ -50,6 +52,7 @@ import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
 import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
+import { looksLikeUnperformedActionClaim } from "../llm/guards";
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
@@ -59,6 +62,9 @@ import { GLOBAL_SCOPE_KEY, isValidRawId, scopeForChat, type Capability, type Sco
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
+import { AccessGuide } from "./access-guide";
+import { FollowupTracker, mentionsSomeoneElse } from "./engagement";
+import { ReplyStream, type ReplyStreamMode, type ReplyStreamOptions } from "./reply-stream";
 import type { TaskTracker } from "../util/tasks";
 import {
   buildChatPrompt,
@@ -83,10 +89,10 @@ import {
 
 const FLOOD_WINDOW_MS = 10 * 60_000;
 const TYPING_INTERVAL_MS = 4_500;
-const THINKING_HTML = "<i>思考中…</i>";
-const MODEL_UNAVAILABLE_HTML = "⚠️ 模型暂时不可用，请稍后再试。";
+/** Notices of a turn, as dictionary keys: `text()` words them in the language of the conversation. */
+const MODEL_UNAVAILABLE_HTML: Key = "chat.turn.modelUnavailable";
 const VOICE_TOO_LARGE = "[note: a voice message is larger than 10 MiB and was skipped]";
-const TURN_TIMEOUT_HTML = "⚠️ 这次处理超时，已经停止。可以把问题拆小一些再试。";
+const TURN_TIMEOUT_HTML: Key = "chat.turn.timeout";
 /** Reaction on a message that was not answered because its sender's lane is full. */
 const QUEUE_FULL_REACTION = "🤯";
 /** Reaction on a message that was not answered because of the rate limit. */
@@ -238,6 +244,7 @@ export function forwardTag(o: InboundForward): string {
 }
 
 // Messages stored before v0.6.0 carry the Chinese form of the tag; both are read.
+// i18n-exempt-begin: the Chinese tag form older versions stored
 const CHAT_TAG_RE = /^\[(?:forwarded from |转发自)(channel|group|频道|群): (.*?) \| chat_id=([A-Za-z0-9_.@!+=-]+)(?: \| @([A-Za-z0-9_]+))?\]/;
 
 /** Reads the source chat back out of a stored forward tag (first line of the content). */
@@ -246,6 +253,7 @@ export function parseForwardTag(content: string): { kind: "channel" | "chat"; ti
   if (!m || m[3] === "unknown" || m[3] === "未知") return null;
   return { kind: m[1] === "channel" || m[1] === "频道" ? "channel" : "chat", title: m[2] ?? "", chatId: m[3] as string, username: m[4] ?? null };
 }
+// i18n-exempt-end
 
 /** The stored form of a message: its text, prefixed by the forward tag when it is a forward. */
 export function storedContent(msg: Pick<InboundMessage, "text" | "forwardedFrom">): string {
@@ -288,7 +296,7 @@ function isPerson(sender: InboundSender): boolean {
  */
 export function recordInbound(repos: Pick<Repos, "db" | "settings" | "acl" | "messages">, msg: InboundMessage): Scope {
   const scope = scopeForChat(msg.instanceId, msg.chatId, msg.chatType);
-  const content = storedContent(msg) || (msg.attachments?.some(isAudio) ? "[语音]" : "");
+  const content = storedContent(msg) || (msg.attachments?.some(isAudio) ? td("chat.history.voiceMessage") : "");
   const { sender } = msg;
   repos.db.transaction(() => {
     repos.settings.ensureChat({
@@ -422,6 +430,10 @@ export interface InboundDeps {
   log: Logger;
   /** Scoped `act:*` button tokens. */
   actions?: Pick<ActionTokenStore, "get">;
+  /** How often previews of a reply are sent (`ReplyStream`); the defaults suit the platforms, tests shorten them. */
+  streamTiming?: Pick<ReplyStreamOptions, "draftIntervalMs" | "editIntervalMs" | "editMinNewChars">;
+  /** Notices and owner buttons for a group that is not open to its members; absent: such mentions stay unanswered. */
+  accessGuide?: Pick<AccessGuide, "refused" | "buttons"> | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
@@ -507,6 +519,8 @@ interface TurnInput {
   scope: Scope;
   caps: ReadonlySet<Capability>;
   wake: WakeReason;
+  /** For a `followup` wake: which follow-up in a row this message is. */
+  followups?: number;
   chatTitle: string;
   caller: PromptInput["caller"];
 }
@@ -520,6 +534,8 @@ interface TurnInput {
  */
 export class InboundPipeline {
   private readonly lastRandomAt = new Map<string, number>();
+  /** Who the bot last answered in each group thread: their next messages may wake it (engagement mode `followup`). */
+  private readonly followups = new FollowupTracker();
   /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
   private readonly rateNoticeUntil = new Map<string, number>();
   private readonly typing: TypingKeeper;
@@ -588,12 +604,10 @@ export class InboundPipeline {
             msg.text,
           );
           if (paired) {
-            const notice =
-              paired === "paired"
-                ? "✅ 配对成功：你已成为该通道的所有者。"
-                : paired === "throttled"
-                  ? "⚠️ 尝试次数过多，请稍后再试。"
-                  : "❌ 配对码无效或已过期，请在管理后台重新生成。";
+            const notice = this.text(
+              scope.key,
+              paired === "paired" ? "chat.pairing.paired" : paired === "throttled" ? "chat.pairing.throttled" : "chat.pairing.invalid",
+            );
             if (paired === "paired") log.info("owner identity paired", { instanceId: msg.instanceId, userId: uid });
             this.background(() => port.sendHtml(scope.key, notice, { replyTo: msg.messageId, record: false }), "pairing notice");
             return;
@@ -614,6 +628,21 @@ export class InboundPipeline {
     if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
     if (sender.isBot || sender.kind === "chat") return;
     const hasText = Boolean(msg.text.trim());
+    const me = port.identity(msg.instanceId);
+    const cfg = repos.settings.getChat(scope.key);
+    const now = this.now();
+    // Every group message passes the follow-up window, so that someone else speaking closes it.
+    const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
+      scopeKey: scope.key,
+      threadId: msg.threadId,
+      userId: uid,
+      now,
+      addressesBot: msg.mentionsSelf === true || msg.replyTo?.fromSelf === true,
+      addressesOther: (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || mentionsSomeoneElse(msg.text, [me?.username]),
+      // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
+      hasText: hasText && msg.kind !== "media",
+    });
+    const followups = followup ? this.followups.followupCount(scope.key, msg.threadId) : 0;
     const goals = this.deps.goals;
     if (goals && hasText) {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
@@ -621,13 +650,10 @@ export class InboundPipeline {
     }
     if (!hasText && !(this.deps.services.multimodal?.configured("stt")
       && (msg.attachments?.some(isAudio) || msg.replyTo?.attachments?.some(isAudio)))) return;
-    const me = port.identity(msg.instanceId);
     if (!me) return;
 
-    const now = this.now();
-    const cfg = repos.settings.getChat(scope.key);
     const wake = decideWake(
-      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text },
+      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup },
       cfg,
       { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
     );
@@ -637,20 +663,27 @@ export class InboundPipeline {
     const caps = dmCaps ?? (await auth.capabilitiesFor(uid, scope));
     if (!caps.has("chat")) {
       log.debug("woken by caller without chat capability; ignoring", { scopeKey: scope.key, uid, wake });
+      // Someone who addressed the bot is told why it stays silent, and the owners are asked who may talk here (OB-2).
+      const guide = this.deps.accessGuide;
+      if (guide && scope.type === "chat" && uid !== null && (wake === "mention" || wake === "reply")) {
+        this.background(() => guide.refused({ scope, chatTitle: msg.chatTitle, messageId: msg.messageId, threadId: msg.threadId }), "access notice");
+      }
       return;
     }
+    // Nobody addressed the bot: such a turn fails and is dropped without a word.
+    const unasked = wake === "random" || wake === "followup";
     const lane = turnQueueKey(scope, uid, msg.threadId);
     // A full lane drops the turn before it is charged: one flooding member must not burn the group's shared rate budget.
     if (this.scheduler.depth(lane) >= MAX_QUEUED_PER_CHAT) {
       log.warn("chat queue full; dropping message", { scopeKey: scope.key, uid, lane, messageId: msg.messageId });
-      if (wake !== "random") this.background(() => port.react(scope.key, msg.messageId, QUEUE_FULL_REACTION).catch(() => undefined), "queue-full reaction");
+      if (!unasked) this.background(() => port.react(scope.key, msg.messageId, QUEUE_FULL_REACTION).catch(() => undefined), "queue-full reaction");
       return;
     }
     const isOwner = auth.isOwner(scope.instanceId, uid);
     const verdict = this.scheduler.admit(scope.key, uid === null ? null : `${scope.instanceId}:${uid}`, isOwner);
     if (!verdict.allowed) {
       log.warn("chat rate limit exceeded; ignoring", { scopeKey: scope.key, uid, wake, retryAfterMs: verdict.retryAfterMs });
-      if (wake !== "random") this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, now);
+      if (!unasked) this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, now);
       return;
     }
     if (wake === "random") this.lastRandomAt.set(scope.key, now);
@@ -662,6 +695,7 @@ export class InboundPipeline {
       scope,
       caps,
       wake,
+      ...(wake === "followup" ? { followups } : {}),
       chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
       caller: {
         id: uid,
@@ -883,23 +917,33 @@ export class InboundPipeline {
         ...(documents.length ? { documents: documents.slice(0, MAX_DOCS_PER_TURN) } : {}),
       },
     };
-    const visibleTools = deps.executor.visibleNames(toolCtx);
+    // A random remark runs without tools: none are attached, so none can be called (CV-4).
+    const visibleTools = t.wake === "random" ? [] : deps.executor.visibleNames(toolCtx);
     const canSpawnBackground = visibleTools.includes("spawn_background_task");
     // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner (LE-3).
     const turnLessons = this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm);
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
-    // Streaming previews exist in direct chats; a port that cannot show one falls back to "typing…".
-    const draft = scope.type === "dm" ? new DraftStreamer(port, scope.key, replyOpts) : null;
-    if (draft) void draft.update(THINKING_HTML).catch(() => undefined);
-    // In groups a temporary placeholder is edited into the final reply.
-    const placeholderPromise: Promise<string | undefined> =
-      !draft && scope.type === "chat" && t.wake !== "random" && this.canEdit(scope.key)
-        ? port
-            .sendHtml(scope.key, THINKING_HTML, { ...replyOpts, record: false })
-            .then((ids) => ids[0])
-            .catch(() => undefined)
-        : Promise.resolve(undefined);
-    const turnSignal = draft ? AbortSignal.any([deps.shutdown, draft.signal]) : deps.shutdown;
+    // The reply as the reader sees it arrive (CV-1): a draft in a direct chat (a port that cannot show one
+    // falls back to "typing…"), a placeholder that is edited into the reply in a group, nothing elsewhere.
+    const mode: ReplyStreamMode =
+      scope.type === "dm" ? "draft" : scope.type === "chat" && t.wake !== "random" && this.canEdit(scope.key) ? "edit" : "none";
+    const stream = new ReplyStream({
+      port,
+      scopeKey: scope.key,
+      mode,
+      streaming: cfg.streaming !== "off",
+      // A follow-up may well end without a reply: no "thinking" message before there is something to show.
+      lazy: t.wake === "followup",
+      locale: chatLocale(this.deps.repos.settings, scope.key),
+      reply: replyOpts,
+      activityOf: (name) => deps.executor.activityOf(name),
+      maxPreviewChars: this.previewChars(scope.key),
+      settle: (text) => port.settle?.(text) ?? text,
+      log: turnLog,
+      ...deps.streamTiming,
+    });
+    stream.start();
+    const turnSignal = AbortSignal.any([deps.shutdown, stream.signal]);
     let toolsRan = 0;
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
     const toolNotes: string[] = [];
@@ -928,8 +972,10 @@ export class InboundPipeline {
         {
           sessionKey: turnSessionKey(cfg.sessionUuid, scope, t.caller.id, msg.threadId),
           scopeKey: scope.key,
+          locale: chatLocale(this.deps.repos.settings, scope.key),
           messages: promptFor(c),
-          tools: deps.executor.runner(toolCtx),
+          tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx),
+          stream: stream.sink,
           signal: turnSignal,
           timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
@@ -959,6 +1005,8 @@ export class InboundPipeline {
         context = await this.assembleContext({
           scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
         });
+        // Whatever the refused attempt wrote is not part of the answer.
+        stream.sink?.reset();
         // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
         outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (this.now() - turnStartedAt)));
       }
@@ -968,15 +1016,12 @@ export class InboundPipeline {
       const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
       if (images.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
-      const placeholderId = await placeholderPromise;
       let replyMessageIds: string[] = [];
       if (reply) {
-        if (draft) replyMessageIds = await draft.finish(reply);
-        else if (placeholderId !== undefined) replyMessageIds = await port.replaceHtml(scope.key, placeholderId, reply, replyOpts);
-        else replyMessageIds = await port.sendHtml(scope.key, reply, replyOpts);
+        replyMessageIds = await stream.finish(reply);
+        this.openFollowup(t, cfg);
       } else {
-        draft?.abort();
-        if (placeholderId !== undefined) void port.deleteMessage(scope.key, placeholderId).catch(() => false);
+        await stream.discard();
       }
       this.compactor?.schedule(scope.key, msg.threadId, budget);
       finished("ok", { reply, replyMessageIds, hitLimit: result.hitIterationLimit, guardFired: result.guardFired });
@@ -991,25 +1036,28 @@ export class InboundPipeline {
       return { ...ended, ok: true, guardFired: result.guardFired };
     } catch (err) {
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
-      const cancelled = draft?.signal.aborted ?? false;
-      draft?.abort();
-      const placeholderId = await placeholderPromise;
+      const cancelled = stream.signal.aborted;
+      // The reader stopped the draft: what was written so far is the reply (CV-1).
+      const written = stream.stopped ? stream.partial() : "";
+      // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
+      const partial = written && toolsRan === 0 && looksLikeUnperformedActionClaim(written) ? "" : written;
+      if (partial) {
+        transcript.assistant(partial);
+        const replyMessageIds = await stream.finish(partial).catch(() => [] as string[]);
+        this.openFollowup(t, cfg);
+        finished("stopped", { reply: partial, replyMessageIds });
+        turnLog.info("chat turn stopped by the reader; the partial reply is kept", { wake: t.wake, chars: partial.length });
+        return { ...ended, ok: true, guardFired: false };
+      }
+      stream.abort();
       turnLog.error("chat turn failed", { wake: t.wake, err });
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
-      if (t.wake !== "random" && !deps.shutdown.aborted && !cancelled) {
+      if (t.wake !== "random" && t.wake !== "followup" && !deps.shutdown.aborted && !cancelled) {
         // "Model unavailable" is for provider failures only; running out of time says so.
-        const notice = err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML;
-        try {
-          if (placeholderId !== undefined) {
-            await port.replaceHtml(scope.key, placeholderId, notice, { ...replyOpts, record: false });
-          } else {
-            await port.sendHtml(scope.key, notice, { ...replyOpts, record: false });
-          }
-        } catch {
-          // nothing more to do
-        }
-      } else if (placeholderId !== undefined) {
-        void port.deleteMessage(scope.key, placeholderId).catch(() => false);
+        const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
+        await stream.notice(notice).catch(() => undefined);
+      } else {
+        await stream.discard();
       }
       return { ...ended, ok: false, guardFired: false, error: err };
     }
@@ -1076,7 +1124,7 @@ export class InboundPipeline {
       try {
         await port.react(scopeKey, messageId, RATE_LIMITED_REACTION);
       } catch {
-        await port.sendHtml(scopeKey, `⏳ 消息太频繁了，请约 ${seconds} 秒后再试。`, { replyTo: messageId, threadId, record: false });
+        await port.sendHtml(scopeKey, this.text(scopeKey, "chat.rateLimited", { n: seconds }), { replyTo: messageId, threadId, record: false });
       }
     }, "rate-limit notice");
   }
@@ -1282,6 +1330,27 @@ export class InboundPipeline {
     });
   }
 
+  /** Whether a rule already lets the members of a group, or its admins, talk to the bot (there or everywhere). */
+  private openToMembers(scopeKey: string): boolean {
+    return chatAccess(this.deps.repos.acl, scopeKey) !== "owner";
+  }
+
+  /** The bot answered a member in a group: their next messages there may wake it without a mention. */
+  private openFollowup(t: TurnInput, cfg: ChatConfig): void {
+    if (t.scope.type !== "chat" || t.wake === "random" || t.caller.id === null || cfg.engagement === "strict") return;
+    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, t.followups ?? 0);
+  }
+
+  /** How much of an answer a preview may show: one message of the platform, with room for the status line. */
+  private previewChars(scopeKey: string): number | undefined {
+    try {
+      const max = this.deps.port.capabilities(scopeKey).maxMessageLength;
+      return Number.isFinite(max) ? Math.max(200, max - 300) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private canEdit(scopeKey: string): boolean {
     try {
       return this.deps.port.capabilities(scopeKey).supportsEdit;
@@ -1314,12 +1383,24 @@ export class InboundPipeline {
       else repos.settings.rememberChat({ ...identity, isMember: false });
       log.info("bot membership changed", { instanceId: ev.instanceId, chatId: ev.chatId, title: ev.chatTitle, kind: ev.kind, by: ev.actor?.id });
       const actor = ev.actor;
-      if (actor && auth.isOwner(ev.instanceId, actor.id)) return;
-      const kind = ev.chatType === "channel" ? "频道" : "群组";
-      const who = actor ? mention(actor.id, actor.name) : "某人";
-      const html = `🤖 我被 ${who} ${added ? "加入了" : "移出了"}${kind}「<b>${escapeHtml(ev.chatTitle)}</b>」（chat_id: <code>${escapeHtml(ev.chatId)}</code>）。`;
+      // A group that is not open to its members yet: the notice asks the owners who may talk there (OB-3).
+      const chatScope = scopeForChat(ev.instanceId, ev.chatId, ev.chatType);
+      const guide = added && chatScope.type === "chat" && !this.openToMembers(chatScope.key) ? this.deps.accessGuide : null;
+      // An owner's own doing needs no notice, unless there is that question to ask.
+      if (actor && auth.isOwner(ev.instanceId, actor.id) && !guide) return;
+      const params = {
+        who: actor ? mention(actor.id, actor.name) : message("chat.membership.someone"),
+        kind: message(ev.chatType === "channel" ? "chat.membership.channel" : "chat.membership.group"),
+        title: escapeHtml(ev.chatTitle),
+        chatId: escapeHtml(ev.chatId),
+      };
       for (const owner of auth.owners.dmScopes(ev.instanceId)) {
-        this.background(() => port.sendHtml(owner.key, html, { record: false }).catch(() => undefined), "owner notice");
+        const locale = chatLocale(repos.settings, owner.key);
+        const buttons = guide?.buttons(owner, chatScope.key, locale);
+        const notice = t(locale, added ? "chat.membership.added" : "chat.membership.removed", params);
+        const html = buttons ? `${notice}\n\n${t(locale, "access.owner.addedPrompt")}` : notice;
+        // The title is the group's own choice: it is shown as text, never read as Markdown.
+        this.background(() => port.sendHtml(owner.key, html, { record: false, markdown: false, ...(buttons ? { buttons } : {}) }).catch(() => undefined), "owner notice");
       }
       return;
     }
@@ -1370,14 +1451,15 @@ export class InboundPipeline {
 
   private async onAction(action: InboundAction): Promise<void> {
     const { port, verification, auth, actions, log } = this.deps;
-    const answer = (text?: string, alert = false) => port.answerAction(action.instanceId, action.actionId, text, alert).catch(() => undefined);
+    const answer = (key?: Key, alert = false) =>
+      port.answerAction(action.instanceId, action.actionId, key && t(this.actionLocale(action), key), alert).catch(() => undefined);
     const fromId = action.user.id;
     if (action.data.startsWith("vf:")) {
       try {
         await verification.handleAnswer({ instanceId: action.instanceId, actionId: action.actionId, fromId, data: action.data });
       } catch (err) {
         log.error("verification action failed", { err });
-        await answer("处理失败，请稍后再试");
+        await answer("chat.action.failed");
       }
       return;
     }
@@ -1387,11 +1469,11 @@ export class InboundPipeline {
     }
     const token = actions?.get(action.data);
     if (!token) {
-      await answer("操作已失效", true);
+      await answer("chat.action.expired", true);
       return;
     }
     const scope = scopeForChat(action.instanceId, action.chatId, action.chatType);
-    const deny = () => answer("你没有权限执行此操作", true);
+    const deny = () => answer("chat.action.denied", true);
     if (
       token.scopeKey !== scope.key ||
       (action.chatType === "private" && action.chatId !== fromId) ||
@@ -1412,14 +1494,28 @@ export class InboundPipeline {
       }
       // The token may have been used or revoked while capabilities were looked up.
       if (actions?.get(action.data) !== token) {
-        await answer("操作已失效", true);
+        await answer("chat.action.expired", true);
         return;
       }
       await token.run(scope, fromId);
       await answer();
     } catch (err) {
       log.error("action failed", { kind: token.kind, err });
-      await answer("处理失败，请稍后再试", true);
+      await answer("chat.action.failed", true);
+    }
+  }
+
+  /** A notice in the language of the conversation that receives it. */
+  private text(scopeKey: string, key: Key, params?: Params): string {
+    return t(chatLocale(this.deps.repos.settings, scopeKey), key, params);
+  }
+
+  /** The language of the conversation a button was pressed in. */
+  private actionLocale(action: InboundAction): Locale {
+    try {
+      return chatLocale(this.deps.repos.settings, scopeForChat(action.instanceId, action.chatId, action.chatType).key);
+    } catch {
+      return defaultLocale();
     }
   }
 }

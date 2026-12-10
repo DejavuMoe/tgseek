@@ -137,8 +137,9 @@ export function ftsPhrase(term: string): string {
 /**
  * Terms of a free-text query: substrings of 3+ characters for the trigram
  * index, and shorter words plus CJK 2-character words (which the trigram
- * index cannot see) for a LIKE pass. A word mixing scripts ("用Docker部署")
- * also contributes its parts.
+ * index cannot see) for a LIKE pass. A word mixing scripts also contributes
+ * its parts, for example (i18n-exempt: a Chinese example follows)
+ * "用Docker部署".
  */
 export function searchTermsOf(text: string): { phrases: string[]; likes: string[] } {
   const phrases = new Set<string>();
