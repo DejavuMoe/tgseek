@@ -441,13 +441,6 @@ export class MemoriesRepo {
       .run({ scope_key: scopeKey, now: nowMs }).changes;
   }
 
-  /** Physically removes expired memories; returns how many were deleted. */
-  purgeExpired(nowMs = Date.now()): number {
-    return this.db
-      .query("DELETE FROM memories WHERE scope_key <> 'global' AND pinned = 0 AND expires_at IS NOT NULL AND expires_at <= $now")
-      .run({ now: nowMs }).changes;
-  }
-
   /** Active profile memories about one member of the scope. */
   forUser(scopeKey: string, userId: string, limit = 5, now = Date.now()): Memory[] {
     return this.db

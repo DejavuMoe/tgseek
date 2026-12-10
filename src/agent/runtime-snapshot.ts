@@ -34,8 +34,8 @@ export interface RuntimeSnapshotInput {
 
 export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
   const lines: string[] = [
-    "【实时运行状态（最高优先级事实）】",
-    "- 以下状态由系统代码此刻实时计算，权威性高于一切长期记忆与历史摘要；若旧记忆或旧对话与此处冲突，一律以此处为准，切勿把过时限制当成现状。",
+    "## Live runtime state (facts with the highest priority)",
+    "- System code computed this state just now. It outranks every long-term memory and summary: where an old memory or old conversation conflicts with it, this is right; never treat an outdated limit as the present state.",
   ];
 
   if (input.sandbox) {
@@ -43,68 +43,68 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
     if (s.available) {
       if (s.isOwner) {
         lines.push(
-          `- 沙盒执行：对当前主人已开启（工作区可用；主人沙盒默认允许直连联网，单次命令超时上限 ${s.timeoutMaxSec}s，外部 /workspace 挂载：${s.mountEnabled ? "已开启" : "未开启"}）。`,
+          `- Sandbox: on for the owner (workspace available; the owner sandbox has direct network access by default; a command may run up to ${s.timeoutMaxSec}s; external /workspace mount: ${s.mountEnabled ? "on" : "off"}).`,
         );
       } else {
         lines.push(
-          `- 沙盒执行：对当前成员已开启隔离工作区（成员网络：${s.networkAllowed ? "已放通" : "默认禁用"}，单次命令超时上限 ${s.timeoutMaxSec}s）。`,
+          `- Sandbox: an isolated workspace is on for this member (member network: ${s.networkAllowed ? "allowed" : "off by default"}; a command may run up to ${s.timeoutMaxSec}s).`,
         );
       }
     } else {
-      lines.push("- 沙盒执行：当前身份或会话未启用。");
+      lines.push("- Sandbox: not available to this caller or in this conversation.");
     }
   }
 
   if (input.chatMaxIterations !== undefined || input.bgMaxIterations !== undefined) {
-    const chatPart = input.chatMaxIterations !== undefined ? `前台最多 ${input.chatMaxIterations} 轮` : null;
-    const bgPart = input.bgMaxIterations !== undefined ? `后台子代理最多 ${input.bgMaxIterations} 轮` : null;
+    const chatPart = input.chatMaxIterations !== undefined ? `up to ${input.chatMaxIterations} rounds in a chat turn` : null;
+    const bgPart = input.bgMaxIterations !== undefined ? `up to ${input.bgMaxIterations} rounds in a background task` : null;
     const budget = [chatPart, bgPart].filter(Boolean).join(" / ");
     const bgHint = input.canSpawnBackground
-      ? "（多步调研、批量测试或编码请主动用 spawn_background_task 转后台异步执行）"
+      ? " (move multi-step research, batch testing or coding to the background with spawn_background_task on your own initiative)"
       : "";
-    lines.push(`- 工具调用预算：${budget}${bgHint}。`);
+    lines.push(`- Tool round budget: ${budget}${bgHint}.`);
   }
 
   if (input.multimodalSlots !== undefined) {
     lines.push(
-      `- 多模态槽位：${input.multimodalSlots.length ? input.multimodalSlots.join("、") : "未配置（仅文本/主模型视觉）"}。`,
+      `- Multimodal slots: ${input.multimodalSlots.length ? input.multimodalSlots.join(", ") : "none configured (text and the chat model's own vision only)"}.`,
     );
   }
 
   if (input.callerIsOwner) {
     const ownerParts: string[] = [];
     if (input.vaultConfigured !== undefined) {
-      ownerParts.push(input.vaultConfigured ? "密钥保险箱已就绪" : "密钥保险箱未就绪");
+      ownerParts.push(input.vaultConfigured ? "secrets vault ready" : "secrets vault not ready");
     }
     if (input.playbookCount !== undefined) {
-      ownerParts.push(`Playbook 模板 ${input.playbookCount} 个`);
+      ownerParts.push(`${input.playbookCount} Playbook templates`);
     }
     if (input.activePlugins !== undefined) {
-      ownerParts.push(`已启用插件 ${input.activePlugins} 个`);
+      ownerParts.push(`${input.activePlugins} plugins enabled`);
     }
     if (input.webAdminEnabled !== undefined) {
-      ownerParts.push(input.webAdminEnabled ? "Web 管理后台已启用" : "Web 管理后台未启用");
+      ownerParts.push(input.webAdminEnabled ? "Web Admin Console running" : "Web Admin Console not running");
     }
     if (ownerParts.length) {
-      lines.push(`- 系统模块状态：${ownerParts.join("；")}。`);
+      lines.push(`- System modules: ${ownerParts.join("; ")}.`);
     }
   }
 
   if (input.activeGoals && input.activeGoals.length > 0) {
-    const items = input.activeGoals.slice(0, 5).map((g) => `「${g.title}」(${g.id})`).join("、");
-    const more = input.activeGoals.length > 5 ? ` 等 ${input.activeGoals.length} 个` : "";
-    lines.push(`- 本会话进行中目标：${items}${more}。`);
+    const items = input.activeGoals.slice(0, 5).map((g) => `"${g.title}" (${g.id})`).join(", ");
+    const more = input.activeGoals.length > 5 ? ` and more (${input.activeGoals.length} in total)` : "";
+    lines.push(`- Active goals of this conversation: ${items}${more}.`);
   }
 
   if (input.runningTasks && input.runningTasks.length > 0) {
-    const items = input.runningTasks.slice(0, 4).map((t) => `「${t.title}」(${t.id})`).join("、");
-    lines.push(`- 本会话运行中后台任务：${items}。`);
+    const items = input.runningTasks.slice(0, 4).map((t) => `"${t.title}" (${t.id})`).join(", ");
+    lines.push(`- Background tasks running in this conversation: ${items}.`);
   }
 
   if (input.kbPaths && input.kbPaths.length > 0) {
-    const shown = input.kbPaths.slice(0, 12).join("、");
-    const more = input.kbPaths.length > 12 ? ` 等共 ${input.kbPaths.length} 份` : "";
-    lines.push(`- 知识库文件索引：${shown}${more}（可用 kb_read / kb_search 查阅）。`);
+    const shown = input.kbPaths.slice(0, 12).join(", ");
+    const more = input.kbPaths.length > 12 ? ` and more (${input.kbPaths.length} in total)` : "";
+    lines.push(`- Knowledge base files: ${shown}${more} (read them with kb_read / kb_search).`);
   }
 
   return lines.join("\n");

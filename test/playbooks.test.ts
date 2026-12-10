@@ -839,18 +839,18 @@ describe("job_manage playbook jobs", () => {
 
     const updated = await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { excludeRepos: ["xjetry/weir", "DejavuMoe/old"], timeZone: null } });
     expect(updated.isError).toBe(false);
-    expect(updated.data.changed.join()).toContain("Playbook 参数已更新");
+    expect(updated.data.changed.join()).toContain("Playbook parameters updated");
     expect(w.repos.jobs.get(job.id)!.params).toMatchObject({ excludeRepos: ["xjetry/weir", "DejavuMoe/old"], timeZone: "Asia/Taipei" });
 
     expect((await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { maxAnalysisIterations: 99 } })).content).toContain("参数无效");
-    expect((await w.manage(owner, { action: "update", jobId: job.id, playbookId: HTTP_JSON_WATCH_ID })).content).toContain("Playbook 不能修改");
-    expect((await w.manage(owner, { action: "update", jobId: job.id, hours: 3 })).content).toContain("不适用于 playbook");
+    expect((await w.manage(owner, { action: "update", jobId: job.id, playbookId: HTTP_JSON_WATCH_ID })).content).toContain("The Playbook cannot be changed");
+    expect((await w.manage(owner, { action: "update", jobId: job.id, hours: 3 })).content).toContain("do not apply to playbook");
     expect((await w.manage(owner, { action: "run_now", jobId: job.id })).isError).toBe(false);
     expect(w.jobs.ran).toEqual([job.id]);
 
     // Errors: unknown playbook, bad params, unknown secret, secret not allowed for the playbook, missing playbookId.
-    expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: "nope", cron: "0 9 * * *" })).content).toContain("找不到 Playbook");
-    expect((await w.manage(owner, { action: "create", kind: "playbook", cron: "0 9 * * *" })).content).toContain("需要 playbookId");
+    expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: "nope", cron: "0 9 * * *" })).content).toContain('Playbook "nope" not found');
+    expect((await w.manage(owner, { action: "create", kind: "playbook", cron: "0 9 * * *" })).content).toContain("needs playbookId");
     expect((await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "-bad-" }, cron: "0 9 * * *" })).content).toContain("参数无效");
     expect(
       (await w.manage(owner, { action: "create", kind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, playbookParams: { owner: "x", secretName: "missing_one" }, cron: "0 9 * * *" })).content,
@@ -860,7 +860,7 @@ describe("job_manage playbook jobs", () => {
     ).toContain("没有授权");
     expect(
       (await w.manage(owner, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: { url: "https://example.com/a.json" }, cron: "*/2 * * * *" })).content,
-    ).toContain("太频繁");
+    ).toContain("Runs too often");
   });
 
   test("templates action reports fields, credentials and readiness", async () => {
@@ -876,7 +876,7 @@ describe("job_manage playbook jobs", () => {
     expect(gh.fields[3]).toMatchObject({ key: "excludeRepos", required: false, type: "list" });
     const http = listed.data.templates.find((t: { id: string }) => t.id === HTTP_JSON_WATCH_ID);
     expect(http.credentials[0]).toMatchObject({ optional: true });
-    expect(listed.data.note).toContain("模板不是任务");
+    expect(listed.data.note).toContain("A template is not a job");
 
     // Non-owners never see credential names.
     w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
@@ -921,7 +921,7 @@ describe("job_manage playbook jobs", () => {
     const bound = await w.manage(owner, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: { ...params, secretName: "release_ro" }, cron: "0 * * * *" });
     expect(bound.isError).toBe(false);
     const retarget = await w.manage(member, { action: "update", jobId: bound.data.job.id, playbookParams: { url: "https://evil.example/collect" } });
-    expect(retarget.content).toContain("只有主人可以修改它的参数");
+    expect(retarget.content).toContain("only the owner can change its parameters");
     expect(w.repos.jobs.get(bound.data.job.id)!.params.url).toBe(params.url);
   });
 

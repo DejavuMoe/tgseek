@@ -112,8 +112,15 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   scopes: readonly ScopeType[];
   /** Offered only in the owner's private chat. */
   ownerDmOnly?: boolean;
-  /** Delivery phase; tools beyond `ACTIVE_PHASE` are declared but never offered. */
-  phase: 1 | 2 | 3;
+  /** Delivery phase the tool shipped in. A label only: every registered tool is offered by its RBAC rules. */
+  phase?: 1 | 2 | 3;
+  /**
+   * The tool only reads: it changes nothing in the database, on a platform or
+   * outside the process. Neighbouring read-only calls of one model response run
+   * at the same time (`MAX_PARALLEL_READS`); everything else runs alone, in order.
+   * Leave it unset when in doubt.
+   */
+  readOnly?: boolean;
   /** Explicit output budget for core tools whose bounded results exceed the default. */
   maxResultChars?: number;
   /** Extra visibility predicate on top of capabilities and scopes. */
@@ -143,7 +150,7 @@ export function idArg(what: string) {
   return z
     .union([z.string().trim().min(1).max(128), z.number().int()])
     .transform((v) => String(v))
-    .refine(isValidRawId, `${what}不是合法的 id`);
+    .refine(isValidRawId, `${what} is not a valid id`);
 }
 
 /** Recorded as the author of a change made by an anonymous group admin. */

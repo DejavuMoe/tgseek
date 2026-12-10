@@ -136,7 +136,7 @@ describe("extension plugins", () => {
     expect(JSON.parse((await h.call("notes_list", {}, h.context(OTHER_GROUP, ["chat"]))).content).total).toBe(0);
 
     // RBAC: no capability, no tool; `notes_clear` needs `mod`.
-    expect((await h.call("notes_list", {}, h.context(GROUP_ID, []))).content).toContain("不存在或当前用户无权使用");
+    expect((await h.call("notes_list", {}, h.context(GROUP_ID, []))).content).toContain("does not exist or the current user may not use it");
     expect((await h.call("notes_clear", { confirm: true }, group)).isError).toBe(true);
     const cleared = await h.call("notes_clear", { confirm: true }, h.context(GROUP_ID, ["mod"]));
     expect(cleared).toMatchObject({ isError: false });
@@ -414,7 +414,7 @@ describe("extension plugins", () => {
     await h.manager.enable("slow");
     const result = await h.call("slow_tool", {}, h.context(GROUP_ID, ["chat"]));
     expect(result).toMatchObject({ isError: true });
-    expect(result.content).toContain("超过 1 秒");
+    expect(result.content).toContain("did not finish within 1 seconds");
     expect(signal?.aborted).toBe(true);
   });
 

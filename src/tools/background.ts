@@ -5,24 +5,26 @@ const ACCESS = { anyOf: ["chat", "task", "system"], scopes: ["dm", "chat"], phas
 
 const spawnBackgroundTask = defineTool({
   name: "spawn_background_task",
-  description: "把耗时的多步工作交给独立后台任务。指令需包含必要背景；任务受当前发言者的权限约束，完成后会回复原会话。立即回报任务 ID。",
+  description: "Hand slow multi-step work to a separate background task. The instruction must carry the context it needs; the task is bound by the current speaker's permissions and replies in this conversation when done. Returns the task ID at once.",
   schema: z.object({
     title: z.string().trim().min(1).max(120),
     instruction: z.string().trim().min(1).max(8_000),
-    timeoutSec: z.number().int().optional().describe("默认 600 秒，可在 30 至 1800 秒之间调整"),
+    timeoutSec: z.number().int().optional().describe("Default 600 seconds; adjustable between 30 and 1800 seconds"),
   }),
   ...ACCESS,
+  // Starting one needs `task`, `code` or ownership (`system`): the same rule the runtime snapshot tells the model.
+  anyOf: ["task", "code", "system"],
   // A scheduled job has its own frozen tool allowlist. It cannot delegate around that boundary.
   visible: (ctx) => !!ctx.services.background && !ctx.job && !ctx.backgroundTaskId,
   async execute(args, ctx) {
     const taskId = ctx.services.background!.spawn(args, ctx);
-    return { taskId, status: "running", message: `后台任务 ${taskId} 已启动，完成后会在这里回复。` };
+    return { taskId, status: "running", message: `Background task ${taskId} started; it will reply here when done.` };
   },
 });
 
 const manageBackgroundTask = defineTool({
   name: "manage_background_task",
-  description: "列出或查看后台任务的状态和进度，或取消未完成的任务。普通成员只能管理当前会话的任务；主人可以跨会话管理。",
+  description: "List background tasks, view their status and progress, or cancel an unfinished one. Regular members can manage only this conversation's tasks; the owner can manage them across conversations.",
   schema: z.object({
     action: z.enum(["list", "status", "cancel"]),
     task_id: z.string().regex(/^bg_[0-9a-f]{8}$/).optional(),
@@ -36,11 +38,17 @@ const manageBackgroundTask = defineTool({
     if (action === "list") {
       return { tasks: manager.list(scopeKey).map(({ id, status, title }) => ({ id, status, title })) };
     }
-    if (!id) throw new ToolError("请提供后台任务 ID（task_id）。");
+    if (!id) throw new ToolError("Provide the background task ID (task_id).");
     const task = manager.get(id, scopeKey);
-    if (!task) throw new ToolError("未找到此后台任务。");
-    if (action === "status") return task;
-    if (!manager.cancel(id, scopeKey)) throw new ToolError("此后台任务已经结束。");
+    if (!task) throw new ToolError("Background task not found.");
+    if (action === "status") {
+      // The instruction and the step log can carry what the starter's own tools returned (a turn handed
+      // over at its soft deadline passes its tool work on): only the starter and an owner read them.
+      if (ctx.caller.isOwner || (task.caller.id !== null && task.caller.id === ctx.caller.id)) return task;
+      const { prompt: _prompt, steps: _steps, ...shared } = task;
+      return shared;
+    }
+    if (!manager.cancel(id, scopeKey)) throw new ToolError("This background task has already finished.");
     return { taskId: id, status: "cancelled" };
   },
 });

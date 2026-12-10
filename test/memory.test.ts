@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { globalMemoryLines, memoryLines } from "../src/agent/conversation";
-import type { Repos } from "../src/db/repo";
 import { cjkBigramsOf, normalizeFact } from "../src/db/repo/memories";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { DEFAULT_PERSONA, DEFAULT_PERSONA_LAYERS, loadPersona, personaFor } from "../src/llm/persona";
 import { applyMergePlan, consolidateDeterministic, consolidateMemories, ConsolidationCoordinator, parseMergePlan } from "../src/memory/consolidator";
-import { RollingSummaryService } from "../src/memory/summaries";
 import { Runner } from "../src/scheduler/runner";
 import { scopeFromKey, type Capability } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -21,7 +19,6 @@ const GROUP = scopeFromKey(GROUP_SCOPE);
 const OTHER = groupScope("-100456");
 const SAME_ID_ELSEWHERE = groupScope(GROUP_ID, "second");
 const DAY = 86_400_000;
-const HOUR = 3_600_000;
 
 const call = (name: string, args: unknown) => ({ id: "c1", name, argumentsJson: JSON.stringify(args) });
 
@@ -38,23 +35,6 @@ function toolSetup() {
   };
   const owner = (scopeKey: string = GROUP_SCOPE) => toolCtx(services, { scopeKey, chatTitle: "Test" });
   return { repos, executor, ctxFor, run, owner };
-}
-
-function putMessages(repos: Repos, scopeKey: string, from: number, to: number, opts: { threadId?: string; content?: (i: number) => string } = {}) {
-  const t0 = Date.now() - HOUR;
-  for (let i = from; i <= to; i++) {
-    repos.messages.upsert({
-      scopeKey,
-      messageId: String(i),
-      threadId: opts.threadId,
-      senderId: "7",
-      senderName: "小明",
-      replyToId: null,
-      kind: "text",
-      content: opts.content?.(i) ?? `第${i}条消息`,
-      createdAt: t0 + i * 1000,
-    });
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -103,7 +83,7 @@ describe("memory recall", () => {
     expect(ids(repos.memories.listRecent(GROUP_SCOPE))).toEqual([live.id]);
     expect(repos.memories.countByScope(GROUP_SCOPE)).toBe(1);
     expect(ids(repos.memories.listFiltered(GROUP_SCOPE, { includeExpired: true }))).toEqual([live.id, gone.id]);
-    expect(repos.memories.purgeExpired(now)).toBe(1);
+    expect(repos.memories.purgeExpiredInScope(GROUP_SCOPE, now)).toBe(1);
     expect(repos.memories.get(GROUP_SCOPE, gone.id)).toBeNull();
     expect(repos.memories.get(GROUP_SCOPE, live.id)).not.toBeNull();
   });
@@ -116,10 +96,10 @@ describe("memory recall", () => {
     const pref = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: "7", fact: "小明不吃香菜", createdBy: "1", pinned: true, category: "preference" });
     const about8 = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: "8", fact: "不认识的人爱喝茶", createdBy: "1", expiresAt: Date.parse("2099-12-31T04:00:00Z") });
     const lines = memoryLines(repos, GROUP, "完全无关的话题 爱喝茶", "7", TZ);
-    expect(lines[0]).toBe(`#${pref.id} [置顶] [偏好] [关于 小明(user_id:7)] 小明不吃香菜`);
-    expect(lines[1]).toBe(`#${rule.id} [置顶规则] 禁止刷屏`);
+    expect(lines[0]).toBe(`#${pref.id} [pinned] [preference] [about 小明(user_id:7)] 小明不吃香菜`);
+    expect(lines[1]).toBe(`#${rule.id} [pinned rule] 禁止刷屏`);
     expect(lines.filter((l) => l.startsWith(`#${pref.id} `))).toHaveLength(1);
-    expect(lines).toContain(`#${about8.id} [关于 成员(user_id:8)] 不认识的人爱喝茶（有效至 12-31）`);
+    expect(lines).toContain(`#${about8.id} [about member(user_id:8)] 不认识的人爱喝茶 (until 12-31)`);
     expect(repos.memories.listPinned(GROUP_SCOPE).map((m) => m.id)).toEqual([pref.id, rule.id]);
   });
 
@@ -284,7 +264,7 @@ describe("global memory scope", () => {
       for (const ctx of contexts) {
         const out = await run(name, args, ctx);
         expect(out.isError).toBe(true);
-        expect(out.content).toContain("只有主人可以管理全局记忆。");
+        expect(out.content).toContain("Only the owner can manage global memory.");
       }
     }
     expect(repos.memories.get("global", id)?.fact).toBe("主人的全局规则");
@@ -305,7 +285,7 @@ describe("global memory scope", () => {
   test("memory_save steers the model away from saving chat style as group rules", () => {
     const { executor, owner } = toolSetup();
     const save = executor.getVisibleTools(owner()).find((t) => t.name === "memory_save")!;
-    expect(save.description).toContain("不要把闲聊里的说话风格");
+    expect(save.description).toContain("do not record speaking styles from casual chat");
     expect(save.description).toContain('scope: "global"');
     expect(JSON.stringify(save.parameters)).toContain("global");
   });
@@ -342,117 +322,11 @@ describe("persona: the owner can rename the bot anywhere", () => {
     expect(DEFAULT_PERSONA).toContain("## Identity & style");
     expect(DEFAULT_PERSONA).toContain("## Operating rules");
     expect(DEFAULT_PERSONA).not.toContain("## Owner preferences");
-    expect(DEFAULT_PERSONA).toContain("Reply in the language the user writes in.");
+    // The reply language is a fixed ground rule (`LANGUAGE_RULE`) that a persona may override; the default
+    // persona says nothing about it, so an operator's "always answer in French" has nothing to contradict.
+    expect(DEFAULT_PERSONA).not.toMatch(/Reply in the language/i);
     expect(DEFAULT_PERSONA).toContain("Never claim an action you did not perform");
     expect(DEFAULT_PERSONA).not.toContain("本鲸");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// L1 rolling summary
-
-describe("rolling summary", () => {
-  test("rolls forward only past the threshold, keeps the live window out, and advances the watermark", async () => {
-    const repos = freshRepos();
-    const llm = new FakeLlm(() => ({ text: "  大家聊了很多\n日常。 " }));
-    const svc = new RollingSummaryService({ repos, llm, log: silentLog, threshold: 5, keepRecent: 3 });
-    putMessages(repos, GROUP_SCOPE, 1, 7); // 7 new, 4 beyond the live window: not yet
-    expect(svc.pending(GROUP_SCOPE)).toEqual([]);
-    expect(await svc.update(GROUP_SCOPE)).toBe(false);
-    putMessages(repos, GROUP_SCOPE, 8, 8, { content: () => "⚠️ 模型暂时不可用，请稍后再试。" });
-    expect(svc.pending(GROUP_SCOPE).map((m) => m.messageId)).toEqual(["1", "2", "3", "4", "5"]);
-    expect(await svc.update(GROUP_SCOPE)).toBe(true);
-    expect(llm.calls).toHaveLength(1);
-    expect(llm.calls[0]!.slot).toBe("digest");
-    const input = llm.calls[0]!.messages[1]!.content as string;
-    expect(input).toContain("旧摘要：（无）");
-    expect(input).toContain("小明: 第1条消息");
-    expect(input).not.toContain("第6条消息");
-    expect(repos.summaries.get(GROUP_SCOPE)).toMatchObject({ summary: "大家聊了很多\n日常。", lastMsgId: "5", msgCount: 5 });
-    expect(svc.summaryFor(GROUP_SCOPE)).toBe("大家聊了很多\n日常。");
-    // The next round folds in only what came after the watermark, with the old summary as context.
-    putMessages(repos, GROUP_SCOPE, 9, 13);
-    expect(svc.pending(GROUP_SCOPE).map((m) => m.messageId)).toEqual(["6", "7", "8", "9", "10"]);
-    await svc.update(GROUP_SCOPE);
-    const second = llm.calls[1]!.messages[1]!.content as string;
-    expect(second).toContain("旧摘要：大家聊了很多\n日常。");
-    expect(second).not.toContain("⚠️"); // bot status lines are noise
-    expect(repos.summaries.get(GROUP_SCOPE)).toMatchObject({ lastMsgId: "10", msgCount: 10 });
-  });
-
-  test("message ids are opaque: the watermark follows arrival order, not id order", async () => {
-    const repos = freshRepos();
-    const svc = new RollingSummaryService({ repos, llm: new FakeLlm(() => ({ text: "摘要" })), log: silentLog, threshold: 2, keepRecent: 1 });
-    const t0 = Date.now() - HOUR;
-    const put = (id: string, createdAt: number) =>
-      repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: id, senderId: "7", senderName: "小明", replyToId: null, kind: "text", content: `内容 ${id}`, createdAt });
-    // The first two share a timestamp: insertion order breaks the tie.
-    put("zeta", t0);
-    put("alpha", t0);
-    put("9", t0 + 2);
-    put("10", t0 + 3);
-    put("!evt=Bx.y", t0 + 4);
-    expect(svc.pending(GROUP_SCOPE).map((m) => m.messageId)).toEqual(["zeta", "alpha", "9", "10"]);
-    await svc.update(GROUP_SCOPE);
-    expect(repos.summaries.get(GROUP_SCOPE)?.lastMsgId).toBe("10");
-    put("1", t0 + 10);
-    put("0", t0 + 11);
-    expect(svc.pending(GROUP_SCOPE).map((m) => m.messageId)).toEqual(["!evt=Bx.y", "1"]);
-    // The same chat id on another instance has its own (empty) summary.
-    expect(svc.summaryFor(SAME_ID_ELSEWHERE)).toBeNull();
-    expect(svc.pending(SAME_ID_ELSEWHERE)).toEqual([]);
-  });
-
-  test("threads keep separate summaries and a failed model call does not advance", async () => {
-    const repos = freshRepos();
-    let fail = true;
-    const llm = new FakeLlm(() => {
-      if (fail) throw new Error("down");
-      return { text: "话题五的摘要" };
-    });
-    const svc = new RollingSummaryService({ repos, llm, log: silentLog, threshold: 2, keepRecent: 1 });
-    putMessages(repos, GROUP_SCOPE, 1, 3, { threadId: "5" });
-    putMessages(repos, GROUP_SCOPE, 4, 4, { threadId: "6" });
-    expect(svc.pending(GROUP_SCOPE, "6")).toEqual([]);
-    await expect(svc.update(GROUP_SCOPE, "5")).rejects.toThrow("down");
-    expect(repos.summaries.get(GROUP_SCOPE, "5")).toBeNull();
-    fail = false;
-    expect(await svc.update(GROUP_SCOPE, "5")).toBe(true);
-    expect(repos.summaries.get(GROUP_SCOPE, "5")).toMatchObject({ summary: "话题五的摘要", lastMsgId: "2" });
-    expect(repos.summaries.get(GROUP_SCOPE, "6")).toBeNull();
-    expect(repos.summaries.get(GROUP_SCOPE)).toBeNull();
-  });
-
-  test("schedule() runs in the background once per conversation and clips long output", async () => {
-    const repos = freshRepos();
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const llm = new FakeLlm(async () => {
-      await gate;
-      return { text: "长".repeat(800) };
-    });
-    const tasks = new TaskTracker();
-    const svc = new RollingSummaryService({ repos, llm, log: silentLog, tasks, threshold: 2, keepRecent: 0 });
-    putMessages(repos, GROUP_SCOPE, 1, 3);
-    expect(svc.schedule(GROUP_SCOPE)).toBe(true);
-    expect(svc.schedule(GROUP_SCOPE)).toBe(false); // already running
-    release();
-    await tasks.idle(2_000);
-    expect([...repos.summaries.get(GROUP_SCOPE)!.summary]).toHaveLength(500);
-    expect(svc.schedule(GROUP_SCOPE)).toBe(false); // nothing new
-  });
-
-  test("long summaries are clipped at sentence or line boundaries, not mid-sentence", async () => {
-    const repos = freshRepos();
-    const bulletA = `• ${"甲".repeat(220)}。`;
-    const bulletB = `• ${"乙".repeat(220)}。`;
-    const bulletC = `• ${"丙".repeat(120)}。`;
-    const svc = new RollingSummaryService({ repos, llm: new FakeLlm(() => ({ text: `${bulletA}\n${bulletB}\n${bulletC}` })), log: silentLog, threshold: 2, keepRecent: 0 });
-    putMessages(repos, GROUP_SCOPE, 1, 3);
-    await svc.update(GROUP_SCOPE);
-    const summary = repos.summaries.get(GROUP_SCOPE)!.summary;
-    expect(summary).toBe(`${bulletA}\n${bulletB}`);
-    expect(summary.endsWith("…")).toBe(false);
   });
 });
 

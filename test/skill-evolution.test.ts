@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { openDatabase } from "../src/db/client";
-import { currentSchemaVersion, migrate, MIGRATIONS } from "../src/db/migrations";
+import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { scopeFromKey } from "../src/scope";
@@ -59,13 +59,13 @@ describe("schema v3", () => {
     db.run(MIGRATIONS[0]!.sql);
     db.run(MIGRATIONS[1]!.sql);
     db.run("PRAGMA user_version = 2");
-    expect(migrate(db)).toEqual({ from: 2, to: 5 });
+    expect(migrate(db)).toEqual({ from: 2, to: LATEST_SCHEMA_VERSION });
     const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'skill_*' ORDER BY name").all().map((r) => r.name);
     expect(tables).toEqual(["skill_drafts", "skill_revisions"]);
     // Re-running the migration body and the migrator changes nothing.
     db.run(MIGRATIONS[2]!.sql);
-    expect(migrate(db)).toEqual({ from: 5, to: 5 });
-    expect(currentSchemaVersion(db)).toBe(5);
+    expect(migrate(db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
+    expect(currentSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     const repos = createRepos(db);
     const rev = repos.skillRevisions.add({ skillId: "x", content: "c", scopes: ["global"], source: "agent" });
     expect(repos.skillRevisions.get(rev.id)).toMatchObject({ skillId: "x", source: "agent", scopes: ["global"], note: "" });
@@ -172,7 +172,7 @@ describe("skill_create / skill_update tools", () => {
     expect(executor.visibleNames(member)).toEqual([]);
     const refused = await executor.execute(call("skill_create", { content: NOTES() }), member);
     expect(refused.isError).toBe(true);
-    expect(refused.content).toContain("无权使用");
+    expect(refused.content).toContain("may not use it");
     // Even a forged `system` capability without ownership is refused.
     const forged = toolCtx(services, { callerId: "42", scopeKey: GROUP_SCOPE, caps: ["system"], isOwner: false });
     expect((await executor.execute(call("skill_update", { id: "release-notes", scopes: ["global"] }), forged)).isError).toBe(true);

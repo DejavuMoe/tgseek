@@ -50,6 +50,8 @@ export interface SandboxRunnerOptions {
   mountRoot?: string;
   /** Trusted launcher path. The hardened container installs it into /usr/local/bin. */
   launcher?: string;
+  /** Host platform for the launcher policy; defaults to `process.platform` (tests override it). */
+  platform?: NodeJS.Platform;
   /** Extra scrubbing after `redact()` (e.g. the privacy guard). */
   scrub?: (text: string) => string;
 }
@@ -300,8 +302,11 @@ export class SandboxRunner {
     const user = this.memberId(actor);
     const member = user !== null;
     const launcher = this.opts.launcher ?? "/usr/local/bin/tgseek-sandbox-exec";
-    const isolated = process.platform === "linux" && existsSync(launcher);
+    const linux = (this.opts.platform ?? process.platform) === "linux";
+    const isolated = linux && existsSync(launcher);
     if (member && !isolated) throw new SandboxError("Member sandbox execution requires the Linux Landlock launcher.");
+    // Only a non-Linux development host may fall back to the unconfined local shell.
+    if (linux && !isolated) throw new SandboxError("Sandbox execution on Linux requires the Landlock launcher, which is not installed.");
     const maxTime = member ? Math.min(settings.sandboxCodeTimeoutSec, SANDBOX_CODE_TIMEOUT_MAX_SEC) : SANDBOX_TIMEOUT_MAX_SEC;
     const outputLimit = member ? Math.min(settings.sandboxCodeMaxOutputBytes, SANDBOX_CODE_OUTPUT_MAX_BYTES) : SANDBOX_MAX_OUTPUT_LIMIT;
     const timeoutSec = clamp(opts.timeoutSec ?? (member ? maxTime : settings.sandboxTimeoutSec), SANDBOX_TIMEOUT_MIN_SEC, maxTime);
@@ -313,7 +318,7 @@ export class SandboxRunner {
       }
     }
     const network = !member || settings.sandboxCodeAllowNetwork;
-    // A missing launcher allows the legacy local owner shell. A failed launcher never retries unsandboxed.
+    // Off Linux a missing launcher allows the local owner shell. A failed launcher never retries unsandboxed.
     const shell = process.platform === "win32" ? ["cmd", "/d", "/s", "/c"] : ["/bin/sh", "-c"];
     const argv = isolated
       ? [launcher, realpathSync(root), mount ?? "", realpathSync(this.opts.dataDir),

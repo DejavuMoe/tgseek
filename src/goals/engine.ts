@@ -4,6 +4,7 @@
  * runs one agent loop with the live capabilities of the goal's creator.
  */
 import { globalMemoryLines, memoryLines } from "../agent/conversation";
+import { TurnTranscript } from "../agent/transcript";
 import type { AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import type { Repos } from "../db/repo";
@@ -21,7 +22,7 @@ import { runAgentLoop } from "../llm/agent-loop";
 import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
 import { ADMIN_ACTOR, parseScopeKey, type Capability } from "../scope";
@@ -361,6 +362,13 @@ export class GoalEngine {
     const messages = this.prompt(goal, trigger, target, eventContext, this.deps.snapshot?.(ctx));
 
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(RUN_TIMEOUT_MS)]);
+    // Session transcript: every run of a goal is one turn of the lane `goal:<id>`.
+    const transcript = new TurnTranscript(
+      { repo: repos.sessionEvents, scrub: (value) => this.scrub(redact(value)), log },
+      { scopeKey: goal.scopeKey, laneKey: `goal:${goal.id}`, callerId: goal.ownerId },
+    );
+    const last = messages[messages.length - 1];
+    transcript.user(`[${trigger}] ${last && typeof last.content === "string" ? last.content : goal.objective}`);
     let text: string;
     try {
       const result = await runAgentLoop(this.deps.llm, {
@@ -370,10 +378,12 @@ export class GoalEngine {
         messages,
         tools: this.deps.executor.runner(ctx),
         signal,
+        onToolRun: (call, outcome) => transcript.tool(call, outcome),
         log,
       });
       signal.throwIfAborted();
       text = this.scrub(result.text.trim());
+      transcript.assistant(text);
     } catch (err) {
       // A run cut short by shutdown leaves the goal as it was: it is due again after the restart.
       if (this.shutdown.signal.aborted) return null;

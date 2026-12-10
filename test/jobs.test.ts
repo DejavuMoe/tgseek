@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
 import type { LlmRegistry } from "../src/llm/registry";
-import { JobPermanentError, JobRunner, restrictLinks } from "../src/scheduler/job-runner";
+import { JobPermanentError, JobRunner, type JobRunnerDeps, restrictLinks } from "../src/scheduler/job-runner";
 import { JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
 import { dailyCron, inDailyWindow, inspectCron, parseLocalDateTime, ScheduleError } from "../src/scheduler/schedule";
 import { CAPABILITIES, type Capability, scopeKeyOf } from "../src/scope";
@@ -112,12 +112,12 @@ describe("job_manage", () => {
     const job = w.repos.jobs.get(ok.data.job.id)!;
     expect(job).toMatchObject({ jobKind: "digest", scopeKey: GROUP_SCOPE, channelInstanceId: INSTANCE, cronExpr: "0 22 * * *", params: { hours: 24 }, createdBy: "7" });
 
-    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "*/2 * * * *" })).content).toContain("太频繁");
-    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "0 22 * * *", target: CHANNEL_ID })).content).toContain("只有主人");
-    expect((await w.manage(ctx, { action: "create", kind: "digest", runAt: "2020-01-01 10:00" })).content).toContain("将来");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "*/2 * * * *" })).content).toContain("Runs too often");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "0 22 * * *", target: CHANNEL_ID })).content).toContain("Only the owner");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", runAt: "2020-01-01 10:00" })).content).toContain("in the future");
     expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "bad" })).content).toContain("cron 表达式无效");
     expect((await w.manage(ctx, { action: "create", kind: "agent", cron: "0 9 * * *" })).content).toContain("instruction");
-    expect((await w.manage(ctx, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).content).toContain("mod 权限");
+    expect((await w.manage(ctx, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).content).toContain("mod permission");
   });
 
   test("per-scope limit for non-owners", async () => {
@@ -125,7 +125,7 @@ describe("job_manage", () => {
     const ctx = w.ctxFor("7", ["chat", "task"]);
     w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
     for (let i = 0; i < 5; i++) expect((await w.manage(ctx, { action: "create", kind: "digest", cron: `${i} 22 * * *` })).isError).toBe(false);
-    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "30 22 * * *" })).content).toContain("最多 5 个");
+    expect((await w.manage(ctx, { action: "create", kind: "digest", cron: "30 22 * * *" })).content).toContain("at most 5");
   });
 
   test("the global cap applies to everyone, the owner included", async () => {
@@ -143,17 +143,17 @@ describe("job_manage", () => {
         createdBy: "7",
       });
     }
-    expect((await w.manage(w.ctxFor(OWNER_ID, CAPABILITIES), { action: "create", kind: "digest", cron: "0 22 * * *" })).content).toContain("全局上限 100");
+    expect((await w.manage(w.ctxFor(OWNER_ID, CAPABILITIES), { action: "create", kind: "digest", cron: "0 22 * * *" })).content).toContain("global limit of 100");
   });
 
   test("curfew and active chat: one per group, groups only", async () => {
     const w = world();
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
-    expect((await w.manage(owner, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).data.job.schedule).toBe("每天 23:00–07:00");
-    expect((await w.manage(owner, { action: "create", kind: "mod_curfew", start: "22:00", end: "06:00" })).content).toContain("已经有一个");
+    expect((await w.manage(owner, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).data.job.schedule).toBe("daily 23:00–07:00");
+    expect((await w.manage(owner, { action: "create", kind: "mod_curfew", start: "22:00", end: "06:00" })).content).toContain("already has an enabled");
     expect((await w.manage(owner, { action: "create", kind: "active_chat", idleMinutes: 120 })).data.job.params).toEqual({ idleMinutes: 120 });
     const dm = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
-    expect((await w.manage(dm, { action: "create", kind: "active_chat" })).content).toContain("只能用于群组");
+    expect((await w.manage(dm, { action: "create", kind: "active_chat" })).content).toContain("can only be used in a group");
   });
 
   test("web_push validates links before saving", async () => {
@@ -161,8 +161,8 @@ describe("job_manage", () => {
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
     w.pages.set("https://news.example/feed", feed("https://news.example/feed", ["a"]));
     const bad = await w.manage(owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: ["https://news.example/missing"], target: CHANNEL_ID });
-    expect(bad.content).toContain("任务未创建");
-    expect((await w.manage(owner, { action: "create", kind: "web_push", cron: "*/10 * * * *", urls: ["https://news.example/feed"] })).content).toContain("太频繁");
+    expect(bad.content).toContain("was not created");
+    expect((await w.manage(owner, { action: "create", kind: "web_push", cron: "*/10 * * * *", urls: ["https://news.example/feed"] })).content).toContain("Runs too often");
     const ok = await w.manage(owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: ["https://news.example/feed"], target: "测试频道", instruction: "简短" });
     expect(ok.data.job.target).toEqual({ scopeKey: CHANNEL_SCOPE, chatId: CHANNEL_ID, title: "测试频道" });
     expect(w.repos.jobs.get(ok.data.job.id)?.scopeKey).toBe(CHANNEL_SCOPE);
@@ -188,15 +188,15 @@ describe("job_manage", () => {
     const member = w.ctxFor("7", ["chat", "task"]);
     expect((await w.manage(member, { action: "list" })).data.count).toBe(1);
     const elsewhere = w.ctxFor("7", ["chat", "task"], ELSEWHERE);
-    expect((await w.manage(elsewhere, { action: "pause", jobId: id })).content).toContain("只能管理当前会话");
+    expect((await w.manage(elsewhere, { action: "pause", jobId: id })).content).toContain("only manage jobs in the current conversation");
     expect((await w.manage(member, { action: "pause", jobId: id.slice(-8) })).data.job.enabled).toBe(false);
-    expect((await w.manage(member, { action: "run_now", jobId: id })).content).toContain("先 resume");
+    expect((await w.manage(member, { action: "run_now", jobId: id })).content).toContain("resume it first");
     expect((await w.manage(member, { action: "resume", jobId: id })).data.job.enabled).toBe(true);
     expect((await w.manage(member, { action: "run_now", jobId: id })).isError).toBe(false);
     expect(w.jobs.ran).toEqual([id]);
     expect((await w.manage(member, { action: "delete", jobId: id })).data.ok).toBe(true);
     expect(w.repos.jobs.get(id)).toBeNull();
-    expect((await w.manage(member, { action: "delete", jobId: "abc" })).content).toContain("找不到");
+    expect((await w.manage(member, { action: "delete", jobId: "abc" })).content).toContain("not found");
   });
 
   test("is hidden inside job runs", () => {
@@ -208,7 +208,10 @@ describe("job_manage", () => {
 
 // ---------------------------------------------------------------------------
 
-function runnerWorld(reply: (call: number) => { text?: string; toolCalls?: Array<{ id: string; name: string; argumentsJson: string }> } = () => ({ text: "ok" })) {
+function runnerWorld(
+  reply: (call: number) => { text?: string; toolCalls?: Array<{ id: string; name: string; argumentsJson: string }> } = () => ({ text: "ok" }),
+  over: Partial<JobRunnerDeps> = {},
+) {
   const w = world();
   const llm = new FakeLlm((_p, i) => reply(i));
   let clock = Date.parse("2026-12-07T04:00:00Z"); // 12:00 local
@@ -233,6 +236,7 @@ function runnerWorld(reply: (call: number) => { text?: string; toolCalls?: Array
     timeZone: TZ,
     log: silentLog,
     now: () => clock,
+    ...over,
   });
   const job = (over: Partial<NewJob>): ScheduledJob =>
     w.repos.jobs.create({
@@ -396,10 +400,29 @@ describe("JobRunner", () => {
     expect(r.llm.calls[0]?.slot).toBe("planner");
     expect(r.llm.calls[0]?.tools?.map((t) => t.name)).toEqual(["web_fetch_clean"]);
     expect(r.llm.calls[0]?.messages[1]?.content).toContain("【定时任务】");
-    expect(r.llm.calls[1]?.messages.at(-1)?.content).toContain("不在本任务允许的范围内");
+    expect(r.llm.calls[1]?.messages.at(-1)?.content).toContain("is not allowed in this task");
     expect(r.fake.callsOf("mute").length).toBe(0);
     expect(r.fake.sent[0]?.text).toBe("早上好！今天也要好好干饭。");
     expect((await r.runner.run(j)).status).toBe("skipped");
+    // Every run is one turn of the job's own transcript lane.
+    const lane = r.repos.sessionEvents.laneTurns(`job:${j.id}`);
+    expect(lane.map((turn) => turn.events.map((e) => e.kind))).toEqual([
+      ["user", "tool_call", "tool_result", "assistant"],
+      ["user", "assistant"],
+    ]);
+  });
+
+  test("agent jobs stop at the chatMaxIterations tool-round limit read on each run", async () => {
+    let limit = 2;
+    const fetch = { id: "f", name: "web_fetch_clean", argumentsJson: JSON.stringify({ url: "https://news.example/" }) };
+    const r = runnerWorld((i) => (i < 2 ? { toolCalls: [fetch] } : { text: "summary" }), { maxIterations: () => limit });
+    const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "research", allowedTools: ["web_fetch_clean"] });
+    expect(await r.runner.run(j)).toEqual({ status: "done", detail: "已发送（调用工具 2 次）" });
+    expect(r.llm.calls.map((call) => call.toolChoice)).toEqual(["auto", "auto", "none"]);
+    limit = 1;
+    r.llm.calls.length = 0;
+    await r.runner.run(j);
+    expect(r.llm.calls.map((call) => call.toolChoice)).toEqual(["auto", "none"]);
   });
 });
 
@@ -410,13 +433,13 @@ describe("job_manage update (§7.6.2)", () => {
     const id: string = (await w.manage(owner, { action: "create", kind: "agent", cron: "0 9 * * *", instruction: "早安问候" })).data.job.id;
     const r = await w.manage(owner, { action: "update", jobId: id.slice(-8), cron: "30 8 * * 1-5", instruction: "工作日早安", title: "早安", enabled: false });
     expect(r.isError).toBe(false);
-    expect(r.data.changed).toEqual(["时间改为 cron 30 8 * * 1-5", "标题改为「早安」", "指令已更新", "已暂停"]);
+    expect(r.data.changed).toEqual(["schedule changed to cron 30 8 * * 1-5", 'title changed to "早安"', "instruction updated", "paused"]);
     expect(w.repos.jobs.get(id)).toMatchObject({ cronExpr: "30 8 * * 1-5", instructionPrompt: "工作日早安", title: "早安", enabled: false });
     expect((await w.manage(owner, { action: "update", jobId: id, enabled: true })).data.job.enabled).toBe(true);
-    expect((await w.manage(owner, { action: "update", jobId: id })).content).toContain("没有要修改的内容");
-    expect((await w.manage(owner, { action: "update", jobId: id, urls: ["https://news.example/feed"] })).content).toContain("不适用于 agent");
-    expect((await w.manage(owner, { action: "update", jobId: id, cron: "*/5 * * * *" })).content).toContain("太频繁");
-    expect((await w.manage(owner, { action: "update", jobId: id, kind: "digest" })).content).toContain("类型不能修改");
+    expect((await w.manage(owner, { action: "update", jobId: id })).content).toContain("Nothing to change");
+    expect((await w.manage(owner, { action: "update", jobId: id, urls: ["https://news.example/feed"] })).content).toContain("do not apply to agent");
+    expect((await w.manage(owner, { action: "update", jobId: id, cron: "*/5 * * * *" })).content).toContain("Runs too often");
+    expect((await w.manage(owner, { action: "update", jobId: id, kind: "digest" })).content).toContain("kind cannot be changed");
     // Nothing was deleted and recreated.
     expect(w.repos.jobs.list().map((j) => j.id)).toEqual([id]);
   });
@@ -427,7 +450,7 @@ describe("job_manage update (§7.6.2)", () => {
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
     const id: string = (await w.manage(owner, { action: "create", kind: "digest", cron: "0 22 * * *" })).data.job.id;
     const r = await w.manage(owner, { action: "update", jobId: id, target: "@dejavublog" });
-    expect(r.data.changed[0]).toContain("目标改为「测试频道」");
+    expect(r.data.changed[0]).toContain('target changed to "测试频道"');
     expect(r.data.job.target).toEqual({ scopeKey: CHANNEL_SCOPE, chatId: CHANNEL_ID, title: "测试频道", username: "@dejavuBlog" });
     expect(w.repos.jobs.get(id)).toMatchObject({ scopeKey: CHANNEL_SCOPE, channelInstanceId: INSTANCE, params: { hours: 24, sourceScopeKey: GROUP_SCOPE } });
     // Pointing it back at its source drops the explicit source again.
@@ -454,11 +477,11 @@ describe("job_manage update (§7.6.2)", () => {
     w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], OWNER_ID);
     const member = w.ctxFor("7", ["chat", "task"]);
     const id: string = (await w.manage(member, { action: "create", kind: "digest", cron: "0 22 * * *" })).data.job.id;
-    expect((await w.manage(member, { action: "update", jobId: id, target: CHANNEL_ID })).content).toContain("只有主人");
-    expect((await w.manage(member, { action: "update", jobId: id, source: "测试频道" })).content).toContain("只有主人");
+    expect((await w.manage(member, { action: "update", jobId: id, target: CHANNEL_ID })).content).toContain("Only the owner");
+    expect((await w.manage(member, { action: "update", jobId: id, source: "测试频道" })).content).toContain("Only the owner");
     expect((await w.manage(member, { action: "update", jobId: id, hours: 48 })).data.job.params).toEqual({ hours: 48 });
     const elsewhere = w.ctxFor("7", ["chat", "task"], ELSEWHERE);
-    expect((await w.manage(elsewhere, { action: "update", jobId: id, hours: 12 })).content).toContain("只能管理当前会话");
+    expect((await w.manage(elsewhere, { action: "update", jobId: id, hours: 12 })).content).toContain("only manage jobs in the current conversation");
     expect(w.fake.callsOf("lookupChat").length).toBe(0);
   });
 
@@ -466,10 +489,10 @@ describe("job_manage update (§7.6.2)", () => {
     const w = world();
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
     const id: string = (await w.manage(owner, { action: "create", kind: "mod_curfew", start: "23:00", end: "07:00" })).data.job.id;
-    expect((await w.manage(owner, { action: "update", jobId: id, end: "23:00" })).content).toContain("不能相同");
+    expect((await w.manage(owner, { action: "update", jobId: id, end: "23:00" })).content).toContain("cannot be the same");
     expect((await w.manage(owner, { action: "update", jobId: id, cron: "0 1 * * *" })).content).toContain("start / end");
-    expect((await w.manage(owner, { action: "update", jobId: id, target: CHANNEL_ID })).content).toContain("只能用于群组");
-    expect((await w.manage(owner, { action: "update", jobId: id, start: "22:30", notice: false })).data.job.schedule).toBe("每天 22:30–07:00");
+    expect((await w.manage(owner, { action: "update", jobId: id, target: CHANNEL_ID })).content).toContain("can only be used in a group");
+    expect((await w.manage(owner, { action: "update", jobId: id, start: "22:30", notice: false })).data.job.schedule).toBe("daily 22:30–07:00");
   });
 });
 

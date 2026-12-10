@@ -9,6 +9,7 @@ import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import type { ChatConfig } from "../db/repo/settings";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
@@ -256,6 +257,9 @@ const providerModelInput = z.object({
   baseUrl: optionalCleanUrl.nullable().optional(),
   supportsVision: z.boolean().nullable().optional(),
   enabled: z.boolean().optional(),
+  /** Tokens of the model's whole window; null clears it (the built-in family default applies). */
+  contextWindow: z.number().int().min(1_000).max(100_000_000).nullable().optional(),
+  maxOutputTokens: z.number().int().min(1).max(10_000_000).nullable().optional(),
 });
 const slotInput = z.object({
   providerId: name,
@@ -687,6 +691,23 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
   }
 
+  // Context budget of one conversation: its own preset, or null to follow the runtime setting.
+  if (resource === "chats" && id && action === "context" && (method === "GET" || method === "PUT")) {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    let chat = found(repos.settings.getChat(chatKey));
+    if (method === "PUT") {
+      const input = await read(req, z.strictObject({ contextBudget: z.enum(CONTEXT_BUDGET_PRESETS).nullable() }));
+      chat = found(repos.settings.updateChatConfig(chatKey, { contextBudget: input.contextBudget }));
+    }
+    const fallback = deps.runtimeSettings?.values.contextBudget ?? DEFAULT_CONTEXT_BUDGET;
+    return json({
+      scopeKey: chatKey,
+      contextBudget: chat.contextBudget,
+      effective: chat.contextBudget ?? fallback,
+      budgetTokens: chatBudget(repos.providers, chat.contextBudget, fallback).budgetTokens,
+    });
+  }
+
   // Join verification of one conversation (the console is the only place to change it).
   if (resource === "chats" && id && action === "verification" && method === "PUT") {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
@@ -785,8 +806,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (id && action === "models") {
       const provider = found(repos.providers.get(id));
       if (method === "GET") {
-        const saved = repos.providers.listModels(id);
-        let upstream: Array<{ id: string; supportsVision: boolean }> = [];
+        let saved = repos.providers.listModels(id);
+        let upstream: Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null }> = [];
         let upstreamError: string | undefined;
         const providerHint = Object.hasOwn(PROVIDER_PRESETS, provider.id) ? provider.id : provider.protocol;
         try {
@@ -795,7 +816,21 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
             upstream = list.slice(0, 200).map((m) => ({
               id: m.id,
               supportsVision: modelSupportsVision(providerHint, m.id),
+              contextWindow: m.contextWindow ?? null,
+              maxOutputTokens: m.maxOutputTokens ?? null,
             }));
+            // A saved model nobody described takes the limits its provider lists (never overwrites a value).
+            const listed = new Map(list.map((m) => [m.id, m]));
+            let filled = false;
+            for (const row of saved) {
+              const info = listed.get(row.modelId);
+              const contextWindow = row.contextWindow ?? info?.contextWindow ?? null;
+              const maxOutputTokens = row.maxOutputTokens ?? info?.maxOutputTokens ?? null;
+              if (contextWindow === row.contextWindow && maxOutputTokens === row.maxOutputTokens) continue;
+              repos.providers.upsertModel({ ...row, contextWindow, maxOutputTokens });
+              filled = true;
+            }
+            if (filled) saved = repos.providers.listModels(id);
           } else if (llm.listModels) {
             const ids = await llm.listModels(provider, req.signal);
             upstream = ids.slice(0, 200).map((modelId) => ({
@@ -821,6 +856,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           baseUrl: input.baseUrl !== undefined ? input.baseUrl : (existing?.baseUrl ?? null),
           supportsVision: input.supportsVision !== undefined ? input.supportsVision : (existing?.supportsVision ?? null),
           enabled: input.enabled ?? existing?.enabled ?? true,
+          contextWindow: input.contextWindow,
+          maxOutputTokens: input.maxOutputTokens,
         });
         llm.clearCooldown(id);
         return json(saved);
@@ -879,7 +916,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           throw new ApiError(400, "这个模型没有通过探针，未设为备用" + (failed?.detail ? "：" + redact(failed.detail).slice(0, 200) : "。"));
         }
       } else if (input.mode === "off") manager.disable();
-      else manager.setAuto(input.allowTraining ?? manager.status().allowTraining);
+      else manager.setAuto(input.allowTraining);
       return json({ fallback: fallbackView(manager) });
     }
     if (action === "refresh" && method === "POST") {

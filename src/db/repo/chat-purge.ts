@@ -24,6 +24,7 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       memories: options.memories ? db.query("DELETE FROM memories WHERE scope_key = ?").run(scopeKey).changes : 0,
       summaries: options.summaries ? db.query("DELETE FROM chat_summaries WHERE scope_key = ?").run(scopeKey).changes : 0,
       messages: options.history ? db.query("DELETE FROM messages WHERE scope_key = ?").run(scopeKey).changes : 0,
+      sessionEvents: options.history ? db.query("DELETE FROM session_events WHERE scope_key = ?").run(scopeKey).changes : 0,
       acl: options.acl ? db.query("DELETE FROM acl_rules WHERE scope_key = ?").run(scopeKey).changes : 0,
       jobs: removedJobs.length,
       chatRemoved: false,

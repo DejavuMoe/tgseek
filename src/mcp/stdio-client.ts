@@ -56,6 +56,7 @@ export class StdioTransport implements McpTransport {
   private failure: Error | null = null;
   private stderrTail = "";
   private closing = false;
+  onDead?: (error: Error) => void;
   readonly secrets: string[] = [];
 
   constructor(private readonly config: McpServerConfig, private readonly options: McpClientOptions) {}
@@ -72,7 +73,12 @@ export class StdioTransport implements McpTransport {
 
   close(): void {
     this.closing = true;
-    this.fail(new Error("MCP session closed."));
+    this.stop(new Error("MCP session closed."));
+  }
+
+  /** Rejects pending requests with `error` and stops the child: SIGTERM, then SIGKILL after the grace period. */
+  private stop(error: Error): void {
+    this.fail(error);
     const child = this.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     try {
@@ -161,6 +167,8 @@ export class StdioTransport implements McpTransport {
     void this.readStderr(child);
     void child.exited.then((code) => {
       this.fail(new Error(this.closing ? "MCP session closed." : `MCP process exited (${code}).`));
+      // A child that exited (or was stopped for bad output) without `close()` is a dead session.
+      if (!this.closing) this.onDead?.(this.failure!);
     });
     return child;
   }
@@ -187,8 +195,7 @@ export class StdioTransport implements McpTransport {
         if (pending.length > MCP_MAX_BYTES) throw new Error("MCP response exceeded 512 KiB.");
       }
     } catch (error) {
-      this.fail(error instanceof Error && error.message.startsWith("MCP ") ? error : new Error("MCP process output failed."));
-      this.close();
+      this.stop(error instanceof Error && error.message.startsWith("MCP ") ? error : new Error("MCP process output failed."));
     } finally {
       void reader.cancel().catch(() => undefined);
     }

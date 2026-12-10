@@ -1,4 +1,5 @@
 import { formatHistoryLine } from "../agent/conversation";
+import { TurnTranscript } from "../agent/transcript";
 import { personaFor } from "../llm/persona";
 import type { AuthService, OwnerDirectory } from "../auth";
 import { type ActionPort, ChannelUnsupportedError } from "../channels/action-port";
@@ -16,7 +17,7 @@ import {
   webPushPrompt,
 } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { type PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import type { PlaybookRunner } from "../playbooks/runner";
 import { type Capability, scopeFromKey } from "../scope";
@@ -55,6 +56,8 @@ export interface JobRunnerDeps {
   playbooks?: Pick<PlaybookRunner, "run">;
   /** Used to see which params bind vault secrets (owner-only). */
   playbookRegistry?: Pick<PlaybookRegistry, "get">;
+  /** Tool-calling round limit of `agent` jobs (the `chatMaxIterations` runtime setting), read on every run. */
+  maxIterations?: () => number;
   now?: () => number;
 }
 
@@ -363,15 +366,25 @@ export class JobRunner {
       },
       { role: "user", content: `任务指令：${job.instructionPrompt}` },
     ];
+    // Session transcript: every run of an agent job is one turn of the lane `job:<id>`.
+    const privacy = this.deps.services.privacy;
+    const transcript = new TurnTranscript(
+      { repo: repos.sessionEvents, scrub: (value) => privacy.forModel(redact(value), false), log: this.deps.log },
+      { scopeKey: job.scopeKey, laneKey: `job:${job.id}`, callerId: job.createdBy },
+    );
+    transcript.user(job.instructionPrompt);
     const result = await runAgentLoop(this.deps.llm, {
       slot: "planner",
       sessionKey: job.id,
       messages,
       tools,
       signal,
+      maxIterations: this.deps.maxIterations?.(),
+      onToolRun: (call, outcome) => transcript.tool(call, outcome),
       log: this.deps.log,
     });
     signal?.throwIfAborted();
+    transcript.assistant(result.text);
     return this.deliver(job.scopeKey, result.text, `已发送（调用工具 ${result.toolRuns.length} 次）`);
   }
 

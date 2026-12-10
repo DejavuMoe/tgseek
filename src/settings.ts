@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "./agent/context";
 import type { SettingsRepo } from "./db/repo/settings";
 import { registerSecret, type LogLevel } from "./logger";
 import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
@@ -43,6 +44,9 @@ export const SANDBOX_CODE_OUTPUT_MAX_BYTES = 65_536;
 export const CHAT_MAX_ITERATIONS_DEFAULT = 15;
 export const CHAT_MAX_ITERATIONS_MIN = 1;
 export const CHAT_MAX_ITERATIONS_MAX = 50;
+export const CHAT_TURN_TIMEOUT_DEFAULT_SEC = 180;
+export const CHAT_TURN_TIMEOUT_MIN_SEC = 60;
+export const CHAT_TURN_TIMEOUT_MAX_SEC = 900;
 export const BG_MAX_ITERATIONS_DEFAULT = 50;
 export const BG_MAX_ITERATIONS_MIN = 5;
 export const BG_MAX_ITERATIONS_MAX = 100;
@@ -92,6 +96,14 @@ export const runtimeSettingsSchema = z.strictObject({
   reflectionEnabled: z.boolean().default(true),
   /** Foreground conversation tool-calling round limit per turn. */
   chatMaxIterations: z.number().int().min(CHAT_MAX_ITERATIONS_MIN).max(CHAT_MAX_ITERATIONS_MAX).default(CHAT_MAX_ITERATIONS_DEFAULT),
+  /** Time limit of one foreground conversation turn, in seconds. At 80 % a turn that is still using tools wraps up or hands over. */
+  chatTurnTimeoutSec: z.number().int().min(CHAT_TURN_TIMEOUT_MIN_SEC).max(CHAT_TURN_TIMEOUT_MAX_SEC).default(CHAT_TURN_TIMEOUT_DEFAULT_SEC),
+  /**
+   * How much conversation a turn carries: `compact` 8 000, `balanced` 24 000 or
+   * `generous` 64 000 tokens, never more than half of the model's window. A
+   * conversation may override it.
+   */
+  contextBudget: z.enum(CONTEXT_BUDGET_PRESETS).default(DEFAULT_CONTEXT_BUDGET),
   /** Background sub-agent (`spawn_background_task`) tool-calling round limit. */
   bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).default(BG_MAX_ITERATIONS_DEFAULT),
 });
