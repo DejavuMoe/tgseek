@@ -147,7 +147,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_BIND` | `0.0.0.0` | Address the console listens on inside the container. |
 | `ADMIN_WEB_PORT` | `8787` | Port of the console (and of the channel webhook / WebSocket ingress). |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
-| `TGSEEK_VERSION` | `v0.6.2` | Image tag picked by `compose.yaml` (not read by the service). |
+| `TGSEEK_VERSION` | `v0.6.3` | Image tag picked by `compose.yaml` (not read by the service). |
 
 `DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 
