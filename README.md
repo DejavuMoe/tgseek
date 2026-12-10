@@ -140,7 +140,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_BIND` | `0.0.0.0` | Address the console listens on inside the container. |
 | `ADMIN_WEB_PORT` | `8787` | Port of the console (and of the channel webhook / WebSocket ingress). |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
-| `TGSEEK_VERSION` | `v0.5.9` | Image tag picked by `compose.yaml` (not read by the service). |
+| `TGSEEK_VERSION` | `v0.6.0` | Image tag picked by `compose.yaml` (not read by the service). |
 
 `DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 
@@ -154,7 +154,7 @@ WebSocket transports (Discord Gateway, Slack Socket Mode, Feishu long connection
 
 ## Upgrading
 
-**Upgrading:** Within `v0.4.x` and `v0.5.x`, update `TGSEEK_VERSION` in `.env` and run `docker compose pull && docker compose up -d`. Pre-v0.4 releases are incompatible (no migration path; start from an empty `./data` directory owned by `10001:10001`).
+**Upgrading:** Within `v0.4.x`, `v0.5.x` and `v0.6.x`, and from `v0.5.x` to `v0.6.x`, update `TGSEEK_VERSION` in `.env` and run `docker compose pull && docker compose up -d`. Pre-v0.4 releases are incompatible (no migration path; start from an empty `./data` directory owned by `10001:10001`).
 
 Between v0.4.x / v0.5.x releases:
 

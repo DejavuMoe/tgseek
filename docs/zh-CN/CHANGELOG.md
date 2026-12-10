@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.6.0] - 2026-12-10
+
 `v0.6` 系列的 Foundation 里程碑（[路线图](roadmap.md)）：智能体记得工具返回过什么，一轮对话携带的内容有上限，慢的对话能正常收尾，模型读到的提示词是英文。
 
 ### 新增
@@ -59,7 +61,12 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.5.9
++TGSEEK_VERSION=v0.6.0
+```
 
 ## [v0.5.9] - 2026-12-09
 
