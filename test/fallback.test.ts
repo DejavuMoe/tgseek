@@ -9,6 +9,7 @@ import {
   type FallbackEvent,
   FallbackManager,
   MAX_FALLBACK_PROBES,
+  MAX_MANUAL_FALLBACKS,
   type ModelInfo,
   parseModelList,
   rankCandidates,
@@ -434,14 +435,93 @@ describe("fallback discovery (§5.5)", () => {
   test("pin refuses unknown or disabled providers and models that fail the probe", async () => {
     const h = harness();
     addProvider(h.repos, "off", { enabled: false });
-    await expect(h.manager.pin("nope", "m")).rejects.toThrow("不存在");
-    await expect(h.manager.pin("off", "m")).rejects.toThrow("已禁用");
+    await expect(h.manager.pin("nope", "m")).rejects.toThrow("does not exist");
+    await expect(h.manager.pin("off", "m")).rejects.toThrow("is disabled");
     const failed = await h.manager.pin("opencode-go", "kimi-k2.6");
     expect(failed.probe?.ok).toBe(false);
     expect(h.manager.status().providerId).toBeNull();
     const skipped = await h.manager.pin("opencode-go", "kimi-k2.6", { skipProbe: true });
     expect(skipped.probe).toBeUndefined();
     expect(skipped.state.modelId).toBe("kimi-k2.6");
+  });
+
+  test("an ordered manual chain probes each new model once; reordering and removing need no probe", async () => {
+    const h = harness();
+    const target = (modelId: string) => ({ providerId: "opencode-go", modelId });
+    const order = () => h.manager.status().backups.map((backup) => backup.modelId);
+    for (const id of ["kimi-k2.6", "beam-contributor", "subq-savant-1.4-free", "iceman-contributor-free"]) h.passing.add("opencode-go/" + id);
+
+    const first = await h.manager.setChain([target("kimi-k2.6"), target("beam-contributor"), target("subq-savant-1.4-free")]);
+    expect(first.failed).toBeUndefined();
+    expect(h.probes.sort()).toEqual(["opencode-go/beam-contributor", "opencode-go/kimi-k2.6", "opencode-go/subq-savant-1.4-free"]);
+    expect(first.state).toMatchObject({ mode: "manual", providerId: "opencode-go", modelId: "kimi-k2.6", note: "主人手动指定" });
+    expect(order()).toEqual(["kimi-k2.6", "beam-contributor", "subq-savant-1.4-free"]);
+
+    // Reorder and remove: the remaining models are already pinned.
+    h.probes.length = 0;
+    await h.manager.setChain([target("subq-savant-1.4-free"), target("kimi-k2.6")]);
+    expect(h.probes).toEqual([]);
+    expect(order()).toEqual(["subq-savant-1.4-free", "kimi-k2.6"]);
+    expect(h.manager.status().modelId).toBe("subq-savant-1.4-free");
+
+    // Adding one probes only that one.
+    await h.manager.setChain([target("subq-savant-1.4-free"), target("kimi-k2.6"), target("iceman-contributor-free")]);
+    expect(h.probes).toEqual(["opencode-go/iceman-contributor-free"]);
+
+    // A new model that fails its probe leaves the chain as it was and is named.
+    h.probes.length = 0;
+    const refused = await h.manager.setChain([target("kimi-k2.6"), target("meta-unknown"), target("other-unknown")]);
+    expect(refused.failed).toMatchObject({ providerId: "opencode-go", modelId: "meta-unknown", probe: { ok: false } });
+    expect(h.probes.sort()).toEqual(["opencode-go/meta-unknown", "opencode-go/other-unknown"]);
+    expect(order()).toEqual(["subq-savant-1.4-free", "kimi-k2.6", "iceman-contributor-free"]);
+
+    // A probe that throws counts as a failed probe, not as a crash.
+    const throwing = harness({ llm: { listModelInfo: async () => [], probe: async () => { throw new Error("socket hang up"); } } });
+    const thrown = await throwing.manager.setChain([target("kimi-k2.6")]);
+    expect(thrown.failed?.probe.steps[0]).toMatchObject({ ok: false, detail: "socket hang up" });
+    expect(throwing.manager.status().mode).toBe("auto");
+
+    // Automatic discovery leaves a pinned chain alone.
+    h.probes.length = 0;
+    expect((await h.manager.refresh()).backups.map((backup) => backup.modelId)).toEqual(["subq-savant-1.4-free", "kimi-k2.6", "iceman-contributor-free"]);
+    expect(h.probes).toEqual([]);
+  });
+
+  test("a manual chain holds up to five distinct models of enabled providers", async () => {
+    const h = harness();
+    addProvider(h.repos, "off", { enabled: false });
+    const chain = Array.from({ length: MAX_MANUAL_FALLBACKS }, (_, index) => ({ providerId: "opencode-go", modelId: "m" + index }));
+    for (const item of chain) h.passing.add("opencode-go/" + item.modelId);
+    await expect(h.manager.setChain([])).rejects.toThrow("at least one model");
+    await expect(h.manager.setChain([...chain, { providerId: "opencode-go", modelId: "m9" }])).rejects.toThrow("at most 5 models");
+    await expect(h.manager.setChain([chain[0]!, chain[0]!])).rejects.toThrow("more than once");
+    await expect(h.manager.setChain([chain[0]!, { providerId: "ghost", modelId: "x" }])).rejects.toThrow("does not exist");
+    await expect(h.manager.setChain([{ providerId: "off", modelId: "x" }])).rejects.toThrow("is disabled");
+    expect(h.probes).toEqual([]);
+    expect(h.manager.status().mode).toBe("auto");
+
+    await h.manager.setChain(chain);
+    // All five survive a reload of the stored state (auto discovery still keeps three).
+    expect(h.manager.status().backups.map((backup) => backup.modelId)).toEqual(["m0", "m1", "m2", "m3", "m4"]);
+    // `pin` replaces the whole chain with one model and always probes it.
+    h.probes.length = 0;
+    await h.manager.pin("opencode-go", "m3");
+    expect(h.probes).toEqual(["opencode-go/m3"]);
+    expect(h.manager.status().backups).toEqual([{ providerId: "opencode-go", modelId: "m3", training: null }]);
+  });
+
+  test("pinning keeps the training policy, and what discovery knew about a model", async () => {
+    const h = harness({}, { allowTraining: true });
+    h.passing.add("opencode-go/iceman-contributor-free");
+    await h.manager.refresh();
+    expect(h.manager.status().backups).toEqual([{ providerId: "opencode-go", modelId: "iceman-contributor-free", training: true }]);
+    h.passing.add("opencode-go/kimi-k2.6");
+    const { state } = await h.manager.setChain([{ providerId: "opencode-go", modelId: "kimi-k2.6" }, { providerId: "opencode-go", modelId: "iceman-contributor-free" }]);
+    expect(state).toMatchObject({ mode: "manual", allowTraining: true, allowTrainingChosen: true });
+    expect(state.backups).toEqual([
+      { providerId: "opencode-go", modelId: "kimi-k2.6", training: null },
+      { providerId: "opencode-go", modelId: "iceman-contributor-free", training: true },
+    ]);
   });
 
   test("failover notices are throttled per primary model", () => {
@@ -559,6 +639,17 @@ describe("registry failover (§5.5)", () => {
     expect(registry.cooldowns()).toEqual([]);
     await ask();
     expect(registry.clearCooldown()).toBe(1);
+  });
+
+  test("requests walk a pinned manual chain in its order", async () => {
+    const { repos, registry, manager, ask } = await registrySetup();
+    await manager.setChain(["third", "freebie", "second"].map((modelId) => ({ providerId: "free", modelId })), { skipProbe: true });
+    expect(registry.resolveFallbacks(registry.resolve("chat")).map((target) => target.modelId)).toEqual(["third", "freebie", "second"]);
+    failures.set("primary", 429);
+    failures.set("third", 429);
+    expect((await ask()).text).toBe("reply from freebie");
+    expect(hits).toEqual(["primary", "third", "freebie"]);
+    expect(repos.usage.summarize(0)).toMatchObject({ calls: 3, failures: 2, fallbackCalls: 2 });
   });
 
   test("loads legacy settings and skips disabled and duplicate targets", async () => {
@@ -723,17 +814,29 @@ describe("sys_fallback_manage tool", () => {
 
     const missing = await run({ action: "set", providerId: "opencode-go" });
     expect(missing.isError).toBe(true);
-    expect(missing.content).toContain("providerId and modelId");
+    expect(missing.content).toContain("providerId and modelId, or models");
 
     const failed = await run({ action: "set", providerId: "opencode-go", modelId: "kimi-k2.6" });
     expect(failed.json).toMatchObject({ ok: false });
     const unknown = await run({ action: "set", providerId: "ghost", modelId: "x" });
     expect(unknown.isError).toBe(true);
-    expect(unknown.content).toContain("不存在");
+    expect(unknown.content).toContain("does not exist");
 
     h.passing.add("opencode-go/kimi-k2.6");
     const set = await run({ action: "set", providerId: "opencode-go", modelId: "kimi-k2.6" });
     expect(set.json).toMatchObject({ ok: true, fallback: { mode: "manual", model: "opencode-go/kimi-k2.6" } });
+
+    // An ordered chain: only the models not pinned yet are probed.
+    h.passing.add("opencode-go/beam-contributor");
+    h.probes.length = 0;
+    const chain = await run({ action: "set", models: [{ providerId: "opencode-go", modelId: "beam-contributor" }, { providerId: "opencode-go", modelId: "kimi-k2.6" }] });
+    expect(chain.json).toMatchObject({ ok: true, fallback: { mode: "manual", model: "opencode-go/beam-contributor", backups: [{ modelId: "beam-contributor" }, { modelId: "kimi-k2.6" }] } });
+    expect(h.probes).toEqual(["opencode-go/beam-contributor"]);
+    const refusedChain = await run({ action: "set", models: [{ providerId: "opencode-go", modelId: "kimi-k2.6" }, { providerId: "opencode-go", modelId: "subq-savant-1.4-free" }] });
+    expect(refusedChain.json).toMatchObject({ ok: false, reason: expect.stringContaining("opencode-go/subq-savant-1.4-free") });
+    expect(h.manager.status().modelId).toBe("beam-contributor");
+    const tooLong = await run({ action: "set", models: Array.from({ length: 6 }, (_, index) => ({ providerId: "opencode-go", modelId: "m" + index })) });
+    expect(tooLong.isError).toBe(true);
 
     const off = await run({ action: "off" });
     expect(off.json).toMatchObject({ ok: true, fallback: { mode: "off" } });

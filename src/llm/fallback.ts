@@ -6,13 +6,14 @@ import type { ProbeReport } from "./registry";
 
 /**
  * Free fallback model (§5.5). When a slot's own model fails with a quota,
- * subscription, availability or network error, the same request can try up
- * to three fallback models. The chain is discovered automatically: every
+ * subscription, availability or network error, the same request can try the
+ * fallback chain in order. In auto mode the chain is discovered: every
  * enabled provider's model list is scanned for free chat models with tool
  * support (OpenCode `cost` / `go.*` metadata, OpenRouter `pricing`), ranked,
  * and probed to find up to three passing models. Models that train on requests (or do not say)
  * are left out unless the operator allows them (`allowTraining`); then they rank last and,
- * when selected, are reported to the owner.
+ * when selected, are reported to the owner. In manual mode the owner pins an
+ * ordered chain of up to five models, each probed before it is accepted.
  */
 
 export interface ModelInfo {
@@ -64,6 +65,22 @@ interface BackupModel {
   training: boolean | null;
 }
 
+/** One model of a chain the owner pins. */
+export interface FallbackTarget {
+  providerId: string;
+  modelId: string;
+}
+
+/** Why a pinned chain was refused: the first model (in chain order) whose probe failed. */
+export interface FallbackChainFailure extends FallbackTarget {
+  probe: ProbeReport;
+}
+
+/** Raised for a chain that cannot be pinned at all (empty, too long, repeated, unknown or disabled provider). */
+export class FallbackChainError extends Error {
+  override name = "FallbackChainError";
+}
+
 export interface FallbackState {
   backups: BackupModel[];
   /** auto: discovered and refreshed daily; manual: pinned by the owner; off: never used. */
@@ -94,6 +111,12 @@ export const FALLBACK_REFRESH_MS = 24 * 3_600_000;
 const STARTUP_DELAY_MS = 15_000;
 /** Probes per discovery run: each costs two requests on a free model. */
 export const MAX_FALLBACK_PROBES = 6;
+/** Models automatic discovery keeps. */
+export const MAX_AUTO_FALLBACKS = 3;
+/** Models an owner may pin as an ordered manual chain. */
+export const MAX_MANUAL_FALLBACKS = 5;
+/** Time limit of one probe while selecting or pinning a fallback model. */
+const PROBE_TIMEOUT_MS = 30_000;
 /** One owner notice per primary model in this window while it keeps failing over. */
 export const FALLBACK_NOTICE_INTERVAL_MS = 6 * 3_600_000;
 
@@ -133,7 +156,7 @@ export function loadFallbackState(repos: Repos): FallbackState {
   try {
     const parsed = JSON.parse(raw) as Partial<FallbackState>;
     const backups = Array.isArray(parsed.backups)
-      ? parsed.backups.slice(0, 3)
+      ? parsed.backups.slice(0, MAX_MANUAL_FALLBACKS)
       : parsed.providerId && parsed.modelId
         ? [{ providerId: parsed.providerId, modelId: parsed.modelId, training: parsed.training ?? null }]
         : [];
@@ -323,28 +346,64 @@ export class FallbackManager {
     return this.running;
   }
 
-  /** Pins a fallback chosen by the owner (probed first unless skipped). */
+  /** Pins one fallback chosen by the owner, replacing any chain (always probed first unless skipped). */
   async pin(providerId: string, modelId: string, opts: { skipProbe?: boolean } = {}): Promise<{ state: FallbackState; probe?: ProbeReport }> {
-    const provider = this.deps.repos.providers.get(providerId);
-    if (!provider) throw new Error(`供应商 ${providerId} 不存在`);
-    if (!provider.enabled) throw new Error(`供应商 ${providerId} 已禁用`);
-    let probe: ProbeReport | undefined;
-    if (!opts.skipProbe) {
-      probe = await this.deps.llm.probe(providerId, modelId, { timeoutMs: 30_000 });
-      if (!probe.ok) return { state: this.status(), probe };
+    const result = await this.setChain([{ providerId, modelId }], { skipProbe: opts.skipProbe, probeAll: true });
+    return { state: result.state, probe: result.probes[0]?.probe };
+  }
+
+  /**
+   * Pins an ordered chain chosen by the owner (manual mode); requests try it from the first model on.
+   * A model that is not yet part of the pinned manual chain is probed first (every model with `probeAll`,
+   * none with `skipProbe`); the probes run side by side. When one fails nothing changes and the first
+   * failure in chain order comes back. Keeping, removing or reordering pinned models needs no probe.
+   */
+  async setChain(
+    chain: readonly FallbackTarget[],
+    opts: { skipProbe?: boolean; probeAll?: boolean } = {},
+  ): Promise<{ state: FallbackState; probes: Array<FallbackTarget & { probe: ProbeReport }>; failed?: FallbackChainFailure }> {
+    if (chain.length === 0) throw new FallbackChainError("A manual fallback chain needs at least one model.");
+    if (chain.length > MAX_MANUAL_FALLBACKS) throw new FallbackChainError(`A manual fallback chain holds at most ${MAX_MANUAL_FALLBACKS} models.`);
+    const keyOf = (target: FallbackTarget) => `${target.providerId}/${target.modelId}`;
+    const seen = new Set<string>();
+    for (const target of chain) {
+      if (seen.has(keyOf(target))) throw new FallbackChainError(`${keyOf(target)} appears more than once in the chain.`);
+      seen.add(keyOf(target));
+      const provider = this.deps.repos.providers.get(target.providerId);
+      if (!provider) throw new FallbackChainError(`Provider ${target.providerId} does not exist.`);
+      if (!provider.enabled) throw new FallbackChainError(`Provider ${target.providerId} is disabled.`);
     }
+    const before = this.status();
+    const pinned = new Set(before.mode === "manual" ? before.backups.map(keyOf) : []);
+    const toProbe = opts.skipProbe ? [] : chain.filter((target) => opts.probeAll || !pinned.has(keyOf(target)));
+    const probes = await Promise.all(toProbe.map(async ({ providerId, modelId }) => ({ providerId, modelId, probe: await this.probeTarget(providerId, modelId) })));
+    const failed = probes.find((entry) => !entry.probe.ok);
+    if (failed) return { state: this.status(), probes, failed };
+    const current = this.status();
+    // What discovery learned about a model's training policy stays with it.
+    const known = new Map(current.backups.map((backup) => [keyOf(backup), backup.training]));
+    const backups: BackupModel[] = chain.map(({ providerId, modelId }) => ({ providerId, modelId, training: known.get(`${providerId}/${modelId}`) ?? null }));
+    const first = backups[0]!;
     const state: FallbackState = {
-      ...this.status(),
+      ...current,
       mode: "manual",
-      backups: [{ providerId, modelId, training: null }],
-      providerId,
-      modelId,
-      training: null,
+      backups,
+      providerId: first.providerId,
+      modelId: first.modelId,
+      training: first.training,
       selectedAt: this.now(),
       note: "主人手动指定",
     };
     saveFallbackState(this.deps.repos, state);
-    return { state, probe };
+    return { state, probes };
+  }
+
+  private async probeTarget(providerId: string, modelId: string): Promise<ProbeReport> {
+    try {
+      return await this.deps.llm.probe(providerId, modelId, { timeoutMs: PROBE_TIMEOUT_MS });
+    } catch (err) {
+      return { providerId, modelId, ok: false, steps: [{ name: "basic_inference", ok: false, latencyMs: 0, detail: err instanceof Error ? err.message : String(err) }] };
+    }
   }
 
   /** True while a discovery run is in flight. */
@@ -425,7 +484,7 @@ export class FallbackManager {
     for (const c of ranked.slice(0, MAX_FALLBACK_PROBES)) {
       if (this.abort.signal.aborted) return prev;
       try {
-        const report = await this.deps.llm.probe(c.provider.id, c.model.id, { timeoutMs: 30_000 });
+        const report = await this.deps.llm.probe(c.provider.id, c.model.id, { timeoutMs: PROBE_TIMEOUT_MS });
         const failed = report.steps.find((s) => !s.ok);
         const failedStep = failed ? (PROBE_STEP_LABELS[failed.name] ?? failed.name) : "";
         tried.push({
@@ -436,7 +495,7 @@ export class FallbackManager {
         });
         if (report.ok) {
           backups.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training });
-          if (backups.length === 3) break;
+          if (backups.length === MAX_AUTO_FALLBACKS) break;
         }
       } catch (err) {
         tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: `探针出错：${(err as Error).message}` });

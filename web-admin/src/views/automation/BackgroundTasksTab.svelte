@@ -1,5 +1,6 @@
 <script lang="ts">
   import Badge from "../../components/Badge.svelte";
+  import IdText from "../../components/IdText.svelte";
   import BackgroundTaskDrawer from "./BackgroundTaskDrawer.svelte";
   import Empty from "../../components/Empty.svelte";
   import Notice from "../../components/Notice.svelte";
@@ -108,7 +109,7 @@
               <td class="cell-primary">
                 <div class="cell">
                   <span class="cell-title"><span class="clamp-2" title={task.title}>{task.title}</span></span>
-                  <span class="cell-sub"><span class="mono">{task.id}</span></span>
+                  <span class="cell-sub"><IdText text={task.id} /></span>
                 </div>
               </td>
               <td class="cell-nowrap"><Badge tone={TONE[task.status]} dot>{statusLabel(task.status)}</Badge></td>

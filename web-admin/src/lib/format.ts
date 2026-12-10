@@ -162,3 +162,9 @@ export function tokensShort(n: number): string {
   if (n >= 1000) return +(n / 1000).toFixed(1) + "k";
   return String(n);
 }
+
+/** `provider/model` as the service writes it (cooldown keys): a provider id never holds a slash, a model id may. */
+export function splitModelKey(key: string): { provider: string; model: string } {
+  const at = key.indexOf("/");
+  return at < 0 ? { provider: "", model: key } : { provider: key.slice(0, at), model: key.slice(at + 1) };
+}

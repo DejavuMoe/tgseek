@@ -70,7 +70,7 @@ Always back up `./data` as a whole, including the hidden `.secret_key`.
 
 This is by design. When a web proxy is configured, traffic that should use it never falls back to a direct connection.
 
-1. Open **System & Security → Network egress**. **Active egress** shows **Unusable** when the proxy is set but cannot be used. Fix the address (`socks5://`, `socks5h://` or `http://`) or start the proxy.
+1. Open **System & Security → Network egress**. **Active egress** shows **Unusable** when the proxy is set but cannot be used. Fix the address (`socks5://`, `socks5h://` or `http://`) or start the proxy. **Test latency** next to it sends one request through the saved proxy (and one direct request when a rule sends some traffic direct) and shows the round trip or the error.
 2. Under **Outbound routing**, each kind of traffic has a rule: inherit, via proxy, or direct. **Web fetching and plugins** and **Chat channels (default)** follow the proxy when set. **Model providers** go direct by default; a single provider or channel instance can have its own setting.
 3. A rule set to "via proxy" with no working proxy fails on purpose. Set it to direct only if you accept going out without the proxy.
 4. **Who may fetch directly without a proxy** decides who can have the bot fetch pages when no proxy is set.
