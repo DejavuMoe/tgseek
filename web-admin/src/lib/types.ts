@@ -108,6 +108,15 @@ export interface ProxyStatus {
   kind: "none" | "socks5" | "socks5h" | "http"; endpoint: string | null; broken: boolean; error: string | null;
   generation: number; routing: ProxyRouting; directAccess: "owner" | "all" | "none";
 }
+/** One route of `POST /api/proxy/test`. */
+export type EgressProbe =
+  | { status: "ok"; ms: number; ownIp: boolean; warp?: string; colo?: string }
+  | { status: "failed"; reason: "unavailable" | "timeout" | "error"; detail: string }
+  | { status: "skipped"; reason: "notConfigured" | "notAllowed" };
+export interface EgressTestResult {
+  testedAt: number; generation: number; proxy: EgressProbe; direct: EgressProbe;
+  directDomains: Array<"webAndPlugins" | "llm" | "channelsDefault">;
+}
 export interface RuntimeSettingsValues {
   logLevel: LogLevel;
   rateLimitChatPerMin: number; rateLimitUserPerMin: number;

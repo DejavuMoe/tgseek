@@ -2,12 +2,14 @@
   import Badge from "../components/Badge.svelte";
   import Empty from "../components/Empty.svelte";
   import Icon from "../components/Icon.svelte";
+  import IdText from "../components/IdText.svelte";
+  import ModelName from "../components/ModelName.svelte";
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
   import { api, enc, errorText } from "../lib/api";
-  import { compact, datetimeFull, list, ms, relative, tokensShort } from "../lib/format";
+  import { compact, datetimeFull, list, ms, relative, splitModelKey, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Overview, Preset, Protocol, Provider, ProviderModel, ProxyRouting, Slot, SlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
@@ -256,7 +258,7 @@
               {#if s}
                 <td class="cell-primary">
                   <div class="cell">
-                    <span class="model-name"><span class="provider">{s.providerId}</span><span class="cell-title">{s.modelId}</span></span>
+                    <ModelName provider={s.providerId} model={s.modelId} strong />
                     <span class="cell-sub">
                       <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol) : "—"}</span>
                       {#if !multimodal}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
@@ -318,11 +320,25 @@
             <dt>{t("fb.mode")}</dt>
             <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
             <dt>{t("fb.current")}</dt>
-            <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><span class="model-name"><span class="provider">{overview.fallback.providerId}</span><span class="break-anywhere">{overview.fallback.modelId}</span></span>{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
+            <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} />{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
             <dt>{t("fb.backups")}</dt>
-            <dd>{#each overview.fallback?.backups ?? [] as backup (backup.providerId + "/" + backup.modelId)}<Badge mono outline title={backup.providerId + "/" + backup.modelId}>{backup.providerId}/{backup.modelId}</Badge>{:else}<span class="fg-3">{t("fb.none")}</span>{/each}</dd>
+            <dd>
+              {#if overview.fallback?.backups.length}
+                <!-- The order requests try them in. -->
+                <ol class="model-chain">
+                  {#each overview.fallback.backups as backup, index (backup.providerId + "/" + backup.modelId)}
+                    <li><span class="chain-index">{index + 1}</span><ModelName provider={backup.providerId} model={backup.modelId} /></li>
+                  {/each}
+                </ol>
+              {:else}<span class="fg-3">{t("fb.none")}</span>{/if}
+            </dd>
             <dt>{t("fb.cooldowns")}</dt>
-            <dd>{#each cooling as item (item.target)}<Badge tone="warn" title={datetimeFull(item.until)}><span class="mono">{item.target}</span>{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge>{:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}</dd>
+            <dd>
+              {#each cooling as item (item.target)}
+                {@const target = splitModelKey(item.target)}
+                <span class="row" title={datetimeFull(item.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge></span>
+              {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
+            </dd>
           </dl>
           {#if overview.fallback?.checkedAt}<div class="card-footer fg-3" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
         {:else}
@@ -339,7 +355,7 @@
             <tbody>
               {#each byModel as row (row.providerId + "/" + row.modelId)}
                 <tr>
-                  <td><span class="model-name"><span class="provider">{row.providerId}</span><span class="cell-title">{row.modelId}</span></span></td>
+                  <td><ModelName provider={row.providerId} model={row.modelId} strong /></td>
                   <td class="num">{compact(row.calls)}</td>
                   <td class="num" class:danger-fg={row.failures > 0}>{row.failures ? compact(row.failures) : "—"}</td>
                   <td class="num">{compact(row.inputTokens)} / {compact(row.outputTokens)}</td>
@@ -397,7 +413,7 @@
                 {#each provider.models as model (model.modelId)}
                   {@const key = "m:" + provider.id + "/" + model.modelId}
                   <tr>
-                    <td class="cell-primary"><div class="cell"><span class="cell-title break-anywhere">{model.modelId}</span>{#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}{@render testError(key)}</div></td>
+                    <td class="cell-primary"><div class="cell"><span class="cell-title"><IdText text={model.modelId} mono={false} /></span>{#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}{@render testError(key)}</div></td>
                     <td class="cell-nowrap">
                       <div class="cell">
                         <span class="fg-2" title={model.effectiveProtocol}>{protocolLabel(model.effectiveProtocol)}</span>

@@ -521,6 +521,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .table .cell-text { min-width: 180px; max-width: 420px; overflow-wrap: anywhere; }
 .table .cell-text.wide { max-width: 520px; }
 .table .model-name { min-width: 160px; }
+.table .model-name.strong .model-id { font-weight: 500; }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .table .muted-zero { color: var(--fg-4); }
 .table .rate { margin-left: 4px; color: var(--fg-3); font-weight: 400; }
@@ -531,10 +532,20 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .cell-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 12.5px; line-height: 18px; color: var(--fg-3); min-width: 0; }
 .cell-error { max-width: 360px; font-size: 12.5px; line-height: 18px; color: var(--danger-fg); white-space: normal; overflow-wrap: anywhere; }
 .list-body .cell-error { max-width: none; }
-/* Provider and model id share a line when they fit; a long id moves below the provider instead of being squeezed beside it. */
-.model-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; max-width: 100%; }
-.model-name .provider { color: var(--fg-3); white-space: nowrap; }
-.model-name .provider::after { content: "/"; margin-left: 6px; color: var(--fg-4); }
+/* One line that shrinks with its column: the grid track may go down to zero instead of widening a table or a card,
+   and the text ends in an ellipsis (the element's title carries the full text). */
+.line-clip { display: inline-grid; grid-template-columns: minmax(0, max-content); min-width: 0; max-width: 100%; vertical-align: middle; }
+.line-clip > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Provider and model id (ModelName): one line in every row, never split after the slash. */
+.model-name .provider { color: var(--fg-3); }
+.model-name .sep { margin: 0 6px; color: var(--fg-4); }
+.model-chain { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.model-chain li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chain-editor { gap: 4px; }
+.chain-editor li { min-height: 38px; padding: 4px 4px 4px 10px; border-radius: var(--r); background: var(--bg-subtle); box-shadow: inset 0 0 0 1px var(--border); }
+.chain-editor li > .badge, .chain-editor .row-actions { flex-shrink: 0; }
+.chain-editor .row-actions { gap: 2px; }
+.chain-index { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--fill-2); color: var(--fg-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 
 /* ---------- Key/value list ---------- */
 .kv { display: grid; grid-template-columns: 160px minmax(0, 1fr); }
@@ -678,8 +689,10 @@ pre.pre {
 .rail-item .meta.truncate { max-width: 45%; }
 .rail-note { padding: 12px 8px; color: var(--fg-3); font-size: 13px; }
 .rail-switch { display: grid; padding: 0 0 6px; }
-.rail-switch .segmented { display: flex; width: 100%; }
-.rail-switch .segmented button { flex: 1 1 0; }
+/* One row at every width: segments share the rail by their label length and never wrap; a label that still
+   does not fit ends in an ellipsis (its full name is the button's title). */
+.rail-switch .segmented { display: flex; flex-wrap: nowrap; width: 100%; }
+.rail-switch .segmented button { display: block; flex: 1 1 auto; min-width: 0; padding: 0 6px; line-height: 24px; text-align: center; overflow: hidden; text-overflow: ellipsis; }
 .workspace-alert { flex-shrink: 0; padding: 16px 24px 0; }
 .notice-row { display: flex; align-items: center; gap: 16px; }
 .notice-row .btn { flex-shrink: 0; }
@@ -1051,7 +1064,6 @@ a.tile:hover { box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-card); }
 .two-col > .section { margin-top: 48px; display: flex; flex-direction: column; min-width: 0; }
 .two-col > .section > .section-header { min-height: 52px; }
 .two-col > .section > .card { flex: 1 1 auto; }
-.model-name .cell-title { min-width: 0; overflow-wrap: anywhere; }
 /* Dashboard / channels / models */
 /* A panel a link scrolls to (`#/channels/owners`) keeps a little air above it. */
 .anchor-target { scroll-margin-top: 16px; }
