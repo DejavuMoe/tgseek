@@ -2,17 +2,17 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.1` released on `master`, schema `v7` (unreleased: `v8`) (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`) and five feature/playbook plugins (including `webhook-ingress` v1.0.1 & `github-watch` v2.1.0) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `65af645`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs).
+> **Current baseline**: `v0.6.2` released on `master`, schema `v8` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Telegram, Discord, Slack and Feishu `v2.1.0`) and five feature/playbook plugins (including `webhook-ingress` v1.0.1 & `github-watch` v2.1.0) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `a8e5ff1`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 300 tests across 87 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (257 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 490 tests across 96 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (266 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.2` — Learning & Evolution (§1), implemented on its branch and waiting for release. `v0.6.0` Foundation and `v0.6.1` Layered Memory & Knowledge shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
+> **Next**: `v0.6.3` — Streaming, Search & Onboarding (§1). `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge and `v0.6.2` Learning & Evolution shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
 ## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
 
-> **Status**: in progress. `v0.6.0` (Foundation) and `v0.6.1` (Layered Memory & Knowledge) shipped on 2026-12-10; `v0.6.2` (Learning & Evolution) is implemented and waits for its release; nothing after `v0.6.1` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge) and `v0.6.2` (Learning & Evolution) shipped on 2026-12-10; `v0.6.3` is next and nothing after `v0.6.2` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
 > **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
 
@@ -111,8 +111,8 @@ Every row was verified against the `v0.5.9` source.
 | --- | --- | --- | --- | --- |
 | `v0.6.0` | Foundation: session transcript, context budget and compaction, turn resilience, English prompts, hygiene | `v6` | — | Shipped 2026-12-10 |
 | `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` | Shipped 2026-12-10 |
-| `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Implemented, not released |
-| `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Planned |
+| `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Shipped 2026-12-10 |
+| `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Next |
 | `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Planned |
 | `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
 
@@ -281,12 +281,12 @@ Memory gets explicit layers, becomes selective and self-correcting, recognizes p
 
 ### Milestone `v0.6.2` — Learning & Evolution
 
-> **Status.** Implemented on `feat/v0.6.2-learning` (schema `v8`), not released yet. Three points differ from the outline and were agreed with the maintainer: the small per-turn call stays (it now also notices corrections and praise) and the heavier learning pass runs only on a signal; reactions are read on Telegram, Discord, Slack and Feishu; regression cases and `pnpm run eval:learning` are left for a later release.
+> **Shipped** in `v0.6.2` on 2026-12-10 ([#70](https://github.com/DejavuMoe/tgseek/pull/70)). LE-1 – LE-9 are built on schema `v8` and covered by tests; what stays open is said under its item. Three points differ from the outline and were agreed with the maintainer: the small per-turn call stays (it now also notices corrections and praise) and the heavier learning pass runs only on a signal; reactions are read on Telegram, Discord, Slack and Feishu; regression cases and `pnpm run eval:learning` are left for a later release.
 
 The agent gets better with use, and the operator can see why. `v0.5.x` already had the parts: `agent_traces`, a daily reflection that wrote `LESSONS.md`, skill drafts with revisions and rollback, and the `learningMode` setting. This milestone connects them into one loop: a signal after a turn, something learned from it, the learned item used in a later turn, and a measurement of whether it helped. Every step is recorded and can be undone.
 
-- [ ] **Carried over from `v0.6.1`**
-  - Run `pnpm run eval:prompts` on at least two model families, attach the scorecard to the release and fix what it shows. Open since `v0.6.0`; the evaluation shares its wiring with the service (`src/agent/wiring.ts`, `src/learning/wiring.ts`).
+- [ ] **Carried over from `v0.6.1`** (still open after the `v0.6.2` tag)
+  - Run `pnpm run eval:prompts` on at least two model families, attach the scorecard to the release and fix what it shows. Open since `v0.6.0`, skipped again for the `v0.6.2` tag (it needs the maintainer's model credentials) and carried on; the evaluation shares its wiring with the service (`src/agent/wiring.ts`, `src/learning/wiring.ts`).
 
 - [x] **LE-1 · Outcome signals** (schema `v8`: `turn_outcomes`, `turn_replies`)
   - Every conversation turn gets an outcome linked to its transcript (`turn_id`): status, tool calls and errors, the lessons it carried, the skills it read, the feedback it got.
@@ -572,7 +572,7 @@ Not committed and not scheduled (M14). A first-party client (web, desktop or mob
 
 ---
 
-## 3. Shipped (v0.4.0 – v0.6.1)
+## 3. Shipped (v0.4.0 – v0.6.2)
 
 Completed work: the `v0.5.x` milestone record first, then one line per release. The `v0.6.x` milestones are recorded in §1 as they ship.
 
@@ -677,6 +677,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.5.9`** | Console-wide Web Admin audit: unsaved-edit guards on drawers, editors, navigation and page unload; field-level validation errors; localized API error codes (`INVALID_INPUT` + `field`, `INTERNAL`); changed-fields-only saves; enum names, cron text with time zone and English plural forms; toast, focus, forced-colors and live-log polish; a masked provider base URL no longer overwrites the stored one. |
 | **`v0.6.0`** | Foundation of the `v0.6` line (schema `v6`): session transcript with per-lane privacy (`session_events`, `GET /api/sessions`, a read-only Sessions view); context budget presets capped at half of the model's window, model limits and token calibration; `ContextCompactor` in place of the rolling summary, with a memory flush and one retry on a provider's context-overflow refusal; reply time limit with a soft deadline that hands work to a background task, read-only tools in parallel; every model-facing text in English in three cache-ordered prompt layers; `pnpm run eval:prompts` and `pnpm run docs:check`; hygiene fixes FX-1 – FX-7; the user guide (`docs/guide/`). |
 | **`v0.6.1`** | Layered memory and knowledge (schema `v7`): a self-stated profile per person with an audience rule; retired memories restorable for 30 days; one write path with `ADD` / `UPDATE` / `SUPERSEDE` / `NOOP` decisions limited in code; recall with relevance floors; standing notes; episodes of earlier work with `session_search`; keyword history search for members; a knowledge base with heading-aware index, hybrid search, import (Markdown, text, HTML, CSV, JSON, DOCX, PDF through a model), cited answers, strict mode and sharing of global documents; optional `fast` and `agent` slots with stand-ins; usage by purpose; retired official extensions pointed out; the items carried over from `v0.6.0` except the scorecard. |
+| **`v0.6.2`** | Learning and evolution (schema `v8`): an outcome for every turn with corrections, praise, reactions, repeated requests and tool errors as signals; lessons with reach, origin, evidence and confidence, picked per message, with `LESSONS.md` as their mirror; reach decided in code from the origin of the evidence (owner, moderator, member; autonomous runs and tool output teach nothing) and screening of learned text; the skill lifecycle (a draft after the second similar multi-step task, revisions, retirement, a catalog chosen by relevance and track record); owner-preference proposals; reflection split by whose evidence it is; the learning ledger with approve, reject and undo, a mode per kind, a switch per conversation, a daily learning budget and a weekly summary; the inbound `reaction` event with `channel-telegram`, `channel-discord`, `channel-slack` and `channel-feishu` `v2.1.0`; the **Learning** tab and the dashboard figures. |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
