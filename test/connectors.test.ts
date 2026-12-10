@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
   AdvisoryLookupClient,
   assertReadOnlyGraphql,
@@ -10,7 +10,11 @@ import {
   ReadOnlyHttpClient,
   ReadOnlyViolationError,
 } from "../src/connectors";
+import { errorText, setDefaultLocale } from "../src/i18n";
 import { BlockedUrlError, isPublicIp } from "../src/web/ssrf";
+
+// Gap reasons follow the installation's default locale; a test that changes it must not leak into the next.
+afterEach(() => setDefaultLocale("zh-CN"));
 
 const allowLocal = (ip: string) => ip === "127.0.0.1" || isPublicIp(ip);
 const json = (body: unknown, init: ResponseInit = {}) =>
@@ -163,12 +167,15 @@ describe("ReadOnlyHttpClient", () => {
   test("SSRF: default policy refuses loopback and redirects are re-validated and bounded", async () => {
     await expect(new ReadOnlyHttpClient().requestJson({ url: `${base}/ok` })).rejects.toBeInstanceOf(BlockedUrlError);
     await expect(http.requestJson({ url: `${base}/to-metadata` })).rejects.toBeInstanceOf(BlockedUrlError);
-    await expect(http.requestJson({ url: `${base}/loop` })).rejects.toThrow("重定向次数过多");
+    const loop = await http.requestJson({ url: `${base}/loop` }).catch((e: unknown) => e);
+    expect(loop).toBeInstanceOf(ConnectorError);
+    expect((loop as Error).message).toBe("Too many redirects");
+    expect(errorText(loop, "zh-CN")).toBe("重定向次数过多");
     await expect(http.requestJson({ url: "file:///etc/passwd" })).rejects.toBeInstanceOf(BlockedUrlError);
   });
 
   test("byte cap, invalid JSON and directAccess", async () => {
-    await expect(http.requestJson({ url: `${base}/big` })).rejects.toThrow("字节上限");
+    await expect(http.requestJson({ url: `${base}/big` })).rejects.toThrow("byte limit");
     await expect(http.requestJson({ url: `${base}/big`, maxBytes: 10_000 })).resolves.toMatchObject({ ok: true });
     await expect(http.requestJson({ url: `${base}/not-json` })).rejects.toBeInstanceOf(ConnectorError);
     const owner = new ReadOnlyHttpClient({ isAllowedIp: allowLocal, directAccess: "owner" });
@@ -184,7 +191,7 @@ describe("ReadOnlyHttpClient", () => {
     const capped = await http.paginateRest<number>({ url: `${base}/pages?page=1`, maxPages: 2 });
     expect(capped).toEqual({ items: [10, 11, 20, 21], pages: 2, truncated: true });
     expect(await http.paginateRest({ url: `${base}/cyclic` })).toEqual({ items: [1], pages: 1, truncated: true });
-    await expect(http.paginateRest({ url: `${base}/foreign-next` })).rejects.toThrow("跨域");
+    await expect(http.paginateRest({ url: `${base}/foreign-next` })).rejects.toThrow("another origin");
     const err = await http.paginateRest({ url: `${base}/forbidden` }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConnectorHttpError);
     expect(err).toMatchObject({ status: 403, rateLimitRemaining: 42, rateLimitReset: 1700000000, retryAfter: "60", acceptedPermissions: "security_events=read" });
@@ -197,7 +204,7 @@ describe("ReadOnlyHttpClient", () => {
     expect(posted?.method).toBe("POST");
     expect(JSON.parse(posted?.body ?? "{}")).toMatchObject({ variables: {} });
     await expect(http.graphqlQuery({ url: `${base}/graphql`, query: "{ boom }" })).rejects.toBeInstanceOf(GraphqlResponseError);
-    await expect(http.graphqlQuery({ url: `${base}/graphql-redirect`, query: "{ a }" })).rejects.toThrow("重定向");
+    await expect(http.graphqlQuery({ url: `${base}/graphql-redirect`, query: "{ a }" })).rejects.toThrow("redirected");
 
     const extractPage = (d: unknown) => {
       const c = (d as { c: { nodes: number[]; pageInfo: { hasNextPage: boolean; endCursor: string } } }).c;
@@ -313,6 +320,9 @@ describe("GitHubReadOnlyClient against a mock GitHub API", () => {
     await expect(anon.listOwnedActiveRepos()).rejects.toThrow("owner");
     const gap = await anon.listDependabotAlerts("me/alpha");
     expect(gap).toEqual({ ok: false, gap: { area: "dependabot", repo: "me/alpha", reason: "未配置 GitHub 凭据，无法查询" } });
+    // A gap is a record without a reader at hand: it is worded in the installation's default locale.
+    setDefaultLocale("en");
+    expect(await anon.listDependabotAlerts("me/alpha")).toEqual({ ok: false, gap: { area: "dependabot", repo: "me/alpha", reason: "No GitHub credential is configured, so this was not checked" } });
   });
 
   test("security alerts: data when allowed, explicit CoverageGap on 403/404", async () => {
@@ -324,6 +334,11 @@ describe("GitHubReadOnlyClient against a mock GitHub API", () => {
     }
     const depGap = await gh.listDependabotAlerts("me/zeta");
     expect(depGap).toEqual({ ok: false, gap: { area: "dependabot", repo: "me/zeta", status: 403, reason: "无权限或功能未启用（Dependabot alerts are disabled for this repository.）" } });
+    setDefaultLocale("en");
+    expect(await gh.listDependabotAlerts("me/zeta")).toMatchObject({
+      ok: false, gap: { status: 403, reason: "No permission, or the feature is not enabled (Dependabot alerts are disabled for this repository.)" },
+    });
+    setDefaultLocale("zh-CN");
 
     const cs = await gh.listCodeScanningAlerts("me/alpha");
     expect(cs.ok).toBe(false);
@@ -358,7 +373,7 @@ describe("GitHubReadOnlyClient against a mock GitHub API", () => {
       expect(res.pullRequests[0]?.mergedAt).toBe("2026-12-02T00:00:00Z");
       expect(res.issues[0]?.labels).toEqual(["bug"]);
     }
-    await expect(gh.listRepoIssuesAndPrsSince("me/../x", "2026-01-01T00:00:00Z")).rejects.toThrow("无效的仓库名");
+    await expect(gh.listRepoIssuesAndPrsSince("me/../x", "2026-01-01T00:00:00Z")).rejects.toThrow("Invalid repository name");
   });
 
   test("readRepoFile decodes base64, caps size and rejects traversal", async () => {
@@ -371,7 +386,7 @@ describe("GitHubReadOnlyClient against a mock GitHub API", () => {
     expect(await gh.readRepoFile("me/alpha", "missing.txt")).toMatchObject({ ok: false, gap: { status: 404 } });
     const before = requests.length;
     for (const bad of ["../secrets", "a/../../b", "/etc/passwd", "a\\b", "", "a//b", "./x"]) {
-      await expect(gh.readRepoFile("me/alpha", bad)).rejects.toThrow("非法的文件路径");
+      await expect(gh.readRepoFile("me/alpha", bad)).rejects.toThrow("Invalid file path");
     }
     expect(requests.length).toBe(before);
   });

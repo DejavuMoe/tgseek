@@ -1,5 +1,5 @@
 import { type Logger, redact } from "../logger";
-import { HIDDEN } from "../privacy";
+import { isHiddenMarker } from "../privacy";
 import type { EgressRoute, ProxyDomain, ProxyRouter } from "./proxy-router";
 
 /**
@@ -37,7 +37,7 @@ export interface TraceInfo {
 export function parseTrace(body: string): TraceInfo {
   const field = (k: string) => new RegExp(`^${k}=(.*)$`, "m").exec(body)?.[1]?.trim();
   const short = (value: string | undefined) => (value && /^[\w-]{1,16}$/.test(value) ? value : undefined);
-  return { ownIp: field("ip") === HIDDEN, warp: short(field("warp")), colo: short(field("colo")) };
+  return { ownIp: isHiddenMarker(field("ip")), warp: short(field("warp")), colo: short(field("colo")) };
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<boolean> {

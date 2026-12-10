@@ -1,0 +1,41 @@
+import { messages } from "../define";
+
+/** Files and captions tools send to a chat (the exported chat history). Tool results for a model stay English in the code. */
+export const tools = messages(
+  {
+    "tools.chatExport.owner": "主人",
+    "tools.chatExport.bot": "机器人",
+    "tools.chatExport.channel": "频道",
+    "tools.chatExport.earliest": "最早",
+    "tools.chatExport.untitled": "未命名",
+    "tools.chatExport.title": "聊天记录：{title}",
+    "tools.chatExport.chat": "会话：{title}（chat_id {chatId}）",
+    "tools.chatExport.chatWithUsername": "会话：{title}（chat_id {chatId}，@{username}）",
+    "tools.chatExport.range": "时间范围：{range}（{timeZone}）",
+    "tools.chatExport.count": "消息数：{n}",
+    "tools.chatExport.countTruncated": "消息数：{n}（超过 {max} 条，只导出了最近的 {max} 条）",
+    "tools.chatExport.exportedAt": "导出时间：{time}",
+    "tools.chatExport.mdLine": "- `{time}` **[{sender}]** #{id}{reply}：{content}",
+    "tools.chatExport.caption": "{title} 的聊天记录（{n} 条{filters}）",
+    "tools.chatExport.captionSender": "，只含 {sender}",
+    "tools.chatExport.captionKeyword": "，关键词「{keyword}」",
+  },
+  {
+    "tools.chatExport.owner": "owner",
+    "tools.chatExport.bot": "bot",
+    "tools.chatExport.channel": "channel",
+    "tools.chatExport.earliest": "the beginning",
+    "tools.chatExport.untitled": "Untitled",
+    "tools.chatExport.title": "Chat history: {title}",
+    "tools.chatExport.chat": "Conversation: {title} (chat_id {chatId})",
+    "tools.chatExport.chatWithUsername": "Conversation: {title} (chat_id {chatId}, @{username})",
+    "tools.chatExport.range": "Time range: {range} ({timeZone})",
+    "tools.chatExport.count": "Messages: {n}",
+    "tools.chatExport.countTruncated": "Messages: {n} (more than {max}; only the latest {max} were exported)",
+    "tools.chatExport.exportedAt": "Exported at: {time}",
+    "tools.chatExport.mdLine": "- `{time}` **[{sender}]** #{id}{reply}: {content}",
+    "tools.chatExport.caption": "Chat history of {title} ({n} message{filters})|Chat history of {title} ({n} messages{filters})",
+    "tools.chatExport.captionSender": ", only {sender}",
+    "tools.chatExport.captionKeyword": ", keyword \"{keyword}\"",
+  },
+);

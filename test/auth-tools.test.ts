@@ -126,8 +126,22 @@ describe("tool visibility (§6.4 line 2)", () => {
   test("plain chat users only see memory tools, their own profile and sessions, and this chat's history search", () => {
     const { executor, ctxFor } = setup();
     expect(names(executor.getVisibleTools(ctxFor("7", ["chat"])))).toEqual([
-      "chat_history_search", "memory_list", "memory_profile", "memory_save", "memory_search", "session_forget", "session_search",
+      "chat_history_search", "memory_list", "memory_profile", "memory_save", "memory_search", "session_forget", "session_search", "web_fetch_clean",
     ]);
+  });
+
+  test("reading a web page needs only chat, but is not offered where the direct-access rule would refuse the caller", () => {
+    const { executor, ctxFor } = setup();
+    const offered = (web: Partial<ToolContext["services"]["web"]>, callerId: string, caps: Capability[]) => {
+      const ctx = ctxFor(callerId, caps);
+      return names(executor.getVisibleTools({ ...ctx, services: { ...ctx.services, web: { ...ctx.services.web, ...web } } })).includes("web_fetch_clean");
+    };
+    // No proxy and direct access for owners only (the default): a member's call could only fail.
+    const ownerOnly = { allows: (req: { byOwner?: boolean } = {}) => req.byOwner === true };
+    expect(offered(ownerOnly, "7", ["chat"])).toBe(false);
+    expect(offered(ownerOnly, OWNER_ID, [...CAPABILITIES])).toBe(true);
+    expect(offered({ allows: () => true }, "7", ["chat"])).toBe(true);
+    expect(offered({ allows: () => true }, "7", [])).toBe(false);
   });
 
   test("moderators see group tools but no system tools", () => {
@@ -151,7 +165,7 @@ describe("tool visibility (§6.4 line 2)", () => {
     expect(inDm.some((n) => n.startsWith("mod_"))).toBe(false);
     // No platform-specific tool survives in the core.
     expect([...inDm, ...inGroup].some((n) => n.includes("sticker"))).toBe(false);
-    for (const name of ["digest_generate", "channel_publish", "web_fetch_clean", "job_manage"]) {
+    for (const name of ["digest_generate", "channel_publish", "job_manage"]) {
       expect(inDm).toContain(name);
       expect(inGroup).toContain(name);
       expect(names(executor.getVisibleTools(ctxFor("8", ["chat", "mod"])))).not.toContain(name);

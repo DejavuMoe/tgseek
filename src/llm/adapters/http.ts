@@ -1,6 +1,7 @@
 import { USER_AGENT } from "../../config";
 import type { Provider } from "../../db/repo/providers";
 import { LlmError } from "../types";
+import { sseEvents, type SseEvent } from "./sse";
 
 const RETRYABLE_STATUS = new Set([408, 409, 502, 503, 504, 529]);
 const MAX_ERROR_BODY = 600;
@@ -68,18 +69,19 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * POSTs JSON and returns the parsed body. Retries once on transient upstream
- * failures (5xx gateway errors, overload, network errors) while the caller's
- * deadline allows it.
+ * Sends the request and returns the response once its status says it worked.
+ * Retries once on transient upstream failures (5xx gateway errors, overload,
+ * network errors) while the caller's deadline allows it; nothing of the body
+ * has been read by then, so a retry never repeats part of an answer.
  */
-export async function requestJson(
+async function send(
   method: "GET" | "POST",
   url: string,
   headers: Record<string, string>,
   body: unknown,
   signal: AbortSignal,
   providerId?: string,
-): Promise<unknown> {
+): Promise<Response> {
   let egress: { proxy?: Exclude<Bun.FetchProxyOption, false> };
   try {
     egress = llmFetchOptions(providerId);
@@ -104,13 +106,14 @@ export async function requestJson(
       lastError = new LlmError(`network error: ${(err as Error).message}`);
       continue;
     }
-    const text = await res.text();
-    if (res.ok) {
-      try {
-        return JSON.parse(text) as unknown;
-      } catch {
-        throw new LlmError(`upstream returned non-JSON body (HTTP ${res.status})`, res.status, text.slice(0, MAX_ERROR_BODY));
-      }
+    if (res.ok) return res;
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (cause) {
+      if (signal.aborted) throw new LlmError(`request aborted: ${String(signal.reason ?? "timeout")}`);
+      lastError = new LlmError(`network error: ${(cause as Error).message}`);
+      continue;
     }
     const err = new LlmError(
       `upstream HTTP ${res.status}: ${extractErrorMessage(text)}`,
@@ -121,6 +124,87 @@ export async function requestJson(
     lastError = err;
   }
   throw lastError instanceof Error ? lastError : new LlmError(String(lastError));
+}
+
+async function readText(res: Response, signal: AbortSignal): Promise<string> {
+  try {
+    return await res.text();
+  } catch (err) {
+    if (signal.aborted) throw new LlmError(`request aborted: ${String(signal.reason ?? "timeout")}`);
+    throw new LlmError(`network error: ${(err as Error).message}`);
+  }
+}
+
+function parseJsonBody(text: string, status: number): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new LlmError(`upstream returned non-JSON body (HTTP ${status})`, status, text.slice(0, MAX_ERROR_BODY));
+  }
+}
+
+/** Sends a request and returns the parsed JSON body. */
+export async function requestJson(
+  method: "GET" | "POST",
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  signal: AbortSignal,
+  providerId?: string,
+): Promise<unknown> {
+  const res = await send(method, url, headers, body, signal, providerId);
+  return parseJsonBody(await readText(res, signal), res.status);
+}
+
+/** What a streaming request came back with: events, or one JSON body from a provider that ignored `stream`. */
+export type StreamResponse = { events: AsyncGenerator<SseEvent> } | { json: unknown };
+
+/**
+ * POSTs a request that asks for a stream. `onActivity` is called for every
+ * chunk received. A broken connection or an aborted read ends the event
+ * iteration with an `LlmError`.
+ */
+export async function requestStream(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  signal: AbortSignal,
+  providerId?: string,
+  onActivity?: () => void,
+): Promise<StreamResponse> {
+  const res = await send("POST", url, { ...headers, accept: "text/event-stream" }, body, signal, providerId);
+  onActivity?.();
+  const type = res.headers.get("content-type") ?? "";
+  if (!res.body || /\bjson\b/i.test(type)) return { json: parseJsonBody(await readText(res, signal), res.status) };
+  const source = sseEvents(res.body, onActivity);
+  async function* events(): AsyncGenerator<SseEvent> {
+    try {
+      yield* source;
+    } catch (err) {
+      if (err instanceof LlmError) throw err;
+      if (signal.aborted) throw new LlmError(`request aborted: ${String(signal.reason ?? "timeout")}`);
+      throw new LlmError(`stream interrupted: ${(err as Error).message}`);
+    }
+  }
+  return { events: events() };
+}
+
+/** The JSON of one stream event; a provider's keep-alive or malformed line yields null. */
+export function eventJson<T>(event: SseEvent): T | null {
+  if (!event.data || event.data === "[DONE]") return null;
+  try {
+    const value: unknown = JSON.parse(event.data);
+    return value && typeof value === "object" ? (value as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Raises the error a provider reports inside a stream that started with HTTP 200. */
+export function streamError(error: unknown, status?: number): LlmError {
+  const e = error as { message?: unknown; type?: unknown; code?: unknown } | string | null | undefined;
+  const message = typeof e === "string" ? e : typeof e?.message === "string" ? e.message : JSON.stringify(e ?? "unknown error").slice(0, 200);
+  return new LlmError(`upstream stream error: ${message}`, status);
 }
 
 function extractErrorMessage(body: string): string {

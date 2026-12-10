@@ -179,7 +179,79 @@ export interface RuntimeSettingsValues {
   contextBudget: ContextBudget;
   /** Time limit of one reply (60-900 s). */
   chatTurnTimeoutSec: number;
+  /** Language of the bot's own notices in a chat that has none of its own (v0.6.3). */
+  defaultLocale: Locale;
+  /** Web search (v0.6.3); a change always sends the whole object. */
+  search: SearchSettings;
 }
+/** A language the bot writes its own notices in. */
+export type Locale = "zh-CN" | "en";
+
+// ---- Web search (v0.6.3) ----------------------------------------------------------------
+
+export type SearchMode = "off" | "auto" | "native" | "backend";
+export type SearchBackend = "searxng" | "brave" | "tavily";
+/** What answers a search: a configured service, or the chat model's own search. */
+export type SearchProvider = SearchBackend | "native";
+/** Why search cannot run although it is switched on (`SEARCH_PROBLEMS` in src/web/search/index.ts). */
+export type SearchProblem =
+  | "no_backend" | "no_address" | "no_key" | "no_vault" | "no_chat_model" | "no_native_search" | "native_unknown" | "nothing_available";
+export interface SearchSettings {
+  mode: SearchMode;
+  backend: SearchBackend | null;
+  /** SearXNG only. */
+  baseUrl: string | null;
+  /** The SearXNG address is on a private network: reached directly, without the proxy or the public-address check. */
+  allowPrivateNetwork: boolean;
+  /** Name of the vault secret with the API key; it must be released to `tool:web_search`. */
+  secret: string | null;
+  /** 1–10. */
+  maxResults: number;
+  access: "all" | "owner";
+}
+export interface SearchStatus { mode: SearchMode; provider: SearchProvider | null; problem?: SearchProblem }
+export interface SearchResult { title: string; url: string; snippet: string; publishedAt?: string }
+/** `POST /api/search/test`: `error` is an English diagnostic from the service, shown as it is. */
+export type SearchTestResult =
+  | { ok: true; source: SearchProvider; latencyMs: number; results: SearchResult[]; answer?: string }
+  | { ok: false; latencyMs: number; error: string; status?: number };
+
+// ---- Conversation behaviour and onboarding (v0.6.3) ----------------------------------------
+
+/** `followup`: after an answer, the same member's next messages wake the bot for a while; `strict`: only a mention, a reply or a wake word. */
+export type Engagement = "strict" | "followup";
+export type StreamingMode = "auto" | "off";
+export interface ConversationView {
+  scopeKey: string; chatType: ChatType;
+  engagement: Engagement;
+  /** 30–900 s. */
+  followupWindowSec: number;
+  /** Null follows `defaultLocale`. */
+  locale: Locale | null;
+  streaming: StreamingMode;
+  defaultLocale: Locale;
+}
+/** Who may talk to the bot in one group: owners only, the group's admins, or every member. */
+export type ChatAccess = "owner" | "chat_admin" | "everyone";
+export interface OnboardingGroup {
+  scopeKey: string; instanceId: string; platform: string; chatId: string; title: string;
+  access: ChatAccess;
+  /** Somebody chose for this group (it is open to a role, or an owner said to keep it closed). */
+  decided: boolean;
+}
+export type HealthHint =
+  | { code: "access_closed"; groups: number }
+  | { code: "digest_unset" }
+  | { code: "search_off"; problem?: SearchProblem }
+  /** `message` is English text from the channel plugin. */
+  | { code: "channel_problem"; instanceId: string; problem: string; message: string };
+export interface OnboardingView {
+  access: OnboardingGroup[];
+  hints: HealthHint[];
+  testMessage: { sentAt: number | null; owners: number };
+}
+export interface TestMessageResult { sent: number; failed: Array<{ instanceId: string; error: string }>; sentAt: number | null }
+
 export type ContextBudget = "compact" | "balanced" | "generous";
 export interface ChatContextView { scopeKey: string; contextBudget: ContextBudget | null; effective: ContextBudget; budgetTokens: number }
 export interface SessionScope { scopeKey: string; title: string; turns: number; lastAt: number }

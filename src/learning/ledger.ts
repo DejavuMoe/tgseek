@@ -21,6 +21,7 @@ import type { Repos } from "../db/repo";
 import type { LearningEvent, LearningKind, NewLearningEvent } from "../db/repo/learning-events";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { escapeHtml } from "../format/html";
+import { chatLocale, errorText, LocalizedError, t, type Locale, type Msg } from "../i18n";
 import type { Logger } from "../logger";
 import type { Scope } from "../scope";
 
@@ -37,10 +38,10 @@ export const PENDING_NOTICES_PER_HOUR = 6;
 export const WEEKLY_SUMMARY_ITEMS = 8;
 const HOUR_MS = 3_600_000;
 
-export class LedgerError extends Error {
+export class LedgerError extends LocalizedError {
   override name = "LedgerError";
-  constructor(message: string, readonly code: "NOT_FOUND" | "WRONG_STATUS" | "UNSUPPORTED" | "FAILED", readonly status = 409) {
-    super(message);
+  constructor(message: string | Msg, readonly code: "NOT_FOUND" | "WRONG_STATUS" | "UNSUPPORTED" | "FAILED", readonly status = 409, options?: ErrorOptions) {
+    super(message, options);
   }
 }
 
@@ -66,7 +67,13 @@ export interface LedgerDeps {
   now?: () => number;
 }
 
-const KIND_LABELS: Record<LearningKind, string> = { fact: "事实", profile: "个人资料", lesson: "经验", skill: "技能", preference: "所有者偏好" };
+/** The name of a kind of learned change, for the owner's notices. */
+export function kindLabel(locale: Locale, kind: LearningKind): string {
+  return t(locale, `learning.kind.${kind}`);
+}
+
+/** A notice to the owner, worded per owner chat. */
+export type OwnerNotice = string | ((locale: Locale) => string);
 
 const payloadSchema = z.object({ eventId: z.number().int().positive() });
 
@@ -208,9 +215,13 @@ export class LearningLedger {
     }
   }
 
-  private async toOwners(build: (scope: Scope) => { html: string; buttons?: ButtonRows }): Promise<number> {
+  private locale(scopeKey: string): Locale {
+    return chatLocale(this.deps.repos.settings, scopeKey);
+  }
+
+  private async toOwners(build: (scope: Scope, locale: Locale) => { html: string; buttons?: ButtonRows }): Promise<number> {
     const sends = this.deps.ownerScopes().map(async (scope) => {
-      const { html, buttons } = build(scope);
+      const { html, buttons } = build(scope, this.locale(scope.key));
       await this.deps.port.sendHtml(scope.key, html, { record: false, ...(buttons?.length ? { buttons } : {}) });
     });
     const results = await Promise.allSettled(sends);
@@ -224,23 +235,29 @@ export class LearningLedger {
     this.noticeTimes = this.noticeTimes.filter((at) => now - at < HOUR_MS);
     if (this.noticeTimes.length >= PENDING_NOTICES_PER_HOUR) return;
     this.noticeTimes.push(now);
-    const reason = typeof event.evidence.reason === "string" && event.evidence.reason.trim() ? `\n依据：${escapeHtml(event.evidence.reason.trim().slice(0, 300))}` : "";
-    await this.toOwners((scope) => {
+    const evidence = typeof event.evidence.reason === "string" ? event.evidence.reason.trim() : "";
+    await this.toOwners((scope, locale) => {
       const approve = this.buttons(LEARNING_ACTION_APPROVE, scope, event.id);
       const reject = this.buttons(LEARNING_ACTION_REJECT, scope, event.id);
+      const reason = evidence ? t(locale, "learning.pending.reason", { reason: escapeHtml(evidence.slice(0, 300)) }) : "";
       return {
-        html: `🧠 我想记下一条${KIND_LABELS[event.kind]}（尚未生效）：\n<blockquote>${escapeHtml(event.summary)}</blockquote>${reason}\n也可以在管理后台 → 智能体与权限 → 学习 中处理。`,
-        buttons: approve && reject ? [[{ text: "✅ 采纳", data: approve }, { text: "🗑 丢弃", data: reject }]] : undefined,
+        html: t(locale, "learning.pending.notice", { kind: kindLabel(locale, event.kind), summary: escapeHtml(event.summary), reason }),
+        buttons: approve && reject
+          ? [[{ text: t(locale, "learning.button.approve"), data: approve }, { text: t(locale, "learning.button.discard"), data: reject }]]
+          : undefined,
       };
     });
   }
 
   /** Tells the owner something that needs no decision (learning paused, a skill disabled). Never throws. */
-  async notice(html: string, undoEventId?: number): Promise<void> {
+  async notice(html: OwnerNotice, undoEventId?: number): Promise<void> {
     try {
-      await this.toOwners((scope) => {
+      await this.toOwners((scope, locale) => {
         const undo = undoEventId ? this.buttons(LEARNING_ACTION_UNDO, scope, undoEventId) : null;
-        return { html, buttons: undo ? [[{ text: "↩️ 撤销", data: undo }]] : undefined };
+        return {
+          html: typeof html === "string" ? html : html(locale),
+          buttons: undo ? [[{ text: t(locale, "learning.button.undo"), data: undo }]] : undefined,
+        };
       });
     } catch (err) {
       this.deps.log?.debug("learning notice failed", { err });
@@ -269,21 +286,28 @@ export class LearningLedger {
     if (applied.length === 0 && pending === 0) return false;
     const counts = new Map<LearningKind, number>();
     for (const event of applied) counts.set(event.kind, (counts.get(event.kind) ?? 0) + 1);
-    const totals = [...counts].map(([kind, n]) => `${KIND_LABELS[kind]} ${n}`).join(" · ") || "无";
     // What changes how the agent works comes first; a member's own items are counted, not shown.
     const order: Record<LearningKind, number> = { preference: 0, skill: 1, lesson: 2, fact: 3, profile: 4 };
     const visible = applied.filter(shownToOwner).sort((a, b) => order[a.kind] - order[b.kind] || b.id - a.id);
     const listed = visible.slice(0, WEEKLY_SUMMARY_ITEMS);
     const rest = applied.length - listed.length;
-    const lines = listed.map((event, i) => `${i + 1}. [${KIND_LABELS[event.kind]}] ${escapeHtml(event.summary)}`);
-    const html = [
-      "🧠 <b>本周学习小结</b>",
-      `新学到：${totals}${undone ? `；已撤销 ${undone}` : ""}${pending ? `；待确认 ${pending}` : ""}`,
-      ...lines,
-      rest > 0 || pending > 0 ? `其余${rest > 0 ? ` ${rest} 条` : ""}${pending ? "和待确认的条目" : ""}在管理后台 → 智能体与权限 → 学习。` : null,
-      listed.length ? "点下面的编号可以撤销对应的一条。" : null,
-    ].filter(Boolean).join("\n");
-    const sent = await this.toOwners((scope) => {
+    const summary = (locale: Locale) => {
+      const totals = [...counts].map(([kind, n]) => `${kindLabel(locale, kind)} ${n}`).join(" · ") || t(locale, "learning.weekly.none");
+      const lines = listed.map((event, i) => `${i + 1}. [${kindLabel(locale, event.kind)}] ${escapeHtml(event.summary)}`);
+      const elsewhere = rest > 0
+        ? t(locale, pending > 0 ? "learning.weekly.restAndPending" : "learning.weekly.rest", { n: rest })
+        : pending > 0 ? t(locale, "learning.weekly.pendingOnly") : null;
+      return [
+        t(locale, "learning.weekly.title"),
+        t(locale, "learning.weekly.learned", { totals })
+          + (undone ? t(locale, "learning.weekly.undone", { n: undone }) : "")
+          + (pending ? t(locale, "learning.weekly.pending", { n: pending }) : ""),
+        ...lines,
+        elsewhere,
+        listed.length ? t(locale, "learning.weekly.undoHint") : null,
+      ].filter(Boolean).join("\n");
+    };
+    const sent = await this.toOwners((scope, locale) => {
       const row: ButtonRows[number] = [];
       const rows: ButtonRows = [];
       for (const [i, event] of listed.entries()) {
@@ -291,7 +315,7 @@ export class LearningLedger {
         if (undo) row.push({ text: `↩️ ${i + 1}`, data: undo });
       }
       for (let i = 0; i < row.length; i += 4) rows.push(row.slice(i, i + 4));
-      return { html, buttons: rows };
+      return { html: summary(locale), buttons: rows };
     });
     this.deps.log?.info("weekly learning summary sent", { owners: sent, learned: applied.length, pending });
     return sent > 0;
@@ -307,28 +331,31 @@ export class LearningLedger {
     if (!actions) return () => {};
     const reply = (scopeKey: string, html: string) =>
       this.deps.port.sendHtml(scopeKey, html, { record: false }).then(() => undefined, (err: unknown) => this.deps.log?.warn("learning action reply failed", { err }));
-    const guarded = async (scopeKey: string, fn: () => string) => {
+    const guarded = async (scopeKey: string, fn: (locale: Locale) => string) => {
+      const locale = this.locale(scopeKey);
       let html: string;
       try {
-        html = fn();
+        html = fn(locale);
       } catch (err) {
         if (!(err instanceof LedgerError)) throw err;
-        html = err.code === "WRONG_STATUS" ? "⚠️ 这一条已经处理过了。" : err.code === "NOT_FOUND" ? "⚠️ 这一条已经不存在了。" : `⚠️ 没能完成：${escapeHtml(err.message)}`;
+        html = err.code === "WRONG_STATUS"
+          ? t(locale, "learning.action.handled")
+          : err.code === "NOT_FOUND" ? t(locale, "learning.action.gone") : t(locale, "learning.action.failed", { error: escapeHtml(errorText(err, locale)) });
       }
       await reply(scopeKey, html);
     };
     const disposers = [
-      actions.registerKind(LEARNING_ACTION_APPROVE, ({ scope, fromId, payload }) => guarded(scope.key, () => {
+      actions.registerKind(LEARNING_ACTION_APPROVE, ({ scope, fromId, payload }) => guarded(scope.key, (locale) => {
         const event = this.approve(payloadSchema.parse(payload).eventId, `owner:${fromId}`);
-        return `✅ 已采纳这条${KIND_LABELS[event.kind]}。`;
+        return t(locale, "learning.action.approved", { kind: kindLabel(locale, event.kind) });
       })),
-      actions.registerKind(LEARNING_ACTION_REJECT, ({ scope, fromId, payload }) => guarded(scope.key, () => {
+      actions.registerKind(LEARNING_ACTION_REJECT, ({ scope, fromId, payload }) => guarded(scope.key, (locale) => {
         const event = this.reject(payloadSchema.parse(payload).eventId, `owner:${fromId}`);
-        return `🗑 已丢弃这条${KIND_LABELS[event.kind]}。`;
+        return t(locale, "learning.action.rejected", { kind: kindLabel(locale, event.kind) });
       })),
-      actions.registerKind(LEARNING_ACTION_UNDO, ({ scope, fromId, payload }) => guarded(scope.key, () => {
+      actions.registerKind(LEARNING_ACTION_UNDO, ({ scope, fromId, payload }) => guarded(scope.key, (locale) => {
         const event = this.undo(payloadSchema.parse(payload).eventId, `owner:${fromId}`);
-        return `↩️ 已撤销这条${KIND_LABELS[event.kind]}：${escapeHtml(event.summary)}`;
+        return t(locale, "learning.action.undone", { kind: kindLabel(locale, event.kind), summary: escapeHtml(event.summary) });
       })),
     ];
     return () => {

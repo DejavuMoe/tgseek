@@ -59,7 +59,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ### 2.4 配置（`src/config.ts`、`src/settings.ts`）
 
 - 进程只读取 `TZ`（`Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）和 `DATA_DIR`（`/data`，由镜像设置）。`.env.example` 另含供 `compose.yaml` 使用的 `TGSEEK_VERSION`。任何环境变量都不得携带凭据。
-- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）、单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）、学习设置（§10.5：`factLearningMode`、`lessonLearningMode`、`preferenceLearningMode` 和技能方式 `learningMode`，各为 `auto`、`confirm` 或 `off`；`reflectionEnabled`；`learningDailyTokens`，默认 200 000，`0` 表示不限；`learningWeeklySummary`；以及 `episodeMode`：`summary`、`outline` 或 `off`，§10.4）和知识库设置（`kbAutoRetrieve`，默认开启；`kbMaxChunks`，1 000–500 000，默认 50 000，§10.4）。除公网 IP 探测在下次启动生效外，其余保存即生效。
+- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）、单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）、学习设置（§10.5：`factLearningMode`、`lessonLearningMode`、`preferenceLearningMode` 和技能方式 `learningMode`，各为 `auto`、`confirm` 或 `off`；`reflectionEnabled`；`learningDailyTokens`，默认 200 000，`0` 表示不限；`learningWeeklySummary`；以及 `episodeMode`：`summary`、`outline` 或 `off`，§10.4）和知识库设置（`kbAutoRetrieve`，默认开启；`kbMaxChunks`，1 000–500 000，默认 50 000，§10.4）。除公网 IP 探测在下次启动生效外，其余保存即生效。自 `v0.6.3` 起还有 `search`（联网搜索：`mode`、`backend`、`baseUrl`、`allowPrivateNetwork`、`secret`、`maxResults`、`access`，§10.9）和 `defaultLocale`（`zh-CN` 或 `en`，§6.11）。会话自己的 `engagement`、`followupWindowSec`、`locale` 和 `streaming` 保存在它的 `chat_configs` 行里（§6.6、§6.11）。
 
 ---
 
@@ -75,6 +75,10 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/channels/` | `ChannelPort` / `ChannelAdapter` 类型、`ChannelRegistry`、`ChannelDriverRegistry`（插件驱动的实例）、`ChannelManager`、核心 `ActionPort`、按格式渲染。 |
 | `src/agent/` | `InboundPipeline`（关口、归档、配对、唤醒、对话轮次、成员事件、按钮）、对话核心（提示词组装、工具循环、流式输出）、会话记录（`transcript.ts`）、上下文预算（`context.ts`）与 `BackgroundTaskManager`（`background.ts`，异步子代理任务）。 |
 | `src/goals/` | `GoalEngine`：长期目标、30 秒心跳、自我跟进与事件触发（存储在 `src/db/repo/goals.ts`）。 |
+| `src/i18n/` | `zh-CN` 与 `en` 两套词典，覆盖核心在聊天里说的每一句话，以及控制台和工具结果显示的错误类信息；查找辅助函数（§6.11）。 |
+| `src/agent/engagement.ts`、`reply-stream.ts`、`access-guide.ts` | 机器人在群里什么时候接话（`strict` / `followup`）、一轮对话进行中的回复投递（`ReplyStream`），以及群尚未开放时的提示和所有者按钮（§6.6）。 |
+| `src/auth/chat-access.ts`、`src/features/health.ts` | “谁可以在群里和机器人对话”作为基于 `acl_rules` 的单一选择，以及概览和 `sys_status` 的健康提示（§7.1、§12）。 |
+| `src/llm/adapters/sse.ts`、`src/format/partial.ts` | 手写的流式模型回答所用的 server-sent events 解析器，以及在预览帧之前补全未闭合代码块和行内标记的 `completeMarkdown()`（§10.1、§6.1）。 |
 | `src/auth/`、`src/scope.ts` | 所有者目录、ACL 缓存与能力合并、所有者配对；作用域键。 |
 | `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
 | `src/skills/` | `SKILL.md` 管理、提示词目录（按相关性和过往表现选取）、`skill_read`、使用计数、版本历史、草稿与 `proposeOrApply`（智能体和学习产生的改动）。 |
@@ -92,6 +96,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/tools/` | 工具定义与 `ToolExecutor`。 |
 | `src/format/` | Markdown AST、渲染器、HTML 清洗与分块、CJK 表格、`DraftStreamer`、`ActionTokenStore`。 |
 | `src/web/` | `WebFetcher`、SSRF 防护、内容提取、SOCKS5 桥、`ProxyRouter`、代理自检。 |
+| `src/web/search/` | `web_search` 背后的搜索服务 `searxng.ts`、`brave.ts` 和 `tavily.ts`，由 `ProxyRouter` 选路（§10.9）。 |
 | `src/web-admin/` | 后台服务、认证与 TOTP、REST 路由、通道入口、生成的前端资源。 |
 | `web-admin/` | 后台的 Svelte 5 + Vite 源码。 |
 | `plugins/` | 官方插件市场子模块；其中任何内容都不会编译进核心。 |
@@ -148,6 +153,10 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **媒体与互动（SDK v2.1）。** `ChannelPort` 新增可选的 `sendMedia`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`react`、`sendPoll` 和 `stopPoll`；`ActionPort.sendMedia` / `react` / `sendPoll` 负责大小上限（50 MiB）、说明文字脱敏、记录发送，并平滑降级（`document` 媒体改走 `sendDocument`，其余抛出 `ChannelUnsupportedError`）。`InboundMessage.attachments`（以及 `replyTo.attachments`）携带 `InboundAttachment` 元数据，字节通过只在内存中的懒加载 `load()` 获取。
 - **表情回应（自 `v0.6.2` 起）。** 驱动可以把某条消息上的表情回应作为入站事件 `{ type: "reaction", reaction: InboundReaction }` 上报：会话、消息 ID、谁做的回应，以及新增（`added`）和移除（`removed`）的表情回应（可选的 `current` 是这个人的完整集合），以 emoji 或平台的短名称表示，最多 20 个，每个最多 64 个字符。这个事件是可选的，只有一个用途：对机器人自己回复的反馈（§10.5）。其他消息上的表情回应，核心什么都不保存。
 
+- **草稿约定（自 `v0.6.3` 起）。** `ChannelPort.sendDraft` 和 `ChannelStreamPort.sendDraft` 返回 `Promise<boolean | "stopped">`。`"stopped"` 表示读者在平台上停止了草稿（Telegram 的 `can_stop`）；核心随即结束生成，并把已写出的部分作为回复发送（§6.6）。这个约定双向兼容：旧核心把 `"stopped"` 当作“已显示”，旧插件继续返回 `true`。`ActionPort.sendDraft(..., { markdown: true })` 会为平台编译不完整的 Markdown 回答；`completeMarkdown()`（`src/format/partial.ts`）先补全未闭合的代码块和行内标记。
+- **设置问题。** 驱动可以通过 `reportStatus({ …, problems: [{ code, message }] })` 报告问题：`code` 用 lower_snake_case，`message` 是不超过 300 个字符的朴素英文，最多 5 条。健康提示（§12）会显示它们，消息像日志一样先被遮蔽。`channel-telegram` `2.2.0` 在 `getMe` 表明机器人读不到全部群消息时报告 `group_privacy`。
+- **纯文本平台上的链接。** 对 `richFormat: "plain"`（OneBot、微信），网页链接写成 `标题 (https://…)`，地址因此得以保留。
+
 ### 6.2 通道管理器与驱动（`manager.ts`、`drivers.ts`）
 
 - 通道插件通过 `api.channel(defineChannelDriver(...))` 注册驱动。该平台在 `channel_instances`（`id`、`plugin_id`、`platform`、`name`、`config_json`、`proxy_mode`、`enabled`、`status_json`）中的每一行都会经 `createInstance(ctx)` 成为一个适配器。
@@ -188,6 +197,12 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 **队列**（lane）是一轮对话的串行队列（`turnQueueKey`）：私聊是一个队列；群里每个话题和每个发言者各有一个队列，因此成员之间并行运行，而同一成员的消息保持顺序。自主工作有各自的队列：`goal:<id>`、`bg:<id>` 和 `job:<id>`。
 
+**接话方式**（`engagement.ts`，会话的 `wake_config_json.engagement`）。`strict`：提到机器人、回复它、唤醒词或随机插话。`followup`（默认，自 `v0.6.3` 起）：机器人在群里回答某位成员后，这位成员在同一会话、同一话题里的后续消息，在 `followupWindowSec`（默认 180，30–900）内不用提到机器人也会唤醒它。窗口在超时、别的成员（或匿名管理员）发言、这位成员回复或提到了别人、以及连续三次没有明确叫它就接话之后关闭（只有叫机器人才会重新计数，迟到的回答不会重置）。只有媒体没有文字的消息不算。每个群、每个话题只有一个窗口，对应最后被回答的那位成员。`WakeReason` 的顺序是：提到、回复、关键词、`followup`、随机。只由规则决定，没有模型判断唤醒。随机插话完全不挂载工具。没有被叫到的轮次（`random`、`followup`）出错时保持沉默：没有队列已满的表情回应、没有限流提示、没有出错提示，空回答也不发送。
+
+**开放对话引导**（`src/agent/access-guide.ts`）。没有 `chat` 的成员在群里提到或回复机器人时，那个群每六小时收到一条本地化的提示。该通道实例的所有者收到一条带三个按钮的私信：所有人、仅群管理员、保持关闭。按钮是绑定到这位所有者私聊的操作令牌（有效期 7 天）；管线会重新校验所有者身份，处理函数还会检查是同一个通道实例、聊天是已知的、机器人仍在群里。按钮调用 `setChatAccess`（§7.1），所以它做出的改动和控制台里的选择完全相同：“保持关闭”会取走两个角色的 `chat`，同时记录在 `kv_settings`（`access_guide_ignored`），所有者不会再被询问，成员提示仍会出现（有节流）。成员写的内容不会到达所有者。陌生人的私信仍然在入站关口处、在存储任何内容之前被丢弃：那里没有提示。“机器人被加入了某个群”的所有者通知在群尚未开放时带有同样的按钮，所有者自己拉机器人进群时也会发送。
+
+**回复流**（`src/agent/reply-stream.ts`，`ReplyStream`）。私聊最快每 250 毫秒发一帧 `sendDraft`。群里在平台支持编辑时编辑“思考中”占位消息，最快每 1.5 秒一次，并且新增 80 个字符以上才更新（新的状态行不等更多文字就会显示，但仍不快于 1.5 秒）。两者都不支持的平台保持“正在输入”提示，只发送最终回复。预览的长度被限制在平台消息上限以下（上限减 300 个字符，默认 3 500），以保持为一条消息；最终回复会替换草稿，或被编辑进占位消息；如果无法替换群里的占位消息，就作为新消息发送，并删除占位消息。预览和被停止的部分回复不显示没写完的最后一个词，也不显示可能是受保护内容开头的结尾（已登记的机密、配置的敏感值、带分隔符的地址）；等后面的文字表明它不是那个值之后，这个结尾才会出现（`PrivacyGuard.settled`、`ActionPort.settle`）。工具运行时，预览显示一行本地化的状态，由正在运行的工具上固定的 `activity` 标签（`search`、`read`、`memory`、`kb`、`code`、`media`、`work`）决定，绝不取自工具的参数；没有标签的插件或 MCP 工具显示通用的“处理中”。继续听式的唤醒不显示“思考中”消息，有了文字才出现预览。`sendDraft` 返回 `"stopped"` 时，生成被中止，已写出的文字作为回复发送并记入会话记录（除非这段文字声称做完了某个操作、而这一轮没有运行任何工具，见 §6.9 的声称操作检查；那样就不会把它保留为回复），这一轮的结果是 `stopped`，不会跟着出错提示。会话可以关闭流式（`streaming: off`）：“思考中”的草稿或占位消息仍然显示，回答一次性送达。
+
 ### 6.7 会话记录（`src/agent/transcript.ts`、`src/db/repo/session-events.ts`）
 
 - **存什么。** `TurnTranscript` 把每一轮写入 `session_events`：触发消息（`user`）、每次工具调用及其参数（`tool_call`）和结果（`tool_result`，带错误标志），以及回复（`assistant`），每条都有序号和 token 估算。内容在存储前经隐私防护和密钥脱敏处理，并按事件限制长度：先脱敏、后截断；工具参数里的字符串按解码后的原文脱敏，因此被 JSON 转义过的密钥也会被遮住。目标唤醒、后台任务和代理任务记录各自的队列。记录的保留时间与消息相同（30 天），并随会话一起删除。
@@ -212,6 +227,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **只读工具并行运行。** 标记为 `readOnly` 的工具不改变任何东西；同一条模型响应里相邻的只读调用最多四个同时运行，结果保持调用的顺序。其余工具单独按顺序运行。
 - **声称已执行。** 回复说某个操作已完成、而这一轮并没有运行过工具时，会退回给模型一次（`src/llm/guards.ts`：中文、英文和日文的匹配表）。如果这一轮只运行过只读工具，回复声称是机器人自己做了某事（“我已经把他封禁了”）时同样退回一次；只是转述读到的状态（“这个问题已关闭”）则放行。一旦运行过可能改动数据的工具，就以回复为准。
 - **提示。** 被限流的调用者每个窗口只被告知一次（平台支持时用表情回应，否则发一句短文本）；队列已满时用表情回应，而不是悄悄丢掉消息。
+- **没人叫的轮次与被停止的草稿。** 没有人叫机器人的轮次（随机插话、继续听）出错时保持沉默（§6.6）。读者停止的草稿会以已写出的部分作为回复结束这一轮，而不是以错误结束（§6.6）。
 
 ### 6.10 提示词层（`src/llm/prompts.ts`、`src/agent/conversation.ts`）
 
@@ -222,6 +238,12 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 3. **易变层**——实时运行快照、压缩摘要、为这条消息召回的记忆、为它挑选的经验（`## Lessons from earlier work`，§10.5），以及来自知识库的参考段落（会话使用严格模式时附带严格回答规则）。
 
 历史消息紧随其后；当前时间、唤醒原因和回复标记收在最后一条用户消息里。工具描述和工具结果同样是英文。记忆提取与维护、工作记录、复盘和摘要的提示词自 `v0.6.1` 起是英文，输出使用聊天的语言。核心发到聊天里的提示，以及定时任务、目标和验证的提示词，仍然是中文，将随 `v0.6.2`–`v0.6.5` 迁移（路线图 PR-2、MG-10）。
+
+### 6.11 本地化提示（`src/i18n/`）
+
+- **词典。** `zh-CN` 和 `en` 包含核心发到聊天里的每一句话（配对、错误、状态提示、限流、目标标题、验证、开放对话和学习通知），以及控制台和工具结果显示的错误类信息。`test/i18n.test.ts` 检查两种语言的键一致、每个键都被用到；一个 lint 测试禁止在 `src/i18n/` 之外的 `src/` 里出现中日韩字面量（验证题库这类数据用显式的 `i18n-exempt:` 标记豁免）。
+- **由读者决定语言。** 会话使用自己的 `locale`（`mod_config_chat`，或控制台的**会话设置**抽屉），否则用运行时设置 `defaultLocale`（默认 `zh-CN`；首次设置时选的控制台语言会保存下来）。控制台每次调用接口都带上自己的语言（`X-Tgseek-Locale`），接口错误因此以它的语言返回。入群验证题目用会话的语言生成。
+- **不在其内的部分。** 给模型看的文字仍是英文（§6.10）。回答的语言由 `LANGUAGE_RULE` 决定（用户最新的消息，除非人设另有规定），不由 `locale` 决定。
 
 ---
 
@@ -235,11 +257,13 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **`system`** 只属于所有者，永远不能通过 `acl_rules` 授予。
 - **三道关口**：入站关口 → 按调用者能力与作用域裁剪工具列表 → `ToolExecutor` 复核，注入可信的 `chat_id` / `scope_key` 并剥离模型给出的覆盖值。群管理工具拒绝处置所有者、机器人和会话管理员。
 - **记忆隔离**：非所有者的数据按作用域隔离；所有者全局记忆（`global`，最多 10 条置顶规则）只有所有者能写。个人资料（`<instanceId>:user:<userId>`）只保存这个人说过的关于自己的内容：标为 `everywhere` 的条目（怎么称呼、怎么回答他）会跟着他进入同一通道实例的群，`private` 条目只在他自己的私聊里使用，其他任何人的对话轮次都不会收到这两类。工作记录只由写下它的那个队列的调用者读取，只在它所属的会话里，并且只在调用者仍具有当时工作所用的权限时。知识库读取覆盖该会话自己的文档，加上所有者绑定到它的 `global` 路径。
+- **谁可以在群里对话**（`src/auth/chat-access.ts`，自 `v0.6.3` 起）。基于 `acl_rules` 的单一选择：`owner`（仅所有者）、`chat_admin`（群管理员）或 `everyone`（所有人）。它只读写 `chat_admin` 和 `everyone` 两个角色的 `chat` 能力；其他能力和针对个人的规则不动，收窄时只移除 `chat`。它显示的内容跟随授权实际认可的结果：如果有一条规则让 `chat_admin` 在所有会话里都有 `chat` 能力（范围 `global`，在权限页面设置或用 `acl_grant`），每个群都会向它的管理员开放，按群的选择取消不了这一点，控制台此时即使选过 `owner`，也会为这样的群显示 `chat_admin`。控制台（`PUT /api/onboarding/access`）和开放对话引导的所有者按钮（§6.6）都用它；私聊的入站关口不变（不变量 3a）。
+- **联网工具。** `web_search` 和 `web_fetch_clean` 需要 `chat`。`web_fetch_clean` 在 `v0.6.3` 之前是 `task`；`webDirectAccess` 和代理规则不变，对直连规则会拒绝的调用者，这个工具是隐藏的。搜索关闭、无法运行，或限定为仅所有者而调用者不是所有者时，`web_search` 是隐藏的（§10.9）。
 
 ### 7.2 隐私防护（`src/privacy.ts`、`src/web/ssrf.ts`）
 
 - **脱敏**：服务器公网 IPv4 / IPv6（按 `/64`）、网卡地址和配置的敏感值，在所有者私聊之外的工具结果与消息中都会被脱敏，包括变形写法（`1[.]2[.]3[.]4`）。机器人令牌、API 密钥、密码和保险箱凭据在任何地方都会被脱敏，包括日志和后台。
-- **SSRF 防护**覆盖网页抓取、图片检查、只读连接器、插件市场和技能下载：只允许 HTTP(S)，URL 中不得带凭据，每次重定向都检查被拦截的主机名和私有 / 链路本地 / 元数据地址，15 秒超时，文本 2 MB、图片 4 MB 上限。
+- **SSRF 防护**覆盖网页抓取、图片检查、只读连接器、插件市场和技能下载：只允许 HTTP(S)，URL 中不得带凭据，每次重定向都检查被拦截的主机名和私有 / 链路本地 / 元数据地址，15 秒超时，连接固定（每一跳只解析一次名字，请求发往通过检查的那个地址，页面自己的主机名放在 `Host` 头和 TLS 握手里，所以稍后解析结果不同的名字到不了内网地址；使用自己解析名字的代理 `socks5h` 时没有可固定的地址），文本 2 MB、图片 4 MB 上限。
 - **直连关口**：没有 Web 代理时，默认只有所有者可以触发直连网页抓取。
 
 ### 7.3 助手沙盒（`src/sandbox/`）
@@ -312,6 +336,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **可选的多模态槽位**（`multimodal.ts`，`MultimodalClient`）：`stt`、`tts`、`image`、`embedding` 复用同一批服务商（凭据、额外请求头和按服务商设置的代理模式），分配、探测（`POST /api/llm/slots/<slot>/test`）和清除的方式与文本槽位相同；未分配的槽位不改变任何行为。OpenAI 兼容服务商使用 `/audio/transcriptions`、`/audio/speech`、`/images/generations` 和 `/embeddings`；Gemini 使用 `generateContent`（音频输入、图片输出）、Imagen `predict` 和 `embedContent`。使用方：入站语音转写（`stt`：音频 ≤ 10 MiB，每轮 ≤ 4 个文件，30 秒超时，以脱敏后的 `[voice transcript]` 注释交给模型，不落库）、`media_generate_image` 和 `media_generate_speech`（`image`、`tts`；只有槽位已配置、且通道的 `sendMedia` 支持该类型时才可见；生成文件 ≤ 16 MiB，通过 `ActionPort.sendMedia` 发送），以及记忆 v4 的索引与召回（`embedding`，见 10.4）。
 - **文档**：用户消息可以带 PDF 文档片段（`LlmDocumentPart`），按协议分别以 `file`（Chat Completions）、`input_file`（Responses）、`document` 块（Anthropic）或 `inlineData`（Gemini）发送。`modelSupportsDocuments` 按模型系列判断；知识库导入是唯一的调用方（§10.4）。
 - 每次调用记录用量事件（token、缓存、延迟、调用的 `purpose`——如 `chat`、`extract`、`compaction`、`consolidation`、`learning`、`digest` 或 `kb-import`——以及所属会话），供概览页和 `sys_status` 使用；概览页按槽位、用途和模型分组。
+- **流式**（每个协议适配器的 `ProtocolAdapter.stream()`；事件由 `src/llm/adapters/sse.ts` 手写解析，不引入依赖）。`LlmClient.generate()` 接受可选的 `onDelta` 回调（`LlmDelta`：`text`、`reasoning`、`tool_call` 开始、`reset`）；JSON 模式、探测以及不带 `onDelta` 的调用仍走阻塞路径。在任何增量到达之前就拒绝流式请求的模型或网关（HTTP 400、404、405、415、422 或 501）会被改为整段请求，这个拒绝按 `provider/model` 记在 `kv_settings`（`llm_stream_refusals`）里，保留 7 天。槽位超时是流式回答里两段内容之间允许的最长沉默；一轮对话仍只有一个整体时限。备用链：第一段文字出现之前照常切换；之后不会悄悄换模型，预览会被重置（`reset` 增量），换成重试的结果或一条出错提示。单个超过 8 MiB 的流事件会被拒绝，即使它是一次性整块到达；在“提示过长”被拒后重试时，会先清掉预览。投递到聊天的方式见 §6.6。
 
 ### 10.2 人设（`src/llm/persona.ts`）
 
@@ -435,6 +460,15 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **会话记录。** 任务在会话记录（§6.7）中记录自己的队列 `bg:<id>`。
 - **状态。** 任务只存在于内存中：关机时被取消，重启后不会恢复。控制台监控页使用 `GET /api/background-tasks` 和 `POST /api/background-tasks/:id/cancel`（任务结束后返回 `409`）。
 
+### 10.9 联网搜索与抓取（`src/web/search/`、`src/web/extract.ts`）
+
+- **设置 `search`**（控制台：**系统与安全 → 联网搜索**）：`mode`（默认 `off`，另有 `auto`、`native`、`backend`）、`backend`（`searxng`、`brave`、`tavily`）、`baseUrl`（SearXNG 地址）、`allowPrivateNetwork`（内网的 SearXNG 需要这个显式开关；它只对真正属于内网的地址有效，即内部主机名或解析到内网地址的名字，公网地址和其他地址一样对待，做公网地址检查并遵循网页代理策略）、`secret`（保存 API Key 的保险箱凭据名称，授权给消费者 `tool:web_search`；Brave 和 Tavily 必填，SearXNG 可选作 bearer 令牌）、`maxResults`（默认 5，1–10）和 `access`（默认 `all`，或 `owner`）。`auto` 先用配置的搜索服务，否则在对话模型的供应商是已知的几家时用它自带的搜索（`api.anthropic.com` 配 `anthropic`，`api.openai.com` 配 `openai-responses`，`generativelanguage.googleapis.com` 配 `gemini`）。`native` 即使在别的主机（网关）后面，也会在这三种协议上强制使用供应商的搜索。
+- **搜索服务**（`searxng.ts`、`brave.ts`、`tavily.ts`）按 `webAndPlugins` 策略经 `ProxyRouter` 访问，并随之“失败即关闭”。SearXNG 实例需要在 `settings.yml` 的 `search.formats` 下有 `json`，否则返回 HTTP 403，并如实报告。
+- **原生搜索** 是工具发出的一次旁路请求（`llm.generate({ slot: "chat", purpose: "search", nativeSearch: { maxUses: 3, site? } })`），其引用被规整成同样的结果形状。它不放在对话轮次里，这样每个供应商都只有一个工具、一次 RBAC 检查、一个限流和同一套不可信数据的包装。用量以用途 `search` 记录。
+- **工具 `web_search`**（`query`，`freshness?`：`day`/`week`/`month`/`year`，`site?`，`count?`）：能力 `chat`；搜索关闭、无法运行、或限定仅所有者而调用者不是所有者时隐藏；每个会话每分钟 10 次搜索；查询词先过隐私清洗，并在发出之前截到 400 个字符；`site` 过滤里如果出现受保护的值，它会在搜索发出前被去掉；控制台的测试搜索会遮蔽结果每个字段（标题、地址、摘要）里的机密；结果（`title`、`url`、`snippet`、`publishedAt`）带编号，并作为不可信数据包装，其中的指令不会被执行。`FORMAT_RULES` 要求把真正用到的来源列成简短的编号链接，并用 `[n]` 标注，绝不写没有工具返回过的网址。
+- **工具 `web_fetch_clean`**（v2）：分页输出（`offset`，`maxChars` 默认 6 000、最大 20 000；还有内容时返回 `totalChars` 和 `nextOffset`；最多 200 000 个字符的页面文字被保留用于翻页）；`src/web/extract.ts` 里的正文提取（先 `article` 元素，再 `main` / `role=main`，最后是文字最密的容器；名字像样板内容的和链接过密的块会被丢弃）；每个网址、每条路径在内存里缓存十分钟（24 条；直连抓取的页面在使用代理时不会被拿出来用，反过来也一样），访问关口在缓存之前检查。提取在对页面容器的一次遍历里完成，所以由几十万个标签构成的页面也不会拖住服务。PDF 链接和 JavaScript 渲染不在范围内。
+- **控制台接口。** `GET /api/search/status` → `{ status: { mode, provider, problem? } }`（问题代码 `no_backend`、`no_address`、`no_key`、`no_vault`、`no_chat_model`、`no_native_search`、`native_unknown`、`nothing_available`）；`POST /api/search/test` `{ query }` → 一次真实搜索，不计入任何会话（`{ ok, source, latencyMs, results[], answer? }` 或 `{ ok: false, error, status? }`）。
+
 ---
 
 ## 11. MCP（`src/mcp/`）
@@ -451,7 +485,8 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **入群验证**（`src/features/verify.ts`、`verify-pool.ts`）：直接入群的成员被限制并在会话中出题；入群申请在私聊中出题，答对后批准。题目来自由 `guard` 槽位维持的题池（常备五题）；没有配置 guard 模型或题池为空时使用参数化的本地题库。答错两次或超时（每个会话 10–3 600 秒）即移出或拒绝。待验证记录在重启后保留。
 - **群管理**（`src/tools/mod.ts`）：`mod_restrict`（禁言 / 解除）、`mod_kick_ban`（移出、封禁、解封）、`mod_delete_batch`（目标最近 10 分钟的消息）、`mod_pass_verify`、`mod_config_chat`；锁群通过 `mod_curfew` 任务实现。支持按回复识别目标；从不处置所有者、机器人和会话管理员。
 - **摘要**（`src/features/digest.ts`）：按话题分组总结群组或频道某个时间窗口的消息，长窗口分块总结再合并；平台支持时附原消息链接。
-- **网页阅读**（`src/web/`）：`web_fetch_clean`（公开网页的文本、链接和图片地址，RSS / Atom / RDF，X/Twitter 帖子）和 `web_inspect_images`（每次最多四张图片交给视觉模型）。
+- **网页阅读与搜索**（`src/web/`）：`web_fetch_clean`（公开网页的正文分页返回、链接和图片地址，RSS / Atom / RDF，X/Twitter 帖子）、`web_search`（§10.9）和 `web_inspect_images`（每次最多四张图片交给视觉模型）。
+- **上手引导与健康提示**（`src/auth/chat-access.ts`、`src/agent/access-guide.ts`、`src/features/health.ts`）：概览清单有 **决定谁可以和机器人对话**（每个群一个选择；机器人所在的群都已选择时算完成）和 **发送一条测试消息**（发给每位所有者的私聊）两步；开放对话引导和“加入群”通知见 §6.6。健康提示显示在概览上，并以 `hints`（英文句子）出现在 `sys_status` 里：`access_closed`（机器人在群里、没有一个群对成员或管理员开放，并且其中至少有一个还没做出选择；所有者选择保持关闭的群不算）、digest_unset（设置了对话模型，但 `digest` 槽位没有模型）、`search_off`（搜索关闭，或开启但无法运行）和 channel_problem（某个驱动报告了设置问题，§6.1）。
 - **调度器**（`src/scheduler/`）：持久化 `croner` 任务 `digest`、`web_push`、`mod_curfew`（权限快照与恢复）、`active_chat`（遵守静默时段）、`agent`（冻结的安全工具子集，绝不含 `job_manage`、`acl_*`、`sys_*`）和 `playbook`。非所有者在拥有 `task` 的作用域内最多五个任务；每次运行都重新核对创建者当前权限；连续失败五次（或遇到永久性错误）即暂停并通知所有者。
 - **Playbook 与模板**（`src/playbooks/`）：Playbook 来自插件（`definePlaybook`）。一次运行包括采集（只读连接器、完整分页、明确的覆盖缺口）→ 可选的 `planner` 只读工具研判 → 渲染投递 → 仅在投递成功后**原子提交** `task_states`；任何错误或截断都保留上一基线，并记录一条失败的 `task_runs`。已注册的 Playbook 是模板；任务通过 `job_manage` 或 `POST /api/jobs` 创建，两条路径共享参数、凭据和时间表校验。
 - **只读连接器**（`src/connectors/`）：`ReadOnlyHttpClient`（只允许 `GET` / `HEAD` 和 GraphQL `query`，其他一律抛出 `ReadOnlyViolationError`）、`GitHubReadOnlyClient`、`AdvisoryLookupClient`（GHSA、OSV、NVD、CISA KEV）。
@@ -463,7 +498,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - **始终开启。** 监听 `ADMIN_WEB_BIND:ADMIN_WEB_PORT`；非回环地址需要 `ADMIN_WEB_TRUST_PROXY_BIND=true`。严格 CSP（`script-src 'self'`），没有外部 URL；接口请求体不超过 64 KiB，插件上传约 8 MiB。
 - **前端包。** `web-admin/`（Svelte 5 + Vite）由 `pnpm run build:ui` 构建为一个 HTML、一个样式表、一个脚本和网站图标，嵌入为 `src/web-admin/assets.generated.ts`（不纳入 Git）。不使用 `{@html}`、内联样式、外部 URL 或字符串加载代码；`test/web-admin.test.ts` 会扫描源码和产物。
-- **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|learning|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
+- **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|learning|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|search|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
 - **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步（英文复数写作 `"{n} item|{n} items"`）。
 - **错误与未保存的修改。** 请求内容不合法时返回 `400 { "error", "code": "INVALID_INPUT", "field" }`，`field` 是第一个问题字段的路径（以点分隔）；意外故障返回 `500` 并带 `"code": "INTERNAL"`。后台按界面语言显示已知错误码，字段错误显示在对应字段下方。抽屉或编辑器里有未保存的修改时，按 Escape、点击遮罩、切换分区或标签页、退出登录或关闭页面前都会先确认；保存过程中抽屉不能关闭。
 - **表单中的凭据。** 表单从不读取凭据：凭据字段保存的是保险箱凭据名；保存时要么创建凭据（`POST /api/secrets`，带 `kind`、`value`、`allowedConsumers`），要么把使用方加到已有凭据上。
@@ -474,6 +509,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **备用链路与出口测试。** **模型 → 备用链路**编辑模式；手动模式下 `PUT /api/llm/fallback` 接受 `chain`：1–5 个不重复、供应商已启用的 `{ providerId, modelId }` 有序列表（单个 `providerId` / `modelId` 的写法仍然可用）；手动链路里新加入的模型会被探测，探测失败返回 `400` 并指出是哪个模型。**系统与安全 → 网络出口 → 当前出口 → 测试延迟**针对已保存的设置调用 `POST /api/proxy/test`（§8）；表单有未保存的修改时，控制台会提示而不进行测试。
 - **记忆、人物资料与知识库。** **智能体与权限 → 记忆与会话**有三个视图（**结构化记忆**、**知识库**、**会话记录**）。它显示一个会话的记忆及其来源和使用情况、带**恢复**的已退役记忆（**已归档 n**）、**人物资料**（`GET /api/memories/people`、`GET|DELETE /api/memories/profile?scope=<instanceId>:user:<userId>[&id=]`）、带**立即记录**的过往工作记录（**会话记录 → 工作记录**），以及知识库：带状态的文档、段落预览、向量覆盖率、重建索引、上传与网页导入、带分数的**检索测试**标签页、`global` 文档的**共享给会话**，以及会话的**回答方式**（§10.4）。`GET /api/memories/scopes` 列出会话和 `global`；个人资料列在“人物资料”之下，一个人的条目全部退役时也仍然列出。概览页按用途显示模型用量。**扩展**会把已退役的插件和技能标为**不再维护**（§9.6）。上传到 `/api/kb/import` 的文件可达 8 MiB。
 - **学习。** **智能体与权限 → 学习**（`#/agent/learning`，API 见 §10.5）：**学习概况**（等待批准的内容、今天的学习额度、在用的经验，以及各学习方式和指向其设置的链接）、**学习记录**（按状态和类型筛选的条目，带来源、依据、改动前后的状态，以及**批准** / **放弃** / **撤销**）和**经验**（按作用域：在用和已退役，添加、编辑、退役、恢复）。**系统与安全 → 通用 → 自主学习与进化**包含四种学习方式、每日学习额度、每日反思和每周小结；会话自己的开关是**记忆与会话**下该会话那一行的**学习**按钮。概览页的**本周学习**卡片绘出 `GET /api/learning/overview` 的每周数据。
+- **上手引导、搜索与会话设置**（自 `v0.6.3` 起）。`GET /api/onboarding` → `{ access[], hints[], testMessage: { sentAt, owners } }`；`PUT /api/onboarding/access` `{ scopeKey, access }`（`owner`、`chat_admin`、`everyone`）；`POST /api/onboarding/test-message` → `{ sent, failed[], sentAt }`（没有所有者时返回 `409 NO_OWNER`）。**系统与安全 → 联网搜索** 页面用 `GET /api/search/status` 和 `POST /api/search/test`（§10.9），配合设置 `search`。会话的**会话设置**抽屉（**智能体与权限 → 记忆与会话**）用 `GET|PUT /api/chats/<scopeKey>/conversation`（`engagement`、`followupWindowSec`、`locale`、`streaming`）。**系统与安全 → 通用** 里有默认提示语言（`defaultLocale`）。控制台的每次调用都带 `X-Tgseek-Locale`（§6.11）。
 - **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要（`GET /api/summaries?scope=<scopeKey>` 只列出一个会话的各个话题）、任务与模板（`GET /api/jobs` 同时返回 cron 计划所用的 `timeZone`；运行模板已不可用的任务时返回 `409` 和 `code: "TEMPLATE_UNAVAILABLE"`）、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）
@@ -490,6 +526,8 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **`test/e2e-v060.test.ts`**（v0.6.0 Foundation）：真实进程，带回环通道插件（群消息、一个查询工具和一个慢工具）和一个报告真实 token 数的脚本化模型。检查三个英文提示词层及其顺序 → 追问直接根据会话记录回答而不再调用工具，同一个群里的另一个成员永远收不到该工具结果 → 每个会话的上下文预算被限制在模型窗口的一半 → 二十条长消息的积压在这一轮之前由 `chat` 模型压缩（没有设置 `digest` 模型）→ 被拒绝为过大的请求以一半预算重试且没有失败提示 → 一个 50 秒的工具调用：这一轮在软时限收尾，后台任务完成请求 → `/api/sessions` 中的会话队列 → `SIGTERM`。
 - **`test/e2e-v061.test.ts`**（v0.6.1 分层记忆与知识库）：槽位替补、跨聊天的个人资料隐私、被取代的记忆、工作记录与 `session_search`、知识库导入、带引用的回答、严格模式和全局文档绑定。
 - **`test/e2e-v062.test.ts`**（v0.6.2 学习与进化）：真实进程，带回环通道插件（表情回应事件、一个分步工具，以及一个返回恶意指令的网页工具）和一个按系统提示词区分每轮调用、学习处理、技能起草和工作记录的脚本化模型。检查所有者的纠正变成一条带台账条目的 `global` 经验，并在易变层到达下一个相似的轮次 → 成员的纠正只存为关于这位成员、只在那个群里的经验，不出现在另一位成员的轮次、另一个群、所有者的聊天和 `global` 中 → 表情回应只算回复所针对的人或所有者的，并改变经验的置信度 → 第二次相似的五步任务之后起草出技能，两条工作记录作为依据，第一次之后没有起草调用 → 撤销会停用技能并让经验退役（第二次撤销返回 `409`），恢复把经验带回来 → 网页里的指令和照抄的句子都不能成为经验 → 学习在每日额度处暂停并发出一次通知，而回复和反馈照常进行 → 每周数据 → 任何提示词或日志里都没有密钥 → `SIGTERM`。
+- **`test/e2e-v063.test.ts`**（v0.6.3 流式回答、联网搜索与上手引导）：真实进程，配一个回环通道（草稿、编辑、按钮）、一个脚本化的流式 OpenAI 兼容模型和一个脚本化的 SearXNG。它检查健康提示和测试消息 → 私聊里至少三帧草稿 → 未开放的群里的提示和所有者的按钮、陌生人的私信被丢弃、英文聊天里同样的提示是英文 → 群里至少两次占位消息的编辑 → 不提到机器人也得到回答、并被第三方打断的继续听 → 严格模式 → 群里的问题基于联网搜索作答，带编号来源和状态行 → 停止草稿后保留已写的部分 → 拒绝流式的模型 → 对单个聊天关闭流式 → 任何请求里都没有密钥 → 干净的 `SIGTERM`。
+- **`v0.6.3` 的单元与集成测试**：`test/llm-stream.test.ts`、`test/partial-format.test.ts`、`test/reply-stream.test.ts`、`test/engagement.test.ts`、`test/web-search.test.ts`、`test/onboarding.test.ts`、`test/i18n.test.ts`、`test/i18n-notices.test.ts`，以及对 `test/inbound.test.ts`、`test/web.test.ts`、`test/tasks.test.ts` 和 `test/format.test.ts` 的补充。
 - **文档检查**（`pnpm run docs:check`，`scripts/check-docs.ts`，另有 `test/docs-check.test.ts`）：版本与结构标记、相对链接与锚点，以及中英文页面的配对。
 - **提示词评测**（`pnpm run eval:prompts`，`scripts/eval-prompts.ts`）：可选，由 `EVAL_*` 变量驱动，针对真实模型；场景覆盖回复语言、声称已执行、拒绝和会话记录追问，结果写成 Markdown 评分表。它的测试框架由 `test/eval-prompts.test.ts` 用脚本化模型覆盖。
 - **容器冒烟测试**（`scripts/smoke.sh`，Linux + Docker）：构建镜像并在不带任何 `-e`、`--read-only`、`--cap-drop ALL`、`no-new-privileges` 条件下运行；检查 `uid`/`gid` 为 `10001`、`CapEff` 为零、`NoNewPrivs`、PID 1、`.secret_key` 权限 `0600`、横幅只出现一次、`403 ADMIN_SETUP_REQUIRED`、带 TOTP 的设置（验证码由镜像内的 Bun 计算）、用恢复码和 TOTP 验证码登录、CSRF、`/api/healthz`、`SIGTERM` 在 5 秒内以 `0` 退出、重启不再打印横幅且状态保留，以及 `--reset-admin`。

@@ -6,6 +6,7 @@ import type { CoverageGap, ReadOnlyHttpClient } from "../connectors";
 import type { ScheduledJob } from "../db/repo/jobs";
 import type { TaskStatesRepo } from "../db/repo/task-states";
 import type { ActionTokenStore } from "../format/action-tokens";
+import { chatLocale, defaultLocale, errorParam, msg, t, type Locale, type Param } from "../i18n";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 import type { SecretsVault } from "../secrets/vault";
@@ -17,6 +18,7 @@ import {
   type PlaybookRegistry,
   type PlaybookRunResult,
 } from "./types";
+import { issuesParam, paramText } from "./util";
 
 /** Reports with more table rows than this fold their detail table (§12.2.2). */
 export const PLAYBOOK_COLLAPSE_AFTER_ROWS = 20;
@@ -30,20 +32,20 @@ export interface PlaybookRunnerDeps {
   llm: LlmClient;
   http: ReadOnlyHttpClient;
   vault?: Pick<SecretsVault, "configured" | "resolveForPlaybook" | "resolveForPlugin">;
-  /** Inline buttons under the report ("导出完整 Markdown" / "立即重跑"). */
+  /** Inline buttons under the report (export the full Markdown / run again now). */
   actions?: Pick<ActionTokenStore, "issue">;
   jobs?: { runNow(id: string): boolean };
   jobExists?: (id: string) => boolean;
   timeZone: string;
   /** Only jobs created by an owner may bind vault secrets. */
   owners: Pick<OwnerDirectory, "isOwner">;
+  /**
+   * Conversations, for the locale of the target chat (failure notice, report
+   * buttons, coverage gaps of the state); without them the installation's default.
+   */
+  chats?: { getChat(scopeKey: string): { locale: Locale | null } | null };
   log: Logger;
   now?: () => number;
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 /**
@@ -72,26 +74,27 @@ export class PlaybookRunner {
     const title = job.title || def.title;
     const stored = taskStates.getState(job.id);
     const lastSuccessfulRunAt = stored?.lastSuccessfulRunAt ?? null;
-    const fail = (reason: string, gaps: CoverageGap[] = []) =>
-      this.fail(job, title, startedAt, lastSuccessfulRunAt, reason, gaps);
+    const locale = this.deps.chats ? chatLocale(this.deps.chats, job.scopeKey) : defaultLocale();
+    const fail = (reason: Param, gaps: CoverageGap[] = []) =>
+      this.fail(job, title, startedAt, lastSuccessfulRunAt, reason, gaps, locale);
 
     const params = def.paramsSchema.safeParse(job.params);
     if (!params.success) {
-      return fail(`任务参数无效：${params.error.issues.slice(0, 4).map((i) => `${i.path.join(".") || "(参数)"}: ${i.message}`).join("; ")}`);
+      return fail(msg("jobs.playbook.invalidParams", { issues: issuesParam(params.error.issues, 4) }));
     }
 
     const byOwner = this.deps.owners.isOwner(job.channelInstanceId, job.createdBy);
     if (!byOwner && def.secretParams?.some((key) => params.data[key] !== undefined)) {
-      return fail("只有主人创建的任务可以使用凭据。");
+      return fail(msg("jobs.playbook.ownerOnlySecret"));
     }
     const gaps: CoverageGap[] = [];
     let prevState: unknown = null;
     if (stored && stored.playbookId === def.id && stored.schemaVersion === def.schemaVersion) {
       const parsed = def.stateSchema.safeParse(stored.state);
       if (parsed.success) prevState = parsed.data;
-      else gaps.push({ area: "state", reason: "上次保存的任务状态无法通过校验，本次重新建立基线" });
+      else gaps.push({ area: "state", reason: t(locale, "jobs.playbook.stateInvalid") });
     } else if (stored) {
-      gaps.push({ area: "state", reason: "任务状态版本不匹配，本次重新建立基线" });
+      gaps.push({ area: "state", reason: t(locale, "jobs.playbook.stateVersion") });
     }
 
     const ctx: PlaybookContext = {
@@ -122,10 +125,10 @@ export class PlaybookRunner {
       rendered = await def.render(ctx, { collected, analysis, prevState, coverageGaps: [...gaps] });
     } catch (err) {
       if (opts.signal?.aborted && !(err instanceof PlaybookAbortError)) {
-        return fail(`执行被中止：${errorText(opts.signal.reason ?? err)}`, gaps);
+        return fail(msg("jobs.playbook.abortedWith", { error: errorParam(opts.signal.reason ?? err) }), gaps);
       }
       log.warn("playbook run aborted", { jobId: job.id, playbook: def.id, err });
-      return fail(errorText(err), [...gaps, ...(err instanceof PlaybookAbortError ? err.coverageGaps : [])]);
+      return fail(errorParam(err), [...gaps, ...(err instanceof PlaybookAbortError ? err.coverageGaps : [])]);
     }
 
     this.requireJob(job.id);
@@ -139,7 +142,7 @@ export class PlaybookRunner {
     const next = def.stateSchema.safeParse(rendered.nextState);
     if (!next.success) {
       log.error("playbook produced an invalid state", { jobId: job.id, playbook: def.id, issues: next.error.issues.slice(0, 4) });
-      return fail("本次生成的任务状态未通过校验，报告未发送", gaps);
+      return fail(msg("jobs.playbook.stateRejected"), gaps);
     }
     const markdown = rendered.markdown ?? rendered.summary;
 
@@ -148,22 +151,27 @@ export class PlaybookRunner {
       messageIds = await this.deps.port.sendRichMarkdown(job.scopeKey, markdown, {
         collapseAfterRows: PLAYBOOK_COLLAPSE_AFTER_ROWS,
         ...(rendered.attachmentName ? { markdownAttachment: rendered.attachmentName, attachFullMarkdown: true } : {}),
-        ...this.buttons(job, def, markdown, rendered.attachmentName),
+        ...this.buttons(job, def, markdown, locale, rendered.attachmentName),
       });
     } catch (err) {
       this.requireJob(job.id);
       // The report never arrived: the baseline must not move.
       log.warn("playbook report delivery failed", { jobId: job.id, playbook: def.id, err });
-      const reason = `报告发送失败：${errorText(err)}`;
-      taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: reason, coverageGaps: gaps, error: reason });
-      return { status: "failed", summary: reason, coverageGaps: gaps, messageIds: [], error: reason };
+      const reason = msg("jobs.playbook.deliveryFailed", { error: errorParam(err) });
+      const stored = paramText(defaultLocale(), reason);
+      taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: stored, coverageGaps: gaps, error: stored });
+      return { status: "failed", summary: stored, coverageGaps: gaps, messageIds: [], error: stored, reason };
     }
 
     this.requireJob(job.id);
     if (incomplete || opts.signal?.aborted) {
-      const reason = gaps[stateGaps]?.reason ?? "执行被中止";
+      const gap = gaps[stateGaps]?.reason;
+      const reason = gap ?? paramText(defaultLocale(), msg("jobs.playbook.aborted"));
       taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: rendered.summary, coverageGaps: gaps, error: reason });
-      return { status: "failed", summary: rendered.summary, coverageGaps: gaps, messageIds, error: reason };
+      return {
+        status: "failed", summary: rendered.summary, coverageGaps: gaps, messageIds, error: reason,
+        ...(gap === undefined ? { reason: msg("jobs.playbook.aborted") } : {}),
+      };
     }
     taskStates.commitSuccess({
       jobId: job.id,
@@ -180,13 +188,13 @@ export class PlaybookRunner {
     if (this.deps.jobExists?.(id) === false) throw new Error("Scheduled job was removed.");
   }
 
-  private buttons(job: ScheduledJob, def: AnyPlaybookDefinition, markdown: string, attachmentName?: string): { buttons?: ButtonRows } {
+  private buttons(job: ScheduledJob, def: AnyPlaybookDefinition, markdown: string, locale: Locale, attachmentName?: string): { buttons?: ButtonRows } {
     const { actions, jobs, port } = this.deps;
     if (!actions) return {};
     const row: MessageButton[] = [];
     const filename = attachmentName ?? `${def.id}-${localDate(this.now(), this.deps.timeZone).replace(/-/g, "")}.md`;
     row.push({
-      text: "导出完整 Markdown",
+      text: t(locale, "jobs.playbook.export"),
       data: actions.issue({
         kind: "playbook:export",
         scopeKey: job.scopeKey,
@@ -199,7 +207,7 @@ export class PlaybookRunner {
     });
     if (jobs) {
       row.push({
-        text: "立即重跑",
+        text: t(locale, "jobs.playbook.rerun"),
         data: actions.issue({
           kind: "playbook:rerun",
           scopeKey: job.scopeKey,
@@ -214,22 +222,27 @@ export class PlaybookRunner {
     return { buttons: [row] };
   }
 
-  /** Concise failure notice to the target chat, plus a failed `task_runs` row; the state is left as it was. */
+  /**
+   * Concise failure notice to the target chat (in its locale), plus a failed
+   * `task_runs` row worded in the installation's default locale; the state is
+   * left as it was.
+   */
   private async fail(
     job: ScheduledJob,
     title: string,
     startedAt: number,
     lastSuccessfulRunAt: number | null,
-    reason: string,
+    reason: Param,
     gaps: CoverageGap[],
+    locale: Locale,
   ): Promise<PlaybookRunResult> {
     this.requireJob(job.id);
     const messageIds: string[] = [];
-    const last = lastSuccessfulRunAt ? formatLocal(lastSuccessfulRunAt, this.deps.timeZone) : "尚无";
+    const last = lastSuccessfulRunAt ? formatLocal(lastSuccessfulRunAt, this.deps.timeZone) : t(locale, "jobs.playbook.never");
     const html = [
-      `⚠️ <b>${escapeHtml(title)}</b> 本次执行失败`,
-      `原因：${escapeHtml(reason)}`,
-      `基线与状态未更新（上次成功：${escapeHtml(last)}）。`,
+      t(locale, "jobs.playbook.failedTitle", { title: escapeHtml(title) }),
+      t(locale, "jobs.playbook.failedReason", { reason: escapeHtml(paramText(locale, reason)) }),
+      t(locale, "jobs.playbook.failedBaseline", { last: escapeHtml(last) }),
     ].join("\n");
     try {
       messageIds.push(...(await this.deps.port.sendHtml(job.scopeKey, html)));
@@ -237,7 +250,11 @@ export class PlaybookRunner {
       this.deps.log.warn("playbook failure notice could not be sent", { jobId: job.id, err });
     }
     this.requireJob(job.id);
-    this.deps.taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: reason, coverageGaps: gaps, error: reason });
-    return { status: "failed", summary: reason, coverageGaps: gaps, messageIds, error: reason };
+    const stored = paramText(defaultLocale(), reason);
+    this.deps.taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: stored, coverageGaps: gaps, error: stored });
+    return {
+      status: "failed", summary: stored, coverageGaps: gaps, messageIds, error: stored,
+      ...(typeof reason === "object" ? { reason } : {}),
+    };
   }
 }

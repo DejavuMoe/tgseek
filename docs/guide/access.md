@@ -1,0 +1,92 @@
+# Who may talk to the bot
+
+English | [简体中文](../zh-CN/guide/access.md)
+
+In a new installation only owners get answers. Everyone else is ignored until you open the group. This page explains how to open a group, what members and owners see while it is closed, and the per-conversation settings that decide when the bot joins in, in which language it posts its own notices, and whether answers appear while they are written.
+
+For finer permissions (moderation, tasks, the sandbox), see [Getting started](getting-started.md#9-let-members-talk-to-the-bot) and **Agent & RBAC → RBAC & verification**.
+
+## Owners and everyone else
+
+- **Owners** are people you paired with a one-time code (**Channels → Owner identities**). They can always talk to the bot, in private chats and in every group, and only they can change settings by chat.
+- **Everyone else** needs the **Chat** permission in the place where they write. Without it the bot does not answer. In a private chat a person without **Chat** is dropped before anything is stored, and nothing is sent back.
+
+## One choice per group
+
+For each group the bot is in, you choose one of three:
+
+| Choice | Who gets answers |
+| --- | --- |
+| **Owners only** | Only owners. This is where every group starts. |
+| **Group admins** | Owners and the administrators of that group, as the platform reports them. |
+| **Everyone** | Every member of the group. |
+
+The choice sets only the **Chat** permission of the **Group admins** and **Everyone** rows of that group. Other permissions and rules you gave to single people are not touched. Narrowing a choice removes only **Chat**.
+
+One exception: a rule that gives group admins **Chat** for every conversation (set under the permissions page, or by the bot with `acl_grant`, scope `global`) opens every group to its admins. The choice for one group cannot take that away, so the console shows **Group admins** for such a group even after you pick **Owners only**. Remove that rule to close the groups again.
+
+You can make the choice in three places. They all do the same thing.
+
+1. **The Dashboard.** The checklist step **Decide who may talk to the bot** (and the card **Who may talk to the bot**) lists every group the bot is in. Pick a choice per group; it is saved at once. The step is done when no group is left without a choice. A group the bot has not joined yet is not listed: when the bot is added, the owners are asked in their private chat.
+2. **Buttons in a private chat.** See the next section.
+3. **Agent & RBAC → RBAC & verification.** The permission matrix has the same choice as a shortcut for the group, next to the full table.
+
+## When a member talks to a closed group
+
+If someone without **Chat** mentions the bot or replies to it in a group, two things happen:
+
+- **The member** gets one short notice, "not enabled for members here yet", at most once every six hours per group. Nothing else is said and nothing the member wrote is kept for answering.
+- **The owners** of that channel instance get a private message from the bot with three buttons: **everyone**, **group admins only** or **keep it closed**. One press makes exactly the same change as the choice on the Dashboard. The message does not contain what the member wrote.
+
+**Keep it closed** takes **Chat** away from both **Group admins** and **Everyone**, so the group really is closed afterwards. It is also remembered: the owners are not asked about that group again. The member notice still appears, throttled as above. You can change your mind at any time on the Dashboard.
+
+Buttons work for seven days. When you press one, the bot checks again that you are an owner, that the group is still known and that the bot is still in it.
+
+The notice that the bot was added to a group carries the same buttons while the group is not open yet. It is sent when someone else added the bot, and also when an owner added it.
+
+Direct messages from strangers are still dropped without any notice: nothing is stored and nothing is sent.
+
+## The Dashboard checklist
+
+The first-run checklist now has five steps: model, channel, owner, **Decide who may talk to the bot**, and **Send a test message**. The last one sends a short message to the private chat of every owner, so you know the bot can reach you. If no owner is paired yet it asks you to finish the owner step first. The Dashboard also shows hints under **Worth a look**; one of them says that the bot is in groups but none is open to members or group admins. It shows only while at least one group is still undecided; groups you chose to keep closed do not trigger it.
+
+## When the bot joins in
+
+This is set per conversation and matters in groups only. Open **Agent & RBAC → Memory & chats**, pick the conversation and press **Conversation**.
+
+| Setting | What it does |
+| --- | --- |
+| **Keep listening after an answer** (`followup`, the default) | After the bot answered a member, that member's next messages in the same conversation and topic get an answer without a mention, for **Keep listening for (seconds)**: 180 by default, 30 to 900. |
+| **Only when called** (`strict`) | The bot answers only a mention, a reply to one of its messages or a wake keyword (and random remarks, if you turned them on). This is how earlier versions behaved. |
+
+In `followup` mode the window closes by itself:
+
+- when another member (or an anonymous group admin) writes in between,
+- when the member replies to someone else or mentions someone else,
+- after three follow-ups in a row without addressing the bot (only mentioning the bot starts the count over; answers that arrive late do not),
+- when the time is up.
+
+A message that is only a photo or a file, without text, never counts as a follow-up. There is one window per group and topic, for the member who was answered last. The rules are fixed; no model decides whether a message was meant for the bot.
+
+A turn that nobody asked for (a random remark or a follow-up) fails silently: if it runs into a limit or an error, the bot says nothing instead of posting a notice. A random remark never uses tools.
+
+A moderator or owner can also set this in chat, for example *"in this group, only answer when mentioned"* (`mod_config_chat`).
+
+## The language of the bot's own notices
+
+What the bot posts on its own comes in Simplified Chinese or English: pairing, error and status notices, rate limits, join verification (the questions too), the access notices above and learning notices. The language is chosen per conversation, so a group sees notices in its own language.
+
+- **Default for every conversation:** **System & Security → General → Default notice language**. A new installation takes the language you chose in the setup.
+- **One conversation:** **Conversation → Notice language**, or ask the bot in a private chat.
+
+This does not change the language of answers: the bot still answers in the language people write in (unless the persona says otherwise). The console shows its error messages in its own language.
+
+## Streaming answers
+
+By default an answer appears while it is written: as a draft that grows in a private chat, and by editing the "thinking" message in a group, on platforms that can do that. Where a platform can do neither, the bot shows the typing indicator and sends the finished answer. While tools run, one short line tells what the bot is doing, such as "Searching the web…".
+
+To get only the finished answer in one conversation, set **Conversation → How answers appear → Only the finished answer**. The "thinking" message still shows.
+
+On platforms that let a reader stop a draft (Telegram, with `channel-telegram` `2.2.0`), stopping it ends the answer: what was written so far stays as the reply and no error notice follows. See [Telegram](channels/telegram.md).
+
+If answers do not stream, see [Troubleshooting](troubleshooting.md#answers-do-not-stream).

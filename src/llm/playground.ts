@@ -11,6 +11,7 @@ import { z } from "zod";
 import { SLOT_DEFAULTS } from "../config";
 import { TEXT_MODEL_SLOTS, type ModelSlotName, type ProvidersRepo } from "../db/repo/providers";
 import type { SettingsRepo } from "../db/repo/settings";
+import { errorParam, LocalizedError, msg, type Msg } from "../i18n";
 import { redact } from "../logger";
 import { isValidScopeKey } from "../scope";
 import { FORMAT_RULES, SECURITY_RULES } from "./prompts";
@@ -74,9 +75,10 @@ export interface PlaygroundResult {
   systemPrompt: string;
 }
 
-export class PlaygroundError extends Error {
+/** A playground run the console asked for that cannot go ahead; worded for the operator. */
+export class PlaygroundError extends LocalizedError {
   override name = "PlaygroundError";
-  constructor(message: string, readonly status = 400, readonly code?: string) {
+  constructor(message: string | Msg, readonly status = 400, readonly code?: string) {
     super(message);
   }
 }
@@ -108,9 +110,9 @@ export class Playground {
     let target: ResolvedTarget;
     let slot: ModelSlotName | null = null;
     if (input.providerId || input.modelId) {
-      if (!input.providerId || !input.modelId) throw new PlaygroundError("指定模型时需要同时给出 providerId 和 modelId。", 400, "PLAYGROUND_TARGET");
+      if (!input.providerId || !input.modelId) throw new PlaygroundError(msg("llm.playground.targetIncomplete"), 400, "PLAYGROUND_TARGET");
       const provider = repos.providers.get(input.providerId);
-      if (!provider) throw new PlaygroundError("找不到这个模型供应商。", 404, "PROVIDER_NOT_FOUND");
+      if (!provider) throw new PlaygroundError(msg("llm.playground.providerNotFound"), 404, "PROVIDER_NOT_FOUND");
       const base = repos.providers.getSlot("chat") ?? { ...SLOT_DEFAULTS.chat };
       target = {
         provider: llm.effectiveProvider(provider, input.modelId), modelId: input.modelId,
@@ -121,7 +123,8 @@ export class Playground {
       try {
         target = llm.resolve(slot);
       } catch (err) {
-        throw new PlaygroundError(err instanceof Error ? err.message : String(err), 409, "SLOT_NOT_CONFIGURED");
+        const reason = errorParam(err);
+        throw new PlaygroundError(typeof reason === "object" ? reason : String(reason), 409, "SLOT_NOT_CONFIGURED");
       }
     }
     return {
@@ -137,7 +140,7 @@ export class Playground {
 
   async run(raw: unknown, signal?: AbortSignal): Promise<PlaygroundResult> {
     const parsed = playgroundInputSchema.safeParse(raw);
-    if (!parsed.success) throw new PlaygroundError("请检查试运行参数。", 400, "PLAYGROUND_INPUT");
+    if (!parsed.success) throw new PlaygroundError(msg("llm.playground.invalidInput"), 400, "PLAYGROUND_INPUT");
     const input = parsed.data;
     const { target, slot } = this.target(input);
     const scopeKey = input.scopeKey ?? "global";
@@ -153,7 +156,7 @@ export class Playground {
     const mocks = new Map(input.tools.map((tool) => [tool.name, tool]));
     const definitions: JsonSchemaTool[] = input.tools.map(({ name, description, parameters }) => ({ name, description, parameters }));
     if (skills) {
-      if (mocks.has("skill_read")) throw new PlaygroundError("模拟工具不能与内置工具 skill_read 同名。", 400, "PLAYGROUND_TOOL_NAME");
+      if (mocks.has("skill_read")) throw new PlaygroundError(msg("llm.playground.toolName"), 400, "PLAYGROUND_TOOL_NAME");
       definitions.push({
         name: "skill_read",
         description: "Read the full instructions of an enabled skill (SKILL.md) by id.",
@@ -221,6 +224,6 @@ export class Playground {
         messages.push({ role: "tool", toolCallId: call.id, toolName: call.name, content: entry.result, isError: entry.isError });
       }
     }
-    throw new PlaygroundError("试运行没有完成。", 500);
+    throw new PlaygroundError(msg("llm.playground.unfinished"), 500);
   }
 }

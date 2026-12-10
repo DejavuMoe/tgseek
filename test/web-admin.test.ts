@@ -26,9 +26,11 @@ import { createPluginManager, MarketplaceService, OFFICIAL_SOURCE, PluginEngine,
 import { JobScheduler } from "../src/scheduler/jobs";
 import { ADMIN_ACTOR, scopeKeyOf } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
+import { msg } from "../src/i18n";
 import { RuntimeSettings } from "../src/settings";
 import { SkillManager } from "../src/skills/manager";
 import { ToolExecutor } from "../src/tools/executor";
+import { ToolError } from "../src/tools/types";
 import { TaskTracker } from "../src/util/tasks";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { openLogStreams } from "../src/web-admin/agent-routes";
@@ -758,7 +760,8 @@ describe("web admin management API", () => {
       factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
       learningDailyTokens: 200000, learningWeeklySummary: true,
       chatMaxIterations: 15, bgMaxIterations: 50, chatTurnTimeoutSec: 180, contextBudget: "balanced",
-      episodeMode: "summary", kbAutoRetrieve: true, kbMaxChunks: 50000,
+      episodeMode: "summary", kbAutoRetrieve: true, kbMaxChunks: 50000, defaultLocale: "zh-CN",
+      search: { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, maxResults: 5, access: "all" },
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -963,6 +966,53 @@ describe("join verification API", () => {
     expect((await browser.call("chats/global/verification", "PUT", { enabled: true })).status).toBe(400);
     expect((await browser.call(`chats/${encodeURIComponent(groupScope("-999"))}/verification`, "PUT", { enabled: true })).status).toBe(404);
     expect(repos.settings.getChat(scope)).toMatchObject({ verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: true });
+  });
+});
+
+describe("conversation settings and onboarding API (v0.6.3)", () => {
+  test("engagement, the language of notices and streaming of one conversation", async () => {
+    const { deps, repos } = fixture();
+    const { scope } = seedChat(repos, "-21", true);
+    const browser = client(serve(deps).base);
+    const route = `chats/${encodeURIComponent(scope)}/conversation`;
+    expect((await browser.call(route)).status).toBe(401);
+    await browser.login();
+    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", defaultLocale: "zh-CN" };
+    expect(await (await browser.call(route)).json()).toEqual(defaults);
+    expect(await (await browser.call(route, "PUT", { engagement: "strict", followupWindowSec: 60 })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60 });
+    expect(await (await browser.call(route, "PUT", { locale: "en", streaming: "off" })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60, locale: "en", streaming: "off" });
+    // Back to the installation's language; what was not named stays.
+    expect(await (await browser.call(route, "PUT", { locale: null })).json()).toMatchObject({ locale: null, streaming: "off", engagement: "strict" });
+    for (const bad of [{ followupWindowSec: 5 }, { followupWindowSec: 5_000 }, { engagement: "smart" }, { locale: "fr" }, { streaming: "on" }, { verifyEnabled: false }]) {
+      expect((await browser.call(route, "PUT", bad)).status).toBe(400);
+    }
+    expect((await browser.call("chats/global/conversation")).status).toBe(400);
+    expect((await browser.call(`chats/${encodeURIComponent(groupScope("-999"))}/conversation`, "PUT", { streaming: "off" })).status).toBe(404);
+    expect(repos.settings.getChat(scope)).toMatchObject({ engagement: "strict", followupWindowSec: 60, locale: null, streaming: "off" });
+  });
+
+  test("the onboarding routes need a session and write the access choice", async () => {
+    const { deps, repos } = fixture();
+    const { scope } = seedChat(repos, "-22", true);
+    // The seed opens the group to its admins; this test starts from a group nobody decided about.
+    repos.acl.revoke(scope, "role", "chat_admin");
+    const browser = client(serve(deps).base);
+    expect((await browser.call("onboarding")).status).toBe(401);
+    expect((await browser.call("onboarding/access", "PUT", { scopeKey: scope, access: "everyone" })).status).toBe(401);
+    expect((await browser.call("search/status")).status).toBe(401);
+    await browser.login();
+    const state = (await (await browser.call("onboarding")).json()) as { access: Array<{ scopeKey: string; access: string; decided: boolean }>; hints: Array<{ code: string }>; testMessage: unknown };
+    expect(state.access.find((chat) => chat.scopeKey === scope)).toMatchObject({ access: "owner", decided: false });
+    expect(state.hints.map((hint) => hint.code)).toContain("access_closed");
+    expect(state.testMessage).toEqual({ sentAt: null, owners: 1 });
+    // A write without the CSRF token is refused like any other.
+    expect((await browser.call("onboarding/access", "PUT", { scopeKey: scope, access: "everyone" }, { "x-csrf-token": "wrong" })).status).toBe(403);
+    expect(repos.acl.list(scope)).toEqual([]);
+    expect(await (await browser.call("onboarding/access", "PUT", { scopeKey: scope, access: "everyone" })).json()).toEqual({ scopeKey: scope, access: "everyone", decided: true });
+    expect(repos.acl.getRule(scope, "role", "everyone")).toMatchObject({ capabilities: ["chat"] });
+    // This fixture has no channel to send through and no search service.
+    expect((await browser.call("onboarding/test-message", "POST")).status).toBe(503);
+    expect((await browser.call("search/status")).status).toBe(503);
   });
 });
 
@@ -1969,5 +2019,43 @@ describe("v0.6.0 context and session APIs", () => {
     expect(listing.upstream.find((m) => m.id === "gemini-ish")).toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 65_536 });
     expect(listing.saved.find((m) => m.modelId === "big")).toMatchObject({ contextWindow: 200_000, maxOutputTokens: 8_192 });
     expect(listing.saved.find((m) => m.modelId === "set-by-hand")).toMatchObject({ contextWindow: 32_000, maxOutputTokens: null });
+  });
+});
+
+describe("errors in the console's language", () => {
+  test("X-Tgseek-Locale: en words service errors in English; without it they stay in Chinese", async () => {
+    const { deps, repos } = fixture({
+      multimodal: { probe: async () => { throw new ToolError(msg("net.request.failed", { reason: "timeout" })); } },
+    });
+    seedChat(repos, "-77", true);
+    const browser = client(serve(deps).base);
+    const EN = { "x-tgseek-locale": "en" };
+    const both = async (path: string, method = "GET", body?: unknown) => [
+      await (await browser.call(path, method, body, EN)).json(),
+      await (await browser.call(path, method, body)).json(),
+    ];
+
+    // An authentication error.
+    const wrong = { username: ADMIN.username, password: "not the password" };
+    expect(await (await browser.login(wrong, EN)).json()).toEqual({ error: "The username or password is incorrect.", code: "INVALID_CREDENTIALS" });
+    expect(await (await browser.login(wrong)).json()).toEqual({ error: "用户名或密码不正确。", code: "INVALID_CREDENTIALS" });
+    expect((await browser.login()).status).toBe(200);
+
+    // An error code the console has no wording of its own for.
+    const scope = encodeURIComponent(groupScope("-77"));
+    expect(await both(`chats/${scope}/purge`, "POST", { confirmChatId: "-77", memories: true })).toEqual([
+      { error: "The bot is still in the conversation, or leaving could not be confirmed.", code: "CHAT_STILL_MEMBER" },
+      { error: "机器人仍在会话中，或无法确认已退出。", code: "CHAT_STILL_MEMBER" },
+    ]);
+    // An error without a code.
+    expect(await both("overview/a/b/c")).toEqual([{ error: "This page could not be found." }, { error: "找不到这个页面。" }]);
+    // Another module's error, passed through with its own wording.
+    expect(await both("slots/stt/test", "POST", {})).toEqual([{ error: "The request failed: timeout" }, { error: "请求失败：timeout" }]);
+    // Input that does not validate.
+    const [en, zh] = await both("slots/chat", "PUT", {});
+    expect(en).toMatchObject({ error: "Check the values you entered and try again.", code: "INVALID_INPUT" });
+    expect(zh).toMatchObject({ error: "请检查填写的内容和格式。", code: "INVALID_INPUT" });
+    // An unknown language falls back to the installation's default.
+    expect(await (await browser.call("overview/a/b/c", "GET", undefined, { "x-tgseek-locale": "fr" })).json()).toEqual({ error: "找不到这个页面。" });
   });
 });

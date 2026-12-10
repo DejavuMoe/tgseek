@@ -4,6 +4,7 @@ import { ChannelDriverRegistry, type DriverRegistration, type InstanceBase } fro
 import { ChannelManager, ChannelManagerError } from "../src/channels/manager";
 import { ChannelRegistry } from "../src/channels/registry";
 import type { InboundEvent } from "../src/channels/types";
+import { errorText } from "../src/i18n";
 import type { ChannelInstanceContext } from "../src/sdk/types";
 import type { EgressRoute } from "../src/web/proxy-router";
 import { freshRepos, inbound, silentLog } from "./helpers";
@@ -85,6 +86,11 @@ describe("ChannelManager", () => {
     expect(manager.validateConfig("nope", {})).toMatchObject({ ok: false });
     await expect(manager.create({ id: "alpha", platform: "multi", name: "A", config: { token: "x" } })).rejects.toMatchObject({ status: 400, code: "CHANNEL_CONFIG_INVALID" });
     await expect(manager.create({ id: "Not Valid", platform: "multi", name: "A" })).rejects.toBeInstanceOf(ChannelManagerError);
+    // The console words the error for the operator; its message (logs, API fallback) is English.
+    const invalid = await manager.create({ id: "Not Valid", platform: "multi", name: "A" }).catch((err: unknown) => err);
+    expect(invalid).toMatchObject({ name: "ChannelManagerError", status: 400, code: "CHANNEL_ID_INVALID" });
+    expect((invalid as Error).message).toBe("A channel instance ID may contain only lowercase letters, digits and hyphens.");
+    expect(errorText(invalid, "zh-CN")).toBe("通道实例编号只能包含小写字母、数字和连字符。");
 
     const alpha = await manager.create({ id: "alpha", platform: "multi", name: "A", config: { token: "aaa" }, enabled: true });
     const beta = await manager.create({ id: "beta", platform: "multi", name: "B", config: { token: "bbb", mode: "hook" }, enabled: true, proxyMode: "direct" });

@@ -16,15 +16,17 @@
  * - `/ws/channel/<instanceId>` (WebSocket upgrade) → `adapter.handleWebSocketUpgrade(req)`
  */
 import type { ChannelInstance, ChannelInstancesRepo, ProxyMode } from "../db/repo/channels";
+import { LocalizedError, msg, type Msg } from "../i18n";
 import type { Logger } from "../logger";
 import { isValidInstanceId } from "../scope";
 import type { ChannelSocketHandlers } from "../sdk/types";
 import { channelSocketPath, channelWebhookPath, ChannelDriverError, type ChannelDriverRegistry, type DriverInfo } from "./drivers";
 import type { ChannelHealth, ChannelRegistry } from "./registry";
 
-export class ChannelManagerError extends Error {
+/** A change to a channel instance that cannot be made; worded for the operator. */
+export class ChannelManagerError extends LocalizedError {
   override name = "ChannelManagerError";
-  constructor(message: string, readonly status = 400, readonly code?: string) {
+  constructor(message: string | Msg, readonly status = 400, readonly code?: string) {
     super(message);
   }
 }
@@ -98,11 +100,11 @@ export class ChannelManager {
   }
 
   async create(input: NewInstanceInput): Promise<ChannelInstanceView> {
-    if (!isValidInstanceId(input.id)) throw new ChannelManagerError("通道实例编号只能包含小写字母、数字和连字符。", 400, "CHANNEL_ID_INVALID");
+    if (!isValidInstanceId(input.id)) throw new ChannelManagerError(msg("channels.error.invalidId"), 400, "CHANNEL_ID_INVALID");
     const pluginId = this.deps.drivers.pluginOf(input.platform);
-    if (!pluginId) throw new ChannelManagerError("没有已启用的通道插件支持这个平台。", 409, "CHANNEL_DRIVER_MISSING");
-    if (this.deps.repo.get(input.id)) throw new ChannelManagerError("这个通道实例编号已被使用。", 409, "CHANNEL_EXISTS");
-    if (this.deps.repo.list().length >= MAX_INSTANCES) throw new ChannelManagerError(`通道实例数量已达上限 ${MAX_INSTANCES} 个。`, 409, "CHANNEL_LIMIT");
+    if (!pluginId) throw new ChannelManagerError(msg("channels.error.noDriver"), 409, "CHANNEL_DRIVER_MISSING");
+    if (this.deps.repo.get(input.id)) throw new ChannelManagerError(msg("channels.error.exists"), 409, "CHANNEL_EXISTS");
+    if (this.deps.repo.list().length >= MAX_INSTANCES) throw new ChannelManagerError(msg("channels.error.limit", { max: MAX_INSTANCES }), 409, "CHANNEL_LIMIT");
     const config = this.parse(input.platform, input.config ?? {});
     this.deps.repo.create({
       id: input.id, pluginId, platform: input.platform, name: input.name, config,
@@ -150,7 +152,7 @@ export class ChannelManager {
   /** Stops and starts an enabled instance with its stored settings (a new adapter). */
   async restart(id: string): Promise<ChannelInstanceView> {
     const row = this.requireRow(id);
-    if (!row.enabled) throw new ChannelManagerError("请先启用这个通道实例。", 409, "CHANNEL_DISABLED");
+    if (!row.enabled) throw new ChannelManagerError(msg("channels.error.disabled"), 409, "CHANNEL_DISABLED");
     await this.deps.drivers.apply(id);
     return this.require(id);
   }
@@ -178,7 +180,7 @@ export class ChannelManager {
 
   private requireRow(id: string): ChannelInstance {
     const row = isValidInstanceId(id) ? this.deps.repo.get(id) : null;
-    if (!row) throw new ChannelManagerError("找不到这个通道实例。", 404, "CHANNEL_NOT_FOUND");
+    if (!row) throw new ChannelManagerError(msg("channels.error.notFound"), 404, "CHANNEL_NOT_FOUND");
     return row;
   }
 

@@ -10,6 +10,7 @@
  */
 import { z } from "zod";
 import type { ChannelInstance, ChannelInstancesRepo } from "../db/repo/channels";
+import { msg } from "../i18n";
 import { redact, type Logger } from "../logger";
 import { hostAllowed, permits } from "../plugins/permissions";
 import { PluginPermissionError } from "../sdk/errors";
@@ -209,7 +210,7 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
 /** A channel tool without the SDK runtime (tests, compiled-in drivers): no plugin storage or HTTP, stops with the instance. */
 function minimalChannelTool(spec: ChannelToolSpec, pluginId: string, instanceSignal: AbortSignal): AnyToolSpec {
   const unavailable = (): never => {
-    throw new ToolError(`工具 ${spec.name} 无法使用插件存储或网络。`);
+    throw new ToolError(msg("channels.tool.noStorage", { name: spec.name }));
   };
   return wrapPluginTool(spec, pluginId, {
     signal: instanceSignal,
@@ -518,11 +519,13 @@ export class ChannelDriverRegistry {
       },
       async execute(args, ctx) {
         const route = routeOf(ctx);
-        if (!route) throw new ToolError(`工具 ${name} 在这个会话的通道里不可用。`);
+        if (!route) throw new ToolError(msg("channels.tool.unavailable", { name }));
         // Instances of one driver may describe a tool differently: the route's own schema decides.
         if (route.schema === primary.schema) return route.execute(args, ctx);
         const parsed = route.schema.safeParse(args);
-        if (!parsed.success) throw new ToolError(`参数校验失败：${parsed.error.issues.slice(0, 3).map((issue: { message: string }) => issue.message).join("; ")}`);
+        if (!parsed.success) {
+          throw new ToolError(msg("channels.tool.invalidArgs", { issues: parsed.error.issues.slice(0, 3).map((issue: { message: string }) => issue.message).join("; ") }));
+        }
         return route.execute(parsed.data, ctx);
       },
     };

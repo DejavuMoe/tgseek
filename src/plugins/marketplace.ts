@@ -16,6 +16,7 @@ import { z } from "zod";
 import { APP_VERSION } from "../config";
 import type { ReadOnlyHttpClient } from "../connectors";
 import type { Repos } from "../db/repo";
+import { defaultLocale, errorText } from "../i18n";
 import type { Logger } from "../logger";
 import { MAX_SKILL_BYTES, SkillError, skillIdSchema, type SkillDetail, type SkillManager } from "../skills/manager";
 import type { PluginEngine, PluginPreview, PluginView } from "./engine";
@@ -346,7 +347,7 @@ export class MarketplaceService {
         ? skills.update(item.id, { content, sourceUrl: item.skillUrl })
         : skills.create({ id: item.id, content, enabled: false, sourceUrl: item.skillUrl });
     } catch (err) {
-      if (err instanceof SkillError) throw new PluginOperationError(err.status === 413 ? 422 : err.status, err.code ?? "SKILL_INVALID", err.message, { cause: err });
+      if (err instanceof SkillError) throw new PluginOperationError(err.status === 413 ? 422 : err.status, err.code ?? "SKILL_INVALID", errorText(err, defaultLocale()), { cause: err });
       throw err;
     }
     this.saveSkillVersion(item.id, item.version);

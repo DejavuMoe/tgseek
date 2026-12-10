@@ -1,4 +1,5 @@
 import type { Repos } from "../db/repo";
+import { msg } from "../i18n";
 import { redact } from "../logger";
 import type { MemoryEmbedder } from "../memory/search";
 import { ToolError } from "../tools/types";
@@ -25,9 +26,9 @@ interface GeminiResult {
 async function readBytes(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   if (!response.ok || Number(response.headers.get("content-length")) > limit) {
     await response.body?.cancel();
-    throw new ToolError(response.ok ? "模型返回的数据超过大小限制。" : `模型请求失败（HTTP ${response.status}）。`);
+    throw new ToolError(response.ok ? msg("llm.media.tooLarge") : msg("llm.media.httpFailed", { status: response.status }));
   }
-  if (!response.body) throw new ToolError("模型没有返回数据。");
+  if (!response.body) throw new ToolError(msg("llm.media.noData"));
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -38,7 +39,7 @@ async function readBytes(response: Response, limit: number): Promise<Uint8Array<
       length += value.byteLength;
       if (length > limit) {
         await reader.cancel();
-        throw new ToolError("模型返回的数据超过大小限制。");
+        throw new ToolError(msg("llm.media.tooLarge"));
       }
       chunks.push(value);
     }
@@ -97,7 +98,7 @@ export class MultimodalClient {
         await this.generateImage("A simple blue circle on a white background.", { signal });
         break;
       case "embedding":
-        if (!await this.embed("Model connection test.", signal)) throw new ToolError("模型没有返回有效的向量。");
+        if (!await this.embed("Model connection test.", signal)) throw new ToolError(msg("llm.media.noVector"));
         break;
     }
     return { ok: true, latencyMs: Math.round(performance.now() - started) };
@@ -109,18 +110,18 @@ export class MultimodalClient {
     try {
       target = this.llm.resolve(slot);
     } catch {
-      throw new ToolError(`模型槽位 ${slot} 的供应商不可用。`);
+      throw new ToolError(msg("llm.media.providerUnavailable", { slot }));
     }
     const protocol = target.provider.protocol;
     if (protocol !== "openai" && protocol !== "openai-responses" && (protocol !== "gemini" || slot === "tts")) {
-      throw new ToolError(`模型槽位 ${slot} 不支持供应商协议 ${protocol}。`);
+      throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol }));
     }
     return target;
   }
 
   private require(slot: MultimodalSlotName): ResolvedTarget {
     const target = this.resolve(slot);
-    if (!target) throw new ToolError(`请先在模型设置中配置 ${slot} 槽位。`);
+    if (!target) throw new ToolError(msg("llm.media.slotMissing", { slot }));
     return target;
   }
 
@@ -142,10 +143,10 @@ export class MultimodalClient {
       ok = true;
       return { value, latencyMs: Math.round(performance.now() - started) };
     } catch (err) {
-      if (deadline.aborted) throw new ToolError("模型请求超时或已取消。");
+      if (deadline.aborted) throw new ToolError(msg("llm.media.timeout"));
       if (err instanceof ToolError) throw err;
       // HTTP bodies, URLs and fetch errors can contain credentials or private media.
-      throw new ToolError(`模型槽位 ${slot} 的请求失败或返回了无效数据。`);
+      throw new ToolError(msg("llm.media.failed", { slot }));
     } finally {
       try {
         this.repos.usage.record({
@@ -191,7 +192,7 @@ export class MultimodalClient {
   async transcribe(audio: Uint8Array, opts: { mime?: string; filename?: string; signal?: AbortSignal }) {
     const target = this.resolve("stt");
     if (!target) return null;
-    if (!audio.byteLength || audio.byteLength > MAX_TRANSCRIPTION_BYTES) throw new ToolError("语音文件为空或超过 10 MiB。");
+    if (!audio.byteLength || audio.byteLength > MAX_TRANSCRIPTION_BYTES) throw new ToolError(msg("llm.media.audioSize"));
     const filename = opts.filename?.split(/[\\/]/).pop()?.trim().slice(-120);
     const extension = filename?.split(".").pop()?.toLowerCase() ?? "";
     const mime = opts.mime?.toLowerCase().split(";")[0]?.trim();
@@ -206,7 +207,7 @@ export class MultimodalClient {
           generationConfig: { maxOutputTokens: target.maxTokens, temperature: target.temperature },
         }, signal, usage);
         const parts = raw.candidates?.[0]?.content?.parts;
-        if (!parts) throw new ToolError("模型没有返回语音转写。");
+        if (!parts) throw new ToolError(msg("llm.media.noTranscript"));
         return parts.filter((part) => !part.thought && typeof part.text === "string").map((part) => part.text).join("");
       }
       const form = new FormData();
@@ -215,7 +216,7 @@ export class MultimodalClient {
       form.set("file", new Blob([Uint8Array.from(audio)], { type: audioMime }),
         filename?.includes(".") ? filename : `${filename || "audio"}.${defaultExtension}`);
       const raw = await this.json<{ text?: string }>(target, "audio/transcriptions", form, signal, usage);
-      if (typeof raw.text !== "string") throw new ToolError("模型没有返回语音转写。");
+      if (typeof raw.text !== "string") throw new ToolError(msg("llm.media.noTranscript"));
       return raw.text;
     });
     return { text: redact(text).trim(), latencyMs };
@@ -229,7 +230,7 @@ export class MultimodalClient {
         model: target.modelId, input: text, voice: opts.voice ?? "alloy", response_format: format,
       }, signal);
       const bytes = await readBytes(response, MAX_GENERATED_BYTES);
-      if (!bytes.length) throw new ToolError("模型没有返回音频。");
+      if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
       return bytes;
     });
     return { bytes, mime: AUDIO_FORMATS[format] };
@@ -264,7 +265,7 @@ export class MultimodalClient {
       }
       if (!bytes && typeof data === "string") bytes = Buffer.from(data, "base64");
       const mime = bytes && bytes.length <= MAX_GENERATED_BYTES ? imageMime(bytes) : undefined;
-      if (!bytes || !mime) throw new ToolError("模型没有返回有效图片，或图片超过大小限制。");
+      if (!bytes || !mime) throw new ToolError(msg("llm.media.noImage"));
       return { bytes, mime, ...(revisedPrompt === undefined ? {} : { revisedPrompt }) };
     });
     return value;
@@ -281,7 +282,7 @@ export class MultimodalClient {
       const location = response.headers.get("location");
       if (response.status < 300 || response.status >= 400 || !location) return readBytes(response, MAX_GENERATED_BYTES);
       await response.body?.cancel();
-      if (redirects >= 3) throw new ToolError("生成图片的下载链接重定向次数过多。");
+      if (redirects >= 3) throw new ToolError(msg("llm.media.tooManyRedirects"));
       next = new URL(location, next);
     }
   }
@@ -315,7 +316,7 @@ export class MultimodalClient {
               model: target.modelId, input: text,
             }, signal, usage)).data?.[0]?.embedding;
         if (!Array.isArray(values) || !values.length || !values.every((v) => typeof v === "number" && Number.isFinite(Math.fround(v)))) {
-          throw new ToolError("模型没有返回有效的向量。");
+          throw new ToolError(msg("llm.media.noVector"));
         }
         return Float32Array.from(values);
       });

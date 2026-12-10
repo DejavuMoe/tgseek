@@ -229,17 +229,29 @@ export function inbound(over: Partial<InboundMessage> & { text: string; from?: s
   };
 }
 
-type Responder = (params: LlmGenerateParams, call: number) => Partial<LlmGenerateResult> | Promise<Partial<LlmGenerateResult>>;
+/** A scripted answer; with `chunks` it is streamed piece by piece to a caller that asked for deltas. */
+export type FakeLlmAnswer = Partial<LlmGenerateResult> & { chunks?: string[] };
+type Responder = (params: LlmGenerateParams, call: number) => FakeLlmAnswer | Promise<FakeLlmAnswer>;
 
 /** Scripted LLM: each `generate` call is answered by `responder` and recorded. */
 export class FakeLlm implements LlmClient {
   calls: LlmGenerateParams[] = [];
+  /** Pause after each streamed chunk, so that a throttled preview has time to show it. */
+  chunkDelayMs = 0;
   constructor(private readonly responder: Responder) {}
 
   async generate(params: LlmGenerateParams): Promise<LlmGenerateResult> {
     this.calls.push({ ...params, messages: [...params.messages] });
-    const r = await this.responder(params, this.calls.length - 1);
-    return { text: "", toolCalls: [], latencyMs: 1, ...r };
+    const { chunks, ...r } = await this.responder(params, this.calls.length - 1);
+    if (!chunks) return { text: "", toolCalls: [], latencyMs: 1, ...r };
+    for (const chunk of chunks) {
+      // A cancelled request ends the way a real stream does: with the caller's abort.
+      params.abortSignal?.throwIfAborted();
+      params.onDelta?.({ type: "text", text: chunk });
+      if (this.chunkDelayMs) await Bun.sleep(this.chunkDelayMs);
+    }
+    params.abortSignal?.throwIfAborted();
+    return { text: chunks.join(""), toolCalls: [], latencyMs: 1, ...r };
   }
 }
 

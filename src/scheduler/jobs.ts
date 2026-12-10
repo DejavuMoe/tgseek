@@ -2,7 +2,9 @@ import { Cron } from "croner";
 import type { OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import { escapeHtml } from "../format/html";
+import { chatLocale, defaultLocale, errorParam, msg, t, td, type Param } from "../i18n";
 import { PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
+import { paramText } from "../playbooks/util";
 import type { Repos } from "../db/repo";
 import type { JobPatch, NewJob, ScheduledJob } from "../db/repo/jobs";
 import type { Logger } from "../logger";
@@ -177,7 +179,7 @@ export class JobScheduler implements JobControl {
             const late = this.now() - job.runAt;
             if (late >= 0) {
               if (job.lastRunAt === null && late <= MISSED_ONE_SHOT_GRACE_MS) this.fire(job.id);
-              else this.finishOneShot(job.id, job.lastRunAt === null ? "错过了执行时间（机器人当时不在线）" : null);
+              else this.finishOneShot(job.id, job.lastRunAt === null ? td("jobs.run.missed") : null);
             } else {
               crons.push(new Cron(new Date(job.runAt), { timezone: this.deps.timeZone, catch: true }, () => this.fire(job.id)));
             }
@@ -186,7 +188,7 @@ export class JobScheduler implements JobControl {
     } catch (err) {
       for (const c of crons) c.stop();
       this.deps.log.error("could not schedule job", { jobId: job.id, err });
-      this.deps.repos.jobs.recordRun(job.id, this.now(), `无法调度：${(err as Error).message}`);
+      this.deps.repos.jobs.recordRun(job.id, this.now(), td("jobs.run.unschedulable", { error: errorParam(err) }));
       return;
     }
     if (crons.length) this.crons.set(job.id, crons);
@@ -232,11 +234,12 @@ export class JobScheduler implements JobControl {
         repos.jobs.recordRun(id, started, null);
         log.info("job run finished", { jobId: id, kind: job.jobKind, action, status: outcome.status, detail: outcome.detail });
       } else {
-        const message = (failure as { description?: string; message?: string })?.description ?? (failure as Error)?.message ?? String(failure);
-        const failures = repos.jobs.recordRun(id, started, message);
+        // The stored error is written in the installation's default locale; the owner notice words it per reader.
+        const reason: Param = (failure as { description?: string } | null)?.description ?? errorParam(failure);
+        const failures = repos.jobs.recordRun(id, started, paramText(defaultLocale(), reason));
         log.warn("job run failed", { jobId: id, kind: job.jobKind, action, failures, err: failure });
         if (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES) {
-          await this.autoPause(job, failure instanceof JobPermanentError ? message : `连续失败 ${failures} 次，最近一次：${message}`);
+          await this.autoPause(job, failure instanceof JobPermanentError ? reason : msg("jobs.pause.repeated", { n: failures, error: reason }));
         }
       }
       if (job.jobKind !== "mod_curfew" && job.jobKind !== "active_chat" && !job.cronExpr && job.runAt !== null) {
@@ -253,10 +256,15 @@ export class JobScheduler implements JobControl {
     if (error) this.deps.repos.jobs.recordRun(id, this.now(), error);
   }
 
-  private async autoPause(job: ScheduledJob, reason: string): Promise<void> {
+  private async autoPause(job: ScheduledJob, reason: Param): Promise<void> {
     await this.setEnabled(job.id, false);
-    const html = `⚠️ 定时任务「${escapeHtml(job.title || job.jobKind)}」已自动暂停\n<code>${escapeHtml(job.id)}</code>\n原因：${escapeHtml(reason)}`;
     for (const owner of this.deps.owners.dmScopes(job.channelInstanceId)) {
+      const locale = chatLocale(this.deps.repos.settings, owner.key);
+      const html = t(locale, "jobs.pause.notice", {
+        title: escapeHtml(job.title || job.jobKind),
+        id: escapeHtml(job.id),
+        reason: escapeHtml(paramText(locale, reason)),
+      });
       try {
         await this.deps.port.sendHtml(owner.key, html, { record: false });
       } catch (err) {

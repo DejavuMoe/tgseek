@@ -10,6 +10,7 @@ import { redact } from "../src/logger";
 import { PlaybookRegistry } from "../src/playbooks";
 import { deriveMasterKeys, openValue } from "../src/secrets/keyfile";
 import { SecretsVault } from "../src/secrets/vault";
+import { RuntimeSettings } from "../src/settings";
 import { OwnerDirectory } from "../src/auth";
 import { ensureAdminBootstrap, formatSetupBanner, resetAdmin, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { AdminAuth, hashBootstrapToken, SETUP_ALLOWED_PATHS, TOTP_LAST_STEP_KEY } from "../src/web-admin/auth";
@@ -303,6 +304,52 @@ describe("forced setup", () => {
     expect(await late.login({ username: "admin", password: PASSWORD })).toMatchObject({ status: 401, body: { code: "INVALID_CREDENTIALS" } });
     expect(await late.login({ username: "ops", password: PASSWORD })).toMatchObject({ status: 200, body: { scope: "admin", setupRequired: false } });
     expect((await late.json("overview")).status).toBe(200);
+  });
+
+  test("the console's language chosen at setup becomes the default language; without it nothing is stored", async () => {
+    const withSettings = (repos: Repos) => {
+      const runtime = new RuntimeSettings(repos.settings);
+      const server = new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, { ...depsFor(repos), runtimeSettings: runtime }, {
+        adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS,
+      });
+      return { runtime, server };
+    };
+
+    const english = firstBoot();
+    const { runtime, server } = withSettings(english.repos);
+    const b = browser(server);
+    await b.login({ token: english.token });
+    expect(runtime.values.defaultLocale).toBe("zh-CN");
+    // A refused setup stores nothing.
+    expect(await b.json("auth/complete-setup", "POST", { username: "ops", password: "short", locale: "en" })).toMatchObject({ status: 400 });
+    expect(runtime.values.defaultLocale).toBe("zh-CN");
+    expect(await b.json("auth/complete-setup", "POST", { username: "ops", password: PASSWORD, locale: "en" })).toMatchObject({ status: 200 });
+    expect(runtime.values.defaultLocale).toBe("en");
+    // Stored, not just held in memory: a restart reads it back.
+    expect(new RuntimeSettings(english.repos.settings).values.defaultLocale).toBe("en");
+
+    for (const body of [{}, { locale: "fr" }, { locale: 1 }]) {
+      const quiet = firstBoot();
+      const { runtime: values, server: quietServer } = withSettings(quiet.repos);
+      const before = quiet.repos.settings.get("runtime_settings");
+      const q = browser(quietServer);
+      await q.login({ token: quiet.token });
+      expect(await q.json("auth/complete-setup", "POST", { username: "ops", password: PASSWORD, ...body })).toMatchObject({ status: 200 });
+      expect(values.values.defaultLocale).toBe("zh-CN");
+      expect(quiet.repos.settings.get("runtime_settings")).toBe(before);
+    }
+  });
+
+  test("setup and sign-in errors follow X-Tgseek-Locale", async () => {
+    const { server, token } = firstBoot();
+    const b = browser(server);
+    const EN = { "x-tgseek-locale": "en" };
+    const login = async (body: unknown, headers: Record<string, string> = {}) => (await b.call("auth/login", "POST", body, headers)).json();
+    expect(await login({ username: "admin", password: PASSWORD }, EN)).toMatchObject({ error: "Enter the ADMIN_AUTH_TOKEN printed at first start.", code: "SETUP_TOKEN_REQUIRED" });
+    await b.login({ token });
+    const weak = { username: "ops", password: "short" };
+    expect(await (await b.call("auth/complete-setup", "POST", weak, EN)).json()).toEqual({ error: "The password needs at least 10 characters.", code: "WEAK_PASSWORD" });
+    expect(await (await b.call("auth/complete-setup", "POST", weak)).json()).toEqual({ error: "密码至少需要 10 个字符。", code: "WEAK_PASSWORD" });
   });
 
   test("setup with an authenticator: password + TOTP, replay protection and one-time recovery codes", async () => {

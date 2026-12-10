@@ -13,6 +13,7 @@ import type { Repos } from "../db/repo";
 import { LEDGER_PENDING_MS } from "../db/repo/learning-events";
 import { LESSON_RETIRED_RETENTION_MS } from "../db/repo/lessons";
 import type { ActionTokenStore } from "../format/action-tokens";
+import { t } from "../i18n";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { AutoExtractService, type AutoExtractDeps } from "../memory/auto-extract";
@@ -101,7 +102,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     timeZone: deps.timeZone,
     onExhausted: ({ limit }) => {
       log.info("the daily learning budget is used up; learning pauses until tomorrow", { limit });
-      void ledger.notice(`🧠 今天的学习额度（${limit} tokens）已用完，学习暂停到明天；回复不受影响。可以在管理后台 → 系统与安全 → 通用 → 自主学习与进化 中调整额度。`);
+      void ledger.notice((locale) => t(locale, "learning.budget.exhausted", { limit }));
     },
     now,
   });
