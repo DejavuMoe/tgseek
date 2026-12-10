@@ -325,7 +325,8 @@ describe("memory flush before compaction", () => {
     const repos = freshRepos();
     const llm = new FakeLlm(reply);
     const service = new AutoExtractService({
-      repos, llm, slotAvailable: (slot) => slot === "digest", enabled: () => enabled, tasks: new TaskTracker(), log: silentLog,
+      // The flush asks for the `fast` slot; the registry decides which model stands in for it.
+      repos, llm, slotAvailable: (slot) => slot === "fast", enabled: () => enabled, tasks: new TaskTracker(), log: silentLog,
       scrub: (text) => text.replaceAll("sk-live-123", "[redacted]"),
     });
     return { repos, llm, service };
@@ -365,6 +366,13 @@ describe("memory flush before compaction", () => {
       ["The beta ships on the first of March.", null, GROUP_SCOPE, AUTO_EXTRACT_ACTOR, false],
       ["Carol dislikes the plan.", null, GROUP_SCOPE, AUTO_EXTRACT_ACTOR, false],
     ]);
+    expect(g.llm.calls[0]).toMatchObject({ slot: "fast", purpose: "extract", scopeKey: GROUP_SCOPE, jsonMode: true });
+    // Nothing was in memory yet, so no write decision was needed: one model call.
+    expect(g.llm.calls).toHaveLength(1);
+    // An event always expires (30 days by default).
+    const beta = result.saved.find((m) => m.category === "event")!;
+    expect(beta.expiresAt! - beta.createdAt).toBeGreaterThanOrEqual(29 * 86_400_000);
+    expect(result.saved.every((m) => m.source === "auto" && m.confidence === 0.7)).toBe(true);
     const input = g.llm.calls[0]!.messages[1]!.content as string;
     expect(input).toContain("Alice (user_id:7): I moved to Berlin");
     expect(input).not.toContain("sk-live-123");

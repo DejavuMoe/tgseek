@@ -3,7 +3,13 @@ import type { Db } from "../client";
 export const PROTOCOLS = ["openai", "anthropic", "gemini", "openai-responses"] as const;
 export type Protocol = (typeof PROTOCOLS)[number];
 
-export const TEXT_MODEL_SLOTS = ["chat", "guard", "digest", "planner"] as const;
+/**
+ * Text slots. `fast` serves short structured passes (memory extraction,
+ * episode records) and `agent` serves autonomous work (background tasks,
+ * goals, agent jobs); both answer with another slot's model while they are
+ * not assigned (`SLOT_FALLBACKS` in `src/llm/registry.ts`).
+ */
+export const TEXT_MODEL_SLOTS = ["chat", "guard", "digest", "planner", "fast", "agent"] as const;
 export const MULTIMODAL_SLOTS = ["stt", "tts", "image", "embedding"] as const;
 export const MODEL_SLOTS = [...TEXT_MODEL_SLOTS, ...MULTIMODAL_SLOTS] as const;
 export type ModelSlotName = (typeof MODEL_SLOTS)[number];

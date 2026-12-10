@@ -1,5 +1,5 @@
 import type { Provider } from "../../db/repo/providers";
-import { LlmError, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { documentFilename, LlmError, type AdapterRequest, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, cleanSchema, joinUrl, requestJson } from "./http";
 
 interface OpenAiToolCall {
@@ -34,7 +34,9 @@ function toOpenAiMessages(messages: LlmMessage[]): unknown[] {
         return {
           role: "user",
           content: typeof m.content === "string" ? m.content : m.content.map((part) =>
-            part.type === "text" ? part : {
+            part.type === "text" ? part : part.type === "document" ? {
+              type: "file", file: { filename: documentFilename(part), file_data: `data:${part.mimeType};base64,${part.base64}` },
+            } : {
               type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.base64}` },
             }),
         };

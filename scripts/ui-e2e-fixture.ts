@@ -67,8 +67,10 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       chat: MODEL_IDS[0], guard: LONG_MODEL, digest: MODEL_IDS[3], planner: LONG_MODEL,
       stt: MODEL_IDS[2], tts: MODEL_IDS[3], image: UNBROKEN_MODEL, embedding: MODEL_IDS[4],
     };
+    // `fast` and `agent` stay unassigned: the console shows them answering with a stand-in.
     for (const slot of MODEL_SLOTS) {
-      const modelId = assignments[slot];
+      if (!Object.hasOwn(assignments, slot)) continue;
+      const modelId = assignments[slot as keyof typeof assignments];
       const providerId = MODEL_IDS.indexOf(modelId) < 3 ? "opencode-go" : "deepseek";
       repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
     }

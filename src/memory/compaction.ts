@@ -303,6 +303,8 @@ export class ContextCompactor {
       }
       const res = await llm.generate({
         slot: "digest",
+        purpose: "compaction",
+        scopeKey,
         sessionKey: `summary:${scopeKey}:${thread}`,
         messages: [
           { role: "system", content: COMPACTION_PROMPT },

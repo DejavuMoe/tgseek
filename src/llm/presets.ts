@@ -36,6 +36,17 @@ export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
   gemini: "https://opencode.ai/inference/go/google/v1beta",
 };
 
+/** Whether the model reads a PDF as a native document part. Conservative name-based default; `override` wins. */
+export function modelSupportsDocuments(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
+  if (override !== undefined) return override;
+  void providerIdOrProtocol;
+  const model = modelId.trim().toLowerCase().split("/").at(-1) ?? "";
+  // The providers read a PDF as text plus page images, so a model without image input is out.
+  if (!model || /^o[13]-mini(?:$|[-:])/.test(model)
+    || /(?:^|[-_])(?:audio|realtime|tts|transcribe|embedding|image|search)(?:$|[-_:.])/.test(model)) return false;
+  return /^(?:claude-3[.-][5-9]|claude-[a-z]+-[4-9]|claude-[4-9]|gemini-(?:1\.5|[2-9])|gpt-(?:4o|4\.1|[5-9])|o[34])(?:$|[-.:])/.test(model);
+}
+
 export function modelSupportsVision(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
   if (override !== undefined) return override;
   const model = modelId.trim().toLowerCase().split("/").at(-1) ?? "";

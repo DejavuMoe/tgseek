@@ -543,6 +543,185 @@ function applyV6(db: Db): void {
   addColumn(db, "chat_configs", "agent_config_json", "TEXT NOT NULL DEFAULT '{}'");
 }
 
+/**
+ * v7: layered memory and knowledge (v0.6.1).
+ *
+ * - `usage_events` records what a model call was for (`purpose`) and in which
+ *   conversation, so background work can be counted.
+ * - `memories` gains provenance and life-cycle columns. A memory that was
+ *   replaced, merged, evicted or archived keeps its row with `superseded_at`
+ *   set and is never recalled; it can be restored until it is purged.
+ *   Self-stated profiles live in the same table under the memory-only scope
+ *   `<instanceId>:user:<userId>`.
+ * - `messages_fts` is a trigram index over stored messages (history search).
+ * - `episodes` keeps one record per finished stretch of a lane (what was
+ *   asked, what was done, how it ended), private to that lane like the
+ *   transcript it summarizes.
+ * - `kb_documents`, `kb_chunks`, `kb_chunks_fts`, `kb_embeddings` index the
+ *   Markdown knowledge base under `<DATA_DIR>/memory/`; the files stay the
+ *   source of truth. `kb_bindings` shares a global document or folder with
+ *   chosen conversations, read-only.
+ */
+const V7_LAYERED_MEMORY = `
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  scope_key UNINDEXED,
+  content,
+  content='messages',
+  content_rowid='rowid',
+  tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, scope_key, content) VALUES (new.rowid, new.scope_key, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, scope_key, content) VALUES ('delete', old.rowid, old.scope_key, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au AFTER UPDATE OF content ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, scope_key, content) VALUES ('delete', old.rowid, old.scope_key, old.content);
+  INSERT INTO messages_fts(rowid, scope_key, content) VALUES (new.rowid, new.scope_key, new.content);
+END;
+
+CREATE TABLE IF NOT EXISTS episodes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '',
+  lane_key TEXT NOT NULL,
+  caller_id TEXT,
+  authority_json TEXT NOT NULL DEFAULT '{}',
+  title TEXT NOT NULL DEFAULT '',
+  request TEXT NOT NULL DEFAULT '',
+  actions TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT 'done',
+  tools_json TEXT NOT NULL DEFAULT '[]',
+  turn_count INTEGER NOT NULL DEFAULT 0,
+  first_event_id INTEGER NOT NULL DEFAULT 0,
+  last_event_id INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_episodes_lane ON episodes(lane_key, last_event_id);
+-- How far a lane has been read. Kept apart from the episodes, so that a deleted record is not written again.
+CREATE TABLE IF NOT EXISTS episode_cursors (
+  lane_key TEXT PRIMARY KEY,
+  scope_key TEXT NOT NULL,
+  covered_id INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_episode_cursors_scope ON episode_cursors(scope_key);
+CREATE INDEX IF NOT EXISTS idx_episodes_scope ON episodes(scope_key, ended_at DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
+  lane_key UNINDEXED,
+  title,
+  request,
+  actions,
+  result,
+  content='episodes',
+  content_rowid='id',
+  tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS trg_episodes_fts_ai AFTER INSERT ON episodes BEGIN
+  INSERT INTO episodes_fts(rowid, lane_key, title, request, actions, result)
+  VALUES (new.id, new.lane_key, new.title, new.request, new.actions, new.result);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_episodes_fts_ad AFTER DELETE ON episodes BEGIN
+  INSERT INTO episodes_fts(episodes_fts, rowid, lane_key, title, request, actions, result)
+  VALUES ('delete', old.id, old.lane_key, old.title, old.request, old.actions, old.result);
+END;
+
+CREATE TABLE IF NOT EXISTS kb_documents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  path TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  source_kind TEXT NOT NULL DEFAULT 'note',
+  source_ref TEXT NOT NULL DEFAULT '',
+  sha256 TEXT NOT NULL DEFAULT '',
+  bytes INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  error TEXT NOT NULL DEFAULT '',
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  indexed_at INTEGER,
+  UNIQUE (scope_key, path)
+);
+
+CREATE TABLE IF NOT EXISTS kb_chunks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id INTEGER NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE,
+  scope_key TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  heading_path TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  tokens_est INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (document_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_scope ON kb_chunks(scope_key, document_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
+  scope_key UNINDEXED,
+  heading_path,
+  text,
+  content='kb_chunks',
+  content_rowid='id',
+  tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS trg_kb_chunks_fts_ai AFTER INSERT ON kb_chunks BEGIN
+  INSERT INTO kb_chunks_fts(rowid, scope_key, heading_path, text) VALUES (new.id, new.scope_key, new.heading_path, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_kb_chunks_fts_ad AFTER DELETE ON kb_chunks BEGIN
+  INSERT INTO kb_chunks_fts(kb_chunks_fts, rowid, scope_key, heading_path, text)
+  VALUES ('delete', old.id, old.scope_key, old.heading_path, old.text);
+END;
+
+CREATE TABLE IF NOT EXISTS kb_embeddings (
+  chunk_id INTEGER PRIMARY KEY REFERENCES kb_chunks(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vector BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kb_bindings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE (path, scope_key)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_bindings_scope ON kb_bindings(scope_key);
+`;
+
+function applyV7(db: Db): void {
+  addColumn(db, "usage_events", "scope_key", "TEXT");
+  addColumn(db, "usage_events", "purpose", "TEXT NOT NULL DEFAULT ''");
+  db.run("CREATE INDEX IF NOT EXISTS idx_usage_events_purpose ON usage_events(purpose, created_at)");
+
+  const hadSource = db.query<{ name: string }, []>("PRAGMA table_info(memories)").all().some((c) => c.name === "source");
+  addColumn(db, "memories", "source", "TEXT NOT NULL DEFAULT 'tool'");
+  addColumn(db, "memories", "confidence", "REAL NOT NULL DEFAULT 1");
+  addColumn(db, "memories", "use_count", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "memories", "last_used_at", "INTEGER");
+  addColumn(db, "memories", "superseded_at", "INTEGER");
+  addColumn(db, "memories", "superseded_by", "INTEGER");
+  addColumn(db, "memories", "superseded_reason", "TEXT");
+  addColumn(db, "memories", "visibility", "TEXT NOT NULL DEFAULT 'scope'");
+  db.run("CREATE INDEX IF NOT EXISTS idx_memories_scope_live ON memories(scope_key, superseded_at, id DESC)");
+  if (!hadSource) {
+    // Provenance of rows written before v7, from the actor that created them.
+    db.run("UPDATE memories SET source = 'auto', confidence = 0.7 WHERE created_by = 'system:auto-extract'");
+    db.run("UPDATE memories SET source = 'admin' WHERE created_by = 'system:web-admin'");
+  }
+  db.run("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -550,6 +729,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 4, name: "agent-traces", sql: V4_AGENT_TRACES },
   { version: 5, name: "goals", sql: V5_GOALS },
   { version: 6, name: "session-transcript", sql: V6_SESSION, apply: applyV6 },
+  { version: 7, name: "layered-memory", sql: V7_LAYERED_MEMORY, apply: applyV7 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -4,8 +4,10 @@ import { ActionTokensRepo } from "./action-tokens";
 import { AdminAuthRepo, AdminSessionsRepo } from "./admin-auth";
 import { ChannelInstancesRepo, OwnerIdentitiesRepo, PairingCodesRepo } from "./channels";
 import { ConsolidationRunsRepo } from "./consolidation-runs";
+import { EpisodesRepo } from "./episodes";
 import { GoalsRepo } from "./goals";
 import { JobsRepo } from "./jobs";
+import { KbRepo } from "./kb";
 import { McpServersRepo } from "./mcp-servers";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
@@ -40,7 +42,11 @@ export interface Repos {
   messages: MessagesRepo;
   /** `session_events`: the per-lane transcript of every turn (tool traces stay private to their lane). */
   sessionEvents: SessionEventsRepo;
+  /** `episodes`: one summary record per finished stretch of work of a lane (private to its caller). */
+  episodes: EpisodesRepo;
   memories: MemoriesRepo;
+  /** `kb_documents`, `kb_chunks`, `kb_embeddings` and `kb_bindings`: the index derived from the knowledge-base files. */
+  kb: KbRepo;
   summaries: ChatSummariesRepo;
   consolidationRuns: ConsolidationRunsRepo;
   verifications: VerificationsRepo;
@@ -77,7 +83,9 @@ export function createRepos(db: Db): Repos {
     acl: new AclRepo(db),
     messages: new MessagesRepo(db),
     sessionEvents: new SessionEventsRepo(db),
+    episodes: new EpisodesRepo(db),
     memories: new MemoriesRepo(db),
+    kb: new KbRepo(db),
     summaries: new ChatSummariesRepo(db),
     consolidationRuns: new ConsolidationRunsRepo(db),
     verifications: new VerificationsRepo(db),

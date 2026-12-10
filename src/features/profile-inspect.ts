@@ -4,6 +4,7 @@ import type { ProvidersRepo } from "../db/repo/providers";
 import type { Logger } from "../logger";
 import { MAX_IMAGE_BYTES } from "../llm/media";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
+import { extractJsonObject } from "../llm/structured";
 import type { LlmClient, LlmContentPart, LlmImageMime, LlmImagePart, ModelSlotName } from "../llm/types";
 
 /**
@@ -145,16 +146,7 @@ const assessmentSchema = z.object({
 
 /** Strict-but-forgiving parse of the model's JSON answer; null when it is not a usable assessment. */
 export function parseAssessment(text: string): ProfileAssessment | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return null;
-  }
-  const parsed = assessmentSchema.safeParse(raw);
+  const parsed = assessmentSchema.safeParse(extractJsonObject(text));
   if (!parsed.success || !Number.isFinite(parsed.data.confidence)) return null;
   const confidence = Math.min(1, Math.max(0, parsed.data.confidence));
   return {
@@ -237,6 +229,7 @@ export async function inspectUserProfile(deps: ProfileInspectDeps, port: Profile
         { role: "user", content },
       ],
       jsonMode: true,
+      purpose: "verify",
       abortSignal: deps.signal,
     });
     assessment = parseAssessment(result.text);

@@ -1,5 +1,6 @@
 import { APP_VERSION, type AdminWebConfig } from "../config";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH } from "../memory/kb";
+import { KB_IMPORT_BODY_LIMIT, KB_IMPORT_PATH } from "./kb-routes";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
 import { isValidPluginId } from "../plugins/ids";
 import { isValidInstanceId } from "../scope";
@@ -112,7 +113,7 @@ export class WebAdminServer {
       // A failed bind must never silently share the admin port with another instance.
       reusePort: false,
       // The ceiling of the largest route (plugin upload); `respond` enforces the limit of each route.
-      maxRequestBodySize: UPLOAD_BODY_LIMIT,
+      maxRequestBodySize: Math.max(UPLOAD_BODY_LIMIT, KB_IMPORT_BODY_LIMIT),
       idleTimeout: 15,
       fetch: async (req, server) => {
         const url = new URL(req.url);
@@ -216,6 +217,7 @@ export class WebAdminServer {
     const limit = pathname === UPLOAD_PATH ? UPLOAD_BODY_LIMIT
       : hook || pluginHook ? HOOK_BODY_LIMIT
       : pathname === "/api/kb/file" && method === "PUT" ? KB_BODY_LIMIT
+      : pathname === KB_IMPORT_PATH && method === "POST" ? KB_IMPORT_BODY_LIMIT
       : API_BODY_LIMIT;
     if (declared !== null && !(Number(declared) <= limit)) return error(413, "请求内容过大。");
 

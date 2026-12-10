@@ -86,9 +86,10 @@ export function restrictLinks(html: string, allowed: ReadonlySet<string>): strin
 
 function durationText(ms: number): string {
   const minutes = Math.round(ms / 60_000);
-  if (minutes < 60) return ` ${minutes} 分钟`;
+  if (minutes < 60) return `${minutes} minutes`;
   const hours = Math.floor(minutes / 60);
-  return minutes % 60 >= 30 ? ` ${hours} 个半小时` : ` ${hours} 个小时`;
+  const label = minutes % 60 >= 30 ? `${hours}.5` : String(hours);
+  return `${label} ${label === "1" ? "hour" : "hours"}`;
 }
 
 /**
@@ -209,14 +210,16 @@ export class JobRunner {
 
   private async composePush(job: ScheduledJob, items: FeedItem[], signal?: AbortSignal): Promise<string | null> {
     const material = items
-      .map((it, i) => `【${i + 1}】标题：${it.title || "（无标题）"}\n链接：${it.link || "（无）"}${it.published ? `\n时间：${it.published}` : ""}\n内容：${clip(it.summary, 800)}`)
+      .map((it, i) => `[${i + 1}] Title: ${it.title || "(untitled)"}\nLink: ${it.link || "(none)"}${it.published ? `\nPublished: ${it.published}` : ""}\nContent: ${clip(it.summary, 800)}`)
       .join("\n\n");
     const res = await this.deps.llm.generate({
       slot: "planner",
+      purpose: "job",
+      scopeKey: job.scopeKey,
       sessionKey: job.id,
       messages: [
         { role: "system", content: `${webPushPrompt(job.instructionPrompt)}\n\n${FORMAT_RULES}` },
-        { role: "user", content: `以下是 ${items.length} 条新内容：\n\n${material}` },
+        { role: "user", content: `${items.length} new item${items.length === 1 ? "" : "s"}:\n\n${material}` },
       ],
       abortSignal: signal,
     });
@@ -297,10 +300,10 @@ export class JobRunner {
     const recentText = recent.map((m) => m.content).join("\n").slice(-600);
     const memories = repos.memories.related(scopeKey, recentText, 8).map((m) => `#${m.id} ${m.fact}`);
     const env = [
-      "【运行环境】",
-      `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
-      `- 所在位置：群组「${cfg.title}」（chat_id: ${cfg.chatId}）`,
-      `- 你自己：${me.name}${me.username ? `（@${me.username}）` : ""}`,
+      "## Runtime environment",
+      `- Now: ${formatLocal(now, timeZone, true)} (${timeZone})`,
+      `- Location: group "${cfg.title}" (chat_id: ${cfg.chatId})`,
+      `- You: ${me.name}${me.username ? ` (@${me.username})` : ""}`,
       GROUNDING_RULE,
     ].join("\n");
     const messages: LlmMessage[] = [
@@ -315,13 +318,13 @@ export class JobRunner {
           .filter(Boolean)
           .join("\n\n"),
       },
-      { role: "system", content: ["【本会话长期记忆】", ...(memories.length ? memories : ["（暂无）"])].join("\n") },
+      { role: "system", content: ["## Long-term memory of this conversation", ...(memories.length ? memories : ["(none yet)"])].join("\n") },
       {
         role: "user",
-        content: `${recent.map((m) => formatHistoryLine(m)).join("\n") || "（没有最近的聊天记录）"}\n\n[系统提示：群里已经安静了${durationText(idleMs)}，请现在自然地开一个新话题]`,
+        content: `${recent.map((m) => formatHistoryLine(m)).join("\n") || "(no recent chat history)"}\n\n[System notice: the group has been quiet for ${durationText(idleMs)}. Bring up a new topic naturally now.]`,
       },
     ];
-    const res = await this.deps.llm.generate({ slot: "chat", sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
+    const res = await this.deps.llm.generate({ slot: "chat", purpose: "job", scopeKey, sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
     signal?.throwIfAborted();
     return this.deliver(scopeKey, res.text, "已抛出新话题");
   }
@@ -334,7 +337,7 @@ export class JobRunner {
     const caps = isOwner ? await this.creatorCaps(job) : await this.requireCaps(job, ["task"]);
     const scope = scopeFromKey(job.scopeKey);
     const cfg = repos.settings.getChat(job.scopeKey);
-    const targetText = cfg ? (cfg.chatType === "private" ? "私聊" : `「${cfg.title}」`) : `会话 ${job.scopeKey}`;
+    const targetText = cfg ? (cfg.chatType === "private" ? "the private chat" : `"${cfg.title}"`) : `conversation ${job.scopeKey}`;
     const now = this.now();
     const persona = personaFor(repos.settings, job.scopeKey);
     const creator = cfg ? repos.acl.getUser(cfg.platform, job.createdBy) : null;
@@ -351,9 +354,9 @@ export class JobRunner {
       new Set(job.allowedTools),
     );
     const env = [
-      "【运行环境】",
-      `- 现在：${formatLocal(now, timeZone, true)}（${timeZone}）`,
-      `- 输出会发送到：${targetText}（scope: ${scope.key}）`,
+      "## Runtime environment",
+      `- Now: ${formatLocal(now, timeZone, true)} (${timeZone})`,
+      `- Your output is sent to: ${targetText} (scope: ${scope.key})`,
       GROUNDING_RULE,
     ].join("\n");
     const messages: LlmMessage[] = [
@@ -364,7 +367,7 @@ export class JobRunner {
           .filter(Boolean)
           .join("\n\n"),
       },
-      { role: "user", content: `任务指令：${job.instructionPrompt}` },
+      { role: "user", content: `Job instruction: ${job.instructionPrompt}` },
     ];
     // Session transcript: every run of an agent job is one turn of the lane `job:<id>`.
     const privacy = this.deps.services.privacy;
@@ -374,7 +377,9 @@ export class JobRunner {
     );
     transcript.user(job.instructionPrompt);
     const result = await runAgentLoop(this.deps.llm, {
-      slot: "planner",
+      slot: "agent",
+      purpose: "job",
+      scopeKey: job.scopeKey,
       sessionKey: job.id,
       messages,
       tools,

@@ -25,15 +25,21 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       summaries: options.summaries ? db.query("DELETE FROM chat_summaries WHERE scope_key = ?").run(scopeKey).changes : 0,
       messages: options.history ? db.query("DELETE FROM messages WHERE scope_key = ?").run(scopeKey).changes : 0,
       sessionEvents: options.history ? db.query("DELETE FROM session_events WHERE scope_key = ?").run(scopeKey).changes : 0,
+      // Episodes summarize the transcript, so they leave with it.
+      episodes: options.history ? db.query("DELETE FROM episodes WHERE scope_key = ?").run(scopeKey).changes : 0,
       acl: options.acl ? db.query("DELETE FROM acl_rules WHERE scope_key = ?").run(scopeKey).changes : 0,
       jobs: removedJobs.length,
       chatRemoved: false,
     };
+    // The cursors of its lanes point into the transcript that was just deleted.
+    if (options.history) db.query("DELETE FROM episode_cursors WHERE scope_key = ?").run(scopeKey);
     if (options.removeChat) {
       db.query("DELETE FROM pending_verifications WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM action_tokens WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM plugin_kv WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM goals WHERE scope_key = ?").run(scopeKey);
+      // Shared documents were bound to a conversation that no longer exists.
+      db.query("DELETE FROM kb_bindings WHERE scope_key = ?").run(scopeKey);
       db.query("UPDATE known_users SET last_seen_scope = NULL WHERE last_seen_scope = ?").run(scopeKey);
       deleted.chatRemoved = db.query("DELETE FROM chat_configs WHERE scope_key = ?").run(scopeKey).changes > 0;
     }

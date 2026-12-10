@@ -21,20 +21,30 @@ import { McpManagerError, type McpManager } from "../mcp/manager";
 import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/types";
 import type { SessionEventsRepo } from "../db/repo/session-events";
 import { TRACE_KINDS } from "../db/repo/traces";
-import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { handleKbApi, type KbApiDeps } from "./kb-routes";
 import type { ReflectionService } from "../memory/reflection";
+import type { RetirementNotice } from "../plugins/retired";
 import { ADMIN_ACTOR, GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey, parseScopeKey } from "../scope";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
 
 export interface AgentApiDeps {
-  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents">>;
+  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents" | "kb">>;
   channelManager?: ChannelManager;
   skills?: SkillManager;
   mcp?: McpManager;
   playground?: Pick<Playground, "run">;
   proxyRouter?: Pick<ProxyRouter, "status"> & Partial<Pick<ProxyRouter, "settled">>;
   kb?: KnowledgeBase;
+  /** Knowledge-base index and importer (documents, passages, test box, uploads). */
+  kbIndex?: KbApiDeps["index"];
+  kbImport?: KbApiDeps["importer"];
+  /** The embedding model in use right now, or null. */
+  embeddingModel?: () => string | null;
+  kbMaxChunks?: () => number;
+  /** Whether an installed skill is an official pack the marketplace no longer maintains. */
+  retiredSkill?: (skill: { id: string; sourceUrl: string | null }) => RetirementNotice | null;
   background?: BackgroundTaskManager;
   /** Persistent goals (heartbeat, follow-ups, event triggers). */
   goals?: GoalEngine;
@@ -120,9 +130,17 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
     case "sessions":
       if (rest.length === 0 && method === "GET") return sessions(url, need(deps.repos.sessionEvents), deps.repos.settings);
       return null;
-    case "skills": return skills(req, method, rest, need(deps.skills));
+    case "skills": return skills(req, method, rest, need(deps.skills), deps.retiredSkill);
     case "skill-drafts": return skillDrafts(req, url, rest, need(deps.skills));
-    case "kb": return knowledgeBase(req, url, rest, need(deps.kb));
+    case "kb":
+      return handleKbApi(req, url, rest, {
+        kb: need(deps.kb),
+        repos: { settings: deps.repos.settings, kb: need(deps.repos.kb) },
+        index: deps.kbIndex,
+        importer: deps.kbImport,
+        embeddingModel: deps.embeddingModel,
+        maxChunks: deps.kbMaxChunks,
+      });
     case "background-tasks": {
       if (rest.length === 0 && method === "GET") return json({ tasks: need(deps.background).list() });
       if (rest.length === 2 && rest[0] && rest[1] === "cancel" && method === "POST") {
@@ -315,29 +333,6 @@ function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["setti
   });
 }
 
-const kbScope = z.string().refine(isValidScopeKey);
-const kbPath = z.string().min(1).max(KB_MAX_PATH);
-const kbWrite = z.object({ scope: kbScope, path: kbPath, content: z.string().max(KB_MAX_FILE_BYTES) });
-
-async function knowledgeBase(req: Request, url: URL, rest: string[], kb: KnowledgeBase): Promise<Response | null> {
-  if (rest.length === 0 && req.method === "GET") {
-    return json({ notes: kb.list(validate(kbScope, url.searchParams.get("scope"))) });
-  }
-  if (rest.length !== 1 || rest[0] !== "file") return null;
-  if (req.method === "PUT") {
-    const { scope, path, content } = await body(req, kbWrite);
-    return json({ content: kb.write(scope, path, content) });
-  }
-  if (req.method === "GET" || req.method === "DELETE") {
-    const scope = validate(kbScope, url.searchParams.get("scope"));
-    const path = validate(kbPath, url.searchParams.get("path"));
-    if (req.method === "GET") return json({ content: kb.read(scope, path) });
-    kb.remove(scope, path);
-    return json({ ok: true });
-  }
-  return null;
-}
-
 // ---- channels ------------------------------------------------------------------
 
 async function channels(req: Request, method: string, path: string[], manager: ChannelManager, deps: AgentApiDeps & { repos: Pick<Repos, "settings"> }): Promise<Response | null> {
@@ -446,11 +441,14 @@ async function persona(req: Request, method: string, path: string[], deps: Agent
 
 const skillScopes = z.array(skillScopeSchema).min(1).max(32);
 
-async function skills(req: Request, method: string, path: string[], manager: SkillManager): Promise<Response | null> {
+async function skills(
+  req: Request, method: string, path: string[], manager: SkillManager, retiredSkill?: AgentApiDeps["retiredSkill"],
+): Promise<Response | null> {
   const [id, action, extra] = path;
   if (extra !== undefined) return null;
   if (id === undefined) {
-    if (method === "GET") return json({ skills: manager.list() });
+    // `retired`: an official skill pack the marketplace dropped; the console suggests removing it.
+    if (method === "GET") return json({ skills: manager.list().map((skill) => ({ ...skill, retired: retiredSkill?.(skill) ?? null })) });
     if (method === "POST") {
       const input = await body(req, z.strictObject({
         id: skillIdSchema.optional(), content: z.string().min(1).max(64 * 1024), enabled: z.boolean().optional(), scopes: skillScopes.optional(),

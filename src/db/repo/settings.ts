@@ -11,6 +11,9 @@ export interface QuietHours {
   end: string;
 }
 
+export const KB_ANSWER_MODES = ["assist", "strict"] as const;
+export type KbAnswerMode = (typeof KB_ANSWER_MODES)[number];
+
 export interface ChatConfig {
   scopeKey: string;
   instanceId: string;
@@ -35,6 +38,11 @@ export interface ChatConfig {
   personaOverride: Record<string, unknown> | null;
   /** Per-chat context budget preset (`compact` / `balanced` / `generous`); null follows the runtime setting. */
   contextBudget: ContextBudgetPreset | null;
+  /**
+   * How the knowledge base is used here: `assist` (it helps the answer) or
+   * `strict` (answer only from it, otherwise say it is not covered).
+   */
+  kbAnswerMode: KbAnswerMode;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -50,6 +58,7 @@ export interface ChatConfigPatch {
   quietHours?: QuietHours;
   personaOverride?: Record<string, unknown> | null;
   contextBudget?: ContextBudgetPreset | null;
+  kbAnswerMode?: KbAnswerMode;
 }
 
 /** Identity of a conversation as a channel reports it. */
@@ -135,6 +144,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     quietHours: { ...DEFAULT_QUIET_HOURS, ...quiet },
     personaOverride: row.persona_override_json ? parseObject(row.persona_override_json) : null,
     contextBudget: isContextBudgetPreset(agent.contextBudget) ? agent.contextBudget : null,
+    kbAnswerMode: agent.kbAnswerMode === "strict" ? "strict" : "assist",
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
@@ -370,7 +380,10 @@ export class SettingsRepo {
         } satisfies WakeConfig),
         quiet: JSON.stringify(next.quietHours),
         persona: next.personaOverride ? JSON.stringify(next.personaOverride) : null,
-        agent: JSON.stringify(next.contextBudget ? { contextBudget: next.contextBudget } : {}),
+        agent: JSON.stringify({
+          ...(next.contextBudget ? { contextBudget: next.contextBudget } : {}),
+          ...(next.kbAnswerMode === "strict" ? { kbAnswerMode: "strict" } : {}),
+        }),
         now: Date.now(),
       });
     return this.getChat(scopeKey);

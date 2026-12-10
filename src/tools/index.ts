@@ -6,8 +6,10 @@ import { ToolExecutor, type AnyToolSpec } from "./executor";
 import { GOAL_TOOLS } from "./goals";
 import { JOB_TOOLS } from "./jobs";
 import { MEDIA_TOOLS } from "./media";
-import { KB_TOOLS, MEMORY_TOOLS } from "./memory";
+import { KB_TOOLS } from "./kb";
+import { MEMORY_TOOLS } from "./memory";
 import { MOD_TOOLS } from "./mod";
+import { SESSION_TOOLS } from "./sessions";
 export { createSkillTools, registerSkillActions } from "./skills";
 import { SYSTEM_TOOLS } from "./system";
 import { TASK_TOOLS } from "./tasks";
@@ -21,6 +23,7 @@ export const ALL_TOOLS: readonly AnyToolSpec[] = [
   ...TASK_TOOLS,
   ...JOB_TOOLS,
   ...CHAT_TOOLS,
+  ...SESSION_TOOLS,
   ...MEDIA_TOOLS,
   ...BACKGROUND_TOOLS,
   ...GOAL_TOOLS,

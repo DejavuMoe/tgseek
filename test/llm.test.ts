@@ -223,9 +223,9 @@ describe("protocol adapters (§5.1)", () => {
         slot: "chat", sessionKey: "vision", messages: [{ role: "user", toolImages: true,
           content: [{ type: "image", mimeType: "image/png", base64 }] }],
       };
-      expect((await registry.generateWith({ ...dest, modelId: "deepseek-chat" }, params)).text).toBe("echo [图片数据]");
+      expect((await registry.generateWith({ ...dest, modelId: "deepseek-chat" }, params)).text).toBe("echo [image data]");
       expect(JSON.stringify(captured[0]?.body)).not.toContain(base64);
-      expect((await registry.generateWith(dest, params)).text).toBe("echo [图片数据]");
+      expect((await registry.generateWith(dest, params)).text).toBe("echo [image data]");
       expect(JSON.stringify(captured[1]?.body)).toContain(base64);
       nextStatus = 400;
       nextResponse = { error: { message: base64 } };

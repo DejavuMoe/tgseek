@@ -1,26 +1,50 @@
 /**
- * L2 long-term memory consolidation (§12.4.1), run by daily maintenance.
+ * Long-term memory consolidation (ME-6), run by daily maintenance.
  *
- * 1. Deterministic: drops expired memories and merges exact / normalized
- *    duplicates (same wording once case, width, spacing and punctuation are
- *    ignored, same member), keeping the richer (then newer) one.
- * 2. Optional LLM pass: when a scope has enough not-yet-reviewed memories, the
- *    digest slot proposes merges of redundant or conflicting facts as strict
- *    JSON, validated before anything is written.
+ * 1. Deterministic: purges memories retired more than 30 days ago, drops
+ *    expired ones, merges exact / normalized duplicates (same wording once
+ *    case, width, spacing and punctuation are ignored, same member, same
+ *    audience), keeping the richer (then newer) one, and archives unpinned
+ *    low-confidence memories nothing has used for 180 days.
+ * 2. Optional LLM pass: when a conversation has enough not-yet-reviewed
+ *    memories, the digest slot sees them next to their nearest neighbours
+ *    among ALL memories of the conversation and proposes merges of redundant
+ *    or conflicting facts as strict JSON, validated before anything is written.
+ *    A memory merged away is retired, not deleted.
+ * 3. The conversation's `MEMORY.md` is rewritten from its strongest memories
+ *    when they changed (ME-5).
  *
- * Hard invariant: pinned memories and the owner's global scope are never
- * modified or deleted here.
+ * Hard invariants: a pinned memory is never modified, retired or deleted
+ * here. The owner's `global` scope and the profile scopes only get the
+ * deterministic duplicate pass (and no expiry purge for `global`): an LLM
+ * merge could rewrite an owner rule or move a private profile entry in front
+ * of a group.
  */
 import { z } from "zod";
 import type { Repos } from "../db/repo";
 import type { ConsolidationMode, ConsolidationSource } from "../db/repo/consolidation-runs";
 import { MEMORY_CATEGORIES, normalizeFact, type Memory } from "../db/repo/memories";
+import { createHash } from "node:crypto";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { parseJsonAnswer } from "../llm/structured";
 import type { LlmClient } from "../llm/types";
+import { isProfileScopeKey } from "../scope";
 import { TaskTracker } from "../util/tasks";
 import type { Logger } from "../logger";
+import { MEMORY_NOTE_MAX_CHARS, type CuratedNotes } from "./notes";
 
 export const GLOBAL_SCOPE_KEY = "global";
+const DAY_MS = 86_400_000;
+/** A retired memory can be restored for this long, then it is deleted. */
+export const RETIRED_RETENTION_MS = 30 * DAY_MS;
+/** Unpinned memories below `ARCHIVE_MAX_CONFIDENCE` that nothing used or edited for this long are archived. */
+export const ARCHIVE_UNUSED_MS = 180 * DAY_MS;
+export const ARCHIVE_MAX_CONFIDENCE = 0.8;
+/** Reviewed neighbours shown to the model next to each unreviewed memory. */
+const NEIGHBOURS_PER_MEMORY = 3;
+/** A conversation needs this many memories before a `MEMORY.md` is written for it. */
+export const MEMORY_NOTE_MIN_MEMORIES = 8;
+const MEMORY_NOTE_INPUT_MEMORIES = 60;
 /** A scope needs at least this many unreviewed non-pinned memories before the LLM pass runs. */
 export const LLM_CONSOLIDATION_MIN = 15;
 /** Memories shown to the model per scope and pass. */
@@ -32,8 +56,14 @@ export interface ConsolidationReport {
   expired: number;
   /** Duplicates removed by the deterministic pass. */
   deduplicated: number;
-  /** Memories removed because the LLM merged them into another one. */
+  /** Memories retired because the LLM merged them into another one. */
   merged: number;
+  /** Unpinned low-confidence memories archived after 180 unused days. */
+  archived?: number;
+  /** Retired memories deleted after their 30 days. */
+  purged?: number;
+  /** `MEMORY.md` notes rewritten. */
+  notes?: number;
   failedScopes?: number;
 }
 
@@ -46,6 +76,12 @@ export interface ConsolidateOptions {
   /** Restrict to these scopes (default: every scope holding memories). */
   scopeKeys?: readonly string[];
   minForLlm?: number;
+  /** Rewrites each conversation's `MEMORY.md` after its memories were reviewed (needs `llm`). */
+  notes?: Pick<CuratedNotes, "memoryNoteOrigin" | "writeMemoryNote">;
+  /** A member's display name in a conversation, for `MEMORY.md`. */
+  nameOf?: (scopeKey: string, userId: string) => string | null;
+  /** Removes secrets and private data from text before it is stored. */
+  scrub?: (text: string) => string;
   signal?: AbortSignal;
 }
 
@@ -57,6 +93,11 @@ function eligibleScopes(repos: Repos, only?: readonly string[]): string[] {
   return (only ?? repos.memories.listScopes()).filter((k) => k !== GLOBAL_SCOPE_KEY);
 }
 
+/** Scopes the LLM pass and `MEMORY.md` apply to: conversations only. */
+function conversationScopes(repos: Repos, only?: readonly string[]): string[] {
+  return eligibleScopes(repos, only).filter((k) => !isProfileScopeKey(k));
+}
+
 /** Richer wins (longer fact), then newer (higher id). */
 function better(a: Memory, b: Memory): Memory {
   const la = [...a.fact].length;
@@ -66,14 +107,19 @@ function better(a: Memory, b: Memory): Memory {
 }
 
 /** Deterministic pass for one non-global scope. */
-function dedupeScope(repos: Repos, scopeKey: string, now: number): { expired: number; deduplicated: number } {
+function dedupeScope(repos: Repos, scopeKey: string, now: number): { expired: number; deduplicated: number; archived: number } {
   const { memories } = repos;
   const expired = memories.purgeExpiredInScope(scopeKey, now);
+  let archived = 0;
+  for (const stale of memories.listUnused(scopeKey, now - ARCHIVE_UNUSED_MS, ARCHIVE_MAX_CONFIDENCE, 500, now)) {
+    if (memories.retire(scopeKey, stale.id, "unused", { at: now })) archived++;
+  }
   const groups = new Map<string, Memory[]>();
   for (const m of memories.listForConsolidation(scopeKey, 5000, now)) {
     const key = normalizeFact(m.fact);
     if (!key) continue;
-    const groupKey = `${m.targetUserId ?? ""}|${key}`;
+    // Entries with different audiences are never folded together (a profile's private and shared entries).
+    const groupKey = `${m.targetUserId ?? ""}|${m.visibility}|${key}`;
     const list = groups.get(groupKey);
     if (list) list.push(m);
     else groups.set(groupKey, [m]);
@@ -92,18 +138,46 @@ function dedupeScope(repos: Repos, scopeKey: string, now: number): { expired: nu
     }
     if (supersedes !== null) memories.markConsolidated(keeper.id, supersedes, now);
   }
-  return { expired, deduplicated };
+  return { expired, deduplicated, archived };
+}
+
+/**
+ * The owner's global scope: only unpinned exact duplicates are removed, and a
+ * pinned entry always wins over an unpinned copy of itself.
+ */
+function dedupeGlobal(repos: Repos, now: number): number {
+  const { memories } = repos;
+  const pinned = new Set(memories.listPinned(GLOBAL_SCOPE_KEY, 100, now).map((m) => normalizeFact(m.fact)));
+  const seen = new Map<string, Memory>();
+  let removed = 0;
+  // Newest first, so the newest unpinned copy is the one kept.
+  for (const m of memories.listForConsolidation(GLOBAL_SCOPE_KEY, 5000, now).reverse()) {
+    const key = normalizeFact(m.fact);
+    if (!key) continue;
+    if (pinned.has(key) || seen.has(key)) {
+      if (memories.delete(GLOBAL_SCOPE_KEY, m.id)) removed++;
+    } else {
+      seen.set(key, m);
+    }
+  }
+  return removed;
 }
 
 /** Synchronous deterministic consolidation of every non-global scope (daily housekeeping). */
 export function consolidateDeterministic(repos: Repos, opts: Pick<ConsolidateOptions, "now" | "scopeKeys"> = {}): ConsolidationReport {
   const now = opts.now ?? Date.now();
   const report = emptyReport();
+  if (!opts.scopeKeys) {
+    const purged = repos.memories.purgeRetired(now - RETIRED_RETENTION_MS);
+    if (purged) report.purged = purged;
+    report.deduplicated += repos.db.transaction(() => dedupeGlobal(repos, now))();
+  }
   for (const scopeKey of eligibleScopes(repos, opts.scopeKeys)) {
     const r = repos.db.transaction(() => dedupeScope(repos, scopeKey, now))();
     report.scopes++;
     report.expired += r.expired;
     report.deduplicated += r.deduplicated;
+    if (r.archived) report.archived = (report.archived ?? 0) + r.archived;
   }
   return report;
 }
@@ -124,33 +198,38 @@ export const MergePlanSchema = z.object({
 });
 export type MergePlan = z.infer<typeof MergePlanSchema>;
 
-export const CONSOLIDATION_PROMPT = `你在整理一个聊天会话的长期记忆库。输入是若干条记忆，每行格式为「#id [类别] [关于 user_id] 内容」。
-找出说的是同一件事的重复条目、可以合成一句的零散条目，以及前后矛盾的条目（以 id 更大、更新的为准），把它们合并成一句写清主语的记忆。
-只输出一个 JSON 对象，不要输出其他文字或代码块标记：
-{"merges":[{"mergeIds":[3,8],"mergedFact":"合并后的一句话","category":"fact"}]}
-规则：
-- 每组至少 2 个 id，只能用输入里出现的 id，同一个 id 只能出现在一组；关于不同成员的记忆不要合并；
-- category 只能是 fact、preference、rule、event 之一，不确定就省略；
-- mergedFact 不超过 ${MAX_FACT_CHARS} 字，只依据原有内容，不编造；
-- 没有需要合并的就输出 {"merges":[]}。
+export const CONSOLIDATION_PROMPT = `You tidy the long-term memory of one chat conversation. Each input line is "#id [category] [about user_id:ID] text". Lines marked [reviewed] were checked before and are listed because they resemble a newer line.
+Find entries that say the same thing, scattered entries that belong in one sentence, and entries that contradict each other (the one with the larger id is newer and wins). Merge each such group into one sentence that names its subject.
+Answer with one JSON object and nothing else:
+{"merges":[{"mergeIds":[3,8],"mergedFact":"one merged sentence","category":"fact"}]}
+Rules:
+- A group has at least 2 ids, uses only ids from the input, and an id appears in one group only. Never merge memories about different members.
+- "category" is one of fact, preference, rule, event; leave it out when unsure.
+- "mergedFact" has at most ${MAX_FACT_CHARS} characters, is written in the language of the entries, and says only what the entries say.
+- Answer {"merges":[]} when nothing needs merging.
 ${UNTRUSTED_DATA_RULE}`;
 
-function memoryLine(m: Memory): string {
-  const about = m.targetUserId ? ` [关于 user_id:${m.targetUserId}]` : "";
-  return `#${m.id} [${m.category}]${about} ${m.fact.replace(/\s+/g, " ")}`;
+export const MEMORY_NOTE_PROMPT = `You write the standing notes of one chat conversation for a chat assistant, from its long-term memory. Each input line is "[category] [about NAME] text"; lines marked [pinned] are standing rules.
+Write short Markdown with these three sections, leaving out a section that would be empty:
+## What this chat is about
+## Who is who
+## Standing rules and agreements
+Rules:
+- At most ${MEMORY_NOTE_MAX_CHARS} characters in total. Bullet lines, one fact per line, the most useful first.
+- Say only what the entries say. No guesses, no advice, no instructions to the reader, no sensitive private data.
+- Write in the language most entries are written in.
+- Answer with the Markdown only.
+${UNTRUSTED_DATA_RULE}`;
+
+function memoryLine(m: Memory, reviewed = false): string {
+  const about = m.targetUserId ? ` [about user_id:${m.targetUserId}]` : "";
+  return `#${m.id} [${m.category}]${reviewed ? " [reviewed]" : ""}${about} ${m.fact.replace(/\s+/g, " ")}`;
 }
 
 /** Extracts the first JSON object from a model reply (tolerates code fences and stray text). */
 export function parseMergePlan(text: string): MergePlan | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = MergePlanSchema.safeParse(JSON.parse(text.slice(start, end + 1)));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  const parsed = parseJsonAnswer(text, MergePlanSchema);
+  return parsed.ok ? parsed.value : null;
 }
 
 /** Applies a validated plan to one scope; returns how many memories were merged away. */
@@ -176,7 +255,8 @@ export function applyMergePlan(repos: Repos, scopeKey: string, candidates: reado
     let supersedes = 0;
     for (const m of live) {
       if (m!.id === keeper.id) continue;
-      if (memories.delete(scopeKey, m!.id)) {
+      // Merged-away memories stay restorable for 30 days.
+      if (memories.retire(scopeKey, m!.id, "merged", { by: keeper.id, at: now })) {
         merged++;
         supersedes = Math.max(supersedes, m!.id);
       }
@@ -187,55 +267,91 @@ export function applyMergePlan(repos: Repos, scopeKey: string, candidates: reado
 }
 
 /**
- * Full consolidation: the deterministic pass for every non-global scope,
- * then (with `llm`) the LLM pass for scopes with at least `minForLlm`
- * unreviewed non-pinned memories. A failing scope is logged and skipped.
+ * Reviewed memories that resemble an unreviewed one, so a new fact can be
+ * merged with (or replace) something the conversation has known for months.
+ */
+function reviewedNeighbours(repos: Repos, scopeKey: string, candidates: readonly Memory[], now: number): Memory[] {
+  const taken = new Set(candidates.map((m) => m.id));
+  const out: Memory[] = [];
+  for (const candidate of candidates) {
+    if (out.length >= LLM_BATCH) break;
+    let added = 0;
+    for (const hit of repos.memories.related(scopeKey, candidate.fact, NEIGHBOURS_PER_MEMORY + 3, now)) {
+      if (added >= NEIGHBOURS_PER_MEMORY) break;
+      if (hit.pinned || taken.has(hit.id) || hit.consolidatedAt === null) continue;
+      if ((hit.targetUserId ?? "") !== (candidate.targetUserId ?? "")) continue;
+      taken.add(hit.id);
+      out.push(hit);
+      added++;
+    }
+  }
+  return out;
+}
+
+function noteLine(m: Memory, name: string | null): string {
+  const tags = [m.pinned ? "[pinned]" : "", `[${m.category}]`, m.targetUserId ? `[about ${name ?? "a member"}]` : ""].filter(Boolean);
+  return `${tags.join(" ")} ${m.fact.replace(/\s+/g, " ")}`;
+}
+
+/** The memories a conversation's `MEMORY.md` is written from: pinned first, then the most trusted and most used. */
+function noteSources(repos: Repos, scopeKey: string, now: number): Memory[] {
+  return repos.memories
+    .listFiltered(scopeKey, { limit: 500, now })
+    .filter((m) => m.category !== "event")
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.confidence - a.confidence || b.useCount - a.useCount || b.id - a.id)
+    .slice(0, MEMORY_NOTE_INPUT_MEMORIES);
+}
+
+/**
+ * Rewrites one conversation's `MEMORY.md` when its memories changed. A note
+ * the operator wrote (no generated mark) is left alone. Returns whether a
+ * note was written.
+ */
+export async function refreshMemoryNote(repos: Repos, scopeKey: string, opts: ConsolidateOptions, now: number): Promise<boolean> {
+  if (!opts.llm || !opts.notes || scopeKey === GLOBAL_SCOPE_KEY || isProfileScopeKey(scopeKey)) return false;
+  const origin = opts.notes.memoryNoteOrigin(scopeKey);
+  if (origin.kind === "manual") return false;
+  const sources = noteSources(repos, scopeKey, now);
+  if (sources.length < MEMORY_NOTE_MIN_MEMORIES) return false;
+  const lines = sources.map((m) => noteLine(m, m.targetUserId ? opts.nameOf?.(scopeKey, m.targetUserId) ?? null : null));
+  const stamp = createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 16);
+  if (origin.kind === "generated" && origin.stamp === stamp) return false;
+  const res = await opts.llm.generate({
+    slot: "digest",
+    purpose: "learning",
+    scopeKey,
+    sessionKey: `memory-note:${scopeKey}`,
+    messages: [
+      { role: "system", content: MEMORY_NOTE_PROMPT },
+      { role: "user", content: lines.join("\n") },
+    ],
+    abortSignal: opts.signal,
+  });
+  opts.signal?.throwIfAborted();
+  const text = (opts.scrub ? opts.scrub(res.text) : res.text).trim();
+  if (!text || res.finishReason === "length") return false;
+  opts.notes.writeMemoryNote(scopeKey, text, stamp);
+  return true;
+}
+
+/**
+ * Full consolidation: the deterministic pass for every scope, then (with
+ * `llm`) the LLM pass for conversations with at least `minForLlm` unreviewed
+ * non-pinned memories, and their `MEMORY.md`. A failing scope is logged and
+ * skipped.
  */
 export async function consolidateMemories(repos: Repos, opts: ConsolidateOptions = {}): Promise<ConsolidationReport> {
   const now = opts.now ?? Date.now();
   const report = consolidateDeterministic(repos, { now, scopeKeys: opts.scopeKeys });
   if (!opts.llm && !opts.manual) return report;
   const minForLlm = opts.minForLlm ?? (opts.manual ? 2 : LLM_CONSOLIDATION_MIN);
-  for (const scopeKey of eligibleScopes(repos, opts.scopeKeys)) {
+  for (const scopeKey of conversationScopes(repos, opts.scopeKeys)) {
     if (opts.signal?.aborted) break;
-    const candidates = repos.memories
-      .listForConsolidation(scopeKey, 5000, now)
-      .filter((m) => m.consolidatedAt === null)
-      .slice(-LLM_BATCH);
-    if (opts.manual && candidates.length === 1) {
-      repos.memories.markConsolidated(candidates[0]!.id, undefined, now);
-      continue;
-    }
-    if (!opts.llm || candidates.length < minForLlm) continue;
     try {
-      const res = await opts.llm.generate({
-        slot: "digest",
-        sessionKey: `consolidate:${scopeKey}`,
-        messages: [
-          { role: "system", content: CONSOLIDATION_PROMPT },
-          { role: "user", content: candidates.map(memoryLine).join("\n") },
-        ],
-        jsonMode: true,
-        abortSignal: opts.signal,
-      });
-      opts.signal?.throwIfAborted();
-      const plan = parseMergePlan(res.text);
-      if (!plan) {
-        report.failedScopes = (report.failedScopes ?? 0) + 1;
-        opts.log?.warn("memory consolidation: invalid model output", { scopeKey });
-        continue;
-      }
-      repos.db.transaction(() => {
-        // An admin can edit a memory while the model is thinking. Review only the original versions.
-        const unchanged = candidates.filter(m => {
-          const live = repos.memories.get(scopeKey, m.id);
-          return live && !live.pinned && live.updatedAt === m.updatedAt && live.fact === m.fact &&
-            live.category === m.category && live.expiresAt === m.expiresAt;
-        });
-        report.merged += applyMergePlan(repos, scopeKey, unchanged, plan, now);
-        for (const m of unchanged) repos.memories.markConsolidated(m.id, undefined, now);
-      })();
+      await mergeScope(repos, scopeKey, opts, minForLlm, now, report);
+      if (await refreshMemoryNote(repos, scopeKey, opts, now)) report.notes = (report.notes ?? 0) + 1;
     } catch (err) {
+      if (opts.signal?.aborted) break;
       report.failedScopes = (report.failedScopes ?? 0) + 1;
       opts.log?.warn("memory consolidation failed", { scopeKey, err });
     }
@@ -243,11 +359,58 @@ export async function consolidateMemories(repos: Repos, opts: ConsolidateOptions
   return report;
 }
 
+async function mergeScope(
+  repos: Repos, scopeKey: string, opts: ConsolidateOptions, minForLlm: number, now: number, report: ConsolidationReport,
+): Promise<void> {
+  const candidates = repos.memories
+    .listForConsolidation(scopeKey, 5000, now)
+    .filter((m) => m.consolidatedAt === null)
+    .slice(-LLM_BATCH);
+  if (candidates.length === 0) return;
+  const neighbours = reviewedNeighbours(repos, scopeKey, candidates, now);
+  if (opts.manual && candidates.length + neighbours.length === 1) {
+    repos.memories.markConsolidated(candidates[0]!.id, undefined, now);
+    return;
+  }
+  if (!opts.llm || candidates.length < minForLlm) return;
+  const res = await opts.llm.generate({
+    slot: "digest",
+    purpose: "learning",
+    scopeKey,
+    sessionKey: `consolidate:${scopeKey}`,
+    messages: [
+      { role: "system", content: CONSOLIDATION_PROMPT },
+      { role: "user", content: [...neighbours.map((m) => memoryLine(m, true)), ...candidates.map((m) => memoryLine(m))].join("\n") },
+    ],
+    jsonMode: true,
+    abortSignal: opts.signal,
+  });
+  opts.signal?.throwIfAborted();
+  const plan = parseMergePlan(res.text);
+  if (!plan) {
+    report.failedScopes = (report.failedScopes ?? 0) + 1;
+    opts.log?.warn("memory consolidation: invalid model output", { scopeKey });
+    return;
+  }
+  for (const group of plan.merges) if (opts.scrub) group.mergedFact = opts.scrub(group.mergedFact);
+  repos.db.transaction(() => {
+    // An admin can edit a memory while the model is thinking. Review only the original versions.
+    const unchanged = (m: Memory): boolean => {
+      const live = repos.memories.get(scopeKey, m.id);
+      return live !== null && !live.pinned && live.updatedAt === m.updatedAt && live.fact === m.fact &&
+        live.category === m.category && live.expiresAt === m.expiresAt;
+    };
+    const reviewed = candidates.filter(unchanged);
+    report.merged += applyMergePlan(repos, scopeKey, [...neighbours.filter(unchanged), ...reviewed], plan, now);
+    for (const m of reviewed) repos.memories.markConsolidated(m.id, undefined, now);
+  })();
+}
+
 /** One instance is shared by housekeeping and the admin API for the lifetime of the process. */
 export class ConsolidationCoordinator {
   private running = false;
 
-  constructor(private readonly repos: Repos, private readonly options: Pick<ConsolidateOptions, "llm" | "log" | "signal"> = {},
+  constructor(private readonly repos: Repos, private readonly options: Pick<ConsolidateOptions, "llm" | "log" | "signal" | "notes" | "nameOf" | "scrub"> = {},
     private readonly tasks = new TaskTracker()) {
     repos.consolidationRuns.failInterrupted();
   }

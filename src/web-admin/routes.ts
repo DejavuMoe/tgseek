@@ -63,7 +63,7 @@ export interface AdminSummary {
   updatedAt: number;
 }
 
-export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "background" | "goals" | "reflection"> {
+export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "goals" | "reflection"> {
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];
@@ -480,7 +480,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
 
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
-  const agent = await handleAgentApi(req, url, deps);
+  const agent = await handleAgentApi(req, url, { ...deps, retiredSkill: (skill) => marketplace?.retirements.forSkill(skill) ?? null });
   if (agent) return agent;
   const [, , section, first, second, third, ...rest] = url.pathname.split("/");
   const llmSlots = section === "llm" && first === "slots";
@@ -501,7 +501,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (!id && method === "GET") {
     switch (resource) {
       case "overview": return json(await overview(deps));
-      case "plugins": return json({ plugins: pluginEngine?.list() ?? [] });
+      case "plugins":
+        // `retired`: the official marketplace dropped this plugin; the console suggests uninstalling it.
+        return json({ plugins: (pluginEngine?.list() ?? []).map((plugin) => ({ ...plugin, retired: marketplace?.retirements.forPlugin(plugin) ?? null })) });
       case "providers": {
         const allModels = repos.providers.listModels();
         const byProvider = new Map<string, typeof allModels>();

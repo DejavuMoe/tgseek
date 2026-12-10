@@ -176,8 +176,10 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
   });
 
   test("AUTO_EXTRACT_PROMPT forbids persisting transient system capabilities/limits", () => {
-    expect(AUTO_EXTRACT_PROMPT).toContain("沙盒能否联网");
-    expect(AUTO_EXTRACT_PROMPT).toContain("轮次上限");
+    expect(AUTO_EXTRACT_PROMPT).toContain("whether the sandbox is on or has network access");
+    expect(AUTO_EXTRACT_PROMPT).toContain("turn limits and other system limits");
+    // Model-facing text is English (AGENTS.md §5): no CJK literals in the prompt.
+    expect(AUTO_EXTRACT_PROMPT).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u);
   });
 
   test("SLOT_DEFAULTS gives reasoning-friendly maxTokens and runConversationTurn reports length truncation honestly", async () => {

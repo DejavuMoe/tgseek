@@ -165,6 +165,29 @@ export class SessionEventsRepo {
     return groupTurns(events);
   }
 
+  /**
+   * Turns of a lane whose events lie in `(afterId, throughId]`, oldest first,
+   * at most `limit` turns. Used to write and to re-read an episode.
+   */
+  laneRange(laneKey: string, afterId: number, throughId = Number.MAX_SAFE_INTEGER, limit = 200): SessionTurn[] {
+    const turnIds = this.db
+      .query<{ turn_id: string }, [string, number, number, number]>(
+        `SELECT turn_id FROM session_events WHERE lane_key = ? AND id > ? AND id <= ? AND kind != 'compaction'
+         GROUP BY turn_id ORDER BY MIN(id) ASC LIMIT ?`,
+      )
+      .all(laneKey, afterId, throughId, limit)
+      .map((r) => r.turn_id);
+    if (turnIds.length === 0) return [];
+    const marks = turnIds.map(() => "?").join(",");
+    const events = this.db
+      .query<Row, Array<string | number>>(
+        `SELECT * FROM session_events WHERE lane_key = ? AND id > ? AND id <= ? AND kind != 'compaction' AND turn_id IN (${marks}) ORDER BY id ASC`,
+      )
+      .all(laneKey, afterId, throughId, ...turnIds)
+      .map(toEvent);
+    return groupTurns(events);
+  }
+
   /** The newest compaction event of a lane, if any: the digest of tool work older than it. */
   latestCompaction(laneKey: string): SessionEvent | null {
     const row = this.db

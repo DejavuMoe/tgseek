@@ -372,7 +372,9 @@ export class GoalEngine {
     let text: string;
     try {
       const result = await runAgentLoop(this.deps.llm, {
-        slot: "planner",
+        slot: "agent",
+        purpose: "goal",
+        scopeKey: goal.scopeKey,
         sessionKey: goal.id,
         maxIterations: this.deps.maxIterations?.(),
         messages,

@@ -183,12 +183,18 @@ describe("self-learning hooks", () => {
     });
     await h.send(dm("1", OWNER, "以后回答我的时候请尽量简洁一点"));
     expect(extracts).toEqual([{
-      scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, isOwnerDm: true, wake: "dm", userText: "以后回答我的时候请尽量简洁一点", reply: "好的，记住了",
+      scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, isOwnerDm: true, callerCanManage: true, wake: "dm",
+      userText: "以后回答我的时候请尽量简洁一点", reply: "好的，记住了", prior: [], toolDigest: null,
     }]);
     expect(workflows).toEqual([[OWNER_DM, true, 0]]);
     // An empty model answer still completes the turn (nothing to mine, but the hook decides that).
     await h.send(dm("2", OWNER, "第二条消息"));
     expect(extracts).toHaveLength(2);
+    // The second turn sees the first exchange as context (never the trigger itself).
+    const second = extracts[1] as { prior: Array<{ sender: string; text: string }>; userText: string };
+    expect(second.userText).toBe("第二条消息");
+    expect(second.prior.map((m) => m.text)).toContain("以后回答我的时候请尽量简洁一点");
+    expect(second.prior.map((m) => m.text)).not.toContain("第二条消息");
     const broken = harness({
       reply: () => {
         throw new Error("model down");
@@ -399,7 +405,9 @@ describe("group conversation turns", () => {
     await h.send(mention("10", ALICE, { threadId: "3" }));
     expect(h.llm.calls).toHaveLength(1);
     expect(h.llm.calls[0]!.slot).toBe("chat");
-    expect(h.llm.calls[0]!.tools?.map((t) => t.name).sort()).toEqual(["memory_list", "memory_save", "memory_search"]);
+    expect(h.llm.calls[0]!.tools?.map((t) => t.name).sort()).toEqual([
+      "chat_history_search", "memory_list", "memory_profile", "memory_save", "memory_search", "session_forget", "session_search",
+    ]);
     expect(h.fake.sent[0]).toMatchObject({ chatId: GROUP_ID, text: PLACEHOLDER, opts: { replyTo: "10", threadId: "3" } });
     const placeholder = h.placeholderFor.get("10")!;
     expect(h.editsOf(placeholder)).toEqual(["你好呀 <b>朋友</b>"]);

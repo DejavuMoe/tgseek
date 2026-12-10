@@ -392,6 +392,8 @@ describe("v0.5.x end to end", () => {
 
     // ---- Memory v4 (FTS5 + embeddings) and the Markdown knowledge base --------------------------
     const scope = dmScope("alpha");
+    // Read before the memory is saved: the indexer embeds it right away, possibly before this turn ends.
+    const probes = models.hits.embedding;
     await alpha.say("[[e2e:kb]] remember where the fish live");
     await alpha.sentText("e2e-final:kb");
     const [saved, found, wrote] = models.of("kb").at(-1)!.toolResults;
@@ -404,9 +406,8 @@ describe("v0.5.x end to end", () => {
     const [kbFound, read] = models.of("kb-read").at(-1)!.toolResults;
     expect(kbFound).toContain("e2e/tanks.md");
     expect(read).toContain("Tank seven holds the zebrafish colony.");
-    // The background indexer (every 30 s) embeds the new memory through the embedding slot; from then on a recall
-    // embeds its query too and merges both rankings.
-    const probes = models.hits.embedding;
+    // The indexer embeds a memory through the embedding slot as soon as it is saved (no polling interval); once the
+    // conversation holds a vector, a recall embeds its query too and merges both rankings.
     await until("the memory embedding", () => models.hits.embedding > probes || undefined, 45_000);
     const queries = models.hits.embedding;
     await alpha.say("[[e2e:recall]] where do the fish live?");

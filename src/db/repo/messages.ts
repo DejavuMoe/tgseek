@@ -1,5 +1,6 @@
 import type { Db } from "../client";
 import { escapeLike } from "./acl";
+import { cjkBigramsOf } from "./memories";
 
 export const MAX_STORED_CONTENT = 4000;
 
@@ -90,6 +91,81 @@ export function truncateContent(text: string): string {
 /** Thread ids are opaque non-empty strings; anything else is the main conversation. */
 export function normalizeThreadId(threadId?: string | null): string {
   return typeof threadId === "string" && threadId !== "" ? threadId : MAIN_THREAD;
+}
+
+export interface MessageTextQuery {
+  /** The one conversation searched. */
+  scopeKey: string;
+  /** Free text; several words separated by spaces, CJK works without spaces. */
+  text: string;
+  /** Inside a thread only that thread is searched; otherwise the whole conversation (as in `recent`). */
+  threadId?: string | null;
+  senderId?: string;
+  /** Epoch ms, inclusive; also bounds the LIKE pass. */
+  from?: number;
+  limit: number;
+}
+
+export interface MessageMatch {
+  message: StoredMessage;
+  /** Query terms the content contains (lower-cased), longest first: the snippet anchors. */
+  terms: string[];
+}
+
+/** The trigram tokenizer only indexes 3-character windows. */
+const TRIGRAM_MIN_CHARS = 3;
+const MAX_PHRASES = 16;
+const MAX_LIKE_TERMS = 24;
+/** The LIKE pass scores at most this many of the newest rows in the window. */
+const MAX_LIKE_SCAN = 5000;
+
+const CJK_CHARS = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}";
+const SCRIPT_RUNS = new RegExp(`[${CJK_CHARS}]+|[^${CJK_CHARS}]+`, "gu");
+const STARTS_CJK = new RegExp(`^[${CJK_CHARS}]`, "u");
+/** Whitespace and punctuation split words, except characters that join one (`node.js`, `#123`, `10:30`). */
+const WORD_SEPARATORS = /[\s\p{Cc}\p{Cf}]+|[^\P{P}.\-_#@\/'&:]+/u;
+const EDGE_JOINERS = /^[.\-_\/'&:]+|[.\-_\/'&:]+$/gu;
+
+function charLength(s: string): number {
+  return [...s].length;
+}
+
+export function ftsPhrase(term: string): string {
+  return `"${term.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Terms of a free-text query: substrings of 3+ characters for the trigram
+ * index, and shorter words plus CJK 2-character words (which the trigram
+ * index cannot see) for a LIKE pass. A word mixing scripts ("用Docker部署")
+ * also contributes its parts.
+ */
+export function searchTermsOf(text: string): { phrases: string[]; likes: string[] } {
+  const phrases = new Set<string>();
+  const likes = new Set<string>();
+  for (const raw of text.toLowerCase().split(WORD_SEPARATORS)) {
+    const word = raw.replace(EDGE_JOINERS, "");
+    if (!word) continue;
+    if (charLength(word) < TRIGRAM_MIN_CHARS) {
+      likes.add(word);
+      continue;
+    }
+    phrases.add(word);
+    const runs = word.match(SCRIPT_RUNS) ?? [];
+    if (runs.length < 2) continue;
+    for (const run of runs) {
+      const n = charLength(run);
+      if (n >= TRIGRAM_MIN_CHARS) phrases.add(run);
+      else if (n === 2 && !STARTS_CJK.test(run)) likes.add(run); // CJK pairs come from the bigrams below
+    }
+  }
+  for (const gram of cjkBigramsOf(text)) likes.add(gram);
+  if (phrases.size === 0 && likes.size === 0) {
+    // Punctuation only ("???"): search for it as typed.
+    const whole = text.trim().toLowerCase();
+    if (whole) (charLength(whole) >= TRIGRAM_MIN_CHARS ? phrases : likes).add(whole);
+  }
+  return { phrases: [...phrases].slice(0, MAX_PHRASES), likes: [...likes].slice(0, MAX_LIKE_TERMS) };
 }
 
 /**
@@ -193,6 +269,80 @@ export class MessagesRepo {
       .all({ ...params, limit: q.limit })
       .map(toMessage);
     return { total, messages: q.newest ? rows.reverse() : rows };
+  }
+
+  /**
+   * Keyword search inside one conversation (`chat_history_search`). Terms of
+   * 3+ characters are matched as substrings through the trigram index
+   * (`messages_fts`), ranked by BM25 then newest. When that leaves room,
+   * shorter words and CJK 2-character words score the newest rows of the
+   * window with LIKE, most terms then newest first. Rows never leave
+   * `scopeKey` (the index column is UNINDEXED, so the joined row is filtered).
+   */
+  searchText(q: MessageTextQuery): MessageMatch[] {
+    const { phrases, likes } = searchTermsOf(q.text);
+    const where = ["m.scope_key = $scope_key"];
+    const params: Record<string, string | number> = { scope_key: q.scopeKey, limit: q.limit };
+    const thread = normalizeThreadId(q.threadId);
+    if (thread !== MAIN_THREAD) {
+      where.push("m.thread_id = $thread_id");
+      params.thread_id = thread;
+    }
+    if (q.senderId !== undefined) {
+      where.push("m.sender_id = $sender_id");
+      params.sender_id = q.senderId;
+    }
+    if (q.from !== undefined) {
+      where.push("m.created_at >= $from");
+      params.from = q.from;
+    }
+    const cond = where.join(" AND ");
+    const rows: MessageRow[] = [];
+    const seen = new Set<string>();
+    const add = (found: MessageRow[]) => {
+      for (const row of found) {
+        if (rows.length >= q.limit) return;
+        if (!seen.has(row.message_id)) {
+          seen.add(row.message_id);
+          rows.push(row);
+        }
+      }
+    };
+    if (phrases.length > 0) {
+      add(
+        this.db
+          .query<MessageRow, Record<string, string | number>>(
+            `SELECT m.* FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+             WHERE messages_fts MATCH $match AND ${cond}
+             ORDER BY bm25(messages_fts), m.created_at DESC, m.rowid DESC LIMIT $limit`,
+          )
+          .all({ ...params, match: phrases.map(ftsPhrase).join(" OR ") }),
+      );
+    }
+    if (rows.length < q.limit && likes.length > 0) {
+      const likeParams: Record<string, string | number> = { ...params, scan: MAX_LIKE_SCAN };
+      const score = likes.map((term, i) => {
+        likeParams[`p${i}`] = `%${escapeLike(term)}%`;
+        return `(content LIKE $p${i} ESCAPE '\\')`;
+      });
+      add(
+        this.db
+          .query<MessageRow, Record<string, string | number>>(
+            `SELECT * FROM (
+               SELECT *, (${score.join(" + ")}) AS score FROM (
+                 SELECT m.*, m.rowid AS seq FROM messages m WHERE ${cond}
+                 ORDER BY m.created_at DESC, m.rowid DESC LIMIT $scan
+               )
+             ) WHERE score > 0 ORDER BY score DESC, created_at DESC, seq DESC LIMIT $limit`,
+          )
+          .all(likeParams),
+      );
+    }
+    const terms = [...new Set([...phrases, ...likes])].sort((a, b) => charLength(b) - charLength(a));
+    return rows.map((row) => {
+      const lower = row.content.toLowerCase();
+      return { message: toMessage(row), terms: terms.filter((t) => lower.includes(t)) };
+    });
   }
 
   /**

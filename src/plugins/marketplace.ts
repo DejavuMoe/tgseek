@@ -20,6 +20,7 @@ import type { Logger } from "../logger";
 import { MAX_SKILL_BYTES, SkillError, skillIdSchema, type SkillDetail, type SkillManager } from "../skills/manager";
 import type { PluginEngine, PluginPreview, PluginView } from "./engine";
 import { PluginOperationError } from "./errors";
+import { parseRetirements, RetirementRegistry, type Retirement } from "./retired";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES, sha256Hex } from "./esm-loader";
 import {
   categorySchema,
@@ -107,10 +108,14 @@ const marketplaceIndexSchema = z.object({
   name: title,
   updatedAt: z.string().max(64).optional(),
   items: z.array(z.unknown()).max(MAX_INDEX_ITEMS),
+  /** Items this source no longer offers (honoured for the official source only). */
+  retired: z.unknown().optional(),
 });
 
 export interface ParsedIndex {
   items: MarketplaceItem[];
+  /** Items the index declares retired; never listed as installable. */
+  retired?: Retirement[];
   /** v1 declarative entries: listed by old indexes, not installable by this core. */
   legacy: number;
   /** v2 entries this core refused (invalid fields, reserved ids, duplicates). */
@@ -123,7 +128,7 @@ export interface ParsedIndex {
  */
 export function parseMarketplaceIndex(input: unknown): ParsedIndex {
   const index = marketplaceIndexSchema.parse(input);
-  const result: ParsedIndex = { items: [], legacy: 0, skipped: 0 };
+  const result: ParsedIndex = { items: [], legacy: 0, skipped: 0, retired: parseRetirements(index.retired) };
   const seen = new Set<string>();
   for (const raw of index.items) {
     if ((raw as { schemaVersion?: unknown } | null)?.schemaVersion !== 2) {
@@ -175,11 +180,15 @@ export interface MarketplaceOptions {
   skills?: Pick<SkillManager, "get" | "list" | "create" | "update">;
   /** The running core version (default: the build's own). */
   coreVersion?: string;
+  /** Retired items (default: the list compiled into the core, extended by the official index). */
+  retirements?: RetirementRegistry;
 }
 
 export class MarketplaceService {
   private readonly cache = new Map<string, { expires: number; result: SourceResult }>();
   private readonly pending = new Map<string, Promise<SourceResult>>();
+  /** Which installed plugins and skills the official marketplace no longer maintains. */
+  readonly retirements: RetirementRegistry;
 
   constructor(
     private readonly settings: Pick<Repos["settings"], "get" | "set">,
@@ -187,7 +196,14 @@ export class MarketplaceService {
     private readonly engine: PluginEngine,
     private readonly log?: Pick<Logger, "warn">,
     private readonly options: MarketplaceOptions = {},
-  ) {}
+  ) {
+    this.retirements = options.retirements ?? new RetirementRegistry();
+  }
+
+  /** A retired item of the official source: still listed by an index that was not cleaned up yet, but no longer offered. */
+  private retired(sourceId: string, item: Pick<MarketplaceItem, "id" | "kind">): boolean {
+    return sourceId === OFFICIAL_SOURCE.id && this.retirements.isRetired(item.kind === "skill" ? "skill" : "plugin", item.id);
+  }
 
   // ---------------------------------------------------------------- sources
 
@@ -232,7 +248,9 @@ export class MarketplaceService {
 
   /** Plugins of the cached indexes, for views that must not wait for the network. */
   cachedItems(): MarketplaceItem[] {
-    return this.listSources().filter((source) => source.enabled).flatMap((source) => this.cache.get(source.id)?.result.items ?? []);
+    return this.listSources()
+      .filter((source) => source.enabled)
+      .flatMap((source) => (this.cache.get(source.id)?.result.items ?? []).filter((item) => !this.retired(source.id, item)));
   }
 
   async fetchCatalog({ force = false } = {}): Promise<Catalog> {
@@ -246,7 +264,7 @@ export class MarketplaceService {
         const { fetchedAt, error, legacy, skipped } = results[i]!;
         return { ...source, legacy, skipped, ...(fetchedAt ? { fetchedAt } : {}), ...(error ? { error } : {}) };
       }),
-      items: sources.flatMap((source, i) => results[i]!.items.map((item) =>
+      items: sources.flatMap((source, i) => results[i]!.items.filter((item) => !this.retired(source.id, item)).map((item) =>
         this.catalogItem(source.id, item, (item.kind === "skill" ? skills : installed).get(item.id) ?? null))),
     };
   }
@@ -269,7 +287,7 @@ export class MarketplaceService {
     let best: { sourceId: string; item: MarketplacePluginItem } | null = null;
     for (const source of sources) {
       const item = (await this.indexOf(source, false)).items.find((entry): entry is MarketplacePluginItem => entry.kind !== "skill" && entry.id === pluginId);
-      if (!item || compareVersions(item.version, best?.item.version ?? plugin.version ?? "0.0.0") <= 0) continue;
+      if (!item || this.retired(source.id, item) || compareVersions(item.version, best?.item.version ?? plugin.version ?? "0.0.0") <= 0) continue;
       best = { sourceId: source.id, item };
     }
     return best && { ...best, preview: this.engine.preview(best.item, best.item.bundleSha256) };
@@ -421,6 +439,7 @@ export class MarketplaceService {
     if (error) throw new PluginOperationError(502, "SOURCE_UNAVAILABLE", error);
     const item = items.find((entry) => entry.id === itemId);
     if (!item) throw new PluginOperationError(404, "ITEM_NOT_FOUND", "The marketplace source does not list this plugin.");
+    if (this.retired(source.id, item)) throw new PluginOperationError(410, "ITEM_RETIRED", "This item is no longer maintained and cannot be installed.");
     return { source, item };
   }
 
@@ -444,6 +463,7 @@ export class MarketplaceService {
       let result: SourceResult;
       try {
         result = { ...parseMarketplaceIndex(this.json(await this.download(source.url, MAX_INDEX_BYTES, "application/json"))), fetchedAt: Date.now() };
+        if (source.id === OFFICIAL_SOURCE.id) this.retirements.setOnline(result.retired ?? []);
       } catch (err) {
         this.log?.warn("marketplace index was not loaded", { source: source.id, err });
         result = { items: [], legacy: 0, skipped: 0, error: "Could not load a valid marketplace index." };

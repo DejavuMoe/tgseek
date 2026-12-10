@@ -1,5 +1,6 @@
 import { BackgroundTaskManager } from "./agent/background";
 import { chatBudget } from "./agent/context";
+import { knownDisplayName } from "./agent/conversation";
 import { GoalEngine } from "./goals/engine";
 import { InboundPipeline } from "./agent/inbound";
 import { buildRuntimeSnapshot } from "./agent/runtime-snapshot";
@@ -25,14 +26,21 @@ import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
-import { log, redact, setLogLevel, setLogViewRedactor } from "./logger";
+import { containsRegisteredSecret, log, redact, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
 import { AutoExtractService } from "./memory/auto-extract";
 import { activeConversations, ContextCompactor } from "./memory/compaction";
 import { ConsolidationCoordinator } from "./memory/consolidator";
+import { EPISODE_SWEEP_MS, EpisodeWriter } from "./memory/episodes";
+import { KbImporter } from "./kb/import";
+import { KbIndex } from "./kb/index";
+import { documentSlot } from "./kb/pdf";
 import { KnowledgeBase } from "./memory/kb";
 import { ReflectionService } from "./memory/reflection";
-import { indexMemoryEmbeddings } from "./memory/search";
+import { CuratedNotes } from "./memory/notes";
+import { ProfileStore } from "./memory/profile";
+import { proposeOwnerRule, registerRuleProposalActions } from "./memory/proposals";
+import { MemoryIndexer, MemoryRecall } from "./memory/search";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import { createPluginManager, MarketplaceService, PluginEngine, PluginWebhookRegistry, registerHostVirtualModules } from "./plugins";
 import { PrivacyGuard } from "./privacy";
@@ -167,8 +175,10 @@ async function main(): Promise<void> {
     const runningTasks = background.list(actor.scope.key)
       .filter((t) => t.status === "queued" || t.status === "running")
       .map((t) => ({ id: t.id, title: t.title }));
+    // Only what `kb_read` will actually open here: the conversation's own files and the shared ones bound to it.
+    const readable = kbIndex.readableFor(actor.scope.key, actor.isOwnerDm);
     const kbPaths = [
-      ...(isOwner ? kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path) : []),
+      ...kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path).filter((path) => kbIndex.mayRead(readable, GLOBAL_SCOPE_KEY, path)),
       ...kb.list(actor.scope.key).map((e) => e.path),
     ];
     return buildRuntimeSnapshot({
@@ -222,22 +232,86 @@ async function main(): Promise<void> {
   const shutdown = new AbortController();
   const embeddingShutdown = new AbortController();
   let embeddingTimer: ReturnType<typeof setInterval> | undefined;
-  let embeddingCursor = 0;
-  let indexing = false;
-  const indexEmbeddings = () => {
-    if (indexing) return;
-    tasks.spawn(async () => {
-      indexing = true;
-      try {
-        embeddingCursor = await indexMemoryEmbeddings(
-          repos, () => multimodal.memoryEmbedder(embeddingShutdown.signal), embeddingCursor, redactOutbound, embeddingShutdown.signal,
-        );
-      } finally {
-        indexing = false;
-      }
-    }, () => log.warn("memory embedding indexing failed"));
+  // Memories are embedded as they are written; a sweep picks up what a start, a newly assigned model or a failed request left behind.
+  const memoryIndexer = new MemoryIndexer({
+    repos,
+    embedder: () => multimodal.memoryEmbedder(embeddingShutdown.signal),
+    scrub: redactOutbound,
+    tasks,
+    signal: embeddingShutdown.signal,
+    log: log.child({ mod: "memory-index" }),
+  });
+  repos.memories.onChange = (memory) => memoryIndexer.enqueue(memory);
+  const memoryRecall = new MemoryRecall({
+    repos,
+    embedder: () => multimodal.memoryEmbedder(shutdown.signal),
+    scrub: (query) => privacy.forModel(query, false),
+  });
+  const episodeWriter = new EpisodeWriter({
+    repos,
+    llm,
+    summaryAvailable: () => llm.usable("fast"),
+    mode: () => settings.values.episodeMode,
+    scrub: (text) => privacy.forModel(text, false),
+    signal: shutdown.signal,
+    log: log.child({ mod: "episodes" }),
+  });
+  let episodeTimer: ReturnType<typeof setInterval> | undefined;
+  // Knowledge base: the files stay the source of truth, the index follows them (hook on write, sync at start).
+  const kbIndex = new KbIndex({
+    repos,
+    files: kb,
+    embedder: () => multimodal.memoryEmbedder(embeddingShutdown.signal) ?? null,
+    calibrator: memoryRecall.calibrator,
+    scrub: (text) => privacy.forModel(text, false),
+    maxChunks: () => settings.values.kbMaxChunks,
+    tasks,
+    signal: embeddingShutdown.signal,
+    log: log.child({ mod: "kb" }),
+  });
+  kb.onChange = (scopeKey, path, content) => {
+    try {
+      if (content === null) kbIndex.remove(scopeKey, path);
+      else kbIndex.indexContent(scopeKey, path, content);
+    } catch (err) {
+      // A full index leaves the file in place; the document row says why it is not searchable.
+      log.debug("knowledge base file was not indexed", { scopeKey, path, err });
+    }
   };
-  const consolidation = new ConsolidationCoordinator(repos, { llm, log, signal: shutdown.signal }, tasks);
+  const kbImport = new KbImporter({
+    repos,
+    files: kb,
+    index: kbIndex,
+    web,
+    llm,
+    documentSlot: () =>
+      documentSlot(
+        (["digest", "chat", "agent"] as const).flatMap((slot) => {
+          try {
+            const target = llm.resolveForRequest(slot);
+            return [{ slot, protocolOrProvider: target.provider.protocol, modelId: target.modelId }];
+          } catch {
+            return [];
+          }
+        }),
+      ),
+    carriesSecret: containsRegisteredSecret,
+    signal: shutdown.signal,
+  });
+  const profileStore = new ProfileStore(repos);
+  const notes = new CuratedNotes(kb);
+  const consolidation = new ConsolidationCoordinator(
+    repos,
+    {
+      llm,
+      log,
+      signal: shutdown.signal,
+      notes,
+      nameOf: (scopeKey, userId) => knownDisplayName(repos, scopeKey, userId),
+      scrub: (text) => privacy.forModel(text, false),
+    },
+    tasks,
+  );
   const digest = new DigestService(repos, llm, config.timeZone, log.child({ mod: "digest" }), port);
   const scheduler = new JobScheduler({
     repos,
@@ -290,16 +364,29 @@ async function main(): Promise<void> {
     multimodal,
     runtimeSettings: settings,
     get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
+    memoryRecall,
+    profileStore,
+    kbIndex,
+    kbImport,
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
+  const ruleProposals = { repos, actions, port, log: log.child({ mod: "memory" }) };
+  registerRuleProposalActions(ruleProposals);
   // Self-learning: post-turn extraction (stage 1) and the daily reflection over traces (stage 2).
-  const slotAvailable = (slot: Parameters<LlmRegistry["describeSlot"]>[0]) => llm.describeSlot(slot) !== null;
+  // "Available" here means a request can be served, by the slot's own model or by its stand-in (`SLOT_FALLBACKS`).
+  const slotAvailable = (slot: Parameters<LlmRegistry["usable"]>[0]) => llm.usable(slot);
   const autoExtract = new AutoExtractService({
     repos,
     llm,
     slotAvailable,
     enabled: () => settings.values.autoExtractEnabled,
+    recall: (query) => memoryRecall.recall(query),
+    // A rule picked up from an owner's direct chat is only a proposal until the owner pins it.
+    onOwnerRule: (memory, turn) => {
+      if (!turn.callerId) return;
+      tasks.spawn(() => proposeOwnerRule(ruleProposals, turn.scopeKey, turn.callerId!, memory));
+    },
     recordTraces: () => settings.values.reflectionEnabled,
     tasks,
     log: log.child({ mod: "auto-extract" }),
@@ -414,6 +501,7 @@ async function main(): Promise<void> {
     autoExtract,
     reflection,
     goals,
+    notes,
     runtime: () => ({
       version: APP_VERSION,
       model: llm.describeSlot("chat"),
@@ -424,6 +512,7 @@ async function main(): Promise<void> {
     runtimeSnapshot: (actor) => snapshotFor(actor),
     chatMaxIterations: () => settings.values.chatMaxIterations,
     contextBudget: () => settings.values.contextBudget,
+    kbAutoRetrieve: () => settings.values.kbAutoRetrieve,
     compactor,
     chatTurnTimeoutSec: () => settings.values.chatTurnTimeoutSec,
   });
@@ -471,6 +560,10 @@ async function main(): Promise<void> {
     channelManager,
     skills,
     kb,
+    kbIndex,
+    kbImport,
+    embeddingModel: () => multimodal.memoryEmbedder()?.model ?? null,
+    kbMaxChunks: () => settings.values.kbMaxChunks,
     background,
     goals,
     playground,
@@ -515,6 +608,7 @@ async function main(): Promise<void> {
     scheduler.stop();
     runner.stop();
     clearInterval(embeddingTimer);
+    clearInterval(episodeTimer);
     embeddingShutdown.abort();
     fallback.stop();
     privacy.stop();
@@ -572,8 +666,31 @@ async function main(): Promise<void> {
   scheduler.start();
   goals.start();
   runner.start();
-  indexEmbeddings();
-  embeddingTimer = setInterval(indexEmbeddings, 30_000);
+  memoryIndexer.tick();
+  embeddingTimer = setInterval(() => {
+    memoryIndexer.tick();
+    kbIndex.tick();
+  }, 30_000);
+  // The knowledge-base index is rebuilt from the files by content hash: what changed while the service was down is picked up here.
+  tasks.spawn(async () => {
+    for (const scopeKey of new Set([GLOBAL_SCOPE_KEY, ...repos.kb.documentScopes(), ...repos.settings.listChats().map((chat) => chat.scopeKey)])) {
+      if (shutdown.signal.aborted) return;
+      try {
+        kbIndex.syncScope(scopeKey);
+      } catch (err) {
+        log.debug("knowledge base sync failed", { scopeKey, err });
+      }
+      await Bun.sleep(0); // one scope at a time, without holding the event loop
+    }
+    kbIndex.tick();
+  });
+  // Episodes: a lane that went quiet half an hour ago gets its record; the first pass waits for the start to settle.
+  episodeTimer = setInterval(() => {
+    tasks.spawn(async () => {
+      const report = await episodeWriter.sweep();
+      if (report.written > 0) log.debug("episodes written", { ...report });
+    });
+  }, EPISODE_SWEEP_MS);
   log.info("tgseek ready", {
     channels: channels.size,
     providers: repos.providers.count(),

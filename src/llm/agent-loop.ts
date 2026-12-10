@@ -2,7 +2,7 @@ import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
 import { looksLikeUnperformedActionClaim } from "./guards";
 import { isContextOverflowError } from "./tokens";
-import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName } from "./types";
+import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
 
 /** Default cap on tool rounds per foreground user trigger (§5.3). */
 export const MAX_TOOL_ITERATIONS = 15;
@@ -35,6 +35,10 @@ export interface ToolRunner {
 
 export interface AgentLoopOptions {
   slot: ModelSlotName;
+  /** Recorded with the usage of every call of the loop. */
+  purpose?: UsagePurpose;
+  /** Conversation the loop works in, recorded with its usage. */
+  scopeKey?: string;
   sessionKey: string;
   messages: LlmMessage[];
   tools?: ToolRunner;
@@ -136,7 +140,8 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
   let shrunk = false;
   // A request that outgrew the model's window through tool results is retried once with them shrunk.
   // The first request carries no tool result of this turn: that overflow is the caller's to handle.
-  const generate = async (params: Parameters<LlmClient["generate"]>[0]) => {
+  const generate = async (request: Parameters<LlmClient["generate"]>[0]) => {
+    const params = opts.purpose || opts.scopeKey ? { ...request, purpose: opts.purpose, scopeKey: opts.scopeKey } : request;
     try {
       return await llm.generate(params);
     } catch (err) {

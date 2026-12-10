@@ -34,6 +34,12 @@ export function registerSecret(value: string | null | undefined): void {
   if (value && value.length >= 6) secrets.add(value);
 }
 
+/** Whether `text` holds a registered secret (a vault value, a token) word for word. */
+export function containsRegisteredSecret(text: string): boolean {
+  for (const secret of secrets) if (text.includes(secret)) return true;
+  return false;
+}
+
 /** Test hook: capture log lines instead of writing to stdout. */
 export function setLogSink(fn: (line: string) => void): void {
   sink = fn;

@@ -95,12 +95,16 @@ describe("memory recall", () => {
     const rule = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: null, fact: "禁止刷屏", createdBy: "1", pinned: true, category: "rule" });
     const pref = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: "7", fact: "小明不吃香菜", createdBy: "1", pinned: true, category: "preference" });
     const about8 = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: "8", fact: "不认识的人爱喝茶", createdBy: "1", expiresAt: Date.parse("2099-12-31T04:00:00Z") });
-    const lines = memoryLines(repos, GROUP, "完全无关的话题 爱喝茶", "7", TZ);
+    const now = Date.now();
+    const lines = memoryLines(repos, GROUP, "完全无关的话题 爱喝茶", "7", TZ, undefined, now);
     expect(lines[0]).toBe(`#${pref.id} [pinned] [preference] [about 小明(user_id:7)] 小明不吃香菜`);
     expect(lines[1]).toBe(`#${rule.id} [pinned rule] 禁止刷屏`);
     expect(lines.filter((l) => l.startsWith(`#${pref.id} `))).toHaveLength(1);
-    expect(lines).toContain(`#${about8.id} [about member(user_id:8)] 不认识的人爱喝茶 (until 12-31)`);
+    // Unpinned lines carry their age, so an old fact reads as old; pinned lines do not.
+    expect(lines).toContain(`#${about8.id} [about member(user_id:8)] 不认识的人爱喝茶 (until 12-31) (today)`);
     expect(repos.memories.listPinned(GROUP_SCOPE).map((m) => m.id)).toEqual([pref.id, rule.id]);
+    // With nothing related, only the pinned memories and those about the speaker are shown: nothing pads the list.
+    expect(memoryLines(repos, GROUP, "zzz qqq", "7", TZ, [], now)).toEqual(lines.slice(0, 2));
   });
 
   test("global lines are the owner's pinned global rules only; other chats never leak", () => {
@@ -334,7 +338,7 @@ describe("persona: the owner can rename the bot anywhere", () => {
 // L2 consolidation
 
 describe("memory consolidation", () => {
-  test("the deterministic pass merges normalized duplicates and drops expired, never touching pinned or global", () => {
+  test("the deterministic pass merges normalized duplicates and drops expired, never touching pinned; global keeps one unpinned copy", () => {
     const repos = freshRepos();
     const now = Date.now();
     const save = (fact: string, extra: Partial<{ scopeKey: string; pinned: boolean; targetUserId: string | null; expiresAt: number | null }> = {}) =>
@@ -350,7 +354,8 @@ describe("memory consolidation", () => {
     const g2 = save("全局重复！", { scopeKey: "global" });
     const elsewhere = save("小王喜欢火锅", { scopeKey: SAME_ID_ELSEWHERE });
     const report = consolidateDeterministic(repos, { now });
-    expect(report).toMatchObject({ scopes: 2, expired: 1, deduplicated: 2 });
+    // Two duplicates in the group, plus the older unpinned copy in `global`.
+    expect(report).toMatchObject({ scopes: 2, expired: 1, deduplicated: 3 });
     // The richest wording (longest) wins; ties go to the newer row.
     expect(repos.memories.get(GROUP_SCOPE, b.id)).toMatchObject({ supersedesId: c.id, consolidatedAt: now });
     expect(repos.memories.get(GROUP_SCOPE, a.id)).toBeNull();
@@ -359,8 +364,9 @@ describe("memory consolidation", () => {
     expect(repos.memories.get(GROUP_SCOPE, pinned.id)).toMatchObject({ fact: "小王喜欢火锅。", consolidatedAt: null });
     expect(repos.memories.get(GROUP_SCOPE, expired.id)).toBeNull();
     expect(repos.memories.get(GROUP_SCOPE, expiredPinned.id)).not.toBeNull();
-    expect(repos.memories.get("global", g1.id)).not.toBeNull();
-    expect(repos.memories.get("global", g2.id)).not.toBeNull();
+    // `global` only loses exact unpinned duplicates; the newest copy stays (expiry is never purged there).
+    expect(repos.memories.get("global", g1.id)).toBeNull();
+    expect(repos.memories.get("global", g2.id)).toMatchObject({ fact: "全局重复！", consolidatedAt: null });
     // A duplicate in another instance's chat with the same id is not this chat's duplicate.
     expect(repos.memories.get(SAME_ID_ELSEWHERE, elsewhere.id)).not.toBeNull();
   });
