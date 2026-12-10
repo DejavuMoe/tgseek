@@ -1,6 +1,6 @@
 /** Shared labels and tones for states that several screens show. */
 import { t } from "../lib/i18n.svelte";
-import type { ChannelState, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, MultimodalSlotName, SlotName } from "../lib/types";
+import type { ChannelState, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, MultimodalSlotName, Retirement, SlotName } from "../lib/types";
 import type { ChannelInstance } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
@@ -41,7 +41,13 @@ export function proxyModeLabel(mode: string): string {
   return t(mode === "proxy" ? "common.proxyProxy" : mode === "direct" ? "common.proxyDirect" : "common.proxyInherit");
 }
 
-export const SLOT_ORDER = ["chat", "guard", "digest", "planner"] as const;
+export const SLOT_ORDER = ["chat", "guard", "digest", "planner", "fast", "agent"] as const;
+/** Text slots that may stay empty: while empty, the first assigned slot of their stand-in list answers for them. */
+export const OPTIONAL_TEXT_SLOTS: readonly SlotName[] = ["fast", "agent"];
+/** Who answers an empty slot, in order: `SLOT_FALLBACKS` in src/llm/registry.ts. */
+export const SLOT_STAND_INS: Readonly<Partial<Record<SlotName, readonly SlotName[]>>> = {
+  digest: ["chat"], planner: ["chat"], fast: ["digest", "guard", "chat"], agent: ["planner", "chat"],
+};
 export const MULTIMODAL_SLOT_ORDER = ["stt", "tts", "image", "embedding"] as const;
 export function isMultimodalSlot(slot: SlotName): slot is MultimodalSlotName {
   return MULTIMODAL_SLOT_ORDER.some((name) => name === slot);
@@ -93,6 +99,75 @@ export function roleLabel(role: string): string {
 export const MEMORY_CATEGORIES = ["fact", "preference", "rule", "event"] as const;
 export function categoryLabel(category: string): string {
   return category === "fact" ? t("cat.fact") : category === "preference" ? t("cat.preference") : category === "rule" ? t("cat.rule") : category === "event" ? t("cat.event") : category;
+}
+
+/** Who wrote a memory, in plain words; `plugin:<id>` names the plugin, anything else shows as it is. */
+export function memorySourceLabel(source: string): string {
+  switch (source) {
+    case "tool": return t("mem.source.tool");
+    case "auto": return t("mem.source.auto");
+    case "reflection": return t("mem.source.reflection");
+    case "admin": return t("mem.source.admin");
+    case "import": return t("mem.source.import");
+    default: return source.startsWith("plugin:") ? t("mem.source.plugin", { id: source.slice(7) }) : source;
+  }
+}
+
+export const RETIRE_REASONS = ["superseded", "merged", "evicted", "unused", "forgotten"] as const;
+export function retireReasonLabel(reason: string | null | undefined): string {
+  switch (reason) {
+    case "superseded": return t("ret.reason.superseded");
+    case "merged": return t("ret.reason.merged");
+    case "evicted": return t("ret.reason.evicted");
+    case "unused": return t("ret.reason.unused");
+    case "forgotten": return t("ret.reason.forgotten");
+    default: return reason ?? "";
+  }
+}
+export function retireReasonHint(reason: string | null | undefined): string {
+  switch (reason) {
+    case "superseded": return t("ret.reason.superseded.hint");
+    case "merged": return t("ret.reason.merged.hint");
+    case "evicted": return t("ret.reason.evicted.hint");
+    case "unused": return t("ret.reason.unused.hint");
+    case "forgotten": return t("ret.reason.forgotten.hint");
+    default: return "";
+  }
+}
+
+/** What a model call was for (usage by purpose); `plugin:<id>` names the plugin, an unknown purpose shows as it is. */
+export function usagePurposeLabel(purpose: string): string {
+  switch (purpose) {
+    case "chat": return t("purpose.chat");
+    case "extract": return t("purpose.extract");
+    case "compaction": return t("purpose.compaction");
+    case "consolidation": return t("purpose.consolidation");
+    case "learning": return t("purpose.learning");
+    case "digest": return t("purpose.digest");
+    case "kb-import": return t("purpose.kb-import");
+    case "background": return t("purpose.background");
+    case "goal": return t("purpose.goal");
+    case "job": return t("purpose.job");
+    case "episode": return t("purpose.episode");
+    case "verify": return t("purpose.verify");
+    case "media": return t("purpose.media");
+    case "embedding": return t("purpose.embedding");
+    case "playground": return t("purpose.playground");
+    case "probe": return t("purpose.probe");
+    case "other": return t("purpose.other");
+    default: return purpose.startsWith("plugin:") ? t("purpose.plugin", { id: purpose.slice(7) }) : purpose;
+  }
+}
+
+/** Why an installed extension is no longer maintained, in plain words. */
+export function retirementText(retired: Retirement): string {
+  if (retired.reason === "merged") return retired.replacedBy ? t("retired.merged", { id: retired.replacedBy }) : t("retired.mergedPlain");
+  if (retired.reason === "builtin") return t("retired.builtin");
+  return t("retired.discontinued");
+}
+
+export function kbSourceLabel(kind: string): string {
+  return kind === "upload" ? t("kbd.source.upload") : kind === "url" ? t("kbd.source.url") : kind === "import" ? t("kbd.source.import") : t("kbd.source.note");
 }
 
 export function skillScopeLabel(scope: string): string {

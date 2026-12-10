@@ -3,7 +3,7 @@ import { chatBudget } from "./agent/context";
 import { knownDisplayName } from "./agent/conversation";
 import { GoalEngine } from "./goals/engine";
 import { InboundPipeline } from "./agent/inbound";
-import { buildRuntimeSnapshot } from "./agent/runtime-snapshot";
+import { createSnapshotFor, registerCoreTools } from "./agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
 import { announceFirstBoot, healthcheckUrl, loadMasterKeys, openStorage, probeHealth, runResetAdmin } from "./bootstrap";
@@ -14,7 +14,6 @@ import { ChannelRegistry } from "./channels/registry";
 import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
 import { closeDatabase } from "./db/client";
-import { MULTIMODAL_SLOTS } from "./db/repo/providers";
 import { DigestService } from "./features/digest";
 import { ProfileInspector, slotSupportsVision } from "./features/profile-inspect";
 import { VerificationService } from "./features/verify";
@@ -49,12 +48,10 @@ import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
 import { SandboxRunner } from "./sandbox/runner";
-import { GLOBAL_SCOPE_KEY, instanceIdOfScope, type Capability, type Scope } from "./scope";
-import { RuntimeSettings, SANDBOX_TIMEOUT_MAX_SEC } from "./settings";
+import { GLOBAL_SCOPE_KEY, instanceIdOfScope } from "./scope";
+import { RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
-import { createSkillTools, createToolExecutor, registerSkillActions } from "./tools";
-import { createSandboxTools } from "./tools/sandbox";
-import { createSecretManageTool } from "./tools/secrets";
+import { createToolExecutor, registerSkillActions } from "./tools";
 import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
@@ -168,47 +165,6 @@ async function main(): Promise<void> {
   // Sandbox presets and member access are checked on each tool call.
   const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values });
   let pluginsRef: { status(): Array<{ active: boolean }> } | undefined;
-  const snapshotFor = (actor: {
-    scope: Scope;
-    caller: { id: string | null; isOwner: boolean; caps: ReadonlySet<Capability> };
-    isOwnerDm: boolean;
-  }) => {
-    const s = settings.values;
-    const isOwner = actor.caller.isOwner;
-    const sandboxAvailable = sandbox.canUse(actor);
-    const activeGoals = goals.store.list({ scopeKey: actor.scope.key, status: "active" })
-      .map((g) => ({ id: g.id, title: g.title }));
-    const runningTasks = background.list(actor.scope.key)
-      .filter((t) => t.status === "queued" || t.status === "running")
-      .map((t) => ({ id: t.id, title: t.title }));
-    // Only what `kb_read` will actually open here: the conversation's own files and the shared ones bound to it.
-    const readable = kbIndex.readableFor(actor.scope.key, actor.isOwnerDm);
-    const kbPaths = [
-      ...kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path).filter((path) => kbIndex.mayRead(readable, GLOBAL_SCOPE_KEY, path)),
-      ...kb.list(actor.scope.key).map((e) => e.path),
-    ];
-    return buildRuntimeSnapshot({
-      callerIsOwner: isOwner,
-      sandbox: {
-        available: sandboxAvailable,
-        isOwner,
-        networkAllowed: isOwner || s.sandboxCodeAllowNetwork,
-        timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
-        mountEnabled: isOwner && s.sandboxMountEnabled,
-      },
-      chatMaxIterations: s.chatMaxIterations,
-      bgMaxIterations: s.bgMaxIterations,
-      canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),
-      multimodalSlots: MULTIMODAL_SLOTS.filter((slot) => multimodal.configured(slot)),
-      vaultConfigured: secrets.configured,
-      playbookCount: playbooks.list().length,
-      activePlugins: pluginsRef?.status().filter((p) => p.active).length,
-      webAdminEnabled: true,
-      activeGoals,
-      runningTasks,
-      kbPaths,
-    });
-  };
   const background = new BackgroundTaskManager({
     llm,
     port,
@@ -216,10 +172,9 @@ async function main(): Promise<void> {
     privacy,
     log: log.child({ mod: "background" }),
     maxIterations: () => settings.values.bgMaxIterations,
+    // Resolved lazily: `snapshotFor` is built once the goals and the knowledge-base index exist.
     snapshot: (ctx) => snapshotFor(ctx),
   });
-  executor.register(createSecretManageTool(secrets));
-  for (const tool of createSandboxTools(sandbox)) executor.register(tool);
   const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
     egress: (mode) => proxyRouter.fetchOptions("webAndPlugins", mode),
@@ -232,7 +187,6 @@ async function main(): Promise<void> {
   });
   const adopted = skills.syncFromDisk();
   if (adopted.imported.length) log.info("skill files adopted from the data directory (disabled)", { skills: adopted.imported });
-  executor.register(skills.tool());
   const playbooks = new PlaybookRegistry();
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
@@ -259,6 +213,8 @@ async function main(): Promise<void> {
     summaryAvailable: () => llm.usable("fast"),
     mode: () => settings.values.episodeMode,
     scrub: (text) => privacy.forModel(text, false),
+    // Resolved lazily: the pipeline is built further down.
+    busy: (laneKey) => inbound.scheduler.depth(laneKey) > 0,
     signal: shutdown.signal,
     log: log.child({ mod: "episodes" }),
   });
@@ -346,6 +302,18 @@ async function main(): Promise<void> {
     maxIterations: () => settings.values.chatMaxIterations,
     snapshot: (ctx) => snapshotFor(ctx),
   });
+  const snapshotFor = createSnapshotFor({
+    settings,
+    sandbox,
+    multimodal,
+    vault: secrets,
+    playbooks,
+    goals,
+    background,
+    kb,
+    kbIndex,
+    activePlugins: () => pluginsRef?.status().filter((p) => p.active).length,
+  });
   const services: ToolServices = {
     runtimeInfo: { startedAt, channels: () => channels.health() },
     repos,
@@ -422,8 +390,8 @@ async function main(): Promise<void> {
     },
   });
   executor.onFailure((failure) => reflection.recordToolError(failure));
-  // Owner-only self-authoring of skills; `learningMode` decides between applying at once and drafts.
-  for (const tool of createSkillTools({ skills, learningMode: () => settings.values.learningMode, actions })) executor.register(tool);
+  // The vault, sandbox and skill tools; MCP, plugins and channel drivers add theirs once they start.
+  registerCoreTools(executor, { vault: secrets, sandbox, skills, actions, settings });
   registerSkillActions(actions, skills, port, log.child({ mod: "skills" }));
   const playbookRunnerDeps: PlaybookRunnerDeps = {
     registry: playbooks,
@@ -570,6 +538,7 @@ async function main(): Promise<void> {
     kbImport,
     embeddingModel: () => multimodal.memoryEmbedder()?.model ?? null,
     kbMaxChunks: () => settings.values.kbMaxChunks,
+    recordEpisodes: () => episodeWriter.sweep({ force: true }),
     background,
     goals,
     playground,

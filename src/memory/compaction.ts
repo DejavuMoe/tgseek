@@ -33,6 +33,8 @@ export const FOLD_INPUT_TOKENS = 12_000;
 export const MIN_FOLD_INPUT_TOKENS = 500;
 /** Messages folded by one compaction call at most. */
 export const MAX_FOLD_MESSAGES = 300;
+/** Late arrivals looked for inside a folded part before its summary is stored; more than this drops the result. */
+const MAX_LATE_ARRIVALS = 50;
 /** Compaction calls of one run; a longer backlog is finished by the next run. */
 export const MAX_PASSES = 4;
 /** How long a turn waits for a compaction before it goes on with what fits. */
@@ -326,6 +328,20 @@ export class ContextCompactor {
         log.debug("compaction result dropped: the conversation changed meanwhile", { scopeKey, threadId: thread });
         return "superseded";
       }
+    }
+    // A message stored while the model was working may carry an older timestamp and sort inside the
+    // segment. It was not read for this summary, so it is moved behind the new watermark and stays visible.
+    const covered = new Set(segment.map((m) => m.messageId));
+    const upTo = repos.messages.after(scopeKey, threadId, prev?.lastMsgId ?? "", segment.length + MAX_LATE_ARRIVALS + 1, prev?.updatedAt ?? 0);
+    const end = upTo.findIndex((m) => m.messageId === lastId);
+    if (end < 0) {
+      log.debug("compaction result dropped: the folded part changed meanwhile", { scopeKey, threadId: thread });
+      return "superseded";
+    }
+    const late = upTo.slice(0, end).filter((m) => !covered.has(m.messageId)).map((m) => m.messageId);
+    if (late.length > 0) {
+      repos.messages.moveBehind(scopeKey, lastId, late);
+      log.debug("late messages kept out of the summarized part", { scopeKey, threadId: thread, moved: late.length });
     }
     repos.summaries.upsert({
       scopeKey,

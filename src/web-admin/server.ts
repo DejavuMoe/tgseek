@@ -45,6 +45,8 @@ const SLOW_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["PUT", /^\/api\/plugins\/[^/]+\/config$/],
   // A PDF is transcribed by a model, a web page is fetched, a search may wait for the query embedding.
   ["POST", /^\/api\/kb\/(import|import-url|search|reindex)$/],
+  // Up to ten stretches are summarized by the fast model.
+  ["POST", /^\/api\/episodes\/sweep$/],
   // Pinning fallback models probes each new one (up to 30 s; side by side for a chain).
   ["PUT", /^\/api\/llm\/fallback$/],
   // The egress latency test waits on the proxy and the probe target (10 s each, side by side).

@@ -107,7 +107,10 @@ function asksOf(repos: Repos, e: Episode): string[] {
 
 function writerFor(
   repos: Repos,
-  opts: { now: () => number; mode?: EpisodeMode | (() => EpisodeMode); llm?: FakeLlm; available?: () => boolean; scrub?: (text: string) => string },
+  opts: {
+    now: () => number; mode?: EpisodeMode | (() => EpisodeMode); llm?: FakeLlm; available?: () => boolean; scrub?: (text: string) => string;
+    busy?: (laneKey: string) => boolean;
+  },
 ) {
   const llm = opts.llm ?? new FakeLlm(() => {
     throw new Error("no model in this test");
@@ -121,6 +124,7 @@ function writerFor(
     scrub: opts.scrub ?? ((text) => text),
     log: silentLog,
     now: opts.now,
+    ...(opts.busy ? { busy: opts.busy } : {}),
   });
   return { writer, llm };
 }
@@ -576,6 +580,70 @@ describe("episodes: the writer", () => {
     const { writer } = writerFor(repos, { now: () => T0 });
     for (let i = 0; i < 3; i++) await writer.sweep();
     expect(repos.episodes.search({ scopeKey: GROUP_SCOPE, callerId: ALICE, limit: 5 }).map((e) => e.title)).toEqual(["Summarize the release notes"]);
+  });
+
+  test("a forced sweep writes every lane that is at rest now and leaves a lane with a running turn open", async () => {
+    const repos = freshRepos();
+    const resting = laneOf(ALICE);
+    const working = laneOf(BOB);
+    writeTurns(repos, resting, T0 - 4 * MIN, MIN, [{ ask: "resting work 1" }, { ask: "resting work 2" }]);
+    writeTurns(repos, working, T0 - 4 * MIN, MIN, [{ ask: "running work 1" }, { ask: "running work 2" }]);
+    const busy = new Set([working.laneKey]);
+    let clock = T0;
+    const { writer } = writerFor(repos, { now: () => clock, busy: (laneKey) => busy.has(laneKey) });
+
+    // The regular pass waits for the half hour of quiet.
+    expect((await writer.sweep()).written).toBe(0);
+    const report = await writer.sweep({ force: true });
+    expect(report).toMatchObject({ lanes: 2, written: 1 });
+    expect(oldestFirst(repos).map((e) => [e.callerId, e.title, e.turnCount])).toEqual([[ALICE, "resting work 1", 2]]);
+    expect(repos.episodes.coveredThrough(working.laneKey)).toBe(0);
+
+    // Once its turn is over the lane is written whole, the turn that was running included.
+    busy.clear();
+    clock = T0 + MIN;
+    expect((await writer.sweep({ force: true })).written).toBe(1);
+    expect(oldestFirst(repos).map((e) => [e.callerId, e.turnCount])).toEqual([[ALICE, 2], [BOB, 2]]);
+    // Nothing is left to write.
+    expect((await writer.sweep({ force: true })).written).toBe(0);
+  });
+
+  test("without a turn scheduler to ask, a forced sweep leaves a lane alone for a minute after its last event", async () => {
+    const repos = freshRepos();
+    const fresh = laneOf(ALICE);
+    const settled = laneOf(BOB);
+    writeTurns(repos, fresh, T0 - 20_000, 1_000, [{ ask: "just now" }]);
+    writeTurns(repos, settled, T0 - 5 * MIN, MIN, [{ ask: "a few minutes ago" }]);
+    let clock = T0;
+    const { writer } = writerFor(repos, { now: () => clock });
+    expect((await writer.sweep({ force: true })).written).toBe(1);
+    expect(oldestFirst(repos).map((e) => e.title)).toEqual(["a few minutes ago"]);
+    clock = T0 + 2 * MIN;
+    expect((await writer.sweep({ force: true })).written).toBe(1);
+    expect(oldestFirst(repos).map((e) => e.title).sort()).toEqual(["a few minutes ago", "just now"]);
+  });
+
+  test("a forced sweep runs after the pass under way and neither writes a stretch twice", async () => {
+    const repos = freshRepos();
+    const old = laneOf(ALICE);
+    const recent = laneOf(BOB);
+    writeTurns(repos, old, T0 - 2 * HOUR, MIN, [{ ask: "old work", tools: [{ name: "web_fetch_clean" }] }]);
+    writeTurns(repos, recent, T0 - 5 * MIN, MIN, [{ ask: "recent work" }]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const llm = new FakeLlm(async () => {
+      await gate;
+      return { text: JSON.stringify(SUMMARY) };
+    });
+    const { writer } = writerFor(repos, { now: () => T0, mode: "summary", llm, busy: () => false });
+    const regular = writer.sweep();
+    const forced = writer.sweep({ force: true });
+    release();
+    const [first, second] = await Promise.all([regular, forced]);
+    expect(first.written).toBe(1);
+    expect(second.written).toBe(1);
+    expect(oldestFirst(repos).map((e) => e.callerId).sort()).toEqual([ALICE, BOB].sort());
+    expect(repos.episodes.count(GROUP_SCOPE)).toBe(2);
   });
 
   test("an episode a person deleted is not written again from the same transcript", async () => {

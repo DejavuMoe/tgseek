@@ -31,6 +31,28 @@ function setup() {
 }
 
 describe("model slot fallbacks", () => {
+  test("a slot whose provider is switched off is passed over like an empty one", () => {
+    const { repos, registry, assign } = setup();
+    try {
+      repos.providers.upsert({ id: "spare", protocol: "openai", baseUrl: `http://127.0.0.1:${server.port}`, apiKey: "sk-test-slots-0002", extraHeaders: {}, enabled: true });
+      assign("chat");
+      repos.providers.assignSlot({ slot: "fast", providerId: "spare", modelId: "fast-model", temperature: 0.3, maxTokens: 777, timeoutMs: 9_000 });
+      expect(registry.servingSlot("fast")).toBe("fast");
+      expect(registry.resolveForRequest("fast").modelId).toBe("fast-model");
+
+      repos.providers.upsert({ id: "spare", protocol: "openai", baseUrl: `http://127.0.0.1:${server.port}`, apiKey: "sk-test-slots-0002", extraHeaders: {}, enabled: false });
+      expect(registry.servingSlot("fast")).toBe("chat");
+      expect(registry.resolveForRequest("fast").modelId).toBe("chat-model");
+
+      // When nothing in the chain works, the first assigned slot is named, so the error says what to repair.
+      repos.providers.upsert({ id: "mock", protocol: "openai", baseUrl: `http://127.0.0.1:${server.port}`, apiKey: "sk-test-slots-0001", extraHeaders: {}, enabled: false });
+      expect(registry.servingSlot("fast")).toBe("fast");
+      expect(() => registry.resolveForRequest("fast")).toThrow();
+    } finally {
+      repos.db.close();
+    }
+  });
+
   test("the fallback table: fast → digest → guard → chat, agent → planner → chat, digest/planner → chat, the rest none", () => {
     expect(SLOT_FALLBACKS).toEqual({
       chat: [], guard: [], digest: ["chat"], planner: ["chat"], fast: ["digest", "guard", "chat"], agent: ["planner", "chat"],

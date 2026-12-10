@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_CONCURRENT_TURNS, MAX_QUEUED_PER_CHAT, turnQueueKey, turnSessionKey } from "../src/agent/conversation";
-import { forwardTag, InboundPipeline, parseForwardTag, recordInbound, storedContent, TypingKeeper, type InboundDeps } from "../src/agent/inbound";
+import { MAX_CONCURRENT_TURNS, MAX_QUEUED_PER_CHAT, turnQueueKey, turnSessionKey, TurnTimeoutError } from "../src/agent/conversation";
+import {
+  forwardTag, InboundPipeline, parseForwardTag, recordInbound, storedContent, TypingKeeper, type InboundDeps, type TurnDoneInfo,
+} from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import { OwnerPairing } from "../src/auth/pairing";
 import type { InboundAction, InboundMemberEvent, InboundMessage, InboundSender } from "../src/channels/types";
@@ -203,6 +205,66 @@ describe("self-learning hooks", () => {
     });
     await broken.send(dm("3", OWNER, "这一轮会失败的消息内容"));
     expect(extracts).toHaveLength(2);
+  });
+});
+
+describe("turn hooks: clock and turn done", () => {
+  test("the injected clock is the time the prompt states", async () => {
+    // 2031-01-02 03:04 UTC is 11:04 in Asia/Shanghai.
+    const h = harness({ extra: { now: () => Date.UTC(2031, 0, 2, 3, 4) } });
+    await h.send(dm("1", OWNER, "现在几点了"));
+    expect(messageTextOf(h.llm.calls[0]!.messages.at(-1)!.content)).toContain("[Now: 2031-01-02 11:04");
+  });
+
+  test("an answered turn is reported once, with its lane, transcript turn and whether the guard fired", async () => {
+    const done: TurnDoneInfo[] = [];
+    const h = harness({
+      reply: (call) => (call === 0 ? { text: "Done. I've banned the spammer." } : { text: "Sorry, I can't do that from here." }),
+      extra: { onTurnDone: (info) => void done.push(info) },
+    });
+    await h.send(dm("1", OWNER, "ban him"));
+    expect(h.llm.calls).toHaveLength(2);
+    const turnId = h.repos.sessionEvents.scopeTurns(OWNER_DM, 5)[0]!.turnId;
+    expect(done).toEqual([{ scopeKey: OWNER_DM, laneKey: OWNER_DM, turnId, messageId: "1", callerId: OWNER_ID, ok: true, guardFired: true }]);
+    await h.send(mention("2", ALICE));
+    expect(done).toHaveLength(2);
+    expect(done[1]).toMatchObject({ scopeKey: GROUP_SCOPE, laneKey: turnQueueKey(group, ALICE.id), messageId: "2", callerId: ALICE.id, ok: true, guardFired: false });
+  });
+
+  test("failed, timed-out and crashed turns are reported too", async () => {
+    const done: TurnDoneInfo[] = [];
+    const onTurnDone = (info: TurnDoneInfo) => void done.push(info);
+    const failing = harness({ reply: () => { throw new Error("model down"); }, extra: { onTurnDone } });
+    await failing.send(dm("1", OWNER, "在吗"));
+    expect(done[0]).toMatchObject({ messageId: "1", ok: false, guardFired: false, error: new Error("model down") });
+    expect(done[0]!.turnId).toBeString();
+
+    const slow = harness({
+      reply: (_call, params) => new Promise((_resolve, reject) => params.abortSignal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true })),
+      extra: { onTurnDone, chatTurnTimeoutSec: () => 0.05 },
+    });
+    await slow.send(dm("2", OWNER, "慢慢想"));
+    expect(done[1]).toMatchObject({ messageId: "2", ok: false });
+    expect(done[1]!.error).toBeInstanceOf(TurnTimeoutError);
+
+    // A crash before the turn's own error handling still ends the turn, without a transcript id.
+    const broken = harness({ extra: { onTurnDone, runtimeSnapshot: () => { throw new Error("snapshot broke"); } } });
+    await broken.send(dm("3", OWNER, "在吗"));
+    expect(done[2]).toMatchObject({ messageId: "3", ok: false, guardFired: false, error: new Error("snapshot broke") });
+    expect(done[2]!.turnId).toBeUndefined();
+    expect(done).toHaveLength(3);
+  });
+
+  test("an observer that throws never reaches the pipeline", async () => {
+    let seen = 0;
+    const h = harness({
+      reply: () => ({ text: "还在" }),
+      extra: { onTurnDone: () => { seen++; throw new Error("observer broke"); } },
+    });
+    await h.send(dm("1", OWNER, "在吗"));
+    await h.send(dm("2", OWNER, "还在吗"));
+    expect(seen).toBe(2);
+    expect(h.fake.sent.map((m) => m.text)).toEqual(["还在", "还在"]);
   });
 });
 

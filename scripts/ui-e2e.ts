@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
-  CHANNEL_NAMES, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LONG_MODEL, MEMBER_ID, MEMORY_FACT, MODEL_IDS,
-  OWNER_NAMES, PASSWORD, SECRET_NAME, SKILL_NAME, TASK_SUMMARY, TASK_TITLE, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
+  CHANNEL_NAMES, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LONG_MODEL, MEMBER_ID, MEMORY_FACT, MODEL_IDS,
+  OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
+  TASK_SUMMARY, TASK_TITLE, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
 import { measureLayout } from "./ui-e2e-geometry";
@@ -154,7 +155,12 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   await heading(zh["dash.title"]).waitFor();
   await tableRows.getByText(LONG_MODEL, { exact: true }).waitFor();
-  await check("Dashboard", 1);
+  // Usage by purpose: known purposes are named, a plugin is labelled, an unknown purpose keeps its raw name.
+  const purposes = main.locator("table.purpose-table");
+  await purposes.getByText(zh["purpose.extract"], { exact: true }).waitFor();
+  await purposes.getByText(zh["purpose.plugin"].replace("{id}", "e2e-chan"), { exact: true }).waitFor();
+  await purposes.getByText(PURPOSES[PURPOSES.length - 1]!, { exact: true }).waitFor();
+  await check("Dashboard", 2);
 
   if (narrow) {
     const bar = page.locator("header.mobile-bar");
@@ -191,8 +197,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const [slots, usage, ...catalogs] = await main.locator("table").all();
   assert.ok(slots && usage, "Models must show slot and usage tables");
   assert.equal(catalogs.length, 2, "Provider catalog count");
-  assert.equal(await slots.locator("tbody tr").count(), 8, "Assigned core and multimodal slot rows");
-  assert.equal(await slots.getByRole("button", { name: zh["slots.change"], exact: true }).count(), 8, "All slots have assignments");
+  assert.equal(await slots.locator("tbody tr").count(), 10, "Core, optional and multimodal slot rows");
+  assert.equal(await slots.getByRole("button", { name: zh["slots.change"], exact: true }).count(), 8, "Assigned slots can be changed");
+  // `fast` and `agent` are empty: each names the slot that answers for it now.
+  await slots.getByText(zh["slots.servedBy"].replace("{slot}", zh["slot.digest"]), { exact: true }).waitFor();
+  await slots.getByText(zh["slots.servedBy"].replace("{slot}", zh["slot.planner"]), { exact: true }).waitFor();
   await slots.getByText("日常对话与工具调用", { exact: true }).waitFor();
   await slots.getByText(MODEL_IDS[0], { exact: true }).waitFor();
   for (const [index, id] of MODEL_IDS.entries()) {
@@ -209,6 +218,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await slotDrawer.waitFor();
   await check("Slot drawer", 4);
   await slotDrawer.getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await slotDrawer.waitFor({ state: "detached" });
+  await slots.getByRole("row").filter({ hasText: zh["slot.fast.hint"] }).getByRole("button", { name: zh["slots.assign"], exact: true }).click();
+  const fastDrawer = page.getByRole("dialog", { name: zh["sdrawer.title"].replace("{slot}", zh["slot.fast"]), exact: true });
+  await fastDrawer.getByText(zh["sdrawer.optionalSub"], { exact: true }).waitFor();
+  await check("Optional slot drawer", 4);
+  await fastDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await fastDrawer.waitFor({ state: "detached" });
 
   // The fallback card lists the manual chain in order; the drawer reorders it.
   const chainIds = (scope: ReturnType<Page["locator"]>) => scope.locator("li .model-id").allTextContents();
@@ -232,6 +248,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Agent / Persona");
   await tab(zh["agent.tabs"], zh["agent.tab.skills"]);
   await visibleText(SKILL_NAME).waitFor();
+  // A retired official skill keeps working: a badge, the reason and a delete button, nothing disabled.
+  const retiredSkill = main.locator(".list-item").filter({ hasText: RETIRED_SKILL_NAME });
+  await retiredSkill.getByText(zh["retired.badge"], { exact: true }).waitFor();
+  await retiredSkill.getByText(zh["retired.discontinued"] + " " + zh["retired.keepsWorkingSkill"], { exact: true }).waitFor();
+  assert.equal(await retiredSkill.getByRole("switch").first().getAttribute("aria-checked"), "true", "A retired skill stays enabled");
   await check("Agent / Skills");
   await tab(zh["agent.tabs"], zh["agent.tab.memory"]);
   const group = main.locator(".rail-list").getByRole("button", { name: new RegExp(GROUP_TITLE) });
@@ -246,16 +267,89 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await checkSwitcher("Memory view switcher (en)", ".rail-switch .segmented");
   await check("Agent / Global memory (en)");
   await setLanguage("zh-CN");
+
+  // Retired memories: the toolbar button carries the count and opens the restore drawer.
+  const retiredButton = (n: number) => main.getByRole("button", { name: zh["ret.button"].replace("{n}", String(n)), exact: true });
+  const retiredDrawer = page.getByRole("dialog", { name: zh["ret.title"], exact: true });
+  async function openRetired(n: number, fact: string, label: string) {
+    await retiredButton(n).click();
+    await retiredDrawer.getByText(fact, { exact: true }).waitFor();
+    await check(label);
+    await retiredDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+    await retiredDrawer.waitFor({ state: "detached" });
+  }
+  await openRetired(1, "旧的全局规则", "Agent / Retired global rules");
+
+  // People: the list, one profile with both kinds of entries, and its retired entry.
+  await main.locator(".rail-group").getByRole("button", { name: new RegExp("^" + zh["mem.people"]) }).click();
+  const person = main.locator(".list-item").filter({ hasText: PERSON_NAME });
+  await person.waitFor();
+  await check("Agent / People");
+  await person.getByRole("button", { name: zh["ppl.openNamed"].replace("{name}", PERSON_NAME), exact: true }).click();
+  await visibleText(PROFILE_FACT).waitFor();
+  await visibleText(PRIVATE_FACT).waitFor();
+  await main.getByText(zh["ppl.vis.everywhere"], { exact: true }).waitFor();
+  await main.getByText(zh["ppl.vis.private"], { exact: true }).waitFor();
+  await check("Agent / Person profile");
+  await openRetired(1, "以前的称呼：老王", "Agent / Retired profile entries");
+  await main.getByRole("button", { name: zh["ppl.back"], exact: true }).click();
+  await person.waitFor();
+
+  // Knowledge: documents with their index state, the search test, sharing, then a conversation's answer mode.
   await main.getByRole("button", { name: zh["kb.markdown"], exact: true }).click();
   const files = main.locator(".kb-files");
   for (const path of KB_PATHS) await files.getByText(path, { exact: true }).waitFor();
+  await main.locator(".kb-overview").getByText(zh["kbo.passages"], { exact: true }).waitFor();
   await files.getByText(KB_PATHS[0]!, { exact: true }).click();
   await main.getByLabel(zh["kb.content"], { exact: true }).waitFor();
   await check("Agent / Knowledge base");
+  await main.getByRole("button", { name: zh["kbi.open"], exact: true }).click();
+  const importDrawer = page.getByRole("dialog", { name: zh["kbi.title"], exact: true });
+  await importDrawer.getByRole("button", { name: zh["kbi.url"], exact: true }).click();
+  await importDrawer.getByLabel(zh["kbi.urlLabel"], { exact: true }).fill("ftp://example.invalid/guide");
+  await importDrawer.getByText(zh["kbi.urlInvalid"], { exact: true }).waitFor();
+  await check("Knowledge import drawer");
+  await importDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: zh["common.discard"], exact: true }).click();
+  await importDrawer.waitFor({ state: "detached" });
+  await tab(zh["kb.tabs"], zh["kb.tab.search"]);
+  await main.getByRole("searchbox", { name: zh["kbs.query"], exact: true }).fill("后台任务 fixture");
+  const [searchResponse] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/kb/search", { timeout: 30_000 }),
+    main.getByRole("button", { name: zh["kbs.run"], exact: true }).click(),
+  ]);
+  assert.equal(searchResponse.status(), 200, "Knowledge search test failed: " + await searchResponse.text());
+  await main.locator(".kbs-result").waitFor();
+  await check("Agent / Knowledge search test");
+  await tab(zh["kb.tabs"], zh["kb.tab.sharing"]);
+  await main.locator(".kbsh .list-item").filter({ hasText: "guides/automation/" }).waitFor();
+  await check("Agent / Knowledge sharing");
+  await group.click();
+  await tab(zh["kb.tabs"], zh["kb.tab.answer"]);
+  await main.getByText(zh["kba.strictHint"], { exact: true }).waitFor();
+  await main.locator(".kba-paths").getByText("guides/automation/", { exact: true }).waitFor();
+  await check("Agent / Knowledge answer mode");
+  await tab(zh["kb.tabs"], zh["kb.tab.docs"]);
+  await files.getByText("faq/常见问题.md", { exact: true }).waitFor();
+  await check("Agent / Group knowledge base");
+
+  // Sessions: transcripts and work records, with "Record now".
+  await main.getByRole("button", { name: zh["sess.mode"], exact: true }).click();
+  await tab(zh["sess.tabs"], zh["sess.tab.episodes"]);
+  await visibleText(EPISODE_TITLE).waitFor();
+  await check("Agent / Work records");
+  // Only on the last screen: new records of other conversations would come first in the picker afterwards.
+  if (width < 500) {
+    await main.getByRole("button", { name: zh["ep.record"], exact: true }).click();
+    await main.locator(".eps-recorded").waitFor({ timeout: 60_000 });
+    await check("Agent / Work records after recording");
+  }
+
   await main.getByRole("button", { name: zh["kb.structured"], exact: true }).click();
   await group.click();
   await visibleText(MEMORY_FACT).waitFor();
   await check("Agent / Group memory");
+  await openRetired(5, RETIRED_FACT, "Agent / Retired group memories");
   await tab(zh["mem.tabs"], zh["mem.tab.summary"]);
   await visibleText("浏览器验证摘要").waitFor();
   await check("Agent / Group summary");
@@ -266,9 +360,18 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   await visit(zh["nav.extensions"]);
   await visibleText(zh["market.allOff"]).waitFor();
+  // One retired skill and one retired plugin are installed.
+  await main.locator(".retired-banner").getByText(zh["retired.banner"].replace("{n}", "2"), { exact: true }).waitFor();
   await check("Extensions / Marketplace");
   await tab(zh["ext.tabs"], zh["ext.tab.installed"]);
   await visibleText("Plugin e2e-chan").waitFor();
+  // A retired official plugin: the badge, the reason with the advice, and an uninstall button on the card. An uploaded plugin has none.
+  const retiredPlugin = main.locator(".setting").filter({ hasText: "Plugin " + RETIRED_PLUGIN_ID });
+  await retiredPlugin.getByText(zh["retired.badge"], { exact: true }).waitFor();
+  const retiredNote = retiredPlugin.locator(".retired-note");
+  await retiredNote.getByText(zh["retired.discontinued"] + " " + zh["retired.keepsWorking"], { exact: true }).waitFor();
+  await retiredNote.getByRole("button", { name: zh["inst.uninstall"], exact: true }).waitFor();
+  assert.equal(await main.locator(".setting").filter({ hasText: "Plugin e2e-chan" }).getByText(zh["retired.badge"], { exact: true }).count(), 0, "An uploaded plugin is never marked");
   await check("Extensions / Installed");
   await tab(zh["ext.tabs"], zh["ext.tab.mcp"]);
   await visibleText(zh["mcp.empty"]).waitFor();
@@ -326,6 +429,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   await visit(zh["nav.system"]);
   await visibleText(zh["gen.limits"]).waitFor();
+  await visibleText(zh["learn.memoryTitle"]).waitFor();
+  await main.getByRole("switch", { name: zh["learn.kbAuto"], exact: true }).waitFor();
   await check("System / General");
   await tab(zh["sys.tabs"], zh["sys.tab.account"]);
   await heading(zh["acct.title"]).waitFor();

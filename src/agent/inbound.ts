@@ -441,6 +441,28 @@ export interface InboundDeps {
   reflection?: Pick<ReflectionService, "recordWorkflow"> | null;
   /** Event triggers of persistent goals (keywords, member joins); evaluated off the turn path. */
   goals?: Pick<GoalEngine, "onInboundMessage" | "onMemberJoin"> | null;
+  /** The pipeline's clock: wake decisions, the time the prompt states, the turn's time limit. Defaults to `Date.now`. */
+  now?: () => number;
+  /** Called once when a conversation turn ends (answered, failed or timed out). Errors it throws are logged and dropped. */
+  onTurnDone?: (info: TurnDoneInfo) => void;
+}
+
+/** How a conversation turn ended (`InboundDeps.onTurnDone`). */
+export interface TurnDoneInfo {
+  scopeKey: string;
+  /** The turn's lane (`turnQueueKey`). */
+  laneKey: string;
+  /** The turn's id in the session transcript; absent when it crashed before the transcript existed. */
+  turnId?: string;
+  /** The message that started the turn. */
+  messageId: string;
+  callerId: string | null;
+  /** The turn ran to its end; false when it failed or ran out of time. */
+  ok: boolean;
+  /** The claimed-action guard sent the model back in this turn (false when the turn failed). */
+  guardFired: boolean;
+  /** Why the turn failed (`TurnTimeoutError` when it ran out of time). */
+  error?: unknown;
 }
 
 /** A lane's replayable transcript: its turns (oldest first) and the note of tool work older than them. */
@@ -487,10 +509,12 @@ export class InboundPipeline {
   private readonly rateNoticeUntil = new Map<string, number>();
   private readonly typing: TypingKeeper;
   private readonly compactor: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
+  private readonly now: () => number;
   readonly scheduler: TurnScheduler;
 
   constructor(private readonly deps: InboundDeps) {
     const { port, repos, log } = deps;
+    this.now = deps.now ?? Date.now;
     this.typing = new TypingKeeper((scopeKey, threadId) => port.sendTyping(scopeKey, threadId), TYPING_INTERVAL_MS, deps.shutdown);
     this.compactor =
       deps.compactor === undefined
@@ -583,7 +607,7 @@ export class InboundPipeline {
     const me = port.identity(msg.instanceId);
     if (!me) return;
 
-    const now = Date.now();
+    const now = this.now();
     const cfg = repos.settings.getChat(scope.key);
     const wake = decideWake(
       { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text },
@@ -633,10 +657,16 @@ export class InboundPipeline {
     // Typing starts only once the turn holds a global slot, so queued turns never show it early.
     const turn = async () => {
       const release = this.typing.acquire(scope.key, msg.threadId);
+      let done: TurnDoneInfo | null = null;
       try {
-        await this.respond(input);
+        done = await this.respond(input);
+      } catch (err) {
+        // A crash outside the turn's own error handling still ends the turn.
+        done = { scopeKey: scope.key, laneKey: lane, messageId: msg.messageId, callerId: uid, ok: false, guardFired: false, error: err };
+        throw err;
       } finally {
         release();
+        if (done) this.turnDone(done);
       }
     };
     const submitted = this.scheduler.submit(lane, turn, {
@@ -659,13 +689,14 @@ export class InboundPipeline {
     );
   }
 
-  private async respond(t: TurnInput): Promise<void> {
+  /** Runs one conversation turn; null when it did not start (shutdown). */
+  private async respond(t: TurnInput): Promise<TurnDoneInfo | null> {
     const { deps } = this;
     const { repos, port, log } = deps;
     // Work that waited for a slot across a shutdown must not send a placeholder it can never finish.
-    if (deps.shutdown.aborted) return;
+    if (deps.shutdown.aborted) return null;
     const { msg, scope } = t;
-    const now = Date.now();
+    const now = this.now();
     const cfg =
       repos.settings.getChat(scope.key) ??
       repos.settings.ensureChat({
@@ -854,7 +885,8 @@ export class InboundPipeline {
     const toolNotes: string[] = [];
     const timeoutSec = deps.chatTurnTimeoutSec?.();
     const turnTimeoutMs = timeoutSec ? timeoutSec * 1_000 : TURN_TIMEOUT_MS;
-    const turnStartedAt = Date.now();
+    const turnStartedAt = this.now();
+    const ended = { scopeKey: scope.key, laneKey: lane, turnId: transcript.turnId, messageId: msg.messageId, callerId: t.caller.id };
     const runTurn = (c: TurnContext, timeoutMs = turnTimeoutMs) =>
       runConversationTurn(
         { llm: deps.llm, log: turnLog },
@@ -888,7 +920,7 @@ export class InboundPipeline {
           scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
         });
         // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
-        outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (Date.now() - turnStartedAt)));
+        outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (this.now() - turnStartedAt)));
       }
       const { result } = outcome;
       // The source list names the documents behind the [K1] marks the reply uses.
@@ -921,6 +953,7 @@ export class InboundPipeline {
         usage: result.usage,
         hitLimit: result.hitIterationLimit,
       });
+      return { ...ended, ok: true, guardFired: result.guardFired };
     } catch (err) {
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = draft?.signal.aborted ?? false;
@@ -942,6 +975,16 @@ export class InboundPipeline {
       } else if (placeholderId !== undefined) {
         void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
+      return { ...ended, ok: false, guardFired: false, error: err };
+    }
+  }
+
+  /** Tells the observer a turn ended; an observer that throws never reaches the pipeline. */
+  private turnDone(info: TurnDoneInfo): void {
+    try {
+      this.deps.onTurnDone?.(info);
+    } catch (err) {
+      this.deps.log.debug("turn-done observer failed", { scopeKey: info.scopeKey, err });
     }
   }
 
@@ -973,7 +1016,8 @@ export class InboundPipeline {
       if (tokens + chunk.tokensEst > KB_AUTO_TOKENS && passages.length > 0) break;
       tokens += chunk.tokensEst;
       const text = this.deps.services.privacy.forModel(redact(chunk.text.trim()), isOwnerDm);
-      passages.push(`[${citations.mark(chunk)}] ${chunkLabel(chunk)}\n${indentBody(text)}`);
+      // Every line of the passage is indented, the first one too: a heading inside a document must not read as a section of the prompt.
+      passages.push(`[${citations.mark(chunk)}] ${chunkLabel(chunk)}\n    ${indentBody(text)}`);
     }
     return { passages, strict };
   }

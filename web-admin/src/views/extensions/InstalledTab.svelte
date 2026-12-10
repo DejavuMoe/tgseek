@@ -13,11 +13,13 @@
   import type { Job, MarketplaceItem, MarketplaceResponse, PluginState, PluginView } from "../../lib/types";
   import { confirmAction, navigate, toast } from "../../lib/ui.svelte";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
+  import { retirementText } from "../labels";
   import { isPluginState, PERMISSION_DOMAINS, permissionMeta, riskMeta, sourceMeta, stateMeta } from "./meta";
   import PluginConfigDrawer from "./PluginConfigDrawer.svelte";
   import UninstallModal from "./UninstallModal.svelte";
 
-  let { refreshKey = 0 }: { refreshKey?: number } = $props();
+  /** `onchanged`: the list was reloaded (the page header counts the retired items). */
+  let { refreshKey = 0, onchanged }: { refreshKey?: number; onchanged?: () => void } = $props();
 
   let plugins = $state<PluginView[] | null>(null);
   /** The service has no plugin engine in this mode (the route is missing or not enabled). */
@@ -200,11 +202,23 @@
       {#if p.version}<Badge mono outline>v{p.version}</Badge>{/if}
       {#if src}<Badge tone={src.tone} title={src.title}>{src.label}</Badge>{/if}
       {#if risk}<Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>{/if}
+      {#if p.retired}<Badge tone="warn" title={retirementText(p.retired)}>{t("retired.badge")}</Badge>{/if}
       <Badge tone={st.tone} title={st.title + (p.stateSince ? t("inst.stateSince", { when: datetime(p.stateSince) }) : "") + (p.generation ? " · " + t("inst.mountGen", { n: p.generation }) : "")}>
         {#if st.busy}<span class="spin"><Icon name="loader" size={12} /></span>{/if}{st.label}
       </Badge>
     {/snippet}
     {#snippet extra()}
+      {#if p.retired}
+        <span class="plugin-note warn retired-note">
+          <Icon name="info" size={14} />
+          <span class="grow">{retirementText(p.retired)} {t("retired.keepsWorking")}</span>
+          {#if p.removable}
+            <button class="btn sm danger-fg" type="button" disabled={pending[p.id]} onclick={() => (removing = { id: p.id, name: p.name, jobs: jobsUsing(templatesOf(p)).length })}>
+              <Icon name="trash" size={14} />{t("inst.uninstall")}
+            </button>
+          {/if}
+        </span>
+      {/if}
       {#if p.lastError}
         <span class="plugin-note {state === 'error' ? 'danger' : 'warn'}">
           <Icon name="alert" size={14} />
@@ -269,5 +283,11 @@
 {/snippet}
 
 {#if configuring}<PluginConfigDrawer plugin={configuring} onclose={() => (configuring = null)} onsaved={(next) => { configuring = null; replacePlugin(next); void load(); }} />{/if}
-{#if removing}<UninstallModal id={removing.id} name={removing.name} jobsUsing={removing.jobs} onclose={() => (removing = null)} ondone={() => { removing = null; void load(); void loadUpgrades(); }} />{/if}
+{#if removing}<UninstallModal id={removing.id} name={removing.name} jobsUsing={removing.jobs} onclose={() => (removing = null)} ondone={() => { removing = null; void load(); void loadUpgrades(); onchanged?.(); }} />{/if}
+
+<style>
+  .retired-note { align-items: center; flex-wrap: wrap; }
+  .retired-note > span { flex: 1 1 220px; }
+  .retired-note > .btn { flex-shrink: 0; }
+</style>
 {#if upgrading}<InstallConfirmDrawer item={upgrading.item} sourceName={upgrading.sourceName} onclose={() => (upgrading = null)} oninstalled={upgraded} />{/if}

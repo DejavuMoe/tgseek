@@ -130,13 +130,13 @@ describe("RetirementRegistry", () => {
     expect(new RetirementRegistry([]).isRetired("plugin", "chat-notes")).toBe(false);
   });
 
-  test("forPlugin flags official and uploaded copies, never one from an operator-added source or one that is not installed", () => {
+  test("forPlugin flags copies from the official marketplace only, never an upload, another source's plugin or one that is not installed", () => {
     const registry = new RetirementRegistry();
     for (const id of RETIRED_PLUGINS) {
       // Installed from the official marketplace before it was retired.
       expect(registry.forPlugin({ id, installed: { sourceId: "official" } })).toStrictEqual(DISCONTINUED);
-      // Uploaded by hand or installed from two URLs: most likely a copy of the official plugin.
-      expect(registry.forPlugin({ id, installed: { sourceId: null } })).toStrictEqual(DISCONTINUED);
+      // Uploaded by hand or installed from two URLs: the operator's own build (the SDK guide's example is called `chat-notes`).
+      expect(registry.forPlugin({ id, installed: { sourceId: null } })).toBeNull();
       // Someone else's plugin under the same id.
       expect(registry.forPlugin({ id, installed: { sourceId: "source-0123456789ab" } })).toBeNull();
       // Not installed (a compiled-in plugin or a catalog entry).

@@ -212,10 +212,15 @@ export interface EpisodeWriterDeps {
   mode: () => EpisodeMode;
   /** Redaction applied to model-written text before it is stored. */
   scrub: (text: string) => string;
+  /** Whether a turn is running or waiting on this lane right now (the turn scheduler knows). */
+  busy?: (laneKey: string) => boolean;
   signal?: AbortSignal;
   log?: Pick<Logger, "debug" | "warn">;
   now?: () => number;
 }
+
+/** Without the scheduler's word, a lane counts as at rest this long after its last event (a forced pass only). */
+const FORCED_REST_MS = 60_000;
 
 export interface EpisodeSweepReport {
   lanes: number;
@@ -228,14 +233,29 @@ export class EpisodeWriter {
 
   constructor(private readonly deps: EpisodeWriterDeps) {}
 
-  /** One pass over the lanes with uncovered turns; a second call while one runs gets the same result. */
-  sweep(): Promise<EpisodeSweepReport> {
-    return (this.running ??= this.run().finally(() => {
-      this.running = null;
-    }));
+  /**
+   * One pass over the lanes with uncovered turns; a second call while one runs
+   * gets the same result. `force` (the console's "record now") does not wait for
+   * the half hour of quiet: every lane that is at rest is written, after any
+   * pass already under way.
+   */
+  sweep(opts: { force?: boolean } = {}): Promise<EpisodeSweepReport> {
+    if (!opts.force) {
+      return (this.running ??= this.run(false).finally(() => {
+        this.running = null;
+      }));
+    }
+    const forced: Promise<EpisodeSweepReport> = (this.running ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => this.run(true))
+      .finally(() => {
+        if (this.running === forced) this.running = null;
+      });
+    this.running = forced;
+    return forced;
   }
 
-  private async run(): Promise<EpisodeSweepReport> {
+  private async run(force: boolean): Promise<EpisodeSweepReport> {
     const report: EpisodeSweepReport = { lanes: 0, written: 0, summarized: 0 };
     const mode = this.deps.mode();
     if (mode === "off") return report;
@@ -243,7 +263,8 @@ export class EpisodeWriter {
     const now = (this.deps.now ?? Date.now)();
     const lanes = episodes.openLanes({
       since: now - EPISODE_LOOKBACK_MS,
-      idleBefore: now - EPISODE_IDLE_MS,
+      // `<` in the query: one past now takes every lane.
+      idleBefore: force ? now + 1 : now - EPISODE_IDLE_MS,
       maxTurns: EPISODE_MAX_TURNS,
       limit: EPISODE_SWEEP_LANES,
     });
@@ -254,7 +275,11 @@ export class EpisodeWriter {
     for (const lane of lanes) {
       if (this.deps.signal?.aborted) break;
       report.lanes++;
-      const quiet = now - lane.lastEventAt >= EPISODE_IDLE_MS;
+      const busy = this.deps.busy?.(lane.laneKey) ?? false;
+      const rested = force
+        ? this.deps.busy !== undefined || now - lane.lastEventAt >= FORCED_REST_MS
+        : now - lane.lastEventAt >= EPISODE_IDLE_MS;
+      const quiet = rested && !busy;
       // Turns from before the lookback are left alone, like the lanes that ended before it.
       const turns = sessionEvents
         .laneRange(lane.laneKey, lane.coveredId)

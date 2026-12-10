@@ -18,10 +18,15 @@
 - [微信（ClawBot）](channels/weixin.md)：扫码绑定，只有私聊。
 - [OneBot v11（QQ）](channels/onebot.md)：对接 NapCat、Lagrange.OneBot、LLOneBot 或 go-cqhttp。
 
+## 记忆与知识
+
+- [记忆](memory.md)：机器人记得一个会话和每个人的什么、谁能看到、过往工作记录，以及它的成本。
+- [知识库](knowledge-base.md)：导入文档、带引用的回答、FAQ 群的严格模式、共享全局文档。
+
 ## 扩展机器人
 
 - [通过 MCP 接入浏览器](browser-through-mcp.md)：把浏览器作为 MCP 服务接入，以及加固后的容器允许什么。
 
 ## 出了问题怎么办
 
-- [问题排查](troubleshooting.md)：机器人不出声、模型报错、打不开后台、忘记密码、密钥文件、代理、MCP、沙盒和日志。
+- [问题排查](troubleshooting.md)：机器人不出声、模型报错、打不开后台、忘记密码、密钥文件、代理、记忆、知识库、MCP、沙盒和日志。

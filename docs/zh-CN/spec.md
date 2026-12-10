@@ -2,14 +2,14 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.2.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.3.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
 * **官方插件**：[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master` 分支，MIT），即 `plugins/` 子模块
 * **许可证**：Apache License 2.0
 
-本文是 tgseek `v0.5.x` 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)。
+本文是 tgseek `v0.6.x` 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)。
 
 ---
 
@@ -17,7 +17,7 @@
 
 ### 1.1 定位
 
-tgseek 是安全优先的多通道 AI 助理与社区平台：一个自托管核心服务任意数量聊天平台上的群组、频道和私聊，平台以通道插件的形式在运行时接入。它提供 AI 入群验证、自然语言群管理、分域 RBAC、分层记忆、摘要与定时任务、技能、MCP 工具和确定性的只读 Playbook，全部在始终开启的内嵌 Web 管理后台中配置。
+tgseek 是安全优先的多通道 AI 助理与社区平台：一个自托管核心服务任意数量聊天平台上的群组、频道和私聊，平台以通道插件的形式在运行时接入。它提供 AI 入群验证、自然语言群管理、分域 RBAC、分层记忆（所有者规则、每个人的个人资料、每个会话的记忆、过往工作记录）、带来源回答的知识库、摘要与定时任务、技能、MCP 工具和确定性的只读 Playbook，全部在始终开启的内嵌 Web 管理后台中配置。
 
 tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 Shell 命令，从不读写数据目录以外的主机文件，只通过插件引擎（§9）加载代码，也不提供不受控的写连接器。
 
@@ -59,7 +59,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ### 2.4 配置（`src/config.ts`、`src/settings.ts`）
 
 - 进程只读取 `TZ`（`Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）和 `DATA_DIR`（`/data`，由镜像设置）。`.env.example` 另含供 `compose.yaml` 使用的 `TGSEEK_VERSION`。任何环境变量都不得携带凭据。
-- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）和单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）。除公网 IP 探测在下次启动生效外，其余保存即生效。
+- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）、单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）、学习开关（`autoExtractEnabled`、`reflectionEnabled`、`learningMode`，以及 `episodeMode`：`summary`、`outline` 或 `off`，§10.4）和知识库设置（`kbAutoRetrieve`，默认开启；`kbMaxChunks`，1 000–500 000，默认 50 000，§10.4）。除公网 IP 探测在下次启动生效外，其余保存即生效。
 
 ---
 
@@ -79,8 +79,9 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
 | `src/skills/` | `SKILL.md` 管理、提示词目录、`skill_read`、版本历史、草稿与 `proposeOrApply`（智能体和复盘产生的改动）。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
-| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v6`）、类型化仓库。 |
-| `src/memory/` | 上下文压缩（`compaction.ts`：较早对话的压缩摘要）、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`）、对话后自动提取（`auto-extract.ts`）和每日复盘引擎（`reflection.ts`）。 |
+| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v7`）、类型化仓库。 |
+| `src/memory/` | 上下文压缩（`compaction.ts`：较早对话的压缩摘要）、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`）、对话后自动提取（`auto-extract.ts`）和每日复盘引擎（`reflection.ts`）。自 `v0.6.1` 起还有自述的个人资料（`profile.ts`）、精选笔记（`notes.ts`）、所有者的规则提议（`proposals.ts`）和工作记录写入器（`episodes.ts`）。 |
+| `src/kb/` | 基于 Markdown 文件的知识库索引：分块（`chunk.ts`）、`KbIndex`（`index.ts`：按内容哈希建索引、向量、混合搜索、读取规则）、导入与转换（`import.ts`、`convert.ts`、`pdf.ts`）和每轮对话的引用（`citations.ts`）。 |
 | `src/secrets/` | 主密钥文件与 HKDF 子密钥；`SecretsVault`。 |
 | `src/connectors/` | 只读 HTTP / GraphQL 客户端、GitHub 只读客户端、漏洞公告查询。 |
 | `src/playbooks/` | `PlaybookRegistry`、`PlaybookRunner`、任务模板（Playbook 本身来自插件）。 |
@@ -102,10 +103,11 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ## 4. 数据模型（`src/db/`）
 
 - 唯一数据库 `<DATA_DIR>/tgseek.sqlite`：`journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。
-- **结构 `v6`**（`LATEST_SCHEMA_VERSION = 6`）由六个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）、`v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）、`v5` 长期目标（`goals`，按状态和 `next_wake_at` 建索引；`goal_runs`，每个目标的进展日志，每个目标保留 200 条；目标及其运行记录随会话一起删除）和 `v6` 会话记录与模型限额（`session_events`：一轮中的每个事件一行，按作用域、队列和轮次编号，随会话一起删除；`provider_models` 新增 `context_window`、`max_output_tokens` 和 `token_ratio`；`chat_configs` 新增 `agent_config_json`，保存该会话的 `contextBudget`）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
+- **结构 `v7`**（`LATEST_SCHEMA_VERSION = 7`）由七个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）、`v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）、`v5` 长期目标（`goals`，按状态和 `next_wake_at` 建索引；`goal_runs`，每个目标的进展日志，每个目标保留 200 条；目标及其运行记录随会话一起删除）和 `v6` 会话记录与模型限额（`session_events`：一轮中的每个事件一行，按作用域、队列和轮次编号，随会话一起删除；`provider_models` 新增 `context_window`、`max_output_tokens` 和 `token_ratio`；`chat_configs` 新增 `agent_config_json`，保存该会话的 `contextBudget` 和 `kbAnswerMode`）和 `v7` 分层记忆与知识库（见下）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
+- **`v7`** 新增：`usage_events.purpose` 和 `scope_key`（一次模型调用的用途和发生的位置）；`memories` 上的来源与生命周期列 `source`、`confidence`、`use_count`、`last_used_at`、`superseded_at`、`superseded_by`、`superseded_reason` 和 `visibility`；`messages_fts`（已存消息的三元组索引，由触发器保持最新）；`episodes` 及 `episodes_fts` 和 `episode_cursors`（每个队列已读到哪里）；`kb_documents`、`kb_chunks` 及 `kb_chunks_fts`、`kb_embeddings`（`int8` 向量）和 `kb_bindings`。已退役的记忆保留其行，并设置 `superseded_at`。个人资料保存在 `memories` 中，使用只用于记忆的作用域 `<instanceId>:user:<userId>`。
 - **所有 ID 都是 TEXT。** 会话以作用域键 `<instanceId>:<chat|channel|dm>:<chatId>` 标识；所有者全局记忆使用 `global`。用户按通道实例记录（`known_users`），所有者与 ACL 规则都绑定到实例。
 - **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝（v0.4 之前的数据库不兼容且不做迁移）。
-- **保留期**：消息和会话事件 30 天，用量事件 30 天，`agent_traces` 30 天，任务运行记录 90 天（每天 04:00 后清理，随后执行被动 WAL 检查点并启动每日复盘）。
+- **保留期**：消息和会话事件 30 天，用量事件 30 天，`agent_traces` 30 天，已退役的记忆在退役后 30 天，任务运行记录 90 天；工作记录没有时间限制，每个会话最多 2 000 条（每天 04:00 后清理，随后执行被动 WAL 检查点并启动每日复盘）。
 
 ---
 
@@ -197,7 +199,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **模型限额。** `provider_models` 保存 `context_window` 和 `max_output_tokens`。后台会在服务商的模型列表带有这些字段时自动填入（`context_length`、`context_window`、`max_input_tokens`、`inputTokenLimit`、`limit.context`、`top_provider.context_length` 及对应的输出字段），运维人员也可以修改。没有保存窗口值时使用模型系列对照表；未知模型按 32 000 token 计。
 - **Token 估算。** 没有分词器：每个中日韩字符算一个 token，其他字符每四个算一个，再乘以按模型的比例（`token_ratio`，0.5–2.5）修正；该比例用服务商在每轮第一次调用中报告的输入 token 数，以滑动平均方式学习。带图片的轮次不参与校准。
 - **历史。** 摘要水位线之后的消息，在摘要、队列备注和队列摘要用剩的预算内从新到旧装入。最新的四条可以超出预算保留，但历史总量不超过预算的两倍；最新的一条始终保留。模型记录声明的窗口至少为 1 000 token，因此最小预算是 500。单条消息超过 4 000 字符会被截断，并写明附件（`[image]`、`[document: name]`）。
-- **压缩。** `ContextCompactor` 取代了原来每 40 条消息重写一次的滚动摘要。一轮开始前，超过历史预算的积压会并入摘要（`overflow`，时限 20 秒：超时则这一轮照常进行，提示词里写明 `[N earlier messages are not shown]`）；一轮结束后，积压超过预算 80% 时在后台并入（`soft`）；每日例行维护之后，刷新过去 24 小时内活跃的会话。一次压缩最多读取 12 000 token 或 300 条消息，并且不超过预算扣掉上一版摘要后剩下的量，因此不会交给小模型读不完的内容；摘要模型仍然拒绝过大的输入时，这一次会用一半的记录重试（最少 500 token）。连续最多四次，并把历史预算的一半留作原文消息。空消息和机器人自己的状态提示不进入输入；成员的消息绝不会被丢掉。摘要用 `digest` 槽位（没有设置时用 `chat` 槽位）整体重写：不超过 2 000 字符的纯文本，使用 `Topics`、`Decisions`、`Open`、`People` 四个标题，语言与会话一致，水位线保存在 `chat_summaries.last_msg_id`。它在存储前会先脱敏，从不记录助理能做什么、它的设置或它的任务。如果结果返回时摘要已被编辑或清除，或者该会话的历史已被清退，这个结果会被丢弃而不是写入。
+- **压缩。** `ContextCompactor` 取代了原来每 40 条消息重写一次的滚动摘要。一轮开始前，超过历史预算的积压会并入摘要（`overflow`，时限 20 秒：超时则这一轮照常进行，提示词里写明 `[N earlier messages are not shown]`）；一轮结束后，积压超过预算 80% 时在后台并入（`soft`）；每日例行维护之后，刷新过去 24 小时内活跃的会话。一次压缩最多读取 12 000 token 或 300 条消息，并且不超过预算扣掉上一版摘要后剩下的量，因此不会交给小模型读不完的内容；摘要模型仍然拒绝过大的输入时，这一次会用一半的记录重试（最少 500 token）。连续最多四次，并把历史预算的一半留作原文消息。空消息和机器人自己的状态提示不进入输入；成员的消息绝不会被丢掉。摘要用 `digest` 槽位（没有设置时用 `chat` 槽位）整体重写：不超过 2 000 字符的纯文本，使用 `Topics`、`Decisions`、`Open`、`People` 四个标题，语言与会话一致，水位线保存在 `chat_summaries.last_msg_id`。它在存储前会先脱敏，从不记录助理能做什么、它的设置或它的任务。如果结果返回时摘要已被编辑或清除，或者该会话的历史已被清退，这个结果会被丢弃而不是写入。迟到的消息如果平台时间戳不晚于水位线（例如重试投递），存入时会紧跟在水位线之后（`MessagesRepo.upsert`）；在摘要生成期间存入的这类消息，会在保存摘要之前移到新水位线之后。这样的消息会被显示，并进入下一次摘要，不会落在摘要和历史之间。它在历史中的位置随之变为到达的时刻，而不是平台的时间。
 - **记忆转存。** 消息被并入摘要之前，若自动提取已开启，`AutoExtractService.extractSegment` 会把其中的长期事实存入该会话自己的记忆（绝不存入 `global`，也不存规则）。
 - **服务商拒绝过大的请求。** 尚未调用过工具的一轮，会以一半预算、强制压缩和单行摘要重建一次，并且只无条件保留触发消息；重试使用单次回复时限剩下的时间。在工具循环内，已收集的工具结果会被截成每条 2 000 字符（保留头尾）后重试一次。已经运行过工具的一轮绝不会重新开始。
 
@@ -205,7 +207,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - **时限。** 一次回复最多用 `chatTurnTimeoutSec`（默认 180 秒）。到 80% 时不再开始新的工具轮：调用者可以启动后台任务时（所有者、`task` 或 `code`），其余工作以后台任务继续（§10.8），以原请求和已完成工作的摘要作为指令，模型会告诉用户；否则请模型用已有结果收尾。同一条模型响应里的工具调用分批运行：软时限过后，尚未开始的调用会被答复为“未运行”；这一轮结束后（超时、服务停止、预览被取消）不会再开始任何调用，因此写操作不会在所属的一轮结束之后执行。仍然超时的一轮会回复超时提示，而不是服务商故障时的“模型不可用”提示。
 - **只读工具并行运行。** 标记为 `readOnly` 的工具不改变任何东西；同一条模型响应里相邻的只读调用最多四个同时运行，结果保持调用的顺序。其余工具单独按顺序运行。
-- **声称已执行。** 回复说某个操作已完成、而这一轮并没有运行过工具时，会退回给模型一次（`src/llm/guards.ts`：中文、英文和日文的匹配表）。
+- **声称已执行。** 回复说某个操作已完成、而这一轮并没有运行过工具时，会退回给模型一次（`src/llm/guards.ts`：中文、英文和日文的匹配表）。如果这一轮只运行过只读工具，回复声称是机器人自己做了某事（“我已经把他封禁了”）时同样退回一次；只是转述读到的状态（“这个问题已关闭”）则放行。一旦运行过可能改动数据的工具，就以回复为准。
 - **提示。** 被限流的调用者每个窗口只被告知一次（平台支持时用表情回应，否则发一句短文本）；队列已满时用表情回应，而不是悄悄丢掉消息。
 
 ### 6.10 提示词层（`src/llm/prompts.ts`、`src/agent/conversation.ts`）
@@ -213,10 +215,10 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 核心写入聊天提示词的所有内容都是英文，并告诉模型用用户最新一条消息的语言回复，除非人设另有规定。各层的顺序保证服务商的前缀缓存持续命中：
 
 1. **稳定层**——人设（§10.2）、输出格式、安全边界、基本规则（回复语言、有据可依、没有工具调用就不声称已执行）。对一个会话的所有调用者都相同。
-2. **半稳定层**——环境（这一轮在哪里运行、机器人的身份、版本和模型、调用者、调用者能做什么，以及由此得出的工具指引）、技能目录、所有者的全局规则。
-3. **易变层**——实时运行快照、压缩摘要、该会话的记忆。
+2. **半稳定层**——环境（这一轮在哪里运行、机器人的身份、版本和模型、调用者、调用者能做什么，以及由此得出的工具指引）、技能目录、所有者的全局规则、所有者的笔记（`USER.md`，只在所有者自己的对话轮次中）、`LESSONS.md` 的末尾、该会话的笔记（`MEMORY.md`）和调用者的个人资料（§10.4）。
+3. **易变层**——实时运行快照、压缩摘要、为这条消息召回的记忆，以及来自知识库的参考段落（会话使用严格模式时附带严格回答规则）。
 
-历史消息紧随其后；当前时间、唤醒原因和回复标记收在最后一条用户消息里。工具描述和工具结果同样是英文。核心发到聊天里的提示，以及摘要、定时任务、目标、验证和记忆维护的提示词，仍然是中文，将随 `v0.6.1`–`v0.6.5` 迁移（路线图 PR-2、ME-9、MG-10）。
+历史消息紧随其后；当前时间、唤醒原因和回复标记收在最后一条用户消息里。工具描述和工具结果同样是英文。记忆提取与维护、工作记录、复盘和摘要的提示词自 `v0.6.1` 起是英文，输出使用聊天的语言。核心发到聊天里的提示，以及定时任务、目标和验证的提示词，仍然是中文，将随 `v0.6.2`–`v0.6.5` 迁移（路线图 PR-2、MG-10）。
 
 ---
 
@@ -229,7 +231,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **主体**：某实例上的用户、角色 `chat_admin`（平台报告的该会话管理员）或 `everyone`。
 - **`system`** 只属于所有者，永远不能通过 `acl_rules` 授予。
 - **三道关口**：入站关口 → 按调用者能力与作用域裁剪工具列表 → `ToolExecutor` 复核，注入可信的 `chat_id` / `scope_key` 并剥离模型给出的覆盖值。群管理工具拒绝处置所有者、机器人和会话管理员。
-- **记忆隔离**：非所有者的数据按作用域隔离；所有者全局记忆（`global`，最多 10 条置顶规则）只有所有者能写。
+- **记忆隔离**：非所有者的数据按作用域隔离；所有者全局记忆（`global`，最多 10 条置顶规则）只有所有者能写。个人资料（`<instanceId>:user:<userId>`）只保存这个人说过的关于自己的内容：标为 `everywhere` 的条目（怎么称呼、怎么回答他）会跟着他进入同一通道实例的群，`private` 条目只在他自己的私聊里使用，其他任何人的对话轮次都不会收到这两类。工作记录只由写下它的那个队列的调用者读取，只在它所属的会话里，并且只在调用者仍具有当时工作所用的权限时。知识库读取覆盖该会话自己的文档，加上所有者绑定到它的 `global` 路径。
 
 ### 7.2 隐私防护（`src/privacy.ts`、`src/web/ssrf.ts`）
 
@@ -289,6 +291,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - 来源是保存在 `kv_settings` 中的 HTTPS 索引地址（最多 20 个）。默认启用的官方来源是 `DejavuMoe/tgseek-plugins` `master` 分支上的 `marketplace.json`。索引（不超过 2 MiB、1 000 项，缓存 15 分钟）经只读客户端和 `webAndPlugins` 策略获取。
 - 第二代条目包含清单字段以及 `manifestUrl` + `sha256` 和 `bundleUrl` + `bundleSha256`；旧条目列为 `legacy`，不可安装。清单和包在审阅前、安装时各按索引校验一次。
+- **已退役条目**（`retired.ts`）。核心自带一份官方不再维护的条目清单，官方索引也可以用顶层的 `retired` 数组补充（`{ id, kind: "plugin" | "skill", reason: "discontinued" | "merged" | "builtin", replacedBy? }`，≤ 200 项）。已退役的条目不会列出，也不会作为升级提供，安装它会返回 `410 ITEM_RETIRED`。已安装的继续运行：`GET /api/plugins` 和 `GET /api/skills` 会用 `retired: { reason, replacedBy? }` 标记它，控制台建议卸载。只有来自官方来源的条目才会被标记（从 `official` 安装的插件；`sourceUrl` 为官方仓库 `skills/<id>/SKILL.md` 的技能），因此运维人员自己的同名条目（包括手动上传的构建）不受影响。
 - 也可以通过两个 HTTPS 地址安装（`POST /api/plugins/preview|install`），或手动上传（`POST /api/plugins/upload[?preview=1]`，multipart 字段 `manifest` + `bundle`，可选 `bundleSha256`、`approved`、`permissionsHash`）。
 - REST：`GET /api/plugins`、`GET|DELETE /api/plugins/:id`、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`；`GET /api/marketplace[?refresh=1]`、`POST /api/marketplace/sources`、`PATCH|DELETE /api/marketplace/sources/:id`、`POST /api/marketplace/preview|install`。错误格式为 `{ error, code }`，错误码稳定（`APPROVAL_REQUIRED`、`PERMISSIONS_CHANGED`、`BUNDLE_SHA256_MISMATCH`、`BUNDLE_FORBIDDEN_IMPORT`、`MANIFEST_MISMATCH`、`CORE_TOO_OLD`、`PLUGIN_START_FAILED`、`PLUGIN_HAS_CHANNELS` 等）。
 
@@ -298,12 +301,14 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 ### 10.1 模型网关（`src/llm/`）
 
-- **槽位**：`chat`（对话与工具）、`guard`（验证题目）、`digest`（摘要）、`planner`（结构化推理与 Playbook 研判），各自绑定服务商、模型、温度、最大 token 和超时，经两步探测（推理 + 工具调用）后切换。对未设置的 `digest` 或 `planner` 槽位的请求由 `chat` 槽位按其设置处理，因此摘要、整理、日报、目标、代理任务和 Playbook 研判只配置一个模型也能工作。
+- **槽位**：`chat`（对话与工具）、`guard`（验证题目）、`digest`（摘要）、`planner`（结构化推理与 Playbook 研判）、`fast`（低成本的后台工作：记忆提取与写入判断、工作记录摘要）和 `agent`（后台任务与目标），各自绑定服务商、模型、温度、最大 token 和超时，经两步探测（推理 + 工具调用）后切换。只有 `chat` 是必需的：对空槽位、或其服务商已关闭的槽位的请求，由第一个可用的替补按该槽位自己的设置处理（`SLOT_FALLBACKS`：`fast` → `digest` → `guard` → `chat`；`agent` → `planner` → `chat`；`digest` 和 `planner` → `chat`）。除 `chat` 外每个槽位都可以清除（`DELETE /api/llm/slots/<slot>`）；`GET /api/providers` 返回 `serving`，即每个文本槽位当前实际由哪个槽位应答。
+- **结构化输出**（`structured.ts`）：`generateStructured` 要求返回 JSON 对象，用 zod 校验；答案无法解析时，带着校验错误再请求一次。记忆提取、写入判断、整理、工作记录摘要和复盘都使用它。
 - **协议**：`openai`（Chat Completions，推理模型 token 预算）、`openai-responses`（推理回放、缓存 token）、`anthropic`（工具循环中保留 thinking 块）、`gemini`。**预设**：`opencode-go`、`openai`、`openai-responses`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`xai`、`groq`、`ollama`。`provider_models` 保存按模型的协议、地址和视觉能力覆盖、模型的上下文窗口和输出上限，以及学到的 token 比例（§6.8）。
 - **免费备用链**：启动时和每天扫描支持工具调用的免费模型，探测后保留最多三个备用；会用请求做训练的模型默认被排除，除非运维人员允许（`allowTraining`，默认关闭）；网络错误、超时和服务端错误会切换到备用并让主模型冷却。手动模式下，运维人员可以设定一条最多 5 个模型的有序链路（控制台，或 `sys_fallback_manage` 的 `models`）；链路里新加入的模型先经过探测，探测失败则已保存的链路不变，请求按顺序依次尝试。
 - **视觉**：聊天和网页图片（按魔数识别 JPEG、PNG、WebP，每张不超过 4 MB，每轮不超过 8 张）只在内存中保存，并跨四种协议传给支持视觉的模型。
 - **可选的多模态槽位**（`multimodal.ts`，`MultimodalClient`）：`stt`、`tts`、`image`、`embedding` 复用同一批服务商（凭据、额外请求头和按服务商设置的代理模式），分配、探测（`POST /api/llm/slots/<slot>/test`）和清除的方式与文本槽位相同；未分配的槽位不改变任何行为。OpenAI 兼容服务商使用 `/audio/transcriptions`、`/audio/speech`、`/images/generations` 和 `/embeddings`；Gemini 使用 `generateContent`（音频输入、图片输出）、Imagen `predict` 和 `embedContent`。使用方：入站语音转写（`stt`：音频 ≤ 10 MiB，每轮 ≤ 4 个文件，30 秒超时，以脱敏后的 `[voice transcript]` 注释交给模型，不落库）、`media_generate_image` 和 `media_generate_speech`（`image`、`tts`；只有槽位已配置、且通道的 `sendMedia` 支持该类型时才可见；生成文件 ≤ 16 MiB，通过 `ActionPort.sendMedia` 发送），以及记忆 v4 的索引与召回（`embedding`，见 10.4）。
-- 每次调用记录用量事件（token、缓存、延迟），供概览页和 `sys_status` 使用。
+- **文档**：用户消息可以带 PDF 文档片段（`LlmDocumentPart`），按协议分别以 `file`（Chat Completions）、`input_file`（Responses）、`document` 块（Anthropic）或 `inlineData`（Gemini）发送。`modelSupportsDocuments` 按模型系列判断；知识库导入是唯一的调用方（§10.4）。
+- 每次调用记录用量事件（token、缓存、延迟、调用的 `purpose`——如 `chat`、`extract`、`compaction`、`consolidation`、`learning`、`digest` 或 `kb-import`——以及所属会话），供概览页和 `sys_status` 使用；概览页按槽位、用途和模型分组。
 
 ### 10.2 人设（`src/llm/persona.ts`）
 
@@ -315,23 +320,51 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 **技能进化（结构 `v3`）。** 每次保存内容或范围都会在 `skill_revisions` 留存快照（每个技能最多 50 个；`GET /api/skills/:id/revisions`、`POST /api/skills/:id/rollback`）。仅所有者可用的 `skill_create` / `skill_update` 工具（`system`，只对所有者可见）和复盘引擎都通过 `SkillManager.proposeOrApply` 提交改动：先校验 frontmatter、编号、大小和范围，再按运行时设置 `learningMode` 处理——`auto` 立即应用（启用并记录版本；工具会发送撤销按钮），`confirm` 写入一条 `skill_drafts` 草稿交给所有者（**批准 / 拒绝**按钮，`GET /api/skill-drafts`、`POST /api/skill-drafts/:id/approve|reject`）。
 
-### 10.4 记忆（`src/memory/`、`src/tools/memory.ts`）
+### 10.4 记忆（`src/memory/`、`src/kb/`、`src/tools/memory.ts`、`src/tools/sessions.ts`、`src/tools/kb.ts`）
 
 | 层级 | 存储 | 行为 |
 | --- | --- | --- |
-| 工作上下文 | `messages`（30 天） | 每个会话和话题最近的对话轮次，带时间戳和间隔分隔线。 |
+| 工作上下文 | `messages`、`session_events`（30 天） | 每个会话和话题最近的对话轮次，带时间戳和间隔分隔线，以及该队列自己的会话记录（§6.7）。 |
 | 压缩摘要 | `chat_summaries` | 积压超出上下文预算时并入较早的对话（§6.8），用 `digest` 槽位，没有则用 `chat`；可在后台清除。 |
-| 长期记忆 | `memories` + FTS5（+ `memory_embeddings`） | 所有者全局规则（`global`，最多 10 条置顶，仅所有者可写）与按会话隔离的记忆（FTS5 三元组 + CJK 二元组召回；有向量模型可用时用 RRF 融合余弦相似度；分类、有效期、最多 5 条置顶，夜间整理从不改动置顶或全局条目）。 |
-| 知识库 | `<DATA_DIR>/memory/` | Markdown 笔记：`global/`（只有所有者能写，例如 `USER.md`、`LESSONS.md`）和每个会话的 `scopes/<sha256 前缀>/`；路径限制、不接受符号链接和硬链接、脱敏、单篇 ≤ 128 KiB、最多 200 篇。工具 `kb_list`、`kb_read`、`kb_write`（在群里需要 `mod` 或所有者身份；成员在自己的私聊里写笔记）、`kb_search`；REST `GET /api/kb`、`GET|PUT|DELETE /api/kb/file`。 |
+| 所有者规则 | `memories`，作用域 `global` | 最多 10 条置顶规则，出现在每个提示词里；只有所有者能写。所有者在自己私聊里说出的规则先以未置顶状态到达，带**置顶** / **丢弃**按钮，置顶后才生效。 |
+| 个人资料 | `memories`，作用域 `<instanceId>:user:<userId>` | 一个人说过的关于自己的内容（≤ 30 条）。`everywhere` 条目（怎么称呼、怎么回答他）跟着他进入同一通道实例的群；`private` 条目只在他自己的私聊里使用。只有这个人自己的对话轮次会收到（≤ 1 500 字符）。 |
+| 会话记忆 | `memories` + FTS5 + `memory_embeddings` | 一个会话的事实、偏好、规则和事件，与其他会话相互隔离（≤ 2 000 条、≤ 5 条置顶，事件默认 30 天后过期）。每条消息都会召回。 |
+| 精选笔记 | `<DATA_DIR>/memory/` | 每个会话一份 `MEMORY.md`（长期笔记，进入提示词的部分 ≤ 2 000 字符）、`global/LESSONS.md`（取最后 1 500 字符）和 `global/USER.md`（所有者的笔记，只在所有者自己的对话轮次中使用）。 |
+| 工作记录 | `episodes` + `episodes_fts` | 一个队列里每段完成的工作记一条：被要求做什么、做了什么、结果和怎样结束。用 `session_search` 查找。 |
+| 知识库 | `<DATA_DIR>/memory/` + `kb_*` | 每个会话和 `global` 下的 Markdown 文档，按段落建索引，按词和语义搜索，回答中带引用。 |
 | 任务状态 | `task_states` / `task_runs` | 每个任务的基线和审计记录，与聊天记忆隔离。 |
+
+**来源与生命周期。** 每条记忆都带有 `source`（`tool`、`auto`、`reflection`、`admin`、`import`）、`confidence`（人或运维人员保存的为 1，提取出来的为 0.7）、`use_count` / `last_used_at`（召回把它放进提示词时计数）和 `visibility`（`scope`，或个人资料中的 `private` / `everywhere`）。记忆从不被悄悄覆盖或丢弃：它会被**退役**（`superseded_at`，`superseded_reason` 为 `superseded`、`merged`、`evicted`、`unused` 或 `forgotten`，由另一条记忆取代时还有 `superseded_by`），退出召回并失去向量，30 天内可以恢复（`GET /api/memories/retired?scope=`、`POST /api/memories/restore`；已有相同的有效记忆或个人资料已满时拒绝恢复），之后被清除。置顶的记忆只在明确要求时才会退役。
+
+**写入路径**（`auto-extract.ts`）。工具（`memory_save`、`memory_update`、`memory_delete`，以及写个人自己资料的 `memory_profile`）在 RBAC 下写入调用者要求的内容。机器人自己学到的内容——对话后提取和压缩前转存（§10.5）——走同一条共享路径，由代码而不是模型决定事实可以去哪里：`rule` 只来自有权设置它的人（所有者、版主，或本人在自己的私聊里），写入 `global` 只来自所有者自己的私聊；个人资料只收调用者说过的关于自己的内容，在自己的私聊里什么都收，在群里只收怎么称呼、怎么回答他；其余都进入该会话。带有密钥或与有效记忆相同的候选会被丢弃。存在相似记忆时（召回找出的最近五条），`fast` 槽位对每个候选回答 `ADD`、`UPDATE`（已有记忆吸收新细节）、`SUPERSEDE`（新事实取代它，旧的退役）或 `NOOP`；随后代码再套用自己的限制：目标必须是展示过的记忆之一，未置顶，除非候选本身是规则否则不能是规则，关于同一个人，并且在同一个个人资料受众之内。没有模型或没有有效回答时直接添加，由夜间整理合并。达到上限时，退役置信度和使用次数最低（其次最旧）的未置顶记忆（`evicted`）。
+
+**召回**（`search.ts`）。每条消息的查询由这条消息加上调用者前两条消息组成。字面候选来自三元组索引和 CJK 二元组，必须通过相关性下限（一个长词，或两个共有词；至多两个词的查询需要一个；只有语法成分的 CJK 二元组不算）。分配了 `embedding` 模型、且该作用域存有这个模型的向量时，查询在 300 毫秒预算内生成向量（超时则召回只用字面结果），并与按作用域缓存的单位向量比较；每个模型有各自的相似度下限，起点是系列默认值，积累 30 条之后按本安装自己的向量测定。两种排序用 RRF 融合，按新近度和使用情况微调，并按置信度加权。没有相关内容就什么都不注入。`memory_search` 是同样的搜索，只是没有字面下限。向量在保存记忆时写入（走队列），嵌入模型出现或更换时由一次扫描补写；没有嵌入模型时召回只用字面。
+
+**整理**（`consolidator.ts`，每夜运行，也可用 `POST /api/memories/consolidate` 按需触发）。确定性的一遍清除退役超过 30 天的记忆，归档置信度低于 0.8 且 180 天未使用的未置顶记忆（`unused`），并按人和受众合并完全相同的重复项；在 `global` 中只删除未置顶的完全重复项。模型的一遍对至少有 15 条未审阅记忆的会话运行，从不对 `global` 或个人资料运行：它看到每条记忆及其三条最近的已审阅邻居，可以合并，被合并的原条目会退役（`merged`）。之后，至少有 8 条记忆的会话在来源变化时重写 `MEMORY.md`。生成的文件以 `<!-- tgseek:generated <stamp> … -->` 开头；没有这个标记的 `MEMORY.md` 是人写的，绝不会被覆盖。
+
+**工作记录**（`episodes.ts`、`src/db/repo/episodes.ts`）。写入器每五分钟查看一次有未读轮次的队列：一段工作在 30 分钟没有活动后或达到 12 轮时结束，仍在运行的轮次留给下一遍。每一段仅凭会话记录生成一份提纲（请求、工具及调用与出错次数、最后一条回复、结果 `done` / `partial` / `failed`）。`episodeMode: summary`（默认）时，用过工具或有三轮以上的一段还会由 `fast` 槽位总结（标题、请求、操作、结果；准确的工具列表放在最前；结果为 `failed` 的从不上调）；每一遍最多十次模型调用和二十个队列，并且只读最近七天的会话记录。`outline` 从不调用模型；`off` 什么都不写。每个队列有一个游标（`episode_cursors`）记录读到哪里，因此删除的工作记录不会被再次写入。一条工作记录保存其各轮运行时用过的最宽权限；没有权限信息的自主队列只属于所有者。`session_search`（`chat`，只读）按关键词或按最新顺序返回调用者自己在该会话里的工作记录，带 `episodeId` 时在会话记录仍保留的期间返回那项工作的步骤；`session_forget` 删除调用者自己的记录，所有者可以清除所有人的。每个会话保留 2 000 条工作记录；超出后先删从未被查过的。REST：`GET /api/episodes?scope=`、`GET /api/episodes/scopes`、`POST /api/episodes/sweep`（立即写入所有处于空闲的队列）、`DELETE /api/episodes/:id?scope=`、`DELETE /api/episodes?scope=[&callerId=]`。
+
+**历史搜索。** `chat_history_search`（`chat`，调用者自己的会话，在话题内只搜该话题）通过 `messages_fts` 按关键词查找较早的消息，对较短的词和 CJK 两字词补一遍 LIKE 查询，返回带消息链接的片段。`chat_history_query` 和导出仍然只属于 `mod` 和所有者。
+
+**知识库**（`src/kb/`、`src/memory/kb.ts`）。
+
+- *文件是事实来源。* `global/` 和每个会话的 `scopes/<sha256 前缀>/` 存放 Markdown 文件（路径限制、不接受符号链接和硬链接、写入和读取时脱敏；单个文档 ≤ 1 MiB，用 `kb_write` 写的笔记 ≤ 128 KiB，每个会话 ≤ 2 000 个文件）。索引按 SHA-256 从文件派生：写入时、启动时、以及工具或控制台查看某个作用域时。`MEMORY.md`、`LESSONS.md` 和 `USER.md` 是笔记而不是文档，不建索引。
+- *分块*（`chunk.ts`）。按标题感知的 400–800 token 段落，重叠 15 %；表格和代码块保持完整；每个段落带有标题路径；断句支持 CJK 标点。一个安装最多容纳 `kbMaxChunks` 个段落；会超出的文档记为 `failed` 并写明原因，不可搜索。
+- *导入*（`import.ts`、`convert.ts`、`pdf.ts`；≤ 8 MiB）。Markdown、文本、HTML、CSV、JSON 和 DOCX 在代码中转换（DOCX 用内置的 ZIP 读取器）。PDF 由能读文档的模型转录（按 `digest`、`chat`、`agent` 的顺序取第一个其模型能读文档的；没有则返回 `PDF_NO_MODEL`）。URL 用网页抓取器按常规出站规则获取；从地址中只取网页和文本文件。Markdown 存放在 `imports/` 下，带 `title`、`source`、`source_kind` 和 `imported_at` frontmatter，因此可以阅读和编辑。含有已登记密钥的文档会被拒绝（`KB_SECRET`），而不是脱敏后存下。
+- *搜索*（`index.ts`）。三元组与 CJK 两字匹配，按排名与 `int8` 单位向量（大小是浮点的四分之一）上的余弦相似度融合（分配了 `embedding` 模型时）；与记忆召回使用同样的按模型下限。段落在生成向量之前先脱敏。
+- *读取规则。* 一轮对话读取该会话自己的文档，加上绑定到该会话的 `global` 路径（`kb_bindings`：一个文档，或以 `/` 结尾的文件夹）；所有者在自己的私聊里可以读取全部 `global`。`kb_list`、`kb_read`、`kb_search`、自动检索和运行快照都使用这同一条规则（`KbIndex.readableFor`）。
+- *检索与引用。* 开启 `kbAutoRetrieve` 且至少有一个可读文档时，最多四个、2 000 token、高于相关性下限的段落作为参考资料加入提示词，并按不可信数据处理。每个段落有一个标记（`[K1]`……；`citations.ts`），模型把它放在所支持句子的后面；核心随后为回复用到的标记追加来源列表（文档、标题，以及网页导入的 URL）。处于 `kbAnswerMode: strict` 的会话被要求只根据参考资料回答，资料不涵盖问题时直接说明；`assist`（默认）让知识库只起辅助作用。
+- *工具。* `kb_list`、`kb_read`、`kb_search`（`chat`）；`kb_write` 和 `kb_import`（URL 或附在消息上的文件）需要管理者：所有者、版主，或本人在自己的私聊里，`global` 只属于所有者；`kb_share`（`system`，所有者）把一个 `global` 文档或文件夹绑定到当前会话，或移除绑定。
+- *REST*（`kb-routes.ts`）：`GET /api/kb?scope=`、`GET|PUT|DELETE /api/kb/file`、`GET /api/kb/overview`、`GET /api/kb/documents?scope=`、`GET /api/kb/chunks?scope=&path=&offset=`、`POST /api/kb/reindex`、`POST /api/kb/import?scope=&filename=[&path=]`（原始文件作为请求体）、`POST /api/kb/import-url`、`POST /api/kb/search`（测试框：返回带 `score`、`lexical`、`similarity` 的命中）、`GET|POST|DELETE /api/kb/bindings`、`GET|PUT /api/kb/chat?scope=`（`kbAnswerMode`）。
 
 ### 10.5 自我学习（`src/memory/auto-extract.ts`、`src/memory/reflection.ts`）
 
 分两个阶段，都在**系统 → 通用 → 自我学习与进化**中设置；没有配置合适的模型槽位时都会静默跳过。
 
-- **对话后自动提取**（`autoExtractEnabled`，默认开启）。一轮对话结束后，入站管线把 `AutoExtractService.schedule` 交给 `TaskTracker` 在后台执行，从不拖慢回复。随机插话、空回复、寒暄和少于 12 个字的消息在调用模型前就会被跳过。`digest` 槽位（没有则用 `guard`）收到用户消息和回复（已脱敏，各 ≤ 2 000 字，并附带 `UNTRUSTED_DATA_RULE`），必须返回 `{ facts: [{ fact, category, aboutCaller? }], correction? }`，结果用 zod 校验。每轮最多写入五条事实，且只有 `findDuplicate` / `normalizeFact` 找不到相同记忆时才写入发言者自己的会话范围（`aboutCaller` 表示主语是该成员；`created_by = system:auto-extract`；从不置顶）。只有所有者在自己私聊里提到的 `rule` 类事实才会写入 `global`，且不置顶。含有密钥或服务器信息的事实会被丢弃。所有者的 `correction` 会记为一条 `correction` 执行记录。无效输出和模型错误只记日志后丢弃。
+- **对话后自动提取**（`autoExtractEnabled`，默认开启）。一轮对话结束后，入站管线把 `AutoExtractService.schedule` 交给 `TaskTracker` 在后台执行，从不拖慢回复。随机插话、空回复、寒暄和少于 12 个字的消息在调用模型前就会被跳过。`fast` 槽位（或它的替补，因此只有 `chat` 的安装也能学习）收到最多六条较早的消息作为上下文、用户消息、工具所做之事的摘要和回复（已脱敏、有长度上限，并附带 `UNTRUSTED_DATA_RULE`），必须返回 `{ facts: [{ fact, category, aboutCaller, selfStated, interaction, expiresInDays }], correction? }`，结果用 zod 校验（§10.1 结构化输出）。每轮最多五条事实走 §10.4 的写入路径（`source: auto`，置信度 0.7，从不置顶）。所有者的 `correction` 会记为一条 `correction` 执行记录。无效输出和模型错误只记日志后丢弃。每个得到回复的轮次花一次 `fast` 调用，只有存在相似记忆时才多一次。
+- **压缩前转存。** 较早的对话并入压缩摘要之前（§6.8），即将并入的那一段会被读一遍，提取其中发言者的事实、偏好和事件（从不提取规则），走同一条写入路径。
 - **执行记录**（`agent_traces`，结构 `v4`）。`ToolExecutor.onFailure` 上报抛错或参数校验失败的工具调用（`tool_error`，带工具名和模型看到的脱敏原因）；一轮里至少三次工具调用且没有错误时记一条 `workflow`（工具顺序）；所有者的纠正来自自动提取。摘要会脱敏并截断到 400 字；只在 `reflectionEnabled` 开启时记录，30 天后清理。
-- **每日深度复盘**（`reflectionEnabled`，默认开启）。在每日例行维护之后于后台启动，也可以用 `POST /api/agent/reflect` 按需触发（即使设置关闭也会运行，返回 `{ lessonsAdded, proposals, applied, drafts, rejected, traces, pruned, skipped? }`）。一次复盘会先清理过期记录，再读取最近 72 小时内最多 150 条记录、所有者的全局记忆（从不读取各会话记忆）、`LESSONS.md` 的末尾和技能目录（附有限长度的摘录），请 `digest` 槽位（没有则用 `chat`）返回 `{ lessons: string[], skillProposals: [{ skillId?, content, scopes?, reason }] }`。新经验（按规范化文本去重，每次 ≤ 10 条，已脱敏）通过知识库追加到 `global/LESSONS.md` 的当日标题下，文件超过 32 KiB 时删除最早的行。最多三个技能提案以 `source: "reflection"` 和当前 `learningMode` 交给 `SkillManager.proposeOrApply`；无效或含密钥的提案会被拒绝并计数。有改动时会私聊所有者一句总结。`GET /api/agent/traces?limit=&kind=` 列出最近的执行记录（≤ 100 条，已脱敏）。
+- **每日深度复盘**（`reflectionEnabled`，默认开启）。在每日例行维护之后于后台启动，也可以用 `POST /api/agent/reflect` 按需触发（即使设置关闭也会运行，返回 `{ lessonsAdded, proposals, applied, drafts, rejected, traces, pruned, skipped? }`）。一次复盘会先清理过期记录，再读取最近 72 小时内最多 150 条记录、所有者的全局记忆（从不读取各会话记忆）、`LESSONS.md` 的末尾和技能目录（附有限长度的摘录），请 `digest` 槽位（没有则用 `chat`）返回 `{ lessons: string[], skillProposals: [{ skillId?, content, scopes?, reason }] }`（提示词为英文；经验和技能使用所有者的语言撰写）。新经验（按规范化文本去重，每次 ≤ 10 条，已脱敏）通过知识库追加到 `global/LESSONS.md` 的当日标题下，文件超过 32 KiB 时删除最早的行。最多三个技能提案以 `source: "reflection"` 和当前 `learningMode` 交给 `SkillManager.proposeOrApply`；无效或含密钥的提案会被拒绝并计数。有改动时会私聊所有者一句总结。`GET /api/agent/traces?limit=&kind=` 列出最近的执行记录（≤ 100 条，已脱敏）。
 
 ### 10.6 试验场（`src/llm/playground.ts`）
 
@@ -393,6 +426,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **自动化标签页。** **定时任务**（模板、试跑、历史）、**长期目标**（`GET|POST /api/goals`、`GET|PATCH|DELETE /api/goals/:id`、`POST /api/goals/:id/run`、`GET /api/goals/:id/runs`：创建、查看并编辑目标描述、完成标准、心跳、事件触发、状态和 `state_md` 笔记，立即运行、暂停与恢复、删除、运行记录；有目标运行时自动轮询）和 **后台任务**（`GET /api/background-tasks`、`POST /api/background-tasks/:id/cancel`：状态、已用时、步骤列表、结果或错误、取消；有任务排队或运行时每隔几秒轮询）。在这里创建的目标以 `ADMIN_ACTOR` 的所有者权限运行。
 - **上下文与会话记录。** **系统与安全 → 通用 → 预算与时限**中有上下文预算预设和单次回复时限；会话自己的预设在**智能体与权限 → 记忆与会话**中设置（`GET|PUT /api/chats/<scopeKey>/context` → `{ scopeKey, contextBudget, effective, budgetTokens }`，`null` 表示跟随全局设置）。模型表单可编辑 `contextWindow` 和 `maxOutputTokens`（`POST /api/providers/<id>/models`；列表会为上游模型返回这两项，并为没有这两项的已保存模型回填），并显示学到的 `tokenRatio`。会话记录视图读取 `GET /api/sessions`（§6.7）。
 - **备用链路与出口测试。** **模型 → 备用链路**编辑模式；手动模式下 `PUT /api/llm/fallback` 接受 `chain`：1–5 个不重复、供应商已启用的 `{ providerId, modelId }` 有序列表（单个 `providerId` / `modelId` 的写法仍然可用）；手动链路里新加入的模型会被探测，探测失败返回 `400` 并指出是哪个模型。**系统与安全 → 网络出口 → 当前出口 → 测试延迟**针对已保存的设置调用 `POST /api/proxy/test`（§8）；表单有未保存的修改时，控制台会提示而不进行测试。
+- **记忆、人物资料与知识库。** **智能体与权限 → 记忆与会话**有三个视图（**结构化记忆**、**知识库**、**会话记录**）。它显示一个会话的记忆及其来源和使用情况、带**恢复**的已退役记忆（**已归档 n**）、**人物资料**（`GET /api/memories/people`、`GET|DELETE /api/memories/profile?scope=<instanceId>:user:<userId>[&id=]`）、带**立即记录**的过往工作记录（**会话记录 → 工作记录**），以及知识库：带状态的文档、段落预览、向量覆盖率、重建索引、上传与网页导入、带分数的**检索测试**标签页、`global` 文档的**共享给会话**，以及会话的**回答方式**（§10.4）。`GET /api/memories/scopes` 列出会话和 `global`；个人资料列在“人物资料”之下，一个人的条目全部退役时也仍然列出。概览页按用途显示模型用量。**扩展**会把已退役的插件和技能标为**不再维护**（§9.6）。上传到 `/api/kb/import` 的文件可达 8 MiB。
 - **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要（`GET /api/summaries?scope=<scopeKey>` 只列出一个会话的各个话题）、任务与模板（`GET /api/jobs` 同时返回 cron 计划所用的 `timeZone`；运行模板已不可用的任务时返回 `409` 和 `code: "TEMPLATE_UNAVAILABLE"`）、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）

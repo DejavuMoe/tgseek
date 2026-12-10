@@ -175,12 +175,26 @@ export function searchTermsOf(text: string): { phrases: string[]; likes: string[
 export class MessagesRepo {
   constructor(private readonly db: Db) {}
 
-  /** Inserts a message; an edit of an existing message only replaces its content. */
+  /**
+   * Inserts a message; an edit of an existing message only replaces its content.
+   *
+   * A message can arrive late with an older platform timestamp (a retried
+   * webhook, a slow relay). When it would sort at or before the point the
+   * conversation's summary already covers, it is stored right behind that
+   * point instead, so it is still shown and folded into the next summary
+   * rather than lost between the two. Its place in the history is then its
+   * arrival, not the platform's clock.
+   */
   upsert(m: StoredMessage): void {
     this.db
       .query(
         `INSERT INTO messages (scope_key, message_id, thread_id, sender_id, sender_name, reply_to_id, kind, content, attachments_json, created_at)
-         VALUES ($scope_key, $message_id, $thread_id, $sender_id, $sender_name, $reply_to_id, $kind, $content, $attachments_json, $created_at)
+         VALUES ($scope_key, $message_id, $thread_id, $sender_id, $sender_name, $reply_to_id, $kind, $content, $attachments_json,
+           MAX($created_at, COALESCE((
+             SELECT MAX(w.created_at) + 1 FROM chat_summaries s
+             JOIN messages w ON w.scope_key = s.scope_key AND w.message_id = s.last_msg_id
+             WHERE s.scope_key = $scope_key AND s.thread_id IN ('', $thread_id)
+           ), 0)))
          ON CONFLICT(scope_key, message_id) DO UPDATE SET content = excluded.content, attachments_json = excluded.attachments_json`,
       )
       .run({
@@ -343,6 +357,28 @@ export class MessagesRepo {
       const lower = row.content.toLowerCase();
       return { message: toMessage(row), terms: terms.filter((t) => lower.includes(t)) };
     });
+  }
+
+  /**
+   * Moves messages right behind `anchorMessageId` in the conversation's order.
+   * Compaction uses it for a message that arrived while a summary was being
+   * written and sorts inside the part that summary covers without having been
+   * read for it. Returns how many were moved.
+   */
+  moveBehind(scopeKey: string, anchorMessageId: string, messageIds: readonly string[]): number {
+    if (messageIds.length === 0) return 0;
+    const stmt = this.db.query<unknown, { scope_key: string; anchor: string; message_id: string }>(
+      `UPDATE messages SET created_at = (
+         SELECT created_at + 1 FROM messages WHERE scope_key = $scope_key AND message_id = $anchor
+       )
+       WHERE scope_key = $scope_key AND message_id = $message_id
+         AND EXISTS (SELECT 1 FROM messages WHERE scope_key = $scope_key AND message_id = $anchor)`,
+    );
+    let moved = 0;
+    for (const id of messageIds) {
+      if (id !== anchorMessageId) moved += stmt.run({ scope_key: scopeKey, anchor: anchorMessageId, message_id: id }).changes;
+    }
+    return moved;
   }
 
   /**

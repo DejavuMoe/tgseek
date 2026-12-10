@@ -1,6 +1,7 @@
 export type Protocol = "openai" | "openai-responses" | "anthropic" | "gemini";
 export type MultimodalSlotName = "stt" | "tts" | "image" | "embedding";
-export type SlotName = "chat" | "guard" | "digest" | "planner" | MultimodalSlotName;
+export type TextSlotName = "chat" | "guard" | "digest" | "planner" | "fast" | "agent";
+export type SlotName = TextSlotName | MultimodalSlotName;
 export type MemoryCategory = "fact" | "preference" | "rule" | "event";
 
 export interface UsageTotals {
@@ -8,7 +9,9 @@ export interface UsageTotals {
   inputTokens: number; outputTokens: number; cachedTokens: number; latencyMs: number;
 }
 export interface ModelUsage extends UsageTotals { providerId: string; modelId: string }
-export interface UsageSummary extends UsageTotals { byModel: ModelUsage[] }
+/** `purpose`: what the calls were for (`chat`, `extract`, `goal`, `plugin:<id>`, …; `other` when unknown). */
+export interface PurposeUsage extends UsageTotals { purpose: string }
+export interface UsageSummary extends UsageTotals { byModel: ModelUsage[]; byPurpose?: PurposeUsage[] }
 export interface TrendPoint { date: string; calls: number; tokens: number; latencyMs: number }
 
 export interface Overview {
@@ -47,6 +50,14 @@ export interface Slot {
   slot: SlotName; providerId: string; modelId: string;
   temperature: number; maxTokens: number; timeoutMs: number;
   effectiveProtocol: string; supportsVision: boolean;
+}
+/**
+ * `GET /api/providers`. `serving`: for each text slot, the slot whose model answers it right now (itself, a
+ * stand-in while it is empty, or null when none is assigned).
+ */
+export interface ProvidersResponse {
+  providers: Provider[]; slots: Slot[];
+  serving?: Partial<Record<TextSlotName, SlotName | null>>;
 }
 export interface Preset {
   id: string; name: string; protocol: Protocol; baseUrl: string;
@@ -147,6 +158,12 @@ export interface RuntimeSettingsValues {
   /** Foreground and background tool-calling round caps. */
   chatMaxIterations: number;
   bgMaxIterations: number;
+  /** Records of finished work: written by the fast model (`summary`), outlined without a model (`outline`), or none. */
+  episodeMode: EpisodeMode;
+  /** A turn gets the knowledge-base passages related to the message. */
+  kbAutoRetrieve: boolean;
+  /** Passages the knowledge-base index may hold across the installation (1 000 – 500 000). */
+  kbMaxChunks: number;
   /** How much conversation one turn carries. */
   contextBudget: ContextBudget;
   /** Time limit of one reply (60-900 s). */
@@ -163,6 +180,7 @@ export interface SessionEvent {
 export interface SessionTurn { turnId: string; laneKey: string; callerId: string; startedAt: number; events: SessionEvent[] }
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
 export type LearningMode = "auto" | "confirm";
+export type EpisodeMode = "summary" | "outline" | "off";
 
 /** In a `private` chat the chat id is the peer's user id. */
 export type ChatType = "private" | "group" | "channel";
@@ -189,6 +207,10 @@ export interface KnowledgeNote {
   updatedAt: number;
 }
 
+/** Why a memory left recall. */
+export type RetireReason = "superseded" | "merged" | "evicted" | "unused" | "forgotten";
+/** `scope`: a conversation memory; `private` / `everywhere` only on a person's profile. */
+export type MemoryVisibility = "scope" | "private" | "everywhere";
 export interface Memory {
   id: number; scopeKey: string; fact: string; category: MemoryCategory;
   pinned: boolean; expiresAt: number | null; createdAt: number; updatedAt: number;
@@ -196,7 +218,65 @@ export interface Memory {
   consolidatedAt?: number | null;
   /** Id of the older memory it absorbed during consolidation. */
   supersedesId?: number | null;
+  /** Who wrote it: `tool`, `auto`, `reflection`, `admin`, `import` or `plugin:<id>`. */
+  source?: string;
+  /** 0–1; a fact someone asked to save is 1. */
+  confidence?: number;
+  useCount?: number;
+  lastUsedAt?: number | null;
+  visibility?: MemoryVisibility;
+  /** Set once retired: no longer recalled; restorable until it is purged 30 days later. */
+  supersededAt?: number | null;
+  supersededBy?: number | null;
+  supersededReason?: RetireReason | null;
 }
+/** Someone the bot keeps a profile of (`<instanceId>:user:<userId>`). */
+export interface PersonProfile {
+  scopeKey: string; instanceId: string; platform: string | null; userId: string;
+  displayName: string | null; username: string | null;
+  /** Live entries, how many of them are used everywhere, and the retired ones still kept. */
+  entries: number; shared: number; retired: number; updatedAt: number;
+}
+
+export type EpisodeOutcome = "done" | "partial" | "failed";
+export interface Episode {
+  id: number; scopeKey: string; threadId: string; callerId: string | null;
+  /** The name the caller is known by, when the bot has seen one. */
+  callerName?: string | null;
+  title: string; request: string; actions: string; result: string; outcome: EpisodeOutcome;
+  tools: Array<{ name: string; calls: number; errors: number }>;
+  turnCount: number; startedAt: number; endedAt: number; useCount: number; lastUsedAt?: number | null;
+}
+export interface EpisodeScope { scopeKey: string; episodes: number; lastAt: number }
+
+// ---- knowledge base ---------------------------------------------------------------
+
+export type KbSourceKind = "note" | "upload" | "url" | "import";
+export type KbDocumentStatus = "pending" | "ready" | "failed";
+export interface KbDocument {
+  path: string; title: string; sourceKind: KbSourceKind; sourceRef: string; bytes: number;
+  status: KbDocumentStatus; error: string; chunkCount: number; createdBy: string;
+  createdAt: number; updatedAt: number; indexedAt: number | null;
+}
+export interface KbCoverage { chunks: number; embedded: number }
+/** A shared (`global`) document or folder (ending in `/`) one conversation may read. */
+export interface KbBinding { id?: number; path: string; scopeKey: string; createdBy?: string; createdAt?: number }
+export interface KbDocumentsResponse {
+  documents: KbDocument[]; coverage: KbCoverage; embeddingModel: string | null; bindings: KbBinding[];
+}
+export interface KbOverview {
+  scopes: Array<{ scopeKey: string; documents: number } & KbCoverage>;
+  chunks: number; maxChunks: number | null; embeddingModel: string | null; indexing: boolean;
+}
+export interface KbChunk { id: number; seq: number; headingPath: string; text: string; tokensEst: number }
+export interface KbSearchHit {
+  chunkId: number; scopeKey: string; path: string; title: string; headingPath: string; text: string;
+  /** `lexical`: the passage matched the words of the question (not only by meaning). */
+  score: number; lexical: boolean; similarity: number | null;
+}
+export type KbAnswerMode = "assist" | "strict";
+export interface KbChatView { scopeKey: string; kbAnswerMode: KbAnswerMode; documents: number; boundPaths: string[] }
+export interface KbImportResult { document: KbDocument; kind: string; replaced: boolean }
 export interface Summary {
   scopeKey: string; threadId: string; summary: string; lastMsgId: string; msgCount: number; updatedAt: number;
 }
@@ -270,6 +350,8 @@ export interface PluginView {
   source?: PluginSource;
   /** True when it can be upgraded and uninstalled from the console (installed bundles). */
   removable?: boolean;
+  /** The official marketplace no longer maintains it; it keeps working until the operator removes it. */
+  retired?: Retirement | null;
   installed?: {
     sha256: string; sourceId: string | null; author: string; minCoreVersion: string;
     permissionsHash: string; installedAt: number; updatedAt: number;
@@ -397,6 +479,8 @@ export interface PermissionInspection {
 export interface ScopeStats {
   nightlyEligible: boolean;
   scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number;
+  /** Retired memories still waiting to be restored or purged. */
+  retired?: number;
   summaryThreads: Array<{ threadId: string; msgCount: number; updatedAt: number }>;
 }
 export type ConsolidationMode = "deterministic" | "full";
@@ -456,7 +540,11 @@ export interface PersonaScopeView { scopeKey: string; override: PersonaOverride 
 export interface SkillView {
   id: string; name: string; description: string; triggers: string[]; scopes: string[];
   enabled: boolean; sourceUrl: string | null; bytes: number; updatedAt: number;
+  /** An official skill pack the marketplace dropped. */
+  retired?: Retirement | null;
 }
+/** Why an installed marketplace item is no longer maintained (`replacedBy`: the item to use instead). */
+export interface Retirement { reason: "discontinued" | "merged" | "builtin"; replacedBy?: string }
 export interface SkillDetail extends SkillView { content: string }
 export type SkillRevisionSource = "admin" | "agent" | "reflection" | "rollback";
 export interface SkillRevision {

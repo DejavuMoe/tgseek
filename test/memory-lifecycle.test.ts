@@ -205,7 +205,13 @@ describe("memory use and eviction", () => {
     const retired = save(repos, "I live in Oslo", { scopeKey: key, visibility: "private" });
     repos.memories.retire(key, retired.id, "forgotten");
     save(repos, "A group fact");
-    expect(repos.memories.profileScopes()).toEqual([expect.objectContaining({ scopeKey: key, entries: 2, shared: 1 })]);
+    expect(repos.memories.profileScopes()).toEqual([expect.objectContaining({ scopeKey: key, entries: 2, shared: 1, retired: 1 })]);
+    // A person with nothing but retired entries stays listed: the console must still reach them to restore one.
+    const gone = profileScopeKey(INSTANCE, "8");
+    const only = save(repos, "I moved to Bergen", { scopeKey: gone, visibility: "private" });
+    repos.memories.retire(gone, only.id, "superseded");
+    expect(repos.memories.profileScopes().find((p) => p.scopeKey === gone)).toMatchObject({ entries: 0, shared: 0, retired: 1 });
+    expect(repos.memories.deleteScope(gone)).toBe(1);
     expect(repos.memories.deleteScope(key)).toBe(3);
     expect(repos.memories.profileScopes()).toEqual([]);
     expect(repos.memories.countByScope(GROUP_SCOPE)).toBe(1);

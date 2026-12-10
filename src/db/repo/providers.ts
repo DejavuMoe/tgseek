@@ -202,7 +202,8 @@ export class ProvidersRepo {
     return this.db.query<SlotRow, []>("SELECT * FROM model_slots ORDER BY slot").all().map(toSlot);
   }
 
-  clearSlot(slot: MultimodalSlotName): boolean {
+  /** Empties a slot. `chat` is the one slot a working installation cannot do without, so it is only ever reassigned. */
+  clearSlot(slot: Exclude<ModelSlotName, "chat">): boolean {
     return this.db.query("DELETE FROM model_slots WHERE slot = ?").run(slot).changes > 0;
   }
 

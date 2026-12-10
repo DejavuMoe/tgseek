@@ -10,8 +10,20 @@ import type { LlmClient, LlmMessage } from "../src/llm/types";
 import { AUTO_EXTRACT_PROMPT } from "../src/memory/auto-extract";
 import { DEFAULT_RUNTIME_SETTINGS, RuntimeSettings } from "../src/settings";
 import { sysRuntimeConfig } from "../src/tools/system";
-import { BOT, GROUP_SCOPE, OWNER_ID, silentLog } from "./helpers";
-import { scopeFromKey } from "../src/scope";
+import { BOT, freshRepos, GROUP_SCOPE, INSTANCE, OWNER_ID, silentLog } from "./helpers";
+import { GLOBAL_SCOPE_KEY, scopeFromKey } from "../src/scope";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSnapshotFor, registerCoreTools, type SnapshotDeps } from "../src/agent/wiring";
+import { ActionTokenStore } from "../src/format/action-tokens";
+import { KbIndex } from "../src/kb/index";
+import { KnowledgeBase } from "../src/memory/kb";
+import { SandboxRunner } from "../src/sandbox/runner";
+import { SecretsVault } from "../src/secrets";
+import { SkillManager } from "../src/skills/manager";
+import { ALL_TOOLS, createToolExecutor } from "../src/tools";
+import { TaskTracker } from "../src/util/tasks";
 
 describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets", () => {
   test("buildRuntimeSnapshot states exact owner vs member sandbox network and precedence", () => {
@@ -212,5 +224,79 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
     expect(result.truncatedByLength).toBe(true);
     expect(reply).toContain("finish=length");
     expect(reply).not.toBe("✅ 已处理。");
+  });
+});
+
+describe("shared wiring of the service and the prompt evaluation (src/agent/wiring.ts)", () => {
+  test("registerCoreTools adds the vault, sandbox and skill tools after ALL_TOOLS, in the order the service offers them", () => {
+    const repos = freshRepos();
+    const settings = new RuntimeSettings(repos.settings);
+    const executor = createToolExecutor(silentLog);
+    registerCoreTools(executor, {
+      vault: new SecretsVault(repos.secrets),
+      sandbox: new SandboxRunner({ dataDir: tmpdir(), settings: () => settings.values }),
+      skills: new SkillManager({ repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts }),
+      actions: new ActionTokenStore(),
+      settings,
+    });
+    expect(executor.specs().map((s) => s.name)).toEqual([
+      ...ALL_TOOLS.map((s) => s.name),
+      "sys_secret_manage",
+      "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "sandbox_list_files", "sandbox_edit_file", "sandbox_send_file",
+      "skill_read", "skill_create", "skill_update",
+    ]);
+  });
+
+  test("createSnapshotFor: shared files only as the conversation may read them, active goals, running tasks", () => {
+    const repos = freshRepos();
+    const dir = mkdtempSync(join(tmpdir(), "tgseek-wiring-"));
+    try {
+      const settings = new RuntimeSettings(repos.settings);
+      const kb = new KnowledgeBase(dir);
+      kb.write(GLOBAL_SCOPE_KEY, "rules.md", "# Rules");
+      kb.write(GLOBAL_SCOPE_KEY, "private.md", "# Private");
+      kb.write(GROUP_SCOPE, "group.md", "# Group");
+      repos.kb.bind("rules.md", GROUP_SCOPE, OWNER_ID);
+      repos.goals.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "补货监控", objective: "watch" });
+      repos.goals.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "paused", objective: "x", status: "paused" });
+      const tasks = [
+        { id: "bg_1", title: "接口调研", status: "running" },
+        { id: "bg_2", title: "finished", status: "done" },
+      ];
+      const snapshotFor = createSnapshotFor({
+        settings,
+        sandbox: { canUse: (actor) => actor?.caller.isOwner === true },
+        multimodal: { configured: (slot) => slot === "stt" },
+        vault: { configured: true },
+        playbooks: { list: () => [] },
+        goals: { store: repos.goals },
+        background: { list: () => tasks } as unknown as SnapshotDeps["background"],
+        kb,
+        kbIndex: new KbIndex({ repos, files: kb, embedder: () => null, scrub: (t) => t, tasks: new TaskTracker(), signal: new AbortController().signal }),
+        activePlugins: () => 3,
+      });
+      const s = settings.values;
+      const common = {
+        chatMaxIterations: s.chatMaxIterations, bgMaxIterations: s.bgMaxIterations, multimodalSlots: ["stt" as const],
+        vaultConfigured: true, playbookCount: 0, activePlugins: 3, webAdminEnabled: true,
+      };
+      const group = scopeFromKey(GROUP_SCOPE);
+      expect(snapshotFor({ scope: group, caller: { id: "7", isOwner: false, caps: new Set(["chat"]) }, isOwnerDm: false })).toBe(buildRuntimeSnapshot({
+        ...common,
+        callerIsOwner: false,
+        sandbox: { available: false, isOwner: false, networkAllowed: s.sandboxCodeAllowNetwork, timeoutMaxSec: s.sandboxCodeTimeoutSec, mountEnabled: false },
+        canSpawnBackground: false,
+        activeGoals: [{ id: repos.goals.list({ status: "active" })[0]!.id, title: "补货监控" }],
+        runningTasks: [{ id: "bg_1", title: "接口调研" }],
+        kbPaths: ["rules.md", "group.md"],
+      }));
+      const ownerDm = scopeFromKey(`${INSTANCE}:dm:${OWNER_ID}`);
+      const owner = snapshotFor({ scope: ownerDm, caller: { id: OWNER_ID, isOwner: true, caps: new Set(["chat", "system"]) }, isOwnerDm: true });
+      expect(owner).toContain("Sandbox: on for the owner");
+      expect(owner).toContain("private.md");
+      expect(owner).toContain("rules.md");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

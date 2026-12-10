@@ -187,6 +187,66 @@ describe("context compaction", () => {
     expect(repos.summaries.get(GROUP_SCOPE)!.msgCount).toBeGreaterThan(stored.msgCount);
   });
 
+  test("a message that arrives late with an older timestamp is stored behind the watermark, not lost before it", () => {
+    const repos = freshRepos();
+    seed(repos, 1, 10);
+    repos.summaries.upsert({ scopeKey: GROUP_SCOPE, summary: "Topics:\n- earlier", lastMsgId: "m6", msgCount: 6 });
+    const shown = () => afterWatermark(repos.messages.recent(GROUP_SCOPE, 400), repos.summaries.get(GROUP_SCOPE)!.lastMsgId).map((m) => m.messageId);
+    expect(shown()).toEqual(["m7", "m8", "m9", "m10"]);
+
+    // A retried delivery: the platform stamped it between m2 and m3, the summary already covers that stretch.
+    repos.messages.upsert(message(2, { messageId: "late-a", content: "late a", createdAt: T0 + 2_500 }));
+    // The same clock value as the watermark itself counts as late too.
+    repos.messages.upsert(message(6, { messageId: "late-b", content: "late b" }));
+    expect(shown()).toEqual(["late-a", "late-b", "m7", "m8", "m9", "m10"]);
+    expect(repos.messages.get(GROUP_SCOPE, "late-a")!.createdAt).toBe(T0 + 6_001);
+    // The compactor reads the same order, so the next summary takes them in.
+    expect(repos.messages.after(GROUP_SCOPE, null, "m6", 10).map((m) => m.messageId).slice(0, 3)).toEqual(["late-a", "late-b", "m7"]);
+
+    // A message after the watermark keeps its own time, also when it arrives out of order.
+    repos.messages.upsert(message(8, { messageId: "between", content: "between", createdAt: T0 + 8_500 }));
+    expect(repos.messages.get(GROUP_SCOPE, "between")!.createdAt).toBe(T0 + 8_500);
+    expect(shown()).toEqual(["late-a", "late-b", "m7", "m8", "between", "m9", "m10"]);
+    // An edit never moves a message, summarized or not.
+    repos.messages.upsert(message(3, { content: "edited" }));
+    expect(repos.messages.get(GROUP_SCOPE, "m3")).toMatchObject({ content: "edited", createdAt: T0 + 3_000 });
+
+    // A topic has its own watermark; the conversation's one counts for its messages as well.
+    seed(repos, 11, 14, { threadId: "t1" });
+    repos.summaries.upsert({ scopeKey: GROUP_SCOPE, threadId: "t1", summary: "Topics:\n- topic", lastMsgId: "m13", msgCount: 3 });
+    repos.messages.upsert(message(12, { messageId: "late-t", threadId: "t1", content: "late in topic", createdAt: T0 + 12_500 }));
+    expect(afterWatermark(repos.messages.recent(GROUP_SCOPE, 400, "t1"), "m13").map((m) => m.messageId)).toEqual(["late-t", "m14"]);
+    repos.messages.upsert(message(1, { messageId: "late-old", threadId: "t1", content: "very late in topic", createdAt: T0 + 1_500 }));
+    expect(repos.messages.get(GROUP_SCOPE, "late-old")!.createdAt).toBe(T0 + 13_001);
+    // Another conversation's watermark means nothing here.
+    const other = `${GROUP_SCOPE}9`;
+    repos.messages.upsert(message(1, { scopeKey: other, createdAt: 5 }));
+    expect(repos.messages.get(other, "m1")!.createdAt).toBe(5);
+  });
+
+  test("a late message stored while a summary is being written stays visible instead of slipping under the new watermark", async () => {
+    const repos = freshRepos();
+    const llm = new FakeLlm(() => {
+      // Arrives during the model call, stamped inside the part that is being folded.
+      repos.messages.upsert(message(2, { messageId: "during", content: "arrived during the call", createdAt: T0 + 2_500 }));
+      return { text: `Topics:\n- ${SUMMARY_MARKER}` };
+    });
+    const compactor = new ContextCompactor({ repos, llm, log: silentLog });
+    seed(repos, 1, 20);
+    const result = await compactor.compact(GROUP_SCOPE, null, budget);
+    expect(result.passes).toBe(1);
+    const input = llm.calls[0]!.messages[1]!.content as string;
+    expect(input).not.toContain("arrived during the call");
+    const stored = repos.summaries.get(GROUP_SCOPE)!;
+    expect(stored.msgCount).toBe(result.folded);
+    const kept = afterWatermark(repos.messages.recent(GROUP_SCOPE, 400), stored.lastMsgId).map((m) => m.messageId);
+    expect(kept[0]).toBe("during");
+    // Still every message is in the summary's input or after the watermark, and none is in both.
+    for (let i = 1; i <= 20; i++) expect(input.includes(body(i).slice(0, 10))).toBe(!kept.includes(`m${i}`));
+    expect(repos.messages.moveBehind(GROUP_SCOPE, "gone", ["m1"])).toBe(0);
+    expect(repos.messages.get(GROUP_SCOPE, "m1")!.createdAt).toBe(T0 + 1_000);
+  });
+
   test("a long backlog is folded in several bounded calls and a failed call does not move the watermark", async () => {
     const repos = freshRepos();
     let fail = true;

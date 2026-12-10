@@ -91,11 +91,13 @@ export class RetirementRegistry {
     return hit ? { reason: hit.reason, ...(hit.replacedBy ? { replacedBy: hit.replacedBy } : {}) } : null;
   }
 
-  /** A retired plugin, unless it was installed from an operator-added source (someone else's plugin under the same id). */
+  /**
+   * A retired plugin that was installed from the official marketplace. A copy from an operator-added source
+   * (someone else's plugin under the same id) or one uploaded by hand (the operator's own build, such as the
+   * `chat-notes` example of the SDK guide) is never flagged: only the official source can speak for its items.
+   */
   forPlugin(plugin: { id: string; installed: { sourceId: string | null } | null }): RetirementNotice | null {
-    if (!plugin.installed) return null;
-    const source = plugin.installed.sourceId;
-    if (source !== null && source !== OFFICIAL_SOURCE_ID) return null;
+    if (plugin.installed?.sourceId !== OFFICIAL_SOURCE_ID) return null;
     return this.find("plugin", plugin.id);
   }
 

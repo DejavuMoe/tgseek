@@ -447,12 +447,16 @@ export class MemoriesRepo {
     return this.db.query("DELETE FROM memories WHERE scope_key = ?").run(scopeKey).changes;
   }
 
-  /** Profile scopes (`<instanceId>:user:<userId>`) with their live entry counts, for the console's People view. */
-  profileScopes(now = Date.now()): Array<{ scopeKey: string; entries: number; shared: number; updatedAt: number }> {
-    return this.db.query<{ scopeKey: string; entries: number; shared: number; updatedAt: number }, { now: number }>(
-      `SELECT scope_key AS scopeKey, COUNT(*) AS entries, SUM(visibility = 'everywhere') AS shared,
-         MAX(max(created_at, updated_at)) AS updatedAt
-       FROM memories WHERE scope_key LIKE '%:user:%' AND ${ACTIVE} GROUP BY scope_key ORDER BY updatedAt DESC`,
+  /**
+   * Profile scopes (`<instanceId>:user:<userId>`) with their live entry counts, for the console's People view.
+   * A person whose entries are all retired is listed too (`entries` 0), so what was retired can still be restored.
+   */
+  profileScopes(now = Date.now()): Array<{ scopeKey: string; entries: number; shared: number; retired: number; updatedAt: number }> {
+    return this.db.query<{ scopeKey: string; entries: number; shared: number; retired: number; updatedAt: number }, { now: number }>(
+      `SELECT scope_key AS scopeKey, SUM(${ACTIVE}) AS entries, SUM(${ACTIVE} AND visibility = 'everywhere') AS shared,
+         SUM(superseded_at IS NOT NULL) AS retired, MAX(max(created_at, updated_at, COALESCE(superseded_at, 0))) AS updatedAt
+       FROM memories WHERE scope_key LIKE '%:user:%' AND (${ACTIVE} OR superseded_at IS NOT NULL)
+       GROUP BY scope_key ORDER BY updatedAt DESC`,
     ).all({ now });
   }
 
