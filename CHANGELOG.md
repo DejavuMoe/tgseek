@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Streaming, Search & Onboarding ([roadmap](docs/roadmap.md), milestone `v0.6.3`): answers appear while they are written, the bot keeps listening to a member after answering them, it can search the web with cited sources, new installations are guided to the point where members can talk to the bot, and what the bot says on its own comes in the language of the chat. There is no database migration (the schema stays `v8`) and no change to `compose.yaml` or `.env.example`.
+## [v0.6.3] - 2026-12-10
+
+Streaming, Search & Onboarding ([roadmap](docs/roadmap.md), milestone `v0.6.3`): answers appear while they are written, the bot keeps listening to a member after answering them, it can search the web with cited sources, new installations are guided to the point where members can talk to the bot, and what the bot says on its own comes in the language of the chat. There is no database migration (the schema stays `v8`); of the configuration files only the image tag in `.env.example` changes.
 
 ### Added
 
@@ -46,7 +48,7 @@ Streaming, Search & Onboarding ([roadmap](docs/roadmap.md), milestone `v0.6.3`):
 
 ### Upgrade notes
 
-- **No database migration and no configuration-file change.** The schema stays `v8`.
+- **No database migration.** The schema stays `v8`. The only configuration change is the image tag in `.env.example`.
 - **Answers stream by default.** A conversation can turn it off (**Conversation → How answers appear**); the "thinking" message still shows.
 - **Groups use `followup`.** If members now get answers they did not ask for, set the conversation to `strict`, or shorten the window.
 - **Web search is off until you set it up.** The **Dashboard** reminds you. The key of Brave or Tavily goes into the credential vault first and must be released to `tool:web_search`. A SearXNG instance needs `json` under `search.formats` in its `settings.yml`, and on a private network the switch **SearXNG is on a private network**.
@@ -62,7 +64,12 @@ Streaming, Search & Onboarding ([roadmap](docs/roadmap.md), milestone `v0.6.3`):
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.2
++TGSEEK_VERSION=v0.6.3
+```
 
 ## [v0.6.2] - 2026-12-10
 
