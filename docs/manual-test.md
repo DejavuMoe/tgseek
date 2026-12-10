@@ -27,11 +27,11 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 1`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
+| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 6`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.4.0","setupRequired":true}`; `healthy` after the start period. |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.4.0 (<commit>)`. |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.5.9","setupRequired":true}`; `healthy` after the start period. |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.5.9 (<commit>)`. |
 
 ---
 
@@ -141,13 +141,29 @@ Run this checklist on a VPS after deploying `v0.5.x`. Quoted phrases (*"…"*) a
 
 ---
 
+## 9a. Conversation context, sessions & slow turns
+
+| # | Action | Expected result |
+| --- | --- | --- |
+| 9a.1 | Write to the bot in Chinese, then in English, then in another language | Each reply is in the language of the latest message. With *"Always reply in French"* in the persona, replies are French whatever the user writes. |
+| 9a.2 | Ask for something that needs a tool (e.g. *"Fetch https://example.com and list its headings"*), then *"What was the second one again?"* | The follow-up is answered from the earlier result without another tool call (the logs show no second `tool executed`). |
+| 9a.3 ⚠️ | In a group, Owner asks for a tool result (e.g. the status of a system component); then Alt asks *"What did it tell them?"* | Alt gets only what the bot said in the chat. Tool results of the Owner's turn are never repeated to Alt. |
+| 9a.4 | **Agent & RBAC → Memory & chats → Sessions**: pick the conversation | The turns are listed newest first with their tool calls and results (collapsed, secrets masked); goal runs, background tasks and scheduled jobs carry a label. |
+| 9a.5 | **System & Security → General → Budgets & limits**: set the context budget to `compact`; in a busy group, mention the bot after a long discussion | The reply still knows the earlier topics (summary) and the latest messages word for word. **Memory & chats** shows the summary with the headings Topics / Decisions / Open / People. |
+| 9a.6 | In **Memory & chats**, open one conversation's **Context budget** and choose `generous` | Only that conversation changes; the drawer shows the effective token budget (never more than half of the model's window). |
+| 9a.7 | **Models**: open a saved model | The context window and output limit are shown (filled from the provider's listing where available) and can be edited; after a few turns a calibration factor appears. |
+| 9a.8 | Set the reply time limit to 60 s; as Owner ask for something slow (e.g. a long sandbox command or several large fetches) | After about 48 s the bot says the work continues in the background and names a task id; the result arrives as a background task. A caller without `task` / `code` gets a wrap-up of what was finished instead. |
+| 9a.9 | With rate limits on, send messages faster than the per-user limit | One notice (a reaction where the platform has them), not silence and not one notice per message. |
+
+---
+
 ## 10. MCP
 
 | # | Action | Expected result |
 | --- | --- | --- |
 | 10.1 | **Extensions → MCP servers → New**: transport `stdio`, command `npx`, arguments `-y @modelcontextprotocol/server-everything`; enable, sync | Tools are listed with read / write / destructive classification. The process runs in `./data/mcp-work/<id>`. |
 | 10.2 ⚠️ | Try command `sh` or `bash` | Refused (not on the allowlist). |
-| 10.3 | Owner (private): ask the bot to use one of the read-only tools (e.g. `echo`) | The tool runs; the result is used in the answer. |
+| 10.3 | Owner (private): ask the bot to use one of the read-only tools (e.g. `echo`) | A new server's tools wait for approval: the tool is not offered until you switch it on in the server's tool list (or mark the server **trusted**). Then it runs and the result is used in the answer. |
 | 10.4 ⚠️ | Switch a tool off, or leave a write tool without the write switch, then ask for it | The tool is not offered. Destructive tools need the destructive switch, the high-risk switch in **System & Security → General** and an owner-DM-only server. |
 | 10.5 | Add a Streamable HTTP server with a vault credential bound to `mcp:<id>` | Sync succeeds; the credential never appears in logs or tool results. |
 | 10.6 | `docker compose stop tgseek` while the stdio server runs | The child process is stopped with the service (`SIGTERM`, then `SIGKILL` after 2 s). |

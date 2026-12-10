@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v1`（`installed_plugins`、`channel_instances`、`plugin_kv`）。
+> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v6`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有）。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 
 tgseek 插件是一个基于 `@tgseek/sdk` 构建的 ES 模块。管理员在 Web 管理后台里安装它（来自插件商店、两个 HTTPS 直链或上传文件），审阅它申请的权限，然后打开开关。不需要重新构建 tgseek，也不需要重启：插件的挂载、改配置、升级和卸载都在服务运行中完成。
@@ -18,6 +18,9 @@ SDK 只给插件作者一个小接口，而不是核心的内部实现，所以�
 | 增加模型可调用的工具 | `api.tool(spec)` | `tools` | 注册到核心 `ToolExecutor`：能力（`anyOf`）与作用域检查、可信会话上下文、参数校验、隐私脱敏和审计日志照常生效。 |
 | 增加任务模板（playbook） | `api.playbook(def)` | `automation`：`playbook:<id>` | 与内置 playbook 共用执行器：只读采集、可选的模型分析、原子提交状态。 |
 | 运行后台任务 | `api.every(ms, fn)` | `automation`：`interval` | 间隔至少 60 秒，不会重叠执行，插件停止时结束。 |
+| 接收 Webhook | `api.webhook(handler)` | `automation`：`webhook` | 每个插件一个处理函数，地址为 `/webhooks/plugin/<id>[/<子路径>]`（`api.webhookPath`）。该路由没有管理员会话：插件要自己验证每个请求。 |
+| 唤醒目标 | `api.goals.emitWebhook(tag, context)` | `automation`：`webhook` | 唤醒监听 `tag` 的活动目标，返回唤醒的数量。目标自身的能力复核照常生效。 |
+| 发送主动通知 | `api.notify.sendMarkdown(scopeKey, markdown)` | `automation`：`notify` | 通过核心 `ActionPort` 向某个会话作用域发送已脱敏的 Markdown（最多 16 000 字符）。没有发出时返回 `false`。 |
 | 接入聊天平台 | `api.channel(driver)` | `channel`：平台 id | 管理员可为一个驱动创建任意多个实例，每个实例有自己的 id、设置、凭据和代理模式。 |
 | 保存状态 | `api.storage`、`ctx.storage` | `storage`：`plugin`、`chat` | SQLite `plugin_kv`，按插件隔离。工具里的存储还绑定当前会话作用域，一个群读不到另一个群的数据。 |
 | 读取网页 | `api.http`、`ctx.http` | `network`：主机名 | 只允许 `GET`/`HEAD` 和 GraphQL 查询，有 SSRF 检查和大小上限，配置了网页代理时失败即关闭。 |
@@ -91,7 +94,7 @@ bun build index.ts --target=bun --format=esm \
   --outfile chat-notes.mjs
 ```
 
-在 Web 管理后台 → 插件与模板 里安装：**手动安装** → 上传 `manifest.json` 和 `chat-notes.mjs`（或填写两个 HTTPS 直链）→ 审阅权限 → 批准。新安装的插件一律**停用**，在列表里打开开关才会运行。页面会显示每个插件的版本、风险等级、权限、已注册的内容和启动失败的原因，并可编辑它的设置。
+在 Web 管理后台 → 扩展 里安装：页面标题栏的**手动安装**按钮 → 上传 `manifest.json` 和 `chat-notes.mjs`（或填写两个 HTTPS 直链）→ 审阅权限 → 批准。新安装的插件一律**停用**，在列表里打开开关才会运行。页面会显示每个插件的版本、风险等级、权限、已注册的内容和启动失败的原因，并可编辑它的设置。
 
 可运行的示例在 `examples/plugins/`：
 
@@ -188,7 +191,7 @@ bun build index.ts --target=bun --format=esm \
 | `configSchema` | `z.ZodType?` | 默认没有设置。默认值在 `setup` 之前应用。 |
 | `setup(api)` | `(api) => void \| Promise<void>` | 见第 4 节。 |
 
-清单另有 `kind`（`plugin`；`template` 和 `skill` 留给后续里程碑，目前不可安装）、`minCoreVersion`、`author`、`entry`，以及可选的 JSON Schema 形式的 `configSchema`（供管理后台表单使用）。
+清单另有 `kind`（`plugin`；schema 里还列有 `template` 和 `skill`，但插件引擎只安装 `plugin`：`skill` 包要从插件市场作为技能安装，见第 7 节；`template` 不可安装）、`minCoreVersion`、`author`、`entry`，以及可选的 JSON Schema 形式的 `configSchema`（供管理后台表单使用）。
 
 ### 5.2 `PluginApi`
 
@@ -204,6 +207,10 @@ bun build index.ts --target=bun --format=esm \
 | `storage` | 插件级键值存储（5.4）。 |
 | `http` | 只读 HTTP 客户端（5.5），以主人身份访问。 |
 | `secrets` | `consumer`（`plugin:<id>`）和 `has(name)`：密钥是否存在、已授权给本插件且类型在许可范围内。 |
+| `webhookPath` | `/webhooks/plugin/<id>`：本插件在后台监听端口上的入站 Webhook 路径。 |
+| `webhook(handler)` | 注册本插件唯一的入站 HTTP 处理函数 `(req: Request) => Response`（需要 `automation`：`webhook`）。插件未激活时返回 `503`。 |
+| `notify` | `sendMarkdown(scopeKey, markdown)`：向某个会话作用域主动发消息（需要 `automation`：`notify`）。 |
+| `goals` | `emitWebhook(tag, context)`：唤醒监听该 Webhook 标签的目标（需要 `automation`：`webhook`）。 |
 
 ### 5.3 工具：`defineTool(spec)`
 
@@ -225,6 +232,7 @@ bun build index.ts --target=bun --format=esm \
 | `chat` | 当前会话的 `{ scopeKey, type, instanceId, chatId, title }`。 |
 | `isOwnerDm` | 仅在主人本人的私聊里为真。 |
 | `job` | 由定时智能体任务调用时为 `{ id, title }`。 |
+| `turn` | 触发消息的事实，取自通道事件而不是模型输出：`replyToUserId`、`replyToMessageId`、`triggerMessageId`、`threadId`（都是可选的）。定时任务里没有。 |
 | `signal` | 超时或插件停止时触发。 |
 | `storage` | 同时绑定本插件**和**当前会话作用域的键值存储。 |
 | `http` | 以调用者身份访问的只读 HTTP 客户端。 |
@@ -358,6 +366,8 @@ tools: [
 
 第 2 代索引条目带有 `schemaVersion: 2`、清单字段、`manifestUrl` + `sha256`（清单的哈希）和 `bundleUrl` + `bundleSha256`。旧一代的条目会列出，但标为不可安装。所有内容都由核心的只读客户端下载（遵守网页代理与 SSRF 规则），并在显示权限审阅前与索引里的哈希核对。
 
+市场条目也可以是 `kind: "skill"`，即 `SKILL.md` 技能包。它会被下载、核对 SHA-256，并一键安装到技能管理器，默认关闭，更新时保留启用状态和作用域。技能只是提示词文本，不申请任何权限，所以没有权限审阅；请在智能体与权限 → 技能里启用。
+
 镜像里不内置任何插件：插件来自市场源、两个 HTTPS 直链，或上传的文件。
 
 ---
@@ -391,4 +401,4 @@ tools: [
 - **为什么用内容寻址的文件？** 一个版本对应一个文件、一个模块身份：升级和回滚不会拿到旧代码，文件名本身就是校验和。
 - **为什么由宿主提供模块？** 插件如果自带一份 `zod` 或 `cordis`，与核心之间的 `instanceof` 和 schema 检查就会失败。共享三个包让插件文件更小，也保持兼容。
 - **为什么是接口层而不是 Cordis `Context`？** 核心可以在内部变化时保持 `PluginApi` 稳定，而且它是执行权限检查的唯一位置。
-- **v2 不包含**：从后台循环发送消息、功能插件直接调用模型、`template` 和 `skill` 类型的包，以及基于 MCP 的远程插件（路线图）。
+- **v2 不包含**：功能插件直接调用模型（playbook 可以请求一次分析步骤）、可安装的 `template` 包、经插件引擎安装的 `skill` 包（技能有自己的市场安装流程），以及基于 MCP 的远程插件（路线图）。主动消息已有 `api.notify.sendMarkdown`。
