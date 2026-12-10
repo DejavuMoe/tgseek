@@ -8,7 +8,7 @@ import type { Repos } from "../db/repo";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, TEXT_MODEL_SLOTS, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import type { ChatConfig } from "../db/repo/settings";
 import type { ActionTokenStore } from "../format/action-tokens";
@@ -35,6 +35,7 @@ import {
   GLOBAL_SCOPE_KEY,
   GRANTABLE_CAPABILITIES,
   globalSubjectId,
+  isProfileScopeKey,
   isValidInstanceId,
   isValidRawId,
   isValidScopeKey,
@@ -51,6 +52,7 @@ import { McpManagerError, type McpManager } from "../mcp/manager";
 import type { Playground } from "../llm/playground";
 import { skillIdSchema, type SkillManager } from "../skills/manager";
 import type { ProxyRouter } from "../web/proxy-router";
+import { handleMemoryApi } from "./memory-routes";
 import { handleAgentApi, type AgentApiDeps } from "./agent-routes";
 
 export interface AdminSummary {
@@ -63,8 +65,8 @@ export interface AdminSummary {
   updatedAt: number;
 }
 
-export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "background" | "goals" | "reflection" | "proxyTest"> {
-  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & {
+export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "goals" | "reflection" | "proxyTest"> {
+  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes">> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];
       get?(scopeKey: string, threadId?: string | null): AdminSummary | null;
@@ -94,7 +96,9 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "background" | "
   /** Operator settings that used to be environment variables. */
   runtimeSettings?: RuntimeSettings;
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
-  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo">>;
+  /** Console "record now": writes the episodes of every lane at rest. */
+  recordEpisodes?: () => Promise<{ lanes: number; written: number; summarized: number }>;
+  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot">>;
   multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
@@ -484,8 +488,10 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
 
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
-  const agent = await handleAgentApi(req, url, deps);
+  const agent = await handleAgentApi(req, url, { ...deps, retiredSkill: (skill) => marketplace?.retirements.forSkill(skill) ?? null });
   if (agent) return agent;
+  const memory = await handleMemoryApi(req, url, { repos, recordEpisodes: deps.recordEpisodes });
+  if (memory) return memory;
   const [, , section, first, second, third, ...rest] = url.pathname.split("/");
   const llmSlots = section === "llm" && first === "slots";
   const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];
@@ -505,7 +511,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (!id && method === "GET") {
     switch (resource) {
       case "overview": return json(await overview(deps));
-      case "plugins": return json({ plugins: pluginEngine?.list() ?? [] });
+      case "plugins":
+        // `retired`: the official marketplace dropped this plugin; the console suggests uninstalling it.
+        return json({ plugins: (pluginEngine?.list() ?? []).map((plugin) => ({ ...plugin, retired: marketplace?.retirements.forPlugin(plugin) ?? null })) });
       case "providers": {
         const allModels = repos.providers.listModels();
         const byProvider = new Map<string, typeof allModels>();
@@ -544,6 +552,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               ),
             };
           }),
+          // Which slot answers a request on each text slot right now (itself, its stand-in, or null).
+          serving: Object.fromEntries(TEXT_MODEL_SLOTS.map((slot) => [slot, llm.servingSlot?.(slot) ?? null])),
         });
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
@@ -886,7 +896,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       return json(saved);
     }
     if (id && !action && method === "DELETE") {
-      return json({ cleared: repos.providers.clearSlot(validate(multimodalSlot, id)) });
+      // Every slot but `chat` may be left empty: the optional ones switch their feature off, the text ones are
+      // answered by their stand-in (`SLOT_FALLBACKS`).
+      return json({ cleared: repos.providers.clearSlot(validate(z.enum(MODEL_SLOTS).exclude(["chat"]), id)) });
     }
     if (id && action === "test" && method === "POST" && deps.multimodal) {
       try {
@@ -998,7 +1010,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   if (resource === "memories" && id === "scopes" && !action && method === "GET") {
-    return json({ scopes: repos.memories.scopeStats().map((scope) => ({
+    // Profiles are listed under People (`/api/memories/people`), not among the conversations.
+    return json({ scopes: repos.memories.scopeStats().filter((scope) => !isProfileScopeKey(scope.scopeKey)).map((scope) => ({
       ...scope,
       nightlyEligible: scope.scopeKey !== "global" && scope.unreviewed >= LLM_CONSOLIDATION_MIN,
     })) });

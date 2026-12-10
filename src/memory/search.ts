@@ -1,5 +1,21 @@
+/**
+ * Memory recall (ME-4, ME-8).
+ *
+ * A memory reaches a prompt only when it is relevant to the question: it must
+ * share enough words with it (the lexical floor) or be closer to it than the
+ * embedding model's own threshold (the semantic floor). Nothing is added to
+ * fill empty places, so a turn may recall no memory at all. Candidates that
+ * pass are fused by rank, then nudged by recency, use and confidence.
+ *
+ * Vectors are stored at unit length, so similarity is a dot product. A scope's
+ * vectors are kept in a small cache keyed by a fingerprint of its rows, and
+ * the query embedding gets a time budget on the reply path: when the provider
+ * is slow, recall continues with the lexical ranking alone.
+ */
 import type { Repos } from "../db/repo";
-import type { Memory } from "../db/repo/memories";
+import { cjkBigramsOf, type Memory } from "../db/repo/memories";
+import type { Logger } from "../logger";
+import type { TaskTracker } from "../util/tasks";
 
 export interface MemoryEmbedder {
   model: string;
@@ -28,77 +44,466 @@ export async function indexMemoryEmbeddings(
   return pending.length < INDEX_BATCH_SIZE ? 0 : pending[pending.length - 1]!.id;
 }
 
-interface SearchOptions {
+// ---------------------------------------------------------------------------
+// Indexing queue
+
+const QUEUE_MAX = 5_000;
+
+export interface MemoryIndexerDeps {
+  repos: Pick<Repos, "memories">;
+  embedder: () => MemoryEmbedder | undefined;
+  scrub: (text: string) => string;
+  tasks: Pick<TaskTracker, "spawn">;
+  signal: AbortSignal;
+  log?: Logger;
+}
+
+/**
+ * Embeds memories as they are written (ME-8). `enqueue` is called for every
+ * new or reworded memory; `sweep` walks whatever is still missing a vector of
+ * the current model (after a start, a model change or a failed request).
+ */
+/** A full sweep runs at least this often while an embedding model is assigned. */
+export const SWEEP_INTERVAL_MS = 10 * 60_000;
+
+export class MemoryIndexer {
+  private readonly queue: Array<{ scopeKey: string; id: number }> = [];
+  private readonly queued = new Set<number>();
+  private running = false;
+  private sweptModel: string | null = null;
+  private sweptAt = 0;
+
+  constructor(private readonly deps: MemoryIndexerDeps) {}
+
+  get pending(): number {
+    return this.queue.length;
+  }
+
+  enqueue(memory: Pick<Memory, "id" | "scopeKey">): void {
+    if (this.deps.signal.aborted || this.queued.has(memory.id) || this.queue.length >= QUEUE_MAX) return;
+    if (!this.deps.embedder()) return;
+    this.queued.add(memory.id);
+    this.queue.push({ scopeKey: memory.scopeKey, id: memory.id });
+    this.drain();
+  }
+
+  /**
+   * Cheap periodic check: sweeps at once when the embedding model appeared or
+   * changed (memories saved before it was assigned have no vector yet), and
+   * otherwise every `SWEEP_INTERVAL_MS` to retry what a failed request left.
+   */
+  tick(now = Date.now()): void {
+    const model = this.deps.embedder()?.model ?? null;
+    if (model === null) {
+      this.sweptModel = null;
+      return;
+    }
+    if (model !== this.sweptModel || now - this.sweptAt >= SWEEP_INTERVAL_MS) this.sweep(now);
+  }
+
+  /** Queues every live memory that has no vector of the current model. */
+  sweep(now = Date.now()): void {
+    const embedder = this.deps.embedder();
+    if (!embedder || this.deps.signal.aborted) return;
+    this.sweptModel = embedder.model;
+    this.sweptAt = now;
+    let cursor = 0;
+    while (this.queue.length < QUEUE_MAX) {
+      const page = this.deps.repos.memories.pendingEmbeddings(embedder.model, cursor, 200);
+      if (page.length === 0) break;
+      for (const memory of page) {
+        if (this.queued.has(memory.id)) continue;
+        this.queued.add(memory.id);
+        this.queue.push({ scopeKey: memory.scopeKey, id: memory.id });
+      }
+      cursor = page[page.length - 1]!.id;
+      if (page.length < 200) break;
+    }
+    this.drain();
+  }
+
+  private drain(): void {
+    if (this.running || this.queue.length === 0) return;
+    this.running = true;
+    const started = this.deps.tasks.spawn(async () => {
+      try {
+        for (let item = this.queue.shift(); item; item = this.queue.shift()) {
+          this.queued.delete(item.id);
+          if (this.deps.signal.aborted) return;
+          const embedder = this.deps.embedder();
+          if (!embedder) return;
+          const memory = this.deps.repos.memories.get(item.scopeKey, item.id);
+          if (!memory) continue;
+          try {
+            const vector = await embedder.embed(this.deps.scrub(memory.fact));
+            if (this.deps.signal.aborted) return;
+            // `saveEmbedding` refuses the vector when the fact changed meanwhile; the change queued it again.
+            if (vector && this.deps.embedder()?.model === embedder.model) this.deps.repos.memories.saveEmbedding(memory, embedder.model, vector);
+          } catch (err) {
+            // A failed request is retried by the next sweep; do not hammer a failing provider.
+            this.deps.log?.debug("memory embedding failed", { memoryId: item.id, err });
+            this.queue.length = 0;
+            this.queued.clear();
+            return;
+          }
+        }
+      } finally {
+        this.running = false;
+      }
+    }, () => {
+      this.running = false;
+    });
+    if (!started) this.running = false; // shutting down
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Lexical floor
+
+/** English words too common to show that two texts are about the same thing. */
+const STOPWORDS = new Set([
+  "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was", "one", "our", "out", "day",
+  "get", "has", "him", "his", "how", "new", "now", "old", "see", "two", "way", "who", "did", "its", "let", "put", "say",
+  "she", "too", "use", "that", "with", "have", "this", "will", "your", "from", "they", "know", "want", "been", "good",
+  "much", "some", "time", "very", "when", "come", "here", "just", "like", "long", "make", "many", "more", "only", "over",
+  "such", "take", "than", "them", "well", "were", "what", "about", "would", "there", "their", "which", "could", "other",
+  "these", "think", "please", "should", "does", "doing", "into", "then", "also", "because", "where", "why", "yes",
+]);
+
+const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const WORD = /[\p{L}\p{N}]+/gu;
+/** A shared word at least this long is specific enough to count on its own. */
+const STRONG_WORD_CHARS = 5;
+
+export interface QueryTerms {
+  /** Lower-cased non-CJK words of three or more characters, common words removed. */
+  words: Set<string>;
+  /** Two-character windows of CJK runs, common function words removed. */
+  grams: Set<string>;
+}
+
+function wordsOf(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const token of text.toLowerCase().replace(CJK_RUN, " ").match(WORD) ?? []) {
+    if ([...token].length >= 3 && !STOPWORDS.has(token)) out.add(token);
+  }
+  return out;
+}
+
+/** Characters of grammar, not of topic: a bigram holding one says little about what a question is about. */
+const CJK_FUNCTION_CHARS = new Set([..."的了是在有和与或也都就还吗呢吧啊呀么什怎哪谁这那我你他她它们个请问"]);
+
+export function queryTermsOf(text: string): QueryTerms {
+  const grams = cjkBigramsOf(text, 64);
+  // "群规是什么" is about 群规; 规是, 是什 and 什么 would only raise the bar for the fact that answers it.
+  const topical = grams.filter((gram) => ![...gram].some((char) => CJK_FUNCTION_CHARS.has(char)));
+  return { words: wordsOf(text), grams: new Set(topical.length > 0 ? topical : grams) };
+}
+
+/**
+ * The lexical floor: whether `fact` shares enough with the query to be about
+ * the same thing. One long word, or two shared terms of any kind, is enough.
+ * A query with at most two terms needs only one of them, and a query without
+ * any term (a single character, a symbol) is not judged here.
+ */
+export function passesLexicalFloor(terms: QueryTerms, fact: string): boolean {
+  const total = terms.words.size + terms.grams.size;
+  if (total === 0) return true;
+  const factWords = wordsOf(fact);
+  const lower = fact.toLowerCase();
+  let shared = 0;
+  for (const word of terms.words) {
+    if (!factWords.has(word)) continue;
+    if ([...word].length >= STRONG_WORD_CHARS) return true;
+    shared++;
+  }
+  for (const gram of terms.grams) if (lower.includes(gram)) shared++;
+  return shared >= (total <= 2 ? 1 : 2);
+}
+
+// ---------------------------------------------------------------------------
+// Semantic floor
+
+/** Starting thresholds by model family, used until an installation has enough vectors to measure its own. */
+const MODEL_THRESHOLDS: ReadonlyArray<[RegExp, number]> = [
+  [/text-embedding-3/i, 0.3],
+  [/text-embedding-ada/i, 0.78],
+  [/gemini-embedding|text-embedding-00|embedding-001/i, 0.55],
+  [/bge|gte|e5|m3e|jina|nomic|minilm|mxbai/i, 0.55],
+];
+export const DEFAULT_SIMILARITY_THRESHOLD = 0.45;
+const CALIBRATION_MIN_VECTORS = 30;
+const CALIBRATION_SAMPLE = 160;
+const CALIBRATION_TTL_MS = 6 * 3_600_000;
+const THRESHOLD_MIN = 0.2;
+const THRESHOLD_MAX = 0.85;
+
+export function defaultThresholdFor(model: string): number {
+  return MODEL_THRESHOLDS.find(([pattern]) => pattern.test(model))?.[1] ?? DEFAULT_SIMILARITY_THRESHOLD;
+}
+
+function toFloat32(blob: Uint8Array, dim: number): Float32Array | null {
+  if (blob.byteLength !== dim * Float32Array.BYTES_PER_ELEMENT) return null;
+  return new Float32Array(Uint8Array.from(blob).buffer);
+}
+
+function dot(a: Float32Array, b: Float32Array, offset = 0): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i]! * b[offset + i]!;
+  return sum;
+}
+
+/**
+ * The similarity a pair of memories needs to count as related, measured per
+ * embedding model (models differ widely: unrelated texts score near 0.1 with
+ * one and near 0.7 with another). The baseline is the similarity of random
+ * pairs of this installation's own memories; a hit must stand clearly above
+ * it (mean plus 1.5 standard deviations).
+ */
+export class SimilarityCalibrator {
+  private readonly cache = new Map<string, { threshold: number; at: number }>();
+
+  constructor(private readonly repos: Pick<Repos, "memories">, private readonly now: () => number = Date.now) {}
+
+  thresholdFor(model: string): number {
+    const cached = this.cache.get(model);
+    if (cached && this.now() - cached.at < CALIBRATION_TTL_MS) return cached.threshold;
+    const threshold = this.measure(model) ?? defaultThresholdFor(model);
+    this.cache.set(model, { threshold, at: this.now() });
+    return threshold;
+  }
+
+  private measure(model: string): number | null {
+    const vectors: Float32Array[] = [];
+    for (const row of this.repos.memories.sampleVectors(model, CALIBRATION_SAMPLE)) {
+      const vector = toFloat32(row.vector, row.dim);
+      if (vector && (vectors.length === 0 || vector.length === vectors[0]!.length)) vectors.push(vector);
+    }
+    if (vectors.length < CALIBRATION_MIN_VECTORS) return null;
+    // Each vector against the ones a fixed stride away: a deterministic sample of pairs.
+    const sims: number[] = [];
+    for (const stride of [1, 7, 13]) {
+      for (let i = 0; i + stride < vectors.length; i++) sims.push(dot(vectors[i]!, vectors[i + stride]!));
+    }
+    const mean = sims.reduce((sum, x) => sum + x, 0) / sims.length;
+    const deviation = Math.sqrt(sims.reduce((sum, x) => sum + (x - mean) ** 2, 0) / sims.length);
+    const threshold = mean + 1.5 * deviation;
+    return Number.isFinite(threshold) ? Math.min(THRESHOLD_MAX, Math.max(THRESHOLD_MIN, threshold)) : null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Vector cache
+
+const CACHE_SCOPES = 64;
+
+interface ScopeVectors {
+  stamp: string;
+  model: string;
+  dim: number;
+  ids: number[];
+  /** `ids.length × dim` unit vectors, row by row. */
+  matrix: Float32Array;
+}
+
+/** Keeps the vectors of recently used scopes in memory; an entry is reused while the scope's fingerprint is unchanged. */
+export class MemoryVectorCache {
+  private readonly scopes = new Map<string, ScopeVectors>();
+
+  load(memories: Repos["memories"], scopeKey: string, model: string, dim: number): ScopeVectors {
+    const stamp = memories.embeddingStamp(scopeKey, model);
+    const key = `${scopeKey}\n${model}`;
+    const cached = this.scopes.get(key);
+    if (cached && cached.stamp === stamp && cached.dim === dim) {
+      this.scopes.delete(key);
+      this.scopes.set(key, cached); // most recently used last
+      return cached;
+    }
+    const rows = memories.embeddingVectors(scopeKey, model).filter((row) => row.dim === dim && row.vector.byteLength === dim * 4);
+    const matrix = new Float32Array(rows.length * dim);
+    rows.forEach((row, index) => matrix.set(new Float32Array(Uint8Array.from(row.vector).buffer), index * dim));
+    const entry: ScopeVectors = { stamp, model, dim, ids: rows.map((row) => row.id), matrix };
+    this.scopes.set(key, entry);
+    if (this.scopes.size > CACHE_SCOPES) this.scopes.delete(this.scopes.keys().next().value as string);
+    return entry;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Recall
+
+export interface RecallOptions {
   scopeKey: string;
   query: string;
   limit?: number;
   now?: number;
-  /** Free-text recall, with recent memories to fill otherwise empty prompt slots. */
+  /**
+   * Automatic recall for a free-text message: the lexical floor applies. When
+   * false the query is a keyword search someone asked for, and every lexical
+   * match counts.
+   */
   related?: boolean;
   embed?: MemoryEmbedder["embed"];
   model?: string;
+  /** Longest wait for the query embedding; after it recall goes on without vectors. */
+  embedBudgetMs?: number;
+  cache?: MemoryVectorCache;
+  calibrator?: SimilarityCalibrator;
+  /** Similarity floor override (tests, the console's test box). */
+  threshold?: number;
+}
+
+export interface RecallHit {
+  memory: Memory;
+  score: number;
+  /** Passed the lexical floor. */
+  lexical: boolean;
+  /** Cosine similarity to the query, when vectors were compared. */
+  similarity?: number;
 }
 
 const RRF_K = 60;
+const RANK_DEPTH = 40;
+const RECENCY_WEIGHT = 0.0015;
+const USE_WEIGHT = 0.001;
+const RECENCY_HALF_LIFE_DAYS = 60;
+const DAY_MS = 86_400_000;
 
-function cosine(query: Float32Array, candidate: Float32Array, queryNorm: number): number {
-  let dot = 0;
-  let squared = 0;
-  for (const [i, value] of candidate.entries()) {
-    dot += query[i]! * value;
-    squared += value * value;
+async function embedWithin(embed: MemoryEmbedder["embed"], query: string, budgetMs?: number): Promise<Float32Array | null> {
+  const request = embed(query).catch(() => null); // embedding availability never blocks lexical recall
+  if (!budgetMs) return request;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), budgetMs);
+  });
+  try {
+    return await Promise.race([request, timeout]);
+  } finally {
+    clearTimeout(timer);
   }
-  return dot / (queryNorm * Math.sqrt(squared));
 }
 
-export async function searchMemoriesHybrid(
-  { memories }: Pick<Repos, "memories">,
-  { scopeKey, query, limit = 8, now = Date.now(), related, embed, model }: SearchOptions,
-): Promise<Memory[]> {
-  if (limit < 1) return [];
-  let queryVector: Float32Array | null = null;
-  if (embed && query.trim() && memories.hasEmbeddings(scopeKey, model ?? null, now)) {
-    try {
-      queryVector = await embed(query);
-    } catch {
-      // Embedding availability must never prevent lexical recall.
-    }
-  }
-  const queryNorm = Math.sqrt(queryVector?.reduce((sum, x) => sum + x * x, 0) ?? 0);
-  const lexical = (n: number, fillRecent: boolean) => related
-    ? memories.related(scopeKey, query, n, now, fillRecent)
-    : memories.search(scopeKey, query, n, now);
-  if (!queryVector || !Number.isFinite(queryNorm) || queryNorm === 0) return lexical(limit, true);
+function unit(vector: Float32Array): Float32Array | null {
+  let sum = 0;
+  for (const value of vector) sum += value * value;
+  if (!Number.isFinite(sum) || sum === 0) return null;
+  const norm = Math.sqrt(sum);
+  return vector.map((value) => value / norm);
+}
 
-  const rows = memories.embeddings(scopeKey, model ?? null, now);
-  // Equal dimensions do not make different models' vectors comparable.
-  if (new Set(rows.map((row) => row.model)).size > 1) return lexical(limit, true);
-  const semantic: { memory: Memory; similarity: number }[] = [];
-  for (const { memory, dim, vector } of rows) {
-    if (dim !== queryVector.length || vector.byteLength !== dim * Float32Array.BYTES_PER_ELEMENT) continue;
-    const values = new Float32Array(Uint8Array.from(vector).buffer);
-    const similarity = cosine(queryVector, values, queryNorm);
-    if (Number.isFinite(similarity) && similarity > 0) semantic.push({ memory, similarity });
-  }
-  if (semantic.length === 0) return lexical(limit, true);
-  semantic.sort((a, b) => b.similarity - a.similarity || b.memory.id - a.memory.id);
+/** Relevant memories of one scope, best first, each with how it qualified. May be empty. */
+export async function recallMemories(repos: Pick<Repos, "memories">, opts: RecallOptions): Promise<RecallHit[]> {
+  const { memories } = repos;
+  const { scopeKey, query, limit = 8, now = Date.now(), related = false } = opts;
+  if (limit < 1 || !query.trim()) return [];
+  const depth = Math.max(limit, RANK_DEPTH);
 
-  const byId = new Map<number, { memory: Memory; score: number }>();
-  const depth = Math.max(limit, 40);
-  for (const ranking of [lexical(depth, false), semantic.slice(0, depth).map(({ memory }) => memory)]) {
-    for (const [index, memory] of ranking.entries()) {
-      const score = 1 / (RRF_K + index + 1);
-      const hit = byId.get(memory.id);
-      if (hit) hit.score += score;
-      else byId.set(memory.id, { memory, score });
+  // Lexical ranking: the trigram and bigram path, plus plain keywords for an explicit search.
+  const terms = queryTermsOf(query);
+  const lexical: Memory[] = [];
+  const seen = new Set<number>();
+  const candidates = related
+    ? memories.related(scopeKey, query, depth, now)
+    : [...memories.search(scopeKey, query, depth, now), ...memories.related(scopeKey, query, depth, now)];
+  for (const memory of candidates) {
+    if (seen.has(memory.id)) continue;
+    seen.add(memory.id);
+    if (!related || passesLexicalFloor(terms, memory.fact)) lexical.push(memory);
+  }
+
+  // Semantic ranking: only when the scope holds vectors of exactly one comparable model.
+  const semantic: Array<{ id: number; similarity: number }> = [];
+  const model = opts.model ?? null;
+  const models = opts.embed ? memories.embeddingModels(scopeKey) : [];
+  const usable = model ? models.includes(model) : models.length === 1;
+  if (opts.embed && usable) {
+    const vectorModel = model ?? models[0]!;
+    const queryVector = unit((await embedWithin(opts.embed, query, opts.embedBudgetMs)) ?? new Float32Array(0));
+    if (queryVector) {
+      const vectors = (opts.cache ?? new MemoryVectorCache()).load(memories, scopeKey, vectorModel, queryVector.length);
+      const threshold = opts.threshold ?? opts.calibrator?.thresholdFor(vectorModel) ?? defaultThresholdFor(vectorModel);
+      for (let row = 0; row < vectors.ids.length; row++) {
+        const similarity = dot(queryVector, vectors.matrix, row * vectors.dim);
+        if (Number.isFinite(similarity) && similarity >= threshold) semantic.push({ id: vectors.ids[row]!, similarity });
+      }
+      semantic.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
+      // Some room above the ranking depth: the cache also holds memories that expired since it was loaded.
+      semantic.length = Math.min(semantic.length, depth * 2);
     }
   }
-  const results = [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit).map(({ memory }) => memory);
-  if (related && results.length < limit) {
-    for (const memory of memories.listRecent(scopeKey, limit, now)) {
-      if (results.length === limit) break;
-      if (!byId.has(memory.id)) results.push(memory);
+
+  const byId = new Map<number, RecallHit>();
+  for (const [rank, memory] of lexical.entries()) {
+    byId.set(memory.id, { memory, score: 1 / (RRF_K + rank + 1), lexical: true });
+  }
+  const missing = semantic.filter((hit) => !byId.has(hit.id)).map((hit) => hit.id);
+  const fetched = new Map(memories.getMany(scopeKey, missing, now).map((memory) => [memory.id, memory]));
+  // An expired memory takes no rank: the live ones move up.
+  const live = semantic.filter((hit) => byId.has(hit.id) || fetched.has(hit.id)).slice(0, depth);
+  for (const [rank, { id, similarity }] of live.entries()) {
+    const score = 1 / (RRF_K + rank + 1);
+    const hit = byId.get(id);
+    if (hit) {
+      hit.score += score;
+      hit.similarity = similarity;
+    } else {
+      const memory = fetched.get(id);
+      if (memory) byId.set(id, { memory, score, lexical: false, similarity });
     }
   }
-  return results;
+  for (const hit of byId.values()) {
+    const { memory } = hit;
+    const touched = Math.max(memory.createdAt, memory.updatedAt, memory.lastUsedAt ?? 0);
+    const recency = 0.5 ** (Math.max(0, now - touched) / DAY_MS / RECENCY_HALF_LIFE_DAYS);
+    hit.score = (hit.score + RECENCY_WEIGHT * recency + USE_WEIGHT * (Math.min(memory.useCount, 10) / 10)) * (0.85 + 0.15 * memory.confidence);
+  }
+  return [...byId.values()].sort((a, b) => b.score - a.score || b.memory.id - a.memory.id).slice(0, limit);
+}
+
+export interface MemoryRecallDeps {
+  repos: Pick<Repos, "memories">;
+  /** The current embedding model, if one is assigned. */
+  embedder: () => MemoryEmbedder | undefined;
+  /** Applied to the query before it leaves for the embedding provider. */
+  scrub: (text: string) => string;
+}
+
+/** Recall with the process-wide vector cache and per-model thresholds; shared by the reply path and the tools. */
+export class MemoryRecall {
+  readonly cache = new MemoryVectorCache();
+  readonly calibrator: SimilarityCalibrator;
+
+  constructor(private readonly deps: MemoryRecallDeps) {
+    this.calibrator = new SimilarityCalibrator(deps.repos);
+  }
+
+  recall(opts: Omit<RecallOptions, "embed" | "model" | "cache" | "calibrator">): Promise<RecallHit[]> {
+    const embedder = this.deps.embedder();
+    return recallMemories(this.deps.repos, {
+      ...opts,
+      model: embedder?.model,
+      embed: embedder ? (query) => embedder.embed(this.deps.scrub(query)) : undefined,
+      cache: this.cache,
+      calibrator: this.calibrator,
+    });
+  }
+}
+
+/** `recallMemories` without the scores. */
+export async function searchMemoriesHybrid(repos: Pick<Repos, "memories">, opts: RecallOptions): Promise<Memory[]> {
+  return (await recallMemories(repos, opts)).map((hit) => hit.memory);
+}
+
+/** The text recall searches with: the message, what it replies to and the caller's previous messages (ME-4). */
+export function recallQueryOf(trigger: string, previous: readonly string[] = [], repliedTo?: string | null, maxChars = 1_200): string {
+  const parts = [trigger, repliedTo ?? "", ...previous].map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const out: string[] = [];
+  let used = 0;
+  for (const part of parts) {
+    if (used >= maxChars) break;
+    const clipped = [...part].slice(0, maxChars - used).join("");
+    out.push(clipped);
+    used += clipped.length;
+  }
+  return out.join("\n");
 }

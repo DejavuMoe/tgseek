@@ -255,12 +255,15 @@ test("the active embedding slot indexes old facts and updates hybrid recall afte
   assign("embedding");
   const openai = current()!;
   await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
-  expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "Where is the venue?", ...openai })).toEqual([memory]);
+  // Automatic recall (`related`): the question shares no word with the fact, so only the vectors can find it.
+  const recall = { scopeKey: GROUP_SCOPE, query: "Where is the venue?", related: true };
+  expect(await searchMemoriesHybrid(repos, { ...recall, ...openai })).toEqual([memory]);
   assign("embedding", "vectors", "google");
   const gemini = current()!;
-  expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "Where is the venue?", ...gemini })).toEqual([]);
+  // Vectors of another model are never compared: nothing is found until the new model has indexed the fact.
+  expect(await searchMemoriesHybrid(repos, { ...recall, ...gemini })).toEqual([]);
   await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
-  expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "Where is the venue?", ...gemini })).toEqual([memory]);
+  expect(await searchMemoriesHybrid(repos, { ...recall, ...gemini })).toEqual([memory]);
   expect(repos.memories.hasEmbeddings(GROUP_SCOPE, openai.model, Date.now())).toBe(false);
 });
 

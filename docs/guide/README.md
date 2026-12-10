@@ -18,10 +18,15 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 - [WeChat (ClawBot)](channels/weixin.md): QR code binding, private chats only.
 - [OneBot v11 (QQ)](channels/onebot.md): connecting NapCat, Lagrange.OneBot, LLOneBot or go-cqhttp.
 
+## Memory and knowledge
+
+- [Memory](memory.md): what the bot remembers about a conversation and about each person, who can see it, records of earlier work, and what it costs.
+- [Knowledge base](knowledge-base.md): importing documents, cited answers, strict mode for FAQ groups, sharing global documents.
+
 ## Extending the bot
 
 - [Browser through MCP](browser-through-mcp.md): attach a browser as an MCP server, and what the hardened container allows.
 
 ## When something goes wrong
 
-- [Troubleshooting](troubleshooting.md): silent bot, model errors, console access, lost password, key file, proxy, MCP, sandbox and logs.
+- [Troubleshooting](troubleshooting.md): silent bot, model errors, console access, lost password, key file, proxy, memory, knowledge base, MCP, sandbox and logs.

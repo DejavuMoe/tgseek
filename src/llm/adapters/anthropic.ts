@@ -37,12 +37,12 @@ export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; t
         if (m.content) system.push({ type: "text", text: m.content });
         break;
       case "user": {
-        const blocks = userPartsOf(m.content || "(空消息)").map((part) =>
+        const blocks = userPartsOf(m.content || "(empty message)").map((part) =>
           part.type === "text" ? part : {
-            type: "image",
+            type: part.type,
             source: { type: "base64", media_type: part.mimeType, data: part.base64 },
           });
-        push("user", blocks.length ? blocks : [{ type: "text", text: "(空消息)" }]);
+        push("user", blocks.length ? blocks : [{ type: "text", text: "(empty message)" }]);
         break;
       }
       case "assistant": {

@@ -11,7 +11,7 @@
   import { api, enc, errorText } from "../lib/api";
   import { compact, datetimeFull, list, ms, relative, splitModelKey, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
-  import type { Overview, Preset, Protocol, Provider, ProviderModel, ProxyRouting, Slot, SlotName } from "../lib/types";
+  import type { Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import { isMultimodalSlot, MULTIMODAL_SLOT_ORDER, protocolLabel, proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
@@ -22,6 +22,8 @@
 
   let providers = $state<Provider[]>([]);
   let slots = $state<Slot[]>([]);
+  /** Which slot answers each text slot right now; missing when the service does not say. */
+  let serving = $state<NonNullable<ProvidersResponse["serving"]>>({});
   let presets = $state<Preset[]>([]);
   let goUrls = $state<Record<Protocol, string>>({} as Record<Protocol, string>);
   let routing = $state<ProxyRouting | null>(null);
@@ -54,7 +56,7 @@
     refreshing = true;
     try {
       const [p, pre, s, o] = await Promise.allSettled([
-        api<{ providers: Provider[]; slots: Slot[] }>("providers"),
+        api<ProvidersResponse>("providers"),
         presets.length ? Promise.resolve(null) : api<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets"),
         api<{ settings: { proxyRouting: ProxyRouting } }>("settings"),
         api<Overview>("overview"),
@@ -66,6 +68,7 @@
       }
       providers = p.value.providers;
       slots = p.value.slots;
+      serving = p.value.serving ?? {};
       // Without presets the provider drawer still offers a custom provider; without settings it hides the route.
       if (pre.status === "fulfilled" && pre.value) { presets = pre.value.presets; goUrls = pre.value.opencodeGoBaseUrls; }
       if (s.status === "fulfilled") routing = s.value.settings.proxyRouting;
@@ -80,6 +83,15 @@
   void load();
 
   const slotRows = $derived([...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
+  /**
+   * The slot answering for `name` when that is another slot (a stand-in); null when it answers itself, nothing
+   * answers, or the service did not say. `undefined` in `serving` means "not reported", `null` "nobody".
+   */
+  const standIn = (name: SlotName): SlotName | null => {
+    const by = (serving as Record<string, SlotName | null | undefined>)[name];
+    return by && by !== name ? by : null;
+  };
+  const unserved = (name: SlotName) => (serving as Partial<Record<TextSlotName, SlotName | null>>)[name as TextSlotName] === null;
   const byModel = $derived([...(overview?.usage7d.byModel ?? [])].sort((a, b) => b.calls - a.calls).slice(0, 8));
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
   const hasCooling = $derived(cooling.length > 0);
@@ -264,6 +276,7 @@
                       {#if !multimodal}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
                     </span>
                     {#if providerOff(s.providerId)}<span><Badge tone="warn" dot>{t("slots.providerOff")}</Badge></span>{/if}
+                    {#if standIn(row.name)}{@const by = standIn(row.name)!}<span class="cell-sub">{t("slots.servedByNow", { slot: slotLabel(by) })}</span>{/if}
                     {@render testError("slot:" + row.name)}
                   </div>
                 </td>
@@ -287,7 +300,16 @@
               {:else}
                 <td colspan="2">
                   <div class="cell">
-                    <span class="fg-3">{t("slots.unassigned")}</span>
+                    {#if standIn(row.name)}
+                      {@const by = standIn(row.name)!}
+                      {@const model = slots.find((item) => item.slot === by)}
+                      <span class="fg-2">{t("slots.servedBy", { slot: slotLabel(by) })}</span>
+                      {#if model}<span class="cell-sub"><ModelName provider={model.providerId} model={model.modelId} /></span>{/if}
+                    {:else if unserved(row.name)}
+                      <span class="fg-3">{t("slots.notSet")}</span>
+                    {:else}
+                      <span class="fg-3">{t("slots.unassigned")}</span>
+                    {/if}
                     {#if row.name === "chat"}<span><Badge tone="warn" dot>{t("slots.chatRequired")}</Badge></span>{/if}
                   </div>
                 </td>

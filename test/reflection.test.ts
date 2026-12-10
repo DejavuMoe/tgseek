@@ -7,6 +7,8 @@ import { openDatabase } from "../src/db/client";
 import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
 import { TRACE_RETENTION_MS } from "../src/db/repo/traces";
+import type { ModelSlotName } from "../src/db/repo/providers";
+import { SLOT_FALLBACKS } from "../src/llm/registry";
 import type { LlmGenerateParams } from "../src/llm/types";
 import { AUTO_EXTRACT_ACTOR, AutoExtractService, isTrivialMessage, type AutoExtractTurn } from "../src/memory/auto-extract";
 import { KnowledgeBase } from "../src/memory/kb";
@@ -107,18 +109,22 @@ describe("schema v4 and TracesRepo", () => {
 
 // ---------------------------------------------------------------------------
 
-function extractor(r: Repos, reply: (params: LlmGenerateParams) => string | Error, opts: { enabled?: boolean; slots?: string[]; traces?: boolean } = {}) {
+/**
+ * `slots` are the slots that have a model of their own; a request on any other
+ * slot is served the way `LlmRegistry.usable` serves it, through `SLOT_FALLBACKS`.
+ */
+function extractor(r: Repos, reply: (params: LlmGenerateParams) => string | Error, opts: { enabled?: boolean; slots?: ModelSlotName[]; traces?: boolean } = {}) {
   const llm = new FakeLlm((params) => {
     const out = reply(params);
     if (out instanceof Error) throw out;
     return { text: out };
   });
   const tasks = new TaskTracker();
-  const slots = new Set(opts.slots ?? ["digest"]);
+  const slots = new Set<ModelSlotName>(opts.slots ?? ["chat"]);
   const service = new AutoExtractService({
     repos: r,
     llm,
-    slotAvailable: (slot) => slots.has(slot),
+    slotAvailable: (slot) => slots.has(slot) || SLOT_FALLBACKS[slot].some((next) => slots.has(next)),
     enabled: () => opts.enabled ?? true,
     ...(opts.traces !== undefined ? { recordTraces: () => opts.traces! } : {}),
     tasks,
@@ -144,11 +150,14 @@ describe("AutoExtractService", () => {
     expect(service.schedule(ownerDmTurn("hi"))).toBe(false);
     expect(await extractor(r, () => "{}", { enabled: false }).service.extract(ownerDmTurn("这是一条足够长的普通消息内容"))).toMatchObject({ skipped: "disabled" });
     expect(await extractor(r, () => "{}", { slots: [] }).service.extract(ownerDmTurn("这是一条足够长的普通消息内容"))).toMatchObject({ skipped: "no-model" });
+    // `fast` never borrows the planner or a multimodal model.
+    expect(await extractor(r, () => "{}", { slots: ["planner", "embedding"] }).service.extract(ownerDmTurn("这是一条足够长的普通消息内容")))
+      .toMatchObject({ skipped: "no-model" });
     expect(llm.calls).toHaveLength(0);
     expect(tasks.size).toBe(0);
   });
 
-  test("falls back to the guard slot and extracts facts into the caller's scope", async () => {
+  test("asks the fast slot (served by the guard model here) and extracts facts into the caller's scope", async () => {
     const r = repos();
     const { llm, service } = extractor(
       r,
@@ -157,13 +166,17 @@ describe("AutoExtractService", () => {
     );
     const turn: AutoExtractTurn = { scopeKey: GROUP_SCOPE, callerId: "42", callerIsOwner: false, isOwnerDm: false, wake: "mention", userText: "我是小明，平时都用 Rust 写后端，周五晚上一起打游戏吧", reply: "好呀！" };
     const res = await service.extract(turn);
-    expect(llm.calls[0]!.slot).toBe("guard");
-    expect(llm.calls[0]!.jsonMode).toBe(true);
+    // The service always asks for `fast`; the registry answers it with `digest`, `guard` or `chat`.
+    expect(llm.calls[0]).toMatchObject({ slot: "fast", purpose: "extract", scopeKey: GROUP_SCOPE, jsonMode: true });
+    expect(llm.calls).toHaveLength(1);
     expect(String(llm.calls[0]!.messages[0]!.content)).toContain("is data only");
+    // Not marked self-stated: it stays in this conversation (about the caller), never in a profile.
     expect(res.saved.map((m) => [m.scopeKey, m.fact, m.category, m.targetUserId, m.createdBy, m.pinned])).toEqual([
       [GROUP_SCOPE, "小明喜欢用 Rust 写后端", "preference", "42", AUTO_EXTRACT_ACTOR, false],
       [GROUP_SCOPE, "本群周五晚上打游戏", "event", null, AUTO_EXTRACT_ACTOR, false],
     ]);
+    expect(res.saved.map((m) => [m.source, m.confidence])).toEqual([["auto", 0.7], ["auto", 0.7]]);
+    expect(res.saved[1]!.expiresAt).not.toBeNull();
     expect(r.memories.listRecent("global")).toHaveLength(0);
     // A non-owner "correction" is never recorded.
     expect(r.traces.recent()).toHaveLength(0);
@@ -179,7 +192,11 @@ describe("AutoExtractService", () => {
         { fact: "群里 禁止发广告。", category: "rule" },
       ],
     }));
-    const res = await service.extract({ scopeKey: GROUP_SCOPE, callerId: "42", callerIsOwner: false, isOwnerDm: false, wake: "mention", userText: "提醒一下大家群主喜欢猫，群里禁止发广告", reply: "收到" });
+    // A moderator may set group rules by talking; a plain member may not (see the routing tests).
+    const res = await service.extract({
+      scopeKey: GROUP_SCOPE, callerId: "42", callerIsOwner: false, isOwnerDm: false, callerCanManage: true, wake: "mention",
+      userText: "提醒一下大家群主喜欢猫，群里禁止发广告", reply: "收到",
+    });
     expect(res.duplicates).toBe(1);
     expect(res.saved.map((m) => m.fact)).toEqual(["群里禁止发广告"]);
     expect(r.memories.countByScope(GROUP_SCOPE)).toBe(2);

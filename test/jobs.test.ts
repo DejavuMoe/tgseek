@@ -285,7 +285,7 @@ describe("JobRunner", () => {
     r.pages.set(url, feed(url, ["n1", "n2", "n3", "n4"]));
     const j = r.job({ jobKind: "web_push", cronExpr: "0 * * * *", params: { urls: [url], maxItems: 2 } });
     expect((await r.runner.run(j)).status).toBe("done");
-    expect(r.llm.calls[0]?.messages[1]?.content).toContain("以下是 2 条新内容");
+    expect(r.llm.calls[0]?.messages[1]?.content).toContain("2 new items:");
     const sent = r.fake.sent[0]!.text;
     expect(sent).toContain('href="https://news.example/n1"');
     expect(sent).not.toContain("evil.example");
@@ -294,7 +294,7 @@ describe("JobRunner", () => {
     expect((await r.runner.run(r.repos.jobs.get(j.id)!)).detail).toBe("没有新内容");
     r.pages.set(url, feed(url, ["n0", "n1"]));
     expect((await r.runner.run(r.repos.jobs.get(j.id)!)).status).toBe("done");
-    expect(r.llm.calls.at(-1)?.messages[1]?.content).toContain("以下是 1 条新内容");
+    expect(r.llm.calls.at(-1)?.messages[1]?.content).toContain("1 new item:");
     expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(expect.arrayContaining(["n0", "n1", "n4"]));
 
     r.pages.delete(url);
@@ -372,8 +372,8 @@ describe("JobRunner", () => {
     expect((await r.runner.run(j2)).status).toBe("done");
     const prompt = r.llm.calls[0]!;
     expect(prompt.slot).toBe("chat");
-    expect(prompt.messages[1]?.content).toContain("话题偏好：聊游戏");
-    expect(prompt.messages.at(-1)?.content).toContain("安静了 5 个小时");
+    expect(prompt.messages[1]?.content).toContain("Topic preference: 聊游戏");
+    expect(prompt.messages.at(-1)?.content).toContain("quiet for 5 hours");
     expect(prompt.messages.at(-1)?.content).toContain("聊天12");
     expect(r.fake.sent[0]).toMatchObject({ chatId: GROUP_ID, text: "周末大家有什么安排？" });
     expect((await r.runner.run(j2)).detail).toContain("上一条消息就是机器人发的");
@@ -397,9 +397,9 @@ describe("JobRunner", () => {
     );
     const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "发早安", allowedTools: ["web_fetch_clean"] });
     expect((await r.runner.run(j)).status).toBe("done");
-    expect(r.llm.calls[0]?.slot).toBe("planner");
+    expect(r.llm.calls[0]?.slot).toBe("agent");
     expect(r.llm.calls[0]?.tools?.map((t) => t.name)).toEqual(["web_fetch_clean"]);
-    expect(r.llm.calls[0]?.messages[1]?.content).toContain("【定时任务】");
+    expect(r.llm.calls[0]?.messages[1]?.content).toContain("## Scheduled job");
     expect(r.llm.calls[1]?.messages.at(-1)?.content).toContain("is not allowed in this task");
     expect(r.fake.callsOf("mute").length).toBe(0);
     expect(r.fake.sent[0]?.text).toBe("早上好！今天也要好好干饭。");

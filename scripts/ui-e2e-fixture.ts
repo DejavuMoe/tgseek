@@ -6,11 +6,14 @@ import { DB_FILE_NAME, SLOT_DEFAULTS } from "../src/config";
 import { closeDatabase } from "../src/db/client";
 import { MODEL_SLOTS } from "../src/db/repo/providers";
 import { KnowledgeBase } from "../src/memory/kb";
+import { PluginBundleStore } from "../src/plugins/esm-loader";
 import { OFFICIAL_SOURCE } from "../src/plugins/marketplace";
+import { pluginManifestSchema } from "../src/plugins/permissions";
 import { SecretsVault } from "../src/secrets/vault";
 import { RuntimeSettings } from "../src/settings";
 import { ensureAdminBootstrap } from "../src/web-admin/auth";
 import { channelPlugin, INGRESS_KEY } from "../test/fixtures/loopback-channel";
+import { pluginPackage } from "../test/plugin-bundles";
 
 export const USERNAME = "ui-operator";
 export const PASSWORD = "ui-fixture-passphrase-0042";
@@ -36,6 +39,17 @@ export const KB_PATHS = [
   "guides/automation/后台任务与定时调度.md",
   "operations/playground/模型供应商运行手册.md",
 ];
+/** v0.6.1 memory layers: a person with a very long name, their profile, retired memories and work records. */
+export const PERSON_ID = "91009";
+export const PERSON_NAME = "浏览器验证人物资料成员" + "超长显示名称".repeat(8);
+export const PROFILE_FACT = "请叫我小王 — Address me as Wang in every conversation.";
+export const PRIVATE_FACT = "私聊里提醒我 " + UNBROKEN_URL;
+export const RETIRED_FACT = "旧的运行手册地址（已被替换）— Old runbook location " + "superseded".repeat(4);
+export const EPISODE_TITLE = "整理渠道巡检报告 — Compile the channel review " + "并汇总结论".repeat(10);
+export const RETIRED_SKILL_NAME = "代码审查（已停止维护）";
+/** An official plugin the catalog retired, as an installation from the marketplace left it. */
+export const RETIRED_PLUGIN_ID = "chat-notes";
+export const PURPOSES = ["chat", "extract", "learning", "kb-import", "plugin:e2e-chan", "custom-purpose-" + "x".repeat(40)] as const;
 
 const OWNER_ID = "9001";
 const TASK_PROMPT = "ui-e2e background fixture";
@@ -67,8 +81,10 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       chat: MODEL_IDS[0], guard: LONG_MODEL, digest: MODEL_IDS[3], planner: LONG_MODEL,
       stt: MODEL_IDS[2], tts: MODEL_IDS[3], image: UNBROKEN_MODEL, embedding: MODEL_IDS[4],
     };
+    // `fast` and `agent` stay unassigned: the console shows them answering with a stand-in.
     for (const slot of MODEL_SLOTS) {
-      const modelId = assignments[slot];
+      if (!Object.hasOwn(assignments, slot)) continue;
+      const modelId = assignments[slot as keyof typeof assignments];
       const providerId = MODEL_IDS.indexOf(modelId) < 3 ? "opencode-go" : "deepseek";
       repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
     }
@@ -125,6 +141,61 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     repos.summaries.upsert({ scopeKey: group.scopeKey, summary: "浏览器验证摘要", lastMsgId: "1", msgCount: 1 });
     const kb = new KnowledgeBase(dataDir);
     for (const path of KB_PATHS) kb.write("global", path, "# 浏览器知识库笔记\n\nLocal fixture for wrapping and scroll checks.");
+    // The second guide's folder is shared with the group; the group also has a note of its own.
+    repos.kb.bind("guides/automation/", group.scopeKey, "console");
+    kb.write(group.scopeKey, "faq/常见问题.md", "# 常见问题\n\n## 退款\n\n在订单页提交申请。");
+
+    // Usage by purpose: known ones, a plugin and an unknown purpose that shows its raw name.
+    for (const [index, purpose] of PURPOSES.entries()) {
+      repos.usage.record({ slot: "chat", purpose, providerId: "opencode-go", modelId: MODEL_IDS[0], inputTokens: 900 - index * 120, outputTokens: 210, latencyMs: 380 });
+    }
+
+    // A self-stated profile with a shared and a private entry, and one retired entry; a second person without a name.
+    repos.acl.upsertUser({ platform: "e2e", userId: PERSON_ID, displayName: PERSON_NAME, isBot: false, lastSeenScope: group.scopeKey });
+    const profile = "alpha:user:" + PERSON_ID;
+    repos.memories.save({ scopeKey: profile, targetUserId: PERSON_ID, fact: PROFILE_FACT, createdBy: PERSON_ID, category: "preference", source: "auto", visibility: "everywhere" });
+    repos.memories.save({ scopeKey: profile, targetUserId: PERSON_ID, fact: PRIVATE_FACT, createdBy: PERSON_ID, source: "tool", visibility: "private" });
+    const oldProfile = repos.memories.save({ scopeKey: profile, targetUserId: PERSON_ID, fact: "以前的称呼：老王", createdBy: PERSON_ID, source: "auto", visibility: "everywhere" });
+    repos.memories.retire(profile, oldProfile.id, "superseded");
+    repos.memories.save({ scopeKey: "beta:user:9002", targetUserId: "9002", fact: "Prefers short answers.", createdBy: "9002", visibility: "private" });
+
+    // Retired memories in the group (each reason once) and in the global rules.
+    for (const [index, reason] of (["superseded", "merged", "evicted", "unused", "forgotten"] as const).entries()) {
+      const old = repos.memories.save({ scopeKey: group.scopeKey, targetUserId: null, fact: index === 0 ? RETIRED_FACT : "已归档的记忆 " + reason, createdBy: OWNER_ID, source: "auto" });
+      repos.memories.retire(group.scopeKey, old.id, reason, { by: reason === "superseded" || reason === "merged" ? 1 : null });
+    }
+    const oldRule = repos.memories.save({ scopeKey: "global", targetUserId: null, fact: "旧的全局规则", createdBy: OWNER_ID, source: "admin" });
+    repos.memories.retire("global", oldRule.id, "merged", { by: 1 });
+
+    // Work records: a finished, a partial and a failed stretch of work in the group.
+    const now = Date.now();
+    for (const [index, outcome] of (["done", "partial", "failed"] as const).entries()) {
+      repos.episodes.insert({
+        scopeKey: group.scopeKey, threadId: "", laneKey: group.scopeKey + ":" + OWNER_ID, callerId: index === 2 ? MEMBER_ID : OWNER_ID, authority: {},
+        title: index === 0 ? EPISODE_TITLE : "工作记录 " + outcome, request: "汇总本周的渠道巡检结果并给出建议。" + UNBROKEN_URL,
+        actions: "检查了两个渠道的状态和最近的错误日志。\n整理了结论。", result: outcome === "failed" ? "没有拿到日志，任务未完成。" : "已发出巡检报告。",
+        outcome, tools: [{ name: "kb_search", calls: 3, errors: 0 }, { name: "chat_history_search_" + "with_long_name_".repeat(3), calls: 2, errors: index }],
+        turnCount: 2 + index, firstEventId: index * 10 + 1, lastEventId: index * 10 + 5, startedAt: now - (index + 2) * 3_600_000, endedAt: now - (index + 1) * 3_600_000,
+      });
+    }
+
+    // An official skill pack the catalog no longer maintains: it keeps working, the console suggests deleting it.
+    repos.skills.upsert({
+      id: "code-review", name: RETIRED_SKILL_NAME, description: "Review a change for bugs.", scopes: ["global"],
+      sourceUrl: "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/code-review/SKILL.md",
+      contentMd: "---\nname: code-review\ndescription: Review a change for bugs.\n---\n\nReview the change.",
+    });
+
+    // The same for a plugin installed from the official marketplace before it was retired (left switched off).
+    const retired = pluginPackage({ id: RETIRED_PLUGIN_ID });
+    const manifest = pluginManifestSchema.parse(retired.manifest);
+    const store = new PluginBundleStore(dataDir);
+    store.saveBundle(RETIRED_PLUGIN_ID, retired.sha256, retired.bundle);
+    store.saveManifest(RETIRED_PLUGIN_ID, manifest);
+    repos.plugins.upsert(RETIRED_PLUGIN_ID, false, {}, {
+      version: manifest.version, schemaVersion: manifest.schemaVersion, kind: manifest.kind, risk: manifest.risk, sourceId: OFFICIAL_SOURCE.id,
+      sha256: retired.sha256, bundlePath: store.relativeBundlePath(RETIRED_PLUGIN_ID, retired.sha256), manifest, permissions: { ...manifest.permissions },
+    });
   } finally {
     closeDatabase(db);
   }

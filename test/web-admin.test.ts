@@ -18,6 +18,7 @@ import { Logger, registerSecret } from "../src/logger";
 import { DEFAULT_PERSONA_LAYERS, personaFor } from "../src/llm/persona";
 import { FallbackManager, parseModelList } from "../src/llm/fallback";
 import { Playground } from "../src/llm/playground";
+import { LlmRegistry } from "../src/llm/registry";
 import { McpManager } from "../src/mcp/manager";
 import { ConsolidationCoordinator } from "../src/memory/consolidator";
 import { PlaybookRegistry } from "../src/playbooks";
@@ -390,6 +391,33 @@ describe("web admin management API", () => {
     expect(await refresh.json()).toMatchObject({ fallback: { mode: "off", refreshing: true } });
   });
 
+  test("every slot but chat can be cleared, and the providers payload names the slot answering for each text slot", async () => {
+    const { deps, repos } = fixture();
+    const registry = new LlmRegistry(repos, silentLog);
+    deps.llm = { ...deps.llm, servingSlot: (slot) => registry.servingSlot(slot) };
+    const browser = client(serve(deps).base);
+    await browser.login();
+    expect((await browser.call("providers", "POST", { id: "gateway", protocol: "openai", baseUrl: "https://example.test/v1", apiKey: "sk-slot-console-0001" })).status).toBe(200);
+    const model = { providerId: "gateway", modelId: "gpt-4o", temperature: 0.5, maxTokens: 2048, timeoutMs: 30_000 };
+    const serving = async () => (await (await browser.call("providers")).json() as { serving: Record<string, string | null> }).serving;
+
+    // Nothing assigned: nothing answers.
+    expect(await serving()).toEqual({ chat: null, guard: null, digest: null, planner: null, fast: null, agent: null });
+    expect((await browser.call("slots/chat", "PUT", model)).status).toBe(200);
+    expect((await browser.call("slots/fast", "PUT", { ...model, modelId: "gpt-4o-mini" })).status).toBe(200);
+    expect(await serving()).toEqual({ chat: "chat", guard: null, digest: "chat", planner: "chat", fast: "fast", agent: "chat" });
+
+    expect(await (await browser.call("slots/fast", "DELETE")).json()).toEqual({ cleared: true });
+    expect(repos.providers.getSlot("fast")).toBeNull();
+    expect((await serving()).fast).toBe("chat");
+    expect(await (await browser.call("slots/fast", "DELETE")).json()).toEqual({ cleared: false });
+
+    // The chat slot is the one every chain ends in; it can be reassigned, never emptied.
+    expect((await browser.call("slots/chat", "DELETE")).status).toBe(400);
+    expect(repos.providers.getSlot("chat")).not.toBeNull();
+    expect((await browser.call("slots/nonsense", "DELETE")).status).toBe(400);
+  });
+
   test("provider changes mask keys, retain omitted credentials, reset cooldown, and assign slots", async () => {
     const { deps, repos, cleared } = fixture();
     const browser = client(serve(deps).base);
@@ -728,6 +756,7 @@ describe("web admin management API", () => {
       sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
       chatMaxIterations: 15, bgMaxIterations: 50, chatTurnTimeoutSec: 180, contextBudget: "balanced",
+      episodeMode: "summary", kbAutoRetrieve: true, kbMaxChunks: 50000,
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -948,7 +977,7 @@ describe("departed-chat purge API", () => {
     const response = await browser.call(route, "POST", { confirmChatId: "-10", memories: true, summaries: true });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      ok: true, deleted: { memories: 1, summaries: 2, messages: 0, sessionEvents: 0, acl: 0, jobs: 0, chatRemoved: false },
+      ok: true, deleted: { memories: 1, summaries: 2, messages: 0, sessionEvents: 0, episodes: 0, acl: 0, jobs: 0, chatRemoved: false },
     });
     expect(repos.memories.search(scope, "searchable")).toHaveLength(0);
     expect(repos.memories.listRecent(neighbor.scope)).toHaveLength(1);
@@ -1071,7 +1100,7 @@ describe("departed-chat purge API", () => {
     const response = await purge();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      ok: true, deleted: { memories: 1, summaries: 2, messages: 2, sessionEvents: 0, acl: 1, jobs: 2, chatRemoved: true },
+      ok: true, deleted: { memories: 1, summaries: 2, messages: 2, sessionEvents: 0, episodes: 0, acl: 1, jobs: 2, chatRemoved: true },
     });
     expect(runningSignal.aborted).toBe(true);
     expect(await tasks.idle(1_000)).toBe(true);
@@ -1138,6 +1167,8 @@ test("compiled plugins are switched, configured and reloaded through the engine;
     configSchema: expect.objectContaining({ type: "object" }), permissions: null, installed: null,
     risk: "safe", category: "general", state: "registered", templateIds: [],
     generation: 0, stateSince: expect.any(Number), lastMountedAt: null, lastStoppedAt: null, lastError: null,
+    // Only an installed copy of a retired official plugin carries a notice.
+    retired: null,
   }] });
   expect(await (await browser.call("plugins/ext-demo")).json()).toMatchObject({ plugin: { id: "ext-demo", source: "compiled" } });
   expect((await browser.call("plugins/absent")).status).toBe(404);

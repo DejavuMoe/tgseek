@@ -1,8 +1,8 @@
 import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
-import { looksLikeUnperformedActionClaim } from "./guards";
+import { looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
 import { isContextOverflowError } from "./tokens";
-import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName } from "./types";
+import type { JsonSchemaTool, LlmClient, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
 
 /** Default cap on tool rounds per foreground user trigger (§5.3). */
 export const MAX_TOOL_ITERATIONS = 15;
@@ -35,6 +35,10 @@ export interface ToolRunner {
 
 export interface AgentLoopOptions {
   slot: ModelSlotName;
+  /** Recorded with the usage of every call of the loop. */
+  purpose?: UsagePurpose;
+  /** Conversation the loop works in, recorded with its usage. */
+  scopeKey?: string;
   sessionKey: string;
   messages: LlmMessage[];
   tools?: ToolRunner;
@@ -59,6 +63,8 @@ export interface AgentLoopResult {
   toolRuns: Array<{ name: string; isError: boolean }>;
   llmCalls: number;
   hitIterationLimit: boolean;
+  /** The claimed-action guard sent the model back once (no tool ran, or only read-only tools ran). */
+  guardFired: boolean;
   /** True when the final model response stopped at `finishReason === "length"` with empty text. */
   truncatedByLength?: boolean;
   usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
@@ -77,6 +83,9 @@ export const SOFT_DEADLINE_NOTICE =
 
 const HALLUCINATED_ACTION_NOTICE =
   "[system check] Your last reply says an action was completed, but you called no tool in this turn, so nothing was actually done. Call the right tool now and really do what the user asked. If information is missing or there is no tool for it, say so honestly; never claim an action is done without a tool call.";
+/** The same check after a turn whose tools only read. */
+const READ_ONLY_ACTION_NOTICE =
+  "[system check] Your last reply says you completed an action, but the tools you called in this turn only read data, so nothing was changed. Call the tool that performs the action now. If you only meant to report what you found, say that plainly; if there is no tool for the action, say so honestly. Never claim an action is done without the tool call that does it.";
 
 /** Result of a tool call that was not started because the turn's time was nearly up. */
 export const SKIPPED_FOR_TIME_NOTICE = "Not run: the time for this turn is nearly up.";
@@ -122,6 +131,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     toolRuns: [],
     llmCalls: 0,
     hitIterationLimit: false,
+    guardFired: false,
     usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
   };
   const addUsage = (u?: { inputTokens: number; outputTokens: number; cachedTokens?: number }) => {
@@ -131,12 +141,14 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     result.usage.cachedTokens += u.cachedTokens ?? 0;
   };
 
-  let nudgedActionClaim = false;
+  /** A tool that may change something ran (or was tried) in this turn. */
+  let acted = false;
   let softHandoffSent = false;
   let shrunk = false;
   // A request that outgrew the model's window through tool results is retried once with them shrunk.
   // The first request carries no tool result of this turn: that overflow is the caller's to handle.
-  const generate = async (params: Parameters<LlmClient["generate"]>[0]) => {
+  const generate = async (request: Parameters<LlmClient["generate"]>[0]) => {
+    const params = opts.purpose || opts.scopeKey ? { ...request, purpose: opts.purpose, scopeKey: opts.scopeKey } : request;
     try {
       return await llm.generate(params);
     } catch (err) {
@@ -182,22 +194,26 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       };
     }
     if (response.toolCalls.length === 0 || !opts.tools || !tools) {
-      // Guard against flash models claiming they executed actions without invoking any tool.
+      // Guard against flash models claiming they executed actions without invoking the tool for it. With no tool
+      // run at all, any claim of a completed side effect counts. After tools that only read, the reply may
+      // rightly report a state it found, so only a claim about the bot's own act counts.
+      const readOnlyTurn = result.toolRuns.length > 0;
       if (
-        !nudgedActionClaim &&
+        !result.guardFired &&
         opts.tools &&
         tools &&
-        result.toolRuns.length === 0 &&
+        !acted &&
         round + 1 < max &&
-        looksLikeUnperformedActionClaim(response.text)
+        (readOnlyTurn ? looksLikeOwnActionClaim(response.text) : looksLikeUnperformedActionClaim(response.text))
       ) {
-        nudgedActionClaim = true;
-        opts.log?.warn("agent loop caught unperformed action claim without tool calls; retrying", {
+        result.guardFired = true;
+        opts.log?.warn("agent loop caught unperformed action claim; retrying", {
           slot: opts.slot,
+          readOnlyTurn,
           preview: response.text.slice(0, 120),
         });
         messages.push({ role: "assistant", content: response.text });
-        messages.push({ role: "user", content: HALLUCINATED_ACTION_NOTICE });
+        messages.push({ role: "user", content: readOnlyTurn ? READ_ONLY_ACTION_NOTICE : HALLUCINATED_ACTION_NOTICE });
         continue;
       }
       result.text = response.text;
@@ -223,6 +239,8 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     // through a round still leaves what it really ran in the transcript.
     const record = (call: LlmToolCall, outcome: ToolRunOutcome) => {
       result.toolRuns.push({ name: call.name, isError: outcome.isError });
+      // A runner that does not say which tools only read is taken at its word that any of them may act.
+      if (!runner.readOnly?.(call.name)) acted = true;
       opts.onToolRun?.(call, outcome);
       if (outcome.images) {
         const accepted = outcome.images.slice(0, Math.max(0, remainingImages));

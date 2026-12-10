@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK API v2, plugin manifest `schemaVersion: 2`, database schema `v6` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`).
+> **Status**: SDK API v2, plugin manifest `schemaVersion: 2`, database schema `v7` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`).
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 
 A tgseek plugin is one ES module built against `@tgseek/sdk`. The operator installs it in the Web Admin Console (from a marketplace source, two HTTPS URLs, or an upload), reviews what it asks for, and switches it on. No rebuild of tgseek and no restart is needed: plugins are mounted, reconfigured, upgraded and removed while the service runs.

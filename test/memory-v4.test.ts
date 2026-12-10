@@ -35,10 +35,16 @@ test("v2 idempotently rebuilds legacy trigram data and maintains edits and delet
   using db = openDatabase(":memory:");
   db.run(MIGRATIONS[0]!.sql);
   db.run("PRAGMA user_version = 1");
-  const repos = createRepos(db);
-  const a = save(repos, "服务器配置指引");
+  // A v1 row carries only the v1 columns; the repository needs the v7 ones, so it is written by hand.
+  const id = db
+    .query<{ id: number }, [string, string]>(
+      "INSERT INTO memories (scope_key, target_user_id, fact, created_by, created_at, updated_at) VALUES (?, NULL, '服务器配置指引', ?, 1, 0) RETURNING id",
+    )
+    .get(GROUP_SCOPE, OWNER_ID)!.id;
   db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
   expect(migrate(db)).toEqual({ from: 1, to: LATEST_SCHEMA_VERSION });
+  const repos = createRepos(db);
+  const a = repos.memories.get(GROUP_SCOPE, id)!;
   expect(repos.memories.search(GROUP_SCOPE, "务器配")).toEqual([a]);
   expect(repos.memories.saveEmbedding(a, "mock", new Float32Array([3, 4]))).toBe(true);
   db.run(MIGRATIONS[1]!.sql);
@@ -65,7 +71,8 @@ test("hybrid search fuses lexical and cosine rank, with short-query fallback and
   const semantic = save(repos, "ship the binary");
   const foreign = save(repos, "release", other);
   const expired = save(repos, "release", GROUP_SCOPE, 1);
-  const mixedModel = save(repos, "unrelated text");
+  // Shares no 3-character window with "release": the keyword search below must not find it lexically.
+  const mixedModel = save(repos, "other vector model");
   expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "冰箱里" })).toEqual([cjk]);
   expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "火锅" })).toEqual([cjk]);
   expect(await searchMemoriesHybrid(repos, { scopeKey: GROUP_SCOPE, query: "锅", related: true, limit: 1 })).toEqual([cjk]);
@@ -76,14 +83,15 @@ test("hybrid search fuses lexical and cosine rank, with short-query fallback and
   repos.memories.saveEmbedding(shared, "mock", new Float32Array([1, 1]));
   for (const row of [semantic, foreign, expired]) repos.memories.saveEmbedding(row, "mock", new Float32Array([2, 0]));
   repos.memories.saveEmbedding(mixedModel, "different", new Float32Array([1, 0]));
-  expect(await searchMemoriesHybrid(repos, { ...opts, embed, limit: 3 })).toEqual([shared, lexical, semantic]);
+  // The expired memory takes no semantic rank, so the nearest live vector ties with the best keyword match (newer first).
+  expect(await searchMemoriesHybrid(repos, { ...opts, embed, limit: 3 })).toEqual([shared, semantic, lexical]);
   expect(await searchMemoriesHybrid(repos, { ...opts, model: undefined, embed })).toEqual([lexical, shared]);
   expect(await searchMemoriesHybrid(repos, { ...opts, embed: async () => new Float32Array([1]) })).toEqual([lexical, shared]);
 });
 
 test("KB contains paths, rejects link aliases, caps bytes and notes, and redacts content on disk and read", () => {
   const dir = tempDir();
-  const kb = new KnowledgeBase(dir);
+  const kb = new KnowledgeBase(dir, undefined, 200);
   const secret = "memory_fixture_redaction_token";
   registerSecret(secret);
   kb.write(GROUP_SCOPE, "项目/火锅.md", `# 菜单\n今天准备火锅 ${secret}`);
@@ -94,7 +102,7 @@ test("KB contains paths, rejects link aliases, caps bytes and notes, and redacts
   for (const path of ["../x.md", "x/../../x.md", "/x.md", "x\\y.md", "x.md\u0000", "C:/x.md", "x.md:stream", "x.txt", `${secret}.md`]) {
     expect(() => kb.write(GROUP_SCOPE, path, "bad")).toThrow("relative Markdown path");
   }
-  expect(() => kb.write(GROUP_SCOPE, "big.md", "鲤".repeat(KB_MAX_FILE_BYTES / 3 + 1))).toThrow("128 KiB");
+  expect(() => kb.write(GROUP_SCOPE, "big.md", "鲤".repeat(KB_MAX_FILE_BYTES / 3 + 1))).toThrow("1 MiB");
 
   const namespace = join(dir, "memory", "scopes", createHash("sha256").update(GROUP_SCOPE).digest("hex").slice(0, 24));
   const note = join(namespace, "项目", "火锅.md");

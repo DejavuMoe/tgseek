@@ -7,13 +7,15 @@ import { common } from "./common";
 import { components } from "./components";
 import { dashboard } from "./dashboard";
 import { extensions } from "./extensions";
+import { knowledge } from "./knowledge";
 import { logs } from "./logs";
+import { memory } from "./memory";
 import { schema } from "./schema";
 import { system } from "./system";
 import { shell } from "./shell";
 
 /** Every dictionary chunk; add a new area here and nowhere else. */
-const parts = [common, shell, auth, components, logs, dashboard, schema, channels, models, agent, extensions, automation, system] as const;
+const parts = [common, shell, auth, components, logs, dashboard, schema, channels, models, agent, memory, knowledge, extensions, automation, system] as const;
 
 type Union2Intersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : never;
 type Parts = (typeof parts)[number];

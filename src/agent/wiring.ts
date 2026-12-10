@@ -1,0 +1,104 @@
+/**
+ * Wiring shared by the service (`src/index.ts`) and the prompt evaluation
+ * (`scripts/eval/world.ts`): the core's own tools that need a live service,
+ * and the live runtime snapshot every turn carries. Defined once, so what the
+ * evaluation measures cannot drift from what the service sends.
+ */
+import { MULTIMODAL_SLOTS } from "../db/repo/providers";
+import type { ActionTokenStore } from "../format/action-tokens";
+import type { GoalEngine } from "../goals/engine";
+import type { KbIndex } from "../kb/index";
+import type { MultimodalClient } from "../llm/multimodal";
+import type { KnowledgeBase } from "../memory/kb";
+import type { PlaybookRegistry } from "../playbooks";
+import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
+import { GLOBAL_SCOPE_KEY } from "../scope";
+import type { SecretsVault } from "../secrets";
+import { SANDBOX_TIMEOUT_MAX_SEC, type RuntimeSettings } from "../settings";
+import type { SkillManager } from "../skills/manager";
+import type { ToolExecutor } from "../tools/executor";
+import { createSandboxTools } from "../tools/sandbox";
+import { createSecretManageTool } from "../tools/secrets";
+import { createSkillTools } from "../tools/skills";
+import type { BackgroundTaskManager } from "./background";
+import { buildRuntimeSnapshot } from "./runtime-snapshot";
+
+export interface CoreToolDeps {
+  vault: SecretsVault;
+  sandbox: SandboxRunner;
+  skills: SkillManager;
+  /** Button tokens of the skill tools (drafts in `confirm` mode). */
+  actions: Pick<ActionTokenStore, "issue">;
+  settings: Pick<RuntimeSettings, "values">;
+}
+
+/**
+ * Registers the core tools beyond `ALL_TOOLS`: the secrets vault, the sandbox
+ * and the skills. Registration order is the order the model sees them in.
+ */
+export function registerCoreTools(executor: ToolExecutor, deps: CoreToolDeps): void {
+  executor.register(createSecretManageTool(deps.vault));
+  for (const tool of createSandboxTools(deps.sandbox)) executor.register(tool);
+  executor.register(deps.skills.tool());
+  // Owner-only self-authoring of skills; `learningMode` decides between applying at once and drafts.
+  const learningMode = () => deps.settings.values.learningMode;
+  for (const tool of createSkillTools({ skills: deps.skills, learningMode, actions: deps.actions })) executor.register(tool);
+}
+
+/** Who a snapshot is for: the caller of a chat turn, a background task or a goal wakeup. */
+export type SnapshotActor = Pick<SandboxActor, "scope" | "caller" | "isOwnerDm">;
+
+export interface SnapshotDeps {
+  settings: Pick<RuntimeSettings, "values">;
+  sandbox: Pick<SandboxRunner, "canUse">;
+  multimodal: Pick<MultimodalClient, "configured">;
+  vault: Pick<SecretsVault, "configured">;
+  playbooks: Pick<PlaybookRegistry, "list">;
+  goals: Pick<GoalEngine, "store">;
+  background: Pick<BackgroundTaskManager, "list">;
+  kb: Pick<KnowledgeBase, "list">;
+  kbIndex: Pick<KbIndex, "readableFor" | "mayRead">;
+  /** Plugins running now; undefined until the plugin manager exists. */
+  activePlugins: () => number | undefined;
+}
+
+/** The `snapshotFor(actor)` closure: the live runtime state, computed from the services on every call. */
+export function createSnapshotFor(deps: SnapshotDeps): (actor: SnapshotActor) => string {
+  return (actor) => {
+    const s = deps.settings.values;
+    const isOwner = actor.caller.isOwner;
+    const activeGoals = deps.goals.store.list({ scopeKey: actor.scope.key, status: "active" })
+      .map((g) => ({ id: g.id, title: g.title }));
+    const runningTasks = deps.background.list(actor.scope.key)
+      .filter((t) => t.status === "queued" || t.status === "running")
+      .map((t) => ({ id: t.id, title: t.title }));
+    // Only what `kb_read` will actually open here: the conversation's own files and the shared ones bound to it.
+    const readable = deps.kbIndex.readableFor(actor.scope.key, actor.isOwnerDm);
+    const kbPaths = [
+      ...deps.kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path).filter((path) => deps.kbIndex.mayRead(readable, GLOBAL_SCOPE_KEY, path)),
+      ...deps.kb.list(actor.scope.key).map((e) => e.path),
+    ];
+    return buildRuntimeSnapshot({
+      callerIsOwner: isOwner,
+      sandbox: {
+        available: deps.sandbox.canUse(actor),
+        isOwner,
+        networkAllowed: isOwner || s.sandboxCodeAllowNetwork,
+        timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
+        mountEnabled: isOwner && s.sandboxMountEnabled,
+      },
+      chatMaxIterations: s.chatMaxIterations,
+      bgMaxIterations: s.bgMaxIterations,
+      canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),
+      multimodalSlots: MULTIMODAL_SLOTS.filter((slot) => deps.multimodal.configured(slot)),
+      vaultConfigured: deps.vault.configured,
+      playbookCount: deps.playbooks.list().length,
+      activePlugins: deps.activePlugins(),
+      // The Web Admin Console is always on (it cannot be turned off).
+      webAdminEnabled: true,
+      activeGoals,
+      runningTasks,
+      kbPaths,
+    });
+  };
+}

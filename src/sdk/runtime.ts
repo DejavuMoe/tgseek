@@ -221,7 +221,7 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
             if (!analyze || used || !Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 15)
               throw new PluginToolError("Invalid playbook analysis request");
             used = true;
-            const { text, hitIterationLimit } = await runAgentLoop(run.llm, { slot: "planner", sessionKey: `playbook:${run.job.id}`,
+            const { text, hitIterationLimit } = await runAgentLoop(run.llm, { slot: "planner", purpose: "job", scopeKey: run.job.scopeKey, sessionKey: `playbook:${run.job.id}`,
               messages, tools, maxIterations, signal: run.signal, log: run.log });
             return { text, hitIterationLimit };
           },

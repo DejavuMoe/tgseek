@@ -180,6 +180,7 @@ export class Playground {
       signal?.throwIfAborted();
       const response = await this.deps.llm.generateWith(target, {
         slot: slot ?? "chat",
+        purpose: "playground",
         quiet: true,
         sessionKey: "playground",
         messages,

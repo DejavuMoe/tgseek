@@ -272,9 +272,45 @@ describe("prompt assembly", () => {
     const plain = buildChatPrompt(base([], stored("50", "7", "hi"), { persona: "  ", memories: [], summary: "  " }));
     expect(plain[0]!.content).toBe(stableOf(DEFAULT_PERSONA));
     expect(plain[1]!.content as string).not.toContain("Owner's global rules");
-    expect(plain[2]!.content).toBe(
-      "## Long-term memory of this conversation\n(It belongs to this conversation only and never concerns another group. Call memory_save when there is a new fact worth keeping.)\n(none yet)",
-    );
+    const memoryHeader =
+      "## Long-term memory of this conversation\n(It belongs to this conversation only and never concerns another group. Only what relates to the latest message is listed: call memory_search before saying something is not remembered, and memory_save when there is a new fact worth keeping.)";
+    expect(plain[2]!.content).toBe(`${memoryHeader}\n(none yet)`);
+    // Memories exist but none passed the relevance floor: the model is told so instead of "none yet".
+    const unrelated = buildChatPrompt(base([], stored("50", "7", "hi"), { memories: [], memoriesNotShown: true }));
+    expect(unrelated[2]!.content).toBe(`${memoryHeader}\n(nothing related to this message)`);
+  });
+
+  test("layer 2 orders the curated sections after the owner rules: owner note, lessons, notes, then the speaker's profile", () => {
+    const sections = {
+      globalMemories: ["#9 [pinned] 不要用颜文字"],
+      ownerNote: "Call me boss.",
+      lessons: "- Group PRs by repository.",
+      notes: "## What this chat is about\n- Hiking",
+      profile: ["- Prefers short answers"],
+    };
+    const owner = { id: OWNER_ID, name: "主人", isOwner: true, isAdmin: true };
+    const l2 = messageTextOf(buildChatPrompt(base([], stored("50", OWNER_ID, "hi"), { ...sections, caller: owner }))[1]!.content);
+    const order = [
+      "## Environment", "## Owner's global rules", "## The owner's note about themselves", "## Lessons from earlier work",
+      "## Notes on this conversation", "## About the speaker",
+    ].map((heading) => l2.indexOf(heading));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(l2.endsWith("- Prefers short answers")).toBe(true);
+    expect(l2).toContain("Call me boss.");
+    expect(l2).toContain("- Group PRs by repository.");
+    // The owner's own note and the reflection lessons never reach anyone else's turn; notes and the caller's profile do.
+    const member = messageTextOf(buildChatPrompt(base([], stored("50", "7", "hi"), sections))[1]!.content);
+    expect(member).not.toContain("## The owner's note about themselves");
+    expect(member).not.toContain("Call me boss.");
+    expect(member).not.toContain("## Lessons from earlier work");
+    expect(member).toContain("## Notes on this conversation");
+    expect(member).toContain("## About the speaker");
+    expect(member).toContain("What 小明 said about themselves");
+    // Empty sections leave no heading behind.
+    const bare = messageTextOf(buildChatPrompt(base([], stored("50", "7", "hi"), { notes: "  ", profile: [] }))[1]!.content);
+    expect(bare).not.toContain("## Notes on this conversation");
+    expect(bare).not.toContain("## About the speaker");
   });
 
   test("the background-task hint is tool guidance of layer 2, only for a caller who is offered the tool", () => {

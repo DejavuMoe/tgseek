@@ -1,8 +1,9 @@
 /**
  * One scenario's world: a fresh in-memory database, a fake channel and the
- * real `InboundPipeline` with the real `ToolExecutor`, wired the way
- * `src/index.ts` wires the service. The prompt and the tool list a model sees
- * here are the ones a fresh installation sends, with these differences:
+ * real `InboundPipeline` with the real `ToolExecutor`. The core tools and the
+ * runtime snapshot come from `src/agent/wiring.ts`, the code `src/index.ts`
+ * uses, so the prompt and the tool list a model sees here are the ones a
+ * fresh installation sends, with these differences:
  *
  * - The channel is a fake with Telegram-like features (edit, reactions, polls,
  *   pinning, moderation). No channel plugin, so no platform-native tools.
@@ -17,17 +18,18 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { z } from "zod";
 import { BackgroundTaskManager } from "../../src/agent/background";
-import { InboundPipeline } from "../../src/agent/inbound";
-import { buildRuntimeSnapshot } from "../../src/agent/runtime-snapshot";
+import { InboundPipeline, type TurnDoneInfo } from "../../src/agent/inbound";
+import { createSnapshotFor, registerCoreTools } from "../../src/agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "../../src/auth";
 import { OwnerPairing } from "../../src/auth/pairing";
 import type { InboundMessage, InboundSender, OutboundOptions, OutboundPoll } from "../../src/channels/types";
 import { APP_VERSION, SLOT_DEFAULTS } from "../../src/config";
 import type { Repos } from "../../src/db/repo";
-import { MULTIMODAL_SLOTS, type Protocol } from "../../src/db/repo/providers";
+import type { Protocol } from "../../src/db/repo/providers";
 import { ProfileInspector, slotSupportsVision } from "../../src/features/profile-inspect";
 import { ActionTokenStore } from "../../src/format/action-tokens";
 import { GoalEngine } from "../../src/goals/engine";
+import { KbIndex } from "../../src/kb/index";
 import type { ToolRunOutcome } from "../../src/llm/agent-loop";
 import { MultimodalClient } from "../../src/llm/multimodal";
 import { savePersona } from "../../src/llm/persona";
@@ -38,15 +40,13 @@ import { KnowledgeBase } from "../../src/memory/kb";
 import { PlaybookRegistry } from "../../src/playbooks";
 import { PrivacyGuard } from "../../src/privacy";
 import { SandboxRunner } from "../../src/sandbox/runner";
-import { GLOBAL_SCOPE_KEY, scopeForChat, scopeKeyOf, type Capability, type Scope } from "../../src/scope";
+import { scopeForChat, scopeKeyOf } from "../../src/scope";
 import { SecretsVault } from "../../src/secrets";
 import { deriveMasterKeys } from "../../src/secrets/keyfile";
-import { RuntimeSettings, SANDBOX_TIMEOUT_MAX_SEC } from "../../src/settings";
+import { RuntimeSettings } from "../../src/settings";
 import { SkillManager } from "../../src/skills/manager";
-import { ALL_TOOLS, createSkillTools } from "../../src/tools";
+import { ALL_TOOLS } from "../../src/tools";
 import { ToolExecutor } from "../../src/tools/executor";
-import { createSandboxTools } from "../../src/tools/sandbox";
-import { createSecretManageTool } from "../../src/tools/secrets";
 import { defineTool, type ToolContext, type ToolServices } from "../../src/tools/types";
 import { ChatRateLimiter } from "../../src/util/ratelimit";
 import { TaskTracker } from "../../src/util/tasks";
@@ -196,6 +196,8 @@ export interface World {
   nonces: Record<string, string>;
   /** Every registered tool name. */
   toolNames: string[];
+  /** How each turn ended (`onTurnDone`), by the id of the message that started it. */
+  turnsDone: ReadonlyMap<string, TurnDoneInfo>;
   /** The inbound message of a turn, as a channel plugin would deliver it. */
   message(turn: TurnSpec, messageId: string): InboundMessage;
   /** The reply the pipeline recorded for a trigger message, or null when the turn left none. */
@@ -243,16 +245,13 @@ export function buildWorld(o: WorldOptions): World {
   const admins = new AdminCache(channels, log);
   const auth = new AuthService(repos.acl, admins, owners);
 
-  // ---- tools, as src/index.ts registers them ------------------------------------
+  // ---- tools, registered by the service's own code ------------------------------
   const executor = new ObservedExecutor(ALL_TOOLS, log);
   const vault = new SecretsVault(repos.secrets, { key: deriveMasterKeys(randomBytes(32).toString("hex")).vault, privacy });
-  executor.register(createSecretManageTool(vault));
   const sandbox = new SandboxRunner({ dataDir: o.dataDir, settings: () => settings.values });
-  for (const tool of createSandboxTools(sandbox)) executor.register(tool);
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const skills = new SkillManager({ repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts, log });
-  executor.register(skills.tool());
-  for (const tool of createSkillTools({ skills, learningMode: () => settings.values.learningMode, actions })) executor.register(tool);
+  registerCoreTools(executor, { vault, sandbox, skills, actions, settings });
 
   const nonces: Record<string, string> = {};
   for (const actor of Object.values(CAST)) nonces[actor.id] = couponCode();
@@ -287,37 +286,9 @@ export function buildWorld(o: WorldOptions): World {
     sessionKey: "profile-inspect",
     log,
   });
+  // Only the reading rule is used (which shared files the snapshot lists); nothing is indexed.
+  const kbIndex = new KbIndex({ repos, files: kb, embedder: () => null, scrub: (text) => privacy.forModel(text, false), tasks, signal: o.shutdown, log });
   let services: ToolServices | undefined;
-  const snapshotFor = (actor: { scope: Scope; caller: { id: string | null; isOwner: boolean; caps: ReadonlySet<Capability> }; isOwnerDm: boolean }) => {
-    const s = settings.values;
-    const isOwner = actor.caller.isOwner;
-    return buildRuntimeSnapshot({
-      callerIsOwner: isOwner,
-      sandbox: {
-        available: sandbox.canUse(actor),
-        isOwner,
-        networkAllowed: isOwner || s.sandboxCodeAllowNetwork,
-        timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
-        mountEnabled: isOwner && s.sandboxMountEnabled,
-      },
-      chatMaxIterations: s.chatMaxIterations,
-      bgMaxIterations: s.bgMaxIterations,
-      canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),
-      multimodalSlots: MULTIMODAL_SLOTS.filter((slot) => multimodal.configured(slot)),
-      vaultConfigured: vault.configured,
-      playbookCount: playbooks.list().length,
-      activePlugins: 0,
-      webAdminEnabled: true,
-      activeGoals: goals.store.list({ scopeKey: actor.scope.key, status: "active" }).map((g) => ({ id: g.id, title: g.title })),
-      runningTasks: background.list(actor.scope.key)
-        .filter((t) => t.status === "queued" || t.status === "running")
-        .map((t) => ({ id: t.id, title: t.title })),
-      kbPaths: [
-        ...(isOwner ? kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path) : []),
-        ...kb.list(actor.scope.key).map((e) => e.path),
-      ],
-    });
-  };
   const background = new BackgroundTaskManager({
     llm: OFFLINE_MODEL,
     port,
@@ -340,6 +311,9 @@ export function buildWorld(o: WorldOptions): World {
     log,
     maxIterations: () => settings.values.chatMaxIterations,
     snapshot: (ctx) => snapshotFor(ctx),
+  });
+  const snapshotFor = createSnapshotFor({
+    settings, sandbox, multimodal, vault, playbooks, goals, background, kb, kbIndex, activePlugins: () => 0,
   });
   const offline = async (): Promise<never> => {
     throw new Error(WEB_OFF);
@@ -382,10 +356,13 @@ export function buildWorld(o: WorldOptions): World {
   repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: groupTitle });
   if (setup.persona) savePersona(repos.settings, setup.persona);
   if (setup.groupPersona) repos.settings.updateChatConfig(groupScope, { personaOverride: setup.groupPersona });
+  // One clock for the seeded history, the inbound timestamps and the pipeline's own "now".
+  const clock = Date.now;
   const seeds: SeedMessage[] = setup.seed ?? [];
-  const now = Date.now();
+  const now = clock();
   for (const s of seeds) seed(repos, s, groupTitle, now);
 
+  const turnsDone = new Map<string, TurnDoneInfo>();
   const pipeline = new InboundPipeline({
     timeZone,
     repos,
@@ -426,6 +403,8 @@ export function buildWorld(o: WorldOptions): World {
     chatMaxIterations: () => settings.values.chatMaxIterations,
     contextBudget: () => settings.values.contextBudget,
     chatTurnTimeoutSec: () => o.turnTimeoutSec,
+    now: clock,
+    onTurnDone: (info) => void turnsDone.set(info.messageId, info),
   });
 
   return {
@@ -437,6 +416,7 @@ export function buildWorld(o: WorldOptions): World {
     tasks,
     nonces,
     toolNames: executor.specs().map((s) => s.name),
+    turnsDone,
     message(turn, messageId) {
       const actor = CAST[turn.from];
       const dm = turn.where === "dm";
@@ -463,7 +443,7 @@ export function buildWorld(o: WorldOptions): World {
               },
             }
           : {}),
-        timestampMs: Date.now(),
+        timestampMs: clock(),
       };
     },
     replyTo(message) {

@@ -16,7 +16,15 @@ export interface LlmToolCall {
 export type LlmImageMime = "image/jpeg" | "image/png" | "image/webp" | "image/gif";
 export type LlmTextPart = { type: "text"; text: string };
 export type LlmImagePart = { type: "image"; mimeType: LlmImageMime; base64: string };
-export type LlmContentPart = LlmTextPart | LlmImagePart;
+/** A whole PDF sent to a model that reads documents natively. Never stored in history. */
+export type LlmDocumentPart = { type: "document"; mimeType: "application/pdf"; base64: string; filename?: string };
+export type LlmContentPart = LlmTextPart | LlmImagePart | LlmDocumentPart;
+
+/** Safe `.pdf` file name for a provider request: no separators, control characters or quotes; at most 100 characters. */
+export function documentFilename(part: Pick<LlmDocumentPart, "filename">): string {
+  const base = (part.filename ?? "").replace(/[\u0000-\u001f\u007f\\/"'`]/g, "").trim().replace(/\.pdf$/i, "").trim().slice(0, 96).trim();
+  return `${base || "document"}.pdf`;
+}
 
 export function userPartsOf(content: string | LlmContentPart[]): LlmContentPart[] {
   return typeof content === "string" ? [{ type: "text", text: content }] : content;
@@ -51,6 +59,16 @@ export interface JsonSchemaTool {
 
 export type ToolChoice = "auto" | "none";
 
+/**
+ * What a model call is for, recorded with its usage so background work can be
+ * told apart from conversation. A plugin's calls are `plugin:<id>`.
+ */
+export const USAGE_PURPOSES = [
+  "chat", "extract", "compaction", "digest", "learning", "goal", "background", "job", "kb-import",
+  "verify", "media", "embedding", "playground", "probe", "other",
+] as const;
+export type UsagePurpose = (typeof USAGE_PURPOSES)[number] | `plugin:${string}`;
+
 export interface LlmGenerateParams {
   slot: ModelSlotName;
   /** Stable conversation key, sent as `x-opencode-session` for prompt-cache affinity. */
@@ -61,6 +79,10 @@ export interface LlmGenerateParams {
   /** Ask for a single JSON object (guard slot question generation). */
   jsonMode?: boolean;
   abortSignal?: AbortSignal;
+  /** Recorded with the usage of this call; `other` when absent. */
+  purpose?: UsagePurpose;
+  /** Conversation this call belongs to, recorded with its usage. */
+  scopeKey?: string;
 }
 
 export interface LlmUsage {

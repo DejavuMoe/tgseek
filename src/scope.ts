@@ -76,6 +76,29 @@ export function makeScope(instanceId: string, type: ConversationScopeType, chatI
   return { key: `${instanceId}:${type}:${chatId}`, type, instanceId, chatId };
 }
 
+/**
+ * A person's self-stated profile lives under the memory-only key
+ * `<instanceId>:user:<userId>`. It is bound to one channel instance (a user
+ * id means nothing on another one) and is never a conversation: it does not
+ * parse as a scope, carries no ACL, no history and no settings.
+ */
+const PROFILE_KEY_RE = new RegExp(`^([a-z][a-z0-9_-]{1,31}):user:([${ID_ALPHABET}]{1,128})$`);
+
+export function profileScopeKey(instanceId: string, userId: string): string {
+  if (!isValidInstanceId(instanceId)) throw new Error(`invalid channel instance id: ${instanceId}`);
+  if (!isValidRawId(userId)) throw new Error(`invalid user id: ${userId}`);
+  return `${instanceId}:user:${userId}`;
+}
+
+export function parseProfileScopeKey(key: string): { instanceId: string; userId: string } | null {
+  const m = PROFILE_KEY_RE.exec(key);
+  return m && isValidInstanceId(m[1]!) ? { instanceId: m[1]!, userId: m[2]! } : null;
+}
+
+export function isProfileScopeKey(key: string): boolean {
+  return parseProfileScopeKey(key) !== null;
+}
+
 export function scopeKeyOf(instanceId: string, type: ConversationScopeType, chatId: string): string {
   return makeScope(instanceId, type, chatId).key;
 }

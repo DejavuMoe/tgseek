@@ -81,8 +81,8 @@ describe("DigestService", () => {
     const call = llm.calls[0]!;
     expect(call.slot).toBe("digest");
     expect(call.sessionKey).toBe("sess");
-    expect(call.messages[0]?.content).toContain("日报");
-    expect(call.messages[0]?.content).toContain("额外关注：关注约饭");
+    expect(call.messages[0]?.content).toContain("daily digest");
+    expect(call.messages[0]?.content).toContain("Extra focus: 关注约饭");
     expect(call.messages[0]?.content).not.toContain("点评");
     const material = call.messages[1]!.content;
     expect(material).toContain("[#1 ");
@@ -96,9 +96,9 @@ describe("DigestService", () => {
   });
 
   test("long windows are summarized per chunk, then reduced", async () => {
-    const llm = new FakeLlm((p) => ({ text: messageTextOf(p.messages[0]?.content ?? "").includes("纯文本要点") ? "- 要点（#2）" : "• 汇总" }));
+    const llm = new FakeLlm((p) => ({ text: messageTextOf(p.messages[0]?.content ?? "").includes("plain-text list of key points") ? "- 要点（#2）" : "• 汇总" }));
     const r = await new DigestService(seed(400, { long: true }), llm, TZ, silentLog, channel).generate({ sourceScopeKey: GROUP_SCOPE, hours: 168, sessionKey: "s", now: NOW });
-    const mapCalls = llm.calls.filter((c) => messageTextOf(c.messages[0]?.content ?? "").includes("纯文本要点")).length;
+    const mapCalls = llm.calls.filter((c) => messageTextOf(c.messages[0]?.content ?? "").includes("plain-text list of key points")).length;
     expect(mapCalls).toBeGreaterThan(1);
     expect(llm.calls.length).toBe(mapCalls + 1);
     expect(llm.calls.at(-1)?.messages[1]?.content).toContain("- 要点（#2）");

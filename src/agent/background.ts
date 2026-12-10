@@ -179,7 +179,9 @@ export class BackgroundTaskManager {
       );
       transcript.user(task.prompt);
       const result = await runAgentLoop(this.deps.llm, {
-        slot: "chat",
+        slot: "agent",
+        purpose: "background",
+        scopeKey: task.scopeKey,
         sessionKey: task.id,
         maxIterations: this.deps.maxIterations?.() ?? BG_MAX_ITERATIONS_DEFAULT,
         messages: [
