@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.1] - 2026-12-10
+
 Layered Memory & Knowledge ([roadmap](docs/roadmap.md), milestone `v0.6.1`): the bot keeps what it learns in layers with clear owners, forgets nothing silently, can look up its own earlier work, and answers from documents with their sources. The database moves to schema `v7` on first start (additive; see Upgrade notes).
 
 ### Added
@@ -76,7 +78,12 @@ Layered Memory & Knowledge ([roadmap](docs/roadmap.md), milestone `v0.6.1`): the
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.0
++TGSEEK_VERSION=v0.6.1
+```
 
 ## [v0.6.0] - 2026-12-10
 

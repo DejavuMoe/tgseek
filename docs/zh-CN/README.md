@@ -11,7 +11,7 @@
 | [README.zh-CN.md](../../README.zh-CN.md) | 用户与运维 | 项目概览、核心功能、快速开始、环境变量与运维指南 | [README.md](../../README.md) |
 | [AGENTS.md](../../AGENTS.md) | AI 编程 Agent 与贡献者 | 统一工程契约、目录索引、硬性架构不变量、工具链命令与提交流程（`CLAUDE.md` 指向此处） | — |
 | [工程规范 (spec.md)](spec.md) | 架构师、开发者与 Agent | 系统架构、安全边界、数据库结构（`v7`）、通道/插件/MCP 契约与 Web 管理 API（`v3.3.0`，对应 tgseek `v0.6.x`） | [Engineering Specification](../spec.md) |
-| [路线图与进度 (roadmap.md)](roadmap.md) | 维护者与 Agent | 当前 `v0.6.0` 基线、`v0.6.x` 路线图、已交付里程碑、发版清单与已知限制 | [Roadmap & Progress](../roadmap.md) |
+| [路线图与进度 (roadmap.md)](roadmap.md) | 维护者与 Agent | 当前 `v0.6.1` 基线、`v0.6.x` 路线图、已交付里程碑、发版清单与已知限制 | [Roadmap & Progress](../roadmap.md) |
 | [插件 SDK (plugin-sdk.md)](plugin-sdk.md) | 插件开发者与 Agent | 如何编写、构建、安装和测试插件与通道驱动（SDK v2），权限与审批，以及插件遵守的安全模型 | [Plugin SDK](../plugin-sdk.md) |
 | [上线测试清单 (manual-test.md)](manual-test.md) | 运维与 QA | VPS 端到端验收清单（含示例话术与安全门禁验证项） | [Manual Test Checklist](../manual-test.md) |
 | [变更记录 (CHANGELOG.md)](CHANGELOG.md) | 用户与发版 | Keep a Changelog 版本历史与升级说明 | [CHANGELOG.md](../../CHANGELOG.md) |
