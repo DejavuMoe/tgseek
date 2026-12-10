@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
+import { TurnTranscript } from "../src/agent/transcript";
 import { OwnerDirectory } from "../src/auth";
 import { OwnerPairing } from "../src/auth/pairing";
 import type { AppConfig } from "../src/config";
@@ -15,7 +16,7 @@ import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
 import { Logger, registerSecret } from "../src/logger";
 import { DEFAULT_PERSONA_LAYERS, personaFor } from "../src/llm/persona";
-import { FallbackManager } from "../src/llm/fallback";
+import { FallbackManager, parseModelList } from "../src/llm/fallback";
 import { Playground } from "../src/llm/playground";
 import { McpManager } from "../src/mcp/manager";
 import { ConsolidationCoordinator } from "../src/memory/consolidator";
@@ -705,7 +706,7 @@ describe("web admin management API", () => {
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
       sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
-      chatMaxIterations: 15, bgMaxIterations: 50,
+      chatMaxIterations: 15, bgMaxIterations: 50, chatTurnTimeoutSec: 180, contextBudget: "balanced",
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -828,7 +829,8 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
   expect(await created.json()).toEqual({ server: {
     ...server, transport: "streamable-http", command: null, args: [], env: {}, envSecrets: {}, headers: {},
     enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
-    capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true, allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [],
+    capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true,
+    trusted: false, allowedReadTools: [], allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [],
     proxyMode: "inherit", timeoutMs: 20_000,
     status: "disabled", lastSyncAt: null, lastError: null, tools: [],
   } });
@@ -925,7 +927,7 @@ describe("departed-chat purge API", () => {
     const response = await browser.call(route, "POST", { confirmChatId: "-10", memories: true, summaries: true });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      ok: true, deleted: { memories: 1, summaries: 2, messages: 0, acl: 0, jobs: 0, chatRemoved: false },
+      ok: true, deleted: { memories: 1, summaries: 2, messages: 0, sessionEvents: 0, acl: 0, jobs: 0, chatRemoved: false },
     });
     expect(repos.memories.search(scope, "searchable")).toHaveLength(0);
     expect(repos.memories.listRecent(neighbor.scope)).toHaveLength(1);
@@ -1048,7 +1050,7 @@ describe("departed-chat purge API", () => {
     const response = await purge();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      ok: true, deleted: { memories: 1, summaries: 2, messages: 2, acl: 1, jobs: 2, chatRemoved: true },
+      ok: true, deleted: { memories: 1, summaries: 2, messages: 2, sessionEvents: 0, acl: 1, jobs: 2, chatRemoved: true },
     });
     expect(runningSignal.aborted).toBe(true);
     expect(await tasks.idle(1_000)).toBe(true);
@@ -1284,7 +1286,7 @@ test("manual and nightly consolidation share one run, retain protected rows, and
     report: { scopes: 1, expired: 1, merged: 0, deduplicated: 0 },
   });
   expect((await browser.call("memories/consolidation/missing")).status).toBe(404);
-  expect(repos.memories.purgeExpired()).toBe(0);
+  expect(repos.memories.purgeExpiredInScope(key)).toBe(0);
   expect(repos.memories.get(key, pin.id)).not.toBeNull();
   expect(repos.memories.get("global", global.id)).not.toBeNull();
   for (const scopeKey of [key, groupScope("-22")]) {
@@ -1709,7 +1711,7 @@ describe("agent console API", () => {
       ],
     });
     expect(result.systemPrompt).toContain("## Identity & style");
-    expect(result.systemPrompt).toContain("【可用技能】");
+    expect(result.systemPrompt).toContain("## Available skills");
     expect(calls[0]!.tools).toEqual(["lookup", "skill_read"]);
     // Nothing was sent to or stored for a chat.
     expect(repos.settings.listChats()).toEqual([]);
@@ -1745,8 +1747,11 @@ describe("agent console API", () => {
     await browser.login();
     expect(await (await browser.call("mcp/transports")).json()).toMatchObject({ transports: ["streamable-http", "sse", "stdio"], stdioCommands: expect.arrayContaining(["npx", "uvx"]) });
     const created = await browser.call("mcp/servers", "POST", { id: "remote", name: "Remote", url: remote.url.href, allowPrivateNetwork: true, enabled: true });
-    expect(await created.json()).toMatchObject({ server: { status: "connected", tools: [{ remoteName: "search", registered: true }, { remoteName: "post", registered: false }] } });
+    // The server's read-only hint alone enables nothing: the tool waits for the operator's approval.
+    expect(await created.json()).toMatchObject({ server: { status: "connected", tools: [{ remoteName: "search", readOnly: true, registered: false }, { remoteName: "post", registered: false }] } });
     const toggle = (tool: string, body: unknown) => browser.call(`mcp/servers/remote/tools/${tool}`, "PUT", body);
+    expect(await (await toggle("search", { read: true })).json()).toMatchObject({ server: { allowedReadTools: ["search"], tools: [{ remoteName: "search", writeAllowed: true, registered: true }, {}] } });
+    expect(executor.has("mcp_remote_search")).toBe(true);
     expect(await (await toggle("post", { write: true })).json()).toMatchObject({ server: { allowedWriteTools: ["post"], tools: [{ registered: true }, { remoteName: "post", registered: true }] } });
     expect(executor.has("mcp_remote_post")).toBe(true);
     expect(await (await toggle("search", { enabled: false })).json()).toMatchObject({ server: { disabledTools: ["search"], tools: [{ remoteName: "search", enabled: false, registered: false }, {}] } });
@@ -1774,5 +1779,90 @@ describe("agent console API", () => {
     const body = await status.text();
     expect(body).not.toContain("proxy-pass-xyz");
     expect(JSON.parse(body)).toMatchObject({ proxy: { kind: "socks5h", endpoint: "10.1.1.1:1080", broken: false, routing: { llm: "proxy", webAndPlugins: "inherit", providers: { local: "direct" } } } });
+  });
+});
+
+describe("v0.6.0 context and session APIs", () => {
+  test("session transcripts are listed per conversation, paged, read-only and behind the session", async () => {
+    const { deps, repos } = fixture();
+    const chat = repos.settings.ensureChat(chatOf("-10", "Ops"));
+    const other = repos.settings.ensureChat(chatOf("-11", "Other"));
+    const record = (scopeKey: string, lane: string, trigger: string) => {
+      const t = new TurnTranscript({ repo: repos.sessionEvents, scrub: (text) => text }, { scopeKey, laneKey: lane, callerId: "7" });
+      t.user(`question ${trigger}`, trigger);
+      t.tool({ id: "c1", name: "web_fetch_clean", argumentsJson: '{"url":"https://example.com"}' }, { content: "page body", isError: false });
+      t.assistant("answer");
+    };
+    record(chat.scopeKey, "lane-a", "1");
+    record(chat.scopeKey, "lane-b", "2");
+    record(chat.scopeKey, "lane-a", "3");
+    record(other.scopeKey, "lane-c", "4");
+    const browser = client(serve(deps).base);
+    expect((await browser.call("sessions")).status).toBe(401);
+    await browser.login();
+
+    const { scopes } = await (await browser.call("sessions")).json() as { scopes: Array<{ scopeKey: string; turns: number; title: string }> };
+    expect(scopes.map((s) => [s.scopeKey, s.turns, s.title]).sort()).toEqual([[chat.scopeKey, 3, "Ops"], [other.scopeKey, 1, "Other"]].sort());
+
+    const route = `sessions?scope=${encodeURIComponent(chat.scopeKey)}`;
+    const first = await (await browser.call(`${route}&limit=2`)).json() as { turns: Array<{ laneKey: string; events: Array<Record<string, unknown>> }>; nextBefore: number | null };
+    expect(first.turns.map((turn) => turn.laneKey)).toEqual(["lane-a", "lane-b"]);
+    expect(first.turns[0]!.events.map((e) => e.kind)).toEqual(["user", "tool_call", "tool_result", "assistant"]);
+    expect(first.turns[0]!.events[2]).toMatchObject({ toolName: "web_fetch_clean", content: "page body", isError: false });
+    expect(first.nextBefore).toEqual(expect.any(Number));
+    const second = await (await browser.call(`${route}&limit=2&before=${first.nextBefore}`)).json() as typeof first;
+    expect(second.turns.map((turn) => turn.events[0]!.messageId)).toEqual(["1"]);
+    expect(second.nextBefore).toBeNull();
+
+    expect((await browser.call("sessions?scope=not%20a%20scope")).status).toBe(400);
+    expect((await browser.call(route, "DELETE")).status).toBe(404);
+  });
+
+  test("a conversation's context budget can be set and cleared; models carry their window", async () => {
+    const { deps, repos } = fixture();
+    deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    const chat = repos.settings.ensureChat(chatOf("-10", "Ops"));
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const route = `chats/${encodeURIComponent(chat.scopeKey)}/context`;
+    expect(await (await browser.call(route)).json()).toEqual({ scopeKey: chat.scopeKey, contextBudget: null, effective: "balanced", budgetTokens: 16_000 });
+    expect((await browser.call(route, "PUT", { contextBudget: "huge" })).status).toBe(400);
+    expect(await (await browser.call(route, "PUT", { contextBudget: "compact" })).json()).toMatchObject({ contextBudget: "compact", effective: "compact", budgetTokens: 8_000 });
+    expect(repos.settings.getChat(chat.scopeKey)!.contextBudget).toBe("compact");
+    expect(await (await browser.call(route, "PUT", { contextBudget: null })).json()).toMatchObject({ contextBudget: null, effective: "balanced" });
+    expect((await browser.call("chats/global/context")).status).toBe(400);
+
+    repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: "https://example.com/v1", apiKey: "k", extraHeaders: {}, enabled: true });
+    const saved = await browser.call("providers/gateway/models", "POST", { modelId: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384 });
+    expect(await saved.json()).toMatchObject({ modelId: "gpt-4o", contextWindow: 128_000, maxOutputTokens: 16_384, tokenRatio: null });
+    // An edit that does not name the limits keeps them; null clears one.
+    expect(await (await browser.call("providers/gateway/models", "POST", { modelId: "gpt-4o", displayName: "4o" })).json()).toMatchObject({ contextWindow: 128_000 });
+    expect(await (await browser.call("providers/gateway/models", "POST", { modelId: "gpt-4o", contextWindow: null })).json()).toMatchObject({ contextWindow: null, maxOutputTokens: 16_384 });
+    expect((await browser.call("providers/gateway/models", "POST", { modelId: "gpt-4o", contextWindow: 12 })).status).toBe(400);
+  });
+
+  test("a provider's model listing fills the limits of saved models that have none", async () => {
+    const { deps, repos } = fixture();
+    deps.llm = {
+      ...deps.llm!,
+      listModelInfo: async () => parseModelList({ data: [
+        { id: "big", context_length: 200_000, top_provider: { max_completion_tokens: 8_192 } },
+        { id: "set-by-hand", context_length: 64_000 },
+        { id: "gemini-ish", inputTokenLimit: 1_000_000, outputTokenLimit: 65_536 },
+      ] }),
+    };
+    repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: "https://example.com/v1", apiKey: "k", extraHeaders: {}, enabled: true });
+    const row = { providerId: "gateway", displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true };
+    repos.providers.upsertModel({ ...row, modelId: "big" });
+    repos.providers.upsertModel({ ...row, modelId: "set-by-hand", contextWindow: 32_000 });
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const listing = await (await browser.call("providers/gateway/models")).json() as {
+      saved: Array<{ modelId: string; contextWindow: number | null; maxOutputTokens: number | null }>;
+      upstream: Array<{ id: string; contextWindow: number | null; maxOutputTokens: number | null }>;
+    };
+    expect(listing.upstream.find((m) => m.id === "gemini-ish")).toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 65_536 });
+    expect(listing.saved.find((m) => m.modelId === "big")).toMatchObject({ contextWindow: 200_000, maxOutputTokens: 8_192 });
+    expect(listing.saved.find((m) => m.modelId === "set-by-hand")).toMatchObject({ contextWindow: 32_000, maxOutputTokens: null });
   });
 });

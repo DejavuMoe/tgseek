@@ -9,15 +9,17 @@
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, Chat, PurgeResult } from "../../lib/types";
   import { confirmDiscard, toast } from "../../lib/ui.svelte";
+  import ContextBudgetDrawer from "./ContextBudgetDrawer.svelte";
   import KnowledgePanel from "./KnowledgePanel.svelte";
   import MemoryPanel from "./MemoryPanel.svelte";
   import OverrideDrawer from "./OverrideDrawer.svelte";
   import PurgeChatDrawer from "./PurgeChatDrawer.svelte";
   import { chatName } from "./scopes";
+  import SessionsPanel from "./SessionsPanel.svelte";
   import SummaryPanel from "./SummaryPanel.svelte";
 
   type Tab = "memory" | "summary";
-  type Mode = "structured" | "markdown";
+  type Mode = "structured" | "markdown" | "sessions";
 
   let chats = $state<Chat[]>([]);
   let acl = $state<AclRule[]>([]);
@@ -30,6 +32,7 @@
   let mode = $state<Mode>("structured");
   let purging = $state<Chat | null>(null);
   let overriding = $state(false);
+  let budgeting = $state(false);
   /** Bumped after a purge so the open panels reload what is left. */
   let revision = $state(0);
   let workspace = $state<HTMLElement>();
@@ -109,10 +112,11 @@
     <nav class="rail" aria-label={t(mode === "markdown" ? "kb.scope" : "mem.rail")}>
       <div class="rail-group">
         <div class="rail-switch">
-          <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[{ value: "structured", label: t("kb.structured") }, { value: "markdown", label: t("kb.markdown") }]} />
+          <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[{ value: "structured", label: t("kb.structured") }, { value: "markdown", label: t("kb.markdown") }, { value: "sessions", label: t("sess.mode") }]} />
         </div>
-        <button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t(mode === "markdown" ? "kb.global" : "mem.global")}</button>
+        {#if mode !== "sessions"}<button class="rail-item" type="button" aria-current={selected === "global"} onclick={() => select("global")}><Icon name="globe" />{t(mode === "markdown" ? "kb.global" : "mem.global")}</button>{/if}
       </div>
+      {#if mode !== "sessions"}
       <div class="rail-group">
         <div class="rail-heading"><span>{t("mem.rail")}</span><span class="tnum">{query.trim() ? t("mem.railCount", { shown: filtered.length, total: chats.length }) : chats.length}</span></div>
         <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("mem.search")} aria-label={t("mem.search")} bind:value={query} /></div>
@@ -130,10 +134,13 @@
           {:else}<p class="rail-note">{query.trim() ? t("mem.noMatch") : t("mem.noChats")}</p>{/if}
         {/each}
       </div>
+      {/if}
     </nav>
 
     <section class="workspace" bind:this={workspace}>
-      {#if mode === "markdown"}
+      {#if mode === "sessions"}
+        <div class="workspace-body"><SessionsPanel /></div>
+      {:else if mode === "markdown"}
         <div class="workspace-header">
           {#if chat}{@render chatHeader(chat)}{:else}<h2>{t("kb.global")}</h2>{/if}
         </div>
@@ -146,6 +153,7 @@
       {:else if chat}
         <div class="workspace-header">
           {@render chatHeader(chat)}
+          <button class="btn sm" type="button" onclick={() => (budgeting = true)}><Icon name="settings" size={13} />{t("ctxb.button")}</button>
           <button class="btn sm" type="button" onclick={() => (overriding = true)}><Icon name="bot" size={13} />{t("mem.tab.persona")}</button>
         </div>
         {#if !chat.isMember}
@@ -170,6 +178,7 @@
 </div>
 
 {#if purging}<PurgeChatDrawer chat={purging} rules={acl.filter((rule) => rule.scopeKey === purging?.scopeKey)} onclose={() => (purging = null)} onpurged={purged} />{/if}
+{#if budgeting && chat}<ContextBudgetDrawer scopeKey={chat.scopeKey} onclose={() => (budgeting = false)} onsaved={() => (budgeting = false)} />{/if}
 {#if overriding && chat}<OverrideDrawer scopeKey={chat.scopeKey} {chats} onclose={() => (overriding = false)} onsaved={() => (overriding = false)} />{/if}
 
 <style>

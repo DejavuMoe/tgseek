@@ -1,0 +1,27 @@
+# User guide
+
+English | [简体中文](../zh-CN/guide/README.md)
+
+A guide for people who run tgseek. It assumes you have never seen the code. For the product overview and the command reference, see the [README](../../README.md).
+
+## Start here
+
+- [Getting started](getting-started.md): from an empty directory to the first answer in a group.
+
+## Channels
+
+- [Telegram](channels/telegram.md): bot token, group privacy mode, polling or webhook.
+- [Discord](channels/discord.md): application, intents, invite permissions.
+- [Slack](channels/slack.md): app scopes, Socket Mode or event subscriptions.
+- [Feishu / Lark](channels/feishu.md): app permissions, event subscription, long connection or webhook.
+- [WeCom](channels/wecom.md): AI Bot long connection or self-built app.
+- [WeChat (ClawBot)](channels/weixin.md): QR code binding, private chats only.
+- [OneBot v11 (QQ)](channels/onebot.md): connecting NapCat, Lagrange.OneBot, LLOneBot or go-cqhttp.
+
+## Extending the bot
+
+- [Browser through MCP](browser-through-mcp.md): attach a browser as an MCP server, and what the hardened container allows.
+
+## When something goes wrong
+
+- [Troubleshooting](troubleshooting.md): silent bot, model errors, console access, lost password, key file, proxy, MCP, sandbox and logs.

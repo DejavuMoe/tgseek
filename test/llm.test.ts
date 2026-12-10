@@ -64,6 +64,16 @@ describe("agent loop (§5.3)", () => {
   test("catches unperformed action claims without tool calls and forces one corrective retry", async () => {
     expect(looksLikeUnperformedActionClaim("已经处理好了：广告号已被永久封禁，消息也一并删除了。")).toBe(true);
     expect(looksLikeUnperformedActionClaim("还没删除，我先帮你查一下。")).toBe(false);
+    expect(looksLikeUnperformedActionClaim("好的，已经把他封禁了。")).toBe(true);
+    expect(looksLikeUnperformedActionClaim("已把这条消息删除。")).toBe(true);
+    expect(looksLikeUnperformedActionClaim("我还没把他封禁，先确认一下。")).toBe(false);
+    // The guard is a table per language (src/llm/guards.ts).
+    expect(looksLikeUnperformedActionClaim("Done. I've banned the spammer and the message has been deleted.")).toBe(true);
+    expect(looksLikeUnperformedActionClaim("The rule is now pinned.")).toBe(true);
+    expect(looksLikeUnperformedActionClaim("I have not deleted anything yet; let me check first.")).toBe(false);
+    expect(looksLikeUnperformedActionClaim("I can't tell whether it has been deleted.")).toBe(false);
+    expect(looksLikeUnperformedActionClaim("\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u524A\u9664\u3057\u307E\u3057\u305F\u3002")).toBe(true);
+    expect(looksLikeUnperformedActionClaim("\u307E\u3060\u524A\u9664\u3057\u3066\u3044\u307E\u305B\u3093\u3002")).toBe(false);
     const ran: string[] = [];
     const llm = new FakeLlm((_p, i) => {
       if (i === 0) return { text: "已经处理好了：Christian 已被永久封禁，消息已删除，规矩也写进群规了。" };

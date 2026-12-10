@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Repos } from "../src/db/repo";
-import type { Provider } from "../src/db/repo/providers";
+import type { ModelSlotName, Provider } from "../src/db/repo/providers";
 import {
   candidateReason,
   FALLBACK_NOTICE_INTERVAL_MS,
@@ -191,9 +191,13 @@ interface Harness {
   clock: { t: number };
 }
 
-function harness(over: Partial<FallbackDeps> = {}): Harness {
+/** `allowTraining` stores that choice as the operator's (the default leaves training models out). */
+function harness(over: Partial<FallbackDeps> = {}, opts: { allowTraining?: boolean } = {}): Harness {
   const repos = freshRepos();
   addProvider(repos, "opencode-go");
+  if (opts.allowTraining !== undefined) {
+    repos.settings.set("llm_fallback", JSON.stringify({ allowTraining: opts.allowTraining, allowTrainingChosen: true }));
+  }
   const h: Harness = {
     repos,
     manager: null as unknown as FallbackManager,
@@ -242,7 +246,7 @@ function harness(over: Partial<FallbackDeps> = {}): Harness {
 
 describe("fallback discovery (§5.5)", () => {
   test("probes in rank order and keeps passing models", async () => {
-    const h = harness();
+    const h = harness({}, { allowTraining: true });
     h.passing.add("opencode-go/iceman-contributor-free");
     const s = await h.manager.refresh();
     expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free", "opencode-go/iceman-contributor-free", "opencode-go/beam-contributor"]);
@@ -252,7 +256,7 @@ describe("fallback discovery (§5.5)", () => {
   });
 
   test("a training model is reported to the owner once, not on every refresh", async () => {
-    const h = harness();
+    const h = harness({}, { allowTraining: true });
     h.passing.add("opencode-go/iceman-contributor-free");
     await h.manager.refresh();
     expect(h.notices).toHaveLength(1);
@@ -266,7 +270,7 @@ describe("fallback discovery (§5.5)", () => {
   });
 
   test("switching from a non-training to a training model notifies again", async () => {
-    const h = harness();
+    const h = harness({}, { allowTraining: true });
     h.passing.add("opencode-go/subq-savant-1.4-free");
     h.passing.add("opencode-go/iceman-contributor-free");
     expect((await h.manager.refresh()).modelId).toBe("subq-savant-1.4-free");
@@ -300,6 +304,36 @@ describe("fallback discovery (§5.5)", () => {
     expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free"]);
   });
 
+  test("training models are left out by default", async () => {
+    const h = harness();
+    h.passing.add("opencode-go/iceman-contributor-free");
+    const s = await h.manager.refresh();
+    expect(h.probes).toEqual(["opencode-go/subq-savant-1.4-free"]);
+    expect(s).toMatchObject({ allowTraining: false, allowTrainingChosen: false, providerId: null, backups: [] });
+    expect(h.notices.join("\n")).not.toContain("iceman-contributor-free");
+  });
+
+  test("a stored true without the choice marker is the old default; false and explicit choices are kept", async () => {
+    const h = harness();
+    const store = (state: object) => h.repos.settings.set("llm_fallback", JSON.stringify({ mode: "auto", ...state }));
+    store({ allowTraining: true });
+    expect(h.manager.status()).toMatchObject({ allowTraining: false, allowTrainingChosen: false });
+    store({ allowTraining: false });
+    expect(h.manager.status()).toMatchObject({ allowTraining: false, allowTrainingChosen: true });
+    store({ allowTraining: true, allowTrainingChosen: true });
+    expect(h.manager.status()).toMatchObject({ allowTraining: true, allowTrainingChosen: true });
+
+    store({ allowTraining: true });
+    h.passing.add("opencode-go/iceman-contributor-free");
+    expect(await h.manager.refresh({ allowTraining: true })).toMatchObject({ allowTraining: true, allowTrainingChosen: true, modelId: "iceman-contributor-free" });
+    expect(h.manager.status()).toMatchObject({ allowTraining: true, allowTrainingChosen: true });
+    // Switching to auto without a value keeps the choice; a value replaces it.
+    expect(h.manager.setAuto()).toMatchObject({ allowTraining: true, allowTrainingChosen: true });
+    await h.manager.refresh();
+    expect(h.manager.setAuto(false)).toMatchObject({ allowTraining: false, allowTrainingChosen: true });
+    await h.manager.refresh();
+  });
+
   test("at most MAX_FALLBACK_PROBES candidates are probed per run", async () => {
     const h = harness();
     const many = Array.from({ length: MAX_FALLBACK_PROBES + 3 }, (_, i) => ({ ...parseModelList(OPENCODE_LIST)[1]!, id: `free-${i}`, training: false }));
@@ -322,7 +356,7 @@ describe("fallback discovery (§5.5)", () => {
   });
 
   test("strict training policy removes previously selected risky backups", async () => {
-    const h = harness();
+    const h = harness({}, { allowTraining: true });
     h.passing.add("opencode-go/iceman-contributor-free");
     expect((await h.manager.refresh()).backups).toHaveLength(1);
     const state = await h.manager.refresh({ force: true, allowTraining: false });
@@ -342,7 +376,7 @@ describe("fallback discovery (§5.5)", () => {
   });
 
   test("tells the owner when no fallback exists at all, once per distinct reason", async () => {
-    const h = harness();
+    const h = harness({}, { allowTraining: true });
     h.lists.set("opencode-go", []);
     await h.manager.refresh();
     await h.manager.refresh();
@@ -541,6 +575,19 @@ describe("registry failover (§5.5)", () => {
     expect(registry.resolveFallbacks(registry.resolve("chat")).map((target) => target.modelId)).toEqual(["freebie"]);
   });
 
+  test("an automatic training backup is skipped unless the operator allowed training models", async () => {
+    const { repos, registry } = await registrySetup();
+    const backups = [{ providerId: "free", modelId: "trainer", training: true }, { providerId: "free", modelId: "freebie", training: false }];
+    const chain = () => registry.resolveFallbacks(registry.resolve("chat")).map((target) => target.modelId);
+    repos.settings.set("llm_fallback", JSON.stringify({ mode: "auto", allowTraining: true, backups }));
+    expect(chain()).toEqual(["freebie"]);
+    repos.settings.set("llm_fallback", JSON.stringify({ mode: "auto", allowTraining: true, allowTrainingChosen: true, backups }));
+    expect(chain()).toEqual(["trainer", "freebie"]);
+    // A model the owner pinned is their choice, whatever it does with requests.
+    repos.settings.set("llm_fallback", JSON.stringify({ mode: "manual", backups: backups.slice(0, 1) }));
+    expect(chain()).toEqual(["trainer"]);
+  });
+
   test("updating a provider clears its cooldown immediately", async () => {
     const { repos, registry, ask } = await registrySetup();
     failures.set("primary", 429);
@@ -628,11 +675,27 @@ describe("registry failover (§5.5)", () => {
   });
 });
 
+describe("slot fallbacks", () => {
+  test("digest and planner use the chat model while unset; other slots still fail and availability stays strict", async () => {
+    const { repos, registry } = await registrySetup();
+    const ask = (slot: ModelSlotName) => registry.generate({ slot, sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
+    expect((await ask("digest")).text).toBe("reply from primary");
+    expect((await ask("planner")).text).toBe("reply from primary");
+    await expect(ask("guard")).rejects.toThrow('model slot "guard" is not configured');
+    expect(registry.describeSlot("digest")).toBeNull();
+    expect(() => registry.resolve("planner")).toThrow("not configured");
+    repos.providers.assignSlot({ slot: "digest", providerId: "free", modelId: "summarizer", temperature: 0.3, maxTokens: 100, timeoutMs: 5000 });
+    hits.length = 0;
+    expect((await ask("digest")).text).toBe("reply from summarizer");
+    expect(hits).toEqual(["summarizer"]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 
 describe("sys_fallback_manage tool", () => {
   function setup() {
-    const h = harness();
+    const h = harness({}, { allowTraining: true });
     const repos = h.repos;
     const { port } = makePort(repos);
     const executor = createToolExecutor(silentLog);
@@ -660,7 +723,7 @@ describe("sys_fallback_manage tool", () => {
 
     const missing = await run({ action: "set", providerId: "opencode-go" });
     expect(missing.isError).toBe(true);
-    expect(missing.content).toContain("providerId 和 modelId");
+    expect(missing.content).toContain("providerId and modelId");
 
     const failed = await run({ action: "set", providerId: "opencode-go", modelId: "kimi-k2.6" });
     expect(failed.json).toMatchObject({ ok: false });

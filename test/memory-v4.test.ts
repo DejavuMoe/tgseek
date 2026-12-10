@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { OwnerDirectory } from "../src/auth";
 import { openDatabase } from "../src/db/client";
-import { migrate, MIGRATIONS } from "../src/db/migrations";
+import { LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
 import { registerSecret } from "../src/logger";
 import { KB_MAX_FILE_BYTES, KnowledgeBase } from "../src/memory/kb";
@@ -14,7 +14,7 @@ import { PlaybookRegistry } from "../src/playbooks";
 import { SecretsVault } from "../src/secrets/vault";
 import { createToolExecutor } from "../src/tools";
 import { WebAdminServer } from "../src/web-admin";
-import { freshRepos, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_DM, OWNER_ID, silentLog, TEST_KEY, TEST_KEYS, toolCtx } from "./helpers";
+import { dmScope, freshRepos, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_DM, OWNER_ID, silentLog, TEST_KEY, TEST_KEYS, toolCtx } from "./helpers";
 
 const other = groupScope("other");
 const dirs: string[] = [];
@@ -38,11 +38,11 @@ test("v2 idempotently rebuilds legacy trigram data and maintains edits and delet
   const repos = createRepos(db);
   const a = save(repos, "服务器配置指引");
   db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
-  expect(migrate(db)).toEqual({ from: 1, to: 5 });
+  expect(migrate(db)).toEqual({ from: 1, to: LATEST_SCHEMA_VERSION });
   expect(repos.memories.search(GROUP_SCOPE, "务器配")).toEqual([a]);
   expect(repos.memories.saveEmbedding(a, "mock", new Float32Array([3, 4]))).toBe(true);
   db.run(MIGRATIONS[1]!.sql);
-  expect(migrate(db)).toEqual({ from: 5, to: 5 });
+  expect(migrate(db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
   expect(repos.memories.search(GROUP_SCOPE, "务器配")).toEqual([a]);
   expect(repos.memories.embeddings(GROUP_SCOPE, "mock", Date.now())).toHaveLength(1);
   const b = repos.memories.update(GROUP_SCOPE, a.id, { fact: "backup rotation" })!;
@@ -146,6 +146,27 @@ test("KB tools authorize global access and derive the scope from trusted context
   expect(excerpt.truncated).toBe(true);
   expect(Buffer.byteLength(excerpt.content)).toBe(32766);
   expect(maxExcerpt.startsWith(excerpt.content)).toBe(true);
+});
+
+test("kb_write needs mod in a group, while a member still writes notes in their own DM", async () => {
+  const repos = freshRepos();
+  using _db = repos.db;
+  const kb = new KnowledgeBase(tempDir());
+  const services = makeServices(repos, makePort(repos).port, { kb });
+  const executor = createToolExecutor(silentLog);
+  const write = (ctx: ReturnType<typeof toolCtx>, path: string) =>
+    executor.execute({ id: "call", name: "kb_write", argumentsJson: JSON.stringify({ path, content: "# note" }) }, ctx);
+  const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "23", caps: ["chat"] });
+  expect(executor.visibleNames(member)).toContain("kb_read");
+  expect(executor.visibleNames(member)).not.toContain("kb_write");
+  expect((await write(member, "NOTES.md")).isError).toBe(true);
+  expect(kb.list(GROUP_SCOPE)).toEqual([]);
+  const memberDm = toolCtx(services, { scopeKey: dmScope("23"), callerId: "23", caps: ["chat"] });
+  expect((await write(memberDm, "mine.md")).isError).toBe(false);
+  expect(kb.list(dmScope("23")).map((note) => note.path)).toEqual(["mine.md"]);
+  const mod = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "24", caps: ["chat", "mod"] });
+  expect((await write(mod, "NOTES.md")).isError).toBe(false);
+  expect(kb.list(GROUP_SCOPE).map((note) => note.path)).toEqual(["NOTES.md"]);
 });
 
 test("Web Admin KB CRUD requires an admin session and CSRF and accepts a 128 KiB note", async () => {

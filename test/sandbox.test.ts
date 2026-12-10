@@ -102,7 +102,7 @@ describe("tool visibility and executor re-check", () => {
     for (const name of SANDBOX_TOOL_NAMES) expect(executor.visibleNames(owner)).not.toContain(name);
     const out = await executor.execute(call("sandbox_exec", { command: "echo hello" }), owner);
     expect(out.isError).toBe(true);
-    expect(out.content).toContain("无权使用");
+    expect(out.content).toContain("may not use it");
   });
 
   test("invisible and refused for non-owners and outside the owner's private chat", async () => {
@@ -115,7 +115,7 @@ describe("tool visibility and executor re-check", () => {
       expect(executor.visibleNames(ctx).filter((n) => n.startsWith("sandbox_"))).toEqual([]);
       const out = await executor.execute(call("sandbox_exec", { command: "echo hello" }), ctx);
       expect(out.isError).toBe(true);
-      expect(out.content).toContain("无权使用");
+      expect(out.content).toContain("may not use it");
     }
   });
 
@@ -274,9 +274,9 @@ describe("command execution", () => {
     expect(err.stdout).toBe("");
   });
 
-  test("a missing launcher permits the local owner shell and refuses member execution", async () => {
+  test("off Linux a missing launcher permits the local owner shell and refuses member execution", async () => {
     const { services } = toolFixture(true);
-    const { runner: r } = runner({}, { launcher: path.join(tempDataDir(), "absent-launcher") });
+    const { runner: r } = runner({}, { launcher: path.join(tempDataDir(), "absent-launcher"), platform: "darwin" });
     const owner = toolCtx(services);
     const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
     const command = "echo legacy-shell > marker.txt";
@@ -284,6 +284,21 @@ describe("command execution", () => {
     expect(r.readFile("marker.txt").content.trim()).toBe("legacy-shell");
     await expect(r.exec(command, {}, member)).rejects.toThrow(/requires the Linux Landlock launcher/);
     expect(() => r.readFile("marker.txt", undefined, member)).toThrow(/not found/);
+  });
+
+  test("on Linux a missing launcher refuses owner execution too, and nothing runs", async () => {
+    const { services } = toolFixture(true);
+    const { runner: r } = runner({}, { launcher: path.join(tempDataDir(), "absent-launcher"), platform: "linux" });
+    const owner = toolCtx(services);
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
+    const command = "echo unconfined > marker.txt";
+    await expect(r.exec(command, {}, owner)).rejects.toThrow(/requires the Landlock launcher/);
+    await expect(r.exec(command)).rejects.toThrow(/requires the Landlock launcher/);
+    await expect(r.exec(command, {}, member)).rejects.toThrow(/requires the Linux Landlock launcher/);
+    expect(() => r.readFile("marker.txt")).toThrow(/not found/);
+    // File tools need no launcher and keep working.
+    r.writeFile("notes.txt", "kept");
+    expect(r.readFile("notes.txt").content).toBe("kept");
   });
 
   test.skipIf(!LINUX)("a present launcher that refuses execution never falls back to the local shell", async () => {
@@ -396,7 +411,7 @@ describe("member isolation and quotas", () => {
     expect(sandbox.readFile("notes.txt").content).toBe("owner");
     for (const ctx of [otherUser, otherScope]) expect(() => sandbox.readFile("notes.txt", undefined, ctx)).toThrow(/not found/);
     const read = await executor.execute(call("sandbox_read_file", { path: "notes.txt" }), member);
-    expect(read.content).toMatch(/不可信数据.*\n.*"content":"member"/);
+    expect(read.content).toMatch(/untrusted data.*\n.*"content":"member"/);
     for (const name of [".secret_key", "tgseek.sqlite-journal", "skills", "plugins", "memory"]) {
       expect(() => sandbox.readFile(`../../../${name}`, undefined, member)).toThrow(/escapes|protected/);
     }
@@ -427,7 +442,7 @@ describe("member isolation and quotas", () => {
       `cat '${dataDir}'/.*key '${dataDir}'/tgseek.*`,
     ].join("; ");
     const result = await executor.execute(call("sandbox_exec", { command: cmd }), member);
-    expect(result.content).toContain("不可信数据");
+    expect(result.content).toContain("untrusted data");
     expect(result.content).toMatch(/Permission denied/);
     expect(result.content).not.toMatch(/private-(sandbox|scope|mount|skills|plugins|memory|key|db)/);
     expect(existsSync(created)).toBe(false);

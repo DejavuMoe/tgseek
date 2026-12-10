@@ -20,9 +20,9 @@ export type ChatRef =
 const USERNAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{1,63}$/;
 
 export const CHAT_TYPE_LABELS: Record<ChatType, string> = {
-  group: "群组",
-  channel: "频道",
-  private: "私聊",
+  group: "group",
+  channel: "channel",
+  private: "direct chat",
 };
 
 /** Classifies what a person typed: a scope key, a platform id, a @handle or a title. */
@@ -34,10 +34,10 @@ export function parseChatRef(raw: string): ChatRef {
   return { kind: "title", title: input };
 }
 
-/** 「标题」(频道, chat_id=…, @name) */
+/** "Title" (channel, chat_id=…, @name) */
 export function describeChat(c: Pick<ChatConfig, "chatId" | "chatType" | "title" | "username">): string {
   const type = CHAT_TYPE_LABELS[c.chatType] ?? c.chatType;
-  return `「${c.title || "未命名"}」(${type}, chat_id=${c.chatId}${c.username ? `, @${c.username}` : ""})`;
+  return `"${c.title || "untitled"}" (${type}, chat_id=${c.chatId}${c.username ? `, @${c.username}` : ""})`;
 }
 
 /** Platform name of a channel instance (`known_users` is keyed by platform). */
@@ -111,7 +111,7 @@ function localMatch(ctx: ToolContext, ref: ChatRef): { cfg: ChatConfig | null; l
       const pool = members.length ? members : hits;
       if (pool.length === 1) return { cfg: pool[0]!, lookup: null };
       if (pool.length > 1) {
-        throw new ToolError(`有 ${pool.length} 个会话都对得上「${ref.title}」：${pool.map(describeChat).join("；")}。请用 chat_id 或 @用户名指定。`);
+        throw new ToolError(`${pool.length} conversations match "${ref.title}": ${pool.map(describeChat).join("; ")}. Specify one by chat_id or @username.`);
       }
       // A bare word may still be a handle typed without the "@", or a non-numeric platform id.
       if (USERNAME_RE.test(ref.title)) {
@@ -136,7 +136,7 @@ export async function resolveChat(ctx: ToolContext, input: string, opts: Resolve
   let checked: BotMembership | null = null;
 
   if (!cfg) {
-    const unknown = `机器人不认识「${input}」：可以用 @用户名或 chat_id 指定，私有群/频道要先把机器人拉进去。`;
+    const unknown = `The bot does not know "${input}": specify it by @username or chat_id. A private group or channel must add the bot first.`;
     if (lookup === null || opts.localOnly) throw new ToolError(unknown);
     const directory = port.directory(instanceId);
     if (!directory?.lookupChat) throw new ToolError(unknown);
@@ -144,10 +144,10 @@ export async function resolveChat(ctx: ToolContext, input: string, opts: Resolve
     try {
       chat = await directory.lookupChat(lookup);
     } catch (err) {
-      throw new ToolError(`平台上找不到 ${input}（${errorText(err)}）。私有群/频道要先把机器人拉进去。`);
+      throw new ToolError(`${input} was not found on the platform (${errorText(err)}). A private group or channel must add the bot first.`);
     }
-    if (!chat) throw new ToolError(`平台上找不到 ${input}。私有群/频道要先把机器人拉进去。`);
-    if (chat.chatType === "private") throw new ToolError(`${input} 是个人账号，不是群或频道。`);
+    if (!chat) throw new ToolError(`${input} was not found on the platform. A private group or channel must add the bot first.`);
+    if (chat.chatType === "private") throw new ToolError(`${input} is a personal account, not a group or channel.`);
     checked = await botMembership(ctx, { instanceId, chatId: chat.chatId });
     cfg = repos.settings.rememberChat({
       instanceId,
@@ -162,8 +162,8 @@ export async function resolveChat(ctx: ToolContext, input: string, opts: Resolve
   }
 
   if (opts.types && !opts.types.includes(cfg.chatType)) {
-    const wanted = [...new Set(opts.types.map((t) => CHAT_TYPE_LABELS[t] ?? t))].join("或");
-    throw new ToolError(`${describeChat(cfg)} 不是${wanted}。`);
+    const wanted = [...new Set(opts.types.map((t) => CHAT_TYPE_LABELS[t] ?? t))].join(" or ");
+    throw new ToolError(`${describeChat(cfg)} is not a ${wanted}.`);
   }
 
   // The chat this message came from obviously has the bot in it.
@@ -175,10 +175,10 @@ export async function resolveChat(ctx: ToolContext, input: string, opts: Resolve
     }
     const isChannel = cfg.chatType === "channel";
     if (!cfg.isMember) {
-      throw new ToolError(`机器人不在${describeChat(cfg)}里，先把机器人拉进去${isChannel ? "并设为能发帖的管理员" : ""}。`);
+      throw new ToolError(`The bot is not in ${describeChat(cfg)}. Add the bot first${isChannel ? " and make it an admin that can post" : ""}.`);
     }
     if (isChannel && checked && !checked.canPost) {
-      throw new ToolError(`机器人在频道${describeChat(cfg)}不是能发帖的管理员，请给机器人「发布消息」权限。`);
+      throw new ToolError(`The bot is not an admin that can post in the channel ${describeChat(cfg)}. Give the bot the "Post messages" permission.`);
     }
   }
   return cfg;

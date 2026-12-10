@@ -67,6 +67,11 @@ export interface LlmUsage {
   inputTokens: number;
   outputTokens: number;
   cachedTokens?: number;
+  /**
+   * Tokens of the whole prompt, set by adapters whose `inputTokens` leaves
+   * cached parts out (Anthropic). Absent means `inputTokens` is the whole prompt.
+   */
+  promptTokens?: number;
 }
 
 export interface LlmGenerateResult {

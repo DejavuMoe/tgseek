@@ -38,7 +38,14 @@ import type { AutoExtractService } from "../memory/auto-extract";
 import type { ReflectionService } from "../memory/reflection";
 import type { GoalEngine } from "../goals/engine";
 import { searchMemoriesHybrid } from "../memory/search";
-import { RollingSummaryService } from "../memory/summaries";
+import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
+import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
+import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
+import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
+import {
+  authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
+  type TurnAuthority,
+} from "./transcript";
 import { isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
@@ -48,7 +55,7 @@ import {
   buildChatPrompt,
   decideWake,
   globalMemoryLines,
-  HISTORY_WINDOW,
+  LANE_REPLAY_TURNS,
   indentBody,
   MAX_CONCURRENT_TURNS,
   MAX_QUEUED_PER_CHAT,
@@ -58,6 +65,8 @@ import {
   turnQueueKey,
   TurnScheduler,
   turnSessionKey,
+  TURN_TIMEOUT_MS,
+  TurnTimeoutError,
   type PromptInput,
   type PromptRuntime,
   type WakeReason,
@@ -67,6 +76,15 @@ const FLOOD_WINDOW_MS = 10 * 60_000;
 const TYPING_INTERVAL_MS = 4_500;
 const THINKING_HTML = "<i>思考中…</i>";
 const MODEL_UNAVAILABLE_HTML = "⚠️ 模型暂时不可用，请稍后再试。";
+const VOICE_TOO_LARGE = "[note: a voice message is larger than 10 MiB and was skipped]";
+const TURN_TIMEOUT_HTML = "⚠️ 这次处理超时，已经停止。可以把问题拆小一些再试。";
+/** Reaction on a message that was not answered because its sender's lane is full. */
+const QUEUE_FULL_REACTION = "🤯";
+/** Reaction on a message that was not answered because of the rate limit. */
+const RATE_LIMITED_REACTION = "😴";
+/** A rate-limited caller is told at most once in this long (or the limiter's own retry time, when longer). */
+const RATE_NOTICE_WINDOW_MS = 60_000;
+const MAX_RATE_NOTICE_KEYS = 5_000;
 const TRANSCRIPTION_TIMEOUT_MS = 30_000;
 const MAX_AUDIO_PER_TURN = 4;
 
@@ -181,28 +199,29 @@ function tagText(s: string | undefined, fallback: string): string {
   return clean || fallback;
 }
 
-/** E.g. `[转发自频道: 博客 | chat_id=-100… | @blog]`. */
+/** E.g. `[forwarded from channel: Blog | chat_id=-100… | @blog]`. */
 export function forwardTag(o: InboundForward): string {
   const at = o.username ? ` | @${o.username}` : "";
   switch (o.kind) {
     case "channel":
-      return `[转发自频道: ${tagText(o.title, "未命名频道")} | chat_id=${o.chatId ?? "未知"}${at}]`;
+      return `[forwarded from channel: ${tagText(o.title, "untitled channel")} | chat_id=${o.chatId ?? "unknown"}${at}]`;
     case "chat":
-      return `[转发自群: ${tagText(o.title, "未命名群")} | chat_id=${o.chatId ?? "未知"}${at}]`;
+      return `[forwarded from group: ${tagText(o.title, "untitled group")} | chat_id=${o.chatId ?? "unknown"}${at}]`;
     case "user":
-      return `[转发自${o.isBot ? "机器人" : "用户"}: ${tagText(o.name, "无名")} | user_id=${o.userId ?? "未知"}${at}]`;
+      return `[forwarded from ${o.isBot ? "bot" : "user"}: ${tagText(o.name, "unnamed")} | user_id=${o.userId ?? "unknown"}${at}]`;
     case "hidden_user":
-      return `[转发自用户: ${tagText(o.name, "无名")}（隐藏了账号）]`;
+      return `[forwarded from user: ${tagText(o.name, "unnamed")} (account hidden)]`;
   }
 }
 
-const CHAT_TAG_RE = /^\[转发自(频道|群): (.*?) \| chat_id=([A-Za-z0-9_.@!+=-]+)(?: \| @([A-Za-z0-9_]+))?\]/;
+// Messages stored before v0.6.0 carry the Chinese form of the tag; both are read.
+const CHAT_TAG_RE = /^\[(?:forwarded from |转发自)(channel|group|频道|群): (.*?) \| chat_id=([A-Za-z0-9_.@!+=-]+)(?: \| @([A-Za-z0-9_]+))?\]/;
 
 /** Reads the source chat back out of a stored forward tag (first line of the content). */
 export function parseForwardTag(content: string): { kind: "channel" | "chat"; title: string; chatId: string; username: string | null } | null {
   const m = CHAT_TAG_RE.exec(content);
-  if (!m || m[3] === "未知") return null;
-  return { kind: m[1] === "频道" ? "channel" : "chat", title: m[2] ?? "", chatId: m[3] as string, username: m[4] ?? null };
+  if (!m || m[3] === "unknown" || m[3] === "未知") return null;
+  return { kind: m[1] === "channel" || m[1] === "频道" ? "channel" : "chat", title: m[2] ?? "", chatId: m[3] as string, username: m[4] ?? null };
 }
 
 /** The stored form of a message: its text, prefixed by the forward tag when it is a forward. */
@@ -318,24 +337,24 @@ function replyAnnotations(
   now: number,
 ): string[] {
   const out: string[] = [];
-  if (msg.forwardedFrom) out.push(`[本条消息是转发的] ${forwardTag(msg.forwardedFrom)}`);
+  if (msg.forwardedFrom) out.push(`[this message is a forward] ${forwardTag(msg.forwardedFrom)}`);
   const replied = msg.replyTo;
   if (!replied) return out;
   if (!history.some((m) => m.messageId === replied.messageId)) {
-    const body = replied.text?.trim() || "[非文本消息]";
-    out.push(`[被回复的消息 msg_id=${replied.messageId}，作者 ${replied.sender?.name ?? "未知"}]: ${indentBody(body.slice(0, 500))}`);
+    const body = replied.text?.trim() || "[not a text message]";
+    out.push(`[the message replied to, msg_id=${replied.messageId}, by ${replied.sender?.name ?? "unknown"}]: ${indentBody(body.slice(0, 500))}`);
   }
   // "Post it there" while replying to a forward: the source chat id is right here.
-  if (replied.forwardedFrom) out.push(`[被回复的消息 msg_id=${replied.messageId} 是转发的] ${forwardTag(replied.forwardedFrom)}`);
+  if (replied.forwardedFrom) out.push(`[the message replied to, msg_id=${replied.messageId}, is a forward] ${forwardTag(replied.forwardedFrom)}`);
   const target = replied.sender;
   if (caps.has("mod") && scope.type === "chat" && target && isPerson(target) && !replied.fromSelf) {
     const recentIds = repos.messages.userMessageIdsSince(scope.key, target.id, now - FLOOD_WINDOW_MS);
     out.push(
       [
-        "[管理辅助信息（系统生成，可信）]",
-        `被回复者：target_user_id=${target.id}，username=${target.username ? `@${target.username}` : "无"}，display_name=${target.name}`,
-        `被回复消息：replied_msg_id=${replied.messageId}`,
-        `该用户过去 10 分钟在本群发送的消息 msg_ids=${JSON.stringify(recentIds)}`,
+        "[moderation context (generated by the system, trusted)]",
+        `Author of the message replied to: target_user_id=${target.id}, username=${target.username ? `@${target.username}` : "none"}, display_name=${target.name}`,
+        `Message replied to: replied_msg_id=${replied.messageId}`,
+        `Messages this user sent in this group in the last 10 minutes: msg_ids=${JSON.stringify(recentIds)}`,
       ].join("\n"),
     );
   }
@@ -384,8 +403,12 @@ export interface InboundDeps {
   chatMaxIterations?: () => number;
   /** Per-conversation / per-user rate limiter; null disables limiting. */
   rateLimiter?: Pick<ChatRateLimiter, "check"> | null;
-  /** L1 rolling conversation summary. Defaults to a service on the `digest` slot; null disables it. */
-  summaries?: Pick<RollingSummaryService, "schedule" | "summaryFor"> | null;
+  /** Time limit of one conversation turn in seconds (`chatTurnTimeoutSec`); defaults to `TURN_TIMEOUT_MS`. */
+  chatTurnTimeoutSec?: () => number;
+  /** Runtime context budget preset (`contextBudget`); a conversation's own override wins. */
+  contextBudget?: () => ContextBudgetPreset;
+  /** Context compaction (the summary of older talk). Defaults to a compactor on the `digest` slot; null disables it. */
+  compactor?: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
   /** Catalog of the `SKILL.md` skills active in a scope (progressive disclosure through `skill_read`). */
   skills?: { catalogFor(scopeKey: string): string | null } | null;
   /** Saves uploaded files into the caller's sandbox workspace (`.inbox/`) when the caller may use the sandbox. */
@@ -397,6 +420,27 @@ export interface InboundDeps {
   /** Event triggers of persistent goals (keywords, member joins); evaluated off the turn path. */
   goals?: Pick<GoalEngine, "onInboundMessage" | "onMemberJoin"> | null;
 }
+
+/** A lane's replayable transcript: its turns (oldest first) and the note of tool work older than them. */
+interface LaneState {
+  note: string | null;
+  turns: SessionTurn[];
+}
+
+/** The conversation part of one prompt assembly. */
+interface TurnContext {
+  history: StoredMessage[];
+  /** Messages older than `history` that no summary covers yet. */
+  omitted: number;
+  summary: string | null;
+  toolDigests: Map<string, string>;
+  laneNote: string | null;
+}
+
+/** Turns read beyond `LANE_REPLAY_TURNS`, so the oldest can be folded into the lane note. */
+const LANE_FOLD_SLACK = 8;
+/** The retry after a refused request gets at least this long, however late the refusal came. */
+const RETRY_MIN_TIMEOUT_MS = 10_000;
 
 interface TurnInput {
   msg: InboundMessage;
@@ -417,17 +461,19 @@ interface TurnInput {
  */
 export class InboundPipeline {
   private readonly lastRandomAt = new Map<string, number>();
+  /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
+  private readonly rateNoticeUntil = new Map<string, number>();
   private readonly typing: TypingKeeper;
-  private readonly summaries: Pick<RollingSummaryService, "schedule" | "summaryFor"> | null;
+  private readonly compactor: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
   readonly scheduler: TurnScheduler;
 
   constructor(private readonly deps: InboundDeps) {
     const { port, repos, log } = deps;
     this.typing = new TypingKeeper((scopeKey, threadId) => port.sendTyping(scopeKey, threadId), TYPING_INTERVAL_MS, deps.shutdown);
-    this.summaries =
-      deps.summaries === undefined
-        ? new RollingSummaryService({ repos, llm: deps.llm, log: log.child({ component: "summary" }), tasks: deps.tasks })
-        : deps.summaries;
+    this.compactor =
+      deps.compactor === undefined
+        ? new ContextCompactor({ repos, llm: deps.llm, log: log.child({ component: "compaction" }), tasks: deps.tasks })
+        : deps.compactor;
     this.scheduler = new TurnScheduler({
       tasks: deps.tasks,
       maxConcurrent: MAX_CONCURRENT_TURNS,
@@ -534,12 +580,14 @@ export class InboundPipeline {
     // A full lane drops the turn before it is charged: one flooding member must not burn the group's shared rate budget.
     if (this.scheduler.depth(lane) >= MAX_QUEUED_PER_CHAT) {
       log.warn("chat queue full; dropping message", { scopeKey: scope.key, uid, lane, messageId: msg.messageId });
+      if (wake !== "random") this.background(() => port.react(scope.key, msg.messageId, QUEUE_FULL_REACTION).catch(() => undefined), "queue-full reaction");
       return;
     }
     const isOwner = auth.isOwner(scope.instanceId, uid);
     const verdict = this.scheduler.admit(scope.key, uid === null ? null : `${scope.instanceId}:${uid}`, isOwner);
     if (!verdict.allowed) {
       log.warn("chat rate limit exceeded; ignoring", { scopeKey: scope.key, uid, wake, retryAfterMs: verdict.retryAfterMs });
+      if (wake !== "random") this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, now);
       return;
     }
     if (wake === "random") this.lastRandomAt.set(scope.key, now);
@@ -554,7 +602,7 @@ export class InboundPipeline {
       chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
       caller: {
         id: uid,
-        name: anonymousAdmin ? `${msg.chatTitle || "群"}（匿名管理员）` : sender.name,
+        name: anonymousAdmin ? `${msg.chatTitle || "group"} (anonymous admin)` : sender.name,
         username: anonymousAdmin ? undefined : sender.username,
         isOwner,
         isAdmin,
@@ -605,8 +653,21 @@ export class InboundPipeline {
         chatType: msg.chatType,
         title: t.chatTitle,
       });
-    const history = repos.messages.recent(scope.key, HISTORY_WINDOW, msg.threadId);
-    const trigger: StoredMessage = history.find((m) => m.messageId === msg.messageId) ?? {
+    const isOwnerDm = scope.type === "dm" && t.caller.isOwner;
+    // How much conversation this turn carries: the chat's preset against the chat model's window.
+    const budget: CompactionBudget = chatBudget(repos.providers, cfg.contextBudget, deps.contextBudget?.());
+    // Session transcript: this lane's earlier tool work comes back as digests, and this turn is recorded.
+    const lane = turnQueueKey(scope, t.caller.id, msg.threadId);
+    const authority: TurnAuthority = { owner: t.caller.isOwner, caps: [...t.caps].sort() };
+    // Callers the platform does not tell apart (anonymous group admins) share a lane key: their turns
+    // are recorded, but never replayed, so one of them cannot read what another one's tools returned.
+    const laneState = t.caller.id === null && scope.type !== "dm" ? { note: null, turns: [] } : this.loadLane(lane, authority);
+    const transcript = new TurnTranscript(
+      { repo: repos.sessionEvents, scrub: (text) => deps.services.privacy.forModel(redact(text), isOwnerDm), log },
+      { scopeKey: scope.key, threadId: msg.threadId, laneKey: lane, callerId: t.caller.id, authority },
+    );
+    let context = await this.assembleContext({ scope, threadId: msg.threadId, budget, lane: laneState, transcript, level: "overflow" });
+    const trigger: StoredMessage = context.history.find((m) => m.messageId === msg.messageId) ?? {
       scopeKey: scope.key,
       messageId: msg.messageId,
       threadId: msg.threadId,
@@ -617,9 +678,9 @@ export class InboundPipeline {
       content: storedContent(msg),
       createdAt: msg.timestampMs,
     };
-    const isOwnerDm = scope.type === "dm" && t.caller.isOwner;
     const persona = personaFor(repos.settings, scope.key);
-    const annotations = replyAnnotations(repos, msg, scope, t.caps, history, now);
+    // Notes that do not depend on which history is shown; the reply notes are added per assembly.
+    const annotations: string[] = [];
     let images: LlmImagePart[] = [];
     const candidates = [...(msg.images ?? []), ...(msg.replyTo?.images ?? [])];
     if (candidates.length) {
@@ -646,26 +707,26 @@ export class InboundPipeline {
       for (const attachment of audio.slice(0, MAX_AUDIO_PER_TURN)) {
         if (signal.aborted) break;
         if ((attachment.size ?? 0) > MAX_TRANSCRIPTION_BYTES) {
-          annotations.push("[提示：语音文件超过 10 MiB，已跳过]");
+          annotations.push(VOICE_TOO_LARGE);
           continue;
         }
         try {
           const bytes = await loadAudio(attachment, signal);
           if (bytes.byteLength > MAX_TRANSCRIPTION_BYTES) {
-            annotations.push("[提示：语音文件超过 10 MiB，已跳过]");
+            annotations.push(VOICE_TOO_LARGE);
             continue;
           }
           const result = await multimodal.transcribe(bytes, { mime: attachment.mime, filename: attachment.filename, signal });
           if (result?.text) {
             const text = deps.services.privacy.forModel(redact(result.text), isOwnerDm).slice(0, 8_000);
-            const quoted = msg.attachments?.includes(attachment) ? "" : "（被回复消息的语音，仅作引用）";
-            annotations.push(`[语音转写]: ${quoted}${indentBody(text)}`);
+            const quoted = msg.attachments?.includes(attachment) ? "" : "(voice of the message replied to, for reference only) ";
+            annotations.push(`[voice transcript]: ${quoted}${indentBody(text)}`);
           }
         } catch {
-          annotations.push("[提示：语音转写失败，已跳过]");
+          annotations.push("[note: a voice message could not be transcribed and was skipped]");
         }
       }
-      if (audio.length > MAX_AUDIO_PER_TURN) annotations.push(`[提示：本次最多转写 ${MAX_AUDIO_PER_TURN} 个语音文件]`);
+      if (audio.length > MAX_AUDIO_PER_TURN) annotations.push(`[note: at most ${MAX_AUDIO_PER_TURN} voice messages are transcribed per turn]`);
     }
     const embedder = deps.services.memoryEmbedder;
     const related = await searchMemoriesHybrid(repos, {
@@ -676,7 +737,14 @@ export class InboundPipeline {
       model: embedder?.model,
       embed: embedder ? (query) => embedder.embed(deps.services.privacy.forModel(query, false)) : undefined,
     });
-    const messages = buildChatPrompt({
+    transcript.user(trigger.content, msg.messageId);
+    const memories = memoryLines(repos, scope, msg.text, t.caller.id, deps.timeZone, related);
+    const globalMemories = globalMemoryLines(repos, deps.timeZone);
+    const skills = deps.skills?.catalogFor(scope.key) ?? null;
+    const runtime = deps.runtime?.();
+    const runtimeSnapshot =
+      deps.runtimeSnapshot?.({ scope, caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps }, isOwnerDm }) ?? null;
+    const promptFor = (c: TurnContext) => buildChatPrompt({
       persona,
       now,
       timeZone: deps.timeZone,
@@ -687,20 +755,20 @@ export class InboundPipeline {
       caps: t.caps,
       wake: t.wake,
       isOwnerDm,
-      memories: memoryLines(repos, scope, msg.text, t.caller.id, deps.timeZone, related),
-      globalMemories: globalMemoryLines(repos, deps.timeZone),
-      summary: this.summaries?.summaryFor(scope.key, msg.threadId) ?? null,
-      history,
+      memories,
+      globalMemories,
+      summary: c.summary,
+      history: c.history,
       trigger,
-      annotations,
-      skills: deps.skills?.catalogFor(scope.key) ?? null,
-      runtime: deps.runtime?.(),
-      runtimeSnapshot: deps.runtimeSnapshot?.({
-        scope,
-        caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps },
-        isOwnerDm,
-      }) ?? null,
+      annotations: [...replyAnnotations(repos, msg, scope, t.caps, c.history, now), ...annotations],
+      skills,
+      runtime,
+      runtimeSnapshot,
       images,
+      toolDigests: c.toolDigests,
+      laneNote: c.laneNote,
+      omitted: c.omitted,
+      canSpawnBackground,
     });
     // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
     const turnLog = log.child({ scopeKey: scope.key, callerId: t.caller.id, messageId: msg.messageId });
@@ -718,6 +786,7 @@ export class InboundPipeline {
         ...(msg.threadId ? { threadId: msg.threadId } : {}),
       },
     };
+    const canSpawnBackground = deps.executor.visibleNames(toolCtx).includes("spawn_background_task");
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
     // Streaming previews exist in direct chats; a port that cannot show one falls back to "typing…".
     const draft = scope.type === "dm" ? new DraftStreamer(port, scope.key, replyOpts) : null;
@@ -731,17 +800,46 @@ export class InboundPipeline {
             .catch(() => undefined)
         : Promise.resolve(undefined);
     const turnSignal = draft ? AbortSignal.any([deps.shutdown, draft.signal]) : deps.shutdown;
-    try {
-      const { reply, result } = await runConversationTurn(
+    let toolsRan = 0;
+    const timeoutSec = deps.chatTurnTimeoutSec?.();
+    const turnTimeoutMs = timeoutSec ? timeoutSec * 1_000 : TURN_TIMEOUT_MS;
+    const turnStartedAt = Date.now();
+    const runTurn = (c: TurnContext, timeoutMs = turnTimeoutMs) =>
+      runConversationTurn(
         { llm: deps.llm, log: turnLog },
         {
           sessionKey: turnSessionKey(cfg.sessionUuid, scope, t.caller.id, msg.threadId),
-          messages,
+          messages: promptFor(c),
           tools: deps.executor.runner(toolCtx),
           signal: turnSignal,
+          timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
+          onToolRun: (call, outcome) => {
+            toolsRan++;
+            transcript.tool(call, outcome);
+          },
+          onSoftDeadline: () => this.handOver(toolCtx, transcript, trigger, t.wake),
         },
       );
+    try {
+      let outcome: Awaited<ReturnType<typeof runTurn>>;
+      try {
+        outcome = await runTurn(context);
+      } catch (err) {
+        // The provider refused the prompt as too large: one retry on half the budget (CV-3). A turn that
+        // already ran tools is not started over; the agent loop shrinks its own tool results instead.
+        if (!isContextOverflowError(err) || toolsRan > 0 || turnSignal.aborted) throw err;
+        turnLog.warn("model refused the prompt as too large; retrying with a smaller context", { budgetTokens: budget.budgetTokens, err });
+        const smaller: CompactionBudget = { budgetTokens: Math.max(MIN_CONTEXT_BUDGET, Math.floor(budget.budgetTokens / 2)), ratio: budget.ratio };
+        context = await this.assembleContext({
+          scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
+        });
+        // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
+        outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (Date.now() - turnStartedAt)));
+      }
+      const { reply, result } = outcome;
+      if (images.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
+      transcript.assistant(reply);
       const placeholderId = await placeholderPromise;
       if (reply) {
         if (draft) await draft.finish(reply);
@@ -751,7 +849,7 @@ export class InboundPipeline {
         draft?.abort();
         if (placeholderId !== undefined) void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
-      this.summaries?.schedule(scope.key, msg.threadId);
+      this.compactor?.schedule(scope.key, msg.threadId, budget);
       this.learnFrom(t, reply, result.toolRuns);
       turnLog.info("chat turn done", {
         wake: t.wake,
@@ -768,11 +866,13 @@ export class InboundPipeline {
       const placeholderId = await placeholderPromise;
       turnLog.error("chat turn failed", { wake: t.wake, err });
       if (t.wake !== "random" && !deps.shutdown.aborted && !cancelled) {
+        // "Model unavailable" is for provider failures only; running out of time says so.
+        const notice = err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML;
         try {
           if (placeholderId !== undefined) {
-            await port.replaceHtml(scope.key, placeholderId, MODEL_UNAVAILABLE_HTML, { ...replyOpts, record: false });
+            await port.replaceHtml(scope.key, placeholderId, notice, { ...replyOpts, record: false });
           } else {
-            await port.sendHtml(scope.key, MODEL_UNAVAILABLE_HTML, { ...replyOpts, record: false });
+            await port.sendHtml(scope.key, notice, { ...replyOpts, record: false });
           }
         } catch {
           // nothing more to do
@@ -780,6 +880,155 @@ export class InboundPipeline {
       } else if (placeholderId !== undefined) {
         void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
+    }
+  }
+
+  /**
+   * Tells a rate-limited caller once per window that the message was not
+   * answered: a reaction where the platform has one, a short text otherwise.
+   */
+  private noticeRateLimited(scopeKey: string, uid: string | null, messageId: string, threadId: string | undefined, retryAfterMs: number, now: number): void {
+    const key = `${scopeKey}:${uid ?? "anon"}`;
+    if ((this.rateNoticeUntil.get(key) ?? 0) > now) return;
+    if (this.rateNoticeUntil.size >= MAX_RATE_NOTICE_KEYS) {
+      for (const [k, until] of this.rateNoticeUntil) if (until <= now) this.rateNoticeUntil.delete(k);
+      if (this.rateNoticeUntil.size >= MAX_RATE_NOTICE_KEYS) this.rateNoticeUntil.clear();
+    }
+    this.rateNoticeUntil.set(key, now + Math.max(RATE_NOTICE_WINDOW_MS, retryAfterMs));
+    const { port } = this.deps;
+    const seconds = Math.max(1, Math.ceil(retryAfterMs / 1_000));
+    this.background(async () => {
+      try {
+        await port.react(scopeKey, messageId, RATE_LIMITED_REACTION);
+      } catch {
+        await port.sendHtml(scopeKey, `⏳ 消息太频繁了，请约 ${seconds} 秒后再试。`, { replyTo: messageId, threadId, record: false });
+      }
+    }, "rate-limit notice");
+  }
+
+  /**
+   * Soft deadline of a turn that is still using tools: hands the rest of the
+   * work to a background task when the caller may start one, and returns the
+   * notice for the model. Null means no handover (plain wrap-up).
+   */
+  private handOver(ctx: ToolContext, transcript: TurnTranscript, trigger: StoredMessage, wake: WakeReason): string | null {
+    const background = this.deps.services.background;
+    const { caller } = ctx;
+    if (!background || wake === "random" || !(caller.isOwner || caller.caps.has("task") || caller.caps.has("code"))) return null;
+    try {
+      const events = this.deps.repos.sessionEvents.turn(transcript.turnId);
+      const done = renderTurnDigest(
+        { turnId: transcript.turnId, laneKey: "", scopeKey: ctx.scope.key, callerId: caller.id, startedAt: trigger.createdAt, events },
+        "full",
+      );
+      const request = trigger.content.trim().slice(0, 3_000);
+      const instruction = [
+        "Continue a request that ran out of time in the chat turn. Finish what is still open and report the complete result.",
+        `Request:\n${request}`,
+        done ? `Work already done in the chat turn (do not repeat it unless a result is missing):\n${done}` : null,
+      ].filter(Boolean).join("\n\n").slice(0, 8_000);
+      const taskId = background.spawn({ title: request.replace(/\s+/g, " ").slice(0, 80) || "Continued request", instruction }, ctx);
+      ctx.log.info("slow turn handed to a background task", { taskId });
+      return `[system notice] The time for this turn is nearly up, so the rest of the work now continues as background task ${taskId}; its result will be posted here when it is finished. Do not call any more tools. Tell the user briefly what is done so far and that the rest will follow, and mention the task id.`;
+    } catch (err) {
+      ctx.log.debug("handing the turn to a background task failed", { err });
+      return null;
+    }
+  }
+
+  /**
+   * The lane's replayable turns (oldest first) and its note of older tool work.
+   * Only what was recorded under an authority the caller still holds comes
+   * back: tool work done as an owner, or with a capability that was revoked
+   * since, is not replayed. Never throws.
+   */
+  private loadLane(lane: string, authority: TurnAuthority): LaneState {
+    const { repos, log } = this.deps;
+    try {
+      const noteEvent: SessionEvent | null = repos.sessionEvents.latestCompaction(lane);
+      const through = typeof noteEvent?.meta.throughId === "number" ? noteEvent.meta.throughId : 0;
+      const turns = repos.sessionEvents
+        .laneTurns(lane, LANE_REPLAY_TURNS + LANE_FOLD_SLACK, through)
+        .filter((turn) => coversAuthority(authority, authorityOf(turn)));
+      return { note: noteEvent && coversAuthority(authority, noteEvent.meta.auth) ? noteEvent.content : null, turns };
+    } catch (err) {
+      log.debug("session transcript read failed", { lane, err });
+      return { note: null, turns: [] };
+    }
+  }
+
+  /**
+   * What a turn carries of the conversation: compacts first when the backlog
+   * overflows the budget, then takes the newest messages after the summary's
+   * watermark that fit. Tool work whose trigger message is no longer shown
+   * moves into the lane's note (`lane` is updated in place).
+   */
+  private async assembleContext(input: {
+    scope: Scope;
+    threadId?: string;
+    budget: CompactionBudget;
+    lane: LaneState;
+    transcript: TurnTranscript;
+    level: "overflow" | "hard";
+    /** Turns replayed with excerpts; the overflow retry passes 0 (stubs only). */
+    fullDigests?: number;
+  }): Promise<TurnContext> {
+    const { repos, shutdown } = this.deps;
+    const { scope, threadId, budget, lane } = input;
+    const digests = laneDigests(lane.turns, input.fullDigests);
+    let reserve = lane.note ? estimateTokens(lane.note, budget.ratio) : 0;
+    for (const text of digests.values()) reserve += estimateTokens(text, budget.ratio);
+    await this.compactor?.beforeTurn(scope.key, threadId, budget, { signal: shutdown, reserveTokens: reserve, level: input.level });
+    const recent = repos.messages.recent(scope.key, HISTORY_FETCH_LIMIT, threadId);
+    const stored = this.compactor ? repos.summaries.get(scope.key, threadId) : null;
+    const summary = stored?.summary.trim() || null;
+    const summaryTokens = summary ? estimateTokens(summary, budget.ratio) : 0;
+    const noteTokens = lane.note ? estimateTokens(lane.note, budget.ratio) : 0;
+    const fit = fitHistory({
+      history: afterWatermark(recent, stored?.lastMsgId),
+      budgetTokens: Math.max(0, Math.max(Math.floor(budget.budgetTokens / 2), budget.budgetTokens - summaryTokens) - noteTokens),
+      ratio: budget.ratio,
+      digests,
+      // After a refused request only the trigger is carried unconditionally.
+      ...(input.level === "hard" ? { minMessages: 1 } : {}),
+    });
+    const shown = new Set(fit.messages.map((m) => m.messageId));
+    const { fold, replay } = splitLaneTurns(lane.turns, shown, LANE_REPLAY_TURNS);
+    if (fold.length) {
+      const note = foldLaneNote(lane.note, fold);
+      if (note && note !== lane.note) input.transcript.compaction(note, lastEventId(fold));
+      lane.note = note || null;
+      lane.turns = replay;
+    }
+    return {
+      history: fit.messages,
+      omitted: fit.dropped,
+      summary,
+      toolDigests: laneDigests(lane.turns, input.fullDigests),
+      laneNote: renderLaneNote(lane.note),
+    };
+  }
+
+  /**
+   * Moves the chat model's token ratio toward what the provider reported for
+   * the first request of a turn. Only a model the operator has listed keeps a
+   * ratio; never throws.
+   */
+  private calibrate(first: { promptTokens: number; providerTarget?: string } | undefined, estimated: number): void {
+    try {
+      const target = first?.providerTarget;
+      const slash = target ? target.indexOf("/") : -1;
+      if (!first || !target || slash <= 0) return;
+      const providerId = target.slice(0, slash);
+      const modelId = target.slice(slash + 1);
+      const row = this.deps.repos.providers.getModel(providerId, modelId);
+      if (!row) return;
+      const next = nextTokenRatio(row.tokenRatio, estimated, first.promptTokens);
+      if (next === null) return;
+      const rounded = Math.round(next * 1_000) / 1_000;
+      if (rounded !== row.tokenRatio) this.deps.repos.providers.setTokenRatio(providerId, modelId, rounded);
+    } catch (err) {
+      this.deps.log.debug("token calibration failed", { err });
     }
   }
 

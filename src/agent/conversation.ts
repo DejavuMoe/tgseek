@@ -7,12 +7,14 @@
  */
 import { createHash } from "node:crypto";
 import type { ChannelIdentity } from "../channels/types";
+import { historyContent } from "./context";
 import type { Repos } from "../db/repo";
 import type { Memory, MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
-import { runAgentLoop, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
-import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES } from "../llm/prompts";
+import { runAgentLoop, type AgentLoopOptions, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
+import { estimatePromptTokens } from "../llm/tokens";
+import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../llm/prompts";
 import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY, parseScopeKey, type Capability, type Scope } from "../scope";
@@ -20,7 +22,6 @@ import type { ChatRateLimiter } from "../util/ratelimit";
 import { KeyedSerialQueue, Semaphore, type TaskTracker } from "../util/tasks";
 import { formatLocal, inQuietHours, localDate, localParts } from "../util/time";
 
-export const HISTORY_WINDOW = 20;
 export const RELATED_MEMORIES = 8;
 export const PROFILE_MEMORIES = 5;
 export const PINNED_MEMORIES = 5;
@@ -33,24 +34,26 @@ export const MAX_CONCURRENT_TURNS = 8;
 /** Depth (running + waiting) of one turn lane (see `turnQueueKey`); further turns are dropped. */
 export const MAX_QUEUED_PER_CHAT = 3;
 export const TURN_TIMEOUT_MS = 180_000;
+/** Earlier turns of a lane whose tool work is offered back to the model (the newest few with excerpts). */
+export const LANE_REPLAY_TURNS = 12;
 
 export type WakeReason = "dm" | "mention" | "reply" | "keyword" | "random";
 
 const CAPABILITY_LABELS: Record<Capability, string> = {
-  chat: "chat(对话与记忆)",
-  mod: "mod(群管)",
-  acl: "acl(授权管理)",
-  task: "task(自动任务)",
-  code: "code(代码沙盒)",
-  system: "system(系统管理)",
+  chat: "chat (conversation and memory)",
+  mod: "mod (group moderation)",
+  acl: "acl (granting permissions)",
+  task: "task (automation)",
+  code: "code (code sandbox)",
+  system: "system (system administration)",
 };
 
 const WAKE_LABELS: Record<WakeReason, string> = {
-  dm: "私聊消息",
-  mention: "在群里 @ 了你",
-  reply: "回复了你的消息",
-  keyword: "命中了唤醒关键词",
-  random: "随机接话（没人叫你，自然地插一句即可，简短，不要调用工具）",
+  dm: "a direct message",
+  mention: "the speaker mentioned you in the group",
+  reply: "the speaker replied to one of your messages",
+  keyword: "the message matched a wake keyword",
+  random: "a random reply (nobody called you: drop in one short, natural remark and call no tools)",
 };
 
 // ---------------------------------------------------------------------------
@@ -112,20 +115,20 @@ export function compactTime(ms: number, timeZone: string, now: number): string {
  * local time (`14:20 [msg_id=…]`), so the model can tell old talk from new.
  */
 export function formatHistoryLine(m: StoredMessage, opts?: { timeZone?: string; now?: number }): string {
-  const who = `${m.senderName || "匿名"}(user_id:${m.senderId ?? "匿名"})`;
-  const reply = m.replyToId ? ` 回复 msg_id=${m.replyToId}` : "";
+  const who = `${m.senderName || "anonymous"}(user_id:${m.senderId ?? "anonymous"})`;
+  const reply = m.replyToId ? ` reply to msg_id=${m.replyToId}` : "";
   const time = opts?.timeZone ? `${compactTime(m.createdAt, opts.timeZone, opts.now ?? Date.now())} ` : "";
-  return `${time}[msg_id=${m.messageId} | ${who}${reply}]: ${indentBody(m.content)}`;
+  return `${time}[msg_id=${m.messageId} | ${who}${reply}]: ${indentBody(historyContent(m))}`;
 }
 
 /** Consecutive history messages at least this far apart get a separator line. */
 export const HISTORY_GAP_MS = 2 * 3_600_000;
 
-/** `---（间隔约 5 小时）---`: marks a conversational time boundary in the history. */
+/** `--- (about 5 hours later) ---`: marks a conversational time boundary in the history. */
 export function gapMarker(gapMs: number): string {
   const hours = gapMs / 3_600_000;
-  const span = hours < 48 ? `${Math.round(hours)} 小时` : `${Math.round(hours / 24)} 天`;
-  return `---（间隔约 ${span}）---`;
+  const span = hours < 48 ? `${Math.round(hours)} hours` : `${Math.round(hours / 24)} days`;
+  return `--- (about ${span} later) ---`;
 }
 
 /**
@@ -172,6 +175,17 @@ export interface PromptInput {
   runtimeSnapshot?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
+  /**
+   * Tool work of this lane's earlier turns, keyed by the message that triggered each turn
+   * (`laneDigests`). The caller must pass only the current lane's digests: they are private to it.
+   */
+  toolDigests?: ReadonlyMap<string, string>;
+  /** This lane's note of older tool work (`renderLaneNote`); private to the lane like the digests. */
+  laneNote?: string | null;
+  /** Messages older than `history` that neither the summary nor the prompt carries (compaction pending). */
+  omitted?: number;
+  /** The caller is offered `spawn_background_task` in this turn. */
+  canSpawnBackground?: boolean;
 }
 
 /** One factual line on Vault / Playbooks / Web Admin status; owner DM only. `null` when nothing is known. */
@@ -181,99 +195,118 @@ function ownerCapabilityLine(rt: PromptRuntime | undefined): string | null {
   if (rt.vaultConfigured !== undefined) {
     parts.push(
       rt.vaultConfigured
-        ? "密钥保险库已就绪（sys_secret_manage 可加密保存凭据，只写不读）"
-        : "密钥保险库未就绪（主密钥文件未加载，请检查数据目录）",
+        ? "the secrets vault is ready (sys_secret_manage stores credentials encrypted; they can be written, never read back)"
+        : "the secrets vault is not ready (the master key file is not loaded; check the data directory)",
     );
   }
   if (rt.playbookCount !== undefined) {
     parts.push(
-      `已注册 ${rt.playbookCount} 个 Playbook 模板（用 job_manage action=templates 查看，可建 GitHub / HTTP 只读巡检）`,
+      `${rt.playbookCount} Playbook templates are registered (job_manage action=templates lists them; they make read-only GitHub / HTTP watches)`,
     );
   }
   if (rt.webAdminEnabled !== undefined) {
-    parts.push(rt.webAdminEnabled ? "Web 管理后台已启用" : "Web 管理后台未启用");
+    parts.push(rt.webAdminEnabled ? "the Web Admin Console is running" : "the Web Admin Console is not running");
   }
-  return parts.length ? `- 运行能力现状：${parts.join("；")}。照实说，别夸大也别说没有。` : null;
+  return parts.length ? `- What is set up: ${parts.join("; ")}. State it as it is: do not overstate it and do not say it is missing.` : null;
 }
 
+const BACKGROUND_TOOL_HINT =
+  "Long multi-step research, coding or analysis can run in the background with spawn_background_task, on your own initiative or when the user asks. Once it has started, reply with the task id right away; the result is sent later.";
+
+/** The current local time as the final user turn states it: `2026-12-07 14:03 Mon (Asia/Shanghai)`. */
+export function promptNow(now: number, timeZone: string): string {
+  return `${formatLocal(now, timeZone)} ${localParts(now, timeZone).weekday} (${timeZone})`;
+}
+
+/**
+ * The chat prompt, ordered so that a provider's prefix cache keeps hitting:
+ *
+ * 1. stable: persona, output format, security boundaries, ground rules;
+ * 2. semi-stable: where the turn runs and for whom (with the tool guidance
+ *    that follows from the caller's capabilities), skill catalog, owner rules;
+ * 3. volatile: runtime snapshot, summary of older talk, memories.
+ *
+ * What changes every turn (the time, the wake reason) is stated at the end of
+ * the final user turn, after the history.
+ */
 export function buildChatPrompt(p: PromptInput): LlmMessage[] {
+  const stable = [
+    p.persona.trim() || DEFAULT_PERSONA,
+    FORMAT_RULES,
+    SECURITY_RULES,
+    ["## Ground rules", LANGUAGE_RULE, GROUNDING_RULE, ACTION_TRUTHFULNESS_RULE].join("\n"),
+  ].join("\n\n");
+
   const where =
-    p.scope.type === "dm" ? (p.isOwnerDm ? "与主人的私聊" : "私聊") : `群组「${p.chatTitle}」`;
-  const callerRoles = [p.caller.isOwner ? "主人" : null, p.caller.isAdmin ? "本群管理员" : null].filter(Boolean);
+    p.scope.type === "dm" ? (p.isOwnerDm ? "a direct chat with the owner" : "a direct chat") : `the group "${p.chatTitle}"`;
+  const callerRoles = [p.caller.isOwner ? "owner" : null, p.caller.isAdmin ? "admin of this group" : null].filter(Boolean);
   const env = [
-    "【运行环境】",
-    `- 现在：${formatLocal(p.now, p.timeZone, true)}（${p.timeZone}）`,
-    `- 所在位置：${where}（chat_id: ${p.scope.chatId}）`,
-    `- 你自己：${p.me.name}（${p.me.username ? `@${p.me.username}，` : ""}user_id: ${p.me.id}）`,
+    "## Environment",
+    `- Where you are: ${where} (chat_id: ${p.scope.chatId})`,
+    `- You: ${p.me.name} (${p.me.username ? `@${p.me.username}, ` : ""}user_id: ${p.me.id})`,
   ];
   if (p.runtime) {
     env.push(
-      `- 运行版本：tgseek ${p.runtime.version}；聊天模型：${p.runtime.model ?? "未知"}（有人问你是哪个版本、用的什么模型时照实说；接口地址和密钥不能说）`,
+      `- Version: tgseek ${p.runtime.version}; chat model: ${p.runtime.model ?? "unknown"} (say so honestly when asked which version or model you are; never the endpoint address or keys)`,
     );
   }
   env.push(
-    `- 当前发言者：${p.caller.name}（user_id: ${p.caller.id ?? "匿名管理员"}${p.caller.username ? `，@${p.caller.username}` : ""}）${callerRoles.length ? `，身份：${callerRoles.join("、")}` : ""}`,
-    `- 发言者在这里能让你做的事：${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join("、") || "无"}`,
-    `- 本次被唤醒的原因：${WAKE_LABELS[p.wake]}`,
-    GROUNDING_RULE,
-    ACTION_TRUTHFULNESS_RULE,
+    `- Current speaker: ${p.caller.name} (user_id: ${p.caller.id ?? "anonymous admin"}${p.caller.username ? `, @${p.caller.username}` : ""})${callerRoles.length ? `, roles: ${callerRoles.join(", ")}` : ""}`,
+    `- What the speaker may have you do here: ${[...p.caps].map((c) => CAPABILITY_LABELS[c]).join(", ") || "nothing"}`,
   );
   if (p.isOwnerDm) {
-    env.push("- 这是主人私聊：可以使用 sys_* 工具管理模型供应商、槽位、全局人设，并跨群只读巡检。");
+    env.push("- This is the owner's direct chat: the sys_* tools manage model providers, slots and the global persona, and inspect other conversations read-only.");
     const capability = ownerCapabilityLine(p.runtime);
     if (capability) env.push(capability);
   }
   if (p.caller.isOwner) {
     env.push(
-      "- 主人可以跨会话调度：在任何群里都能让你为任意群/频道创建或修改定时任务（job_manage 的 target 直接写会话的 scope_key、@用户名、群名或 chat_id）、用 chat_lookup 查会话列表或读主人私聊里刚转发给你的内容、查导出任何会话的聊天记录。",
+      "- The owner can dispatch work across conversations: from any group they can have you create or change scheduled jobs for any group or channel (the target of job_manage takes a conversation's scope_key, @username, title or chat_id), use chat_lookup to list conversations or to read what the owner has just forwarded to you in their direct chat, and look up or export the chat history of any conversation.",
     );
     env.push(
-      "- 主人让你改名、改自称或调整人设时，用 sys_persona_update 改好（加一条偏好用 append），群里私聊都行；主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须调用 memory_save 并传 scope: \"global\"（规则类传 category: \"rule\"），不要误存成本群记忆或假装改了群规。",
+      '- When the owner asks you to change your name, how you refer to yourself or your persona, do it with sys_persona_update (append adds one preference); this works in groups and direct chats. When the owner asks for a rule, red line or preference that applies everywhere ("save it to global memory", "remember globally ...", "from now on in every group ..."), call memory_save with scope: "global" (and category: "rule" for a rule); do not store it as this group\'s memory and do not pretend the group rules were changed.',
     );
-    if (p.scope.type !== "dm") env.push("- 在群里替主人办跨会话的事时，只回一句执行确认，不要把其他会话或私聊的内容贴出来。");
+    if (p.scope.type !== "dm") {
+      env.push("- When you handle cross-conversation work for the owner in a group, reply with a one-line confirmation only; do not paste content from other conversations or direct chats.");
+    }
   }
   if (p.caps.has("mod") || p.caller.isOwner) {
-    env.push("- 需要更早的聊天记录时用 chat_history_query 去查（最近 30 天都在），不要说拿不到。");
+    env.push("- When you need older chat history, look it up with chat_history_query (the last 30 days are kept); do not say you cannot get it.");
   }
   if (p.scope.type === "chat" && p.caps.has("mod")) {
     env.push(
-      "- 群设置联动：有人提「主动插话」「多说点话」「晚上安静点」这类模糊要求时，先用 mod_config_chat 看当前设置，再给出具体数值并直接改好。免打扰时段只暂停随机插话和冷场开话题，被 @ 或回复时照常回答。",
+      '- Group settings: when someone makes a vague request such as "chime in more", "talk a bit more" or "keep it quiet at night", read the current settings with mod_config_chat first, then decide on concrete values and apply them. Quiet hours pause only random replies and proactive topics; a mention or a reply is still answered.',
     );
   }
-  const layer2 = [env.join("\n"), p.runtimeSnapshot, p.skills, SECURITY_RULES].filter(Boolean).join("\n\n");
+  if (p.canSpawnBackground) env.push(`- ${BACKGROUND_TOOL_HINT}`);
+  const ownerRules = p.globalMemories?.length
+    ? [
+        "## Owner's global rules",
+        "(Set by the owner for every conversation. They take precedence over the output format above and apply in every group and direct chat.)",
+        ...p.globalMemories,
+      ].join("\n")
+    : null;
+  const semiStable = [env.join("\n"), p.skills, ownerRules].filter(Boolean).join("\n\n");
 
-  const sections: string[] = [];
-  sections.push(
+  const volatile: string[] = [];
+  if (p.runtimeSnapshot) volatile.push(p.runtimeSnapshot);
+  if (p.summary?.trim()) {
+    volatile.push(
+      `## Summary of earlier conversation\n(Background on older topics only. Where it conflicts with a tool result, the chat settings or the latest messages, those win; never judge from an old summary which features or permissions you have.)\n${p.summary.trim()}`,
+    );
+  }
+  volatile.push(
     [
-      "【本会话长期记忆】（只属于当前会话，绝不涉及其他群；有值得长期记住的新事实时可调用 memory_save）",
-      ...(p.memories.length ? p.memories : ["（暂无）"]),
+      "## Long-term memory of this conversation",
+      "(It belongs to this conversation only and never concerns another group. Call memory_save when there is a new fact worth keeping.)",
+      ...(p.memories.length ? p.memories : ["(none yet)"]),
     ].join("\n"),
   );
-  if (p.summary?.trim()) {
-    sections.push(
-      `【更早聊过的背景摘要】（仅作较早话题参考；若与当前工具返回值、群配置或最新消息冲突，一律以当前工具和最新消息为准，切勿依据旧摘要判断你有哪些功能或权限）\n${p.summary.trim()}`,
-    );
-  }
-  const memoryBlock = sections.join("\n\n");
-
-  // Owner-wide rules sit right after the persona and before FORMAT_RULES, so they outrank formatting boilerplate.
-  const layer1 = [
-    p.persona.trim() || DEFAULT_PERSONA,
-    p.globalMemories?.length
-      ? [
-          "【全局约定与说话准则】（主人设定的跨会话通用规则，优先于下面的格式要求，所有群和私聊都遵守）",
-          ...p.globalMemories,
-        ].join("\n")
-      : null,
-    FORMAT_RULES,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
 
   const messages: LlmMessage[] = [
-    { role: "system", content: layer1 },
-    { role: "system", content: layer2 },
-    { role: "system", content: memoryBlock },
+    { role: "system", content: stable },
+    { role: "system", content: semiStable },
+    { role: "system", content: volatile.join("\n\n") },
   ];
 
   const history = p.history.some((m) => m.messageId === p.trigger.messageId) ? p.history : [...p.history, p.trigger];
@@ -283,18 +316,27 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     pending = [];
   };
   const lineOpts = { timeZone: p.timeZone, now: p.now };
+  if (p.omitted && p.omitted > 0) pending.push(`[${p.omitted} earlier messages are not shown]`);
+  if (p.laneNote) pending.push(p.laneNote);
   let prevAt: number | null = null;
   for (const m of history) {
     if (prevAt !== null && m.createdAt - prevAt >= HISTORY_GAP_MS) pending.push(gapMarker(m.createdAt - prevAt));
     prevAt = m.createdAt;
     if (m.senderId === p.me.id) {
       flushUser();
-      messages.push({ role: "assistant", content: m.content });
+      messages.push({ role: "assistant", content: historyContent(m) });
     } else {
       pending.push(formatHistoryLine(m, lineOpts));
+      const digest = m.messageId === p.trigger.messageId ? undefined : p.toolDigests?.get(m.messageId);
+      if (digest) pending.push(digest);
     }
   }
-  const tail = [`[请回复 msg_id=${p.trigger.messageId} 这条消息]`, ...p.annotations].join("\n");
+  const tail = [
+    `[Now: ${promptNow(p.now, p.timeZone)}]`,
+    `[Why you were woken: ${WAKE_LABELS[p.wake]}]`,
+    `[Reply to the message msg_id=${p.trigger.messageId}]`,
+    ...p.annotations,
+  ].join("\n");
   pending.push(`\n${tail}`);
   if (p.images?.length) {
     const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...p.images];
@@ -304,14 +346,14 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     flushUser();
   }
   // Some APIs require the conversation to start with a user turn.
-  if (messages[3]?.role === "assistant") messages.splice(3, 0, { role: "user", content: "(更早的聊天记录已省略)" });
+  if (messages[3]?.role === "assistant") messages.splice(3, 0, { role: "user", content: "(earlier chat history is not shown)" });
   return messages;
 }
 
 const CATEGORY_LABELS: Record<Exclude<MemoryCategory, "fact">, string> = {
-  preference: "偏好",
-  rule: "规则",
-  event: "事件",
+  preference: "preference",
+  rule: "rule",
+  event: "event",
 };
 
 /** Display name of a user of the channel instance a scope belongs to, if the user has been seen. */
@@ -321,13 +363,13 @@ function knownDisplayName(repos: Pick<Repos, "acl" | "channels">, scopeKey: stri
   return platform ? repos.acl.getUser(platform, userId)?.displayName ?? null : null;
 }
 
-/** One memory as a prompt line: `#12 [置顶规则] [关于 张三(user_id:1)] 事实（有效至 12-31）`. */
+/** One memory as a prompt line: `#12 [pinned rule] [about Zhang San(user_id:1)] fact (until 12-31)`. */
 export function formatMemoryLine(repos: Pick<Repos, "acl" | "channels">, m: Memory, timeZone?: string): string {
   const tags: string[] = [];
-  if (m.pinned) tags.push(m.category === "rule" ? "[置顶规则]" : "[置顶]");
+  if (m.pinned) tags.push(m.category === "rule" ? "[pinned rule]" : "[pinned]");
   if (m.category !== "fact" && !(m.pinned && m.category === "rule")) tags.push(`[${CATEGORY_LABELS[m.category]}]`);
-  if (m.targetUserId) tags.push(`[关于 ${knownDisplayName(repos, m.scopeKey, m.targetUserId) ?? "成员"}(user_id:${m.targetUserId})]`);
-  const until = m.expiresAt && timeZone ? `（有效至 ${formatLocal(m.expiresAt, timeZone).slice(5, 10)}）` : "";
+  if (m.targetUserId) tags.push(`[about ${knownDisplayName(repos, m.scopeKey, m.targetUserId) ?? "member"}(user_id:${m.targetUserId})]`);
+  const until = m.expiresAt && timeZone ? ` (until ${formatLocal(m.expiresAt, timeZone).slice(5, 10)})` : "";
   return `#${m.id} ${tags.length ? `${tags.join(" ")} ` : ""}${m.fact}${until}`;
 }
 
@@ -489,12 +531,33 @@ export interface ConversationTurnInput {
   timeoutMs?: number;
   /** Override for foreground tool-calling round limit (from `runtimeSettings.chatMaxIterations`). */
   maxIterations?: number;
+  /** Observes every tool call with its outcome (session transcript). */
+  onToolRun?: AgentLoopOptions["onToolRun"];
+  /**
+   * Called once when 80 % of the time is used and tools have run: may hand the
+   * rest of the work to a background task and returns the notice for the
+   * model, or null for a plain wrap-up.
+   */
+  onSoftDeadline?: () => Promise<string | null> | string | null;
+}
+
+const LAST_ROUND_HANDOFF_HINT =
+  "[Budget notice] This reply has one tool round left. If the research or the work is not finished, you may call spawn_background_task to continue the remaining steps in the background (it does not block the chat), then tell the user briefly where things stand.";
+
+/** Share of a turn's time after which no further tool round starts. */
+export const SOFT_DEADLINE_SHARE = 0.8;
+
+/** The turn used all of its time (not a provider failure). */
+export class TurnTimeoutError extends Error {
+  override name = "TurnTimeoutError";
 }
 
 export interface ConversationTurnOutcome {
   /** Text to send; empty when there is nothing to say. */
   reply: string;
   result: AgentLoopResult;
+  /** Uncalibrated token estimate of the first request (messages and tool definitions). */
+  promptEstimate: number;
 }
 
 /**
@@ -503,24 +566,32 @@ export interface ConversationTurnOutcome {
  * unavailable, so the caller decides how to report it.
  */
 export async function runConversationTurn(deps: ConversationTurnDeps, input: ConversationTurnInput): Promise<ConversationTurnOutcome> {
-  const timeout = AbortSignal.timeout(input.timeoutMs ?? TURN_TIMEOUT_MS);
+  const timeoutMs = input.timeoutMs ?? TURN_TIMEOUT_MS;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const soft = AbortSignal.timeout(Math.floor(timeoutMs * SOFT_DEADLINE_SHARE));
   const tools = input.tools;
   const definitions = tools?.definitions() ?? [];
   const hasBgTool = definitions.some((tool) => tool.name === "spawn_background_task");
-  const messages = hasBgTool
-    ? [{ role: "system" as const, content: "耗时的多步研究、编程或分析，可主动或应用户要求用 spawn_background_task 后台执行；启动成功后立即回复任务 ID，结果稍后发送。" }, ...input.messages]
-    : input.messages;
+  const { messages } = input;
   const result = await runAgentLoop(deps.llm, {
     slot: "chat",
     sessionKey: input.sessionKey,
     messages,
-    tools: tools && { definitions: () => definitions, run: (call, limits) => tools.run(call, limits) },
+    tools: tools && {
+      definitions: () => definitions,
+      run: (call, limits) => tools.run(call, limits),
+      readOnly: (name) => tools.readOnly?.(name) ?? false,
+    },
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     maxIterations: input.maxIterations,
-    softHandoffHint: hasBgTool
-      ? "[预算提醒] 本次前台回复仅剩最后 1 轮工具调用。若调研或执行尚未完成，可以直接调用 spawn_background_task 将剩余步骤转入后台异步继续（不阻塞聊天），然后先向用户简报当前进展。"
-      : undefined,
+    onToolRun: input.onToolRun,
+    softDeadline: { signal: soft, onReached: input.onSoftDeadline },
+    softHandoffHint: hasBgTool ? LAST_ROUND_HANDOFF_HINT : undefined,
     log: deps.log,
+  }).catch((err: unknown) => {
+    // Out of time is not a provider failure: the caller reports it differently.
+    if (timeout.aborted && !input.signal?.aborted) throw new TurnTimeoutError(`turn exceeded ${timeoutMs} ms`, { cause: err });
+    throw err;
   });
   let reply = result.text.trim();
   if (!reply && result.truncatedByLength) {
@@ -528,5 +599,5 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
   } else if (!reply && result.toolRuns.length > 0) {
     reply = result.toolRuns.some((r) => r.isError) ? "⚠️ 部分操作未成功。" : "✅ 已处理。";
   }
-  return { reply, result };
+  return { reply, result, promptEstimate: estimatePromptTokens(messages, definitions) };
 }

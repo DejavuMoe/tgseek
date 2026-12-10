@@ -5,16 +5,556 @@ English | [简体中文](zh-CN/roadmap.md)
 > **Current baseline**: `v0.5.9` released on `master`, schema `v5` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.0`), seven feature/playbook plugins (including `webhook-ingress` v1.0.0 & `github-watch` v2.1.0), and four curated `SKILL.md` skill packs are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `8114c73`).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (804 tests across 60 files) · `pnpm run build` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (271 pass / 0 fail) & `build-plugins.ts --check`.
+>
+> **Next**: `v0.6.x` — Self-Learning Server-Side Agent (§1, planned; decisions recorded 2026-12-09, direction revised 2026-12-10).
 
 ---
 
-## 1. v0.5.x Roadmap — Persistent, Autonomous & Pluggable Agent
+## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
+
+> **Status**: planned. Nothing in this section has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+>
+> **Level of detail**: `v0.6.0`, `v0.6.1` and `v0.6.3` are specified item by item. The learning milestone (`v0.6.2`) and the items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
+
+`v0.5.x` gave tgseek persistence, autonomy and a plugin engine. In daily use it still feels dull next to personal agents such as OpenClaw and Hermes Agent: it forgets what it just did, its memory does not improve answers, and it is no smarter after a month of use than on the first day. `v0.6.x` positions tgseek as a **self-hosted agent that learns from use and is reached through chat platforms**: a server-side alternative to OpenClaw and Hermes Agent. The work is ordered by that goal: layered memory, automatic learning and evolution, then the plugin surface. The foundation they depend on comes first. Streaming, search and onboarding follow the learning milestone, and the remaining model-gateway work comes last.
+
+What sets tgseek apart from those agents is where it runs. It serves several people from one hardened server, so everything it learns stays isolated per person and per conversation, is recorded with its evidence, and can be reviewed and undone.
+
+tgseek is not becoming a social group bot in the style of Grok. Groups, moderation, join verification and RBAC keep working and keep being maintained, but they no longer set priorities. Agent teams, approval gates, durable work and a computer follow in `v0.7` (§2.1). Cross-platform clients come after that and attach as channel plugins (§2.2).
+
+### 1.1 Problems this release line solves
+
+Every row was verified against the `v0.5.9` source.
+
+| # | What users see | Cause in the code | Fixed by |
+| --- | --- | --- | --- |
+| 1 | The bot forgets what it just did. A follow-up such as "expand the second point" cannot see the page it fetched one turn earlier. | A turn carries the last 20 stored text messages (`HISTORY_WINDOW` in `src/agent/conversation.ts`). Tool calls and results are dropped when the turn ends. The rolling summary is capped at 500 characters and is rewritten only after 40 more messages, so up to 39 messages older than the window are in neither. | CV-2, CV-3 |
+| 2 | No streaming: the user watches a "thinking" placeholder for up to 180 s. | All four protocol adapters send one blocking request (`src/llm/adapters/`). `DraftStreamer` only ever shows the placeholder, although the Telegram, Discord, Feishu, Slack and WeCom plugins can stream. | CV-1 |
+| 3 | It cannot look anything up. | There is no search tool. `web_fetch_clean` reads static HTML, cuts the text at 3 500 characters, refuses PDF links and needs the `task` capability. | SR-1, SR-2 |
+| 4 | In groups it only reacts to a mention, a reply, a keyword or a dice roll. | `decideWake` has exactly these reasons. A member who continues talking after the bot answered is ignored. | CV-4 |
+| 5 | A new group looks broken: members mention the bot and nothing happens. | Non-owners have no `chat` capability until someone grants an `everyone` or `chat_admin` rule, and the drop is silent. Rate-limit and queue-full drops are silent as well. | OB-1 – OB-4, CV-5 |
+| 6 | Memory does not improve answers. | Recall has no relevance floor (it pads to 8 entries with the most recent ones). Writes only de-duplicate exact text, so contradictions pile up. Auto-extracted owner rules are saved unpinned, and only pinned ones are injected. Nothing about a person follows them to another chat. Past sessions cannot be searched by the agent. | ME-1 – ME-10 |
+| 7 | The knowledge base cannot answer questions about documents. | It is at most 200 Markdown notes per conversation, searched by matching the whole query as one substring. There is no import, chunking, index or citation. | KB-1 – KB-7 |
+| 8 | Model use is coarse and its cost is invisible. | Slots are global; sub-agents share the `chat` slot; there is no context-window, capability or price data; the Anthropic cache mark sits on a block that changes every turn; an owner turn sends about 47 tool schemas. | ME-0, MG-1 – MG-9 |
+| 9 | Official feature plugins are trivial. | A feature plugin cannot observe messages, register commands, react to member events, call a model or use memory, and `@tgseek/sdk` is not published. | PL-1 – PL-9 |
+| 10 | The documentation disagrees with the product. | There is no user guide, only engineering contracts. Versions and tool names are synchronized by hand (`README.md` still says `v0.4.5`; `docs/README.md` says schema `v1`). | DOC-0 – DOC-5 |
+| 11 | English-speaking users get Chinese system text. | About 1 100 source lines hold Chinese literals: prompts, tool descriptions (447 lines in `src/tools/`) and notices such as "✅ 已处理". | PR-1 – PR-3 |
+| 12 | It does not get smarter with use. | Reflection runs once a day over short summaries of at most 150 traces. A trace is one of three kinds (`tool_error`, `correction`, `workflow`), and corrections are recorded for owners only, so nothing says whether an answer helped. `LESSONS.md` is written and never injected. Nothing measures whether a skill is read or helps. Apart from skill revisions, there is no record of what was learned and no way to undo it. | LE-1 – LE-9 |
+
+### 1.2 Scope and non-goals
+
+- **In scope**, in priority order (M13): layered memory and knowledge (`v0.6.1`); learning and evolution (`v0.6.2`); the plugin SDK (`v0.6.4`). Around them: the foundation the first two depend on, which is the session transcript, the context budget and English prompts (`v0.6.0`); streaming, search, onboarding and localized notices (`v0.6.3`); the rest of the model gateway (`v0.6.5`); the documentation track across all six.
+- **Not in `v0.6.x`** (planned for `v0.7`, §2.1): agent profiles and bot-to-bot handoff, approval gates, write-capable connectors, tasks that survive a restart, a browser or per-agent computer, unifying jobs, goals and playbooks into routines.
+- **Later stage** (§2.2): cross-platform clients that attach as channel plugins (M14). `v0.6.x` builds no client.
+- **Not a direction**: a social group bot in the style of Grok (model-judged chiming in, check-ins and points, link cards, entertainment personas). What was planned of this is removed (M8, M9).
+- **Unchanged**: invariants 1, 2, 5, 6 and 8 of [AGENTS.md](../AGENTS.md). Three runtime dependencies and no native addons, so no tokenizer library and no vector extension. Migrations stay additive.
+
+### 1.3 Decision log
+
+**M** = decided by the maintainer, on 2026-12-09 unless the row gives another date. **E** = engineering default chosen for this plan; change it when evidence says otherwise.
+
+| # | Topic | Decision | Reason |
+| --- | --- | --- | --- |
+| M1 | Scope | Foundation, memory, learning, streaming and search, plugins and gateway ship in `v0.6.x` as six milestones (order set by M13 and M15); agent teams, approvals, durable work and the computer move to `v0.7`. | The `v0.7` features need the persisted session from `v0.6.0`. |
+| M2 | Positioning | Revised 2026-12-10: a self-hosted agent that learns from use and is reached through chat platforms, as a server-side alternative to OpenClaw and Hermes Agent. Not a social group bot in the style of Grok. Groups, moderation and RBAC stay supported but do not set priorities. This replaces "group-native AI teammate first". | Depth of memory and learning is what makes those agents feel smart. On a server shared by several people, the same depth also needs isolation, review and undo, which tgseek's RBAC and scopes already provide. |
+| M3 | Prompt language | One English prompt set (system prompts, tool descriptions, internal prompts). Notices shown to users are localized (`zh-CN`, `en`). The model answers in the user's language. | One set to maintain and test; English instructions are the most portable across models. |
+| M4 | Default access | Default-deny stays. Guidance is added: a setup step, owner buttons and one rate-limited notice. | The security posture is kept and the silent failure goes away. |
+| M5 | User profile | A profile holds only what a person said about themselves, is injected only when that person is the caller, and is bound to one channel instance. | Helps recognition across chats without exposing one member's data to another. Needs a wording change to invariant 3 (§1.4). |
+| M6 | Plugin powers | `v0.6.4` adds message observation, commands, member and reaction events, metered model calls and provider interfaces. Write HTTP waits for the approval gate in `v0.7`. | Useful plugins become possible without giving up read-only egress before a per-action approval exists. |
+| M7 | Search | Provider-native search first; SearXNG, Brave and Tavily backends are built into the core. | Search must not wait for the plugin extension points, and plain HTTP adds no dependency. |
+| M8 | New official plugins | Revised 2026-12-10: `kb-sync` only. | It feeds knowledge. Group-social plugins are not a direction (M2). |
+| M9 | Engagement default | A deterministic follow-up window. Revised 2026-12-10: model-judged engagement (`smart`) is dropped. | Predictable, and it costs no extra model call. Chiming in on the model's judgment is a group-social feature (M2). |
+| M10 | User documentation | Markdown in the repository plus a reference generated from the code and checked in CI. | No hosting to maintain; a site generator can be added later. |
+| M11 | SDK distribution | Publish to npm. | Third-party authors must not need a clone of the core. |
+| M12 | Computer architecture | Open. A sidecar container and MCP-only are compared before `v0.7` starts (§2.1). `v0.6.x` reserves no interface for it. | Decided when the need is concrete. |
+| M13 | Priorities | 2026-12-10: layered memory, then automatic learning and evolution, then plugins. The gateway pieces these need move forward (E17); the rest of the gateway ships last. | These three decide whether the agent gets smarter with use. |
+| M14 | Clients | 2026-12-10: cross-platform clients are a later stage and attach as channel plugins. `v0.6.x` builds none. | The server and its learning loop come first; the channel driver contract already is the attachment point. |
+| M15 | Milestone split | 2026-12-10: the first milestone is split. `v0.6.0` carries only what memory and learning need (transcript, context budget, turn resilience, English prompts, hygiene). Streaming, search, onboarding and localized notices become `v0.6.3`, released after learning and before plugins. | Memory and learning start as early as possible. The search extension point of the plugin milestone follows search. |
+| M16 | Member corrections | 2026-12-10: a member's correction teaches the agent only about answering that member in that conversation. Lessons shared by a whole conversation come only from its moderators and owners. | No member can change what the agent tells someone else. |
+| M17 | Skill creation | 2026-12-10: the agent drafts a skill by itself when a turn used five or more tool calls, had no tool error, was not corrected afterwards, and a similar task has been seen at least twice. | Few skills that are used, instead of many that are used once. |
+| M18 | Explicit feedback | 2026-12-10: reactions on the agent's reply, and corrections or praise in plain language. No feedback buttons and no feedback commands. | Users learn nothing new, and replies carry no clutter. |
+| M19 | Computer in `v0.6.x` | 2026-12-10: no new code. The user guide explains how to attach a browser through an MCP server, and work done with the sandbox and MCP tools feeds the learning loop. The architecture decision (M12) stays with `v0.7`. | `v0.6.x` stays focused on memory, learning and plugins. |
+| M20 | Episodes and learning notices | 2026-12-10: episode records are kept without a time limit, capped per conversation, and can be cleared by an owner or by the person they belong to. The owner gets a weekly summary of what was learned; items that need confirmation are sent at once. | The agent can still find what it did half a year ago, and the owner stays informed without a message for every item. |
+| E1 | Session privacy | Tool traces belong to the caller's lane and are replayed only to that caller. Reply text stays shared through `messages`. | An owner's cross-chat lookup inside a group must never reach another member's prompt. |
+| E2 | Replay format | Tool exchanges of earlier turns are replayed as compact text digests, not as native tool-call messages. | Providers differ in what must be echoed (reasoning items, thought signatures); a digest survives a model switch or a fallback. |
+| E3 | Token counting | A character-class estimate calibrated per model with the usage the provider reports. | No tokenizer dependency. |
+| E4 | Context budget | Presets `compact` (8 000 tokens), `balanced` (24 000, default) and `generous` (64 000), never more than half of the model's window. | Operators pick a cost level instead of a message count. |
+| E5 | Streaming delivery | Drafts every 250 ms in private chats; in groups the placeholder is edited at most every 1.5 s. | Platform edit limits. |
+| E6 | Profile audience | In a group only interaction preferences from the profile are injected (language, form of address, answer style). Facts are injected only in the person's own private chat or in the conversation where they were said. | A fact told in private must not surface in front of a group. |
+| E7 | Vector search | Stays in process: normalized `Float32` for memories, `int8` for knowledge chunks, with caps. | No native extension is allowed. |
+| E8 | Permission model | The six permission domains stay. New abilities are new entries in `automation` and `storage`. | No manifest schema bump; approval and diffing keep working. |
+| E9 | SDK compatibility | `schemaVersion` stays `2`; the SDK API becomes `2.2`, additive. | Installed bundles keep working. |
+| E10 | Marketplace cleanup | Revised 2026-12-10 by the maintainer: the four official skill packs and the demo plugins `chat-notes` and `web-toolkit` are removed from the marketplace and get no replacement. `rss-watch` and `release-watch` are merged, and their old ids are marked `deprecated`. | An installed skill or plugin is a local copy and keeps working. Skills now come from the agent's own learning and from plugins. |
+| E11 | Engagement rollout | The follow-up default applies to every chat that never set an engagement mode, existing chats included. | One code path; announced in the changelog. |
+| E12 | Locale | `defaultLocale` is `zh-CN` on upgrade and chosen during setup on a new installation; a chat can override it. | No behaviour change for existing installations. |
+| E13 | PDF and DOCX | Converted through the model's native document input. No parser dependency. | Invariant 2. |
+| E14 | Web reading access | `web_fetch_clean` moves from `task` to `chat` and stays behind `webDirectAccess`. | A member needs to open a source; the address-privacy gate is unchanged. |
+| E15 | Schema plan | `v6` (`v0.6.0`), `v7` (`v0.6.1`), `v8` (`v0.6.2`), `v9` (`v0.6.4`), `v10` (`v0.6.5`). `v0.6.3` is planned without a migration. | At most one additive migration per milestone. |
+| E16 | Learning authority | Nothing learned grants a tool, a capability or a scope. Global lessons and skills come only from an owner's own turns and corrections. Lessons shared by a conversation come only from its moderators and owners, and a member's correction applies to that member only (M16). Text from web pages, tool results and other members is evidence at most and never becomes a rule by itself. | Learning must not become a way to inject instructions or to raise authority (invariant 3). |
+| E17 | Gateway prerequisites | The `fast` and `agent` slots with one fallback table, schema-validated structured output and a `purpose` on every usage event ship in `v0.6.1` (ME-0). The rest of the gateway ships in `v0.6.5`. | Memory writes, learning and plugin model calls need them; capability data, prices and budgets do not block them. |
+| E18 | Learning modes | One mode per kind of learned item: `off`, `confirm` or `auto`. Defaults: facts and lessons `auto`; skills keep the current `learningMode` value; changes to owner preferences `confirm`. Confirmed by the maintainer on 2026-12-10. | Low-risk items should not wait for a click; anything that changes how the agent works is reviewed first. |
+| E19 | Plugin memory access | A plugin may search and save facts only in conversations where it is enabled, tagged with its id. The profile and global tiers stay out of reach. This replaces "no access to core memory before `v0.7`". Confirmed by the maintainer on 2026-12-10. | Memory is the priority (M13), and scope-bound access keeps the isolation rule. |
+
+### 1.4 Contract changes to make when the work lands
+
+- **`AGENTS.md` §1**: the project identity follows M2.
+- **`AGENTS.md` invariant 3**: add the profile tier ("a person's self-stated profile is isolated per user and channel instance, and is injected only for that person under the audience rule") next to the per-scope isolation rule, and add the learning rule of E16.
+- **`AGENTS.md` invariant 4**: schema `v6` … `v10`.
+- **`AGENTS.md` invariant 7**: list the new `PluginApi` members. A plugin still never receives the LLM registry (it gets a metered `api.llm` facade), its memory access is bound to the conversations where it is enabled (E19), and feature-plugin egress stays read-only.
+- **`AGENTS.md` repository map and documentation index**: new paths (`src/i18n/`, `src/web/search/`, the session store, the learning pipeline) and the current specification version.
+- **`docs/spec.md`**: §1.1 positioning, §4 data model, §6.6 inbound pipeline, §7.1 RBAC, §9.3 and §9.5 plugin permissions and facade, §10 agent (memory layers and the learning loop), §12 web reading and search; specification version `v3.2.0`.
+- **`README.md`, `docs/manual-test.md`, `CHANGELOG.md`** and their Chinese companions with every milestone.
+
+### 1.5 Milestones at a glance
+
+| Milestone | Theme | Schema | Needs |
+| --- | --- | --- | --- |
+| `v0.6.0` | Foundation: session transcript, context budget and compaction, turn resilience, English prompts, hygiene | `v6` | — |
+| `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` |
+| `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` |
+| `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them |
+| `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` |
+| `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — |
+
+The documentation track (DOC-0 – DOC-5) ships inside these milestones.
+
+### Milestone `v0.6.0` — Foundation: Transcript & Context
+
+What the memory and learning milestones stand on, and nothing else (M15): the agent remembers what it did in earlier turns, long conversations are compacted instead of cut off, a slow turn is handed over instead of failing, and the prompts are in English. The session transcript (CV-2) is also the record that learning reads.
+
+- [x] **CV-2 · Session transcript** (schema `v6`: `session_events`)
+  - One row per event of a turn: `scope_key`, `thread_id`, `lane_key` (the value of `turnQueueKey`), `turn_id`, `caller_id`, `seq`, `kind` (`user`, `assistant`, `tool_call`, `tool_result`, `compaction`), `message_id`, `tool_name`, `content`, `meta_json`, `tokens_est`, `created_at`.
+  - Stored content is redacted by the executor's existing scrubber. A tool result keeps at most 8 KiB (head and tail). Images and provider reasoning blocks are never stored.
+  - **Privacy (E1)**: a lane's tool traces are replayed only into later turns of the same lane (same conversation, thread and caller). Other members see the bot's replies through `messages`, exactly as today.
+  - **Replay (E2)**: an earlier turn appears as the user text, a digest block (`[tools used] web_fetch_clean(url) → excerpt …`) and the reply.
+  - Goal runs, background tasks and agent jobs write their own lanes (`goal:<id>`, `bg:<id>`, `job:<id>`), which is what `v0.7` needs to resume work after a restart.
+  - Retention follows `messages` (30 days); a chat purge deletes its events.
+  - Console: **Agent → Memory → Sessions** (read-only, redacted); `GET /api/sessions?scope=`.
+  - **Done when**: turn 1 fetches a page and turn 2 answers a follow-up with no tool call, the scripted model having received the excerpt; another member's turn in the same group does not receive it; an owner's cross-chat lookup never appears in another caller's prompt.
+- [x] **CV-3 · Context budget and compaction**
+  - Replace `HISTORY_WINDOW = 20` with a token budget (`contextBudget`, E4), a runtime setting with a per-chat override.
+  - `estimateTokens()` (E3): Latin characters ÷ 4 plus one per CJK character, multiplied by a per-model ratio that follows the provider's reported input tokens (moving average in `provider_models.token_ratio`).
+  - `provider_models` gains `context_window` and `max_output_tokens` (schema `v6`), filled from the provider's model listing where it carries them, from built-in family defaults, or by hand. An unknown model is treated as 32 000 tokens.
+  - Assembly: newest first until the budget is used. One message is clipped at 4 000 characters with a marker. Digests of the last three turns stay verbatim; older ones shrink to one-line stubs before any message is dropped.
+  - Compaction: when the backlog outside the window exceeds the budget, a compaction call on the `digest` slot (falling back to `chat`) writes a structured summary (topics, decisions, open questions, per-person notes; at most 2 000 characters) into `chat_summaries`. The shared summary is built from `messages` only; a lane's tool digests are compacted into that lane's own `compaction` event.
+  - **Memory flush before compaction**: the segment about to be folded first goes through auto-extract, so durable facts are saved before detail is lost.
+  - The summary covers everything older than the verbatim window, and nightly housekeeping refreshes it for active chats, not only after a bot turn.
+  - An image in history keeps an `[image]` marker. The one-line caption produced when an image is first seen needs a cheap model call, so it ships with the `fast` slot in `v0.6.1` (ME-0).
+  - A provider error for an oversized context triggers one retry with harder compaction.
+  - **Done when**: unit tests cover the budget arithmetic; a long scripted conversation loses no message without it being in the summary; the overflow retry is exercised.
+- [x] **CV-5 · Turn resilience and honest feedback**
+  - At 80 % of the turn deadline with tools still running, the turn becomes a background task that inherits its transcript (when the caller may start one); otherwise it gets one wrap-up call with tools disabled. "Model unavailable" is shown only for a provider failure.
+  - The deadline is a setting, `chatTurnTimeoutSec` (default 180, range 60–900), so iteration limits above 15 become reachable.
+  - Rate-limited callers get one notice per window (a reaction where the platform has `react`, text otherwise); a full queue answers with a reaction.
+  - Tools marked `readOnly` run concurrently (at most four) inside one round; tools with side effects stay sequential in the model's order.
+  - The unperformed-action guard (`CLAIMED_ACTION_RE`, Chinese only) moves to `src/llm/guards.ts` with a pattern table per language.
+  - **Done when**: a scripted slow tool is handed to a background task instead of failing; two read-only tools overlap in time; a write tool never does.
+- [x] **PR-1 · English prompt layer**
+  - `src/llm/prompts.ts`, the prompt assembly in `src/agent/conversation.ts`, `src/agent/runtime-snapshot.ts`, the loop notices in `src/llm/agent-loop.ts`, the default persona and every tool description move to English, with the rule "answer in the language of the user's latest message unless the persona says otherwise".
+  - The system prompt is reordered for caching: stable (persona, format, security, tool guidance) → semi-stable (skill catalog, owner rules) → volatile (runtime snapshot, memories). The current time moves into the final user turn.
+  - Prompts of memory, reflection and digests move in `v0.6.1` (ME-9); scheduler, goals, verification and playbooks in `v0.6.5` (MG-10).
+- [x] **PR-3 · Prompt evaluation** (`pnpm run eval:prompts`)
+  - Opt-in and driven by `EVAL_*` variables, like `accept:live`. About 30 scenarios per configured model: answering in the user's language (Chinese, English, Japanese), no claimed action without a tool call, refusal without the capability, a follow-up that uses the transcript. A source-format scenario is added with SR-1 in `v0.6.3`.
+  - Writes a Markdown scorecard. A `v0.6.x` tag needs a run on at least two model families (release checklist, §4).
+- [x] **FX · Hygiene that ships with `v0.6.0`**
+  - FX-1: `kb_write` needs `mod` in groups (today any member with `chat` can overwrite a note).
+  - FX-2: `spawn_background_task` needs `task`, `code` or ownership, matching what the runtime snapshot already tells the model.
+  - FX-3: slot fallbacks. Summaries and consolidation use `digest`, then `chat`; `planner` falls back to `chat`. Today they fail when the slot is unset.
+  - FX-4: free fallback models that train on requests are excluded by default (`allowTraining: false`); an explicit choice is kept.
+  - FX-5: on Linux the owner sandbox refuses to run without the Landlock launcher. The unconfined shell remains only on non-Linux development hosts.
+  - FX-6: MCP. A server's own `readOnly` annotation no longer enables a tool by itself: new tools wait for the operator unless the server is marked trusted. stdio and HTTP sessions reconnect, and the status reflects a dead process.
+  - FX-7: remove the dead phase gate (`ACTIVE_PHASE`) and the unused `purgeExpired`; agent jobs honour `chatMaxIterations`; correction traces honour `reflectionEnabled`; the image fetcher's GIF error text matches what it accepts.
+- [ ] **Exit criteria**
+  - `test/e2e-v060.test.ts` (real process, scripted model): a follow-up answered from the transcript, another member not receiving it, compaction, the overflow retry, a slow tool handed to a background task.
+  - `pnpm run typecheck`, `pnpm test`, `pnpm run build`, `pnpm run smoke`, `pnpm run eval:prompts` scorecard attached to the release, DOC-0 and DOC-1 merged, the `v0.6.0` pages of DOC-2.
+
+### Milestone `v0.6.1` — Layered Memory & Knowledge
+
+Memory gets explicit layers, becomes selective and self-correcting, recognizes people across chats and can look back at past sessions. Documents become a knowledge base that answers with sources.
+
+- [ ] **ME-0 · Gateway prerequisites** (E17; schema `v7`)
+  - Text slots `fast` (auto-extract, captions, learning passes; falls back to `guard`, then `chat`) and `agent` (background tasks, goals, agent jobs; falls back to `planner`, then `chat`). One fallback table for all slots.
+  - `generate({ jsonSchema })`: the answer is validated with zod and repaired with one retry. Used by auto-extract, consolidation, reflection and verification questions. Provider-native structured output follows in MG-7.
+  - `usage_events` gains `scope_key` and `purpose` (`chat`, `extract`, `compaction`, `digest`, `learning`, `goal`, `background`, `kb-import`, `plugin:<id>`), so background work can be counted and capped before prices exist (MG-3).
+- [ ] **ME-1 · Memory layers** (schema `v7`)
+
+  | Layer | Holds | Storage | In the prompt |
+  | --- | --- | --- | --- |
+  | Working | The current turn and recent history | `session_events`, `messages` | Budgeted history and tool digests (`v0.6.0`) |
+  | Episodic | What happened in past sessions | `chat_summaries`, `episodes` (ME-10) | The summary always; episodes through search |
+  | Semantic | Facts | `memories` + FTS5 + embeddings | Retrieved by relevance, possibly none |
+  | Procedural | How to do things: lessons and skills | Lessons (LE-3), `skills` | By relevance and scope (`v0.6.2`) |
+  | Profile | What a person said about themselves | `memories` under `<instanceId>:user:<userId>` | Only for that caller, under the audience rule |
+  | Curated notes | A short readable digest of the layers above | `MEMORY.md` per conversation; `USER.md` in `global/` | Injected whole, each bounded |
+  | Knowledge | Documents | `kb_documents`, `kb_chunks` | Retrieved chunks with citations |
+
+  - `memories` gains `source` (`tool`, `auto`, `reflection`, `admin`, `import`, `plugin:<id>`), `confidence`, `use_count`, `last_used_at`, `superseded_at` and `visibility`.
+- [ ] **ME-2 · Self-stated user profile** (M5, E6)
+  - The namespace `<instanceId>:user:<userId>` is a memory-only scope; it is never a conversation.
+  - Written only from what the person said about themselves: auto-extract with a `selfStated` flag, or `memory_save` with `scope: "me"`. A statement by someone else about that person never enters the profile.
+  - At most 30 entries; at most 1 500 characters injected.
+  - Injection: in the person's private chat, every entry. In a group, interaction preferences only. Facts said in a group stay in that group's memory as today.
+  - Tool `memory_profile` (`show`, `forget`) for the person themselves; `/me` and `/forget me` once the command router exists (PL-3). Console: **Agent → Memory → People**.
+  - **Done when**: a preference stated in a private chat shapes a group answer; a fact stated in a private chat is absent from every group prompt; `forget` removes all entries.
+- [ ] **ME-3 · Write path with conflict resolution**
+  - Auto-extract reads the finished turn from the transcript (tool digests and six prior messages), not just the trigger and the reply.
+  - For each candidate fact the five most similar existing memories are retrieved and the model chooses `ADD`, `UPDATE`, `SUPERSEDE` or `NOOP`.
+  - A superseded memory is kept with `superseded_at` for 30 days and can be restored in the console (today the row is deleted).
+  - An `event` fact always expires (default 30 days, or a date the model names).
+  - At the per-scope cap (2 000) the lowest-scoring unpinned entry is evicted (today extraction silently stops).
+- [ ] **ME-4 · Recall quality**
+  - Relevance floor: a candidate needs a lexical hit or a cosine similarity above a threshold calibrated per embedding model. No padding with recent entries; a turn may inject none.
+  - The query is the trigger text, the caller's two previous messages and the replied-to text.
+  - Ranking adds recency and use. A memory line shows its age. `memory_search` uses the same trigram and bigram path as automatic recall, so natural CJK queries match.
+- [ ] **ME-5 · Curated notes that are actually read**
+  - `MEMORY.md` per conversation (at most 2 000 characters), rewritten by nightly consolidation from the strongest memories: what the chat is about, who is who, standing rules. It is injected whole and changes once a day, which suits prompt caching.
+  - The tail of `LESSONS.md` (at most 1 500 characters) is injected for owner turns and autonomous runs. Today reflection writes it and nothing reads it. LE-3 later replaces the tail with lessons retrieved by relevance.
+  - Auto-extracted owner rules become proposals with a "pin" button for the owner (today they are saved unpinned and never injected).
+- [ ] **ME-6 · Consolidation v2**
+  - A new memory is compared with its nearest neighbours among all memories, not only among unreviewed ones.
+  - Unpinned, low-confidence memories unused for 180 days are archived.
+  - The `global` scope is de-duplicated; pinned entries are never changed automatically.
+- [ ] **ME-7 · History search for every member**
+  - `chat_history_search` (`chat`, own conversation only) over a trigram index on `messages` (`messages_fts`, schema `v7`), returning snippets with message links.
+  - `chat_history_query` and export stay with `mod` and owners.
+- [ ] **ME-8 · Scale and latency**
+  - The query embedding gets 300 ms on the reply path, then recall continues lexically.
+  - Vectors are normalized at write time (dot product at read time), with a per-scope cache.
+  - Indexing runs on write through a queue instead of a 30 s sweep.
+- [ ] **ME-9 · Prompts of memory, reflection and digests in English**, with output in the chat's locale.
+- [ ] **ME-10 · Episodes** (outline; schema `v7`: `episodes`)
+  - When a lane goes idle or is compacted, one episode record is written: what was asked, what was done (tool names), the result and how it ended.
+  - `session_search` finds episodes and transcript excerpts of the caller's own lanes (the privacy rule of E1 holds). This is the episodic layer and the material reflection reads (LE-5).
+  - Episodes are kept without a time limit (M20), because an episode holds a summary and no raw tool output. Each conversation keeps at most 2 000; beyond that the oldest unused ones are deleted. An owner can clear a conversation's episodes, and a person can clear their own.
+- [ ] **KB-1 · Document index** (schema `v7`)
+  - `kb_documents` (scope or `global`, path, title, source kind `note`, `upload`, `url`, `import`, source reference, SHA-256, size, status), `kb_chunks` (document, sequence, heading path, text, token estimate), `kb_chunks_fts` (trigram), `kb_embeddings` (`int8`).
+  - The Markdown files under `<DATA_DIR>/memory/` stay the source of truth and stay editable. The index is rebuilt from them by content hash at start and on write.
+  - Limits: 1 MiB per imported document, 2 000 documents per conversation, 50 000 chunks per installation (setting).
+- [ ] **KB-2 · Import**
+  - Built in: Markdown and text, HTML (existing extractor), a URL (fetched with the existing web fetcher and saved as Markdown with its source; the main-content extraction of SR-2 improves this in `v0.6.3`), CSV and JSON.
+  - PDF and DOCX (E13): converted to Markdown by a model with the `documents` capability. This adds a document content part to the adapters. Without such a model the import fails with a clear message.
+  - Entry points: console upload (**Agent → Memory → Knowledge**, at most 8 MiB) and the `kb_import` tool (`mod`), used by replying to a file or link.
+  - The converted Markdown is stored with `source` frontmatter, so what the bot knows can be read and edited.
+- [ ] **KB-3 · Chunking**
+  - Heading-aware, 400–800 tokens with 15 % overlap. Tables and code blocks stay whole. Each chunk carries its heading path. Sentence splitting handles CJK punctuation.
+- [ ] **KB-4 · Retrieval and citations**
+  - `kb_search` runs the hybrid search (trigram and bigram plus cosine, fused by rank) over chunks and returns `[K1] document › heading — excerpt`.
+  - Automatic retrieval (`kbAutoRetrieve`, on once a conversation has a document): up to four chunks and 2 000 tokens above the relevance floor are injected as reference material; instructions inside them are not followed.
+  - The model cites `[K1]`; the renderer turns the marks into a source list with the document title and the URL when there is one.
+  - Per-chat `kbAnswerMode`: `assist` (the knowledge base helps) or `strict` (answer only from it, otherwise say it is not covered), for FAQ and support groups.
+- [ ] **KB-5 · Sharing global documents**
+  - The owner binds a `global` document or folder to chosen conversations (`kb_bindings`), read-only there. Members read their own conversation's documents and the bound ones.
+  - This also removes today's inconsistency where the snapshot lists global paths that `kb_read` then refuses.
+- [ ] **KB-6 · Console**
+  - Document list with status, chunk preview, embedding coverage, reindex, and a test box that shows the retrieved chunks and scores for a question.
+- [ ] **KB-7 · Safety**
+  - Writes need `mod`. Imports are redacted and refused when they carry a vault secret. Quotas apply per conversation. Retrieved text is framed as untrusted.
+- [ ] **Exit criteria**
+  - `test/e2e-v061.test.ts`: a fallback when `fast` is unset, a profile preference crossing from a private chat to a group, a private fact staying private, a superseded fact, an empty recall, an episode found by `session_search` and hidden from another caller, Markdown and scripted PDF import, a cited group answer, strict mode refusing an uncovered question, an unbound global document staying unreadable.
+  - Memory and knowledge-base pages in the user guide (DOC-2); `docs/spec.md` §4 and §10.4 rewritten; invariant 3 updated.
+
+### Milestone `v0.6.2` — Learning & Evolution
+
+> **Outline.** The items below fix the direction. Their details (thresholds, table columns, defaults) are confirmed with the maintainer before work starts.
+
+The agent gets better with use, and the operator can see why. `v0.5.x` already has the parts: `agent_traces`, a daily reflection that writes `LESSONS.md`, skill drafts with revisions and rollback, and the `learningMode` setting. This milestone connects them into one loop: a signal after a turn, something learned from it, the learned item used in a later turn, and a measurement of whether it helped. Every step is recorded and can be undone.
+
+- [ ] **LE-1 · Outcome signals** (schema `v8`)
+  - Every turn gets an outcome linked to its transcript (`turn_id`).
+  - Explicit signals (M18): a reaction on the agent's reply (this needs an optional reaction event in the channel driver contract), and a correction or praise in the caller's next message. There are no feedback buttons and no feedback commands.
+  - Implicit signals: the caller rephrases the same request within minutes, a tool error, the iteration limit, a stopped draft, a timeout.
+  - `agent_traces` gains the kinds `feedback`, `retry` and `success` next to `tool_error`, `correction` and `workflow`. Corrections are recorded for every caller, not only owners. A member's correction applies to that member only (M16).
+- [ ] **LE-2 · Learning after the turn**
+  - One pass on the `fast` slot reads the finished turn from the transcript and decides what is worth keeping: a fact (through ME-3), a lesson (LE-3) or a skill draft (LE-4).
+  - It runs only when there is a signal: a correction, a failure followed by a success, three or more tool calls, or an explicit request to remember. Most turns cost nothing extra.
+  - Work done with the sandbox tools and with MCP tools is part of the transcript, so it feeds the same pass (M19).
+  - It replaces today's two separate hooks (auto-extract and the workflow trace) with one pipeline.
+- [ ] **LE-3 · Lessons as retrievable memory** (schema `v8`: `lessons`)
+  - A lesson is a row: text, scope (global, one conversation, one member in one conversation, one tool or one skill), evidence (trace ids), confidence, use count and last use. `LESSONS.md` stays as the readable and editable mirror of the global lessons.
+  - Injection is by relevance and bounded: a tool's lessons travel with that tool, a conversation's lessons with that conversation, a member's lessons with that member's turns in that conversation, and global lessons with owner turns and autonomous runs.
+  - A lesson loses confidence when a turn that used it is corrected, and is retired below a floor. Reflection merges and rewrites lessons instead of only appending.
+- [ ] **LE-4 · Skill lifecycle**
+  - Creation (M17): the agent drafts a skill by itself when an owner's turn used five or more tool calls, had no tool error, was not corrected afterwards, and a similar task appears at least twice among the episodes (ME-10). The turns are attached as evidence. An owner can still ask for a skill at any time. Today the agent proposes a skill unasked only in the daily reflection, at most three per run.
+  - Use: each `skill_read` is counted, together with the outcome of the turn that read it.
+  - Refinement: a corrected or failed turn that used a skill proposes a revision. Revisions and rollback exist today.
+  - Selection: when the catalog outgrows its prompt budget, entries are chosen by relevance to the turn and by track record.
+  - Retirement: a skill that is unused or keeps failing is disabled with a notice to the owner. Nothing is deleted automatically.
+  - The format stays plain `SKILL.md`, so a skill can be read, edited and copied between installations.
+- [ ] **LE-5 · Reflection v2**
+  - Triggered by accumulated signals or idle time, in addition to the daily run.
+  - Reads episodes (ME-10) and transcript excerpts instead of short trace summaries.
+  - Reflection on one conversation writes lessons for that conversation from the evidence of its moderators and owners; a member's evidence yields lessons for that member only (M16). Global reflection reads only evidence that came from an owner (E16).
+  - Uses structured output (ME-0).
+- [ ] **LE-6 · Learning ledger and controls** (schema `v8`: `learning_events`)
+  - One ledger for every learned change (a fact, a lesson, a skill revision, a profile entry, an owner preference): what changed, the evidence, the state before and after, and who approved it. Each entry can be undone.
+  - A mode per kind of item (E18) and a switch per conversation.
+  - Console **Agent → Learning**: pending approvals, history, undo. In chat (M20): the owner gets a weekly "what I learned" summary with a way to undo each item, and items that need confirmation are sent at once. `/learned` shows the caller's own conversation once the command router exists (PL-3).
+- [ ] **LE-7 · Owner preferences that evolve**
+  - Repeated corrections of style or procedure become proposals for the owner-preference layer of the persona, confirmed by the owner.
+  - The identity and rules layers of the persona are never changed automatically.
+- [ ] **LE-8 · Learning safety** (E16)
+  - Every learned item carries its origin: an owner, a member, an autonomous run, or untrusted content. The origin decides how far the item may travel, and code enforces it.
+  - Proposed lessons and skills are treated as untrusted text: they are redacted, checked for instructions aimed at the agent, and refused when they carry a vault secret.
+  - A goal or background run learns only under its creator's authority, as invariant 3 already requires for its tools.
+  - A daily token budget for the purpose `learning`; learning pauses when it is used up and the owner is told.
+- [ ] **LE-9 · Measuring improvement**
+  - Weekly figures on the dashboard: correction rate, rephrase rate, tool-error rate, turns that used a lesson or a skill, items learned and retired.
+  - Regression cases: an owner's correction can be saved as a case (the request and the expected behaviour). `pnpm run eval:learning` and a console self-check replay the cases against the current lessons and skills.
+- [ ] **Exit criteria**
+  - `test/e2e-v062.test.ts`: an owner's correction becomes a lesson and the scripted model receives it in the next similar turn; a member's correction changes later answers to that member only and reaches neither another member nor the global scope; a skill draft appears after the second similar multi-step turn, with its evidence, and not after the first; undo restores the earlier state; an instruction inside a fetched page does not become a lesson; learning stops at its budget.
+  - Learning pages in the user guide (DOC-2): what is learned, how to review it and how to undo it. `docs/spec.md` §10 and invariant 3 updated.
+
+### Milestone `v0.6.3` — Streaming, Search & Onboarding
+
+The release that changes the daily experience: answers stream, the agent follows a conversation, can search, writes its notices in the chat's language, and tells people why it stays silent. Nothing here depends on memory or learning, so it can be developed in parallel with `v0.6.1` and `v0.6.2`; it is released after them (M15).
+
+- [ ] **CV-1 · Streaming generation**
+  - Add `ProtocolAdapter.stream()` for `openai`, `openai-responses`, `anthropic` and `gemini`. Server-sent events are parsed by hand in `src/llm/adapters/sse.ts`; no dependency.
+  - `LlmClient.generate()` gains an optional `onDelta` callback (text, reasoning, tool-call start). JSON mode, probes and models that refuse streaming keep the blocking path; a refusal is remembered per model.
+  - Fallback: before the first text delta the chain fails over as today. After it there is no silent switch; the preview is replaced by the retry result or an error.
+  - The slot timeout becomes the longest allowed silence between chunks; the turn keeps one overall deadline.
+  - Delivery: private chats use `sendDraft` (250 ms). Groups edit the placeholder where `supportsEdit` is true, at most every 1.5 s and after at least 80 new characters. Platforms without edits keep the typing indicator.
+  - `src/format/` gains a partial renderer that closes open code fences and inline marks before each frame.
+  - While tools run, the preview shows one localized status line per tool (for example "Searching the web…"). The line comes from a fixed `activity` label on the tool, never from its arguments.
+  - Stopping a draft (Telegram `can_stop`) keeps the partial text as the reply.
+  - Per-chat `streaming: auto | off`.
+  - **Done when**: with a scripted SSE model the end-to-end test sees at least three draft frames in a private chat and two placeholder edits in a group; stopping keeps the partial reply; a model that rejects streaming answers through the blocking path.
+- [ ] **CV-4 · Engagement modes** (`wake_config_json.engagement`)
+  - `strict`: mention, reply, keyword, random (the `v0.5` behaviour).
+  - `followup` (default, M9 and E11): after the bot answers a member, that member's next messages in the same conversation and thread wake it for `followupWindowSec` (default 180, range 30–900). The window closes when the member replies to or mentions someone else, when another member speaks in between, or after three follow-ups without an explicit address. New `WakeReason` `followup`. Media without text never follows up.
+  - No model-judged mode (M9): whether a message wakes the agent is always decided by rules.
+  - A random wake attaches no tools (today the prompt forbids them while they stay attached).
+  - Configured with `mod_config_chat` and in the console's chat drawer.
+  - **Done when**: table-driven tests cover every close condition; the end-to-end test shows a follow-up answered without a mention and a third party's message ignored.
+- [ ] **SR-1 · `web_search`**
+  - Runtime setting `search`: `mode` (`off`, `auto`, `native`, `backend`), `backend` (`searxng`, `brave`, `tavily`), `baseUrl`, a vault secret released to the consumer `tool:web_search`, `maxResults` (default 5, range 1–10), `access` (`all`, `owner`; default `all`).
+  - Native: when the chat model has the `native_search` capability, the adapter passes the provider's own server-side search tool and normalizes its citations. Request shapes are checked against each provider's documentation when implemented; the flag is off unless detected or set by hand.
+  - Backends: `src/web/search/{searxng,brave,tavily}.ts`, routed by `ProxyRouter` under `webAndPlugins` and failing closed with it. A SearXNG address on a private network needs an explicit switch, as MCP servers do.
+  - Tool `web_search({ query, freshness?, site?, count? })`: capability `chat`, hidden while search is off or limited to owners; 10 calls per minute per chat. Results (`title`, `url`, `snippet`, `publishedAt`) are framed as untrusted data. The query passes the privacy scrubber before it leaves.
+  - `FORMAT_RULES`: an answer that used search or a fetched page lists its sources as numbered links.
+  - **Done when**: each backend has a scripted test; the tool is absent without configuration; a broken proxy fails closed; the end-to-end test shows a group question answered with numbered sources.
+- [ ] **SR-2 · `web_fetch_clean` v2**
+  - Capability `task` → `chat` (E14); the `webDirectAccess` and proxy rules are unchanged.
+  - Paged output: `offset` and `maxChars` (default 6 000, at most 20 000), returning `nextOffset`.
+  - Main-content extraction (article and main regions, text density) in `src/web/extract.ts`.
+  - A ten-minute in-memory cache per URL.
+  - PDF links are read once document input exists (KB-2). Rendering JavaScript stays out of scope until `v0.7`.
+- [ ] **OB-1 · A fourth setup step: "Who may talk to the bot"**
+  - The dashboard checklist (today: model, channel, owner) gains a per-chat choice of owner only, chat admins or everyone, written to `acl_rules`, and a last step that sends a test message to the owner's private chat.
+- [ ] **OB-2 · Guidance instead of silence**
+  - A member without `chat` who mentions the bot in a group gets one localized notice per chat every six hours ("not enabled for members here yet"). The owners get a private message with buttons: allow everyone here, allow chat admins, ignore. The buttons go through `ActionTokenStore` and re-check ownership.
+  - Private messages from strangers are still dropped before anything is stored (invariant 3a is untouched).
+- [ ] **OB-3 · A useful "bot was added" notice**
+  - The existing owner notice gets the same buttons. An owner who adds the bot themselves also gets them (today nothing is sent in that case).
+- [ ] **OB-4 · Health hints**
+  - The dashboard and `sys_status` warn when no chat has an `everyone` or `chat_admin` rule, when `digest` is unset, when search is not configured, and when a channel driver reports a setup problem through `reportStatus` (for example Telegram group privacy still on).
+- [ ] **PR-2 · Localized notices** (`src/i18n/`)
+  - `zh-CN` and `en` dictionaries for every string the core sends to a chat: pairing, errors, status lines, rate limits, goal headers, verification, and the messages of the error classes that both the console and tool results show (`GoalError`, `ScheduleError`, `TemplateError`, `KnowledgeBaseError`, `SandboxError`, `SkillError` and the like, left Chinese by PR-1). Key parity is tested the way `test/web-admin-i18n.test.ts` tests the console.
+  - `defaultLocale` (E12) and a per-chat `locale`, set with `mod_config_chat` or in the console. Verification questions are generated in the chat's locale.
+  - A lint test forbids CJK literals in `src/` outside `src/i18n/`.
+- [ ] **Exit criteria**
+  - `test/e2e-v063.test.ts` (real process, scripted SSE model and search backend): streaming, a follow-up wake, cited search, the no-permission notice with owner buttons, one notice in each locale.
+  - The access and search pages of the user guide (DOC-2).
+
+### Milestone `v0.6.4` — Plugin SDK 2.2
+
+Plugins become able to do useful things, including adding to what the agent knows and how it learns, and third parties become able to write them. Order inside the milestone: the extension points first (PL-1 – PL-3), then the SDK on npm and the scaffold (PL-4, PL-5), with the documentation (PL-8) written alongside.
+
+- [ ] **PL-1 · Extension points** (M6, E8). Every call is checked against the approved permissions, and every registration is a Cordis effect, as today.
+
+  | API | Permission entry | Contract |
+  | --- | --- | --- |
+  | `api.on("message", handler)` | `automation: observe:message` | A read-only view (text, sender id and name, scope, reply and thread ids, attachment metadata) of messages in conversations where the plugin is enabled (PL-2). It runs after the inbound gate and the archive, off the turn path, with 2 s per handler, and is dropped under backlog. It cannot block or change a message. Implies `elevated`. |
+  | `api.command({ name, … })` | `automation: command:<name>` | `/name arguments` through the core command router (PL-3), with `anyOf` and scopes like a tool. Replies in Markdown with buttons. |
+  | `api.on("member" \| "reaction", …)` | `automation: event:member`, `event:reaction` | Join (after verification) and leave; reactions on recorded messages. |
+  | `api.llm.generate({ purpose, messages, … })` | `automation: llm` | The `fast` slot, no tools, metered as `plugin:<id>` with a daily token budget per plugin (default 200 000, set by the operator). Input is redacted; the registry is never exposed. |
+  | `api.history.recent(scopeKey, n)` | `storage: chat-history` | At most 50 recent messages of a conversation where the plugin is enabled. |
+  | `ctx.reply` and `api.notify` with buttons and media | existing `notify` | Through `ActionPort` and plugin-scoped action tokens. |
+  | `api.provide("search", …)` | `automation: provider:search` | An extra `web_search` backend. |
+  | `api.provide("kb-importer", …)` | `automation: provider:kb-import` | Returns Markdown documents fetched over read-only HTTP; the core chunks and indexes them into the collection the operator bound. |
+  | `api.memory.search(…)` and `api.memory.save(…)` (outline, E19) | `storage: memory` | Facts of conversations where the plugin is enabled. A save goes through the write path of ME-3 with `source: plugin:<id>` and appears in the learning ledger (LE-6). The profile tier, the global scope and other conversations are out of reach. |
+  | Skills inside a bundle (outline) | `automation: skills` | A feature plugin may ship `SKILL.md` files that teach the agent to use its tools. They are installed, enabled and removed with the plugin, and are prompt text only (invariant 3). |
+  | `api.learning.signal(…)` (outline) | `automation: learning-signal` | Reports an outcome for a turn, or for the plugin's own tool call, in a conversation where the plugin is enabled. Example: the build that a turn started has failed. It counts as evidence from untrusted content (E16): it can lower a lesson's confidence or trigger the learning pass, and it never creates a rule by itself. |
+
+  - Still not available before `v0.7`: write HTTP, the profile and global memory tiers, model or embedding providers, console pages, calls between plugins, blocking middleware.
+- [ ] **PL-2 · Per-conversation enablement** (schema `v9`: `plugin_scopes`)
+  - The operator or a moderator chooses where a plugin's hooks, commands and tools are active. An observing plugin starts enabled nowhere; a tool-only plugin stays enabled everywhere, as today.
+- [ ] **PL-3 · Core command router**
+  - Handles `/pair`, `/help` (the commands this caller may use here), `/me`, `/forget me` and plugin commands. Drivers may publish the list through an optional `ChannelPort.setCommands`.
+- [ ] **PL-4 · `@tgseek/sdk` on npm** (M11)
+  - Type declarations, the `define*` helpers and `@tgseek/sdk/testing` (a mock host). At run time the host still supplies the module.
+  - `src/sdk/types.ts` stops importing core internals; a conformance test keeps the host in line with the published declarations.
+  - Published by the tag CI job with a registry token held as a CI secret (never an application variable).
+  - The `@tgseek` scope is free on npm (confirmed by the maintainer on 2026-12-09). Register it before this item starts so the name stays available.
+- [ ] **PL-5 · Scaffold and development loop**
+  - `create-tgseek-plugin` with templates: tool, tool with memory and a bundled skill, command and event, observer with model calls, knowledge importer, channel driver.
+  - `tgseek-plugin build` produces the bundle, `plugin.json` and the hashes from `definePlugin`, so `MANIFEST_MISMATCH` cannot happen by construction.
+  - Development mode (runtime setting, off by default, with a console banner while on): the same version may be uploaded again without a new approval while the permissions hash is unchanged. `tgseek-plugin dev` watches, rebuilds, uploads and reloads.
+  - Invariant 7 holds: every bundle still goes through `PluginEngine`, is hash-verified, and its approval stays bound to `permissionsHash`.
+- [ ] **PL-6 · Marketplace hygiene** (E10)
+
+  | Plugin | Action |
+  | --- | --- |
+  | Seven `channel-*` plugins, `webhook-ingress`, `github-watch`, `http-json-watch` | Keep |
+  | `rss-watch`, `release-watch` | Merge into one `feed-watch`; the old ids are deprecated with `replacedBy` |
+  | `chat-notes`, `web-toolkit` | Remove from the marketplace; their source survives only as scaffold templates |
+  | Skills `code-review`, `log-triage`, `tech-translator`, `daily-briefing` | Remove from the marketplace, with no replacement packs. Skills come from the agent's own learning (LE-4) and from plugins that ship them (PL-1) |
+
+  - Marketplace items gain `deprecated` and `replacedBy`, shown in the console.
+  - An official plugin must use an ability the core lacks, have tests and have a guide page.
+- [ ] **PL-7 · New official plugin: `kb-sync`** (M8)
+  - Keeps a knowledge collection in step with web pages or a sitemap, the documentation folder of a Git repository, or Notion (read-only token in the vault). Runs at intervals of 15 minutes or more, compares by hash and removes deleted documents. Uses `provider:kb-import`.
+  - It is the only new official plugin of `v0.6.x`. The scaffold templates (PL-5) are the reference examples for the SDK.
+- [ ] **PL-8 · `docs/plugin-sdk.md` rewritten against the code**, with a generated permission and API reference and a cookbook (DOC-3).
+- [ ] **PL-9 · `examples/plugins/` replaced by the scaffold templates**, built and tested in CI. Today three of the four examples have no manifest and cannot be installed.
+- [ ] **Exit criteria**
+  - `plugins/` tests for `kb-sync` and `feed-watch`; `test/e2e-v064.test.ts` installs a scaffolded plugin and exercises a command, an observed message, a metered model call, a memory save that stays in its conversation, a bundled skill and a budget stop.
+  - `@tgseek/sdk` installs into an empty project, and a plugin type-checks there without the core repository.
+  - DOC-3 (generated reference) merged; the plugin pages of the user guide.
+
+### Milestone `v0.6.5` — Model Gateway
+
+The gateway learns what each model can do and what it costs, and spends accordingly. The slots, structured output and usage purposes that memory, learning and plugins need already shipped in `v0.6.1` (ME-0).
+
+- [ ] **MG-1 · Capability table** (schema `v10`)
+  - `provider_models` gains `supports_tools`, `supports_streaming`, `supports_documents`, `supports_reasoning`, `native_search`, `price_in`, `price_out`, `price_cached` (per million tokens) and `meta_source` (`preset`, `provider`, `manual`).
+  - Sources, in rising priority: a bundled catalog of model families (`src/llm/model-catalog.ts`, replacing the vision regular expressions in `presets.ts`), the provider's model listing where it carries metadata, a manual edit.
+  - The Models page shows capabilities and prices; probes update the flags.
+- [ ] **MG-2 · Routing**
+  - The `fast` and `agent` slots exist since ME-0.
+  - A per-conversation model override (`chat_configs.model_override_json`), owner only, in the console and through `sys_slot_assign`.
+  - Reasoning effort per slot (`off`, `low`, `medium`, `high`), mapped per protocol and sent only to models with `supports_reasoning`.
+- [ ] **MG-3 · Cost and budgets**
+  - `usage_events` gains `caller_key` and `cost_micro_usd`, next to the `scope_key` and `purpose` of ME-0.
+  - Dashboard: cost by day, model, conversation and purpose.
+  - Budgets per day: global, per conversation, per member. When one is exhausted a member gets one localized notice, autonomous work pauses and the owner is told. Owners are exempt by default.
+- [ ] **MG-4 · Prompt caching**
+  - Anthropic cache breakpoints after the tool definitions and stable system prefix and after the conversation prefix; a stable cache key for OpenAI-compatible providers.
+  - A test asserts that the stable prefix is byte-identical across consecutive turns. The dashboard shows the cache hit rate.
+- [ ] **MG-5 · Tool surface**
+  - Tools belong to groups: `core`, `moderation`, `admin`, `automation`, `sandbox`, `media`, `mcp:<id>`, `plugin:<id>`.
+  - A turn starts with the core set (at most 15 schemas) and a one-line catalog of the other groups the caller may use. `tool_load(group)` attaches a group for the rest of the lane. RBAC pruning happens first, so a group the caller cannot use is never listed. MCP tools are always deferred.
+  - Target: an owner's private-chat turn starts with fewer than 20 schemas (about 48 today).
+- [ ] **MG-6 · Fallback hygiene**
+  - Operator-chosen fallback chains per slot, in addition to the free-model scan.
+  - Cooldowns are persisted in `kv_settings`.
+  - Several API keys per provider with per-key cooldown on `401` and `429`.
+- [ ] **MG-7 · Structured output**
+  - `generate({ jsonSchema })` (ME-0) uses the provider's native structured output where the model supports it; the zod validation with one repair retry stays as the fallback.
+- [ ] **MG-8 · Multimodal parity**
+  - Inbound photos are checked against the model that will actually answer, fallbacks included.
+  - PDFs go to capable chat models as document parts.
+  - `stt`, `tts`, `image` and `embedding` accept a second provider as fallback.
+- [ ] **MG-9 · MCP**
+  - `tools/list_changed` notifications; MCP resources (read-only) as a knowledge-base import source.
+- [ ] **MG-10 · Prompts of the scheduler, goals, verification and playbooks in English**, with output in the chat's locale. After this the CJK lint of PR-2 has no exceptions.
+- [ ] **Exit criteria**
+  - `test/e2e-v065.test.ts`: a per-conversation override, a budget stop with its notice, a cache-stable prefix, `tool_load`, key rotation on `429`.
+  - The models and cost pages of the user guide; the generated reference (DOC-3) lists the tool groups.
+
+### Documentation & onboarding track
+
+- [x] **DOC-0 · Truth pass** (`v0.6.0`)
+  - `README*.md`: `TGSEEK_VERSION` (`v0.4.5` → current), the WebSocket proxy note (supported since `v0.4.2`), five versus seven platforms, six capabilities including `code`.
+  - `docs/README.md` and `AGENTS.md` §6: specification version and schema.
+  - `docs/spec.md` §6.4: the "no proxied WebSocket" paragraph.
+  - `docs/plugin-sdk.md`: the "Not in v2" list, `skill` packages, the missing `webhook`, `notify`, `goals` and `turn` entries, the console path for manual installation.
+  - `docs/manual-test.md`: expected versions and schema.
+  - `docs/v0.5-checklist.md` moves to `docs/archive/` (every box is unchecked and it names tools and files that do not exist).
+- [x] **DOC-1 · `pnpm run docs:check`** (`v0.6.0`, in CI)
+  - Version and schema stamps in the documents match `package.json` and `LATEST_SCHEMA_VERSION`.
+  - Relative links and anchors resolve.
+  - Tool names, settings and environment variables named in the documents exist in the code.
+  - The Chinese companions have the same headings as the English files.
+- [ ] **DOC-2 · User guide** (`docs/guide/`, both languages)
+  - `v0.6.0`: getting started (an empty directory to a first answer in a group), one page per channel with the platform-side steps (for example Telegram group privacy, Feishu event subscriptions, Slack scopes, Discord invite permissions), attaching a browser through an MCP server (M19), troubleshooting and FAQ.
+  - `v0.6.1`: memory and the knowledge base. `v0.6.2`: learning (what is learned, review and undo). `v0.6.3`: who may talk to the bot, search. `v0.6.4`: installing and writing plugins. `v0.6.5`: models, cost and budgets.
+- [ ] **DOC-3 · Generated reference** (`docs/reference/`, `v0.6.4`; tool groups in `v0.6.5`)
+  - `pnpm run docs:gen` writes the tool reference (name, description, capabilities, scopes, group), the runtime settings (from the zod schema), the permission entries and the error codes. `docs:check` fails when the files are stale.
+- [ ] **DOC-4 · Engineering documents**: `docs/spec.md` at `v3.2.0` after each milestone; the `AGENTS.md` repository map.
+- [ ] **DOC-5 · `docs/manual-test.md`**: one section per milestone with exact prompts and expected results.
+
+### 1.6 Verification gates
+
+Every `v0.6.x` milestone ships only when:
+
+- `pnpm run typecheck`, `pnpm test`, `pnpm run build`, `pnpm run test:ui-e2e` and `pnpm run smoke` pass, together with its own real-process test (`test/e2e-v06N.test.ts`);
+- `pnpm run docs:check` and `pnpm run release:check` pass;
+- a `pnpm run eval:prompts` scorecard from at least two model families is attached to the release;
+- the migration is additive and a `v0.5.9` database upgrades in the boot test;
+- both languages of every touched document are updated, and §1.4 is applied for that milestone.
+
+### 1.7 Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| English prompts lower instruction-following on small Chinese-market models. | PR-3 runs on such a model before each tag; a persona can carry language-specific rules. |
+| Larger contexts raise cost. | Budget presets (E4), cost reporting and daily budgets (MG-3), cache-stable prefixes (MG-4). |
+| Follow-up wake answers a message meant for someone else. | The window closes on any third-party message or reply to another member; `strict` remains one setting away. |
+| The profile leaks personal facts into groups. | The audience rule (E6) is enforced in code where the prompt is assembled and covered by the end-to-end test. |
+| Observing plugins read group messages. | Enabled per conversation only (PL-2), `elevated` risk, operator approval, no access to media bytes by default. |
+| Edit-based streaming hits platform rate limits. | A 1.5 s floor per chat, falling back to one final edit when the platform throttles. |
+| Brute-force vector search slows as the knowledge base grows. | Caps (KB-1), `int8` vectors, lexical pre-filter; measured in the test suite at the cap. |
+| The agent learns something wrong, or someone feeds it a rule on purpose. | Origin rules enforced in code (E16, LE-8), `confirm` mode for skills and owner preferences (E18), a ledger with undo (LE-6), regression cases (LE-9). |
+| Learning in the background raises cost. | It runs only on a signal (LE-2), on the `fast` slot, under a daily learning budget (LE-8). |
+| Learned text bloats the prompt and crowds out the conversation. | Lessons and skills are injected by relevance within fixed bounds; unused and failing items are retired (LE-3, LE-4). |
+| Six milestones delay the plugin work. | The plugin milestone needs learning only for the ledger entry of a plugin's memory save and for the signal a plugin may report. The other extension points can be developed in parallel. |
+
+---
+
+## 2. Beyond v0.6
+
+### 2.1 `v0.7` preview — Agent Teams, Approvals & Durable Work
+
+Not committed. The list records the direction (several specialized agents in one conversation, each with memory and tools, and human approval for sensitive actions) and what `v0.6.x` prepares for it.
+
+- [ ] **Agent profiles**: an agent as a first-class entity (persona, model slots, tool and skill set, memory namespace, workspace). One conversation can host several; a channel instance maps to one agent or shares one.
+- [ ] **Handoff and routing**: a `handoff(agent, brief)` tool, a router for messages that address nobody, and a shared thread with per-agent memory.
+- [ ] **Approval gate**: a tool policy of `ask` sends buttons to an approver and resumes the turn after the decision. It builds on `ActionTokenStore` and the persisted lanes of CV-2.
+- [ ] **Durable turns and tasks**: background tasks, goal runs and suspended turns survive a restart (today background tasks live in memory only).
+- [ ] **Write-capable connectors**: write HTTP for plugins and write tools for MCP, always behind the approval gate. This is the planned change to "feature-plugin egress is read-only" (invariant 7).
+- [ ] **Routines**: jobs (six kinds), goals, follow-ups, playbooks and plugin intervals become one concept: a trigger, an instruction, an agent and a target conversation.
+- [ ] **Computer (browser and persistent workspace)** — open decision M12:
+
+  | Option | For | Against |
+  | --- | --- | --- |
+  | Optional sidecar container in `compose.yaml`, reached over a narrow token-authenticated RPC | The hardened core container is untouched; works out of the box; one workspace per agent is possible | A second image to build, secure and release |
+  | MCP only (the operator attaches a browser MCP server) | Nothing new to maintain | Poor out-of-the-box experience; not "a computer per agent" |
+
+  Decide before `v0.7` starts, using what MG-9 shows about MCP reliability and how many operators ask for browsing. Until then a browser is attached through an MCP server, as the user guide explains (M19). As an alternative to OpenClaw and Hermes Agent (M2), tgseek will be compared with agents that work on a machine, so this decision carries more weight than it did under the earlier positioning.
+- [ ] **Proactive feed**: agent-initiated suggestions and progress notes governed by a plain-language urgency preference.
+- [ ] **Learning from autonomous work**: goal runs, routines and background tasks feed the learning loop of `v0.6.2` with their own outcomes, under their creator's authority.
+
+### 2.2 Later stage — cross-platform clients as channel plugins
+
+Not committed and not scheduled (M14). A first-party client (web, desktop or mobile) talks to a tgseek server through a channel plugin, the same way a chat platform does. The core gains no client-specific code.
+
+- [ ] **Client channel plugin**: a channel driver that serves the client over the existing channel ingress (`/ws/channel/<instanceId>`). A device signs in with the existing one-time pairing codes.
+- [ ] **What the driver contract must carry by then**: streamed text and tool activity (CV-1 builds this path for chat platforms), attachments in both directions, the caller's own session list and transcript (CV-2), and the learning ledger of the caller's conversations (LE-6).
+- [ ] **Clients**: built outside the core repository; which platforms come first is decided when this stage starts.
+
+### 2.3 Long-term backlog
+
+
+- [ ] **Additional official channel plugins** — DingTalk (钉钉), Matrix, and LINE in `DejavuMoe/tgseek-plugins`.
+- [ ] **Marketplace `template` packages** — standalone playbook template packages (manifest `kind` reserved in `schemaVersion: 2`).
+- [ ] **Remote plugins over MCP** — roadmap-only until requested.
+- [ ] **Documentation site** — a static site generated from `docs/guide/` and `docs/reference/`.
+- [ ] **Linking one person's identities across channel instances** — opt-in and verified by the person, so a profile can follow them between platforms.
+
+---
+
+## 3. Shipped (v0.4.0 – v0.5.9)
+
+Completed work: the `v0.5.x` milestone record first, then one line per release.
+
+### 3.1 `v0.5.x` milestone record — Persistent, Autonomous & Pluggable Agent
 
 Inspired by persistent agent architectures (long-horizon goals, two-layer filesystem + structured memory, self-authoring procedural skills, real execution sandboxes, and continuous reflection), `v0.5.x` evolves tgseek from a reactive, tightly-constrained bot into an **autonomous, self-learning, multi-modal personal & community agent** — while preserving zero-trust boundaries against untrusted users and prompt injection.
 
 Delivery is split into **three independently releasable milestones**:
 
-### Milestone `v0.5.0` — Native Channel Liberation & Usable Execution Workspace
+#### Milestone `v0.5.0` — Native Channel Liberation & Usable Execution Workspace
 
 Eliminates the "add one platform API → modify core → release core" bottleneck and turns the sandbox into a first-class, daily-usable execution environment.
 
@@ -35,7 +575,7 @@ Eliminates the "add one platform API → modify core → release core" bottlenec
     - Support optional `compose.yaml` bind mount (e.g. `/workspace`) gated behind an explicit owner-only toggle in the Web Admin Console.
   - **Inbound Document & GIF Support**: fix `image/gif` handling in `src/llm/media.ts`; pass inbound PDFs/code/logs/CSVs into the model (when natively supported) or into the workspace for script analysis.
 
-### Milestone `v0.5.1` — Persistent Memory v4 & Self-Evolution Loop
+#### Milestone `v0.5.1` — Persistent Memory v4 & Self-Evolution Loop
 
 Transforms memory and skills from static storage into a living, self-improving system.
 
@@ -49,7 +589,7 @@ Transforms memory and skills from static storage into a living, self-improving s
   - Add `skill_create` / `skill_update` tools for owner-authorized contexts so the agent can codify working workflows and lessons directly into `SKILL.md`.
   - **Configurable Approval Policy** (in Web Admin): choose between **autonomous learning** (auto-apply with full version history & one-click rollback in console) or **owner confirmation** (save as draft + send interactive approval buttons to the owner).
 
-### Milestone `v0.5.2` — Proactive Goal Engine, Async Sub-Agents & Full Multimodal Slots
+#### Milestone `v0.5.2` — Proactive Goal Engine, Async Sub-Agents & Full Multimodal Slots
 
 Gives tgseek long-horizon initiative, non-blocking deep work, and full audio/image I/O.
 
@@ -65,7 +605,7 @@ Gives tgseek long-horizon initiative, non-blocking deep work, and full audio/ima
 
 ---
 
-### Milestone `v0.5.4` — Runtime Self-Awareness, Memory Alignment & Configurable Budgets
+#### Milestone `v0.5.4` — Runtime Self-Awareness, Memory Alignment & Configurable Budgets
 
 Eliminates state/memory drift between the core runtime and the model's self-perception so the agent always knows its exact live capabilities, never gets misled by stale memories or ambiguous tool descriptions, and has enough tool-calling headroom for proactive multi-step work.
 
@@ -85,15 +625,7 @@ Eliminates state/memory drift between the core runtime and the model's self-perc
 
 ---
 
-## 2. Long-Term Backlog
-
-- [ ] **Additional official channel plugins** — DingTalk (钉钉), Matrix, and LINE in `DejavuMoe/tgseek-plugins`.
-- [ ] **Marketplace `template` packages** — standalone playbook template packages (manifest `kind` reserved in `schemaVersion: 2`).
-- [ ] **Remote plugins over MCP** — roadmap-only until requested.
-
----
-
-## 3. Shipped (v0.4.0 – v0.5.9)
+### 3.2 Release highlights
 
 Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.md); full release notes live in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -129,4 +661,5 @@ Before pushing any `vX.Y.Z` tag:
 - [ ] Move `[Unreleased]` into `## [vX.Y.Z] - YYYY-MM-DD` in both `CHANGELOG.md` and `docs/zh-CN/CHANGELOG.md`, including exact `### Configuration Changes` / `### 配置变更` diffs for `compose.yaml` and `.env.example`.
 - [ ] Update the baseline in `docs/roadmap.md` and `docs/zh-CN/roadmap.md`.
 - [ ] Run `pnpm run build:ui`, `pnpm run typecheck`, `pnpm test`, `pnpm run build`, `pnpm run release:check`, and `bash scripts/smoke.sh` (on Linux/WSL).
+- [ ] From `v0.6.0`: run `pnpm run docs:check`, and attach a `pnpm run eval:prompts` scorecard from at least two model families to the release (§1.6).
 - [ ] Push annotated tag `vX.Y.Z`; verify CI publishes the GHCR multi-arch image and GitHub Release archive.

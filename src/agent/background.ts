@@ -4,7 +4,7 @@ import { runAgentLoop } from "../llm/agent-loop";
 import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, SECURITY_RULES } from "../llm/prompts";
 import type { LlmClient } from "../llm/types";
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
 import type { Capability } from "../scope";
@@ -12,12 +12,16 @@ import { BG_MAX_ITERATIONS_DEFAULT } from "../settings";
 import type { ToolExecutor } from "../tools/executor";
 import { ToolError, type ToolContext } from "../tools/types";
 import { TaskTracker } from "../util/tasks";
+import { TurnTranscript } from "./transcript";
 
 export const MAX_CONCURRENT_BG_TASKS = 4;
 const MAX_TASKS_PER_SCOPE = 2;
 const MAX_FINISHED_TASKS = 100;
 const MAX_STEPS = 30;
 const DEFAULT_TIMEOUT_MS = 600_000;
+
+const BACKGROUND_TASK_RULES =
+  "## Background task\nYou are running a separate background task; nobody is waiting on the chat for it. When you finish, summarize in Markdown what was actually achieved and what is still open. Your reply is sent to the conversation that started the task: write it in the language of the task instruction.";
 
 export interface BackgroundTask {
   id: string;
@@ -56,11 +60,11 @@ export class BackgroundTaskManager {
   constructor(private readonly deps: BackgroundTaskDeps) {}
 
   spawn(input: { title: string; instruction: string; timeoutSec?: number }, ctx: ToolContext): string {
-    if (this.work.isClosed) throw new ToolError("服务正在停止，无法启动后台任务。");
-    if (this.active.size >= MAX_CONCURRENT_BG_TASKS) throw new ToolError("后台任务已达全局并发上限，请稍后重试。");
+    if (this.work.isClosed) throw new ToolError("The service is shutting down; a background task cannot be started.");
+    if (this.active.size >= MAX_CONCURRENT_BG_TASKS) throw new ToolError("The global limit of concurrent background tasks is reached; try again later.");
     const { scope, caller } = ctx;
     if ([...this.active.values()].filter(({ task }) => task.scopeKey === scope.key).length >= MAX_TASKS_PER_SCOPE) {
-      throw new ToolError("本会话已有两个后台任务，请等待或取消其中一个。");
+      throw new ToolError("This conversation already has two background tasks; wait for one or cancel one.");
     }
 
     let id: string;
@@ -168,23 +172,31 @@ export class BackgroundTaskManager {
       const runner = this.deps.executor.runner(ctx);
       const persona = personaFor(ctx.services.repos.settings, task.scopeKey);
       const runtimeSnap = this.deps.snapshot?.(ctx);
+      // Session transcript: a background task is one turn of its own lane `bg:<id>`.
+      const transcript = new TurnTranscript(
+        { repo: ctx.services.repos.sessionEvents, scrub: (value) => this.scrub(redact(value)), log: ctx.log },
+        { scopeKey: task.scopeKey, threadId: task.threadId, laneKey: `bg:${task.id}`, callerId: ctx.caller.id },
+      );
+      transcript.user(task.prompt);
       const result = await runAgentLoop(this.deps.llm, {
         slot: "chat",
         sessionKey: task.id,
         maxIterations: this.deps.maxIterations?.() ?? BG_MAX_ITERATIONS_DEFAULT,
         messages: [
-          { role: "system", content: [persona, runtimeSnap, FORMAT_RULES, SECURITY_RULES, ACTION_TRUTHFULNESS_RULE,
-            "你在执行一项独立后台任务。完成后用 Markdown 总结实际结果和未完成的部分。回复将发送到发起任务的会话。"].filter(Boolean).join("\n\n") },
+          // Fixed text first, the live runtime state last, so a provider's prefix cache keeps hitting.
+          { role: "system", content: [persona, FORMAT_RULES, SECURITY_RULES, `## Ground rules\n${ACTION_TRUTHFULNESS_RULE}`, BACKGROUND_TASK_RULES, runtimeSnap].filter(Boolean).join("\n\n") },
           { role: "user", content: this.scrub(task.prompt) },
         ],
         signal,
         log: ctx.log,
         tools: {
           definitions: runner.definitions,
+          readOnly: (name) => runner.readOnly?.(name) ?? false,
           run: async (call, limits) => {
             signal.throwIfAborted();
             this.step(task, `执行 ${call.name}`);
             const outcome = await runner.run(call, limits);
+            transcript.tool(call, outcome);
             signal.throwIfAborted();
             this.step(task, `${call.name}${outcome.isError ? " 失败" : " 完成"}`);
             return outcome;
@@ -193,6 +205,7 @@ export class BackgroundTaskManager {
       });
       signal.throwIfAborted();
       body = this.scrub(result.text.trim()) || "模型未返回文字结果。";
+      transcript.assistant(body);
       task.resultSummary = body.length > 2_000 ? `${body.slice(0, 2_000)}…` : body;
       task.status = "done";
     } catch (err) {

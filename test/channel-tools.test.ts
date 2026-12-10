@@ -339,7 +339,7 @@ describe("channel-scoped native tools", () => {
     expect(h.executor.visibleNames(h.ctx("gamma:chat:-3"))).not.toContain("demo_action");
     const refused = await h.run("gamma:chat:-3", { text: "x" });
     expect(refused).toMatchObject({ isError: true });
-    expect(refused.content).toContain("不存在或当前用户无权使用");
+    expect(refused.content).toContain("does not exist or the current user may not use it");
     expect(calls).toEqual([]);
 
     // Another plugin cannot claim the same tool name, nor can a channel take a core tool's name.

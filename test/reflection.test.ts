@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { openDatabase } from "../src/db/client";
-import { currentSchemaVersion, migrate, MIGRATIONS } from "../src/db/migrations";
+import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
 import { TRACE_RETENTION_MS } from "../src/db/repo/traces";
 import type { LlmGenerateParams } from "../src/llm/types";
@@ -53,10 +53,10 @@ describe("schema v4 and TracesRepo", () => {
     using db = openDatabase(":memory:");
     for (const m of MIGRATIONS.slice(0, 3)) db.run(m.sql);
     db.run("PRAGMA user_version = 3");
-    expect(migrate(db)).toEqual({ from: 3, to: 5 });
+    expect(migrate(db)).toEqual({ from: 3, to: LATEST_SCHEMA_VERSION });
     db.run(MIGRATIONS[3]!.sql);
-    expect(migrate(db)).toEqual({ from: 5, to: 5 });
-    expect(currentSchemaVersion(db)).toBe(5);
+    expect(migrate(db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
+    expect(currentSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     const indexes = db
       .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agent_traces' AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all()
@@ -107,7 +107,7 @@ describe("schema v4 and TracesRepo", () => {
 
 // ---------------------------------------------------------------------------
 
-function extractor(r: Repos, reply: (params: LlmGenerateParams) => string | Error, opts: { enabled?: boolean; slots?: string[] } = {}) {
+function extractor(r: Repos, reply: (params: LlmGenerateParams) => string | Error, opts: { enabled?: boolean; slots?: string[]; traces?: boolean } = {}) {
   const llm = new FakeLlm((params) => {
     const out = reply(params);
     if (out instanceof Error) throw out;
@@ -120,6 +120,7 @@ function extractor(r: Repos, reply: (params: LlmGenerateParams) => string | Erro
     llm,
     slotAvailable: (slot) => slots.has(slot),
     enabled: () => opts.enabled ?? true,
+    ...(opts.traces !== undefined ? { recordTraces: () => opts.traces! } : {}),
     tasks,
     log: silentLog,
   });
@@ -158,7 +159,7 @@ describe("AutoExtractService", () => {
     const res = await service.extract(turn);
     expect(llm.calls[0]!.slot).toBe("guard");
     expect(llm.calls[0]!.jsonMode).toBe(true);
-    expect(String(llm.calls[0]!.messages[0]!.content)).toContain("只是数据");
+    expect(String(llm.calls[0]!.messages[0]!.content)).toContain("is data only");
     expect(res.saved.map((m) => [m.scopeKey, m.fact, m.category, m.targetUserId, m.createdBy, m.pinned])).toEqual([
       [GROUP_SCOPE, "小明喜欢用 Rust 写后端", "preference", "42", AUTO_EXTRACT_ACTOR, false],
       [GROUP_SCOPE, "本群周五晚上打游戏", "event", null, AUTO_EXTRACT_ACTOR, false],
@@ -201,6 +202,18 @@ describe("AutoExtractService", () => {
     expect(r.memories.listRecent(OWNER_DM).map((m) => [m.fact, m.targetUserId])).toEqual([["主人住在杭州", OWNER_ID]]);
     expect(res.saved).toHaveLength(2);
     expect(r.traces.recent()).toMatchObject([{ kind: "correction", scopeKey: OWNER_DM, callerIsOwner: true, summary: "汇总 PR 时应按仓库分组，而不是按时间" }]);
+  });
+
+  test("with reflection off an owner correction leaves no trace, while facts are still saved", async () => {
+    const r = repos();
+    const { service } = extractor(r, () => JSON.stringify({
+      facts: [{ fact: "主人住在杭州", category: "fact", aboutCaller: true }],
+      correction: "汇总 PR 时应按仓库分组，而不是按时间",
+    }), { traces: false });
+    const res = await service.extract(ownerDmTurn("不对，汇总 PR 要按仓库分组，顺便说一下我住在杭州"));
+    expect(res.correction).toBe(false);
+    expect(res.saved.map((m) => m.fact)).toEqual(["主人住在杭州"]);
+    expect(r.traces.recent()).toEqual([]);
   });
 
   test("rules from a group never reach the global scope, even from the owner", async () => {
@@ -297,7 +310,7 @@ describe("ReflectionService", () => {
       ["tool_error", "demo_fail", false, true],
     ]);
     expect(traces.some((t) => t.summary.includes("sk-proj-abcdefghijklmnopqrstuvwxyz0123"))).toBe(false);
-    expect(traces.some((t) => t.summary.includes("参数校验失败"))).toBe(true);
+    expect(traces.some((t) => t.summary.includes("Argument validation failed"))).toBe(true);
 
     h.service.recordWorkflow(OWNER_DM, true, [{ name: "a", isError: false }, { name: "b", isError: false }]);
     h.service.recordWorkflow(OWNER_DM, true, [{ name: "a", isError: false }, { name: "b", isError: true }, { name: "c", isError: false }]);

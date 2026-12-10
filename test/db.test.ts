@@ -19,18 +19,18 @@ const TABLES = [
   "acl_rules", "action_tokens", "admin_auth", "admin_sessions", "agent_traces", "channel_instances", "chat_configs", "chat_summaries",
   "consolidation_runs", "goal_runs", "goals", "installed_plugins", "known_users", "kv_settings", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots",
   "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "provider_models", "providers", "scheduled_jobs",
-  "secrets", "skill_drafts", "skill_revisions", "skills", "task_runs", "task_states", "usage_events",
+  "secrets", "session_events", "skill_drafts", "skill_revisions", "skills", "task_runs", "task_states", "usage_events",
 ];
 
-describe("schema v5", () => {
+describe("schema v6", () => {
   test("fresh migrations create every table from an empty file", () => {
     const db = openDatabase(":memory:");
     using _db = db;
-    expect(LATEST_SCHEMA_VERSION).toBe(5);
-    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5]);
+    expect(LATEST_SCHEMA_VERSION).toBe(6);
+    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(currentSchemaVersion(db)).toBe(0);
-    expect(migrate(db)).toEqual({ from: 0, to: 5 });
-    expect(currentSchemaVersion(db)).toBe(5);
+    expect(migrate(db)).toEqual({ from: 0, to: 6 });
+    expect(currentSchemaVersion(db)).toBe(6);
     const names = (type: string) => db
       .query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all(type).map((row) => row.name);
@@ -39,7 +39,7 @@ describe("schema v5", () => {
     // Nothing of the Telegram-only v0.3.x schema is created.
     for (const legacy of ["stickers", "sticker_packs", "tg_users", "heartbeat", "schema_migrations"]) expect(tables).not.toContain(legacy);
     // Running it again changes nothing.
-    expect(migrate(db)).toEqual({ from: 5, to: 5 });
+    expect(migrate(db)).toEqual({ from: 6, to: 6 });
     expect(names("table").filter((name) => !name.startsWith("memories_fts"))).toEqual(TABLES);
   });
 
@@ -52,8 +52,25 @@ describe("schema v5", () => {
     // Emulate an old database whose memories predate its populated FTS index.
     db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
     expect(memories.search(GROUP_SCOPE, "部署指")).toEqual([]);
-    expect(migrate(db)).toEqual({ from: 1, to: 5 });
+    expect(migrate(db)).toEqual({ from: 1, to: 6 });
     expect(memories.search(GROUP_SCOPE, "部署指")).toEqual([note]);
+  });
+
+  test("v5 upgrades to v6 keeping its rows, and the column steps can run again", () => {
+    using db = openDatabase(":memory:");
+    for (const m of MIGRATIONS.slice(0, 5)) db.run(m.sql);
+    db.run("PRAGMA user_version = 5");
+    db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://example.com', 'k', 1)");
+    db.run("INSERT INTO provider_models (provider_id, model_id, updated_at) VALUES ('p', 'm', 1)");
+    expect(migrate(db)).toEqual({ from: 5, to: 6 });
+    const columns = (table: string) => db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    expect(columns("provider_models")).toEqual(expect.arrayContaining(["context_window", "max_output_tokens", "token_ratio"]));
+    expect(columns("chat_configs")).toContain("agent_config_json");
+    expect(columns("session_events")).toEqual(expect.arrayContaining(["lane_key", "turn_id", "kind", "tokens_est"]));
+    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM provider_models WHERE context_window IS NULL").get()?.n).toBe(1);
+    // A crash between the statements and the version bump must not break the next start.
+    db.run("PRAGMA user_version = 5");
+    expect(migrate(db)).toEqual({ from: 5, to: 6 });
   });
 
   test("ids are TEXT and conversations are keyed by scope_key", () => {
@@ -96,7 +113,7 @@ describe("schema v5", () => {
     dirs.push(join(dataDir, "..", ".."));
     const config = { dataDir, dbPath: join(dataDir, DB_FILE_NAME) };
     const first = openStorage(config);
-    expect(first.schema).toEqual({ from: 0, to: 5 });
+    expect(first.schema).toEqual({ from: 0, to: 6 });
     expect(existsSync(join(dataDir, "tgseek.sqlite"))).toBe(true);
     expect(existsSync(join(dataDir, "bot.sqlite"))).toBe(false);
     expect(first.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
@@ -106,7 +123,7 @@ describe("schema v5", () => {
     closeDatabase(first.db);
 
     const second = openStorage(config);
-    expect(second.schema).toEqual({ from: 5, to: 5 });
+    expect(second.schema).toEqual({ from: 6, to: 6 });
     expect(second.repos.settings.get("marker")).toBe("kept");
     expect(second.repos.settings.get("guard_session_uuid")).toBe(session);
     closeDatabase(second.db);

@@ -112,7 +112,7 @@
     }
   }
 
-  async function setTool(server: McpServerView, tool: McpToolView, patch: { enabled?: boolean; write?: boolean; destructive?: boolean }) {
+  async function setTool(server: McpServerView, tool: McpToolView, patch: { enabled?: boolean; read?: boolean; write?: boolean; destructive?: boolean }) {
     if (patch.destructive && !(await confirmAction({
       title: t("mcp.tool.destructive.title", { name: tool.name }),
       body: t("mcp.tool.destructive.body"),
@@ -138,6 +138,8 @@
   const destructiveListed = (server: McpServerView, tool: McpToolView) => server.allowedDestructiveTools.includes(tool.remoteName);
   /** Allowed by the operator but still held back by the dangerous-tool switch or owner-DM-only. */
   const heldBack = (server: McpServerView, tool: McpToolView) => tool.enabled && tool.destructive && destructiveListed(server, tool) && !tool.destructiveAllowed;
+  /** A read-only tool waits for the operator unless the server is trusted (the server's hint alone enables nothing). */
+  const awaitingApproval = (server: McpServerView, tool: McpToolView) => tool.enabled && tool.readOnly && !tool.destructive && !server.trusted && !tool.writeAllowed;
   const endpoint = (server: McpServerView) => (server.transport === "stdio" ? [server.command, ...server.args].filter(Boolean).join(" ") : (server.url ?? ""));
 </script>
 
@@ -176,6 +178,7 @@
                 <Badge outline>{transportLabel(server.transport)}</Badge>
                 {#if server.allowPrivateNetwork}<Badge tone="warn" title={t("mcp.privNetTip")}>{t("mcp.privNet")}</Badge>{/if}
                 {#if server.ownerDmOnly}<Badge title={t("mcp.dmOnlyTip")}><Icon name="lock" size={12} />{t("mcp.dmOnly")}</Badge>{/if}
+                {#if server.trusted}<Badge tone="warn" outline title={t("mcp.trustedTip")}>{t("mcp.trusted")}</Badge>{/if}
               </span>
               <span class="setting-desc mono truncate" title={endpoint(server)}>{endpoint(server)}</span>
               <span class="chips">
@@ -218,11 +221,17 @@
                       <Badge tone={tool.readOnly ? "ok" : "warn"}>{tool.readOnly ? t("mcp.tool.readonly") : t("mcp.tool.write")}</Badge>
                       {#if tool.destructive}<Badge tone="danger" title={t("mcp.tool.destructiveTip")}>{t("mcp.tool.destructive")}</Badge>{/if}
                       {#if heldBack(server, tool)}<Badge tone="warn" outline title={t("mcp.tool.heldBackTip")}>{t("mcp.tool.heldBack")}</Badge>
+                      {:else if awaitingApproval(server, tool)}<Badge tone="warn" outline title={t("mcp.tool.pendingTip")}>{t("mcp.tool.pending")}</Badge>
                       {:else if tool.enabled && !tool.registered}<Badge outline title={t("mcp.tool.unregisteredTip")}>{t("mcp.tool.unregistered")}</Badge>{/if}
                     </span>
                     {#if tool.description}<span class="setting-desc">{tool.description}</span>{/if}
                   </div>
                   <div class="setting-control mcp-tool-controls">
+                    <!-- A trusted server's read-only hints need no approval, so its read-only tools get no switch. -->
+                    {#if tool.readOnly && !tool.destructive && !server.trusted}
+                      <label class="inline-switch"><span>{t("mcp.tool.read.allow")}</span>
+                        <Switch checked={tool.writeAllowed} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.read.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { read: v })} /></label>
+                    {/if}
                     {#if !tool.readOnly && !tool.destructive}
                       <label class="inline-switch"><span>{t("mcp.tool.write.allow")}</span>
                         <Switch checked={tool.writeAllowed} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.write.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { write: v })} /></label>

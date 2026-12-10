@@ -10,19 +10,16 @@ export type AnyToolSpec = ToolSpec<any>;
 
 const MAX_RESULT_CHARS = 6000;
 
-/** Highest delivery phase whose tools are live (Phase 2/3 shipped in v0.1.0). */
-export const ACTIVE_PHASE = 3;
-
 function summarizeIssues(error: z.ZodError): string {
   return error.issues
     .slice(0, 6)
-    .map((i) => `${i.path.length ? i.path.join(".") : "(参数)"}: ${i.message}`)
+    .map((i) => `${i.path.length ? i.path.join(".") : "(arguments)"}: ${i.message}`)
     .join("; ");
 }
 
 function stringifyResult(value: unknown, maxChars = MAX_RESULT_CHARS): string {
   const text = typeof value === "string" ? value : JSON.stringify(value ?? { ok: true });
-  return text.length > maxChars ? `${text.slice(0, maxChars)}…(已截断)` : text;
+  return text.length > maxChars ? `${text.slice(0, maxChars)}…(truncated)` : text;
 }
 
 /** A tool call that threw or whose arguments failed validation (self-learning traces). */
@@ -105,7 +102,6 @@ export class ToolExecutor {
   }
 
   isVisible(spec: AnyToolSpec, ctx: ToolContext): boolean {
-    if (spec.phase > ACTIVE_PHASE) return false;
     if (!spec.scopes.includes(ctx.scope.type)) return false;
     if (spec.ownerDmOnly && !ctx.isOwnerDm) return false;
     if (!spec.anyOf.some((c) => ctx.caller.caps.has(c))) return false;
@@ -134,9 +130,10 @@ export class ToolExecutor {
   runner(ctx: ToolContext, allow?: ReadonlySet<string>): ToolRunner {
     return {
       definitions: () => this.getVisibleTools(ctx, allow),
+      readOnly: (name) => this.byName.get(name)?.readOnly === true,
       run: (call, limits) =>
         allow && !allow.has(call.name)
-          ? Promise.resolve({ content: `工具 ${call.name} 不在本任务允许的范围内。`, isError: true })
+          ? Promise.resolve({ content: `Tool ${call.name} is not allowed in this task.`, isError: true })
           : this.execute(call, { ...ctx, limits }),
     };
   }
@@ -152,17 +149,17 @@ export class ToolExecutor {
     // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent.
     if (!spec || !this.isVisible(spec, ctx)) {
       this.log.warn("blocked tool call outside caller's visible set", audit);
-      return { content: `工具 ${call.name} 不存在或当前用户无权使用。`, isError: true };
+      return { content: `Tool ${call.name} does not exist or the current user may not use it.`, isError: true };
     }
     let rawArgs: unknown;
     try {
       rawArgs = call.argumentsJson.trim() ? JSON.parse(call.argumentsJson) : {};
     } catch {
-      return { content: "参数不是合法的 JSON，请修正后重试。", isError: true };
+      return { content: "The arguments are not valid JSON. Fix them and try again.", isError: true };
     }
     const parsed = spec.schema.safeParse(rawArgs);
     if (!parsed.success) {
-      const content = `参数校验失败：${summarizeIssues(parsed.error)}`;
+      const content = `Argument validation failed: ${summarizeIssues(parsed.error)}`;
       this.reportFailure(call, ctx, content);
       return { content, isError: true };
     }
@@ -185,7 +182,7 @@ export class ToolExecutor {
       });
       const e = err as { description?: string; message?: string };
       const reason = e.description ?? e.message ?? String(err);
-      const content = ctx.services.privacy.forModel(expected ? reason : `执行失败：${reason}`, ctx.isOwnerDm);
+      const content = ctx.services.privacy.forModel(expected ? reason : `Execution failed: ${reason}`, ctx.isOwnerDm);
       this.reportFailure(call, ctx, content);
       return { content, isError: true };
     }

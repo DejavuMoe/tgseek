@@ -19,7 +19,9 @@
     "build": "pnpm run build:ui && bun build ./src/index.ts --target=bun --outdir=./dist --sourcemap",
     "smoke": "bash scripts/smoke.sh",
     "accept:live": "bun run scripts/live-accept.ts",
-    "release:check": "bun run scripts/check-release-notes.ts"
+    "eval:prompts": "bun run scripts/eval-prompts.ts",
+    "release:check": "bun run scripts/check-release-notes.ts",
+    "docs:check": "bun run scripts/check-docs.ts"
   },
   "dependencies": {
     "cordis": "4.0.0-rc.14",
