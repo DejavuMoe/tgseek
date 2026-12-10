@@ -11,15 +11,18 @@
 import type { AdminCache, AuthService } from "../auth";
 import type { OwnerPairing } from "../auth/pairing";
 import type { ActionPort } from "../channels/action-port";
-import type {
-  ChannelIdentity,
-  InboundAction,
-  InboundAttachment,
-  InboundEvent,
-  InboundForward,
-  InboundMemberEvent,
-  InboundMessage,
-  InboundSender,
+import {
+  MAX_REACTION_CHARS,
+  MAX_REACTIONS_PER_EVENT,
+  type ChannelIdentity,
+  type InboundAction,
+  type InboundAttachment,
+  type InboundEvent,
+  type InboundForward,
+  type InboundMemberEvent,
+  type InboundMessage,
+  type InboundReaction,
+  type InboundSender,
 } from "../channels/types";
 import type { Repos } from "../db/repo";
 import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
@@ -34,8 +37,10 @@ import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmImagePart } from "../llm/types";
 import { redact, type Logger } from "../logger";
-import { AUTO_EXTRACT_PRIOR_MESSAGES, type AutoExtractService, type AutoExtractTurn } from "../memory/auto-extract";
-import type { ReflectionService } from "../memory/reflection";
+import { AUTO_EXTRACT_PRIOR_MESSAGES, type AutoExtractTurn } from "../memory/auto-extract";
+import type { TurnStatus } from "../db/repo/outcomes";
+import type { LessonStore, TurnLessons } from "../learning/lessons";
+import type { FinishedTurn, LearningPipeline } from "../learning/pipeline";
 import type { GoalEngine } from "../goals/engine";
 import type { CuratedNotes } from "../memory/notes";
 import { isOwnDirectChat, profileLines, ProfileStore } from "../memory/profile";
@@ -386,6 +391,16 @@ function replyTargetUser(msg: InboundMessage): string | undefined {
   return sender.id;
 }
 
+/** The skill a `skill_read` call named. */
+function skillIdOf(argumentsJson: string): string | null {
+  try {
+    const id = (JSON.parse(argumentsJson) as { id?: unknown }).id;
+    return typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Pipeline
 
@@ -430,15 +445,15 @@ export interface InboundDeps {
   /** Context compaction (the summary of older talk). Defaults to a compactor on the `digest` slot; null disables it. */
   compactor?: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
   /** Catalog of the `SKILL.md` skills active in a scope (progressive disclosure through `skill_read`). */
-  skills?: { catalogFor(scopeKey: string): string | null } | null;
+  skills?: { catalogFor(scopeKey: string, opts?: { query?: string }): string | null } | null;
   /** Saves uploaded files into the caller's sandbox workspace (`.inbox/`) when the caller may use the sandbox. */
   sandbox?: Pick<SandboxRunner, "canUse" | "stageUpload"> | null;
-  /** Curated notes injected whole: a conversation's `MEMORY.md`, and for owner turns `LESSONS.md` and `USER.md`. */
-  notes?: Pick<CuratedNotes, "memoryNote" | "lessonsTail" | "userNote"> | null;
-  /** Post-turn background extraction of facts and preferences (self-learning stage 1). */
-  autoExtract?: Pick<AutoExtractService, "schedule"> | null;
-  /** Records multi-step tool workflows as traces for the daily reflection (self-learning stage 2). */
-  reflection?: Pick<ReflectionService, "recordWorkflow"> | null;
+  /** Curated notes injected whole: a conversation's `MEMORY.md`, and for owner turns `USER.md`. */
+  notes?: Pick<CuratedNotes, "memoryNote" | "userNote"> | null;
+  /** The few lessons a turn carries (the caller's, the conversation's, the visible tools', an owner's global ones). */
+  lessons?: Pick<LessonStore, "forTurn"> | null;
+  /** Learning after the turn: the outcome record, feedback, facts and lessons; and reactions on replies. */
+  learning?: Pick<LearningPipeline, "turnEnded" | "onReaction"> | null;
   /** Event triggers of persistent goals (keywords, member joins); evaluated off the turn path. */
   goals?: Pick<GoalEngine, "onInboundMessage" | "onMemberJoin"> | null;
   /** The pipeline's clock: wake decisions, the time the prompt states, the turn's time limit. Defaults to `Date.now`. */
@@ -532,14 +547,16 @@ export class InboundPipeline {
   readonly handle = async (event: InboundEvent): Promise<void> => {
     try {
       // Ids become scope keys and ACL subjects: one that is not a plain raw id never enters the core.
-      const actor = event.type === "message" ? event.message.sender : event.type === "member" ? event.event.user : event.action.user;
+      const actor = event.type === "message" ? event.message.sender : event.type === "member" ? event.event.user
+        : event.type === "action" ? event.action.user : event.reaction.user;
       if (!isValidRawId(actor.id) || (event.type === "member" && event.event.actor && !isValidRawId(event.event.actor.id))) {
         this.deps.log.warn("dropping inbound event with a malformed user id", { type: event.type });
         return;
       }
       if (event.type === "message") await this.onMessage(event.message);
       else if (event.type === "member") await this.onMember(event.event);
-      else await this.onAction(event.action);
+      else if (event.type === "action") await this.onAction(event.action);
+      else this.onReaction(event.reaction);
     } catch (err) {
       this.deps.log.error("inbound event failed", { type: event.type, err });
     }
@@ -810,9 +827,8 @@ export class InboundPipeline {
     // The caller's own profile only, filtered by where the turn happens (private facts stay in their direct chat).
     const profile = profileLines((deps.services.profileStore ?? new ProfileStore(repos)).visibleTo(scope, t.caller.id, now));
     const notes = deps.notes?.memoryNote(scope.key) ?? null;
-    const lessons = t.caller.isOwner ? deps.notes?.lessonsTail() ?? null : null;
     const ownerNote = t.caller.isOwner ? deps.notes?.userNote() ?? null : null;
-    const skills = deps.skills?.catalogFor(scope.key) ?? null;
+    const skills = deps.skills?.catalogFor(scope.key, { query: recallQuery.query }) ?? null;
     const runtime = deps.runtime?.();
     const runtimeSnapshot =
       deps.runtimeSnapshot?.({ scope, caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps }, isOwnerDm }) ?? null;
@@ -832,7 +848,7 @@ export class InboundPipeline {
       globalMemories,
       profile,
       notes,
-      lessons,
+      lessons: turnLessons.section,
       ownerNote,
       knowledge,
       summary: c.summary,
@@ -861,12 +877,16 @@ export class InboundPipeline {
         replyToUserId: replyTargetUser(msg),
         replyToMessageId: msg.replyTo?.messageId,
         triggerMessageId: msg.messageId,
+        turnId: transcript.turnId,
         ...(msg.threadId ? { threadId: msg.threadId } : {}),
         citations,
         ...(documents.length ? { documents: documents.slice(0, MAX_DOCS_PER_TURN) } : {}),
       },
     };
-    const canSpawnBackground = deps.executor.visibleNames(toolCtx).includes("spawn_background_task");
+    const visibleTools = deps.executor.visibleNames(toolCtx);
+    const canSpawnBackground = visibleTools.includes("spawn_background_task");
+    // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner (LE-3).
+    const turnLessons = this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm);
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
     // Streaming previews exist in direct chats; a port that cannot show one falls back to "typing…".
     const draft = scope.type === "dm" ? new DraftStreamer(port, scope.key, replyOpts) : null;
@@ -883,6 +903,21 @@ export class InboundPipeline {
     let toolsRan = 0;
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
     const toolNotes: string[] = [];
+    const ranTools: Array<{ name: string; isError: boolean }> = [];
+    const skillsRead = new Set<string>();
+    // What the learning pipeline is told when the turn ends, however it ends.
+    const finished = (status: TurnStatus, more: { reply?: string; replyMessageIds?: readonly string[]; hitLimit?: boolean; guardFired?: boolean } = {}) =>
+      this.learnFrom(t, {
+        turnId: transcript.turnId, laneKey: lane, status, reply: more.reply ?? "", toolRuns: ranTools,
+        hitLimit: more.hitLimit ?? false, guardFired: more.guardFired ?? false,
+        lessonIds: turnLessons.ids, skillIds: [...skillsRead], replyMessageIds: more.replyMessageIds ?? [],
+        startedAt: turnStartedAt, learningEnabled: cfg.learningEnabled,
+        prior: context.history
+          .filter((m) => m.messageId !== msg.messageId)
+          .slice(-AUTO_EXTRACT_PRIOR_MESSAGES)
+          .map((m) => ({ sender: m.senderId === t.me.id ? "assistant" : m.senderName || "member", text: m.content })),
+        toolDigest: toolNotes.slice(0, 12).join("\n") || null,
+      });
     const timeoutSec = deps.chatTurnTimeoutSec?.();
     const turnTimeoutMs = timeoutSec ? timeoutSec * 1_000 : TURN_TIMEOUT_MS;
     const turnStartedAt = this.now();
@@ -900,6 +935,11 @@ export class InboundPipeline {
           maxIterations: deps.chatMaxIterations?.(),
           onToolRun: (call, outcome) => {
             toolsRan++;
+            ranTools.push({ name: call.name, isError: outcome.isError });
+            if (call.name === "skill_read" && !outcome.isError) {
+              const id = skillIdOf(call.argumentsJson);
+              if (id) skillsRead.add(id);
+            }
             transcript.tool(call, outcome);
             toolNotes.push(`- ${call.name}(${clipText(call.argumentsJson, 120)}) → ${outcome.isError ? "error: " : ""}${clipText(outcome.content, 160)}`);
           },
@@ -929,22 +969,17 @@ export class InboundPipeline {
       if (images.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
       const placeholderId = await placeholderPromise;
+      let replyMessageIds: string[] = [];
       if (reply) {
-        if (draft) await draft.finish(reply);
-        else if (placeholderId !== undefined) await port.replaceHtml(scope.key, placeholderId, reply, replyOpts);
-        else await port.sendHtml(scope.key, reply, replyOpts);
+        if (draft) replyMessageIds = await draft.finish(reply);
+        else if (placeholderId !== undefined) replyMessageIds = await port.replaceHtml(scope.key, placeholderId, reply, replyOpts);
+        else replyMessageIds = await port.sendHtml(scope.key, reply, replyOpts);
       } else {
         draft?.abort();
         if (placeholderId !== undefined) void port.deleteMessage(scope.key, placeholderId).catch(() => false);
       }
       this.compactor?.schedule(scope.key, msg.threadId, budget);
-      this.learnFrom(t, reply, result.toolRuns, {
-        prior: context.history
-          .filter((m) => m.messageId !== msg.messageId)
-          .slice(-AUTO_EXTRACT_PRIOR_MESSAGES)
-          .map((m) => ({ sender: m.senderId === t.me.id ? "assistant" : m.senderName || "member", text: m.content })),
-        toolDigest: toolNotes.slice(0, 12).join("\n") || null,
-      });
+      finished("ok", { reply, replyMessageIds, hitLimit: result.hitIterationLimit, guardFired: result.guardFired });
       turnLog.info("chat turn done", {
         wake: t.wake,
         llmCalls: result.llmCalls,
@@ -960,6 +995,7 @@ export class InboundPipeline {
       draft?.abort();
       const placeholderId = await placeholderPromise;
       turnLog.error("chat turn failed", { wake: t.wake, err });
+      finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
       if (t.wake !== "random" && !deps.shutdown.aborted && !cancelled) {
         // "Model unavailable" is for provider failures only; running out of time says so.
         const notice = err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML;
@@ -1171,16 +1207,35 @@ export class InboundPipeline {
     }
   }
 
-  /** Self-learning hooks after a completed turn; both only queue or record, never block the reply. */
+  /** The lessons a turn carries; a failed lookup costs the turn its lessons, never the reply. */
+  private lessonsFor(query: Parameters<LessonStore["forTurn"]>[0], isOwnerDm: boolean): TurnLessons {
+    try {
+      const picked = this.deps.lessons?.forTurn(query);
+      if (!picked?.section) return { ids: [], section: null };
+      return { ids: picked.ids, section: this.deps.services.privacy.forModel(redact(picked.section), isOwnerDm) };
+    } catch (err) {
+      this.deps.log.debug("loading lessons failed", { scopeKey: query.scopeKey, err });
+      return { ids: [], section: null };
+    }
+  }
+
+  /**
+   * Hands a turn that ended (answered or not) to the learning pipeline, which
+   * records its outcome at once and queues everything else. Never blocks or
+   * fails the reply.
+   */
   private learnFrom(
-    t: TurnInput, reply: string, toolRuns: readonly { name: string; isError: boolean }[],
-    seen: Pick<AutoExtractTurn, "prior" | "toolDigest"> = {},
+    t: TurnInput,
+    end: Pick<FinishedTurn, "turnId" | "laneKey" | "status" | "reply" | "toolRuns" | "hitLimit" | "guardFired" | "lessonIds" | "skillIds"
+      | "replyMessageIds" | "startedAt" | "learningEnabled"> & Pick<AutoExtractTurn, "prior" | "toolDigest">,
   ): void {
     const { scope, msg, caller } = t;
     try {
-      this.deps.reflection?.recordWorkflow(scope.key, caller.isOwner, toolRuns);
-      this.deps.autoExtract?.schedule({
+      this.deps.learning?.turnEnded({
+        ...end,
         scopeKey: scope.key,
+        threadId: msg.threadId,
+        messageId: msg.messageId,
         callerId: caller.id,
         callerIsOwner: caller.isOwner,
         isOwnerDm: scope.type === "dm" && caller.isOwner,
@@ -1188,12 +1243,43 @@ export class InboundPipeline {
         callerCanManage: caller.isOwner || t.caps.has("mod") || isOwnDirectChat(scope, caller.id),
         wake: t.wake,
         userText: msg.text,
-        reply,
-        ...seen,
+        endedAt: this.now(),
       });
     } catch (err) {
       this.deps.log.debug("self-learning hooks failed", { scopeKey: scope.key, err });
     }
+  }
+
+  /**
+   * A reaction on a message (LE-1). It is feedback only when the message is a
+   * reply of the agent and the person reacting is the one the reply was for,
+   * or an owner; the pipeline checks both. Nothing else about a reaction is
+   * stored, and a direct chat keeps its inbound gate: the reply it points at
+   * exists only if the person was allowed to talk.
+   */
+  private onReaction(reaction: InboundReaction): void {
+    const learning = this.deps.learning;
+    const { user } = reaction;
+    if (!learning || user.isBot || (user.kind && user.kind !== "user") || !isValidRawId(reaction.messageId)) return;
+    const clean = (list: readonly string[] | undefined) =>
+      (Array.isArray(list) ? list : []).filter((e): e is string => typeof e === "string" && e.length > 0 && e.length <= MAX_REACTION_CHARS).slice(0, MAX_REACTIONS_PER_EVENT);
+    let scope: Scope;
+    try {
+      scope = scopeForChat(reaction.instanceId, reaction.chatId, reaction.chatType);
+    } catch {
+      return;
+    }
+    if (scope.type === "dm" && reaction.chatType === "private" && reaction.chatId !== user.id) return;
+    learning.onReaction({
+      scopeKey: scope.key,
+      messageId: reaction.messageId,
+      userId: user.id,
+      byOwner: this.deps.auth.isOwner(reaction.instanceId, user.id),
+      ...(reaction.current ? { current: clean(reaction.current) } : {}),
+      added: clean(reaction.added),
+      removed: clean(reaction.removed),
+      now: this.now(),
+    });
   }
 
   private canEdit(scopeKey: string): boolean {

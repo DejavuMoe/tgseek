@@ -16,12 +16,14 @@ You create a custom app on the open platform of your region. The menu names ther
    - upload and download images and files;
    - create and update cards (for streaming cards and buttons);
    - pin messages, read group information and members;
-   - read basic user information (for names).
+   - read basic user information (for names);
+   - for reactions as feedback (see [Learning](../learning.md)): read reactions on messages (`im:message.reactions:read`), unless the app may already read private and group messages (`im:message:readonly`).
 4. Subscribe to these events:
    - `im.message.receive_v1` (new message);
    - `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1` and `im.chat.member.user.withdrawn_v1` (members joining and leaving, needed for join verification);
    - `im.chat.member.bot.added_v1` and `im.chat.member.bot.deleted_v1` (the bot added to or removed from a group);
-   - `card.action.trigger` (button presses on cards).
+   - `card.action.trigger` (button presses on cards);
+   - `im.message.reaction.created_v1` and `im.message.reaction.deleted_v1` (reactions on messages, for feedback on answers).
 5. Choose how events arrive:
    - Long connection (default): tgseek connects to the platform. No public address is needed. In the app's event settings, choose the long connection option.
    - Webhook: the platform calls your server. You need a public HTTPS address. In the event settings, copy the Verification Token and, if you turn on encryption, the Encrypt Key.
@@ -65,4 +67,5 @@ If the bot is silent, see [Troubleshooting](../troubleshooting.md).
 - Feishu bots cannot mute a member. A mute recalls the member's messages until it ends. A ban removes the member, and the member is removed again if they rejoin.
 - If card streaming is not available to your app, answers fall back to editing a card.
 - Topics (threads) are supported.
+- A reaction counts as feedback only on a reply the bot sent since the channel instance last started: the reaction event does not name its chat, and the plugin remembers its own recent replies in memory.
 - The permission list above is described by function, not by exact permission name, because the names are defined by the platform.

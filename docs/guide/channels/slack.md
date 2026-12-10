@@ -14,7 +14,7 @@ You create a Slack app in your workspace at the Slack API site (see Slack's docu
    - Reading messages: `app_mentions:read`, and the history scopes for the places the bot should listen (`channels:history`, `groups:history`, `im:history`, `mpim:history`).
    - Reading channel and user information (`conversations.info`, `users.info`, `users.list`): the `channels:read`, `groups:read`, `im:read`, `mpim:read` and `users:read` scopes.
    - Opening direct messages (`conversations.open`): `im:write` and `mpim:write`.
-   - Reactions and pins: `reactions:read`, `reactions:write`, `pins:write`.
+   - Reactions and pins: `reactions:read` (needed for reactions as feedback, see [Learning](../learning.md)), `reactions:write`, `pins:write`.
    - Files: `files:read` (required: without it Slack answers with a sign-in page) and `files:write`.
    - Moderation and channel info (`conversations.kick`, `conversations.setTopic`, `conversations.setPurpose`): `channels:manage` and `groups:write`.
 
@@ -23,7 +23,7 @@ You create a Slack app in your workspace at the Slack API site (see Slack's docu
 4. Choose how tgseek receives events:
    - Socket Mode (default): tgseek opens a connection to Slack. No public address is needed. Switch on Socket Mode in the app, and create an app-level token (it starts with `xapp-`) with the Socket Mode connection scope.
    - Events API: Slack calls your server. You need a public HTTPS address. Copy the app's signing secret from its basic information page.
-5. Subscribe the app to these bot events: `message.channels`, `message.groups`, `message.im`, `message.mpim`, `app_mention`, `member_joined_channel` and `member_left_channel`. In Socket Mode, also switch on Interactivity so buttons work. In Events API mode the addresses are below.
+5. Subscribe the app to these bot events: `message.channels`, `message.groups`, `message.im`, `message.mpim`, `app_mention`, `member_joined_channel` and `member_left_channel`, and, for reactions as feedback, `reaction_added` and `reaction_removed` (in Socket Mode too). After adding a scope or an event, reinstall the app to the workspace. In Socket Mode, also switch on Interactivity so buttons work. In Events API mode the addresses are below.
 6. Invite the bot into each channel it should answer in (type `/invite @yourbot` in the channel). To talk to it in a direct message, make sure the app allows messages from its Home tab; see Slack's documentation.
 
 ## Fields and secrets
@@ -62,4 +62,5 @@ If the bot is silent, see [Troubleshooting](../troubleshooting.md).
 - Slack bots cannot mute a member. A mute hides the member's messages until it ends. A ban removes the member, and the member is removed again if they rejoin.
 - Threads follow Slack's `thread_ts`: a reply in a thread stays in that thread.
 - Streaming works by updating one message with `chat.update`.
+- Only reactions on messages count as feedback; reactions on files are ignored.
 - The scope list above comes from the methods the plugin calls; check each against Slack's documentation before you rely on it.

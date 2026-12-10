@@ -39,6 +39,7 @@ export type {
   InboundImage,
   InboundMemberEvent,
   InboundMessage,
+  InboundReaction,
   InboundReplyTarget,
   InboundSender,
   InboundSink,
@@ -49,7 +50,7 @@ export type {
   OutboundOptions,
   OutboundPoll,
 } from "../channels/types";
-export { OUTBOUND_MEDIA_KINDS } from "../channels/types";
+export { MAX_REACTION_CHARS, MAX_REACTIONS_PER_EVENT, OUTBOUND_MEDIA_KINDS } from "../channels/types";
 export type { MessageKind, StoredAttachment } from "../db/repo/messages";
 
 // Read-only connectors and playbooks.

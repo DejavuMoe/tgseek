@@ -173,6 +173,12 @@ export const common = messages({
   "err.pdfTruncated": "PDF 太长，模型一次转写不完。请拆成几份分别导入。",
   "err.pdfEmpty": "模型没有从 PDF 里读出任何文字。",
   "err.pdfFailed": "模型转写 PDF 失败。",
+  "err.learningResolved": "这一条已经处理过了。",
+  "err.learningNotFound": "找不到这条学习记录，它可能已经过期被清理。",
+  "err.learningUnsupported": "这一类记录不能在这里处理。",
+  "err.learningFailed": "没能完成。",
+  "err.lessonReach": "这个范围和类型不能搭配，或者缺少工具、技能或成员。",
+  "err.lessonNotFound": "找不到这条经验，它可能已经被永久删除。",
 }, {
   "common.cancel": "Cancel",
   "common.confirm": "Confirm",
@@ -345,4 +351,10 @@ export const common = messages({
   "err.pdfTruncated": "The PDF is too long for the model to transcribe in one go. Split it and import the parts.",
   "err.pdfEmpty": "The model found no text in the PDF.",
   "err.pdfFailed": "The model could not transcribe the PDF.",
+  "err.learningResolved": "This entry was already handled.",
+  "err.learningNotFound": "This learning entry could not be found; it may have expired.",
+  "err.learningUnsupported": "Entries of this kind cannot be handled here.",
+  "err.learningFailed": "It could not be done.",
+  "err.lessonReach": "This reach does not fit the scope, or the tool, skill or member is missing.",
+  "err.lessonNotFound": "This lesson could not be found; it may have been removed for good.",
 });

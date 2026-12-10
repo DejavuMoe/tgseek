@@ -110,7 +110,11 @@ async function afterProposal(opts: SkillToolsOptions, ctx: ToolContext, result: 
 
 function run(opts: SkillToolsOptions, ctx: ToolContext, proposal: Parameters<SkillTarget["proposeOrApply"]>[0]) {
   try {
-    return opts.skills.proposeOrApply(proposal);
+    // The tool answers the owner itself and sends its own buttons: the ledger records the change without a second notice.
+    return opts.skills.proposeOrApply({
+      ...proposal, silent: true, ownerId: ctx.caller.id,
+      ...(ctx.turn?.turnId ? { evidence: { turnId: ctx.turn.turnId, turns: [ctx.turn.turnId] } } : {}),
+    });
   } catch (err) {
     if (err instanceof SkillError) throw new ToolError(err.message);
     throw err;

@@ -11,7 +11,7 @@ tgseek remembers in layers. Each layer has one job, one owner and one place wher
 | **Global rules** | Up to 10 rules from the owner ("always answer briefly") | Every conversation |
 | **Profile of a person** | Only what that person said about themselves | Only that person's own turns |
 | **Conversation memory** | Facts, decisions and rules of one group, channel or direct chat | Only that conversation |
-| **Standing notes** | A short `MEMORY.md` per conversation, the owner's `USER.md`, lessons in `LESSONS.md` | The conversation they belong to; `USER.md` and `LESSONS.md` only the owner |
+| **Standing notes** | A short `MEMORY.md` per conversation, the owner's `USER.md`, lessons in `LESSONS.md` ([Learning](learning.md)) | The conversation they belong to; `USER.md` and `LESSONS.md` only the owner |
 | **Work records** (episodes) | Records of work the bot did earlier: the request, the tools, the result | Only the person the work was done for |
 | **Session transcript** | The recent turns with their tool calls and results | Only the same person in the same chat or topic |
 | **Summary** | Older talk of a busy conversation, folded into a few headings | That conversation |
@@ -29,7 +29,7 @@ After a turn with real content, a small model call looks for facts worth keeping
 
 When a new fact is close to one the bot already has, it decides whether to add it, fold it into the old one, replace the old one or skip it. It can never replace a pinned memory, a rule from someone who may not set rules, or a memory about another person.
 
-You can switch this off under **System & Security → General → Self-learning & evolution → Extract memories after conversations**.
+Under **System & Security → General → Self-learning & evolution → Learning modes → Facts and profiles** you can set this to **Ask first** (each fact waits for an owner under **Agent & RBAC → Learning**) or **Off**. The same small call also notices when a message corrects or praises the answer before it; what the bot does with that is described in [Learning](learning.md).
 
 ## Profiles: what the bot knows about a person
 
@@ -62,7 +62,7 @@ Each memory in the console shows where it came from (stated by a person, learned
 
 - `MEMORY.md` in a conversation is a short note written from that conversation's memories and refreshed at night when they change. A note the bot wrote starts with a marker line (`<!-- tgseek:generated … -->`). Delete that line, or write the file yourself, and the bot never overwrites it again.
 - `USER.md` (global) is the owner's own note about themselves. It is read on the owner's turns.
-- `LESSONS.md` (global) is written by the daily reflection. The latest lessons are read on the owner's turns.
+- `LESSONS.md` (global) mirrors the general lessons the bot learned ([Learning](learning.md)): it is rewritten when they change, and a line you add or delete there adds or retires a lesson. The lessons that fit a message are picked for each turn; the file itself is not pasted into prompts.
 
 All three are plain Markdown files in the knowledge base and can be edited under **Agent & RBAC → Memory & chats** in the **Knowledge** view, where they carry the label **Bot's note**. They are not searched and cannot be shared.
 
@@ -102,7 +102,8 @@ What the background work adds:
 
 | Work | Model calls |
 | --- | --- |
-| Extracting memories | One small call per answered turn with real content; a second one when similar memories already exist |
+| Extracting memories (and noticing corrections) | One small call per answered turn with real content; a second one when similar memories already exist |
+| Learning from a turn | One small call, only for a turn that was corrected, recovered from a failure, used three or more tools or was asked to be remembered ([Learning](learning.md)) |
 | Work records in **Summary** mode | One small call per stretch that used tools or ran for three turns or more |
 | Nightly tidy-up and notes | A few calls per conversation whose memories changed |
 

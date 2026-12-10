@@ -41,7 +41,8 @@ export function registerCoreTools(executor: ToolExecutor, deps: CoreToolDeps): v
   for (const tool of createSandboxTools(deps.sandbox)) executor.register(tool);
   executor.register(deps.skills.tool());
   // Owner-only self-authoring of skills; `learningMode` decides between applying at once and drafts.
-  const learningMode = () => deps.settings.values.learningMode;
+  // With skill learning `off` the agent proposes nothing by itself; a skill the owner asks for still waits for approval.
+  const learningMode = () => (deps.settings.values.learningMode === "auto" ? "auto" as const : "confirm" as const);
   for (const tool of createSkillTools({ skills: deps.skills, learningMode, actions: deps.actions })) executor.register(tool);
 }
 
