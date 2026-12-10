@@ -121,7 +121,8 @@ describe("learning API: overview", () => {
     record({ kind: "preference", action: "append", status: "undone" });
     record({ status: "rejected" });
     record({ status: "pending" });
-    repos.usage.record({ slot: "fast", purpose: "learning", providerId: "p", modelId: "m", inputTokens: 300, outputTokens: 100, createdAt: now - HOUR });
+    // Counted from local midnight: recorded at `now`, so the test passes in the first hour of a day too.
+    repos.usage.record({ slot: "fast", purpose: "learning", providerId: "p", modelId: "m", inputTokens: 300, outputTokens: 100, createdAt: now });
 
     const response = await api.call("learning/overview");
     expect(response.status).toBe(200);
