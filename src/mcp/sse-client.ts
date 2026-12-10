@@ -32,11 +32,14 @@ export class SseTransport implements McpTransport {
   private endpoint: Promise<URL> | undefined;
   private nextId = 0;
   private failure: Error | null = null;
+  private closing = false;
+  onDead?: (error: Error) => void;
   readonly secrets: string[] = [];
 
   constructor(private readonly config: McpServerConfig, private readonly options: McpClientOptions) {}
 
   close(): void {
+    this.closing = true;
     this.fail(new Error("MCP session closed."));
     this.abort.abort();
   }
@@ -138,6 +141,8 @@ export class SseTransport implements McpTransport {
         const failure = error instanceof Error && error.message.startsWith("MCP ") ? error : new Error("MCP event stream failed.");
         endpoint.reject(failure);
         this.fail(failure);
+        // The stream carries every response: once it is gone the session is dead.
+        if (!this.closing) this.onDead?.(failure);
       }
     })();
     return endpoint.promise;

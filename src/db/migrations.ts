@@ -4,6 +4,14 @@ interface Migration {
   version: number;
   name: string;
   sql: string;
+  /** Guarded steps SQLite cannot express idempotently (`ALTER TABLE … ADD COLUMN`); runs after `sql` in the same transaction. */
+  apply?: (db: Db) => void;
+}
+
+/** Adds a column unless it already exists, so a migration step stays idempotent. */
+function addColumn(db: Db, table: string, column: string, ddl: string): void {
+  const exists = db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  if (!exists) db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
 }
 
 /**
@@ -496,12 +504,52 @@ CREATE TABLE IF NOT EXISTS goal_runs (
 CREATE INDEX IF NOT EXISTS idx_goal_runs_goal ON goal_runs(goal_id, started_at DESC);
 `;
 
+/**
+ * v6: session transcript and context budget (v0.6.0). `session_events` keeps
+ * every event of a turn (user text, tool calls, tool results, the reply and
+ * lane compactions) keyed by its lane, so later turns of the same caller can
+ * see what earlier turns did. Tool traces are private to their lane; the reply
+ * text stays shared through `messages`. Model rows gain the context window,
+ * output limit and a per-model token-estimate ratio; `chat_configs` gains a
+ * per-chat agent settings object.
+ */
+const V6_SESSION = `
+CREATE TABLE IF NOT EXISTS session_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '',
+  lane_key TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  caller_id TEXT,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  message_id TEXT,
+  tool_name TEXT,
+  content TEXT NOT NULL DEFAULT '',
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  tokens_est INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_events_lane ON session_events(lane_key, id);
+CREATE INDEX IF NOT EXISTS idx_session_events_scope ON session_events(scope_key, id);
+CREATE INDEX IF NOT EXISTS idx_session_events_turn ON session_events(turn_id, seq);
+CREATE INDEX IF NOT EXISTS idx_session_events_created ON session_events(created_at);
+`;
+
+function applyV6(db: Db): void {
+  addColumn(db, "provider_models", "context_window", "INTEGER");
+  addColumn(db, "provider_models", "max_output_tokens", "INTEGER");
+  addColumn(db, "provider_models", "token_ratio", "REAL");
+  addColumn(db, "chat_configs", "agent_config_json", "TEXT NOT NULL DEFAULT '{}'");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
   { version: 3, name: "skill-evolution", sql: V3_SKILL_EVOLUTION },
   { version: 4, name: "agent-traces", sql: V4_AGENT_TRACES },
   { version: 5, name: "goals", sql: V5_GOALS },
+  { version: 6, name: "session-transcript", sql: V6_SESSION, apply: applyV6 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
@@ -527,6 +575,7 @@ export function migrate(db: Db): { from: number; to: number } {
     if (m.version <= from) continue;
     db.transaction(() => {
       db.run(m.sql);
+      m.apply?.(db);
       db.run(`PRAGMA user_version = ${m.version}`);
     })();
   }

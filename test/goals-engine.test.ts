@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { openDatabase } from "../src/db/client";
-import { currentSchemaVersion, migrate, MIGRATIONS } from "../src/db/migrations";
+import { currentSchemaVersion, LATEST_SCHEMA_VERSION, migrate, MIGRATIONS } from "../src/db/migrations";
 import { createRepos } from "../src/db/repo";
 import { MAX_GOAL_STATE_BYTES } from "../src/db/repo/goals";
 import { GoalEngine, MAX_ACTIVE_GOALS_PER_SCOPE } from "../src/goals/engine";
@@ -66,10 +66,10 @@ describe("schema v5 and GoalsRepo", () => {
     using db = openDatabase(":memory:");
     for (const m of MIGRATIONS.slice(0, 4)) db.run(m.sql);
     db.run("PRAGMA user_version = 4");
-    expect(migrate(db)).toEqual({ from: 4, to: 5 });
+    expect(migrate(db)).toEqual({ from: 4, to: LATEST_SCHEMA_VERSION });
     db.run(MIGRATIONS[4]!.sql);
-    expect(migrate(db)).toEqual({ from: 5, to: 5 });
-    expect(currentSchemaVersion(db)).toBe(5);
+    expect(migrate(db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
+    expect(currentSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     const indexes = db
       .query<{ name: string }, []>(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('goals', 'goal_runs') AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -178,6 +178,11 @@ describe("heartbeat wakeups", () => {
     expect(await f.engine.runGoal(done, "heartbeat")).toMatchObject({ status: "completed" });
     expect(f.repos.goals.get(done.id)).toMatchObject({ status: "completed", nextWakeAt: null, stateMd: "## Done\n- shipped" });
     expect(f.fake.sentTexts.join("\n")).toContain("Goal reached.");
+    // The run is one turn of the goal's own transcript lane.
+    const lane = f.repos.sessionEvents.laneTurns(`goal:${done.id}`);
+    expect(lane).toHaveLength(1);
+    expect(lane[0]!.events.map((e) => e.kind)).toEqual(["user", "tool_call", "tool_result", "tool_call", "tool_result", "assistant"]);
+    expect(lane[0]).toMatchObject({ scopeKey: GROUP_SCOPE, callerId: OWNER_ID });
 
     fail = true;
     const flaky = f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Flaky", objective: "x", nextWakeAt: 1 });
@@ -297,7 +302,7 @@ describe("event triggers", () => {
       timeZone: "Asia/Shanghai", repos, port, llm: new FakeLlm(() => ({ text: "" })), auth: services.auth as never,
       admins: services.admins, executor: createToolExecutor(silentLog), services, tasks,
       verification: { startMemberVerification: async () => undefined, startJoinRequestVerification: async () => undefined, cancelOnLeave: async () => undefined, handleAnswer: async () => false } as never,
-      shutdown: new AbortController().signal, log: silentLog, summaries: null,
+      shutdown: new AbortController().signal, log: silentLog, compactor: null,
       goals: {
         onInboundMessage: (e) => (seen.push(e), 0),
         onMemberJoin: (e) => (joins.push(e.userId), 0),
@@ -345,7 +350,7 @@ describe("RBAC isolation", () => {
     expect((await f.run(stranger, "goal_manage", { action: "get", goal_id: id })).isError).toBe(true);
     expect((await f.run(stranger, "goal_manage", { action: "list" })).data.goals).toEqual([]);
     expect((await f.run(bob, "goal_manage", { action: "get", goal_id: id })).data.title).toBe("Weekly sync");
-    expect((await f.run(bob, "goal_manage", { action: "cancel", goal_id: id })).content).toContain("只能修改自己创建的目标");
+    expect((await f.run(bob, "goal_manage", { action: "cancel", goal_id: id })).content).toContain("You can only change goals you created");
     expect((await f.run(alice, "goal_manage", { action: "update", goal_id: id, objective: "Collect weekly updates" })).isError).toBe(false);
 
     const ownerGoal = await f.run(owner, "goal_manage", { action: "create", title: "Owner", objective: "secret plan" });
@@ -356,7 +361,7 @@ describe("RBAC isolation", () => {
 
     // An anonymous admin has no identity to re-check later.
     const anonymous = toolCtx(f.services, { callerId: null, scopeKey: GROUP_SCOPE, caps: ["chat", "task"] });
-    expect((await f.run(anonymous, "schedule_followup", { delay_minutes: 5, title: "x" })).content).toContain("匿名管理员");
+    expect((await f.run(anonymous, "schedule_followup", { delay_minutes: 5, title: "x" })).content).toContain("anonymous admin");
 
     for (let i = f.repos.goals.countActive(GROUP_SCOPE); i < MAX_ACTIVE_GOALS_PER_SCOPE; i++) {
       f.engine.create({ scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, title: `g${i}`, objective: "o" });

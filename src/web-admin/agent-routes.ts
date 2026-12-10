@@ -19,6 +19,7 @@ import { LlmError } from "../llm/types";
 import { isLogLevel, matchesLogFilter, recentLogs, redact, subscribeLogs, type LogEntry, type LogFilter } from "../logger";
 import { McpManagerError, type McpManager } from "../mcp/manager";
 import { MCP_TRANSPORTS, mcpServerPatchSchema, STDIO_COMMANDS } from "../mcp/types";
+import type { SessionEventsRepo } from "../db/repo/session-events";
 import { TRACE_KINDS } from "../db/repo/traces";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import type { ReflectionService } from "../memory/reflection";
@@ -27,7 +28,7 @@ import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "
 import type { ProxyRouter } from "../web/proxy-router";
 
 export interface AgentApiDeps {
-  repos: Pick<Repos, "settings">;
+  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents">>;
   channelManager?: ChannelManager;
   skills?: SkillManager;
   mcp?: McpManager;
@@ -115,6 +116,9 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       if (rest[0] === "persona") return persona(req, method, rest.slice(1), deps);
       if (rest.length === 1 && rest[0] === "reflect" && method === "POST") return json(await need(deps.reflection).run({ manual: true }));
       if (rest.length === 1 && rest[0] === "traces" && method === "GET") return traces(url, need(deps.reflection));
+      return null;
+    case "sessions":
+      if (rest.length === 0 && method === "GET") return sessions(url, need(deps.repos.sessionEvents), deps.repos.settings);
       return null;
     case "skills": return skills(req, method, rest, need(deps.skills));
     case "skill-drafts": return skillDrafts(req, url, rest, need(deps.skills));
@@ -263,6 +267,52 @@ function traces(url: URL, reflection: Pick<ReflectionService, "recentTraces">): 
     kind: url.searchParams.get("kind") ?? undefined,
   });
   return json({ traces: reflection.recentTraces(q).map((t) => ({ ...t, summary: redact(t.summary) })) });
+}
+
+const sessionQuery = z.object({
+  scope: z.string().refine(isValidScopeKey).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+  before: z.coerce.number().int().min(1).optional(),
+});
+
+/**
+ * Session transcripts (read-only). Without `scope`: the conversations that
+ * have one. With `scope`: its turns, newest first, `before` paging by the last
+ * event id of a turn. Stored content was redacted when it was written; secrets registered
+ * since are masked again here.
+ */
+function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["settings"], "getChat">): Response {
+  const q = validate(sessionQuery, {
+    scope: url.searchParams.get("scope") ?? undefined,
+    limit: url.searchParams.get("limit") ?? undefined,
+    before: url.searchParams.get("before") ?? undefined,
+  });
+  if (!q.scope) {
+    return json({ scopes: repo.scopes(200).map((s) => ({ ...s, title: settings.getChat(s.scopeKey)?.title ?? "" })) });
+  }
+  const turns = repo.scopeTurns(q.scope, q.limit, q.before);
+  // The paging key is a turn's last event id, the key `scopeTurns` orders by.
+  const oldest = turns.at(-1)?.events.at(-1)?.id ?? null;
+  return json({
+    turns: turns.map((turn) => ({
+      turnId: turn.turnId,
+      laneKey: turn.laneKey,
+      callerId: turn.callerId,
+      startedAt: turn.startedAt,
+      events: turn.events.map((e) => ({
+        id: e.id,
+        seq: e.seq,
+        kind: e.kind,
+        messageId: e.messageId,
+        toolName: e.toolName,
+        content: redact(e.content),
+        isError: e.meta.isError === true,
+        tokensEst: e.tokensEst,
+        createdAt: e.createdAt,
+      })),
+    })),
+    nextBefore: turns.length === q.limit ? oldest : null,
+  });
 }
 
 const kbScope = z.string().refine(isValidScopeKey);
@@ -483,13 +533,19 @@ async function mcp(req: Request, method: string, path: string[], manager: McpMan
     return null;
   }
   if ((action === "sync" || action === "test") && tool === undefined && method === "POST") return json({ server: await manager.syncServer(serverId) });
-  // Per-tool switches: `enabled` (off wins over every hint), `write` and `destructive` permissions.
+  // Per-tool switches: `enabled` (off wins over every hint), `read` approval of a read-only tool, `write` and `destructive` permissions.
   if (action === "tools" && tool !== undefined && method === "PUT") {
-    const input = await body(req, z.strictObject({ enabled: z.boolean().optional(), write: z.boolean().optional(), destructive: z.boolean().optional() }));
+    const input = await body(req, z.strictObject({
+      enabled: z.boolean().optional(), read: z.boolean().optional(), write: z.boolean().optional(), destructive: z.boolean().optional(),
+    }));
     const current = manager.get(serverId);
     const toggle = (list: string[], on: boolean | undefined) => on === undefined ? list : on ? [...new Set([...list, tool])] : list.filter((item) => item !== tool);
     const patch = {
       disabledTools: toggle(current.disabledTools, input.enabled === undefined ? undefined : !input.enabled),
+      // A server stored before approvals has `null` (its first sync records its read-only tools); a switch starts the list.
+      ...(input.read !== undefined || current.allowedReadTools !== null
+        ? { allowedReadTools: toggle(current.allowedReadTools ?? [], input.read) }
+        : {}),
       allowedWriteTools: toggle(current.allowedWriteTools, input.write),
       allowedDestructiveTools: toggle(current.allowedDestructiveTools, input.destructive),
     };

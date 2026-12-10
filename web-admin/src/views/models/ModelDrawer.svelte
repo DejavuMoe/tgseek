@@ -19,6 +19,8 @@
   let protocol = $state<string>(model?.protocol ?? "");
   let baseUrl = $state(model?.baseUrl ?? "");
   let vision = $state(model?.supportsVision === true ? "yes" : model?.supportsVision === false ? "no" : "auto");
+  let windowText = $state(model?.contextWindow != null ? String(model.contextWindow) : "");
+  let outputText = $state(model?.maxOutputTokens != null ? String(model.maxOutputTokens) : "");
   let busy = $state(false);
   let submitted = $state(false);
   let error = $state("");
@@ -37,7 +39,18 @@
     ? t("mdrawer.visionAutoNow", { v: model.effectiveVision ? t("mdrawer.visionYes") : t("mdrawer.visionNo") })
     : t("mdrawer.visionAuto"));
 
-  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision]);
+  /** Empty = no setting (null); otherwise a whole number of at least `min`. */
+  function limitProblem(raw: string, min: number): string {
+    const text = raw.trim();
+    if (!text) return "";
+    const n = Number(text);
+    return Number.isInteger(n) && n >= min ? "" : t("mdrawer.limitMin", { min });
+  }
+  const windowError = $derived(limitProblem(windowText, 1000));
+  const outputError = $derived(limitProblem(outputText, 1));
+  const limitOrNull = (raw: string) => (raw.trim() ? Number(raw.trim()) : null);
+
+  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision, windowText.trim(), outputText.trim()]);
   const baseline = snapshot();
   const dirty = $derived(snapshot() !== baseline);
 
@@ -45,13 +58,14 @@
     event.preventDefault();
     if (busy) return;
     submitted = true;
-    if (!key || idError || baseUrlError) return;
+    if (!key || idError || baseUrlError || windowError || outputError) return;
     busy = true;
     error = "";
     try {
       await api("providers/" + enc(provider.id) + "/models", "POST", {
         modelId: key, displayName: displayName.trim(), protocol: protocol || null,
         baseUrl: baseUrl.trim() || null, supportsVision: vision === "auto" ? null : vision === "yes",
+        contextWindow: limitOrNull(windowText), maxOutputTokens: limitOrNull(outputText),
       });
       toast(t(editing ? "mdrawer.savedToast" : "mdrawer.addedToast", { id: key }));
       onsaved();
@@ -78,6 +92,15 @@
         <Select label={t("mdrawer.vision")} bind:value={vision}
           options={[{ value: "auto", label: autoLabel }, { value: "yes", label: t("mdrawer.visionYes") }, { value: "no", label: t("mdrawer.visionNo") }]} />
       </Field>
+      <Field label={t("mdrawer.window")} optional hint={t("mdrawer.windowHint")} error={windowError}>
+        <input class="input tnum" type="number" min="1000" step="1" inputmode="numeric" bind:value={windowText} placeholder="128000" aria-invalid={Boolean(windowError)} />
+      </Field>
+      <Field label={t("mdrawer.maxOut")} optional hint={t("mdrawer.maxOutHint")} error={outputError}>
+        <input class="input tnum" type="number" min="1" step="1" inputmode="numeric" bind:value={outputText} placeholder="8192" aria-invalid={Boolean(outputError)} />
+      </Field>
+      {#if model && model.tokenRatio !== null}
+        <p class="fg-3 span">{t("mdrawer.ratio", { ratio: model.tokenRatio.toFixed(2) })}</p>
+      {/if}
       <Field label={t("mdrawer.baseUrl")} optional span hint={t("mdrawer.baseUrlHint", { url: inherited }) + (goHint ? t("mdrawer.goHint") : "")} error={baseUrlError}>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder={inherited} spellcheck="false" aria-invalid={Boolean(baseUrlError)} />
       </Field>
@@ -86,6 +109,6 @@
   </form>
   {#snippet footer()}
     <button class="btn" type="button" onclick={onclose} disabled={busy}>{t("common.cancel")}</button>
-    <button class="btn primary" type="submit" form="model-form" disabled={busy || Boolean(idError || baseUrlError)}>{busy ? t("common.saving") : editing ? t("common.save") : t("mdrawer.add")}</button>
+    <button class="btn primary" type="submit" form="model-form" disabled={busy || Boolean(idError || baseUrlError || windowError || outputError)}>{busy ? t("common.saving") : editing ? t("common.save") : t("mdrawer.add")}</button>
   {/snippet}
 </Drawer>

@@ -135,9 +135,9 @@ describe("chat_lookup (owner cross-chat)", () => {
     const r = await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "owner_dm", count: 5 });
     expect(r.data.count).toBe(2); // the bot's own replies are left out
     expect(r.data.messages.find((m: { forwardedFrom?: unknown }) => m.forwardedFrom)).toMatchObject({
-      forwardedFrom: { type: "频道", title: "Dejavu Blog", chatId: CHANNEL_ID, username: "@dejavuBlog" },
+      forwardedFrom: { type: "channel", title: "Dejavu Blog", chatId: CHANNEL_ID, username: "@dejavuBlog" },
     });
-    expect(r.data.note).toContain("不要复述");
+    expect(r.data.note).toContain("Do not repeat");
     const inDm = await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM), { action: "owner_dm" });
     expect(inDm.data.note).toBeUndefined();
   });
@@ -153,15 +153,15 @@ describe("chat_lookup (owner cross-chat)", () => {
     expect(r.data.chat).toMatchObject({
       chatId: CHANNEL_ID,
       scopeKey: scopeKeyOf(INSTANCE, "channel", CHANNEL_ID),
-      type: "频道",
+      type: "channel",
       username: "@dejavuBlog",
       botIsMember: true,
     });
     // Resolved once, then served from chat_configs.
     await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "resolve", query: "@dejavuBlog" });
     expect(w.fake.callsOf("lookupChat")).toHaveLength(1);
-    expect((await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "resolve", query: "群" })).content).toContain("对得上");
-    expect((await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "resolve", query: "@nobody_here" })).content).toContain("找不到");
+    expect((await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "resolve", query: "群" })).content).toContain("match");
+    expect((await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "resolve", query: "@nobody_here" })).content).toContain("not found");
   });
 
   test("resolve by scope key, and a personal account is not a chat", async () => {
@@ -171,7 +171,7 @@ describe("chat_lookup (owner cross-chat)", () => {
     w.fake.publicChats.set("someone", { chatId: "55", chatType: "private", title: "某人", username: "someone" });
     const person = await w.call("chat_lookup", w.ctxFor(OWNER_ID, CAPABILITIES), { action: "resolve", query: "@someone" });
     expect(person.isError).toBe(true);
-    expect(person.content).toContain("个人账号");
+    expect(person.content).toContain("personal account");
   });
 });
 
@@ -194,8 +194,8 @@ describe("chat history tools", () => {
     const bot = await w.call("chat_history_query", mod, { sender: "机器人" });
     expect(bot.data).toMatchObject({ sender: "机器人", totalMatches: 0 });
     expect((await w.call("chat_history_query", mod, { since: "2026-13-40" })).content).toContain("YYYY-MM-DD");
-    expect((await w.call("chat_history_query", mod, { since: "2026-12-02", until: "2026-12-01" })).content).toContain("早于");
-    expect((await w.call("chat_history_query", mod, { sender: "查无此人" })).content).toContain("不认识");
+    expect((await w.call("chat_history_query", mod, { since: "2026-12-02", until: "2026-12-01" })).content).toContain("earlier than");
+    expect((await w.call("chat_history_query", mod, { sender: "查无此人" })).content).toContain("does not know");
   });
 
   test("results stay inside the tool-output budget", async () => {
@@ -214,7 +214,7 @@ describe("chat history tools", () => {
     for (const chat of ["别的群", OTHER_GROUP, OTHER_SCOPE]) {
       const r = await w.call("chat_history_query", mod, { chat });
       expect(r.isError).toBe(true);
-      expect(r.content).toContain("只能查这个群");
+      expect(r.content).toContain("only search this group");
       expect(r.content).not.toContain("别的群的秘密");
       const exported = await w.call("chat_history_export", mod, { chat });
       expect(exported.isError).toBe(true);
@@ -245,7 +245,7 @@ describe("chat history tools", () => {
     w.say(GROUP_SCOPE, BOT.id, BOT.name, "我在", 1 * H);
     w.say(GROUP_SCOPE, "8", "老王", "太早了", 30 * H); // outside the default 24 h
     const r = await w.call("chat_history_export", w.ctxFor("7", ["chat", "mod"]), { format: "md" });
-    expect(r.data).toMatchObject({ sent: true, to: "当前会话", messages: 3 });
+    expect(r.data).toMatchObject({ sent: true, to: "current conversation", messages: 3 });
     const doc = w.fake.documents[0]!;
     expect(doc.chatId).toBe(GROUP_ID);
     expect(doc.filename).toMatch(/^chat-测试群-\d{8}-\d{4}\.md$/);
@@ -271,7 +271,7 @@ describe("chat history tools", () => {
     const w = toolWorld();
     w.say(OTHER_SCOPE, "8", "老王", "别的群的秘密", H);
     const r = await w.call("chat_history_export", w.ctxFor(OWNER_ID, CAPABILITIES), { chat: "别的群", format: "json", hours: 48 });
-    expect(r.data.to).toBe("主人私聊");
+    expect(r.data.to).toBe("owner's direct chat");
     const doc = w.fake.documents[0]!;
     expect(doc.chatId).toBe(OWNER_ID);
     const parsed = JSON.parse(doc.content);
@@ -281,7 +281,7 @@ describe("chat history tools", () => {
     expect(w.fake.sent.filter((m) => m.chatId === GROUP_ID)).toHaveLength(0);
     expect(w.fake.documents.filter((d) => d.chatId === GROUP_ID)).toHaveLength(0);
     const q = await w.call("chat_history_query", w.ctxFor(OWNER_ID, CAPABILITIES), { chat: OTHER_GROUP });
-    expect(q.data.note).toContain("不要复述");
+    expect(q.data.note).toContain("Do not repeat");
   });
 
   test("exports pass the privacy gate like every other outgoing text", async () => {

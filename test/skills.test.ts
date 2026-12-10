@@ -140,8 +140,8 @@ describe("SkillManager", () => {
     skills.create({ id: "dm-only", content: "---\nname: Private\ndescription: Only in private chats.\n---\n", scopes: ["dm"] });
     skills.create({ id: "off", content: "---\nname: Off\ndescription: Disabled.\n---\n", enabled: false });
     const catalog = skills.catalogFor(GROUP_SCOPE)!;
-    expect(catalog).toContain("【可用技能】");
-    expect(catalog).toContain("- release-notes：Release Notes — Writes release notes from merged pull requests.（触发词：release、changelog、发版）");
+    expect(catalog).toContain("## Available skills");
+    expect(catalog).toContain("- release-notes: Release Notes — Writes release notes from merged pull requests. (triggers: release, changelog, 发版)");
     expect(catalog).not.toContain("dm-only");
     expect(catalog).not.toContain("Disabled.");
     // The body is never in the catalog: the model reads it with skill_read.
@@ -151,7 +151,7 @@ describe("SkillManager", () => {
     for (let i = 0; i < 30; i++) skills.create({ id: `bulk-${i}`, content: `---\nname: Bulk ${i}\ndescription: ${"A long description. ".repeat(4)}\n---\n` });
     const bounded = skills.catalogFor(GROUP_SCOPE)!;
     expect(bounded.length).toBeLessThanOrEqual(1_500 + 40);
-    expect(bounded).toMatch(/另有 \d+ 个技能因篇幅省略/);
+    expect(bounded).toMatch(/\(\d+ more skills left out for length\)/);
   });
 
   test("skill_read returns bounded content and is gated by scope and switch", async () => {
@@ -161,8 +161,8 @@ describe("SkillManager", () => {
     const read = skills.read("long", GROUP_SCOPE, 100);
     expect(read.truncated).toBe(true);
     expect(read.content).toEndWith(SKILL_TRUNCATION_MARKER);
-    expect(() => skills.read("long", dmScope("7"))).toThrow("未启用");
-    expect(() => skills.read("off", GROUP_SCOPE)).toThrow("未启用");
+    expect(() => skills.read("long", dmScope("7"))).toThrow("not enabled here");
+    expect(() => skills.read("off", GROUP_SCOPE)).toThrow("not enabled here");
 
     // Through the executor: a normal chat member may read, the trusted scope decides.
     const { port } = makePort(repos);

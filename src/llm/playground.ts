@@ -156,7 +156,7 @@ export class Playground {
       if (mocks.has("skill_read")) throw new PlaygroundError("模拟工具不能与内置工具 skill_read 同名。", 400, "PLAYGROUND_TOOL_NAME");
       definitions.push({
         name: "skill_read",
-        description: "按 id 读取一个已启用技能（SKILL.md）的完整说明。",
+        description: "Read the full instructions of an enabled skill (SKILL.md) by id.",
         parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
       });
     }
@@ -214,7 +214,7 @@ export class Playground {
         } else if (mocks.has(call.name)) {
           entry = { round, name: call.name, arguments: args, kind: "mock", isError: false, result: bounded(mocks.get(call.name)!.result ?? { ok: true }) };
         } else {
-          entry = { round, name: call.name, arguments: args, kind: "unknown", isError: true, result: `工具 ${call.name} 不存在。` };
+          entry = { round, name: call.name, arguments: args, kind: "unknown", isError: true, result: `The tool ${call.name} does not exist.` };
         }
         toolCalls.push(entry);
         messages.push({ role: "tool", toolCallId: call.id, toolName: call.name, content: entry.result, isError: entry.isError });

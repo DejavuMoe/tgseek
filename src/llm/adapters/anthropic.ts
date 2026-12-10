@@ -18,7 +18,7 @@ interface Turn {
 interface AnthropicResponse {
   content?: Array<{ type?: string; text?: string; id?: string; name?: string; input?: unknown }>;
   stop_reason?: string;
-  usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
+  usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
 }
 
 export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; turns: Turn[] } {
@@ -128,6 +128,9 @@ export const anthropicAdapter: ProtocolAdapter = {
             inputTokens: raw.usage.input_tokens ?? 0,
             outputTokens: raw.usage.output_tokens ?? 0,
             cachedTokens: raw.usage.cache_read_input_tokens,
+            // `input_tokens` leaves out what was read from or written to the prompt cache.
+            promptTokens:
+              (raw.usage.input_tokens ?? 0) + (raw.usage.cache_read_input_tokens ?? 0) + (raw.usage.cache_creation_input_tokens ?? 0),
           }
         : undefined,
     };

@@ -189,7 +189,7 @@ test("an authorized turn transcribes incoming and replied audio, skips oversize 
     timeZone: "Asia/Shanghai", repos, port, llm, auth: new AuthService(repos.acl, admins, new OwnerDirectory(repos.owners)), admins,
     executor: createToolExecutor(silentLog), services,
     verification: { startMemberVerification: async () => {}, startJoinRequestVerification: async () => {}, cancelOnLeave: async () => {}, handleAnswer: async () => {} },
-    tasks, shutdown: shutdown.signal, log: silentLog, summaries: null,
+    tasks, shutdown: shutdown.signal, log: silentLog, compactor: null,
   });
   let loads = 0;
   const voice: InboundAttachment = {
@@ -210,9 +210,9 @@ test("an authorized turn transcribes incoming and replied audio, skips oversize 
   expect(loads).toBe(2);
   expect(seen).toHaveLength(2);
   const context = messageTextOf(llm.calls.at(-1)!.messages.at(-1)!.content);
-  expect(context).toContain("[语音转写]: 你好，语音已转写");
-  expect(context).toContain("[语音转写]: （被回复消息的语音，仅作引用）你好，语音已转写");
-  expect(context).toContain("超过 10 MiB");
+  expect(context).toContain("[voice transcript]: 你好，语音已转写");
+  expect(context).toContain("[voice transcript]: (voice of the message replied to, for reference only) 你好，语音已转写");
+  expect(context).toContain("larger than 10 MiB");
   expect(context).not.toContain(API_KEY);
   expect(repos.messages.get("main:dm:" + OWNER_ID, message.messageId)?.content).toBe("[语音]");
 });

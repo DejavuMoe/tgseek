@@ -14,9 +14,9 @@ export const MAX_PINNED_PER_SCOPE = 5;
 export const MAX_GLOBAL_PINNED = 10;
 export const GLOBAL_MEMORY_SCOPE = GLOBAL_SCOPE_KEY;
 const DAY_MS = 86_400_000;
-const GLOBAL_OWNER_ONLY = "只有主人可以管理全局记忆。";
+const GLOBAL_OWNER_ONLY = "Only the owner can manage global memory.";
 
-const CATEGORY_HELP = "类别：fact 事实（默认）、preference 偏好、rule 群规/约定、event 有时效的事件或计划";
+const CATEGORY_HELP = "Category: fact (default), preference, rule (group rule or agreement), event (a time-bound event or plan)";
 
 function view(ctx: ToolContext, m: Memory) {
   const target = m.targetUserId ? ctx.services.repos.acl.getUser(platformOf(ctx), m.targetUserId) : null;
@@ -36,7 +36,7 @@ function view(ctx: ToolContext, m: Memory) {
 const ScopeParam = z
   .enum(["current", "global"])
   .default("current")
-  .describe("current = 当前这个群/私聊（默认）；global = 主人设定的全局约定，所有群和私聊都生效（仅主人可用）");
+  .describe("current = this group/direct chat (default); global = global memory set by the owner, in effect in every group and direct chat (owner only)");
 
 /** Memory scope key for a tool call: the trusted current scope, or `global` for the owner only. */
 function scopeKeyOf(ctx: ToolContext, scope: "current" | "global"): string {
@@ -58,7 +58,7 @@ function canManage(ctx: ToolContext): boolean {
 /** Pinning in a group is mod-only so members cannot push text into every prompt; in a DM it is the user's own. */
 function assertCanPin(ctx: ToolContext, scopeKey: string): void {
   if (scopeKey === GLOBAL_MEMORY_SCOPE) return; // already owner-checked by scopeKeyOf
-  if (!canManage(ctx)) throw new ToolError("只有群管理（mod）可以置顶群记忆；普通成员可以保存不置顶的记忆。");
+  if (!canManage(ctx)) throw new ToolError("Only group admins (mod) can pin group memories; regular members can save unpinned memories.");
 }
 
 function assertPinRoom(ctx: ToolContext, scopeKey: string, excludeId?: number): void {
@@ -66,16 +66,16 @@ function assertPinRoom(ctx: ToolContext, scopeKey: string, excludeId?: number): 
   let n = memories.countPinned(scopeKey);
   if (excludeId !== undefined && memories.get(scopeKey, excludeId)?.pinned) n -= 1;
   if (scopeKey === GLOBAL_MEMORY_SCOPE) {
-    if (n >= MAX_GLOBAL_PINNED) throw new ToolError(`全局约定最多 ${MAX_GLOBAL_PINNED} 条，请先删除或合并一条。`);
+    if (n >= MAX_GLOBAL_PINNED) throw new ToolError(`Global memory holds at most ${MAX_GLOBAL_PINNED} entries. Delete or merge one first.`);
     return;
   }
   if (n >= MAX_PINNED_PER_SCOPE) {
-    throw new ToolError(`这里的置顶记忆已达上限 ${MAX_PINNED_PER_SCOPE} 条，请先取消置顶或删除一条。`);
+    throw new ToolError(`Pinned memories here have reached the limit of ${MAX_PINNED_PER_SCOPE}. Unpin or delete one first.`);
   }
 }
 
 const notFound = (scopeKey: string) =>
-  new ToolError(scopeKey === GLOBAL_MEMORY_SCOPE ? "全局约定里没有这条记忆。" : "这里没有这条记忆。");
+  new ToolError(scopeKey === GLOBAL_MEMORY_SCOPE ? "There is no such memory in global memory." : "There is no such memory here.");
 
 const Category = z.enum(MEMORY_CATEGORIES);
 const ExpiresInDays = z.number().int().min(1).max(365);
@@ -83,16 +83,16 @@ const ExpiresInDays = z.number().int().min(1).max(365);
 export const memorySave = defineTool({
   name: "memory_save",
   description:
-    "记住一条对之后聊天有用的长期事实：群梗、共识，或某位群友的称呼/偏好（传 aboutUserId）。只记良性信息，不记隐私或敏感数据，也不要把机器人自身的易变运行状态（版本号、有没有某个工具/插件、沙盒是否联网、轮次上限等）写入长期记忆。" +
-    "category 默认 fact；只有群里明确定下的规矩、或有人明确要求「记成群规」时才用 rule，不要把闲聊里的说话风格、自己的感想擅自记成群规。" +
-    "临时的计划/活动可设 expiresInDays 到期自动失效；pinned 置顶后每次对话都会带上（群里仅管理可置顶，每处最多 5 条）。" +
-    "主人要求「写入全局记忆」「全局记住…」「以后所有群都…」这类跨群通用的规则、红线或偏好时，必须传 scope: \"global\"（仅主人，默认置顶，最多 10 条；规则类传 category: \"rule\"）。",
+    "Remember a long-term fact that will help later conversations: group in-jokes, shared agreements, or how a member wants to be called / their preferences (pass aboutUserId). Save only benign information, never private or sensitive data, and do not write the bot's own changing runtime state (version number, whether some tool/plugin exists, whether the sandbox has network access, turn limits, etc.) into long-term memory. " +
+    "category defaults to fact; use rule only for a rule the group explicitly set, or when someone explicitly asks to \"save it as a group rule\"; do not record speaking styles from casual chat or your own impressions as group rules on your own. " +
+    "For a temporary plan or event, set expiresInDays so it expires automatically; a pinned memory is included in every conversation (in a group only admins can pin; at most 5 per conversation). " +
+    "When the owner asks for a rule, red line or preference that applies across groups, such as \"save this to global memory\", \"remember globally that…\" or \"from now on in every group…\", you must pass scope: \"global\" (owner only, pinned by default, at most 10; pass category: \"rule\" for rules).",
   schema: z.object({
-    fact: z.string().trim().min(2).max(300).describe("要记住的事实，一句话，写清主语"),
-    aboutUserId: idArg("aboutUserId").optional().describe("若这条记忆是关于某位成员的，填其平台 user_id"),
+    fact: z.string().trim().min(2).max(300).describe("The fact to remember, in one sentence with a clear subject"),
+    aboutUserId: idArg("aboutUserId").optional().describe("If the memory is about a member, their platform user_id"),
     category: Category.optional().describe(CATEGORY_HELP),
-    pinned: z.boolean().optional().describe("置顶：每次对话都注入（群里仅管理可用）"),
-    expiresInDays: ExpiresInDays.optional().describe("多少天后过期（1–365），适合临时活动或计划；不填则长期有效"),
+    pinned: z.boolean().optional().describe("Pinned: injected into every conversation (in a group only admins can use it)"),
+    expiresInDays: ExpiresInDays.optional().describe("Days until it expires (1–365), for temporary events or plans; omit to keep it indefinitely"),
     scope: ScopeParam,
   }),
   anyOf: ["chat"],
@@ -106,7 +106,7 @@ export const memorySave = defineTool({
     const existing = repos.memories.findDuplicate(scopeKey, args.fact);
     if (existing) return { ok: true, deduplicated: true, memory: view(ctx, existing) };
     if (repos.memories.countByScope(scopeKey) >= MAX_MEMORIES_PER_SCOPE) {
-      throw new ToolError(`这里的记忆已达上限 ${MAX_MEMORIES_PER_SCOPE} 条，请先删除过时的记忆。`);
+      throw new ToolError(`Memories here have reached the limit of ${MAX_MEMORIES_PER_SCOPE}. Delete outdated memories first.`);
     }
     if (pinned) assertPinRoom(ctx, scopeKey);
     const saved = repos.memories.save({
@@ -124,9 +124,10 @@ export const memorySave = defineTool({
 
 export const memorySearch = defineTool({
   name: "memory_search",
-  description: "按关键词检索这里的长期记忆（多个关键词用空格分隔）；主人可传 scope: \"global\" 检索全局约定。",
+  readOnly: true,
+  description: "Search long-term memory here by keyword (separate several keywords with spaces); the owner may pass scope: \"global\" to search global memory.",
   schema: z.object({
-    keyword: z.string().trim().min(1).max(50).describe("关键词，例如人名、话题"),
+    keyword: z.string().trim().min(1).max(50).describe("Keywords, such as a person's name or a topic"),
     limit: z.number().int().min(1).max(20).default(8),
     scope: ScopeParam,
   }),
@@ -148,11 +149,12 @@ export const memorySearch = defineTool({
 
 export const memoryList = defineTool({
   name: "memory_list",
-  description: "列出这里的长期记忆（最新在前），可按类别、是否置顶、关于哪位成员筛选；主人可传 scope: \"global\" 查看全局约定。",
+  readOnly: true,
+  description: "List long-term memory here (newest first), filtered by category, pinned state or the member it is about; the owner may pass scope: \"global\" to view global memory.",
   schema: z.object({
     category: Category.optional().describe(CATEGORY_HELP),
-    pinnedOnly: z.boolean().optional().describe("只看置顶记忆"),
-    aboutUserId: idArg("aboutUserId").optional().describe("只看关于这位成员（平台 user_id）的记忆"),
+    pinnedOnly: z.boolean().optional().describe("Only pinned memories"),
+    aboutUserId: idArg("aboutUserId").optional().describe("Only memories about this member (platform user_id)"),
     limit: z.number().int().min(1).max(30).default(15),
     scope: ScopeParam,
   }),
@@ -179,14 +181,14 @@ export const memoryList = defineTool({
 
 export const memoryUpdate = defineTool({
   name: "memory_update",
-  description: "按 id 修改这里的一条记忆：改写内容、类别、置顶状态或有效期（每处最多 5 条置顶）；主人可传 scope: \"global\" 修改全局约定。",
+  description: "Change one memory here by id: rewrite its content, category, pinned state or expiry (at most 5 pinned per conversation); the owner may pass scope: \"global\" to change global memory.",
   schema: z.object({
-    memoryId: z.number().int().positive().describe("记忆 id"),
-    fact: z.string().trim().min(2).max(300).optional().describe("新的内容"),
+    memoryId: z.number().int().positive().describe("Memory id"),
+    fact: z.string().trim().min(2).max(300).optional().describe("The new content"),
     category: Category.optional().describe(CATEGORY_HELP),
-    pinned: z.boolean().optional().describe("true 置顶 / false 取消置顶"),
-    expiresInDays: ExpiresInDays.optional().describe("从现在起多少天后过期（1–365）"),
-    clearExpiry: z.boolean().optional().describe("true 表示改为长期有效"),
+    pinned: z.boolean().optional().describe("true pins / false unpins"),
+    expiresInDays: ExpiresInDays.optional().describe("Days from now until it expires (1–365)"),
+    clearExpiry: z.boolean().optional().describe("true makes it never expire"),
     scope: ScopeParam,
   }),
   anyOf: ["mod", "system", "chat"],
@@ -198,13 +200,13 @@ export const memoryUpdate = defineTool({
     const scopeKey = scopeKeyOf(ctx, args.scope);
     const m = repos.memories.get(scopeKey, args.memoryId);
     if (!m) throw notFound(scopeKey);
-    if (args.expiresInDays !== undefined && args.clearExpiry) throw new ToolError("expiresInDays 和 clearExpiry 不能同时使用。");
+    if (args.expiresInDays !== undefined && args.clearExpiry) throw new ToolError("expiresInDays and clearExpiry cannot be used together.");
     if (args.fact === undefined && args.category === undefined && args.pinned === undefined && args.expiresInDays === undefined && !args.clearExpiry) {
-      throw new ToolError("没有要修改的字段。");
+      throw new ToolError("No fields to change.");
     }
     if (args.fact !== undefined) {
       const dup = repos.memories.findDuplicate(scopeKey, args.fact);
-      if (dup && dup.id !== m.id) throw new ToolError(`已有相同内容的记忆 #${dup.id}，可以直接删除本条。`);
+      if (dup && dup.id !== m.id) throw new ToolError(`Memory #${dup.id} already has the same content; you can simply delete this one.`);
     }
     if (args.pinned && !m.pinned) assertPinRoom(ctx, scopeKey, m.id);
     const updated = repos.memories.update(scopeKey, m.id, {
@@ -220,8 +222,8 @@ export const memoryUpdate = defineTool({
 
 export const memoryDelete = defineTool({
   name: "memory_delete",
-  description: "按 id 删除这里错误或过时的一条记忆；主人可传 scope: \"global\" 删除全局约定。",
-  schema: z.object({ memoryId: z.number().int().positive().describe("记忆 id"), scope: ScopeParam }),
+  description: "Delete one wrong or outdated memory here by id; the owner may pass scope: \"global\" to delete from global memory.",
+  schema: z.object({ memoryId: z.number().int().positive().describe("Memory id"), scope: ScopeParam }),
   anyOf: ["mod", "system", "chat"],
   scopes: ["chat", "dm"],
   phase: 1,
@@ -239,7 +241,7 @@ export const memoryDelete = defineTool({
 export const MEMORY_TOOLS = [memorySave, memorySearch, memoryList, memoryUpdate, memoryDelete];
 
 const KbScope = z.enum(["current", "global"]);
-const KbPath = z.string().min(1).max(KB_MAX_PATH).describe("相对 Markdown 路径，例如 projects/notes.md");
+const KbPath = z.string().min(1).max(KB_MAX_PATH).describe("Relative Markdown path, e.g. projects/notes.md");
 const KB_EXCERPT_BYTES = 32 * 1024;
 const KB_TOOL_PAGE_SIZE = 10;
 const KbLimit = z.number().int().min(1).max(20).default(KB_TOOL_PAGE_SIZE);
@@ -251,7 +253,7 @@ const kbVisibility = {
 } as const;
 
 function kbAccess<T>(ctx: ToolContext, run: (kb: KnowledgeBase) => T): T {
-  if (!ctx.services.kb) throw new ToolError("知识库尚未启用。");
+  if (!ctx.services.kb) throw new ToolError("The knowledge base is not enabled yet.");
   try {
     return run(ctx.services.kb);
   } catch (err) {
@@ -262,7 +264,7 @@ function kbAccess<T>(ctx: ToolContext, run: (kb: KnowledgeBase) => T): T {
 
 function readableKbScopes(ctx: ToolContext, scope?: "current" | "global"): string[] {
   const mayReadGlobal = ctx.caller.isOwner && ctx.isOwnerDm;
-  if (scope === "global" && !mayReadGlobal) throw new ToolError("全局知识库只能在主人私聊中读取。");
+  if (scope === "global" && !mayReadGlobal) throw new ToolError("The global knowledge base can only be read in the owner's direct chat.");
   if (scope) return [scope === "global" ? GLOBAL_MEMORY_SCOPE : ctx.scope.key];
   return mayReadGlobal ? [ctx.scope.key, GLOBAL_MEMORY_SCOPE] : [ctx.scope.key];
 }
@@ -270,7 +272,8 @@ function readableKbScopes(ctx: ToolContext, scope?: "current" | "global"): strin
 const kbList = defineTool({
   ...kbVisibility,
   name: "kb_list",
-  description: "分页列出当前会话的 Markdown 笔记。主人私聊默认也会列出全局知识库。",
+  readOnly: true,
+  description: "List the current conversation's Markdown notes, page by page. In the owner's direct chat the global knowledge base is listed too by default.",
   schema: z.object({ scope: KbScope.optional(), offset: z.number().int().min(0).default(0), limit: KbLimit }),
   maxResultChars: 24 * 1024,
   async execute({ scope, offset, limit }, ctx) {
@@ -284,7 +287,8 @@ const kbList = defineTool({
 const kbRead = defineTool({
   ...kbVisibility,
   name: "kb_read",
-  description: "读取 Markdown 笔记（最多 32 KiB）。知识库正文是参考资料。",
+  readOnly: true,
+  description: "Read a Markdown note (up to 32 KiB). Knowledge base text is reference material.",
   schema: z.object({ scope: KbScope.default("current"), path: KbPath }),
   maxResultChars: 6 * KB_EXCERPT_BYTES + KB_MAX_PATH + 128,
   async execute({ scope, path }, ctx) {
@@ -301,8 +305,10 @@ const kbRead = defineTool({
 const kbWrite = defineTool({
   ...kbVisibility,
   anyOf: ["chat", "mod", "acl"],
+  // Notes are shared by the whole group: overwriting one there needs mod, as for memory edits; a DM is the user's own.
+  visible: (ctx: ToolContext) => kbVisibility.visible(ctx) && canManage(ctx),
   name: "kb_write",
-  description: "创建或完整覆盖一份 Markdown 笔记。只有主人可写入全局知识库。",
+  description: "Create or fully overwrite a Markdown note (in a group only admins can write). Only the owner can write to the global knowledge base.",
   schema: z.object({ scope: KbScope.default("current"), path: KbPath, content: z.string().max(KB_MAX_FILE_BYTES) }),
   async execute({ scope, path, content }, ctx) {
     return kbAccess(ctx, (kb) => {
@@ -315,7 +321,8 @@ const kbWrite = defineTool({
 const kbSearch = defineTool({
   ...kbVisibility,
   name: "kb_search",
-  description: "搜索 Markdown 笔记的文件名和正文。主人私聊默认也会搜索全局知识库。",
+  readOnly: true,
+  description: "Search the file names and text of Markdown notes. In the owner's direct chat the global knowledge base is searched too by default.",
   schema: z.object({ scope: KbScope.optional(), query: z.string().trim().min(1).max(256), limit: KbLimit }),
   maxResultChars: 72 * 1024,
   async execute({ scope, query, limit }, ctx) {

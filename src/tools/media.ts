@@ -13,8 +13,8 @@ async function delivered<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (err) {
-    if (err instanceof ChannelUnsupportedError) throw new ToolError(`当前聊天平台不支持这个操作：${err.message}`);
-    if (err instanceof OutboundValidationError) throw new ToolError(`参数不符合要求：${err.message}`);
+    if (err instanceof ChannelUnsupportedError) throw new ToolError(`The current chat platform does not support this action: ${err.message}`);
+    if (err instanceof OutboundValidationError) throw new ToolError(`The arguments do not meet the requirements: ${err.message}`);
     throw err;
   }
 }
@@ -22,11 +22,11 @@ async function delivered<T>(work: () => Promise<T>): Promise<T> {
 export const chatReact = defineTool({
   name: "chat_react",
   description:
-    "给一条消息加上（或移除）机器人的表情回应。省略 message_id 时作用于当前消息所回复的消息，没有回复时作用于当前消息本身。" +
-    "emoji 传一个表情（如 👍、❤️、🔥），传 null 或空字符串表示移除机器人的回应。不同平台支持的表情集合不同。",
+    "Add (or remove) the bot's emoji reaction on a message. Without message_id it applies to the message the current message replies to, or to the current message itself when it is not a reply. " +
+    "Pass one emoji in emoji (such as 👍, ❤️, 🔥); pass null or an empty string to remove the bot's reaction. Platforms support different emoji sets.",
   schema: z.object({
-    message_id: idArg("message_id").optional().describe("目标消息的 msg_id；省略时使用被回复的消息或当前消息"),
-    emoji: z.string().trim().max(64).nullable().describe("表情，例如 👍；null 或空字符串表示移除回应"),
+    message_id: idArg("message_id").optional().describe("msg_id of the target message; when omitted, the replied-to message or the current message"),
+    emoji: z.string().trim().max(64).nullable().describe("The emoji, e.g. 👍; null or an empty string removes the reaction"),
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
@@ -34,7 +34,7 @@ export const chatReact = defineTool({
   visible: (ctx) => ctx.services.port.supports(ctx.scope.key, "react"),
   async execute(args, ctx) {
     const messageId = args.message_id ?? ctx.turn?.replyToMessageId ?? ctx.turn?.triggerMessageId;
-    if (!messageId) throw new ToolError("请提供 message_id，或「回复」要回应的消息后再下达指令。");
+    if (!messageId) throw new ToolError("Provide message_id, or give the instruction as a reply to the message to react to.");
     const emoji = args.emoji?.trim() ? args.emoji.trim() : null;
     await delivered(() => ctx.services.port.react(ctx.scope.key, messageId, emoji));
     return emoji ? { ok: true, action: "reacted", messageId, emoji } : { ok: true, action: "removed", messageId };
@@ -44,30 +44,30 @@ export const chatReact = defineTool({
 export const chatSendPoll = defineTool({
   name: "chat_send_poll",
   description:
-    "在当前群发起一个投票（type=regular）或测验（type=quiz，需给出 correct_option_index）。" +
-    `问题最多 ${POLL_LIMITS.questionChars} 字，选项 ${POLL_LIMITS.minOptions}–${POLL_LIMITS.maxOptions} 个，每个最多 ${POLL_LIMITS.optionChars} 字。`,
+    "Start a poll (type=regular) or a quiz (type=quiz, needs correct_option_index) in the current group. " +
+    `The question has at most ${POLL_LIMITS.questionChars} characters; ${POLL_LIMITS.minOptions}–${POLL_LIMITS.maxOptions} options of at most ${POLL_LIMITS.optionChars} characters each.`,
   schema: z.object({
-    question: z.string().trim().min(1).max(POLL_LIMITS.questionChars).describe("投票问题"),
+    question: z.string().trim().min(1).max(POLL_LIMITS.questionChars).describe("The poll question"),
     options: z
       .array(z.string().trim().min(1).max(POLL_LIMITS.optionChars))
       .min(POLL_LIMITS.minOptions)
       .max(POLL_LIMITS.maxOptions)
-      .describe("选项列表"),
-    type: z.enum(["regular", "quiz"]).default("regular").describe("regular=普通投票；quiz=测验（有唯一正确答案）"),
-    is_anonymous: z.boolean().optional().describe("是否匿名投票（默认按平台默认值）"),
-    allows_multiple_answers: z.boolean().optional().describe("是否允许多选（测验不可多选）"),
-    correct_option_index: z.number().int().min(0).optional().describe("测验的正确选项序号（从 0 开始）"),
-    explanation: z.string().trim().max(POLL_LIMITS.explanationChars).optional().describe("测验答错时展示的解释"),
-    open_period_sec: z.number().int().min(5).max(600).optional().describe("投票自动关闭前的秒数（5–600）"),
+      .describe("The list of options"),
+    type: z.enum(["regular", "quiz"]).default("regular").describe("regular=ordinary poll; quiz=quiz (exactly one correct answer)"),
+    is_anonymous: z.boolean().optional().describe("Whether the poll is anonymous (default: the platform default)"),
+    allows_multiple_answers: z.boolean().optional().describe("Whether multiple answers are allowed (not for a quiz)"),
+    correct_option_index: z.number().int().min(0).optional().describe("Index of the quiz's correct option (from 0)"),
+    explanation: z.string().trim().max(POLL_LIMITS.explanationChars).optional().describe("Explanation shown when a quiz answer is wrong"),
+    open_period_sec: z.number().int().min(5).max(600).optional().describe("Seconds before the poll closes automatically (5–600)"),
   }),
   anyOf: ["chat"],
   scopes: ["chat"],
   phase: 1,
   visible: (ctx) => ctx.services.port.supports(ctx.scope.key, "sendPoll"),
   async execute(args, ctx) {
-    if (args.type === "quiz" && args.correct_option_index === undefined) throw new ToolError("测验需要提供 correct_option_index。");
+    if (args.type === "quiz" && args.correct_option_index === undefined) throw new ToolError("A quiz needs correct_option_index.");
     if (args.correct_option_index !== undefined && args.correct_option_index >= args.options.length) {
-      throw new ToolError("correct_option_index 超出了选项范围。");
+      throw new ToolError("correct_option_index is outside the range of options.");
     }
     const messageId = await delivered(() =>
       ctx.services.port.sendPoll(
@@ -91,7 +91,7 @@ export const chatSendPoll = defineTool({
 
 export const mediaGenerateImage = defineTool({
   name: "media_generate_image",
-  description: "根据描述生成一张图片并发送到当前会话，可附加说明文字。",
+  description: "Generate an image from a description and send it to the current conversation, optionally with a caption.",
   schema: z.object({
     prompt: z.string().trim().min(1).max(8_000),
     caption: z.string().trim().max(1_000).optional(),
@@ -102,7 +102,7 @@ export const mediaGenerateImage = defineTool({
   visible: (ctx) => ctx.services.multimodal?.configured("image") === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "photo"),
   async execute(args, ctx) {
     const { multimodal, privacy, port } = ctx.services;
-    if (!multimodal) throw new ToolError("请先在模型设置中配置 image 槽位。");
+    if (!multimodal) throw new ToolError("Configure the image slot in the model settings first.");
     const signal = ctx.limits?.signal;
     const { bytes, mime } = await multimodal.generateImage(privacy.forModel(args.prompt, false), { signal });
     signal?.throwIfAborted();
@@ -117,7 +117,7 @@ export const mediaGenerateImage = defineTool({
 
 export const mediaGenerateSpeech = defineTool({
   name: "media_generate_speech",
-  description: "把文字转成语音消息并发送到当前会话。",
+  description: "Turn text into a voice message and send it to the current conversation.",
   schema: z.object({
     text: z.string().trim().min(1).max(4_096),
     voice: z.string().trim().min(1).max(80).optional(),
@@ -128,7 +128,7 @@ export const mediaGenerateSpeech = defineTool({
   visible: (ctx) => ctx.services.multimodal?.configured("tts") === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "voice"),
   async execute(args, ctx) {
     const { multimodal, privacy, port } = ctx.services;
-    if (!multimodal) throw new ToolError("请先在模型设置中配置 tts 槽位。");
+    if (!multimodal) throw new ToolError("Configure the tts slot in the model settings first.");
     const signal = ctx.limits?.signal;
     const { bytes, mime } = await multimodal.synthesize(privacy.forModel(args.text, false), {
       voice: args.voice, format: "opus", signal,

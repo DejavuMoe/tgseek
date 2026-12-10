@@ -59,7 +59,7 @@ export function wrapPluginTool(spec: PluginToolSpec, pluginId: string, lifetime:
     visible: () => lifetime.active(),
     phase: 3,
     async execute(args: unknown, t: ToolContext) {
-      if (!lifetime.active()) throw new PluginToolError(`工具 ${spec.name} 当前不可用。`);
+      if (!lifetime.active()) throw new PluginToolError(`Tool ${spec.name} is currently unavailable.`);
       const controller = new AbortController();
       const turn = t.turn
         ? {
@@ -83,7 +83,7 @@ export function wrapPluginTool(spec: PluginToolSpec, pluginId: string, lifetime:
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort(new Error("timeout"));
-          reject(new PluginToolError(`工具 ${spec.name} 超过 ${Math.round(timeoutMs / 1000)} 秒没有完成，已停止。`));
+          reject(new PluginToolError(`Tool ${spec.name} did not finish within ${Math.round(timeoutMs / 1000)} seconds and was stopped.`));
         }, timeoutMs);
       });
       try {

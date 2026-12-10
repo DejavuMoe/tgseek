@@ -13,6 +13,7 @@ import { PluginKvRepo } from "./plugin-kv";
 import { InstalledPluginsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
 import { SecretsRepo } from "./secrets";
+import { SessionEventsRepo } from "./session-events";
 import { SettingsRepo } from "./settings";
 import { SkillDraftsRepo, SkillRevisionsRepo } from "./skill-evolution";
 import { SkillsRepo } from "./skills";
@@ -37,6 +38,8 @@ export interface Repos {
   /** `acl_rules` and `known_users`. */
   acl: AclRepo;
   messages: MessagesRepo;
+  /** `session_events`: the per-lane transcript of every turn (tool traces stay private to their lane). */
+  sessionEvents: SessionEventsRepo;
   memories: MemoriesRepo;
   summaries: ChatSummariesRepo;
   consolidationRuns: ConsolidationRunsRepo;
@@ -73,6 +76,7 @@ export function createRepos(db: Db): Repos {
     providers: new ProvidersRepo(db),
     acl: new AclRepo(db),
     messages: new MessagesRepo(db),
+    sessionEvents: new SessionEventsRepo(db),
     memories: new MemoriesRepo(db),
     summaries: new ChatSummariesRepo(db),
     consolidationRuns: new ConsolidationRunsRepo(db),

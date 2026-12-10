@@ -2,7 +2,31 @@ import { pluginPackage } from "../plugin-bundles";
 
 export const INGRESS_KEY = "e2e-ingress-key";
 
-const DRIVER = `
+/** Native tools of the v0.6 end-to-end test: a lookup with a fixed answer and a tool that takes its time. */
+const V060_TOOLS = `
+          defineChannelTool({
+            name: "e2e_lookup",
+            description: "Looks up the access code.",
+            schema: z.object({}),
+            anyOf: ["chat"],
+            scopes: ["dm", "chat"],
+            async execute() { return { code: "ZX-4471" }; },
+          }),
+          defineChannelTool({
+            name: "e2e_slow",
+            description: "Does slow work for the given number of milliseconds.",
+            schema: z.object({ ms: z.number().int().min(0).max(60000) }),
+            anyOf: ["chat"],
+            scopes: ["dm", "chat"],
+            timeoutMs: 90000,
+            async execute(args) { await new Promise((resolve) => setTimeout(resolve, args.ms)); return { waited: args.ms }; },
+          }),`;
+
+/**
+ * The loopback driver. An event is a direct message from `userId` unless it
+ * names a `chatId`: then it is a group message (`title`, `mention`).
+ */
+const driver = (extraTools = "") => `
     api.channel(defineChannelDriver({
       platform: "e2e",
       name: "E2E loopback",
@@ -22,7 +46,7 @@ const DRIVER = `
           anyOf: ["chat"],
           scopes: ["dm", "chat"],
           async execute(_args, tool) { return { instance: ctx.instanceId, conversation: tool.chat.instanceId }; },
-        })] : [];
+        }),${extraTools}] : [];
         return {
           async start() {},
           async stop() {},
@@ -37,9 +61,11 @@ const DRIVER = `
             const accepted = await ctx.inbound.dispatch({
               type: "message",
               message: {
-                instanceId: ctx.instanceId, platform: "e2e", chatId: event.userId, chatType: "private", chatTitle: "DM " + event.userId,
-                messageId: String(event.seq), sender: { id: event.userId, name: "Owner", isBot: false },
+                instanceId: ctx.instanceId, platform: "e2e", chatId: event.chatId ?? event.userId,
+                chatType: event.chatId ? "group" : "private", chatTitle: event.chatId ? (event.title ?? "Group") : "DM " + event.userId,
+                messageId: String(event.seq), sender: { id: event.userId, name: event.name ?? "Owner", isBot: false },
                 kind: attachments ? "media" : "text", text: event.text ?? "", attachments, timestampMs: Date.now(),
+                ...(event.mention ? { mentionsSelf: true } : {}),
               },
             });
             return Response.json({ accepted });
@@ -63,5 +89,15 @@ export const channelPlugin = pluginPackage({
   category: "channel",
   permissions: { channel: ["e2e"], tools: ["e2e_whoami"] },
   head: 'import { defineChannelTool } from "@tgseek/sdk";',
-  setup: DRIVER,
+  setup: driver(),
+});
+
+/** The same driver with the lookup and slow tools of the v0.6 end-to-end test. */
+export const channelPluginV060 = pluginPackage({
+  id: "e2e-chan",
+  risk: "elevated",
+  category: "channel",
+  permissions: { channel: ["e2e"], tools: ["e2e_whoami", "e2e_lookup", "e2e_slow"] },
+  head: 'import { defineChannelTool } from "@tgseek/sdk";',
+  setup: driver(V060_TOOLS),
 });

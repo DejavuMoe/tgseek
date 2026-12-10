@@ -433,14 +433,14 @@ describe("inbound images", () => {
       notes: [],
     });
     const spoofed = await collectInboundImages([image(mime, new TextEncoder().encode("<html>"))], { supportsVision: true });
-    expect(spoofed).toEqual({ images: [], notes: ["[提示：图片格式与文件内容不符，已跳过]"] });
+    expect(spoofed).toEqual({ images: [], notes: ["[note: an image does not match its declared format and was skipped]"] });
   });
 
   test("a text-only model gets one note and nothing is downloaded", async () => {
     const candidates = [image("image/jpeg", jpeg), image("image/png", png)];
     expect(await collectInboundImages(candidates, { supportsVision: false })).toEqual({
       images: [],
-      notes: ["[提示：消息包含图片，但当前聊天模型不支持视觉识别，无法查看图片内容]"],
+      notes: ["[note: the message carries an image, but the current chat model has no vision, so the image cannot be seen]"],
     });
     expect(candidates.map((c) => c.loads)).toEqual([0, 0]);
     expect(await collectInboundImages([], { supportsVision: false })).toEqual({ images: [], notes: [] });
@@ -459,12 +459,12 @@ describe("inbound images", () => {
     const pdf = image("application/pdf", png);
     expect(await collectInboundImages([big, pdf], { supportsVision: true })).toEqual({
       images: [],
-      notes: ["[提示：图片超过 4 MB，已跳过]", "[提示：附件格式不受支持，已跳过]"],
+      notes: ["[note: an image is larger than 4 MB and was skipped]", "[note: an attachment has an unsupported format and was skipped]"],
     });
     expect([big.loads, pdf.loads]).toEqual([0, 0]);
     // The platform under-reported the size: the bytes themselves are measured too.
     const lying = image("image/jpeg", new Uint8Array(MAX_IMAGE_BYTES + 1), { size: 10 });
-    expect(await collectInboundImages([lying], { supportsVision: true })).toEqual({ images: [], notes: ["[提示：图片超过 4 MB，已跳过]"] });
+    expect(await collectInboundImages([lying], { supportsVision: true })).toEqual({ images: [], notes: ["[note: an image is larger than 4 MB and was skipped]"] });
   });
 
   test("a mismatched signature or a failed download becomes a note; the others still load", async () => {
@@ -476,7 +476,7 @@ describe("inbound images", () => {
     });
     const good = image("image/png", png);
     const result = await collectInboundImages([mismatch, failing, good], { supportsVision: true });
-    expect(result.notes).toEqual(["[提示：图片格式与文件内容不符，已跳过]", "[提示：图片下载失败，已跳过]"]);
+    expect(result.notes).toEqual(["[note: an image does not match its declared format and was skipped]", "[note: an image could not be downloaded and was skipped]"]);
     expect(result.images).toEqual([{ type: "image", mimeType: "image/png", base64: Buffer.from(png).toString("base64") }]);
   });
 
@@ -496,7 +496,7 @@ describe("inbound images", () => {
       const result = await collectInboundImages([stalled], { supportsVision: true });
       expect(timeout).toHaveBeenCalledWith(15_000);
       expect(seen).toBe(abort.signal);
-      expect(result).toEqual({ images: [], notes: ["[提示：图片下载失败，已跳过]"] });
+      expect(result).toEqual({ images: [], notes: ["[note: an image could not be downloaded and was skipped]"] });
     } finally {
       timeout.mockRestore();
     }

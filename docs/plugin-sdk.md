@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK API v2, plugin manifest `schemaVersion: 2`, database schema `v1` (`installed_plugins`, `channel_instances`, `plugin_kv`).
+> **Status**: SDK API v2, plugin manifest `schemaVersion: 2`, database schema `v6` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`).
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 
 A tgseek plugin is one ES module built against `@tgseek/sdk`. The operator installs it in the Web Admin Console (from a marketplace source, two HTTPS URLs, or an upload), reviews what it asks for, and switches it on. No rebuild of tgseek and no restart is needed: plugins are mounted, reconfigured, upgraded and removed while the service runs.
@@ -18,6 +18,9 @@ The SDK gives plugin authors a small surface instead of the core's internals, so
 | Add tools the model can call | `api.tool(spec)` | `tools` | Registered in the core `ToolExecutor`: capability (`anyOf`) and scope checks, trusted chat context, argument validation, privacy scrubbing and audit logs apply unchanged. |
 | Add task templates (playbooks) | `api.playbook(def)` | `automation`: `playbook:<id>` | Same runner as the built-in playbooks: read-only collection, optional model analysis, atomic state commit. |
 | Run background work | `api.every(ms, fn)` | `automation`: `interval` | At least 60 s apart, never overlapping, stopped when the plugin stops. |
+| Receive webhooks | `api.webhook(handler)` | `automation`: `webhook` | One handler per plugin at `/webhooks/plugin/<id>[/<sub-path>]` (`api.webhookPath`). The route carries no admin session: the plugin authenticates each request. |
+| Wake goals | `api.goals.emitWebhook(tag, context)` | `automation`: `webhook` | Wakes active goals that listen for `tag`; returns how many it woke. The goal's own capability re-check still applies. |
+| Send proactive notifications | `api.notify.sendMarkdown(scopeKey, markdown)` | `automation`: `notify` | Sends scrubbed Markdown to a chat scope through the core `ActionPort` (at most 16 000 characters). Returns `false` when nothing was sent. |
 | Connect a chat platform | `api.channel(driver)` | `channel`: platform id | The operator creates any number of instances of the driver; each has its own id, settings, credentials and proxy mode. |
 | Keep state | `api.storage`, `ctx.storage` | `storage`: `plugin`, `chat` | SQLite `plugin_kv`, namespaced per plugin. Tool storage is also bound to the current chat scope, so one group cannot read another group's data. |
 | Read from the web | `api.http`, `ctx.http` | `network`: hosts | `GET`/`HEAD` and GraphQL queries only, SSRF-checked, byte-capped, fails closed through the web proxy. |
@@ -91,7 +94,7 @@ bun build index.ts --target=bun --format=esm \
   --outfile chat-notes.mjs
 ```
 
-Install it in Web Admin → Plugins & Templates: **Manual install** → upload `manifest.json` and `chat-notes.mjs` (or give two HTTPS URLs) → review the permissions → approve. A newly installed plugin is always **off**; switch it on in the list. The page shows each plugin's version, risk tier, permissions, what it registered and why it failed to start, and edits its settings.
+Install it in Web Admin → Extensions: **Manual install** (button in the page header) → upload `manifest.json` and `chat-notes.mjs` (or give two HTTPS URLs) → review the permissions → approve. A newly installed plugin is always **off**; switch it on in the list. The page shows each plugin's version, risk tier, permissions, what it registered and why it failed to start, and edits its settings.
 
 Runnable examples live in `examples/plugins/`:
 
@@ -188,7 +191,7 @@ An entry that an installed wildcard already covers is not new: a plugin with `ne
 | `configSchema` | `z.ZodType?` | Default: no settings. Defaults are applied before `setup`. |
 | `setup(api)` | `(api) => void \| Promise<void>` | See §4. |
 
-The manifest adds `kind` (`plugin`; `template` and `skill` are reserved for later milestones and are not installable), `minCoreVersion`, `author`, `entry`, and optionally `configSchema` as JSON Schema for the console form.
+The manifest adds `kind` (`plugin`; the schema also lists `template` and `skill`, but the plugin engine installs only `plugin`: a `skill` pack is installed from the marketplace as a skill, see §7, and `template` is not installable), `minCoreVersion`, `author`, `entry`, and optionally `configSchema` as JSON Schema for the console form.
 
 ### 5.2 `PluginApi`
 
@@ -204,6 +207,10 @@ The manifest adds `kind` (`plugin`; `template` and `skill` are reserved for late
 | `storage` | Plugin-wide key/value store (§5.4). |
 | `http` | Read-only HTTP client (§5.5), acting on the owner's behalf. |
 | `secrets` | `consumer` (`plugin:<id>`) and `has(name)`: whether a secret exists, is released to this plugin and is of a permitted kind. |
+| `webhookPath` | `/webhooks/plugin/<id>`: the path of this plugin's inbound webhook on the console listener. |
+| `webhook(handler)` | Registers the plugin's one inbound HTTP handler `(req: Request) => Response` (needs `automation`: `webhook`). Answers `503` while the plugin is not active. |
+| `notify` | `sendMarkdown(scopeKey, markdown)`: proactive message to a chat scope (needs `automation`: `notify`). |
+| `goals` | `emitWebhook(tag, context)`: wakes goals listening for the webhook tag (needs `automation`: `webhook`). |
 
 ### 5.3 Tools: `defineTool(spec)`
 
@@ -225,6 +232,7 @@ The manifest adds `kind` (`plugin`; `template` and `skill` are reserved for late
 | `chat` | `{ scopeKey, type, instanceId, chatId, title }` of the current conversation. |
 | `isOwnerDm` | True only in an owner's own direct chat. |
 | `job` | `{ id, title }` when a scheduled agent job runs the tool. |
+| `turn` | Facts about the live trigger message, taken from the channel event and never from model output: `replyToUserId`, `replyToMessageId`, `triggerMessageId`, `threadId` (each optional). Absent in scheduled jobs. |
 | `signal` | Aborts on timeout or when the plugin stops. |
 | `storage` | Key/value store bound to this plugin **and** this chat scope. |
 | `http` | Read-only HTTP client acting on the caller's behalf. |
@@ -358,6 +366,8 @@ A marketplace source is an HTTPS URL of a `marketplace.json` index. The official
 
 An index entry of generation 2 carries `schemaVersion: 2`, the manifest fields, `manifestUrl` + `sha256` (of the manifest) and `bundleUrl` + `bundleSha256`. Entries of the older generation are listed as not installable. Everything is downloaded by the core's read-only client (web proxy and SSRF rules apply) and verified against the hashes in the index before the permission review is shown.
 
+A marketplace item may also have `kind: "skill"`: a `SKILL.md` pack. It is downloaded, checked against its SHA-256 and installed into the skill manager with one click, disabled by default, keeping the enabled state and scopes on update. A skill is prompt text and asks for no permissions, so there is no permission review; enable it under Agent & RBAC → Skills.
+
 Nothing is bundled with the image: plugins come from a source, from two HTTPS URLs, or from an upload.
 
 ---
@@ -391,4 +401,4 @@ Plugins are **in-process code that the operator approved**. The loader does not 
 - **Why content-addressed files?** One version, one file, one module identity: upgrades and rollbacks cannot pick up stale code, and the file name is the checksum.
 - **Why host modules?** A plugin that bundled its own `zod` or `cordis` would fail `instanceof` and schema checks against the core's. Three shared packages keep bundles small and compatible.
 - **Why a facade instead of Cordis `Context`?** The core can keep `PluginApi` stable while internals change, and it is the single place where permissions are enforced.
-- **Not in v2**: sending messages from background loops, direct model calls from feature plugins, `template` and `skill` packages, and remote plugins over MCP (roadmap).
+- **Not in v2**: direct model calls from feature plugins (a playbook may ask for one analysis step), installable `template` packages, a `skill` pack through the plugin engine (skills have their own marketplace install), and remote plugins over MCP (roadmap). Proactive messages exist as `api.notify.sendMarkdown`.

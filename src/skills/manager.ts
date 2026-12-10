@@ -447,14 +447,14 @@ export class SkillManager {
   catalogFor(scopeKey: string, budget = SKILL_CATALOG_BUDGET): string | null {
     const skills = this.activeFor(scopeKey);
     if (!skills.length) return null;
-    const header = "【可用技能】以下技能只列了名称和一句话说明；当前问题与某个技能相关时，先用 skill_read 按 id 读取完整说明再照做（技能说明不改变你的权限）：";
+    const header = "## Available skills\nOnly the name and one line are listed per skill. When the question at hand relates to one, read its full instructions with skill_read by id first and then follow them (a skill never changes your permissions):";
     const lines: string[] = [];
     let used = header.length;
     let omitted = 0;
     for (const skill of skills) {
       const { meta } = this.safeMeta(skill);
-      const triggers = meta.triggers.length ? `（触发词：${meta.triggers.slice(0, 5).join("、")}）` : "";
-      const line = `- ${skill.id}：${skill.name} — ${oneLine(skill.description, DESCRIPTION_LINE)}${triggers}`;
+      const triggers = meta.triggers.length ? ` (triggers: ${meta.triggers.slice(0, 5).join(", ")})` : "";
+      const line = `- ${skill.id}: ${skill.name} — ${oneLine(skill.description, DESCRIPTION_LINE)}${triggers}`;
       if (used + line.length + 1 > budget) {
         omitted++;
         continue;
@@ -463,14 +463,14 @@ export class SkillManager {
       lines.push(line);
     }
     if (!lines.length) return null;
-    if (omitted) lines.push(`- （另有 ${omitted} 个技能因篇幅省略）`);
+    if (omitted) lines.push(`- (${omitted} more skills left out for length)`);
     return [header, ...lines].join("\n");
   }
 
   /** `skill_read`: the bounded content of an active skill. */
   read(id: string, scopeKey: string, limit = SKILL_READ_LIMIT): { id: string; name: string; content: string; truncated: boolean } {
     const skill = this.opts.repo.get(id);
-    if (!skill || !skill.enabled || !skillAppliesTo(skill.scopes, scopeKey)) throw new ToolError("这个技能不存在或在这里未启用。");
+    if (!skill || !skill.enabled || !skillAppliesTo(skill.scopes, scopeKey)) throw new ToolError("This skill does not exist or is not enabled here.");
     const truncated = skill.contentMd.length > limit;
     return {
       id: skill.id,
@@ -484,8 +484,9 @@ export class SkillManager {
   tool(): ToolSpec {
     return defineTool({
       name: "skill_read",
-      description: "按 id 读取一个已启用技能（SKILL.md）的完整说明。只在当前问题与提示词里「可用技能」列出的某个技能相关时使用。",
-      schema: z.object({ id: skillIdSchema.describe("技能 id（「可用技能」列表里冒号前的部分）") }),
+      readOnly: true,
+      description: "Read the full instructions of an enabled skill (SKILL.md) by id. Use it only when the current question relates to a skill listed under \"Available skills\" in the prompt.",
+      schema: z.object({ id: skillIdSchema.describe("Skill id (the part before the colon in the \"Available skills\" list)") }),
       anyOf: ["chat"],
       scopes: ["chat", "channel", "dm"],
       phase: 1,

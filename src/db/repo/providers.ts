@@ -38,8 +38,20 @@ export interface ProviderModel {
   baseUrl: string | null;
   supportsVision: boolean | null;
   enabled: boolean;
+  /** Tokens of the model's whole window; null when nobody has said (schema v6). */
+  contextWindow: number | null;
+  /** Largest reply the model produces, in tokens; null when unknown. */
+  maxOutputTokens: number | null;
+  /** Calibration of the token estimate, learned from reported input tokens; null before the first observation. */
+  tokenRatio: number | null;
   updatedAt: number;
 }
+
+/** A model row as callers write it: the limits are optional and kept when left out. */
+export type ProviderModelInput = Omit<ProviderModel, "updatedAt" | "contextWindow" | "maxOutputTokens" | "tokenRatio"> & {
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+};
 
 interface ProviderRow {
   id: string;
@@ -69,6 +81,9 @@ interface ProviderModelRow {
   base_url: string | null;
   supports_vision: number | null;
   enabled: number;
+  context_window: number | null;
+  max_output_tokens: number | null;
+  token_ratio: number | null;
   updated_at: number;
 }
 
@@ -118,6 +133,9 @@ function toProviderModel(row: ProviderModelRow): ProviderModel {
     baseUrl: row.base_url ?? null,
     supportsVision: row.supports_vision === null ? null : row.supports_vision === 1,
     enabled: row.enabled === 1,
+    contextWindow: row.context_window ?? null,
+    maxOutputTokens: row.max_output_tokens ?? null,
+    tokenRatio: row.token_ratio ?? null,
     updatedAt: row.updated_at,
   };
 }
@@ -237,17 +255,24 @@ export class ProvidersRepo {
       .map(toProviderModel);
   }
 
-  upsertModel(m: Omit<ProviderModel, "updatedAt">): ProviderModel {
+  /** Saves a model row. `contextWindow` and `maxOutputTokens` left `undefined` keep their stored values. */
+  upsertModel(m: ProviderModelInput): ProviderModel {
+    const current = this.getModel(m.providerId, m.modelId);
+    const contextWindow = m.contextWindow === undefined ? (current?.contextWindow ?? null) : m.contextWindow;
+    const maxOutputTokens = m.maxOutputTokens === undefined ? (current?.maxOutputTokens ?? null) : m.maxOutputTokens;
     this.db
       .query(
-        `INSERT INTO provider_models (provider_id, model_id, display_name, protocol, base_url, supports_vision, enabled, updated_at)
-         VALUES ($provider_id, $model_id, $display_name, $protocol, $base_url, $supports_vision, $enabled, $now)
+        `INSERT INTO provider_models
+           (provider_id, model_id, display_name, protocol, base_url, supports_vision, enabled, context_window, max_output_tokens, updated_at)
+         VALUES ($provider_id, $model_id, $display_name, $protocol, $base_url, $supports_vision, $enabled, $context_window, $max_output_tokens, $now)
          ON CONFLICT(provider_id, model_id) DO UPDATE SET
            display_name = excluded.display_name,
            protocol = excluded.protocol,
            base_url = excluded.base_url,
            supports_vision = excluded.supports_vision,
            enabled = excluded.enabled,
+           context_window = excluded.context_window,
+           max_output_tokens = excluded.max_output_tokens,
            updated_at = excluded.updated_at`,
       )
       .run({
@@ -258,11 +283,26 @@ export class ProvidersRepo {
         base_url: m.baseUrl,
         supports_vision: m.supportsVision === null ? null : m.supportsVision ? 1 : 0,
         enabled: m.enabled ? 1 : 0,
+        context_window: contextWindow,
+        max_output_tokens: maxOutputTokens,
         now: Date.now(),
       });
     const saved = this.getModel(m.providerId, m.modelId);
     if (!saved) throw new Error(`provider model ${m.providerId}/${m.modelId} was not saved`);
     return saved;
+  }
+
+  /**
+   * Stores the calibration ratio of a model the operator has listed. A model
+   * without a row is left alone (no row is invented for it); returns whether
+   * a row was updated.
+   */
+  setTokenRatio(providerId: string, modelId: string, ratio: number): boolean {
+    return (
+      this.db
+        .query("UPDATE provider_models SET token_ratio = $ratio WHERE provider_id = $provider_id AND model_id = $model_id")
+        .run({ provider_id: providerId, model_id: modelId, ratio }).changes > 0
+    );
   }
 
   deleteModel(providerId: string, modelId: string): boolean {

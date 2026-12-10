@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { McpClient } from "../src/mcp/client";
-import { McpManager } from "../src/mcp/manager";
+import { McpManager, type McpManagerOptions } from "../src/mcp/manager";
 import { mcpServerConfigSchema } from "../src/mcp/types";
 import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
@@ -20,19 +20,29 @@ afterEach(() => {
   while (cleanup.length) cleanup.pop()!();
 });
 
-function fixture(allowDangerousPlugins = false) {
+async function until(check: () => boolean, ms = 5_000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("condition not reached");
+    await Bun.sleep(10);
+  }
+}
+
+function fixture(allowDangerousPlugins = false, extra: Partial<McpManagerOptions> = {}) {
   const repos = freshRepos();
   const vault = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const executor = new ToolExecutor([], silentLog);
-  const options = { vault, allowDangerousPlugins, log: silentLog };
+  const options: McpManagerOptions = { vault, allowDangerousPlugins, log: silentLog, ...extra };
   const manager = new McpManager(repos.mcpServers, executor, options);
   cleanup.push(() => repos.db.close(), () => manager.close());
   const ctx: ToolContext = toolCtx(makeServices(repos, makePort(repos).port, { tools: executor }), { caps: ["system"] });
   return { repos, vault, executor, manager, options, ctx };
 }
 
-function mock() {
+/** A Streamable HTTP server listing `list` (first page: one tool); `expire()` drops the current session like a restart. */
+function mock(list: readonly unknown[] = tools) {
   const calls: { method: string; params?: unknown; session: string | null; authorization: string | null }[] = [];
+  let sessions = 0;
   const remote = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
@@ -40,16 +50,19 @@ function mock() {
       const session = req.headers.get("Mcp-Session-Id");
       calls.push({ method, params, session, authorization: req.headers.get("authorization") });
       if (method === "initialize") {
+        sessions++;
         return Response.json({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18" } },
-          { headers: { "Mcp-Session-Id": "mock-session" } });
+          { headers: { "Mcp-Session-Id": `mock-session-${sessions}` } });
       }
-      if (session !== "mock-session" || req.headers.get("MCP-Protocol-Version") !== "2025-06-18") {
+      // An unknown session id gets 404, as the specification asks of a server that dropped it.
+      if (session && session !== `mock-session-${sessions}`) return new Response(null, { status: 404 });
+      if (!session || req.headers.get("MCP-Protocol-Version") !== "2025-06-18") {
         return new Response(null, { status: 400 });
       }
       if (method === "notifications/initialized") return new Response(null, { status: 202 });
       if (method === "tools/list") {
-        return Response.json({ jsonrpc: "2.0", id, result: params.cursor ? { tools: tools.slice(1) }
-          : { tools: tools.slice(0, 1), nextCursor: "second" } });
+        return Response.json({ jsonrpc: "2.0", id, result: params.cursor ? { tools: list.slice(1) }
+          : { tools: list.slice(0, 1), nextCursor: "second" } });
       }
       const data = JSON.stringify({ jsonrpc: "2.0", id, result: { content: [TOKEN] } });
       return new Response(new ReadableStream({
@@ -65,7 +78,7 @@ function mock() {
   const config = mcpServerConfigSchema.parse({
     id: "sample", name: "Sample", url: remote.url.href, allowPrivateNetwork: true, enabled: true, secretName: "sample-key",
   });
-  return { config, calls };
+  return { config, calls, expire: () => void sessions++ };
 }
 
 test("MCP negotiates a session, paginates JSON, decodes SSE without waiting for EOF, and redacts the Vault token", async () => {
@@ -73,7 +86,7 @@ test("MCP negotiates a session, paginates JSON, decodes SSE without waiting for 
   const { config, calls } = mock();
   vault.set({ name: "sample-key", kind: "bearer_token", value: TOKEN, allowedConsumers: ["*"] });
   expect(() => vault.resolveForMcp("sample-key", "sample")).toThrow("not allowed");
-  const denied = await manager.create(config);
+  const denied = await manager.create({ ...config, allowedReadTools: ["read.item"] });
   expect(denied).toMatchObject({ status: "error", tools: [] });
   expect(calls).toHaveLength(0);
 
@@ -125,6 +138,105 @@ test("destructive MCP registration requires both the global switch and owner DM;
   expect(executor.has("mcp_sample_destroy")).toBe(false);
   await manager.update("sample", { ownerDmOnly: true });
   expect(executor.has("mcp_sample_destroy")).toBe(true);
+});
+
+test("a server's read-only hint enables nothing: tools wait for approval unless the server is trusted, and off still wins", async () => {
+  const { manager, executor, repos } = fixture();
+  const { config } = mock();
+  expect(await manager.create({ ...config, secretName: null })).toMatchObject({ status: "connected", trusted: false, allowedReadTools: [], tools: [
+    { remoteName: "read.item", readOnly: true, writeAllowed: false, registered: false }, { registered: false }, { registered: false },
+  ] });
+  expect(executor.has("mcp_sample_read_item")).toBe(false);
+
+  await manager.update("sample", { allowedReadTools: ["read.item"] });
+  expect(executor.has("mcp_sample_read_item")).toBe(true);
+  expect(repos.mcpServers.get("sample")?.options).toMatchObject({ trusted: false, allowedReadTools: ["read.item"] });
+
+  // Trust covers the server's read-only hints only: a write tool still needs its own switch.
+  expect(await manager.update("sample", { allowedReadTools: [], trusted: true })).toMatchObject({ tools: [
+    { remoteName: "read.item", writeAllowed: true, registered: true }, { remoteName: "write", registered: false }, { registered: false },
+  ] });
+  expect(repos.mcpServers.get("sample")?.options).toMatchObject({ trusted: true, allowedReadTools: [] });
+  await manager.update("sample", { disabledTools: ["read.item"] });
+  expect(executor.has("mcp_sample_read_item")).toBe(false);
+});
+
+test("a server stored before tool approvals keeps the read-only tools it had; a tool that appears later waits", async () => {
+  const { repos, executor, options } = fixture();
+  const list = [...tools];
+  const { config } = mock(list);
+  repos.mcpServers.upsert({
+    id: "sample", name: "Sample", transport: "streamable-http", url: config.url, enabled: true,
+    capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true, allowedWriteTools: ["write"],
+    options: { allowPrivateNetwork: true, disabledTools: [] },
+  });
+  const manager = new McpManager(repos.mcpServers, executor, options);
+  cleanup.push(() => manager.close());
+  expect(manager.get("sample")).toMatchObject({ trusted: false, allowedReadTools: null });
+  await manager.start();
+  expect(executor.has("mcp_sample_read_item")).toBe(true);
+  expect(executor.has("mcp_sample_write")).toBe(true);
+  expect(repos.mcpServers.get("sample")?.options).toMatchObject({ trusted: false, allowedReadTools: ["read.item"] });
+
+  list.push({ name: "read.more", inputSchema, annotations: { readOnlyHint: true } });
+  expect(await manager.syncServer("sample")).toMatchObject({ allowedReadTools: ["read.item"], tools: [
+    { remoteName: "read.item", registered: true }, { remoteName: "write", registered: true }, { remoteName: "destroy", registered: false },
+    { remoteName: "read.more", readOnly: true, registered: false },
+  ] });
+  expect(executor.has("mcp_sample_read_more")).toBe(false);
+  manager.close();
+  expect(new McpManager(repos.mcpServers, executor, options).get("sample").allowedReadTools).toEqual(["read.item"]);
+});
+
+test("an expired HTTP session shows as an error, withdraws its tools and reconnects", async () => {
+  const { manager, executor, ctx } = fixture(false, { reconnectBaseMs: 40 });
+  const { config, calls, expire } = mock();
+  await manager.create({ ...config, secretName: null, allowedReadTools: ["read.item"] });
+  const call = { id: "test", name: "mcp_sample_read_item", argumentsJson: "{}" };
+  expect(await executor.execute(call, ctx)).toMatchObject({ isError: false });
+
+  expire();
+  expect(await executor.execute(call, ctx)).toMatchObject({ isError: true, content: expect.stringContaining("404") });
+  expect(manager.get("sample")).toMatchObject({
+    status: "error", lastError: "MCP session expired.", tools: [{ remoteName: "read.item", registered: false }, {}, {}],
+  });
+  expect(executor.has("mcp_sample_read_item")).toBe(false);
+
+  await until(() => manager.get("sample").status === "connected");
+  expect(calls.filter(({ method }) => method === "initialize")).toHaveLength(2);
+  expect(await executor.execute(call, ctx)).toMatchObject({ isError: false });
+});
+
+test("a failing server is retried with a doubling backoff that stops once it is disabled or the manager closes", async () => {
+  const { manager } = fixture(false, { reconnectBaseMs: 40 });
+  let attempts = 0;
+  const down = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      attempts++;
+      return new Response(null, { status: 500 });
+    },
+  });
+  cleanup.push(() => down.stop(true));
+  expect(await manager.create({ id: "down", name: "Down", url: down.url.href, allowPrivateNetwork: true, enabled: true }))
+    .toMatchObject({ status: "error", lastError: expect.stringContaining("500") });
+  await Bun.sleep(450);
+  // Attempts at about 0, 40, 120 and 280 ms (the next at 600 ms): a handful, never a tight loop.
+  expect(attempts).toBeGreaterThanOrEqual(3);
+  expect(attempts).toBeLessThanOrEqual(5);
+
+  await manager.update("down", { enabled: false });
+  await Bun.sleep(50);
+  const stopped = attempts;
+  await Bun.sleep(300);
+  expect(attempts).toBe(stopped);
+
+  // Switching it back on syncs at once; shutting down drops the retry that failure scheduled.
+  await manager.update("down", { enabled: true });
+  expect(attempts).toBe(stopped + 1);
+  manager.close();
+  await Bun.sleep(300);
+  expect(attempts).toBe(stopped + 1);
 });
 
 test("MCP enforces response byte caps, aborts stalled HTTP, and refuses redirects", async () => {

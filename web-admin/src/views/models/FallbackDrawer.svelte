@@ -25,7 +25,7 @@
   const inCatalog = initialCatalog.some((m) => m.modelId === initialModel);
 
   let mode = $state<Mode>(current?.mode ?? "auto");
-  let allowTraining = $state(current?.allowTraining ?? true);
+  let allowTraining = $state(current?.allowTraining ?? false);
   let providerId = $state(initialProvider);
   let choice = $state(inCatalog || !initialModel ? initialModel : CUSTOM);
   let custom = $state(inCatalog ? "" : initialModel);

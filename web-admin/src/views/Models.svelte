@@ -7,7 +7,7 @@
   import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
   import { api, enc, errorText } from "../lib/api";
-  import { compact, datetimeFull, list, ms, relative } from "../lib/format";
+  import { compact, datetimeFull, list, ms, relative, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Overview, Preset, Protocol, Provider, ProviderModel, ProxyRouting, Slot, SlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
@@ -404,7 +404,13 @@
                         {#if model.protocol}<span class="cell-sub">{t("catalog.override")}</span>{/if}
                       </div>
                     </td>
-                    <td class="cell-nowrap fg-2">{model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</td>
+                    <td class="cell-nowrap fg-2">
+                      <div class="cell">
+                        <span>{model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</span>
+                        <span class="cell-sub">{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}{#if model.maxOutputTokens !== null} · {t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}{/if}</span>
+                        {#if model.tokenRatio !== null}<span class="cell-sub" title={t("catalog.ratioHint")}>{t("catalog.ratio", { ratio: model.tokenRatio.toFixed(2) })}</span>{/if}
+                      </div>
+                    </td>
                     <td class="cell-actions">
                       <div class="row-actions">
                         {@render testResult(key)}

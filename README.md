@@ -19,7 +19,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | | |
 | --- | --- |
 | **Zero-config start** | Nothing to fill in before the first start: no bot token, no model key. The service boots with zero channels and zero providers, prints a one-time admin token, and everything else is set up in the console. |
-| **Hardened by default** | Admin sign-in with username + password + TOTP (RFC 6238, recovery codes), CSRF, strict CSP, IP lockout. A master key file (`.secret_key`, `0600`) seals the write-only credential vault; startup fails closed if it is missing. |
+| **Hardened by default** | Admin sign-in with username + password and optional TOTP (RFC 6238, recovery codes), CSRF, strict CSP, IP lockout. A master key file (`.secret_key`, `0600`) seals the write-only credential vault; startup fails closed if it is missing. |
 | **Seven official channels** | Telegram, Discord, Feishu / Lark, Slack, OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp), WeCom (企业微信), and Personal WeChat (微信 ClawBot via official iLink QR binding), each with streaming or its closest fallback, buttons (or numbered replies), and platform-supported moderation. |
 | **Runtime plugin store** | Plugins are ES module bundles from the official marketplace ([`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins), branch `master`, MIT), your own sources, two HTTPS links or an upload. SHA-256 verified, permissions reviewed and approved before install, installed switched off, hot-upgraded without a restart. |
 | **Zero-Trust Prompting** | Authorization is enforced in code at three gates (inbound gate, tool pruning, executor re-check), never by prompt wording. Owners are bound per channel instance by a one-time pairing code. |
@@ -36,8 +36,8 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | --- | --- |
 | **AI join verification** | New members are muted (or asked privately for join requests) and answer a short question; questions come from an AI pool with a local fallback bank, so join bursts never wait for a model. Wrong answers or a timeout remove or decline the member. Per-chat switch and timeout in the console. |
 | **Natural-language moderation** | Reply to a spammer with *"mute him for a day and delete his recent messages"*: the bot resolves the target and acts in one turn. Owners, the bot itself and chat admins can never be targeted. Each platform maps mute, ban, kick, delete and lock to what it supports. |
-| **Scoped permissions (RBAC)** | Five capabilities (`chat`, `mod`, `acl`, `task`, `system`) granted per scope (`global`, a chat, a channel, a private chat) to users, chat admins or everyone, in plain language or in the console's grant matrix. `system` belongs to owners only. |
-| **Tiered memory & self-learning** | Owner global rules (up to 10), per-chat long-term memory (isolated per conversation, FTS5 full-text search with CJK support fused with embeddings when available, categories, pins, TTL, nightly deduplication), a Markdown knowledge base per chat and for the owner, rolling summaries every 40 messages, and task state kept apart from chat memory. Optional self-learning: facts and preferences extracted after each turn, and a daily reflection that writes lessons to `LESSONS.md` and proposes skills (applied at once or kept as drafts for approval). |
+| **Scoped permissions (RBAC)** | Six capabilities (`chat`, `mod`, `acl`, `task`, `code`, `system`) granted per scope (`global`, a chat, a channel, a private chat) to users, chat admins or everyone, in plain language or in the console's grant matrix. `system` belongs to owners only; `code` (use of the isolated sandbox) can be granted, but only by an owner. |
+| **Tiered memory & self-learning** | Owner global rules (up to 10), per-chat long-term memory (isolated per conversation, FTS5 full-text search with CJK support fused with embeddings when available, categories, pins, TTL, nightly deduplication), a Markdown knowledge base per chat and for the owner, a session transcript that lets follow-ups reuse earlier tool results (private to the caller), a context budget with automatic compaction of older talk into a structured summary, and task state kept apart from chat memory. Optional self-learning: facts and preferences extracted after each turn, and a daily reflection that writes lessons to `LESSONS.md` and proposes skills (applied at once or kept as drafts for approval). |
 | **Persona** | Three short layers — identity & style, operating rules, owner preferences — with optional per-chat overrides. The default is a plain, direct assistant that answers in the user's language. |
 | **Digests & web reading** | Topic-grouped daily or weekly digests of a group or channel, with links back to the original messages. `web_fetch_clean` reads public pages, RSS/Atom feeds and X/Twitter posts through the SSRF guard and the web proxy. |
 | **Goals & background tasks** | Persistent goals the bot pursues on its own: each keeps Markdown progress notes and wakes on a heartbeat (5 min to 30 days), a self-scheduled follow-up, chat keywords, a member joining or a webhook tag, then acts, reports or stays silent, re-checking its creator's permissions every time. Heavy research or coding can run as a cancellable background task outside the chat's turn queue ("run this in the background"), with progress in the console and the summary posted back to the chat. |
@@ -112,7 +112,7 @@ The first start prints a one-time token:
   ADMIN_AUTH_TOKEN: <token>
 ```
 
-Open `http://127.0.0.1:8787`, sign in with the token and follow the setup: choose a username and a password (at least 10 characters), scan the QR code with an authenticator app and keep the eight recovery codes.
+Open `http://127.0.0.1:8787`, sign in with the token and follow the setup: choose a username and a password (at least 10 characters) and, recommended, scan the QR code with an authenticator app and keep the eight recovery codes (two-step sign-in can also be turned on later under **System & Security → Account**).
 
 - The token is printed **once** and stops working when the setup is finished. Until then every other request answers `403 ADMIN_SETUP_REQUIRED`.
 - Lost the token or locked out? `docker compose exec tgseek bun run /app/dist/index.js --reset-admin` prints a new token and asks for the setup again. Channels, secrets and chat data are kept.
@@ -140,7 +140,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_BIND` | `0.0.0.0` | Address the console listens on inside the container. |
 | `ADMIN_WEB_PORT` | `8787` | Port of the console (and of the channel webhook / WebSocket ingress). |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
-| `TGSEEK_VERSION` | `v0.4.5` | Image tag picked by `compose.yaml` (not read by the service). |
+| `TGSEEK_VERSION` | `v0.5.9` | Image tag picked by `compose.yaml` (not read by the service). |
 
 `DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 
@@ -148,7 +148,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 
 Uncomment the `warpsocks` service and `depends_on` in `compose.yaml`, run `mkdir -p ./warpsocks && docker compose up -d`, then set the web proxy to `socks5h://warpsocks:1080` in **System & Security → Network egress**. It applies at once. Routing policies (`inherit`, `proxy`, `direct`) decide which traffic uses it: web & plugins (default `inherit`), model providers (default `direct`, per-provider overrides) and channels (default `inherit`, per-instance overrides).
 
-WebSocket transports (Discord Gateway, Slack Socket Mode, Feishu long connection, OneBot forward WebSocket) cannot use the web proxy yet: an instance in `proxy` mode refuses to start them, and otherwise they connect directly. Use the platform's webhook transport, or set the instance to `direct`. A proxied WebSocket facade is planned for v0.4.1.
+WebSocket transports (Discord Gateway, Slack Socket Mode, Feishu long connection, WeCom AI Bot, OneBot forward WebSocket) follow the instance's proxy mode like every HTTP call, through the SDK's `ctx.ws.connect` (supported since `v0.4.2`). `proxy` mode connects through the web proxy and fails closed when it is unavailable, `inherit` follows the channels routing policy, and `direct` connects without it.
 
 ---
 

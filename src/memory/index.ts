@@ -1,2 +1,2 @@
 export * from "./consolidator";
-export * from "./summaries";
+export * from "./compaction";

@@ -95,6 +95,7 @@
         <dt>{t("purge.memories")}</dt><dd class="tnum">{count(d.memories)}</dd>
         <dt>{t("purge.summaries")}</dt><dd class="tnum">{count(d.summaries)}</dd>
         <dt>{t("purge.history")}</dt><dd class="tnum">{count(d.messages)}</dd>
+        <dt>{t("purge.sessions")}</dt><dd class="tnum">{count(d.sessionEvents)}</dd>
         <dt>{t("purge.acl")}</dt><dd class="tnum">{count(d.acl)}</dd>
         <dt>{t("purge.jobs")}</dt><dd class="tnum">{count(d.jobs)}</dd>
         <dt>{t("purge.chat")}</dt><dd>{d.chatRemoved ? t("purge.chatRemoved") : t("purge.chatKept")}</dd>

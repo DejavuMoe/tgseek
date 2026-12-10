@@ -150,7 +150,7 @@ export class WebFetcher {
     if (truncated) throw new FetchError("图片超过 4 MB");
     const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const mimeType = imageMime(buffer);
-    if (!mimeType) throw new FetchError("图片内容不是 JPEG、PNG 或 WebP");
+    if (!mimeType) throw new FetchError("图片内容不是 JPEG、PNG、WebP 或 GIF");
     return { type: "image", mimeType, base64: buffer.toString("base64") };
   }
 

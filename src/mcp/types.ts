@@ -44,6 +44,13 @@ const fields = z.strictObject({
   capabilities: z.array(z.enum(CAPABILITIES)).min(1).max(CAPABILITIES.length),
   scopes: z.array(z.enum(["chat", "channel", "dm", "global"])).min(1).max(4),
   ownerDmOnly: z.boolean(),
+  /**
+   * The operator trusts this server's own `readOnlyHint`: its read-only tools are offered without approval.
+   * Off by default: a server's annotation alone never enables a tool.
+   */
+  trusted: z.boolean(),
+  /** Read-only remote tools the operator approved (needed unless `trusted`). */
+  allowedReadTools: z.array(toolName).max(500),
   /** Remote tools without `readOnlyHint` that may be offered. */
   allowedWriteTools: z.array(toolName).max(500),
   /** Remote tools with `destructiveHint` that may be offered (also needs the dangerous-plugin switch and `ownerDmOnly`). */
@@ -73,6 +80,12 @@ export const mcpServerConfigSchema = fields.extend({
   capabilities: fields.shape.capabilities.default(["system"]),
   scopes: fields.shape.scopes.default(["dm"]),
   ownerDmOnly: fields.shape.ownerDmOnly.default(true),
+  trusted: fields.shape.trusted.default(false),
+  /**
+   * `null` only for a server stored before tool approval existed: its read-only tools stay offered,
+   * and its first sync records them as approved (`McpManager`). Tools that appear later wait.
+   */
+  allowedReadTools: fields.shape.allowedReadTools.nullable().default([]),
   allowedWriteTools: fields.shape.allowedWriteTools.default([]),
   allowedDestructiveTools: fields.shape.allowedDestructiveTools.default([]),
   disabledTools: fields.shape.disabledTools.default([]),

@@ -30,12 +30,12 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
       runningTasks: [{ id: "bg_1", title: "接口调研" }],
       kbPaths: ["global/LESSONS.md", "scope/notes.md"],
     });
-    expect(ownerSnap).toContain("实时运行状态（最高优先级事实）");
-    expect(ownerSnap).toContain("主人沙盒默认允许直连联网");
-    expect(ownerSnap).toContain("前台最多 15 轮 / 后台子代理最多 50 轮");
+    expect(ownerSnap).toContain("## Live runtime state (facts with the highest priority)");
+    expect(ownerSnap).toContain("the owner sandbox has direct network access by default");
+    expect(ownerSnap).toContain("up to 15 rounds in a chat turn / up to 50 rounds in a background task");
     expect(ownerSnap).toContain("DMIT 补货监控");
     expect(ownerSnap).toContain("global/LESSONS.md");
-    expect(ownerSnap).toContain("stt、image");
+    expect(ownerSnap).toContain("stt, image");
 
     const memberSnap = buildRuntimeSnapshot({
       callerIsOwner: false,
@@ -46,8 +46,8 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
       multimodalSlots: [],
       vaultConfigured: true,
     });
-    expect(memberSnap).toContain("成员网络：默认禁用");
-    expect(memberSnap).not.toContain("密钥保险箱");
+    expect(memberSnap).toContain("member network: off by default");
+    expect(memberSnap).not.toContain("secrets vault");
   });
 
   test("buildChatPrompt injects runtimeSnapshot in group chats (not only owner DM)", () => {
@@ -84,8 +84,8 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
       }),
     });
     const combined = msgs.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n");
-    expect(combined).toContain("主人沙盒默认允许直连联网");
-    expect(combined).toContain("前台最多 20 轮 / 后台子代理最多 60 轮");
+    expect(combined).toContain("the owner sandbox has direct network access by default");
+    expect(combined).toContain("up to 20 rounds in a chat turn / up to 60 rounds in a background task");
   });
 
   test("runAgentLoop defaults to 15 rounds and injects softHandoffHint before the final round", async () => {

@@ -6,6 +6,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Foundation milestone of the `v0.6` line ([roadmap](docs/roadmap.md)): the agent remembers what its tools returned, a turn carries a bounded amount of conversation, slow turns end properly, and the model reads English.
+
+### Added
+
+- **Session transcript.** Every turn is recorded with its tool calls and results (`session_events`, kept 30 days like messages). A follow-up such as "what was the second one again?" is answered from the earlier result instead of calling the tool again. Tool results are private to the caller's lane: another member of the same group never receives them, they are not replayed to someone who has lost the ownership or capability they were fetched with, and anonymous group admins (whom the platform does not tell apart) get no replay at all. Goal runs, background tasks and agent jobs record their own lanes. **Agent → Memory & chats → Sessions** shows the transcript read-only.
+- **Context budget.** A turn carries a bounded amount of conversation: `compact` (about 8 000 tokens), `balanced` (24 000, default) or `generous` (64 000), never more than half of the chat model's context window. Set it in **System → General → Budgets & limits**, or per conversation from **Agent → Memory & chats**. Models gain a context window and an output limit, filled from the provider's model listing where available and editable in the model form; the token estimate calibrates itself per model from the counts providers report.
+- **Compaction.** When the backlog outgrows the budget, older talk is folded into a structured summary (Topics, Decisions, Open, People) before the turn, in the background after a turn, and nightly for active conversations. Durable facts are saved to the conversation's memory before they are folded away. A request the provider refuses as too large is retried once on half the budget; inside a tool loop the gathered tool results are shortened and the call is retried once.
+- **Reply time limit** (`chatTurnTimeoutSec`, 60–900 s, default 180, **System → General → Budgets & limits**). At 80 % a turn that is still using tools hands the rest of the work to a background task when the caller may start one, or wraps up with what it has. Running out of time answers with a timeout notice instead of "model unavailable".
+- **Read-only tool calls of one model response run together** (up to four at a time), so look-ups no longer queue behind each other.
+- **Feedback instead of silence.** A rate-limited caller is told once per window and a full queue answers with a reaction (where the platform has reactions).
+- **Documentation.** A user guide (`docs/guide/`): getting started, one page per channel, browser automation through MCP, troubleshooting. `pnpm run docs:check` verifies version stamps, links and the pairing of English and Chinese pages.
+- **Prompt evaluation** (`pnpm run eval:prompts`): an opt-in scorecard that runs reply-language, claimed-action, refusal and follow-up scenarios against real models configured with `EVAL_*` variables.
+
+### Changed
+
+- **The model reads English.** The system prompt, the runtime snapshot, loop notices, annotations and every tool description, argument note, error and result text are English; the model is told to reply in the language of the user's latest message unless the persona says otherwise. Notices the bot itself posts (errors, pairing, verification) and the prompts of digests, scheduled jobs, goals and memory maintenance are unchanged for now.
+- **Prompt order for provider caches**: persona, format, security and ground rules first; then the environment, skills catalog and owner rules; then the runtime snapshot, summary and memories. The current time moved to the end of the final user turn.
+- The rolling summary that was rewritten every 40 messages is replaced by compaction; existing summaries are kept and extended.
+- Summaries, consolidation and digests fall back to the `chat` model when no `digest` model is set, and goals, agent jobs and playbook triage when no `planner` model is set, instead of failing.
+- The claimed-action guard (a reply that says "done" although no tool ran) also recognises English and Japanese.
+- `kb_write` in a group now needs `mod` (or ownership); members still write notes in their own direct chat.
+- Starting a background task needs `task`, `code` or ownership; `chat` alone can still list and cancel tasks.
+- `manage_background_task` shows a task's instruction and step log only to whoever started it and to an owner; other members of the conversation see its status, title and posted result.
+- A tool call is no longer started after its turn has ended (time limit, shutdown or a cancelled preview), and calls left over when the time is nearly up are answered as not run.
+- Free fallback models that train on requests are no longer picked unless allowed (`allowTraining` now defaults to off).
+- On Linux the owner sandbox refuses to run without the Landlock launcher instead of falling back to an unconfined shell.
+- MCP: a server's read-only hint no longer enables a tool by itself — new tools wait for approval unless the server is marked trusted (existing servers keep the read-only tools they had); dead stdio, SSE and HTTP sessions show as errors and reconnect with backoff.
+- Agent jobs honour `chatMaxIterations`, correction traces honour `reflectionEnabled`, and the image fetcher's error now lists GIF.
+
+### Upgrade notes
+
+- The database moves to schema `v6` on first start (additive; the migration needs no action). A `v6` database cannot be opened by an older release.
+- Operators who had turned on training models for the free fallback chain must turn the switch on again.
+- New MCP tools that a server marks read-only are no longer offered automatically: approve them in **Extensions → MCP**, or mark the server trusted.
+- A persona that relied on the Chinese system prompt for its tone still applies as written; to pin the reply language, say so in the persona ("Always reply in Chinese").
+- Messages stored by earlier versions keep their Chinese forward tags; they are still read.
+
+### API
+
+- `GET /api/sessions` lists conversations with a transcript; `GET /api/sessions?scope=<scopeKey>&limit=&before=` pages through one conversation's turns.
+- `GET|PUT /api/chats/<scopeKey>/context` reads and sets a conversation's context budget (`null` follows the global setting).
+- `GET|PUT /api/settings` carry `contextBudget` and `chatTurnTimeoutSec`.
+- Model rows of `GET /api/providers/<id>/models` carry `contextWindow`, `maxOutputTokens` and `tokenRatio`; `POST` accepts the first two.
+- `PUT /api/mcp/servers/:id/tools/:tool` accepts `read`; MCP servers carry `trusted`.
+- A chat purge also reports deleted `sessionEvents`.
+
+### Testing
+
+- `test/e2e-v060.test.ts`: the real process with a scripted model, covering the transcript follow-up, lane privacy in a group, compaction, the overflow retry and a slow tool handed to a background task.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.5.9] - 2026-12-09
 
 ### Changed

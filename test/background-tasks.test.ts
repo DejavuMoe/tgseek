@@ -6,6 +6,7 @@ import type { LlmClient, LlmGenerateResult } from "../src/llm/types";
 import { registerSecret } from "../src/logger";
 import { PlaybookRegistry } from "../src/playbooks";
 import { PrivacyGuard } from "../src/privacy";
+import type { Capability } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
 import { createToolExecutor } from "../src/tools";
 import { defineTool, type ToolContext } from "../src/tools/types";
@@ -35,7 +36,7 @@ function fixture(generate: LlmClient["generate"]) {
   const llm: LlmClient = { generate };
   const background = new BackgroundTaskManager({ llm, port, executor, privacy, log: silentLog });
   const services = makeServices(repos, port, { background, privacy, tools: executor });
-  const member = (scopeKey = GROUP_SCOPE) => toolCtx(services, { callerId: "7", scopeKey, caps: ["chat"] });
+  const member = (scopeKey = GROUP_SCOPE, caps: Capability[] = ["chat", "code"]) => toolCtx(services, { callerId: "7", scopeKey, caps });
   cleanup.push(() => repos.db.close(), () => background.drain(1_000));
   const start = async (ctx = member(), args?: Record<string, unknown>) => {
     const result = await executor.execute(spawnCall(args), ctx);
@@ -72,7 +73,7 @@ test("a background spawn releases the originating turn queue and sends redacted 
         taskId = JSON.parse(last.content).taskId;
         return reply(`Started ${taskId}`);
       }
-      expect(req.messages[0]?.content).toContain("spawn_background_task");
+      expect(req.tools?.map((tool) => tool.name)).toContain("spawn_background_task");
       return { ...reply(""), toolCalls: [spawnCall({ title: `Title ${secret}`, instruction: `Research ${secret}`, scope_key: "fake:chat:999", isOwner: true })] };
     }
     expect(req.sessionKey).toMatch(/^bg_[0-9a-f]{8}$/);
@@ -105,7 +106,7 @@ test("a background spawn releases the originating turn queue and sends redacted 
   origin.abort();
   expect(signal.aborted).toBe(false);
   expect(f.background.get(taskId)).toMatchObject({
-    status: "running", scopeKey: GROUP_SCOPE, threadId: "7", caller: { id: "7", caps: ["chat"], isOwner: false },
+    status: "running", scopeKey: GROUP_SCOPE, threadId: "7", caller: { id: "7", caps: ["chat", "code"], isOwner: false },
   });
 
   release.resolve();
@@ -116,6 +117,41 @@ test("a background spawn releases the originating turn queue and sends redacted 
   expect(sent[0]?.args).toMatchObject([GROUP_ID, { format: "html", text: expect.stringContaining("<b>Evidence</b>") }, { threadId: "7" }]);
   expect(f.background.get(taskId)?.status).toBe("done");
   expect(JSON.stringify(f.background.list())).not.toContain(secret);
+  // The task is one turn of its own transcript lane, stored redacted.
+  const lane = f.repos.sessionEvents.laneTurns(`bg:${taskId}`);
+  expect(lane).toHaveLength(1);
+  expect(lane[0]!.events.map((e) => e.kind)).toEqual(["user", "assistant"]);
+  expect(lane[0]).toMatchObject({ scopeKey: GROUP_SCOPE, callerId: "7" });
+  expect(JSON.stringify(lane)).not.toContain(secret);
+});
+
+test("only the starter and an owner read a task's instruction and step log", async () => {
+  const f = fixture(({ abortSignal }) => untilAbort(abortSignal));
+  // A turn handed over at its soft deadline passes its own tool work on in the instruction.
+  const taskId = await f.start(f.member(), { instruction: "Continue. Work already done: lookup → PRIVATE-RESULT-5a1" });
+  const status = async (ctx: ToolContext) => JSON.parse((await f.manage(ctx, "status", taskId)).content) as Record<string, unknown>;
+  const own = await status(f.member());
+  expect(own.prompt).toContain("PRIVATE-RESULT-5a1");
+  expect(own.steps).toBeInstanceOf(Array);
+  const other = await status(toolCtx(f.services, { callerId: "8", scopeKey: GROUP_SCOPE, caps: ["chat"] }));
+  expect(other).toMatchObject({ id: taskId, title: "Research" });
+  expect(other.prompt).toBeUndefined();
+  expect(other.steps).toBeUndefined();
+  expect(JSON.stringify(other)).not.toContain("PRIVATE-RESULT-5a1");
+  expect((await status(toolCtx(f.services))).prompt).toContain("PRIVATE-RESULT-5a1");
+});
+
+test("starting a background task needs task, code or ownership; chat alone may only manage", async () => {
+  const f = fixture(({ abortSignal }) => untilAbort(abortSignal));
+  const chatOnly = f.member(GROUP_SCOPE, ["chat"]);
+  expect(f.executor.visibleNames(chatOnly)).not.toContain("spawn_background_task");
+  expect(f.executor.visibleNames(chatOnly)).toContain("manage_background_task");
+  expect(await f.executor.execute(spawnCall(), chatOnly)).toMatchObject({ isError: true, content: expect.stringContaining("may not use it") });
+  expect(f.background.list()).toEqual([]);
+  await f.start(f.member(groupScope("-1"), ["chat", "task"]));
+  await f.start(f.member(groupScope("-2"), ["chat", "code"]));
+  await f.start(toolCtx(f.services));
+  expect(f.background.list()).toHaveLength(3);
 });
 
 test("management tools enforce caller scope and abort an active tool without running the next one", async () => {
@@ -193,10 +229,10 @@ test("scope and global capacity are reserved at admission, and shutdown cancels 
   const ctx = f.member();
   const ids = [await f.start(ctx), await f.start(ctx)];
   const scopeLimit = await f.executor.execute(spawnCall(), ctx);
-  expect(scopeLimit).toMatchObject({ isError: true, content: expect.stringContaining("本会话") });
+  expect(scopeLimit).toMatchObject({ isError: true, content: expect.stringContaining("already has two background tasks") });
   for (let i = ids.length; i < MAX_CONCURRENT_BG_TASKS; i++) ids.push(await f.start(f.member(groupScope(`-${i}`))));
   const globalLimit = await f.executor.execute(spawnCall(), f.member(groupScope("-99")));
-  expect(globalLimit).toMatchObject({ isError: true, content: expect.stringContaining("全局并发") });
+  expect(globalLimit).toMatchObject({ isError: true, content: expect.stringContaining("global limit of concurrent background tasks") });
   expect(await f.background.drain()).toBe(true);
   expect(f.background.list().map((task) => task.id).sort()).toEqual(ids.sort());
   expect(f.background.list().every((task) => task.status === "cancelled" && task.finishedAt !== null)).toBe(true);

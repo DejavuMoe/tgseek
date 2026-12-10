@@ -6,7 +6,7 @@ import { geminiAdapter } from "./adapters/gemini";
 import { baseHeaders, requestJson } from "./adapters/http";
 import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
-import { type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
+import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "./presets";
 import {
   LlmError,
@@ -59,6 +59,16 @@ const QUOTA_STATUSES = new Set([401, 402, 403, 429]);
 const NO_FALLBACK_STATUSES = new Set([400, 413, 422]);
 export const QUOTA_COOLDOWN_MS = 10 * 60_000;
 export const TRANSIENT_COOLDOWN_MS = 60_000;
+
+/**
+ * Text slots that answer with another slot's model while they are not
+ * configured: summaries, consolidation and digests (`digest`) and jobs, goals
+ * and playbooks (`planner`) use the `chat` model instead of failing.
+ */
+export const SLOT_FALLBACKS: Partial<Record<ModelSlotName, readonly ModelSlotName[]>> = {
+  digest: ["chat"],
+  planner: ["chat"],
+};
 
 /** Whether a failed slot request should be retried on the fallback model. */
 export function shouldFallBack(err: unknown, callerSignal?: AbortSignal): boolean {
@@ -117,15 +127,30 @@ export class LlmRegistry implements LlmClient {
     return slotToTarget(this.effectiveProvider(provider, s.modelId), s);
   }
 
+  /**
+   * The target a request on `slot` uses: the slot's own model, or, while the
+   * slot is not configured, the first configured slot of `SLOT_FALLBACKS`
+   * (with that slot's settings). `resolve` and `describeSlot` stay strict.
+   */
+  resolveForRequest(slot: ModelSlotName): ResolvedTarget {
+    if (!this.repos.providers.getSlot(slot)) {
+      const stand = SLOT_FALLBACKS[slot]?.find((next) => this.repos.providers.getSlot(next) !== null);
+      if (stand) return this.resolve(stand);
+    }
+    return this.resolve(slot);
+  }
+
   resolveFallbacks(primary: ResolvedTarget): ResolvedTarget[] {
     const state = loadFallbackState(this.repos);
     if (state.mode === "off") return [];
     const seen = new Set([`${primary.provider.id}/${primary.modelId}`]);
     const targets: ResolvedTarget[] = [];
-    for (const { providerId, modelId } of state.backups) {
+    for (const backup of state.backups) {
+      const { providerId, modelId } = backup;
       const key = `${providerId}/${modelId}`;
       const provider = this.repos.providers.get(providerId);
-      if (!provider?.enabled || seen.has(key)) continue;
+      // A training model picked before the policy changed is skipped until the next discovery replaces it.
+      if (!provider?.enabled || seen.has(key) || !backupAllowed(state, backup)) continue;
       seen.add(key);
       targets.push({ ...primary, provider: this.effectiveProvider(provider, modelId), modelId });
     }
@@ -157,7 +182,7 @@ export class LlmRegistry implements LlmClient {
       const primary = this.resolve(slot);
       const cooling = (this.cooldownUntil.get(`${primary.provider.id}/${primary.modelId}`) ?? 0) > this.now();
       const fallback = cooling ? this.resolveFallback(primary) : null;
-      return fallback ? `${primary.modelId}（暂时由备用模型 ${fallback.modelId} 顶班）` : primary.modelId;
+      return fallback ? `${primary.modelId} (the fallback model ${fallback.modelId} is standing in for now)` : primary.modelId;
     } catch {
       return null;
     }
@@ -178,7 +203,7 @@ export class LlmRegistry implements LlmClient {
    * fallback first, with the primary as the last resort.
    */
   async generate(params: LlmGenerateParams): Promise<LlmGenerateResult> {
-    const primary = this.resolve(params.slot);
+    const primary = this.resolveForRequest(params.slot);
     const fallbacks = this.resolveFallbacks(primary);
     const fallback = fallbacks[0];
     if (!fallback) return this.generateWith(primary, params);

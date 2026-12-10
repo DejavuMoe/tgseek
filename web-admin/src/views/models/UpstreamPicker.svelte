@@ -5,13 +5,14 @@
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
+  import { tokensShort } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Provider } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
 
   let { provider, onclose }: { provider: Provider; onclose: () => void } = $props();
 
-  let upstream = $state<Array<{ id: string; supportsVision: boolean }>>([]);
+  let upstream = $state<Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null }>>([]);
   let saved = $state(new Set(provider.models.map((m) => m.modelId)));
   let loading = $state(true);
   let error = $state("");
@@ -44,9 +45,15 @@
 
   async function add(id: string) {
     if (adding.has(id)) return;
+    // Prefill the limits the provider lists for this model.
+    const listed = upstream.find((m) => m.id === id);
     adding = new Set([...adding, id]);
     try {
-      await api("providers/" + enc(provider.id) + "/models", "POST", { modelId: id });
+      await api("providers/" + enc(provider.id) + "/models", "POST", {
+        modelId: id,
+        ...(listed?.contextWindow ? { contextWindow: listed.contextWindow } : {}),
+        ...(listed?.maxOutputTokens ? { maxOutputTokens: listed.maxOutputTokens } : {}),
+      });
       saved = new Set([...saved, id]);
       toast(t("upstream.addedToast", { id }));
     } catch (err) {
@@ -73,6 +80,7 @@
         {#each filtered as m (m.id)}
           <div class="picker-item">
             <span class="mono grow truncate" title={m.id}>{m.id}</span>
+            {#if m.contextWindow}<Badge>{tokensShort(m.contextWindow)}</Badge>{/if}
             {#if m.supportsVision}<Badge>{t("slots.vision")}</Badge>{/if}
             {#if saved.has(m.id)}
               <Badge tone="ok"><Icon name="check" size={12} />{t("upstream.added")}</Badge>

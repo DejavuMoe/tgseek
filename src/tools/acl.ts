@@ -16,24 +16,24 @@ import { describeUser } from "./resolve";
 import { ANONYMOUS_ADMIN_ACTOR, defineTool, ToolError, type ToolContext } from "./types";
 
 const Subject = {
-  subjectType: z.enum(["user", "role"]).describe("'user' 针对个人；'role' 针对角色组"),
+  subjectType: z.enum(["user", "role"]).describe("'user' targets one person; 'role' targets a role group"),
   subjectId: z
     .string()
     .trim()
     .min(1)
-    .describe("subjectType='user' 时为平台用户 id（user_id）字符串；'role' 时只能是 'chat_admin'（本群管理员）或 'everyone'"),
+    .describe("For subjectType='user', the platform user id (user_id) as a string; for 'role', only 'chat_admin' (this group's admins) or 'everyone'"),
 };
 
 const TargetScope = z
   .string()
   .trim()
   .optional()
-  .describe("仅主人可用：目标作用域键，形如 '<通道实例>:chat:<chat_id>'、'<通道实例>:dm:<user_id>'、'<通道实例>:channel:<chat_id>' 或 'global'；留空表示当前会话");
+  .describe("Owner only: target scope key, such as '<channel instance>:chat:<chat_id>', '<channel instance>:dm:<user_id>', '<channel instance>:channel:<chat_id>' or 'global'; leave empty for the current conversation");
 
 /** Non-owners are pinned to the current scope; the owner may address any valid scope. */
 function resolveScope(ctx: ToolContext, requested: string | undefined): string {
   if (!ctx.caller.isOwner || !requested) return ctx.scope.key;
-  if (!isValidScopeKey(requested)) throw new ToolError(`无效的作用域：${requested}`);
+  if (!isValidScopeKey(requested)) throw new ToolError(`Invalid scope: ${requested}`);
   return requested;
 }
 
@@ -45,13 +45,13 @@ function resolveScope(ctx: ToolContext, requested: string | undefined): string {
 function storedSubjectId(ctx: ToolContext, scopeKey: string, subjectType: SubjectType, subjectId: string): string {
   if (subjectType === "role") {
     if (!(ROLE_SUBJECTS as readonly string[]).includes(subjectId)) {
-      throw new ToolError("角色只能是 'chat_admin' 或 'everyone'。");
+      throw new ToolError("The role must be 'chat_admin' or 'everyone'.");
     }
     return subjectId;
   }
-  if (!isValidRawId(subjectId)) throw new ToolError("subjectId 必须是平台用户 id。若只知道用户名，请先调用 user_resolve。");
+  if (!isValidRawId(subjectId)) throw new ToolError("subjectId must be a platform user id. If you only know the username, call user_resolve first.");
   const instanceId = instanceIdOfScope(scopeKey) ?? ctx.scope.instanceId;
-  if (ctx.services.owners.isOwner(instanceId, subjectId)) throw new ToolError("主人天然拥有全部权限，无需授权或撤销。");
+  if (ctx.services.owners.isOwner(instanceId, subjectId)) throw new ToolError("The owner always has every permission; there is nothing to grant or revoke.");
   return scopeKey === GLOBAL_SCOPE_KEY ? globalSubjectId(instanceId, subjectId) : subjectId;
 }
 
@@ -82,13 +82,13 @@ function describeRule(ctx: ToolContext, r: AclRule) {
 export const aclGrant = defineTool({
   name: "acl_grant",
   description:
-    "在当前会话作用域内给用户或角色授予能力（chat=对话、mod=群管、acl=授权管理、task=自动任务、code=隔离代码沙盒）。非主人只能授予自己拥有的 chat/mod。",
+    "Grant capabilities to a user or role in the current conversation scope (chat=conversation, mod=group moderation, acl=permission management, task=automated tasks, code=isolated code sandbox). A non-owner can grant only the chat/mod capabilities they hold.",
   schema: z.object({
     ...Subject,
     capabilities: z
       .array(z.enum(GRANTABLE_CAPABILITIES))
       .min(1)
-      .describe("要授予的能力，如仅聊天传 ['chat']，允许群管传 ['chat','mod']"),
+      .describe("Capabilities to grant, e.g. ['chat'] for chat only, ['chat','mod'] to allow moderation"),
     targetScopeKey: TargetScope,
   }),
   anyOf: ["acl"],
@@ -99,16 +99,16 @@ export const aclGrant = defineTool({
     const subjectId = storedSubjectId(ctx, scopeKey, args.subjectType, args.subjectId);
     const allowed = delegableBy(ctx);
     const denied = args.capabilities.filter((c) => !allowed.includes(c));
-    if (denied.length) throw new ToolError(`无权授予：${denied.join(", ")}（只能授予自己拥有的 chat/mod）。`);
+    if (denied.length) throw new ToolError(`Not allowed to grant: ${denied.join(", ")} (you can grant only the chat/mod capabilities you hold).`);
     const scopeType = scopeTypeOf(scopeKey);
     if (args.capabilities.includes("mod")) {
-      if (scopeType !== "chat" && scopeType !== "global") throw new ToolError("mod 能力只在群组作用域中生效。");
+      if (scopeType !== "chat" && scopeType !== "global") throw new ToolError("The mod capability only takes effect in a group scope.");
       if (args.subjectType === "role" && args.subjectId === "everyone") {
-        throw new ToolError("不能把 mod 能力授予 everyone。");
+        throw new ToolError("The mod capability cannot be granted to everyone.");
       }
     }
     if (args.subjectType === "role" && args.subjectId === "chat_admin" && scopeType !== "chat" && scopeType !== "global") {
-      throw new ToolError("chat_admin 角色只在群组作用域中有意义。");
+      throw new ToolError("The chat_admin role only has meaning in a group scope.");
     }
     const grantedBy = ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR;
     const rule = ctx.services.repos.acl.grant(scopeKey, args.subjectType, subjectId, args.capabilities, grantedBy);
@@ -118,10 +118,10 @@ export const aclGrant = defineTool({
 
 export const aclRevoke = defineTool({
   name: "acl_revoke",
-  description: "撤销用户或角色在当前会话作用域的部分能力；不传 capabilities 表示撤销其全部（自己有权管理的）能力。",
+  description: "Revoke some capabilities of a user or role in the current conversation scope; omit capabilities to revoke all of them (those you may manage).",
   schema: z.object({
     ...Subject,
-    capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional().describe("要撤销的能力；留空表示全部"),
+    capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional().describe("Capabilities to revoke; leave empty for all"),
     targetScopeKey: TargetScope,
   }),
   anyOf: ["acl"],
@@ -135,23 +135,24 @@ export const aclRevoke = defineTool({
     if (!ctx.caller.isOwner) {
       if (caps) {
         const denied = caps.filter((c) => !allowed.includes(c));
-        if (denied.length) throw new ToolError(`无权撤销：${denied.join(", ")}。`);
+        if (denied.length) throw new ToolError(`Not allowed to revoke: ${denied.join(", ")}.`);
       } else {
         caps = allowed;
       }
     }
     const { removed, remaining } = ctx.services.repos.acl.revoke(scopeKey, args.subjectType, subjectId, caps);
-    if (!removed) return { ok: false, note: "该主体在此作用域没有授权记录。" };
+    if (!removed) return { ok: false, note: "This subject has no grants in this scope." };
     return { ok: true, scope: scopeKey, remaining: remaining ? describeRule(ctx, remaining) : null };
   },
 });
 
 export const aclList = defineTool({
   name: "acl_list",
-  description: "列出当前会话作用域内的授权规则；主人可指定其他作用域，或传 all=true 查看全部作用域。",
+  readOnly: true,
+  description: "List the permission rules in the current conversation scope; the owner may name another scope, or pass all=true to see every scope.",
   schema: z.object({
     targetScopeKey: TargetScope,
-    all: z.boolean().optional().describe("仅主人可用：列出所有作用域的授权"),
+    all: z.boolean().optional().describe("Owner only: list the grants of every scope"),
   }),
   anyOf: ["acl"],
   scopes: ["chat", "channel", "dm"],
@@ -162,7 +163,7 @@ export const aclList = defineTool({
     return {
       count: rules.length,
       rules: rules.slice(0, 100).map((r) => describeRule(ctx, r)),
-      note: "主人天然拥有全部能力，不在列表中。",
+      note: "The owner always has every capability and is not listed.",
     };
   },
 });

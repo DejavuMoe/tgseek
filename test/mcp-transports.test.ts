@@ -60,7 +60,7 @@ for await (const chunk of process.stdin) {
 }
 `;
 
-function stdioFixture() {
+function stdioFixture(extra: { reconnectBaseMs?: number } = {}) {
   const repos = freshRepos();
   const dataDir = tempDir("tgseek-mcp-data-");
   const scriptDir = tempDir("tgseek-mcp-script-");
@@ -69,7 +69,7 @@ function stdioFixture() {
   const vault = new SecretsVault(repos.secrets, { key: TEST_KEY });
   vault.set({ name: "local-token", kind: "api_key", value: SECRET, allowedConsumers: ["mcp:local"] });
   const executor = new ToolExecutor([], silentLog);
-  const manager = new McpManager(repos.mcpServers, executor, { vault, allowDangerousPlugins: false, log: silentLog, dataDir });
+  const manager = new McpManager(repos.mcpServers, executor, { vault, allowDangerousPlugins: false, log: silentLog, dataDir, ...extra });
   cleanup.push(() => repos.db.close(), () => manager.close());
   const ctx = toolCtx(makeServices(repos, makePort(repos).port, { tools: executor }), { caps: ["system"] });
   return { repos, dataDir, script, vault, executor, manager, ctx };
@@ -99,7 +99,7 @@ describe("MCP stdio transport", () => {
     cleanup.push(() => delete process.env.TGSEEK_HOST_ONLY);
     const view = await manager.create({
       id: "local", name: "Local", transport: "stdio", command: "bun", args: [script],
-      env: { MODE: "test" }, envSecrets: { API_TOKEN: "local-token" }, enabled: true, timeoutMs: 10_000,
+      env: { MODE: "test" }, envSecrets: { API_TOKEN: "local-token" }, allowedReadTools: ["echo"], enabled: true, timeoutMs: 10_000,
     });
     expect(view).toMatchObject({ status: "connected", transport: "stdio", command: "bun", url: null, tools: [
       { remoteName: "echo", registered: true, readOnly: true }, { remoteName: "wipe", registered: false, destructive: true },
@@ -123,6 +123,33 @@ describe("MCP stdio transport", () => {
     manager.close();
     await until(() => !alive(pid));
   });
+
+  test("a child that dies shows as an error, its tools are withdrawn, and the server reconnects; closing stops the retry", async () => {
+    const { dataDir, script, executor, manager } = stdioFixture({ reconnectBaseMs: 300 });
+    await manager.create({
+      id: "local", name: "Local", transport: "stdio", command: "bun", args: [script],
+      envSecrets: { API_TOKEN: "local-token" }, allowedReadTools: ["echo"], enabled: true, timeoutMs: 10_000,
+    });
+    const pidFile = join(dataDir, "mcp-work", "local", "pid.txt");
+    const first = Number(readFileSync(pidFile, "utf8"));
+    expect(executor.has("mcp_local_echo")).toBe(true);
+    process.kill(first, "SIGKILL");
+    await until(() => manager.get("local").status === "error");
+    expect(manager.get("local")).toMatchObject({ lastError: expect.stringContaining("exited"), tools: [{ remoteName: "echo", registered: false }, {}] });
+    expect(executor.has("mcp_local_echo")).toBe(false);
+
+    await until(() => manager.get("local").status === "connected", 10_000);
+    const second = Number(readFileSync(pidFile, "utf8"));
+    expect(second).not.toBe(first);
+    expect(executor.has("mcp_local_echo")).toBe(true);
+
+    // The second death waits 600 ms; shutting down in the meantime starts nothing.
+    process.kill(second, "SIGKILL");
+    await until(() => manager.get("local").status === "error");
+    manager.close();
+    await Bun.sleep(900);
+    expect(Number(readFileSync(pidFile, "utf8"))).toBe(second);
+  }, 20_000);
 
   test("only allowlisted commands run, and a missing secret grant fails the sync", async () => {
     const { manager, script } = stdioFixture();
@@ -227,7 +254,8 @@ describe("MCP legacy SSE transport", () => {
     cleanup.push(() => repos.db.close(), () => manager.close());
     const { posts, url } = sseServer();
     vault.set({ name: "sse-key", kind: "bearer_token", value: "sse-token-value", allowedConsumers: ["mcp:legacy"] });
-    const view = await manager.create({ id: "legacy", name: "Legacy", transport: "sse", url, allowPrivateNetwork: true, secretName: "sse-key", enabled: true });
+    // A trusted server's read-only hints are taken as approval.
+    const view = await manager.create({ id: "legacy", name: "Legacy", transport: "sse", url, allowPrivateNetwork: true, secretName: "sse-key", trusted: true, enabled: true });
     expect(view).toMatchObject({ status: "connected", transport: "sse", tools: [{ remoteName: "lookup", registered: true }] });
     const ctx = toolCtx(makeServices(repos, makePort(repos).port, { tools: executor }), { caps: ["system"] });
     const out = await executor.execute({ id: "1", name: "mcp_legacy_lookup", argumentsJson: '{"q":"x"}' }, ctx);

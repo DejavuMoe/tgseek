@@ -10,6 +10,7 @@ data/
 .secret_key
 *.log
 .DS_Store
+eval-results/
 
 # Web Admin build output (pnpm run build:ui)
 web-admin/dist/

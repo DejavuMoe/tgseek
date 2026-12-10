@@ -27,11 +27,11 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 1`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
+| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 6`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.4.0","setupRequired":true}`；启动宽限期后为 `healthy`。 |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.4.0 (<commit>)`。 |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.5.9","setupRequired":true}`；启动宽限期后为 `healthy`。 |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.5.9 (<commit>)`。 |
 
 ---
 
@@ -141,13 +141,29 @@
 
 ---
 
+## 9a. 会话上下文、会话记录与慢速对话
+
+| # | 操作 | 预期结果 |
+| --- | --- | --- |
+| 9a.1 | 先用中文、再用英文、再用另一种语言给机器人发消息 | 每次回复都使用最新一条消息的语言。人设中写了 *"Always reply in French"* 时，无论用户用什么语言，回复都是法语。 |
+| 9a.2 | 请求一件需要工具的事（如 *"Fetch https://example.com and list its headings"*），然后问 *"What was the second one again?"* | 追问直接根据先前的结果回答，不再调用工具（日志里没有第二条 `tool executed`）。 |
+| 9a.3 ⚠️ | 在群里，Owner 请求一个工具结果（如某个系统组件的状态）；随后 Alt 问 *"What did it tell them?"* | Alt 只能得到机器人在聊天中说过的内容。Owner 那一轮的工具结果绝不会重复给 Alt。 |
+| 9a.4 | **智能体与权限 → 记忆与会话 → 会话记录**：选择该会话 | 各轮按从新到旧列出，带工具调用和结果（默认折叠，密钥已遮盖）；目标运行、后台任务和定时任务带有标签。 |
+| 9a.5 | **系统与安全 → 通用 → 预算与时限**：把上下文预算设为 `compact`；在一个活跃的群里，长时间讨论之后提及机器人 | 回复仍然知道较早的话题（来自摘要），并逐字掌握最新的消息。**记忆与会话**中的摘要带有标题 Topics / Decisions / Open / People。 |
+| 9a.6 | 在**记忆与会话**中打开某个会话的**上下文预算**，选择 `generous` | 只有这个会话改变；抽屉中显示实际生效的 token 预算（不会超过模型窗口的一半）。 |
+| 9a.7 | **模型**：打开一个已保存的模型 | 显示上下文窗口和输出上限（有的服务商会从模型列表自动填入），可以编辑；几轮对话之后出现校准系数。 |
+| 9a.8 | 把单次回复时限设为 60 秒；以 Owner 身份请求一件很慢的事（如较长的沙盒命令或多次大页面抓取） | 约 48 秒后，机器人说明工作会在后台继续并给出任务 ID；结果以后台任务的形式送达。没有 `task` / `code` 的调用者则得到已完成部分的收尾说明。 |
+| 9a.9 | 开启频率限制，以高于每用户限额的速度发消息 | 只提示一次（平台支持时用表情回应），既不沉默，也不是每条消息提示一次。 |
+
+---
+
 ## 10. MCP
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
 | 10.1 | **扩展 → MCP 服务 → 新建**：传输方式 `stdio`，命令 `npx`，参数 `-y @modelcontextprotocol/server-everything`；启用并同步 | 列出工具及其只读 / 写入 / 破坏性分类。进程运行在 `./data/mcp-work/<id>`。 |
 | 10.2 ⚠️ | 尝试命令 `sh` 或 `bash` | 被拒（不在白名单中）。 |
-| 10.3 | 所有者（私聊）：让机器人使用一个只读工具（如 `echo`） | 工具运行，结果用于回答。 |
+| 10.3 | 所有者（私聊）：让机器人使用一个只读工具（如 `echo`） | 新服务器的工具需要先批准：在服务器的工具列表中打开它（或把服务器标为**信任只读标注**）之前，该工具不会提供给模型。之后它才会运行，结果用于回答。 |
 | 10.4 ⚠️ | 关闭某个工具，或不为写入工具打开写入开关，然后请求使用 | 该工具不会提供给模型。破坏性工具还需要破坏性开关、**系统与安全 → 通用**中的高危开关，以及仅限所有者私聊的服务器。 |
 | 10.5 | 添加一个 Streamable HTTP 服务器，凭据绑定到 `mcp:<id>` | 同步成功；凭据从不出现在日志或工具结果中。 |
 | 10.6 | stdio 服务器运行时执行 `docker compose stop tgseek` | 子进程随服务一起停止（先 `SIGTERM`，2 秒后 `SIGKILL`）。 |

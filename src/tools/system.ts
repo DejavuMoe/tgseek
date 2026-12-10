@@ -56,8 +56,9 @@ function fallbackView(ctx: ToolContext) {
 
 export const sysStatus = defineTool({
   name: "sys_status",
+  readOnly: true,
   description:
-    "查看运行状态：运行时间、内存、数据库规模、通道连接状态、模型保底，以及最近 24 小时和 7 天的模型用量（Token 消耗/配额/「公粮」）。主人问「用量」「消耗」「配额」「公粮还剩多少」「状态怎么样」时用它。",
+    "View the runtime status: uptime, memory, database size, channel connection status, fallback models, and model usage over the last 24 hours and 7 days (token consumption / quota / free allowance). Use it when the owner asks about \"usage\", \"consumption\", \"quota\", \"how much free allowance is left\" or \"how are things running\".",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
@@ -96,8 +97,9 @@ export const sysStatus = defineTool({
 
 export const sysProviderList = defineTool({
   name: "sys_provider_list",
+  readOnly: true,
   description:
-    "列出所有模型供应商（API Key 已打码）及其下已定义的自定义模型、chat/guard/digest/planner 四个槽位当前绑定的供应商和模型，以及保底模型的状态。",
+    "List every model provider (API keys masked) with the custom models defined under it, the provider and model currently bound to each of the four slots chat/guard/digest/planner, and the status of the fallback models.",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
@@ -117,29 +119,29 @@ export const sysProviderList = defineTool({
 export const sysProviderModels = defineTool({
   name: "sys_provider_models",
   description:
-    "管理某个模型供应商下的模型目录：为同一供应商（如 OpenCode Go、OpenRouter）定义多个模型，并可按模型单独覆盖接口协议（protocol）、地址（baseUrl）或看图能力（supportsVision）。",
+    "Manage the model catalog of a model provider: define several models for one provider (such as OpenCode Go or OpenRouter), and optionally override the API protocol (protocol), address (baseUrl) or image support (supportsVision) per model.",
   schema: z.object({
     action: z.enum(["list", "upsert", "delete"]),
     providerId: z.string().min(1),
-    modelId: z.string().trim().min(1).optional().describe("upsert / delete 时必填"),
-    displayName: z.string().trim().max(128).optional().describe("可选显示名"),
-    protocol: z.enum(PROTOCOLS).nullable().optional().describe("按模型覆盖协议；null 继承供应商默认"),
-    baseUrl: z.url({ protocol: /^https?$/ }).nullable().optional().describe("按模型覆盖地址；null 继承供应商默认（opencode-go 覆盖协议时会自动匹配对应官方地址）"),
-    supportsVision: z.boolean().nullable().optional().describe("true 支持看图，false 仅文本，null 自动识别"),
+    modelId: z.string().trim().min(1).optional().describe("Required for upsert / delete"),
+    displayName: z.string().trim().max(128).optional().describe("Optional display name"),
+    protocol: z.enum(PROTOCOLS).nullable().optional().describe("Per-model protocol override; null inherits the provider default"),
+    baseUrl: z.url({ protocol: /^https?$/ }).nullable().optional().describe("Per-model address override; null inherits the provider default (for opencode-go, overriding the protocol picks the matching official address automatically)"),
+    supportsVision: z.boolean().nullable().optional().describe("true supports images, false text only, null detects automatically"),
     enabled: z.boolean().optional(),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
     const { repos, llm } = ctx.services;
     const provider = repos.providers.get(args.providerId);
-    if (!provider) throw new ToolError(`供应商 ${args.providerId} 不存在。`);
+    if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     if (args.action === "list") {
       return { providerId: provider.id, models: repos.providers.listModels(provider.id) };
     }
-    if (!args.modelId) throw new ToolError(`${args.action} 需要 modelId。`);
+    if (!args.modelId) throw new ToolError(`${args.action} needs modelId.`);
     if (args.action === "delete") {
       const deleted = repos.providers.deleteModel(provider.id, args.modelId);
-      if (!deleted) throw new ToolError(`供应商 ${provider.id} 下没有模型 ${args.modelId}。`);
+      if (!deleted) throw new ToolError(`Provider ${provider.id} has no model ${args.modelId}.`);
       llm.clearCooldown(provider.id);
       return { ok: true, deleted: args.modelId };
     }
@@ -164,13 +166,13 @@ export const FALLBACK_REFRESH_WAIT_MS = 60_000;
 export const sysFallbackManage = defineTool({
   name: "sys_fallback_manage",
   description:
-    "管理保底模型与主模型冷却：主模型因额度用尽、订阅失效、故障或超时失败时，请求会按顺序尝试最多三个保底模型。status 查看状态；refresh 重新扫描各供应商的免费模型并用探针挑选（会恢复自动模式，allowTraining=false 表示不选会把请求用于训练的模型）；set 手动指定（先跑探针）；off 关闭保底；clear_cooldown 立即解除冷却中的主模型（可选传 providerId 只清该供应商）以立刻切回主模型。",
+    "Manage fallback models and primary-model cooldowns: when a primary model fails because its quota ran out, its subscription lapsed, it broke or it timed out, requests try up to three fallback models in order. status shows the state; refresh rescans every provider's free models and picks them with probes (restores automatic mode; allowTraining=false means models that use requests for training are not picked); set picks one manually (runs a probe first); off turns fallback off; clear_cooldown lifts the cooldown of primary models at once (optionally only for providerId) to switch back to the primary model immediately.",
   schema: z.object({
     action: z.enum(["status", "refresh", "set", "off", "clear_cooldown"]),
-    providerId: z.string().min(1).optional().describe("set 时必填；clear_cooldown 时可选（不填则清空全部冷却）"),
-    modelId: z.string().min(1).optional().describe("set 时必填"),
-    allowTraining: z.boolean().optional().describe("refresh：是否允许自动选择会把请求用于训练的免费模型（默认允许，但排在最后）"),
-    skipProbe: z.boolean().default(false).describe("set：跳过探针（不推荐）"),
+    providerId: z.string().min(1).optional().describe("Required for set; optional for clear_cooldown (omit to clear every cooldown)"),
+    modelId: z.string().min(1).optional().describe("Required for set"),
+    allowTraining: z.boolean().optional().describe("refresh: whether auto selection may pick free models that train on requests (off by default; when allowed they rank last). Omit to keep the current choice."),
+    skipProbe: z.boolean().default(false).describe("set: skip the probe (not recommended)"),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
@@ -184,7 +186,7 @@ export const sysFallbackManage = defineTool({
           ok: true,
           cleared,
           fallback: fallbackView(ctx),
-          note: cleared > 0 ? `已解除 ${cleared} 条冷却记录，后续请求将立即优先走主模型。` : "当前没有处于冷却中的模型。",
+          note: cleared > 0 ? `Cleared ${cleared} cooldown records; following requests go to the primary model first right away.` : "No model is cooling down right now.",
         };
       }
       case "refresh": {
@@ -198,23 +200,23 @@ export const sysFallbackManage = defineTool({
             timer = setTimeout(() => resolve(false), FALLBACK_REFRESH_WAIT_MS);
           }),
         ]).finally(() => clearTimeout(timer));
-        if (!finished) return { running: true, note: "扫描还在后台进行（逐个探测免费模型），稍后用 status 查看结果。", fallback: fallbackView(ctx) };
+        if (!finished) return { running: true, note: "The scan is still running in the background (probing free models one by one); check the result later with status.", fallback: fallbackView(ctx) };
         return fallbackView(ctx);
       }
       case "set": {
-        if (!args.providerId || !args.modelId) throw new ToolError("set 需要 providerId 和 modelId。");
+        if (!args.providerId || !args.modelId) throw new ToolError("set needs providerId and modelId.");
         let result: Awaited<ReturnType<typeof fallback.pin>>;
         try {
           result = await fallback.pin(args.providerId, args.modelId, { skipProbe: args.skipProbe });
         } catch (err) {
           throw new ToolError((err as Error).message);
         }
-        if (result.probe && !result.probe.ok) return { ok: false, reason: "连通性探针未通过，保底模型保持不变", probe: result.probe };
+        if (result.probe && !result.probe.ok) return { ok: false, reason: "The connectivity probe failed; the fallback model is unchanged", probe: result.probe };
         return { ok: true, fallback: fallbackView(ctx), probe: result.probe };
       }
       case "off":
         fallback.disable();
-        return { ok: true, fallback: fallbackView(ctx), note: "已关闭保底模型；用 refresh 可以重新开启自动选择。" };
+        return { ok: true, fallback: fallbackView(ctx), note: "Fallback models are off; use refresh to turn automatic selection back on." };
     }
   },
 });
@@ -222,17 +224,17 @@ export const sysFallbackManage = defineTool({
 export const sysProviderUpsert = defineTool({
   name: "sys_provider_upsert",
   description:
-    "新增或更新模型供应商。新增时可用 preset 补齐协议和地址，否则需提供 protocol、baseUrl；除本地预设外需要 apiKey。更新时只传需要修改的字段。extraHeaders 会覆盖默认请求头（如 User-Agent）。",
+    "Add or update a model provider. When adding, preset can fill in the protocol and address; otherwise provide protocol and baseUrl. apiKey is required except for local presets. When updating, pass only the fields to change. extraHeaders override the default request headers (such as User-Agent).",
   schema: z.object({
     id: z
       .string()
-      .regex(/^[a-z0-9][a-z0-9-]{1,31}$/, "只能包含小写字母、数字和连字符")
-      .describe("供应商 id，如 'opencode-go'、'openrouter'"),
+      .regex(/^[a-z0-9][a-z0-9-]{1,31}$/, "Only lowercase letters, digits and hyphens are allowed")
+      .describe("Provider id, such as 'opencode-go' or 'openrouter'"),
     preset: z.enum(Object.keys(PROVIDER_PRESETS) as ProviderPresetId[]).optional(),
     protocol: z.enum(PROTOCOLS).optional(),
-    baseUrl: z.url({ protocol: /^https?$/ }).optional().describe("API 根地址，如 https://opencode.ai/inference/go/openai/v1"),
+    baseUrl: z.url({ protocol: /^https?$/ }).optional().describe("API root address, such as https://opencode.ai/inference/go/openai/v1"),
     apiKey: z.string().trim().min(1).optional(),
-    extraHeaders: z.record(z.string(), z.string()).optional().describe("附加/覆盖的请求头（整体替换）"),
+    extraHeaders: z.record(z.string(), z.string()).optional().describe("Extra/overriding request headers (replaces the whole set)"),
     enabled: z.boolean().optional(),
   }),
   ...OWNER_DM,
@@ -245,13 +247,13 @@ export const sysProviderUpsert = defineTool({
     const baseUrl = args.baseUrl ?? existing?.baseUrl ?? presetUrl;
     const apiKey = args.apiKey ?? existing?.apiKey ?? (preset?.requiresApiKey === false ? preset.id : undefined);
     if (!protocol || !baseUrl || !apiKey) {
-      throw new ToolError("新增供应商需要 protocol、baseUrl 和 apiKey（可用 preset 补齐默认值）。");
+      throw new ToolError("A new provider needs protocol, baseUrl and apiKey (preset can fill in defaults).");
     }
     if (args.apiKey && args.apiKey.length < 8 && preset?.requiresApiKey !== false) {
-      throw new ToolError("apiKey 至少需要 8 个字符，本地免密预设除外。");
+      throw new ToolError("apiKey needs at least 8 characters, except for local presets without a key.");
     }
     if (args.enabled === false && repos.providers.listSlots().some((s) => s.providerId === args.id)) {
-      throw new ToolError("该供应商仍被模型槽位使用，请先用 sys_slot_assign 切换槽位再禁用。");
+      throw new ToolError("This provider is still used by a model slot. Switch the slot with sys_slot_assign before disabling it.");
     }
     const next = {
       id: args.id,
@@ -268,22 +270,22 @@ export const sysProviderUpsert = defineTool({
       ok: true,
       created: !existing,
       provider: providerView(saved),
-      next: "建议调用 sys_provider_test 验证连通性后再用 sys_slot_assign 切换槽位。",
+      next: "Call sys_provider_test to verify connectivity before switching a slot with sys_slot_assign.",
     };
   },
 });
 
 export const sysProviderTest = defineTool({
   name: "sys_provider_test",
-  description: "对指定供应商与模型执行两步连通性探针：基础推理 + Tool Calling 回路，并报告各步耗时；可选拉取可用模型列表。",
+  description: "Run a two-step connectivity probe against a provider and model: basic inference + a tool-calling round trip, reporting the time of each step; optionally fetch the list of available models.",
   schema: z.object({
     providerId: z.string().min(1),
     modelId: z.string().min(1),
-    listModels: z.boolean().default(false).describe("是否同时拉取供应商的模型列表"),
+    listModels: z.boolean().default(false).describe("Whether to also fetch the provider's model list"),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
-    if (!ctx.services.repos.providers.get(args.providerId)) throw new ToolError(`供应商 ${args.providerId} 不存在。`);
+    if (!ctx.services.repos.providers.get(args.providerId)) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     const report = await ctx.services.llm.probe(args.providerId, args.modelId, { listModels: args.listModels });
     if (report.ok) ctx.services.llm.clearCooldown(args.providerId);
     if (report.models && report.models.length > 60) {
@@ -296,7 +298,7 @@ export const sysProviderTest = defineTool({
 export const sysSlotAssign = defineTool({
   name: "sys_slot_assign",
   description:
-    "把逻辑槽位（chat=对话、guard=验证出题、digest=摘要、planner=规划）热切换到指定供应商与模型。默认先跑连通性探针，探针失败则不切换。",
+    "Hot-switch a logical slot (chat=conversation, guard=verification questions, digest=digests, planner=planning) to a provider and model. By default a connectivity probe runs first; if it fails, nothing is switched.",
   schema: z.object({
     slot: z.enum(MODEL_SLOTS),
     providerId: z.string().min(1),
@@ -304,14 +306,14 @@ export const sysSlotAssign = defineTool({
     temperature: z.number().min(0).max(2).optional(),
     maxTokens: z.number().int().min(256).max(65_536).optional(),
     timeoutMs: z.number().int().min(5_000).max(300_000).optional(),
-    skipProbe: z.boolean().default(false).describe("跳过探针直接切换（不推荐）"),
+    skipProbe: z.boolean().default(false).describe("Skip the probe and switch directly (not recommended)"),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
     const { repos, llm } = ctx.services;
     const provider = repos.providers.get(args.providerId);
-    if (!provider) throw new ToolError(`供应商 ${args.providerId} 不存在。`);
-    if (!provider.enabled) throw new ToolError(`供应商 ${args.providerId} 已禁用。`);
+    if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
+    if (!provider.enabled) throw new ToolError(`Provider ${args.providerId} is disabled.`);
     let probe: Awaited<ReturnType<typeof llm.probe>> | undefined;
     if (!args.skipProbe) {
       probe = await llm.probe(args.providerId, args.modelId);
@@ -319,7 +321,7 @@ export const sysSlotAssign = defineTool({
       const toolsOk = probe.steps[1]?.ok ?? false;
       const needsTools = args.slot === "chat" || args.slot === "planner";
       if (!basicOk || (needsTools && !toolsOk)) {
-        return { ok: false, switched: false, reason: "连通性探针未通过，槽位保持不变", probe };
+        return { ok: false, switched: false, reason: "The connectivity probe failed; the slot is unchanged", probe };
       }
     }
     const current = repos.providers.getSlot(args.slot);
@@ -340,14 +342,14 @@ export const sysSlotAssign = defineTool({
 export const sysPersonaUpdate = defineTool({
   name: "sys_persona_update",
   description:
-    "查看或热更新全局人设（主人在群里或私聊都可以用）。人设分三层：identity（身份与说话风格）、rules（工作规则）、ownerPrefs（主人偏好）。" +
-    "不传参数时返回三层当前内容；append 在 ownerPrefs 末尾追加一条偏好（例如改称呼、改语气），不用凭记忆重写全文；" +
-    "layer + text 整体替换某一层；reset=true 恢复默认人设。",
+    "View or hot-update the global persona (the owner can use it in groups or direct chats). The persona has three layers: identity (identity and speaking style), rules (working rules), ownerPrefs (owner preferences). " +
+    "With no arguments it returns the current content of all three layers; append adds one preference to the end of ownerPrefs (e.g. a new form of address or tone) without rewriting the whole text from memory; " +
+    "layer + text replaces one whole layer; reset=true restores the default persona.",
   schema: z.object({
-    layer: z.enum(PERSONA_LAYERS).optional().describe("要整体替换的层：identity / rules / ownerPrefs"),
-    text: z.string().trim().max(MAX_PERSONA_LAYER_CHARS).optional().describe("该层的新全文（可为空字符串以清空 ownerPrefs）"),
-    append: z.string().trim().min(2).max(500).optional().describe("追加到 ownerPrefs 末尾的一条简短偏好"),
-    reset: z.boolean().optional().describe("true 恢复默认人设"),
+    layer: z.enum(PERSONA_LAYERS).optional().describe("The layer to replace as a whole: identity / rules / ownerPrefs"),
+    text: z.string().trim().max(MAX_PERSONA_LAYER_CHARS).optional().describe("The new full text of that layer (an empty string clears ownerPrefs)"),
+    append: z.string().trim().min(2).max(500).optional().describe("One short preference to add to the end of ownerPrefs"),
+    reset: z.boolean().optional().describe("true restores the default persona"),
   }),
   // Owner-only by capability: `system` is never grantable. No secrets or other-chat data here, so groups are fine.
   anyOf: ["system"],
@@ -359,16 +361,16 @@ export const sysPersonaUpdate = defineTool({
     const { settings } = ctx.services.repos;
     const replace = args.layer !== undefined || args.text !== undefined;
     if ([replace, args.append !== undefined, Boolean(args.reset)].filter(Boolean).length > 1) {
-      throw new ToolError("layer/text、append、reset 一次只能用一个。");
+      throw new ToolError("Use only one of layer/text, append and reset at a time.");
     }
-    if (replace && (args.layer === undefined || args.text === undefined)) throw new ToolError("整体替换需要同时给出 layer 和 text。");
-    if (replace && args.layer !== "ownerPrefs" && args.text!.length < 10) throw new ToolError("identity 和 rules 不能清空或过短。");
+    if (replace && (args.layer === undefined || args.text === undefined)) throw new ToolError("Replacing a layer needs both layer and text.");
+    if (replace && args.layer !== "ownerPrefs" && args.text!.length < 10) throw new ToolError("identity and rules cannot be empty or too short.");
     if (args.reset) return { updated: true, persona: resetPersona(settings) };
     if (replace) return { updated: true, persona: savePersona(settings, { [args.layer!]: args.text! }) };
     if (args.append !== undefined) {
       const current = loadPersona(settings).ownerPrefs.trimEnd();
       const next = current ? `${current}\n- ${args.append}` : `- ${args.append}`;
-      if (next.length > MAX_PERSONA_LAYER_CHARS) throw new ToolError(`主人偏好太长了（上限 ${MAX_PERSONA_LAYER_CHARS} 字），请先精简或整体替换。`);
+      if (next.length > MAX_PERSONA_LAYER_CHARS) throw new ToolError(`Owner preferences are too long (limit ${MAX_PERSONA_LAYER_CHARS} characters). Trim them or replace the whole layer first.`);
       return { updated: true, persona: savePersona(settings, { ownerPrefs: next }) };
     }
     return { updated: false, persona: loadPersona(settings) };
@@ -377,11 +379,12 @@ export const sysPersonaUpdate = defineTool({
 
 export const sysInspectChats = defineTool({
   name: "sys_inspect_chats",
+  readOnly: true,
   description:
-    "跨群只读巡检：不传 chat 时列出机器人认识的所有群组/频道/私聊；传 chat（chat_id、@用户名、作用域键或名称）时返回该会话的配置、最近消息、记忆和授权。",
+    "Read-only inspection across groups: without chat it lists every group/channel/direct chat the bot knows; with chat (chat_id, @username, scope key or name) it returns that conversation's settings, recent messages, memories and grants.",
   schema: z.object({
-    chat: z.coerce.string().trim().min(1).max(200).optional().describe("要查看的会话"),
-    messages: z.number().int().min(1).max(50).default(20).describe("抽样的最近消息条数"),
+    chat: z.coerce.string().trim().min(1).max(200).optional().describe("The conversation to inspect"),
+    messages: z.number().int().min(1).max(50).default(20).describe("Number of recent messages to sample"),
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
@@ -423,23 +426,23 @@ export const sysInspectChats = defineTool({
 export const sysRuntimeConfig = defineTool({
   name: "sys_runtime_config",
   description:
-    "查看或修改运行时工具调用轮次上限（chatMaxIterations 前台对话轮次 1–50、bgMaxIterations 后台子代理轮次 5–100），或立即解除主模型冷却（clearCooldown=true）以切回主模型。不传参数时返回当前值、冷却状态与推荐档位；传参数时立即生效。仅主人可用（私聊与群聊均可）。",
+    "View or change the runtime limits on tool-call rounds (chatMaxIterations for foreground conversations, 1–50; bgMaxIterations for background sub-agents, 5–100), or lift primary-model cooldowns at once (clearCooldown=true) to switch back to the primary model. With no arguments it returns the current values, cooldown status and recommended presets; arguments take effect at once. Owner only (in direct chats and groups).",
   schema: z.object({
     chatMaxIterations: z.number().int().min(CHAT_MAX_ITERATIONS_MIN).max(CHAT_MAX_ITERATIONS_MAX).optional()
-      .describe("前台对话每轮最多工具调用轮次（1–50，推荐 15，深度调研可设 30–50）"),
+      .describe("Maximum tool-call rounds per foreground conversation turn (1–50, recommended 15; 30–50 for deep research)"),
     bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).optional()
-      .describe("后台子代理（spawn_background_task）最多工具调用轮次（5–100，推荐 50）"),
+      .describe("Maximum tool-call rounds of a background sub-agent (spawn_background_task) (5–100, recommended 50)"),
     clearCooldown: z.boolean().optional()
-      .describe("true 立即解除所有主模型的冷却限制，让后续请求立刻切回主槽位模型"),
+      .describe("true lifts the cooldown of every primary model at once, so following requests switch back to the primary slot model immediately"),
     clearCooldownProvider: z.string().trim().min(1).max(64).optional()
-      .describe("只解除指定供应商的模型冷却（搭配 clearCooldown 使用或单独传入）"),
+      .describe("Lift the model cooldowns of this provider only (with clearCooldown or on its own)"),
   }),
   anyOf: ["system"],
   scopes: ["dm", "chat"],
   phase: 1,
   async execute(args, ctx) {
     const rt = ctx.services.runtimeSettings;
-    if (!rt) throw new ToolError("当前运行环境不支持动态修改运行配置。");
+    if (!rt) throw new ToolError("The current runtime does not support changing the runtime configuration on the fly.");
     const patch: Record<string, number> = {};
     if (args.chatMaxIterations !== undefined) patch.chatMaxIterations = args.chatMaxIterations;
     if (args.bgMaxIterations !== undefined) patch.bgMaxIterations = args.bgMaxIterations;

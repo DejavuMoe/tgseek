@@ -178,7 +178,7 @@ describe("executor re-authorization and scope pinning (§6.4 line 3)", () => {
     const { executor, ctxFor } = setup();
     const out = await executor.execute(call("mod_restrict", { targetUserId: "7", durationSeconds: 60 }), ctxFor("7", ["chat"]));
     expect(out.isError).toBe(true);
-    expect(out.content).toContain("无权");
+    expect(out.content).toContain("may not use it");
     const sys = await executor.execute(call("sys_persona_update", { persona: "x".repeat(20) }), ctxFor("8", ["chat", "mod"]));
     expect(sys.isError).toBe(true);
   });
@@ -188,7 +188,7 @@ describe("executor re-authorization and scope pinning (§6.4 line 3)", () => {
     // A platform id never contains a colon or whitespace: a scope key is not a user id.
     const out = await executor.execute(call("mod_restrict", { targetUserId: "main:dm:7" }), ctxFor("8", ["mod"]));
     expect(out.isError).toBe(true);
-    expect(out.content).toContain("参数校验失败");
+    expect(out.content).toContain("Argument validation failed");
     const bad = await executor.execute({ id: "c", name: "mod_restrict", argumentsJson: "{oops" }, ctxFor("8", ["mod"]));
     expect(bad.content).toContain("JSON");
   });
@@ -211,7 +211,7 @@ describe("executor re-authorization and scope pinning (§6.4 line 3)", () => {
     for (const target of [OWNER_ID, BOT.id, "50", "51"]) {
       const out = await executor.execute(call("mod_kick_ban", { targetUserId: target, permanentBan: true }), ctxFor("8", ["mod"]));
       expect(out.isError).toBe(true);
-      expect(out.content).toContain("拒绝执行");
+      expect(out.content).toContain("Refused");
     }
     expect(fake.callsOf("ban").length).toBe(0);
     expect(fake.callsOf("kick").length).toBe(0);

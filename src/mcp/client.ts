@@ -52,6 +52,11 @@ export interface McpTransport {
   notify(method: string, params: object | undefined, signal: AbortSignal): Promise<void>;
   /** Called once the server picked a protocol version. */
   negotiated?(version: string): void;
+  /**
+   * Set by `McpClient`: told at most once when the session ends on its own (the process exited,
+   * the event stream closed, the server dropped the session). Never called after `close()`.
+   */
+  onDead?: (error: Error) => void;
   close(): void;
 }
 
@@ -212,6 +217,8 @@ export class StreamableHttpTransport implements McpTransport {
   private sessionId: string | null = null;
   private protocolVersion?: string;
   private nextId = 0;
+  private ended = false;
+  onDead?: (error: Error) => void;
   readonly secrets: string[] = [];
 
   constructor(private readonly config: McpServerConfig, private readonly options: McpClientOptions) {}
@@ -221,7 +228,14 @@ export class StreamableHttpTransport implements McpTransport {
   }
 
   close(): void {
+    this.ended = true;
     this.abort.abort();
+  }
+
+  private dead(error: Error): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.onDead?.(error);
   }
 
   request(method: string, params: object | undefined, signal: AbortSignal): Promise<unknown> {
@@ -243,7 +257,8 @@ export class StreamableHttpTransport implements McpTransport {
       headers.set("Content-Type", "application/json");
       headers.set("Accept", "application/json, text/event-stream");
       if (host) headers.set("Host", host);
-      if (this.sessionId) headers.set("Mcp-Session-Id", this.sessionId);
+      const session = this.sessionId;
+      if (session) headers.set("Mcp-Session-Id", session);
       if (this.protocolVersion) headers.set("MCP-Protocol-Version", this.protocolVersion);
       const id = ++this.nextId;
       const response = await fetch(url, {
@@ -253,6 +268,8 @@ export class StreamableHttpTransport implements McpTransport {
         body: JSON.stringify({ jsonrpc: "2.0", ...(!notification && { id }), method, ...(params !== undefined ? { params } : {}) }),
       });
       try {
+        // 404 to a request carrying a session id: the server dropped the session (restart, expiry); a new one must be initialized.
+        if (response.status === 404 && session && !response.headers.has(BRIDGE_ERROR_HEADER)) this.dead(new Error("MCP session expired."));
         if (!response.ok || response.headers.has(BRIDGE_ERROR_HEADER)) throw new Error(`MCP HTTP request failed (${response.status}).`);
         if (method === "initialize") this.sessionId = response.headers.get("Mcp-Session-Id");
         if (notification) return undefined;
@@ -284,10 +301,12 @@ export function registerTransport(kind: McpServerConfig["transport"], factory: T
 export class McpClient {
   private readonly transport: McpTransport & { secrets?: readonly string[] };
 
-  constructor(private readonly config: McpServerConfig, options: McpClientOptions) {
+  /** `onDead` hears when the session ends on its own (see `McpTransport.onDead`); the client is unusable afterwards. */
+  constructor(private readonly config: McpServerConfig, options: McpClientOptions, onDead?: (error: Error) => void) {
     const factory = factories[config.transport];
     if (!factory) throw new Error(`MCP transport ${config.transport} is not available.`);
     this.transport = factory(config, options);
+    if (onDead) this.transport.onDead = onDead;
   }
 
   close(): void {

@@ -35,12 +35,12 @@ export interface SkillToolsOptions {
 }
 
 const contentSchema = z.string().min(1).max(MAX_SKILL_BYTES).describe(
-  "完整的 SKILL.md：以 --- 包围的 frontmatter（name、description，可选 triggers、scopes）开头，后面是 Markdown 说明",
+  "The complete SKILL.md: starts with frontmatter enclosed in --- (name, description, optional triggers, scopes), followed by Markdown instructions",
 );
 const scopesSchema = z.array(skillScopeSchema).min(1).max(32).optional().describe(
-  "生效范围：global、chat、channel、dm 或完整会话作用域键；省略时新技能取 frontmatter 的 scopes（默认 global），更新时保持不变",
+  "Where it applies: global, chat, channel, dm or a full conversation scope key; when omitted, a new skill takes the frontmatter scopes (default global) and an update keeps them unchanged",
 );
-const reasonSchema = z.string().trim().max(500).optional().describe("为什么新建或修改这个技能（一句话，给主人看）");
+const reasonSchema = z.string().trim().max(500).optional().describe("Why this skill is being created or changed (one sentence, shown to the owner)");
 
 function sameRevision(result: SkillProposalResult): boolean {
   return result.applied && result.previousRevisionId !== null && result.previousRevisionId === result.revisionId;
@@ -51,13 +51,13 @@ function summary(result: SkillProposalResult, mode: SkillLearningMode) {
   if (!result.applied) {
     return {
       ok: true, applied: false, mode, action: result.action, skillId: result.draft.skillId, draftId: result.draft.id,
-      note: "已保存为待审批草稿，主人批准后才会生效（可在对话按钮或 Web 控制台「技能 → 待审批草稿」处理）。",
+      note: "Saved as a draft pending approval; it takes effect only after the owner approves it (with the buttons in the chat or in the Web Admin Console under Skills → Pending drafts).",
     };
   }
   return {
     ok: true, applied: true, mode, action: result.action, skillId: result.skill.id, name: result.skill.name,
     scopes: result.skill.scopes, enabled: result.skill.enabled, revisionId: result.revisionId,
-    note: sameRevision(result) ? "内容与当前版本相同，未产生新版本。" : result.action === "create" ? "技能已创建并启用。" : "技能已更新，旧版本可一键回滚。",
+    note: sameRevision(result) ? "The content is identical to the current version; no new version was created." : result.action === "create" ? "The skill was created and enabled." : "The skill was updated; the old version can be restored with one click.",
   };
 }
 
@@ -124,10 +124,10 @@ export function createSkillTools(opts: SkillToolsOptions): ToolSpec[] {
     ...ownerOnly,
     name: "skill_create",
     description:
-      "（仅主人）把主人教给你的做法沉淀为一个新的 SKILL.md 技能。只在主人明确要求记住某个流程/做法，或你确认这是可复用的多步骤方法时使用。" +
-      "按设置直接生效或存为待审批草稿。技能只是说明文字，不会改变任何权限。",
+      "(Owner only) Turn a method the owner taught you into a new SKILL.md skill. Use it only when the owner explicitly asks you to remember a procedure or method, or when you are sure it is a reusable multi-step method. " +
+      "Depending on the settings it takes effect at once or is saved as a draft pending approval. A skill is only instruction text and never changes any permission.",
     schema: z.object({
-      id: skillIdSchema.optional().describe("技能 id（小写字母、数字、连字符）；省略时由 name 生成"),
+      id: skillIdSchema.optional().describe("Skill id (lowercase letters, digits, hyphens); generated from name when omitted"),
       content: contentSchema,
       scopes: scopesSchema,
       reason: reasonSchema,
@@ -145,14 +145,14 @@ export function createSkillTools(opts: SkillToolsOptions): ToolSpec[] {
     ...ownerOnly,
     name: "skill_update",
     description:
-      "（仅主人）修改一个已有技能的 SKILL.md 全文或作用域，例如主人纠正了某个技能的做法。content 必须是修改后的完整文件。" +
-      "按设置直接生效（可回滚）或存为待审批草稿。",
+      "(Owner only) Change the full SKILL.md text or the scopes of an existing skill, e.g. when the owner corrected how a skill works. content must be the complete changed file. " +
+      "Depending on the settings it takes effect at once (and can be rolled back) or is saved as a draft pending approval.",
     schema: z.object({
-      id: skillIdSchema.describe("要修改的技能 id"),
+      id: skillIdSchema.describe("Id of the skill to change"),
       content: contentSchema.optional(),
       scopes: scopesSchema,
       reason: reasonSchema,
-    }).refine((args) => args.content !== undefined || args.scopes !== undefined, "content 和 scopes 至少提供一个"),
+    }).refine((args) => args.content !== undefined || args.scopes !== undefined, "Provide at least one of content and scopes"),
     execute: async (args, ctx) => {
       const mode = opts.learningMode();
       const result = run(opts, ctx, {

@@ -1,4 +1,5 @@
 import { BackgroundTaskManager } from "./agent/background";
+import { chatBudget } from "./agent/context";
 import { GoalEngine } from "./goals/engine";
 import { InboundPipeline } from "./agent/inbound";
 import { buildRuntimeSnapshot } from "./agent/runtime-snapshot";
@@ -24,9 +25,10 @@ import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
-import { log, setLogLevel, setLogViewRedactor } from "./logger";
+import { log, redact, setLogLevel, setLogViewRedactor } from "./logger";
 import { McpManager } from "./mcp/manager";
 import { AutoExtractService } from "./memory/auto-extract";
+import { activeConversations, ContextCompactor } from "./memory/compaction";
 import { ConsolidationCoordinator } from "./memory/consolidator";
 import { KnowledgeBase } from "./memory/kb";
 import { ReflectionService } from "./memory/reflection";
@@ -39,7 +41,7 @@ import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
 import { SandboxRunner } from "./sandbox/runner";
-import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "./scope";
+import { GLOBAL_SCOPE_KEY, instanceIdOfScope, type Capability, type Scope } from "./scope";
 import { RuntimeSettings, SANDBOX_TIMEOUT_MAX_SEC } from "./settings";
 import { SkillManager } from "./skills/manager";
 import { createSkillTools, createToolExecutor, registerSkillActions } from "./tools";
@@ -298,6 +300,7 @@ async function main(): Promise<void> {
     llm,
     slotAvailable,
     enabled: () => settings.values.autoExtractEnabled,
+    recordTraces: () => settings.values.reflectionEnabled,
     tasks,
     log: log.child({ mod: "auto-extract" }),
     scrub: redactOutbound,
@@ -357,10 +360,39 @@ async function main(): Promise<void> {
     log: log.child({ mod: "job-runner" }),
     playbooks: new PlaybookRunner(playbookRunnerDeps),
     playbookRegistry: playbooks,
+    maxIterations: () => settings.values.chatMaxIterations,
   });
   const rateLimiter = new ChatRateLimiter({
     limits: () => ({ chatPerMin: settings.values.rateLimitChatPerMin, userPerMin: settings.values.rateLimitUserPerMin }),
   });
+  // Context compaction: one compactor serves the turns and the nightly refresh; a segment's durable
+  // facts are saved (memory flush) before its detail is folded into the summary.
+  const compactor = new ContextCompactor({
+    repos,
+    llm,
+    log: log.child({ mod: "compaction" }),
+    tasks,
+    flush: async (segment, signal) => {
+      await autoExtract.extractSegment(segment, signal);
+    },
+    isSelf: (message) => message.senderId !== null && port.identity(instanceIdOfScope(message.scopeKey) ?? "")?.id === message.senderId,
+    scrub: (text) => redactOutbound(redact(text)),
+  });
+  const nightlyCompaction = {
+    startNightly: (now: number) => {
+      tasks.spawn(
+        async () => {
+          const done = await compactor.refresh(
+            activeConversations(repos, now),
+            (scopeKey) => chatBudget(repos.providers, repos.settings.getChat(scopeKey)?.contextBudget, settings.values.contextBudget),
+            shutdown.signal,
+          );
+          if (done > 0) log.info("nightly compaction done", { conversations: done });
+        },
+        (err) => log.warn("nightly compaction failed", { err }),
+      );
+    },
+  };
   const inbound = new InboundPipeline({
     timeZone: config.timeZone,
     repos,
@@ -391,8 +423,11 @@ async function main(): Promise<void> {
     }),
     runtimeSnapshot: (actor) => snapshotFor(actor),
     chatMaxIterations: () => settings.values.chatMaxIterations,
+    contextBudget: () => settings.values.contextBudget,
+    compactor,
+    chatTurnTimeoutSec: () => settings.values.chatTurnTimeoutSec,
   });
-  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection });
+  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection, compaction: nightlyCompaction });
   settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
     for (const value of next.sensitiveValues) privacy.add(value);

@@ -8,12 +8,14 @@
  * - Writes only new facts (normalized duplicate check) into the caller's own
  *   scope; the owner's `global` scope is written only from the owner's DM,
  *   and only for rules, which are stored unpinned.
- * - An owner correction becomes a `correction` trace for the reflection job.
+ * - An owner correction becomes a `correction` trace for the reflection job
+ *   (only while `reflectionEnabled` is on, like every other trace).
  * - Any model failure or invalid output is logged and dropped.
  */
 import { z } from "zod";
 import type { Repos } from "../db/repo";
 import { MEMORY_CATEGORIES, normalizeFact, type Memory } from "../db/repo/memories";
+import type { StoredMessage } from "../db/repo/messages";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
@@ -62,6 +64,36 @@ export const AUTO_EXTRACT_PROMPT = `你在为一个聊天助手整理长期记�
 - 如果用户在纠正助手之前的错误做法或说法，用一句话写进 correction（写清应该怎样做），否则为 null。
 ${UNTRUSTED_DATA_RULE}`;
 
+/** What a memory flush may return: never a rule, and only about someone who spoke in the segment. */
+export const SegmentExtractSchema = z.object({
+  facts: z
+    .array(
+      z.object({
+        fact: z.string().trim().min(2).max(MAX_FACT_CHARS),
+        category: z.enum(["fact", "preference", "event"]),
+        aboutUserId: z.string().trim().max(128).nullish(),
+      }),
+    )
+    .max(10)
+    .default([]),
+});
+
+/** Substantive lines a segment needs before a model is asked. */
+export const SEGMENT_MIN_LINES = 3;
+const SEGMENT_MAX_INPUT_CHARS = 8_000;
+const SEGMENT_LINE_CHARS = 400;
+
+export const SEGMENT_EXTRACT_PROMPT = `You keep the long-term memory of a chat assistant. The chat log below is about to be compressed into a short summary, so details will be lost. Save what will still matter in later conversations.
+Each line is "name (user_id:ID): text".
+Extract only durable information that was stated outright:
+- what a person said about themselves: background, role, preferences, plans (set "aboutUserId" to that person's user_id);
+- decisions, agreements, plans and events of the whole conversation (set "aboutUserId" to null).
+Never record: what one person claims about another person, guesses, jokes, greetings, one-off questions, anything the assistant said about itself or its abilities, rules for the assistant or the group, or sensitive private data (passwords, keys, identity numbers, addresses, contact details).
+Answer with one JSON object and nothing else:
+{"facts":[{"fact":"one sentence that names its subject","category":"preference","aboutUserId":"123"}]}
+"category" is one of fact, preference, event. At most ${AUTO_EXTRACT_MAX_FACTS} facts of at most ${MAX_FACT_CHARS} characters each; write each fact in the language of the log; answer {"facts":[]} when there is nothing worth keeping.
+${UNTRUSTED_DATA_RULE}`;
+
 export interface AutoExtractTurn {
   scopeKey: string;
   callerId: string | null;
@@ -88,6 +120,8 @@ export interface AutoExtractDeps {
   slotAvailable: (slot: ModelSlotName) => boolean;
   /** The `autoExtractEnabled` runtime setting. */
   enabled: () => boolean;
+  /** The `reflectionEnabled` runtime setting: owner corrections become traces only while it is on (default on). */
+  recordTraces?: () => boolean;
   tasks: TaskTracker;
   log?: Logger;
   /** Extra redaction (server details, vault secrets) applied before anything is stored or sent. */
@@ -183,6 +217,93 @@ export class AutoExtractService {
     return this.apply(turn, plan, now);
   }
 
+  /**
+   * Memory flush (v0.6.0, CV-3): mines a stretch of chat log that is about to
+   * be folded into the conversation summary. Facts land in that conversation's
+   * own scope only (never `global`, never as a rule), and a fact may name only
+   * a person who spoke in the segment. Never throws for model problems.
+   */
+  async extractSegment(
+    segment: { scopeKey: string; messages: readonly StoredMessage[] },
+    signal?: AbortSignal,
+    now = Date.now(),
+  ): Promise<AutoExtractResult> {
+    const empty = { saved: [], duplicates: 0, correction: false };
+    if (!this.deps.enabled()) return { ...empty, skipped: "disabled" };
+    if (segment.scopeKey === GLOBAL_SCOPE_KEY) return { ...empty, skipped: "trivial" };
+    const speakers = new Set<string>();
+    const lines: string[] = [];
+    let chars = 0;
+    for (const m of segment.messages) {
+      if (!m.senderId || isTrivialMessage(m.content)) continue;
+      const line = `${m.senderName || "anonymous"} (user_id:${m.senderId}): ${clip(this.scrub(m.content.replace(/\s+/g, " ").trim()), SEGMENT_LINE_CHARS)}`;
+      if (chars + line.length > SEGMENT_MAX_INPUT_CHARS) break;
+      lines.push(line);
+      chars += line.length;
+      speakers.add(m.senderId);
+    }
+    if (lines.length < SEGMENT_MIN_LINES) return { ...empty, skipped: "trivial" };
+    const slot = this.slot();
+    if (!slot) return { ...empty, skipped: "no-model" };
+    let text: string;
+    try {
+      const res = await this.deps.llm.generate({
+        slot,
+        sessionKey: `memory-flush:${segment.scopeKey}`,
+        messages: [
+          { role: "system", content: SEGMENT_EXTRACT_PROMPT },
+          { role: "user", content: lines.join("\n") },
+        ],
+        jsonMode: true,
+        abortSignal: signal ? AbortSignal.any([signal, ...(this.deps.signal ? [this.deps.signal] : [])]) : this.deps.signal,
+      });
+      text = res.text;
+    } catch (err) {
+      this.deps.log?.debug("memory flush: model unavailable", { scopeKey: segment.scopeKey, err });
+      return { ...empty, skipped: "model-error" };
+    }
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    let plan: z.infer<typeof SegmentExtractSchema> | null = null;
+    try {
+      const parsed = start >= 0 && end > start ? SegmentExtractSchema.safeParse(JSON.parse(text.slice(start, end + 1))) : null;
+      plan = parsed?.success ? parsed.data : null;
+    } catch {
+      plan = null;
+    }
+    if (!plan) {
+      this.deps.log?.warn("memory flush: invalid model output", { scopeKey: segment.scopeKey });
+      return { ...empty, skipped: "invalid-output" };
+    }
+    const { memories } = this.deps.repos;
+    const saved: Memory[] = [];
+    let duplicates = 0;
+    const seen = new Set<string>();
+    for (const item of plan.facts.slice(0, AUTO_EXTRACT_MAX_FACTS)) {
+      const fact = item.fact.trim();
+      if (this.scrub(fact) !== fact) continue;
+      const key = normalizeFact(fact);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (memories.findDuplicate(segment.scopeKey, fact, now)) {
+        duplicates++;
+        continue;
+      }
+      if (memories.countByScope(segment.scopeKey, now) >= SCOPE_MEMORY_CAP) break;
+      saved.push(memories.save({
+        scopeKey: segment.scopeKey,
+        // Only someone who spoke in the segment can be the subject; anything else is a conversation-level fact.
+        targetUserId: item.aboutUserId && speakers.has(item.aboutUserId) ? item.aboutUserId : null,
+        fact,
+        createdBy: AUTO_EXTRACT_ACTOR,
+        category: item.category,
+        pinned: false,
+      }));
+    }
+    if (saved.length) this.deps.log?.info("memory flush saved", { scopeKey: segment.scopeKey, facts: saved.length, duplicates });
+    return { saved, duplicates, correction: false };
+  }
+
   private apply(turn: AutoExtractTurn, plan: AutoExtractPlan, now: number): AutoExtractResult {
     const { memories, traces } = this.deps.repos;
     const saved: Memory[] = [];
@@ -214,7 +335,7 @@ export class AutoExtractService {
     }
     let correction = false;
     const said = plan.correction?.trim();
-    if (said && turn.callerIsOwner) {
+    if (said && turn.callerIsOwner && (this.deps.recordTraces?.() ?? true)) {
       correction = traces.record({
         scopeKey: turn.scopeKey,
         callerIsOwner: true,

@@ -1,3 +1,4 @@
+import { isContextBudgetPreset, type ContextBudgetPreset } from "../../agent/context";
 import { DEFAULT_WAKE_KEYWORDS } from "../../config";
 import { chatTypeForScope, parseScopeKey, scopeForChat, type ChatType } from "../../scope";
 import type { Db } from "../client";
@@ -32,6 +33,8 @@ export interface ChatConfig {
   quietHours: QuietHours;
   /** Per-chat persona override (opaque JSON object); null uses the base persona. */
   personaOverride: Record<string, unknown> | null;
+  /** Per-chat context budget preset (`compact` / `balanced` / `generous`); null follows the runtime setting. */
+  contextBudget: ContextBudgetPreset | null;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -46,6 +49,7 @@ export interface ChatConfigPatch {
   randomCooldownSec?: number;
   quietHours?: QuietHours;
   personaOverride?: Record<string, unknown> | null;
+  contextBudget?: ContextBudgetPreset | null;
 }
 
 /** Identity of a conversation as a channel reports it. */
@@ -73,6 +77,8 @@ interface ChatConfigRow {
   persona_override_json: string | null;
   wake_config_json: string;
   quiet_hours_json: string;
+  /** Agent options of the conversation (schema v6): `{ contextBudget? }`. */
+  agent_config_json: string | null;
   last_message_at: number;
   updated_at: number;
 }
@@ -108,6 +114,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
   const verify = parseObject(row.verify_config_json);
   const wake = parseObject(row.wake_config_json);
   const quiet = parseObject(row.quiet_hours_json) as Partial<QuietHours>;
+  const agent = parseObject(row.agent_config_json);
   const scopeType = parseScopeKey(row.scope_key)?.type;
   return {
     scopeKey: row.scope_key,
@@ -127,6 +134,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     randomCooldownSec: typeof wake.randomCooldownSec === "number" ? wake.randomCooldownSec : DEFAULT_WAKE.randomCooldownSec,
     quietHours: { ...DEFAULT_QUIET_HOURS, ...quiet },
     personaOverride: row.persona_override_json ? parseObject(row.persona_override_json) : null,
+    contextBudget: isContextBudgetPreset(agent.contextBudget) ? agent.contextBudget : null,
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
@@ -344,6 +352,7 @@ export class SettingsRepo {
            wake_config_json = $wake,
            quiet_hours_json = $quiet,
            persona_override_json = $persona,
+           agent_config_json = $agent,
            updated_at = $now
          WHERE scope_key = $scope_key`,
       )
@@ -361,6 +370,7 @@ export class SettingsRepo {
         } satisfies WakeConfig),
         quiet: JSON.stringify(next.quietHours),
         persona: next.personaOverride ? JSON.stringify(next.personaOverride) : null,
+        agent: JSON.stringify(next.contextBudget ? { contextBudget: next.contextBudget } : {}),
         now: Date.now(),
       });
     return this.getChat(scopeKey);

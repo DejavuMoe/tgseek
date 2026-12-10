@@ -521,7 +521,7 @@ describe("v0.5.x end to end", () => {
     await alpha.sentText("e2e-final:voice");
     expect(models.hits.stt).toBe(sttBefore + 1);
     const voiceTurn = models.of("voice")[0]!;
-    expect(voiceTurn.userText).toContain("[语音转写]");
+    expect(voiceTurn.userText).toContain("[voice transcript]");
     expect(voiceTurn.userText).toContain("the zebrafish tank needs water");
 
     const imagesBefore = models.hits.image;

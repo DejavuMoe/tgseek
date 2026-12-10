@@ -61,6 +61,7 @@
   let capabilities = $state<Capability[]>([...(server?.capabilities ?? ["system"])]);
   let scopes = $state<McpScope[]>([...(server?.scopes ?? ["dm"])]);
   let ownerDmOnly = $state(server?.ownerDmOnly ?? true);
+  let trusted = $state(server?.trusted ?? false);
   let enabled = $state(server?.enabled ?? false);
   let busy = $state(false);
   let error = $state("");
@@ -69,7 +70,7 @@
   /** Set once the server exists: a retry after a later step failed updates it instead of creating it again. */
   let savedId = $state<string | null>(server?.id ?? null);
 
-  const snapshot = () => JSON.stringify([id, name, transport, url, command, args, env, envSecrets, headers, secretName, secretDraft, headerName, headerScheme, proxyMode, allowPrivateNetwork, timeoutSec, capabilities, scopes, ownerDmOnly, enabled]);
+  const snapshot = () => JSON.stringify([id, name, transport, url, command, args, env, envSecrets, headers, secretName, secretDraft, headerName, headerScheme, proxyMode, allowPrivateNetwork, timeoutSec, capabilities, scopes, ownerDmOnly, trusted, enabled]);
   const initial = snapshot();
   const dirty = $derived(snapshot() !== initial);
 
@@ -163,7 +164,7 @@
       secretName: http && (secretDraft?.name || secretName) ? (secretDraft?.name || secretName) : null,
       headerName: headerName.trim() || "Authorization", headerScheme: headerScheme.trim(),
       proxyMode, allowPrivateNetwork, timeoutMs: timeout * 1000,
-      capabilities, scopes, ownerDmOnly, enabled,
+      capabilities, scopes, ownerDmOnly, trusted, enabled,
     };
     /** Releases the chosen secrets to this server; only ever called once the id belongs to it. */
     async function grant() {
@@ -255,6 +256,7 @@
         </div>
       </Field>
       <Checkbox bind:checked={ownerDmOnly} label={t("mcpd.dmOnly")} description={t("mcpd.dmOnlyHint")} />
+      <Checkbox bind:checked={trusted} label={t("mcpd.trusted")} description={t("mcpd.trustedHint")} />
       <Checkbox bind:checked={enabled} label={t("mcpd.enabled")} description={t("mcpd.enabledHint")} />
     </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}

@@ -16,7 +16,7 @@ const MAX_FOLLOWUP_MINUTES = 43_200;
 
 function engine(ctx: ToolContext): GoalEngine {
   const goals = ctx.services.goals;
-  if (!goals) throw new ToolError("目标功能未启用。");
+  if (!goals) throw new ToolError("Goals are not enabled.");
   return goals;
 }
 
@@ -41,17 +41,17 @@ function at(ctx: ToolContext, ms: number | null): string | null {
  */
 function load(ctx: ToolContext, id: string | undefined, mutate: boolean): Goal {
   const goalId = id ?? ctx.goalId;
-  if (!goalId) throw new ToolError("请提供目标 ID（goal_id）。");
+  if (!goalId) throw new ToolError("Provide the goal ID (goal_id).");
   const goal = ctx.services.repos.goals.get(goalId);
-  if (!goal || (!ctx.caller.isOwner && goal.scopeKey !== ctx.scope.key)) throw new ToolError("未找到此目标。");
+  if (!goal || (!ctx.caller.isOwner && goal.scopeKey !== ctx.scope.key)) throw new ToolError("Goal not found.");
   if (mutate && !ctx.caller.isOwner && goal.ownerId !== ctx.caller.id) {
-    throw new ToolError("只能修改自己创建的目标。");
+    throw new ToolError("You can only change goals you created.");
   }
   return goal;
 }
 
 function creatorId(ctx: ToolContext): string {
-  if (ctx.caller.id === null) throw new ToolError("匿名管理员无法创建目标，请以个人身份发言后再试。");
+  if (ctx.caller.id === null) throw new ToolError("An anonymous admin cannot create goals. Post as yourself and try again.");
   return ctx.caller.id;
 }
 
@@ -85,9 +85,9 @@ const keywords = z.array(z.string().trim().min(1).max(MAX_GOAL_KEYWORD_CHARS)).m
 const goalManage = defineTool({
   name: "goal_manage",
   description:
-    "管理长期目标：目标会按心跳间隔或关键词/入群事件自动唤醒你，带着进度笔记继续推进，直到完成。"
-    + "create 在当前会话创建；list/get 查看；update 修改内容、心跳间隔或触发条件；pause/resume/complete/cancel 改变状态；"
-    + "update_state 覆盖写入进度笔记（Markdown）。在目标唤醒中可省略 goal_id，表示当前目标。",
+    "Manage long-running goals: a goal wakes you automatically on its heartbeat interval or on a keyword / member-join event, so you keep working on it with your progress notes until it is done. "
+    + "create creates one in the current conversation; list/get view goals; update changes the content, heartbeat interval or triggers; pause/resume/complete/cancel change the status; "
+    + "update_state overwrites the progress notes (Markdown). During a goal wakeup, goal_id may be omitted to mean the current goal.",
   schema: z.object({
     action: z.enum(["create", "list", "get", "update", "pause", "resume", "complete", "cancel", "update_state"]),
     goal_id: z.string().regex(GOAL_ID_RE).optional(),
@@ -95,11 +95,11 @@ const goalManage = defineTool({
     objective: z.string().trim().min(1).max(GOAL_OBJECTIVE_MAX).optional(),
     success_criteria: z.string().trim().max(GOAL_CRITERIA_MAX).optional(),
     cadence_minutes: z.number().int().min(0).max(MAX_GOAL_CADENCE_MIN).optional()
-      .describe("心跳间隔（分钟），0 表示不定时；非 0 时至少 5 分钟"),
-    keywords: keywords.optional().describe("会话中出现这些关键词时唤醒目标（不区分大小写）"),
-    on_member_join: z.boolean().optional().describe("有新成员入群时唤醒目标"),
-    next_wake_minutes: z.number().int().min(1).max(MAX_GOAL_CADENCE_MIN).optional().describe("多少分钟后唤醒一次"),
-    state_md: z.string().max(MAX_GOAL_STATE_BYTES).optional().describe("update_state 时写入的完整进度笔记"),
+      .describe("Heartbeat interval in minutes; 0 means no fixed schedule; if not 0, at least 5 minutes"),
+    keywords: keywords.optional().describe("Wake the goal when any of these keywords appears in the conversation (case-insensitive)"),
+    on_member_join: z.boolean().optional().describe("Wake the goal when a new member joins"),
+    next_wake_minutes: z.number().int().min(1).max(MAX_GOAL_CADENCE_MIN).optional().describe("Wake once after this many minutes"),
+    state_md: z.string().max(MAX_GOAL_STATE_BYTES).optional().describe("The complete progress notes to write with update_state"),
   }),
   anyOf: ["task", "system"],
   scopes: ["dm", "chat"],
@@ -120,7 +120,7 @@ const goalManage = defineTool({
         };
     switch (args.action) {
       case "create": {
-        if (!args.title || !args.objective) throw new ToolError("创建目标需要 title 和 objective。");
+        if (!args.title || !args.objective) throw new ToolError("Creating a goal needs title and objective.");
         const goal = guard(() => goals.create({
           scopeKey: ctx.scope.key,
           ownerId: creatorId(ctx),
@@ -152,12 +152,12 @@ const goalManage = defineTool({
         if (args.state_md !== undefined) patch.stateMd = args.state_md;
         const eventTrigger = trigger(goal.eventTrigger);
         if (eventTrigger) patch.eventTrigger = eventTrigger;
-        if (!Object.keys(patch).length) throw new ToolError("没有需要修改的内容。");
+        if (!Object.keys(patch).length) throw new ToolError("There is nothing to change.");
         return { updated: summary(ctx, guard(() => goals.update(goal.id, patch))) };
       }
       case "update_state": {
         const goal = load(ctx, args.goal_id, true);
-        if (args.state_md === undefined) throw new ToolError("请提供 state_md。");
+        if (args.state_md === undefined) throw new ToolError("Provide state_md.");
         const updated = guard(() => goals.update(goal.id, { stateMd: args.state_md }));
         return { goalId: goal.id, stateBytes: new TextEncoder().encode(updated.stateMd).byteLength };
       }
@@ -176,12 +176,12 @@ const goalManage = defineTool({
 const scheduleFollowup = defineTool({
   name: "schedule_followup",
   description:
-    "预约一次自我唤醒：到时间后你会带着这条备注回到当前会话继续跟进（例如稍后提醒、过一会儿再检查结果）。"
-    + "在目标唤醒中调用时，改约的是当前目标的下次唤醒时间。",
+    "Schedule one wakeup for yourself: at that time you come back to the current conversation with this note and follow up (e.g. a reminder later, or checking a result after a while). "
+    + "Called during a goal wakeup, it reschedules the current goal's next wakeup instead.",
   schema: z.object({
     delay_minutes: z.number().int().min(1).max(MAX_FOLLOWUP_MINUTES),
     title: z.string().trim().min(1).max(GOAL_TITLE_MAX),
-    note: z.string().trim().max(GOAL_OBJECTIVE_MAX).default("").describe("到时需要做什么、需要的背景"),
+    note: z.string().trim().max(GOAL_OBJECTIVE_MAX).default("").describe("What to do then, and the context needed"),
   }),
   anyOf: ["chat", "task", "system"],
   scopes: ["dm", "chat"],

@@ -10,7 +10,8 @@ import type { ProbeReport } from "./registry";
  * to three fallback models. The chain is discovered automatically: every
  * enabled provider's model list is scanned for free chat models with tool
  * support (OpenCode `cost` / `go.*` metadata, OpenRouter `pricing`), ranked,
- * and probed to find up to three passing models. Models that train on requests rank last and,
+ * and probed to find up to three passing models. Models that train on requests (or do not say)
+ * are left out unless the operator allows them (`allowTraining`); then they rank last and,
  * when selected, are reported to the owner.
  */
 
@@ -25,6 +26,10 @@ export interface ModelInfo {
   /** The provider may use requests for training; null when unknown. */
   training: boolean | null;
   limitedRegions: boolean;
+  /** Tokens of the model's whole window, when the listing says. */
+  contextWindow?: number | null;
+  /** Largest reply in tokens, when the listing says. */
+  maxOutputTokens?: number | null;
   beta: boolean;
   /** Native wire APIs (OpenCode `api` keys such as `chat-completions`). Empty when unknown. */
   apis: string[];
@@ -63,8 +68,10 @@ export interface FallbackState {
   backups: BackupModel[];
   /** auto: discovered and refreshed daily; manual: pinned by the owner; off: never used. */
   mode: FallbackMode;
-  /** Whether auto discovery may pick models that train on requests (they always rank last). */
+  /** Whether auto discovery may pick models that train on requests (they always rank last). Off unless the operator chose it. */
   allowTraining: boolean;
+  /** Set once the operator chose `allowTraining` (console or `sys_fallback_manage`); otherwise the default applies. */
+  allowTrainingChosen?: boolean;
   providerId: string | null;
   modelId: string | null;
   training: boolean | null;
@@ -97,10 +104,14 @@ const NATIVE_API: Record<Protocol, string> = {
   gemini: "generate-content",
 };
 
+/** Free models that may train on requests are left out unless the operator allows them. */
+export const DEFAULT_ALLOW_TRAINING = false;
+
 const DEFAULT_STATE: FallbackState = {
   mode: "auto",
   backups: [],
-  allowTraining: true,
+  allowTraining: DEFAULT_ALLOW_TRAINING,
+  allowTrainingChosen: false,
   providerId: null,
   modelId: null,
   training: null,
@@ -110,6 +121,12 @@ const DEFAULT_STATE: FallbackState = {
   candidates: [],
 };
 
+/**
+ * The stored state. Every discovery run used to persist the old default
+ * (`allowTraining: true`), so a stored `true` without `allowTrainingChosen`
+ * cannot be told apart from that default and is treated as unset. A stored
+ * `false` always differed from the old default: it was the operator's choice.
+ */
 export function loadFallbackState(repos: Repos): FallbackState {
   const raw = repos.settings.get(STATE_KEY);
   if (!raw) return { ...DEFAULT_STATE };
@@ -120,10 +137,20 @@ export function loadFallbackState(repos: Repos): FallbackState {
       : parsed.providerId && parsed.modelId
         ? [{ providerId: parsed.providerId, modelId: parsed.modelId, training: parsed.training ?? null }]
         : [];
-    return { ...DEFAULT_STATE, ...parsed, backups, candidates: Array.isArray(parsed.candidates) ? parsed.candidates : [] };
+    const chosen = typeof parsed.allowTraining === "boolean" && (parsed.allowTrainingChosen === true || parsed.allowTraining === false);
+    return {
+      ...DEFAULT_STATE, ...parsed, backups, candidates: Array.isArray(parsed.candidates) ? parsed.candidates : [],
+      allowTraining: chosen ? parsed.allowTraining! : DEFAULT_ALLOW_TRAINING,
+      allowTrainingChosen: chosen,
+    };
   } catch {
     return { ...DEFAULT_STATE };
   }
+}
+
+/** Whether an automatically selected backup may serve under the state's training policy. */
+export function backupAllowed(state: FallbackState, backup: { training: boolean | null }): boolean {
+  return state.mode !== "auto" || state.allowTraining || backup.training === false;
 }
 
 function saveFallbackState(repos: Repos, state: FallbackState): void {
@@ -170,6 +197,14 @@ function toolSupport(m: Obj): boolean | null {
 }
 
 /** Normalizes an OpenAI-style (`data`) or Gemini-style (`models`) listing into ModelInfo. */
+/** The first plausible token count among the fields different listings use; null when none carries one. */
+function tokenCount(...values: unknown[]): number | null {
+  for (const v of values) {
+    if (typeof v === "number" && Number.isInteger(v) && v >= 256 && v <= 100_000_000) return v;
+  }
+  return null;
+}
+
 export function parseModelList(raw: unknown): ModelInfo[] {
   const list = isObj(raw) ? (Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : []) : [];
   const out: ModelInfo[] = [];
@@ -186,6 +221,14 @@ export function parseModelList(raw: unknown): ModelInfo[] {
       free: isFree(item),
       training: bool(at(item, "go", "training")),
       limitedRegions: at(item, "go", "limited_regions") === true,
+      contextWindow: tokenCount(
+        item.context_length, item.context_window, item.max_input_tokens, item.inputTokenLimit, at(item, "limit", "context"),
+        at(item, "top_provider", "context_length"),
+      ),
+      maxOutputTokens: tokenCount(
+        item.max_output_tokens, item.outputTokenLimit, item.max_completion_tokens, at(item, "limit", "output"),
+        at(item, "top_provider", "max_completion_tokens"),
+      ),
       beta: ["beta", "alpha", "preview"].includes(status),
       apis: isObj(item.api) ? Object.keys(item.api) : [],
     });
@@ -309,9 +352,12 @@ export class FallbackManager {
     return this.running !== null;
   }
 
-  /** Switches to automatic selection right away; discovery then runs in the background. */
-  setAuto(allowTraining: boolean): FallbackState {
-    const state: FallbackState = { ...this.status(), mode: "auto", allowTraining };
+  /** Switches to automatic selection right away; discovery then runs in the background. Without `allowTraining` the policy is kept. */
+  setAuto(allowTraining?: boolean): FallbackState {
+    const state: FallbackState = {
+      ...this.status(), mode: "auto",
+      ...(allowTraining !== undefined ? { allowTraining, allowTrainingChosen: true } : {}),
+    };
     saveFallbackState(this.deps.repos, state);
     void this.refresh().catch((err) => this.deps.log.warn("fallback discovery failed", { err }));
     return state;
@@ -341,7 +387,10 @@ export class FallbackManager {
     const previousSetting = repos.settings.get(STATE_KEY);
     const prev = this.status();
     let state: FallbackState = { ...prev };
-    if (opts.allowTraining !== undefined) state.allowTraining = opts.allowTraining;
+    if (opts.allowTraining !== undefined) {
+      state.allowTraining = opts.allowTraining;
+      state.allowTrainingChosen = true;
+    }
     if (opts.force) state.mode = "auto";
     if (state.mode !== "auto") {
       saveFallbackState(repos, state);
@@ -427,7 +476,7 @@ export class FallbackManager {
       return state;
     }
 
-    const retained = prev.backups.filter((backup) => state.allowTraining || backup.training === false);
+    const retained = prev.backups.filter((backup) => backupAllowed(state, backup));
     const retainedNote = retained.length ? "，保留上一次的保底模型" : "";
     const note = ranked.length
       ? `${ranked.length} 个免费候选都没有通过探针${retainedNote}${errorsNote}`

@@ -17,8 +17,8 @@ const DELETE_WINDOW_MS = 48 * 3_600_000;
 async function assertModeratable(ctx: ToolContext, targetId: string): Promise<void> {
   const { owners, port, admins } = ctx.services;
   const { instanceId, chatId } = ctx.scope;
-  if (owners.isOwner(instanceId, targetId)) throw new ToolError("拒绝执行：不能对主人执行群管操作。");
-  if (port.identity(instanceId)?.id === targetId) throw new ToolError("拒绝执行：不能对机器人自身执行群管操作。");
+  if (owners.isOwner(instanceId, targetId)) throw new ToolError("Refused: moderation actions cannot target the owner.");
+  if (port.identity(instanceId)?.id === targetId) throw new ToolError("Refused: moderation actions cannot target the bot itself.");
   let liveStatus: string | null = null;
   try {
     liveStatus = (await port.directory(instanceId)?.getMember?.(chatId, targetId))?.status ?? null;
@@ -26,10 +26,10 @@ async function assertModeratable(ctx: ToolContext, targetId: string): Promise<vo
     liveStatus = null;
   }
   if (liveStatus === "owner" || liveStatus === "admin") {
-    throw new ToolError("拒绝执行：目标是本群群主或管理员。");
+    throw new ToolError("Refused: the target is this group's creator or an admin.");
   }
   if (liveStatus === null && (await admins.isAdmin(ctx.scope, targetId))) {
-    throw new ToolError("拒绝执行：目标是本群群主或管理员。");
+    throw new ToolError("Refused: the target is this group's creator or an admin.");
   }
 }
 
@@ -38,16 +38,16 @@ const describeTarget = (ctx: ToolContext, userId: string) => describeUser(ctx, u
 export const modRestrict = defineTool({
   name: "mod_restrict",
   description:
-    "在当前群禁言指定成员一段时间，或解除禁言。durationSeconds=0 表示立即解除禁言；超过 366 天视为永久。不能用于群主、管理员、主人或机器人自身。",
+    "Mute a member in the current group for a while, or unmute them. durationSeconds=0 unmutes at once; more than 366 days counts as permanent. Cannot target the group creator, admins, the owner or the bot itself.",
   schema: z.object({
-    targetUserId: idArg("targetUserId").describe("目标用户的平台 user_id"),
+    targetUserId: idArg("targetUserId").describe("Platform user_id of the target user"),
     durationSeconds: z
       .number()
       .int()
       .min(0)
       .max(31_536_000)
-      .describe("禁言秒数；0 表示立即解除禁言；例如 1 小时传 3600，1 天传 86400"),
-    reason: z.string().max(200).optional().describe("可选的简短处置原因"),
+      .describe("Mute duration in seconds; 0 unmutes at once; e.g. 3600 for 1 hour, 86400 for 1 day"),
+    reason: z.string().max(200).optional().describe("Optional short reason for the action"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -75,11 +75,11 @@ export const modRestrict = defineTool({
 export const modKickBan = defineTool({
   name: "mod_kick_ban",
   description:
-    "把指定成员移出当前群（之后可重新加入），或永久封禁拉黑。可选连带清空其在本群的历史消息（封禁广告号/刷屏号时应设 revokeMessages=true，或在需精准删除某条消息时一并调用 mod_delete_batch；不要保持 false 却声称已删消息）。不能用于群主、管理员、主人或机器人自身。",
+    "Remove a member from the current group (they can rejoin later), or ban them permanently. Optionally also clear their message history in this group (when banning a spam or flooding account, set revokeMessages=true, or also call mod_delete_batch when specific messages must be deleted; never leave it false and then claim messages were deleted). Cannot target the group creator, admins, the owner or the bot itself.",
   schema: z.object({
-    targetUserId: idArg("targetUserId").describe("目标用户的平台 user_id"),
-    permanentBan: z.boolean().default(false).describe("false 为踢出（可重新进群）；true 为永久封禁"),
-    revokeMessages: z.boolean().default(false).describe("是否让平台一并删除该用户在本群的全部历史消息"),
+    targetUserId: idArg("targetUserId").describe("Platform user_id of the target user"),
+    permanentBan: z.boolean().default(false).describe("false kicks (they can rejoin); true bans permanently"),
+    revokeMessages: z.boolean().default(false).describe("Whether the platform also deletes all of this user's past messages in this group"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -110,9 +110,9 @@ export const modKickBan = defineTool({
 export const modDeleteBatch = defineTool({
   name: "mod_delete_batch",
   description:
-    "批量删除当前群的指定消息（按 msg_id）。超过 48 小时的消息多数平台不允许机器人删除，会被跳过并如实报告。",
+    "Delete specific messages in the current group in bulk (by msg_id). Most platforms do not let a bot delete messages older than 48 hours; those are skipped and reported as such.",
   schema: z.object({
-    msgIds: z.array(idArg("msg_id")).min(1).max(200).describe("要删除的本群消息 msg_id 数组"),
+    msgIds: z.array(idArg("msg_id")).min(1).max(200).describe("Array of msg_id values of this group's messages to delete"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -142,32 +142,33 @@ export const modDeleteBatch = defineTool({
       skippedOwnerMessages: protectedIds.length,
       failed: result.failed.length,
       errors: result.errors.slice(0, 3),
-      note: "平台会静默跳过已不存在或无权删除的消息",
+      note: "The platform silently skips messages that no longer exist or that the bot may not delete",
     };
   },
 });
 
 export const modPassVerify = defineTool({
   name: "mod_pass_verify",
-  description: "手动放行正在等待入群验证的成员（恢复发言权限或批准入群申请），并撤回验证题。",
-  schema: z.object({ targetUserId: idArg("targetUserId").describe("等待验证的成员的平台 user_id") }),
+  description: "Manually pass a member who is waiting for join verification (restore their right to post or approve their join request) and withdraw the verification question.",
+  schema: z.object({ targetUserId: idArg("targetUserId").describe("Platform user_id of the member waiting for verification") }),
   anyOf: ["mod"],
   scopes: ["chat"],
   phase: 1,
   async execute(args, ctx) {
     const passed = await ctx.services.verification.passManually(ctx.scope.key, args.targetUserId);
-    if (!passed) throw new ToolError("该用户当前没有进行中的入群验证。");
+    if (!passed) throw new ToolError("This user has no join verification in progress.");
     return { ok: true, target: describeTarget(ctx, args.targetUserId) };
   },
 });
 
 export const modInspectUser = defineTool({
   name: "mod_inspect_user",
+  readOnly: true,
   description:
-    "查看本群某个成员的公开资料（昵称、用户名、简介、头像），并用审核模型判断是不是广告号/引流号（头像上的「点我加群」「看我主页」、二维码、简介里的推广链接等）。" +
-    "不传 user_id 时检查当前消息所回复的那个人。只返回判断结果，不会处置；确认是广告号后再按需调用 mod_kick_ban。",
+    "View a group member's public profile (nickname, username, bio, avatar) and have the review model judge whether it is a spam/promotion account (\"click to join my group\" or \"check my profile\" on the avatar, QR codes, promotional links in the bio, etc.). " +
+    "Without user_id it checks the person the current message replies to. It only returns the verdict and takes no action; once an account is confirmed as spam, call mod_kick_ban if needed.",
   schema: z.object({
-    user_id: idArg("user_id").optional().describe("目标用户的平台 user_id；省略时使用被回复消息的发送者"),
+    user_id: idArg("user_id").optional().describe("Platform user_id of the target user; when omitted, the sender of the replied-to message"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -175,12 +176,12 @@ export const modInspectUser = defineTool({
   visible: (ctx) => ctx.services.profiles !== undefined,
   async execute(args, ctx) {
     const profiles = ctx.services.profiles;
-    if (!profiles) throw new ToolError("资料检查功能未启用。");
+    if (!profiles) throw new ToolError("The profile check is not enabled.");
     const userId = args.user_id ?? ctx.turn?.replyToUserId;
-    if (!userId) throw new ToolError("请提供 user_id，或「回复」要检查的那个人的消息后再下达指令。");
+    if (!userId) throw new ToolError("Provide user_id, or give the instruction as a reply to a message from the person to check.");
     const result = await profiles.inspect({ directory: ctx.services.port.directory(ctx.scope.instanceId) }, userId);
-    if (!result.supported) throw new ToolError(`无法检查资料：${result.reason}`);
-    if (!result.found) throw new ToolError("平台没有返回该用户的资料（用户不存在或机器人无权查看）。");
+    if (!result.supported) throw new ToolError(`Cannot check the profile: ${result.reason}`);
+    if (!result.found) throw new ToolError("The platform returned no profile for this user (the user does not exist or the bot may not view it).");
     const { profile, assessment } = result;
     return {
       userId: profile.userId,
@@ -193,7 +194,7 @@ export const modInspectUser = defineTool({
       confidence: assessment?.confidence ?? null,
       signals: assessment?.signals ?? [],
       summary: assessment?.summary ?? null,
-      ...(assessment ? {} : { note: "审核模型未给出判断（未配置模型、模型失败或返回格式无效），请勿据此处置。" }),
+      ...(assessment ? {} : { note: "The review model gave no verdict (no model configured, the model failed, or it returned an invalid format). Do not take action based on this." }),
       ...(result.notes.length ? { notes: result.notes } : {}),
     };
   },
@@ -202,28 +203,28 @@ export const modInspectUser = defineTool({
 export const modConfigChat = defineTool({
   name: "mod_config_chat",
   description:
-    "查看或修改本群配置：入群验证开关与超时、入群头像简介广告检查、唤醒关键词、随机接话概率与冷却、免打扰时段。不传任何字段时仅返回当前配置。" +
-    "有人提「学会主动插话」「多说点话」「少说点」「晚上别吵」这类模糊要求时：先不带参数调用一次看当前值，再给出具体数值并直接改好（主动插话常用 randomReplyProb 0.05–0.15、randomCooldownSec 300–900；想要冷场时主动开话题另用 job_manage 建 active_chat 任务），最后说清改了什么。" +
-    "免打扰时段只暂停随机插话和冷场主动开话题，被 @、被回复或命中唤醒词时照常回答。",
+    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, random reply probability and cooldown, quiet hours. With no fields it only returns the current settings. " +
+    "When someone makes a vague request like \"learn to chime in\", \"talk more\", \"talk less\" or \"keep it down at night\": first call it once without arguments to see the current values, then pick concrete values and apply them directly (for chiming in, randomReplyProb 0.05–0.15 and randomCooldownSec 300–900 are typical; for starting topics when the group goes quiet, create an active_chat job with job_manage instead), and finally say exactly what you changed. " +
+    "Quiet hours only pause random replies and proactive topics; when @-mentioned, replied to, or a wake keyword matches, the bot answers as usual.",
   schema: z.object({
-    verifyEnabled: z.boolean().optional().describe("是否开启入群验证"),
-    verifyTimeoutSec: z.number().int().min(30).max(3600).optional().describe("验证超时秒数（30-3600）"),
-    profileCheckEnabled: z.boolean().optional().describe("新成员入群时是否先用审核模型检查头像与简介，高置信度广告号直接踢出/拒绝"),
+    verifyEnabled: z.boolean().optional().describe("Whether join verification is on"),
+    verifyTimeoutSec: z.number().int().min(30).max(3600).optional().describe("Verification timeout in seconds (30-3600)"),
+    profileCheckEnabled: z.boolean().optional().describe("Whether new members' avatar and bio are checked by the review model on join; high-confidence spam accounts are kicked/rejected at once"),
     wakeKeywords: z
       .array(z.string().trim().min(1).max(32))
       .max(20)
       .optional()
-      .describe("唤醒关键词列表（整体替换），传空数组表示清空"),
-    randomReplyProb: z.number().min(0).max(0.5).optional().describe("未被点名时随机接话的概率（0-0.5），0 为关闭"),
-    randomCooldownSec: z.number().int().min(30).max(86_400).optional().describe("两次随机接话的最小间隔秒数"),
+      .describe("List of wake keywords (replaces the whole list); an empty array clears it"),
+    randomReplyProb: z.number().min(0).max(0.5).optional().describe("Probability of a random reply when not addressed (0-0.5); 0 turns it off"),
+    randomCooldownSec: z.number().int().min(30).max(86_400).optional().describe("Minimum seconds between two random replies"),
     quietHours: z
       .object({
         enabled: z.boolean(),
-        start: z.string().regex(HHMM_RE, "格式为 HH:MM"),
-        end: z.string().regex(HHMM_RE, "格式为 HH:MM"),
+        start: z.string().regex(HHMM_RE, "Format is HH:MM"),
+        end: z.string().regex(HHMM_RE, "Format is HH:MM"),
       })
       .optional()
-      .describe("免打扰时段（本地时间）：期间不随机插话、不主动开话题；被 @ 或回复时照常回答"),
+      .describe("Quiet hours (local time): no random replies and no proactive topics during them; @-mentions and replies are answered as usual"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -235,7 +236,7 @@ export const modConfigChat = defineTool({
       Object.keys(patch).length > 0
         ? repos.settings.updateChatConfig(ctx.scope.key, patch)
         : repos.settings.getChat(ctx.scope.key);
-    if (!cfg) throw new ToolError("找不到本群配置。");
+    if (!cfg) throw new ToolError("This group's settings were not found.");
     return {
       updated: Object.keys(patch),
       config: {
@@ -253,8 +254,9 @@ export const modConfigChat = defineTool({
 
 export const userResolve = defineTool({
   name: "user_resolve",
-  description: "按 @用户名 或昵称在本地已知用户索引中查找平台 user_id。",
-  schema: z.object({ query: z.string().trim().min(1).max(64).describe("@username 或昵称片段") }),
+  readOnly: true,
+  description: "Look up a platform user_id by @username or nickname in the local index of known users.",
+  schema: z.object({ query: z.string().trim().min(1).max(64).describe("@username or part of a nickname") }),
   anyOf: ["mod", "acl"],
   scopes: ["chat", "channel", "dm"],
   phase: 1,
@@ -263,7 +265,7 @@ export const userResolve = defineTool({
     if (users.length === 0) {
       return {
         found: [],
-        hint: "本地尚未记录该用户名，请直接「回复」他的一条消息再下达指令，或直接提供平台 user_id。",
+        hint: "This username is not recorded locally yet. Give the instruction as a reply to one of their messages, or provide the platform user_id directly.",
       };
     }
     return {
@@ -281,12 +283,12 @@ export const userResolve = defineTool({
 export const modPinMessage = defineTool({
   name: "mod_pin_message",
   description:
-    "在当前群置顶消息、取消置顶某条消息，或解除本群所有置顶消息（action=pin / unpin / unpin_all）。" +
-    "pin 或 unpin 不传 message_id 时优先使用当前消息所回复的消息（Telegram 的 unpin 省略 message_id 会取消最近一条置顶）。",
+    "Pin a message in the current group, unpin a message, or unpin all of this group's pinned messages (action=pin / unpin / unpin_all). " +
+    "For pin or unpin without message_id, the message the current message replies to is used first (on Telegram, unpin without message_id unpins the most recent pinned message).",
   schema: z.object({
-    action: z.enum(["pin", "unpin", "unpin_all"]).describe("pin=置顶；unpin=取消置顶；unpin_all=解除本群全部置顶"),
-    message_id: idArg("message_id").optional().describe("目标消息的 msg_id；pin/unpin 省略时使用被回复消息的 msg_id"),
-    silent: z.boolean().default(true).describe("置顶时是否静默不通知群成员（默认 true）"),
+    action: z.enum(["pin", "unpin", "unpin_all"]).describe("pin=pin; unpin=unpin; unpin_all=unpin every pinned message in this group"),
+    message_id: idArg("message_id").optional().describe("msg_id of the target message; for pin/unpin, the replied-to message's msg_id when omitted"),
+    silent: z.boolean().default(true).describe("Whether to pin silently without notifying members (default true)"),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -295,17 +297,17 @@ export const modPinMessage = defineTool({
     const { chatId, moderation } = ctx.services.port.moderation(ctx.scope.key);
     const targetMsgId = args.message_id ?? ctx.turn?.replyToMessageId;
     if (args.action === "pin") {
-      if (!moderation.pin) throw new ToolError("当前聊天平台或通道插件不支持置顶消息。");
-      if (!targetMsgId) throw new ToolError("请提供 message_id，或「回复」要置顶的消息后再下达指令。");
+      if (!moderation.pin) throw new ToolError("The current chat platform or channel plugin does not support pinning messages.");
+      if (!targetMsgId) throw new ToolError("Provide message_id, or give the instruction as a reply to the message to pin.");
       await moderation.pin(chatId, targetMsgId, args.silent);
       return { ok: true, action: "pinned", messageId: targetMsgId, silent: args.silent };
     }
     if (args.action === "unpin") {
-      if (!moderation.unpin) throw new ToolError("当前聊天平台或通道插件不支持取消置顶。");
+      if (!moderation.unpin) throw new ToolError("The current chat platform or channel plugin does not support unpinning.");
       await moderation.unpin(chatId, targetMsgId);
       return { ok: true, action: "unpinned", ...(targetMsgId ? { messageId: targetMsgId } : {}) };
     }
-    if (!moderation.unpinAll) throw new ToolError("当前聊天平台或通道插件不支持一键解除全部置顶（请先升级通道插件或逐条取消置顶）。");
+    if (!moderation.unpinAll) throw new ToolError("The current chat platform or channel plugin does not support unpinning everything at once (upgrade the channel plugin first, or unpin messages one by one).");
     await moderation.unpinAll(chatId);
     return { ok: true, action: "unpinned_all" };
   },

@@ -28,6 +28,8 @@ export interface RunnerDeps {
    */
   memoryLlm?: LlmClient;
   consolidation?: ConsolidationCoordinator;
+  /** Refreshes the summaries of active conversations in the background after housekeeping (context compaction). */
+  compaction?: { startNightly(now: number): void };
   /** Daily deep reflection, started in the background after housekeeping (when `reflectionEnabled`). */
   reflection?: Pick<ReflectionService, "startNightly">;
 }
@@ -86,6 +88,8 @@ export class Runner {
     try {
       if (!this.consolidation.start("nightly", this.deps.memoryLlm ? "full" : "deterministic", undefined, now)) return false;
       const purged = repos.messages.purgeOlderThan(now - MESSAGE_RETENTION_MS);
+      // The transcript follows the retention of the messages it belongs to.
+      const purgedSessionEvents = repos.sessionEvents.purgeOlderThan(now - MESSAGE_RETENTION_MS);
       const purgedUsage = repos.usage.purgeOlderThan(now - MESSAGE_RETENTION_MS);
       const purgedTaskRuns = repos.taskStates.pruneRuns(now - TASK_RUN_RETENTION_MS);
       const purgedActionTokens = repos.actionTokens.purgeExpired(now);
@@ -97,12 +101,14 @@ export class Runner {
       repos.settings.set("last_housekeeping_date", today);
       log.info("daily housekeeping done", {
         purgedMessages: purged,
+        purgedSessionEvents,
         purgedUsage,
         purgedTaskRuns,
         purgedActionTokens,
         purgedSessions,
         purgedTraces,
       });
+      this.deps.compaction?.startNightly(now);
       this.deps.reflection?.startNightly(now);
       return true;
     } catch (err) {
