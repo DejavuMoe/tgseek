@@ -17,10 +17,12 @@
     "test": "bun run scripts/build-web-admin.ts --if-missing && bun test",
     "test:ui-e2e": "pnpm run build:ui && bun run scripts/ui-e2e.ts",
     "build": "pnpm run build:ui && bun build ./src/index.ts --target=bun --outdir=./dist --sourcemap",
+    "build:sdk": "bun run packages/sdk/build.ts && bun run packages/create-tgseek-plugin/build.ts",
     "smoke": "bash scripts/smoke.sh",
     "accept:live": "bun run scripts/live-accept.ts",
     "eval:prompts": "bun run scripts/eval-prompts.ts",
     "release:check": "bun run scripts/check-release-notes.ts",
+    "docs:gen": "bun run scripts/gen-reference.ts",
     "docs:check": "bun run scripts/check-docs.ts"
   },
   "dependencies": {

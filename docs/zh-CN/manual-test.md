@@ -27,7 +27,7 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 8`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
+| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 9`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.3","setupRequired":true}`；启动宽限期后为 `healthy`。 |
@@ -73,7 +73,7 @@
 | 4.3 ⚠️ | 批准权限并安装 | 安装后处于**禁用**状态；`./data/plugins/<id>/<sha256>.mjs` 与 `manifest.json` 存在（`0600`）。 |
 | 4.4 | 启用它 | **通道**中出现该平台。日志显示插件已启动。 |
 | 4.5 ⚠️ | 在宿主机上把 `./data/plugins/...` 中的 `.mjs` 改动一个字节，然后重启 | 插件被标记为损坏（`BUNDLE_SHA256_MISMATCH`），不会加载。从插件市场重新安装即可恢复。 |
-| 4.6 | 在 **扩展 → 手动安装** 上传一个功能插件（例如按[插件 SDK 指南](plugin-sdk.md)从 `examples/plugins/chat-notes` 构建的 `chat-notes`）的 `manifest.json` + `.mjs` | 同样需要审阅与批准；安装后为禁用状态。 |
+| 4.6 | 在 **扩展 → 手动安装** 上传一个功能插件的 `plugin.json` + `.mjs`（例如 `bun create tgseek-plugin notes --template tool`，然后 `bun install && bun run build`；见[编写插件](guide/writing-plugins.md)） | 同样需要审阅与批准；安装后为禁用状态。 |
 
 ---
 
@@ -241,6 +241,24 @@
 
 ---
 
+## 9e. 插件：命令、在哪里运行、额度与同步来源 ⚠️
+
+| # | 操作 | 预期结果 |
+| --- | --- | --- |
+| 9e.1 | 在机器人会回答的一个群里，以及在所有者的私聊里发送 `/help` | 立即得到一个列表，含 `/help`、`/me` 和 `/forget`，用这个会话的语言：不调用模型。在 Telegram 上（`channel-telegram` ≥ `2.3.0`），命令菜单显示同样的列表。 |
+| 9e.2 | 一位成员发送 `/me`，然后发送 `/forget me` | 先是他的角色、他可以用什么、机器人记得关于他的什么；然后是删除的个人资料条目和记录的数量。在没有开放的群里，成员对这两条命令都得不到回答。 |
+| 9e.3 ⚠️ | 构建 `observer-llm` 模板（`bun create tgseek-plugin recap --template observer-llm`，`bun install && bun run build`），用**手动安装**上传 | 审阅页面显示风险等级 `elevated`，以及条目 `observe:message`、`llm`、`command:recap`、`chat-history`。安装后为停用状态。 |
+| 9e.4 ⚠️ | 启用它，打开**运行情况** | **在哪里生效**显示它在所有地方都关闭。群里的 `/help` 不列出 `/recap`。 |
+| 9e.5 | 在群 A 里打开它，在那里写几条消息，发送 `/recap` | 得到这些消息的总结。**运行情况 → 模型额度**显示今天用掉的 token。群 B 仍然没有 `/recap`，群 B 里写的内容不会出现在群 A 的总结里。 |
+| 9e.6 ⚠️ | 把每日额度设为 `0`，再发送 `/recap` | 一条简单的提示，说今天的额度已用完；用量数字不增加。之后恢复默认值。 |
+| 9e.7 | 以群 A 版主的身份问机器人：*"这里打开了哪些插件？"*，然后 *"在这个群里关掉 recap 插件"* | 机器人列出插件，然后只在这个群里关掉它；**在哪里生效**写出是哪个用户做的。对没有 `mod` 的成员，机器人什么都不改。 |
+| 9e.8 ⚠️ | 打开**开发模式**，生成令牌，改插件里的一个字符串，运行 `TGSEEK_DEV_TOKEN=<token> bun run dev --url <console> --once` | 控制台每个页面都有一条横幅。几秒内新构建就在运行，设置和数据都保留。添加一项权限后再运行：`APPROVAL_REQUIRED`。关掉开发模式再运行：`403`。 |
+| 9e.9 | 安装并启用 `kb-sync`。在**智能体与权限 → 记忆与会话 → 知识库 → 全局知识库 → 同步来源**里添加一个 **Web pages** 来源，填两个公开页面，然后**立即同步** | “2 added”；文档在 `sources/<folder>/` 下。在所有者的私聊里问它们的内容，回答带引用。 |
+| 9e.10 ⚠️ | 从来源里删掉一个页面，同步。然后删掉另一个页面，添加一个主机无法解析的地址，再同步 | 第一次是“1 removed”。第二次什么都不删除：没能读完全部内容的运行从不删除。 |
+| 9e.11 | 卸载 recap 插件但不删除它的数据，然后勾选删除数据的选项再卸载一次 | 第一次保留它存储的计数，供以后重新安装；第二次删除它们。 |
+
+---
+
 ## 10. MCP
 
 | # | 操作 | 预期结果 |
@@ -259,7 +277,7 @@
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
 | 11.1 | 在群里：*"每天 22:00 发送本群摘要"* | **自动化**中出现 `digest` 任务及下次运行时间。**立即运行**会发出按话题分组的摘要。 |
-| 11.2 | 从插件市场安装 `rss-watch`（或 `release-watch`）并启用，在 **自动化** 中用它的模板创建任务 | 试运行只显示条目不发送；**立即运行**发送条目并保存基线；第二次运行没有新内容。 |
+| 11.2 | 从插件市场安装 `feed-watch` 并启用，在 **自动化** 中用 **Feed Watch: RSS / Atom**（或 **Feed Watch: GitHub releases**）创建任务 | 试运行只显示条目不发送；第一次运行记录基线并说明这一点；第二次运行没有新内容。`rss-watch` 和 `release-watch` 带有**建议替换**标记，并写出 `feed-watch`。 |
 | 11.3 ⚠️ | 撤销创建者的 `task` 能力后运行任务 | 运行被拒（每次运行都重新核对权限）。 |
 
 ---

@@ -1,5 +1,16 @@
 import { errorParam, LocalizedError, msg, td, type Param } from "../i18n";
 import { ConnectorHttpError, type JsonResponse, httpError, type ReadOnlyHttpClient } from "./http-ro";
+import type {
+  CodeScanningAlertSummary,
+  ConnectorResult,
+  CoverageGap,
+  DependabotAlertSummary,
+  GitHubIssueSummary,
+  GitHubNotification,
+  GitHubRepoSummary,
+  RepoFileResult,
+  SecretScanningAlertSummary,
+} from "../sdk/contract/connectors";
 
 /**
  * Read-only GitHub REST client for `github-security-watch` (§12.3.4). Lists are
@@ -12,103 +23,17 @@ export const GITHUB_API_BASE = "https://api.github.com";
 export const GITHUB_API_VERSION = "2022-11-28";
 export const REPO_FILE_MAX_BYTES = 200 * 1024;
 
-/** Something the run could not check, reported instead of being treated as clean. */
-export interface CoverageGap {
-  area: string;
-  repo?: string;
-  status?: number;
-  reason: string;
-  coverage?: Array<{ check: string; checked: number; requested: number }>;
-}
-
-export type ConnectorResult<T> = { ok: true; items: T[]; pages: number; truncated: boolean } | { ok: false; gap: CoverageGap };
-
-export interface GitHubRepoSummary {
-  fullName: string;
-  name: string;
-  owner: string;
-  stars: number;
-  archived: boolean;
-  fork: boolean;
-  private: boolean;
-  defaultBranch: string;
-  htmlUrl: string;
-  pushedAt: string | null;
-}
-
-export interface GitHubNotification {
-  id: string;
-  reason: string;
-  unread: boolean;
-  updatedAt: string;
-  title: string;
-  type: string;
-  repo: string;
-  apiUrl: string | null;
-}
-
-export interface GitHubIssueSummary {
-  number: number;
-  title: string;
-  state: string;
-  htmlUrl: string;
-  user: string | null;
-  labels: string[];
-  createdAt: string;
-  updatedAt: string;
-  closedAt: string | null;
-  isPullRequest: boolean;
-  /** Pull requests only: merge time from the issues payload. */
-  mergedAt: string | null;
-}
-
-export interface DependabotAlertSummary {
-  number: number;
-  state: string;
-  severity: string | null;
-  ghsaId: string | null;
-  cveId: string | null;
-  summary: string | null;
-  packageName: string | null;
-  ecosystem: string | null;
-  manifestPath: string | null;
-  scope: string | null;
-  vulnerableRange: string | null;
-  patchedVersion: string | null;
-  htmlUrl: string;
-  createdAt: string;
-  updatedAt: string | null;
-}
-
-export interface CodeScanningAlertSummary {
-  number: number;
-  state: string;
-  ruleId: string | null;
-  severity: string | null;
-  securitySeverity: string | null;
-  description: string | null;
-  tool: string | null;
-  path: string | null;
-  htmlUrl: string;
-  createdAt: string;
-  updatedAt: string | null;
-}
-
-/** Secret scanning alert metadata. The leaked secret value itself is never kept. */
-export interface SecretScanningAlertSummary {
-  number: number;
-  state: string;
-  secretType: string | null;
-  secretTypeDisplayName: string | null;
-  validity: string | null;
-  htmlUrl: string;
-  createdAt: string;
-  updatedAt: string | null;
-}
-
-export type RepoFileResult =
-  | { ok: true; path: string; sha: string; size: number; content: string; truncated: boolean }
-  | { ok: false; gap: CoverageGap };
+export type {
+  CodeScanningAlertSummary,
+  ConnectorResult,
+  CoverageGap,
+  DependabotAlertSummary,
+  GitHubIssueSummary,
+  GitHubNotification,
+  GitHubRepoSummary,
+  RepoFileResult,
+  SecretScanningAlertSummary,
+} from "../sdk/contract/connectors";
 
 export interface GitHubReadOnlyClientOptions {
   token?: string;

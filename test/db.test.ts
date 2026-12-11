@@ -18,8 +18,9 @@ afterEach(() => {
 const TABLES = [
   "acl_rules", "action_tokens", "admin_auth", "admin_sessions", "agent_traces", "channel_instances", "chat_configs", "chat_summaries",
   "consolidation_runs", "episode_cursors", "episodes", "goal_runs", "goals", "installed_plugins", "kb_bindings", "kb_chunks", "kb_documents", "kb_embeddings",
+  "kb_source_docs", "kb_sources",
   "known_users", "kv_settings", "learning_events", "lessons", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots",
-  "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "provider_models", "providers", "scheduled_jobs",
+  "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "plugin_scopes", "provider_models", "providers", "scheduled_jobs",
   "secrets", "session_events", "skill_drafts", "skill_revisions", "skills", "task_runs", "task_states", "turn_outcomes", "turn_replies", "usage_events",
 ];
 /** The trigram indexes (FTS5 virtual tables; their shadow tables are left out of `TABLES`). */
@@ -29,15 +30,15 @@ const isFts = (name: string) => /_fts($|_)/.test(name);
 const columnsOf = (db: ReturnType<typeof openDatabase>, table: string) =>
   db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((c) => c.name);
 
-describe("schema v8", () => {
+describe("schema v9", () => {
   test("fresh migrations create every table from an empty file", () => {
     const db = openDatabase(":memory:");
     using _db = db;
-    expect(LATEST_SCHEMA_VERSION).toBe(8);
-    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(LATEST_SCHEMA_VERSION).toBe(9);
+    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(currentSchemaVersion(db)).toBe(0);
-    expect(migrate(db)).toEqual({ from: 0, to: 8 });
-    expect(currentSchemaVersion(db)).toBe(8);
+    expect(migrate(db)).toEqual({ from: 0, to: 9 });
+    expect(currentSchemaVersion(db)).toBe(9);
     const names = (type: string) => db
       .query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all(type).map((row) => row.name);
@@ -47,7 +48,7 @@ describe("schema v8", () => {
     // Nothing of the Telegram-only v0.3.x schema is created.
     for (const legacy of ["stickers", "sticker_packs", "tg_users", "heartbeat", "schema_migrations"]) expect(tables).not.toContain(legacy);
     // Running it again changes nothing.
-    expect(migrate(db)).toEqual({ from: 8, to: 8 });
+    expect(migrate(db)).toEqual({ from: 9, to: 9 });
     expect(names("table").filter((name) => !isFts(name))).toEqual(TABLES);
   });
 
@@ -63,7 +64,7 @@ describe("schema v8", () => {
       .get(GROUP_SCOPE, OWNER_ID)!.id;
     // Emulate an old database whose memories predate its populated FTS index.
     db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
-    expect(migrate(db)).toEqual({ from: 1, to: 8 });
+    expect(migrate(db)).toEqual({ from: 1, to: 9 });
     const { memories } = createRepos(db);
     const note = memories.get(GROUP_SCOPE, id)!;
     expect(note).toMatchObject({ fact: "部署指南", source: "tool", confidence: 1, supersededAt: null, visibility: "scope" });
@@ -76,7 +77,7 @@ describe("schema v8", () => {
     db.run("PRAGMA user_version = 5");
     db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://example.com', 'k', 1)");
     db.run("INSERT INTO provider_models (provider_id, model_id, updated_at) VALUES ('p', 'm', 1)");
-    expect(migrate(db)).toEqual({ from: 5, to: 8 });
+    expect(migrate(db)).toEqual({ from: 5, to: 9 });
     const columns = (table: string) => columnsOf(db, table);
     expect(columns("provider_models")).toEqual(expect.arrayContaining(["context_window", "max_output_tokens", "token_ratio"]));
     expect(columns("chat_configs")).toContain("agent_config_json");
@@ -84,7 +85,7 @@ describe("schema v8", () => {
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM provider_models WHERE context_window IS NULL").get()?.n).toBe(1);
     // A crash between the statements and the version bump must not break the next start.
     db.run("PRAGMA user_version = 5");
-    expect(migrate(db)).toEqual({ from: 5, to: 8 });
+    expect(migrate(db)).toEqual({ from: 5, to: 9 });
   });
 
   test("v6 upgrades through v7 on a populated database: rows kept, new columns defaulted, provenance backfilled, history indexed", () => {
@@ -111,7 +112,7 @@ describe("schema v8", () => {
       VALUES ('${groupScope("-100456")}', '1', '9', 'Eve', 'text', 'deployment elsewhere', 3000)`);
     db.run("INSERT INTO usage_events (created_at, slot, provider_id, model_id, input_tokens, output_tokens) VALUES (5000, 'chat', 'p', 'm', 10, 2)");
 
-    expect(migrate(db)).toEqual({ from: 6, to: 8 });
+    expect(migrate(db)).toEqual({ from: 6, to: 9 });
     const columns = (table: string) => columnsOf(db, table);
     expect(columns("usage_events")).toEqual(expect.arrayContaining(["scope_key", "purpose"]));
     expect(columns("memories")).toEqual(expect.arrayContaining([
@@ -160,7 +161,7 @@ describe("schema v8", () => {
       })();
     }
     db.run("PRAGMA user_version = 6");
-    expect(migrate(db)).toEqual({ from: 6, to: 8 });
+    expect(migrate(db)).toEqual({ from: 6, to: 9 });
     expect(repos.memories.get(GROUP_SCOPE, auto)).toMatchObject({ source: "auto", confidence: 0.95 });
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memories").get()?.n).toBe(3);
     expect(fts("deployment")).toEqual([`${GROUP_SCOPE}/1`, `${groupScope("-100456")}/1`]);
@@ -185,7 +186,7 @@ describe("schema v8", () => {
       `INSERT INTO skills (id, name, description, content_md, scopes_json, enabled, updated_at)
        VALUES ('deploy', 'deploy', 'how to deploy', '---\nname: deploy\ndescription: how to deploy\n---\n# Deploy', '["global"]', 1, 1000)`,
     );
-    expect(migrate(db)).toEqual({ from: 7, to: 8 });
+    expect(migrate(db)).toEqual({ from: 7, to: 9 });
     expect(columnsOf(db, "agent_traces")).toEqual(expect.arrayContaining(["turn_id", "caller_id", "origin"]));
     expect(columnsOf(db, "skills")).toEqual(expect.arrayContaining(["use_count", "last_used_at", "recent_uses", "recent_fails", "tracked_since"]));
     const repos = createRepos(db);
@@ -212,6 +213,51 @@ describe("schema v8", () => {
     }
     expect(repos.traces.recent().map((t) => t.origin)).toEqual(["moderator", "member", "member"]);
     expect(repos.skills.get("deploy")!.trackedSince).toBe(tracked);
+  });
+
+  test("v8 upgrades to v9 on a populated database: installed plugins keep their rows and get no budget of their own, the steps can run again", () => {
+    using db = openDatabase(":memory:");
+    for (const migration of MIGRATIONS.slice(0, 8)) {
+      db.transaction(() => {
+        db.run(migration.sql);
+        migration.apply?.(db);
+      })();
+    }
+    db.run("PRAGMA user_version = 8");
+    // A plugin installed by v0.6.3, with the v8 columns only.
+    db.run(
+      `INSERT INTO installed_plugins (id, version, kind, risk, sha256, manifest_json, permissions_json, enabled, installed_at, updated_at)
+       VALUES ('feed-watch', '1.0.0', 'extension', 'standard', '${"a".repeat(64)}', '{}', '{}', 1, 1000, 1000)`,
+    );
+    expect(migrate(db)).toEqual({ from: 8, to: 9 });
+    expect(columnsOf(db, "installed_plugins")).toContain("llm_daily_tokens");
+    const repos = createRepos(db);
+    // No budget was ever set: the plugin runs on the default one.
+    expect(repos.plugins.get("feed-watch")).toMatchObject({ version: "1.0.0", enabled: true, llmDailyTokens: null });
+    for (const table of ["plugin_scopes", "kb_sources", "kb_source_docs"]) {
+      expect(db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(0);
+    }
+    expect(repos.plugins.setLlmBudget("feed-watch", 50_000)).toBe(true);
+    repos.pluginScopes.set("feed-watch", GROUP_SCOPE, true, OWNER_ID);
+    const source = repos.kbSources.create({
+      pluginId: "kb-sync", importerId: "web", name: "Docs", scopeKey: GROUP_SCOPE, folder: "docs", config: { url: "https://example.org" }, intervalMinutes: 360, enabled: true, createdBy: "admin",
+    });
+    repos.kbSources.putDoc(source.id, { path: "a.md", kbPath: "sources/docs/a.md", hash: "h1", contentHash: "c1" });
+
+    // The v9 steps again: nothing lost, the budget and the switches stay.
+    const v9 = MIGRATIONS[8]!;
+    for (let i = 0; i < 2; i++) {
+      db.transaction(() => {
+        db.run(v9.sql);
+        v9.apply?.(db);
+      })();
+    }
+    expect(repos.plugins.get("feed-watch")!.llmDailyTokens).toBe(50_000);
+    expect(repos.pluginScopes.all()).toMatchObject([{ pluginId: "feed-watch", scopeKey: GROUP_SCOPE, enabled: true, updatedBy: OWNER_ID }]);
+    expect(repos.kbSources.list()).toMatchObject([{ id: source.id, folder: "docs", config: { url: "https://example.org" }, lastStatus: "never" }]);
+    expect(repos.kbSources.docs(source.id).map((doc) => doc.kbPath)).toEqual(["sources/docs/a.md"]);
+    // A source owns its folder of a collection.
+    expect(() => repos.kbSources.create({ ...source, name: "Again" })).toThrow();
   });
 
   test("ids are TEXT and conversations are keyed by scope_key", () => {
@@ -254,7 +300,7 @@ describe("schema v8", () => {
     dirs.push(join(dataDir, "..", ".."));
     const config = { dataDir, dbPath: join(dataDir, DB_FILE_NAME) };
     const first = openStorage(config);
-    expect(first.schema).toEqual({ from: 0, to: 8 });
+    expect(first.schema).toEqual({ from: 0, to: 9 });
     expect(existsSync(join(dataDir, "tgseek.sqlite"))).toBe(true);
     expect(existsSync(join(dataDir, "bot.sqlite"))).toBe(false);
     expect(first.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
@@ -264,7 +310,7 @@ describe("schema v8", () => {
     closeDatabase(first.db);
 
     const second = openStorage(config);
-    expect(second.schema).toEqual({ from: 8, to: 8 });
+    expect(second.schema).toEqual({ from: 9, to: 9 });
     expect(second.repos.settings.get("marker")).toBe("kept");
     expect(second.repos.settings.get("guard_session_uuid")).toBe(session);
     closeDatabase(second.db);

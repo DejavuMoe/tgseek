@@ -71,6 +71,10 @@ const itemBase = {
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().min(1).max(500),
   author: z.string().trim().min(1).max(80),
+  /** Still listed and installable, but its maintainers ask operators to move on (PL-6). */
+  deprecated: z.boolean().optional().catch(undefined),
+  /** Id of the item to install instead of a deprecated one. */
+  replacedBy: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional().catch(undefined),
 };
 
 /** One installable plugin of an index (`schemaVersion: 2` entries of `marketplace.json`). */
@@ -246,6 +250,21 @@ export class MarketplaceService {
   }
 
   // ---------------------------------------------------------------- catalog
+
+  /**
+   * The deprecation notice of an installed plugin: the cached index of the source it came from (else of any
+   * enabled source) lists it as deprecated. Null otherwise, and for a plugin no index lists.
+   */
+  deprecationFor(plugin: { id: string; installed?: { sourceId: string | null } | null }): { replacedBy: string | null } | null {
+    if (!plugin.installed) return null;
+    const sources = this.listSources().filter((source) => source.enabled)
+      .sort((a, b) => Number(b.id === plugin.installed!.sourceId) - Number(a.id === plugin.installed!.sourceId));
+    for (const source of sources) {
+      const item = this.cache.get(source.id)?.result.items.find((entry) => entry.kind !== "skill" && entry.id === plugin.id);
+      if (item) return item.deprecated ? { replacedBy: item.replacedBy ?? null } : null;
+    }
+    return null;
+  }
 
   /** Plugins of the cached indexes, for views that must not wait for the network. */
   cachedItems(): MarketplaceItem[] {

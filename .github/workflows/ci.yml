@@ -38,9 +38,13 @@ jobs:
       - name: Build Web Admin and run browser E2E
         run: pnpm run test:ui-e2e
       - run: pnpm run typecheck
-      # Unit tests, the real-process boot test and the v0.4.0 end-to-end test
-      # (test/e2e-v040.test.ts installs the official OneBot plugin from test/fixtures).
+      # Unit tests, the real-process boot test and the end-to-end tests
+      # (test/e2e-v040.test.ts installs the official OneBot plugin from test/fixtures;
+      # test/sdk-package.test.ts builds the npm packages and checks every scaffold template).
       - run: pnpm test
+      # The same packages as tarballs, installed into an empty project outside the repository.
+      - name: SDK packages install and build a plugin without this repository
+        run: bash scripts/check-sdk-pack.sh
       - name: Runtime bundle builds
         run: bun build ./src/index.ts --target=bun --outdir=./dist --sourcemap
       - name: Tag matches package.json version
@@ -116,6 +120,123 @@ jobs:
             REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  sdk-pack:
+    name: Pack SDK packages
+    # Release tags only (not pre-releases), and only in the repository npm trusts.
+    # The SDK has its own version: a package version the registry already has is
+    # left alone, so most tags publish nothing.
+    if: github.repository == 'DejavuMoe/tgseek' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    needs: [test, smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          version: ${{ env.MISE_VERSION }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:sdk
+      - name: Pack
+        run: |
+          mkdir sdk-packages
+          for dir in packages/sdk packages/create-tgseek-plugin; do
+            (cd "$dir" && npm pack --silent --pack-destination "$GITHUB_WORKSPACE/sdk-packages" >/dev/null)
+          done
+          (cd sdk-packages && sha256sum -- *.tgz)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-packages
+          path: sdk-packages/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  npm:
+    name: Publish SDK packages to npm
+    # Trusted publishing: npm exchanges this job's OIDC token for a short-lived
+    # credential, so no registry token is stored (docs/roadmap.md §4.1). The job
+    # installs nothing and builds nothing: it only uploads the tarballs packed
+    # above, so no dependency's script runs beside the permission to publish.
+    needs: sdk-pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Only the toolchain pin: node brings the npm that publishes.
+          sparse-checkout: mise.toml
+          sparse-checkout-cone-mode: false
+      - uses: jdx/mise-action@v5
+        with:
+          version: ${{ env.MISE_VERSION }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-packages
+          path: sdk-packages
+      - name: Publish what the registry does not have yet
+        env:
+          # Set once, for the first publication of a new package name, then deleted.
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"
+        run: |
+          set -euo pipefail
+          echo "npm $(npm --version)"
+          # Asks without credentials. Prints yes or no; any answer but "not found" stops the job.
+          on_registry() {
+            local out
+            if out="$(npm view "$1" version 2>&1)" && [ -n "$out" ]; then
+              echo yes
+            elif grep -q 'E404' <<<"$out"; then
+              echo no
+            else
+              echo "$out" >&2
+              return 1
+            fi
+          }
+          failed=0
+          token_used=0
+          for tarball in sdk-packages/*.tgz; do
+            manifest="$(tar -xOzf "$tarball" package/package.json)"
+            name="$(jq -r .name <<<"$manifest")"
+            version="$(jq -r .version <<<"$manifest")"
+            published="$(on_registry "$name@$version")"
+            if [ "$published" = yes ]; then
+              echo "$name@$version is already published"
+              continue
+            fi
+            known="$(on_registry "$name")"
+            if [ "$known" = yes ]; then
+              # An existing package is published as a trusted publisher only, never with the token.
+              if ! npm publish "$tarball" --access public; then
+                echo "::error::npm refused $name@$version. It needs a trusted publisher on npmjs.com for $GITHUB_REPOSITORY, workflow ci.yml, with npm publish allowed (a new one expires unless it publishes within 2 days). See docs/roadmap.md §4.1."
+                failed=1
+              fi
+              continue
+            fi
+            if [ -z "$NPM_TOKEN" ]; then
+              # The first publication may follow a release: the release does not fail for it.
+              echo "::warning::$name is not on npm yet and nothing was published. Its first publication needs the one-time NPM_TOKEN secret; then run the sdk-pack job of this run again, or let the next release tag publish it. See docs/roadmap.md §4.1."
+              continue
+            fi
+            # npm expands ${NPM_TOKEN} itself: the token is never written to disk.
+            npmrc="$RUNNER_TEMP/npmrc"
+            # shellcheck disable=SC2016
+            printf '%s\n' '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' > "$npmrc"
+            if NPM_CONFIG_USERCONFIG="$npmrc" npm publish "$tarball" --access public; then
+              token_used=1
+            else
+              failed=1
+            fi
+          done
+          if [ -n "$NPM_TOKEN" ] && [ "$failed" = 0 ]; then
+            if [ "$token_used" = 1 ]; then
+              echo "::warning::Published with NPM_TOKEN. Revoke the token on npmjs.com and delete the secret now; later versions are published without it (docs/roadmap.md §4.1)."
+            else
+              echo "::warning::The NPM_TOKEN secret is not used any more. Revoke the token on npmjs.com and delete the secret."
+            fi
+          fi
+          exit "$failed"
 
   release:
     name: GitHub release

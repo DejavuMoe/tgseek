@@ -59,6 +59,8 @@ export const SEARCH_PROBLEMS = {
   no_native_search: "the chat model's protocol has no web search of its own",
   native_unknown: "the chat model is not known to have web search of its own",
   nothing_available: "no search backend is configured and the chat model is not known to have web search of its own",
+  no_plugin: "no search plugin is chosen",
+  plugin_unavailable: "the chosen search plugin is not running or offers no search",
 } as const;
 export type SearchProblem = keyof typeof SEARCH_PROBLEMS;
 
@@ -88,11 +90,37 @@ export interface SearchServiceDeps {
   now?: () => number;
 }
 
+/** A search backend a plugin registered (`api.provide("search", …)`); it answers within the plugin's own HTTP rules. */
+export interface PluginSearchBackend {
+  name: string;
+  /** Whether the plugin is switched on in a conversation; absent: everywhere. */
+  enabledIn?(scopeKey: string): boolean;
+  search(query: SearchQuery, signal: AbortSignal): Promise<ReadonlyArray<{ title?: unknown; url?: unknown; snippet?: unknown; publishedAt?: unknown }>>;
+}
+
+/** Longest wait for a plugin's search. */
+export const PLUGIN_SEARCH_TIMEOUT_MS = 20_000;
+
 export class SearchService {
   private readonly limiter: ChatRateLimiter;
+  private readonly plugins = new Map<string, PluginSearchBackend>();
 
   constructor(private readonly deps: SearchServiceDeps) {
     this.limiter = new ChatRateLimiter({ limits: { chatPerMin: SEARCH_PER_CHAT_PER_MIN, userPerMin: 0 }, now: deps.now });
+  }
+
+  /** Offers a plugin's search as a backend the operator may choose; one per plugin. Returns a disposer. */
+  registerProvider(pluginId: string, backend: PluginSearchBackend): () => void {
+    if (this.plugins.has(pluginId)) throw new Error(`plugin ${pluginId}: a search provider is already registered`);
+    this.plugins.set(pluginId, backend);
+    return () => {
+      if (this.plugins.get(pluginId) === backend) this.plugins.delete(pluginId);
+    };
+  }
+
+  /** The search providers running plugins offer. */
+  pluginProviders(): Array<{ pluginId: string; name: string }> {
+    return [...this.plugins].map(([pluginId, backend]) => ({ pluginId, name: backend.name })).sort((a, b) => a.pluginId.localeCompare(b.pluginId));
   }
 
   private chatTarget(): ResolvedTarget | null {
@@ -105,6 +133,7 @@ export class SearchService {
 
   private backendProblem(settings: SearchSettings): SearchProblem | undefined {
     if (!settings.backend) return "no_backend";
+    if (settings.backend === "plugin") return !settings.plugin ? "no_plugin" : this.plugins.has(settings.plugin) ? undefined : "plugin_unavailable";
     if (settings.backend === "searxng") return settings.baseUrl ? undefined : "no_address";
     if (!settings.secret) return "no_key";
     if (!this.deps.vault?.configured) return "no_vault";
@@ -125,7 +154,7 @@ export class SearchService {
     if (mode === "off") return { mode, provider: null };
     if (mode === "backend" || mode === "auto") {
       const problem = this.backendProblem(settings);
-      if (!problem) return { mode, provider: settings.backend };
+      if (!problem) return { mode, provider: settings.backend === "plugin" ? `plugin:${settings.plugin!}` : settings.backend! };
       if (mode === "backend") return { mode, provider: null, problem };
     }
     const problem = this.nativeProblem(mode === "auto");
@@ -160,6 +189,7 @@ export class SearchService {
       if (!allowed) throw new SearchError(`this conversation has used its ${SEARCH_PER_CHAT_PER_MIN} searches per minute; try again in ${Math.ceil(retryAfterMs / 1000)} s`);
     }
     if (provider === "native") return this.native(query, context);
+    if (provider.startsWith("plugin:")) return this.viaPlugin(provider as `plugin:${string}`, query, context.signal, context.scopeKey);
     const http: SearchHttpOptions & { signal?: AbortSignal } = { route: this.deps.route, ...this.deps.http, signal: context.signal };
     switch (provider) {
       case "searxng": {
@@ -175,7 +205,32 @@ export class SearchService {
         const endpoint = this.deps.endpoints?.tavily ?? TAVILY_SEARCH_URL;
         return { source: provider, results: await searchTavily(this.secret(settings.secret!, endpoint, "authorization"), query, { ...http, endpoint }) };
       }
+      default:
+        throw new SearchError("web search is not available");
     }
+  }
+
+  /** A plugin's search: bounded in time, and its results are cleaned like any backend's. */
+  private async viaPlugin(provider: `plugin:${string}`, query: SearchQuery, signal: AbortSignal | undefined, scopeKey: string | null): Promise<SearchOutcome> {
+    const backend = this.plugins.get(provider.slice("plugin:".length));
+    if (!backend) throw new SearchError(`web search is not available: ${SEARCH_PROBLEMS.plugin_unavailable}`);
+    // A conversation that switched the plugin off sends it nothing, a query included.
+    if (scopeKey !== null && backend.enabledIn?.(scopeKey) === false) throw new SearchError("web search is not available: the search plugin is switched off in this conversation");
+    const timeout = AbortSignal.timeout(PLUGIN_SEARCH_TIMEOUT_MS);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let items: Awaited<ReturnType<PluginSearchBackend["search"]>>;
+    try {
+      items = await Promise.race([
+        backend.search(query, combined),
+        new Promise<never>((_, reject) => combined.addEventListener("abort", () => reject(new SearchError("the search plugin did not answer in time")), { once: true })),
+      ]);
+    } catch (err) {
+      if (signal?.aborted) throw new SearchError("the search was cancelled");
+      if (err instanceof SearchError) throw err;
+      throw new SearchError("the search plugin failed");
+    }
+    if (!Array.isArray(items)) throw new SearchError("the search plugin returned no list of results");
+    return { source: provider, results: normalizeResults(items, query.count) };
   }
 
   /** The API key, released only to `tool:web_search` and, where the secret is bound, only for this address and header. */

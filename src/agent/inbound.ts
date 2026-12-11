@@ -63,9 +63,12 @@ import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
+import type { CommandRouter } from "./commands";
 import { FollowupTracker, mentionsSomeoneElse } from "./engagement";
 import { ReplyStream, type ReplyStreamMode, type ReplyStreamOptions } from "./reply-stream";
 import type { TaskTracker } from "../util/tasks";
+import { toPluginMessage } from "../plugins/host";
+import type { PluginHooks } from "../plugins/hooks";
 import {
   buildChatPrompt,
   decideWake,
@@ -409,6 +412,9 @@ function skillIdOf(argumentsJson: string): string | null {
   }
 }
 
+/** Joins remembered while their quiz is open; the oldest is dropped beyond this. */
+const MAX_PENDING_JOINS = 2_000;
+
 // ---------------------------------------------------------------------------
 // Pipeline
 
@@ -421,15 +427,19 @@ export interface InboundDeps {
   admins: Pick<AdminCache, "isAdmin" | "invalidate">;
   executor: ToolExecutor;
   services: ToolServices;
-  verification: Pick<
-    VerificationService,
-    "startMemberVerification" | "startJoinRequestVerification" | "cancelOnLeave" | "handleAnswer"
-  >;
+  verification: Pick<VerificationService, "startJoinRequestVerification" | "cancelOnLeave" | "handleAnswer"> & {
+    /** `pending` while a quiz is open; anything else means the member is in (or was removed: `blocked`). */
+    startMemberVerification(...args: Parameters<VerificationService["startMemberVerification"]>): Promise<"none" | "pending" | "blocked" | void>;
+  };
   tasks: TaskTracker;
   shutdown: AbortSignal;
   log: Logger;
   /** Scoped `act:*` button tokens. */
   actions?: Pick<ActionTokenStore, "get">;
+  /** Slash commands (`/help`, `/me`, `/forget` and those of plugins); absent: a message that starts with `/` is ordinary text. */
+  commands?: Pick<CommandRouter, "match" | "run"> | null;
+  /** Readers of messages, member events and reactions that plugins registered; they never sit in the turn path. */
+  hooks?: Pick<PluginHooks, "emit" | "has"> | null;
   /** How often previews of a reply are sent (`ReplyStream`); the defaults suit the platforms, tests shorten them. */
   streamTiming?: Pick<ReplyStreamOptions, "draftIntervalMs" | "editIntervalMs" | "editMinNewChars">;
   /** Notices and owner buttons for a group that is not open to its members; absent: such mentions stay unanswered. */
@@ -538,6 +548,8 @@ export class InboundPipeline {
   private readonly followups = new FollowupTracker();
   /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
   private readonly rateNoticeUntil = new Map<string, number>();
+  /** Members who joined and still answer the quiz: who they are, until they pass or leave. */
+  private readonly pendingJoins = new Map<string, { name: string; at: number }>();
   private readonly typing: TypingKeeper;
   private readonly compactor: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
   private readonly now: () => number;
@@ -624,11 +636,37 @@ export class InboundPipeline {
       log.error("recording inbound message failed", { instanceId: msg.instanceId, chatId: msg.chatId, messageId: msg.messageId, err });
       return;
     }
+    // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
+    if (!msg.isEdit) this.emitMessage(scope.key, msg);
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
     if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
     if (sender.isBot || sender.kind === "chat") return;
     const hasText = Boolean(msg.text.trim());
     const me = port.identity(msg.instanceId);
+    // A slash command the conversation offers is answered by code, never by the model (PL-3).
+    const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
+    if (command) {
+      const caps = dmCaps ?? (await auth.capabilitiesFor(uid, scope));
+      // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
+      if (caps.has("chat")) {
+        const isOwner = auth.isOwner(scope.instanceId, uid);
+        const verdict = this.scheduler.admit(scope.key, uid === null ? null : `${scope.instanceId}:${uid}`, isOwner);
+        if (!verdict.allowed) {
+          this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, this.now());
+          return;
+        }
+        const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
+        const commands = this.deps.commands!;
+        this.background(() => commands.run(command, {
+          scope,
+          chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
+          caller: { id: uid, name: sender.name, isOwner, isAdmin, caps },
+          messageId: msg.messageId,
+          ...(msg.threadId ? { threadId: msg.threadId } : {}),
+        }), "command");
+        return;
+      }
+    }
     const cfg = repos.settings.getChat(scope.key);
     const now = this.now();
     // Every group message passes the follow-up window, so that someone else speaking closes it.
@@ -1307,8 +1345,9 @@ export class InboundPipeline {
    */
   private onReaction(reaction: InboundReaction): void {
     const learning = this.deps.learning;
+    const hooks = this.deps.hooks?.has("reaction") ? this.deps.hooks : null;
     const { user } = reaction;
-    if (!learning || user.isBot || (user.kind && user.kind !== "user") || !isValidRawId(reaction.messageId)) return;
+    if ((!learning && !hooks) || user.isBot || (user.kind && user.kind !== "user") || !isValidRawId(reaction.messageId)) return;
     const clean = (list: readonly string[] | undefined) =>
       (Array.isArray(list) ? list : []).filter((e): e is string => typeof e === "string" && e.length > 0 && e.length <= MAX_REACTION_CHARS).slice(0, MAX_REACTIONS_PER_EVENT);
     let scope: Scope;
@@ -1318,7 +1357,18 @@ export class InboundPipeline {
       return;
     }
     if (scope.type === "dm" && reaction.chatType === "private" && reaction.chatId !== user.id) return;
-    learning.onReaction({
+    // A plugin hears only of reactions on messages the archive holds: in a direct chat those passed the inbound gate.
+    if (hooks && this.deps.repos.messages.get(scope.key, reaction.messageId)) {
+      hooks.emit("reaction", scope.key, {
+        scopeKey: scope.key,
+        messageId: reaction.messageId,
+        user: { id: user.id, name: redact(user.name ?? "") },
+        added: clean(reaction.added).map((emoji) => redact(emoji)),
+        removed: clean(reaction.removed).map((emoji) => redact(emoji)),
+        at: reaction.timestampMs,
+      });
+    }
+    learning?.onReaction({
       scopeKey: scope.key,
       messageId: reaction.messageId,
       userId: user.id,
@@ -1416,23 +1466,64 @@ export class InboundPipeline {
     }
     if (ev.chatType !== "group") return;
     repos.settings.ensureChat(identity);
+    const groupKey = scopeForChat(ev.instanceId, ev.chatId, ev.chatType).key;
     if (ev.kind === "left") {
+      this.pendingJoins.delete(`${groupKey}\n${user.id}`);
       this.background(() => verification.cancelOnLeave(chat, user.id), "verification cleanup");
+      this.emitMember("left", groupKey, user, ev.timestampMs);
       return;
     }
+    // Plugins hear of a join once nothing stands between the member and the group: at once, or after the quiz.
+    const joined = () => this.emitMember("joined", groupKey, user, ev.timestampMs);
     const goals = this.deps.goals;
     if (goals && ev.kind === "joined" && !user.isBot) {
       const event = { scopeKey: scopeForChat(ev.instanceId, ev.chatId, ev.chatType).key, userId: user.id, name: user.name };
       this.background(async () => goals.onMemberJoin(event), "goal member trigger");
     }
-    if (user.isBot || auth.isOwner(ev.instanceId, user.id)) return;
+    if (user.isBot || auth.isOwner(ev.instanceId, user.id)) return joined();
     // Approved join requests were already verified (by us or by a human admin).
-    if (ev.viaJoinRequest) return;
+    if (ev.viaJoinRequest) return joined();
     // Members added directly by an owner or an admin skip verification.
     const actor = ev.actor;
-    if (actor && actor.id !== user.id && (auth.isOwner(ev.instanceId, actor.id) || (await admins.isAdmin(ref, actor.id)))) return;
+    if (actor && actor.id !== user.id && (auth.isOwner(ev.instanceId, actor.id) || (await admins.isAdmin(ref, actor.id)))) return joined();
     this.rememberUser(ev, user);
-    this.background(() => verification.startMemberVerification(chat, user), "member verification");
+    this.background(async () => {
+      const pendingKey = `${groupKey}\n${user.id}`;
+      // Remembered before the quiz is posted, so a quick answer still finds who joined.
+      this.pendingJoins.set(pendingKey, { name: user.name, at: ev.timestampMs });
+      if (this.pendingJoins.size > MAX_PENDING_JOINS) this.pendingJoins.delete(this.pendingJoins.keys().next().value!);
+      const state = await verification.startMemberVerification(chat, user);
+      if (state === "pending") return;
+      this.pendingJoins.delete(pendingKey);
+      if (state !== "blocked") joined();
+    }, "member verification");
+  }
+
+  /** A member passed the join quiz (`VerificationService.onMemberPassed`): plugins now hear of the join. */
+  memberVerified(scopeKey: string, userId: string): void {
+    const key = `${scopeKey}\n${userId}`;
+    const pending = this.pendingJoins.get(key);
+    this.pendingJoins.delete(key);
+    this.emitMember("joined", scopeKey, { id: userId, name: pending?.name ?? "" }, this.now());
+  }
+
+  private emitMember(kind: "joined" | "left", scopeKey: string, user: { id: string; name: string; isBot?: boolean }, at: number): void {
+    const hooks = this.deps.hooks;
+    if (!hooks?.has("member")) return;
+    hooks.emit("member", scopeKey, { kind, scopeKey, user: { id: user.id, name: redact(user.name), ...(user.isBot ? { isBot: true } : {}) }, at });
+  }
+
+  private emitMessage(scopeKey: string, msg: InboundMessage): void {
+    const hooks = this.deps.hooks;
+    if (!hooks?.has("message")) return;
+    try {
+      const stored = this.deps.repos.messages.get(scopeKey, msg.messageId);
+      if (!stored) return;
+      const repliedTo = msg.replyTo?.sender?.id;
+      hooks.emit("message", scopeKey, toPluginMessage(stored, { ...(repliedTo ? { replyToUserId: repliedTo } : {}), isBot: msg.sender.isBot === true }));
+    } catch (err) {
+      this.deps.log.debug("handing a message to plugins failed", { scopeKey, err });
+    }
   }
 
   private rememberUser(ev: InboundMemberEvent, user: InboundSender): void {
@@ -1497,7 +1588,7 @@ export class InboundPipeline {
         await answer("chat.action.expired", true);
         return;
       }
-      await token.run(scope, fromId);
+      await token.run(scope, fromId, { fromName: action.user.name, ...(action.messageId ? { messageId: action.messageId } : {}) });
       await answer();
     } catch (err) {
       log.error("action failed", { kind: token.kind, err });

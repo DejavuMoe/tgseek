@@ -14,7 +14,9 @@ import { McpServersRepo } from "./mcp-servers";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
 import { OutcomesRepo } from "./outcomes";
+import { KbSourcesRepo } from "./kb-sources";
 import { PluginKvRepo } from "./plugin-kv";
+import { PluginScopesRepo } from "./plugin-scopes";
 import { InstalledPluginsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
 import { SecretsRepo } from "./secrets";
@@ -75,6 +77,10 @@ export interface Repos {
   mcpServers: McpServersRepo;
   plugins: InstalledPluginsRepo;
   pluginKv: PluginKvRepo;
+  /** `plugin_scopes`: the conversations where a plugin is switched on or off against its default. */
+  pluginScopes: PluginScopesRepo;
+  /** `kb_sources` and `kb_source_docs`: knowledge-base sources pulled through a plugin's importer. */
+  kbSources: KbSourcesRepo;
   actionTokens: ActionTokensRepo;
 }
 
@@ -112,6 +118,8 @@ export function createRepos(db: Db): Repos {
     mcpServers: new McpServersRepo(db),
     plugins: new InstalledPluginsRepo(db),
     pluginKv: new PluginKvRepo(db),
+    pluginScopes: new PluginScopesRepo(db),
+    kbSources: new KbSourcesRepo(db),
     actionTokens: new ActionTokensRepo(db),
   };
 }

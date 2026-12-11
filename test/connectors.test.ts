@@ -4,6 +4,7 @@ import {
   assertReadOnlyGraphql,
   ConnectorError,
   ConnectorHttpError,
+  ConnectorTooLargeError,
   GitHubReadOnlyClient,
   GraphqlResponseError,
   parseNextLink,
@@ -154,6 +155,24 @@ describe("ReadOnlyHttpClient", () => {
     expect(seen.at(-1)?.method).toBe("HEAD");
     const forbidden = await http.requestJson({ url: `${base}/forbidden` });
     expect(forbidden).toMatchObject({ status: 403, ok: false, data: { message: "Resource not accessible" } });
+  });
+
+  test("a raw download carries the response headers, never the credential it sent, and names an answer over the cap", async () => {
+    const page = await http.getBytes({ url: `${base}/not-json` });
+    expect(page).toMatchObject({ status: 200, ok: true });
+    expect(page.headers.get("content-type")).toBe("text/html");
+    expect(new TextDecoder().decode(page.bytes)).toBe("<html>");
+
+    // The server echoes the Authorization header into the body.
+    const echoed = await http.getBytes({ url: `${base}/same-origin`, credential: { header: "Authorization", scheme: "Bearer", value: "tok-12345678" } });
+    const body = new TextDecoder().decode(echoed.bytes);
+    expect(body).toContain("[redacted]");
+    expect(body).not.toContain("tok-12345678");
+
+    const tooLarge = await http.getBytes({ url: `${base}/big` }).catch((err: unknown) => err);
+    expect(tooLarge).toBeInstanceOf(ConnectorTooLargeError);
+    expect(tooLarge).toBeInstanceOf(ConnectorError);
+    await expect(http.requestJson({ url: `${base}/big` })).rejects.toBeInstanceOf(ConnectorTooLargeError);
   });
 
   test("redirects: same-origin keeps Authorization, cross-origin strips it", async () => {

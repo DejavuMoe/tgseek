@@ -8,6 +8,7 @@ import {
   checkCompanions,
   checkLinks,
   checkNames,
+  checkReference,
   checkStamps,
   docFiles,
   format,
@@ -47,4 +48,5 @@ describe("documentation", () => {
   test("relative links and anchors resolve", () => none(checkLinks()));
   test("tool, setting and environment variable names exist in the code", () => none(checkNames()));
   test("Chinese companions have the same headings as the English files", () => none(checkCompanions()));
+  test("the generated reference says what the code says (pnpm run docs:gen)", () => none(checkReference()));
 });

@@ -17,7 +17,11 @@ import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
 import type { PluginManager } from "../kernel/plugin-manager";
+import type { KbSyncService } from "../kb/sync";
 import type { PluginEngine } from "../plugins/engine";
+import type { PluginHooks } from "../plugins/hooks";
+import type { PluginLlmGateway } from "../plugins/host";
+import type { PluginScopes } from "../plugins/scopes";
 import { PluginOperationError } from "../plugins/errors";
 import { inspectBundle, MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
 import type { MarketplaceService } from "../plugins/marketplace";
@@ -59,6 +63,7 @@ import { requestLocale } from "./auth";
 import { handleLearningApi } from "./learning-routes";
 import { handleMemoryApi } from "./memory-routes";
 import { handleOnboardingApi } from "./onboarding-routes";
+import { handlePluginRuntimeApi } from "./plugin-routes";
 import { handleAgentApi, type AgentApiDeps } from "./agent-routes";
 
 export interface AdminSummary {
@@ -72,7 +77,7 @@ export interface AdminSummary {
 }
 
 export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "goals" | "reflection" | "proxyTest"> {
-  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes">> & {
+  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes" | "plugins">> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];
       get?(scopeKey: string, threadId?: string | null): AdminSummary | null;
@@ -84,6 +89,14 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   learning?: Pick<Learning, "ledger" | "lessons" | "budget">;
   /** Installs, upgrades, removes and switches plugins. */
   pluginEngine?: PluginEngine;
+  /** Where each plugin is switched on (`/api/plugins/<id>/scopes`). */
+  pluginScopes?: PluginScopes;
+  /** Commands and event readers of running plugins, for the plugin's detail view. */
+  pluginHooks?: Pick<PluginHooks, "allCommands" | "stats">;
+  /** The daily model budget of a plugin and what it used today. */
+  pluginLlm?: Pick<PluginLlmGateway, "budget">;
+  /** Knowledge-base sources pulled through plugin importers (`/api/kb-sources*`). */
+  kbSync?: KbSyncService;
   /** Inbound HTTP webhooks registered by feature plugins (`/webhooks/plugin/<id>`). */
   pluginWebhooks?: PluginWebhookRegistry;
   marketplace?: MarketplaceService;
@@ -100,7 +113,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   /** Owner identities per channel instance; the console itself acts as `ADMIN_ACTOR`. */
   owners: Pick<OwnerDirectory, "isOwner"> & Partial<Pick<OwnerDirectory, "dmScopes">>;
   /** Web search: its status and the console's test search. */
-  search?: Pick<SearchService, "status" | "search">;
+  search?: Pick<SearchService, "status" | "search"> & Partial<Pick<SearchService, "pluginProviders">>;
   /** Issues one-time owner pairing codes. */
   pairing?: Pick<OwnerPairing, "issue">;
   /** Operator settings that used to be environment variables. */
@@ -524,6 +537,18 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     send: port?.sendHtml ? (scopeKey, html) => port.sendHtml!(scopeKey, html, { record: false }) : undefined,
   });
   if (onboarding) return onboarding;
+  const pluginRuntime = await handlePluginRuntimeApi(req, url, {
+    repos,
+    engine: pluginEngine,
+    scopes: deps.pluginScopes,
+    hooks: deps.pluginHooks,
+    llm: deps.pluginLlm,
+    skills: deps.skills,
+    search: deps.search,
+    kbSync: deps.kbSync,
+    devMode: deps.runtimeSettings ? () => deps.runtimeSettings!.values.pluginDevMode : undefined,
+  });
+  if (pluginRuntime) return pluginRuntime;
   const [, , section, first, second, third, ...rest] = url.pathname.split("/");
   const llmSlots = section === "llm" && first === "slots";
   const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];
@@ -545,7 +570,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       case "overview": return json(await overview(deps));
       case "plugins":
         // `retired`: the official marketplace dropped this plugin; the console suggests uninstalling it.
-        return json({ plugins: (pluginEngine?.list() ?? []).map((plugin) => ({ ...plugin, retired: marketplace?.retirements.forPlugin(plugin) ?? null })) });
+        // `deprecated`: its marketplace source still offers it but names a successor.
+        return json({ plugins: (pluginEngine?.list() ?? []).map((plugin) => ({
+          ...plugin,
+          retired: marketplace?.retirements.forPlugin(plugin) ?? null,
+          deprecated: marketplace?.deprecationFor(plugin) ?? null,
+        })) });
       case "providers": {
         const allModels = repos.providers.listModels();
         const byProvider = new Map<string, typeof allModels>();
@@ -829,7 +859,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const result = purgeDepartedChat(repos.db, chatKey, options);
     if (!result) throw new ApiError(409, msg("api.chats.hasJobs"), "CHAT_HAS_JOBS");
     for (const job of result.removedJobs) jobs.detachPurgedJob?.(job.id);
-    if (result.deleted.chatRemoved) deps.actions?.forgetScope(chatKey);
+    if (result.deleted.chatRemoved) {
+      deps.actions?.forgetScope(chatKey);
+      deps.pluginScopes?.forgetScope(chatKey);
+    }
     return json({ ok: true, deleted: result.deleted });
   }
 

@@ -49,6 +49,9 @@ export const EPISODE_TITLE = "整理渠道巡检报告 — Compile the channel r
 export const RETIRED_SKILL_NAME = "代码审查（已停止维护）";
 /** An official plugin the catalog retired, as an installation from the marketplace left it. */
 export const RETIRED_PLUGIN_ID = "chat-notes";
+/** v0.6.4 knowledge-base sources: their importer's plugin is not installed, so both show as unavailable. */
+export const KB_SOURCE_NAME = "产品手册同步 — Product handbook sync " + "很长的来源名称".repeat(8);
+export const KB_SOURCE_GROUP = "群组常见问题同步 — Group FAQ";
 export const PURPOSES = ["chat", "extract", "learning", "kb-import", "plugin:e2e-chan", "custom-purpose-" + "x".repeat(40)] as const;
 /** v0.6.2 learning: ledger entries in every status, lessons of each reach and eight weeks of turn outcomes. */
 export const LEARNING_PENDING = "建议新增经验：群里报告故障时先确认影响范围 — Confirm the impact before " + "suggesting a fix. ".repeat(4).trim();
@@ -252,6 +255,21 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       version: manifest.version, schemaVersion: manifest.schemaVersion, kind: manifest.kind, risk: manifest.risk, sourceId: OFFICIAL_SOURCE.id,
       sha256: retired.sha256, bundlePath: store.relativeBundlePath(RETIRED_PLUGIN_ID, retired.sha256), manifest, permissions: { ...manifest.permissions },
     });
+
+    // v0.6.4: the retired plugin was switched on in the group by the console; two knowledge-base sources whose
+    // importer's plugin is not installed (one failed on its last run, one synced with a few documents).
+    repos.pluginScopes.set(RETIRED_PLUGIN_ID, group.scopeKey, true, "admin");
+    const handbook = repos.kbSources.create({
+      pluginId: "kb-sync", importerId: "notion", name: KB_SOURCE_NAME, scopeKey: "global", folder: "handbook",
+      config: { pageUrl: UNBROKEN_URL }, intervalMinutes: 360, enabled: true, createdBy: "admin",
+    });
+    repos.kbSources.recordRun(handbook.id, { at: now - 3_600_000, ok: false, error: "KB_IMPORTER_UNAVAILABLE", stats: { added: 0, updated: 0, unchanged: 0, removed: 0, skipped: 0, notes: [] } });
+    const faq = repos.kbSources.create({
+      pluginId: "kb-sync", importerId: "git", name: KB_SOURCE_GROUP, scopeKey: group.scopeKey, folder: "faq-sync",
+      config: {}, intervalMinutes: 1440, enabled: false, createdBy: "admin",
+    });
+    repos.kbSources.recordRun(faq.id, { at: now - 7_200_000, ok: true, stats: { added: 3, updated: 1, unchanged: 12, removed: 0, skipped: 1, notes: ["a.md: too large"] } });
+    for (const name of ["intro", "refunds", "shipping"]) repos.kbSources.putDoc(faq.id, { path: name + ".md", kbPath: "sources/faq-sync/" + name + ".md", hash: name, contentHash: name });
   } finally {
     closeDatabase(db);
   }

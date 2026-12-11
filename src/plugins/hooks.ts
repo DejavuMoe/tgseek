@@ -1,0 +1,247 @@
+/**
+ * What plugins hang on the conversation flow (PL-1, PL-3): readers of
+ * messages, member events and reactions, and slash commands.
+ *
+ * A reader never sits in the turn path. An event is copied into the queue of
+ * every plugin that is switched on in that conversation and handled there one
+ * at a time; a handler has two seconds, and when a plugin falls behind, its
+ * oldest waiting events are dropped. Nothing a handler returns or throws can
+ * block or change a message.
+ */
+import type { Logger } from "../logger";
+import type { Capability, Scope, ScopeType } from "../scope";
+import type { Locale } from "../i18n";
+import type { PluginMemberEvent, PluginMessage, PluginReactionEvent } from "../sdk/types";
+import type { PluginScopes } from "./scopes";
+
+export const HOOK_TIMEOUT_MS = 2_000;
+export const HOOK_QUEUE_LIMIT = 100;
+/** A plugin with this many timed-out handlers still running gets no further events until one of them ends. */
+export const HOOK_STUCK_LIMIT = 3;
+
+export interface HookEvents {
+  message: PluginMessage;
+  member: PluginMemberEvent;
+  reaction: PluginReactionEvent;
+}
+export type HookKind = keyof HookEvents;
+
+/** Runs one handler of a plugin; `signal` aborts when its time is up. */
+export type HookDeliver<K extends HookKind> = (event: HookEvents[K], signal: AbortSignal) => unknown;
+
+/** A slash command as the core runs it: the caller and the conversation come from the channel event. */
+export interface CommandInvocation {
+  scope: Scope;
+  chatTitle: string;
+  caller: { id: string | null; name: string; isOwner: boolean; caps: ReadonlySet<Capability> };
+  isOwnerDm: boolean;
+  /** The command as typed, lower-cased, without `/` and bot suffix. */
+  command: string;
+  args: string;
+  messageId: string;
+  threadId?: string;
+}
+
+export interface PluginCommandEntry {
+  pluginId: string;
+  name: string;
+  description: string;
+  descriptions?: Partial<Record<Locale, string>>;
+  usage?: string;
+  anyOf: readonly Capability[];
+  scopes: readonly ScopeType[];
+  ownerDmOnly: boolean;
+  /** Runs the plugin's handler; throws `PluginToolError` for a failure the caller should read. */
+  run(invocation: CommandInvocation): Promise<void>;
+}
+
+export interface HookStats {
+  delivered: number;
+  failed: number;
+  timedOut: number;
+  dropped: number;
+}
+
+interface Queue {
+  items: Array<() => Promise<void>>;
+  running: boolean;
+  stats: HookStats;
+  /** When the last "falling behind" warning was logged. */
+  warnedAt: number;
+  /** Handlers that ran out of time and have not settled since. */
+  stuck: number;
+}
+
+export interface PluginHooksOptions {
+  scopes: Pick<PluginScopes, "isEnabled">;
+  log: Logger;
+  timeoutMs?: number;
+  queueLimit?: number;
+}
+
+export class PluginHooks {
+  private readonly subscribers: { [K in HookKind]: Map<string, Set<HookDeliver<K>>> } = {
+    message: new Map(),
+    member: new Map(),
+    reaction: new Map(),
+  };
+  private readonly commands = new Map<string, PluginCommandEntry>();
+  private readonly queues = new Map<string, Queue>();
+  private readonly commandListeners = new Set<() => void>();
+  private readonly timeoutMs: number;
+  private readonly queueLimit: number;
+
+  constructor(private readonly options: PluginHooksOptions) {
+    this.timeoutMs = options.timeoutMs ?? HOOK_TIMEOUT_MS;
+    this.queueLimit = options.queueLimit ?? HOOK_QUEUE_LIMIT;
+  }
+
+  /** Subscribes a plugin to one kind of event; returns a disposer. */
+  on<K extends HookKind>(kind: K, pluginId: string, deliver: HookDeliver<K>): () => void {
+    const byPlugin = this.subscribers[kind] as Map<string, Set<HookDeliver<K>>>;
+    let set = byPlugin.get(pluginId);
+    if (!set) byPlugin.set(pluginId, (set = new Set()));
+    set.add(deliver);
+    return () => {
+      set.delete(deliver);
+      if (set.size === 0 && byPlugin.get(pluginId) === set) byPlugin.delete(pluginId);
+    };
+  }
+
+  /** Whether anyone listens for this kind of event at all (lets the caller skip building it). */
+  has(kind: HookKind): boolean {
+    return this.subscribers[kind].size > 0;
+  }
+
+  /** Hands an event to every plugin that is switched on in its conversation. Never throws, never waits. */
+  emit<K extends HookKind>(kind: K, scopeKey: string, event: HookEvents[K]): void {
+    const byPlugin = this.subscribers[kind] as Map<string, Set<HookDeliver<K>>>;
+    for (const [pluginId, handlers] of byPlugin) {
+      if (!this.options.scopes.isEnabled(pluginId, scopeKey)) continue;
+      // Its own copy: what one plugin does to an event, no other plugin sees.
+      const copy = structuredClone(event);
+      for (const deliver of handlers) this.enqueue(pluginId, kind, scopeKey, (signal) => deliver(copy, signal));
+    }
+  }
+
+  private enqueue(pluginId: string, kind: HookKind, scopeKey: string, work: (signal: AbortSignal) => unknown): void {
+    let queue = this.queues.get(pluginId);
+    if (!queue) this.queues.set(pluginId, (queue = { items: [], running: false, stats: { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }, warnedAt: 0, stuck: 0 }));
+    const q = queue;
+    if (q.items.length >= this.queueLimit) {
+      q.items.shift();
+      q.stats.dropped++;
+      const now = Date.now();
+      if (now - q.warnedAt > 60_000) {
+        q.warnedAt = now;
+        this.options.log.warn("plugin falls behind; dropping its oldest waiting events", { plugin: pluginId, dropped: q.stats.dropped });
+      }
+    }
+    q.items.push(async () => {
+      // The event waited: the plugin may have been switched off in this conversation meanwhile.
+      if (!this.options.scopes.isEnabled(pluginId, scopeKey)) return;
+      // Handlers that ignore their abort signal keep running after their time is up. While several of them
+      // are still at it, the plugin gets nothing new, so the work it holds on to stays bounded.
+      if (q.stuck >= HOOK_STUCK_LIMIT) {
+        q.stats.dropped++;
+        return;
+      }
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort(new Error("timeout"));
+          resolve("timeout");
+        }, this.timeoutMs);
+      });
+      try {
+        const running = Promise.resolve().then(() => work(controller.signal)).then(() => "done" as const);
+        const outcome = await Promise.race([running, timeout]);
+        if (outcome === "timeout") {
+          q.stats.timedOut++;
+          q.stuck++;
+          void running.catch(() => undefined).finally(() => { q.stuck--; });
+          this.options.log.warn("plugin handler ran out of time", { plugin: pluginId, event: kind, timeoutMs: this.timeoutMs });
+        } else {
+          q.stats.delivered++;
+        }
+      } catch (err) {
+        q.stats.failed++;
+        this.options.log.warn("plugin handler failed", { plugin: pluginId, event: kind, err });
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    if (!q.running) void this.drain(q);
+  }
+
+  private async drain(queue: Queue): Promise<void> {
+    queue.running = true;
+    try {
+      for (let next = queue.items.shift(); next; next = queue.items.shift()) await next();
+    } finally {
+      queue.running = false;
+    }
+  }
+
+  /** Resolves once every queued event was handled (tests and shutdown). */
+  async idle(): Promise<void> {
+    for (;;) {
+      const busy = [...this.queues.values()].some((q) => q.running || q.items.length > 0);
+      if (!busy) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  stats(pluginId: string): HookStats {
+    return { ...(this.queues.get(pluginId)?.stats ?? { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }) };
+  }
+
+  // ---------------------------------------------------------------- commands
+
+  /** Registers a slash command; a name another plugin holds is refused. Returns a disposer. */
+  registerCommand(entry: PluginCommandEntry): () => void {
+    const holder = this.commands.get(entry.name);
+    if (holder) throw new Error(`command /${entry.name} is already registered by plugin ${holder.pluginId}`);
+    this.commands.set(entry.name, entry);
+    this.commandsChanged();
+    return () => {
+      if (this.commands.get(entry.name) === entry) {
+        this.commands.delete(entry.name);
+        this.commandsChanged();
+      }
+    };
+  }
+
+  /** The command of this name, when its plugin is switched on in the conversation. */
+  command(name: string, scopeKey: string): PluginCommandEntry | undefined {
+    const entry = this.commands.get(name);
+    return entry && this.options.scopes.isEnabled(entry.pluginId, scopeKey) ? entry : undefined;
+  }
+
+  /** Every registered command, sorted by name. */
+  allCommands(): PluginCommandEntry[] {
+    return [...this.commands.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** The commands a conversation offers, sorted by name. */
+  commandsFor(scopeKey: string): PluginCommandEntry[] {
+    return this.allCommands().filter((entry) => this.options.scopes.isEnabled(entry.pluginId, scopeKey));
+  }
+
+  /** Called when a command appears or goes away. The listener must not throw. */
+  onCommandsChanged(listener: () => void): () => void {
+    this.commandListeners.add(listener);
+    return () => this.commandListeners.delete(listener);
+  }
+
+  private commandsChanged(): void {
+    for (const listener of this.commandListeners) {
+      try {
+        listener();
+      } catch {
+        // A listener only refreshes what a platform shows in its command menu.
+      }
+    }
+  }
+}

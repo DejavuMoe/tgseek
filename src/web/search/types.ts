@@ -21,7 +21,7 @@ export interface SearchQuery {
 
 export interface SearchOutcome {
   /** What answered: a backend, or the chat model's own search. */
-  source: "searxng" | "brave" | "tavily" | "native";
+  source: "searxng" | "brave" | "tavily" | "native" | `plugin:${string}`;
   results: SearchResult[];
   /** The model's own summary of what it found (native search only). */
   answer?: string;

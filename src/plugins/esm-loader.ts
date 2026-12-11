@@ -26,22 +26,21 @@ import * as sdk from "../sdk";
 import type { AnyPlugin } from "../sdk/types";
 import { PluginOperationError } from "./errors";
 import { isValidPluginId } from "./ids";
+import { PLUGIN_ALLOWED_BUILTINS, PLUGIN_BUNDLE_EXTERNALS, PLUGIN_MAX_BUNDLE_BYTES, PLUGIN_MAX_MANIFEST_BYTES } from "../sdk/contract/manifest";
 import { normalizePermissions, SHA256_RE, type PluginManifest } from "./permissions";
 
 /** The only packages a bundle may import; each resolves to the host's own module. */
-export const HOST_MODULES: Readonly<Record<string, object>> = Object.freeze({ "@tgseek/sdk": sdk, cordis, zod });
-export const BUNDLE_EXTERNALS: readonly string[] = Object.freeze(Object.keys(HOST_MODULES));
+export const HOST_MODULES: Readonly<Record<(typeof PLUGIN_BUNDLE_EXTERNALS)[number], object>> = Object.freeze({ "@tgseek/sdk": sdk, cordis, zod });
+export const BUNDLE_EXTERNALS: readonly string[] = PLUGIN_BUNDLE_EXTERNALS;
 
 /**
  * Runtime builtins a bundle may import besides the host modules: pure helpers
  * only. Files, processes, sockets, workers and module loading stay out.
  */
-export const ALLOWED_BUILTINS: ReadonlySet<string> = new Set([
-  "assert", "async_hooks", "buffer", "crypto", "events", "path", "querystring", "stream", "string_decoder", "timers", "url", "util", "zlib",
-]);
+export const ALLOWED_BUILTINS: ReadonlySet<string> = new Set(PLUGIN_ALLOWED_BUILTINS);
 
-export const MAX_BUNDLE_BYTES = 8 * 1024 * 1024;
-export const MAX_MANIFEST_BYTES = 256 * 1024;
+export const MAX_BUNDLE_BYTES = PLUGIN_MAX_BUNDLE_BYTES;
+export const MAX_MANIFEST_BYTES = PLUGIN_MAX_MANIFEST_BYTES;
 
 let registered = false;
 

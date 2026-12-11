@@ -31,8 +31,12 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 
 ## Extending the bot
 
+- [Plugins](plugins.md): installing a plugin, the permission review, choosing the conversations it runs in, slash commands, the model budget, deprecated and retired plugins.
+- [Knowledge sync (`kb-sync`)](kb-sync.md): keep the knowledge base in step with a website, a GitHub repository or Notion pages.
+- [Feed watch (`feed-watch`)](feed-watch.md): post new entries of an RSS or Atom feed and new GitHub releases.
+- [Writing a plugin](writing-plugins.md): from a template to a plugin running in your own tgseek, development mode, publishing.
 - [Browser through MCP](browser-through-mcp.md): attach a browser as an MCP server, and what the hardened container allows.
 
 ## When something goes wrong
 
-- [Troubleshooting](troubleshooting.md): silent bot, members not answered in a group, answers that do not stream, missing web search, model errors, console access, lost password, key file, proxy, memory, knowledge base, MCP, sandbox and logs.
+- [Troubleshooting](troubleshooting.md): silent bot, members not answered in a group, answers that do not stream, missing web search, model errors, console access, lost password, key file, proxy, memory, knowledge base, plugins, MCP, sandbox and logs.

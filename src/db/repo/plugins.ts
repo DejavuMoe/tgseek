@@ -23,6 +23,8 @@ export interface InstalledPlugin {
   permissions: Record<string, unknown>;
   enabled: boolean;
   config: Record<string, unknown>;
+  /** Model tokens the plugin may use per day; null: the default budget. */
+  llmDailyTokens: number | null;
   installedAt: number;
   updatedAt: number;
 }
@@ -45,6 +47,7 @@ interface Row {
   permissions_json: string;
   enabled: number;
   config_json: string;
+  llm_daily_tokens: number | null;
   installed_at: number;
   updated_at: number;
 }
@@ -72,6 +75,7 @@ function toPlugin(row: Row): InstalledPlugin {
     permissions: parseObject(row.permissions_json),
     enabled: row.enabled === 1,
     config: parseObject(row.config_json),
+    llmDailyTokens: row.llm_daily_tokens ?? null,
     installedAt: row.installed_at,
     updatedAt: row.updated_at,
   };
@@ -142,6 +146,13 @@ export class InstalledPluginsRepo {
     return this.db
       .query("UPDATE installed_plugins SET enabled = ?, updated_at = ? WHERE id = ?")
       .run(enabled ? 1 : 0, Date.now(), id).changes > 0;
+  }
+
+  /** Sets the daily budget of model tokens; null returns to the default. */
+  setLlmBudget(id: string, tokens: number | null): boolean {
+    return this.db
+      .query("UPDATE installed_plugins SET llm_daily_tokens = ?, updated_at = ? WHERE id = ?")
+      .run(tokens, Date.now(), id).changes > 0;
   }
 
   delete(id: string): boolean {

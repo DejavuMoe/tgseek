@@ -26,6 +26,8 @@ export interface ToolLifetime {
   active(): boolean;
   /** Lets the owner wait for running calls on shutdown. */
   track<T>(work: () => Promise<T>): Promise<T>;
+  /** Whether the plugin is switched on in a conversation (PL-2); absent: everywhere. */
+  enabledIn?(scopeKey: string): boolean;
 }
 
 /** Plugin-bound facilities handed to a call. */
@@ -46,23 +48,27 @@ export function validatePluginTool(spec: PluginToolSpec, pluginId: string): void
 /** The core tool of a plugin tool; the executor's RBAC, scope and privacy rules apply unchanged. */
 export function wrapPluginTool(spec: PluginToolSpec, pluginId: string, lifetime: ToolLifetime, bindings: ToolBindings): AnyToolSpec {
   validatePluginTool(spec, pluginId);
+  // Read once: what a plugin does to its object after registering it changes nothing here. The name in
+  // particular is the approved one, and it is the consumer a vault secret may name (`tool:<name>`).
+  const { name, description, schema, execute } = spec;
   const timeoutMs = Math.min(Math.max(spec.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS, 1_000), MAX_TOOL_TIMEOUT_MS);
   const ownerDmOnly = Boolean(spec.ownerDmOnly) || spec.anyOf.includes("system");
 
   return {
-    name: spec.name,
-    description: spec.description,
-    schema: spec.schema,
+    name,
+    description,
+    schema,
     anyOf: [...spec.anyOf],
     scopes: [...(spec.scopes ?? DEFAULT_SCOPES)],
     ownerDmOnly,
-    visible: () => lifetime.active(),
+    visible: (t) => lifetime.active() && (lifetime.enabledIn?.(t.scope.key) ?? true),
     phase: 3,
     async execute(args: unknown, t: ToolContext) {
-      if (!lifetime.active()) throw new PluginToolError(`Tool ${spec.name} is currently unavailable.`);
+      if (!lifetime.active() || lifetime.enabledIn?.(t.scope.key) === false) throw new PluginToolError(`Tool ${name} is currently unavailable.`);
       const controller = new AbortController();
       const turn = t.turn
         ? {
+            ...(t.turn.turnId ? { id: t.turn.turnId } : {}),
             ...(t.turn.replyToUserId ? { replyToUserId: t.turn.replyToUserId } : {}),
             ...(t.turn.replyToMessageId ? { replyToMessageId: t.turn.replyToMessageId } : {}),
             ...(t.turn.triggerMessageId ? { triggerMessageId: t.turn.triggerMessageId } : {}),
@@ -77,17 +83,17 @@ export function wrapPluginTool(spec: PluginToolSpec, pluginId: string, lifetime:
         ...(turn ? { turn } : {}),
         signal: AbortSignal.any([controller.signal, lifetime.signal]),
         storage: bindings.storageFor(t.scope.key),
-        http: bindings.httpFor(t.caller.isOwner, spec.name),
+        http: bindings.httpFor(t.caller.isOwner, name),
       };
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort(new Error("timeout"));
-          reject(new PluginToolError(`Tool ${spec.name} did not finish within ${Math.round(timeoutMs / 1000)} seconds and was stopped.`));
+          reject(new PluginToolError(`Tool ${name} did not finish within ${Math.round(timeoutMs / 1000)} seconds and was stopped.`));
         }, timeoutMs);
       });
       try {
-        return await lifetime.track(() => Promise.race([spec.execute(args as never, ctx), timeout]));
+        return await lifetime.track(() => Promise.race([execute.call(spec, args as never, ctx), timeout]));
       } finally {
         clearTimeout(timer);
       }

@@ -26,7 +26,9 @@ export const PLAYBOOK_COLLAPSE_AFTER_ROWS = 20;
 export interface PlaybookRunnerDeps {
   /** The preview runner supplies isolated delivery and history sinks. */
   dryRun?: boolean;
-  registry: Pick<PlaybookRegistry, "use">;
+  registry: Pick<PlaybookRegistry, "use"> & Partial<Pick<PlaybookRegistry, "ownerOf">>;
+  /** Whether a plugin is switched on in a conversation; a job of a plugin that is off there is skipped. */
+  pluginEnabledIn?: (pluginId: string, scopeKey: string) => boolean;
   taskStates: Pick<TaskStatesRepo, "getState" | "commitSuccess" | "recordFailure" | "recordSkipped">;
   port: Pick<ActionPort, "sendRichMarkdown" | "sendHtml" | "sendDocumentBuffer">;
   llm: LlmClient;
@@ -77,6 +79,15 @@ export class PlaybookRunner {
     const locale = this.deps.chats ? chatLocale(this.deps.chats, job.scopeKey) : defaultLocale();
     const fail = (reason: Param, gaps: CoverageGap[] = []) =>
       this.fail(job, title, startedAt, lastSuccessfulRunAt, reason, gaps, locale);
+
+    // A plugin acts only where it is switched on, a scheduled report included: nothing is fetched,
+    // nothing is posted and the baseline stays where it is until the plugin is on again.
+    const owner = this.deps.registry.ownerOf?.(def.id);
+    if (owner !== undefined && this.deps.pluginEnabledIn?.(owner, job.scopeKey) === false) {
+      const summary = paramText(defaultLocale(), msg("jobs.playbook.pluginOff"));
+      taskStates.recordSkipped({ jobId: job.id, startedAt, finishedAt: this.now(), summary, coverageGaps: [] });
+      return { status: "skipped", summary, coverageGaps: [], messageIds: [] };
+    }
 
     const params = def.paramsSchema.safeParse(job.params);
     if (!params.success) {

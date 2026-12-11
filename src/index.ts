@@ -2,6 +2,7 @@ import { BackgroundTaskManager } from "./agent/background";
 import { chatBudget } from "./agent/context";
 import { knownDisplayName } from "./agent/conversation";
 import { GoalEngine } from "./goals/engine";
+import { CommandRouter } from "./agent/commands";
 import { InboundPipeline } from "./agent/inbound";
 import { createSnapshotFor, registerCoreTools } from "./agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
@@ -34,6 +35,7 @@ import { ConsolidationCoordinator } from "./memory/consolidator";
 import { EPISODE_SWEEP_MS, EpisodeWriter } from "./memory/episodes";
 import { KbImporter } from "./kb/import";
 import { KbIndex } from "./kb/index";
+import { KbSyncService } from "./kb/sync";
 import { documentSlot } from "./kb/pdf";
 import { KnowledgeBase } from "./memory/kb";
 import { createLearning } from "./learning/wiring";
@@ -42,7 +44,10 @@ import { ProfileStore } from "./memory/profile";
 import { proposeOwnerRule, registerRuleProposalActions } from "./memory/proposals";
 import { MemoryIndexer, MemoryRecall } from "./memory/search";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
-import { createPluginManager, MarketplaceService, PluginEngine, PluginWebhookRegistry, registerHostVirtualModules } from "./plugins";
+import {
+  createHistoryReader, createMemoryBridge, createPluginManager, MarketplaceService, PluginEngine, PluginHooks, PluginLlmGateway, PluginScopes,
+  PluginWebhookRegistry, registerHostVirtualModules, type PluginHost,
+} from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
@@ -53,6 +58,7 @@ import { GLOBAL_SCOPE_KEY, instanceIdOfScope } from "./scope";
 import { RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
 import { createToolExecutor, registerSkillActions } from "./tools";
+import { createPluginScopeTool } from "./tools/plugins";
 import type { ToolServices } from "./tools/types";
 import { ChatRateLimiter } from "./util/ratelimit";
 import { TaskTracker } from "./util/tasks";
@@ -411,6 +417,7 @@ async function main(): Promise<void> {
     timeZone: config.timeZone,
     owners,
     chats: repos.settings,
+    pluginEnabledIn: (pluginId, scopeKey) => pluginScopes.isEnabled(pluginId, scopeKey),
     log: log.child({ mod: "playbooks" }),
   };
   const jobRunner = new JobRunner({
@@ -461,10 +468,31 @@ async function main(): Promise<void> {
       );
     },
   };
+  // What plugins hang on the conversation flow (SDK 2.2): where each is switched on, the readers of messages and
+  // member events, slash commands, and the narrow services the plugin runtime reaches the core through.
+  const pluginScopes = new PluginScopes(repos.pluginScopes);
+  const pluginHooks = new PluginHooks({ scopes: pluginScopes, log: log.child({ mod: "plugin-hooks" }) });
+  const kbSync = new KbSyncService({ repos, importer: kbImport, files: kb, tasks, log: log.child({ mod: "kb-sync" }), signal: shutdown.signal });
+  const pluginHost: PluginHost = {
+    scopes: pluginScopes,
+    hooks: pluginHooks,
+    port,
+    actions,
+    llm: new PluginLlmGateway({ llm, usage: repos.usage, plugins: repos.plugins, timeZone: config.timeZone, forModel: (text) => privacy.forModel(text, false) }),
+    history: createHistoryReader(repos.messages),
+    memory: createMemoryBridge({ recall: (query) => memoryRecall.recall(query), writer: learning.autoExtract }),
+    learning: learning.pipeline,
+    skills,
+    search,
+    kbImporters: kbSync,
+  };
+  const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, log: log.child({ mod: "commands" }) });
   const inbound = new InboundPipeline({
     timeZone: config.timeZone,
     repos,
     port,
+    commands,
+    hooks: pluginHooks,
     accessGuide,
     llm,
     auth,
@@ -498,6 +526,7 @@ async function main(): Promise<void> {
     compactor,
     chatTurnTimeoutSec: () => settings.values.chatTurnTimeoutSec,
   });
+  verification.onMemberPassed = (scopeKey, userId) => inbound.memberVerified(scopeKey, userId);
   const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection: learning.reflection, learning, compaction: nightlyCompaction });
   settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
@@ -524,7 +553,7 @@ async function main(): Promise<void> {
     {
       db, repos, appConfig: config, runtimeSettings: settings, privacy, llm, fallback, tools: executor,
       channels, scheduler, tasks, log, secrets, playbooks, http, channelDrivers,
-      pluginWebhooks, actionPort: port, goals,
+      pluginWebhooks, actionPort: port, goals, pluginHost,
     },
     log,
   );
@@ -532,15 +561,71 @@ async function main(): Promise<void> {
   pluginsRef = plugins;
   // Installed bundles import `@tgseek/sdk`, `cordis` and `zod`: all three must resolve to this process's own modules.
   registerHostVirtualModules();
-  const pluginEngine = new PluginEngine({ dataDir: config.dataDir, manager: plugins, repos, log: log.child({ mod: "plugin-engine" }) });
+  const pluginEngine = new PluginEngine({
+    dataDir: config.dataDir,
+    manager: plugins,
+    repos,
+    log: log.child({ mod: "plugin-engine" }),
+    // An uninstalled plugin is switched on nowhere; with its data purged, the sources its importers filled go too
+    // (the documents they delivered stay in the knowledge base until the operator removes them).
+    onUninstalled: (id, purgedData) => {
+      pluginScopes.purge(id);
+      if (purgedData) for (const source of repos.kbSources.listForPlugin(id)) repos.kbSources.delete(source.id);
+    },
+  });
   await pluginEngine.loadInstalled();
+  // A moderator switches a running feature plugin on or off in their own conversation; a channel plugin has no such switch.
+  executor.register(createPluginScopeTool({
+    scopes: pluginScopes,
+    running: () =>
+      plugins.status().flatMap((status) => {
+        const permissions = pluginEngine.manifestOf(status.id)?.permissions;
+        if (!status.active || status.source !== "installed" || status.category === "channel" || !permissions) return [];
+        const uses = [...permissions.automation.filter((entry) => !entry.startsWith("command:")), ...permissions.storage.filter((entry) => entry === "chat-history" || entry === "memory")];
+        return [{ id: status.id, name: status.name, description: status.description, uses }];
+      }),
+  }));
   const marketplace = new MarketplaceService(repos.settings, http, pluginEngine, log.child({ mod: "marketplace" }), { skills });
+  // The command menu a platform shows follows the plugins: the core's own commands, and those of plugins that are on
+  // by default or switched on in a conversation of that channel instance. Sent only when it changed.
+  const publishedMenus = new Map<string, string>();
+  let menuTimer: ReturnType<typeof setTimeout> | undefined;
+  const publishCommandMenus = () => {
+    for (const adapter of channels.list()) {
+      const { port: channelPort, instanceId } = adapter;
+      if (!channelPort.setCommands || !adapter.isRunning()) continue;
+      const offered = (pluginId: string) =>
+        pluginScopes.defaultFor(pluginId) || pluginScopes.enabledOverrides(pluginId).some((scopeKey) => scopeKey.startsWith(`${instanceId}:`));
+      const menu = commands.menu(settings.values.defaultLocale, offered);
+      const fingerprint = JSON.stringify(menu);
+      if (publishedMenus.get(instanceId) === fingerprint) continue;
+      publishedMenus.set(instanceId, fingerprint);
+      void channelPort.setCommands(menu).catch((err) => {
+        publishedMenus.delete(instanceId);
+        log.debug("publishing the command menu failed", { instanceId, err });
+      });
+    }
+  };
+  const scheduleCommandMenus = () => {
+    clearTimeout(menuTimer);
+    menuTimer = setTimeout(publishCommandMenus, 2_000);
+    menuTimer.unref?.();
+  };
+  pluginHooks.onCommandsChanged(scheduleCommandMenus);
+  pluginScopes.onChange(scheduleCommandMenus);
+  // A channel instance that starts later gets its menu on the next round.
+  const menuInterval = setInterval(publishCommandMenus, 5 * 60_000);
+  menuInterval.unref?.();
   const webAdminDeps: WebAdminDeps = {
     pluginEngine,
     pluginWebhooks,
     marketplace,
     channelDrivers,
     channelManager,
+    pluginScopes,
+    pluginHooks,
+    pluginLlm: pluginHost.llm,
+    kbSync,
     skills,
     kb,
     kbIndex,
@@ -596,6 +681,9 @@ async function main(): Promise<void> {
     runner.stop();
     clearInterval(embeddingTimer);
     clearInterval(episodeTimer);
+    clearInterval(menuInterval);
+    clearTimeout(menuTimer);
+    kbSync.stop();
     stopLearning?.();
     embeddingShutdown.abort();
     fallback.stop();
@@ -651,6 +739,8 @@ async function main(): Promise<void> {
   await channels.startAll(inbound.handle);
   // One broken plugin must not keep the console, or the other plugins, from starting.
   await pluginEngine.startEnabled();
+  kbSync.start();
+  scheduleCommandMenus();
   scheduler.start();
   goals.start();
   runner.start();
