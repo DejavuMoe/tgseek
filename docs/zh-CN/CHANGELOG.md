@@ -14,6 +14,10 @@
 
 - **对方无权提出的请求，会被如实拒绝。** 有人要求做一件他在这个会话里没有权限做的事时，机器人现在用一句话说明这一点，不再找别的理由（工具不在、这会儿用不了），扮演人设或玩游戏时也一样。
 
+### 修复
+
+- **`@tgseek/sdk` 和 `create-tgseek-plugin` 已上架 npm。** 两个包的 `2.2.0` 已于 2026-12-11 发布，带来源证明，`bun create tgseek-plugin my-plugin` 可以用了。`v0.6.4` 的发版 CI 没能发布它们：它把包文件交给 `npm publish` 时用的写法被 npm 当成了 GitHub 仓库。工作流已修复，维护者也可以手动启动它，发布 npm 上还没有的版本。
+
 ### 配置变更
 
 - `compose.yaml`：无变更。
@@ -25,7 +29,7 @@
 
 ### 新增
 
-- **`@tgseek/sdk` 和 `create-tgseek-plugin`。** SDK 是一个 npm 包：类型声明、`define*` 辅助函数、测试用的模拟宿主（`@tgseek/sdk/testing`）和 `tgseek-plugin` 工具。`bun create tgseek-plugin my-plugin` 从六个模板之一创建项目（工具、带记忆和自带技能的工具、命令与事件、带模型调用的观察者、知识库导入器、通道驱动），每个模板都带测试。`tgseek-plugin build` 根据 `definePlugin` 写出插件包和它的清单，所以两者不会不一致。两个包都由本仓库的发版 CI 发布，带 npm 来源证明（provenance），并且不为此保存 registry 令牌；首次发布在本次发版之后进行（见升级说明）。见[编写插件](guide/writing-plugins.md)。
+- **`@tgseek/sdk` 和 `create-tgseek-plugin`。** SDK 是一个 npm 包：类型声明、`define*` 辅助函数、测试用的模拟宿主（`@tgseek/sdk/testing`）和 `tgseek-plugin` 工具。`bun create tgseek-plugin my-plugin` 从六个模板之一创建项目（工具、带记忆和自带技能的工具、命令与事件、带模型调用的观察者、知识库导入器、通道驱动），每个模板都带测试。`tgseek-plugin build` 根据 `definePlugin` 写出插件包和它的清单，所以两者不会不一致。两个包都由本仓库的发版 CI 发布，带 npm 来源证明（provenance），并且不为此保存 registry 令牌；首次发布在 2026-12-11，本次发版几小时之后（见升级说明）。见[编写插件](guide/writing-plugins.md)。
 - **插件能做什么。** 斜杠命令（`api.command`），读取消息、入群、退群和表情回应（`api.on`），在自己的消息下放按钮，在每个插件的每日 token 额度内调用 `fast` 槽位的模型（`api.llm`，除非你另设数字，否则是 200 000 个 token），最近的历史消息（`api.history`），一个会话的事实（`api.memory`；保存的内容列在学习记录里，可以撤销），自带技能（`api.skill`），联网搜索后端和知识库导入器（`api.provide`）。每一种能力都是一个由你批准的权限条目。
 - **每个会话一个开关。** **扩展 → 已安装 → 运行情况**显示插件在哪里运行。读取会话内容的插件在所有地方都关闭，直到你在某个会话里打开它；其他插件在所有地方都打开，可以在个别会话里关闭。群的版主可以让机器人在自己的群里做同样的事。
 - **每个平台都有斜杠命令。** `/help` 列出你在这个会话里可以用的命令，`/me` 显示你的角色和机器人记得关于你的什么，`/forget me` 删除这些内容。插件的命令出现在它们旁边，Telegram 在命令菜单里显示这个列表（`channel-telegram` `2.3.0`）。命令不调用模型。
@@ -70,7 +74,7 @@
 
 ### 升级说明
 
-- **`@tgseek/sdk` 和 `create-tgseek-plugin` 还没有发布到 npm。** 两个包的 `2.2.0` 会在本次发版后不久发布；在那之前 `bun create tgseek-plugin` 找不到包。服务本身和官方插件都不需要这两个包。想在那之前写插件，可以从本仓库的源码构建：`pnpm install && pnpm run build:sdk`，在 `packages/sdk` 里运行 `npm pack`，用 `bun packages/create-tgseek-plugin/dist/cli.js <目录>` 创建项目，再把项目里的 `@tgseek/sdk` 依赖指向这个 tarball（`file:<路径>`）。`scripts/check-sdk-pack.sh` 做的就是这几步。
+- **`@tgseek/sdk` 和 `create-tgseek-plugin` 在本次发版几小时后上架 npm。** 两个包的 `2.2.0` 已于 2026-12-11 发布；从那时起 `bun create tgseek-plugin` 可以使用。服务本身和官方插件都不需要这两个包。想改为从本仓库的源码构建，可以参考 `scripts/check-sdk-pack.sh`。
 - **数据库结构 `v9`**，启动时应用：`plugin_scopes`、`kb_sources`、`kb_source_docs` 和 `installed_plugins` 的一列。这一步只做新增。和每次升级前一样，先备份 `./data`；旧镜像会拒绝 `v9` 数据库。
 - **已安装的插件继续工作，并在所有地方保持打开**：这个版本之前发布的插件都不读取会话内容。要使用命令菜单，请把 `channel-telegram` 更新到 `2.3.0`。
 - **`rss-watch` 和 `release-watch` 被标为建议替换。** 它们继续运行。要迁移到 `feed-watch`，用它的模板重新创建任务；迁移过来的任务从新的基线开始（[步骤](guide/feed-watch.md#从-rss-watch-和-release-watch-迁移)）。

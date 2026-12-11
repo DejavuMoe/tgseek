@@ -2,11 +2,11 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.4` released on `master`, schema `v9` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.3.0`) and seven feature/playbook plugins (including `kb-sync` v1.0.0, `feed-watch` v1.0.0, `webhook-ingress` v1.0.1 & `github-watch` v2.1.0; `rss-watch` and `release-watch` are deprecated in favour of `feed-watch`) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `9dd1297`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs). The npm packages `@tgseek/sdk` and `create-tgseek-plugin` (`2.2.0`) are built by the release and not on npm yet (§4.1).
+> **Current baseline**: `v0.6.4` released on `master`, schema `v9` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.3.0`) and seven feature/playbook plugins (including `kb-sync` v1.0.0, `feed-watch` v1.0.0, `webhook-ingress` v1.0.1 & `github-watch` v2.1.0; `rss-watch` and `release-watch` are deprecated in favour of `feed-watch`) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `9dd1297`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs). The npm packages `@tgseek/sdk` and `create-tgseek-plugin` (`2.2.0`) are on npm since 2026-12-11 (§4.1).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 901 tests across 119 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (336 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.5` — Model Gateway (§1), and the first publication of the npm packages (§4.1). The access and delegation track (AD-0 – AD-6, §1) was added on 2026-12-11; its first item, a member muting themselves, is in `[Unreleased]`. `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10, `v0.6.4` Plugin SDK 2.2 on 2026-12-11; the rest of the `v0.6.x` line follows in the order of §1.5.
+> **Next**: `v0.6.5` — Model Gateway (§1). The access and delegation track (AD-0 – AD-6, §1) was added on 2026-12-11; its first item, a member muting themselves, is in `[Unreleased]`. `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10, `v0.6.4` Plugin SDK 2.2 on 2026-12-11; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
@@ -429,7 +429,7 @@ Plugins become able to do useful things, including adding to what the agent know
   - `src/sdk/types.ts` stops importing core internals; a conformance test keeps the host in line with the published declarations.
   - Published by the tag CI job as an npm trusted publisher: no registry token is stored, and every version carries provenance. A token exists only as a CI secret for the first publication of a new package name and is deleted the same day (§4.1). It is never an application variable.
   - The `@tgseek` scope is free on npm (confirmed by the maintainer on 2026-12-09). Register it before this item starts so the name stays available.
-  - Built: `packages/sdk` and `packages/create-tgseek-plugin` (`pnpm run build:sdk`), the contract in `src/sdk/contract/`, and a test that installs both into an empty project. Both package names were unused on npm on 2026-12-11. Still open: the first publication, which needs the organization `tgseek` on npm and the one-time `NPM_TOKEN` secret (§4.1). It may follow the release: without the secret the `npm` job leaves a name the registry does not have with a warning, and the release is complete without it.
+  - Built: `packages/sdk` and `packages/create-tgseek-plugin` (`pnpm run build:sdk`), the contract in `src/sdk/contract/`, and a test that installs both into an empty project. Both package names were unused on npm on 2026-12-11. The first publication followed the release on the same day (see "Carried over" below). A first publication may always follow a release: without the secret the `npm` job leaves a name the registry does not have with a warning, and the release is complete without it.
 - [x] **PL-5 · Scaffold and development loop**
   - `create-tgseek-plugin` with templates: tool, tool with memory and a bundled skill, command and event, observer with model calls, knowledge importer, channel driver.
   - `tgseek-plugin build` produces the bundle, `plugin.json` and the hashes from `definePlugin`, so `MANIFEST_MISMATCH` cannot happen by construction.
@@ -471,7 +471,8 @@ Plugins become able to do useful things, including adding to what the agent know
   - The plugin changes are merged ([tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15), `master` `9dd1297`) and the `plugins` submodule pointer names that commit. The released `v0.6.3` was run against that index first: it leaves out `kb-sync`, which it cannot install, and installs, starts and upgrades the rest.
   - `pnpm run test:ui-e2e` was run again after the hardening changes; the container smoke test ran in CI.
 - [ ] **Carried over from `v0.6.4`**
-  - The first publication of `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` on npm (§4.1): the organization `tgseek` and the one-time `NPM_TOKEN` secret, then a run of the CI workflow by hand on `master`, or the next release tag. (The `npm` job of the `v0.6.4` tag itself cannot do it: it passed the tarball to `npm publish` without a leading `./`, which npm reads as a GitHub repository. A re-run of a tag uses the workflow of that tag, so the fix needs a run on `master`.) Until then `bun create tgseek-plugin` finds nothing on npm; the release notes say so and show the way from a checkout. Nothing in the service or in the official plugins needs the packages.
+  - Done on 2026-12-11: `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm with provenance, published with the one-time `NPM_TOKEN` by a run of the CI workflow started by hand on `master`. Three things stood in the way. The `npm` job of the `v0.6.4` tag passed the tarball to `npm publish` without a leading `./`, which npm reads as a GitHub repository, and a re-run of a tag uses the workflow of that tag ([#77](https://github.com/DejavuMoe/tgseek/pull/77) fixes the path and adds the manual run). The first token did not bypass two-factor authentication (`EOTP`). The transparency log refused entries for a while (`TLOG_CREATE_ENTRY_ERROR`), which running the failed job again got past. A project scaffolded from the published packages installs, tests and builds. Step 5 of §4.1 (revoke the token, delete the secret, disallow tokens) closes it.
+  - Before the next SDK version is tagged: the trusted publisher for both packages (§4.1, within the two days before the tag).
   - The `eval:prompts` scorecard (§1.6), skipped again (see `v0.6.2`).
 
 ### Milestone `v0.6.5` — Model Gateway
@@ -785,10 +786,14 @@ The job publishes as an npm [trusted publisher](https://docs.npmjs.com/trusted-p
 **The first publication of a package name** (once: npm can attach a trusted publisher only to a package that exists).
 
 1. On npmjs.com, create the organization `tgseek` (the free plan; it owns the scope `@tgseek`).
-2. Create a granular access token: packages and scopes "Read and write" for all packages (a name that does not exist yet cannot be selected), "Bypass two-factor authentication" on, the shortest expiry offered.
+2. Create a granular access token: packages and scopes "Read and write (publish and stage)" for all packages (a name that does not exist yet cannot be selected), "Bypass two-factor authentication" on, the shortest expiry offered. The bypass is off unless you tick it, and without it the publish stops with `EOTP`.
 3. Add it as the Actions secret `NPM_TOKEN` of `DejavuMoe/tgseek`. It is written nowhere else, and it is never an application variable.
 4. Push the release tag. The job uses the token only for a name the registry does not have, and says so in a warning. If the release is already out, start the workflow by hand on `master` instead (`gh workflow run ci.yml --ref master`, or **Run workflow** on the Actions page): it runs the tests, packs both packages from `master` and publishes the versions the registry does not have; it builds no image and makes no release. Do it while `master` still carries the SDK version of that release. Otherwise the next release tag publishes whatever the registry still lacks.
 5. The same day: revoke the token on npmjs.com, delete the secret, and for each package choose Settings → Publishing access → "Require two-factor authentication and disallow tokens".
+
+npm has announced that a token which bypasses two-factor authentication will lose direct publishing ([target: January 2027](https://github.blog/changelog/2026-07-31-restricting-npm-bypass-2fa-granular-access-tokens/)). The two existing packages are not affected, because they publish as a trusted publisher. A new package name after that date needs another first step, to be worked out when one is added.
+
+If the job fails with `TLOG_CREATE_ENTRY_ERROR`, the transparency log that records provenance refused the entry. Nothing was uploaded for that package: run the failed job again (`gh run rerun <run-id> --failed`); a version the registry already has is skipped.
 
 **Every later version.**
 

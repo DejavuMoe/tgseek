@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **A request the speaker may not make is declined as that.** When someone asks for an action they have no permission for in that conversation, the bot now says so in one sentence instead of giving another reason (that a tool is missing or away for the moment), also while it plays a persona or a game.
 
+### Fixed
+
+- **`@tgseek/sdk` and `create-tgseek-plugin` are on npm.** Version `2.2.0` of both was published on 2026-12-11, with provenance, so `bun create tgseek-plugin my-plugin` works. The release CI of `v0.6.4` could not publish them: it handed the package files to `npm publish` in a form npm reads as a GitHub repository. The workflow is fixed, and a maintainer can start it by hand to publish a version npm does not have yet.
+
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
@@ -25,7 +29,7 @@ Plugin SDK 2.2 ([roadmap](docs/roadmap.md), milestone `v0.6.4`): plugins can do 
 
 ### Added
 
-- **`@tgseek/sdk` and `create-tgseek-plugin`.** The SDK is an npm package: type declarations, the `define*` helpers, a mock host for tests (`@tgseek/sdk/testing`) and the `tgseek-plugin` tool. `bun create tgseek-plugin my-plugin` starts a project from one of six templates (tool, tool with memory and a bundled skill, command and event, observer with model calls, knowledge importer, channel driver), each with tests. `tgseek-plugin build` writes the bundle and its manifest from `definePlugin`, so the two cannot disagree. Both packages are published by this repository's release CI with npm provenance, and no registry token is stored for it; their first publication follows this release (see the upgrade notes). See [Writing a plugin](docs/guide/writing-plugins.md).
+- **`@tgseek/sdk` and `create-tgseek-plugin`.** The SDK is an npm package: type declarations, the `define*` helpers, a mock host for tests (`@tgseek/sdk/testing`) and the `tgseek-plugin` tool. `bun create tgseek-plugin my-plugin` starts a project from one of six templates (tool, tool with memory and a bundled skill, command and event, observer with model calls, knowledge importer, channel driver), each with tests. `tgseek-plugin build` writes the bundle and its manifest from `definePlugin`, so the two cannot disagree. Both packages are published by this repository's release CI with npm provenance, and no registry token is stored for it; they were first published on 2026-12-11, a few hours after this release (see the upgrade notes). See [Writing a plugin](docs/guide/writing-plugins.md).
 - **What a plugin can do.** Slash commands (`api.command`), reading messages, joins, leaves and reactions (`api.on`), buttons under its messages, model calls on the `fast` slot within a daily token budget per plugin (`api.llm`, 200 000 tokens unless you set another number), recent history (`api.history`), the facts of a conversation (`api.memory`; a save is listed in the learning log and can be undone), bundled skills (`api.skill`), a web search backend and knowledge-base importers (`api.provide`). Every ability is a permission entry you approve.
 - **A switch per conversation.** **Extensions → Installed → Runtime** shows where a plugin runs. A plugin that reads conversations is off everywhere until you switch it on in a conversation; every other plugin is on everywhere and can be switched off in single ones. A group moderator can ask the bot to do the same for their own group.
 - **Slash commands on every platform.** `/help` lists what you may use in the conversation, `/me` shows your role and what the bot remembers about you, `/forget me` deletes it. Plugin commands appear next to them, and Telegram shows the list in its command menu (`channel-telegram` `2.3.0`). A command runs no model.
@@ -70,7 +74,7 @@ Plugin SDK 2.2 ([roadmap](docs/roadmap.md), milestone `v0.6.4`): plugins can do 
 
 ### Upgrade notes
 
-- **`@tgseek/sdk` and `create-tgseek-plugin` are not on npm yet.** Version `2.2.0` of both is published shortly after this release; until then `bun create tgseek-plugin` finds nothing. The service and the official plugins do not need the packages. To write a plugin before that, build them from a checkout of this repository: `pnpm install && pnpm run build:sdk`, `npm pack` in `packages/sdk`, `bun packages/create-tgseek-plugin/dist/cli.js <directory>`, then point the project's `@tgseek/sdk` dependency at the tarball (`file:<path>`). `scripts/check-sdk-pack.sh` runs exactly these steps.
+- **`@tgseek/sdk` and `create-tgseek-plugin` reached npm a few hours after this release.** Version `2.2.0` of both was published on 2026-12-11; `bun create tgseek-plugin` works from then on. The service and the official plugins do not need the packages. `scripts/check-sdk-pack.sh` shows how to build both from a checkout of this repository instead.
 - **Database schema `v9`**, applied on start: `plugin_scopes`, `kb_sources`, `kb_source_docs` and one column of `installed_plugins`. The step only adds. Back up `./data` first, as before any upgrade; an older image refuses a `v9` database.
 - **Installed plugins keep working and stay on everywhere**: none of the plugins released before this version reads conversations. Update `channel-telegram` to `2.3.0` for the command menu.
 - **`rss-watch` and `release-watch` are deprecated.** They keep running. To move to `feed-watch`, create the jobs again from its templates; a moved job starts with a fresh baseline ([steps](docs/guide/feed-watch.md#moving-from-rss-watch-and-release-watch)).

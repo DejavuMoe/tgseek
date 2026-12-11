@@ -2,11 +2,11 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.4`**，数据库结构 `v9`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`9dd1297`）已上线 7 个官方通道插件（`v2.0.1`；Discord、Slack 和飞书为 `v2.1.0`；Telegram 为 `v2.3.0`）和 7 个工具/任务插件（含 `kb-sync` v1.0.0、`feed-watch` v1.0.0、`webhook-ingress` v1.0.1 与 `github-watch` v2.1.0；`rss-watch` 和 `release-watch` 已标记为弃用，由 `feed-watch` 取代）；有 6 个条目已在那里退役（`chat-notes`、`web-toolkit` 和四个技能包）。npm 包 `@tgseek/sdk` 和 `create-tgseek-plugin`（`2.2.0`）由发版构建，暂时还没有发布到 npm（§4.1）。
+> **当前基线**：`master` 已发布 **`v0.6.4`**，数据库结构 `v9`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`9dd1297`）已上线 7 个官方通道插件（`v2.0.1`；Discord、Slack 和飞书为 `v2.1.0`；Telegram 为 `v2.3.0`）和 7 个工具/任务插件（含 `kb-sync` v1.0.0、`feed-watch` v1.0.0、`webhook-ingress` v1.0.1 与 `github-watch` v2.1.0；`rss-watch` 和 `release-watch` 已标记为弃用，由 `feed-watch` 取代）；有 6 个条目已在那里退役（`chat-notes`、`web-toolkit` 和四个技能包）。npm 包 `@tgseek/sdk` 和 `create-tgseek-plugin`（`2.2.0`）已于 2026-12-11 上架 npm（§4.1）。
 >
 > **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（119 文件 1 901 项测试）· `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（336 通过 / 0 失败）与 `build-plugins.ts --check`。
 >
-> **下一步**：`v0.6.5` — 模型网关（§1），以及 npm 包的首次发布（§4.1）。“权限与委托”这条线（AD-0 – AD-6，§1）于 2026-12-11 加入；第一项“成员禁言自己”已在 `[Unreleased]` 中。`v0.6.0` 地基、`v0.6.1` 分层记忆与知识库、`v0.6.2` 学习与进化和 `v0.6.3` 流式输出、搜索与上手引导已于 2026-12-10 发布，`v0.6.4` 插件 SDK 2.2 已于 2026-12-11 发布；`v0.6.x` 的其余部分按 §1.5 的顺序进行。
+> **下一步**：`v0.6.5` — 模型网关（§1）。“权限与委托”这条线（AD-0 – AD-6，§1）于 2026-12-11 加入；第一项“成员禁言自己”已在 `[Unreleased]` 中。`v0.6.0` 地基、`v0.6.1` 分层记忆与知识库、`v0.6.2` 学习与进化和 `v0.6.3` 流式输出、搜索与上手引导已于 2026-12-10 发布，`v0.6.4` 插件 SDK 2.2 已于 2026-12-11 发布；`v0.6.x` 的其余部分按 §1.5 的顺序进行。
 
 ---
 
@@ -429,7 +429,7 @@ tgseek 不做 Grok 那一类社交型群 bot。群组、群管、入群验证和
   - `src/sdk/types.ts` 不再引用核心内部类型；用一致性测试保证宿主与已发布的声明相符。
   - 由打标签的 CI 任务以 npm 可信发布者的身份发布：不保存 registry 令牌，每个版本都带来源证明。令牌只在某个新包名首次发布时作为 CI 密钥存在，并在当天删除（§4.1）。它绝不作为应用的环境变量。
   - npm 上的 `@tgseek` 组织名可用（维护者于 2026-12-09 确认）。在这一项开工前先注册，避免被占用。
-  - 已完成：`packages/sdk` 和 `packages/create-tgseek-plugin`（`pnpm run build:sdk`）、`src/sdk/contract/` 中的契约，以及一个把两者装进空项目的测试。2026-12-11 两个包名在 npm 上都未被占用。仍未完成：首次发布，它需要在 npm 上创建 `tgseek` 组织，并添加一次性的 `NPM_TOKEN` 密钥（§4.1）。它可以在发版之后再做：没有这个密钥时，`npm` 任务对 registry 上还没有的包名只给出警告并跳过，发版本身不受影响。
+  - 已完成：`packages/sdk` 和 `packages/create-tgseek-plugin`（`pnpm run build:sdk`）、`src/sdk/contract/` 中的契约，以及一个把两者装进空项目的测试。2026-12-11 两个包名在 npm 上都未被占用。首次发布在发版当天稍后完成（见下面的“遗留任务”）。首次发布总是可以在发版之后再做：没有这个密钥时，`npm` 任务对 registry 上还没有的包名只给出警告并跳过，发版本身不受影响。
 - [x] **PL-5 · 脚手架与开发循环**
   - `create-tgseek-plugin`，模板包括：工具、带记忆和附带技能的工具、命令与事件、带模型调用的观察者、知识库导入器、通道驱动。
   - `tgseek-plugin build` 根据 `definePlugin` 生成插件包、`plugin.json` 和哈希，从构造上杜绝 `MANIFEST_MISMATCH`。
@@ -471,7 +471,8 @@ tgseek 不做 Grok 那一类社交型群 bot。群组、群管、入群验证和
   - 插件改动已合并（[tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15)，`master` `9dd1297`），`plugins` 子模块指针指向这个提交。合并前先用已发布的 `v0.6.3` 跑过这份索引：它会略过自己装不了的 `kb-sync`，其余条目都能安装、启动和升级。
   - 加固改动之后重新运行了 `pnpm run test:ui-e2e`；容器冒烟测试在 CI 里运行。
 - [ ] **`v0.6.4` 的遗留任务**
-  - `@tgseek/sdk` 和 `create-tgseek-plugin` `2.2.0` 在 npm 上的首次发布（§4.1）：创建 `tgseek` 组织并添加一次性的 `NPM_TOKEN` 密钥，然后在 `master` 上手动运行一次 CI 工作流，或者等下一个发版标签。（`v0.6.4` 标签自己的 `npm` 任务做不到：它把 tarball 路径传给 `npm publish` 时没有加开头的 `./`，npm 把它当成了 GitHub 仓库。重新运行标签用的是标签当时的工作流，所以修复后要在 `master` 上运行。）在那之前 `bun create tgseek-plugin` 在 npm 上找不到包；发布说明里写明了这一点，并给出了从源码构建的办法。服务本身和官方插件都不需要这两个包。
+  - 已于 2026-12-11 完成：`@tgseek/sdk` 和 `create-tgseek-plugin` `2.2.0` 已上架 npm，带来源证明，由在 `master` 上手动启动的 CI 工作流用一次性的 `NPM_TOKEN` 发布。过程中遇到三个问题。`v0.6.4` 标签的 `npm` 任务把 tarball 路径传给 `npm publish` 时没有加开头的 `./`，npm 把它当成了 GitHub 仓库，而重新运行标签用的是标签当时的工作流（[#77](https://github.com/DejavuMoe/tgseek/pull/77) 修复了路径并加入了手动运行）。第一个令牌没有绕过两步验证（`EOTP`）。透明日志有一段时间拒绝写入（`TLOG_CREATE_ENTRY_ERROR`），重新运行失败的任务后通过。用已发布的包生成的项目可以安装、测试和构建。§4.1 的第 5 步（吊销令牌、删除密钥、禁止令牌发布）做完即告结束。
+  - 下一个 SDK 版本打标签之前：给两个包添加可信发布者（§4.1，在打标签前两天之内）。
   - `eval:prompts` 评分表（§1.6），再次跳过（见 `v0.6.2`）。
 
 ### 里程碑 `v0.6.5` — 模型网关
@@ -785,10 +786,14 @@ AD-0 解决了禁言这一项的第一个缺口，并在提示词里解决了第
 **一个包名的首次发布**（只做一次：npm 只能给已经存在的包添加可信发布者）。
 
 1. 在 npmjs.com 创建组织 `tgseek`（免费方案；`@tgseek` 这个 scope 归它所有）。
-2. 创建一个细粒度访问令牌（granular access token）：Packages and scopes 选 "Read and write"、范围选全部包（还不存在的包名无法单独勾选），打开 "Bypass two-factor authentication"，有效期选可选的最短一档。
+2. 创建一个细粒度访问令牌（granular access token）：Packages and scopes 选 "Read and write (publish and stage)"、范围选全部包（还不存在的包名无法单独勾选），打开 "Bypass two-factor authentication"，有效期选可选的最短一档。Bypass 这一项不勾就是关闭的，没有它发布会以 `EOTP` 中止。
 3. 把它添加为 `DejavuMoe/tgseek` 的 Actions 密钥 `NPM_TOKEN`。它不写到其他任何地方，也绝不作为应用的环境变量。
 4. 推送发版标签。任务只对 registry 上还没有的包名使用这个令牌，并在警告里说明。如果那个版本已经发布，就改为在 `master` 上手动启动工作流（`gh workflow run ci.yml --ref master`，或者 Actions 页面上的 **Run workflow**）：它先跑测试，再从 `master` 打包两个包，并发布 registry 上还没有的版本；不构建镜像，也不创建 Release。要在 `master` 上的 SDK 版本还是那次发版的版本时做。否则就由下一个发版标签发布 registry 上仍然缺少的版本。
 5. 当天完成：在 npmjs.com 吊销该令牌，删除这个密钥，并在每个包的 Settings → Publishing access 里选择 "Require two-factor authentication and disallow tokens"。
+
+npm 已经宣布，绕过两步验证的令牌将不能再直接发布（[目标时间：2027 年 1 月](https://github.blog/changelog/2026-07-31-restricting-npm-bypass-2fa-granular-access-tokens/)）。现有的两个包不受影响，因为它们以可信发布者的身份发布。在那之后新增包名需要另一种首次发布的办法，到时再定。
+
+如果任务以 `TLOG_CREATE_ENTRY_ERROR` 失败，说明记录来源证明的透明日志拒绝了这条记录。这个包什么都没有上传：重新运行失败的任务即可（`gh run rerun <run-id> --failed`）；registry 上已经有的版本会被跳过。
 
 **之后的每个版本。**
 
