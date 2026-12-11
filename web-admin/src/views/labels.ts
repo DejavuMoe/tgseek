@@ -193,8 +193,21 @@ export function kbSourceErrorLabel(code: string): string {
     case "KB_SOURCE_CONFIG": return t("kbsrc.err.config");
     case "KB_SOURCE_RESULT": return t("kbsrc.err.result");
     case "KB_SOURCE_FAILED": return t("kbsrc.err.failed");
+    case "KB_MCP_SERVER": return t("kbsrc.err.mcpServer");
+    case "KB_MCP_RESOURCES_OFF": return t("kbsrc.err.mcpResourcesOff");
+    case "KB_MCP_NOT_CONNECTED": return t("kbsrc.err.mcpNotConnected");
+    case "KB_MCP_NO_RESOURCES": return t("kbsrc.err.mcpNoResources");
+    case "KB_MCP_LIST": return t("kbsrc.err.mcpList");
     default: return code;
   }
+}
+
+/** The core's own importers (`pluginId` `core`) are named in the console's language; a plugin's in its own words. */
+export function kbImporterName(importer: { pluginId: string; id: string; name: string }): string {
+  return importer.pluginId === "core" && importer.id === "mcp-resources" ? t("kbsrc.core.mcpResources") : importer.name;
+}
+export function kbImporterDescription(importer: { pluginId: string; id: string; description: string }): string {
+  return importer.pluginId === "core" && importer.id === "mcp-resources" ? t("kbsrc.core.mcpResourcesHint") : importer.description;
 }
 
 export function kbSourceLabel(kind: string): string {

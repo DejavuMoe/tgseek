@@ -27,7 +27,7 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 9`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
+| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 10`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.4","setupRequired":true}`；启动宽限期后为 `healthy`。 |

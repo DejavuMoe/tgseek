@@ -4,6 +4,7 @@ import { isLocale, type Locale } from "../../i18n";
 import { chatTypeForScope, parseScopeKey, scopeForChat, type ChatType } from "../../scope";
 import type { Db } from "../client";
 import { escapeLike } from "./acl";
+import type { ModelRef } from "./providers";
 
 export interface QuietHours {
   enabled: boolean;
@@ -29,6 +30,13 @@ export const FOLLOWUP_WINDOW_MAX_SEC = 900;
  * tool off there, which is the default.
  */
 export const SELF_MUTE_LIMIT_SEC = 86_400;
+
+/**
+ * How old a message may be, in minutes, for a member to have the bot delete it
+ * at their own request (`self_delete`). A group's own window is at most this;
+ * 0 turns the tool off there, which is the default.
+ */
+export const SELF_DELETE_LIMIT_MIN = 2_880;
 
 /** Whether an answer is shown while it is written: `auto` where the channel can, `off` never. */
 export const STREAMING_MODES = ["auto", "off"] as const;
@@ -82,6 +90,18 @@ export interface ChatConfig {
    * cannot.
    */
   selfMuteMaxSec: number;
+  /** Groups only: a member may ask the bot to remove them from the group (`self_kick`). Off by default. */
+  selfKick: boolean;
+  /**
+   * Groups only: how old, in minutes, a member's own message (or the bot's
+   * answer to them) may be for the bot to delete it at their request
+   * (`self_delete`). 0 (the default) means members cannot.
+   */
+  selfDeleteMaxMin: number;
+  /** Groups only: a member may ask the bot to remind them of something later (`self_remind`). Off by default. */
+  selfRemind: boolean;
+  /** The model this conversation answers with instead of the `chat` slot's; null for the slot's. */
+  modelOverride: ModelRef | null;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -104,6 +124,10 @@ export interface ChatConfigPatch {
   locale?: Locale | null;
   streaming?: StreamingMode;
   selfMuteMaxSec?: number;
+  selfKick?: boolean;
+  selfDeleteMaxMin?: number;
+  selfRemind?: boolean;
+  modelOverride?: ModelRef | null;
 }
 
 /** Identity of a conversation as a channel reports it. */
@@ -131,7 +155,7 @@ interface ChatConfigRow {
   persona_override_json: string | null;
   wake_config_json: string;
   quiet_hours_json: string;
-  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming?, selfMuteMaxSec? }`. */
+  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming?, selfMuteMaxSec?, selfKick?, selfDeleteMaxMin?, selfRemind?, model? }`. */
   agent_config_json: string | null;
   last_message_at: number;
   updated_at: number;
@@ -199,6 +223,10 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     locale: isLocale(agent.locale) ? agent.locale : null,
     streaming: agent.streaming === "off" ? "off" : "auto",
     selfMuteMaxSec: scopeType === "chat" ? selfMuteLimit(agent.selfMuteMaxSec) : 0,
+    selfKick: scopeType === "chat" && agent.selfKick === true,
+    selfDeleteMaxMin: scopeType === "chat" ? selfDeleteWindow(agent.selfDeleteMaxMin) : 0,
+    selfRemind: scopeType === "chat" && agent.selfRemind === true,
+    modelOverride: modelRef(agent.model),
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
@@ -208,6 +236,19 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
 function selfMuteLimit(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 1) return 0;
   return Math.min(SELF_MUTE_LIMIT_SEC, Math.floor(value));
+}
+
+/** A stored self-delete window as a whole number of minutes within the bounds; anything else is off. */
+function selfDeleteWindow(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) return 0;
+  return Math.min(SELF_DELETE_LIMIT_MIN, Math.floor(value));
+}
+
+/** A stored model reference; anything else means "the slot's model". */
+function modelRef(value: unknown): ModelRef | null {
+  if (!value || typeof value !== "object") return null;
+  const { providerId, modelId } = value as Record<string, unknown>;
+  return typeof providerId === "string" && providerId && typeof modelId === "string" && modelId ? { providerId, modelId } : null;
 }
 
 function followupWindow(value: unknown): number {
@@ -454,6 +495,10 @@ export class SettingsRepo {
           ...(next.locale ? { locale: next.locale } : {}),
           ...(next.streaming === "off" ? { streaming: "off" } : {}),
           ...(selfMuteLimit(next.selfMuteMaxSec) > 0 ? { selfMuteMaxSec: selfMuteLimit(next.selfMuteMaxSec) } : {}),
+          ...(next.selfKick ? { selfKick: true } : {}),
+          ...(selfDeleteWindow(next.selfDeleteMaxMin) > 0 ? { selfDeleteMaxMin: selfDeleteWindow(next.selfDeleteMaxMin) } : {}),
+          ...(next.selfRemind ? { selfRemind: true } : {}),
+          ...(modelRef(next.modelOverride) ? { model: modelRef(next.modelOverride) } : {}),
         }),
         now: Date.now(),
       });

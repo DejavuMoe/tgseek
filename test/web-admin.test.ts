@@ -760,6 +760,8 @@ describe("web admin management API", () => {
       factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
       learningDailyTokens: 200000, learningWeeklySummary: true,
       chatMaxIterations: 15, bgMaxIterations: 50, chatTurnTimeoutSec: 180, contextBudget: "balanced",
+      budgetDailyUsd: 0, budgetDailyTokens: 0, budgetChatDailyUsd: 0, budgetChatDailyTokens: 0,
+      budgetMemberDailyUsd: 0, budgetMemberDailyTokens: 0, budgetOwnersExempt: true,
       episodeMode: "summary", kbAutoRetrieve: true, kbMaxChunks: 50000, defaultLocale: "zh-CN",
       search: { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, plugin: null, maxResults: 5, access: "all" },
       pluginDevMode: false,
@@ -898,7 +900,7 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
     ...server, transport: "streamable-http", command: null, args: [], env: {}, envSecrets: {}, headers: {},
     enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
     capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true,
-    trusted: false, allowedReadTools: [], allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [],
+    trusted: false, allowedReadTools: [], allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [], resources: false,
     proxyMode: "inherit", timeoutMs: 20_000,
     status: "disabled", lastSyncAt: null, lastError: null, tools: [],
   } });
@@ -978,7 +980,7 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     const route = `chats/${encodeURIComponent(scope)}/conversation`;
     expect((await browser.call(route)).status).toBe(401);
     await browser.login();
-    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", selfMuteMaxSec: 0, defaultLocale: "zh-CN" };
+    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, defaultLocale: "zh-CN" };
     expect(await (await browser.call(route)).json()).toEqual(defaults);
     expect(await (await browser.call(route, "PUT", { engagement: "strict", followupWindowSec: 60 })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60 });
     expect(await (await browser.call(route, "PUT", { locale: "en", streaming: "off" })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60, locale: "en", streaming: "off" });

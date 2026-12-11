@@ -12,6 +12,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, KbImporterView, KbSourceLimits, KbSourceView } from "../../lib/types";
   import { navigateSafely, toast } from "../../lib/ui.svelte";
+  import { kbImporterDescription, kbImporterName } from "../labels";
   import { chatName } from "./scopes";
 
   /**
@@ -47,7 +48,7 @@
   const initial = JSON.stringify({ name, interval, enabled, config });
 
   const importer = $derived(importers.find((item) => keyOf(item) === importerKey) ?? null);
-  const importerOptions = $derived(importers.map((item) => ({ value: keyOf(item), label: item.name, hint: item.description || keyOf(item) })));
+  const importerOptions = $derived(importers.map((item) => ({ value: keyOf(item), label: kbImporterName(item), hint: kbImporterDescription(item) || keyOf(item) })));
   const collectionOptions = $derived([
     { value: "global", label: t("kb.global"), hint: t("kbsrc.f.globalHint") },
     ...chats.filter((chat) => chat.isMember || chat.scopeKey === collection).map((chat) => ({ value: chat.scopeKey, label: chatName(chat), hint: chat.scopeKey })),
@@ -112,9 +113,9 @@
     <form id="kb-source-form" class="form" onsubmit={save} novalidate>
       {#if editing && source && !source.available}<Notice tone="warn"><span>{t("kbsrc.unavailableEdit")}</span></Notice>{/if}
       <div class="form-grid">
-        <Field label={t("kbsrc.f.importer")} error={importerError} hint={importer?.description ?? ""}>
+        <Field label={t("kbsrc.f.importer")} error={importerError} hint={importer ? kbImporterDescription(importer) : ""}>
           {#if editing && source}
-            <input class="input" value={importer?.name ?? source.pluginId + "/" + source.importerId} readonly />
+            <input class="input" value={importer ? kbImporterName(importer) : source.pluginId + "/" + source.importerId} readonly />
           {:else}
             <Select label={t("kbsrc.f.importer")} options={importerOptions} bind:value={importerKey} placeholder={t("kbsrc.f.importerPick")} disabled={busy}
               onchange={() => (config = {})} />
@@ -141,9 +142,9 @@
       <Checkbox bind:checked={enabled} disabled={busy} label={t("kbsrc.f.enabled")} description={t("kbsrc.f.enabledHint")} />
       {#if importer}
         <div class="form-section">
-          <h3 class="form-section-title">{t("kbsrc.f.settings", { name: importer.name })}</h3>
+          <h3 class="form-section-title">{t("kbsrc.f.settings", { name: kbImporterName(importer) })}</h3>
           {#key importerKey}
-            <ConfigEditor schema={importer.schema} bind:value={config} bind:valid={configValid} label={t("kbsrc.f.settings", { name: importer.name })} />
+            <ConfigEditor schema={importer.schema} bind:value={config} bind:valid={configValid} label={t("kbsrc.f.settings", { name: kbImporterName(importer) })} />
           {/key}
         </div>
       {/if}

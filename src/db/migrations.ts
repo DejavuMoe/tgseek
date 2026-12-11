@@ -897,6 +897,61 @@ function applyV9(db: Db): void {
   addColumn(db, "installed_plugins", "llm_daily_tokens", "INTEGER");
 }
 
+/**
+ * v10 (tgseek v0.6.5): what a model can do and costs, and narrower grants.
+ *
+ * - `provider_models` gains capability flags, prices per million tokens and
+ *   where that knowledge came from (`meta_source`). NULL means "nobody said":
+ *   the bundled catalog of model families answers then.
+ * - `model_slots` gains a reasoning effort and the slot's own ordered backup
+ *   models; `providers` gains further API keys beside `api_key`.
+ * - `usage_events` gains who the call was for and what it cost, so budgets can
+ *   be kept per conversation and per person.
+ * - `acl_rules.limits_json` narrows a rule to part of a capability. NULL means
+ *   the whole capability, which is what every earlier rule keeps meaning.
+ * - `reminders` are the one-shot notes a member asked the bot to post back to
+ *   them; they are sent as written, without a model.
+ */
+const V10_MODEL_GATEWAY = `
+CREATE TABLE IF NOT EXISTS reminders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_key TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_name TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  due_at INTEGER NOT NULL,
+  thread_id TEXT,
+  reply_to_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, due_at);
+CREATE INDEX IF NOT EXISTS idx_reminders_user ON reminders(scope_key, user_id, status);
+CREATE INDEX IF NOT EXISTS idx_usage_events_scope ON usage_events(scope_key, created_at);
+`;
+
+function applyV10(db: Db): void {
+  for (const flag of ["supports_tools", "supports_streaming", "supports_documents", "supports_reasoning", "supports_json_schema", "native_search"]) {
+    addColumn(db, "provider_models", flag, "INTEGER");
+  }
+  // USD per million tokens.
+  for (const price of ["price_in", "price_out", "price_cached"]) addColumn(db, "provider_models", price, "REAL");
+  // Every row written before v10 was written by the operator.
+  addColumn(db, "provider_models", "meta_source", "TEXT NOT NULL DEFAULT 'manual'");
+
+  addColumn(db, "model_slots", "reasoning_effort", "TEXT");
+  addColumn(db, "model_slots", "fallbacks_json", "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, "providers", "api_keys_json", "TEXT NOT NULL DEFAULT '[]'");
+
+  addColumn(db, "usage_events", "caller_key", "TEXT");
+  // NULL: the model had no known price when the call was made.
+  addColumn(db, "usage_events", "cost_micro_usd", "INTEGER");
+  db.run("CREATE INDEX IF NOT EXISTS idx_usage_events_caller ON usage_events(caller_key, created_at)");
+
+  addColumn(db, "acl_rules", "limits_json", "TEXT");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -907,6 +962,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 7, name: "layered-memory", sql: V7_LAYERED_MEMORY, apply: applyV7 },
   { version: 8, name: "learning", sql: V8_LEARNING, apply: applyV8 },
   { version: 9, name: "plugin-sdk-2-2", sql: V9_PLUGIN_SDK, apply: applyV9 },
+  { version: 10, name: "model-gateway", sql: V10_MODEL_GATEWAY, apply: applyV10 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

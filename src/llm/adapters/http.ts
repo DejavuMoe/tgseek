@@ -250,6 +250,70 @@ const GEMINI_ALLOWED_KEYS = new Set([
  * and noise like `maximum: MAX_SAFE_INTEGER`; in `gemini` mode reduces the
  * schema to the OpenAPI subset accepted by `functionDeclarations.parameters`.
  */
+/** Keywords a provider's schema-enforced output does not take; the caller validates them afterwards. */
+const UNENFORCED_KEYS = new Set([
+  "$schema", "minLength", "maxLength", "pattern", "format", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+  "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties", "default", "propertyNames", "contains",
+]);
+
+/**
+ * A JSON Schema in the form providers enforce: every object closed
+ * (`additionalProperties: false`) and the constraints they do not take left
+ * out. With `allRequired` (OpenAI's strict mode) every property is required
+ * and one that was optional may be `null` instead. Returns null for a schema
+ * that cannot be put in that form (an open map, `allOf`, `not`), so the caller
+ * falls back to plain JSON mode.
+ */
+export function strictJsonSchema(schema: unknown, allRequired: boolean): Record<string, unknown> | null {
+  let ok = true;
+  const visit = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(visit);
+    if (!node || typeof node !== "object") return node;
+    const src = node as Record<string, unknown>;
+    if ("allOf" in src || "not" in src || "if" in src || "patternProperties" in src) ok = false;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(src)) {
+      if (UNENFORCED_KEYS.has(key)) continue;
+      if (key === "properties" || key === "$defs" || key === "definitions") {
+        out[key] = Object.fromEntries(Object.entries((value ?? {}) as Record<string, unknown>).map(([k, v]) => [k, visit(v)]));
+      } else if (key === "oneOf") {
+        out.anyOf = visit(value);
+      } else if (key === "items" || key === "anyOf" || key === "prefixItems") {
+        out[key] = visit(value);
+      } else if (key !== "additionalProperties" && key !== "required") {
+        out[key] = value;
+      }
+    }
+    if (src.type === "object" || "properties" in src) {
+      if (src.additionalProperties !== undefined && src.additionalProperties !== false) ok = false;
+      const properties = (out.properties ?? {}) as Record<string, unknown>;
+      const required = Array.isArray(src.required) ? (src.required as unknown[]).filter((k): k is string => typeof k === "string") : [];
+      if (allRequired) {
+        for (const key of Object.keys(properties)) {
+          if (!required.includes(key)) properties[key] = { anyOf: [properties[key], { type: "null" }] };
+        }
+        out.required = Object.keys(properties);
+      } else {
+        out.required = required.filter((key) => key in properties);
+      }
+      out.properties = properties;
+      out.additionalProperties = false;
+    }
+    return out;
+  };
+  const result = visit(schema);
+  return ok && result && typeof result === "object" && !Array.isArray(result) && (result as Record<string, unknown>).type === "object"
+    ? (result as Record<string, unknown>)
+    : null;
+}
+
+/** A parsed answer without its `null` members: what a strict schema wrote where a field was optional. */
+export function dropNulls<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(dropNulls) as T;
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null).map(([k, v]) => [k, dropNulls(v)])) as T;
+}
+
 export function cleanSchema(schema: unknown, mode: "standard" | "gemini"): unknown {
   if (Array.isArray(schema)) return schema.map((s) => cleanSchema(s, mode));
   if (!schema || typeof schema !== "object") return schema;

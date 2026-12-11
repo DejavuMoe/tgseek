@@ -177,6 +177,7 @@ describe("agent loop (§5.3)", () => {
       protocol: "openai",
       baseUrl: "https://opencode.ai/inference/go/openai/v1",
       apiKey: "sk-test-key-123456",
+      apiKeys: [],
       extraHeaders: {},
       enabled: true,
     });
@@ -245,6 +246,7 @@ function target(protocol: Provider["protocol"], basePath: string, extraHeaders: 
       protocol,
       baseUrl: `http://localhost:${server.port}${basePath}`,
       apiKey: "sk-test-key-123456",
+      apiKeys: [],
       extraHeaders,
       enabled: true,
       updatedAt: 0,
@@ -448,7 +450,8 @@ describe("protocol adapters (§5.1)", () => {
     expect(captured[1]?.body.messages).toEqual([
       { role: "user", content: [{ type: "text", text: "hello" }] },
       { role: "assistant", content: [thinking, redacted, { type: "text", text: "Checking" }, toolUse] },
-      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "found" }] },
+      // The conversation so far is cached up to its last block while tools are offered.
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "found", cache_control: { type: "ephemeral" } }] },
     ]);
     await registry.generateWith(
       { ...dest, modelId: "backup" },
@@ -484,7 +487,7 @@ describe("protocol adapters (§5.1)", () => {
     const turns = c.body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
     expect(turns.map((t) => t.role)).toEqual(["user", "assistant", "user"]);
     expect(turns[1]?.content[0]).toEqual({ type: "tool_use", id: "call_1", name: "lookup", input: { q: "x" } });
-    expect(turns[2]?.content[0]).toEqual({ type: "tool_result", tool_use_id: "call_1", content: '{"answer":42}' });
+    expect(turns[2]?.content[0]).toEqual({ type: "tool_result", tool_use_id: "call_1", content: '{"answer":42}', cache_control: { type: "ephemeral" } });
     expect(c.body.tool_choice).toEqual({ type: "none" });
     expect(r.text).toBe("让我查一下");
     expect(r.toolCalls[0]).toEqual({ id: "toolu_1", name: "lookup", argumentsJson: '{"q":"z"}' });
@@ -565,6 +568,7 @@ describe("registry probe (§5.4)", () => {
       protocol: "openai",
       baseUrl: `http://localhost:${server.port}/v1`,
       apiKey: "sk-test-key-123456",
+      apiKeys: [],
       extraHeaders: {},
       enabled: true,
     });

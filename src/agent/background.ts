@@ -4,6 +4,7 @@ import { chatLocale, t, td } from "../i18n";
 import { runAgentLoop } from "../llm/agent-loop";
 import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, SECURITY_RULES } from "../llm/prompts";
+import { BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
 import type { LlmClient } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { mdText } from "../playbooks/util";
@@ -56,6 +57,8 @@ interface BackgroundTaskDeps {
    * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
    */
   lessons?: (ctx: ToolContext, query: string) => string | null;
+  /** Daily model budgets: a task is not started, and stops, once one is used up. */
+  budget?: Pick<BudgetGate, "admit">;
 }
 
 export class BackgroundTaskManager {
@@ -69,6 +72,10 @@ export class BackgroundTaskManager {
     if (this.work.isClosed) throw new ToolError("The service is shutting down; a background task cannot be started.");
     if (this.active.size >= MAX_CONCURRENT_BG_TASKS) throw new ToolError("The global limit of concurrent background tasks is reached; try again later.");
     const { scope, caller } = ctx;
+    // Autonomous work is never exempt from a budget, whoever started it.
+    if (this.deps.budget?.admit({ scope, callerId: caller.id, isOwner: false })) {
+      throw new ToolError("Today's model budget is used up; a background task cannot be started before tomorrow. Tell the user so.");
+    }
     if ([...this.active.values()].filter(({ task }) => task.scopeKey === scope.key).length >= MAX_TASKS_PER_SCOPE) {
       throw new ToolError("This conversation already has two background tasks; wait for one or cancel one.");
     }
@@ -191,6 +198,7 @@ export class BackgroundTaskManager {
         slot: "agent",
         purpose: "background",
         scopeKey: task.scopeKey,
+        callerKey: callerKeyOf(ctx.scope.instanceId, ctx.caller.id),
         sessionKey: task.id,
         maxIterations: this.deps.maxIterations?.() ?? BG_MAX_ITERATIONS_DEFAULT,
         messages: [
@@ -221,7 +229,7 @@ export class BackgroundTaskManager {
       task.status = "done";
     } catch (err) {
       if (cancelled.aborted) return;
-      body = t(locale, timeout.aborted ? "chat.background.timeout" : "chat.background.failed");
+      body = t(locale, timeout.aborted ? "chat.background.timeout" : err instanceof BudgetExhaustedError ? "chat.background.budget" : "chat.background.failed");
       task.error = timeout.aborted ? body : this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 500);
       task.status = "failed";
     }

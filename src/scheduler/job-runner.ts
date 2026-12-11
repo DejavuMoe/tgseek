@@ -9,6 +9,7 @@ import type { DigestService } from "../features/digest";
 import { escapeHtml, sanitizeHtml } from "../format/html";
 import { chatLocale, errorParam, LocalizedError, msg, t, type Param } from "../i18n";
 import { runAgentLoop } from "../llm/agent-loop";
+import { BUDGET_SKIP_DETAIL, BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
 import {
   activeChatRules,
   agentJobRules,
@@ -22,7 +23,7 @@ import { redact, type Logger } from "../logger";
 import { type PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import { listMsg, paramText } from "../playbooks/util";
 import type { PlaybookRunner } from "../playbooks/runner";
-import { type Capability, scopeFromKey } from "../scope";
+import { ADMIN_ACTOR, type Capability, scopeFromKey } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
 import { formatLocal, inQuietHours } from "../util/time";
@@ -66,6 +67,8 @@ export interface JobRunnerDeps {
    * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
    */
   lessons?: (ctx: ToolContext, query: string) => string | null;
+  /** Daily model budgets: a run that needs a model is skipped, not failed, once one is used up. */
+  budget?: Pick<BudgetGate, "admit">;
   now?: () => number;
 }
 
@@ -113,6 +116,20 @@ export class JobRunner {
   }
 
   async run(job: ScheduledJob, opts: { signal?: AbortSignal; action?: CurfewAction } = {}): Promise<JobOutcome> {
+    // A curfew uses no model, and a playbook may not: those meet the budget only when they ask a model.
+    if (job.jobKind !== "mod_curfew" && job.jobKind !== "playbook") {
+      const callerId = this.deps.owners.isOwner(job.channelInstanceId, job.createdBy) || job.createdBy !== ADMIN_ACTOR ? job.createdBy : null;
+      if (this.deps.budget?.admit({ scope: scopeFromKey(job.scopeKey), callerId, isOwner: false })) return { status: "skipped", detail: BUDGET_SKIP_DETAIL };
+    }
+    try {
+      return await this.dispatch(job, opts);
+    } catch (err) {
+      if (err instanceof BudgetExhaustedError) return { status: "skipped", detail: BUDGET_SKIP_DETAIL };
+      throw err;
+    }
+  }
+
+  private dispatch(job: ScheduledJob, opts: { signal?: AbortSignal; action?: CurfewAction }): Promise<JobOutcome> {
     switch (job.jobKind) {
       case "digest":
         return this.runDigest(job, opts.signal);
@@ -396,6 +413,7 @@ export class JobRunner {
       slot: "agent",
       purpose: "job",
       scopeKey: job.scopeKey,
+      callerKey: callerKeyOf(scope.instanceId, job.createdBy === ADMIN_ACTOR ? null : job.createdBy),
       sessionKey: job.id,
       messages,
       tools,

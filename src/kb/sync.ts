@@ -9,6 +9,11 @@
  * and when a document that is gone from the source is removed (only when the
  * importer says its list was complete). A document that carries a stored
  * secret is refused like any other import.
+ *
+ * The core offers importers of its own (`registerCoreImporter`, owner id
+ * `core`, a reserved plugin id no plugin can take): the same rules apply, its
+ * documents are attributed to where they came from (`mcp:<serverId>`), and it
+ * may also deliver CSV, JSON and DOCX, which the converter handles in code.
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -16,7 +21,7 @@ import type { Repos } from "../db/repo";
 import type { KbSource, KbSourceStats } from "../db/repo/kb-sources";
 import { redact, type Logger } from "../logger";
 import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
-import { PLUGIN_ID_RE } from "../plugins/ids";
+import { isValidPluginId } from "../plugins/ids";
 import { GLOBAL_SCOPE_KEY, parseScopeKey } from "../scope";
 import type { PluginKbFetchResult } from "../sdk/types";
 import type { TaskTracker } from "../util/tasks";
@@ -41,6 +46,15 @@ const IMPORTER_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const MAX_NOTES = 5;
 const MAX_DEPTH = 6;
 const FORMATS = { markdown: { ext: "md", mime: "text/markdown" }, html: { ext: "html", mime: "text/html" }, text: { ext: "txt", mime: "text/plain" } } as const;
+/** What a core importer may deliver besides the plugin formats; `docx` arrives as bytes. */
+const CORE_FORMATS = {
+  ...FORMATS,
+  csv: { ext: "csv", mime: "text/csv" },
+  json: { ext: "json", mime: "application/json" },
+  docx: { ext: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+} as const;
+/** Owner id of the core's own importers: a reserved plugin id, so no plugin can register under it. */
+export const KB_CORE_OWNER = "core";
 
 export class KbSyncError extends Error {
   constructor(
@@ -62,6 +76,45 @@ export interface KbImporterRegistration {
   sourceSchema: z.ZodType;
   fetch(config: unknown, run: { signal: AbortSignal; previous: ReadonlyMap<string, string> }): Promise<PluginKbFetchResult>;
 }
+
+/** A document of a core importer: text (`content`) or, for `docx`, `bytes`. */
+export interface KbCoreDocument {
+  /** Path inside the source's folder, as for a plugin document. */
+  path: string;
+  title?: string;
+  format: keyof typeof CORE_FORMATS;
+  content?: string;
+  bytes?: Uint8Array;
+  /** Where it came from, shown with citations (`mcp:docs file:///guide.md`). */
+  sourceRef: string;
+}
+
+export interface KbCoreFetchResult {
+  documents: KbCoreDocument[];
+  /** Paths that still exist and did not change (the hash of their content matches `previous`). */
+  unchanged?: string[];
+  complete: boolean;
+  /** Items the importer left out for a reason it states in `notes`. */
+  skipped?: number;
+  notes?: string[];
+}
+
+/** An importer of the core itself (`KB_CORE_OWNER`). */
+export interface KbCoreImporterRegistration {
+  id: string;
+  name: string;
+  description?: string;
+  sourceSchema: z.ZodType;
+  /** Who the documents of a source are attributed to (`mcp:<serverId>`), from its parsed settings. */
+  origin(config: unknown): string;
+  fetch(config: unknown, run: { signal: AbortSignal; previous: ReadonlyMap<string, string> }): Promise<KbCoreFetchResult>;
+}
+
+/** A registered importer: a plugin's, or the core's (`core` set). */
+type ImporterEntry = Omit<KbImporterRegistration, "fetch"> & {
+  fetch(config: unknown, run: { signal: AbortSignal; previous: ReadonlyMap<string, string> }): Promise<PluginKbFetchResult | KbCoreFetchResult>;
+  core?: Pick<KbCoreImporterRegistration, "origin">;
+};
 
 export interface KbImporterView {
   pluginId: string;
@@ -126,7 +179,7 @@ export function sourceDocPath(folder: string, raw: string): string | null {
 }
 
 export class KbSyncService {
-  private readonly importers = new Map<string, KbImporterRegistration>();
+  private readonly importers = new Map<string, ImporterEntry>();
   private readonly running = new Map<number, Promise<KbSourceStats>>();
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -140,8 +193,23 @@ export class KbSyncService {
 
   /** Offers a plugin's importer to the operator. Returns a disposer; sources of a gone importer simply wait. */
   registerImporter(registration: KbImporterRegistration): () => void {
-    const where = `plugin ${registration.pluginId}: knowledge-base importer ${String(registration.id)}`;
-    if (!PLUGIN_ID_RE.test(registration.pluginId) || typeof registration.id !== "string" || !IMPORTER_ID_RE.test(registration.id)) throw new Error(`${where}: invalid id`);
+    // A reserved id (`core` above all) is never a plugin's.
+    if (typeof registration.pluginId !== "string" || !isValidPluginId(registration.pluginId)) {
+      throw new Error(`plugin ${String(registration.pluginId)}: knowledge-base importer ${String(registration.id)}: invalid id`);
+    }
+    return this.add(registration, `plugin ${registration.pluginId}`);
+  }
+
+  /** Offers one of the core's own importers (owner `core`). */
+  registerCoreImporter(registration: KbCoreImporterRegistration): () => void {
+    if (typeof registration.origin !== "function") throw new Error(`core: knowledge-base importer ${String(registration.id)}: origin is required`);
+    const { origin, ...rest } = registration;
+    return this.add({ ...rest, pluginId: KB_CORE_OWNER, core: { origin } }, "core");
+  }
+
+  private add(registration: ImporterEntry, owner: string): () => void {
+    const where = `${owner}: knowledge-base importer ${String(registration.id)}`;
+    if (typeof registration.id !== "string" || !IMPORTER_ID_RE.test(registration.id)) throw new Error(`${where}: invalid id`);
     if (typeof registration.name !== "string" || !registration.name.trim()) throw new Error(`${where}: a name is required`);
     if (typeof registration.sourceSchema?.safeParse !== "function" || typeof registration.fetch !== "function") throw new Error(`${where}: sourceSchema and fetch are required`);
     const key = importerKey(registration.pluginId, registration.id);
@@ -314,22 +382,36 @@ export class KbSyncService {
         new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new KbSyncError("KB_SOURCE_TIMEOUT", "The source did not answer in time.", 504)), { once: true })),
       ]);
       if (!result || !Array.isArray(result.documents)) throw new KbSyncError("KB_SOURCE_RESULT", "The importer returned no list of documents.", 502);
+      const core = registration.core;
+      // A core importer names where its documents came from (`mcp:<serverId>`); a plugin's are its own.
+      const createdBy = core ? core.origin(parsed.data) : `plugin:${source.pluginId}`;
+      const formats: Readonly<Record<string, { ext: string; mime: string }>> = core ? CORE_FORMATS : FORMATS;
       let complete = result.complete === true;
-      let documents = result.documents;
+      let documents: readonly unknown[] = result.documents;
       if (documents.length > KB_SYNC_MAX_DOCS) {
         note(`the source delivered ${documents.length} documents; only the first ${KB_SYNC_MAX_DOCS} were taken`);
         documents = documents.slice(0, KB_SYNC_MAX_DOCS);
         // What was cut off still exists at the source: nothing may be removed on this list.
         complete = false;
       }
+      if (core) {
+        const extra = result as KbCoreFetchResult;
+        for (const text of Array.isArray(extra.notes) ? extra.notes : []) if (typeof text === "string") note(text);
+        if (Number.isSafeInteger(extra.skipped) && extra.skipped! > 0) stats.skipped += extra.skipped!;
+      }
       const seen = new Set<string>();
       const taken = new Set<string>();
-      for (const doc of documents) {
+      for (const item of documents) {
         if (signal.aborted) throw new KbSyncError("KB_SOURCE_TIMEOUT", "The run was stopped.", 504);
-        const rawPath = typeof doc?.path === "string" ? doc.path : "";
+        const doc = (item && typeof item === "object" ? item : {}) as Partial<KbCoreDocument> & { sourceUrl?: unknown };
+        const rawPath = typeof doc.path === "string" ? doc.path : "";
         const kbPath = sourceDocPath(source.folder, rawPath);
-        const format = doc?.format ?? "markdown";
-        if (!kbPath || typeof doc.content !== "string" || !(format in FORMATS)) {
+        const format: unknown = doc.format ?? "markdown";
+        const known = typeof format === "string" && Object.hasOwn(formats, format);
+        // Text arrives as `content`; only a core importer's DOCX arrives as `bytes`.
+        const text = typeof doc.content === "string" && format !== "docx" ? doc.content : null;
+        const bytes = core && format === "docx" && doc.bytes instanceof Uint8Array && doc.bytes.byteLength > 0 ? doc.bytes : null;
+        if (!kbPath || !known || (text === null && bytes === null)) {
           stats.skipped++;
           note(`${rawPath || "(no path)"}: not a usable document`);
           continue;
@@ -343,31 +425,36 @@ export class KbSyncService {
         }
         taken.add(kbPath);
         const title = typeof doc.title === "string" ? doc.title.replace(/\s+/g, " ").trim().slice(0, 200) : "";
-        const sourceUrl = typeof doc.sourceUrl === "string" && /^https?:\/\//i.test(doc.sourceUrl) ? doc.sourceUrl.slice(0, 2048) : "";
-        const hash = createHash("sha256").update(`${format}\n${title}\n${sourceUrl}\n${doc.content}`).digest("hex");
+        const sourceUrl = !core && typeof doc.sourceUrl === "string" && /^https?:\/\//i.test(doc.sourceUrl) ? doc.sourceUrl.slice(0, 2048) : "";
+        const hash = text !== null
+          ? createHash("sha256").update(`${format}\n${title}\n${sourceUrl}\n${text}`).digest("hex")
+          : createHash("sha256").update(`${format}\n${title}\n${sourceUrl}\n`).update(bytes!).digest("hex");
         const before = previous.get(rawPath);
         if (before && before.hash === hash && before.kbPath === kbPath && kb.getDocument(source.scopeKey, kbPath)) {
           stats.unchanged++;
           continue;
         }
+        const coreRef = core && typeof doc.sourceRef === "string" && doc.sourceRef.trim() ? doc.sourceRef.trim().slice(0, 2048) : "";
         try {
-          const { ext, mime } = FORMATS[format as keyof typeof FORMATS];
+          const { ext, mime } = formats[format as string]!;
+          // `data.csv.md` is imported as `data.csv`, not `data.csv.csv`.
+          const stem = kbPath.split("/").pop()!.replace(/\.md$/, "");
           const imported = await this.deps.importer.importFile({
             scopeKey: source.scopeKey,
-            bytes: new TextEncoder().encode(doc.content),
-            filename: `${kbPath.split("/").pop()!.replace(/\.md$/, "")}.${ext}`,
+            bytes: text !== null ? new TextEncoder().encode(text) : bytes!,
+            filename: stem.toLowerCase().endsWith(`.${ext}`) ? stem : `${stem}.${ext}`,
             mime,
-            createdBy: `plugin:${source.pluginId}`,
+            createdBy,
             sourceKind: "import",
             path: kbPath,
-            sourceRef: sourceUrl || `${source.name}: ${rawPath}`,
+            sourceRef: core ? coreRef || `${createdBy} ${rawPath}` : sourceUrl || `${source.name}: ${rawPath}`,
             ...(sourceUrl && format === "html" ? { url: sourceUrl } : {}),
             ...(title ? { title } : {}),
           });
           if (imported.replaced) stats.updated++;
           else stats.added++;
           // The importer gets the hash of the content alone back: that is what it can compute itself.
-          kbSources.putDoc(id, { path: rawPath, kbPath, hash, contentHash: createHash("sha256").update(doc.content).digest("hex") });
+          kbSources.putDoc(id, { path: rawPath, kbPath, hash, contentHash: createHash("sha256").update(text ?? bytes!).digest("hex") });
         } catch (err) {
           if (!(err instanceof KbImportError)) throw err;
           stats.skipped++;

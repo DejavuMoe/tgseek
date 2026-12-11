@@ -10,9 +10,11 @@ import type { Learning } from "../learning/wiring";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, TEXT_MODEL_SLOTS, type Provider } from "../db/repo/providers";
+import { MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, type ModelMeta, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
-import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
+import type { BudgetService } from "../llm/budget";
+import { modelCapabilities } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -121,7 +123,9 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   /** Console "record now": writes the episodes of every lane at rest. */
   recordEpisodes?: () => Promise<{ lanes: number; written: number; summarized: number }>;
-  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot">>;
+  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot" | "keyCooldowns">>;
+  /** Daily model budgets, for the dashboard; absent: none are kept. */
+  budget?: Pick<BudgetService, "limits" | "spent" | "dayStart">;
   multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
@@ -274,6 +278,8 @@ const providerInput = z.object({
     return Boolean(url && !url.username && !url.password && !url.search && !url.hash);
   }),
   apiKey: z.string().trim().min(1).max(4096).optional(),
+  /** Further keys of the same account or plan, used in turn when one is refused or rate limited. A masked entry keeps the stored key. */
+  apiKeys: z.array(z.string().trim().min(1).max(4096)).max(MAX_EXTRA_API_KEYS).optional(),
   extraHeaders: z.record(z.string().regex(/^[!#$%&'*+.^_~0-9A-Za-z|-]+$/), z.string().max(4096).regex(/^[^\r\n\0]*$/)).optional(),
   enabled: z.boolean().optional(),
 });
@@ -284,6 +290,7 @@ const optionalCleanUrl = z
     const url = URL.parse(value);
     return Boolean(url && !url.username && !url.password && !url.search && !url.hash);
   });
+const modelPrice = z.number().min(0).max(100_000);
 const providerModelInput = z.object({
   modelId: name,
   displayName: z.string().trim().max(128).optional(),
@@ -294,22 +301,41 @@ const providerModelInput = z.object({
   /** Tokens of the model's whole window; null clears it (the built-in family default applies). */
   contextWindow: z.number().int().min(1_000).max(100_000_000).nullable().optional(),
   maxOutputTokens: z.number().int().min(1).max(10_000_000).nullable().optional(),
+  /** What the model can do; null clears a statement (the bundled catalog answers then). */
+  supportsTools: z.boolean().nullable().optional(),
+  supportsStreaming: z.boolean().nullable().optional(),
+  supportsDocuments: z.boolean().nullable().optional(),
+  supportsReasoning: z.boolean().nullable().optional(),
+  supportsJsonSchema: z.boolean().nullable().optional(),
+  nativeSearch: z.boolean().nullable().optional(),
+  /** USD per million tokens; null clears a price (the bundled catalog answers then). */
+  priceIn: modelPrice.nullable().optional(),
+  priceOut: modelPrice.nullable().optional(),
+  priceCached: modelPrice.nullable().optional(),
 });
+const modelRefInput = z.strictObject({ providerId: name, modelId: name });
 const slotInput = z.object({
   providerId: name,
   modelId: name,
   temperature: z.number().min(0).max(2),
   maxTokens: integer.positive(),
   timeoutMs: integer.min(100).max(600_000),
+  /** How hard a reasoning model thinks on this slot; null leaves it to the model. */
+  reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  /** The slot's own backup models, tried in order before the shared chain. */
+  fallbacks: z.array(modelRefInput).max(MAX_SLOT_FALLBACKS).optional(),
 });
 const optionalSlotInput = slotInput.partial({ temperature: true, maxTokens: true, timeoutMs: true });
 const multimodalSlot = z.enum(MULTIMODAL_SLOTS);
 
-function maskProvider({ apiKey, extraHeaders, ...provider }: Provider) {
+const maskKey = (key: string) => (key.length > 12 ? key.slice(0, 4) + "…" + key.slice(-4) : "••••");
+
+function maskProvider({ apiKey, apiKeys, extraHeaders, ...provider }: Provider) {
   return {
     ...provider,
     baseUrl: apiKey && provider.baseUrl.includes(apiKey) ? provider.baseUrl.split(apiKey).join("…") : provider.baseUrl,
-    apiKey: apiKey.length > 12 ? apiKey.slice(0, 4) + "…" + apiKey.slice(-4) : "••••",
+    apiKey: maskKey(apiKey),
+    apiKeys: apiKeys.map(maskKey),
     headerNames: Object.keys(extraHeaders),
   };
 }
@@ -475,7 +501,7 @@ async function overview(deps: WebAdminDeps) {
   const usage30d = repos.usage.summarize(now - 30 * DAY);
   const usageTrend = repos.db.query(
     "SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
-    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
+    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd " +
     "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
   ).all(now - 30 * DAY);
   const usageTrendHourly = repos.db.query(
@@ -495,8 +521,12 @@ async function overview(deps: WebAdminDeps) {
       channels: repos.channels.count(), owners: repos.owners.list().length,
     },
     usage24h, usage7d, usage30d, usageTrend, usageTrendHourly,
+    // The conversations that spent most in a week, by title.
+    usageByChat: repos.usage.byScope(now - 7 * DAY, 8).map((row) => ({ ...row, title: repos.settings.getChat(row.scopeKey)?.title ?? "" })),
+    budget: deps.budget ? { limits: deps.budget.limits(), spent: deps.budget.spent(), dayStart: deps.budget.dayStart() } : null,
     fallback: backup,
     cooldowns: llm.cooldowns(),
+    keyCooldowns: llm.keyCooldowns?.() ?? [],
   };
 }
 
@@ -597,6 +627,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
                 m.modelId,
                 m.supportsVision ?? undefined,
               ),
+              // What applies after the row, the bundled catalog and the name of the model were asked, in that order.
+              effective: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId, m),
             }));
             return { ...maskProvider(p), models };
           }),
@@ -778,7 +810,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         locale: z.enum(LOCALES).nullable().optional(),
         streaming: z.enum(STREAMING_MODES).optional(),
         selfMuteMaxSec: z.number().int().min(0).max(SELF_MUTE_LIMIT_SEC).optional(),
+        selfKick: z.boolean().optional(),
+        selfDeleteMaxMin: z.number().int().min(0).max(SELF_DELETE_LIMIT_MIN).optional(),
+        selfRemind: z.boolean().optional(),
+        /** The model this conversation answers with; null goes back to the chat slot's. */
+        modelOverride: modelRefInput.nullable().optional(),
       }));
+      if (input.modelOverride) found(repos.providers.get(input.modelOverride.providerId));
       chat = found(repos.settings.updateChatConfig(chatKey, input));
     }
     return json({
@@ -789,6 +827,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       locale: chat.locale,
       streaming: chat.streaming,
       selfMuteMaxSec: chat.selfMuteMaxSec,
+      selfKick: chat.selfKick,
+      selfDeleteMaxMin: chat.selfDeleteMaxMin,
+      selfRemind: chat.selfRemind,
+      modelOverride: chat.modelOverride,
       defaultLocale: deps.runtimeSettings?.values.defaultLocale ?? defaultLocale(),
     });
   }
@@ -806,7 +848,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       scopeKey: chatKey,
       contextBudget: chat.contextBudget,
       effective: chat.contextBudget ?? fallback,
-      budgetTokens: chatBudget(repos.providers, chat.contextBudget, fallback).budgetTokens,
+      budgetTokens: chatBudget(repos.providers, chat.contextBudget, fallback, chat.modelOverride).budgetTokens,
     });
   }
 
@@ -877,9 +919,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const apiKey = input.apiKey ?? existing?.apiKey;
       if (!apiKey) throw new ApiError(400, msg("api.providers.keyRequired"));
       registerSecret(apiKey);
+      // The console only ever saw the further keys masked: an entry sent back unchanged keeps the stored key.
+      const stored = new Map((existing?.apiKeys ?? []).map((key) => [maskKey(key), key]));
+      const apiKeys = input.apiKeys && [...new Set(input.apiKeys.map((key) => stored.get(key) ?? key))].filter((key) => key !== apiKey);
+      for (const key of apiKeys ?? []) registerSecret(key);
       const extraHeaders = input.extraHeaders ?? existing?.extraHeaders ?? {};
       for (const value of Object.values(extraHeaders)) registerSecret(value);
-      const saved = repos.providers.upsert({ ...input, apiKey, extraHeaders, enabled: input.enabled ?? existing?.enabled ?? true });
+      const saved = repos.providers.upsert({ ...input, apiKey, apiKeys, extraHeaders, enabled: input.enabled ?? existing?.enabled ?? true });
       llm.clearCooldown(saved.id);
       return json(maskProvider(saved));
     }
@@ -912,7 +958,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const provider = found(repos.providers.get(id));
       if (method === "GET") {
         let saved = repos.providers.listModels(id);
-        let upstream: Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null }> = [];
+        let upstream: Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null; meta?: Partial<ModelMeta> }> = [];
         let upstreamError: string | undefined;
         const providerHint = Object.hasOwn(PROVIDER_PRESETS, provider.id) ? provider.id : provider.protocol;
         try {
@@ -923,6 +969,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               supportsVision: modelSupportsVision(providerHint, m.id),
               contextWindow: m.contextWindow ?? null,
               maxOutputTokens: m.maxOutputTokens ?? null,
+              ...(m.meta && Object.keys(m.meta).length ? { meta: m.meta } : {}),
             }));
             // A saved model nobody described takes the limits its provider lists (never overwrites a value).
             const listed = new Map(list.map((m) => [m.id, m]));
@@ -931,8 +978,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               const info = listed.get(row.modelId);
               const contextWindow = row.contextWindow ?? info?.contextWindow ?? null;
               const maxOutputTokens = row.maxOutputTokens ?? info?.maxOutputTokens ?? null;
+              // The same for what the listing says about capabilities and prices: only fields nobody stated.
+              if (info?.meta && repos.providers.fillModelMeta(id, row.modelId, info.meta, "provider")) filled = true;
               if (contextWindow === row.contextWindow && maxOutputTokens === row.maxOutputTokens) continue;
-              repos.providers.upsertModel({ ...row, contextWindow, maxOutputTokens });
+              repos.providers.upsertModel({ providerId: id, modelId: row.modelId, displayName: row.displayName, protocol: row.protocol, baseUrl: row.baseUrl, supportsVision: row.supportsVision, enabled: row.enabled, contextWindow, maxOutputTokens });
               filled = true;
             }
             if (filled) saved = repos.providers.listModels(id);
@@ -963,6 +1012,16 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           enabled: input.enabled ?? existing?.enabled ?? true,
           contextWindow: input.contextWindow,
           maxOutputTokens: input.maxOutputTokens,
+          supportsTools: input.supportsTools,
+          supportsStreaming: input.supportsStreaming,
+          supportsDocuments: input.supportsDocuments,
+          supportsReasoning: input.supportsReasoning,
+          supportsJsonSchema: input.supportsJsonSchema,
+          nativeSearch: input.nativeSearch,
+          priceIn: input.priceIn,
+          priceOut: input.priceOut,
+          priceCached: input.priceCached,
+          metaSource: "manual",
         });
         llm.clearCooldown(id);
         return json(saved);
@@ -982,6 +1041,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const slot = validate(z.enum(MODEL_SLOTS), id);
       const input = await read(req, multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
       found(repos.providers.get(input.providerId));
+      for (const backup of input.fallbacks ?? []) found(repos.providers.get(backup.providerId));
       const saved = repos.providers.assignSlot({ slot, ...SLOT_DEFAULTS[slot], ...input });
       llm.clearCooldown(input.providerId);
       return json(saved);

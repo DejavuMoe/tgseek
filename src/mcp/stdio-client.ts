@@ -12,7 +12,17 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { redact } from "../logger";
-import { MCP_MAX_BYTES, registerTransport, resultOf, rpcResponse, type McpClientOptions, type McpTransport } from "./client";
+import {
+  deliverNotification,
+  MCP_MAX_BYTES,
+  registerTransport,
+  resultOf,
+  rpcResponse,
+  sizeLabel,
+  type McpClientOptions,
+  type McpTransport,
+  type NotificationHandler,
+} from "./client";
 import { STDIO_COMMANDS, type McpServerConfig } from "./types";
 
 /** Time a child gets to exit after SIGTERM before SIGKILL. */
@@ -25,6 +35,8 @@ const MAX_STDOUT_TOTAL = 64 * 1024 * 1024;
 interface Pending {
   resolve(value: unknown): void;
   reject(error: Error): void;
+  /** Largest response message this request accepts. */
+  maxBytes: number;
 }
 
 type Child = Bun.Subprocess<"pipe", "pipe", "pipe">;
@@ -57,6 +69,7 @@ export class StdioTransport implements McpTransport {
   private stderrTail = "";
   private closing = false;
   onDead?: (error: Error) => void;
+  onNotification?: NotificationHandler;
   readonly secrets: string[] = [];
 
   constructor(private readonly config: McpServerConfig, private readonly options: McpClientOptions) {}
@@ -98,9 +111,16 @@ export class StdioTransport implements McpTransport {
     await this.child?.exited;
   }
 
-  async request(method: string, params: object | undefined, signal: AbortSignal): Promise<unknown> {
+  /** stdout accepts a longer line only while a request that allows one is waiting. */
+  private lineLimit(): number {
+    let max = MCP_MAX_BYTES;
+    for (const entry of this.pending.values()) max = Math.max(max, entry.maxBytes);
+    return max;
+  }
+
+  async request(method: string, params: object | undefined, signal: AbortSignal, maxBytes = MCP_MAX_BYTES): Promise<unknown> {
     const id = ++this.nextId;
-    const answer = new Promise<unknown>((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    const answer = new Promise<unknown>((resolve, reject) => this.pending.set(id, { resolve, reject, maxBytes }));
     answer.catch(() => undefined);
     const onAbort = () => this.pending.get(id)?.reject(new Error("MCP request timed out or was cancelled."));
     signal.addEventListener("abort", onAbort, { once: true });
@@ -192,7 +212,8 @@ export class StdioTransport implements McpTransport {
           if (line) this.handleLine(line);
           newline = pending.indexOf("\n");
         }
-        if (pending.length > MCP_MAX_BYTES) throw new Error("MCP response exceeded 512 KiB.");
+        const limit = this.lineLimit();
+        if (pending.length > limit) throw new Error(`MCP response exceeded ${sizeLabel(limit)}.`);
       }
     } catch (error) {
       this.stop(error instanceof Error && error.message.startsWith("MCP ") ? error : new Error("MCP process output failed."));
@@ -222,6 +243,8 @@ export class StdioTransport implements McpTransport {
     }
     if (!payload || typeof payload !== "object") return;
     const message = payload as { id?: unknown; method?: unknown };
+    // A notification (a method and no id): handed over unless larger than an ordinary message.
+    if (line.length <= MCP_MAX_BYTES && deliverNotification((m, p) => this.onNotification?.(m, p), payload)) return;
     // A request from the server (ping, roots/list, sampling…): answer ping, refuse the rest.
     if (typeof message.method === "string" && (typeof message.id === "number" || typeof message.id === "string")) {
       const reply = message.method === "ping"
@@ -237,6 +260,10 @@ export class StdioTransport implements McpTransport {
     if (!parsed.success || typeof parsed.data.id !== "number") return;
     const entry = this.pending.get(parsed.data.id);
     if (!entry) return;
+    if (line.length > entry.maxBytes) {
+      entry.reject(new Error(`MCP response exceeded ${sizeLabel(entry.maxBytes)}.`));
+      return;
+    }
     try {
       entry.resolve(resultOf(payload, parsed.data.id));
     } catch (error) {

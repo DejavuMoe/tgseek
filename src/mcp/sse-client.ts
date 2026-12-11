@@ -9,6 +9,7 @@
 import { BRIDGE_ERROR_HEADER } from "../web/socks";
 import {
   credentialHeaders,
+  deliverNotification,
   MCP_MAX_BYTES,
   pinDestination,
   proxyFor,
@@ -16,14 +17,18 @@ import {
   registerTransport,
   resultOf,
   rpcResponse,
+  sizeLabel,
   type McpClientOptions,
   type McpTransport,
+  type NotificationHandler,
 } from "./client";
 import type { McpServerConfig } from "./types";
 
 interface Pending {
   resolve(value: unknown): void;
   reject(error: Error): void;
+  /** Largest response message this request accepts. */
+  maxBytes: number;
 }
 
 export class SseTransport implements McpTransport {
@@ -34,6 +39,7 @@ export class SseTransport implements McpTransport {
   private failure: Error | null = null;
   private closing = false;
   onDead?: (error: Error) => void;
+  onNotification?: NotificationHandler;
   readonly secrets: string[] = [];
 
   constructor(private readonly config: McpServerConfig, private readonly options: McpClientOptions) {}
@@ -44,10 +50,17 @@ export class SseTransport implements McpTransport {
     this.abort.abort();
   }
 
-  async request(method: string, params: object | undefined, deadline: AbortSignal): Promise<unknown> {
+  /** The stream accepts a larger event only while a request that allows one is waiting. */
+  private eventLimit(): number {
+    let max = MCP_MAX_BYTES;
+    for (const entry of this.pending.values()) max = Math.max(max, entry.maxBytes);
+    return max;
+  }
+
+  async request(method: string, params: object | undefined, deadline: AbortSignal, maxBytes = MCP_MAX_BYTES): Promise<unknown> {
     const signal = AbortSignal.any([this.abort.signal, deadline]);
     const id = ++this.nextId;
-    const answer = new Promise<unknown>((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    const answer = new Promise<unknown>((resolve, reject) => this.pending.set(id, { resolve, reject, maxBytes }));
     answer.catch(() => undefined);
     const onAbort = () => this.pending.get(id)?.reject(new Error("MCP request timed out or was cancelled."));
     signal.addEventListener("abort", onAbort, { once: true });
@@ -112,7 +125,7 @@ export class SseTransport implements McpTransport {
     endpoint.promise.catch(() => undefined);
     void (async () => {
       try {
-        for await (const event of readEvents(response.body!, MCP_MAX_BYTES)) {
+        for await (const event of readEvents(response.body!, () => this.eventLimit())) {
           if (event.event === "endpoint") {
             const next = URL.parse(event.data.trim(), origin.href);
             if (!next || next.origin !== origin.origin) throw new Error("MCP SSE endpoint is not on the server's origin.");
@@ -126,10 +139,16 @@ export class SseTransport implements McpTransport {
           } catch {
             continue;
           }
+          // A notification (a method and no id); one larger than an ordinary message is dropped.
+          if (event.data.length <= MCP_MAX_BYTES && deliverNotification((m, p) => this.onNotification?.(m, p), payload)) continue;
           const message = rpcResponse.safeParse(payload);
           if (!message.success || typeof message.data.id !== "number") continue;
           const entry = this.pending.get(message.data.id);
           if (!entry) continue;
+          if (event.data.length > entry.maxBytes) {
+            entry.reject(new Error(`MCP response exceeded ${sizeLabel(entry.maxBytes)}.`));
+            continue;
+          }
           try {
             entry.resolve(resultOf(payload, message.data.id));
           } catch (error) {

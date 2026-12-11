@@ -15,7 +15,7 @@ import type { ChatConfig } from "../db/repo/settings";
 import { runAgentLoop, type AgentLoopOptions, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
 import { estimatePromptTokens } from "../llm/tokens";
 import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../llm/prompts";
-import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
+import type { LlmClient, LlmContentPart, LlmDocumentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import { defaultLocale, t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY, parseScopeKey, type Capability, type Scope } from "../scope";
@@ -200,6 +200,8 @@ export interface PromptInput {
   runtimeSnapshot?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
+  /** PDF files of the triggering turn, for a model that reads documents (MG-8). */
+  documents?: LlmDocumentPart[];
   /**
    * Tool work of this lane's earlier turns, keyed by the message that triggered each turn
    * (`laneDigests`). The caller must pass only the current lane's digests: they are private to it.
@@ -357,8 +359,9 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   }
 
   const messages: LlmMessage[] = [
-    { role: "system", content: stable },
-    { role: "system", content: semiStable },
+    // The two layers that repeat from turn to turn are where a provider may keep its prompt cache (MG-4).
+    { role: "system", content: stable, cache: true },
+    { role: "system", content: semiStable, cache: true },
     { role: "system", content: volatile.join("\n\n") },
   ];
 
@@ -391,8 +394,8 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     ...p.annotations,
   ].join("\n");
   pending.push(`\n${tail}`);
-  if (p.images?.length) {
-    const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...p.images];
+  if (p.images?.length || p.documents?.length) {
+    const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...(p.documents ?? []), ...(p.images ?? [])];
     messages.push({ role: "user", content: parts });
     pending = [];
   } else {
@@ -605,6 +608,12 @@ export interface ConversationTurnInput {
   sessionKey: string;
   /** Conversation of the turn, recorded with its model usage. */
   scopeKey?: string;
+  /** Whom the turn answers, recorded with its model usage (the member budget). */
+  callerKey?: string;
+  /** An owner's own turn: not stopped by a budget while owners are exempt. */
+  budgetExempt?: boolean;
+  /** The conversation's own model, when it has one. */
+  model?: AgentLoopOptions["model"];
   /** Language of the status line a silent turn gets (default: the installation's). */
   locale?: Locale;
   messages: LlmMessage[];
@@ -662,6 +671,9 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     slot: "chat",
     purpose: "chat",
     scopeKey: input.scopeKey,
+    callerKey: input.callerKey,
+    budgetExempt: input.budgetExempt,
+    model: input.model,
     sessionKey: input.sessionKey,
     messages,
     tools: tools && {

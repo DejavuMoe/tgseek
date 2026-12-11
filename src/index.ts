@@ -27,8 +27,11 @@ import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
 import { AccessGuide } from "./agent/access-guide";
+import { BudgetGuard } from "./agent/budget-guard";
+import { BudgetService } from "./llm/budget";
 import { chatLocale, setDefaultLocale } from "./i18n";
 import { containsRegisteredSecret, log, redact, setLogLevel, setLogViewRedactor } from "./logger";
+import { mcpResourceImporter } from "./mcp/kb-importer";
 import { McpManager } from "./mcp/manager";
 import { activeConversations, ContextCompactor } from "./memory/compaction";
 import { ConsolidationCoordinator } from "./memory/consolidator";
@@ -142,6 +145,18 @@ async function main(): Promise<void> {
   const channels = new ChannelRegistry(log.child({ mod: "channels" }));
   const port = new ActionPort(channels, repos, log.child({ mod: "port" }), privacy);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
+  // Daily model budgets (MG-3): the registry refuses a request once one is used up, and the entry points ask first.
+  const budget = new BudgetService({ usage: repos.usage, settings: () => settings.values, timeZone: config.timeZone });
+  llm.budget = budget;
+  const budgetGuard = new BudgetGuard({
+    budget,
+    repos,
+    port,
+    ownerDms: (instanceId) => owners.dmScopes(instanceId),
+    // Resolved lazily: the tracker of background work is created further down.
+    tasks: { spawn: (fn, onError) => tasks.spawn(fn, onError) },
+    log: log.child({ mod: "budget" }),
+  });
   const multimodal = new MultimodalClient(llm, repos);
   const fallback = new FallbackManager({
     repos,
@@ -185,6 +200,7 @@ async function main(): Promise<void> {
     // Resolved lazily: `snapshotFor` is built once the goals and the knowledge-base index exist.
     snapshot: (ctx) => snapshotFor(ctx),
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
+    budget: budgetGuard,
   });
   const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
@@ -317,6 +333,7 @@ async function main(): Promise<void> {
     maxIterations: () => settings.values.chatMaxIterations,
     snapshot: (ctx) => snapshotFor(ctx),
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
+    budget: budgetGuard,
   });
   const snapshotFor = createSnapshotFor({
     settings,
@@ -436,6 +453,7 @@ async function main(): Promise<void> {
     playbookRegistry: playbooks,
     maxIterations: () => settings.values.chatMaxIterations,
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
+    budget: budgetGuard,
   });
   const rateLimiter = new ChatRateLimiter({
     limits: () => ({ chatPerMin: settings.values.rateLimitChatPerMin, userPerMin: settings.values.rateLimitUserPerMin }),
@@ -459,7 +477,10 @@ async function main(): Promise<void> {
         async () => {
           const done = await compactor.refresh(
             activeConversations(repos, now),
-            (scopeKey) => chatBudget(repos.providers, repos.settings.getChat(scopeKey)?.contextBudget, settings.values.contextBudget),
+            (scopeKey) => {
+              const chat = repos.settings.getChat(scopeKey);
+              return chatBudget(repos.providers, chat?.contextBudget, settings.values.contextBudget, chat?.modelOverride);
+            },
             shutdown.signal,
           );
           if (done > 0) log.info("nightly compaction done", { conversations: done });
@@ -473,6 +494,8 @@ async function main(): Promise<void> {
   const pluginScopes = new PluginScopes(repos.pluginScopes);
   const pluginHooks = new PluginHooks({ scopes: pluginScopes, log: log.child({ mod: "plugin-hooks" }) });
   const kbSync = new KbSyncService({ repos, importer: kbImport, files: kb, tasks, log: log.child({ mod: "kb-sync" }), signal: shutdown.signal });
+  // The core's own source: the resources of an MCP server the operator switched them on for.
+  kbSync.registerCoreImporter(mcpResourceImporter(mcp));
   const pluginHost: PluginHost = {
     scopes: pluginScopes,
     hooks: pluginHooks,
@@ -494,6 +517,7 @@ async function main(): Promise<void> {
     commands,
     hooks: pluginHooks,
     accessGuide,
+    budget: budgetGuard,
     llm,
     auth,
     admins,
@@ -617,6 +641,7 @@ async function main(): Promise<void> {
   const menuInterval = setInterval(publishCommandMenus, 5 * 60_000);
   menuInterval.unref?.();
   const webAdminDeps: WebAdminDeps = {
+    budget,
     pluginEngine,
     pluginWebhooks,
     marketplace,

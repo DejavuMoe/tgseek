@@ -211,7 +211,7 @@ describe("search backends", () => {
 
 function target(protocol: Provider["protocol"], modelId: string, baseUrl = `${base}/v1`): ResolvedTarget {
   return {
-    provider: { id: "mock", protocol, baseUrl, apiKey: "sk-test-key-123456", extraHeaders: {}, enabled: true, updatedAt: 0 },
+    provider: { id: "mock", protocol, baseUrl, apiKey: "sk-test-key-123456", apiKeys: [], extraHeaders: {}, enabled: true, updatedAt: 0 },
     modelId,
     temperature: 0.5,
     maxTokens: 300,

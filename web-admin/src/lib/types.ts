@@ -786,6 +786,8 @@ export interface McpServerView {
   /** Approved read-only tools; `null` on a server stored before approvals, until its first sync. */
   allowedReadTools: string[] | null;
   allowedWriteTools: string[]; allowedDestructiveTools: string[]; disabledTools: string[];
+  /** Its resources may be read by the knowledge-base source "MCP resources". */
+  resources: boolean;
   proxyMode: ProxyMode; timeoutMs: number;
   status: McpServerStatus; lastSyncAt: number | null; lastError: string | null;
   tools: McpToolView[];

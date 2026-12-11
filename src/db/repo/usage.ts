@@ -15,6 +15,10 @@ interface UsageEvent {
   latencyMs?: number;
   ok?: boolean;
   isFallback?: boolean;
+  /** Whom the call was for (`<instanceId>:user:<userId>`); null for work nobody asked for in person. */
+  callerKey?: string | null;
+  /** What the call cost in millionths of a US dollar; null when the model has no known price. */
+  costMicroUsd?: number | null;
 }
 
 interface UsageTotals {
@@ -25,6 +29,16 @@ interface UsageTotals {
   outputTokens: number;
   cachedTokens: number;
   latencyMs: number;
+  /** Sum of the priced calls, in millionths of a US dollar. */
+  costMicroUsd: number;
+  /** Tokens of calls whose model had no price, so the cost above leaves them out. */
+  unpricedTokens: number;
+}
+
+/** What one day, conversation or person spent. */
+export interface UsageSpend {
+  tokens: number;
+  costMicroUsd: number;
 }
 
 const TOTALS = `
@@ -34,8 +48,12 @@ const TOTALS = `
   COALESCE(SUM(input_tokens), 0) AS inputTokens,
   COALESCE(SUM(output_tokens), 0) AS outputTokens,
   COALESCE(SUM(cached_tokens), 0) AS cachedTokens,
-  COALESCE(ROUND(AVG(latency_ms)), 0) AS latencyMs
+  COALESCE(ROUND(AVG(latency_ms)), 0) AS latencyMs,
+  COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd,
+  COALESCE(SUM(CASE WHEN cost_micro_usd IS NULL AND ok = 1 THEN max(input_tokens, 0) + max(output_tokens, 0) ELSE 0 END), 0) AS unpricedTokens
 `;
+
+const TOKENS = "max(input_tokens, 0) + max(output_tokens, 0)";
 
 /** Rows written before purposes existed have none; they are reported as `other`. */
 const PURPOSE = "CASE WHEN purpose = '' THEN 'other' ELSE purpose END";
@@ -47,14 +65,43 @@ export class UsageRepo {
     this.db.query(`
       INSERT INTO usage_events (
         created_at, slot, purpose, scope_key, provider_id, model_id,
-        input_tokens, output_tokens, cached_tokens, latency_ms, ok, is_fallback
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        input_tokens, output_tokens, cached_tokens, latency_ms, ok, is_fallback, caller_key, cost_micro_usd
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       event.createdAt ?? Date.now(), event.slot, event.purpose ?? "other", event.scopeKey ?? null,
       event.providerId, event.modelId,
       event.inputTokens ?? 0, event.outputTokens ?? 0, event.cachedTokens ?? 0, event.latencyMs ?? 0,
       event.ok === false ? 0 : 1, event.isFallback ? 1 : 0,
+      event.callerKey ?? null,
+      typeof event.costMicroUsd === "number" && Number.isFinite(event.costMicroUsd) ? Math.max(0, Math.round(event.costMicroUsd)) : null,
     );
+  }
+
+  /** Tokens and cost since `sinceMs`: of everything, of one conversation, or of one person. */
+  spend(sinceMs: number, by: { scopeKey?: string; callerKey?: string } = {}): UsageSpend {
+    const where = ["created_at >= ?"];
+    const args: (string | number)[] = [sinceMs];
+    if (by.scopeKey !== undefined) {
+      where.push("scope_key = ?");
+      args.push(by.scopeKey);
+    }
+    if (by.callerKey !== undefined) {
+      where.push("caller_key = ?");
+      args.push(by.callerKey);
+    }
+    return this.db.query<UsageSpend, (string | number)[]>(
+      `SELECT COALESCE(SUM(${TOKENS}), 0) AS tokens, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd
+       FROM usage_events WHERE ${where.join(" AND ")}`,
+    ).get(...args)!;
+  }
+
+  /** The conversations that spent most since `sinceMs`. */
+  byScope(sinceMs: number, limit = 10): Array<UsageSpend & { scopeKey: string; calls: number }> {
+    return this.db.query<UsageSpend & { scopeKey: string; calls: number }, [number, number]>(
+      `SELECT scope_key AS scopeKey, COUNT(*) AS calls, COALESCE(SUM(${TOKENS}), 0) AS tokens, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd
+       FROM usage_events WHERE created_at >= ? AND scope_key IS NOT NULL GROUP BY scope_key
+       ORDER BY costMicroUsd DESC, tokens DESC LIMIT ?`,
+    ).all(sinceMs, limit);
   }
 
   summarize(sinceMs: number) {

@@ -20,6 +20,7 @@ import {
 } from "../db/repo/goals";
 import { defaultLocale, errorParam, joinList, LocalizedError, msg, td, type Msg } from "../i18n";
 import { runAgentLoop } from "../llm/agent-loop";
+import { BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
 import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
@@ -99,7 +100,12 @@ export interface GoalEngineDeps {
    * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
    */
   lessons?: (ctx: ToolContext, query: string) => string | null;
+  /** Daily model budgets: a wakeup is skipped, not failed, once one is used up. */
+  budget?: Pick<BudgetGate, "admit">;
 }
+
+/** A one-shot follow-up that met a used-up budget is tried again after this long. */
+const BUDGET_RETRY_MS = 3_600_000;
 
 export function assertCadence(cadenceMin: number): void {
   if (!Number.isInteger(cadenceMin) || cadenceMin < 0 || cadenceMin > MAX_GOAL_CADENCE_MIN
@@ -348,6 +354,10 @@ export class GoalEngine {
       });
     }
 
+    // A used-up budget is not the goal's fault: the wakeup is skipped and the goal keeps its schedule.
+    const callerId = goal.ownerId === ADMIN_ACTOR ? null : goal.ownerId;
+    if (this.deps.budget?.admit({ scope, callerId, isOwner: false })) return this.skipForBudget(goal, trigger, timed, startedAt);
+
     const cfg = repos.settings.getChat(goal.scopeKey);
     const creator = goal.ownerId !== ADMIN_ACTOR && cfg ? repos.acl.getUser(cfg.platform, goal.ownerId) : null;
     // An event wakeup carries text written by other members: it never runs with owner authority
@@ -386,6 +396,7 @@ export class GoalEngine {
         slot: "agent",
         purpose: "goal",
         scopeKey: goal.scopeKey,
+        callerKey: callerKeyOf(scope.instanceId, callerId),
         sessionKey: goal.id,
         maxIterations: this.deps.maxIterations?.(),
         messages,
@@ -400,6 +411,7 @@ export class GoalEngine {
     } catch (err) {
       // A run cut short by shutdown leaves the goal as it was: it is due again after the restart.
       if (this.shutdown.signal.aborted) return null;
+      if (err instanceof BudgetExhaustedError) return this.skipForBudget(goal, trigger, timed, startedAt);
       const reason = signal.aborted ? td("goals.run.timedOut") : td("goals.run.failed", { error: errorParam(err) });
       log.warn("goal run failed", { error: this.scrub(reason) });
       return this.recordFailure(goal, trigger, timed, reason, startedAt);
@@ -443,6 +455,17 @@ export class GoalEngine {
       }
     }
     return this.record(goal, trigger, status, summary, startedAt, patch);
+  }
+
+  /** A wakeup that met a used-up budget: no strike, and a timed goal wakes again later. */
+  private skipForBudget(goal: Goal, trigger: GoalTrigger, timed: boolean, startedAt: number): GoalRun | null {
+    const fresh = this.deps.repos.goals.get(goal.id);
+    if (!fresh) return null;
+    const patch: GoalPatch = {};
+    if (timed && fresh.status === "active" && fresh.nextWakeAt === goal.nextWakeAt) {
+      patch.nextWakeAt = this.now() + (fresh.cadenceMin > 0 ? fresh.cadenceMin * 60_000 : BUDGET_RETRY_MS);
+    }
+    return this.record(goal, trigger, "skipped", td("goals.run.budget"), startedAt, patch);
   }
 
   /** Timed runs retry, and pause after three failures in a row; event and manual runs only log. */

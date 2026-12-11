@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.4`**，数据库结构 `v9`（`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`9dd1297`）已上线 7 个官方通道插件（`v2.0.1`；Discord、Slack 和飞书为 `v2.1.0`；Telegram 为 `v2.3.0`）和 7 个工具/任务插件（含 `kb-sync` v1.0.0、`feed-watch` v1.0.0、`webhook-ingress` v1.0.1 与 `github-watch` v2.1.0；`rss-watch` 和 `release-watch` 已标记为弃用，由 `feed-watch` 取代）；有 6 个条目已在那里退役（`chat-notes`、`web-toolkit` 和四个技能包）。npm 包 `@tgseek/sdk` 和 `create-tgseek-plugin`（`2.2.0`）已于 2026-12-11 上架 npm（§4.1）。
+> **当前基线**：`master` 已发布 **`v0.6.4`**，数据库结构 `v10`（`v0.6.5` 分支；已发布版本为 `v9`，`tgseek.sqlite`）。官方插件市场 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master`，`9dd1297`）已上线 7 个官方通道插件（`v2.0.1`；Discord、Slack 和飞书为 `v2.1.0`；Telegram 为 `v2.3.0`）和 7 个工具/任务插件（含 `kb-sync` v1.0.0、`feed-watch` v1.0.0、`webhook-ingress` v1.0.1 与 `github-watch` v2.1.0；`rss-watch` 和 `release-watch` 已标记为弃用，由 `feed-watch` 取代）；有 6 个条目已在那里退役（`chat-notes`、`web-toolkit` 和四个技能包）。npm 包 `@tgseek/sdk` 和 `create-tgseek-plugin`（`2.2.0`）已于 2026-12-11 上架 npm（§4.1）。
 >
 > **验证基线**：`pnpm run build:ui` · `pnpm run typecheck`（0 错误）· `pnpm test`（119 文件 1 901 项测试）· `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`：`bun test`（336 通过 / 0 失败）与 `build-plugins.ts --check`。
 >

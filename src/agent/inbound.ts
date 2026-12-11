@@ -35,9 +35,10 @@ import { chatLocale, defaultLocale, msg as message, t, td, type Key, type Locale
 import { collectInboundDocuments, collectInboundImages, MAX_DOCS_PER_TURN } from "../llm/media";
 import { MAX_TRANSCRIPTION_BYTES } from "../llm/multimodal";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
+import { BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
-import type { LlmClient, LlmImagePart } from "../llm/types";
+import type { LlmClient, LlmDocumentPart, LlmImagePart } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { AUTO_EXTRACT_PRIOR_MESSAGES, type AutoExtractTurn } from "../memory/auto-extract";
 import type { TurnStatus } from "../db/repo/outcomes";
@@ -444,6 +445,8 @@ export interface InboundDeps {
   streamTiming?: Pick<ReplyStreamOptions, "draftIntervalMs" | "editIntervalMs" | "editMinNewChars">;
   /** Notices and owner buttons for a group that is not open to its members; absent: such mentions stay unanswered. */
   accessGuide?: Pick<AccessGuide, "refused" | "buttons"> | null;
+  /** Daily model budgets: a turn does not start once one is used up; absent: no budget is kept. */
+  budget?: BudgetGate | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
@@ -724,6 +727,11 @@ export class InboundPipeline {
       if (!unasked) this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, now);
       return;
     }
+    // A used-up daily budget: the member is told once a day, the owners once per budget; nothing is asked of a model.
+    if (this.deps.budget?.admit({ scope, callerId: uid, isOwner, ...(unasked ? {} : { messageId: msg.messageId, threadId: msg.threadId }) })) {
+      log.info("model budget used up; message not answered", { scopeKey: scope.key, uid, wake });
+      return;
+    }
     if (wake === "random") this.lastRandomAt.set(scope.key, now);
 
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
@@ -797,7 +805,7 @@ export class InboundPipeline {
       });
     const isOwnerDm = scope.type === "dm" && t.caller.isOwner;
     // How much conversation this turn carries: the chat's preset against the chat model's window.
-    const budget: CompactionBudget = chatBudget(repos.providers, cfg.contextBudget, deps.contextBudget?.());
+    const budget: CompactionBudget = chatBudget(repos.providers, cfg.contextBudget, deps.contextBudget?.(), cfg.modelOverride);
     // Session transcript: this lane's earlier tool work comes back as digests, and this turn is recorded.
     const lane = turnQueueKey(scope, t.caller.id, msg.threadId);
     const authority: TurnAuthority = { owner: t.caller.isOwner, caps: [...t.caps].sort() };
@@ -826,12 +834,16 @@ export class InboundPipeline {
     let images: LlmImagePart[] = [];
     const candidates = [...(msg.images ?? []), ...(msg.replyTo?.images ?? [])];
     if (candidates.length) {
-      const vision = await collectInboundImages(candidates, { supportsVision: this.supportsVision() });
+      // What the answering model can see decides, the conversation's own model included (MG-8).
+      const supportsVision = deps.llm.answersWithVision?.("chat", cfg.modelOverride) ?? this.supportsVision();
+      const vision = await collectInboundImages(candidates, { supportsVision });
       images = vision.images;
       if (vision.notes.length) annotations.push(...vision.notes);
     }
     const attachments = [...(msg.attachments ?? []), ...(msg.replyTo?.attachments ?? [])];
     const documents = attachments.filter((a) => a.kind === "document");
+    // PDF files the answering model reads itself; emptied when the provider refuses the request as too large.
+    const pdfParts: LlmDocumentPart[] = [];
     if (documents.length) {
       const actor: SandboxActor = { caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps }, scope, isOwnerDm };
       const sandbox = deps.sandbox?.canUse(actor) ? deps.sandbox : null;
@@ -839,6 +851,7 @@ export class InboundPipeline {
         ...(await collectInboundDocuments(documents, {
           scrub: (text) => deps.services.privacy.forModel(redact(text), isOwnerDm),
           ...(sandbox ? { stage: (filename: string, bytes: Uint8Array) => sandbox.stageUpload(filename, bytes, actor) } : {}),
+          ...(deps.llm.answersWithDocuments?.("chat", cfg.modelOverride) ? { attachPdf: (part: LlmDocumentPart) => void pdfParts.push(part) } : {}),
         })),
       );
     }
@@ -931,6 +944,7 @@ export class InboundPipeline {
       runtime,
       runtimeSnapshot,
       images,
+      documents: pdfParts.length ? [...pdfParts] : undefined,
       toolDigests: c.toolDigests,
       laneNote: c.laneNote,
       omitted: c.omitted,
@@ -1010,6 +1024,9 @@ export class InboundPipeline {
         {
           sessionKey: turnSessionKey(cfg.sessionUuid, scope, t.caller.id, msg.threadId),
           scopeKey: scope.key,
+          callerKey: callerKeyOf(scope.instanceId, t.caller.id),
+          budgetExempt: t.caller.isOwner,
+          model: cfg.modelOverride,
           locale: chatLocale(this.deps.repos.settings, scope.key),
           messages: promptFor(c),
           tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx),
@@ -1039,6 +1056,8 @@ export class InboundPipeline {
         // already ran tools is not started over; the agent loop shrinks its own tool results instead.
         if (!isContextOverflowError(err) || toolsRan > 0 || turnSignal.aborted) throw err;
         turnLog.warn("model refused the prompt as too large; retrying with a smaller context", { budgetTokens: budget.budgetTokens, err });
+        // A PDF may be what did not fit: the retry names it instead of carrying it.
+        for (const part of pdfParts.splice(0)) if (part.fallbackText) annotations.push(part.fallbackText);
         const smaller: CompactionBudget = { budgetTokens: Math.max(MIN_CONTEXT_BUDGET, Math.floor(budget.budgetTokens / 2)), ratio: budget.ratio };
         context = await this.assembleContext({
           scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
@@ -1052,7 +1071,7 @@ export class InboundPipeline {
       // The source list names the documents behind the [K1] marks the reply uses.
       const sources = outcome.reply ? citations.footer(outcome.reply) : null;
       const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
-      if (images.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
+      if (images.length === 0 && pdfParts.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
       let replyMessageIds: string[] = [];
       if (reply) {
@@ -1090,7 +1109,12 @@ export class InboundPipeline {
       stream.abort();
       turnLog.error("chat turn failed", { wake: t.wake, err });
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
-      if (t.wake !== "random" && t.wake !== "followup" && !deps.shutdown.aborted && !cancelled) {
+      if (err instanceof BudgetExhaustedError) {
+        // The budget ran out while the turn was working: the same notices as for a turn that never started.
+        const asked = t.wake !== "random" && t.wake !== "followup";
+        deps.budget?.report(err.stop, { scope, callerId: t.caller.id, isOwner: t.caller.isOwner, ...(asked ? { messageId: msg.messageId, threadId: msg.threadId } : {}) });
+        await stream.discard();
+      } else if (t.wake !== "random" && t.wake !== "followup" && !deps.shutdown.aborted && !cancelled) {
         // "Model unavailable" is for provider failures only; running out of time says so.
         const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
         await stream.notice(notice).catch(() => undefined);

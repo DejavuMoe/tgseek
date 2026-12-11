@@ -1,13 +1,16 @@
+import { SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
-import type { ModelSlotName, Protocol, Provider } from "../db/repo/providers";
+import type { ModelRef, ModelSlotName, Protocol, Provider } from "../db/repo/providers";
 import { registerSecret, type Logger } from "../logger";
 import { anthropicAdapter } from "./adapters/anthropic";
 import { geminiAdapter } from "./adapters/gemini";
-import { baseHeaders, requestJson } from "./adapters/http";
+import { baseHeaders, requestJson, sessionHeaderValue } from "./adapters/http";
 import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
-import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "./presets";
+import type { BudgetService } from "./budget";
+import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
+import { OPENCODE_GO_BASE_URLS } from "./presets";
 import { isContextOverflowError } from "./tokens";
 import {
   LlmError,
@@ -17,6 +20,7 @@ import {
   type LlmClient,
   type LlmDelta,
   type LlmGenerateParams,
+  type LlmContentPart,
   type LlmGenerateResult,
   type LlmMessage,
   type ProtocolAdapter,
@@ -66,8 +70,111 @@ export const TRANSIENT_COOLDOWN_MS = 60_000;
 const STREAM_REFUSAL_STATUSES = new Set([400, 404, 405, 415, 422, 501]);
 /** `kv_settings` key: `{ "<provider>/<model>": <until epoch ms> }` of models that refused to stream. */
 export const STREAM_REFUSALS_KEY = "llm_stream_refusals";
+/** A model that refused a JSON schema is kept in the same record, under this prefix. */
+const SCHEMA_REFUSAL_PREFIX = "json:";
 /** A refusal is remembered this long, then streaming is tried again (the provider may have caught up). */
 export const STREAM_REFUSAL_TTL_MS = 7 * 24 * 3_600_000;
+/** `kv_settings` key: `{ "<kind>:<target>": <until epoch ms> }` of the models and API keys that are passed over for now. */
+export const COOLDOWNS_KEY = "llm_cooldowns";
+/** Statuses that are about the key and not the model: the provider's next key is tried at once. */
+const KEY_STATUSES = new Set([401, 429]);
+/** A key the provider refused as invalid rests this long; one that hit its rate limit, a minute. */
+export const KEY_AUTH_COOLDOWN_MS = 10 * 60_000;
+export const KEY_RATE_COOLDOWN_MS = 60_000;
+/** How a provider answers a schema it does not enforce: the request is then made once more in plain JSON mode. */
+const SCHEMA_REFUSAL_STATUSES = new Set([400, 404, 415, 422, 501]);
+/** Endpoints known to route by `prompt_cache_key`; any other might refuse the unknown field. */
+const CACHE_KEY_HOSTS = /^https:\/\/api\.openai\.com\//i;
+const NO_VISION_NOTE = "[An image was attached here, but the current model cannot view images.]";
+const NO_DOCUMENT_NOTE = "[A PDF was attached here, but the current model cannot read documents.]";
+
+/** A short, stable stand-in for an API key in stored state: never the key, and not reversible. */
+export function keyFingerprint(apiKey: string): string {
+  return new Bun.CryptoHasher("sha256").update(apiKey).digest("hex").slice(0, 12);
+}
+
+/**
+ * The models and API keys that are passed over for a while. Kept in
+ * `kv_settings`, so a restart does not send the next request straight back to
+ * a provider that just refused (MG-6). Only fingerprints of keys are stored.
+ */
+class CooldownBook {
+  private map: Map<string, number> | null = null;
+
+  constructor(
+    private readonly repos: Repos,
+    private readonly now: () => number,
+  ) {}
+
+  private entries(): Map<string, number> {
+    if (this.map) return this.map;
+    const map = new Map<string, number>();
+    try {
+      const stored: unknown = JSON.parse(this.repos.settings.get(COOLDOWNS_KEY) ?? "{}");
+      if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+        for (const [key, until] of Object.entries(stored)) if (typeof until === "number" && until > this.now()) map.set(key, until);
+      }
+    } catch {
+      // A damaged record only costs one more refused request.
+    }
+    this.map = map;
+    return map;
+  }
+
+  private save(): void {
+    try {
+      this.repos.settings.set(COOLDOWNS_KEY, JSON.stringify(Object.fromEntries(this.entries())));
+    } catch {
+      // The memory still holds for this process.
+    }
+  }
+
+  until(key: string): number {
+    const map = this.entries();
+    const until = map.get(key) ?? 0;
+    if (until !== 0 && until <= this.now()) {
+      map.delete(key);
+      this.save();
+      return 0;
+    }
+    return until;
+  }
+
+  active(key: string): boolean {
+    return this.until(key) > this.now();
+  }
+
+  set(key: string, until: number): void {
+    const map = this.entries();
+    const now = this.now();
+    for (const [known, end] of map) if (end <= now) map.delete(known);
+    map.set(key, until);
+    this.save();
+  }
+
+  delete(key: string): void {
+    if (this.entries().delete(key)) this.save();
+  }
+
+  /** Removes every entry of one kind whose target starts with `prefix`; returns how many. */
+  clear(kind: "m" | "k", prefix: string): number {
+    const map = this.entries();
+    let cleared = 0;
+    for (const key of [...map.keys()]) {
+      if (key.startsWith(`${kind}:${prefix}`)) {
+        map.delete(key);
+        cleared++;
+      }
+    }
+    if (cleared) this.save();
+    return cleared;
+  }
+
+  list(kind: "m" | "k"): Array<{ target: string; until: number }> {
+    const now = this.now();
+    return [...this.entries()].filter(([key, until]) => key.startsWith(`${kind}:`) && until > now).map(([key, until]) => ({ target: key.slice(2), until }));
+  }
+}
 
 /** Aborts after `ms` without a `touch`: the longest silence a stream may have. */
 function idleTimeout(ms: number): { signal: AbortSignal; touch: () => void; stop: () => void } {
@@ -132,19 +239,82 @@ export function authHeaders(provider: Provider): Record<string, string> {
  * changes made through `sys_slot_assign` take effect on the next request.
  */
 export class LlmRegistry implements LlmClient {
-  /** Primary targets currently skipped in favour of the fallback, keyed `provider/model`. */
-  private readonly cooldownUntil = new Map<string, number>();
+  /** Primary models (`m:provider/model`) and API keys (`k:provider#fingerprint`) skipped for now. */
+  private readonly cooling: CooldownBook;
   /** Set at startup: told whenever a request fails over from its primary model. */
   onFallback: ((e: FallbackEvent) => void) | null = null;
+  /** Set at startup: the daily budgets every slot request is held to (MG-3). */
+  budget: Pick<BudgetService, "assert" | "active" | "limits" | "spent"> | null = null;
   /** Models that refused a streaming request, keyed `provider/model`, with the time the memory lapses. */
   private streamRefusals: Map<string, number> | null = null;
+  /** Models whose provider refused a JSON schema in this process, keyed `provider/model`. */
 
   constructor(
     private readonly repos: Repos,
     private readonly log: Logger,
     private readonly now: () => number = Date.now,
   ) {
-    for (const p of repos.providers.list()) registerSecret(p.apiKey);
+    this.cooling = new CooldownBook(repos, now);
+    for (const p of repos.providers.list()) for (const key of [p.apiKey, ...p.apiKeys]) registerSecret(key);
+  }
+
+  /** What the gateway knows about one model of one provider: the operator's row, then the catalog, then the family name. */
+  capabilities(provider: Pick<Provider, "id" | "protocol">, modelId: string): ModelCapabilities {
+    return modelCapabilities(provider, modelId, this.repos.providers.getModel(provider.id, modelId));
+  }
+
+  /**
+   * The model a request on `slot` is answered with: the conversation's own
+   * (`model`) when its provider exists and is switched on, else the slot's.
+   * `own` says which it was.
+   */
+  targetFor(slot: ModelSlotName, model?: ModelRef | null): { target: ResolvedTarget; own: boolean } {
+    if (model) {
+      const provider = this.repos.providers.get(model.providerId);
+      if (provider?.enabled) {
+        // The slot's settings apply to the conversation's own model too; the defaults when the slot is empty.
+        let settings: Pick<ResolvedTarget, "temperature" | "maxTokens" | "timeoutMs" | "reasoningEffort"> = SLOT_DEFAULTS[slot];
+        try {
+          settings = this.resolveForRequest(slot);
+        } catch {
+          // An empty slot does not keep a conversation from its own model.
+        }
+        return {
+          own: true,
+          target: {
+            provider: this.effectiveProvider(provider, model.modelId), modelId: model.modelId,
+            temperature: settings.temperature, maxTokens: settings.maxTokens, timeoutMs: settings.timeoutMs, reasoningEffort: settings.reasoningEffort ?? null,
+          },
+        };
+      }
+    }
+    return { target: this.resolveForRequest(slot), own: false };
+  }
+
+  /**
+   * The model that would answer a request on `slot` right now: the primary,
+   * or the first backup while the primary cools down. Null when none can.
+   */
+  answering(slot: ModelSlotName, model?: ModelRef | null): ResolvedTarget | null {
+    try {
+      const { target, own } = this.targetFor(slot, model);
+      if (!this.cooling.active(`m:${target.provider.id}/${target.modelId}`)) return target;
+      return this.resolveFallbacks(target, slot, own)[0] ?? target;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether an inbound photo can be shown to the model that will answer (MG-8). */
+  answersWithVision(slot: ModelSlotName, model?: ModelRef | null): boolean {
+    const target = this.answering(slot, model);
+    return target ? this.capabilities(target.provider, target.modelId).vision : false;
+  }
+
+  /** Whether an inbound PDF can be handed to the answering model as a document. */
+  answersWithDocuments(slot: ModelSlotName, model?: ModelRef | null): boolean {
+    const target = this.answering(slot, model);
+    return target ? this.capabilities(target.provider, target.modelId).documents : false;
   }
 
   /** Applies any saved per-model protocol / base URL override for `(provider, modelId)`. */
@@ -203,11 +373,29 @@ export class LlmRegistry implements LlmClient {
     }
   }
 
-  resolveFallbacks(primary: ResolvedTarget): ResolvedTarget[] {
-    const state = loadFallbackState(this.repos);
-    if (state.mode === "off") return [];
+  /**
+   * The models tried after `primary`, in order: the slot's own backups
+   * (operator-chosen, MG-6), the slot's model itself when the request ran on a
+   * conversation's own model, then the shared chain.
+   */
+  resolveFallbacks(primary: ResolvedTarget, slot?: ModelSlotName, own = false): ResolvedTarget[] {
     const seen = new Set([`${primary.provider.id}/${primary.modelId}`]);
     const targets: ResolvedTarget[] = [];
+    const add = (providerId: string, modelId: string): void => {
+      const key = `${providerId}/${modelId}`;
+      const provider = this.repos.providers.get(providerId);
+      if (!provider?.enabled || seen.has(key)) return;
+      seen.add(key);
+      targets.push({ ...primary, provider: this.effectiveProvider(provider, modelId), modelId });
+    };
+    const serving = slot ? this.servingSlot(slot) : null;
+    const row = serving ? this.repos.providers.getSlot(serving) : null;
+    if (row) {
+      if (own) add(row.providerId, row.modelId);
+      for (const backup of row.fallbacks) add(backup.providerId, backup.modelId);
+    }
+    const state = loadFallbackState(this.repos);
+    if (state.mode === "off") return targets;
     for (const backup of state.backups) {
       const { providerId, modelId } = backup;
       const key = `${providerId}/${modelId}`;
@@ -224,15 +412,29 @@ export class LlmRegistry implements LlmClient {
     return this.resolveFallbacks(primary)[0] ?? null;
   }
 
+  /** Forgets the cooldowns of one provider's models and keys, or of all; returns how many models were cooling. */
   clearCooldown(providerId?: string): number {
-    let cleared = 0;
-    for (const key of this.cooldownUntil.keys()) {
-      if (providerId === undefined || key.startsWith(`${providerId}/`)) {
-        this.cooldownUntil.delete(key);
-        cleared++;
-      }
+    this.cooling.clear("k", providerId === undefined ? "" : `${providerId}#`);
+    return this.cooling.clear("m", providerId === undefined ? "" : `${providerId}/`);
+  }
+
+  /** The provider's keys in the order they are tried: those not resting first. */
+  private keysOf(provider: Provider): string[] {
+    const keys = [...new Set([provider.apiKey, ...provider.apiKeys])];
+    if (keys.length < 2) return keys;
+    const resting = (key: string) => this.cooling.until(`k:${provider.id}#${keyFingerprint(key)}`);
+    return keys.map((key, index) => ({ key, index, until: resting(key) })).sort((a, b) => a.until - b.until || a.index - b.index).map(({ key }) => key);
+  }
+
+  /** How many of each provider's keys are resting, for the owner's status view. Never a key. */
+  keyCooldowns(): Array<{ providerId: string; resting: number; keys: number; until: number }> {
+    const out: Array<{ providerId: string; resting: number; keys: number; until: number }> = [];
+    for (const provider of this.repos.providers.list()) {
+      const keys = [...new Set([provider.apiKey, ...provider.apiKeys])];
+      const untils = keys.map((key) => this.cooling.until(`k:${provider.id}#${keyFingerprint(key)}`)).filter((until) => until > this.now());
+      if (untils.length) out.push({ providerId: provider.id, resting: untils.length, keys: keys.length, until: Math.max(...untils) });
     }
-    return cleared;
+    return out;
   }
 
   /**
@@ -243,8 +445,8 @@ export class LlmRegistry implements LlmClient {
   describeSlot(slot: ModelSlotName): string | null {
     try {
       const primary = this.resolve(slot);
-      const cooling = (this.cooldownUntil.get(`${primary.provider.id}/${primary.modelId}`) ?? 0) > this.now();
-      const fallback = cooling ? this.resolveFallback(primary) : null;
+      const cooling = this.cooling.active(`m:${primary.provider.id}/${primary.modelId}`);
+      const fallback = cooling ? (this.resolveFallbacks(primary, slot)[0] ?? null) : null;
       return fallback ? `${primary.modelId} (the fallback model ${fallback.modelId} is standing in for now)` : primary.modelId;
     } catch {
       return null;
@@ -253,11 +455,7 @@ export class LlmRegistry implements LlmClient {
 
   /** Primaries currently cooling down after a failure (for the owner's status view). */
   cooldowns(): Array<{ target: string; until: number }> {
-    const now = this.now();
-    for (const [key, until] of this.cooldownUntil) {
-      if (until <= now) this.cooldownUntil.delete(key);
-    }
-    return [...this.cooldownUntil].map(([target, until]) => ({ target, until }));
+    return this.cooling.list("m");
   }
 
   private refusals(): Map<string, number> {
@@ -331,18 +529,22 @@ export class LlmRegistry implements LlmClient {
           },
         }
       : request;
-    const primary = this.resolveForRequest(params.slot);
-    const fallbacks = this.resolveFallbacks(primary);
+    // A budget that is used up stops the request before any model is asked; it is never a reason to try another model.
+    if (params.purpose !== "playground") {
+      this.budget?.assert({ scopeKey: params.scopeKey, callerKey: params.callerKey, exempt: params.budgetExempt });
+    }
+    const { target: primary, own } = this.targetFor(params.slot, params.model);
+    const fallbacks = this.resolveFallbacks(primary, params.slot, own);
     const fallback = fallbacks[0];
     if (!fallback) return this.generateWith(primary, params);
-    const primaryKey = `${primary.provider.id}/${primary.modelId}`;
-    const cooling = (this.cooldownUntil.get(primaryKey) ?? 0) > this.now();
+    const primaryKey = `m:${primary.provider.id}/${primary.modelId}`;
+    const cooling = this.cooling.active(primaryKey);
     const order = cooling ? [...fallbacks, primary] : [primary, ...fallbacks];
     for (let i = 0; ; i++) {
       const target = order[i] as ResolvedTarget;
       try {
         const result = await this.generateWith(target, params, target !== primary);
-        if (target === primary && cooling) this.cooldownUntil.delete(primaryKey);
+        if (target === primary && cooling) this.cooling.delete(primaryKey);
         return result;
       } catch (err) {
         if (i === order.length - 1 || params.abortSignal?.aborted || !(err instanceof LlmError)) throw err;
@@ -352,8 +554,7 @@ export class LlmRegistry implements LlmClient {
           const current = this.repos.providers.get(primary.provider.id);
           if (current?.updatedAt !== primary.provider.updatedAt) continue;
           const status = err.status;
-          this.cooldowns();
-          this.cooldownUntil.set(primaryKey, this.now() + (status !== undefined && QUOTA_STATUSES.has(status) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS));
+          this.cooling.set(primaryKey, this.now() + (status !== undefined && QUOTA_STATUSES.has(status) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS));
           const event: FallbackEvent = {
             slot: params.slot,
             from: { providerId: primary.provider.id, modelId: primary.modelId },
@@ -379,7 +580,7 @@ export class LlmRegistry implements LlmClient {
     let completed: Omit<LlmGenerateResult, "latencyMs"> | undefined;
     let timedOut = false;
     const providerTarget = `${target.provider.id}/${target.modelId}`;
-    const sink = params.jsonMode || params.nativeSearch ? undefined : params.onDelta;
+    const sink = params.jsonMode || params.jsonSchema || params.nativeSearch ? undefined : params.onDelta;
     let emitted = false;
     const emit = (delta: LlmDelta): void => {
       emitted = true;
@@ -391,7 +592,7 @@ export class LlmRegistry implements LlmClient {
       }
     };
     /** One request: streamed with the slot timeout as the longest silence, or in one piece with it as the deadline. */
-    const attempt = async (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean): Promise<Omit<LlmGenerateResult, "latencyMs">> => {
+    const once = async (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean): Promise<Omit<LlmGenerateResult, "latencyMs">> => {
       const idle = streamed ? idleTimeout(target.timeoutMs) : null;
       const timeout = idle?.signal ?? AbortSignal.timeout(target.timeoutMs);
       const signal = params.abortSignal ? AbortSignal.any([timeout, params.abortSignal]) : timeout;
@@ -404,19 +605,54 @@ export class LlmRegistry implements LlmClient {
         idle?.stop();
       }
     };
+    /**
+     * The request with each of the provider's keys in turn: a key the provider
+     * refuses (`401`) or that hit its rate limit (`429`) rests, and the next
+     * one is tried at once, before any other model is.
+     */
+    const attempt = async (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean): Promise<Omit<LlmGenerateResult, "latencyMs">> => {
+      const keys = this.keysOf(target.provider);
+      for (let i = 0; ; i++) {
+        const apiKey = keys[i] ?? target.provider.apiKey;
+        const keyed = apiKey === request.target.provider.apiKey ? request : { ...request, target: { ...request.target, provider: { ...request.target.provider, apiKey } } };
+        try {
+          return await once(keyed, streamed);
+        } catch (err) {
+          const status = err instanceof LlmError ? err.status : undefined;
+          if (keys.length < 2 || status === undefined || !KEY_STATUSES.has(status)) throw err;
+          this.cooling.set(`k:${target.provider.id}#${keyFingerprint(apiKey)}`, this.now() + (status === 401 ? KEY_AUTH_COOLDOWN_MS : KEY_RATE_COOLDOWN_MS));
+          if (i >= keys.length - 1 || emitted || params.abortSignal?.aborted) throw err;
+          timedOut = false;
+          this.log.warn("llm key refused; trying the provider's next key", { provider: target.provider.id, status, key: i + 1, keys: keys.length });
+        }
+      }
+    };
+    const caps = this.capabilities(target.provider, target.modelId);
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
-    const supportsVision = hasToolImages && modelSupportsVision(
-      Object.hasOwn(PROVIDER_PRESETS, target.provider.id) ? target.provider.id : target.provider.protocol,
-      target.modelId,
-      this.repos.providers.getModel(target.provider.id, target.modelId)?.supportsVision ?? undefined,
-    );
+    const supportsVision = caps.vision;
+    const wantsSchema = params.jsonSchema !== undefined && caps.jsonSchema && !this.streamRefused(`${SCHEMA_REFUSAL_PREFIX}${providerTarget}`);
+    let cost: number | null = null;
     try {
       const request: Omit<AdapterRequest, "signal" | "onActivity"> = {
         target,
+        caps: { fixedSampling: caps.fixedSampling, reasoning: caps.reasoning, jsonSchema: caps.jsonSchema },
         sessionKey: params.sessionKey,
         messages: params.messages.map((message) => {
           if (message.role === "user" && message.toolImages && !supportsVision) {
             return { role: "user", content: "[The current model has no vision, so the images the tool downloaded cannot be viewed.]" };
+          }
+          if (message.role === "user" && typeof message.content !== "string") {
+            // A backup model may lack what the primary had: it is told what it cannot see, and gets the text it can read.
+            const blind = !supportsVision && message.content.some((part) => part.type === "image");
+            const unread = !caps.documents && message.content.some((part) => part.type === "document");
+            if (!blind && !unread) return message;
+            const parts: LlmContentPart[] = [];
+            for (const part of message.content) {
+              if (part.type === "image" && blind) parts.push({ type: "text", text: NO_VISION_NOTE });
+              else if (part.type === "document" && unread) parts.push({ type: "text", text: part.fallbackText || NO_DOCUMENT_NOTE });
+              else parts.push(part);
+            }
+            return { ...message, content: parts };
           }
           if (message.role !== "assistant" || !message.providerTarget || message.providerTarget === providerTarget) return message;
           // Signed or encrypted reasoning is tied to the model that produced it.
@@ -424,13 +660,29 @@ export class LlmRegistry implements LlmClient {
         }),
         tools: params.tools,
         toolChoice: params.toolChoice,
-        jsonMode: params.jsonMode,
+        jsonMode: params.jsonMode || params.jsonSchema !== undefined,
+        jsonSchema: wantsSchema ? params.jsonSchema : undefined,
+        reasoningEffort: caps.reasoning && target.reasoningEffort ? target.reasoningEffort : undefined,
+        cacheKey: CACHE_KEY_HOSTS.test(target.provider.baseUrl) && params.sessionKey ? sessionHeaderValue(keyFingerprint(params.sessionKey)) : undefined,
         nativeSearch: params.nativeSearch,
       };
       let streamed = sink !== undefined && !this.streamRefused(providerTarget);
       let result: Omit<LlmGenerateResult, "latencyMs">;
       try {
-        result = await attempt(request, streamed);
+        try {
+          result = await attempt(request, streamed);
+        } catch (err) {
+          // A provider that does not enforce this schema says so before it answers: plain JSON mode, and the caller validates.
+          const refused = request.jsonSchema !== undefined && !emitted && !params.abortSignal?.aborted && err instanceof LlmError
+            && err.status !== undefined && SCHEMA_REFUSAL_STATUSES.has(err.status) && !isContextOverflowError(err);
+          if (!refused) throw err;
+          timedOut = false;
+          result = await attempt({ ...request, jsonSchema: undefined }, streamed);
+          // Remembered like a refusal to stream, and on the model's own row when the operator saved one.
+          this.rememberStreamRefusal(`${SCHEMA_REFUSAL_PREFIX}${providerTarget}`);
+          this.repos.providers.setModelFlag(target.provider.id, target.modelId, "supportsJsonSchema", false);
+          this.log.info("model takes no JSON schema; it is asked for plain JSON from now on", { provider: target.provider.id, model: target.modelId, status: err.status });
+        }
       } catch (err) {
         // A provider or gateway that does not stream this model says so before it sends anything.
         const refusal = streamed && !emitted && !params.abortSignal?.aborted && err instanceof LlmError
@@ -451,6 +703,7 @@ export class LlmRegistry implements LlmClient {
         }
       }
       completed = result;
+      cost = usageCostMicroUsd(caps, result.usage, target.provider.protocol);
       const latencyMs = Math.round(performance.now() - started);
       this.log.debug("llm call", {
         slot: params.slot,
@@ -464,7 +717,7 @@ export class LlmRegistry implements LlmClient {
       });
       return { ...result, latencyMs, providerTarget };
     } catch (err) {
-      if (supportsVision) {
+      if (hasToolImages && supportsVision) {
         // A provider error can echo a rejected image payload.
         const status = err instanceof LlmError ? err.status : undefined;
         const message = status === undefined ? "provider image request failed" : `upstream HTTP ${status}: image request failed`;
@@ -487,12 +740,16 @@ export class LlmRegistry implements LlmClient {
           slot: params.slot ?? "probe",
           purpose: params.purpose ?? (params.slot ? "other" : "probe"),
           scopeKey: params.scopeKey,
+          callerKey: params.callerKey,
+          costMicroUsd: cost,
           providerId: target.provider.id,
           modelId: target.modelId,
           latencyMs: Math.round(performance.now() - started),
           ok: completed !== undefined,
           isFallback,
           ...completed?.usage,
+          // Everything that was sent, on every protocol: Anthropic reports what it read from and wrote to the cache apart.
+          ...(completed?.usage ? { inputTokens: completed.usage.promptTokens ?? completed.usage.inputTokens } : {}),
         });
       } catch {
         // Telemetry must never change the inference result.
@@ -613,6 +870,10 @@ export class LlmRegistry implements LlmClient {
       }
     }
 
+    // What the probe saw is kept on the operator's row for the model, when there is one (MG-1).
+    const toolStep = steps[1];
+    if (toolStep?.ok) this.repos.providers.setModelFlag(providerId, modelId, "supportsTools", true);
+    else if (toolStep && /^model did not call/.test(toolStep.detail)) this.repos.providers.setModelFlag(providerId, modelId, "supportsTools", false);
     const report: ProbeReport = { providerId, modelId, ok: steps.length === 2 && steps.every((s) => s.ok), steps };
     if (opts.listModels) {
       try {
