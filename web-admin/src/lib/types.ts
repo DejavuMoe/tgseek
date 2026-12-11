@@ -237,6 +237,8 @@ export interface ConversationView {
   /** Null follows `defaultLocale`. */
   locale: Locale | null;
   streaming: StreamingMode;
+  /** Groups: the longest mute a member may ask for themselves, in seconds (0 = members cannot; at most 86 400). */
+  selfMuteMaxSec: number;
   defaultLocale: Locale;
 }
 /** Who may talk to the bot in one group: owners only, the group's admins, or every member. */

@@ -17,8 +17,6 @@ cd my-plugin
 bun install
 ```
 
-> `create-tgseek-plugin` and `@tgseek/sdk` reach npm shortly after `v0.6.4`. If `bun create` does not find the package yet, the upgrade notes of `v0.6.4` in the [changelog](../../CHANGELOG.md) show how to build both from a checkout.
-
 The command asks which template to start from:
 
 | Template | Start here when your plugin |

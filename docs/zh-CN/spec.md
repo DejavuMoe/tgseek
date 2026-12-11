@@ -514,6 +514,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 - **入群验证**（`src/features/verify.ts`、`verify-pool.ts`）：直接入群的成员被限制并在会话中出题；入群申请在私聊中出题，答对后批准。题目来自由 `guard` 槽位维持的题池（常备五题）；没有配置 guard 模型或题池为空时使用参数化的本地题库。答错两次或超时（每个会话 10–3 600 秒）即移出或拒绝。待验证记录在重启后保留。
 - **群管理**（`src/tools/mod.ts`）：`mod_restrict`（禁言 / 解除）、`mod_kick_ban`（移出、封禁、解封）、`mod_delete_batch`（目标最近 10 分钟的消息）、`mod_pass_verify`、`mod_config_chat`；锁群通过 `mod_curfew` 任务实现。支持按回复识别目标；从不处置所有者、机器人和会话管理员。
+- **自助群管理**（`src/tools/mod.ts` 里的 `self_mute`）：唯一不需要 `mod` 的群管理操作。群通过一个上限来开启（`chat_configs.agent_config_json` 里的 `selfMuteMaxSec`：0 为关闭，也是默认值；最大 86 400 秒），由版主通过 `mod_config_chat` 或控制台的**会话设置**抽屉设置。这个工具没有目标参数：它在可信的群里禁言本轮可信的说话者（`ToolContext.caller.id`），最短 30 秒，最长为群的上限（更长的请求会被缩短，结果里会说明）。只有持有 `chat` 的调用者在自己那条消息触发的回合里才能看到它：匿名管理员（没有 ID）、定时任务、目标唤醒和后台任务都看不到。所有者、群主和群管理员会被拒绝。它不能解除禁言。自助类工具一律遵守这条规则：目标是渠道事件给出的调用者，绝不是参数。
 - **摘要**（`src/features/digest.ts`）：按话题分组总结群组或频道某个时间窗口的消息，长窗口分块总结再合并；平台支持时附原消息链接。
 - **网页阅读与搜索**（`src/web/`）：`web_fetch_clean`（公开网页的正文分页返回、链接和图片地址，RSS / Atom / RDF，X/Twitter 帖子）、`web_search`（§10.9）和 `web_inspect_images`（每次最多四张图片交给视觉模型）。
 - **上手引导与健康提示**（`src/auth/chat-access.ts`、`src/agent/access-guide.ts`、`src/features/health.ts`）：概览清单有 **决定谁可以和机器人对话**（每个群一个选择；机器人所在的群都已选择时算完成）和 **发送一条测试消息**（发给每位所有者的私聊）两步；开放对话引导和“加入群”通知见 §6.6。健康提示显示在概览上，并以 `hints`（英文句子）出现在 `sys_status` 里：`access_closed`（机器人在群里、没有一个群对成员或管理员开放，并且其中至少有一个还没做出选择；所有者选择保持关闭的群不算）、digest_unset（设置了对话模型，但 `digest` 槽位没有模型）、`search_off`（搜索关闭，或开启但无法运行）和 channel_problem（某个驱动报告了设置问题，§6.1）。

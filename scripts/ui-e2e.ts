@@ -434,12 +434,17 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const streamingOff = (await streaming.textContent())?.includes(zh["conv.streaming.off"]) ?? false;
   await streaming.click();
   await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.streaming.auto" : "conv.streaming.off"]) }).click();
+  // Members muting themselves follows the same alternation: a 10 minute limit with streaming off, not allowed with it on.
+  await conversationDrawer.getByRole("combobox", { name: zh["conv.selfMute"], exact: true }).click();
+  await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.selfMute.off" : "conv.selfMute.10m"]) }).click();
   const [conversationSaved] = await Promise.all([
     page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/conversation") && response.request().method() === "PUT"),
     conversationDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
   ]);
   assert.equal(conversationSaved.status(), 200, "Conversation settings save failed: " + await conversationSaved.text());
-  assert.equal((await conversationSaved.json() as { streaming: string }).streaming, streamingOff ? "auto" : "off", "Streaming saved");
+  const conversationNow = await conversationSaved.json() as { streaming: string; selfMuteMaxSec: number };
+  assert.equal(conversationNow.streaming, streamingOff ? "auto" : "off", "Streaming saved");
+  assert.equal(conversationNow.selfMuteMaxSec, streamingOff ? 0 : 600, "Self-mute limit saved");
   await conversationDrawer.waitFor({ state: "detached" });
   await closeToasts();
   await openRetired(5, RETIRED_FACT, "Agent / Retired group memories");
