@@ -2,17 +2,17 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.3` released on `master`, schema `v8` (unreleased: `v9`) (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.2.0`) and five feature/playbook plugins (including `webhook-ingress` v1.0.1 & `github-watch` v2.1.0) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `e405114`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs).
+> **Current baseline**: `v0.6.4` released on `master`, schema `v9` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.3.0`) and seven feature/playbook plugins (including `kb-sync` v1.0.0, `feed-watch` v1.0.0, `webhook-ingress` v1.0.1 & `github-watch` v2.1.0; `rss-watch` and `release-watch` are deprecated in favour of `feed-watch`) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `9dd1297`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs). The npm packages `@tgseek/sdk` and `create-tgseek-plugin` (`2.2.0`) are built by the release and not on npm yet (§4.1).
 >
-> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 689 tests across 105 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (267 pass / 0 fail) & `build-plugins.ts --check`.
+> **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 901 tests across 119 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (336 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.4` — Plugin SDK 2.2 (§1), built and waiting for its release. `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
+> **Next**: `v0.6.5` — Model Gateway (§1), and the first publication of the npm packages (§4.1). `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10, `v0.6.4` Plugin SDK 2.2 on 2026-12-11; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
 ## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
 
-> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10; `v0.6.4` is built and not released yet; nothing after `v0.6.3` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10, `v0.6.4` (Plugin SDK 2.2) on 2026-12-11; `v0.6.5` is next and nothing after `v0.6.4` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
 > **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
 
@@ -113,7 +113,7 @@ Every row was verified against the `v0.5.9` source.
 | `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` | Shipped 2026-12-10 |
 | `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Shipped 2026-12-10 |
 | `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Shipped 2026-12-10 |
-| `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Built, reviewed, waiting for its release |
+| `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Shipped 2026-12-11 |
 | `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
 
 The documentation track (DOC-0 – DOC-5) ships inside these milestones.
@@ -285,8 +285,8 @@ Memory gets explicit layers, becomes selective and self-correcting, recognizes p
 
 The agent gets better with use, and the operator can see why. `v0.5.x` already had the parts: `agent_traces`, a daily reflection that wrote `LESSONS.md`, skill drafts with revisions and rollback, and the `learningMode` setting. This milestone connects them into one loop: a signal after a turn, something learned from it, the learned item used in a later turn, and a measurement of whether it helped. Every step is recorded and can be undone.
 
-- [ ] **Carried over from `v0.6.1`** (still open after the `v0.6.3` tag)
-  - Run `pnpm run eval:prompts` on at least two model families, attach the scorecard to the release and fix what it shows. Open since `v0.6.0`, skipped again for the `v0.6.2` and `v0.6.3` tags (it needs the maintainer's model credentials) and carried on; the evaluation shares its wiring with the service (`src/agent/wiring.ts`, `src/learning/wiring.ts`).
+- [ ] **Carried over from `v0.6.1`** (still open after the `v0.6.4` tag)
+  - Run `pnpm run eval:prompts` on at least two model families, attach the scorecard to the release and fix what it shows. Open since `v0.6.0`, skipped again for the `v0.6.2`, `v0.6.3` and `v0.6.4` tags (it needs the maintainer's model credentials) and carried on; the evaluation shares its wiring with the service (`src/agent/wiring.ts`, `src/learning/wiring.ts`).
 
 - [x] **LE-1 · Outcome signals** (schema `v8`: `turn_outcomes`, `turn_replies`)
   - Every conversation turn gets an outcome linked to its transcript (`turn_id`): status, tool calls and errors, the lessons it carried, the skills it read, the feedback it got.
@@ -396,7 +396,7 @@ The release that changes the daily experience: answers stream, the agent follows
 
 ### Milestone `v0.6.4` — Plugin SDK 2.2
 
-> **Built, not released yet.** PL-1 – PL-9 are implemented on schema `v9` and covered by tests. Three points differ from the outline and are said under their items: a learning signal has no automatic effect (PL-1), the old examples live on as test fixtures (PL-9), and the npm packages are published without a stored registry token, which takes one manual step for their first publication (PL-4, §4.1). What is left before the tag is listed at the end of this milestone.
+> **Shipped** in `v0.6.4` on 2026-12-11 ([#75](https://github.com/DejavuMoe/tgseek/pull/75)). PL-1 – PL-9 are built on schema `v9` and covered by tests, including the exit test `test/e2e-v064.test.ts`. Three points differ from the outline and are said under their items: a learning signal has no automatic effect (PL-1), the old examples live on as test fixtures (PL-9), and the npm packages are published without a stored registry token, which takes one manual step for their first publication; that step was postponed and follows the release (PL-4, §4.1). The official plugins are in [tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15). The `eval:prompts` scorecard every milestone asks for (§1.6) was skipped again and stays open (see `v0.6.2`).
 
 Plugins become able to do useful things, including adding to what the agent knows and how it learns, and third parties become able to write them. Order inside the milestone: the extension points first (PL-1 – PL-3), then the SDK on npm and the scaffold (PL-4, PL-5), with the documentation (PL-8) written alongside.
 
@@ -467,10 +467,12 @@ Plugins become able to do useful things, including adding to what the agent know
   - Kept as designed: a bundle is host code (so the development token is a credential for code on the host); a sync source belongs to the operator and does not follow the conversation switch; "Sync now" is not held by the parallel cap; only the input of a model call is reserved against the budget.
   - `test/official-plugins.test.ts` runs the built `kb-sync` and `feed-watch` bundles of the submodule in the real host.
   - Checked on 2026-12-11: `pnpm run typecheck` (0 errors), `pnpm test` (1 901 tests across 119 files; all pass on Linux, and on Windows 1 884 pass with the 17 that need POSIX skipped), `pnpm run build`, `bash scripts/check-sdk-pack.sh`, `pnpm run docs:check`, `bun run scripts/check-release-notes.ts Unreleased`, and in `plugins/` `bun test` (336 pass).
-- [ ] **Left before the tag**, in the order of §4
-  - Done on 2026-12-11: the plugin changes are merged ([tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15), `master` `9dd1297`) and the `plugins` submodule pointer names that commit. The released `v0.6.3` was run against that index first: it leaves out `kb-sync`, which it cannot install, and installs, starts and upgrades the rest.
-  - The first publication on npm: the organization `tgseek` and the one-time `NPM_TOKEN` secret (§4.1). It may come after the tag. If the packages are not on npm when the tag is pushed, the release notes say so: `bun create tgseek-plugin` works only from the first publication on.
-  - Version `0.6.4`, the changelog section, the baseline at the top of this page, then `pnpm run test:ui-e2e` (last run before the hardening changes, which touch no console code), `pnpm run smoke` and the other gates of §1.6.
+- [x] **Release** (2026-12-11), in the order of §4
+  - The plugin changes are merged ([tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15), `master` `9dd1297`) and the `plugins` submodule pointer names that commit. The released `v0.6.3` was run against that index first: it leaves out `kb-sync`, which it cannot install, and installs, starts and upgrades the rest.
+  - `pnpm run test:ui-e2e` was run again after the hardening changes; the container smoke test ran in CI.
+- [ ] **Carried over from `v0.6.4`**
+  - The first publication of `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` on npm (§4.1): the organization `tgseek` and the one-time `NPM_TOKEN` secret, then the `sdk-pack` job of the `v0.6.4` tag run once more, or the next release tag. Until then `bun create tgseek-plugin` finds nothing on npm; the release notes say so and show the way from a checkout. Nothing in the service or in the official plugins needs the packages.
+  - The `eval:prompts` scorecard (§1.6), skipped again (see `v0.6.2`).
 
 ### Milestone `v0.6.5` — Model Gateway
 
@@ -606,7 +608,7 @@ Not committed and not scheduled (M14). A first-party client (web, desktop or mob
 
 ---
 
-## 3. Shipped (v0.4.0 – v0.6.3)
+## 3. Shipped (v0.4.0 – v0.6.4)
 
 Completed work: the `v0.5.x` milestone record first, then one line per release. The `v0.6.x` milestones are recorded in §1 as they ship.
 
@@ -713,6 +715,7 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 | **`v0.6.1`** | Layered memory and knowledge (schema `v7`): a self-stated profile per person with an audience rule; retired memories restorable for 30 days; one write path with `ADD` / `UPDATE` / `SUPERSEDE` / `NOOP` decisions limited in code; recall with relevance floors; standing notes; episodes of earlier work with `session_search`; keyword history search for members; a knowledge base with heading-aware index, hybrid search, import (Markdown, text, HTML, CSV, JSON, DOCX, PDF through a model), cited answers, strict mode and sharing of global documents; optional `fast` and `agent` slots with stand-ins; usage by purpose; retired official extensions pointed out; the items carried over from `v0.6.0` except the scorecard. |
 | **`v0.6.2`** | Learning and evolution (schema `v8`): an outcome for every turn with corrections, praise, reactions, repeated requests and tool errors as signals; lessons with reach, origin, evidence and confidence, picked per message, with `LESSONS.md` as their mirror; reach decided in code from the origin of the evidence (owner, moderator, member; autonomous runs and tool output teach nothing) and screening of learned text; the skill lifecycle (a draft after the second similar multi-step task, revisions, retirement, a catalog chosen by relevance and track record); owner-preference proposals; reflection split by whose evidence it is; the learning ledger with approve, reject and undo, a mode per kind, a switch per conversation, a daily learning budget and a weekly summary; the inbound `reaction` event with `channel-telegram`, `channel-discord`, `channel-slack` and `channel-feishu` `v2.1.0`; the **Learning** tab and the dashboard figures. |
 | **`v0.6.3`** | Streaming, search and onboarding (no schema change): streamed answers on all four protocols (draft frames in a direct chat, throttled edits of the placeholder in a group, a localized status line while tools run, a stopped draft kept as the reply, previews that never show the beginning of a protected value); engagement modes `followup` (default in groups) and `strict`, decided by rules; `web_search` over SearXNG, Brave, Tavily or the chat model provider's own search, with the key released only to `tool:web_search`, a per-chat rate limit and cited sources; `web_fetch_clean` for everyone with `chat`, with main-content extraction, paging, a cache per route and a connection pinned to the checked address; one choice per group for who may talk, the notice to members of a closed group with buttons for the owners, two dashboard steps, the test message and health hints; notices and API errors in Simplified Chinese and English (`src/i18n/`); the Conversation drawer, the Web search page and the default notice language in the console; `channel-telegram` `v2.2.0`; the user guide pages on access and web search. |
+| **`v0.6.4`** | Plugin SDK 2.2 (schema `v9`): slash commands, message, member and reaction events, buttons, model calls on the `fast` slot within a daily budget per plugin, history, memory through the core write path, bundled skills, search and knowledge-import providers; a plugin acts only where it is switched on, and one that reads conversations is on nowhere by default (`plugin_scopes`, tool `plugin_scope`); the core command router (`/help`, `/me`, `/forget`); `@tgseek/sdk` and `create-tgseek-plugin` built from `src/sdk/contract/` with six templates, the `tgseek-plugin` build and development tool and a development mode bound to the approved permissions; `deprecated` marketplace items; `kb-sync` `v1.0.0`, `feed-watch` `v1.0.0` and `channel-telegram` `v2.3.0`; the generated reference (`docs/reference/`) and the plugin pages of the user guide; an independent review with its hardening; the npm job as a trusted publisher. |
 
 > **Pre-v0.4 history (`v0.1.0` – `v0.3.3`)**: Telegram-only single-binary architecture with an incompatible schema and `.env` layout (no migration path to v0.4.x). See [CHANGELOG.md](../CHANGELOG.md) for historical notes.
 
