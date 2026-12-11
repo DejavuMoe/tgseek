@@ -37,7 +37,7 @@ import { openLogStreams } from "../src/web-admin/agent-routes";
 import { maskProxyPassword } from "../src/web-admin/routes";
 import { createEgressTester } from "../src/web/proxy-check";
 import { ProxyRouter, type EgressRoute } from "../src/web/proxy-router";
-import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "../examples/plugins/github-watch/template";
+import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "./fixtures/plugins/github-watch/template";
 import type { MarketplaceResponse, PluginPreview, PluginView } from "../web-admin/src/lib/types";
 import { matchesCategory } from "../web-admin/src/views/extensions/category";
 import { FakeLlm, freshRepos, groupScope, INSTANCE, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
@@ -761,7 +761,8 @@ describe("web admin management API", () => {
       learningDailyTokens: 200000, learningWeeklySummary: true,
       chatMaxIterations: 15, bgMaxIterations: 50, chatTurnTimeoutSec: 180, contextBudget: "balanced",
       episodeMode: "summary", kbAutoRetrieve: true, kbMaxChunks: 50000, defaultLocale: "zh-CN",
-      search: { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, maxResults: 5, access: "all" },
+      search: { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, plugin: null, maxResults: 5, access: "all" },
+      pluginDevMode: false,
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";
     const saved = await browser.call("settings", "PUT", { webProxy: proxy, rateLimitChatPerMin: 0, sensitiveValues: ["vps.example.org"] });
@@ -1209,7 +1210,7 @@ test("compiled plugins are switched, configured and reloaded through the engine;
   const ext = definePlugin({
     id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0", defaultEnabled: false,
     configSchema: z.object({ limit: z.number().int().min(1).default(5), fail: z.boolean().default(false) }),
-    contributions: () => ({ tools: ["ext_tool"], playbooks: ["ext-watch"], channels: [], intervals: 0 }),
+    contributions: () => ({ tools: ["ext_tool"], playbooks: ["ext-watch"], channels: [], intervals: 0, commands: [], events: [], skills: [], providers: [] }),
     inject: ["playbooks"],
     apply(ctx, cfg) {
       ctx.effect(() => ctx.playbooks.register({ ...sampleTemplate, id: "ext-watch" }, "ext-demo"));
@@ -1227,12 +1228,14 @@ test("compiled plugins are switched, configured and reloaded through the engine;
 
   expect(await (await browser.call("plugins")).json()).toEqual({ plugins: [{
     id: "ext-demo", name: "扩展示例", description: "示例扩展", kind: "extension", version: "1.2.0", source: "compiled", removable: false,
-    contributes: { tools: [], playbooks: [], channels: [], intervals: 0 }, enabled: false, active: false, config: {},
+    contributes: { tools: [], playbooks: [], channels: [], intervals: 0, commands: [], events: [], skills: [], providers: [] }, enabled: false, active: false, config: {},
     configSchema: expect.objectContaining({ type: "object" }), permissions: null, installed: null,
     risk: "safe", category: "general", state: "registered", templateIds: [],
     generation: 0, stateSince: expect.any(Number), lastMountedAt: null, lastStoppedAt: null, lastError: null,
     // Only an installed copy of a retired official plugin carries a notice.
     retired: null,
+    // And only a marketplace item that was replaced by another carries this one.
+    deprecated: null,
   }] });
   expect(await (await browser.call("plugins/ext-demo")).json()).toMatchObject({ plugin: { id: "ext-demo", source: "compiled" } });
   expect((await browser.call("plugins/absent")).status).toBe(404);

@@ -35,6 +35,7 @@ import {
   effectiveRisk,
   isCoreCompatible,
   permissionsHash,
+  PluginApprovalError,
   pluginManifestSchema,
   SHA256_RE,
   type PermissionDiff,
@@ -104,6 +105,8 @@ export interface PluginEngineOptions {
   log?: Pick<Logger, "info" | "warn" | "error">;
   /** Version compared with `minCoreVersion`; defaults to this build. */
   coreVersion?: string;
+  /** Called after a plugin was uninstalled, to drop what the host keeps about it outside the plugin's own storage. */
+  onUninstalled?: (id: string, purgedData: boolean) => void;
 }
 
 const INVALID_CONFIG = "invalid config: ";
@@ -120,6 +123,7 @@ export class PluginEngine {
   private readonly repos: PluginEngineOptions["repos"];
   private readonly log: PluginEngineOptions["log"];
   private readonly coreVersion: string;
+  private readonly onUninstalled: PluginEngineOptions["onUninstalled"];
   private readonly queue = new KeyedSerialQueue(8);
   /** Installed plugins whose bundle could not be loaded at start, with the reason. */
   private readonly broken = new Map<string, string>();
@@ -131,6 +135,7 @@ export class PluginEngine {
     this.repos = options.repos;
     this.log = options.log;
     this.coreVersion = options.coreVersion ?? APP_VERSION;
+    this.onUninstalled = options.onUninstalled;
   }
 
   // ---------------------------------------------------------------- start
@@ -251,9 +256,11 @@ export class PluginEngine {
    * Installs a plugin or upgrades the installed one. Rejects with
    * `PluginApprovalError` when the change needs an approval it did not get.
    */
-  async install(pkg: PluginPackage, options: { approval?: PluginApproval } = {}): Promise<PluginView> {
+  async install(pkg: PluginPackage, options: { approval?: PluginApproval; devReupload?: boolean; guard?: () => void } = {}): Promise<PluginView> {
     const manifest = this.parseManifest(pkg.manifest);
     return this.change(manifest.id, async () => {
+      // The operation may have waited behind another one: whoever asked for it checks once more that it still may.
+      options.guard?.();
       this.assertInstallable(manifest);
       const { sha256 } = inspectBundle(pkg.bundle);
       if (pkg.expectedSha256 !== undefined && pkg.expectedSha256.toLowerCase() !== sha256) {
@@ -262,7 +269,25 @@ export class PluginEngine {
       const { id } = manifest;
       const row = this.installedRow(id);
       const preview = this.preview(manifest, sha256);
-      assertApproved(preview.requiresApproval, { risk: manifest.risk, permissions: manifest.permissions }, options.approval);
+      const grant: PermissionGrant = { risk: manifest.risk, permissions: manifest.permissions };
+      let approval = options.approval;
+      if (options.devReupload) {
+        // Development mode replaces the code of an installed plugin under the approval it already has: the
+        // operator approved this exact grant, so the approval is still bound to `permissionsHash`. Anything
+        // else (a first installation, other permissions, another tier, going back) is reviewed in the console.
+        const standing = row ? this.grantOfRow(row) : null;
+        if (!row || !standing) {
+          throw new PluginOperationError(409, "DEV_NOT_INSTALLED", "Install and approve this plugin in the Web Admin Console first; development mode only replaces an installed plugin.");
+        }
+        if (permissionsHash(grant) !== permissionsHash(standing)) {
+          throw new PluginApprovalError("APPROVAL_REQUIRED", "This build asks for other permissions than the installed plugin. Install it in the Web Admin Console to review them.");
+        }
+        if (preview.action === "downgrade") {
+          throw new PluginOperationError(409, "DEV_DOWNGRADE", "This build is older than the installed version. Development mode does not go back to an earlier version.");
+        }
+        approval = { approved: true, permissionsHash: permissionsHash(standing) };
+      }
+      assertApproved(preview.requiresApproval, grant, approval);
 
       const previousDef = this.manager.definitions().find((def) => def.id === id);
       const discard = () => {
@@ -299,7 +324,8 @@ export class PluginEngine {
           schemaVersion: PLUGIN_SCHEMA_VERSION,
           kind: manifest.kind,
           risk: manifest.risk,
-          sourceId: pkg.sourceId ?? null,
+          // A development build keeps the plugin's source, so the marketplace still offers its upgrades.
+          sourceId: options.devReupload ? row?.sourceId ?? null : pkg.sourceId ?? null,
           sha256,
           bundlePath: this.store.relativeBundlePath(id, sha256),
           manifest,
@@ -347,6 +373,11 @@ export class PluginEngine {
       })();
       this.manifests.delete(id);
       this.broken.delete(id);
+      try {
+        this.onUninstalled?.(id, purgedData);
+      } catch (err) {
+        this.log?.warn("plugin records were not cleared", { plugin: id, err });
+      }
       try {
         this.store.remove(id);
       } catch (err) {
@@ -490,7 +521,7 @@ export class PluginEngine {
       risk: manifest ? effectiveRisk(manifest) : "elevated",
       category: manifest?.category ?? "general",
       templateIds: [],
-      contributes: { tools: [], playbooks: [], channels: [], intervals: 0 },
+      contributes: { tools: [], playbooks: [], channels: [], intervals: 0, commands: [], events: [], skills: [], providers: [] },
       enabled: false,
       active: false,
       state: "error",

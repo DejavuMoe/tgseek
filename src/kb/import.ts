@@ -62,6 +62,12 @@ export interface KbImportFile {
   sourceKind?: KbSourceKind;
   /** Target path inside the knowledge base; default `imports/<name>.md`. */
   path?: string;
+  /** Where the document came from, when that is not its file name (a synced source gives the page's address). */
+  sourceRef?: string;
+  /** The address an HTML document was read from: relative links are resolved against it. */
+  url?: string;
+  /** A title the source states; it wins over the one found in the document. */
+  title?: string;
 }
 
 export class KbImporter {
@@ -88,7 +94,7 @@ export class KbImporter {
       }
     } else {
       try {
-        ({ markdown, title } = convertToMarkdown({ bytes: input.bytes, kind, filename: input.filename }));
+        ({ markdown, title } = convertToMarkdown({ bytes: input.bytes, kind, filename: input.filename, ...(input.url ? { url: input.url } : {}) }));
       } catch (err) {
         if (err instanceof KbConvertError) throw new KbImportError(err.code, err.message, err.code === "KB_TOO_LARGE" ? 413 : 422, { cause: err });
         throw err;
@@ -96,11 +102,11 @@ export class KbImporter {
     }
     return this.store(input.scopeKey, {
       markdown,
-      title,
+      title: input.title?.trim() || title,
       kind,
       path: input.path ?? importPathFor(input.filename, input.bytes),
       sourceKind: input.sourceKind ?? "upload",
-      sourceRef: input.filename ?? "",
+      sourceRef: input.sourceRef ?? input.filename ?? "",
       createdBy: input.createdBy,
     });
   }

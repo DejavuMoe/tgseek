@@ -79,7 +79,7 @@ export class UsageRepo {
     const scoped = scopeKey === undefined ? "" : "AND scope_key = ?";
     const args: (string | number)[] = scopeKey === undefined ? [purpose, sinceMs] : [purpose, sinceMs, scopeKey];
     return this.db.query<{ calls: number; tokens: number }, (string | number)[]>(
-      `SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens
+      `SELECT COUNT(*) AS calls, COALESCE(SUM(max(input_tokens, 0) + max(output_tokens, 0)), 0) AS tokens
        FROM usage_events WHERE purpose = ? AND created_at >= ? ${scoped}`,
     ).get(...args)!;
   }

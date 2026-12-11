@@ -13,6 +13,8 @@ import { assertPublicUrl, isPublicIp, type LookupFn, systemLookup } from "../web
 
 export const CONNECTOR_TIMEOUT_MS = 20_000;
 export const CONNECTOR_MAX_BYTES = 4 * 1024 * 1024;
+/** The most a caller may ask for with `maxBytes`; a larger, non-finite or non-positive value falls back to a cap. */
+export const CONNECTOR_MAX_BYTES_CEILING = 32 * 1024 * 1024;
 export const CONNECTOR_MAX_REDIRECTS = 3;
 export const DEFAULT_MAX_PAGES = 20;
 const SNIPPET_BYTES = 2048;
@@ -32,6 +34,11 @@ export class ConnectorError extends LocalizedError {
   constructor(message?: string | Msg, options?: ErrorOptions) {
     super(message ?? "", options);
   }
+}
+
+/** The answer is larger than the cap of the request (`maxBytes`). Asking again gives the same result. */
+export class ConnectorTooLargeError extends ConnectorError {
+  override name = "ConnectorTooLargeError";
 }
 
 /** The server answered with a non-2xx status. */
@@ -276,6 +283,8 @@ export interface RequestJsonInput {
   signal?: AbortSignal;
   byOwner?: boolean;
   maxBytes?: number;
+  /** Called with every redirect target before it is requested; throws to refuse the hop. */
+  allowRedirect?: (next: URL) => void;
 }
 
 export interface JsonResponse<T> {
@@ -298,6 +307,7 @@ export interface GraphqlQueryInput {
   signal?: AbortSignal;
   byOwner?: boolean;
   maxBytes?: number;
+  allowRedirect?: (next: URL) => void;
 }
 
 export interface PaginateRestOptions<T> {
@@ -341,6 +351,7 @@ interface RawRequest {
   signal?: AbortSignal;
   byOwner?: boolean;
   maxBytes?: number;
+  allowRedirect?: (next: URL) => void;
 }
 
 function numHeader(h: Headers, name: string): number | undefined {
@@ -388,9 +399,9 @@ export class ReadOnlyHttpClient {
     await assertPublicUrl(new URL(url), this.#lookup, this.#isAllowedIp, !this.#egress().remoteDns);
   }
 
-  async getBytes(input: Pick<RequestJsonInput, "url" | "headers" | "byOwner" | "maxBytes" | "signal"> & { httpsOnly?: boolean }) {
-    const { status, ok, url, bytes } = await this.#send({ ...input, method: "GET", headers: input.headers ?? {} }, true);
-    return { status, ok, url, bytes: bytes ?? new Uint8Array() };
+  async getBytes(input: Pick<RequestJsonInput, "url" | "headers" | "byOwner" | "maxBytes" | "signal" | "credential" | "allowRedirect"> & { httpsOnly?: boolean }) {
+    const { status, ok, url, headers, bytes } = await this.#send({ ...input, method: "GET", headers: input.headers ?? {} }, true);
+    return { status, ok, url, headers, bytes: bytes ?? new Uint8Array() };
   }
 
   get proxied(): boolean {
@@ -415,6 +426,7 @@ export class ReadOnlyHttpClient {
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.byOwner !== undefined ? { byOwner: input.byOwner } : {}),
       ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+      ...(input.allowRedirect ? { allowRedirect: input.allowRedirect } : {}),
     });
   }
 
@@ -430,6 +442,7 @@ export class ReadOnlyHttpClient {
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.byOwner !== undefined ? { byOwner: input.byOwner } : {}),
       ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+      ...(input.allowRedirect ? { allowRedirect: input.allowRedirect } : {}),
     });
     if (!res.ok) throw httpError(res);
     const body = res.data;
@@ -529,7 +542,17 @@ export class ReadOnlyHttpClient {
       }
       headers[credentialHeader] = credential.scheme ? `${credential.scheme} ${credential.value}` : credential.value;
     }
-    const redactCredential = (text: string) => credential?.value ? text.split(credential.value).join("[redacted]") : text;
+    // The value as it stands, and as a JSON string or a query string would carry it.
+    const credentialForms = credential?.value
+      ? [...new Set([credential.value, JSON.stringify(credential.value).slice(1, -1), encodeURIComponent(credential.value)])]
+      : [];
+    const redactCredential = (text: string) => credentialForms.reduce((out, form) => out.split(form).join("[redacted]"), text);
+    /** A body that was cut off may end in the beginning of the value: the tail that could hold it is dropped. */
+    const cutTail = (text: string, truncated: boolean) => {
+      if (!truncated || !credentialForms.length) return text;
+      const longest = Math.max(...credentialForms.map((form) => form.length));
+      return text.slice(0, Math.max(0, text.length - longest));
+    };
     const redactParam = (value: Param): Param => typeof value === "string" ? redactCredential(value)
       : typeof value === "number" ? value
       : msg(value.key, value.params && Object.fromEntries(Object.entries(value.params).map(([name, inner]) => [name, redactParam(inner)])));
@@ -541,7 +564,10 @@ export class ReadOnlyHttpClient {
         return token === credential.value ? '"[redacted]"' : token;
       });
     };
-    const maxBytes = req.maxBytes ?? this.#maxBytes;
+    const asked = req.maxBytes;
+    const maxBytes = asked === undefined ? this.#maxBytes
+      : Number.isFinite(asked) && asked >= 1 ? Math.min(Math.floor(asked), CONNECTOR_MAX_BYTES_CEILING)
+      : this.#maxBytes;
     const abort = AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), ...(req.signal ? [req.signal] : [])]);
     let method = req.method;
     for (let hop = 0; ; hop++) {
@@ -581,6 +607,8 @@ export class ReadOnlyHttpClient {
         if (credential?.value && (destination.includes(credential.value) || destination.includes(encodeURIComponent(credential.value)))) {
           throw new ConnectorError(msg("connectors.http.credentialRedirect"));
         }
+        // The caller's own rule for where a request may go applies to every hop, before it is made.
+        req.allowRedirect?.(next);
         if (next.origin !== url.origin) {
           delete headers.authorization;
           delete headers.cookie;
@@ -598,9 +626,13 @@ export class ReadOnlyHttpClient {
         return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "" };
       }
       const { bytes, truncated } = await readCapped(res, res.ok ? maxBytes : SNIPPET_BYTES);
-      if (truncated && res.ok) throw new ConnectorError(msg("connectors.http.tooLarge", { max: maxBytes, target: `${url.host}${url.pathname}` }));
-      if (raw) return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "", bytes };
-      const text = new TextDecoder("utf-8").decode(bytes);
+      if (truncated && res.ok) throw new ConnectorTooLargeError(msg("connectors.http.tooLarge", { max: maxBytes, target: `${url.host}${url.pathname}` }));
+      if (raw) {
+        // A body fetched with a credential is text for its caller: the credential never comes back in it.
+        const body = credential?.value ? new TextEncoder().encode(cutTail(redactCredential(new TextDecoder("utf-8").decode(bytes)), truncated)) : bytes;
+        return { status: res.status, ok: res.ok, url: url.toString(), headers: responseHeaders, data: null, rawText: "", bytes: body };
+      }
+      const text = cutTail(new TextDecoder("utf-8").decode(bytes), truncated);
       let rawText = "";
       let data: T | null = null;
       try {

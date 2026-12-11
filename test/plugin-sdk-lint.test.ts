@@ -10,6 +10,14 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
 const SOURCE_EXT = /\.(ts|tsx|mts|js|mjs)$/;
 
+/**
+ * A channel driver reaches its platform through `ctx.http.fetch(…)`, which is
+ * the SDK's own gateway (host allow-list, the instance's proxy mode), not the
+ * global `fetch`. Exactly that call is taken out before the patterns run;
+ * every other spelling of `fetch(` is still a hit.
+ */
+const SDK_CHANNEL_FETCH = /\bctx\.http\.fetch\s*\(/g;
+
 /** Patterns that would let a plugin escape the SDK surface. */
 const FORBIDDEN: Array<[RegExp, string]> = [
   [/\bimport\s*\(/, "dynamic import()"],
@@ -59,13 +67,18 @@ function stripComments(source: string, blankStrings = false): string {
   return out;
 }
 
-/** Lists the rule violations of one plugin source file; `root` is the plugin's own directory. */
+/**
+ * Lists the rule violations of one plugin source file; `root` is the plugin's
+ * own directory. A test file (`<root>/test/…`) may also import the mock host
+ * and the test runner; it is never part of the bundle.
+ */
 function lintPluginSource(source: string, file: string, root: string): string[] {
   const code = stripComments(source);
+  const testFile = file.startsWith(join(root, "test") + sep);
   const problems: string[] = [];
   for (const match of code.matchAll(IMPORT_RE)) {
     const spec = match[1]!;
-    if (spec === "@tgseek/sdk") continue;
+    if (spec === "@tgseek/sdk" || (testFile && (spec === "@tgseek/sdk/testing" || spec === "bun:test"))) continue;
     if (spec.startsWith("./") || spec.startsWith("../")) {
       const target = resolve(dirname(file), spec);
       if (target === root || target.startsWith(root + sep)) continue;
@@ -74,7 +87,7 @@ function lintPluginSource(source: string, file: string, root: string): string[] 
     }
     problems.push(`imports ${spec} (only @tgseek/sdk is allowed)`);
   }
-  const bare = stripComments(source, true);
+  const bare = stripComments(source, true).replace(SDK_CHANNEL_FETCH, "ctx.http.request(");
   for (const [re, label] of FORBIDDEN) if (re.test(bare)) problems.push(`uses ${label}`);
   return problems;
 }
@@ -100,12 +113,17 @@ function pluginRoot(file: string, base: string): string {
 }
 
 describe("plugin source rules", () => {
-  // The examples keep to the SDK alone, although the loader would also resolve `cordis` and `zod` for a bundle.
-  const bases = [join(ROOT, "examples", "plugins")];
+  // The scaffold templates and the fixture plugins keep to the SDK alone, although the loader would also resolve `cordis` and `zod` for a bundle.
+  const bases = [join(ROOT, "packages", "create-tgseek-plugin", "templates"), join(ROOT, "test", "fixtures", "plugins")];
 
-  test("the example plugins obey the SDK source rules", () => {
-    const files = bases.flatMap(sourceFiles);
-    expect(files.length).toBeGreaterThan(1);
+  test("the scaffold templates and the fixture plugins obey the SDK source rules", () => {
+    for (const base of bases) expect(sourceFiles(base).length).toBeGreaterThan(3);
+    // Every template is covered: its plugin and its test.
+    const templates = readdirSync(bases[0]!).filter((name) => statSync(join(bases[0]!, name)).isDirectory());
+    expect(templates.length).toBeGreaterThanOrEqual(6);
+    for (const template of templates) {
+      expect(sourceFiles(join(bases[0]!, template)).map((file) => relative(join(bases[0]!, template), file).split(sep).join("/")).sort()).toEqual(["src/index.ts", "test/plugin.test.ts"]);
+    }
     const problems = bases.flatMap((base) =>
       sourceFiles(base).flatMap((file) =>
         lintPluginSource(readFileSync(file, "utf8"), file, pluginRoot(file, base)).map((p) => `${relative(ROOT, file)}: ${p}`),
@@ -134,5 +152,25 @@ describe("plugin source rules", () => {
     expect(lint(`const f = new Function("return 1");`)).toContain("uses new Function");
     expect(lint(`globalThis["fe" + "tch"]("x");`)).toEqual(["uses globalThis"]);
     expect(lint("const s = `${fetch(\"x\")}`;")).toContain("uses fetch() (use api.http / ctx.http)");
+
+    // The SDK's channel gateway is the one `fetch(` a plugin may write; nothing that merely looks like it passes.
+    expect(lint(`const r = await ctx.http.fetch(url, { method: "POST" });`)).toEqual([]);
+    for (const escape of [
+      `await http.fetch(url);`,
+      `await self.fetch(url);`,
+      `await window.fetch(url);`,
+      `await ctx.fetch(url);`,
+      `await myctx.http.fetch(url);`,
+      `await ctx.http.fetch(url); await fetch(url);`,
+      `const f = ctx.http.fetch; await fetch(url);`,
+    ]) expect(lint(escape)).toEqual(["uses fetch() (use api.http / ctx.http)"]);
+
+    // A test may import the mock host and the test runner; the plugin itself may not.
+    const testFile = join(root, "test", "plugin.test.ts");
+    const lintTest = (src: string) => lintPluginSource(src, testFile, root);
+    expect(lintTest(`import { expect, test } from "bun:test";\nimport { createTestHost } from "@tgseek/sdk/testing";\nimport plugin from "../src/index";`)).toEqual([]);
+    expect(lintTest(`import { readFileSync } from "node:fs";`)).toEqual(["imports node:fs (only @tgseek/sdk is allowed)"]);
+    expect(lint(`import { createTestHost } from "@tgseek/sdk/testing";`)).toEqual(["imports @tgseek/sdk/testing (only @tgseek/sdk is allowed)"]);
+    expect(lint(`import { test } from "bun:test";`)).toEqual(["imports bun:test (only @tgseek/sdk is allowed)"]);
   });
 });

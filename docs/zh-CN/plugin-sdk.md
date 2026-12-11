@@ -1,11 +1,12 @@
-# 插件 SDK v2
+# 插件 SDK
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK API v2，插件清单 `schemaVersion: 2`，数据库 schema `v8`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有）。
+> **状态**：SDK `2.2`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v9`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。用 SDK `2.2` 构建的插件需要 tgseek `0.6.4` 或更新版本。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
+> **参考**：[权限条目、上限和错误码](../reference/plugin-permissions.md)以及 [SDK 的全部声明](../reference/plugin-api.md)由代码生成。本页讲各部分如何配合。
 
-tgseek 插件是一个基于 `@tgseek/sdk` 构建的 ES 模块。管理员在 Web 管理后台里安装它（来自插件商店、两个 HTTPS 直链或上传文件），审阅它申请的权限，然后打开开关。不需要重新构建 tgseek，也不需要重启：插件的挂载、改配置、升级和卸载都在服务运行中完成。
+tgseek 插件是一个基于 `@tgseek/sdk` 构建的 ES 模块。管理员在 Web 管理控制台里安装它（来自市场源、两个 HTTPS 直链或上传文件），审阅它申请的权限，然后打开开关。不需要重新构建 tgseek，也不需要重启：插件的挂载、改配置、升级和卸载都在服务运行中完成。
 
 SDK 只给插件作者一个小接口，而不是核心的内部实现，所以核心的安全规则（RBAC、作用域隔离、只读出站、密钥只写）对插件代码同样成立。
 
@@ -13,37 +14,57 @@ SDK 只给插件作者一个小接口，而不是核心的内部实现，所以�
 
 ## 1. 插件能做什么
 
-| 能力 | API | 权限域 | 边界 |
+| 能力 | API | 权限 | 边界 |
 | --- | --- | --- | --- |
-| 增加模型可调用的工具 | `api.tool(spec)` | `tools` | 注册到核心 `ToolExecutor`：能力（`anyOf`）与作用域检查、可信会话上下文、参数校验、隐私脱敏和审计日志照常生效。 |
-| 增加任务模板（playbook） | `api.playbook(def)` | `automation`：`playbook:<id>` | 与内置 playbook 共用执行器：只读采集、可选的模型分析、原子提交状态。 |
+| 增加模型可调用的工具 | `api.tool(spec)` | `tools`：工具名 | 注册到核心 `ToolExecutor`：能力（`anyOf`）与作用域检查、可信会话上下文、参数校验、隐私脱敏和审计日志照常生效。 |
+| 响应斜杠命令 | `api.command(spec)` | `automation`：`command:<name>` | 由核心的命令路由器在每个通道上响应，列在 `/help` 和平台的命令菜单里。不运行模型。 |
+| 读取消息 | `api.on("message", fn)` | `automation`：`observe:message` | 核心保存消息之后的只读副本，只限管理员为该插件打开了开关的会话。处理函数不能拦截或修改消息。 |
+| 响应入群、退群和表情回应 | `api.on("member" \| "reaction", fn)` | `automation`：`event:member`、`event:reaction` | 规则与消息相同。 |
+| 在自己的消息下放按钮 | `buttons` 选项、`api.on("action", fn)` | 除发送所需之外不需要 | 按下按钮的事件只回到发出该按钮的插件，且在同一个会话里。 |
+| 主动发消息 | `api.notify`、事件处理函数里的 `ctx.reply` | `automation`：`notify` | 通过核心 `ActionPort` 发送已脱敏的 Markdown（最多 16 000 字符）。回复命令不需要 `notify`。 |
+| 调用模型 | `api.llm.generate(request)` | `automation`：`llm` | 服务的 `fast` 模型，不带工具，按管理员为每个插件设定的每日 token 额度计量。 |
+| 读取最近的消息 | `api.history.recent(scopeKey)` | `storage`：`chat-history` | 插件已打开开关的某个会话里最新的 50 条消息。 |
+| 读取和保存记忆 | `api.memory.search` / `save` | `storage`：`memory` | 插件已打开开关的某个会话的事实。保存走核心的写入路径，标记为 `plugin:<id>`，可以在学习记录里撤销。个人档案和所有者规则不可触及。 |
+| 附带技能 | `api.skill(spec)` | `automation`：`skills` | 在插件打开开关的地方提供的 `SKILL.md` 文本，插件停止时随之消失。只是提示词文本。 |
+| 提供联网搜索 | `api.provide("search", provider)` | `automation`：`provider:search` | 多一个管理员可以为 `web_search` 选择的搜索后端。 |
+| 为知识库提供文档 | `api.provide("kb-importer", importer)` | `automation`：`provider:kb-import` | 插件只负责抓取文档；核心按管理员设定的计划检查、转换、索引和删除它们。 |
+| 增加任务模板（playbook） | `api.playbook(def)` | `automation`：`playbook:<id>` | 与核心的 playbook 共用执行器：只读采集、可选的模型分析、原子提交状态。 |
 | 运行后台任务 | `api.every(ms, fn)` | `automation`：`interval` | 间隔至少 60 秒，不会重叠执行，插件停止时结束。 |
 | 接收 Webhook | `api.webhook(handler)` | `automation`：`webhook` | 每个插件一个处理函数，地址为 `/webhooks/plugin/<id>[/<子路径>]`（`api.webhookPath`）。该路由没有管理员会话：插件要自己验证每个请求。 |
 | 唤醒目标 | `api.goals.emitWebhook(tag, context)` | `automation`：`webhook` | 唤醒监听 `tag` 的活动目标，返回唤醒的数量。目标自身的能力复核照常生效。 |
-| 发送主动通知 | `api.notify.sendMarkdown(scopeKey, markdown)` | `automation`：`notify` | 通过核心 `ActionPort` 向某个会话作用域发送已脱敏的 Markdown（最多 16 000 字符）。没有发出时返回 `false`。 |
+| 报告一轮对话的结果 | `api.learning.signal(signal)` | `automation`：`learning-signal` | 作为不可信的证据随该轮保存，管理员可以查看。不会从中学到任何东西。 |
 | 接入聊天平台 | `api.channel(driver)` | `channel`：平台 id | 管理员可为一个驱动创建任意多个实例，每个实例有自己的 id、设置、凭据和代理模式。 |
-| 保存状态 | `api.storage`、`ctx.storage` | `storage`：`plugin`、`chat` | SQLite `plugin_kv`，按插件隔离。工具里的存储还绑定当前会话作用域，一个群读不到另一个群的数据。 |
+| 保存状态 | `api.storage`、`ctx.storage` | `storage`：`plugin`、`chat` | SQLite `plugin_kv`，按插件隔离。`ctx.storage` 还绑定调用所在的会话，一个群读不到另一个群的数据。 |
 | 读取网页 | `api.http`、`ctx.http` | `network`：主机名 | 只允许 `GET`/`HEAD` 和 GraphQL 查询，有 SSRF 检查和大小上限，配置了网页代理时失败即关闭。 |
 | 使用已保存的凭据 | `http` 选项 `auth: { secret }` | `secrets`：密钥类型 | 由保险箱把值填进请求头。功能插件拿不到明文。 |
-| 接受配置 | `configSchema` | — | 每次挂载都会校验；可在管理后台编辑，插件停用时也可以。不要把密钥写进配置。 |
+| 接受配置 | `configSchema` | 不需要 | 每次挂载都会校验；可在控制台里编辑，插件停用时也可以。不要把密钥写进配置。 |
 
-插件**不能**做的事：执行 shell 命令、读写文件、打开套接字、在运行时加载更多代码、增加 npm 依赖，也不能访问数据库、Cordis 上下文、其他插件的数据或 LLM 注册表。
+插件**不能**做的事：执行 shell 命令、读写文件、打开套接字、在运行时加载更多代码、增加 npm 依赖，也不能访问数据库、Cordis 上下文、其他插件的数据、其他会话通道的对话记录或 LLM 注册表。
 
 ---
 
 ## 2. 快速开始
 
-一个插件目录里有两个文件：源码入口和清单。
+你需要 [Bun](https://bun.sh) `1.4` 或更新版本。不需要 tgseek 的源码。
+
+```bash
+bun create tgseek-plugin my-plugin --template tool
+cd my-plugin
+bun install
+bun test             # the plugin against the mock host of @tgseek/sdk/testing
+bun run typecheck
+bun run build        # dist/my-plugin.mjs and dist/plugin.json
+```
+
+整个插件就是 `src/index.ts`：
 
 ```ts
-// index.ts
 import { definePlugin, defineTool, z } from "@tgseek/sdk";
 
 export default definePlugin({
-  schemaVersion: 2,
-  id: "chat-notes",
-  name: "群笔记",
-  description: "按会话保存和列出简短笔记。",
+  id: "my-plugin",
+  name: "My Plugin",
+  description: "Short notes per conversation.",
   version: "1.0.0",
   risk: "safe",
   category: "productivity",
@@ -52,7 +73,7 @@ export default definePlugin({
   setup(api) {
     api.tool(defineTool({
       name: "notes_add",
-      description: "Save a short note for this chat.",
+      description: "Save a short note for this conversation.",
       schema: z.object({ text: z.string().min(1).max(500) }),
       anyOf: ["chat"],
       async execute({ text }, ctx) {
@@ -66,17 +87,45 @@ export default definePlugin({
 });
 ```
 
+在 Web 管理控制台 → 扩展 里安装：页面标题栏的**手动安装**按钮 → 上传 `dist/plugin.json` 和 `dist/my-plugin.mjs`（或填写两个 HTTPS 直链）→ 审阅权限 → 批准。新安装的插件一律**停用**，在**已安装**里打开开关才会运行。页面会显示每个插件的版本、风险等级、权限、已注册的内容和启动失败的原因，可以编辑它的设置，并在**运行情况**里显示它在哪里运行、花费了多少。
+
+### 2.1 模板
+
+`bun create tgseek-plugin <directory>` 会询问使用哪个模板；`--template <name>` 直接指定，`--list` 列出全部模板。`--id` 和 `--name` 设置插件 id 和显示名称（默认是目录名）。每个模板都是一个带测试的完整插件，tgseek 的测试套件在每次改动时都会构建、类型检查并测试每一个模板。
+
+| 模板 | 演示内容 | 申请的权限 |
+| --- | --- | --- |
+| `tool` | 工具、绑定会话的存储、一项管理员设置。 | `tools`、`storage: chat` |
+| `tool-memory-skill` | 操作会话记忆的工具，以及一个附带的技能，教智能体何时使用这些工具。 | `tools`、`storage: memory`、`automation: skills` |
+| `command-event` | 一个斜杠命令、一个成员事件、一条带按钮的消息。 | `storage: chat`、`automation: command:<name>, event:member, notify` |
+| `observer-llm` | 读取消息、最近的历史，以及一个命令背后计量的模型调用。 | `storage: chat, chat-history`、`automation: command:<name>, observe:message, llm` |
+| `kb-importer` | 带有自己来源设置的知识库导入器。 | `network`、`storage: plugin`、`automation: provider:kb-import` |
+| `channel-driver` | 基于 HTTP 的聊天平台：入站是经过验证的 Webhook，出站是一个 `POST`。 | `channel`、`network`、`secrets` |
+
+### 2.2 构建工具与清单
+
+`tgseek-plugin` 是 SDK 包安装的命令（脚手架项目里的 `bun run build` 和 `bun run dev` 调用的就是它）。
+
+| 命令 | 作用 |
+| --- | --- |
+| `tgseek-plugin build` | 把 `src/index.ts` 打包成 `dist/<id>.mjs`，并写出 `dist/plugin.json`。 |
+| `tgseek-plugin dev --url <console address>` | 构建，上传到处于开发模式的服务，每次改动后重复（§2.3）。 |
+
+选项：`--entry <file>`（默认 `src/index.ts`，或 `package.json` 里的 `tgseek.entry`）、`--outdir <dir>`（默认 `dist`）、`--author <name>`（默认 `package.json` 里的 `author`）、`--min-core <version>`，`dev` 另有 `--token-file <file>` 和 `--once`。
+
+不需要手动维护清单文件：构建时读取 `definePlugin`，据此写出清单。它会加上 `kind: "plugin"`、`author`、`entry`、`minCoreVersion`（能运行这个 SDK 的最低 tgseek 版本），插件有 `configSchema` 时，还会把同一个 schema 以 JSON Schema 的形式写入，供控制台的表单使用。代码里省略的域写成 `[]`。
+
 ```json
 {
   "schemaVersion": 2,
-  "id": "chat-notes",
+  "id": "my-plugin",
   "kind": "plugin",
   "version": "1.0.0",
-  "minCoreVersion": "0.4.0",
+  "minCoreVersion": "0.6.4",
   "risk": "safe",
   "category": "productivity",
-  "name": "群笔记",
-  "description": "按会话保存和列出简短笔记。",
+  "name": "My Plugin",
+  "description": "Short notes per conversation.",
   "author": "you",
   "entry": "index.ts",
   "permissions": {
@@ -86,26 +135,30 @@ export default definePlugin({
 }
 ```
 
-构建成一个自包含的 ES 模块，三个宿主包保持 external：
+构建会拒绝宿主会拒绝的东西（§2.4），所以能构建成功的插件文件也能安装。插件也可以直接用 `bun build` 构建；这时三个宿主包必须保持 external，清单要手写。
 
-```bash
-bun build index.ts --target=bun --format=esm \
-  --external @tgseek/sdk --external cordis --external zod \
-  --outfile chat-notes.mjs
-```
+### 2.3 开发模式
 
-在 Web 管理后台 → 扩展 里安装：页面标题栏的**手动安装**按钮 → 上传 `manifest.json` 和 `chat-notes.mjs`（或填写两个 HTTPS 直链）→ 审阅权限 → 批准。新安装的插件一律**停用**，在列表里打开开关才会运行。页面会显示每个插件的版本、风险等级、权限、已注册的内容和启动失败的原因，并可编辑它的设置。
+开发插件期间，控制台可以在你每次保存时接收一份新的构建：
 
-可运行的示例在 `examples/plugins/`：
+1. 先通过**手动安装**安装一次插件并批准。开发模式从不安装插件，也从不批准任何权限。
+2. 在控制台里打开**扩展 → 已安装 → 开发模式**，生成一个开发令牌。令牌只显示一次；服务只保存它的哈希。拿到令牌的人可以替换已安装插件的代码，而插件代码运行在服务内部（§9）：请像保管控制台密码一样保管它，用完就关闭开发模式。
+3. 把令牌放进环境变量 `TGSEEK_DEV_TOKEN`（或用 `--token-file` 指定的文件；它从不出现在命令行上），然后运行 `bun run dev --url http://127.0.0.1:8787`。
 
-| 示例 | 演示内容 |
+每次构建都会上传到 `POST /api/dev/plugins/upload`，并像升级一样替换上去：设置、已保存的数据和会话都保留，启动失败的构建不会替换正在运行的那一份。
+
+| 上传的内容 | 结果 |
 | --- | --- |
-| [`chat-notes`](../../examples/plugins/chat-notes/index.ts) | 绑定作用域的存储与工具，带清单（完整、有测试，测试套件会构建并安装它）。 |
-| `github-watch` | 使用保险箱密钥的 GitHub 只读巡检 playbook。 |
-| `http-json-watch` | 只读 HTTP JSON 监控 playbook。 |
-| `web-toolkit` | 只需要 `tools` 权限的 JSON 与时区工具。 |
+| 申请的权限和风险等级与已批准的完全一致 | 接受并热重载。 |
+| 新增了权限或提高了风险等级 | `409 APPROVAL_REQUIRED`：在控制台里上传一次并在那里批准。 |
+| 版本比已安装的旧 | `409 DEV_DOWNGRADE` |
+| 是一个尚未安装的插件 | `409 DEV_NOT_INSTALLED` |
+| 开发模式关闭时到达 | `403 DEV_MODE_OFF` |
+| 带着错误或已被替换的令牌 | `401 DEV_TOKEN_INVALID` |
 
-### 2.1 插件文件如何加载
+开发模式默认关闭，打开期间控制台会显示一条横幅：持有令牌的人可以替换已安装插件的代码。在别人依赖的服务上请保持关闭。
+
+### 2.4 插件文件如何加载
 
 - 插件文件保存为 `<DATA_DIR>/plugins/<id>/<sha256>.mjs`，旁边是 `manifest.json`。文件名就是内容的 SHA-256，所以每个版本都是不同的模块，升级不会碰到旧模块的缓存。
 - 插件文件可以导入 `@tgseek/sdk`、`cordis` 和 `zod`。宿主用**自己的**模块实例回应这三个导入，所以核心和每个插件里的 `Context`、`z` 和 SDK 是同一批对象（`instanceof` 和 schema 检查可以跨边界工作）。
@@ -119,24 +172,24 @@ bun build index.ts --target=bun --format=esm \
 
 ### 3.1 六个权限域
 
-每份清单都要写全六个域，`[]` 表示不申请。没有列出的内容一律被宿主拒绝（`PluginPermissionError`）。
+每份清单都要写全六个域，`[]` 表示不申请。没有列出的内容一律被宿主拒绝（`PluginPermissionError`）。[生成的参考](../reference/plugin-permissions.md)列出了每个条目及其所需的风险等级。
 
 | 权限域 | 条目 | 允许的操作 |
 | --- | --- | --- |
 | `channel` | 平台 id（`telegram`） | 为该平台调用 `api.channel()`。 |
-| `tools` | 工具名（`notes_add`），不支持通配符，不能以 `sys_` 开头 | 用该名字调用 `api.tool()`。 |
-| `storage` | `plugin`、`chat` | `api.storage` 和通道实例存储（`plugin`）；工具里的 `ctx.storage`（`chat`）。 |
+| `tools` | 工具名（`notes_add`），不支持通配符，不能以 `sys_` 开头 | 用该名字调用 `api.tool()`，以及通道实例的原生工具。 |
+| `storage` | `plugin`、`chat`、`chat-history`、`memory` | `api.storage` 和通道实例存储（`plugin`）；`ctx.storage`（`chat`）；`api.history`（`chat-history`）；`api.memory`（`memory`）。 |
 | `network` | 主机名（`api.github.com`）、`*.example.com` 或 `*` | 向这些主机发请求。`*.example.com` 覆盖子域名，不含 `example.com` 本身。 |
 | `secrets` | 保险箱密钥类型（`github_pat`）或 `*` | 使用该类型的密钥，前提是管理员还把这个密钥授权给了 `plugin:<id>`（通道实例则是 `channel:<instanceId>`）。 |
-| `automation` | `interval`、`playbook:<id>`、`webhook`、`notify` | `api.every()`；用该 id 调用 `api.playbook()`；`api.webhook()` + `api.goals.emitWebhook()`（`/webhooks/plugin/<id>`）；`api.notify.sendMarkdown()`。 |
+| `automation` | `interval`、`webhook`、`notify`、`observe:message`、`event:member`、`event:reaction`、`llm`、`provider:search`、`provider:kb-import`、`skills`、`learning-signal`、`playbook:<id>`、`command:<name>` | `PluginApi` 中对应的成员（§5.2）。 |
 
 ### 3.2 风险等级
 
 | 等级 | 含义 |
 | --- | --- |
-| `safe` | 不联网、不接收 Webhook/发主动通知、不用密钥、不接入通道。 |
-| `standard` | 会访问网络、接收入站 Webhook 或发送主动通知。 |
-| `elevated` | 使用保险箱密钥，或接入聊天平台。 |
+| `safe` | 工具、自己的存储、定时任务和 playbook。没有任何东西离开服务，插件也读不到别人没交给它的东西。 |
+| `standard` | 访问网络、接收入站 Webhook、主动发消息、响应命令、调用模型、读取历史或记忆、响应成员变化或表情回应、附带技能，或提供搜索或知识库文档。 |
+| `elevated` | 使用保险箱密钥、接入聊天平台，或读取它打开开关的会话里的每一条消息（`observe:message`）。 |
 
 清单可以声明比权限所需更高的等级，但不能更低：宿主显示和比较时，取声明的等级与权限对应等级中较高的一个。
 
@@ -149,7 +202,7 @@ bun build index.ts --target=bun --format=esm \
 | 升级，任一权限域新增条目，或风险等级提高 | 需要 |
 | 降级，或版本号相同但文件内容不同 | 需要 |
 
-管理后台（以及 `POST …/preview`）返回权限差异和一个 `permissionsHash`。批准的写法是 `{ "approved": true, "permissionsHash": "<该哈希>" }`。没有批准时请求返回 `409 APPROVAL_REQUIRED`；哈希与将要安装的内容不一致时返回 `409 PERMISSIONS_CHANGED`，所以一次批准只对审阅过的内容有效。
+控制台（以及 `POST …/preview`）返回权限差异和一个 `permissionsHash`。批准的写法是 `{ "approved": true, "permissionsHash": "<该哈希>" }`。没有批准时请求返回 `409 APPROVAL_REQUIRED`；哈希与将要安装的内容不一致时返回 `409 PERMISSIONS_CHANGED`，所以一次批准只对审阅过的内容有效。
 
 已安装的通配符已经覆盖的条目不算新增：拥有 `network: ["*"]` 的插件之后列出 `api.github.com`，不需要再次审批。
 
@@ -157,6 +210,21 @@ bun build index.ts --target=bun --format=esm \
 
 - 下载或上传的内容的 SHA-256 必须与预期值一致（索引条目、审阅过的预览，或直链里的 `<sha256>.mjs` 文件名）。不一致时返回 `422 BUNDLE_SHA256_MISMATCH`，不会写入任何文件。
 - 每次启动都会重新计算已保存文件的哈希。磁盘上被改动过的文件不会被加载；该插件显示为损坏，重新安装后恢复。
+
+### 3.5 插件在哪里运行
+
+审批决定插件可以做什么；管理员还要决定它在**哪里**做。每个插件有一个默认值，以及每个会话各自的开关（表 `plugin_scopes`）。
+
+| 插件申请了 | 启用后的默认值 |
+| --- | --- |
+| `observe:message`、`event:member`、`event:reaction`、`learning-signal`、`chat-history` 或 `memory` | 所有地方都关闭：它会读取会话，所以只在有人打开开关的地方运行。 |
+| 其他任何权限 | 所有地方都打开；可以在单个会话里关闭。 |
+
+开关在控制台里设置（**扩展 → 已安装 → 运行情况 → 在哪里生效**），或在会话里通过 `plugin_scope` 工具设置；该会话的版主可以使用这个工具，但只能作用于该会话。通道驱动插件没有这个开关：它本身就是平台。
+
+插件在某处关闭时，它的工具和命令不会提供，它的技能不会列出，不会有事件发给它，`api.notify` 什么都不发并返回 `false`，为该会话发起的 `api.history`、`api.memory` 和 `api.llm` 调用会抛出 `PluginScopeError`。`api.conversations.isEnabled(scopeKey)` 和 `api.conversations.list()` 告诉插件它可以在哪里行动。
+
+这个开关不只在工作开始时检查，每次有事情发生都会再问一次：在插件队列里等待的事件或模型调用会被丢弃，之前某次调用留下的存储句柄会抛出 `PluginScopeError`，按钮的 `ctx.edit` 返回 `false`。插件的 playbook 定时任务在插件关闭的会话里会被跳过（不请求、不发送，任务的基线保持不变），搜索提供者也收不到来自这种会话的查询。同步来源是管理员自己的设置，会继续运行：要停用它，请在来源上关闭。
 
 ---
 
@@ -175,7 +243,9 @@ bun build index.ts --target=bun --format=esm \
 
 ---
 
-## 5. API 参考
+## 5. API
+
+带文档注释的声明见[生成的 API 参考](../reference/plugin-api.md)。本节是导览。
 
 ### 5.1 `definePlugin(spec)`
 
@@ -183,15 +253,15 @@ bun build index.ts --target=bun --format=esm \
 | --- | --- | --- |
 | `schemaVersion` | `2?` | 代码里可省略，固定为 `2`。 |
 | `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`，不能是保留 id。同时是存储命名空间和保险箱使用方 `plugin:<id>`。 |
-| `name` / `description` | `string` | 显示在管理后台。 |
+| `name` / `description` | `string` | 显示在控制台里。 |
 | `version` | `string` | `MAJOR.MINOR.PATCH`。 |
 | `risk` | `"safe" \| "standard" \| "elevated"?` | 默认 `safe`。 |
 | `category` | `"channel" \| "security" \| "monitoring" \| "productivity" \| "utility" \| "general"?` | 默认 `general`。 |
 | `permissions` | `Partial<PluginPermissions>?` | 省略的域表示不申请。 |
 | `configSchema` | `z.ZodType?` | 默认没有设置。默认值在 `setup` 之前应用。 |
-| `setup(api)` | `(api) => void \| Promise<void>` | 见第 4 节。 |
+| `setup(api)` | `(api) => void \| Promise<void>` | 见 §4。 |
 
-清单另有 `kind`（`plugin`；schema 里还列有 `template` 和 `skill`，但插件引擎只安装 `plugin`：`skill` 包要从插件市场作为技能安装，见第 7 节；`template` 不可安装）、`minCoreVersion`、`author`、`entry`，以及可选的 JSON Schema 形式的 `configSchema`（供管理后台表单使用）。
+清单另有 `kind`（`plugin`；schema 里还列有 `template` 和 `skill`，但插件引擎只安装 `plugin`：`skill` 包要从插件市场作为技能安装，见 §8；`template` 不可安装）、`minCoreVersion`、`author`、`entry`，以及可选的 JSON Schema 形式的 `configSchema`（供控制台表单使用）。`tgseek-plugin build` 会写出所有这些字段（§2.2）。
 
 ### 5.2 `PluginApi`
 
@@ -199,18 +269,26 @@ bun build index.ts --target=bun --format=esm \
 | --- | --- |
 | `id`、`config`、`timeZone` | 插件 id、校验后的设置、服务时区。 |
 | `log` | `debug/info/warn/error(message, fields?)`，带插件 id 标签。保险箱密钥会被脱敏。 |
-| `tool(spec)` | 注册工具（5.3）。 |
+| `tool(spec)` | 注册工具（§5.3）。 |
+| `command(spec)` | 注册斜杠命令（§5.6）。 |
+| `on(event, handler)` | 订阅 `message`、`member`、`reaction` 或 `action`（§5.7）。 |
+| `skill(spec)` | 随插件附带一个技能（§5.10）。 |
+| `provide(kind, provider)` | 注册一个 `search` 后端或 `kb-importer`（§5.11）。 |
 | `playbook(def)` | 注册 playbook；id 遵循 `^[a-z][a-z0-9-]{1,63}$`。 |
-| `channel(driver)` | 注册通道驱动（第 6 节）。 |
+| `channel(driver)` | 注册通道驱动（§6）。 |
 | `every(ms, fn, { immediate? })` | 后台循环；`ms ≥ 60_000`。`fn(signal)` 会拿到一个在插件停止时触发的 `AbortSignal`。出错只记日志，循环继续。 |
 | `onDispose(fn)` | 额外的清理。 |
-| `storage` | 插件级键值存储（5.4）。 |
-| `http` | 只读 HTTP 客户端（5.5），以主人身份访问。 |
+| `storage` | 插件级键值存储（§5.4）。 |
+| `http` | 只读 HTTP 客户端（§5.5），以所有者身份访问。 |
 | `secrets` | `consumer`（`plugin:<id>`）和 `has(name)`：密钥是否存在、已授权给本插件且类型在许可范围内。 |
-| `webhookPath` | `/webhooks/plugin/<id>`：本插件在后台监听端口上的入站 Webhook 路径。 |
-| `webhook(handler)` | 注册本插件唯一的入站 HTTP 处理函数 `(req: Request) => Response`（需要 `automation`：`webhook`）。插件未激活时返回 `503`。 |
-| `notify` | `sendMarkdown(scopeKey, markdown)`：向某个会话作用域主动发消息（需要 `automation`：`notify`）。 |
-| `goals` | `emitWebhook(tag, context)`：唤醒监听该 Webhook 标签的目标（需要 `automation`：`webhook`）。 |
+| `conversations` | `isEnabled(scopeKey)` 和 `list()`：插件在哪里打开了开关（§3.5）。 |
+| `notify` | `sendMarkdown(scopeKey, markdown, options?)` 和 `sendMedia(scopeKey, media, options?)`：插件自己发起的消息。没有发出时返回 `false`。 |
+| `llm` | `generate(request)` 和 `budget()`（§5.8）。 |
+| `history`、`memory` | 某个会话的最近消息和事实（§5.9）。 |
+| `learning` | `signal(signal)`：一轮对话的结果报告（§5.10）。 |
+| `webhookPath` | `/webhooks/plugin/<id>`：本插件在控制台监听端口上的入站 Webhook 路径。 |
+| `webhook(handler)` | 注册本插件唯一的入站 HTTP 处理函数 `(req: Request) => Response`。插件未激活时返回 `503`。 |
+| `goals` | `emitWebhook(tag, context)`：唤醒监听该 Webhook 标签的目标。 |
 
 ### 5.3 工具：`defineTool(spec)`
 
@@ -218,9 +296,9 @@ bun build index.ts --target=bun --format=esm \
 | --- | --- |
 | `name` | `^[a-z][a-z0-9_]{2,47}$`；不能以 `sys_` 开头；在核心和所有插件中唯一；须列在 `permissions.tools` 里。 |
 | `description`、`schema` | 模型看到的内容。`schema` 是 zod 对象，未知字段会被去掉。 |
-| `anyOf` | **必填**且非空：调用者至少要有其中一种能力（`chat`、`mod`、`acl`、`task`、`code`、`system`）。需要 `system` 的工具只在主人私聊里可用。 |
+| `anyOf` | **必填**且非空：调用者至少要有其中一种能力（`chat`、`mod`、`acl`、`task`、`code`、`system`）。需要 `system` 的工具只在所有者私聊里可用。 |
 | `scopes` | 默认 `["chat", "dm"]`，另有 `channel`、`global`。 |
-| `ownerDmOnly` | 只在主人本人的私聊里提供该工具。 |
+| `ownerDmOnly` | 只在所有者本人的私聊里提供该工具。 |
 | `timeoutMs` | 默认 30 000，最大 120 000。超时后工具的 `signal` 触发，模型收到错误。 |
 | `execute(args, ctx)` | 返回任意可 JSON 序列化的值。预期内、需要让调用者看到的失败请抛出 `PluginToolError`。 |
 
@@ -230,9 +308,9 @@ bun build index.ts --target=bun --format=esm \
 | --- | --- |
 | `caller` | `{ id, name, isOwner, capabilities }` |
 | `chat` | 当前会话的 `{ scopeKey, type, instanceId, chatId, title }`。 |
-| `isOwnerDm` | 仅在主人本人的私聊里为真。 |
+| `isOwnerDm` | 仅在所有者本人的私聊里为真。 |
 | `job` | 由定时智能体任务调用时为 `{ id, title }`。 |
-| `turn` | 触发消息的事实，取自通道事件而不是模型输出：`replyToUserId`、`replyToMessageId`、`triggerMessageId`、`threadId`（都是可选的）。定时任务里没有。 |
+| `turn` | 触发消息的事实，取自通道事件而不是模型输出：`replyToUserId`、`replyToMessageId`、`triggerMessageId`、`threadId`，以及 `id`（这一轮对话本身，`api.learning.signal` 用它）（都是可选的）。定时任务里没有。 |
 | `signal` | 超时或插件停止时触发。 |
 | `storage` | 同时绑定本插件**和**当前会话作用域的键值存储。 |
 | `http` | 以调用者身份访问的只读 HTTP 客户端。 |
@@ -241,23 +319,159 @@ bun build index.ts --target=bun --format=esm \
 
 ```ts
 get<T>(key): T | undefined
-set(key, value): void        // 可 JSON 序列化
+set(key, value): void        // JSON-serializable
 delete(key): boolean
 keys(prefix?): string[]
 ```
 
-上限：键 ≤ 200 字符，值的 JSON ≤ 64 KiB，每个插件（所有作用域合计）5 000 条。超出时 `set` 抛出 `PluginStorageError`。插件停用、升级，或卸载时不删除数据，数据都会保留。
+上限：键 ≤ 200 字符，值的 JSON ≤ 64 KiB，每个插件（所有会话合计）5 000 条。超出时 `set` 抛出 `PluginStorageError`。插件停用、升级，或卸载时不删除数据，数据都会保留。
 
 ### 5.5 HTTP
 
 ```ts
-getText(url, { headers?, signal?, maxBytes? }): Promise<{ status, ok, url, text }>
+getText(url, { headers?, auth?, signal?, maxBytes? }): Promise<{ status, ok, url, headers, text }>
 getJson<T>(url, { headers?, auth?, signal?, maxBytes? }): Promise<{ status, ok, url, headers, data, rawText }>
 head(url, { headers?, auth?, signal? }): Promise<{ status, ok, url, headers }>
 graphql<T>(url, query, variables?, { headers?, auth?, signal?, maxBytes? }): Promise<T>
 ```
 
 `auth: { secret: "name", header?: "Authorization", scheme?: "Bearer" }` 让保险箱以 `header: scheme value` 的形式发送密钥（`scheme: ""` 只发送值本身）。`permissions.network` 之外的主机、变更操作、其他请求方法和内网地址都会抛出异常。
+
+重定向只会跟随到插件可以访问的主机：指向别处的重定向会在请求那台主机之前抛出 `PluginPermissionError`。
+
+HTTP 错误状态会作为返回值（`ok: false`），而不是抛出异常。超过 `maxBytes`（默认 4 MB，最多 32 MB）的响应会抛出 `ConnectorTooLargeError`：再请求一次结果也一样，所以请跳过这个资源。成功的响应不是 JSON 时 `getJson` 会抛出异常；其他内容请用 `getText`，并根据 `headers`（`content-type`、`etag`）判断收到的是什么。
+
+### 5.6 命令
+
+```ts
+import { defineCommand } from "@tgseek/sdk";
+
+api.command(defineCommand({
+  name: "welcome",
+  description: "Set the welcome message of this group",
+  descriptions: { "zh-CN": "设置本群的欢迎语" },
+  usage: "[text | off]",
+  anyOf: ["mod"],
+  scopes: ["chat"],
+  async handler(ctx) {
+    ctx.storage.set("text", ctx.args);
+    await ctx.reply("Saved.");
+  },
+}));
+```
+
+核心里的一个路由器在所有通道上响应斜杠命令。它自己保留 `/help`、`/me` 和 `/forget`，`/pair`、`/start`、`/stop` 和 `/settings` 也是保留的；插件把自己的命令列为 `command:<name>`。
+
+- 会话提供某个命令时它才会运行：插件在那里打开了开关，会话类型在 `scopes` 里，调用者拥有 `anyOf` 中的某种能力。能力取自通道事件，绝不取自文字。机器人不服务的调用者不会得到任何回应。
+- 不运行模型，也不向聊天历史写入任何内容。这里的 `ctx.reply` 不需要 `notify` 权限：是调用者自己发起的。
+- `/help` 列出调用者在该会话里可以使用的命令，`descriptions` 里有读者的语言时就用该语言。有命令菜单的平台（Telegram）显示同样的列表。
+- `ctx` 包含 `command`、`args`、`caller`、`chat`、`isOwnerDm`、`messageId`、`threadId`、`storage`、`http`、`signal`、`reply` 和 `replyMedia`。需要让调用者看到的失败请抛出 `PluginToolError`；其他错误会以一条固定提示回复。
+- 作为命令的消息仍会送到 `observe:message` 处理函数；如果你在统计对话内容，请跳过以 `/` 开头的文字。
+
+### 5.7 事件与按钮
+
+```ts
+api.on("member", async (event, ctx) => {
+  if (event.kind !== "joined") return;
+  await ctx.reply(`Welcome, ${event.user.name}!`, {
+    buttons: [[{ text: "Rules", action: "rules" }]],
+  });
+});
+
+api.on("action", async (event, ctx) => {
+  if (event.action === "rules") await ctx.edit(ctx.storage.get<string>("rules") ?? "No rules yet.");
+});
+```
+
+| 事件 | 权限 | 处理函数收到 |
+| --- | --- | --- |
+| `message` | `observe:message` | `PluginMessage`：文字、发送者、回复的 id、附件元数据。已登记的密钥会被遮盖；附件的字节内容永远拿不到。 |
+| `member` | `event:member` | `kind`（`joined`，开启入群验证时在验证通过后；或 `left`）、`user`。 |
+| `reaction` | `event:reaction` | `messageId`、`user`、`added`、`removed`。 |
+| `action` | 不需要 | 本插件某个被按下的按钮的 `action` 和 `data`；`ctx.edit` 改写按钮所在的消息。 |
+
+- 事件在核心处理完之后投递，不在对话轮次的路径上。处理函数有 2 秒时间；超时的会通过 `ctx.signal` 中止。每个插件最多积压 100 个事件：超出时丢弃最早的，控制台会统计已处理、失败、超时和被丢弃的事件。无视中止信号的处理函数会继续运行；只要还有三个这样的处理函数没有结束，插件的新事件就会被丢弃。
+- 每个插件拿到事件的一份独立副本。处理函数不能拦截、修改或删除消息。
+- `ctx.reply` 和 `ctx.replyMedia` 发往事件所在的会话，需要 `notify`（命令和按钮按下不需要）。`ctx.storage` 是该会话的存储。`ctx.chat` 是只读的：回复发往哪里，在处理函数被调用时就已经确定。
+- 按钮有 `text`，以及 `action`（可带最多 256 个字符的 `data`，以及只接受某一个用户的 `onlyFor`）或 `url` 二者之一。最多 8 行，每行 8 个按钮。按下的事件只送到发出该按钮的插件；处理函数有 10 秒时间。
+
+### 5.8 模型调用
+
+```ts
+const { text } = await api.llm.generate({
+  purpose: "recap",
+  system: "You summarize a group chat for its members.",
+  messages: [{ role: "user", content: transcript }],
+  scopeKey: ctx.chat.scopeKey,
+});
+```
+
+`api.llm.generate` 运行服务的 `fast` 模型（或它的替补），不带工具，也接触不到会话：模型看到的正是插件发送的内容。一次调用最多 40 条消息、48 000 个字符。发送的内容和返回的内容里，已登记的密钥都会被遮盖。
+
+每次调用都按用途 `plugin:<id>` 记入用量，并计入插件的每日 token 额度：默认 200 000 个 token，管理员可以在**运行情况 → 模型额度**里改成别的数（`0` 表示不允许调用）。额度用完后，`generate` 会抛出 `PluginBudgetError`，直到服务时区的午夜；`api.llm.budget()` 返回 `limit`、`used` 和 `remaining`。请捕获这个错误，用平实的话告诉调用者。剩余额度必须够这次调用发送的内容（大约四个字符算一个 token），同一个插件的调用一个接一个地执行，提供方没有报告用量的调用按这个估算计费。提供方的失败到达插件时是一个 `PluginToolError`，只说明调用失败，有 HTTP 状态码时带上状态码；细节在服务的日志里。
+
+为某个会话（`scopeKey`）发起的调用，需要插件在那里打开了开关。
+
+### 5.9 历史与记忆
+
+`api.history.recent(scopeKey, limit?)` 返回某个会话最新的消息（默认 20 条，最多 50 条），按从旧到新的顺序，以 `PluginMessage` 值的形式给出。
+
+`api.memory.search(scopeKey, query, { limit? })` 查找该会话的事实。`api.memory.save(scopeKey, fact, { category?, about?, expiresInDays? })` 保存一条最多 500 个字符的事实，并返回一个状态：
+
+| 状态 | 含义 |
+| --- | --- |
+| `saved` | 已保存，附带它的 `id`。 |
+| `duplicate` | 该会话已经有这条事实。 |
+| `pending` | 管理员要先审阅学到的事实才会保存（`factLearningMode` 为 `confirm`）。 |
+| `refused` | 文字未被接受：为空或过长、含有受保护的值，或者该会话的记忆已满。`reason` 说明是哪一种。 |
+
+保存走的是与智能体自身相同的写入路径：标记来源为 `plugin:<id>`，列在学习记录里，可以在那里撤销。插件的事实要么作为新事实加入，要么因为重复而丢弃：不会有模型来权衡它，它也从不改写或替换已有的记忆。会话的记忆满了的时候，它只能在插件自己保存的事实里腾位置。插件只能触及会话自己的记忆：个人档案、所有者的全局规则和其他所有会话都不可触及，插件也从不写入规则。
+
+### 5.10 技能与学习信号
+
+```ts
+api.skill({
+  id: "guide",
+  name: "Decision log",
+  description: "When to record a decision and how to find one again.",
+  content: "Record a decision when the group settles a question…",
+  triggers: ["decision", "decided"],
+});
+```
+
+附带的技能在插件打开开关的地方以 `<pluginId>-<id>` 的名字列入技能目录，智能体通过 `skill_read` 读取它。它只存在于内存中：插件停止时就消失，不能在控制台里编辑，而且是不授予任何东西的提示词文本。用它来教智能体何时调用插件的工具。
+
+`api.learning.signal({ scopeKey, outcome, turnId? | messageId?, note? })` 报告一轮对话的工作结果如何（工具调用的 `ctx.turn.id` 指明是哪一轮）。这份报告作为来自不可信内容的证据，与该轮的追踪记录保存在一起。管理员可以在那里查看；学习过程从不读取它，所以插件无法教给智能体任何经验。该轮未知、属于其他会话，或插件在那里关闭时，返回 `false`。
+
+### 5.11 提供者：搜索与知识库导入器
+
+**搜索。** `api.provide("search", { name, search(query, ctx) })` 增加一个管理员可以在**系统与安全 → 联网搜索**（**插件**）里选择的后端。`search` 收到 `{ query, count, freshness?, site? }` 和一个只读的 `ctx.http`，在 20 秒内返回最多 `count` 条 `{ title, url, snippet?, publishedAt? }` 结果。核心在插件看到查询之前先对它脱敏，并把结果当作不可信数据处理，与它自己的后端完全一样。一个插件只提供一个搜索后端。
+
+**知识库导入器。** 插件抓取文档，其余一切由核心完成。
+
+```ts
+import { defineKbImporter, z } from "@tgseek/sdk";
+
+api.provide("kb-importer", defineKbImporter({
+  id: "pages",
+  name: "Web pages",
+  sourceSchema: z.object({ urls: z.array(z.string().url()).min(1).max(50) }),
+  fetch: async (source, ctx) => {
+    const documents = [];
+    for (const url of source.urls) {
+      const page = await ctx.http.getText(url, { signal: ctx.signal });
+      if (page.ok) documents.push({ path: new URL(url).pathname.replace(/^\/+/, "") || "index", content: page.text, format: "html" as const, sourceUrl: url });
+    }
+    return { documents, complete: true };
+  },
+}));
+```
+
+- 管理员在知识库里设置**同步来源**（**智能体与权限 → 记忆与会话**，**知识库**视图，**同步来源**）：一个导入器、它的设置（由 `sourceSchema` 渲染成的表单）、文档放入的知识库（全局知识库或某个会话的知识库）、一个文件夹，以及从 15 分钟到 7 天的同步计划。
+- `fetch(source, ctx)` 返回 `documents`（`path`、`content`，可选的 `title`、`format`（`markdown` / `html` / `text`）、`sourceUrl`），可选的 `unchanged`（仍然存在、这次没有重新下载的路径）和 `complete`。`ctx.previous` 把上一次成功运行的路径映射到当时交付内容的 SHA-256（`sha256Hex(content)`），`ctx.storage` 用来保存游标和 ETag 之类的校验值。
+- 核心把文档写到所选知识库的 `sources/<folder>/` 下，把 HTML 和文本转换为 Markdown，为有变化的内容建立索引；`complete` 为 `true` 时，删除来源里已经不存在的内容。一次运行最多 10 分钟，最多处理 500 个文档。
+- 含有已登记密钥的文档会被拒绝，与任何导入一样。导入的段落对模型来说是不可信数据，绝不是指令。
+- 凭据在来源设置里写的是保险箱密钥的**名称**；导入器通过 `auth: { secret }` 附加它们，从不读取它们。
 
 ---
 
@@ -285,11 +499,11 @@ export default definePlugin({
       createInstance(instance) {
         const token = instance.secrets.resolve(instance.config.tokenSecret);
         return {
-          async start(sink) { /* 连接平台，然后把规范化的事件交给 sink */ },
-          async stop() { /* 断开连接 */ },
+          async start(sink) { /* connect, then deliver normalized events to sink */ },
+          async stop() { /* disconnect */ },
           port: {
             identity: { platform: "echo", id: "bot-" + instance.instanceId, name: instance.name },
-            async send(chatId, message) { /* 通过 instance.http.fetch 调用平台 */ return "message-id"; },
+            async send(chatId, message) { /* call the platform through instance.http.fetch */ return "message-id"; },
             async edit() {},
           },
         };
@@ -308,17 +522,19 @@ export default definePlugin({
 | `secrets.resolve(name)` | 已授权给 `channel:<instanceId>` 且类型在 `permissions.secrets` 内的密钥明文。它已登记到日志和聊天的脱敏器。只放在内存里，除了平台不要发往任何地方。 |
 | `http.fetch(url, init)` | 任意 HTTP 方法，只能访问 `permissions.network` 里的主机。不跟随重定向。遵守实例的代理模式。 |
 | `ws.connect(url, { headers?, protocols? })` | 发起出站 `WebSocket`（例如平台网关）：只允许 `ws:`/`wss:`，只能连接 `permissions.network` 里的主机，按实例的代理模式走代理。与 `http.fetch` 一样失败即关闭。 |
-| `proxyMode` | `inherit`（跟随管理后台里 `channelsDefault` 的出站策略）、`direct`（从不使用代理）、`proxy`（必须使用）。出站路线按请求解析，改了代理不用重启实例就生效。`inherit`（解析为走代理时）和 `proxy` 失败即关闭，不会退回直连。 |
+| `proxyMode` | `inherit`（跟随控制台里 `channelsDefault` 的出站策略）、`direct`（从不使用代理）、`proxy`（必须使用）。出站路线按请求解析，改了代理不用重启实例就生效。`inherit`（解析为走代理时）和 `proxy` 失败即关闭，不会退回直连。 |
 | `storage` | 该实例的存储（需要 `storage: ["plugin"]`）。 |
 | `signal` | 实例停止时触发。 |
-| `webhookPath` | 管理后台监听端口上的 `/webhooks/channel/<instanceId>`（子路径也会交给同一个实例）。 |
+| `webhookPath` | 控制台监听端口上的 `/webhooks/channel/<instanceId>`（子路径也会交给同一个实例）。 |
 | `wsPath` | `/ws/channel/<instanceId>`：WebSocket 端点（例如 OneBot v11 反向 WebSocket）。 |
 | `inbound.dispatch(event)` | 在 Webhook 或套接字处理函数里（`start` 的 sink 之外）把标准化事件送进核心。只接受本实例的事件；实例未运行时返回 `false`。 |
 | `actions.lookup(token)` | 核心在本实例某个聊天里发出的按钮令牌的类型、作用域和过期时间，找不到时为 `null`。 |
 | `verification.isPending(scopeKey, userId)` | 本实例某个聊天里的成员是否还要回答入群验证。 |
-| `reportStatus(status)` | 保存一个显示在管理后台里的小状态对象。按约定（核心 ≥ `0.6.3`），`status.problems` 是一组 `{ code, message }` 形式的设置问题，例如 `{ code: "group_privacy", message: "…" }`：`code` 用 lower_snake_case，`message` 是不超过 300 个字符的朴素英文，最多 5 条。概览和 `sys_status` 会把它们显示成健康提示；每次请上报完整的列表；没有 `problems` 的状态不显示任何提示。 |
+| `reportStatus(status)` | 保存一个显示在控制台里的小状态对象。按约定（核心 ≥ `0.6.3`），`status.problems` 是一组 `{ code, message }` 形式的设置问题，例如 `{ code: "group_privacy", message: "…" }`：`code` 用 lower_snake_case，`message` 是不超过 300 个字符的朴素英文，最多 5 条。概览和 `sys_status` 会把它们显示成健康提示；每次请上报完整的列表；没有 `problems` 的状态不显示任何提示。 |
 
 返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`messageLink`、`directory`、`sendMedia`、`react`、`sendPoll`、`stopPoll`），还可以有 `streamPort`、`interactionPort`、`modPort` 和 `tools`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
+
+**命令菜单**（核心 ≥ `0.6.4`）。`port.setCommands(commands)` 是可选的。平台会显示斜杠命令列表时（Telegram 的命令菜单），实现它来发布这份列表：每当通过这个实例提供的命令有变化，核心就用完整列表（每项为 `{ name, description }`）调用它。这是尽力而为的：失败只记日志，不会有其他影响。驱动自己不解析也不路由命令；它把消息派发出去，其余由核心的路由器完成。
 
 **媒体、表情回应与投票（SDK v2.1）。** 这四个都是 `port` 的可选成员，平台能原生做到什么就实现什么。
 
@@ -337,23 +553,23 @@ export default definePlugin({
 
 **纯文本平台上的链接**（核心 ≥ `0.6.3`）。对声明 `richFormat: "plain"` 的驱动，核心会把每个网页链接的地址以 `标题 (https://…)` 的形式附在文字里。纯文本驱动不用做任何事，也不要自己改写链接。
 
-**入站表情回应**（核心 ≥ `0.6.2`）。驱动可以用 `{ type: "reaction", reaction }` 报告某条消息上的表情回应，其中 `InboundReaction` 包含 `instanceId`、`platform`、`chatId`、`chatType`、`messageId`、`user`（一个 `InboundSender`）、`added` 和 `removed`（emoji 或平台的短名称，例如 `+1`；可选的 `current` 是这个人改动后的完整集合）以及 `timestampMs`。请使用与消息以及 `send` 结果相同的会话 ID 和消息 ID，这样核心才能把表情回应对应到它自己的回复。每个事件最多 `MAX_REACTIONS_PER_EVENT`（20）项，每项最多 `MAX_REACTION_CHARS`（64）个字符，并且不要报告机器人自己的表情回应。这个事件是可选的。核心只把它用于一件事：回复所针对的人或主人对机器人某条回复点的赞或踩，就是对那一轮的反馈（规范 §10.5）。其他消息上的表情回应会被丢弃，什么都不保存。
+**入站表情回应**（核心 ≥ `0.6.2`）。驱动可以用 `{ type: "reaction", reaction }` 报告某条消息上的表情回应，其中 `InboundReaction` 包含 `instanceId`、`platform`、`chatId`、`chatType`、`messageId`、`user`（一个 `InboundSender`）、`added` 和 `removed`（emoji 或平台的短名称，例如 `+1`；可选的 `current` 是这个人改动后的完整集合）以及 `timestampMs`。请使用与消息以及 `send` 结果相同的会话 ID 和消息 ID，这样核心才能把表情回应对应到它自己的回复。每个事件最多 `MAX_REACTIONS_PER_EVENT`（20）项，每项最多 `MAX_REACTION_CHARS`（64）个字符，并且不要报告机器人自己的表情回应。这个事件是可选的。核心只把它用于一件事：回复所针对的人或所有者对机器人某条回复点的赞或踩，就是对那一轮的反馈（规范 §10.5）。其他消息上的表情回应会被丢弃，什么都不保存。
 
 **通道工具。** `adapter.tools` 是一组 `defineChannelTool(spec)` 工具（字段与 `defineTool` 相同，见 §5.3），它们闭包持有该实例已认证的平台客户端，例如 `tg_manage_topic` 或 `discord_manage_thread`。实例启动时宿主注册它们，停止时移除。名称必须列在 `permissions.tools` 中。通道工具只在它所属实例的会话里可见（`ctx.chat.instanceId`）；同一个驱动的多个实例可以声明同名工具，每次调用都会路由到该会话所属的实例。沿用标准 RBAC：`anyOf`、`scopes`、`ownerDmOnly`、超时和输出脱敏。
 
 ```ts
 import { defineChannelTool, z } from "@tgseek/sdk";
 
-// 在 createInstance(instance) 里，与 `port` 并列：
+// inside createInstance(instance), next to `port`:
 tools: [
   defineChannelTool({
     name: "echo_pin_topic",
-    description: "在当前 Echo 会话里置顶一个话题。",
+    description: "Pin a topic in the current Echo chat.",
     schema: z.object({ topicId: z.string() }),
     anyOf: ["mod"],
     scopes: ["chat"],
     async execute(args, ctx) {
-      await callEchoApi(token, ctx.chat.chatId, args.topicId); // 你自己的已认证客户端
+      await callEchoApi(token, ctx.chat.chatId, args.topicId); // your authenticated client
       return { pinned: true };
     },
   }),
@@ -366,7 +582,45 @@ tools: [
 
 ---
 
-## 7. 插件商店
+## 7. 常用做法
+
+常见任务的简短做法。每一个都是脚手架模板（§2.1）里的完整模式，并在那里经过测试。
+
+### 7.1 按会话保存数据
+
+在工具、命令或事件处理函数里使用 `ctx.storage`。它绑定调用所在的会话，所以同一个键在另一个群里是另一个值，插件也不需要自己处理作用域键。`api.storage` 只用于属于整个插件的数据（游标、缓存）。
+
+### 7.2 影响所有人的操作先限定权限
+
+给工具或命令合适的能力：会为所有人改变群的操作用 `anyOf: ["mod"]`，任何成员都可以做的用 `["chat"]`。不要在处理函数里检查名字或角色：核心已经根据通道事件的调用者检查过 `anyOf`，模型调用工具时还会再检查一次。
+
+### 7.3 按需总结一个会话
+
+申请 `chat-history`、`llm` 和一个命令（模板 `observer-llm`）。在处理函数里读取 `api.history.recent(ctx.chat.scopeKey, 50)`，把这些内容发给 `api.llm.generate`，再用返回的答案回复。捕获 `PluginBudgetError`，用一句平实的话回答。因为它会读取会话，插件在所有地方默认关闭，直到有人在某个会话里打开它。
+
+### 7.4 记住群里决定的事
+
+申请 `memory`（模板 `tool-memory-skill`）。在工具里调用 `api.memory.save(ctx.chat.scopeKey, fact)`，并告诉调用者状态的含义：`pending` 不是失败，是在等管理员审阅。附带一个技能，告诉智能体何时调用这个工具。
+
+### 7.5 定时或在外部事件发生时发消息
+
+申请 `interval` 或 `webhook`，再加上 `notify`。用 `api.notify.sendMarkdown(scopeKey, markdown)` 发送到 `api.conversations.list()` 里的会话。如果报告要与上一次运行比较、而且不能重复，请改为注册 playbook：执行器只在报告送达后才提交新状态。
+
+### 7.6 用密钥调用 API
+
+在 `network` 里列出主机，在 `secrets` 里列出密钥类型。管理员把密钥存进保险箱，并授权给 `plugin:<id>`。用 `ctx.http.getJson(url, { auth: { secret: "name" } })` 发送它；先检查 `api.secrets.has("name")`，缺少时给出清楚的错误。插件永远看不到密钥的值，向未列出的主机发请求会抛出异常。
+
+### 7.7 让知识库与某个来源保持同步
+
+提供一个 `kb-importer`（模板 `kb-importer`）。只有这次运行看到了来源里的全部内容时，才返回 `complete: true`；部分运行之后返回 `false`，这样什么都不会被删除。用 `ctx.previous` 跳过没有变化的文档，并把它们列在 `unchanged` 里。
+
+### 7.8 接入一个平台
+
+从 `channel-driver` 模板开始。自己验证每个入站请求，把它转换成标准化事件，交给 `ctx.inbound.dispatch`；通过 `ctx.http.fetch` 发送。凭据以保险箱密钥名称的形式保存在实例设置里，用 `ctx.secrets.resolve` 读取。
+
+---
+
+## 8. 插件市场
 
 市场源是一个 `marketplace.json` 索引的 HTTPS 地址。官方市场源是 `DejavuMoe/tgseek-plugins` 的 `master` 分支；管理员可以添加自己的市场源，也可以关闭任何一个市场源。
 
@@ -374,37 +628,75 @@ tools: [
 
 市场条目也可以是 `kind: "skill"`，即 `SKILL.md` 技能包。它会被下载、核对 SHA-256，并一键安装到技能管理器，默认关闭，更新时保留启用状态和作用域。技能只是提示词文本，不申请任何权限，所以没有权限审阅；请在智能体与权限 → 技能里启用。
 
+条目可以标记为 `deprecated: true`，并用 `replacedBy` 指明应改装的条目。被标记的条目仍然可以安装并继续工作；控制台会在插件市场里和已安装的副本上显示一个标记，并附上替代条目的链接。列在索引 `retired` 列表里的条目已不再维护，不能安装（`410 ITEM_RETIRED`）；已安装的副本会继续运行，并显示一条提示。
+
+官方插件市场只接受使用了核心所缺能力、带有测试、并在用户指南里有一页说明的插件。
+
 镜像里不内置任何插件：插件来自市场源、两个 HTTPS 直链，或上传的文件。
 
 ---
 
-## 8. 安全模型
+## 9. 安全模型
 
 插件是**经管理员批准、运行在同一进程内的代码**。加载器不对 JavaScript 做沙箱隔离。保护服务的是：
 
-1. **代码运行前先审阅。** 没有批准就不会安装，批准绑定到确切的风险等级和权限列表，也绑定到文件内容的 SHA-256。
+1. **代码运行前先审阅。** 没有批准就不会安装，批准绑定到确切的风险等级和权限列表，也绑定到文件内容的 SHA-256。开发模式可以不经新的批准就替换已安装插件的代码，但只限权限与已批准的完全一致、只限使用管理员生成的令牌、并且只在管理员保持该模式打开期间。
 2. **在接口层强制执行。** 每个 `PluginApi` 调用都会对照已批准的权限检查。插件拿到的是 `PluginApi`，拿不到 Cordis `Context`、仓储、核心通道适配器或 LLM 注册表。
-3. **导入筛查。** 插件文件只要导入了三个宿主包和 2.1 节所列纯辅助模块之外的东西，或在运行时加载代码，就会被拒绝。这是纵深防御，不是沙箱：只安装你信任的插件。
-4. **零信任提示**对插件工具和核心工具同样生效：裁剪工具列表、`ToolExecutor` 在执行时重新鉴权、注入可信上下文、`system` 只属于已配对的主人。
-5. **作用域隔离。** 工具存储以可信的作用域键为键，工具无法访问其他会话的数据。
-6. **出站。** 功能插件只能通过只读连接器访问它获批的主机。通道实例可以使用其他请求方法，但同样只能访问获批的主机。
-7. **密钥。** 功能插件只能让保险箱把密钥附加到自己的请求上。只有通道实例能读取明文，而且只限管理员授权给该实例的密钥。密钥使用方列表里的 `*` 永远不包含插件。
-8. **默认停用。** 新插件在管理员打开开关之前什么都不做。
+3. **导入筛查。** 插件文件只要导入了三个宿主包和 §2.4 所列纯辅助模块之外的东西，或在运行时加载代码，就会被拒绝。这是纵深防御，不是沙箱：只安装你信任的插件。
+4. **零信任提示**对插件的工具和命令与核心工具同样生效：裁剪工具列表、`ToolExecutor` 在执行时重新鉴权、注入可信上下文、`system` 只属于已配对的所有者。命令是否运行由通道事件决定，绝不由措辞决定。
+5. **作用域隔离。** 存储以可信的作用域键为键；处理函数无法访问其他会话的数据。会读取会话的插件只在管理员或该会话的版主打开了开关的地方运行。
+6. **读取不等于操控。** 观察者在事后拿到一份副本，不能拦截或修改消息。插件对一轮对话的报告是不可信的证据，不会教会任何东西；它保存的事实要经过核心的筛查，标记上插件的 id，并且可以撤销。插件永远读不到个人档案、所有者的规则或其他会话通道的工具调用。
+7. **出站。** 功能插件只能通过只读连接器访问它获批的主机。通道实例可以使用其他请求方法，但同样只能访问获批的主机。
+8. **密钥。** 功能插件只能让保险箱把密钥附加到自己的请求上。只有通道实例能读取明文，而且只限管理员授权给该实例的密钥。密钥使用方列表里的 `*` 永远不包含插件。插件读到的消息和它的模型调用里，已登记的密钥都会被遮盖。
+9. **计量的模型使用。** 插件的模型调用不带工具，计入它自己的每日额度，并记在它自己的用量用途下。
+10. **默认停用。** 新插件在管理员打开开关之前什么都不做。
 
-`test/plugin-sdk-lint.test.ts` 让 `examples/plugins/` 里的示例比加载器更严格：它们只导入 `@tgseek/sdk` 和自己的文件，不使用 `Bun.*`、`process.*`、`globalThis`、`fetch`、`WebSocket`、`XMLHttpRequest`、`EventSource` 或 `Worker`。
-
----
-
-## 9. 测试插件
-
-`test/plugin-engine-v2.test.ts` 把真实的插件文件安装到临时 `DATA_DIR`（由 `test/plugin-bundles.ts` 生成），覆盖宿主单例、工具、通道驱动、热升级、审批关卡和哈希校验。`test/plugin-sdk.test.ts` 在测试内核里挂载 SDK 插件（经 `ToolExecutor` 调用工具、存储隔离、权限拒绝、playbook、清理）。运行 `pnpm test`。
+`test/plugin-sdk-lint.test.ts` 让脚手架模板和测试固件比加载器更严格：它们只导入 `@tgseek/sdk` 和自己的文件（模板的测试另外可以导入 `@tgseek/sdk/testing` 和 `bun:test`），不使用 `Bun.*`、`process.*`、`globalThis`、`fetch`、`WebSocket`、`XMLHttpRequest`、`EventSource` 或 `Worker`。通道驱动唯一的网络调用是 `ctx.http.fetch`，即 SDK 自己的出口。
 
 ---
 
-## 10. 设计说明
+## 10. 测试插件
+
+`@tgseek/sdk/testing` 是一个模拟宿主：它像服务那样挂载插件，执行同样的权限检查，并让测试扮演调用者。
+
+```ts
+import { expect, test } from "bun:test";
+import { createTestHost, TEST_CHAT } from "@tgseek/sdk/testing";
+import plugin from "../src/index";
+
+test("a note is saved for the conversation of the call", async () => {
+  const host = await createTestHost(plugin, { config: { maxNotes: 3 } });
+  expect(await host.callTool("notes_add", { text: "ship on Friday" })).toEqual({ saved: true, total: 1 });
+  expect(host.storage(TEST_CHAT).get("notes")).toEqual(["ship on Friday"]);
+});
+```
+
+| 测试要做的事 | 用法 |
+| --- | --- |
+| 以某个调用者的身份调用工具或命令 | `host.callTool(name, args, options?)`、`host.command("/name args", options?)`；`options.caller` 设置能力，`options.scopeKey` 设置会话 |
+| 投递一个事件 | `host.message(…)`、`host.member(…)`、`host.reaction(…)`、`host.press(message, button)` |
+| 在某处打开或关闭插件 | `enabledIn` 选项、`host.enable(scopeKey)`、`host.disable(scopeKey)` |
+| 应答插件的 HTTP 和模型调用 | `http` 和 `llm` 选项；`host.llmCalls`、`host.llmUsed`、`llmBudget` |
+| 准备历史和记忆 | `host.seedHistory(…)`、`host.seedMemory(…)`、`host.memories(scopeKey)`、`memoryMode` |
+| 运行一个提供者 | `host.search(query)`、`host.fetchKb(importerId, source, previous?)` |
+| 发送 Webhook、运行定时任务 | `host.webhook(request)`、`host.tick()` |
+| 运行一个通道驱动实例 | `host.channel({ config, secrets, http })`：它的 `adapter`、派发出的 `events`、出站的 `requests` |
+
+每次调用都返回插件发出的内容（`SentMessage[]`：`markdown`、`buttons`、`media`）。真实宿主会拒绝的调用在这里也会以同样方式被拒绝：调用者无权使用的工具、插件没有申请的权限（`PluginPermissionError`）、插件没有打开开关的会话（`PluginScopeError`）。
+
+模拟宿主检查的是插件的逻辑。发布之前，还要把构建好的插件文件装到真实的服务里：只有插件引擎会检查插件文件本身。
+
+在本仓库里，`test/sdk-package.test.ts` 构建两个 npm 包，把每个模板生成到一个空项目里，并在那里运行类型检查、测试和构建；`test/e2e-v064.test.ts` 把脚手架生成的插件安装到真实进程里；`test/plugin-engine-v2.test.ts` 和 `test/plugin-sdk.test.ts` 覆盖插件引擎和接口层。
+
+---
+
+## 11. 设计说明
 
 - **为什么在运行时安装？** 管理员运行的是发布好的镜像。安装、升级和卸载插件不应该需要重新构建或重启，通道也应该能在不改动核心的情况下替换。
 - **为什么用内容寻址的文件？** 一个版本对应一个文件、一个模块身份：升级和回滚不会拿到旧代码，文件名本身就是校验和。
 - **为什么由宿主提供模块？** 插件如果自带一份 `zod` 或 `cordis`，与核心之间的 `instanceof` 和 schema 检查就会失败。共享三个包让插件文件更小，也保持兼容。
 - **为什么是接口层而不是 Cordis `Context`？** 核心可以在内部变化时保持 `PluginApi` 稳定，而且它是执行权限检查的唯一位置。
-- **v2 不包含**：功能插件直接调用模型（playbook 可以请求一次分析步骤）、可安装的 `template` 包、经插件引擎安装的 `skill` 包（技能有自己的市场安装流程），以及基于 MCP 的远程插件（路线图）。主动消息已有 `api.notify.sendMarkdown`。
+- **为什么清单由构建写出？** 两个必须一致的文件迟早会不一致。代码是插件说明自己是什么的唯一位置，而管理员批准的仍然是清单，不是代码。
+- **为什么每个会话一个开关？** 管理员为另一个群安装了某个插件，不代表这个群同意被读取。会读取会话的插件在所有地方默认关闭。
+- **为什么插件不能教智能体？** 一条经验会改变智能体对待它所接触的每个人的方式。只有一个人自己的反馈可以这样做；插件的报告是给管理员看的证据。
+- **SDK 2.2 不包含**：带工具的模型调用、可安装的 `template` 包、经插件引擎安装的 `skill` 包（技能有自己的市场安装流程），以及基于 MCP 的远程插件（路线图）。

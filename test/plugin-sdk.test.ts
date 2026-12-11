@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
-import chatNotes from "../examples/plugins/chat-notes";
+import chatNotes from "./fixtures/plugins/chat-notes";
 import type { AppConfig } from "../src/config";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";
@@ -29,7 +29,7 @@ import type { ToolContext } from "../src/tools/types";
 import { createPlaybookPreview } from "../src/web-admin/routes";
 import { isPublicIp } from "../src/web/ssrf";
 import { TaskTracker } from "../src/util/tasks";
-import { webToolkit } from "../examples/plugins/web-toolkit";
+import { webToolkit } from "./fixtures/plugins/web-toolkit";
 import { dmScope, FakeLlm, freshRepos, GROUP_ID, groupScope, makePort, makeServices, OWNER_ID, silentLog, TEST_KEY, toolCtx } from "./helpers";
 
 const OTHER_GROUP = "-100456";
@@ -164,14 +164,14 @@ describe("extension plugins", () => {
     expect(runs).toBe(1);
     expect(h.tools.has("demo_echo")).toBe(true);
     expect(h.playbooks.get("demo-watch")).toBeDefined();
-    expect(h.manager.status()[0]?.contributes).toEqual({ tools: ["demo_echo"], playbooks: ["demo-watch"], channels: [], intervals: 1 });
+    expect(h.manager.status()[0]?.contributes).toEqual({ tools: ["demo_echo"], playbooks: ["demo-watch"], channels: [], intervals: 1, commands: [], events: [], skills: [], providers: [] });
 
     await h.manager.disable("demo");
     expect(h.tools.has("demo_echo")).toBe(false);
     expect(h.playbooks.get("demo-watch")).toBeUndefined();
     expect(seen?.aborted).toBe(true);
     expect(disposed).toBe(1);
-    expect(h.manager.status()[0]?.contributes).toEqual({ tools: [], playbooks: [], channels: [], intervals: 0 });
+    expect(h.manager.status()[0]?.contributes).toEqual({ tools: [], playbooks: [], channels: [], intervals: 0, commands: [], events: [], skills: [], providers: [] });
 
     await h.manager.enable("demo");
     await h.manager.reload("demo", { n: 2 });
@@ -367,6 +367,13 @@ describe("extension plugins", () => {
     const custom = await api.http.getJson<{ key: string }>(`${base}/a`, { auth: { secret: "svc-token", header: "X-Api-Key", scheme: "" } });
     expect(custom.data?.key).toBe("[redacted]");
     expect(receivedHeaders.get("x-api-key")).toBe("tok-123");
+    // A text download takes a secret the same way, reports the response headers and never hands the value back.
+    const text = await api.http.getText(`${base}/a`, { auth: { secret: "svc-token" } });
+    expect(receivedHeaders.get("authorization")).toBe("Bearer tok-123");
+    expect(text.headers.get("content-type")).toContain("json");
+    expect(text.text).toContain("[redacted]");
+    expect(text.text).not.toContain("tok-123");
+    await expect(api.http.getText(`${base}/a`, { auth: { secret: "wild" } })).rejects.toBeInstanceOf(PluginToolError);
     // `*` covers playbooks, never plugins.
     await expect(api.http.getJson(`${base}/a`, { auth: { secret: "wild" } })).rejects.toBeInstanceOf(PluginToolError);
     const missing = await api.http.getJson(`${base}/a`, { auth: { secret: "missing" } }).catch((e: unknown) => e);

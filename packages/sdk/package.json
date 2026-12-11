@@ -1,0 +1,44 @@
+{
+  "name": "@tgseek/sdk",
+  "version": "2.2.0",
+  "description": "Plugin SDK of tgseek: type declarations, the define* helpers, a mock host for tests and the tgseek-plugin build tool.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/DejavuMoe/tgseek/blob/master/docs/plugin-sdk.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DejavuMoe/tgseek.git",
+    "directory": "packages/sdk"
+  },
+  "keywords": ["tgseek", "plugin", "sdk", "bot"],
+  "exports": {
+    ".": {
+      "types": "./dist/types/contract/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/types/testing/index.d.ts",
+      "default": "./dist/testing.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/types/contract/index.d.ts",
+  "bin": {
+    "tgseek-plugin": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "peerDependencies": {
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

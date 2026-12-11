@@ -1,6 +1,17 @@
 import { LocalizedError, msg, td } from "../i18n";
 import { type CoverageGap, GITHUB_API_BASE, GITHUB_API_VERSION, gapFromError } from "./github";
 import { httpError, type ReadOnlyHttpClient } from "./http-ro";
+import type {
+  AdvisoryLookupResult,
+  AffectedPackage,
+  GhsaAdvisory,
+  KevEntry,
+  KevLookup,
+  NvdCve,
+  OsvVulnerability,
+  SourceResult,
+  SourceStatus,
+} from "../sdk/contract/connectors";
 
 /**
  * Read-only security advisory lookup (§12.3.4 impact triage): GitHub Advisory
@@ -18,98 +29,17 @@ export const GHSA_RE = /^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$/i;
 export const CVE_RE = /^CVE-\d{4}-\d{4,}$/i;
 const OSV_ID_RE = /^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9._:-]+$/;
 
-export type SourceResult<T> = { ok: true; data: T } | { ok: false; gap: CoverageGap };
-
-export interface AffectedPackage {
-  ecosystem: string | null;
-  name: string | null;
-  vulnerableRange: string | null;
-  patched: string | null;
-}
-
-export interface GhsaAdvisory {
-  ghsaId: string;
-  cveId: string | null;
-  summary: string;
-  severity: string | null;
-  cvssScore: number | null;
-  publishedAt: string | null;
-  updatedAt: string | null;
-  withdrawnAt: string | null;
-  htmlUrl: string | null;
-  references: string[];
-  affected: AffectedPackage[];
-}
-
-export interface OsvVulnerability {
-  id: string;
-  aliases: string[];
-  summary: string | null;
-  details: string | null;
-  published: string | null;
-  modified: string | null;
-  withdrawn: string | null;
-  severity: Array<{ type: string; score: string }>;
-  affected: Array<{ ecosystem: string | null; name: string | null; ranges: Array<{ type: string; events: Array<Record<string, string>> }>; versions: string[] }>;
-  references: string[];
-}
-
-export interface NvdCve {
-  cveId: string;
-  description: string | null;
-  baseScore: number | null;
-  baseSeverity: string | null;
-  vectorString: string | null;
-  published: string | null;
-  lastModified: string | null;
-  vulnStatus: string | null;
-  references: string[];
-}
-
-export interface KevEntry {
-  cveId: string;
-  vendorProject: string;
-  product: string;
-  vulnerabilityName: string;
-  dateAdded: string;
-  dueDate: string | null;
-  knownRansomwareCampaignUse: string | null;
-  shortDescription: string | null;
-  requiredAction: string | null;
-}
-
-export interface KevLookup {
-  inKev: boolean;
-  entry?: KevEntry;
-  /** Set when the catalog could not be read: `inKev: false` is then unknown, not "no". */
-  gap?: CoverageGap;
-}
-
-export type SourceStatus = "ok" | "not_found" | "error" | "skipped";
-
-export interface AdvisoryLookupResult {
-  /** Normalized id that was asked for. */
-  id: string;
-  ghsaId: string | null;
-  cveIds: string[];
-  aliases: string[];
-  summary: string | null;
-  /** GHSA severity, else NVD base severity (lowercase). */
-  severity: string | null;
-  cvssScore: number | null;
-  publishedAt: string | null;
-  withdrawn: boolean;
-  /** null when the KEV catalog was unavailable. */
-  inKev: boolean | null;
-  kevEntries: KevEntry[];
-  affected: AffectedPackage[];
-  references: string[];
-  sources: { ghsa: SourceStatus; osv: SourceStatus; nvd: SourceStatus; kev: SourceStatus };
-  gaps: CoverageGap[];
-  ghsa?: GhsaAdvisory;
-  osv?: OsvVulnerability;
-  nvd?: NvdCve[];
-}
+export type {
+  AdvisoryLookupResult,
+  AffectedPackage,
+  GhsaAdvisory,
+  KevEntry,
+  KevLookup,
+  NvdCve,
+  OsvVulnerability,
+  SourceResult,
+  SourceStatus,
+} from "../sdk/contract/connectors";
 
 export interface AdvisoryLookupClientOptions {
   githubToken?: string;

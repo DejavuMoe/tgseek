@@ -10,15 +10,16 @@ Welcome to the **tgseek** documentation index. Repository documentation defaults
 | --- | --- | --- | --- |
 | [README.md](../README.md) | Users & Operators | Product overview, capabilities, quick start, env vars, and operations | [README.zh-CN.md](../README.zh-CN.md) |
 | [AGENTS.md](../AGENTS.md) | AI Coding Agents & Contributors | Canonical engineering contract, repo map, hard invariants, commands, and workflow (`CLAUDE.md` points here) | — |
-| [Engineering Specification](spec.md) | Architects, Developers & Agents | Authoritative system architecture, security boundaries, DB schema (`v8`), channel/plugin/MCP contracts and Web Admin API (`v3.4.0`, tgseek `v0.6.x`) | [工程规范](zh-CN/spec.md) |
+| [Engineering Specification](spec.md) | Architects, Developers & Agents | Authoritative system architecture, security boundaries, DB schema (`v9`), channel/plugin/MCP contracts and Web Admin API (`v3.5.0`, tgseek `v0.6.x`) | [工程规范](zh-CN/spec.md) |
 | [Roadmap & Progress](roadmap.md) | Maintainers & Agents | Current `v0.6.3` baseline, the `v0.6.x` roadmap, shipped milestones, release checklist and known limits | [路线图与进度](zh-CN/roadmap.md) |
-| [Plugin SDK](plugin-sdk.md) | Plugin Developers & Agents | How to write, build, install and test plugins and channel drivers (SDK v2), permissions and approval, and the security model they run under | [插件 SDK](zh-CN/plugin-sdk.md) |
+| [Plugin SDK](plugin-sdk.md) | Plugin Developers & Agents | How to write, build, install and test plugins and channel drivers (SDK 2.2): the scaffold, permissions and approval, the API, a cookbook, and the security model they run under | [插件 SDK](zh-CN/plugin-sdk.md) |
+| [Reference](reference/README.md) | Developers, Operators & Agents | Generated from the code (`pnpm run docs:gen`): core tools, runtime settings, plugin permissions with limits and error codes, the SDK declarations | — (English only) |
 | [Manual Test Checklist](manual-test.md) | Operators & QA | End-to-end VPS acceptance checklist with exact prompts and expected outcomes | [上线测试清单](zh-CN/manual-test.md) |
 | [CHANGELOG.md](../CHANGELOG.md) | Users & CI | Keep a Changelog history and upgrade notes (parsed by `.github/workflows/ci.yml` on tag releases) | [变更记录](zh-CN/CHANGELOG.md) |
 
 ## User Guide
 
-The [User Guide](guide/README.md) is for operators: getting started, one page per chat platform, who may talk to the bot, web search, memory, the knowledge base and learning, attaching a browser through MCP, and troubleshooting.
+The [User Guide](guide/README.md) is for operators: getting started, one page per chat platform, who may talk to the bot, web search, memory, the knowledge base and learning, plugins (installing them, the official feature plugins, writing your own), attaching a browser through MCP, and troubleshooting.
 
 ## Documentation Maintenance Rules
 

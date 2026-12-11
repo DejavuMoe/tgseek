@@ -20,14 +20,5 @@ export class PluginStorageError extends LocalizedError {
   }
 }
 
-/** The plugin used something its manifest did not ask for; the call is refused. */
-export class PluginPermissionError extends Error {
-  override name = "PluginPermissionError";
-  constructor(
-    readonly pluginId: string,
-    readonly domain: string,
-    readonly entry: string,
-  ) {
-    super(`plugin ${pluginId} has no "${domain}" permission for ${entry}`);
-  }
-}
+/** These carry no wording for a reader, so the host uses the contract classes as they are. */
+export { PluginBudgetError, PluginPermissionError, PluginScopeError } from "./contract/errors";

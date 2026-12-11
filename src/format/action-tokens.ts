@@ -11,6 +11,16 @@ export interface ActionContext<T> {
   /** Platform user id of whoever pressed the button. */
   fromId: string;
   payload: T;
+  /** Display name of whoever pressed the button, when the channel event carried it. */
+  fromName?: string;
+  /** The message the button is under, when the platform reports it. */
+  messageId?: string;
+}
+
+/** What the channel event adds to a button press besides who pressed it. */
+export interface ActionPress {
+  fromName?: string;
+  messageId?: string;
 }
 
 export type ActionHandler<T = unknown> = (context: ActionContext<T>) => void | Promise<void>;
@@ -36,7 +46,7 @@ export interface ActionSpec<T> {
 
 export interface ActionToken extends Omit<ActionSpec<unknown>, "handler" | "createdBy"> {
   expiresAt: number;
-  run: (scope: Scope, fromId: string) => void | Promise<void>;
+  run: (scope: Scope, fromId: string, press?: ActionPress) => void | Promise<void>;
 }
 
 /** What a persisted token stores besides kind/scope (the table has a single payload column). */
@@ -164,10 +174,10 @@ export class ActionTokenStore {
       payload,
       requiredCaps,
       expiresAt,
-      run: (scope, fromId) => {
+      run: (scope, fromId, press) => {
         const h = handler ?? this.kinds.get(kind);
         if (!h) throw new Error(`action kind not registered: ${kind}`);
-        return h({ kind, scope, fromId, payload });
+        return h({ kind, scope, fromId, payload, ...(press?.fromName ? { fromName: press.fromName } : {}), ...(press?.messageId ? { messageId: press.messageId } : {}) });
       },
     };
   }

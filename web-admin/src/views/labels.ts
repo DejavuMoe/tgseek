@@ -1,7 +1,7 @@
 /** Shared labels and tones for states that several screens show. */
 import { t } from "../lib/i18n.svelte";
 import type {
-  ChannelState, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
+  ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
 } from "../lib/types";
 import type { ChannelInstance } from "../lib/types";
 
@@ -167,6 +167,34 @@ export function retirementText(retired: Retirement): string {
   if (retired.reason === "merged") return retired.replacedBy ? t("retired.merged", { id: retired.replacedBy }) : t("retired.mergedPlain");
   if (retired.reason === "builtin") return t("retired.builtin");
   return t("retired.discontinued");
+}
+
+/** Why an installed or offered plugin should be replaced, in plain words (its marketplace still offers it). */
+export function deprecationText(deprecated: Deprecation): string {
+  return deprecated.replacedBy ? t("deprecated.replacedBy", { id: deprecated.replacedBy }) : t("deprecated.plain");
+}
+
+/** A kind of event a plugin reads (`contributes.events`); an unknown kind shows as it is. */
+export function pluginEventLabel(event: string): string {
+  switch (event) {
+    case "message": return t("prt.event.message");
+    case "member": return t("prt.event.member");
+    case "reaction": return t("prt.event.reaction");
+    case "action": return t("prt.event.action");
+    default: return event;
+  }
+}
+
+/** Why the last pull of a knowledge-base source failed (`lastError` is a code); an unknown code shows as it is. */
+export function kbSourceErrorLabel(code: string): string {
+  switch (code) {
+    case "KB_SOURCE_TIMEOUT": return t("kbsrc.err.timeout");
+    case "KB_IMPORTER_UNAVAILABLE": return t("kbsrc.err.unavailable");
+    case "KB_SOURCE_CONFIG": return t("kbsrc.err.config");
+    case "KB_SOURCE_RESULT": return t("kbsrc.err.result");
+    case "KB_SOURCE_FAILED": return t("kbsrc.err.failed");
+    default: return code;
+  }
 }
 
 export function kbSourceLabel(kind: string): string {
@@ -376,7 +404,7 @@ export function searchProviderLabel(provider: string): string {
     case "brave": return t("srch.provider.brave");
     case "tavily": return t("srch.provider.tavily");
     case "native": return t("srch.provider.native");
-    default: return provider;
+    default: return provider.startsWith("plugin:") ? t("srch.provider.plugin", { id: provider.slice(7) }) : provider;
   }
 }
 
@@ -391,6 +419,8 @@ export function searchProblemLabel(problem: string): string {
     case "no_native_search": return t("srch.problem.no_native_search");
     case "native_unknown": return t("srch.problem.native_unknown");
     case "nothing_available": return t("srch.problem.nothing_available");
+    case "no_plugin": return t("srch.problem.no_plugin");
+    case "plugin_unavailable": return t("srch.problem.plugin_unavailable");
     default: return problem;
   }
 }

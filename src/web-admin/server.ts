@@ -2,6 +2,7 @@ import { APP_VERSION, type AdminWebConfig } from "../config";
 import { t, td } from "../i18n";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH } from "../memory/kb";
 import { KB_IMPORT_BODY_LIMIT, KB_IMPORT_PATH } from "./kb-routes";
+import { DEV_UPLOAD_PATH, handleDevUpload } from "./plugin-routes";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
 import { isValidPluginId } from "../plugins/ids";
 import { isValidInstanceId } from "../scope";
@@ -232,7 +233,7 @@ export class WebAdminServer {
     // Body limits per route. A body without a declared length is refused, so the limit cannot be sidestepped by chunking.
     if (req.headers.has("transfer-encoding")) return error(411, t(locale, "api.server.lengthRequired"));
     const declared = req.headers.get("content-length");
-    const limit = pathname === UPLOAD_PATH ? UPLOAD_BODY_LIMIT
+    const limit = pathname === UPLOAD_PATH || pathname === DEV_UPLOAD_PATH ? UPLOAD_BODY_LIMIT
       : hook || pluginHook ? HOOK_BODY_LIMIT
       : pathname === "/api/kb/file" && method === "PUT" ? KB_BODY_LIMIT
       : pathname === KB_IMPORT_PATH && method === "POST" ? KB_IMPORT_BODY_LIMIT
@@ -256,6 +257,14 @@ export class WebAdminServer {
     // Liveness for `--healthcheck` and load balancers: no session, no secrets.
     if (pathname === "/api/healthz" && (method === "GET" || method === "HEAD")) {
       return Response.json({ ok: true, version: APP_VERSION, setupRequired: auth.setupRequired });
+    }
+    // Development mode: `tgseek-plugin dev` uploads with its own token instead of a session. Nothing is installed
+    // before the admin account exists, and the handler refuses everything while the mode is off.
+    if (pathname === DEV_UPLOAD_PATH) {
+      if (auth.setupRequired) return error(403, ADMIN_SETUP_REQUIRED, ADMIN_SETUP_REQUIRED);
+      allowSlowResponse();
+      const { repos, pluginEngine, runtimeSettings } = this.deps;
+      return handleDevUpload(req, { repos, engine: pluginEngine, devMode: runtimeSettings ? () => runtimeSettings.values.pluginDevMode : undefined });
     }
     if (pathname === "/api/auth/login" && method === "POST") return auth.login(req, ip);
     const session = auth.session(req);

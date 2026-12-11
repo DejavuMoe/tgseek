@@ -16,8 +16,10 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "paths": {
-      "@tgseek/sdk": ["./src/sdk/index.ts"]
+      "@tgseek/sdk": ["./src/sdk/index.ts"],
+      "@tgseek/sdk/testing": ["./src/sdk/testing/index.ts"]
     }
   },
-  "include": ["src", "test", "examples", "scripts/ui-e2e.ts"]
+  "include": ["src", "test", "packages", "scripts/ui-e2e.ts"],
+  "exclude": ["packages/*/dist", "**/node_modules"]
 }

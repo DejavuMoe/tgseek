@@ -38,6 +38,7 @@ import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured, parseJsonAnswer } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
+import { PLUGIN_ID_RE } from "../plugins/ids";
 import { GLOBAL_SCOPE_KEY, isProfileScopeKey, parseScopeKey, profileScopeKey } from "../scope";
 import type { TaskTracker } from "../util/tasks";
 import { PROFILE_MAX_ENTRIES, profileVisibility } from "./profile";
@@ -192,6 +193,8 @@ interface WriteAuthor {
   origin: LearningOrigin;
   userId: string | null;
   evidence: LearningEvidence;
+  /** Where the ledger says the change came from; `turn` unless a plugin asked for it. */
+  source?: "turn" | "plugin";
 }
 
 /** One fact on its way into memory, with where it goes already decided in code. */
@@ -203,6 +206,8 @@ interface WriteCandidate {
   /** Only for a profile scope: whether the entry may follow the person into groups. */
   interaction?: boolean;
   expiresInDays?: number | null;
+  /** Set for a fact a plugin asked to keep: the memory names that plugin as its source. */
+  pluginId?: string;
 }
 
 export interface AutoExtractResult {
@@ -476,6 +481,34 @@ export class AutoExtractService {
     return result;
   }
 
+  /**
+   * A fact a plugin asks to keep (v0.6.4, PL-1). It takes the shared write
+   * path into that one conversation: never `global`, never a profile, never a
+   * rule. The ledger lists it as untrusted evidence from that plugin, so it
+   * can be reviewed and undone like any learned fact, and in `confirm` mode it
+   * waits for the owner. The caller has checked that the plugin is switched on
+   * in the conversation.
+   */
+  async writeFromPlugin(
+    input: { pluginId: string; scopeKey: string; fact: string; category: "fact" | "preference" | "event"; targetUserId: string | null; expiresInDays?: number },
+    now = Date.now(),
+  ): Promise<AutoExtractResult> {
+    const conversation = parseScopeKey(input.scopeKey);
+    if (!conversation || input.scopeKey === GLOBAL_SCOPE_KEY || isProfileScopeKey(input.scopeKey) || !PLUGIN_ID_RE.test(input.pluginId)) return emptyResult();
+    const category = input.category === "preference" || input.category === "event" ? input.category : "fact";
+    const candidate: WriteCandidate = {
+      scopeKey: input.scopeKey,
+      fact: input.fact.trim(),
+      category,
+      targetUserId: input.targetUserId,
+      expiresInDays: input.expiresInDays ?? null,
+      pluginId: input.pluginId,
+    };
+    return this.write(input.scopeKey, [candidate], now, {
+      origin: "untrusted", userId: null, evidence: { reason: `saved by plugin ${input.pluginId}` }, source: "plugin",
+    });
+  }
+
   private async neighbours(candidate: WriteCandidate, now: number): Promise<Memory[]> {
     const query = { scopeKey: candidate.scopeKey, query: candidate.fact, limit: WRITE_NEIGHBOURS, related: true, now };
     try {
@@ -504,7 +537,7 @@ export class AutoExtractService {
     const kindOf = (candidate: WriteCandidate) => (candidate.interaction !== undefined ? "profile" as const : "fact" as const);
     const entry = (candidate: WriteCandidate) => ({
       kind: kindOf(candidate), scopeKey: candidate.scopeKey, origin: author.origin, originUserId: author.userId,
-      source: "turn" as const, evidence: author.evidence, createdAt: now,
+      source: author.source ?? ("turn" as const), evidence: author.evidence, createdAt: now,
     });
     const seen = new Set<string>();
     const pending: Array<{ candidate: WriteCandidate; near: Memory[] }> = [];
@@ -530,7 +563,9 @@ export class AutoExtractService {
 
     // One model call for every candidate that has something to be compared with; the rest are new by construction.
     const decisions = new Map<number, z.infer<typeof DecisionSchema>["decisions"][number]>();
-    const contested = pending.map((item, index) => ({ ...item, index })).filter((item) => item.near.length > 0);
+    // A plugin's fact is never weighed by a model: it is added as new or dropped as a repetition, so a plugin
+    // cannot have an existing memory rewritten or replaced, and its saves cost no model call of their own.
+    const contested = pending.map((item, index) => ({ ...item, index })).filter((item) => item.near.length > 0 && !item.candidate.pluginId);
     if (contested.length > 0 && this.slot()) {
       const input = contested
         .map(({ candidate, near, index }) => [
@@ -623,10 +658,13 @@ export class AutoExtractService {
       targetUserId: typeof raw?.targetUserId === "string" ? raw.targetUserId : null,
       ...(isProfileScopeKey(scopeKey) ? { interaction: raw?.interaction === true } : {}),
       expiresInDays: typeof raw?.expiresInDays === "number" ? raw.expiresInDays : null,
+      ...(typeof raw?.pluginId === "string" && PLUGIN_ID_RE.test(raw.pluginId) ? { pluginId: raw.pluginId } : {}),
     };
     const now = Date.now();
     const duplicate = this.deps.repos.memories.findDuplicate(scopeKey, fact, now);
-    const memory = duplicate ?? this.add(candidate, now);
+    // A memory says it already: the entry is closed without a target, so undoing it cannot retire that memory.
+    if (duplicate) return { targetId: "", after: { ...memoryState(duplicate), duplicate: true } };
+    const memory = this.add(candidate, now);
     if (!memory) throw new LedgerError("this memory is full of pinned entries", "FAILED");
     return { targetId: String(memory.id), after: memoryState(memory) };
   }
@@ -654,7 +692,8 @@ export class AutoExtractService {
     const profile = candidate.interaction !== undefined;
     const cap = profile ? PROFILE_MAX_ENTRIES : SCOPE_MEMORY_CAP;
     if (memories.countByScope(candidate.scopeKey, now) >= cap) {
-      const victim = memories.evictionCandidate(candidate.scopeKey, now);
+      // A plugin makes room only among what it saved itself; what people said is never pushed out by it.
+      const victim = memories.evictionCandidate(candidate.scopeKey, now, candidate.pluginId ? `plugin:${candidate.pluginId}` : undefined);
       if (!victim || !memories.retire(candidate.scopeKey, victim.id, "evicted", { at: now })) return null;
     }
     const days = candidate.expiresInDays ?? (candidate.category === "event" ? EVENT_DEFAULT_DAYS : null);
@@ -662,11 +701,11 @@ export class AutoExtractService {
       scopeKey: candidate.scopeKey,
       targetUserId: candidate.targetUserId,
       fact: candidate.fact,
-      createdBy: AUTO_EXTRACT_ACTOR,
+      createdBy: candidate.pluginId ? `plugin:${candidate.pluginId}` : AUTO_EXTRACT_ACTOR,
       category: candidate.category,
       pinned: false,
       expiresAt: days ? now + days * DAY_MS : null,
-      source: "auto",
+      source: candidate.pluginId ? `plugin:${candidate.pluginId}` : "auto",
       confidence: AUTO_CONFIDENCE,
       visibility: profile ? profileVisibility(candidate.category, candidate.interaction ?? false) : "scope",
     });

@@ -1,5 +1,5 @@
-import type { z } from "zod";
 import type { CoverageGap, ReadOnlyHttpClient } from "../connectors";
+import type { PlaybookShape } from "../sdk/contract/playbook";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { LocalizedError, msg, type Msg } from "../i18n";
 import type { LlmClient } from "../llm/types";
@@ -7,6 +7,14 @@ import type { Logger } from "../logger";
 import type { SecretsVault } from "../secrets/vault";
 
 export type { CoverageGap };
+export { PlaybookAbortError } from "../sdk/contract/playbook";
+export type {
+  PlaybookCollectResult,
+  PlaybookRender,
+  PlaybookSecretRequirement,
+  PlaybookSetup,
+  PlaybookSetupField,
+} from "../sdk/contract/playbook";
 
 /**
  * Everything one playbook stage may use (§12.3.3). Stages never see the
@@ -37,83 +45,15 @@ export interface PlaybookContext<TParams = unknown> {
   log: Logger;
 }
 
-export interface PlaybookCollectResult<TCollected> {
-  collected: TCollected;
-  /** Everything that could not be checked; never silently treated as "no risk". */
-  coverageGaps: CoverageGap[];
-}
-
-export interface PlaybookRender<TState> {
-  /** `deliver` sends the report and commits; `skipped` sends nothing and keeps the old state. */
-  outcome: "deliver" | "skipped";
-  markdown?: string;
-  /** One-line run summary stored in `task_runs`. */
-  summary: string;
-  nextState: TState;
-  /** File name for the folded-report `.md` attachment. */
-  attachmentName?: string;
-}
-
-/** A vault credential a template needs before a job can be created from it. */
-export interface PlaybookSecretRequirement {
-  /** Param key holding the secret name; must also be listed in `secretParams`. */
-  param: string;
-  /** Suggested `kind` for the stored secret (`github_pat`, `bearer`, …). */
-  kind: string;
-  label: string;
-  /** What the credential is and which permissions it needs. */
-  hint: string;
-  /** The template also runs without it (e.g. a public JSON endpoint). */
-  optional?: boolean;
-}
-
-/** A user-facing param of the template's setup form; advanced params stay out of it. */
-export interface PlaybookSetupField {
-  label: string;
-  hint?: string;
-  placeholder?: string;
-  choices?: readonly string[];
-}
-
-/**
- * Template metadata (§12.3.4): what creating a job from this playbook takes.
- * Both the chat tool (`job_manage action=templates`) and the Web Admin
- * "create from template" form are driven by it.
- */
-export interface PlaybookSetup {
-  /** 5-field cron used when the user gives no schedule. */
-  defaultCron: string;
-  secrets?: readonly PlaybookSecretRequirement[];
-  /** Form fields in display order; keys are `paramsSchema` keys. */
-  fields?: Readonly<Record<string, PlaybookSetupField>>;
-}
-
 /**
  * A three-stage Hybrid Playbook (§12.3.3): deterministic collection, an
  * optional bounded LLM analysis, then deterministic rendering. Throwing from
  * `collect` (or `PlaybookAbortError` anywhere) fails the run and preserves the
- * previous baseline.
+ * previous baseline. The shape is part of the plugin contract; inside the core
+ * a stage sees the full `PlaybookContext`.
  */
-export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollected = unknown, TAnalysis = unknown, TContext = PlaybookContext<TParams>> {
-  id: string;
-  title: string;
-  description: string;
-  /** Stored in `task_states.schema_version`; a mismatching stored state is treated as absent. */
-  schemaVersion: number;
-  paramsSchema: z.ZodType<TParams>;
-  stateSchema: z.ZodType<TState>;
-  /** Param keys that bind vault secrets: only the owner may set them. */
-  secretConsumer?: string;
-  secretParams?: readonly string[];
-  /** Template metadata for creating jobs; absent means "params only, daily 09:00". */
-  setup?: PlaybookSetup;
-  collect(ctx: TContext, prevState: TState | null): Promise<PlaybookCollectResult<TCollected>>;
-  analyze?(ctx: TContext, collected: TCollected, prevState: TState | null): Promise<TAnalysis>;
-  render(
-    ctx: TContext,
-    input: { collected: TCollected; analysis: TAnalysis | undefined; prevState: TState | null; coverageGaps: CoverageGap[] },
-  ): PlaybookRender<TState> | Promise<PlaybookRender<TState>>;
-}
+export interface PlaybookDefinition<TParams = unknown, TState = unknown, TCollected = unknown, TAnalysis = unknown, TContext = PlaybookContext<TParams>>
+  extends PlaybookShape<TParams, TState, TCollected, TAnalysis, TContext> {}
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of playbook definitions
 export type AnyPlaybookDefinition = PlaybookDefinition<any, any, any, any>;
@@ -130,17 +70,6 @@ export interface PlaybookRunResult {
   reason?: Msg;
 }
 
-/** A failure that must stop the run without touching the baseline (auth, missing secret, partial repo list). */
-export class PlaybookAbortError extends Error {
-  override name = "PlaybookAbortError";
-  constructor(
-    message: string,
-    readonly coverageGaps: CoverageGap[] = [],
-  ) {
-    super(message);
-  }
-}
-
 export class TemplateUnavailableError extends LocalizedError {
   constructor() { super(msg("jobs.template.unavailable")); }
 }
@@ -153,6 +82,11 @@ export class PlaybookRegistry {
   private readonly hidden = new Set<string>();
   private readonly runs = new Map<string, Set<Promise<unknown>>>();
   private readonly listeners = new Set<(id: string) => void>();
+
+  /** The plugin a playbook belongs to. */
+  ownerOf(id: string): string | undefined {
+    return this.owners.get(id);
+  }
 
   reserve(id: string, pluginId: string): void {
     const owner = this.owners.get(id);

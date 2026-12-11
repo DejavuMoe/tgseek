@@ -259,7 +259,7 @@ describe("dynamic ESM bundles and host singletons", () => {
 
   test("a bundle built by `bun build` with the three externals installs and runs", async () => {
     const w = world();
-    const dir = join(import.meta.dir, "..", "examples", "plugins", "chat-notes");
+    const dir = join(import.meta.dir, "fixtures", "plugins", "chat-notes");
     const built = await Bun.build({
       entrypoints: [join(dir, "index.ts")], target: "bun", format: "esm", external: Object.keys(HOST_MODULES),
     });

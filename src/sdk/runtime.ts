@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "cordis";
 import { z } from "zod";
 import type { InstanceBase } from "../channels/drivers";
+import type { ButtonRows } from "../channels/types";
 import { msg } from "../i18n";
 import { AdvisoryLookupClient, GITHUB_API_BASE, GitHubReadOnlyClient, type ReadOnlyHttpClient } from "../connectors";
 import type { RequestCredential } from "../connectors/http-ro";
@@ -20,23 +21,33 @@ import type { AnyPluginDefinition, PluginContributions } from "../kernel/plugin-
 import { runAgentLoop } from "../llm/agent-loop";
 import { redact } from "../logger";
 import type { PlaybookContext } from "../playbooks/types";
-import { PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
+import type { CommandInvocation } from "../plugins/hooks";
+import { COMMAND_NAME_RE, PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, RESERVED_COMMANDS, TOOL_NAME_RE } from "../plugins/ids";
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
 import { parseScopeKey } from "../scope";
 import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, type SecretsVault } from "../secrets/vault";
-import { PluginPermissionError, PluginStorageError, PluginToolError } from "./errors";
-import { wrapPluginTool } from "./tool-wrap";
+import { PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError } from "./errors";
+import { DEFAULT_TOOL_TIMEOUT_MS, MAX_TOOL_TIMEOUT_MS, wrapPluginTool } from "./tool-wrap";
 import {
   PLUGIN_SCHEMA_VERSION,
   type AnyPlugin,
   type ChannelInstanceContext,
   type ChannelSecrets,
   type PermissionDomain,
+  type PluginActionContext,
+  type PluginActionEvent,
   type PluginApi,
+  type PluginButton,
+  type PluginChat,
+  type PluginCommandContext,
+  type PluginCommandSpec,
+  type PluginEventContext,
   type PluginHttp,
+  type PluginMedia,
   type PluginPlaybookContext,
   type PluginRequestOptions,
   type PluginSecrets,
+  type PluginSendOptions,
   type PluginStorage,
   type PluginToolSpec,
 } from "./types";
@@ -45,6 +56,14 @@ export { PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
 export const MIN_INTERVAL_MS = 60_000;
 export { DEFAULT_TOOL_TIMEOUT_MS, MAX_TOOL_TIMEOUT_MS } from "./tool-wrap";
 export const STORAGE_LIMITS = Object.freeze({ keyChars: 200, valueBytes: 64 * 1024, entries: 5_000 });
+/** Longest text a plugin sends in one message; the port splits it at the platform's own limit. */
+export const PLUGIN_MESSAGE_CHARS = 16_000;
+/** Rows and buttons per row under one plugin message, and how long a press may take to handle. */
+export const BUTTON_LIMITS = Object.freeze({ rows: 8, perRow: 8, textChars: 64, dataChars: 256 });
+export const ACTION_TIMEOUT_MS = 10_000;
+/** How long stopping a plugin waits for work that is still running. */
+export const DRAIN_TIMEOUT_MS = 5_000;
+const BUTTON_ACTION_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 // Apply stage restrictions even to plugin-wide handles captured during setup.
 const playbookStage = new AsyncLocalStorage<{ run: PlaybookContext; byOwner: boolean; dryRun?: boolean; active: boolean }>();
 
@@ -74,7 +93,7 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
   if (plugin.schemaVersion !== PLUGIN_SCHEMA_VERSION) throw new Error(`plugin ${plugin.id}: unsupported schemaVersion ${String(plugin.schemaVersion)}`);
   const { manifest } = options;
   const grant = grantOf(plugin, manifest);
-  const none = (): PluginContributions => ({ tools: [], playbooks: [], channels: [], intervals: 0 });
+  const none = (): PluginContributions => ({ tools: [], playbooks: [], channels: [], intervals: 0, commands: [], events: [], skills: [], providers: [] });
   let live = none();
   let drain: (() => Promise<void>) | undefined;
   return {
@@ -93,7 +112,10 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
     defaultEnabled: false,
     configSchema: plugin.configSchema ?? z.object({}),
     inject: grant.permissions.channel.length > 0 ? [...PLUGIN_INJECT, "channelDrivers"] : PLUGIN_INJECT,
-    contributions: () => ({ tools: [...live.tools], playbooks: [...live.playbooks], channels: [...live.channels], intervals: live.intervals }),
+    contributions: () => ({
+      tools: [...live.tools], playbooks: [...live.playbooks], channels: [...live.channels], intervals: live.intervals,
+      commands: [...live.commands], events: [...live.events], skills: [...live.skills], providers: [...live.providers],
+    }),
     async apply(ctx: Context, config: unknown) {
       const mounted = none();
       const controller = new AbortController();
@@ -114,7 +136,13 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
       live = mounted;
       drain = async () => {
         controller.abort();
-        await Promise.allSettled(pending);
+        // A handler that ignores its abort signal must not keep the plugin from stopping.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, DRAIN_TIMEOUT_MS); }),
+        ]);
+        clearTimeout(timer);
       };
       // Registered first, so it runs last on dispose.
       ctx.effect(() => () => {
@@ -146,9 +174,168 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
     if (!permits(domain, grant.permissions[domain], entry)) throw new PluginPermissionError(pluginId, domain, entry);
   };
   const storageFor = (scopeKey: string, scope: "plugin" | "chat") =>
-    createStorage(ctx.repos.pluginKv, pluginId, scopeKey, () => allow("storage", scope));
+    createStorage(ctx.repos.pluginKv, pluginId, scopeKey, () => {
+      allow("storage", scope);
+      // A handle kept from an earlier call stops working once the plugin is switched off in that conversation.
+      if (scope === "chat" && !enabledIn(scopeKey)) throw new PluginScopeError(pluginId, scopeKey);
+    });
   const httpFor = (byOwner: boolean, toolName?: string) =>
     createHttp({ client: ctx.http, vault: ctx.secrets, pluginId, byOwner, toolName, grant });
+
+  // Everything below reaches a conversation, the model or memory through the host (`src/plugins/host.ts`).
+  const host = optionalService(ctx, "pluginHost");
+  const missing = (what: string) => new Error(`plugin ${pluginId}: ${what} is not available in this runtime`);
+  /** A kernel without the host (a minimal test kernel) has no per-conversation switch. */
+  const enabledIn = (scopeKey: string): boolean => !host || host.scopes.isEnabled(pluginId, scopeKey);
+  const conversation = (scopeKey: string) => {
+    const scope = typeof scopeKey === "string" ? parseScopeKey(scopeKey) : null;
+    if (!scope) throw new PluginToolError(`Invalid scopeKey: ${String(scopeKey)}`);
+    return scope;
+  };
+  /** A conversation the plugin may read from or write to; anything else throws. */
+  const reachable = (scopeKey: string) => {
+    conversation(scopeKey);
+    if (!enabledIn(scopeKey)) throw new PluginScopeError(pluginId, scopeKey);
+  };
+  const chatOf = (scopeKey: string): PluginChat => {
+    const scope = conversation(scopeKey);
+    return { scopeKey, type: scope.type, instanceId: scope.instanceId, chatId: scope.chatId, title: ctx.repos.settings?.getChat(scopeKey)?.title ?? "" };
+  };
+  if (host) ctx.effect(() => host.scopes.declare(pluginId, grant.permissions), "plugin:scopes");
+
+  /** Buttons under a message: a link, or a token of this plugin's own action kind bound to the conversation. */
+  const buttonsFor = (scopeKey: string, rows: PluginButton[][] | undefined): ButtonRows | undefined => {
+    if (rows === undefined) return undefined;
+    if (!Array.isArray(rows) || rows.length > BUTTON_LIMITS.rows || rows.some((row) => !Array.isArray(row) || row.length === 0 || row.length > BUTTON_LIMITS.perRow)) {
+      throw new PluginToolError(`A message takes at most ${BUTTON_LIMITS.rows} rows of ${BUTTON_LIMITS.perRow} buttons.`);
+    }
+    return rows.map((row) => row.map((button) => {
+      const text = typeof button?.text === "string" ? button.text.trim().slice(0, BUTTON_LIMITS.textChars) : "";
+      if (!text) throw new PluginToolError("A button needs a text.");
+      if (button.url !== undefined) {
+        const url = typeof button.url === "string" ? URL.parse(button.url) : null;
+        if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) throw new PluginToolError("A button link must be an http(s) address.");
+        return { text, url: url.href };
+      }
+      if (typeof button.action !== "string" || !BUTTON_ACTION_RE.test(button.action)) throw new PluginToolError("A button needs a url or an action such as \"confirm\".");
+      const data = button.data ?? "";
+      if (typeof data !== "string" || data.length > BUTTON_LIMITS.dataChars) throw new PluginToolError(`Button data is limited to ${BUTTON_LIMITS.dataChars} characters.`);
+      if (!host?.actions) throw missing("buttons");
+      const onlyFor = typeof button.onlyFor === "string" && button.onlyFor ? button.onlyFor : undefined;
+      return {
+        text,
+        data: host.actions.issue({ kind: `plugin:${pluginId}`, scopeKey, requiredCaps: ["chat"], allowedUserId: onlyFor, payload: { a: button.action, d: data } }),
+      };
+    }));
+  };
+  /** Sends scrubbed Markdown to a conversation the plugin is switched on in. Never recorded as chat history. */
+  const send = async (scopeKey: string, markdown: string, options: PluginSendOptions = {}): Promise<boolean> => {
+    conversation(scopeKey);
+    const text = typeof markdown === "string" ? markdown.trim() : "";
+    const port = host?.port ?? optionalService(ctx, "actionPort");
+    if (!text || !port || !lifetime.active() || !enabledIn(scopeKey)) return false;
+    const buttons = buttonsFor(scopeKey, options.buttons);
+    const sent = await lifetime.track(() => port.sendRichMarkdown(scopeKey, text.slice(0, PLUGIN_MESSAGE_CHARS), {
+      record: false,
+      ...(typeof options.replyTo === "string" && options.replyTo ? { replyTo: options.replyTo } : {}),
+      ...(typeof options.threadId === "string" && options.threadId ? { threadId: options.threadId } : {}),
+      ...(options.silent ? { silent: true } : {}),
+      ...(buttons ? { buttons } : {}),
+    }));
+    return sent.length > 0;
+  };
+  const sendMedia = async (scopeKey: string, media: PluginMedia, options: Omit<PluginSendOptions, "buttons"> = {}): Promise<boolean> => {
+    conversation(scopeKey);
+    const port = host?.port;
+    if (!port || !lifetime.active() || !enabledIn(scopeKey)) return false;
+    if (!media || !(media.bytes instanceof Uint8Array) || typeof media.filename !== "string") throw new PluginToolError("Media needs bytes and a file name.");
+    await lifetime.track(() => port.sendMedia(scopeKey, {
+      kind: media.kind, bytes: media.bytes, filename: media.filename,
+      ...(media.mime ? { mime: media.mime } : {}),
+      ...(media.caption ? { caption: media.caption.slice(0, 1_000) } : {}),
+    }, {
+      record: false,
+      ...(typeof options.replyTo === "string" && options.replyTo ? { replyTo: options.replyTo } : {}),
+      ...(typeof options.threadId === "string" && options.threadId ? { threadId: options.threadId } : {}),
+      ...(options.silent ? { silent: true } : {}),
+    }));
+    return true;
+  };
+  /**
+   * What a handler may do where its event came from. A command or a button
+   * press is the caller's own request, so its reply is free; a reader of
+   * messages, joins or reactions speaks only with the `notify` permission.
+   */
+  const eventContext = (target: PluginChat, signal: AbortSignal, at: { free: boolean; replyTo?: string; threadId?: string }): PluginEventContext => {
+    const defaults = { ...(at.replyTo ? { replyTo: at.replyTo } : {}), ...(at.threadId ? { threadId: at.threadId } : {}) };
+    // The destination is fixed here: a handler that changes its context does not move its reply elsewhere.
+    const chat = Object.freeze({ ...target });
+    const scopeKey = chat.scopeKey;
+    return {
+      chat,
+      reply(markdown, options) {
+        if (!at.free) allow("automation", "notify");
+        return send(scopeKey, markdown, { ...defaults, ...options });
+      },
+      replyMedia(media, options) {
+        if (!at.free) allow("automation", "notify");
+        return sendMedia(scopeKey, media, { ...defaults, ...options });
+      },
+      storage: storageFor(scopeKey, "chat"),
+      signal,
+    };
+  };
+  /** Runs a handler with a time limit; the signal it got aborts when the time is up. */
+  const bounded = async (ms: number, what: string, work: (signal: AbortSignal) => unknown): Promise<void> => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort(new Error("timeout"));
+        reject(new PluginToolError(`${what} did not finish within ${Math.round(ms / 1000)} seconds and was stopped.`));
+      }, ms);
+    });
+    try {
+      await lifetime.track(() => Promise.race([Promise.resolve().then(() => work(AbortSignal.any([controller.signal, lifetime.signal]))), timeout]));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // Presses of this plugin's buttons. The kind is registered even without a handler, so a token stays valid across a reload.
+  const actionHandlers: Array<(event: PluginActionEvent, context: PluginActionContext) => unknown> = [];
+  if (host?.actions) {
+    const { actions } = host;
+    ctx.effect(() => actions.registerKind<{ a?: unknown; d?: unknown }>(`plugin:${pluginId}`, async (press) => {
+      const scopeKey = press.scope.key;
+      if (!lifetime.active() || !enabledIn(scopeKey) || actionHandlers.length === 0) return;
+      const event: PluginActionEvent = {
+        action: typeof press.payload?.a === "string" ? press.payload.a : "",
+        data: typeof press.payload?.d === "string" ? press.payload.d : "",
+        scopeKey,
+        user: { id: press.fromId, name: press.fromName ?? "" },
+        ...(press.messageId ? { messageId: press.messageId } : {}),
+      };
+      await bounded(ACTION_TIMEOUT_MS, "The button", async (signal) => {
+        const context: PluginActionContext = {
+          ...eventContext(chatOf(scopeKey), signal, { free: true }),
+          async edit(markdown, options = {}) {
+            const text = typeof markdown === "string" ? markdown.trim() : "";
+            if (!text || !press.messageId || !host.port || !lifetime.active() || !enabledIn(scopeKey)) return false;
+            const buttons = buttonsFor(scopeKey, options.buttons);
+            try {
+              await host.port.editRichMarkdown(scopeKey, press.messageId, text.slice(0, PLUGIN_MESSAGE_CHARS), { buttons: buttons ?? [] });
+              return true;
+            } catch (err) {
+              log.debug("editing a plugin message failed", { scopeKey, err });
+              return false;
+            }
+          },
+        };
+        for (const handler of actionHandlers) await handler(event, context);
+      });
+    }), "plugin:actions");
+  }
 
   return {
     id: pluginId,
@@ -160,14 +347,13 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
     secrets: createSecrets(ctx.secrets, pluginConsumer(pluginId), grant),
     webhookPath: `/webhooks/plugin/${pluginId}`,
     notify: {
-      async sendMarkdown(scopeKey, markdown) {
+      async sendMarkdown(scopeKey, markdown, options) {
         allow("automation", "notify");
-        if (!parseScopeKey(scopeKey)) throw new PluginToolError(`Invalid scopeKey: ${scopeKey}`);
-        const text = typeof markdown === "string" ? markdown.trim() : "";
-        if (!text) return false;
-        if (!ctx.actionPort || !lifetime.active()) return false;
-        const sent = await lifetime.track(() => ctx.actionPort!.sendRichMarkdown(scopeKey, text.slice(0, 16_000), { record: false }));
-        return sent.length > 0;
+        return await send(scopeKey, markdown, options);
+      },
+      async sendMedia(scopeKey, media, options) {
+        allow("automation", "notify");
+        return await sendMedia(scopeKey, media, options);
       },
     },
     goals: {
@@ -178,6 +364,193 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
         const cleanContext = typeof context === "string" ? context.slice(0, 4_000) : "";
         return ctx.goals?.onWebhook(cleanTag, cleanContext) ?? 0;
       },
+    },
+
+    conversations: {
+      isEnabled: (scopeKey) => typeof scopeKey === "string" && parseScopeKey(scopeKey) !== null && enabledIn(scopeKey),
+      list() {
+        const chats = ctx.repos.settings?.listChats() ?? [];
+        return chats.map((chat) => chat.scopeKey).filter((scopeKey) => enabledIn(scopeKey));
+      },
+    },
+    llm: {
+      async generate(request) {
+        allow("automation", "llm");
+        if (!host?.llm) throw missing("the model");
+        if (request?.scopeKey !== undefined) reachable(request.scopeKey);
+        if (!lifetime.active()) throw new PluginToolError("The plugin is not active.");
+        const gateway = host.llm;
+        const scopeKey = request?.scopeKey;
+        // Asked again when the call starts: it may have waited behind others of this plugin.
+        const stillAllowed = () => lifetime.active() && (scopeKey === undefined || enabledIn(scopeKey));
+        return await lifetime.track(() => gateway.generate(pluginId, request, lifetime.signal, stillAllowed));
+      },
+      budget() {
+        allow("automation", "llm");
+        if (!host?.llm) throw missing("the model");
+        return host.llm.budget(pluginId);
+      },
+    },
+    history: {
+      recent(scopeKey, limit = 20) {
+        allow("storage", "chat-history");
+        if (!host?.history) throw missing("chat history");
+        reachable(scopeKey);
+        return host.history(scopeKey, limit);
+      },
+    },
+    memory: {
+      async search(scopeKey, query, options = {}) {
+        allow("storage", "memory");
+        if (!host?.memory) throw missing("memory");
+        reachable(scopeKey);
+        const memory = host.memory;
+        return await lifetime.track(() => memory.search(scopeKey, query, options.limit ?? 5));
+      },
+      async save(scopeKey, fact, options = {}) {
+        allow("storage", "memory");
+        if (!host?.memory) throw missing("memory");
+        reachable(scopeKey);
+        if (!lifetime.active()) return { status: "refused", reason: "the plugin is not active" };
+        const memory = host.memory;
+        return await lifetime.track(() => memory.save(pluginId, scopeKey, fact, options));
+      },
+    },
+    learning: {
+      signal(signal) {
+        allow("automation", "learning-signal");
+        if (!signal || typeof signal.scopeKey !== "string" || (signal.outcome !== "success" && signal.outcome !== "failure")) return false;
+        conversation(signal.scopeKey);
+        if (!host?.learning || !lifetime.active() || !enabledIn(signal.scopeKey)) return false;
+        return host.learning.onPluginSignal({
+          pluginId, scopeKey: signal.scopeKey, outcome: signal.outcome,
+          ...(typeof signal.turnId === "string" ? { turnId: signal.turnId } : {}),
+          ...(typeof signal.messageId === "string" ? { messageId: signal.messageId } : {}),
+          ...(typeof signal.note === "string" ? { note: signal.note } : {}),
+        });
+      },
+    },
+
+    command(spec) {
+      const name = typeof spec?.name === "string" ? spec.name : "";
+      const where = `plugin ${pluginId}: command /${name || String(spec?.name)}`;
+      if (!COMMAND_NAME_RE.test(name) || RESERVED_COMMANDS.includes(name)) throw new Error(`${where}: invalid or reserved name`);
+      allow("automation", `command:${name}`);
+      if (!host) throw missing("commands");
+      validateCommand(spec, where);
+      const timeoutMs = Math.min(Math.max(spec.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS, 1_000), MAX_TOOL_TIMEOUT_MS);
+      const run = async (call: CommandInvocation): Promise<void> => {
+        if (!lifetime.active() || !enabledIn(call.scope.key)) throw new PluginToolError(`/${name} is currently unavailable.`);
+        const chat: PluginChat = { scopeKey: call.scope.key, type: call.scope.type, instanceId: call.scope.instanceId, chatId: call.scope.chatId, title: call.chatTitle };
+        await bounded(timeoutMs, `/${name}`, (signal) => {
+          const context: PluginCommandContext = {
+            ...eventContext(chat, signal, { free: true, replyTo: call.messageId, threadId: call.threadId }),
+            command: call.command,
+            args: call.args,
+            caller: { id: call.caller.id, name: call.caller.name, isOwner: call.caller.isOwner, capabilities: [...call.caller.caps] },
+            isOwnerDm: call.isOwnerDm,
+            messageId: call.messageId,
+            ...(call.threadId ? { threadId: call.threadId } : {}),
+            http: httpFor(call.caller.isOwner),
+          };
+          return spec.handler(context);
+        });
+      };
+      ctx.effect(() => host.hooks.registerCommand({
+        pluginId,
+        name,
+        description: oneLine(spec.description, 100),
+        ...(spec.descriptions ? { descriptions: Object.fromEntries(Object.entries(spec.descriptions).filter(([, text]) => typeof text === "string" && text.trim()).map(([locale, text]) => [locale, oneLine(text!, 100)])) } : {}),
+        ...(typeof spec.usage === "string" && spec.usage.trim() ? { usage: oneLine(spec.usage, 60) } : {}),
+        anyOf: [...spec.anyOf],
+        scopes: [...(spec.scopes ?? (["chat", "dm"] as const))],
+        ownerDmOnly: Boolean(spec.ownerDmOnly) || spec.anyOf.includes("system"),
+        run,
+      }), `command:${name}`);
+      contributions.commands.push(name);
+    },
+
+    on(event: string, handler: (...args: never[]) => unknown) {
+      if (typeof handler !== "function") throw new Error(`plugin ${pluginId}: on("${event}") needs a handler`);
+      const handle = handler as (event: unknown, context: unknown) => unknown;
+      if (event === "action") {
+        if (!host?.actions) throw missing("buttons");
+        actionHandlers.push(handle);
+        ctx.effect(() => () => {
+          const at = actionHandlers.indexOf(handle);
+          if (at >= 0) actionHandlers.splice(at, 1);
+        }, "plugin:on:action");
+      } else if (event === "message" || event === "member" || event === "reaction") {
+        allow("automation", event === "message" ? "observe:message" : `event:${event}`);
+        if (!host) throw missing("events");
+        ctx.effect(() => host.hooks.on(event, pluginId, async (payload, signal) => {
+          if (!lifetime.active() || !enabledIn(payload.scopeKey)) return;
+          const threadId = event === "message" ? (payload as { threadId?: string }).threadId : undefined;
+          const context = eventContext(chatOf(payload.scopeKey), AbortSignal.any([signal, lifetime.signal]), { free: false, ...(threadId ? { threadId } : {}) });
+          await lifetime.track(async () => handle(payload, context));
+        }), `plugin:on:${event}`);
+      } else {
+        throw new Error(`plugin ${pluginId}: unknown event ${String(event)}`);
+      }
+      if (!contributions.events.includes(event)) contributions.events.push(event);
+    },
+
+    skill(spec) {
+      allow("automation", "skills");
+      if (!host?.skills) throw missing("skills");
+      const skills = host.skills;
+      ctx.effect(() => skills.registerPluginSkill(pluginId, spec, enabledIn), `plugin:skill:${String(spec?.id)}`);
+      contributions.skills.push(`${pluginId}-${spec.id}`);
+    },
+
+    provide(kind: string, provider: unknown) {
+      if (kind === "search") {
+        allow("automation", "provider:search");
+        if (!host?.search) throw missing("web search");
+        const backend = provider as { name?: unknown; search?: unknown };
+        if (typeof backend?.name !== "string" || !backend.name.trim() || typeof backend.search !== "function") {
+          throw new Error(`plugin ${pluginId}: a search provider needs a name and a search function`);
+        }
+        const search = backend.search as (query: unknown, context: { http: PluginHttp; signal: AbortSignal }) => Promise<never[]>;
+        const registry = host.search;
+        ctx.effect(() => registry.registerProvider(pluginId, {
+          name: oneLine(backend.name as string, 60),
+          enabledIn,
+          search: (query, signal) => {
+            if (!lifetime.active()) throw new PluginToolError("The search plugin is not active.");
+            // The operator chose this plugin as the search backend: it uses the credentials released to it.
+            return lifetime.track(() => search({ ...query }, { http: httpFor(true), signal: AbortSignal.any([signal, lifetime.signal]) }));
+          },
+        }), "provider:search");
+        contributions.providers.push("search");
+      } else if (kind === "kb-importer") {
+        allow("automation", "provider:kb-import");
+        if (!host?.kbImporters) throw missing("knowledge-base import");
+        const importer = provider as { id?: unknown; name?: unknown; description?: unknown; sourceSchema?: z.ZodType; fetch?: unknown };
+        if (typeof importer?.fetch !== "function") throw new Error(`plugin ${pluginId}: a knowledge-base importer needs a fetch function`);
+        const fetch = importer.fetch as (source: unknown, context: unknown) => Promise<never>;
+        const registry = host.kbImporters;
+        ctx.effect(() => registry.registerImporter({
+          pluginId,
+          id: importer.id as string,
+          name: importer.name as string,
+          ...(typeof importer.description === "string" ? { description: importer.description } : {}),
+          sourceSchema: importer.sourceSchema as z.ZodType,
+          fetch: (config, run) => {
+            if (!lifetime.active()) throw new PluginToolError("The import plugin is not active.");
+            return lifetime.track(() => fetch(config, {
+              http: httpFor(true),
+              signal: AbortSignal.any([run.signal, lifetime.signal]),
+              storage: storageFor("", "plugin"),
+              previous: run.previous,
+              log,
+            }));
+          },
+        }), `provider:kb-importer:${String(importer.id)}`);
+        contributions.providers.push(`kb-importer:${String(importer.id)}`);
+      } else {
+        throw new Error(`plugin ${pluginId}: unknown provider kind ${String(kind)}`);
+      }
     },
 
     webhook(handler) {
@@ -197,7 +570,7 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
     tool(spec) {
       if (typeof spec?.name !== "string") throw new Error(`plugin ${pluginId}: a tool needs a name`);
       allow("tools", spec.name);
-      const internal = wrapPluginTool(spec as PluginToolSpec, pluginId, lifetime, { storageFor: (scopeKey) => storageFor(scopeKey, "chat"), httpFor });
+      const internal = wrapPluginTool(spec as PluginToolSpec, pluginId, { ...lifetime, enabledIn }, { storageFor: (scopeKey) => storageFor(scopeKey, "chat"), httpFor });
       ctx.tools.registerOn(ctx, internal);
       contributions.tools.push(internal.name);
     },
@@ -289,6 +662,7 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
           signal: AbortSignal.any([lifetime.signal, base.signal]),
           active: () => lifetime.active() && !base.signal.aborted,
           track: (work) => lifetime.track(work),
+          enabledIn,
         }, { storageFor: (scopeKey) => storageFor(scopeKey, "chat"), httpFor }),
       }), `channel-driver:${driver.platform}`);
       contributions.channels.push(driver.platform);
@@ -329,6 +703,30 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
       ctx.effect(() => () => fn(), "plugin:dispose");
     },
   };
+}
+
+/** A kernel service that may not be provided at all (a minimal kernel): Cordis throws on such a read. */
+function optionalService<K extends "pluginHost" | "actionPort">(ctx: Context, name: K): Context[K] | undefined {
+  try {
+    return ctx[name];
+  } catch {
+    return undefined;
+  }
+}
+
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** Shape checks of a slash command; throws with a message naming the plugin and the command. */
+function validateCommand(spec: PluginCommandSpec, where: string): void {
+  if (typeof spec.description !== "string" || !spec.description.trim()) throw new Error(`${where}: a description is required`);
+  if (!Array.isArray(spec.anyOf) || !spec.anyOf.length) throw new Error(`${where}: anyOf needs at least one capability`);
+  if (spec.scopes !== undefined && (!Array.isArray(spec.scopes) || !spec.scopes.length || spec.scopes.some((scope) => scope !== "chat" && scope !== "dm"))) {
+    throw new Error(`${where}: scopes may hold "chat" and "dm"`);
+  }
+  if (typeof spec.handler !== "function") throw new Error(`${where}: handler must be a function`);
 }
 
 /** Everything one channel instance gets: its own log, storage namespace, vault consumer and platform HTTP. */
@@ -452,6 +850,10 @@ export function createHttp({ client, vault, pluginId, byOwner, toolName, grant }
     allowUrl(response.url);
     return response;
   };
+  /** Asked before every redirect is followed: a permitted host cannot send the request on to another one. */
+  const allowRedirect = (next: URL): void => {
+    if (!hostAllowed(hosts, next.hostname)) throw new PluginPermissionError(pluginId, "network", next.hostname);
+  };
   const credentialFor = (url: string, auth: PluginRequestOptions["auth"]): RequestCredential | undefined => {
     if (!auth) return undefined;
     const current = playbookStage.getStore();
@@ -480,21 +882,23 @@ export function createHttp({ client, vault, pluginId, byOwner, toolName, grant }
   return {
     async getText(url, options = {}) {
       allowUrl(url);
-      const { bytes, ...res } = arrived(await client.getBytes({ ...options, url, byOwner }));
+      const { bytes, ...res } = arrived(await client.getBytes({
+        url, headers: options.headers, credential: credentialFor(url, options.auth), signal: options.signal, byOwner, maxBytes: options.maxBytes, allowRedirect,
+      }));
       return { ...res, text: redact(new TextDecoder().decode(bytes)) };
     },
     async getJson<T>(url: string, options: PluginRequestOptions = {}) {
       allowUrl(url);
       const res = arrived(await client.requestJson<T>({
         url, method: "GET", headers: options.headers, credential: credentialFor(url, options.auth),
-        signal: options.signal, byOwner, maxBytes: options.maxBytes,
+        signal: options.signal, byOwner, maxBytes: options.maxBytes, allowRedirect,
       }));
       return { status: res.status, ok: res.ok, url: res.url, headers: res.headers, data: res.data, rawText: res.rawText };
     },
     async head(url, options = {}) {
       allowUrl(url);
       const res = arrived(await client.requestJson({
-        url, method: "HEAD", headers: options.headers, credential: credentialFor(url, options.auth), signal: options.signal, byOwner,
+        url, method: "HEAD", headers: options.headers, credential: credentialFor(url, options.auth), signal: options.signal, byOwner, allowRedirect,
       }));
       return { status: res.status, ok: res.ok, url: res.url, headers: res.headers };
     },
@@ -502,7 +906,7 @@ export function createHttp({ client, vault, pluginId, byOwner, toolName, grant }
       allowUrl(url);
       return client.graphqlQuery<T>({
         url, query, variables, headers: options.headers, credential: credentialFor(url, options.auth),
-        signal: options.signal, byOwner, maxBytes: options.maxBytes,
+        signal: options.signal, byOwner, maxBytes: options.maxBytes, allowRedirect,
       });
     },
   };

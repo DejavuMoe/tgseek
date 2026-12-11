@@ -183,6 +183,8 @@ export interface RuntimeSettingsValues {
   defaultLocale: Locale;
   /** Web search (v0.6.3); a change always sends the whole object. */
   search: SearchSettings;
+  /** Plugin development mode (v0.6.4): another build of an installed plugin may be uploaded with the development token. */
+  pluginDevMode: boolean;
 }
 /** A language the bot writes its own notices in. */
 export type Locale = "zh-CN" | "en";
@@ -190,12 +192,14 @@ export type Locale = "zh-CN" | "en";
 // ---- Web search (v0.6.3) ----------------------------------------------------------------
 
 export type SearchMode = "off" | "auto" | "native" | "backend";
-export type SearchBackend = "searxng" | "brave" | "tavily";
-/** What answers a search: a configured service, or the chat model's own search. */
-export type SearchProvider = SearchBackend | "native";
+/** `plugin`: a search provider a running plugin offers (`search.plugin` names the plugin). */
+export type SearchBackend = "searxng" | "brave" | "tavily" | "plugin";
+/** What answers a search: a configured service, the chat model's own search, or a plugin (`plugin:<id>`). */
+export type SearchProvider = Exclude<SearchBackend, "plugin"> | "native" | `plugin:${string}`;
 /** Why search cannot run although it is switched on (`SEARCH_PROBLEMS` in src/web/search/index.ts). */
 export type SearchProblem =
-  | "no_backend" | "no_address" | "no_key" | "no_vault" | "no_chat_model" | "no_native_search" | "native_unknown" | "nothing_available";
+  | "no_backend" | "no_address" | "no_key" | "no_vault" | "no_chat_model" | "no_native_search" | "native_unknown" | "nothing_available"
+  | "no_plugin" | "plugin_unavailable";
 export interface SearchSettings {
   mode: SearchMode;
   backend: SearchBackend | null;
@@ -205,11 +209,15 @@ export interface SearchSettings {
   allowPrivateNetwork: boolean;
   /** Name of the vault secret with the API key; it must be released to `tool:web_search`. */
   secret: string | null;
+  /** The plugin that searches when `backend` is `plugin`. */
+  plugin: string | null;
   /** 1–10. */
   maxResults: number;
   access: "all" | "owner";
 }
 export interface SearchStatus { mode: SearchMode; provider: SearchProvider | null; problem?: SearchProblem }
+/** A search provider a running plugin offers (`GET /api/search/status`). */
+export interface PluginSearchProvider { pluginId: string; name: string }
 export interface SearchResult { title: string; url: string; snippet: string; publishedAt?: string }
 /** `POST /api/search/test`: `error` is an English diagnostic from the service, shown as it is. */
 export type SearchTestResult =
@@ -433,6 +441,41 @@ export interface KbSearchHit {
 export type KbAnswerMode = "assist" | "strict";
 export interface KbChatView { scopeKey: string; kbAnswerMode: KbAnswerMode; documents: number; boundPaths: string[] }
 export interface KbImportResult { document: KbDocument; kind: string; replaced: boolean }
+
+// ---- knowledge-base sources (v0.6.4) ----------------------------------------------------
+
+/** What one pull of a source did; `notes`: the reasons of the first few skipped documents (English, from the service). */
+export interface KbSourceStats { added: number; updated: number; unchanged: number; removed: number; skipped: number; notes: string[] }
+export type KbSourceStatus = "never" | "ok" | "error";
+/** A place a plugin's importer pulls documents from into `sources/<folder>/` of a collection. */
+export interface KbSourceView {
+  id: number; pluginId: string; importerId: string; name: string;
+  /** `global` or one conversation. */
+  scopeKey: string;
+  folder: string;
+  config: Record<string, unknown>;
+  intervalMinutes: number; enabled: boolean;
+  lastRunAt: number | null; lastOkAt: number | null; lastStatus: KbSourceStatus;
+  /** A code (`KB_SOURCE_TIMEOUT`, …) the console words; an unknown one shows as it is. */
+  lastError: string | null;
+  lastStats: KbSourceStats | null;
+  createdBy: string; createdAt: number; updatedAt: number;
+  /** The importer's plugin is running. */
+  available: boolean;
+  running: boolean;
+  documents: number;
+  /** Null while the source is off or its importer is unavailable. */
+  nextRunAt: number | null;
+}
+export interface KbImporterView {
+  pluginId: string; id: string; name: string; description: string;
+  /** JSON Schema of one source's settings. */
+  schema: JsonSchema;
+}
+export interface KbSourceLimits {
+  minIntervalMinutes: number; maxIntervalMinutes: number; defaultIntervalMinutes: number; maxSources: number; maxDocuments: number;
+}
+export interface KbSourcesResponse { sources: KbSourceView[]; importers: KbImporterView[]; limits: KbSourceLimits }
 export interface Summary {
   scopeKey: string; threadId: string; summary: string; lastMsgId: string; msgCount: number; updatedAt: number;
 }
@@ -474,7 +517,17 @@ export interface Playbook {
 /** The template shape the console works with; same as the API's `TemplateView`. */
 export type TemplateView = Playbook;
 
-export interface PluginContributions { tools: string[]; playbooks: string[]; channels: string[]; intervals: number }
+export interface PluginContributions {
+  tools: string[]; playbooks: string[]; channels: string[]; intervals: number;
+  /** Slash commands, without the slash (v0.6.4). */
+  commands?: string[];
+  /** Kinds of events it reads: `message`, `member`, `reaction`, `action`. */
+  events?: string[];
+  /** Ids of the skills it ships. */
+  skills?: string[];
+  /** Providers it registered: `search`, `kb-importer:<id>`. */
+  providers?: string[];
+}
 export type PluginRisk = "safe" | "standard" | "elevated";
 export type PluginCategory = "channel" | "security" | "monitoring" | "productivity" | "utility" | "general";
 export type PermissionDomain = "channel" | "tools" | "storage" | "network" | "secrets" | "automation";
@@ -508,11 +561,58 @@ export interface PluginView {
   removable?: boolean;
   /** The official marketplace no longer maintains it; it keeps working until the operator removes it. */
   retired?: Retirement | null;
+  /** Its marketplace source still offers it but asks operators to move on (`replacedBy`: the plugin to use instead). */
+  deprecated?: Deprecation | null;
   installed?: {
     sha256: string; sourceId: string | null; author: string; minCoreVersion: string;
     permissionsHash: string; installedAt: number; updatedAt: number;
   } | null;
 }
+
+export interface Deprecation { replacedBy: string | null }
+
+/** One conversation where a plugin was switched on or off against its default. */
+export interface PluginScopeOverride {
+  pluginId: string; scopeKey: string; enabled: boolean;
+  /** A user id, or `admin` for the console. */
+  updatedBy: string; updatedAt: number;
+  /** The conversation's title, its type, and whether the bot still knows it. */
+  title: string; chatType: ChatType | null; known: boolean;
+}
+export interface PluginCommandView {
+  name: string; description: string;
+  /** The description per language, when the plugin gave one. */
+  descriptions: Partial<Record<Locale, string>>;
+  usage: string;
+  /** Who may use it: at least one of these capabilities. */
+  anyOf: string[];
+  /** Where: `chat`, `channel`, `dm`. */
+  scopes: string[];
+  ownerDmOnly: boolean;
+}
+export interface PluginSkillView { id: string; pluginId: string; name: string; description: string; triggers: string[]; bytes: number }
+export interface PluginEventStats { delivered: number; failed: number; timedOut: number; dropped: number }
+/** Tokens a plugin may spend on model calls a day; `custom`: the operator set the limit. */
+export interface PluginLlmBudget { limit: number; used: number; remaining: number; custom: boolean; defaultLimit: number; max: number }
+/** `GET /api/plugins/<id>/runtime`. */
+export interface PluginRuntimeView {
+  running: boolean;
+  conversations: {
+    /** The plugin acts nowhere until it is switched on in a conversation. */
+    optIn: boolean;
+    byDefault: boolean;
+    overrides: PluginScopeOverride[];
+  };
+  commands: PluginCommandView[];
+  skills: PluginSkillView[];
+  importers: Array<{ id: string; name: string; description: string }>;
+  searchProvider: string | null;
+  events: PluginEventStats;
+  /** Null when the plugin may not call a model. */
+  llm: PluginLlmBudget | null;
+}
+/** `GET /api/plugin-dev`: development mode and its upload token (the token itself is shown once, when it is made). */
+export interface PluginDevStatus { enabled: boolean; tokenSet: boolean; tokenCreatedAt: number | null; uploadPath: string }
 
 /** What a new version adds to, or removes from, the installed permissions. */
 export interface PermissionDiff {
@@ -562,6 +662,9 @@ interface MarketplaceItemBase {
   installedVersion: string | null; updateAvailable: boolean; compatible: boolean;
   /** False for kinds this version cannot install, or when the core is too old. */
   installable: boolean;
+  /** Still offered, but its maintainers ask operators to move on (`replacedBy`: the item to install instead). */
+  deprecated?: boolean;
+  replacedBy?: string;
 }
 export interface MarketplacePluginItem extends MarketplaceItemBase {
   kind: "plugin" | "template";

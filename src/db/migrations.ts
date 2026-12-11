@@ -838,6 +838,65 @@ function applyV8(db: Db): void {
   db.run("UPDATE skills SET tracked_since = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE tracked_since IS NULL");
 }
 
+/**
+ * v9 (tgseek v0.6.4): where a plugin is switched on, and knowledge-base sources.
+ *
+ * `plugin_scopes` holds one row per plugin and conversation where the operator
+ * or a moderator decided differently from the plugin's default (a plugin that
+ * reads messages or memory is off everywhere until it is switched on).
+ * `kb_sources` are the places a plugin's importer pulls documents from on a
+ * schedule; `kb_source_docs` remembers what each source delivered, so a
+ * document that is gone from the source can be removed.
+ */
+const V9_PLUGIN_SDK = `
+CREATE TABLE IF NOT EXISTS plugin_scopes (
+  plugin_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, scope_key)
+);
+CREATE INDEX IF NOT EXISTS idx_plugin_scopes_scope ON plugin_scopes(scope_key);
+
+CREATE TABLE IF NOT EXISTS kb_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plugin_id TEXT NOT NULL,
+  importer_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  interval_minutes INTEGER NOT NULL DEFAULT 360,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at INTEGER,
+  last_ok_at INTEGER,
+  last_status TEXT NOT NULL DEFAULT 'never',
+  last_error TEXT,
+  last_stats_json TEXT,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (scope_key, folder)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_sources_plugin ON kb_sources(plugin_id);
+
+CREATE TABLE IF NOT EXISTS kb_source_docs (
+  source_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  kb_path TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  content_hash TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (source_id, path)
+);
+`;
+
+function applyV9(db: Db): void {
+  // Model tokens a plugin may use per day; NULL means the default budget.
+  addColumn(db, "installed_plugins", "llm_daily_tokens", "INTEGER");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -847,6 +906,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 6, name: "session-transcript", sql: V6_SESSION, apply: applyV6 },
   { version: 7, name: "layered-memory", sql: V7_LAYERED_MEMORY, apply: applyV7 },
   { version: 8, name: "learning", sql: V8_LEARNING, apply: applyV8 },
+  { version: 9, name: "plugin-sdk-2-2", sql: V9_PLUGIN_SDK, apply: applyV9 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

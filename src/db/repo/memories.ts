@@ -414,13 +414,13 @@ export class MemoriesRepo {
    * confidence and use first, then the one left unused the longest. Used to
    * make room when the scope is at its cap.
    */
-  evictionCandidate(scopeKey: string, now = Date.now()): Memory | null {
+  evictionCandidate(scopeKey: string, now = Date.now(), source?: string): Memory | null {
     const row = this.db
-      .query<MemoryRow, { scope_key: string; now: number }>(
-        `SELECT * FROM memories WHERE scope_key = $scope_key AND pinned = 0 AND ${ACTIVE}
+      .query<MemoryRow, { scope_key: string; now: number; source: string | null }>(
+        `SELECT * FROM memories WHERE scope_key = $scope_key AND pinned = 0 AND ${ACTIVE} AND ($source IS NULL OR source = $source)
          ORDER BY (confidence + min(use_count, 10) * 0.1) ASC, COALESCE(last_used_at, max(created_at, updated_at)) ASC, id ASC LIMIT 1`,
       )
-      .get({ scope_key: scopeKey, now });
+      .get({ scope_key: scopeKey, now, source: source ?? null });
     return row ? toMemory(row) : null;
   }
 

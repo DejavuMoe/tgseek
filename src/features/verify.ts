@@ -71,6 +71,9 @@ export class VerificationService {
     private readonly profiles?: Pick<ProfileInspector, "inspect">,
   ) {}
 
+  /** Told when a member who joined directly passed the quiz (by answering it or by a manual pass). Must not throw. */
+  onMemberPassed: ((scopeKey: string, userId: string) => void) | null = null;
+
   private groupKey(chat: Pick<VerifyChat, "instanceId" | "chatId" | "chatType">): string {
     return scopeKeyOf(chat.instanceId, chat.chatType === "channel" ? "channel" : "chat", chat.chatId);
   }
@@ -92,11 +95,16 @@ export class VerificationService {
     return this.localeFor(p.scopeKey, p.mode === "member" ? undefined : this.promptKey(p));
   }
 
-  /** Mode A: the member joined directly. */
-  async startMemberVerification(chat: VerifyChat, user: VerifyUser): Promise<void> {
+  /**
+   * Mode A: the member joined directly. Resolves `pending` when a quiz was
+   * posted (the member counts as joined once they pass it), `blocked` when the
+   * profile check removed them, and `none` when nothing stands between the
+   * member and the group.
+   */
+  async startMemberVerification(chat: VerifyChat, user: VerifyUser): Promise<"none" | "pending" | "blocked"> {
     const scopeKey = this.groupKey(chat);
     const cfg = this.repos.settings.getChat(scopeKey);
-    if (!cfg || (!cfg.verifyEnabled && !cfg.profileCheckEnabled)) return;
+    if (!cfg || (!cfg.verifyEnabled && !cfg.profileCheckEnabled)) return "none";
     let muted = false;
     if (cfg.verifyEnabled) {
       try {
@@ -105,11 +113,11 @@ export class VerificationService {
         muted = true;
       } catch (err) {
         this.log.warn("cannot mute new member; verification skipped (bot lacks admin rights?)", { scopeKey, userId: user.id, err });
-        if (!cfg.profileCheckEnabled) return;
+        if (!cfg.profileCheckEnabled) return "none";
       }
     }
-    if (cfg.profileCheckEnabled && (await this.blockedByProfile(chat, user, scopeKey, "member"))) return;
-    if (!muted) return;
+    if (cfg.profileCheckEnabled && (await this.blockedByProfile(chat, user, scopeKey, "member"))) return "blocked";
+    if (!muted) return "none";
     const locale = this.localeFor(scopeKey);
     const q = this.pool.take(locale);
     const text = t(locale, "verify.member.prompt", {
@@ -131,9 +139,11 @@ export class VerificationService {
         expiresAt: Date.now() + cfg.verifyTimeoutSec * 1000,
       });
       this.log.info("member verification started", { scopeKey, userId: user.id, source: q.source });
+      return "pending";
     } catch (err) {
       this.log.error("failed to post verification question; lifting restriction", { scopeKey, userId: user.id, err });
       await this.restoreMember(scopeKey, user.id);
+      return "none";
     }
   }
 
@@ -293,6 +303,11 @@ export class VerificationService {
     if (p.mode === "member") {
       await this.restoreMember(p.scopeKey, p.userId);
       await this.deletePrompt(p);
+      try {
+        this.onMemberPassed?.(p.scopeKey, p.userId);
+      } catch (err) {
+        this.log.debug("member-passed listener failed", { scopeKey: p.scopeKey, err });
+      }
     } else {
       const locale = this.promptLocale(p);
       const title = this.repos.settings.getChat(p.scopeKey)?.title ?? t(locale, "verify.joinRequest.someGroup");

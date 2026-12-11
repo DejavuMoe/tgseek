@@ -8,8 +8,10 @@
   import Toasts from "./components/Toasts.svelte";
   import { api, ApiError, errorText, handleUnauthorized, prefetch, setCsrf } from "./lib/api";
   import { t, type Key } from "./lib/i18n.svelte";
-  import type { AuthState } from "./lib/types";
-  import { clearUnsaved, confirmDiscard, connection, flushRemovals, navIntent, route, setTerminal, terminal, toast, type Route } from "./lib/ui.svelte";
+  import type { AuthState, RuntimeSettingsValues } from "./lib/types";
+  import {
+    clearUnsaved, confirmDiscard, connection, devMode, flushRemovals, navigate, navIntent, route, setTerminal, terminal, toast, type Route,
+  } from "./lib/ui.svelte";
   import { tick } from "svelte";
   import Agent from "./views/Agent.svelte";
   import Automation from "./views/Automation.svelte";
@@ -74,6 +76,8 @@
     setupRequired = false;
     phase = "app";
     api<{ version: string }>("overview").then((data) => { version = data.version; }).catch(() => {});
+    // Development mode is shown on every page while it is on.
+    api<{ settings: RuntimeSettingsValues }>("settings").then((data) => { devMode.on = data.settings.pluginDevMode === true; }).catch(() => {});
   }
 
   async function logout() {
@@ -314,6 +318,15 @@
       </div>
     </aside>
     <div class="workbench">
+      {#if devMode.on}
+        <div class="dev-banner" role="status">
+          <Icon name="alert" size={15} />
+          <span class="grow"><strong>{t("pdev.banner")}</strong> {t("pdev.bannerBody")}</span>
+          {#if route.current !== "extensions" || route.sub !== "installed"}
+            <button class="btn sm" type="button" onclick={() => navigate("extensions", "installed")}>{t("pdev.bannerLink")}</button>
+          {/if}
+        </div>
+      {/if}
       <main class="main" id="main" tabindex="-1" bind:this={main} {onscroll}>
         <div class="container">
           {#key route.current}
@@ -336,3 +349,14 @@
 {#if phase === "app" && paletteOpen}<CommandPalette onclose={() => (paletteOpen = false)} onlogout={logout} />{/if}
 <Dialog />
 <Toasts />
+
+<style>
+  /* While plugin development mode is on: a strip above every page, in the warning color. */
+  .dev-banner {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 14px; flex-shrink: 0;
+    border-radius: var(--r-lg); background: var(--warn-soft); color: var(--fg); font-size: 13px; line-height: 20px; overflow-wrap: anywhere;
+  }
+  .dev-banner > :global(svg) { flex-shrink: 0; color: var(--warn-fg); }
+  .dev-banner > .grow { flex: 1 1 240px; }
+  .dev-banner strong { font-weight: 600; }
+</style>

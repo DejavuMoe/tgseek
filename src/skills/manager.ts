@@ -33,6 +33,35 @@ export const SKILL_CATALOG_BUDGET = 1_500;
 export const SKILL_READ_LIMIT = 12_000;
 export const SKILL_TRUNCATION_MARKER = "\n\n[… skill truncated: the rest of SKILL.md was not loaded]";
 const DESCRIPTION_LINE = 160;
+/** Longest skill a plugin may ship, and how many of them. */
+export const MAX_PLUGIN_SKILL_BYTES = 16 * 1024;
+export const MAX_PLUGIN_SKILLS = 10;
+const PLUGIN_SKILL_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** A skill that lives only while its plugin runs (SDK 2.2); it is never written to the database or to disk. */
+export interface PluginSkillInput {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  triggers?: readonly string[];
+}
+
+export interface PluginSkillView {
+  id: string;
+  pluginId: string;
+  name: string;
+  description: string;
+  triggers: string[];
+  bytes: number;
+}
+
+interface PluginSkill {
+  pluginId: string;
+  skill: Skill;
+  triggers: string[];
+  appliesIn: (scopeKey: string) => boolean;
+}
 
 export const skillIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 /** `global`, a scope type or a full scope key. */
@@ -244,6 +273,7 @@ export class SkillManager {
   lessonsFor: ((skillId: string, scopeKey: string) => string[]) | null = null;
   /** A skill returned to an earlier revision (the Skills page, the revert button, the ledger's own undo). */
   onRollback: ((skillId: string, revisionId: number) => void) | null = null;
+  private readonly pluginSkills = new Map<string, PluginSkill>();
 
   constructor(private readonly opts: SkillManagerOptions) {
     this.root = opts.dataDir ? join(opts.dataDir, "skills") : undefined;
@@ -489,9 +519,69 @@ export class SkillManager {
     return this.create({ id: opts.id, content, enabled: opts.enabled ?? false, scopes: opts.scopes, sourceUrl: parsed.href });
   }
 
-  /** Enabled skills that apply in `scopeKey`. */
+  /**
+   * Offers a skill a plugin ships, as `<pluginId>-<id>`, for as long as the
+   * plugin runs and in the conversations `appliesIn` accepts (where the plugin
+   * is switched on). Like every skill it is prompt text only. Returns a
+   * disposer.
+   */
+  registerPluginSkill(pluginId: string, input: PluginSkillInput, appliesIn: (scopeKey: string) => boolean): () => void {
+    const where = `plugin ${pluginId}: skill ${String(input?.id)}`;
+    if (typeof input?.id !== "string" || !PLUGIN_SKILL_ID_RE.test(input.id)) throw new Error(`${where}: invalid id`);
+    const id = `${pluginId}-${input.id}`;
+    if (!skillIdSchema.safeParse(id).success) throw new Error(`${where}: the id is too long`);
+    const name = typeof input.name === "string" ? oneLine(input.name, 80) : "";
+    const description = typeof input.description === "string" ? oneLine(input.description, 400) : "";
+    const content = typeof input.content === "string" ? input.content.trim() : "";
+    if (!name || !description || !content) throw new Error(`${where}: name, description and content are required`);
+    if (Buffer.byteLength(content) > MAX_PLUGIN_SKILL_BYTES || content.includes("\0")) throw new Error(`${where}: the content must be text of at most ${MAX_PLUGIN_SKILL_BYTES / 1024} KiB`);
+    if (this.pluginSkills.has(id)) throw new Error(`${where}: registered twice`);
+    if ([...this.pluginSkills.values()].filter((entry) => entry.pluginId === pluginId).length >= MAX_PLUGIN_SKILLS) {
+      throw new Error(`plugin ${pluginId}: at most ${MAX_PLUGIN_SKILLS} skills`);
+    }
+    const triggers = (Array.isArray(input.triggers) ? input.triggers : [])
+      .filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => oneLine(t, 40)).slice(0, 10);
+    const entry: PluginSkill = {
+      pluginId,
+      triggers,
+      appliesIn,
+      skill: {
+        id, name, description, sourceUrl: null, enabled: true, scopes: ["global"], contentMd: content, updatedAt: Date.now(),
+        useCount: 0, lastUsedAt: null, recentUses: 0, recentFails: 0, trackedSince: null,
+      },
+    };
+    this.pluginSkills.set(id, entry);
+    return () => {
+      if (this.pluginSkills.get(id) === entry) this.pluginSkills.delete(id);
+    };
+  }
+
+  /** The skills running plugins ship (the console lists them with their plugin). */
+  pluginSkillViews(pluginId?: string): PluginSkillView[] {
+    return [...this.pluginSkills.values()]
+      .filter((entry) => pluginId === undefined || entry.pluginId === pluginId)
+      .map(({ pluginId: owner, skill, triggers }) => ({
+        id: skill.id, pluginId: owner, name: skill.name, description: skill.description, triggers: [...triggers], bytes: Buffer.byteLength(skill.contentMd),
+      }));
+  }
+
+  /** A plugin's skill that applies in `scopeKey`; an operator's own skill of the same id wins. */
+  private pluginSkillFor(id: string, scopeKey: string): Skill | null {
+    const entry = this.pluginSkills.get(id);
+    if (!entry || this.opts.repo.get(id)) return null;
+    try {
+      return entry.appliesIn(scopeKey) ? entry.skill : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Enabled skills that apply in `scopeKey`: the operator's, then those of the plugins switched on there. */
   activeFor(scopeKey: string): Skill[] {
-    return this.opts.repo.listEnabled().filter((skill) => skillAppliesTo(skill.scopes, scopeKey));
+    const own = this.opts.repo.listEnabled().filter((skill) => skillAppliesTo(skill.scopes, scopeKey));
+    if (this.pluginSkills.size === 0) return own;
+    const shipped = [...this.pluginSkills.keys()].map((id) => this.pluginSkillFor(id, scopeKey)).filter((skill): skill is Skill => skill !== null);
+    return [...own, ...shipped].sort((a, b) => a.id.localeCompare(b.id));
   }
 
   /**
@@ -543,8 +633,9 @@ export class SkillManager {
 
   /** `skill_read`: the bounded content of an active skill, with the lessons recorded for it. */
   read(id: string, scopeKey: string, limit = SKILL_READ_LIMIT): { id: string; name: string; content: string; truncated: boolean; lessons?: string[] } {
-    const skill = this.opts.repo.get(id);
-    if (!skill || !skill.enabled || !skillAppliesTo(skill.scopes, scopeKey)) throw new ToolError("This skill does not exist or is not enabled here.");
+    const stored = this.opts.repo.get(id);
+    const skill = stored && stored.enabled && skillAppliesTo(stored.scopes, scopeKey) ? stored : this.pluginSkillFor(id, scopeKey);
+    if (!skill) throw new ToolError("This skill does not exist or is not enabled here.");
     const truncated = skill.contentMd.length > limit;
     let lessons: string[] = [];
     try {
@@ -577,6 +668,8 @@ export class SkillManager {
   }
 
   private safeMeta(skill: Skill): ParsedSkill {
+    const shipped = this.pluginSkills.get(skill.id);
+    if (shipped?.skill === skill) return { meta: { name: skill.name, description: skill.description, triggers: shipped.triggers, scopes: [] }, body: skill.contentMd };
     try {
       return parseSkillMarkdown(skill.contentMd);
     } catch {

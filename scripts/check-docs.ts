@@ -11,6 +11,8 @@
  *      runtime setting or an environment variable exists in the code.
  *   4. Companions: each Chinese file has the same heading structure as its
  *      English file.
+ *   5. Reference: the generated pages under `docs/reference/` say what the
+ *      code says now (`pnpm run docs:gen` writes them).
  *
  * Scope: README*.md, AGENTS.md, CLAUDE.md and docs/**\/*.md, except anything
  * under an `archive/` directory. `docs/roadmap.md` and `docs/zh-CN/roadmap.md`
@@ -23,6 +25,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LATEST_SCHEMA_VERSION } from "../src/db/migrations";
+import { staleReference } from "./gen-reference";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -297,8 +300,8 @@ export function runtimeSettingKeys(): Set<string> {
 /** camelCase names that belong to the runtime settings: a doc identifier starting like one must be a real key. */
 const SETTING_FAMILY = /^(sandbox|rateLimit|learning|reflection|autoExtract|chatMax|bgMax|webDirect|webProxy|detectPublic|allowDangerous|proxyRouting|channelsDefault|webAndPlugins)/;
 
-/** Where an environment variable may be read or set. */
-const ENV_SOURCES = ["src/config.ts", "src/bootstrap.ts", "src/index.ts", "Dockerfile", "compose.yaml", ".env.example", "mise.toml", ".github/workflows/ci.yml"];
+/** Where an environment variable may be read or set. The last one is the plugin author's build tool, not the service. */
+const ENV_SOURCES = ["src/config.ts", "src/bootstrap.ts", "src/index.ts", "Dockerfile", "compose.yaml", ".env.example", "mise.toml", ".github/workflows/ci.yml", "packages/sdk/src/cli.ts"];
 
 function envNames(): Set<string> {
   const names = new Set<string>();
@@ -394,10 +397,17 @@ export function checkCompanions(pairs: [string, string][] = companionPairs()): P
   return problems;
 }
 
+// ---------------------------------------------------------------- 5. generated reference
+
+/** A page of `docs/reference/` that is missing or no longer matches the code. */
+export function checkReference(): Problem[] {
+  return staleReference().map((file) => ({ file, line: 1, message: "the generated reference is stale: run `pnpm run docs:gen`" }));
+}
+
 // ---------------------------------------------------------------- main
 
 export function checkAll(): Problem[] {
-  return [...checkStamps(), ...checkLinks(), ...checkNames(), ...checkCompanions()];
+  return [...checkStamps(), ...checkLinks(), ...checkNames(), ...checkCompanions(), ...checkReference()];
 }
 
 export function format(problem: Problem): string {

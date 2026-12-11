@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
-  CHANNEL_NAMES, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
+  CHANNEL_NAMES, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
   MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
   RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
   TASK_SUMMARY, TASK_TITLE, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
@@ -361,6 +361,38 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tab(zh["kb.tabs"], zh["kb.tab.sharing"]);
   await main.locator(".kbsh .list-item").filter({ hasText: "guides/automation/" }).waitFor();
   await check("Agent / Knowledge sharing");
+  // v0.6.4 sync sources: the importer's plugin is not installed, so the global source failed and cannot sync now;
+  // "All" adds the group's paused source, whose delete asks about the documents it delivered.
+  await tab(zh["kb.tabs"], zh["kb.tab.sources"]);
+  const sourcesPanel = main.locator(".kbsrc");
+  const handbookSource = sourcesPanel.locator(".list-item").filter({ hasText: KB_SOURCE_NAME });
+  await handbookSource.getByText(zh["kbsrc.importerOff"], { exact: true }).waitFor();
+  await handbookSource.getByText(zh["kbsrc.err.unavailable"], { exact: true }).waitFor();
+  assert.ok(await handbookSource.getByRole("button", { name: zh["kbsrc.run"], exact: true }).isDisabled(), "A source without its importer cannot sync");
+  await check("Agent / Knowledge sync sources");
+  await sourcesPanel.getByRole("button", { name: zh["kbsrc.show.all"].replace("{n}", "2"), exact: true }).click();
+  const faqSource = sourcesPanel.locator(".list-item").filter({ hasText: KB_SOURCE_GROUP });
+  await faqSource.getByText(zh["kbsrc.paused"], { exact: true }).waitFor();
+  await faqSource.getByRole("button", { name: zh["common.delete"], exact: true }).click();
+  await faqSource.getByText(zh["kbsrc.deleteDocs"].replace("{n}", "3"), { exact: true }).waitFor();
+  await check("Agent / Knowledge sync sources, delete choice");
+  await faqSource.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
+  await faqSource.getByRole("button", { name: zh["common.edit"], exact: true }).click();
+  const sourceDrawer = page.getByRole("dialog", { name: zh["kbsrc.editTitle"].replace("{name}", KB_SOURCE_GROUP), exact: true });
+  await sourceDrawer.getByText(zh["kbsrc.unavailableEdit"], { exact: true }).waitFor();
+  await check("Knowledge source drawer");
+  await sourceDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await sourceDrawer.waitFor({ state: "detached" });
+  await sourcesPanel.getByRole("button", { name: zh["kbsrc.add"], exact: true }).click();
+  const addSourceDrawer = page.getByRole("dialog", { name: zh["kbsrc.addTitle"], exact: true });
+  await addSourceDrawer.getByText(zh["kbsrc.noImporters"], { exact: true }).waitFor();
+  await check("Knowledge source drawer without importers");
+  await addSourceDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await addSourceDrawer.waitFor({ state: "detached" });
+  await setLanguage("en");
+  await sourcesPanel.getByText(en["kbsrc.err.unavailable"], { exact: true }).waitFor();
+  await check("Agent / Knowledge sync sources (en)");
+  await setLanguage("zh-CN");
   await group.click();
   await tab(zh["kb.tabs"], zh["kb.tab.answer"]);
   await main.getByText(zh["kba.strictHint"], { exact: true }).waitFor();
@@ -470,9 +502,86 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await retiredNote.getByRole("button", { name: zh["inst.uninstall"], exact: true }).waitFor();
   assert.equal(await main.locator(".setting").filter({ hasText: "Plugin e2e-chan" }).getByText(zh["retired.badge"], { exact: true }).count(), 0, "An uploaded plugin is never marked");
   await check("Extensions / Installed");
+
+  // v0.6.4 runtime drawer: the retired plugin is on everywhere by default and was switched on in the group by the console.
+  const runtimeTitle = (lang: Record<"prt.title", string>) => lang["prt.title"].replace("{name}", "Plugin " + RETIRED_PLUGIN_ID);
+  await retiredPlugin.getByRole("button", { name: zh["inst.details"], exact: true }).click();
+  const runtimeDrawer = page.getByRole("dialog", { name: runtimeTitle(zh), exact: true });
+  await runtimeDrawer.getByText(zh["prt.where.everywhere"], { exact: true }).waitFor();
+  const scopeRow = runtimeDrawer.locator(".prt-row").filter({ hasText: GROUP_TITLE });
+  await scopeRow.getByRole("button", { name: zh["prt.where.reset"], exact: true }).waitFor();
+  await check("Plugin runtime drawer");
+  if (width === 1440) {
+    // The switch is saved at once: off, then on again.
+    for (const next of ["false", "true"] as const) {
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) => new URL(response.url()).pathname === "/api/plugins/" + RETIRED_PLUGIN_ID + "/scopes" && response.request().method() === "PUT"),
+        scopeRow.getByRole("switch").click(),
+      ]);
+      assert.equal(saved.status(), 200, "Plugin scope switch failed: " + await saved.text());
+      await scopeRow.locator("[role=switch][aria-checked='" + next + "']").waitFor();
+    }
+  }
+  await runtimeDrawer.getByRole("button", { name: zh["common.done"], exact: true }).click();
+  await runtimeDrawer.waitFor({ state: "detached" });
+
+  // Development mode: switching it on asks first, puts a banner on every page and shows a new token once.
+  const devSwitch = main.getByRole("switch", { name: zh["pdev.switch"], exact: true });
+  assert.equal(await devSwitch.getAttribute("aria-checked"), "false", "Development mode starts off");
+  await devSwitch.click();
+  const devConfirm = page.getByRole("alertdialog");
+  const [devOn] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/settings" && response.request().method() === "PUT"),
+    devConfirm.getByRole("button", { name: zh["pdev.confirmOn"], exact: true }).click(),
+  ]);
+  assert.equal(devOn.status(), 200, "Development mode switch failed: " + await devOn.text());
+  assert.equal((await devOn.json() as { settings: { pluginDevMode: boolean } }).settings.pluginDevMode, true, "Development mode saved");
+  const devBanner = page.locator(".dev-banner");
+  await devBanner.getByText(zh["pdev.banner"], { exact: true }).waitFor();
+  const [created] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/plugin-dev/token" && response.request().method() === "POST"),
+    main.getByRole("button", { name: zh["pdev.create"], exact: true }).click(),
+  ]);
+  assert.equal(created.status(), 201, "Development token failed: " + await created.text());
+  const { token } = await created.json() as { token: string };
+  assert.match(token, /^tgdev_/, "Development token shape");
+  await main.locator(".dev-token code").getByText(token, { exact: true }).waitFor();
+  await closeToasts();
+  await check("Extensions / Development mode");
+  await setLanguage("en");
+  await devBanner.getByText(en["pdev.banner"], { exact: true }).waitFor();
+  await check("Extensions / Development mode (en)");
+  await retiredPlugin.getByRole("button", { name: en["inst.details"], exact: true }).click();
+  const runtimeDrawerEn = page.getByRole("dialog", { name: runtimeTitle(en), exact: true });
+  await runtimeDrawerEn.getByText(en["prt.where.title"], { exact: true }).waitFor();
+  await check("Plugin runtime drawer (en)");
+  await runtimeDrawerEn.getByRole("button", { name: en["common.done"], exact: true }).click();
+  await runtimeDrawerEn.waitFor({ state: "detached" });
+  await setLanguage("zh-CN");
+
   await tab(zh["ext.tabs"], zh["ext.tab.mcp"]);
   await visibleText(zh["mcp.empty"]).waitFor();
+  await devBanner.getByText(zh["pdev.banner"], { exact: true }).waitFor();
   await check("Extensions / MCP");
+
+  // Revoke the token and switch the mode off again: the banner goes.
+  await devBanner.getByRole("button", { name: zh["pdev.bannerLink"], exact: true }).click();
+  const [revoked] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/plugin-dev/token" && response.request().method() === "DELETE"),
+    (async () => {
+      await main.getByRole("button", { name: zh["pdev.revoke"], exact: true }).click();
+      await devConfirm.getByRole("button", { name: zh["pdev.revoke"], exact: true }).click();
+    })(),
+  ]);
+  assert.equal(revoked.status(), 200, "Revoking the development token failed: " + await revoked.text());
+  await closeToasts();
+  const [devOff] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/settings" && response.request().method() === "PUT"),
+    devSwitch.click(),
+  ]);
+  assert.equal(devOff.status(), 200, "Switching development mode off failed: " + await devOff.text());
+  await devBanner.waitFor({ state: "detached" });
+  await closeToasts();
 
   await visit(zh["nav.automation"]);
   await tableRows.getByText(JOB_TITLE, { exact: true }).waitFor();
@@ -567,6 +676,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     if (next === "auto") await check("System / Web search switched on");
   }
   await visibleText(zh["srch.off"]).waitFor();
+  // A plugin as the search service: no running plugin offers search, so the form says so and cannot be saved.
+  await main.getByRole("combobox", { name: zh["srch.mode"], exact: true }).click();
+  await page.getByRole("option", { name: new RegExp("^" + zh["srch.mode.backend"]) }).click();
+  await main.getByRole("combobox", { name: zh["srch.backend"], exact: true }).click();
+  await page.getByRole("option", { name: new RegExp("^" + zh["srch.backend.plugin"]) }).click();
+  await visibleText(zh["srch.pluginNone"]).waitFor();
+  assert.ok(await main.getByRole("button", { name: zh["common.save"], exact: true }).isDisabled(), "A plugin backend without a plugin cannot be saved");
+  await check("System / Web search with a plugin backend");
+  await main.getByRole("button", { name: zh["common.revert"], exact: true }).click();
+  await visibleText(zh["srch.pluginNone"]).waitFor({ state: "detached" });
   await tab(zh["sys.tabs"], zh["sys.tab.playground"]);
   await main.getByPlaceholder(zh["pg.messagePlaceholder"]).fill("浏览器验证试验场");
   await main.getByRole("button", { name: zh["pg.run"], exact: true }).click();

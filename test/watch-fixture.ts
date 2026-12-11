@@ -1,5 +1,5 @@
-import { githubWatchPlugin } from "../examples/plugins/github-watch";
-import { httpJsonWatchPlugin } from "../examples/plugins/http-json-watch";
+import { githubWatchPlugin } from "./fixtures/plugins/github-watch";
+import { httpJsonWatchPlugin } from "./fixtures/plugins/http-json-watch";
 import { loadConfig } from "../src/config";
 import { ReadOnlyHttpClient } from "../src/connectors";
 import type { Repos } from "../src/db/repo";

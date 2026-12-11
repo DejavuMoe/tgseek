@@ -255,7 +255,7 @@ describe("the console's onboarding API", () => {
         },
       },
     });
-    expect((await working.call("search/status"))!.body).toEqual({ status: { mode: "backend", provider: "brave" } });
+    expect((await working.call("search/status"))!.body).toEqual({ status: { mode: "backend", provider: "brave" }, pluginProviders: [] });
     const ok = await working.call("search/test", "POST", { query: "  bun runtime " });
     expect(ok!.body).toMatchObject({ ok: true, source: "brave", results: [{ title: "Bun", url: "https://bun.sh/", snippet: "A fast runtime" }] });
     expect(asked).toEqual([[{ query: "bun runtime", count: 5 }, null]]);

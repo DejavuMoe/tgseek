@@ -27,7 +27,7 @@ export const TEST_MESSAGE_KEY = "onboarding_test_message_at";
 
 export interface OnboardingApiDeps {
   repos: Pick<Repos, "acl" | "settings" | "providers" | "channels">;
-  search?: Pick<SearchService, "status" | "search">;
+  search?: Pick<SearchService, "status" | "search"> & Partial<Pick<SearchService, "pluginProviders">>;
   /** The owners' private chats, on every channel instance. */
   ownerDms?: () => Scope[];
   send?: (scopeKey: string, html: string) => Promise<unknown>;
@@ -126,7 +126,8 @@ async function dispatch(req: Request, url: URL, deps: OnboardingApiDeps): Promis
   }
 
   if (!deps.search) throw new OnboardingRouteError(503, msg("api.common.unavailable"));
-  if (action === "status" && method === "GET") return json({ status: deps.search.status() });
+  // `pluginProviders`: the search providers running plugins offer, for the backend choice in the console.
+  if (action === "status" && method === "GET") return json({ status: deps.search.status(), pluginProviders: deps.search.pluginProviders?.() ?? [] });
   if (action === "test" && method === "POST") {
     const input = await body(req, z.strictObject({ query: z.string().trim().min(1).max(200) }));
     const started = performance.now();

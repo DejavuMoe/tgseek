@@ -186,6 +186,9 @@ export async function confirmDiscard(): Promise<boolean> {
 /** Last outcome of a request to the service; the sidebar shows it. */
 export const connection = $state<{ online: boolean }>({ online: true });
 
+/** Plugin development mode (the `pluginDevMode` setting): the whole console shows a banner while it is on. */
+export const devMode = $state<{ on: boolean }>({ on: false });
+
 /**
  * Copies text and tells the operator; falls back to a hint when the clipboard is blocked.
  * `quiet`: the caller shows success itself (a copy button turning into a check mark).

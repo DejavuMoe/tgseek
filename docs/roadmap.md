@@ -2,17 +2,17 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.3` released on `master`, schema `v8` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.2.0`) and five feature/playbook plugins (including `webhook-ingress` v1.0.1 & `github-watch` v2.1.0) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `e405114`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs).
+> **Current baseline**: `v0.6.3` released on `master`, schema `v8` (unreleased: `v9`) (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.2.0`) and five feature/playbook plugins (including `webhook-ingress` v1.0.1 & `github-watch` v2.1.0) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `e405114`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 689 tests across 105 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (267 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.4` — Plugin SDK 2.2 (§1). `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
+> **Next**: `v0.6.4` — Plugin SDK 2.2 (§1), built and waiting for its release. `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
 ## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
 
-> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10; `v0.6.4` is next and nothing after `v0.6.3` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10; `v0.6.4` is built and not released yet; nothing after `v0.6.3` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
 > **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
 
@@ -113,7 +113,7 @@ Every row was verified against the `v0.5.9` source.
 | `v0.6.1` | Layered memory and a knowledge base that answers with citations | `v7` | Transcript and budget from `v0.6.0` | Shipped 2026-12-10 |
 | `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Shipped 2026-12-10 |
 | `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Shipped 2026-12-10 |
-| `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Planned |
+| `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Built, reviewed, waiting for its release |
 | `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
 
 The documentation track (DOC-0 – DOC-5) ships inside these milestones.
@@ -396,9 +396,11 @@ The release that changes the daily experience: answers stream, the agent follows
 
 ### Milestone `v0.6.4` — Plugin SDK 2.2
 
+> **Built, not released yet.** PL-1 – PL-9 are implemented on schema `v9` and covered by tests. Three points differ from the outline and are said under their items: a learning signal has no automatic effect (PL-1), the old examples live on as test fixtures (PL-9), and the npm packages are published without a stored registry token, which takes one manual step for their first publication (PL-4, §4.1). What is left before the tag is listed at the end of this milestone.
+
 Plugins become able to do useful things, including adding to what the agent knows and how it learns, and third parties become able to write them. Order inside the milestone: the extension points first (PL-1 – PL-3), then the SDK on npm and the scaffold (PL-4, PL-5), with the documentation (PL-8) written alongside.
 
-- [ ] **PL-1 · Extension points** (M6, E8). Every call is checked against the approved permissions, and every registration is a Cordis effect, as today.
+- [x] **PL-1 · Extension points** (M6, E8). Every call is checked against the approved permissions, and every registration is a Cordis effect, as today.
 
   | API | Permission entry | Contract |
   | --- | --- | --- |
@@ -415,21 +417,25 @@ Plugins become able to do useful things, including adding to what the agent know
   | `api.learning.signal(…)` (outline) | `automation: learning-signal` | Reports an outcome for a turn, or for the plugin's own tool call, in a conversation where the plugin is enabled. Example: the build that a turn started has failed. It counts as evidence from untrusted content (E16): it can lower a lesson's confidence or trigger the learning pass, and it never creates a rule by itself. |
 
   - Still not available before `v0.7`: write HTTP, the profile and global memory tiers, model or embedding providers, console pages, calls between plugins, blocking middleware.
-- [ ] **PL-2 · Per-conversation enablement** (schema `v9`: `plugin_scopes`)
+  - Built differently: `api.learning.signal` stores the report with the turn's traces as evidence from untrusted content, and nothing reads it automatically. Lowering a lesson's confidence or starting the learning pass from a plugin's word would let a plugin steer what the agent learns; that stays with people's own feedback (E16).
+  - Also built: `api.conversations` (where the plugin is switched on), `api.http.getText` with response headers and a vault secret, and `ConnectorTooLargeError`.
+- [x] **PL-2 · Per-conversation enablement** (schema `v9`: `plugin_scopes`)
   - The operator or a moderator chooses where a plugin's hooks, commands and tools are active. An observing plugin starts enabled nowhere; a tool-only plugin stays enabled everywhere, as today.
-- [ ] **PL-3 · Core command router**
+- [x] **PL-3 · Core command router**
   - Handles `/pair`, `/help` (the commands this caller may use here), `/me`, `/forget me` and plugin commands. Drivers may publish the list through an optional `ChannelPort.setCommands`.
-- [ ] **PL-4 · `@tgseek/sdk` on npm** (M11)
+  - `/pair` stays where it was, before the inbound gate. `channel-telegram` `2.3.0` publishes the list as Telegram's command menu. Still open: `/learned` (LE-6).
+- [x] **PL-4 · `@tgseek/sdk` on npm** (M11)
   - Type declarations, the `define*` helpers and `@tgseek/sdk/testing` (a mock host). At run time the host still supplies the module.
   - `src/sdk/types.ts` stops importing core internals; a conformance test keeps the host in line with the published declarations.
-  - Published by the tag CI job with a registry token held as a CI secret (never an application variable).
+  - Published by the tag CI job as an npm trusted publisher: no registry token is stored, and every version carries provenance. A token exists only as a CI secret for the first publication of a new package name and is deleted the same day (§4.1). It is never an application variable.
   - The `@tgseek` scope is free on npm (confirmed by the maintainer on 2026-12-09). Register it before this item starts so the name stays available.
-- [ ] **PL-5 · Scaffold and development loop**
+  - Built: `packages/sdk` and `packages/create-tgseek-plugin` (`pnpm run build:sdk`), the contract in `src/sdk/contract/`, and a test that installs both into an empty project. Both package names were unused on npm on 2026-12-11. Still open: the first publication, which needs the organization `tgseek` on npm and the one-time `NPM_TOKEN` secret (§4.1). It may follow the release: without the secret the `npm` job leaves a name the registry does not have with a warning, and the release is complete without it.
+- [x] **PL-5 · Scaffold and development loop**
   - `create-tgseek-plugin` with templates: tool, tool with memory and a bundled skill, command and event, observer with model calls, knowledge importer, channel driver.
   - `tgseek-plugin build` produces the bundle, `plugin.json` and the hashes from `definePlugin`, so `MANIFEST_MISMATCH` cannot happen by construction.
   - Development mode (runtime setting, off by default, with a console banner while on): the same version may be uploaded again without a new approval while the permissions hash is unchanged. `tgseek-plugin dev` watches, rebuilds, uploads and reloads.
   - Invariant 7 holds: every bundle still goes through `PluginEngine`, is hash-verified, and its approval stays bound to `permissionsHash`.
-- [ ] **PL-6 · Marketplace hygiene** (E10)
+- [x] **PL-6 · Marketplace hygiene** (E10)
 
   | Plugin | Action |
   | --- | --- |
@@ -440,15 +446,31 @@ Plugins become able to do useful things, including adding to what the agent know
 
   - Marketplace items gain `deprecated` and `replacedBy`, shown in the console.
   - An official plugin must use an ability the core lacks, have tests and have a guide page.
-- [ ] **PL-7 · New official plugin: `kb-sync`** (M8)
+- [x] **PL-7 · New official plugin: `kb-sync`** (M8)
   - Keeps a knowledge collection in step with web pages or a sitemap, the documentation folder of a Git repository, or Notion (read-only token in the vault). Runs at intervals of 15 minutes or more, compares by hash and removes deleted documents. Uses `provider:kb-import`.
   - It is the only new official plugin of `v0.6.x`. The scaffold templates (PL-5) are the reference examples for the SDK.
-- [ ] **PL-8 · `docs/plugin-sdk.md` rewritten against the code**, with a generated permission and API reference and a cookbook (DOC-3).
-- [ ] **PL-9 · `examples/plugins/` replaced by the scaffold templates**, built and tested in CI. Today three of the four examples have no manifest and cannot be installed.
-- [ ] **Exit criteria**
+  - Built with three importers: web pages or a sitemap (conditional requests), a GitHub repository folder, and Notion pages. Notion databases are named, not imported: reading their rows needs a `POST`, which read-only HTTP does not allow before `v0.7`.
+- [x] **PL-8 · `docs/plugin-sdk.md` rewritten against the code**, with a generated permission and API reference and a cookbook (DOC-3).
+- [x] **PL-9 · `examples/plugins/` replaced by the scaffold templates**, built and tested in CI. Today three of the four examples have no manifest and cannot be installed.
+  - The four old examples moved to `test/fixtures/plugins/`, where the engine and playbook tests still mount them; they are no longer presented as examples.
+- [x] **Exit criteria**
   - `plugins/` tests for `kb-sync` and `feed-watch`; `test/e2e-v064.test.ts` installs a scaffolded plugin and exercises a command, an observed message, a metered model call, a memory save that stays in its conversation, a bundled skill and a budget stop.
   - `@tgseek/sdk` installs into an empty project, and a plugin type-checks there without the core repository.
   - DOC-3 (generated reference) merged; the plugin pages of the user guide.
+- [x] **Review and hardening before the release** (2026-12-11)
+  - A second, independent read of the whole milestone raised 15 points. What was fixed, each with a regression test (`test/plugin-hardening.test.ts`, or beside the code it covers):
+    - a redirect to a host the plugin was not approved for is refused before the hop; an HTTP answer stops at 32 MB whatever a plugin asks for; a credential is masked in its JSON-escaped and URL-encoded forms too, and the cut end of a truncated answer is dropped;
+    - the conversation switch is checked again when queued work or a kept handle is used: a queued event, chat storage, a button edit, a model call waiting its turn, a search provider, a scheduled playbook job;
+    - a handler that does not return stops receiving events after three timeouts, and stopping a plugin waits at most 5 s;
+    - a fact a plugin saves is never weighed by a model and makes room only among that plugin's own facts; a model call is charged by estimate when the provider reports no usage, and a provider's error text does not reach plugin code;
+    - a sender's name, a file name and a reaction are masked like message text; the development upload checks the mode and the token again inside the engine operation.
+  - Kept as designed: a bundle is host code (so the development token is a credential for code on the host); a sync source belongs to the operator and does not follow the conversation switch; "Sync now" is not held by the parallel cap; only the input of a model call is reserved against the budget.
+  - `test/official-plugins.test.ts` runs the built `kb-sync` and `feed-watch` bundles of the submodule in the real host.
+  - Checked on 2026-12-11: `pnpm run typecheck` (0 errors), `pnpm test` (1 901 tests across 119 files; all pass on Linux, and on Windows 1 884 pass with the 17 that need POSIX skipped), `pnpm run build`, `bash scripts/check-sdk-pack.sh`, `pnpm run docs:check`, `bun run scripts/check-release-notes.ts Unreleased`, and in `plugins/` `bun test` (336 pass).
+- [ ] **Left before the tag**, in the order of §4
+  - Done on 2026-12-11: the plugin changes are merged ([tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15), `master` `9dd1297`) and the `plugins` submodule pointer names that commit. The released `v0.6.3` was run against that index first: it leaves out `kb-sync`, which it cannot install, and installs, starts and upgrades the rest.
+  - The first publication on npm: the organization `tgseek` and the one-time `NPM_TOKEN` secret (§4.1). It may come after the tag. If the packages are not on npm when the tag is pushed, the release notes say so: `bun create tgseek-plugin` works only from the first publication on.
+  - Version `0.6.4`, the changelog section, the baseline at the top of this page, then `pnpm run test:ui-e2e` (last run before the hardening changes, which touch no console code), `pnpm run smoke` and the other gates of §1.6.
 
 ### Milestone `v0.6.5` — Model Gateway
 
@@ -507,8 +529,10 @@ The gateway learns what each model can do and what it costs, and spends accordin
 - [ ] **DOC-2 · User guide** (`docs/guide/`, both languages)
   - `v0.6.0`: getting started (an empty directory to a first answer in a group), one page per channel with the platform-side steps (for example Telegram group privacy, Feishu event subscriptions, Slack scopes, Discord invite permissions), attaching a browser through an MCP server (M19), troubleshooting and FAQ.
   - `v0.6.1`: memory and the knowledge base. `v0.6.2`: learning (what is learned, review and undo). `v0.6.3`: who may talk to the bot, search. `v0.6.4`: installing and writing plugins. `v0.6.5`: models, cost and budgets.
+  - Written through `v0.6.4` (plugins, writing a plugin, `kb-sync`, `feed-watch`); the `v0.6.5` pages are open.
 - [ ] **DOC-3 · Generated reference** (`docs/reference/`, `v0.6.4`; tool groups in `v0.6.5`)
   - `pnpm run docs:gen` writes the tool reference (name, description, capabilities, scopes, group), the runtime settings (from the zod schema), the permission entries and the error codes. `docs:check` fails when the files are stale.
+  - Built for `v0.6.4` (`scripts/gen-reference.ts`), with the declarations of the SDK as a fourth page; the error codes listed are those of the plugin API. The tool groups of `v0.6.5` are open.
 - [ ] **DOC-4 · Engineering documents**: `docs/spec.md` after each milestone (`v3.3.0` with `v0.6.1`); the `AGENTS.md` repository map.
 - [ ] **DOC-5 · `docs/manual-test.md`**: one section per milestone with exact prompts and expected results.
 
@@ -698,10 +722,35 @@ Architectural details live in [spec.md](spec.md) and [plugin-sdk.md](plugin-sdk.
 
 Before pushing any `vX.Y.Z` tag:
 
-- [ ] Push any pending `DejavuMoe/tgseek-plugins` changes to `master` first, then update the `plugins` submodule pointer in `tgseek`.
+- [ ] Plugin repository first: open a pull request in `DejavuMoe/tgseek-plugins` for every pending plugin change and merge it into `master`. Only then move the `plugins` submodule pointer in `tgseek` to that `master` commit and go on with the release.
+- [ ] If the version in `packages/sdk/package.json` or `packages/create-tgseek-plugin/package.json` is not on npm yet, prepare its publication (§4.1).
 - [ ] Bump `package.json` `version` (and `TGSEEK_VERSION` in `.env.example` / `README*.md` if applicable).
 - [ ] Move `[Unreleased]` into `## [vX.Y.Z] - YYYY-MM-DD` in both `CHANGELOG.md` and `docs/zh-CN/CHANGELOG.md`, including exact `### Configuration Changes` / `### 配置变更` diffs for `compose.yaml` and `.env.example`.
 - [ ] Update the baseline in `docs/roadmap.md` and `docs/zh-CN/roadmap.md`.
 - [ ] Run `pnpm run build:ui`, `pnpm run typecheck`, `pnpm test`, `pnpm run build`, `pnpm run release:check`, and `bash scripts/smoke.sh` (on Linux/WSL).
 - [ ] From `v0.6.0`: run `pnpm run docs:check`, and attach a `pnpm run eval:prompts` scorecard from at least two model families to the release (§1.6).
-- [ ] Push annotated tag `vX.Y.Z`; verify CI publishes the GHCR multi-arch image and GitHub Release archive.
+- [ ] Push annotated tag `vX.Y.Z`; verify CI publishes the GHCR multi-arch image, the GitHub Release archive and, when their version is new, the two npm packages.
+
+### 4.1 Publishing the npm packages
+
+`@tgseek/sdk` and `create-tgseek-plugin` are published only by the `npm` job of `.github/workflows/ci.yml`: on a release tag (not a pre-release), and only a version the registry does not have. Nobody publishes from a workstation.
+
+The job publishes as an npm [trusted publisher](https://docs.npmjs.com/trusted-publishers). npm exchanges the job's OIDC token for a credential that lives a few minutes and attaches provenance, so no registry token is stored anywhere. The job installs and builds nothing; it uploads the tarballs that the `sdk-pack` job packed.
+
+**The first publication of a package name** (once: npm can attach a trusted publisher only to a package that exists).
+
+1. On npmjs.com, create the organization `tgseek` (the free plan; it owns the scope `@tgseek`).
+2. Create a granular access token: packages and scopes "Read and write" for all packages (a name that does not exist yet cannot be selected), "Bypass two-factor authentication" on, the shortest expiry offered.
+3. Add it as the Actions secret `NPM_TOKEN` of `DejavuMoe/tgseek`. It is written nowhere else, and it is never an application variable.
+4. Push the release tag. The job uses the token only for a name the registry does not have, and says so in a warning. If the release is already out, run the `sdk-pack` job of that tag's run again instead (`gh run rerun <run-id> --job <job-id>`; GitHub allows it for 30 days), which packs and publishes the same commit. After that, the next release tag publishes whatever the registry still lacks.
+5. The same day: revoke the token on npmjs.com, delete the secret, and for each package choose Settings → Publishing access → "Require two-factor authentication and disallow tokens".
+
+**Every later version.**
+
+1. Add the trusted publisher, once for each of the two packages: package → Settings → Trusted Publisher → GitHub Actions, with organization or user `DejavuMoe`, repository `tgseek`, workflow filename `ci.yml`, no environment, and `npm publish` allowed. From a signed-in terminal the same is `npm trust github <package> --repo DejavuMoe/tgseek --file ci.yml --allow-publish`.
+2. Do this at most two days before the tag: a new trusted publisher expires unless it publishes within two days. Once it has published, it stays, and this step is not repeated.
+3. Push the tag. If the job fails because the trusted publisher is missing or has expired, add it and run the job again; the image and the GitHub release do not wait for it.
+
+The trusted publisher is bound to the repository name, to the workflow file name `ci.yml` and to the `repository.url` of both `package.json` files, and it needs a GitHub-hosted runner and npm 11.5.1 or later (the Node pinned in `mise.toml` brings it). Change any of these only together with the trusted publisher.
+
+A stricter choice is to leave `npm publish` off in the trusted publisher. The job then has to run `npm stage publish`, and a maintainer approves each version with two-factor authentication (`npm stage approve`).

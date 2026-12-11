@@ -1,0 +1,5 @@
+{
+  "id": "quick-notes",
+  "name": "Quick Notes",
+  "summary": "Tools the assistant can call, with storage per conversation and operator settings."
+}

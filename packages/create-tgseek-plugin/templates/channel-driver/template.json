@@ -1,0 +1,5 @@
+{
+  "id": "http-bridge",
+  "name": "HTTP Bridge",
+  "summary": "A channel driver: connects a chat platform to the assistant."
+}

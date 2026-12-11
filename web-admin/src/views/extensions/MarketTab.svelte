@@ -11,6 +11,7 @@
   import type { MarketplaceItem, MarketplaceResponse, MarketplaceSkillItem, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
+  import { deprecationText } from "../labels";
   import { CATEGORY_IDS, categoryName, type Category, kindLabel, matchesCategory, riskMeta } from "./meta";
   import SourcesDrawer from "./SourcesDrawer.svelte";
 
@@ -129,8 +130,12 @@
             <Badge mono outline>v{item.version}</Badge>
             <Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>
             <Badge outline>{categoryName(item.category)}</Badge>
+            {#if item.deprecated}<Badge tone="warn" title={deprecationText({ replacedBy: item.replacedBy ?? null })}>{t("deprecated.badge")}</Badge>{/if}
           </div>
           <p class="store-card-desc clamp-3" title={item.description}>{item.description}</p>
+          {#if item.deprecated}
+            <span class="store-card-meta warn-fg"><Icon name="info" size={12} /><span class="break-anywhere">{deprecationText({ replacedBy: item.replacedBy ?? null })}</span></span>
+          {/if}
           {#if item.kind !== "skill" && (item.permissions.network.length || item.permissions.secrets.length)}
             <span class="store-card-meta">
               {#if item.permissions.network.length}<span class="store-card-perm"><Icon name="globe" size={12} />{t("market.outbound")}{list(item.permissions.network)}</span>{/if}

@@ -12,6 +12,10 @@ data/
 .DS_Store
 eval-results/
 
+# npm packages (bun run packages/<name>/build.ts): licence files are copied in at build time
+packages/*/LICENSE
+packages/*/NOTICE
+
 # Web Admin build output (pnpm run build:ui)
 web-admin/dist/
 src/web-admin/assets.generated.ts

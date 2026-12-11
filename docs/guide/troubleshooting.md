@@ -113,6 +113,15 @@ Open **Extensions → MCP servers** and look at the server:
 
 See [Browser through MCP](browser-through-mcp.md) for more.
 
+## A plugin does nothing
+
+See [Plugins](plugins.md#troubleshooting) for more.
+
+- **Its tools or commands are missing in a group**: open **Extensions → Installed**, choose **Runtime** on the plugin and look at **Where it runs**. A plugin that reads conversations is off everywhere until you switch it on in that conversation. A moderator can also ask the bot to switch a plugin on in their own group.
+- **A slash command gets no answer**: the command belongs to a plugin that is off in this conversation, the person may not use it (`/me` shows what they may use), or the bot does not serve this person at all. `/help` lists what works here.
+- **"Today's model budget is used up"**: raise the limit under **Runtime → Model budget**, or wait until midnight.
+- **A sync source shows an error**: open **Agent & RBAC → Memory & chats → Knowledge → Sync sources**. A source whose plugin is off waits and keeps its documents; see [Knowledge sync](kb-sync.md).
+
 ## The sandbox refuses to run
 
 The assistant sandbox is off by default and is switched on under **System & Security → General** (**Assistant sandbox**, **Who can use it**). If a command is refused with "Sandbox execution on Linux requires the Landlock launcher, which is not installed" (or "Member sandbox execution requires the Linux Landlock launcher"), tgseek is running without its launcher program. The official image contains it. This happens when you run the bundle outside the image, or with a self-made image. Use the official image, or leave the sandbox off. tgseek never runs member commands without the confinement.

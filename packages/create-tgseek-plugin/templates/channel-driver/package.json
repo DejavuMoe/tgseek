@@ -1,0 +1,20 @@
+{
+  "name": "http-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Connects any system that can send and receive JSON over HTTP.",
+  "author": "Your Name",
+  "scripts": {
+    "build": "tgseek-plugin build",
+    "dev": "tgseek-plugin dev",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@tgseek/sdk": "^2.2.0",
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  }
+}

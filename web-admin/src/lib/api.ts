@@ -3,7 +3,7 @@ import { i18n, t, type Key } from "./i18n.svelte";
 import type {
   KbAnswerMode, KbBinding, KbChatView, KbChunk, KbCoverage, KbDocument, KbDocumentsResponse, KbImportResult, KbOverview, KbSearchHit,
   KnowledgeNote, LearningChatView, LearningEvent, LearningEventsResponse, LearningKind, LearningOverview, LearningStatus, Lesson, LessonKind,
-  LessonsResponse,
+  KbSourcesResponse, KbSourceStats, KbSourceView, LessonsResponse, PluginDevStatus, PluginRuntimeView,
 } from "./types";
 import { connection } from "./ui.svelte";
 
@@ -225,6 +225,35 @@ export const learningApi = {
   restoreLesson: (id: number) => api<{ lesson: Lesson }>("learning/lessons/" + id + "/restore", "POST"),
   chat: (scope: string) => api<LearningChatView>("learning/chat?scope=" + enc(scope)),
   setChat: (scope: string, learningEnabled: boolean) => api<LearningChatView>("learning/chat?scope=" + enc(scope), "PUT", { learningEnabled }),
+};
+
+/** Plugin SDK 2.2 (v0.6.4): where a plugin runs, its model budget, and development mode. */
+export const pluginRuntimeApi = {
+  runtime: (id: string) => api<{ runtime: PluginRuntimeView }>("plugins/" + enc(id) + "/runtime"),
+  /** `enabled: null` returns the conversation to the plugin's default. */
+  setScope: (id: string, scopeKey: string, enabled: boolean | null) =>
+    api<{ runtime: PluginRuntimeView }>("plugins/" + enc(id) + "/scopes", "PUT", { scopeKey, enabled }),
+  /** `tokens: null` goes back to the default limit; 0 allows no model calls. */
+  setBudget: (id: string, tokens: number | null) => api<{ runtime: PluginRuntimeView }>("plugins/" + enc(id) + "/llm-budget", "PUT", { tokens }),
+  dev: () => api<PluginDevStatus>("plugin-dev"),
+  /** The token is in this answer only. */
+  createToken: () => api<PluginDevStatus & { token: string }>("plugin-dev/token", "POST"),
+  revokeToken: () => api<PluginDevStatus>("plugin-dev/token", "DELETE"),
+};
+
+/** Knowledge-base sources a plugin's importer fills on a schedule (v0.6.4). */
+export interface KbSourceInput {
+  pluginId: string; importerId: string; name: string; scopeKey: string; folder: string;
+  config: Record<string, unknown>; intervalMinutes?: number; enabled?: boolean;
+}
+export const kbSourcesApi = {
+  list: () => api<KbSourcesResponse>("kb-sources"),
+  create: (input: KbSourceInput) => api<{ source: KbSourceView }>("kb-sources", "POST", input),
+  update: (id: number, patch: { name?: string; config?: Record<string, unknown>; intervalMinutes?: number; enabled?: boolean }) =>
+    api<{ source: KbSourceView }>("kb-sources/" + id, "PATCH", patch),
+  /** `documents`: the documents it delivered leave the knowledge base too. */
+  remove: (id: number, documents: boolean) => api<{ removed: true; documents: number }>("kb-sources/" + id + (documents ? "?documents=1" : ""), "DELETE"),
+  run: (id: number) => api<{ stats: KbSourceStats; source: KbSourceView | null }>("kb-sources/" + id + "/run", "POST"),
 };
 
 /**
