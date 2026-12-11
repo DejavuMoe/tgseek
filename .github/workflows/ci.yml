@@ -5,6 +5,9 @@ on:
     branches: [master]
     tags: ["v*.*.*"]
   pull_request:
+  # By hand, on master: tests, then packs the SDK packages and publishes the
+  # versions npm does not have yet (docs/roadmap.md §4.1). No image, no release.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -123,10 +126,14 @@ jobs:
 
   sdk-pack:
     name: Pack SDK packages
-    # Release tags only (not pre-releases), and only in the repository npm trusts.
-    # The SDK has its own version: a package version the registry already has is
-    # left alone, so most tags publish nothing.
-    if: github.repository == 'DejavuMoe/tgseek' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    # Release tags (not pre-releases) and a run started by hand on master, and
+    # only in the repository npm trusts. The SDK has its own version: a package
+    # version the registry already has is left alone, so most runs publish nothing.
+    if: >-
+      github.repository == 'DejavuMoe/tgseek' && (
+        (github.ref_type == 'tag' && !contains(github.ref_name, '-')) ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
+      )
     needs: [test, smoke]
     runs-on: ubuntu-latest
     steps:
@@ -196,7 +203,8 @@ jobs:
           }
           failed=0
           token_used=0
-          for tarball in sdk-packages/*.tgz; do
+          # The leading ./ matters: npm reads a bare "dir/file.tgz" as a GitHub "owner/repo".
+          for tarball in ./sdk-packages/*.tgz; do
             manifest="$(tar -xOzf "$tarball" package/package.json)"
             name="$(jq -r .name <<<"$manifest")"
             version="$(jq -r .version <<<"$manifest")"
@@ -216,7 +224,7 @@ jobs:
             fi
             if [ -z "$NPM_TOKEN" ]; then
               # The first publication may follow a release: the release does not fail for it.
-              echo "::warning::$name is not on npm yet and nothing was published. Its first publication needs the one-time NPM_TOKEN secret; then run the sdk-pack job of this run again, or let the next release tag publish it. See docs/roadmap.md §4.1."
+              echo "::warning::$name is not on npm yet and nothing was published. Its first publication needs the one-time NPM_TOKEN secret; then run this workflow by hand on master (gh workflow run ci.yml --ref master), or let the next release tag publish it. See docs/roadmap.md §4.1."
               continue
             fi
             # npm expands ${NPM_TOKEN} itself: the token is never written to disk.
