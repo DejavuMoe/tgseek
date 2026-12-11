@@ -17,6 +17,8 @@ cd my-plugin
 bun install
 ```
 
+> `create-tgseek-plugin` 和 `@tgseek/sdk` 会在 `v0.6.4` 发布后不久上架 npm。如果 `bun create` 暂时找不到包，[更新日志](../CHANGELOG.md)里 `v0.6.4` 的升级说明写了怎样从源码构建这两个包。
+
 这条命令会问你从哪个模板开始：
 
 | 模板 | 你的插件要做的事情是 |
