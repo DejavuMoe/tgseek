@@ -13,7 +13,9 @@
   import { ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
-  import type { RuntimeSettingsValues, SearchBackend, SearchMode, SearchSettings, SearchStatus, SearchTestResult, Secret } from "../../lib/types";
+  import type {
+    PluginSearchProvider, RuntimeSettingsValues, SearchBackend, SearchMode, SearchSettings, SearchStatus, SearchTestResult, Secret,
+  } from "../../lib/types";
   import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
   import { searchProblemLabel, searchProviderLabel } from "../labels";
 
@@ -28,7 +30,7 @@
   /** The search settings as the form edits them: empty strings stand for null. */
   interface Form {
     mode: SearchMode; backend: SearchBackend | ""; baseUrl: string; allowPrivateNetwork: boolean;
-    secret: string; maxResults: number | null; access: SearchSettings["access"];
+    secret: string; plugin: string; maxResults: number | null; access: SearchSettings["access"];
   }
 
   let saved = $state<SearchSettings | null>(null);
@@ -43,6 +45,8 @@
   let error = $state("");
 
   let status = $state<SearchStatus | null>(null);
+  /** Search providers running plugins offer (backend "A plugin"). */
+  let pluginProviders = $state<PluginSearchProvider[]>([]);
   let statusError = $state("");
   /** The service has no search (503, or an older build without the routes). */
   let unavailable = $state(false);
@@ -57,12 +61,12 @@
   /** The test was asked for while the form held unsaved edits: it says so instead of searching. */
   let testBlocked = $state(false);
 
-  const DEFAULTS: SearchSettings = { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, maxResults: MAX_RESULTS.default, access: "all" };
+  const DEFAULTS: SearchSettings = { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, plugin: null, maxResults: MAX_RESULTS.default, access: "all" };
 
   function formOf(values: SearchSettings): Form {
     return {
       mode: values.mode, backend: values.backend ?? "", baseUrl: values.baseUrl ?? "", allowPrivateNetwork: values.allowPrivateNetwork,
-      secret: values.secret ?? "", maxResults: values.maxResults, access: values.access,
+      secret: values.secret ?? "", plugin: values.plugin ?? "", maxResults: values.maxResults, access: values.access,
     };
   }
 
@@ -85,6 +89,7 @@
       baseUrl: url === "" ? null : urlValid(url) || !saved ? url : saved.baseUrl,
       allowPrivateNetwork: f.allowPrivateNetwork,
       secret: f.secret.trim() || null,
+      plugin: f.plugin || null,
       maxResults: f.maxResults ?? MAX_RESULTS.default,
       access: f.access,
     };
@@ -101,8 +106,11 @@
     const url = form.baseUrl.trim();
     return url === "" ? t("srch.baseUrlRequired") : urlValid(url) ? "" : t("srch.baseUrlInvalid");
   });
+  /** A plugin backend needs one of the plugins that offer search. */
+  const usesPlugin = $derived(usesBackend && form?.backend === "plugin");
+  const pluginError = $derived(usesPlugin && form && !form.plugin ? t("srch.pluginRequired") : "");
   const secretError = $derived.by(() => {
-    if (!form || !usesBackend || !form.backend) return "";
+    if (!form || !usesBackend || !form.backend || form.backend === "plugin") return "";
     if (secretDraft) return draftValid(secretDraft) ? "" : t("secret.draftIncomplete", { field: t("srch.secret") });
     const name = form.secret.trim();
     if (!name) return form.backend === "searxng" ? "" : t("srch.secretRequired", { service: searchProviderLabel(form.backend) });
@@ -112,7 +120,7 @@
     const value = form?.maxResults;
     return typeof value === "number" && Number.isInteger(value) && value >= MAX_RESULTS.min && value <= MAX_RESULTS.max ? "" : t("srch.maxResultsInvalid");
   });
-  const blocked = $derived(Boolean(backendError || urlError || secretError || maxError));
+  const blocked = $derived(Boolean(backendError || urlError || secretError || maxError || pluginError));
 
   $effect(() => {
     markUnsaved("system-search", dirty);
@@ -133,7 +141,15 @@
     { value: "searxng", label: searchProviderLabel("searxng"), hint: t("srch.backend.searxngHint") },
     { value: "brave", label: searchProviderLabel("brave"), hint: t("srch.backend.braveHint") },
     { value: "tavily", label: searchProviderLabel("tavily"), hint: t("srch.backend.tavilyHint") },
+    { value: "plugin", label: t("srch.backend.plugin"), hint: t("srch.backend.pluginHint") },
   ]);
+  /** The providers on offer, plus the saved choice while its plugin is not running. */
+  const pluginOptions = $derived.by(() => {
+    const options = pluginProviders.map((provider) => ({ value: provider.pluginId, label: provider.name, hint: provider.pluginId }));
+    const chosen = form?.plugin;
+    if (chosen && !pluginProviders.some((provider) => provider.pluginId === chosen)) options.push({ value: chosen, label: chosen, hint: t("srch.pluginStopped") });
+    return options;
+  });
   const accessOptions = $derived<Array<{ value: SearchSettings["access"]; label: string; hint: string }>>([
     { value: "all", label: t("srch.access.all"), hint: t("srch.access.allHint") },
     { value: "owner", label: t("srch.access.owner"), hint: t("srch.access.ownerHint") },
@@ -167,9 +183,10 @@
     const seq = ++checkSeq;
     checking = true;
     try {
-      const next = (await api<{ status: SearchStatus }>("search/status")).status;
+      const data = await api<{ status: SearchStatus; pluginProviders?: PluginSearchProvider[] }>("search/status");
       if (seq !== checkSeq) return;
-      status = next;
+      status = data.status;
+      pluginProviders = data.pluginProviders ?? [];
       statusError = "";
       unavailable = false;
     } catch (err) {
@@ -210,7 +227,7 @@
     error = "";
     try {
       // The key matters only where a backend is used; elsewhere it is stored but nothing is released.
-      if (usesBackend && form.backend) await grant(next.secret ?? secretDraft?.name ?? null);
+      if (usesBackend && form.backend && form.backend !== "plugin") await grant(next.secret ?? secretDraft?.name ?? null);
       const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { search: settingsOf(form) });
       apply(data.settings.search);
       // A result found with the previous settings would describe a search that no longer runs that way.
@@ -314,7 +331,22 @@
                 </Field>
               {/if}
             </div>
-            {#if form.backend}
+            {#if form.backend === "plugin"}
+              {#if pluginOptions.length}
+                <div class="form-grid">
+                  <Field label={t("srch.plugin")} hint={t("srch.pluginHint")} error={pluginError}>
+                    <Select label={t("srch.plugin")} options={pluginOptions} bind:value={form.plugin} placeholder={t("srch.pluginPick")} disabled={busy} />
+                  </Field>
+                </div>
+              {:else}
+                <Notice>
+                  <div class="notice-row">
+                    <span class="grow">{t("srch.pluginNone")}</span>
+                    <button class="btn sm" type="button" onclick={() => void navigateSafely("extensions", "market")}><Icon name="store" size={14} />{t("srch.pluginBrowse")}</button>
+                  </div>
+                </Notice>
+              {/if}
+            {:else if form.backend}
               <SecretBinder label={t("srch.secret")} hint={t("srch.secretHint")} bind:name={form.secret} bind:draft={secretDraft} {secrets}
                 consumer={CONSUMER} configured={vaultReady} suggestedKind="api_key" required={form.backend !== "searxng"} />
               {#if secretError}<p class="form-error" role="alert">{secretError}</p>{/if}

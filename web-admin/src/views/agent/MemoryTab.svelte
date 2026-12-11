@@ -15,6 +15,7 @@
   import KbAnswerPanel from "./KbAnswerPanel.svelte";
   import KbSearchPanel from "./KbSearchPanel.svelte";
   import KbSharingPanel from "./KbSharingPanel.svelte";
+  import KbSourcesPanel from "./KbSourcesPanel.svelte";
   import KnowledgePanel from "./KnowledgePanel.svelte";
   import LearningChatDrawer from "./LearningChatDrawer.svelte";
   import MemoryPanel from "./MemoryPanel.svelte";
@@ -27,7 +28,7 @@
 
   type Tab = "memory" | "summary";
   type Mode = "structured" | "markdown" | "sessions";
-  type KbTab = "docs" | "search" | "sharing" | "answer";
+  type KbTab = "docs" | "search" | "sharing" | "answer" | "sources";
   type SessTab = "turns" | "episodes";
 
   let chats = $state<Chat[]>([]);
@@ -86,6 +87,7 @@
     { value: "docs", label: t("kb.tab.docs") },
     { value: "search", label: t("kb.tab.search") },
     selected === "global" ? { value: "sharing", label: t("kb.tab.sharing") } : { value: "answer", label: t("kb.tab.answer") },
+    { value: "sources", label: t("kb.tab.sources") },
   ]);
 
   // Every switch below asks first when an editor inside (note, summary, drawer) holds unsaved edits.
@@ -206,6 +208,7 @@
             {#if kbTab === "search"}<KbSearchPanel scope={selected} />
             {:else if kbTab === "sharing"}<KbSharingPanel {chats} />
             {:else if kbTab === "answer"}<KbAnswerPanel scope={selected} />
+            {:else if kbTab === "sources"}<KbSourcesPanel scope={selected} {chats} />
             {:else}<KnowledgePanel scope={selected} scopeLabel={chat ? chatName(chat) : t("kb.global")} />{/if}
           {/key}
         </div>

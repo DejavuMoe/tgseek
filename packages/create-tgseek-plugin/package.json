@@ -1,0 +1,35 @@
+{
+  "name": "create-tgseek-plugin",
+  "version": "2.2.0",
+  "description": "Scaffolds a tgseek plugin project from a template.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/DejavuMoe/tgseek/blob/master/docs/plugin-sdk.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DejavuMoe/tgseek.git",
+    "directory": "packages/create-tgseek-plugin"
+  },
+  "keywords": [
+    "tgseek",
+    "plugin",
+    "scaffold",
+    "create"
+  ],
+  "bin": {
+    "create-tgseek-plugin": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

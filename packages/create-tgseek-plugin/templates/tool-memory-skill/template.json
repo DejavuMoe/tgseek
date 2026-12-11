@@ -1,0 +1,5 @@
+{
+  "id": "decision-log",
+  "name": "Decision Log",
+  "summary": "Tools that write to the conversation's memory, plus a bundled skill that teaches the assistant to use them."
+}

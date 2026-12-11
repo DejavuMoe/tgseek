@@ -2,14 +2,14 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.4.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.5.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
 * **官方插件**：[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)（`master` 分支，MIT），即 `plugins/` 子模块
 * **许可证**：Apache License 2.0
 
-本文是 tgseek `v0.6.x` 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)。
+本文是 tgseek `v0.6.x` 的权威工程说明。代理不得违反的工程约束另见 [AGENTS.md](../../AGENTS.md)；插件开发指南见 [plugin-sdk.md](plugin-sdk.md)，[reference/](../reference/README.md) 下的页面（核心工具、运行时设置、插件权限和 SDK 声明）由代码生成。
 
 ---
 
@@ -59,7 +59,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ### 2.4 配置（`src/config.ts`、`src/settings.ts`）
 
 - 进程只读取 `TZ`（`Asia/Shanghai`）、`ADMIN_WEB_BIND`（`0.0.0.0`）、`ADMIN_WEB_PORT`（`8787`）、`ADMIN_WEB_TRUST_PROXY_BIND`（`true`）和 `DATA_DIR`（`/data`，由镜像设置）。`.env.example` 另含供 `compose.yaml` 使用的 `TGSEEK_VERSION`。任何环境变量都不得携带凭据。
-- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）、单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）、学习设置（§10.5：`factLearningMode`、`lessonLearningMode`、`preferenceLearningMode` 和技能方式 `learningMode`，各为 `auto`、`confirm` 或 `off`；`reflectionEnabled`；`learningDailyTokens`，默认 200 000，`0` 表示不限；`learningWeeklySummary`；以及 `episodeMode`：`summary`、`outline` 或 `off`，§10.4）和知识库设置（`kbAutoRetrieve`，默认开启；`kbMaxChunks`，1 000–500 000，默认 50 000，§10.4）。除公网 IP 探测在下次启动生效外，其余保存即生效。自 `v0.6.3` 起还有 `search`（联网搜索：`mode`、`backend`、`baseUrl`、`allowPrivateNetwork`、`secret`、`maxResults`、`access`，§10.9）和 `defaultLocale`（`zh-CN` 或 `en`，§6.11）。会话自己的 `engagement`、`followupWindowSec`、`locale` 和 `streaming` 保存在它的 `chat_configs` 行里（§6.6、§6.11）。
+- 运行时设置保存在 `kv_settings`，在后台编辑：频率限制（默认每个会话每分钟 20 次触发、每个用户 8 次，所有者豁免）、Web 代理、直连访问（`owner` / `all` / `none`）、敏感值、公网 IP 探测、日志级别、高风险 MCP 工具开关、插件开发模式（`pluginDevMode`，默认关闭，§9.4）、出站路由策略（§8）、上下文预算预设（`contextBudget`：`compact`、`balanced` 或 `generous`，§6.8）、单次回复时限（`chatTurnTimeoutSec`，60–900 秒，默认 180，§6.9）、学习设置（§10.5：`factLearningMode`、`lessonLearningMode`、`preferenceLearningMode` 和技能方式 `learningMode`，各为 `auto`、`confirm` 或 `off`；`reflectionEnabled`；`learningDailyTokens`，默认 200 000，`0` 表示不限；`learningWeeklySummary`；以及 `episodeMode`：`summary`、`outline` 或 `off`，§10.4）和知识库设置（`kbAutoRetrieve`，默认开启；`kbMaxChunks`，1 000–500 000，默认 50 000，§10.4）。除公网 IP 探测在下次启动生效外，其余保存即生效。自 `v0.6.3` 起还有 `search`（联网搜索：`mode`、`backend`、`baseUrl`、`allowPrivateNetwork`、`secret`、`maxResults`、`access`，§10.9）和 `defaultLocale`（`zh-CN` 或 `en`，§6.11）。会话自己的 `engagement`、`followupWindowSec`、`locale` 和 `streaming` 保存在它的 `chat_configs` 行里（§6.6、§6.11）。
 
 ---
 
@@ -70,10 +70,11 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/index.ts`、`src/bootstrap.ts` | 入口、命令行参数、PID 1 信号处理；与测试共用的不联网启动步骤。 |
 | `src/config.ts`、`src/settings.ts` | 环境变量 schema；`kv_settings` 中的运行时设置。 |
 | `src/kernel/` | Cordis 封装：`createKernel`、类型化 `CoreServices`、`PluginManager`、`useTool` / `useChannel` / `useInterval`。 |
-| `src/plugins/` | 插件引擎：ESM 加载器与宿主虚拟模块、清单与权限、`PluginEngine`、`MarketplaceService`、保留 ID；`BUILTIN_PLUGINS` 为空。 |
-| `src/sdk/` | `@tgseek/sdk`：`definePlugin`、`defineTool`、`definePlaybook`、`defineChannelDriver`，`PluginApi` 门面及其运行时。 |
+| `src/plugins/` | 插件引擎：ESM 加载器与宿主虚拟模块、清单与权限、`PluginEngine`、`MarketplaceService`、保留 ID；插件在哪里打开（`scopes.ts`），事件、命令与自带技能（`hooks.ts`），门面可以向核心请求什么（`host.ts`）；`BUILTIN_PLUGINS` 为空。 |
+| `src/sdk/` | `@tgseek/sdk`：公开契约（`contract/`，不导入核心代码，是 npm 包的来源）、宿主模块（`index.ts`）、`PluginApi` 门面（`runtime.ts`）和模拟宿主（`testing/`）。 |
+| `packages/` | npm 包 `@tgseek/sdk`（声明、辅助函数、模拟宿主、`tgseek-plugin` 工具）和 `create-tgseek-plugin`（六个模板）；`pnpm run build:sdk`。 |
 | `src/channels/` | `ChannelPort` / `ChannelAdapter` 类型、`ChannelRegistry`、`ChannelDriverRegistry`（插件驱动的实例）、`ChannelManager`、核心 `ActionPort`、按格式渲染。 |
-| `src/agent/` | `InboundPipeline`（关口、归档、配对、唤醒、对话轮次、成员事件、按钮）、对话核心（提示词组装、工具循环、流式输出）、会话记录（`transcript.ts`）、上下文预算（`context.ts`）与 `BackgroundTaskManager`（`background.ts`，异步子代理任务）。 |
+| `src/agent/` | `InboundPipeline`（关口、归档、配对、唤醒、对话轮次、成员事件、按钮）、命令路由（`commands.ts`）、对话核心（提示词组装、工具循环、流式输出）、会话记录（`transcript.ts`）、上下文预算（`context.ts`）与 `BackgroundTaskManager`（`background.ts`，异步子代理任务）。 |
 | `src/goals/` | `GoalEngine`：长期目标、30 秒心跳、自我跟进与事件触发（存储在 `src/db/repo/goals.ts`）。 |
 | `src/i18n/` | `zh-CN` 与 `en` 两套词典，覆盖核心在聊天里说的每一句话，以及控制台和工具结果显示的错误类信息；查找辅助函数（§6.11）。 |
 | `src/agent/engagement.ts`、`reply-stream.ts`、`access-guide.ts` | 机器人在群里什么时候接话（`strict` / `followup`）、一轮对话进行中的回复投递（`ReplyStream`），以及群尚未开放时的提示和所有者按钮（§6.6）。 |
@@ -83,10 +84,10 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
 | `src/skills/` | `SKILL.md` 管理、提示词目录（按相关性和过往表现选取）、`skill_read`、使用计数、版本历史、草稿与 `proposeOrApply`（智能体和学习产生的改动）。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
-| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v8`）、类型化仓库。 |
+| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v9`）、类型化仓库。 |
 | `src/memory/` | 上下文压缩（`compaction.ts`：较早对话的压缩摘要）、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`），以及事实写入路径和每轮提取（`auto-extract.ts`）。自 `v0.6.1` 起还有自述的个人资料（`profile.ts`）、精选笔记（`notes.ts`）、所有者的规则提议（`proposals.ts`）和工作记录写入器（`episodes.ts`）。 |
 | `src/learning/` | 学习与进化（§10.5）：一轮结束后的流水线与结果信号（`pipeline.ts`）、经验（`lessons.ts`）、学习台账（`ledger.ts`）、技能生命周期（`skills.ts`）、所有者偏好（`preferences.ts`）、复盘（`reflection.ts`）、来源规则、文本筛查与每日额度（`safety.ts`），以及与测试共用的接线（`wiring.ts`）。 |
-| `src/kb/` | 基于 Markdown 文件的知识库索引：分块（`chunk.ts`）、`KbIndex`（`index.ts`：按内容哈希建索引、向量、混合搜索、读取规则）、导入与转换（`import.ts`、`convert.ts`、`pdf.ts`）和每轮对话的引用（`citations.ts`）。 |
+| `src/kb/` | 基于 Markdown 文件的知识库索引：分块（`chunk.ts`）、`KbIndex`（`index.ts`：按内容哈希建索引、向量、混合搜索、读取规则）、导入与转换（`import.ts`、`convert.ts`、`pdf.ts`）、每轮对话的引用（`citations.ts`），以及由插件导入器供给的同步来源（`sync.ts`）。 |
 | `src/secrets/` | 主密钥文件与 HKDF 子密钥；`SecretsVault`。 |
 | `src/connectors/` | 只读 HTTP / GraphQL 客户端、GitHub 只读客户端、漏洞公告查询。 |
 | `src/playbooks/` | `PlaybookRegistry`、`PlaybookRunner`、任务模板（Playbook 本身来自插件）。 |
@@ -100,18 +101,18 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/web-admin/` | 后台服务、认证与 TOTP、REST 路由、通道入口、生成的前端资源。 |
 | `web-admin/` | 后台的 Svelte 5 + Vite 源码。 |
 | `plugins/` | 官方插件市场子模块；其中任何内容都不会编译进核心。 |
-| `examples/plugins/` | 带测试的示例插件（`chat-notes`、`github-watch`、`http-json-watch`、`web-toolkit`）。 |
-| `test/` | `bun test` 测试、真实进程启动与端到端测试、测试夹具。 |
-| `scripts/` | 后台构建、发布说明检查、文档检查（`check-docs.ts`）、提示词评测（`eval-prompts.ts`）、容器冒烟测试。 |
+| `test/` | `bun test` 测试、真实进程启动与端到端测试、测试夹具（官方插件包，以及 `test/fixtures/plugins/` 下的源码插件）。 |
+| `scripts/` | 后台构建、发布说明检查、生成的参考文档（`gen-reference.ts`）、文档检查（`check-docs.ts`）、提示词评测（`eval-prompts.ts`）、容器冒烟测试。 |
 
 ---
 
 ## 4. 数据模型（`src/db/`）
 
 - 唯一数据库 `<DATA_DIR>/tgseek.sqlite`：`journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`。
-- **结构 `v8`**（`LATEST_SCHEMA_VERSION = 8`）由八个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）、`v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）、`v5` 长期目标（`goals`，按状态和 `next_wake_at` 建索引；`goal_runs`，每个目标的进展日志，每个目标保留 200 条；目标及其运行记录随会话一起删除）和 `v6` 会话记录与模型限额（`session_events`：一轮中的每个事件一行，按作用域、队列和轮次编号，随会话一起删除；`provider_models` 新增 `context_window`、`max_output_tokens` 和 `token_ratio`；`chat_configs` 新增 `agent_config_json`，保存该会话的 `contextBudget`、`kbAnswerMode`，以及自 `v0.6.2` 起的 `learning`）、`v7` 分层记忆与知识库和 `v8` 学习与进化（均见下）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
+- **结构 `v9`**（`LATEST_SCHEMA_VERSION = 9`）由九个迁移组成：`v1` `V1_INIT`（下列基础表）、`v2` 记忆 v4（重建 `memories_fts` 三元组索引，新增 `memory_embeddings`）、`v3` 技能进化（`skill_revisions`、`skill_drafts`）、`v4` 自我学习记录（`agent_traces`，按 `created_at` 和 `(scope_key, created_at)` 建索引）、`v5` 长期目标（`goals`，按状态和 `next_wake_at` 建索引；`goal_runs`，每个目标的进展日志，每个目标保留 200 条；目标及其运行记录随会话一起删除）和 `v6` 会话记录与模型限额（`session_events`：一轮中的每个事件一行，按作用域、队列和轮次编号，随会话一起删除；`provider_models` 新增 `context_window`、`max_output_tokens` 和 `token_ratio`；`chat_configs` 新增 `agent_config_json`，保存该会话的 `contextBudget`、`kbAnswerMode`，以及自 `v0.6.2` 起的 `learning`）、`v7` 分层记忆与知识库、`v8` 学习与进化和 `v9` 插件 SDK 2.2（三者均见下）。`v1` 的基础表：`channel_instances`、`owner_identities`、`pairing_codes`、`admin_auth`、`admin_sessions`、`chat_configs`、`messages`、`chat_summaries`、`memories`（含 FTS5）、`consolidation_runs`、`acl_rules`、`known_users`、`pending_verifications`、`action_tokens`、`scheduled_jobs`、`task_states`、`task_runs`、`providers`、`provider_models`、`model_slots`、`usage_events`、`secrets`、`installed_plugins`、`plugin_kv`、`skills`、`mcp_servers`、`kv_settings`。
 - **`v7`** 新增：`usage_events.purpose` 和 `scope_key`（一次模型调用的用途和发生的位置）；`memories` 上的来源与生命周期列 `source`、`confidence`、`use_count`、`last_used_at`、`superseded_at`、`superseded_by`、`superseded_reason` 和 `visibility`；`messages_fts`（已存消息的三元组索引，由触发器保持最新）；`episodes` 及 `episodes_fts` 和 `episode_cursors`（每个队列已读到哪里）；`kb_documents`、`kb_chunks` 及 `kb_chunks_fts`、`kb_embeddings`（`int8` 向量）和 `kb_bindings`。已退役的记忆保留其行，并设置 `superseded_at`。个人资料保存在 `memories` 中，使用只用于记忆的作用域 `<instanceId>:user:<userId>`。
 - **`v8`** 新增：`turn_outcomes`（每个结束的对话轮次一行，以 `turn_id` 为键：作用域、队列、调用者、来源、状态、工具计数、它携带的经验和读取的技能，以及它得到的反馈）和 `turn_replies`（一轮回复在平台上的消息 ID，使表情回应能找到它所属的轮次）；`lessons` 及 `lessons_fts`（类型、作用域、主题、文本、来源、出处、依据、置信度、使用次数、退役相关列）；`learning_events`（台账：类型、操作、状态、来源、依据、改动前后的状态、由谁处理）；`agent_traces` 上的 `turn_id`、`caller_id` 和 `origin` 列；`skills` 上记录过往表现的 `use_count`、`last_used_at`、`recent_uses`、`recent_fails` 和 `tracked_since`。一个会话的结果、回复、经验和台账条目随会话一起删除。
+- **`v9`** 新增：`plugin_scopes`（`plugin_id`、`scope_key`、`enabled`、`updated_by`、`updated_at`：一个会话对某个插件的单独选择；没有这一行时按插件的默认方式处理，§9.7）；`installed_plugins` 的列 `llm_daily_tokens`（`NULL` 表示按默认额度，§9.9）；`kb_sources`（一个同步来源：插件与导入器、名称、知识库、文件夹、来源设置、间隔、开关，以及最近一次运行的数字和错误码）和 `kb_source_docs`（一个来源交付了什么：导入器给出的路径、知识库里的文件、为它保存的全部内容的哈希，以及仅内容本身的 SHA-256，这个值会交还给导入器）。删除一个会话的数据时会删除它的 `plugin_scopes` 行。
 - **所有 ID 都是 TEXT。** 会话以作用域键 `<instanceId>:<chat|channel|dm>:<chatId>` 标识；所有者全局记忆使用 `global`。用户按通道实例记录（`known_users`），所有者与 ACL 规则都绑定到实例。
 - **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝（v0.4 之前的数据库不兼容且不做迁移）。
 - **保留期**：消息和会话事件 30 天，用量事件 30 天，`agent_traces` 30 天，已退役的记忆在退役后 30 天，任务运行记录 90 天，对话轮次的结果 90 天（其回复 ID 30 天），已退役的经验在退役后 90 天，台账条目 180 天（等待批准的条目 30 天后失效）；工作记录没有时间限制，每个会话最多 2 000 条（每天 04:00 后清理，随后执行被动 WAL 检查点、学习相关的例行清理，并启动每日复盘）。
@@ -300,27 +301,56 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ### 9.3 清单与权限（`permissions.ts`）
 
 - `schemaVersion: 2`、`id`、`kind`（`plugin`；`template` 和 `skill` 为保留值，返回 `422 UNSUPPORTED_KIND`）、`version`、`minCoreVersion`（核心较旧时返回 `409 CORE_TOO_OLD`）、`risk`（`safe` / `standard` / `elevated`）、`category`、`name`、`description`、`author`、`entry`、`permissions`，可选 `configSchema`。它与 `plugins/scripts/schema.ts` 保持一致。插件包的默认导出必须是 `id` 和 `version` 相同的 `definePlugin()`；代码声明了风险、分类和权限时也必须相同（`422 MANIFEST_MISMATCH`）。
-- **六个权限域**：`channel`（平台 ID）、`tools`（工具名）、`storage`（`plugin`、`chat`）、`network`（主机、`*.host`、`*`）、`secrets`（保险箱凭据类型、`*`）、`automation`（`interval`、`playbook:<id>`）。列表是规范化的（去重、排序、不超过 100 项）。有效风险取声明等级与权限隐含等级中较高者（`secrets` 或 `channel` → `elevated`，`network` → `standard`）。
+- **六个权限域**：`channel`（平台 ID）、`tools`（工具名）、`storage`（`plugin`、`chat`、`chat-history`、`memory`）、`network`（主机、`*.host`、`*`）、`secrets`（保险箱凭据类型、`*`）、`automation`（`interval`、`webhook`、`notify`、`observe:message`、`event:member`、`event:reaction`、`llm`、`provider:search`、`provider:kb-import`、`skills`、`learning-signal`、`playbook:<id>`、`command:<name>`）。列表是规范化的（去重、排序、不超过 100 项）。有效风险取声明等级与权限隐含等级中较高者（`minimumRisk`：`secrets`、`channel` 或 `observe:message` → `elevated`；`network`、`chat-history`、`memory`、命令，以及除 `interval` 和 `playbook:<id>` 之外的每个自动化条目 → `standard`）。规则在 `src/sdk/contract/manifest.ts` 里，npm 包和宿主共用它；[reference/plugin-permissions.md](../reference/plugin-permissions.md) 列出每个条目及其等级、限制和错误码。
 - **批准**：`diffPermissions(prev, next)` 报告新增的权限域、主机、凭据和工具以及风险升级；已被旧通配符覆盖的条目不算新增。首次安装、有效风险升高、任何新增条目、降级，以及同版本号不同字节的重装，都需要 `{ approved: true, permissionsHash }`，哈希是规范化风险与列表的 SHA-256。缺少批准时 `assertApproved` 返回 `APPROVAL_REQUIRED`，哈希不符时返回 `PERMISSIONS_CHANGED`；`approved: true` 却没有哈希返回 `400 APPROVAL_HASH_REQUIRED`。
 
 ### 9.4 `PluginEngine`（`engine.ts`）
 
-`install`（总是禁用状态）、`enable`、`disable`、`configure`、`reload`、`uninstall`（可选清除 `plugin_kv`；插件仍拥有通道实例时拒绝），以及对已有 ID 的 `install` 即升级。同一插件的变更逐个执行。升级保留设置、数据和通道实例，替换运行中的模块，新版本启动失败时恢复旧版本，之后删除旧文件。状态：`installed_plugins`（`version`、`sha256`、`bundle_path`、`manifest_json`、`permissions_json`、`source_id`、`enabled`、`config_json`）。
+`install`（总是禁用状态）、`enable`、`disable`、`configure`、`reload`、`uninstall`（可选清除 `plugin_kv`；插件仍拥有通道实例时拒绝），以及对已有 ID 的 `install` 即升级。同一插件的变更逐个执行。升级保留设置、数据和通道实例，替换运行中的模块，新版本启动失败时恢复旧版本，之后删除旧文件。状态：`installed_plugins`（`version`、`sha256`、`bundle_path`、`manifest_json`、`permissions_json`、`source_id`、`enabled`、`config_json`、`llm_daily_tokens`）。
+
+**开发模式**（`pluginDevMode`，默认关闭；开启期间控制台显示一条横幅）。`POST /api/dev/plugins/upload`（multipart 字段 `manifest` + `bundle`）不带管理员会话：它用 `Authorization: Bearer tgdev_…` 认证，这个令牌由控制台生成、只显示一次，并以 SHA-256 哈希保存（`GET /api/plugin-dev`、`POST|DELETE /api/plugin-dev/token`）。模式关闭时该路由返回 `403 DEV_MODE_OFF`，令牌不对时返回 `401 DEV_TOKEN_INVALID`。被接受的上传和其他安装一样经过 `PluginEngine.install`：同样的插件包检查和哈希都适用，并且只有在插件已安装、上传的 `permissionsHash` 等于已批准的哈希、版本没有倒退时，引擎才代为提供批准（`409 DEV_NOT_INSTALLED`、`409 APPROVAL_REQUIRED`、`409 DEV_DOWNGRADE`）。首次安装以及任何权限或风险等级的变化仍然要在控制台里审阅。
 
 ### 9.5 门面（`src/sdk/runtime.ts`）
 
-`setup(api)` 只能拿到 `PluginApi`（`id`、`config`、`timeZone`、`log`、`tool`、`playbook`、`channel`、`every`、`onDispose`、`storage`、`http`、`secrets`）；永远拿不到 Cordis `Context`、仓库、核心通道适配器或 LLM 注册表。每次调用都对照已批准的权限检查（`PluginPermissionError`），每次注册都是 Cordis 副作用，在禁用、重载、升级或停机时撤销。
+`setup(api)` 只能拿到 `PluginApi`（`id`、`config`、`timeZone`、`log`、`tool`、`command`、`on`、`skill`、`provide`、`playbook`、`channel`、`webhook`、`every`、`onDispose`、`storage`、`http`、`secrets`、`conversations`、`notify`、`llm`、`history`、`memory`、`learning`、`goals`）；永远拿不到 Cordis `Context`、仓库、核心通道适配器或 LLM 注册表。声明在 `src/sdk/contract/`（[reference/plugin-api.md](../reference/plugin-api.md)）；门面向核心请求的一切都经过 `PluginHost` 内核服务（`src/plugins/host.ts`）。每次调用都对照已批准的权限检查（`PluginPermissionError`），每次注册都是 Cordis 副作用，在禁用、重载、升级或停机时撤销。
 
 - **工具**：名称 `^[a-z][a-z0-9_]{2,47}$`，不得以 `sys_` 开头，唯一，需要 `anyOf` 能力，默认作用域 `chat` / `dm`，超时 30 秒（最多 120 秒）；执行器的裁剪、复核、可信上下文和清洗照常生效。
-- **Playbook**（`^[a-z][a-z0-9-]{1,63}$`）、**循环**（`api.every()` 至少 60 秒，从不重叠）、**存储**（`plugin_kv`；`api.storage` 插件级，`ctx.storage` 绑定可信作用域；键不超过 200 字符，值不超过 64 KiB，每个插件 5 000 条）、**HTTP**（限于 `network` 主机的 `ReadOnlyHttpClient`；`auth: { secret }` 要求凭据使用方包含 `plugin:<id>` 且类型在 `secrets` 中，并且只把值写进请求头）。
+- **Playbook**（`^[a-z][a-z0-9-]{1,63}$`）、**循环**（`api.every()` 至少 60 秒，从不重叠）、**存储**（`plugin_kv`；`api.storage` 插件级，`ctx.storage` 绑定可信作用域；键不超过 200 字符，值不超过 64 KiB，每个插件 5 000 条）、**HTTP**（限于 `network` 主机的 `ReadOnlyHttpClient`；`auth: { secret }` 要求凭据使用方包含 `plugin:<id>` 且类型在 `secrets` 中，并且只把值写进请求头；`getText` 和 `getJson` 返回响应头，用凭据取回的响应体会去掉这个值，超过字节上限的响应抛出 `ConnectorTooLargeError`）。
 
 ### 9.6 插件市场（`marketplace.ts`）
 
 - 来源是保存在 `kv_settings` 中的 HTTPS 索引地址（最多 20 个）。默认启用的官方来源是 `DejavuMoe/tgseek-plugins` `master` 分支上的 `marketplace.json`。索引（不超过 2 MiB、1 000 项，缓存 15 分钟）经只读客户端和 `webAndPlugins` 策略获取。
 - 第二代条目包含清单字段以及 `manifestUrl` + `sha256` 和 `bundleUrl` + `bundleSha256`；旧条目列为 `legacy`，不可安装。清单和包在审阅前、安装时各按索引校验一次。
 - **已退役条目**（`retired.ts`）。核心自带一份官方不再维护的条目清单，官方索引也可以用顶层的 `retired` 数组补充（`{ id, kind: "plugin" | "skill", reason: "discontinued" | "merged" | "builtin", replacedBy? }`，≤ 200 项）。已退役的条目不会列出，也不会作为升级提供，安装它会返回 `410 ITEM_RETIRED`。已安装的继续运行：`GET /api/plugins` 和 `GET /api/skills` 会用 `retired: { reason, replacedBy? }` 标记它，控制台建议卸载。只有来自官方来源的条目才会被标记（从 `official` 安装的插件；`sourceUrl` 为官方仓库 `skills/<id>/SKILL.md` 的技能），因此运维人员自己的同名条目（包括手动上传的构建）不受影响。
+- **建议替换的条目。** 索引条目可以带 `deprecated: true` 和 `replacedBy`（应改装的 ID）。它仍然可以安装和运行；`GET /api/marketplace` 和 `GET /api/plugins` 报告 `deprecated: { replacedBy }`，控制台显示一个标记和指向替代项的链接。建议替换只是建议；退役才是停止维护。
 - 也可以通过两个 HTTPS 地址安装（`POST /api/plugins/preview|install`），或手动上传（`POST /api/plugins/upload[?preview=1]`，multipart 字段 `manifest` + `bundle`，可选 `bundleSha256`、`approved`、`permissionsHash`）。
-- REST：`GET /api/plugins`、`GET|DELETE /api/plugins/:id`、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`；`GET /api/marketplace[?refresh=1]`、`POST /api/marketplace/sources`、`PATCH|DELETE /api/marketplace/sources/:id`、`POST /api/marketplace/preview|install`。错误格式为 `{ error, code }`，错误码稳定（`APPROVAL_REQUIRED`、`PERMISSIONS_CHANGED`、`BUNDLE_SHA256_MISMATCH`、`BUNDLE_FORBIDDEN_IMPORT`、`MANIFEST_MISMATCH`、`CORE_TOO_OLD`、`PLUGIN_START_FAILED`、`PLUGIN_HAS_CHANNELS` 等）。
+- REST：`GET /api/plugins`、`GET|DELETE /api/plugins/:id`、`GET|POST /api/plugins/:id/upgrade`、`POST /api/plugins/:id/enable|disable|reload`、`PUT /api/plugins/:id/config`、`GET /api/plugins/:id/runtime`（在哪里生效、注册了什么、事件计数、模型额度）、`PUT /api/plugins/:id/scopes`（`{ scopeKey, enabled: true | false | null }`；在机器人不认识的会话里打开时返回 `404 UNKNOWN_CHAT`）、`PUT /api/plugins/:id/llm-budget`（`{ tokens: number | null }`）；`GET /api/marketplace[?refresh=1]`、`POST /api/marketplace/sources`、`PATCH|DELETE /api/marketplace/sources/:id`、`POST /api/marketplace/preview|install`。错误格式为 `{ error, code }`，错误码稳定（`APPROVAL_REQUIRED`、`PERMISSIONS_CHANGED`、`BUNDLE_SHA256_MISMATCH`、`BUNDLE_FORBIDDEN_IMPORT`、`MANIFEST_MISMATCH`、`CORE_TOO_OLD`、`PLUGIN_START_FAILED`、`PLUGIN_HAS_CHANNELS` 等）。
+
+### 9.7 插件在哪里运行（`scopes.ts`）
+
+`PluginScopes.isEnabled(pluginId, scopeKey)` 是“插件能否在某个会话里起作用”的唯一答案。`plugin_scopes` 中的一行是这个会话的单独选择；没有这一行时按插件的默认方式处理：权限中含有 `observe:message`、`event:member`、`event:reaction`、`learning-signal`、`chat-history` 或 `memory` 时（`needsConversationOptIn`）默认**关闭**，否则默认**打开**。通道驱动插件始终打开：它就是平台本身。选择在控制台里做（`PUT /api/plugins/:id/scopes`，记录为由控制台做出），或者用工具 `plugin_scope`（`mod`；`list`、`enable`、`disable`、`default`，只作用于可信会话，记录调用者的 ID）。
+
+凡是涉及会话的地方，门面都会检查它：工具和命令不提供也不运行，自带技能不列出，不投递事件，`api.notify` 返回 `false`，为某个会话发起的 `api.history`、`api.memory`、`api.learning.signal` 和模型调用抛出 `PluginScopeError` 或返回 `false`。检查在工作开始时做一次，执行时再做一次：在插件队列里等待的事件或模型调用会被丢弃，之前某次调用留下的会话存储句柄会抛出异常，按钮的 `ctx.edit` 返回 `false`。在门面之外，`PlaybookRunner` 会跳过这样的任务：它的 playbook 属于某个在任务所在会话里关闭的插件（不请求、不发消息、基线不变；`pluginEnabledIn`）；`SearchService` 也不会把来自这种会话的查询交给插件的搜索提供者。同步来源是运维人员自己的配置，不受这个开关约束。
+
+### 9.8 事件、命令与按钮（`hooks.ts`、`src/agent/commands.ts`）
+
+- **事件。** `InboundPipeline` 把以下内容交给 `PluginHooks`：存储之后的一条消息、加入（开启入群验证时在验证之后）或离开的成员、对已记录消息的一次表情回应，以及对插件按钮的一次点击。每个订阅了事件、并且在那个会话里打开的插件都会得到自己的一份副本（`structuredClone`），文本中已登记的密钥被遮盖，不含附件字节，放在它自己的队列里：一次只运行一个处理函数，每个 2 秒（`HOOK_TIMEOUT_MS`），最多 100 个等待中的事件（`HOOK_QUEUE_LIMIT`，最早的被丢弃）。无视中止信号的处理函数在超时后仍会继续运行：只要有 `HOOK_STUCK_LIMIT`（3）个这样的处理函数没有结束，插件之后的事件就会被丢弃；停止插件时最多等它的工作 `DRAIN_TIMEOUT_MS`（5 秒）。发送者的名字、文件名和表情回应字符串与文本一样会被遮盖。处理函数的上下文指向一个固定的、只读的会话：它的回复不能发往别处。处理函数不在对话轮次的路径上运行，不能阻塞、修改或删除任何东西；每个插件自启动以来的计数（已投递、失败、超时、丢弃）都会保留。
+- **命令。** 消息以 `/name`（可带 `/name@bot`）开头、且会话提供同名命令时，`CommandRouter` 会回答它：核心自己的 `/help`、`/me` 和 `/forget`，或在那里打开的插件的命令。`/pair` 更早处理，在入站关口之前。授权由代码完成：调用者的权限来自通道事件，插件命令声明 `anyOf`、`scopes` 和 `ownerDmOnly`，机器人不为其服务的调用者得不到回答。命令不调用模型，也不写入聊天历史；它的回复是一条提示。`/help` 列出调用者在那里可以用的命令，插件提供了读者的语言时就用那种语言。插件不能注册 `RESERVED_COMMANDS`（`pair`、`help`、`me`、`forget`、`start`、`stop`、`settings`）。提供的命令列表变化时，核心调用每个实例可选的 `ChannelPort.setCommands`（Telegram 的命令菜单）。
+- **按钮。** `PluginSendOptions.buttons` 变成绑定到插件和会话的操作令牌（`ActionTokenStore`）；一次点击只作为 `action` 事件投递给那个插件，处理函数有 10 秒，`ctx.edit` 改写按钮所在的消息。最多 8 行、每行 8 个按钮，数据最多 256 个字符。
+- **发送。** `ctx.reply`、`ctx.replyMedia`、`api.notify.sendMarkdown` 和 `api.notify.sendMedia` 都经过 `ActionPort`（隐私清洗、分段、格式回退，最多 16 000 个字符）。在命令或按钮点击里回复不需要 `notify` 权限；其他发送都需要。
+
+### 9.9 模型、历史、记忆、技能与信号（`host.ts`）
+
+- **模型调用。** `PluginLlmGateway.generate` 不带工具地运行 `fast` 槽位（含它的替补模型）：最多 40 条消息、48 000 个字符，输入和回答中的密钥都被遮盖，用量以用途 `plugin:<id>` 记录。每个插件有每日 token 额度（输入加输出，按服务所在时区计）：`installed_plugins.llm_daily_tokens`，为 `NULL` 时是 200 000；`0` 表示不允许任何调用。超过额度的调用，或者输入（按四个字符一个 token 估算）超过剩余额度的调用，在发出任何请求之前就抛出 `PluginBudgetError`。同一个插件的调用一个接一个地执行；用量日志里没有记录的调用按这个估算计费，提供方返回的负数计数会被忽略。提供方的失败到达插件时是一个不含提供方原文的 `PluginToolError`。LLM 注册表从不暴露。
+- **历史。** `api.history.recent(scopeKey, n)` 返回插件已打开的某个会话最多 50 条已记录的消息，与观察者得到的只读视图相同。
+- **记忆。** `api.memory.search` 在这个会话自己的记忆上运行混合召回。`api.memory.save` 经过 `AutoExtractService.writeFromPlugin`：共用的写入路径，带它的筛查，但不经过模型的决定：插件的事实要么作为新事实加入，要么因为重复而丢弃，从不改写或替换已有的记忆，达到上限时只在这个插件自己的事实里腾位置；来源类别 `untrusted`，来源 `plugin:<id>`，一条可以撤销的 `learning_events` 记录，并由 `factLearningMode` 决定直接保存还是等待批准。个人资料作用域、`global` 作用域，以及插件没有打开的任何会话都会被拒绝；插件永远不能写规则。
+- **自带技能。** `api.skill` 在内存中注册一个技能（`SkillManager.registerPluginSkill`），在提示词目录里列为 `<pluginId>-<id>`，只在插件打开的地方能通过 `skill_read` 读取。插件停止时它就消失，不保存到 `skills`，并且只是提示词文本。
+- **学习信号。** `api.learning.signal` 为那个会话的某一轮保存一条来源类别为 `untrusted` 的 `agent_traces` 记录。学习流程和反思只读取所有者、版主或成员说的话，所以信号只是给管理员的依据，永远不会变成经验、技能修改或记忆。路线图里的设想（降低经验的置信度、触发学习流程）没有实现：没有自动效果，比让插件能操纵的效果更安全。
+
+### 9.10 提供者与同步来源（`src/web/search/`、`src/kb/sync.ts`）
+
+- **搜索。** `api.provide("search", …)` 为每个插件注册一个后端。运维人员用 `search.backend = "plugin"` 和 `search.plugin = <pluginId>` 选择它；`SearchService` 清洗查询、应用每个会话的频率限制、给提供者 20 秒，并像对待其他后端一样把它的结果当作不可信数据。关闭了这个插件的会话不能通过它联网搜索。所选插件没有安装或没有运行时，状态提示会说明。
+- **知识库导入器。** `api.provide("kb-importer", …)` 注册一个带 `sourceSchema` 的导入器。`KbSyncService` 保存**同步来源**（`kb_sources`，最多 50 个）：导入器、经过校验的设置、知识库（`global` 或某一个会话）、一个文件夹（`sources/<folder>/`），以及 15 分钟到 7 天的间隔（默认 6 小时）。一次运行（按计划，或 `POST /api/kb-sources/:id/run`）调用 `fetch`，限时 10 分钟，并带上上次运行交付内容的映射（路径 → 内容的 SHA-256），通过 `KbImporter` 最多导入 500 个文档（转换、密钥检查、分块、索引；未变的文档跳过），并且只有在导入器报告 `complete: true`、运行也没有被中途打断时，才删除已经不存在的文档。每次运行保存它的数字（`added`、`updated`、`unchanged`、`removed`、`skipped`、备注），失败时保存错误码。插件没有运行的来源保留它的文档，插件回来后继续。REST：`GET|POST /api/kb-sources`（列表带 `sources`、`importers` 和 `limits`）、`PATCH|DELETE /api/kb-sources/:id`（`?documents=1` 同时删除它交付的内容）、`POST /api/kb-sources/:id/run`。
 
 ---
 
@@ -510,6 +540,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **记忆、人物资料与知识库。** **智能体与权限 → 记忆与会话**有三个视图（**结构化记忆**、**知识库**、**会话记录**）。它显示一个会话的记忆及其来源和使用情况、带**恢复**的已退役记忆（**已归档 n**）、**人物资料**（`GET /api/memories/people`、`GET|DELETE /api/memories/profile?scope=<instanceId>:user:<userId>[&id=]`）、带**立即记录**的过往工作记录（**会话记录 → 工作记录**），以及知识库：带状态的文档、段落预览、向量覆盖率、重建索引、上传与网页导入、带分数的**检索测试**标签页、`global` 文档的**共享给会话**，以及会话的**回答方式**（§10.4）。`GET /api/memories/scopes` 列出会话和 `global`；个人资料列在“人物资料”之下，一个人的条目全部退役时也仍然列出。概览页按用途显示模型用量。**扩展**会把已退役的插件和技能标为**不再维护**（§9.6）。上传到 `/api/kb/import` 的文件可达 8 MiB。
 - **学习。** **智能体与权限 → 学习**（`#/agent/learning`，API 见 §10.5）：**学习概况**（等待批准的内容、今天的学习额度、在用的经验，以及各学习方式和指向其设置的链接）、**学习记录**（按状态和类型筛选的条目，带来源、依据、改动前后的状态，以及**批准** / **放弃** / **撤销**）和**经验**（按作用域：在用和已退役，添加、编辑、退役、恢复）。**系统与安全 → 通用 → 自主学习与进化**包含四种学习方式、每日学习额度、每日反思和每周小结；会话自己的开关是**记忆与会话**下该会话那一行的**学习**按钮。概览页的**本周学习**卡片绘出 `GET /api/learning/overview` 的每周数据。
 - **上手引导、搜索与会话设置**（自 `v0.6.3` 起）。`GET /api/onboarding` → `{ access[], hints[], testMessage: { sentAt, owners } }`；`PUT /api/onboarding/access` `{ scopeKey, access }`（`owner`、`chat_admin`、`everyone`）；`POST /api/onboarding/test-message` → `{ sent, failed[], sentAt }`（没有所有者时返回 `409 NO_OWNER`）。**系统与安全 → 联网搜索** 页面用 `GET /api/search/status` 和 `POST /api/search/test`（§10.9），配合设置 `search`。会话的**会话设置**抽屉（**智能体与权限 → 记忆与会话**）用 `GET|PUT /api/chats/<scopeKey>/conversation`（`engagement`、`followupWindowSec`、`locale`、`streaming`）。**系统与安全 → 通用** 里有默认提示语言（`defaultLocale`）。控制台的每次调用都带 `X-Tgseek-Locale`（§6.11）。
+- **运行中的插件**（自 `v0.6.4` 起）。**扩展 → 已安装**为每个插件打开一个**运行情况**抽屉：在哪里生效（默认方式、每个会话的单独选择及做出选择的人、**恢复默认**）、它带来了什么（命令及谁可以用、自带技能、导入器、搜索、事件计数）和模型额度。建议替换的条目在两个标签页里都带一个标记和指向替代项的链接。**开发模式**面板里有开关、上传地址和令牌（只显示一次），模式开启期间每个页面都保留一条横幅。**智能体与权限 → 记忆与会话 → 知识库 → 同步来源**管理同步来源，表单按导入器的结构生成；**系统与安全 → 联网搜索**提供**插件**作为后端。
 - **其他接口**：概览、服务商与模型、槽位（`/api/llm/slots/<slot>`，多模态槽位另有 `…/test`）、会话与入群验证、ACL 与权限检查、记忆与摘要（`GET /api/summaries?scope=<scopeKey>` 只列出一个会话的各个话题）、任务与模板（`GET /api/jobs` 同时返回 cron 计划所用的 `timeZone`；运行模板已不可用的任务时返回 `409` 和 `code: "TEMPLATE_UNAVAILABLE"`）、凭据、设置、所有者与配对码（`POST /api/owners/pairing-code`）。
 
 ### 日志（`src/logger.ts`）
@@ -528,7 +559,11 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **`test/e2e-v062.test.ts`**（v0.6.2 学习与进化）：真实进程，带回环通道插件（表情回应事件、一个分步工具，以及一个返回恶意指令的网页工具）和一个按系统提示词区分每轮调用、学习处理、技能起草和工作记录的脚本化模型。检查所有者的纠正变成一条带台账条目的 `global` 经验，并在易变层到达下一个相似的轮次 → 成员的纠正只存为关于这位成员、只在那个群里的经验，不出现在另一位成员的轮次、另一个群、所有者的聊天和 `global` 中 → 表情回应只算回复所针对的人或所有者的，并改变经验的置信度 → 第二次相似的五步任务之后起草出技能，两条工作记录作为依据，第一次之后没有起草调用 → 撤销会停用技能并让经验退役（第二次撤销返回 `409`），恢复把经验带回来 → 网页里的指令和照抄的句子都不能成为经验 → 学习在每日额度处暂停并发出一次通知，而回复和反馈照常进行 → 每周数据 → 任何提示词或日志里都没有密钥 → `SIGTERM`。
 - **`test/e2e-v063.test.ts`**（v0.6.3 流式回答、联网搜索与上手引导）：真实进程，配一个回环通道（草稿、编辑、按钮）、一个脚本化的流式 OpenAI 兼容模型和一个脚本化的 SearXNG。它检查健康提示和测试消息 → 私聊里至少三帧草稿 → 未开放的群里的提示和所有者的按钮、陌生人的私信被丢弃、英文聊天里同样的提示是英文 → 群里至少两次占位消息的编辑 → 不提到机器人也得到回答、并被第三方打断的继续听 → 严格模式 → 群里的问题基于联网搜索作答，带编号来源和状态行 → 停止草稿后保留已写的部分 → 拒绝流式的模型 → 对单个聊天关闭流式 → 任何请求里都没有密钥 → 干净的 `SIGTERM`。
 - **`v0.6.3` 的单元与集成测试**：`test/llm-stream.test.ts`、`test/partial-format.test.ts`、`test/reply-stream.test.ts`、`test/engagement.test.ts`、`test/web-search.test.ts`、`test/onboarding.test.ts`、`test/i18n.test.ts`、`test/i18n-notices.test.ts`，以及对 `test/inbound.test.ts`、`test/web.test.ts`、`test/tasks.test.ts` 和 `test/format.test.ts` 的补充。
-- **文档检查**（`pnpm run docs:check`，`scripts/check-docs.ts`，另有 `test/docs-check.test.ts`）：版本与结构标记、相对链接与锚点，以及中英文页面的配对。
+- **`test/e2e-v064.test.ts`**（v0.6.4 插件 SDK 2.2）：真实进程，配两个由模板生成、用 `tgseek-plugin build` 构建的插件。它覆盖批准、在会话被打开之前在哪里都不生效的插件、`/help` 和一条插件命令、被观察的消息、一次不带工具也不含其他群文本的计量模型调用、额度用尽后的停止及其重置、一次留在自己会话里、来源为 `plugin:<id>` 并可撤销的记忆保存、只在插件打开的地方提供的自带技能、开发上传（关闭、令牌错误、被接受、权限增加、未安装、令牌已吊销），以及请求和日志中不出现任何密钥。
+- **`test/sdk-package.test.ts`**（配合 `test/sdk-workspace.ts`）：把 `@tgseek/sdk` 和 `create-tgseek-plugin` 构建到一个空的临时项目里，检查宿主和包导出相同的名称，在那里用每个模板生成项目并运行它的类型检查、测试和构建，再把生成的插件安装到一个真实的 `PluginEngine` 里。
+- **`v0.6.4` 的单元与集成测试**：`test/plugin-scopes.test.ts`、`test/plugin-hooks.test.ts`、`test/commands.test.ts`、`test/plugin-scope-tool.test.ts`、`test/plugin-engine-dev.test.ts`、`test/marketplace-deprecated.test.ts`、`test/kb-sync.test.ts`、`test/plugin-llm-gateway.test.ts`、`test/plugin-routes.test.ts`、`test/plugin-providers.test.ts`，以及 `test/plugin-sdk.test.ts`、`test/plugin-sdk-lint.test.ts`、`test/connectors.test.ts`、`test/db.test.ts` 和 `test/web-admin.test.ts` 中的新增内容。
+- **生成的参考文档**（`pnpm run docs:gen`，`scripts/gen-reference.ts`）：根据工具规格、设置结构、SDK 契约和插件引擎的报错位置写出 `docs/reference/`。
+- **文档检查**（`pnpm run docs:check`，`scripts/check-docs.ts`，另有 `test/docs-check.test.ts`）：版本与结构标记、相对链接与锚点、中英文页面的配对，以及生成的参考文档与代码一致。
 - **提示词评测**（`pnpm run eval:prompts`，`scripts/eval-prompts.ts`）：可选，由 `EVAL_*` 变量驱动，针对真实模型；场景覆盖回复语言、声称已执行、拒绝和会话记录追问，结果写成 Markdown 评分表。它的测试框架由 `test/eval-prompts.test.ts` 用脚本化模型覆盖。
 - **容器冒烟测试**（`scripts/smoke.sh`，Linux + Docker）：构建镜像并在不带任何 `-e`、`--read-only`、`--cap-drop ALL`、`no-new-privileges` 条件下运行；检查 `uid`/`gid` 为 `10001`、`CapEff` 为零、`NoNewPrivs`、PID 1、`.secret_key` 权限 `0600`、横幅只出现一次、`403 ADMIN_SETUP_REQUIRED`、带 TOTP 的设置（验证码由镜像内的 Bun 计算）、用恢复码和 TOTP 验证码登录、CSRF、`/api/healthz`、`SIGTERM` 在 5 秒内以 `0` 退出、重启不再打印横幅且状态保留，以及 `--reset-admin`。
 - **CI**（`.github/workflows/ci.yml`）：`test`（构建后台、类型检查、测试、打包；打标签时还核对标签与 `package.json` 版本并检查发布说明）、`smoke`、`image`（推送时构建多架构 GHCR 镜像）、`release`（打标签时生成运行时打包产物归档 `tgseek-vX.Y.Z-bundle.tar.gz`，含生产 `node_modules`、`README.md`、`LICENSE`、`NOTICE`、`.env.example`，外加 `SHA256SUMS`；发布说明从 `CHANGELOG.md` 提取）。

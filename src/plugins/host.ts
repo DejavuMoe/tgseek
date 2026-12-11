@@ -1,0 +1,264 @@
+/**
+ * What the core lends to the plugin runtime besides the kernel services
+ * (SDK 2.2, PL-1). The runtime (`src/sdk/runtime.ts`) reaches conversations,
+ * the model, history, memory, learning, skills and the provider registries
+ * only through this object, and every member here is already narrowed to what
+ * a plugin may do: there is no repository, no LLM registry and no channel
+ * adapter in it.
+ *
+ * A member that is absent (a minimal kernel in a test) makes the matching
+ * `PluginApi` call fail with a clear message instead of doing something else.
+ */
+import type { ActionPort } from "../channels/action-port";
+import type { MessagesRepo, StoredMessage } from "../db/repo/messages";
+import type { InstalledPluginsRepo } from "../db/repo/plugins";
+import type { UsageRepo } from "../db/repo/usage";
+import type { ActionTokenStore } from "../format/action-tokens";
+import type { KbSyncService } from "../kb/sync";
+import type { LearningPipeline } from "../learning/pipeline";
+import { startOfLocalDay } from "../learning/safety";
+import type { LlmClient, LlmMessage } from "../llm/types";
+import { redact } from "../logger";
+import type { AutoExtractService } from "../memory/auto-extract";
+import type { RecallHit, RecallOptions } from "../memory/search";
+import { PluginBudgetError, PluginToolError } from "../sdk/errors";
+import type {
+  PluginLearningSignal,
+  PluginLlmBudget,
+  PluginLlmRequest,
+  PluginLlmResult,
+  PluginMemoryEntry,
+  PluginMemorySave,
+  PluginMemorySaveResult,
+  PluginMessage,
+} from "../sdk/types";
+import type { SkillManager } from "../skills/manager";
+import type { SearchService } from "../web/search";
+import type { PluginHooks } from "./hooks";
+import type { PluginScopes } from "./scopes";
+
+/** Model tokens a plugin may use per day unless the operator set another budget. */
+export const DEFAULT_PLUGIN_LLM_DAILY_TOKENS = 200_000;
+/** Longest input of one plugin model call, in characters (system text plus messages). */
+export const PLUGIN_LLM_MAX_INPUT_CHARS = 48_000;
+export const PLUGIN_LLM_MAX_MESSAGES = 40;
+/** A rough token count of text, for the part of the budget the provider does not report. */
+const CHARS_PER_TOKEN = 4;
+export const PLUGIN_HISTORY_MAX = 50;
+export const PLUGIN_MEMORY_FACT_CHARS = 500;
+const PURPOSE_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+export interface PluginHost {
+  scopes: PluginScopes;
+  hooks: PluginHooks;
+  /** Delivery to a conversation: scrubbed, chunked, with the platform's own formatting. */
+  port?: Pick<ActionPort, "sendRichMarkdown" | "sendMedia" | "editRichMarkdown">;
+  /** Button tokens of the kind `plugin:<id>`. */
+  actions?: Pick<ActionTokenStore, "issue" | "registerKind">;
+  llm?: PluginLlmGateway;
+  history?: PluginHistoryReader;
+  memory?: PluginMemoryBridge;
+  learning?: Pick<LearningPipeline, "onPluginSignal">;
+  skills?: Pick<SkillManager, "registerPluginSkill">;
+  search?: Pick<SearchService, "registerProvider">;
+  kbImporters?: Pick<KbSyncService, "registerImporter">;
+}
+
+// ---------------------------------------------------------------- model
+
+export interface PluginLlmGatewayDeps {
+  llm: LlmClient;
+  usage: Pick<UsageRepo, "countPurpose">;
+  plugins: Pick<InstalledPluginsRepo, "get">;
+  timeZone: string;
+  /** Removes server details from what a plugin sends to a model. */
+  forModel?: (text: string) => string;
+  now?: () => number;
+}
+
+/**
+ * Model calls on a plugin's behalf: the `fast` slot (or its stand-in), no
+ * tools, usage recorded under `plugin:<id>` and counted against the plugin's
+ * daily budget. Calls of one plugin run one after another, so two of them
+ * cannot both slip under the limit.
+ */
+export class PluginLlmGateway {
+  private readonly lanes = new Map<string, Promise<unknown>>();
+  /** Tokens charged by estimate today, for calls whose usage the provider did not report or the log did not take. */
+  private readonly estimated = new Map<string, { day: number; tokens: number }>();
+
+  constructor(private readonly deps: PluginLlmGatewayDeps) {}
+
+  budget(pluginId: string): PluginLlmBudget {
+    const stored = this.deps.plugins.get(pluginId)?.llmDailyTokens;
+    const limit = stored === null || stored === undefined ? DEFAULT_PLUGIN_LLM_DAILY_TOKENS : Math.max(0, stored);
+    const day = startOfLocalDay((this.deps.now ?? Date.now)(), this.deps.timeZone);
+    const extra = this.estimated.get(pluginId);
+    const used = this.deps.usage.countPurpose(`plugin:${pluginId}`, day).tokens + (extra?.day === day ? extra.tokens : 0);
+    return { limit, used, remaining: Math.max(0, limit - used) };
+  }
+
+  /** `stillAllowed` is asked when the call's turn comes: the plugin may have been stopped or switched off while it waited. */
+  generate(pluginId: string, request: PluginLlmRequest, signal: AbortSignal, stillAllowed?: () => boolean): Promise<PluginLlmResult> {
+    const previous = this.lanes.get(pluginId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(() => {
+      if (signal.aborted || stillAllowed?.() === false) throw new PluginToolError("The plugin is not active here any more.");
+      return this.run(pluginId, request, signal);
+    });
+    const settled = run.catch(() => undefined);
+    this.lanes.set(pluginId, settled);
+    void settled.then(() => {
+      if (this.lanes.get(pluginId) === settled) this.lanes.delete(pluginId);
+    });
+    return run;
+  }
+
+  private async run(pluginId: string, request: PluginLlmRequest, signal: AbortSignal): Promise<PluginLlmResult> {
+    if (typeof request?.purpose !== "string" || !PURPOSE_RE.test(request.purpose)) throw new PluginToolError("llm.generate needs a purpose such as \"summary\"");
+    if (!Array.isArray(request.messages) || request.messages.length === 0 || request.messages.length > PLUGIN_LLM_MAX_MESSAGES) {
+      throw new PluginToolError(`llm.generate needs between 1 and ${PLUGIN_LLM_MAX_MESSAGES} messages`);
+    }
+    const clean = (text: string) => {
+      const masked = redact(text);
+      return this.deps.forModel ? this.deps.forModel(masked) : masked;
+    };
+    const messages: LlmMessage[] = [];
+    let chars = 0;
+    if (request.system !== undefined) {
+      if (typeof request.system !== "string") throw new PluginToolError("llm.generate: system must be text");
+      messages.push({ role: "system", content: clean(request.system) });
+      chars += request.system.length;
+    }
+    for (const message of request.messages) {
+      if ((message?.role !== "user" && message?.role !== "assistant") || typeof message.content !== "string") {
+        throw new PluginToolError("llm.generate: a message needs the role \"user\" or \"assistant\" and text content");
+      }
+      messages.push({ role: message.role, content: clean(message.content) });
+      chars += message.content.length;
+    }
+    if (chars > PLUGIN_LLM_MAX_INPUT_CHARS) throw new PluginToolError(`llm.generate: the input is longer than ${PLUGIN_LLM_MAX_INPUT_CHARS} characters`);
+    const before = this.budget(pluginId);
+    // What is left must at least cover what the call sends.
+    const inputEstimate = Math.ceil(chars / CHARS_PER_TOKEN);
+    if (before.remaining <= 0 || before.remaining < inputEstimate) throw new PluginBudgetError(pluginId, before.limit, before.used);
+    const abortSignal = request.signal ? AbortSignal.any([signal, request.signal]) : signal;
+    let result: Awaited<ReturnType<LlmClient["generate"]>>;
+    try {
+      result = await this.deps.llm.generate({
+        slot: "fast",
+        sessionKey: `plugin:${pluginId}:${request.purpose}`,
+        purpose: `plugin:${pluginId}`,
+        ...(request.scopeKey ? { scopeKey: request.scopeKey } : {}),
+        messages,
+        abortSignal,
+      });
+    } catch (err) {
+      // What a provider answered may quote the request it got, credentials included: the plugin learns
+      // only that the call failed. The details are in the service's own log.
+      if (abortSignal.aborted) throw new PluginToolError("The model call was stopped.");
+      const status = (err as { status?: unknown } | null)?.status;
+      throw new PluginToolError(typeof status === "number" ? `The model call failed (HTTP ${status}).` : "The model call failed.");
+    }
+    // A call the usage log holds nothing for is charged by estimate, so it cannot be free.
+    if (this.budget(pluginId).used <= before.used) {
+      const day = startOfLocalDay((this.deps.now ?? Date.now)(), this.deps.timeZone);
+      const extra = this.estimated.get(pluginId);
+      const tokens = inputEstimate + Math.ceil(result.text.length / CHARS_PER_TOKEN);
+      this.estimated.set(pluginId, { day, tokens: (extra?.day === day ? extra.tokens : 0) + tokens });
+    }
+    return {
+      text: redact(result.text),
+      usage: { inputTokens: result.usage?.promptTokens ?? result.usage?.inputTokens ?? 0, outputTokens: result.usage?.outputTokens ?? 0 },
+      budget: this.budget(pluginId),
+    };
+  }
+}
+
+// ---------------------------------------------------------------- history
+
+/** A stored message as a plugin may read it: text with registered secrets masked, attachment metadata only. */
+export function toPluginMessage(message: StoredMessage, extra: Partial<Pick<PluginMessage, "replyToUserId">> & { isBot?: boolean } = {}): PluginMessage {
+  return {
+    scopeKey: message.scopeKey,
+    messageId: message.messageId,
+    ...(message.threadId ? { threadId: message.threadId } : {}),
+    sender: { id: message.senderId, name: redact(message.senderName), ...(extra.isBot ? { isBot: true } : {}) },
+    text: redact(message.content),
+    ...(message.replyToId ? { replyToMessageId: message.replyToId } : {}),
+    ...(extra.replyToUserId ? { replyToUserId: extra.replyToUserId } : {}),
+    attachments: (message.attachments ?? []).map((a) => ({
+      kind: a.kind,
+      ...(a.name ? { filename: redact(a.name) } : {}),
+      ...(a.mime ? { mime: a.mime } : {}),
+      ...(typeof a.size === "number" ? { size: a.size } : {}),
+    })),
+    at: message.createdAt,
+  };
+}
+
+export type PluginHistoryReader = (scopeKey: string, limit: number) => PluginMessage[];
+
+export function createHistoryReader(messages: Pick<MessagesRepo, "recent">): PluginHistoryReader {
+  return (scopeKey, limit) => {
+    const n = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), PLUGIN_HISTORY_MAX) : 20;
+    return messages.recent(scopeKey, n).map((m) => toPluginMessage(m));
+  };
+}
+
+// ---------------------------------------------------------------- memory
+
+export interface PluginMemoryBridge {
+  search(scopeKey: string, query: string, limit: number): Promise<PluginMemoryEntry[]>;
+  save(pluginId: string, scopeKey: string, fact: string, options: PluginMemorySave): Promise<PluginMemorySaveResult>;
+}
+
+export interface PluginMemoryBridgeDeps {
+  recall: (query: Pick<RecallOptions, "scopeKey" | "query" | "limit">) => Promise<RecallHit[]>;
+  writer: Pick<AutoExtractService, "writeFromPlugin">;
+}
+
+/**
+ * Memory for plugins: recall over one conversation, and saving through the
+ * shared write path. The caller (the runtime) has already checked that the
+ * scope is a conversation the plugin is switched on in, so a profile scope or
+ * `global` never gets here.
+ */
+export function createMemoryBridge(deps: PluginMemoryBridgeDeps): PluginMemoryBridge {
+  return {
+    async search(scopeKey, query, limit) {
+      const text = typeof query === "string" ? query.trim().slice(0, 400) : "";
+      if (!text) return [];
+      const hits = await deps.recall({ scopeKey, query: text, limit: Math.min(Math.max(Math.trunc(limit) || 5, 1), 20) });
+      return hits.map(({ memory }) => ({
+        id: memory.id,
+        fact: redact(memory.fact),
+        category: memory.category,
+        about: memory.targetUserId,
+        source: memory.source,
+        createdAt: memory.createdAt,
+      }));
+    },
+    async save(pluginId, scopeKey, fact, options) {
+      const text = typeof fact === "string" ? fact.replace(/\s+/g, " ").trim() : "";
+      if (!text) return { status: "refused", reason: "the fact is empty" };
+      if (text.length > PLUGIN_MEMORY_FACT_CHARS) return { status: "refused", reason: `the fact is longer than ${PLUGIN_MEMORY_FACT_CHARS} characters` };
+      const days = options.expiresInDays;
+      if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= 365)) return { status: "refused", reason: "expiresInDays must be between 1 and 365" };
+      const result = await deps.writer.writeFromPlugin({
+        pluginId,
+        scopeKey,
+        fact: text,
+        category: options.category ?? "fact",
+        targetUserId: typeof options.about === "string" && options.about ? options.about : null,
+        ...(days !== undefined ? { expiresInDays: days } : {}),
+      });
+      const stored = result.saved[0] ?? result.updated[0];
+      if (stored) return { status: "saved", id: stored.id };
+      if (result.pending > 0) return { status: "pending" };
+      if (result.duplicates > 0) return { status: "duplicate" };
+      return { status: "refused", reason: "the text holds a protected value or the conversation's memory is full" };
+    },
+  };
+}
+
+export type { PluginLearningSignal };

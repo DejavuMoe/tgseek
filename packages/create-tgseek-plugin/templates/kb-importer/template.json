@@ -1,0 +1,5 @@
+{
+  "id": "page-import",
+  "name": "Page Import",
+  "summary": "A knowledge-base importer: fetches documents, the core indexes them."
+}

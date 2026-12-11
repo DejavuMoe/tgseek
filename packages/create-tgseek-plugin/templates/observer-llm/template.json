@@ -1,0 +1,5 @@
+{
+  "id": "chat-recap",
+  "name": "Chat Recap",
+  "summary": "Reads messages where it is switched on and calls the model within a daily budget."
+}

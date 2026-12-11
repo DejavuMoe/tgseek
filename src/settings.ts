@@ -44,7 +44,7 @@ export type ProxyRouting = z.output<typeof proxyRoutingSchema>;
  */
 export const SEARCH_MODES = ["off", "auto", "native", "backend"] as const;
 export type SearchMode = (typeof SEARCH_MODES)[number];
-export const SEARCH_BACKENDS = ["searxng", "brave", "tavily"] as const;
+export const SEARCH_BACKENDS = ["searxng", "brave", "tavily", "plugin"] as const;
 export type SearchBackend = (typeof SEARCH_BACKENDS)[number];
 export const SEARCH_MAX_RESULTS_DEFAULT = 5;
 export const searchSettingsSchema = z.strictObject({
@@ -56,6 +56,8 @@ export const searchSettingsSchema = z.strictObject({
   allowPrivateNetwork: z.boolean().default(false),
   /** Name of the vault secret with the API key; it must be released to the consumer `tool:web_search`. */
   secret: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,47}$/).nullable().default(null),
+  /** The plugin that searches when `backend` is `plugin` (it registered a search provider). */
+  plugin: z.string().regex(/^[a-z][a-z0-9-]{1,31}$/).nullable().default(null),
   /** Results a search returns unless the model asks for fewer. */
   maxResults: z.number().int().min(1).max(10).default(SEARCH_MAX_RESULTS_DEFAULT),
   /** Who may search: everyone who may talk to the bot, or owners only. */
@@ -175,6 +177,12 @@ export const runtimeSettingsSchema = z.strictObject({
   defaultLocale: z.enum(LOCALES).default(FALLBACK_LOCALE),
   /** Web search; see `searchSettingsSchema`. Off until the operator configures it. */
   search: searchSettingsSchema.default(() => searchSettingsSchema.parse({})),
+  /**
+   * Plugin development mode (PL-5): another build of an installed plugin may be
+   * uploaded with the development token, without a new approval, while it asks
+   * for exactly the permissions the operator approved. Off by default.
+   */
+  pluginDevMode: z.boolean().default(false),
   /** Background sub-agent (`spawn_background_task`) tool-calling round limit. */
   bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).default(BG_MAX_ITERATIONS_DEFAULT),
 });

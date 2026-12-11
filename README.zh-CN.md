@@ -21,7 +21,9 @@
 | **零配置启动** | 首次启动前什么都不用填：没有机器人令牌，也没有模型密钥。服务以零通道、零模型服务商启动，打印一次性管理员令牌，其余一切在后台完成。 |
 | **默认加固** | 后台登录使用用户名 + 密码，可选 TOTP（RFC 6238，带恢复码），配合 CSRF、严格 CSP 和 IP 锁定。主密钥文件（`.secret_key`，`0600`）加密只写凭据保险箱；文件缺失时启动直接失败，绝不悄悄换新密钥。 |
 | **七个官方通道** | Telegram、Discord、飞书 / Lark、Slack、OneBot v11（通过 NapCat、Lagrange、LLOneBot、go-cqhttp 接入 QQ）、企业微信（WeCom）与个人微信（微信 ClawBot，官方 iLink 扫码绑定），各自提供流式输出或最接近的替代方式、按钮（或数字回复）及平台支持的群管理能力。 |
-| **运行时插件市场** | 插件是 ES 模块包，来源可以是官方市场（[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，`master` 分支，MIT）、自行添加的源、两个 HTTPS 链接或手动上传。安装前校验 SHA-256 并审阅、批准权限；新装插件默认关闭；升级热替换，无需重启。 |
+| **运行时插件市场** | 插件是 ES 模块包，来源可以是官方市场（[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，`master` 分支，MIT）、自行添加的源、两个 HTTPS 链接或手动上传。安装前校验 SHA-256 并审阅、批准权限；新装插件默认关闭；升级热替换，无需重启。每个插件在哪些会话里运行由你选择；读取消息的插件起初在所有会话里都关闭。 |
+| **能真正干活的插件** | 插件可以添加工具和斜杠命令，响应消息、入群和表情回应，在自己的消息下放按钮，在自己的每日额度内调用模型，读取最近的历史消息，保存可以撤销的事实，自带技能，提供联网搜索后端，或者让知识库与一个网站、一个 GitHub 仓库或 Notion 保持同步（[`kb-sync`](docs/zh-CN/guide/kb-sync.md)）。用 `bun create tgseek-plugin` 和 [`@tgseek/sdk`](docs/zh-CN/plugin-sdk.md) 编写你自己的插件。 |
+| **斜杠命令** | `/help`、`/me` 和 `/forget me` 在每个平台上都可用，与插件添加的命令并列。命令不调用模型。 |
 | **零信任提示词** | 授权在代码中三道关口强制执行（入站关口、工具裁剪、执行器复核），从不依赖提示词措辞。所有者通过后台签发的一次性配对码按通道实例绑定。 |
 | **技能、MCP 与沙盒** | 支持从插件市场一键安装或在后台编辑 `SKILL.md` 技能（全局或按会话启用）。MCP 服务器支持 Streamable HTTP、旧版 SSE 和 stdio（`bunx` / `npx` / `uvx`），每个工具都有启用、写入、破坏性三个开关。内置可选的 **助手沙盒**（默认关闭，分级预设），在 `<DATA_DIR>/sandbox` 中运行真实命令与文件操作，带最小环境变量、超时强杀与输出脱敏：所有者可在私聊或任意会话使用，被所有者授予 `code` 能力的成员使用各自受 Landlock 限制的工作区。生成的图表、音频、视频、PDF 和 CSV 报告会以原生媒体发回聊天，用户发来的文件（文本、代码、CSV、PDF）也可以在其中读取和处理。 |
 | **出站控制** | Web 代理保存即生效，无需重启；网页与插件、模型服务商、通道三类流量各有路由策略，并可按服务商、按实例覆盖。应走代理的流量在代理不可用时直接失败。 |
@@ -48,7 +50,7 @@
 | **摘要与网页阅读** | 按话题分组的群组或频道日报、周报，附原消息链接。`web_fetch_clean` 经 SSRF 防护和 Web 代理读取公开网页、RSS/Atom 订阅和 X/Twitter 帖子，提取网页正文并分页返回。 |
 | **长期目标与后台任务** | 机器人自己持续推进的长期目标：每个目标维护 Markdown 进度笔记，按心跳（5 分钟至 30 天）、自己预约的跟进、聊天关键词、新成员加入或 Webhook 标签醒来，然后行动、汇报或保持安静，并且每次都重新核对创建者的权限。繁重的调研或编码可以作为可取消的后台任务，在聊天的轮次队列之外运行（“放到后台做”），进度在控制台查看，完成后摘要发回聊天。 |
 | **定时任务** | `digest`、`web_push`、`mod_curfew`、`active_chat`、`agent`、`playbook` 任务可用自然语言或后台创建，重启后自动恢复。每次运行都会重新核对创建者当前的权限；连续失败五次自动暂停。 |
-| **只读 Playbook** | 确定性采集 → 可选的模型研判 → 渲染投递 → 原子提交状态。连接器在协议层只读（`GET`/`HEAD`、GraphQL `query`）。官方 Playbook 插件：GitHub 安全巡检、HTTP JSON 监视、Release 监视、RSS 监视。 |
+| **只读 Playbook** | 确定性采集 → 可选的模型研判 → 渲染投递 → 原子提交状态。连接器在协议层只读（`GET`/`HEAD`、GraphQL `query`）。官方 Playbook 插件：GitHub 安全巡检、HTTP JSON 监视，以及订阅监控（RSS / Atom 订阅源和 GitHub 版本发布）。 |
 | **富文本输出与视觉** | Markdown 按各平台格式（HTML、Markdown 方言或纯文本）编译，表格适配 CJK 宽度；平台允许时流式预览；按钮经 RBAC 校验。聊天和网页中的图片可由四种协议的视觉模型理解（只在内存中处理，每轮最多 8 张）。配置可选的 `stt`、`tts`、`image` 槽位后，语音消息会被转写，机器人也可以发送生成的图片和语音消息。 |
 
 ### 官方通道插件
@@ -217,7 +219,7 @@ pnpm run build                    # Bun 打包 -> ./dist/index.js
 pnpm run smoke                    # Linux + Docker：容器冒烟测试
 ```
 
-编写插件或通道驱动请阅读 [插件 SDK 指南](docs/zh-CN/plugin-sdk.md)；官方插件位于 [`plugins/`](https://github.com/DejavuMoe/tgseek-plugins) 子模块。发版步骤见 [路线图中的发布清单](docs/zh-CN/roadmap.md#4-发版检查清单)。工程约束见 [AGENTS.md](AGENTS.md)。
+编写插件或通道驱动请从 [编写插件](docs/zh-CN/guide/writing-plugins.md) 和 [插件 SDK 指南](docs/zh-CN/plugin-sdk.md) 开始；npm 包 `@tgseek/sdk` 和 `create-tgseek-plugin` 由 [`packages/`](packages/) 构建（`pnpm run build:sdk`），官方插件位于 [`plugins/`](https://github.com/DejavuMoe/tgseek-plugins) 子模块。[`docs/reference/`](docs/reference/README.md) 下的页面由代码生成（`pnpm run docs:gen`）。发版步骤见 [路线图中的发布清单](docs/zh-CN/roadmap.md#4-发版检查清单)。工程约束见 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 

@@ -355,6 +355,35 @@ export class LearningPipeline {
     }
   }
 
+  /**
+   * A plugin reports how a piece of work ended (v0.6.4, PL-1). It is kept as
+   * a trace of that turn, marked as untrusted evidence: the operator sees it
+   * with the turn's other traces, and nothing is learned from it (the review
+   * leaves untrusted traces out, as it does those of autonomous runs). It
+   * never sets the turn's feedback and never touches a lesson or a skill.
+   * Returns false when the turn is unknown or belongs elsewhere.
+   */
+  onPluginSignal(signal: { pluginId: string; scopeKey: string; outcome: "success" | "failure"; turnId?: string; messageId?: string; note?: string }): boolean {
+    try {
+      const { outcomes, traces } = this.deps.repos;
+      const outcome = signal.turnId ? outcomes.get(signal.turnId) : signal.messageId ? outcomes.turnOfReply(signal.scopeKey, signal.messageId) : null;
+      if (!outcome || outcome.scopeKey !== signal.scopeKey || !this.traces()) return false;
+      const ok = signal.outcome === "success";
+      const note = typeof signal.note === "string" ? signal.note.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+      traces.record({
+        scopeKey: outcome.scopeKey, callerIsOwner: false, callerId: null, origin: "untrusted", turnId: outcome.turnId,
+        kind: ok ? "success" : "tool_error",
+        summary: this.scrub(clip(`plugin ${signal.pluginId} reported ${ok ? "success" : "failure"}${note ? `: ${note}` : ""}`, TRACE_TEXT_CHARS)),
+        toolName: `plugin:${signal.pluginId}`,
+        ok, createdAt: this.now(),
+      });
+      return true;
+    } catch (err) {
+      this.deps.log?.debug("recording a plugin signal failed", { scopeKey: signal.scopeKey, err });
+      return false;
+    }
+  }
+
   /** Steps 2 and 3. Public for the tests; `turnEnded` queues it. */
   async learn(turn: FinishedTurn, previous: TurnOutcome | null, recovered: boolean): Promise<LearningReport> {
     const report: LearningReport = { signals: [], feedback: 0, lessons: [] };

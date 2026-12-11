@@ -6,13 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Plugin SDK 2.2: plugins can do real work, you decide where each one runs, and anyone can write one without the tgseek source.
+
 ### Added
 
+- **`@tgseek/sdk` and `create-tgseek-plugin`.** The SDK is an npm package: type declarations, the `define*` helpers, a mock host for tests (`@tgseek/sdk/testing`) and the `tgseek-plugin` tool. `bun create tgseek-plugin my-plugin` starts a project from one of six templates (tool, tool with memory and a bundled skill, command and event, observer with model calls, knowledge importer, channel driver), each with tests. `tgseek-plugin build` writes the bundle and its manifest from `definePlugin`, so the two cannot disagree. Both packages are published by this repository's release CI with npm provenance, and no registry token is stored for it. See [Writing a plugin](docs/guide/writing-plugins.md).
+- **What a plugin can do.** Slash commands (`api.command`), reading messages, joins, leaves and reactions (`api.on`), buttons under its messages, model calls on the `fast` slot within a daily token budget per plugin (`api.llm`, 200 000 tokens unless you set another number), recent history (`api.history`), the facts of a conversation (`api.memory`; a save is listed in the learning log and can be undone), bundled skills (`api.skill`), a web search backend and knowledge-base importers (`api.provide`). Every ability is a permission entry you approve.
+- **A switch per conversation.** **Extensions → Installed → Runtime** shows where a plugin runs. A plugin that reads conversations is off everywhere until you switch it on in a conversation; every other plugin is on everywhere and can be switched off in single ones. A group moderator can ask the bot to do the same for their own group.
+- **Slash commands on every platform.** `/help` lists what you may use in the conversation, `/me` shows your role and what the bot remembers about you, `/forget me` deletes it. Plugin commands appear next to them, and Telegram shows the list in its command menu (`channel-telegram` `2.3.0`). A command runs no model.
+- **Sync sources for the knowledge base.** A plugin's importer pulls documents on a schedule (15 minutes to 7 days) into a folder of the knowledge base you choose; a document that is gone from the source is removed only after a run that read the whole source. The new official plugin [`kb-sync`](docs/guide/kb-sync.md) brings web pages or a sitemap, the documentation folder of a GitHub repository, and Notion pages.
+- **`feed-watch`.** One official plugin for RSS / Atom feeds and GitHub releases, replacing `rss-watch` and `release-watch`; see [Feed watch](docs/guide/feed-watch.md).
+- **Deprecated marketplace items.** An item can be marked as replaced by another. It keeps working; the console shows a badge and a link to the replacement.
+- **Development mode** for plugin authors (off by default, with a banner while it is on): `tgseek-plugin dev` uploads each new build of an installed plugin with a token from the console. It is accepted only while the build asks for exactly the permissions you approved.
+- **Generated reference.** `docs/reference/` lists the core tools, the runtime settings, the plugin permissions with limits and error codes, and the declarations of the SDK. `pnpm run docs:gen` writes it from the code and `pnpm run docs:check` fails when it is stale.
+- **User guide**: [Plugins](docs/guide/plugins.md), [Writing a plugin](docs/guide/writing-plugins.md), [Knowledge sync](docs/guide/kb-sync.md) and [Feed watch](docs/guide/feed-watch.md).
 - **Command palette.** Press `Ctrl K` (`⌘K` on a Mac), or `/` outside a text field, or the search box at the top of the sidebar (the search icon in the top bar on a narrow screen), to reach every page, tab and console action (appearance, language, the live log, sign out) by typing. It matches labels in both console languages and the route (`agent/memory`), ignores case, spaces and punctuation, accepts letters typed in order, and lists the last five commands while the box is empty. When nothing matches it says so and offers common places. `Ctrl` + `` ` `` opens and closes the live log from anywhere.
 - **Undo instead of a confirmation** for deleting a memory or a rule (**Agent & RBAC → Memory**) and an entry of a person's profile: the entry disappears at once and the notice offers **Undo** for six seconds (with a countdown line that stops while the pointer or focus rests on it). The delete is sent when the window ends, when the console signs out, or when the page is closed. Retiring a lesson happens at once and **Undo** restores it. Deleting a whole profile, secrets, channels, providers and other changes that cannot be taken back still ask first.
 
 ### Changed
 
+- **The Plugin SDK guide is rewritten** against the code, with a cookbook; the examples in `examples/plugins/` are replaced by the scaffold templates, which are built and tested with the core.
+- **Risk tiers cover the new abilities.** Reading every message of a conversation makes a plugin `elevated`; commands, model calls, history, memory and the other new entries make it `standard`.
+- **`api.http.getText` returns the response headers and accepts a vault secret** (`auth`), like `getJson`. An answer over the byte cap throws `ConnectorTooLargeError`.
 - **Pages open with their data.** The Dashboard, Channels and Models pages show the last answers at once when opened again, and resting the pointer on their navigation link fetches them ahead; the page refreshes behind them as before. A request the same page or a prefetch already started is shared instead of sent twice.
 - **Back and Forward return to where you were**: the browser's Back button restores the scroll position of the screen, also once a slow list has loaded. A link, a tab or a command still opens a screen at the top.
 - **Motion with a direction.** A page enters from the side of the navigation it sits on, and a side sheet slides back out to the edge it came from when closed. Every animation is dropped when the system asks for reduced motion.
@@ -22,6 +37,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Optimistic pins.** Pinning a memory changes at once and changes back if the service refuses.
 - **Empty search results** offer **Clear filters** (memories, marketplace, learning ledger); an empty memory list offers to add the first one.
 - **Type and colour.** Headings break into balanced lines and running text avoids a lone last word; accent tints are mixed in OKLCH so every accent colour fades evenly; menu items follow the corner radius of their menu.
+
+### Fixed
+
+- Approving a learned fact that a memory already states by then no longer binds the entry to that memory, so undoing the entry cannot retire it.
+- The daily budgets (learning, and a plugin's model budget) start at the real local midnight on the days the clocks change.
+- Negative token counts reported by a provider no longer lower the usage a budget counts.
+
+### API
+
+- Plugins: `GET /api/plugins/<id>/runtime`, `PUT /api/plugins/<id>/scopes` (`{ scopeKey, enabled: true | false | null }`), `PUT /api/plugins/<id>/llm-budget` (`{ tokens: number | null }`). `GET /api/plugins` and `GET /api/marketplace` report `deprecated: { replacedBy }`.
+- Sync sources: `GET|POST /api/kb-sources`, `PATCH|DELETE /api/kb-sources/<id>` (`?documents=1` also removes what the source delivered), `POST /api/kb-sources/<id>/run`.
+- Development mode: `GET /api/plugin-dev`, `POST|DELETE /api/plugin-dev/token`, and `POST /api/dev/plugins/upload` (authenticated by the development token, served only while the mode is on).
+- Runtime settings: `pluginDevMode` (default `false`); `search.backend` accepts `plugin` with `search.plugin` naming the plugin.
+- New tool `plugin_scope` (`mod`): shows and changes which plugins are on in the conversation it is called in.
+- Manifest: new `storage` entries `chat-history` and `memory`; new `automation` entries `observe:message`, `event:member`, `event:reaction`, `llm`, `provider:search`, `provider:kb-import`, `skills`, `learning-signal` and `command:<name>`. A plugin built with SDK `2.2` declares `minCoreVersion` `0.6.4`.
+
+### Upgrade notes
+
+- **Database schema `v9`**, applied on start: `plugin_scopes`, `kb_sources`, `kb_source_docs` and one column of `installed_plugins`. The step only adds. Back up `./data` first, as before any upgrade; an older image refuses a `v9` database.
+- **Installed plugins keep working and stay on everywhere**: none of the plugins released before this version reads conversations. Update `channel-telegram` to `2.3.0` for the command menu.
+- **`rss-watch` and `release-watch` are deprecated.** They keep running. To move to `feed-watch`, create the jobs again from its templates; a moved job starts with a fresh baseline ([steps](docs/guide/feed-watch.md#moving-from-rss-watch-and-release-watch)).
+- **`/help`, `/me` and `/forget` are now commands of the bot** in every conversation it answers in. A message that starts with one of them is answered by the command and is not passed to the model.
+- **A plugin's learning signal teaches nothing.** The roadmap outlined that such a report could lower a lesson's confidence or start the learning pass. It is stored as evidence you can read with the turn, and has no automatic effect.
+
+### Testing
+
+- `test/e2e-v064.test.ts` runs the real process with two plugins scaffolded from the templates and built with the SDK tool: the approval, a plugin that is on nowhere until a conversation is switched on, `/help` and a plugin command, observed messages, one metered model call that carries no tools and nothing of another group, the budget stop, a memory save that stays in its conversation and is undone, a bundled skill, and the development upload with its refusals.
+- `test/sdk-package.test.ts` builds both npm packages into an empty project, scaffolds every template there and runs its type check, tests and build without the core repository.
+- `test/official-plugins.test.ts` installs the built `kb-sync` and `feed-watch` bundles of the `plugins/` submodule into the real host and runs them against a local web server: a sitemap import, pages confirmed unchanged with a `304`, an update, a removal, and a feed report. It is skipped where the submodule is not checked out.
+- `test/plugin-hardening.test.ts` pins what an independent review of the plugin runtime found: a tool keeps the name it was approved under, a redirect cannot leave the permitted hosts, a credential does not come back escaped or cut in half, a reply cannot be sent to another conversation, a kept storage handle and queued work follow the switch, a handler that never ends cannot keep a plugin from stopping, and a scheduled job is skipped where its plugin is off.
+- Unit and integration tests for conversation switches, events, the command router, the `plugin_scope` tool, development uploads, deprecated items, sync sources, the model gateway for plugins, the runtime API and the providers.
 
 ### Configuration Changes
 

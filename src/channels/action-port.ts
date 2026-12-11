@@ -262,17 +262,24 @@ export class ActionPort {
   }
 
   /** Edits a message to sanitized rich text (first chunk only), with plain-text fallback. */
-  async editHtml(scopeKey: string, messageId: string, html: string, opts: { buttons?: ButtonRows } = {}): Promise<void> {
+  async editHtml(scopeKey: string, messageId: string, html: string, opts: { buttons?: ButtonRows; markdown?: boolean } = {}): Promise<void> {
     const { scope, port } = this.target(scopeKey);
     if (!port.edit) throw new ChannelUnsupportedError(`channel ${port.platform} cannot edit messages`);
     const format = port.capabilities.richFormat;
-    const chunk = formatOutboundChunks(this.scrub(scopeKey, html), format, port.capabilities.maxMessageLength)[0] ?? "…";
+    const chunk = formatOutboundChunks(this.scrub(scopeKey, html), format, port.capabilities.maxMessageLength, opts.markdown === false ? { markdown: false } : {})[0] ?? "…";
+    const editOpts = opts.buttons ? { buttons: opts.buttons } : {};
     try {
-      await port.edit(scope.chatId, messageId, { format, text: chunk }, opts);
+      await port.edit(scope.chatId, messageId, { format, text: chunk }, editOpts);
     } catch (err) {
       if (!(err instanceof ChannelFormatError) || format === "plain") throw err;
-      await port.edit(scope.chatId, messageId, { format: "plain", text: this.plainFallback(format, chunk) }, opts);
+      await port.edit(scope.chatId, messageId, { format: "plain", text: this.plainFallback(format, chunk) }, editOpts);
     }
+  }
+
+  /** Edits a message to rich Markdown (first chunk only): the same scrub and rendering as `sendRichMarkdown`. */
+  async editRichMarkdown(scopeKey: string, messageId: string, markdown: string, opts: { buttons?: ButtonRows } = {}): Promise<void> {
+    const { html } = compileMarkdown(this.scrub(scopeKey, markdown), {});
+    await this.editHtml(scopeKey, messageId, html, { ...opts, markdown: false });
   }
 
   /**

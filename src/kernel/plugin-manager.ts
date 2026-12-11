@@ -21,6 +21,14 @@ export interface PluginContributions {
   /** Platforms of the channel drivers it registered. */
   channels: string[];
   intervals: number;
+  /** Slash commands, without the slash. */
+  commands: string[];
+  /** Kinds of events it reads: `message`, `member`, `reaction`, `action`. */
+  events: string[];
+  /** Ids of the skills it ships. */
+  skills: string[];
+  /** Providers it registered: `search`, `kb-importer:<id>`. */
+  providers: string[];
 }
 
 export interface PluginDefinition<TConfig = unknown> {
@@ -303,7 +311,7 @@ export class PluginManager {
       source: e.def.source ?? "compiled",
       ...(e.def.version ? { version: e.def.version } : {}),
       contributes: {
-        tools: [], channels: [], intervals: 0,
+        tools: [], channels: [], intervals: 0, commands: [], events: [], skills: [], providers: [],
         ...(e.enabled ? e.def.contributions?.() : {}),
         playbooks: this.ctx.playbooks?.list().filter((p) => p.pluginId === e.def.id).map((p) => p.id) ?? [],
       },

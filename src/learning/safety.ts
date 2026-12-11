@@ -138,7 +138,11 @@ export function mayReach(origin: LearningOrigin, kind: LessonKind, scopeKey: str
 /** Epoch ms of the start of the local day that holds `now`. */
 export function startOfLocalDay(now: number, timeZone: string): number {
   const p = localParts(now, timeZone);
-  return now - (p.hour * 60 + p.minute) * 60_000 - (now % 60_000);
+  const start = now - (p.hour * 60 + p.minute) * 60_000 - (now % 60_000);
+  // On a day the clocks change, the wall-clock time since midnight is an hour off the real one.
+  const q = localParts(start, timeZone);
+  const drift = q.hour >= 12 ? (q.hour - 24) * 60 + q.minute : q.hour * 60 + q.minute;
+  return start - drift * 60_000;
 }
 
 export interface LearningBudgetDeps {

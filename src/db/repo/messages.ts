@@ -1,21 +1,14 @@
 import type { Db } from "../client";
 import { escapeLike } from "./acl";
 import { cjkBigramsOf } from "./memories";
+import type { MessageKind, StoredAttachment } from "../../sdk/contract/channel";
 
 export const MAX_STORED_CONTENT = 4000;
 
-export type MessageKind = "text" | "caption" | "media" | "channel_post";
+export type { MessageKind, StoredAttachment } from "../../sdk/contract/channel";
 
 /** Thread id of the main conversation (outside forum topics and threads). */
 export const MAIN_THREAD = "";
-
-/** Metadata of something attached to a message; the bytes are never stored. */
-export interface StoredAttachment {
-  kind: string;
-  name?: string;
-  mime?: string;
-  size?: number;
-}
 
 export interface StoredMessage {
   scopeKey: string;

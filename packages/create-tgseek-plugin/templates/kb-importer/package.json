@@ -1,0 +1,20 @@
+{
+  "name": "page-import",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Keeps a list of web pages in the knowledge base.",
+  "author": "Your Name",
+  "scripts": {
+    "build": "tgseek-plugin build",
+    "dev": "tgseek-plugin dev",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@tgseek/sdk": "^2.2.0",
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  }
+}

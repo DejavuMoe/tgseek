@@ -27,7 +27,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 8`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
+| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 9`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.3","setupRequired":true}`; `healthy` after the start period. |
@@ -73,7 +73,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 4.3 ⚠️ | Install it, approving the permissions | Installed and **disabled**; `./data/plugins/<id>/<sha256>.mjs` and `manifest.json` exist (`0600`). |
 | 4.4 | Enable it | **Channels** offers the platform. Logs show the plugin started. |
 | 4.5 ⚠️ | Edit the stored `.mjs` by one byte (`docker compose exec` is read-only, so edit `./data/plugins/...` on the host), restart | The plugin is listed as broken (`BUNDLE_SHA256_MISMATCH`) and not loaded. Reinstall it from the marketplace to recover. |
-| 4.6 | Upload `manifest.json` + `.mjs` of a feature plugin (e.g. `chat-notes` built from `examples/plugins/chat-notes`, see the [Plugin SDK guide](plugin-sdk.md)) with **Extensions → Manual install** | Same review and approval; installs disabled. |
+| 4.6 | Upload `plugin.json` + `.mjs` of a feature plugin (e.g. `bun create tgseek-plugin notes --template tool`, then `bun install && bun run build`; see [Writing a plugin](guide/writing-plugins.md)) with **Extensions → Manual install** | Same review and approval; installs disabled. |
 
 ---
 
@@ -241,6 +241,24 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 
 ---
 
+## 9e. Plugins: commands, where they run, budgets & sync sources ⚠️
+
+| # | Action | Expected result |
+| --- | --- | --- |
+| 9e.1 | Send `/help` in a group the bot answers in, and in the owner's direct chat | A list with `/help`, `/me` and `/forget`, in the conversation's language, at once: no model is called. On Telegram (`channel-telegram` ≥ `2.3.0`) the command menu shows the same list. |
+| 9e.2 | A member sends `/me`, then `/forget me` | Their role, what they may use and what the bot remembers about them; then a count of deleted profile entries and records. A member of a group that is not open gets no answer to either. |
+| 9e.3 ⚠️ | Build the `observer-llm` template (`bun create tgseek-plugin recap --template observer-llm`, `bun install && bun run build`) and upload it with **Manual install** | The review shows risk `elevated` and the entries `observe:message`, `llm`, `command:recap`, `chat-history`. Installed disabled. |
+| 9e.4 ⚠️ | Enable it and open **Runtime** | **Where it runs** says it is off everywhere. `/help` in a group does not list `/recap`. |
+| 9e.5 | Switch it on in group A, write a few messages there, send `/recap` | A summary of those messages. **Runtime → Model budget** shows tokens used today. Group B still has no `/recap`, and nothing written in group B appears in a recap of group A. |
+| 9e.6 ⚠️ | Set the daily limit to `0`, send `/recap` again | A plain notice that today's budget is used up; the usage figure does not grow. Restore the default afterwards. |
+| 9e.7 | As a moderator of group A, ask the bot: *"Which plugins are on here?"*, then *"Switch the recap plugin off in this group"* | The bot lists them, then switches it off for that group only; **Where it runs** names the user who did it. For a member without `mod` the bot changes nothing. |
+| 9e.8 ⚠️ | Switch on **Development mode**, generate a token, change a string in the plugin and run `TGSEEK_DEV_TOKEN=<token> bun run dev --url <console> --once` | A banner on every console page. The new build is running within seconds, settings and data kept. Add a permission and run it again: `APPROVAL_REQUIRED`. Switch the mode off and run it again: `403`. |
+| 9e.9 | Install and enable `kb-sync`. In **Agent & RBAC → Memory & chats → Knowledge → Global knowledge base → Sync sources** add a **Web pages** source with two public pages, then **Sync now** | "2 added"; the documents are under `sources/<folder>/`. A question about their content in the owner's direct chat is answered with a citation. |
+| 9e.10 ⚠️ | Remove one page from the source and sync. Then remove the other page, add an address whose host does not resolve, and sync again | First "1 removed". The second time nothing is removed: a run that could not read everything never deletes. |
+| 9e.11 | Uninstall the recap plugin without deleting its data, then again with the option ticked | The first keeps its stored counters for a later reinstall; the second removes them. |
+
+---
+
 ## 10. MCP
 
 | # | Action | Expected result |
@@ -259,7 +277,7 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | # | Action | Expected result |
 | --- | --- | --- |
 | 11.1 | In the group: *"Send a digest of this group every day at 22:00"* | A `digest` job appears under **Automation** with the next run time. **Run now** posts a topic-grouped digest. |
-| 11.2 | Install `rss-watch` (or `release-watch`) from the marketplace, enable it, create a job from its template in **Automation** | Dry run shows the items without posting; **Run now** posts them and stores a baseline; a second run posts nothing new. |
+| 11.2 | Install `feed-watch` from the marketplace, enable it, create a job from **Feed Watch: RSS / Atom** (or **Feed Watch: GitHub releases**) in **Automation** | Dry run shows the items without posting; the first run records a baseline and says so; a second run posts nothing new. `rss-watch` and `release-watch` carry a **Deprecated** badge that names `feed-watch`. |
 | 11.3 ⚠️ | Revoke the creator's `task` capability, then run the job | The run is refused (permissions are re-checked on every run). |
 
 ---

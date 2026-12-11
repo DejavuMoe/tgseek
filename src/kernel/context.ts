@@ -20,6 +20,7 @@ import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
 import type { RuntimeSettings } from "../settings";
 import type { PlaybookRegistry } from "../playbooks/types";
+import type { PluginHost } from "../plugins/host";
 import type { PluginWebhookRegistry } from "../plugins/webhooks";
 import type { JobScheduler } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
@@ -55,6 +56,8 @@ export interface CoreServices {
   actionPort?: Pick<ActionPort, "sendRichMarkdown">;
   /** Persistent goals engine for webhook event triggers (`permissions.automation`: `webhook`). */
   goals?: Pick<GoalEngine, "onWebhook">;
+  /** What SDK 2.2 plugins reach conversations, the model, memory and the provider registries through. */
+  pluginHost?: PluginHost;
 }
 
 export type CoreServiceName = keyof CoreServices;
@@ -79,10 +82,11 @@ export const CORE_SERVICES: readonly CoreServiceName[] = Object.freeze([
   "pluginWebhooks",
   "actionPort",
   "goals",
+  "pluginHost",
 ]);
 
 declare module "cordis" {
-  interface Context extends Omit<CoreServices, "secrets" | "playbooks" | "http" | "channelDrivers" | "pluginWebhooks" | "actionPort" | "goals"> {
+  interface Context extends Omit<CoreServices, "secrets" | "playbooks" | "http" | "channelDrivers" | "pluginWebhooks" | "actionPort" | "goals" | "pluginHost"> {
     secrets: SecretsVault;
     playbooks: PlaybookRegistry;
     http: ReadOnlyHttpClient;
@@ -90,6 +94,7 @@ declare module "cordis" {
     pluginWebhooks?: PluginWebhookRegistry;
     actionPort?: Pick<ActionPort, "sendRichMarkdown">;
     goals?: Pick<GoalEngine, "onWebhook">;
+    pluginHost?: PluginHost;
   }
 }
 
