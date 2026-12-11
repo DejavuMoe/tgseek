@@ -2,7 +2,7 @@
 
 English | [简体中文](../zh-CN/guide/access.md)
 
-In a new installation only owners get answers. Everyone else is ignored until you open the group. This page explains how to open a group, what members and owners see while it is closed, and the per-conversation settings that decide when the bot joins in, in which language it posts its own notices, and whether answers appear while they are written.
+In a new installation only owners get answers. Everyone else is ignored until you open the group. This page explains how to open a group, what members and owners see while it is closed, and the per-conversation settings that decide when the bot joins in, in which language it posts its own notices, whether answers appear while they are written, and whether members may ask to be muted themselves.
 
 For finer permissions (moderation, tasks, the sandbox), see [Getting started](getting-started.md#9-let-members-talk-to-the-bot) and **Agent & RBAC → RBAC & verification**.
 
@@ -71,6 +71,26 @@ A message that is only a photo or a file, without text, never counts as a follow
 A turn that nobody asked for (a random remark or a follow-up) fails silently: if it runs into a limit or an error, the bot says nothing instead of posting a notice. A random remark never uses tools.
 
 A moderator or owner can also set this in chat, for example *"in this group, only answer when mentioned"* (`mod_config_chat`).
+
+## Members muting themselves
+
+Muting, banning, deleting messages, pinning and the group's settings all belong to one permission, **Moderation** (`mod`). Give it to **Everyone** and every member can mute or ban any other member through the bot. Do not do that for a game.
+
+For the common case there is a separate switch that needs no **Moderation** at all: a member asks the bot to mute *them*, for example in a "mute me" lottery that a rule or the persona describes.
+
+- **Where:** **Conversation → Members muting themselves**. Pick the longest mute a member may ask for: up to 10 minutes, 1 hour or 1 day. **Not allowed** is the default.
+- **In chat:** a moderator or owner can say *"let members mute themselves here, 10 minutes at most"* (`mod_config_chat`).
+
+What it does and does not do:
+
+- Only the person who asked is muted. The bot has no way to point this at someone else, whatever the message says.
+- It works for anyone who may talk to the bot in that group (see the choice above). Someone the bot does not serve gets nothing.
+- A request for longer than the limit is shortened to the limit, and the bot says how long the mute really is. The shortest mute is 30 seconds.
+- Owners, the group's creator and its admins are never muted; platforms do not let a bot mute them.
+- A member cannot lift their own mute. A moderator does that (*"unmute him"*), or it ends by itself.
+- It happens only in answer to the member's own message, never from a scheduled job, a goal or a background task.
+
+If a rule or the persona promises members an action and this switch is off, the bot declines and says that the member may not have it do that here.
 
 ## The language of the bot's own notices
 

@@ -6,7 +6,7 @@ English | [简体中文](zh-CN/roadmap.md)
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 901 tests across 119 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (336 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.5` — Model Gateway (§1), and the first publication of the npm packages (§4.1). `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10, `v0.6.4` Plugin SDK 2.2 on 2026-12-11; the rest of the `v0.6.x` line follows in the order of §1.5.
+> **Next**: `v0.6.5` — Model Gateway (§1), and the first publication of the npm packages (§4.1). The access and delegation track (AD-0 – AD-6, §1) was added on 2026-12-11; its first item, a member muting themselves, is in `[Unreleased]`. `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10, `v0.6.4` Plugin SDK 2.2 on 2026-12-11; the rest of the `v0.6.x` line follows in the order of §1.5.
 
 ---
 
@@ -14,7 +14,7 @@ English | [简体中文](zh-CN/roadmap.md)
 
 > **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10, `v0.6.4` (Plugin SDK 2.2) on 2026-12-11; `v0.6.5` is next and nothing after `v0.6.4` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
-> **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts.
+> **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts. The access and delegation track added on 2026-12-11 (AD-1 – AD-6) is an outline as well.
 
 `v0.5.x` gave tgseek persistence, autonomy and a plugin engine. In daily use it still feels dull next to personal agents such as OpenClaw and Hermes Agent: it forgets what it just did, its memory does not improve answers, and it is no smarter after a month of use than on the first day. `v0.6.x` positions tgseek as a **self-hosted agent that learns from use and is reached through chat platforms**: a server-side alternative to OpenClaw and Hermes Agent. The work is ordered by that goal: layered memory, automatic learning and evolution, then the plugin surface. The foundation they depend on comes first. Streaming, search and onboarding follow the learning milestone, and the remaining model-gateway work comes last.
 
@@ -116,7 +116,7 @@ Every row was verified against the `v0.5.9` source.
 | `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Shipped 2026-12-11 |
 | `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
 
-The documentation track (DOC-0 – DOC-5) ships inside these milestones.
+The documentation track (DOC-0 – DOC-5) and the access and delegation track (AD-0 – AD-6) ship inside these milestones.
 
 ### Milestone `v0.6.0` — Foundation: Transcript & Context
 
@@ -538,6 +538,47 @@ The gateway learns what each model can do and what it costs, and spends accordin
 - [ ] **DOC-4 · Engineering documents**: `docs/spec.md` after each milestone (`v3.3.0` with `v0.6.1`); the `AGENTS.md` repository map.
 - [ ] **DOC-5 · `docs/manual-test.md`**: one section per milestone with exact prompts and expected results.
 
+### Access & delegation track
+
+Added on 2026-12-11 after a report from a live group. An owner's rule described a "mute me" lottery. Members could not play it: muting needs `mod`, `mod` is one bundle (mute, kick and ban, bulk delete, pin, manual verification, the group's settings), and a grant has no "only on yourself" form. The bot told members that its tool was "not at hand this round", and the owner asked whether everyone could get `mod` without the moderator powers. Four gaps showed at once:
+
+1. no action a member may take on themselves only;
+2. grants coarser than what an owner wants to delegate;
+3. a refusal that hid the real reason behind the persona;
+4. a rule that promised members something they could not get, with nobody told.
+
+AD-0 closes the first for muting and the third in the prompt. AD-1 – AD-6 are outlines; their details are confirmed with the maintainer before work starts.
+
+- [x] **AD-0 · A member mutes themselves** (in `[Unreleased]`; no schema change)
+  - `self_mute` and the group setting `selfMuteMaxSec` (`chat_configs.agent_config_json`; 0 = off, the default; at most 86 400 s), set through `mod_config_chat` or the console's Conversation drawer. Needs `chat` only.
+  - The rule every self-service tool follows (`AGENTS.md` invariant 3): the target is the trusted caller of a live turn and never an argument; it is switched on per group with a bound and is off by default; it is not offered to a scheduled job, a goal wakeup, a background task or an anonymous admin; owners and group admins are refused.
+  - `SECURITY_RULES`: a request the speaker may not make is declined as that, in one sentence and in any persona, without another reason.
+  - `test/self-mute.test.ts`; the guide page "Who may talk to the bot", the specification, manual test 7.7 – 7.10.
+- [ ] **AD-1 · Other self-service actions** (`v0.6.5`; each one decided on its own)
+  - Candidates under the AD-0 rule: leaving the group through the bot ("kick me", without a ban), deleting one's own recent messages or the bot's answer to oneself, a one-shot reminder to oneself without `task` (with a cap per member), asking for a new join-verification question.
+  - One list of self-service switches per group (`chat_configs.agent_config_json`, no migration), shown together in the Conversation drawer and in `mod_config_chat`.
+  - An audit of every tool that takes a target or a scope: where "the caller's own" is a safe subset (as `memory_profile`, `session_forget` and `/forget me` already are), the tool reference says so.
+- [ ] **AD-2 · Grants narrower than a capability** (`v0.6.5`; schema `v10`, together with MG-1)
+  - An ACL rule may carry limits (`acl_rules.limits_json`, additive): a subset of the capability's tools (`mod` as mute and delete only: no ban, no settings) and bounds on arguments (a longest mute, only messages of the last N minutes).
+  - Enforced where capabilities are enforced today: tool pruning and the `ToolExecutor` re-check, with the bound applied in code (refused or shortened, and the result says so), never by wording. A rule without limits means the whole bundle, so existing rules keep their meaning; among several matching rules the widest wins, as with capabilities.
+  - `acl_grant` gains `only` and the bounds. Only an owner or a holder of the unlimited capability may grant, and a limited holder cannot pass it on. The permission matrix edits the limits; `/me` and `acl_list` show them.
+  - Fits MG-5: the `moderation` group lists only the tools the caller's rules include.
+- [ ] **AD-3 · Refusals that tell the truth** (`v0.6.5`)
+  - The environment section of the prompt names the kinds of action withheld from the speaker (from the tool groups of MG-5 that pruning removed, for example "moderation" or "scheduled tasks"), so a refusal can name what is missing without listing tools or rules.
+  - `eval:prompts` scenarios: a persona game that needs a withheld tool (the answer says the speaker may not have that here; it does not blame a tool, claim the action or offer a workaround), and the same request after the switch is on (one call, on the speaker).
+  - The claimed-action guard (`src/llm/guards.ts`) also covers a reply that announces a mute, a ban or a deletion in a turn that was offered no such tool.
+  - When the platform is the limit and not the permission (a bot cannot mute an admin, QQ cannot edit), the tool error already says so; the same scenarios check that the bot repeats it instead of guessing.
+- [ ] **AD-4 · A rule that promises what members cannot get** (`v0.6.5`)
+  - When a member's request is declined for a withheld kind of action, the owners of that channel instance are told, as `AccessGuide` does for a closed group: a fixed text that names the group and the kind of action, nothing the member wrote, at most once per group and kind in a set period, with buttons bound to the owner's direct chat for what a switch can solve ("let members mute themselves, 10 minutes at most" / "keep it off").
+  - Open question, the signal: the bot never sees a call to a tool it was not offered. Either the turn reports a fixed category (chosen from a list, no free text, granting nothing), or rules per kind decide. Whichever it is, it teaches nothing and carries no member text.
+  - Saving a rule, a persona or a skill that tells the bot to act for members returns a note when those members hold no way to ask for it (checked on the `fast` slot within the learning budget; a note, never a block), and the Dashboard lists the same under **Worth a look** (`src/features/health.ts`).
+- [ ] **AD-5 · Capabilities explained from code** (`v0.6.5`)
+  - The permission matrix shows what each capability includes (the tool list `docs:gen` already derives) with the group's self-service switches beside it. Giving `mod` to **Everyone** asks first and offers the switch instead.
+  - `acl_grant` states in its result what the grant lets the subject do, and warns when `mod` goes to `everyone`, so the bot's answer to "can everyone get `mod`?" comes from the code and not from the model's reading of tool descriptions.
+  - `/me` and `/help` list the self-service actions that are on in the conversation.
+- [ ] **AD-6 · Asking a moderator instead of a flat refusal** (`v0.7`, on the approval gate of §2.1)
+  - A member's request for a withheld action can become a request to the group's moderators with approve and decline buttons. The action then runs under the approver's authority, with the member's request recorded as its reason.
+
 ### 1.6 Verification gates
 
 Every `v0.6.x` milestone ships only when:
@@ -562,6 +603,7 @@ Every `v0.6.x` milestone ships only when:
 | The agent learns something wrong, or someone feeds it a rule on purpose. | Origin rules enforced in code (E16, LE-8), `confirm` mode for skills and owner preferences (E18), a ledger with undo (LE-6), regression cases (LE-9). |
 | Learning in the background raises cost. | It runs only on a signal (LE-2), on the `fast` slot, under a daily learning budget (LE-8). |
 | Learned text bloats the prompt and crowds out the conversation. | Lessons and skills are injected by relevance within fixed bounds; unused and failing items are retired (LE-3, LE-4). |
+| A self-service switch becomes a way to act on someone else, or a finer grant a way around a moderator. | A self-service tool has no target argument and runs only in the caller's own live turn (AD-0); limits on a grant are enforced in `ToolExecutor`, and a limited holder cannot pass the grant on (AD-2). |
 | Six milestones delay the plugin work. | The plugin milestone needs learning only for the ledger entry of a plugin's memory save and for the signal a plugin may report. The other extension points can be developed in parallel. |
 
 ---
@@ -574,7 +616,7 @@ Not committed. The list records the direction (several specialized agents in one
 
 - [ ] **Agent profiles**: an agent as a first-class entity (persona, model slots, tool and skill set, memory namespace, workspace). One conversation can host several; a channel instance maps to one agent or shares one.
 - [ ] **Handoff and routing**: a `handoff(agent, brief)` tool, a router for messages that address nobody, and a shared thread with per-agent memory.
-- [ ] **Approval gate**: a tool policy of `ask` sends buttons to an approver and resumes the turn after the decision. It builds on `ActionTokenStore` and the persisted lanes of CV-2.
+- [ ] **Approval gate**: a tool policy of `ask` sends buttons to an approver and resumes the turn after the decision. It builds on `ActionTokenStore` and the persisted lanes of CV-2. Its first use for members is AD-6: a request for a withheld action goes to a moderator instead of being refused.
 - [ ] **Durable turns and tasks**: background tasks, goal runs and suspended turns survive a restart (today background tasks live in memory only).
 - [ ] **Write-capable connectors**: write HTTP for plugins and write tools for MCP, always behind the approval gate. This is the planned change to "feature-plugin egress is read-only" (invariant 7).
 - [ ] **Routines**: jobs (six kinds), goals, follow-ups, playbooks and plugin intervals become one concept: a trigger, an instruction, an agent and a target conversation.

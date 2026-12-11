@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Members can ask to be muted themselves.** A group can let every member who may talk to the bot have it mute them for a while (a "mute me" game, a break someone asks for) without giving anyone moderator rights. It is off by default: set a limit under **Agent & RBAC → Memory & chats → Conversation → Members muting themselves** (up to 10 minutes, 1 hour or 1 day), or ask the bot as a moderator (*"let members mute themselves here, 10 minutes at most"*). The new tool `self_mute` has no target: it mutes the person who asked and nobody else, a longer request is shortened to the group's limit, owners and group admins are never muted, and lifting a mute still takes a moderator. See [Who may talk to the bot](docs/guide/access.md#members-muting-themselves).
+
+### Changed
+
+- **A request the speaker may not make is declined as that.** When someone asks for an action they have no permission for in that conversation, the bot now says so in one sentence instead of giving another reason (that a tool is missing or away for the moment), also while it plays a persona or a game.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.4] - 2026-12-11
 
 Plugin SDK 2.2 ([roadmap](docs/roadmap.md), milestone `v0.6.4`): plugins can do real work, you decide where each one runs, and anyone can write one without the tgseek source.

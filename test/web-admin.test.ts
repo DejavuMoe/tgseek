@@ -978,7 +978,7 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     const route = `chats/${encodeURIComponent(scope)}/conversation`;
     expect((await browser.call(route)).status).toBe(401);
     await browser.login();
-    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", defaultLocale: "zh-CN" };
+    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", selfMuteMaxSec: 0, defaultLocale: "zh-CN" };
     expect(await (await browser.call(route)).json()).toEqual(defaults);
     expect(await (await browser.call(route, "PUT", { engagement: "strict", followupWindowSec: 60 })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60 });
     expect(await (await browser.call(route, "PUT", { locale: "en", streaming: "off" })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60, locale: "en", streaming: "off" });
@@ -987,6 +987,13 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     for (const bad of [{ followupWindowSec: 5 }, { followupWindowSec: 5_000 }, { engagement: "smart" }, { locale: "fr" }, { streaming: "on" }, { verifyEnabled: false }]) {
       expect((await browser.call(route, "PUT", bad)).status).toBe(400);
     }
+    // Members muting themselves: a limit in seconds, 0 for off, never above one day.
+    expect(await (await browser.call(route, "PUT", { selfMuteMaxSec: 3600 })).json()).toMatchObject({ selfMuteMaxSec: 3600, streaming: "off", engagement: "strict" });
+    for (const bad of [{ selfMuteMaxSec: -1 }, { selfMuteMaxSec: 86_401 }, { selfMuteMaxSec: 1.5 }, { selfMuteMaxSec: "600" }]) {
+      expect((await browser.call(route, "PUT", bad)).status).toBe(400);
+    }
+    expect(repos.settings.getChat(scope)!.selfMuteMaxSec).toBe(3600);
+    expect(await (await browser.call(route, "PUT", { selfMuteMaxSec: 0 })).json()).toMatchObject({ selfMuteMaxSec: 0 });
     expect((await browser.call("chats/global/conversation")).status).toBe(400);
     expect((await browser.call(`chats/${encodeURIComponent(groupScope("-999"))}/conversation`, "PUT", { streaming: "off" })).status).toBe(404);
     expect(repos.settings.getChat(scope)).toMatchObject({ engagement: "strict", followupWindowSec: 60, locale: null, streaming: "off" });
