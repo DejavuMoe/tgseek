@@ -509,6 +509,7 @@ export class ChannelDriverRegistry {
       scopes: [...new Set(routes.flatMap((route) => route.scopes))],
       ownerDmOnly: routes.every((route) => route.ownerDmOnly),
       phase: 3,
+      group: `plugin:${entry.pluginId}`,
       visible: (ctx) => {
         const route = routeOf(ctx);
         if (!route) return false;

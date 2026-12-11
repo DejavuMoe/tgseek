@@ -413,6 +413,7 @@ export class McpManager {
         scopes: server.scopes,
         ownerDmOnly: server.ownerDmOnly,
         phase: 3,
+        group: `mcp:${id}`,
         execute: async (args: Record<string, unknown>, ctx) => {
           const current = this.servers.get(id);
           if (current !== server || this.running.get(id) !== running ||

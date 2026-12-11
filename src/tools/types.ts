@@ -78,6 +78,17 @@ export interface ToolServices {
   timeZone: string;
 }
 
+/**
+ * The deferred tool groups of one turn (MG-5): what `tool_load` reads and
+ * attaches. Built by `ToolExecutor.runner` from the caller's own visible tools.
+ */
+export interface ToolSurface {
+  /** Groups not attached yet, with the tools each would add for this caller. */
+  deferred(): Array<{ group: string; tools: string[] }>;
+  /** Attaches a group for the rest of the lane. Returns its tools, or null when the caller has no such group. */
+  load(group: string): string[] | null;
+}
+
 export interface Caller {
   /** null for an anonymous group admin ("sent as the group"). */
   id: string | null;
@@ -99,6 +110,8 @@ export interface ToolContext {
   services: ToolServices;
   log: Logger;
   limits?: ToolRunLimits;
+  /** Set by the runner of a turn whose tools are partly deferred; absent everywhere else. */
+  toolSurface?: ToolSurface;
   /** Set when a scheduled job (not a live message) is running the tools. */
   job?: { id: string; title: string };
   backgroundTaskId?: string;
@@ -155,6 +168,12 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   maxResultChars?: number;
   /** The status line shown while the tool runs; unset shows the general "working" line. */
   activity?: ToolActivity;
+  /**
+   * The tool group (`src/tools/groups.ts`), for tools the name table does not place: `mcp:<id>` for
+   * an MCP server's tools, `plugin:<id>` for a plugin's. A group decides only whether the schema is
+   * sent with a turn's first request or after `tool_load`; it grants and withholds nothing.
+   */
+  group?: string;
   /** Extra visibility predicate on top of capabilities and scopes. */
   visible?: (ctx: ToolContext) => boolean;
   execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;

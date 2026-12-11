@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isLoadResult, loadCall, reachableTools } from "./e2e-tool-load";
 import { LEARNING_PASS_PROMPT } from "../src/learning/pipeline";
 import { REFLECTION_PROMPT } from "../src/learning/reflection";
 import { SKILL_DRAFT_PROMPT } from "../src/learning/skills";
@@ -113,7 +114,7 @@ function mockModels() {
       if (!path.endsWith("/chat/completions")) return new Response(null, { status: 404 });
       const raw = await req.text();
       const body = JSON.parse(raw) as { model: string; messages: Array<{ role: string; content: unknown }>; tools?: Array<{ function: { name: string } }> };
-      const toolNames = (body.tools ?? []).map((tool) => tool.function.name);
+      const toolNames = reachableTools(body.tools);
       const system = body.messages.filter((m) => m.role === "system").map((m) => textOf(m.content));
       const conversation = body.messages.filter((m) => m.role !== "system").map((m) => textOf(m.content)).join("\n");
       const lead = system[0] ?? "";
@@ -141,7 +142,7 @@ function mockModels() {
           }
         }
       }
-      const toolResults = at < 0 ? [] : body.messages.slice(at + 1).filter((m) => m.role === "tool").map((m) => textOf(m.content));
+      const toolResults = at < 0 ? [] : body.messages.slice(at + 1).filter((m) => m.role === "tool" && !isLoadResult(m)).map((m) => textOf(m.content));
       const record: ModelRequest = { kind, marker, step: toolResults.length, toolNames, toolResults, system, conversation, raw };
       requests.push(record);
 
@@ -169,6 +170,9 @@ function mockModels() {
       const steps = (SCRIPTS[marker] ?? []).filter((step) => toolNames.includes(step.tool));
       const step = steps[record.step];
       if (step) {
+        // A tool of a deferred group is reached the way a real model reaches it: the group is loaded first.
+        const load = loadCall(body.tools, step.tool, `${marker}_${record.step}`);
+        if (load) return reply({ content: null, tool_calls: [load] }, "tool_calls");
         return reply({
           content: null,
           tool_calls: [{ id: `call_${marker}_${record.step}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } }],

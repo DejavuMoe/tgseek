@@ -68,6 +68,7 @@ import { SEARCH_TOOLS } from "../src/tools/search";
 import { SESSION_TOOLS } from "../src/tools/sessions";
 import { SYSTEM_TOOLS } from "../src/tools/system";
 import { TASK_TOOLS } from "../src/tools/tasks";
+import { DEFER_ABOVE, LANE_GROUPS_IDLE_MS, TOOL_GROUPS, TOOL_LOAD, TOOL_LOAD_SPEC, toolGroupOf } from "../src/tools/groups";
 import type { ToolSpec } from "../src/tools/types";
 import { PLUGIN_SEARCH_TIMEOUT_MS } from "../src/web/search";
 
@@ -98,7 +99,7 @@ const lazy: unknown = new Proxy(function stub() {}, {
   apply: () => lazy,
 });
 
-const TOOL_GROUPS: Array<[string, readonly ToolSpec[]]> = [
+const TOOL_SECTIONS: Array<[string, readonly ToolSpec[]]> = [
   ["Moderation", MOD_TOOLS],
   ["Access", ACL_TOOLS],
   ["Memory", MEMORY_TOOLS],
@@ -153,20 +154,30 @@ function toolsPage(): string {
   const specs = coreTools();
   const grouped = new Map<string, ToolSpec[]>();
   const groupOf = (spec: ToolSpec) =>
-    TOOL_GROUPS.find(([, members]) => members.some((member) => member.name === spec.name))?.[0]
+    TOOL_SECTIONS.find(([, members]) => members.some((member) => member.name === spec.name))?.[0]
     ?? (spec.name.startsWith("sandbox_") ? "Sandbox" : spec.name.startsWith("skill_") ? "Skills" : spec.name === "plugin_scope" ? "Plugins" : "Secrets");
   for (const spec of specs) grouped.set(groupOf(spec), [...(grouped.get(groupOf(spec)) ?? []), spec]);
   const where = (spec: ToolSpec) => (spec.ownerDmOnly ? "the owner's direct chat" : spec.scopes.map((scope) => WHERE[scope] ?? scope).join(", "));
   const sections = [...grouped].map(([group, members]) => `## ${group}
 
-| Tool | Needs one of | Offered in | Only reads | What it is for |
-| --- | --- | --- | --- | --- |
-${members.map((spec) => `| ${code(spec.name)} | ${list(spec.anyOf)} | ${where(spec)}${spec.visible ? " (more conditions in code)" : ""} | ${spec.readOnly ? "yes" : ""} | ${cell(firstSentence(spec.description))} |`).join("\n")}
+| Tool | Group | Needs one of | Offered in | Only reads | What it is for |
+| --- | --- | --- | --- | --- | --- |
+${members.map((spec) => `| ${code(spec.name)} | ${toolGroupOf(spec)} | ${list(spec.anyOf)} | ${where(spec)}${spec.visible ? " (more conditions in code)" : ""} | ${spec.readOnly ? "yes" : ""} | ${cell(firstSentence(spec.description))} |`).join("\n")}
 `);
   return `${HEADER("Core tools", "the tool specifications in `src/tools/`")}
 The tools the core registers itself: ${specs.length} in all. A tool is offered to the model only when the caller holds one of the listed capabilities in a conversation of a listed kind, and the executor checks both again when the model calls it. Tools that plugins, channel drivers and MCP servers add are not listed here.
 
 The last column is the first sentence of the description the model reads; the full text is in the source.
+
+## Tool groups
+
+Every tool belongs to a group (\`src/tools/groups.ts\`): ${TOOL_GROUPS.map((group) => code(group)).join(", ")} for the core's own tools, \`mcp:<id>\` for the tools of an MCP server and \`plugin:<id>\` for a plugin's. A caller with at most ${DEFER_ABOVE} tools gets all of them with every request. Above that a turn starts with the \`core\` group and ${code(TOOL_LOAD)}, which lists the other groups this caller may use with the tools in each; the model attaches a group when it needs one, and the group stays attached to that caller's lane of the conversation until the lane has been idle for ${LANE_GROUPS_IDLE_MS / 60_000} minutes. A scheduled job keeps its own fixed tool list and is never grouped.
+
+Groups decide only how much is sent with a request. Who may call a tool is decided before grouping and again when the tool runs: a group never lists a tool its caller may not use, and a tool of a group that is not attached yet runs when the caller may use it.
+
+| Tool | Group | Needs one of | Offered in | Only reads | What it is for |
+| --- | --- | --- | --- | --- | --- |
+| ${code(TOOL_LOAD_SPEC.name)} | core | ${list(TOOL_LOAD_SPEC.anyOf)} | a turn with groups that are not attached | yes | ${cell(firstSentence(TOOL_LOAD_SPEC.description))} |
 
 ${sections.join("\n")}`;
 }

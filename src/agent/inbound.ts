@@ -61,6 +61,7 @@ import {
 } from "./transcript";
 import { GLOBAL_SCOPE_KEY, isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
+import { TOOL_LOAD } from "../tools/groups";
 import type { ToolContext, ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
@@ -1029,12 +1030,14 @@ export class InboundPipeline {
           model: cfg.modelOverride,
           locale: chatLocale(this.deps.repos.settings, scope.key),
           messages: promptFor(c),
-          tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx),
+          tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane }),
           stream: stream.sink,
           signal: turnSignal,
           timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
           onToolRun: (call, outcome) => {
+            // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
+            if (call.name === TOOL_LOAD) return;
             toolsRan++;
             ranTools.push({ name: call.name, isError: outcome.isError });
             if (call.name === "skill_read" && !outcome.isError) {

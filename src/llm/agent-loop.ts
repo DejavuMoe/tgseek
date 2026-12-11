@@ -25,6 +25,7 @@ export interface ToolRunLimits {
 
 /** What the loop needs from the tool executor: visible definitions and a guarded runner. */
 export interface ToolRunner {
+  /** The tools to offer now. Read before the first request and again after every tool round (a group may have been attached). */
   definitions(): JsonSchemaTool[];
   run(call: LlmToolCall, limits?: ToolRunLimits): Promise<ToolRunOutcome>;
   /**
@@ -146,7 +147,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     }
   }
   const definitions = opts.tools?.definitions() ?? [];
-  const tools = definitions.length > 0 ? definitions : undefined;
+  let tools = definitions.length > 0 ? definitions : undefined;
   const result: AgentLoopResult = {
     text: "",
     toolRuns: [],
@@ -321,6 +322,9 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       for (const [k, outcome] of batch.entries()) record(calls[i + k]!, outcome);
       i = end;
     }
+    // A tool round may have attached a group of tools (`tool_load`): the next request offers them.
+    const next = runner.definitions();
+    if (next.length > 0) tools = next;
     if (images.length) messages.push({
       role: "user",
       toolImages: true,

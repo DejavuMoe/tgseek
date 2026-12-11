@@ -184,7 +184,7 @@ export class BackgroundTaskManager {
     // The result is posted to the conversation that started the task, in its language.
     const locale = chatLocale(ctx.services.repos.settings, task.scopeKey);
     try {
-      const runner = this.deps.executor.runner(ctx);
+      const runner = this.deps.executor.runner(ctx, undefined, { lane: `bg:${task.id}` });
       const persona = personaFor(ctx.services.repos.settings, task.scopeKey);
       const runtimeSnap = this.deps.snapshot?.(ctx);
       const lessons = this.deps.lessons?.(ctx, task.prompt);

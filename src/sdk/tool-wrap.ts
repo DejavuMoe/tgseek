@@ -63,6 +63,7 @@ export function wrapPluginTool(spec: PluginToolSpec, pluginId: string, lifetime:
     ownerDmOnly,
     visible: (t) => lifetime.active() && (lifetime.enabledIn?.(t.scope.key) ?? true),
     phase: 3,
+    group: `plugin:${pluginId}`,
     async execute(args: unknown, t: ToolContext) {
       if (!lifetime.active() || lifetime.enabledIn?.(t.scope.key) === false) throw new PluginToolError(`Tool ${name} is currently unavailable.`);
       const controller = new AbortController();

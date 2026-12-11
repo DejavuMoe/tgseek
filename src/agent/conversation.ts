@@ -677,7 +677,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     sessionKey: input.sessionKey,
     messages,
     tools: tools && {
-      definitions: () => definitions,
+      definitions: () => tools.definitions(),
       run: (call, limits) => tools.run(call, limits),
       readOnly: (name) => tools.readOnly?.(name) ?? false,
     },

@@ -22,6 +22,7 @@ import type { ToolRunOutcome } from "../llm/agent-loop";
 import { estimateTokens } from "../llm/tokens";
 import type { LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
+import { TOOL_LOAD } from "../tools/groups";
 
 /** A stored tool result keeps at most this many bytes (head and tail). */
 export const MAX_STORED_RESULT_BYTES = 8 * 1024;
@@ -169,6 +170,8 @@ export class TurnTranscript {
 
   /** One executed tool call with its outcome. Images a tool returned are never stored. */
   tool(call: LlmToolCall, outcome: ToolRunOutcome): void {
+    // Attaching a group of tools says nothing a later turn can use: the lane's groups are kept by the executor.
+    if (call.name === TOOL_LOAD) return;
     this.write(
       "tool_call",
       scrubArguments(call.argumentsJson, this.deps.scrub),
