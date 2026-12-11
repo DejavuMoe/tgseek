@@ -471,7 +471,7 @@ tgseek 不做 Grok 那一类社交型群 bot。群组、群管、入群验证和
   - 插件改动已合并（[tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15)，`master` `9dd1297`），`plugins` 子模块指针指向这个提交。合并前先用已发布的 `v0.6.3` 跑过这份索引：它会略过自己装不了的 `kb-sync`，其余条目都能安装、启动和升级。
   - 加固改动之后重新运行了 `pnpm run test:ui-e2e`；容器冒烟测试在 CI 里运行。
 - [ ] **`v0.6.4` 的遗留任务**
-  - `@tgseek/sdk` 和 `create-tgseek-plugin` `2.2.0` 在 npm 上的首次发布（§4.1）：创建 `tgseek` 组织并添加一次性的 `NPM_TOKEN` 密钥，然后重新运行 `v0.6.4` 标签那次运行里的 `sdk-pack` 任务，或者等下一个发版标签。在那之前 `bun create tgseek-plugin` 在 npm 上找不到包；发布说明里写明了这一点，并给出了从源码构建的办法。服务本身和官方插件都不需要这两个包。
+  - `@tgseek/sdk` 和 `create-tgseek-plugin` `2.2.0` 在 npm 上的首次发布（§4.1）：创建 `tgseek` 组织并添加一次性的 `NPM_TOKEN` 密钥，然后在 `master` 上手动运行一次 CI 工作流，或者等下一个发版标签。（`v0.6.4` 标签自己的 `npm` 任务做不到：它把 tarball 路径传给 `npm publish` 时没有加开头的 `./`，npm 把它当成了 GitHub 仓库。重新运行标签用的是标签当时的工作流，所以修复后要在 `master` 上运行。）在那之前 `bun create tgseek-plugin` 在 npm 上找不到包；发布说明里写明了这一点，并给出了从源码构建的办法。服务本身和官方插件都不需要这两个包。
   - `eval:prompts` 评分表（§1.6），再次跳过（见 `v0.6.2`）。
 
 ### 里程碑 `v0.6.5` — 模型网关
@@ -736,7 +736,7 @@ tgseek 不做 Grok 那一类社交型群 bot。群组、群管、入群验证和
 
 ### 4.1 发布 npm 包
 
-`@tgseek/sdk` 和 `create-tgseek-plugin` 只由 `.github/workflows/ci.yml` 的 `npm` 任务发布：在正式版标签上（预发布标签不发），并且只发 registry 上还没有的版本。不从个人电脑发布。
+`@tgseek/sdk` 和 `create-tgseek-plugin` 只由 `.github/workflows/ci.yml` 的 `npm` 任务发布：在正式版标签上（预发布标签不发），或者在 `master` 上手动启动的运行里，并且只发 registry 上还没有的版本。不从个人电脑发布。
 
 这个任务以 npm [可信发布者（trusted publisher）](https://docs.npmjs.com/trusted-publishers)的身份发布。npm 用任务的 OIDC 令牌换取一个只存活几分钟的凭据，并附上来源证明（provenance），所以任何地方都不保存 registry 令牌。任务本身不安装依赖、不构建，只上传 `sdk-pack` 任务打好的 tarball。
 
@@ -745,14 +745,14 @@ tgseek 不做 Grok 那一类社交型群 bot。群组、群管、入群验证和
 1. 在 npmjs.com 创建组织 `tgseek`（免费方案；`@tgseek` 这个 scope 归它所有）。
 2. 创建一个细粒度访问令牌（granular access token）：Packages and scopes 选 "Read and write"、范围选全部包（还不存在的包名无法单独勾选），打开 "Bypass two-factor authentication"，有效期选可选的最短一档。
 3. 把它添加为 `DejavuMoe/tgseek` 的 Actions 密钥 `NPM_TOKEN`。它不写到其他任何地方，也绝不作为应用的环境变量。
-4. 推送发版标签。任务只对 registry 上还没有的包名使用这个令牌，并在警告里说明。如果那个版本已经发布，就改为重新运行该标签那次运行里的 `sdk-pack` 任务（`gh run rerun <run-id> --job <job-id>`；GitHub 允许在 30 天内这样做），它会对同一个提交重新打包并发布。超过这个期限，就由下一个发版标签发布 registry 上仍然缺少的版本。
+4. 推送发版标签。任务只对 registry 上还没有的包名使用这个令牌，并在警告里说明。如果那个版本已经发布，就改为在 `master` 上手动启动工作流（`gh workflow run ci.yml --ref master`，或者 Actions 页面上的 **Run workflow**）：它先跑测试，再从 `master` 打包两个包，并发布 registry 上还没有的版本；不构建镜像，也不创建 Release。要在 `master` 上的 SDK 版本还是那次发版的版本时做。否则就由下一个发版标签发布 registry 上仍然缺少的版本。
 5. 当天完成：在 npmjs.com 吊销该令牌，删除这个密钥，并在每个包的 Settings → Publishing access 里选择 "Require two-factor authentication and disallow tokens"。
 
 **之后的每个版本。**
 
 1. 给两个包各添加一次可信发布者：包 → Settings → Trusted Publisher → GitHub Actions，Organization or user 填 `DejavuMoe`，Repository 填 `tgseek`，Workflow filename 填 `ci.yml`，Environment 留空，并允许 `npm publish`。在已登录的终端里等价的命令是 `npm trust github <包名> --repo DejavuMoe/tgseek --file ci.yml --allow-publish`。
 2. 这一步要在打标签前两天之内做：新建的可信发布者如果两天内没有成功发布一次就会过期。成功发布过一次之后它一直有效，这一步不用再做。
-3. 推送标签。如果任务因为可信发布者缺失或已过期而失败，补上之后重新运行该任务即可；镜像和 GitHub Release 不等它。
+3. 推送标签。如果任务因为可信发布者缺失或已过期而失败，补上之后重新运行该任务即可（或者在 `master` 上手动启动工作流）；镜像和 GitHub Release 不等它。
 
 可信发布者绑定仓库名、工作流文件名 `ci.yml` 和两个 `package.json` 里的 `repository.url`，并要求使用 GitHub 托管的 runner 和 npm 11.5.1 或更高版本（`mise.toml` 固定的 Node 自带）。要改其中任何一项，必须同时更新可信发布者。
 
