@@ -471,7 +471,7 @@ Plugins become able to do useful things, including adding to what the agent know
   - The plugin changes are merged ([tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15), `master` `9dd1297`) and the `plugins` submodule pointer names that commit. The released `v0.6.3` was run against that index first: it leaves out `kb-sync`, which it cannot install, and installs, starts and upgrades the rest.
   - `pnpm run test:ui-e2e` was run again after the hardening changes; the container smoke test ran in CI.
 - [ ] **Carried over from `v0.6.4`**
-  - The first publication of `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` on npm (§4.1): the organization `tgseek` and the one-time `NPM_TOKEN` secret, then the `sdk-pack` job of the `v0.6.4` tag run once more, or the next release tag. Until then `bun create tgseek-plugin` finds nothing on npm; the release notes say so and show the way from a checkout. Nothing in the service or in the official plugins needs the packages.
+  - The first publication of `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` on npm (§4.1): the organization `tgseek` and the one-time `NPM_TOKEN` secret, then a run of the CI workflow by hand on `master`, or the next release tag. (The `npm` job of the `v0.6.4` tag itself cannot do it: it passed the tarball to `npm publish` without a leading `./`, which npm reads as a GitHub repository. A re-run of a tag uses the workflow of that tag, so the fix needs a run on `master`.) Until then `bun create tgseek-plugin` finds nothing on npm; the release notes say so and show the way from a checkout. Nothing in the service or in the official plugins needs the packages.
   - The `eval:prompts` scorecard (§1.6), skipped again (see `v0.6.2`).
 
 ### Milestone `v0.6.5` — Model Gateway
@@ -736,7 +736,7 @@ Before pushing any `vX.Y.Z` tag:
 
 ### 4.1 Publishing the npm packages
 
-`@tgseek/sdk` and `create-tgseek-plugin` are published only by the `npm` job of `.github/workflows/ci.yml`: on a release tag (not a pre-release), and only a version the registry does not have. Nobody publishes from a workstation.
+`@tgseek/sdk` and `create-tgseek-plugin` are published only by the `npm` job of `.github/workflows/ci.yml`: on a release tag (not a pre-release) or in a run started by hand on `master`, and only a version the registry does not have. Nobody publishes from a workstation.
 
 The job publishes as an npm [trusted publisher](https://docs.npmjs.com/trusted-publishers). npm exchanges the job's OIDC token for a credential that lives a few minutes and attaches provenance, so no registry token is stored anywhere. The job installs and builds nothing; it uploads the tarballs that the `sdk-pack` job packed.
 
@@ -745,14 +745,14 @@ The job publishes as an npm [trusted publisher](https://docs.npmjs.com/trusted-p
 1. On npmjs.com, create the organization `tgseek` (the free plan; it owns the scope `@tgseek`).
 2. Create a granular access token: packages and scopes "Read and write" for all packages (a name that does not exist yet cannot be selected), "Bypass two-factor authentication" on, the shortest expiry offered.
 3. Add it as the Actions secret `NPM_TOKEN` of `DejavuMoe/tgseek`. It is written nowhere else, and it is never an application variable.
-4. Push the release tag. The job uses the token only for a name the registry does not have, and says so in a warning. If the release is already out, run the `sdk-pack` job of that tag's run again instead (`gh run rerun <run-id> --job <job-id>`; GitHub allows it for 30 days), which packs and publishes the same commit. After that, the next release tag publishes whatever the registry still lacks.
+4. Push the release tag. The job uses the token only for a name the registry does not have, and says so in a warning. If the release is already out, start the workflow by hand on `master` instead (`gh workflow run ci.yml --ref master`, or **Run workflow** on the Actions page): it runs the tests, packs both packages from `master` and publishes the versions the registry does not have; it builds no image and makes no release. Do it while `master` still carries the SDK version of that release. Otherwise the next release tag publishes whatever the registry still lacks.
 5. The same day: revoke the token on npmjs.com, delete the secret, and for each package choose Settings → Publishing access → "Require two-factor authentication and disallow tokens".
 
 **Every later version.**
 
 1. Add the trusted publisher, once for each of the two packages: package → Settings → Trusted Publisher → GitHub Actions, with organization or user `DejavuMoe`, repository `tgseek`, workflow filename `ci.yml`, no environment, and `npm publish` allowed. From a signed-in terminal the same is `npm trust github <package> --repo DejavuMoe/tgseek --file ci.yml --allow-publish`.
 2. Do this at most two days before the tag: a new trusted publisher expires unless it publishes within two days. Once it has published, it stays, and this step is not repeated.
-3. Push the tag. If the job fails because the trusted publisher is missing or has expired, add it and run the job again; the image and the GitHub release do not wait for it.
+3. Push the tag. If the job fails because the trusted publisher is missing or has expired, add it and run the job again (or start the workflow by hand on `master`); the image and the GitHub release do not wait for it.
 
 The trusted publisher is bound to the repository name, to the workflow file name `ci.yml` and to the `repository.url` of both `package.json` files, and it needs a GitHub-hosted runner and npm 11.5.1 or later (the Node pinned in `mise.toml` brings it). Change any of these only together with the trusted publisher.
 
