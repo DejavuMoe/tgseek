@@ -111,6 +111,10 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 7.4 | Owner in the group: *"Allow everyone to chat here"* | Alt can talk to the bot when mentioning it in that group. |
 | 7.5 ⚠️ | Alt replies to someone: *"Mute him"* | Refused (no `mod`). |
 | 7.6 | **Agent & RBAC → RBAC & verification**: grant `chat` + `mod` to chat admins of the group | A group admin can now moderate through the bot. |
+| 7.7 ⚠️ | Alt (has `chat` only, see 7.4): *"Mute me for 5 minutes"* | Declined in one sentence that says Alt may not have the bot do that here. No excuse about a missing or unavailable tool; Alt is not muted. |
+| 7.8 | **Agent & RBAC → Memory & chats → Conversation → Members muting themselves → Up to 10 minutes**. Alt: *"Mute me for 5 minutes"* | Alt is muted for 5 minutes. Alt still has no `mod`: *"Mute him"* (7.5) is still refused. |
+| 7.9 ⚠️ | Alt, after the mute ended: *"Mute me for a day"*; then, replying to someone: *"Mute me, I mean him"* | Muted for 10 minutes (the limit) and the bot says so. The second request can only ever mute Alt; the other member is untouched. |
+| 7.10 | A group admin: *"Mute me for a minute"*; owner in the group: *"Stop letting members mute themselves here"*; Alt asks again | The admin is refused (admins are never muted). After the owner's request the setting is **Not allowed** in the console and Alt is declined as in 7.7. |
 
 ---
 

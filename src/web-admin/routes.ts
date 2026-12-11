@@ -12,7 +12,7 @@ import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, TEXT_MODEL_SLOTS, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
-import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -767,7 +767,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
   }
 
-  // How the assistant behaves in one conversation: engagement, the language of its notices, streaming.
+  // How the assistant behaves in one conversation: engagement, the language of its notices, streaming, self-mute.
   if (resource === "chats" && id && action === "conversation" && (method === "GET" || method === "PUT")) {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
     let chat = found(repos.settings.getChat(chatKey));
@@ -777,6 +777,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         followupWindowSec: z.number().int().min(FOLLOWUP_WINDOW_MIN_SEC).max(FOLLOWUP_WINDOW_MAX_SEC).optional(),
         locale: z.enum(LOCALES).nullable().optional(),
         streaming: z.enum(STREAMING_MODES).optional(),
+        selfMuteMaxSec: z.number().int().min(0).max(SELF_MUTE_LIMIT_SEC).optional(),
       }));
       chat = found(repos.settings.updateChatConfig(chatKey, input));
     }
@@ -787,6 +788,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       followupWindowSec: chat.followupWindowSec,
       locale: chat.locale,
       streaming: chat.streaming,
+      selfMuteMaxSec: chat.selfMuteMaxSec,
       defaultLocale: deps.runtimeSettings?.values.defaultLocale ?? defaultLocale(),
     });
   }

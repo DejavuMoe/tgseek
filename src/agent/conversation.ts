@@ -301,7 +301,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   }
   if (p.scope.type === "chat" && p.caps.has("mod")) {
     env.push(
-      '- Group settings: when someone makes a vague request such as "chime in more", "talk a bit more" or "keep it quiet at night", read the current settings with mod_config_chat first, then decide on concrete values and apply them. Quiet hours pause only random replies and proactive topics; a mention or a reply is still answered.',
+      '- Group settings: when someone makes a vague request such as "chime in more", "talk a bit more" or "keep it quiet at night", read the current settings with mod_config_chat first, then decide on concrete values and apply them. Quiet hours pause only random replies and proactive topics; a mention or a reply is still answered. To let every member be muted at their own request (a "mute me" game or a rule that promises it), set selfMuteMaxSec with mod_config_chat; never grant the mod capability for that.',
     );
   }
   if (p.canSpawnBackground) env.push(`- ${BACKGROUND_TOOL_HINT}`);

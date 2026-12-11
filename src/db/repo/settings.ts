@@ -23,6 +23,13 @@ export const FOLLOWUP_WINDOW_DEFAULT_SEC = 180;
 export const FOLLOWUP_WINDOW_MIN_SEC = 30;
 export const FOLLOWUP_WINDOW_MAX_SEC = 900;
 
+/**
+ * The longest time a member may have the bot mute them at their own request
+ * (`self_mute`), in seconds. A group's own limit is at most this; 0 turns the
+ * tool off there, which is the default.
+ */
+export const SELF_MUTE_LIMIT_SEC = 86_400;
+
 /** Whether an answer is shown while it is written: `auto` where the channel can, `off` never. */
 export const STREAMING_MODES = ["auto", "off"] as const;
 export type StreamingMode = (typeof STREAMING_MODES)[number];
@@ -69,6 +76,12 @@ export interface ChatConfig {
   locale: Locale | null;
   /** Whether answers are shown while they are written. */
   streaming: StreamingMode;
+  /**
+   * Groups only: the longest time, in seconds, a member may have the bot mute
+   * them at their own request (`self_mute`). 0 (the default) means members
+   * cannot.
+   */
+  selfMuteMaxSec: number;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -90,6 +103,7 @@ export interface ChatConfigPatch {
   learningEnabled?: boolean;
   locale?: Locale | null;
   streaming?: StreamingMode;
+  selfMuteMaxSec?: number;
 }
 
 /** Identity of a conversation as a channel reports it. */
@@ -117,7 +131,7 @@ interface ChatConfigRow {
   persona_override_json: string | null;
   wake_config_json: string;
   quiet_hours_json: string;
-  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming? }`. */
+  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming?, selfMuteMaxSec? }`. */
   agent_config_json: string | null;
   last_message_at: number;
   updated_at: number;
@@ -184,9 +198,16 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     learningEnabled: agent.learning !== false,
     locale: isLocale(agent.locale) ? agent.locale : null,
     streaming: agent.streaming === "off" ? "off" : "auto",
+    selfMuteMaxSec: scopeType === "chat" ? selfMuteLimit(agent.selfMuteMaxSec) : 0,
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** A stored self-mute limit as a whole number of seconds within the bounds; anything else is off. */
+function selfMuteLimit(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) return 0;
+  return Math.min(SELF_MUTE_LIMIT_SEC, Math.floor(value));
 }
 
 function followupWindow(value: unknown): number {
@@ -432,6 +453,7 @@ export class SettingsRepo {
           ...(next.learningEnabled === false ? { learning: false } : {}),
           ...(next.locale ? { locale: next.locale } : {}),
           ...(next.streaming === "off" ? { streaming: "off" } : {}),
+          ...(selfMuteLimit(next.selfMuteMaxSec) > 0 ? { selfMuteMaxSec: selfMuteLimit(next.selfMuteMaxSec) } : {}),
         }),
         now: Date.now(),
       });
