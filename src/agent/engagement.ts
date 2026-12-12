@@ -1,5 +1,5 @@
 /**
- * Engagement (roadmap CV-4): whether a group message that does not address
+ * Engagement: whether a group message that does not address
  * the assistant still belongs to a conversation with it. Decided by rules
  * only, never by a model.
  *

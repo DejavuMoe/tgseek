@@ -1,5 +1,5 @@
 /**
- * Chat notices are worded for whoever reads them (roadmap PR-2): a
+ * Chat notices are worded for whoever reads them: a
  * conversation set to English gets English text, a conversation without a
  * locale follows the installation's default, and stored records use the
  * default. The zh-CN wording itself is covered by the tests of each feature.

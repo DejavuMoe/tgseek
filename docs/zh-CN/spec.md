@@ -17,7 +17,9 @@
 
 ### 1.1 定位
 
-tgseek 是安全优先的多通道 AI 助理与社区平台：一个自托管核心服务任意数量聊天平台上的群组、频道和私聊，平台以通道插件的形式在运行时接入。它提供 AI 入群验证、自然语言群管理、分域 RBAC、分层记忆（所有者规则、每个人的个人资料、每个会话的记忆、过往工作记录）、带来源回答的知识库、摘要与定时任务、技能、MCP 工具和确定性的只读 Playbook，全部在始终开启的内嵌 Web 管理后台中配置。
+tgseek 是一个自托管的个人助理，会从使用中学习和进化；会话和记忆按人、按对话隔离。
+
+一个自托管核心服务任意数量聊天平台上的群组、频道和私聊，平台以通道插件的形式在运行时接入。它提供 AI 入群验证、自然语言群管理、分域 RBAC、分层记忆（所有者规则、每个人的个人资料、每个会话的记忆、过往工作记录）、带来源回答的知识库、摘要与定时任务、技能、MCP 工具和确定性的只读 Playbook，全部在始终开启的内嵌 Web 管理后台中配置。
 
 tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 Shell 命令，从不读写数据目录以外的主机文件，只通过插件引擎（§9）加载代码，也不提供不受控的写连接器。
 
@@ -569,6 +571,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **`test/e2e-v063.test.ts`**（v0.6.3 流式回答、联网搜索与上手引导）：真实进程，配一个回环通道（草稿、编辑、按钮）、一个脚本化的流式 OpenAI 兼容模型和一个脚本化的 SearXNG。它检查健康提示和测试消息 → 私聊里至少三帧草稿 → 未开放的群里的提示和所有者的按钮、陌生人的私信被丢弃、英文聊天里同样的提示是英文 → 群里至少两次占位消息的编辑 → 不提到机器人也得到回答、并被第三方打断的继续听 → 严格模式 → 群里的问题基于联网搜索作答，带编号来源和状态行 → 停止草稿后保留已写的部分 → 拒绝流式的模型 → 对单个聊天关闭流式 → 任何请求里都没有密钥 → 干净的 `SIGTERM`。
 - **`v0.6.3` 的单元与集成测试**：`test/llm-stream.test.ts`、`test/partial-format.test.ts`、`test/reply-stream.test.ts`、`test/engagement.test.ts`、`test/web-search.test.ts`、`test/onboarding.test.ts`、`test/i18n.test.ts`、`test/i18n-notices.test.ts`，以及对 `test/inbound.test.ts`、`test/web.test.ts`、`test/tasks.test.ts` 和 `test/format.test.ts` 的补充。
 - **`test/e2e-v064.test.ts`**（v0.6.4 插件 SDK 2.2）：真实进程，配两个由模板生成、用 `tgseek-plugin build` 构建的插件。它覆盖批准、在会话被打开之前在哪里都不生效的插件、`/help` 和一条插件命令、被观察的消息、一次不带工具也不含其他群文本的计量模型调用、额度用尽后的停止及其重置、一次留在自己会话里、来源为 `plugin:<id>` 并可撤销的记忆保存、只在插件打开的地方提供的自带技能、开发上传（关闭、令牌错误、被接受、权限增加、未安装、令牌已吊销），以及请求和日志中不出现任何密钥。
+- **`test/e2e-v065.test.ts`**（v0.6.5 模型网关与权限委托）：在同一实例的两个群里，通过真实进程验证按群选模型、密钥轮换、提示词前缀复用和按需加载工具。成员可以创建自己的提醒。获得受限授权后，成员只能提交最近 15 分钟内的消息供删除，时间未知的消息会跳过，也不能移出成员。成员额度用尽后，系统用会话语言提示并停止调用模型，享有豁免的所有者仍可提问。
 - **`test/sdk-package.test.ts`**（配合 `test/sdk-workspace.ts`）：把 `@tgseek/sdk` 和 `create-tgseek-plugin` 构建到一个空的临时项目里，检查宿主和包导出相同的名称，在那里用每个模板生成项目并运行它的类型检查、测试和构建，再把生成的插件安装到一个真实的 `PluginEngine` 里。
 - **`v0.6.4` 的单元与集成测试**：`test/plugin-scopes.test.ts`、`test/plugin-hooks.test.ts`、`test/commands.test.ts`、`test/plugin-scope-tool.test.ts`、`test/plugin-engine-dev.test.ts`、`test/marketplace-deprecated.test.ts`、`test/kb-sync.test.ts`、`test/plugin-llm-gateway.test.ts`、`test/plugin-routes.test.ts`、`test/plugin-providers.test.ts`，以及 `test/plugin-sdk.test.ts`、`test/plugin-sdk-lint.test.ts`、`test/connectors.test.ts`、`test/db.test.ts` 和 `test/web-admin.test.ts` 中的新增内容。
 - **生成的参考文档**（`pnpm run docs:gen`，`scripts/gen-reference.ts`）：根据工具规格、设置结构、SDK 契约和插件引擎的报错位置写出 `docs/reference/`。

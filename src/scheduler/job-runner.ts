@@ -63,7 +63,7 @@ export interface JobRunnerDeps {
   /** Tool-calling round limit of `agent` jobs (the `chatMaxIterations` runtime setting), read on every run. */
   maxIterations?: () => number;
   /**
-   * The lessons an autonomous run carries (LE-3), as a complete prompt section: those of the conversation, of the
+   * The lessons an autonomous run carries, as a complete prompt section: those of the conversation, of the
    * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
    */
   lessons?: (ctx: ToolContext, query: string) => string | null;

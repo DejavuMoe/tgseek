@@ -3,7 +3,7 @@ import { normalizeFact } from "./memories";
 import { toOrigin, type LearningOrigin } from "./outcomes";
 
 /**
- * How far a lesson reaches (LE-3):
+ * How far a lesson reaches:
  * - `global`: owner turns and autonomous runs an owner started (`scope_key` is `global`);
  * - `chat`: every turn of one conversation;
  * - `member`: one member's turns in one conversation (`subject` is the user id);

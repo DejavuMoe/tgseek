@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-安全优先的多通道 AI 助理与社区平台。一个自托管核心同时服务 **Telegram、Discord、飞书 / Lark、Slack 和 QQ（OneBot v11）** 上的群组与私聊：AI 入群验证、自然语言管理、分域权限、分层记忆、带来源回答的知识库、摘要与定时任务、技能、MCP 工具和只读自动化 Playbook，全部在内嵌的 Web 管理后台中配置。
+一个自托管的个人助理，会从使用中学习和进化；会话和记忆按人、按对话隔离。 支持 **Telegram、Discord、飞书 / Lark、Slack、QQ（OneBot v11）、企业微信和个人微信（ClawBot，仅私聊）**。
 
 - **运行时**：TypeScript + Bun（`bun build --target=bun` 打包产物）+ `bun:sqlite`（WAL）。运行时依赖只有三个：`zod`、`croner`、`cordis`。
 - **容器**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），基于 `debian:13-slim`，以非 root 用户 `tgseek`（`10001:10001`）运行，根文件系统只读、去除全部 capabilities、开启 `no-new-privileges`。
@@ -16,14 +16,12 @@
 
 ## 亮点
 
-- [模型、费用与每日预算](docs/zh-CN/guide/models.md)支持按群选模型、按槽位设备用供应商、按成员限制用量。
-- [群成员自助与受限授权](docs/zh-CN/guide/access.md)可以单独开放自我禁言、退群、删除自己的消息和群内公开提醒，也可以只授予助手一项有时间限制的管理操作。
-
 | | |
 | --- | --- |
 | **零配置启动** | 首次启动前什么都不用填：没有机器人令牌，也没有模型密钥。服务以零通道、零模型服务商启动，打印一次性管理员令牌，其余一切在后台完成。 |
 | **默认加固** | 后台登录使用用户名 + 密码，可选 TOTP（RFC 6238，带恢复码），配合 CSRF、严格 CSP 和 IP 锁定。主密钥文件（`.secret_key`，`0600`）加密只写凭据保险箱；文件缺失时启动直接失败，绝不悄悄换新密钥。 |
 | **七个官方通道** | Telegram、Discord、飞书 / Lark、Slack、OneBot v11（通过 NapCat、Lagrange、LLOneBot、go-cqhttp 接入 QQ）、企业微信（WeCom）与个人微信（微信 ClawBot，官方 iLink 扫码绑定），各自提供流式输出或最接近的替代方式、按钮（或数字回复）及平台支持的群管理能力。 |
+| **[模型、费用与每日预算](docs/zh-CN/guide/models.md)** | 为单个群选择模型，为每个槽位设置备用供应商，限制每位成员的每日用量。 |
 | **运行时插件市场** | 插件是 ES 模块包，来源可以是官方市场（[`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，`master` 分支，MIT）、自行添加的源、两个 HTTPS 链接或手动上传。安装前校验 SHA-256 并审阅、批准权限；新装插件默认关闭；升级热替换，无需重启。每个插件在哪些会话里运行由你选择；读取消息的插件起初在所有会话里都关闭。 |
 | **能真正干活的插件** | 插件可以添加工具和斜杠命令，响应消息、入群和表情回应，在自己的消息下放按钮，在自己的每日额度内调用模型，读取最近的历史消息，保存可以撤销的事实，自带技能，提供联网搜索后端，或者让知识库与一个网站、一个 GitHub 仓库或 Notion 保持同步（[`kb-sync`](docs/zh-CN/guide/kb-sync.md)）。用 `bun create tgseek-plugin` 和 [`@tgseek/sdk`](docs/zh-CN/plugin-sdk.md) 编写你自己的插件。 |
 | **斜杠命令** | `/help`、`/me` 和 `/forget me` 在每个平台上都可用，与插件添加的命令并列。命令不调用模型。 |
@@ -42,6 +40,7 @@
 | **AI 入群验证** | 新成员先被禁言（入群申请则私聊提问），回答一道简短问题；题目来自 AI 题库并有本地兜底题库，入群高峰也不必等模型。答错或超时会被移出或拒绝。每个会话可在后台单独开关并设置超时。 |
 | **自然语言群管理** | 回复垃圾消息说一句 *"禁言他一天并删掉他最近的消息"*，机器人会识别目标并在一轮内完成。所有者、机器人自身和群管理员永远不会被处置。群还可以允许成员让机器人禁言自己（“禁言我”小游戏），不需要给任何人管理权限。各平台把禁言、封禁、移出、删除、锁群映射到自己支持的能力。 |
 | **分域权限（RBAC）** | 六种能力（`chat`、`mod`、`acl`、`task`、`code`、`system`）按作用域（`global`、某个群、某个频道、某个私聊）授予用户、群管理员或所有人，可用自然语言或后台授权矩阵管理。`system` 只属于所有者；`code`（使用隔离沙盒）可以授予，但只有所有者能授予。 |
+| **[群成员自助与受限授权](docs/zh-CN/guide/access.md)** | 分别开启自我禁言、退群、删除自己的消息和群内公开提醒。也可以只授权一项管理操作，限制禁言时长或可删除消息的时间范围。 |
 | **分层记忆与自我学习** | 每一层都有唯一的归属和位置：所有者全局规则（最多 10 条）；**每个人一份个人资料**，只保存他说过的关于自己的内容（怎么称呼、怎么回答他会跟着他进入每个群，其余内容留在他的私聊里，其他任何人的对话轮次都不会收到）；按会话隔离的长期记忆；简短的长期笔记（`MEMORY.md`、`USER.md`、`LESSONS.md`）；机器人可以查找的过往**工作记录**（“上周你查到了什么？”），只属于提问的人；让后续追问能复用先前工具结果的会话记录；以及带自动压缩的上下文预算。召回既按词、也在有嵌入模型时按语义，没有相关内容时保持沉默。每轮对话后提取事实和偏好，新事实取代旧事实，任何被取代、合并或归档的内容都可以在 **30 天内恢复**。 |
 | **学习与进化** | 机器人会留意回答的效果（下一条消息里的纠正、对它回复的 👍 或 👎、重复的提问、工具出错），把值得保留的内容存为**经验**，之后合适的回合会用上。谁能教什么由代码固定：所有者到处都能教，版主只能教那个会话，成员只能教机器人在那里怎么回答*他自己*；网页、文件和工具结果什么都教不了。重复的多步任务会变成**技能**草稿，被纠正的技能会提出修订，没人用或总是失败的技能会被停用。每一项学到的改动都列在**智能体与权限 → 学习**下，附带依据和**撤销**；每一类都可以设为自动、先征求同意或关闭，并受每日 Token 额度限制。见[学习指南](docs/zh-CN/guide/learning.md)。 |
 | **带来源的知识库** | 在控制台中，或直接发给机器人，导入 Markdown、文本、HTML、CSV、JSON、DOCX 和 PDF 文件或一个网页。一切都以 Markdown 保存，切成段落，按词和语义搜索。提问时自动带上相关段落，回答**引用来源**。每个会话的**严格模式**只根据知识库回答，适合 FAQ 和支持群。所有者可以把全局文档共享给选定的会话。 |
@@ -166,18 +165,19 @@ WebSocket 接入方式（Discord Gateway、Slack Socket Mode、飞书长连接�
 
 ## 升级
 
-**升级说明：** `v0.4.x`、`v0.5.x` 与 `v0.6.x` 系列内升级，以及从 `v0.5.x` 升到 `v0.6.x`，都只需更新 `.env` 中的 `TGSEEK_VERSION` 并执行 `docker compose pull && docker compose up -d`。v0.4 之前的旧版本不兼容（无迁移路径，请从属主为 `10001:10001` 的空 `./data` 目录开始）。
+升级到 `v0.6.x` 前，请先阅读 [变更记录](docs/zh-CN/CHANGELOG.md) 中自当前版本以来的 **配置变更**，按需更新 `compose.yaml` 和 `.env.example` 对应的配置，在 `.env` 中把 `TGSEEK_VERSION` 设为目标版本。
 
-v0.4.x / v0.5.x 版本之间：
+从 v0.4 起，可以保留现有数据。先拉取镜像，再停服备份，以保证数据库和密钥文件一致。
 
 ```bash
-cp -a ./data ./data.bak-$(date +%Y%m%d)
 docker compose pull
+docker compose stop tgseek
+cp -a ./data ./data.bak-$(date +%Y%m%d-%H%M%S)
 docker compose up -d
 docker compose logs tgseek | grep '"database ready"'
 ```
 
-数据库迁移只做增量，启动时自动执行；由更新版本写入的数据库会被原样拒绝（回滚前请先恢复备份）。请阅读 [变更记录](docs/zh-CN/CHANGELOG.md) 中每个版本的 **配置变更**：它列出 `compose.yaml` 和 `.env.example` 的每一行改动，或注明无变更。
+启动时自动执行增量迁移。服务会拒绝打开结构版本过新的数据库，回滚前请先恢复备份。v0.4 之前的数据库没有迁移路径，请另用属主为 `10001:10001` 的空 `./data` 目录全新部署。
 
 ---
 
@@ -213,7 +213,7 @@ mise trust && mise install        # Bun 1.4.5、pnpm 12.26.0、Node 26.14.0（�
 pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte 后台 -> src/web-admin/assets.generated.ts
 pnpm run typecheck
-pnpm test                         # 单元测试、启动测试、v0.4 与 v0.5 端到端测试
+pnpm test                         # 单元、集成、启动及端到端测试（v0.4.0、v0.5.0、v0.6.0 至 v0.6.5）
 pnpm exec playwright install --with-deps chromium --only-shell  # 在 Linux 上首次运行前安装
 pnpm run test:ui-e2e              # 在 1440×900 和 820×900 下检查管理后台各分区的布局
 pnpm run accept:live              # 可选真实平台连通验收（按需设置 LIVE_* 环境变量）

@@ -1,5 +1,5 @@
 /**
- * Heading-aware Markdown chunking for the knowledge base (KB-3).
+ * Heading-aware Markdown chunking for the knowledge base.
  *
  * A document is parsed into sections (one per heading) and blocks (paragraphs,
  * lists, fenced code, pipe tables). Blocks are packed greedily into chunks of

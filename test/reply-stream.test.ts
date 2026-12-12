@@ -1,5 +1,5 @@
 /**
- * How a reply reaches the reader while it is written (roadmap CV-1): draft
+ * How a reply reaches the reader while it is written: draft
  * frames in a direct chat, throttled placeholder edits in a group, a localized
  * status line while tools run, and a stopped draft that keeps what was written.
  */

@@ -1,6 +1,6 @@
 /**
  * `plugin_scope`: a moderator decides whether a running plugin acts in their
- * own conversation (PL-2).
+ * own conversation.
  *
  * The plugin was installed and its permissions approved by the operator in the
  * Web Admin Console; this tool grants nothing. It only writes the switch of

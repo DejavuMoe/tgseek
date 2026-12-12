@@ -1,5 +1,5 @@
 /**
- * Schema-validated structured output (ME-0).
+ * Schema-validated structured output.
  *
  * A caller hands over a zod schema and gets a validated value: the model is
  * asked for one JSON object (`jsonMode`), the answer is cut out of whatever
@@ -7,7 +7,7 @@
  * the schema. An answer that fails is sent back once with the reason, and the
  * second answer is checked the same way.
  *
- * The schema also travels with the request (MG-7): a model whose provider
+ * The schema also travels with the request: a model whose provider
  * enforces a JSON schema is held to it there, every other model gets plain
  * JSON mode. Either way the answer is validated here, so a caller never
  * depends on which of the two happened.

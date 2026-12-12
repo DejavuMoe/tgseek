@@ -1,5 +1,5 @@
 /**
- * Knowledge-base import (KB-2, KB-7): a file or a web page becomes a Markdown
+ * Knowledge-base import: a file or a web page becomes a Markdown
  * file of the knowledge base, with where it came from in its frontmatter, and
  * is indexed at once.
  *

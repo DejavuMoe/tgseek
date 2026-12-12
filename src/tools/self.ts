@@ -8,7 +8,7 @@ import { describeUser } from "./resolve";
 import { defineTool, idArg, ToolError, type ToolContext } from "./types";
 
 /**
- * What a member may have the bot do to themselves (AD-0, AD-1). Every tool here
+ * What a member may have the bot do to themselves. Every tool here
  * follows one rule: its target is the trusted speaker of a live turn and nothing
  * else. None takes a user argument, so none can be turned on another member;
  * none needs `mod`; each is switched on per group and is off by default; none is

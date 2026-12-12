@@ -1,5 +1,5 @@
 /**
- * The partial renderer (roadmap CV-1): each frame of a streamed answer must
+ * The partial renderer: each frame of a streamed answer must
  * render like the finished text will, without stray markers or broken tags.
  */
 import { describe, expect, test } from "bun:test";

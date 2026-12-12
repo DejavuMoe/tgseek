@@ -1,5 +1,5 @@
 /**
- * Context budget (v0.6.0, CV-3): how much conversation a turn carries.
+ * Context budget (v0.6.0): how much conversation a turn carries.
  *
  * The budget covers the conversation itself: the compacted summary, the
  * history messages and the tool digests attached to them. The fixed prompt
@@ -14,7 +14,7 @@ import type { ModelRef, ProvidersRepo } from "../db/repo/providers";
 import { catalogRow } from "../llm/model-catalog";
 import { estimateTokens, MESSAGE_OVERHEAD_TOKENS } from "../llm/tokens";
 
-/** Budget presets in tokens (decision E4). */
+/** Budget presets in tokens. */
 export const CONTEXT_BUDGETS = { compact: 8_000, balanced: 24_000, generous: 64_000 } as const;
 export const CONTEXT_BUDGET_PRESETS = ["compact", "balanced", "generous"] as const;
 export type ContextBudgetPreset = (typeof CONTEXT_BUDGET_PRESETS)[number];

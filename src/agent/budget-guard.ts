@@ -1,5 +1,5 @@
 /**
- * What happens when a daily model budget is used up (roadmap MG-3).
+ * What happens when a daily model budget is used up.
  *
  * Work is checked before it starts: a turn, a goal wakeup, a scheduled job or
  * a background task. When a budget is used up the member who asked gets one

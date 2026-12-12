@@ -13,16 +13,16 @@ import { API_KEY, PASSWORD, INSTANCE, G1, G2, G1_SCOPE, G2_SCOPE, MEMBER, OWNER,
  * `create-tgseek-plugin`, built with `tgseek-plugin` from the npm package and
  * installed through the console, as a plugin author would.
  *
- *   two scaffolded plugins are built, uploaded and approved (PL-4, PL-5)
- *   → a plugin that reads messages is on nowhere until switched on (PL-2)
+ *   two scaffolded plugins are built, uploaded and approved
+ *   → a plugin that reads messages is on nowhere until switched on
  *   → it observes the messages of that one group, answers `/recap` through
- *     the command router with a metered model call (PL-1, PL-3)
- *   → the daily budget stops the next call (PL-1)
+ *     the command router with a metered model call
+ *   → the daily budget stops the next call
  *   → a tool saves a fact to the memory of its own conversation, listed in
  *     the learning ledger and undone there; the bundled skill is offered only
- *     where the plugin is on (PL-1)
+ *     where the plugin is on
  *   → `tgseek-plugin dev` replaces the running plugin without a new approval,
- *     and is refused once the permissions change (PL-5)
+ *     and is refused once the permissions change
  *   → no secret in any request or log line → SIGTERM.
  *
  * The scripted model tells requests apart by their system prompt and, for chat

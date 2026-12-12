@@ -1,5 +1,5 @@
 /**
- * Token estimation without a tokenizer (decision E3 of the v0.6 roadmap).
+ * Token estimation without a tokenizer.
  *
  * The estimate counts character classes: one token per CJK character and one
  * per four other characters. A per-model ratio, learned from the input-token

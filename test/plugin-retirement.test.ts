@@ -1,5 +1,5 @@
 /**
- * Retired marketplace items (roadmap E10 / PL-6): which installed plugins and
+ * Retired marketplace items: which installed plugins and
  * skills are flagged, how the official index extends the compiled-in list,
  * how the catalog and the installer treat retired items, and the `retired`
  * field of the Web Admin plugin and skill lists. Operator-added sources can

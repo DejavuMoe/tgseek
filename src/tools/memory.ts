@@ -15,7 +15,7 @@ export const MAX_PINNED_PER_SCOPE = 5;
 export const MAX_GLOBAL_PINNED = 10;
 export const GLOBAL_MEMORY_SCOPE = GLOBAL_SCOPE_KEY;
 const DAY_MS = 86_400_000;
-/** An `event` memory always expires (ME-3); this is the default when no date is given. */
+/** An `event` memory always expires; this is the default when no date is given. */
 export const EVENT_DEFAULT_DAYS = 30;
 const GLOBAL_OWNER_ONLY = "Only the owner can manage global memory.";
 

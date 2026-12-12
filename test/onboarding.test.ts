@@ -1,5 +1,5 @@
 /**
- * Onboarding (roadmap OB-1, OB-4): who may talk to the assistant in a group as
+ * Onboarding: who may talk to the assistant in a group as
  * one choice over `acl_rules`, the health hints shared by the dashboard and
  * `sys_status`, the test message to the owners, and the console's search test.
  */
