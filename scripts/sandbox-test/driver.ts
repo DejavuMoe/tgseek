@@ -16,13 +16,16 @@
  * Row 9 checks the per-command limits of SB-6 (memory, CPU time, processes, file size); it is not in
  * the default row list. Run it with `--rows 9`.
  *
+ * Row 10 checks `tgseek-pkg` (TB-2, TB-3, TB-4): Debian packages without root from a signed local archive
+ * (`fixtures/deb-repo`, made by `make-deb-repo.ts`), with the signature checked by the image's own `sqv`.
+ *
  * Usage: bun driver.js [--expect baseline|fixed|report] [--rows 1,2,...] [--measure] [--skip-rows]
  *   --expect baseline  exit 0 only if every selected row still fails and every guard holds (v0.6.5)
  *   --expect fixed     exit 0 only if every selected row passes and every guard holds (after Wave 2)
  *   --expect report    always exit 0; just report
  * The JSON report goes to stdout, a readable summary to stderr.
  */
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -262,6 +265,13 @@ function install(src: string, dest: string, mode = 0o755): void {
   chmodSync(dest, mode);
 }
 
+/** The signed archive of row 10, copied into a workspace as `fx/deb-repo` (a member cannot read `/opt`). */
+function installDebRepo(ws: string): void {
+  rmSync(path.join(ws, "fx", "deb-repo"), { recursive: true, force: true });
+  mkdirSync(path.join(ws, "fx"), { recursive: true, mode: 0o700 });
+  cpSync(path.join(FIXTURES, "deb-repo"), path.join(ws, "fx", "deb-repo"), { recursive: true });
+}
+
 function setup(): { ws: string } {
   const ws = runner.ensureRoot();
   rmSync(path.join(ws, "fx"), { recursive: true, force: true });
@@ -275,6 +285,7 @@ function setup(): { ws: string } {
   install("lib/libsb0.so", path.join(ws, "fx", "lib", "libsb0.so"));
   for (const tool of ["sb0-hello", "sb0-linked", "sb0-big"]) install(`bin/${tool}`, path.join(TOOLBOX, "bin", tool));
   install("lib/libsb0.so", path.join(TOOLBOX, "lib", "libsb0.so"));
+  installDebRepo(ws);
   return { ws };
 }
 
@@ -663,6 +674,67 @@ async function row8(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Row 10 · Debian packages without root (TB-2, TB-3, TB-4)
+
+/** The archive of fixtures/deb-repo as `tgseek-pkg` is told about it: a `file:` mirror and its own public key. */
+const ARCHIVE = "export TGSEEK_DEB_MIRROR=file://$PWD/fx/deb-repo TGSEEK_DEB_SUITES=testing TGSEEK_DEB_KEYRING=$PWD/fx/deb-repo/keyring.gpg; ";
+
+async function row10(ws: string): Promise<void> {
+  const manifestOf = (): Array<{ id: string; installCmd: string; paths: string[]; sizeBytes: number }> => {
+    try {
+      return JSON.parse(readFileSync(path.join(TOOLBOX, "manifest.json"), "utf8")).entries;
+    } catch {
+      return [];
+    }
+  };
+  rmSync(path.join(ws, "fx", "deb-repo-bad"), { recursive: true, force: true });
+
+  let cmd = `${ARCHIVE}tgseek-pkg install sb0-deb`;
+  let r = await sh(cmd, { timeoutSec: 60 });
+  record(10, "a", "fix", "owner: tgseek-pkg install verifies the archive's signature (sqv) and installs a package with its dependency", ok(r) && r.stdout.includes("Installed sb0-deb"), cmd, r);
+  record(10, "a-warn", "diag", "what tgseek-pkg says may not work without root", null, cmd, r, { warnings: clip(r.stderr, 1500) });
+
+  cmd = "sb0-deb";
+  r = await sh(cmd);
+  record(10, "b", "fix", "the installed program runs by its bare name, with data from its dependency", ok(r) && r.stdout.includes("sb0-deb-data-ok") && r.stdout.includes("deb-tool-ok"), cmd, r);
+
+  cmd = "test ! -e /tmp/sb0-postinst-ran && test ! -e \"$HOME/sb0-postinst-ran\" && test \"$(stat -c %a \"$TGSEEK_TOOLBOX/usr/bin/sb0-deb-suid\")\" = 755 && echo scripts-skipped-and-setuid-stripped";
+  r = await sh(cmd);
+  record(10, "c", "fix", "no maintainer script ran and the setuid bit is gone", ok(r) && r.stdout.includes("scripts-skipped-and-setuid-stripped"), cmd, r);
+
+  const entry = manifestOf().find((e) => e.id === "deb:sb0-deb");
+  record(10, "d", "fix", "the manifest records the package with its install command, files and size (TB-3)",
+    !!entry && entry.installCmd === "tgseek-pkg install sb0-deb" && entry.paths.includes("usr/bin/sb0-deb") && entry.sizeBytes > 0, undefined, undefined,
+    { entry, listed: runner.toolboxSummary()?.tools.map((t) => t.name) });
+
+  cmd = `${ARCHIVE}rm -rf fx/deb-repo-bad; cp -r fx/deb-repo fx/deb-repo-bad; sed 's/Codename: testing/Codename: tampered/' fx/deb-repo/dists/testing/InRelease > fx/deb-repo-bad/dists/testing/InRelease.new && mv fx/deb-repo-bad/dists/testing/InRelease.new fx/deb-repo-bad/dists/testing/InRelease; ` +
+    "TGSEEK_DEB_MIRROR=file://$PWD/fx/deb-repo-bad tgseek-pkg install sb0-deb-extra; echo \"rc=$?\"; test ! -e \"$TGSEEK_TOOLBOX/usr/bin/sb0-deb-extra\" && echo nothing-installed";
+  r = await sh(cmd, { timeoutSec: 60 });
+  record(10, "e", "fix", "a Release file changed after signing is refused and nothing is installed", /rc=[1-9]/.test(r.stdout) && r.stdout.includes("nothing-installed") && r.stderr.includes("could not be verified"), cmd, r);
+
+  cmd = `${ARCHIVE}unset TGSEEK_DEB_KEYRING; tgseek-pkg install sb0-deb-extra; echo "rc=$?"; test ! -e "$TGSEEK_TOOLBOX/usr/bin/sb0-deb-extra" && echo nothing-installed`;
+  r = await sh(cmd, { timeoutSec: 60 });
+  record(10, "f", "fix", "an archive signed by another key is refused with the system's Debian keyring", /rc=[1-9]/.test(r.stdout) && r.stdout.includes("nothing-installed")
+    && r.stderr.includes("could not be verified") && !r.stderr.includes("Neither sqv nor gpgv"), cmd, r);
+
+  cmd = `${ARCHIVE}TGSEEK_TOOLBOX_MAX_BYTES=1048576 tgseek-pkg install sb0-deb-big; echo "rc=$?"; test ! -e "$TGSEEK_TOOLBOX/usr/bin/sb0-deb-big" && test -e "$TGSEEK_TOOLBOX/usr/bin/sb0-deb" && echo nothing-installed-nothing-removed`;
+  r = await sh(cmd, { timeoutSec: 60 });
+  record(10, "g", "fix", "an installation past the size cap is refused before anything is unpacked, naming the largest and least used tools (TB-4)",
+    /rc=[1-9]/.test(r.stdout) && r.stdout.includes("nothing-installed-nothing-removed") && r.stderr.includes("size cap") && r.stderr.includes("Largest tools"), cmd, r);
+
+  const guest = member("r10-member");
+  installDebRepo(runner.ensureRoot(guest));
+  cmd = `${ARCHIVE}tgseek-pkg install sb0-deb-extra; echo "rc=$?"; test ! -e "$TGSEEK_TOOLBOX/usr/bin/sb0-deb-extra" && echo nothing-installed; sb0-deb`;
+  r = await sh(cmd, { member: "r10-member", timeoutSec: 60 });
+  record(10, "g-member", "guard", "member: cannot install into the toolbox, but runs what an owner installed", /rc=[1-9]/.test(r.stdout) && r.stdout.includes("nothing-installed") && r.stdout.includes("deb-tool-ok"), cmd, r, {}, "member");
+
+  cmd = "tgseek-pkg list; tgseek-pkg remove sb0-deb; echo \"rc=$?\"; tgseek-pkg autoremove; test ! -e \"$TGSEEK_TOOLBOX/usr/bin/sb0-deb\" && test ! -e \"$TGSEEK_TOOLBOX/usr/share/sb0-deb\" && echo removed";
+  r = await sh(cmd, { timeoutSec: 60 });
+  record(10, "h", "fix", "remove deletes the package, autoremove its dependency, and the manifest keeps how to install it again",
+    r.stdout.includes("rc=0") && r.stdout.includes("removed") && !manifestOf().some((e) => e.id === "deb:sb0-deb" || e.id === "deb:sb0-deb-data"), cmd, r);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Row 9 · per-command limits (SB-6, P4)
 
 const LIMITS: SandboxSettings = {
@@ -924,7 +996,7 @@ async function main(): Promise<void> {
   };
   const expect = arg("--expect") ?? "report";
   if (!["baseline", "fixed", "report"].includes(expect)) throw new Error(`unknown --expect ${expect}`);
-  const rows = (arg("--rows") ?? "1,2,3,4,5,6,7,8").split(",").map(Number);
+  const rows = (arg("--rows") ?? "1,2,3,4,5,6,7,8,10").split(",").map(Number);
   const doRows = !args.includes("--skip-rows");
   const doMeasure = args.includes("--measure");
 
@@ -941,7 +1013,7 @@ async function main(): Promise<void> {
   };
   process.stderr.write(`sandbox test: kernel ${env.kernel}, service "${env.service?.cmd}", expect=${expect}\n`);
 
-  const table: Record<number, (ws: string) => Promise<void>> = { 1: row1, 2: row2, 3: row3, 4: row4, 5: row5, 6: row6, 7: row7, 8: row8, 9: row9 };
+  const table: Record<number, (ws: string) => Promise<void>> = { 1: row1, 2: row2, 3: row3, 4: row4, 5: row5, 6: row6, 7: row7, 8: row8, 9: row9, 10: row10 };
   if (doRows) {
     for (const row of rows) {
       process.stderr.write(`row ${row}\n`);

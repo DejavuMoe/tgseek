@@ -8,6 +8,7 @@
 
 <script lang="ts">
   import Checkbox from "../../components/Checkbox.svelte";
+  import Notice from "../../components/Notice.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
   import SecretBinder from "../../components/SecretBinder.svelte";
@@ -79,7 +80,12 @@
   let vaultReady = $state(true);
   let commands = $state<string[]>(["bunx", "npx", "uvx", "bun", "node", "uv", "python3"]);
   api<{ configured: boolean; secrets: Secret[] }>("secrets").then((data) => { secrets = data.secrets; vaultReady = data.configured; }).catch(() => { vaultReady = false; });
-  api<{ stdioCommands?: string[] }>("mcp/transports").then((data) => { if (data.stdioCommands?.length) commands = data.stdioCommands; }).catch(() => {});
+  /** Allowed commands the image cannot start now (no Python until an owner installs one into the toolbox). */
+  let missing = $state<string[]>([]);
+  api<{ stdioCommands?: string[]; stdioMissing?: string[] }>("mcp/transports").then((data) => {
+    if (data.stdioCommands?.length) commands = data.stdioCommands;
+    missing = data.stdioMissing ?? [];
+  }).catch(() => {});
 
   const consumer = $derived("mcp:" + (id.trim() || "<id>"));
   const http = $derived(transport !== "stdio");
@@ -236,6 +242,7 @@
         <Field label={t("mcpd.command")} hint={t("mcpd.commandHint")}><Select label={t("mcpd.command")} bind:value={command} mono options={commands.map((value) => ({ value, label: value }))} /></Field>
         <Field label={t("mcpd.args")} hint={t("mcpd.argsHint")}><textarea class="textarea mono" rows="3" bind:value={args} spellcheck="false" placeholder="-y&#10;@modelcontextprotocol/server-fetch"></textarea></Field>
       </div>
+      {#if missing.includes(command)}<Notice tone="warn">{t("mcpd.commandMissing", { command })}</Notice>{/if}
       <Field label={t("mcpd.env")} optional hint={t("mcpd.envHint")} error={errors.env}><textarea class="textarea mono" rows="3" bind:value={env} spellcheck="false"></textarea></Field>
       <Field label={t("mcpd.envSecrets")} optional hint={t("mcpd.envSecretsHint", { id: id || "…" })} error={errors.envSecrets}><textarea class="textarea mono" rows="3" bind:value={envSecrets} spellcheck="false" placeholder="API_KEY=my-vault-secret"></textarea></Field>
     {/if}

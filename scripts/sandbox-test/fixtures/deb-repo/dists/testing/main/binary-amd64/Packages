@@ -1,0 +1,31 @@
+Package: sb0-deb
+Version: 1.0-1
+Architecture: amd64
+Installed-Size: 1
+Depends: sb0-deb-data (>= 1.0), libc6
+Description: sb0-deb test package
+ A longer description line.
+Filename: pool/main/s/sb0-deb/sb0-deb_1.0-1_amd64.deb
+Size: 1006
+SHA256: d8aebec7765aa81a411b37810095c88e6e9466bdce5a4e89b3364c4db4b7fa40
+
+Package: sb0-deb-extra
+Version: 1.0
+Architecture: amd64
+Installed-Size: 1
+Description: sb0-deb-extra test package
+ A longer description line.
+Filename: pool/main/s/sb0-deb-extra/sb0-deb-extra_1.0_amd64.deb
+Size: 558
+SHA256: 7cb5e3eca6351e5f09b011104aaf7c5cc06e738762e603be115d6390cc21a6a3
+
+Package: sb0-deb-big
+Version: 1.0
+Architecture: amd64
+Installed-Size: 8192
+Description: sb0-deb-big test package
+ A longer description line.
+Filename: pool/main/s/sb0-deb-big/sb0-deb-big_1.0_amd64.deb
+Size: 558
+SHA256: 109e19ec1f0ae9b3885cb3b8f5f557fe439a5e16a9d1d22a4c9a980315889557
+

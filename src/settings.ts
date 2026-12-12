@@ -151,6 +151,11 @@ export const runtimeSettingsSchema = z.strictObject({
    * index, a time zone). Never a secret: a value that carries a registered secret is refused.
    */
   sandboxEnv: sandboxEnvSchema.default({}),
+  /**
+   * Total size cap of the toolbox (`<DATA_DIR>/sandbox/toolbox`), in GiB. An installation that would pass it is
+   * refused with the largest and least used tools listed; nothing is ever removed automatically.
+   */
+  sandboxToolboxMaxGiB: z.number().min(0.5).max(500).default(10),
   /** Processes and threads one owner command may have at once. */
   sandboxMaxProcs: z.number().int().min(16).max(4096).default(512),
   /** CPU time all processes of one owner command may use together, in seconds. */

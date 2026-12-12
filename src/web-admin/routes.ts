@@ -56,6 +56,7 @@ import {
   type RoleSubject,
 } from "../scope";
 import type { SandboxRunner } from "../sandbox/runner";
+import { ToolboxError } from "../sandbox/toolbox";
 import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
 import { ToolError } from "../tools/types";
@@ -150,7 +151,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
   mcp?: McpManager;
   /** Owner sandbox workspace (`<DATA_DIR>/sandbox`) and what the kernel enforces for it. */
-  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment">>;
+  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools">>;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -823,6 +824,33 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // Kernel features (Landlock ABI, /proc for owners, the proxy route enforced or not) and the route in effect.
     const sandbox = available(deps.sandbox);
     return json({ sandbox: sandbox.currentEnvironment ? await sandbox.currentEnvironment() : sandbox.environment?.() ?? null });
+  }
+
+  // The shared toolbox (`<DATA_DIR>/sandbox/toolbox`): what is installed, how much room it uses, removal. A tool's id
+  // is `kind:name`; it arrives as the last path segment and is decoded here (only the first segment is decoded above).
+  if (resource === "sandbox" && id === "toolbox") {
+    const toolbox = available(deps.sandbox?.tools);
+    if (!action && method === "GET") return json({ toolbox: await toolbox.list() });
+    if (action === "scan" && method === "POST") return json({ toolbox: await toolbox.scan() });
+    if (action && action !== "scan" && method === "DELETE") {
+      let toolId: string;
+      try {
+        toolId = decodeURIComponent(action);
+      } catch {
+        throw new ApiError(400, msg("api.common.badId"));
+      }
+      try {
+        const removed = await toolbox.remove(toolId, { force: query.get("force") === "1" });
+        return json({ removed: { id: removed.id, name: removed.name, installCmd: removed.installCmd }, toolbox: await toolbox.list() });
+      } catch (err) {
+        if (!(err instanceof ToolboxError)) throw err;
+        if (err.code === "not_found") throw new ApiError(404, msg("api.common.notFound"));
+        if (err.code === "busy") throw new ApiError(409, msg("api.sandbox.toolboxBusy"));
+        if (err.code === "dependents") throw new ApiError(409, msg("api.sandbox.toolboxDependents", { names: err.dependents.join(", ") }), "TOOLBOX_DEPENDENTS");
+        throw new ApiError(400, msg("api.sandbox.toolboxProtected"));
+      }
+    }
+    throw new ApiError(404, msg("api.common.pageNotFound"));
   }
 
   if (resource === "sandbox" && id === "reset" && !action && method === "POST") {

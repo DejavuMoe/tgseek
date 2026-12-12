@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -27,6 +27,7 @@ import { JobScheduler } from "../src/scheduler/jobs";
 import { ADMIN_ACTOR, scopeKeyOf } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
 import { msg } from "../src/i18n";
+import { ToolboxManager } from "../src/sandbox/toolbox";
 import { RuntimeSettings } from "../src/settings";
 import { SkillManager } from "../src/skills/manager";
 import { ToolExecutor } from "../src/tools/executor";
@@ -821,7 +822,7 @@ describe("web admin management API", () => {
       sandboxEnabled: false, sandboxTimeoutSec: 120, sandboxMaxOutputBytes: 65536,
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
       sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false, sandboxEnv: {},
-      sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
+      sandboxToolboxMaxGiB: 10, sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
       sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
       factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
@@ -888,6 +889,51 @@ describe("web admin management API", () => {
     expect(resets).toHaveLength(1);
     // Without a launcher report the console learns nothing about the kernel.
     expect(await (await browser.call("sandbox/status")).json()).toEqual({ sandbox: null });
+  });
+
+  test("the toolbox is listed, rescanned and a tool removed through the console (TB-4)", async () => {
+    const { deps } = fixture();
+    const box = mkdtempSync(join(tmpdir(), "tgseek-toolbox-api-"));
+    try {
+      const manager = new ToolboxManager({ toolbox: box, maxBytes: () => 8 * 1024 * 1024 });
+      manager.ensure();
+      mkdirSync(join(box, "lib/node_modules/left-pad"), { recursive: true });
+      writeFileSync(join(box, "lib/node_modules/left-pad/package.json"), JSON.stringify({ name: "left-pad", version: "1.3.0" }));
+      writeFileSync(join(box, "lib/node_modules/left-pad/index.js"), "x".repeat(2048));
+      deps.sandbox = { resetWorkspace: () => undefined, tools: manager };
+      const browser = client(serve(deps).base);
+      expect((await browser.call("sandbox/toolbox")).status).toBe(401);
+      await browser.login();
+      // The first listing scans, so a tool installed by hand shows up.
+      const listed = await (await browser.call("sandbox/toolbox")).json() as { toolbox: { maxBytes: number; over: boolean; tools: Array<{ id: string; name: string; version: string; kind: string; sizeBytes: number; installCmd: string }> } };
+      expect(listed.toolbox.maxBytes).toBe(8 * 1024 * 1024);
+      expect(listed.toolbox.over).toBe(false);
+      expect(listed.toolbox.tools.find((t) => t.id === "npm:left-pad")).toMatchObject({ name: "left-pad", version: "1.3.0", kind: "npm", installCmd: "npm install -g left-pad@1.3.0" });
+      expect(listed.toolbox.tools.find((t) => t.id === "npm:left-pad")!.sizeBytes).toBeGreaterThanOrEqual(2048);
+      // A rescan needs the session and the CSRF token.
+      expect((await browser.call("sandbox/toolbox/scan", "POST", undefined, { "x-csrf-token": "wrong" })).status).toBe(403);
+      expect((await browser.call("sandbox/toolbox/scan", "POST")).status).toBe(200);
+      expect((await browser.call("sandbox/toolbox/scan", "GET")).status).toBe(404);
+      // Removal: CSRF first, then the tool goes, with how to get it back; the same id is then not found.
+      expect((await browser.call("sandbox/toolbox/npm%3Aleft-pad", "DELETE", undefined, { "x-csrf-token": "wrong" })).status).toBe(403);
+      expect(existsSync(join(box, "lib/node_modules/left-pad"))).toBe(true);
+      const removed = await browser.call("sandbox/toolbox/npm%3Aleft-pad", "DELETE");
+      expect(removed.status).toBe(200);
+      const body = await removed.json() as { removed: { installCmd: string }; toolbox: { tools: Array<{ id: string }>; history: Array<{ id: string }> } };
+      expect(body.removed.installCmd).toBe("npm install -g left-pad@1.3.0");
+      expect(body.toolbox.tools.some((t) => t.id === "npm:left-pad")).toBe(false);
+      expect(body.toolbox.history.at(-1)!.id).toBe("npm:left-pad");
+      expect(existsSync(join(box, "lib/node_modules/left-pad"))).toBe(false);
+      expect((await browser.call("sandbox/toolbox/npm%3Aleft-pad", "DELETE")).status).toBe(404);
+      expect((await browser.call("sandbox/toolbox/%E0%A4%A", "DELETE")).status).toBe(400);
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+    // Without a sandbox there is nothing to list.
+    const { deps: bare } = fixture();
+    const plain = client(serve(bare).base);
+    await plain.login();
+    expect((await plain.call("sandbox/toolbox")).status).toBe(503);
   });
 
   test("the sandbox status names what the kernel enforces and needs a session", async () => {
@@ -1972,7 +2018,7 @@ describe("agent console API", () => {
     disposers.push(() => remote.stop(true));
     const browser = client(serve(deps).base);
     await browser.login();
-    expect(await (await browser.call("mcp/transports")).json()).toMatchObject({ transports: ["streamable-http", "sse", "stdio"], stdioCommands: expect.arrayContaining(["npx", "uvx"]) });
+    expect(await (await browser.call("mcp/transports")).json()).toMatchObject({ transports: ["streamable-http", "sse", "stdio"], stdioCommands: expect.arrayContaining(["npx", "uvx"]), stdioMissing: expect.any(Array) });
     const created = await browser.call("mcp/servers", "POST", { id: "remote", name: "Remote", url: remote.url.href, allowPrivateNetwork: true, enabled: true });
     // The server's read-only hint alone enables nothing: the tool waits for the operator's approval.
     expect(await created.json()).toMatchObject({ server: { status: "connected", tools: [{ remoteName: "search", readOnly: true, registered: false }, { remoteName: "post", registered: false }] } });

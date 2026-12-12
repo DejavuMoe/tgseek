@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { McpClient } from "../src/mcp/client";
 import { McpManager } from "../src/mcp/manager";
-import { StdioTransport, stdioEnvironment } from "../src/mcp/stdio-client";
+import { missingCommandHelp, missingStdioCommands, resolveStdioCommand, StdioTransport, stdioEnvironment } from "../src/mcp/stdio-client";
 import { mcpServerConfigSchema, mcpServerPatchSchema } from "../src/mcp/types";
 import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
@@ -209,6 +209,68 @@ describe("MCP stdio transport", () => {
       expect(["PATH", "TZ", "LANG", "HOME", "TMPDIR", "FOO", "TOKEN"].includes(key) || /CACHE|CONFIG|DATA|npm_config/.test(key)).toBe(true);
     }
   });
+});
+
+describe("python3 for a stdio MCP server comes from the toolbox when the image has none (HY-4)", () => {
+  /** A `python3` an owner put into the toolbox: a launcher that runs Bun, so the fixture MCP server can answer. */
+  function toolboxPython(dataDir: string): string {
+    const bin = join(dataDir, "sandbox", "toolbox", "bin");
+    mkdirSync(bin, { recursive: true });
+    const file = join(bin, "python3");
+    writeFileSync(file, '#!/bin/sh\nexec bun "$@"\n');
+    chmodSync(file, 0o755);
+    return file;
+  }
+
+  test("without Python anywhere the command is missing and the help says how an owner installs it", () => {
+    const dataDir = tempDir("tgseek-mcp-nopy-");
+    expect(resolveStdioCommand("python3", dataDir, "")).toBeNull();
+    expect(missingStdioCommands(dataDir, "")).toContain("python3");
+    expect(missingStdioCommands(undefined, "")).toEqual([]);
+    const help = missingCommandHelp("python3");
+    expect(help).toContain("the image has no Python");
+    expect(help).toContain("uv python install");
+    expect(help).toContain("tgseek-pkg install python3");
+    expect(missingCommandHelp("uv")).toBe("MCP stdio command uv was not found.");
+  });
+
+  test("a server that needs python3 fails to start with that help, and the console is told it is missing", async () => {
+    const { dataDir, manager } = stdioFixture();
+    const saved = process.env.PATH;
+    process.env.PATH = "";
+    cleanup.push(() => { process.env.PATH = saved; });
+    expect(manager.missingStdioCommands()).toContain("python3");
+    const config = mcpServerConfigSchema.parse({ id: "py", name: "Py", transport: "stdio", command: "python3", args: ["-m", "server"] });
+    const transport = new StdioTransport(config, { vault: new SecretsVault(freshRepos().secrets, { key: TEST_KEY }), dataDir });
+    await expect(transport.request("initialize", {}, AbortSignal.timeout(2_000))).rejects.toThrow("install it");
+  });
+
+  test.skipIf(!posix)("the toolbox's python3 is found, and its libraries are on the child's search path", () => {
+    const dataDir = tempDir("tgseek-mcp-py-");
+    const python = toolboxPython(dataDir);
+    const toolbox = join(dataDir, "sandbox", "toolbox");
+    expect(resolveStdioCommand("python3", dataDir, "")).toEqual({ executable: python, toolbox });
+    expect(missingStdioCommands(dataDir, "")).not.toContain("python3");
+    // A python3 on PATH wins; nothing else is taken from the toolbox (not even for another allowed command).
+    expect(resolveStdioCommand("python3", dataDir, join(dataDir, "sandbox", "toolbox", "bin"))?.toolbox).toBeUndefined();
+    expect(resolveStdioCommand("node", dataDir, "")).toBeNull();
+    const config = mcpServerConfigSchema.parse({ id: "py", name: "Py", transport: "stdio", command: "python3" });
+    const env = stdioEnvironment(config, join(dataDir, "mcp-work", "py"), {}, toolbox);
+    expect(env.PATH!.startsWith(`${join(toolbox, "bin")}:${join(toolbox, "usr", "bin")}:`)).toBe(true);
+    expect(env.LD_LIBRARY_PATH).toContain(join(toolbox, "usr", "lib", "x86_64-linux-gnu"));
+    expect(stdioEnvironment(config, join(dataDir, "mcp-work", "py"), {}).LD_LIBRARY_PATH).toBeUndefined();
+  });
+
+  test.skipIf(!posix)("a server runs through the toolbox's python3", async () => {
+    const { dataDir, script, manager } = stdioFixture();
+    toolboxPython(dataDir);
+    const saved = process.env.PATH;
+    // Bun must stay reachable for the launcher; `python3` itself is not on PATH
+    process.env.PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
+    cleanup.push(() => { process.env.PATH = saved; });
+    const view = await manager.create({ id: "py", name: "Py", transport: "stdio", command: "python3", args: [script], enabled: true, timeoutMs: 10_000 });
+    expect(view.status).toBe("connected");
+  }, 15_000);
 });
 
 describe("MCP legacy SSE transport", () => {

@@ -46,7 +46,7 @@ import { ToolError } from "../tools/types";
 import type { ToolExecutor } from "../tools/executor";
 import { McpClient, type McpClientOptions } from "./client";
 import "./sse-client";
-import "./stdio-client";
+import { missingStdioCommands } from "./stdio-client";
 import { mcpServerConfigSchema, type McpServerConfig, type mcpToolSchema } from "./types";
 
 const MAX_SERVERS = 100;
@@ -219,6 +219,11 @@ export class McpManager {
 
   list(): McpServerView[] {
     return [...this.servers.values()].map((server) => this.view(server));
+  }
+
+  /** Allowed stdio commands that are not available now (the image has no Python until an owner installs one). */
+  missingStdioCommands(): string[] {
+    return missingStdioCommands(this.options.dataDir);
   }
 
   get(id: string): McpServerView {
