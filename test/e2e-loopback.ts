@@ -1,13 +1,15 @@
 import { expect } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attachedTools, isLoadResult, loadCall, reachableTools } from "./e2e-tool-load";
+import { AUTONOMOUS_PASS_PROMPT } from "../src/learning/autonomous";
 import { LEARNING_PASS_PROMPT } from "../src/learning/pipeline";
 import { REFLECTION_PROMPT } from "../src/learning/reflection";
 import { SKILL_DRAFT_PROMPT } from "../src/learning/skills";
 import { AUTO_EXTRACT_PROMPT, SEGMENT_EXTRACT_PROMPT, WRITE_DECISION_PROMPT } from "../src/memory/auto-extract";
 import { EPISODE_PROMPT } from "../src/memory/episodes";
+import { removeTree } from "../src/sandbox/skill-scripts";
 import { totpCode } from "../src/web-admin/totp";
 import { channelPluginV063, INGRESS_KEY } from "./fixtures/loopback-channel";
 
@@ -33,7 +35,7 @@ export async function until<T>(what: string, probe: () => T | undefined | false 
 // ---- the scripted model --------------------------------------------------------
 
 export interface Step { tool: string; args: Record<string, unknown> }
-type Kind = "chat" | "plugin" | "extract" | "decision" | "episode" | "learning" | "skill" | "reflection" | "flush" | "compaction";
+type Kind = "chat" | "plugin" | "extract" | "decision" | "episode" | "learning" | "autonomous" | "skill" | "reflection" | "flush" | "compaction";
 
 export interface ModelRequest {
   kind: Kind;
@@ -59,7 +61,14 @@ const lastMarker = (text: string) => [...text.matchAll(MARKER_RE)].at(-1)?.[1] ?
 type Cleanups = Array<() => unknown>;
 const SECOND_KEY = "sk-e2e-v065-alternate-fixture";
 
-function mockModels(cleanups: Cleanups, scripts: Record<string, Step[]>, rotateOn?: string) {
+interface LoopbackOptions {
+  alternate?: string;
+  rotateOn?: string;
+  preload?: string;
+  respond?: (request: ModelRequest) => unknown;
+}
+
+function mockModels(cleanups: Cleanups, scripts: Record<string, Step[]>, options: LoopbackOptions) {
   const requests: ModelRequest[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -79,6 +88,7 @@ function mockModels(cleanups: Cleanups, scripts: Record<string, Step[]>, rotateO
         : lead === WRITE_DECISION_PROMPT ? "decision"
         : lead === EPISODE_PROMPT ? "episode"
         : lead === LEARNING_PASS_PROMPT ? "learning"
+        : lead === AUTONOMOUS_PASS_PROMPT ? "autonomous"
         : lead === SKILL_DRAFT_PROMPT ? "skill"
         : lead === REFLECTION_PROMPT ? "reflection"
         : lead === SEGMENT_EXTRACT_PROMPT ? "flush"
@@ -107,7 +117,7 @@ function mockModels(cleanups: Cleanups, scripts: Record<string, Step[]>, rotateO
         model: body.model, attached: attachedTools(body.tools), key,
       };
       requests.push(record);
-      if (rotateOn && marker === rotateOn && key === "primary") return new Response(null, { status: 429 });
+      if (options.rotateOn && marker === options.rotateOn && key === "primary") return new Response(null, { status: 429 });
 
       const usage = { prompt_tokens: Math.ceil(raw.length / 4), completion_tokens: 6, total_tokens: Math.ceil(raw.length / 4) + 6 };
       const reply = (message: Record<string, unknown>, finish: string) => Response.json({
@@ -116,11 +126,14 @@ function mockModels(cleanups: Cleanups, scripts: Record<string, Step[]>, rotateO
         usage,
       });
       const jsonReply = (value: unknown) => reply({ content: JSON.stringify(value) }, "stop");
+      const override = await options.respond?.(record);
+      if (override !== undefined) return jsonReply(override);
       switch (kind) {
         case "plugin": return reply({ content: RECAP_SUMMARY }, "stop");
         case "extract": return jsonReply({ facts: [], correction: null, praise: false, remember: false });
         case "decision": return jsonReply({ decisions: [] });
         case "episode": return jsonReply({ title: "Talk about plugins", request: "Chatting", actions: "", result: "Answered", outcome: "done" });
+        case "autonomous":
         case "learning": return jsonReply({ lessons: [], skillRevision: null });
         case "skill": return jsonReply({ worthSkill: false, coveredBy: null, content: "", reason: "nothing repeated" });
         case "reflection": return jsonReply({ lessons: [], retire: [], preferences: [], skillProposals: [] });
@@ -162,18 +175,18 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function startTgseek(cleanups: Cleanups) {
-  const dataDir = mkdtempSync(join(tmpdir(), "tgseek-e2e-loopback-"));
-  cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
-  const port = await freePort();
+async function startTgseek(cleanups: Cleanups, dataDir: string, port: number, preload?: string) {
   const env: Record<string, string> = {};
   for (const name of ["PATH", "Path", "SystemRoot", "TEMP", "TMP", "HOME", "USERPROFILE"]) {
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }
   Object.assign(env, { DATA_DIR: dataDir, ADMIN_WEB_BIND: "127.0.0.1", ADMIN_WEB_PORT: String(port), TZ: "UTC" });
-  const child = Bun.spawn([process.execPath, "run", ENTRY], { env, stdout: "pipe", stderr: "pipe" });
-  cleanups.push(() => child.kill("SIGKILL"));
+  const child = Bun.spawn([process.execPath, "run", ...(preload ? ["--preload", preload] : []), ENTRY], { env, stdout: "pipe", stderr: "pipe" });
+  cleanups.push(async () => {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+  });
   let stdout = "";
   const pump = (async () => {
     const decoder = new TextDecoder();
@@ -250,7 +263,11 @@ class Console {
 
 // ---- the loopback channel ------------------------------------------------------------
 
-interface OutboxEntry { kind: "text" | "draft" | "edit" | "delete" | "answer"; chatId: string; text?: string; id?: string; replyTo?: string }
+interface OutboxEntry {
+  kind: "text" | "draft" | "edit" | "delete" | "answer";
+  chatId: string; text?: string; id?: string; replyTo?: string;
+  buttons?: Array<Array<{ text: string; data: string }>>;
+}
 interface Speaker { userId: string; name: string }
 export const OWNER: Speaker = { userId: OWNER_ID, name: "Owner" };
 export const MEMBER: Speaker = { userId: MEMBER_ID, name: "Mallory" };
@@ -269,6 +286,7 @@ function channelClient(base: string, instanceId: string) {
   const texts = async (chatId: string) => (await outbox()).filter((e) => (e.kind === "text" || e.kind === "edit") && e.chatId === chatId).map((e) => e.text ?? "");
   return {
     dm: (who: Speaker, text: string) => post({ ...who, text }),
+    press: (who: Speaker, data: string) => post({ ...who, action: { data } }),
     group: (chatId: string, who: Speaker, text: string, mention = false) => post({ ...who, chatId, title: `Group ${chatId}`, text, mention }),
     outbox,
     texts,
@@ -293,9 +311,13 @@ export const upload = (pkg: { manifest: Record<string, unknown>; bundle: Uint8Ar
   for (const [key, value] of Object.entries(fields)) form.set(key, value);
   return form;
 };
-export async function setupLoopback(cleanups: Cleanups, scripts: Record<string, Step[]>, options: { rotateOn?: string; alternate?: string } = {}) {
-  const models = mockModels(cleanups, scripts, options.rotateOn);
-  const app = await startTgseek(cleanups);
+export async function setupLoopback(cleanups: Cleanups, scripts: Record<string, Step[]>, options: LoopbackOptions = {}) {
+  const models = mockModels(cleanups, scripts, options);
+  const dataDir = mkdtempSync(join(tmpdir(), "tgseek-e2e-loopback-"));
+  cleanups.push(() => removeTree(dataDir));
+  const port = await freePort();
+  const start = () => startTgseek(cleanups, dataDir, port, options.preload);
+  const app = await start();
   const admin = new Console(app.base);
   const token = /ADMIN_AUTH_TOKEN: (\S+)/.exec(app.output())?.[1] ?? "";
   expect(await admin.login({ token })).toBe(200);
@@ -328,5 +350,5 @@ export async function setupLoopback(cleanups: Cleanups, scripts: Record<string, 
     await admin.ok("PUT", "/api/onboarding/access", { scopeKey: scope, access: "everyone" });
     await admin.ok("PUT", `/api/chats/${enc(scope)}/conversation`, { streaming: "off", locale: "en" });
   }
-  return { models, app, admin, chat };
+  return { models, app, admin, chat, start };
 }
