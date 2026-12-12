@@ -1,4 +1,4 @@
-import type { UsageRepo, UsageSpend } from "../db/repo/usage";
+import type { SpendFilter, SpendSnapshot, UsageRepo, UsageSpend } from "../db/repo/usage";
 import { startOfLocalDay } from "../learning/safety";
 import type { Scope } from "../scope";
 import type { RuntimeSettingsValues } from "../settings";
@@ -68,7 +68,7 @@ export interface BudgetGate {
 export const BUDGET_SKIP_DETAIL = "today's model budget is used up";
 
 export interface BudgetDeps {
-  usage: Pick<UsageRepo, "spend" | "spendRevision">;
+  usage: Pick<UsageRepo, "spendSnapshot">;
   settings: () => Pick<
     RuntimeSettingsValues,
     "budgetDailyUsd" | "budgetDailyTokens" | "budgetChatDailyUsd" | "budgetChatDailyTokens" | "budgetMemberDailyUsd" | "budgetMemberDailyTokens" | "budgetOwnersExempt"
@@ -79,6 +79,8 @@ export interface BudgetDeps {
 
 /** Refresh even without a local write, e.g. after a database maintenance operation. */
 const CACHE_MS = 3_000;
+
+const enabled = (limit: BudgetLimit) => limit.usd > 0 || limit.tokens > 0;
 
 /** The profile scope of one person on one channel instance: what usage is filed under and the member budget counts. */
 export function callerKeyOf(instanceId: string, userId: string | null | undefined): string | undefined {
@@ -96,7 +98,7 @@ export function callerKeyOf(instanceId: string, userId: string | null | undefine
  */
 export class BudgetService {
   private readonly now: () => number;
-  private readonly cache = new Map<string, { at: number; revision: number; spend: UsageSpend }>();
+  private readonly cache = new Map<string, { at: number; snapshot: SpendSnapshot }>();
 
   constructor(private readonly deps: BudgetDeps) {
     this.now = deps.now ?? Date.now;
@@ -113,25 +115,34 @@ export class BudgetService {
 
   /** Whether any budget is set at all (the checks cost nothing when none is). */
   active(): boolean {
-    return Object.values(this.limits()).some((limit) => limit.usd > 0 || limit.tokens > 0);
+    return Object.values(this.limits()).some(enabled);
+  }
+
+  private today() {
+    const now = this.now();
+    return { now, day: startOfLocalDay(now, this.deps.timeZone) };
   }
 
   dayStart(): number {
-    return startOfLocalDay(this.now(), this.deps.timeZone);
+    return this.today().day;
   }
 
   /** What was spent today: by everything, by one conversation or by one person. */
-  spent(by: { scopeKey?: string; callerKey?: string } = {}): UsageSpend {
-    const day = this.dayStart();
-    const key = `${day}|${by.scopeKey ?? ""}|${by.callerKey ?? ""}`;
+  spent(by: SpendFilter = {}): UsageSpend {
+    return this.readSpend(this.today(), by);
+  }
+
+  private readSpend({ now, day }: { now: number; day: number }, by: SpendFilter = {}): UsageSpend {
+    const key = JSON.stringify([day, by.scopeKey, by.callerKey]);
     const known = this.cache.get(key);
-    const now = this.now();
-    const revision = this.deps.usage.spendRevision;
-    if (known && known.revision === revision && now - known.at < CACHE_MS && now >= known.at) return known.spend;
-    if (this.cache.size > 2_000) this.cache.clear();
-    const spend = this.deps.usage.spend(day, by);
-    this.cache.set(key, { at: now, revision, spend });
-    return spend;
+    const recent = known && now >= known.at && now - known.at < CACHE_MS ? known : undefined;
+    const snapshot = this.deps.usage.spendSnapshot(day, by, recent?.snapshot);
+    // Appending a delta must not postpone the periodic refresh after out-of-band maintenance.
+    if (snapshot !== recent?.snapshot && snapshot.revision !== null) {
+      if (this.cache.size >= 2_000 && !known) this.cache.clear();
+      this.cache.set(key, { at: recent?.at ?? now, snapshot });
+    }
+    return { ...snapshot.spend };
   }
 
   /** Forgets the cached sums (after a setting changed, or in tests). */
@@ -148,18 +159,23 @@ export class BudgetService {
     } : spent;
     const over = (limit: BudgetLimit, spend: UsageSpend) =>
       (limit.tokens > 0 && spend.tokens >= limit.tokens) || (limit.usd > 0 && spend.costMicroUsd >= limit.usd * 1_000_000);
-    const set = (limit: BudgetLimit) => limit.usd > 0 || limit.tokens > 0;
-    if (set(limits.global)) {
-      const spend = withPending(this.spent());
+    const global = enabled(limits.global);
+    const chat = enabled(limits.chat) && subject.scopeKey;
+    const member = enabled(limits.member) && subject.callerKey;
+    if (!global && !chat && !member) return null;
+    // All applicable limits belong to the same local day, even at midnight.
+    const today = this.today();
+    if (global) {
+      const spend = withPending(this.readSpend(today));
       if (over(limits.global, spend)) return { kind: "global", subject: null, limit: limits.global, spent: spend };
     }
-    if (set(limits.chat) && subject.scopeKey) {
-      const spend = withPending(this.spent({ scopeKey: subject.scopeKey }));
-      if (over(limits.chat, spend)) return { kind: "chat", subject: subject.scopeKey, limit: limits.chat, spent: spend };
+    if (chat) {
+      const spend = withPending(this.readSpend(today, { scopeKey: chat }));
+      if (over(limits.chat, spend)) return { kind: "chat", subject: chat, limit: limits.chat, spent: spend };
     }
-    if (set(limits.member) && subject.callerKey) {
-      const spend = withPending(this.spent({ callerKey: subject.callerKey }));
-      if (over(limits.member, spend)) return { kind: "member", subject: subject.callerKey, limit: limits.member, spent: spend };
+    if (member) {
+      const spend = withPending(this.readSpend(today, { callerKey: member }));
+      if (over(limits.member, spend)) return { kind: "member", subject: member, limit: limits.member, spent: spend };
     }
     return null;
   }

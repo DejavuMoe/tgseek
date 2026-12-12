@@ -183,7 +183,8 @@ describe("daily budgets (MG-3)", () => {
     const budget = new BudgetService({ usage: repos.usage, settings: () => settings, timeZone: "UTC", now: () => now });
     const spend = (scopeKey: string, callerKey: string | undefined, tokens: number, costMicroUsd: number | null, createdAt = now) =>
       repos.usage.record({ createdAt, slot: "chat", providerId: "p", modelId: "m", inputTokens: tokens, outputTokens: 0, scopeKey, callerKey, costMicroUsd: costMicroUsd ?? undefined, purpose: "chat" });
-    return { repos, budget, settings, spend, advance: (ms: number) => { now += ms; budget.reset(); } };
+    const tick = (ms: number) => { now += ms; };
+    return { repos, budget, settings, spend, tick, advance: (ms: number) => { tick(ms); budget.reset(); } };
   }
 
   test("no budget stops nothing; the widest used-up budget is named first", () => {
@@ -213,6 +214,103 @@ describe("daily budgets (MG-3)", () => {
     expect(budget.check({ scopeKey: GROUP_SCOPE })).toMatchObject({ kind: "global", spent: { tokens: 5_000, costMicroUsd: 0 } });
     advance(86_400_000);
     expect(budget.check({ scopeKey: GROUP_SCOPE })).toBeNull();
+  });
+
+  test("incremental balances match the ledger for late rows, ties, failures and mixed subjects", () => {
+    const { repos, budget, spend } = setup({});
+    using _db = repos.db;
+    const alice = callerKeyOf(INSTANCE, "42")!;
+    const bob = callerKeyOf(INSTANCE, "43")!;
+    const filters = [{}, { scopeKey: GROUP_SCOPE }, { callerKey: alice }, { scopeKey: GROUP_SCOPE, callerKey: alice }];
+    const compare = () => {
+      for (const by of filters) expect(budget.spent(by)).toEqual(repos.usage.spend(budget.dayStart(), by));
+    };
+    spend(GROUP_SCOPE, alice, 7, 13);
+    compare();
+    spend(OWNER_DM, alice, 3, null, day - 60_000);
+    spend(GROUP_SCOPE, bob, 21, 4);
+    spend(GROUP_SCOPE, alice, 500, 30, budget.dayStart() - 1);
+    compare();
+    repos.usage.record({
+      createdAt: day, scopeKey: GROUP_SCOPE, callerKey: alice, slot: "chat", providerId: "p", modelId: "m",
+      inputTokens: -1, outputTokens: 2, costMicroUsd: 2.7, ok: false,
+    });
+    compare();
+    expect(budget.spent()).toEqual({ tokens: 33, costMicroUsd: 20 });
+    expect(budget.spent({ callerKey: alice })).toEqual({ tokens: 12, costMicroUsd: 16 });
+    expect(budget.spent({ scopeKey: GROUP_SCOPE, callerKey: alice })).toEqual({ tokens: 9, costMicroUsd: 16 });
+    for (let i = 0; i < 320; i++) spend(OWNER_DM, bob, 1, 0);
+    compare();
+  });
+
+  test("a committed purge, a rollback and a reused row id cannot corrupt the daily balance", () => {
+    const { repos, budget, spend } = setup({ budgetDailyTokens: 20 });
+    using db = repos.db;
+    spend(GROUP_SCOPE, undefined, 10, 5);
+    expect(budget.spent().tokens).toBe(10);
+    expect(() => db.transaction(() => {
+      spend(GROUP_SCOPE, undefined, 100, 50);
+      expect(budget.check({})?.kind).toBe("global");
+      throw new Error("roll back");
+    })()).toThrow("roll back");
+    expect(budget.check({})).toBeNull();
+    spend(GROUP_SCOPE, undefined, 10, 5);
+    expect(budget.spent()).toEqual({ tokens: 20, costMicroUsd: 10 });
+    expect(repos.usage.purgeOlderThan(day + 1)).toBe(2);
+    expect(budget.spent()).toEqual({ tokens: 0, costMicroUsd: 0 });
+    db.transaction(() => spend(GROUP_SCOPE, undefined, 2, 3))();
+    expect(budget.spent()).toEqual({ tokens: 2, costMicroUsd: 3 });
+  });
+
+  test("frequent writes never postpone a full refresh or double-count another writer's rows", () => {
+    const { repos, budget, spend, tick } = setup({});
+    using db = repos.db;
+    spend(GROUP_SCOPE, undefined, 5, 2);
+    expect(budget.spent().tokens).toBe(5);
+    db.run("UPDATE usage_events SET input_tokens = 10");
+    for (let i = 0; i < 2; i++) {
+      tick(1_000);
+      spend(GROUP_SCOPE, undefined, 1, 0);
+      budget.spent();
+    }
+    db.run("INSERT INTO usage_events (created_at, slot, provider_id, model_id, input_tokens) VALUES (?, 'chat', 'p', 'm', 8)", [day]);
+    tick(1_000);
+    expect(budget.spent().tokens).toBe(20);
+    spend(GROUP_SCOPE, undefined, 1, 0);
+    expect(budget.spent().tokens).toBe(21);
+    db.run("UPDATE usage_events SET input_tokens = 0");
+    tick(-1);
+    expect(budget.spent().tokens).toBe(0);
+  });
+
+  test("an admission reads one clock instant for all three limits at local midnight", () => {
+    const { repos, settings, spend } = setup({ budgetDailyTokens: 99, budgetChatDailyTokens: 99, budgetMemberDailyTokens: 10 });
+    using _db = repos.db;
+    const callerKey = callerKeyOf(INSTANCE, "42")!;
+    spend(GROUP_SCOPE, callerKey, 10, 4);
+    let at = day + 4 * 3_600_000 - 1;
+    const budget = new BudgetService({ usage: repos.usage, settings: () => settings, timeZone: "Asia/Taipei", now: () => at++ });
+    expect(budget.check({ scopeKey: GROUP_SCOPE, callerKey })?.kind).toBe("member");
+    expect(budget.check({ scopeKey: GROUP_SCOPE, callerKey })).toBeNull();
+  });
+
+  test("a snapshot cannot transfer spend to a different member or time window", () => {
+    const { repos, budget, spend, tick } = setup({});
+    using _db = repos.db;
+    const callerKey = callerKeyOf(INSTANCE, "42")!;
+    spend(GROUP_SCOPE, callerKey, 8, 12);
+    const from = budget.dayStart();
+    const initial = repos.usage.spendSnapshot(from, { callerKey });
+    expect(repos.usage.spendSnapshot(from, { callerKey }, initial)).toBe(initial);
+    expect(repos.usage.spendSnapshot(from, { callerKey: callerKeyOf(INSTANCE, "43")! }, initial).spend.tokens).toBe(0);
+    expect(repos.usage.spendSnapshot(day + 1, { callerKey }, initial).spend.tokens).toBe(0);
+    const copy = budget.spent();
+    copy.tokens = 99;
+    expect(budget.spent().tokens).toBe(8);
+    tick(12 * 3_600_000 - 1);
+    expect(budget.spent().tokens).toBe(8);
+    tick(1);
+    expect(budget.spent().tokens).toBe(0);
   });
 
   test("an owner's own request is exempt only while the setting says so", () => {

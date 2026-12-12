@@ -35,6 +35,21 @@ interface UsageTotals {
   unpricedTokens: number;
 }
 
+/** A balance and the last ledger row included in it. */
+export interface SpendSnapshot extends SpendFilter {
+  readonly sinceMs: number;
+  /** Local writes and changes by other SQLite connections are tracked separately. */
+  readonly revision: number | null;
+  readonly dataVersion: number;
+  readonly lastId: number;
+  readonly spend: UsageSpend;
+}
+
+export interface SpendFilter {
+  readonly scopeKey?: string;
+  readonly callerKey?: string;
+}
+
 /** What one day, conversation or person spent. */
 export interface UsageSpend {
   tokens: number;
@@ -55,13 +70,22 @@ const TOTALS = `
 
 const TOKENS = "max(input_tokens, 0) + max(output_tokens, 0)";
 
+// A quiet caller should use its own index instead of scanning a large burst from other conversations.
+const MAX_DELTA_WRITES = 256;
+
 /** Rows written before purposes existed have none; they are reported as `other`. */
 const PURPOSE = "CASE WHEN purpose = '' THEN 'other' ELSE purpose END";
 
 export class UsageRepo {
-  /** Monotonic in this process. A budget cache must observe completed calls immediately. */
+  /** Local writes to usage_events, counted by `record` and `purgeOlderThan`. */
   private revision = 0;
-  get spendRevision(): number { return this.revision; }
+  /**
+   * The revision of the last write that changed or removed rows already counted.
+   * A cached balance adds only rows with a higher id, so every path that UPDATEs or
+   * DELETEs existing rows must set `lastPurge = ++this.revision`, as `purgeOlderThan` does;
+   * this connection's own writes do not change `data_version`.
+   */
+  private lastPurge = 0;
 
   constructor(private readonly db: Db) {}
 
@@ -83,9 +107,34 @@ export class UsageRepo {
   }
 
   /** Tokens and cost since `sinceMs`: of everything, of one conversation, or of one person. */
-  spend(sinceMs: number, by: { scopeKey?: string; callerKey?: string } = {}): UsageSpend {
+  spend(sinceMs: number, by: SpendFilter = {}): UsageSpend {
+    return this.spendSnapshot(sinceMs, by).spend;
+  }
+
+  private reusable(sinceMs: number, by: SpendFilter, snapshot?: SpendSnapshot): SpendSnapshot | undefined {
+    if (!snapshot || snapshot.revision === null || snapshot.revision < this.lastPurge) return;
+    if (snapshot.sinceMs !== sinceMs || snapshot.scopeKey !== by.scopeKey || snapshot.callerKey !== by.callerKey) return;
+    const writes = this.revision - snapshot.revision;
+    if (writes >= 0 && writes <= MAX_DELTA_WRITES) return snapshot;
+  }
+
+  /** Refresh a cached sum for the same time window and subjects. A purge invalidates every prior sum. */
+  spendSnapshot(sinceMs: number, by: SpendFilter, previous?: SpendSnapshot): SpendSnapshot {
+    // A transaction may roll back and reuse row ids. Do not cache an uncommitted balance.
+    const committed = !this.db.inTransaction;
+    const base = committed ? this.reusable(sinceMs, by, previous) : undefined;
+    if (base?.revision === this.revision) return base;
+
+    const afterId = base?.lastId ?? 0;
     const where = ["created_at >= ?"];
     const args: (string | number)[] = [sinceMs];
+    // In the short interval between checks, seek by the AUTOINCREMENT primary key.
+    // Otherwise SQLite can walk the entire day through the scope or caller index.
+    const scan = afterId > 0 ? "NOT INDEXED" : "";
+    if (afterId > 0) {
+      where.push("id > ?");
+      args.push(afterId);
+    }
     if (by.scopeKey !== undefined) {
       where.push("scope_key = ?");
       args.push(by.scopeKey);
@@ -94,10 +143,27 @@ export class UsageRepo {
       where.push("caller_key = ?");
       args.push(by.callerKey);
     }
-    return this.db.query<UsageSpend, (string | number)[]>(
-      `SELECT COALESCE(SUM(${TOKENS}), 0) AS tokens, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd
-       FROM usage_events WHERE ${where.join(" AND ")}`,
+    // Capture the last id in the same SQLite snapshot, even when no new row matched this filter.
+    const row = this.db.query<UsageSpend & { lastId: number; dataVersion: number }, (string | number)[]>(
+      `SELECT COALESCE(SUM(${TOKENS}), 0) AS tokens, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd,
+              COALESCE((SELECT MAX(id) FROM usage_events), 0) AS lastId,
+              (SELECT data_version FROM pragma_data_version) AS dataVersion
+       FROM usage_events ${scan} WHERE ${where.join(" AND ")}`,
     ).get(...args)!;
+    // An external writer may have changed an earlier row. Discard the delta and recompute once.
+    if (base && row.dataVersion !== base.dataVersion) return this.spendSnapshot(sinceMs, by);
+    return {
+      sinceMs,
+      scopeKey: by.scopeKey,
+      callerKey: by.callerKey,
+      revision: committed && Number.isSafeInteger(row.lastId) ? this.revision : null,
+      dataVersion: row.dataVersion,
+      lastId: row.lastId,
+      spend: {
+        tokens: (base?.spend.tokens ?? 0) + row.tokens,
+        costMicroUsd: (base?.spend.costMicroUsd ?? 0) + row.costMicroUsd,
+      },
+    };
   }
 
   /** The conversations that spent most since `sinceMs`. */
@@ -138,7 +204,7 @@ export class UsageRepo {
 
   purgeOlderThan(cutoffMs: number): number {
     const count = this.db.query("DELETE FROM usage_events WHERE created_at < ?").run(cutoffMs).changes;
-    if (count) this.revision++;
+    if (count) this.lastPurge = ++this.revision;
     return count;
   }
 }
