@@ -1,5 +1,5 @@
 /**
- * Learning after the turn (LE-1, LE-2): the one pipeline a finished
+ * Learning after the turn: the one pipeline a finished
  * conversation turn passes through.
  *
  * 1. At once, without a model: the turn's outcome is recorded
@@ -19,7 +19,7 @@
  *    before this step.
  *
  * A reaction on a reply (`onReaction`) is feedback too. Only the person the
- * reply was for, or an owner, can give it (M16).
+ * reply was for, or an owner, can give it.
  *
  * Where a lesson may be stored is decided in `LessonStore.propose` from whose
  * turn it was, never by the model. A failed model call or an invalid answer
@@ -44,7 +44,7 @@ import type { LearningBudget } from "./safety";
 import type { SkillLifecycle } from "./skills";
 import { isRephrase, relevance, termsOf } from "./text";
 
-/** A turn with at least this many tool calls is worth a look (LE-2), and without an error it is a workflow. */
+/** A turn with at least this many tool calls is worth a look, and without an error it is a workflow. */
 export const LEARN_MIN_TOOLS = 3;
 /** A repeated request counts as a rephrase when it comes this soon after the turn before. */
 export const REPHRASE_WINDOW_MS = 5 * 60_000;
@@ -329,7 +329,7 @@ export class LearningPipeline {
   }
 
   /**
-   * A reaction on a message (LE-1, M18). It counts only on a reply the agent
+   * A reaction on a message. It counts only on a reply the agent
    * sent for a turn, and only from the person that turn was for or from an
    * owner: nobody rates the answers given to someone else. Never throws.
    */
@@ -356,7 +356,7 @@ export class LearningPipeline {
   }
 
   /**
-   * A plugin reports how a piece of work ended (v0.6.4, PL-1). It is kept as
+   * A plugin reports how a piece of work ended (v0.6.4). It is kept as
    * a trace of that turn, marked as untrusted evidence: the operator sees it
    * with the turn's other traces, and nothing is learned from it (the review
    * leaves untrusted traces out, as it does those of autonomous runs). It
@@ -412,7 +412,7 @@ export class LearningPipeline {
 
     if (report.signals.length === 0) return { ...report, skipped: "no-signal" };
     if (settings.lessonLearningMode === "off") return { ...report, skipped: "off" };
-    // A member teaches only how to answer them: without something they said there is nothing to keep (M16).
+    // A member teaches only how to answer them: without something they said there is nothing to keep.
     if (origin === "member" && (turn.callerId === null || !(report.signals.includes("correction") || report.signals.includes("remember")))) {
       return { ...report, skipped: "no-signal" };
     }
@@ -438,7 +438,7 @@ export class LearningPipeline {
       .sort((a, b) => b.score - a.score || b.lesson.confidence - a.lesson.confidence)
       .slice(0, SHOWN_LESSONS)
       .map(({ lesson }) => lesson);
-    // Skills are global text: only an owner's corrected or failed turn may propose a change to one (E16).
+    // Skills are global text: only an owner's corrected or failed turn may propose a change to one.
     const skillIds = turn.callerIsOwner ? [...new Set([...(corrected?.skills ?? []), ...(recovered ? turn.skillIds : [])])].slice(0, 2) : [];
     const skillTexts = skillIds.flatMap((id) => {
       const skill = skillsRepo.get(id);
@@ -483,7 +483,7 @@ export class LearningPipeline {
     let stored = 0;
     for (const item of plan.lessons) {
       if (stored >= MAX_LESSONS_PER_PASS) break;
-      // Text that came out of a tool result is evidence at most (E16).
+      // Text that came out of a tool result is evidence at most.
       if (item.fromToolOutput === true) {
         report.lessons.push({ status: "refused", reason: "copied" });
         continue;

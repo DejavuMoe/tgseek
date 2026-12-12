@@ -1,7 +1,7 @@
 import type { Db } from "../client";
 import { toOrigin, type LearningOrigin } from "./outcomes";
 
-/** What kind of item a ledger entry is about (LE-6). */
+/** What kind of item a ledger entry is about. */
 export const LEARNING_KINDS = ["fact", "profile", "lesson", "skill", "preference"] as const;
 export type LearningKind = (typeof LEARNING_KINDS)[number];
 

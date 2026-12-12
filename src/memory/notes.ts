@@ -1,5 +1,5 @@
 /**
- * Curated notes (ME-5): Markdown files reserved by the core.
+ * Curated notes: Markdown files reserved by the core.
  *
  * - `MEMORY.md` of a conversation: what the chat is about, who is who and its
  *   standing rules, rewritten by nightly consolidation from the strongest

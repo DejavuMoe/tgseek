@@ -1,5 +1,5 @@
 /**
- * Engagement modes (roadmap CV-4): when a group message that does not address
+ * Engagement modes: when a group message that does not address
  * the assistant still wakes it, every way the follow-up window closes, and the
  * wake decision with and without it.
  */

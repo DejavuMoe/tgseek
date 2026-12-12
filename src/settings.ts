@@ -70,7 +70,7 @@ export type EpisodeMode = (typeof EPISODE_MODES)[number];
 /** How skill changes the agent writes land; `off` also stops it from proposing any by itself. */
 export const LEARNING_MODES = ["auto", "confirm", "off"] as const;
 export type LearningMode = (typeof LEARNING_MODES)[number];
-/** One mode per kind of learned item (E18): never, only after the owner approves, or at once. */
+/** One mode per kind of learned item: never, only after the owner approves, or at once. */
 export const LEARN_MODES = ["off", "confirm", "auto"] as const;
 export type LearnMode = (typeof LEARN_MODES)[number];
 export const LEARNING_DAILY_TOKENS_DEFAULT = 200_000;
@@ -175,14 +175,14 @@ export const runtimeSettingsSchema = z.strictObject({
   kbMaxChunks: z.number().int().min(1_000).max(500_000).default(50_000),
   /**
    * Language of the notices the core writes when a conversation has no locale
-   * of its own. A database from before `v0.6.3` keeps Chinese (E12); a new
+   * of its own. A database from before `v0.6.3` keeps Chinese; a new
    * installation stores the language chosen during setup.
    */
   defaultLocale: z.enum(LOCALES).default(FALLBACK_LOCALE),
   /** Web search; see `searchSettingsSchema`. Off until the operator configures it. */
   search: searchSettingsSchema.default(() => searchSettingsSchema.parse({})),
   /**
-   * Plugin development mode (PL-5): another build of an installed plugin may be
+   * Plugin development mode: another build of an installed plugin may be
    * uploaded with the development token, without a new approval, while it asks
    * for exactly the permissions the operator approved. Off by default.
    */

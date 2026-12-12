@@ -130,7 +130,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot" | "keyCooldowns">>;
   /** Daily model budgets, for the dashboard; absent: none are kept. */
   budget?: Pick<BudgetService, "limits" | "spent" | "dayStart">;
-  /** The tool registry: what each capability includes, and what a limited rule may name (AD-2, AD-5). */
+  /** The tool registry: what each capability includes, and what a limited rule may name. */
   tools?: { bundle(capability: Capability): string[] };
   multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;

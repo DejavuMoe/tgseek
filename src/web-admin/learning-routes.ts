@@ -4,10 +4,10 @@
  *
  * - `/api/learning/overview`: the modes, the daily budget, what waits for the
  *   owner and the weekly figures (corrections, repeated requests, tool
- *   failures, lessons, skills, tokens) for the dashboard (LE-9);
- * - `/api/learning/events`: the ledger, with approve, reject and undo (LE-6);
+ *   failures, lessons, skills, tokens) for the dashboard;
+ * - `/api/learning/events`: the ledger, with approve, reject and undo;
  * - `/api/learning/lessons`: the lessons by reach, with add, edit, retire and
- *   restore (LE-3);
+ *   restore;
  * - `/api/learning/chat`: one conversation's own learning switch.
  *
  * Text goes through the log redactor on the way out. Approving or undoing

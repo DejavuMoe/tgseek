@@ -5,7 +5,7 @@ export const TURN_STATUSES = ["ok", "failed", "timeout", "stopped"] as const;
 export type TurnStatus = (typeof TURN_STATUSES)[number];
 
 /**
- * Whose evidence something is (E16). `owner` is a paired owner, `moderator`
+ * Whose evidence something is. `owner` is a paired owner, `moderator`
  * someone who may manage the conversation, `member` anyone else. `autonomous`
  * marks a goal, background or scheduled run (it learns under its creator's
  * authority only) and `untrusted` text that came from a tool result or a page.
@@ -111,7 +111,7 @@ function toOutcome(row: Row): TurnOutcome {
   };
 }
 
-/** Figures of a period for the dashboard (LE-9). Rates are derived by the caller. */
+/** Figures of a period for the dashboard. Rates are derived by the caller. */
 export interface OutcomeStats {
   turns: number;
   failed: number;

@@ -1,5 +1,5 @@
 /**
- * `plugin_scope` (PL-2): a moderator decides whether a running plugin acts in
+ * `plugin_scope`: a moderator decides whether a running plugin acts in
  * their own conversation. The tool grants nothing and writes only the switch
  * of the trusted conversation, never one named by the model.
  */

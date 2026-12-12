@@ -2,7 +2,17 @@
 
 English | [简体中文](zh-CN/manual-test.md)
 
-Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. The automated counterparts are `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model), `test/e2e-v050.test.ts` (one real process with a loopback channel plugin and scripted model endpoints: channel-native tools, multimodal slots, memory and knowledge base, skill evolution, goals, background tasks), `test/e2e-v060.test.ts` (transcript follow-up, lane privacy, compaction, overflow retry, a slow tool handed to a background task), `test/e2e-v061.test.ts` (slot stand-ins, profiles across chats, superseded memories, episodes, knowledge-base import, cited answers, strict mode, shared global documents), `test/e2e-v063.test.ts` (streamed drafts and placeholder edits, follow-up and strict engagement, the closed-group notice with owner buttons, web search with cited sources, stopping a draft, a model that refuses streaming, localized notices) and `scripts/smoke.sh` (the container); this list covers what only live platforms can show.
+Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) are example messages to the bot; ⚠️ marks security and privacy boundaries that must always be tested. Use live platforms to supplement these automated checks.
+
+- `test/e2e-v040.test.ts` (one real process with a mock OneBot implementation and a mock model)
+- `test/e2e-v050.test.ts` (one real process with a loopback channel plugin and scripted model endpoints: channel-native tools, multimodal slots, memory and knowledge base, skill evolution, goals, background tasks)
+- `test/e2e-v060.test.ts` (transcript follow-up, lane privacy, compaction, overflow retry, a slow tool handed to a background task)
+- `test/e2e-v061.test.ts` (slot stand-ins, profiles across chats, superseded memories, episodes, knowledge-base import, cited answers, strict mode, shared global documents)
+- `test/e2e-v062.test.ts` (corrections, reactions, lesson scope, skill drafts, undo and the learning budget)
+- `test/e2e-v063.test.ts` (streamed drafts and placeholder edits, follow-up and strict engagement, the closed-group notice with owner buttons, web search with cited sources, stopping a draft, a model that refuses streaming, localized notices)
+- `test/e2e-v064.test.ts` (plugin builds and approval, conversation switches, commands, model budgets, memory and development uploads)
+- `test/e2e-v065.test.ts` (model routing, key rotation, prompt prefix, on-demand tool loading, delegation and budget notices)
+- `scripts/smoke.sh` (container)
 
 ---
 
@@ -263,13 +273,22 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 
 ---
 
-## 9f. Model gateway and delegation
+## 9f. Model gateway and delegation ⚠️
 
-- [ ] Choose a model for group A and leave B on the default. Simulate a 429 on a test provider. Verify rotation and the order of the saved masked rows after another save.
-- [ ] Give a member a small daily token allowance. Verify one localized stop notice, an owner notice and the usage, cache and price reports. Restore the limits.
-- [ ] Give a helper only a 15-minute delete window. Verify old messages and removal of members are refused. Cancel a grant to everyone and reopen the matrix.
-- [ ] In a test group enable each switch, check `/me` and verify a member cannot target someone else. Create and cancel a public reminder. Turn the switch off, request the action, check the owner notice contains no member text and choose Keep off.
-- [ ] Enable resources on a test MCP server, sync a document, then disable resources. Verify reads stop and a failed sync preserves existing documents.
+| # | Action | Expected result |
+| --- | --- | --- |
+| 9f.1 | Use a test provider with two keys and a model with known prices. Assign that model only to group A. In A and B, mention the bot and ask *"What is 6 × 7?"* | The provider records A’s chosen model and B’s default `chat` model. Both replies give 42. |
+| 9f.2 | Make the first key return HTTP 429 before any output in A. Ask *"What is 7 × 8?"* Save the provider again with both masked rows unchanged and reopen it. | The second key serves the same model and the bot answers 56 once. Both rows stay masked and in the same order. |
+| 9f.3 ⚠️ | With a paired owner reachable privately, have a regular member use more than one token today. Set the daily member limit to one token. In A, that member asks *"What is 8 × 9?"* twice, mentioning the bot each time. | Neither request reaches the model. The group sees one stop notice in its notice language. The owner gets one private budget notice. |
+| 9f.4 | Check **Dashboard** for today by group and model. Restore the limits and ask *"What is 8 × 9?"* again. | Usage and cached input agree with the provider’s reported counts. The estimate uses the configured rates. The blocked prompts added no usage. The next answer is 72. |
+| 9f.5 ⚠️ | In a test group where the bot can moderate, grant a helper with no other moderation rights only `mod_delete_batch` under `mod` with a 15-minute window. Reply to a fresh test message and then one from 20 minutes ago with *"Delete this message."* Reply to the author with *"Remove this member."* | Only the fresh message is deleted. The older one remains and the member stays in the group. |
+| 9f.6 ⚠️ | In the permissions matrix, select `mod` for everyone, cancel the confirmation and reopen the matrix. | No new grant to everyone was saved. The helper still has only the limited grant. |
+| 9f.7 ⚠️ | Enable self-mute, leaving, self-deletion and reminders one at a time. After each change a regular member sends `/me`. Reply to another member’s message with *"Mute this person for five minutes."* | `/me` reflects each enabled action and its applicable limits. The other member is never muted. |
+| 9f.8 | Ask *"Remind me here in ten minutes to water the fern."* Then *"List my reminders here."* and *"Cancel my fern reminder."* List them again. | The reminder is public in this group, belongs to the speaker and disappears from the pending list after cancellation. Nothing is posted when it was due. |
+| 9f.9 ⚠️ | In a group with no recent reminder requests, disable reminders. Ask *"Remind me in ten minutes to check sample 317."* As the owner, choose **Keep it off** privately. Repeat the request. | No reminder is set. The owner sees the group and category without the member’s text or “317”. The switch stays off and no second suggestion arrives. |
+| 9f.10 ⚠️ | Enable resources on a connected test MCP server offering `fern.md`. Create an **MCP resources** knowledge source and sync it. Disable resources, change the remote file and sync again. | The first sync imports the file. The second fails without a resource read. The previous document and its contents remain intact. |
+
+---
 
 ## 10. MCP
 

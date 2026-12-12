@@ -207,7 +207,7 @@ export interface PromptInput {
   runtimeSnapshot?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
-  /** PDF files of the triggering turn, for a model that reads documents (MG-8). */
+  /** PDF files of the triggering turn, for a model that reads documents. */
   documents?: LlmDocumentPart[];
   /**
    * Tool work of this lane's earlier turns, keyed by the message that triggered each turn
@@ -220,7 +220,7 @@ export interface PromptInput {
   omitted?: number;
   /** The caller is offered `spawn_background_task` in this turn. */
   canSpawnBackground?: boolean;
-  /** Kinds of action the speaker is offered nothing of here (`ToolExecutor.withheld`), named so a refusal can be truthful (AD-3). */
+  /** Kinds of action the speaker is offered nothing of here (`ToolExecutor.withheld`), named so a refusal can be truthful. */
   withheld?: readonly WithheldKind[];
 }
 
@@ -376,7 +376,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   }
 
   const messages: LlmMessage[] = [
-    // The two layers that repeat from turn to turn are where a provider may keep its prompt cache (MG-4).
+    // The two layers that repeat from turn to turn are where a provider may keep its prompt cache.
     { role: "system", content: stable, cache: true },
     { role: "system", content: semiStable, cache: true },
     { role: "system", content: volatile.join("\n\n") },

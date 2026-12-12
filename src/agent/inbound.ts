@@ -113,11 +113,11 @@ function clipText(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max).join("")}…` : flat;
 }
 
-/** The caller's messages before the trigger that widen the recall query (ME-4). */
+/** The caller's messages before the trigger that widen the recall query. */
 const RECALL_PREVIOUS_MESSAGES = 2;
-/** Longest wait for the recall query's embedding on the reply path (ME-8); after it recall is lexical. */
+/** Longest wait for the recall query's embedding on the reply path; after it recall is lexical. */
 const RECALL_EMBED_BUDGET_MS = 300;
-/** Automatic knowledge-base retrieval (KB-4): passages and tokens of reference text one turn may carry. */
+/** Automatic knowledge-base retrieval: passages and tokens of reference text one turn may carry. */
 const KB_AUTO_PASSAGES = 4;
 const KB_AUTO_TOKENS = 2_000;
 
@@ -367,7 +367,7 @@ function replyAnnotations(
   repos: Pick<Repos, "messages">,
   msg: InboundMessage,
   scope: Scope,
-  /** The caller holds `mod`, or some of its tools through a limited rule (AD-2): they may act on the author. */
+  /** The caller holds `mod`, or some of its tools through a limited rule: they may act on the author. */
   moderates: boolean,
   history: StoredMessage[],
   now: number,
@@ -534,7 +534,7 @@ interface TurnInput {
   me: ChannelIdentity;
   scope: Scope;
   caps: ReadonlySet<Capability>;
-  /** Tools the caller holds by name through a limited rule (AD-2); never part of `caps`. */
+  /** Tools the caller holds by name through a limited rule; never part of `caps`. */
   tools: Caller["tools"];
   wake: WakeReason;
   /** For a `followup` wake: which follow-up in a row this message is. */
@@ -651,7 +651,7 @@ export class InboundPipeline {
     if (sender.isBot || sender.kind === "chat") return;
     const hasText = Boolean(msg.text.trim());
     const me = port.identity(msg.instanceId);
-    // A slash command the conversation offers is answered by code, never by the model (PL-3).
+    // A slash command the conversation offers is answered by code, never by the model.
     const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
@@ -666,7 +666,7 @@ export class InboundPipeline {
         }
         const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
         const commands = this.deps.commands!;
-        // `/me` says what a limited rule gives and how it bounds moderation (AD-2, AD-5).
+        // `/me` says what a limited rule gives and how it bounds moderation.
         const limitedTools = [...(commandAccess.tools.mod ?? [])];
         const bounds = "bounds" in commandAccess ? commandAccess.bounds : undefined;
         this.background(() => commands.run(command, {
@@ -710,12 +710,12 @@ export class InboundPipeline {
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
-    // What a limited rule gives by name (AD-2) exists only in groups, where `mod` does.
+    // What a limited rule gives by name exists only in groups, where `mod` does.
     const access = dmAccess ?? await auth.accessFor(uid, scope);
     const caps = access.caps;
     if (!caps.has("chat")) {
       log.debug("woken by caller without chat capability; ignoring", { scopeKey: scope.key, uid, wake });
-      // Someone who addressed the bot is told why it stays silent, and the owners are asked who may talk here (OB-2).
+      // Someone who addressed the bot is told why it stays silent, and the owners are asked who may talk here.
       const guide = this.deps.accessGuide;
       if (guide && scope.type === "chat" && uid !== null && (wake === "mention" || wake === "reply")) {
         this.background(() => guide.refused({ scope, chatTitle: msg.chatTitle, messageId: msg.messageId, threadId: msg.threadId }), "access notice");
@@ -854,7 +854,7 @@ export class InboundPipeline {
     let images: LlmImagePart[] = [];
     const candidates = [...(msg.images ?? []), ...(msg.replyTo?.images ?? [])];
     if (candidates.length) {
-      // What the answering model can see decides, the conversation's own model included (MG-8).
+      // What the answering model can see decides, the conversation's own model included.
       const supportsVision = deps.llm.answersWithVision?.("chat", cfg.modelOverride) ?? this.supportsVision();
       const vision = await collectInboundImages(candidates, { supportsVision });
       images = vision.images;
@@ -995,17 +995,17 @@ export class InboundPipeline {
         ...(documents.length ? { documents: documents.slice(0, MAX_DOCS_PER_TURN) } : {}),
       },
     };
-    // A random remark runs without tools: none are attached, so none can be called (CV-4).
+    // A random remark runs without tools: none are attached, so none can be called.
     const visible = t.wake === "random" ? [] : deps.executor.visibleSpecs(toolCtx);
     const visibleTools = visible.map((spec) => spec.name);
     const canSpawnBackground = visibleTools.includes("spawn_background_task");
-    // What the speaker is offered nothing of, so a refusal can say so; and whether a claimed mute or deletion could be true at all (AD-3).
+    // What the speaker is offered nothing of, so a refusal can say so; and whether a claimed mute or deletion could be true at all.
     const withheld = deps.executor.withheld(toolCtx, visible);
     const noMemberActions = t.wake === "random" || !deps.executor.offersMemberActions(toolCtx, visible);
-    // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner (LE-3).
+    // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner.
     const turnLessons = this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm);
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
-    // The reply as the reader sees it arrive (CV-1): a draft in a direct chat (a port that cannot show one
+    // The reply as the reader sees it arrive: a draft in a direct chat (a port that cannot show one
     // falls back to "typing…"), a placeholder that is edited into the reply in a group, nothing elsewhere.
     const mode: ReplyStreamMode =
       scope.type === "dm" ? "draft" : scope.type === "chat" && t.wake !== "random" && this.canEdit(scope.key) ? "edit" : "none";
@@ -1085,7 +1085,7 @@ export class InboundPipeline {
       try {
         outcome = await runTurn(context);
       } catch (err) {
-        // The provider refused the prompt as too large: one retry on half the budget (CV-3). A turn that
+        // The provider refused the prompt as too large: one retry on half the budget. A turn that
         // already ran tools is not started over; the agent loop shrinks its own tool results instead.
         if (!isContextOverflowError(err) || toolsRan > 0 || turnSignal.aborted) throw err;
         turnLog.warn("model refused the prompt as too large; retrying with a smaller context", { budgetTokens: budget.budgetTokens, err });
@@ -1127,7 +1127,7 @@ export class InboundPipeline {
     } catch (err) {
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = stream.signal.aborted;
-      // The reader stopped the draft: what was written so far is the reply (CV-1).
+      // The reader stopped the draft: what was written so far is the reply.
       const written = stream.stopped ? stream.partial() : "";
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
       const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
@@ -1170,7 +1170,7 @@ export class InboundPipeline {
   }
 
   /**
-   * Knowledge-base passages for a message (KB-4). Only what the turn may read
+   * Knowledge-base passages for a message. Only what the turn may read
    * is searched (the conversation's own documents and the shared ones bound to
    * it); a passage must pass the relevance floor, so the list may be empty.
    * Null when the conversation has nothing to retrieve from.
@@ -1396,7 +1396,7 @@ export class InboundPipeline {
   }
 
   /**
-   * A reaction on a message (LE-1). It is feedback only when the message is a
+   * A reaction on a message. It is feedback only when the message is a
    * reply of the agent and the person reacting is the one the reply was for,
    * or an owner; the pipeline checks both. Nothing else about a reaction is
    * stored, and a direct chat keeps its inbound gate: the reply it points at
@@ -1492,7 +1492,7 @@ export class InboundPipeline {
       else repos.settings.rememberChat({ ...identity, isMember: false });
       log.info("bot membership changed", { instanceId: ev.instanceId, chatId: ev.chatId, title: ev.chatTitle, kind: ev.kind, by: ev.actor?.id });
       const actor = ev.actor;
-      // A group that is not open to its members yet: the notice asks the owners who may talk there (OB-3).
+      // A group that is not open to its members yet: the notice asks the owners who may talk there.
       const chatScope = scopeForChat(ev.instanceId, ev.chatId, ev.chatType);
       const guide = added && chatScope.type === "chat" && !this.openToMembers(chatScope.key) ? this.deps.accessGuide : null;
       // An owner's own doing needs no notice, unless there is that question to ask.

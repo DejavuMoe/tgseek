@@ -96,7 +96,7 @@ export interface GoalEngineDeps {
   /** Live runtime snapshot injected into each goal wakeup. */
   snapshot?: (ctx: ToolContext) => string | null;
   /**
-   * The lessons an autonomous run carries (LE-3), as a complete prompt section: those of the conversation, of the
+   * The lessons an autonomous run carries, as a complete prompt section: those of the conversation, of the
    * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
    */
   lessons?: (ctx: ToolContext, query: string) => string | null;
@@ -512,7 +512,7 @@ export class GoalEngine {
       `Related memories:\n${memories.length ? memories.join("\n") : "(none yet)"}`,
     ];
     if (eventContext) body.push(`Trigger event:\n${this.scrub(eventContext).slice(0, MAX_EVENT_CONTEXT_CHARS)}`);
-    // What the model writes goes to the chat: its language follows the goal's own text, else the chat's (MG-10).
+    // What the model writes goes to the chat: its language follows the goal's own text, else the chat's.
     const language = LOCALE_NAMES[chatLocale(repos.settings, goal.scopeKey)];
     return [
       { role: "system", content: [personaFor(repos.settings, goal.scopeKey), FORMAT_RULES].join("\n\n") },

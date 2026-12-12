@@ -1,5 +1,5 @@
 /**
- * The knowledge-base index (KB-1, KB-4, KB-5).
+ * The knowledge-base index.
  *
  * The Markdown files of `KnowledgeBase` stay the source of truth. This class
  * derives the searchable index from them: a `kb_documents` row per file, its

@@ -26,7 +26,7 @@ export interface ToolLifetime {
   active(): boolean;
   /** Lets the owner wait for running calls on shutdown. */
   track<T>(work: () => Promise<T>): Promise<T>;
-  /** Whether the plugin is switched on in a conversation (PL-2); absent: everywhere. */
+  /** Whether the plugin is switched on in a conversation; absent: everywhere. */
   enabledIn?(scopeKey: string): boolean;
 }
 

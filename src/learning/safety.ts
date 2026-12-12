@@ -1,5 +1,5 @@
 /**
- * Learning safety (LE-8, E16). Everything a model proposes to keep (a lesson,
+ * Learning safety. Everything a model proposes to keep (a lesson,
  * an owner preference, a skill) is untrusted text until it passed here:
  *
  * - it must survive redaction unchanged (a text that carried a server detail
@@ -93,7 +93,7 @@ export interface LessonAuthor {
 }
 
 /**
- * Where a lesson may be stored, given whose evidence it is (E16, M16):
+ * Where a lesson may be stored, given whose evidence it is:
  *
  * - an owner's evidence may become a global lesson, a lesson of the
  *   conversation, or a tool or skill lesson that applies everywhere;
@@ -156,7 +156,7 @@ export interface LearningBudgetDeps {
 }
 
 /**
- * The daily token budget of the purpose `learning` (LE-8): the learning pass,
+ * The daily token budget of the purpose `learning`: the learning pass,
  * the reflection, skill drafting and episode summaries. Past it they pause
  * until the next local day; replies are never affected.
  */

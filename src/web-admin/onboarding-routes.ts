@@ -3,7 +3,7 @@
  * like the rest of `/api`:
  *
  * - `GET /api/onboarding`: who may talk to the assistant in each group it is
- *   in, the health hints, and when the test message was last sent (OB-1, OB-4);
+ *   in, the health hints, and when the test message was last sent;
  * - `PUT /api/onboarding/access`: owner only, group admins or everyone for one
  *   group, written to `acl_rules`;
  * - `POST /api/onboarding/test-message`: a short message to every owner's

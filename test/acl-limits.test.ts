@@ -9,7 +9,7 @@ import {
 } from "./helpers";
 
 /**
- * Grants narrower than a capability (AD-2): a rule that names some tools of
+ * Grants narrower than a capability: a rule that names some tools of
  * `mod` gives those tools and not the capability, and a bound on a rule is
  * applied by the tool, from the rules as they are when it runs.
  */

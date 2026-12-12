@@ -1,5 +1,5 @@
 /**
- * Episodes (ME-10): the episodic layer of memory.
+ * Episodes: the episodic layer of memory.
  *
  * When a lane goes quiet (or gathers many turns), the turns no episode covers
  * yet are cut into stretches and each stretch becomes one record: what was
@@ -32,7 +32,7 @@ export const EPISODE_IDLE_MS = 30 * MINUTE_MS;
 export const EPISODE_MAX_TURNS = 12;
 /** Only transcript newer than this is turned into episodes, so an upgrade does not summarize months at once. */
 export const EPISODE_LOOKBACK_MS = 7 * 86_400_000;
-/** Episodes kept per conversation (M20); beyond it the oldest unused ones go. */
+/** Episodes kept per conversation; beyond it the oldest unused ones go. */
 export const EPISODES_PER_SCOPE = 2_000;
 /** How often the entrypoint looks for lanes that went quiet. */
 export const EPISODE_SWEEP_MS = 5 * MINUTE_MS;
