@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerSecret } from "../src/logger";
@@ -65,9 +66,12 @@ const call = (name: string, args: unknown = {}) => ({ id: "c1", name, argumentsJ
 describe("settings", () => {
   test("the sandbox is off by default with safe limits", () => {
     expect(DEFAULT_RUNTIME_SETTINGS).toMatchObject({
-      sandboxMode: "off", sandboxEnabled: false, sandboxTimeoutSec: 30, sandboxMaxOutputBytes: 65_536,
+      sandboxMode: "off", sandboxEnabled: false, sandboxTimeoutSec: 120, sandboxMaxOutputBytes: 65_536,
       sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20, sandboxCodeMaxOutputBytes: 32_768, sandboxCodeAllowNetwork: false,
+      sandboxEnv: {}, sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
+      sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512,
     });
+    expect(DEFAULT_RUNTIME_SETTINGS.proxyRouting.sandbox).toBe("inherit");
     const repos = freshRepos();
     cleanup.push(() => repos.db.close());
     const settings = new RuntimeSettings(repos.settings);
@@ -83,6 +87,42 @@ describe("settings", () => {
     expect(settings.update({ sandboxMode: "owner_dm", sandboxEnabled: false })).toMatchObject({ sandboxMode: "off", sandboxEnabled: false });
     repos.settings.set(RUNTIME_SETTINGS_KEY, JSON.stringify({ sandboxEnabled: true }));
     expect(new RuntimeSettings(repos.settings).values).toMatchObject({ sandboxEnabled: true, sandboxMode: "owner_dm" });
+  });
+
+  test("resource limits stay within their bounds", () => {
+    const repos = freshRepos();
+    cleanup.push(() => repos.db.close());
+    const settings = new RuntimeSettings(repos.settings);
+    const bounds: [keyof SandboxSettings, number, number][] = [
+      ["sandboxMaxProcs", 16, 4096], ["sandboxMaxCpuSec", 10, 14_400], ["sandboxMaxMemMiB", 256, 32_768],
+      ["sandboxCodeMaxProcs", 8, 512], ["sandboxCodeMaxCpuSec", 5, 600], ["sandboxCodeMaxMemMiB", 256, 4096],
+    ];
+    for (const [key, min, max] of bounds) {
+      expect(() => settings.update({ [key]: min - 1 })).toThrow();
+      expect(() => settings.update({ [key]: max + 1 })).toThrow();
+      expect(() => settings.update({ [key]: min + 0.5 })).toThrow();
+      expect(settings.update({ [key]: min })).toMatchObject({ [key]: min });
+      expect(settings.update({ [key]: max })).toMatchObject({ [key]: max });
+    }
+  });
+
+  test("sandbox environment variables refuse managed names, oversized values and secrets", () => {
+    const repos = freshRepos();
+    cleanup.push(() => repos.db.close());
+    const settings = new RuntimeSettings(repos.settings);
+    expect(settings.update({ sandboxEnv: { PIP_INDEX_URL: "https://pypi.example.org/simple", _x1: "" } }).sandboxEnv)
+      .toEqual({ PIP_INDEX_URL: "https://pypi.example.org/simple", _x1: "" });
+    for (const key of ["PATH", "path", "HOME", "TMPDIR", "LD_PRELOAD", "ld_debug", "HTTP_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY",
+      "TGSEEK_SANDBOX_REPORT", "1ABC", "A-B", "A B", ""]) {
+      expect(() => settings.update({ sandboxEnv: { [key]: "x" } })).toThrow();
+    }
+    expect(() => settings.update({ sandboxEnv: { OK: "x".repeat(2049) } })).toThrow();
+    expect(() => settings.update({ sandboxEnv: { OK: "a\0b" } })).toThrow();
+    expect(() => settings.update({ sandboxEnv: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`V${i}`, "x"])) })).toThrow();
+    const secret = "sbx-env-secret-value-4471";
+    registerSecret(secret);
+    expect(() => settings.update({ sandboxEnv: { TOKEN: `prefix-${secret}` } })).toThrow(/secret/);
+    expect(settings.values.sandboxEnv).toEqual({ PIP_INDEX_URL: "https://pypi.example.org/simple", _x1: "" });
   });
 
   test("every runner operation refuses while disabled", async () => {
@@ -485,6 +525,143 @@ describe("member isolation and quotas", () => {
     await expect(sandbox.exec("truncate -s 8192 second.txt", {}, member)).rejects.toThrow(/disk quota/);
     await expect(sandbox.exec("true", {}, member)).rejects.toThrow(/disk quota/);
     expect(sandbox.listFiles(".", undefined, member).entries.some((e) => e.name === "second.txt")).toBe(true);
+  });
+});
+
+/** A loopback TCP server that greets every connection; closed after the test. */
+async function greeter(greeting: string): Promise<number> {
+  const server = net.createServer((sock) => {
+    sock.on("error", () => undefined);
+    sock.end(`${greeting}\n`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(() => server.close());
+  return (server.address() as net.AddressInfo).port;
+}
+
+describe("launcher (SB-1 to SB-6)", () => {
+  test.skipIf(!LINUX)("reports what the kernel enforces", () => {
+    const { runner: r } = runner();
+    const caps = r.capabilities();
+    expect(caps.available).toBe(true);
+    expect(caps.landlockAbi).toBeGreaterThanOrEqual(1);
+    expect(caps.proxyKernelEnforced).toBe(caps.landlockAbi >= 4);
+    expect(caps.signalScope).toBe(caps.landlockAbi >= 6);
+    // The test runner itself is dumpable, so /proc stays closed to commands here.
+    expect(caps.procVisible).toBe(false);
+    expect(r.environment()).toMatchObject({ ...caps, network: "direct" });
+    const absent = runner({}, { launcher: path.join(tempDataDir(), "absent-launcher") }).runner;
+    expect(absent.capabilities()).toEqual({ available: false, landlockAbi: 0, procVisible: false, proxyKernelEnforced: false, signalScope: false });
+  });
+
+  test.skipIf(!LINUX)("mode changes drop setuid and setgid bits and stay inside the writable roots", async () => {
+    const { runner: r } = runner();
+    const outside = path.join(tempDataDir(), "outside.txt");
+    writeFileSync(outside, "x", { mode: 0o644 });
+    const out = await r.exec([
+      "touch f && chmod 4755 f && stat -c %a f",
+      "chmod 2700 f && stat -c %a f",
+      "chmod u+s,g+s f && stat -c %a f",
+      `chmod 600 '${outside}' 2>/dev/null; echo outside=$?`,
+      "chmod 700 . 2>/dev/null; echo root=$?",
+      `ln -s '${outside}' link && chmod 600 link 2>/dev/null; echo link=$?`,
+      "touch -d @978307200 f && stat -c %Y f",
+      "chown \"$(id -u)\" f 2>/dev/null; echo chown=$?",
+    ].join("; "));
+    expect(out.stdout.trim().split("\n")).toEqual(["755", "700", "700", "outside=1", "root=1", "link=1", "978307200", "chown=1"]);
+    expect(statSync(outside).mode & 0o7777).toBe(0o644);
+  });
+
+  test.skipIf(!LINUX)("a detached process does not outlive its command", async () => {
+    const { runner: r } = runner();
+    const out = await r.exec("setsid sh -c 'echo $$ > pid; exec sleep 30' >/dev/null 2>&1 & sleep 0.3; echo started");
+    expect(out.stdout.trim()).toBe("started");
+    const pid = Number(r.readFile("pid").content.trim());
+    expect(pid).toBeGreaterThan(1);
+    await Bun.sleep(1_000);
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  test.skipIf(!LINUX)("a child cannot leave the supervisor's tracing (CLONE_UNTRACED)", async () => {
+    const { runner: r } = runner();
+    const script = [
+      "import ctypes, os, platform",
+      "libc = ctypes.CDLL(None, use_errno=True)",
+      "nr = 56 if platform.machine() == 'x86_64' else 220",
+      "r = libc.syscall(nr, 0x00800000 | 17, 0, 0, 0, 0)",
+      "os._exit(0) if r == 0 else print('pid' if r > 0 else 'errno=%d' % ctypes.get_errno())",
+    ].join("; ");
+    const out = await r.exec(`python3 -c "${script}"`);
+    expect(out.stdout.trim()).toBe("errno=1");
+  });
+
+  test.skipIf(!LINUX)("process and memory limits stop a command and say why", async () => {
+    const { runner: r } = runner({ sandboxMaxProcs: 16, sandboxMaxMemMiB: 256 });
+    const burst = await r.exec("i=0; while [ $i -lt 40 ]; do sleep 5 & i=$((i+1)); done; wait", { timeoutSec: 20 });
+    expect(burst.limitExceeded).toBe("procs");
+    expect(burst.notice).toContain("more than 16 processes");
+    expect(burst.stderr).not.toContain("tgseek-limit-");
+    const memory = await r.exec("head -c 800000000 /dev/zero | tail -n 1 > /dev/null", { timeoutSec: 20 });
+    expect(memory.limitExceeded).toBe("memory");
+    expect(memory.notice).toContain("256 MiB");
+    const fine = await r.exec("echo ok");
+    expect(fine.limitExceeded).toBeUndefined();
+    expect(fine.notice).toBeUndefined();
+  });
+
+  test.skipIf(!LINUX)("member CPU time and file size limits", async () => {
+    const { sandbox, services, settings } = toolFixture(true);
+    settings.update({ sandboxCodeMaxCpuSec: 5, sandboxCodeTimeoutSec: 30 });
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
+    const cpu = await sandbox.exec("for i in 1 2 3 4; do (while :; do :; done) & done; wait", {}, member);
+    expect(cpu.limitExceeded).toBe("cpu");
+    expect(cpu.timedOut).toBe(false);
+    const big = await sandbox.exec("head -c 60000000 /dev/zero > big; rm -f big", {}, member);
+    expect(big.limitExceeded).toBe("fsize");
+    expect(big.notice).toContain("50 MiB");
+  });
+
+  test.skipIf(!LINUX)("through the proxy route a command reaches only the forwarder port, over TCP", async () => {
+    const forwarder = await greeter("hello-from-forwarder");
+    const other = await greeter("must-not-reach");
+    const egress = { resolve: async () => ({ mode: "proxy" as const, port: forwarder }), peek: () => "proxy" as const };
+    const { runner: r } = runner({}, { egress });
+    const out = await r.exec([
+      `bash -c 'cat </dev/tcp/127.0.0.1/${forwarder}'`,
+      `bash -c 'cat </dev/tcp/127.0.0.1/${other}' 2>/dev/null; echo other=$?`,
+      "bash -c 'echo x >/dev/udp/127.0.0.1/53' 2>/dev/null; echo udp=$?",
+      'echo "proxy=$HTTP_PROXY|$https_proxy|$ALL_PROXY"',
+    ].join("; "));
+    expect(out.stdout).toContain("hello-from-forwarder");
+    expect(out.stdout).not.toContain("must-not-reach");
+    expect(out.stdout).toContain("other=1");
+    expect(out.stdout).toContain("udp=1");
+    expect(out.stdout).toContain(`proxy=http://127.0.0.1:${forwarder}|http://127.0.0.1:${forwarder}|http://127.0.0.1:${forwarder}`);
+    expect(r.environment().network).toBe("proxy");
+  });
+
+  test.skipIf(!LINUX)("a blocked proxy route runs the command offline and says so", async () => {
+    const port = await greeter("must-not-reach");
+    const egress = { resolve: async () => ({ mode: "blocked" as const }), peek: () => "blocked" as const };
+    const { runner: r } = runner({}, { egress });
+    const out = await r.exec(`bash -c 'cat </dev/tcp/127.0.0.1/${port}' 2>/dev/null; echo rc=$?; echo "[$HTTP_PROXY]"`);
+    expect(out.stdout).toContain("rc=1");
+    expect(out.stdout).toContain("[]");
+    expect(out.stdout).not.toContain("must-not-reach");
+    expect(out.notice).toContain("Network access is off");
+  });
+
+  test.skipIf(!LINUX)("operator variables and the toolbox reach commands; managed names and the report token do not", async () => {
+    const { runner: r } = runner({ sandboxEnv: { SBX_FOO: "bar", PATH: "/evil", LD_PRELOAD: "/evil.so", TGSEEK_SANDBOX_REPORT: "x" } });
+    const out = await r.exec('echo "$SBX_FOO|$PATH|[$LD_PRELOAD]"; env | grep -c "^TGSEEK_" || true');
+    const [vars, count] = out.stdout.trim().split("\n");
+    const toolbox = path.join(path.dirname(r.root), "toolbox");
+    expect(vars).toStartWith(`bar|${toolbox}/bin:`);
+    expect(vars).toEndWith("|[]");
+    expect(count).toBe("0");
+    for (const dir of ["bin", "lib", "usr/bin", "usr/lib", "etc/fonts"]) {
+      expect(statSync(path.join(toolbox, dir)).mode & 0o777).toBe(0o755);
+    }
   });
 });
 

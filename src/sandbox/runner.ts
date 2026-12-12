@@ -1,12 +1,19 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { redact } from "../logger";
+import { containsRegisteredSecret, redact } from "../logger";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
-import { SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, type RuntimeSettingsValues } from "../settings";
+import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
+import type { SandboxRoute } from "../web/sandbox-proxy";
 
 export const SANDBOX_DIR = "sandbox";
+/**
+ * The shared toolbox, `<DATA_DIR>/sandbox/toolbox`: programs, libraries and fonts an owner installs once
+ * for every later command. Owners write it; a member's command reads and runs it (D8).
+ */
+export const SANDBOX_TOOLBOX_DIR = "toolbox";
+const TOOLBOX_DIRS = ["bin", "lib", "usr/bin", "usr/lib", "etc/fonts"];
 export const SANDBOX_TIMEOUT_MIN_SEC = 1;
 export const SANDBOX_MAX_OUTPUT_LIMIT = 262_144;
 export const SANDBOX_MAX_WRITE_BYTES = 512 * 1024;
@@ -19,9 +26,18 @@ export const SANDBOX_INBOX_MAX_BYTES = 4 * 1024 * 1024;
 export const SANDBOX_CODE_DISK_BYTES = 50 * 1024 * 1024;
 const CODE_EXEC_PER_MIN = 6;
 const MOUNT_PREFIX = "@workspace";
-const KILL_GRACE_MS = 1_000;
-/** After the shell exits, how long to wait for grandchildren that still hold its pipes. */
+/** The launcher ends what a stopped command left within ~0.5 s; this is the backstop. */
+const KILL_GRACE_MS = 2_000;
+/** After the launcher exits, how long to wait for anything that still holds its pipes. */
 const DRAIN_GRACE_MS = 500;
+const MIB = 1024 * 1024;
+/** Lower priority than the service: owners 10, members 15 (SB-6). */
+const OWNER_NICE = 10;
+const MEMBER_NICE = 15;
+/** The address-space cap per process (RLIMIT_DATA): twice the command's memory, at least this much. */
+const OWNER_DATA_MIN = 4096 * MIB;
+const MEMBER_DATA_MIN = 1024 * MIB;
+const LIMIT_REPORT_RE = /\n?(tgseek-limit-[0-9a-f]{32}) limit=(memory|cpu|procs|fsize)\n?$/;
 const TRUNCATED = "\n[truncated]";
 
 const PROTECTED_FILE = /^(?:\.secret_key$|tgseek\.sqlite)/i;
@@ -33,7 +49,48 @@ export class SandboxError extends Error {
 }
 
 export type SandboxSettings = Pick<RuntimeSettingsValues, "sandboxMode" | "sandboxTimeoutSec" | "sandboxMaxOutputBytes" |
-  "sandboxMountEnabled" | "sandboxCodeTimeoutSec" | "sandboxCodeMaxOutputBytes" | "sandboxCodeAllowNetwork">;
+  "sandboxMountEnabled" | "sandboxCodeTimeoutSec" | "sandboxCodeMaxOutputBytes" | "sandboxCodeAllowNetwork"> &
+  Partial<Pick<RuntimeSettingsValues, "sandboxEnv" | "sandboxMaxProcs" | "sandboxMaxCpuSec" | "sandboxMaxMemMiB" |
+    "sandboxCodeMaxProcs" | "sandboxCodeMaxCpuSec" | "sandboxCodeMaxMemMiB">>;
+
+/** A limit the launcher ended a command for. */
+export type SandboxLimit = "memory" | "cpu" | "procs" | "fsize";
+
+const LIMIT_TEXT: Record<SandboxLimit, (l: CommandLimits) => string> = {
+  memory: (l) => `The command was stopped: its processes together held more than ${Math.round(l.maxMemBytes / MIB)} MiB of private memory.`,
+  cpu: (l) => `The command was stopped: its processes together used more than ${l.maxCpuSec} s of CPU time.`,
+  procs: (l) => `The command was stopped: it ran more than ${l.maxProcs} processes and threads at once.`,
+  fsize: (l) => l.maxFileBytes
+    ? `A process tried to write a file larger than ${Math.round(l.maxFileBytes / MIB)} MiB and was stopped.`
+    : "A process passed the file size limit and was stopped.",
+};
+
+interface CommandLimits { maxProcs: number; maxCpuSec: number; maxMemBytes: number; dataBytes: number; maxFileBytes: number; nice: number }
+
+/** What the installed launcher reports about this kernel (`--probe`). */
+export interface SandboxCapabilities {
+  /** The launcher answered; false off Linux, without a launcher, or with one that predates the probe. */
+  available: boolean;
+  landlockAbi: number;
+  /** An owner's command may read /proc (the service and PID 1 are not dumpable). */
+  procVisible: boolean;
+  /** Landlock limits TCP connections to the forwarder's port (ABI 4 and later). */
+  proxyKernelEnforced: boolean;
+  /** Signals and abstract Unix sockets are scoped to the command (ABI 6 and later). */
+  signalScope: boolean;
+}
+
+/** The sandbox as the console and the runtime state describe it. */
+export interface SandboxEnvironment extends SandboxCapabilities {
+  /** How a command with network access reaches it now. */
+  network: SandboxRoute["mode"];
+}
+
+/** Routes sandbox network access (`src/web/sandbox-proxy.ts`). Without one, network access is direct. */
+export interface SandboxEgressLike {
+  resolve(): Promise<SandboxRoute>;
+  peek(): SandboxRoute["mode"];
+}
 
 /** Supplied only by the tool executor's trusted context. No actor means an internal owner operation. */
 export interface SandboxActor {
@@ -54,6 +111,8 @@ export interface SandboxRunnerOptions {
   platform?: NodeJS.Platform;
   /** Extra scrubbing after `redact()` (e.g. the privacy guard). */
   scrub?: (text: string) => string;
+  /** The `sandbox` proxy route. Without it, a command with network access connects directly. */
+  egress?: SandboxEgressLike;
 }
 
 export interface ExecOptions {
@@ -71,6 +130,10 @@ export interface ExecResult {
   timedOut: boolean;
   truncated: boolean;
   durationMs: number;
+  /** The command was stopped for passing this limit. */
+  limitExceeded?: SandboxLimit;
+  /** Something the caller should know about how the command ran (a passed limit, a closed network route). */
+  notice?: string;
 }
 
 export interface SandboxEntry {
@@ -144,22 +207,55 @@ export function sanitizeUploadName(name: string | undefined): string {
 }
 
 /** A minimal environment: nothing of the parent's (credentials, tokens) is inherited. */
-function childEnv(root: string): Record<string, string> {
+function childEnv(root: string, toolbox: string, extra: Record<string, string> = {}, proxyPort?: number): Record<string, string> {
   const cache = path.join(root, ".cache");
   const env: Record<string, string> = {
-    PATH: "/usr/local/bin:/usr/bin:/bin",
-    HOME: root,
-    TMPDIR: path.join(root, ".tmp"),
+    LANG: "C.UTF-8",
+    TERM: "dumb",
     XDG_CACHE_HOME: cache,
     UV_CACHE_DIR: path.join(cache, "uv"),
     NPM_CONFIG_CACHE: path.join(cache, "npm"),
     BUN_INSTALL_CACHE_DIR: path.join(cache, "bun"),
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-    LANG: "C.UTF-8",
-    TERM: "dumb",
+    // Installers never wait for an answer nobody can give.
+    DEBIAN_FRONTEND: "noninteractive",
+    PIP_NO_INPUT: "1",
+    NPM_CONFIG_YES: "true",
+    CI: "true",
+    GIT_TERMINAL_PROMPT: "0",
+    // What an owner installs globally lands in the toolbox and stays for later commands.
+    UV_TOOL_DIR: path.join(toolbox, "uv", "tools"),
+    UV_TOOL_BIN_DIR: path.join(toolbox, "bin"),
+    UV_PYTHON_INSTALL_DIR: path.join(toolbox, "uv", "python"),
+    NPM_CONFIG_PREFIX: path.join(toolbox, "local"),
+    PLAYWRIGHT_BROWSERS_PATH: path.join(toolbox, "ms-playwright"),
+    PUPPETEER_CACHE_DIR: path.join(toolbox, "puppeteer"),
+    FONTCONFIG_PATH: path.join(toolbox, "etc", "fonts"),
+    XDG_DATA_DIRS: `${path.join(toolbox, "usr", "share")}:/usr/share`,
   };
+  // The operator's variables, then what the sandbox itself decides (never the operator's to replace).
+  for (const [key, value] of Object.entries(extra)) {
+    if (!sandboxEnvKeyReserved(key) && !containsRegisteredSecret(value)) env[key] = value;
+  }
+  Object.assign(env, {
+    PATH: [path.join(toolbox, "bin"), path.join(toolbox, "usr", "bin"), path.join(toolbox, "local", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
+    LD_LIBRARY_PATH: [path.join(toolbox, "lib"), path.join(toolbox, "usr", "lib"), path.join(toolbox, "usr", "lib", "x86_64-linux-gnu"),
+      path.join(toolbox, "usr", "lib", "aarch64-linux-gnu")].join(":"),
+    HOME: root,
+    TMPDIR: path.join(root, ".tmp"),
+  });
+  if (proxyPort !== undefined) {
+    // The forwarder on 127.0.0.1; the configured proxy itself is never named here.
+    const proxy = `http://127.0.0.1:${proxyPort}`;
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
+      env[name] = proxy;
+      env[name.toLowerCase()] = proxy;
+    }
+    env.NODE_USE_ENV_PROXY = "1";
+  }
   if (process.platform === "win32") {
     env.PATH = process.env.PATH ?? "";
+    delete env.LD_LIBRARY_PATH;
     env.SystemRoot = process.env.SystemRoot ?? "C:\\Windows";
     env.TEMP = env.TMPDIR!;
     env.TMP = env.TMPDIR!;
@@ -167,11 +263,15 @@ function childEnv(root: string): Record<string, string> {
   return env;
 }
 
+/** Bytes kept from the end of stderr whatever the budget: the launcher's limit report is the last line. */
+const REPORT_TAIL_BYTES = 128;
+
 /** Reads a stream into a shared byte budget; bytes past the budget are drained and dropped. */
 async function collect(
   stream: ReadableStream<Uint8Array>,
   budget: { left: number; truncated: boolean },
   readers: Array<{ cancel(): Promise<void> }>,
+  tail?: { bytes: Buffer },
 ): Promise<Uint8Array[]> {
   const chunks: Uint8Array[] = [];
   const reader = stream.getReader();
@@ -181,6 +281,10 @@ async function collect(
       const { done, value } = await reader.read();
       if (done) break;
       if (!value?.length) continue;
+      if (tail) {
+        const joined = Buffer.concat([tail.bytes, value]);
+        tail.bytes = joined.subarray(Math.max(0, joined.length - REPORT_TAIL_BYTES));
+      }
       if (budget.left <= 0) {
         budget.truncated = true;
         continue;
@@ -202,13 +306,67 @@ function decode(chunks: Uint8Array[]): string {
 
 export class SandboxRunner {
   readonly root: string;
+  /** The shared toolbox (`<DATA_DIR>/sandbox/toolbox`). */
+  readonly toolbox: string;
   private readonly base: string;
   private readonly running = new Set<string>();
   private readonly limits = new ChatRateLimiter({ limits: { chatPerMin: 0, userPerMin: CODE_EXEC_PER_MIN } });
+  private probed: SandboxCapabilities | undefined;
 
   constructor(private readonly opts: SandboxRunnerOptions) {
     this.base = path.resolve(opts.dataDir, SANDBOX_DIR);
     this.root = path.join(this.base, "owner");
+    this.toolbox = path.join(this.base, SANDBOX_TOOLBOX_DIR);
+  }
+
+  private get launcher(): string {
+    return this.opts.launcher ?? "/usr/local/bin/tgseek-sandbox-exec";
+  }
+
+  /** What the launcher reports about this kernel; asked once. A launcher that cannot answer means "nothing confirmed". */
+  capabilities(): SandboxCapabilities {
+    if (this.probed) return this.probed;
+    let caps: SandboxCapabilities = { available: false, landlockAbi: 0, procVisible: false, proxyKernelEnforced: false, signalScope: false };
+    if ((this.opts.platform ?? process.platform) === "linux" && existsSync(this.launcher)) {
+      try {
+        const probe = Bun.spawnSync([this.launcher, "--probe"], { env: {}, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 5_000 });
+        const report = probe.exitCode === 0 ? JSON.parse(probe.stdout.toString()) as Partial<Record<keyof SandboxCapabilities, unknown>> : null;
+        if (report && typeof report.landlockAbi === "number") {
+          caps = {
+            available: report.landlockAbi > 0,
+            landlockAbi: report.landlockAbi,
+            procVisible: report.procVisible === true,
+            proxyKernelEnforced: report.proxyKernelEnforced === true,
+            signalScope: report.signalScope === true,
+          };
+        }
+      } catch {
+        // an older or broken launcher: keep "nothing confirmed"
+      }
+    }
+    this.probed = caps;
+    return caps;
+  }
+
+  /** The kernel's sandbox features and the network route a command gets now. */
+  environment(): SandboxEnvironment {
+    return { ...this.capabilities(), network: this.opts.egress?.peek() ?? "direct" };
+  }
+
+  /** The per-command limits of an owner or a member command. */
+  private commandLimits(settings: SandboxSettings, member: boolean): CommandLimits {
+    const d = DEFAULT_RUNTIME_SETTINGS;
+    const maxProcs = member ? settings.sandboxCodeMaxProcs ?? d.sandboxCodeMaxProcs : settings.sandboxMaxProcs ?? d.sandboxMaxProcs;
+    const maxCpuSec = member ? settings.sandboxCodeMaxCpuSec ?? d.sandboxCodeMaxCpuSec : settings.sandboxMaxCpuSec ?? d.sandboxMaxCpuSec;
+    const maxMemBytes = (member ? settings.sandboxCodeMaxMemMiB ?? d.sandboxCodeMaxMemMiB : settings.sandboxMaxMemMiB ?? d.sandboxMaxMemMiB) * MIB;
+    return {
+      maxProcs,
+      maxCpuSec,
+      maxMemBytes,
+      dataBytes: Math.max(maxMemBytes * 2, member ? MEMBER_DATA_MIN : OWNER_DATA_MIN),
+      maxFileBytes: member ? SANDBOX_CODE_DISK_BYTES : 0,
+      nice: member ? MEMBER_NICE : OWNER_NICE,
+    };
   }
 
   canUse(actor?: SandboxActor): boolean {
@@ -255,7 +413,17 @@ export class SandboxRunner {
       if (existing && !existing.isDirectory()) throw new SandboxError("Invalid sandbox workspace directory.");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
+    this.ensureToolbox();
     return root;
+  }
+
+  /** The toolbox and its standard directories (0755: members read and run what owners installed). */
+  private ensureToolbox(): void {
+    for (const dir of [this.toolbox, ...TOOLBOX_DIRS.map((d) => path.join(this.toolbox, d))]) {
+      const existing = lstatSync(dir, { throwIfNoEntry: false });
+      if (existing && !existing.isDirectory()) throw new SandboxError("Invalid sandbox toolbox directory.");
+      if (!existing) mkdirSync(dir, { recursive: true, mode: 0o755 });
+    }
   }
 
   private prepare(actor?: SandboxActor): string {
@@ -301,9 +469,8 @@ export class SandboxRunner {
     const settings = this.opts.settings();
     const user = this.memberId(actor);
     const member = user !== null;
-    const launcher = this.opts.launcher ?? "/usr/local/bin/tgseek-sandbox-exec";
     const linux = (this.opts.platform ?? process.platform) === "linux";
-    const isolated = linux && existsSync(launcher);
+    const isolated = linux && existsSync(this.launcher);
     if (member && !isolated) throw new SandboxError("Member sandbox execution requires the Linux Landlock launcher.");
     // Only a non-Linux development host may fall back to the unconfined local shell.
     if (linux && !isolated) throw new SandboxError("Sandbox execution on Linux requires the Landlock launcher, which is not installed.");
@@ -318,29 +485,47 @@ export class SandboxRunner {
       }
     }
     const network = !member || settings.sandboxCodeAllowNetwork;
+    const limits = this.commandLimits(settings, member);
     // Off Linux a missing launcher allows the local owner shell. A failed launcher never retries unsandboxed.
     const shell = process.platform === "win32" ? ["cmd", "/d", "/s", "/c"] : ["/bin/sh", "-c"];
-    const argv = isolated
-      ? [launcher, realpathSync(root), mount ?? "", realpathSync(this.opts.dataDir),
-        network ? "network" : "offline", member ? String(SANDBOX_CODE_DISK_BYTES) : "0", command]
-      : [...shell, command];
 
     this.running.add(root);
     try {
-      const result = await this.run(argv, cwd, root, timeoutSec, maxOutput, isolated, opts.signal);
+      let route: SandboxRoute = { mode: "direct" };
+      let notice: string | undefined;
+      if (network && this.opts.egress) {
+        route = await this.opts.egress.resolve();
+        if (route.mode === "blocked") notice = "Network access is off for this command: the sandbox must use the web proxy, which is not configured or not working.";
+      }
+      const net = !network || route.mode === "blocked" ? "offline" : route.mode === "proxy" ? `proxy:${route.port}` : "direct";
+      const report = `tgseek-limit-${randomBytes(16).toString("hex")}`;
+      const realRoot = realpathSync(root);
+      const toolbox = realpathSync(this.toolbox);
+      const argv = isolated
+        ? [this.launcher, "--workspace", realRoot, "--data", realpathSync(this.opts.dataDir), "--toolbox", toolbox,
+          ...(member ? [] : ["--owner", "--toolbox-writable"]), ...(mount ? ["--mount", mount] : []),
+          "--net", net, "--fsize", String(limits.maxFileBytes), "--nice", String(limits.nice),
+          "--max-procs", String(limits.maxProcs), "--max-cpu", String(limits.maxCpuSec),
+          "--max-mem", String(limits.maxMemBytes), "--data-limit", String(limits.dataBytes), "--", command]
+        : [...shell, command];
+      const env = childEnv(realRoot, toolbox, settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined);
+      if (isolated) env.TGSEEK_SANDBOX_REPORT = report;
+      const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
       if (member) this.assertQuota(root);
       opts.signal?.throwIfAborted();
-      return result;
+      const notices = [result.limitExceeded ? LIMIT_TEXT[result.limitExceeded](limits) : undefined, notice].filter(Boolean);
+      return notices.length ? { ...result, notice: notices.join(" ") } : result;
     } finally {
       this.running.delete(root);
     }
   }
 
-  private async run(argv: string[], cwd: string, root: string, timeoutSec: number, maxOutput: number, isolated: boolean, signal?: AbortSignal): Promise<ExecResult> {
+  private async run(argv: string[], cwd: string, env: Record<string, string>, timeoutSec: number, maxOutput: number, isolated: boolean,
+    signal: AbortSignal | undefined, report: string): Promise<ExecResult> {
     const started = performance.now();
     const proc = Bun.spawn(argv, {
       cwd,
-      env: childEnv(realpathSync(root)),
+      env,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -371,8 +556,9 @@ export class SandboxRunner {
 
     const budget = { left: maxOutput, truncated: false };
     const readers: Array<{ cancel(): Promise<void> }> = [];
+    const tail = { bytes: Buffer.alloc(0) };
     const outP = collect(proc.stdout as ReadableStream<Uint8Array>, budget, readers);
-    const errP = collect(proc.stderr as ReadableStream<Uint8Array>, budget, readers);
+    const errP = collect(proc.stderr as ReadableStream<Uint8Array>, budget, readers, tail);
     let exitCode: number | null;
     try {
       exitCode = await proc.exited;
@@ -393,6 +579,15 @@ export class SandboxRunner {
 
     let stdout = decode(out);
     let stderr = decode(err);
+    // The launcher's report: the last stderr line, carrying a token only this call knows.
+    let limitExceeded: SandboxLimit | undefined;
+    const reported = LIMIT_REPORT_RE.exec(tail.bytes.toString("latin1"));
+    if (isolated && reported?.[1] === report) {
+      limitExceeded = reported[2] as SandboxLimit;
+      // Cut the report (or the part of it the output budget let through) from what the caller reads.
+      const at = stderr.lastIndexOf(report.slice(0, 13));
+      if (at >= 0 && `${report} limit=${limitExceeded}\n`.startsWith(stderr.slice(at))) stderr = stderr.slice(0, at).replace(/\n$/, "");
+    }
     if (budget.truncated) {
       if (stderr) stderr += TRUNCATED;
       else stdout += TRUNCATED;
@@ -406,6 +601,7 @@ export class SandboxRunner {
       timedOut,
       truncated: budget.truncated,
       durationMs: Math.round(performance.now() - started),
+      ...(limitExceeded ? { limitExceeded } : {}),
     };
   }
 

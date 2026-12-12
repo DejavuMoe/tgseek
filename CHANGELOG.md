@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **The assistant sandbox works like an ordinary machine.** Inside the workspace, the owner's toolbox and the owner's `/workspace` mount, `chmod +x`, `touch`, `cp -p` and unpacking archives work (set-user-id and set-group-id bits are dropped, a change of owner is still refused, and the service's own files stay out of reach). Programs may start sessions and process groups; whatever a command started, detached ones included, ends with it. Programs can read their own process information, the CPU and memory figures, `/dev/stdout`, `/dev/fd` and process substitution; owners also get shared memory (`/dev/shm`) and, where the service process could be made non-dumpable, `/proc`.
+- **A shared toolbox** at `<DATA_DIR>/sandbox/toolbox`: what an owner installs there (`bin/`, `lib/`, fonts, `uv` tools, global `npm` packages, browsers for Playwright) is found by name in later commands, also by members, who can use it but not change it. Installers run without asking questions.
+- **Sandbox environment variables.** Under **System & Security → General → Assistant sandbox** you can give every sandbox command variables such as a package mirror. Names tgseek manages (`PATH`, `HOME`, the proxy variables, `LD_*`, `TGSEEK_*`) and values that carry a registered secret are refused.
+- **The sandbox uses the web proxy.** A new routing choice, **System & Security → Network → Assistant sandbox** (`inherit` by default), sends the network access of sandbox commands through the configured proxy. A command only sees a local forwarding address; the proxy's address and credentials never enter the sandbox. On Linux 6.7 and later the kernel lets a command connect to nothing else; the console says when the kernel cannot enforce it. When the route requires a proxy that is missing or broken, the command runs without network and is told why.
+- **Resource limits per command**: processes and threads, CPU time and private memory, set separately for owners (512, 1200 s, 2048 MiB) and members (64, 60 s, 512 MiB) under **Assistant sandbox**. A command that passes a limit is stopped and its result says which limit (`limitExceeded`: `memory`, `cpu`, `procs`, `fsize`). Sandbox commands also run at a lower priority than the service.
+
+### Changed
+
+- The default time limit of an owner's sandbox command is 120 s (it was 30 s). An installation that has saved its runtime settings before keeps the stored value; raise it under **System & Security → General → Assistant sandbox** to use the new default.
+- The service makes its own process non-dumpable when it starts, so sandbox commands cannot read its memory, environment or open files through `/proc`.
+
+### Configuration Changes
+
+- `compose.yaml` gains optional container-wide limits as commented-out lines. Nothing changes unless you uncomment them; the sandbox's own per-command limits apply either way.
+
+```diff
++    # Optional container-wide limits. The assistant sandbox limits each command
++    # itself (Web Admin: System & Security -> General); these also cap the service.
++    # mem_limit: 4g
++    # memswap_limit: 4g
++    # pids_limit: 1024
++    # cpus: "2.0"
+```
+
+- `.env.example`: No changes.
+
 ## [v0.6.5] - 2026-12-12
 
 ### Added

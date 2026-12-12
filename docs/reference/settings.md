@@ -18,15 +18,23 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `proxyRouting.webAndPlugins` | `"inherit"` \| `"proxy"` \| `"direct"` | `"inherit"` |  |
 | `proxyRouting.llm` | `"inherit"` \| `"proxy"` \| `"direct"` | `"direct"` |  |
 | `proxyRouting.channelsDefault` | `"inherit"` \| `"proxy"` \| `"direct"` | `"inherit"` |  |
+| `proxyRouting.sandbox` | `"inherit"` \| `"proxy"` \| `"direct"` | `"inherit"` |  |
 | `proxyRouting.providers` | object | `{}` |  |
 | `sandboxEnabled` | boolean | `false` | Compatibility flag for clients that predate the sandbox presets. |
 | `sandboxMode` | `"off"` \| `"owner_dm"` \| `"owner_anywhere"` | `"off"` |  |
-| `sandboxTimeoutSec` | integer (5 to 600) | `30` | Default time limit of one sandbox command, in seconds. |
+| `sandboxTimeoutSec` | integer (5 to 600) | `120` | Default time limit of one sandbox command, in seconds. |
 | `sandboxMaxOutputBytes` | integer (4096 to 262144) | `65536` | Combined stdout/stderr cap of one sandbox command, in bytes. |
 | `sandboxMountEnabled` | boolean | `false` |  |
 | `sandboxCodeTimeoutSec` | integer (1 to 60) | `20` |  |
 | `sandboxCodeMaxOutputBytes` | integer (1 to 65536) | `32768` |  |
-| `sandboxCodeAllowNetwork` | boolean | `false` | Permits direct network access for member commands. Parent proxy variables are always stripped. |
+| `sandboxCodeAllowNetwork` | boolean | `false` | Permits network access for member commands (through the `sandbox` proxy route). Parent proxy variables are always stripped. |
+| `sandboxEnv` | object | `{}` | Variables added to the environment of every sandbox command, owners' and members' alike (a package index, a time zone). Never a secret: a value that carries a registered secret is refused. |
+| `sandboxMaxProcs` | integer (16 to 4096) | `512` | Processes and threads one owner command may have at once. |
+| `sandboxMaxCpuSec` | integer (10 to 14400) | `1200` | CPU time all processes of one owner command may use together, in seconds. |
+| `sandboxMaxMemMiB` | integer (256 to 32768) | `2048` | Private memory all processes of one owner command may hold together, in MiB. |
+| `sandboxCodeMaxProcs` | integer (8 to 512) | `64` | Processes and threads one member command may have at once. |
+| `sandboxCodeMaxCpuSec` | integer (5 to 600) | `60` | CPU time of one member command, in seconds. |
+| `sandboxCodeMaxMemMiB` | integer (256 to 4096) | `512` | Private memory of one member command, in MiB. |
 | `learningMode` | `"auto"` \| `"confirm"` \| `"off"` | `"auto"` | How skill changes written by the agent or the reflection job land: `auto` applies them at once (with a revision and a revert button), `confirm` keeps them as drafts until the owner approves. |
 | `autoExtractEnabled` | boolean | `true` | Post-turn extraction of facts and preferences into memory. Kept for clients that predate `factLearningMode`: false is the same as `off`. |
 | `factLearningMode` | `"off"` \| `"confirm"` \| `"auto"` | `"auto"` | Facts and profile entries picked up after a turn. While it is not `off`, one small `fast` call per turn also tells whether the message corrects or praises the turn before it. |

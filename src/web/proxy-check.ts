@@ -121,7 +121,7 @@ export interface EgressTestDeps {
 }
 
 export const EGRESS_TEST_TIMEOUT_MS = 10_000;
-const DOMAINS: readonly ProxyDomain[] = ["webAndPlugins", "llm", "channelsDefault"];
+const DOMAINS: readonly ProxyDomain[] = ["webAndPlugins", "llm", "channelsDefault", "sandbox"];
 const MAX_DETAIL = 300;
 
 /**

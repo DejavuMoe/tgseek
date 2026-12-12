@@ -14,6 +14,32 @@ export interface RuntimeSandboxSnapshot {
   networkAllowed: boolean;
   timeoutMaxSec: number;
   mountEnabled: boolean;
+  /** How network access leaves the host: directly, through the web proxy, or not at all (the proxy route is closed). */
+  network?: "direct" | "proxy" | "blocked";
+  /** Per-command limits (processes and threads, CPU seconds, private memory in MiB). */
+  limits?: { maxProcs: number; maxCpuSec: number; maxMemMiB: number };
+  /** What this kernel does not provide (from the launcher's probe); absent when unknown. */
+  kernel?: { procVisible: boolean; proxyKernelEnforced: boolean; signalScope: boolean };
+}
+
+/** The sandbox caveats a command should know about, as English sentences. */
+function sandboxCaveats(s: RuntimeSandboxSnapshot): string[] {
+  const out: string[] = [];
+  if (s.networkAllowed && s.network === "proxy") {
+    out.push("network access goes only through the web proxy (HTTP_PROXY and HTTPS_PROXY are set; UDP and direct connections are refused)");
+    if (s.kernel && !s.kernel.proxyKernelEnforced) out.push("this kernel cannot pin connections to the proxy port, so the proxy rule is checked by the launcher only");
+  } else if (s.networkAllowed && s.network === "blocked") {
+    out.push("network access is closed now: it must use the web proxy, which is not configured or not working");
+  }
+  if (s.kernel) {
+    if (s.isOwner && !s.kernel.procVisible) out.push("/proc of other processes is closed (only the command's own memory map and the CPU, memory and load figures are readable)");
+    if (!s.isOwner) out.push("/proc and /dev/shm are closed; the shared toolbox is read-only");
+    if (!s.kernel.signalScope) out.push("signals between processes and Unix sockets are unavailable on this kernel");
+  }
+  if (s.limits) {
+    out.push(`one command may run ${s.limits.maxProcs} processes and threads at once, use ${s.limits.maxCpuSec} s of CPU time and hold ${s.limits.maxMemMiB} MiB of private memory; passing a limit stops it`);
+  }
+  return out;
 }
 
 export interface RuntimeSnapshotInput {
@@ -43,13 +69,15 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
     if (s.available) {
       if (s.isOwner) {
         lines.push(
-          `- Sandbox: on for the owner (workspace available; the owner sandbox has direct network access by default; a command may run up to ${s.timeoutMaxSec}s; external /workspace mount: ${s.mountEnabled ? "on" : "off"}).`,
+          `- Sandbox: on for the owner (workspace available; ${s.network === "proxy" ? "the owner sandbox reaches the network through the web proxy" : s.network === "blocked" ? "the owner sandbox has no network access now" : "the owner sandbox has direct network access by default"}; a command may run up to ${s.timeoutMaxSec}s; external /workspace mount: ${s.mountEnabled ? "on" : "off"}).`,
         );
       } else {
         lines.push(
           `- Sandbox: an isolated workspace is on for this member (member network: ${s.networkAllowed ? "allowed" : "off by default"}; a command may run up to ${s.timeoutMaxSec}s).`,
         );
       }
+      const caveats = sandboxCaveats(s);
+      if (caveats.length) lines.push(`- Sandbox limits: ${caveats.join("; ")}.`);
     } else {
       lines.push("- Sandbox: not available to this caller or in this conversation.");
     }

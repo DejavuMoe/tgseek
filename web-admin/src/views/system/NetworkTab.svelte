@@ -11,15 +11,23 @@
   import { api, errorText } from "../../lib/api";
   import { datetimeFull, list, ms, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { EgressProbe, EgressTestResult, ProxyMode, ProxyRouting, ProxyStatus, RuntimeSettingsValues } from "../../lib/types";
+  import type { EgressProbe, EgressTestResult, ProxyMode, ProxyRouting, ProxyStatus, RuntimeSettingsValues, SandboxEnvironment } from "../../lib/types";
   import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
   import { PROXY_MODES, proxyModeLabel } from "../labels";
 
   type Direct = RuntimeSettingsValues["webDirectAccess"];
-  type Domain = "webAndPlugins" | "llm" | "channelsDefault";
-  const DOMAINS: Domain[] = ["webAndPlugins", "llm", "channelsDefault"];
-  const domainLabel = (d: Domain) => t(d === "webAndPlugins" ? "net.route.webAndPlugins" : d === "llm" ? "net.route.llm" : "net.route.channelsDefault");
-  const domainHint = (d: Domain) => t(d === "webAndPlugins" ? "net.route.webAndPlugins.hint" : d === "llm" ? "net.route.llm.hint" : "net.route.channelsDefault.hint");
+  type Domain = "webAndPlugins" | "llm" | "channelsDefault" | "sandbox";
+  const DOMAINS: Domain[] = ["webAndPlugins", "llm", "channelsDefault", "sandbox"];
+  const DOMAIN_KEYS = {
+    webAndPlugins: ["net.route.webAndPlugins", "net.route.webAndPlugins.hint"],
+    llm: ["net.route.llm", "net.route.llm.hint"],
+    channelsDefault: ["net.route.channelsDefault", "net.route.channelsDefault.hint"],
+    sandbox: ["net.route.sandbox", "net.route.sandbox.hint"],
+  } as const;
+  const domainLabel = (d: Domain) => t(DOMAIN_KEYS[d][0]);
+  const domainHint = (d: Domain) => t(DOMAIN_KEYS[d][1]);
+  /** A service before v0.6.6 has no sandbox route; it behaves as `inherit`. */
+  const routeOf = (r: ProxyRouting, d: Domain): ProxyMode => r[d] ?? "inherit";
   const kindLabel = (kind: ProxyStatus["kind"]) => t(kind === "socks5" ? "net.kind.socks5" : kind === "socks5h" ? "net.kind.socks5h" : kind === "http" ? "net.kind.http" : "net.kind.none");
   /** How the service shows a stored proxy password (`scheme://user:***@host`). */
   const MASKED_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^:@/]*:\*\*\*@/i;
@@ -42,6 +50,8 @@
   let testError = $state("");
   /** The test was asked for while the form held unsaved edits: it says so instead of testing. */
   let testBlocked = $state(false);
+  /** What the kernel enforces for the sandbox route (null until known, or from an older service). */
+  let sandboxEnv = $state<SandboxEnvironment | null>(null);
   /** The service gives each probe this long (`EGRESS_TEST_TIMEOUT_MS`). */
   const TEST_TIMEOUT_SEC = 10;
   /** The fixed target of every probe (`PROXY_PROBE_URL`); the console never chooses one. */
@@ -51,7 +61,15 @@
     saved = values;
     proxy = values.webProxy ?? "";
     direct = values.webDirectAccess;
-    routing = { ...values.proxyRouting, providers: { ...values.proxyRouting.providers } };
+    routing = { ...values.proxyRouting, sandbox: routeOf(values.proxyRouting, "sandbox"), providers: { ...values.proxyRouting.providers } };
+  }
+
+  async function loadSandbox() {
+    try {
+      sandboxEnv = (await api<{ sandbox: SandboxEnvironment | null }>("sandbox/status")).sandbox;
+    } catch {
+      sandboxEnv = null;
+    }
   }
 
   async function check() {
@@ -82,6 +100,7 @@
   }
   void load();
   void check();
+  void loadSandbox();
 
   const directOptions = $derived<Array<{ value: Direct; label: string; hint: string }>>([
     { value: "owner", label: t("net.direct.owner"), hint: t("net.direct.owner.hint") },
@@ -93,7 +112,7 @@
   const proxyChanged = $derived(!!saved && (proxy.trim() || null) !== saved.webProxy);
   /** The address was edited but still holds the masked password: saving it would store "***" as the password. */
   const maskedPassword = $derived(proxyChanged && MASKED_PASSWORD.test(proxy.trim()));
-  const routingChanged = $derived(!!saved && !!routing && DOMAINS.some((d) => routing![d] !== saved!.proxyRouting[d]));
+  const routingChanged = $derived(!!saved && !!routing && DOMAINS.some((d) => routeOf(routing!, d) !== routeOf(saved!.proxyRouting, d)));
   const dirty = $derived(!!saved && (proxyChanged || direct !== saved.webDirectAccess || routingChanged));
   const providerOverrides = $derived(Object.keys(routing?.providers ?? {}).length);
 
@@ -133,7 +152,10 @@
     if (direct !== saved.webDirectAccess) patch.webDirectAccess = direct;
     // Per-provider overrides are edited under Models; they go back as the service last sent them.
     if (routingChanged) {
-      patch.proxyRouting = { webAndPlugins: routing.webAndPlugins, llm: routing.llm, channelsDefault: routing.channelsDefault, providers: { ...saved.proxyRouting.providers } };
+      patch.proxyRouting = {
+        webAndPlugins: routing.webAndPlugins, llm: routing.llm, channelsDefault: routing.channelsDefault, sandbox: routeOf(routing, "sandbox"),
+        providers: { ...saved.proxyRouting.providers },
+      };
     }
     busy = true;
     error = "";
@@ -144,6 +166,7 @@
       testResult = null;
       toast(t("net.saved"));
       void check();
+      void loadSandbox();
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -241,8 +264,16 @@
           <Setting title={domainLabel(domain)} description={domainHint(domain)}>
             {#snippet extra()}
               {#if routing?.[domain] === "proxy" && !proxy.trim()}<span class="setting-desc warn-fg">{t("net.route.needsProxy")}</span>{/if}
+              {#if domain === "sandbox" && sandboxEnv?.available}
+                {#if sandboxEnv.proxyKernelEnforced}
+                  <span class="setting-desc fg-3">{t("net.route.sandbox.enforced", { abi: sandboxEnv.landlockAbi })}</span>
+                {:else}
+                  <span class="setting-desc warn-fg">{t("net.route.sandbox.notEnforced", { abi: sandboxEnv.landlockAbi })}</span>
+                {/if}
+                {#if sandboxEnv.network === "blocked"}<span class="setting-desc warn-fg">{t("net.route.sandbox.blocked")}</span>{/if}
+              {/if}
             {/snippet}
-            <Segmented label={domainLabel(domain)} options={modeOptions} value={routing[domain]} onchange={(mode) => setDomain(domain, mode)} />
+            <Segmented label={domainLabel(domain)} options={modeOptions} value={routeOf(routing, domain)} onchange={(mode) => setDomain(domain, mode)} />
           </Setting>
         {/each}
       </div>

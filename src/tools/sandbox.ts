@@ -37,7 +37,7 @@ export function createSandboxTools(runner: SandboxRunner) {
       name: "sandbox_exec",
       activity: "code",
       description:
-        "Run a shell command in the current caller's isolated workspace; returns the exit code and the redacted stdout and stderr. cwd defaults to the workspace root. To run Bun, use exec bun. The owner's sandbox allows direct network access by default, and with the external mount enabled can use @workspace/ relative paths; only non-owner members have the network disabled by default.",
+        "Run a shell command in the current caller's isolated workspace; returns the exit code and the redacted stdout and stderr, plus limitExceeded and notice when the command was stopped for a resource limit or ran without network. cwd defaults to the workspace root. To run Bun, use exec bun. What an owner installs into the shared toolbox (on PATH: npm install -g, uv tool install) stays for later commands; members can run it. The owner's sandbox has network access by default (through the web proxy when the operator routes the sandbox there), and with the external mount enabled can use @workspace/ relative paths; only non-owner members have the network disabled by default.",
       schema: z.object({
         command: z.string().min(1).max(8000),
         cwd: relPath.optional().describe("Working directory relative to the workspace, default the workspace root"),

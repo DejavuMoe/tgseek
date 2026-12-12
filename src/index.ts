@@ -58,6 +58,7 @@ import { JobRunner } from "./scheduler/job-runner";
 import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
+import { hardenProcess } from "./sandbox/harden";
 import { SandboxRunner } from "./sandbox/runner";
 import { GLOBAL_SCOPE_KEY, instanceIdOfScope } from "./scope";
 import { RuntimeSettings } from "./settings";
@@ -71,11 +72,14 @@ import { WebFetcher } from "./web/fetch";
 import { SearchService } from "./web/search";
 import { checkWebProxy, createEgressTester, EGRESS_TEST_TIMEOUT_MS, PROXY_PROBE_URL } from "./web/proxy-check";
 import { ProxyRouter } from "./web/proxy-router";
+import { SandboxEgress } from "./web/sandbox-proxy";
 import { AdminConfigError, createPlaybookPreview, WebAdminServer, type WebAdminDeps } from "./web-admin";
 
 const INFLIGHT_GRACE_MS = 10_000;
 
 async function main(): Promise<void> {
+  // First of all: sandbox commands run as this user, so this process's /proc entries are closed to them (SB-3).
+  const hardened = hardenProcess();
   const startedAt = Date.now();
   const args = new Set(process.argv.slice(2));
   if (args.has("--version")) {
@@ -93,6 +97,9 @@ async function main(): Promise<void> {
   }
 
   log.info("tgseek starting", { version: APP_VERSION, revision: APP_REVISION || undefined, dataDir: config.dataDir, timeZone: config.timeZone });
+  if (hardened.dumpable && process.platform === "linux") {
+    log.warn("the service process stays dumpable; sandbox commands get no /proc", { reason: hardened.reason });
+  }
 
   // ---- storage, master key, admin account -----------------------------------
   const { db, repos, schema } = openStorage(config);
@@ -190,7 +197,9 @@ async function main(): Promise<void> {
   const verification = new VerificationService(repos, port, pool, log.child({ mod: "verify" }), profiles);
   const executor = createToolExecutor(log.child({ mod: "tools" }));
   // Sandbox presets and member access are checked on each tool call.
-  const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values });
+  // Network access of sandbox commands follows the `sandbox` proxy route (a local forwarder; fail closed).
+  const sandboxEgress = new SandboxEgress(proxyRouter, log.child({ mod: "sandbox-proxy" }));
+  const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values, egress: sandboxEgress });
   let pluginsRef: { status(): Array<{ active: boolean }> } | undefined;
   const background = new BackgroundTaskManager({
     llm,
@@ -738,6 +747,7 @@ async function main(): Promise<void> {
       shutdown.abort(new Error("shutdown"));
     }
     await Promise.race([Promise.allSettled([listener, stopped, disposed]), Bun.sleep(3_000)]);
+    await sandboxEgress.stop();
     await proxyRouter.stop();
     try {
       closeDatabase(db);

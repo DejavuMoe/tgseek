@@ -817,10 +817,12 @@ describe("web admin management API", () => {
     expect(await (await browser.call("settings")).json()).toEqual({ settings: {
       logLevel: "info", rateLimitChatPerMin: 20, rateLimitUserPerMin: 8, webProxy: null, webDirectAccess: "owner",
       sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false,
-      proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", providers: {} },
-      sandboxEnabled: false, sandboxTimeoutSec: 30, sandboxMaxOutputBytes: 65536,
+      proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", sandbox: "inherit", providers: {} },
+      sandboxEnabled: false, sandboxTimeoutSec: 120, sandboxMaxOutputBytes: 65536,
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
-      sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false,
+      sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false, sandboxEnv: {},
+      sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
+      sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
       factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
       learningDailyTokens: 200000, learningWeeklySummary: true,
@@ -884,6 +886,20 @@ describe("web admin management API", () => {
     expect(reset.status).toBe(200);
     expect(await reset.json()).toEqual({ ok: true });
     expect(resets).toHaveLength(1);
+    // Without a launcher report the console learns nothing about the kernel.
+    expect(await (await browser.call("sandbox/status")).json()).toEqual({ sandbox: null });
+  });
+
+  test("the sandbox status names what the kernel enforces and needs a session", async () => {
+    const { deps } = fixture();
+    const environment = { available: true, landlockAbi: 3, procVisible: false, proxyKernelEnforced: false, signalScope: false, network: "proxy" as const };
+    deps.sandbox = { resetWorkspace: () => undefined, environment: () => environment };
+    const browser = client(serve(deps).base);
+    expect((await browser.call("sandbox/status")).status).toBe(401);
+    await browser.login();
+    const status = await browser.call("sandbox/status");
+    expect(status.status).toBe(200);
+    expect(await status.json()).toEqual({ sandbox: environment });
   });
 
   test("sandbox v2 settings: presets, quotas and the workspace mount validate through /api/settings", async () => {
@@ -906,10 +922,22 @@ describe("web admin management API", () => {
     for (const bad of [
       { sandboxMode: "everywhere" }, { sandboxTimeoutSec: 601 }, { sandboxCodeTimeoutSec: 61 }, { sandboxCodeTimeoutSec: 0 },
       { sandboxCodeMaxOutputBytes: 65537 }, { sandboxCodeAllowNetwork: "yes" }, { sandboxMountEnabled: 1 },
+      { sandboxMaxProcs: 15 }, { sandboxMaxCpuSec: 14_401 }, { sandboxMaxMemMiB: 255 }, { sandboxCodeMaxProcs: 513 },
+      { sandboxCodeMaxCpuSec: 4 }, { sandboxCodeMaxMemMiB: 4097 }, { sandboxEnv: { PATH: "/x" } }, { sandboxEnv: { "bad-name": "x" } },
+      { sandboxEnv: ["A=1"] }, { proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", sandbox: "sometimes", providers: {} } },
     ]) {
       expect((await browser.call("settings", "PUT", bad)).status).toBe(400);
     }
     expect(runtimeSettings.values).toMatchObject({ sandboxMode: "off", sandboxTimeoutSec: 600 });
+    const limits = { sandboxMaxProcs: 256, sandboxMaxCpuSec: 600, sandboxMaxMemMiB: 4096, sandboxCodeMaxProcs: 32, sandboxCodeMaxCpuSec: 30,
+      sandboxCodeMaxMemMiB: 384, sandboxEnv: { PIP_INDEX_URL: "https://pypi.example.org/simple" } };
+    expect(((await (await browser.call("settings", "PUT", limits)).json()) as { settings: unknown }).settings).toMatchObject(limits);
+    const secret = "sbx-console-secret-5512";
+    registerSecret(secret);
+    const refused = await browser.call("settings", "PUT", { sandboxEnv: { TOKEN: secret } });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).not.toContain(secret);
+    expect(runtimeSettings.values.sandboxEnv).toEqual(limits.sandboxEnv);
   });
 
   test("channels, owner identities and pairing codes", async () => {
