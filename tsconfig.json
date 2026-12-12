@@ -20,6 +20,6 @@
       "@tgseek/sdk/testing": ["./src/sdk/testing/index.ts"]
     }
   },
-  "include": ["src", "test", "packages", "scripts/ui-e2e.ts"],
+  "include": ["src", "test", "packages", "scripts/ui-e2e.ts", "scripts/sandbox-test"],
   "exclude": ["packages/*/dist", "**/node_modules"]
 }
