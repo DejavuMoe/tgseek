@@ -653,7 +653,8 @@ export class InboundPipeline {
     // A slash command the conversation offers is answered by code, never by the model (PL-3).
     const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
     if (command) {
-      const caps = dmCaps ?? (await auth.capabilitiesFor(uid, scope));
+      const commandAccess = dmCaps ? { caps: dmCaps, tools: {} } : await auth.accessFor(uid, scope);
+      const caps = commandAccess.caps;
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
       if (caps.has("chat")) {
         const isOwner = auth.isOwner(scope.instanceId, uid);
@@ -664,10 +665,13 @@ export class InboundPipeline {
         }
         const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
         const commands = this.deps.commands!;
+        // `/me` says what a limited rule gives and how it bounds moderation (AD-2, AD-5).
+        const limitedTools = [...(commandAccess.tools.mod ?? [])];
+        const bounds = "bounds" in commandAccess ? commandAccess.bounds : undefined;
         this.background(() => commands.run(command, {
           scope,
           chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
-          caller: { id: uid, name: sender.name, isOwner, isAdmin, caps },
+          caller: { id: uid, name: sender.name, isOwner, isAdmin, caps, ...(limitedTools.length ? { tools: limitedTools } : {}), ...(bounds ? { bounds } : {}) },
           messageId: msg.messageId,
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
         }), "command");

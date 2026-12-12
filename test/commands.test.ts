@@ -353,6 +353,59 @@ describe("/me", () => {
   });
 });
 
+describe("what a caller may do, in /me and /help (AD-5)", () => {
+  test("lists the self-service actions the group switched on, and none that never apply to the caller", async () => {
+    const w = world();
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    const selfTitle = `<b>${t("en", "chat.command.self.title")}</b>`;
+    expect((await w.send("/me", GROUP_SCOPE))![0]!.text).not.toContain(selfTitle);
+    expect((await w.send("/help", GROUP_SCOPE))![0]!.text).not.toContain(selfTitle);
+
+    w.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600, selfKick: true, selfDeleteMaxMin: 120, selfRemind: true });
+    const expected = [
+      "",
+      selfTitle,
+      `• ${t("en", "chat.command.self.mute", { span: "10 minutes" })}`,
+      `• ${t("en", "chat.command.self.kick")}`,
+      `• ${t("en", "chat.command.self.delete", { span: "2 hours" })}`,
+      `• ${t("en", "chat.command.self.remind", { n: 3 })}`,
+    ];
+    for (const command of ["/me", "/help"]) {
+      const text = (await w.send(command, GROUP_SCOPE))![0]!.text;
+      expect(text).toContain(expected.join("\n"));
+    }
+    // An admin and an owner are never muted or removed: those two lines are left out for them.
+    for (const caller of [{ isAdmin: true }, { id: OWNER_ID, isOwner: true }]) {
+      const text = (await w.send("/me", GROUP_SCOPE, caller))![0]!.text;
+      expect(text).not.toContain(t("en", "chat.command.self.kick"));
+      expect(text).not.toContain("mute you");
+      expect(text).toContain(t("en", "chat.command.self.remind", { n: 3 }));
+    }
+    // Someone posting as the group has no self to act on; a direct chat has no such switches.
+    expect((await w.send("/me", GROUP_SCOPE, { id: null, isAdmin: true }))![0]!.text).not.toContain(selfTitle);
+    knownChat(w.repos, dmScope(ALICE), "en");
+    expect((await w.send("/help", dmScope(ALICE)))![0]!.text).not.toContain(selfTitle);
+    // A time that is not a whole minute is shown exactly.
+    w.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 45, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false });
+    expect((await w.send("/me", GROUP_SCOPE))![0]!.text).toContain(t("en", "chat.command.self.mute", { span: "45 seconds" }));
+  });
+
+  test("/me names the tools a limited rule gives and the bounds on moderation", async () => {
+    const w = world();
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    const text = (await w.send("/me", GROUP_SCOPE, { tools: ["mod_restrict", "mod_delete_batch"], bounds: { maxMuteSec: 3600, deleteWindowMin: 30 } }))![0]!.text;
+    expect(text.split("\n").slice(2, 6)).toEqual([
+      t("en", "chat.command.me.caps", { caps: "<code>chat</code>" }),
+      t("en", "chat.command.me.tools", { tools: "<code>mod_delete_batch</code> <code>mod_restrict</code>" }),
+      t("en", "chat.command.me.muteBound", { span: "1 hour" }),
+      t("en", "chat.command.me.deleteBound", { span: "30 minutes" }),
+    ]);
+    const plain = (await w.send("/me", GROUP_SCOPE, { bounds: { maxMuteSec: null, deleteWindowMin: null } }))![0]!.text;
+    expect(plain).not.toContain("Muting others");
+    expect(plain).not.toContain("Also may use");
+  });
+});
+
 describe("/forget", () => {
   const episode = (repos: Repos, scopeKey: string, callerId: string) => repos.episodes.insert({
     scopeKey, threadId: "", laneKey: `${scopeKey}#${callerId}`, callerId, authority: { owner: false, caps: ["chat"] }, title: "Work", request: "r",
@@ -488,6 +541,27 @@ describe("commands in the inbound pipeline", () => {
     p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
     await p.deliver("/help", sender(ALICE, { name: "Alice" }), { chatId: GROUP_ID, chatType: "group", chatTitle: "Test Group" });
     expect(p.fake.sentTexts.at(-1)).toContain(t(defaultLocale(), "chat.command.help.title"));
+    expect(p.llm.calls).toHaveLength(0);
+    p.shutdown.abort();
+  });
+
+  test("/me of a member with a limited grant shows its tools and bounds, read from the rules", async () => {
+    const p = pipeline();
+    p.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
+    p.repos.settings.updateChatConfig(GROUP_SCOPE, { locale: "en" });
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    p.repos.acl.grant(GROUP_SCOPE, "user", ALICE, ["mod"], OWNER_ID, { mod: { only: ["mod_restrict"], maxMuteSec: 600 } });
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    await p.deliver("/me", sender(ALICE, { name: "Alice" }), group);
+    const mine = p.fake.sentTexts.at(-1)!;
+    expect(mine).toContain(t("en", "chat.command.me.caps", { caps: "<code>chat</code>" }));
+    expect(mine).toContain(t("en", "chat.command.me.tools", { tools: "<code>mod_restrict</code>" }));
+    expect(mine).toContain(t("en", "chat.command.me.muteBound", { span: "10 minutes" }));
+    // Another member of the same group holds none of it.
+    await p.deliver("/me", sender(BOB, { name: "Bob" }), group);
+    const theirs = p.fake.sentTexts.at(-1)!;
+    expect(theirs).not.toContain("mod_restrict");
+    expect(theirs).not.toContain("Muting others");
     expect(p.llm.calls).toHaveLength(0);
     p.shutdown.abort();
   });
