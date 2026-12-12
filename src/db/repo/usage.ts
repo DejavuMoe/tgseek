@@ -77,7 +77,14 @@ const MAX_DELTA_WRITES = 256;
 const PURPOSE = "CASE WHEN purpose = '' THEN 'other' ELSE purpose END";
 
 export class UsageRepo {
+  /** Local writes to usage_events, counted by `record` and `purgeOlderThan`. */
   private revision = 0;
+  /**
+   * The revision of the last write that changed or removed rows already counted.
+   * A cached balance adds only rows with a higher id, so every path that UPDATEs or
+   * DELETEs existing rows must set `lastPurge = ++this.revision`, as `purgeOlderThan` does;
+   * this connection's own writes do not change `data_version`.
+   */
   private lastPurge = 0;
 
   constructor(private readonly db: Db) {}
