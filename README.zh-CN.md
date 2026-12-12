@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-一个自托管的个人助理，会从使用中学习和进化；会话和记忆按人、按对话隔离。 支持 **Telegram、Discord、飞书 / Lark、Slack、QQ（OneBot v11）、企业微信和个人微信（ClawBot，仅私聊）**。
+一个自托管的个人助理，会从使用中学习和进化；会话和记忆按人、按对话隔离。通过通道插件接入 **Telegram、Discord、飞书 / Lark、Slack、QQ（OneBot v11）、企业微信和个人微信（ClawBot，仅私聊）**。
 
 - **运行时**：TypeScript + Bun（`bun build --target=bun` 打包产物）+ `bun:sqlite`（WAL）。运行时依赖只有三个：`zod`、`croner`、`cordis`。
 - **容器**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），基于 `debian:13-slim`，以非 root 用户 `tgseek`（`10001:10001`）运行，根文件系统只读、去除全部 capabilities、开启 `no-new-privileges`。
