@@ -18,15 +18,19 @@
 #   --only ffmpeg,python,chromium   run only these tools (default: all three)
 #   --out DIR                       write install.json and use.json (the full reports) into DIR
 #   --no-build                      reuse the images built by an earlier run
-#   --keep                          keep the container and volumes afterwards (for looking around)
+#   --keep                          keep the container and volumes afterwards (for looking around); their
+#                                   names carry a per-run suffix and are printed at the end
 # Exit code 0 only if every selected tool installed, ran, and ran again offline after the restart.
 set -Eeuo pipefail
 
 IMAGE=tgseek:tb5
 BUILDER_IMAGE=tgseek:tb5-builder
-NAME=tgseek-tb5-app
-VOL=tgseek-tb5-data
-DRVVOL=tgseek-tb5-driver
+# Every run names its own container and volumes (PID + random hex), so a run never touches another
+# run's resources or a volume that an earlier --keep run left behind.
+RUN="$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+NAME=tgseek-tb5-app-$RUN
+VOL=tgseek-tb5-data-$RUN
+DRVVOL=tgseek-tb5-driver-$RUN
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 
@@ -40,13 +44,19 @@ while [ $# -gt 0 ]; do
     --out) OUT=$2; shift 2 ;;
     --no-build) BUILD=0; shift ;;
     --keep) KEEP=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+# Refuse an empty or unknown tool list now, before anything is built or started.
+[ -n "$ONLY" ] || { echo "--only needs at least one of ffmpeg, python, chromium" >&2; exit 2; }
+IFS=, read -r -a ONLY_LIST <<< "$ONLY"
+for t in "${ONLY_LIST[@]}"; do
+  case "$t" in ffmpeg|python|chromium) ;; *) echo "unknown tool in --only: '$t' (ffmpeg, python, chromium)" >&2; exit 2 ;; esac
+done
 
-cleanup() { # cleanup [force]: --keep leaves the container and volumes, except when starting afresh
-  [ "${1:-}" = force ] || [ "$KEEP" = 0 ] || return 0
+cleanup() { # removes only what THIS run created; --keep leaves the container and volumes
+  [ "$KEEP" = 0 ] || { echo "kept: container $NAME, volumes $VOL $DRVVOL" >&2; return 0; }
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker volume rm -f "$VOL" "$DRVVOL" >/dev/null 2>&1 || true
 }
@@ -54,7 +64,8 @@ trap cleanup EXIT
 
 fail() {
   echo "TOOLBOX ACCEPTANCE FAIL: $*" >&2
-  docker logs "$NAME" 2>&1 | tail -30 >&2 || true
+  # The first-boot banner carries the one-time ADMIN_AUTH_TOKEN: never print that line.
+  docker logs "$NAME" 2>&1 | grep -v 'ADMIN_AUTH_TOKEN' | tail -30 >&2 || true
   exit 1
 }
 healthz_up() { docker exec "$NAME" bun run /app/dist/index.js --healthcheck >/dev/null 2>&1; }
@@ -77,7 +88,6 @@ start_container() { # start_container <docker network>
   docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$NAME" | grep -qF 'no-new-privileges' || fail "no-new-privileges is not set"
 }
 
-cleanup force
 cd "$ROOT"
 if [ "$BUILD" = 1 ]; then
   echo "==> build images (runtime, bundle build stage)"

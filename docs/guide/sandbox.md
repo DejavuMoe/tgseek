@@ -10,7 +10,7 @@ For goals, scheduled jobs and background tasks, which can also use the sandbox, 
 
 - It is a confined place to run commands, not a shell on your server. Commands run as the same non-root user as the service, inside the same hardened container (read-only root file system, no capabilities, `no-new-privileges`), but they only see what the sandbox lets them see.
 - It behaves like an ordinary person's machine: download a tool, run it, keep it. tgseek adds no program to its image for this; a tool is installed into the toolbox when somebody needs it.
-- Everything the sandbox writes lives under `./data/sandbox/` (inside the container, `/data/sandbox`). Nothing is written outside `/data` and `/tmp`.
+- Everything the sandbox writes lives under `./data/sandbox/` (inside the container, `/data/sandbox`). Nothing is written outside `/data` and `/tmp`, with two exceptions that you switch on yourself: the optional writable `/workspace` mount (owner commands only, see below) and the owner's `/dev/shm`.
 
 ## Turn it on
 
@@ -62,7 +62,7 @@ The toolbox is one shared directory, `./data/sandbox/toolbox`, that keeps what a
   - Debian's **ffmpeg** does not start as installed: two of its libraries are found through directories of the real system (`usr/lib/<arch>/pulseaudio`, `blas`, `lapack`). Put them on `LD_LIBRARY_PATH` inside the toolbox first, for example `export LD_LIBRARY_PATH="$TGSEEK_TOOLBOX/usr/lib/x86_64-linux-gnu/pulseaudio:$TGSEEK_TOOLBOX/usr/lib/x86_64-linux-gnu/blas:$TGSEEK_TOOLBOX/usr/lib/x86_64-linux-gnu/lapack:$LD_LIBRARY_PATH"`, and it works.
   - **Chromium** runs without its own sandbox (Playwright's default); the container and the launcher confine it. Its own sandbox cannot start inside the hardened container.
 - **The bot knows what is installed.** The toolbox keeps a list: name, version, where it came from, the command that installs it again, size and last use. The bot sees the most recently used tools in its live state, so it does not download the same tool twice, and a tool you removed can be installed again from its recorded command.
-- **A size cap.** The toolbox may hold 10 GiB by default (**Toolbox size cap (GiB)**, 0.5 to 500). An installation that would pass the cap is refused, with the list of the largest and least recently used tools. **Nothing is ever removed automatically.**
+- **A size cap.** The toolbox may hold 10 GiB by default (**Toolbox size cap (GiB)**, 0.5 to 500). `tgseek-pkg` refuses an installation that would pass the cap before it downloads anything, with the list of the largest and least recently used tools. Other installers (`npm`, `uv`, Playwright and the like) cannot be stopped halfway: they run, and when the command ends the toolbox is scanned and a notice says the cap is passed. **Nothing is ever removed automatically.**
 - **Removing a tool.** Under **System & Security → General → Assistant sandbox**, the **Toolbox** panel shows the space used against the cap and each tool with its size, last use and install command. Use **Rescan** after changes made by hand and **Remove** to take a tool out. The panel refuses while an owner command is running or other tools depend on the one you remove.
 - **Python for MCP servers.** The image has no Python. A stdio MCP server that needs `python3` finds one an owner installed into the toolbox (`uv python install`, or `tgseek-pkg install python3`).
 

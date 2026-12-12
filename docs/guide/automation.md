@@ -13,7 +13,7 @@ An automated run acts for **whoever created it**, with at most what that person 
 - Every time a goal wakes up or a scheduled job runs, tgseek looks the creator's permissions up again. When a permission is gone, the goal is paused and the job stops running; it does not keep going on old rights.
 - Work started by an **event** (the text other members wrote, a member joining, a webhook) never carries owner authority, and never has the `system`, `acl` or `code` permissions.
 - A background task is confined to the conversation it was started in, unless an owner started it.
-- A goal, a scheduled job or a background task cannot start another background task, so work cannot fan out.
+- A goal can hand slow work to a background task (under its creator's authority). A scheduled job or a background task cannot start another background task, so work cannot fan out further.
 
 Created in the console, an item acts with owner authority.
 
@@ -69,8 +69,8 @@ Rules that apply to all of them:
 A **background task** is slow, multi-step work that runs next to the conversation instead of in it, so the chat stays responsive. The bot starts one on its own judgement for long research or coding work, or because you asked ("do this in the background"), using `spawn_background_task`. A turn that reaches its time limit hands the rest of its work to a background task the same way.
 
 - **Who can start one:** an owner, or a member with **Task** or **Code**.
-- **Limits:** up to 2 running tasks per conversation and 4 in all, 30 to 1 800 seconds each (600 by default), at most 50 rounds of tool calls (**Background task max rounds**, `bgMaxIterations`, under **System & Security → General**).
-- **Result:** when a task ends, a summary and any files it made are posted to the conversation it came from. If delivering fails, the task is marked failed.
+- **Limits:** up to 2 running tasks per conversation and 4 in all, 30 to 1 800 seconds each (600 by default), at most 50 rounds of tool calls by default (**Background task max rounds**, `bgMaxIterations`, 5 to 100, under **System & Security → General**).
+- **Result:** when a task ends, a summary is posted to the conversation it came from. If delivering fails, the task is marked failed. Files are not sent on their own: a task or sandbox job sends a file only when it asks for it explicitly (the *send file* action).
 - **What others see:** the task's instruction and step log are shown only to whoever started it and to an owner. Other members of the conversation see the status, the title and the posted result.
 - **Cancel:** ask the bot, or press **Stop task** in **Automation → Background tasks**.
 - **History:** every task is stored with its steps, so **Background tasks** in the console shows the history after a restart too.
@@ -79,8 +79,8 @@ A **background task** is slow, multi-step work that runs next to the conversatio
 
 tgseek never resumes work in the middle. When the service starts again, every background task and sandbox job that was queued or running is marked **interrupted**. Its conversation gets **one** notice with a **Run again** button:
 
-- The button belongs to **whoever started the task** in that conversation. Pressing it checks that person's permissions again. The new run gets at most what they hold now (and what the first run had), and never `system`, `acl` or `code` when the original run came from an event. A sandbox job runs again only for someone who is still an owner, while the sandbox is on, and only with its exact original command.
-- The button works for seven days. Notices for a chat whose channel is down are retried, so they are not lost.
+- The button belongs to **whoever started the task** in that conversation. Pressing it checks that person's permissions again. The new run gets at most what they hold now (and what the first run had), and never `system`, `acl` or `code` when the original run came from an event. A sandbox job runs again only for someone who is still an owner, while the sandbox is on, and only with its exact original command. If that command could not be stored word for word (it carried a protected value), the notice has no button.
+- The button works for seven days. Notices for a chat whose channel is down are retried, so they are not lost; a notice that is still undelivered after the seven days is dropped (and logged).
 
 ## Long-running sandbox jobs
 

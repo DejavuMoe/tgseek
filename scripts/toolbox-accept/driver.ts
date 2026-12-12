@@ -251,7 +251,13 @@ if (phase !== "install" && phase !== "use") {
   console.error("usage: driver.js --phase install|use [--only ffmpeg,python,chromium]");
   process.exit(2);
 }
-const only = (arg("only") ?? "ffmpeg,python,chromium").split(",").filter(Boolean);
+const TOOLS = ["ffmpeg", "python", "chromium"];
+const only = (arg("only") ?? TOOLS.join(",")).split(",").map((t) => t.trim()).filter(Boolean);
+const unknown = only.filter((t) => !TOOLS.includes(t));
+if (only.length === 0 || unknown.length > 0) {
+  console.error(`--only needs at least one of ${TOOLS.join(", ")}${unknown.length > 0 ? ` (unknown: ${unknown.join(", ")})` : ""}`);
+  process.exit(2);
+}
 
 const before = dirBytes(TOOLBOX);
 if (phase === "install" && before.files > 0) {
@@ -287,4 +293,4 @@ const report = {
 };
 console.log(JSON.stringify(report, null, 2));
 console.error(`\n${phase}: ${Object.entries(tools).map(([t, ok]) => `${t}=${ok ? "OK" : "FAIL"}`).join(" ")}  toolbox ${(after.bytes / 1048576).toFixed(0)} MiB, ${after.files} files`);
-process.exit(Object.values(tools).every(Boolean) ? 0 : 1);
+process.exit(only.length > 0 && Object.values(tools).every(Boolean) ? 0 : 1);
