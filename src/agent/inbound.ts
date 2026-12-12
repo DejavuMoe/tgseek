@@ -960,6 +960,7 @@ export class InboundPipeline {
       laneNote: c.laneNote,
       omitted: c.omitted,
       canSpawnBackground,
+      withheld,
     });
     // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
     const turnLog = log.child({ scopeKey: scope.key, callerId: t.caller.id, messageId: msg.messageId });
@@ -981,8 +982,12 @@ export class InboundPipeline {
       },
     };
     // A random remark runs without tools: none are attached, so none can be called (CV-4).
-    const visibleTools = t.wake === "random" ? [] : deps.executor.visibleNames(toolCtx);
+    const visible = t.wake === "random" ? [] : deps.executor.visibleSpecs(toolCtx);
+    const visibleTools = visible.map((spec) => spec.name);
     const canSpawnBackground = visibleTools.includes("spawn_background_task");
+    // What the speaker is offered nothing of, so a refusal can say so; and whether a claimed mute or deletion could be true at all (AD-3).
+    const withheld = deps.executor.withheld(toolCtx, visible);
+    const noMemberActions = t.wake === "random" || !deps.executor.offersMemberActions(toolCtx, visible);
     // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner (LE-3).
     const turnLessons = this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm);
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
@@ -1045,6 +1050,7 @@ export class InboundPipeline {
           signal: turnSignal,
           timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
+          noMemberActions,
           onToolRun: (call, outcome) => {
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
             if (call.name === TOOL_LOAD) return;

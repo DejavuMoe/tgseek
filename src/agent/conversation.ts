@@ -15,6 +15,7 @@ import type { ChatConfig } from "../db/repo/settings";
 import { runAgentLoop, type AgentLoopOptions, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
 import { estimatePromptTokens } from "../llm/tokens";
 import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../llm/prompts";
+import { WITHHELD_LABELS, type WithheldKind } from "../tools/groups";
 import type { LlmClient, LlmContentPart, LlmDocumentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import { defaultLocale, t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
@@ -213,6 +214,8 @@ export interface PromptInput {
   omitted?: number;
   /** The caller is offered `spawn_background_task` in this turn. */
   canSpawnBackground?: boolean;
+  /** Kinds of action the speaker is offered nothing of here (`ToolExecutor.withheld`), named so a refusal can be truthful (AD-3). */
+  withheld?: readonly WithheldKind[];
 }
 
 /** One factual line on Vault / Playbooks / Web Admin status; owner DM only. `null` when nothing is known. */
@@ -298,7 +301,8 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     }
   }
   if (p.caps.has("mod") || p.caller.isOwner) {
-    env.push("- When you need older chat history, look it up with chat_history_query (the last 30 days are kept); do not say you cannot get it.");  } else if (p.caps.has("chat")) {
+    env.push("- When you need older chat history, look it up with chat_history_query (the last 30 days are kept); do not say you cannot get it.");
+  } else if (p.caps.has("chat")) {
     env.push("- To find something said earlier in this conversation, use chat_history_search; do not say earlier messages are unavailable.");
   }
   if (p.scope.type === "chat" && p.caps.has("mod")) {
@@ -307,6 +311,11 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     );
   }
   if (p.canSpawnBackground) env.push(`- ${BACKGROUND_TOOL_HINT}`);
+  if (p.withheld?.length) {
+    env.push(
+      `- Not available to the speaker here: ${p.withheld.map((kind) => WITHHELD_LABELS[kind]).join("; ")}. A request for one of these is declined as that, in one sentence: never blame a tool or a glitch, never say it was done, and offer no workaround.`,
+    );
+  }
   const ownerRules = p.globalMemories?.length
     ? [
         "## Owner's global rules",
@@ -633,6 +642,8 @@ export interface ConversationTurnInput {
    * model, or null for a plain wrap-up.
    */
   onSoftDeadline?: () => Promise<string | null> | string | null;
+  /** The turn is offered nothing that acts on members or messages (`AgentLoopOptions.noMemberActions`). */
+  noMemberActions?: boolean;
 }
 
 const LAST_ROUND_HANDOFF_HINT =
@@ -684,6 +695,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     maxIterations: input.maxIterations,
     onToolRun: input.onToolRun,
+    noMemberActions: input.noMemberActions,
     stream: input.stream,
     softDeadline: { signal: soft, onReached: input.onSoftDeadline },
     softHandoffHint: hasBgTool ? LAST_ROUND_HANDOFF_HINT : undefined,

@@ -1,6 +1,6 @@
 import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
-import { looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
+import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
 import { isContextOverflowError } from "./tokens";
 import type { ModelRef } from "../db/repo/providers";
 import type { JsonSchemaTool, LlmClient, LlmDelta, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
@@ -61,6 +61,11 @@ export interface AgentLoopOptions {
    * then one last call with tools disabled wraps up.
    */
   softDeadline?: { signal: AbortSignal; onReached?: () => Promise<string | null> | string | null };
+  /**
+   * The turn is offered no tool that mutes, removes or bans a member or deletes messages (AD-3). A reply
+   * that announces one of these is then sent back once, whatever other tools ran and even without tools.
+   */
+  noMemberActions?: boolean;
   /** Observes every tool call with its outcome, in execution order (session transcript). Must not throw. */
   onToolRun?: (call: LlmToolCall, outcome: ToolRunOutcome) => void;
   /** Watches the answer while it is generated; with it the model calls are streamed. */
@@ -85,7 +90,7 @@ export interface AgentLoopResult {
   toolRuns: Array<{ name: string; isError: boolean }>;
   llmCalls: number;
   hitIterationLimit: boolean;
-  /** The claimed-action guard sent the model back once (no tool ran, or only read-only tools ran). */
+  /** The claimed-action guard sent the model back once (no tool ran, only read-only tools ran, or the turn had no tool for the claimed member action). */
   guardFired: boolean;
   /** True when the final model response stopped at `finishReason === "length"` with empty text. */
   truncatedByLength?: boolean;
@@ -108,6 +113,10 @@ const HALLUCINATED_ACTION_NOTICE =
 /** The same check after a turn whose tools only read. */
 const READ_ONLY_ACTION_NOTICE =
   "[system check] Your last reply says you completed an action, but the tools you called in this turn only read data, so nothing was changed. Call the tool that performs the action now. If you only meant to report what you found, say that plainly; if there is no tool for the action, say so honestly. Never claim an action is done without the tool call that does it.";
+
+/** The check for a turn that was offered nothing that acts on members or messages (AD-3). */
+const MEMBER_ACTION_NOTICE =
+  "[system check] Your last reply says that a member was muted, removed or banned, or that messages were deleted. Nothing that does this was available to you in this turn, so none of it happened. Write the reply again without that claim: say in one sentence that this is not something the speaker may have you do here. Do not blame a tool and do not offer a workaround.";
 
 /** Result of a tool call that was not started because the turn's time was nearly up. */
 export const SKIPPED_FOR_TIME_NOTICE = "Not run: the time for this turn is nearly up.";
@@ -237,6 +246,16 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       // run at all, any claim of a completed side effect counts. After tools that only read, the reply may
       // rightly report a state it found, so only a claim about the bot's own act counts.
       const readOnlyTurn = result.toolRuns.length > 0;
+      if (!result.guardFired && opts.noMemberActions && round + 1 < max && looksLikeMemberActionClaim(response.text)) {
+        result.guardFired = true;
+        opts.log?.warn("agent loop caught a claimed member action in a turn without such a tool; retrying", {
+          slot: opts.slot,
+        });
+        messages.push({ role: "assistant", content: response.text });
+        messages.push({ role: "user", content: MEMBER_ACTION_NOTICE });
+        stream?.reset();
+        continue;
+      }
       if (
         !result.guardFired &&
         opts.tools &&

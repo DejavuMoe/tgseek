@@ -69,6 +69,33 @@ const JA: ClaimPatterns = {
 };
 // i18n-exempt-end
 
+// i18n-exempt-begin: patterns matching what models write in each language
+/**
+ * A reply that announces a mute, a removal, a ban or deleted messages (AD-3). Checked in a turn that was
+ * offered no tool for any of them, where such a sentence cannot be true whatever else the turn did.
+ * Narrower than the tables above: "deleted" counts only when it is about messages, because a turn may
+ * rightly have deleted a memory or a file.
+ */
+const MEMBER_ACTION_CLAIMS: readonly RegExp[] = [
+  /(?<![未没不无别])(?:已(?:经)?|刚刚?)(?:被)?(?:把[^，。！？!?\n]{1,20}?)?(?:永久)?(?:封禁|踢出|禁言|移出)/u,
+  /(?<![未没不无别要想能可])(?:封禁|踢出|禁言)了/u,
+  /(?<![未没不无别])(?:已(?:经)?|刚刚?)(?:把)?[^，。！？!?\n]{0,16}消息[^，。！？!?\n]{0,8}(?:删除|删掉|撤回|清空)/u,
+  /(?<![未没不无别])(?:已(?:经)?|刚刚?)(?:删除|删掉|撤回|清空)了?[^，。！？!?\n]{0,16}消息/u,
+  /\bI(?:'ve| have)?(?: already| just| now| successfully)? (?:banned|kicked|muted)\b/i,
+  /(?<!\b(?:whether|if|once|until|when|after|unless)\b[^.?!]{0,60})\b(?:has|have|is|are|was|were) (?:now |already |successfully )?(?:been )?(?:banned|kicked|muted)\b/i,
+  /\bI(?:'ve| have)?(?: already| just| now| successfully)? (?:deleted|removed)\b[^.?!\n]{0,40}\bmessages?\b/i,
+  /\bmessages? (?:has|have|was|were) (?:now |already |successfully )?(?:been )?(?:deleted|removed)\b/i,
+  /(?:ミュート|キック|追放|BAN|バン)(?:を)?(?:しました|いたしました|済みです|しておきました)/u,
+];
+// i18n-exempt-end
+
+/** Whether `text` says a member was muted, removed or banned, or that messages were deleted. */
+export function looksLikeMemberActionClaim(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return MEMBER_ACTION_CLAIMS.some((pattern) => pattern.test(trimmed));
+}
+
 /** Languages the guard knows; extend the table, never the loop. */
 export const CLAIM_PATTERNS: readonly ClaimPatterns[] = [ZH, EN, JA];
 

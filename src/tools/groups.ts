@@ -88,6 +88,39 @@ const BY_PREFIX: ReadonlyArray<readonly [string, CoreToolGroup]> = [
   ["sandbox_", "sandbox"],
 ];
 
+/** The tools a member uses on themselves, each behind its own switch of the group (AD-0, AD-1). */
+export const SELF_SERVICE_KINDS = ["self_mute", "self_kick", "self_delete", "self_remind"] as const;
+export type SelfServiceKind = (typeof SELF_SERVICE_KINDS)[number];
+
+/**
+ * Kinds of action a prompt names when the speaker is offered none of it here (AD-3): a tool group, or
+ * one self-service tool. A fixed list: the prompt never lists the tools or the rules behind it.
+ */
+export const WITHHELD_KINDS = ["moderation", ...SELF_SERVICE_KINDS, "automation", "admin"] as const;
+export type WithheldKind = (typeof WITHHELD_KINDS)[number];
+
+export const WITHHELD_LABELS: Record<WithheldKind, string> = {
+  moderation: "moderating other members (muting, removing or banning them, deleting their messages, pinning, this group's settings)",
+  self_mute: "muting the speaker at their own request",
+  self_kick: "removing the speaker from the group at their own request",
+  self_delete: "deleting the speaker's own messages or your answers to them",
+  self_remind: "setting a reminder for the speaker",
+  automation: "scheduled jobs, goals and digests",
+  admin: "access rules and the service's settings",
+};
+
+/** Self-service tools that act on a member or on messages (a reminder does neither). */
+const SELF_ACTING: readonly string[] = ["self_mute", "self_kick", "self_delete"];
+
+/**
+ * Whether a tool could mute, remove or ban a member or delete messages: a moderation tool, a
+ * self-service tool that does, or a tool of a plugin or an MCP server, whose reach the core does not know.
+ */
+export function mayActOnMembers(spec: Pick<ToolSpec, "name" | "group">): boolean {
+  const group = toolGroupOf(spec);
+  return spec.name === "mod_restrict" || spec.name === "mod_kick_ban" || spec.name === "mod_delete_batch" || SELF_ACTING.includes(spec.name) || group.includes(":");
+}
+
 /** The group a core tool name belongs to, or null when the name is not one the table knows. */
 export function knownToolGroup(name: string): CoreToolGroup | null {
   return BY_NAME[name] ?? BY_PREFIX.find(([prefix]) => name.startsWith(prefix))?.[1] ?? null;

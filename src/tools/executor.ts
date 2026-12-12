@@ -5,8 +5,8 @@ import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
 import type { Capability } from "../scope";
 import {
-  CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, TOOL_LOAD, TOOL_LOAD_SPEC,
-  describeToolLoad, groupRank, toolGroupOf, type DeferredGroup,
+  CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, SELF_SERVICE_KINDS, TOOL_LOAD, TOOL_LOAD_SPEC, WITHHELD_KINDS,
+  describeToolLoad, groupRank, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
 } from "./groups";
 import { holdsTool, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
 
@@ -111,6 +111,26 @@ export class ToolExecutor {
     return [...this.byName.values()]
       .filter((s) => s.anyOf.includes(capability) && (capability === "chat" || !s.anyOf.includes("chat")))
       .map((s) => s.name);
+  }
+
+  /**
+   * The kinds of action this caller is offered nothing of here (AD-3): a tool group, or a self-service
+   * tool, that exists for this kind of conversation and of which the caller sees no tool. Read from the
+   * same pruning that builds the tool list, so the prompt can say what is missing without naming a tool.
+   */
+  withheld(ctx: ToolContext, visible = this.visibleSpecs(ctx)): WithheldKind[] {
+    const kindOf = (s: AnyToolSpec) => (SELF_SERVICE_KINDS as readonly string[]).includes(s.name) ? s.name : toolGroupOf(s);
+    const missing = new Set<string>();
+    for (const spec of this.byName.values()) {
+      if (!spec.ownerDmOnly && spec.scopes.includes(ctx.scope.type)) missing.add(kindOf(spec));
+    }
+    for (const spec of visible) missing.delete(kindOf(spec));
+    return WITHHELD_KINDS.filter((kind) => missing.has(kind));
+  }
+
+  /** Whether the caller is offered any tool that could mute, remove or ban a member or delete messages (AD-3). */
+  offersMemberActions(ctx: ToolContext, visible = this.visibleSpecs(ctx)): boolean {
+    return visible.some(mayActOnMembers);
   }
 
   /** Every registered tool, in registration order. */
