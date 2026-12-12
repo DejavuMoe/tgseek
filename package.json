@@ -21,7 +21,7 @@
     "smoke": "bash scripts/smoke.sh",
     "accept:live": "bun run scripts/live-accept.ts",
     "eval:prompts": "bun run scripts/eval-prompts.ts",
-    "release:check": "bun run scripts/check-release-notes.ts",
+    "release:check": "bun run scripts/check-release-notes.ts && bun run scripts/check-sdk-version.ts",
     "docs:gen": "bun run scripts/gen-reference.ts",
     "docs:check": "bun run scripts/check-docs.ts"
   },
