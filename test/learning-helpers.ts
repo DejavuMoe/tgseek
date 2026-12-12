@@ -11,6 +11,7 @@ import type { NewTurnOutcome } from "../src/db/repo/outcomes";
 import type { SessionEvent, SessionTurn } from "../src/db/repo/session-events";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { LearningLedger } from "../src/learning/ledger";
+import type { SkillLifecycleDeps } from "../src/learning/skills";
 import { createLearning, type Learning } from "../src/learning/wiring";
 import type { LlmGenerateParams } from "../src/llm/types";
 import type { KnowledgeBase } from "../src/memory/kb";
@@ -138,6 +139,8 @@ export interface WorldOptions {
   kb?: Pick<KnowledgeBase, "read" | "write">;
   slots?: (slot: string) => boolean;
   respond?: Responder;
+  /** The owner's sandbox workspace a skill draft reads scripts from (SK-3). */
+  scripts?: SkillLifecycleDeps["scripts"];
 }
 
 /** The whole learning wiring over an in-memory database and fakes, as `src/index.ts` builds it. */
@@ -165,6 +168,7 @@ export function learningWorld(opts: WorldOptions = {}) {
     auth: { capabilitiesFor: async (userId) => new Set(grants.get(userId ?? "") ?? []) },
     ...(opts.kb ? { kb: opts.kb } : {}),
     skills,
+    ...(opts.scripts ? { scripts: opts.scripts } : {}),
     executor: { has: (name) => tools.has(name), visibleNames: () => [...tools], onFailure: () => {} },
     tasks,
     timeZone: "Asia/Shanghai",

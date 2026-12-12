@@ -5,7 +5,10 @@
  * - Creation: when an owner's finished work used five or more tool
  *   calls in one turn, without a tool error and without being corrected, and
  *   a similar task is already among that owner's episodes, the agent drafts a
- *   skill from the two (`considerEpisode`). Not after the first time.
+ *   skill from the two (`considerEpisode`). Not after the first time. A script
+ *   that work wrote in the sandbox and then ran successfully is read from the
+ *   owner's workspace, screened like learned text and attached to the draft
+ *   (SK-3).
  * - Refinement: a corrected or failed owner turn that read a skill may propose
  *   a revision of it (`proposeRevision`, called by the learning pass).
  * - Retirement: a skill nobody used for 90 days, or whose uses keep failing,
@@ -16,7 +19,8 @@
  *
  * `learningMode` decides how a change lands: `auto` applies it, `confirm`
  * stores a draft for the owner, `off` stops the agent from proposing any.
- * A skill is prompt text: none of this grants a tool, a capability or a scope.
+ * A skill is prompt text and its scripts are files: none of this grants a
+ * tool, a capability or a scope.
  */
 import { z } from "zod";
 import type { Repos } from "../db/repo";
@@ -34,10 +38,13 @@ import { containsRegisteredSecret, redact, type Logger } from "../logger";
 import { renderStretch } from "../memory/episodes";
 import { parseScopeKey } from "../scope";
 import type { LearningMode } from "../settings";
+import {
+  isSkillFilePath, MAX_SKILL_FILE_BYTES, MAX_SKILL_FILES, MAX_SKILL_FILES_TOTAL_BYTES, type SkillFiles,
+} from "../skills/files";
 import { MAX_SKILL_BYTES, SkillError, type SkillManager, type SkillProposal, type SkillProposalResult } from "../skills/manager";
 import type { TaskTracker } from "../util/tasks";
 import { LedgerError, type LearningLedger } from "./ledger";
-import { looksLikeInstruction, type LearningBudget } from "./safety";
+import { looksLikeInstruction, screenLearnedFile, type LearningBudget } from "./safety";
 import { jaccard, termsOf } from "./text";
 
 /** Minimum tool calls a turn needs before its work may become a skill. */
@@ -58,6 +65,11 @@ const SLOT: ModelSlotName = "digest";
 const DAY_MS = 86_400_000;
 const DRAFT_INPUT_CHARS = 8_000;
 const CATALOG_CHARS = 3_000;
+/** Characters of the attached scripts shown to the drafting model (each, and together). */
+const SCRIPT_PROMPT_CHARS = 3_000;
+const SCRIPTS_PROMPT_CHARS = 8_000;
+/** The sandbox tools whose arguments name a file the work wrote. */
+const SCRIPT_WRITE_TOOLS = new Set(["sandbox_write_file", "sandbox_edit_file"]);
 const DRAFT_PREFIX = "draft:";
 
 const SkillDraftSchema = z.object({
@@ -76,6 +88,7 @@ Rules:
 - When an existing skill already covers the method, set "coveredBy" to its id and "worthSkill" to false.
 - "content" is a complete SKILL.md: frontmatter between --- lines with name and description, then the steps in order, the tools to call with the arguments that worked, and what to check at the end. Describe the method, not this one occasion: no names of people, no private data, no secrets, no chat text word for word.
 - A skill is instruction text for how to do a task. It never states who may do something and never changes a permission.
+- When the input lists scripts, they are attached to the skill as read-only files. In the steps, run each one from $TGSEEK_SKILLS_DIR/<name>/<path> with sandbox_exec (<name> is the name in the frontmatter) instead of writing its code again; do not copy the scripts into "content".
 - Write the skill in the language the owner wrote in.
 ${UNTRUSTED_DATA_RULE}`;
 
@@ -90,6 +103,8 @@ export interface SkillLifecycleDeps {
   mode: () => LearningMode;
   tasks?: TaskTracker;
   scrub?: (text: string) => string;
+  /** Reads a script the owner's work wrote, from the owner's sandbox workspace (`SandboxRunner.readOwnerScript`). */
+  scripts?: { readOwnerScript(relPath: string, maxBytes: number): { path: string; content: string; mtimeMs: number } | null };
   log?: Pick<Logger, "debug" | "info" | "warn">;
   signal?: AbortSignal;
   now?: () => number;
@@ -118,6 +133,246 @@ export function similarEpisodes(episode: Pick<Episode, "title" | "request" | "to
     .sort((a, b) => b.text + b.tools - (a.text + a.tools))
     .slice(0, limit)
     .map((s) => s.other);
+}
+
+/** One argument of a stored tool call; the stored JSON may have been cut, so a plain field is also found by pattern. */
+function argOf(args: string, key: string): string | null {
+  try {
+    const value: unknown = JSON.parse(args);
+    if (value && typeof value === "object" && typeof (value as Record<string, unknown>)[key] === "string") return (value as Record<string, string>)[key]!;
+  } catch {
+    // cut at the stored length
+  }
+  const match = new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(args);
+  if (!match) return null;
+  try {
+    return JSON.parse(match[1]!) as string;
+  } catch {
+    return null;
+  }
+}
+
+function exitedCleanly(result: string): boolean {
+  try {
+    const value = JSON.parse(result) as { exitCode?: unknown; timedOut?: unknown };
+    return value.exitCode === 0 && value.timedOut !== true;
+  } catch {
+    return /"exitCode"\s*:\s*0\b/.test(result) && !/"timedOut"\s*:\s*true/.test(result);
+  }
+}
+
+/** Programs that run the script named by their first operand. */
+const INTERPRETERS = new Set([
+  "sh", "bash", "dash", "zsh", "ksh", "ash", "bun", "node", "nodejs", "deno", "tsx", "python", "python3", "perl", "ruby", "php", "lua", "Rscript",
+]);
+/** Words that run the rest of the command line as a command of its own. */
+const PREFIXES = new Set(["exec", "command", "time", "nohup", "env", "builtin"]);
+/** Options of an interpreter that take the next word as their value (that word is not the script). */
+const OPTION_VALUES = new Set(["-o", "-O", "-W", "-X", "--require", "-r", "--import", "--loader", "--config", "--env-file"]);
+const MAX_SHELL_DEPTH = 2;
+
+/** Splits a shell command into simple commands of plain words (quotes removed); a word that is not plain is null. */
+function simpleCommands(command: string): (string | null)[][] {
+  const commands: (string | null)[][] = [];
+  let words: (string | null)[] = [];
+  let word = "";
+  let inWord = false;
+  let plain = true;
+  const endWord = () => {
+    if (inWord) words.push(plain ? word : null);
+    word = "";
+    inWord = false;
+    plain = true;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length) commands.push(words);
+    words = [];
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (c === "'") {
+      const close = command.indexOf("'", i + 1);
+      if (close < 0) return commands;
+      word += command.slice(i + 1, close);
+      inWord = true;
+      i = close;
+    } else if (c === "\"") {
+      let j = i + 1;
+      for (; j < command.length && command[j] !== "\""; j++) {
+        if (command[j] === "\\" && j + 1 < command.length) j++;
+        if (command[j] === "$" || command[j] === "`") plain = false;
+      }
+      if (j >= command.length) return commands;
+      word += command.slice(i + 1, j).replace(/\\(.)/g, "$1");
+      inWord = true;
+      i = j;
+    } else if (c === "\\" && i + 1 < command.length) {
+      if (command[i + 1] !== "\n") word += command[i + 1];
+      inWord = true;
+      i++;
+    } else if (c === "$" && command[i + 1] === "(") {
+      endCommand();
+      i++;
+    } else if (";&|()`\n".includes(c)) {
+      endCommand();
+    } else if (c === " " || c === "\t") {
+      endWord();
+    } else {
+      if (c === "$" || c === "*" || c === "?" || c === "~" || c === "[") plain = false;
+      word += c;
+      inWord = true;
+    }
+  }
+  endCommand();
+  return commands;
+}
+
+/** `dir/./a/../b` relative to the workspace, or null when it leaves it or is not a plain relative path. */
+function workspaceRelative(cwd: string, target: string): string | null {
+  if (target.startsWith("/") || target.startsWith("@")) return null;
+  const parts = cwd ? cwd.split("/") : [];
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/");
+}
+
+/**
+ * The workspace paths a shell command executes as programs or scripts: `./x` or `dir/x` run directly, the first
+ * operand of an interpreter (`sh x`, `python3 x`, `bun run x`), `source x` / `. x`, and the same inside `sh -c '…'`.
+ * Files a command only reads (`cat x`, `grep … x`, a data operand such as `sh tidy.sh data.csv`) are not executed.
+ * `cd` into a plain relative directory is followed; after any other `cd` nothing more is matched.
+ */
+export function executedPaths(command: string, depth = 0): Set<string> {
+  const out = new Set<string>();
+  let cwd: string | null = "";
+  const add = (target: string | null) => {
+    if (target === null || cwd === null) return;
+    const rel = workspaceRelative(cwd, target);
+    if (rel) out.add(rel);
+  };
+  for (const all of simpleCommands(command)) {
+    // Redirections and their targets are not words of the command.
+    const words: (string | null)[] = [];
+    for (let i = 0; i < all.length; i++) {
+      const w = all[i] ?? null;
+      if (w !== null && /^\d*(?:>>?|<<?|>&|<&|&>>?)$/.test(w)) {
+        i++;
+        continue;
+      }
+      if (w !== null && /^\d*(?:>>?|<<?|&>>?)./.test(w)) continue;
+      words.push(w);
+    }
+    let i = 0;
+    for (;;) {
+      const w = words[i];
+      if (w === undefined || w === null) break;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || PREFIXES.has(w) || (w.startsWith("-") && i > 0 && PREFIXES.has(words[i - 1] ?? ""))) i++;
+      else if ((w === "timeout" || w === "nice") && words[i + 1] !== undefined) {
+        i++;
+        while (words[i]?.startsWith("-")) i += words[i] === "-n" ? 2 : 1;
+        if (w === "timeout") i++;
+      } else break;
+    }
+    const program = words[i];
+    if (program === undefined || program === null) continue;
+    const name = program.split("/").at(-1)!;
+    if (program === "cd") {
+      const to = words[i + 1];
+      cwd = to === undefined || to === null || cwd === null ? null : workspaceRelative(cwd, to);
+      continue;
+    }
+    if (program.includes("/")) {
+      add(program);
+      continue;
+    }
+    if (program === "source" || program === ".") {
+      add(words[i + 1] ?? null);
+      continue;
+    }
+    if (!INTERPRETERS.has(name) && !/^python3(?:\.\d+)?$/.test(name)) continue;
+    const shell = ["sh", "bash", "dash", "zsh", "ksh", "ash"].includes(name);
+    for (let j = i + 1; j < words.length; j++) {
+      const arg = words[j];
+      if (arg === null || arg === undefined) break;
+      if (arg === "-c" || arg === "-e" || arg === "--eval" || arg === "-p" || arg === "--print") {
+        // Inline code: a shell's is a command of its own, another interpreter's is not a file.
+        const code = words[j + 1];
+        if (shell && arg === "-c" && typeof code === "string" && depth < MAX_SHELL_DEPTH) for (const p of executedPaths(code, depth + 1)) add(p);
+        break;
+      }
+      if (arg === "-m" || arg === "-") break;
+      if (OPTION_VALUES.has(arg)) {
+        j++;
+        continue;
+      }
+      if (arg.startsWith("-")) continue;
+      if ((name === "bun" || name === "deno") && (arg === "run" || arg === "x")) {
+        if (arg === "x") break;
+        continue;
+      }
+      add(arg);
+      break;
+    }
+  }
+  return out;
+}
+
+/** A script the turn wrote and then ran successfully, and when that run ended. */
+export interface TestedScript {
+  path: string;
+  ranAt: number;
+}
+
+/**
+ * The workspace files one turn wrote with `sandbox_write_file` / `sandbox_edit_file` and afterwards executed with a
+ * `sandbox_exec` that exited with status 0 (SK-3), in the order they were first written. A file counts only as the
+ * version that ran: writing or editing it again after its last successful run, without another one, leaves it out.
+ * Executed means run as a program or script (`executedPaths`), with exactly the written path. Paths of the external
+ * mount are not workspace files and are left out.
+ */
+export function scriptsWrittenAndRun(turn: SessionTurn): TestedScript[] {
+  const state = new Map<string, { ranAt: number | null }>();
+  let pending: { name: string | null; args: string } | null = null;
+  for (const event of turn.events) {
+    if (event.kind === "tool_call") {
+      pending = { name: event.toolName, args: event.content };
+      continue;
+    }
+    if (event.kind !== "tool_result") continue;
+    const name = event.toolName ?? pending?.name ?? null;
+    const args = pending?.args ?? "";
+    pending = null;
+    if (!name) continue;
+    if (SCRIPT_WRITE_TOOLS.has(name)) {
+      const raw = argOf(args, "path")?.trim();
+      const rel = raw ? workspaceRelative("", raw) : null;
+      if (!rel) continue;
+      // Even a failed write may have changed the file: whatever ran before is no longer what is there.
+      const entry = state.get(rel);
+      if (entry) entry.ranAt = null;
+      else if (event.meta.isError !== true) state.set(rel, { ranAt: null });
+    } else if (name === "sandbox_exec" && event.meta.isError !== true && exitedCleanly(event.content)) {
+      const ran = executedPaths(argOf(args, "command") ?? "");
+      for (const [path, entry] of state) if (ran.has(path)) entry.ranAt = event.createdAt;
+    }
+  }
+  return [...state].flatMap(([path, { ranAt }]) => (ranAt === null ? [] : [{ path, ranAt }]));
+}
+
+/** Slack for file systems whose modification times are coarser than the clock. */
+const MTIME_SLACK_MS = 2_000;
+
+/** The path a workspace script gets in the skill: its own when that is a valid skill path, else its file name. */
+function skillPathOf(workspacePath: string): string | null {
+  if (isSkillFilePath(workspacePath)) return workspacePath;
+  const name = workspacePath.split("/").at(-1) ?? "";
+  return isSkillFilePath(name) ? name : null;
 }
 
 export class SkillLifecycle {
@@ -152,6 +407,61 @@ export class SkillLifecycle {
   /** Whether model-written skill text may be stored at all. */
   private safe(content: string): boolean {
     return !containsRegisteredSecret(content) && this.scrub(content) === content && !looksLikeInstruction(content);
+  }
+
+  /** The proposed script files that pass the screening of learned text; the others are left out. */
+  private screenFiles(files: SkillFiles, context: { untrusted?: readonly string[]; trusted?: readonly string[] } = {}): SkillFiles {
+    const kept: SkillFiles = {};
+    for (const [path, content] of Object.entries(files)) {
+      if (!isSkillFilePath(path)) continue;
+      const screened = screenLearnedFile(content, { maxBytes: MAX_SKILL_FILE_BYTES, scrub: this.deps.scrub, ...context });
+      if (screened.ok) kept[path] = content;
+      else this.deps.log?.info("skill script was refused", { path, reason: screened.reason });
+    }
+    return kept;
+  }
+
+  /**
+   * The scripts one turn of the owner's work wrote and ran successfully, read from the owner's workspace and screened
+   * (SK-3): only the version that ran (a file changed after that run is left out), and not a file that carries a
+   * secret, that redaction would change, that reads as an instruction to the agent or that was copied from what
+   * another tool returned. `context` adds the other turns of the work, whose tool results also count as copied text.
+   */
+  collectScripts(turn: SessionTurn, context: readonly SessionTurn[] = []): SkillFiles {
+    const reader = this.deps.scripts;
+    if (!reader) return {};
+    const untrusted: string[] = [];
+    const trusted: string[] = [];
+    for (const each of [turn, ...context]) {
+      for (const event of each.events) {
+        if (event.kind === "user") trusted.push(event.content);
+        // What the sandbox printed is the work's own; what other tools returned (pages, files, answers) is not.
+        if (event.kind === "tool_result" && !(event.toolName ?? "").startsWith("sandbox_")) untrusted.push(event.content);
+      }
+    }
+    const candidates: SkillFiles = {};
+    let total = 0;
+    for (const { path: workspacePath, ranAt } of scriptsWrittenAndRun(turn)) {
+      if (Object.keys(candidates).length >= MAX_SKILL_FILES) break;
+      const target = skillPathOf(workspacePath);
+      if (!target || Object.hasOwn(candidates, target)) continue;
+      let file: { content: string; mtimeMs: number } | null = null;
+      try {
+        file = reader.readOwnerScript(workspacePath, MAX_SKILL_FILE_BYTES);
+      } catch (err) {
+        this.deps.log?.debug("skill script could not be read", { path: workspacePath, err });
+      }
+      if (!file) continue;
+      if (file.mtimeMs > ranAt + MTIME_SLACK_MS) {
+        this.deps.log?.info("skill script changed after it ran; not attached", { path: workspacePath });
+        continue;
+      }
+      const bytes = Buffer.byteLength(file.content, "utf8");
+      if (total + bytes > MAX_SKILL_FILES_TOTAL_BYTES) continue;
+      candidates[target] = file.content;
+      total += bytes;
+    }
+    return this.screenFiles(candidates, { untrusted, trusted });
   }
 
   // ---- ledger ----------------------------------------------------------------
@@ -302,7 +612,9 @@ export class SkillLifecycle {
       this.deps.log?.info("skill text was refused (secret, server detail or instruction)", { skill: input.skillId });
       return null;
     }
-    return this.deps.skills.proposeOrApply({ ...input, reason: this.scrub(input.reason ?? ""), source, mode });
+    // Model-proposed scripts pass the screening of learned text; one that fails it is not attached.
+    const files = input.files !== undefined ? this.screenFiles(input.files) : undefined;
+    return this.deps.skills.proposeOrApply({ ...input, ...(files !== undefined ? { files } : {}), reason: this.scrub(input.reason ?? ""), source, mode });
   }
 
   // ---- refinement --------------------------------------------------------------
@@ -375,11 +687,24 @@ export class SkillLifecycle {
       if (catalog.length + line.length > CATALOG_CHARS) break;
       catalog += line;
     }
+    // Scripts the latest qualifying turn wrote and ran: attached to the draft once they passed the screening (SK-3).
+    const qualifyingIds = new Set(qualifying.map((o) => o.turnId));
+    const latest = turns
+      .filter((turn) => qualifyingIds.has(turn.turnId))
+      .reduce<SessionTurn | null>((last, turn) => (last === null || turn.startedAt >= last.startedAt ? turn : last), null);
+    const scripts = latest ? this.collectScripts(latest, turns.filter((turn) => turn !== latest)) : {};
+    let shown = 0;
+    const scriptLines = Object.entries(scripts).map(([path, content]) => {
+      const room = Math.max(0, Math.min(SCRIPT_PROMPT_CHARS, SCRIPTS_PROMPT_CHARS - shown));
+      shown += Math.min(room, content.length);
+      return `### ${path}\n${content.length > room ? `${content.slice(0, room)}\n[… cut]` : content}`;
+    });
     const input = [
       `## Similar pieces of work (${similar.length + 1})`,
       record(episode, "The latest one"),
       ...similar.map((e, i) => record(e, `Earlier ${i + 1}`)),
       `## Transcript of the latest one\n${renderStretch(turns, DRAFT_INPUT_CHARS)}`,
+      ...(scriptLines.length ? [`## Scripts the latest one wrote and ran (attached to the skill)\n${scriptLines.join("\n\n")}`] : []),
       `## Existing skills\n${catalog || "(none)"}`,
     ].join("\n\n");
     let plan: z.infer<typeof SkillDraftSchema>;
@@ -405,6 +730,7 @@ export class SkillLifecycle {
     try {
       const proposal = this.propose({
         content: plan.content, reason: plan.reason || `repeated task: ${episode.title}`, expect: "create", ownerId: episode.callerId,
+        ...(Object.keys(scripts).length ? { files: scripts } : {}),
         evidence: { episodes: [...cluster], turns: qualifying.map((o) => o.turnId) },
       });
       if (!proposal) return { skipped: "refused" };

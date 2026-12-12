@@ -84,7 +84,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/llm/adapters/sse.ts`、`src/format/partial.ts` | 手写的流式模型回答所用的 server-sent events 解析器，以及在预览帧之前补全未闭合代码块和行内标记的 `completeMarkdown()`（§10.1、§6.1）。 |
 | `src/auth/`、`src/scope.ts` | 所有者目录、ACL 缓存与能力合并、所有者配对；作用域键。 |
 | `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
-| `src/skills/` | `SKILL.md` 管理、提示词目录（按相关性和过往表现选取）、`skill_read`、使用计数、版本历史、草稿与 `proposeOrApply`（智能体和学习产生的改动）。 |
+| `src/skills/` | `SKILL.md` 管理、提示词目录（按相关性和过往表现选取）、`skill_read`、使用计数、版本历史、草稿与 `proposeOrApply`（智能体和学习产生的改动）；脚本文件（`files.ts`：上限、路径规则、拒绝密钥）镜像到 `<DATA_DIR>/skills/<id>/scripts/`。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
 | `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v11`）、类型化仓库。 |
 | `src/memory/` | 上下文压缩（`compaction.ts`：较早对话的压缩摘要）、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`），以及事实写入路径和每轮提取（`auto-extract.ts`）。自 `v0.6.1` 起还有自述的个人资料（`profile.ts`）、精选笔记（`notes.ts`）、所有者的规则提议（`proposals.ts`）和工作记录写入器（`episodes.ts`）。 |
@@ -280,12 +280,13 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **工作区**：所有者使用 `<DATA_DIR>/sandbox/owner`；每个成员使用 `<DATA_DIR>/sandbox/scopes/<hash>`（作用域与用户的哈希）。路径限制会拒绝 `..`、绝对路径、指向工作区外的符号链接和硬链接，以及主密钥、数据库和插件、技能、记忆存储。
 - **限制**：干净的环境变量、输出脱敏，所有者命令超时最多 600 秒（`sandboxTimeoutSec`，默认 120 秒）。成员命令（`sandboxCodeTimeoutSec` ≤ 60 秒、`sandboxCodeMaxOutputBytes` ≤ 64 KiB、除非开启 `sandboxCodeAllowNetwork` 否则禁用网络）只通过 Linux 启动器运行，并有 50 MiB 工作区配额和每分钟 6 条命令的限制；没有启动器时成员命令会被拒绝，绝不会不受限地运行。在 Linux 上，所有者的命令同样需要启动器：启动器缺失时沙盒拒绝运行，而不是退回到不受限的 Shell。
 - **启动器**（`src/sandbox/exec-linux.c`，安装为 `/usr/local/bin/tgseek-sandbox-exec`）：一个留在限制之外的监管进程，加上一个施加限制后运行 `/bin/sh -c` 的子进程。`--probe` 报告 Landlock ABI（1–7）、`/proc` 能否对所有者开放、代理端口是否由内核强制（ABI ≥ 4）以及信号是否被隔离（ABI ≥ 6）；`GET /api/sandbox/status` 和运行时快照会显示这些信息。
-  - **Landlock**：系统目录可读可执行；`/dev/null`、`/dev/zero`、`/dev/full` 可读写；`/dev/urandom` 和 `/proc` 下的 CPU、内存、负载数据可读。所有者：自己的工作区、`/workspace` 挂载和工具箱可读写，`/dev/shm`（D17），只有确认服务进程不可转储时才开放整个 `/proc`（服务启动时调用 `prctl(PR_SET_DUMPABLE, 0)`，它的 `/proc/<pid>` 文件因此归 root 所有）。成员：自己的工作区可读写，工具箱可读可执行，只有 `/proc/self/maps`，没有 `/dev/shm`。从 ABI 6 起，抽象 Unix 套接字和信号被限制在沙盒内；更旧的内核上改由过滤器拒绝信号和 Unix 套接字。
+  - **Landlock**：系统目录和本会话的技能脚本（`--skills-dir`，从不作为可写根目录）可读可执行；`/dev/null`、`/dev/zero`、`/dev/full` 可读写；`/dev/urandom` 和 `/proc` 下的 CPU、内存、负载数据可读。所有者：自己的工作区、`/workspace` 挂载和工具箱可读写，`/dev/shm`（D17），只有确认服务进程不可转储时才开放整个 `/proc`（服务启动时调用 `prctl(PR_SET_DUMPABLE, 0)`，它的 `/proc/<pid>` 文件因此归 root 所有）。成员：自己的工作区可读写，工具箱可读可执行，只有 `/proc/self/maps`，没有 `/dev/shm`。从 ABI 6 起，抽象 Unix 套接字和信号被限制在沙盒内；更旧的内核上改由过滤器拒绝信号和 Unix 套接字。
   - **权限与时间戳**（P1）：`chmod`、`fchmod`、`fchmodat`、`fchmodat2`、`utimensat`、`utime`、`utimes` 和 `futimesat` 交给监管进程处理（seccomp `SECCOMP_RET_TRACE` 交给 `ptrace` 监管进程；不使用用户通知，因为有些主机上不可用）。它经 `/proc/<pid>` 解析目标，用 `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV)` 在调用者某个可写根目录（工作区、所有者挂载、所有者工具箱、所有者的 `/dev/shm`）之下重新打开，确认是同一个文件，去掉 set-user-id 和 set-group-id 位，执行修改并返回结果；其他情况返回 `EPERM`。修改属主仍然被拒绝。支持 x86_64 和 aarch64。
   - **进程**（P2）：允许 `setsid` 和 `setpgid`。监管进程是子进程收割者（subreaper），命令留下的所有进程都会成为它的子进程；命令结束、超时或被停止时，它先发 `SIGTERM`，再对剩下的所有后代发 `SIGKILL` 并回收，所以没有进程活得比命令久，也没有僵尸进程留给 PID 1。输出经过管道，所以 `/dev/stdout` 可用。
   - **资源上限**（P4、SB-6）：每条命令的上限，所有者为 `sandboxMaxProcs` / `sandboxMaxCpuSec` / `sandboxMaxMemMiB`（默认 512、1200 秒、2048 MiB），成员为 `sandboxCodeMaxProcs` / `sandboxCodeMaxCpuSec` / `sandboxCodeMaxMemMiB`（64、60 秒、512 MiB）。监管进程每 100 毫秒检查任务数、整棵进程树的 CPU 时间和私有内存（`RssAnon`）；`RLIMIT_CPU`、`RLIMIT_DATA`、文件大小上限（成员每个文件 50 MiB）和更低的优先级（所有者 nice 10，成员 15）作为补充。超过上限的命令被结束，`sandbox_exec` 返回 `limitExceeded`（`memory`、`cpu`、`procs`、`fsize`）和一条英文说明。监管进程把超限原因写在一行带有每条命令随机令牌的输出里，运行器会把这一行从输出中去掉。
   - **网络**（P3、SB-5）：`offline`（没有套接字）、`direct` 或 `proxy:<port>`，由 `sandbox` 路由域（§8）决定：走代理时，命令的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 指向 `127.0.0.1` 上的转发器（`src/web/sandbox-proxy.ts`），启动器只允许 TCP 连接这个端口（ABI 4 起由 Landlock 强制，监管进程还会检查 connect），并拒绝 UDP。转发器把 `CONNECT` 和普通 `http://` 请求交给配置的代理并附上它的凭据；代理的地址和凭据不会进入沙盒，代理的拒绝只以一个不带细节的 `502` 告诉命令。路由要求代理而代理缺失或不可用时，命令在离线状态下运行，并会被告知。
 - **工具箱**（`<DATA_DIR>/sandbox/toolbox`，`SANDBOX_TOOLBOX_DIR`）：`bin`、`lib`、`usr/bin`、`usr/lib`、`etc/fonts`，位于 `PATH`、`LD_LIBRARY_PATH`、`FONTCONFIG_PATH` 和 `XDG_DATA_DIRS` 上；`uv`、`npm`、Playwright 和 Puppeteer 安装到这里。安装程序以非交互方式运行（`DEBIAN_FRONTEND`、`PIP_NO_INPUT`、`NPM_CONFIG_YES`、`CI`、`GIT_TERMINAL_PROMPT`）。只有所有者能写入（D8）。
+- **技能脚本**（`src/sandbox/skill-scripts.ts`，SK-2，D11）：每条命令运行前，运行器把对可信会话启用的技能的脚本文件镜像到 `<DATA_DIR>/sandbox/skills/<作用域哈希>/<技能编号>/<路径>`（普通文件，权限 `0555`，目录 `0555`；集合变化时在旧副本旁重建，再用一次重命名换上），并把该目录作为 `--skills-dir` 和 `TGSEEK_SKILLS_DIR` 传入。启动器只授予读和执行，并拒绝与可写目录重叠的目录，因此所有者和成员都无法写入、chmod、重命名或删除脚本，监督进程也拒绝在那里修改权限。一个会话只看到自己的目录；没有启用的脚本时不设置该变量。脚本作为普通命令在调用者的限制内运行，不授予任何东西。
 - **运营者变量**（`sandboxEnv`）：最多 50 个 `NAME=value`（值 ≤ 2048 个字符），加到每条命令的环境里；运行器管理的名称（`PATH`、`HOME`、`TMPDIR`、代理变量、`LD_*`、`TGSEEK_*`）会被拒绝，带有已登记密钥的值也会被拒绝。
 - **可选的 `/workspace` 挂载**：开启 `sandboxMountEnabled` 并在 `compose.yaml` 里把目录挂载到 `/workspace` 后，所有者可以用 `@workspace/…` 访问；成员永远不能，与 `DATA_DIR` 重叠的挂载会被拒绝。
 - **工具**：`sandbox_exec`、`sandbox_read_file`、`sandbox_write_file`、`sandbox_list_files`、`sandbox_edit_file`、`sandbox_send_file`。`sandbox_send_file`（≤ 10 MiB）按文件内容选择 `photo`（PNG/JPEG/WebP）、`animation`（GIF）、`audio`、`video` 或 `document`（PDF、CSV、文本及其他文件），可选 `kind` 和 `caption`，会对文本文件和说明文字脱敏；通道无法原生显示该媒体时降级为文件发送。
@@ -390,11 +391,13 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 ### 10.3 技能（`src/skills/manager.ts`）
 
-技能是带 frontmatter 的 `SKILL.md` 文件（必填 `name`、`description`；可选 `triggers`、`scopes`；不超过 64 KiB，最多 200 个）。`skills` 表中的行会原子镜像到 `<DATA_DIR>/skills/<id>/SKILL.md`；放进该目录的文件在启动时被收录并处于禁用状态。作用域可以是 `global`、作用域类型或完整作用域键。HTTPS 导入使用只读客户端，导入后为禁用状态。提示词中带有当前会话已启用技能的精简目录（不超过 1 500 字符）；模型用只读工具 `skill_read` 读取正文（需要 `chat` 能力，不超过 12 000 字符，只能读取对可信作用域启用的技能）。技能是说明，从来不是权限。REST：`GET|POST /api/skills`、`POST /api/skills/import-url`、`GET|PUT|PATCH|DELETE /api/skills/:id`、`POST /api/skills/:id/enable|disable`。
+技能是带 frontmatter 的 `SKILL.md` 文件（必填 `name`、`description`；可选 `triggers`、`scopes`；不超过 64 KiB，最多 200 个）。`skills` 表中的行会原子镜像到 `<DATA_DIR>/skills/<id>/SKILL.md`；放进该目录的文件在启动时被收录并处于禁用状态。作用域可以是 `global`、作用域类型或完整作用域键。HTTPS 导入使用只读客户端，导入后为禁用状态。提示词中带有当前会话已启用技能的精简目录（不超过 1 500 字符）；模型用只读工具 `skill_read` 读取正文（需要 `chat` 能力，不超过 12 000 字符，只能读取对可信作用域启用的技能）。技能是说明，从来不是权限。REST（`POST` 和 `PUT` 接受 `files`）：`GET|POST /api/skills`、`POST /api/skills/import-url`、`GET|PUT|PATCH|DELETE /api/skills/:id`、`POST /api/skills/:id/enable|disable`。
 
 **技能进化（结构 `v3`）。** 每次保存内容或范围都会在 `skill_revisions` 留存快照（每个技能最多 50 个；`GET /api/skills/:id/revisions`、`POST /api/skills/:id/rollback`）。仅所有者可用的 `skill_create` / `skill_update` 工具（`system`，只对所有者可见）和复盘引擎都通过 `SkillManager.proposeOrApply` 提交改动：先校验 frontmatter、编号、大小和范围，再按运行时设置 `learningMode` 处理——`auto` 立即应用（启用并记录版本；工具会发送撤销按钮），`confirm` 写入一条 `skill_drafts` 草稿交给所有者（**批准 / 拒绝**按钮，`GET /api/skill-drafts`、`POST /api/skill-drafts/:id/approve|reject`），`off` 拒绝智能体自己提出的改动（所有者明确调用的 `skill_create` / `skill_update` 仍按 `confirm` 处理）。每一次这样的改动都是一条台账条目（§10.5）。
 
 **使用与选取（自 `v0.6.2` 起）。** 对话轮次中的每次 `skill_read` 都会连同这一轮的结果计入该技能（`use_count`、`last_used_at`，以及最近一段使用与失败的窗口；失败的一轮，或之后被纠正或被点踩的一轮，算作失败）。技能目录超出提示词预算时，按与消息的相关性和过往表现选取条目，而不是按顺序。`skill_read` 会在技能正文下方返回该技能自己的经验（§10.5）。
+
+**脚本文件（结构 `v11`，SK-1，D11）。** 一个技能最多可带 10 个文本文件（每个 64 KiB，合计 256 KiB），存于 `files_json`，镜像到 `<DATA_DIR>/skills/<id>/scripts/<路径>`（先暂存再换上，换的时候旧目录留在同级备份里；换上失败或数据库行写不进去时，恢复原来的 `SKILL.md` 和脚本，新目录完全就位后才删除备份）。路径是相对的 POSIX 路径，最多三段、128 个字符，每段为 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`：不能有 `..`、`.`、隐藏名称、绝对路径、符号链接、忽略大小写后重复的路径，也不能把文件放在需要目录的位置。文件必须是不含 NUL 的 UTF-8 文本。带有已登记密钥、或脱敏会改变内容的文件被拒绝，绝不掩码后保存（`SKILL_FILE_SECRET`）。版本和草稿都对文件留快照；回滚同时恢复 `SKILL.md` 和文件；批准草稿同时安装两者。只有所有者能写：`skill_create` 接受 `files`，`skill_update` 把 `files` 当作改动（文本新增或替换某路径，`null` 删除它，未提及的路径不变）。`skill_read` 列出文件及其大小，对能用沙盒的调用者还给出 `$TGSEEK_SKILLS_DIR` 下固定的只读路径。插件自带的技能不带文件。
 
 ### 10.4 记忆（`src/memory/`、`src/kb/`、`src/tools/memory.ts`、`src/tools/sessions.ts`、`src/tools/kb.ts`）
 
@@ -469,7 +472,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - *衰减。* 被纠正或被点踩的一轮会把它携带的经验的置信度降低 0.1，得到肯定的一轮会提高 0.05。低于 0.3 时经验退役（`low-confidence`）。退役的经验保留其行 90 天，可以恢复。
 - *文件镜像。* 全局经验变化时，`global/LESSONS.md` 会根据它们重写；对这个文件的编辑（控制台、`kb_write`）会被接收：新的行成为出处为 `file` 的经验，被删除的行对应的经验退役。自动处理绝不会退役或改写运维人员写的经验（`admin`、`file`）。
 
-**技能生命周期（`skills.ts`，M17）。** 创建：所有者工作的一条工作记录（§10.4）中有一轮用了五次或更多工具调用、没有工具错误、也没有被纠正，并且同一所有者存在一条相似的较早工作记录（按标题和工具重合度判断）时，一次调用根据这两条起草一份 `SKILL.md`；第一次之后绝不起草，每天最多两份，已有技能涵盖该任务时也不起草。改进：读取过某个技能、被纠正或失败的所有者轮次，可以为它提出一次修订（每个技能每天一次）。退役：90 天未被使用的技能，或最近至少五次使用中有 60 % 失败的技能，会被停用并发出通知；不删除任何东西。`learningMode` 决定改动如何落地（§10.3）；每一次改动都是一条台账条目，撤销时会停用新建的技能、回滚修订，或重新启用退役的技能。
+**技能生命周期（`skills.ts`，M17）。** 创建：所有者工作的一条工作记录（§10.4）中有一轮用了五次或更多工具调用、没有工具错误、也没有被纠正，并且同一所有者存在一条相似的较早工作记录（按标题和工具重合度判断）时，一次调用根据这两条起草一份 `SKILL.md`；第一次之后绝不起草，每天最多两份，已有技能涵盖该任务时也不起草。改进：读取过某个技能、被纠正或失败的所有者轮次，可以为它提出一次修订（每个技能每天一次）。退役：90 天未被使用的技能，或最近至少五次使用中有 60 % 失败的技能，会被停用并发出通知；不删除任何东西。`learningMode` 决定改动如何落地（§10.3）；每一次改动都是一条台账条目，撤销时会停用新建的技能、回滚修订，或重新启用退役的技能。脚本（SK-3）：只看最新的那个合格轮次。如果它在所有者工作区写过一个文件（`sandbox_write_file` / `sandbox_edit_file`），之后同一轮里一次以 0 退出的 `sandbox_exec` 恰好执行了这个路径（直接运行、作为 `sh`、`bash`、`bun`、`node`、`python3` 等解释器的脚本参数、通过 `source` 或在 `sh -c` 里；只读取它的命令如 `cat`、`head` 不算，数据参数也不算），并且在最后一次这样的运行之后没有再写过它，草稿就带上这个文件：通过运行器读取（普通文件、单一链接、UTF-8、大小上限、运行之后未被修改），并由 `screenLearnedFile` 筛查（脱敏、已登记密钥、像指令的文字、从工具结果抄来的文字）；没通过的文件不附带，草稿照常继续。草稿正文以 `$TGSEEK_SKILLS_DIR/<技能编号>/<路径>` 引用它。
 
 **所有者偏好（`preferences.ts`）。** 当所有者至少两条已记录的纠正说的是同一件事时，复盘可以为人设的所有者偏好层（§10.2）提出一行（≤ 200 字符）；核对依据的是已记录的执行记录，而不是模型的说法。`preferenceLearningMode` 为 `confirm`（默认）时询问所有者，为 `auto` 时追加这一行并告知，为 `off` 时不提出；每天最多两条；撤销会移除这一行。身份和规则绝不会由模型写入。
 
@@ -549,7 +552,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 ## 13. Web 管理后台（`src/web-admin/`、`web-admin/`）
 
-- **始终开启。** 监听 `ADMIN_WEB_BIND:ADMIN_WEB_PORT`；非回环地址需要 `ADMIN_WEB_TRUST_PROXY_BIND=true`。严格 CSP（`script-src 'self'`），没有外部 URL；接口请求体不超过 64 KiB，插件上传约 8 MiB。
+- **始终开启。** 监听 `ADMIN_WEB_BIND:ADMIN_WEB_PORT`；非回环地址需要 `ADMIN_WEB_TRUST_PROXY_BIND=true`。严格 CSP（`script-src 'self'`），没有外部 URL；接口请求体不超过 64 KiB（保存技能的 `POST /api/skills` 和 `PUT|PATCH /api/skills/:id` 约 1.9 MiB：`SKILL.md` 及其文件，含 JSON 转义），插件上传约 8 MiB。
 - **前端包。** `web-admin/`（Svelte 5 + Vite）由 `pnpm run build:ui` 构建为一个 HTML、一个样式表、一个脚本和网站图标，嵌入为 `src/web-admin/assets.generated.ts`（不纳入 Git）。不使用 `{@html}`、内联样式、外部 URL 或字符串加载代码；`test/web-admin.test.ts` 会扫描源码和产物。
 - **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|learning|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|search|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
 - **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步（英文复数写作 `"{n} item|{n} items"`）。

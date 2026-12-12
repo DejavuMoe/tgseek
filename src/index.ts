@@ -201,7 +201,10 @@ async function main(): Promise<void> {
   // Sandbox presets and member access are checked on each tool call.
   // Network access of sandbox commands follows the `sandbox` proxy route (a local forwarder; fail closed).
   const sandboxEgress = new SandboxEgress(proxyRouter, log.child({ mod: "sandbox-proxy" }));
-  const sandbox = new SandboxRunner({ dataDir: config.dataDir, settings: () => settings.values, egress: sandboxEgress });
+  // A command sees, read-only, the scripts of the skills that are on in its conversation (SK-2); resolved at run time.
+  const sandbox = new SandboxRunner({
+    dataDir: config.dataDir, settings: () => settings.values, egress: sandboxEgress, skillScripts: (scopeKey) => skills.scriptsFor(scopeKey),
+  });
   let pluginsRef: { status(): Array<{ active: boolean }> } | undefined;
   const background = new BackgroundTaskManager({
     llm,
@@ -435,6 +438,7 @@ async function main(): Promise<void> {
     auth,
     kb,
     skills,
+    scripts: sandbox,
     executor,
     recall: (query) => memoryRecall.recall(query),
     // A rule picked up from an owner's direct chat is only a proposal until the owner pins it.

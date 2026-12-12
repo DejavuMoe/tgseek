@@ -87,8 +87,12 @@
           <span class="list-meta">
             <span class="tnum" title={datetimeFull(revision.createdAt)}>{datetime(revision.createdAt)}</span>
             <span>{t("skills.scopesIn", { list: scopeNames(revision.scopes) })}</span>
+            {#if Object.keys(revision.files ?? {}).length}<span class="mono break-anywhere">{t("skills.scriptsList", { list: list(Object.keys(revision.files).sort()) })}</span>{/if}
           </span>
           <details class="manual"><summary>{t("skills.history.view")}</summary><pre class="pre">{revision.content}</pre></details>
+          {#each Object.keys(revision.files ?? {}).sort() as path (path)}
+            <details class="manual"><summary class="mono">{path}</summary><pre class="pre">{revision.files[path]}</pre></details>
+          {/each}
         </div>
         {#if index > 0}
           <div class="row-actions">

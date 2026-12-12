@@ -81,12 +81,12 @@ struct ll_net_port { uint64_t allowed_access; uint64_t port; };
 #endif
 #define IOPRIO_WHO_PROCESS 1
 #define REPORT_ENV "TGSEEK_SANDBOX_REPORT"
-#define PROTOCOL_VERSION 2
+#define PROTOCOL_VERSION 3
 
 enum net_mode { NET_OFFLINE, NET_DIRECT, NET_PROXY };
 
 static struct {
-    const char *workspace, *mount, *toolbox, *data, *command;
+    const char *workspace, *mount, *toolbox, *skills, *data, *command;
     int toolbox_writable, owner, nice;
     enum net_mode net;
     unsigned proxy_port;
@@ -232,6 +232,9 @@ static void confine_files(int abi, int proc_visible) {
     if (cfg.mount) allow_path(rules, cfg.mount, writable, NULL, 0);
     // Only an owner installs into the toolbox; a member's command reads and runs it (D8).
     if (cfg.toolbox) allow_path(rules, cfg.toolbox, cfg.toolbox_writable ? writable : read_exec, NULL, 1);
+    // The scripts of the skills that are on in this conversation (SK-2): read and execute only, for owners and
+    // members alike, and never a writable root, so no command can change, chmod or remove them.
+    if (cfg.skills) allow_path(rules, cfg.skills, read_exec, NULL, 0);
     if (policy.net) {
         struct ll_net_port port = { .allowed_access = LL_NET_CONNECT_TCP, .port = cfg.proxy_port };
         if (syscall(SYS_landlock_add_rule, rules, LL_RULE_NET_PORT, &port, 0) < 0)
@@ -1029,6 +1032,7 @@ static void parse_arguments(int argc, char **argv) {
         if (strcmp(arg, "--workspace") == 0) cfg.workspace = value;
         else if (strcmp(arg, "--mount") == 0) cfg.mount = *value ? value : NULL;
         else if (strcmp(arg, "--toolbox") == 0) cfg.toolbox = *value ? value : NULL;
+        else if (strcmp(arg, "--skills-dir") == 0) cfg.skills = *value ? value : NULL;
         else if (strcmp(arg, "--data") == 0) cfg.data = value;
         else if (strcmp(arg, "--net") == 0) {
             if (strcmp(value, "offline") == 0) cfg.net = NET_OFFLINE;
@@ -1057,6 +1061,11 @@ static void parse_arguments(int argc, char **argv) {
     if (!cfg.workspace || !cfg.data) fail_usage("Sandbox launcher: --workspace and --data are required");
     if (cfg.toolbox_writable && !cfg.owner) fail_usage("Sandbox launcher: only an owner writes the toolbox");
     if (cfg.mount && !cfg.owner) fail_usage("Sandbox launcher: only an owner uses the external workspace");
+    // The skills directory is never inside, or around, a directory the command may write.
+    if (cfg.skills && (contains(cfg.skills, cfg.workspace) || contains(cfg.workspace, cfg.skills) ||
+            (cfg.mount && (contains(cfg.skills, cfg.mount) || contains(cfg.mount, cfg.skills))) ||
+            (cfg.toolbox && (contains(cfg.skills, cfg.toolbox) || contains(cfg.toolbox, cfg.skills)))))
+        fail_usage("Sandbox launcher: the skills directory overlaps a writable directory");
 }
 
 static int probe(void) {
