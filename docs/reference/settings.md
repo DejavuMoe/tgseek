@@ -52,4 +52,11 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `search.maxResults` | integer (1 to 10) | `5` |  |
 | `search.access` | `"all"` \| `"owner"` | `"all"` |  |
 | `pluginDevMode` | boolean | `false` | Plugin development mode: another build of an installed plugin may be uploaded with the development token, without a new approval, while it asks for exactly the permissions the operator approved. Off by default. |
+| `budgetDailyUsd` | number (0 to 100000) | `0` | What all model use may cost per local day, in US dollars (0 = no limit). When it is used up nothing but an exempt owner's own requests reaches a model until the next day. A model without a known price counts only against the tokens. |
+| `budgetDailyTokens` | integer (0 to 10000000000) | `0` | Tokens all model use may spend per local day (0 = no limit). |
+| `budgetChatDailyUsd` | number (0 to 100000) | `0` | What one conversation may cost per local day, in US dollars (0 = no limit). |
+| `budgetChatDailyTokens` | integer (0 to 10000000000) | `0` | Tokens one conversation may spend per local day (0 = no limit). |
+| `budgetMemberDailyUsd` | number (0 to 100000) | `0` | What one person may cost per local day, in US dollars (0 = no limit). |
+| `budgetMemberDailyTokens` | integer (0 to 10000000000) | `0` | Tokens one person may spend per local day (0 = no limit). |
+| `budgetOwnersExempt` | boolean | `true` | An owner's own requests are answered when a budget is used up. |
 | `bgMaxIterations` | integer (5 to 100) | `50` | Background sub-agent (`spawn_background_task`) tool-calling round limit. |

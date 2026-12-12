@@ -3,7 +3,12 @@ import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
-import { ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec } from "./types";
+import type { Capability } from "../scope";
+import {
+  CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, SELF_SERVICE_KINDS, TOOL_LOAD, TOOL_LOAD_SPEC, WITHHELD_KINDS,
+  describeToolLoad, groupRank, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
+} from "./groups";
+import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
 export type AnyToolSpec = ToolSpec<any>;
@@ -46,13 +51,17 @@ export class ToolExecutor {
   private readonly byName = new Map<string, AnyToolSpec>();
   private readonly schemaCache = new Map<string, Record<string, unknown>>();
   private failureListener: ((failure: ToolFailure) => void) | null = null;
+  /** Groups a lane attached with `tool_load`, kept while the lane is in use. Never part of an authorization. */
+  private readonly lanes = new Map<string, { groups: Set<string>; at: number }>();
 
   constructor(
     specs: readonly AnyToolSpec[],
     private readonly log: Logger,
+    private readonly now: () => number = Date.now,
   ) {
     for (const s of specs) {
-      if (this.byName.has(s.name)) throw new Error(`duplicate tool name: ${s.name}`);
+      // `tool_load` is the executor's own: nothing else may take the name.
+      if (this.byName.has(s.name) || s.name === TOOL_LOAD) throw new Error(`duplicate tool name: ${s.name}`);
       this.byName.set(s.name, s);
     }
   }
@@ -63,7 +72,7 @@ export class ToolExecutor {
   }
 
   private reportFailure(call: LlmToolCall, ctx: ToolContext, reason: string): void {
-    if (!this.failureListener) return;
+    if (!this.failureListener || call.name === "access_report" || call.name === TOOL_LOAD) return;
     try {
       const { caller, scope } = ctx;
       const origin = ctx.job || ctx.goalId || ctx.backgroundTaskId ? "autonomous"
@@ -80,12 +89,48 @@ export class ToolExecutor {
 
   /** Whether a tool with this name is currently registered. */
   has(name: string): boolean {
-    return this.byName.has(name);
+    return this.byName.has(name) || name === TOOL_LOAD;
+  }
+
+  /** A registered tool, or the executor's own `tool_load` (never part of `specs()`: it exists only in a turn with deferred groups). */
+  private lookup(name: string): AnyToolSpec | undefined {
+    return name === TOOL_LOAD ? TOOL_LOAD_SPEC : this.byName.get(name);
   }
 
   /** The status line for a running tool: its own label, or the general one (plugin and MCP tools, unknown names). */
   activityOf(name: string): ToolActivity {
     return this.byName.get(name)?.activity ?? "work";
+  }
+
+  /**
+   * The tools a capability adds to what `chat` gives: every registered tool that needs it and is not
+   * open to `chat` alone. This is what a grant of the capability lets someone do, and the list a
+   * limited rule may choose from (AD-2, AD-5).
+   */
+  bundle(capability: Capability): string[] {
+    return [...this.byName.values()]
+      .filter((s) => s.anyOf.includes(capability) && (capability === "chat" || !s.anyOf.includes("chat")))
+      .map((s) => s.name);
+  }
+
+  /**
+   * The kinds of action this caller is offered nothing of here (AD-3): a tool group, or a self-service
+   * tool, that exists for this kind of conversation and of which the caller sees no tool. Read from the
+   * same pruning that builds the tool list, so the prompt can say what is missing without naming a tool.
+   */
+  withheld(ctx: ToolContext, visible = this.visibleSpecs(ctx)): WithheldKind[] {
+    const kindOf = (s: AnyToolSpec) => (SELF_SERVICE_KINDS as readonly string[]).includes(s.name) ? s.name : toolGroupOf(s);
+    const missing = new Set<string>();
+    for (const spec of this.byName.values()) {
+      if (!spec.ownerDmOnly && spec.scopes.includes(ctx.scope.type)) missing.add(kindOf(spec));
+    }
+    for (const spec of visible) missing.delete(kindOf(spec));
+    return WITHHELD_KINDS.filter((kind) => missing.has(kind));
+  }
+
+  /** Whether the caller is offered any tool that could mute, remove or ban a member or delete messages (AD-3). */
+  offersMemberActions(ctx: ToolContext, visible = this.visibleSpecs(ctx)): boolean {
+    return visible.some(mayActOnMembers);
   }
 
   /** Every registered tool, in registration order. */
@@ -100,7 +145,7 @@ export class ToolExecutor {
    * by someone else, is a no-op.
    */
   register(spec: AnyToolSpec): () => void {
-    if (this.byName.has(spec.name)) throw new Error(`duplicate tool name: ${spec.name}`);
+    if (this.byName.has(spec.name) || spec.name === TOOL_LOAD) throw new Error(`duplicate tool name: ${spec.name}`);
     this.byName.set(spec.name, spec);
     this.schemaCache.delete(spec.name);
     let disposed = false;
@@ -121,7 +166,7 @@ export class ToolExecutor {
   isVisible(spec: AnyToolSpec, ctx: ToolContext): boolean {
     if (!spec.scopes.includes(ctx.scope.type)) return false;
     if (spec.ownerDmOnly && !ctx.isOwnerDm) return false;
-    if (!spec.anyOf.some((c) => ctx.caller.caps.has(c))) return false;
+    if (!holdsTool(ctx.caller, spec.name, spec.anyOf)) return false;
     return spec.visible ? spec.visible(ctx) : true;
   }
 
@@ -136,23 +181,152 @@ export class ToolExecutor {
   getVisibleTools(ctx: ToolContext, allow?: ReadonlySet<string>): JsonSchemaTool[] {
     return this.visibleSpecs(ctx)
       .filter((s) => !allow || allow.has(s.name))
-      .map((s) => ({
-        name: s.name,
-        description: s.description,
-        parameters: this.jsonSchemaOf(s),
-      }));
+      .map((s) => this.definitionOf(s));
   }
 
-  /** Tools for one conversation turn or job run; `allow` further narrows them (a job's frozen tool set). */
-  runner(ctx: ToolContext, allow?: ReadonlySet<string>): ToolRunner {
-    return {
-      definitions: () => this.getVisibleTools(ctx, allow),
-      readOnly: (name) => this.byName.get(name)?.readOnly === true,
-      run: (call, limits) =>
-        allow && !allow.has(call.name)
-          ? Promise.resolve({ content: `Tool ${call.name} is not allowed in this task.`, isError: true })
-          : this.execute(call, { ...ctx, limits }),
+  /**
+   * Tools for one conversation turn or job run; `allow` further narrows them (a job's frozen tool set).
+   *
+   * With a `lane` (and no `allow`) a large tool set is offered in groups (MG-5): the `core` group and
+   * the groups the lane attached, plus `tool_load` with a catalog of the rest. `definitions()` is read
+   * again after every tool round, so a group attached in a turn is there for its next request. What is
+   * deferred is still the caller's to call: a call to a deferred tool attaches its group and runs.
+   * `keep` names tools the work cannot do without (a goal wakeup's `goal_manage`): they are attached
+   * with the core group, when the caller may use them at all.
+   */
+  runner(ctx: ToolContext, allow?: ReadonlySet<string>, opts: { lane?: string; keep?: readonly string[] } = {}): ToolRunner {
+    const lane = opts.lane;
+    const keep = new Set(opts.keep ?? []);
+    if (allow || !lane) {
+      return {
+        definitions: () => this.getVisibleTools(ctx, allow),
+        readOnly: (name) => this.byName.get(name)?.readOnly === true,
+        run: (call, limits) =>
+          allow && !allow.has(call.name)
+            ? Promise.resolve({ content: `Tool ${call.name} is not allowed in this task.`, isError: true })
+            : this.runChecked(call, { ...ctx, limits }),
+      };
+    }
+    this.touchLane(lane);
+    const surface: ToolSurface = {
+      deferred: () => this.surface(ctx, lane, keep).deferred,
+      load: (group) => {
+        const { deferred, attached } = this.surface(ctx, lane, keep);
+        const found = deferred.find((item) => item.group === group);
+        if (found) this.attach(lane, group);
+        return found?.tools ?? attached.get(group) ?? null;
+      },
     };
+    const turnCtx: ToolContext = { ...ctx, toolSurface: surface };
+    return {
+      definitions: () => {
+        const { offered, deferred } = this.surface(ctx, lane, keep);
+        const tools = offered.map((s) => this.definitionOf(s));
+        if (deferred.length) tools.push({ ...this.definitionOf(TOOL_LOAD_SPEC), description: describeToolLoad(deferred) });
+        return tools;
+      },
+      readOnly: (name) => this.lookup(name)?.readOnly === true,
+      run: (call, limits) => {
+        const spec = this.byName.get(call.name);
+        if (spec) {
+          const group = toolGroupOf(spec);
+          if (this.surface(ctx, lane, keep).deferred.some((item) => item.group === group && item.tools.includes(call.name))) this.attach(lane, group);
+        }
+        return this.runChecked(call, { ...turnCtx, limits });
+      },
+    };
+  }
+
+  /**
+   * How a lane's visible tools are offered: `offered` in a stable order (the `core` group, then the
+   * attached groups in their fixed order), and the groups still deferred. Nothing is deferred while
+   * the whole set is small (`DEFER_ABOVE`).
+   */
+  private surface(ctx: ToolContext, lane: string, keep: ReadonlySet<string>): { offered: AnyToolSpec[]; deferred: DeferredGroup[]; attached: Map<string, string[]> } {
+    const visible = this.visibleSpecs(ctx);
+    if (visible.length <= DEFER_ABOVE) return { offered: visible, deferred: [], attached: new Map() };
+    const loaded = this.loadedGroups(lane);
+    const core: AnyToolSpec[] = [];
+    const rest = new Map<string, AnyToolSpec[]>();
+    for (const spec of visible) {
+      const group = toolGroupOf(spec);
+      if (group === CORE_GROUP || keep.has(spec.name)) core.push(spec);
+      else {
+        const members = rest.get(group);
+        if (members) members.push(spec);
+        else rest.set(group, [spec]);
+      }
+    }
+    const groups = [...rest.keys()].sort((a, b) => (groupRank(a) < groupRank(b) ? -1 : 1));
+    const offered = [...core];
+    const deferred: DeferredGroup[] = [];
+    const attached = new Map<string, string[]>();
+    for (const group of groups) {
+      const members = rest.get(group)!;
+      if (loaded.has(group)) {
+        offered.push(...members);
+        attached.set(group, members.map((s) => s.name));
+      } else {
+        deferred.push({ group, tools: members.map((s) => s.name) });
+      }
+    }
+    return { offered, deferred, attached };
+  }
+
+  private loadedGroups(lane: string): ReadonlySet<string> {
+    const entry = this.lanes.get(lane);
+    if (!entry) return new Set();
+    if (this.now() - entry.at > LANE_GROUPS_IDLE_MS) {
+      this.lanes.delete(lane);
+      return new Set();
+    }
+    return entry.groups;
+  }
+
+  private attach(lane: string, group: string): void {
+    const now = this.now();
+    const known = this.lanes.get(lane);
+    const entry = known && now - known.at <= LANE_GROUPS_IDLE_MS ? known : { groups: new Set<string>(), at: now };
+    entry.groups.add(group);
+    entry.at = now;
+    // Re-inserted, so the map stays ordered by last use.
+    this.lanes.delete(lane);
+    this.lanes.set(lane, entry);
+    while (this.lanes.size > MAX_SURFACE_LANES) {
+      const oldest = this.lanes.keys().next().value;
+      if (oldest === undefined) break;
+      this.lanes.delete(oldest);
+    }
+  }
+
+  /** Marks a lane as in use when a turn starts, so the groups it attached last as long as the conversation goes on. */
+  private touchLane(lane: string): void {
+    const entry = this.lanes.get(lane);
+    if (!entry) return;
+    if (this.now() - entry.at > LANE_GROUPS_IDLE_MS) this.lanes.delete(lane);
+    else entry.at = this.now();
+  }
+
+  private definitionOf(spec: AnyToolSpec): JsonSchemaTool {
+    return { name: spec.name, description: spec.description, parameters: this.jsonSchemaOf(spec) };
+  }
+
+  /** A model may have been waiting since the tools were offered. Never let a revoked grant
+   * turn into an unbounded one, or refresh a restricted autonomous caller into a more powerful one. */
+  private async runChecked(call: LlmToolCall, ctx: ToolContext): Promise<ToolRunOutcome> {
+    const spec = this.lookup(call.name);
+    const original = ctx.caller;
+    if (!spec || !holdsTool(original, call.name, spec.anyOf)) return this.execute(call, ctx);
+    const current = await ctx.services.auth.accessFor(original.id, ctx.scope);
+    const { caps, tools } = intersectAccess(original, current);
+    const isOwner = original.isOwner && caps.has("system");
+    if ((original.isOwner && !isOwner) || (original.caps.has("chat") && !caps.has("chat")) || this.lookup(call.name) !== spec) {
+      caps.clear();
+      delete tools.mod;
+    }
+    return this.execute(call, {
+      ...ctx, isOwnerDm: ctx.isOwnerDm && isOwner, caller: { ...original, caps, tools, isOwner },
+    });
   }
 
   async execute(call: LlmToolCall, ctx: ToolContext): Promise<ToolRunOutcome> {
@@ -162,7 +336,7 @@ export class ToolExecutor {
       callerId: ctx.caller.id,
       scope: ctx.scope.key,
     };
-    const spec = this.byName.get(call.name);
+    const spec = this.lookup(call.name);
     // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent.
     if (!spec || !this.isVisible(spec, ctx)) {
       this.log.warn("blocked tool call outside caller's visible set", audit);

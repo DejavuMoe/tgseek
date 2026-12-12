@@ -10,6 +10,7 @@ import { KB_TOOLS } from "./kb";
 import { MEMORY_TOOLS } from "./memory";
 import { MOD_TOOLS } from "./mod";
 import { SEARCH_TOOLS } from "./search";
+import { SELF_TOOLS } from "./self";
 import { SESSION_TOOLS } from "./sessions";
 export { createSkillTools, registerSkillActions } from "./skills";
 import { SYSTEM_TOOLS } from "./system";
@@ -17,6 +18,7 @@ import { TASK_TOOLS } from "./tasks";
 
 export const ALL_TOOLS: readonly AnyToolSpec[] = [
   ...MOD_TOOLS,
+  ...SELF_TOOLS,
   ...ACL_TOOLS,
   ...MEMORY_TOOLS,
   ...KB_TOOLS,

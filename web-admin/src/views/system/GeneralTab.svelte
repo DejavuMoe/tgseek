@@ -64,6 +64,27 @@
   /** Same bounds and default as `learningDailyTokens` in src/settings.ts (0 = no limit). */
   const LEARNING_TOKENS = { min: 0, max: 100_000_000, default: 200_000 } as const;
 
+  /** Daily limits on what model use may cost or spend; 0 = no limit. A cleared number input binds null (the field then shows its error). */
+  interface BudgetForm {
+    budgetDailyUsd: number | null; budgetDailyTokens: number | null;
+    budgetChatDailyUsd: number | null; budgetChatDailyTokens: number | null;
+    budgetMemberDailyUsd: number | null; budgetMemberDailyTokens: number | null;
+    budgetOwnersExempt: boolean;
+  }
+  /** Same bounds as `BUDGET_USD_MAX` and `BUDGET_TOKENS_MAX` in src/settings.ts. */
+  const BUDGET_USD_MAX = 100_000;
+  const BUDGET_TOKENS_MAX = 10_000_000_000;
+  const USD_KEYS = ["budgetDailyUsd", "budgetChatDailyUsd", "budgetMemberDailyUsd"] as const;
+  const TOKEN_KEYS = ["budgetDailyTokens", "budgetChatDailyTokens", "budgetMemberDailyTokens"] as const;
+  const BUDGET_ROWS = [
+    { usd: "budgetDailyUsd", tokens: "budgetDailyTokens", title: "bud.global", hint: "bud.globalHint" },
+    { usd: "budgetChatDailyUsd", tokens: "budgetChatDailyTokens", title: "bud.chat", hint: "bud.chatHint" },
+    { usd: "budgetMemberDailyUsd", tokens: "budgetMemberDailyTokens", title: "bud.member", hint: "bud.memberHint" },
+  ] as const;
+  let budget = $state<BudgetForm | null>(null);
+  let budgetBusy = $state(false);
+  let budgetError = $state("");
+
   let sandbox = $state<SandboxForm | null>(null);
   let sandboxBusy = $state(false);
   let sandboxError = $state("");
@@ -101,6 +122,16 @@
       chatMaxIterations: values.chatMaxIterations, bgMaxIterations: values.bgMaxIterations,
       contextBudget: values.contextBudget, chatTurnTimeoutSec: values.chatTurnTimeoutSec,
       detectPublicIp: values.detectPublicIp, allowDangerousPlugins: values.allowDangerousPlugins,
+    };
+  }
+
+  function budgetOf(values: Settings): BudgetForm {
+    // A service from before v0.6.5 has no budget: nothing is limited and owners are exempt.
+    return {
+      budgetDailyUsd: values.budgetDailyUsd ?? 0, budgetDailyTokens: values.budgetDailyTokens ?? 0,
+      budgetChatDailyUsd: values.budgetChatDailyUsd ?? 0, budgetChatDailyTokens: values.budgetChatDailyTokens ?? 0,
+      budgetMemberDailyUsd: values.budgetMemberDailyUsd ?? 0, budgetMemberDailyTokens: values.budgetMemberDailyTokens ?? 0,
+      budgetOwnersExempt: values.budgetOwnersExempt ?? true,
     };
   }
 
@@ -151,6 +182,17 @@
   // Comparing the converted values means an untouched KiB field is never rounded and sent back.
   const sandboxPatch = $derived<Partial<Settings>>(saved && sandbox ? changed(sandboxSettings(sandbox), sandboxSettings(sandboxOf(saved))) : {});
   const learningPatch = $derived<Partial<LearningForm>>(saved && learning ? changed({ ...learning }, learningOf(saved)) : {});
+  const budgetPatch = $derived<Partial<BudgetForm>>(saved && budget ? changed({ ...budget }, budgetOf(saved)) : {});
+  const budgetDirty = $derived(Object.keys(budgetPatch).length > 0);
+  const usdError = (key: (typeof USD_KEYS)[number]) => {
+    const value = budget?.[key];
+    return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= BUDGET_USD_MAX ? "" : t("bud.usdInvalid", { max: BUDGET_USD_MAX });
+  };
+  const tokenError = (key: (typeof TOKEN_KEYS)[number]) => {
+    const value = budget?.[key];
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= BUDGET_TOKENS_MAX ? "" : t("bud.tokensInvalid");
+  };
+  const budgetInvalid = $derived(USD_KEYS.some((key) => usdError(key)) || TOKEN_KEYS.some((key) => tokenError(key)));
   const dirty = $derived(Object.keys(generalPatch).length > 0);
   const sandboxDirty = $derived(Object.keys(sandboxPatch).length > 0);
   const learningDirty = $derived(Object.keys(learningPatch).length > 0);
@@ -158,7 +200,7 @@
     const value = learning?.kbMaxChunks;
     return typeof value === "number" && Number.isInteger(value) && value >= KB_MAX_CHUNKS.min && value <= KB_MAX_CHUNKS.max ? "" : t("learn.kbMaxInvalid");
   });
-  const budgetError = $derived.by(() => {
+  const learnBudgetError = $derived.by(() => {
     const value = learning?.learningDailyTokens;
     return typeof value === "number" && Number.isInteger(value) && value >= LEARNING_TOKENS.min && value <= LEARNING_TOKENS.max ? "" : t("learn.budgetInvalid");
   });
@@ -166,7 +208,7 @@
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
   $effect(() => {
-    markUnsaved("system-general", dirty || sandboxDirty || learningDirty);
+    markUnsaved("system-general", dirty || sandboxDirty || learningDirty || budgetDirty);
     return () => markUnsaved("system-general", false);
   });
 
@@ -174,14 +216,16 @@
    * Takes a new answer from the service. `own` is the form that was just saved (or `all` on load): it shows
    * the stored values; the other forms keep their unsaved edits and only follow the service when untouched.
    */
-  function rebase(values: Settings, own: "general" | "sandbox" | "learning" | "all") {
+  function rebase(values: Settings, own: "general" | "sandbox" | "learning" | "budget" | "all") {
     const keepGeneral = own !== "general" && own !== "all" && dirty;
     const keepSandbox = own !== "sandbox" && own !== "all" && sandboxDirty;
     const keepLearning = own !== "learning" && own !== "all" && learningDirty;
+    const keepBudget = own !== "budget" && own !== "all" && budgetDirty;
     saved = values;
     if (!keepGeneral) { draft = generalOf(values); sensitive = values.sensitiveValues.join("\n"); }
     if (!keepSandbox) sandbox = sandboxOf(values);
     if (!keepLearning) learning = learningOf(values);
+    if (!keepBudget) budget = budgetOf(values);
   }
 
   /** `#/system/general?section=learning` (the Learning tab's link) scrolls to the learning form once it is shown. */
@@ -250,7 +294,7 @@
 
   async function saveLearning(event: SubmitEvent) {
     event.preventDefault();
-    if (!learning || learningBusy || !learningDirty || kbMaxError || budgetError) return;
+    if (!learning || learningBusy || !learningDirty || kbMaxError || learnBudgetError) return;
     learningBusy = true;
     learningError = "";
     try {
@@ -261,6 +305,22 @@
       learningError = errorText(err);
     } finally {
       learningBusy = false;
+    }
+  }
+
+  async function saveBudget(event: SubmitEvent) {
+    event.preventDefault();
+    if (!budget || budgetBusy || !budgetDirty || budgetInvalid) return;
+    budgetBusy = true;
+    budgetError = "";
+    try {
+      const data = await api<{ settings: Settings }>("settings", "PUT", { ...budgetPatch });
+      rebase(data.settings, "budget");
+      toast(t("gen.saved"));
+    } catch (err) {
+      budgetError = errorText(err);
+    } finally {
+      budgetBusy = false;
     }
   }
 
@@ -418,9 +478,9 @@
           </Field>
         </div>
         <div class="form-grid">
-          <Field label={t("learn.budget")} hint={t("learn.budgetHint")} error={budgetError}>
+          <Field label={t("learn.budget")} hint={t("learn.budgetHint")} error={learnBudgetError}>
             <input class="input tnum" type="number" min={LEARNING_TOKENS.min} max={LEARNING_TOKENS.max} step="1" inputmode="numeric"
-              bind:value={learning.learningDailyTokens} aria-invalid={Boolean(budgetError)} required />
+              bind:value={learning.learningDailyTokens} aria-invalid={Boolean(learnBudgetError)} required />
           </Field>
         </div>
       </div>
@@ -453,11 +513,44 @@
       <div class="card-footer">
         <span class="grow"></span>
         <button class="btn" type="button" disabled={learningBusy || !learningDirty} onclick={() => { if (saved) learning = learningOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty || Boolean(kbMaxError) || Boolean(budgetError)}>{learningBusy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty || Boolean(kbMaxError) || Boolean(learnBudgetError)}>{learningBusy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
   </Section>
   </div>
+
+  {#if budget}
+  <Section title={t("bud.title")} description={t("bud.desc")}>
+    {#if budgetError}<Notice tone="danger">{budgetError}</Notice>{/if}
+    <form class="card" onsubmit={saveBudget} novalidate>
+      <div class="card-body form">
+        <span class="field-hint">{t("bud.zero")}</span>
+        {#each BUDGET_ROWS as row (row.usd)}
+          <span class="form-section-title">{t(row.title)}</span>
+          <span class="field-hint">{t(row.hint)}</span>
+          <div class="form-grid">
+            <Field label={t("bud.usd")} hint={t("bud.usdHint")} error={usdError(row.usd)}>
+              <input class="input tnum" type="number" min="0" max={BUDGET_USD_MAX} step="any" inputmode="decimal" bind:value={budget[row.usd]} aria-invalid={Boolean(usdError(row.usd))} required />
+            </Field>
+            <Field label={t("bud.tokens")} hint={t("bud.tokensHint")} error={tokenError(row.tokens)}>
+              <input class="input tnum" type="number" min="0" max={BUDGET_TOKENS_MAX} step="1" inputmode="numeric" bind:value={budget[row.tokens]} aria-invalid={Boolean(tokenError(row.tokens))} required />
+            </Field>
+          </div>
+        {/each}
+      </div>
+      <div class="settings">
+        <Setting title={t("bud.owners")} description={t("bud.ownersDesc")}>
+          <Switch checked={budget.budgetOwnersExempt} label={t("bud.owners")} onchange={(v) => { if (budget) budget.budgetOwnersExempt = v; }} />
+        </Setting>
+      </div>
+      <div class="card-footer">
+        <span class="grow"></span>
+        <button class="btn" type="button" disabled={budgetBusy || !budgetDirty} onclick={() => { if (saved) budget = budgetOf(saved); }}>{t("common.revert")}</button>
+        <button class="btn primary" type="submit" disabled={budgetBusy || !budgetDirty || budgetInvalid}>{budgetBusy ? t("common.saving") : t("common.save")}</button>
+      </div>
+    </form>
+  </Section>
+  {/if}
 
   <Section title={t("sbx.title")} description={t("sbx.desc")}>
     <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>

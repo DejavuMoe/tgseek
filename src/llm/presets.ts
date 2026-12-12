@@ -36,26 +36,5 @@ export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
   gemini: "https://opencode.ai/inference/go/google/v1beta",
 };
 
-/** Whether the model reads a PDF as a native document part. Conservative name-based default; `override` wins. */
-export function modelSupportsDocuments(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
-  if (override !== undefined) return override;
-  void providerIdOrProtocol;
-  const model = modelId.trim().toLowerCase().split("/").at(-1) ?? "";
-  // The providers read a PDF as text plus page images, so a model without image input is out.
-  if (!model || /^o[13]-mini(?:$|[-:])/.test(model)
-    || /(?:^|[-_])(?:audio|realtime|tts|transcribe|embedding|image|search)(?:$|[-_:.])/.test(model)) return false;
-  return /^(?:claude-3[.-][5-9]|claude-[a-z]+-[4-9]|claude-[4-9]|gemini-(?:1\.5|[2-9])|gpt-(?:4o|4\.1|[5-9])|o[34])(?:$|[-.:])/.test(model);
-}
-
-export function modelSupportsVision(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
-  if (override !== undefined) return override;
-  const model = modelId.trim().toLowerCase().split("/").at(-1) ?? "";
-  if (!model || /^(?:deepseek-(?:chat|reasoner|r1|v[234])|gpt-3\.5|o[13]-mini)(?:$|[-:])/.test(model)
-    || /^(?:gpt-4|gpt-4-\d{4}(?:-preview)?|gpt-4-turbo-preview)(?:$|:)/.test(model)
-    || /(?:^|[-_])(?:text-only|embedding|image-generation|tts)(?:$|[-_:])/.test(model)) return false;
-  if (/(?:^|[-_.])(?:vision|llava|bakllava|moondream|pixtral|internvl\d*|vl)(?:$|[-_.:])/.test(model)
-    || /^(?:gpt-4o|gpt-4\.1|gpt-5|claude-[34]|claude-(?:sonnet|opus|haiku)-4|gemini-(?:1\.5|[2-9])|gemma-?3|llama-?4|qwen[\d.]+-?vl)(?:$|[-.:])/.test(model)) return true;
-  const provider = providerIdOrProtocol.trim().toLowerCase();
-  return Object.hasOwn(PROVIDER_PRESETS, provider)
-    && PROVIDER_PRESETS[provider as ProviderPresetId].defaultVision;
-}
+// The capability heuristics moved to `model-catalog.ts` (MG-1); these names stay for their callers.
+export { modelSupportsDocuments, modelSupportsVision } from "./model-catalog";

@@ -5,11 +5,16 @@
  * asked for one JSON object (`jsonMode`), the answer is cut out of whatever
  * surrounds it (code fences, a sentence before or after) and checked against
  * the schema. An answer that fails is sent back once with the reason, and the
- * second answer is checked the same way. Provider-native schemas (MG-7) can
- * later replace the prompt-level request without changing the callers.
+ * second answer is checked the same way.
+ *
+ * The schema also travels with the request (MG-7): a model whose provider
+ * enforces a JSON schema is held to it there, every other model gets plain
+ * JSON mode. Either way the answer is validated here, so a caller never
+ * depends on which of the two happened.
  */
-import type { z } from "zod";
-import type { LlmClient, LlmGenerateParams, LlmGenerateResult } from "./types";
+import { z } from "zod";
+import { dropNulls } from "./adapters/http";
+import type { LlmClient, LlmGenerateParams, LlmGenerateResult, LlmJsonSchema } from "./types";
 
 /** Longest slice of a rejected answer shown back to the model. */
 const REPAIR_ECHO_CHARS = 4_000;
@@ -35,6 +40,9 @@ export function parseJsonAnswer<S extends z.ZodType>(text: string, schema: S): J
   if (raw === undefined) return { ok: false, reason: "the answer did not contain one valid JSON object" };
   const parsed = schema.safeParse(raw);
   if (parsed.success) return { ok: true, value: parsed.data };
+  // A provider that enforces the schema writes `null` where a field was left out.
+  const withoutNulls = schema.safeParse(dropNulls(raw));
+  if (withoutNulls.success) return { ok: true, value: withoutNulls.data };
   const issues = parsed.error.issues
     .slice(0, MAX_ISSUES)
     .map((issue) => `${issue.path.length ? issue.path.join(".") : "(root)"}: ${issue.message}`);
@@ -45,7 +53,25 @@ export type StructuredOutcome<T> =
   | { ok: true; value: T; result: LlmGenerateResult; repaired: boolean }
   | { ok: false; reason: string; result: LlmGenerateResult };
 
-export type StructuredParams = Omit<LlmGenerateParams, "jsonMode" | "tools" | "toolChoice">;
+export type StructuredParams = Omit<LlmGenerateParams, "jsonMode" | "jsonSchema" | "tools" | "toolChoice">;
+
+const SCHEMAS = new WeakMap<z.ZodType, LlmJsonSchema | null>();
+
+/** The JSON schema of what a caller validates with, for providers that enforce one; null when it has none to give. */
+export function jsonSchemaOf(schema: z.ZodType, name = "answer"): LlmJsonSchema | null {
+  const known = SCHEMAS.get(schema);
+  if (known !== undefined) return known;
+  let built: LlmJsonSchema | null = null;
+  try {
+    const json = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
+    delete json.$schema;
+    if (json.type === "object") built = { name, schema: json };
+  } catch {
+    // A schema that cannot be written down is checked here only.
+  }
+  SCHEMAS.set(schema, built);
+  return built;
+}
 
 /**
  * One structured model call with a single repair retry. Provider failures
@@ -57,7 +83,8 @@ export async function generateStructured<S extends z.ZodType>(
   params: StructuredParams,
   schema: S,
 ): Promise<StructuredOutcome<z.output<S>>> {
-  const first = await llm.generate({ ...params, jsonMode: true });
+  const jsonSchema = jsonSchemaOf(schema) ?? undefined;
+  const first = await llm.generate({ ...params, jsonMode: true, jsonSchema });
   const parsed = parseJsonAnswer(first.text, schema);
   if (parsed.ok) return { ok: true, value: parsed.value, result: first, repaired: false };
   // An answer cut off by the output limit would be cut off again.
@@ -65,6 +92,7 @@ export async function generateStructured<S extends z.ZodType>(
   const second = await llm.generate({
     ...params,
     jsonMode: true,
+    jsonSchema,
     messages: [
       ...params.messages,
       { role: "assistant", content: first.text.slice(0, REPAIR_ECHO_CHARS) },

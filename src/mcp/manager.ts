@@ -24,6 +24,18 @@
  * 5 min apart) — as does a failed sync — until it connects, the server is
  * disabled or removed, or the manager closes.
  *
+ * `notifications/tools/list_changed` lists the tools again on the open session
+ * and registers them under the same switches: a tool that is gone is
+ * withdrawn, a new one is offered only if it is already approved (a new tool
+ * of a server that is not trusted waits for the operator, as after a manual
+ * sync). Refreshes start about 1 s after a notification and at most once per
+ * 10 s per server; a notification in between schedules one more. A refresh
+ * that fails keeps the tools registered before it. Only the method name of a
+ * notification is used.
+ *
+ * Resources are read only by the knowledge-base source "MCP resources", and
+ * only from a server the operator switched them on for (`resources`).
+ *
  * RBAC (`capabilities`, `scopes`, `ownerDmOnly`) is enforced by the executor
  * like any other tool, and re-checked at call time.
  */
@@ -43,6 +55,11 @@ export const RECONNECT_BASE_MS = 5_000;
 export const RECONNECT_MAX_MS = 5 * 60_000;
 /** A session that lived this long counts as healthy: its next reconnect starts the backoff over. */
 const STABLE_SESSION_MS = 60_000;
+/** A tool list refresh waits this long after `notifications/tools/list_changed`, so a burst becomes one refresh. */
+export const LIST_CHANGED_DEBOUNCE_MS = 1_000;
+/** Refreshes of one server's tool list start at least this far apart. */
+export const LIST_CHANGED_MIN_INTERVAL_MS = 10_000;
+const LIST_CHANGED = "notifications/tools/list_changed";
 const argsSchema = z.record(z.string(), z.unknown());
 type RemoteTool = z.output<typeof mcpToolSchema>;
 type McpStatus = "idle" | "connected" | "error" | "disabled";
@@ -56,7 +73,20 @@ interface RunningServer {
   lastError: string | null;
   /** When the session became `connected`. */
   connectedAt?: number;
+  /** A tool list refresh is scheduled (`notifications/tools/list_changed`). */
+  refreshTimer?: ReturnType<typeof setTimeout>;
+  /** When the last refresh started. */
+  refreshedAt?: number;
+  refreshing?: boolean;
+  /** A notification arrived while a refresh ran: one more follows it. */
+  refreshAgain?: boolean;
 }
+
+/** Why the resources of a server cannot be read right now. */
+export type McpResourceUnavailable = "missing" | "disabled" | "off" | "disconnected" | "unsupported";
+
+/** The resources of one server, as the knowledge-base source reads them. */
+export type McpResourceSession = Pick<McpClient, "listResources" | "readResource">;
 
 export interface McpToolView {
   name: string;
@@ -92,6 +122,10 @@ export interface McpManagerOptions extends McpClientOptions {
   log: Logger;
   /** First reconnect delay (default `RECONNECT_BASE_MS`; tests shorten it). */
   reconnectBaseMs?: number;
+  /** Delay of a tool list refresh after a notification (default `LIST_CHANGED_DEBOUNCE_MS`; tests shorten it). */
+  listChangedDebounceMs?: number;
+  /** Least time between two refreshes of one server (default `LIST_CHANGED_MIN_INTERVAL_MS`; tests shorten it). */
+  listChangedIntervalMs?: number;
 }
 
 /** Stored row → validated configuration (columns plus `options_json`). */
@@ -121,6 +155,7 @@ export function configOfRecord(record: McpServerRecord): McpServerConfig {
     allowedWriteTools: record.allowedWriteTools,
     allowedDestructiveTools: record.allowedDestructiveTools,
     disabledTools: options.disabledTools ?? [],
+    resources: options.resources === true,
     proxyMode: record.proxyMode,
     ...(typeof options.timeoutMs === "number" ? { timeoutMs: options.timeoutMs } : {}),
   });
@@ -152,6 +187,7 @@ function recordOfConfig(config: McpServerConfig) {
       disabledTools: config.disabledTools,
       timeoutMs: config.timeoutMs,
       trusted: config.trusted,
+      resources: config.resources,
       // Left out while `null`, so a server stored before approvals stays recognizable until its first sync.
       ...(config.allowedReadTools !== null ? { allowedReadTools: config.allowedReadTools } : {}),
     },
@@ -268,6 +304,8 @@ export class McpManager {
     const running = this.running.get(id);
     if (!running) return;
     this.running.delete(id);
+    clearTimeout(running.refreshTimer);
+    running.refreshTimer = undefined;
     running.client?.close();
     for (const dispose of running.disposers) dispose();
   }
@@ -310,47 +348,23 @@ export class McpManager {
     };
     this.running.set(id, running);
     try {
-      const client = new McpClient(server, this.options, (error) => this.sessionDied(id, running, error));
+      const client = new McpClient(server, this.options, (error) => this.sessionDied(id, running, error), (method) => {
+        // Only the method counts; the parameters are the server's and go nowhere.
+        if (method === LIST_CHANGED) this.toolsChanged(id, running);
+      });
       running.client = client;
       const tools = await client.discover();
       if (this.running.get(id) === running) {
         server = this.adoptReadTools(server, tools);
-        const names = new Set<string>();
-        for (const tool of tools) {
-          const view = this.describe(server, tool);
-          if (names.has(view.name)) throw new Error("MCP tool names collide after sanitization.");
-          names.add(view.name);
-          if (view.registered) {
-            running.disposers.push(this.executor.register({
-              name: view.name,
-              description: view.description,
-              schema: argsSchema,
-              parameters: tool.inputSchema,
-              anyOf: server.capabilities,
-              scopes: server.scopes,
-              ownerDmOnly: server.ownerDmOnly,
-              phase: 3,
-              execute: async (args: Record<string, unknown>, ctx) => {
-                const current = this.servers.get(id);
-                if (current !== server || this.running.get(id) !== running ||
-                    !this.allowed(current, view) || (view.destructive && !ctx.isOwnerDm)) {
-                  throw new ToolError("MCP tool is no longer authorized.");
-                }
-                const { chat_id, scope_key, chatId, scopeKey, ...safeArgs } = args;
-                try {
-                  return { untrustedMcpResult: await client.call(view.remoteName, safeArgs, ctx.limits?.signal) };
-                } catch (error) {
-                  throw new ToolError(redact(error instanceof Error ? error.message : "MCP tool call failed."));
-                }
-              },
-            }));
-          }
-          running.tools.push(view);
-        }
+        this.registerTools(id, server, server, running, client, tools);
         running.status = server.enabled ? "connected" : "disabled";
         if (!server.enabled) client.close();
         running.lastSyncAt = Date.now();
         running.connectedAt = running.lastSyncAt;
+        if (running.refreshAgain) {
+          running.refreshAgain = false;
+          this.toolsChanged(id, running);
+        }
       }
     } catch (error) {
       if (this.running.get(id) === running) {
@@ -365,6 +379,152 @@ export class McpManager {
       }
     }
     return this.view(this.requireServer(id));
+  }
+
+  /**
+   * Registers the permitted `tools` of a session in place of what it registered before. Everything is checked
+   * first (names that collide after sanitization or with a tool of someone else), so a list that cannot be
+   * registered changes nothing. `policy` decides what is offered; `server` is the stored configuration the
+   * registrations are bound to (a call is refused once it is replaced).
+   */
+  private registerTools(
+    id: string, server: McpServerConfig, policy: McpServerConfig, running: RunningServer, client: McpClient, tools: readonly RemoteTool[],
+  ): void {
+    const owned = new Set(running.tools.filter((tool) => tool.registered).map((tool) => tool.name));
+    const names = new Set<string>();
+    const views: { view: McpToolView; tool: RemoteTool }[] = [];
+    for (const tool of tools) {
+      const view = this.describe(policy, tool);
+      if (names.has(view.name)) throw new Error("MCP tool names collide after sanitization.");
+      names.add(view.name);
+      if (view.registered && this.executor.has(view.name) && !owned.has(view.name)) throw new Error("MCP tool name is already taken by another tool.");
+      views.push({ view, tool });
+    }
+    for (const dispose of running.disposers) dispose();
+    running.disposers = [];
+    for (const { view, tool } of views) {
+      if (!view.registered) continue;
+      running.disposers.push(this.executor.register({
+        name: view.name,
+        description: view.description,
+        schema: argsSchema,
+        parameters: tool.inputSchema,
+        anyOf: server.capabilities,
+        scopes: server.scopes,
+        ownerDmOnly: server.ownerDmOnly,
+        phase: 3,
+        group: `mcp:${id}`,
+        execute: async (args: Record<string, unknown>, ctx) => {
+          const current = this.servers.get(id);
+          if (current !== server || this.running.get(id) !== running ||
+              !this.allowed(current, view) || (view.destructive && !ctx.isOwnerDm)) {
+            throw new ToolError("MCP tool is no longer authorized.");
+          }
+          const { chat_id, scope_key, chatId, scopeKey, ...safeArgs } = args;
+          try {
+            const result = await client.call(view.remoteName, safeArgs, ctx.limits?.signal);
+            if (result && typeof result === "object" && "isError" in result && result.isError === true) {
+              throw new ToolError("The MCP server reported that this operation failed.");
+            }
+            return { untrustedMcpResult: result };
+          } catch (error) {
+            throw new ToolError(redact(error instanceof Error ? error.message : "MCP tool call failed."));
+          }
+        },
+      }));
+    }
+    running.tools = views.map(({ view }) => view);
+  }
+
+  /**
+   * `notifications/tools/list_changed` from a connected session: schedules one refresh about
+   * `LIST_CHANGED_DEBOUNCE_MS` later and never sooner than `LIST_CHANGED_MIN_INTERVAL_MS` after the last one.
+   * Notifications while one is scheduled join it; one during a refresh schedules a single further refresh.
+   */
+  private toolsChanged(id: string, running: RunningServer): void {
+    if (this.closed || this.running.get(id) !== running) return;
+    // Still connecting: the list being read may already be stale, so one refresh follows the connect.
+    if (running.status === "idle") running.refreshAgain = true;
+    if (running.status !== "connected") return;
+    if (running.refreshing) {
+      running.refreshAgain = true;
+      return;
+    }
+    if (running.refreshTimer !== undefined) return;
+    const debounce = this.options.listChangedDebounceMs ?? LIST_CHANGED_DEBOUNCE_MS;
+    const gap = this.options.listChangedIntervalMs ?? LIST_CHANGED_MIN_INTERVAL_MS;
+    const delay = Math.max(debounce, running.refreshedAt === undefined ? 0 : running.refreshedAt + gap - Date.now());
+    running.refreshTimer = setTimeout(() => {
+      running.refreshTimer = undefined;
+      void this.refreshTools(id, running);
+    }, delay);
+    running.refreshTimer.unref?.();
+  }
+
+  /** Lists the tools of the open session again and registers them under the current switches; a failure keeps what was registered. */
+  private async refreshTools(id: string, running: RunningServer): Promise<void> {
+    const server = this.servers.get(id);
+    const client = running.client;
+    if (this.closed || !server?.enabled || !client || this.running.get(id) !== running || running.status !== "connected") return;
+    running.refreshing = true;
+    running.refreshedAt = Date.now();
+    try {
+      const tools = await client.listTools();
+      // A sync, an edit, a disable or the session's end in the meantime: that path owns the registration now.
+      if (this.closed || this.servers.get(id) !== server || this.running.get(id) !== running || running.status !== "connected") return;
+      // A server still stored without approvals keeps exactly the read-only tools it already offers; a new one waits.
+      const policy = server.allowedReadTools !== null ? server : {
+        ...server, allowedReadTools: running.tools.filter((tool) => tool.readOnly && tool.registered).map((tool) => tool.remoteName),
+      };
+      this.registerTools(id, server, policy, running, client, tools);
+      running.lastSyncAt = Date.now();
+      this.options.log.debug("MCP tool list refreshed", { serverId: id, tools: running.tools.length, registered: running.disposers.length });
+    } catch (error) {
+      const reason = error instanceof z.ZodError ? "MCP response failed protocol validation."
+        : redact(error instanceof Error ? error.message : "MCP tool list refresh failed.");
+      this.options.log.warn("MCP tool list refresh failed; the previous tools stay", { serverId: id, reason });
+    } finally {
+      running.refreshing = false;
+      if (running.refreshAgain) {
+        running.refreshAgain = false;
+        this.toolsChanged(id, running);
+      }
+    }
+  }
+
+  /**
+   * The resources of a server for the knowledge-base source "MCP resources": only a server that exists, is
+   * enabled, has `resources` switched on, is connected and advertised resources at `initialize`.
+   */
+  resourceSession(id: string): { ok: true; session: McpResourceSession } | { ok: false; reason: McpResourceUnavailable } {
+    const server = this.servers.get(id);
+    if (!server) return { ok: false, reason: "missing" };
+    if (!server.enabled) return { ok: false, reason: "disabled" };
+    if (!server.resources) return { ok: false, reason: "off" };
+    const running = this.running.get(id);
+    const client = running?.client;
+    if (!running || !client || running.status !== "connected") return { ok: false, reason: "disconnected" };
+    if (!client.features.resources) return { ok: false, reason: "unsupported" };
+    // Each call checks again: the operator may switch resources off, or the session may end, during a run.
+    const live = () => {
+      const current = this.servers.get(id);
+      if (this.running.get(id) !== running || running.status !== "connected" || !current?.enabled || !current.resources) {
+        throw new Error("MCP resources are no longer available for this server.");
+      }
+    };
+    return {
+      ok: true,
+      session: {
+        listResources: (signal) => {
+          live();
+          return client.listResources(signal);
+        },
+        readResource: (uri, signal) => {
+          live();
+          return client.readResource(uri, signal);
+        },
+      },
+    };
   }
 
   /**
@@ -392,6 +552,8 @@ export class McpManager {
     if (this.closed || this.running.get(id) !== running || running.status !== "connected") return;
     for (const dispose of running.disposers) dispose();
     running.disposers = [];
+    clearTimeout(running.refreshTimer);
+    running.refreshTimer = undefined;
     running.status = "error";
     running.lastError = redact(error.message);
     running.tools = running.tools.map((tool) => ({ ...tool, registered: false }));
@@ -425,7 +587,11 @@ export class McpManager {
 
   private describe(server: McpServerConfig, tool: RemoteTool): McpToolView {
     const suffix = tool.name.replace(/[^a-zA-Z0-9_-]/g, "_");
-    const name = `mcp_${server.id}_${suffix}`.slice(0, 64);
+    const stem = `mcp_${server.id}_${suffix}`;
+    // mod.only binds grants to a name. Include the original identity even when normalization is lossy.
+    const name = server.capabilities.includes("mod")
+      ? stem.slice(0, 43) + "_" + new Bun.CryptoHasher("sha256").update(JSON.stringify([server.id, tool.name])).digest("hex").slice(0, 20)
+      : stem.slice(0, 64);
     const base = {
       name, remoteName: tool.name, description: tool.description ?? "",
       readOnly: tool.annotations?.readOnlyHint === true,

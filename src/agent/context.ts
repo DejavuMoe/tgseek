@@ -10,7 +10,8 @@
  * tested without a model.
  */
 import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
-import type { ProvidersRepo } from "../db/repo/providers";
+import type { ModelRef, ProvidersRepo } from "../db/repo/providers";
+import { catalogRow } from "../llm/model-catalog";
 import { estimateTokens, MESSAGE_OVERHEAD_TOKENS } from "../llm/tokens";
 
 /** Budget presets in tokens (decision E4). */
@@ -81,15 +82,20 @@ export interface ModelLimits {
 export const UNKNOWN_MODEL_LIMITS: ModelLimits = { contextWindow: DEFAULT_CONTEXT_WINDOW, tokenRatio: 1 };
 
 /**
- * Limits of the model behind a slot: the window from its row, else from the
- * built-in family table, else the default; the ratio from its row.
+ * Limits of the model behind a slot, or of a conversation's own model: the
+ * window from its row, else from the bundled catalog, else from the built-in
+ * family table, else the default; the ratio from its row.
  */
-export function modelLimitsFor(providers: Pick<ProvidersRepo, "getSlot" | "getModel">, slot: Parameters<ProvidersRepo["getSlot"]>[0]): ModelLimits {
-  const target = providers.getSlot(slot);
+export function modelLimitsFor(
+  providers: Pick<ProvidersRepo, "getSlot" | "getModel">,
+  slot: Parameters<ProvidersRepo["getSlot"]>[0],
+  model?: ModelRef | null,
+): ModelLimits {
+  const target = model ?? providers.getSlot(slot);
   if (!target) return UNKNOWN_MODEL_LIMITS;
   const row = providers.getModel(target.providerId, target.modelId);
   return {
-    contextWindow: row?.contextWindow ?? familyContextWindow(target.modelId) ?? DEFAULT_CONTEXT_WINDOW,
+    contextWindow: row?.contextWindow ?? (catalogRow(target.modelId)?.[3] || null) ?? familyContextWindow(target.modelId) ?? DEFAULT_CONTEXT_WINDOW,
     tokenRatio: row?.tokenRatio ?? 1,
   };
 }
@@ -102,8 +108,9 @@ export function chatBudget(
   providers: Pick<ProvidersRepo, "getSlot" | "getModel">,
   preset: ContextBudgetPreset | null | undefined,
   fallback: ContextBudgetPreset = DEFAULT_CONTEXT_BUDGET,
+  model?: ModelRef | null,
 ): { budgetTokens: number; ratio: number } {
-  const limits = modelLimitsFor(providers, "chat");
+  const limits = modelLimitsFor(providers, "chat", model);
   return { budgetTokens: resolveContextBudget(preset ?? fallback, limits.contextWindow), ratio: limits.tokenRatio };
 }
 

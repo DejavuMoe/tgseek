@@ -265,6 +265,7 @@ describe("web_inspect_images", () => {
     providers.upsert({ id: "test", protocol: "openai", baseUrl: "https://llm.example", apiKey: "mock", extraHeaders: {}, enabled: true });
     providers.assignSlot({ slot: "chat", providerId: "test", modelId: "gpt-4o", temperature: 0.5, maxTokens: 100, timeoutMs: 5000 });
     const signal = new AbortController().signal;
+    w.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat"], OWNER_ID);
     const urls = Array.from({ length: 16 }, (_, i) => `${url}/${i}`);
     const calls = Array.from({ length: 4 }, (_, i) => ({
       id: String(i), name: "web_inspect_images", argumentsJson: JSON.stringify({ urls: urls.slice(i * 4, i * 4 + 4) }),

@@ -13,14 +13,16 @@
   import { api, enc, errorText } from "../../lib/api";
   import { chatKind } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { AclRule, ChannelInstance, Chat, ChatAccess } from "../../lib/types";
+  import type { AclRule, ChannelInstance, Chat, ChatAccess, ModLimits } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { capHint, capLabel, roleLabel, sortCapabilities } from "../labels";
+  import ModLimitsDrawer from "./ModLimitsDrawer.svelte";
+  import GroupSelfService from "./GroupSelfService.svelte";
   import GroupAccess from "./GroupAccess.svelte";
   import { chatName } from "./scopes";
 
   type Subject = { kind: "role"; role: string } | { kind: "user"; instanceId: string; userId: string };
-  type Row = { subject: Subject; caps: string[]; explicit: boolean };
+  type Row = { subject: Subject; caps: string[]; limits?: ModLimits; explicit: boolean };
 
   const RAW_ID = /^[^\s:]{1,128}$/;
   /** Capabilities that let a member act on other people or run code: granting them to everyone asks first. */
@@ -28,12 +30,16 @@
   const TIMEOUT = { min: 10, max: 3600, fallback: 120 };
   const instanceOf = (key: string) => (key !== "global" && key.includes(":") ? key.slice(0, key.indexOf(":")) : "");
   const subjectKey = (s: Subject) => (s.kind === "role" ? s.role : s.instanceId + ":" + s.userId);
-  const body = (s: Subject) => (s.kind === "role" ? { subject: s.role } : { subject: s.userId, ...(s.instanceId ? { instanceId: s.instanceId } : {}) });
+  const body = (s: Subject) => (s.kind === "role" ? { subjectType: "role", subject: s.role } : { subjectType: "user", subject: s.userId, ...(s.instanceId ? { instanceId: s.instanceId } : {}) });
 
   let chats = $state<Chat[]>([]);
   let rules = $state<AclRule[]>([]);
   let channels = $state<ChannelInstance[]>([]);
   let grantable = $state<string[]>(["chat", "mod", "task", "acl", "code"]);
+  let catalog = $state<Record<string, string[]>>({});
+  let limitable = $state<string[]>([]);
+  let editing = $state<Row | null>(null);
+  let locked = $state(false);
   let loaded = $state(false);
   let scopeKey = $state("global");
   let error = $state("");
@@ -51,12 +57,14 @@
       const [c, ch, dir] = await Promise.all([
         api<{ chats: Chat[]; acl: AclRule[] }>("chats"),
         api<{ channels: ChannelInstance[] }>("channels").catch(() => ({ channels: [] as ChannelInstance[] })),
-        api<{ grantableCapabilities: string[] }>("permissions?directory=users&limit=1").catch(() => null),
+        api<{ grantableCapabilities: string[]; capabilityTools: Record<string, string[]>; limitable: string[] }>("permissions?directory=users&limit=1").catch(() => null),
       ]);
       chats = c.chats.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
       rules = c.acl;
       channels = ch.channels;
       if (dir) grantable = sortCapabilities(dir.grantableCapabilities);
+      catalog = dir?.capabilityTools ?? {};
+      limitable = dir?.limitable ?? [];
       error = "";
     } catch (err) {
       error = errorText(err);
@@ -90,9 +98,9 @@
     for (const role of ["everyone", "chat_admin"]) {
       const rule = scoped.find((item) => item.subjectType === "role" && item.subjectId === role);
       if (role === "chat_admin" && isDm && !rule) continue;
-      list.push({ subject: { kind: "role", role }, caps: rule?.capabilities ?? [], explicit: Boolean(rule) });
+      list.push({ subject: { kind: "role", role }, caps: rule?.capabilities ?? [], limits: rule?.limits?.mod, explicit: Boolean(rule) });
     }
-    for (const rule of scoped) if (rule.subjectType === "user") list.push({ subject: ruleSubject(rule), caps: rule.capabilities, explicit: true });
+    for (const rule of scoped) if (rule.subjectType === "user") list.push({ subject: ruleSubject(rule), caps: rule.capabilities, limits: rule.limits?.mod, explicit: true });
     return list;
   });
 
@@ -114,17 +122,18 @@
   const isGroup = $derived(chats.find((chat) => chat.scopeKey === scopeKey)?.chatType === "group");
   /** Same reading as `chatAccess` in src/auth/chat-access.ts: the widest role whose rule holds `chat`. */
   const groupAccess = $derived.by((): ChatAccess => {
-    const holds = (role: string) => rules.some((rule) => rule.scopeKey === scopeKey && rule.subjectType === "role" && rule.subjectId === role && rule.capabilities.includes("chat"));
+    const holds = (role: string) => rules.some((rule) => (rule.scopeKey === scopeKey || (role === "chat_admin" && rule.scopeKey === "global")) && rule.subjectType === "role" && rule.subjectId === role && rule.capabilities.includes("chat"));
     return holds("everyone") ? "everyone" : holds("chat_admin") ? "chat_admin" : "owner";
   });
 
-  /** Saves the capabilities of one subject; `false` when the service refused. */
-  async function setCaps(subject: Subject, caps: string[]): Promise<boolean> {
+  /** Change only the named capability. A stale checkbox must never lift an unrelated limit. */
+  async function change(subject: Subject, cap?: string, on = false, limits?: ModLimits): Promise<boolean> {
     busy = true;
     try {
-      if (caps.length) await api("permissions/grant", "PUT", { scopeKey, ...body(subject), capabilities: sortCapabilities(caps) });
-      else await api("permissions/revoke", "DELETE", { scopeKey, ...body(subject) });
-      toast(caps.length ? t("rbac.saved") : t("rbac.revoked"));
+      await api("acl", on ? "PUT" : "DELETE", { scopeKey, ...body(subject),
+        ...(cap ? { capabilities: [cap] } : {}), ...(limits ? { limits: { mod: limits } } : {}),
+      });
+      toast(on ? t("rbac.saved") : t("rbac.revoked"));
       await load();
       return true;
     } catch (err) {
@@ -136,23 +145,37 @@
     }
   }
 
+  async function saveMod(row: Row, limits: ModLimits) {
+    if (row.subject.kind === "role" && row.subject.role === "everyone") {
+      const sure = await confirmAction({ title: t("rbac.everyoneTitle", { cap: capLabel("mod") }), body: t("rbac.everyoneMod"), confirmLabel: t("rbac.grant"), danger: true });
+      if (!sure) return;
+    }
+    if (await change(row.subject, "mod", true, limits)) editing = null;
+  }
+
   async function toggle(row: Row, cap: string, on: boolean) {
+    if (on && cap === "mod") {
+      matrixVersion++;
+      if (!limitable.includes(cap) || !catalog.mod?.length) toast(t("rbac.unavailable"), "danger");
+      else editing = row;
+      return;
+    }
     if (on && row.subject.kind === "role" && row.subject.role === "everyone" && SENSITIVE.includes(cap)) {
       const sure = await confirmAction({ title: t("rbac.everyoneTitle", { cap: capLabel(cap) }), body: t("rbac.everyoneBody"), confirmLabel: t("rbac.grant"), danger: true });
       if (!sure) { matrixVersion++; return; }
     }
-    await setCaps(row.subject, on ? [...row.caps, cap] : row.caps.filter((item) => item !== cap));
+    await change(row.subject, cap, on);
   }
 
   async function revokeRow(row: Row) {
     if (!(await confirmAction({ title: t("rbac.revokeTitle", { who: who(row.subject), scope: scopeName }), body: t("rbac.revokeBody"), confirmLabel: t("rbac.revoke"), danger: true }))) return;
-    await setCaps(row.subject, []);
+    await change(row.subject);
   }
 
   /** A new user starts with "chat"; an existing one is edited in its row instead (blocked above). */
   async function addUser() {
     if (!canAdd) return;
-    if (await setCaps({ kind: "user", instanceId: instanceChoice, userId: newUser.trim() }, ["chat"])) newUser = "";
+    if (await change({ kind: "user", instanceId: instanceChoice, userId: newUser.trim() }, "chat", true)) newUser = "";
   }
 
   // ---- Join verification (per group chat) ----
@@ -207,7 +230,7 @@
   {#snippet actions()}
     <div class="rbac-scope">
       <span class="rbac-scope-label" aria-hidden="true">{t("rbac.scope")}</span>
-      <div class="scope-select"><Select size="sm" label={t("rbac.scope")} value={scopeKey} onchange={(next) => (scopeKey = next)} options={scopeOptions} /></div>
+      <div class="scope-select"><Select size="sm" label={t("rbac.scope")} disabled={busy || locked || !!editing} value={scopeKey} onchange={(next) => (scopeKey = next)} options={scopeOptions} /></div>
     </div>
   {/snippet}
   {#if isGroup}
@@ -216,8 +239,18 @@
         <GroupAccess {scopeKey} access={groupAccess} name={scopeName} onsaved={() => void load().then(() => matrixVersion++)} />
       </Setting>
     </div>
+    {#key scopeKey}<GroupSelfService {scopeKey} bind:locked />{/key}
   {/if}
   <div class="card">
+    <details class="card-body">
+      <summary>{t("rbac.includes")}</summary>
+      <p class="field-hint">{t("rbac.catalogHint")}</p>
+      <dl class="kv">
+        {#each grantable as cap (cap)}
+          <dt>{capLabel(cap)}</dt><dd class="break-anywhere">{capHint(cap)}<div class="mono fg-3">{catalog[cap]?.join(", ") || "—"}</div></dd>
+        {/each}
+      </dl>
+    </details>
     <div class="table-scroll">
       <table class="table matrix">
         <thead>
@@ -243,7 +276,10 @@
                 {#each grantable as cap (cap)}
                   {@const cell = t("rbac.cell", { cap: capLabel(cap), who: who(row.subject) })}
                   <td class="center">
-                    <Checkbox checked={row.caps.includes(cap)} disabled={busy} hideLabel label={cell} title={cell} onchange={(on) => toggle(row, cap, on)} />
+                    <Checkbox checked={row.caps.includes(cap)} disabled={busy || (cap === "mod" && !row.caps.includes(cap) && (isDm || (!isGroup && scopeKey !== "global")))} hideLabel label={cell} title={cell} onchange={(on) => toggle(row, cap, on)} />
+                    {#if cap === "mod" && row.caps.includes(cap) && limitable.includes(cap)}
+                      <button class="btn ghost sm" type="button" disabled={busy} onclick={() => (editing = row)}>{t(row.limits ? "rbac.limited" : "rbac.edit")}</button>
+                    {/if}
                   </td>
                 {/each}
                 <td class="cell-actions">{#if row.explicit}<button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
@@ -278,6 +314,12 @@
     </div>
   </div>
 </Section>
+
+{#if editing}
+  {@const row = editing}
+  <ModLimitsDrawer subject={who(row.subject) + " · " + scopeName} tools={catalog.mod ?? []} initial={row.limits} {busy}
+    onclose={() => (editing = null)} onsave={(limits) => saveMod(row, limits)} />
+{/if}
 
 <Section title={t("ver.title")} description={t("ver.desc")}>
   <div class="card">

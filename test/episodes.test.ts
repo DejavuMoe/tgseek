@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { turnQueueKey } from "../src/agent/conversation";
-import { TurnTranscript } from "../src/agent/transcript";
+import { coversAuthority, TurnTranscript } from "../src/agent/transcript";
 import type { Repos } from "../src/db/repo";
 import { purgeDepartedChat } from "../src/db/repo/chat-purge";
 import type { Episode, NewEpisode } from "../src/db/repo/episodes";
@@ -270,6 +270,10 @@ describe("episodes: stretches, outlines and authority", () => {
       return widestAuthority(laneTurns(repos, lane));
     };
     expect(authorityOf([MEMBER, { owner: false, caps: ["mod", "chat"] }])).toEqual({ owner: false, caps: ["chat", "mod"] });
+    const limited = authorityOf([MEMBER, { owner: false, caps: ["chat"], modTools: ["chat_history_query"] }]);
+    expect(coversAuthority({ owner: false, caps: ["chat"] }, limited)).toBe(false);
+    expect(coversAuthority({ owner: false, caps: ["chat"], modTools: ["mod_restrict"] }, limited)).toBe(false);
+    expect(coversAuthority({ owner: false, caps: ["chat", "mod"] }, limited)).toBe(true);
     expect(authorityOf([MEMBER, OWNER])).toEqual({ owner: true, caps: [...CAPABILITIES].sort() });
     expect(authorityOf([OWNER, null])).toEqual({});
     expect(authorityOf([null, MEMBER])).toEqual({});

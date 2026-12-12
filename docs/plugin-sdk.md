@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK `2.2` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v9` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). A plugin built with SDK `2.2` needs tgseek `0.6.4` or newer.
+> **Status**: SDK `2.2` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v10` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). A plugin built with SDK `2.2` needs tgseek `0.6.4` or newer.
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 > **Reference**: [permission entries, limits and error codes](reference/plugin-permissions.md) and [every declaration of the SDK](reference/plugin-api.md) are generated from the code. This page explains how the pieces fit.
 

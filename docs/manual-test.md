@@ -27,7 +27,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 9`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
+| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 10`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.4","setupRequired":true}`; `healthy` after the start period. |
@@ -262,6 +262,14 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | 9e.11 | Uninstall the recap plugin without deleting its data, then again with the option ticked | The first keeps its stored counters for a later reinstall; the second removes them. |
 
 ---
+
+## 9f. Model gateway and delegation
+
+- [ ] Choose a model for group A and leave B on the default. Simulate a 429 on a test provider. Verify rotation and the order of the saved masked rows after another save.
+- [ ] Give a member a small daily token allowance. Verify one localized stop notice, an owner notice and the usage, cache and price reports. Restore the limits.
+- [ ] Give a helper only a 15-minute delete window. Verify old messages and removal of members are refused. Cancel a grant to everyone and reopen the matrix.
+- [ ] In a test group enable each switch, check `/me` and verify a member cannot target someone else. Create and cancel a public reminder. Turn the switch off, request the action, check the owner notice contains no member text and choose Keep off.
+- [ ] Enable resources on a test MCP server, sync a document, then disable resources. Verify reads stop and a failed sync preserves existing documents.
 
 ## 10. MCP
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SEARCH_FRESHNESS, SearchError, SITE_RE } from "../web/search";
 import type { AnyToolSpec } from "./executor";
-import { defineTool, ToolError } from "./types";
+import { defineTool, toolBudget, ToolError } from "./types";
 
 /** Said with every result list: what the model reads next is someone else's text. */
 export const SEARCH_RESULTS_WARNING =
@@ -30,9 +30,10 @@ export const webSearch = defineTool({
     const search = ctx.services.search;
     if (!search?.available(ctx.caller.isOwner)) throw new ToolError("Web search is not available in this conversation.");
     try {
+      const { scopeKey, callerKey, exempt } = toolBudget(ctx);
       const outcome = await search.search(
         { query: args.query, count: args.count ?? 10, freshness: args.freshness, site: args.site },
-        { scopeKey: ctx.scope.key, signal: ctx.limits?.signal },
+        { scopeKey, callerKey, signal: ctx.limits?.signal, budgetExempt: exempt },
       );
       return {
         warning: SEARCH_RESULTS_WARNING,

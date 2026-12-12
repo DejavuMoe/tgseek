@@ -21,7 +21,7 @@ import { ChatRateLimiter, type RateLimits } from "../src/util/ratelimit";
 import { Semaphore, TaskTracker } from "../src/util/tasks";
 import {
   BOT, dmScope, FakeLlm, type FakeLlmAnswer, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, INSTANCE, logLines, makePort, makeServices, OWNER_DM, OWNER_ID,
-  PLATFORM, sender, silentLog,
+  PLATFORM, reachableToolNames, sender, silentLog,
 } from "./helpers";
 
 const ALICE = sender("7", { name: "Alice", username: "alice" });
@@ -477,7 +477,7 @@ describe("owner pairing over a direct message", () => {
     // The new owner now talks to the model, with system tools.
     await h.send(dm("3", ALICE, "看看群列表"));
     expect(h.llm.calls).toHaveLength(1);
-    expect(h.llm.calls[0]!.tools?.map((t) => t.name)).toContain("sys_status");
+    expect(reachableToolNames(h.llm.calls[0]!.tools)).toContain("sys_status");
   });
 
   test("ownership is per channel instance, codes expire, and guesses are throttled per sender", async () => {
@@ -680,7 +680,7 @@ describe("group conversation turns", () => {
     const last = messageTextOf(call.messages.at(-1)!.content);
     expect(last).toContain("[msg_id=60 | 主人(user_id:1000)]: [forwarded from channel: Dejavu Blog | chat_id=-100888 | @dejavuBlog]");
     expect(last).toContain("[the message replied to, msg_id=60, is a forward] [forwarded from channel: Dejavu Blog | chat_id=-100888 | @dejavuBlog]");
-    const tools = call.tools?.map((t) => t.name) ?? [];
+    const tools = reachableToolNames(call.tools);
     for (const name of ["job_manage", "chat_lookup", "chat_history_query", "chat_history_export"]) expect(tools).toContain(name);
     expect(tools).not.toContain("sys_inspect_chats"); // deep inspection stays in the owner's direct chat
     expect(h.repos.settings.getChat("main:channel:-100888")).toMatchObject({ username: "dejavuBlog", isMember: false });
@@ -706,7 +706,11 @@ describe("owner direct chat", () => {
   test("exposes system tools and streams through a draft, falling back to typing", async () => {
     const h = harness({ reply: () => ({ text: "群列表如下" }) });
     await h.send(dm("1", OWNER, "看看群列表"));
-    const names = h.llm.calls[0]!.tools?.map((t) => t.name) ?? [];
+    // An owner's many tools come in groups: the first request attaches the core ones and lists the rest for `tool_load`.
+    const attached = h.llm.calls[0]!.tools?.map((t) => t.name) ?? [];
+    expect(attached).toContain("tool_load");
+    expect(attached).not.toContain("sys_status");
+    const names = reachableToolNames(h.llm.calls[0]!.tools);
     for (const name of ["sys_inspect_chats", "sys_status", "acl_grant", "sys_provider_upsert"]) expect(names).toContain(name);
     expect(messageTextOf(h.llm.calls[0]!.messages[1]!.content)).toContain("a direct chat with the owner");
     // No placeholder message in a direct chat: a draft preview (here unsupported, so "typing…") and then the reply.
@@ -820,6 +824,17 @@ describe("several members summoning the bot in one group", () => {
     expect(h.llm.calls[0]!.sessionKey).toBe(h.llm.calls[1]!.sessionKey);
     h.reply("11", "第二条");
     expect(await h.tasks.idle(5_000)).toBe(true);
+  });
+
+  test("chat access revoked in the queue blocks replay and generation", async () => {
+    const h = harness({ gated: true });
+    await h.dispatch(mention("10", ALICE));
+    await waitFor(() => h.llm.calls.length === 1, "first turn started");
+    await h.dispatch(mention("11", ALICE));
+    h.repos.acl.revoke(GROUP_SCOPE, "role", "everyone", ["chat"]);
+    h.reply("10", "ok");
+    expect(await h.tasks.idle(3_000)).toBe(true);
+    expect(h.triggers()).toEqual(["10"]);
   });
 
   test("queue overflow drops only the flooding user's excess turns, never another user's", async () => {
@@ -1285,6 +1300,23 @@ describe("streamed replies (CV-1)", () => {
 });
 
 describe("a stopped draft that claims an action", () => {
+  test("a memory lookup cannot justify a stopped claim of moderation", async () => {
+    const h = harness({
+      reply: (i) => i === 0
+        ? { toolCalls: [{ id: "list", name: "memory_list", argumentsJson: "{}" }] }
+        : { chunks: ["I have banned ", "that user and ", "removed every ", "one of their ", "messages from ", "the group."] },
+      extra: { streamTiming: { draftIntervalMs: 5 } },
+    });
+    h.repos.acl.grant(dmScope(ALICE.id), "user", ALICE.id, ["chat"], OWNER_ID);
+    h.llm.chunkDelayMs = 30;
+    let frames = 0;
+    h.fake.handlers.sendDraft = () => h.llm.calls.length > 1 && ++frames >= 3 ? "stopped" : true;
+    await h.send(dm("1", ALICE, "ban the spammer"));
+    expect(h.llm.calls.length).toBe(2);
+    expect(frames).toBeGreaterThanOrEqual(3);
+    expect(h.fake.sent).toEqual([]);
+  });
+
   test("is not kept as the reply when no tool did what it says", async () => {
     const ended: FinishedTurn[] = [];
     const h = harness({

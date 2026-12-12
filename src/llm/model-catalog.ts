@@ -1,0 +1,163 @@
+import type { ModelMeta, Protocol, ProviderModel } from "../db/repo/providers";
+import { MODEL_CATALOG, type CatalogRow } from "./model-catalog.data";
+
+export { MODEL_CATALOG_DATE } from "./model-catalog.data";
+
+/**
+ * What a model can do and costs, as far as anybody said. The answer comes
+ * from, in falling priority:
+ *
+ * 1. the operator's row for the model (`provider_models`: a manual edit, what
+ *    the provider's own listing said, or what a probe observed);
+ * 2. the bundled catalog of the first-party providers (`model-catalog.data.ts`);
+ * 3. the name of the model family, for models nobody listed.
+ *
+ * A capability decides what is sent (a photo, a PDF, a reasoning effort, a
+ * JSON schema): it never grants anything, so a wrong guess costs one refused
+ * request and nothing else.
+ */
+export interface ModelCapabilities {
+  vision: boolean;
+  documents: boolean;
+  tools: boolean;
+  streaming: boolean;
+  /** A reasoning effort can be set for this model. */
+  reasoning: boolean;
+  /** The provider enforces a JSON schema for this model. */
+  jsonSchema: boolean;
+  /** The model answers with fixed sampling and refuses a temperature. */
+  fixedSampling: boolean;
+  /** Null: the stored row does not say; the protocol decides. */
+  nativeSearch: boolean | null;
+  /** USD per million tokens; null when no price is known. */
+  priceIn: number | null;
+  priceOut: number | null;
+  priceCached: number | null;
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  /** Whether the bundled catalog knows this model (by its exact id). */
+  listed: boolean;
+}
+
+/** Providers whose models read images unless their name says otherwise. */
+const VISION_BY_DEFAULT = new Set(["opencode-go", "openai", "openai-responses", "anthropic", "gemini", "openrouter", "xai"]);
+/** The preset providers that are text-only unless a model's name says otherwise (`test/model-catalog.test.ts` keeps both lists in step with the presets). */
+const TEXT_BY_DEFAULT = new Set(["deepseek", "groq", "ollama"]);
+
+/** What the vision default is asked about: a preset provider by its id, any other by its protocol. */
+export function visionHint(provider: { id: string; protocol: string }): string {
+  return VISION_BY_DEFAULT.has(provider.id) || TEXT_BY_DEFAULT.has(provider.id) ? provider.id : provider.protocol;
+}
+
+/** The id a catalog row is filed under: lower case, no vendor prefix, no tag, no snapshot date. */
+export function catalogId(modelId: string): string {
+  const base = (modelId.trim().toLowerCase().split("/").at(-1) ?? "").split(":")[0] ?? "";
+  return base.replace(/@\d{8}$/, "");
+}
+
+const DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
+
+/** The catalog row of this exact model (a snapshot date is ignored); undefined for a model the catalog does not list. */
+export function catalogRow(modelId: string): CatalogRow | undefined {
+  const id = catalogId(modelId);
+  if (!id) return undefined;
+  return (Object.hasOwn(MODEL_CATALOG, id) ? MODEL_CATALOG[id] : undefined)
+    ?? (DATE_SUFFIX.test(id) && Object.hasOwn(MODEL_CATALOG, id.replace(DATE_SUFFIX, "")) ? MODEL_CATALOG[id.replace(DATE_SUFFIX, "")] : undefined);
+}
+
+/**
+ * The nearest listed relative: the longest catalog id this id starts with, at
+ * a separator. It answers for capabilities (a family shares them) but never
+ * for a price.
+ */
+function familyRow(modelId: string): CatalogRow | undefined {
+  const id = catalogId(modelId).replace(DATE_SUFFIX, "");
+  let best: string | undefined;
+  for (const known of Object.keys(MODEL_CATALOG)) {
+    if (id.length > known.length && id.startsWith(known) && /[-.:_]/.test(id[known.length] ?? "") && (!best || known.length > best.length)) best = known;
+  }
+  return best ? MODEL_CATALOG[best] : undefined;
+}
+
+function nameSaysDocuments(modelId: string): boolean {
+  const model = catalogId(modelId);
+  // The providers read a PDF as text plus page images, so a model without image input is out.
+  if (!model || /^o[13]-mini(?:$|[-:])/.test(model)
+    || /(?:^|[-_])(?:audio|realtime|tts|transcribe|embedding|image|search)(?:$|[-_:.])/.test(model)) return false;
+  return /^(?:claude-3[.-][5-9]|claude-[a-z]+-[4-9]|claude-[4-9]|gemini-(?:1\.5|[2-9])|gpt-(?:4o|4\.1|[5-9])|o[34])(?:$|[-.:])/.test(model);
+}
+
+function nameSaysVision(providerIdOrProtocol: string, modelId: string): boolean {
+  const model = catalogId(modelId);
+  if (!model || /^(?:deepseek-(?:chat|reasoner|r1|v[234])|gpt-3\.5|o[13]-mini)(?:$|[-:])/.test(model)
+    || /^(?:gpt-4|gpt-4-\d{4}(?:-preview)?|gpt-4-turbo-preview)(?:$|:)/.test(model)
+    || /(?:^|[-_])(?:text-only|embedding|image-generation|tts)(?:$|[-_:])/.test(model)) return false;
+  if (/(?:^|[-_.])(?:vision|llava|bakllava|moondream|pixtral|internvl\d*|vl)(?:$|[-_.:])/.test(model)
+    || /^(?:gpt-4o|gpt-4\.1|gpt-[5-9]|claude-[34]|claude-(?:sonnet|opus|haiku|fable|mythos)-[4-9]|gemini-(?:1\.5|[2-9])|gemma-?[3-9]|llama-?4|qwen[\d.]+-?vl)(?:$|[-.:])/.test(model)) return true;
+  return VISION_BY_DEFAULT.has(providerIdOrProtocol.trim().toLowerCase());
+}
+
+/** Models that take no temperature, by name, for those the catalog does not list. */
+function nameSaysFixedSampling(protocol: Protocol | string, modelId: string): boolean {
+  const model = catalogId(modelId);
+  if (protocol === "anthropic") return /^claude-(?:fable|mythos)|^claude-opus-(?:4-[7-9]|[5-9])|^claude-(?:sonnet|haiku)-[5-9]/.test(model);
+  return /^(?:o[134]|gpt-5)(?:$|[-.])/.test(model);
+}
+
+const has = (row: CatalogRow | undefined, letter: string): boolean | undefined => (row ? row[5].includes(letter) : undefined);
+
+/** The capabilities and prices of one model; `row` is the operator's entry for it, when there is one. */
+export function modelCapabilities(
+  provider: { id: string; protocol: Protocol | string },
+  modelId: string,
+  row?: Partial<ModelMeta> & Partial<Pick<ProviderModel, "supportsVision" | "contextWindow" | "maxOutputTokens">> | null,
+): ModelCapabilities {
+  const exact = catalogRow(modelId);
+  const family = exact ?? familyRow(modelId);
+  const hint = visionHint(provider);
+  return {
+    vision: row?.supportsVision ?? has(family, "v") ?? nameSaysVision(hint, modelId),
+    documents: row?.supportsDocuments ?? has(family, "d") ?? nameSaysDocuments(modelId),
+    tools: row?.supportsTools ?? has(family, "t") ?? true,
+    streaming: row?.supportsStreaming ?? true,
+    reasoning: row?.supportsReasoning ?? has(family, "e") ?? false,
+    jsonSchema: row?.supportsJsonSchema ?? has(family, "s") ?? false,
+    fixedSampling: has(family, "f") ?? nameSaysFixedSampling(provider.protocol, modelId),
+    nativeSearch: row?.nativeSearch ?? null,
+    priceIn: row?.priceIn ?? exact?.[0] ?? null,
+    priceOut: row?.priceOut ?? exact?.[1] ?? null,
+    priceCached: row?.priceCached ?? (row?.priceIn == null ? (exact?.[2] ?? null) : null),
+    contextWindow: row?.contextWindow ?? exact?.[3] ?? null,
+    maxOutputTokens: row?.maxOutputTokens ?? exact?.[4] ?? null,
+    listed: exact !== undefined,
+  };
+}
+
+export function modelSupportsVision(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
+  if (override !== undefined) return override;
+  return has(catalogRow(modelId) ?? familyRow(modelId), "v") ?? nameSaysVision(providerIdOrProtocol, modelId);
+}
+
+/** Whether the model reads a PDF as a native document part. */
+export function modelSupportsDocuments(_providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
+  if (override !== undefined) return override;
+  return has(catalogRow(modelId) ?? familyRow(modelId), "d") ?? nameSaysDocuments(modelId);
+}
+
+/** What the tokens of one call cost, in millionths of a US dollar; null when the model has no known price. */
+export function usageCostMicroUsd(
+  caps: Pick<ModelCapabilities, "priceIn" | "priceOut" | "priceCached">,
+  usage: { inputTokens: number; outputTokens: number; cachedTokens?: number; promptTokens?: number; cacheWriteTokens?: number } | undefined,
+  protocol?: Protocol | string,
+): number | null {
+  if (!usage || caps.priceIn === null || caps.priceOut === null) return null;
+  const cached = Math.max(0, usage.cachedTokens ?? 0);
+  // Adapters that report the whole prompt as input include the cached part; Anthropic reports it apart.
+  const fresh = usage.promptTokens === undefined ? Math.max(0, usage.inputTokens - cached) : Math.max(0, usage.inputTokens);
+  const written = Math.max(0, usage.cacheWriteTokens ?? 0);
+  // Without a cache price, Anthropic's rule (a tenth of the input price) is used there and the full input price elsewhere.
+  const cachedPrice = caps.priceCached ?? (protocol === "anthropic" ? caps.priceIn * 0.1 : caps.priceIn);
+  // A price per million tokens times tokens is millionths of a dollar. A cache write costs a quarter more than input.
+  const micro = fresh * caps.priceIn + written * caps.priceIn * 1.25 + cached * cachedPrice + Math.max(0, usage.outputTokens) * caps.priceOut;
+  return Math.max(0, Math.round(micro));
+}

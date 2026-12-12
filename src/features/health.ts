@@ -4,6 +4,8 @@
  * the same list. A hint is a code plus plain facts; the console words it in
  * its own language, `describeHint` words it in English for a model.
  */
+import { wanted } from "./self-service";
+import { WITHHELD_LABELS, type SelfServiceKind } from "../tools/groups";
 import { chatAccess, closedChats } from "../auth/chat-access";
 import type { Repos } from "../db/repo";
 import { redact } from "../logger";
@@ -11,6 +13,7 @@ import type { SearchProblem, SearchStatus } from "../web/search";
 
 export type HealthHint =
   /** The assistant is in groups, and none of them is open to members or admins. */
+  | { code: "self_service_wanted"; scopeKey: string; title: string; kind: SelfServiceKind; count: number }
   | { code: "access_closed"; groups: number }
   /** Digests and summaries run on the chat model: no cheaper model is set for them. */
   | { code: "digest_unset" }
@@ -55,6 +58,7 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
   if (groups.some((chat) => !(chat.scopeKey in closed)) && groups.every((chat) => chatAccess(repos.acl, chat.scopeKey) === "owner")) {
     hints.push({ code: "access_closed", groups: groups.length });
   }
+  hints.push(...wanted(repos.settings, groups, Date.now()));
   const slots = new Set(repos.providers.listSlots().map((slot) => slot.slot));
   if (slots.has("chat") && !slots.has("digest")) hints.push({ code: "digest_unset" });
   const search = deps.search?.status();
@@ -71,6 +75,8 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
 /** One hint as an English sentence, for `sys_status`. */
 export function describeHint(hint: HealthHint): string {
   switch (hint.code) {
+    case "self_service_wanted":
+      return "A recent request or rule in group " + hint.scopeKey + " needs " + WITHHELD_LABELS[hint.kind] + ", which is switched off. Reports: " + hint.count + ".";
     case "access_closed":
       return `The bot is in ${hint.groups} group(s) and none is open to members or group admins: only owners get an answer there. The owner can open a group with the buttons sent to their private chat, with acl_grant, or under Chats in the console.`;
     case "digest_unset":

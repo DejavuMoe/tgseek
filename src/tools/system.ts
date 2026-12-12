@@ -1,7 +1,8 @@
 import { statSync } from "node:fs";
 import { z } from "zod";
+import { withPromiseNote } from "./promise-note";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
-import { MODEL_SLOTS, PROTOCOLS, type Provider } from "../db/repo/providers";
+import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
 import { describeHint, healthHints } from "../features/health";
 import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
@@ -28,8 +29,9 @@ function providerView(p: Provider) {
   return {
     id: p.id,
     protocol: p.protocol,
-    baseUrl: p.baseUrl,
+    baseUrl: maskedUrl(p, p.baseUrl),
     apiKey: maskKey(p.apiKey),
+    ...(p.apiKeys.length ? { extraApiKeys: p.apiKeys.length } : {}),
     extraHeaders: Object.keys(p.extraHeaders),
     enabled: p.enabled,
   };
@@ -60,7 +62,7 @@ export const sysStatus = defineTool({
   name: "sys_status",
   readOnly: true,
   description:
-    "View the runtime status: uptime, memory, database size, channel connection status, fallback models, set-up hints (groups not open to members, no digest model, web search off, a channel's set-up problem), and model usage over the last 24 hours and 7 days (token consumption / quota / free allowance). Use it when the owner asks about \"usage\", \"consumption\", \"quota\", \"how much free allowance is left\" or \"how are things running\".",
+    "View the runtime status: uptime, memory, database size, channel connection status, fallback models, set-up hints (groups not open to members, no digest model, web search off, a channel's set-up problem), and model usage over the last 24 hours and 7 days (token consumption, cost as costMicroUsd in millionths of a US dollar where the model has a known price, quota / free allowance), and today's model budgets when any is set. Use it when the owner asks about \"usage\", \"consumption\", \"cost\", \"budget\", \"quota\", \"how much free allowance is left\" or \"how are things running\".",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
@@ -82,6 +84,8 @@ export const sysStatus = defineTool({
     const { lastCandidates: _candidates, ...fallback } = fallbackView(ctx);
     const { byModel: _models24h, ...usage24h } = repos.usage.summarize(now - 86_400_000);
     const { byModel: _models7d, ...usage7d } = repos.usage.summarize(now - 7 * 86_400_000);
+    const { budget } = ctx.services.llm;
+    const keysResting = ctx.services.llm.keyCooldowns();
     return {
       version: APP_VERSION,
       revision: APP_REVISION,
@@ -89,9 +93,11 @@ export const sysStatus = defineTool({
       startedAt,
       memoryMb: { rss: mb(rss), heapUsed: mb(heapUsed), heapTotal: mb(heapTotal) },
       db: { sizeKb: size === undefined ? null : Math.ceil(size / 1024), ...counts },
-      llm: { slots: repos.providers.listSlots(), fallback },
+      llm: { slots: repos.providers.listSlots(), fallback, ...(keysResting.length ? { apiKeysResting: keysResting } : {}) },
       usage24h,
       usage7d,
+      // Daily budgets (0 = no limit) and what today has spent against the installation-wide one.
+      ...(budget?.active() ? { budgetToday: { limits: budget.limits(), spent: budget.spent() } } : {}),
       channels: runtimeInfo?.channels() ?? null,
       // Set-up gaps that make the bot look broken although nothing failed; empty when there is none.
       hints: healthHints({ repos, search: ctx.services.search }).map(describeHint),
@@ -112,7 +118,7 @@ export const sysProviderList = defineTool({
     return {
       providers: repos.providers.list().map((p) => {
         const list = models.filter((m) => m.providerId === p.id);
-        return { ...providerView(p), ...(list.length ? { models: list } : {}) };
+        return { ...providerView(p), ...(list.length ? { models: list.map((m) => maskedModel(p, m)) } : {}) };
       }),
       slots: repos.providers.listSlots(),
       fallback: fallbackView(ctx),
@@ -132,6 +138,9 @@ export const sysProviderModels = defineTool({
     protocol: z.enum(PROTOCOLS).nullable().optional().describe("Per-model protocol override; null inherits the provider default"),
     baseUrl: z.url({ protocol: /^https?$/ }).nullable().optional().describe("Per-model address override; null inherits the provider default (for opencode-go, overriding the protocol picks the matching official address automatically)"),
     supportsVision: z.boolean().nullable().optional().describe("true supports images, false text only, null detects automatically"),
+    priceIn: z.number().min(0).max(100_000).nullable().optional().describe("USD per million input tokens, for cost and budgets; null uses the built-in price list"),
+    priceOut: z.number().min(0).max(100_000).nullable().optional().describe("USD per million output tokens; null uses the built-in price list"),
+    priceCached: z.number().min(0).max(100_000).nullable().optional().describe("USD per million input tokens read from the prompt cache; null uses the built-in price list"),
     enabled: z.boolean().optional(),
   }),
   ...OWNER_DM,
@@ -140,7 +149,7 @@ export const sysProviderModels = defineTool({
     const provider = repos.providers.get(args.providerId);
     if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     if (args.action === "list") {
-      return { providerId: provider.id, models: repos.providers.listModels(provider.id) };
+      return { providerId: provider.id, models: repos.providers.listModels(provider.id).map((m) => maskedModel(provider, m)) };
     }
     if (!args.modelId) throw new ToolError(`${args.action} needs modelId.`);
     if (args.action === "delete") {
@@ -158,9 +167,12 @@ export const sysProviderModels = defineTool({
       baseUrl: args.baseUrl !== undefined ? args.baseUrl : (existing?.baseUrl ?? null),
       supportsVision: args.supportsVision !== undefined ? args.supportsVision : (existing?.supportsVision ?? null),
       enabled: args.enabled ?? existing?.enabled ?? true,
+      priceIn: args.priceIn,
+      priceOut: args.priceOut,
+      priceCached: args.priceCached,
     });
     llm.clearCooldown(provider.id);
-    return { ok: true, model: saved };
+    return { ok: true, model: maskedModel(provider, saved), effective: llm.capabilities(provider, saved.modelId) };
   },
 });
 
@@ -252,6 +264,8 @@ export const sysProviderUpsert = defineTool({
     protocol: z.enum(PROTOCOLS).optional(),
     baseUrl: z.url({ protocol: /^https?$/ }).optional().describe("API root address, such as https://opencode.ai/inference/go/openai/v1"),
     apiKey: z.string().trim().min(1).optional(),
+    extraApiKeys: z.array(z.string().trim().min(8)).max(MAX_EXTRA_API_KEYS).optional()
+      .describe("Further keys of the same account or plan, used in turn when one is refused or rate limited (replaces the whole set; an empty list removes them)"),
     extraHeaders: z.record(z.string(), z.string()).optional().describe("Extra/overriding request headers (replaces the whole set)"),
     enabled: z.boolean().optional(),
   }),
@@ -278,11 +292,19 @@ export const sysProviderUpsert = defineTool({
       protocol,
       baseUrl,
       apiKey,
+      apiKeys: args.extraApiKeys,
       extraHeaders: args.extraHeaders ?? existing?.extraHeaders ?? {},
       enabled: args.enabled ?? existing?.enabled ?? true,
     };
     registerSecret(next.apiKey);
-    const saved = repos.providers.upsert(next);
+    for (const key of next.apiKeys ?? []) registerSecret(key);
+    let saved: Provider;
+    try {
+      saved = repos.providers.upsert(next);
+    } catch (err) {
+      if (err instanceof ProviderUrlKeyError) throw new ToolError(err.message);
+      throw err;
+    }
     if (existing) ctx.services.llm.clearCooldown(args.id);
     return {
       ok: true,
@@ -324,6 +346,8 @@ export const sysSlotAssign = defineTool({
     temperature: z.number().min(0).max(2).optional(),
     maxTokens: z.number().int().min(256).max(65_536).optional(),
     timeoutMs: z.number().int().min(5_000).max(300_000).optional(),
+    reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional()
+      .describe("How hard a reasoning model thinks on this slot (off / low / medium / high); null leaves it to the model. Ignored by a model that has no such setting."),
     skipProbe: z.boolean().default(false).describe("Skip the probe and switch directly (not recommended)"),
   }),
   ...OWNER_DM,
@@ -351,9 +375,53 @@ export const sysSlotAssign = defineTool({
       temperature: args.temperature ?? current?.temperature ?? defaults.temperature,
       maxTokens: args.maxTokens ?? current?.maxTokens ?? defaults.maxTokens,
       timeoutMs: args.timeoutMs ?? current?.timeoutMs ?? defaults.timeoutMs,
+      reasoningEffort: args.reasoningEffort,
     });
     const clearedCooldowns = llm.clearCooldown(args.providerId);
     return { ok: true, switched: true, clearedCooldowns, previous: current, slot: saved, probe };
+  },
+});
+
+export const sysChatModel = defineTool({
+  name: "sys_chat_model",
+  description:
+    "View or set the model this conversation answers with instead of the chat slot's model (for example a stronger model in one group, a cheaper one in another). With no arguments it returns the current choice; providerId + modelId sets it; clear=true goes back to the chat slot's model. It acts on the conversation the request came from. The slot's temperature, output limit and backups still apply.",
+  schema: z.object({
+    providerId: z.string().min(1).optional(),
+    modelId: z.string().min(1).optional(),
+    clear: z.boolean().optional().describe("true goes back to the chat slot's model"),
+  }),
+  // Owner-only by capability: which model a conversation spends on is the owner's decision, wherever they ask.
+  anyOf: ["system"],
+  scopes: ["dm", "chat"],
+  ownerDmOnly: false,
+  phase: 1,
+  visible: (ctx) => ctx.caller.isOwner,
+  async execute(args, ctx) {
+    const { repos, llm } = ctx.services;
+    const current = repos.settings.getChat(ctx.scope.key);
+    if (!current) throw new ToolError("This conversation is not known yet.");
+    const slot = repos.providers.getSlot("chat");
+    const view = (model: { providerId: string; modelId: string } | null) => ({
+      conversationModel: model,
+      chatSlot: slot ? { providerId: slot.providerId, modelId: slot.modelId } : null,
+    });
+    if (args.clear) {
+      repos.settings.updateChatConfig(ctx.scope.key, { modelOverride: null });
+      return { ok: true, ...view(null) };
+    }
+    if (!args.providerId && !args.modelId) return view(current.modelOverride);
+    if (!args.providerId || !args.modelId) throw new ToolError("Setting the conversation's model needs both providerId and modelId.");
+    const provider = repos.providers.get(args.providerId);
+    if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
+    if (!provider.enabled) throw new ToolError(`Provider ${args.providerId} is disabled.`);
+    const probe = await llm.probe(args.providerId, args.modelId);
+    if (!(probe.steps[0]?.ok ?? false) || !(probe.steps[1]?.ok ?? false)) {
+      return { ok: false, switched: false, reason: "The connectivity probe failed; the conversation's model is unchanged", probe };
+    }
+    const model = { providerId: args.providerId, modelId: args.modelId };
+    repos.settings.updateChatConfig(ctx.scope.key, { modelOverride: model });
+    return { ok: true, switched: true, ...view(model) };
   },
 });
 
@@ -384,12 +452,16 @@ export const sysPersonaUpdate = defineTool({
     if (replace && (args.layer === undefined || args.text === undefined)) throw new ToolError("Replacing a layer needs both layer and text.");
     if (replace && args.layer !== "ownerPrefs" && args.text!.length < 10) throw new ToolError("identity and rules cannot be empty or too short.");
     if (args.reset) return { updated: true, persona: resetPersona(settings) };
-    if (replace) return { updated: true, persona: savePersona(settings, { [args.layer!]: args.text! }) };
+    if (replace) {
+      const persona = savePersona(settings, { [args.layer!]: args.text! });
+      return withPromiseNote(ctx, { updated: true, persona }, args.text!, ["global"]);
+    }
     if (args.append !== undefined) {
       const current = loadPersona(settings).ownerPrefs.trimEnd();
       const next = current ? `${current}\n- ${args.append}` : `- ${args.append}`;
       if (next.length > MAX_PERSONA_LAYER_CHARS) throw new ToolError(`Owner preferences are too long (limit ${MAX_PERSONA_LAYER_CHARS} characters). Trim them or replace the whole layer first.`);
-      return { updated: true, persona: savePersona(settings, { ownerPrefs: next }) };
+      const persona = savePersona(settings, { ownerPrefs: next });
+      return withPromiseNote(ctx, { updated: true, persona }, args.append, ["global"]);
     }
     return { updated: false, persona: loadPersona(settings) };
   },
@@ -495,6 +567,7 @@ export const SYSTEM_TOOLS = [
   sysProviderModels,
   sysProviderTest,
   sysSlotAssign,
+  sysChatModel,
   sysFallbackManage,
   sysPersonaUpdate,
   sysInspectChats,

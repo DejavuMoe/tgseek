@@ -15,6 +15,7 @@
 import type { ActionPort } from "../channels/action-port";
 import type { ChannelCommand } from "../channels/types";
 import type { Repos } from "../db/repo";
+import { MAX_PENDING_REMINDERS } from "../features/reminders";
 import { escapeHtml } from "../format/html";
 import { chatLocale, t, type Key, type Locale } from "../i18n";
 import type { Logger } from "../logger";
@@ -54,7 +55,17 @@ export type MatchedCommand =
 export interface CommandCall {
   scope: Scope;
   chatTitle: string;
-  caller: { id: string | null; name: string; isOwner: boolean; isAdmin: boolean; caps: ReadonlySet<Capability> };
+  caller: {
+    id: string | null;
+    name: string;
+    isOwner: boolean;
+    isAdmin: boolean;
+    caps: ReadonlySet<Capability>;
+    /** Tools held by name through a limited access rule (AD-2), for `/me`. */
+    tools?: readonly string[];
+    /** Bounds an access rule puts on the caller's moderation (AD-2), for `/me`. */
+    bounds?: { maxMuteSec?: number | null; deleteWindowMin?: number | null };
+  };
   messageId: string;
   threadId?: string;
 }
@@ -160,7 +171,35 @@ export class CommandRouter {
       const usage = entry.usage ? ` <code>${escapeHtml(entry.usage)}</code>` : "";
       lines.push(`/${entry.name}${usage} — ${escapeHtml(this.describe(entry, locale))}`);
     }
+    lines.push(...this.selfService(call, locale));
     return lines.join("\n");
+  }
+
+  /** A length of time in the reader's words, exact: whole hours, else whole minutes, else seconds. */
+  private span(locale: Locale, seconds: number): string {
+    if (seconds % 3600 === 0) return t(locale, "chat.span.hours", { n: seconds / 3600 });
+    if (seconds % 60 === 0) return t(locale, "chat.span.minutes", { n: seconds / 60 });
+    return t(locale, "chat.span.seconds", { n: seconds });
+  }
+
+  /**
+   * What the caller may have the bot do to themselves in this group (AD-1, AD-5):
+   * the switches that are on, read now. Empty outside a group and for an admin
+   * posting as the group; muting and removing are left out for those they never apply to.
+   */
+  private selfService(call: CommandCall, locale: Locale): string[] {
+    const { caller, scope } = call;
+    if (scope.type !== "chat" || caller.id === null) return [];
+    const chat = this.deps.repos.settings.getChat(scope.key);
+    if (!chat) return [];
+    const moderatable = !caller.isOwner && !caller.isAdmin;
+    const actions: string[] = [];
+    if (moderatable && chat.selfMuteMaxSec > 0) actions.push(t(locale, "chat.command.self.mute", { span: this.span(locale, chat.selfMuteMaxSec) }));
+    if (moderatable && chat.selfKick) actions.push(t(locale, "chat.command.self.kick"));
+    if (chat.selfDeleteMaxMin > 0) actions.push(t(locale, "chat.command.self.delete", { span: this.span(locale, chat.selfDeleteMaxMin * 60) }));
+    if (chat.selfRemind) actions.push(t(locale, "chat.command.self.remind", { n: MAX_PENDING_REMINDERS }));
+    if (actions.length === 0) return [];
+    return ["", `<b>${t(locale, "chat.command.self.title")}</b>`, ...actions.map((action) => `• ${action}`)];
   }
 
   private me(call: CommandCall, locale: Locale): string {
@@ -172,6 +211,11 @@ export class CommandRouter {
       t(locale, "chat.command.me.role", { role: t(locale, `chat.command.me.role.${role}` as Key) }),
       t(locale, "chat.command.me.caps", { caps: caps.length ? caps.map((cap) => `<code>${cap}</code>`).join(" ") : "—" }),
     ];
+    // What a limited rule gives (AD-2): tools by name without the capability, and bounds on what the capability allows.
+    if (caller.tools?.length) lines.push(t(locale, "chat.command.me.tools", { tools: [...caller.tools].sort().map((name) => `<code>${escapeHtml(name)}</code>`).join(" ") }));
+    if (caller.bounds?.maxMuteSec) lines.push(t(locale, "chat.command.me.muteBound", { span: this.span(locale, caller.bounds.maxMuteSec) }));
+    if (caller.bounds?.deleteWindowMin) lines.push(t(locale, "chat.command.me.deleteBound", { span: this.span(locale, caller.bounds.deleteWindowMin * 60) }));
+    lines.push(...this.selfService(call, locale));
     if (caller.id === null) return lines.join("\n");
     const entries = this.deps.profiles.visibleTo(scope, caller.id);
     if (entries.length === 0) {

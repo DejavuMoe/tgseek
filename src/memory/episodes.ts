@@ -78,19 +78,25 @@ function eventsOf(turns: readonly SessionTurn[]): SessionEvent[] {
 }
 
 /** The widest authority among the turns: an owner turn makes the episode an owner's, and the capabilities add up. */
-export function widestAuthority(turns: readonly SessionTurn[]): { owner: boolean; caps: string[] } | Record<string, never> {
+export function widestAuthority(turns: readonly SessionTurn[]): { owner: boolean; caps: string[]; modTools?: string[] } | Record<string, never> {
   let owner = false;
   const caps = new Set<string>();
+  const modTools = new Set<string>();
   let known = false;
   for (const turn of turns) {
-    const auth = turn.events.find((e) => e.kind === "user")?.meta.auth as { owner?: unknown; caps?: unknown } | undefined;
+    const auth = turn.events.find((e) => e.kind === "user")?.meta.auth as { owner?: unknown; caps?: unknown; modTools?: unknown } | undefined;
     // A turn without a record (autonomous lanes) leaves the whole episode unknown: only an owner may read it.
     if (!auth || typeof auth.owner !== "boolean" || !Array.isArray(auth.caps)) return {};
     known = true;
     owner ||= auth.owner;
-    for (const cap of auth.caps) if (typeof cap === "string") caps.add(cap);
+    if (!auth.caps.every((cap) => typeof cap === "string")) return {};
+    for (const cap of auth.caps) caps.add(cap);
+    if (auth.modTools !== undefined) {
+      if (!Array.isArray(auth.modTools) || !auth.modTools.every((name) => typeof name === "string")) return {};
+      for (const name of auth.modTools) modTools.add(name);
+    }
   }
-  return known ? { owner, caps: [...caps].sort() } : {};
+  return known ? { owner, caps: [...caps].sort(), ...(modTools.size ? { modTools: [...modTools].sort() } : {}) } : {};
 }
 
 function toolsOf(events: readonly SessionEvent[]): EpisodeTool[] {

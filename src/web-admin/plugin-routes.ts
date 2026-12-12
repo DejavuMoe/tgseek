@@ -10,7 +10,7 @@
  * - `PUT /api/plugins/<id>/llm-budget`: the tokens a plugin may spend a day;
  * - `GET|POST /api/kb-sources`, `PATCH|DELETE /api/kb-sources/<id>`,
  *   `POST /api/kb-sources/<id>/run`: the knowledge-base sources a plugin's
- *   importer fills;
+ *   importer fills, or the core's own (`pluginId: "core"`, MCP resources);
  * - `GET /api/plugin-dev`, `POST|DELETE /api/plugin-dev/token`: development
  *   mode and its upload token (shown once, stored as a hash).
  *
@@ -29,6 +29,7 @@ import { z } from "zod";
 import type { Repos } from "../db/repo";
 import { errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import {
+  KB_CORE_OWNER,
   KB_SOURCE_FOLDER_RE,
   KB_SYNC_DEFAULT_INTERVAL_MIN,
   KB_SYNC_MAX_DOCS,
@@ -296,7 +297,8 @@ async function sourceRoutes(req: Request, url: URL, rest: string[], deps: Plugin
     if (rest.length === 0 && method === "GET") return json(listing());
     if (rest.length === 0 && method === "POST") {
       const input = await body(req, z.strictObject({
-        pluginId: pluginIdSchema,
+        // A plugin's importer, or one of the core's own (`core`: the MCP resources source).
+        pluginId: z.union([pluginIdSchema, z.literal(KB_CORE_OWNER)]),
         importerId: z.string().min(1).max(32),
         name: z.string().min(1).max(200),
         scopeKey: sourceScope,

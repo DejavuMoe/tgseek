@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | [README.zh-CN.md](../../README.zh-CN.md) | 用户与运维 | 项目概览、核心功能、快速开始、环境变量与运维指南 | [README.md](../../README.md) |
 | [AGENTS.md](../../AGENTS.md) | AI 编程 Agent 与贡献者 | 统一工程契约、目录索引、硬性架构不变量、工具链命令与提交流程（`CLAUDE.md` 指向此处） | — |
-| [工程规范 (spec.md)](spec.md) | 架构师、开发者与 Agent | 系统架构、安全边界、数据库结构（`v9`）、通道/插件/MCP 契约与 Web 管理 API（`v3.5.0`，对应 tgseek `v0.6.x`） | [Engineering Specification](../spec.md) |
+| [工程规范 (spec.md)](spec.md) | 架构师、开发者与 Agent | 系统架构、安全边界、数据库结构（`v10`）、通道/插件/MCP 契约与 Web 管理 API（`v3.5.0`，对应 tgseek `v0.6.x`） | [Engineering Specification](../spec.md) |
 | [路线图与进度 (roadmap.md)](roadmap.md) | 维护者与 Agent | 当前 `v0.6.4` 基线、`v0.6.x` 路线图、已交付里程碑、发版清单与已知限制 | [Roadmap & Progress](../roadmap.md) |
 | [插件 SDK (plugin-sdk.md)](plugin-sdk.md) | 插件开发者与 Agent | 如何编写、构建、安装和测试插件与通道驱动（SDK 2.2）：脚手架、权限与审批、API、实用示例，以及插件遵守的安全模型 | [Plugin SDK](../plugin-sdk.md) |
 | [参考 (reference/)](../reference/README.md) | 开发者、运维与 Agent | 由代码生成（`pnpm run docs:gen`）：核心工具、运行时设置、插件权限及其限制和错误码、SDK 声明 | —（只有英文） |

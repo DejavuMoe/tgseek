@@ -6,6 +6,7 @@ import { SLOT_DEFAULTS } from "../src/config";
 import { MULTIMODAL_SLOTS, type MultimodalSlotName } from "../src/db/repo/providers";
 import { setLlmEgress } from "../src/llm/adapters/http";
 import { MAX_TRANSCRIPTION_BYTES, MultimodalClient } from "../src/llm/multimodal";
+import { BudgetExhaustedError, BudgetService } from "../src/llm/budget";
 import { LlmRegistry } from "../src/llm/registry";
 import { messageTextOf } from "../src/llm/types";
 import { indexMemoryEmbeddings, searchMemoriesHybrid } from "../src/memory/search";
@@ -40,6 +41,8 @@ function fixture() {
       const body = req.method === "GET" ? null
         : req.headers.get("content-type")?.startsWith("multipart/form-data") ? await req.formData() : await req.json();
       seen.push({ path, headers: req.headers, body });
+      if (path === "/v1/audio/speech" && (body as { model?: string }).model === "rate-limited"
+        && req.headers.get("authorization") === "Bearer " + API_KEY) return new Response(null, { status: 429 });
       switch (path) {
         case "/v1/audio/transcriptions": return Response.json({ text: `你好，语音已转写 ${API_KEY}` });
         case "/v1/audio/speech": return new Response(AUDIO, { headers: { "content-type": "audio/ogg" } });
@@ -243,6 +246,40 @@ test("generation tools require slots and chat permission, deliver through Action
   expect(executor.visibleNames(ctx)).not.toContain(speech);
   expect((await run(speech, { text: "Blocked" })).isError).toBe(true);
   expect(sent).toHaveLength(2);
+});
+
+test("a backup embedding model has its own index key and cannot answer a request pinned to the primary", async () => {
+  const { repos, multimodal, llm, seen } = fixture();
+  repos.providers.assignSlot({
+    slot: "embedding", providerId: "gateway", modelId: "failing", ...SLOT_DEFAULTS.embedding,
+    fallbacks: [{ providerId: "google", modelId: "vectors" }],
+  });
+  const pinned = multimodal.memoryEmbedder()!;
+  expect(await pinned.embed("index")).toBeNull();
+  const backup = multimodal.memoryEmbedder()!;
+  expect(backup.model).not.toBe(pinned.model);
+  expect(await backup.embed("index")).toEqual(new Float32Array([0, 0.25, 1]));
+  expect(seen.map((r) => r.path)).toEqual(["/v1/embeddings", "/v1beta/models/vectors:embedContent"]);
+  llm.clearCooldown("gateway");
+  expect(multimodal.memoryEmbedder()!.model).toBe(pinned.model);
+  expect(await multimodal.embed("probe")).toEqual(new Float32Array([0, 0.25, 1]));
+});
+
+test("media uses the common key rotation and checks the caller's budget before sending", async () => {
+  const { repos, assign, llm, multimodal, seen } = fixture();
+  repos.providers.upsert({ ...repos.providers.get("gateway")!, apiKeys: [API_KEY + "-spare"] });
+  assign("tts", "rate-limited");
+  const subject = { scopeKey: GROUP_SCOPE, callerKey: "alpha:user:42" };
+  await multimodal.synthesize("read this", { subject });
+  expect(seen).toHaveLength(2);
+  expect(llm.keyCooldowns()[0]?.resting).toBe(1);
+  expect(repos.db.query("SELECT scope_key, caller_key FROM usage_events WHERE slot = 'tts'").get())
+    .toEqual({ scope_key: subject.scopeKey, caller_key: subject.callerKey });
+  const settings = { ...new RuntimeSettings(repos.settings).values, budgetMemberDailyTokens: 1 };
+  llm.budget = new BudgetService({ usage: repos.usage, settings: () => settings, timeZone: "UTC" });
+  repos.usage.record({ slot: "chat", providerId: "gateway", modelId: "mock", inputTokens: 1, ...subject });
+  await expect(multimodal.synthesize("stop", { subject })).rejects.toThrow(BudgetExhaustedError);
+  expect(seen).toHaveLength(2);
 });
 
 test("the active embedding slot indexes old facts and updates hybrid recall after reassignment", async () => {

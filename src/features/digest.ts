@@ -19,6 +19,8 @@ const MAX_SOURCE_MESSAGES = 5000;
 export interface DigestRequest {
   /** Scope key of the group or channel to summarize. */
   sourceScopeKey: string;
+  budgetScopeKey?: string;
+  callerKey?: string;
   /** Window length ending now: 24 = daily, 168 = weekly. */
   hours: number;
   sessionKey: string;
@@ -161,7 +163,8 @@ export class DigestService {
         const res = await this.llm.generate({
           slot: "digest",
           purpose: "digest",
-          scopeKey: req.sourceScopeKey,
+          scopeKey: req.budgetScopeKey ?? req.sourceScopeKey,
+          callerKey: req.callerKey,
           sessionKey: req.sessionKey,
           messages: [
             { role: "system", content: DIGEST_MAP_PROMPT },
@@ -179,7 +182,8 @@ export class DigestService {
     const res = await this.llm.generate({
       slot: "digest",
       purpose: "digest",
-      scopeKey: req.sourceScopeKey,
+      scopeKey: req.budgetScopeKey ?? req.sourceScopeKey,
+      callerKey: req.callerKey,
       sessionKey: req.sessionKey,
       messages: [
         {

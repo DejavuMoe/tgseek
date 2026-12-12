@@ -1,5 +1,7 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { inspectPermissions, type OwnerDirectory, type PermissionSubject } from "../auth";
+import { BOUND_TOOLS, LIMITABLE_CAPABILITIES, ruleLimitsSchema, type BoundName, type RuleLimits } from "../auth/limits";
 import type { OwnerPairing } from "../auth/pairing";
 import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
@@ -10,9 +12,11 @@ import type { Learning } from "../learning/wiring";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, TEXT_MODEL_SLOTS, type Provider } from "../db/repo/providers";
+import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, type ModelMeta, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
-import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
+import type { BudgetService } from "../llm/budget";
+import { modelCapabilities } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -47,6 +51,8 @@ import {
   isValidScopeKey,
   parseScopeKey,
   ROLE_SUBJECTS,
+  type Capability,
+  type GrantableCapability,
   type RoleSubject,
 } from "../scope";
 import type { SandboxRunner } from "../sandbox/runner";
@@ -121,7 +127,11 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   /** Console "record now": writes the episodes of every lane at rest. */
   recordEpisodes?: () => Promise<{ lanes: number; written: number; summarized: number }>;
-  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot">>;
+  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot" | "keyCooldowns">>;
+  /** Daily model budgets, for the dashboard; absent: none are kept. */
+  budget?: Pick<BudgetService, "limits" | "spent" | "dayStart">;
+  /** The tool registry: what each capability includes, and what a limited rule may name (AD-2, AD-5). */
+  tools?: { bundle(capability: Capability): string[] };
   multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
@@ -234,9 +244,10 @@ const isRole = (subject: string): subject is RoleSubject => (ROLE_SUBJECTS as re
  * instance: the instance of the scope, or `instanceId` for the `global` scope
  * (where the rule is stored as `<instanceId>:<userId>`).
  */
-function aclSubject(scopeKey: string, subject: string, instance: string | undefined):
+function aclSubject(scopeKey: string, subject: string, instance: string | undefined, subjectType?: "role" | "user"):
   { type: "user" | "role"; storedId: string; who: PermissionSubject } {
-  if (isRole(subject)) return { type: "role", storedId: subject, who: { type: "role", role: subject } };
+  if (subjectType === "role" && !isRole(subject)) throw new ApiError(400, msg("api.common.invalidInput"));
+  if (subjectType !== "user" && isRole(subject)) return { type: "role", storedId: subject, who: { type: "role", role: subject } };
   const owning = parseScopeKey(scopeKey)?.instanceId ?? instance;
   if (!owning) throw new ApiError(400, msg("api.acl.instanceRequired"));
   return {
@@ -247,6 +258,29 @@ function aclSubject(scopeKey: string, subject: string, instance: string | undefi
 }
 const threadIdInput = z.union([z.literal(""), platformIdInput]);
 const capabilities = z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1);
+
+/**
+ * The limits of a rule as the console sends them, checked against the tools the capability really has.
+ * Without the tool registry a tool list cannot be checked, so it is refused.
+ */
+function checkedLimits(deps: Pick<WebAdminDeps, "tools">, granted: readonly GrantableCapability[], limits: RuleLimits | undefined): RuleLimits {
+  const out: RuleLimits = {};
+  for (const capability of LIMITABLE_CAPABILITIES) {
+    const entry = limits?.[capability];
+    if (!entry) continue;
+    if (!granted.includes(capability)) throw new ApiError(400, msg("api.acl.limitsWithoutCapability", { capability }), "INVALID_INPUT", "limits");
+    const bundle = deps.tools?.bundle(capability);
+    const unknown = (entry.only ?? []).filter((name) => !bundle?.includes(name));
+    if (unknown.length) throw new ApiError(400, msg("api.acl.limitsUnknownTool", { tools: unknown.join(", ") }), "INVALID_INPUT", "limits");
+    for (const bound of Object.keys(BOUND_TOOLS) as BoundName[]) {
+      if (entry[bound] !== undefined && entry.only && !BOUND_TOOLS[bound].some((tool) => entry.only!.includes(tool))) {
+        throw new ApiError(400, msg("api.acl.limitsBoundWithoutTool", { bound }), "INVALID_INPUT", "limits");
+      }
+    }
+    out[capability] = entry;
+  }
+  return out;
+}
 const presets = { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] } as const;
 const jsonObject = z.record(z.string(), z.unknown());
 const enabledPatch = z.object({ enabled: z.boolean(), confirmSelfDisable: z.boolean().optional() });
@@ -274,6 +308,9 @@ const providerInput = z.object({
     return Boolean(url && !url.username && !url.password && !url.search && !url.hash);
   }),
   apiKey: z.string().trim().min(1).max(4096).optional(),
+  /** Further keys of the same account or plan, used in turn when one is refused or rate limited. A masked entry keeps the stored key. */
+  apiKeyRefs: z.array(z.string().length(32).nullable()).max(MAX_EXTRA_API_KEYS).optional(),
+  apiKeys: z.array(z.string().trim().min(1).max(4096)).max(MAX_EXTRA_API_KEYS).optional(),
   extraHeaders: z.record(z.string().regex(/^[!#$%&'*+.^_~0-9A-Za-z|-]+$/), z.string().max(4096).regex(/^[^\r\n\0]*$/)).optional(),
   enabled: z.boolean().optional(),
 });
@@ -284,6 +321,7 @@ const optionalCleanUrl = z
     const url = URL.parse(value);
     return Boolean(url && !url.username && !url.password && !url.search && !url.hash);
   });
+const modelPrice = z.number().min(0).max(100_000);
 const providerModelInput = z.object({
   modelId: name,
   displayName: z.string().trim().max(128).optional(),
@@ -294,22 +332,53 @@ const providerModelInput = z.object({
   /** Tokens of the model's whole window; null clears it (the built-in family default applies). */
   contextWindow: z.number().int().min(1_000).max(100_000_000).nullable().optional(),
   maxOutputTokens: z.number().int().min(1).max(10_000_000).nullable().optional(),
+  /** What the model can do; null clears a statement (the bundled catalog answers then). */
+  supportsTools: z.boolean().nullable().optional(),
+  supportsStreaming: z.boolean().nullable().optional(),
+  supportsDocuments: z.boolean().nullable().optional(),
+  supportsReasoning: z.boolean().nullable().optional(),
+  supportsJsonSchema: z.boolean().nullable().optional(),
+  nativeSearch: z.boolean().nullable().optional(),
+  /** USD per million tokens; null clears a price (the bundled catalog answers then). */
+  priceIn: modelPrice.nullable().optional(),
+  priceOut: modelPrice.nullable().optional(),
+  priceCached: modelPrice.nullable().optional(),
 });
+const modelRefInput = z.strictObject({ providerId: name, modelId: name });
 const slotInput = z.object({
   providerId: name,
   modelId: name,
   temperature: z.number().min(0).max(2),
   maxTokens: integer.positive(),
   timeoutMs: integer.min(100).max(600_000),
+  /** How hard a reasoning model thinks on this slot; null leaves it to the model. */
+  reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  /** The slot's own backup models, tried in order before the shared chain. */
+  fallbacks: z.array(modelRefInput).max(MAX_SLOT_FALLBACKS).optional(),
 });
 const optionalSlotInput = slotInput.partial({ temperature: true, maxTokens: true, timeoutMs: true });
 const multimodalSlot = z.enum(MULTIMODAL_SLOTS);
 
-function maskProvider({ apiKey, extraHeaders, ...provider }: Provider) {
+const MASK_SHORT = "••••";
+const MASK_GAP = "…";
+const maskKey = (key: string) => (key.length > 12 ? key.slice(0, 4) + MASK_GAP + key.slice(-4) : MASK_SHORT);
+/** A value that is a mask, not a key (no API key carries these characters). */
+const looksMasked = (value: string) => value === MASK_SHORT || value.includes(MASK_GAP);
+
+// Opaque row identity is valid only for this service process. No credential hashes leave the host.
+const maskSalt = randomBytes(32);
+function keyRef(id: string, key: string): string {
+  return createHmac("sha256", maskSalt).update(JSON.stringify([id, key])).digest("hex").slice(0, 32);
+}
+
+function maskProvider({ apiKey, apiKeys, extraHeaders, ...provider }: Provider) {
+  const baseUrl = maskedUrl({ apiKey, apiKeys }, provider.baseUrl);
   return {
     ...provider,
-    baseUrl: apiKey && provider.baseUrl.includes(apiKey) ? provider.baseUrl.split(apiKey).join("…") : provider.baseUrl,
-    apiKey: apiKey.length > 12 ? apiKey.slice(0, 4) + "…" + apiKey.slice(-4) : "••••",
+    baseUrl,
+    apiKey: maskKey(apiKey),
+    apiKeys: apiKeys.map(maskKey),
+    apiKeyRefs: apiKeys.map((key) => keyRef(provider.id, key)),
     headerNames: Object.keys(extraHeaders),
   };
 }
@@ -475,12 +544,12 @@ async function overview(deps: WebAdminDeps) {
   const usage30d = repos.usage.summarize(now - 30 * DAY);
   const usageTrend = repos.db.query(
     "SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
-    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
+    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd " +
     "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
   ).all(now - 30 * DAY);
   const usageTrendHourly = repos.db.query(
     "SELECT strftime('%Y-%m-%d %H:00', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
-    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
+    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd " +
     "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
   ).all(now - DAY);
   const backup = fallbackView(fallback);
@@ -495,8 +564,12 @@ async function overview(deps: WebAdminDeps) {
       channels: repos.channels.count(), owners: repos.owners.list().length,
     },
     usage24h, usage7d, usage30d, usageTrend, usageTrendHourly,
+    // The conversations that spent most in a week, by title.
+    usageByChat: repos.usage.byScope(now - 7 * DAY, 8).map((row) => ({ ...row, title: repos.settings.getChat(row.scopeKey)?.title ?? "" })),
+    budget: deps.budget ? { limits: deps.budget.limits(), spent: deps.budget.spent(), dayStart: deps.budget.dayStart() } : null,
     fallback: backup,
     cooldowns: llm.cooldowns(),
+    keyCooldowns: llm.keyCooldowns?.() ?? [],
   };
 }
 
@@ -507,6 +580,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
     // The console sends its language with each request; errors are worded for it.
     const locale = requestLocale(req);
     const error = errorText(err, locale);
+    if (err instanceof ProviderUrlKeyError) return Response.json({ error: t(locale, "api.common.invalidInput"), code: "INVALID_INPUT", field: "baseUrl" }, { status: 400 });
     if (err instanceof z.ZodError) return Response.json({ error: t(locale, "api.common.invalidInput"), code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
     if (err instanceof PluginOperationError) return Response.json({ error, code: err.code }, { status: err.status });
     if (err instanceof PluginApprovalError) return Response.json({ error, code: err.code }, { status: 409 });
@@ -587,16 +661,18 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         return json({
           providers: repos.providers.list().map((p) => {
             const models = (byProvider.get(p.id) ?? []).map((m) => ({
-              ...m,
+              ...maskedModel(p, m),
               effectiveProtocol: m.protocol ?? p.protocol,
-              effectiveBaseUrl:
-                m.baseUrl ??
-                (m.protocol && p.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[m.protocol] : p.baseUrl),
+              effectiveBaseUrl: maskedUrl(p, m.baseUrl ??
+                (m.protocol && p.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[m.protocol] : p.baseUrl)),
               effectiveVision: modelSupportsVision(
                 Object.hasOwn(PROVIDER_PRESETS, p.id) ? p.id : (m.protocol ?? p.protocol),
                 m.modelId,
                 m.supportsVision ?? undefined,
               ),
+              // What applies after the row, the bundled catalog and the name of the model were asked, in that order.
+              defaults: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId),
+              effective: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId, m),
             }));
             return { ...maskProvider(p), models };
           }),
@@ -778,7 +854,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         locale: z.enum(LOCALES).nullable().optional(),
         streaming: z.enum(STREAMING_MODES).optional(),
         selfMuteMaxSec: z.number().int().min(0).max(SELF_MUTE_LIMIT_SEC).optional(),
+        selfKick: z.boolean().optional(),
+        selfDeleteMaxMin: z.number().int().min(0).max(SELF_DELETE_LIMIT_MIN).optional(),
+        selfRemind: z.boolean().optional(),
+        /** The model this conversation answers with; null goes back to the chat slot's. */
+        modelOverride: modelRefInput.nullable().optional(),
       }));
+      if (input.modelOverride) found(repos.providers.get(input.modelOverride.providerId));
       chat = found(repos.settings.updateChatConfig(chatKey, input));
     }
     return json({
@@ -789,6 +871,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       locale: chat.locale,
       streaming: chat.streaming,
       selfMuteMaxSec: chat.selfMuteMaxSec,
+      selfKick: chat.selfKick,
+      selfDeleteMaxMin: chat.selfDeleteMaxMin,
+      selfRemind: chat.selfRemind,
+      modelOverride: chat.modelOverride,
       defaultLocale: deps.runtimeSettings?.values.defaultLocale ?? defaultLocale(),
     });
   }
@@ -806,7 +892,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       scopeKey: chatKey,
       contextBudget: chat.contextBudget,
       effective: chat.contextBudget ?? fallback,
-      budgetTokens: chatBudget(repos.providers, chat.contextBudget, fallback).budgetTokens,
+      budgetTokens: chatBudget(repos.providers, chat.contextBudget, fallback, chat.modelOverride).budgetTokens,
     });
   }
 
@@ -874,12 +960,33 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const existing = repos.providers.get(input.id);
       // The console only ever saw the address with the key masked out: sending that back unchanged keeps the stored one.
       if (existing && input.baseUrl !== existing.baseUrl && input.baseUrl === maskProvider(existing).baseUrl) input.baseUrl = existing.baseUrl;
-      const apiKey = input.apiKey ?? existing?.apiKey;
+      const apiKey = existing && input.apiKey === maskKey(existing.apiKey) ? existing.apiKey : input.apiKey ?? existing?.apiKey;
       if (!apiKey) throw new ApiError(400, msg("api.providers.keyRequired"));
+      if (looksMasked(apiKey)) throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "apiKey");
+      const refs = input.apiKeyRefs;
+      const invalidKeys = () => new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "apiKeys");
+      if (refs && refs.length !== input.apiKeys?.length) throw invalidKeys();
+      const remaining = new Map((existing?.apiKeys ?? []).map((key) => [keyRef(input.id, key), key]));
+      const restored = input.apiKeys?.map((entry, index) => {
+        const ref = refs?.[index];
+        if (!looksMasked(entry)) {
+          if (ref) throw invalidKeys();
+          return entry;
+        }
+        const candidates = [...remaining].filter(([, key]) => maskKey(key) === entry);
+        // Legacy clients may round-trip all identical masks in order, never an ambiguous subset.
+        if (!refs && candidates.length !== input.apiKeys!.slice(index).filter((mask) => mask === entry).length) throw invalidKeys();
+        const match = refs ? candidates.find(([id]) => id === ref) : candidates[0];
+        if (!match) throw invalidKeys();
+        remaining.delete(match[0]);
+        return match[1];
+      });
+      const apiKeys = restored && [...new Set(restored)].filter((key) => key !== apiKey);
       registerSecret(apiKey);
+      for (const key of apiKeys ?? []) registerSecret(key);
       const extraHeaders = input.extraHeaders ?? existing?.extraHeaders ?? {};
       for (const value of Object.values(extraHeaders)) registerSecret(value);
-      const saved = repos.providers.upsert({ ...input, apiKey, extraHeaders, enabled: input.enabled ?? existing?.enabled ?? true });
+      const saved = repos.providers.upsert({ ...input, apiKey, apiKeys, extraHeaders, enabled: input.enabled ?? existing?.enabled ?? true });
       llm.clearCooldown(saved.id);
       return json(maskProvider(saved));
     }
@@ -912,7 +1019,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const provider = found(repos.providers.get(id));
       if (method === "GET") {
         let saved = repos.providers.listModels(id);
-        let upstream: Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null }> = [];
+        let upstream: Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null; meta?: Partial<ModelMeta> }> = [];
         let upstreamError: string | undefined;
         const providerHint = Object.hasOwn(PROVIDER_PRESETS, provider.id) ? provider.id : provider.protocol;
         try {
@@ -923,6 +1030,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               supportsVision: modelSupportsVision(providerHint, m.id),
               contextWindow: m.contextWindow ?? null,
               maxOutputTokens: m.maxOutputTokens ?? null,
+              ...(m.meta && Object.keys(m.meta).length ? { meta: m.meta } : {}),
             }));
             // A saved model nobody described takes the limits its provider lists (never overwrites a value).
             const listed = new Map(list.map((m) => [m.id, m]));
@@ -931,8 +1039,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               const info = listed.get(row.modelId);
               const contextWindow = row.contextWindow ?? info?.contextWindow ?? null;
               const maxOutputTokens = row.maxOutputTokens ?? info?.maxOutputTokens ?? null;
+              // The same for what the listing says about capabilities and prices: only fields nobody stated.
+              if (info?.meta && repos.providers.fillModelMeta(id, row.modelId, info.meta, "provider")) filled = true;
               if (contextWindow === row.contextWindow && maxOutputTokens === row.maxOutputTokens) continue;
-              repos.providers.upsertModel({ ...row, contextWindow, maxOutputTokens });
+              repos.providers.upsertModel({ providerId: id, modelId: row.modelId, displayName: row.displayName, protocol: row.protocol, baseUrl: row.baseUrl, supportsVision: row.supportsVision, enabled: row.enabled, contextWindow, maxOutputTokens });
               filled = true;
             }
             if (filled) saved = repos.providers.listModels(id);
@@ -948,11 +1058,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         } catch (err) {
           upstreamError = redact(errorText(err, locale)).slice(0, 200);
         }
-        return json({ saved, upstream, ...(upstreamError ? { upstreamError } : {}) });
+        return json({ saved: saved.map((m) => maskedModel(provider, m)), upstream, ...(upstreamError ? { upstreamError } : {}) });
       }
       if (method === "POST") {
         const input = await read(req, providerModelInput);
         const existing = repos.providers.getModel(id, input.modelId);
+        if (existing?.baseUrl && input.baseUrl === maskedUrl(provider, existing.baseUrl)) input.baseUrl = existing.baseUrl;
         const saved = repos.providers.upsertModel({
           providerId: id,
           modelId: input.modelId,
@@ -963,9 +1074,19 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           enabled: input.enabled ?? existing?.enabled ?? true,
           contextWindow: input.contextWindow,
           maxOutputTokens: input.maxOutputTokens,
+          supportsTools: input.supportsTools,
+          supportsStreaming: input.supportsStreaming,
+          supportsDocuments: input.supportsDocuments,
+          supportsReasoning: input.supportsReasoning,
+          supportsJsonSchema: input.supportsJsonSchema,
+          nativeSearch: input.nativeSearch,
+          priceIn: input.priceIn,
+          priceOut: input.priceOut,
+          priceCached: input.priceCached,
+          metaSource: "manual",
         });
         llm.clearCooldown(id);
-        return json(saved);
+        return json(maskedModel(provider, saved));
       }
       if (method === "DELETE") {
         const { modelId } = await read(req, z.object({ modelId: name }));
@@ -982,6 +1103,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const slot = validate(z.enum(MODEL_SLOTS), id);
       const input = await read(req, multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
       found(repos.providers.get(input.providerId));
+      for (const backup of input.fallbacks ?? []) found(repos.providers.get(backup.providerId));
       const saved = repos.providers.assignSlot({ slot, ...SLOT_DEFAULTS[slot], ...input });
       llm.clearCooldown(input.providerId);
       return json(saved);
@@ -1076,18 +1198,24 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const page = directory === "users"
         ? repos.acl.searchDirectory(query.get("q") ?? "", limit(), offset)
         : repos.settings.searchChats(query.get("q") ?? "", limit(), offset);
-      return json({ directory, ...page, presets, grantableCapabilities: GRANTABLE_CAPABILITIES, roles: ROLE_SUBJECTS });
+      return json({
+        directory, ...page, presets, grantableCapabilities: GRANTABLE_CAPABILITIES, roles: ROLE_SUBJECTS,
+        // What each capability includes, read from the tool registry, and which of them a rule may limit.
+        capabilityTools: Object.fromEntries(GRANTABLE_CAPABILITIES.map((capability) => [capability, deps.tools?.bundle(capability) ?? []])),
+        limitable: LIMITABLE_CAPABILITIES,
+      });
     }
-    const target = { scopeKey, subject: permissionSubject, instanceId: instanceIdInput.optional() };
+    const target = { scopeKey, subject: permissionSubject, subjectType: z.enum(["role", "user"]).optional(), instanceId: instanceIdInput.optional() };
     if (id === "grant" && method === "PUT") {
       const input = await read(req, z.union([z.strictObject({ ...target, preset: z.enum(["viewer", "moderator", "automation", "admin"]) }),
-        z.strictObject({ ...target, capabilities })]));
-      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
-      return json(repos.acl.setRule(input.scopeKey, type, storedId, "preset" in input ? presets[input.preset] : input.capabilities, ADMIN_ACTOR));
+        z.strictObject({ ...target, capabilities, limits: ruleLimitsSchema.optional() })]));
+      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
+      if ("preset" in input) return json(repos.acl.setRule(input.scopeKey, type, storedId, presets[input.preset], ADMIN_ACTOR));
+      return json(repos.acl.setRule(input.scopeKey, type, storedId, input.capabilities, ADMIN_ACTOR, checkedLimits(deps, input.capabilities, input.limits)));
     }
     if (id === "revoke" && method === "DELETE") {
       const input = await read(req, z.strictObject({ ...target, capabilities: capabilities.optional() }));
-      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
+      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
       return json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
     }
   }
@@ -1095,14 +1223,15 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (resource === "acl" && !id && (method === "PUT" || method === "DELETE")) {
     const input = await read(req, z.object({
       scopeKey,
-      subject: permissionSubject,
+      subject: permissionSubject, subjectType: z.enum(["role", "user"]).optional(),
       instanceId: instanceIdInput.optional(),
       capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional(),
+      limits: ruleLimitsSchema.optional(),
     }));
-    const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
-    return method === "PUT"
-      ? json(repos.acl.grant(input.scopeKey, type, storedId, validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities), ADMIN_ACTOR))
-      : json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
+    const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
+    if (method === "DELETE") return json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
+    const granted = validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities);
+    return json(repos.acl.grant(input.scopeKey, type, storedId, granted, ADMIN_ACTOR, checkedLimits(deps, granted, input.limits)));
   }
 
   if (resource === "memories" && id === "scopes" && !action && method === "GET") {

@@ -9,6 +9,14 @@
  * cap, SSRF-checked and pinned destinations for HTTP (unless the operator
  * allows private networks), vault credentials released only to `mcp:<id>`,
  * and results scrubbed of the credential and anything secret-shaped.
+ *
+ * Notifications from the server (a JSON-RPC message with a `method` and no
+ * `id`) reach `McpTransport.onNotification`. Only the method name is acted on
+ * (`notifications/tools/list_changed` by `McpManager`); a payload never
+ * reaches a prompt, a tool result or a log above debug.
+ *
+ * Resources are read-only: `resources/list` and `resources/read` only, and
+ * only when the server advertised them; no subscriptions and no templates.
  */
 import { z } from "zod";
 import { redact } from "../logger";
@@ -20,8 +28,43 @@ import { mcpToolSchema, type McpServerConfig } from "./types";
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 /** Largest single JSON-RPC message accepted from a server. */
 export const MCP_MAX_BYTES = 512 * 1024;
+/** Largest resource `readResource` returns (decoded bytes, all contents together); a larger one is refused. */
+export const MCP_RESOURCE_MAX_BYTES = 5 * 1024 * 1024;
+/** Largest `resources/read` message: a 5 MiB blob is about 6.7 MiB of base64. */
+export const MCP_RESOURCE_MESSAGE_MAX_BYTES = 8 * 1024 * 1024;
 const MAX_TOOLS = 500;
 const MAX_PAGES = 20;
+/** Resources one listing returns at most; more mark the listing incomplete. */
+export const MCP_MAX_RESOURCES = 500;
+/** Content entries of one `resources/read` result taken at most. */
+const MAX_RESOURCE_CONTENTS = 50;
+
+/** `512 KiB`, `8 MiB`: the size named in a "response exceeded" error. */
+export function sizeLabel(bytes: number): string {
+  return bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MiB` : `${Math.round(bytes / 1024)} KiB`;
+}
+
+/** Hears a server notification: its method and its untrusted parameters. */
+export type NotificationHandler = (method: string, params: unknown) => void;
+
+/** The notification a parsed message is, or null (a response, a request from the server, or no JSON-RPC at all). */
+export function notificationOf(payload: unknown): { method: string; params: unknown } | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const message = payload as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
+  if (message.jsonrpc !== "2.0" || typeof message.method !== "string" || message.id !== undefined) return null;
+  if (message.method.length === 0 || message.method.length > 256) return null;
+  return { method: message.method, params: message.params };
+}
+
+/** Hands a notification to its handler; a handler that throws never breaks the reader. */
+export function deliverNotification(handler: NotificationHandler | undefined, payload: unknown): boolean {
+  const notification = notificationOf(payload);
+  if (!notification) return false;
+  try {
+    handler?.(notification.method, notification.params);
+  } catch { /* the handler's own problem */ }
+  return true;
+}
 
 export const rpcResponse = z.object({
   jsonrpc: z.literal("2.0"),
@@ -48,15 +91,23 @@ export interface McpClientOptions {
 
 /** One connected transport: requests and notifications, already framed. */
 export interface McpTransport {
-  request(method: string, params: object | undefined, signal: AbortSignal): Promise<unknown>;
+  /** `maxBytes`: the largest response message accepted for this request (default `MCP_MAX_BYTES`). */
+  request(method: string, params: object | undefined, signal: AbortSignal, maxBytes?: number): Promise<unknown>;
   notify(method: string, params: object | undefined, signal: AbortSignal): Promise<void>;
   /** Called once the server picked a protocol version. */
   negotiated?(version: string): void;
+  /**
+   * Opens the channel the server sends notifications on outside a response, where the transport has a
+   * separate one (Streamable HTTP: the `GET` event stream). Best effort: a refusal means no such channel.
+   */
+  listen?(): void;
   /**
    * Set by `McpClient`: told at most once when the session ends on its own (the process exited,
    * the event stream closed, the server dropped the session). Never called after `close()`.
    */
   onDead?: (error: Error) => void;
+  /** Set by `McpClient`: every notification the server sends (a message with a `method` and no `id`). */
+  onNotification?: NotificationHandler;
   close(): void;
 }
 
@@ -125,9 +176,15 @@ export function proxyFor(config: McpServerConfig, options: McpClientOptions): Bu
 
 /**
  * Reads one JSON-RPC response from a streamable-HTTP reply (`application/json`
- * or `text/event-stream`), without waiting for the stream to end.
+ * or `text/event-stream`), without waiting for the stream to end. Notifications
+ * the server sends on the stream before the response go to `onNotification`.
  */
-export async function readResponse(response: Response, id: number): Promise<unknown> {
+export async function readResponse(
+  response: Response,
+  id: number,
+  options: { maxBytes?: number; onNotification?: NotificationHandler } = {},
+): Promise<unknown> {
+  const maxBytes = options.maxBytes ?? MCP_MAX_BYTES;
   const mime = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (mime !== "application/json" && mime !== "text/event-stream") throw new Error("Unsupported MCP response type.");
   if (!response.body) throw new Error("Empty MCP response.");
@@ -140,7 +197,7 @@ export async function readResponse(response: Response, id: number): Promise<unkn
       for (;;) {
         const { value, done } = await reader.read();
         bytes += value?.byteLength ?? 0;
-        if (bytes > MCP_MAX_BYTES) throw new Error("MCP response exceeded 512 KiB.");
+        if (bytes > maxBytes) throw new Error(`MCP response exceeded ${sizeLabel(maxBytes)}.`);
         pending += decoder.decode(value, { stream: !done });
         if (done) return resultOf(JSON.parse(pending), id);
       }
@@ -148,11 +205,12 @@ export async function readResponse(response: Response, id: number): Promise<unkn
       void reader.cancel().catch(() => undefined);
     }
   }
-  for await (const event of readEvents(response.body)) {
+  for await (const event of readEvents(response.body, maxBytes)) {
     if (!event.data.trim()) continue;
     const payload: unknown = JSON.parse(event.data);
     const message = rpcResponse.safeParse(payload);
     if (message.success && message.data.id === id) return resultOf(payload, id);
+    deliverNotification(options.onNotification, payload);
   }
   throw new Error("MCP stream ended before the response.");
 }
@@ -164,12 +222,15 @@ export interface SseEvent {
 
 /**
  * Server-sent events of a byte stream: `event:` and `data:` fields, any line
- * ending, at most `MCP_MAX_BYTES` per event and per buffered line. The stream
- * is cancelled when the consumer stops iterating.
+ * ending, at most `maxBytes` per event and per buffered line (a function is
+ * asked again for every chunk: a shared stream accepts a larger event only
+ * while a request that may need one is waiting). The stream is cancelled when
+ * the consumer stops iterating.
  */
-export async function* readEvents(body: ReadableStream<Uint8Array>, maxBytes = MCP_MAX_BYTES): AsyncGenerator<SseEvent> {
+export async function* readEvents(body: ReadableStream<Uint8Array>, maxBytes: number | (() => number) = MCP_MAX_BYTES): AsyncGenerator<SseEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  const limit = typeof maxBytes === "function" ? maxBytes : () => maxBytes;
   let pending = "";
   let data: string[] = [];
   let name = "";
@@ -178,7 +239,8 @@ export async function* readEvents(body: ReadableStream<Uint8Array>, maxBytes = M
     for (;;) {
       const { value, done } = await reader.read();
       pending += decoder.decode(value, { stream: !done });
-      if (pending.length > maxBytes) throw new Error("MCP response exceeded 512 KiB.");
+      const max = limit();
+      if (pending.length > max) throw new Error(`MCP response exceeded ${sizeLabel(max)}.`);
       for (;;) {
         const end = pending.search(/[\r\n]/);
         if (end < 0 || (!done && pending[end] === "\r" && end === pending.length - 1)) break;
@@ -198,7 +260,7 @@ export async function* readEvents(body: ReadableStream<Uint8Array>, maxBytes = M
         const content = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
         if (field === "data") {
           size += content.length;
-          if (size > maxBytes) throw new Error("MCP response exceeded 512 KiB.");
+          if (size > max) throw new Error(`MCP response exceeded ${sizeLabel(max)}.`);
           data.push(content);
         } else if (field === "event") {
           name = content;
@@ -211,14 +273,19 @@ export async function* readEvents(body: ReadableStream<Uint8Array>, maxBytes = M
   }
 }
 
-/** Streamable HTTP: one POST per message, `Mcp-Session-Id` kept from `initialize`. */
+/**
+ * Streamable HTTP: one POST per message, `Mcp-Session-Id` kept from `initialize`. Notifications arrive on the
+ * event stream of a POST response, and on the standalone `GET` stream once `listen()` opened it.
+ */
 export class StreamableHttpTransport implements McpTransport {
   private readonly abort = new AbortController();
   private sessionId: string | null = null;
   private protocolVersion?: string;
   private nextId = 0;
   private ended = false;
+  private listening = false;
   onDead?: (error: Error) => void;
+  onNotification?: NotificationHandler;
   readonly secrets: string[] = [];
 
   constructor(private readonly config: McpServerConfig, private readonly options: McpClientOptions) {}
@@ -238,28 +305,37 @@ export class StreamableHttpTransport implements McpTransport {
     this.onDead?.(error);
   }
 
-  request(method: string, params: object | undefined, signal: AbortSignal): Promise<unknown> {
-    return this.send(method, params, signal, false);
+  request(method: string, params: object | undefined, signal: AbortSignal, maxBytes?: number): Promise<unknown> {
+    return this.send(method, params, signal, false, maxBytes);
   }
 
   async notify(method: string, params: object | undefined, signal: AbortSignal): Promise<void> {
     await this.send(method, params, signal, true);
   }
 
-  private async send(method: string, params: object | undefined, deadline: AbortSignal, notification: boolean): Promise<unknown> {
-    const signal = AbortSignal.any([this.abort.signal, deadline]);
+  /**
+   * The checked destination and the headers every request of the session carries: the operator's headers, the
+   * vault credential, the pinned `Host`, the session id and the negotiated protocol version.
+   */
+  private async prepare(signal: AbortSignal): Promise<{ url: URL; headers: Headers; serverName: string; session: string | null }> {
     const endpoint = new URL(this.config.url ?? "");
+    const { url, host, serverName } = await pinDestination(endpoint, this.config.allowPrivateNetwork, signal);
+    signal.throwIfAborted();
+    const { headers, secret } = credentialHeaders(this.config, this.options, this.config.url ?? "");
+    if (secret && !this.secrets.includes(secret)) this.secrets.push(secret);
+    if (host) headers.set("Host", host);
+    const session = this.sessionId;
+    if (session) headers.set("Mcp-Session-Id", session);
+    if (this.protocolVersion) headers.set("MCP-Protocol-Version", this.protocolVersion);
+    return { url, headers, serverName, session };
+  }
+
+  private async send(method: string, params: object | undefined, deadline: AbortSignal, notification: boolean, maxBytes?: number): Promise<unknown> {
+    const signal = AbortSignal.any([this.abort.signal, deadline]);
     try {
-      const { url, host, serverName } = await pinDestination(endpoint, this.config.allowPrivateNetwork, signal);
-      signal.throwIfAborted();
-      const { headers, secret } = credentialHeaders(this.config, this.options, this.config.url ?? "");
-      if (secret && !this.secrets.includes(secret)) this.secrets.push(secret);
+      const { url, headers, serverName, session } = await this.prepare(signal);
       headers.set("Content-Type", "application/json");
       headers.set("Accept", "application/json, text/event-stream");
-      if (host) headers.set("Host", host);
-      const session = this.sessionId;
-      if (session) headers.set("Mcp-Session-Id", session);
-      if (this.protocolVersion) headers.set("MCP-Protocol-Version", this.protocolVersion);
       const id = ++this.nextId;
       const response = await fetch(url, {
         method: "POST", headers, signal, redirect: "manual",
@@ -273,7 +349,7 @@ export class StreamableHttpTransport implements McpTransport {
         if (!response.ok || response.headers.has(BRIDGE_ERROR_HEADER)) throw new Error(`MCP HTTP request failed (${response.status}).`);
         if (method === "initialize") this.sessionId = response.headers.get("Mcp-Session-Id");
         if (notification) return undefined;
-        return await readResponse(response, id);
+        return await readResponse(response, id, { ...(maxBytes !== undefined ? { maxBytes } : {}), onNotification: (m, p) => this.onNotification?.(m, p) });
       } finally {
         if (response.body && !response.body.locked) void response.body.cancel().catch(() => undefined);
       }
@@ -281,6 +357,42 @@ export class StreamableHttpTransport implements McpTransport {
       if (signal.aborted) throw new Error("MCP request timed out or was cancelled.");
       if (error instanceof Error && error.message.startsWith("MCP ")) throw error;
       throw new Error("MCP request failed.");
+    }
+  }
+
+  /**
+   * Opens the standalone `GET` event stream once per session, with the same destination checks, proxy route,
+   * credential and session headers as a POST. Best effort: a refusal (`405`, `404`), a failure or the stream's
+   * end means no notifications outside responses; it never ends the session, is not retried, and is aborted
+   * by `close()`. Requests the server sends on it are not answered.
+   */
+  listen(): void {
+    if (this.listening || this.ended) return;
+    this.listening = true;
+    void this.stream().catch(() => undefined);
+  }
+
+  private async stream(): Promise<void> {
+    const signal = this.abort.signal;
+    const { url, headers, serverName } = await this.prepare(signal);
+    headers.set("Accept", "text/event-stream");
+    const response = await fetch(url, {
+      method: "GET", headers, signal, redirect: "manual", proxy: proxyFor(this.config, this.options), tls: { serverName },
+    });
+    const mime = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (!response.ok || response.headers.has(BRIDGE_ERROR_HEADER) || mime !== "text/event-stream" || !response.body) {
+      void response.body?.cancel().catch(() => undefined);
+      return;
+    }
+    for await (const event of readEvents(response.body)) {
+      if (!event.data.trim()) continue;
+      let payload: unknown;
+      try {
+        payload = JSON.parse(event.data);
+      } catch {
+        continue;
+      }
+      deliverNotification((m, p) => this.onNotification?.(m, p), payload);
     }
   }
 }
@@ -297,31 +409,107 @@ export function registerTransport(kind: McpServerConfig["transport"], factory: T
   factories = { ...factories, [kind]: factory };
 }
 
-/** An MCP session: `initialize`, tool discovery with pagination, and tool calls. */
+/** What the server's `initialize` result advertised, as far as this client acts on it. */
+export interface McpServerFeatures {
+  /** `capabilities.tools.listChanged === true`: it sends `notifications/tools/list_changed`. */
+  toolsListChanged: boolean;
+  /** `capabilities.resources` is present: `resources/list` and `resources/read` are available. */
+  resources: boolean;
+}
+
+/** One entry of `resources/list`; `name` and `title` are scrubbed like a tool list, the URI is kept as sent. */
+export interface McpResource {
+  uri: string;
+  name?: string;
+  title?: string;
+  mimeType?: string;
+  size?: number;
+}
+
+/** One entry of a `resources/read` result: `text` as sent, or `blob` decoded from base64 into `bytes`. */
+export interface McpResourceContent {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  bytes?: Uint8Array;
+}
+
+const optionalText = (max: number) => z.string().max(max).optional().catch(undefined);
+const resourceEntry = z.object({
+  uri: z.string().min(1).max(4096),
+  name: optionalText(1024),
+  title: optionalText(1024),
+  mimeType: optionalText(256),
+  size: z.number().nonnegative().optional().catch(undefined),
+});
+const resourcePage = z.object({
+  resources: z.array(z.unknown()).max(MCP_MAX_RESOURCES),
+  nextCursor: z.string().min(1).max(4096).optional(),
+});
+const resourceRead = z.object({
+  contents: z.array(z.object({
+    uri: z.string().max(4096).optional(),
+    mimeType: z.string().max(256).optional(),
+    text: z.string().optional(),
+    blob: z.string().optional(),
+  })).max(MAX_RESOURCE_CONTENTS),
+});
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** An MCP session: `initialize`, tool discovery with pagination, tool calls, and read-only resources. */
 export class McpClient {
   private readonly transport: McpTransport & { secrets?: readonly string[] };
+  private advertised: McpServerFeatures = { toolsListChanged: false, resources: false };
 
-  /** `onDead` hears when the session ends on its own (see `McpTransport.onDead`); the client is unusable afterwards. */
-  constructor(private readonly config: McpServerConfig, options: McpClientOptions, onDead?: (error: Error) => void) {
+  /**
+   * `onDead` hears when the session ends on its own (see `McpTransport.onDead`); the client is unusable afterwards.
+   * `onNotification` hears the server's notifications; only the method should be acted on.
+   */
+  constructor(private readonly config: McpServerConfig, options: McpClientOptions, onDead?: (error: Error) => void, onNotification?: NotificationHandler) {
     const factory = factories[config.transport];
     if (!factory) throw new Error(`MCP transport ${config.transport} is not available.`);
     this.transport = factory(config, options);
     if (onDead) this.transport.onDead = onDead;
+    if (onNotification) this.transport.onNotification = onNotification;
+  }
+
+  /** What the server advertised at `initialize` (nothing before it). */
+  get features(): McpServerFeatures {
+    return { ...this.advertised };
   }
 
   close(): void {
     this.transport.close();
   }
 
+  /** `initialize` (declaring no client capabilities: this client offers no roots, sampling or elicitation) and tool discovery. */
   async discover(): Promise<z.output<typeof mcpToolSchema>[]> {
     const deadline = AbortSignal.timeout(this.config.timeoutMs);
     const result = await this.transport.request("initialize", {
       protocolVersion: MCP_VERSIONS[0], capabilities: {}, clientInfo: { name: "tgseek", version: "1" },
     }, deadline);
     const version = z.object({ protocolVersion: z.enum(MCP_VERSIONS) }).parse(result).protocolVersion;
+    const capabilities = isObject(result) && isObject(result.capabilities) ? result.capabilities : {};
+    this.advertised = {
+      toolsListChanged: isObject(capabilities.tools) && capabilities.tools.listChanged === true,
+      resources: isObject(capabilities.resources),
+    };
     this.transport.negotiated?.(version);
     await this.transport.notify("notifications/initialized", undefined, deadline);
+    // Only a server that says it announces tool changes gets a standing stream (Streamable HTTP's `GET`).
+    if (this.advertised.toolsListChanged) this.transport.listen?.();
+    if (this.advertised.resources && !isObject(capabilities.tools)) return [];
+    return this.tools(deadline);
+  }
 
+  /** Lists the tools again on the open session (after `notifications/tools/list_changed`). */
+  listTools(): Promise<z.output<typeof mcpToolSchema>[]> {
+    return this.tools(AbortSignal.timeout(this.config.timeoutMs));
+  }
+
+  private async tools(deadline: AbortSignal): Promise<z.output<typeof mcpToolSchema>[]> {
     const tools = [];
     let cursor: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -339,5 +527,74 @@ export class McpClient {
     const timeout = AbortSignal.timeout(this.config.timeoutMs);
     const result = await this.transport.request("tools/call", { name, arguments: args }, signal ? AbortSignal.any([signal, timeout]) : timeout);
     return clean(result, this.transport.secrets ?? []);
+  }
+
+  private deadline(signal?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(this.config.timeoutMs);
+    return signal ? AbortSignal.any([signal, timeout]) : timeout;
+  }
+
+  /**
+   * Pages `resources/list` (each page within the server's timeout): at most `MCP_MAX_RESOURCES` entries and 20
+   * pages. `complete` is false when the list was cut off at either limit or an entry was malformed (it is left out).
+   */
+  async listResources(signal?: AbortSignal): Promise<{ resources: McpResource[]; complete: boolean }> {
+    if (!this.advertised.resources) throw new Error("MCP server does not offer resources.");
+    const resources: McpResource[] = [];
+    const secrets = this.transport.secrets ?? [];
+    let complete = true;
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const raw = await this.transport.request("resources/list", cursor === undefined ? {} : { cursor }, this.deadline(signal));
+      const result = resourcePage.parse(raw);
+      for (const item of result.resources) {
+        const entry = resourceEntry.safeParse(item);
+        if (!entry.success) {
+          complete = false;
+          continue;
+        }
+        if (resources.length >= MCP_MAX_RESOURCES) return { resources, complete: false };
+        const { uri, name, title, mimeType, size } = entry.data;
+        // Names are display text and scrubbed like a tool list; the URI goes back to the server as it came.
+        resources.push({
+          uri,
+          ...(name !== undefined ? { name: clean(name, secrets) as string } : {}),
+          ...(title !== undefined ? { title: clean(title, secrets) as string } : {}),
+          ...(mimeType !== undefined ? { mimeType } : {}),
+          ...(size !== undefined ? { size } : {}),
+        });
+      }
+      cursor = result.nextCursor;
+      if (!cursor) return { resources, complete };
+    }
+    return { resources, complete: false };
+  }
+
+  /**
+   * `resources/read` of one URI. Text contents come back as sent, `blob` contents decoded from base64; nothing
+   * is scrubbed here (the knowledge-base import refuses a document that carries a stored secret). A resource
+   * larger than `MCP_RESOURCE_MAX_BYTES` in all is refused.
+   */
+  async readResource(uri: string, signal?: AbortSignal): Promise<McpResourceContent[]> {
+    if (!this.advertised.resources) throw new Error("MCP server does not offer resources.");
+    const raw = await this.transport.request("resources/read", { uri }, this.deadline(signal), MCP_RESOURCE_MESSAGE_MAX_BYTES);
+    const result = resourceRead.parse(raw);
+    let total = 0;
+    const contents: McpResourceContent[] = [];
+    for (const item of result.contents) {
+      const base = { uri: item.uri ?? uri, ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}) };
+      if (typeof item.text === "string") {
+        total += Buffer.byteLength(item.text);
+        if (total > MCP_RESOURCE_MAX_BYTES) throw new Error(`MCP resource exceeds ${sizeLabel(MCP_RESOURCE_MAX_BYTES)}.`);
+        contents.push({ ...base, text: item.text });
+      } else if (typeof item.blob === "string") {
+        const blob = item.blob.replace(/\s+/g, "");
+        if (!BASE64_RE.test(blob) || blob.length % 4 === 1) throw new Error("MCP resource blob is not valid base64.");
+        total += Math.floor((blob.length * 3) / 4);
+        if (total > MCP_RESOURCE_MAX_BYTES) throw new Error(`MCP resource exceeds ${sizeLabel(MCP_RESOURCE_MAX_BYTES)}.`);
+        contents.push({ ...base, bytes: new Uint8Array(Buffer.from(blob, "base64")) });
+      }
+    }
+    return contents;
   }
 }

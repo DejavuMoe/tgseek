@@ -136,7 +136,7 @@ afterAll(() => {
 
 function target(protocol: Provider["protocol"], modelId: string, timeoutMs = 5_000): ResolvedTarget {
   return {
-    provider: { id: "mock", protocol, baseUrl: `http://localhost:${server.port}/v1`, apiKey: "sk-test-key-123456", extraHeaders: {}, enabled: true, updatedAt: 0 },
+    provider: { id: "mock", protocol, baseUrl: `http://localhost:${server.port}/v1`, apiKey: "sk-test-key-123456", apiKeys: [], extraHeaders: {}, enabled: true, updatedAt: 0 },
     modelId,
     temperature: 0.5,
     maxTokens: 100,
@@ -242,7 +242,7 @@ describe("adapter streams", () => {
     expect(result.toolCalls).toEqual([{ id: "toolu_1", name: "lookup", argumentsJson: '{"q":"x"}' }]);
     expect(result.providerBlocks).toEqual([{ type: "thinking", thinking: "hmm", signature: "sig==" }]);
     expect(result.finishReason).toBe("tool_use");
-    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 9, cachedTokens: 4, promptTokens: 16 });
+    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 9, cachedTokens: 4, cacheWriteTokens: 2, promptTokens: 16 });
   });
 
   test("Anthropic: an error event and a stream that never finishes are failures", async () => {

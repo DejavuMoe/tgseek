@@ -7,6 +7,9 @@ import { pinPublicDestination } from "../web/ssrf";
 import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
 import { imageMime } from "./media";
 import { authHeaders, type LlmRegistry } from "./registry";
+import { type BudgetSubject, BudgetExhaustedError } from "./budget";
+import { usageCostMicroUsd } from "./model-catalog";
+import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
 
 export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
@@ -53,11 +56,20 @@ function geminiEndpoint(target: ResolvedTarget, method: string): string {
   return `models/${encodeURIComponent(target.modelId.replace(/^models\//, ""))}:${method}`;
 }
 
+/** Which protocols an optional slot can be served over. */
+function speaks(slot: MultimodalSlotName, protocol: string): boolean {
+  return protocol === "openai" || protocol === "openai-responses" || (protocol === "gemini" && slot !== "tts");
+}
+
 function embedderModel({ provider, modelId }: ResolvedTarget): string {
   return JSON.stringify([provider.id, provider.protocol, Bun.hash(provider.baseUrl).toString(16), modelId]);
 }
 
-/** Optional slots use their own endpoints and never fail over to a text model. */
+/**
+ * Optional slots use their own endpoints and never fail over to a text model.
+ * A captured embedder stays bound to a single model. After a failure the next
+ * lookup can select a backup with its own index key, even across a restart.
+ */
 export class MultimodalClient {
   constructor(private readonly llm: LlmRegistry, private readonly repos: Pick<Repos, "providers" | "usage">) {}
 
@@ -110,13 +122,43 @@ export class MultimodalClient {
     try {
       target = this.llm.resolve(slot);
     } catch {
+      const backup = this.backups(slot)[0];
+      if (backup) return backup;
       throw new ToolError(msg("llm.media.providerUnavailable", { slot }));
     }
     const protocol = target.provider.protocol;
-    if (protocol !== "openai" && protocol !== "openai-responses" && (protocol !== "gemini" || slot === "tts")) {
-      throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol }));
-    }
+    if (!speaks(slot, protocol)) throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol }));
     return target;
+  }
+
+  /** The slot's own backup models that can be asked: their provider exists, is switched on and speaks a protocol the slot knows. */
+  private backups(slot: MultimodalSlotName): ResolvedTarget[] {
+    const out: ResolvedTarget[] = [];
+    for (const ref of this.repos.providers.getSlot(slot)?.fallbacks ?? []) {
+      if (!this.repos.providers.get(ref.providerId)?.enabled) continue;
+      const { target, own } = this.llm.targetFor(slot, ref);
+      if (own && speaks(slot, target.provider.protocol)) out.push(target);
+    }
+    return out;
+  }
+
+  /** Runs `operation` on the slot's model, then on each backup while it fails. A request the caller gave up on is not tried again. */
+  private async withBackups<T>(slot: MultimodalSlotName, primary: ResolvedTarget, signal: AbortSignal | undefined, operation: (target: ResolvedTarget) => Promise<T>): Promise<T> {
+    try {
+      return await operation(primary);
+    } catch (err) {
+      let last = err;
+      for (const target of this.backups(slot)) {
+        if (signal?.aborted || !(last instanceof ToolError)) break;
+        if (target.provider.id === primary.provider.id && target.modelId === primary.modelId) continue;
+        try {
+          return await operation(target);
+        } catch (next) {
+          last = next;
+        }
+      }
+      throw last;
+    }
   }
 
   private require(slot: MultimodalSlotName): ResolvedTarget {
@@ -128,9 +170,10 @@ export class MultimodalClient {
   private async run<T>(
     slot: MultimodalSlotName,
     target: ResolvedTarget,
-    signal: AbortSignal | undefined,
+    { signal, subject = {} }: { signal?: AbortSignal; subject?: BudgetSubject },
     operation: (signal: AbortSignal, usage: Partial<LlmUsage>) => Promise<T>,
   ): Promise<{ value: T; latencyMs: number }> {
+    this.llm.budget?.assert(subject);
     const started = performance.now();
     const timeout = AbortSignal.timeout(target.timeoutMs);
     const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
@@ -151,6 +194,9 @@ export class MultimodalClient {
       try {
         this.repos.usage.record({
           slot, purpose: slot === "embedding" ? "embedding" : "media", providerId: target.provider.id, modelId: target.modelId, ok,
+          scopeKey: subject.scopeKey ?? undefined, callerKey: subject.callerKey ?? undefined,
+          costMicroUsd: usage.inputTokens === undefined && usage.outputTokens === undefined ? null
+            : usageCostMicroUsd(this.llm.capabilities(target.provider, target.modelId), { inputTokens: 0, outputTokens: 0, ...usage }, target.provider.protocol),
           latencyMs: Math.round(performance.now() - started), ...usage,
         });
       } catch {
@@ -160,15 +206,23 @@ export class MultimodalClient {
   }
 
   private post(target: ResolvedTarget, path: string, body: object, signal: AbortSignal): Promise<Response> {
-    const headers = baseHeaders(target.provider, null, {
-      ...authHeaders(target.provider),
-      ...(path === "audio/speech" ? { accept: "audio/*" } : {}),
-    });
     const multipart = body instanceof FormData;
-    if (multipart) delete headers["content-type"]; // Fetch supplies the multipart boundary.
-    return fetch(joinUrl(target.provider.baseUrl, path), {
-      ...llmFetchOptions(target.provider.id), method: "POST", headers, signal, redirect: "error",
-      body: multipart ? body : JSON.stringify(body),
+    const payload = multipart ? body : JSON.stringify(body);
+    return this.llm.withKeys(target, async ({ provider }) => {
+      const headers = baseHeaders(provider, null, {
+        ...authHeaders(provider),
+        ...(path === "audio/speech" ? { accept: "audio/*" } : {}),
+      });
+      if (multipart) delete headers["content-type"]; // Fetch supplies the multipart boundary.
+      const response = await fetch(joinUrl(provider.baseUrl, path), {
+        ...llmFetchOptions(provider.id), method: "POST", headers, signal, redirect: "error", body: payload,
+      });
+      if (response.status !== 401 && response.status !== 429) return response;
+      await response.body?.cancel();
+      throw new LlmError("media request refused", response.status);
+    }, () => signal.aborted).catch((err) => {
+      if (err instanceof LlmError && err.status) throw new ToolError(msg("llm.media.httpFailed", { status: err.status }));
+      throw err;
     });
   }
 
@@ -189,86 +243,90 @@ export class MultimodalClient {
     return raw;
   }
 
-  async transcribe(audio: Uint8Array, opts: { mime?: string; filename?: string; signal?: AbortSignal }) {
-    const target = this.resolve("stt");
-    if (!target) return null;
+  async transcribe(audio: Uint8Array, opts: { subject?: BudgetSubject; mime?: string; filename?: string; signal?: AbortSignal }) {
+    const primary = this.resolve("stt");
+    if (!primary) return null;
     if (!audio.byteLength || audio.byteLength > MAX_TRANSCRIPTION_BYTES) throw new ToolError(msg("llm.media.audioSize"));
     const filename = opts.filename?.split(/[\\/]/).pop()?.trim().slice(-120);
     const extension = filename?.split(".").pop()?.toLowerCase() ?? "";
     const mime = opts.mime?.toLowerCase().split(";")[0]?.trim();
     const audioMime = mime?.startsWith("audio/") ? mime : Object.hasOwn(INPUT_MIMES, extension) ? INPUT_MIMES[extension]! : "audio/wav";
-    const { value: text, latencyMs } = await this.run("stt", target, opts.signal, async (signal, usage) => {
-      if (target.provider.protocol === "gemini") {
-        const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, "generateContent"), {
-          contents: [{ role: "user", parts: [
-            { text: "Transcribe the audio verbatim in its original language. Return only the transcript." },
-            { inlineData: { mimeType: audioMime, data: Buffer.from(audio).toString("base64") } },
-          ] }],
-          generationConfig: { maxOutputTokens: target.maxTokens, temperature: target.temperature },
-        }, signal, usage);
-        const parts = raw.candidates?.[0]?.content?.parts;
-        if (!parts) throw new ToolError(msg("llm.media.noTranscript"));
-        return parts.filter((part) => !part.thought && typeof part.text === "string").map((part) => part.text).join("");
-      }
-      const form = new FormData();
-      const defaultExtension = Object.keys(INPUT_MIMES).find((ext) => INPUT_MIMES[ext] === audioMime) ?? "wav";
-      form.set("model", target.modelId);
-      form.set("file", new Blob([Uint8Array.from(audio)], { type: audioMime }),
-        filename?.includes(".") ? filename : `${filename || "audio"}.${defaultExtension}`);
-      const raw = await this.json<{ text?: string }>(target, "audio/transcriptions", form, signal, usage);
-      if (typeof raw.text !== "string") throw new ToolError(msg("llm.media.noTranscript"));
-      return raw.text;
+    return this.withBackups("stt", primary, opts.signal, async (target) => {
+      const { value: text, latencyMs } = await this.run("stt", target, opts, async (signal, usage) => {
+        if (target.provider.protocol === "gemini") {
+          const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, "generateContent"), {
+            contents: [{ role: "user", parts: [
+              { text: "Transcribe the audio verbatim in its original language. Return only the transcript." },
+              { inlineData: { mimeType: audioMime, data: Buffer.from(audio).toString("base64") } },
+            ] }],
+            generationConfig: { maxOutputTokens: target.maxTokens, temperature: target.temperature },
+          }, signal, usage);
+          const parts = raw.candidates?.[0]?.content?.parts;
+          if (!parts) throw new ToolError(msg("llm.media.noTranscript"));
+          return parts.filter((part) => !part.thought && typeof part.text === "string").map((part) => part.text).join("");
+        }
+        const form = new FormData();
+        const defaultExtension = Object.keys(INPUT_MIMES).find((ext) => INPUT_MIMES[ext] === audioMime) ?? "wav";
+        form.set("model", target.modelId);
+        form.set("file", new Blob([Uint8Array.from(audio)], { type: audioMime }),
+          filename?.includes(".") ? filename : `${filename || "audio"}.${defaultExtension}`);
+        const raw = await this.json<{ text?: string }>(target, "audio/transcriptions", form, signal, usage);
+        if (typeof raw.text !== "string") throw new ToolError(msg("llm.media.noTranscript"));
+        return raw.text;
+      });
+      return { text: redact(text).trim(), latencyMs };
     });
-    return { text: redact(text).trim(), latencyMs };
   }
 
-  async synthesize(text: string, opts: { voice?: string; format?: keyof typeof AUDIO_FORMATS; signal?: AbortSignal } = {}) {
-    const target = this.require("tts");
+  async synthesize(text: string, opts: { subject?: BudgetSubject; voice?: string; format?: keyof typeof AUDIO_FORMATS; signal?: AbortSignal } = {}) {
     const format = opts.format ?? "mp3";
-    const { value: bytes } = await this.run("tts", target, opts.signal, async (signal) => {
-      const response = await this.post(target, "audio/speech", {
-        model: target.modelId, input: text, voice: opts.voice ?? "alloy", response_format: format,
-      }, signal);
-      const bytes = await readBytes(response, MAX_GENERATED_BYTES);
-      if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
-      return bytes;
+    return this.withBackups("tts", this.require("tts"), opts.signal, async (target) => {
+      const { value: bytes } = await this.run("tts", target, opts, async (signal) => {
+        const response = await this.post(target, "audio/speech", {
+          model: target.modelId, input: text, voice: opts.voice ?? "alloy", response_format: format,
+        }, signal);
+        const bytes = await readBytes(response, MAX_GENERATED_BYTES);
+        if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
+        return bytes;
+      });
+      return { bytes, mime: AUDIO_FORMATS[format] };
     });
-    return { bytes, mime: AUDIO_FORMATS[format] };
   }
 
-  async generateImage(prompt: string, opts: { size?: string; quality?: string; signal?: AbortSignal } = {}) {
-    const target = this.require("image");
-    const { value } = await this.run("image", target, opts.signal, async (signal, usage) => {
-      let data: string | undefined;
-      let revisedPrompt: string | undefined;
-      let bytes: Uint8Array | undefined;
-      const limit = Math.ceil(MAX_GENERATED_BYTES * 4 / 3) + 8192;
-      if (target.provider.protocol === "gemini") {
-        const imagen = /^imagen-/i.test(target.modelId.replace(/^models\//, ""));
-        const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, imagen ? "predict" : "generateContent"), imagen
-          ? { instances: [{ prompt }], parameters: { sampleCount: 1 } }
-          : { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } },
-        signal, usage, limit);
-        data = raw.predictions?.[0]?.bytesBase64Encoded
-          ?? raw.candidates?.[0]?.content?.parts?.find((part) => !part.thought && part.inlineData?.data)?.inlineData?.data;
-      } else {
-        const raw = await this.json<{ data?: { b64_json?: string; url?: string; revised_prompt?: string }[] }>(target,
-          "images/generations", {
-            model: target.modelId, prompt, size: opts.size, quality: opts.quality,
-            // GPT Image always returns base64 and rejects this legacy parameter.
-            ...(!/^(?:gpt-image-|chatgpt-image-)/i.test(target.modelId) ? { response_format: "b64_json" } : {}),
-          }, signal, usage, limit);
-        const image = raw.data?.[0];
-        data = image?.b64_json;
-        revisedPrompt = typeof image?.revised_prompt === "string" ? redact(image.revised_prompt) : undefined;
-        if (!data && typeof image?.url === "string") bytes = await this.downloadImage(image.url, target.provider.id, signal);
-      }
-      if (!bytes && typeof data === "string") bytes = Buffer.from(data, "base64");
-      const mime = bytes && bytes.length <= MAX_GENERATED_BYTES ? imageMime(bytes) : undefined;
-      if (!bytes || !mime) throw new ToolError(msg("llm.media.noImage"));
-      return { bytes, mime, ...(revisedPrompt === undefined ? {} : { revisedPrompt }) };
+  async generateImage(prompt: string, opts: { subject?: BudgetSubject; size?: string; quality?: string; signal?: AbortSignal } = {}) {
+    return this.withBackups("image", this.require("image"), opts.signal, async (target) => {
+      const { value } = await this.run("image", target, opts, async (signal, usage) => {
+        let data: string | undefined;
+        let revisedPrompt: string | undefined;
+        let bytes: Uint8Array | undefined;
+        const limit = Math.ceil(MAX_GENERATED_BYTES * 4 / 3) + 8192;
+        if (target.provider.protocol === "gemini") {
+          const imagen = /^imagen-/i.test(target.modelId.replace(/^models\//, ""));
+          const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, imagen ? "predict" : "generateContent"), imagen
+            ? { instances: [{ prompt }], parameters: { sampleCount: 1 } }
+            : { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } },
+          signal, usage, limit);
+          data = raw.predictions?.[0]?.bytesBase64Encoded
+            ?? raw.candidates?.[0]?.content?.parts?.find((part) => !part.thought && part.inlineData?.data)?.inlineData?.data;
+        } else {
+          const raw = await this.json<{ data?: { b64_json?: string; url?: string; revised_prompt?: string }[] }>(target,
+            "images/generations", {
+              model: target.modelId, prompt, size: opts.size, quality: opts.quality,
+              // GPT Image always returns base64 and rejects this legacy parameter.
+              ...(!/^(?:gpt-image-|chatgpt-image-)/i.test(target.modelId) ? { response_format: "b64_json" } : {}),
+            }, signal, usage, limit);
+          const image = raw.data?.[0];
+          data = image?.b64_json;
+          revisedPrompt = typeof image?.revised_prompt === "string" ? redact(image.revised_prompt) : undefined;
+          if (!data && typeof image?.url === "string") bytes = await this.downloadImage(image.url, target.provider.id, signal);
+        }
+        if (!bytes && typeof data === "string") bytes = Buffer.from(data, "base64");
+        const mime = bytes && bytes.length <= MAX_GENERATED_BYTES ? imageMime(bytes) : undefined;
+        if (!bytes || !mime) throw new ToolError(msg("llm.media.noImage"));
+        return { bytes, mime, ...(revisedPrompt === undefined ? {} : { revisedPrompt }) };
+      });
+      return value;
     });
-    return value;
   }
 
   private async downloadImage(rawUrl: string, providerId: string, signal: AbortSignal): Promise<Uint8Array> {
@@ -288,7 +346,14 @@ export class MultimodalClient {
   }
 
   async embed(text: string, signal?: AbortSignal): Promise<Float32Array | null> {
-    return this.memoryEmbedder(signal)?.embed(text) ?? null;
+    const tried = new Set<string>();
+    while (true) {
+      const embedder = this.memoryEmbedder(signal);
+      if (!embedder || tried.has(embedder.model) || signal?.aborted) return null;
+      tried.add(embedder.model);
+      const value = await embedder.embed(text);
+      if (value) return value;
+    }
   }
 
   /** Capture the target and its index key together, even if the slot changes mid-request. */
@@ -300,14 +365,17 @@ export class MultimodalClient {
       return undefined;
     }
     if (!target) return undefined;
-    const resolved = target;
-    return { model: embedderModel(resolved), embed: (text) => this.embedWith(resolved, text, signal) };
+    const resolved = this.llm.isCooling(target)
+      ? this.backups("embedding").find((backup) => !this.llm.isCooling(backup))
+      : target;
+    if (!resolved) return undefined;
+    return { model: embedderModel(resolved), embed: (text, subject) => this.embedWith(resolved, text, signal, subject) };
   }
 
-  private async embedWith(target: ResolvedTarget, text: string, abort?: AbortSignal): Promise<Float32Array | null> {
+  private async embedWith(target: ResolvedTarget, text: string, abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array | null> {
     if (!text.trim()) return null;
     try {
-      const { value } = await this.run("embedding", target, abort, async (signal, usage) => {
+      const { value } = await this.run("embedding", target, { signal: abort, subject }, async (signal, usage) => {
         const values = target.provider.protocol === "gemini"
           ? (await this.json<GeminiResult>(target, geminiEndpoint(target, "embedContent"), {
               content: { parts: [{ text }] },
@@ -321,7 +389,8 @@ export class MultimodalClient {
         return Float32Array.from(values);
       });
       return value;
-    } catch {
+    } catch (err) {
+      if (!abort?.aborted && !(err instanceof BudgetExhaustedError)) this.llm.restModel(target);
       return null;
     }
   }

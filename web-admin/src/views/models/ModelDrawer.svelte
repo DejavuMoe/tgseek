@@ -21,6 +21,59 @@
   let vision = $state(model?.supportsVision === true ? "yes" : model?.supportsVision === false ? "no" : "auto");
   let windowText = $state(model?.contextWindow != null ? String(model.contextWindow) : "");
   let outputText = $state(model?.maxOutputTokens != null ? String(model.maxOutputTokens) : "");
+  /** A capability the operator can state: "auto" leaves it to the built-in catalog and the model's name. */
+  type Tri = "auto" | "yes" | "no";
+  const triOf = (value: boolean | null | undefined): Tri => (value === true ? "yes" : value === false ? "no" : "auto");
+  const fromTri = (value: Tri): boolean | null => (value === "auto" ? null : value === "yes");
+  const CAPS = [
+    { key: "supportsTools", eff: "tools", label: "mdrawer.cap.tools", hint: "mdrawer.cap.toolsHint" },
+    { key: "supportsStreaming", eff: "streaming", label: "mdrawer.cap.streaming", hint: "mdrawer.cap.streamingHint" },
+    { key: "supportsDocuments", eff: "documents", label: "mdrawer.cap.documents", hint: "mdrawer.cap.documentsHint" },
+    { key: "supportsReasoning", eff: "reasoning", label: "mdrawer.cap.reasoning", hint: "mdrawer.cap.reasoningHint" },
+    { key: "supportsJsonSchema", eff: "jsonSchema", label: "mdrawer.cap.jsonSchema", hint: "mdrawer.cap.jsonSchemaHint" },
+    { key: "nativeSearch", eff: "nativeSearch", label: "mdrawer.cap.nativeSearch", hint: "mdrawer.cap.nativeSearchHint" },
+  ] as const;
+  type CapKey = (typeof CAPS)[number]["key"];
+  let caps = $state<Record<CapKey, Tri>>({
+    supportsTools: triOf(model?.supportsTools), supportsStreaming: triOf(model?.supportsStreaming), supportsDocuments: triOf(model?.supportsDocuments),
+    supportsReasoning: triOf(model?.supportsReasoning), supportsJsonSchema: triOf(model?.supportsJsonSchema), nativeSearch: triOf(model?.nativeSearch),
+  });
+  /** Prices in US dollars per million tokens; empty = not stated. */
+  const PRICES = [
+    { key: "priceIn", label: "mdrawer.price.in" },
+    { key: "priceOut", label: "mdrawer.price.out" },
+    { key: "priceCached", label: "mdrawer.price.cached" },
+  ] as const;
+  type PriceKey = (typeof PRICES)[number]["key"];
+  const textOf = (value: number | null | undefined) => (value != null ? String(value) : "");
+  let prices = $state<Record<PriceKey, string>>({ priceIn: textOf(model?.priceIn), priceOut: textOf(model?.priceOut), priceCached: textOf(model?.priceCached) });
+  const PRICE_MAX = 100_000;
+  const priceError = (key: PriceKey) => {
+    const text = prices[key].trim();
+    if (!text) return "";
+    const n = Number(text);
+    return Number.isFinite(n) && n >= 0 && n <= PRICE_MAX ? "" : t("mdrawer.priceInvalid", { max: PRICE_MAX });
+  };
+  const priceOrNull = (key: PriceKey) => (prices[key].trim() ? Number(prices[key].trim()) : null);
+  /** Where the answer for an empty field comes from. */
+  const sourceOf = $derived(model?.defaults.listed ? t("mdrawer.srcCatalog") : t("mdrawer.srcName"));
+  const yesNo = (value: boolean) => (value ? t("mdrawer.yes") : t("mdrawer.no"));
+  /** "Auto" names what it means now; only a saved model has an answer to name. */
+  function capAuto(effKey: (typeof CAPS)[number]["eff"]): string {
+    if (!model) return t("mdrawer.visionAuto");
+    const value = model.defaults[effKey];
+    return value === null ? t("mdrawer.capAutoProtocol") : t("mdrawer.capAutoNow", { v: yesNo(value), src: sourceOf });
+  }
+  function priceHint(key: PriceKey): string {
+    if (!model) return t("mdrawer.priceBlank");
+    if (key === "priceCached" && (priceOrNull("priceIn") !== null || model.defaults.priceCached === null)) return t("mdrawer.cacheDefault");
+    const value = model.defaults[key];
+    return value === null ? t("mdrawer.priceUnknown") : t("mdrawer.priceNow", { v: value, src: sourceOf });
+  }
+  const hasMeta = $derived(Boolean(model) && (CAPS.some((c) => model![c.key] !== null) || PRICES.some((p) => model![p.key] !== null)));
+  const metaSourceLabel = $derived(model ? t(model.metaSource === "provider" ? "mdrawer.meta.provider" : model.metaSource === "preset" ? "mdrawer.meta.preset" : "mdrawer.meta.manual") : "");
+  const priceProblem = $derived(PRICES.some((p) => priceError(p.key)));
+
   let busy = $state(false);
   let submitted = $state(false);
   let error = $state("");
@@ -50,7 +103,7 @@
   const outputError = $derived(limitProblem(outputText, 1));
   const limitOrNull = (raw: string) => (raw.trim() ? Number(raw.trim()) : null);
 
-  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision, windowText.trim(), outputText.trim()]);
+  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision, windowText.trim(), outputText.trim(), caps, prices]);
   const baseline = snapshot();
   const dirty = $derived(snapshot() !== baseline);
 
@@ -58,7 +111,7 @@
     event.preventDefault();
     if (busy) return;
     submitted = true;
-    if (!key || idError || baseUrlError || windowError || outputError) return;
+    if (!key || idError || baseUrlError || windowError || outputError || priceProblem) return;
     busy = true;
     error = "";
     try {
@@ -66,6 +119,9 @@
         modelId: key, displayName: displayName.trim(), protocol: protocol || null,
         baseUrl: baseUrl.trim() || null, supportsVision: vision === "auto" ? null : vision === "yes",
         contextWindow: limitOrNull(windowText), maxOutputTokens: limitOrNull(outputText),
+        supportsTools: fromTri(caps.supportsTools), supportsStreaming: fromTri(caps.supportsStreaming), supportsDocuments: fromTri(caps.supportsDocuments),
+        supportsReasoning: fromTri(caps.supportsReasoning), supportsJsonSchema: fromTri(caps.supportsJsonSchema), nativeSearch: fromTri(caps.nativeSearch),
+        priceIn: priceOrNull("priceIn"), priceOut: priceOrNull("priceOut"), priceCached: priceOrNull("priceCached"),
       });
       toast(t(editing ? "mdrawer.savedToast" : "mdrawer.addedToast", { id: key }));
       onsaved();
@@ -105,10 +161,34 @@
         <input class="input mono" type="url" bind:value={baseUrl} placeholder={inherited} spellcheck="false" aria-invalid={Boolean(baseUrlError)} />
       </Field>
     </div>
+    <div class="form-section">
+      <h3 class="form-section-title">{t("mdrawer.capsTitle")}</h3>
+      <p class="field-hint">{t("mdrawer.capsDesc")}</p>
+      <div class="form-grid">
+        {#each CAPS as cap (cap.key)}
+          <Field label={t(cap.label)} hint={t(cap.hint)}>
+            <Select label={t(cap.label)} bind:value={caps[cap.key]}
+              options={[{ value: "auto", label: capAuto(cap.eff) }, { value: "yes", label: t("mdrawer.yes") }, { value: "no", label: t("mdrawer.no") }]} />
+          </Field>
+        {/each}
+      </div>
+    </div>
+    <div class="form-section">
+      <h3 class="form-section-title">{t("mdrawer.pricesTitle")}</h3>
+      <p class="field-hint">{t("mdrawer.pricesDesc")}</p>
+      <div class="form-grid three">
+        {#each PRICES as price (price.key)}
+          <Field label={t(price.label)} optional hint={priceHint(price.key)} error={priceError(price.key)}>
+            <input class="input tnum" type="text" inputmode="decimal" autocomplete="off" bind:value={prices[price.key]} aria-invalid={Boolean(priceError(price.key))} />
+          </Field>
+        {/each}
+      </div>
+      {#if hasMeta}<p class="fg-3">{t("mdrawer.metaSource", { src: metaSourceLabel })}</p>{/if}
+    </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
     <button class="btn" type="button" onclick={onclose} disabled={busy}>{t("common.cancel")}</button>
-    <button class="btn primary" type="submit" form="model-form" disabled={busy || Boolean(idError || baseUrlError || windowError || outputError)}>{busy ? t("common.saving") : editing ? t("common.save") : t("mdrawer.add")}</button>
+    <button class="btn primary" type="submit" form="model-form" disabled={busy || priceProblem || Boolean(idError || baseUrlError || windowError || outputError)}>{busy ? t("common.saving") : editing ? t("common.save") : t("mdrawer.add")}</button>
   {/snippet}
 </Drawer>
