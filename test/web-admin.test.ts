@@ -825,7 +825,7 @@ describe("web admin management API", () => {
       sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
       factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
-      learningDailyTokens: 200000, learningWeeklySummary: true,
+      learningDailyTokens: 200000, learningWeeklySummary: true, autonomousLearningEnabled: true,
       chatMaxIterations: 15, bgMaxIterations: 50, chatTurnTimeoutSec: 180, contextBudget: "balanced",
       budgetDailyUsd: 0, budgetDailyTokens: 0, budgetChatDailyUsd: 0, budgetChatDailyTokens: 0,
       budgetMemberDailyUsd: 0, budgetMemberDailyTokens: 0, budgetOwnersExempt: true,

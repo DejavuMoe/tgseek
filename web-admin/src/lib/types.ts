@@ -234,6 +234,8 @@ export interface RuntimeSettingsValues {
   budgetOwnersExempt: boolean;
   /** The weekly "what I learned" message to the owner. */
   learningWeeklySummary: boolean;
+  /** Goal, scheduled and background runs may propose lessons; every proposal waits for approval. */
+  autonomousLearningEnabled: boolean;
   reflectionEnabled: boolean;
   /** Foreground and background tool-calling round caps. */
   chatMaxIterations: number;
@@ -430,7 +432,7 @@ export type LearningKind = "fact" | "profile" | "lesson" | "skill" | "preference
 export type LearningAction = "add" | "update" | "supersede" | "merge" | "retire" | "create" | "disable" | "append";
 /** `pending` waits for an owner, `applied` is in effect, `rejected` was declined, `undone` was taken back. */
 export type LearningStatus = "pending" | "applied" | "rejected" | "undone";
-export type LearningSource = "turn" | "reflection" | "skill-lifecycle" | "tool" | "admin";
+export type LearningSource = "turn" | "reflection" | "skill-lifecycle" | "tool" | "admin" | "autonomous";
 /** Whose evidence it is: `autonomous` is a goal, background or scheduled run, `untrusted` text from a tool result or a page. */
 export type LearningOrigin = "owner" | "moderator" | "member" | "autonomous" | "untrusted";
 export interface LearningEvidence { turnId?: string; turns?: string[]; traces?: number[]; episodes?: number[]; reason?: string }
@@ -464,6 +466,8 @@ export interface Lesson {
   text: string; origin: LearningOrigin; source: LessonSource;
   evidence: { turns?: string[]; traces?: number[]; episodes?: number[] };
   confidence: number; useCount: number; lastUsedAt: number | null;
+  /** Times a turn that carried this lesson was corrected / praised (each turn counts once per kind). */
+  correctedCount: number; praisedCount: number;
   createdAt: number; updatedAt: number;
   retiredAt: number | null; retiredReason: LessonRetireReason | null; supersededBy: number | null;
 }
@@ -472,7 +476,7 @@ export interface LessonsResponse { lessons: Lesson[]; scopes: LessonScope[]; cap
 
 export interface LearningModes {
   factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
-  reflectionEnabled: boolean; learningDailyTokens: number; learningWeeklySummary: boolean;
+  reflectionEnabled: boolean; learningDailyTokens: number; learningWeeklySummary: boolean; autonomousLearningEnabled: boolean;
 }
 /** One rolling 7-day window of `GET /api/learning/overview`. */
 export interface LearningWeek {

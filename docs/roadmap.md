@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.5` released on `master`, schema `v10` (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.5` released on `master`, schema `v10` (unreleased: `v11`) (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -148,20 +148,20 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 #### Recall
 
-- [ ] **RM-1 · Earlier work comes to mind.** When a request resembles earlier work of the same caller in the same conversation, the turn carries at most two one-line notes (date, title, how it ended) and the hint that `session_search` has the details. The privacy rule of episodes is unchanged: only the caller's own records, and only while the caller still holds the authority the work ran under.
-- [ ] **RM-2 · Search by meaning** (P5; schema `v11`) for episodes and lessons.
+- [x] **RM-1 · Earlier work comes to mind.** When a request resembles earlier work of the same caller in the same conversation, the turn carries at most two one-line notes (date, title, how it ended) and the hint that `session_search` has the details. The privacy rule of episodes is unchanged: only the caller's own records, and only while the caller still holds the authority the work ran under.
+- [x] **RM-2 · Search by meaning** (P5; schema `v11`) for episodes and lessons.
 
 #### Learning
 
-- [ ] **LN-1 · Autonomous work teaches** (D5).
+- [x] **LN-1 · Autonomous work teaches** (D5).
   - A goal run, an agent job and a background task write an outcome like a turn does, with the creator and the kind of run; a skill they read is counted.
   - The reach of what such a run may teach is the creator's reach (`reachFor`), and the creator's role is checked again when the item is learned. A run started by an event stays `untrusted`.
   - Evidence is the run's own record: what it was asked, which tools it called, what failed and what worked. Text it read stays untrusted and is screened out as today.
   - Every proposal waits for confirmation, whatever the learning mode of its kind; the setting can also switch this off. An owner's runs are confirmed by the owner in chat; a moderator's or a member's are listed for the operator under **Learning** in the console, with no chat notice (D13).
   - Inside the daily learning budget, in the ledger, and undone like every other learned item.
-- [ ] **LN-2 · A record per lesson.** How often it was carried, how often the turn that carried it was corrected or praised, when it was last used. Shown under **Learning → Lessons**, with a hint on lessons that are corrected often.
-- [ ] **LN-3 · `/learned`.** What the bot learned in this conversation about and for the caller; an owner sees the conversation's items. No model runs. It is read only and points to `/forget me`; undo stays with the owner (D19).
-- [ ] **LN-4 · Reflection reads what happened.** For the evidence of a group it reads the episodes and bounded excerpts of the transcript of those lanes, not one line per trace.
+- [x] **LN-2 · A record per lesson.** How often it was carried, how often the turn that carried it was corrected or praised, when it was last used. Shown under **Learning → Lessons**, with a hint on lessons that are corrected often.
+- [x] **LN-3 · `/learned`.** What the bot learned in this conversation about and for the caller; an owner sees the conversation's items. No model runs. It is read only and points to `/forget me`; undo stays with the owner (D19).
+- [x] **LN-4 · Reflection reads what happened.** For the evidence of a group it reads the episodes and bounded excerpts of the transcript of those lanes, not one line per trace.
 
 #### Background tasks that are not lost silently
 

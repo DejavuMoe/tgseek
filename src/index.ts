@@ -37,6 +37,7 @@ import { mcpResourceImporter } from "./mcp/kb-importer";
 import { McpManager } from "./mcp/manager";
 import { activeConversations, ContextCompactor } from "./memory/compaction";
 import { ConsolidationCoordinator } from "./memory/consolidator";
+import { EpisodeRecall } from "./memory/episode-recall";
 import { EPISODE_SWEEP_MS, EpisodeWriter } from "./memory/episodes";
 import { KbImporter } from "./kb/import";
 import { KbIndex } from "./kb/index";
@@ -48,6 +49,7 @@ import { CuratedNotes } from "./memory/notes";
 import { ProfileStore } from "./memory/profile";
 import { proposeOwnerRule, registerRuleProposalActions } from "./memory/proposals";
 import { MemoryIndexer, MemoryRecall } from "./memory/search";
+import { SemanticIndex, SemanticRecall } from "./memory/semantic";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
 import {
   createHistoryReader, createMemoryBridge, createPluginManager, MarketplaceService, PluginEngine, PluginHooks, PluginLlmGateway, PluginScopes,
@@ -211,6 +213,7 @@ async function main(): Promise<void> {
     // Resolved lazily: `snapshotFor` is built once the goals and the knowledge-base index exist.
     snapshot: (ctx) => snapshotFor(ctx),
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
+    autonomous: (run) => learning.autonomous.runEnded(run),
     budget: budgetGuard,
   });
   const mcp = new McpManager(repos.mcpServers, executor, {
@@ -245,6 +248,18 @@ async function main(): Promise<void> {
     embedder: () => multimodal.memoryEmbedder(shutdown.signal),
     scrub: (query) => privacy.forModel(query, false),
   });
+  // Episodes and lessons are found by meaning as well as by words (RM-2); vectors are made off the reply path.
+  const semanticIndex = new SemanticIndex({
+    repos,
+    embedder: () => multimodal.memoryEmbedder(embeddingShutdown.signal),
+    scrub: redactOutbound,
+    tasks,
+    signal: embeddingShutdown.signal,
+    log: log.child({ mod: "semantic-index" }),
+  });
+  semanticIndex.attach();
+  const semanticRecall = new SemanticRecall({ repos, recall: memoryRecall });
+  const episodeRecall = new EpisodeRecall({ repos, semantic: semanticRecall, mode: () => settings.values.episodeMode, timeZone: config.timeZone });
   const episodeWriter = new EpisodeWriter({
     repos,
     llm,
@@ -344,6 +359,7 @@ async function main(): Promise<void> {
     maxIterations: () => settings.values.chatMaxIterations,
     snapshot: (ctx) => snapshotFor(ctx),
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
+    autonomous: (run) => learning.autonomous.runEnded(run),
     budget: budgetGuard,
   });
   // Reminders members set for themselves (`self_remind`): the stored note is posted back, no model runs.
@@ -394,6 +410,7 @@ async function main(): Promise<void> {
     runtimeSettings: settings,
     get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
     memoryRecall,
+    semanticRecall,
     profileStore,
     kbIndex,
     kbImport,
@@ -415,6 +432,7 @@ async function main(): Promise<void> {
     port,
     actions,
     owners,
+    auth,
     kb,
     skills,
     executor,
@@ -476,6 +494,7 @@ async function main(): Promise<void> {
     playbookRegistry: playbooks,
     maxIterations: () => settings.values.chatMaxIterations,
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
+    autonomous: (run) => learning.autonomous.runEnded(run),
     budget: budgetGuard,
   });
   const rateLimiter = new ChatRateLimiter({
@@ -532,7 +551,7 @@ async function main(): Promise<void> {
     search,
     kbImporters: kbSync,
   };
-  const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, log: log.child({ mod: "commands" }) });
+  const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, scrub: redactOutbound, log: log.child({ mod: "commands" }) });
   const inbound = new InboundPipeline({
     timeZone: config.timeZone,
     repos,
@@ -556,6 +575,8 @@ async function main(): Promise<void> {
     skills,
     sandbox,
     lessons: learning.lessons,
+    semantic: semanticRecall,
+    episodeRecall,
     learning: learning.pipeline,
     goals,
     notes,
@@ -798,8 +819,10 @@ async function main(): Promise<void> {
   runner.start();
   stopLearning = learning.start();
   memoryIndexer.tick();
+  semanticIndex.tick();
   embeddingTimer = setInterval(() => {
     memoryIndexer.tick();
+    semanticIndex.tick();
     kbIndex.tick();
   }, 30_000);
   // The knowledge-base index is rebuilt from the files by content hash: what changed while the service was down is picked up here.

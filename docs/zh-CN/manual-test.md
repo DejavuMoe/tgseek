@@ -37,7 +37,7 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 10`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
+| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 11`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.5","setupRequired":true}`；启动宽限期后为 `healthy`。 |
@@ -217,6 +217,9 @@
 | 9c.12 | 在**智能体与权限 → 记忆与会话**里打开一个群，点**学习**，关闭**从这个会话学习**；在那里纠正一个回答 | 不会从这个群学到任何新东西；它已有的经验继续生效。重新打开开关。 |
 | 9c.13 | **智能体与权限 → 学习 → 经验 → 添加经验**；然后在知识库里编辑 `global/LESSONS.md`，删掉一行 | 添加的经验立即生效，并出现在文件里。被删掉的那一行对应的经验移到**已退役**。 |
 | 9c.14 | **概览** | **本周学习**显示回答轮数、被纠正和重复提问的次数、用到经验或技能的轮次、学到和撤销了什么，以及学习用掉的 Token。 |
+| 9c.15 | Owner：让机器人做一件会用到工具的事，一天后在同一个聊天里再提出类似的请求（*"再写一次每周记录"*）。在群里，让另一位成员问同样的话 | 回复可以提到以前做过的事（提示里带有标题为 **Earlier work you did here** 的记录；第二位成员绝不会得到第一位成员的记录）。**工作记录**设为**关闭**时不带任何记录。 |
+| 9c.16 | **智能体与权限 → 学习 → 经验**：用到一条经验，然后纠正带着它的那一轮 | 这条经验显示被认可和被纠正的次数；被纠正两次以上且多于被认可的经验显示提示**常被纠正，建议检查或停用**。 |
+| 9c.17 ⚠️ | Owner：创建一个需要几步工具调用的目标或定时任务，让它第一次运行时有一次工具调用失败后才成功。等待运行结束 | 开启**从自动运行中学习**时，**学习记录**里有一条来自**自动任务**的**经验**条目在等待，所有者收到带**批准**和**放弃**按钮的私信。成员创建的目标产生的条目只在控制台列出：所有者不会收到任何消息。关闭该设置后不再产生新条目。 |
 
 ---
 
@@ -259,8 +262,9 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 9e.1 | 在机器人会回答的一个群里，以及在所有者的私聊里发送 `/help` | 立即得到一个列表，含 `/help`、`/me` 和 `/forget`，用这个会话的语言：不调用模型。在 Telegram 上（`channel-telegram` ≥ `2.3.0`），命令菜单显示同样的列表。 |
+| 9e.1 | 在机器人会回答的一个群里，以及在所有者的私聊里发送 `/help` | 立即得到一个列表，含 `/help`、`/me`、`/learned` 和 `/forget`，用这个会话的语言：不调用模型。在 Telegram 上（`channel-telegram` ≥ `2.3.0`），命令菜单显示同样的列表。 |
 | 9e.2 | 一位成员发送 `/me`，然后发送 `/forget me` | 先是他的角色、他可以用什么、机器人记得关于他的什么；然后是删除的个人资料条目和记录的数量。在没有开放的群里，成员对这两条命令都得不到回答。 |
+| 9e.3 | 机器人在群里学到了关于某位成员的内容（一次纠正、一条个人资料）之后，这位成员发送 `/learned`；所有者在同一个群里和在自己的私聊里发送它 | 成员只看到在那里学到的关于他、为他而学的内容，并附有指向 `/forget me` 的提示。所有者还能看到群本身的经验，适用于所有地方的经验只在他的私聊里显示。什么都不会改动，也不调用模型；在没有开放的群里，成员得不到回答。 |
 | 9e.3 ⚠️ | 构建 `observer-llm` 模板（`bun create tgseek-plugin recap --template observer-llm`，`bun install && bun run build`），用**手动安装**上传 | 审阅页面显示风险等级 `elevated`，以及条目 `observe:message`、`llm`、`command:recap`、`chat-history`。安装后为停用状态。 |
 | 9e.4 ⚠️ | 启用它，打开**运行情况** | **在哪里生效**显示它在所有地方都关闭。群里的 `/help` 不列出 `/recap`。 |
 | 9e.5 | 在群 A 里打开它，在那里写几条消息，发送 `/recap` | 得到这些消息的总结。**运行情况 → 模型额度**显示今天用掉的 token。群 B 仍然没有 `/recap`，群 B 里写的内容不会出现在群 A 的总结里。 |

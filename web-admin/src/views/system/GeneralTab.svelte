@@ -79,7 +79,7 @@
   const ENV_VALUE_MAX = 2048;
   interface LearningForm {
     factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
-    reflectionEnabled: boolean; learningWeeklySummary: boolean;
+    reflectionEnabled: boolean; learningWeeklySummary: boolean; autonomousLearningEnabled: boolean;
     episodeMode: EpisodeMode; kbAutoRetrieve: boolean;
     /** A cleared number input binds null; the field then shows its error and Save stays off. */
     kbMaxChunks: number | null;
@@ -223,6 +223,7 @@
       factLearningMode: values.factLearningMode ?? (values.autoExtractEnabled === false ? "off" : "auto"),
       lessonLearningMode: values.lessonLearningMode ?? "auto", preferenceLearningMode: values.preferenceLearningMode ?? "confirm",
       learningMode: values.learningMode, reflectionEnabled: values.reflectionEnabled, learningWeeklySummary: values.learningWeeklySummary ?? true,
+      autonomousLearningEnabled: values.autonomousLearningEnabled ?? true,
       learningDailyTokens: values.learningDailyTokens ?? LEARNING_TOKENS.default,
       episodeMode: values.episodeMode ?? "summary", kbAutoRetrieve: values.kbAutoRetrieve ?? true, kbMaxChunks: values.kbMaxChunks ?? 50_000,
     };
@@ -567,6 +568,9 @@
         </Setting>
         <Setting title={t("learn.weekly")} description={t("learn.weeklyDesc")}>
           <Switch checked={learning.learningWeeklySummary} label={t("learn.weekly")} onchange={(v) => { if (learning) learning.learningWeeklySummary = v; }} />
+        </Setting>
+        <Setting title={t("learn.autonomous")} description={t("learn.autonomousDesc")}>
+          <Switch checked={learning.autonomousLearningEnabled} label={t("learn.autonomous")} onchange={(v) => { if (learning) learning.autonomousLearningEnabled = v; }} />
         </Setting>
       </div>
       <div class="card-body form">

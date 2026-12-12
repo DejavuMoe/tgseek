@@ -2,7 +2,8 @@
  * Slash commands (v0.6.4): one router in the core for every channel.
  *
  * A message that starts with `/name` is a command when the conversation
- * offers one of that name: the core's own (`/help`, `/me`, `/forget`) or a
+ * offers one of that name: the core's own (`/help`, `/me`, `/learned`,
+ * `/forget`) or a
  * plugin's that is switched on there. `/pair` is not here: a pairing code is
  * redeemed before the inbound gate, because a stranger must be able to send it.
  *
@@ -18,19 +19,23 @@ import type { Repos } from "../db/repo";
 import { MAX_PENDING_REMINDERS } from "../features/reminders";
 import { escapeHtml } from "../format/html";
 import { chatLocale, t, type Key, type Locale } from "../i18n";
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { isOwnDirectChat, type ProfileStore } from "../memory/profile";
 import type { CommandInvocation, PluginCommandEntry, PluginHooks } from "../plugins/hooks";
-import type { Capability, Scope } from "../scope";
+import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "../scope";
 import { PluginToolError } from "../sdk/errors";
 
 /** The commands the core answers itself, in the order `/help` lists them. */
-export const CORE_COMMANDS = ["help", "me", "forget"] as const;
+export const CORE_COMMANDS = ["help", "me", "learned", "forget"] as const;
 export type CoreCommand = (typeof CORE_COMMANDS)[number];
 
 const COMMAND_RE = /^\/([A-Za-z][A-Za-z0-9_]{0,31})(?:@([A-Za-z0-9_.-]{1,64}))?(?:\s+([\s\S]*))?$/;
 /** Longest reply a failing plugin command may put into the chat. */
 const ERROR_CHARS = 500;
+/** `/learned`: items shown per section, and characters per item. */
+export const LEARNED_ITEMS = 8;
+export const LEARNED_ITEM_CHARS = 200;
+const LEARNED_FETCH = 100;
 
 export interface ParsedCommand {
   /** Lower-cased, without the slash. */
@@ -71,11 +76,13 @@ export interface CommandCall {
 }
 
 export interface CommandRouterDeps {
-  repos: Pick<Repos, "settings" | "episodes">;
+  repos: Pick<Repos, "settings" | "episodes" | "lessons" | "memories">;
   port: Pick<ActionPort, "sendHtml" | "sendPlain">;
   profiles: Pick<ProfileStore, "visibleTo" | "forget">;
   /** Plugin commands; absent: only the core's own exist. */
   hooks?: Pick<PluginHooks, "command" | "commandsFor" | "allCommands"> | null;
+  /** Extra redaction (server details, vault secrets) applied to what `/learned` shows, before it is cut and escaped. */
+  scrub?: (text: string) => string;
   log: Logger;
 }
 
@@ -127,6 +134,7 @@ export class CommandRouter {
       if (matched.kind === "core") {
         if (matched.name === "help") await this.say(call, this.help(call, locale));
         else if (matched.name === "me") await this.say(call, this.me(call, locale));
+        else if (matched.name === "learned") await this.say(call, this.learned(call, locale));
         else await this.say(call, this.forget(call, matched.parsed.args, locale));
         return;
       }
@@ -225,6 +233,74 @@ export class CommandRouter {
       for (const entry of entries.slice(0, 20)) lines.push(`• ${escapeHtml(entry.fact.replace(/\s+/g, " ").trim())}`);
     }
     if (!isOwnDirectChat(scope, caller.id)) lines.push("", `<i>${t(locale, "chat.command.me.private")}</i>`);
+    return lines.join("\n");
+  }
+
+  /** One line of `/learned`: redacted first, then flattened, bounded and made safe for HTML (a cut or an escape would hide a secret from a later scrub). */
+  private item(text: string, label?: string): string {
+    const once = redact(text);
+    const flat = [...(this.deps.scrub ? this.deps.scrub(once) : once).replace(/\s+/g, " ").trim()];
+    const body = flat.length > LEARNED_ITEM_CHARS ? `${flat.slice(0, LEARNED_ITEM_CHARS - 1).join("")}…` : flat.join("");
+    return `• ${label ? `<code>${escapeHtml(label)}</code> ` : ""}${escapeHtml(body)}`;
+  }
+
+  /**
+   * What the bot learned in this conversation, read only. Everyone sees what
+   * it learned about and for them: the lessons about answering them here, the
+   * notes of this conversation that are about them and the profile entries that
+   * may be shown here. An owner also sees what it learned for the conversation
+   * as a whole, and in their own direct chat the lessons that hold everywhere.
+   * Another member's lessons, another conversation's items and the text of
+   * what anyone said never appear. Nothing is changed here: removing what a
+   * person is remembered by stays with `/forget me`, undoing a single item with
+   * the owner.
+   */
+  private learned(call: CommandCall, locale: Locale): string {
+    const { caller, scope } = call;
+    if (caller.id === null) return t(locale, "chat.command.learned.anonymous");
+    const { lessons, memories, episodes } = this.deps.repos;
+    const ownChat = isOwnDirectChat(scope, caller.id);
+    const lines = [`<b>${t(locale, "chat.command.learned.title")}</b>`];
+    let shown = 0;
+    const section = (title: Key, items: readonly string[]): void => {
+      if (items.length === 0) return;
+      shown += items.length;
+      lines.push("", `<b>${t(locale, title)}</b>`, ...items.slice(0, LEARNED_ITEMS));
+      if (items.length > LEARNED_ITEMS) lines.push(`<i>${t(locale, "chat.command.learned.more", { n: items.length - LEARNED_ITEMS })}</i>`);
+    };
+
+    section("chat.command.learned.answering", lessons.live({ kind: "member", scopeKey: scope.key, subject: caller.id }, LEARNED_FETCH).map((l) => this.item(l.text)));
+    // In a direct chat the whole conversation is the person's own; in a group only what is about them.
+    section(
+      "chat.command.learned.notes",
+      memories.listFiltered(scope.key, ownChat ? { limit: LEARNED_FETCH } : { targetUserId: caller.id, limit: LEARNED_FETCH }).map((m) => this.item(m.fact)),
+    );
+    section("chat.command.learned.profile", this.deps.profiles.visibleTo(scope, caller.id).map((entry) => this.item(entry.fact)));
+    // The conversation's own lessons: for an owner, and for anyone in their own direct chat, where the conversation is theirs alone.
+    if (caller.isOwner || ownChat) {
+      section("chat.command.learned.conversation", [
+        ...lessons.list({ scopeKey: scope.key, kind: "chat", retired: false, limit: LEARNED_FETCH }).map((l) => this.item(l.text)),
+        ...lessons.list({ scopeKey: scope.key, kind: "tool", retired: false, limit: LEARNED_FETCH }).map((l) => this.item(l.text, l.subject)),
+      ]);
+    }
+    if (caller.isOwner && !ownChat) {
+      // This is posted into the group: notes about the conversation, and the owner's own, never another member's personal facts.
+      const learnedNotes = memories
+        .listFiltered(scope.key, { limit: LEARNED_FETCH })
+        .filter((m) => (m.source === "auto" || m.source === "reflection") && (m.targetUserId === null || m.targetUserId === caller.id));
+      section("chat.command.learned.recent", learnedNotes.map((m) => this.item(m.fact)));
+    }
+    // What holds everywhere is the owner's own business and is shown only where nobody else reads it.
+    if (caller.isOwner && ownChat) {
+      section("chat.command.learned.global", lessons.list({ scopeKey: GLOBAL_SCOPE_KEY, kind: "global", retired: false, limit: LEARNED_FETCH }).map((l) => this.item(l.text)));
+    }
+    const work = episodes.count(scope.key, caller.id);
+    if (work > 0) {
+      shown += work;
+      lines.push("", t(locale, "chat.command.learned.work", { n: work }));
+    }
+    if (shown === 0) lines.push("", t(locale, "chat.command.learned.empty"));
+    lines.push("", `<i>${t(locale, "chat.command.learned.footer")}</i>`);
     return lines.join("\n");
   }
 

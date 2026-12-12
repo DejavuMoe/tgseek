@@ -186,6 +186,8 @@ export interface PromptInput {
   notes?: string | null;
   /** The lessons this turn carries, as a complete section (`LessonStore.forTurn`); chosen per message, so it sits in the last layer. */
   lessons?: string | null;
+  /** Up to two notes on earlier work of this caller in this conversation (`EpisodeRecall`), as a complete section; per message, so it sits in the last layer. */
+  episodes?: string | null;
   /** Owner turns only: the owner's own `USER.md`. */
   ownerNote?: string | null;
   /**
@@ -363,6 +365,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   );
 
   if (p.lessons?.trim()) volatile.push(p.lessons.trim());
+  if (p.episodes?.trim()) volatile.push(p.episodes.trim());
 
   if (p.knowledge && (p.knowledge.passages.length > 0 || p.knowledge.strict)) {
     volatile.push(

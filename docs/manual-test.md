@@ -37,7 +37,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 10`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
+| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 11`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.5","setupRequired":true}`; `healthy` after the start period. |
@@ -217,6 +217,9 @@ Needs a model for `chat` (and optionally `fast`). "Owner" is the paired owner in
 | 9c.12 | Open a group under **Agent & RBAC → Memory & chats**, press **Learning** and switch off **Learn from this conversation**; correct an answer there | Nothing new is learned from that group; its existing lessons keep applying. Switch it on again. |
 | 9c.13 | **Agent & RBAC → Learning → Lessons → Add lesson**; then edit `global/LESSONS.md` in the knowledge base and delete one line | The added lesson is in effect at once and appears in the file. The deleted line's lesson moves to **Retired**. |
 | 9c.14 | **Dashboard** | **Learning this week** shows turns, corrected and repeated requests, turns that used a lesson or a skill, what was learned and undone, and learning tokens. |
+| 9c.15 | Owner: ask for something that uses a tool, then a day later ask for something similar in the same chat (*"write the weekly notes again"*). In a group, have a second member ask the same | The reply can refer to the earlier work (the prompt carries a note headed **Earlier work you did here**; the second member never gets the first member's note). With **Work records** set to **Off**, no note is carried. |
+| 9c.16 | **Agent & RBAC → Learning → Lessons**: use a lesson, then correct a turn that carried it | The lesson shows how often it was praised and corrected; a lesson corrected twice or more and more often than praised shows the warning **Often corrected: review or retire it**. |
+| 9c.17 ⚠️ | Owner: create a goal or scheduled job that takes several tool steps and runs once with a failing tool call before it works. Wait for the run | With **Learn from automated runs** on, a **Lesson** entry from **Automated run** waits in **Learning log** and the owner gets a private message with **Approve** and **Discard**. A goal created by a member produces an entry that is listed in the console only: the owner gets no message. Turning the setting off stops new entries. |
 
 ---
 
@@ -259,8 +262,9 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 9e.1 | Send `/help` in a group the bot answers in, and in the owner's direct chat | A list with `/help`, `/me` and `/forget`, in the conversation's language, at once: no model is called. On Telegram (`channel-telegram` ≥ `2.3.0`) the command menu shows the same list. |
+| 9e.1 | Send `/help` in a group the bot answers in, and in the owner's direct chat | A list with `/help`, `/me`, `/learned` and `/forget`, in the conversation's language, at once: no model is called. On Telegram (`channel-telegram` ≥ `2.3.0`) the command menu shows the same list. |
 | 9e.2 | A member sends `/me`, then `/forget me` | Their role, what they may use and what the bot remembers about them; then a count of deleted profile entries and records. A member of a group that is not open gets no answer to either. |
+| 9e.3 | A member sends `/learned` after the bot learned something about them in a group (a correction, a profile entry); an owner sends it in the same group and in their direct chat | The member sees only what was learned about and for them there, with a pointer to `/forget me`. The owner also sees the group's own lessons, and the lessons that hold everywhere only in their direct chat. Nothing is changed and no model is called; a member of a group that is not open gets no answer. |
 | 9e.3 ⚠️ | Build the `observer-llm` template (`bun create tgseek-plugin recap --template observer-llm`, `bun install && bun run build`) and upload it with **Manual install** | The review shows risk `elevated` and the entries `observe:message`, `llm`, `command:recap`, `chat-history`. Installed disabled. |
 | 9e.4 ⚠️ | Enable it and open **Runtime** | **Where it runs** says it is off everywhere. `/help` in a group does not list `/recap`. |
 | 9e.5 | Switch it on in group A, write a few messages there, send `/recap` | A summary of those messages. **Runtime → Model budget** shows tokens used today. Group B still has no `/recap`, and nothing written in group B appears in a recap of group A. |

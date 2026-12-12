@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK `2.2` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v10` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). A plugin built with SDK `2.2` needs tgseek `0.6.4` or newer.
+> **Status**: SDK `2.2` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v11` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). A plugin built with SDK `2.2` needs tgseek `0.6.4` or newer.
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 > **Reference**: [permission entries, limits and error codes](reference/plugin-permissions.md) and [every declaration of the SDK](reference/plugin-api.md) are generated from the code. This page explains how the pieces fit.
 
@@ -358,7 +358,7 @@ api.command(defineCommand({
 }));
 ```
 
-One router in the core answers slash commands on every channel. It keeps `/help`, `/me` and `/forget` for itself, and `/pair`, `/start`, `/stop` and `/settings` are reserved; a plugin lists its own as `command:<name>`.
+One router in the core answers slash commands on every channel. It keeps `/help`, `/me`, `/learned` and `/forget` for itself, and `/pair`, `/start`, `/stop` and `/settings` are reserved; a plugin lists its own as `command:<name>`.
 
 - A command runs when the conversation offers it: the plugin is switched on there, the conversation kind is in `scopes`, and the caller holds one of the capabilities in `anyOf`. The capabilities come from the channel event, never from the text. A caller the bot does not serve gets no answer at all.
 - No model runs and nothing is written to the chat history. `ctx.reply` needs no `notify` permission here: the caller asked.

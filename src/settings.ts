@@ -189,6 +189,12 @@ export const runtimeSettingsSchema = z.strictObject({
   /** The weekly "what I learned" message to the owner. */
   learningWeeklySummary: z.boolean().default(true),
   /**
+   * Goal runs, scheduled agent jobs and background tasks may propose lessons and skill revisions from their own record,
+   * under the authority their creator still holds. Every such proposal waits for confirmation, whatever the learning modes say.
+   * Off: nothing is learned from autonomous work (its outcome is still recorded).
+   */
+  autonomousLearningEnabled: z.boolean().default(true),
+  /**
    * Episode records of finished work (`session_search`): `summary` lets the `fast` model write the title and
    * the three summary lines, `outline` keeps only what the transcript says by itself (no model call), `off` writes none.
    */
