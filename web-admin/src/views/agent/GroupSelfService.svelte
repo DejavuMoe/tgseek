@@ -1,0 +1,54 @@
+<script lang="ts">
+  import Notice from "../../components/Notice.svelte";
+  import { api, enc, errorText } from "../../lib/api";
+  import { t } from "../../lib/i18n.svelte";
+  import type { ConversationView } from "../../lib/types";
+  import { markUnsaved, toast } from "../../lib/ui.svelte";
+  import SelfServiceSettings from "./SelfServiceSettings.svelte";
+
+  let { scopeKey, locked = $bindable(false) }: { scopeKey: string; locked: boolean } = $props();
+  const path = "chats/" + enc(scopeKey) + "/conversation";
+  const keys = ["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind"] as const;
+  let view = $state<ConversationView>();
+  let draft = $state<ConversationView>();
+  let error = $state("");
+  let busy = $state(false);
+  const changes = $derived(keys.filter((key) => draft?.[key] !== view?.[key]));
+  $effect(() => {
+    const dirty = busy || changes.length > 0;
+    locked = dirty;
+    markUnsaved("rbac-self", dirty);
+    return () => { locked = false; markUnsaved("rbac-self", false); };
+  });
+
+  async function sync(save = false) {
+    busy = true;
+    error = "";
+    try {
+      const patch = Object.fromEntries(changes.map((key) => [key, draft?.[key]]));
+      view = save ? await api<ConversationView>(path, "PUT", patch) : await api<ConversationView>(path);
+      draft = { ...view };
+      if (save) toast(t("conv.saved"));
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      busy = false;
+    }
+  }
+  void sync();
+</script>
+
+<div class="card">
+  {#if error}<Notice tone="danger">{error} <button class="btn sm" onclick={() => sync()}>{t("common.retry")}</button></Notice>{/if}
+  {#if view && draft}
+    <div class="card-body">
+      <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec={draft.selfMuteMaxSec} bind:selfKick={draft.selfKick}
+        bind:selfDeleteMaxMin={draft.selfDeleteMaxMin} bind:selfRemind={draft.selfRemind} />
+    </div>
+    <div class="card-footer">
+      <span class="grow"></span>
+      <button class="btn" disabled={busy || !changes.length} onclick={() => (draft = { ...view! })}>{t("common.revert")}</button>
+      <button class="btn primary" disabled={busy || !changes.length} onclick={() => sync(true)}>{t("common.save")}</button>
+    </div>
+  {/if}
+</div>
