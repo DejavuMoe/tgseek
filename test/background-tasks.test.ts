@@ -1,3 +1,4 @@
+import type { AutonomousRun } from "../src/learning/autonomous";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { BackgroundTaskManager, MAX_CONCURRENT_BG_TASKS } from "../src/agent/background";
@@ -28,14 +29,14 @@ const spawnCall = (args: Record<string, unknown> = {}) => call("spawn_background
   title: "Research", instruction: "Check the facts.", ...args,
 });
 
-function fixture(generate: LlmClient["generate"]) {
+function fixture(generate: LlmClient["generate"], extra: Partial<ConstructorParameters<typeof BackgroundTaskManager>[0]> = {}) {
   const repos = freshRepos();
   repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "code"], "owner");
   const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
   const { port, fake } = makePort(repos, undefined, privacy);
   const executor = createToolExecutor(silentLog);
   const llm: LlmClient = { generate };
-  const background = new BackgroundTaskManager({ llm, port, executor, privacy, log: silentLog });
+  const background = new BackgroundTaskManager({ llm, port, executor, privacy, log: silentLog, ...extra });
   const services = makeServices(repos, port, { background, privacy, tools: executor });
   const member = (scopeKey = GROUP_SCOPE, caps: Capability[] = ["chat", "code"]) => toolCtx(services, { callerId: "7", scopeKey, caps });
   cleanup.push(() => repos.db.close(), () => background.drain(1_000));
@@ -125,6 +126,36 @@ test("a background spawn releases the originating turn queue and sends redacted 
   expect(lane[0]!.events.map((e) => e.kind)).toEqual(["user", "assistant"]);
   expect(lane[0]).toMatchObject({ scopeKey: GROUP_SCOPE, callerId: "7" });
   expect(JSON.stringify(lane)).not.toContain(secret);
+});
+
+test("a finished task is reported for learning with its lane, creator and outcome; cancelled tasks report nothing", async () => {
+  const runs: AutonomousRun[] = [];
+  const f = fixture(async () => reply("All checked."), { autonomous: (run) => void runs.push(run) });
+  const taskId = await f.start(f.member());
+  await waitFor(() => runs.length === 1);
+  expect(runs[0]).toMatchObject({
+    runKind: "bg", scopeKey: GROUP_SCOPE, laneKey: `bg:${taskId}`, creatorUserId: "7", creatorOrigin: "member", trigger: "creator",
+    title: "Research", objective: "Check the facts.", status: "ok", summary: "All checked.", toolRuns: [], skillIds: [],
+  });
+  expect(f.repos.sessionEvents.laneTurns(`bg:${taskId}`)[0]!.turnId).toBe(runs[0]!.turnId);
+
+  const slow = fixture(({ abortSignal }) => untilAbort(abortSignal), { autonomous: (run) => void runs.push(run) });
+  const id = await slow.start(slow.member());
+  await slow.manage(slow.member(), "cancel", id);
+  await waitFor(() => !!slow.background.get(id)?.finishedAt);
+  expect(runs).toHaveLength(1);
+});
+
+test("a task whose result cannot be delivered is reported as failed, not ok", async () => {
+  const runs: AutonomousRun[] = [];
+  const f = fixture(async () => reply("All checked."), { autonomous: (run) => void runs.push(run) });
+  f.fake.handlers.send = () => {
+    throw new Error("chat unreachable");
+  };
+  const taskId = await f.start(f.member());
+  await waitFor(() => !!f.background.get(taskId)?.finishedAt);
+  expect(f.background.get(taskId)?.status).toBe("failed");
+  expect(runs.map((run) => run.status)).toEqual(["failed"]);
 });
 
 test("only the starter and an owner read a task's instruction and step log", async () => {

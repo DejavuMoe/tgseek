@@ -82,13 +82,20 @@ export interface ProposeContext {
   untrusted?: readonly string[];
   /** What the caller wrote. */
   trusted?: readonly string[];
+  /**
+   * Autonomous work (D5, D13): the proposal waits for confirmation whatever the lesson mode says (`off` still refuses),
+   * and it has no effect until then: a lesson the reach already holds is not reinforced, and nothing is rewritten.
+   * `owner-chat`: the owner is asked in their chat (an owner's run); `console`: it is only listed under Learning
+   * in the console, so no text of a moderator or member reaches an owner's chat.
+   */
+  confirm?: "owner-chat" | "console";
   now?: number;
 }
 
 export type ProposeResult =
   | { status: "added" | "updated" | "pending"; lesson?: Lesson; event: LearningEvent }
   | { status: "reinforced"; lesson: Lesson }
-  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" };
+  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "duplicate" };
 
 export interface TurnLessonQuery {
   scopeKey: string;
@@ -99,8 +106,52 @@ export interface TurnLessonQuery {
   query: string;
   /** Names of the tools the caller is offered in this turn. */
   tools?: Iterable<string>;
+  /**
+   * How close lessons are to the message in meaning (`SemanticRecall.lessonSimilarities`, only those above the model's
+   * floor). Merged with the ranking by words by rank (`fuseRelevance`): a lesson both rankings like outranks one only a
+   * single ranking likes. Without it the words alone decide.
+   */
+  semantic?: ReadonlyMap<number, number>;
   now?: number;
 }
+
+/** Rank fusion constant, as for memories and episodes (`src/memory/search.ts`). */
+const RRF_K = 60;
+
+/**
+ * How relevant each candidate lesson is to the message, 0..1 (P5).
+ *
+ * Without a ranking by meaning this is the share of the message's words a lesson contains. With one, the word ranking
+ * and the ranking by meaning are merged by rank (reciprocal rank fusion, `1 / (K + rank)` for each ranking a lesson is
+ * in), so a lesson both rankings put near the top outranks one only a single ranking likes. A value is scaled so that
+ * first place in both rankings is 1.
+ */
+export function fuseRelevance(
+  candidates: readonly Lesson[], queryTerms: ReadonlySet<string>, semantic?: ReadonlyMap<number, number>,
+): Map<number, number> {
+  const words = candidates
+    .map((lesson) => ({ id: lesson.id, score: relevance(queryTerms, lesson.text) }))
+    .filter((item) => item.score > 0);
+  const out = new Map<number, number>();
+  const meaning = semantic && semantic.size > 0
+    ? candidates.map((lesson) => ({ id: lesson.id, score: semantic.get(lesson.id) ?? 0 })).filter((item) => item.score > 0)
+    : [];
+  if (meaning.length === 0) {
+    for (const item of words) out.set(item.id, item.score);
+    return out;
+  }
+  const byScore = (a: { id: number; score: number }, b: { id: number; score: number }) => b.score - a.score || b.id - a.id;
+  const fused = new Map<number, number>();
+  for (const ranking of [words.sort(byScore), meaning.sort(byScore)]) {
+    for (const [rank, item] of ranking.entries()) fused.set(item.id, (fused.get(item.id) ?? 0) + 1 / (RRF_K + rank + 1));
+  }
+  const best = 2 / (RRF_K + 1);
+  for (const [id, score] of fused) out.set(id, Math.min(1, score / best));
+  return out;
+}
+
+/** Candidate lessons of a turn, before relevance is weighed (for the lookup by meaning). */
+export type TurnLessonScope = Pick<TurnLessonQuery, "scopeKey" | "callerId" | "includeGlobal">;
 
 export interface TurnLessons {
   ids: number[];
@@ -187,8 +238,10 @@ export class LessonStore {
 
   /** Takes one candidate through screening, routing and the learning mode. Never throws for a refused candidate. */
   propose(candidate: LessonCandidate, ctx: ProposeContext): ProposeResult {
-    const mode = this.deps.mode();
-    if (mode === "off") return { status: "refused", reason: "off" };
+    const configured = this.deps.mode();
+    if (configured === "off") return { status: "refused", reason: "off" };
+    // Autonomous work always waits for a person, whatever the mode.
+    const mode = ctx.confirm ? "confirm" : configured;
     const screened = screenLearnedText(cleanLessonText(candidate.text), {
       maxChars: MAX_LESSON_CHARS, scrub: this.deps.scrub, untrusted: ctx.untrusted, trusted: ctx.trusted,
     });
@@ -213,6 +266,8 @@ export class LessonStore {
     // Only a real rewrite of the named lesson goes on; anything else that is already said counts as said again.
     const isRewrite = rewrites !== null && (!same || (same.id === rewrites.id && normalizeFact(same.text) !== normalizeFact(text)));
     if (same && !isRewrite) {
+      // Saying it again would change a live lesson's confidence: autonomous work has no effect before confirmation.
+      if (ctx.confirm) return { status: "refused", reason: "duplicate" };
       const [lesson] = lessons.adjustConfidence([same.id], REINFORCE_DELTA, now);
       return { status: "reinforced", lesson: lesson ?? same };
     }
@@ -224,7 +279,7 @@ export class LessonStore {
         targetId: rewrites ? String(rewrites.id) : null,
         before: rewrites ? lessonState(rewrites) : null,
         after: proposed,
-      });
+      }, { silent: ctx.confirm === "console" });
       return { status: "pending", event };
     }
     if (rewrites) {
@@ -422,13 +477,15 @@ export class LessonStore {
   forTurn(q: TurnLessonQuery): TurnLessons {
     const tools = q.tools ? new Set(q.tools) : null;
     const queryTerms = termsOf(q.query);
-    const scored = this.deps.repos.lessons
+    const candidates = this.deps.repos.lessons
       .candidates({ scopeKey: q.scopeKey, callerId: q.callerId, includeGlobal: q.includeGlobal })
-      .filter((lesson) => lesson.kind !== "tool" || (tools !== null && tools.has(lesson.subject)))
+      .filter((lesson) => lesson.kind !== "tool" || (tools !== null && tools.has(lesson.subject)));
+    const about = fuseRelevance(candidates, queryTerms, q.semantic);
+    const scored = candidates
       .map((lesson) => {
         const kind = lesson.kind as Exclude<LessonKind, "skill">;
         const named = lesson.kind === "tool" && queryTerms.has(lesson.subject.toLowerCase()) ? 0.5 : 0;
-        return { lesson, kind, score: relevance(queryTerms, lesson.text) * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
+        return { lesson, kind, score: (about.get(lesson.id) ?? 0) * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
       })
       .sort((a, b) => b.score - a.score || b.lesson.id - a.lesson.id);
     const taken: Lesson[] = [];
@@ -459,6 +516,11 @@ export class LessonStore {
       ...group("tool", "About tools:", (l) => `- ${l.subject}: ${l.text}`),
     ].join("\n");
     return { ids: taken.map((l) => l.id), section };
+  }
+
+  /** The lessons a turn may carry before they are weighed: what `forTurn` chooses from, for the lookup by meaning. */
+  candidatesFor(q: TurnLessonScope): Lesson[] {
+    return this.deps.repos.lessons.candidates(q);
   }
 
   /** Lines returned with a skill when it is read in a conversation. */

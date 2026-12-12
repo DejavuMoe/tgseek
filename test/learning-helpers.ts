@@ -14,7 +14,7 @@ import { LearningLedger } from "../src/learning/ledger";
 import { createLearning, type Learning } from "../src/learning/wiring";
 import type { LlmGenerateParams } from "../src/llm/types";
 import type { KnowledgeBase } from "../src/memory/kb";
-import { scopeFromKey } from "../src/scope";
+import { scopeFromKey, type Capability } from "../src/scope";
 import { DEFAULT_RUNTIME_SETTINGS, type RuntimeSettingsValues } from "../src/settings";
 import { SkillManager } from "../src/skills/manager";
 import { TaskTracker } from "../src/util/tasks";
@@ -151,6 +151,8 @@ export function learningWorld(opts: WorldOptions = {}) {
   const skills = new SkillManager({ repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts, log: silentLog });
   const tasks = new TaskTracker();
   const state = { respond: opts.respond ?? ((): unknown => new Error("no model answer scripted")) };
+  // What the access rules grant a person (the owner needs none): set per test to move someone's role.
+  const grants = new Map<string, Set<Capability>>();
   const llm = scriptedLlm((system, input, params) => state.respond(system, input, params));
   const learning: Learning = createLearning({
     repos,
@@ -160,6 +162,7 @@ export function learningWorld(opts: WorldOptions = {}) {
     port,
     actions,
     owners: new OwnerDirectory(repos.owners),
+    auth: { capabilitiesFor: async (userId) => new Set(grants.get(userId ?? "") ?? []) },
     ...(opts.kb ? { kb: opts.kb } : {}),
     skills,
     executor: { has: (name) => tools.has(name), visibleNames: () => [...tools], onFailure: () => {} },
@@ -169,7 +172,7 @@ export function learningWorld(opts: WorldOptions = {}) {
     log: silentLog,
     now: clock.now,
   });
-  return { repos, clock, sent, port, actions, settings, tools, skills, tasks, llm, learning, state };
+  return { repos, clock, sent, port, actions, settings, tools, skills, tasks, llm, learning, state, grants };
 }
 
 let eventSeq = 1;

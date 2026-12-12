@@ -584,3 +584,103 @@ describe("pipeline: learning after the turn", () => {
     expect(h.repos.lessons.list().map((l) => l.text)).toEqual(["Run github_search before kb_write"]);
   });
 });
+
+describe("pipeline: what followed a lesson is counted (LN-2)", () => {
+  function carried() {
+    const h = harness();
+    const lesson = h.addLesson("Quote dates in ISO format");
+    const t = h.memberTurn("7", { lessonIds: [lesson.id], replyMessageIds: ["r-7"] });
+    h.record(t);
+    const react = (over: Partial<ReactionSignal>) =>
+      h.pipeline.onReaction({ scopeKey: GROUP_SCOPE, messageId: "r-7", userId: "7", byOwner: false, added: [], removed: [], ...over });
+    const counts = () => {
+      const l = h.repos.lessons.get(lesson.id)!;
+      return { corrected: l.correctedCount, praised: l.praisedCount };
+    };
+    return { h, lesson, t, react, counts };
+  }
+
+  test("a lesson starts at zero; a like counts as praised and a dislike as corrected, once per turn and polarity", () => {
+    const { react, counts } = carried();
+    expect(counts()).toEqual({ corrected: 0, praised: 0 });
+    expect(react({ added: ["👍"] })).toBe(true);
+    expect(counts()).toEqual({ corrected: 0, praised: 1 });
+    // The reaction is taken back and given again: still one.
+    expect(react({ removed: ["👍"] })).toBe(true);
+    expect(react({ added: ["👍"] })).toBe(true);
+    expect(counts()).toEqual({ corrected: 0, praised: 1 });
+    // The mind changes: corrected counts once, however often it flips.
+    expect(react({ added: ["👎"] })).toBe(true);
+    expect(counts()).toEqual({ corrected: 1, praised: 1 });
+    expect(react({ removed: ["👎"] })).toBe(true);
+    expect(react({ added: ["👎"] })).toBe(true);
+    expect(counts()).toEqual({ corrected: 1, praised: 1 });
+  });
+
+  test("taking a dislike back and giving it again does not lower the lesson again; the lesson is never retired by toggling", () => {
+    const { h, lesson, react } = carried();
+    expect(react({ added: ["👎"] })).toBe(true);
+    expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.7);
+    for (let i = 0; i < 6; i++) {
+      expect(react({ removed: ["👎"] })).toBe(true);
+      expect(react({ added: ["👎"] })).toBe(true);
+    }
+    expect(h.repos.lessons.get(lesson.id)).toMatchObject({ confidence: expect.closeTo(0.7, 5), retiredAt: null, correctedCount: 1 });
+    // Likes are deduplicated the same way.
+    expect(react({ added: ["👍"] })).toBe(true);
+    expect(react({ removed: ["👍"] })).toBe(true);
+    expect(react({ added: ["👍"] })).toBe(true);
+    expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.75);
+  });
+
+  test("a retry counts as corrected without moving confidence, so a later dislike still lowers it once", () => {
+    const h = harness();
+    const lesson = h.addLesson("Reset steps first");
+    const first = h.turn({ userText: "How do I reset my router password", lessonIds: [lesson.id], replyMessageIds: ["r-1"] });
+    h.say(first, [["user", first.userText]]);
+    h.record(first);
+    h.clock.advance(MIN);
+    h.record(h.turn({ userText: "how can I reset the router password?" }));
+    expect(h.repos.lessons.get(lesson.id)).toMatchObject({ correctedCount: 1, confidence: 0.8 });
+    expect(h.pipeline.onReaction({ scopeKey: OWNER_DM, messageId: "r-1", userId: OWNER_ID, byOwner: true, added: ["👎"], removed: [] })).toBe(true);
+    expect(h.repos.lessons.get(lesson.id)).toMatchObject({ correctedCount: 1 });
+    expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.7);
+  });
+
+  test("a correction in words counts once; asking the same thing again counts as corrected once, and a later correction does not double it", async () => {
+    const { h, t, counts } = carried();
+    h.clock.advance(MIN);
+    h.extract.next = { correction: "Use ISO dates" };
+    await h.learnNow(h.memberTurn("7", { userText: "No, use ISO dates please" }));
+    expect(h.repos.outcomes.get(t.turnId)).toMatchObject({ feedback: -1 });
+    expect(counts()).toEqual({ corrected: 1, praised: 0 });
+
+    // A retry of a turn that carried the lesson counts as corrected, once.
+    const retry = harness();
+    const lesson = retry.addLesson("Reset steps first");
+    const first = retry.turn({ userText: "How do I reset my router password", lessonIds: [lesson.id] });
+    retry.say(first, [["user", first.userText]]);
+    retry.record(first);
+    retry.clock.advance(MIN);
+    const again = retry.turn({ userText: "how can I reset the router password?" });
+    retry.record(again);
+    expect(retry.repos.lessons.get(lesson.id)!.correctedCount).toBe(1);
+    retry.record(retry.turn({ userText: "how can I reset my router password" }));
+    expect(retry.repos.lessons.get(lesson.id)!.correctedCount).toBe(1);
+  });
+
+  test("a turn that carried no lesson changes nothing, and lessons it did not carry are untouched", () => {
+    const { h, lesson, react, counts } = carried();
+    const other = h.addLesson("Prefer short answers");
+    expect(react({ added: ["👍"] })).toBe(true);
+    expect(h.repos.lessons.get(other.id)).toMatchObject({ correctedCount: 0, praisedCount: 0 });
+    expect(h.repos.lessons.get(lesson.id)!.praisedCount).toBe(1);
+    expect(counts()).toEqual({ corrected: 0, praised: 1 });
+  });
+
+  test("a lesson used in a turn records its use count and last used time", async () => {
+    const { h, lesson } = carried();
+    h.repos.lessons.markUsed([lesson.id], h.clock.t);
+    expect(h.repos.lessons.get(lesson.id)).toMatchObject({ useCount: 1, lastUsedAt: h.clock.t });
+  });
+});

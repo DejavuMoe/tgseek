@@ -99,6 +99,7 @@ Also there:
 - **Daily learning budget (tokens)**, default 200 000 (`0` for no limit). It covers the review after a turn, the daily reflection, skill drafting and the summaries of work records. When it is used up, learning pauses until the next day and the owner is told once. Answers are not affected.
 - **Daily reflection**: the nightly review of recent work, which can also rewrite, merge and retire lessons. Besides the short record of each problem it reads the finished work and a short excerpt of the conversation behind it, always only the owner's own, the moderators' of that conversation or that one member's.
 - **Weekly summary**: the weekly message to the owner.
+- **Learn from automated runs** (`autonomousLearningEnabled`, default on): a goal, a scheduled job or a background task that has finished may leave a proposal. It is judged by the role of whoever created it, looked up again at that moment, and it always waits for approval, whatever the modes above say. An owner's proposal comes to the owner's private chat with the usual buttons; a moderator's or a member's is listed only under **Agent & RBAC → Learning → Learning log**, and nothing about it is sent to an owner's chat. A run started by other members' text, and anything copied from what a tool returned, teaches nothing.
 
 To stop learning from one conversation, open it under **Agent & RBAC → Memory & chats**, press **Learning** and switch off **Learn from this conversation**. Nothing new is learned there; what was learned before stays in use until you retire it.
 

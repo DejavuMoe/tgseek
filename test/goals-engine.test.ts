@@ -5,6 +5,7 @@ import { createRepos } from "../src/db/repo";
 import { MAX_GOAL_STATE_BYTES } from "../src/db/repo/goals";
 import { GoalEngine, GoalError, MAX_ACTIVE_GOALS_PER_SCOPE } from "../src/goals/engine";
 import { errorText, setDefaultLocale } from "../src/i18n";
+import type { AutonomousRun } from "../src/learning/autonomous";
 import type { LlmGenerateParams } from "../src/llm/types";
 import { registerSecret } from "../src/logger";
 import { PlaybookRegistry } from "../src/playbooks";
@@ -30,7 +31,7 @@ const MIN = 60_000;
 const call = (name: string, args: unknown, id = "call-1") => ({ id, name, argumentsJson: JSON.stringify(args) });
 type Responder = ConstructorParameters<typeof FakeLlm>[0];
 
-function fixture(responder: Responder = () => ({ text: "[SKIP]" })) {
+function fixture(responder: Responder = () => ({ text: "[SKIP]" }), extra: Partial<ConstructorParameters<typeof GoalEngine>[0]> = {}) {
   const repos = freshRepos();
   const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
   const { port, fake } = makePort(repos, undefined, privacy);
@@ -40,7 +41,7 @@ function fixture(responder: Responder = () => ({ text: "[SKIP]" })) {
   const services = makeServices(repos, port, { privacy, tools: executor });
   const engine = new GoalEngine({
     repos, llm, port, executor, auth: services.auth, owners: services.owners, services: () => services,
-    privacy, timeZone: "Asia/Shanghai", log: silentLog, now: () => clock.now, eventCooldownMs: 5 * MIN,
+    privacy, timeZone: "Asia/Shanghai", log: silentLog, now: () => clock.now, eventCooldownMs: 5 * MIN, ...extra,
   });
   services.goals = engine;
   cleanup.push(() => repos.db.close(), () => engine.drain(1_000));
@@ -202,6 +203,68 @@ describe("heartbeat wakeups", () => {
 });
 
 // ---------------------------------------------------------------------------
+
+describe("learning hook (LN-1)", () => {
+  test("a finished run is reported with its kind, lane and creator; an event run is marked as such and ADMIN creators have no id", async () => {
+    const runs: AutonomousRun[] = [];
+    const f = fixture(() => ({ text: "Checked, nothing new." }), { autonomous: (run) => void runs.push(run) });
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch releases", objective: "Track the v2 release",
+      successCriteria: "v2 is out", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    expect(f.engine.tick()).toBe(1);
+    await waitFor(() => runs.length === 1);
+    expect(runs[0]).toMatchObject({
+      runKind: "goal", scopeKey: GROUP_SCOPE, laneKey: `goal:${goal.id}`, creatorUserId: OWNER_ID, creatorOrigin: "owner", trigger: "creator",
+      title: "Watch releases", status: "ok", summary: "Checked, nothing new.", toolRuns: [], skillIds: [],
+    });
+    expect(runs[0]!.objective).toContain("Track the v2 release");
+    expect(runs[0]!.turnId).toBeTruthy();
+
+    // A member's goal: the creator is a member of that group, and text of other members starts an event run.
+    f.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat", "task"], OWNER_ID);
+    const mine = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: "7", byOwner: false, title: "Outages", objective: "Help with outages", eventTrigger: { keywords: ["outage"] },
+    });
+    expect(f.engine.onInboundMessage({ scopeKey: GROUP_SCOPE, senderId: "8", senderName: "Bob", text: "an outage right now" })).toBe(1);
+    await waitFor(() => runs.length === 2);
+    expect(runs[1]).toMatchObject({ laneKey: `goal:${mine.id}`, creatorUserId: "7", trigger: "event" });
+
+    const admin = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: ADMIN_ACTOR, byOwner: true, title: "Console goal", objective: "Do it", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    expect(f.engine.trigger(admin.id, "manual")).toBe(true);
+    await waitFor(() => runs.length === 3);
+    expect(runs[2]).toMatchObject({ laneKey: `goal:${admin.id}`, creatorUserId: null, creatorOrigin: null, trigger: "creator" });
+  });
+
+  test("the outcome follows the delivery: a report that could not be sent is a failed run, never 'ok'", async () => {
+    const runs: AutonomousRun[] = [];
+    const f = fixture(() => ({ text: "Something to report." }), { autonomous: (run) => void runs.push(run) });
+    f.fake.handlers.send = () => {
+      throw new Error("chat unreachable");
+    };
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch", objective: "Watch it", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    f.engine.tick();
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
+    expect(f.repos.goals.latestRun(goal.id)).toMatchObject({ status: "failed" });
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.status).toBe("failed");
+    expect(runs.some((run) => run.status === "ok")).toBe(false);
+  });
+
+  test("a failing hook never fails the run", async () => {
+    const f = fixture(() => ({ text: "Fine." }), { autonomous: () => { throw new Error("hook broke"); } });
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch", objective: "Watch it", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    f.engine.tick();
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
+    expect(f.repos.goals.latestRun(goal.id)).toMatchObject({ status: "acted" });
+  });
+});
 
 describe("schedule_followup", () => {
   test("a member's follow-up fires once and completes itself, unless the wakeup reschedules it", async () => {

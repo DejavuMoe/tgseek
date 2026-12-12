@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Earlier work comes to mind.** When a message resembles work you did before in the same conversation, the turn carries up to two one-line notes (date, title, how it ended) and a hint that `session_search` has the details. Only your own work, only in that conversation, and only while you still hold the authority it ran under. Off with the work-records mode `off`.
+- **Search by meaning for work records and lessons.** With an `embedding` slot, `session_search`, the notes above and the lessons a turn carries also find text that says it in other words. Without one, or when it is slow or fails, the word search answers as before.
+- **A record per lesson.** Each lesson counts how often it was carried, how often the turn that carried it was corrected or praised, and when it was last used. **Learning → Lessons** shows it, with a warning on a lesson that is corrected more often than praised.
+- **Goals, scheduled jobs and background tasks can teach.** Their runs now write outcomes (with the kind of run and its creator) and count the skills they read. A lesson from such a run is judged by its creator's role as it is at that moment, and every proposal waits for approval whatever the learning mode: an owner's in the owner's chat, a moderator's or a member's only under **Learning** in the console. A run started by other members' text teaches nothing. New setting **Learn from automated runs** (`autonomousLearningEnabled`, default on).
+- **Storage upgrades to schema `v11`** (additive): tables for sandbox records, stored tasks and the vectors above, a place for skill files, and the new run and lesson columns.
 - **`/learned` shows what the bot learned here.** Anyone the bot serves can send it to see, in that conversation, how the bot answers them, what it noted about them and the profile entries shown there; an owner also sees what was learned for the whole conversation, and in their own direct chat the lessons that hold everywhere. It is read only, runs no model, never shows another member's items or another conversation's, and points to `/forget me`; undoing a single item stays with the owner.
 
 ### Changed
