@@ -84,6 +84,8 @@
       mode(t("lrn.modes.skill"), modes.learningMode),
       flag(t("lrn.modes.reflection"), modes.reflectionEnabled),
       flag(t("lrn.modes.weekly"), modes.learningWeeklySummary),
+      // Automated runs only ever propose lessons: with the setting off, or lessons off, nothing is learned from them.
+      flag(t("lrn.modes.autonomous"), modes.autonomousLearningEnabled === true && modes.lessonLearningMode !== "off"),
     ];
   }
 </script>

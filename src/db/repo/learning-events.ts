@@ -16,7 +16,8 @@ export type LearningAction = (typeof LEARNING_ACTIONS)[number];
 export const LEARNING_STATUSES = ["pending", "applied", "rejected", "undone"] as const;
 export type LearningStatus = (typeof LEARNING_STATUSES)[number];
 
-export const LEARNING_EVENT_SOURCES = ["turn", "reflection", "skill-lifecycle", "tool", "admin", "plugin"] as const;
+/** `autonomous`: learned from the record of a goal run, a scheduled agent job or a background task (always confirmed). */
+export const LEARNING_EVENT_SOURCES = ["turn", "reflection", "skill-lifecycle", "tool", "admin", "plugin", "autonomous"] as const;
 export type LearningEventSource = (typeof LEARNING_EVENT_SOURCES)[number];
 
 /** Resolved entries are kept this long; pending ones this long before they lapse. */
@@ -192,6 +193,13 @@ export class LearningEventsRepo {
          WHERE id = $id AND status = $from`,
       )
       .run({ id, from, to, by, at: patch.at ?? Date.now(), target: patch.targetId ?? null, after: stateJson(patch.after) }).changes > 0;
+  }
+
+  /** How many entries of one source still wait for a person (all of them, however many there are). */
+  countPendingBySource(source: LearningEventSource): number {
+    return this.db
+      .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM learning_events WHERE status = 'pending' AND source = ?")
+      .get(source)!.n;
   }
 
   /** Newest first. */

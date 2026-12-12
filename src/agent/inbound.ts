@@ -47,7 +47,9 @@ import type { FinishedTurn, LearningPipeline } from "../learning/pipeline";
 import type { GoalEngine } from "../goals/engine";
 import type { CuratedNotes } from "../memory/notes";
 import { isOwnDirectChat, profileLines, ProfileStore } from "../memory/profile";
+import type { EpisodeRecall } from "../memory/episode-recall";
 import { recallMemories, recallQueryOf } from "../memory/search";
+import type { SemanticRecall } from "../memory/semantic";
 import { KbCitations } from "../kb/citations";
 import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
@@ -477,7 +479,11 @@ export interface InboundDeps {
   /** Curated notes injected whole: a conversation's `MEMORY.md`, and for owner turns `USER.md`. */
   notes?: Pick<CuratedNotes, "memoryNote" | "userNote"> | null;
   /** The few lessons a turn carries (the caller's, the conversation's, the visible tools', an owner's global ones). */
-  lessons?: Pick<LessonStore, "forTurn"> | null;
+  lessons?: (Pick<LessonStore, "forTurn"> & Partial<Pick<LessonStore, "candidatesFor">>) | null;
+  /** Lessons and episodes found by meaning as well as by words (RM-2); absent: the word index alone. */
+  semantic?: Pick<SemanticRecall, "lessonSimilarities"> | null;
+  /** Notes on earlier work of the caller in this conversation (RM-1); absent: none. */
+  episodeRecall?: Pick<EpisodeRecall, "forTurn"> | null;
   /** Learning after the turn: the outcome record, feedback, facts and lessons; and reactions on replies. */
   learning?: Pick<LearningPipeline, "turnEnded" | "onReaction"> | null;
   /** Event triggers of persistent goals (keywords, member joins); evaluated off the turn path. */
@@ -924,9 +930,14 @@ export class InboundPipeline {
     };
     // Memories and knowledge-base passages are looked up side by side; both share the query embedding.
     const citations = new KbCitations();
-    const [recallHits, knowledge] = await Promise.all([
+    const [recallHits, knowledge, earlierWork] = await Promise.all([
       deps.services.memoryRecall ? deps.services.memoryRecall.recall(recallQuery) : recallMemories(repos, recallQuery),
       this.retrieveKnowledge(scope.key, isOwnerDm, cfg.kbAnswerMode === "strict", recallQuery.query, citations, subject),
+      // Earlier work of this caller here (never a random remark's business: it runs without tools or notes).
+      t.wake === "random" ? null : this.episodesFor({
+        scopeKey: scope.key, query: recallQueryOf(msg.text, [], msg.replyTo?.text), subject, embedBudgetMs: RECALL_EMBED_BUDGET_MS, now,
+        caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps, modTools: t.tools?.mod },
+      }, isOwnerDm),
     ]);
     // The caller's own profile only, filtered by where the turn happens (private facts stay in their direct chat).
     const { recalledIds, ...memory } = promptMemoryLines(repos, scope, {
@@ -958,6 +969,7 @@ export class InboundPipeline {
       memoriesNotShown,
       notes,
       lessons: turnLessons.section,
+      episodes: earlierWork?.section ?? null,
       ownerNote,
       knowledge,
       summary: c.summary,
@@ -1003,7 +1015,7 @@ export class InboundPipeline {
     const withheld = deps.executor.withheld(toolCtx, visible);
     const noMemberActions = t.wake === "random" || !deps.executor.offersMemberActions(toolCtx, visible);
     // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner.
-    const turnLessons = this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm);
+    const turnLessons = await this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm, subject);
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
     // The reply as the reader sees it arrive: a draft in a direct chat (a port that cannot show one
     // falls back to "typing…"), a placeholder that is edited into the reply in a group, nothing elsewhere.
@@ -1352,10 +1364,33 @@ export class InboundPipeline {
     }
   }
 
-  /** The lessons a turn carries; a failed lookup costs the turn its lessons, never the reply. */
-  private lessonsFor(query: Parameters<LessonStore["forTurn"]>[0], isOwnerDm: boolean): TurnLessons {
+  /** The notes on earlier work a turn carries; a failed lookup costs the turn its notes, never the reply. */
+  private async episodesFor(query: Parameters<EpisodeRecall["forTurn"]>[0], isOwnerDm: boolean): Promise<{ ids: number[]; section: string | null } | null> {
     try {
-      const picked = this.deps.lessons?.forTurn(query);
+      const picked = await this.deps.episodeRecall?.forTurn(query);
+      if (!picked?.section) return null;
+      return { ids: picked.ids, section: this.deps.services.privacy.forModel(redact(picked.section), isOwnerDm) };
+    } catch (err) {
+      this.deps.log.debug("recalling earlier work failed", { scopeKey: query.scopeKey, err });
+      return null;
+    }
+  }
+
+  /** The lessons a turn carries; a failed lookup costs the turn its lessons, never the reply. */
+  private async lessonsFor(query: Parameters<LessonStore["forTurn"]>[0], isOwnerDm: boolean, subject?: BudgetSubject): Promise<TurnLessons> {
+    try {
+      // Lessons that say it in other words are found by meaning when an embedding model is assigned; otherwise by words alone.
+      let semantic: ReadonlyMap<number, number> | undefined;
+      if (this.deps.semantic && this.deps.lessons?.candidatesFor) {
+        try {
+          semantic = await this.deps.semantic.lessonSimilarities({
+            candidates: this.deps.lessons.candidatesFor(query), query: query.query, subject, embedBudgetMs: RECALL_EMBED_BUDGET_MS,
+          });
+        } catch (err) {
+          this.deps.log.debug("lessons by meaning failed", { scopeKey: query.scopeKey, err });
+        }
+      }
+      const picked = this.deps.lessons?.forTurn({ ...query, semantic });
       if (!picked?.section) return { ids: [], section: null };
       return { ids: picked.ids, section: this.deps.services.privacy.forModel(redact(picked.section), isOwnerDm) };
     } catch (err) {

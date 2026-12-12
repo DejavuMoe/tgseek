@@ -95,8 +95,9 @@ export interface SkillLifecycleDeps {
   now?: () => number;
 }
 
-function eventSource(source: SkillProposal["source"]): LearningEventSource {
-  return source === "reflection" ? "reflection" : source === "learning" ? "skill-lifecycle" : "tool";
+function eventSource(input: Pick<SkillProposal, "source" | "autonomous">): LearningEventSource {
+  if (input.autonomous) return "autonomous";
+  return input.source === "reflection" ? "reflection" : input.source === "learning" ? "skill-lifecycle" : "tool";
 }
 
 function toolNames(episode: Pick<Episode, "tools">): Set<string> {
@@ -161,7 +162,7 @@ export class SkillLifecycle {
     const evidence: LearningEvidence = { ...(input.evidence ?? {}), ...(reason ? { reason } : {}) };
     const base = {
       kind: "skill" as const, scopeKey: "global", origin: "owner" as const, originUserId: input.ownerId ?? null,
-      source: eventSource(input.source), evidence,
+      source: eventSource(input), evidence,
     };
     if (!result.applied) {
       const { draft } = result;
@@ -290,9 +291,13 @@ export class SkillLifecycle {
    * reflection, repeated work). Null while skill learning is off or the text
    * was refused; the owner is told through the ledger (`onProposal`).
    */
-  propose(input: Omit<SkillProposal, "mode" | "source" | "silent">, source: "learning" | "reflection" = "learning"): SkillProposalResult | null {
-    const mode = this.mode();
-    if (!mode) return null;
+  propose(
+    input: Omit<SkillProposal, "mode" | "source" | "silent">, source: "learning" | "reflection" = "learning", opts: { confirmOnly?: boolean } = {},
+  ): SkillProposalResult | null {
+    const configured = this.mode();
+    if (!configured) return null;
+    // Autonomous work waits for a person whatever the mode says (`off` still stops it).
+    const mode = opts.confirmOnly ? "confirm" : configured;
     if (input.content !== undefined && !this.safe(input.content)) {
       this.deps.log?.info("skill text was refused (secret, server detail or instruction)", { skill: input.skillId });
       return null;
@@ -303,7 +308,9 @@ export class SkillLifecycle {
   // ---- refinement --------------------------------------------------------------
 
   /** A corrected or failed owner turn that read the skill proposes its revision. At most one per skill and day. */
-  proposeRevision(input: { skillId: string; content: string; reason?: string; evidence?: LearningEvidence; ownerId?: string | null }): SkillProposalResult | null {
+  proposeRevision(
+    input: { skillId: string; content: string; reason?: string; evidence?: LearningEvidence; ownerId?: string | null; autonomous?: boolean },
+  ): SkillProposalResult | null {
     const skill = this.deps.skills.get(input.skillId);
     if (!skill || skill.content === input.content) return null;
     // A draft that waits for the owner is filed under its draft id, so the skill is looked up in the entry itself.
@@ -312,7 +319,10 @@ export class SkillLifecycle {
       .some((event) => event.source !== "tool" && (event.targetId === input.skillId || event.after?.skillId === input.skillId));
     if (recent) return null;
     const { reason: _reason, ...evidence } = input.evidence ?? {};
-    return this.propose({ skillId: input.skillId, content: input.content, reason: input.reason, evidence, ownerId: input.ownerId, expect: "update" });
+    return this.propose(
+      { skillId: input.skillId, content: input.content, reason: input.reason, evidence, ownerId: input.ownerId, expect: "update", ...(input.autonomous ? { autonomous: true } : {}) },
+      "learning", { confirmOnly: input.autonomous === true },
+    );
   }
 
   // ---- creation ----------------------------------------------------------

@@ -87,6 +87,8 @@ In **Agent & RBAC → Memory & chats**, switch the view to **Sessions** and open
 | **Outline** (`outline`) | No model call. The record is built from the request, the tool names and the end of the reply. |
 | **Off** (`off`) | No records are written. Existing ones stay until you delete them. |
 
+Work records come to mind by themselves: when a message resembles earlier work of the same person in the same conversation, the turn carries up to two one-line notes (date, title, how it ended) and a hint that `session_search` has the details. They are found by words and, with an `embedding` slot assigned, by meaning. **Off** switches the notes off too.
+
 ## Searching the chat history
 
 Every member who may talk to the bot can ask it to find an earlier message of the conversation by keyword (*"find the message about the invoice"*). The bot answers with short snippets and links. Listing everything a person wrote, listing a time range and exporting the history stay with moderators and the owner.

@@ -130,8 +130,11 @@ describe("learning API: overview", () => {
     const body = await read(response);
     expect(body.modes).toEqual({
       factLearningMode: "auto", lessonLearningMode: "confirm", preferenceLearningMode: "confirm", learningMode: "auto",
-      reflectionEnabled: true, learningDailyTokens: 5_000, learningWeeklySummary: true,
+      reflectionEnabled: true, learningDailyTokens: 5_000, learningWeeklySummary: true, autonomousLearningEnabled: true,
     });
+    // A switched-off setting is reported as off, never as the default.
+    runtimeSettings.update({ autonomousLearningEnabled: false });
+    expect((await read(await api.call("learning/overview"))).modes).toMatchObject({ autonomousLearningEnabled: false, lessonLearningMode: "confirm" });
     expect(body.budget).toMatchObject({ used: 400, exhausted: false });
     expect(body.pending).toBe(1);
     expect(body.lessons).toEqual({ added: 1, retired: 0, live: 1 });
@@ -250,6 +253,17 @@ describe("learning API: lessons", () => {
     expect((await read(await api.call("learning/lessons?retired=1"))).lessons.map((l: Json) => l.id)).toEqual([lesson.id]);
     expect((await read(await api.call(`learning/lessons/${lesson.id}/restore`, "POST"))).lesson).toMatchObject({ id: lesson.id, retiredAt: null });
     expect((await api.call(`learning/lessons/${lesson.id}/restore`, "POST")).status).toBe(404);
+  });
+
+  test("the list carries how often a lesson was corrected and praised, and when it was last used (LN-2)", async () => {
+    const { api, repos } = await signedIn();
+    const { lesson } = repos.lessons.add({ kind: "global", scopeKey: "global", text: "Use metric units", origin: "owner", source: "turn" });
+    repos.lessons.markUsed([lesson.id], 1_700_000_000_000);
+    repos.lessons.recordFeedback([lesson.id], -1);
+    repos.lessons.recordFeedback([lesson.id], -1);
+    repos.lessons.recordFeedback([lesson.id], 1);
+    const listed = await read(await api.call("learning/lessons"));
+    expect(listed.lessons[0]).toMatchObject({ useCount: 1, lastUsedAt: 1_700_000_000_000, correctedCount: 2, praisedCount: 1 });
   });
 
   test("a reach that does not fit, bad text and a body that is not JSON are refused", async () => {

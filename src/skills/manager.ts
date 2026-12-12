@@ -222,6 +222,8 @@ export interface SkillProposal {
   mode: SkillLearningMode;
   /** Refuse unless the skill is new (`create`) or already exists (`update`). */
   expect?: "create" | "update";
+  /** Learned from the record of an autonomous run (a goal, an agent job, a background task); the ledger says so. */
+  autonomous?: boolean;
 }
 
 export type SkillProposalResult =

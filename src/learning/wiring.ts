@@ -7,7 +7,7 @@
  * Nothing here decides a permission: the services only record what was
  * learned and hand prompt text to turns that are already authorized.
  */
-import type { OwnerDirectory } from "../auth";
+import type { AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import type { Repos } from "../db/repo";
 import { LEDGER_PENDING_MS } from "../db/repo/learning-events";
@@ -18,18 +18,19 @@ import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { AutoExtractService, type AutoExtractDeps } from "../memory/auto-extract";
 import type { KnowledgeBase } from "../memory/kb";
-import { GLOBAL_SCOPE_KEY } from "../scope";
+import { GLOBAL_SCOPE_KEY, parseScopeKey } from "../scope";
 import type { RuntimeSettingsValues } from "../settings";
 import type { SkillManager } from "../skills/manager";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext } from "../tools/types";
 import type { TaskTracker } from "../util/tasks";
+import { AutonomousLearning } from "./autonomous";
 import { LearningLedger } from "./ledger";
 import { LESSONS_FILE, LessonStore } from "./lessons";
 import { LearningPipeline } from "./pipeline";
 import { PreferenceLearner } from "./preferences";
 import { ReflectionService } from "./reflection";
-import { LearningBudget } from "./safety";
+import { LearningBudget, personOriginOf, type CreatorCheck } from "./safety";
 import { SkillLifecycle } from "./skills";
 
 /** How often the early-reflection check runs. */
@@ -43,7 +44,10 @@ export interface LearningWiringDeps {
   settings: { readonly values: RuntimeSettingsValues };
   port: Pick<ActionPort, "sendHtml">;
   actions?: Pick<ActionTokenStore, "issue" | "registerKind">;
-  owners: Pick<OwnerDirectory, "dmScopes">;
+  /** Owner direct chats for the notices, and who is an owner (the creator of an autonomous run is looked up again). */
+  owners: Pick<OwnerDirectory, "dmScopes" | "isOwner">;
+  /** What the creator of an autonomous run may do in a conversation right now. */
+  auth: Pick<AuthService, "capabilitiesFor">;
   kb?: Pick<KnowledgeBase, "read" | "write">;
   skills: SkillManager;
   executor: Pick<ToolExecutor, "has" | "visibleNames" | "onFailure">;
@@ -68,6 +72,8 @@ export interface Learning {
   skillLifecycle: SkillLifecycle;
   preferences: PreferenceLearner;
   pipeline: LearningPipeline;
+  /** Goal runs, scheduled agent jobs and background tasks: their outcome and what they may teach (LN-1). */
+  autonomous: AutonomousLearning;
   reflection: ReflectionService;
   /** Whether a conversation learns at all (its own switch; default on). */
   enabledFor(scopeKey: string): boolean;
@@ -172,6 +178,30 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     signal: deps.signal,
     now,
   });
+  // What the creator of an autonomous run is now, from the owner directory and the access rules (never from the run's record).
+  const creator: CreatorCheck = async (scopeKey, userId) => {
+    const scope = parseScopeKey(scopeKey);
+    if (!scope) return null;
+    const isOwner = deps.owners.isOwner(scope.instanceId, userId);
+    const caps = isOwner ? new Set<string>() : await deps.auth.capabilitiesFor(userId, scope);
+    return personOriginOf({ isOwner, caps, scope, userId });
+  };
+  const autonomous = new AutonomousLearning({
+    repos,
+    llm,
+    slotAvailable: deps.slotAvailable,
+    lessons,
+    skills: skillLifecycle,
+    budget,
+    settings: () => ({ autonomousLearningEnabled: values().autonomousLearningEnabled, lessonLearningMode: values().lessonLearningMode }),
+    learningEnabled: enabledFor,
+    creator,
+    tasks: deps.tasks,
+    scrub: deps.scrub,
+    log: log.child({ mod: "autonomous-learning" }),
+    signal: deps.signal,
+    now,
+  });
   const reflection = new ReflectionService({
     repos,
     llm,
@@ -192,7 +222,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
   });
 
   return {
-    ledger, budget, lessons, autoExtract, skillLifecycle, preferences, pipeline, reflection, enabledFor,
+    ledger, budget, lessons, autoExtract, skillLifecycle, preferences, pipeline, autonomous, reflection, enabledFor,
     autonomousLessons(ctx, query) {
       try {
         const picked = lessons.forTurn({

@@ -128,15 +128,24 @@ export interface EpisodeQuery {
 }
 
 export class EpisodesRepo {
+  /** Told of every stored episode, so its vector can be made; the write never fails because of it. */
+  onChange: ((episode: Pick<Episode, "id" | "scopeKey">) => void) | null = null;
+
   constructor(private readonly db: Db) {}
 
   /** Stores one episode and moves its lane's cursor past it. */
   insert(e: NewEpisode): number {
-    return this.db.transaction(() => {
+    const id = this.db.transaction(() => {
       const id = this.insertRow(e);
       this.advance(e.laneKey, e.scopeKey, e.lastEventId, e.createdAt ?? Date.now());
       return id;
     })();
+    try {
+      this.onChange?.({ id, scopeKey: e.scopeKey });
+    } catch {
+      // Indexing is best effort.
+    }
+    return id;
   }
 
   /**
@@ -307,6 +316,89 @@ export class EpisodesRepo {
          ORDER BY ended_at DESC, id DESC LIMIT ?`,
       )
       .all(...lanes, opts.from, Math.max(1, opts.limit))
+      .map(toEpisode);
+  }
+
+  // ---- vectors (RM-2) -----------------------------------------------------------
+
+  /** An episode of any conversation by id, for the indexer (it reads no caller's records for a prompt). */
+  getById(id: number): Episode | null {
+    const row = this.db.query<Row, [number]>("SELECT * FROM episodes WHERE id = ?").get(id);
+    return row ? toEpisode(row) : null;
+  }
+
+  /** Episodes without a vector of `model`, after `afterId`. */
+  pendingEmbeddings(model: string, afterId: number, limit: number): Episode[] {
+    return this.db
+      .query<Row, [string, number, number]>(
+        `SELECT e.* FROM episodes e LEFT JOIN episode_embeddings v ON v.episode_id = e.id
+         WHERE (v.model IS NULL OR v.model != ?1) AND e.id > ?2 ORDER BY e.id LIMIT ?3`,
+      )
+      .all(model, afterId, limit)
+      .map(toEpisode);
+  }
+
+  /** Stores the unit-length vector of an episode; false when the episode is gone or the vector is unusable. */
+  saveEmbedding(episode: Pick<Episode, "id">, model: string, vector: Float32Array): boolean {
+    let sum = 0;
+    for (const value of vector) sum += value * value;
+    if (!model.trim() || !Number.isFinite(sum) || sum === 0) return false;
+    const norm = Math.sqrt(sum);
+    const blob = new Uint8Array(vector.map((value) => value / norm).buffer);
+    return this.db
+      .query(
+        `INSERT INTO episode_embeddings (episode_id, model, dim, vector, updated_at)
+         SELECT id, $model, $dim, $blob, $now FROM episodes WHERE id = $id
+         ON CONFLICT(episode_id) DO UPDATE SET model = excluded.model, dim = excluded.dim,
+           vector = excluded.vector, updated_at = excluded.updated_at`,
+      )
+      .run({ model, dim: vector.length, blob, now: Date.now(), id: episode.id }).changes > 0;
+  }
+
+  /** Models that have vectors among one caller's episodes in one conversation. */
+  embeddingModels(scopeKey: string, callerId: string): string[] {
+    return this.db
+      .query<{ model: string }, [string, string]>(
+        `SELECT DISTINCT v.model FROM episodes e JOIN episode_embeddings v ON v.episode_id = e.id
+         WHERE e.scope_key = ?1 AND e.caller_id = ?2`,
+      )
+      .all(scopeKey, callerId)
+      .map((row) => row.model);
+  }
+
+  /** Fingerprint of the vectors `embeddingVectors` would return, so a cache can tell when to reload. */
+  embeddingStamp(scopeKey: string, callerId: string, model: string): string {
+    const row = this.db
+      .query<{ n: number; t: number; s: number }, [string, string, string]>(
+        `SELECT COUNT(*) AS n, COALESCE(MAX(v.updated_at), 0) AS t, COALESCE(SUM(v.episode_id), 0) AS s
+         FROM episodes e JOIN episode_embeddings v ON v.episode_id = e.id
+         WHERE e.scope_key = ?1 AND e.caller_id = ?2 AND v.model = ?3`,
+      )
+      .get(scopeKey, callerId, model)!;
+    return `${row.n}:${row.t}:${row.s}`;
+  }
+
+  /**
+   * The vectors of one caller's episodes in one conversation, for one model. `from` keeps only episodes that ended at or
+   * after it, so a date window is applied before any ranking cuts the candidates.
+   */
+  embeddingVectors(scopeKey: string, callerId: string, model: string, from?: number): Array<{ id: number; dim: number; vector: Uint8Array }> {
+    return this.db
+      .query<{ id: number; dim: number; vector: Uint8Array }, [string, string, string, number]>(
+        `SELECT v.episode_id AS id, v.dim, v.vector FROM episodes e JOIN episode_embeddings v ON v.episode_id = e.id
+         WHERE e.scope_key = ?1 AND e.caller_id = ?2 AND v.model = ?3 AND e.ended_at >= ?4 ORDER BY v.episode_id`,
+      )
+      .all(scopeKey, callerId, model, from ?? Number.MIN_SAFE_INTEGER);
+  }
+
+  /** Episodes of one caller in one conversation by id. */
+  getMany(scopeKey: string, callerId: string, ids: readonly number[]): Episode[] {
+    if (ids.length === 0) return [];
+    return this.db
+      .query<Row, Array<string | number>>(
+        `SELECT * FROM episodes WHERE scope_key = ? AND caller_id = ? AND id IN (${ids.map(() => "?").join(",")})`,
+      )
+      .all(scopeKey, callerId, ...ids)
       .map(toEpisode);
   }
 

@@ -229,6 +229,9 @@
                   {#if lesson.useCount}
                     <span class="tnum" title={lesson.lastUsedAt ? t("mem.usedTip", { when: datetimeFull(lesson.lastUsedAt) }) : undefined}>{t("mem.used", { n: lesson.useCount })}</span>
                   {:else}<span>{t("lsn.unused")}</span>{/if}
+                  {#if lesson.praisedCount}<span class="tnum">{t("lsn.praised", { n: lesson.praisedCount })}</span>{/if}
+                  {#if lesson.correctedCount}<span class="tnum">{t("lsn.corrected", { n: lesson.correctedCount })}</span>{/if}
+                  {#if lesson.correctedCount >= 2 && lesson.correctedCount > lesson.praisedCount}<Badge tone="warn">{t("lsn.correctedOften")}</Badge>{/if}
                   <span title={learningOriginHint(lesson.origin)}>{t("lsn.from", { origin: learningOriginLabel(lesson.origin) })}</span>
                   <span>{lessonSourceLabel(lesson.source)}</span>
                   <span class="tnum" title={datetimeFull(lesson.updatedAt)}>{t("common.updatedAt", { when: datetime(lesson.updatedAt) })}</span>

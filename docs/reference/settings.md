@@ -34,6 +34,7 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `preferenceLearningMode` | `"off"` \| `"confirm"` \| `"auto"` | `"confirm"` | Changes to the owner-preference layer of the persona proposed from repeated corrections. |
 | `learningDailyTokens` | integer (0 to 100000000) | `200000` | Tokens a local day may spend on the purpose `learning` (0 = no limit); learning pauses when they are used up. |
 | `learningWeeklySummary` | boolean | `true` | The weekly "what I learned" message to the owner. |
+| `autonomousLearningEnabled` | boolean | `true` | Goal runs, scheduled agent jobs and background tasks may propose lessons and skill revisions from their own record, under the authority their creator still holds. Every such proposal waits for confirmation, whatever the learning modes say. Off: nothing is learned from autonomous work (its outcome is still recorded). |
 | `episodeMode` | `"summary"` \| `"outline"` \| `"off"` | `"summary"` | Episode records of finished work (`session_search`): `summary` lets the `fast` model write the title and the three summary lines, `outline` keeps only what the transcript says by itself (no model call), `off` writes none. |
 | `reflectionEnabled` | boolean | `true` | Nightly reflection over recent traces (lessons and skill proposals). |
 | `chatMaxIterations` | integer (1 to 50) | `15` | Foreground conversation tool-calling round limit per turn. |

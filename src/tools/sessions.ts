@@ -1,7 +1,9 @@
 import { z } from "zod";
-import { coversAuthority, renderTurnDigest } from "../agent/transcript";
+import { renderTurnDigest } from "../agent/transcript";
+import { callerKeyOf } from "../llm/budget";
 import type { Episode } from "../db/repo/episodes";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { mayRecallEpisode } from "../memory/episode-recall";
 import { formatLocal } from "../util/time";
 import type { AnyToolSpec } from "./executor";
 import { defineTool, type ToolContext, ToolError } from "./types";
@@ -17,6 +19,8 @@ const DAY_MS = 86_400_000;
 const RESULT_BUDGET = 5200;
 const STEP_TEXT_CHARS = 500;
 const STEPS_BUDGET = 4200;
+/** Longest wait for the embedding of a search query; after it the word index answers alone. */
+const SEARCH_EMBED_BUDGET_MS = 2_500;
 
 function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -26,9 +30,8 @@ function clip(text: string, max: number): string {
 
 /** Whether the caller of this turn may read an episode: their own, in this conversation, under an authority they still hold. */
 export function mayReadEpisode(ctx: Pick<ToolContext, "caller" | "scope">, episode: Episode): boolean {
-  if (ctx.caller.id === null || episode.callerId !== ctx.caller.id || episode.scopeKey !== ctx.scope.key) return false;
-  // An episode without an authority record (autonomous lanes) is an owner's to read.
-  return ctx.caller.isOwner || coversAuthority({ owner: ctx.caller.isOwner, caps: [...ctx.caller.caps], modTools: [...ctx.caller.tools?.mod ?? []] }, episode.authority);
+  // The same rule recalls an episode into a prompt (`EpisodeRecall`); an episode without an authority record is an owner's to read.
+  return mayRecallEpisode({ id: ctx.caller.id, isOwner: ctx.caller.isOwner, caps: ctx.caller.caps, modTools: ctx.caller.tools?.mod }, ctx.scope.key, episode);
 }
 
 function view(episode: Episode, timeZone: string) {
@@ -98,11 +101,22 @@ export const sessionSearch = defineTool({
       };
     }
 
-    const found = repos.episodes
-      // Ask for more than `limit`: records under an authority the caller lost are filtered out afterwards.
-      .search({ scopeKey: ctx.scope.key, callerId: ctx.caller.id, text: args.query, from: args.sinceDays ? now - args.sinceDays * DAY_MS : undefined, limit: args.limit * 3 })
-      .filter((episode) => mayReadEpisode(ctx, episode))
-      .slice(0, args.limit);
+    const from = args.sinceDays ? now - args.sinceDays * DAY_MS : undefined;
+    const callerId = ctx.caller.id;
+    const semantic = ctx.services.semanticRecall;
+    const found = args.query && semantic
+      // Words and meaning together; records under an authority the caller lost are dropped before the list is cut.
+      ? (await semantic.episodes({
+          scopeKey: ctx.scope.key, callerId, query: args.query, from, limit: args.limit, now,
+          allow: (episode) => mayReadEpisode(ctx, episode),
+          subject: { scopeKey: ctx.scope.key, callerKey: callerKeyOf(ctx.scope.instanceId, callerId), exempt: ctx.caller.isOwner },
+          embedBudgetMs: SEARCH_EMBED_BUDGET_MS,
+        })).map((hit) => hit.episode)
+      : repos.episodes
+        // Ask for more than `limit`: records under an authority the caller lost are filtered out afterwards.
+        .search({ scopeKey: ctx.scope.key, callerId, text: args.query, from, limit: args.limit * 3 })
+        .filter((episode) => mayReadEpisode(ctx, episode))
+        .slice(0, args.limit);
     repos.episodes.markUsed(found.map((episode) => episode.id), now);
     const episodes = found.map((episode) => view(episode, timeZone));
     let size = episodes.reduce((n, e) => n + JSON.stringify(e).length + 1, 0);

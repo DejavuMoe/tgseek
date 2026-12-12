@@ -245,12 +245,12 @@ export function defaultThresholdFor(model: string): number {
   return MODEL_THRESHOLDS.find(([pattern]) => pattern.test(model))?.[1] ?? DEFAULT_SIMILARITY_THRESHOLD;
 }
 
-function toFloat32(blob: Uint8Array, dim: number): Float32Array | null {
+export function toFloat32(blob: Uint8Array, dim: number): Float32Array | null {
   if (blob.byteLength !== dim * Float32Array.BYTES_PER_ELEMENT) return null;
   return new Float32Array(Uint8Array.from(blob).buffer);
 }
 
-function dot(a: Float32Array, b: Float32Array, offset = 0): number {
+export function dot(a: Float32Array, b: Float32Array, offset = 0): number {
   let sum = 0;
   for (let i = 0; i < a.length; i++) sum += a[i]! * b[offset + i]!;
   return sum;
@@ -373,7 +373,7 @@ const USE_WEIGHT = 0.001;
 const RECENCY_HALF_LIFE_DAYS = 60;
 const DAY_MS = 86_400_000;
 
-async function embedWithin(embed: MemoryEmbedder["embed"], query: string, budgetMs?: number): Promise<Float32Array | null> {
+export async function embedWithin(embed: MemoryEmbedder["embed"], query: string, budgetMs?: number): Promise<Float32Array | null> {
   const request = embed(query).catch(() => null); // embedding availability never blocks lexical recall
   if (!budgetMs) return request;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -387,7 +387,7 @@ async function embedWithin(embed: MemoryEmbedder["embed"], query: string, budget
   }
 }
 
-function unit(vector: Float32Array): Float32Array | null {
+export function unitVector(vector: Float32Array): Float32Array | null {
   let sum = 0;
   for (const value of vector) sum += value * value;
   if (!Number.isFinite(sum) || sum === 0) return null;
@@ -422,7 +422,7 @@ export async function recallMemories(repos: Pick<Repos, "memories">, opts: Recal
   const usable = model ? models.includes(model) : models.length === 1;
   if (opts.embed && usable) {
     const vectorModel = model ?? models[0]!;
-    const queryVector = unit((await embedWithin(opts.embed, query, opts.embedBudgetMs)) ?? new Float32Array(0));
+    const queryVector = unitVector((await embedWithin(opts.embed, query, opts.embedBudgetMs)) ?? new Float32Array(0));
     if (queryVector) {
       const vectors = (opts.cache ?? new MemoryVectorCache()).load(memories, scopeKey, vectorModel, queryVector.length);
       const threshold = opts.threshold ?? opts.calibrator?.thresholdFor(vectorModel) ?? defaultThresholdFor(vectorModel);
@@ -472,13 +472,58 @@ export interface MemoryRecallDeps {
   scrub: (text: string) => string;
 }
 
+/** A query embedding is reused for this long: the memory, episode and lesson lookups of one turn ask for the same text. */
+const QUERY_MEMO_MS = 60_000;
+const QUERY_MEMO_MAX = 32;
+
 /** Recall with the process-wide vector cache and per-model thresholds; shared by the reply path and the tools. */
 export class MemoryRecall {
   readonly cache = new MemoryVectorCache();
   readonly calibrator: SimilarityCalibrator;
+  private readonly queries = new Map<string, { at: number; request: Promise<Float32Array | null> }>();
 
   constructor(private readonly deps: MemoryRecallDeps) {
     this.calibrator = new SimilarityCalibrator(deps.repos);
+  }
+
+  /** The assigned embedding model, if any. */
+  model(): string | undefined {
+    return this.deps.embedder()?.model;
+  }
+
+  /** One request per query text and model within a minute; a failed request is not kept. */
+  private embedQuery(embedder: MemoryEmbedder, query: string, subject: BudgetSubject | undefined): Promise<Float32Array | null> {
+    const text = this.deps.scrub(query);
+    const key = `${embedder.model}\n${text}`;
+    const now = Date.now();
+    const hit = this.queries.get(key);
+    if (hit && now - hit.at < QUERY_MEMO_MS) return hit.request;
+    for (const [k, v] of this.queries) if (now - v.at >= QUERY_MEMO_MS) this.queries.delete(k);
+    if (this.queries.size >= QUERY_MEMO_MAX) this.queries.delete(this.queries.keys().next().value as string);
+    const request = embedder.embed(text, subject).then(
+      (vector) => {
+        if (!vector) this.queries.delete(key);
+        return vector;
+      },
+      () => {
+        this.queries.delete(key);
+        return null;
+      },
+    );
+    this.queries.set(key, { at: now, request });
+    return request;
+  }
+
+  /**
+   * The unit vector of a query under the assigned model, within `budgetMs`; null without an embedding model, after a
+   * failure or a timeout. The episode and lesson lookups use it, so a turn that already recalled memories pays nothing more.
+   */
+  async queryVector(query: string, subject?: BudgetSubject, budgetMs?: number): Promise<{ model: string; vector: Float32Array } | null> {
+    const embedder = this.deps.embedder();
+    if (!embedder || !query.trim()) return null;
+    const raw = await embedWithin((text) => this.embedQuery(embedder, text, subject), query, budgetMs);
+    const vector = raw ? unitVector(raw) : null;
+    return vector ? { model: embedder.model, vector } : null;
   }
 
   recall(opts: Omit<RecallOptions, "embed" | "model" | "cache" | "calibrator">): Promise<RecallHit[]> {
@@ -486,7 +531,7 @@ export class MemoryRecall {
     return recallMemories(this.deps.repos, {
       ...opts,
       model: embedder?.model,
-      embed: embedder ? (query) => embedder.embed(this.deps.scrub(query), opts.subject ?? { scopeKey: opts.scopeKey }) : undefined,
+      embed: embedder ? (query) => this.embedQuery(embedder, query, opts.subject ?? { scopeKey: opts.scopeKey }) : undefined,
       cache: this.cache,
       calibrator: this.calibrator,
     });

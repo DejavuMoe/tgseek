@@ -427,7 +427,7 @@ describe("lessons: the operator's own", () => {
 
 describe("lessons: the LESSONS.md mirror", () => {
   const mk = (id: number, kind: LessonKind, subject: string, text: string): Lesson => ({
-    id, kind, scopeKey: "global", subject, text, origin: "owner", source: "turn", evidence: {}, confidence: 0.7, useCount: 0, lastUsedAt: null,
+    id, kind, scopeKey: "global", subject, text, origin: "owner", source: "turn", evidence: {}, confidence: 0.7, useCount: 0, correctedCount: 0, praisedCount: 0, lastUsedAt: null,
     createdAt: T0, updatedAt: T0, retiredAt: null, retiredReason: null, supersededBy: null,
   });
 

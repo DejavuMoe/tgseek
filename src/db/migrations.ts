@@ -955,6 +955,105 @@ function applyV10(db: Db): void {
   addColumn(db, "acl_rules", "limits_json", "TEXT");
 }
 
+/**
+ * v11 (tgseek v0.6.6): the working computer.
+ *
+ * - `sandbox_runs` keeps a bounded record of every sandbox command and file
+ *   action (what ran, for whom, how it ended and how much of its output).
+ * - `durable_tasks` stores background tasks and sandbox jobs with their steps,
+ *   so a restart can tell what was interrupted.
+ * - `skills`, `skill_revisions` and `skill_drafts` gain `files_json`: the script
+ *   files that travel with a `SKILL.md`.
+ * - `episode_embeddings` and `lesson_embeddings` hold vectors beside the word
+ *   index of episodes and lessons, as `memory_embeddings` does for memories.
+ * - `turn_outcomes` gains the kind of run (a live turn, a goal, a job, a background
+ *   task) and who created an autonomous run; `lessons` gains how often a turn that
+ *   carried the lesson was later corrected or praised.
+ */
+const V11_WORKING_COMPUTER = `
+CREATE TABLE IF NOT EXISTS sandbox_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  caller_id TEXT,
+  caller_is_owner INTEGER NOT NULL DEFAULT 0,
+  run_origin TEXT NOT NULL DEFAULT 'live',
+  command TEXT NOT NULL DEFAULT '',
+  exit_code INTEGER,
+  status TEXT NOT NULL DEFAULT 'done',
+  limit_exceeded TEXT,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  stdout_head TEXT NOT NULL DEFAULT '',
+  stdout_tail TEXT NOT NULL DEFAULT '',
+  stderr_head TEXT NOT NULL DEFAULT '',
+  stderr_tail TEXT NOT NULL DEFAULT '',
+  artifact_path TEXT,
+  artifact_bytes INTEGER,
+  job_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_runs_created ON sandbox_runs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sandbox_runs_scope ON sandbox_runs(scope_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sandbox_runs_caller ON sandbox_runs(caller_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS durable_tasks (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  instance_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  caller_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'queued',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  result_summary TEXT,
+  error TEXT,
+  started_at INTEGER,
+  finished_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_durable_tasks_status ON durable_tasks(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_tasks_scope ON durable_tasks(scope_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS episode_embeddings (
+  episode_id INTEGER PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vector BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS lesson_embeddings (
+  lesson_id INTEGER PRIMARY KEY REFERENCES lessons(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  vector BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- A reworded lesson no longer means what its vector said.
+CREATE TRIGGER IF NOT EXISTS trg_lesson_embeddings_text AFTER UPDATE OF text ON lessons
+WHEN old.text IS NOT new.text BEGIN
+  DELETE FROM lesson_embeddings WHERE lesson_id = new.id;
+END;
+`;
+
+function applyV11(db: Db): void {
+  for (const table of ["skills", "skill_revisions", "skill_drafts"]) addColumn(db, table, "files_json", "TEXT NOT NULL DEFAULT '{}'");
+  // 'live' for every turn written before v11; a goal, job or background task writes its own kind.
+  addColumn(db, "turn_outcomes", "run_kind", "TEXT NOT NULL DEFAULT 'live'");
+  // Who created an autonomous run, and the origin their authority had when it was created.
+  addColumn(db, "turn_outcomes", "creator_user_id", "TEXT");
+  addColumn(db, "turn_outcomes", "creator_origin", "TEXT NOT NULL DEFAULT ''");
+  // Which polarities of a turn's feedback were already counted on its lessons (1 corrected, 2 praised), so each counts once.
+  addColumn(db, "turn_outcomes", "feedback_counted", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "lessons", "corrected_count", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "lessons", "praised_count", "INTEGER NOT NULL DEFAULT 0");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -966,6 +1065,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 8, name: "learning", sql: V8_LEARNING, apply: applyV8 },
   { version: 9, name: "plugin-sdk-2-2", sql: V9_PLUGIN_SDK, apply: applyV9 },
   { version: 10, name: "model-gateway", sql: V10_MODEL_GATEWAY, apply: applyV10 },
+  { version: 11, name: "working-computer", sql: V11_WORKING_COMPUTER, apply: applyV11 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -152,7 +152,7 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
         factLearningMode: values.factLearningMode, lessonLearningMode: values.lessonLearningMode,
         preferenceLearningMode: values.preferenceLearningMode, learningMode: values.learningMode,
         reflectionEnabled: values.reflectionEnabled, learningDailyTokens: values.learningDailyTokens,
-        learningWeeklySummary: values.learningWeeklySummary,
+        learningWeeklySummary: values.learningWeeklySummary, autonomousLearningEnabled: values.autonomousLearningEnabled,
       } : null,
       budget: learning.budget.state(now),
       pending: learningEvents.countPending(),

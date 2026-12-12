@@ -1,5 +1,7 @@
 import { formatHistoryLine } from "../agent/conversation";
 import { TurnTranscript } from "../agent/transcript";
+import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
+import { personOriginOf } from "../learning/safety";
 import { personaFor } from "../llm/persona";
 import type { AuthService, OwnerDirectory } from "../auth";
 import { type ActionPort, ChannelUnsupportedError } from "../channels/action-port";
@@ -69,6 +71,8 @@ export interface JobRunnerDeps {
   lessons?: (ctx: ToolContext, query: string) => string | null;
   /** Daily model budgets: a run that needs a model is skipped, not failed, once one is used up. */
   budget?: Pick<BudgetGate, "admit">;
+  /** Told once when an agent job that ran ended (its outcome is recorded and it may teach under its creator's authority; LN-1). Must not throw. */
+  autonomous?: (run: AutonomousRun) => void;
   now?: () => number;
 }
 
@@ -416,22 +420,62 @@ export class JobRunner {
       { scopeKey: job.scopeKey, laneKey: `job:${job.id}`, callerId: job.createdBy },
     );
     transcript.user(job.instructionPrompt);
-    const result = await runAgentLoop(this.deps.llm, {
-      slot: "agent",
-      purpose: "job",
-      scopeKey: job.scopeKey,
-      callerKey: this.jobCaller(job),
-      sessionKey: job.id,
-      messages,
-      tools,
-      signal,
-      maxIterations: this.deps.maxIterations?.(),
-      onToolRun: (call, outcome) => transcript.tool(call, outcome),
-      log: this.deps.log,
-    });
-    signal?.throwIfAborted();
+    // The run's own record, for the outcome and for what it may teach: tool names and skills, never what the tools returned.
+    const toolRuns: Array<{ name: string; isError: boolean }> = [];
+    const skillsRead = new Set<string>();
+    const startedAt = this.now();
+    const ended = (status: AutonomousRun["status"], summary: string) => {
+      try {
+        const creatorId = job.createdBy === ADMIN_ACTOR ? null : job.createdBy;
+        this.deps.autonomous?.({
+          runKind: "job", turnId: transcript.turnId, scopeKey: job.scopeKey, laneKey: `job:${job.id}`,
+          creatorUserId: creatorId, creatorOrigin: personOriginOf({ isOwner, caps, scope, userId: creatorId }),
+          trigger: "creator", title: job.title, objective: job.instructionPrompt, status, summary, toolRuns,
+          skillIds: [...skillsRead], startedAt, endedAt: this.now(),
+        });
+      } catch (err) {
+        this.deps.log.debug("recording the job run for learning failed", { jobId: job.id, err });
+      }
+    };
+    let result: Awaited<ReturnType<typeof runAgentLoop>>;
+    try {
+      result = await runAgentLoop(this.deps.llm, {
+        slot: "agent",
+        purpose: "job",
+        scopeKey: job.scopeKey,
+        callerKey: this.jobCaller(job),
+        sessionKey: job.id,
+        messages,
+        tools,
+        signal,
+        maxIterations: this.deps.maxIterations?.(),
+        onToolRun: (call, outcome) => {
+          transcript.tool(call, outcome);
+          toolRuns.push({ name: call.name, isError: outcome.isError });
+          if (call.name === "skill_read" && !outcome.isError) {
+            const id = skillIdOfCall(call.argumentsJson);
+            if (id) skillsRead.add(id);
+          }
+        },
+        log: this.deps.log,
+      });
+      signal?.throwIfAborted();
+    } catch (err) {
+      // A used-up budget is not a run that failed.
+      if (!(err instanceof BudgetExhaustedError)) ended(signal?.aborted ? "timeout" : "failed", "");
+      throw err;
+    }
     transcript.assistant(result.text);
-    return this.deliver(job.scopeKey, result.text, `sent (${result.toolRuns.length} tool calls)`);
+    let delivered: JobOutcome;
+    try {
+      delivered = await this.deliver(job.scopeKey, result.text, `sent (${result.toolRuns.length} tool calls)`);
+    } catch (err) {
+      // What nobody received is not a success.
+      ended(signal?.aborted ? "timeout" : "failed", "");
+      throw err;
+    }
+    ended("ok", result.text);
+    return delivered;
   }
 
   // ---- playbook ---------------------------------------------------------------

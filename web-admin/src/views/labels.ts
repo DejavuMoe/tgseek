@@ -344,6 +344,7 @@ export function learningSourceLabel(source: string): string {
     case "skill-lifecycle": return t("lrn.source.skill-lifecycle");
     case "tool": return t("lrn.source.tool");
     case "admin": return t("lrn.source.admin");
+    case "autonomous": return t("lrn.source.autonomous");
     default: return source;
   }
 }
