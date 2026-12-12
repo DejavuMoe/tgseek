@@ -208,6 +208,33 @@ export class OutcomesRepo {
     return row ? toOutcome(row) : null;
   }
 
+  /**
+   * Whom a message of the agent answered and when it was sent, if still known
+   * (`self_delete`). Only the answer of a live turn counts: what a goal, a job
+   * or a background task posted answers nobody.
+   */
+  replyOf(scopeKey: string, messageId: string): { callerId: string | null; createdAt: number } | null {
+    const row = this.db
+      .query<{ caller_id: string | null; created_at: number }, [string, string]>(
+        `SELECT o.caller_id, r.created_at FROM turn_replies r JOIN turn_outcomes o ON o.turn_id = r.turn_id
+         WHERE r.scope_key = ? AND r.message_id = ? AND o.origin IN ('owner', 'moderator', 'member')`,
+      )
+      .get(scopeKey, messageId);
+    return row ? { callerId: row.caller_id, createdAt: row.created_at } : null;
+  }
+
+  /** The agent's messages that answered `callerId` since `since`, the newest first. */
+  repliesFor(scopeKey: string, callerId: string, since: number, limit: number): string[] {
+    return this.db
+      .query<{ message_id: string }, [string, string, number, number]>(
+        `SELECT r.message_id FROM turn_replies r JOIN turn_outcomes o ON o.turn_id = r.turn_id
+         WHERE r.scope_key = ? AND o.caller_id = ? AND r.created_at >= ? AND o.origin IN ('owner', 'moderator', 'member')
+         ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`,
+      )
+      .all(scopeKey, callerId, since, limit)
+      .map((row) => row.message_id);
+  }
+
   /** Newest outcomes of a conversation's turns inside an id range of the transcript are found through their turn ids. */
   byTurns(turnIds: readonly string[]): TurnOutcome[] {
     if (turnIds.length === 0) return [];

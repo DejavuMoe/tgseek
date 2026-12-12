@@ -426,7 +426,15 @@ export class MessagesRepo {
     );
   }
 
-  /** IDs of everything `userId` sent in the conversation since `sinceMs` (§7.4 flood cleanup). */
+  /** Walk the sender/time index backwards and stop as soon as the requested messages are found. */
+  newestUserIds(scope: string, sender: string, since: number, exclude: string | null, count: number): string[] {
+    return this.db.query<{ message_id: string }, [string, string, number, string | null, number]>(
+      "SELECT message_id FROM messages WHERE scope_key = ? AND sender_id = ? AND created_at >= ? " +
+      "AND message_id IS NOT ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+    ).all(scope, sender, since, exclude, count).map((row) => row.message_id);
+  }
+
+  /** IDs of everything the user sent in this conversation since the cutoff (flood cleanup). */
   userMessageIdsSince(scopeKey: string, userId: string, sinceMs: number): string[] {
     return this.db
       .query<{ message_id: string }, { scope_key: string; sender_id: string; since: number }>(

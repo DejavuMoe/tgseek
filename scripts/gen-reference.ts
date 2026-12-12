@@ -65,6 +65,7 @@ import { MEMORY_TOOLS } from "../src/tools/memory";
 import { MOD_TOOLS } from "../src/tools/mod";
 import { createPluginScopeTool } from "../src/tools/plugins";
 import { SEARCH_TOOLS } from "../src/tools/search";
+import { SELF_TOOLS } from "../src/tools/self";
 import { SESSION_TOOLS } from "../src/tools/sessions";
 import { SYSTEM_TOOLS } from "../src/tools/system";
 import { TASK_TOOLS } from "../src/tools/tasks";
@@ -101,6 +102,7 @@ const lazy: unknown = new Proxy(function stub() {}, {
 
 const TOOL_SECTIONS: Array<[string, readonly ToolSpec[]]> = [
   ["Moderation", MOD_TOOLS],
+  ["What a member asks for themselves", SELF_TOOLS],
   ["Access", ACL_TOOLS],
   ["Memory", MEMORY_TOOLS],
   ["Knowledge base", KB_TOOLS],

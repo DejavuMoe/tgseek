@@ -53,6 +53,7 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       db.query("DELETE FROM kb_source_docs WHERE source_id IN (SELECT id FROM kb_sources WHERE scope_key = ?)").run(scopeKey);
       db.query("DELETE FROM kb_sources WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM goals WHERE scope_key = ?").run(scopeKey);
+      db.query("DELETE FROM reminders WHERE scope_key = ?").run(scopeKey);
       // Shared documents were bound to a conversation that no longer exists.
       db.query("DELETE FROM kb_bindings WHERE scope_key = ?").run(scopeKey);
       db.query("UPDATE known_users SET last_seen_scope = NULL WHERE last_seen_scope = ?").run(scopeKey);

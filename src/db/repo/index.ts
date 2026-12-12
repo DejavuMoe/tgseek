@@ -19,6 +19,7 @@ import { PluginKvRepo } from "./plugin-kv";
 import { PluginScopesRepo } from "./plugin-scopes";
 import { InstalledPluginsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
+import { RemindersRepo } from "./reminders";
 import { SecretsRepo } from "./secrets";
 import { SessionEventsRepo } from "./session-events";
 import { SettingsRepo } from "./settings";
@@ -82,6 +83,8 @@ export interface Repos {
   /** `kb_sources` and `kb_source_docs`: knowledge-base sources pulled through a plugin's importer. */
   kbSources: KbSourcesRepo;
   actionTokens: ActionTokensRepo;
+  /** `reminders`: the notes members asked the bot to post back to them (`self_remind`). */
+  reminders: RemindersRepo;
 }
 
 export function createRepos(db: Db): Repos {
@@ -121,5 +124,6 @@ export function createRepos(db: Db): Repos {
     pluginScopes: new PluginScopesRepo(db),
     kbSources: new KbSourcesRepo(db),
     actionTokens: new ActionTokensRepo(db),
+    reminders: new RemindersRepo(db),
   };
 }

@@ -17,6 +17,7 @@ import { ReadOnlyHttpClient } from "./connectors";
 import { closeDatabase } from "./db/client";
 import { DigestService } from "./features/digest";
 import { ProfileInspector, slotSupportsVision } from "./features/profile-inspect";
+import { ReminderService } from "./features/reminders";
 import { VerificationService } from "./features/verify";
 import { VerifyPool } from "./features/verify-pool";
 import { ActionTokenStore } from "./format/action-tokens";
@@ -335,6 +336,8 @@ async function main(): Promise<void> {
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
     budget: budgetGuard,
   });
+  // Reminders members set for themselves (`self_remind`): the stored note is posted back, no model runs.
+  const reminders = new ReminderService({ repos, port, log: log.child({ mod: "reminders" }) });
   const snapshotFor = createSnapshotFor({
     settings,
     sandbox,
@@ -705,6 +708,7 @@ async function main(): Promise<void> {
     mcp.close();
     scheduler.stop();
     runner.stop();
+    reminders.stop();
     clearInterval(embeddingTimer);
     clearInterval(episodeTimer);
     clearInterval(menuInterval);
@@ -769,6 +773,7 @@ async function main(): Promise<void> {
   scheduleCommandMenus();
   scheduler.start();
   goals.start();
+  reminders.start();
   runner.start();
   stopLearning = learning.start();
   memoryIndexer.tick();
