@@ -124,7 +124,7 @@ stdio MCP 服务自己的网络流量不在这些规则的范围内。
 
 ## 沙盒拒绝运行
 
-助手沙盒默认关闭，在 **系统与安全 → 通用** 的 **助手沙盒** 里开启（**开放范围**）。如果命令被拒绝，提示“Sandbox execution on Linux requires the Landlock launcher, which is not installed”（或“Member sandbox execution requires the Linux Landlock launcher”），说明 tgseek 是在没有启动器程序的情况下运行的。官方镜像里带有它。在镜像之外直接运行程序包，或者使用自己构建的镜像，就会出现这种情况。请使用官方镜像，或者保持沙盒关闭。tgseek 绝不会在没有隔离的情况下运行成员的命令。
+助手沙盒（[说明](sandbox.md)）默认关闭，在 **系统与安全 → 通用** 的 **助手沙盒** 里开启（**开放范围**）。如果命令被拒绝，提示“Sandbox execution on Linux requires the Landlock launcher, which is not installed”（或“Member sandbox execution requires the Linux Landlock launcher”），说明 tgseek 是在没有启动器程序的情况下运行的。官方镜像里带有它。在镜像之外直接运行程序包，或者使用自己构建的镜像，就会出现这种情况。请使用官方镜像，或者保持沙盒关闭。tgseek 绝不会在没有隔离的情况下运行成员的命令。
 
 同时检查这个人有没有权限：所有者取决于 **开放范围** 的设置（仅私聊，还是任意会话），其他成员需要所有者授予的 **代码** 权限。
 

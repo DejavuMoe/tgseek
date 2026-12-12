@@ -124,7 +124,7 @@ See [Plugins](plugins.md#troubleshooting) for more.
 
 ## The sandbox refuses to run
 
-The assistant sandbox is off by default and is switched on under **System & Security → General** (**Assistant sandbox**, **Who can use it**). If a command is refused with "Sandbox execution on Linux requires the Landlock launcher, which is not installed" (or "Member sandbox execution requires the Linux Landlock launcher"), tgseek is running without its launcher program. The official image contains it. This happens when you run the bundle outside the image, or with a self-made image. Use the official image, or leave the sandbox off. tgseek never runs member commands without the confinement.
+The assistant sandbox ([guide](sandbox.md)) is off by default and is switched on under **System & Security → General** (**Assistant sandbox**, **Who can use it**). If a command is refused with "Sandbox execution on Linux requires the Landlock launcher, which is not installed" (or "Member sandbox execution requires the Linux Landlock launcher"), tgseek is running without its launcher program. The official image contains it. This happens when you run the bundle outside the image, or with a self-made image. Use the official image, or leave the sandbox off. tgseek never runs member commands without the confinement.
 
 Also check that the person has the permission: owners depend on the **Who can use it** setting (private chats only, or anywhere), and other members need the **Code** permission granted by an owner.
 

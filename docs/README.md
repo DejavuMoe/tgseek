@@ -10,7 +10,7 @@ English | [简体中文](zh-CN/README.md)
 | --- | --- | --- | --- |
 | [README.md](../README.md) | Users & Operators | Product overview, capabilities, quick start, env vars, and operations | [README.zh-CN.md](../README.zh-CN.md) |
 | [AGENTS.md](../AGENTS.md) | AI Coding Agents & Contributors | Canonical engineering contract, repo map, hard invariants, commands, and workflow (`CLAUDE.md` points here) | — |
-| [Engineering Specification](spec.md) | Architects, Developers & Agents | Authoritative system architecture, security boundaries, DB schema (`v11`), channel/plugin/MCP contracts and Web Admin API (`v3.5.0`, tgseek `v0.6.x`) | [工程规范](zh-CN/spec.md) |
+| [Engineering Specification](spec.md) | Architects, Developers & Agents | Authoritative system architecture, security boundaries, DB schema (`v11`), channel/plugin/MCP contracts and Web Admin API (`v3.6.0`, tgseek `v0.6.x`) | [工程规范](zh-CN/spec.md) |
 | [Roadmap & Progress](roadmap.md) | Maintainers & Agents | Current `v0.6.5` baseline, the `v0.6.6` plan and decisions, future work and the release checklist. See the [changelog](../CHANGELOG.md) for shipped changes. | [路线图与进度](zh-CN/roadmap.md) |
 | [Plugin SDK](plugin-sdk.md) | Plugin Developers & Agents | How to write, build, install and test plugins and channel drivers (SDK 2.2): the scaffold, permissions and approval, the API, a cookbook, and the security model they run under | [插件 SDK](zh-CN/plugin-sdk.md) |
 | [Reference](reference/README.md) | Developers, Operators & Agents | Generated from the code (`pnpm run docs:gen`): core tools, runtime settings, plugin permissions with limits and error codes, the SDK declarations | — (English only) |
@@ -19,7 +19,7 @@ English | [简体中文](zh-CN/README.md)
 
 ## User Guide
 
-The [User Guide](guide/README.md) is for operators: getting started, one page per chat platform, who may talk to the bot, [models, costs and daily budgets](guide/models.md), web search, memory, the knowledge base and learning, plugins (installing them, the official feature plugins, writing your own), attaching a browser through MCP, and troubleshooting.
+The [User Guide](guide/README.md) is for operators: getting started, one page per chat platform, who may talk to the bot, [models, costs and daily budgets](guide/models.md), web search, memory, the knowledge base and learning, [automation](guide/automation.md) (goals, scheduled jobs, background tasks), the [assistant sandbox and its toolbox](guide/sandbox.md), plugins (installing them, the official feature plugins, writing your own), attaching a browser through MCP, and troubleshooting.
 
 ## Documentation Maintenance Rules
 
