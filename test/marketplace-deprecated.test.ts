@@ -1,5 +1,5 @@
 /**
- * Deprecated marketplace items (PL-6): an index may mark an item `deprecated`
+ * Deprecated marketplace items: an index may mark an item `deprecated`
  * and name its successor in `replacedBy`. Both fields are advisory: garbage in
  * them is dropped without hiding the item, and an installed plugin's notice
  * comes from the cached index of the source it was installed from first.

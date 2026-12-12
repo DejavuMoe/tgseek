@@ -1,6 +1,6 @@
 /**
  * How the scripted models of the end-to-end tests deal with deferred tool
- * groups (MG-5): a tool that is not attached to the request but listed in a
+ * groups: a tool that is not attached to the request but listed in a
  * group of `tool_load` is reached the way a real model reaches it, by loading
  * the group first.
  */

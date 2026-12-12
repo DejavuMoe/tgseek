@@ -103,7 +103,7 @@ export class WebAdminServer {
     private readonly deps: WebAdminDeps,
     auth: AdminAuth | AdminAuthDeps,
   ) {
-    // The language chosen during setup becomes the installation's default (E12), through the runtime settings.
+    // The language chosen during setup becomes the installation's default, through the runtime settings.
     const settings = deps.runtimeSettings;
     this.auth = auth instanceof AdminAuth ? auth : new AdminAuth({
       ...auth,

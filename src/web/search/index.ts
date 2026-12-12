@@ -1,5 +1,5 @@
 /**
- * Web search (roadmap SR-1): one service behind the `web_search` tool.
+ * Web search: one service behind the `web_search` tool.
  *
  * A query goes to the search service the operator configured (SearXNG, Brave,
  * Tavily) or, in native mode, to the chat model's provider, which searches on

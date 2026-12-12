@@ -1,5 +1,5 @@
 /**
- * Citations of one turn (KB-4). Every knowledge-base passage shown to the
+ * Citations of one turn. Every knowledge-base passage shown to the
  * model in a turn, by automatic retrieval or by `kb_search`, gets a mark
  * (`K1`, `K2`, …) that stays the same for the whole turn. When the reply uses
  * a mark, the source list under the reply names the document behind it.

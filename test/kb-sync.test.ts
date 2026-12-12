@@ -1,5 +1,5 @@
 /**
- * Knowledge-base sources (v0.6.4, PL-1 / PL-7): a plugin's importer only
+ * Knowledge-base sources (v0.6.4): a plugin's importer only
  * fetches; the core decides where documents go, whether one changed, when one
  * that is gone is removed, and refuses a document that carries a stored
  * secret. Runs here go through the real `KbImporter`, `KnowledgeBase` and

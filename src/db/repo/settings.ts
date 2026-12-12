@@ -61,7 +61,7 @@ export interface ChatConfig {
   wakeKeywords: string[];
   randomReplyProb: number;
   randomCooldownSec: number;
-  /** Engagement mode of a group; a chat that never chose one follows up (E11). */
+  /** Engagement mode of a group; a chat that never chose one follows up. */
   engagement: EngagementMode;
   /** How long after an answer the same member's next messages wake the agent, in seconds. */
   followupWindowSec: number;

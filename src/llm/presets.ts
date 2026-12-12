@@ -36,5 +36,5 @@ export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
   gemini: "https://opencode.ai/inference/go/google/v1beta",
 };
 
-// The capability heuristics moved to `model-catalog.ts` (MG-1); these names stay for their callers.
+// The capability heuristics moved to `model-catalog.ts`; these names stay for their callers.
 export { modelSupportsDocuments, modelSupportsVision } from "./model-catalog";

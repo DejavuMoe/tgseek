@@ -1,5 +1,5 @@
 /**
- * Self-stated user profile (ME-2; decisions M5 and E6).
+ * Self-stated user profile.
  *
  * What a person said about themselves is kept under the memory-only scope
  * `<instanceId>:user:<userId>`, so it follows them across the conversations

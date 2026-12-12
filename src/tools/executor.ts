@@ -37,7 +37,7 @@ export interface ToolFailure {
   callerId: string | null;
   /** The transcript turn the call belongs to, for a conversation turn. */
   turnId: string | null;
-  /** Whose work it was (E16): a scheduled job, a goal wakeup and a background task are `autonomous`. */
+  /** Whose work it was: a scheduled job, a goal wakeup and a background task are `autonomous`. */
   origin: "owner" | "moderator" | "member" | "autonomous";
 }
 
@@ -105,7 +105,7 @@ export class ToolExecutor {
   /**
    * The tools a capability adds to what `chat` gives: every registered tool that needs it and is not
    * open to `chat` alone. This is what a grant of the capability lets someone do, and the list a
-   * limited rule may choose from (AD-2, AD-5).
+   * limited rule may choose from.
    */
   bundle(capability: Capability): string[] {
     return [...this.byName.values()]
@@ -114,7 +114,7 @@ export class ToolExecutor {
   }
 
   /**
-   * The kinds of action this caller is offered nothing of here (AD-3): a tool group, or a self-service
+   * The kinds of action this caller is offered nothing of here: a tool group, or a self-service
    * tool, that exists for this kind of conversation and of which the caller sees no tool. Read from the
    * same pruning that builds the tool list, so the prompt can say what is missing without naming a tool.
    */
@@ -128,7 +128,7 @@ export class ToolExecutor {
     return WITHHELD_KINDS.filter((kind) => missing.has(kind));
   }
 
-  /** Whether the caller is offered any tool that could mute, remove or ban a member or delete messages (AD-3). */
+  /** Whether the caller is offered any tool that could mute, remove or ban a member or delete messages. */
   offersMemberActions(ctx: ToolContext, visible = this.visibleSpecs(ctx)): boolean {
     return visible.some(mayActOnMembers);
   }
@@ -187,7 +187,7 @@ export class ToolExecutor {
   /**
    * Tools for one conversation turn or job run; `allow` further narrows them (a job's frozen tool set).
    *
-   * With a `lane` (and no `allow`) a large tool set is offered in groups (MG-5): the `core` group and
+   * With a `lane` (and no `allow`) a large tool set is offered in groups: the `core` group and
    * the groups the lane attached, plus `tool_load` with a catalog of the rest. `definitions()` is read
    * again after every tool round, so a group attached in a turn is there for its next request. What is
    * deferred is still the caller's to call: a call to a deferred tool attaches its group and runs.

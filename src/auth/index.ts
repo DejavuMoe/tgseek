@@ -172,7 +172,7 @@ export function inspectPermissions(
     add(scopeKey, "role", "chat_admin");
     if (scopeKey !== GLOBAL_SCOPE_KEY) add(GLOBAL_SCOPE_KEY, "role", "chat_admin");
   }
-  // A capability a rule limits to a list of tools is not held: `effective` is what is held as a whole (AD-2).
+  // A capability a rule limits to a list of tools is not held: `effective` is what is held as a whole.
   const inScope = (c: Capability) => type === "chat" || c !== "mod";
   const access = accessOf(sources.map((s) => s.rule));
   const effective = [...access.full].filter(inScope);
@@ -209,7 +209,7 @@ export class AuthService {
     return (await this.accessFor(uid, scope)).caps;
   }
 
-  /** The capabilities a caller holds as a whole, and the tools a limited rule gives them by name (AD-2). */
+  /** The capabilities a caller holds as a whole, and the tools a limited rule gives them by name. */
   async accessFor(uid: string | null, scope: Scope): Promise<CallerAccess> {
     if (this.owners.isOwner(scope.instanceId, uid)) return { caps: new Set(CAPABILITIES), tools: {} };
     const found = await this.inspect(uid, scope);

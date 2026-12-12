@@ -1,9 +1,9 @@
 /**
- * Owner rule proposals (ME-5). A rule the write path picked up from an
+ * Owner rule proposals. A rule the write path picked up from an
  * owner's direct chat is saved to `global` unpinned, where nothing reads it.
  * The owner is told and can pin it with one button (it then applies in every
  * conversation) or discard it. Nothing becomes a standing rule without that
- * click: learned changes to how the agent serves its owner are confirmed (E18).
+ * click: learned changes to how the agent serves its owner are confirmed.
  */
 import { z } from "zod";
 import type { ActionPort } from "../channels/action-port";

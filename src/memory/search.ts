@@ -1,5 +1,5 @@
 /**
- * Memory recall (ME-4, ME-8).
+ * Memory recall.
  *
  * A memory reaches a prompt only when it is relevant to the question: it must
  * share enough words with it (the lexical floor) or be closer to it than the
@@ -60,7 +60,7 @@ export interface MemoryIndexerDeps {
 }
 
 /**
- * Embeds memories as they are written (ME-8). `enqueue` is called for every
+ * Embeds memories as they are written. `enqueue` is called for every
  * new or reworded memory; `sweep` walks whatever is still missing a vector of
  * the current model (after a start, a model change or a failed request).
  */
@@ -498,7 +498,7 @@ export async function searchMemoriesHybrid(repos: Pick<Repos, "memories">, opts:
   return (await recallMemories(repos, opts)).map((hit) => hit.memory);
 }
 
-/** The text recall searches with: the message, what it replies to and the caller's previous messages (ME-4). */
+/** The text recall searches with: the message, what it replies to and the caller's previous messages. */
 export function recallQueryOf(trigger: string, previous: readonly string[] = [], repliedTo?: string | null, maxChars = 1_200): string {
   const parts = [trigger, repliedTo ?? "", ...previous].map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean);
   const out: string[] = [];

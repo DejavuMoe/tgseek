@@ -58,7 +58,7 @@ export interface ToolServices {
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
   tools: {
     visibleNames(ctx: ToolContext): string[];
-    /** The tools a capability adds to what `chat` gives (AD-2, AD-5): what a grant of it lets someone do. */
+    /** The tools a capability adds to what `chat` gives: what a grant of it lets someone do. */
     bundle(capability: Capability): string[];
   };
   runtimeInfo?: { startedAt: number; channels: () => RegistryHealth };
@@ -87,7 +87,7 @@ export interface ToolServices {
 }
 
 /**
- * The deferred tool groups of one turn (MG-5): what `tool_load` reads and
+ * The deferred tool groups of one turn: what `tool_load` reads and
  * attaches. Built by `ToolExecutor.runner` from the caller's own visible tools.
  */
 export interface ToolSurface {
@@ -103,7 +103,7 @@ export interface Caller {
   displayName: string;
   caps: ReadonlySet<Capability>;
   /**
-   * Tools held by name through an access rule limited to them (AD-2). The capability they belong to is
+   * Tools held by name through an access rule limited to them. The capability they belong to is
    * **not** in `caps`: the caller may call these tools and is nothing more than that.
    */
   tools?: Partial<Record<Capability, ReadonlySet<string>>>;

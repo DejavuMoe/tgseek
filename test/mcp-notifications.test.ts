@@ -1,5 +1,5 @@
 /**
- * MCP server notifications (v0.6.5, MG-9): `notifications/tools/list_changed`
+ * MCP server notifications (v0.6.5): `notifications/tools/list_changed`
  * reaches the manager over every transport (stdio, the event stream of a POST
  * response, the standalone GET stream of Streamable HTTP, legacy SSE), the
  * tool list is read again on the open session and registered under the same
