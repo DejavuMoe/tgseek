@@ -8,7 +8,7 @@ import {
   CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, SELF_SERVICE_KINDS, TOOL_LOAD, TOOL_LOAD_SPEC, WITHHELD_KINDS,
   describeToolLoad, groupRank, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
 } from "./groups";
-import { holdsTool, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
+import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
 export type AnyToolSpec = ToolSpec<any>;
@@ -72,7 +72,7 @@ export class ToolExecutor {
   }
 
   private reportFailure(call: LlmToolCall, ctx: ToolContext, reason: string): void {
-    if (!this.failureListener) return;
+    if (!this.failureListener || call.name === "access_report" || call.name === TOOL_LOAD) return;
     try {
       const { caller, scope } = ctx;
       const origin = ctx.job || ctx.goalId || ctx.backgroundTaskId ? "autonomous"
@@ -315,15 +315,18 @@ export class ToolExecutor {
    * turn into an unbounded one, or refresh a restricted autonomous caller into a more powerful one. */
   private async runChecked(call: LlmToolCall, ctx: ToolContext): Promise<ToolRunOutcome> {
     const spec = this.lookup(call.name);
-    if (spec && holdsTool(ctx.caller, call.name, spec.anyOf) && (spec.anyOf.includes("mod") || spec.anyOf.includes("acl") || call.name.startsWith("self_") || call.name === "access_report")) {
-      const current = await ctx.services.auth.accessFor(ctx.caller.id, ctx.scope);
-      if (!holdsTool(current, call.name, spec.anyOf) || (ctx.caller.isOwner && !current.caps.has("system")) ||
-          (ctx.caller.caps.has("chat") && !current.caps.has("chat"))) {
-        // Use the ordinary denial and its audit path for a revoked grant too.
-        return this.execute(call, { ...ctx, isOwnerDm: false, caller: { ...ctx.caller, isOwner: false, caps: new Set(), tools: {} } });
-      }
+    const original = ctx.caller;
+    if (!spec || !holdsTool(original, call.name, spec.anyOf)) return this.execute(call, ctx);
+    const current = await ctx.services.auth.accessFor(original.id, ctx.scope);
+    const { caps, tools } = intersectAccess(original, current);
+    const isOwner = original.isOwner && caps.has("system");
+    if ((original.isOwner && !isOwner) || (original.caps.has("chat") && !caps.has("chat")) || this.lookup(call.name) !== spec) {
+      caps.clear();
+      delete tools.mod;
     }
-    return this.execute(call, ctx);
+    return this.execute(call, {
+      ...ctx, isOwnerDm: ctx.isOwnerDm && isOwner, caller: { ...original, caps, tools, isOwner },
+    });
   }
 
   async execute(call: LlmToolCall, ctx: ToolContext): Promise<ToolRunOutcome> {

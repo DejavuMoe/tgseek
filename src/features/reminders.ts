@@ -84,8 +84,8 @@ export class ReminderService {
       repos.reminders.finish(reminder.id, chat?.selfRemind && chat.isMember ? "expired" : "cancelled", now);
       return false;
     }
-    // Marked before it is posted: a reminder is sent at most once, even if the process stops half way.
-    if (!repos.reminders.finish(reminder.id, "sent", now)) return false;
+    // Claim before posting. A crash leaves an uncertain delivery, never a second send.
+    if (!repos.reminders.finish(reminder.id, "sending", now)) return false;
     const html = t(chatLocale(repos.settings, reminder.scopeKey), "chat.reminder.due", {
       name: escapeHtml(reminder.userName || reminder.userId),
       text: escapeHtml(reminder.text),
@@ -97,12 +97,14 @@ export class ReminderService {
         await port.sendHtml(reminder.scopeKey, html, { ...thread, ...(reminder.replyToId ? { replyTo: reminder.replyToId } : {}), markdown: false });
       } catch (err) {
         // The message that asked may be gone by now: the note is then posted on its own.
-        if (!reminder.replyToId) throw err;
+        if (!reminder.replyToId || !(err instanceof Error) || !/\b(?:reply target|message to (?:be )?repl(?:y|ied)(?: to)?) (?:was )?not found\b/i.test(err.message)) throw err;
         await port.sendHtml(reminder.scopeKey, html, { ...thread, markdown: false });
       }
+      repos.reminders.delivered(reminder.id, "sent", now);
       log.info("reminder posted", { scopeKey: reminder.scopeKey, id: reminder.id });
       return true;
     } catch (err) {
+      repos.reminders.delivered(reminder.id, "failed", now);
       log.warn("posting a reminder failed", { scopeKey: reminder.scopeKey, id: reminder.id, err });
       return false;
     }

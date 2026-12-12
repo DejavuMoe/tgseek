@@ -707,10 +707,13 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
   });
   let reply = result.text.trim();
   const locale = input.locale ?? defaultLocale();
-  if (!reply && result.truncatedByLength) {
+  const work = result.toolRuns.filter((r) => r.name !== "access_report" && r.name !== "tool_load");
+  if (result.memberActionRefused || (!reply && !work.length && result.toolRuns.some((r) => r.name === "access_report"))) {
+    reply = t(locale, "chat.action.denied");
+  } else if (!reply && result.truncatedByLength) {
     reply = t(locale, "chat.turn.truncated");
-  } else if (!reply && result.toolRuns.length > 0) {
-    reply = t(locale, result.toolRuns.some((r) => r.isError) ? "chat.turn.partlyFailed" : "chat.turn.done");
+  } else if (!reply && work.length > 0) {
+    reply = t(locale, work.some((r) => r.isError) ? "chat.turn.partlyFailed" : "chat.turn.done");
   }
   return { reply, result, promptEstimate: estimatePromptTokens(messages, definitions) };
 }

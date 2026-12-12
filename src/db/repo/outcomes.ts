@@ -224,14 +224,14 @@ export class OutcomesRepo {
   }
 
   /** The agent's messages that answered `callerId` since `since`, the newest first. */
-  repliesFor(scopeKey: string, callerId: string, since: number, limit: number): string[] {
+  repliesFor(scopeKey: string, callerId: string, since: number, limit: number, thread = "", before = Date.now()): string[] {
     return this.db
-      .query<{ message_id: string }, [string, string, number, number]>(
+      .query<{ message_id: string }, [string, string, number, string, number, number]>(
         `SELECT r.message_id FROM turn_replies r JOIN turn_outcomes o ON o.turn_id = r.turn_id
-         WHERE r.scope_key = ? AND o.caller_id = ? AND r.created_at >= ? AND o.origin IN ('owner', 'moderator', 'member')
+         WHERE r.scope_key = ? AND o.caller_id = ? AND r.created_at >= ? AND o.thread_id = ? AND r.created_at <= ? AND o.origin IN ('owner', 'moderator', 'member')
          ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`,
       )
-      .all(scopeKey, callerId, since, limit)
+      .all(scopeKey, callerId, since, thread, before, limit)
       .map((row) => row.message_id);
   }
 

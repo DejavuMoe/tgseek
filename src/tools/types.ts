@@ -115,6 +115,17 @@ export function holdsTool(caller: Pick<Caller, "caps" | "tools">, name: string, 
   return anyOf.some((capability) => caller.caps.has(capability) || caller.tools?.[capability]?.has(name) === true);
 }
 
+/** Queued turns and individual calls may lose rights, never pick up a new grant. */
+export function intersectAccess(initial: Pick<Caller, "caps" | "tools">, live: Pick<Caller, "caps" | "tools">) {
+  const caps = new Set([...initial.caps].filter((cap) => live.caps.has(cap)));
+  const tools: NonNullable<Caller["tools"]> = {};
+  if (!caps.has("mod")) {
+    const names = initial.caps.has("mod") ? live.tools?.mod : initial.tools?.mod;
+    if (names) tools.mod = new Set([...names].filter((name) => holdsTool(live, name, ["mod"])));
+  }
+  return { caps, tools };
+}
+
 /** Attribute tool requests to the trusted conversation and speaker, including delegated work. */
 export function toolBudget(ctx: ToolContext) {
   return {
@@ -152,6 +163,7 @@ export interface ToolContext {
     replyToMessageId?: string;
     /** Message id of the trigger message itself. */
     triggerMessageId?: string;
+    triggerAt?: number;
     /** The turn's id in the session transcript (self-learning traces). */
     turnId?: string;
     /** Thread / forum topic the trigger was posted in. */

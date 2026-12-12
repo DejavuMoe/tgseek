@@ -154,6 +154,8 @@ describe("self_delete", () => {
     say("m2", MEMBER, 10);
     say("o1", OTHER, 6);
     say("m3", MEMBER, 5);
+    say("other-thread", MEMBER, 3);
+    repos.db.run("UPDATE messages SET thread_id = 'another' WHERE message_id = 'other-thread'");
     say("trigger", MEMBER, 0);
     const answer = (messageId: string, callerId: string, agoMin: number, origin: LearningOrigin = "member") => {
       const at = now - agoMin * MIN;
@@ -184,14 +186,29 @@ describe("self_delete", () => {
   });
 
   test("lastCount takes the newest ones inside the window and never the asking message", async () => {
-    const { ctxFor, run, deleted } = conversation();
+    const { ctxFor, run, deleted, repos } = conversation();
+    const original = repos.messages.get(GROUP_SCOPE, "m2")!;
+    repos.messages.upsert({ ...original, messageId: "arrived-during-turn", createdAt: Date.now() });
+    repos.db.run("UPDATE messages SET created_at = ? WHERE message_id = 'm1'", [Date.now()]);
     const out = await run(ctxFor(MEMBER), "self_delete", { lastCount: 10 });
     expect(out.json).toMatchObject({ requested: 2, submittedForDeletion: 2 });
     expect(deleted().sort()).toEqual(["m2", "m3"]);
   });
 
+  test("a deleted trigger cannot make a later message with the same timestamp eligible", async () => {
+    const { ctxFor, run, deleted, repos } = conversation();
+    const trigger = repos.messages.get(GROUP_SCOPE, "trigger")!;
+    repos.messages.deleteMany(GROUP_SCOPE, ["trigger"]);
+    repos.messages.upsert({ ...trigger, messageId: "later" });
+    const ctx = ctxFor(MEMBER, ["chat"], GROUP_SCOPE, { triggerMessageId: "trigger", triggerAt: trigger.createdAt });
+    await run(ctx, "self_delete", {});
+    expect(deleted()).toEqual(["m3"]);
+  });
+
   test("named messages are deleted only when they are the speaker's and recent enough", async () => {
-    const { ctxFor, run, deleted, stored } = conversation();
+    const { ctxFor, run, deleted, stored, repos } = conversation();
+    // A timestamp adjusted to order the transcript must never extend the deletion window.
+    repos.db.run("UPDATE messages SET created_at = ? WHERE message_id = 'm1'", [Date.now()]);
     const out = await run(ctxFor(MEMBER), "self_delete", { msgIds: ["m1", "o1", "b2", "nope", "m2", "b1", "b3", "g1"], userId: OTHER, targetUserId: OTHER });
     expect(out.json).toMatchObject({ requested: 8, submittedForDeletion: 2, skippedNotTheSpeakers: 4, skippedOutsideWindow: 2 });
     expect(deleted().sort()).toEqual(["b1", "m2"]);
@@ -365,8 +382,16 @@ describe("ReminderService", () => {
     const lost = add("lost", 1, { replyToId: null });
     clock.now += MIN;
     expect(await reminders.tick()).toBe(0);
-    expect(statusOf(lost.id)).toBe("sent");
+    expect(statusOf(lost.id)).toBe("failed");
     expect(await reminders.tick()).toBe(0);
+    const timeout = add("uncertain", 1);
+    const calls = fake.callsOf("send").length;
+    fake.handlers.send = () => { throw new Error("timed out"); };
+    clock.now += MIN;
+    expect(await reminders.tick()).toBe(0);
+    expect(await reminders.tick()).toBe(0);
+    expect(fake.callsOf("send")).toHaveLength(calls + 1);
+    expect(statusOf(timeout.id)).toBe("failed");
   });
 
   test("removing the chat removes its reminders", () => {

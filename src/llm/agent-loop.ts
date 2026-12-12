@@ -92,6 +92,7 @@ export interface AgentLoopResult {
   hitIterationLimit: boolean;
   /** The claimed-action guard sent the model back once (no tool ran, only read-only tools ran, or the turn had no tool for the claimed member action). */
   guardFired: boolean;
+  memberActionRefused?: boolean;
   /** True when the final model response stopped at `finishReason === "length"` with empty text. */
   truncatedByLength?: boolean;
   usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
@@ -174,6 +175,15 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
 
   /** A tool that may change something ran (or was tried) in this turn. */
   let acted = false;
+  const finishText = (text: string) => {
+    if (opts.noMemberActions && looksLikeMemberActionClaim(text)) {
+      stream?.reset();
+      result.guardFired = true;
+      result.memberActionRefused = true;
+      return "";
+    }
+    return text;
+  };
   let softHandoffSent = false;
   let shrunk = false;
   // A request that outgrew the model's window through tool results is retried once with them shrunk.
@@ -218,7 +228,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       const wrapUp = await generate({ slot: opts.slot, sessionKey: opts.sessionKey, messages, tools, toolChoice: "none", abortSignal: opts.signal });
       result.llmCalls++;
       addUsage(wrapUp.usage);
-      result.text = wrapUp.text;
+      result.text = finishText(wrapUp.text);
       return result;
     }
     if (!softHandoffSent && opts.softHandoffHint && max >= 2 && round === max - 1 && result.toolRuns.length > 0) {
@@ -275,7 +285,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         stream?.reset();
         continue;
       }
-      result.text = response.text;
+      result.text = finishText(response.text);
       if (!response.text.trim() && response.finishReason === "length") {
         result.truncatedByLength = true;
       }
@@ -299,7 +309,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     const record = (call: LlmToolCall, outcome: ToolRunOutcome) => {
       result.toolRuns.push({ name: call.name, isError: outcome.isError });
       // A runner that does not say which tools only read is taken at its word that any of them may act.
-      if (!runner.readOnly?.(call.name)) acted = true;
+      if (!outcome.isError && call.name !== "access_report" && !runner.readOnly?.(call.name)) acted = true;
       opts.onToolRun?.(call, outcome);
       if (outcome.images) {
         const accepted = outcome.images.slice(0, Math.max(0, remainingImages));
@@ -373,6 +383,6 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
   });
   result.llmCalls++;
   addUsage(final.usage);
-  result.text = final.text;
+  result.text = finishText(final.text);
   return result;
 }

@@ -1,6 +1,6 @@
 import type { Db } from "../client";
 
-export const REMINDER_STATUSES = ["pending", "sent", "cancelled", "failed", "expired"] as const;
+export const REMINDER_STATUSES = ["pending", "sending", "sent", "cancelled", "failed", "expired"] as const;
 export type ReminderStatus = (typeof REMINDER_STATUSES)[number];
 
 /** A one-shot note a member asked the bot to post back to them (`self_remind`, AD-1). */
@@ -103,6 +103,10 @@ export class RemindersRepo {
   }
 
   /** Ends a waiting reminder. False when it was not waiting any more, so it is sent or cancelled once. */
+  delivered(id: number, status: "sent" | "failed", now = Date.now()): void {
+    this.db.query("UPDATE reminders SET status = ?, done_at = ? WHERE id = ? AND status = 'sending'").run(status, now, id);
+  }
+
   finish(id: number, status: Exclude<ReminderStatus, "pending">, now = Date.now()): boolean {
     return this.db.query("UPDATE reminders SET status = ?, done_at = ? WHERE id = ? AND status = 'pending'").run(status, now, id).changes > 0;
   }

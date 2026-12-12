@@ -932,6 +932,9 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_scope ON usage_events(scope_key, cre
 `;
 
 function applyV10(db: Db): void {
+  // The transcript may advance created_at past a summary watermark. Never use it as evidence of message age.
+  addColumn(db, "messages", "sent_at", "INTEGER");
+  db.run("CREATE INDEX IF NOT EXISTS idx_messages_personal ON messages(scope_key, sender_id, thread_id, sent_at)");
   for (const flag of ["supports_tools", "supports_streaming", "supports_documents", "supports_reasoning", "supports_json_schema", "native_search"]) {
     addColumn(db, "provider_models", flag, "INTEGER");
   }

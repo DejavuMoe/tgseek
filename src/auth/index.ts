@@ -228,11 +228,13 @@ export class AuthService {
 
   /**
    * The bound on a caller's use of a tool (`maxMuteSec`, `deleteWindowMin`), read from the rules at the
-   * moment of the call: null when nothing bounds it. An owner is never bounded.
+   * moment of the call. Undefined means revoked, null means unrestricted.
    */
-  async boundFor(uid: string | null, scope: Scope, tool: string, bound: BoundName): Promise<number | null> {
+  async boundFor(uid: string | null, scope: Scope, tool: string, bound: BoundName, requireChat: boolean): Promise<number | null | undefined> {
     if (this.owners.isOwner(scope.instanceId, uid)) return null;
     const found = await this.inspect(uid, scope);
+    if (requireChat && !found.effective.includes("chat")) return undefined;
+    if (!found.effective.includes("mod") && !found.tools.mod?.includes(tool)) return undefined;
     return boundOf(found.sources.flatMap((s) => (s.kind === "rule" ? [s.rule] : [])), "mod", tool, bound);
   }
 

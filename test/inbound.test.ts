@@ -826,6 +826,17 @@ describe("several members summoning the bot in one group", () => {
     expect(await h.tasks.idle(5_000)).toBe(true);
   });
 
+  test("chat access revoked in the queue blocks replay and generation", async () => {
+    const h = harness({ gated: true });
+    await h.dispatch(mention("10", ALICE));
+    await waitFor(() => h.llm.calls.length === 1, "first turn started");
+    await h.dispatch(mention("11", ALICE));
+    h.repos.acl.revoke(GROUP_SCOPE, "role", "everyone", ["chat"]);
+    h.reply("10", "ok");
+    expect(await h.tasks.idle(3_000)).toBe(true);
+    expect(h.triggers()).toEqual(["10"]);
+  });
+
   test("queue overflow drops only the flooding user's excess turns, never another user's", async () => {
     const h = harness({ gated: true });
     const flood = ["10", "11", "12", "13", "14"];
@@ -1289,6 +1300,23 @@ describe("streamed replies (CV-1)", () => {
 });
 
 describe("a stopped draft that claims an action", () => {
+  test("a memory lookup cannot justify a stopped claim of moderation", async () => {
+    const h = harness({
+      reply: (i) => i === 0
+        ? { toolCalls: [{ id: "list", name: "memory_list", argumentsJson: "{}" }] }
+        : { chunks: ["I have banned ", "that user and ", "removed every ", "one of their ", "messages from ", "the group."] },
+      extra: { streamTiming: { draftIntervalMs: 5 } },
+    });
+    h.repos.acl.grant(dmScope(ALICE.id), "user", ALICE.id, ["chat"], OWNER_ID);
+    h.llm.chunkDelayMs = 30;
+    let frames = 0;
+    h.fake.handlers.sendDraft = () => h.llm.calls.length > 1 && ++frames >= 3 ? "stopped" : true;
+    await h.send(dm("1", ALICE, "ban the spammer"));
+    expect(h.llm.calls.length).toBe(2);
+    expect(frames).toBeGreaterThanOrEqual(3);
+    expect(h.fake.sent).toEqual([]);
+  });
+
   test("is not kept as the reply when no tool did what it says", async () => {
     const ended: FinishedTurn[] = [];
     const h = harness({

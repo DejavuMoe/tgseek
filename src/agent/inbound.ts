@@ -53,7 +53,7 @@ import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
 import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
-import { looksLikeUnperformedActionClaim } from "../llm/guards";
+import { looksLikeMemberActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
@@ -62,7 +62,7 @@ import {
 import { GLOBAL_SCOPE_KEY, isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import { TOOL_LOAD } from "../tools/groups";
-import type { Caller, ToolContext, ToolServices } from "../tools/types";
+import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
 import type { CommandRouter } from "./commands";
@@ -503,6 +503,8 @@ export interface TurnDoneInfo {
   ok: boolean;
   /** The claimed-action guard sent the model back in this turn (false when the turn failed). */
   guardFired: boolean;
+  /** A final ungrounded member-action claim was blocked before delivery. */
+  memberActionRefused?: boolean;
   /** Why the turn failed (`TurnTimeoutError` when it ran out of time). */
   error?: unknown;
 }
@@ -610,7 +612,7 @@ export class InboundPipeline {
     const anonymousAdmin = sender.kind === "anonymous_admin";
     const uid = anonymousAdmin ? null : sender.id;
     let scope: Scope;
-    let dmCaps: Set<Capability> | undefined;
+    let dmAccess: Awaited<ReturnType<typeof auth.accessFor>> | undefined;
     try {
       scope = scopeForChat(msg.instanceId, msg.chatId, msg.chatType);
       // Inbound gate: a direct message from someone without access is dropped before anything is
@@ -632,8 +634,8 @@ export class InboundPipeline {
             return;
           }
         }
-        dmCaps = await auth.capabilitiesFor(uid, scope);
-        if (!dmCaps.has("chat")) {
+        dmAccess = await auth.accessFor(uid, scope);
+        if (!dmAccess.caps.has("chat")) {
           log.debug("direct message from a caller without chat capability dropped", { scopeKey: scope.key });
           return;
         }
@@ -653,7 +655,7 @@ export class InboundPipeline {
     // A slash command the conversation offers is answered by code, never by the model (PL-3).
     const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
     if (command) {
-      const commandAccess = dmCaps ? { caps: dmCaps, tools: {} } : await auth.accessFor(uid, scope);
+      const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
       if (caps.has("chat")) {
@@ -710,7 +712,7 @@ export class InboundPipeline {
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
     // What a limited rule gives by name (AD-2) exists only in groups, where `mod` does.
-    const access = dmCaps ? { caps: dmCaps, tools: {} } : await auth.accessFor(uid, scope);
+    const access = dmAccess ?? await auth.accessFor(uid, scope);
     const caps = access.caps;
     if (!caps.has("chat")) {
       log.debug("woken by caller without chat capability; ignoring", { scopeKey: scope.key, uid, wake });
@@ -798,12 +800,17 @@ export class InboundPipeline {
   }
 
   /** Runs one conversation turn; null when it did not start (shutdown). */
-  private async respond(t: TurnInput): Promise<TurnDoneInfo | null> {
+  private async respond(queued: TurnInput): Promise<TurnDoneInfo | null> {
     const { deps } = this;
     const { repos, port, log } = deps;
     // Work that waited for a slot across a shutdown must not send a placeholder it can never finish.
     if (deps.shutdown.aborted) return null;
-    const { msg, scope } = t;
+    const { msg, scope, caller } = queued;
+    // Re-check before loading even the first digest. A turn can spend minutes in a busy lane.
+    const live = await deps.auth.accessFor(caller.id, scope);
+    const access = intersectAccess(queued, live);
+    if (!access.caps.has("chat") || (caller.isOwner && !access.caps.has("system")) || deps.shutdown.aborted) return null;
+    const t: TurnInput = { ...queued, ...access };
     const now = this.now();
     const cfg =
       repos.settings.getChat(scope.key) ??
@@ -819,7 +826,10 @@ export class InboundPipeline {
     const budget: CompactionBudget = chatBudget(repos.providers, cfg.contextBudget, deps.contextBudget?.(), cfg.modelOverride);
     // Session transcript: this lane's earlier tool work comes back as digests, and this turn is recorded.
     const lane = turnQueueKey(scope, t.caller.id, msg.threadId);
-    const authority: TurnAuthority = { owner: t.caller.isOwner, caps: [...t.caps].sort() };
+    const authority: TurnAuthority = {
+      owner: t.caller.isOwner, caps: [...t.caps].sort(),
+      ...(t.tools?.mod?.size ? { modTools: [...t.tools.mod].sort() } : {}),
+    };
     // Callers the platform does not tell apart (anonymous group admins) share a lane key: their turns
     // are recorded, but never replayed, so one of them cannot read what another one's tools returned.
     const laneState = t.caller.id === null && scope.type !== "dm" ? { note: null, turns: [] } : this.loadLane(lane, authority);
@@ -980,6 +990,7 @@ export class InboundPipeline {
         replyToUserId: replyTargetUser(msg),
         replyToMessageId: msg.replyTo?.messageId,
         triggerMessageId: msg.messageId,
+        triggerAt: msg.timestampMs,
         turnId: transcript.turnId,
         ...(msg.threadId ? { threadId: msg.threadId } : {}),
         citations,
@@ -1058,7 +1069,7 @@ export class InboundPipeline {
           noMemberActions,
           onToolRun: (call, outcome) => {
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
-            if (call.name === TOOL_LOAD) return;
+            if (call.name === TOOL_LOAD || call.name === "access_report") return;
             toolsRan++;
             ranTools.push({ name: call.name, isError: outcome.isError });
             if (call.name === "skill_read" && !outcome.isError) {
@@ -1114,14 +1125,16 @@ export class InboundPipeline {
         usage: result.usage,
         hitLimit: result.hitIterationLimit,
       });
-      return { ...ended, ok: true, guardFired: result.guardFired };
+      return { ...ended, ok: true, guardFired: result.guardFired, memberActionRefused: result.memberActionRefused };
     } catch (err) {
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = stream.signal.aborted;
       // The reader stopped the draft: what was written so far is the reply (CV-1).
       const written = stream.stopped ? stream.partial() : "";
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
-      const partial = written && toolsRan === 0 && looksLikeUnperformedActionClaim(written) ? "" : written;
+      const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
+        || (toolsRan === 0 && looksLikeUnperformedActionClaim(written));
+      const partial = unsafe ? "" : written;
       if (partial) {
         transcript.assistant(partial);
         const replyMessageIds = await stream.finish(partial).catch(() => [] as string[]);

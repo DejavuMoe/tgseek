@@ -40,7 +40,7 @@ const describeTarget = (ctx: ToolContext, userId: string) => describeUser(ctx, u
 export const modRestrict = defineTool({
   name: "mod_restrict",
   description:
-    "Mute a member in the current group for a while, or unmute them. durationSeconds=0 unmutes at once; more than 366 days counts as permanent. Cannot target the group creator, admins, the owner or the bot itself.",
+    "For a speaker asking to mute themselves, prefer self_mute when offered. Mute a member in the current group for a while, or unmute them. durationSeconds=0 unmutes at once; more than 366 days counts as permanent. Cannot target the group creator, admins, the owner or the bot itself.",
   schema: z.object({
     targetUserId: idArg("targetUserId").describe("Platform user_id of the target user"),
     durationSeconds: z
@@ -57,12 +57,13 @@ export const modRestrict = defineTool({
   async execute(args, ctx) {
     await assertModeratable(ctx, args.targetUserId);
     const { chatId, moderation } = ctx.services.port.moderation(ctx.scope.key);
+    // Re-read after the asynchronous target lookup, including for an unmute.
+    const bound = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_restrict", "maxMuteSec", ctx.caller.caps.has("chat"));
+    if (bound === undefined) throw new ToolError("The moderation grant was revoked.");
     if (args.durationSeconds === 0) {
       await moderation.unmute(chatId, args.targetUserId);
       return { ok: true, action: "unrestricted", target: describeTarget(ctx, args.targetUserId) };
     }
-    // A grant may bound how long its holder mutes (AD-2): the bound is read from the rules now and applied here.
-    const bound = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_restrict", "maxMuteSec");
     const asked = Math.max(MIN_RESTRICT_SEC, args.durationSeconds);
     const shortened = bound !== null && asked > bound;
     const seconds = shortened ? Math.max(MIN_RESTRICT_SEC, bound) : asked;
@@ -82,7 +83,7 @@ export const modRestrict = defineTool({
 export const modKickBan = defineTool({
   name: "mod_kick_ban",
   description:
-    "Remove a member from the current group (they can rejoin later), or ban them permanently. Optionally also clear their message history in this group (when banning a spam or flooding account, set revokeMessages=true, or also call mod_delete_batch when specific messages must be deleted; never leave it false and then claim messages were deleted). Cannot target the group creator, admins, the owner or the bot itself.",
+    "For a speaker asking to leave, prefer self_kick when offered. Remove a member from the current group (they can rejoin later), or ban them permanently. Optionally also clear their message history in this group (when banning a spam or flooding account, set revokeMessages=true, or also call mod_delete_batch when specific messages must be deleted; never leave it false and then claim messages were deleted). Cannot target the group creator, admins, the owner or the bot itself.",
   schema: z.object({
     targetUserId: idArg("targetUserId").describe("Platform user_id of the target user"),
     permanentBan: z.boolean().default(false).describe("false kicks (they can rejoin); true bans permanently"),
@@ -96,7 +97,9 @@ export const modKickBan = defineTool({
     const { port, repos } = ctx.services;
     const scopeKey = ctx.scope.key;
     // A grant that lets its holder delete only recent messages does not let them clear a member's history (AD-2).
-    if (args.revokeMessages && (await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_kick_ban", "deleteWindowMin")) !== null) {
+    const bound = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_kick_ban", "deleteWindowMin", ctx.caller.caps.has("chat"));
+    if (bound === undefined) throw new ToolError("The moderation grant was revoked.");
+    if (args.revokeMessages && bound !== null) {
       throw new ToolError("Refused: the caller's permission covers only recent messages, so a member's whole message history cannot be cleared. Remove or ban the member with revokeMessages=false.");
     }
     const { chatId, moderation } = port.moderation(scopeKey);
@@ -121,7 +124,7 @@ export const modKickBan = defineTool({
 export const modDeleteBatch = defineTool({
   name: "mod_delete_batch",
   description:
-    "Delete specific messages in the current group in bulk (by msg_id). Most platforms do not let a bot delete messages older than 48 hours; those are skipped and reported as such.",
+    "For the speaker's own messages and replies to them, prefer self_delete when offered. Delete specific messages in the current group in bulk (by msg_id). Most platforms do not let a bot delete messages older than 48 hours; those are skipped and reported as such.",
   schema: z.object({
     msgIds: z.array(idArg("msg_id")).min(1).max(200).describe("Array of msg_id values of this group's messages to delete"),
   }),
@@ -132,23 +135,26 @@ export const modDeleteBatch = defineTool({
     const { port, repos, owners } = ctx.services;
     const scopeKey = ctx.scope.key;
     const ids = [...new Set(args.msgIds)];
-    const known = repos.messages.createdAtOf(scopeKey, ids);
+    // Check the current grant before taking the message snapshot. No asynchronous
+    // work between that snapshot and the request to the channel.
+    const windowMin = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_delete_batch", "deleteWindowMin", ctx.caller.caps.has("chat"));
+    if (windowMin === undefined) throw new ToolError("The moderation grant was revoked.");
+    const known = repos.messages.deletionFacts(scopeKey, ids);
     const now = Date.now();
-    const tooOld = ids.filter((id) => {
-      const at = known.get(id);
-      return at !== undefined && now - at > DELETE_WINDOW_MS;
-    });
-    // A grant may cover only recent messages (AD-2). A message whose age is unknown is not covered.
-    const windowMin = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_delete_batch", "deleteWindowMin");
-    const outsideGrant = windowMin === null ? [] : ids.filter((id) => {
-      const at = known.get(id);
-      return !tooOld.includes(id) && (at === undefined || now - at > windowMin * 60_000);
-    });
+    const unknownAge: string[] = [];
+    const tooOld: string[] = [];
+    const outsideGrant: string[] = [];
+    for (const id of ids) {
+      const at = known.get(id)?.sentAt;
+      if (at === null) unknownAge.push(id); // Pre-upgrade row without the original timestamp.
+      else if (at !== undefined && now - at > DELETE_WINDOW_MS) tooOld.push(id);
+      else if (windowMin !== null && (at == null || at > now || now - at > windowMin * 60_000)) outsideGrant.push(id);
+    }
     // Delegated moderators may not erase the owner's messages.
     const protectedIds = ctx.caller.isOwner
       ? []
-      : ids.filter((id) => owners.isOwner(ctx.scope.instanceId, repos.messages.get(scopeKey, id)?.senderId));
-    const skip = new Set([...tooOld, ...outsideGrant, ...protectedIds]);
+      : ids.filter((id) => owners.isOwner(ctx.scope.instanceId, known.get(id)?.senderId));
+    const skip = new Set([...unknownAge, ...tooOld, ...outsideGrant, ...protectedIds]);
     const toDelete = ids.filter((id) => !skip.has(id));
     const result = toDelete.length ? await port.deleteMessages(scopeKey, toDelete) : { submitted: [], failed: [], errors: [] };
     repos.messages.deleteMany(scopeKey, result.submitted);
@@ -156,6 +162,7 @@ export const modDeleteBatch = defineTool({
       requested: ids.length,
       submittedForDeletion: result.submitted.length,
       skippedOlderThan48h: tooOld.length,
+      ...(unknownAge.length ? { skippedUnknownAge: unknownAge.length } : {}),
       ...(windowMin === null ? {} : { skippedOutsideGrantWindow: outsideGrant.length, grantWindowMinutes: windowMin }),
       skippedOwnerMessages: protectedIds.length,
       failed: result.failed.length,

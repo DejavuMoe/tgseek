@@ -129,6 +129,17 @@ describe("the agent loop in a turn without such a tool", () => {
   });
   const messages = [{ role: "user" as const, content: "mute me" }];
 
+  test("there is no unchecked final round or forced wrap-up", async () => {
+    for (const wrap of [false, true]) {
+      const llm = new FakeLlm((_p, i) => wrap && !i
+        ? { toolCalls: [{ id: "one", name: "memory_save", argumentsJson: "{}" }] }
+        : { text: "You are now muted." });
+      const result = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages, tools: runner([]), noMemberActions: true, maxIterations: 1 });
+      expect(result.memberActionRefused).toBe(true);
+      expect(result.text).toBe("");
+    }
+  });
+
   test("a claimed mute is sent back once, even after another tool acted", async () => {
     const ran: string[] = [];
     const llm = new FakeLlm((_p, i) => {

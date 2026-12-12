@@ -138,21 +138,23 @@ export const selfDelete = defineTool({
     const now = Date.now();
     const since = now - windowMin * 60_000;
 
+    const before = Math.min(ctx.turn?.triggerAt ?? now, now);
+    const thread = ctx.turn?.threadId ?? "";
     let ids: string[];
     if (args.msgIds) {
       ids = [...new Set(args.msgIds)];
     } else if (args.lastCount === undefined && ctx.turn?.replyToMessageId) {
       ids = [ctx.turn.replyToMessageId];
     } else if (args.what === "bot_answers") {
-      ids = repos.outcomes.repliesFor(scopeKey, callerId, since, args.lastCount ?? 1);
+      ids = repos.outcomes.repliesFor(scopeKey, callerId, since, args.lastCount ?? 1, thread, before);
     } else {
-      ids = repos.messages.newestUserIds(scopeKey, callerId, since, ctx.turn?.triggerMessageId ?? null, args.lastCount ?? 1);
+      ids = repos.messages.newestUserIds(scopeKey, callerId, since, ctx.turn?.triggerMessageId ?? null, args.lastCount ?? 1, thread, before);
     }
 
-    /** When the speaker's message, or the answer given to them, was sent; null when it is neither. */
+    const facts = repos.messages.deletionFacts(scopeKey, ids);
     const sentAt = (id: string): number | null => {
-      const message = repos.messages.get(scopeKey, id);
-      if (message?.senderId === callerId) return message.createdAt;
+      const message = facts.get(id);
+      if (message?.senderId === callerId) return message.sentAt;
       const answer = repos.outcomes.replyOf(scopeKey, id);
       return answer?.callerId === callerId ? answer.createdAt : null;
     };
@@ -162,7 +164,7 @@ export const selfDelete = defineTool({
     for (const id of ids) {
       const at = sentAt(id);
       if (at === null) notTheirs.push(id);
-      else if (at < since) tooOld.push(id);
+      else if (at < since || at > before) tooOld.push(id);
       else toDelete.push(id);
     }
     const result = toDelete.length ? await port.deleteMessages(scopeKey, toDelete) : { submitted: [], failed: [], errors: [] };

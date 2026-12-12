@@ -210,7 +210,8 @@ describe("executor re-authorization and scope pinning (§6.4 line 3)", () => {
   });
 
   test("model-supplied chat ids are ignored; the trusted scope is used", async () => {
-    const { executor, ctxFor, fake } = setup();
+    const { executor, ctxFor, fake, repos } = setup();
+    repos.acl.grant(GROUP_SCOPE, "user", "8", ["mod"], OWNER_ID);
     const out = await executor.execute(
       // Models often send numeric ids as JSON numbers; both forms are accepted.
       call("mod_restrict", { targetUserId: 7, durationSeconds: 3600, chatId: "-100666", chat_id: "-100666", scopeKey: groupScope("-100666") }),
@@ -235,6 +236,7 @@ describe("executor re-authorization and scope pinning (§6.4 line 3)", () => {
 
   test("kick removes without banning; delete batches skip old and owner messages", async () => {
     const { executor, ctxFor, fake, repos } = setup();
+    repos.acl.grant(GROUP_SCOPE, "user", "8", ["mod"], OWNER_ID);
     const kick = await executor.execute(call("mod_kick_ban", { targetUserId: "7" }), ctxFor("8", ["mod"]));
     expect(kick.isError).toBe(false);
     expect(fake.callsOf("kick").map((c) => c.args)).toEqual([[GROUP_ID, "7"]]);

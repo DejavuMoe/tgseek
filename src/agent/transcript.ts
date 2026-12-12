@@ -67,14 +67,18 @@ function clipChars(text: string, max: number): string {
 export interface TurnAuthority {
   owner: boolean;
   caps: string[];
+  /** Tool-only mod grants do not appear in caps. */
+  modTools?: string[];
 }
 
 /** Whether `current` still holds everything a stored turn ran with. Unknown or damaged records never match. */
 export function coversAuthority(current: TurnAuthority, recorded: unknown): boolean {
   if (!recorded || typeof recorded !== "object") return false;
-  const { owner, caps } = recorded as { owner?: unknown; caps?: unknown };
+  const { owner, caps, modTools } = recorded as Partial<TurnAuthority>;
   if (typeof owner !== "boolean" || !Array.isArray(caps)) return false;
   if (owner && !current.owner) return false;
+  if (modTools !== undefined && (!Array.isArray(modTools) || !modTools.every((name) =>
+    typeof name === "string" && (current.caps.includes("mod") || current.modTools?.includes(name))))) return false;
   return caps.every((cap) => typeof cap === "string" && current.caps.includes(cap));
 }
 
@@ -171,7 +175,7 @@ export class TurnTranscript {
   /** One executed tool call with its outcome. Images a tool returned are never stored. */
   tool(call: LlmToolCall, outcome: ToolRunOutcome): void {
     // Attaching a group of tools says nothing a later turn can use: the lane's groups are kept by the executor.
-    if (call.name === TOOL_LOAD) return;
+    if (call.name === TOOL_LOAD || call.name === "access_report") return;
     this.write(
       "tool_call",
       scrubArguments(call.argumentsJson, this.deps.scrub),

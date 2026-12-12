@@ -148,6 +148,30 @@ describe("bounds", () => {
     expect(fake.callsOf("mute")).toHaveLength(0);
   });
 
+  test.each(["mod", "chat"] as const)("revoking %s while checking a target blocks moderation", async (revoked) => {
+    const { repos, ctxOf, grant, executor, fake } = setup();
+    grant(HELPER, ["chat", "mod"], { mod: { only: ["mod_restrict"], maxMuteSec: 60 } });
+    const runner = executor.runner(await ctxOf(HELPER));
+    fake.handlers.getMember = () => {
+      repos.acl.revoke(GROUP_SCOPE, "user", HELPER, [revoked]);
+      return { id: TARGET, status: "member" };
+    };
+    const result = await runner.run({ id: "a", name: "mod_restrict", argumentsJson: JSON.stringify({ targetUserId: TARGET, durationSeconds: 3600 }) });
+    expect(result.isError).toBe(true);
+    expect(fake.callsOf("mute")).toHaveLength(0);
+  });
+
+  test("a retained runner rechecks chat access for ordinary tools too", async () => {
+    const { repos, ctxOf, grant, executor } = setup();
+    grant(HELPER, ["chat"]);
+    const runner = executor.runner(await ctxOf(HELPER));
+    expect(runner.definitions().some((tool) => tool.name === "memory_search")).toBe(true);
+    repos.acl.revoke(GROUP_SCOPE, "user", HELPER, ["chat"]);
+    const result = await runner.run({ id: "a", name: "memory_search", argumentsJson: '{"keyword":"hello"}' });
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain("may not use");
+  });
+
   test("a mute longer than the grant allows is shortened, and the result says so", async () => {
     const { ctxOf, run, grant, fake } = setup();
     grant(HELPER, ["chat", "mod"], { mod: { only: ["mod_restrict"], maxMuteSec: 600 } });
@@ -180,6 +204,17 @@ describe("bounds", () => {
     expect((await run(mod, "mod_restrict", { targetUserId: TARGET, durationSeconds: 7_200 })).json).toMatchObject({ durationSeconds: 60 });
     grant(MOD, ["mod"]);
     expect((await run(mod, "mod_restrict", { targetUserId: TARGET, durationSeconds: 7_200 })).json).toMatchObject({ durationSeconds: 7_200 });
+  });
+
+  test("a legacy record without a platform timestamp cannot bypass the age limit", async () => {
+    const { ctxOf, run, grant, repos, fake } = setup();
+    grant(MOD, ["chat", "mod"]);
+    repos.messages.upsert({ scopeKey: GROUP_SCOPE, messageId: "legacy", senderId: TARGET, senderName: "t",
+      replyToId: null, kind: "text", content: "old", createdAt: Date.now() - 72 * 3_600_000 });
+    repos.db.run("UPDATE messages SET sent_at = NULL WHERE message_id = 'legacy'");
+    const out = await run(await ctxOf(MOD), "mod_delete_batch", { msgIds: ["legacy"] });
+    expect(out.json).toMatchObject({ submittedForDeletion: 0 });
+    expect(fake.callsOf("deleteMessage")).toHaveLength(0);
   });
 
   test("only recent messages are deleted, and a member's history is not cleared", async () => {
