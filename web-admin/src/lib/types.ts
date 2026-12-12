@@ -89,6 +89,7 @@ export interface Provider {
   id: string; protocol: Protocol; baseUrl: string; apiKey: string;
   /** The further keys, masked (first and last four characters); sending a masked entry back keeps the stored key. */
   apiKeys: string[];
+  apiKeyRefs?: string[];
   headerNames: string[];
   enabled: boolean; updatedAt: number; models: ProviderModel[];
 }
@@ -314,6 +315,7 @@ export interface OnboardingGroup {
   decided: boolean;
 }
 export type HealthHint =
+  | { code: "self_service_wanted"; scopeKey: string; title: string; kind: "self_mute" | "self_kick" | "self_delete" | "self_remind"; count: number }
   | { code: "access_closed"; groups: number }
   | { code: "digest_unset" }
   | { code: "search_off"; problem?: SearchProblem }
@@ -354,7 +356,9 @@ export interface Chat {
   /** Inspect a newcomer's avatar and bio for ads before the quiz (default off). */
   profileCheckEnabled?: boolean;
 }
+export interface ModLimits { only?: string[]; maxMuteSec?: number; deleteWindowMin?: number }
 export interface AclRule {
+  limits?: { mod?: ModLimits };
   scopeKey: string; subjectType: "user" | "role";
   /** A role name, a user id, or `<instanceId>:<userId>` for a user rule in the `global` scope. */
   subjectId: string;

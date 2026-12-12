@@ -45,6 +45,23 @@ export interface Provider {
   updatedAt: number;
 }
 
+export class ProviderUrlKeyError extends Error {
+  constructor() {
+    super("Remove the old key from the provider and model addresses before rotating it.");
+  }
+}
+
+export function maskedUrl(provider: Pick<Provider, "apiKey" | "apiKeys">, url: string): string {
+  for (const key of [provider.apiKey, ...provider.apiKeys].sort((a, b) => b.length - a.length)) {
+    if (key) url = url.replaceAll(key, "…").replaceAll(encodeURIComponent(key), "…");
+  }
+  return url;
+}
+
+export function maskedModel<T extends { baseUrl: string | null }>(provider: Provider, model: T): T {
+  return { ...model, baseUrl: model.baseUrl ? maskedUrl(provider, model.baseUrl) : model.baseUrl };
+}
+
 /** A provider as callers write it: `apiKeys` left out keeps the stored ones. */
 export type ProviderInput = Omit<Provider, "updatedAt" | "apiKeys"> & { apiKeys?: string[] };
 
@@ -280,7 +297,21 @@ export class ProvidersRepo {
   }
 
   upsert(p: ProviderInput): Provider {
-    const apiKeys = (p.apiKeys ?? this.get(p.id)?.apiKeys ?? []).filter((key) => key && key !== p.apiKey);
+    const existing = this.get(p.id);
+    const keys = (p.apiKeys ?? existing?.apiKeys ?? []).filter((key) => key && key !== p.apiKey);
+    const apiKeys = [...new Set(keys)].slice(0, MAX_EXTRA_API_KEYS);
+    if (existing) {
+      // Never leave a former key in a URL that would lose its mask after this save.
+      const retained = new Set([p.apiKey, ...apiKeys]);
+      const removed = [existing.apiKey, ...existing.apiKeys].filter((key) => !retained.has(key));
+      if (removed.length) {
+        const addresses = [p.baseUrl, ...this.listModels(p.id).map((m) => m.baseUrl)];
+        const retired = { apiKey: "", apiKeys: removed };
+        if (addresses.some((url) => url && maskedUrl(retired, url) !== url)) {
+          throw new ProviderUrlKeyError();
+        }
+      }
+    }
     this.db
       .query(
         `INSERT INTO providers (id, protocol, base_url, api_key, api_keys_json, extra_headers_json, enabled, updated_at)
@@ -299,7 +330,7 @@ export class ProvidersRepo {
         protocol: p.protocol,
         base_url: p.baseUrl,
         api_key: p.apiKey,
-        api_keys_json: JSON.stringify([...new Set(apiKeys)].slice(0, MAX_EXTRA_API_KEYS)),
+        api_keys_json: JSON.stringify(apiKeys),
         extra_headers_json: JSON.stringify(p.extraHeaders),
         enabled: p.enabled ? 1 : 0,
         now: Date.now(),

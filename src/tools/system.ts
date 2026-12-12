@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { z } from "zod";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
-import { MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
+import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
 import { describeHint, healthHints } from "../features/health";
 import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
@@ -28,7 +28,7 @@ function providerView(p: Provider) {
   return {
     id: p.id,
     protocol: p.protocol,
-    baseUrl: p.baseUrl,
+    baseUrl: maskedUrl(p, p.baseUrl),
     apiKey: maskKey(p.apiKey),
     ...(p.apiKeys.length ? { extraApiKeys: p.apiKeys.length } : {}),
     extraHeaders: Object.keys(p.extraHeaders),
@@ -117,7 +117,7 @@ export const sysProviderList = defineTool({
     return {
       providers: repos.providers.list().map((p) => {
         const list = models.filter((m) => m.providerId === p.id);
-        return { ...providerView(p), ...(list.length ? { models: list } : {}) };
+        return { ...providerView(p), ...(list.length ? { models: list.map((m) => maskedModel(p, m)) } : {}) };
       }),
       slots: repos.providers.listSlots(),
       fallback: fallbackView(ctx),
@@ -148,7 +148,7 @@ export const sysProviderModels = defineTool({
     const provider = repos.providers.get(args.providerId);
     if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     if (args.action === "list") {
-      return { providerId: provider.id, models: repos.providers.listModels(provider.id) };
+      return { providerId: provider.id, models: repos.providers.listModels(provider.id).map((m) => maskedModel(provider, m)) };
     }
     if (!args.modelId) throw new ToolError(`${args.action} needs modelId.`);
     if (args.action === "delete") {
@@ -171,7 +171,7 @@ export const sysProviderModels = defineTool({
       priceCached: args.priceCached,
     });
     llm.clearCooldown(provider.id);
-    return { ok: true, model: saved, effective: llm.capabilities(provider, saved.modelId) };
+    return { ok: true, model: maskedModel(provider, saved), effective: llm.capabilities(provider, saved.modelId) };
   },
 });
 
@@ -297,7 +297,13 @@ export const sysProviderUpsert = defineTool({
     };
     registerSecret(next.apiKey);
     for (const key of next.apiKeys ?? []) registerSecret(key);
-    const saved = repos.providers.upsert(next);
+    let saved: Provider;
+    try {
+      saved = repos.providers.upsert(next);
+    } catch (err) {
+      if (err instanceof ProviderUrlKeyError) throw new ToolError(err.message);
+      throw err;
+    }
     if (existing) ctx.services.llm.clearCooldown(args.id);
     return {
       ok: true,

@@ -41,7 +41,7 @@ import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "./fixtures/plugin
 import type { MarketplaceResponse, PluginPreview, PluginView } from "../web-admin/src/lib/types";
 import { matchesCategory } from "../web-admin/src/views/extensions/category";
 import { createToolExecutor } from "../src/tools";
-import { FakeLlm, freshRepos, groupScope, INSTANCE, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
+import { FakeLlm, freshRepos, makePort, makeServices, toolCtx, groupScope, INSTANCE, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
 import { ECHO_DRIVER, pluginPackage, sha256Of, VERSION_TOOL, type TestPackage } from "./plugin-bundles";
 import { watchManager } from "./watch-fixture";
 
@@ -428,7 +428,7 @@ describe("web admin management API", () => {
     const provider = { id: "rotation", protocol: "openai", baseUrl: "https://example.test/v1" };
     const send = (apiKeys: string[], apiKey?: string) => browser.call("providers", "POST", { ...provider, apiKeys, apiKey });
     const keys = ["same-first-match", "same-other-match", "short-a", "short-b"];
-    const saved = await (await send(keys, "main")).json() as { apiKeys: string[]; apiKey: string };
+    const saved = await (await send(keys, "main")).json() as { apiKeys: string[]; apiKey: string; apiKeyRefs: string[] };
     expect(saved.apiKeys).toEqual(["same…atch", "same…atch", "••••", "••••"]);
     expect((await send(saved.apiKeys, saved.apiKey)).status).toBe(200);
     for (const bad of [["fake…mask"], [...saved.apiKeys, "••••"]]) {
@@ -437,6 +437,33 @@ describe("web admin management API", () => {
       expect(await reply.text()).toContain("INVALID_INPUT");
     }
     expect(repos.providers.get(provider.id)?.apiKeys).toEqual(keys);
+    expect((await send([saved.apiKeys[0]!])).status).toBe(400);
+    expect((await browser.call("providers", "POST", {
+      ...provider, apiKeys: [saved.apiKeys[1], saved.apiKeys[3]], apiKeyRefs: [saved.apiKeyRefs[1], saved.apiKeyRefs[3]],
+    })).status).toBe(200);
+    expect(repos.providers.get(provider.id)?.apiKeys).toEqual([keys[1]!, keys[3]!]);
+    const url = provider.baseUrl + "/" + keys[1];
+    expect((await browser.call("providers", "POST", { ...provider, baseUrl: url })).status).toBe(200);
+    await browser.call("providers/rotation/models", "POST", { modelId: "one" });
+    const model = await browser.call("providers/rotation/models", "POST", { modelId: "two", baseUrl: url });
+    expect(model.status).toBe(200);
+    for (const res of [model, await browser.call("providers")]) expect((await res.text()).includes(keys[1]!)).toBe(false);
+    // The owner tool and the console must reject the same unsafe rotation.
+    const executor = createToolExecutor(silentLog);
+    const ctx = toolCtx(makeServices(repos, makePort(repos).port));
+    const changed = await executor.execute({
+      id: "rotate", name: "sys_provider_upsert", argumentsJson: JSON.stringify({ id: provider.id, extraApiKeys: [] }),
+    }, ctx);
+    expect(changed.isError).toBe(true);
+    expect(changed.content).toContain("Remove the old key");
+    expect((await (await browser.call("providers")).text()).includes(keys[1]!)).toBe(false);
+    // Removing the key must not expose it on an existing model's address.
+    expect((await send([])).status).toBe(400);
+    expect((await (await browser.call("providers")).text()).includes(keys[1]!)).toBe(false);
+    expect((await browser.call("providers/rotation/models", "POST", { modelId: "two", baseUrl: provider.baseUrl })).status).toBe(200);
+    const masked = { ...provider, baseUrl: provider.baseUrl + "/…", apiKeys: [] };
+    expect((await browser.call("providers", "POST", masked)).status).toBe(400);
+    expect((await send([])).status).toBe(200);
   });
 
   test("a grant accepts limits only for tools of the capability in the directory", async () => {
@@ -451,6 +478,9 @@ describe("web admin management API", () => {
       scopeKey, subject: "7", capabilities: ["chat", "mod"], limits: { mod: { only, maxMuteSec: 120 } },
     });
     expect((await put(["mod_restrict"])).status).toBe(200);
+    expect((await browser.call("acl", "PUT", { scopeKey, subjectType: "user", subject: "everyone", capabilities: ["chat"] })).status).toBe(200);
+    expect(repos.acl.getRule(scopeKey, "user", "everyone")?.capabilities).toEqual(["chat"]);
+    expect(repos.acl.getRule(scopeKey, "role", "everyone")).toBeNull();
     for (const only of [["unknown_tool"], ["sys_status"], ["mod_pin_message"], []]) expect((await put(only)).status).toBe(400);
     expect(repos.acl.getRule(scopeKey, "user", "7")?.limits).toEqual({ mod: { only: ["mod_restrict"], maxMuteSec: 120 } });
   });

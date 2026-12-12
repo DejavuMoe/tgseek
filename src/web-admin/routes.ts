@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { inspectPermissions, type OwnerDirectory, type PermissionSubject } from "../auth";
 import { BOUND_TOOLS, LIMITABLE_CAPABILITIES, ruleLimitsSchema, type BoundName, type RuleLimits } from "../auth/limits";
@@ -11,7 +12,7 @@ import type { Learning } from "../learning/wiring";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, type ModelMeta, type Provider } from "../db/repo/providers";
+import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, type ModelMeta, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
@@ -243,9 +244,10 @@ const isRole = (subject: string): subject is RoleSubject => (ROLE_SUBJECTS as re
  * instance: the instance of the scope, or `instanceId` for the `global` scope
  * (where the rule is stored as `<instanceId>:<userId>`).
  */
-function aclSubject(scopeKey: string, subject: string, instance: string | undefined):
+function aclSubject(scopeKey: string, subject: string, instance: string | undefined, subjectType?: "role" | "user"):
   { type: "user" | "role"; storedId: string; who: PermissionSubject } {
-  if (isRole(subject)) return { type: "role", storedId: subject, who: { type: "role", role: subject } };
+  if (subjectType === "role" && !isRole(subject)) throw new ApiError(400, msg("api.common.invalidInput"));
+  if (subjectType !== "user" && isRole(subject)) return { type: "role", storedId: subject, who: { type: "role", role: subject } };
   const owning = parseScopeKey(scopeKey)?.instanceId ?? instance;
   if (!owning) throw new ApiError(400, msg("api.acl.instanceRequired"));
   return {
@@ -307,6 +309,7 @@ const providerInput = z.object({
   }),
   apiKey: z.string().trim().min(1).max(4096).optional(),
   /** Further keys of the same account or plan, used in turn when one is refused or rate limited. A masked entry keeps the stored key. */
+  apiKeyRefs: z.array(z.string().length(32).nullable()).max(MAX_EXTRA_API_KEYS).optional(),
   apiKeys: z.array(z.string().trim().min(1).max(4096)).max(MAX_EXTRA_API_KEYS).optional(),
   extraHeaders: z.record(z.string().regex(/^[!#$%&'*+.^_~0-9A-Za-z|-]+$/), z.string().max(4096).regex(/^[^\r\n\0]*$/)).optional(),
   enabled: z.boolean().optional(),
@@ -362,13 +365,20 @@ const maskKey = (key: string) => (key.length > 12 ? key.slice(0, 4) + MASK_GAP +
 /** A value that is a mask, not a key (no API key carries these characters). */
 const looksMasked = (value: string) => value === MASK_SHORT || value.includes(MASK_GAP);
 
+// Opaque row identity is valid only for this service process. No credential hashes leave the host.
+const maskSalt = randomBytes(32);
+function keyRef(id: string, key: string): string {
+  return createHmac("sha256", maskSalt).update(JSON.stringify([id, key])).digest("hex").slice(0, 32);
+}
+
 function maskProvider({ apiKey, apiKeys, extraHeaders, ...provider }: Provider) {
-  const baseUrl = [apiKey, ...apiKeys].reduce((url, key) => key ? url.replaceAll(key, MASK_GAP) : url, provider.baseUrl);
+  const baseUrl = maskedUrl({ apiKey, apiKeys }, provider.baseUrl);
   return {
     ...provider,
     baseUrl,
     apiKey: maskKey(apiKey),
     apiKeys: apiKeys.map(maskKey),
+    apiKeyRefs: apiKeys.map((key) => keyRef(provider.id, key)),
     headerNames: Object.keys(extraHeaders),
   };
 }
@@ -570,6 +580,7 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
     // The console sends its language with each request; errors are worded for it.
     const locale = requestLocale(req);
     const error = errorText(err, locale);
+    if (err instanceof ProviderUrlKeyError) return Response.json({ error: t(locale, "api.common.invalidInput"), code: "INVALID_INPUT", field: "baseUrl" }, { status: 400 });
     if (err instanceof z.ZodError) return Response.json({ error: t(locale, "api.common.invalidInput"), code: "INVALID_INPUT", field: issueField(err) }, { status: 400 });
     if (err instanceof PluginOperationError) return Response.json({ error, code: err.code }, { status: err.status });
     if (err instanceof PluginApprovalError) return Response.json({ error, code: err.code }, { status: 409 });
@@ -650,11 +661,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         return json({
           providers: repos.providers.list().map((p) => {
             const models = (byProvider.get(p.id) ?? []).map((m) => ({
-              ...m,
+              ...maskedModel(p, m),
               effectiveProtocol: m.protocol ?? p.protocol,
-              effectiveBaseUrl:
-                m.baseUrl ??
-                (m.protocol && p.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[m.protocol] : p.baseUrl),
+              effectiveBaseUrl: maskedUrl(p, m.baseUrl ??
+                (m.protocol && p.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[m.protocol] : p.baseUrl)),
               effectiveVision: modelSupportsVision(
                 Object.hasOwn(PROVIDER_PRESETS, p.id) ? p.id : (m.protocol ?? p.protocol),
                 m.modelId,
@@ -953,15 +963,24 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const apiKey = existing && input.apiKey === maskKey(existing.apiKey) ? existing.apiKey : input.apiKey ?? existing?.apiKey;
       if (!apiKey) throw new ApiError(400, msg("api.providers.keyRequired"));
       if (looksMasked(apiKey)) throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "apiKey");
-      // The console only ever saw the further keys masked: an entry sent back unchanged keeps the stored key.
-      // Two stored keys may look alike once masked, so each masked entry takes the next stored key of that look.
-      const stored = new Map<string, string[]>();
-      for (const key of existing?.apiKeys ?? []) stored.set(maskKey(key), [...(stored.get(maskKey(key)) ?? []), key]);
-      const restored = input.apiKeys?.map((entry) => stored.get(entry)?.shift() ?? entry);
-      // A mask that matches no stored key is not a key: storing it would silently replace one.
-      if (restored?.some(looksMasked)) {
-        throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "apiKeys");
-      }
+      const refs = input.apiKeyRefs;
+      const invalidKeys = () => new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "apiKeys");
+      if (refs && refs.length !== input.apiKeys?.length) throw invalidKeys();
+      const remaining = new Map((existing?.apiKeys ?? []).map((key) => [keyRef(input.id, key), key]));
+      const restored = input.apiKeys?.map((entry, index) => {
+        const ref = refs?.[index];
+        if (!looksMasked(entry)) {
+          if (ref) throw invalidKeys();
+          return entry;
+        }
+        const candidates = [...remaining].filter(([, key]) => maskKey(key) === entry);
+        // Legacy clients may round-trip all identical masks in order, never an ambiguous subset.
+        if (!refs && candidates.length !== input.apiKeys!.slice(index).filter((mask) => mask === entry).length) throw invalidKeys();
+        const match = refs ? candidates.find(([id]) => id === ref) : candidates[0];
+        if (!match) throw invalidKeys();
+        remaining.delete(match[0]);
+        return match[1];
+      });
       const apiKeys = restored && [...new Set(restored)].filter((key) => key !== apiKey);
       registerSecret(apiKey);
       for (const key of apiKeys ?? []) registerSecret(key);
@@ -1039,11 +1058,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         } catch (err) {
           upstreamError = redact(errorText(err, locale)).slice(0, 200);
         }
-        return json({ saved, upstream, ...(upstreamError ? { upstreamError } : {}) });
+        return json({ saved: saved.map((m) => maskedModel(provider, m)), upstream, ...(upstreamError ? { upstreamError } : {}) });
       }
       if (method === "POST") {
         const input = await read(req, providerModelInput);
         const existing = repos.providers.getModel(id, input.modelId);
+        if (existing?.baseUrl && input.baseUrl === maskedUrl(provider, existing.baseUrl)) input.baseUrl = existing.baseUrl;
         const saved = repos.providers.upsertModel({
           providerId: id,
           modelId: input.modelId,
@@ -1066,7 +1086,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           metaSource: "manual",
         });
         llm.clearCooldown(id);
-        return json(saved);
+        return json(maskedModel(provider, saved));
       }
       if (method === "DELETE") {
         const { modelId } = await read(req, z.object({ modelId: name }));
@@ -1185,17 +1205,17 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         limitable: LIMITABLE_CAPABILITIES,
       });
     }
-    const target = { scopeKey, subject: permissionSubject, instanceId: instanceIdInput.optional() };
+    const target = { scopeKey, subject: permissionSubject, subjectType: z.enum(["role", "user"]).optional(), instanceId: instanceIdInput.optional() };
     if (id === "grant" && method === "PUT") {
       const input = await read(req, z.union([z.strictObject({ ...target, preset: z.enum(["viewer", "moderator", "automation", "admin"]) }),
         z.strictObject({ ...target, capabilities, limits: ruleLimitsSchema.optional() })]));
-      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
+      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
       if ("preset" in input) return json(repos.acl.setRule(input.scopeKey, type, storedId, presets[input.preset], ADMIN_ACTOR));
       return json(repos.acl.setRule(input.scopeKey, type, storedId, input.capabilities, ADMIN_ACTOR, checkedLimits(deps, input.capabilities, input.limits)));
     }
     if (id === "revoke" && method === "DELETE") {
       const input = await read(req, z.strictObject({ ...target, capabilities: capabilities.optional() }));
-      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
+      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
       return json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
     }
   }
@@ -1203,12 +1223,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (resource === "acl" && !id && (method === "PUT" || method === "DELETE")) {
     const input = await read(req, z.object({
       scopeKey,
-      subject: permissionSubject,
+      subject: permissionSubject, subjectType: z.enum(["role", "user"]).optional(),
       instanceId: instanceIdInput.optional(),
       capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional(),
       limits: ruleLimitsSchema.optional(),
     }));
-    const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
+    const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
     if (method === "DELETE") return json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
     const granted = validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities);
     return json(repos.acl.grant(input.scopeKey, type, storedId, granted, ADMIN_ACTOR, checkedLimits(deps, granted, input.limits)));

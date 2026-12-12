@@ -26,11 +26,11 @@
   let baseUrl = $state(provider?.baseUrl ?? presets[0]?.baseUrl ?? "");
   let apiKey = $state("");
   /** Further keys of the same account, used in turn when one is refused or rate limited. A saved key is only its masked form. */
-  type ExtraKey = { id: number; value: string; saved: boolean };
+  type ExtraKey = { id: number; value: string; saved: boolean; ref?: string };
   /** The service allows this many further keys (`MAX_EXTRA_API_KEYS`). */
   const MAX_EXTRA_KEYS = 7;
   let nextKeyId = 0;
-  let extraKeys = $state<ExtraKey[]>((provider?.apiKeys ?? []).map((value) => ({ id: nextKeyId++, value, saved: true })));
+  let extraKeys = $state<ExtraKey[]>((provider?.apiKeys ?? []).map((value, index) => ({ id: nextKeyId++, value, saved: true, ref: provider?.apiKeyRefs?.[index] })));
   let headers = $state("");
   let clearHeaders = $state(false);
   let enabled = $state(provider?.enabled ?? true);
@@ -110,7 +110,10 @@
       await api("providers", "POST", {
         id: key, protocol, baseUrl: baseUrl.trim(), enabled,
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : !editing ? { apiKey: "none" } : {}),
-        ...(JSON.stringify(extraKeyValues()) !== JSON.stringify(provider?.apiKeys ?? []) ? { apiKeys: extraKeyValues() } : {}),
+        ...(JSON.stringify(extraKeyValues()) !== JSON.stringify(provider?.apiKeys ?? []) ? {
+          apiKeys: extraKeyValues(),
+          apiKeyRefs: extraKeys.filter((item) => item.value.trim()).map((item) => item.ref ?? null),
+        } : {}),
         ...(clearHeaders ? { extraHeaders: {} } : parsedHeaders.value ? { extraHeaders: parsedHeaders.value } : {}),
       });
     } catch (err) {
