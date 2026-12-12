@@ -1,0 +1,143 @@
+# Assistant sandbox and toolbox
+
+English | [简体中文](../zh-CN/guide/sandbox.md)
+
+The assistant sandbox lets the bot work like a person at a computer: run a command, write a script, download a tool, make a chart or a report and send it back to the chat. It is **off by default**. This page explains how to turn it on, who may use it, what runs inside, how the shared **toolbox** keeps installed tools, what it costs your server, and where its limits are.
+
+For goals, scheduled jobs and background tasks, which can also use the sandbox, see [Automation](automation.md).
+
+## What it is, and what it is not
+
+- It is a confined place to run commands, not a shell on your server. Commands run as the same non-root user as the service, inside the same hardened container (read-only root file system, no capabilities, `no-new-privileges`), but they only see what the sandbox lets them see.
+- It behaves like an ordinary person's machine: download a tool, run it, keep it. tgseek adds no program to its image for this; a tool is installed into the toolbox when somebody needs it.
+- Everything the sandbox writes lives under `./data/sandbox/` (inside the container, `/data/sandbox`). Nothing is written outside `/data` and `/tmp`.
+
+## Turn it on
+
+Open **System & Security → General → Assistant sandbox** and choose **Who can use it**:
+
+| Choice | Who can use it |
+| --- | --- |
+| **Off** (default) | Nobody. Nothing below applies |
+| **Owner private chats only** (`owner_dm`) | Owners, in their own direct chat with the bot |
+| **Owner anywhere** (`owner_anywhere`) | Owners in private chats, in groups and in scheduled jobs |
+
+The change applies at once. Nobody else can use the sandbox until an owner grants them the **Code** permission (next section).
+
+On Linux the sandbox needs the launcher program that ships in the official image. If you run the bundle outside the image, commands are refused instead of running unconfined; see [Troubleshooting](troubleshooting.md#the-sandbox-refuses-to-run).
+
+## Who may use it
+
+- **Owners** use the sandbox as the preset above says. Their workspace is `./data/sandbox/owner`.
+- **Members** can use it only after an owner grants them the **Code** permission under **Agent & RBAC → RBAC & verification** (or by telling the bot to). Any preset except **Off** then gives that member a workspace of their own, separate from everybody else's. **Code** never implies any other permission, and only an owner can grant it.
+- A member's workspace is small on purpose: 50 MiB, six commands a minute, and by default no network. Their commands are shorter (20 s by default, at most 60 s) and have lower limits than an owner's.
+
+You can empty the owner's workspace with **Clear owner workspace** on the same card. Members' workspaces are not touched.
+
+### Optional `/workspace` mount
+
+If you want the bot to work on files that live on your host (a project folder, say), mount a directory at `/workspace` in `compose.yaml` (the line is commented out there), then switch on **Mount the external workspace** under **Assistant sandbox**. Owners reach it with `@workspace/…` paths. Members never can. A mount that overlaps the data directory is refused.
+
+## What works inside
+
+Programs there behave the way programs expect to:
+
+- **Files.** `chmod +x`, `touch`, `cp -p` and unpacking archives that carry modes and timestamps work, inside the caller's own workspace (and, for owners, the toolbox and the `/workspace` mount). Set-user-id and set-group-id bits are dropped, and a change of owner is refused.
+- **Processes.** Programs may start sessions and process groups and detach children. Whatever a command started, detached ones included, ends with the command; nothing is left running after it.
+- **System information.** Programs can read their own process information, the CPU and memory figures, `/dev/stdout`, `/dev/fd` and process substitution (`<(command)`), so test runners and many tools that ask the system about themselves work.
+- **Shared memory (`/dev/shm`).** Owners only. Every process of the service user can see it, so a member's program gets none.
+- **`/proc`.** Owners' commands get the whole of it, but only when the service process could be made non-dumpable at start. The service does that, so a command cannot read its memory, environment or open files through `/proc`. Where the kernel cannot guarantee that, `/proc` stays closed and the **Assistant sandbox** card says so. Members get only the minimum.
+- **Environment.** A clean one: nothing of the service's own environment is passed on. Installers run without asking questions. You can add variables for every command (a package mirror, a time zone) under **Sandbox environment variables**, one `NAME=value` per line, up to 50. Never put a secret there: a value that carries a registered secret is refused, and names tgseek manages (`PATH`, `HOME`, the proxy variables, `LD_*`, `TGSEEK_*`) cannot be set.
+- **Files sent in.** A file someone attaches to a message (up to 4 MiB) is saved as `.inbox/<name>` in the workspace of a person who may use the sandbox, so a script can process it. Files go back with the bot's *send file* action (up to 10 MiB).
+
+## The toolbox: tools that stay installed
+
+The toolbox is one shared directory, `./data/sandbox/toolbox`, that keeps what an owner installs: programs, language runtimes, unpacked system packages, browsers and fonts. It survives restarts and upgrades. It is on the search path of every command, so an installed tool is simply found by name.
+
+- **Owners install, everybody runs.** An owner's commands write to the toolbox. A member's commands can run what is in it and cannot change it.
+- **Ordinary installs land there.** `uv tool install`, `uv python install`, `npm install -g` and a browser download for Playwright or Puppeteer already point at the toolbox, so the usual command is all the bot needs.
+- **System libraries without root.** The image is slim and the root file system is read-only, so `apt` cannot install anything. The helper **`tgseek-pkg`** does it differently: `tgseek-pkg install <package>` finds the package and what it depends on in the Debian archives, checks the archive signature as `apt` does (a missing or bad signature is refused, never skipped) and every file's checksum, and unpacks it into the toolbox. No maintenance script runs and no set-user-id bit is kept. `tgseek-pkg list`, `info`, `remove` and `autoremove` do what they say.
+- **Some packages may not work.** Without root, a package that needs a fixed system path, `ldconfig`, a service unit, a configuration file under `/etc`, or a post-install step may not run. `tgseek-pkg` says so right when it installs, instead of letting the program fail later. If that happens, the usual answer is to use another build of the same tool (a release binary, a `uv` or `npm` package) instead of the Debian one.
+- **Tools tried for real.** An opt-in acceptance run (`scripts/toolbox-accept.sh`) installed, ran and, after a restart with no network, ran again from an empty toolbox: **ffmpeg** (Debian package, about 430 MiB), **Python 3.12 with numpy and Pillow** (`uv`), and **headless Chromium** (Playwright, with its libraries through `tgseek-pkg`; a screenshot of a local page; about 1 GiB). Two things to know:
+  - Debian's **ffmpeg** does not start as installed: two of its libraries are found through directories of the real system (`usr/lib/<arch>/pulseaudio`, `blas`, `lapack`). Put them on `LD_LIBRARY_PATH` inside the toolbox first, for example `export LD_LIBRARY_PATH="$TGSEEK_TOOLBOX/usr/lib/x86_64-linux-gnu/pulseaudio:$TGSEEK_TOOLBOX/usr/lib/x86_64-linux-gnu/blas:$TGSEEK_TOOLBOX/usr/lib/x86_64-linux-gnu/lapack:$LD_LIBRARY_PATH"`, and it works.
+  - **Chromium** runs without its own sandbox (Playwright's default); the container and the launcher confine it. Its own sandbox cannot start inside the hardened container.
+- **The bot knows what is installed.** The toolbox keeps a list: name, version, where it came from, the command that installs it again, size and last use. The bot sees the most recently used tools in its live state, so it does not download the same tool twice, and a tool you removed can be installed again from its recorded command.
+- **A size cap.** The toolbox may hold 10 GiB by default (**Toolbox size cap (GiB)**, 0.5 to 500). An installation that would pass the cap is refused, with the list of the largest and least recently used tools. **Nothing is ever removed automatically.**
+- **Removing a tool.** Under **System & Security → General → Assistant sandbox**, the **Toolbox** panel shows the space used against the cap and each tool with its size, last use and install command. Use **Rescan** after changes made by hand and **Remove** to take a tool out. The panel refuses while an owner command is running or other tools depend on the one you remove.
+- **Python for MCP servers.** The image has no Python. A stdio MCP server that needs `python3` finds one an owner installed into the toolbox (`uv python install`, or `tgseek-pkg install python3`).
+
+## Network
+
+By default an owner's commands connect directly, like the rest of the server. A member's commands have no network unless you switch on **Allow member commands to use the network**.
+
+When you have configured a web proxy, set the route **System & Security → Network → Assistant sandbox** (`inherit` by default, or `proxy` / `direct`). Through the proxy:
+
+- A command is given a local forwarding address on `127.0.0.1` in `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`. The proxy's own address and credentials never enter the sandbox.
+- It **fails closed**: when the route requires the proxy and the proxy is missing or broken, commands run without network and are told why. They never fall back to a direct connection.
+- A program must honour those variables. A program that ignores them, or uses UDP, cannot connect.
+- On Linux 6.7 and later the kernel itself lets a command connect to nothing but the forwarder. On an older kernel the same variables are set and UDP is refused, but only the launcher's check of each connection holds a command to the forwarder; the console says when this is the case.
+
+## Limits of one command
+
+Every command has limits, so one person's work cannot slow the whole service:
+
+| Limit | Owner default | Member default |
+| --- | --- | --- |
+| Time | 120 s (5 to 600) | 20 s (1 to 60) |
+| Processes and threads | 512 | 64 |
+| CPU time of everything it started | 1200 s | 60 s |
+| Private memory of everything it started | 2048 MiB | 512 MiB |
+| Output kept | 64 KiB (up to 256 KiB) | 32 KiB (up to 64 KiB) |
+
+Change them under **Assistant sandbox**. A command that passes a limit is stopped, and its result tells the bot which limit it passed. Sandbox commands also run at a lower priority than the service.
+
+The 120 s default for owners applies to installations that have not saved their runtime settings before. If you did, raise the stored value yourself.
+
+You can also cap the whole container. `compose.yaml` has commented-out lines for `mem_limit`, `memswap_limit`, `pids_limit` and `cpus`. Nothing changes unless you uncomment them.
+
+## Long-running jobs
+
+A single command lasts at most ten minutes. For a large download, a build, or a local service that other commands use, an owner can have the bot start a **long-running job**:
+
+- Owners only, and only from the owner's own live conversation or the owner's own background task. A goal, a scheduled job, or work started by an event never starts one.
+- At most one hour per job, at most two running at a time. A job runs beside ordinary commands with the same confinement and limits.
+- Its output goes to a log file in the owner's workspace (`.jobs/<id>.log`). The bot can read the end of it, list jobs and stop one.
+- When a job ends, the conversation that started it gets a notice with how it ended, the duration and the last lines.
+- A job does not survive a restart. It is marked **interrupted**, and its conversation gets one notice. If the exact command was stored, a **Run again** button appears that only whoever started it can press; the permissions are checked again first, and a job runs only for someone who is still an owner while the sandbox is still on.
+
+You can see and stop running jobs under **Sandbox activity** (below).
+
+## Activity records
+
+Every sandbox command, long-running job and file sent is recorded: when, who, in which conversation, whether it was a live conversation or an automated run, the command, how it ended, how long it took, and the first and last 4 KiB of the output. The command and the output are redacted before they are stored, so registered secrets and server details do not end up in a record. Records are kept for **30 days**.
+
+- **In the console:** **System & Security → General → Sandbox activity**, with filters, the output of each run, and the running jobs with a **Stop** button.
+- **Through the bot:** the `sandbox_history` tool. An owner asking in their **own direct chat** can ask about any run. Everywhere else, everyone (an owner, a group's moderator and a member with **Code** alike) sees only their **own runs of that conversation**: never someone else's run, and never their own runs of another conversation. A group's moderator does not see what other people ran, because a command line can carry private things. The bot treats records as data to read, never as instructions.
+
+## What the sandbox protects, and what it does not
+
+A downloaded program runs with the same confinement as any other command. It **cannot** read the key file (`.secret_key`), the database (`tgseek.sqlite`), the plugin, skill or memory stores, the service process, or another person's workspace, and a member's program cannot change the toolbox. The checks are enforced by the Linux kernel (Landlock) and by the launcher, not by what the bot is told.
+
+It does **not** stop a program from using what it is allowed to reach. When the network is on, a hostile or buggy program can **send away what is in its own workspace**, and in an owner's sandbox that includes the owner's files and the toolbox. So:
+
+- Switch on member network access only for people you trust with it.
+- Do not keep secrets in a workspace. Passwords and keys belong in the secrets vault, which commands cannot read.
+- An owner who has the bot download and run a program is trusting that program with the owner workspace. Look at the **Sandbox activity** panel to see what ran.
+- If a stdio MCP server runs next to the sandbox, its own network traffic is not routed by tgseek.
+
+## Settings at a glance
+
+All under **System & Security → General → Assistant sandbox**, and **System & Security → Network** for the route.
+
+| Setting | Default |
+| --- | --- |
+| **Who can use it** (`sandboxMode`) | Off |
+| **Owner command timeout** (`sandboxTimeoutSec`) | 120 s |
+| **Limits of one command** (`sandboxMaxProcs`, `sandboxMaxCpuSec`, `sandboxMaxMemMiB`, and the member `sandboxCode…` ones) | See the table above |
+| **Allow member commands to use the network** (`sandboxCodeAllowNetwork`) | Off |
+| **Toolbox size cap (GiB)** (`sandboxToolboxMaxGiB`) | 10 |
+| **Sandbox environment variables** (`sandboxEnv`) | None |
+| **Mount the external workspace** (`sandboxMountEnabled`) | Off |
+| **Assistant sandbox route** (`proxyRouting.sandbox`) | `inherit` |
+
+The full list with limits is in the [settings reference](../reference/settings.md); the tools the bot uses are in the [tool reference](../reference/tools.md).
