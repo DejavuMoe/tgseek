@@ -213,6 +213,7 @@ export function mcpResourceImporter(manager: Pick<McpManager, "resourceSession">
         }
         const body = bodyOf(contents, resource.uri, name, kind);
         if (!body) {
+          complete = false;
           skipped++;
           notes.push(`${resource.uri}: not a document the knowledge base imports`);
           continue;

@@ -422,7 +422,11 @@ export class McpManager {
           }
           const { chat_id, scope_key, chatId, scopeKey, ...safeArgs } = args;
           try {
-            return { untrustedMcpResult: await client.call(view.remoteName, safeArgs, ctx.limits?.signal) };
+            const result = await client.call(view.remoteName, safeArgs, ctx.limits?.signal);
+            if (result && typeof result === "object" && "isError" in result && result.isError === true) {
+              throw new ToolError("The MCP server reported that this operation failed.");
+            }
+            return { untrustedMcpResult: result };
           } catch (error) {
             throw new ToolError(redact(error instanceof Error ? error.message : "MCP tool call failed."));
           }
@@ -583,7 +587,11 @@ export class McpManager {
 
   private describe(server: McpServerConfig, tool: RemoteTool): McpToolView {
     const suffix = tool.name.replace(/[^a-zA-Z0-9_-]/g, "_");
-    const name = `mcp_${server.id}_${suffix}`.slice(0, 64);
+    const stem = `mcp_${server.id}_${suffix}`;
+    // mod.only binds grants to a name. Include the original identity even when normalization is lossy.
+    const name = server.capabilities.includes("mod")
+      ? stem.slice(0, 43) + "_" + new Bun.CryptoHasher("sha256").update(JSON.stringify([server.id, tool.name])).digest("hex").slice(0, 20)
+      : stem.slice(0, 64);
     const base = {
       name, remoteName: tool.name, description: tool.description ?? "",
       readOnly: tool.annotations?.readOnlyHint === true,

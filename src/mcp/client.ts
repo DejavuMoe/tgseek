@@ -500,6 +500,7 @@ export class McpClient {
     await this.transport.notify("notifications/initialized", undefined, deadline);
     // Only a server that says it announces tool changes gets a standing stream (Streamable HTTP's `GET`).
     if (this.advertised.toolsListChanged) this.transport.listen?.();
+    if (this.advertised.resources && !isObject(capabilities.tools)) return [];
     return this.tools(deadline);
   }
 

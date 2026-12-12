@@ -32,10 +32,12 @@
 
   const editing = source !== null;
   const keyOf = (importer: Pick<KbImporterView, "pluginId" | "id">) => importer.pluginId + "/" + importer.id;
-  let importerKey = $state(source ? source.pluginId + "/" + source.importerId : importers.length === 1 ? keyOf(importers[0]!) : "");
+  const initialImporter = source ? source.pluginId + "/" + source.importerId : importers.length === 1 ? keyOf(importers[0]!) : "";
+  let importerKey = $state(initialImporter);
   let name = $state(source?.name ?? "");
   let collection = $state(source?.scopeKey ?? (scope === "global" || chats.some((chat) => chat.scopeKey === scope) ? scope : "global"));
-  let folder = $state(source?.folder ?? "");
+  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
+  let folder = $state(source?.folder ?? (initialImporter ? slug(importers[0]!.id) : ""));
   /** The folder follows the name until the operator types one. */
   let folderTouched = $state(editing);
   let interval = $state(source?.intervalMinutes ?? limits.defaultIntervalMinutes);
@@ -45,7 +47,8 @@
   let submitted = $state(false);
   let busy = $state(false);
   let error = $state("");
-  const initial = JSON.stringify({ name, interval, enabled, config });
+  const snapshot = () => JSON.stringify({ importerKey, name, collection, folder, interval, enabled, config });
+  const initial = snapshot();
 
   const importer = $derived(importers.find((item) => keyOf(item) === importerKey) ?? null);
   const importerOptions = $derived(importers.map((item) => ({ value: keyOf(item), label: kbImporterName(item), hint: kbImporterDescription(item) || keyOf(item) })));
@@ -60,15 +63,11 @@
       .map((n) => ({ value: n, label: t("kbsrc.every", { span: minutes(n) }) })),
   );
 
-  /** A folder name from the source name: lower-case letters, digits and dashes. */
-  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
   $effect(() => {
     if (!folderTouched) folder = slug(name) || (importer ? slug(importer.id) : "");
   });
 
-  const dirty = $derived(editing
-    ? JSON.stringify({ name, interval, enabled, config }) !== initial
-    : Boolean(importerKey || name.trim() || folder || Object.keys(config).length));
+  const dirty = $derived(snapshot() !== initial);
   const importerError = $derived(submitted && !importer && !editing ? t("kbsrc.f.importerRequired") : "");
   const nameError = $derived(submitted && !name.trim() ? t("kbsrc.f.nameRequired") : "");
   const folderError = $derived(editing ? "" : folder && !FOLDER_RE.test(folder) ? t("kbsrc.f.folderInvalid") : submitted && !folder ? t("kbsrc.f.folderRequired") : "");

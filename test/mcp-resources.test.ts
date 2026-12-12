@@ -35,7 +35,7 @@ interface Entry { uri: string; name?: string; title?: string; mimeType?: string 
 type ReadAnswer = { contents: unknown[] } | "error";
 
 /** A Streamable HTTP server with resources: `entries` paged `pageSize` at a time, `read` answers one URI. */
-function resourceServer(opts: { resources?: boolean; entries: () => unknown[]; pageSize?: number; read: (uri: string) => ReadAnswer }) {
+function resourceServer(opts: { onlyResources?: boolean; resources?: boolean; entries: () => unknown[]; pageSize?: number; read: (uri: string) => ReadAnswer }) {
   const calls: { method: string; params?: { cursor?: string; uri?: string } }[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -43,7 +43,7 @@ function resourceServer(opts: { resources?: boolean; entries: () => unknown[]; p
       const { id, method, params } = await req.json() as { id?: number; method: string; params?: { cursor?: string; uri?: string } };
       calls.push({ method, ...(params ? { params } : {}) });
       if (method === "initialize") {
-        return Response.json({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {}, ...(opts.resources !== false ? { resources: {} } : {}) } } },
+        return Response.json({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: { ...(opts.onlyResources ? {} : { tools: {} }), ...(opts.resources !== false ? { resources: {} } : {}) } } },
           { headers: { "Mcp-Session-Id": "r1" } });
       }
       if (method === "notifications/initialized") return new Response(null, { status: 202 });
@@ -82,6 +82,9 @@ const entries = (n: number, prefix = "file:///docs/") => Array.from({ length: n 
 
 describe("McpClient resources", () => {
   test("lists every page up to the end; a cut-off or malformed list is incomplete", async () => {
+    const resourceOnly = resourceServer({ onlyResources: true, entries: () => entries(1), read: () => "error" });
+    await client(resourceOnly);
+    expect(resourceOnly.calls.some((call) => call.method === "tools/list")).toBe(false);
     const three = await client(resourceServer({ entries: () => entries(3), pageSize: 2, read: () => "error" }));
     expect(three.features).toEqual({ toolsListChanged: false, resources: true });
     expect(await three.listResources()).toEqual({ complete: true, resources: entries(3) });
@@ -255,6 +258,10 @@ describe("knowledge-base source: MCP resources", () => {
     const second = await sync.run(source.id);
     expect(second).toMatchObject({ removed: 0 });
     expect(repos.kb.getDocument(SCOPE, path("notes.md"))).not.toBeNull();
+    expect(repos.kb.getDocument(SCOPE, path("data.json.md"))).not.toBeNull();
+
+    files["file:///docs/data.json"] = { mimeType: "application/json", text: "   " };
+    expect(await sync.run(source.id)).toMatchObject({ removed: 0 });
     expect(repos.kb.getDocument(SCOPE, path("data.json.md"))).not.toBeNull();
 
     // Everything reads again: the run is complete and the vanished document goes; unchanged ones are kept.
