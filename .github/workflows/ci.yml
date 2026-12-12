@@ -61,6 +61,10 @@ jobs:
       - name: Release notes list compose.yaml and .env.example changes
         if: github.ref_type == 'tag'
         run: bun run scripts/check-release-notes.ts "$GITHUB_REF_NAME"
+      # A change to what goes into the npm packages needs a new SDK_VERSION, or the npm job skips them.
+      - name: SDK version raised when the npm packages changed
+        if: github.ref_type == 'tag'
+        run: bun run scripts/check-sdk-version.ts "$GITHUB_REF_NAME"
 
   smoke:
     name: Container smoke test
@@ -201,6 +205,35 @@ jobs:
               return 1
             fi
           }
+          # What the registry serves for name@version must carry a SLSA provenance statement
+          # over these exact bytes, made by this repository's ci.yml at ref $4 (empty: any ref).
+          verify_provenance() {
+            local spec="$1@$2" tarball="$3" ref="${4-$GITHUB_REF}" digest url="" bundle="" _
+            digest="$(sha512sum "$tarball" | cut -d' ' -f1)"
+            # The registry (and the CDN in front of it) may take a while to list a version it just accepted.
+            for _ in $(seq 30); do
+              url="$(npm view "$spec" dist.attestations.url 2>/dev/null || true)"
+              if [ -n "$url" ] && bundle="$(curl -fsSL "$url")"; then break; fi
+              bundle=""
+              sleep 10
+            done
+            if [ -z "$bundle" ]; then
+              echo "::error::$spec is published, but the registry shows no provenance for it after five minutes. Check it on npmjs.com before announcing the release."
+              return 1
+            fi
+            if ! jq -e --arg digest "$digest" --arg repo "https://github.com/$GITHUB_REPOSITORY" --arg ref "$ref" '
+              [.attestations[]
+                | select(.predicateType == "https://slsa.dev/provenance/v1")
+                | .bundle.dsseEnvelope.payload | @base64d | fromjson
+                | select(any(.subject[]; .digest.sha512 == $digest))
+                | .predicate.buildDefinition.externalParameters.workflow
+                | select(.repository == $repo and .path == ".github/workflows/ci.yml" and ($ref == "" or .ref == $ref))]
+              | length > 0' <<<"$bundle" >/dev/null; then
+              echo "::error::$spec is published, but its provenance does not name these bytes and $GITHUB_REPOSITORY .github/workflows/ci.yml at ${ref:-any ref}."
+              return 1
+            fi
+            echo "$spec carries provenance from $GITHUB_REPOSITORY ci.yml at ${ref:-a ref of this repository}"
+          }
           failed=0
           token_used=0
           # The leading ./ matters: npm reads a bare "dir/file.tgz" as a GitHub "owner/repo".
@@ -210,7 +243,15 @@ jobs:
             version="$(jq -r .version <<<"$manifest")"
             published="$(on_registry "$name@$version")"
             if [ "$published" = yes ]; then
-              echo "$name@$version is already published"
+              # Same bytes as this run's tarball (a re-run, or a release with an unchanged package):
+              # check its provenance again, so running the job again cannot hide a failed check.
+              integrity="$(npm view "$name@$version" dist.integrity 2>/dev/null || true)"
+              if [ "$integrity" = "sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)" ]; then
+                echo "$name@$version is already published with these bytes"
+                verify_provenance "$name" "$version" "$tarball" "" || failed=1
+              else
+                echo "$name@$version is already published (from another build)"
+              fi
               continue
             fi
             known="$(on_registry "$name")"
@@ -218,6 +259,8 @@ jobs:
               # An existing package is published as a trusted publisher only, never with the token.
               if ! npm publish "$tarball" --access public; then
                 echo "::error::npm refused $name@$version. It needs a trusted publisher on npmjs.com for $GITHUB_REPOSITORY, workflow ci.yml, with npm publish allowed (a new one expires unless it publishes within 2 days). See docs/roadmap.md §4.1."
+                failed=1
+              elif ! verify_provenance "$name" "$version" "$tarball"; then
                 failed=1
               fi
               continue
@@ -233,6 +276,7 @@ jobs:
             printf '%s\n' '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' > "$npmrc"
             if NPM_CONFIG_USERCONFIG="$npmrc" npm publish "$tarball" --access public; then
               token_used=1
+              verify_provenance "$name" "$version" "$tarball" || failed=1
             else
               failed=1
             fi
