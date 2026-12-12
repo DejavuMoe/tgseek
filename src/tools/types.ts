@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { callerKeyOf } from "../llm/budget";
 import { LocalizedError } from "../i18n";
+import type { SelfServiceGuide, PromiseCheck } from "../agent/self-service-guide";
 import type { BackgroundTaskManager } from "../agent/background";
 import type { AdminCache, AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
@@ -35,6 +36,8 @@ import type { SearchService } from "../web/search";
 /** Long-lived dependencies shared by every tool invocation. */
 export interface ToolServices {
   repos: Repos;
+  selfService?: Pick<SelfServiceGuide, "declined">;
+  promiseCheck?: (input: PromiseCheck) => Promise<string | undefined>;
   port: ActionPort;
   llm: LlmRegistry;
   /** Free fallback model selection (§5.5). */

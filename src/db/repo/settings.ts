@@ -90,6 +90,8 @@ export interface ChatConfig {
    * cannot.
    */
   selfMuteMaxSec: number;
+  /** Invalidates outstanding owner choices after a self-service setting changes. */
+  selfRevision?: number;
   /** Groups only: a member may ask the bot to remove them from the group (`self_kick`). Off by default. */
   selfKick: boolean;
   /**
@@ -222,6 +224,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     learningEnabled: agent.learning !== false,
     locale: isLocale(agent.locale) ? agent.locale : null,
     streaming: agent.streaming === "off" ? "off" : "auto",
+    selfRevision: typeof agent.selfRevision === "number" ? agent.selfRevision : 0,
     selfMuteMaxSec: scopeType === "chat" ? selfMuteLimit(agent.selfMuteMaxSec) : 0,
     selfKick: scopeType === "chat" && agent.selfKick === true,
     selfDeleteMaxMin: scopeType === "chat" ? selfDeleteWindow(agent.selfDeleteMaxMin) : 0,
@@ -461,6 +464,8 @@ export class SettingsRepo {
     const current = this.getChat(scopeKey);
     if (!current) return null;
     const next = { ...current, ...patch };
+    const changed = (["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind"] as const).some((key) => next[key] !== current[key]);
+    const selfRevision = (current.selfRevision ?? 0) + Number(changed);
     this.db
       .query(
         `UPDATE chat_configs SET
@@ -494,6 +499,7 @@ export class SettingsRepo {
           ...(next.learningEnabled === false ? { learning: false } : {}),
           ...(next.locale ? { locale: next.locale } : {}),
           ...(next.streaming === "off" ? { streaming: "off" } : {}),
+          ...(selfRevision ? { selfRevision } : {}),
           ...(selfMuteLimit(next.selfMuteMaxSec) > 0 ? { selfMuteMaxSec: selfMuteLimit(next.selfMuteMaxSec) } : {}),
           ...(next.selfKick ? { selfKick: true } : {}),
           ...(selfDeleteWindow(next.selfDeleteMaxMin) > 0 ? { selfDeleteMaxMin: selfDeleteWindow(next.selfDeleteMaxMin) } : {}),

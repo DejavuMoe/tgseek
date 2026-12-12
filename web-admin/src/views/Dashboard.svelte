@@ -199,6 +199,10 @@
   /** One health hint as a sentence plus where to fix it. */
   function hintView(hint: HealthHint): { text: string; cta: string; go: () => void } {
     switch (hint.code) {
+      case "self_service_wanted": {
+        const label = { self_mute: "conv.selfMute", self_kick: "conv.selfKick", self_delete: "conv.selfDelete", self_remind: "conv.selfRemind" } as const;
+        return { text: t("dash.hint.wanted", { title: hint.title, action: t(label[hint.kind]), n: hint.count }), cta: t("dash.hint.review"), go: () => navigate("agent", "rbac") };
+      }
       case "access_closed":
         return { text: t("dash.hint.access_closed", { n: hint.groups }), cta: t("dash.hint.access_closedCta"), go: () => (accessOpen = true) };
       case "digest_unset":

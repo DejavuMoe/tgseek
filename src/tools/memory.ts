@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withPromiseNote } from "./promise-note";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory } from "../db/repo/memories";
 import { isOwnDirectChat, PROFILE_MAX_ENTRIES, ProfileStore } from "../memory/profile";
 import { recallMemories } from "../memory/search";
@@ -173,7 +174,8 @@ export const memorySave = defineTool({
       expiresAt: days ? Date.now() + days * DAY_MS : null,
       source: "tool",
     });
-    return { ok: true, global: scopeKey === GLOBAL_MEMORY_SCOPE || undefined, memory: view(ctx, saved) };
+    const result = { ok: true, global: scopeKey === GLOBAL_MEMORY_SCOPE || undefined, memory: view(ctx, saved) };
+    return category === "rule" ? withPromiseNote(ctx, result, saved.fact, [scopeKey]) : result;
   },
 });
 
@@ -277,7 +279,9 @@ export const memoryUpdate = defineTool({
       expiresAt: args.clearExpiry ? null : args.expiresInDays ? Date.now() + args.expiresInDays * DAY_MS : undefined,
     });
     if (!updated) throw notFound(scopeKey);
-    return { ok: true, before: view(ctx, m), memory: view(ctx, updated) };
+    const result = { ok: true, before: view(ctx, m), memory: view(ctx, updated) };
+    return updated.category === "rule" && (args.fact !== undefined || m.category !== "rule")
+      ? withPromiseNote(ctx, result, updated.fact, [scopeKey]) : result;
   },
 });
 

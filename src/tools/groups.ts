@@ -39,6 +39,7 @@ const GROUP_NOTES: Record<Exclude<CoreToolGroup, "core">, string> = {
 };
 
 const BY_NAME: Readonly<Record<string, CoreToolGroup>> = {
+  access_report: "core",
   memory_save: "core",
   memory_search: "core",
   memory_profile: "core",

@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import { z } from "zod";
+import { withPromiseNote } from "./promise-note";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
 import { describeHint, healthHints } from "../features/health";
@@ -451,12 +452,16 @@ export const sysPersonaUpdate = defineTool({
     if (replace && (args.layer === undefined || args.text === undefined)) throw new ToolError("Replacing a layer needs both layer and text.");
     if (replace && args.layer !== "ownerPrefs" && args.text!.length < 10) throw new ToolError("identity and rules cannot be empty or too short.");
     if (args.reset) return { updated: true, persona: resetPersona(settings) };
-    if (replace) return { updated: true, persona: savePersona(settings, { [args.layer!]: args.text! }) };
+    if (replace) {
+      const persona = savePersona(settings, { [args.layer!]: args.text! });
+      return withPromiseNote(ctx, { updated: true, persona }, args.text!, ["global"]);
+    }
     if (args.append !== undefined) {
       const current = loadPersona(settings).ownerPrefs.trimEnd();
       const next = current ? `${current}\n- ${args.append}` : `- ${args.append}`;
       if (next.length > MAX_PERSONA_LAYER_CHARS) throw new ToolError(`Owner preferences are too long (limit ${MAX_PERSONA_LAYER_CHARS} characters). Trim them or replace the whole layer first.`);
-      return { updated: true, persona: savePersona(settings, { ownerPrefs: next }) };
+      const persona = savePersona(settings, { ownerPrefs: next });
+      return withPromiseNote(ctx, { updated: true, persona }, args.append, ["global"]);
     }
     return { updated: false, persona: loadPersona(settings) };
   },

@@ -27,6 +27,7 @@ import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
+import { createPromiseCheck, SelfServiceGuide } from "./agent/self-service-guide";
 import { AccessGuide } from "./agent/access-guide";
 import { BudgetGuard } from "./agent/budget-guard";
 import { BudgetService } from "./llm/budget";
@@ -420,6 +421,16 @@ async function main(): Promise<void> {
     forModel: (text, isOwnerDm) => privacy.forModel(text, isOwnerDm),
     signal: shutdown.signal,
     log,
+  });
+  const selfService = new SelfServiceGuide({
+    settings: repos.settings, actions, port, ownerDms: (id) => owners.dmScopes(id), log: log.child({ mod: "selfService" }),
+  });
+  selfService.register();
+  services.selfService = selfService;
+  services.promiseCheck = createPromiseCheck({
+    settings: repos.settings, llm, signal: shutdown.signal, scrub: (text) => privacy.forModel(text, false),
+    available: () => llm.servingSlot("fast") === "fast" && llm.usable("fast"),
+    allow: () => learning.budget.allow(),
   });
   // The vault, sandbox and skill tools; MCP, plugins and channel drivers add theirs once they start.
   registerCoreTools(executor, { vault: secrets, sandbox, skills, actions, settings });

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { SELF_MUTE_LIMIT_SEC, type ChatConfig } from "../db/repo/settings";
 import { MAX_PENDING_REMINDERS, REMINDER_MAX_DELAY_MIN, REMINDER_TEXT_MAX } from "../features/reminders";
+import { enabled } from "../features/self-service";
+import { SELF_SERVICE_KINDS } from "./groups";
 import { assertModeratable, MIN_RESTRICT_SEC } from "./mod";
 import { describeUser } from "./resolve";
 import { defineTool, idArg, ToolError, type ToolContext } from "./types";
@@ -257,4 +259,25 @@ export const selfRemind = defineTool({
   },
 });
 
-export const SELF_TOOLS = [selfMute, selfKick, selfDelete, selfRemind];
+/** Report the refusal, never the request. This signal confers no permission. */
+export const accessReport = defineTool({
+  name: "access_report",
+  description: "When declining a member's request for a disabled self-service action, report just its kind once. This grants nothing. Do not report requests against others, failed actions or platform restrictions. Still give the member a truthful refusal.",
+  schema: z.strictObject({ kind: z.enum(SELF_SERVICE_KINDS) }),
+  anyOf: ["chat"],
+  scopes: ["chat"],
+  visible(ctx) {
+    if (!ctx.turn || !ctx.services.selfService) return false;
+    const chat = memberTurn(ctx);
+    return !!chat?.isMember && SELF_SERVICE_KINDS.some((kind) => !enabled(chat, kind));
+  },
+  async execute({ kind }, ctx) {
+    const chat = memberTurn(ctx);
+    const guide = ctx.services.selfService;
+    if (!ctx.turn || !chat?.isMember || !guide || enabled(chat, kind)) throw new ToolError("That action is not withheld here.");
+    await guide.declined({ scope: ctx.scope, kind });
+    return { ok: true, note: "No permission or setting changed. Decline the request." };
+  },
+});
+
+export const SELF_TOOLS = [selfMute, selfKick, selfDelete, selfRemind, accessReport];

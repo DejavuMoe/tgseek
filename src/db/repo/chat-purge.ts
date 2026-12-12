@@ -1,4 +1,6 @@
 import type { Db } from "../client";
+import { SettingsRepo } from "./settings";
+import { requests, saveRequests } from "../../features/self-service";
 
 export interface ChatPurgeOptions {
   memories?: boolean;
@@ -54,6 +56,10 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       db.query("DELETE FROM kb_sources WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM goals WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM reminders WHERE scope_key = ?").run(scopeKey);
+      const settings = new SettingsRepo(db);
+      const signals = requests(settings, Date.now());
+      for (const key of signals.keys()) if (key.slice(0, key.lastIndexOf("|")) === scopeKey) signals.delete(key);
+      saveRequests(settings, signals);
       // Shared documents were bound to a conversation that no longer exists.
       db.query("DELETE FROM kb_bindings WHERE scope_key = ?").run(scopeKey);
       db.query("UPDATE known_users SET last_seen_scope = NULL WHERE last_seen_scope = ?").run(scopeKey);
