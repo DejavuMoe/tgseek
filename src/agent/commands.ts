@@ -81,6 +81,8 @@ export interface CommandRouterDeps {
   profiles: Pick<ProfileStore, "visibleTo" | "forget">;
   /** Plugin commands; absent: only the core's own exist. */
   hooks?: Pick<PluginHooks, "command" | "commandsFor" | "allCommands"> | null;
+  /** Extra redaction (server details, vault secrets) applied to what `/learned` shows, before it is cut and escaped. */
+  scrub?: (text: string) => string;
   log: Logger;
 }
 
@@ -234,9 +236,10 @@ export class CommandRouter {
     return lines.join("\n");
   }
 
-  /** One line of `/learned`: flat, redacted again, bounded and safe for HTML. */
+  /** One line of `/learned`: redacted first, then flattened, bounded and made safe for HTML (a cut or an escape would hide a secret from a later scrub). */
   private item(text: string, label?: string): string {
-    const flat = [...redact(text).replace(/\s+/g, " ").trim()];
+    const once = redact(text);
+    const flat = [...(this.deps.scrub ? this.deps.scrub(once) : once).replace(/\s+/g, " ").trim()];
     const body = flat.length > LEARNED_ITEM_CHARS ? `${flat.slice(0, LEARNED_ITEM_CHARS - 1).join("")}…` : flat.join("");
     return `• ${label ? `<code>${escapeHtml(label)}</code> ` : ""}${escapeHtml(body)}`;
   }
@@ -281,7 +284,10 @@ export class CommandRouter {
       ]);
     }
     if (caller.isOwner && !ownChat) {
-      const learnedNotes = memories.listFiltered(scope.key, { limit: LEARNED_FETCH }).filter((m) => m.source === "auto" || m.source === "reflection");
+      // This is posted into the group: notes about the conversation, and the owner's own, never another member's personal facts.
+      const learnedNotes = memories
+        .listFiltered(scope.key, { limit: LEARNED_FETCH })
+        .filter((m) => (m.source === "auto" || m.source === "reflection") && (m.targetUserId === null || m.targetUserId === caller.id));
       section("chat.command.learned.recent", learnedNotes.map((m) => this.item(m.fact)));
     }
     // What holds everywhere is the owner's own business and is shown only where nobody else reads it.

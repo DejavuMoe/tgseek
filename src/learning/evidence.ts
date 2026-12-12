@@ -13,8 +13,9 @@
  *   a moderator group only moderator turns of that conversation; the owner
  *   group only owner turns. A turn of another origin in the same lane, a turn
  *   without a recorded origin and a lane of another member are left out;
- * - an episode counts only when every turn it covers can be found in the
- *   transcript and passes the same test (an episode keeps no origin of its own);
+ * - an episode counts only when it starts inside the window, every one of its
+ *   turns (as many as it says it has) can be found in the transcript inside the
+ *   window and passes the same test (an episode keeps no origin of its own);
  * - nothing outside the last `REFLECTION_WINDOW_MS` is read, and every part is
  *   cut to a fixed number of characters, so the prompt stays within the budget
  *   of one reflection call.
@@ -189,15 +190,21 @@ function collect(repos: EvidenceRepos, group: EvidenceGroupSeed, opts: { now: nu
     left -= text.length;
   }
 
-  // Episodes: only those whose every turn can be found again and passes the same test.
+  // Episodes fail closed: one that starts before the window, whose turns cannot all be found again (a pruned
+  // transcript) or whose turns are not all the group's, inside the window, is left out as a whole.
   const episodes: string[] = [];
   let episodeChars = 0;
   for (const episode of repos.episodes.forLanes(lanes, { from: since, limit: GROUP_EPISODES * 3 })) {
     if (episodes.length >= GROUP_EPISODES) break;
-    const turns = repos.sessionEvents.laneRange(episode.laneKey, Math.max(0, episode.firstEventId - 1), episode.lastEventId, EPISODE_TURN_LIMIT);
-    if (turns.length === 0) continue;
+    if (episode.startedAt < since || episode.turnCount < 1 || episode.turnCount > EPISODE_TURN_LIMIT) continue;
+    const turns = repos.sessionEvents.laneRange(episode.laneKey, Math.max(0, episode.firstEventId - 1), episode.lastEventId, EPISODE_TURN_LIMIT + 1);
+    if (turns.length !== episode.turnCount) continue;
     const outcomes = new Map(repos.outcomes.byTurns(turns.map((turn) => turn.turnId)).map((o) => [o.turnId, o]));
-    if (!turns.every((turn) => { const o = outcomes.get(turn.turnId); return belongs(group, o) && turn.scopeKey === o.scopeKey && turn.callerId === o.callerId; })) continue;
+    const whole = turns.every((turn) => {
+      const o = outcomes.get(turn.turnId);
+      return belongs(group, o) && turn.laneKey === episode.laneKey && turn.scopeKey === o.scopeKey && turn.callerId === o.callerId && turn.startedAt >= since;
+    });
+    if (!whole) continue;
     const line = renderEpisode(episode, now, scrub);
     if (episodes.length > 0 && episodeChars + line.length > GROUP_EPISODE_CHARS) break;
     episodes.push(line);

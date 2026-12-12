@@ -61,7 +61,7 @@ function entry(pluginId: string, name: string, over: Partial<PluginCommandEntry>
   };
 }
 
-function world(opts: { failSend?: boolean } = {}) {
+function world(opts: { failSend?: boolean; scrub?: (text: string) => string } = {}) {
   const repos = freshRepos();
   const scopes = new PluginScopes(repos.pluginScopes);
   const hooks = new PluginHooks({ scopes, log: silentLog });
@@ -81,7 +81,7 @@ function world(opts: { failSend?: boolean } = {}) {
   };
   const log = new RecordingLogger({ test: true });
   const warnings = log.warnings;
-  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, log });
+  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, ...(opts.scrub ? { scrub: opts.scrub } : {}), log });
   /** Matches and runs `text` as `caller` would send it; returns what the bot said (null: not a command here). */
   const send = async (text: string, scopeKey: string, caller: Partial<Omit<CommandCall["caller"], "caps">> & { caps?: Iterable<Capability> } = {}, extra: Partial<CommandCall> = {}) => {
     const scope = scopeFromKey(scopeKey);
@@ -542,12 +542,10 @@ describe("/learned", () => {
       "",
       `<b>${t("en", "chat.command.learned.recent")}</b>`,
       "• The group meets on Thursdays",
-      "• Bob likes oolong tea",
-      "• Alice runs the Berlin office",
       "",
       `<i>${t("en", "chat.command.learned.footer")}</i>`,
     ].filter((line, i, all) => !(line === "" && all[i - 1] === "")));
-    for (const hidden of ["table", "other group", "emoji", "options", "Call me Ali", "badge"]) expect(text, hidden).not.toContain(hidden);
+    for (const hidden of ["table", "other group", "emoji", "options", "Call me Ali", "badge", "Bob likes", "Berlin"]) expect(text, hidden).not.toContain(hidden);
   });
 
   test("in their own direct chat an owner also sees the lessons that hold everywhere; a member sees only that chat's items", async () => {
@@ -574,6 +572,43 @@ describe("/learned", () => {
     expect(own).toContain("• Alice likes metric units");
     expect(own).toContain("• I live in Berlin");
     for (const hidden of ["options", "Bob", "Use metric units in this group", "Answer Alice in English"]) expect(own, hidden).not.toContain(hidden);
+  });
+
+  test("what an owner sees in a group is posted into the group: another member's personal notes stay out, the conversation's own stay in", async () => {
+    const w = seeded();
+    note(w.repos, GROUP_SCOPE, "Carol's diagnosis is private", "9");
+    note(w.repos, GROUP_SCOPE, "The owner takes the early meeting", OWNER_ID);
+    note(w.repos, GROUP_SCOPE, "Typed by hand, not learned by the bot", null, "tool");
+    const text = (await w.send("/learned", GROUP_SCOPE, { id: OWNER_ID, isOwner: true }))![0]!.text;
+    // Group-level notes, the owner's own and the conversation's chat and tool lessons are shown ...
+    for (const shown of ["The group meets on Thursdays", "The owner takes the early meeting", "Use metric units in this group", "Pass the full URL with its scheme"]) {
+      expect(text, shown).toContain(shown);
+    }
+    // ... a fact about another member is not, whoever asks and however it was learned.
+    for (const hidden of ["Carol", "diagnosis", "Alice runs the Berlin office", "Bob likes oolong tea", "badge", "Typed by hand"]) expect(text, hidden).not.toContain(hidden);
+    // The same holds for a moderator or an admin: only the caller's own items.
+    const admin = (await w.send("/learned", GROUP_SCOPE, { id: "9", name: "Carol", isAdmin: true }))![0]!.text;
+    expect(admin).toContain("Carol's diagnosis is private");
+    for (const hidden of ["Alice", "Bob", "The group meets", "metric"]) expect(admin, hidden).not.toContain(hidden);
+  });
+
+  test("a secret is scrubbed before the text is cut or escaped, so a cut or an escape cannot hide it from the scrub", async () => {
+    const SERVER = "db&host<10.0.0.7>";
+    const w = world({ scrub: (text) => text.split(SERVER).join("[server]") });
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    const key = "sk-proj-abcdefghijklmnop1234567890";
+    // The key starts a few characters before the cut at 200; the server detail holds characters HTML escaping changes.
+    lesson(w.repos, { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: `${"a".repeat(190)} ${key} tail`, origin: "member" });
+    lesson(w.repos, { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: `Connect to ${SERVER} for reports`, origin: "member" });
+    const text = (await w.send("/learned", GROUP_SCOPE))![0]!.text;
+    expect(text).toContain("• Connect to [server] for reports");
+    expect(text).not.toContain("db&");
+    expect(text).not.toContain("db&amp;host");
+    expect(text).not.toContain("10.0.0.7");
+    // Cut after the redaction, a long text keeps the mask and none of the key's pieces.
+    expect(text).not.toContain("sk-proj");
+    expect(text).not.toContain("abcdefghij");
+    expect(text).toContain("a".repeat(150));
   });
 
   test("another member gets their own view of the same conversation, not Alice's", async () => {

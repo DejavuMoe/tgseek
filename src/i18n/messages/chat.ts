@@ -71,7 +71,7 @@ export const chat = messages(
     "chat.command.learned.more": "……另有 {n} 条",
     "chat.command.learned.empty": "我在这里还没有学到关于你的内容。你的纠正和反馈会帮助我改进。",
     "chat.command.learned.footer":
-      "这份列表只读。发送 <code>/forget me</code> 可删除我记住的关于你的内容；撤销某一条学到的内容由所有者处理。",
+      "这份列表只读。发送 <code>/forget me</code> 会清除我记住的你的个人资料，以及我在这个会话里为你做过的工作记录，但不会撤销上面某一条学到的内容；撤销单独一条由所有者处理。",
     "chat.command.learned.anonymous": "匿名发言没有对应的学习记录。",
     "chat.reminder.due": "⏰ {name}，你设置的提醒到了：\n{text}",
     "chat.background.stepStart": "开始执行",
@@ -159,7 +159,7 @@ export const chat = messages(
     "chat.command.learned.more": "…and {n} more",
     "chat.command.learned.empty": "I have not learned anything about you here yet. Your corrections and feedback help me improve.",
     "chat.command.learned.footer":
-      "This list is read only. Send <code>/forget me</code> to delete what I remember about you; undoing a single learned item is up to an owner.",
+      "This list is read only. Send <code>/forget me</code> to clear your profile and my records of earlier work for you here; it does not undo the learned items above, and undoing a single item is up to an owner.",
     "chat.command.learned.anonymous": "An anonymous sender has nothing learned about them.",
     "chat.reminder.due": "⏰ {name}, here is the reminder you set:\n{text}",
     "chat.membership.group": "group",
