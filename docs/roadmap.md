@@ -142,9 +142,9 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 #### Skills with scripts
 
-- [ ] **SK-1 · Files in a skill** (D11; schema `v11`). A skill is `SKILL.md` plus script files, with caps on their number and size. Revisions and rollback cover the files. `skill_create` and `skill_update` accept them from an owner; the learning lifecycle may propose them under the existing `learningMode`. A file passes the same screening as learned text, and one that carries a registered secret is refused.
-- [ ] **SK-2 · Running them.** The scripts of the skills that are on for the trusted conversation are visible in the sandbox at a fixed path, read-only, for a caller who may use the sandbox. `skill_read` lists them. Invariant 3 holds: a script is a file; it runs under the caller's own sandbox limits and grants no tool, capability or scope. A plugin's bundled skill stays text only in this version.
-- [ ] **SK-3 · Drafting.** When the turn a skill draft comes from wrote and ran a script, the draft carries that script.
+- [x] **SK-1 · Files in a skill** (D11; schema `v11`). A skill is `SKILL.md` plus script files, with caps on their number and size. Revisions and rollback cover the files. `skill_create` and `skill_update` accept them from an owner; the learning lifecycle may propose them under the existing `learningMode`. A file passes the same screening as learned text, and one that carries a registered secret is refused.
+- [x] **SK-2 · Running them.** The scripts of the skills that are on for the trusted conversation are visible in the sandbox at a fixed path, read-only, for a caller who may use the sandbox. `skill_read` lists them. Invariant 3 holds: a script is a file; it runs under the caller's own sandbox limits and grants no tool, capability or scope. A plugin's bundled skill stays text only in this version.
+- [x] **SK-3 · Drafting.** When the turn a skill draft comes from wrote and ran a script, the draft carries that script.
 
 #### Recall
 

@@ -31,7 +31,7 @@ import { LearningPipeline } from "./pipeline";
 import { PreferenceLearner } from "./preferences";
 import { ReflectionService } from "./reflection";
 import { LearningBudget, personOriginOf, type CreatorCheck } from "./safety";
-import { SkillLifecycle } from "./skills";
+import { SkillLifecycle, type SkillLifecycleDeps } from "./skills";
 
 /** How often the early-reflection check runs. */
 export const SIGNAL_CHECK_MS = 5 * 60_000;
@@ -50,6 +50,8 @@ export interface LearningWiringDeps {
   auth: Pick<AuthService, "capabilitiesFor">;
   kb?: Pick<KnowledgeBase, "read" | "write">;
   skills: SkillManager;
+  /** The owner's sandbox workspace, where a skill draft reads the scripts the work wrote and ran (SK-3). */
+  scripts?: SkillLifecycleDeps["scripts"];
   executor: Pick<ToolExecutor, "has" | "visibleNames" | "onFailure">;
   recall?: AutoExtractDeps["recall"];
   onOwnerRule?: AutoExtractDeps["onOwnerRule"];
@@ -147,6 +149,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     mode: () => values().learningMode,
     tasks: deps.tasks,
     scrub: deps.scrub,
+    ...(deps.scripts ? { scripts: deps.scripts } : {}),
     log: log.child({ mod: "skill-lifecycle" }),
     signal: deps.signal,
     now,

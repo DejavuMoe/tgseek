@@ -104,7 +104,11 @@
                 <span>{t("skills.scopesIn", { list: scopeNames(draft.scopes) })}</span>
                 <span title={datetimeFull(draft.createdAt)}>{relative(draft.createdAt)}</span>
               </span>
+              {#if Object.keys(draft.files ?? {}).length}<span class="list-meta"><span class="mono break-anywhere">{t("skills.scriptsList", { list: list(Object.keys(draft.files).sort()) })}</span></span>{/if}
               <details class="manual"><summary>{t("skills.drafts.preview")}</summary><pre class="pre">{draft.content}</pre></details>
+              {#each Object.keys(draft.files ?? {}).sort() as path (path)}
+                <details class="manual"><summary class="mono">{path}</summary><pre class="pre">{draft.files[path]}</pre></details>
+              {/each}
             </div>
             <div class="row-actions">
               <button class="btn primary sm" type="button" disabled={draftBusy !== null} onclick={() => resolveDraft(draft, true)}>{t("skills.drafts.approve")}</button>
@@ -156,6 +160,7 @@
               <span class="list-meta">
                 <span>{t("skills.scopesIn", { list: scopeNames(skill.scopes) })}</span>
                 {#if skill.triggers.length}<span>{t("skills.triggersList", { list: list(skill.triggers) })}</span>{/if}
+                {#if skill.scripts?.length}<span class="mono break-anywhere">{t("skills.scriptsList", { list: list(skill.scripts.map((f) => f.path)) })}</span>{/if}
                 <span class="tnum">{size(skill.bytes)}</span>
                 {#if skill.sourceUrl}<span class="line-clip mono" title={skill.sourceUrl}><span>{t("skills.sourceUrl", { url: skill.sourceUrl })}</span></span>{/if}
               </span>

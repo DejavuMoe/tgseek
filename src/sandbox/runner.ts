@@ -7,6 +7,7 @@ import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_T
 import { ChatRateLimiter } from "../util/ratelimit";
 import type { SandboxRoute } from "../web/sandbox-proxy";
 import { GIB, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, type ToolboxSummary } from "./toolbox";
+import { SkillScriptMirror, SKILLS_DIR_ENV, type ScriptSet } from "./skill-scripts";
 
 export const SANDBOX_DIR = "sandbox";
 /**
@@ -115,6 +116,11 @@ export interface SandboxRunnerOptions {
   scrub?: (text: string) => string;
   /** The `sandbox` proxy route. Without it, a command with network access connects directly. */
   egress?: SandboxEgressLike;
+  /**
+   * The scripts of the skills enabled for a conversation (`SkillManager.scriptsFor`). A command of a caller in that
+   * conversation finds them read-only under `TGSEEK_SKILLS_DIR` (SK-2). Without it no skill script is visible.
+   */
+  skillScripts?: (scopeKey: string) => ScriptSet[];
 }
 
 export interface ExecOptions {
@@ -308,6 +314,7 @@ export class SandboxRunner {
   private readonly running = new Set<string>();
   private readonly limits = new ChatRateLimiter({ limits: { chatPerMin: 0, userPerMin: CODE_EXEC_PER_MIN } });
   private probed: SandboxCapabilities | undefined;
+  private readonly skillMirror: SkillScriptMirror;
 
   constructor(private readonly opts: SandboxRunnerOptions) {
     this.base = path.resolve(opts.dataDir, SANDBOX_DIR);
@@ -318,6 +325,7 @@ export class SandboxRunner {
       maxBytes: () => Math.floor((opts.settings().sandboxToolboxMaxGiB ?? DEFAULT_RUNTIME_SETTINGS.sandboxToolboxMaxGiB) * GIB),
       busy: () => this.running.has(this.root),
     });
+    this.skillMirror = new SkillScriptMirror(this.base);
   }
 
   /** The installed tools as the runtime snapshot names them; null where the sandbox is off. */
@@ -327,6 +335,27 @@ export class SandboxRunner {
       return this.tools.summary();
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Where a command in `scopeKey` finds the scripts of the skills that are on there, as the command sees the path
+   * (`<DATA_DIR>/sandbox/skills/<scope hash>`). It exists only while such a skill has scripts.
+   */
+  skillScriptsDir(scopeKey: string): string {
+    const base = existsSync(this.base) ? realpathSync(this.base) : this.base;
+    return path.join(base, path.relative(this.base, this.skillMirror.dirFor(scopeKey)));
+  }
+
+  /** Refreshes the conversation's read-only skill scripts for a command; null when none applies. */
+  private syncSkillScripts(actor: SandboxActor | undefined): { dir: string | null; notice?: string } {
+    if (!actor || !this.opts.skillScripts) return { dir: null };
+    try {
+      const dir = this.skillMirror.sync(actor.scope.key, this.opts.skillScripts(actor.scope.key));
+      return { dir: dir ? realpathSync(dir) : null };
+    } catch (err) {
+      // A failed refresh never runs a command against another conversation's scripts: it runs without any.
+      return { dir: null, notice: `Skill scripts are unavailable for this command (${(err as NodeJS.ErrnoException).code ?? "error"}).` };
     }
   }
 
@@ -515,12 +544,16 @@ export class SandboxRunner {
         if (route.mode === "blocked") notice = "Network access is off for this command: the sandbox must use the web proxy, which is not configured or not working.";
       }
       const net = !network || route.mode === "blocked" ? "offline" : route.mode === "proxy" ? `proxy:${route.port}` : "direct";
+      // Scripts of the skills on in this conversation: read and execute only, under this caller's own limits (SK-2).
+      const skills = this.syncSkillScripts(actor);
+      if (skills.notice) notice = notice ? `${notice} ${skills.notice}` : skills.notice;
       const report = `tgseek-limit-${randomBytes(16).toString("hex")}`;
       const realRoot = realpathSync(root);
       const toolbox = realpathSync(this.toolbox);
       const argv = isolated
         ? [this.launcher, "--workspace", realRoot, "--data", realpathSync(this.opts.dataDir), "--toolbox", toolbox,
           ...(member ? [] : ["--owner", "--toolbox-writable"]), ...(mount ? ["--mount", mount] : []),
+          ...(skills.dir ? ["--skills-dir", skills.dir] : []),
           "--net", net, "--fsize", String(limits.maxFileBytes), "--nice", String(limits.nice),
           "--max-procs", String(limits.maxProcs), "--max-cpu", String(limits.maxCpuSec),
           "--max-mem", String(limits.maxMemBytes), "--data-limit", String(limits.dataBytes), "--", command]
@@ -528,6 +561,7 @@ export class SandboxRunner {
       const env = childEnv(realRoot, toolbox, settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined,
         member ? undefined : this.tools.maxBytes);
       if (isolated) env.TGSEEK_SANDBOX_REPORT = report;
+      if (skills.dir) env[SKILLS_DIR_ENV] = skills.dir;
       const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
       let quota: string | undefined;
       if (member) {
@@ -642,7 +676,7 @@ export class SandboxRunner {
     };
   }
 
-  private readBytes(file: string, limit: number): { bytes: Buffer; size: number } {
+  private readBytes(file: string, limit: number): { bytes: Buffer; size: number; mtimeMs: number } {
     const real = realpathSync(file);
     const before = lstatSync(real);
     if (!before.isFile() || before.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
@@ -659,7 +693,7 @@ export class SandboxRunner {
         if (n <= 0) break;
         read += n;
       }
-      return { bytes: buf.subarray(0, read), size: st.size };
+      return { bytes: buf.subarray(0, read), size: st.size, mtimeMs: st.mtimeMs };
     } finally {
       closeSync(fd);
     }
@@ -716,6 +750,27 @@ export class SandboxRunner {
     const truncated = size > limit;
     const content = bytes.toString("utf8") + (truncated ? TRUNCATED : "");
     return { path: display, content: this.clean(content), size, truncated };
+  }
+
+  /**
+   * A script the owner's own work wrote and ran, for a skill draft (SK-3): a regular, singly linked UTF-8 file inside
+   * the owner workspace, at most `maxBytes`. Read as it is (the caller screens it and refuses anything redaction
+   * would change). Null when it is missing, too large, not text or not a plain file; protected and escaping paths throw.
+   * `mtimeMs` is the modification time of the descriptor that was read, so the caller can tell whether the file
+   * changed after the run it vouches for.
+   */
+  readOwnerScript(relPath: string, maxBytes: number): { path: string; content: string; mtimeMs: number } | null {
+    const { file, display } = this.target(this.root, relPath);
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.nlink !== 1 || info.size > maxBytes) return null;
+    const { bytes, size, mtimeMs } = this.readBytes(file, maxBytes);
+    if (size > maxBytes) return null;
+    try {
+      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      return content.includes("\0") ? null : { path: display, content, mtimeMs };
+    } catch {
+      return null;
+    }
   }
 
   /**

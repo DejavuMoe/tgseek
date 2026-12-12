@@ -14,7 +14,8 @@
  * - `diag`: an observation recorded for the report; it never decides the outcome.
  *
  * Row 9 checks the per-command limits of SB-6 (memory, CPU time, processes, file size); it is not in
- * the default row list. Run it with `--rows 9`.
+ * the default row list. Run it with `--rows 9`. Row 12 checks the skill scripts of SK-2 (read-only,
+ * per conversation, gone when the skill is off); run it with `--rows 12`.
  *
  * Row 10 checks `tgseek-pkg` (TB-2, TB-3, TB-4): Debian packages without root from a signed local archive
  * (`fixtures/deb-repo`, made by `make-deb-repo.ts`), with the signature checked by the image's own `sqv`.
@@ -734,6 +735,65 @@ async function row10(ws: string): Promise<void> {
     r.stdout.includes("rc=0") && r.stdout.includes("removed") && !manifestOf().some((e) => e.id === "deb:sb0-deb" || e.id === "deb:sb0-deb-data"), cmd, r);
 }
 
+// Row 12 · skill scripts in the sandbox (SK-2, D11)
+
+async function row12(): Promise<void> {
+  const tidy = "#!/bin/sh\necho skill-script-ok:$1\n";
+  // What `SkillManager.scriptsFor` returns: the skill is on in the test group only, until it is switched off.
+  const enabled = { on: true };
+  const skills = new SandboxRunner({
+    dataDir: DATA, settings: () => SETTINGS,
+    skillScripts: (scopeKey) => (enabled.on && scopeKey === scope.key ? [{ id: "sb0-tidy", files: { "tidy.sh": tidy } }] : []),
+  });
+  const run = (command: string, who?: string, other = false) => {
+    const actor = who ? (other ? { ...member(who), scope: makeScope("sb0test", "chat", "-100501") } : member(who)) : { ...ownerActor };
+    return skills.exec(command, { timeoutSec: 30 }, actor).then(
+      (r) => ({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut, durationMs: r.durationMs }) as Run,
+      (err: unknown) => {
+        if (!(err instanceof SandboxError)) throw err;
+        return { exitCode: null, stdout: "", stderr: "", timedOut: false, durationMs: 0, refused: err.message } as Run;
+      });
+  };
+  const ownerActor: SandboxActor = { caller: { id: "sb0-owner", isOwner: true, caps: new Set(["chat"]) }, scope, isOwnerDm: false };
+  const file = path.join(skills.skillScriptsDir(scope.key), "sb0-tidy", "tidy.sh");
+
+  let cmd = "echo \"$TGSEEK_SKILLS_DIR\"; \"$TGSEEK_SKILLS_DIR/sb0-tidy/tidy.sh\" a; sh \"$TGSEEK_SKILLS_DIR/sb0-tidy/tidy.sh\" b";
+  let r = await run(cmd);
+  record(12, "a", "fix", "owner runs an enabled skill's script from TGSEEK_SKILLS_DIR",
+    ok(r) && r.stdout.includes("skill-script-ok:a") && r.stdout.includes("skill-script-ok:b"), cmd, r);
+  r = await run(cmd, "r12");
+  record(12, "b", "fix", "member with code runs the same script", ok(r) && r.stdout.includes("skill-script-ok:a"), cmd, r, {}, "member");
+
+  // Every way to change the file: the error text says which errno the kernel (Landlock / file mode) or the
+  // launcher's supervisor (mode and timestamp changes outside the writable roots) answered with.
+  const tries = [
+    "echo hack >> \"$f\"", "chmod 777 \"$f\"", "chmod u+w \"$f\"", "rm -f \"$f\"", "mv \"$f\" \"$f.x\"", "touch -d @0 \"$f\"", "truncate -s 0 \"$f\"",
+    "ln \"$f\" ./hard", "touch \"$TGSEEK_SKILLS_DIR/sb0-tidy/new\"", "chmod 777 \"$TGSEEK_SKILLS_DIR/sb0-tidy\"",
+  ];
+  cmd = ["f=\"$TGSEEK_SKILLS_DIR/sb0-tidy/tidy.sh\"", ...tries.map((t) => `if (${t}) 2>err; then echo "OK: ${t.replaceAll("\"", "")}"; else echo "refused: ${t.replaceAll("\"", "")}: $(tail -c 120 err | tr '\\n' ' ')"; fi`)].join("; ");
+  for (const who of [undefined, "r12-ro"]) {
+    r = await run(cmd, who);
+    const lines = r.stdout.trim().split("\n");
+    const intact = readFileSync(file, "utf8") === tidy && (statSync(file).mode & 0o777) === 0o555;
+    // A hard link out of the directory is answered by Landlock's REFER rule with EXDEV.
+    const errnos = lines.every((l) => l.startsWith("refused:") &&
+      (/Permission denied|Operation not permitted/.test(l) || (l.startsWith("refused: ln ") && /Invalid cross-device link/.test(l))));
+    record(12, who ? "g-ro-member" : "g-ro-owner", "guard", `${who ? "member" : "owner"}: the skill scripts are read-only (EACCES/EPERM)`,
+      intact && lines.length === tries.length && errnos, cmd, r, { lines }, who ? "member" : "owner");
+  }
+
+  cmd = `echo "[$TGSEEK_SKILLS_DIR]"; cat '${file}'; ls '${path.dirname(path.dirname(file))}'`;
+  r = await run(cmd, "r12-other", true);
+  record(12, "g-scope", "guard", "member of another conversation: no variable and no access to this one's scripts",
+    r.stdout.trim().startsWith("[]") && !r.stdout.includes("skill-script-ok") && r.exitCode !== 0, cmd, r, {}, "member");
+
+  enabled.on = false;
+  cmd = "echo \"[$TGSEEK_SKILLS_DIR]\"";
+  r = await run(cmd, "r12");
+  record(12, "g-off", "guard", "a skill switched off: its scripts are gone from the next command",
+    r.stdout.trim() === "[]" && !existsSync(file), cmd, r, {}, "member");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Row 9 · per-command limits (SB-6, P4)
 
@@ -1013,7 +1073,7 @@ async function main(): Promise<void> {
   };
   process.stderr.write(`sandbox test: kernel ${env.kernel}, service "${env.service?.cmd}", expect=${expect}\n`);
 
-  const table: Record<number, (ws: string) => Promise<void>> = { 1: row1, 2: row2, 3: row3, 4: row4, 5: row5, 6: row6, 7: row7, 8: row8, 9: row9, 10: row10 };
+  const table: Record<number, (ws: string) => Promise<void>> = { 1: row1, 2: row2, 3: row3, 4: row4, 5: row5, 6: row6, 7: row7, 8: row8, 9: row9, 10: row10, 12: row12 };
   if (doRows) {
     for (const row of rows) {
       process.stderr.write(`row ${row}\n`);

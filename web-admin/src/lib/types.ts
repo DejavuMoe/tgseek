@@ -902,21 +902,25 @@ export interface PersonaOverride { identity?: string; rules?: string; ownerPrefs
 export interface PersonaResponse { persona: PersonaLayers; defaults: PersonaLayers; rendered: string; maxLayerChars: number }
 export interface PersonaScopeView { scopeKey: string; override: PersonaOverride | null; effective: PersonaLayers; rendered: string }
 
+/** A script file of a skill as lists show it: never its text. */
+export interface SkillFileInfo { path: string; bytes: number }
 export interface SkillView {
   id: string; name: string; description: string; triggers: string[]; scopes: string[];
   enabled: boolean; sourceUrl: string | null; bytes: number; updatedAt: number;
+  /** Script files the skill carries (read-only in the sandbox). */
+  scripts: SkillFileInfo[];
   /** An official skill pack the marketplace dropped. */
   retired?: Retirement | null;
 }
 /** Why an installed marketplace item is no longer maintained (`replacedBy`: the item to use instead). */
 export interface Retirement { reason: "discontinued" | "merged" | "builtin"; replacedBy?: string }
-export interface SkillDetail extends SkillView { content: string }
+export interface SkillDetail extends SkillView { content: string; files: Record<string, string> }
 export type SkillRevisionSource = "admin" | "agent" | "reflection" | "rollback";
 export interface SkillRevision {
-  id: number; skillId: string; content: string; scopes: string[]; source: SkillRevisionSource; note: string; createdAt: number;
+  id: number; skillId: string; content: string; files: Record<string, string>; scopes: string[]; source: SkillRevisionSource; note: string; createdAt: number;
 }
 export interface SkillDraft {
-  id: string; skillId: string; action: "create" | "update"; content: string; scopes: string[]; reason: string;
+  id: string; skillId: string; action: "create" | "update"; content: string; files: Record<string, string>; scopes: string[]; reason: string;
   status: "pending" | "approved" | "rejected"; createdAt: number; resolvedAt: number | null;
 }
 
