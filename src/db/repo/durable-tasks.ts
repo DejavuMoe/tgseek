@@ -61,6 +61,8 @@ export interface NewDurableTask {
   caller: DurableTaskCaller;
   status?: DurableTaskStatus;
   startedAt?: number | null;
+  /** The first steps of the log (bounded like `appendStep`). */
+  steps?: string[];
 }
 
 export interface DurableTaskPatch {
@@ -173,7 +175,7 @@ export class DurableTasksRepo {
         `INSERT INTO durable_tasks (id, kind, scope_key, instance_id, chat_id, thread_id, title, payload_json, caller_json, status,
            steps_json, started_at, created_at, updated_at)
          VALUES ($id, $kind, $scope_key, $instance_id, $chat_id, $thread_id, $title, $payload_json, $caller_json, $status,
-           '[]', $started_at, $now, $now) RETURNING *`,
+           $steps_json, $started_at, $now, $now) RETURNING *`,
       )
       .get({
         id: task.id,
@@ -187,6 +189,7 @@ export class DurableTasksRepo {
         caller_json: JSON.stringify(task.caller),
         status: task.status ?? "queued",
         started_at: task.startedAt ?? null,
+        steps_json: JSON.stringify((task.steps ?? []).slice(-DURABLE_TASK_MAX_STEPS)),
         now,
       });
     if (!row) throw new Error("durable task was not saved");
@@ -263,14 +266,19 @@ export class DurableTasksRepo {
     })();
   }
 
-  /** Interrupted tasks whose chat has not been told yet, the oldest first. */
-  pendingNotices(limit = 50): DurableTask[] {
+  /**
+   * Interrupted tasks whose chat has not been told yet, the oldest first, one page at a time: pass the last task of
+   * a page as `after` to read the next one, so tasks still waiting for their channel never hide newer ones.
+   */
+  pendingNotices(limit = 50, after?: Pick<DurableTask, "createdAt" | "id">): DurableTask[] {
     return this.db
-      .query<Row, [number]>(
+      .query<Row, [number, string, number]>(
         `SELECT * FROM durable_tasks WHERE status = 'interrupted' AND json_valid(payload_json)
-           AND json_extract(payload_json, '$.noticePending') = 1 ORDER BY created_at LIMIT ?`,
+           AND json_extract(payload_json, '$.noticePending') = 1
+           AND (created_at > ?1 OR (created_at = ?1 AND id > ?2))
+         ORDER BY created_at, id LIMIT ?3`,
       )
-      .all(limit)
+      .all(after?.createdAt ?? -1, after?.id ?? "", Math.max(1, Math.floor(limit)))
       .map(toTask);
   }
 

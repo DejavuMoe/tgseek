@@ -27,9 +27,14 @@ import type { BackgroundTaskManager } from "./background";
 export const TASK_RERUN_ACTION = "task.rerun";
 /** How long a "Run again" button works. */
 export const TASK_RERUN_TTL_MS = 7 * 86_400_000;
-/** A notice whose chat is not reachable yet is tried again this often, this many times (an hour). */
-const NOTICE_RETRY_MS = 60_000;
-const NOTICE_MAX_ATTEMPTS = 60;
+/**
+ * A notice whose chat is not reachable yet is tried again: after a minute, then twice as long each time up to half
+ * an hour, and at once whenever a channel starts. A notice still undelivered when its button would have expired is
+ * dropped (logged), never silently.
+ */
+const NOTICE_RETRY_MIN_MS = 60_000;
+const NOTICE_RETRY_MAX_MS = 30 * 60_000;
+const NOTICE_PAGE = 50;
 /** Capabilities an event-started run never carries (as in `GoalEngine`). */
 const EVENT_WITHHELD_CAPS: ReadonlySet<Capability> = new Set(["system", "acl", "code"]);
 
@@ -56,10 +61,24 @@ function isPayload(value: unknown): value is RerunPayload {
   return !!value && typeof value === "object" && typeof (value as RerunPayload).taskId === "string";
 }
 
+/**
+ * Whether "Run again" can repeat the task exactly. A sandbox job keeps its exact command only when redaction left it
+ * unchanged (`rerunCommand`); one whose command carried a protected value, or was stored before that, never runs
+ * again from a redacted or shortened copy.
+ */
+export function rerunnable(task: Pick<DurableTask, "kind" | "payload">): boolean {
+  if (task.kind === "sandbox_job") return typeof task.payload.rerunCommand === "string" && task.payload.rerunCommand.trim() !== "";
+  return typeof task.payload.prompt === "string" && task.payload.prompt.trim() !== "";
+}
+
 export class TaskRecovery {
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private attempts = 0;
+  private retryMs = NOTICE_RETRY_MIN_MS;
+  private started = false;
   private stopped = false;
+  /** A delivery pass in progress, and whether another was asked for meanwhile. */
+  private running: Promise<void> | null = null;
+  private again = false;
 
   constructor(private readonly deps: TaskRecoveryDeps) {}
 
@@ -80,50 +99,94 @@ export class TaskRecovery {
     return this.deps.actions.registerKind<RerunPayload>(TASK_RERUN_ACTION, (context) => this.rerun(context));
   }
 
-  /** Sends the notices that are due once the channels are up, and keeps trying for an hour where a chat is not reachable yet. */
+  /** Sends the notices that are due once the channels are up, and keeps trying where a chat is not reachable yet. */
   start(): void {
+    this.started = true;
     this.stopped = false;
-    void this.tick();
+    this.poke();
   }
 
   stop(): void {
     this.stopped = true;
     clearTimeout(this.timer);
+    this.timer = undefined;
   }
 
-  private async tick(): Promise<void> {
-    if (this.stopped) return;
+  /** Tries the waiting notices now (a channel started); a pass already running runs once more afterwards. */
+  poke(): void {
+    if (!this.started || this.stopped) return;
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.running = this.pass().finally(() => {
+      this.running = null;
+      if (this.again && !this.stopped) {
+        this.again = false;
+        this.poke();
+      }
+    });
+  }
+
+  /** The pass behind `poke`; resolves once it and any pass asked for meanwhile have run (for tests). */
+  async settled(): Promise<void> {
+    while (this.running) await this.running;
+  }
+
+  private async pass(): Promise<void> {
     let left = 0;
     try {
       left = await this.deliverPending();
     } catch (err) {
+      left = 1;
       this.deps.log.warn("interrupted task notices failed", { err });
     }
-    this.attempts++;
-    if (left > 0 && !this.stopped && this.attempts < NOTICE_MAX_ATTEMPTS) {
-      this.timer = setTimeout(() => void this.tick(), NOTICE_RETRY_MS);
-      this.timer.unref?.();
+    if (this.stopped) return;
+    if (left === 0) {
+      this.retryMs = NOTICE_RETRY_MIN_MS;
+      return;
     }
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.poke();
+    }, this.retryMs);
+    this.timer.unref?.();
+    this.retryMs = Math.min(NOTICE_RETRY_MAX_MS, this.retryMs * 2);
   }
 
-  /** Sends one notice per interrupted task whose chat is reachable; returns how many are still waiting. */
-  async deliverPending(): Promise<number> {
+  /**
+   * Sends one notice per interrupted task whose chat is reachable, page by page so tasks still waiting for their
+   * channel never hide newer ones; returns how many are still waiting.
+   */
+  async deliverPending(now = Date.now()): Promise<number> {
     let waiting = 0;
-    for (const task of this.deps.tasks.pendingNotices()) {
-      if (this.stopped) break;
-      if (this.deps.port.isAvailable && !this.deps.port.isAvailable(task.scopeKey)) {
-        waiting++;
-        continue;
+    let after: DurableTask | undefined;
+    for (;;) {
+      const page = this.deps.tasks.pendingNotices(NOTICE_PAGE, after);
+      for (const task of page) {
+        if (this.stopped) return waiting + 1;
+        if ((task.finishedAt ?? task.updatedAt) + TASK_RERUN_TTL_MS < now) {
+          this.deps.log.warn("interrupted task notice dropped: its chat stayed unreachable", { taskId: task.id, scopeKey: task.scopeKey });
+          this.deps.tasks.noticeSent(task.id);
+          continue;
+        }
+        if (this.deps.port.isAvailable && !this.deps.port.isAvailable(task.scopeKey)) {
+          waiting++;
+          continue;
+        }
+        try {
+          await this.notice(task);
+          this.deps.tasks.noticeSent(task.id);
+        } catch (err) {
+          waiting++;
+          this.deps.log.warn("interrupted task notice failed", { taskId: task.id, err });
+        }
       }
-      try {
-        await this.notice(task);
-        this.deps.tasks.noticeSent(task.id);
-      } catch (err) {
-        waiting++;
-        this.deps.log.warn("interrupted task notice failed", { taskId: task.id, err });
-      }
+      if (page.length < NOTICE_PAGE) return waiting;
+      after = page[page.length - 1];
     }
-    return waiting;
   }
 
   private async notice(task: DurableTask): Promise<void> {
@@ -131,7 +194,9 @@ export class TaskRecovery {
     const kind = t(locale, task.kind === "sandbox_job" ? "chat.task.kind.job" : "chat.task.kind.background");
     const lines = [`**${t(locale, "chat.task.interrupted.heading")}** \`${task.id}\` · ${mdText(task.title)}`, t(locale, "chat.task.interrupted.body", { kind })];
     let buttons: Array<Array<{ text: string; data: string }>> | undefined;
-    if (task.caller.id) {
+    if (task.caller.id && !rerunnable(task)) {
+      lines.push(t(locale, "chat.task.interrupted.noRerun"));
+    } else if (task.caller.id) {
       const data = this.deps.actions.issue<RerunPayload>({
         kind: TASK_RERUN_ACTION,
         scopeKey: task.scopeKey,
@@ -163,6 +228,10 @@ export class TaskRecovery {
     const task = this.deps.tasks.get(payload.taskId);
     if (!task || task.status !== "interrupted" || task.scopeKey !== scope.key || task.caller.id === null || task.caller.id !== fromId) {
       await this.reply(scope.key, locale, "chat.task.rerun.gone");
+      return;
+    }
+    if (!rerunnable(task)) {
+      await this.reply(scope.key, locale, "chat.task.rerun.unavailable", { title: task.title });
       return;
     }
     if (!this.deps.tasks.claimRerun(task.id)) {
@@ -226,7 +295,8 @@ export class TaskRecovery {
 
   private async rerunJob(task: DurableTask, scope: Scope, fromId: string): Promise<string | null> {
     const jobs = this.deps.jobs;
-    const command = typeof task.payload.command === "string" ? task.payload.command : "";
+    // Only the exact command, never the redacted or shortened one shown in records (see `rerunnable`).
+    const command = typeof task.payload.rerunCommand === "string" ? task.payload.rerunCommand : "";
     if (!jobs || !command.trim() || !task.caller.isOwner || task.caller.goalId || task.caller.jobId || task.caller.untrustedInput) return null;
     const who = await this.authority(task, scope, fromId);
     if (!who?.isOwner) return null;

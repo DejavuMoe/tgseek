@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { containsRegisteredSecret, redact } from "../logger";
+import { capBytes, capBytesEnd } from "../db/repo/sandbox-runs";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
@@ -138,6 +139,11 @@ export interface ExecResult {
   timedOut: boolean;
   truncated: boolean;
   durationMs: number;
+  /**
+   * When the output passed the budget: the redacted end of each stream as it really ended (up to
+   * `RECORD_TAIL_RAW_BYTES` raw bytes, redacted before any cut), for the record only, never shown to the model.
+   */
+  recordTail?: { stdout: string; stderr: string };
   /** The command was stopped for passing this limit. */
   limitExceeded?: SandboxLimit;
   /** Something the caller should know about how the command ran (a passed limit, a closed network route). */
@@ -300,13 +306,18 @@ function childEnv(root: string, toolbox: string, extra: Record<string, string> =
 
 /** Bytes kept from the end of stderr whatever the budget: the launcher's limit report is the last line. */
 const REPORT_TAIL_BYTES = 128;
+/**
+ * Raw bytes kept from the end of each stream whatever the budget, for the record's last 4 KiB (SB-8, D14): twice
+ * that, so the text can be redacted before it is cut and a protected value across the cut is never half-masked.
+ */
+export const RECORD_TAIL_RAW_BYTES = 8_192;
 
 /** Reads a stream into a shared byte budget; bytes past the budget are drained and dropped. */
 async function collect(
   stream: ReadableStream<Uint8Array>,
   budget: { left: number; truncated: boolean },
   readers: Array<{ cancel(): Promise<void> }>,
-  tail?: { bytes: Buffer },
+  tail?: { bytes: Buffer; max: number },
 ): Promise<Uint8Array[]> {
   const chunks: Uint8Array[] = [];
   const reader = stream.getReader();
@@ -318,7 +329,7 @@ async function collect(
       if (!value?.length) continue;
       if (tail) {
         const joined = Buffer.concat([tail.bytes, value]);
-        tail.bytes = joined.subarray(Math.max(0, joined.length - REPORT_TAIL_BYTES));
+        tail.bytes = joined.subarray(Math.max(0, joined.length - tail.max));
       }
       if (budget.left <= 0) {
         budget.truncated = true;
@@ -573,6 +584,8 @@ export class SandboxRunner {
     this.running.add(root);
     try {
       const { argv, env, report, notice } = await this.plan({ command, root, mount, member, network, limits, settings, actor, isolated });
+      // Aborted while the command was being prepared: nothing is started.
+      opts.signal?.throwIfAborted();
       const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
       let quota: string | undefined;
       if (member) {
@@ -674,11 +687,15 @@ export class SandboxRunner {
       terminate();
     }, timeoutSec * 1000);
     signal?.addEventListener("abort", terminate, { once: true });
+    // Aborted while the command was being prepared (before the listener existed): end it now.
+    if (signal?.aborted) terminate();
 
     const budget = { left: maxOutput, truncated: false };
     const readers: Array<{ cancel(): Promise<void> }> = [];
-    const tail = { bytes: Buffer.alloc(0) };
-    const outP = collect(proc.stdout as ReadableStream<Uint8Array>, budget, readers);
+    // The real end of each stream: the limit report (the last stderr line) and the record's tail (SB-8).
+    const outTail = { bytes: Buffer.alloc(0), max: RECORD_TAIL_RAW_BYTES };
+    const tail = { bytes: Buffer.alloc(0), max: RECORD_TAIL_RAW_BYTES };
+    const outP = collect(proc.stdout as ReadableStream<Uint8Array>, budget, readers, outTail);
     const errP = collect(proc.stderr as ReadableStream<Uint8Array>, budget, readers, tail);
     let exitCode: number | null;
     try {
@@ -702,13 +719,20 @@ export class SandboxRunner {
     let stderr = decode(err);
     // The launcher's report: the last stderr line, carrying a token only this call knows.
     let limitExceeded: SandboxLimit | undefined;
-    const reported = LIMIT_REPORT_RE.exec(tail.bytes.toString("latin1"));
+    const reported = LIMIT_REPORT_RE.exec(tail.bytes.subarray(Math.max(0, tail.bytes.length - REPORT_TAIL_BYTES)).toString("latin1"));
+    let errEnd = tail.bytes;
     if (isolated && reported?.[1] === report) {
       limitExceeded = reported[2] as SandboxLimit;
       // Cut the report (or the part of it the output budget let through) from what the caller reads.
       const at = stderr.lastIndexOf(report.slice(0, 13));
       if (at >= 0 && `${report} limit=${limitExceeded}\n`.startsWith(stderr.slice(at))) stderr = stderr.slice(0, at).replace(/\n$/, "");
+      const end = errEnd.lastIndexOf(report);
+      if (end >= 0) errEnd = errEnd.subarray(0, end);
     }
+    // Decoded from the raw end: a cut multi-byte character at its start becomes U+FFFD, which the record's cut drops.
+    const recordTail = budget.truncated
+      ? { stdout: this.clean(outTail.bytes.toString("utf8")), stderr: this.clean(errEnd.toString("utf8").replace(/\n$/, "")) }
+      : undefined;
     if (budget.truncated) {
       if (stderr) stderr += TRUNCATED;
       else stdout += TRUNCATED;
@@ -722,6 +746,7 @@ export class SandboxRunner {
       timedOut,
       truncated: budget.truncated,
       durationMs: Math.round(performance.now() - started),
+      ...(recordTail ? { recordTail } : {}),
       ...(limitExceeded ? { limitExceeded } : {}),
     };
   }
@@ -856,7 +881,9 @@ export class SandboxRunner {
    * missing or is not a plain file of the owner workspace (a job may have replaced it: it is never followed).
    */
   jobLog(jobId: string, headBytes: number, tailBytes: number): { head: string; tail: string; size: number } | null {
-    const read = this.jobLogBytes(jobId, headBytes, tailBytes);
+    // Each part is read with as much again beyond it, redacted as a whole, and only then cut to size: a protected
+    // value across the cut is masked before the cut, never left half-visible (D14).
+    const read = this.jobLogBytes(jobId, headBytes > 0 ? headBytes * 2 : 0, tailBytes * 2, true);
     if (!read) return null;
     const text = (bytes: Buffer, atEnd: boolean) => {
       let out = bytes.toString("utf8");
@@ -864,10 +891,14 @@ export class SandboxRunner {
       if (atEnd && read.size > bytes.length) out = out.replace(/^\uFFFD+/, "");
       return this.clean(out.replace(LIMIT_LINE_RE, "").replace(/\n{2,}$/, "\n"));
     };
-    return { head: text(read.head, false), tail: text(read.tail, true), size: read.size };
+    const head = headBytes > 0 ? capBytes(text(read.head, false), headBytes) : "";
+    // The tail repeats nothing of the head when the whole log fits in the head.
+    const tail = headBytes > 0 && read.size <= headBytes ? "" : capBytesEnd(text(read.tail, true), tailBytes);
+    return { head, tail, size: read.size };
   }
 
-  private jobLogBytes(jobId: string, headBytes: number, tailBytes: number): { head: Buffer; tail: Buffer; size: number } | null {
+  /** The first `headBytes` and the last `tailBytes` of a job log; the tail starts after the head unless `overlap`. */
+  private jobLogBytes(jobId: string, headBytes: number, tailBytes: number, overlap = false): { head: Buffer; tail: Buffer; size: number } | null {
     if (!JOB_ID_RE.test(jobId)) return null;
     let file: string;
     try {
@@ -898,7 +929,7 @@ export class SandboxRunner {
         return buf.subarray(0, read);
       };
       const head = readAt(0, Math.min(st.size, headBytes));
-      const tailStart = Math.max(head.length, st.size - tailBytes);
+      const tailStart = Math.max(overlap ? 0 : head.length, st.size - tailBytes);
       const tail = readAt(tailStart, st.size - tailStart);
       return { head, tail, size: st.size };
     } finally {

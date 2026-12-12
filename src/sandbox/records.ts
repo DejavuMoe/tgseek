@@ -44,6 +44,8 @@ export interface CommandRecord {
   durationMs: number;
   stdout: string;
   stderr: string;
+  /** The redacted real end of each stream when the output passed the budget (`ExecResult.recordTail`). */
+  recordTail?: { stdout: string; stderr: string };
 }
 
 /** How a finished command is filed. */
@@ -72,6 +74,11 @@ export function recordCommand(
   if (!repo) return null;
   const out = headTail(scrubbed(r.stdout, scrub));
   const err = headTail(scrubbed(r.stderr, scrub));
+  // Output past the budget: the tail is the command's real end, redacted as a whole and only then cut (D14).
+  if (r.recordTail) {
+    out.tail = capBytesEnd(scrubbed(r.recordTail.stdout, scrub), SANDBOX_RUN_OUTPUT_BYTES);
+    err.tail = capBytesEnd(scrubbed(r.recordTail.stderr, scrub), SANDBOX_RUN_OUTPUT_BYTES);
+  }
   return repo.record({
     kind: "command",
     ...base(actor),
@@ -116,24 +123,16 @@ export interface RecordReader {
 /**
  * Who may read which sandbox records (D15, `AGENTS.md` invariant 3):
  * - an owner in their own direct chat: any run, with the filters they asked for;
- * - an owner anywhere else: the runs of this conversation and their own runs, nobody else's elsewhere;
- * - anyone else (a member with `code`, a group's moderator): only their own runs of this conversation.
- * Returns the filters to query with, one per allowed slice; `null` when the reader may read nothing.
+ * - everyone else, an owner outside their own direct chat included (a group, another person's chat): only their own
+ *   runs of this conversation. Nobody sees another person's run outside the owner's own direct chat, and an owner's
+ *   runs elsewhere (their direct chat included) are never shown in another conversation.
+ * Returns the filters to query with; `null` when the reader may read nothing (no id, or asking for someone else's
+ * runs or another conversation).
  */
 export function historyFilters(reader: RecordReader, asked: Omit<SandboxRunFilter, "limit" | "beforeId">): SandboxRunFilter[] | null {
   const { caller, scope } = reader;
   if (caller.isOwner && reader.isOwnerDm) return [{ ...asked }];
   if (caller.id === null) return null;
-  if (caller.isOwner) {
-    // This conversation's runs (anyone's, filtered as asked), and the owner's own runs elsewhere.
-    const here: SandboxRunFilter = { ...asked, scopeKey: scope.key };
-    if (asked.callerId && asked.callerId !== caller.id) {
-      return asked.scopeKey && asked.scopeKey !== scope.key ? null : [here];
-    }
-    const mine: SandboxRunFilter = { ...asked, callerId: caller.id };
-    if (asked.scopeKey) return asked.scopeKey === scope.key ? [here] : [mine];
-    return asked.callerId === caller.id ? [mine] : [here, mine];
-  }
   if ((asked.scopeKey && asked.scopeKey !== scope.key) || (asked.callerId && asked.callerId !== caller.id)) return null;
   return [{ ...asked, scopeKey: scope.key, callerId: caller.id }];
 }
@@ -142,7 +141,6 @@ export function historyFilters(reader: RecordReader, asked: Omit<SandboxRunFilte
 export function mayReadRun(reader: RecordReader, run: Pick<SandboxRun, "scopeKey" | "callerId">): boolean {
   if (reader.caller.isOwner && reader.isOwnerDm) return true;
   if (reader.caller.id === null) return false;
-  if (reader.caller.isOwner) return run.scopeKey === reader.scope.key || run.callerId === reader.caller.id;
   return run.scopeKey === reader.scope.key && run.callerId === reader.caller.id;
 }
 

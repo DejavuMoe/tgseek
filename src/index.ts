@@ -495,6 +495,8 @@ async function main(): Promise<void> {
   });
   recovery.markInterrupted();
   recovery.register();
+  // A channel that comes up later (or again) gets its waiting notices at once (`poke` does nothing before `start`).
+  channels.onStarted(() => recovery.poke());
   registerSkillActions(actions, skills, port, log.child({ mod: "skills" }));
   const playbookRunnerDeps: PlaybookRunnerDeps = {
     registry: playbooks,
@@ -849,7 +851,7 @@ async function main(): Promise<void> {
   await channels.startAll(inbound.handle);
   // One broken plugin must not keep the console, or the other plugins, from starting.
   await pluginEngine.startEnabled();
-  // Channel drivers are plugins: the interrupted tasks' chats are reachable from here on (retried while one is not).
+  // Channel drivers are plugins: the interrupted tasks' chats are reachable from here on (retried with backoff, and whenever a channel starts).
   recovery.start();
   kbSync.start();
   scheduleCommandMenus();

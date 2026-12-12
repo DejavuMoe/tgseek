@@ -15,7 +15,7 @@ import type { SandboxRunsRepo, SandboxRunStatus } from "../db/repo/sandbox-runs"
 import { t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
 import { mdText } from "../playbooks/util";
-import { recordedCommand, runOriginOf } from "./records";
+import { recordedCommand, runOriginOf, scrubbed } from "./records";
 import {
   SANDBOX_JOB_TIMEOUT_MAX_SEC,
   SANDBOX_JOB_TIMEOUT_MIN_SEC,
@@ -149,6 +149,8 @@ export class SandboxJobManager {
   private readonly active = new Map<string, ActiveJob>();
   /** Starts that passed the checks and are still being launched: they hold a slot. */
   private starting = 0;
+  /** Those starts themselves, so a shutdown waits for them and stops what they launched (no job slips past it). */
+  private readonly launches = new Set<Promise<unknown>>();
   private readonly finished: SandboxJobView[] = [];
   private closing = false;
 
@@ -181,13 +183,29 @@ export class SandboxJobManager {
       id = `job_${randomBytes(4).toString("hex")}`;
     } while (this.active.has(id) || this.deps.tasks?.get(id));
     this.starting++;
-    let proc: SandboxJobProcess;
+    let proc: SandboxJobProcess | null;
     const startedAt = Date.now();
+    // The launch, and when a shutdown began meanwhile, the stop of what it launched: a shutdown waits for all of it,
+    // so no job slips past it, and such a job is never recorded as started.
+    const launch = (async () => {
+      const launched = await this.deps.runner.startJob(input.command, { jobId: id, cwd: input.cwd, timeoutSec }, actor);
+      if (!this.closing) return launched;
+      launched.stop();
+      await launched.done.catch(() => undefined);
+      return null;
+    })();
+    this.launches.add(launch);
     try {
-      proc = await this.deps.runner.startJob(input.command, { jobId: id, cwd: input.cwd, timeoutSec }, actor);
+      proc = await launch;
     } finally {
+      this.launches.delete(launch);
       this.starting--;
     }
+    if (proc && this.closing) {
+      proc.stop();
+      proc = null;
+    }
+    if (!proc) throw new SandboxError("The service is shutting down; a job cannot be started.");
     const scope = actor?.scope;
     const view: SandboxJobView = {
       id,
@@ -208,6 +226,9 @@ export class SandboxJobManager {
     };
     const entry: ActiveJob = { view, proc, runId: null };
     this.active.set(id, entry);
+    // Run again after a restart (DT-1) only with the exact command: kept only when redaction leaves it unchanged
+    // (so no protected value is ever stored), never the redacted or shortened text shown in records.
+    const exact = scrubbed(input.command, this.deps.scrub) === input.command ? input.command : null;
     try {
       if (scope && this.deps.tasks) {
         this.deps.tasks.insert({
@@ -218,8 +239,9 @@ export class SandboxJobManager {
           chatId: scope.chatId,
           threadId: view.threadId,
           title,
-          // The command as given (redacted), so a restart can offer to run it again (DT-1).
-          payload: { command: view.command, cwd: view.cwd, timeoutSec, outputPath: proc.logPath },
+          // `command` is what is shown (redacted and bounded); `rerunCommand` what "Run again" runs, when exact.
+          payload: { command: view.command, ...(exact !== null ? { rerunCommand: exact } : {}), cwd: view.cwd, timeoutSec, outputPath: proc.logPath },
+          steps: [this.stepText(`started (time limit ${timeoutSec} s)`)],
           caller: {
             id: actor!.caller.id,
             name: this.clean(actor!.caller.displayName ?? ""),
@@ -252,7 +274,7 @@ export class SandboxJobManager {
     return { ...view };
   }
 
-  /** A job as `reader` may see it (owner in their direct chat: any; elsewhere this conversation's or their own). */
+  /** A job as `reader` may see it (owner in their direct chat: any; elsewhere only their own jobs of this conversation). */
   get(id: string, reader?: Pick<JobActor, "caller" | "scope" | "isOwnerDm">): SandboxJobView | null {
     if (!SANDBOX_JOB_ID_RE.test(id)) return null;
     const live = this.active.get(id)?.view;
@@ -300,20 +322,29 @@ export class SandboxJobManager {
    */
   async shutdown(): Promise<void> {
     this.closing = true;
+    // Starts still launching: each stops what it launched once it returns (see `start`).
+    await Promise.allSettled([...this.launches]);
     const jobs = [...this.active.values()];
     for (const job of jobs) job.proc?.stop();
     await Promise.allSettled(jobs.map((job) => job.proc?.done));
   }
 
   private mayRead(reader: Pick<JobActor, "caller" | "scope" | "isOwnerDm"> | undefined, job: Pick<SandboxJobView, "scopeKey" | "callerId">): boolean {
+    // The rule of the records (D15, `mayReadRun`): any job in the owner's own direct chat, elsewhere only the
+    // reader's own jobs of this conversation. No reader: the console, behind the admin session.
     if (!reader) return true;
     if (!reader.caller.isOwner) return false;
     if (reader.isOwnerDm) return true;
-    return job.scopeKey === reader.scope.key || (reader.caller.id !== null && job.callerId === reader.caller.id);
+    return reader.caller.id !== null && job.scopeKey === reader.scope.key && job.callerId === reader.caller.id;
   }
 
   private clean(text: string): string {
     return this.deps.scrub ? this.deps.scrub(text) : text;
+  }
+
+  /** One line of a job's step log (DT-1), redacted and bounded like a background task's. */
+  private stepText(text: string): string {
+    return scrubbed(text, this.deps.scrub).slice(0, 160);
   }
 
   private ended(entry: ActiveJob, exit: SandboxJobExit): void {
@@ -334,12 +365,17 @@ export class SandboxJobManager {
     const log = this.deps.runner.jobLog(view.id, RECORD_BYTES, RECORD_BYTES);
     // The log is one stream of stdout and stderr: recorded as stdout, the first and the last 4 KiB (D14).
     const head = log ? this.clean(log.head) : "";
-    const tail = log && log.size > RECORD_BYTES ? this.clean(log.tail) : "";
+    const tail = log ? this.clean(log.tail) : "";
+    const how = exit.stopped ? "stopped"
+      : exit.limitExceeded ? `stopped at the ${exit.limitExceeded} limit`
+      : exit.timedOut ? "timed out"
+      : exit.exitCode === 0 ? "finished (exit 0)" : `failed (exit ${exit.exitCode ?? "none"})`;
     try {
       const task = this.deps.tasks?.get(view.id);
       if (task) {
         this.deps.tasks!.update(view.id, {
           status: status.task,
+          steps: [...task.steps, this.stepText(`${how} after ${formatDuration(exit.durationMs)}`)],
           finishedAt,
           resultSummary: exit.notice ? this.clean(exit.notice).slice(0, 2_000) : null,
           error: status.task === "done" ? null : status.run,

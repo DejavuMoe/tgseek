@@ -100,9 +100,10 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       ...ACCESS,
       visible,
       execute: (args, ctx) => guarded(async () => {
-        const result = await runner.exec(args.command, { ...args, signal: ctx.limits?.signal }, ctx);
-        // SB-8: every command that ran is recorded, redacted and bounded (D14).
-        recorded(ctx, () => recordCommand(ctx.services.repos.sandboxRuns, ctx, { command: args.command, ...result }, scrub(ctx)));
+        const { recordTail, ...result } = await runner.exec(args.command, { ...args, signal: ctx.limits?.signal }, ctx);
+        // SB-8: every command that ran is recorded, redacted and bounded (D14), with the real end of its output even
+        // when what the model reads was cut. `recordTail` is for the record only.
+        recorded(ctx, () => recordCommand(ctx.services.repos.sandboxRuns, ctx, { command: args.command, ...result, ...(recordTail ? { recordTail } : {}) }, scrub(ctx)));
         return frame(ctx, result);
       }),
     }),
@@ -191,7 +192,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       readOnly: true,
       maxResultChars: 24_000,
       description:
-        "List earlier sandbox records: commands, long-running jobs and files sent, newest first, with how each ended and (withOutput) the first and last part of its redacted output. Use it before installing or retrying something to see what was already done. An owner in their own direct chat may ask about any conversation or person; elsewhere an owner sees this conversation's runs and their own, and everyone else only their own runs in this conversation.",
+        "List earlier sandbox records: commands, long-running jobs and files sent, newest first, with how each ended and (withOutput) the first and last part of its redacted output. Use it before installing or retrying something to see what was already done. An owner in their own direct chat may ask about any conversation or person; everywhere else every caller, an owner included, sees only their own runs in this conversation.",
       schema: z.object({
         kind: z.enum(SANDBOX_RUN_KINDS).optional(),
         status: z.enum(SANDBOX_RUN_STATUSES).optional(),
@@ -220,19 +221,23 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
         return `${RECORD_FRAME}\n${JSON.stringify(result)}`;
       },
     }),
-    ...(options.jobs ? createJobTools(runner, options.jobs) : []),
+    ...(options.jobs ? createJobTools(options.jobs) : []),
   ];
 }
 
 /**
- * Owner-only long-running jobs (SB-7, D12, D16). Offered only to an owner who may use the sandbox here, in a live
- * turn or the owner's own background task: never in a goal wakeup, a scheduled job or work an event started.
- * `SandboxJobManager.start` checks the same again.
+ * Owner-only long-running jobs (SB-7, D12, D16). All four tools are offered only to an owner who may use the sandbox
+ * here, in a live turn or the owner's own background task: never in a goal wakeup, a scheduled job or work an event
+ * started (`jobRefusal`). The executor checks visibility again before a call, each tool checks the rule once more,
+ * and `SandboxJobManager.start` checks it again before launching.
  */
-function createJobTools(runner: SandboxRunner, jobs: SandboxJobManager) {
+function createJobTools(jobs: SandboxJobManager) {
   const JOB_ACCESS = { anyOf: ["system"], scopes: ["dm", "chat"], phase: 1 } as const;
-  const mayStart = (ctx: ToolContext) => jobs.refusal(ctx) === null;
-  const mayManage = (ctx: ToolContext) => ctx.caller.isOwner && runner.canUse(ctx);
+  const allowed = (ctx: ToolContext) => jobs.refusal(ctx) === null;
+  const ensure = (ctx: ToolContext) => {
+    const refused = jobs.refusal(ctx);
+    if (refused) throw new ToolError(refused);
+  };
   const jobId = z.string().regex(/^job_[0-9a-f]{8}$/);
   const shown = (ctx: ToolContext) => (text: string) => ctx.services.privacy.forModel(text, ctx.isOwnerDm);
   return [
@@ -248,8 +253,9 @@ function createJobTools(runner: SandboxRunner, jobs: SandboxJobManager) {
         timeoutSec: z.number().int().min(SANDBOX_JOB_TIMEOUT_MIN_SEC).max(SANDBOX_JOB_TIMEOUT_MAX_SEC).optional(),
       }),
       ...JOB_ACCESS,
-      visible: mayStart,
+      visible: allowed,
       execute: (args, ctx) => guarded(async () => {
+        ensure(ctx);
         const job = await jobs.start(args, ctx);
         return { jobId: job.id, title: job.title, outputPath: job.outputPath, status: job.status, timeoutSec: job.timeoutSec };
       }),
@@ -261,8 +267,9 @@ function createJobTools(runner: SandboxRunner, jobs: SandboxJobManager) {
       description: "Read the status and the redacted end of a long-running job's output: status, exitCode, durationMs and the last maxBytes of its log (default 4096, at most 16384).",
       schema: z.object({ jobId, maxBytes: z.number().int().min(256).max(SANDBOX_JOB_TAIL_MAX_BYTES).optional() }),
       ...JOB_ACCESS,
-      visible: mayManage,
+      visible: allowed,
       execute: async (args, ctx) => {
+        ensure(ctx);
         const job = jobs.tail(args.jobId, args.maxBytes ?? 4096, ctx);
         if (!job) throw new ToolError("Job not found.");
         const clean = shown(ctx);
@@ -279,8 +286,9 @@ function createJobTools(runner: SandboxRunner, jobs: SandboxJobManager) {
       description: "List the running and recent long-running sandbox jobs: id, title, status, exit code and duration.",
       schema: z.object({}),
       ...JOB_ACCESS,
-      visible: mayManage,
+      visible: allowed,
       execute: async (_args, ctx) => {
+        ensure(ctx);
         const clean = shown(ctx);
         return {
           jobs: jobs.list(ctx).map((job) => ({
@@ -296,8 +304,9 @@ function createJobTools(runner: SandboxRunner, jobs: SandboxJobManager) {
       description: "Stop a running long-running job and every process it started.",
       schema: z.object({ jobId }),
       ...JOB_ACCESS,
-      visible: mayManage,
+      visible: allowed,
       execute: async (args, ctx) => {
+        ensure(ctx);
         if (!jobs.stop(args.jobId, ctx)) throw new ToolError("This job is not running.");
         return { jobId: args.jobId, status: "stopping" };
       },

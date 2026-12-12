@@ -54,6 +54,7 @@ interface Entry {
 export class ChannelRegistry {
   private readonly entries = new Map<string, Entry>();
   private handler: InboundHandler | undefined;
+  private readonly startedListeners = new Set<(instanceId: string) => void>();
 
   constructor(private readonly log?: Pick<Logger, "info" | "warn" | "error">) {}
 
@@ -186,8 +187,8 @@ export class ChannelRegistry {
     return true;
   }
 
-  private startEntry(e: Entry, handler: InboundHandler): Promise<void> {
-    return e.adapter.start(async (event) => {
+  private async startEntry(e: Entry, handler: InboundHandler): Promise<void> {
+    await e.adapter.start(async (event) => {
       e.lastInboundAt = Date.now();
       try {
         await handler(event);
@@ -196,6 +197,19 @@ export class ChannelRegistry {
         this.log?.error("channel handler failed", { instanceId: e.adapter.instanceId, err });
       }
     });
+    for (const listener of this.startedListeners) {
+      try {
+        listener(e.adapter.instanceId);
+      } catch (err) {
+        this.log?.warn("channel start listener failed", { instanceId: e.adapter.instanceId, err });
+      }
+    }
+  }
+
+  /** Calls `listener` with the instance id every time a channel has started; returns the unsubscribe function. */
+  onStarted(listener: (instanceId: string) => void): () => void {
+    this.startedListeners.add(listener);
+    return () => this.startedListeners.delete(listener);
   }
 
   /** Stops every channel concurrently; failures are reported, never thrown. */

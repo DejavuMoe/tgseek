@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Notice from "../../components/Notice.svelte";
@@ -13,6 +14,8 @@
 
   /** Sandbox → Activity (SB-8): the records of every command, job and file sent, and the running jobs (SB-7). */
   const PAGE = 50;
+  /** The most rows one request returns (the API's cap). */
+  const MAX_ROWS = 200;
   const REFRESH_MS = 10_000;
   const KINDS: SandboxRunKind[] = ["command", "job", "artifact"];
   const STATUSES: SandboxRunStatus[] = ["running", "done", "failed", "timeout", "limit", "cancelled", "interrupted"];
@@ -36,21 +39,34 @@
   const kindOptions = $derived([{ value: "" as const, label: t("sact.all") }, ...KINDS.map((k) => ({ value: k, label: t(`sact.kind.${k}`) }))]);
   const statusOptions = $derived([{ value: "" as const, label: t("sact.all") }, ...STATUSES.map((s) => ({ value: s, label: t(`sact.status.${s}`) }))]);
 
-  function query(before?: number): string {
-    const params = new URLSearchParams({ limit: String(PAGE) });
+  function query(before?: number, limit = PAGE): string {
+    const params = new URLSearchParams({ limit: String(limit) });
     if (kind) params.set("kind", kind);
     if (status) params.set("status", status);
     if (before) params.set("before", String(before));
     return `sandbox/runs?${params}`;
   }
 
-  async function load() {
+  /**
+   * `reset` (new filters): the first page. Otherwise (the refresh, after a stop) the newest rows are read again as
+   * many as are loaded (at most `MAX_ROWS`), and older pages already loaded are kept, so a refresh never drops them.
+   */
+  async function load(reset = false) {
     error = "";
+    const want = reset ? PAGE : Math.min(MAX_ROWS, Math.max(PAGE, runs.length));
     try {
-      const [r, j] = await Promise.all([api<{ runs: SandboxRun[] }>(query()), api<{ jobs: SandboxJob[] }>("sandbox/jobs")]);
-      runs = r.runs;
+      const [r, j] = await Promise.all([api<{ runs: SandboxRun[] }>(query(undefined, want)), api<{ jobs: SandboxJob[] }>("sandbox/jobs")]);
       jobs = j.jobs;
-      more = r.runs.length === PAGE;
+      const fresh = r.runs;
+      const full = fresh.length === want;
+      if (reset || runs.length <= want || !full) {
+        // A full answer may have pushed older rows out of the window: there is more to load then.
+        more = full && (reset || more || fresh[0]?.id !== runs[0]?.id);
+        runs = fresh;
+      } else {
+        const floor = fresh.at(-1)!.id;
+        runs = [...fresh, ...runs.filter((run) => run.id < floor)];
+      }
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -92,9 +108,9 @@
   $effect(() => {
     kind;
     status;
-    void load();
+    untrack(() => void load(true));
   });
-  $effect(() => whileVisible(() => void load(), REFRESH_MS));
+  $effect(() => whileVisible(() => untrack(() => void load()), REFRESH_MS));
 </script>
 
 <Section title={t("sact.title")} description={t("sact.desc")}>

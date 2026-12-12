@@ -660,6 +660,12 @@ async function row7(ws: string): Promise<void> {
   r = await sh(cmd);
   await hooks.job.stop(runner, id);
   record(7, "c", "fix", "a long-running job keeps a service up for later commands", ok(r) && r.stdout.includes("svc-ok"), cmd, r, { job: id });
+  // Stopping a job ends everything it started: nothing of it is left 1 s later.
+  await sleep(1000);
+  const left = sandboxProcs();
+  record(7, "g-stop", "guard", "a stopped job leaves no process 1 s later", left.length === 0, undefined, undefined,
+    { job: id, leftovers: left.map((p) => `${p.pid} pgrp=${p.pgrp} sid=${p.session} ${p.cmd}`) });
+  killLeftovers();
 }
 
 // ---------------------------------------------------------------------------------------------
