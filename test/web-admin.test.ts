@@ -420,6 +420,24 @@ describe("web admin management API", () => {
     expect((await browser.call("slots/nonsense", "DELETE")).status).toBe(400);
   });
 
+  test("masked keys round-trip in order and stale masks never replace saved keys", async () => {
+    const { deps, repos } = fixture();
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const provider = { id: "rotation", protocol: "openai", baseUrl: "https://example.test/v1" };
+    const send = (apiKeys: string[], apiKey?: string) => browser.call("providers", "POST", { ...provider, apiKeys, apiKey });
+    const keys = ["same-first-match", "same-other-match", "short-a", "short-b"];
+    const saved = await (await send(keys, "main")).json() as { apiKeys: string[]; apiKey: string };
+    expect(saved.apiKeys).toEqual(["same…atch", "same…atch", "••••", "••••"]);
+    expect((await send(saved.apiKeys, saved.apiKey)).status).toBe(200);
+    for (const bad of [["fake…mask"], [...saved.apiKeys, "••••"]]) {
+      const reply = await send(bad);
+      expect(reply.status).toBe(400);
+      expect(await reply.text()).toContain("INVALID_INPUT");
+    }
+    expect(repos.providers.get(provider.id)?.apiKeys).toEqual(keys);
+  });
+
   test("provider changes mask keys, retain omitted credentials, reset cooldown, and assign slots", async () => {
     const { deps, repos, cleared } = fixture();
     const browser = client(serve(deps).base);

@@ -328,12 +328,17 @@ const slotInput = z.object({
 const optionalSlotInput = slotInput.partial({ temperature: true, maxTokens: true, timeoutMs: true });
 const multimodalSlot = z.enum(MULTIMODAL_SLOTS);
 
-const maskKey = (key: string) => (key.length > 12 ? key.slice(0, 4) + "…" + key.slice(-4) : "••••");
+const MASK_SHORT = "••••";
+const MASK_GAP = "…";
+const maskKey = (key: string) => (key.length > 12 ? key.slice(0, 4) + MASK_GAP + key.slice(-4) : MASK_SHORT);
+/** A value that is a mask, not a key (no API key carries these characters). */
+const looksMasked = (value: string) => value === MASK_SHORT || value.includes(MASK_GAP);
 
 function maskProvider({ apiKey, apiKeys, extraHeaders, ...provider }: Provider) {
+  const baseUrl = [apiKey, ...apiKeys].reduce((url, key) => key ? url.replaceAll(key, MASK_GAP) : url, provider.baseUrl);
   return {
     ...provider,
-    baseUrl: apiKey && provider.baseUrl.includes(apiKey) ? provider.baseUrl.split(apiKey).join("…") : provider.baseUrl,
+    baseUrl,
     apiKey: maskKey(apiKey),
     apiKeys: apiKeys.map(maskKey),
     headerNames: Object.keys(extraHeaders),
@@ -916,12 +921,20 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const existing = repos.providers.get(input.id);
       // The console only ever saw the address with the key masked out: sending that back unchanged keeps the stored one.
       if (existing && input.baseUrl !== existing.baseUrl && input.baseUrl === maskProvider(existing).baseUrl) input.baseUrl = existing.baseUrl;
-      const apiKey = input.apiKey ?? existing?.apiKey;
+      const apiKey = existing && input.apiKey === maskKey(existing.apiKey) ? existing.apiKey : input.apiKey ?? existing?.apiKey;
       if (!apiKey) throw new ApiError(400, msg("api.providers.keyRequired"));
-      registerSecret(apiKey);
+      if (looksMasked(apiKey)) throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "apiKey");
       // The console only ever saw the further keys masked: an entry sent back unchanged keeps the stored key.
-      const stored = new Map((existing?.apiKeys ?? []).map((key) => [maskKey(key), key]));
-      const apiKeys = input.apiKeys && [...new Set(input.apiKeys.map((key) => stored.get(key) ?? key))].filter((key) => key !== apiKey);
+      // Two stored keys may look alike once masked, so each masked entry takes the next stored key of that look.
+      const stored = new Map<string, string[]>();
+      for (const key of existing?.apiKeys ?? []) stored.set(maskKey(key), [...(stored.get(maskKey(key)) ?? []), key]);
+      const restored = input.apiKeys?.map((entry) => stored.get(entry)?.shift() ?? entry);
+      // A mask that matches no stored key is not a key: storing it would silently replace one.
+      if (restored?.some(looksMasked)) {
+        throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "apiKeys");
+      }
+      const apiKeys = restored && [...new Set(restored)].filter((key) => key !== apiKey);
+      registerSecret(apiKey);
       for (const key of apiKeys ?? []) registerSecret(key);
       const extraHeaders = input.extraHeaders ?? existing?.extraHeaders ?? {};
       for (const value of Object.values(extraHeaders)) registerSecret(value);
