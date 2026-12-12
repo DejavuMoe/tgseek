@@ -10,8 +10,9 @@
  *     installed another way, with real sizes. Nothing is ever removed by itself (D9); an owner removes a tool
  *     in the Web Admin Console, and the command that installed it is remembered so it can be installed again.
  *
- * The runtime snapshot reads the cached `summary()`; a scan runs in the background after an owner command
- * changed something, never on the turn path.
+ * The runtime snapshot reads the cached `summary()` (a scan starts in the background when it is stale, never on the
+ * turn path); after an owner command that changed an installer directory, the runner waits for a scan so the cap
+ * notice is current, and the console list always carries the cap as set now.
  */
 import { lstat, readdir, readFile, readlink, realpath, rm } from "node:fs/promises";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -22,7 +23,7 @@ import { redact } from "../logger";
 // cannot take the same file as text and as a module (scripts/gen-pkg-embed.ts).
 import { HELPER_SOURCE } from "./tgseek-pkg.embedded";
 import {
-  CLI_FOOTER, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, writeManifest,
+  CLI_FOOTER, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, treeSize, writeManifest,
   type Manifest, type ManifestEntry, type RemovedEntry, type ToolKind,
 } from "./tgseek-pkg";
 
@@ -85,7 +86,7 @@ export function findToolboxExecutable(toolbox: string, name: string): string | n
     const root = path.join(toolbox, "uv", "python");
     let dirs: string[] = [];
     try {
-      dirs = readdirSyncSafe(root).filter((d) => /^(cpython|pypy)-/.test(d)).sort().reverse();
+      dirs = readdirSyncSafe(root).filter((d) => /^(cpython|pypy)-/.test(d)).sort(compareInterpreters);
     } catch { /* none */ }
     for (const dir of dirs) {
       for (const bin of [name, "python3", "python"]) {
@@ -95,6 +96,23 @@ export function findToolboxExecutable(toolbox: string, name: string): string | n
     }
   }
   return null;
+}
+
+/** The numeric parts of the version in a uv interpreter directory name (`cpython-3.12.4-linux-…`). */
+function interpreterVersion(name: string): number[] {
+  const m = /^(?:cpython|pypy)-(\d+(?:\.\d+)*)/.exec(name);
+  return m ? m[1]!.split(".").map(Number) : [];
+}
+
+/** Newest first, compared as numbers: 3.12 is newer than 3.9. A name without a version comes last. */
+export function compareInterpreters(a: string, b: string): number {
+  const x = interpreterVersion(a);
+  const y = interpreterVersion(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (y[i] ?? -1) - (x[i] ?? -1);
+    if (d !== 0) return d;
+  }
+  return a.localeCompare(b);
 }
 
 function readdirSyncSafe(dir: string): string[] {
@@ -235,7 +253,7 @@ export class ToolboxManager {
 
   /** The cached picture; the first call also reads the manifest and starts a scan. Cheap enough for every turn. */
   summary(): ToolboxSummary {
-    if (!this.cache || Date.now() - this.lastScanAt > SCAN_STALE_MS) this.refreshSoon();
+    if (!this.cache || Date.now() - this.lastScanAt > SCAN_STALE_MS || this.directorySignature() !== this.signature) this.refreshSoon();
     const snapshot = this.cache;
     const entries = snapshot ? snapshot.tools : this.view(readManifest(this.toolbox));
     const total = snapshot?.totalBytes ?? entries.reduce((sum, t) => sum + t.sizeBytes, 0);
@@ -248,10 +266,14 @@ export class ToolboxManager {
     };
   }
 
-  /** Scans and returns the whole picture (the console). */
+  /**
+   * Scans and returns the whole picture (the console). The cap is always the one set now, and a rescan runs when an
+   * installer changed a directory since the last one, so neither figure is stale.
+   */
   async list(opts: { fresh?: boolean } = {}): Promise<ToolboxSnapshot> {
-    if (opts.fresh || !this.cache) return this.scan();
-    return this.cache;
+    if (opts.fresh || !this.cache || this.directorySignature() !== this.signature) return this.scan();
+    const cap = this.maxBytes;
+    return { ...this.cache, maxBytes: cap, over: this.cache.totalBytes > cap };
   }
 
   /** Is the toolbox over its cap, by the last scan? Used for a notice after a command. */
@@ -263,7 +285,7 @@ export class ToolboxManager {
 
   /** Throws the refusal text of `tgseek-pkg` when `extraBytes` more would pass the cap. */
   assertRoom(extraBytes: number): void {
-    const total = this.cache?.totalBytes ?? this.summary().totalBytes;
+    const total = treeSize(this.toolbox);
     if (total + extraBytes > this.maxBytes) {
       throw new ToolboxError(capRefusal({ total, need: extraBytes, cap: this.maxBytes, entries: readManifest(this.toolbox).entries }), "protected");
     }
@@ -277,11 +299,18 @@ export class ToolboxManager {
     void this.scan().catch((err) => this.opts.log?.warn("toolbox scan failed", { error: (err as Error).message }));
   }
 
-  /** After an owner command: rescan when a directory an installer writes to changed. */
-  afterOwnerCommand(command: string): void {
+  /**
+   * After an owner command: when a directory an installer writes to changed (or nothing was scanned yet), scan and
+   * wait for it, so the cap check that follows sees what the command installed.
+   */
+  async afterOwnerCommand(command: string): Promise<void> {
     this.noteUse(command);
-    const signature = this.directorySignature();
-    if (signature !== this.signature) this.refreshSoon();
+    if (this.cache && this.directorySignature() === this.signature) return;
+    try {
+      await this.scan();
+    } catch (err) {
+      this.opts.log?.warn("toolbox scan failed", { error: (err as Error).message });
+    }
   }
 
   /** After any command: a tool the command names was used. Flushed to the manifest at most every ten minutes per tool. */

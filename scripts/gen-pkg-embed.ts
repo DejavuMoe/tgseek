@@ -4,8 +4,8 @@
  *
  * Why a copy and not `import … with { type: "text" }`: `bun build` cannot take one file both as text and as a module,
  * and the service also imports the helper's functions (manifest, cap, removal). The copy is checked in, so the
- * Dockerfile's `bun build` needs no extra step; `pnpm run typecheck`, `pnpm test` and `pnpm run build` refresh it, and
- * `test/toolbox.test.ts` fails when it is stale.
+ * Dockerfile's `bun build` needs no extra step and cannot regenerate it; `pnpm run gen:embed` refreshes it, and
+ * `pnpm run typecheck`, `pnpm test`, `pnpm run build` and `test/toolbox.test.ts` fail when it is stale.
  *
  *   bun run scripts/gen-pkg-embed.ts          # rewrite when the helper changed
  *   bun run scripts/gen-pkg-embed.ts --check  # exit 1 when the copy is stale

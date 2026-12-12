@@ -817,13 +817,13 @@ export async function loadUniverse(ctx: Ctx): Promise<Universe> {
 
 export interface InstalledView {
   /** A package of the image or of the toolbox that satisfies this name and constraint. */
-  satisfied(dep: Dep): { where: "system" | "toolbox"; version: string } | null;
+  satisfied(dep: Dep): { where: "system" | "toolbox"; version: string; name: string } | null;
   /** The image has the name, but too old for the constraint. */
   tooOld(dep: Dep): string | null;
 }
 
 export function installedView(system: Map<string, SystemPackage>, toolbox: DebState): InstalledView {
-  const check = (dep: Dep, where: "system" | "toolbox", version: string) => (satisfies(version, dep.op, dep.version) ? { where, version } : null);
+  const check = (dep: Dep, where: "system" | "toolbox", version: string) => (satisfies(version, dep.op, dep.version) ? { where, version, name: dep.name } : null);
   return {
     satisfied(dep) {
       const sys = system.get(dep.name);
@@ -837,9 +837,8 @@ export function installedView(system: Map<string, SystemPackage>, toolbox: DebSt
         if (ok) return ok;
       }
       for (const [name, pkg] of system) {
-        void name;
         for (const p of pkg.provides) {
-          if (p.name === dep.name && (!dep.op || (p.version !== undefined && satisfies(p.version, dep.op, dep.version)))) return { where: "system", version: pkg.version };
+          if (p.name === dep.name && (!dep.op || (p.version !== undefined && satisfies(p.version, dep.op, dep.version)))) return { where: "system", version: pkg.version, name };
         }
       }
       return null;
@@ -862,7 +861,7 @@ function best(list: readonly PackageInfo[], dep: Dep): PackageInfo | null {
 
 export interface Plan {
   /** In install order: dependencies first. */
-  install: Array<{ pkg: PackageInfo; explicit: boolean; depends: string[] }>;
+  install: Array<{ pkg: PackageInfo; explicit: boolean; depends: string[]; viaDep: boolean }>;
   notes: string[];
   /** Dependencies the image has, but too old: the helper cannot replace them. */
   warnings: string[];
@@ -870,7 +869,7 @@ export interface Plan {
 
 export function resolvePlan(universe: Universe, view: InstalledView, requested: readonly string[], arch: string): Plan {
   const plan: Plan = { install: [], notes: [], warnings: [] };
-  const chosen = new Map<string, { pkg: PackageInfo; explicit: boolean; depends: string[] }>();
+  const chosen = new Map<string, { pkg: PackageInfo; explicit: boolean; depends: string[]; viaDep: boolean }>();
   const visiting = new Set<string>();
 
   const pick = (dep: Dep): PackageInfo | null => {
@@ -894,13 +893,32 @@ export function resolvePlan(universe: Universe, view: InstalledView, requested: 
     const existing = chosen.get(pkg.name);
     if (existing) {
       if (explicit) existing.explicit = true;
+      else existing.viaDep = true;
       return;
     }
     if (visiting.has(pkg.name)) return;
     visiting.add(pkg.name);
     const depends: string[] = [];
     for (const group of parseDepends(pkg.depends, arch)) {
-      if (group.some((dep) => view.satisfied(dep) || chosen.has(dep.name) || visiting.has(dep.name))) continue;
+      // Already there: the image, a toolbox package, one queued earlier in this batch, or one in progress (a cycle).
+      // The ones that are not the image's are recorded as this package's dependencies even though nothing is
+      // installed for them now, so removing the package that first needed one never lets autoremove take it from
+      // another that still does.
+      if (group.some((dep) => view.satisfied(dep)?.where === "system")) continue;
+      const have = (() => {
+        for (const dep of group) {
+          const box = view.satisfied(dep);
+          if (box) return box.name;
+          const queued = chosen.get(dep.name);
+          if (queued && satisfies(queued.pkg.version, dep.op, dep.version)) return dep.name;
+          if (visiting.has(dep.name)) return dep.name;
+        }
+        return null;
+      })();
+      if (have) {
+        if (!depends.includes(have)) depends.push(have);
+        continue;
+      }
       const skipped = group.find((dep) => NEVER_UNPACK.has(dep.name));
       if (skipped) {
         plan.notes.push(`${pkg.name} depends on ${skipped.name}, which only exists to run maintainer scripts and services; it is not unpacked.`);
@@ -919,11 +937,16 @@ export function resolvePlan(universe: Universe, view: InstalledView, requested: 
         continue;
       }
       if (NEVER_UNPACK.has(target.name)) continue;
-      depends.push(target.name);
+      const queued = chosen.get(target.name);
+      if (queued && !group.some((d) => d.name === target!.name ? satisfies(queued.pkg.version, d.op, d.version) : true)) {
+        const need = group.find((d) => d.name === target!.name)!;
+        plan.warnings.push(`${pkg.name} needs ${need.name} ${need.op ?? ""} ${need.version ?? ""}, but ${queued.pkg.version} was already chosen for another package; ${pkg.name} may not run.`.replace(/\s+/g, " "));
+      }
+      if (!depends.includes(target.name)) depends.push(target.name);
       visit(target, false);
     }
     visiting.delete(pkg.name);
-    const entry = { pkg, explicit, depends };
+    const entry = { pkg, explicit, depends, viaDep: !explicit };
     chosen.set(pkg.name, entry);
     plan.install.push(entry);
   };
@@ -1170,7 +1193,8 @@ export function describeScripts(name: string, scripts: Record<string, string>): 
     if (!text) continue;
     const body = text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
     const effects = SCRIPT_EFFECTS.filter(([re]) => re.test(body.join("\n"))).map(([, msg]) => msg);
-    if (script !== "postinst" && !effects.length) continue;
+    // The scripts that run when a package is installed matter even without a known effect; prerm and postrm only when they have one.
+    if (script !== "postinst" && script !== "preinst" && !effects.length) continue;
     if (effects.length) {
       for (const msg of effects) out.push(`${name}: its ${script} script ${msg}`);
     } else if (body.some((l) => !/^(set\b|exit\b|case\b|esac\b|if\b|fi\b|then\b|;;|configure\)|\*\))/.test(l))) {
@@ -1377,6 +1401,42 @@ export function removeDeb(toolbox: string, name: string, opts: { force?: boolean
   return { entry, dependents };
 }
 
+/** Moves a package's files into `backup`, keeping their relative paths; returns what was moved (all or nothing). */
+function setAside(toolbox: string, rels: readonly string[], backup: string): string[] {
+  const moved: string[] = [];
+  try {
+    for (const rel of rels) {
+      const file = safeJoin(toolbox, rel);
+      if (!file || !lstatSync(file, { throwIfNoEntry: false })) continue;
+      const dest = path.join(backup, ...rel.split("/"));
+      mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
+      renameSync(file, dest);
+      moved.push(rel);
+    }
+  } catch (err) {
+    putBack(toolbox, moved, backup);
+    throw err;
+  }
+  return moved;
+}
+
+/** Returns what `setAside` moved. The backup is deleted only when everything is back. */
+function putBack(toolbox: string, moved: readonly string[], backup: string): void {
+  let complete = true;
+  for (const rel of moved) {
+    const file = safeJoin(toolbox, rel);
+    if (!file) continue;
+    try {
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+      rmSync(file, { force: true });
+      renameSync(path.join(backup, ...rel.split("/")), file);
+    } catch {
+      complete = false;
+    }
+  }
+  if (complete) rmSync(backup, { recursive: true, force: true });
+}
+
 /** Dependencies nothing needs any more (installed only for another package). */
 export function orphans(toolbox: string): string[] {
   const state = readDebState(toolbox);
@@ -1413,6 +1473,8 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
     const have = state[p.pkg.name];
     if (!have) return true;
     if (opts.reinstall && p.explicit) return true;
+    // Pulled in as a dependency, though the toolbox has the name: its version does not meet a constraint, so it is replaced.
+    if (p.viaDep && compareVersions(have.version, p.pkg.version) !== 0) return true;
     if (p.explicit) ctx.out(`${p.pkg.name} ${have.version} is already installed in the toolbox${compareVersions(p.pkg.version, have.version) > 0 ? ` (${p.pkg.version} is available: tgseek-pkg install --reinstall ${p.pkg.name})` : ""}.`);
     return false;
   });
@@ -1433,6 +1495,7 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
   let running = total;
   for (const { pkg, explicit, depends } of todo) {
     const label = `${pkg.name} ${pkg.version}`;
+    const symlinkMark = symlinks.length;
     const debFile = path.join(ctx.cache, `${pkg.sha256}.deb`);
     const stage = path.join(staging, `${pkg.name}-${randomBytes(4).toString("hex")}`);
     try {
@@ -1451,23 +1514,46 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
       if (running + stagedBytes > ctx.maxBytes) throw new PkgError(capRefusal({ total: running, need: stagedBytes, cap: ctx.maxBytes, entries: manifest.entries }));
       for (const w of [...describeScripts(pkg.name, scripts), ...describeFiles(pkg.name, ctx.toolbox, staged, stage, scripts.conffiles)]) ctx.warn(`warning: ${w}`);
       const previous = manifest.entries.find((e) => e.kind === "deb" && e.name === pkg.name);
-      if (previous) removePaths(ctx.toolbox, previous.paths);
-      const placed = placeFiles({ toolbox: ctx.toolbox, stage, files: staged, owners: owners(manifest), self: pkg.name, withDocs: opts.withDocs ?? false });
-      for (const rel of placed.skipped.slice(0, 3)) ctx.warn(`warning: ${pkg.name}: ${rel} already exists and belongs to something else; kept as it was.`);
-      if (placed.skipped.length > 3) ctx.warn(`warning: ${pkg.name}: ${placed.skipped.length - 3} more files were kept as they were.`);
-      symlinks.push(...placed.symlinks);
-      running += placed.bytes;
-      const now = ctx.now().toISOString();
-      const prevEntry = previous;
-      upsertEntry(manifest, {
-        id: `deb:${pkg.name}`, name: pkg.name, version: pkg.version, kind: "deb", source: `${pkg.base} ${pkg.source}`,
-        installCmd: `tgseek-pkg install ${pkg.name}`, paths: [...placed.files, ...placed.symlinks].sort(), sizeBytes: placed.bytes,
-        installedAt: prevEntry?.installedAt ?? now, lastUsedAt: now, bins: placed.bins.slice(0, 40), ...(explicit || state[pkg.name]?.explicit ? {} : { auto: true }),
-      });
-      state[pkg.name] = { version: pkg.version, arch: pkg.arch, depends, explicit: explicit || state[pkg.name]?.explicit === true, installedAt: now };
-      writeManifest(ctx.toolbox, manifest);
-      writeDebState(ctx.toolbox, state);
-      ctx.out(`Installed ${label}: ${placed.files.length} files, ${formatBytes(placed.bytes)}${placed.bins.length ? `; commands: ${placed.bins.slice(0, 8).join(", ")}${placed.bins.length > 8 ? ", …" : ""}` : ""}.`);
+      // The old files are set aside, not deleted: if anything below fails they come back (and a half-placed
+      // new version goes), so a failed upgrade or reinstall never leaves the package broken.
+      const backup = previous ? path.join(ctx.toolbox, "deb", "backup", `${pkg.name}-${randomBytes(4).toString("hex")}`) : null;
+      const moved = previous && backup ? setAside(ctx.toolbox, previous.paths, backup) : [];
+      const entriesBefore = manifest.entries;
+      const stateBefore = state[pkg.name];
+      let placed: Placed | null = null;
+      try {
+        placed = placeFiles({ toolbox: ctx.toolbox, stage, files: staged, owners: owners(manifest), self: pkg.name, withDocs: opts.withDocs ?? false });
+        for (const rel of placed.skipped.slice(0, 3)) ctx.warn(`warning: ${pkg.name}: ${rel} already exists and belongs to something else; kept as it was.`);
+        if (placed.skipped.length > 3) ctx.warn(`warning: ${pkg.name}: ${placed.skipped.length - 3} more files were kept as they were.`);
+        symlinks.push(...placed.symlinks);
+        running += placed.bytes;
+        const now = ctx.now().toISOString();
+        const prevEntry = previous;
+        upsertEntry(manifest, {
+          id: `deb:${pkg.name}`, name: pkg.name, version: pkg.version, kind: "deb", source: `${pkg.base} ${pkg.source}`,
+          installCmd: `tgseek-pkg install ${pkg.name}`, paths: [...placed.files, ...placed.symlinks].sort(), sizeBytes: placed.bytes,
+          installedAt: prevEntry?.installedAt ?? now, lastUsedAt: now, bins: placed.bins.slice(0, 40), ...(explicit || state[pkg.name]?.explicit ? {} : { auto: true }),
+        });
+        state[pkg.name] = { version: pkg.version, arch: pkg.arch, depends, explicit: explicit || state[pkg.name]?.explicit === true, installedAt: now };
+        writeManifest(ctx.toolbox, manifest);
+        writeDebState(ctx.toolbox, state);
+      } catch (err) {
+        if (placed) removePaths(ctx.toolbox, [...placed.files, ...placed.symlinks]);
+        if (backup) putBack(ctx.toolbox, moved, backup);
+        manifest.entries = entriesBefore;
+        if (stateBefore) state[pkg.name] = stateBefore;
+        else delete state[pkg.name];
+        symlinks.length = symlinkMark;
+        throw err;
+      }
+      const result = placed as Placed;
+      if (previous && backup) {
+        // What the old version had and the new one does not: gone with it, with the directories it leaves empty.
+        const kept = new Set([...result.files, ...result.symlinks]);
+        removePaths(ctx.toolbox, previous.paths.filter((rel) => !kept.has(rel)));
+        rmSync(backup, { recursive: true, force: true });
+      }
+      ctx.out(`Installed ${label}: ${result.files.length} files, ${formatBytes(result.bytes)}${result.bins.length ? `; commands: ${result.bins.slice(0, 8).join(", ")}${result.bins.length > 8 ? ", …" : ""}` : ""}.`);
     } finally {
       rmSync(stage, { recursive: true, force: true });
       rmSync(debFile, { force: true });

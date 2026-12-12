@@ -580,7 +580,7 @@ export class SandboxRunner {
       if (member) {
         this.tools.noteUse(command);
       } else {
-        this.tools.afterOwnerCommand(command);
+        await this.tools.afterOwnerCommand(command);
         const over = this.tools.overCap();
         if (over) capNotice = `The toolbox holds ${(over.total / GIB).toFixed(2)} GiB, over its cap of ${(over.cap / GIB).toFixed(2)} GiB. Nothing is removed automatically: remove tools you no longer need (see tgseek-pkg list) or ask the operator to raise the cap.`;
       }

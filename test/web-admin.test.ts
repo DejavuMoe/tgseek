@@ -891,6 +891,27 @@ describe("web admin management API", () => {
     expect(await (await browser.call("sandbox/status")).json()).toEqual({ sandbox: null });
   });
 
+  test("the toolbox listing carries the cap set in the runtime settings at once (TB-4)", async () => {
+    const { deps } = fixture();
+    const settings = deps.runtimeSettings = new RuntimeSettings((deps.repos as Repos).settings);
+    const box = mkdtempSync(join(tmpdir(), "tgseek-toolbox-cap-"));
+    try {
+      const manager = new ToolboxManager({ toolbox: box, maxBytes: () => Math.floor(settings.values.sandboxToolboxMaxGiB * 1024 ** 3) });
+      manager.ensure();
+      deps.sandbox = { resetWorkspace: () => undefined, tools: manager };
+      const browser = client(serve(deps).base);
+      await browser.login();
+      const read = async () => (await (await browser.call("sandbox/toolbox")).json() as { toolbox: { maxBytes: number } }).toolbox.maxBytes;
+      expect(await read()).toBe(10 * 1024 ** 3);
+      expect((await browser.call("settings", "PUT", { sandboxToolboxMaxGiB: 2 })).status).toBe(200);
+      expect(await read()).toBe(2 * 1024 ** 3);
+      expect((await browser.call("settings", "PUT", { sandboxToolboxMaxGiB: 0.5 })).status).toBe(200);
+      expect(await read()).toBe(0.5 * 1024 ** 3);
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+
   test("the toolbox is listed, rescanned and a tool removed through the console (TB-4)", async () => {
     const { deps } = fixture();
     const box = mkdtempSync(join(tmpdir(), "tgseek-toolbox-api-"));

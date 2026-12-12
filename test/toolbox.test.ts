@@ -8,12 +8,12 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, read
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
-  compareVersions, parseDepends, parseRelease, readDebState, readManifest, runCli, treeSize, unxz, writeManifest, mapPath, toolPath,
+  compareVersions, describeScripts, installedView, parseDepends, parseRelease, readDebState, satisfies, readManifest, runCli, treeSize, unxz, writeManifest, mapPath, toolPath,
   type Env, type ManifestEntry,
 } from "../src/sandbox/tgseek-pkg";
 import { HELPER_SOURCE } from "../src/sandbox/tgseek-pkg.embedded";
-import { ToolboxError, ToolboxManager, findToolboxExecutable, toolboxEnvironment, toolboxSearchPaths, safeToolName } from "../src/sandbox/toolbox";
-import { buildRepo, fixturePackages, haveSigningTools, makeKey, systemStatus, tempDir, type Repo, type TestKey } from "./deb-repo";
+import { ToolboxError, ToolboxManager, compareInterpreters, findToolboxExecutable, toolboxEnvironment, toolboxSearchPaths, safeToolName } from "../src/sandbox/toolbox";
+import { buildRepo, fixturePackages, haveSigningTools, makeKey, systemStatus, tempDir, type DebSpec, type Repo, type TestKey } from "./deb-repo";
 
 const posix = process.platform !== "win32";
 const signing = haveSigningTools();
@@ -64,6 +64,27 @@ describe("versions, dependencies, release files", () => {
       [{ name: "foo" }],
       [{ name: "qux" }],
     ]);
+  });
+
+  test("a constraint on an installed package compares Debian versions, epoch first", () => {
+    const entry = (version: string) => ({ version, arch: "amd64", depends: [], explicit: true, installedAt: "" });
+    const view = installedView(new Map(), { libv: entry("2.0"), libw: entry("1:0.5") });
+    expect(view.satisfied({ name: "libv", op: ">=", version: "2.0" })).toMatchObject({ where: "toolbox", name: "libv" });
+    expect(view.satisfied({ name: "libv", op: ">=", version: "2.0-1" })).toBeNull();
+    expect(view.satisfied({ name: "libv", op: ">=", version: "1:1.0" })).toBeNull();
+    expect(view.satisfied({ name: "libv", op: ">>", version: "2.0" })).toBeNull();
+    expect(view.satisfied({ name: "libv", op: "<<", version: "2.1" })).not.toBeNull();
+    expect(view.satisfied({ name: "libv", op: "=", version: "2.0" })).not.toBeNull();
+    expect(view.satisfied({ name: "libw", op: ">=", version: "1.0" })).toMatchObject({ where: "toolbox" });
+    expect(satisfies("1.0~rc1", "<<", "1.0")).toBe(true);
+  });
+
+  test("describeScripts names a plain preinst, but not a plain prerm or postrm", () => {
+    const body = "#!/bin/sh\nset -e\nmkdir -p /var/lib/thing\nexit 0\n";
+    expect(describeScripts("x", { preinst: body })).toEqual([expect.stringContaining("it has a preinst script (not run)")]);
+    expect(describeScripts("x", { postinst: body })).toEqual([expect.stringContaining("it has a postinst script (not run)")]);
+    expect(describeScripts("x", { prerm: body, postrm: body })).toEqual([]);
+    expect(describeScripts("x", { preinst: "#!/bin/sh\nldconfig\n" })).toEqual([expect.stringContaining("its preinst script refreshes the library cache")]);
   });
 
   test("parseRelease reads only the SHA-256 section", () => {
@@ -377,6 +398,144 @@ describe.skipIf(!signing)("tgseek-pkg against a signed local archive", () => {
     expect((await run(["remove", "hello"], env(box))).err).toContain("is not installed in the toolbox");
   });
 
+  // A small archive of its own, signed by the same test key.
+  function archive(packages: DebSpec[]): Repo {
+    return buildRepo(fresh("repo"), { suite: "testing", packages, key });
+  }
+  const text = (name: string, version: string, extra: Partial<DebSpec> = {}): DebSpec => ({
+    name, version, files: [{ path: `usr/lib/${name}.txt`, content: `${name} ${version}\n` }], ...extra,
+  });
+
+  test("a dependency that is already there is still recorded, so autoremove never takes it from another package (TB-2)", async () => {
+    const shared = archive([
+      text("libx", "1.0"),
+      text("appa", "1.0", { depends: "libx" }),
+      text("appb", "1.0", { depends: "libx (>= 1.0)" }),
+    ]);
+    const box = toolbox();
+    const e = () => env(box, {}, shared);
+    expect((await run(["install", "appa"], e())).code).toBe(0);
+    expect(readDebState(box).appa!.depends).toEqual(["libx"]);
+    // libx is in the toolbox already: nothing is installed for it, but appb still depends on it
+    expect((await run(["install", "appb"], e())).code).toBe(0);
+    expect(readDebState(box).appb!.depends).toEqual(["libx"]);
+
+    const removedA = await run(["remove", "appa"], e());
+    expect(removedA.code).toBe(0);
+    expect(removedA.out).not.toContain("No longer needed");
+    expect((await run(["autoremove"], e())).code).toBe(0);
+    expect(existsSync(path.join(box, "usr/lib/libx.txt"))).toBe(true);
+    expect(readDebState(box).libx).toBeDefined();
+
+    // once the last one that needs it goes, it goes too
+    const removedB = await run(["remove", "appb"], e());
+    expect(removedB.out).toContain("No longer needed: libx");
+    expect((await run(["autoremove"], e())).code).toBe(0);
+    expect(existsSync(path.join(box, "usr/lib/libx.txt"))).toBe(false);
+    expect(readDebState(box)).toEqual({});
+  });
+
+  test("a dependency queued earlier in the same command is recorded for every package that needs it (TB-2)", async () => {
+    const shared = archive([
+      text("libz", "1.0"),
+      text("appc", "1.0", { depends: "libz" }),
+      text("appd", "1.0", { depends: "libz" }),
+    ]);
+    const box = toolbox();
+    expect((await run(["install", "appc", "appd"], env(box, {}, shared))).code).toBe(0);
+    const state = readDebState(box);
+    expect(state.appc!.depends).toEqual(["libz"]);
+    expect(state.appd!.depends).toEqual(["libz"]);
+    await run(["remove", "appc"], env(box, {}, shared));
+    await run(["autoremove"], env(box, {}, shared));
+    expect(existsSync(path.join(box, "usr/lib/libz.txt"))).toBe(true);
+  });
+
+  test("a version constraint is checked against what the toolbox has: an older package is replaced (TB-2)", async () => {
+    const old = archive([text("libv", "1.0")]);
+    const next = archive([text("libv", "1.0"), text("libv", "2.0"), text("vtool", "1.0", { depends: "libv (>= 2.0)" })]);
+    const box = toolbox();
+    expect((await run(["install", "libv"], env(box, {}, old))).code).toBe(0);
+    expect(readFileSync(path.join(box, "usr/lib/libv.txt"), "utf8")).toBe("libv 1.0\n");
+
+    const r = await run(["install", "vtool"], env(box, {}, next));
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("Installing libv 2.0, vtool 1.0");
+    expect(readFileSync(path.join(box, "usr/lib/libv.txt"), "utf8")).toBe("libv 2.0\n");
+    const state = readDebState(box);
+    expect(state.libv).toMatchObject({ version: "2.0", explicit: true });
+    expect(state.vtool!.depends).toEqual(["libv"]);
+    expect(readManifest(box).entries.filter((x) => x.name === "libv")).toHaveLength(1);
+    // the constraint is now met: nothing more to do
+    const again = await run(["install", "--reinstall", "vtool"], env(box, {}, next));
+    expect(again.out).not.toContain("Installing libv");
+  });
+
+  test("a failed reinstall leaves the old version as it was; a good one drops what the new version no longer has (TB-2)", async () => {
+    const v1 = archive([{
+      name: "ptool", version: "1.0",
+      files: [
+        { path: "usr/bin/ptool", content: "#!/bin/sh\necho old\n", mode: 0o755 },
+        { path: "usr/share/ptool/data.txt", content: "old data\n" },
+        { path: "usr/share/ptool/only-old.txt", content: "old only\n" },
+      ],
+    }]);
+    const broken = archive([{
+      name: "ptool", version: "2.0",
+      files: [
+        { path: "usr/bin/ptool", content: "#!/bin/sh\necho new\n", mode: 0o755 },
+        { path: "usr/share/ptool/data.txt", content: "new data\n" },
+        { path: "usr/share/ptool/extra.txt", content: "new only\n" },
+        { path: "usr/share/zz-blocker/file.txt", content: "cannot be placed\n" },
+      ],
+    }]);
+    const good = archive([{
+      name: "ptool", version: "2.0",
+      files: [
+        { path: "usr/bin/ptool", content: "#!/bin/sh\necho new\n", mode: 0o755 },
+        { path: "usr/share/ptool/data.txt", content: "new data\n" },
+      ],
+    }]);
+    const box = toolbox();
+    expect((await run(["install", "ptool"], env(box, {}, v1))).code).toBe(0);
+    const before = readManifest(box).entries.find((x) => x.name === "ptool")!;
+    // a file of someone else is where the new version needs a directory
+    writeFileSync(path.join(box, "usr/share/zz-blocker"), "in the way\n");
+
+    const failed = await run(["install", "--reinstall", "ptool"], env(box, {}, broken));
+    expect(failed.code).toBe(1);
+    expect(failed.err).toContain("a file is in the way");
+    expect(readFileSync(path.join(box, "usr/bin/ptool"), "utf8")).toBe("#!/bin/sh\necho old\n");
+    expect(readFileSync(path.join(box, "usr/share/ptool/data.txt"), "utf8")).toBe("old data\n");
+    expect(readFileSync(path.join(box, "usr/share/ptool/only-old.txt"), "utf8")).toBe("old only\n");
+    expect(existsSync(path.join(box, "usr/share/ptool/extra.txt"))).toBe(false);
+    expect(readFileSync(path.join(box, "usr/share/zz-blocker"), "utf8")).toBe("in the way\n");
+    const entry = readManifest(box).entries.find((x) => x.name === "ptool")!;
+    expect(entry).toMatchObject({ version: "1.0", installedAt: before.installedAt });
+    expect(entry.paths).toEqual(before.paths);
+    expect(readDebState(box).ptool!.version).toBe("1.0");
+    // nothing set aside is left behind
+    expect(existsSync(path.join(box, "deb", "backup")) ? readdirSync(path.join(box, "deb", "backup")) : []).toEqual([]);
+
+    rmSync(path.join(box, "usr/share/zz-blocker"));
+    const ok = await run(["install", "--reinstall", "ptool"], env(box, {}, good));
+    expect(ok.code).toBe(0);
+    expect(readFileSync(path.join(box, "usr/bin/ptool"), "utf8")).toBe("#!/bin/sh\necho new\n");
+    expect(readFileSync(path.join(box, "usr/share/ptool/data.txt"), "utf8")).toBe("new data\n");
+    expect(existsSync(path.join(box, "usr/share/ptool/only-old.txt"))).toBe(false);
+    expect(readManifest(box).entries.find((x) => x.name === "ptool")!.version).toBe("2.0");
+    expect(existsSync(path.join(box, "deb", "backup")) ? readdirSync(path.join(box, "deb", "backup")) : []).toEqual([]);
+  });
+
+  test("a package with a preinst script says so, even when it does nothing the helper knows (TB-2)", async () => {
+    const pre = archive([text("pre-pkg", "1.0", { scripts: { preinst: "#!/bin/sh\nset -e\nmkdir -p /var/lib/pre-pkg\nexit 0\n" } })]);
+    const box = toolbox();
+    const r = await run(["install", "pre-pkg"], env(box, {}, pre));
+    expect(r.code).toBe(0);
+    expect(r.err).toContain("pre-pkg: it has a preinst script (not run)");
+  });
+
   test.skipIf(!posix || process.getuid?.() === 0)("a read-only toolbox (a member's view) refuses to install but lists", async () => {
     const box = toolbox();
     await run(["install", "hello-data"], env(box));
@@ -445,6 +604,13 @@ describe("the toolbox manager (TB-1, TB-3, TB-4)", () => {
   test("the embedded copy of the helper is current (bun run scripts/gen-pkg-embed.ts refreshes it)", () => {
     const source = readFileSync(path.join(import.meta.dir, "..", "src", "sandbox", "tgseek-pkg.ts"), "utf8").replace(/\r\n/g, "\n");
     expect(HELPER_SOURCE).toBe(source);
+  });
+
+  test("the embedded copy passes the same check typecheck, test and build run (the Dockerfile ships the committed copy)", () => {
+    const script = path.join(import.meta.dir, "..", "scripts", "gen-pkg-embed.ts");
+    const r = spawnSync(process.execPath, [script, "--check"], { encoding: "utf8", timeout: 60_000 });
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
   });
 
   test("the written helper runs on its own with bun", () => {
@@ -672,6 +838,47 @@ describe("the toolbox manager (TB-1, TB-3, TB-4)", () => {
   });
 });
 
+describe("the cap follows the setting, and usage is current (TB-4)", () => {
+  test("the listing carries the cap set now and rescans after an installer changed a directory", async () => {
+    const box = fresh("livecap");
+    let cap = 1_000_000;
+    const manager = new ToolboxManager({ toolbox: box, maxBytes: () => cap });
+    manager.ensure();
+    const first = await manager.list();
+    expect(first.maxBytes).toBe(1_000_000);
+    expect(first.over).toBe(false);
+    cap = 5_000;
+    // no rescan in between: the cap is still the one set now, and so is "over"
+    const second = await manager.list();
+    expect(second.maxBytes).toBe(5_000);
+    expect(second.over).toBe(first.totalBytes > 5_000);
+    cap = 4_000_000;
+    expect((await manager.list()).maxBytes).toBe(4_000_000);
+    expect(manager.summary().maxBytes).toBe(4_000_000);
+
+    // an installer wrote into bin/: the next listing is current without a manual rescan
+    await Bun.sleep(30);
+    writeFileSync(path.join(box, "bin", "big-tool"), "x".repeat(3000), { mode: 0o755 });
+    const third = await manager.list();
+    expect(third.totalBytes).toBeGreaterThanOrEqual(first.totalBytes + 3000);
+    expect(third.tools.some((t) => t.name === "big-tool")).toBe(true);
+  });
+
+  test("after an owner command the cap check sees what the command installed", async () => {
+    const box = fresh("livecap2");
+    const manager = new ToolboxManager({ toolbox: box, maxBytes: () => 100_000 });
+    manager.ensure();
+    await manager.scan();
+    expect(manager.overCap()).toBeNull();
+    await Bun.sleep(30);
+    writeFileSync(path.join(box, "bin", "huge"), "x".repeat(150_000), { mode: 0o755 });
+    // the scan is awaited, not started in the background
+    await manager.afterOwnerCommand("npm install -g huge");
+    expect(manager.overCap()).toMatchObject({ cap: 100_000 });
+    expect(manager.overCap()!.total).toBeGreaterThanOrEqual(150_000);
+  });
+});
+
 describe("python3 for stdio MCP servers (HY-4)", () => {
   test("is found in the toolbox, newest uv Python first, and absent means null", () => {
     const box = fresh("py");
@@ -688,6 +895,19 @@ describe("python3 for stdio MCP servers (HY-4)", () => {
     put("bin/python3");
     expect(findToolboxExecutable(box, "python3")).toBe(path.join(box, "bin/python3"));
     expect(findToolboxExecutable(box, "node")).toBeNull();
+  });
+
+  test("Python versions compare as numbers: 3.12 is newer than 3.9", () => {
+    const names = ["cpython-3.9.19-linux-x86_64-gnu", "cpython-3.12.4-linux-x86_64-gnu", "cpython-3.10.14-linux-x86_64-gnu", "cpython-3.12.10-linux-x86_64-gnu"];
+    expect([...names].sort(compareInterpreters)).toEqual([
+      "cpython-3.12.10-linux-x86_64-gnu", "cpython-3.12.4-linux-x86_64-gnu", "cpython-3.10.14-linux-x86_64-gnu", "cpython-3.9.19-linux-x86_64-gnu",
+    ]);
+    const box = fresh("py-numeric");
+    for (const name of ["cpython-3.9.19-linux-x86_64-gnu", "cpython-3.12.4-linux-x86_64-gnu"]) {
+      mkdirSync(path.join(box, "uv/python", name, "bin"), { recursive: true });
+      writeFileSync(path.join(box, "uv/python", name, "bin/python3"), "#!/bin/sh\n", { mode: 0o755 });
+    }
+    expect(findToolboxExecutable(box, "python3")).toBe(path.join(box, "uv/python/cpython-3.12.4-linux-x86_64-gnu/bin/python3"));
   });
 
   test("toolPath leaves paths alone outside Git for Windows", () => {
