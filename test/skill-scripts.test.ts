@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SessionTurn } from "../src/db/repo/session-events";
 import { errorText } from "../src/i18n";
-import { SKILL_DRAFT_PROMPT, scriptsWrittenAndRun } from "../src/learning/skills";
+import { executedPaths, SKILL_DRAFT_PROMPT, scriptsWrittenAndRun } from "../src/learning/skills";
 import { screenLearnedFile } from "../src/learning/safety";
 import { registerSecret } from "../src/logger";
 import { SandboxRunner, type SandboxActor, type SandboxSettings } from "../src/sandbox/runner";
@@ -22,7 +22,13 @@ import {
 import { SkillError, SkillManager } from "../src/skills/manager";
 import { createSkillTools } from "../src/tools/skills";
 import { ToolExecutor } from "../src/tools/executor";
-import { freshRepos, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_DM, OWNER_ID, silentLog, toolCtx } from "./helpers";
+import { swapOps } from "../src/util/swap";
+import { OwnerDirectory } from "../src/auth";
+import { PlaybookRegistry } from "../src/playbooks";
+import { SecretsVault } from "../src/secrets/vault";
+import { RuntimeSettings } from "../src/settings";
+import { WebAdminServer, type WebAdminDeps } from "../src/web-admin";
+import { freshRepos, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_DM, OWNER_ID, silentLog, TEST_KEY, TEST_KEYS, toolCtx } from "./helpers";
 import { closeAll, DAY, learningWorld, MIN, outcome, sessionEvent, storeEpisode } from "./learning-helpers";
 
 const POSIX = process.platform !== "win32";
@@ -75,6 +81,19 @@ function setup(dataDir?: string) {
   return { repos, skills };
 }
 
+/** Makes the `nth` rename of the next swaps fail once, as a full disk or a crash between the renames would. */
+function failRename(nth: number): void {
+  const real = swapOps.rename;
+  let calls = 0;
+  swapOps.rename = ((from, to) => {
+    if (++calls === nth) throw new Error("simulated rename failure");
+    return real(from, to);
+  }) as typeof real;
+  cleanups.push(() => {
+    swapOps.rename = real;
+  });
+}
+
 function codeOf(fn: () => unknown): string | undefined {
   try {
     fn();
@@ -90,6 +109,54 @@ function actor(scopeKey: string, callerId: string, isOwner: boolean, caps: Capab
 }
 
 describe("SK-1 · files in a skill", () => {
+  test("a failed swap or store leaves the previous SKILL.md, scripts and row intact", () => {
+    const dataDir = tempDir();
+    const { repos, skills } = setup(dataDir);
+    skills.create({ id: "tidy", content: SKILL(), files: { "tidy.sh": TIDY, "lib/u.sh": "u\n" }, enabled: true });
+    const dir = path.join(dataDir, "skills", "tidy");
+    const intact = () => {
+      expect(readFileSync(path.join(dir, "SKILL.md"), "utf8")).toBe(SKILL());
+      expect(readFileSync(path.join(dir, "scripts", "tidy.sh"), "utf8")).toBe(TIDY);
+      expect(readFileSync(path.join(dir, "scripts", "lib", "u.sh"), "utf8")).toBe("u\n");
+      expect(readdirSync(dir).sort()).toEqual(["SKILL.md", "scripts"]);
+      expect(skills.get("tidy")!.files).toEqual({ "lib/u.sh": "u\n", "tidy.sh": TIDY });
+      expect(skills.get("tidy")!.content).toBe(SKILL());
+    };
+    const changed = { content: SKILL("Tidy CSV v2"), files: { "tidy.sh": "echo v2\n" } };
+    // The new tree cannot be renamed into place: the old one goes back.
+    failRename(2);
+    expect(() => skills.update("tidy", changed)).toThrow("simulated rename failure");
+    intact();
+    // Removing all scripts fails at the first rename: nothing moved.
+    cleanups.pop()!();
+    failRename(1);
+    expect(() => skills.update("tidy", { files: {} })).toThrow("simulated rename failure");
+    intact();
+    cleanups.pop()!();
+    // The mirror was written but the row could not be stored: both files and scripts are put back.
+    const upsert = repos.skills.upsert.bind(repos.skills);
+    repos.skills.upsert = () => {
+      throw new Error("simulated database failure");
+    };
+    expect(() => skills.update("tidy", changed)).toThrow("simulated database failure");
+    repos.skills.upsert = upsert;
+    intact();
+    // Afterwards a save works and leaves no backup behind.
+    skills.update("tidy", changed);
+    expect(readFileSync(path.join(dir, "scripts", "tidy.sh"), "utf8")).toBe("echo v2\n");
+    expect(existsSync(path.join(dir, "scripts", "lib"))).toBe(false);
+    expect(readdirSync(dir).sort()).toEqual(["SKILL.md", "scripts"]);
+  });
+
+  test("a new skill whose mirror fails leaves no files and no row", () => {
+    const dataDir = tempDir();
+    const { skills } = setup(dataDir);
+    failRename(1);
+    expect(() => skills.create({ id: "fresh", content: SKILL("Fresh"), files: { "a.sh": TIDY } })).toThrow("simulated rename failure");
+    expect(existsSync(path.join(dataDir, "skills", "fresh"))).toBe(false);
+    expect(skills.get("fresh")).toBeNull();
+  });
+
   test("paths are plain, relative and shallow", () => {
     for (const ok of ["run.sh", "bin/run.sh", "a/b/c.py", "A_b-1.txt"]) expect(skillFilePathProblem(ok)).toBeNull();
     for (const bad of ["", "/abs.sh", "../up.sh", "a/../b", "./x", ".hidden", "a/.git/x", "a//b", "a/b/c/d", "a\\b", "sp ace", "-x", "ü.sh", "x".repeat(129)]) {
@@ -244,6 +311,61 @@ describe("SK-1 · files in a skill", () => {
   });
 });
 
+describe("SK-1 · the console API", () => {
+  const ADMIN = { username: "admin", password: "correct horse battery" };
+
+  async function console_(dataDir: string) {
+    const { repos, skills } = setup(dataDir);
+    repos.adminAuth.beginSetup("unused");
+    const passwordHash = await Bun.password.hash(ADMIN.password, { algorithm: "argon2id", memoryCost: 64, timeCost: 1 });
+    repos.adminAuth.update({ username: ADMIN.username, passwordHash, bootstrapTokenHash: null, mustSetup: false });
+    const deps: WebAdminDeps = {
+      repos, owners: new OwnerDirectory(repos.owners), secrets: new SecretsVault(repos.secrets, { key: TEST_KEY }), playbooks: new PlaybookRegistry(),
+      llm: { clearCooldown: () => 0, cooldowns: () => [], probe: async (providerId, modelId) => ({ providerId, modelId, ok: true, steps: [] }) },
+      jobs: { nextRun: () => null, setEnabled: async () => null, runNow: () => true },
+      runtimeSettings: new RuntimeSettings(repos.settings), skills,
+    };
+    const server = new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, deps, {
+      adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS,
+    });
+    server.start();
+    cleanups.push(() => void server.stop());
+    const base = `http://127.0.0.1:${server.port}/api/`;
+    const login = await fetch(`${base}auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ADMIN) });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const { csrfToken } = (await login.json()) as { csrfToken: string };
+    const call = (route: string, method: string, body: string) => fetch(base + route, {
+      method, body, headers: { cookie, "x-csrf-token": csrfToken, "content-type": "application/json" },
+    });
+    return { skills, call };
+  }
+
+  test("a skill with two 40 KiB scripts saves through the server; other routes keep the 64 KiB limit", async () => {
+    const dataDir = tempDir();
+    const { skills, call } = await console_(dataDir);
+    const big = (mark: string) => `#!/bin/sh\n# ${mark}\n${"echo \"row\"\n".repeat(Math.floor((40 * 1024 - 32) / 12))}`;
+    const files = { "a.sh": big("a"), "lib/b.sh": big("b") };
+    const body = JSON.stringify({ id: "big-tidy", content: SKILL("Big Tidy"), files, enabled: true });
+    expect(body.length).toBeGreaterThan(80 * 1024);
+    const created = await call("skills", "POST", body);
+    expect(created.status).toBe(201);
+    expect(skills.get("big-tidy")!.files).toEqual(files);
+    expect(readFileSync(path.join(dataDir, "skills", "big-tidy", "scripts", "lib", "b.sh"), "utf8")).toBe(files["lib/b.sh"]);
+
+    const changed = { ...files, "a.sh": big("a2") };
+    expect((await call("skills/big-tidy", "PUT", JSON.stringify({ files: changed }))).status).toBe(200);
+    expect(skills.get("big-tidy")!.files["a.sh"]).toBe(changed["a.sh"]);
+
+    // Other routes, including the other skill routes, still refuse a body over 64 KiB before anything reads it.
+    const padded = JSON.stringify({ url: "https://example.com/SKILL.md", pad: "x".repeat(70 * 1024) });
+    expect((await call("skills/import-url", "POST", padded)).status).toBe(413);
+    expect((await call("skills/big-tidy/enable", "POST", padded)).status).toBe(413);
+    expect((await call("goals", "POST", padded)).status).toBe(413);
+    // And a skill save has a ceiling of its own.
+    expect((await call("skills", "POST", JSON.stringify({ content: "x".repeat(3 * 1024 * 1024) }))).status).toBe(413);
+  });
+});
+
 describe("SK-2 · the read-only mirror in the sandbox", () => {
   test("one directory per conversation with exactly the enabled scripts, refreshed and removed", () => {
     const base = tempDir();
@@ -271,6 +393,22 @@ describe("SK-2 · the read-only mirror in the sandbox", () => {
     // No skill with scripts left: the directory goes.
     expect(mirror.sync(GROUP_SCOPE, [])).toBeNull();
     expect(existsSync(dir)).toBe(false);
+  });
+
+  test("a failed swap keeps the previous tree of the conversation intact", () => {
+    const base = tempDir();
+    const mirror = new SkillScriptMirror(base);
+    const dir = mirror.sync(GROUP_SCOPE, [{ id: "tidy", files: { "tidy.sh": TIDY, "lib/u.py": "u" } }])!;
+    failRename(2);
+    expect(() => mirror.sync(GROUP_SCOPE, [{ id: "tidy", files: { "tidy.sh": "echo v2\n" } }])).toThrow("simulated rename failure");
+    expect(readFileSync(path.join(dir, "tidy", "tidy.sh"), "utf8")).toBe(TIDY);
+    expect(readFileSync(path.join(dir, "tidy", "lib", "u.py"), "utf8")).toBe("u");
+    if (POSIX) expect(statSync(path.join(dir, "tidy", "tidy.sh")).mode & 0o777).toBe(0o555);
+    expect(readdirSync(path.join(base, "skills"))).toEqual([scopeDirName(GROUP_SCOPE)]);
+    // The failed version was not remembered as current: the next refresh installs it.
+    mirror.sync(GROUP_SCOPE, [{ id: "tidy", files: { "tidy.sh": "echo v2\n" } }]);
+    expect(readFileSync(path.join(dir, "tidy", "tidy.sh"), "utf8")).toBe("echo v2\n");
+    expect(readdirSync(path.join(base, "skills"))).toEqual([scopeDirName(GROUP_SCOPE)]);
   });
 
   const settings = (over: Partial<SandboxSettings> = {}): SandboxSettings => ({ ...DEFAULT_RUNTIME_SETTINGS, sandboxMode: "owner_anywhere", ...over });
@@ -374,9 +512,10 @@ describe("SK-3 · drafting a skill with the script its work ran", () => {
   function scriptTurn(turnId: string, script = "tools/tidy.sh", command = "sh tools/tidy.sh data.csv", exitCode = 0): SessionTurn {
     const base = { turnId, laneKey: OWNER_DM, scopeKey: OWNER_DM, callerId: OWNER_ID };
     let seq = 0;
-    const e = (kind: Parameters<typeof sessionEvent>[1], content: string, tool: string | null = null) => sessionEvent(base, kind, content, seq++, tool);
+    const now = Date.now();
+    const e = (kind: Parameters<typeof sessionEvent>[1], content: string, tool: string | null = null) => ({ ...sessionEvent(base, kind, content, seq++, tool), createdAt: now });
     return {
-      ...base, startedAt: Date.now(),
+      ...base, startedAt: now,
       events: [
         e("user", "Tidy the supplier CSV export like last week"),
         e("tool_call", JSON.stringify({ path: script, content: SCRIPT }), "sandbox_write_file"),
@@ -390,16 +529,80 @@ describe("SK-3 · drafting a skill with the script its work ran", () => {
     };
   }
 
+  const tested = (turn: SessionTurn) => scriptsWrittenAndRun(turn).map((s) => s.path);
+
+  /** A turn of sandbox steps: `w` writes, `e` edits, `x` runs a command with an exit code. */
+  type Step = ["w" | "e", string] | ["x", string, number?];
+  function stepsTurn(turnId: string, steps: Step[], at = Date.now()): SessionTurn {
+    const base = { turnId, laneKey: OWNER_DM, scopeKey: OWNER_DM, callerId: OWNER_ID };
+    let seq = 0;
+    const e = (kind: Parameters<typeof sessionEvent>[1], content: string, tool: string | null = null) => ({ ...sessionEvent(base, kind, content, seq++, tool), createdAt: at + seq });
+    const events = [e("user", "Tidy the supplier CSV export like last week")];
+    for (const step of steps) {
+      if (step[0] === "x") {
+        events.push(e("tool_call", JSON.stringify({ command: step[1] }), "sandbox_exec"));
+        events.push(e("tool_result", JSON.stringify({ exitCode: step[2] ?? 0, stdout: "", stderr: "", timedOut: false }), "sandbox_exec"));
+      } else {
+        const tool = step[0] === "w" ? "sandbox_write_file" : "sandbox_edit_file";
+        events.push(e("tool_call", JSON.stringify({ path: step[1], content: SCRIPT }), tool));
+        events.push(e("tool_result", JSON.stringify({ path: step[1] }), tool));
+      }
+    }
+    events.push(e("assistant", "Done."));
+    return { ...base, startedAt: at, events };
+  }
+
   test("only scripts written and then run successfully count", () => {
-    expect(scriptsWrittenAndRun([scriptTurn("t1")])).toEqual(["tools/tidy.sh"]);
-    expect(scriptsWrittenAndRun([scriptTurn("t1", "./tidy.sh", "./tidy.sh x")])).toEqual(["tidy.sh"]);
-    expect(scriptsWrittenAndRun([scriptTurn("t1", "tools/tidy.sh", "cat tools/tidy.sh", 1)])).toEqual([]);
-    expect(scriptsWrittenAndRun([scriptTurn("t1", "tools/tidy.sh", "echo untidy.shx")])).toEqual([]);
-    expect(scriptsWrittenAndRun([scriptTurn("t1", "@workspace/x.sh", "sh @workspace/x.sh")])).toEqual([]);
+    expect(tested(scriptTurn("t1"))).toEqual(["tools/tidy.sh"]);
+    expect(tested(scriptTurn("t1", "./tidy.sh", "./tidy.sh x"))).toEqual(["tidy.sh"]);
+    expect(tested(scriptTurn("t1", "tools/tidy.sh", "cat tools/tidy.sh", 1))).toEqual([]);
+    expect(tested(scriptTurn("t1", "tools/tidy.sh", "echo untidy.shx"))).toEqual([]);
+    expect(tested(scriptTurn("t1", "@workspace/x.sh", "sh @workspace/x.sh"))).toEqual([]);
+    expect(tested(scriptTurn("t1", "tools/tidy.sh", "sh tools/tidy.sh data.csv", 2))).toEqual([]);
     // The stored arguments may be cut: the path is still found.
     const cut = scriptTurn("t2");
     cut.events[1]!.content = `{"path":"tools/tidy.sh","content":"${"x".repeat(50)}`;
-    expect(scriptsWrittenAndRun([cut])).toEqual(["tools/tidy.sh"]);
+    expect(tested(cut)).toEqual(["tools/tidy.sh"]);
+  });
+
+  test("what a command executes: programs, interpreters, source and sh -c, not files it reads", () => {
+    const run = (command: string) => [...executedPaths(command)].sort();
+    expect(run("./tools/tidy.sh rows.csv")).toEqual(["tools/tidy.sh"]);
+    expect(run("chmod +x tidy.sh && ./tidy.sh")).toEqual(["tidy.sh"]);
+    expect(run("FOO=1 timeout 30 nice -n 5 python3 -u tools/fix.py data.csv > out.csv 2>&1")).toEqual(["tools/fix.py"]);
+    expect(run("bun run tools/a.ts; node --require x.js tools/b.js; deno run -A c.ts")).toEqual(["c.ts", "tools/a.ts", "tools/b.js"]);
+    expect(run("cd tools && sh tidy.sh ../rows.csv")).toEqual(["tools/tidy.sh"]);
+    expect(run("bash -c 'source lib/env.sh && ./run.sh'")).toEqual(["lib/env.sh", "run.sh"]);
+    expect(run("cat tidy.sh; head -n 3 tidy.sh | wc -l; grep sort tidy.sh; file tidy.sh; less < tidy.sh")).toEqual([]);
+    expect(run("python3 -m http.server; python3 -c 'import x'; sh -s < tidy.sh")).toEqual([]);
+    expect(run("cd \"$HOME\" && ./tidy.sh")).toEqual([]);
+  });
+
+  test("regression: a write and a run in different turns do not make a tested script", () => {
+    expect(tested(stepsTurn("w", [["w", "tools/tidy.sh"]]))).toEqual([]);
+    expect(tested(stepsTurn("x", [["x", "sh tools/tidy.sh data.csv"]]))).toEqual([]);
+  });
+
+  test("regression: viewing a script or passing a data file as an operand is not running it", () => {
+    const turn = stepsTurn("v", [
+      ["w", "tools/tidy.sh"], ["w", "data.csv"],
+      ["x", "cat tools/tidy.sh && head -n 5 data.csv && tail data.csv && wc -l tools/tidy.sh data.csv"],
+      ["x", "sh tools/tidy.sh data.csv"],
+    ]);
+    expect(tested(turn)).toEqual(["tools/tidy.sh"]);
+    expect(tested(stepsTurn("v2", [["w", "tools/tidy.sh"], ["x", "cat tools/tidy.sh; less tools/tidy.sh; grep -n sort tools/tidy.sh"]]))).toEqual([]);
+  });
+
+  test("regression: a file of the same name in another directory is not the written script", () => {
+    expect(tested(stepsTurn("b", [["w", "tools/tidy.sh"], ["x", "sh other/tidy.sh rows.csv"]]))).toEqual([]);
+    expect(tested(stepsTurn("b2", [["w", "tools/tidy.sh"], ["x", "./tidy.sh rows.csv"]]))).toEqual([]);
+    expect(tested(stepsTurn("b3", [["w", "tidy.sh"], ["x", "./tools/tidy.sh rows.csv"]]))).toEqual([]);
+  });
+
+  test("regression: a script written or edited again after its last successful run is not attached", () => {
+    expect(tested(stepsTurn("e", [["w", "tools/tidy.sh"], ["x", "sh tools/tidy.sh rows.csv"], ["e", "tools/tidy.sh"]]))).toEqual([]);
+    expect(tested(stepsTurn("e2", [["w", "tools/tidy.sh"], ["x", "sh tools/tidy.sh rows.csv"], ["w", "tools/tidy.sh"], ["x", "sh tools/tidy.sh rows.csv", 1]]))).toEqual([]);
+    expect(tested(stepsTurn("e3", [["w", "tools/tidy.sh"], ["x", "sh tools/tidy.sh rows.csv"], ["e", "tools/tidy.sh"], ["x", "./tools/tidy.sh rows.csv"]]))).toEqual(["tools/tidy.sh"]);
   });
 
   test("learned scripts pass the screening of learned text", () => {
@@ -497,5 +700,30 @@ describe("SK-3 · drafting a skill with the script its work ran", () => {
     const fromPage = await considerRepeated(second.w, copied);
     if (!("proposal" in fromPage) || fromPage.proposal.applied) throw new Error("expected a pending draft");
     expect(fromPage.proposal.draft.files).toEqual({});
+  });
+
+  test("regression: the draft uses only the latest qualifying turn, and not a file changed after its run", async () => {
+    // The script was written in one turn and run in the latest: nothing is attached.
+    const split = draftingWorld(tempDir());
+    split.runner.writeFile("tools/tidy.sh", SCRIPT);
+    const at = split.w.clock.t;
+    const writeTurn = stepsTurn("split-w", [["w", "tools/tidy.sh"]], Date.now() - 60_000);
+    const runTurn = stepsTurn("split-x", [["x", "sh tools/tidy.sh data.csv"]]);
+    const repeated = { title: "Supplier CSV tidy", request: "Tidy the supplier CSV export", tools: [{ name: "sandbox_exec", calls: 3, errors: 0 }, { name: "sandbox_write_file", calls: 2, errors: 0 }] };
+    storeEpisode(split.w.repos, { ...repeated, startedAt: at - 7 * DAY, endedAt: at - 7 * DAY + MIN, createdAt: at - 7 * DAY });
+    const episode = storeEpisode(split.w.repos, { ...repeated, startedAt: at, endedAt: at + MIN, createdAt: at });
+    for (const turn of [writeTurn, runTurn]) split.w.repos.outcomes.record(outcome({ turnId: turn.turnId, toolCalls: 6, startedAt: at, endedAt: at + 1_000 }));
+    const result = await split.w.learning.skillLifecycle.considerEpisode(episode, [writeTurn, runTurn]);
+    if (!("proposal" in result) || result.proposal.applied) throw new Error("expected a pending draft");
+    expect(result.proposal.draft.files).toEqual({});
+
+    // The latest turn ran the script, but the file on disk changed afterwards: the untested version is left out.
+    const later = draftingWorld(tempDir());
+    later.runner.writeFile("tools/tidy.sh", SCRIPT);
+    const ran = stepsTurn("later", [["w", "tools/tidy.sh"], ["x", "sh tools/tidy.sh data.csv"]], Date.now() - 60_000);
+    later.runner.writeFile("tools/tidy.sh", `${SCRIPT}rm -rf data\n`);
+    const changed = await considerRepeated(later.w, ran);
+    if (!("proposal" in changed) || changed.proposal.applied) throw new Error("expected a pending draft");
+    expect(changed.proposal.draft.files).toEqual({});
   });
 });

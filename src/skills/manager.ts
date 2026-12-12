@@ -13,7 +13,7 @@
  * it never changes permissions: tools are still pruned and re-checked in code.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type {
@@ -24,6 +24,7 @@ import { msg, td } from "../i18n";
 import type { Logger } from "../logger";
 import { isValidScopeKey, parseScopeKey } from "../scope";
 import { defineTool, ToolError, type ToolContext, type ToolSpec } from "../tools/types";
+import { swapDirectory, type DirectorySwap } from "../util/swap";
 import { SkillError } from "./errors";
 import {
   fileInfos, sameFiles, SKILL_SCRIPTS_DIR, validateSkillFiles, type SkillFileInfo, type SkillFiles,
@@ -784,18 +785,70 @@ export class SkillManager {
   ): SkillDetail {
     const { meta } = this.parse(content);
     const files = validateSkillFiles(rawFiles);
-    this.writeFile(id, content);
-    this.writeScripts(id, files);
-    const skill = this.opts.repo.upsert({
-      id, name: meta.name, description: meta.description, contentMd: content, files,
-      enabled: fields.enabled, scopes: fields.scopes, sourceUrl: fields.sourceUrl,
-    });
+    // The mirror changes first and is put back when the row cannot be stored, so disk and database stay one version.
+    const mirror = this.mirror(id, content, files);
+    let skill: Skill;
+    try {
+      skill = this.opts.repo.upsert({
+        id, name: meta.name, description: meta.description, contentMd: content, files,
+        enabled: fields.enabled, scopes: fields.scopes, sourceUrl: fields.sourceUrl,
+      });
+    } catch (err) {
+      mirror.restore();
+      throw err;
+    }
+    mirror.commit();
     // Enabling or disabling alone is not a new version; every version holds the whole files map.
     const latest = this.opts.revisions?.latest(id);
     if (this.opts.revisions && (!latest || latest.content !== content || !sameFiles(latest.files, files) || !sameScopes(latest.scopes, fields.scopes) || revision.source === "rollback")) {
       this.opts.revisions.add({ skillId: id, content, files, scopes: fields.scopes, source: revision.source, note: revision.note });
     }
     return this.detail(skill);
+  }
+
+  /**
+   * Writes `SKILL.md` and the `scripts/` tree of a skill as one change: when either fails, the previous `SKILL.md`
+   * and scripts are back in place before the error is thrown. The returned handle settles the change once the row is
+   * stored (`commit` drops the kept scripts) or undoes it (`restore`).
+   */
+  private mirror(id: string, content: string, files: SkillFiles): DirectorySwap {
+    if (!this.root) return { commit() {}, restore() {} };
+    const file = join(this.root, id, SKILL_FILE);
+    const previous = existsSync(file) ? readFileSync(file, "utf8") : null;
+    this.writeFile(id, content);
+    let scripts: DirectorySwap;
+    try {
+      scripts = this.writeScripts(id, files);
+    } catch (err) {
+      this.restoreFile(id, previous);
+      throw err;
+    }
+    return {
+      commit: () => scripts.commit(),
+      restore: () => {
+        try {
+          scripts.restore();
+        } finally {
+          this.restoreFile(id, previous);
+        }
+      },
+    };
+  }
+
+  /** Puts the previous `SKILL.md` back, or removes the new one (and its then empty directory) when there was none. */
+  private restoreFile(id: string, previous: string | null): void {
+    if (!this.root) return;
+    if (previous !== null) {
+      this.writeFile(id, previous);
+      return;
+    }
+    const dir = join(this.root, id);
+    rmSync(join(dir, SKILL_FILE), { force: true });
+    try {
+      rmdirSync(dir);
+    } catch {
+      // not empty: something else lives there
+    }
   }
 
   /** Atomic write of the mirror file (temp file + rename inside the skill's directory). */
@@ -809,22 +862,21 @@ export class SkillManager {
   }
 
   /**
-   * Replaces the skill's `scripts/` mirror with exactly `files`: written into a fresh directory, swapped in with
-   * renames and the old one removed, so no stale file stays behind after an update or a rollback.
+   * Replaces the skill's `scripts/` mirror with exactly `files`: written into a fresh directory and swapped in while
+   * the previous tree waits in a sibling backup (`swapDirectory`), so no stale file stays behind after an update or a
+   * rollback and a failed swap leaves the previous tree intact.
    */
-  private writeScripts(id: string, files: SkillFiles): void {
-    if (!this.root) return;
+  private writeScripts(id: string, files: SkillFiles): DirectorySwap {
+    if (!this.root) return { commit() {}, restore() {} };
     const dir = join(this.root, id);
     const target = join(dir, SKILL_SCRIPTS_DIR);
-    const paths = Object.keys(files);
-    if (paths.length === 0) {
-      rmSync(target, { recursive: true, force: true });
-      return;
-    }
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const tag = `${process.pid}.${randomUUID()}`;
     const stage = join(dir, `.${SKILL_SCRIPTS_DIR}.${tag}.tmp`);
-    const old = join(dir, `.${SKILL_SCRIPTS_DIR}.${tag}.old`);
+    const backup = join(dir, `.${SKILL_SCRIPTS_DIR}.${tag}.old`);
+    const remove = (path: string) => rmSync(path, { recursive: true, force: true });
+    const paths = Object.keys(files);
+    if (paths.length === 0) return swapDirectory(target, null, backup, remove);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
       mkdirSync(stage, { mode: 0o700 });
       for (const path of paths) {
@@ -832,11 +884,9 @@ export class SkillManager {
         mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
         writeFileSync(file, files[path]!, { flag: "wx", mode: 0o600 });
       }
-      if (existsSync(target)) renameSync(target, old);
-      renameSync(stage, target);
+      return swapDirectory(target, stage, backup, remove);
     } finally {
-      rmSync(stage, { recursive: true, force: true });
-      rmSync(old, { recursive: true, force: true });
+      remove(stage);
     }
   }
 }

@@ -38,11 +38,10 @@
   let busy = $state(false);
   let error = $state("");
   let tab = $state<"edit" | "history">("edit");
-  /** What the form started from (the stored skill, or the template), so leaving asks only after a change. */
-  let snapshot = $state<Snapshot>({ content: editing ? "" : t("skills.template"), enabled: true, scopes: "global", files: "{}" });
-
   const filesMap = (list: Script[]) => Object.fromEntries(list.map((s) => [s.path.trim(), s.content]));
   const filesKey = (files: Record<string, string>) => JSON.stringify(Object.keys(files).sort().map((k) => [k, files[k]]));
+  /** What the form started from (the stored skill, or the template), so leaving asks only after a change. */
+  let snapshot = $state<Snapshot>({ content: editing ? "" : t("skills.template"), enabled: true, scopes: "global", files: filesKey({}) });
   const scriptErrors = $derived(scripts.map((script, i) => {
     const path = script.path.trim();
     if (!path || path.length > 128 || !path.split("/").every((seg) => SKILL_FILE_PATH.test(seg)) || path.split("/").length > 3) return t("skills.f.scriptPathInvalid");

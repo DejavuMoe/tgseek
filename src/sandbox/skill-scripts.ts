@@ -15,9 +15,10 @@
  * swaps it in with renames.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isSkillFilePath, type SkillFiles } from "../skills/files";
+import { swapDirectory } from "../util/swap";
 
 /** `<DATA_DIR>/sandbox/skills`. */
 export const SANDBOX_SKILLS_DIR = "skills";
@@ -101,12 +102,12 @@ export class SkillScriptMirror {
     const old = path.join(this.root, `.old-${tag}`);
     try {
       this.build(stage, usable);
-      if (lstatSync(dir, { throwIfNoEntry: false })) renameSync(dir, old);
-      renameSync(stage, dir);
+      // The previous tree waits at `old` and is dropped only once the new one is in place; a failed swap puts it back.
+      const swap = swapDirectory(dir, stage, old, removeTree);
       this.current.set(scopeKey, digest);
+      swap.commit();
     } finally {
       removeTree(stage);
-      removeTree(old);
     }
     return dir;
   }

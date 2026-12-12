@@ -657,7 +657,7 @@ export class SandboxRunner {
     };
   }
 
-  private readBytes(file: string, limit: number): { bytes: Buffer; size: number } {
+  private readBytes(file: string, limit: number): { bytes: Buffer; size: number; mtimeMs: number } {
     const real = realpathSync(file);
     const before = lstatSync(real);
     if (!before.isFile() || before.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
@@ -674,7 +674,7 @@ export class SandboxRunner {
         if (n <= 0) break;
         read += n;
       }
-      return { bytes: buf.subarray(0, read), size: st.size };
+      return { bytes: buf.subarray(0, read), size: st.size, mtimeMs: st.mtimeMs };
     } finally {
       closeSync(fd);
     }
@@ -737,16 +737,18 @@ export class SandboxRunner {
    * A script the owner's own work wrote and ran, for a skill draft (SK-3): a regular, singly linked UTF-8 file inside
    * the owner workspace, at most `maxBytes`. Read as it is (the caller screens it and refuses anything redaction
    * would change). Null when it is missing, too large, not text or not a plain file; protected and escaping paths throw.
+   * `mtimeMs` is the modification time of the descriptor that was read, so the caller can tell whether the file
+   * changed after the run it vouches for.
    */
-  readOwnerScript(relPath: string, maxBytes: number): { path: string; content: string } | null {
+  readOwnerScript(relPath: string, maxBytes: number): { path: string; content: string; mtimeMs: number } | null {
     const { file, display } = this.target(this.root, relPath);
     const info = lstatSync(file, { throwIfNoEntry: false });
     if (!info?.isFile() || info.nlink !== 1 || info.size > maxBytes) return null;
-    const { bytes, size } = this.readBytes(file, maxBytes);
+    const { bytes, size, mtimeMs } = this.readBytes(file, maxBytes);
     if (size > maxBytes) return null;
     try {
       const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      return content.includes("\0") ? null : { path: display, content };
+      return content.includes("\0") ? null : { path: display, content, mtimeMs };
     } catch {
       return null;
     }
