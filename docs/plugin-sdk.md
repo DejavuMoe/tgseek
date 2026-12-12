@@ -358,7 +358,7 @@ api.command(defineCommand({
 }));
 ```
 
-One router in the core answers slash commands on every channel. It keeps `/help`, `/me` and `/forget` for itself, and `/pair`, `/start`, `/stop` and `/settings` are reserved; a plugin lists its own as `command:<name>`.
+One router in the core answers slash commands on every channel. It keeps `/help`, `/me`, `/learned` and `/forget` for itself, and `/pair`, `/start`, `/stop` and `/settings` are reserved; a plugin lists its own as `command:<name>`.
 
 - A command runs when the conversation offers it: the plugin is switched on there, the conversation kind is in `scopes`, and the caller holds one of the capabilities in `anyOf`. The capabilities come from the channel event, never from the text. A caller the bot does not serve gets no answer at all.
 - No model runs and nothing is written to the chat history. `ctx.reply` needs no `notify` permission here: the caller asked.

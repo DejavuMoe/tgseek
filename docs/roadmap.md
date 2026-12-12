@@ -160,8 +160,8 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
   - Every proposal waits for confirmation, whatever the learning mode of its kind; the setting can also switch this off. An owner's runs are confirmed by the owner in chat; a moderator's or a member's are listed for the operator under **Learning** in the console, with no chat notice (D13).
   - Inside the daily learning budget, in the ledger, and undone like every other learned item.
 - [ ] **LN-2 · A record per lesson.** How often it was carried, how often the turn that carried it was corrected or praised, when it was last used. Shown under **Learning → Lessons**, with a hint on lessons that are corrected often.
-- [ ] **LN-3 · `/learned`.** What the bot learned in this conversation about and for the caller; an owner sees the conversation's items. No model runs. It is read only and points to `/forget me`; undo stays with the owner (D19).
-- [ ] **LN-4 · Reflection reads what happened.** For the evidence of a group it reads the episodes and bounded excerpts of the transcript of those lanes, not one line per trace.
+- [x] **LN-3 · `/learned`.** What the bot learned in this conversation about and for the caller; an owner sees the conversation's items. No model runs. It is read only and points to `/forget me`; undo stays with the owner (D19).
+- [x] **LN-4 · Reflection reads what happened.** For the evidence of a group it reads the episodes and bounded excerpts of the transcript of those lanes, not one line per trace.
 
 #### Background tasks that are not lost silently
 

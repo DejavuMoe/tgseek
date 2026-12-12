@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`/learned` shows what the bot learned here.** Anyone the bot serves can send it to see, in that conversation, how the bot answers them, what it noted about them and the profile entries shown there; an owner also sees what was learned for the whole conversation, and in their own direct chat the lessons that hold everywhere. It is read only, runs no model, never shows another member's items or another conversation's, and points to `/forget me`; undoing a single item stays with the owner.
+
+### Changed
+
+- **Reflection reads what happened.** Besides one line per record, the review now reads the episodes and a bounded excerpt of the transcript of the lanes behind its records, only through turns whose recorded origin is the group's (owner, the moderators of that conversation, or that one member). Nothing else is read, every part is cut to a fixed size, and without episodes or a transcript the review works as before.
+
 ## [v0.6.5] - 2026-12-12
 
 ### Added

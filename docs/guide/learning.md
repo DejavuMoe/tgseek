@@ -74,6 +74,8 @@ Open **Agent & RBAC → Learning**.
 - **Learning log** lists every learned change: its kind, where it came from (owner, moderator, member), what it rests on, and the state before and after. **Approve** or **Discard** what waits; **Undo** anything that is in effect. Undo never deletes: a lesson or memory is retired, a skill is switched off or rolled back, a preference line is removed.
 - **Lessons** lists the lessons per scope. You can add your own, edit, retire and restore them. The general lessons and the file `global/LESSONS.md` in the knowledge base mirror each other, so you can also edit them as a text file.
 
+Anyone the bot serves can send `/learned` to see what it has learned in that conversation about and for them: how it answers them, what it noted about them, the profile entries shown there. An owner also sees what it learned for the whole conversation, and in their direct chat the lessons that hold everywhere. The list is read only: `/forget me` deletes what the bot remembers about you, and undoing a single item stays with the owner.
+
 In chat, the owner gets:
 
 - **At once**: anything that needs approval, with approve and discard buttons (at most six notices an hour; the rest wait in the console).
@@ -95,7 +97,7 @@ In chat, the owner gets:
 Also there:
 
 - **Daily learning budget (tokens)**, default 200 000 (`0` for no limit). It covers the review after a turn, the daily reflection, skill drafting and the summaries of work records. When it is used up, learning pauses until the next day and the owner is told once. Answers are not affected.
-- **Daily reflection**: the nightly review of recent work, which can also rewrite, merge and retire lessons.
+- **Daily reflection**: the nightly review of recent work, which can also rewrite, merge and retire lessons. Besides the short record of each problem it reads the finished work and a short excerpt of the conversation behind it, always only the owner's own, the moderators' of that conversation or that one member's.
 - **Weekly summary**: the weekly message to the owner.
 
 To stop learning from one conversation, open it under **Agent & RBAC → Memory & chats**, press **Learning** and switch off **Learn from this conversation**. Nothing new is learned there; what was learned before stays in use until you retire it.

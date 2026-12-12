@@ -293,6 +293,23 @@ export class EpisodesRepo {
       .map(toEpisode);
   }
 
+  /**
+   * The newest episodes written by the given lanes that ended at or after
+   * `from`. For reflection only, which first proved whose evidence a lane is
+   * (`src/learning/evidence.ts`); a prompt never gets episodes through this.
+   */
+  forLanes(laneKeys: readonly string[], opts: { from: number; limit: number }): Episode[] {
+    const lanes = [...new Set(laneKeys)].slice(0, 50);
+    if (lanes.length === 0) return [];
+    return this.db
+      .query<Row, Array<string | number>>(
+        `SELECT * FROM episodes WHERE lane_key IN (${lanes.map(() => "?").join(",")}) AND ended_at >= ?
+         ORDER BY ended_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...lanes, opts.from, Math.max(1, opts.limit))
+      .map(toEpisode);
+  }
+
   markUsed(ids: readonly number[], now = Date.now()): void {
     if (ids.length === 0) return;
     this.db
