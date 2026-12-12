@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { callerKeyOf } from "../llm/budget";
 import { LocalizedError } from "../i18n";
 import type { BackgroundTaskManager } from "../agent/background";
 import type { AdminCache, AuthService, OwnerDirectory } from "../auth";
@@ -112,6 +113,15 @@ export interface Caller {
  */
 export function holdsTool(caller: Pick<Caller, "caps" | "tools">, name: string, anyOf: readonly Capability[]): boolean {
   return anyOf.some((capability) => caller.caps.has(capability) || caller.tools?.[capability]?.has(name) === true);
+}
+
+/** Attribute tool requests to the trusted conversation and speaker, including delegated work. */
+export function toolBudget(ctx: ToolContext) {
+  return {
+    scopeKey: ctx.scope.key,
+    callerKey: callerKeyOf(ctx.scope.instanceId, ctx.caller.id),
+    exempt: ctx.caller.isOwner && !!ctx.turn && !ctx.job && !ctx.goalId && !ctx.backgroundTaskId,
+  };
 }
 
 /**

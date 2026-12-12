@@ -81,6 +81,7 @@ export async function pdfToMarkdown(bytes: Uint8Array, filename: string | undefi
       slot: deps.slot,
       sessionKey: "kb-import",
       purpose: "kb-import",
+      requireDocuments: true,
       scopeKey: deps.scopeKey,
       abortSignal: deps.signal,
       messages: [

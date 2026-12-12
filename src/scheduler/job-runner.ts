@@ -167,12 +167,18 @@ export class JobRunner {
 
   // ---- digest ---------------------------------------------------------------
 
+  private jobCaller(job: ScheduledJob) {
+    return callerKeyOf(job.channelInstanceId, job.createdBy === ADMIN_ACTOR ? null : job.createdBy);
+  }
+
   private async runDigest(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     await this.requireCaps(job, ["task"]);
     const source = str(job.params.sourceScopeKey, job.scopeKey);
     const hours = num(job.params.hours, 24);
     const r = await this.deps.digest.generate({
       sourceScopeKey: source,
+      callerKey: this.jobCaller(job),
+      budgetScopeKey: job.scopeKey,
       hours,
       sessionKey: job.id,
       instruction: job.instructionPrompt || undefined,
@@ -249,6 +255,7 @@ export class JobRunner {
     const res = await this.deps.llm.generate({
       slot: "planner",
       purpose: "job",
+      callerKey: this.jobCaller(job),
       scopeKey: job.scopeKey,
       sessionKey: job.id,
       messages: [
@@ -358,7 +365,7 @@ export class JobRunner {
         content: `${recent.map((m) => formatHistoryLine(m)).join("\n") || "(no recent chat history)"}\n\n[System notice: the group has been quiet for ${durationText(idleMs)}. Bring up a new topic naturally now.]`,
       },
     ];
-    const res = await this.deps.llm.generate({ slot: "chat", purpose: "job", scopeKey, sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
+    const res = await this.deps.llm.generate({ slot: "chat", purpose: "job", scopeKey, callerKey: this.jobCaller(job), sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
     signal?.throwIfAborted();
     return this.deliver(scopeKey, res.text, "new topic posted");
   }
@@ -413,7 +420,7 @@ export class JobRunner {
       slot: "agent",
       purpose: "job",
       scopeKey: job.scopeKey,
-      callerKey: callerKeyOf(scope.instanceId, job.createdBy === ADMIN_ACTOR ? null : job.createdBy),
+      callerKey: this.jobCaller(job),
       sessionKey: job.id,
       messages,
       tools,

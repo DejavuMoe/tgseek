@@ -7,6 +7,9 @@ import { pinPublicDestination } from "../web/ssrf";
 import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
 import { imageMime } from "./media";
 import { authHeaders, type LlmRegistry } from "./registry";
+import { type BudgetSubject, BudgetExhaustedError } from "./budget";
+import { usageCostMicroUsd } from "./model-catalog";
+import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
 
 export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
@@ -64,9 +67,8 @@ function embedderModel({ provider, modelId }: ResolvedTarget): string {
 
 /**
  * Optional slots use their own endpoints and never fail over to a text model.
- * Speech, transcription and images may name backup models of their own (the
- * slot's `fallbacks`, MG-8), tried in order when the first one fails. An
- * embedding has no backup: its vectors belong to the model that made them.
+ * A captured embedder stays bound to a single model. After a failure the next
+ * lookup can select a backup with its own index key, even across a restart.
  */
 export class MultimodalClient {
   constructor(private readonly llm: LlmRegistry, private readonly repos: Pick<Repos, "providers" | "usage">) {}
@@ -120,6 +122,8 @@ export class MultimodalClient {
     try {
       target = this.llm.resolve(slot);
     } catch {
+      const backup = this.backups(slot)[0];
+      if (backup) return backup;
       throw new ToolError(msg("llm.media.providerUnavailable", { slot }));
     }
     const protocol = target.provider.protocol;
@@ -129,9 +133,9 @@ export class MultimodalClient {
 
   /** The slot's own backup models that can be asked: their provider exists, is switched on and speaks a protocol the slot knows. */
   private backups(slot: MultimodalSlotName): ResolvedTarget[] {
-    if (slot === "embedding") return [];
     const out: ResolvedTarget[] = [];
     for (const ref of this.repos.providers.getSlot(slot)?.fallbacks ?? []) {
+      if (!this.repos.providers.get(ref.providerId)?.enabled) continue;
       const { target, own } = this.llm.targetFor(slot, ref);
       if (own && speaks(slot, target.provider.protocol)) out.push(target);
     }
@@ -146,6 +150,7 @@ export class MultimodalClient {
       let last = err;
       for (const target of this.backups(slot)) {
         if (signal?.aborted || !(last instanceof ToolError)) break;
+        if (target.provider.id === primary.provider.id && target.modelId === primary.modelId) continue;
         try {
           return await operation(target);
         } catch (next) {
@@ -165,9 +170,10 @@ export class MultimodalClient {
   private async run<T>(
     slot: MultimodalSlotName,
     target: ResolvedTarget,
-    signal: AbortSignal | undefined,
+    { signal, subject = {} }: { signal?: AbortSignal; subject?: BudgetSubject },
     operation: (signal: AbortSignal, usage: Partial<LlmUsage>) => Promise<T>,
   ): Promise<{ value: T; latencyMs: number }> {
+    this.llm.budget?.assert(subject);
     const started = performance.now();
     const timeout = AbortSignal.timeout(target.timeoutMs);
     const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
@@ -188,6 +194,9 @@ export class MultimodalClient {
       try {
         this.repos.usage.record({
           slot, purpose: slot === "embedding" ? "embedding" : "media", providerId: target.provider.id, modelId: target.modelId, ok,
+          scopeKey: subject.scopeKey ?? undefined, callerKey: subject.callerKey ?? undefined,
+          costMicroUsd: usage.inputTokens === undefined && usage.outputTokens === undefined ? null
+            : usageCostMicroUsd(this.llm.capabilities(target.provider, target.modelId), { inputTokens: 0, outputTokens: 0, ...usage }, target.provider.protocol),
           latencyMs: Math.round(performance.now() - started), ...usage,
         });
       } catch {
@@ -197,15 +206,23 @@ export class MultimodalClient {
   }
 
   private post(target: ResolvedTarget, path: string, body: object, signal: AbortSignal): Promise<Response> {
-    const headers = baseHeaders(target.provider, null, {
-      ...authHeaders(target.provider),
-      ...(path === "audio/speech" ? { accept: "audio/*" } : {}),
-    });
     const multipart = body instanceof FormData;
-    if (multipart) delete headers["content-type"]; // Fetch supplies the multipart boundary.
-    return fetch(joinUrl(target.provider.baseUrl, path), {
-      ...llmFetchOptions(target.provider.id), method: "POST", headers, signal, redirect: "error",
-      body: multipart ? body : JSON.stringify(body),
+    const payload = multipart ? body : JSON.stringify(body);
+    return this.llm.withKeys(target, async ({ provider }) => {
+      const headers = baseHeaders(provider, null, {
+        ...authHeaders(provider),
+        ...(path === "audio/speech" ? { accept: "audio/*" } : {}),
+      });
+      if (multipart) delete headers["content-type"]; // Fetch supplies the multipart boundary.
+      const response = await fetch(joinUrl(provider.baseUrl, path), {
+        ...llmFetchOptions(provider.id), method: "POST", headers, signal, redirect: "error", body: payload,
+      });
+      if (response.status !== 401 && response.status !== 429) return response;
+      await response.body?.cancel();
+      throw new LlmError("media request refused", response.status);
+    }, () => signal.aborted).catch((err) => {
+      if (err instanceof LlmError && err.status) throw new ToolError(msg("llm.media.httpFailed", { status: err.status }));
+      throw err;
     });
   }
 
@@ -226,7 +243,7 @@ export class MultimodalClient {
     return raw;
   }
 
-  async transcribe(audio: Uint8Array, opts: { mime?: string; filename?: string; signal?: AbortSignal }) {
+  async transcribe(audio: Uint8Array, opts: { subject?: BudgetSubject; mime?: string; filename?: string; signal?: AbortSignal }) {
     const primary = this.resolve("stt");
     if (!primary) return null;
     if (!audio.byteLength || audio.byteLength > MAX_TRANSCRIPTION_BYTES) throw new ToolError(msg("llm.media.audioSize"));
@@ -235,7 +252,7 @@ export class MultimodalClient {
     const mime = opts.mime?.toLowerCase().split(";")[0]?.trim();
     const audioMime = mime?.startsWith("audio/") ? mime : Object.hasOwn(INPUT_MIMES, extension) ? INPUT_MIMES[extension]! : "audio/wav";
     return this.withBackups("stt", primary, opts.signal, async (target) => {
-      const { value: text, latencyMs } = await this.run("stt", target, opts.signal, async (signal, usage) => {
+      const { value: text, latencyMs } = await this.run("stt", target, opts, async (signal, usage) => {
         if (target.provider.protocol === "gemini") {
           const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, "generateContent"), {
             contents: [{ role: "user", parts: [
@@ -261,10 +278,10 @@ export class MultimodalClient {
     });
   }
 
-  async synthesize(text: string, opts: { voice?: string; format?: keyof typeof AUDIO_FORMATS; signal?: AbortSignal } = {}) {
+  async synthesize(text: string, opts: { subject?: BudgetSubject; voice?: string; format?: keyof typeof AUDIO_FORMATS; signal?: AbortSignal } = {}) {
     const format = opts.format ?? "mp3";
     return this.withBackups("tts", this.require("tts"), opts.signal, async (target) => {
-      const { value: bytes } = await this.run("tts", target, opts.signal, async (signal) => {
+      const { value: bytes } = await this.run("tts", target, opts, async (signal) => {
         const response = await this.post(target, "audio/speech", {
           model: target.modelId, input: text, voice: opts.voice ?? "alloy", response_format: format,
         }, signal);
@@ -276,9 +293,9 @@ export class MultimodalClient {
     });
   }
 
-  async generateImage(prompt: string, opts: { size?: string; quality?: string; signal?: AbortSignal } = {}) {
+  async generateImage(prompt: string, opts: { subject?: BudgetSubject; size?: string; quality?: string; signal?: AbortSignal } = {}) {
     return this.withBackups("image", this.require("image"), opts.signal, async (target) => {
-      const { value } = await this.run("image", target, opts.signal, async (signal, usage) => {
+      const { value } = await this.run("image", target, opts, async (signal, usage) => {
         let data: string | undefined;
         let revisedPrompt: string | undefined;
         let bytes: Uint8Array | undefined;
@@ -329,7 +346,14 @@ export class MultimodalClient {
   }
 
   async embed(text: string, signal?: AbortSignal): Promise<Float32Array | null> {
-    return this.memoryEmbedder(signal)?.embed(text) ?? null;
+    const tried = new Set<string>();
+    while (true) {
+      const embedder = this.memoryEmbedder(signal);
+      if (!embedder || tried.has(embedder.model) || signal?.aborted) return null;
+      tried.add(embedder.model);
+      const value = await embedder.embed(text);
+      if (value) return value;
+    }
   }
 
   /** Capture the target and its index key together, even if the slot changes mid-request. */
@@ -341,14 +365,17 @@ export class MultimodalClient {
       return undefined;
     }
     if (!target) return undefined;
-    const resolved = target;
-    return { model: embedderModel(resolved), embed: (text) => this.embedWith(resolved, text, signal) };
+    const resolved = this.llm.isCooling(target)
+      ? this.backups("embedding").find((backup) => !this.llm.isCooling(backup))
+      : target;
+    if (!resolved) return undefined;
+    return { model: embedderModel(resolved), embed: (text, subject) => this.embedWith(resolved, text, signal, subject) };
   }
 
-  private async embedWith(target: ResolvedTarget, text: string, abort?: AbortSignal): Promise<Float32Array | null> {
+  private async embedWith(target: ResolvedTarget, text: string, abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array | null> {
     if (!text.trim()) return null;
     try {
-      const { value } = await this.run("embedding", target, abort, async (signal, usage) => {
+      const { value } = await this.run("embedding", target, { signal: abort, subject }, async (signal, usage) => {
         const values = target.provider.protocol === "gemini"
           ? (await this.json<GeminiResult>(target, geminiEndpoint(target, "embedContent"), {
               content: { parts: [{ text }] },
@@ -362,7 +389,8 @@ export class MultimodalClient {
         return Float32Array.from(values);
       });
       return value;
-    } catch {
+    } catch (err) {
+      if (!abort?.aborted && !(err instanceof BudgetExhaustedError)) this.llm.restModel(target);
       return null;
     }
   }

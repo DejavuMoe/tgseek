@@ -254,6 +254,7 @@ describe("native search", () => {
     // The paused assistant content goes back exactly as it came.
     expect((captured[1]!.body!.messages as unknown[]).at(-1)).toEqual({ role: "assistant", content: first });
     expect(result.text).toBe("Looking. Bun 1.4 shipped.");
+    expect(result.usage).toMatchObject({ inputTokens: 40, outputTokens: 14 });
     expect(result.toolCalls).toEqual([]);
     expect(result.citations).toEqual([
       { url: "https://bun.sh/blog/1.4", title: "Bun 1.4", snippet: "Bun 1.4 is out", publishedAt: "November 2, 2026" },

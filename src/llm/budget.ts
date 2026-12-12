@@ -20,6 +20,8 @@ export interface BudgetSubject {
   callerKey?: string | null;
   /** An owner's own request. */
   exempt?: boolean;
+  /** Usage of an unfinished multi-request answer, not yet in usage_events. */
+  pending?: UsageSpend;
 }
 
 /** Why work was not started: which budget is used up, and what it has spent today. */
@@ -66,7 +68,7 @@ export interface BudgetGate {
 export const BUDGET_SKIP_DETAIL = "today's model budget is used up";
 
 export interface BudgetDeps {
-  usage: Pick<UsageRepo, "spend">;
+  usage: Pick<UsageRepo, "spend" | "spendRevision">;
   settings: () => Pick<
     RuntimeSettingsValues,
     "budgetDailyUsd" | "budgetDailyTokens" | "budgetChatDailyUsd" | "budgetChatDailyTokens" | "budgetMemberDailyUsd" | "budgetMemberDailyTokens" | "budgetOwnersExempt"
@@ -75,7 +77,7 @@ export interface BudgetDeps {
   now?: () => number;
 }
 
-/** A sum is asked again after this long, so one turn's many calls read the table once. */
+/** Refresh even without a local write, e.g. after a database maintenance operation. */
 const CACHE_MS = 3_000;
 
 /** The profile scope of one person on one channel instance: what usage is filed under and the member budget counts. */
@@ -94,7 +96,7 @@ export function callerKeyOf(instanceId: string, userId: string | null | undefine
  */
 export class BudgetService {
   private readonly now: () => number;
-  private readonly cache = new Map<string, { at: number; spend: UsageSpend }>();
+  private readonly cache = new Map<string, { at: number; revision: number; spend: UsageSpend }>();
 
   constructor(private readonly deps: BudgetDeps) {
     this.now = deps.now ?? Date.now;
@@ -124,10 +126,11 @@ export class BudgetService {
     const key = `${day}|${by.scopeKey ?? ""}|${by.callerKey ?? ""}`;
     const known = this.cache.get(key);
     const now = this.now();
-    if (known && now - known.at < CACHE_MS && now >= known.at) return known.spend;
+    const revision = this.deps.usage.spendRevision;
+    if (known && known.revision === revision && now - known.at < CACHE_MS && now >= known.at) return known.spend;
     if (this.cache.size > 2_000) this.cache.clear();
     const spend = this.deps.usage.spend(day, by);
-    this.cache.set(key, { at: now, spend });
+    this.cache.set(key, { at: now, revision, spend });
     return spend;
   }
 
@@ -140,19 +143,22 @@ export class BudgetService {
   check(subject: BudgetSubject): BudgetStop | null {
     const limits = this.limits();
     if (subject.exempt && this.deps.settings().budgetOwnersExempt) return null;
+    const withPending = (spent: UsageSpend): UsageSpend => subject.pending ? {
+      tokens: spent.tokens + subject.pending.tokens, costMicroUsd: spent.costMicroUsd + subject.pending.costMicroUsd,
+    } : spent;
     const over = (limit: BudgetLimit, spend: UsageSpend) =>
       (limit.tokens > 0 && spend.tokens >= limit.tokens) || (limit.usd > 0 && spend.costMicroUsd >= limit.usd * 1_000_000);
     const set = (limit: BudgetLimit) => limit.usd > 0 || limit.tokens > 0;
     if (set(limits.global)) {
-      const spend = this.spent();
+      const spend = withPending(this.spent());
       if (over(limits.global, spend)) return { kind: "global", subject: null, limit: limits.global, spent: spend };
     }
     if (set(limits.chat) && subject.scopeKey) {
-      const spend = this.spent({ scopeKey: subject.scopeKey });
+      const spend = withPending(this.spent({ scopeKey: subject.scopeKey }));
       if (over(limits.chat, spend)) return { kind: "chat", subject: subject.scopeKey, limit: limits.chat, spent: spend };
     }
     if (set(limits.member) && subject.callerKey) {
-      const spend = this.spent({ callerKey: subject.callerKey });
+      const spend = withPending(this.spent({ callerKey: subject.callerKey }));
       if (over(limits.member, spend)) return { kind: "member", subject: subject.callerKey, limit: limits.member, spent: spend };
     }
     return null;

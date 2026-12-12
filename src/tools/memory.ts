@@ -5,7 +5,7 @@ import { recallMemories } from "../memory/search";
 import { formatLocal } from "../util/time";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import { platformOf } from "./resolve";
-import { ANONYMOUS_ADMIN_ACTOR, defineTool, idArg, ToolError, type ToolContext } from "./types";
+import { ANONYMOUS_ADMIN_ACTOR, defineTool, idArg, toolBudget, ToolError, type ToolContext } from "./types";
 
 export const MAX_MEMORIES_PER_SCOPE = 2000;
 /** Pinned memories are injected into every prompt of the scope, so they are capped. */
@@ -192,14 +192,14 @@ export const memorySearch = defineTool({
   phase: 1,
   async execute(args, ctx) {
     const scopeKey = scopeKeyOf(ctx, args.scope);
-    const query = { scopeKey, query: args.keyword, limit: args.limit };
+    const query = { scopeKey, query: args.keyword, limit: args.limit, subject: toolBudget(ctx) };
     const embedder = ctx.services.memoryEmbedder;
     const hits = ctx.services.memoryRecall
       ? await ctx.services.memoryRecall.recall(query)
       : await recallMemories(ctx.services.repos, {
           ...query,
           model: embedder?.model,
-          embed: embedder ? (text) => embedder.embed(ctx.services.privacy.forModel(text, false)) : undefined,
+          embed: embedder ? (text) => embedder.embed(ctx.services.privacy.forModel(text, false), query.subject) : undefined,
         });
     ctx.services.repos.memories.markUsed(hits.map((hit) => hit.memory.id));
     return { count: hits.length, memories: hits.map((hit) => view(ctx, hit.memory)) };

@@ -1,3 +1,4 @@
+import { BudgetExhaustedError } from "./budget";
 import { escapeHtml } from "../format/html";
 import type { Repos } from "../db/repo";
 import { defaultLocale, errorParam, errorText, joinList, t, td, type Key, type Locale, type Param } from "../i18n";
@@ -569,6 +570,7 @@ export class FallbackManager {
           if (backups.length === MAX_AUTO_FALLBACKS) break;
         }
       } catch (err) {
+        if (err instanceof BudgetExhaustedError) return prev;
         const error = errorParam(err);
         tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: td("llm.fallback.probe.error", { error }), error });
       }

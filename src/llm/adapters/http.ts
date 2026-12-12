@@ -1,3 +1,4 @@
+import { redact } from "../../logger";
 import { USER_AGENT } from "../../config";
 import type { Provider } from "../../db/repo/providers";
 import { LlmError } from "../types";
@@ -116,9 +117,9 @@ async function send(
       continue;
     }
     const err = new LlmError(
-      `upstream HTTP ${res.status}: ${extractErrorMessage(text)}`,
+      `upstream HTTP ${res.status}: ${redact(extractErrorMessage(text))}`,
       res.status,
-      text.slice(0, MAX_ERROR_BODY),
+      redact(text).slice(0, MAX_ERROR_BODY),
     );
     if (!RETRYABLE_STATUS.has(res.status)) throw err;
     lastError = err;
@@ -139,7 +140,7 @@ function parseJsonBody(text: string, status: number): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new LlmError(`upstream returned non-JSON body (HTTP ${status})`, status, text.slice(0, MAX_ERROR_BODY));
+    throw new LlmError(`upstream returned non-JSON body (HTTP ${status})`, status, redact(text).slice(0, MAX_ERROR_BODY));
   }
 }
 
@@ -203,8 +204,8 @@ export function eventJson<T>(event: SseEvent): T | null {
 /** Raises the error a provider reports inside a stream that started with HTTP 200. */
 export function streamError(error: unknown, status?: number): LlmError {
   const e = error as { message?: unknown; type?: unknown; code?: unknown } | string | null | undefined;
-  const message = typeof e === "string" ? e : typeof e?.message === "string" ? e.message : JSON.stringify(e ?? "unknown error").slice(0, 200);
-  return new LlmError(`upstream stream error: ${message}`, status);
+  const message = typeof e === "string" ? e : typeof e?.message === "string" ? e.message : redact(JSON.stringify(e ?? "unknown error")).slice(0, 200);
+  return new LlmError(`upstream stream error: ${redact(message)}`, status);
 }
 
 function extractErrorMessage(body: string): string {
@@ -216,7 +217,7 @@ function extractErrorMessage(body: string): string {
   } catch {
     // fall through to raw text
   }
-  return body.slice(0, 200) || "(empty body)";
+  return redact(body).slice(0, 200) || "(empty body)";
 }
 
 /** Parses tool-call arguments, tolerating empty strings from some providers. */

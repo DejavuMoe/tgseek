@@ -1,14 +1,14 @@
 import { SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
 import type { ModelRef, ModelSlotName, Protocol, Provider } from "../db/repo/providers";
-import { registerSecret, type Logger } from "../logger";
+import { redact, registerSecret, type Logger } from "../logger";
 import { anthropicAdapter } from "./adapters/anthropic";
 import { geminiAdapter } from "./adapters/gemini";
 import { baseHeaders, requestJson, sessionHeaderValue } from "./adapters/http";
 import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
-import type { BudgetService } from "./budget";
+import { BudgetExhaustedError, type BudgetService } from "./budget";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
 import { OPENCODE_GO_BASE_URLS } from "./presets";
 import { isContextOverflowError } from "./tokens";
@@ -16,6 +16,7 @@ import {
   LlmError,
   slotToTarget,
   type AdapterRequest,
+  type LlmUsage,
   type JsonSchemaTool,
   type LlmClient,
   type LlmDelta,
@@ -426,6 +427,32 @@ export class LlmRegistry implements LlmClient {
     return keys.map((key, index) => ({ key, index, until: resting(key) })).sort((a, b) => a.until - b.until || a.index - b.index).map(({ key }) => key);
   }
 
+  /** Shared by text and media. Only a refused credential can cause a replay. */
+  async withKeys<T>(target: ResolvedTarget, send: (target: ResolvedTarget) => Promise<T>, stopped: () => boolean): Promise<T> {
+    const keys = this.keysOf(target.provider);
+    for (let i = 0; ; i++) {
+      const apiKey = keys[i] ?? target.provider.apiKey;
+      const keyed = apiKey === target.provider.apiKey ? target : { ...target, provider: { ...target.provider, apiKey } };
+      try {
+        return await send(keyed);
+      } catch (err) {
+        const status = err instanceof LlmError ? err.status : undefined;
+        if (keys.length < 2 || status === undefined || !KEY_STATUSES.has(status)) throw err;
+        this.cooling.set(`k:${target.provider.id}#${keyFingerprint(apiKey)}`, this.now() + (status === 401 ? KEY_AUTH_COOLDOWN_MS : KEY_RATE_COOLDOWN_MS));
+        if (i >= keys.length - 1 || stopped()) throw err;
+        this.log.warn("llm key refused; trying the provider's next key", { provider: target.provider.id, status, key: i + 1, keys: keys.length });
+      }
+    }
+  }
+
+  isCooling(target: ResolvedTarget): boolean {
+    return this.cooling.active(`m:${target.provider.id}/${target.modelId}`);
+  }
+
+  restModel(target: ResolvedTarget): void {
+    this.cooling.set(`m:${target.provider.id}/${target.modelId}`, this.now() + TRANSIENT_COOLDOWN_MS);
+  }
+
   /** How many of each provider's keys are resting, for the owner's status view. Never a key. */
   keyCooldowns(): Array<{ providerId: string; resting: number; keys: number; until: number }> {
     const out: Array<{ providerId: string; resting: number; keys: number; until: number }> = [];
@@ -559,7 +586,7 @@ export class LlmRegistry implements LlmClient {
             slot: params.slot,
             from: { providerId: primary.provider.id, modelId: primary.modelId },
             to: { providerId: fallback.provider.id, modelId: fallback.modelId },
-            reason: status !== undefined ? `HTTP ${status}` : (err as Error).message.slice(0, 80),
+            reason: status !== undefined ? `HTTP ${status}` : "provider request failed",
             status,
           };
           this.log.warn("llm request failing over to the fallback model", { ...event });
@@ -574,6 +601,12 @@ export class LlmRegistry implements LlmClient {
     params: Omit<LlmGenerateParams, "slot"> & { slot?: ModelSlotName; quiet?: boolean },
     isFallback = false,
   ): Promise<LlmGenerateResult> {
+    const checkBudget = (pending?: { tokens: number; costMicroUsd: number }) => {
+      if (params.purpose !== "playground") {
+        this.budget?.assert({ scopeKey: params.scopeKey, callerKey: params.callerKey, exempt: params.budgetExempt, pending });
+      }
+    };
+    checkBudget();
     const adapter = ADAPTERS[target.provider.protocol];
     if (!adapter) throw new LlmError(`unsupported protocol "${target.provider.protocol}"`);
     const started = performance.now();
@@ -605,33 +638,47 @@ export class LlmRegistry implements LlmClient {
         idle?.stop();
       }
     };
-    /**
-     * The request with each of the provider's keys in turn: a key the provider
-     * refuses (`401`) or that hit its rate limit (`429`) rests, and the next
-     * one is tried at once, before any other model is.
-     */
-    const attempt = async (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean): Promise<Omit<LlmGenerateResult, "latencyMs">> => {
-      const keys = this.keysOf(target.provider);
-      for (let i = 0; ; i++) {
-        const apiKey = keys[i] ?? target.provider.apiKey;
-        const keyed = apiKey === request.target.provider.apiKey ? request : { ...request, target: { ...request.target, provider: { ...request.target.provider, apiKey } } };
-        try {
-          return await once(keyed, streamed);
-        } catch (err) {
-          const status = err instanceof LlmError ? err.status : undefined;
-          if (keys.length < 2 || status === undefined || !KEY_STATUSES.has(status)) throw err;
-          this.cooling.set(`k:${target.provider.id}#${keyFingerprint(apiKey)}`, this.now() + (status === 401 ? KEY_AUTH_COOLDOWN_MS : KEY_RATE_COOLDOWN_MS));
-          if (i >= keys.length - 1 || emitted || params.abortSignal?.aborted) throw err;
-          timedOut = false;
-          this.log.warn("llm key refused; trying the provider's next key", { provider: target.provider.id, status, key: i + 1, keys: keys.length });
+    const attempt = (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean) =>
+      this.withKeys(request.target, (keyed) => {
+        // A new attempt restarts the whole search. Settle any completed
+        // pause_turn responses from the previous attempt before spending again.
+        if (partial) {
+          recordUsage(partial, false);
+          partial = undefined;
+          checkBudget();
         }
-      }
-    };
+        timedOut = false;
+        return once(keyed === request.target ? request : { ...request, target: keyed }, streamed);
+      }, () => emitted || !!params.abortSignal?.aborted);
     const caps = this.capabilities(target.provider, target.modelId);
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
+    if (params.requireDocuments && !caps.documents) throw new LlmError("This model cannot read documents.");
+    if (params.nativeSearch && caps.nativeSearch === false) throw new LlmError("Native search is disabled for this model.");
+    let partial: LlmUsage | undefined;
     const supportsVision = caps.vision;
     const wantsSchema = params.jsonSchema !== undefined && caps.jsonSchema && !this.streamRefused(`${SCHEMA_REFUSAL_PREFIX}${providerTarget}`);
-    let cost: number | null = null;
+    const recordUsage = (billed: LlmUsage | undefined, ok: boolean) => {
+      try {
+        this.repos.usage.record({
+          createdAt: this.now(),
+          slot: params.slot ?? "probe",
+          purpose: params.purpose ?? (params.slot ? "other" : "probe"),
+          scopeKey: params.scopeKey,
+          callerKey: params.callerKey,
+          costMicroUsd: usageCostMicroUsd(caps, billed, target.provider.protocol),
+          providerId: target.provider.id,
+          modelId: target.modelId,
+          latencyMs: Math.round(performance.now() - started),
+          ok,
+          isFallback,
+          ...billed,
+          // Everything that was sent, on every protocol: Anthropic reports what it read from and wrote to the cache apart.
+          ...(billed ? { inputTokens: billed.promptTokens ?? billed.inputTokens } : {}),
+        });
+      } catch {
+        // Telemetry must never change the inference result.
+      }
+    };
     try {
       const request: Omit<AdapterRequest, "signal" | "onActivity"> = {
         target,
@@ -658,15 +705,20 @@ export class LlmRegistry implements LlmClient {
           // Signed or encrypted reasoning is tied to the model that produced it.
           return { ...message, providerBlocks: undefined, providerData: undefined };
         }),
-        tools: params.tools,
-        toolChoice: params.toolChoice,
+        tools: caps.tools ? params.tools : undefined,
+        toolChoice: caps.tools ? params.toolChoice : undefined,
+        beforeContinuation: (usage) => {
+          partial = usage;
+          const cost = usageCostMicroUsd(caps, usage, target.provider.protocol);
+          checkBudget({ tokens: (usage.promptTokens ?? usage.inputTokens) + usage.outputTokens, costMicroUsd: cost ?? 0 });
+        },
         jsonMode: params.jsonMode || params.jsonSchema !== undefined,
         jsonSchema: wantsSchema ? params.jsonSchema : undefined,
         reasoningEffort: caps.reasoning && target.reasoningEffort ? target.reasoningEffort : undefined,
         cacheKey: CACHE_KEY_HOSTS.test(target.provider.baseUrl) && params.sessionKey ? sessionHeaderValue(keyFingerprint(params.sessionKey)) : undefined,
         nativeSearch: params.nativeSearch,
       };
-      let streamed = sink !== undefined && !this.streamRefused(providerTarget);
+      let streamed = caps.streaming && sink !== undefined && !this.streamRefused(providerTarget);
       let result: Omit<LlmGenerateResult, "latencyMs">;
       try {
         try {
@@ -702,8 +754,8 @@ export class LlmRegistry implements LlmClient {
           }
         }
       }
+      if (!caps.tools && result.toolCalls.length) result = { ...result, toolCalls: [] };
       completed = result;
-      cost = usageCostMicroUsd(caps, result.usage, target.provider.protocol);
       const latencyMs = Math.round(performance.now() - started);
       this.log.debug("llm call", {
         slot: params.slot,
@@ -734,26 +786,7 @@ export class LlmRegistry implements LlmClient {
       if (timedOut && !(err instanceof LlmError)) throw new LlmError("provider request timed out");
       throw err;
     } finally {
-      try {
-        this.repos.usage.record({
-          createdAt: this.now(),
-          slot: params.slot ?? "probe",
-          purpose: params.purpose ?? (params.slot ? "other" : "probe"),
-          scopeKey: params.scopeKey,
-          callerKey: params.callerKey,
-          costMicroUsd: cost,
-          providerId: target.provider.id,
-          modelId: target.modelId,
-          latencyMs: Math.round(performance.now() - started),
-          ok: completed !== undefined,
-          isFallback,
-          ...completed?.usage,
-          // Everything that was sent, on every protocol: Anthropic reports what it read from and wrote to the cache apart.
-          ...(completed?.usage ? { inputTokens: completed.usage.promptTokens ?? completed.usage.inputTokens } : {}),
-        });
-      } catch {
-        // Telemetry must never change the inference result.
-      }
+      recordUsage(completed?.usage ?? partial, completed !== undefined);
     }
   }
 
@@ -814,9 +847,10 @@ export class LlmRegistry implements LlmClient {
         name: "basic_inference",
         ok: true,
         latencyMs: Math.round(performance.now() - t1),
-        detail: matched ? "reply matched PONG" : `endpoint ok, unexpected reply: ${r.text.slice(0, 80)}`,
+        detail: matched ? "reply matched PONG" : `endpoint ok, unexpected reply: ${redact(r.text).slice(0, 80)}`,
       });
     } catch (err) {
+      if (err instanceof BudgetExhaustedError) throw err;
       steps.push({
         name: "basic_inference",
         ok: false,
@@ -836,7 +870,7 @@ export class LlmRegistry implements LlmClient {
         ];
         const first = await this.generateWith(target, { quiet: true, sessionKey, messages, tools: [PROBE_TOOL] });
         const call = first.toolCalls.find((c) => c.name === "ping_probe");
-        if (!call) throw new LlmError(`model did not call ping_probe (reply: ${first.text.slice(0, 80)})`);
+        if (!call) throw new LlmError(`model did not call ping_probe (reply: ${redact(first.text).slice(0, 80)})`);
         let echoed = "";
         try {
           echoed = String((JSON.parse(call.argumentsJson) as { nonce?: unknown }).nonce ?? "");
@@ -858,9 +892,10 @@ export class LlmRegistry implements LlmClient {
           name: "tool_calling",
           ok: true,
           latencyMs: Math.round(performance.now() - t2),
-          detail: `tool call ok (nonce ${echoed === nonce ? "matched" : "mismatched"}), follow-up reply: ${second.text.slice(0, 60) || "(empty)"}`,
+          detail: `tool call ok (nonce ${echoed === nonce ? "matched" : "mismatched"}), follow-up reply: ${redact(second.text).slice(0, 60) || "(empty)"}`,
         });
       } catch (err) {
+        if (err instanceof BudgetExhaustedError) throw err;
         steps.push({
           name: "tool_calling",
           ok: false,

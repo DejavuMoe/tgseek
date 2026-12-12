@@ -14,12 +14,13 @@
  */
 import type { Repos } from "../db/repo";
 import { cjkBigramsOf, type Memory } from "../db/repo/memories";
+import type { BudgetSubject } from "../llm/budget";
 import type { Logger } from "../logger";
 import type { TaskTracker } from "../util/tasks";
 
 export interface MemoryEmbedder {
   model: string;
-  embed: (text: string) => Promise<Float32Array | null>;
+  embed: (text: string, subject?: BudgetSubject) => Promise<Float32Array | null>;
 }
 
 const INDEX_BATCH_SIZE = 8;
@@ -37,7 +38,7 @@ export async function indexMemoryEmbeddings(
   const pending = memories.pendingEmbeddings(embedder.model, cursor, INDEX_BATCH_SIZE);
   for (const memory of pending) {
     if (signal.aborted || currentEmbedder()?.model !== embedder.model) return 0;
-    const vector = await embedder.embed(scrub(memory.fact));
+    const vector = await embedder.embed(scrub(memory.fact), { scopeKey: memory.scopeKey });
     if (signal.aborted || currentEmbedder()?.model !== embedder.model) return 0;
     if (vector) memories.saveEmbedding(memory, embedder.model, vector);
   }
@@ -135,7 +136,7 @@ export class MemoryIndexer {
           const memory = this.deps.repos.memories.get(item.scopeKey, item.id);
           if (!memory) continue;
           try {
-            const vector = await embedder.embed(this.deps.scrub(memory.fact));
+            const vector = await embedder.embed(this.deps.scrub(memory.fact), { scopeKey: memory.scopeKey });
             if (this.deps.signal.aborted) return;
             // `saveEmbedding` refuses the vector when the fact changed meanwhile; the change queued it again.
             if (vector && this.deps.embedder()?.model === embedder.model) this.deps.repos.memories.saveEmbedding(memory, embedder.model, vector);
@@ -335,6 +336,7 @@ export class MemoryVectorCache {
 // Recall
 
 export interface RecallOptions {
+  subject?: BudgetSubject;
   scopeKey: string;
   query: string;
   limit?: number;
@@ -484,7 +486,7 @@ export class MemoryRecall {
     return recallMemories(this.deps.repos, {
       ...opts,
       model: embedder?.model,
-      embed: embedder ? (query) => embedder.embed(this.deps.scrub(query)) : undefined,
+      embed: embedder ? (query) => embedder.embed(this.deps.scrub(query), opts.subject ?? { scopeKey: opts.scopeKey }) : undefined,
       cache: this.cache,
       calibrator: this.calibrator,
     });

@@ -126,6 +126,8 @@ export interface LlmGenerateParams {
    * never call it.
    */
   onDelta?: (delta: LlmDelta) => void;
+  /** An import must never silently drop its source on fallback. */
+  requireDocuments?: boolean;
   /** Lets the provider search the web for this answer; the sources come back as `citations`. Never streamed. */
   nativeSearch?: NativeSearchRequest;
   /**
@@ -214,6 +216,7 @@ export interface AdapterRequest {
   signal: AbortSignal;
   /** Streaming only: called for every chunk received, so the caller can tell silence from a slow answer. */
   onActivity?: () => void;
+  beforeContinuation?: (usage: LlmUsage) => void;
   nativeSearch?: NativeSearchRequest;
 }
 

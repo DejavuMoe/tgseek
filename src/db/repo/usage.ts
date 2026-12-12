@@ -59,6 +59,10 @@ const TOKENS = "max(input_tokens, 0) + max(output_tokens, 0)";
 const PURPOSE = "CASE WHEN purpose = '' THEN 'other' ELSE purpose END";
 
 export class UsageRepo {
+  /** Monotonic in this process. A budget cache must observe completed calls immediately. */
+  private revision = 0;
+  get spendRevision(): number { return this.revision; }
+
   constructor(private readonly db: Db) {}
 
   record(event: UsageEvent): void {
@@ -75,6 +79,7 @@ export class UsageRepo {
       event.callerKey ?? null,
       typeof event.costMicroUsd === "number" && Number.isFinite(event.costMicroUsd) ? Math.max(0, Math.round(event.costMicroUsd)) : null,
     );
+    this.revision++;
   }
 
   /** Tokens and cost since `sinceMs`: of everything, of one conversation, or of one person. */
@@ -132,6 +137,8 @@ export class UsageRepo {
   }
 
   purgeOlderThan(cutoffMs: number): number {
-    return this.db.query("DELETE FROM usage_events WHERE created_at < ?").run(cutoffMs).changes;
+    const count = this.db.query("DELETE FROM usage_events WHERE created_at < ?").run(cutoffMs).changes;
+    if (count) this.revision++;
+    return count;
   }
 }

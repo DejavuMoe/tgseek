@@ -35,7 +35,7 @@ import { chatLocale, defaultLocale, msg as message, t, td, type Key, type Locale
 import { collectInboundDocuments, collectInboundImages, MAX_DOCS_PER_TURN } from "../llm/media";
 import { MAX_TRANSCRIPTION_BYTES } from "../llm/multimodal";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
-import { BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
+import { BudgetExhaustedError, callerKeyOf, type BudgetSubject, type BudgetGate } from "../llm/budget";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmDocumentPart, LlmImagePart } from "../llm/types";
@@ -882,7 +882,10 @@ export class InboundPipeline {
             annotations.push(VOICE_TOO_LARGE);
             continue;
           }
-          const result = await multimodal.transcribe(bytes, { mime: attachment.mime, filename: attachment.filename, signal });
+          const result = await multimodal.transcribe(bytes, {
+            mime: attachment.mime, filename: attachment.filename, signal,
+            subject: { scopeKey: scope.key, callerKey: callerKeyOf(scope.instanceId, t.caller.id), exempt: t.caller.isOwner },
+          });
           if (result?.text) {
             const text = deps.services.privacy.forModel(redact(result.text), isOwnerDm).slice(0, 8_000);
             const quoted = msg.attachments?.includes(attachment) ? "" : "(voice of the message replied to, for reference only) ";
@@ -900,7 +903,9 @@ export class InboundPipeline {
       .filter((m) => m.senderId === t.caller.id && m.messageId !== msg.messageId)
       .slice(-RECALL_PREVIOUS_MESSAGES)
       .map((m) => m.content);
+    const subject = { scopeKey: scope.key, callerKey: callerKeyOf(scope.instanceId, t.caller.id), exempt: t.caller.isOwner };
     const recallQuery = {
+      subject,
       scopeKey: scope.key,
       query: recallQueryOf(msg.text, previous, msg.replyTo?.text),
       limit: RELATED_MEMORIES,
@@ -912,7 +917,7 @@ export class InboundPipeline {
     const citations = new KbCitations();
     const [recallHits, knowledge] = await Promise.all([
       deps.services.memoryRecall ? deps.services.memoryRecall.recall(recallQuery) : recallMemories(repos, recallQuery),
-      this.retrieveKnowledge(scope.key, isOwnerDm, cfg.kbAnswerMode === "strict", recallQuery.query, citations),
+      this.retrieveKnowledge(scope.key, isOwnerDm, cfg.kbAnswerMode === "strict", recallQuery.query, citations, subject),
     ]);
     const recalled = recallHits.map((hit) => hit.memory);
     repos.memories.markUsed(recalled.map((m) => m.id), now);
@@ -1160,7 +1165,7 @@ export class InboundPipeline {
    * Null when the conversation has nothing to retrieve from.
    */
   private async retrieveKnowledge(
-    scopeKey: string, isOwnerDm: boolean, strict: boolean, query: string, citations: KbCitations,
+    scopeKey: string, isOwnerDm: boolean, strict: boolean, query: string, citations: KbCitations, subject: BudgetSubject,
   ): Promise<{ passages: string[]; strict: boolean } | null> {
     const { kbIndex, repos } = this.deps.services;
     if (!kbIndex) return null;
@@ -1170,7 +1175,7 @@ export class InboundPipeline {
     if (this.deps.kbAutoRetrieve?.() === false) return strict ? { passages: [], strict } : null;
     let hits: Awaited<ReturnType<typeof kbIndex.search>>;
     try {
-      hits = await kbIndex.search({ readable, query, limit: KB_AUTO_PASSAGES, related: true, embedBudgetMs: RECALL_EMBED_BUDGET_MS });
+      hits = await kbIndex.search({ readable, query, subject, limit: KB_AUTO_PASSAGES, related: true, embedBudgetMs: RECALL_EMBED_BUDGET_MS });
     } catch (err) {
       this.deps.log.debug("knowledge base retrieval failed", { scopeKey, err });
       hits = [];

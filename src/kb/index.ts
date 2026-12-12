@@ -18,6 +18,7 @@ import { KB_GLOBAL_SCOPE, KbRepo, type KbChunkRow, type KbDocument, type KbReada
 import type { Logger } from "../logger";
 import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { RESERVED_NOTE_PATHS } from "../memory/notes";
+import type { BudgetSubject } from "../llm/budget";
 import { defaultThresholdFor, passesLexicalFloor, queryTermsOf, type MemoryEmbedder, type SimilarityCalibrator } from "../memory/search";
 import type { TaskTracker } from "../util/tasks";
 import { chunkMarkdown, HEADING_SEPARATOR, parseDocument } from "./chunk";
@@ -64,6 +65,7 @@ export interface KbHit {
 }
 
 export interface KbSearchOptions {
+  subject?: BudgetSubject;
   readable: KbReadable;
   query: string;
   limit?: number;
@@ -248,7 +250,7 @@ export class KbIndex {
             if (this.deps.signal.aborted) return;
             try {
               const text = `${chunk.headingPath ? `${chunk.headingPath}\n` : ""}${chunk.text}`.slice(0, EMBED_TEXT_CHARS);
-              const raw = await embedder.embed(this.deps.scrub(text));
+              const raw = await embedder.embed(this.deps.scrub(text), { scopeKey: chunk.scopeKey });
               const vector = raw && quantize(raw);
               // A chunk the provider returns nothing usable for would be asked again forever: stop this pass.
               if (!vector) return;
@@ -306,7 +308,7 @@ export class KbIndex {
       ? [readable.scopeKey]
       : [readable.scopeKey, KB_GLOBAL_SCOPE];
     if (embedder && this.kb.embeddingModels(scopeKeys).includes(embedder.model)) {
-      const queryVector = unit((await this.embedQuery(embedder, query, opts.embedBudgetMs)) ?? new Float32Array(0));
+      const queryVector = unit((await this.embedQuery(embedder, query, opts.embedBudgetMs, opts.subject)) ?? new Float32Array(0));
       if (queryVector) {
         const vectors = this.loadVectors(scopeKeys, embedder.model, queryVector.length);
         const threshold = opts.threshold ?? this.deps.calibrator?.thresholdFor(embedder.model) ?? defaultThresholdFor(embedder.model);
@@ -342,8 +344,8 @@ export class KbIndex {
     return [...byId.values()].sort((a, b) => b.score - a.score || a.chunk.id - b.chunk.id).slice(0, limit);
   }
 
-  private async embedQuery(embedder: MemoryEmbedder, query: string, budgetMs?: number): Promise<Float32Array | null> {
-    const request = embedder.embed(this.deps.scrub(query)).catch(() => null);
+  private async embedQuery(embedder: MemoryEmbedder, query: string, budgetMs?: number, subject?: BudgetSubject): Promise<Float32Array | null> {
+    const request = embedder.embed(this.deps.scrub(query), subject).catch(() => null);
     if (!budgetMs) return request;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<null>((resolve) => {

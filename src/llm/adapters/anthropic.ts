@@ -231,10 +231,17 @@ export const anthropicAdapter: ProtocolAdapter = {
     let raw = (await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as AnthropicResponse;
     // A long search turn is returned paused: the assistant message goes back unchanged and the API carries on.
     for (let i = 0; req.nativeSearch && raw.stop_reason === "pause_turn" && Array.isArray(raw.content) && i < MAX_SEARCH_CONTINUATIONS; i++) {
+      const spent = parse(raw).usage;
+      if (spent) req.beforeContinuation?.(spent);
       const paused = raw.content;
       const messages = [...(body.messages as unknown[]), { role: "assistant", content: paused }];
       const next = (await requestJson("POST", url, headers, { ...body, messages }, req.signal, req.target.provider.id)) as AnthropicResponse;
-      raw = { ...next, content: [...paused, ...(Array.isArray(next.content) ? next.content : [])] };
+      const usage = { ...raw.usage };
+      for (const key of ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] as const) {
+        const count = next.usage?.[key];
+        if (count !== undefined) usage[key] = (usage[key] ?? 0) + count;
+      }
+      raw = { ...next, usage, content: [...paused, ...(Array.isArray(next.content) ? next.content : [])] };
     }
     return parse(raw);
   },

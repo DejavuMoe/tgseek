@@ -209,7 +209,7 @@ describe("daily budgets (MG-3)", () => {
     spend(GROUP_SCOPE, undefined, 4_000, null);
     expect(budget.check({ scopeKey: GROUP_SCOPE })).toBeNull();
     spend(GROUP_SCOPE, undefined, 1_000, null);
-    budget.reset();
+    // No sleep or reset: the previous request has already spent the balance.
     expect(budget.check({ scopeKey: GROUP_SCOPE })).toMatchObject({ kind: "global", spent: { tokens: 5_000, costMicroUsd: 0 } });
     advance(86_400_000);
     expect(budget.check({ scopeKey: GROUP_SCOPE })).toBeNull();
@@ -223,6 +223,40 @@ describe("daily budgets (MG-3)", () => {
     expect(() => budget.assert({ scopeKey: OWNER_DM })).toThrow(BudgetExhaustedError);
     settings.budgetOwnersExempt = false;
     expect(budget.check({ scopeKey: OWNER_DM, exempt: true })).toMatchObject({ kind: "global" });
+  });
+
+  test("an exhausted global budget also stops automatic connection probes", async () => {
+    const { repos, budget, spend } = setup({ budgetDailyTokens: 100 });
+    using _db = repos.db;
+    repos.providers.upsert(provider("p"));
+    const registry = new LlmRegistry(repos, silentLog);
+    registry.budget = budget;
+    reset();
+    spend(GROUP_SCOPE, undefined, 100, null);
+    await expect(registry.probe("p", "m")).rejects.toThrow(BudgetExhaustedError);
+    expect(seen).toEqual([]);
+  });
+
+  test("explicit model restrictions apply at the final provider request", async () => {
+    const { repos } = setup({});
+    using _db = repos.db;
+    repos.providers.upsert(provider("p"));
+    repos.providers.assignSlot(slot("p", "m"));
+    repos.providers.upsertModel({ providerId: "p", modelId: "m", displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true,
+      supportsTools: false, supportsStreaming: false, supportsDocuments: false, nativeSearch: false });
+    const registry = new LlmRegistry(repos, silentLog);
+    reset();
+    const request = { slot: "chat" as const, sessionKey: "x", messages: user("hello") };
+    reset(() => Response.json({ choices: [{ message: { content: "", tool_calls: [
+      { id: "unexpected", type: "function", function: { name: "example", arguments: "{}" } },
+    ] }, finish_reason: "tool_calls" }] }));
+    const response = await registry.generate({ ...request, tools: [{ name: "example", description: "test", parameters: {} }], onDelta: () => {} });
+    expect(response.toolCalls).toEqual([]);
+    expect(seen[0]!.body.tools).toBeUndefined();
+    expect(seen[0]!.body.stream).not.toBe(true);
+    await expect(registry.generate({ ...request, requireDocuments: true })).rejects.toThrow("cannot read documents");
+    await expect(registry.generate({ ...request, nativeSearch: { maxUses: 2 } })).rejects.toThrow("disabled");
+    expect(seen).toHaveLength(1);
   });
 
   test("the registry asks no model once a budget is used up, and never tries another model for it", async () => {
@@ -254,7 +288,6 @@ describe("daily budgets (MG-3)", () => {
     const scope = parseScopeKey(GROUP_SCOPE)!;
     expect(guard.admit({ scope, callerId: "42", isOwner: false, messageId: "m1" })).toBeNull();
     spend(GROUP_SCOPE, callerKeyOf(INSTANCE, "42"), 100, 2_500_000);
-    budget.reset();
     expect(guard.admit({ scope, callerId: "42", isOwner: false, messageId: "m2" })).toMatchObject({ kind: "member" });
     expect(guard.admit({ scope, callerId: "42", isOwner: false, messageId: "m3" })).toMatchObject({ kind: "member" });
     // Autonomous work for the same person: skipped without another word.
@@ -302,6 +335,41 @@ describe("routing (MG-2, MG-6)", () => {
     registry.clearCooldown();
     await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
     expect(seen.map((r) => r.body.model)).toEqual(["slot-model", "backup-1", "backup-2"]);
+  });
+
+  test("upstream text and probe previews are scrubbed before clipping", async () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    const credential = "opaque-probe-example";
+    repos.providers.upsert(provider("clip", { apiKey: credential }));
+    const registry = new LlmRegistry(repos, silentLog);
+    reset(() => new Response("x".repeat(190) + credential, { status: 400 }));
+    const probe = () => registry.probe("clip", "m", { listModels: false });
+    expect(JSON.stringify(await probe())).not.toContain("opaque-");
+    reset(() => ok(seen.length === 1 ? "PONG" : "y".repeat(70) + credential));
+    expect(JSON.stringify(await probe())).not.toContain("opaque-");
+    expect(seen).toHaveLength(2);
+  });
+
+  test("a paused search is billed even when its continuation causes a key change", async () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    repos.providers.upsert(provider("p", { protocol: "anthropic", apiKeys: ["test-rotation-secondary"] }));
+    repos.providers.assignSlot(slot("p", "claude-sonnet-4-6"));
+    const registry = new LlmRegistry(repos, silentLog);
+    reset(() => {
+      if (seen.length === 1) return Response.json({
+        stop_reason: "pause_turn", content: [{ type: "text", text: "search" }],
+        usage: { input_tokens: 15, output_tokens: 3, cache_read_input_tokens: 7 },
+      });
+      if (seen.length === 2) return refuse(429);
+    });
+    const result = await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), nativeSearch: { maxUses: 2 } });
+    expect(result.text).toBe("ok");
+    expect(seen).toHaveLength(3);
+    expect(repos.db.query("SELECT input_tokens, output_tokens, ok FROM usage_events ORDER BY rowid").all()).toEqual([
+      { input_tokens: 22, output_tokens: 3, ok: 0 }, { input_tokens: 5, output_tokens: 5, ok: 1 },
+    ]);
   });
 
   test("a rate-limited key rests and the provider's next key answers at once; the rest is remembered across a restart", async () => {

@@ -78,6 +78,7 @@ export interface SearchServiceDeps {
   vault?: { configured: boolean; resolveForTool(name: string, toolName: string, target?: SecretTarget): ResolvedSecret };
   llm: {
     resolveForRequest(slot: "chat"): ResolvedTarget;
+    capabilities?(provider: ResolvedTarget["provider"], modelId: string): { nativeSearch: boolean | null };
     generate(params: LlmGenerateParams): Promise<LlmGenerateResult>;
   };
   /** `ProxyRouter.route("webAndPlugins")`. */
@@ -144,7 +145,9 @@ export class SearchService {
     const target = this.chatTarget();
     if (!target) return "no_chat_model";
     if (!protocolHasNativeSearch(target.provider.protocol)) return "no_native_search";
-    if (detectedOnly && !detectsNativeSearch(target.provider)) return "native_unknown";
+    const enabled = this.deps.llm.capabilities?.(target.provider, target.modelId).nativeSearch;
+    if (enabled === false) return "no_native_search";
+    if (enabled !== true && detectedOnly && !detectsNativeSearch(target.provider)) return "native_unknown";
     return undefined;
   }
 
@@ -174,7 +177,7 @@ export class SearchService {
    * against the per-chat limit; null is the console's own test, which is not
    * charged. Throws `SearchError`.
    */
-  async search(input: SearchQuery, context: { scopeKey: string | null; signal?: AbortSignal; limit?: boolean }): Promise<SearchOutcome> {
+  async search(input: SearchQuery, context: { scopeKey: string | null; callerKey?: string; budgetExempt?: boolean; signal?: AbortSignal; limit?: boolean }): Promise<SearchOutcome> {
     const settings = this.deps.settings();
     const { provider, problem } = this.status();
     if (!provider) throw new SearchError(problem ? `web search is not available: ${SEARCH_PROBLEMS[problem]}` : "web search is switched off");
@@ -246,7 +249,7 @@ export class SearchService {
     return value;
   }
 
-  private async native(query: SearchQuery, context: { scopeKey: string | null; signal?: AbortSignal }): Promise<SearchOutcome> {
+  private async native(query: SearchQuery, context: { scopeKey: string | null; callerKey?: string; budgetExempt?: boolean; signal?: AbortSignal }): Promise<SearchOutcome> {
     const hints = [
       query.freshness ? `Prefer pages from the last ${query.freshness}.` : "",
       query.site ? `Only use pages from ${query.site}.` : "",
@@ -257,6 +260,7 @@ export class SearchService {
         slot: "chat",
         sessionKey: `search:${context.scopeKey ?? "console"}`,
         purpose: "search",
+        callerKey: context.callerKey, budgetExempt: context.budgetExempt,
         ...(context.scopeKey ? { scopeKey: context.scopeKey } : {}),
         abortSignal: context.signal,
         nativeSearch: { maxUses: NATIVE_SEARCH_MAX_USES, ...(query.site ? { site: query.site } : {}) },
