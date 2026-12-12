@@ -283,7 +283,15 @@ export class SandboxEgress {
   /** The route now, without starting anything (for the console and the runtime state). */
   peek(): SandboxRoute["mode"] {
     const route = this.router.route("sandbox");
-    return route.unavailable ? "blocked" : route.proxy ? "proxy" : "direct";
+    if (route.unavailable) return "blocked";
+    if (!route.proxy) return "direct";
+    // A proxy the forwarder cannot use closes the route, as `resolve` would.
+    return sandboxUpstream(this.router) ? "proxy" : "blocked";
+  }
+
+  /** Resolves once a proxy change that is still being applied has taken effect. */
+  async settled(): Promise<void> {
+    await this.router.settled?.();
   }
 
   /** The route for the next command; starts the forwarder when it is the proxy. */

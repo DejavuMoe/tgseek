@@ -900,6 +900,12 @@ describe("web admin management API", () => {
     const status = await browser.call("sandbox/status");
     expect(status.status).toBe(200);
     expect(await status.json()).toEqual({ sandbox: environment });
+    // With a runner that can wait for a proxy change in flight, the console gets the route in effect after it.
+    const settledEnv = { ...environment, network: "blocked" as const };
+    deps.sandbox = { resetWorkspace: () => undefined, environment: () => environment, currentEnvironment: async () => settledEnv };
+    const after = client(serve(deps).base);
+    await after.login();
+    expect(await (await after.call("sandbox/status")).json()).toEqual({ sandbox: settledEnv });
   });
 
   test("sandbox v2 settings: presets, quotas and the workspace mount validate through /api/settings", async () => {

@@ -616,9 +616,22 @@ describe("launcher (SB-1 to SB-6)", () => {
     const cpu = await sandbox.exec("for i in 1 2 3 4; do (while :; do :; done) & done; wait", {}, member);
     expect(cpu.limitExceeded).toBe("cpu");
     expect(cpu.timedOut).toBe(false);
-    const big = await sandbox.exec("head -c 60000000 /dev/zero > big; rm -f big", {}, member);
+    // Passing the file size limit ends the whole command, not only the writing process.
+    const big = await sandbox.exec("head -c 60000000 /dev/zero > big; echo after-write", {}, member);
     expect(big.limitExceeded).toBe("fsize");
-    expect(big.notice).toContain("50 MiB");
+    expect(big.exitCode).not.toBe(0);
+    expect(big.exitCode).not.toBeNull();
+    expect(big.stdout).not.toContain("after-write");
+    expect(big.notice).toContain("larger than 50 MiB");
+    // The file cut off at 50 MiB fills the workspace: the result says so, and the next command is refused.
+    expect(big.notice).toContain("quota");
+    await expect(sandbox.exec("true", {}, member)).rejects.toThrow(/disk quota/);
+    // A program that ignores SIGXFSZ is ended all the same.
+    const other = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2001", caps: ["code"] });
+    const ignoring = await sandbox.exec("trap '' XFSZ; head -c 60000000 /dev/zero > big; echo after-write", {}, other);
+    expect(ignoring.limitExceeded).toBe("fsize");
+    expect(ignoring.exitCode).not.toBe(0);
+    expect(ignoring.stdout).not.toContain("after-write");
   });
 
   test.skipIf(!LINUX)("through the proxy route a command reaches only the forwarder port, over TCP", async () => {

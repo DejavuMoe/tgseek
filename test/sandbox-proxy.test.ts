@@ -150,7 +150,22 @@ describe("sandbox proxy route", () => {
     const { router: r } = await router({ webProxy: "socks5://127.0.0.1:1" }, failing);
     const egress = new SandboxEgress(r, silentLog);
     disposers.push(() => egress.stop());
+    expect(egress.peek()).toBe("blocked");
     expect(await egress.resolve()).toEqual({ mode: "blocked" });
+  });
+
+  test("the route the console sees follows a proxy change once it has been applied", async () => {
+    const up = await upstreamProxy();
+    const { settings, router: r } = await router({});
+    const egress = new SandboxEgress(r, silentLog);
+    disposers.push(() => egress.stop());
+    expect(egress.peek()).toBe("direct");
+    settings.update({ webProxy: up.url });
+    await egress.settled();
+    expect(egress.peek()).toBe("proxy");
+    settings.update({ webProxy: null });
+    await egress.settled();
+    expect(egress.peek()).toBe("direct");
   });
 });
 

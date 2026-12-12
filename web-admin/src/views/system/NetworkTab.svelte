@@ -112,6 +112,7 @@
   const proxyChanged = $derived(!!saved && (proxy.trim() || null) !== saved.webProxy);
   /** The address was edited but still holds the masked password: saving it would store "***" as the password. */
   const maskedPassword = $derived(proxyChanged && MASKED_PASSWORD.test(proxy.trim()));
+  const sandboxRouteEdited = $derived(!!saved && !!routing && routeOf(routing, "sandbox") !== routeOf(saved.proxyRouting, "sandbox"));
   const routingChanged = $derived(!!saved && !!routing && DOMAINS.some((d) => routeOf(routing!, d) !== routeOf(saved!.proxyRouting, d)));
   const dirty = $derived(!!saved && (proxyChanged || direct !== saved.webDirectAccess || routingChanged));
   const providerOverrides = $derived(Object.keys(routing?.providers ?? {}).length);
@@ -264,13 +265,22 @@
           <Setting title={domainLabel(domain)} description={domainHint(domain)}>
             {#snippet extra()}
               {#if routing?.[domain] === "proxy" && !proxy.trim()}<span class="setting-desc warn-fg">{t("net.route.needsProxy")}</span>{/if}
-              {#if domain === "sandbox" && sandboxEnv?.available}
-                {#if sandboxEnv.proxyKernelEnforced}
-                  <span class="setting-desc fg-3">{t("net.route.sandbox.enforced", { abi: sandboxEnv.landlockAbi })}</span>
+              <!-- The route in effect (saved settings); hidden while the selector holds an unsaved change. -->
+              {#if domain === "sandbox" && sandboxEnv && !sandboxRouteEdited}
+                {#if sandboxEnv.network === "proxy"}
+                  <span class="setting-desc fg-3">{t("net.route.sandbox.viaProxy")}</span>
+                  {#if sandboxEnv.available}
+                    {#if sandboxEnv.proxyKernelEnforced}
+                      <span class="setting-desc fg-3">{t("net.route.sandbox.enforced", { abi: sandboxEnv.landlockAbi })}</span>
+                    {:else}
+                      <span class="setting-desc warn-fg">{t("net.route.sandbox.notEnforced", { abi: sandboxEnv.landlockAbi })}</span>
+                    {/if}
+                  {/if}
+                {:else if sandboxEnv.network === "blocked"}
+                  <span class="setting-desc warn-fg">{t("net.route.sandbox.blocked")}</span>
                 {:else}
-                  <span class="setting-desc warn-fg">{t("net.route.sandbox.notEnforced", { abi: sandboxEnv.landlockAbi })}</span>
+                  <span class="setting-desc fg-3">{t("net.route.sandbox.direct")}</span>
                 {/if}
-                {#if sandboxEnv.network === "blocked"}<span class="setting-desc warn-fg">{t("net.route.sandbox.blocked")}</span>{/if}
               {/if}
             {/snippet}
             <Segmented label={domainLabel(domain)} options={modeOptions} value={routeOf(routing, domain)} onchange={(mode) => setDomain(domain, mode)} />

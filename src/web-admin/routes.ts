@@ -150,7 +150,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
   mcp?: McpManager;
   /** Owner sandbox workspace (`<DATA_DIR>/sandbox`) and what the kernel enforces for it. */
-  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment">>;
+  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment">>;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -820,8 +820,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   if (resource === "sandbox" && id === "status" && !action && method === "GET") {
-    // Kernel features (Landlock ABI, /proc for owners, the proxy route enforced or not) and the current route.
-    return json({ sandbox: available(deps.sandbox).environment?.() ?? null });
+    // Kernel features (Landlock ABI, /proc for owners, the proxy route enforced or not) and the route in effect.
+    const sandbox = available(deps.sandbox);
+    return json({ sandbox: sandbox.currentEnvironment ? await sandbox.currentEnvironment() : sandbox.environment?.() ?? null });
   }
 
   if (resource === "sandbox" && id === "reset" && !action && method === "POST") {

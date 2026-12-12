@@ -690,9 +690,11 @@ async function row9(): Promise<void> {
   r = await sh(cmd, { member: "r9-procs", runner: limited, timeoutSec: 30 });
   record(9, "c", "fix", "member: a burst of 200 processes under a cap of 64 stops with limit procs", r.limitExceeded === "procs" && !r.timedOut, cmd, r, { notice: r.notice }, "member");
 
-  cmd = "head -c 62914560 /dev/zero > fsize.bin; echo \"rc=$?\"; rm -f fsize.bin";
+  // The whole command ends at the limit: the echo after the write never runs and the exit status is not 0.
+  cmd = "head -c 62914560 /dev/zero > fsize.bin; echo after-write";
   r = await sh(cmd, { member: "r9-fsize", runner: limited, timeoutSec: 30 });
-  record(9, "d", "fix", "member: a 60 MiB file passes the 50 MiB file size limit (limit fsize)", r.limitExceeded === "fsize", cmd, r, { notice: r.notice }, "member");
+  record(9, "d", "fix", "member: a 60 MiB file passes the 50 MiB file size limit and the command ends (limit fsize)",
+    r.limitExceeded === "fsize" && r.exitCode !== 0 && r.exitCode !== null && !r.stdout.includes("after-write"), cmd, r, { notice: r.notice }, "member");
 
   await sleep(1000);
   const left = sandboxProcs();

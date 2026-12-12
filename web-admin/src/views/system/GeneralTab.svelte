@@ -665,7 +665,7 @@
           {/each}
         </div>
         <Field label={t("sbx.env")} optional hint={t("sbx.envHint")} error={envError}>
-          <textarea class="textarea mono" rows="3" spellcheck="false" placeholder="PIP_INDEX_URL=https://pypi.example.org/simple" bind:value={sandbox.env} aria-invalid={Boolean(envError)}></textarea>
+          <textarea class="textarea mono" rows="3" spellcheck="false" placeholder="PIP_DEFAULT_TIMEOUT=60" bind:value={sandbox.env} aria-invalid={Boolean(envError)}></textarea>
         </Field>
       </div>
       <div class="settings">

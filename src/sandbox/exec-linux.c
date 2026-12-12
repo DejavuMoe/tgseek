@@ -864,8 +864,7 @@ static void read_usage(pid_t pid, struct usage *usage) {
     fclose(status);
 }
 
-static const char *limit_hit;  // memory, cpu, procs: the command was ended for it
-static int file_size_hit;      // a process passed RLIMIT_FSIZE
+static const char *limit_hit;  // memory, cpu, procs, fsize: the command was ended for it
 static long long tasks_at_count, new_tasks_since_count;
 
 static void signal_tree(int signal) {
@@ -947,8 +946,10 @@ static void handle_stop(pid_t tid, int status) {
         resume(tid, 0);  // a group stop
         return;
     }
+    // A process passed RLIMIT_CPU or RLIMIT_FSIZE: the whole command ends, as for the supervisor's own limits.
+    // Also when the process ignores the signal: a traced task reports it before the handler is looked at.
     if (signal == SIGXCPU) breach("cpu");
-    else if (signal == SIGXFSZ) file_size_hit = 1;
+    else if (signal == SIGXFSZ) breach("fsize");
     resume(tid, signal);
 }
 
@@ -1183,9 +1184,9 @@ int main(int argc, char **argv) {
     }
     while (out_open && relay(out[0], STDOUT_FILENO) == 1) {}
     while (err_open && relay(err[0], STDERR_FILENO) == 1) {}
-    if (report[0] && (limit_hit || file_size_hit)) {
-        dprintf(STDERR_FILENO, "\n%s limit=%s\n", report, limit_hit ? limit_hit : "fsize");
-    }
+    if (report[0] && limit_hit) dprintf(STDERR_FILENO, "\n%s limit=%s\n", report, limit_hit);
+    // A command ended for a limit never reports success, also when its shell had already exited 0.
+    if (limit_hit && WIFEXITED(main_status) && WEXITSTATUS(main_status) == 0) return 128 + SIGKILL;
     if (WIFEXITED(main_status)) return WEXITSTATUS(main_status);
     if (WIFSIGNALED(main_status)) return 128 + WTERMSIG(main_status);
     return 125;

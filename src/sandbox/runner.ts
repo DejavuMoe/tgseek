@@ -61,8 +61,8 @@ const LIMIT_TEXT: Record<SandboxLimit, (l: CommandLimits) => string> = {
   cpu: (l) => `The command was stopped: its processes together used more than ${l.maxCpuSec} s of CPU time.`,
   procs: (l) => `The command was stopped: it ran more than ${l.maxProcs} processes and threads at once.`,
   fsize: (l) => l.maxFileBytes
-    ? `A process tried to write a file larger than ${Math.round(l.maxFileBytes / MIB)} MiB and was stopped.`
-    : "A process passed the file size limit and was stopped.",
+    ? `The command was stopped: a process tried to write a file larger than ${Math.round(l.maxFileBytes / MIB)} MiB.`
+    : "The command was stopped: a process passed the file size limit.",
 };
 
 interface CommandLimits { maxProcs: number; maxCpuSec: number; maxMemBytes: number; dataBytes: number; maxFileBytes: number; nice: number }
@@ -90,6 +90,8 @@ export interface SandboxEnvironment extends SandboxCapabilities {
 export interface SandboxEgressLike {
   resolve(): Promise<SandboxRoute>;
   peek(): SandboxRoute["mode"];
+  /** Resolves once a proxy change that is still being applied has taken effect. */
+  settled?(): Promise<void>;
 }
 
 /** Supplied only by the tool executor's trusted context. No actor means an internal owner operation. */
@@ -353,6 +355,12 @@ export class SandboxRunner {
     return { ...this.capabilities(), network: this.opts.egress?.peek() ?? "direct" };
   }
 
+  /** `environment()` once a proxy change that is still being applied has taken effect (for the console). */
+  async currentEnvironment(): Promise<SandboxEnvironment> {
+    await this.opts.egress?.settled?.();
+    return this.environment();
+  }
+
   /** The per-command limits of an owner or a member command. */
   private commandLimits(settings: SandboxSettings, member: boolean): CommandLimits {
     const d = DEFAULT_RUNTIME_SETTINGS;
@@ -511,9 +519,19 @@ export class SandboxRunner {
       const env = childEnv(realRoot, toolbox, settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined);
       if (isolated) env.TGSEEK_SANDBOX_REPORT = report;
       const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
-      if (member) this.assertQuota(root);
+      let quota: string | undefined;
+      if (member) {
+        try {
+          this.assertQuota(root);
+        } catch (err) {
+          // A command a limit ended (a file cut off at the size limit, say) still says which limit; the
+          // workspace stays over its quota, so the next command and write are refused as usual.
+          if (!(err instanceof SandboxError) || !result.limitExceeded) throw err;
+          quota = `${err.message} Further commands and writes in this workspace are refused.`;
+        }
+      }
       opts.signal?.throwIfAborted();
-      const notices = [result.limitExceeded ? LIMIT_TEXT[result.limitExceeded](limits) : undefined, notice].filter(Boolean);
+      const notices = [result.limitExceeded ? LIMIT_TEXT[result.limitExceeded](limits) : undefined, quota, notice].filter(Boolean);
       return notices.length ? { ...result, notice: notices.join(" ") } : result;
     } finally {
       this.running.delete(root);
