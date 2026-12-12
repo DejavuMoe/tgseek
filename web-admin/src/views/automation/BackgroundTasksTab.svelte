@@ -12,7 +12,7 @@
   import { whileVisible } from "./poll";
 
   const TONE: Record<BackgroundTaskStatus, "ok" | "neutral" | "warn" | "danger" | "accent"> = {
-    queued: "neutral", running: "accent", done: "ok", failed: "danger", cancelled: "warn",
+    queued: "neutral", running: "accent", done: "ok", failed: "danger", cancelled: "warn", interrupted: "warn",
   };
   const REFRESH_MS = 3000;
 
@@ -64,6 +64,7 @@
 
   const STATUS_KEY = {
     queued: "bg.status.queued", running: "bg.status.running", done: "bg.status.done", failed: "bg.status.failed", cancelled: "bg.status.cancelled",
+    interrupted: "bg.status.interrupted",
   } as const;
   const statusLabel = (s: BackgroundTaskStatus) => t(STATUS_KEY[s]);
 

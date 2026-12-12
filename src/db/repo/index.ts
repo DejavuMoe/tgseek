@@ -4,6 +4,7 @@ import { ActionTokensRepo } from "./action-tokens";
 import { AdminAuthRepo, AdminSessionsRepo } from "./admin-auth";
 import { ChannelInstancesRepo, OwnerIdentitiesRepo, PairingCodesRepo } from "./channels";
 import { ConsolidationRunsRepo } from "./consolidation-runs";
+import { DurableTasksRepo } from "./durable-tasks";
 import { EpisodesRepo } from "./episodes";
 import { GoalsRepo } from "./goals";
 import { JobsRepo } from "./jobs";
@@ -20,6 +21,7 @@ import { PluginScopesRepo } from "./plugin-scopes";
 import { InstalledPluginsRepo } from "./plugins";
 import { ProvidersRepo } from "./providers";
 import { RemindersRepo } from "./reminders";
+import { SandboxRunsRepo } from "./sandbox-runs";
 import { SecretsRepo } from "./secrets";
 import { SessionEventsRepo } from "./session-events";
 import { SettingsRepo } from "./settings";
@@ -85,6 +87,10 @@ export interface Repos {
   actionTokens: ActionTokensRepo;
   /** `reminders`: the notes members asked the bot to post back to them (`self_remind`). */
   reminders: RemindersRepo;
+  /** `durable_tasks`: background tasks and sandbox jobs with their steps; interrupted ones after a restart (DT-1). */
+  durableTasks: DurableTasksRepo;
+  /** `sandbox_runs`: one bounded, redacted record per sandbox command, job and file sent (SB-8). */
+  sandboxRuns: SandboxRunsRepo;
 }
 
 export function createRepos(db: Db): Repos {
@@ -125,5 +131,7 @@ export function createRepos(db: Db): Repos {
     kbSources: new KbSourcesRepo(db),
     actionTokens: new ActionTokensRepo(db),
     reminders: new RemindersRepo(db),
+    durableTasks: new DurableTasksRepo(db),
+    sandboxRuns: new SandboxRunsRepo(db),
   };
 }

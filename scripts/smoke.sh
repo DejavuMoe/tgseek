@@ -7,6 +7,8 @@
 # username + password + TOTP authenticator; signing in with the second factor
 # (TOTP code or recovery code); the image health check; a graceful SIGTERM
 # shutdown; state kept across restarts; and --reset-admin.
+# Then the in-image sandbox test (scripts/sandbox-test.sh --expect fixed, docs/roadmap.md SB-0): every
+# sandbox row of §1.1 through the real launcher in the hardened container. SMOKE_SANDBOX=0 skips it.
 set -Eeuo pipefail
 
 IMAGE=tgseek:smoke
@@ -202,3 +204,9 @@ login "{\"token\":\"${NEW_TOKEN}\"}"
 [ "$(status GET /api/settings "$COOKIE")" = "403" ] || fail "the reset session is not setup-only"
 
 echo "SMOKE OK (stop ${stop_ms} ms)"
+
+if [ "${SMOKE_SANDBOX:-1}" != 0 ]; then
+  echo "==> in-image sandbox test (SB-0: rows 1-10 and 12, --expect fixed)"
+  cleanup
+  bash "$(dirname "${BASH_SOURCE[0]}")/sandbox-test.sh" --expect fixed --rows 1,2,3,4,5,6,7,8,9,10,12 || fail "the in-image sandbox test failed"
+fi

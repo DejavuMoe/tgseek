@@ -16,6 +16,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSnapshotFor, registerCoreTools, type SnapshotDeps } from "../src/agent/wiring";
+import { SandboxJobManager } from "../src/sandbox/jobs";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { KbIndex } from "../src/kb/index";
 import { KnowledgeBase } from "../src/memory/kb";
@@ -300,9 +301,11 @@ describe("shared wiring of the service and the prompt evaluation (src/agent/wiri
     const repos = freshRepos();
     const settings = new RuntimeSettings(repos.settings);
     const executor = createToolExecutor(silentLog);
+    const sandbox = new SandboxRunner({ dataDir: tmpdir(), settings: () => settings.values });
     registerCoreTools(executor, {
       vault: new SecretsVault(repos.secrets),
-      sandbox: new SandboxRunner({ dataDir: tmpdir(), settings: () => settings.values }),
+      sandbox,
+      jobs: new SandboxJobManager({ runner: sandbox }),
       skills: new SkillManager({ repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts }),
       actions: new ActionTokenStore(),
       settings,
@@ -311,6 +314,7 @@ describe("shared wiring of the service and the prompt evaluation (src/agent/wiri
       ...ALL_TOOLS.map((s) => s.name),
       "sys_secret_manage",
       "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "sandbox_list_files", "sandbox_edit_file", "sandbox_send_file",
+      "sandbox_history", "sandbox_job_start", "sandbox_job_tail", "sandbox_job_list", "sandbox_job_stop",
       "skill_read", "skill_create", "skill_update",
     ]);
   });
