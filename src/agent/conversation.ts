@@ -518,7 +518,7 @@ export function promptMemoryLines(
 export function globalMemoryLines(repos: Repos, timeZone?: string, now = Date.now()): string[] {
   return repos.memories
     .listPinned(GLOBAL_MEMORY_SCOPE, GLOBAL_PINNED_MEMORIES, now)
-    .map((m) => formatMemoryLine(repos, m, timeZone));
+    .map((m) => formatMemoryLine(repos, m, timeZone, now));
 }
 
 // ---------------------------------------------------------------------------

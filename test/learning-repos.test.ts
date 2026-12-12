@@ -342,11 +342,11 @@ describe("TracesRepo", () => {
     record(GROUP_SCOPE, "workflow", T0 + 4, true);
     record(GROUP_SCOPE, "success", T0 + 5, true);
     const dm = record(OWNER_DM, "tool_error", T0 + 6);
-    expect(repos.traces.pendingSignals(0).sort((a, b) => a.scopeKey.localeCompare(b.scopeKey))).toEqual([
+    expect(repos.traces.pendingSignals(0, T0 + 6).sort((a, b) => a.scopeKey.localeCompare(b.scopeKey))).toEqual([
       { scopeKey: GROUP_SCOPE, signals: 3, lastAt: T0 + 3, maxId: disliked.id },
       { scopeKey: OWNER_DM, signals: 1, lastAt: T0 + 6, maxId: dm.id },
     ].sort((a, b) => a.scopeKey.localeCompare(b.scopeKey)));
-    expect(repos.traces.pendingSignals(first.id).find((s) => s.scopeKey === GROUP_SCOPE)?.signals).toBe(2);
+    expect(repos.traces.pendingSignals(first.id, T0 + 6).find((s) => s.scopeKey === GROUP_SCOPE)?.signals).toBe(2);
     expect(repos.traces.maxId()).toBe(dm.id);
     expect(repos.traces.deleteScope(GROUP_SCOPE)).toBe(6);
     expect(repos.traces.pruneOlderThan(T0 + 7)).toBe(1);

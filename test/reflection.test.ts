@@ -389,17 +389,59 @@ describe("early passes and traces", () => {
     h.trace({ ...error, origin: "autonomous" });
     h.member("failed call", error);
     h.member("anonymous correction", { callerId: null, createdAt: T0 - HOUR });
-    expect(h.repos.traces.pendingSignals(0)).toEqual([]);
+    expect(h.repos.traces.pendingSignals(0, T0)).toEqual([]);
     expect(h.reflection.checkSignals(T0)).toBe(false);
 
     h.trace(error);
     h.moderator("failed call", error);
-    const last = h.member("wrong", { createdAt: T0 - 20 * MIN });
+    const last = h.trace({ ...error, kind: "correction", createdAt: T0 - 20 * MIN });
     h.trace({ ...error, origin: "autonomous", createdAt: T0 });
-    expect(h.repos.traces.pendingSignals(0)).toEqual([{ scopeKey: GROUP_SCOPE, signals: 3, lastAt: last.createdAt, maxId: last.id }]);
+    expect(h.repos.traces.pendingSignals(0, T0)).toEqual([{ scopeKey: GROUP_SCOPE, signals: 3, lastAt: last.createdAt, maxId: last.id }]);
     expect(h.reflection.checkSignals(T0)).toBe(true);
     await h.tasks.idle(2_000);
     expect(h.seen.map((s) => s.group)).toEqual(["owner", "moderator"]);
+  });
+
+  test("three different members cannot pool single corrections to consume the early pass", async () => {
+    const h = setup();
+    for (const callerId of ["7", "8", "9"]) h.member("wrong", { callerId });
+    h.member("another chat", { callerId: "7", scopeKey: "main:chat:-100456" });
+    h.member("thanks", { callerId: "8", kind: "feedback", ok: true });
+    expect(h.repos.traces.pendingSignals(0, T0)).toEqual([]);
+    expect(h.reflection.checkSignals(T0)).toBe(false);
+
+    h.member("still wrong", { callerId: "7" });
+    expect(h.repos.traces.pendingSignals(0, T0)).toMatchObject([{ scopeKey: GROUP_SCOPE, signals: 2 }]);
+    expect(h.reflection.checkSignals(T0)).toBe(false);
+    h.moderator("failed call", { kind: "tool_error" });
+    expect(h.repos.traces.pendingSignals(0, T0)).toMatchObject([{ scopeKey: GROUP_SCOPE, signals: 3 }]);
+    expect(h.reflection.checkSignals(T0)).toBe(true);
+    await h.tasks.idle(2_000);
+    expect(h.seen.map((s) => s.group)).toEqual(["member", "moderator"]);
+  });
+
+  test("the 72-hour window qualifies a member, but only unread signals can start a pass", () => {
+    const h = setup();
+    const cutoff = T0 - 72 * HOUR;
+    h.member("expired", { createdAt: cutoff - 1 });
+    h.trace({ scopeKey: GROUP_SCOPE, createdAt: cutoff - 1 });
+    const first = h.member("still in the window", { createdAt: cutoff });
+    expect(h.repos.traces.pendingSignals(0, T0)).toEqual([]);
+    expect(h.reflection.checkSignals(T0)).toBe(false);
+    const next = h.member("new correction");
+    expect(h.repos.traces.pendingSignals(0, T0)).toMatchObject([{ signals: 2 }]);
+    expect(h.repos.traces.pendingSignals(first.id, T0)).toEqual([
+      { scopeKey: GROUP_SCOPE, signals: 1, lastAt: next.createdAt, maxId: next.id },
+    ]);
+    expect(h.repos.traces.pendingSignals(0, T0 + 1)).toEqual([]);
+  });
+
+  test("signals outside the newest 500 traces cannot start a pass", () => {
+    const h = setup();
+    for (let i = 0; i < 3; i++) h.trace();
+    for (let i = 0; i < 500; i++) h.trace({ kind: "workflow", ok: true });
+    expect(h.repos.traces.pendingSignals(0, T0)).toEqual([]);
+    expect(h.reflection.checkSignals(T0)).toBe(false);
   });
 
   test("three unread signals in a conversation that went quiet start a pass, at most once an hour", async () => {

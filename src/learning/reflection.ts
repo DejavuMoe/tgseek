@@ -34,7 +34,10 @@ import { z } from "zod";
 import type { Repos } from "../db/repo";
 import { MAX_LESSON_CHARS, type Lesson } from "../db/repo/lessons";
 import type { LearningOrigin } from "../db/repo/outcomes";
-import { MAX_TRACE_SUMMARY_CHARS, MEMBER_TRACE_KINDS, SIGNAL_TRACE_KINDS, TRACE_RETENTION_MS, type AgentTrace, type TraceKind } from "../db/repo/traces";
+import {
+  MAX_RECENT_TRACES, MAX_TRACE_SUMMARY_CHARS, MEMBER_MIN_SIGNALS, MEMBER_TRACE_KINDS, REFLECTION_WINDOW_MS,
+  SIGNAL_TRACE_KINDS, TRACE_RETENTION_MS, type AgentTrace, type TraceKind,
+} from "../db/repo/traces";
 import { loadPersona } from "../llm/persona";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured, parseJsonAnswer } from "../llm/structured";
@@ -49,8 +52,7 @@ import type { PreferenceLearner } from "./preferences";
 import type { LearningBudget, LessonAuthor } from "./safety";
 import type { SkillLifecycle } from "./skills";
 
-/** Hours of traces one reflection pass reads. */
-export const REFLECTION_WINDOW_MS = 72 * 3_600_000;
+export { MEMBER_MIN_SIGNALS, REFLECTION_WINDOW_MS };
 /** `kv_settings` key: the highest trace id a pass has read. */
 export const REFLECTION_CURSOR_KEY = "reflection_trace_cursor";
 export const MAX_SKILL_PROPOSALS = 2;
@@ -60,10 +62,7 @@ export const MAX_GROUPS = 6;
 export const EARLY_SIGNALS = 3;
 export const EARLY_IDLE_MS = 10 * 60_000;
 export const EARLY_GAP_MS = 60 * 60_000;
-/** What a member said that a member group needs before it is worth a call. */
-export const MEMBER_MIN_SIGNALS = 2;
 const MAX_LESSONS = 6;
-const MAX_TRACES = 500;
 const GROUP_TRACES = 80;
 const GLOBAL_MEMORIES = 20;
 const SHOWN_LESSONS = 60;
@@ -325,7 +324,7 @@ export class ReflectionService {
     let due = false;
     try {
       due = this.deps.repos.traces
-        .pendingSignals(this.cursor())
+        .pendingSignals(this.cursor(), now)
         .some((s) => s.signals >= EARLY_SIGNALS && now - s.lastAt >= EARLY_IDLE_MS && this.deps.learningEnabled?.(s.scopeKey) !== false);
     } catch (err) {
       this.deps.log?.debug("checking reflection signals failed", { err });
@@ -355,7 +354,7 @@ export class ReflectionService {
       const cursor = opts.manual ? 0 : this.cursor();
       const head = tracesRepo.maxId();
       const traces = tracesRepo
-        .recent({ since: now - REFLECTION_WINDOW_MS, limit: MAX_TRACES })
+        .recent({ since: now - REFLECTION_WINDOW_MS, limit: MAX_RECENT_TRACES })
         .filter((t) => t.scopeKey === GLOBAL_SCOPE_KEY || this.deps.learningEnabled?.(t.scopeKey) !== false);
       report.traces = traces.length;
       const groups = evidenceGroups(traces, cursor)
