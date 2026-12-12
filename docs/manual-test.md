@@ -263,6 +263,14 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 
 ---
 
+## 9f. Model gateway and delegation
+
+- [ ] Choose a model for group A and leave B on the default. Simulate a 429 on a test provider. Verify rotation and the order of the saved masked rows after another save.
+- [ ] Give a member a small daily token allowance. Verify one localized stop notice, an owner notice and the usage, cache and price reports. Restore the limits.
+- [ ] Give a helper only a 15-minute delete window. Verify old messages and removal of members are refused. Cancel a grant to everyone and reopen the matrix.
+- [ ] In a test group enable each switch, check `/me` and verify a member cannot target someone else. Create and cancel a public reminder. Turn the switch off, request the action, check the owner notice contains no member text and choose Keep off.
+- [ ] Enable resources on a test MCP server, sync a document, then disable resources. Verify reads stop and a failed sync preserves existing documents.
+
 ## 10. MCP
 
 | # | Action | Expected result |

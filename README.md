@@ -16,6 +16,9 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 
 ## Highlights
 
+- [Models, costs and daily budgets](docs/guide/models.md) let you choose a model for one group, add backups per slot and cap a member's usage.
+- [Group self-service and delegation](docs/guide/access.md) lets members mute themselves, leave, delete their own messages or set public reminders. A helper can receive a single moderation tool with a limit on mute duration or message age.
+
 | | |
 | --- | --- |
 | **Zero-config start** | Nothing to fill in before the first start: no bot token, no model key. The service boots with zero channels and zero providers, prints a one-time admin token, and everything else is set up in the console. |

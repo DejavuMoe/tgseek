@@ -84,7 +84,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
 | `src/skills/` | `SKILL.md` 管理、提示词目录（按相关性和过往表现选取）、`skill_read`、使用计数、版本历史、草稿与 `proposeOrApply`（智能体和学习产生的改动）。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
-| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v9`）、类型化仓库。 |
+| `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v10`）、类型化仓库。 |
 | `src/memory/` | 上下文压缩（`compaction.ts`：较早对话的压缩摘要）、夜间整理、混合召回（`search.ts`）、Markdown 知识库（`kb.ts`），以及事实写入路径和每轮提取（`auto-extract.ts`）。自 `v0.6.1` 起还有自述的个人资料（`profile.ts`）、精选笔记（`notes.ts`）、所有者的规则提议（`proposals.ts`）和工作记录写入器（`episodes.ts`）。 |
 | `src/learning/` | 学习与进化（§10.5）：一轮结束后的流水线与结果信号（`pipeline.ts`）、经验（`lessons.ts`）、学习台账（`ledger.ts`）、技能生命周期（`skills.ts`）、所有者偏好（`preferences.ts`）、复盘（`reflection.ts`）、来源规则、文本筛查与每日额度（`safety.ts`），以及与测试共用的接线（`wiring.ts`）。 |
 | `src/kb/` | 基于 Markdown 文件的知识库索引：分块（`chunk.ts`）、`KbIndex`（`index.ts`：按内容哈希建索引、向量、混合搜索、读取规则）、导入与转换（`import.ts`、`convert.ts`、`pdf.ts`）、每轮对话的引用（`citations.ts`），以及由插件导入器供给的同步来源（`sync.ts`）。 |
@@ -113,6 +113,10 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **`v7`** 新增：`usage_events.purpose` 和 `scope_key`（一次模型调用的用途和发生的位置）；`memories` 上的来源与生命周期列 `source`、`confidence`、`use_count`、`last_used_at`、`superseded_at`、`superseded_by`、`superseded_reason` 和 `visibility`；`messages_fts`（已存消息的三元组索引，由触发器保持最新）；`episodes` 及 `episodes_fts` 和 `episode_cursors`（每个队列已读到哪里）；`kb_documents`、`kb_chunks` 及 `kb_chunks_fts`、`kb_embeddings`（`int8` 向量）和 `kb_bindings`。已退役的记忆保留其行，并设置 `superseded_at`。个人资料保存在 `memories` 中，使用只用于记忆的作用域 `<instanceId>:user:<userId>`。
 - **`v8`** 新增：`turn_outcomes`（每个结束的对话轮次一行，以 `turn_id` 为键：作用域、队列、调用者、来源、状态、工具计数、它携带的经验和读取的技能，以及它得到的反馈）和 `turn_replies`（一轮回复在平台上的消息 ID，使表情回应能找到它所属的轮次）；`lessons` 及 `lessons_fts`（类型、作用域、主题、文本、来源、出处、依据、置信度、使用次数、退役相关列）；`learning_events`（台账：类型、操作、状态、来源、依据、改动前后的状态、由谁处理）；`agent_traces` 上的 `turn_id`、`caller_id` 和 `origin` 列；`skills` 上记录过往表现的 `use_count`、`last_used_at`、`recent_uses`、`recent_fails` 和 `tracked_since`。一个会话的结果、回复、经验和台账条目随会话一起删除。
 - **`v9`** 新增：`plugin_scopes`（`plugin_id`、`scope_key`、`enabled`、`updated_by`、`updated_at`：一个会话对某个插件的单独选择；没有这一行时按插件的默认方式处理，§9.7）；`installed_plugins` 的列 `llm_daily_tokens`（`NULL` 表示按默认额度，§9.9）；`kb_sources`（一个同步来源：插件与导入器、名称、知识库、文件夹、来源设置、间隔、开关，以及最近一次运行的数字和错误码）和 `kb_source_docs`（一个来源交付了什么：导入器给出的路径、知识库里的文件、为它保存的全部内容的哈希，以及仅内容本身的 SHA-256，这个值会交还给导入器）。删除一个会话的数据时会删除它的 `plugin_scopes` 行。
+- **`v10`** 为 `provider_models` 新增能力、元数据来源和每百万 Token 的价格，为 `providers` 增加 `api_keys_json`，为 `model_slots` 增加推理强度和有序备用链。会话模型与四项自助开关保存在已有的 `chat_configs.agent_config_json`。`usage_events` 按 `caller_key`、会话和用途记账，`cost_micro_usd` 为空表示未知。按服务本地日累计全局、会话和成员预算，已入库的用量立即使缓存失效。先按权限裁剪工具，超过 24 个时由 `tool_load` 按需附加分组定义。加载状态不代表授权。
+- 提供商接口遮盖已保存的密钥，通过临时的 `apiKeyRefs` 指定要保留的额外密钥。选择有歧义或引用过期时需要重新加载。
+- `acl_rules.limits_json` 可限制 `mod` 的工具列表、禁言秒数和可删除消息的年龄。旧规则保持原有权限。显式指定 `subjectType` 可以区分名为 `everyone` 的用户和同名角色。限时删除以 `messages.sent_at` 记录的平台原始发送时间为准。缺失原始时间的消息（包括升级前的旧消息）不会提交给平台删除。
+- `reminders` 按会话、成员和到期时间保存一次性提醒。发送前先将待发提醒标记为 `sending`，完成后记录为 `sent` 或 `failed`。投递结果不确定时不重发。群成员的自助工具只针对可信调用者。`access_report` 只接受四类固定值，`kv_settings.self_service_requests` 最多保留 300 条、30 天。实际启用需要所有者在所属实例的私聊确认，或通过有权限的设置入口完成。
 - **所有 ID 都是 TEXT。** 会话以作用域键 `<instanceId>:<chat|channel|dm>:<chatId>` 标识；所有者全局记忆使用 `global`。用户按通道实例记录（`known_users`），所有者与 ACL 规则都绑定到实例。
 - **迁移**自 `v1` 起只能增量且幂等；已发布的迁移永不改写。版本比程序新的数据库会被原样拒绝（v0.4 之前的数据库不兼容且不做迁移）。
 - **保留期**：消息和会话事件 30 天，用量事件 30 天，`agent_traces` 30 天，已退役的记忆在退役后 30 天，任务运行记录 90 天，对话轮次的结果 90 天（其回复 ID 30 天），已退役的经验在退役后 90 天，台账条目 180 天（等待批准的条目 30 天后失效）；工作记录没有时间限制，每个会话最多 2 000 条（每天 04:00 后清理，随后执行被动 WAL 检查点、学习相关的例行清理，并启动每日复盘）。

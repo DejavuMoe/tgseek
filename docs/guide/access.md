@@ -92,6 +92,23 @@ What it does and does not do:
 
 If a rule or the persona promises members an action and this switch is off, the bot declines and says that the member may not have it do that here.
 
+## Self-service and limited moderation
+
+Select a group in the permission matrix or open its conversation settings. Each of the four switches starts off. Members need `chat` and the bot needs the corresponding platform rights. `/me` and `/help` show which actions are available here.
+
+| What a member asks | What the switch allows |
+| --- | --- |
+| Mute me for ten minutes | A mute up to the group's limit. Members cannot lift their own mute. |
+| Let me leave | Remove the speaker and allow them to rejoin. No ban. |
+| Delete my last message | Delete only the speaker's recent messages and the bot's own answers to them within the configured window. |
+| Remind me to drink water in an hour | A **public reply in this group**. Up to three pending reminders per person per group, at most 30 days ahead. Members can list or cancel their own reminders. Keep private information out. If the platform times out, the bot skips any automatic retry to avoid a duplicate. |
+
+To **let a helper delete only messages from the last 15 minutes**, grant that person `mod`, select only `mod_delete_batch` and set a 15-minute window. Messages of unknown age are skipped. You can also cap mute duration. Grants combine and the widest applicable grant wins. Check for full access through another role first. Limited moderators cannot pass that grant on.
+
+Giving `mod` to everyone lets members act on others. The chat tool refuses this grant and the console asks for separate confirmation. Use the group switches for self-service.
+
+If a member asks for a disabled self-service action, the bot can notify owners at most once per group and category every 24 hours. The private notice contains the group name, the category and buttons. **Keep off** suppresses that suggestion for 30 days. Changing the group's self-service switches invalidates earlier buttons. A rule, persona or skill saved through a tool can also prompt a warning about a missing switch. The save succeeds and the switch stays unchanged.
+
 ## The language of the bot's own notices
 
 What the bot posts on its own comes in Simplified Chinese or English: pairing, error and status notices, rate limits, join verification (the questions too), the access notices above and learning notices. The language is chosen per conversation, so a group sees notices in its own language.

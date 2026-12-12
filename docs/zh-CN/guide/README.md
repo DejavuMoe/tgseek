@@ -8,6 +8,8 @@
 
 - [快速上手](getting-started.md)：从一个空目录到在群里得到第一个回答。
 
+- [模型、费用与每日预算](models.md)，包括会话模型、备用供应商和如何读懂估算费用。
+
 ## 通道
 
 - [Telegram](channels/telegram.md)：机器人令牌、群隐私模式、长轮询或 webhook。
