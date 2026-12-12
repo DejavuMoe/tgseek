@@ -82,13 +82,20 @@ export interface ProposeContext {
   untrusted?: readonly string[];
   /** What the caller wrote. */
   trusted?: readonly string[];
+  /**
+   * Autonomous work (D5, D13): the proposal waits for confirmation whatever the lesson mode says (`off` still refuses),
+   * and it has no effect until then: a lesson the reach already holds is not reinforced, and nothing is rewritten.
+   * `owner-chat`: the owner is asked in their chat (an owner's run); `console`: it is only listed under Learning
+   * in the console, so no text of a moderator or member reaches an owner's chat.
+   */
+  confirm?: "owner-chat" | "console";
   now?: number;
 }
 
 export type ProposeResult =
   | { status: "added" | "updated" | "pending"; lesson?: Lesson; event: LearningEvent }
   | { status: "reinforced"; lesson: Lesson }
-  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" };
+  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "duplicate" };
 
 export interface TurnLessonQuery {
   scopeKey: string;
@@ -99,8 +106,16 @@ export interface TurnLessonQuery {
   query: string;
   /** Names of the tools the caller is offered in this turn. */
   tools?: Iterable<string>;
+  /**
+   * How close lessons are to the message in meaning (`SemanticRecall.lessonSimilarities`, only those above the model's
+   * floor). A lesson that says what the message is about in other words ranks as if it shared its words.
+   */
+  semantic?: ReadonlyMap<number, number>;
   now?: number;
 }
+
+/** Candidate lessons of a turn, before relevance is weighed (for the lookup by meaning). */
+export type TurnLessonScope = Pick<TurnLessonQuery, "scopeKey" | "callerId" | "includeGlobal">;
 
 export interface TurnLessons {
   ids: number[];
@@ -187,8 +202,10 @@ export class LessonStore {
 
   /** Takes one candidate through screening, routing and the learning mode. Never throws for a refused candidate. */
   propose(candidate: LessonCandidate, ctx: ProposeContext): ProposeResult {
-    const mode = this.deps.mode();
-    if (mode === "off") return { status: "refused", reason: "off" };
+    const configured = this.deps.mode();
+    if (configured === "off") return { status: "refused", reason: "off" };
+    // Autonomous work always waits for a person, whatever the mode.
+    const mode = ctx.confirm ? "confirm" : configured;
     const screened = screenLearnedText(cleanLessonText(candidate.text), {
       maxChars: MAX_LESSON_CHARS, scrub: this.deps.scrub, untrusted: ctx.untrusted, trusted: ctx.trusted,
     });
@@ -213,6 +230,8 @@ export class LessonStore {
     // Only a real rewrite of the named lesson goes on; anything else that is already said counts as said again.
     const isRewrite = rewrites !== null && (!same || (same.id === rewrites.id && normalizeFact(same.text) !== normalizeFact(text)));
     if (same && !isRewrite) {
+      // Saying it again would change a live lesson's confidence: autonomous work has no effect before confirmation.
+      if (ctx.confirm) return { status: "refused", reason: "duplicate" };
       const [lesson] = lessons.adjustConfidence([same.id], REINFORCE_DELTA, now);
       return { status: "reinforced", lesson: lesson ?? same };
     }
@@ -224,7 +243,7 @@ export class LessonStore {
         targetId: rewrites ? String(rewrites.id) : null,
         before: rewrites ? lessonState(rewrites) : null,
         after: proposed,
-      });
+      }, { silent: ctx.confirm === "console" });
       return { status: "pending", event };
     }
     if (rewrites) {
@@ -428,7 +447,10 @@ export class LessonStore {
       .map((lesson) => {
         const kind = lesson.kind as Exclude<LessonKind, "skill">;
         const named = lesson.kind === "tool" && queryTerms.has(lesson.subject.toLowerCase()) ? 0.5 : 0;
-        return { lesson, kind, score: relevance(queryTerms, lesson.text) * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
+        const meaning = Math.max(0, q.semantic?.get(lesson.id) ?? 0);
+        // Words or meaning, whichever finds the lesson more relevant.
+        const about = Math.max(relevance(queryTerms, lesson.text), meaning);
+        return { lesson, kind, score: about * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
       })
       .sort((a, b) => b.score - a.score || b.lesson.id - a.lesson.id);
     const taken: Lesson[] = [];
@@ -459,6 +481,11 @@ export class LessonStore {
       ...group("tool", "About tools:", (l) => `- ${l.subject}: ${l.text}`),
     ].join("\n");
     return { ids: taken.map((l) => l.id), section };
+  }
+
+  /** The lessons a turn may carry before they are weighed: what `forTurn` chooses from, for the lookup by meaning. */
+  candidatesFor(q: TurnLessonScope): Lesson[] {
+    return this.deps.repos.lessons.candidates(q);
   }
 
   /** Lines returned with a skill when it is read in a conversation. */

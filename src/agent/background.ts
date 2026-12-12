@@ -14,6 +14,8 @@ import { BG_MAX_ITERATIONS_DEFAULT } from "../settings";
 import type { ToolExecutor } from "../tools/executor";
 import { ToolError, type ToolContext } from "../tools/types";
 import { TaskTracker } from "../util/tasks";
+import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
+import { personOriginOf } from "../learning/safety";
 import { TurnTranscript } from "./transcript";
 
 export const MAX_CONCURRENT_BG_TASKS = 4;
@@ -59,6 +61,8 @@ interface BackgroundTaskDeps {
   lessons?: (ctx: ToolContext, query: string) => string | null;
   /** Daily model budgets: a task is not started, and stops, once one is used up. */
   budget?: Pick<BudgetGate, "admit">;
+  /** Told once when a task that ran ended (its outcome is recorded and it may teach under its creator's authority; LN-1). Must not throw. */
+  autonomous?: (run: AutonomousRun) => void;
 }
 
 export class BackgroundTaskManager {
@@ -181,6 +185,26 @@ export class BackgroundTaskManager {
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([cancelled, timeout]);
     let body: string;
+    // The run's own record, for the outcome and for what it may teach: tool names and skills, never what the tools returned.
+    const toolRuns: Array<{ name: string; isError: boolean }> = [];
+    const skillsRead = new Set<string>();
+    let turnId = "";
+    const ended = (status: AutonomousRun["status"], summary: string) => {
+      if (!turnId) return;
+      try {
+        this.deps.autonomous?.({
+          runKind: "bg", turnId, scopeKey: task.scopeKey, threadId: task.threadId, laneKey: `bg:${task.id}`,
+          creatorUserId: ctx.caller.id,
+          creatorOrigin: personOriginOf({ isOwner: task.caller.isOwner, caps: ctx.caller.caps, scope: ctx.scope, userId: ctx.caller.id }),
+          // A task an event-triggered goal run started inherits the mark: text of other members is behind it.
+          trigger: ctx.untrustedInput ? "event" : "creator",
+          title: task.title, objective: task.prompt, status, summary, toolRuns, skillIds: [...skillsRead],
+          startedAt: task.startedAt ?? Date.now(), endedAt: Date.now(),
+        });
+      } catch (err) {
+        ctx.log.debug("recording the background task for learning failed", { taskId: task.id, err });
+      }
+    };
     // The result is posted to the conversation that started the task, in its language.
     const locale = chatLocale(ctx.services.repos.settings, task.scopeKey);
     try {
@@ -194,6 +218,7 @@ export class BackgroundTaskManager {
         { scopeKey: task.scopeKey, threadId: task.threadId, laneKey: `bg:${task.id}`, callerId: ctx.caller.id },
       );
       transcript.user(task.prompt);
+      turnId = transcript.turnId;
       const result = await runAgentLoop(this.deps.llm, {
         slot: "agent",
         purpose: "background",
@@ -216,6 +241,11 @@ export class BackgroundTaskManager {
             this.step(task, td("chat.background.stepRun", { tool: call.name }));
             const outcome = await runner.run(call, limits);
             transcript.tool(call, outcome);
+            toolRuns.push({ name: call.name, isError: outcome.isError });
+            if (call.name === "skill_read" && !outcome.isError) {
+              const id = skillIdOfCall(call.argumentsJson);
+              if (id) skillsRead.add(id);
+            }
             signal.throwIfAborted();
             this.step(task, td(outcome.isError ? "chat.background.stepFailed" : "chat.background.stepDone", { tool: call.name }));
             return outcome;
@@ -227,8 +257,10 @@ export class BackgroundTaskManager {
       transcript.assistant(body);
       task.resultSummary = body.length > 2_000 ? `${body.slice(0, 2_000)}…` : body;
       task.status = "done";
+      ended("ok", body);
     } catch (err) {
       if (cancelled.aborted) return;
+      if (!(err instanceof BudgetExhaustedError)) ended(timeout.aborted ? "timeout" : "failed", "");
       body = t(locale, timeout.aborted ? "chat.background.timeout" : err instanceof BudgetExhaustedError ? "chat.background.budget" : "chat.background.failed");
       task.error = timeout.aborted ? body : this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 500);
       task.status = "failed";

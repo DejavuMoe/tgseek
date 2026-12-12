@@ -1,3 +1,4 @@
+import type { AutonomousRun } from "../src/learning/autonomous";
 import { afterEach, describe, expect, test } from "bun:test";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
@@ -451,6 +452,23 @@ describe("JobRunner", () => {
       ["user", "tool_call", "tool_result", "assistant"],
       ["user", "assistant"],
     ]);
+  });
+
+  test("an agent job's end is reported for learning with its tool record and creator; other job kinds report nothing", async () => {
+    const runs: AutonomousRun[] = [];
+    const fetch = { id: "f", name: "web_fetch_clean", argumentsJson: JSON.stringify({ url: "https://news.example/" }) };
+    const r = runnerWorld((i) => (i === 0 ? { toolCalls: [fetch] } : { text: "早上好" }), { autonomous: (run) => void runs.push(run) });
+    const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "发早安", allowedTools: ["web_fetch_clean"] });
+    expect((await r.runner.run(j)).status).toBe("done");
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      runKind: "job", scopeKey: GROUP_SCOPE, laneKey: `job:${j.id}`, trigger: "creator", objective: "发早安", status: "ok", summary: "早上好",
+      creatorUserId: j.createdBy, skillIds: [],
+    });
+    expect(runs[0]!.toolRuns.map((t) => t.name)).toEqual(["web_fetch_clean"]);
+    expect(runs[0]!.turnId).toBeTruthy();
+    await r.runner.run(r.job({ jobKind: "digest", cronExpr: "0 9 * * *" }));
+    expect(runs).toHaveLength(1);
   });
 
   test("agent jobs stop at the chatMaxIterations tool-round limit read on each run", async () => {

@@ -101,7 +101,10 @@ export interface LessonAuthor {
  *   that conversation: a lesson of the conversation, about answering them, or
  *   about a tool or skill as used there;
  * - a member's evidence teaches only how to answer that member there;
- * - an autonomous run's evidence and untrusted text store nothing by themselves.
+ * - an autonomous run's evidence and untrusted text store nothing by themselves:
+ *   the bare `autonomous` label is never trusted. A run teaches only through
+ *   `verifyAutonomousAuthor`, which names the creator's origin after checking
+ *   their role again; that origin is what is passed here.
  *
  * Null means the candidate is dropped.
  */
@@ -125,6 +128,69 @@ export function reachFor(author: LessonAuthor, about: LessonAbout, subject?: str
     default:
       return null;
   }
+}
+
+/** The origins a person can have in a conversation; `autonomous` and `untrusted` are not people. */
+export type PersonOrigin = "owner" | "moderator" | "member";
+
+const PERSON_RANK: Record<PersonOrigin, number> = { owner: 3, moderator: 2, member: 1 };
+
+const isPerson = (origin: LearningOrigin | null | undefined): origin is PersonOrigin => origin === "owner" || origin === "moderator" || origin === "member";
+
+/** The narrower of two origins; null when either is not a person (`autonomous`, `untrusted`, unknown). */
+export function narrowerOrigin(a: LearningOrigin | null | undefined, b: LearningOrigin | null | undefined): PersonOrigin | null {
+  if (!isPerson(a) || !isPerson(b)) return null;
+  return PERSON_RANK[a] <= PERSON_RANK[b] ? a : b;
+}
+
+/**
+ * What someone is in a conversation, from what the trusted directories say about them: an owner, someone who may
+ * manage it (a `mod` grant, or their own direct chat), or a member who may talk. Null when they may not even talk
+ * there (no `chat`) or are unknown. The same split a live turn uses (`callerCanManage`).
+ */
+export function personOriginOf(who: {
+  isOwner: boolean;
+  caps: ReadonlySet<string>;
+  scope: { type: string; chatId: string };
+  userId: string | null;
+}): PersonOrigin | null {
+  if (who.userId === null) return null;
+  if (who.isOwner) return "owner";
+  if (!who.caps.has("chat")) return null;
+  return who.caps.has("mod") || (who.scope.type === "dm" && who.scope.chatId === who.userId) ? "moderator" : "member";
+}
+
+/** Looks up what a person is in a conversation right now (owner directory and access rules); null when they may not talk there. */
+export type CreatorCheck = (scopeKey: string, userId: string) => Promise<PersonOrigin | null>;
+
+/** What a finished autonomous run says about whose it was. */
+export interface AutonomousAuthorship {
+  scopeKey: string;
+  /** The person who created the goal, job or task; null for the console or an anonymous sender. */
+  creatorUserId: string | null;
+  /** The creator's origin when the run was recorded. */
+  creatorOrigin: LearningOrigin | null;
+  /** `event`: started by text of other members or a webhook. */
+  trigger: "creator" | "event";
+}
+
+/**
+ * Whose evidence a finished autonomous run is, checked again now (D5):
+ *
+ * - a run started by an event teaches nothing;
+ * - a run without a person behind it (the console, an anonymous sender) teaches nothing;
+ * - the creator's role is looked up again, and the origin is the narrower of what it was when the run happened and
+ *   what it is now, so an owner who lost ownership, or a moderator who lost `mod`, reaches no further than they do
+ *   today, and someone who may no longer talk there reaches nowhere (null).
+ *
+ * The result goes to `reachFor` like the author of a live turn. It never raises authority: a run recorded as a
+ * member's stays a member's however the creator's role grew since.
+ */
+export async function verifyAutonomousAuthor(run: AutonomousAuthorship, check: CreatorCheck): Promise<LessonAuthor | null> {
+  if (run.trigger !== "creator" || run.creatorUserId === null || !isPerson(run.creatorOrigin)) return null;
+  const now = await check(run.scopeKey, run.creatorUserId);
+  const origin = narrowerOrigin(run.creatorOrigin, now);
+  return origin ? { origin, scopeKey: run.scopeKey, userId: run.creatorUserId } : null;
 }
 
 /** Whether an origin may write a lesson of this reach at all (used when a stored proposal is approved later). */

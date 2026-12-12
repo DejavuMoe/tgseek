@@ -17,6 +17,13 @@ export function toOrigin(raw: string | null | undefined, fallback: LearningOrigi
   return (LEARNING_ORIGINS as readonly string[]).includes(raw ?? "") ? (raw as LearningOrigin) : fallback;
 }
 
+/**
+ * What produced a turn outcome: a live conversation turn, or a run nobody typed
+ * (a persistent goal, a scheduled agent job, a background task).
+ */
+export const RUN_KINDS = ["live", "goal", "job", "bg"] as const;
+export type RunKind = (typeof RUN_KINDS)[number];
+
 /** Where an explicit feedback signal came from. */
 export type FeedbackSource = "reaction" | "message";
 
@@ -47,11 +54,25 @@ export interface TurnOutcome {
   lessons: number[];
   /** Ids of the skills the turn read. */
   skills: string[];
+  /** `live` for a conversation turn; otherwise the kind of autonomous run (`origin` is then `autonomous` or `untrusted`). */
+  runKind: RunKind;
+  /** The person an autonomous run belongs to (whoever created the goal, job or task); null for a live turn. */
+  creatorUserId: string | null;
+  /**
+   * The authority the creator had when the run was created. Only a record: whether and how far the run teaches is decided
+   * again, from the creator's current role, when something is learned from it (`LearningPipeline.autonomousEnded`).
+   */
+  creatorOrigin: LearningOrigin | null;
   startedAt: number;
   endedAt: number;
 }
 
-export type NewTurnOutcome = Omit<TurnOutcome, "feedback" | "feedbackSource" | "retried" | "threadId"> & { threadId?: string };
+export type NewTurnOutcome = Omit<TurnOutcome, "feedback" | "feedbackSource" | "retried" | "threadId" | "runKind" | "creatorUserId" | "creatorOrigin"> & {
+  threadId?: string;
+  runKind?: RunKind;
+  creatorUserId?: string | null;
+  creatorOrigin?: LearningOrigin | null;
+};
 
 interface Row {
   turn_id: string;
@@ -71,6 +92,9 @@ interface Row {
   retried: number;
   lessons_json: string;
   skills_json: string;
+  run_kind: string;
+  creator_user_id: string | null;
+  creator_origin: string;
   started_at: number;
   ended_at: number;
 }
@@ -106,6 +130,9 @@ function toOutcome(row: Row): TurnOutcome {
     retried: row.retried === 1,
     lessons: parseList(row.lessons_json, isId),
     skills: parseList(row.skills_json, isText),
+    runKind: (RUN_KINDS as readonly string[]).includes(row.run_kind) ? (row.run_kind as RunKind) : "live",
+    creatorUserId: row.creator_user_id,
+    creatorOrigin: row.creator_origin ? toOrigin(row.creator_origin) : null,
     startedAt: row.started_at,
     endedAt: row.ended_at,
   };
@@ -134,9 +161,9 @@ export class OutcomesRepo {
       .query(
         `INSERT OR IGNORE INTO turn_outcomes
            (turn_id, scope_key, thread_id, lane_key, caller_id, origin, trigger_message_id, status, tool_calls, tool_errors,
-            hit_limit, guard_fired, lessons_json, skills_json, started_at, ended_at)
+            hit_limit, guard_fired, lessons_json, skills_json, run_kind, creator_user_id, creator_origin, started_at, ended_at)
          VALUES ($turn_id, $scope_key, $thread_id, $lane_key, $caller_id, $origin, $trigger, $status, $tool_calls, $tool_errors,
-            $hit_limit, $guard_fired, $lessons, $skills, $started_at, $ended_at)`,
+            $hit_limit, $guard_fired, $lessons, $skills, $run_kind, $creator_user_id, $creator_origin, $started_at, $ended_at)`,
       )
       .run({
         turn_id: o.turnId,
@@ -153,6 +180,9 @@ export class OutcomesRepo {
         guard_fired: o.guardFired ? 1 : 0,
         lessons: JSON.stringify([...new Set(o.lessons)].slice(0, 50)),
         skills: JSON.stringify([...new Set(o.skills)].slice(0, 50)),
+        run_kind: o.runKind ?? "live",
+        creator_user_id: o.creatorUserId ?? null,
+        creator_origin: o.creatorOrigin ?? "",
         started_at: o.startedAt,
         ended_at: o.endedAt,
       });
@@ -182,6 +212,17 @@ export class OutcomesRepo {
     return this.db
       .query("UPDATE turn_outcomes SET feedback = ?, feedback_source = ? WHERE turn_id = ? AND feedback <> ?")
       .run(feedback, feedback === 0 ? null : source, turnId, feedback).changes > 0;
+  }
+
+  /**
+   * Claims the right to count a turn's feedback of one polarity on the lessons it carried (`lessons.corrected_count`
+   * and `praised_count`). True once per turn and polarity, however often the turn's feedback flips back and forth.
+   */
+  claimFeedbackCount(turnId: string, feedback: -1 | 1): boolean {
+    const bit = feedback < 0 ? 1 : 2;
+    return this.db
+      .query("UPDATE turn_outcomes SET feedback_counted = feedback_counted | ? WHERE turn_id = ? AND (feedback_counted & ?) = 0")
+      .run(bit, turnId, bit).changes > 0;
   }
 
   /** Marks a turn as asked again; false when it already was. */
@@ -259,7 +300,7 @@ export class OutcomesRepo {
            SUM(hit_limit) AS hitLimit,
            SUM(lessons_json <> '[]') AS withLessons,
            SUM(skills_json <> '[]') AS withSkills
-         FROM turn_outcomes WHERE ended_at >= $since AND ended_at < $until ${scoped}`,
+         FROM turn_outcomes WHERE run_kind = 'live' AND ended_at >= $since AND ended_at < $until ${scoped}`,
       )
       .get({ since, until, ...(scopeKey === undefined ? {} : { scope: scopeKey }) });
     const n = (v: number | null | undefined) => v ?? 0;

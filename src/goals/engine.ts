@@ -5,6 +5,8 @@
  */
 import { promptMemoryLines, RELATED_MEMORIES } from "../agent/conversation";
 import { TurnTranscript } from "../agent/transcript";
+import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
+import { personOriginOf } from "../learning/safety";
 import type { AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import type { Repos } from "../db/repo";
@@ -102,6 +104,8 @@ export interface GoalEngineDeps {
   lessons?: (ctx: ToolContext, query: string) => string | null;
   /** Daily model budgets: a wakeup is skipped, not failed, once one is used up. */
   budget?: Pick<BudgetGate, "admit">;
+  /** Told once when a wakeup that ran ended (its outcome is recorded and, for a creator's run, it may teach; LN-1). Must not throw. */
+  autonomous?: (run: AutonomousRun) => void;
 }
 
 /** A one-shot follow-up that met a used-up budget is tried again after this long. */
@@ -375,6 +379,7 @@ export class GoalEngine {
       services: this.deps.services(),
       log,
       goalId: goal.id,
+      ...(untrusted ? { untrustedInput: true } : {}),
     };
     const target = cfg ? (cfg.chatType === "private" ? "the private chat" : `"${cfg.title}"`) : `conversation ${goal.scopeKey}`;
     const messages = this.prompt(goal, trigger, target, eventContext, this.deps.snapshot?.(ctx), this.deps.lessons?.(ctx, `${goal.title} ${goal.objective}`));
@@ -387,6 +392,23 @@ export class GoalEngine {
     );
     const last = messages[messages.length - 1];
     transcript.user(`[${trigger}] ${last && typeof last.content === "string" ? last.content : goal.objective}`);
+    // The run's own record, for the outcome and for what it may teach: tool names and skills, never what the tools returned.
+    const toolRuns: Array<{ name: string; isError: boolean }> = [];
+    const skillsRead = new Set<string>();
+    const ended = (status: AutonomousRun["status"], summary: string) => {
+      try {
+        this.deps.autonomous?.({
+          runKind: "goal", turnId: transcript.turnId, scopeKey: goal.scopeKey, laneKey: `goal:${goal.id}`,
+          creatorUserId: callerId, creatorOrigin: personOriginOf({ isOwner, caps, scope, userId: callerId }),
+          // Text of other members or a webhook started this run: it is recorded and never learned from.
+          trigger: untrusted ? "event" : "creator",
+          title: goal.title, objective: `${goal.objective}${goal.successCriteria ? `\nSuccess criteria: ${goal.successCriteria}` : ""}`,
+          status, summary, toolRuns, skillIds: [...skillsRead], startedAt, endedAt: this.now(),
+        });
+      } catch (err) {
+        log.debug("recording the goal run for learning failed", { err });
+      }
+    };
     let text: string;
     try {
       const result = await runAgentLoop(this.deps.llm, {
@@ -399,16 +421,25 @@ export class GoalEngine {
         messages,
         tools: this.deps.executor.runner(ctx, undefined, { lane: `goal:${goal.id}`, keep: ["goal_manage"] }),
         signal,
-        onToolRun: (call, outcome) => transcript.tool(call, outcome),
+        onToolRun: (call, outcome) => {
+          transcript.tool(call, outcome);
+          toolRuns.push({ name: call.name, isError: outcome.isError });
+          if (call.name === "skill_read" && !outcome.isError) {
+            const id = skillIdOfCall(call.argumentsJson);
+            if (id) skillsRead.add(id);
+          }
+        },
         log,
       });
       signal.throwIfAborted();
       text = this.scrub(result.text.trim());
       transcript.assistant(text);
+      ended("ok", text);
     } catch (err) {
       // A run cut short by shutdown leaves the goal as it was: it is due again after the restart.
       if (this.shutdown.signal.aborted) return null;
       if (err instanceof BudgetExhaustedError) return this.skipForBudget(goal, trigger, timed, startedAt);
+      ended(signal.aborted ? "timeout" : "failed", "");
       const reason = signal.aborted ? td("goals.run.timedOut") : td("goals.run.failed", { error: errorParam(err) });
       log.warn("goal run failed", { error: this.scrub(reason) });
       return this.recordFailure(goal, trigger, timed, reason, startedAt);

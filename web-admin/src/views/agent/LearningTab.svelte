@@ -84,6 +84,7 @@
       mode(t("lrn.modes.skill"), modes.learningMode),
       flag(t("lrn.modes.reflection"), modes.reflectionEnabled),
       flag(t("lrn.modes.weekly"), modes.learningWeeklySummary),
+      flag(t("lrn.modes.autonomous"), modes.autonomousLearningEnabled ?? true),
     ];
   }
 </script>

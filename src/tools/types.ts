@@ -20,6 +20,7 @@ import type { Logger } from "../logger";
 import type { KnowledgeBase } from "../memory/kb";
 import type { ProfileStore } from "../memory/profile";
 import type { MemoryEmbedder, MemoryRecall } from "../memory/search";
+import type { SemanticRecall } from "../memory/semantic";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
 import type { SecretsVault } from "../secrets/vault";
@@ -76,6 +77,8 @@ export interface ToolServices {
   memoryEmbedder?: MemoryEmbedder;
   /** Recall with the shared vector cache and thresholds; absent in minimal setups, where tools search lexically. */
   memoryRecall?: Pick<MemoryRecall, "recall">;
+  /** Episodes found by words and meaning (`session_search`); absent: the word index alone. */
+  semanticRecall?: Pick<SemanticRecall, "episodes">;
   /** Self-stated user profiles (`memory_save` with `scope: "me"`, `memory_profile`). */
   profileStore?: ProfileStore;
   background?: BackgroundTaskManager;
@@ -158,6 +161,11 @@ export interface ToolContext {
   backgroundTaskId?: string;
   /** Set while a persistent goal wakeup is running the tools (trusted: set by `GoalEngine`). */
   goalId?: string;
+  /**
+   * The run was started by an event (text of other members, a webhook): nothing is learned from it, and a background
+   * task it starts inherits the mark. Set by `GoalEngine`, never by a model.
+   */
+  untrustedInput?: boolean;
   /** Facts about the live trigger message, taken from the channel event (never from model output). */
   turn?: {
     /** Author of the message the trigger replies to, when it is a user. */

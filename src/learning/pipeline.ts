@@ -139,7 +139,7 @@ export function reactionSentiment(emoji: readonly string[]): -1 | 0 | 1 {
   return positive ? 1 : 0;
 }
 
-const LearningPassSchema = z.object({
+export const LearningPassSchema = z.object({
   lessons: z
     .array(
       z.object({
@@ -289,8 +289,12 @@ export class LearningPipeline {
     const recent = previous && turn.startedAt - previous.endedAt <= REPHRASE_WINDOW_MS ? previous : null;
     if (recent && !recent.retried && turn.userText.trim()) {
       const before = sessionEvents.turn(recent.turnId).find((e) => e.kind === "user")?.content ?? "";
-      if (isRephrase(before, turn.userText) && outcomes.markRetried(recent.turnId) && record) {
-        traces.record({ ...trace, kind: "retry", summary: this.scrub(clip(turn.userText, TRACE_TEXT_CHARS)), ok: false, turnId: recent.turnId });
+      if (isRephrase(before, turn.userText) && outcomes.markRetried(recent.turnId)) {
+        // Asked again right away: the lessons that turn carried did not help (counted once per turn).
+        this.countFeedback(recent, -1);
+        if (record) {
+          traces.record({ ...trace, kind: "retry", summary: this.scrub(clip(turn.userText, TRACE_TEXT_CHARS)), ok: false, turnId: recent.turnId });
+        }
       }
     }
     // It worked after the turn before had not, or after a tool had failed first.
@@ -301,6 +305,15 @@ export class LearningPipeline {
       traces.record({ ...trace, kind: "success", summary: this.scrub(clip(turn.userText, TRACE_TEXT_CHARS)) || "recovered", ok: true, turnId: turn.turnId });
     }
     return { previous, recovered };
+  }
+
+  /**
+   * Counts what followed a turn on the lessons it carried (`corrected_count` / `praised_count`), once per turn and
+   * polarity: a reaction taken back and given again, or a correction after a retry, does not count twice.
+   */
+  private countFeedback(outcome: Pick<TurnOutcome, "turnId" | "lessons">, feedback: -1 | 1): void {
+    if (outcome.lessons.length === 0) return;
+    if (this.deps.repos.outcomes.claimFeedbackCount(outcome.turnId, feedback)) this.deps.repos.lessons.recordFeedback(outcome.lessons, feedback);
   }
 
   /**
@@ -323,6 +336,7 @@ export class LearningPipeline {
         ok: feedback > 0, createdAt: now,
       });
     }
+    this.countFeedback(outcome, feedback);
     this.deps.lessons.onTurnFeedback(outcome.lessons, feedback, now);
     if (feedback < 0 && outcome.skills.length && outcome.status === "ok") skills.markFailed(outcome.skills);
     return true;
