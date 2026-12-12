@@ -1,0 +1,11 @@
+Origin: tgseek-test
+Suite: testing
+Codename: testing
+Date: Sat, 12 Dec 2026 15:36:08 UTC
+Architectures: all amd64
+Components: main
+SHA256:
+ 01716c540d8a8a4bfc6bc9ea8e9a4596d51d30d922f63ddcd56c57e0453eb704        884 main/binary-amd64/Packages
+ f79317d80332d9fcdff65ef1197d3abcc19ae8b697e92349a4ed8819906c584c        384 main/binary-amd64/Packages.gz
+ e072e81c19f2eab02b235dc1d565ceac0a3913bdc9715a55c025fd6e92a276b1        282 main/binary-all/Packages
+ d730799acfb727b983a4816146e0ceaf67185ffce9bf697be7b515aa95ae3872        216 main/binary-all/Packages.gz

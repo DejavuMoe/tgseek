@@ -12,6 +12,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { redact } from "../logger";
+import { findToolboxExecutable, toolboxSearchPaths } from "../sandbox/toolbox";
 import {
   deliverNotification,
   MCP_MAX_BYTES,
@@ -41,11 +42,50 @@ interface Pending {
 
 type Child = Bun.Subprocess<"pipe", "pipe", "pipe">;
 
+/** Commands the image does not carry but the sandbox toolbox can provide (an owner installs them there). */
+const TOOLBOX_COMMANDS: readonly string[] = ["python3"];
+
+/** Where an owner puts what stays installed (`<DATA_DIR>/sandbox/toolbox`). */
+function toolboxOf(dataDir: string): string {
+  return join(dataDir, "sandbox", "toolbox");
+}
+
+/**
+ * The program for a stdio command: the one on `PATH`, else (for `python3`) the toolbox's own: `bin/python3`, a
+ * Debian package's `usr/bin/python3`, or a Python `uv` installed. `toolbox` is set when the toolbox supplies it, and
+ * the child then also gets the toolbox's `PATH` and `LD_LIBRARY_PATH` (its libraries are not in the image).
+ */
+export function resolveStdioCommand(command: string, dataDir: string, pathEnv: string = process.env.PATH ?? ""): { executable: string; toolbox?: string } | null {
+  const found = Bun.which(command, { PATH: pathEnv });
+  if (found) return { executable: found };
+  if (!TOOLBOX_COMMANDS.includes(command)) return null;
+  const toolbox = toolboxOf(dataDir);
+  const executable = findToolboxExecutable(toolbox, command);
+  return executable ? { executable, toolbox } : null;
+}
+
+/** Allowed stdio commands that cannot be started now: the console says so before a server is saved. */
+export function missingStdioCommands(dataDir: string | undefined, pathEnv: string = process.env.PATH ?? ""): string[] {
+  if (!dataDir) return [];
+  return STDIO_COMMANDS.filter((command) => resolveStdioCommand(command, dataDir, pathEnv) === null);
+}
+
+/** What to tell an operator whose server needs a program the image does not have. */
+export function missingCommandHelp(command: string): string {
+  if (command === "python3") {
+    return "MCP stdio command python3 was not found: the image has no Python. Ask an owner to install it into the sandbox toolbox, " +
+      "from the owner sandbox with `uv python install` (or `tgseek-pkg install python3`), then connect this server again.";
+  }
+  return `MCP stdio command ${command} was not found.`;
+}
+
 /** The environment of a stdio server: nothing of the host's but `PATH` and the time zone. */
-export function stdioEnvironment(config: McpServerConfig, workDir: string, secrets: Record<string, string>): Record<string, string> {
+export function stdioEnvironment(config: McpServerConfig, workDir: string, secrets: Record<string, string>, toolbox?: string): Record<string, string> {
   const home = join(workDir, "home");
+  const search = toolbox ? toolboxSearchPaths(toolbox) : undefined;
   return {
-    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    PATH: toolbox ? `${search!.PATH.split(":").slice(0, 3).join(":")}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}` : process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    ...(search ? { LD_LIBRARY_PATH: search.LD_LIBRARY_PATH } : {}),
     ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
     LANG: "C.UTF-8",
     HOME: home,
@@ -165,8 +205,9 @@ export class StdioTransport implements McpTransport {
       throw new Error("MCP stdio command is not allowed.");
     }
     if (!this.options.dataDir) throw new Error("MCP stdio servers need a data directory.");
-    const executable = Bun.which(config.command, { PATH: process.env.PATH ?? "" });
-    if (!executable) throw new Error(`MCP stdio command ${config.command} was not found.`);
+    const resolved = resolveStdioCommand(config.command, this.options.dataDir);
+    if (!resolved) throw new Error(missingCommandHelp(config.command));
+    const executable = resolved.executable;
     const workDir = join(this.options.dataDir, "mcp-work", config.id);
     mkdirSync(join(workDir, "home"), { recursive: true, mode: 0o700 });
     const secrets: Record<string, string> = {};
@@ -177,7 +218,7 @@ export class StdioTransport implements McpTransport {
     }
     const child = Bun.spawn([executable, ...config.args], {
       cwd: workDir,
-      env: stdioEnvironment(config, workDir, secrets),
+      env: stdioEnvironment(config, workDir, secrets, resolved.toolbox),
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

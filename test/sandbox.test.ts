@@ -666,12 +666,14 @@ describe("launcher (SB-1 to SB-6)", () => {
 
   test.skipIf(!LINUX)("operator variables and the toolbox reach commands; managed names and the report token do not", async () => {
     const { runner: r } = runner({ sandboxEnv: { SBX_FOO: "bar", PATH: "/evil", LD_PRELOAD: "/evil.so", TGSEEK_SANDBOX_REPORT: "x" } });
-    const out = await r.exec('echo "$SBX_FOO|$PATH|[$LD_PRELOAD]"; env | grep -c "^TGSEEK_" || true');
-    const [vars, count] = out.stdout.trim().split("\n");
+    // The only TGSEEK_ names a command sees are the toolbox's own (TB-1, TB-4): the operator's TGSEEK_SANDBOX_REPORT
+    // and the runner's report token never arrive.
+    const out = await r.exec('echo "$SBX_FOO|$PATH|[$LD_PRELOAD]"; env | grep "^TGSEEK_" | cut -d= -f1 | sort | tr "\\n" " "; echo');
+    const [vars, names] = out.stdout.trim().split("\n");
     const toolbox = path.join(path.dirname(r.root), "toolbox");
     expect(vars).toStartWith(`bar|${toolbox}/bin:`);
     expect(vars).toEndWith("|[]");
-    expect(count).toBe("0");
+    expect(names!.trim()).toBe("TGSEEK_TOOLBOX TGSEEK_TOOLBOX_MAX_BYTES");
     for (const dir of ["bin", "lib", "usr/bin", "usr/lib", "etc/fonts"]) {
       expect(statSync(path.join(toolbox, dir)).mode & 0o777).toBe(0o755);
     }

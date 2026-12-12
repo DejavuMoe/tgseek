@@ -20,6 +20,30 @@ export interface RuntimeSandboxSnapshot {
   limits?: { maxProcs: number; maxCpuSec: number; maxMemMiB: number };
   /** What this kernel does not provide (from the launcher's probe); absent when unknown. */
   kernel?: { procVisible: boolean; proxyKernelEnforced: boolean; signalScope: boolean };
+  /** The shared toolbox: what is installed in it (recent first, bounded) and how full it is. Names are already redacted. */
+  toolbox?: { totalBytes: number; maxBytes: number; count: number; tools: ReadonlyArray<{ name: string; version: string; kind: string }> };
+}
+
+const GIB = 1024 ** 3;
+
+function gib(bytes: number): string {
+  return (bytes / GIB).toFixed(bytes < 10 * GIB ? 1 : 0);
+}
+
+/**
+ * The toolbox line: what the shared toolbox already holds, so the model does not install it again, and how an owner
+ * adds more. Members only read and run it.
+ */
+function toolboxLine(s: RuntimeSandboxSnapshot): string | null {
+  const t = s.toolbox;
+  if (!t) return null;
+  const used = `${gib(t.totalBytes)} of ${gib(t.maxBytes)} GiB used`;
+  const named = t.tools.map((tool) => `${tool.name}${tool.version ? ` ${tool.version}` : ""} (${tool.kind})`);
+  const more = t.count > t.tools.length ? `, and ${t.count - t.tools.length} more (\`tgseek-pkg list\` shows all)` : "";
+  const have = named.length ? `installed: ${named.join(", ")}${more}` : "nothing installed yet";
+  if (!s.isOwner) return `- Toolbox (shared tools on PATH, read-only for this member; ${used}): ${have}.`;
+  const full = t.totalBytes >= t.maxBytes ? " The toolbox is over its size cap: installing is refused until something is removed in the console (nothing is removed automatically)." : "";
+  return `- Toolbox (tools that stay installed across restarts and are shared with members; ${used}): ${have}. Check \`tgseek-pkg list\` before installing again. Install Debian packages without root with \`tgseek-pkg install <package>\`; \`uv tool install\`, \`uv python install\` and \`npm install -g\` also persist here.${full}`;
 }
 
 /** The sandbox caveats a command should know about, as English sentences. */
@@ -78,6 +102,8 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
       }
       const caveats = sandboxCaveats(s);
       if (caveats.length) lines.push(`- Sandbox limits: ${caveats.join("; ")}.`);
+      const toolbox = toolboxLine(s);
+      if (toolbox) lines.push(toolbox);
     } else {
       lines.push("- Sandbox: not available to this caller or in this conversation.");
     }

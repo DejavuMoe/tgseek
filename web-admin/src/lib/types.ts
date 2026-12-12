@@ -176,6 +176,22 @@ export interface SandboxEnvironment {
   available: boolean; landlockAbi: number; procVisible: boolean; proxyKernelEnforced: boolean; signalScope: boolean;
   network: "direct" | "proxy" | "blocked";
 }
+/** One installed tool of the shared sandbox toolbox (`GET /api/sandbox/toolbox`). */
+export interface ToolboxTool {
+  id: string; name: string; version: string; kind: "deb" | "npm" | "uv" | "binary" | "browser" | "other";
+  source: string; installCmd: string; sizeBytes: number; installedAt: string; lastUsedAt: string | null;
+  /** A dependency installed for another tool. */
+  auto: boolean; dependents: string[];
+}
+export interface ToolboxSnapshot {
+  totalBytes: number; maxBytes: number; over: boolean;
+  /** Bytes in the toolbox that no listed tool owns (caches, temporary files). */
+  otherBytes: number;
+  tools: ToolboxTool[];
+  /** What was removed, with the command that installs it again. */
+  history: Array<{ id: string; name: string; version: string; kind: string; installCmd: string; removedAt: string }>;
+  scannedAt: string | null;
+}
 /** One route of `POST /api/proxy/test`. */
 export type EgressProbe =
   | { status: "ok"; ms: number; ownIp: boolean; warp?: string; colo?: string }
@@ -212,6 +228,8 @@ export interface RuntimeSettingsValues {
   sandboxEnv?: Record<string, string>;
   /** Per-command limits of owner commands: processes and threads, CPU seconds, private memory in MiB (v0.6.6). */
   sandboxMaxProcs?: number; sandboxMaxCpuSec?: number; sandboxMaxMemMiB?: number;
+  /** Size cap of the shared toolbox in GiB (v0.6.6). */
+  sandboxToolboxMaxGiB?: number;
   /** The same limits for member commands (v0.6.6). */
   sandboxCodeMaxProcs?: number; sandboxCodeMaxCpuSec?: number; sandboxCodeMaxMemMiB?: number;
   /** How agent-written skill changes land: at once (`auto`), as drafts the owner approves (`confirm`), or never (`off`). */

@@ -6,6 +6,7 @@ import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
 import type { SandboxRoute } from "../web/sandbox-proxy";
+import { GIB, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, type ToolboxSummary } from "./toolbox";
 import { SkillScriptMirror, SKILLS_DIR_ENV, type ScriptSet } from "./skill-scripts";
 
 export const SANDBOX_DIR = "sandbox";
@@ -14,7 +15,6 @@ export const SANDBOX_DIR = "sandbox";
  * for every later command. Owners write it; a member's command reads and runs it (D8).
  */
 export const SANDBOX_TOOLBOX_DIR = "toolbox";
-const TOOLBOX_DIRS = ["bin", "lib", "usr/bin", "usr/lib", "etc/fonts"];
 export const SANDBOX_TIMEOUT_MIN_SEC = 1;
 export const SANDBOX_MAX_OUTPUT_LIMIT = 262_144;
 export const SANDBOX_MAX_WRITE_BYTES = 512 * 1024;
@@ -52,7 +52,7 @@ export class SandboxError extends Error {
 export type SandboxSettings = Pick<RuntimeSettingsValues, "sandboxMode" | "sandboxTimeoutSec" | "sandboxMaxOutputBytes" |
   "sandboxMountEnabled" | "sandboxCodeTimeoutSec" | "sandboxCodeMaxOutputBytes" | "sandboxCodeAllowNetwork"> &
   Partial<Pick<RuntimeSettingsValues, "sandboxEnv" | "sandboxMaxProcs" | "sandboxMaxCpuSec" | "sandboxMaxMemMiB" |
-    "sandboxCodeMaxProcs" | "sandboxCodeMaxCpuSec" | "sandboxCodeMaxMemMiB">>;
+    "sandboxCodeMaxProcs" | "sandboxCodeMaxCpuSec" | "sandboxCodeMaxMemMiB" | "sandboxToolboxMaxGiB">>;
 
 /** A limit the launcher ended a command for. */
 export type SandboxLimit = "memory" | "cpu" | "procs" | "fsize";
@@ -215,7 +215,7 @@ export function sanitizeUploadName(name: string | undefined): string {
 }
 
 /** A minimal environment: nothing of the parent's (credentials, tokens) is inherited. */
-function childEnv(root: string, toolbox: string, extra: Record<string, string> = {}, proxyPort?: number): Record<string, string> {
+function childEnv(root: string, toolbox: string, extra: Record<string, string> = {}, proxyPort?: number, toolboxMaxBytes?: number): Record<string, string> {
   const cache = path.join(root, ".cache");
   const env: Record<string, string> = {
     LANG: "C.UTF-8",
@@ -231,24 +231,16 @@ function childEnv(root: string, toolbox: string, extra: Record<string, string> =
     NPM_CONFIG_YES: "true",
     CI: "true",
     GIT_TERMINAL_PROMPT: "0",
-    // What an owner installs globally lands in the toolbox and stays for later commands.
-    UV_TOOL_DIR: path.join(toolbox, "uv", "tools"),
-    UV_TOOL_BIN_DIR: path.join(toolbox, "bin"),
-    UV_PYTHON_INSTALL_DIR: path.join(toolbox, "uv", "python"),
-    NPM_CONFIG_PREFIX: path.join(toolbox, "local"),
-    PLAYWRIGHT_BROWSERS_PATH: path.join(toolbox, "ms-playwright"),
-    PUPPETEER_CACHE_DIR: path.join(toolbox, "puppeteer"),
-    FONTCONFIG_PATH: path.join(toolbox, "etc", "fonts"),
-    XDG_DATA_DIRS: `${path.join(toolbox, "usr", "share")}:/usr/share`,
+    // What an owner installs lands in the toolbox and stays for later commands (TB-1).
+    ...toolboxEnvironment(toolbox),
+    // Only an owner installs, so only an owner's command learns the cap `tgseek-pkg` enforces (TB-4).
+    ...(toolboxMaxBytes !== undefined ? { TGSEEK_TOOLBOX_MAX_BYTES: String(toolboxMaxBytes) } : {}),
   };
   // The operator's variables, then what the sandbox itself decides (never the operator's to replace).
   for (const [key, value] of Object.entries(extra)) {
     if (!sandboxEnvKeyReserved(key) && !containsRegisteredSecret(value)) env[key] = value;
   }
-  Object.assign(env, {
-    PATH: [path.join(toolbox, "bin"), path.join(toolbox, "usr", "bin"), path.join(toolbox, "local", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
-    LD_LIBRARY_PATH: [path.join(toolbox, "lib"), path.join(toolbox, "usr", "lib"), path.join(toolbox, "usr", "lib", "x86_64-linux-gnu"),
-      path.join(toolbox, "usr", "lib", "aarch64-linux-gnu")].join(":"),
+  Object.assign(env, toolboxSearchPaths(toolbox), {
     HOME: root,
     TMPDIR: path.join(root, ".tmp"),
   });
@@ -316,6 +308,8 @@ export class SandboxRunner {
   readonly root: string;
   /** The shared toolbox (`<DATA_DIR>/sandbox/toolbox`). */
   readonly toolbox: string;
+  /** Its manifest, size cap and removal (TB-3, TB-4). */
+  readonly tools: ToolboxManager;
   private readonly base: string;
   private readonly running = new Set<string>();
   private readonly limits = new ChatRateLimiter({ limits: { chatPerMin: 0, userPerMin: CODE_EXEC_PER_MIN } });
@@ -326,7 +320,22 @@ export class SandboxRunner {
     this.base = path.resolve(opts.dataDir, SANDBOX_DIR);
     this.root = path.join(this.base, "owner");
     this.toolbox = path.join(this.base, SANDBOX_TOOLBOX_DIR);
+    this.tools = new ToolboxManager({
+      toolbox: this.toolbox,
+      maxBytes: () => Math.floor((opts.settings().sandboxToolboxMaxGiB ?? DEFAULT_RUNTIME_SETTINGS.sandboxToolboxMaxGiB) * GIB),
+      busy: () => this.running.has(this.root),
+    });
     this.skillMirror = new SkillScriptMirror(this.base);
+  }
+
+  /** The installed tools as the runtime snapshot names them; null where the sandbox is off. */
+  toolboxSummary(): ToolboxSummary | null {
+    if (this.opts.settings().sandboxMode === "off") return null;
+    try {
+      return this.tools.summary();
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -454,12 +463,12 @@ export class SandboxRunner {
     return root;
   }
 
-  /** The toolbox and its standard directories (0755: members read and run what owners installed). */
+  /** The toolbox, its standard directories (0755: members read and run what owners installed) and `tgseek-pkg`. */
   private ensureToolbox(): void {
-    for (const dir of [this.toolbox, ...TOOLBOX_DIRS.map((d) => path.join(this.toolbox, d))]) {
-      const existing = lstatSync(dir, { throwIfNoEntry: false });
-      if (existing && !existing.isDirectory()) throw new SandboxError("Invalid sandbox toolbox directory.");
-      if (!existing) mkdirSync(dir, { recursive: true, mode: 0o755 });
+    try {
+      this.tools.ensure();
+    } catch (err) {
+      throw new SandboxError(err instanceof Error ? err.message : "Invalid sandbox toolbox directory.");
     }
   }
 
@@ -549,7 +558,8 @@ export class SandboxRunner {
           "--max-procs", String(limits.maxProcs), "--max-cpu", String(limits.maxCpuSec),
           "--max-mem", String(limits.maxMemBytes), "--data-limit", String(limits.dataBytes), "--", command]
         : [...shell, command];
-      const env = childEnv(realRoot, toolbox, settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined);
+      const env = childEnv(realRoot, toolbox, settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined,
+        member ? undefined : this.tools.maxBytes);
       if (isolated) env.TGSEEK_SANDBOX_REPORT = report;
       if (skills.dir) env[SKILLS_DIR_ENV] = skills.dir;
       const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
@@ -565,7 +575,16 @@ export class SandboxRunner {
         }
       }
       opts.signal?.throwIfAborted();
-      const notices = [result.limitExceeded ? LIMIT_TEXT[result.limitExceeded](limits) : undefined, quota, notice].filter(Boolean);
+      // A command may have installed or used a tool: record it, and say when the toolbox passed its cap.
+      let capNotice: string | undefined;
+      if (member) {
+        this.tools.noteUse(command);
+      } else {
+        await this.tools.afterOwnerCommand(command);
+        const over = this.tools.overCap();
+        if (over) capNotice = `The toolbox holds ${(over.total / GIB).toFixed(2)} GiB, over its cap of ${(over.cap / GIB).toFixed(2)} GiB. Nothing is removed automatically: remove tools you no longer need (see tgseek-pkg list) or ask the operator to raise the cap.`;
+      }
+      const notices = [result.limitExceeded ? LIMIT_TEXT[result.limitExceeded](limits) : undefined, quota, notice, capNotice].filter(Boolean);
       return notices.length ? { ...result, notice: notices.join(" ") } : result;
     } finally {
       this.running.delete(root);

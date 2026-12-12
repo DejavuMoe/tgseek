@@ -105,6 +105,31 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
     expect(unknown).not.toContain("Sandbox limits");
   });
 
+  test("the toolbox line lists what is installed, bounded, and tells an owner how to add more (TB-3)", () => {
+    const base = { chatMaxIterations: 15, bgMaxIterations: 50, canSpawnBackground: false, multimodalSlots: [], vaultConfigured: false };
+    const GIB = 1024 ** 3;
+    const toolbox = { totalBytes: 1.5 * GIB, maxBytes: 10 * GIB, count: 17, tools: [{ name: "ruff", version: "0.6.4", kind: "uv" }, { name: "typescript", version: "5.6.2", kind: "npm" }, { name: "tree", version: "", kind: "deb" }] };
+    const owner = buildRuntimeSnapshot({ ...base, callerIsOwner: true, sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 120, mountEnabled: false, toolbox } });
+    expect(owner).toContain("- Toolbox (tools that stay installed across restarts and are shared with members; 1.5 of 10 GiB used): installed: ruff 0.6.4 (uv), typescript 5.6.2 (npm), tree (deb), and 14 more (`tgseek-pkg list` shows all).");
+    expect(owner).toContain("`tgseek-pkg install <package>`");
+    expect(owner).toContain("Check `tgseek-pkg list` before installing again");
+    expect(owner).not.toContain("over its size cap");
+
+    const full = buildRuntimeSnapshot({ ...base, callerIsOwner: true, sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 120, mountEnabled: false, toolbox: { ...toolbox, totalBytes: 11 * GIB, count: 3 } } });
+    expect(full).toContain("over its size cap: installing is refused until something is removed in the console (nothing is removed automatically)");
+    expect(full).not.toContain("more (");
+
+    // A member runs what is there and is not told how to install.
+    const member = buildRuntimeSnapshot({ ...base, callerIsOwner: false, sandbox: { available: true, isOwner: false, networkAllowed: false, timeoutMaxSec: 20, mountEnabled: false, toolbox } });
+    expect(member).toContain("- Toolbox (shared tools on PATH, read-only for this member; 1.5 of 10 GiB used): installed: ruff 0.6.4 (uv)");
+    expect(member).not.toContain("tgseek-pkg install");
+
+    const empty = buildRuntimeSnapshot({ ...base, callerIsOwner: true, sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 120, mountEnabled: false, toolbox: { totalBytes: 0, maxBytes: 10 * GIB, count: 0, tools: [] } } });
+    expect(empty).toContain("nothing installed yet");
+    // Nothing is said when the sandbox reports no toolbox, or is not available.
+    expect(buildRuntimeSnapshot({ ...base, callerIsOwner: true, sandbox: { available: false, isOwner: true, networkAllowed: true, timeoutMaxSec: 120, mountEnabled: false, toolbox } })).not.toContain("Toolbox");
+  });
+
   test("buildChatPrompt injects runtimeSnapshot in group chats (not only owner DM)", () => {
     const scope = scopeFromKey(GROUP_SCOPE)!;
     const msgs = buildChatPrompt({

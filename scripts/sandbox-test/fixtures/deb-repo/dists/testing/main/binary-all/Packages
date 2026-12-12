@@ -1,0 +1,10 @@
+Package: sb0-deb-data
+Version: 1.0
+Architecture: all
+Installed-Size: 1
+Description: sb0-deb-data test package
+ A longer description line.
+Filename: pool/main/s/sb0-deb-data/sb0-deb-data_1.0_all.deb
+Size: 574
+SHA256: 6fa5c544cb72b0e8f87c7a7389af42c3822f483aaf6275ae6f4e47a762bbd1fe
+
