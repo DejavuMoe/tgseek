@@ -475,8 +475,9 @@ tgseek 不做 Grok 那一类社交型群 bot。群组、群管、入群验证和
   - 插件改动已合并（[tgseek-plugins#15](https://github.com/DejavuMoe/tgseek-plugins/pull/15)，`master` `9dd1297`），`plugins` 子模块指针指向这个提交。合并前先用已发布的 `v0.6.3` 跑过这份索引：它会略过自己装不了的 `kb-sync`，其余条目都能安装、启动和升级。
   - 加固改动之后重新运行了 `pnpm run test:ui-e2e`；容器冒烟测试在 CI 里运行。
 - [ ] **`v0.6.4` 的遗留任务**
-  - 已于 2026-12-11 完成：`@tgseek/sdk` 和 `create-tgseek-plugin` `2.2.0` 已上架 npm，带来源证明，由在 `master` 上手动启动的 CI 工作流用一次性的 `NPM_TOKEN` 发布。过程中遇到三个问题。`v0.6.4` 标签的 `npm` 任务把 tarball 路径传给 `npm publish` 时没有加开头的 `./`，npm 把它当成了 GitHub 仓库，而重新运行标签用的是标签当时的工作流（[#77](https://github.com/DejavuMoe/tgseek/pull/77) 修复了路径并加入了手动运行）。第一个令牌没有绕过两步验证（`EOTP`）。透明日志有一段时间拒绝写入（`TLOG_CREATE_ENTRY_ERROR`），重新运行失败的任务后通过。用已发布的包生成的项目可以安装、测试和构建。§4.1 的第 5 步（吊销令牌、删除密钥、禁止令牌发布）做完即告结束。
-  - 下一个 SDK 版本打标签之前：给两个包添加可信发布者（§4.1，在打标签前两天之内）。
+  - 已于 2026-12-11 完成：`@tgseek/sdk` 和 `create-tgseek-plugin` `2.2.0` 已上架 npm，带来源证明，由在 `master` 上手动启动的 CI 工作流用一次性的 `NPM_TOKEN` 发布。过程中遇到三个问题。`v0.6.4` 标签的 `npm` 任务把 tarball 路径传给 `npm publish` 时没有加开头的 `./`，npm 把它当成了 GitHub 仓库，而重新运行标签用的是标签当时的工作流（[#77](https://github.com/DejavuMoe/tgseek/pull/77) 修复了路径并加入了手动运行）。第一个令牌没有绕过两步验证（`EOTP`）。透明日志有一段时间拒绝写入（`TLOG_CREATE_ENTRY_ERROR`），重新运行失败的任务后通过。用已发布的包生成的项目可以安装、测试和构建。§4.1 的第 5 步已于 2026-12-12 完成：令牌已吊销，`NPM_TOKEN` 密钥已删除，两个包都已禁止令牌发布。
+  - 已于 2026-12-12 完成：两个包都添加了可信发布者（`DejavuMoe/tgseek`、`ci.yml`，允许 publish 和 stage publish）。如果到 2026-12-14 还没有发布过 SDK 版本，它可能已经过期：下一个 SDK 版本打标签之前，用 `npm trust list <包名>` 检查，不在了就重新添加（§4.1）。
+  - 从 2026-12-12 起，包的文件有改动而 `SDK_VERSION` 没升，发版检查会拒绝这个标签；`npm` 任务会检查它上传的每个版本的来源证明（§4.1）。
   - `eval:prompts` 评分表（§1.6），再次跳过（见 `v0.6.2`）。
 
 ### 里程碑 `v0.6.5` — 模型网关
@@ -777,13 +778,14 @@ AD-0 解决了禁言这一项的第一个缺口，并在提示词里解决了第
 每次推送 `vX.Y.Z` 标签前：
 
 - [ ] 先处理插件仓库：官方插件有待发布的改动时，在 `DejavuMoe/tgseek-plugins` 提 PR 并合并到 `master`。之后才把本仓库的 `plugins` 子模块指针移到那个 `master` 提交，再继续发版。
+- [ ] 如果自上一个标签以来，进入 npm 包的内容有改动（`src/sdk/contract/`、`src/sdk/testing/`、`packages/sdk/`、`packages/create-tgseek-plugin/`），升级 `SDK_VERSION` 以及跟随它的版本号（§4.1）。否则 `pnpm run release:check` 和标签构建都会拒绝这次发版。
 - [ ] 如果 `packages/sdk/package.json` 或 `packages/create-tgseek-plugin/package.json` 里的版本还不在 npm 上，先做好发布准备（§4.1）。
 - [ ] 更新 `package.json` 的 `version`（以及 `.env.example`、`README*.md` 中的 `TGSEEK_VERSION`）。
 - [ ] 将中英文 `CHANGELOG.md` 的 `[Unreleased]` 归档为 `## [vX.Y.Z] - YYYY-MM-DD`，并在 `### Configuration Changes` / `### 配置变更` 中准确列出 `compose.yaml` 与 `.env.example` 的差异。
 - [ ] 同步更新 `docs/roadmap.md` 与 `docs/zh-CN/roadmap.md` 的基线。
 - [ ] 运行 `pnpm run build:ui`、`pnpm run typecheck`、`pnpm test`、`pnpm run build`、`pnpm run release:check`，以及 `bash scripts/smoke.sh`（Linux/WSL）。
 - [ ] 自 `v0.6.0` 起：运行 `pnpm run docs:check`，并在发布说明里附上至少两个模型家族的 `pnpm run eval:prompts` 评分表（§1.6）。
-- [ ] 推送注释标签 `vX.Y.Z`，确认 CI 成功发布多架构 GHCR 镜像、GitHub Release 归档，以及版本有变化时的两个 npm 包。
+- [ ] 推送注释标签 `vX.Y.Z`，确认 CI 成功发布多架构 GHCR 镜像、GitHub Release 归档，以及版本有变化时的两个 npm 包（并通过来源证明检查）。
 
 ### 4.1 发布 npm 包
 
@@ -805,9 +807,12 @@ npm 已经宣布，绕过两步验证的令牌将不能再直接发布（[目标
 
 **之后的每个版本。**
 
-1. 给两个包各添加一次可信发布者：包 → Settings → Trusted Publisher → GitHub Actions，Organization or user 填 `DejavuMoe`，Repository 填 `tgseek`，Workflow filename 填 `ci.yml`，Environment 留空，并允许 `npm publish`。在已登录的终端里等价的命令是 `npm trust github <包名> --repo DejavuMoe/tgseek --file ci.yml --allow-publish`。
-2. 这一步要在打标签前两天之内做：新建的可信发布者如果两天内没有成功发布一次就会过期。成功发布过一次之后它一直有效，这一步不用再做。
+自上一个标签以来，只要进入包的内容有改动，发版就要升级 SDK 版本。这些内容是 `src/sdk/contract/`、`src/sdk/testing/`、`packages/sdk/` 和 `packages/create-tgseek-plugin/`（包括模板和 README），以及构建时拷进去的 `LICENSE` 和 `NOTICE`。任务只发布 registry 上还没有的版本，不升级的话两个包都会被跳过，npm 上一直是旧包。要升级的是 `src/sdk/contract/manifest.ts` 里的 `SDK_VERSION`（修复升补丁号，新能力升次版本号）、两个 `package.json` 的 `version`，以及模板里 `@tgseek/sdk` 的版本范围；`test/sdk-package.test.ts` 检查它们一致。`pnpm run release:check` 会运行 `scripts/check-sdk-version.ts`，标签构建会再运行一次：包的文件有改动而 `SDK_VERSION` 没变，或者版本号变小，都会拒绝这个标签。预发布标签不会被当作比较的基线。`test/sdk-version.test.ts` 检查包的源码没有从仓库里引用这份清单以外的文件。
+
+1. 用 `npm trust list <包名>` 检查两个包的可信发布者。缺了就添加：包 → Settings → Trusted Publisher → GitHub Actions，Organization or user 填 `DejavuMoe`，Repository 填 `tgseek`，Workflow filename 填 `ci.yml`，Environment 留空，并允许 `npm publish`。两个包都已于 2026-12-12 添加。在已登录的终端里等价的命令是 `npm trust github <包名> --repo DejavuMoe/tgseek --file ci.yml --allow-publish`。
+2. 添加要在打标签前两天之内做：新建的可信发布者如果两天内没有成功发布一次就会过期。成功发布过一次之后它一直有效，只剩第 1 步的检查。
 3. 推送标签。如果任务因为可信发布者缺失或已过期而失败，补上之后重新运行该任务即可（或者在 `master` 上手动启动工作流）；镜像和 GitHub Release 不等它。
+4. 每次上传之后，任务从 registry 读回这个版本并检查它的来源证明：一份针对它上传的那些字节、由本仓库 `ci.yml` 在本次运行的 ref 上生成的 SLSA 声明。它最多等 registry 五分钟。如果检查失败，这个版本已经公开，无法再次发布：去 npmjs.com 查看它，如果不是 CI 构建出来的内容，就弃用它（`npm deprecate`）并发布下一个补丁版本。重新运行任务不会掩盖这个失败：registry 上已有、且字节与本次 tarball 相同的版本会被再检查一次（这时接受本仓库 `ci.yml` 在任意 ref 上生成的证明，因为之后的发版可能带着没有变化的包）。
 
 可信发布者绑定仓库名、工作流文件名 `ci.yml` 和两个 `package.json` 里的 `repository.url`，并要求使用 GitHub 托管的 runner 和 npm 11.5.1 或更高版本（`mise.toml` 固定的 Node 自带）。要改其中任何一项，必须同时更新可信发布者。
 

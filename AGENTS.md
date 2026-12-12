@@ -135,7 +135,7 @@ Agents **MUST NOT** violate any of the following invariants:
    - **Never bump `package.json` `version`** unless the user explicitly asks to cut a release.
    - Preserve `## [vX.Y.Z]` headings in `CHANGELOG.md` — `.github/workflows/ci.yml` extracts release notes from `CHANGELOG.md` via `awk` and packages `README.md`, `LICENSE`, `NOTICE`, `.env.example` into release tarballs.
    - **Every release states its configuration changes.** Each `## [vX.Y.Z]` section of `CHANGELOG.md` and `docs/zh-CN/CHANGELOG.md` has `### Configuration Changes` / `### 配置变更` covering `compose.yaml` and `.env.example` since the previous tag: either "No changes" / "无变更" for a file, or every changed line in a ```` ```diff ```` block plus what operators must do. Any PR that edits either file records its diff under `[Unreleased]` → Configuration Changes in both languages right away. Run `pnpm run release:check` before tagging; `test/release-notes.test.ts` and the tag CI job enforce the rule (`scripts/check-release-notes.ts`). Never weaken the check to pass a release.
-   - **The npm packages are published only by CI.** `@tgseek/sdk` and `create-tgseek-plugin` are published by the `npm` job of `.github/workflows/ci.yml` as an npm trusted publisher: an OIDC exchange, no stored registry token (`docs/roadmap.md` §4.1). npm binds the trusted publisher to this repository and to the file name `ci.yml`: do not rename the workflow, move the job into another workflow file or change `repository.url` in `packages/*/package.json` without the maintainer updating it on npmjs.com. Never add a stored registry token to that job beyond the one-time `NPM_TOKEN` for the first publication of a new package name. The job installs and builds nothing; dependency installation stays in `sdk-pack`.
+   - **The npm packages are published only by CI.** `@tgseek/sdk` and `create-tgseek-plugin` are published by the `npm` job of `.github/workflows/ci.yml` as an npm trusted publisher: an OIDC exchange, no stored registry token (`docs/roadmap.md` §4.1). npm binds the trusted publisher to this repository and to the file name `ci.yml`: do not rename the workflow, move the job into another workflow file or change `repository.url` in `packages/*/package.json` without the maintainer updating it on npmjs.com. Never add a stored registry token to that job beyond the one-time `NPM_TOKEN` for the first publication of a new package name. The job installs and builds nothing; dependency installation stays in `sdk-pack`, and it checks the provenance of every version it uploads. A release that changes what goes into the packages raises `SDK_VERSION` (`scripts/check-sdk-version.ts`, run by `pnpm run release:check`); never weaken that check to pass a release.
 
 ---
 
@@ -156,8 +156,9 @@ pnpm run build:sdk          # the npm packages @tgseek/sdk and create-tgseek-plu
 # Container end-to-end smoke test (Linux / WSL with Docker):
 pnpm run smoke              # bash scripts/smoke.sh
 
-# Before pushing a release tag (compares compose.yaml / .env.example with the previous tag):
-pnpm run release:check      # bun run scripts/check-release-notes.ts
+# Before pushing a release tag (compares compose.yaml / .env.example with the previous tag,
+# and refuses a change to the npm packages without a new SDK_VERSION):
+pnpm run release:check      # bun run scripts/check-release-notes.ts && bun run scripts/check-sdk-version.ts
 
 # After changing a tool, a runtime setting, a plugin permission or the SDK contract:
 pnpm run docs:gen           # bun run scripts/gen-reference.ts -> docs/reference/
