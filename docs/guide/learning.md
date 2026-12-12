@@ -58,7 +58,7 @@ A proposed lesson is refused when it reads like an instruction about the bot's r
 
 ## Skills that appear and retire by themselves
 
-- **A new skill.** When the owner asks for the same multi-step task a second time (five or more tool calls, no error, not corrected), the bot drafts a skill from the two runs and tells the owner. It never does so after the first time, and at most twice a day.
+- **A new skill.** When the owner asks for the same multi-step task a second time (five or more tool calls, no error, not corrected), the bot drafts a skill from the two runs and tells the owner. It never does so after the first time, and at most twice a day. When that work wrote a small script in the sandbox and ran it successfully, the draft carries the script too, after the same checks as learned text (no secrets, nothing copied from a web page). Approved, the script sits read-only at `$TGSEEK_SKILLS_DIR/<skill id>/<path>` for every command in the chats where the skill is on; it runs with the limits of whoever runs it and grants nothing.
 - **A revised skill.** When a turn that used a skill is corrected, the bot may propose a new revision of that skill. Earlier revisions stay available under **Agent & RBAC → Skills**.
 - **A retired skill.** A skill nobody used for 90 days, or one whose recent uses mostly failed, is switched off and the owner is told. It is not deleted; switch it on again whenever you like.
 

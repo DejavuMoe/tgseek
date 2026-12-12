@@ -6,6 +6,8 @@ import { DEV_UPLOAD_PATH, handleDevUpload } from "./plugin-routes";
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/esm-loader";
 import { isValidPluginId } from "../plugins/ids";
 import { isValidInstanceId } from "../scope";
+import { MAX_SKILL_FILE_PATH, MAX_SKILL_FILES, MAX_SKILL_FILES_TOTAL_BYTES } from "../skills/files";
+import { MAX_SKILL_BYTES } from "../skills/manager";
 import type { ChannelSocket, ChannelSocketHandlers } from "../sdk/types";
 import { ADMIN_SETUP_REQUIRED, AdminAuth, requestLocale, SETUP_ALLOWED_PATHS, type AdminAuthDeps } from "./auth";
 import { handleAdminApi, type WebAdminDeps } from "./routes";
@@ -22,6 +24,9 @@ const SECURITY_HEADERS = {
 const API_BODY_LIMIT = 64 * 1024;
 /** JSON may encode each byte of a note or path as a six-byte escape. */
 const KB_BODY_LIMIT = 6 * (KB_MAX_FILE_BYTES + KB_MAX_PATH) + 1024;
+/** A skill save: `SKILL.md` and its script files (SK-1), each byte of which JSON may encode as a six-byte escape. */
+const SKILL_BODY_LIMIT = 6 * (MAX_SKILL_BYTES + MAX_SKILL_FILES_TOTAL_BYTES + MAX_SKILL_FILES * MAX_SKILL_FILE_PATH) + 4096;
+const SKILL_ITEM_PATH = /^\/api\/skills\/[^/]+$/;
 /** A platform's webhook delivery (one event, sometimes a small batch). */
 const HOOK_BODY_LIMIT = 1024 * 1024;
 /** A plugin upload: the bundle, its manifest and the multipart framing. */
@@ -128,7 +133,7 @@ export class WebAdminServer {
       // A failed bind must never silently share the admin port with another instance.
       reusePort: false,
       // The ceiling of the largest route (plugin upload); `respond` enforces the limit of each route.
-      maxRequestBodySize: Math.max(UPLOAD_BODY_LIMIT, KB_IMPORT_BODY_LIMIT),
+      maxRequestBodySize: Math.max(UPLOAD_BODY_LIMIT, KB_IMPORT_BODY_LIMIT, SKILL_BODY_LIMIT),
       idleTimeout: 15,
       fetch: async (req, server) => {
         const url = new URL(req.url);
@@ -237,6 +242,8 @@ export class WebAdminServer {
       : hook || pluginHook ? HOOK_BODY_LIMIT
       : pathname === "/api/kb/file" && method === "PUT" ? KB_BODY_LIMIT
       : pathname === KB_IMPORT_PATH && method === "POST" ? KB_IMPORT_BODY_LIMIT
+      : (pathname === "/api/skills" && method === "POST") || (SKILL_ITEM_PATH.test(pathname) && (method === "PUT" || method === "PATCH"))
+        ? SKILL_BODY_LIMIT
       : API_BODY_LIMIT;
     if (declared !== null && !(Number(declared) <= limit)) return error(413, t(locale, "api.server.tooLarge"));
 

@@ -28,6 +28,7 @@ import { handleKbApi, type KbApiDeps } from "./kb-routes";
 import type { ReflectionService } from "../learning/reflection";
 import type { RetirementNotice } from "../plugins/retired";
 import { ADMIN_ACTOR, GLOBAL_SCOPE_KEY, isValidInstanceId, isValidScopeKey, parseScopeKey } from "../scope";
+import { MAX_SKILL_FILE_BYTES, MAX_SKILL_FILE_PATH, MAX_SKILL_FILES } from "../skills/files";
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
 import type { EgressTestResult } from "../web/proxy-check";
 import type { ProxyRouter } from "../web/proxy-router";
@@ -454,6 +455,10 @@ async function persona(req: Request, method: string, path: string[], deps: Agent
 // ---- skills --------------------------------------------------------------------
 
 const skillScopes = z.array(skillScopeSchema).min(1).max(32);
+/** The whole script files map of a skill (SK-1); the manager checks paths, caps and secrets. */
+const skillFiles = z.record(z.string().min(1).max(MAX_SKILL_FILE_PATH), z.string().max(MAX_SKILL_FILE_BYTES)).refine(
+  (files) => Object.keys(files).length <= MAX_SKILL_FILES,
+);
 
 async function skills(
   req: Request, method: string, path: string[], manager: SkillManager, retiredSkill?: AgentApiDeps["retiredSkill"],
@@ -465,7 +470,8 @@ async function skills(
     if (method === "GET") return json({ skills: manager.list().map((skill) => ({ ...skill, retired: retiredSkill?.(skill) ?? null })) });
     if (method === "POST") {
       const input = await body(req, z.strictObject({
-        id: skillIdSchema.optional(), content: z.string().min(1).max(64 * 1024), enabled: z.boolean().optional(), scopes: skillScopes.optional(),
+        id: skillIdSchema.optional(), content: z.string().min(1).max(64 * 1024), files: skillFiles.optional(), enabled: z.boolean().optional(),
+        scopes: skillScopes.optional(),
       }));
       return json({ skill: manager.create(input) }, { status: 201 });
     }
@@ -481,7 +487,9 @@ async function skills(
   if (!action) {
     if (method === "GET") return json({ skill: found(manager.get(skillId), msg("api.skills.notFound")) });
     if (method === "PUT" || method === "PATCH") {
-      const patch = await body(req, z.strictObject({ content: z.string().min(1).max(64 * 1024).optional(), enabled: z.boolean().optional(), scopes: skillScopes.optional() }));
+      const patch = await body(req, z.strictObject({
+        content: z.string().min(1).max(64 * 1024).optional(), files: skillFiles.optional(), enabled: z.boolean().optional(), scopes: skillScopes.optional(),
+      }));
       return json({ skill: manager.update(skillId, patch) });
     }
     if (method === "DELETE") {

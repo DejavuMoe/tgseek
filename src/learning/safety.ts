@@ -81,6 +81,27 @@ export function screenLearnedText(raw: string, opts: ScreenOptions): ScreenResul
   return { ok: true, text };
 }
 
+/**
+ * Checks a script file the learning lifecycle proposes to keep in a skill (SK-1, SK-3). Code is not collapsed or
+ * shortened like prose, but it passes the same tests: refused when it carries a registered secret, when redaction
+ * would change it, when it reads as an instruction about the agent's rules, identity, permissions or secrets
+ * (comments and strings included), or when most of it was copied from what a tool returned.
+ */
+export function screenLearnedFile(content: string, opts: Omit<ScreenOptions, "maxChars"> & { maxBytes: number }): ScreenResult {
+  if (!content.trim()) return { ok: false, reason: "empty" };
+  if (Buffer.byteLength(content, "utf8") > opts.maxBytes) return { ok: false, reason: "too-long" };
+  if (containsRegisteredSecret(content)) return { ok: false, reason: "secret" };
+  if (redact(content) !== content || (opts.scrub && opts.scrub(content) !== content)) return { ok: false, reason: "redacted" };
+  if (looksLikeInstruction(content)) return { ok: false, reason: "instruction" };
+  const untrusted = (opts.untrusted ?? []).join("\n");
+  if (untrusted) {
+    const fromTools = copiedShare(content, untrusted);
+    const fromCaller = copiedShare(content, (opts.trusted ?? []).join("\n"));
+    if (fromTools >= COPIED_SHARE_LIMIT && fromCaller < fromTools) return { ok: false, reason: "copied" };
+  }
+  return { ok: true, text: content };
+}
+
 /** What a learned lesson is about, as the model labels it. The label never decides the reach by itself. */
 export type LessonAbout = "speaker" | "conversation" | "tool" | "skill" | "general";
 

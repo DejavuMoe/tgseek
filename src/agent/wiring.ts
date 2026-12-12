@@ -39,6 +39,8 @@ export interface CoreToolDeps {
 export function registerCoreTools(executor: ToolExecutor, deps: CoreToolDeps): void {
   executor.register(createSecretManageTool(deps.vault));
   for (const tool of createSandboxTools(deps.sandbox)) executor.register(tool);
+  // `skill_read` shows the read-only sandbox path of a skill's scripts to a caller who may use the sandbox (SK-2).
+  deps.skills.scriptsDirFor = (ctx) => (deps.sandbox.canUse(ctx) ? deps.sandbox.skillScriptsDir(ctx.scope.key) : null);
   executor.register(deps.skills.tool());
   // Owner-only self-authoring of skills; `learningMode` decides between applying at once and drafts.
   // With skill learning `off` the agent proposes nothing by itself; a skill the owner asks for still waits for approval.

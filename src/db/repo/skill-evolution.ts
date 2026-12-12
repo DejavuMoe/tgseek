@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { parseSkillFiles, serializeSkillFiles, type SkillFiles } from "../../skills/files";
 import type { Db } from "../client";
 
 /** Who saved a skill revision. */
@@ -14,11 +15,13 @@ export type SkillDraftStatus = (typeof SKILL_DRAFT_STATUSES)[number];
 /** Revisions kept per skill; older ones are pruned when a new one is recorded. */
 export const MAX_SKILL_REVISIONS = 50;
 
-/** One saved version of a skill's `SKILL.md` and scopes. */
+/** One saved version of a skill's `SKILL.md`, script files and scopes. */
 export interface SkillRevision {
   id: number;
   skillId: string;
   content: string;
+  /** The whole files map of this version (schema v11). */
+  files: SkillFiles;
   scopes: string[];
   source: SkillRevisionSource;
   note: string;
@@ -31,6 +34,8 @@ export interface SkillDraft {
   skillId: string;
   action: SkillDraftAction;
   content: string;
+  /** The script files the skill would carry once the draft is approved (schema v11). */
+  files: SkillFiles;
   scopes: string[];
   reason: string;
   status: SkillDraftStatus;
@@ -42,6 +47,7 @@ interface RevisionRow {
   id: number;
   skill_id: string;
   content: string;
+  files_json: string;
   scopes_json: string;
   source: string;
   note: string;
@@ -53,6 +59,7 @@ interface DraftRow {
   skill_id: string;
   action: string;
   content: string;
+  files_json: string;
   scopes_json: string;
   reason: string;
   status: string;
@@ -78,6 +85,7 @@ function toRevision(row: RevisionRow): SkillRevision {
     id: row.id,
     skillId: row.skill_id,
     content: row.content,
+    files: parseSkillFiles(row.files_json),
     scopes: parseScopes(row.scopes_json),
     source: oneOf(SKILL_REVISION_SOURCES, row.source, "admin"),
     note: row.note,
@@ -91,6 +99,7 @@ function toDraft(row: DraftRow): SkillDraft {
     skillId: row.skill_id,
     action: oneOf(SKILL_DRAFT_ACTIONS, row.action, "update"),
     content: row.content,
+    files: parseSkillFiles(row.files_json),
     scopes: parseScopes(row.scopes_json),
     reason: row.reason,
     status: oneOf(SKILL_DRAFT_STATUSES, row.status, "pending"),
@@ -103,13 +112,15 @@ function toDraft(row: DraftRow): SkillDraft {
 export class SkillRevisionsRepo {
   constructor(private readonly db: Db) {}
 
-  add(input: { skillId: string; content: string; scopes: readonly string[]; source: SkillRevisionSource; note?: string }, keep = MAX_SKILL_REVISIONS): SkillRevision {
+  add(
+    input: { skillId: string; content: string; files?: SkillFiles; scopes: readonly string[]; source: SkillRevisionSource; note?: string }, keep = MAX_SKILL_REVISIONS,
+  ): SkillRevision {
     const row = this.db
-      .query<RevisionRow, [string, string, string, string, string, number]>(
-        `INSERT INTO skill_revisions (skill_id, content, scopes_json, source, note, created_at)
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+      .query<RevisionRow, [string, string, string, string, string, string, number]>(
+        `INSERT INTO skill_revisions (skill_id, content, files_json, scopes_json, source, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       )
-      .get(input.skillId, input.content, JSON.stringify(input.scopes), input.source, (input.note ?? "").slice(0, 500), Date.now());
+      .get(input.skillId, input.content, serializeSkillFiles(input.files), JSON.stringify(input.scopes), input.source, (input.note ?? "").slice(0, 500), Date.now());
     if (!row) throw new Error("skill revision insert returned no row");
     this.db
       .query(
@@ -146,13 +157,16 @@ export class SkillRevisionsRepo {
 export class SkillDraftsRepo {
   constructor(private readonly db: Db) {}
 
-  create(input: { skillId: string; action: SkillDraftAction; content: string; scopes: readonly string[]; reason?: string }): SkillDraft {
+  create(input: { skillId: string; action: SkillDraftAction; content: string; files?: SkillFiles; scopes: readonly string[]; reason?: string }): SkillDraft {
     const row = this.db
-      .query<DraftRow, [string, string, string, string, string, string, number]>(
-        `INSERT INTO skill_drafts (id, skill_id, action, content, scopes_json, reason, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?) RETURNING *`,
+      .query<DraftRow, [string, string, string, string, string, string, string, number]>(
+        `INSERT INTO skill_drafts (id, skill_id, action, content, files_json, scopes_json, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?) RETURNING *`,
       )
-      .get(randomUUID(), input.skillId, input.action, input.content, JSON.stringify(input.scopes), (input.reason ?? "").slice(0, 1_000), Date.now());
+      .get(
+        randomUUID(), input.skillId, input.action, input.content, serializeSkillFiles(input.files), JSON.stringify(input.scopes),
+        (input.reason ?? "").slice(0, 1_000), Date.now(),
+      );
     if (!row) throw new Error("skill draft insert returned no row");
     return toDraft(row);
   }

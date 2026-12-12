@@ -166,9 +166,9 @@ Groups decide only how much is sent with a request. Who may call a tool is decid
 
 | Tool | Group | Needs one of | Offered in | Only reads | What it is for |
 | --- | --- | --- | --- | --- | --- |
-| `skill_read` | core | `chat` | group, channel, direct chat | yes | Read the full instructions of an enabled skill (SKILL.md) by id. |
+| `skill_read` | core | `chat` | group, channel, direct chat | yes | Read the full instructions of an enabled skill (SKILL.md) by id, with the list of its script files and, when you may use the sandbox, the read-only sandbox path of each. |
 | `skill_create` | admin | `system` | direct chat, group (more conditions in code) |  | (Owner only) Turn a method the owner taught you into a new SKILL.md skill. |
-| `skill_update` | admin | `system` | direct chat, group (more conditions in code) |  | (Owner only) Change the full SKILL.md text or the scopes of an existing skill, e.g. when the owner corrected how a skill works. |
+| `skill_update` | admin | `system` | direct chat, group (more conditions in code) |  | (Owner only) Change the full SKILL.md text, the script files or the scopes of an existing skill, e.g. when the owner corrected how a skill works. |
 
 ## Plugins
 
