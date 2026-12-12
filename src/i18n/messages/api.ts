@@ -54,6 +54,9 @@ export const api = messages(
     "api.auth.totpNotEnabled": "验证器尚未启用。",
 
     "api.acl.instanceRequired": "全局作用域下的用户授权需要指定通道实例（instanceId）。",
+    "api.acl.limitsWithoutCapability": "限制只能加在同时授予的能力上（{capability}）。",
+    "api.acl.limitsUnknownTool": "这些不是该能力包含的工具：{tools}。",
+    "api.acl.limitsBoundWithoutTool": "所选工具里没有受“{bound}”约束的工具。",
     "api.plugins.hashRequired": "批准安装时需要带上已审阅的权限摘要（permissionsHash）。",
     "api.plugins.multipartRequired": "请以 multipart/form-data 上传 manifest.json 和 .mjs 文件。",
     "api.plugins.partsRequired": "需要同时上传 manifest.json 和 .mjs 文件。",
@@ -183,6 +186,9 @@ export const api = messages(
     "api.auth.totpNotEnabled": "The authenticator is not enabled.",
 
     "api.acl.instanceRequired": "A user grant in the global scope needs a channel instance (instanceId).",
+    "api.acl.limitsWithoutCapability": "A limit can only be set on a capability that is granted with it ({capability}).",
+    "api.acl.limitsUnknownTool": "These are not tools of that capability: {tools}.",
+    "api.acl.limitsBoundWithoutTool": "None of the chosen tools is bounded by \"{bound}\".",
     "api.plugins.hashRequired": "Approving an installation needs the hash of the reviewed permissions (permissionsHash).",
     "api.plugins.multipartRequired": "Upload manifest.json and the .mjs file as multipart/form-data.",
     "api.plugins.partsRequired": "Upload both manifest.json and the .mjs file.",

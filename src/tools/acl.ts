@@ -1,4 +1,7 @@
 import { z } from "zod";
+import {
+  BOUND_TOOLS, DELETE_WINDOW_MAX_MIN, MAX_ONLY_TOOLS, MUTE_BOUND_MAX_SEC, MUTE_BOUND_MIN_SEC, type CapabilityLimits, type RuleLimits,
+} from "../auth/limits";
 import type { AclRule, SubjectType } from "../db/repo/acl";
 import {
   DELEGABLE_CAPABILITIES,
@@ -55,10 +58,68 @@ function storedSubjectId(ctx: ToolContext, scopeKey: string, subjectType: Subjec
   return scopeKey === GLOBAL_SCOPE_KEY ? globalSubjectId(instanceId, subjectId) : subjectId;
 }
 
-/** Which capabilities this caller may hand out / take away. */
-function delegableBy(ctx: ToolContext): readonly GrantableCapability[] {
+/**
+ * Which capabilities this caller may hand out / take away. A capability must be held as a whole and
+ * without a bound to be passed on (AD-2): someone whose own moderation is limited cannot grant `mod`.
+ * A caller who holds only some tools of it does not have it in `caps` to begin with.
+ */
+async function delegableBy(ctx: ToolContext): Promise<readonly GrantableCapability[]> {
   if (ctx.caller.isOwner) return GRANTABLE_CAPABILITIES;
-  return DELEGABLE_CAPABILITIES.filter((c) => ctx.caller.caps.has(c));
+  const held = DELEGABLE_CAPABILITIES.filter((c) => ctx.caller.caps.has(c));
+  if (!held.includes("mod")) return held;
+  const access = await ctx.services.auth.accessFor(ctx.caller.id, ctx.scope);
+  return access.canDelegateMod ? held : held.filter((c) => c !== "mod");
+}
+
+/** The limits a grant asks for, checked against the tools `mod` really has. */
+function modLimits(
+  ctx: ToolContext,
+  args: { capabilities: readonly GrantableCapability[]; only?: string[]; maxMuteSec?: number; deleteWindowMin?: number },
+): RuleLimits {
+  if (args.only === undefined && args.maxMuteSec === undefined && args.deleteWindowMin === undefined) return {};
+  if (!args.capabilities.includes("mod")) {
+    throw new ToolError("only, maxMuteSec and deleteWindowMin limit the mod capability: include 'mod' in capabilities.");
+  }
+  const bundle = ctx.services.tools.bundle("mod");
+  const only = args.only ? [...new Set(args.only)] : undefined;
+  const unknown = (only ?? []).filter((name) => !bundle.includes(name));
+  if (unknown.length) throw new ToolError(`Not tools of the mod capability: ${unknown.join(", ")}. Choose from: ${bundle.join(", ")}.`);
+  const limits: CapabilityLimits = { ...(only ? { only } : {}) };
+  for (const bound of ["maxMuteSec", "deleteWindowMin"] as const) {
+    if (args[bound] === undefined) continue;
+    if (only && !BOUND_TOOLS[bound].some((tool) => only.includes(tool))) {
+      throw new ToolError(`${bound} bounds ${BOUND_TOOLS[bound].join(" / ")}, and 'only' includes none of them.`);
+    }
+    limits[bound] = args[bound];
+  }
+  return { mod: limits };
+}
+
+/**
+ * What a rule lets its subject do, read from the tool registry (AD-5): the answer to "what does this
+ * grant include" comes from the code, not from a model's reading of tool descriptions.
+ */
+function explainRule(ctx: ToolContext, rule: AclRule) {
+  const { tools } = ctx.services;
+  return Object.fromEntries(rule.capabilities.map((capability) => {
+    const limits = (rule.limits as Partial<Record<GrantableCapability, CapabilityLimits>>)[capability];
+    if (capability === "chat") return [capability, { includes: "talking to the bot and its everyday tools (search, this conversation's memory and knowledge base)" }];
+    if (limits?.only) {
+      return [capability, {
+        limitedTo: limits.only,
+        note: `The subject holds only these tools and is not a holder of ${capability} otherwise.`,
+        ...(limits.maxMuteSec !== undefined ? { longestMuteSeconds: limits.maxMuteSec } : {}),
+        ...(limits.deleteWindowMin !== undefined ? { deletesOnlyMessagesOfLastMinutes: limits.deleteWindowMin } : {}),
+      }];
+    }
+    return [capability, {
+      tools: tools.bundle(capability),
+      ...(capability === "mod" ? { also: "counts as a moderator of the group: may manage the conversation's memories and knowledge-base documents" } : {}),
+      ...(capability === "acl" ? { also: "may grant and revoke chat and mod in this conversation" } : {}),
+      ...(limits?.maxMuteSec !== undefined ? { longestMuteSeconds: limits.maxMuteSec } : {}),
+      ...(limits?.deleteWindowMin !== undefined ? { deletesOnlyMessagesOfLastMinutes: limits.deleteWindowMin } : {}),
+    }];
+  }));
 }
 
 function describeRule(ctx: ToolContext, r: AclRule) {
@@ -75,6 +136,7 @@ function describeRule(ctx: ToolContext, r: AclRule) {
     subject: r.subjectType === "role" ? `role:${r.subjectId}` : `user:${r.subjectId}`,
     displayName,
     capabilities: r.capabilities,
+    ...(Object.keys(r.limits).length ? { limits: r.limits } : {}),
     grantedBy: r.grantedBy,
   };
 }
@@ -82,13 +144,35 @@ function describeRule(ctx: ToolContext, r: AclRule) {
 export const aclGrant = defineTool({
   name: "acl_grant",
   description:
-    "Grant capabilities to a user or role in the current conversation scope (chat=conversation, mod=group moderation, acl=permission management, task=automated tasks, code=isolated code sandbox). A non-owner can grant only the chat/mod capabilities they hold.",
+    "Grant capabilities to a user or role in the current conversation scope (chat=conversation, mod=group moderation, acl=permission management, task=automated tasks, code=isolated code sandbox). A non-owner can grant only the chat/mod capabilities they hold in full. " +
+    "mod is a bundle (mute, remove and ban, delete messages, pin, pass verification, the group's settings): to hand out part of it, pass 'only' with the tools the subject should get and, if wanted, maxMuteSec or deleteWindowMin. The result says what the grant includes; tell the user that, not your own reading. " +
+    "mod never goes to everyone: what members may do to themselves (mute, leave, delete their own messages, a reminder) is switched on per group with mod_config_chat instead.",
   schema: z.object({
     ...Subject,
     capabilities: z
       .array(z.enum(GRANTABLE_CAPABILITIES))
       .min(1)
       .describe("Capabilities to grant, e.g. ['chat'] for chat only, ['chat','mod'] to allow moderation"),
+    only: z
+      .array(z.string().trim().min(1).max(64))
+      .min(1)
+      .max(MAX_ONLY_TOOLS)
+      .optional()
+      .describe("Limits mod to these tools, e.g. ['mod_restrict','mod_delete_batch'] for mute and delete only (no ban, no settings). The subject then holds these tools and not mod itself. Omit for the whole capability."),
+    maxMuteSec: z
+      .number()
+      .int()
+      .min(MUTE_BOUND_MIN_SEC)
+      .max(MUTE_BOUND_MAX_SEC)
+      .optional()
+      .describe("With mod: the longest mute the subject may give, in seconds; a longer one is shortened to it"),
+    deleteWindowMin: z
+      .number()
+      .int()
+      .min(1)
+      .max(DELETE_WINDOW_MAX_MIN)
+      .optional()
+      .describe("With mod: the subject may delete only messages of the last N minutes, and may not clear a member's whole history"),
     targetScopeKey: TargetScope,
   }),
   anyOf: ["acl"],
@@ -97,22 +181,26 @@ export const aclGrant = defineTool({
   async execute(args, ctx) {
     const scopeKey = resolveScope(ctx, args.targetScopeKey);
     const subjectId = storedSubjectId(ctx, scopeKey, args.subjectType, args.subjectId);
-    const allowed = delegableBy(ctx);
+    const allowed = await delegableBy(ctx);
     const denied = args.capabilities.filter((c) => !allowed.includes(c));
-    if (denied.length) throw new ToolError(`Not allowed to grant: ${denied.join(", ")} (you can grant only the chat/mod capabilities you hold).`);
+    if (denied.length) throw new ToolError(`Not allowed to grant: ${denied.join(", ")} (you can grant only the chat/mod capabilities you hold in full, without a limit).`);
+    const limits = modLimits(ctx, args);
     const scopeType = scopeTypeOf(scopeKey);
     if (args.capabilities.includes("mod")) {
       if (scopeType !== "chat" && scopeType !== "global") throw new ToolError("The mod capability only takes effect in a group scope.");
       if (args.subjectType === "role" && args.subjectId === "everyone") {
-        throw new ToolError("The mod capability cannot be granted to everyone.");
+        throw new ToolError(
+          "The mod capability cannot be granted to everyone, not even in part: it would let every member mute, remove or ban others, delete their messages and change the group's settings. " +
+          "For what members may do to themselves, switch it on for the group with mod_config_chat: selfMuteMaxSec (mute me), selfKick (remove me), selfDeleteMaxMin (delete my own recent messages), selfRemind (remind me). To make one person a moderator, grant mod to that user.",
+        );
       }
     }
     if (args.subjectType === "role" && args.subjectId === "chat_admin" && scopeType !== "chat" && scopeType !== "global") {
       throw new ToolError("The chat_admin role only has meaning in a group scope.");
     }
     const grantedBy = ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR;
-    const rule = ctx.services.repos.acl.grant(scopeKey, args.subjectType, subjectId, args.capabilities, grantedBy);
-    return { ok: true, rule: describeRule(ctx, rule) };
+    const rule = ctx.services.repos.acl.grant(scopeKey, args.subjectType, subjectId, args.capabilities, grantedBy, limits);
+    return { ok: true, rule: describeRule(ctx, rule), includes: explainRule(ctx, rule) };
   },
 });
 
@@ -130,7 +218,7 @@ export const aclRevoke = defineTool({
   async execute(args, ctx) {
     const scopeKey = resolveScope(ctx, args.targetScopeKey);
     const subjectId = storedSubjectId(ctx, scopeKey, args.subjectType, args.subjectId);
-    const allowed = delegableBy(ctx);
+    const allowed = await delegableBy(ctx);
     let caps: readonly GrantableCapability[] | undefined = args.capabilities;
     if (!ctx.caller.isOwner) {
       if (caps) {
@@ -163,7 +251,7 @@ export const aclList = defineTool({
     return {
       count: rules.length,
       rules: rules.slice(0, 100).map((r) => describeRule(ctx, r)),
-      note: "The owner always has every capability and is not listed.",
+      note: "The owner always has every capability and is not listed. A rule with 'limits' gives only part of a capability: the tools named in 'only', within the stated bounds.",
     };
   },
 });

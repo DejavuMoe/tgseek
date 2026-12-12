@@ -62,7 +62,7 @@ import {
 import { GLOBAL_SCOPE_KEY, isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import { TOOL_LOAD } from "../tools/groups";
-import type { ToolContext, ToolServices } from "../tools/types";
+import type { Caller, ToolContext, ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
 import type { CommandRouter } from "./commands";
@@ -368,7 +368,8 @@ function replyAnnotations(
   repos: Pick<Repos, "messages">,
   msg: InboundMessage,
   scope: Scope,
-  caps: ReadonlySet<Capability>,
+  /** The caller holds `mod`, or some of its tools through a limited rule (AD-2): they may act on the author. */
+  moderates: boolean,
   history: StoredMessage[],
   now: number,
 ): string[] {
@@ -383,7 +384,7 @@ function replyAnnotations(
   // "Post it there" while replying to a forward: the source chat id is right here.
   if (replied.forwardedFrom) out.push(`[the message replied to, msg_id=${replied.messageId}, is a forward] ${forwardTag(replied.forwardedFrom)}`);
   const target = replied.sender;
-  if (caps.has("mod") && scope.type === "chat" && target && isPerson(target) && !replied.fromSelf) {
+  if (moderates && scope.type === "chat" && target && isPerson(target) && !replied.fromSelf) {
     const recentIds = repos.messages.userMessageIdsSince(scope.key, target.id, now - FLOOD_WINDOW_MS);
     out.push(
       [
@@ -532,6 +533,8 @@ interface TurnInput {
   me: ChannelIdentity;
   scope: Scope;
   caps: ReadonlySet<Capability>;
+  /** Tools the caller holds by name through a limited rule (AD-2); never part of `caps`. */
+  tools: Caller["tools"];
   wake: WakeReason;
   /** For a `followup` wake: which follow-up in a row this message is. */
   followups?: number;
@@ -702,7 +705,9 @@ export class InboundPipeline {
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
-    const caps = dmCaps ?? (await auth.capabilitiesFor(uid, scope));
+    // What a limited rule gives by name (AD-2) exists only in groups, where `mod` does.
+    const access = dmCaps ? { caps: dmCaps, tools: {} } : await auth.accessFor(uid, scope);
+    const caps = access.caps;
     if (!caps.has("chat")) {
       log.debug("woken by caller without chat capability; ignoring", { scopeKey: scope.key, uid, wake });
       // Someone who addressed the bot is told why it stays silent, and the owners are asked who may talk here (OB-2).
@@ -741,6 +746,7 @@ export class InboundPipeline {
       me,
       scope,
       caps,
+      tools: access.tools,
       wake,
       ...(wake === "followup" ? { followups } : {}),
       chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
@@ -940,7 +946,7 @@ export class InboundPipeline {
       summary: c.summary,
       history: c.history,
       trigger,
-      annotations: [...replyAnnotations(repos, msg, scope, t.caps, c.history, now), ...annotations],
+      annotations: [...replyAnnotations(repos, msg, scope, t.caps.has("mod") || (t.tools?.mod?.size ?? 0) > 0, c.history, now), ...annotations],
       skills,
       runtime,
       runtimeSnapshot,
@@ -954,7 +960,7 @@ export class InboundPipeline {
     // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
     const turnLog = log.child({ scopeKey: scope.key, callerId: t.caller.id, messageId: msg.messageId });
     const toolCtx: ToolContext = {
-      caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, isOwner: t.caller.isOwner },
+      caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, tools: t.tools, isOwner: t.caller.isOwner },
       scope,
       chatTitle: t.chatTitle,
       isOwnerDm,

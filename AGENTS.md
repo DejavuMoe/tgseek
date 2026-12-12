@@ -179,7 +179,35 @@ pnpm run docs:check         # bun run scripts/check-docs.ts
 
 ---
 
-## 6. Documentation Index
+## 6. Working Agreements for Agents
+
+These apply to every coding agent (Claude Code, Codex, others) and every hand-over between them. They add to the invariants of §3; they never relax one.
+
+1. **Git**
+   - Work on a feature branch; never commit to `master`. Stage files by name after reading `git status`; never `git add .`.
+   - Commits and tags are signed through the maintainer's own Git configuration. Do not pass `--no-gpg-sign`, do not override the SSH command or the GPG program for a command, and do not edit the Git configuration.
+   - No force-push, no rewriting of pushed history, no deleting of branches or tags, unless the maintainer asks for exactly that.
+   - Git commands that change the repository run on the canonical checkout only, never inside a build mirror or a container copy of it.
+2. **Pull requests and releases**
+   - A pull request you opened for work the maintainer asked for is squash-merged once its CI is green, and reported afterwards. Anything destructive, and anything that was not asked for, is confirmed first.
+   - A release happens only when the maintainer asks for it (invariant 8), in this order: the plugin repository first (pull request merged into its `master`), then the submodule pointer, the version, the changelog section and the signed tag in this repository. Run `pnpm run release:check` before tagging and watch the tag's CI, including the `npm` job.
+   - One schema migration per milestone. The migration of a milestone that is not released yet may still be edited; a released one never.
+3. **Secrets and privacy**
+   - Never print, log, store or ask for a token, key or password. Do not list or read the repository's CI secrets. The maintainer sets secrets themselves.
+   - Nothing about the maintainer (name, e-mail address, private paths, project details that are not public) goes into a request to an outside service.
+4. **Where checks run**
+   - `pnpm run typecheck`, `pnpm test`, `pnpm run build` and the documentation checks run on the development host. What needs Linux (key-file permissions, `pnpm run smoke`, Landlock) runs in Linux or WSL against a copy of the tree, or is left to CI; a change found necessary there is made in the canonical checkout, never only in the copy.
+   - Scratch files and helper scripts live outside the repository.
+5. **Honest reports**
+   - Say which commands ran and what they returned. A check that did not run is reported as not run; a failing test is reported with its output. Do not weaken or skip a test to get a green run.
+   - Work that is handed over lists what is committed, what is only in the working tree, what was verified and what was not.
+6. **Delegation**
+   - Keep the design of a security boundary in the main session. Hand a sub-agent only a separable, fully specified piece, and read its diff before it is committed.
+   - A change to authorization, secrets, the plugin engine or anything in §3 gets an independent review (a second model or agent that did not write it) before it is reported as done.
+
+---
+
+## 7. Documentation Index
 
 - [README.md](README.md) ([简体中文](README.zh-CN.md)) — Overview, features, quick start, configuration, and operations.
 - [docs/README.md](docs/README.md) ([简体中文](docs/zh-CN/README.md)) — Documentation hub and reading guide.

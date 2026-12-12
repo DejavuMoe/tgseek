@@ -43,7 +43,7 @@ export interface ToolServices {
   owners: Pick<OwnerDirectory, "isOwner" | "isOwnerDm" | "dmScopes">;
   verification: Pick<VerificationService, "passManually">;
   /** Capability lookup for scopes other than the current one (channels, job targets). */
-  auth: Pick<AuthService, "capabilitiesFor">;
+  auth: Pick<AuthService, "capabilitiesFor" | "accessFor" | "boundFor">;
   jobs: JobControl;
   digest: Pick<DigestService, "generate">;
   web: Pick<WebFetcher, "fetchClean" | "fetchImage"> & Partial<Pick<WebFetcher, "allows">>;
@@ -52,7 +52,11 @@ export interface ToolServices {
   /** Scrubs server details and secrets from tool results before the model sees them (§6.5). */
   privacy: Pick<PrivacyGuard, "forModel">;
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
-  tools: { visibleNames(ctx: ToolContext): string[] };
+  tools: {
+    visibleNames(ctx: ToolContext): string[];
+    /** The tools a capability adds to what `chat` gives (AD-2, AD-5): what a grant of it lets someone do. */
+    bundle(capability: Capability): string[];
+  };
   runtimeInfo?: { startedAt: number; channels: () => RegistryHealth };
   /** Encrypted credential vault (Phase 5): `job_manage` checks secret bindings against it. */
   secrets?: Pick<SecretsVault, "configured" | "list">;
@@ -94,7 +98,20 @@ export interface Caller {
   id: string | null;
   displayName: string;
   caps: ReadonlySet<Capability>;
+  /**
+   * Tools held by name through an access rule limited to them (AD-2). The capability they belong to is
+   * **not** in `caps`: the caller may call these tools and is nothing more than that.
+   */
+  tools?: Partial<Record<Capability, ReadonlySet<string>>>;
   isOwner: boolean;
+}
+
+/**
+ * Whether a caller may use the tool `name`, which needs one of `anyOf`: through a capability they
+ * hold as a whole, or because a limited rule names this tool of such a capability.
+ */
+export function holdsTool(caller: Pick<Caller, "caps" | "tools">, name: string, anyOf: readonly Capability[]): boolean {
+  return anyOf.some((capability) => caller.caps.has(capability) || caller.tools?.[capability]?.has(name) === true);
 }
 
 /**

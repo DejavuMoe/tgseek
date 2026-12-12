@@ -26,7 +26,7 @@ import type {
   ChannelWebSocketOptions,
 } from "../sdk/types";
 import type { AnyToolSpec } from "../tools/executor";
-import { ToolError, type ToolContext } from "../tools/types";
+import { holdsTool, ToolError, type ToolContext } from "../tools/types";
 import type { EgressRoute } from "../web/proxy-router";
 import type { ChannelRegistry } from "./registry";
 import { inboundInstanceId, type ChannelAdapter, type ChannelCapabilities, type ChannelPort, type InboundEvent, type InboundSink } from "./types";
@@ -515,7 +515,7 @@ export class ChannelDriverRegistry {
         if (!route) return false;
         if (!route.scopes.includes(ctx.scope.type)) return false;
         if (route.ownerDmOnly && !ctx.isOwnerDm) return false;
-        if (!route.anyOf.some((cap) => ctx.caller.caps.has(cap))) return false;
+        if (!holdsTool(ctx.caller, name, route.anyOf)) return false;
         return route.visible ? route.visible(ctx) : true;
       },
       async execute(args, ctx) {

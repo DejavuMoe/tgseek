@@ -40,6 +40,7 @@ import { ProxyRouter, type EgressRoute } from "../src/web/proxy-router";
 import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "./fixtures/plugins/github-watch/template";
 import type { MarketplaceResponse, PluginPreview, PluginView } from "../web-admin/src/lib/types";
 import { matchesCategory } from "../web-admin/src/views/extensions/category";
+import { createToolExecutor } from "../src/tools";
 import { FakeLlm, freshRepos, groupScope, INSTANCE, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
 import { ECHO_DRIVER, pluginPackage, sha256Of, VERSION_TOOL, type TestPackage } from "./plugin-bundles";
 import { watchManager } from "./watch-fixture";
@@ -436,6 +437,22 @@ describe("web admin management API", () => {
       expect(await reply.text()).toContain("INVALID_INPUT");
     }
     expect(repos.providers.get(provider.id)?.apiKeys).toEqual(keys);
+  });
+
+  test("a grant accepts limits only for tools of the capability in the directory", async () => {
+    const { deps, repos } = fixture({ tools: createToolExecutor(silentLog) });
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const catalog = await (await browser.call("permissions?directory=chats")).json() as { capabilityTools: { mod: string[] }; limitable: string[] };
+    expect(catalog.limitable).toEqual(["mod"]);
+    expect(catalog.capabilityTools.mod).toContain("mod_restrict");
+    const scopeKey = groupScope("-17");
+    const put = (only: string[]) => browser.call("permissions/grant", "PUT", {
+      scopeKey, subject: "7", capabilities: ["chat", "mod"], limits: { mod: { only, maxMuteSec: 120 } },
+    });
+    expect((await put(["mod_restrict"])).status).toBe(200);
+    for (const only of [["unknown_tool"], ["sys_status"], ["mod_pin_message"], []]) expect((await put(only)).status).toBe(400);
+    expect(repos.acl.getRule(scopeKey, "user", "7")?.limits).toEqual({ mod: { only: ["mod_restrict"], maxMuteSec: 120 } });
   });
 
   test("provider changes mask keys, retain omitted credentials, reset cooldown, and assign slots", async () => {

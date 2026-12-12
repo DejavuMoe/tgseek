@@ -3,11 +3,12 @@ import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
+import type { Capability } from "../scope";
 import {
   CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, TOOL_LOAD, TOOL_LOAD_SPEC,
   describeToolLoad, groupRank, toolGroupOf, type DeferredGroup,
 } from "./groups";
-import { ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
+import { holdsTool, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
 export type AnyToolSpec = ToolSpec<any>;
@@ -101,6 +102,17 @@ export class ToolExecutor {
     return this.byName.get(name)?.activity ?? "work";
   }
 
+  /**
+   * The tools a capability adds to what `chat` gives: every registered tool that needs it and is not
+   * open to `chat` alone. This is what a grant of the capability lets someone do, and the list a
+   * limited rule may choose from (AD-2, AD-5).
+   */
+  bundle(capability: Capability): string[] {
+    return [...this.byName.values()]
+      .filter((s) => s.anyOf.includes(capability) && (capability === "chat" || !s.anyOf.includes("chat")))
+      .map((s) => s.name);
+  }
+
   /** Every registered tool, in registration order. */
   specs(): AnyToolSpec[] {
     return [...this.byName.values()];
@@ -134,7 +146,7 @@ export class ToolExecutor {
   isVisible(spec: AnyToolSpec, ctx: ToolContext): boolean {
     if (!spec.scopes.includes(ctx.scope.type)) return false;
     if (spec.ownerDmOnly && !ctx.isOwnerDm) return false;
-    if (!spec.anyOf.some((c) => ctx.caller.caps.has(c))) return false;
+    if (!holdsTool(ctx.caller, spec.name, spec.anyOf)) return false;
     return spec.visible ? spec.visible(ctx) : true;
   }
 
@@ -172,7 +184,7 @@ export class ToolExecutor {
         run: (call, limits) =>
           allow && !allow.has(call.name)
             ? Promise.resolve({ content: `Tool ${call.name} is not allowed in this task.`, isError: true })
-            : this.execute(call, { ...ctx, limits }),
+            : this.runChecked(call, { ...ctx, limits }),
       };
     }
     this.touchLane(lane);
@@ -200,7 +212,7 @@ export class ToolExecutor {
           const group = toolGroupOf(spec);
           if (this.surface(ctx, lane, keep).deferred.some((item) => item.group === group && item.tools.includes(call.name))) this.attach(lane, group);
         }
-        return this.execute(call, { ...turnCtx, limits });
+        return this.runChecked(call, { ...turnCtx, limits });
       },
     };
   }
@@ -219,7 +231,11 @@ export class ToolExecutor {
     for (const spec of visible) {
       const group = toolGroupOf(spec);
       if (group === CORE_GROUP || keep.has(spec.name)) core.push(spec);
-      else rest.set(group, [...(rest.get(group) ?? []), spec]);
+      else {
+        const members = rest.get(group);
+        if (members) members.push(spec);
+        else rest.set(group, [spec]);
+      }
     }
     const groups = [...rest.keys()].sort((a, b) => (groupRank(a) < groupRank(b) ? -1 : 1));
     const offered = [...core];
@@ -273,6 +289,21 @@ export class ToolExecutor {
 
   private definitionOf(spec: AnyToolSpec): JsonSchemaTool {
     return { name: spec.name, description: spec.description, parameters: this.jsonSchemaOf(spec) };
+  }
+
+  /** A model may have been waiting since the tools were offered. Never let a revoked grant
+   * turn into an unbounded one, or refresh a restricted autonomous caller into a more powerful one. */
+  private async runChecked(call: LlmToolCall, ctx: ToolContext): Promise<ToolRunOutcome> {
+    const spec = this.lookup(call.name);
+    if (spec && holdsTool(ctx.caller, call.name, spec.anyOf) && (spec.anyOf.includes("mod") || spec.anyOf.includes("acl") || call.name.startsWith("self_") || call.name === "access_report")) {
+      const current = await ctx.services.auth.accessFor(ctx.caller.id, ctx.scope);
+      if (!holdsTool(current, call.name, spec.anyOf) || (ctx.caller.isOwner && !current.caps.has("system")) ||
+          (ctx.caller.caps.has("chat") && !current.caps.has("chat"))) {
+        // Use the ordinary denial and its audit path for a revoked grant too.
+        return this.execute(call, { ...ctx, isOwnerDm: false, caller: { ...ctx.caller, isOwner: false, caps: new Set(), tools: {} } });
+      }
+    }
+    return this.execute(call, ctx);
   }
 
   async execute(call: LlmToolCall, ctx: ToolContext): Promise<ToolRunOutcome> {

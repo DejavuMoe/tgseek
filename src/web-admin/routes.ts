@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { inspectPermissions, type OwnerDirectory, type PermissionSubject } from "../auth";
+import { BOUND_TOOLS, LIMITABLE_CAPABILITIES, ruleLimitsSchema, type BoundName, type RuleLimits } from "../auth/limits";
 import type { OwnerPairing } from "../auth/pairing";
 import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
@@ -49,6 +50,8 @@ import {
   isValidScopeKey,
   parseScopeKey,
   ROLE_SUBJECTS,
+  type Capability,
+  type GrantableCapability,
   type RoleSubject,
 } from "../scope";
 import type { SandboxRunner } from "../sandbox/runner";
@@ -126,6 +129,8 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot" | "keyCooldowns">>;
   /** Daily model budgets, for the dashboard; absent: none are kept. */
   budget?: Pick<BudgetService, "limits" | "spent" | "dayStart">;
+  /** The tool registry: what each capability includes, and what a limited rule may name (AD-2, AD-5). */
+  tools?: { bundle(capability: Capability): string[] };
   multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
@@ -251,6 +256,29 @@ function aclSubject(scopeKey: string, subject: string, instance: string | undefi
 }
 const threadIdInput = z.union([z.literal(""), platformIdInput]);
 const capabilities = z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1);
+
+/**
+ * The limits of a rule as the console sends them, checked against the tools the capability really has.
+ * Without the tool registry a tool list cannot be checked, so it is refused.
+ */
+function checkedLimits(deps: Pick<WebAdminDeps, "tools">, granted: readonly GrantableCapability[], limits: RuleLimits | undefined): RuleLimits {
+  const out: RuleLimits = {};
+  for (const capability of LIMITABLE_CAPABILITIES) {
+    const entry = limits?.[capability];
+    if (!entry) continue;
+    if (!granted.includes(capability)) throw new ApiError(400, msg("api.acl.limitsWithoutCapability", { capability }), "INVALID_INPUT", "limits");
+    const bundle = deps.tools?.bundle(capability);
+    const unknown = (entry.only ?? []).filter((name) => !bundle?.includes(name));
+    if (unknown.length) throw new ApiError(400, msg("api.acl.limitsUnknownTool", { tools: unknown.join(", ") }), "INVALID_INPUT", "limits");
+    for (const bound of Object.keys(BOUND_TOOLS) as BoundName[]) {
+      if (entry[bound] !== undefined && entry.only && !BOUND_TOOLS[bound].some((tool) => entry.only!.includes(tool))) {
+        throw new ApiError(400, msg("api.acl.limitsBoundWithoutTool", { bound }), "INVALID_INPUT", "limits");
+      }
+    }
+    out[capability] = entry;
+  }
+  return out;
+}
 const presets = { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] } as const;
 const jsonObject = z.record(z.string(), z.unknown());
 const enabledPatch = z.object({ enabled: z.boolean(), confirmSelfDisable: z.boolean().optional() });
@@ -1149,14 +1177,20 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const page = directory === "users"
         ? repos.acl.searchDirectory(query.get("q") ?? "", limit(), offset)
         : repos.settings.searchChats(query.get("q") ?? "", limit(), offset);
-      return json({ directory, ...page, presets, grantableCapabilities: GRANTABLE_CAPABILITIES, roles: ROLE_SUBJECTS });
+      return json({
+        directory, ...page, presets, grantableCapabilities: GRANTABLE_CAPABILITIES, roles: ROLE_SUBJECTS,
+        // What each capability includes, read from the tool registry, and which of them a rule may limit.
+        capabilityTools: Object.fromEntries(GRANTABLE_CAPABILITIES.map((capability) => [capability, deps.tools?.bundle(capability) ?? []])),
+        limitable: LIMITABLE_CAPABILITIES,
+      });
     }
     const target = { scopeKey, subject: permissionSubject, instanceId: instanceIdInput.optional() };
     if (id === "grant" && method === "PUT") {
       const input = await read(req, z.union([z.strictObject({ ...target, preset: z.enum(["viewer", "moderator", "automation", "admin"]) }),
-        z.strictObject({ ...target, capabilities })]));
+        z.strictObject({ ...target, capabilities, limits: ruleLimitsSchema.optional() })]));
       const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
-      return json(repos.acl.setRule(input.scopeKey, type, storedId, "preset" in input ? presets[input.preset] : input.capabilities, ADMIN_ACTOR));
+      if ("preset" in input) return json(repos.acl.setRule(input.scopeKey, type, storedId, presets[input.preset], ADMIN_ACTOR));
+      return json(repos.acl.setRule(input.scopeKey, type, storedId, input.capabilities, ADMIN_ACTOR, checkedLimits(deps, input.capabilities, input.limits)));
     }
     if (id === "revoke" && method === "DELETE") {
       const input = await read(req, z.strictObject({ ...target, capabilities: capabilities.optional() }));
@@ -1171,11 +1205,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       subject: permissionSubject,
       instanceId: instanceIdInput.optional(),
       capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional(),
+      limits: ruleLimitsSchema.optional(),
     }));
     const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId);
-    return method === "PUT"
-      ? json(repos.acl.grant(input.scopeKey, type, storedId, validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities), ADMIN_ACTOR))
-      : json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
+    if (method === "DELETE") return json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
+    const granted = validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities);
+    return json(repos.acl.grant(input.scopeKey, type, storedId, granted, ADMIN_ACTOR, checkedLimits(deps, granted, input.limits)));
   }
 
   if (resource === "memories" && id === "scopes" && !action && method === "GET") {
