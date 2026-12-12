@@ -2,17 +2,17 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.4` released on `master`, schema `v10` on the `v0.6.5` branch, `v9` in the release (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.3.0`) and seven feature/playbook plugins (including `kb-sync` v1.0.0, `feed-watch` v1.0.0, `webhook-ingress` v1.0.1 & `github-watch` v2.1.0; `rss-watch` and `release-watch` are deprecated in favour of `feed-watch`) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `9dd1297`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs). The npm packages `@tgseek/sdk` and `create-tgseek-plugin` (`2.2.0`) are on npm since 2026-12-11 (§4.1).
+> **Current baseline**: `v0.6.5` released on `master`, schema `v10` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.3.0`) and seven feature/playbook plugins (including `kb-sync` v1.0.0, `feed-watch` v1.0.0, `webhook-ingress` v1.0.1 & `github-watch` v2.1.0; `rss-watch` and `release-watch` are deprecated in favour of `feed-watch`) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `9dd1297`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs). The npm packages `@tgseek/sdk` and `create-tgseek-plugin` (`2.2.0`) are on npm since 2026-12-11 (§4.1).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 901 tests across 119 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (336 pass / 0 fail) & `build-plugins.ts --check`.
 >
-> **Next**: `v0.6.5` — Model Gateway (§1). The access and delegation track (AD-0 – AD-6, §1) was added on 2026-12-11; its first item, a member muting themselves, is in `[Unreleased]`. `v0.6.0` Foundation, `v0.6.1` Layered Memory & Knowledge, `v0.6.2` Learning & Evolution and `v0.6.3` Streaming, Search & Onboarding shipped on 2026-12-10, `v0.6.4` Plugin SDK 2.2 on 2026-12-11; the rest of the `v0.6.x` line follows in the order of §1.5.
+> Model routing and delegation (MG-1 – MG-10 and AD-0 – AD-5) shipped in `v0.6.5`. AD-6 remains planned for `v0.7` (§2.1).
 
 ---
 
 ## 1. v0.6.x Roadmap — Self-Learning Server-Side Agent
 
-> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10, `v0.6.4` (Plugin SDK 2.2) on 2026-12-11; `v0.6.5` is next and nothing after `v0.6.4` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
+> **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10, `v0.6.4` (Plugin SDK 2.2) on 2026-12-11, and `v0.6.5` (Model Gateway and Delegation) on 2026-12-12. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
 > **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts. The access and delegation track added on 2026-12-11 (AD-1 – AD-6) was an outline; its open points are decided (M21 – M23).
 
@@ -118,7 +118,7 @@ Every row was verified against the `v0.5.9` source.
 | `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Shipped 2026-12-10 |
 | `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Shipped 2026-12-10 |
 | `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Shipped 2026-12-11 |
-| `v0.6.5` | Model gateway, budgets, tool groups and delegation | `v10` | — | In verification |
+| `v0.6.5` | Model gateway, budgets, tool groups and delegation | `v10` | — | Shipped 2026-12-12 |
 
 The documentation track (DOC-0 – DOC-5) and the access and delegation track (AD-0 – AD-6) ship inside these milestones.
 
@@ -554,7 +554,7 @@ Added on 2026-12-11 after a report from a live group. An owner's rule described 
 
 AD-0 closes the first for muting and the third in the prompt. The maintainer decided the open points on 2026-12-11 (M21 – M23): AD-1 – AD-5 ship in `v0.6.5` with the model gateway, and AD-6 waits for the approval gate of `v0.7`.
 
-- [x] **AD-0 · A member mutes themselves** (in `[Unreleased]`; no schema change)
+- [x] **AD-0 · A member mutes themselves** (`v0.6.5`, no schema change)
   - `self_mute` and the group setting `selfMuteMaxSec` (`chat_configs.agent_config_json`; 0 = off, the default; at most 86 400 s), set through `mod_config_chat` or the console's Conversation drawer. Needs `chat` only.
   - The rule every self-service tool follows (`AGENTS.md` invariant 3): the target is the trusted caller of a live turn and never an argument; it is switched on per group with a bound and is off by default; it is not offered to a scheduled job, a goal wakeup, a background task or an anonymous admin; owners and group admins are refused.
   - `SECURITY_RULES`: a request the speaker may not make is declined as that, in one sentence and in any persona, without another reason.
