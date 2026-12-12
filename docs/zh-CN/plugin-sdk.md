@@ -360,7 +360,7 @@ api.command(defineCommand({
 }));
 ```
 
-核心里的一个路由器在所有通道上响应斜杠命令。它自己保留 `/help`、`/me` 和 `/forget`，`/pair`、`/start`、`/stop` 和 `/settings` 也是保留的；插件把自己的命令列为 `command:<name>`。
+核心里的一个路由器在所有通道上响应斜杠命令。它自己保留 `/help`、`/me`、`/learned` 和 `/forget`，`/pair`、`/start`、`/stop` 和 `/settings` 也是保留的；插件把自己的命令列为 `command:<name>`。
 
 - 会话提供某个命令时它才会运行：插件在那里打开了开关，会话类型在 `scopes` 里，调用者拥有 `anyOf` 中的某种能力。能力取自通道事件，绝不取自文字。机器人不服务的调用者不会得到任何回应。
 - 不运行模型，也不向聊天历史写入任何内容。这里的 `ctx.reply` 不需要 `notify` 权限：是调用者自己发起的。
