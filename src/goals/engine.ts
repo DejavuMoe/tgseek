@@ -3,7 +3,7 @@
  * follow-ups, chat events wake goals whose triggers match, and every wakeup
  * runs one agent loop with the live capabilities of the goal's creator.
  */
-import { globalMemoryLines, memoryLines } from "../agent/conversation";
+import { promptMemoryLines, RELATED_MEMORIES } from "../agent/conversation";
 import { TurnTranscript } from "../agent/transcript";
 import type { AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
@@ -491,7 +491,11 @@ export class GoalEngine {
     const now = this.now();
     const runs = repos.goals.runs(goal.id, RECENT_RUNS_IN_PROMPT).map((r) =>
       `- ${formatLocal(r.startedAt, timeZone, false, "en")} [${r.trigger}] ${r.status}: ${r.summary.replace(/\s+/g, " ").slice(0, 200)}`);
-    const memories = [...globalMemoryLines(repos, timeZone), ...memoryLines(repos, scope, `${goal.title} ${goal.objective}`, null, timeZone)];
+    const lines = promptMemoryLines(repos, scope, {
+      callerId: null, timeZone, now,
+      related: repos.memories.related(scope.key, `${goal.title} ${goal.objective}`, RELATED_MEMORIES, now),
+    });
+    const memories = [...lines.globalMemories, ...lines.memories];
     const env = [
       "## Runtime environment",
       `- Now: ${formatLocal(now, timeZone, true, "en")} (${timeZone})`,

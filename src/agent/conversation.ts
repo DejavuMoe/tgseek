@@ -29,6 +29,10 @@ export const PROFILE_MEMORIES = 5;
 export const PINNED_MEMORIES = 5;
 /** Owner-wide pinned rules injected into every chat (matches the tool-side cap). */
 export const GLOBAL_PINNED_MEMORIES = 10;
+/** Formatted memory lines per prompt, in UTF-16 units including separators.
+ * Allows 15 ordinary 300-character pins plus labels and room for other facts.
+ * Independent of the history token budget and the curated note limits. */
+export const MEMORY_INJECT_CHARS = 6_000;
 /** Memory scope key of the owner's global rules. */
 export const GLOBAL_MEMORY_SCOPE = GLOBAL_SCOPE_KEY;
 /** Global bound on concurrently running turns across every chat and caller. */
@@ -172,6 +176,8 @@ export interface PromptInput {
   memories: string[];
   /** The conversation holds memories that were not recalled for this message (so "none" would be wrong). */
   memoriesNotShown?: boolean;
+  /** Related memories existed but none fit in the prompt. */
+  memoriesOmitted?: boolean;
   /** Owner-wide pinned rules (`global` scope), injected before the chat's own memories. */
   globalMemories?: string[];
   /** The speaker's self-stated profile, already filtered by the audience rule (`ProfileStore.visibleTo`). */
@@ -346,11 +352,13 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
       `## Summary of earlier conversation\n(Background on older topics only. Where it conflicts with a tool result, the chat settings or the latest messages, those win; never judge from an old summary which features or permissions you have.)\n${p.summary.trim()}`,
     );
   }
+  const emptyMemory = p.memoriesOmitted ? "(omitted for space)"
+    : p.memoriesNotShown ? "(nothing related to this message)" : "(none yet)";
   volatile.push(
     [
       "## Long-term memory of this conversation",
       "(It belongs to this conversation only and never concerns another group. Only what relates to the latest message is listed: call memory_search before saying something is not remembered, and memory_save when there is a new fact worth keeping.)",
-      ...(p.memories.length ? p.memories : [p.memoriesNotShown ? "(nothing related to this message)" : "(none yet)"]),
+      ...(p.memories.length ? p.memories : [emptyMemory]),
     ].join("\n"),
   );
 
@@ -472,20 +480,45 @@ export function selectMemories(
   return out;
 }
 
-/** `selectMemories` as prompt lines. Without `related`, the message is matched lexically (no vectors). */
-export function memoryLines(
-  repos: Repos, scope: Scope, text: string, callerId: string | null, timeZone?: string,
-  related: readonly Memory[] = repos.memories.related(scope.key, text, RELATED_MEMORIES),
-  now = Date.now(),
-): string[] {
-  return selectMemories(repos, scope, callerId, related, now).map((m) => formatMemoryLine(repos, m, timeZone, now));
+/**
+ * Global rules, local pins, self-stated profile, facts about the caller, then recall.
+ * Skip a line that cannot fit whole: cutting a rule in half can change its meaning.
+ */
+export function promptMemoryLines(
+  repos: Repos, scope: Scope,
+  { callerId, related, profile = [], timeZone, now = Date.now() }: {
+    callerId: string | null; related: readonly Memory[]; profile?: readonly string[]; timeZone?: string; now?: number;
+  },
+) {
+  let used = 0;
+  function take(line: string): boolean {
+    const cost = line.length + (used ? 1 : 0);
+    if (used + cost > MEMORY_INJECT_CHARS) return false;
+    used += cost;
+    return true;
+  }
+  const globalMemories = globalMemoryLines(repos, timeZone, now).filter(take);
+  const selected = selectMemories(repos, scope, callerId, related, now);
+  const memories: string[] = [];
+  const shown = new Set<number>();
+  function add(m: Memory): void {
+    const line = formatMemoryLine(repos, m, timeZone, now);
+    if (!take(line)) return;
+    memories.push(line);
+    shown.add(m.id);
+  }
+  for (const m of selected) if (m.pinned) add(m);
+  const visibleProfile = profile.filter(take);
+  for (const m of selected) if (!m.pinned) add(m);
+  const recalledIds = related.filter((m) => shown.has(m.id)).map((m) => m.id);
+  return { globalMemories, memories, profile: visibleProfile, recalledIds, memoriesOmitted: selected.length > 0 && !memories.length };
 }
 
 /** The owner's global pinned rules as prompt lines (same in every chat; never another chat's memories). */
-export function globalMemoryLines(repos: Repos, timeZone?: string): string[] {
+export function globalMemoryLines(repos: Repos, timeZone?: string, now = Date.now()): string[] {
   return repos.memories
-    .listPinned(GLOBAL_MEMORY_SCOPE, GLOBAL_PINNED_MEMORIES)
-    .map((m) => formatMemoryLine(repos, m, timeZone));
+    .listPinned(GLOBAL_MEMORY_SCOPE, GLOBAL_PINNED_MEMORIES, now)
+    .map((m) => formatMemoryLine(repos, m, timeZone, now));
 }
 
 // ---------------------------------------------------------------------------

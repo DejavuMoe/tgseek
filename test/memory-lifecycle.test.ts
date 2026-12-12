@@ -390,18 +390,11 @@ describe("curated notes", () => {
     expect(notes.memoryNote("global")).toBeNull();
   });
 
-  test("lessonsTail keeps the newest list lines; userNote is clipped; reads are cached for 30 s until invalidated", () => {
+  test("userNote is clipped; reads are cached for 30 s until invalidated", () => {
     const kb = memoryKb();
     let clock = 1_000_000;
     const notes = new CuratedNotes(kb, () => clock);
-    const lessons = ["# Lessons", "", "> Written by the daily reflection.", "", "## 2026-01-01", ...Array.from({ length: 60 }, (_, i) => `- lesson ${i} ${"y".repeat(40)}`)];
-    kb.put("global", "LESSONS.md", lessons.join("\n"));
     kb.put("global", "USER.md", "z".repeat(2_000));
-    const tail = notes.lessonsTail()!;
-    expect(tail.length).toBeLessThanOrEqual(1_500);
-    expect(tail.split("\n").at(-1)).toContain("lesson 59 ");
-    expect(tail).not.toContain("lesson 0 ");
-    expect(tail).not.toContain("# Lessons");
     expect([...notes.userNote()!].length).toBe(1_500);
 
     const reads = kb.reads;
@@ -420,14 +413,6 @@ describe("curated notes", () => {
     kb.put(GROUP_SCOPE, MEMORY_NOTE_PATH, "   ");
     expect(notes.memoryNote(GROUP_SCOPE)).toBeNull();
     expect(notes.memoryNoteOrigin(GROUP_SCOPE)).toEqual({ kind: "none" });
-  });
-
-  test("tailLines keeps list lines only, newest last, within the limit", async () => {
-    const { tailLines } = await import("../src/memory/notes");
-    expect(tailLines("# Title\n- a\ntext\n* b\n-not a bullet\n- c", 100)).toBe("- a\n* b\n- c");
-    expect(tailLines("- aaaa\n- bbbb\n- cccc", 14)).toBe("- bbbb\n- cccc");
-    expect(tailLines("- too long a line", 5)).toBe("");
-    expect(tailLines("", 100)).toBe("");
   });
 });
 

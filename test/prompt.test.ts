@@ -299,6 +299,8 @@ describe("prompt assembly", () => {
     // Memories exist but none passed the relevance floor: the model is told so instead of "none yet".
     const unrelated = buildChatPrompt(base([], stored("50", "7", "hi"), { memories: [], memoriesNotShown: true }));
     expect(unrelated[2]!.content).toBe(`${memoryHeader}\n(nothing related to this message)`);
+    const omitted = buildChatPrompt(base([], stored("50", "7", "hi"), { memories: [], memoriesNotShown: true, memoriesOmitted: true }));
+    expect(omitted[2]!.content).toBe(`${memoryHeader}\n(omitted for space)`);
   });
 
   test("layer 2 orders the curated sections after the owner rules: owner note, notes, then the speaker's profile; lessons sit in layer 3", () => {

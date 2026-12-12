@@ -74,12 +74,11 @@ import type { PluginHooks } from "../plugins/hooks";
 import {
   buildChatPrompt,
   decideWake,
-  globalMemoryLines,
   LANE_REPLAY_TURNS,
   indentBody,
   MAX_CONCURRENT_TURNS,
   MAX_QUEUED_PER_CHAT,
-  memoryLines,
+  promptMemoryLines,
   RELATED_MEMORIES,
   runConversationTurn,
   turnQueueKey,
@@ -929,14 +928,15 @@ export class InboundPipeline {
       deps.services.memoryRecall ? deps.services.memoryRecall.recall(recallQuery) : recallMemories(repos, recallQuery),
       this.retrieveKnowledge(scope.key, isOwnerDm, cfg.kbAnswerMode === "strict", recallQuery.query, citations, subject),
     ]);
-    const recalled = recallHits.map((hit) => hit.memory);
-    repos.memories.markUsed(recalled.map((m) => m.id), now);
-    transcript.user(trigger.content, msg.messageId);
-    const memories = memoryLines(repos, scope, msg.text, t.caller.id, deps.timeZone, recalled, now);
-    const memoriesNotShown = memories.length === 0 && repos.memories.countByScope(scope.key, now) > 0;
-    const globalMemories = globalMemoryLines(repos, deps.timeZone);
     // The caller's own profile only, filtered by where the turn happens (private facts stay in their direct chat).
-    const profile = profileLines((deps.services.profileStore ?? new ProfileStore(repos)).visibleTo(scope, t.caller.id, now));
+    const { recalledIds, ...memory } = promptMemoryLines(repos, scope, {
+      callerId: t.caller.id, timeZone: deps.timeZone, now,
+      related: recallHits.map((hit) => hit.memory),
+      profile: profileLines((deps.services.profileStore ?? new ProfileStore(repos)).visibleTo(scope, t.caller.id, now)),
+    });
+    repos.memories.markUsed(recalledIds, now);
+    transcript.user(trigger.content, msg.messageId);
+    const memoriesNotShown = memory.memories.length === 0 && repos.memories.countByScope(scope.key, now) > 0;
     const notes = deps.notes?.memoryNote(scope.key) ?? null;
     const ownerNote = t.caller.isOwner ? deps.notes?.userNote() ?? null : null;
     const skills = deps.skills?.catalogFor(scope.key, { query: recallQuery.query }) ?? null;
@@ -954,10 +954,8 @@ export class InboundPipeline {
       caps: t.caps,
       wake: t.wake,
       isOwnerDm,
-      memories,
+      ...memory,
       memoriesNotShown,
-      globalMemories,
-      profile,
       notes,
       lessons: turnLessons.section,
       ownerNote,

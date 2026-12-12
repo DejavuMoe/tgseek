@@ -273,6 +273,25 @@ function harness() {
 }
 
 describe("profiles in real turns", () => {
+  test("pinned rules take priority over the profile and only recall actually shown earns a use", async () => {
+    const h = harness();
+    const save = (scopeKey: string, fact: string, pinned = false) =>
+      h.repos.memories.save({ scopeKey, targetUserId: null, fact, pinned, createdBy: OWNER_ID });
+    save("global", "Global rule " + "g".repeat(2_700), true);
+    save(GROUP_SCOPE, "Local rule " + "p".repeat(2_700), true);
+    new ProfileStore(h.repos).save(INSTANCE, "7", { fact: "Prefer " + "f".repeat(700), interaction: true });
+    const long = save(GROUP_SCOPE, "Hiking route " + "x".repeat(700));
+    const short = save(GROUP_SCOPE, "Hiking starts at noon");
+    const prompt = await h.groupTurn(ALICE, "Hiking");
+    expect(prompt).toContain("Global rule ggg");
+    expect(prompt).toContain("Local rule ppp");
+    expect(prompt).not.toContain("Prefer fff");
+    expect(prompt).not.toContain("Hiking route");
+    expect(prompt).toContain(short.fact);
+    expect(h.repos.memories.get(GROUP_SCOPE, long.id)?.useCount).toBe(0);
+    expect(h.repos.memories.get(GROUP_SCOPE, short.id)?.useCount).toBe(1);
+  });
+
   test("a private entry reaches only its owner's direct chat; a shared one only that person's own turns", async () => {
     const h = harness();
     const store = new ProfileStore(h.repos);

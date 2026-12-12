@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { globalMemoryLines, memoryLines } from "../src/agent/conversation";
+import { formatMemoryLine, MEMORY_INJECT_CHARS, promptMemoryLines } from "../src/agent/conversation";
 import { cjkBigramsOf, normalizeFact } from "../src/db/repo/memories";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { DEFAULT_PERSONA, DEFAULT_PERSONA_LAYERS, loadPersona, personaFor } from "../src/llm/persona";
@@ -96,7 +96,8 @@ describe("memory recall", () => {
     const pref = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: "7", fact: "小明不吃香菜", createdBy: "1", pinned: true, category: "preference" });
     const about8 = repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: "8", fact: "不认识的人爱喝茶", createdBy: "1", expiresAt: Date.parse("2099-12-31T04:00:00Z") });
     const now = Date.now();
-    const lines = memoryLines(repos, GROUP, "完全无关的话题 爱喝茶", "7", TZ, undefined, now);
+    const opts = { callerId: "7", timeZone: TZ, now, related: repos.memories.related(GROUP_SCOPE, "完全无关的话题 爱喝茶") };
+    const { memories: lines } = promptMemoryLines(repos, GROUP, opts);
     expect(lines[0]).toBe(`#${pref.id} [pinned] [preference] [about 小明(user_id:7)] 小明不吃香菜`);
     expect(lines[1]).toBe(`#${rule.id} [pinned rule] 禁止刷屏`);
     expect(lines.filter((l) => l.startsWith(`#${pref.id} `))).toHaveLength(1);
@@ -104,7 +105,7 @@ describe("memory recall", () => {
     expect(lines).toContain(`#${about8.id} [about member(user_id:8)] 不认识的人爱喝茶 (until 12-31) (today)`);
     expect(repos.memories.listPinned(GROUP_SCOPE).map((m) => m.id)).toEqual([pref.id, rule.id]);
     // With nothing related, only the pinned memories and those about the speaker are shown: nothing pads the list.
-    expect(memoryLines(repos, GROUP, "zzz qqq", "7", TZ, [], now)).toEqual(lines.slice(0, 2));
+    expect(promptMemoryLines(repos, GROUP, { ...opts, related: [] }).memories).toEqual(lines.slice(0, 2));
   });
 
   test("global lines are the owner's pinned global rules only; other chats never leak", () => {
@@ -112,12 +113,50 @@ describe("memory recall", () => {
     repos.memories.save({ scopeKey: "global", targetUserId: null, fact: "全局：说话简短", createdBy: OWNER_ID, pinned: true });
     repos.memories.save({ scopeKey: "global", targetUserId: null, fact: "全局：未置顶备注", createdBy: OWNER_ID });
     repos.memories.save({ scopeKey: OTHER, targetUserId: null, fact: "别的群的秘密", createdBy: "1", pinned: true });
-    const lines = globalMemoryLines(repos, TZ);
+    const { globalMemories: lines, memories } = promptMemoryLines(repos, GROUP, {
+      callerId: "7", timeZone: TZ, related: repos.memories.related(GROUP_SCOPE, "秘密 备注"),
+    });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("全局：说话简短");
-    const local = memoryLines(repos, GROUP, "秘密 备注", "7", TZ).join("\n");
+    const local = memories.join("\n");
     expect(local).not.toContain("别的群的秘密");
     expect(local).not.toContain("全局");
+  });
+
+  test("one memory budget protects global rules, local pins and profile before speaker facts and recall", () => {
+    const repos = freshRepos();
+    const save = (fact: string, pinned = false, scopeKey = GROUP_SCOPE, targetUserId: string | null = null) =>
+      repos.memories.save({ scopeKey, fact, pinned, targetUserId, createdBy: OWNER_ID });
+    const global = save("g".repeat(2_000), true, "global");
+    const pin = save("p".repeat(2_000), true);
+    const about = save("a".repeat(1_000), false, GROUP_SCOPE, "7");
+    const noisy = save("r".repeat(1_000));
+    const small = save("short");
+    const now = Date.now();
+    const line = (m: typeof pin) => formatMemoryLine(repos, m, TZ, now);
+    const opts = { callerId: "7", timeZone: TZ, now, related: [noisy, pin, small] };
+    const profile = ["- " + "f".repeat(1_300)];
+    const result = promptMemoryLines(repos, GROUP, { ...opts, profile });
+    expect(result.globalMemories).toEqual([line(global)]);
+    expect(result.profile).toEqual(profile);
+    expect(result.memories).toEqual([line(pin), line(small)]);
+    expect(result.recalledIds).toEqual([pin.id, small.id]);
+    expect([...result.globalMemories, ...result.profile, ...result.memories].join("\n").length).toBeLessThanOrEqual(MEMORY_INJECT_CHARS);
+    expect(promptMemoryLines(repos, GROUP, opts).memories).toEqual([line(pin), line(about), line(small)]);
+  });
+
+  test("formatted lines include separators in the limit and oversized facts are omitted whole", () => {
+    const repos = freshRepos();
+    const now = Date.now();
+    const saved = repos.memories.save({ scopeKey: GROUP_SCOPE, fact: "a", targetUserId: null, createdBy: OWNER_ID });
+    const profile = ["- Prefer short replies"];
+    const room = MEMORY_INJECT_CHARS - profile[0]!.length - 1;
+    const overhead = formatMemoryLine(repos, saved, TZ, now).length - saved.fact.length;
+    const fit = (length: number) => promptMemoryLines(repos, GROUP, {
+      callerId: "7", timeZone: TZ, now, profile, related: [{ ...saved, fact: "a".repeat(length) }],
+    });
+    expect(fit(room - overhead).memories[0]).toHaveLength(room);
+    expect(fit(room - overhead + 1)).toMatchObject({ memories: [], memoriesOmitted: true, recalledIds: [] });
   });
 });
 

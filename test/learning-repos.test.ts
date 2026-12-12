@@ -334,7 +334,7 @@ describe("TracesRepo", () => {
     const repos = newRepos();
     expect(repos.traces.maxId()).toBe(0);
     const record = (scopeKey: string, kind: "correction" | "retry" | "tool_error" | "feedback" | "workflow" | "success", at: number, ok = false) =>
-      repos.traces.record({ scopeKey, kind, summary: kind, ok, createdAt: at })!;
+      repos.traces.record({ scopeKey, callerId: scopeKey === OWNER_DM ? OWNER_ID : "7", callerIsOwner: scopeKey === OWNER_DM, kind, summary: kind, ok, createdAt: at })!;
     const first = record(GROUP_SCOPE, "correction", T0);
     record(GROUP_SCOPE, "retry", T0 + 1);
     record(GROUP_SCOPE, "feedback", T0 + 2, true);
@@ -342,11 +342,11 @@ describe("TracesRepo", () => {
     record(GROUP_SCOPE, "workflow", T0 + 4, true);
     record(GROUP_SCOPE, "success", T0 + 5, true);
     const dm = record(OWNER_DM, "tool_error", T0 + 6);
-    expect(repos.traces.pendingSignals(0).sort((a, b) => a.scopeKey.localeCompare(b.scopeKey))).toEqual([
+    expect(repos.traces.pendingSignals(0, T0 + 6).sort((a, b) => a.scopeKey.localeCompare(b.scopeKey))).toEqual([
       { scopeKey: GROUP_SCOPE, signals: 3, lastAt: T0 + 3, maxId: disliked.id },
       { scopeKey: OWNER_DM, signals: 1, lastAt: T0 + 6, maxId: dm.id },
     ].sort((a, b) => a.scopeKey.localeCompare(b.scopeKey)));
-    expect(repos.traces.pendingSignals(first.id).find((s) => s.scopeKey === GROUP_SCOPE)?.signals).toBe(2);
+    expect(repos.traces.pendingSignals(first.id, T0 + 6).find((s) => s.scopeKey === GROUP_SCOPE)?.signals).toBe(2);
     expect(repos.traces.maxId()).toBe(dm.id);
     expect(repos.traces.deleteScope(GROUP_SCOPE)).toBe(6);
     expect(repos.traces.pruneOlderThan(T0 + 7)).toBe(1);
