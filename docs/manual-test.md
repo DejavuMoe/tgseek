@@ -12,6 +12,8 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 - `test/e2e-v063.test.ts` (streamed drafts and placeholder edits, follow-up and strict engagement, the closed-group notice with owner buttons, web search with cited sources, stopping a draft, a model that refuses streaming, localized notices)
 - `test/e2e-v064.test.ts` (plugin builds and approval, conversation switches, commands, model budgets, memory and development uploads)
 - `test/e2e-v065.test.ts` (model routing, key rotation, prompt prefix, on-demand tool loading, delegation and budget notices)
+- `test/e2e-v066.test.ts` (skill script reuse, caller-specific episode recall, owner approval of lessons from scheduled goals, event runs without learning, restart notices, `sandbox_history` privacy and read-only `/learned`)
+- `test/boot.test.ts` (including the v0.6.5 to v0.6.6 database upgrade)
 - `scripts/smoke.sh` (container)
 
 ---
