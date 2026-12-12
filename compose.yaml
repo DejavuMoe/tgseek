@@ -22,6 +22,12 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Optional container-wide limits. The assistant sandbox limits each command
+    # itself (Web Admin: System & Security -> General); these also cap the service.
+    # mem_limit: 4g
+    # memswap_limit: 4g
+    # pids_limit: 1024
+    # cpus: "2.0"
     # Optional: uncomment when enabling warpsocks below
     # depends_on:
     #   - warpsocks

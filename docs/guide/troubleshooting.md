@@ -128,6 +128,10 @@ The assistant sandbox is off by default and is switched on under **System & Secu
 
 Also check that the person has the permission: owners depend on the **Who can use it** setting (private chats only, or anywhere), and other members need the **Code** permission granted by an owner.
 
+- **A command stops with "The command was stopped: …"**: it passed one of the per-command limits (processes, CPU time, memory) set under **Assistant sandbox**, or a member's program tried to write a file larger than 50 MiB. Raise the limit there if the work is legitimate.
+- **Downloads fail in the sandbox while a proxy is configured**: sandbox commands follow **System & Security → Network → Assistant sandbox**. Through the proxy, a program must use the `HTTP_PROXY` / `HTTPS_PROXY` variables the sandbox sets; a program that ignores them, or uses UDP, cannot connect. When the route says the proxy is required and the proxy is not working, commands run without network until it works again.
+- **A program cannot read `/proc` or `/dev/shm`**: members never get them. For owners, `/proc` opens only when the service process could be made non-dumpable; the **Assistant sandbox** card shows what this kernel allows.
+
 ## The bot does not remember, or remembers the wrong thing
 
 See [Memory](memory.md) for how the layers work.

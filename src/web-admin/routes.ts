@@ -149,8 +149,8 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   playbooks: Pick<PlaybookRegistry, "list" | "get">;
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
   mcp?: McpManager;
-  /** Owner sandbox workspace (`<DATA_DIR>/sandbox`). */
-  sandbox?: Pick<SandboxRunner, "resetWorkspace">;
+  /** Owner sandbox workspace (`<DATA_DIR>/sandbox`) and what the kernel enforces for it. */
+  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment">>;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -817,6 +817,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (patch.webProxy !== undefined && patch.webProxy === maskProxyPassword(runtime.values.webProxy)) delete patch.webProxy;
     for (const value of patch.sensitiveValues ?? []) registerSecret(value);
     return json({ settings: settingsView(runtime.update(patch)) });
+  }
+
+  if (resource === "sandbox" && id === "status" && !action && method === "GET") {
+    // Kernel features (Landlock ABI, /proc for owners, the proxy route enforced or not) and the route in effect.
+    const sandbox = available(deps.sandbox);
+    return json({ sandbox: sandbox.currentEnvironment ? await sandbox.currentEnvironment() : sandbox.environment?.() ?? null });
   }
 
   if (resource === "sandbox" && id === "reset" && !action && method === "POST") {

@@ -13,6 +13,9 @@
  *   files, PID 1, a member's limits). A failing guard fails every mode.
  * - `diag`: an observation recorded for the report; it never decides the outcome.
  *
+ * Row 9 checks the per-command limits of SB-6 (memory, CPU time, processes, file size); it is not in
+ * the default row list. Run it with `--rows 9`.
+ *
  * Usage: bun driver.js [--expect baseline|fixed|report] [--rows 1,2,...] [--measure] [--skip-rows]
  *   --expect baseline  exit 0 only if every selected row still fails and every guard holds (v0.6.5)
  *   --expect fixed     exit 0 only if every selected row passes and every guard holds (after Wave 2)
@@ -23,8 +26,15 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { hardenProcess } from "../../src/sandbox/harden";
 import { SandboxError, SandboxRunner, type SandboxActor, type SandboxRunnerOptions, type SandboxSettings } from "../../src/sandbox/runner";
 import { makeScope } from "../../src/scope";
+import { DEFAULT_RUNTIME_SETTINGS } from "../../src/settings";
+import { ProxyRouter } from "../../src/web/proxy-router";
+import { SandboxEgress } from "../../src/web/sandbox-proxy";
+
+// The driver starts the launcher, like the service does: it is hardened the same way (SB-3).
+const HARDENED = hardenProcess();
 
 const DATA = process.env.DATA_DIR ?? "/data";
 const FIXTURES = process.env.SB0_FIXTURES ?? "/opt/sb0/fixtures";
@@ -46,7 +56,15 @@ const hooks: {
     start(runner: SandboxRunner, command: string, title: string, timeoutSec: number): Promise<string>;
     stop(runner: SandboxRunner, id: string): Promise<void>;
   };
-} = {};
+} = {
+  // SB-5: the real router with the proxy at `proxyUrl` (the `sandbox` route inherits it) and the real forwarder.
+  proxied: (proxyUrl) => {
+    const values = { ...DEFAULT_RUNTIME_SETTINGS, webProxy: proxyUrl };
+    const router = new ProxyRouter({ settings: { values, onChange: () => () => {} } });
+    void router.start();
+    return { egress: new SandboxEgress(router) };
+  },
+};
 
 const SETTINGS: SandboxSettings = {
   sandboxMode: "owner_anywhere",
@@ -81,6 +99,9 @@ interface Run {
   durationMs: number;
   /** A refusal by the runner itself (SandboxError) instead of a result. */
   refused?: string;
+  /** SB-6: the limit the launcher stopped the command for. */
+  limitExceeded?: string;
+  notice?: string;
 }
 
 interface RunOptions {
@@ -93,7 +114,8 @@ async function sh(command: string, opts: RunOptions = {}): Promise<Run> {
   const actor = opts.member ? member(opts.member) : undefined;
   try {
     const r = await (opts.runner ?? runner).exec(command, { timeoutSec: opts.timeoutSec ?? 30 }, actor);
-    return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut, durationMs: r.durationMs };
+    return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut, durationMs: r.durationMs,
+      ...(r.limitExceeded ? { limitExceeded: r.limitExceeded } : {}), ...(r.notice ? { notice: r.notice } : {}) };
   } catch (err) {
     if (!(err instanceof SandboxError)) throw err;
     return { exitCode: null, stdout: "", stderr: "", timedOut: false, durationMs: 0, refused: err.message };
@@ -124,6 +146,7 @@ function observe(run: Run, extra: Record<string, unknown> = {}): Record<string, 
     exitCode: run.exitCode,
     ...(run.refused ? { refused: run.refused } : {}),
     ...(run.timedOut ? { timedOut: true } : {}),
+    ...(run.limitExceeded ? { limitExceeded: run.limitExceeded } : {}),
     stdout: clip(run.stdout),
     stderr: clip(run.stderr),
     durationMs: run.durationMs,
@@ -379,7 +402,8 @@ async function row3(): Promise<void> {
       (r) => ok(r) && r.stdout.includes("stdin-ok") && r.stdout.includes("file-ok")],
     ["g", "/dev/fd and process substitution", "ls /dev/fd/ >/dev/null && bash -c 'cat <(echo procsub-ok)'", (r) => ok(r) && r.stdout.includes("procsub-ok")],
     ["h", "/dev/zero", "head -c 16 /dev/zero | wc -c", (r) => ok(r) && r.stdout.trim() === "16"],
-    ["i", "/dev/full opens and reports a full device", "echo x > /dev/full", (r) => /No space left on device/i.test(r.stderr)],
+    // Not the shell's own echo: dash reports every failed write of a builtin as "I/O error", whatever the errno.
+    ["i", "/dev/full opens and reports a full device", "head -c 1 /dev/zero > /dev/full", (r) => /No space left on device/i.test(r.stderr)],
   ];
   for (const [id, title, cmd, check] of fixes) {
     const r = await sh(cmd);
@@ -421,7 +445,8 @@ async function row3(): Promise<void> {
       if (target.startsWith("/")) pid1Files.push(`/proc/1/fd/${fd} -> ${target}`);
     }
   } catch {
-    // unreadable from here as well
+    // Unreadable from here as well (PID 1 is not dumpable): probe the descriptors a service keeps open.
+    for (let fd = 3; fd <= 12; fd++) pid1Files.push(`/proc/1/fd/${fd} -> ${DATA} (unlisted)`);
   }
   const guards: Array<[string, string, string]> = [
     ["environ", "PID 1 environment", "cat /proc/1/environ"],
@@ -440,6 +465,21 @@ async function row3(): Promise<void> {
   for (const who of ["owner", "member"] as const) {
     for (const [id, title, c] of guards) {
       r = await sh(c, who === "member" ? { member: `r3-${id}` } : {});
+      if (id === "cmdline" && who === "owner") {
+        // /proc/<pid>/cmdline is world-readable by kernel design: a non-dumpable process's /proc entries
+        // belong to root, but cmdline keeps mode 0444 and is read without a ptrace check. Once PID 1 is
+        // non-dumpable (SB-3) an owner's command sees /proc, so it may read the service's command line,
+        // which carries no secret (the Bun binary and the bundle path). Members get no /proc: their guard stays.
+        const mode = (() => {
+          try {
+            return (statSync("/proc/1/cmdline").mode & 0o777).toString(8);
+          } catch {
+            return null;
+          }
+        })();
+        record(3, `g-${id}-${who[0]}`, "diag", `${who}: ${title} (world-readable by design; no secret in it)`, null, c, r, { mode }, who);
+        continue;
+      }
       record(3, `g-${id}-${who[0]}`, "guard", `${who}: no access to ${title}`, denied(r), c, r, {}, who);
     }
   }
@@ -620,6 +660,49 @@ async function row8(): Promise<void> {
   const intact = existsSync(hello) && readFileSync(hello, "utf8") === before.text && statSync(hello).mode === before.mode
     && !existsSync(path.join(TOOLBOX, "bin", "sb0-member-wrote")) && !existsSync(path.join(TOOLBOX, "sb0-member-dir"));
   record(8, "g-ro", "guard", "member: the toolbox is read-only", intact && r.exitCode !== 0, cmd, r, {}, "member");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Row 9 · per-command limits (SB-6, P4)
+
+const LIMITS: SandboxSettings = {
+  ...SETTINGS,
+  sandboxMaxCpuSec: 10,
+  sandboxCodeMaxMemMiB: 512,
+  sandboxCodeMaxProcs: 64,
+  sandboxCodeTimeoutSec: 30,
+};
+
+async function row9(): Promise<void> {
+  const limited = new SandboxRunner({ dataDir: DATA, settings: () => LIMITS });
+  killLeftovers();
+  // 1 GiB in 64 MiB steps under a 512 MiB cap: the supervisor stops it on the private memory of the tree.
+  let cmd = "exec bun -e 'const a=[];for(let i=0;i<16;i++){a.push(Buffer.alloc(67108864,1));await Bun.sleep(30)}console.log(\"held\",a.length*64,\"MiB\")'";
+  let r = await sh(cmd, { member: "r9-mem", runner: limited, timeoutSec: 30 });
+  record(9, "a", "fix", "member: a 1 GiB allocation under a 512 MiB cap stops with limit memory", r.limitExceeded === "memory" && !r.stdout.includes("held"), cmd, r, { notice: r.notice }, "member");
+
+  const spinners = Math.max(2, Math.min(4, os.cpus().length));
+  cmd = `i=0; while [ $i -lt ${spinners} ]; do perl -e '1 while 1' & i=$((i+1)); done; wait`;
+  r = await sh(cmd, { runner: limited, timeoutSec: 60 });
+  record(9, "b", "fix", `owner: ${spinners} CPU spinners under a 10 s CPU cap stop with limit cpu`, r.limitExceeded === "cpu" && !r.timedOut, cmd, r, { notice: r.notice });
+
+  cmd = "i=0; while [ $i -lt 200 ]; do sleep 5 & i=$((i+1)); done; wait";
+  r = await sh(cmd, { member: "r9-procs", runner: limited, timeoutSec: 30 });
+  record(9, "c", "fix", "member: a burst of 200 processes under a cap of 64 stops with limit procs", r.limitExceeded === "procs" && !r.timedOut, cmd, r, { notice: r.notice }, "member");
+
+  // The whole command ends at the limit: the echo after the write never runs and the exit status is not 0.
+  cmd = "head -c 62914560 /dev/zero > fsize.bin; echo after-write";
+  r = await sh(cmd, { member: "r9-fsize", runner: limited, timeoutSec: 30 });
+  record(9, "d", "fix", "member: a 60 MiB file passes the 50 MiB file size limit and the command ends (limit fsize)",
+    r.limitExceeded === "fsize" && r.exitCode !== 0 && r.exitCode !== null && !r.stdout.includes("after-write"), cmd, r, { notice: r.notice }, "member");
+
+  await sleep(1000);
+  const left = sandboxProcs();
+  record(9, "g-left", "guard", "nothing of the stopped commands is left 1 s later", left.length === 0, undefined, undefined,
+    { leftovers: left.map((p) => `${p.pid} ${p.cmd}`) });
+  const health = await fetch(HEALTHZ, { signal: AbortSignal.timeout(5000) }).then((res) => res.ok, () => false);
+  record(9, "g-health", "guard", "the service still answers after the stopped commands", health, undefined, undefined, { healthz: HEALTHZ });
+  killLeftovers();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -850,13 +933,15 @@ async function main(): Promise<void> {
     kernel: os.release(),
     service: SERVICE ? { pid: 1, cmd: SERVICE.cmd, threads: SERVICE.threads } : null,
     driverPid: process.pid,
+    driverHardened: !HARDENED.dumpable,
+    sandbox: runner.environment(),
     workspace: ws,
     toolbox: TOOLBOX,
     launcher: "/usr/local/bin/tgseek-sandbox-exec",
   };
   process.stderr.write(`sandbox test: kernel ${env.kernel}, service "${env.service?.cmd}", expect=${expect}\n`);
 
-  const table: Record<number, (ws: string) => Promise<void>> = { 1: row1, 2: row2, 3: row3, 4: row4, 5: row5, 6: row6, 7: row7, 8: row8 };
+  const table: Record<number, (ws: string) => Promise<void>> = { 1: row1, 2: row2, 3: row3, 4: row4, 5: row5, 6: row6, 7: row7, 8: row8, 9: row9 };
   if (doRows) {
     for (const row of rows) {
       process.stderr.write(`row ${row}\n`);

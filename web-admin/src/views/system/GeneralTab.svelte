@@ -11,7 +11,7 @@
   import { tick } from "svelte";
   import { api, errorText } from "../../lib/api";
   import { LANGS, t } from "../../lib/i18n.svelte";
-  import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, Locale, LogLevel, RuntimeSettingsValues, SandboxMode } from "../../lib/types";
+  import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, Locale, LogLevel, RuntimeSettingsValues, SandboxEnvironment, SandboxMode } from "../../lib/types";
   import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { learnModeLabel, logLevelLabel } from "../labels";
 
@@ -50,7 +50,33 @@
   interface SandboxForm {
     mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
     codeTimeoutSec: number; codeOutputKib: number; codeAllowNetwork: boolean;
+    /** Per-command limits; a cleared number input binds null (the field then shows its error). */
+    maxProcs: number | null; maxCpuSec: number | null; maxMemMiB: number | null;
+    codeMaxProcs: number | null; codeMaxCpuSec: number | null; codeMaxMemMiB: number | null;
+    /** `sandboxEnv` as `NAME=value` lines. */
+    env: string;
   }
+  /** Same bounds and defaults as src/settings.ts. */
+  const SBX_LIMITS = {
+    maxProcs: { min: 16, max: 4096, default: 512 },
+    maxCpuSec: { min: 10, max: 14_400, default: 1200 },
+    maxMemMiB: { min: 256, max: 32_768, default: 2048 },
+    codeMaxProcs: { min: 8, max: 512, default: 64 },
+    codeMaxCpuSec: { min: 5, max: 600, default: 60 },
+    codeMaxMemMiB: { min: 256, max: 4096, default: 512 },
+  } as const;
+  type SandboxLimitKey = keyof typeof SBX_LIMITS;
+  const OWNER_LIMITS = [
+    { key: "maxProcs", label: "sbx.maxProcs" }, { key: "maxCpuSec", label: "sbx.maxCpu" }, { key: "maxMemMiB", label: "sbx.maxMem" },
+  ] as const;
+  const CODE_LIMITS = [
+    { key: "codeMaxProcs", label: "sbx.maxProcs" }, { key: "codeMaxCpuSec", label: "sbx.maxCpu" }, { key: "codeMaxMemMiB", label: "sbx.maxMem" },
+  ] as const;
+  /** Same rules as `sandboxEnv` in src/settings.ts: the service checks again, and refuses a value that carries a secret. */
+  const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+  const ENV_RESERVED = new Set(["PATH", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "HOME", "TMPDIR"]);
+  const ENV_MAX = 50;
+  const ENV_VALUE_MAX = 2048;
   interface LearningForm {
     factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
     reflectionEnabled: boolean; learningWeeklySummary: boolean; autonomousLearningEnabled: boolean;
@@ -88,6 +114,8 @@
   let sandbox = $state<SandboxForm | null>(null);
   let sandboxBusy = $state(false);
   let sandboxError = $state("");
+  /** What the kernel enforces (`GET /api/sandbox/status`); null until known or from an older service. */
+  let sandboxStatus = $state<SandboxEnvironment | null>(null);
   let learning = $state<LearningForm | null>(null);
   let learningBusy = $state(false);
   let learningError = $state("");
@@ -136,11 +164,38 @@
   }
 
   function sandboxOf(values: Settings): SandboxForm {
+    // A service from before v0.6.6 has no limits and no variables: the defaults stand in.
     return {
       mode: values.sandboxMode, timeoutSec: values.sandboxTimeoutSec, mountEnabled: values.sandboxMountEnabled,
       codeTimeoutSec: values.sandboxCodeTimeoutSec, codeOutputKib: Math.round(values.sandboxCodeMaxOutputBytes / 1024),
       codeAllowNetwork: values.sandboxCodeAllowNetwork,
+      maxProcs: values.sandboxMaxProcs ?? SBX_LIMITS.maxProcs.default,
+      maxCpuSec: values.sandboxMaxCpuSec ?? SBX_LIMITS.maxCpuSec.default,
+      maxMemMiB: values.sandboxMaxMemMiB ?? SBX_LIMITS.maxMemMiB.default,
+      codeMaxProcs: values.sandboxCodeMaxProcs ?? SBX_LIMITS.codeMaxProcs.default,
+      codeMaxCpuSec: values.sandboxCodeMaxCpuSec ?? SBX_LIMITS.codeMaxCpuSec.default,
+      codeMaxMemMiB: values.sandboxCodeMaxMemMiB ?? SBX_LIMITS.codeMaxMemMiB.default,
+      env: Object.entries(values.sandboxEnv ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
     };
+  }
+
+  /** `NAME=value` lines (blank lines and `#` comments skipped), or the first problem found. */
+  function parseEnv(text: string): { env: Record<string, string>; error: string } {
+    const env: Record<string, string> = {};
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      const key = eq > 0 ? line.slice(0, eq).trim() : "";
+      if (!ENV_KEY.test(key)) return { env, error: t("sbx.env.badLine", { line: line.slice(0, 40) }) };
+      const upper = key.toUpperCase();
+      if (ENV_RESERVED.has(upper) || upper.startsWith("LD_") || upper.startsWith("TGSEEK_")) return { env, error: t("sbx.env.reserved", { key }) };
+      const value = line.slice(eq + 1);
+      if (value.length > ENV_VALUE_MAX) return { env, error: t("sbx.env.tooLong", { key, max: ENV_VALUE_MAX }) };
+      env[key] = value;
+    }
+    if (Object.keys(env).length > ENV_MAX) return { env, error: t("sbx.env.tooMany", { max: ENV_MAX }) };
+    return { env, error: "" };
   }
 
   /** The sandbox form in the service's field names and units. */
@@ -149,7 +204,17 @@
       sandboxMode: form.mode, sandboxTimeoutSec: form.timeoutSec, sandboxMountEnabled: form.mountEnabled,
       sandboxCodeTimeoutSec: form.codeTimeoutSec, sandboxCodeMaxOutputBytes: Math.round(form.codeOutputKib * 1024),
       sandboxCodeAllowNetwork: form.codeAllowNetwork,
+      sandboxMaxProcs: form.maxProcs ?? undefined, sandboxMaxCpuSec: form.maxCpuSec ?? undefined, sandboxMaxMemMiB: form.maxMemMiB ?? undefined,
+      sandboxCodeMaxProcs: form.codeMaxProcs ?? undefined, sandboxCodeMaxCpuSec: form.codeMaxCpuSec ?? undefined,
+      sandboxCodeMaxMemMiB: form.codeMaxMemMiB ?? undefined,
+      sandboxEnv: parseEnv(form.env).env,
     };
+  }
+
+  function limitError(key: SandboxLimitKey): string {
+    const value = sandbox?.[key];
+    const { min, max } = SBX_LIMITS[key];
+    return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? "" : t("sbx.limitInvalid", { min, max });
   }
 
   function learningOf(values: Settings): LearningForm {
@@ -196,6 +261,8 @@
   const budgetInvalid = $derived(USD_KEYS.some((key) => usdError(key)) || TOKEN_KEYS.some((key) => tokenError(key)));
   const dirty = $derived(Object.keys(generalPatch).length > 0);
   const sandboxDirty = $derived(Object.keys(sandboxPatch).length > 0);
+  const envError = $derived(sandbox ? parseEnv(sandbox.env).error : "");
+  const sandboxInvalid = $derived(Boolean(envError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
   const learningDirty = $derived(Object.keys(learningPatch).length > 0);
   const kbMaxError = $derived.by(() => {
     const value = learning?.kbMaxChunks;
@@ -246,6 +313,15 @@
   }
   void load();
 
+  async function loadSandboxStatus() {
+    try {
+      sandboxStatus = (await api<{ sandbox: SandboxEnvironment | null }>("sandbox/status")).sandbox;
+    } catch {
+      sandboxStatus = null;
+    }
+  }
+  void loadSandboxStatus();
+
   /** Changes that widen what the bot may do are confirmed before they are sent. */
   function confirmRisks(risks: string[]): Promise<boolean> {
     if (!risks.length) return Promise.resolve(true);
@@ -273,7 +349,7 @@
 
   async function saveSandbox(event: SubmitEvent) {
     event.preventDefault();
-    if (!sandbox || sandboxBusy || !sandboxDirty) return;
+    if (!sandbox || sandboxBusy || !sandboxDirty || sandboxInvalid) return;
     const patch = { ...sandboxPatch };
     const risks = [
       ...(patch.sandboxMode === "owner_anywhere" ? [t("sbx.risk.anywhere")] : []),
@@ -286,6 +362,7 @@
       const data = await api<{ settings: Settings }>("settings", "PUT", patch);
       rebase(data.settings, "sandbox");
       toast(t("gen.saved"));
+      void loadSandboxStatus();
     } catch (err) {
       sandboxError = errorText(err);
     } finally {
@@ -558,6 +635,16 @@
 
   <Section title={t("sbx.title")} description={t("sbx.desc")}>
     <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>
+    {#if sandboxStatus?.available}
+      <Notice tone="info">
+        <span>
+          {t("sbx.kernel", { abi: sandboxStatus.landlockAbi })}
+          {sandboxStatus.procVisible ? t("sbx.kernel.procOn") : t("sbx.kernel.procOff")}
+          {sandboxStatus.signalScope ? "" : t("sbx.kernel.noSignals")}
+          {sandboxStatus.network === "proxy" ? t("sbx.kernel.netProxy") : sandboxStatus.network === "blocked" ? t("sbx.kernel.netBlocked") : t("sbx.kernel.netDirect")}
+        </span>
+      </Notice>
+    {/if}
     {#if sandboxError}<Notice tone="danger">{sandboxError}</Notice>{/if}
     <form class="card" onsubmit={saveSandbox}>
       <div class="card-body form">
@@ -571,6 +658,19 @@
             <input class="input" type="number" min="5" max="600" step="1" inputmode="numeric" bind:value={sandbox.timeoutSec} required />
           </Field>
         </div>
+        <span class="form-section-title">{t("sbx.limitsTitle")}</span>
+        <span class="field-hint">{t("sbx.limitsDesc")}</span>
+        <div class="form-grid">
+          {#each OWNER_LIMITS as item (item.key)}
+            <Field label={t(item.label)} hint={t("sbx.limitRange", { min: SBX_LIMITS[item.key].min, max: SBX_LIMITS[item.key].max })} error={limitError(item.key)}>
+              <input class="input tnum" type="number" min={SBX_LIMITS[item.key].min} max={SBX_LIMITS[item.key].max} step="1" inputmode="numeric"
+                bind:value={sandbox[item.key]} aria-invalid={Boolean(limitError(item.key))} required />
+            </Field>
+          {/each}
+        </div>
+        <Field label={t("sbx.env")} optional hint={t("sbx.envHint")} error={envError}>
+          <textarea class="textarea mono" rows="3" spellcheck="false" placeholder="PIP_DEFAULT_TIMEOUT=60" bind:value={sandbox.env} aria-invalid={Boolean(envError)}></textarea>
+        </Field>
       </div>
       <div class="settings">
         <Setting title={t("sbx.mount")} description={t("sbx.mountDesc")}>
@@ -592,6 +692,14 @@
             <input class="input" type="number" min="1" max="64" step="1" inputmode="numeric" bind:value={sandbox.codeOutputKib} required />
           </Field>
         </div>
+        <div class="form-grid">
+          {#each CODE_LIMITS as item (item.key)}
+            <Field label={t(item.label)} hint={t("sbx.limitRange", { min: SBX_LIMITS[item.key].min, max: SBX_LIMITS[item.key].max })} error={limitError(item.key)}>
+              <input class="input tnum" type="number" min={SBX_LIMITS[item.key].min} max={SBX_LIMITS[item.key].max} step="1" inputmode="numeric"
+                bind:value={sandbox[item.key]} aria-invalid={Boolean(limitError(item.key))} required />
+            </Field>
+          {/each}
+        </div>
       </div>
       <div class="settings">
         <Setting title={t("sbx.codeNetwork")} description={t("sbx.codeNetworkDesc")}>
@@ -601,7 +709,7 @@
       <div class="card-footer">
         <span class="grow"></span>
         <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty}>{sandboxBusy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty || sandboxInvalid}>{sandboxBusy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
   </Section>
