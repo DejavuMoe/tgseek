@@ -28,7 +28,7 @@ function clip(text: string, max: number): string {
 export function mayReadEpisode(ctx: Pick<ToolContext, "caller" | "scope">, episode: Episode): boolean {
   if (ctx.caller.id === null || episode.callerId !== ctx.caller.id || episode.scopeKey !== ctx.scope.key) return false;
   // An episode without an authority record (autonomous lanes) is an owner's to read.
-  return ctx.caller.isOwner || coversAuthority({ owner: ctx.caller.isOwner, caps: [...ctx.caller.caps] }, episode.authority);
+  return ctx.caller.isOwner || coversAuthority({ owner: ctx.caller.isOwner, caps: [...ctx.caller.caps], modTools: [...ctx.caller.tools?.mod ?? []] }, episode.authority);
 }
 
 function view(episode: Episode, timeZone: string) {

@@ -1,5 +1,5 @@
 import { documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, streamError } from "./http";
+import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
 interface ResponsesBody {
@@ -27,7 +27,7 @@ interface ResponsesEvent {
   message?: string;
 }
 
-function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nativeSearch }: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nativeSearch, reasoningEffort, jsonSchema, cacheKey }: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const instructions: string[] = [];
   const input: unknown[] = [];
   for (const message of messages) {
@@ -80,7 +80,11 @@ function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nati
     body.max_tool_calls = nativeSearch.maxUses;
     body.tool_choice ??= "auto";
   }
-  if (jsonMode) body.text = { format: { type: "json_object" } };
+  const format = jsonSchema ? strictJsonSchema(jsonSchema.schema, true) : null;
+  if (format) body.text = { format: { type: "json_schema", name: jsonSchema?.name ?? "answer", schema: format, strict: true } };
+  else if (jsonMode) body.text = { format: { type: "json_object" } };
+  if (reasoningEffort) body.reasoning = { effort: reasoningEffort === "off" ? "low" : reasoningEffort };
+  if (cacheKey) body.prompt_cache_key = cacheKey;
   const headers = baseHeaders(target.provider, sessionKey, { authorization: `Bearer ${target.provider.apiKey}` });
   return { url: joinUrl(target.provider.baseUrl, "responses"), headers, body };
 }

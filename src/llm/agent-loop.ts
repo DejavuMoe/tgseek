@@ -1,7 +1,8 @@
 import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
-import { looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
+import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
 import { isContextOverflowError } from "./tokens";
+import type { ModelRef } from "../db/repo/providers";
 import type { JsonSchemaTool, LlmClient, LlmDelta, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
 
 /** Default cap on tool rounds per foreground user trigger (§5.3). */
@@ -24,6 +25,7 @@ export interface ToolRunLimits {
 
 /** What the loop needs from the tool executor: visible definitions and a guarded runner. */
 export interface ToolRunner {
+  /** The tools to offer now. Read before the first request and again after every tool round (a group may have been attached). */
   definitions(): JsonSchemaTool[];
   run(call: LlmToolCall, limits?: ToolRunLimits): Promise<ToolRunOutcome>;
   /**
@@ -39,6 +41,12 @@ export interface AgentLoopOptions {
   purpose?: UsagePurpose;
   /** Conversation the loop works in, recorded with its usage. */
   scopeKey?: string;
+  /** Whom the work is for (`callerKeyOf`), recorded with its usage and counted against that person's budget. */
+  callerKey?: string;
+  /** An owner's own live request: not stopped by a budget while owners are exempt. */
+  budgetExempt?: boolean;
+  /** The conversation's own model, used instead of the slot's. */
+  model?: ModelRef | null;
   sessionKey: string;
   messages: LlmMessage[];
   tools?: ToolRunner;
@@ -53,6 +61,11 @@ export interface AgentLoopOptions {
    * then one last call with tools disabled wraps up.
    */
   softDeadline?: { signal: AbortSignal; onReached?: () => Promise<string | null> | string | null };
+  /**
+   * The turn is offered no tool that mutes, removes or bans a member or deletes messages (AD-3). A reply
+   * that announces one of these is then sent back once, whatever other tools ran and even without tools.
+   */
+  noMemberActions?: boolean;
   /** Observes every tool call with its outcome, in execution order (session transcript). Must not throw. */
   onToolRun?: (call: LlmToolCall, outcome: ToolRunOutcome) => void;
   /** Watches the answer while it is generated; with it the model calls are streamed. */
@@ -77,8 +90,9 @@ export interface AgentLoopResult {
   toolRuns: Array<{ name: string; isError: boolean }>;
   llmCalls: number;
   hitIterationLimit: boolean;
-  /** The claimed-action guard sent the model back once (no tool ran, or only read-only tools ran). */
+  /** The claimed-action guard sent the model back once (no tool ran, only read-only tools ran, or the turn had no tool for the claimed member action). */
   guardFired: boolean;
+  memberActionRefused?: boolean;
   /** True when the final model response stopped at `finishReason === "length"` with empty text. */
   truncatedByLength?: boolean;
   usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
@@ -100,6 +114,10 @@ const HALLUCINATED_ACTION_NOTICE =
 /** The same check after a turn whose tools only read. */
 const READ_ONLY_ACTION_NOTICE =
   "[system check] Your last reply says you completed an action, but the tools you called in this turn only read data, so nothing was changed. Call the tool that performs the action now. If you only meant to report what you found, say that plainly; if there is no tool for the action, say so honestly. Never claim an action is done without the tool call that does it.";
+
+/** The check for a turn that was offered nothing that acts on members or messages (AD-3). */
+const MEMBER_ACTION_NOTICE =
+  "[system check] Your last reply says that a member was muted, removed or banned, or that messages were deleted. Nothing that does this was available to you in this turn, so none of it happened. Write the reply again without that claim: say in one sentence that this is not something the speaker may have you do here. Do not blame a tool and do not offer a workaround.";
 
 /** Result of a tool call that was not started because the turn's time was nearly up. */
 export const SKIPPED_FOR_TIME_NOTICE = "Not run: the time for this turn is nearly up.";
@@ -139,7 +157,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     }
   }
   const definitions = opts.tools?.definitions() ?? [];
-  const tools = definitions.length > 0 ? definitions : undefined;
+  let tools = definitions.length > 0 ? definitions : undefined;
   const result: AgentLoopResult = {
     text: "",
     toolRuns: [],
@@ -157,6 +175,15 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
 
   /** A tool that may change something ran (or was tried) in this turn. */
   let acted = false;
+  const finishText = (text: string) => {
+    if (opts.noMemberActions && looksLikeMemberActionClaim(text)) {
+      stream?.reset();
+      result.guardFired = true;
+      result.memberActionRefused = true;
+      return "";
+    }
+    return text;
+  };
   let softHandoffSent = false;
   let shrunk = false;
   // A request that outgrew the model's window through tool results is retried once with them shrunk.
@@ -170,7 +197,14 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       }
     : undefined;
   const generate = async (request: Parameters<LlmClient["generate"]>[0]) => {
-    const params = { ...request, ...(opts.purpose || opts.scopeKey ? { purpose: opts.purpose, scopeKey: opts.scopeKey } : {}), ...(onDelta ? { onDelta } : {}) };
+    const params = {
+      ...request,
+      ...(opts.purpose || opts.scopeKey ? { purpose: opts.purpose, scopeKey: opts.scopeKey } : {}),
+      ...(opts.callerKey ? { callerKey: opts.callerKey } : {}),
+      ...(opts.budgetExempt ? { budgetExempt: true } : {}),
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(onDelta ? { onDelta } : {}),
+    };
     try {
       return await llm.generate(params);
     } catch (err) {
@@ -194,7 +228,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       const wrapUp = await generate({ slot: opts.slot, sessionKey: opts.sessionKey, messages, tools, toolChoice: "none", abortSignal: opts.signal });
       result.llmCalls++;
       addUsage(wrapUp.usage);
-      result.text = wrapUp.text;
+      result.text = finishText(wrapUp.text);
       return result;
     }
     if (!softHandoffSent && opts.softHandoffHint && max >= 2 && round === max - 1 && result.toolRuns.length > 0) {
@@ -222,6 +256,16 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       // run at all, any claim of a completed side effect counts. After tools that only read, the reply may
       // rightly report a state it found, so only a claim about the bot's own act counts.
       const readOnlyTurn = result.toolRuns.length > 0;
+      if (!result.guardFired && opts.noMemberActions && round + 1 < max && looksLikeMemberActionClaim(response.text)) {
+        result.guardFired = true;
+        opts.log?.warn("agent loop caught a claimed member action in a turn without such a tool; retrying", {
+          slot: opts.slot,
+        });
+        messages.push({ role: "assistant", content: response.text });
+        messages.push({ role: "user", content: MEMBER_ACTION_NOTICE });
+        stream?.reset();
+        continue;
+      }
       if (
         !result.guardFired &&
         opts.tools &&
@@ -241,7 +285,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         stream?.reset();
         continue;
       }
-      result.text = response.text;
+      result.text = finishText(response.text);
       if (!response.text.trim() && response.finishReason === "length") {
         result.truncatedByLength = true;
       }
@@ -265,7 +309,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     const record = (call: LlmToolCall, outcome: ToolRunOutcome) => {
       result.toolRuns.push({ name: call.name, isError: outcome.isError });
       // A runner that does not say which tools only read is taken at its word that any of them may act.
-      if (!runner.readOnly?.(call.name)) acted = true;
+      if (!outcome.isError && call.name !== "access_report" && !runner.readOnly?.(call.name)) acted = true;
       opts.onToolRun?.(call, outcome);
       if (outcome.images) {
         const accepted = outcome.images.slice(0, Math.max(0, remainingImages));
@@ -307,6 +351,9 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       for (const [k, outcome] of batch.entries()) record(calls[i + k]!, outcome);
       i = end;
     }
+    // A tool round may have attached a group of tools (`tool_load`): the next request offers them.
+    const next = runner.definitions();
+    if (next.length > 0) tools = next;
     if (images.length) messages.push({
       role: "user",
       toolImages: true,
@@ -336,6 +383,6 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
   });
   result.llmCalls++;
   addUsage(final.usage);
-  result.text = final.text;
+  result.text = finishText(final.text);
   return result;
 }

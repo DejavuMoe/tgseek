@@ -24,7 +24,7 @@ afterAll(() => server.stop(true));
 
 function target(protocol: Provider["protocol"]): ResolvedTarget {
   return {
-    provider: { id: "mock", protocol, baseUrl: `http://localhost:${server.port}`, apiKey: "k", extraHeaders: {}, enabled: true, updatedAt: 0 },
+    provider: { id: "mock", protocol, baseUrl: `http://localhost:${server.port}`, apiKey: "k", apiKeys: [], extraHeaders: {}, enabled: true, updatedAt: 0 },
     modelId: "m", temperature: 0, maxTokens: 10, timeoutMs: 5000,
   };
 }

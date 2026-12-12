@@ -2,7 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP_VERSION } from "../src/config";
+import { APP_VERSION, DB_FILE_NAME } from "../src/config";
+import { closeDatabase, openDatabase } from "../src/db/client";
+import { currentSchemaVersion, LATEST_SCHEMA_VERSION, MIGRATIONS } from "../src/db/migrations";
 
 /**
  * The real entrypoint, started as a child process on an empty data directory:
@@ -87,6 +89,31 @@ async function start(env: Record<string, string>, port: number) {
     },
   };
 }
+
+test("the real service upgrades v0.5.9 (schema 5) and preserves stored settings", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tgseek-upgrade-"));
+  dirs.push(dir);
+  const dbPath = join(dir, DB_FILE_NAME);
+  const old = openDatabase(dbPath);
+  try {
+    for (const migration of MIGRATIONS.slice(0, 5)) old.run(migration.sql);
+    old.run("PRAGMA user_version = 5");
+    old.run("INSERT INTO kv_settings (key, value, updated_at) VALUES ('upgrade_fixture', 'kept', 1)");
+  } finally {
+    closeDatabase(old);
+  }
+  const port = await freePort();
+  const service = await start(envFor(dir, port), port);
+  await service.stop();
+  const upgraded = openDatabase(dbPath);
+  try {
+    expect(currentSchemaVersion(upgraded)).toBe(LATEST_SCHEMA_VERSION);
+    expect(upgraded.query("SELECT value FROM kv_settings WHERE key = 'upgrade_fixture'").get()).toEqual({ value: "kept" });
+    expect(upgraded.query("SELECT count(*) AS n FROM reminders").get()).toEqual({ n: 0 });
+  } finally {
+    closeDatabase(upgraded);
+  }
+}, 40_000);
 
 const tokensIn = (text: string) => [...text.matchAll(TOKEN_RE)].map((m) => m[1]!);
 

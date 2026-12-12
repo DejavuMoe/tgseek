@@ -8,6 +8,8 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 
 - [Getting started](getting-started.md): from an empty directory to the first answer in a group.
 
+- [Models, costs and daily budgets](models.md) explains conversation overrides, backup providers and cost estimates.
+
 ## Channels
 
 - [Telegram](channels/telegram.md): bot token, group privacy mode, polling or webhook.

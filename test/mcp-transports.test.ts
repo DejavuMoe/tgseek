@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -20,7 +21,8 @@ afterEach(async () => {
 
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  // Windows can release directory handles just after exit. A persistent lock still fails teardown.
+  cleanup.push(() => rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }));
   return dir;
 }
 
@@ -184,7 +186,11 @@ describe("MCP stdio transport", () => {
     writeFileSync(join(dir, "crash.mjs"), "process.stdin.once('data', () => { console.error('boom ' + process.env.API_TOKEN); process.exit(3); });");
     vault.set({ name: "crash-token", kind: "api_key", value: SECRET, allowedConsumers: ["mcp:crash"] });
     const silent = new StdioTransport(mcpServerConfigSchema.parse({ id: "silent", name: "S", transport: "stdio", command: "bun", args: [join(dir, "silent.mjs")] }), { vault, dataDir });
-    cleanup.push(() => silent.close());
+    // Windows keeps the child's working directory locked until the process actually exits.
+    cleanup.push(async () => {
+      silent.close();
+      await silent.exited();
+    });
     await expect(silent.request("initialize", {}, AbortSignal.timeout(300))).rejects.toThrow("timed out");
     const crash = new StdioTransport(mcpServerConfigSchema.parse({
       id: "crash", name: "C", transport: "stdio", command: "bun", args: [join(dir, "crash.mjs")], envSecrets: { API_TOKEN: "crash-token" },

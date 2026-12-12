@@ -385,6 +385,18 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await sourceDrawer.waitFor({ state: "detached" });
   await sourcesPanel.getByRole("button", { name: zh["kbsrc.add"], exact: true }).click();
   const addSourceDrawer = page.getByRole("dialog", { name: zh["kbsrc.addTitle"], exact: true });
+  await addSourceDrawer.getByText(zh["kbsrc.core.mcpResourcesHint"], { exact: true }).waitFor();
+  await check("Knowledge source drawer with the built-in MCP importer");
+  await addSourceDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await addSourceDrawer.waitFor({ state: "detached" });
+  // Keep exercising the empty catalogue returned by hosts without importers.
+  await tab(zh["kb.tabs"], zh["kb.tab.sharing"]);
+  await page.route("**/api/kb-sources", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), importers: [] } });
+  }, { times: 1 });
+  await tab(zh["kb.tabs"], zh["kb.tab.sources"]);
+  await sourcesPanel.getByRole("button", { name: zh["kbsrc.add"], exact: true }).click();
   await addSourceDrawer.getByText(zh["kbsrc.noImporters"], { exact: true }).waitFor();
   await check("Knowledge source drawer without importers");
   await addSourceDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
@@ -437,14 +449,20 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // Members muting themselves follows the same alternation: a 10 minute limit with streaming off, not allowed with it on.
   await conversationDrawer.getByRole("combobox", { name: zh["conv.selfMute"], exact: true }).click();
   await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.selfMute.off" : "conv.selfMute.10m"]) }).click();
+  for (const key of ["conv.selfKick", "conv.selfRemind"] as const) await conversationDrawer.getByRole("switch", { name: zh[key] }).click();
+  await conversationDrawer.getByRole("combobox", { name: zh["conv.selfDelete"], exact: true }).click();
+  await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.selfDelete.off" : "conv.selfDelete.1h"]) }).click();
   const [conversationSaved] = await Promise.all([
     page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/conversation") && response.request().method() === "PUT"),
     conversationDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
   ]);
   assert.equal(conversationSaved.status(), 200, "Conversation settings save failed: " + await conversationSaved.text());
-  const conversationNow = await conversationSaved.json() as { streaming: string; selfMuteMaxSec: number };
+  const conversationNow = await conversationSaved.json() as { streaming: string; selfMuteMaxSec: number; selfKick: boolean; selfDeleteMaxMin: number; selfRemind: boolean };
   assert.equal(conversationNow.streaming, streamingOff ? "auto" : "off", "Streaming saved");
   assert.equal(conversationNow.selfMuteMaxSec, streamingOff ? 0 : 600, "Self-mute limit saved");
+  assert.equal(conversationNow.selfKick, !streamingOff);
+  assert.equal(conversationNow.selfDeleteMaxMin, streamingOff ? 0 : 60);
+  assert.equal(conversationNow.selfRemind, !streamingOff);
   await conversationDrawer.waitFor({ state: "detached" });
   await closeToasts();
   await openRetired(5, RETIRED_FACT, "Agent / Retired group memories");
@@ -491,6 +509,41 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
   await tableRows.getByText(GROUP_TITLE, { exact: true }).waitFor();
   await check("Agent / RBAC and join verification", 2);
+  await main.locator("summary").filter({ hasText: zh["rbac.includes"] }).click();
+  await main.locator("details").getByText(/mod_restrict/).first().waitFor();
+  const userRule = main.locator(".matrix tbody tr").filter({ hasText: "alpha:" + MEMBER_ID });
+  const modCell = userRule.getByRole("checkbox").nth(1);
+  const modDrawer = page.getByRole("dialog", { name: zh["rbac.modTitle"], exact: true });
+  if (await modCell.getAttribute("aria-checked") === "true") {
+    await userRule.getByRole("button", { name: zh["rbac.limited"] }).click();
+    assert.equal(await modDrawer.getByRole("checkbox", { name: "mod_restrict" }).getAttribute("aria-checked"), "true");
+  } else {
+    await modCell.click();
+    await modDrawer.getByRole("checkbox", { name: zh["rbac.choose"] }).click();
+    await modDrawer.getByRole("checkbox", { name: "mod_restrict" }).click();
+  }
+  await modDrawer.getByRole("textbox", { name: new RegExp(zh["rbac.muteLimit"]) }).fill("120");
+  await check("Moderation limits drawer");
+  const [grant] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/acl") && r.request().method() === "PUT"),
+    modDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
+  ]);
+  assert.equal(grant.status(), 200);
+  assert.deepEqual((await grant.json()).limits.mod, { only: ["mod_restrict"], maxMuteSec: 120 });
+  await modDrawer.waitFor({ state: "detached" });
+  await closeToasts();
+  await main.getByRole("combobox", { name: zh["rbac.scope"], exact: true }).click();
+  await page.getByRole("option", { name: new RegExp(GROUP_TITLE) }).click();
+  await main.getByRole("switch", { name: zh["conv.selfKick"] }).waitFor();
+  await check("Group self-service next to the access matrix", 2);
+  const everyone = main.locator(".matrix tbody tr").nth(1).getByRole("checkbox").nth(1);
+  await everyone.click();
+  await modDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click();
+  const confirmMod = page.getByRole("alertdialog");
+  await confirmMod.getByText(zh["rbac.everyoneMod"]).waitFor();
+  await confirmMod.getByRole("button", { name: zh["common.cancel"] }).click();
+  await modDrawer.getByRole("button", { name: zh["common.cancel"] }).click();
+  assert.equal(await everyone.getAttribute("aria-checked"), "false");
 
   await visit(zh["nav.extensions"]);
   await visibleText(zh["market.allOff"]).waitFor();

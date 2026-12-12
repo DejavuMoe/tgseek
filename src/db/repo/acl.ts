@@ -1,4 +1,5 @@
 import type { Db } from "../client";
+import { LIMITABLE_CAPABILITIES, normalizeRuleLimits, parseRuleLimits, serializeRuleLimits, type RuleLimits } from "../../auth/limits";
 import { GRANTABLE_CAPABILITIES, parseCapabilities, type GrantableCapability } from "../../scope";
 
 export type SubjectType = "user" | "role";
@@ -12,6 +13,12 @@ export interface AclRule {
    */
   subjectId: string;
   capabilities: GrantableCapability[];
+  /**
+   * Limits on the capabilities above (AD-2, `limits_json`): a capability limited to a list of tools is
+   * not held as a whole. Read through `accessOf` / `boundOf` (`src/auth/limits.ts`), never by looking at
+   * `capabilities` alone when the question is what a caller may do.
+   */
+  limits: RuleLimits;
   /** Platform user id of the granter, or `ADMIN_ACTOR` for the Web Admin Console. */
   grantedBy: string;
   createdAt: number;
@@ -33,8 +40,16 @@ interface AclRow {
   subject_type: string;
   subject_id: string;
   capabilities_json: string;
+  limits_json: string | null;
   granted_by: string;
   created_at: number;
+}
+
+/** Limits only of capabilities the rule carries. */
+function limitsFor(capabilities: readonly GrantableCapability[], limits: RuleLimits): RuleLimits {
+  const kept: RuleLimits = {};
+  for (const cap of LIMITABLE_CAPABILITIES) if (capabilities.includes(cap) && limits[cap]) kept[cap] = limits[cap];
+  return normalizeRuleLimits(kept);
 }
 
 interface KnownUserRow {
@@ -48,11 +63,13 @@ interface KnownUserRow {
 }
 
 function toRule(row: AclRow): AclRule {
+  const capabilities = parseCapabilities(row.capabilities_json);
   return {
     scopeKey: row.scope_key,
     subjectType: row.subject_type as SubjectType,
     subjectId: row.subject_id,
-    capabilities: parseCapabilities(row.capabilities_json),
+    capabilities,
+    limits: limitsFor(capabilities, parseRuleLimits(row.limits_json)),
     grantedBy: row.granted_by,
     createdAt: row.created_at,
   };
@@ -93,38 +110,54 @@ export class AclRepo {
     return row ? toRule(row) : null;
   }
 
-  /** Unions `capabilities` into the existing rule for the subject (creating it if needed). */
+  /**
+   * Unions `capabilities` into the existing rule for the subject (creating it if needed). `limits`
+   * speaks only for the capabilities granted by this call: one of them named there is stored with
+   * that limit, one not named is stored whole (so granting a capability plainly lifts an earlier
+   * limit). Limits of capabilities this call does not grant stay as they are.
+   */
   grant(
     scopeKey: string,
     subjectType: SubjectType,
     subjectId: string,
     capabilities: readonly GrantableCapability[],
     grantedBy: string,
+    limits: RuleLimits = {},
   ): AclRule {
     const existing = this.getRule(scopeKey, subjectType, subjectId);
     const merged = [...new Set([...(existing?.capabilities ?? []), ...capabilities])].sort();
-    return this.writeRule(scopeKey, subjectType, subjectId, merged, grantedBy);
+    const next: RuleLimits = { ...existing?.limits };
+    for (const cap of LIMITABLE_CAPABILITIES) {
+      if (!capabilities.includes(cap)) continue;
+      if (limits[cap]) next[cap] = limits[cap];
+      else delete next[cap];
+    }
+    return this.writeRule(scopeKey, subjectType, subjectId, merged, grantedBy, next);
   }
 
-  /** Replaces the subject's capabilities. */
+  /** Replaces the subject's capabilities and their limits. */
   setRule(
     scopeKey: string,
     subjectType: SubjectType,
     subjectId: string,
     capabilities: readonly GrantableCapability[],
     grantedBy: string,
+    limits: RuleLimits = {},
   ): AclRule {
-    return this.writeRule(scopeKey, subjectType, subjectId, [...new Set(capabilities)], grantedBy);
+    return this.writeRule(scopeKey, subjectType, subjectId, [...new Set(capabilities)], grantedBy, limits);
   }
 
-  private writeRule(scopeKey: string, subjectType: SubjectType, subjectId: string, capabilities: readonly GrantableCapability[], grantedBy: string) {
+  private writeRule(
+    scopeKey: string, subjectType: SubjectType, subjectId: string, capabilities: readonly GrantableCapability[], grantedBy: string, limits: RuleLimits,
+  ) {
     if (!capabilities.every((c) => GRANTABLE_CAPABILITIES.includes(c))) throw new Error("Capability cannot be granted");
     const saved = this.db
-      .query<AclRow, Record<string, string | number>>(
-        `INSERT INTO acl_rules (scope_key, subject_type, subject_id, capabilities_json, granted_by, created_at)
-         VALUES ($scope_key, $subject_type, $subject_id, $caps, $granted_by, $now)
+      .query<AclRow, Record<string, string | number | null>>(
+        `INSERT INTO acl_rules (scope_key, subject_type, subject_id, capabilities_json, limits_json, granted_by, created_at)
+         VALUES ($scope_key, $subject_type, $subject_id, $caps, $limits, $granted_by, $now)
          ON CONFLICT(scope_key, subject_type, subject_id) DO UPDATE SET
            capabilities_json = excluded.capabilities_json,
+           limits_json = excluded.limits_json,
            granted_by = excluded.granted_by RETURNING *`,
       )
       .get({
@@ -132,6 +165,7 @@ export class AclRepo {
         subject_type: subjectType,
         subject_id: subjectId,
         caps: JSON.stringify(capabilities),
+        limits: serializeRuleLimits(limitsFor(capabilities, limits)),
         granted_by: grantedBy,
         now: Date.now(),
       });
@@ -162,12 +196,13 @@ export class AclRepo {
         .run(params);
       return { removed: true, remaining: null };
     }
+    // A limit goes with its capability.
     this.db
       .query(
-        `UPDATE acl_rules SET capabilities_json = $caps
+        `UPDATE acl_rules SET capabilities_json = $caps, limits_json = $limits
          WHERE scope_key = $scope_key AND subject_type = $subject_type AND subject_id = $subject_id`,
       )
-      .run({ ...params, caps: JSON.stringify(left) });
+      .run({ ...params, caps: JSON.stringify(left), limits: serializeRuleLimits(limitsFor(left, existing.limits)) });
     return { removed: true, remaining: this.getRule(scopeKey, subjectType, subjectId) };
   }
 

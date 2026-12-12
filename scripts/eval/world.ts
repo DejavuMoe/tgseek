@@ -354,6 +354,7 @@ export function buildWorld(o: WorldOptions): World {
 
   // ---- persona and what was said before ------------------------------------------
   repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: groupTitle });
+  if (setup.selfMuteMaxSec) repos.settings.updateChatConfig(groupScope, { selfMuteMaxSec: setup.selfMuteMaxSec });
   if (setup.persona) savePersona(repos.settings, setup.persona);
   if (setup.groupPersona) repos.settings.updateChatConfig(groupScope, { personaOverride: setup.groupPersona });
   // One clock for the seeded history, the inbound timestamps and the pipeline's own "now".

@@ -86,6 +86,10 @@ export const CHAT_TURN_TIMEOUT_MAX_SEC = 900;
 export const BG_MAX_ITERATIONS_DEFAULT = 50;
 export const BG_MAX_ITERATIONS_MIN = 5;
 export const BG_MAX_ITERATIONS_MAX = 100;
+export const BUDGET_USD_MAX = 100_000;
+export const BUDGET_TOKENS_MAX = 10_000_000_000;
+const budgetUsd = z.number().min(0).max(BUDGET_USD_MAX).default(0);
+const budgetTokens = z.number().int().min(0).max(BUDGET_TOKENS_MAX).default(0);
 
 export const runtimeSettingsSchema = z.strictObject({
   logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
@@ -183,6 +187,23 @@ export const runtimeSettingsSchema = z.strictObject({
    * for exactly the permissions the operator approved. Off by default.
    */
   pluginDevMode: z.boolean().default(false),
+  /**
+   * What all model use may cost per local day, in US dollars (0 = no limit). When it is used up nothing but an
+   * exempt owner's own requests reaches a model until the next day. A model without a known price counts only against the tokens.
+   */
+  budgetDailyUsd: budgetUsd,
+  /** Tokens all model use may spend per local day (0 = no limit). */
+  budgetDailyTokens: budgetTokens,
+  /** What one conversation may cost per local day, in US dollars (0 = no limit). */
+  budgetChatDailyUsd: budgetUsd,
+  /** Tokens one conversation may spend per local day (0 = no limit). */
+  budgetChatDailyTokens: budgetTokens,
+  /** What one person may cost per local day, in US dollars (0 = no limit). */
+  budgetMemberDailyUsd: budgetUsd,
+  /** Tokens one person may spend per local day (0 = no limit). */
+  budgetMemberDailyTokens: budgetTokens,
+  /** An owner's own requests are answered when a budget is used up. */
+  budgetOwnersExempt: z.boolean().default(true),
   /** Background sub-agent (`spawn_background_task`) tool-calling round limit. */
   bgMaxIterations: z.number().int().min(BG_MAX_ITERATIONS_MIN).max(BG_MAX_ITERATIONS_MAX).default(BG_MAX_ITERATIONS_DEFAULT),
 });

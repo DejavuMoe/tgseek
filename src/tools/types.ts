@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { callerKeyOf } from "../llm/budget";
 import { LocalizedError } from "../i18n";
+import type { SelfServiceGuide, PromiseCheck } from "../agent/self-service-guide";
 import type { BackgroundTaskManager } from "../agent/background";
 import type { AdminCache, AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
@@ -34,6 +36,8 @@ import type { SearchService } from "../web/search";
 /** Long-lived dependencies shared by every tool invocation. */
 export interface ToolServices {
   repos: Repos;
+  selfService?: Pick<SelfServiceGuide, "declined">;
+  promiseCheck?: (input: PromiseCheck) => Promise<string | undefined>;
   port: ActionPort;
   llm: LlmRegistry;
   /** Free fallback model selection (§5.5). */
@@ -43,7 +47,7 @@ export interface ToolServices {
   owners: Pick<OwnerDirectory, "isOwner" | "isOwnerDm" | "dmScopes">;
   verification: Pick<VerificationService, "passManually">;
   /** Capability lookup for scopes other than the current one (channels, job targets). */
-  auth: Pick<AuthService, "capabilitiesFor">;
+  auth: Pick<AuthService, "capabilitiesFor" | "accessFor" | "boundFor">;
   jobs: JobControl;
   digest: Pick<DigestService, "generate">;
   web: Pick<WebFetcher, "fetchClean" | "fetchImage"> & Partial<Pick<WebFetcher, "allows">>;
@@ -52,7 +56,11 @@ export interface ToolServices {
   /** Scrubs server details and secrets from tool results before the model sees them (§6.5). */
   privacy: Pick<PrivacyGuard, "forModel">;
   /** Tool catalogue, used to freeze an agent job's tool set at creation. */
-  tools: { visibleNames(ctx: ToolContext): string[] };
+  tools: {
+    visibleNames(ctx: ToolContext): string[];
+    /** The tools a capability adds to what `chat` gives (AD-2, AD-5): what a grant of it lets someone do. */
+    bundle(capability: Capability): string[];
+  };
   runtimeInfo?: { startedAt: number; channels: () => RegistryHealth };
   /** Encrypted credential vault (Phase 5): `job_manage` checks secret bindings against it. */
   secrets?: Pick<SecretsVault, "configured" | "list">;
@@ -78,12 +86,56 @@ export interface ToolServices {
   timeZone: string;
 }
 
+/**
+ * The deferred tool groups of one turn (MG-5): what `tool_load` reads and
+ * attaches. Built by `ToolExecutor.runner` from the caller's own visible tools.
+ */
+export interface ToolSurface {
+  /** Groups not attached yet, with the tools each would add for this caller. */
+  deferred(): Array<{ group: string; tools: string[] }>;
+  /** Attaches a group for the rest of the lane. Returns its tools, or null when the caller has no such group. */
+  load(group: string): string[] | null;
+}
+
 export interface Caller {
   /** null for an anonymous group admin ("sent as the group"). */
   id: string | null;
   displayName: string;
   caps: ReadonlySet<Capability>;
+  /**
+   * Tools held by name through an access rule limited to them (AD-2). The capability they belong to is
+   * **not** in `caps`: the caller may call these tools and is nothing more than that.
+   */
+  tools?: Partial<Record<Capability, ReadonlySet<string>>>;
   isOwner: boolean;
+}
+
+/**
+ * Whether a caller may use the tool `name`, which needs one of `anyOf`: through a capability they
+ * hold as a whole, or because a limited rule names this tool of such a capability.
+ */
+export function holdsTool(caller: Pick<Caller, "caps" | "tools">, name: string, anyOf: readonly Capability[]): boolean {
+  return anyOf.some((capability) => caller.caps.has(capability) || caller.tools?.[capability]?.has(name) === true);
+}
+
+/** Queued turns and individual calls may lose rights, never pick up a new grant. */
+export function intersectAccess(initial: Pick<Caller, "caps" | "tools">, live: Pick<Caller, "caps" | "tools">) {
+  const caps = new Set([...initial.caps].filter((cap) => live.caps.has(cap)));
+  const tools: NonNullable<Caller["tools"]> = {};
+  if (!caps.has("mod")) {
+    const names = initial.caps.has("mod") ? live.tools?.mod : initial.tools?.mod;
+    if (names) tools.mod = new Set([...names].filter((name) => holdsTool(live, name, ["mod"])));
+  }
+  return { caps, tools };
+}
+
+/** Attribute tool requests to the trusted conversation and speaker, including delegated work. */
+export function toolBudget(ctx: ToolContext) {
+  return {
+    scopeKey: ctx.scope.key,
+    callerKey: callerKeyOf(ctx.scope.instanceId, ctx.caller.id),
+    exempt: ctx.caller.isOwner && !!ctx.turn && !ctx.job && !ctx.goalId && !ctx.backgroundTaskId,
+  };
 }
 
 /**
@@ -99,6 +151,8 @@ export interface ToolContext {
   services: ToolServices;
   log: Logger;
   limits?: ToolRunLimits;
+  /** Set by the runner of a turn whose tools are partly deferred; absent everywhere else. */
+  toolSurface?: ToolSurface;
   /** Set when a scheduled job (not a live message) is running the tools. */
   job?: { id: string; title: string };
   backgroundTaskId?: string;
@@ -112,6 +166,7 @@ export interface ToolContext {
     replyToMessageId?: string;
     /** Message id of the trigger message itself. */
     triggerMessageId?: string;
+    triggerAt?: number;
     /** The turn's id in the session transcript (self-learning traces). */
     turnId?: string;
     /** Thread / forum topic the trigger was posted in. */
@@ -155,6 +210,12 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   maxResultChars?: number;
   /** The status line shown while the tool runs; unset shows the general "working" line. */
   activity?: ToolActivity;
+  /**
+   * The tool group (`src/tools/groups.ts`), for tools the name table does not place: `mcp:<id>` for
+   * an MCP server's tools, `plugin:<id>` for a plugin's. A group decides only whether the schema is
+   * sent with a turn's first request or after `tool_load`; it grants and withholds nothing.
+   */
+  group?: string;
   /** Extra visibility predicate on top of capabilities and scopes. */
   visible?: (ctx: ToolContext) => boolean;
   execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;

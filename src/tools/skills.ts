@@ -9,6 +9,7 @@
  * button, `confirm` stores a draft and asks the owner to approve it.
  */
 import { z } from "zod";
+import { withPromiseNote } from "./promise-note";
 import type { ActionPort } from "../channels/action-port";
 import type { ButtonRows } from "../channels/types";
 import type { SkillDraft } from "../db/repo/skill-evolution";
@@ -146,7 +147,8 @@ export function createSkillTools(opts: SkillToolsOptions): ToolSpec[] {
         skillId: args.id, content: args.content, scopes: args.scopes, reason: args.reason, source: "agent", mode, expect: "create",
       });
       await afterProposal(opts, ctx, result);
-      return summary(result, mode);
+      const saved = result.applied ? result.skill : result.draft;
+      return withPromiseNote(ctx, summary(result, mode), saved.content, saved.scopes);
     },
   });
   const update = defineTool({
@@ -167,7 +169,8 @@ export function createSkillTools(opts: SkillToolsOptions): ToolSpec[] {
         skillId: args.id, content: args.content, scopes: args.scopes, reason: args.reason, source: "agent", mode, expect: "update",
       });
       await afterProposal(opts, ctx, result);
-      return summary(result, mode);
+      const saved = result.applied ? result.skill : result.draft;
+      return withPromiseNote(ctx, summary(result, mode), saved.content, saved.scopes);
     },
   });
   return [create, update] as unknown as ToolSpec[];

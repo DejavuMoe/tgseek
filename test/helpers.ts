@@ -1,3 +1,4 @@
+import { reachableTools } from "./e2e-tool-load";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import { ActionPort } from "../src/channels/action-port";
 import { ChannelRegistry } from "../src/channels/registry";
@@ -227,6 +228,14 @@ export function inbound(over: Partial<InboundMessage> & { text: string; from?: s
     timestampMs: Date.now(),
     ...rest,
   };
+}
+
+/**
+ * Every tool a request lets its caller use: those attached to it and those of
+ * the groups its `tool_load` lists (MG-5), without `tool_load` itself.
+ */
+export function reachableToolNames(tools: ReadonlyArray<{ name: string; description?: string }> | undefined): string[] {
+  return reachableTools(tools?.map((tool) => ({ function: tool })));
 }
 
 /** A scripted answer; with `chunks` it is streamed piece by piece to a caller that asked for deltas. */

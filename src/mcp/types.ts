@@ -57,6 +57,11 @@ const fields = z.strictObject({
   allowedDestructiveTools: z.array(toolName).max(500),
   /** Remote tools switched off by the operator, whatever their hints. */
   disabledTools: z.array(toolName).max(500),
+  /**
+   * The server's resources may be read (read-only) by the knowledge-base source "MCP resources". Off by default;
+   * resources never reach a tool or a prompt any other way.
+   */
+  resources: z.boolean(),
   /** HTTP transports: egress through the web proxy (`inherit` follows the web policy). */
   proxyMode: z.enum(MCP_PROXY_MODES),
   timeoutMs: z.number().int().min(1).max(120_000),
@@ -89,6 +94,7 @@ export const mcpServerConfigSchema = fields.extend({
   allowedWriteTools: fields.shape.allowedWriteTools.default([]),
   allowedDestructiveTools: fields.shape.allowedDestructiveTools.default([]),
   disabledTools: fields.shape.disabledTools.default([]),
+  resources: fields.shape.resources.default(false),
   proxyMode: fields.shape.proxyMode.default("inherit"),
   timeoutMs: fields.shape.timeoutMs.default(20_000),
 }).superRefine((server, ctx) => {

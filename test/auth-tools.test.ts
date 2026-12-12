@@ -156,8 +156,8 @@ describe("tool visibility (§6.4 line 2)", () => {
   test("owner sees system tools only in the owner DM (persona excepted); task tools follow the task capability", () => {
     const { executor, ctxFor } = setup();
     const inGroup = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES)));
-    // Only the secret-free persona and runtime-budget tools follow the owner into groups.
-    expect(inGroup.filter((n) => n.startsWith("sys_"))).toEqual(["sys_persona_update", "sys_runtime_config"]);
+    // Only the secret-free tools follow the owner into groups: the persona, the runtime budgets and the conversation's own model.
+    expect(inGroup.filter((n) => n.startsWith("sys_"))).toEqual(["sys_chat_model", "sys_persona_update", "sys_runtime_config"]);
     expect(names(executor.getVisibleTools(ctxFor("8", ["chat", "mod", "acl", "task"])))).not.toContain("sys_persona_update");
     const inDm = names(executor.getVisibleTools(ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM)));
     expect(inDm).toContain("sys_provider_upsert");
@@ -210,7 +210,8 @@ describe("executor re-authorization and scope pinning (§6.4 line 3)", () => {
   });
 
   test("model-supplied chat ids are ignored; the trusted scope is used", async () => {
-    const { executor, ctxFor, fake } = setup();
+    const { executor, ctxFor, fake, repos } = setup();
+    repos.acl.grant(GROUP_SCOPE, "user", "8", ["mod"], OWNER_ID);
     const out = await executor.execute(
       // Models often send numeric ids as JSON numbers; both forms are accepted.
       call("mod_restrict", { targetUserId: 7, durationSeconds: 3600, chatId: "-100666", chat_id: "-100666", scopeKey: groupScope("-100666") }),
@@ -235,6 +236,7 @@ describe("executor re-authorization and scope pinning (§6.4 line 3)", () => {
 
   test("kick removes without banning; delete batches skip old and owner messages", async () => {
     const { executor, ctxFor, fake, repos } = setup();
+    repos.acl.grant(GROUP_SCOPE, "user", "8", ["mod"], OWNER_ID);
     const kick = await executor.execute(call("mod_kick_ban", { targetUserId: "7" }), ctxFor("8", ["mod"]));
     expect(kick.isError).toBe(false);
     expect(fake.callsOf("kick").map((c) => c.args)).toEqual([[GROUP_ID, "7"]]);

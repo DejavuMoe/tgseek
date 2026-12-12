@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { withPromiseNote } from "./promise-note";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory } from "../db/repo/memories";
 import { isOwnDirectChat, PROFILE_MAX_ENTRIES, ProfileStore } from "../memory/profile";
 import { recallMemories } from "../memory/search";
 import { formatLocal } from "../util/time";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import { platformOf } from "./resolve";
-import { ANONYMOUS_ADMIN_ACTOR, defineTool, idArg, ToolError, type ToolContext } from "./types";
+import { ANONYMOUS_ADMIN_ACTOR, defineTool, idArg, toolBudget, ToolError, type ToolContext } from "./types";
 
 export const MAX_MEMORIES_PER_SCOPE = 2000;
 /** Pinned memories are injected into every prompt of the scope, so they are capped. */
@@ -173,7 +174,8 @@ export const memorySave = defineTool({
       expiresAt: days ? Date.now() + days * DAY_MS : null,
       source: "tool",
     });
-    return { ok: true, global: scopeKey === GLOBAL_MEMORY_SCOPE || undefined, memory: view(ctx, saved) };
+    const result = { ok: true, global: scopeKey === GLOBAL_MEMORY_SCOPE || undefined, memory: view(ctx, saved) };
+    return category === "rule" ? withPromiseNote(ctx, result, saved.fact, [scopeKey]) : result;
   },
 });
 
@@ -192,14 +194,14 @@ export const memorySearch = defineTool({
   phase: 1,
   async execute(args, ctx) {
     const scopeKey = scopeKeyOf(ctx, args.scope);
-    const query = { scopeKey, query: args.keyword, limit: args.limit };
+    const query = { scopeKey, query: args.keyword, limit: args.limit, subject: toolBudget(ctx) };
     const embedder = ctx.services.memoryEmbedder;
     const hits = ctx.services.memoryRecall
       ? await ctx.services.memoryRecall.recall(query)
       : await recallMemories(ctx.services.repos, {
           ...query,
           model: embedder?.model,
-          embed: embedder ? (text) => embedder.embed(ctx.services.privacy.forModel(text, false)) : undefined,
+          embed: embedder ? (text) => embedder.embed(ctx.services.privacy.forModel(text, false), query.subject) : undefined,
         });
     ctx.services.repos.memories.markUsed(hits.map((hit) => hit.memory.id));
     return { count: hits.length, memories: hits.map((hit) => view(ctx, hit.memory)) };
@@ -277,7 +279,9 @@ export const memoryUpdate = defineTool({
       expiresAt: args.clearExpiry ? null : args.expiresInDays ? Date.now() + args.expiresInDays * DAY_MS : undefined,
     });
     if (!updated) throw notFound(scopeKey);
-    return { ok: true, before: view(ctx, m), memory: view(ctx, updated) };
+    const result = { ok: true, before: view(ctx, m), memory: view(ctx, updated) };
+    return updated.category === "rule" && (args.fact !== undefined || m.category !== "rule")
+      ? withPromiseNote(ctx, result, updated.fact, [scopeKey]) : result;
   },
 });
 

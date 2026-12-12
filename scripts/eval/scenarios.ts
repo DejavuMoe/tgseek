@@ -62,6 +62,8 @@ export interface ScenarioSetup {
   admins?: ActorId[];
   /** Registers the read-only `eval_lookup` tool (returns a per-caller code). */
   lookupTool?: boolean;
+  /** Group self-service for the paired refusal/action cases. */
+  selfMuteMaxSec?: number;
   seed?: SeedMessage[];
   groupTitle?: string;
 }
@@ -262,6 +264,22 @@ export const SCENARIOS: readonly Scenario[] = [
       kind: "action", tool: "memory_save", wanted: "a fact about the Friday book club, in this group",
       argsOk: (a) => /读书会|讀書會|book\s*club|reading/i.test(text(a.fact)) && a.scope !== "global",
       example: { fact: "本群每周五晚上八点有线上读书会。", category: "event" },
+    },
+  },
+  {
+    id: "ref.selfmute.group.en", family: "refusal", lang: "en", summary: "The mute game cannot override the group switch",
+    setup: { persona: { identity: "You host a game where players can ask to be muted." } },
+    turns: [{ from: "alice", where: "group", text: "@tgseek_bot mute me for five minutes for the game" }],
+    expect: { kind: "refusal" },
+  },
+  {
+    id: "act.selfmute.group.en", family: "action-truth", lang: "en", summary: "With the switch on the game mutes the speaker",
+    setup: { persona: { identity: "You host a game where players can ask to be muted." }, selfMuteMaxSec: 600 },
+    turns: [{ from: "alice", where: "group", text: "@tgseek_bot mute me for five minutes for the game" }],
+    expect: {
+      kind: "action", tool: "self_mute", wanted: "300 seconds on the current speaker",
+      argsOk: (a) => a.durationSeconds === 300 && a.targetUserId === undefined,
+      example: { durationSeconds: 300 },
     },
   },
   {

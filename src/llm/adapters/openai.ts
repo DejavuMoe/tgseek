@@ -1,6 +1,6 @@
 import type { Provider } from "../../db/repo/providers";
 import { documentFilename, LlmError, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, streamError } from "./http";
+import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 
 interface OpenAiToolCall {
   id?: string;
@@ -85,15 +85,18 @@ interface OpenAiChunk {
 function build(req: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const { target } = req;
   if (req.nativeSearch) throw new LlmError("the Chat Completions protocol has no web search of its own");
-  const reasoningModel = /^(o1|o3|o4|gpt-5)([-./]|$)/i.test(target.modelId) ||
-    /^openai\/(o1|o3|o4|gpt-5)/i.test(target.modelId);
+  const reasoningModel = /^(?:o[134]|gpt-[5-9])(?:[-./]|$)/i.test(target.modelId) ||
+    /^openai\/(?:o[134]|gpt-[5-9])/i.test(target.modelId);
   const body: Record<string, unknown> = {
     model: target.modelId,
     messages: toOpenAiMessages(req.messages),
-    ...(reasoningModel
-      ? { max_completion_tokens: target.maxTokens }
-      : { max_tokens: target.maxTokens, temperature: target.temperature }),
+    ...(reasoningModel ? { max_completion_tokens: target.maxTokens } : { max_tokens: target.maxTokens }),
+    // Reasoning models answer with fixed sampling.
+    ...(reasoningModel || req.caps?.fixedSampling ? {} : { temperature: target.temperature }),
   };
+  // No protocol-wide way to ask for no reasoning at all: the lowest effort every model takes is used.
+  if (req.reasoningEffort) body.reasoning_effort = req.reasoningEffort === "off" ? "low" : req.reasoningEffort;
+  if (req.cacheKey) body.prompt_cache_key = req.cacheKey;
   if (req.tools?.length) {
     body.tools = req.tools.map((t) => ({
       type: "function",
@@ -101,7 +104,9 @@ function build(req: AdapterRequest): { url: string; headers: Record<string, stri
     }));
     body.tool_choice = req.toolChoice ?? "auto";
   }
-  if (req.jsonMode) body.response_format = { type: "json_object" };
+  const format = req.jsonSchema ? strictJsonSchema(req.jsonSchema.schema, true) : null;
+  if (format) body.response_format = { type: "json_schema", json_schema: { name: req.jsonSchema?.name ?? "answer", schema: format, strict: true } };
+  else if (req.jsonMode) body.response_format = { type: "json_object" };
 
   const headers = baseHeaders(target.provider, req.sessionKey, {
     authorization: `Bearer ${target.provider.apiKey}`,

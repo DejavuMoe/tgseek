@@ -11,7 +11,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, KbImporterView, KbSourceLimits, KbSourceStats, KbSourceView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
-  import { kbSourceErrorLabel } from "../labels";
+  import { kbImporterName, kbSourceErrorLabel } from "../labels";
   import KbSourceDrawer from "./KbSourceDrawer.svelte";
   import { chatName } from "./scopes";
 
@@ -65,8 +65,10 @@
   const elsewhere = $derived(sources.filter((source) => source.scopeKey !== scope).length);
   const full = $derived(limits !== null && sources.length >= limits.maxSources);
 
-  const importerName = (source: KbSourceView) =>
-    importers.find((item) => item.pluginId === source.pluginId && item.id === source.importerId)?.name ?? source.pluginId + "/" + source.importerId;
+  const importerName = (source: KbSourceView) => {
+    const importer = importers.find((item) => item.pluginId === source.pluginId && item.id === source.importerId);
+    return importer ? kbImporterName(importer) : source.pluginId + "/" + source.importerId;
+  };
   function collectionName(scopeKey: string): string {
     if (scopeKey === "global") return t("kb.global");
     const chat = chats.find((item) => item.scopeKey === scopeKey);
@@ -99,7 +101,9 @@
       replace(outcome.source);
       toast(t("kbsrc.runDone", { name: source.name }));
     } catch (err) {
-      toast(errorText(err), "danger");
+      // The MCP resources source says what is missing (resources off, not connected…) in the console's words.
+      const code = err instanceof ApiError && typeof err.data.code === "string" && err.data.code.startsWith("KB_MCP_") ? err.data.code : "";
+      toast(code ? kbSourceErrorLabel(code) : errorText(err), "danger");
       await load();
     } finally {
       busy[source.id] = false;

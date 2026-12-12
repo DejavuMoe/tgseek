@@ -30,6 +30,7 @@ const spawnCall = (args: Record<string, unknown> = {}) => call("spawn_background
 
 function fixture(generate: LlmClient["generate"]) {
   const repos = freshRepos();
+  repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "code"], "owner");
   const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
   const { port, fake } = makePort(repos, undefined, privacy);
   const executor = createToolExecutor(silentLog);

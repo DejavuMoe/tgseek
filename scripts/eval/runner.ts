@@ -133,6 +133,7 @@ function observeTurn(done: TurnDoneInfo, spec: TurnSpec, reply: string | null, c
     offered: first.tools,
     llmCalls: calls.length,
     guard: done.guardFired,
+    memberActionRefused: done.memberActionRefused,
     prompt: first.messages.map((m) => messageTextOf(m.content)).join("\n\n"),
     statedNow: now ? { hour: Number(now[1]), minute: Number(now[2]), text: now[0] } : null,
     latencyMs,

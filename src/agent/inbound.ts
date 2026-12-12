@@ -35,9 +35,10 @@ import { chatLocale, defaultLocale, msg as message, t, td, type Key, type Locale
 import { collectInboundDocuments, collectInboundImages, MAX_DOCS_PER_TURN } from "../llm/media";
 import { MAX_TRANSCRIPTION_BYTES } from "../llm/multimodal";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
+import { BudgetExhaustedError, callerKeyOf, type BudgetSubject, type BudgetGate } from "../llm/budget";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
-import type { LlmClient, LlmImagePart } from "../llm/types";
+import type { LlmClient, LlmDocumentPart, LlmImagePart } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { AUTO_EXTRACT_PRIOR_MESSAGES, type AutoExtractTurn } from "../memory/auto-extract";
 import type { TurnStatus } from "../db/repo/outcomes";
@@ -52,7 +53,7 @@ import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
 import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
-import { looksLikeUnperformedActionClaim } from "../llm/guards";
+import { looksLikeMemberActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
@@ -60,7 +61,8 @@ import {
 } from "./transcript";
 import { GLOBAL_SCOPE_KEY, isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
-import type { ToolContext, ToolServices } from "../tools/types";
+import { TOOL_LOAD } from "../tools/groups";
+import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
 import type { CommandRouter } from "./commands";
@@ -366,7 +368,8 @@ function replyAnnotations(
   repos: Pick<Repos, "messages">,
   msg: InboundMessage,
   scope: Scope,
-  caps: ReadonlySet<Capability>,
+  /** The caller holds `mod`, or some of its tools through a limited rule (AD-2): they may act on the author. */
+  moderates: boolean,
   history: StoredMessage[],
   now: number,
 ): string[] {
@@ -381,7 +384,7 @@ function replyAnnotations(
   // "Post it there" while replying to a forward: the source chat id is right here.
   if (replied.forwardedFrom) out.push(`[the message replied to, msg_id=${replied.messageId}, is a forward] ${forwardTag(replied.forwardedFrom)}`);
   const target = replied.sender;
-  if (caps.has("mod") && scope.type === "chat" && target && isPerson(target) && !replied.fromSelf) {
+  if (moderates && scope.type === "chat" && target && isPerson(target) && !replied.fromSelf) {
     const recentIds = repos.messages.userMessageIdsSince(scope.key, target.id, now - FLOOD_WINDOW_MS);
     out.push(
       [
@@ -444,6 +447,8 @@ export interface InboundDeps {
   streamTiming?: Pick<ReplyStreamOptions, "draftIntervalMs" | "editIntervalMs" | "editMinNewChars">;
   /** Notices and owner buttons for a group that is not open to its members; absent: such mentions stay unanswered. */
   accessGuide?: Pick<AccessGuide, "refused" | "buttons"> | null;
+  /** Daily model budgets: a turn does not start once one is used up; absent: no budget is kept. */
+  budget?: BudgetGate | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
@@ -498,6 +503,8 @@ export interface TurnDoneInfo {
   ok: boolean;
   /** The claimed-action guard sent the model back in this turn (false when the turn failed). */
   guardFired: boolean;
+  /** A final ungrounded member-action claim was blocked before delivery. */
+  memberActionRefused?: boolean;
   /** Why the turn failed (`TurnTimeoutError` when it ran out of time). */
   error?: unknown;
 }
@@ -528,6 +535,8 @@ interface TurnInput {
   me: ChannelIdentity;
   scope: Scope;
   caps: ReadonlySet<Capability>;
+  /** Tools the caller holds by name through a limited rule (AD-2); never part of `caps`. */
+  tools: Caller["tools"];
   wake: WakeReason;
   /** For a `followup` wake: which follow-up in a row this message is. */
   followups?: number;
@@ -603,7 +612,7 @@ export class InboundPipeline {
     const anonymousAdmin = sender.kind === "anonymous_admin";
     const uid = anonymousAdmin ? null : sender.id;
     let scope: Scope;
-    let dmCaps: Set<Capability> | undefined;
+    let dmAccess: Awaited<ReturnType<typeof auth.accessFor>> | undefined;
     try {
       scope = scopeForChat(msg.instanceId, msg.chatId, msg.chatType);
       // Inbound gate: a direct message from someone without access is dropped before anything is
@@ -625,8 +634,8 @@ export class InboundPipeline {
             return;
           }
         }
-        dmCaps = await auth.capabilitiesFor(uid, scope);
-        if (!dmCaps.has("chat")) {
+        dmAccess = await auth.accessFor(uid, scope);
+        if (!dmAccess.caps.has("chat")) {
           log.debug("direct message from a caller without chat capability dropped", { scopeKey: scope.key });
           return;
         }
@@ -646,7 +655,8 @@ export class InboundPipeline {
     // A slash command the conversation offers is answered by code, never by the model (PL-3).
     const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
     if (command) {
-      const caps = dmCaps ?? (await auth.capabilitiesFor(uid, scope));
+      const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
+      const caps = commandAccess.caps;
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
       if (caps.has("chat")) {
         const isOwner = auth.isOwner(scope.instanceId, uid);
@@ -657,10 +667,13 @@ export class InboundPipeline {
         }
         const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
         const commands = this.deps.commands!;
+        // `/me` says what a limited rule gives and how it bounds moderation (AD-2, AD-5).
+        const limitedTools = [...(commandAccess.tools.mod ?? [])];
+        const bounds = "bounds" in commandAccess ? commandAccess.bounds : undefined;
         this.background(() => commands.run(command, {
           scope,
           chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
-          caller: { id: uid, name: sender.name, isOwner, isAdmin, caps },
+          caller: { id: uid, name: sender.name, isOwner, isAdmin, caps, ...(limitedTools.length ? { tools: limitedTools } : {}), ...(bounds ? { bounds } : {}) },
           messageId: msg.messageId,
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
         }), "command");
@@ -698,7 +711,9 @@ export class InboundPipeline {
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
-    const caps = dmCaps ?? (await auth.capabilitiesFor(uid, scope));
+    // What a limited rule gives by name (AD-2) exists only in groups, where `mod` does.
+    const access = dmAccess ?? await auth.accessFor(uid, scope);
+    const caps = access.caps;
     if (!caps.has("chat")) {
       log.debug("woken by caller without chat capability; ignoring", { scopeKey: scope.key, uid, wake });
       // Someone who addressed the bot is told why it stays silent, and the owners are asked who may talk here (OB-2).
@@ -724,6 +739,11 @@ export class InboundPipeline {
       if (!unasked) this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, now);
       return;
     }
+    // A used-up daily budget: the member is told once a day, the owners once per budget; nothing is asked of a model.
+    if (this.deps.budget?.admit({ scope, callerId: uid, isOwner, ...(unasked ? {} : { messageId: msg.messageId, threadId: msg.threadId }) })) {
+      log.info("model budget used up; message not answered", { scopeKey: scope.key, uid, wake });
+      return;
+    }
     if (wake === "random") this.lastRandomAt.set(scope.key, now);
 
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
@@ -732,6 +752,7 @@ export class InboundPipeline {
       me,
       scope,
       caps,
+      tools: access.tools,
       wake,
       ...(wake === "followup" ? { followups } : {}),
       chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
@@ -779,12 +800,17 @@ export class InboundPipeline {
   }
 
   /** Runs one conversation turn; null when it did not start (shutdown). */
-  private async respond(t: TurnInput): Promise<TurnDoneInfo | null> {
+  private async respond(queued: TurnInput): Promise<TurnDoneInfo | null> {
     const { deps } = this;
     const { repos, port, log } = deps;
     // Work that waited for a slot across a shutdown must not send a placeholder it can never finish.
     if (deps.shutdown.aborted) return null;
-    const { msg, scope } = t;
+    const { msg, scope, caller } = queued;
+    // Re-check before loading even the first digest. A turn can spend minutes in a busy lane.
+    const live = await deps.auth.accessFor(caller.id, scope);
+    const access = intersectAccess(queued, live);
+    if (!access.caps.has("chat") || (caller.isOwner && !access.caps.has("system")) || deps.shutdown.aborted) return null;
+    const t: TurnInput = { ...queued, ...access };
     const now = this.now();
     const cfg =
       repos.settings.getChat(scope.key) ??
@@ -797,10 +823,13 @@ export class InboundPipeline {
       });
     const isOwnerDm = scope.type === "dm" && t.caller.isOwner;
     // How much conversation this turn carries: the chat's preset against the chat model's window.
-    const budget: CompactionBudget = chatBudget(repos.providers, cfg.contextBudget, deps.contextBudget?.());
+    const budget: CompactionBudget = chatBudget(repos.providers, cfg.contextBudget, deps.contextBudget?.(), cfg.modelOverride);
     // Session transcript: this lane's earlier tool work comes back as digests, and this turn is recorded.
     const lane = turnQueueKey(scope, t.caller.id, msg.threadId);
-    const authority: TurnAuthority = { owner: t.caller.isOwner, caps: [...t.caps].sort() };
+    const authority: TurnAuthority = {
+      owner: t.caller.isOwner, caps: [...t.caps].sort(),
+      ...(t.tools?.mod?.size ? { modTools: [...t.tools.mod].sort() } : {}),
+    };
     // Callers the platform does not tell apart (anonymous group admins) share a lane key: their turns
     // are recorded, but never replayed, so one of them cannot read what another one's tools returned.
     const laneState = t.caller.id === null && scope.type !== "dm" ? { note: null, turns: [] } : this.loadLane(lane, authority);
@@ -826,12 +855,16 @@ export class InboundPipeline {
     let images: LlmImagePart[] = [];
     const candidates = [...(msg.images ?? []), ...(msg.replyTo?.images ?? [])];
     if (candidates.length) {
-      const vision = await collectInboundImages(candidates, { supportsVision: this.supportsVision() });
+      // What the answering model can see decides, the conversation's own model included (MG-8).
+      const supportsVision = deps.llm.answersWithVision?.("chat", cfg.modelOverride) ?? this.supportsVision();
+      const vision = await collectInboundImages(candidates, { supportsVision });
       images = vision.images;
       if (vision.notes.length) annotations.push(...vision.notes);
     }
     const attachments = [...(msg.attachments ?? []), ...(msg.replyTo?.attachments ?? [])];
     const documents = attachments.filter((a) => a.kind === "document");
+    // PDF files the answering model reads itself; emptied when the provider refuses the request as too large.
+    const pdfParts: LlmDocumentPart[] = [];
     if (documents.length) {
       const actor: SandboxActor = { caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps }, scope, isOwnerDm };
       const sandbox = deps.sandbox?.canUse(actor) ? deps.sandbox : null;
@@ -839,6 +872,7 @@ export class InboundPipeline {
         ...(await collectInboundDocuments(documents, {
           scrub: (text) => deps.services.privacy.forModel(redact(text), isOwnerDm),
           ...(sandbox ? { stage: (filename: string, bytes: Uint8Array) => sandbox.stageUpload(filename, bytes, actor) } : {}),
+          ...(deps.llm.answersWithDocuments?.("chat", cfg.modelOverride) ? { attachPdf: (part: LlmDocumentPart) => void pdfParts.push(part) } : {}),
         })),
       );
     }
@@ -858,7 +892,10 @@ export class InboundPipeline {
             annotations.push(VOICE_TOO_LARGE);
             continue;
           }
-          const result = await multimodal.transcribe(bytes, { mime: attachment.mime, filename: attachment.filename, signal });
+          const result = await multimodal.transcribe(bytes, {
+            mime: attachment.mime, filename: attachment.filename, signal,
+            subject: { scopeKey: scope.key, callerKey: callerKeyOf(scope.instanceId, t.caller.id), exempt: t.caller.isOwner },
+          });
           if (result?.text) {
             const text = deps.services.privacy.forModel(redact(result.text), isOwnerDm).slice(0, 8_000);
             const quoted = msg.attachments?.includes(attachment) ? "" : "(voice of the message replied to, for reference only) ";
@@ -876,7 +913,9 @@ export class InboundPipeline {
       .filter((m) => m.senderId === t.caller.id && m.messageId !== msg.messageId)
       .slice(-RECALL_PREVIOUS_MESSAGES)
       .map((m) => m.content);
+    const subject = { scopeKey: scope.key, callerKey: callerKeyOf(scope.instanceId, t.caller.id), exempt: t.caller.isOwner };
     const recallQuery = {
+      subject,
       scopeKey: scope.key,
       query: recallQueryOf(msg.text, previous, msg.replyTo?.text),
       limit: RELATED_MEMORIES,
@@ -888,7 +927,7 @@ export class InboundPipeline {
     const citations = new KbCitations();
     const [recallHits, knowledge] = await Promise.all([
       deps.services.memoryRecall ? deps.services.memoryRecall.recall(recallQuery) : recallMemories(repos, recallQuery),
-      this.retrieveKnowledge(scope.key, isOwnerDm, cfg.kbAnswerMode === "strict", recallQuery.query, citations),
+      this.retrieveKnowledge(scope.key, isOwnerDm, cfg.kbAnswerMode === "strict", recallQuery.query, citations, subject),
     ]);
     const recalled = recallHits.map((hit) => hit.memory);
     repos.memories.markUsed(recalled.map((m) => m.id), now);
@@ -926,20 +965,22 @@ export class InboundPipeline {
       summary: c.summary,
       history: c.history,
       trigger,
-      annotations: [...replyAnnotations(repos, msg, scope, t.caps, c.history, now), ...annotations],
+      annotations: [...replyAnnotations(repos, msg, scope, t.caps.has("mod") || (t.tools?.mod?.size ?? 0) > 0, c.history, now), ...annotations],
       skills,
       runtime,
       runtimeSnapshot,
       images,
+      documents: pdfParts.length ? [...pdfParts] : undefined,
       toolDigests: c.toolDigests,
       laneNote: c.laneNote,
       omitted: c.omitted,
       canSpawnBackground,
+      withheld,
     });
     // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
     const turnLog = log.child({ scopeKey: scope.key, callerId: t.caller.id, messageId: msg.messageId });
     const toolCtx: ToolContext = {
-      caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, isOwner: t.caller.isOwner },
+      caller: { id: t.caller.id, displayName: t.caller.name, caps: t.caps, tools: t.tools, isOwner: t.caller.isOwner },
       scope,
       chatTitle: t.chatTitle,
       isOwnerDm,
@@ -949,6 +990,7 @@ export class InboundPipeline {
         replyToUserId: replyTargetUser(msg),
         replyToMessageId: msg.replyTo?.messageId,
         triggerMessageId: msg.messageId,
+        triggerAt: msg.timestampMs,
         turnId: transcript.turnId,
         ...(msg.threadId ? { threadId: msg.threadId } : {}),
         citations,
@@ -956,8 +998,12 @@ export class InboundPipeline {
       },
     };
     // A random remark runs without tools: none are attached, so none can be called (CV-4).
-    const visibleTools = t.wake === "random" ? [] : deps.executor.visibleNames(toolCtx);
+    const visible = t.wake === "random" ? [] : deps.executor.visibleSpecs(toolCtx);
+    const visibleTools = visible.map((spec) => spec.name);
     const canSpawnBackground = visibleTools.includes("spawn_background_task");
+    // What the speaker is offered nothing of, so a refusal can say so; and whether a claimed mute or deletion could be true at all (AD-3).
+    const withheld = deps.executor.withheld(toolCtx, visible);
+    const noMemberActions = t.wake === "random" || !deps.executor.offersMemberActions(toolCtx, visible);
     // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner (LE-3).
     const turnLessons = this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm);
     const replyOpts = { replyTo: msg.messageId, threadId: msg.threadId };
@@ -1010,14 +1056,20 @@ export class InboundPipeline {
         {
           sessionKey: turnSessionKey(cfg.sessionUuid, scope, t.caller.id, msg.threadId),
           scopeKey: scope.key,
+          callerKey: callerKeyOf(scope.instanceId, t.caller.id),
+          budgetExempt: t.caller.isOwner,
+          model: cfg.modelOverride,
           locale: chatLocale(this.deps.repos.settings, scope.key),
           messages: promptFor(c),
-          tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx),
+          tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane }),
           stream: stream.sink,
           signal: turnSignal,
           timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
+          noMemberActions,
           onToolRun: (call, outcome) => {
+            // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
+            if (call.name === TOOL_LOAD || call.name === "access_report") return;
             toolsRan++;
             ranTools.push({ name: call.name, isError: outcome.isError });
             if (call.name === "skill_read" && !outcome.isError) {
@@ -1039,6 +1091,8 @@ export class InboundPipeline {
         // already ran tools is not started over; the agent loop shrinks its own tool results instead.
         if (!isContextOverflowError(err) || toolsRan > 0 || turnSignal.aborted) throw err;
         turnLog.warn("model refused the prompt as too large; retrying with a smaller context", { budgetTokens: budget.budgetTokens, err });
+        // A PDF may be what did not fit: the retry names it instead of carrying it.
+        for (const part of pdfParts.splice(0)) if (part.fallbackText) annotations.push(part.fallbackText);
         const smaller: CompactionBudget = { budgetTokens: Math.max(MIN_CONTEXT_BUDGET, Math.floor(budget.budgetTokens / 2)), ratio: budget.ratio };
         context = await this.assembleContext({
           scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
@@ -1052,7 +1106,7 @@ export class InboundPipeline {
       // The source list names the documents behind the [K1] marks the reply uses.
       const sources = outcome.reply ? citations.footer(outcome.reply) : null;
       const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
-      if (images.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
+      if (images.length === 0 && pdfParts.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
       let replyMessageIds: string[] = [];
       if (reply) {
@@ -1071,14 +1125,16 @@ export class InboundPipeline {
         usage: result.usage,
         hitLimit: result.hitIterationLimit,
       });
-      return { ...ended, ok: true, guardFired: result.guardFired };
+      return { ...ended, ok: true, guardFired: result.guardFired, memberActionRefused: result.memberActionRefused };
     } catch (err) {
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = stream.signal.aborted;
       // The reader stopped the draft: what was written so far is the reply (CV-1).
       const written = stream.stopped ? stream.partial() : "";
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
-      const partial = written && toolsRan === 0 && looksLikeUnperformedActionClaim(written) ? "" : written;
+      const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
+        || (toolsRan === 0 && looksLikeUnperformedActionClaim(written));
+      const partial = unsafe ? "" : written;
       if (partial) {
         transcript.assistant(partial);
         const replyMessageIds = await stream.finish(partial).catch(() => [] as string[]);
@@ -1090,7 +1146,12 @@ export class InboundPipeline {
       stream.abort();
       turnLog.error("chat turn failed", { wake: t.wake, err });
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
-      if (t.wake !== "random" && t.wake !== "followup" && !deps.shutdown.aborted && !cancelled) {
+      if (err instanceof BudgetExhaustedError) {
+        // The budget ran out while the turn was working: the same notices as for a turn that never started.
+        const asked = t.wake !== "random" && t.wake !== "followup";
+        deps.budget?.report(err.stop, { scope, callerId: t.caller.id, isOwner: t.caller.isOwner, ...(asked ? { messageId: msg.messageId, threadId: msg.threadId } : {}) });
+        await stream.discard();
+      } else if (t.wake !== "random" && t.wake !== "followup" && !deps.shutdown.aborted && !cancelled) {
         // "Model unavailable" is for provider failures only; running out of time says so.
         const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
         await stream.notice(notice).catch(() => undefined);
@@ -1117,7 +1178,7 @@ export class InboundPipeline {
    * Null when the conversation has nothing to retrieve from.
    */
   private async retrieveKnowledge(
-    scopeKey: string, isOwnerDm: boolean, strict: boolean, query: string, citations: KbCitations,
+    scopeKey: string, isOwnerDm: boolean, strict: boolean, query: string, citations: KbCitations, subject: BudgetSubject,
   ): Promise<{ passages: string[]; strict: boolean } | null> {
     const { kbIndex, repos } = this.deps.services;
     if (!kbIndex) return null;
@@ -1127,7 +1188,7 @@ export class InboundPipeline {
     if (this.deps.kbAutoRetrieve?.() === false) return strict ? { passages: [], strict } : null;
     let hits: Awaited<ReturnType<typeof kbIndex.search>>;
     try {
-      hits = await kbIndex.search({ readable, query, limit: KB_AUTO_PASSAGES, related: true, embedBudgetMs: RECALL_EMBED_BUDGET_MS });
+      hits = await kbIndex.search({ readable, query, subject, limit: KB_AUTO_PASSAGES, related: true, embedBudgetMs: RECALL_EMBED_BUDGET_MS });
     } catch (err) {
       this.deps.log.debug("knowledge base retrieval failed", { scopeKey, err });
       hits = [];

@@ -1,7 +1,8 @@
+import { BudgetExhaustedError } from "./budget";
 import { escapeHtml } from "../format/html";
 import type { Repos } from "../db/repo";
 import { defaultLocale, errorParam, errorText, joinList, t, td, type Key, type Locale, type Param } from "../i18n";
-import type { Protocol, Provider } from "../db/repo/providers";
+import type { ModelMeta, Protocol, Provider } from "../db/repo/providers";
 import type { Logger } from "../logger";
 import type { ProbeReport } from "./registry";
 
@@ -35,6 +36,10 @@ export interface ModelInfo {
   beta: boolean;
   /** Native wire APIs (OpenCode `api` keys such as `chat-completions`). Empty when unknown. */
   apis: string[];
+  /** Capabilities and prices the listing states (MG-1); only what it says, nothing guessed. */
+  meta?: Partial<ModelMeta>;
+  /** Whether the listing says the model reads images; null or absent when it does not say. */
+  vision?: boolean | null;
 }
 
 export type FallbackMode = "auto" | "manual" | "off";
@@ -237,6 +242,42 @@ function toolSupport(m: Obj): boolean | null {
   return Array.isArray(params) ? params.includes("tools") : null;
 }
 
+/** A price per million tokens, from a listing that prices per million (`perToken` false) or per token. */
+function perMillion(v: unknown, perToken: boolean): number | null {
+  const n = priceOf(v);
+  if (n === null || n < 0) return null;
+  const value = perToken ? n * 1_000_000 : n;
+  return Number.isFinite(value) && value <= 100_000 ? Math.round(value * 1e6) / 1e6 : null;
+}
+
+/** What a provider's own listing says about a model: OpenRouter, OpenCode and Anthropic publish it; most others do not. */
+function listingMeta(m: Obj): Partial<ModelMeta> | undefined {
+  const meta: Partial<ModelMeta> = {};
+  const set = <K extends keyof ModelMeta>(key: K, value: ModelMeta[K] | null | undefined) => {
+    if (value !== null && value !== undefined) meta[key] = value;
+  };
+  // Prices. OpenCode: USD per million; OpenRouter: USD per token, as decimal strings.
+  set("priceIn", perMillion(at(m, "cost", "text", "input", "price"), false) ?? perMillion(at(m, "pricing", "prompt"), true));
+  set("priceOut", perMillion(at(m, "cost", "text", "output", "price"), false) ?? perMillion(at(m, "pricing", "completion"), true));
+  set("priceCached", perMillion(at(m, "pricing", "input_cache_read"), true));
+  // Capabilities. Anthropic: `capabilities.<name>.supported`; OpenRouter: modalities and `supported_parameters`.
+  const inputs = at(m, "architecture", "input_modalities");
+  const params = Array.isArray(m.supported_parameters) ? (m.supported_parameters as unknown[]) : null;
+  set("supportsTools", toolSupport(m));
+  set("supportsDocuments", bool(at(m, "capabilities", "pdf_input", "supported")) ?? (Array.isArray(inputs) ? inputs.includes("file") : null));
+  set("supportsReasoning", bool(at(m, "capabilities", "effort", "supported")) ?? (params ? params.includes("reasoning") : null));
+  set("supportsJsonSchema", bool(at(m, "capabilities", "structured_outputs", "supported")) ?? (params ? params.includes("structured_outputs") : null));
+  return Object.keys(meta).length ? meta : undefined;
+}
+
+/** Whether a listing says the model reads images; null when it does not say. */
+function listingVision(m: Obj): boolean | null {
+  const flag = bool(at(m, "capabilities", "image_input", "supported"));
+  if (flag !== null) return flag;
+  const inputs = at(m, "architecture", "input_modalities");
+  return Array.isArray(inputs) ? inputs.includes("image") : null;
+}
+
 /** Normalizes an OpenAI-style (`data`) or Gemini-style (`models`) listing into ModelInfo. */
 /** The first plausible token count among the fields different listings use; null when none carries one. */
 function tokenCount(...values: unknown[]): number | null {
@@ -272,6 +313,8 @@ export function parseModelList(raw: unknown): ModelInfo[] {
       ),
       beta: ["beta", "alpha", "preview"].includes(status),
       apis: isObj(item.api) ? Object.keys(item.api) : [],
+      meta: listingMeta(item),
+      vision: listingVision(item),
     });
   }
   return out;
@@ -527,6 +570,7 @@ export class FallbackManager {
           if (backups.length === MAX_AUTO_FALLBACKS) break;
         }
       } catch (err) {
+        if (err instanceof BudgetExhaustedError) return prev;
         const error = errorParam(err);
         tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: td("llm.fallback.probe.error", { error }), error });
       }

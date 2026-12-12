@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.4` released on `master`, schema `v9` (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.3.0`) and seven feature/playbook plugins (including `kb-sync` v1.0.0, `feed-watch` v1.0.0, `webhook-ingress` v1.0.1 & `github-watch` v2.1.0; `rss-watch` and `release-watch` are deprecated in favour of `feed-watch`) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `9dd1297`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs). The npm packages `@tgseek/sdk` and `create-tgseek-plugin` (`2.2.0`) are on npm since 2026-12-11 (§4.1).
+> **Current baseline**: `v0.6.4` released on `master`, schema `v10` on the `v0.6.5` branch, `v9` in the release (`tgseek.sqlite`). Seven official channel plugins (`v2.0.1`; Discord, Slack and Feishu `v2.1.0`; Telegram `v2.3.0`) and seven feature/playbook plugins (including `kb-sync` v1.0.0, `feed-watch` v1.0.0, `webhook-ingress` v1.0.1 & `github-watch` v2.1.0; `rss-watch` and `release-watch` are deprecated in favour of `feed-watch`) are live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins) (`master`, `9dd1297`); six items are retired there (`chat-notes`, `web-toolkit` and the four skill packs). The npm packages `@tgseek/sdk` and `create-tgseek-plugin` (`2.2.0`) are on npm since 2026-12-11 (§4.1).
 >
 > **Verification baseline**: `pnpm run build:ui` · `pnpm run typecheck` (0 errors) · `pnpm test` (1 901 tests across 119 files) · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run accept:live` · `pnpm run release:check` · `plugins/`: `bun test` (336 pass / 0 fail) & `build-plugins.ts --check`.
 >
@@ -14,7 +14,7 @@ English | [简体中文](zh-CN/roadmap.md)
 
 > **Status**: in progress. `v0.6.0` (Foundation), `v0.6.1` (Layered Memory & Knowledge), `v0.6.2` (Learning & Evolution) and `v0.6.3` (Streaming, Search & Onboarding) shipped on 2026-12-10, `v0.6.4` (Plugin SDK 2.2) on 2026-12-11; `v0.6.5` is next and nothing after `v0.6.4` has shipped. Scope and product decisions were taken on 2026-12-09; the direction was revised on 2026-12-10 (M2, M8, M9, M13 – M20). All of them are recorded in §1.3.
 >
-> **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts. The access and delegation track added on 2026-12-11 (AD-1 – AD-6) is an outline as well.
+> **Level of detail**: `v0.6.0` – `v0.6.3` are specified item by item. The items added on 2026-12-10 (ME-0, ME-10, the new rows of PL-1) are outlines. Their main choices are decided (M15 – M20); the remaining details are confirmed with the maintainer before work starts. The access and delegation track added on 2026-12-11 (AD-1 – AD-6) was an outline; its open points are decided (M21 – M23).
 
 `v0.5.x` gave tgseek persistence, autonomy and a plugin engine. In daily use it still feels dull next to personal agents such as OpenClaw and Hermes Agent: it forgets what it just did, its memory does not improve answers, and it is no smarter after a month of use than on the first day. `v0.6.x` positions tgseek as a **self-hosted agent that learns from use and is reached through chat platforms**: a server-side alternative to OpenClaw and Hermes Agent. The work is ordered by that goal: layered memory, automatic learning and evolution, then the plugin surface. The foundation they depend on comes first. Streaming, search and onboarding follow the learning milestone, and the remaining model-gateway work comes last.
 
@@ -75,6 +75,10 @@ Every row was verified against the `v0.5.9` source.
 | M18 | Explicit feedback | 2026-12-10: reactions on the agent's reply, and corrections or praise in plain language. No feedback buttons and no feedback commands. | Users learn nothing new, and replies carry no clutter. |
 | M19 | Computer in `v0.6.x` | 2026-12-10: no new code. The user guide explains how to attach a browser through an MCP server, and work done with the sandbox and MCP tools feeds the learning loop. The architecture decision (M12) stays with `v0.7`. | `v0.6.x` stays focused on memory, learning and plugins. |
 | M20 | Episodes and learning notices | 2026-12-10: episode records are kept without a time limit, capped per conversation, and can be cleared by an owner or by the person they belong to. The owner gets a weekly summary of what was learned; items that need confirmation are sent at once. | The agent can still find what it did half a year ago, and the owner stays informed without a message for every item. |
+| M21 | Scope of `v0.6.5` | 2026-12-11: the model gateway (MG-1 – MG-10) and the access and delegation track (AD-1 – AD-5) ship together. AD-6 waits for the approval gate of `v0.7`. | Grants narrower than a capability (AD-2) need a migration, and the milestone has one (`v10`); truthful refusals (AD-3) build on the tool groups of MG-5. |
+| M22 | Self-service actions | 2026-12-11: besides muting, a member may ask to be removed from the group (no ban), to have their own recent messages or the bot's answer to them deleted, and to be reminded once. Each is a switch per group and off by default. A new join-verification question on request is not built. | The requests owners actually get in groups; every one of them can only touch the person who asks. |
+| M23 | Requests the speaker may not make | 2026-12-11: when the bot declines such a request, the turn reports a fixed category and the owners get a fixed notice with buttons. Word lists per kind of request are not used. | A report from a fixed list covers requests however they are worded and in any language; it carries no text and grants nothing. |
+| M24 | Release of `v0.6.5` | 2026-12-11: released as soon as the milestone is merged and its checks pass, in the order of §4, without another confirmation. | The maintainer tries it on the released image. |
 | E1 | Session privacy | Tool traces belong to the caller's lane and are replayed only to that caller. Reply text stays shared through `messages`. | An owner's cross-chat lookup inside a group must never reach another member's prompt. |
 | E2 | Replay format | Tool exchanges of earlier turns are replayed as compact text digests, not as native tool-call messages. | Providers differ in what must be echoed (reasoning items, thought signatures); a digest survives a model switch or a fallback. |
 | E3 | Token counting | A character-class estimate calibrated per model with the usage the provider reports. | No tokenizer dependency. |
@@ -114,7 +118,7 @@ Every row was verified against the `v0.5.9` source.
 | `v0.6.2` | Learning and evolution: outcome signals, lessons, the skill lifecycle, a ledger with undo, measured improvement | `v8` | Transcript from `v0.6.0`; memory layers, `fast` slot and structured output from `v0.6.1` | Shipped 2026-12-10 |
 | `v0.6.3` | Streaming, follow-up, search, onboarding, localized notices | — | Nothing from `v0.6.1` or `v0.6.2`; developed in parallel with them | Shipped 2026-12-10 |
 | `v0.6.4` | Plugin SDK 2.2 on npm: extension points including memory and learning signals, scaffold, marketplace cleanup | `v9` | `fast` slot, metering and the importer interface from `v0.6.1`; the ledger from `v0.6.2`; search from `v0.6.3` | Shipped 2026-12-11 |
-| `v0.6.5` | Model gateway: capability table, cost and budgets, caching, tool surface | `v10` | — | Planned |
+| `v0.6.5` | Model gateway, budgets, tool groups and delegation | `v10` | — | In verification |
 
 The documentation track (DOC-0 – DOC-5) and the access and delegation track (AD-0 – AD-6) ship inside these milestones.
 
@@ -479,39 +483,39 @@ Plugins become able to do useful things, including adding to what the agent know
 
 The gateway learns what each model can do and what it costs, and spends accordingly. The slots, structured output and usage purposes that memory, learning and plugins need already shipped in `v0.6.1` (ME-0).
 
-- [ ] **MG-1 · Capability table** (schema `v10`)
+- [x] **MG-1 · Capability table** (schema `v10`)
   - `provider_models` gains `supports_tools`, `supports_streaming`, `supports_documents`, `supports_reasoning`, `native_search`, `price_in`, `price_out`, `price_cached` (per million tokens) and `meta_source` (`preset`, `provider`, `manual`).
   - Sources, in rising priority: a bundled catalog of model families (`src/llm/model-catalog.ts`, replacing the vision regular expressions in `presets.ts`), the provider's model listing where it carries metadata, a manual edit.
   - The Models page shows capabilities and prices; probes update the flags.
-- [ ] **MG-2 · Routing**
+- [x] **MG-2 · Routing**
   - The `fast` and `agent` slots exist since ME-0.
-  - A per-conversation model override (`chat_configs.model_override_json`), owner only, in the console and through `sys_slot_assign`.
+  - Conversation overrides live in `chat_configs.agent_config_json` under `model`. Only the owner may set one in the console or with `sys_chat_model`.
   - Reasoning effort per slot (`off`, `low`, `medium`, `high`), mapped per protocol and sent only to models with `supports_reasoning`.
-- [ ] **MG-3 · Cost and budgets**
+- [x] **MG-3 · Cost and budgets**
   - `usage_events` gains `caller_key` and `cost_micro_usd`, next to the `scope_key` and `purpose` of ME-0.
   - Dashboard: cost by day, model, conversation and purpose.
   - Budgets per day: global, per conversation, per member. When one is exhausted a member gets one localized notice, autonomous work pauses and the owner is told. Owners are exempt by default.
-- [ ] **MG-4 · Prompt caching**
+- [x] **MG-4 · Prompt caching**
   - Anthropic cache breakpoints after the tool definitions and stable system prefix and after the conversation prefix; a stable cache key for OpenAI-compatible providers.
   - A test asserts that the stable prefix is byte-identical across consecutive turns. The dashboard shows the cache hit rate.
-- [ ] **MG-5 · Tool surface**
+- [x] **MG-5 · Tool surface**
   - Tools belong to groups: `core`, `moderation`, `admin`, `automation`, `sandbox`, `media`, `mcp:<id>`, `plugin:<id>`.
-  - A turn starts with the core set (at most 15 schemas) and a one-line catalog of the other groups the caller may use. `tool_load(group)` attaches a group for the rest of the lane. RBAC pruning happens first, so a group the caller cannot use is never listed. MCP tools are always deferred.
+  - Prune by authority first. Up to 24 tools are sent together, including MCP tools. Above that threshold the core and a catalog are sent first. `tool_load(group)` attaches schemas until 30 minutes of lane inactivity. Additional groups are `memory`, `knowledge` and `history`.
   - Target: an owner's private-chat turn starts with fewer than 20 schemas (about 48 today).
-- [ ] **MG-6 · Fallback hygiene**
-  - Operator-chosen fallback chains per slot, in addition to the free-model scan. (A single ordered manual chain of up to five models is in `[Unreleased]`; per-slot chains remain.)
+- [x] **MG-6 · Fallback hygiene**
+  - Each slot can have an ordered list of up to five backups, in addition to the free-model scan.
   - Cooldowns are persisted in `kv_settings`.
   - Several API keys per provider with per-key cooldown on `401` and `429`.
-- [ ] **MG-7 · Structured output**
+- [x] **MG-7 · Structured output**
   - `generate({ jsonSchema })` (ME-0) uses the provider's native structured output where the model supports it; the zod validation with one repair retry stays as the fallback.
-- [ ] **MG-8 · Multimodal parity**
+- [x] **MG-8 · Multimodal parity**
   - Inbound photos are checked against the model that will actually answer, fallbacks included.
   - PDFs go to capable chat models as document parts.
   - `stt`, `tts`, `image` and `embedding` accept a second provider as fallback.
-- [ ] **MG-9 · MCP**
+- [x] **MG-9 · MCP**
   - `tools/list_changed` notifications; MCP resources (read-only) as a knowledge-base import source.
-- [ ] **MG-10 · Prompts of the scheduler, goals, verification and playbooks in English**, with output in the chat's locale. After this the CJK lint of PR-2 has no exceptions.
-- [ ] **Exit criteria**
+- [x] **MG-10 · Prompts of the scheduler, goals, verification and playbooks in English**, with output in the chat's locale. After this the CJK lint of PR-2 has no exceptions.
+- [x] **Exit criteria**
   - `test/e2e-v065.test.ts`: a per-conversation override, a budget stop with its notice, a cache-stable prefix, `tool_load`, key rotation on `429`.
   - The models and cost pages of the user guide; the generated reference (DOC-3) lists the tool groups.
 
@@ -548,39 +552,43 @@ Added on 2026-12-11 after a report from a live group. An owner's rule described 
 3. a refusal that hid the real reason behind the persona;
 4. a rule that promised members something they could not get, with nobody told.
 
-AD-0 closes the first for muting and the third in the prompt. AD-1 – AD-6 are outlines; their details are confirmed with the maintainer before work starts.
+AD-0 closes the first for muting and the third in the prompt. The maintainer decided the open points on 2026-12-11 (M21 – M23): AD-1 – AD-5 ship in `v0.6.5` with the model gateway, and AD-6 waits for the approval gate of `v0.7`.
 
 - [x] **AD-0 · A member mutes themselves** (in `[Unreleased]`; no schema change)
   - `self_mute` and the group setting `selfMuteMaxSec` (`chat_configs.agent_config_json`; 0 = off, the default; at most 86 400 s), set through `mod_config_chat` or the console's Conversation drawer. Needs `chat` only.
   - The rule every self-service tool follows (`AGENTS.md` invariant 3): the target is the trusted caller of a live turn and never an argument; it is switched on per group with a bound and is off by default; it is not offered to a scheduled job, a goal wakeup, a background task or an anonymous admin; owners and group admins are refused.
   - `SECURITY_RULES`: a request the speaker may not make is declined as that, in one sentence and in any persona, without another reason.
   - `test/self-mute.test.ts`; the guide page "Who may talk to the bot", the specification, manual test 7.7 – 7.10.
-- [ ] **AD-1 · Other self-service actions** (`v0.6.5`; each one decided on its own)
-  - Candidates under the AD-0 rule: leaving the group through the bot ("kick me", without a ban), deleting one's own recent messages or the bot's answer to oneself, a one-shot reminder to oneself without `task` (with a cap per member), asking for a new join-verification question.
+- [x] **AD-1 · Other self-service actions** (`v0.6.5`; M22)
+  - Under the AD-0 rule: leaving the group through the bot ("kick me", without a ban), deleting one's own recent messages or the bot's answer to oneself, and a one-shot reminder to oneself without `task` (with a cap per member). A new join-verification question on request is not built.
   - One list of self-service switches per group (`chat_configs.agent_config_json`, no migration), shown together in the Conversation drawer and in `mod_config_chat`.
   - An audit of every tool that takes a target or a scope: where "the caller's own" is a safe subset (as `memory_profile`, `session_forget` and `/forget me` already are), the tool reference says so.
-- [ ] **AD-2 · Grants narrower than a capability** (`v0.6.5`; schema `v10`, together with MG-1)
+- [x] **AD-2 · Grants narrower than a capability** (`v0.6.5`; schema `v10`, together with MG-1)
+  - Limits in this release cover only `mod`.
   - An ACL rule may carry limits (`acl_rules.limits_json`, additive): a subset of the capability's tools (`mod` as mute and delete only: no ban, no settings) and bounds on arguments (a longest mute, only messages of the last N minutes).
   - Enforced where capabilities are enforced today: tool pruning and the `ToolExecutor` re-check, with the bound applied in code (refused or shortened, and the result says so), never by wording. A rule without limits means the whole bundle, so existing rules keep their meaning; among several matching rules the widest wins, as with capabilities.
   - `acl_grant` gains `only` and the bounds. Only an owner or a holder of the unlimited capability may grant, and a limited holder cannot pass it on. The permission matrix edits the limits; `/me` and `acl_list` show them.
   - Fits MG-5: the `moderation` group lists only the tools the caller's rules include.
-- [ ] **AD-3 · Refusals that tell the truth** (`v0.6.5`)
+- [x] **AD-3 · Refusals that tell the truth** (`v0.6.5`)
   - The environment section of the prompt names the kinds of action withheld from the speaker (from the tool groups of MG-5 that pruning removed, for example "moderation" or "scheduled tasks"), so a refusal can name what is missing without listing tools or rules.
   - `eval:prompts` scenarios: a persona game that needs a withheld tool (the answer says the speaker may not have that here; it does not blame a tool, claim the action or offer a workaround), and the same request after the switch is on (one call, on the speaker).
   - The claimed-action guard (`src/llm/guards.ts`) also covers a reply that announces a mute, a ban or a deletion in a turn that was offered no such tool.
   - When the platform is the limit and not the permission (a bot cannot mute an admin, QQ cannot edit), the tool error already says so; the same scenarios check that the bot repeats it instead of guessing.
-- [ ] **AD-4 · A rule that promises what members cannot get** (`v0.6.5`)
+- [x] **AD-4 · A rule that promises what members cannot get** (`v0.6.5`)
+  - Only the four self-service categories trigger owner notices, once per group and category per 24 hours. Keep off silences suggestions for 30 days. Moderation, automation and administration are used only to explain a refusal.
   - When a member's request is declined for a withheld kind of action, the owners of that channel instance are told, as `AccessGuide` does for a closed group: a fixed text that names the group and the kind of action, nothing the member wrote, at most once per group and kind in a set period, with buttons bound to the owner's direct chat for what a switch can solve ("let members mute themselves, 10 minutes at most" / "keep it off").
-  - Open question, the signal: the bot never sees a call to a tool it was not offered. Either the turn reports a fixed category (chosen from a list, no free text, granting nothing), or rules per kind decide. Whichever it is, it teaches nothing and carries no member text.
+  - The signal (M23): the bot never sees a call to a tool it was not offered, so the turn reports a fixed category, chosen from a list, with no free text. The report grants nothing, teaches nothing and carries no member text. Rules per kind of request (word lists) are not used.
   - Saving a rule, a persona or a skill that tells the bot to act for members returns a note when those members hold no way to ask for it (checked on the `fast` slot within the learning budget; a note, never a block), and the Dashboard lists the same under **Worth a look** (`src/features/health.ts`).
-- [ ] **AD-5 · Capabilities explained from code** (`v0.6.5`)
+- [x] **AD-5 · Capabilities explained from code** (`v0.6.5`)
   - The permission matrix shows what each capability includes (the tool list `docs:gen` already derives) with the group's self-service switches beside it. Giving `mod` to **Everyone** asks first and offers the switch instead.
-  - `acl_grant` states in its result what the grant lets the subject do, and warns when `mod` goes to `everyone`, so the bot's answer to "can everyone get `mod`?" comes from the code and not from the model's reading of tool descriptions.
+  - `acl_grant` explains the grant and refuses `mod` for `everyone`. The console requires a separate confirmation.
   - `/me` and `/help` list the self-service actions that are on in the conversation.
 - [ ] **AD-6 · Asking a moderator instead of a flat refusal** (`v0.7`, on the approval gate of §2.1)
   - A member's request for a withheld action can become a request to the group's moderators with approve and decline buttons. The action then runs under the approver's authority, with the member's request recorded as its reason.
 
 ### 1.6 Verification gates
+
+> For `v0.6.5` the maintainer waived `eval:prompts`, including the AD-3 live scenarios. No two-family scorecard was produced.
 
 Every `v0.6.x` milestone ships only when:
 

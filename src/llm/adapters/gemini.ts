@@ -97,6 +97,21 @@ export function toGeminiPayload(messages: LlmMessage[]): { system: string; conte
   return { system: system.join("\n\n"), contents };
 }
 
+/** Token budgets the 2.5 models take in place of a level. */
+const THINKING_BUDGETS = { low: 1024, medium: 8192, high: 24_576 } as const;
+
+/**
+ * Gemini 3 and later take a thinking level; the 2.5 models a token budget,
+ * where 0 switches thinking off (the Pro model cannot: it gets its smallest).
+ */
+function thinkingConfig(modelId: string, effort: NonNullable<AdapterRequest["reasoningEffort"]>): Record<string, unknown> {
+  const model = modelId.toLowerCase().split("/").at(-1) ?? "";
+  if (/^gemini-2\.5/.test(model)) {
+    return { thinkingBudget: effort === "off" ? (model.includes("pro") ? 128 : 0) : THINKING_BUDGETS[effort] };
+  }
+  return { thinkingLevel: effort === "off" ? "LOW" : effort.toUpperCase() };
+}
+
 function build(req: AdapterRequest, method: "generateContent" | "streamGenerateContent"): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const { target } = req;
   const { system, contents } = toGeminiPayload(req.messages);
@@ -105,6 +120,8 @@ function build(req: AdapterRequest, method: "generateContent" | "streamGenerateC
     maxOutputTokens: target.maxTokens,
   };
   if (req.jsonMode) generationConfig.responseMimeType = "application/json";
+  if (req.jsonSchema) generationConfig.responseJsonSchema = cleanSchema(req.jsonSchema.schema, "standard");
+  if (req.reasoningEffort) generationConfig.thinkingConfig = thinkingConfig(target.modelId, req.reasoningEffort);
   const body: Record<string, unknown> = { contents, generationConfig };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   if (req.tools?.length) {

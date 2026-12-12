@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { ChannelUnsupportedError, OutboundValidationError, POLL_LIMITS } from "../channels/action-port";
-import { defineTool, idArg, ToolError } from "./types";
+import { defineTool, idArg, toolBudget, ToolError } from "./types";
 
 /** Expected delivery problems become messages the model can act on. */
 async function delivered<T>(work: () => Promise<T>): Promise<T> {
@@ -105,7 +105,7 @@ export const mediaGenerateImage = defineTool({
     const { multimodal, privacy, port } = ctx.services;
     if (!multimodal) throw new ToolError("Configure the image slot in the model settings first.");
     const signal = ctx.limits?.signal;
-    const { bytes, mime } = await multimodal.generateImage(privacy.forModel(args.prompt, false), { signal });
+    const { bytes, mime } = await multimodal.generateImage(privacy.forModel(args.prompt, false), { signal, subject: toolBudget(ctx) });
     signal?.throwIfAborted();
     const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
     const messageId = await delivered(() => port.sendMedia(
@@ -133,7 +133,7 @@ export const mediaGenerateSpeech = defineTool({
     if (!multimodal) throw new ToolError("Configure the tts slot in the model settings first.");
     const signal = ctx.limits?.signal;
     const { bytes, mime } = await multimodal.synthesize(privacy.forModel(args.text, false), {
-      voice: args.voice, format: "opus", signal,
+      voice: args.voice, format: "opus", signal, subject: toolBudget(ctx),
     });
     signal?.throwIfAborted();
     const messageId = await delivered(() => port.sendMedia(

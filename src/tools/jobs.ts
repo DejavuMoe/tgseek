@@ -539,7 +539,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
 export const jobManage = defineTool({
   name: "job_manage",
   description:
-    "Manage persistent scheduled jobs from natural language: templates lists job templates, their required parameters and whether their credentials are ready (call it first when the user mentions a template or a check); create creates one (kind sets the type; kind=playbook creates a read-only check from a job template); update changes a job in place by jobId (target conversation, cron / runAt, instruction, title, enabled state and kind parameters; do not delete and recreate); list lists; pause pauses; resume resumes; delete deletes; run_now runs it once now. " +
+    "For a one-time reminder to the speaker in this group, prefer self_remind when offered. Manage persistent scheduled jobs from natural language: templates lists job templates, their required parameters and whether their credentials are ready (call it first when the user mentions a template or a check); create creates one (kind sets the type; kind=playbook creates a read-only check from a job template); update changes a job in place by jobId (target conversation, cron / runAt, instruction, title, enabled state and kind parameters; do not delete and recreate); list lists; pause pauses; resume resumes; delete deletes; run_now runs it once now. " +
     "For target / source, pass the @username, group/channel name or chat_id the user gave; the system resolves it. All times are in the bot's configured time zone; convert the user's time to cron or runAt before creating.",
   schema: Schema,
   anyOf: ["task", "system"],

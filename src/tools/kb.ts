@@ -6,7 +6,7 @@ import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { KB_MAX_PATH, KB_NOTE_MAX_BYTES, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { formatLocal } from "../util/time";
 import type { AnyToolSpec } from "./executor";
-import { defineTool, type ToolContext, ToolError } from "./types";
+import { defineTool, toolBudget, type ToolContext, ToolError } from "./types";
 
 /**
  * Knowledge-base tools (KB-4, KB-5, KB-7).
@@ -228,7 +228,7 @@ export const kbSearch = defineTool({
     }
     // The index follows the files; a file edited outside the console is picked up here.
     kbIndex.syncScope(ctx.scope.key);
-    const hits = await kbIndex.search({ readable: read, query, limit, embedBudgetMs: 1_500 });
+    const hits = await kbIndex.search({ readable: read, query, limit, subject: toolBudget(ctx), embedBudgetMs: 1_500 });
     const passages = hits.map((hit, i) => passage(hit, i, ctx));
     let size = passages.reduce((n, p) => n + JSON.stringify(p).length + 1, 0);
     let omitted = 0;

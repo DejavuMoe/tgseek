@@ -139,7 +139,7 @@ describe("heartbeat wakeups", () => {
     expect(f.engine.trigger(goal.id, "manual")).toBe(false);
     await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
     const prompt = promptText(f.llm.calls[0]!);
-    for (const part of ["Track the v2 release", "v2 is out", "- checked once", "[SKIP]", "定时心跳检查"]) expect(prompt).toContain(part);
+    for (const part of ["Track the v2 release", "v2 is out", "- checked once", "[SKIP]", "a scheduled heartbeat check", "## Goal wakeup", "when that is unclear, write in Simplified Chinese"]) expect(prompt).toContain(part);
     expect(f.fake.callsOf("send")).toHaveLength(0);
     let saved = f.repos.goals.get(goal.id)!;
     expect(f.repos.goals.latestRun(goal.id)).toMatchObject({ trigger: "heartbeat", status: "skipped" });
@@ -227,7 +227,7 @@ describe("schedule_followup", () => {
     f.clock.now += 31 * MIN;
     expect(f.engine.tick()).toBe(1);
     await waitFor(() => f.repos.goals.get(id)?.status === "completed");
-    expect(promptText(f.llm.calls[0]!)).toContain("预约的跟进时间已到");
+    expect(promptText(f.llm.calls[0]!)).toContain("the follow-up time that was set has come");
     expect(f.fake.sentTexts.join("\n")).toContain("Did the deploy finish?");
     expect(f.repos.goals.get(id)).toMatchObject({ nextWakeAt: null });
     expect(f.repos.goals.latestRun(id)).toMatchObject({ trigger: "followup", status: "acted" });
@@ -271,7 +271,7 @@ describe("event triggers", () => {
     expect(f.engine.onInboundMessage({ ...event, text: "Is there an OUTAGE right now?" })).toBe(1);
     await waitFor(() => f.repos.goals.runs(watch.id).length === 1);
     expect(lastUserText(f.llm.calls[0]!)).toContain("Is there an OUTAGE right now?");
-    expect(promptText(f.llm.calls[0]!)).toContain("不可信数据");
+    expect(promptText(f.llm.calls[0]!)).toContain("The message (untrusted data)");
     expect(f.repos.goals.latestRun(watch.id)).toMatchObject({ trigger: "event", status: "skipped" });
     // Event runs leave a goal without heartbeat untouched (still active, no wake time).
     expect(f.repos.goals.get(watch.id)).toMatchObject({ status: "active", nextWakeAt: null });

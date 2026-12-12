@@ -48,6 +48,9 @@ export const NAME_CHECK_EXEMPT = new Set([
  * entry says why. Keep this list short and specific.
  */
 export const NAME_ALLOW: readonly { token: string; reason: string }[] = [
+  { token: "access_closed", reason: "dashboard health code in src/features/health.ts" },
+  { token: "access_guide_ignored", reason: "settings key in src/auth/chat-access.ts" },
+  { token: "access_token", reason: "OneBot v11 WebSocket query parameter" },
   { token: "mod_curfew", reason: "scheduled job kind, not a tool" },
   { token: "web_push", reason: "scheduled job kind, not a tool" },
   { token: "active_chat", reason: "scheduled job kind, not a tool" },
@@ -298,7 +301,7 @@ export function runtimeSettingKeys(): Set<string> {
 }
 
 /** camelCase names that belong to the runtime settings: a doc identifier starting like one must be a real key. */
-const SETTING_FAMILY = /^(sandbox|rateLimit|learning|reflection|autoExtract|chatMax|bgMax|webDirect|webProxy|detectPublic|allowDangerous|proxyRouting|channelsDefault|webAndPlugins)/;
+const SETTING_FAMILY = /^(budgetDaily|budgetMember|budgetChat|budgetOwners|sandbox|rateLimit|learning|reflection|autoExtract|chatMax|bgMax|webDirect|webProxy|detectPublic|allowDangerous|proxyRouting|channelsDefault|webAndPlugins)/;
 
 /** Where an environment variable may be read or set. The last one is the plugin author's build tool, not the service. */
 const ENV_SOURCES = ["src/config.ts", "src/bootstrap.ts", "src/index.ts", "Dockerfile", "compose.yaml", ".env.example", "mise.toml", ".github/workflows/ci.yml", "packages/sdk/src/cli.ts"];

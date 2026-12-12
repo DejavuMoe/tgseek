@@ -2,6 +2,7 @@ import type { ChannelRegistry } from "../channels/registry";
 import type { AclRepo, AclRule } from "../db/repo/acl";
 import type { OwnerIdentitiesRepo } from "../db/repo/channels";
 import type { Logger } from "../logger";
+import { accessOf, boundOf, type BoundName } from "./limits";
 import {
   ADMIN_ACTOR,
   CAPABILITIES,
@@ -150,7 +151,7 @@ export function inspectPermissions(
     : subject.role;
   const explicitRule = acl.getRule(scopeKey, kind, ownId);
   if (user && owners.isOwner(subject.instanceId, subject.userId)) {
-    return { explicitRule, effective: [...CAPABILITIES], sources: [{ kind: "owner" as const }], previewStatus: "complete" };
+    return { explicitRule, effective: [...CAPABILITIES], tools: {} as Partial<Record<Capability, string[]>>, sources: [{ kind: "owner" as const }], previewStatus: "complete" };
   }
   const sources: Array<{ kind: "rule"; rule: AclRule }> = [];
   const add = (key: string, ruleKind: "user" | "role", id: string) => {
@@ -171,8 +172,22 @@ export function inspectPermissions(
     add(scopeKey, "role", "chat_admin");
     if (scopeKey !== GLOBAL_SCOPE_KEY) add(GLOBAL_SCOPE_KEY, "role", "chat_admin");
   }
-  const effective = [...new Set(sources.flatMap((s) => s.rule.capabilities))].filter((c) => type === "chat" || c !== "mod");
-  return { explicitRule, sources, effective, previewStatus: user && type === "chat" && isAdmin === null ? "partial" : "complete" };
+  // A capability a rule limits to a list of tools is not held: `effective` is what is held as a whole (AD-2).
+  const inScope = (c: Capability) => type === "chat" || c !== "mod";
+  const access = accessOf(sources.map((s) => s.rule));
+  const effective = [...access.full].filter(inScope);
+  const tools = Object.fromEntries([...access.tools].filter(([c]) => inScope(c)).map(([c, names]) => [c, [...names].sort()])) as Partial<Record<Capability, string[]>>;
+  return { explicitRule, sources, effective, tools, previewStatus: user && type === "chat" && isAdmin === null ? "partial" : "complete" };
+}
+
+/** What a caller may do in a scope: the capabilities held as a whole, and tools held by name. */
+export interface CallerAccess {
+  caps: Set<Capability>;
+  /** Bounds and delegation come from the same rules as the visible tools. */
+  bounds?: { maxMuteSec: number | null; deleteWindowMin: number | null };
+  canDelegateMod?: boolean;
+  /** For a capability the caller does not hold: the tools of it a limited rule names. */
+  tools: Partial<Record<Capability, ReadonlySet<string>>>;
 }
 
 /** Computes effective capabilities for a caller in a scope (§6.3). */
@@ -191,11 +206,43 @@ export class AuthService {
    * @param uid caller id, or null for an anonymous group admin (message sent "as the group").
    */
   async capabilitiesFor(uid: string | null, scope: Scope): Promise<Set<Capability>> {
-    if (this.owners.isOwner(scope.instanceId, uid)) return new Set(CAPABILITIES);
+    return (await this.accessFor(uid, scope)).caps;
+  }
+
+  /** The capabilities a caller holds as a whole, and the tools a limited rule gives them by name (AD-2). */
+  async accessFor(uid: string | null, scope: Scope): Promise<CallerAccess> {
+    if (this.owners.isOwner(scope.instanceId, uid)) return { caps: new Set(CAPABILITIES), tools: {} };
+    const found = await this.inspect(uid, scope);
+    const rules = found.sources.flatMap((s) => s.kind === "rule" ? [s.rule] : []);
+    const moderates = found.effective.includes("mod") || found.tools.mod?.length;
+    return {
+      canDelegateMod: rules.some((rule) => rule.capabilities.includes("mod") && !rule.limits.mod),
+      bounds: moderates ? {
+        maxMuteSec: boundOf(rules, "mod", "mod_restrict", "maxMuteSec"),
+        deleteWindowMin: boundOf(rules, "mod", "mod_delete_batch", "deleteWindowMin"),
+      } : undefined,
+      caps: new Set(found.effective),
+      tools: Object.fromEntries(Object.entries(found.tools ?? {}).map(([c, names]) => [c, new Set(names)])),
+    };
+  }
+
+  /**
+   * The bound on a caller's use of a tool (`maxMuteSec`, `deleteWindowMin`), read from the rules at the
+   * moment of the call. Undefined means revoked, null means unrestricted.
+   */
+  async boundFor(uid: string | null, scope: Scope, tool: string, bound: BoundName, requireChat: boolean): Promise<number | null | undefined> {
+    if (this.owners.isOwner(scope.instanceId, uid)) return null;
+    const found = await this.inspect(uid, scope);
+    if (requireChat && !found.effective.includes("chat")) return undefined;
+    if (!found.effective.includes("mod") && !found.tools.mod?.includes(tool)) return undefined;
+    return boundOf(found.sources.flatMap((s) => (s.kind === "rule" ? [s.rule] : [])), "mod", tool, bound);
+  }
+
+  private async inspect(uid: string | null, scope: Scope) {
     const isAdmin = scope.type === "chat" && (uid === null || (await this.admins.isAdmin(scope, uid)));
     const subject: PermissionSubject = uid === null
       ? { type: "role", role: "chat_admin" }
       : { type: "user", instanceId: scope.instanceId, userId: uid };
-    return new Set(inspectPermissions(this.acl, this.owners, scope.key, subject, isAdmin).effective);
+    return inspectPermissions(this.acl, this.owners, scope.key, subject, isAdmin);
   }
 }

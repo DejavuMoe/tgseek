@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_MUTE_LIMIT_SEC, STREAMING_MODES } from "../db/repo/settings";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, SELF_MUTE_LIMIT_SEC, STREAMING_MODES } from "../db/repo/settings";
 import { LOCALES } from "../i18n";
 import { HHMM_RE } from "../util/time";
 import { describeUser, platformOf } from "./resolve";
 import { defineTool, idArg, ToolError, type ToolContext } from "./types";
 
 /** Shorter restrictions are rounded up; longer ones are permanent on most platforms. */
-const MIN_RESTRICT_SEC = 30;
+export const MIN_RESTRICT_SEC = 30;
 const MAX_RESTRICT_SEC = 366 * 86_400;
 /** Most platforms only let a bot delete recent messages. */
 const DELETE_WINDOW_MS = 48 * 3_600_000;
@@ -16,7 +16,7 @@ const DELETE_WINDOW_MS = 48 * 3_600_000;
  * administrator of the current group. The live member status wins over the
  * 5 minute admin cache.
  */
-async function assertModeratable(ctx: ToolContext, targetId: string): Promise<void> {
+export async function assertModeratable(ctx: ToolContext, targetId: string): Promise<void> {
   const { owners, port, admins } = ctx.services;
   const { instanceId, chatId } = ctx.scope;
   if (owners.isOwner(instanceId, targetId)) throw new ToolError("Refused: moderation actions cannot target the owner.");
@@ -40,7 +40,7 @@ const describeTarget = (ctx: ToolContext, userId: string) => describeUser(ctx, u
 export const modRestrict = defineTool({
   name: "mod_restrict",
   description:
-    "Mute a member in the current group for a while, or unmute them. durationSeconds=0 unmutes at once; more than 366 days counts as permanent. Cannot target the group creator, admins, the owner or the bot itself.",
+    "For a speaker asking to mute themselves, prefer self_mute when offered. Mute a member in the current group for a while, or unmute them. durationSeconds=0 unmutes at once; more than 366 days counts as permanent. Cannot target the group creator, admins, the owner or the bot itself.",
   schema: z.object({
     targetUserId: idArg("targetUserId").describe("Platform user_id of the target user"),
     durationSeconds: z
@@ -57,11 +57,16 @@ export const modRestrict = defineTool({
   async execute(args, ctx) {
     await assertModeratable(ctx, args.targetUserId);
     const { chatId, moderation } = ctx.services.port.moderation(ctx.scope.key);
+    // Re-read after the asynchronous target lookup, including for an unmute.
+    const bound = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_restrict", "maxMuteSec", ctx.caller.caps.has("chat"));
+    if (bound === undefined) throw new ToolError("The moderation grant was revoked.");
     if (args.durationSeconds === 0) {
       await moderation.unmute(chatId, args.targetUserId);
       return { ok: true, action: "unrestricted", target: describeTarget(ctx, args.targetUserId) };
     }
-    const seconds = Math.max(MIN_RESTRICT_SEC, args.durationSeconds);
+    const asked = Math.max(MIN_RESTRICT_SEC, args.durationSeconds);
+    const shortened = bound !== null && asked > bound;
+    const seconds = shortened ? Math.max(MIN_RESTRICT_SEC, bound) : asked;
     const permanent = seconds > MAX_RESTRICT_SEC;
     await moderation.mute(chatId, args.targetUserId, permanent ? undefined : Date.now() + seconds * 1000);
     return {
@@ -69,57 +74,8 @@ export const modRestrict = defineTool({
       action: "restricted",
       target: describeTarget(ctx, args.targetUserId),
       durationSeconds: permanent ? "permanent" : seconds,
+      ...(shortened ? { shortenedToGrantLimit: true, grantLimitSeconds: bound, note: "The caller's permission allows no longer mute: say how long the mute really is." } : {}),
       reason: args.reason ?? null,
-    };
-  },
-});
-
-/** The limit a group set for `self_mute`; 0 where members may not mute themselves. */
-const selfMuteLimit = (ctx: ToolContext): number =>
-  ctx.scope.type === "chat" ? ctx.services.repos.settings.getChat(ctx.scope.key)?.selfMuteMaxSec ?? 0 : 0;
-
-/**
- * A member mutes themselves. The target is the trusted speaker of the turn and
- * nothing else: the tool takes no user argument, so it cannot be turned on
- * another member. It needs no `mod`; the group switches it on with a limit
- * (`selfMuteMaxSec`, off by default). It is offered only in the turn of the
- * member's own message, never to a job, a goal or a background task.
- */
-export const selfMute = defineTool({
-  name: "self_mute",
-  description:
-    "Mute the current speaker in this group for a while, at their own request (a \"mute me\" game, a break they ask for). It always acts on the speaker of this turn and on nobody else; to mute another member use mod_restrict. Call it only when the speaker clearly asks to be muted themselves. It cannot unmute: a moderator lifts a mute with mod_restrict. A duration above this group's limit is shortened to the limit, and the result says how long the mute really is.",
-  schema: z.object({
-    durationSeconds: z
-      .number()
-      .int()
-      .min(MIN_RESTRICT_SEC)
-      .max(SELF_MUTE_LIMIT_SEC)
-      .describe("Mute duration in seconds (at least 30); e.g. 300 for 5 minutes"),
-  }),
-  anyOf: ["chat"],
-  scopes: ["chat"],
-  visible: (ctx) => ctx.caller.id !== null && !ctx.job && !ctx.goalId && !ctx.backgroundTaskId && selfMuteLimit(ctx) > 0,
-  async execute(args, ctx) {
-    const callerId = ctx.caller.id;
-    const limit = selfMuteLimit(ctx);
-    if (callerId === null || limit <= 0) throw new ToolError("Members cannot mute themselves in this group.");
-    // The same protection as for any target; worded for the speaker, who is the one asking.
-    try {
-      await assertModeratable(ctx, callerId);
-    } catch (err) {
-      if (err instanceof ToolError) throw new ToolError("Refused: the speaker is the bot's owner or this group's creator or an admin, and those are never muted.");
-      throw err;
-    }
-    const seconds = Math.max(MIN_RESTRICT_SEC, Math.min(args.durationSeconds, limit));
-    const { chatId, moderation } = ctx.services.port.moderation(ctx.scope.key);
-    await moderation.mute(chatId, callerId, Date.now() + seconds * 1000);
-    return {
-      ok: true,
-      action: "self_muted",
-      target: describeTarget(ctx, callerId),
-      durationSeconds: seconds,
-      ...(seconds < args.durationSeconds ? { shortenedToGroupLimit: true, groupLimitSeconds: limit } : {}),
     };
   },
 });
@@ -127,7 +83,7 @@ export const selfMute = defineTool({
 export const modKickBan = defineTool({
   name: "mod_kick_ban",
   description:
-    "Remove a member from the current group (they can rejoin later), or ban them permanently. Optionally also clear their message history in this group (when banning a spam or flooding account, set revokeMessages=true, or also call mod_delete_batch when specific messages must be deleted; never leave it false and then claim messages were deleted). Cannot target the group creator, admins, the owner or the bot itself.",
+    "For a speaker asking to leave, prefer self_kick when offered. Remove a member from the current group (they can rejoin later), or ban them permanently. Optionally also clear their message history in this group (when banning a spam or flooding account, set revokeMessages=true, or also call mod_delete_batch when specific messages must be deleted; never leave it false and then claim messages were deleted). Cannot target the group creator, admins, the owner or the bot itself.",
   schema: z.object({
     targetUserId: idArg("targetUserId").describe("Platform user_id of the target user"),
     permanentBan: z.boolean().default(false).describe("false kicks (they can rejoin); true bans permanently"),
@@ -140,6 +96,12 @@ export const modKickBan = defineTool({
     await assertModeratable(ctx, args.targetUserId);
     const { port, repos } = ctx.services;
     const scopeKey = ctx.scope.key;
+    // A grant that lets its holder delete only recent messages does not let them clear a member's history (AD-2).
+    const bound = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_kick_ban", "deleteWindowMin", ctx.caller.caps.has("chat"));
+    if (bound === undefined) throw new ToolError("The moderation grant was revoked.");
+    if (args.revokeMessages && bound !== null) {
+      throw new ToolError("Refused: the caller's permission covers only recent messages, so a member's whole message history cannot be cleared. Remove or ban the member with revokeMessages=false.");
+    }
     const { chatId, moderation } = port.moderation(scopeKey);
     if (!args.permanentBan && !args.revokeMessages) {
       await moderation.kick(chatId, args.targetUserId);
@@ -162,7 +124,7 @@ export const modKickBan = defineTool({
 export const modDeleteBatch = defineTool({
   name: "mod_delete_batch",
   description:
-    "Delete specific messages in the current group in bulk (by msg_id). Most platforms do not let a bot delete messages older than 48 hours; those are skipped and reported as such.",
+    "For the speaker's own messages and replies to them, prefer self_delete when offered. Delete specific messages in the current group in bulk (by msg_id). Most platforms do not let a bot delete messages older than 48 hours; those are skipped and reported as such.",
   schema: z.object({
     msgIds: z.array(idArg("msg_id")).min(1).max(200).describe("Array of msg_id values of this group's messages to delete"),
   }),
@@ -173,17 +135,26 @@ export const modDeleteBatch = defineTool({
     const { port, repos, owners } = ctx.services;
     const scopeKey = ctx.scope.key;
     const ids = [...new Set(args.msgIds)];
-    const known = repos.messages.createdAtOf(scopeKey, ids);
+    // Check the current grant before taking the message snapshot. No asynchronous
+    // work between that snapshot and the request to the channel.
+    const windowMin = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_delete_batch", "deleteWindowMin", ctx.caller.caps.has("chat"));
+    if (windowMin === undefined) throw new ToolError("The moderation grant was revoked.");
+    const known = repos.messages.deletionFacts(scopeKey, ids);
     const now = Date.now();
-    const tooOld = ids.filter((id) => {
-      const at = known.get(id);
-      return at !== undefined && now - at > DELETE_WINDOW_MS;
-    });
+    const unknownAge: string[] = [];
+    const tooOld: string[] = [];
+    const outsideGrant: string[] = [];
+    for (const id of ids) {
+      const at = known.get(id)?.sentAt;
+      if (at === null) unknownAge.push(id); // Pre-upgrade row without the original timestamp.
+      else if (at !== undefined && now - at > DELETE_WINDOW_MS) tooOld.push(id);
+      else if (windowMin !== null && (at == null || at > now || now - at > windowMin * 60_000)) outsideGrant.push(id);
+    }
     // Delegated moderators may not erase the owner's messages.
     const protectedIds = ctx.caller.isOwner
       ? []
-      : ids.filter((id) => owners.isOwner(ctx.scope.instanceId, repos.messages.get(scopeKey, id)?.senderId));
-    const skip = new Set([...tooOld, ...protectedIds]);
+      : ids.filter((id) => owners.isOwner(ctx.scope.instanceId, known.get(id)?.senderId));
+    const skip = new Set([...unknownAge, ...tooOld, ...outsideGrant, ...protectedIds]);
     const toDelete = ids.filter((id) => !skip.has(id));
     const result = toDelete.length ? await port.deleteMessages(scopeKey, toDelete) : { submitted: [], failed: [], errors: [] };
     repos.messages.deleteMany(scopeKey, result.submitted);
@@ -191,6 +162,8 @@ export const modDeleteBatch = defineTool({
       requested: ids.length,
       submittedForDeletion: result.submitted.length,
       skippedOlderThan48h: tooOld.length,
+      ...(unknownAge.length ? { skippedUnknownAge: unknownAge.length } : {}),
+      ...(windowMin === null ? {} : { skippedOutsideGrantWindow: outsideGrant.length, grantWindowMinutes: windowMin }),
       skippedOwnerMessages: protectedIds.length,
       failed: result.failed.length,
       errors: result.errors.slice(0, 3),
@@ -255,7 +228,7 @@ export const modInspectUser = defineTool({
 export const modConfigChat = defineTool({
   name: "mod_config_chat",
   description:
-    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, whether a member's next messages after an answer count as addressed to the bot (engagement), random reply probability and cooldown, quiet hours, the language of the bot's own notices, whether answers are shown while they are written, and whether members may have the bot mute them at their own request. With no fields it only returns the current settings. " +
+    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, whether a member's next messages after an answer count as addressed to the bot (engagement), random reply probability and cooldown, quiet hours, the language of the bot's own notices, whether answers are shown while they are written, and what members may have the bot do to themselves at their own request (mute them, remove them from the group, delete their own recent messages, remind them). With no fields it only returns the current settings. " +
     "When someone makes a vague request like \"learn to chime in\", \"talk more\", \"talk less\" or \"keep it down at night\": first call it once without arguments to see the current values, then pick concrete values and apply them directly (for chiming in, randomReplyProb 0.05–0.15 and randomCooldownSec 300–900 are typical; for starting topics when the group goes quiet, create an active_chat job with job_manage instead), and finally say exactly what you changed. " +
     "Quiet hours only pause random replies and proactive topics; when @-mentioned, replied to, or a wake keyword matches, the bot answers as usual.",
   schema: z.object({
@@ -303,6 +276,23 @@ export const modConfigChat = defineTool({
       .describe(
         `Lets every member who may talk to the bot ask it to mute themselves (self_mute, e.g. a "mute me" game), without giving anyone the mod capability: the longest such mute in seconds (30-${SELF_MUTE_LIMIT_SEC}). 0 (default) turns it off. A member can only ever mute themselves this way, never someone else.`,
       ),
+    selfKick: z
+      .boolean()
+      .optional()
+      .describe("Lets every member who may talk to the bot ask it to remove them from the group (self_kick; not a ban, they can join again). false (default) turns it off. A member can only ever have themselves removed this way."),
+    selfDeleteMaxMin: z
+      .number()
+      .int()
+      .min(0)
+      .max(SELF_DELETE_LIMIT_MIN)
+      .optional()
+      .describe(
+        `Lets every member who may talk to the bot ask it to delete their own recent messages and the answers the bot gave them (self_delete): how many minutes back (1-${SELF_DELETE_LIMIT_MIN}). 0 (default) turns it off. Nobody can have another member's messages deleted this way.`,
+      ),
+    selfRemind: z
+      .boolean()
+      .optional()
+      .describe("Lets every member who may talk to the bot set a few reminders for themselves in this group (self_remind): the bot posts the member's own note back at the time they asked for. false (default) turns it off."),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -330,6 +320,9 @@ export const modConfigChat = defineTool({
         locale: cfg.locale,
         streaming: cfg.streaming,
         selfMuteMaxSec: cfg.selfMuteMaxSec,
+        selfKick: cfg.selfKick,
+        selfDeleteMaxMin: cfg.selfDeleteMaxMin,
+        selfRemind: cfg.selfRemind,
       },
     };
   },
@@ -396,4 +389,4 @@ export const modPinMessage = defineTool({
   },
 });
 
-export const MOD_TOOLS = [modRestrict, selfMute, modKickBan, modDeleteBatch, modPassVerify, modInspectUser, modPinMessage, modConfigChat, userResolve];
+export const MOD_TOOLS = [modRestrict, modKickBan, modDeleteBatch, modPassVerify, modInspectUser, modPinMessage, modConfigChat, userResolve];

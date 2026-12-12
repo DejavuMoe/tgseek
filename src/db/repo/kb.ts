@@ -364,14 +364,14 @@ export class KbRepo {
   // ---------------------------------------------------------------- embeddings
 
   /** Chunks without a vector of `model`, oldest first. */
-  pendingEmbeddings(model: string, limit: number): Array<{ id: number; headingPath: string; text: string }> {
+  pendingEmbeddings(model: string, limit: number): Array<{ scopeKey: string; id: number; headingPath: string; text: string }> {
     return this.db
-      .query<{ id: number; heading_path: string; text: string }, [string, number]>(
-        `SELECT c.id, c.heading_path, c.text FROM kb_chunks c LEFT JOIN kb_embeddings e ON e.chunk_id = c.id AND e.model = ?
+      .query<{ scope_key: string; id: number; heading_path: string; text: string }, [string, number]>(
+        `SELECT c.scope_key, c.id, c.heading_path, c.text FROM kb_chunks c LEFT JOIN kb_embeddings e ON e.chunk_id = c.id AND e.model = ?
          WHERE e.chunk_id IS NULL ORDER BY c.id ASC LIMIT ?`,
       )
       .all(model, limit)
-      .map((row) => ({ id: row.id, headingPath: row.heading_path, text: row.text }));
+      .map((row) => ({ scopeKey: row.scope_key, id: row.id, headingPath: row.heading_path, text: row.text }));
   }
 
   /** Stores the vector of a chunk that still exists. */

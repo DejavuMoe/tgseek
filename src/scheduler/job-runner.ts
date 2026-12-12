@@ -9,6 +9,7 @@ import type { DigestService } from "../features/digest";
 import { escapeHtml, sanitizeHtml } from "../format/html";
 import { chatLocale, errorParam, LocalizedError, msg, t, type Param } from "../i18n";
 import { runAgentLoop } from "../llm/agent-loop";
+import { BUDGET_SKIP_DETAIL, BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
 import {
   activeChatRules,
   agentJobRules,
@@ -22,7 +23,7 @@ import { redact, type Logger } from "../logger";
 import { type PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import { listMsg, paramText } from "../playbooks/util";
 import type { PlaybookRunner } from "../playbooks/runner";
-import { type Capability, scopeFromKey } from "../scope";
+import { ADMIN_ACTOR, type Capability, scopeFromKey } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
 import { formatLocal, inQuietHours } from "../util/time";
@@ -66,6 +67,8 @@ export interface JobRunnerDeps {
    * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
    */
   lessons?: (ctx: ToolContext, query: string) => string | null;
+  /** Daily model budgets: a run that needs a model is skipped, not failed, once one is used up. */
+  budget?: Pick<BudgetGate, "admit">;
   now?: () => number;
 }
 
@@ -113,6 +116,20 @@ export class JobRunner {
   }
 
   async run(job: ScheduledJob, opts: { signal?: AbortSignal; action?: CurfewAction } = {}): Promise<JobOutcome> {
+    // A curfew uses no model, and a playbook may not: those meet the budget only when they ask a model.
+    if (job.jobKind !== "mod_curfew" && job.jobKind !== "playbook") {
+      const callerId = this.deps.owners.isOwner(job.channelInstanceId, job.createdBy) || job.createdBy !== ADMIN_ACTOR ? job.createdBy : null;
+      if (this.deps.budget?.admit({ scope: scopeFromKey(job.scopeKey), callerId, isOwner: false })) return { status: "skipped", detail: BUDGET_SKIP_DETAIL };
+    }
+    try {
+      return await this.dispatch(job, opts);
+    } catch (err) {
+      if (err instanceof BudgetExhaustedError) return { status: "skipped", detail: BUDGET_SKIP_DETAIL };
+      throw err;
+    }
+  }
+
+  private dispatch(job: ScheduledJob, opts: { signal?: AbortSignal; action?: CurfewAction }): Promise<JobOutcome> {
     switch (job.jobKind) {
       case "digest":
         return this.runDigest(job, opts.signal);
@@ -150,12 +167,18 @@ export class JobRunner {
 
   // ---- digest ---------------------------------------------------------------
 
+  private jobCaller(job: ScheduledJob) {
+    return callerKeyOf(job.channelInstanceId, job.createdBy === ADMIN_ACTOR ? null : job.createdBy);
+  }
+
   private async runDigest(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
     await this.requireCaps(job, ["task"]);
     const source = str(job.params.sourceScopeKey, job.scopeKey);
     const hours = num(job.params.hours, 24);
     const r = await this.deps.digest.generate({
       sourceScopeKey: source,
+      callerKey: this.jobCaller(job),
+      budgetScopeKey: job.scopeKey,
       hours,
       sessionKey: job.id,
       instruction: job.instructionPrompt || undefined,
@@ -232,6 +255,7 @@ export class JobRunner {
     const res = await this.deps.llm.generate({
       slot: "planner",
       purpose: "job",
+      callerKey: this.jobCaller(job),
       scopeKey: job.scopeKey,
       sessionKey: job.id,
       messages: [
@@ -341,7 +365,7 @@ export class JobRunner {
         content: `${recent.map((m) => formatHistoryLine(m)).join("\n") || "(no recent chat history)"}\n\n[System notice: the group has been quiet for ${durationText(idleMs)}. Bring up a new topic naturally now.]`,
       },
     ];
-    const res = await this.deps.llm.generate({ slot: "chat", purpose: "job", scopeKey, sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
+    const res = await this.deps.llm.generate({ slot: "chat", purpose: "job", scopeKey, callerKey: this.jobCaller(job), sessionKey: cfg.sessionUuid, messages, abortSignal: signal });
     signal?.throwIfAborted();
     return this.deliver(scopeKey, res.text, "new topic posted");
   }
@@ -396,6 +420,7 @@ export class JobRunner {
       slot: "agent",
       purpose: "job",
       scopeKey: job.scopeKey,
+      callerKey: this.jobCaller(job),
       sessionKey: job.id,
       messages,
       tools,

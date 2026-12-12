@@ -1,4 +1,4 @@
-import type { ModelSlot, ModelSlotName, Provider } from "../db/repo/providers";
+import type { ModelRef, ModelSlot, ModelSlotName, Provider, ReasoningEffort } from "../db/repo/providers";
 
 export type { ModelSlotName, MultimodalSlotName } from "../db/repo/providers";
 
@@ -17,7 +17,11 @@ export type LlmImageMime = "image/jpeg" | "image/png" | "image/webp" | "image/gi
 export type LlmTextPart = { type: "text"; text: string };
 export type LlmImagePart = { type: "image"; mimeType: LlmImageMime; base64: string };
 /** A whole PDF sent to a model that reads documents natively. Never stored in history. */
-export type LlmDocumentPart = { type: "document"; mimeType: "application/pdf"; base64: string; filename?: string };
+export type LlmDocumentPart = {
+  type: "document"; mimeType: "application/pdf"; base64: string; filename?: string;
+  /** What a model that cannot read documents is given in its place (an excerpt); never sent beside the document. */
+  fallbackText?: string;
+};
 export type LlmContentPart = LlmTextPart | LlmImagePart | LlmDocumentPart;
 
 /** Safe `.pdf` file name for a provider request: no separators, control characters or quotes; at most 100 characters. */
@@ -35,8 +39,18 @@ export function messageTextOf(content: string | LlmContentPart[]): string {
   return content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
 }
 
+/** A JSON Schema the answer must follow, with a short name some providers ask for. */
+export interface LlmJsonSchema {
+  name: string;
+  schema: Record<string, unknown>;
+}
+
 export type LlmMessage =
-  | { role: "system"; content: string }
+  /**
+   * `cache` marks the end of a part of the prompt that stays the same from turn
+   * to turn: a provider with explicit prompt caching keeps everything up to it.
+   */
+  | { role: "system"; content: string; cache?: true }
   | { role: "user"; content: string | LlmContentPart[]; toolImages?: true }
   | {
       role: "assistant";
@@ -112,8 +126,22 @@ export interface LlmGenerateParams {
    * never call it.
    */
   onDelta?: (delta: LlmDelta) => void;
+  /** An import must never silently drop its source on fallback. */
+  requireDocuments?: boolean;
   /** Lets the provider search the web for this answer; the sources come back as `citations`. Never streamed. */
   nativeSearch?: NativeSearchRequest;
+  /**
+   * The shape the JSON answer must have. A model with native structured output
+   * is held to it by its provider; any other gets plain JSON mode, so the
+   * caller validates either way. Implies `jsonMode`.
+   */
+  jsonSchema?: LlmJsonSchema;
+  /** Answer with this model instead of the slot's (a conversation's own model); the slot's settings still apply. */
+  model?: ModelRef;
+  /** Whom the call is for (`<instanceId>:user:<userId>`), recorded with its usage and counted against that person's budget. */
+  callerKey?: string;
+  /** An owner's own request: budgets do not stop it while owners are exempt. */
+  budgetExempt?: boolean;
 }
 
 /** A piece of an answer on its way. */
@@ -129,6 +157,8 @@ export interface LlmUsage {
   inputTokens: number;
   outputTokens: number;
   cachedTokens?: number;
+  /** Tokens written to the provider's prompt cache by this call (Anthropic bills them above the input price). */
+  cacheWriteTokens?: number;
   /**
    * Tokens of the whole prompt, set by adapters whose `inputTokens` leaves
    * cached parts out (Anthropic). Absent means `inputTokens` is the whole prompt.
@@ -157,9 +187,26 @@ export interface ResolvedTarget {
   temperature: number;
   maxTokens: number;
   timeoutMs: number;
+  /** The slot's reasoning effort; sent only to a model that takes one. */
+  reasoningEffort?: ReasoningEffort | null;
+}
+
+/** What the answering model takes, as the gateway knows it (`modelCapabilities`). */
+export interface AdapterCapabilities {
+  fixedSampling: boolean;
+  reasoning: boolean;
+  jsonSchema: boolean;
 }
 
 export interface AdapterRequest {
+  /** Absent for a bare probe: the adapter then sends what every model takes. */
+  caps?: AdapterCapabilities;
+  /** Set only when the model takes a reasoning effort. */
+  reasoningEffort?: ReasoningEffort;
+  /** Set only when the model's provider enforces a schema; `jsonMode` is set with it. */
+  jsonSchema?: LlmJsonSchema;
+  /** A key that stays the same for one conversation, for providers that route by it to their prompt cache. */
+  cacheKey?: string;
   target: ResolvedTarget;
   sessionKey: string;
   messages: LlmMessage[];
@@ -169,6 +216,7 @@ export interface AdapterRequest {
   signal: AbortSignal;
   /** Streaming only: called for every chunk received, so the caller can tell silence from a slow answer. */
   onActivity?: () => void;
+  beforeContinuation?: (usage: LlmUsage) => void;
   nativeSearch?: NativeSearchRequest;
 }
 
@@ -198,6 +246,10 @@ export interface ProtocolAdapter {
 /** Minimal interface the agent loop and services depend on (mockable in tests). */
 export interface LlmClient {
   generate(params: LlmGenerateParams): Promise<LlmGenerateResult>;
+  /** Whether the model that would answer on `slot` (or the conversation's own model) can be shown a photo. */
+  answersWithVision?(slot: ModelSlotName, model?: ModelRef | null): boolean;
+  /** Whether that model reads a PDF handed to it as a document. */
+  answersWithDocuments?(slot: ModelSlotName, model?: ModelRef | null): boolean;
 }
 
 export function slotToTarget(provider: Provider, slot: ModelSlot): ResolvedTarget {
@@ -207,6 +259,7 @@ export function slotToTarget(provider: Provider, slot: ModelSlot): ResolvedTarge
     temperature: slot.temperature,
     maxTokens: slot.maxTokens,
     timeoutMs: slot.timeoutMs,
+    reasoningEffort: slot.reasoningEffort,
   };
 }
 

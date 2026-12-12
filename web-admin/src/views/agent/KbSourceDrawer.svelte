@@ -12,6 +12,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, KbImporterView, KbSourceLimits, KbSourceView } from "../../lib/types";
   import { navigateSafely, toast } from "../../lib/ui.svelte";
+  import { kbImporterDescription, kbImporterName } from "../labels";
   import { chatName } from "./scopes";
 
   /**
@@ -31,10 +32,12 @@
 
   const editing = source !== null;
   const keyOf = (importer: Pick<KbImporterView, "pluginId" | "id">) => importer.pluginId + "/" + importer.id;
-  let importerKey = $state(source ? source.pluginId + "/" + source.importerId : importers.length === 1 ? keyOf(importers[0]!) : "");
+  const initialImporter = source ? source.pluginId + "/" + source.importerId : importers.length === 1 ? keyOf(importers[0]!) : "";
+  let importerKey = $state(initialImporter);
   let name = $state(source?.name ?? "");
   let collection = $state(source?.scopeKey ?? (scope === "global" || chats.some((chat) => chat.scopeKey === scope) ? scope : "global"));
-  let folder = $state(source?.folder ?? "");
+  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
+  let folder = $state(source?.folder ?? (initialImporter ? slug(importers[0]!.id) : ""));
   /** The folder follows the name until the operator types one. */
   let folderTouched = $state(editing);
   let interval = $state(source?.intervalMinutes ?? limits.defaultIntervalMinutes);
@@ -44,10 +47,11 @@
   let submitted = $state(false);
   let busy = $state(false);
   let error = $state("");
-  const initial = JSON.stringify({ name, interval, enabled, config });
+  const snapshot = () => JSON.stringify({ importerKey, name, collection, folder, interval, enabled, config });
+  const initial = snapshot();
 
   const importer = $derived(importers.find((item) => keyOf(item) === importerKey) ?? null);
-  const importerOptions = $derived(importers.map((item) => ({ value: keyOf(item), label: item.name, hint: item.description || keyOf(item) })));
+  const importerOptions = $derived(importers.map((item) => ({ value: keyOf(item), label: kbImporterName(item), hint: kbImporterDescription(item) || keyOf(item) })));
   const collectionOptions = $derived([
     { value: "global", label: t("kb.global"), hint: t("kbsrc.f.globalHint") },
     ...chats.filter((chat) => chat.isMember || chat.scopeKey === collection).map((chat) => ({ value: chat.scopeKey, label: chatName(chat), hint: chat.scopeKey })),
@@ -59,15 +63,11 @@
       .map((n) => ({ value: n, label: t("kbsrc.every", { span: minutes(n) }) })),
   );
 
-  /** A folder name from the source name: lower-case letters, digits and dashes. */
-  const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
   $effect(() => {
     if (!folderTouched) folder = slug(name) || (importer ? slug(importer.id) : "");
   });
 
-  const dirty = $derived(editing
-    ? JSON.stringify({ name, interval, enabled, config }) !== initial
-    : Boolean(importerKey || name.trim() || folder || Object.keys(config).length));
+  const dirty = $derived(snapshot() !== initial);
   const importerError = $derived(submitted && !importer && !editing ? t("kbsrc.f.importerRequired") : "");
   const nameError = $derived(submitted && !name.trim() ? t("kbsrc.f.nameRequired") : "");
   const folderError = $derived(editing ? "" : folder && !FOLDER_RE.test(folder) ? t("kbsrc.f.folderInvalid") : submitted && !folder ? t("kbsrc.f.folderRequired") : "");
@@ -112,9 +112,9 @@
     <form id="kb-source-form" class="form" onsubmit={save} novalidate>
       {#if editing && source && !source.available}<Notice tone="warn"><span>{t("kbsrc.unavailableEdit")}</span></Notice>{/if}
       <div class="form-grid">
-        <Field label={t("kbsrc.f.importer")} error={importerError} hint={importer?.description ?? ""}>
+        <Field label={t("kbsrc.f.importer")} error={importerError} hint={importer ? kbImporterDescription(importer) : ""}>
           {#if editing && source}
-            <input class="input" value={importer?.name ?? source.pluginId + "/" + source.importerId} readonly />
+            <input class="input" value={importer ? kbImporterName(importer) : source.pluginId + "/" + source.importerId} readonly />
           {:else}
             <Select label={t("kbsrc.f.importer")} options={importerOptions} bind:value={importerKey} placeholder={t("kbsrc.f.importerPick")} disabled={busy}
               onchange={() => (config = {})} />
@@ -141,9 +141,9 @@
       <Checkbox bind:checked={enabled} disabled={busy} label={t("kbsrc.f.enabled")} description={t("kbsrc.f.enabledHint")} />
       {#if importer}
         <div class="form-section">
-          <h3 class="form-section-title">{t("kbsrc.f.settings", { name: importer.name })}</h3>
+          <h3 class="form-section-title">{t("kbsrc.f.settings", { name: kbImporterName(importer) })}</h3>
           {#key importerKey}
-            <ConfigEditor schema={importer.schema} bind:value={config} bind:valid={configValid} label={t("kbsrc.f.settings", { name: importer.name })} />
+            <ConfigEditor schema={importer.schema} bind:value={config} bind:valid={configValid} label={t("kbsrc.f.settings", { name: kbImporterName(importer) })} />
           {/key}
         </div>
       {/if}

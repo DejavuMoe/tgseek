@@ -11,7 +11,7 @@
   import Segmented from "../components/Segmented.svelte";
   import Stats, { type StatItem } from "../components/Stats.svelte";
   import { api, ApiError, errorText, peek } from "../lib/api";
-  import { compact, dayLabel, datetime, datetimeFull, duration, list, ms, percent, relative, splitModelKey } from "../lib/format";
+  import { compact, dayLabel, money, datetime, datetimeFull, duration, list, ms, percent, relative, splitModelKey } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type {
     ChannelInstance, ChatAccess, DriverInfo, HealthHint, Job, OnboardingView, Overview, OwnerIdentity, Provider, Slot, TestMessageResult, TrendPoint,
@@ -22,7 +22,7 @@
   import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, searchProblemLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
-  type Metric = "tokens" | "calls";
+  type Metric = "tokens" | "calls" | "cost";
   /** The five requests behind the page; each card reports its own failure. */
   type Part = "overview" | "providers" | "channels" | "jobs" | "onboarding";
 
@@ -199,6 +199,10 @@
   /** One health hint as a sentence plus where to fix it. */
   function hintView(hint: HealthHint): { text: string; cta: string; go: () => void } {
     switch (hint.code) {
+      case "self_service_wanted": {
+        const label = { self_mute: "conv.selfMute", self_kick: "conv.selfKick", self_delete: "conv.selfDelete", self_remind: "conv.selfRemind" } as const;
+        return { text: t("dash.hint.wanted", { title: hint.title, action: t(label[hint.kind]), n: hint.count }), cta: t("dash.hint.review"), go: () => navigate("agent", "rbac") };
+      }
       case "access_closed":
         return { text: t("dash.hint.access_closed", { n: hint.groups }), cta: t("dash.hint.access_closedCta"), go: () => (accessOpen = true) };
       case "digest_unset":
@@ -266,10 +270,43 @@
     const buckets = range === "24h" ? hourly(overview.usageTrendHourly ?? []) : daily(overview.usageTrend, 7);
     return buckets.map(({ label, full, p }) => ({
       label, full,
-      value: metric === "tokens" ? Number(p?.tokens ?? 0) : Number(p?.calls ?? 0),
+      value: metric === "tokens" ? Number(p?.tokens ?? 0) : metric === "calls" ? Number(p?.calls ?? 0) : Number(p?.costMicroUsd ?? 0),
       sub: metric === "tokens" ? t("dash.usage.callsOf", { n: compact(p?.calls ?? 0) }) : t("dash.usage.tokensOf", { n: compact(p?.tokens ?? 0) }),
     }));
   });
+  const chartUnit = $derived(metric === "tokens" ? t("dash.usage.tokenUnit") : metric === "calls" ? t("dash.usage.times") : t("dash.cost.unit"));
+  const chartFormat = $derived(metric === "cost" ? money : compact);
+  const chartCaption = $derived(
+    metric === "tokens" ? t("dash.usage.chartTokens", { range: rangeLabel }) : metric === "calls" ? t("dash.usage.chartCalls", { range: rangeLabel }) : t("dash.cost.chart", { range: rangeLabel }),
+  );
+
+  // ---- Cost and budget ----
+  const budget = $derived(overview?.budget ?? null);
+  const todayTrend = $derived(overview?.usageTrend.find((p) => p.date === utcDate(new Date())));
+  /** Spent since local midnight when the service keeps a budget (the same day its limits count), else the UTC day of the chart. */
+  const costToday = $derived(budget ? budget.spent.costMicroUsd : Number(todayTrend?.costMicroUsd ?? 0));
+  const cost7d = $derived(Number(overview?.usage7d.costMicroUsd ?? 0));
+  const unpriced7d = $derived(Number(overview?.usage7d.unpricedTokens ?? 0));
+  const cacheRate7d = $derived(overview ? percent(overview.usage7d.cachedTokens, overview.usage7d.inputTokens) : "0%");
+  const restingKeys = $derived((overview?.keyCooldowns ?? []).filter((c) => c.until > now));
+  const restingCount = $derived(restingKeys.reduce((sum, c) => sum + c.resting, 0));
+  const byChat = $derived(overview?.usageByChat ?? []);
+  const budgetOn = $derived(Boolean(budget && Object.values(budget.limits).some((l) => l.usd > 0 || l.tokens > 0)));
+  const costStats = $derived.by((): StatItem[] => {
+    if (!overview) return [];
+    return [
+      { label: t("dash.cost.today"), value: money(costToday), sub: budget ? t("dash.cost.todaySub") : t("dash.cost.todayUtcSub") },
+      { label: t("dash.cost.week"), value: money(cost7d), sub: unpriced7d > 0 ? t("dash.cost.unpriced", { n: compact(unpriced7d) }) : t("dash.cost.weekSub") },
+      { label: t("dash.cost.cache"), value: cacheRate7d, sub: t("dash.cost.cacheSub", { c: compact(overview.usage7d.cachedTokens), i: compact(overview.usage7d.inputTokens) }) },
+      {
+        label: t("dash.cost.resting"), value: String(restingCount), dot: restingCount ? "warn" : "ok",
+        sub: restingCount ? t("dash.cost.restingSub", { providers: list(restingKeys.map((c) => c.providerId)) }) : t("dash.cost.restingNone"),
+      },
+    ];
+  });
+  const PER_KINDS = [{ kind: "chat", label: "dash.budget.chat" }, { kind: "member", label: "dash.budget.member" }] as const;
+  /** A spent-over-limit pair; a bar only when there is a limit. */
+  const pct = (spent: number, limit: number) => Math.min(100, Math.round((spent / limit) * 100));
 
   const usage = $derived(overview ? (range === "24h" ? overview.usage24h : overview.usage7d) : null);
   const byModel = $derived(usage ? [...usage.byModel].sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens)).slice(0, 6) : []);
@@ -339,6 +376,7 @@
       { label: t("dash.usage.tokens"), value: compact(usage.inputTokens + usage.outputTokens), sub: t("dash.usage.tokensSub", { i: compact(usage.inputTokens), o: compact(usage.outputTokens) }) },
       { label: t("dash.usage.cache"), value: compact(usage.cachedTokens), sub: t("dash.usage.cacheSub", { p: percent(usage.cachedTokens, usage.inputTokens) }) },
       { label: t("dash.usage.failRate"), value: percent(usage.failures, usage.calls), sub: t("dash.usage.latencySub", { v: ms(usage.latencyMs) }) },
+      { label: t("dash.usage.cost"), value: money(usage.costMicroUsd), sub: t("dash.usage.costSub") },
     ];
   });
 </script>
@@ -482,13 +520,13 @@
   <!-- 3. 24h / 7d token and request metrics -->
   <Section title={t("dash.usage.title")} description={range === "24h" ? t("dash.usage.desc24") : t("dash.usage.descDays")}>
     {#snippet actions()}
-      <Segmented label={t("dash.usage.metric")} value={metric} onchange={(v) => (metric = v)} options={[{ value: "tokens", label: t("dash.usage.tokens") }, { value: "calls", label: t("dash.usage.calls") }]} />
+      <Segmented label={t("dash.usage.metric")} value={metric} onchange={(v) => (metric = v)} options={[{ value: "tokens", label: t("dash.usage.tokens") }, { value: "calls", label: t("dash.usage.calls") }, { value: "cost", label: t("dash.usage.cost") }]} />
       <Segmented label={t("dash.usage.range")} value={range} onchange={(v) => (range = v)} options={[{ value: "24h", label: t("dash.usage.r24h") }, { value: "7d", label: t("dash.usage.r7d") }]} />
     {/snippet}
     <div class="card">
       <Stats items={usageStats} />
-      <div class="card-band"><span>{metric === "tokens" ? t("dash.usage.chartTokens", { range: rangeLabel }) : t("dash.usage.chartCalls", { range: rangeLabel })}</span></div>
-      <BarChart {points} unit={metric === "tokens" ? t("dash.usage.tokenUnit") : t("dash.usage.times")} empty={t("dash.usage.emptyRange", { range: rangeLabel })} />
+      <div class="card-band"><span>{chartCaption}</span></div>
+      <BarChart {points} unit={chartUnit} format={chartFormat} empty={t("dash.usage.emptyRange", { range: rangeLabel })} />
       <div class="table-scroll">
         <table class="table">
           <thead>
@@ -498,6 +536,7 @@
               <th class="num">{t("dash.usage.colFail")}</th>
               <th class="num">{t("dash.usage.colIn")}</th>
               <th class="num">{t("dash.usage.colOut")}</th>
+              <th class="num">{t("dash.usage.cost")}</th>
               <th class="num">{t("dash.usage.colCache")}</th>
               <th class="num">{t("dash.usage.colLatency")}</th>
             </tr>
@@ -510,11 +549,12 @@
                 <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
                 <td class="num">{compact(row.inputTokens)}</td>
                 <td class="num">{compact(row.outputTokens)}</td>
+                <td class="num">{money(row.costMicroUsd)}</td>
                 <td class="num" class:muted-zero={row.cachedTokens === 0}>{#if row.cachedTokens}{compact(row.cachedTokens)}<span class="rate">({percent(row.cachedTokens, row.inputTokens)})</span>{:else}—{/if}</td>
                 <td class="num">{ms(row.latencyMs)}</td>
               </tr>
             {:else}
-              <tr><td class="empty-cell" colspan="7"><Empty icon="chart" title={t("dash.usage.noCalls")} hint={t("dash.usage.noCallsHint", { range: rangeLabel })} /></td></tr>
+              <tr><td class="empty-cell" colspan="8"><Empty icon="chart" title={t("dash.usage.noCalls")} hint={t("dash.usage.noCallsHint", { range: rangeLabel })} /></td></tr>
             {/each}
           </tbody>
         </table>
@@ -530,6 +570,7 @@
                 <th class="num">{t("dash.usage.colFail")}</th>
                 <th class="num">{t("dash.usage.colIn")}</th>
                 <th class="num">{t("dash.usage.colOut")}</th>
+                <th class="num">{t("dash.usage.cost")}</th>
                 <th>{t("dash.usage.colShare")}</th>
               </tr>
             </thead>
@@ -542,6 +583,7 @@
                   <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
                   <td class="num">{compact(row.inputTokens)}</td>
                   <td class="num">{compact(row.outputTokens)}</td>
+                  <td class="num">{money(row.costMicroUsd)}</td>
                   <td class="cell-nowrap">
                     <span class="share" title={t("dash.usage.shareOf", { p: share + "%" })}>
                       <progress class="share-bar" max="100" value={share}>{share}%</progress>
@@ -554,6 +596,63 @@
           </table>
         </div>
       {/if}
+    </div>
+  </Section>
+
+  <!-- 3b. What it cost, the daily budget and the conversations that spent most -->
+  <Section title={t("dash.cost.title")} description={t("dash.cost.desc")}>
+    <div class="card">
+      <Stats items={costStats} />
+      {#if budgetOn && budget}
+        <div class="card-band"><span>{t("dash.budget.title")}</span></div>
+        <dl class="kv">
+          {#if budget.limits.global.usd > 0 || budget.limits.global.tokens > 0}
+            <dt>{t("dash.budget.global")}</dt>
+            <dd>
+              {#if budget.limits.global.usd > 0}
+                <span class="share" title={t("dash.budget.spentOf", { spent: money(budget.spent.costMicroUsd), limit: "$" + budget.limits.global.usd })}>
+                  <progress class="share-bar" max="100" value={pct(budget.spent.costMicroUsd / 1e6, budget.limits.global.usd)}></progress>
+                  <span class="tnum">{money(budget.spent.costMicroUsd)} / ${budget.limits.global.usd}</span>
+                </span>
+              {/if}
+              {#if budget.limits.global.tokens > 0}
+                <span class="share" title={t("dash.budget.spentOf", { spent: compact(budget.spent.tokens), limit: compact(budget.limits.global.tokens) })}>
+                  <progress class="share-bar" max="100" value={pct(budget.spent.tokens, budget.limits.global.tokens)}></progress>
+                  <span class="tnum">{t("dash.budget.tokensOf", { spent: compact(budget.spent.tokens), limit: compact(budget.limits.global.tokens) })}</span>
+                </span>
+              {/if}
+            </dd>
+          {/if}
+          {#each PER_KINDS as { kind, label } (kind)}
+            {@const limit = budget.limits[kind]}
+            {#if limit.usd > 0 || limit.tokens > 0}
+              <dt>{t(label)}</dt>
+              <dd class="tnum">{list([...(limit.usd > 0 ? ["$" + limit.usd] : []), ...(limit.tokens > 0 ? [t("dash.budget.tokensLimit", { n: compact(limit.tokens) })] : [])])}</dd>
+            {/if}
+          {/each}
+        </dl>
+        <div class="card-footer fg-3">{t("dash.budget.note")} <a href="#/system/general">{t("dash.budget.edit")}</a></div>
+      {:else if budget}
+        <div class="card-footer fg-3">{t("dash.budget.none")} <a href="#/system/general">{t("dash.budget.set")}</a></div>
+      {/if}
+      <div class="card-band after-table"><span>{t("dash.cost.byChat")}</span></div>
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr><th>{t("dash.cost.colChat")}</th><th class="num">{t("dash.usage.colCalls")}</th><th class="num">{t("dash.usage.tokens")}</th><th class="num">{t("dash.usage.cost")}</th></tr></thead>
+          <tbody>
+            {#each byChat as row (row.scopeKey)}
+              <tr>
+                <td class="cell-primary"><div class="cell"><span class="cell-title">{row.title || row.scopeKey}</span>{#if row.title}<span class="cell-sub mono">{row.scopeKey}</span>{/if}</div></td>
+                <td class="num">{compact(row.calls)}</td>
+                <td class="num">{compact(row.tokens)}</td>
+                <td class="num">{money(row.costMicroUsd)}</td>
+              </tr>
+            {:else}
+              <tr><td class="empty-cell" colspan="4"><Empty icon="chart" title={t("dash.cost.noChats")} hint={t("dash.cost.noChatsHint")} /></td></tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     </div>
   </Section>
 
@@ -609,6 +708,14 @@
               <span class="row" title={datetimeFull(c.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(c.until, now) })}</Badge></span>
             {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
           </dd>
+          {#if restingKeys.length}
+            <dt>{t("keys.resting")}</dt>
+            <dd>
+              {#each restingKeys as c (c.providerId)}
+                <span class="row" title={datetimeFull(c.until)}><span class="mono">{c.providerId}</span><Badge tone="warn">{t("keys.restingOf", { n: c.resting, total: c.keys, when: relative(c.until, now) })}</Badge></span>
+              {/each}
+            </dd>
+          {/if}
         </dl>
       </div>
     </Section>

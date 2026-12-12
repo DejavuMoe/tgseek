@@ -27,7 +27,7 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 9`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
+| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 10`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.4","setupRequired":true}`；启动宽限期后为 `healthy`。 |
@@ -262,6 +262,14 @@
 | 9e.11 | 卸载 recap 插件但不删除它的数据，然后勾选删除数据的选项再卸载一次 | 第一次保留它存储的计数，供以后重新安装；第二次删除它们。 |
 
 ---
+
+## 9f. 模型网关与权限委托
+
+- [ ] 设置群 A 专用模型，群 B 保持默认。在测试供应商模拟 429，确认备用密钥接手，重新保存掩码行后顺序不变。
+- [ ] 给普通成员设低的每日 Token 限额。确认用尽后只有一次本地化通知，所有者收到提示。检查用量、缓存和价格，恢复限额。
+- [ ] 只给一名助手最近 15 分钟的删除权限。验证旧消息和移出成员的请求被拒。取消给全体成员授予管理权限的确认框，重新打开检查。
+- [ ] 在测试群逐项开启自助，检查 `/me`，验证不能影响别人。创建并取消一条公开提醒。关闭开关后请求该操作，检查所有者通知里没有原话，点保持关闭。
+- [ ] 在测试 MCP 服务上开启资源，导入一个文档，再关闭资源。确认不能继续读取，失败的同步不会清空已有文档。
 
 ## 10. MCP
 

@@ -62,6 +62,12 @@ Browser servers usually offer tools that click, type and submit forms. Those cou
 
 The tools appear to the model under the names `mcp_<server>_<tool>`. A tool switched off is never offered. After you change a server, use **Sync tools** to fetch its list again.
 
+A server may also announce that its tool list changed while it is connected. tgseek then reads the list again on its own, a second or so later and at most once every ten seconds per server. A tool the server dropped is withdrawn; a tool it added follows the same rules as above, so a new tool waits for your approval unless the server is trusted (and then only if it is read-only). If reading the list fails, the tools offered before stay as they were.
+
+## Resources in the knowledge base
+
+Besides tools, a server may offer **resources**: files, pages or records it can show. They are not given to the model as tools. With **Use resources in the knowledge base** ticked in the server's settings, a knowledge-base sync source of the kind **MCP resources** can import them, read-only, on a schedule. The switch is off for every server until you tick it. See [Knowledge base](knowledge-base.md#from-an-mcp-server) for how to add the source.
+
 ## Who may use it
 
 - **Capabilities callers need**: only people holding one of these see the server's tools.

@@ -15,7 +15,8 @@ import type { ChatConfig } from "../db/repo/settings";
 import { runAgentLoop, type AgentLoopOptions, type AgentLoopResult, type ToolRunner } from "../llm/agent-loop";
 import { estimatePromptTokens } from "../llm/tokens";
 import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../llm/prompts";
-import type { LlmClient, LlmContentPart, LlmImagePart, LlmMessage } from "../llm/types";
+import { WITHHELD_LABELS, type WithheldKind } from "../tools/groups";
+import type { LlmClient, LlmContentPart, LlmDocumentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import { defaultLocale, t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY, parseScopeKey, type Capability, type Scope } from "../scope";
@@ -200,6 +201,8 @@ export interface PromptInput {
   runtimeSnapshot?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
+  /** PDF files of the triggering turn, for a model that reads documents (MG-8). */
+  documents?: LlmDocumentPart[];
   /**
    * Tool work of this lane's earlier turns, keyed by the message that triggered each turn
    * (`laneDigests`). The caller must pass only the current lane's digests: they are private to it.
@@ -211,6 +214,8 @@ export interface PromptInput {
   omitted?: number;
   /** The caller is offered `spawn_background_task` in this turn. */
   canSpawnBackground?: boolean;
+  /** Kinds of action the speaker is offered nothing of here (`ToolExecutor.withheld`), named so a refusal can be truthful (AD-3). */
+  withheld?: readonly WithheldKind[];
 }
 
 /** One factual line on Vault / Playbooks / Web Admin status; owner DM only. `null` when nothing is known. */
@@ -296,7 +301,8 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     }
   }
   if (p.caps.has("mod") || p.caller.isOwner) {
-    env.push("- When you need older chat history, look it up with chat_history_query (the last 30 days are kept); do not say you cannot get it.");  } else if (p.caps.has("chat")) {
+    env.push("- When you need older chat history, look it up with chat_history_query (the last 30 days are kept); do not say you cannot get it.");
+  } else if (p.caps.has("chat")) {
     env.push("- To find something said earlier in this conversation, use chat_history_search; do not say earlier messages are unavailable.");
   }
   if (p.scope.type === "chat" && p.caps.has("mod")) {
@@ -305,6 +311,11 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     );
   }
   if (p.canSpawnBackground) env.push(`- ${BACKGROUND_TOOL_HINT}`);
+  if (p.withheld?.length) {
+    env.push(
+      `- Not available to the speaker here: ${p.withheld.map((kind) => WITHHELD_LABELS[kind]).join("; ")}. A request for one of these is declined as that, in one sentence: never blame a tool or a glitch, never say it was done, and offer no workaround.`,
+    );
+  }
   const ownerRules = p.globalMemories?.length
     ? [
         "## Owner's global rules",
@@ -357,8 +368,9 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   }
 
   const messages: LlmMessage[] = [
-    { role: "system", content: stable },
-    { role: "system", content: semiStable },
+    // The two layers that repeat from turn to turn are where a provider may keep its prompt cache (MG-4).
+    { role: "system", content: stable, cache: true },
+    { role: "system", content: semiStable, cache: true },
     { role: "system", content: volatile.join("\n\n") },
   ];
 
@@ -391,8 +403,8 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     ...p.annotations,
   ].join("\n");
   pending.push(`\n${tail}`);
-  if (p.images?.length) {
-    const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...p.images];
+  if (p.images?.length || p.documents?.length) {
+    const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...(p.documents ?? []), ...(p.images ?? [])];
     messages.push({ role: "user", content: parts });
     pending = [];
   } else {
@@ -605,6 +617,12 @@ export interface ConversationTurnInput {
   sessionKey: string;
   /** Conversation of the turn, recorded with its model usage. */
   scopeKey?: string;
+  /** Whom the turn answers, recorded with its model usage (the member budget). */
+  callerKey?: string;
+  /** An owner's own turn: not stopped by a budget while owners are exempt. */
+  budgetExempt?: boolean;
+  /** The conversation's own model, when it has one. */
+  model?: AgentLoopOptions["model"];
   /** Language of the status line a silent turn gets (default: the installation's). */
   locale?: Locale;
   messages: LlmMessage[];
@@ -624,6 +642,8 @@ export interface ConversationTurnInput {
    * model, or null for a plain wrap-up.
    */
   onSoftDeadline?: () => Promise<string | null> | string | null;
+  /** The turn is offered nothing that acts on members or messages (`AgentLoopOptions.noMemberActions`). */
+  noMemberActions?: boolean;
 }
 
 const LAST_ROUND_HANDOFF_HINT =
@@ -662,16 +682,20 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     slot: "chat",
     purpose: "chat",
     scopeKey: input.scopeKey,
+    callerKey: input.callerKey,
+    budgetExempt: input.budgetExempt,
+    model: input.model,
     sessionKey: input.sessionKey,
     messages,
     tools: tools && {
-      definitions: () => definitions,
+      definitions: () => tools.definitions(),
       run: (call, limits) => tools.run(call, limits),
       readOnly: (name) => tools.readOnly?.(name) ?? false,
     },
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     maxIterations: input.maxIterations,
     onToolRun: input.onToolRun,
+    noMemberActions: input.noMemberActions,
     stream: input.stream,
     softDeadline: { signal: soft, onReached: input.onSoftDeadline },
     softHandoffHint: hasBgTool ? LAST_ROUND_HANDOFF_HINT : undefined,
@@ -683,10 +707,13 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
   });
   let reply = result.text.trim();
   const locale = input.locale ?? defaultLocale();
-  if (!reply && result.truncatedByLength) {
+  const work = result.toolRuns.filter((r) => r.name !== "access_report" && r.name !== "tool_load");
+  if (result.memberActionRefused || (!reply && !work.length && result.toolRuns.some((r) => r.name === "access_report"))) {
+    reply = t(locale, "chat.action.denied");
+  } else if (!reply && result.truncatedByLength) {
     reply = t(locale, "chat.turn.truncated");
-  } else if (!reply && result.toolRuns.length > 0) {
-    reply = t(locale, result.toolRuns.some((r) => r.isError) ? "chat.turn.partlyFailed" : "chat.turn.done");
+  } else if (!reply && work.length > 0) {
+    reply = t(locale, work.some((r) => r.isError) ? "chat.turn.partlyFailed" : "chat.turn.done");
   }
   return { reply, result, promptEstimate: estimatePromptTokens(messages, definitions) };
 }

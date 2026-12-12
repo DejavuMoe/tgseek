@@ -8,13 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Models and costs.** Choose a model per conversation, edit capabilities and prices, set reasoning effort and order backups per slot. Keys rotate on 401 or 429 and cooldowns survive restarts. The dashboard estimates costs by model, conversation and purpose. Set global, conversation and member daily limits in the [model guide](docs/guide/models.md).
+- **Self-service and delegation.** Leaving a group, deleting one's own recent messages and public reminders have separate group switches. Limit `mod` by tool, mute duration and message age. `/help` and `/me` report available actions. Owners can respond privately to disabled self-service categories without receiving member text. Saving rules, personas and skills can flag missing switches.
+- **MCP.** Tool list changes can trigger a refresh. Opt in per server to sync read-only resources into the knowledge base.
+
 - **Members can ask to be muted themselves.** A group can let every member who may talk to the bot have it mute them for a while (a "mute me" game, a break someone asks for) without giving anyone moderator rights. It is off by default: set a limit under **Agent & RBAC → Memory & chats → Conversation → Members muting themselves** (up to 10 minutes, 1 hour or 1 day), or ask the bot as a moderator (*"let members mute themselves here, 10 minutes at most"*). The new tool `self_mute` has no target: it mutes the person who asked and nobody else, a longer request is shortened to the group's limit, owners and group admins are never muted, and lifting a mute still takes a moderator. See [Who may talk to the bot](docs/guide/access.md#members-muting-themselves).
 
 ### Changed
 
+- Storage upgrades to schema `v10`. Existing grants retain their meaning. Back up the data directory before upgrading. Anthropic input tokens now include the full prompt, including cache reads and writes. Earlier totals are unchanged.
+- More than 24 available tools trigger on-demand schema loading. Stable prompt prefixes support caching. Capable models can receive native structured output requests and PDFs. Media slots support backups.
+
 - **A request the speaker may not make is declined as that.** When someone asks for an action they have no permission for in that conversation, the bot now says so in one sentence instead of giving another reason (that a tool is missing or away for the moment), also while it plays a persona or a game.
 
 ### Fixed
+
+- Provider edits restore each masked key individually and reject stale or unmatched masks.
 
 - **`@tgseek/sdk` and `create-tgseek-plugin` are on npm.** Version `2.2.0` of both was published on 2026-12-11, with provenance, so `bun create tgseek-plugin my-plugin` works. The release CI of `v0.6.4` could not publish them: it handed the package files to `npm publish` in a form npm reads as a GitHub repository. The workflow is fixed, and a maintainer can start it by hand to publish a version npm does not have yet.
 

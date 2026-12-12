@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isLoadResult, loadCall, reachableTools } from "./e2e-tool-load";
 import { totpCode } from "../src/web-admin/totp";
 import { channelPlugin, INGRESS_KEY } from "./fixtures/loopback-channel";
 
@@ -89,6 +90,8 @@ interface ModelRequest {
   marker: string | null;
   /** How many tool results followed the marker's user message. */
   step: number;
+  /** The first request of its turn: nothing has run yet, not even the loading of a tool group. */
+  first: boolean;
   toolNames: string[];
   /** Contents of the tool messages after the marker's user message. */
   toolResults: string[];
@@ -121,13 +124,14 @@ function mockModels() {
       if (!path.endsWith("/chat/completions")) return new Response(null, { status: 404 });
 
       const body = (await req.json()) as { messages: Array<{ role: string; content: unknown }>; tools?: Array<{ function: { name: string } }> };
-      const toolNames = (body.tools ?? []).map((tool) => tool.function.name);
+      const toolNames = reachableTools(body.tools);
       // The newest user message (the trigger of this turn, with its annotations) and the last marker in it.
       const at = body.messages.findLastIndex((m) => m.role === "user");
       const userText = at < 0 ? "" : textOf(body.messages[at]!.content);
       const marker = [...userText.matchAll(/\[\[e2e:([a-z0-9-]+)\]\]/g)].at(-1)?.[1] ?? null;
-      const toolResults = at < 0 ? [] : body.messages.slice(at + 1).filter((m) => m.role === "tool").map((m) => textOf(m.content));
-      const record: ModelRequest = { marker, step: toolResults.length, toolNames, toolResults, userText, auth: req.headers.get("authorization") };
+      const toolResults = at < 0 ? [] : body.messages.slice(at + 1).filter((m) => m.role === "tool" && !isLoadResult(m)).map((m) => textOf(m.content));
+      const first = at >= 0 && !body.messages.slice(at + 1).some((m) => m.role === "tool");
+      const record: ModelRequest = { marker, step: toolResults.length, first, toolNames, toolResults, userText, auth: req.headers.get("authorization") };
       chat.push(record);
 
       const reply = (message: Record<string, unknown>, finish: string) => Response.json({
@@ -151,6 +155,9 @@ function mockModels() {
       if (!step) return reply({ content: `e2e-final:${marker}` }, "stop");
       // A tool the conversation does not offer cannot be called.
       if (!toolNames.includes(step.tool)) return reply({ content: `e2e-final:${marker}:unavailable:${step.tool}` }, "stop");
+      // A tool of a deferred group is reached the way a real model reaches it: the group is loaded first.
+      const load = loadCall(body.tools, step.tool, `${marker}_${record.step}`);
+      if (load) return reply({ content: null, tool_calls: [load] }, "tool_calls");
       return reply({
         content: null,
         tool_calls: [{ id: `call_${marker}_${record.step}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } }],
@@ -381,7 +388,7 @@ describe("v0.5.x end to end", () => {
     await beta.sentText("e2e-final:whoami");
     await gamma.sentText("e2e-final:whoami:unavailable:e2e_whoami");
     const whoami = models.of("whoami");
-    const offered = whoami.filter((r) => r.step === 0).map((r) => r.toolNames.includes("e2e_whoami"));
+    const offered = whoami.filter((r) => r.first).map((r) => r.toolNames.includes("e2e_whoami"));
     expect(offered.sort()).toEqual([false, true, true]);
     const answers = whoami.flatMap((r) => r.toolResults).join("\n");
     expect(answers).toContain('"instance":"alpha"');

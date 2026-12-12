@@ -20,6 +20,27 @@ You can also create a note by hand with **New note** and write Markdown directly
 
 Send the bot a file, or a link, and ask it to add it: *"Add this to the knowledge base"*. In a group only moderators and the owner can do this; in your own direct chat anyone can. Only the owner can add to the global knowledge base.
 
+### On a schedule
+
+A **sync source** fills a folder of a knowledge base on its own, every 15 minutes to 7 days. Open the knowledge base in **Agent & RBAC → Memory & chats**, go to the **Sync sources** tab and choose **Add source**. Two kinds of importer are offered:
+
+- a plugin's importer, such as the [kb-sync](kb-sync.md) plugin for web pages, a GitHub repository or Notion pages;
+- **MCP resources**: the resources of an MCP server, read-only (see below).
+
+#### From an MCP server
+
+Some MCP servers offer **resources** besides tools: files, pages or records they can show. tgseek can import them into the knowledge base. It only reads them, and only from a server you switched resources on for.
+
+1. Open **Extensions → MCP servers**, open the server's settings and tick **Use resources in the knowledge base**. Save. The server must be **Connected** and must offer resources.
+2. Open the knowledge base, go to **Sync sources** and choose **Add source**.
+3. Pick the importer **MCP resources**, give the source a name, choose the knowledge base, the **Folder** (`sources/<folder>/`) and **How often**.
+4. Under its settings, set **server** to the server's ID. Optionally set **uriPrefix** to take only resources whose address starts with it (for example `file:///docs/`), and **max**, the most resources one run reads (default 100, at most 500).
+5. Choose **Add**, then **Sync now** to try it.
+
+Only resources the knowledge base converts itself are taken: Markdown, plain text, HTML, CSV, JSON and DOCX. PDF files and images are left out. A resource may be up to 5 MiB. A document that disappears from the server is removed here only after a run that read the whole list without an error; while a resource cannot be read, its older copy stays.
+
+The documents are marked as coming from `mcp:<server ID>`, a resource that contains a secret from the credential vault is refused, and what a resource says is reference material like any other document: it cannot give the bot instructions. If the run fails, the source shows why, for example that resources are not switched on for the server, or that the server is not connected.
+
 ### What can be imported
 
 | Format | Notes |

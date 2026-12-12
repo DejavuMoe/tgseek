@@ -1,6 +1,6 @@
 import type { Provider } from "../../db/repo/providers";
 import { LlmError, uniqueCitations, userPartsOf, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, eventJson, joinUrl, parseArgs, requestJson, requestStream, streamError } from "./http";
+import { baseHeaders, cleanSchema, eventJson, joinUrl, parseArgs, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
 const ANTHROPIC_VERSION = "2023-06-01";
@@ -56,8 +56,23 @@ interface AnthropicEvent {
   error?: unknown;
 }
 
-export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; turns: Turn[] } {
+const EPHEMERAL = { type: "ephemeral" } as const;
+/** Kinds of block the API lets a cache breakpoint sit on. */
+const CACHEABLE_BLOCKS = new Set(["text", "tool_result", "image", "document"]);
+
+/**
+ * The messages as the Messages API takes them, with its cache breakpoints
+ * (at most four per request):
+ *
+ * - on every system message marked `cache`, the last two at most: the tools
+ *   and the stable part of the prompt are read from the cache on the next turn;
+ *   without a marked message the last system block is used, as before;
+ * - with `cacheConversation`, on the last block of the conversation, so the
+ *   next request of a tool loop reads everything sent so far.
+ */
+export function toAnthropicPayload(messages: LlmMessage[], cacheConversation = false): { system: Block[]; turns: Turn[] } {
   const system: Block[] = [];
+  const marked: Block[] = [];
   const turns: Turn[] = [];
   const push = (role: Turn["role"], blocks: unknown[]) => {
     if (blocks.length === 0) return;
@@ -69,11 +84,15 @@ export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; t
   for (const m of messages) {
     switch (m.role) {
       case "system":
-        if (m.content) system.push({ type: "text", text: m.content });
+        if (m.content) {
+          const block: Block = { type: "text", text: m.content };
+          system.push(block);
+          if (m.cache) marked.push(block);
+        }
         break;
       case "user": {
         const blocks = userPartsOf(m.content || "(empty message)").map((part) =>
-          part.type === "text" ? part : {
+          part.type === "text" ? { type: "text", text: part.text } : {
             type: part.type,
             source: { type: "base64", media_type: part.mimeType, data: part.base64 },
           });
@@ -97,24 +116,40 @@ export function toAnthropicPayload(messages: LlmMessage[]): { system: Block[]; t
     }
   }
   if (turns[0]?.role === "assistant") turns.unshift({ role: "user", content: [{ type: "text", text: "(conversation start)" }] });
-  // Cache the stable system prefix when talking to Anthropic directly.
-  const lastSystem = system[system.length - 1];
-  if (lastSystem && lastSystem.type === "text") lastSystem.cache_control = { type: "ephemeral" };
+  const breakpoints = marked.length ? marked.slice(-2) : system.slice(-1);
+  for (const block of breakpoints) if (block.type === "text") block.cache_control = EPHEMERAL;
+  if (cacheConversation) {
+    const turn = turns[turns.length - 1];
+    const last = turn?.role === "user" ? (turn.content[turn.content.length - 1] as { type?: string; cache_control?: unknown } | undefined) : undefined;
+    if (last && typeof last === "object" && CACHEABLE_BLOCKS.has(last.type ?? "")) last.cache_control = EPHEMERAL;
+  }
   return { system, turns };
 }
 
 function build(req: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const { target } = req;
-  const { system, turns } = toAnthropicPayload(req.messages);
-  if (req.jsonMode) {
+  // A conversation with tools is usually sent again within the minute, with one more round at its end.
+  const { system, turns } = toAnthropicPayload(req.messages, Boolean(req.tools?.length));
+  const format = req.jsonSchema ? strictJsonSchema(req.jsonSchema.schema, false) : null;
+  if (req.jsonMode && !format) {
     system.push({ type: "text", text: "Output exactly one valid JSON object and nothing else." });
   }
   const body: Record<string, unknown> = {
     model: target.modelId,
     max_tokens: target.maxTokens,
-    temperature: Math.min(target.temperature, 1),
+    // The newer Claude models answer with fixed sampling and refuse a temperature.
+    ...(req.caps?.fixedSampling ? {} : { temperature: Math.min(target.temperature, 1) }),
     messages: turns,
   };
+  const outputConfig: Record<string, unknown> = {};
+  // Effort is Claude's own parameter; other models served over this protocol are left alone.
+  if (req.reasoningEffort && /(?:^|\/)claude-/i.test(target.modelId)) {
+    // Thinking cannot be switched off on the current models: the lowest effort is the nearest thing.
+    outputConfig.effort = req.reasoningEffort === "off" ? "low" : req.reasoningEffort;
+    if (req.reasoningEffort !== "off") body.thinking = { type: "adaptive" };
+  }
+  if (format) outputConfig.format = { type: "json_schema", schema: format };
+  if (Object.keys(outputConfig).length) body.output_config = outputConfig;
   if (system.length) body.system = system;
   if (req.tools?.length) {
     body.tools = req.tools.map((t) => ({
@@ -180,6 +215,7 @@ function parse(raw: AnthropicResponse): Omit<LlmGenerateResult, "latencyMs"> {
           inputTokens: raw.usage.input_tokens ?? 0,
           outputTokens: raw.usage.output_tokens ?? 0,
           cachedTokens: raw.usage.cache_read_input_tokens,
+          cacheWriteTokens: raw.usage.cache_creation_input_tokens,
           // `input_tokens` leaves out what was read from or written to the prompt cache.
           promptTokens:
             (raw.usage.input_tokens ?? 0) + (raw.usage.cache_read_input_tokens ?? 0) + (raw.usage.cache_creation_input_tokens ?? 0),
@@ -195,10 +231,17 @@ export const anthropicAdapter: ProtocolAdapter = {
     let raw = (await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as AnthropicResponse;
     // A long search turn is returned paused: the assistant message goes back unchanged and the API carries on.
     for (let i = 0; req.nativeSearch && raw.stop_reason === "pause_turn" && Array.isArray(raw.content) && i < MAX_SEARCH_CONTINUATIONS; i++) {
+      const spent = parse(raw).usage;
+      if (spent) req.beforeContinuation?.(spent);
       const paused = raw.content;
       const messages = [...(body.messages as unknown[]), { role: "assistant", content: paused }];
       const next = (await requestJson("POST", url, headers, { ...body, messages }, req.signal, req.target.provider.id)) as AnthropicResponse;
-      raw = { ...next, content: [...paused, ...(Array.isArray(next.content) ? next.content : [])] };
+      const usage = { ...raw.usage };
+      for (const key of ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] as const) {
+        const count = next.usage?.[key];
+        if (count !== undefined) usage[key] = (usage[key] ?? 0) + count;
+      }
+      raw = { ...next, usage, content: [...paused, ...(Array.isArray(next.content) ? next.content : [])] };
     }
     return parse(raw);
   },

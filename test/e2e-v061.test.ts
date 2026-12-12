@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isLoadResult, loadCall, reachableTools } from "./e2e-tool-load";
 import { KB_STRICT_RULE } from "../src/agent/conversation";
 import { PDF_CONVERT_PROMPT } from "../src/kb/pdf";
 import { AUTO_EXTRACT_PROMPT, SEGMENT_EXTRACT_PROMPT, WRITE_DECISION_PROMPT } from "../src/memory/auto-extract";
@@ -174,7 +175,7 @@ function mockModels() {
         messages: Array<{ role: string; content: unknown }>;
         tools?: Array<{ function: { name: string } }>;
       };
-      const toolNames = (body.tools ?? []).map((tool) => tool.function.name);
+      const toolNames = reachableTools(body.tools);
       const system = body.messages.filter((m) => m.role === "system").map((m) => textOf(m.content));
       const conversation = body.messages.filter((m) => m.role !== "system").map((m) => textOf(m.content)).join("\n");
       const firstUser = body.messages.find((m) => m.role === "user");
@@ -206,7 +207,7 @@ function mockModels() {
       } else if (kind === "extract") {
         marker = [...extractedUserMessage(textOf(firstUser?.content)).matchAll(MARKER_RE)].at(-1)?.[1] ?? null;
       }
-      const toolResults = at < 0 ? [] : body.messages.slice(at + 1).filter((m) => m.role === "tool").map((m) => textOf(m.content));
+      const toolResults = at < 0 ? [] : body.messages.slice(at + 1).filter((m) => m.role === "tool" && !isLoadResult(m)).map((m) => textOf(m.content));
       const record: ModelRequest = {
         kind, model: body.model, marker, step: toolResults.length, toolNames, toolResults, system, conversation,
         file: filePart?.file?.file_data ?? null, answer: "", raw,
@@ -260,6 +261,9 @@ function mockModels() {
       const step = script[record.step];
       if (!step) return reply({ content: `e2e-final:${marker}` }, "stop");
       if (!toolNames.includes(step.tool)) return reply({ content: `e2e-final:${marker}:unavailable:${step.tool}` }, "stop");
+      // A tool of a deferred group is reached the way a real model reaches it: the group is loaded first.
+      const load = loadCall(body.tools, step.tool, `${marker}_${record.step}`);
+      if (load) return reply({ content: null, tool_calls: [load] }, "tool_calls");
       return reply({
         content: null,
         tool_calls: [{ id: `call_${marker}_${record.step}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } }],

@@ -182,8 +182,8 @@ export class MessagesRepo {
   upsert(m: StoredMessage): void {
     this.db
       .query(
-        `INSERT INTO messages (scope_key, message_id, thread_id, sender_id, sender_name, reply_to_id, kind, content, attachments_json, created_at)
-         VALUES ($scope_key, $message_id, $thread_id, $sender_id, $sender_name, $reply_to_id, $kind, $content, $attachments_json,
+        `INSERT INTO messages (scope_key, message_id, thread_id, sender_id, sender_name, reply_to_id, kind, content, attachments_json, sent_at, created_at)
+         VALUES ($scope_key, $message_id, $thread_id, $sender_id, $sender_name, $reply_to_id, $kind, $content, $attachments_json, $created_at,
            MAX($created_at, COALESCE((
              SELECT MAX(w.created_at) + 1 FROM chat_summaries s
              JOIN messages w ON w.scope_key = s.scope_key AND w.message_id = s.last_msg_id
@@ -426,7 +426,17 @@ export class MessagesRepo {
     );
   }
 
-  /** IDs of everything `userId` sent in the conversation since `sinceMs` (§7.4 flood cleanup). */
+  /** Walk the sender/time index backwards and stop as soon as the requested messages are found. */
+  newestUserIds(scope: string, sender: string, since: number, trigger: string | null, count: number, thread = "", before = Date.now()): string[] {
+    return this.db.query<{ message_id: string }, (string | number | null)[]>(
+      `SELECT message_id FROM messages
+       WHERE scope_key = ? AND sender_id = ? AND thread_id = ? AND sent_at BETWEEN ? AND ?
+         AND COALESCE(rowid < (SELECT rowid FROM messages WHERE scope_key = ? AND message_id = ?), sent_at < ?)
+       ORDER BY sent_at DESC, rowid DESC LIMIT ?`,
+    ).all(scope, sender, thread, since, before, scope, trigger, before, count).map((row) => row.message_id);
+  }
+
+  /** IDs of everything the user sent in this conversation since the cutoff (flood cleanup). */
   userMessageIdsSince(scopeKey: string, userId: string, sinceMs: number): string[] {
     return this.db
       .query<{ message_id: string }, { scope_key: string; sender_id: string; since: number }>(
@@ -438,16 +448,17 @@ export class MessagesRepo {
       .map((r) => r.message_id);
   }
 
-  createdAtOf(scopeKey: string, messageIds: readonly string[]): Map<string, number> {
-    const out = new Map<string, number>();
-    const stmt = this.db.query<{ created_at: number }, { scope_key: string; message_id: string }>(
-      "SELECT created_at FROM messages WHERE scope_key = $scope_key AND message_id = $message_id",
-    );
-    for (const id of messageIds) {
-      const row = stmt.get({ scope_key: scopeKey, message_id: id });
-      if (row) out.set(id, row.created_at);
-    }
-    return out;
+  /** Deletion checks need the platform time and sender, never bodies or attachments. */
+  deletionFacts(scopeKey: string, ids: readonly string[]) {
+    type Fact = { id: string; senderId: string | null; sentAt: number | null };
+    const facts = new Map<string, Fact>();
+    if (ids.length === 0) return facts;
+    const rows = this.db.query<Fact, [string, string]>(
+      `SELECT message_id AS id, sender_id AS senderId, sent_at AS sentAt
+       FROM messages WHERE scope_key = ? AND message_id IN (SELECT value FROM json_each(?))`,
+    ).all(scopeKey, JSON.stringify(ids));
+    for (const row of rows) facts.set(row.id, row);
+    return facts;
   }
 
   deleteMany(scopeKey: string, messageIds: readonly string[]): number {
