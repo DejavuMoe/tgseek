@@ -1108,6 +1108,9 @@ function untar(tar: Buffer, dest: string): void {
     else if (e.type === "0" || e.type === "\0" || e.type === "7") {
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
       writeFileSync(target, e.data, { mode: e.mode & 0o7777 });
+      // open(2) ignores set-user-id and set-group-id bits: set the mode again so the stage looks as dpkg-deb leaves it
+      // and `collectStaged` can name (and remove) them.
+      chmodQuiet(target, e.mode & 0o7777);
     } else if (e.type === "2") {
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
       rmSync(target, { force: true });

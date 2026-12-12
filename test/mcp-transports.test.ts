@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -265,8 +265,11 @@ describe("python3 for a stdio MCP server comes from the toolbox when the image h
     const { dataDir, script, manager } = stdioFixture();
     toolboxPython(dataDir);
     const saved = process.env.PATH;
-    // Bun must stay reachable for the launcher; `python3` itself is not on PATH
-    process.env.PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
+    // The image has no Python: PATH holds only a `bun` the shim can run (a CI host's /usr/bin has a real python3,
+    // which would be used instead of the toolbox's and could not run this script).
+    const pathDir = tempDir("tgseek-mcp-path-");
+    symlinkSync(process.execPath, join(pathDir, "bun"));
+    process.env.PATH = pathDir;
     cleanup.push(() => { process.env.PATH = saved; });
     const view = await manager.create({ id: "py", name: "Py", transport: "stdio", command: "python3", args: [script], enabled: true, timeoutMs: 10_000 });
     expect(view.status).toBe("connected");
