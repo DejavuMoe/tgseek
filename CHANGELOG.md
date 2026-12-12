@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.5] - 2026-12-12
+
 ### Added
 
 - **Models and costs.** Choose a model per conversation, edit capabilities and prices, set reasoning effort and order backups per slot. Keys rotate on 401 or 429 and cooldowns survive restarts. The dashboard estimates costs by model, conversation and purpose. Set global, conversation and member daily limits in the [model guide](docs/guide/models.md).
@@ -30,7 +32,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example` pins the new image. If your deployment pins a tag, update `TGSEEK_VERSION` in `.env` before pulling and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.4
++TGSEEK_VERSION=v0.6.5
+```
 
 ## [v0.6.4] - 2026-12-11
 
