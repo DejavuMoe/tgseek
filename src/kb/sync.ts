@@ -1,5 +1,5 @@
 /**
- * Knowledge-base sources (v0.6.4, PL-1 and PL-7): places a plugin's importer
+ * Knowledge-base sources (v0.6.4): places a plugin's importer
  * pulls documents from on a schedule.
  *
  * The plugin only fetches. It returns documents; the core decides everything

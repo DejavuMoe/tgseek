@@ -3,7 +3,7 @@ import type { Db } from "../client";
 export const REMINDER_STATUSES = ["pending", "sending", "sent", "cancelled", "failed", "expired"] as const;
 export type ReminderStatus = (typeof REMINDER_STATUSES)[number];
 
-/** A one-shot note a member asked the bot to post back to them (`self_remind`, AD-1). */
+/** A one-shot note a member asked the bot to post back to them (`self_remind`). */
 export interface Reminder {
   id: number;
   scopeKey: string;

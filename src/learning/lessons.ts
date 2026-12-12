@@ -1,5 +1,5 @@
 /**
- * Lessons as retrievable memory (LE-3).
+ * Lessons as retrievable memory.
  *
  * A lesson is one sentence about how to work or how to answer someone, stored
  * as a row with its reach, origin, evidence and confidence. This module is the
@@ -307,7 +307,7 @@ export class LessonStore {
   }
 
   /**
-   * Feedback on a turn reaches the lessons it carried (LE-3): a correction
+   * Feedback on a turn reaches the lessons it carried: a correction
    * lowers their confidence and retires those that fall below the floor,
    * praise raises it a little. Returns the lessons that were retired.
    */

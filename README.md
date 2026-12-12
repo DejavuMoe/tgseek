@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A security-first, multi-channel AI assistant and community platform. One self-hosted core serves your groups and private chats on **Telegram, Discord, Feishu / Lark, Slack and QQ (OneBot v11)**: AI join verification, natural-language moderation, scoped permissions, layered memory, a knowledge base with cited answers, digests and scheduled jobs, skills, MCP tools and read-only automation playbooks — all configured in an embedded Web Admin Console.
+A self-hosted personal assistant that learns and evolves with use; conversations and memory are isolated per person and per conversation. Connect **Telegram, Discord, Feishu / Lark, Slack, QQ (OneBot v11), WeCom and personal WeChat (ClawBot, private chats only)** through channel plugins.
 
 - **Runtime**: TypeScript on Bun (`bun build --target=bun` bundle) with `bun:sqlite` (WAL). Three runtime dependencies: `zod`, `croner`, `cordis`.
 - **Container**: `ghcr.io/dejavumoe/tgseek` (`linux/amd64`, `linux/arm64`) on `debian:13-slim`, running as the non-root user `tgseek` (`10001:10001`) with a read-only root filesystem, no capabilities and `no-new-privileges`.
@@ -16,14 +16,12 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 
 ## Highlights
 
-- [Models, costs and daily budgets](docs/guide/models.md) let you choose a model for one group, add backups per slot and cap a member's usage.
-- [Group self-service and delegation](docs/guide/access.md) lets members mute themselves, leave, delete their own messages or set public reminders. A helper can receive a single moderation tool with a limit on mute duration or message age.
-
 | | |
 | --- | --- |
 | **Zero-config start** | Nothing to fill in before the first start: no bot token, no model key. The service boots with zero channels and zero providers, prints a one-time admin token, and everything else is set up in the console. |
 | **Hardened by default** | Admin sign-in with username + password and optional TOTP (RFC 6238, recovery codes), CSRF, strict CSP, IP lockout. A master key file (`.secret_key`, `0600`) seals the write-only credential vault; startup fails closed if it is missing. |
 | **Seven official channels** | Telegram, Discord, Feishu / Lark, Slack, OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp), WeCom (企业微信), and Personal WeChat (微信 ClawBot via official iLink QR binding), each with streaming or its closest fallback, buttons (or numbered replies), and platform-supported moderation. |
+| **[Models, costs and daily budgets](docs/guide/models.md)** | Choose a model for one group, add backups per slot and cap each member’s daily usage. |
 | **Runtime plugin store** | Plugins are ES module bundles from the official marketplace ([`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins), branch `master`, MIT), your own sources, two HTTPS links or an upload. SHA-256 verified, permissions reviewed and approved before install, installed switched off, hot-upgraded without a restart. You choose the conversations each plugin runs in; a plugin that reads messages starts off everywhere. |
 | **Plugins that do real work** | A plugin can add tools and slash commands, react to messages, joins and reactions, put buttons under its messages, call a model within a daily budget of its own, read recent history, save facts you can undo, ship a skill, offer a web search backend or keep the knowledge base in step with a website, a GitHub repository or Notion ([`kb-sync`](docs/guide/kb-sync.md)). Write your own with `bun create tgseek-plugin` and [`@tgseek/sdk`](docs/plugin-sdk.md). |
 | **Slash commands** | `/help`, `/me` and `/forget me` work on every platform, next to the commands plugins add. A command runs no model. |
@@ -42,6 +40,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | **AI join verification** | New members are muted (or asked privately for join requests) and answer a short question; questions come from an AI pool with a local fallback bank, so join bursts never wait for a model. Wrong answers or a timeout remove or decline the member. Per-chat switch and timeout in the console. |
 | **Natural-language moderation** | Reply to a spammer with *"mute him for a day and delete his recent messages"*: the bot resolves the target and acts in one turn. Owners, the bot itself and chat admins can never be targeted. A group can also let members ask to be muted themselves (a "mute me" game) without giving anyone moderator rights. Each platform maps mute, ban, kick, delete and lock to what it supports. |
 | **Scoped permissions (RBAC)** | Six capabilities (`chat`, `mod`, `acl`, `task`, `code`, `system`) granted per scope (`global`, a chat, a channel, a private chat) to users, chat admins or everyone, in plain language or in the console's grant matrix. `system` belongs to owners only; `code` (use of the isolated sandbox) can be granted, but only by an owner. |
+| **[Group self-service and delegation](docs/guide/access.md)** | Let members mute themselves, leave, delete their own messages or set public reminders. Give a helper a single moderation tool with a limit on mute duration or message age. |
 | **Layered memory & self-learning** | Each layer has one owner and one place: owner global rules (up to 10); a **profile per person** holding only what they said about themselves (how to address and answer them follows them into every group, the rest stays in their direct chat, and nobody else's turn receives it); long-term memory isolated per conversation; short standing notes (`MEMORY.md`, `USER.md`, `LESSONS.md`); **episodes** of earlier work the bot can look up ("what did you find last week?"), private to the person who asked; a session transcript that lets follow-ups reuse earlier tool results; and a context budget with automatic compaction. Recall uses words and, with an embedding model, meaning, and stays quiet when nothing is relevant. Facts and preferences are extracted after each turn, a newer fact replaces the old one, and anything replaced, merged or archived can be **restored for 30 days**. |
 | **Learning & evolution** | The bot notices how an answer landed (a correction in the next message, a 👍 or 👎 on its reply, a repeated request, a tool error) and keeps what is worth keeping as **lessons** that later turns receive when they fit. Who can teach what is fixed in code: an owner everywhere, a moderator for that conversation, a member only how to answer *them* there; web pages, files and tool results teach nothing. A repeated multi-step task becomes a **skill** draft, a corrected skill proposes a revision, an unused or failing one is switched off. Every learned change is listed under **Agent & RBAC → Learning** with its evidence and an **Undo**; each kind can be automatic, ask-first or off, under a daily token budget. See the [learning guide](docs/guide/learning.md). |
 | **Knowledge base with sources** | Import Markdown, text, HTML, CSV, JSON, DOCX and PDF files or a web page in the console or by sending them to the bot. Everything is stored as Markdown, split into passages and searched by words and meaning. Questions get the relevant passages automatically and answers **cite their sources**. Per-conversation **strict mode** answers only from the knowledge base, for FAQ and support groups. The owner can share global documents with chosen conversations. |
@@ -166,18 +165,19 @@ WebSocket transports (Discord Gateway, Slack Socket Mode, Feishu long connection
 
 ## Upgrading
 
-**Upgrading:** Within `v0.4.x`, `v0.5.x` and `v0.6.x`, and from `v0.5.x` to `v0.6.x`, update `TGSEEK_VERSION` in `.env` and run `docker compose pull && docker compose up -d`. Pre-v0.4 releases are incompatible (no migration path; start from an empty `./data` directory owned by `10001:10001`).
+Before upgrading to `v0.6.x`, read **Configuration Changes** for each intervening release in the [changelog](CHANGELOG.md). Apply any required changes to `compose.yaml` and your settings from `.env.example`, then set `TGSEEK_VERSION` in `.env` to the target version.
 
-Between v0.4.x / v0.5.x releases:
+For installations from v0.4 onward, keep the existing data. Pull the image first, then stop the service for a consistent backup of the database and key file.
 
 ```bash
-cp -a ./data ./data.bak-$(date +%Y%m%d)
 docker compose pull
+docker compose stop tgseek
+cp -a ./data ./data.bak-$(date +%Y%m%d-%H%M%S)
 docker compose up -d
 docker compose logs tgseek | grep '"database ready"'
 ```
 
-Migrations are additive and run at startup; a database written by a newer version is refused untouched (restore the backup before rolling back). Read each release's **Configuration Changes** in the [CHANGELOG](CHANGELOG.md): it lists every changed line of `compose.yaml` and `.env.example`, or says there are none.
+Additive migrations run at startup. The service refuses a newer database schema, so restore the backup before rolling back. Databases from before v0.4 have no migration path. For those installations, start fresh with a separate empty `./data` directory owned by `10001:10001`.
 
 ---
 
@@ -213,7 +213,7 @@ mise trust && mise install        # Bun 1.4.5, pnpm 12.26.0, Node 26.14.0 (dev o
 pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte console -> src/web-admin/assets.generated.ts
 pnpm run typecheck
-pnpm test                         # unit tests, boot test, v0.4 and v0.5 end-to-end tests
+pnpm test                         # unit, integration, boot and end-to-end tests (v0.4.0, v0.5.0, v0.6.0 through v0.6.5)
 pnpm exec playwright install --with-deps chromium --only-shell  # first run on Linux
 pnpm run test:ui-e2e              # browser layout checks across all Web Admin sections at 1440×900 and 820×900
 pnpm run accept:live              # optional live-platform probe (set LIVE_* env vars)

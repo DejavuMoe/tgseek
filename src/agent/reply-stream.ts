@@ -1,5 +1,5 @@
 /**
- * The reply of one turn as the reader sees it arrive (roadmap CV-1).
+ * The reply of one turn as the reader sees it arrive.
  *
  * A private chat gets a draft that follows the answer every quarter of a
  * second. A group gets a placeholder message that is edited as the answer

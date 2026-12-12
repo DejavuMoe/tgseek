@@ -297,7 +297,7 @@ describe("write decisions", () => {
 // Suspected gaps: these assert the safe behaviour; see the report.
 
 describe("write decisions across authority and members", () => {
-  // E16: "a member cannot set rules for a group by talking". The route drops a member's rule, but the
+  // A member cannot set group rules by talking. The route drops a member's rule, but the
   // decision step lets a member's plain fact UPDATE or SUPERSEDE an unpinned rule of the group.
   test("a member's message cannot retire or rewrite a rule of the group", async () => {
     for (const action of ["SUPERSEDE", "UPDATE"] as const) {

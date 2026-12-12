@@ -97,7 +97,7 @@ export function keyFingerprint(apiKey: string): string {
 /**
  * The models and API keys that are passed over for a while. Kept in
  * `kv_settings`, so a restart does not send the next request straight back to
- * a provider that just refused (MG-6). Only fingerprints of keys are stored.
+ * a provider that just refused. Only fingerprints of keys are stored.
  */
 class CooldownBook {
   private map: Map<string, number> | null = null;
@@ -244,7 +244,7 @@ export class LlmRegistry implements LlmClient {
   private readonly cooling: CooldownBook;
   /** Set at startup: told whenever a request fails over from its primary model. */
   onFallback: ((e: FallbackEvent) => void) | null = null;
-  /** Set at startup: the daily budgets every slot request is held to (MG-3). */
+  /** Set at startup: the daily budgets every slot request is held to. */
   budget: Pick<BudgetService, "assert" | "active" | "limits" | "spent"> | null = null;
   /** Models that refused a streaming request, keyed `provider/model`, with the time the memory lapses. */
   private streamRefusals: Map<string, number> | null = null;
@@ -306,7 +306,7 @@ export class LlmRegistry implements LlmClient {
     }
   }
 
-  /** Whether an inbound photo can be shown to the model that will answer (MG-8). */
+  /** Whether an inbound photo can be shown to the model that will answer. */
   answersWithVision(slot: ModelSlotName, model?: ModelRef | null): boolean {
     const target = this.answering(slot, model);
     return target ? this.capabilities(target.provider, target.modelId).vision : false;
@@ -376,7 +376,7 @@ export class LlmRegistry implements LlmClient {
 
   /**
    * The models tried after `primary`, in order: the slot's own backups
-   * (operator-chosen, MG-6), the slot's model itself when the request ran on a
+   * (operator-chosen), the slot's model itself when the request ran on a
    * conversation's own model, then the shared chain.
    */
   resolveFallbacks(primary: ResolvedTarget, slot?: ModelSlotName, own = false): ResolvedTarget[] {
@@ -905,7 +905,7 @@ export class LlmRegistry implements LlmClient {
       }
     }
 
-    // What the probe saw is kept on the operator's row for the model, when there is one (MG-1).
+    // What the probe saw is kept on the operator's row for the model, when there is one.
     const toolStep = steps[1];
     if (toolStep?.ok) this.repos.providers.setModelFlag(providerId, modelId, "supportsTools", true);
     else if (toolStep && /^model did not call/.test(toolStep.detail)) this.repos.providers.setModelFlag(providerId, modelId, "supportsTools", false);

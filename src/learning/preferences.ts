@@ -1,5 +1,5 @@
 /**
- * Owner preference learning (LE-7). When the owner corrected the same thing
+ * Owner preference learning. When the owner corrected the same thing
  * more than once, the review may propose one line for the persona's owner
  * preferences ("answer in Chinese unless asked otherwise").
  *

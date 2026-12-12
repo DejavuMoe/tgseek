@@ -1,5 +1,5 @@
 /**
- * Localized text of the core (roadmap PR-2).
+ * Localized text of the core.
  *
  * Who reads a text decides its language:
  *
@@ -20,7 +20,7 @@ export type { Key } from "./messages";
 export const LOCALES = ["zh-CN", "en"] as const;
 export type Locale = (typeof LOCALES)[number];
 
-/** What an installation that never chose a locale uses (E12: an upgrade keeps Chinese notices). */
+/** What an installation that never chose a locale uses (upgrades keep Chinese notices). */
 export const FALLBACK_LOCALE: Locale = "zh-CN";
 
 /** English names, for telling a model which language to write in. */

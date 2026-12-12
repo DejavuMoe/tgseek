@@ -232,7 +232,7 @@ export function inbound(over: Partial<InboundMessage> & { text: string; from?: s
 
 /**
  * Every tool a request lets its caller use: those attached to it and those of
- * the groups its `tool_load` lists (MG-5), without `tool_load` itself.
+ * the groups its `tool_load` lists, without `tool_load` itself.
  */
 export function reachableToolNames(tools: ReadonlyArray<{ name: string; description?: string }> | undefined): string[] {
   return reachableTools(tools?.map((tool) => ({ function: tool })));

@@ -211,7 +211,7 @@ describe("web_fetch_clean", () => {
         },
       },
     });
-    // A member with nothing but `chat` may read a page (E14).
+    // A member with nothing but `chat` may read a page.
     const ctx = w.ctxFor("42", ["chat"], GROUP_SCOPE);
     expect(createToolExecutor(silentLog).visibleNames(ctx)).toContain("web_fetch_clean");
     const first = (await w.call("web_fetch_clean", ctx, { url: "https://e.example/long" })).data;

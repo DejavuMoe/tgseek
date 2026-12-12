@@ -9,7 +9,7 @@ import type { AnyToolSpec } from "./executor";
 import { defineTool, toolBudget, type ToolContext, ToolError } from "./types";
 
 /**
- * Knowledge-base tools (KB-4, KB-5, KB-7).
+ * Knowledge-base tools.
  *
  * Reading follows one rule (`KbIndex.readableFor`): a conversation reads its
  * own documents and the `global` documents the owner bound to it; the owner

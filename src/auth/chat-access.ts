@@ -1,6 +1,6 @@
 /**
  * Who may talk to the assistant in one group, as the console and the owner's
- * buttons put it (roadmap OB-1, OB-2): only the owners, the group's admins, or
+ * buttons put it: only the owners, the group's admins, or
  * every member. It is a reading of `acl_rules` (the `chat` capability of the
  * `chat_admin` and `everyone` roles), not a second source of truth; other
  * capabilities of those rules and rules for single users are left alone.

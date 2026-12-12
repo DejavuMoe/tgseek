@@ -13,7 +13,7 @@ import {
 } from "./helpers";
 
 /**
- * Refusals that tell the truth (AD-3): the prompt names the kinds of action the
+ * Refusals that tell the truth: the prompt names the kinds of action the
  * speaker is offered nothing of, and a reply that announces a mute, a ban or a
  * deletion in a turn without such a tool is sent back once.
  */

@@ -1,5 +1,5 @@
 /**
- * MCP resources, read-only (v0.6.5, MG-9): `McpClient.listResources` /
+ * MCP resources, read-only (v0.6.5): `McpClient.listResources` /
  * `readResource` (paging, caps, blob decoding, the 5 MiB limit, only on a
  * server that advertised resources), and the knowledge-base source "MCP
  * resources" end to end: a scripted Streamable HTTP server, a real

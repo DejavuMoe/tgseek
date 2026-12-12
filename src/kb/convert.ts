@@ -1,5 +1,5 @@
 /**
- * Pure document → Markdown conversion for the knowledge base (KB-2).
+ * Pure document → Markdown conversion for the knowledge base.
  *
  * No file system, network, model or database access. Handles Markdown, plain text, HTML, CSV/TSV,
  * JSON/JSONL and DOCX. PDF is recognised by `detectKind` only; a model converts it elsewhere.

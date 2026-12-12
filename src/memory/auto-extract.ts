@@ -1,5 +1,5 @@
 /**
- * The write path of long-term memory (ME-3; stage 1 of self-learning).
+ * The write path of long-term memory (stage 1 of self-learning).
  *
  * After a completed turn the `fast` slot reads what happened (the messages
  * before the question, the question, what the tools did and the reply) and
@@ -22,7 +22,7 @@
  *   before it, and whether the user asks to remember how to do something.
  *   The learning pipeline (`src/learning/pipeline.ts`) acts on that; nothing
  *   is recorded here.
- * - Every write goes into the learning ledger (LE-6) and can be undone; with
+ * - Every write goes into the learning ledger and can be undone; with
  *   `factLearningMode: confirm` a fact waits there for the owner instead.
  * - Any model failure or invalid output is logged and dropped.
  */
@@ -173,7 +173,7 @@ export interface AutoExtractTurn {
   /**
    * The caller may manage this conversation's memory (owner, `mod`, or their
    * own direct chat). A rule is taken only from such a caller: a member cannot
-   * set rules for a group by talking (E16). Defaults to the owner flag.
+   * set rules for a group by talking. Defaults to the owner flag.
    */
   callerCanManage?: boolean;
   /** Why the bot woke; random interjections are never mined. */
@@ -404,7 +404,7 @@ export class AutoExtractService {
       const about = item.aboutCaller && turn.callerId ? turn.callerId : null;
       const interaction = item.category === "preference" && item.interaction === true;
       // The profile takes only what the person said about themselves: everything in their own
-      // direct chat, and from a group only how to address or answer them (E6).
+      // direct chat, and from a group only how to address or answer them.
       if (about && item.selfStated && conversation && (ownDirectChat || interaction)) {
         out.push({ ...base, scopeKey: profileScopeKey(conversation.instanceId, about), targetUserId: about, interaction });
         continue;
@@ -415,7 +415,7 @@ export class AutoExtractService {
   }
 
   /**
-   * Memory flush (v0.6.0, CV-3): mines a stretch of chat log that is about to
+   * Memory flush (v0.6.0): mines a stretch of chat log that is about to
    * be folded into the conversation summary. Facts land in that conversation's
    * own scope only (never `global`, never a profile, never as a rule), and a
    * fact may name only a person who spoke in the segment. Never throws for
@@ -482,7 +482,7 @@ export class AutoExtractService {
   }
 
   /**
-   * A fact a plugin asks to keep (v0.6.4, PL-1). It takes the shared write
+   * A fact a plugin asks to keep (v0.6.4). It takes the shared write
    * path into that one conversation: never `global`, never a profile, never a
    * rule. The ledger lists it as untrusted evidence from that plugin, so it
    * can be reviewed and undone like any learned fact, and in `confirm` mode it

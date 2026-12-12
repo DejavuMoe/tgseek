@@ -1,8 +1,8 @@
 /**
- * Skill lifecycle (LE-4). A skill stays a plain `SKILL.md`; this module adds
+ * Skill lifecycle. A skill stays a plain `SKILL.md`; this module adds
  * what happens to it over time:
  *
- * - Creation (M17): when an owner's finished work used five or more tool
+ * - Creation: when an owner's finished work used five or more tool
  *   calls in one turn, without a tool error and without being corrected, and
  *   a similar task is already among that owner's episodes, the agent drafts a
  *   skill from the two (`considerEpisode`). Not after the first time.
@@ -40,7 +40,7 @@ import { LedgerError, type LearningLedger } from "./ledger";
 import { looksLikeInstruction, type LearningBudget } from "./safety";
 import { jaccard, termsOf } from "./text";
 
-/** M17: tool calls a turn needs before its work may become a skill. */
+/** Minimum tool calls a turn needs before its work may become a skill. */
 export const SKILL_MIN_TOOL_CALLS = 5;
 /** Skills the agent drafts by itself per day at most. */
 export const AUTO_SKILLS_PER_DAY = 2;
@@ -148,7 +148,7 @@ export class SkillLifecycle {
     return mode === "off" ? null : mode;
   }
 
-  /** Whether model-written skill text may be stored at all (LE-8). */
+  /** Whether model-written skill text may be stored at all. */
   private safe(content: string): boolean {
     return !containsRegisteredSecret(content) && this.scrub(content) === content && !looksLikeInstruction(content);
   }
@@ -315,7 +315,7 @@ export class SkillLifecycle {
     return this.propose({ skillId: input.skillId, content: input.content, reason: input.reason, evidence, ownerId: input.ownerId, expect: "update" });
   }
 
-  // ---- creation (M17) ----------------------------------------------------------
+  // ---- creation ----------------------------------------------------------
 
   /** Queues the check for a freshly written episode. Never throws. */
   onEpisode(episode: NewEpisode & { id: number }, turns: readonly SessionTurn[]): void {
@@ -327,7 +327,7 @@ export class SkillLifecycle {
   }
 
   /**
-   * Drafts a skill from an owner's episode when the conditions of M17 hold.
+   * Drafts a skill from an owner's episode after a successful multi-step task recurs.
    * Returns why nothing was drafted, or the proposal.
    */
   async considerEpisode(

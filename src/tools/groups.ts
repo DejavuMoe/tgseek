@@ -3,7 +3,7 @@ import { CAPABILITIES } from "../scope";
 import { defineTool, ToolError, type ToolSpec, type ToolSurface } from "./types";
 
 /**
- * Tool groups (MG-5). A turn with many tools starts with the `core` group and
+ * Tool groups. A turn with many tools starts with the `core` group and
  * a catalog of the others; the model attaches a group with `tool_load` when it
  * needs one. Grouping decides only what is sent with a request: who may call a
  * tool is decided before it (capabilities, scopes, `visible`) and again when
@@ -89,12 +89,12 @@ const BY_PREFIX: ReadonlyArray<readonly [string, CoreToolGroup]> = [
   ["sandbox_", "sandbox"],
 ];
 
-/** The tools a member uses on themselves, each behind its own switch of the group (AD-0, AD-1). */
+/** The tools a member uses on themselves, each behind its own switch of the group. */
 export const SELF_SERVICE_KINDS = ["self_mute", "self_kick", "self_delete", "self_remind"] as const;
 export type SelfServiceKind = (typeof SELF_SERVICE_KINDS)[number];
 
 /**
- * Kinds of action a prompt names when the speaker is offered none of it here (AD-3): a tool group, or
+ * Kinds of action a prompt names when the speaker is offered none of it here: a tool group, or
  * one self-service tool. A fixed list: the prompt never lists the tools or the rules behind it.
  */
 export const WITHHELD_KINDS = ["moderation", ...SELF_SERVICE_KINDS, "automation", "admin"] as const;

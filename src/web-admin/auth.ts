@@ -139,7 +139,7 @@ export interface AdminAuthDeps {
   keys: Pick<MasterKeys, "session" | "totp">;
   /**
    * Stores the language the operator used during the first-run setup as the
-   * installation's default locale (E12). Without it the setup stores none.
+   * installation's default locale. Without it the setup stores none.
    */
   setupLocale?: (locale: Locale) => void;
 }
@@ -438,7 +438,7 @@ export class AdminAuth {
     if (enrolment) this.lastTotpStep = enrolment.step;
     else this.deps.settings.delete(TOTP_LAST_STEP_KEY);
     this.pendingTotp.delete(session.nonce);
-    // A new installation speaks the language its operator set it up in (E12). The account is stored either way.
+    // A new installation speaks the language its operator set it up in. The account is stored either way.
     const chosen = body?.locale;
     if (isLocale(chosen) && this.deps.setupLocale) {
       try {

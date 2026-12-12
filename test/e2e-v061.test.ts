@@ -17,9 +17,9 @@ import { channelPluginV060, INGRESS_KEY } from "./fixtures/loopback-channel";
  * one scripted OpenAI-compatible server for every model.
  *
  *   `fast` answered by its stand-in, then by its own model (MG)
- *   → a profile preference follows its owner into a group, a private fact does not (ME-2)
- *   → a superseded fact is retired, recall has a relevance floor (ME-3, ME-4)
- *   → an episode is found by `session_search` for its caller only (ME-10)
+ *   → a profile preference follows its owner into a group, a private fact does not
+ *   → a superseded fact is retired, recall has a relevance floor
+ *   → an episode is found by `session_search` for its caller only
  *   → Markdown and scripted PDF import, cited answers, strict mode, bindings (KB)
  *   → no secret in any prompt → SIGTERM.
  *

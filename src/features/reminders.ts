@@ -24,7 +24,7 @@ export interface ReminderServiceDeps {
 }
 
 /**
- * Posts the reminders members set for themselves (`self_remind`, AD-1). A
+ * Posts the reminders members set for themselves (`self_remind`). A
  * reminder is the member's own note, posted back as it was stored, in the
  * conversation it was set in and as a reply to the message that asked for it.
  * No model runs and nothing but that note is sent. A reminder is posted only

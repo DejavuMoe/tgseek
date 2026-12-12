@@ -34,7 +34,7 @@ export interface AgentTrace {
   /** The transcript turn the trace belongs to, when it came from a conversation turn. */
   turnId: string | null;
   callerId: string | null;
-  /** Whose evidence it is (E16); decides how far anything learned from it may reach. */
+  /** Whose evidence it is; decides how far anything learned from it may reach. */
   origin: LearningOrigin;
   createdAt: number;
 }

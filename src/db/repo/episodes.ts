@@ -3,8 +3,8 @@ import { escapeLike } from "./acl";
 import { ftsPhrase, searchTermsOf } from "./messages";
 
 /**
- * `episodes` (schema v7): one record per finished stretch of work of a lane
- * (ME-10): what was asked, what was done, the result and how it ended. An
+ * `episodes` (schema v7): one record per finished stretch of work of a lane.
+ * It records what was asked, what was done, the result and how it ended. An
  * episode holds a summary and never raw tool output, so it is kept without a
  * time limit (capped per conversation). It belongs to the lane that produced
  * it: reads are always bound to a conversation and a caller.
@@ -281,7 +281,7 @@ export class EpisodesRepo {
 
   /**
    * The newest episodes one person's lanes wrote on one channel instance,
-   * across its conversations. For the skill lifecycle only (LE-4), which reads
+   * across its conversations. For the skill lifecycle only, which reads
    * an owner's own work; a prompt never gets episodes through this.
    */
   recentOfCaller(instanceId: string, callerId: string, limit = 200): Episode[] {

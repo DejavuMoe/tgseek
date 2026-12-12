@@ -133,7 +133,7 @@ export interface DocumentOptions {
   stage?: (filename: string, bytes: Uint8Array) => string;
   /**
    * Hands a PDF to the turn as a document the answering model reads itself
-   * (MG-8); absent when that model does not read documents.
+   * when it supports PDFs. Otherwise this callback is absent.
    */
   attachPdf?: (part: LlmDocumentPart) => void;
 }

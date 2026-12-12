@@ -17,15 +17,15 @@ import { channelPluginV062, HOSTILE_PAGE_FACT, HOSTILE_PAGE_INSTRUCTION, INGRESS
  * over HTTP, with the loopback channel plugin for the chat platform and one
  * scripted OpenAI-compatible server for every model.
  *
- *   an owner's correction → a lesson in the next similar turn (LE-1, LE-2, LE-3)
- *   → a member's correction changes the answers to that member only (M16)
- *   → reactions count from the person the reply was for, or an owner (M18)
+ *   an owner's correction → a lesson in the next similar turn
+ *   → a member's correction changes the answers to that member only
+ *   → reactions count from the person the reply was for, or an owner
  *   → a skill is drafted after the second similar multi-step task, with its
- *     evidence, and not after the first (M17)
- *   → undo takes a lesson and a skill back (LE-6)
- *   → an instruction in a fetched page does not become a lesson (E16, LE-8)
- *   → learning stops at its daily budget, replies go on (LE-8)
- *   → the weekly figures (LE-9) → no secret in any prompt → SIGTERM.
+ *     evidence, and not after the first
+ *   → undo takes a lesson and a skill back
+ *   → an instruction in a fetched page does not become a lesson
+ *   → learning stops at its daily budget, replies go on
+ *   → the weekly figures → no secret in any prompt → SIGTERM.
  *
  * The scripted model tells requests apart by their system prompt (extraction,
  * the learning pass, skill drafting, episode records) and, for chat turns, by

@@ -60,7 +60,7 @@ function storedSubjectId(ctx: ToolContext, scopeKey: string, subjectType: Subjec
 
 /**
  * Which capabilities this caller may hand out / take away. A capability must be held as a whole and
- * without a bound to be passed on (AD-2): someone whose own moderation is limited cannot grant `mod`.
+ * without a bound to be passed on: someone whose own moderation is limited cannot grant `mod`.
  * A caller who holds only some tools of it does not have it in `caps` to begin with.
  */
 async function delegableBy(ctx: ToolContext): Promise<readonly GrantableCapability[]> {
@@ -96,7 +96,7 @@ function modLimits(
 }
 
 /**
- * What a rule lets its subject do, read from the tool registry (AD-5): the answer to "what does this
+ * What a rule lets its subject do, read from the tool registry: the answer to "what does this
  * grant include" comes from the code, not from a model's reading of tool descriptions.
  */
 function explainRule(ctx: ToolContext, rule: AclRule) {

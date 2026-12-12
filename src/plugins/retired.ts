@@ -1,5 +1,5 @@
 /**
- * Retired marketplace items (roadmap E10 / PL-6).
+ * Retired marketplace items.
  *
  * An installed plugin or skill is a local copy: it keeps running after the
  * official marketplace drops it. The console only tells the operator that

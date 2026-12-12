@@ -1,5 +1,5 @@
 /**
- * What plugins hang on the conversation flow (PL-1, PL-3): readers of
+ * What plugins hang on the conversation flow: readers of
  * messages, member events and reactions, and slash commands.
  *
  * A reader never sits in the turn path. An event is copied into the queue of

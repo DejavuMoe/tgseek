@@ -1,5 +1,5 @@
 /**
- * Streaming generation (roadmap CV-1): the hand-written SSE parser, the stream
+ * Streaming generation: the hand-written SSE parser, the stream
  * path of the four protocol adapters, and what the registry adds: the blocking
  * path for JSON mode and for models that refuse to stream, the silence
  * timeout, and failover that never mixes two answers in one preview.

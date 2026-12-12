@@ -1,6 +1,6 @@
 // i18n-exempt-begin: examples of what models write, matched by the patterns below
 /**
- * Guards over what a model says it did (v0.6.0, CV-5).
+ * Guards over what a model says it did (v0.6.0).
  *
  * Some models answer "done, I banned them" without calling any tool. The
  * agent loop asks once more when a reply claims a side effect and no tool ran.
@@ -71,7 +71,7 @@ const JA: ClaimPatterns = {
 
 // i18n-exempt-begin: patterns matching what models write in each language
 /**
- * A reply that announces a mute, a removal, a ban or deleted messages (AD-3). Checked in a turn that was
+ * A reply that announces a mute, a removal, a ban or deleted messages. Checked in a turn that was
  * offered no tool for any of them, where such a sentence cannot be true whatever else the turn did.
  * Narrower than the tables above: "deleted" counts only when it is about messages, because a turn may
  * rightly have deleted a memory or a file.

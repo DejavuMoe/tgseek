@@ -1,5 +1,5 @@
 /**
- * Long-term memory consolidation (ME-6), run by daily maintenance.
+ * Long-term memory consolidation, run by daily maintenance.
  *
  * 1. Deterministic: purges memories retired more than 30 days ago, drops
  *    expired ones, merges exact / normalized duplicates (same wording once
@@ -12,7 +12,7 @@
  *    or conflicting facts as strict JSON, validated before anything is written.
  *    A memory merged away is retired, not deleted.
  * 3. The conversation's `MEMORY.md` is rewritten from its strongest memories
- *    when they changed (ME-5).
+ *    when they changed.
  *
  * Hard invariants: a pinned memory is never modified, retired or deleted
  * here. The owner's `global` scope and the profile scopes only get the

@@ -1,5 +1,5 @@
 /**
- * Where a plugin is switched on (PL-2).
+ * Where a plugin is switched on.
  *
  * An enabled plugin is not automatically active in every conversation. A
  * plugin that only adds tools, commands or playbooks is on everywhere; one

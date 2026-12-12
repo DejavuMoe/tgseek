@@ -18,15 +18,15 @@ import { channelPluginV063, INGRESS_KEY } from "./fixtures/loopback-channel";
  * drafts, edits and buttons, one scripted OpenAI-compatible server that
  * streams, and a scripted SearXNG instance.
  *
- *   the health hints of a fresh installation, the test message (OB-1, OB-4)
- *   → an answer arrives in draft frames in a private chat (CV-1)
+ *   the health hints of a fresh installation, the test message
+ *   → an answer arrives in draft frames in a private chat
  *   → a member in a group that is not open gets one notice, the owner gets
  *     buttons and opens the group with one; a stranger's private message is
- *     still dropped unseen (OB-2), the same notice in English elsewhere (PR-2)
- *   → the group's placeholder is edited while the answer grows (CV-1)
- *   → a follow-up is answered without a mention, a third party ends it (CV-4)
- *   → a group question answered from a web search, with its sources (SR-1)
- *   → stopping a draft keeps what was written as the reply (CV-1)
+ *     still dropped unseen, the same notice in English elsewhere
+ *   → the group's placeholder is edited while the answer grows
+ *   → a follow-up is answered without a mention, a third party ends it
+ *   → a group question answered from a web search, with its sources
+ *   → stopping a draft keeps what was written as the reply
  *   → a model that refuses to stream answers in one piece, and so does a chat
  *     with streaming switched off
  *   → no secret in any request → SIGTERM.

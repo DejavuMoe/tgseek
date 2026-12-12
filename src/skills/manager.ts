@@ -269,7 +269,7 @@ export class SkillManager {
   onProposal: ((input: SkillProposal, result: SkillProposalResult) => void) | null = null;
   /** Told when a pending draft is approved or rejected, wherever that happened. Must not throw. */
   onDraftResolved: ((draft: SkillDraft, status: "approved" | "rejected", applied?: { previousRevisionId: number | null; revisionId: number | null }) => void) | null = null;
-  /** Lessons recorded for a skill (LE-3); they are returned with it by `skill_read`. */
+  /** Lessons recorded for a skill; they are returned with it by `skill_read`. */
   lessonsFor: ((skillId: string, scopeKey: string) => string[]) | null = null;
   /** A skill returned to an earlier revision (the Skills page, the revert button, the ledger's own undo). */
   onRollback: ((skillId: string, revisionId: number) => void) | null = null;
@@ -589,7 +589,7 @@ export class SkillManager {
    * active skill, within the budget in characters. While everything fits, the
    * list is the same for every turn (and stays cacheable). When it does not
    * fit, the entries are chosen by how well they match the turn's message and
-   * by their track record (LE-4), and still listed in id order. Null when no
+   * by their track record, and still listed in id order. Null when no
    * skill applies.
    */
   catalogFor(scopeKey: string, opts: CatalogOptions | number = {}): string | null {

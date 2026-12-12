@@ -1,5 +1,5 @@
 /**
- * What plugins hang on the conversation flow (PL-1, PL-3): `PluginHooks`
+ * What plugins hang on the conversation flow: `PluginHooks`
  * delivers messages, member events and reactions only to plugins switched on
  * in that conversation, one plugin queue at a time, with a time limit per
  * handler and a bounded queue; it also holds the plugins' slash commands.

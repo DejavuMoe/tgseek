@@ -11,7 +11,7 @@ import {
 } from "./helpers";
 
 /**
- * What a member may have the bot do to themselves besides muting (AD-1):
+ * What a member may have the bot do to themselves besides muting:
  * `self_kick`, `self_delete`, `self_remind`. Each acts only on the trusted
  * speaker of a live turn and is off until the group switches it on.
  */

@@ -1,5 +1,5 @@
 /**
- * Model gateway (v0.6.5, MG-1 … MG-8): the bundled catalog and what overrides
+ * Model gateway (v0.6.5): the bundled catalog and what overrides
  * it, cost, daily budgets, a conversation's own model, API-key rotation,
  * persisted cooldowns, a slot's own backups, native structured output with
  * its refusal path, prompt-cache breakpoints and the reasoning effort.

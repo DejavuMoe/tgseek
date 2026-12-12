@@ -1,5 +1,5 @@
 /**
- * Session transcript (v0.6.0, CV-2): what a turn did, kept for later turns.
+ * Session transcript (v0.6.0): what a turn did, kept for later turns.
  *
  * `TurnTranscript` writes the events of one running turn into `session_events`
  * as they happen. `laneDigests` turns the earlier turns of a lane back into

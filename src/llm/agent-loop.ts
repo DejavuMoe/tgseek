@@ -62,7 +62,7 @@ export interface AgentLoopOptions {
    */
   softDeadline?: { signal: AbortSignal; onReached?: () => Promise<string | null> | string | null };
   /**
-   * The turn is offered no tool that mutes, removes or bans a member or deletes messages (AD-3). A reply
+   * The turn is offered no tool that mutes, removes or bans a member or deletes messages. A reply
    * that announces one of these is then sent back once, whatever other tools ran and even without tools.
    */
   noMemberActions?: boolean;
@@ -115,7 +115,7 @@ const HALLUCINATED_ACTION_NOTICE =
 const READ_ONLY_ACTION_NOTICE =
   "[system check] Your last reply says you completed an action, but the tools you called in this turn only read data, so nothing was changed. Call the tool that performs the action now. If you only meant to report what you found, say that plainly; if there is no tool for the action, say so honestly. Never claim an action is done without the tool call that does it.";
 
-/** The check for a turn that was offered nothing that acts on members or messages (AD-3). */
+/** The check for a turn that was offered nothing that acts on members or messages. */
 const MEMBER_ACTION_NOTICE =
   "[system check] Your last reply says that a member was muted, removed or banned, or that messages were deleted. Nothing that does this was available to you in this turn, so none of it happened. Write the reply again without that claim: say in one sentence that this is not something the speaker may have you do here. Do not blame a tool and do not offer a workaround.";
 

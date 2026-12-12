@@ -13,12 +13,12 @@ import { channelPluginV060, INGRESS_KEY } from "./fixtures/loopback-channel";
  * OpenAI-compatible server for every model.
  *
  *   session transcript: a follow-up is answered from the earlier tool result,
- *     and another member of the same group never receives that result (CV-2)
- *   → context budget: a long backlog is compacted before the turn (CV-3)
- *   → a request the provider refuses as too large is retried on half the budget (CV-3)
+ *     and another member of the same group never receives that result
+ *   → context budget: a long backlog is compacted before the turn
+ *   → a request the provider refuses as too large is retried on half the budget
  *   → a slow tool: the turn wraps up at 80 % of its time and the rest continues
- *     as a background task (CV-5)
- *   → English prompt layers in a cache-friendly order (PR-1) → SIGTERM.
+ *     as a background task
+ *   → English prompt layers in a cache-friendly order → SIGTERM.
  *
  * The scripted model reads a `[[e2e:<name>]]` marker in the newest user message
  * that carries one and answers with the matching tool calls, then a final text.
@@ -337,7 +337,7 @@ describe("v0.6.0 end to end", () => {
     const listing = await admin.ok("GET", "/api/providers/mock/models");
     expect(listing.upstream.find((m: { id: string }) => m.id === "mock-model")).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 8_192 });
     await admin.ok("POST", "/api/providers/mock/models", { modelId: "mock-model", contextWindow: CONTEXT_WINDOW });
-    // Only the chat slot: summaries fall back to it when no digest model is set (FX-3).
+    // Only the chat slot: summaries fall back to it when no digest model is set.
     await admin.ok("PUT", "/api/llm/slots/chat", { providerId: "mock", modelId: "mock-model", temperature: 0.2, maxTokens: 512, timeoutMs: 30_000 });
 
     await admin.ok("POST", "/api/channels", { id: "alpha", platform: "e2e", name: "E2E alpha", config: { nativeTool: true }, proxyMode: "direct" });
@@ -356,13 +356,13 @@ describe("v0.6.0 end to end", () => {
     // A member needs the chat capability to be answered in a group.
     await admin.ok("PUT", "/api/acl", { scopeKey: g1Scope, subject: MEMBER_ID, capabilities: ["chat"] });
 
-    // ---- CV-2: the session transcript ---------------------------------------------------------
+    // ---- the session transcript ---------------------------------------------------------
     expect(await chat.group(G1, OWNER, "[[e2e:lookup]] look up the access code", true)).toBe(true);
     await chat.sentText(G1, "e2e-final:lookup");
     const lookup = models.of("lookup");
     expect(lookup.at(-1)!.toolResults).toEqual([expect.stringContaining(CODE)]);
 
-    // PR-1: three system layers in English; the time and the wake reason close the final user turn.
+    // Three system layers in English; the time and the wake reason close the final user turn.
     const first = lookup[0]!;
     expect(first.system).toHaveLength(3);
     expect(first.system[0]).toContain("## Output format");
@@ -405,7 +405,7 @@ describe("v0.6.0 end to end", () => {
     expect(lookupTurn.events.map((e) => e.kind)).toEqual(["user", "tool_call", "tool_result", "assistant"]);
     expect(lookupTurn.events[2]).toMatchObject({ toolName: "e2e_lookup", content: expect.stringContaining(CODE) });
 
-    // ---- CV-3: the context budget and compaction ------------------------------------------------
+    // ---- the context budget and compaction ------------------------------------------------
     // Half of the model's window, whatever the preset asks for.
     expect(await chat.group(G2, OWNER, "filler-00 hello there")).toBe(true);
     await until("the second group", async () => (await admin.call("GET", `/api/chats/${encodeURIComponent(g2Scope)}/context`)).status === 200 || undefined);
@@ -432,7 +432,7 @@ describe("v0.6.0 end to end", () => {
     // What the turn carried fits the budget (four characters per token, as the scripted model counts).
     expect(after.conversation.length / 4).toBeLessThan(CONTEXT_WINDOW / 2);
 
-    // ---- CV-3: a request the provider refuses as too large ------------------------------------------
+    // ---- a request the provider refuses as too large ------------------------------------------
     // A third group whose backlog fits the budget but not half of it, so the retry has to shed history.
     const G3 = "g3";
     const bulk = (n: number) => `bulk-${n} ${"lorem ipsum dolor sit amet ".repeat(36)}`;
@@ -450,7 +450,7 @@ describe("v0.6.0 end to end", () => {
     const g3Texts = (await chat.outbox()).filter((e) => e.chatId === G3 && e.kind === "text").map((e) => e.text ?? "");
     expect(g3Texts.filter((text) => text.includes("⚠️"))).toEqual([]);
 
-    // ---- CV-5: a slow tool, handed to a background task at the soft deadline ---------------------------
+    // ---- a slow tool, handed to a background task at the soft deadline ---------------------------
     const started = Date.now();
     expect(await chat.dm("[[e2e:slow]] crunch the numbers")).toBe(true);
     await chat.sentText(DM, "e2e-final:slow", 90_000);

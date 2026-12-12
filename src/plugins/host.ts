@@ -1,6 +1,6 @@
 /**
  * What the core lends to the plugin runtime besides the kernel services
- * (SDK 2.2, PL-1). The runtime (`src/sdk/runtime.ts`) reaches conversations,
+ * (SDK 2.2). The runtime (`src/sdk/runtime.ts`) reaches conversations,
  * the model, history, memory, learning, skills and the provider registries
  * only through this object, and every member here is already narrowed to what
  * a plugin may do: there is no repository, no LLM registry and no channel

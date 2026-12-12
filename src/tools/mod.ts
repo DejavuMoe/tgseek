@@ -96,7 +96,7 @@ export const modKickBan = defineTool({
     await assertModeratable(ctx, args.targetUserId);
     const { port, repos } = ctx.services;
     const scopeKey = ctx.scope.key;
-    // A grant that lets its holder delete only recent messages does not let them clear a member's history (AD-2).
+    // A grant that lets its holder delete only recent messages does not let them clear a member's history.
     const bound = await ctx.services.auth.boundFor(ctx.caller.id, ctx.scope, "mod_kick_ban", "deleteWindowMin", ctx.caller.caps.has("chat"));
     if (bound === undefined) throw new ToolError("The moderation grant was revoked.");
     if (args.revokeMessages && bound !== null) {

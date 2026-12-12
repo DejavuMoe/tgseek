@@ -1,5 +1,5 @@
 /**
- * Where a plugin is switched on (PL-2): `PluginScopes` over the real
+ * Where a plugin is switched on: `PluginScopes` over the real
  * `plugin_scopes` table. A plugin that reads what people write (messages,
  * member or reaction events, learning signals, history, memory) is on nowhere
  * until someone switches it on; any other running plugin is on everywhere

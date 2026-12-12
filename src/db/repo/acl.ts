@@ -14,7 +14,7 @@ export interface AclRule {
   subjectId: string;
   capabilities: GrantableCapability[];
   /**
-   * Limits on the capabilities above (AD-2, `limits_json`): a capability limited to a list of tools is
+   * Limits on the capabilities above (`limits_json`): a capability limited to a list of tools is
    * not held as a whole. Read through `accessOf` / `boundOf` (`src/auth/limits.ts`), never by looking at
    * `capabilities` alone when the question is what a caller may do.
    */

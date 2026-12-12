@@ -1,5 +1,5 @@
 /**
- * Reflection v2 (LE-5): the review of recent work over `agent_traces`.
+ * Reflection v2: the review of recent work over `agent_traces`.
  *
  * - Traces are compact, redacted records: failed tool calls (`ToolExecutor`
  *   failure listener), corrections, repeated requests, feedback on replies,
@@ -12,7 +12,7 @@
  *   (`checkSignals`).
  * - The traces are split by whose evidence they are, and each group gets its
  *   own model call, so one person's records never shape what is kept for
- *   another (E16):
+ *   another:
  *     - the owner's traces, from every conversation: global, tool, skill and
  *       conversation lessons, owner preference proposals, skill proposals;
  *     - the traces of one conversation's moderators: lessons of that

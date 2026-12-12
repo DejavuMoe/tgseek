@@ -1,5 +1,5 @@
 /**
- * Context compaction (v0.6.0, CV-3): the summary that stands in for every
+ * Context compaction (v0.6.0): the summary that stands in for every
  * message older than the verbatim window of a conversation `(scope_key, thread_id)`.
  *
  * A turn carries the newest messages that fit its context budget

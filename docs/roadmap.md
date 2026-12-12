@@ -12,7 +12,7 @@ English | [简体中文](zh-CN/roadmap.md)
 
 ## 1. `v0.6.6` — A Working Computer and a Closed Learning Loop
 
-> **Status**: planned and decided; nothing of it is built, and work starts only when the maintainer says so. Scope and product decisions were taken with the maintainer on 2026-12-12 (§1.3). A question that comes up during the work and is not answered here goes to the maintainer before anything is built on it.
+> **Status**: in progress. Scope and product decisions were taken with the maintainer on 2026-12-12 (§1.3). A question that comes up during the work and is not answered here goes to the maintainer before anything is built on it.
 
 tgseek is a self-hosted personal assistant that learns and evolves with use; conversations and memory are isolated per person and per conversation (D2). `v0.6.0` – `v0.6.5` gave it a session transcript, layered memory, a knowledge base, a learning loop, streaming, search, the plugin SDK and a model gateway. Three things still hold it back in daily use:
 
@@ -94,13 +94,13 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 #### Documentation cleanup
 
 - [x] **DA-1 · One roadmap** (D1, D3): this rewrite, in both languages. The release checklist (§4) keeps its numbering, because the CI messages and `AGENTS.md` cite it.
-- [ ] **DA-2 · Remove `docs/archive/`** in both languages, and the mention of it in `AGENTS.md`.
-- [ ] **DA-3 · One positioning** (D2): the first lines of `README.md` and `README.zh-CN.md`, `AGENTS.md` §1, `docs/spec.md` §1.1, `docs/README.md` and the image label in the `Dockerfile` say the same thing.
-- [ ] **DA-4 · README truth pass**: seven platforms in the opening line (it names five); the upgrade paragraph that still speaks of `v0.4.x` / `v0.5.x`; the sentence about which end-to-end tests `pnpm test` runs; the two `v0.6.5` bullets that sit above the highlights table.
-- [ ] **DA-5 · `AGENTS.md` tidy**, wording only, no rule weakened: the rows appended at the end of the repository map go into the rows of their directories; the two bullets on self-service in invariant 3 become one; the marketplace block moves out from between the heading of §3 and its first sentence. This touches §3, so it gets an independent review.
-- [ ] **DA-6 · Specification and hub**: `docs/spec.md` §14 lists `test/e2e-v065.test.ts`; `docs/README.md` describes the roadmap as it is now and names the models page in the guide summary.
-- [ ] **DA-7 · `docs/manual-test.md` §9f** in the form of the other sections (exact prompts, expected results); the list of end-to-end tests in its introduction is completed.
-- [ ] **DA-8 · Comments that cite retired ids**: the source files and tests that name an item of an earlier plan (`E3`, `CV-1`, …) say what they mean in words, or name the section of the specification.
+- [x] **DA-2 · Remove `docs/archive/`** in both languages, and the mention of it in `AGENTS.md`.
+- [x] **DA-3 · One positioning** (D2): the first lines of `README.md` and `README.zh-CN.md`, `AGENTS.md` §1, `docs/spec.md` §1.1, `docs/README.md` and the image label in the `Dockerfile` say the same thing.
+- [x] **DA-4 · README truth pass**: seven platforms in the opening line (it names five); the upgrade paragraph that still speaks of `v0.4.x` / `v0.5.x`; the sentence about which end-to-end tests `pnpm test` runs; the two `v0.6.5` bullets that sit above the highlights table.
+- [x] **DA-5 · `AGENTS.md` tidy**, wording only, no rule weakened: the rows appended at the end of the repository map go into the rows of their directories; the two bullets on self-service in invariant 3 become one; the marketplace block moves out from between the heading of §3 and its first sentence. This touches §3, so it gets an independent review.
+- [x] **DA-6 · Specification and hub**: `docs/spec.md` §14 lists `test/e2e-v065.test.ts`; `docs/README.md` describes the roadmap as it is now and names the models page in the guide summary.
+- [x] **DA-7 · `docs/manual-test.md` §9f** in the form of the other sections (exact prompts, expected results); the list of end-to-end tests in its introduction is completed.
+- [x] **DA-8 · Comments that cite retired ids**: the source files and tests that name an item of an earlier plan (`E3`, `CV-1`, …) say what they mean in words, or name the section of the specification.
 - [ ] **DA-9 · Guide pages for this milestone**: a page on the sandbox and its toolbox, and a page on automation (goals, scheduled jobs, background tasks); the learning page gains D5; both languages.
 - [ ] **DA-10 · `pnpm run docs:check`** stays green after every step. No check is weakened.
 

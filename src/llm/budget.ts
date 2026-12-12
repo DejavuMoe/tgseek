@@ -88,7 +88,7 @@ export function callerKeyOf(instanceId: string, userId: string | null | undefine
 }
 
 /**
- * Daily budgets for model use (MG-3): one for everything, one per
+ * Daily budgets for model use: one for everything, one per
  * conversation, one per person. They are counted from `usage_events`, per
  * local day, in tokens and in money; a model without a known price counts
  * only against the tokens.

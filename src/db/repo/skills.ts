@@ -125,7 +125,7 @@ export class SkillsRepo {
       .run({ on: enabled ? 1 : 0, now, id }).changes > 0;
   }
 
-  /** Counts one read of each skill by a turn (LE-4). */
+  /** Counts one read of each skill by a turn. */
   markUsed(ids: readonly string[], now = Date.now()): void {
     const stmt = this.db.query("UPDATE skills SET use_count = use_count + 1, recent_uses = recent_uses + 1, last_used_at = ? WHERE id = ?");
     for (const id of new Set(ids)) stmt.run(now, id);
