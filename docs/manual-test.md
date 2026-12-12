@@ -353,6 +353,11 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | 12a.5 | Send a GIF to a vision model | The model describes it. |
 | 12a.6 | Ask the assistant to plot a chart and send it | A native photo (or a document on a channel without native media) arrives with the caption. |
 | 12a.7 | Mount a directory at `/workspace` (`compose.yaml`), turn on **Mount the external workspace** | Only owners reach it as `@workspace/…`; members never do. |
+| 12a.8 | As Owner: *"download a release binary of a small tool into the toolbox `bin/`, make it executable and run it by name"*; then as a member with **Code**: *"run that tool"* | Download, `chmod +x` and the run work; the member runs it by name too, but `touch` in the toolbox fails for the member. `chmod u+s` on a workspace file leaves the mode without the set-user-id bit. |
+| 12a.9 | As Owner: *"start `sleep 300` detached with `setsid`, then finish"* | The command returns at once; one second later no `sleep` of the sandbox is left (`ps` in the next command shows none). |
+| 12a.10 | Set the member limits to 64 processes, 5 s CPU and 256 MiB; as the member ask for a script that starts 200 processes, then one that spins four CPU loops, then one that allocates 1 GiB | Each run ends early and the answer says which limit was passed (processes, CPU time, memory). The service stays responsive meanwhile. |
+| 12a.11 | Configure a web proxy, leave **System & Security → Network → Assistant sandbox** on **Inherit**; as Owner: *"run `env \| grep -i proxy` and fetch https://example.com with curl"* | Only `127.0.0.1:<port>` appears, never the proxy's address or password; the fetch works through the proxy. The **Assistant sandbox** row says whether the kernel enforces the forwarder port. Set the route to **Via proxy** and break the proxy: the next command runs without network and the bot says why. |
+| 12a.12 | **System & Security → General → Assistant sandbox**: add `PIP_INDEX_URL=https://pypi.example.org/simple`, then try `PATH=/x` and a value that contains a vault secret | The first is saved and visible to commands (`echo $PIP_INDEX_URL`); `PATH` is refused in the form; the secret value is refused by the service. |
 
 ---
 

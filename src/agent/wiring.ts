@@ -21,7 +21,7 @@ import { createSandboxTools } from "../tools/sandbox";
 import { createSecretManageTool } from "../tools/secrets";
 import { createSkillTools } from "../tools/skills";
 import type { BackgroundTaskManager } from "./background";
-import { buildRuntimeSnapshot } from "./runtime-snapshot";
+import { buildRuntimeSnapshot, type RuntimeSandboxSnapshot } from "./runtime-snapshot";
 
 export interface CoreToolDeps {
   vault: SecretsVault;
@@ -51,7 +51,7 @@ export type SnapshotActor = Pick<SandboxActor, "scope" | "caller" | "isOwnerDm">
 
 export interface SnapshotDeps {
   settings: Pick<RuntimeSettings, "values">;
-  sandbox: Pick<SandboxRunner, "canUse">;
+  sandbox: Pick<SandboxRunner, "canUse"> & Partial<Pick<SandboxRunner, "environment">>;
   multimodal: Pick<MultimodalClient, "configured">;
   vault: Pick<SecretsVault, "configured">;
   playbooks: Pick<PlaybookRegistry, "list">;
@@ -61,6 +61,30 @@ export interface SnapshotDeps {
   kbIndex: Pick<KbIndex, "readableFor" | "mayRead">;
   /** Plugins running now; undefined until the plugin manager exists. */
   activePlugins: () => number | undefined;
+}
+
+/** The sandbox part of the runtime state; the kernel's caveats and the limits only where the sandbox is on. */
+function sandboxSnapshot(deps: SnapshotDeps, actor: SnapshotActor): RuntimeSandboxSnapshot {
+  const s = deps.settings.values;
+  const isOwner = actor.caller.isOwner;
+  const available = deps.sandbox.canUse(actor);
+  const snapshot: RuntimeSandboxSnapshot = {
+    available,
+    isOwner,
+    networkAllowed: isOwner || s.sandboxCodeAllowNetwork,
+    timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
+    mountEnabled: isOwner && s.sandboxMountEnabled,
+  };
+  const env = available ? deps.sandbox.environment?.() : undefined;
+  if (!env) return snapshot;
+  return {
+    ...snapshot,
+    network: env.network,
+    limits: isOwner
+      ? { maxProcs: s.sandboxMaxProcs, maxCpuSec: s.sandboxMaxCpuSec, maxMemMiB: s.sandboxMaxMemMiB }
+      : { maxProcs: s.sandboxCodeMaxProcs, maxCpuSec: s.sandboxCodeMaxCpuSec, maxMemMiB: s.sandboxCodeMaxMemMiB },
+    ...(env.available ? { kernel: { procVisible: env.procVisible, proxyKernelEnforced: env.proxyKernelEnforced, signalScope: env.signalScope } } : {}),
+  };
 }
 
 /** The `snapshotFor(actor)` closure: the live runtime state, computed from the services on every call. */
@@ -81,13 +105,7 @@ export function createSnapshotFor(deps: SnapshotDeps): (actor: SnapshotActor) =>
     ];
     return buildRuntimeSnapshot({
       callerIsOwner: isOwner,
-      sandbox: {
-        available: deps.sandbox.canUse(actor),
-        isOwner,
-        networkAllowed: isOwner || s.sandboxCodeAllowNetwork,
-        timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
-        mountEnabled: isOwner && s.sandboxMountEnabled,
-      },
+      sandbox: sandboxSnapshot(deps, actor),
       chatMaxIterations: s.chatMaxIterations,
       bgMaxIterations: s.bgMaxIterations,
       canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),

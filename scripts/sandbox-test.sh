@@ -9,7 +9,8 @@
 #   --expect fixed      exit 0 only if every selected row passes and every guard holds (the default;
 #                       what smoke/CI will require once SB-1 … SB-7 and TB-1/TB-2 have landed)
 #   --expect report     never fail on the rows; just report
-#   --rows 1,3,5        run only these rows
+#   --rows 1,3,5        run only these rows (row 9, not run by default, checks the SB-6 limits:
+#                       memory, CPU time, processes and file size stop a command and say why)
 #   --measure           also measure resource use of representative workloads (SB-6 / D18)
 #   --probe             also print the kernel probes (Landlock ABI, seccomp user notification,
 #                       ptrace supervisor, child subreaper, Landlock TCP rules, rlimits)

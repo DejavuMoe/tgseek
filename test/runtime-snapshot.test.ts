@@ -62,6 +62,49 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
     expect(memberSnap).not.toContain("secrets vault");
   });
 
+  test("the sandbox line names the proxy route, the command limits and what this kernel lacks", () => {
+    const base = { chatMaxIterations: 15, bgMaxIterations: 50, canSpawnBackground: false, multimodalSlots: [], vaultConfigured: false };
+    const limits = { maxProcs: 512, maxCpuSec: 1200, maxMemMiB: 2048 };
+    const oldKernel = { procVisible: false, proxyKernelEnforced: false, signalScope: false };
+    const owner = buildRuntimeSnapshot({
+      ...base, callerIsOwner: true,
+      sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 120, mountEnabled: false, network: "proxy", limits, kernel: oldKernel },
+    });
+    expect(owner).toContain("the owner sandbox reaches the network through the web proxy");
+    expect(owner).toContain("- Sandbox limits: network access goes only through the web proxy");
+    expect(owner).toContain("the proxy rule is checked by the launcher only");
+    expect(owner).toContain("/proc of other processes is closed");
+    expect(owner).toContain("signals between processes and Unix sockets are unavailable on this kernel");
+    expect(owner).toContain("512 processes and threads at once, use 1200 s of CPU time and hold 2048 MiB of private memory");
+
+    const blocked = buildRuntimeSnapshot({
+      ...base, callerIsOwner: true,
+      sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 120, mountEnabled: false, network: "blocked",
+        kernel: { procVisible: true, proxyKernelEnforced: true, signalScope: true } },
+    });
+    expect(blocked).toContain("the owner sandbox has no network access now");
+    expect(blocked).toContain("network access is closed now");
+    expect(blocked).not.toContain("/proc of other processes is closed");
+    expect(blocked).not.toContain("signals between processes");
+
+    const member = buildRuntimeSnapshot({
+      ...base, callerIsOwner: false,
+      sandbox: { available: true, isOwner: false, networkAllowed: false, timeoutMaxSec: 20, mountEnabled: false, network: "proxy",
+        limits: { maxProcs: 64, maxCpuSec: 60, maxMemMiB: 512 }, kernel: { procVisible: true, proxyKernelEnforced: true, signalScope: true } },
+    });
+    expect(member).toContain("member network: off by default");
+    expect(member).not.toContain("web proxy");
+    expect(member).toContain("/proc and /dev/shm are closed; the shared toolbox is read-only");
+    expect(member).toContain("64 processes and threads at once");
+
+    // Without a launcher report nothing is claimed about the kernel or the limits.
+    const unknown = buildRuntimeSnapshot({
+      ...base, callerIsOwner: true,
+      sandbox: { available: true, isOwner: true, networkAllowed: true, timeoutMaxSec: 120, mountEnabled: false },
+    });
+    expect(unknown).not.toContain("Sandbox limits");
+  });
+
   test("buildChatPrompt injects runtimeSnapshot in group chats (not only owner DM)", () => {
     const scope = scopeFromKey(GROUP_SCOPE)!;
     const msgs = buildChatPrompt({

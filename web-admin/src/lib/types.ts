@@ -165,10 +165,16 @@ export interface OwnerIdentity {
 export interface PairingCode { code: string; expiresAt: number }
 export type LogLevel = "debug" | "info" | "warn" | "error";
 export interface LogEntry { seq: number; ts: string; level: LogLevel; msg: string; mod?: string; fields: Record<string, unknown> }
-export interface ProxyRouting { webAndPlugins: ProxyPolicy; llm: ProxyPolicy; channelsDefault: ProxyPolicy; providers: Record<string, ProxyPolicy> }
+/** `sandbox` is missing from a service before v0.6.6 (it then behaves as `inherit`). */
+export interface ProxyRouting { webAndPlugins: ProxyPolicy; llm: ProxyPolicy; channelsDefault: ProxyPolicy; sandbox?: ProxyPolicy; providers: Record<string, ProxyPolicy> }
 export interface ProxyStatus {
   kind: "none" | "socks5" | "socks5h" | "http"; endpoint: string | null; broken: boolean; error: string | null;
   generation: number; routing: ProxyRouting; directAccess: "owner" | "all" | "none";
+}
+/** `GET /api/sandbox/status`: what the kernel enforces for the sandbox and how its network leaves the host. */
+export interface SandboxEnvironment {
+  available: boolean; landlockAbi: number; procVisible: boolean; proxyKernelEnforced: boolean; signalScope: boolean;
+  network: "direct" | "proxy" | "blocked";
 }
 /** One route of `POST /api/proxy/test`. */
 export type EgressProbe =
@@ -177,7 +183,7 @@ export type EgressProbe =
   | { status: "skipped"; reason: "notConfigured" | "notAllowed" };
 export interface EgressTestResult {
   testedAt: number; generation: number; proxy: EgressProbe; direct: EgressProbe;
-  directDomains: Array<"webAndPlugins" | "llm" | "channelsDefault">;
+  directDomains: Array<"webAndPlugins" | "llm" | "channelsDefault" | "sandbox">;
 }
 export interface RuntimeSettingsValues {
   logLevel: LogLevel;
@@ -202,6 +208,12 @@ export interface RuntimeSettingsValues {
   sandboxCodeTimeoutSec: number;
   sandboxCodeMaxOutputBytes: number;
   sandboxCodeAllowNetwork: boolean;
+  /** Variables added to every sandbox command (v0.6.6; missing before). */
+  sandboxEnv?: Record<string, string>;
+  /** Per-command limits of owner commands: processes and threads, CPU seconds, private memory in MiB (v0.6.6). */
+  sandboxMaxProcs?: number; sandboxMaxCpuSec?: number; sandboxMaxMemMiB?: number;
+  /** The same limits for member commands (v0.6.6). */
+  sandboxCodeMaxProcs?: number; sandboxCodeMaxCpuSec?: number; sandboxCodeMaxMemMiB?: number;
   /** How agent-written skill changes land: at once (`auto`), as drafts the owner approves (`confirm`), or never (`off`). */
   learningMode: LearningMode;
   /** Compatibility flag: true whenever `factLearningMode` is not `off`. The console no longer sends it. */

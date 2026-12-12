@@ -137,7 +137,7 @@ describe("egress latency test (§6.5)", () => {
       testedAt: 1_700_000_000_000,
       proxy: { status: "skipped", reason: "notConfigured" },
       direct: { status: "ok", ms: 20, colo: "FRA", ownIp: false },
-      directDomains: ["webAndPlugins", "llm", "channelsDefault"],
+      directDomains: ["webAndPlugins", "llm", "channelsDefault", "sandbox"],
     });
     expect(routes).toHaveLength(1);
     expect(routes[0]?.proxy).toBeUndefined();
@@ -182,7 +182,7 @@ describe("egress latency test (§6.5)", () => {
     const closed: EgressRoute = { remoteDns: false, unavailable: true, directAccess: "none" };
     const result = await testEgress({
       router: {
-        status: () => ({ kind: "none", endpoint: null, broken: true, error: "invalid proxy URL", generation: 3, routing: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", providers: {} }, directAccess: "none" }),
+        status: () => ({ kind: "none", endpoint: null, broken: true, error: "invalid proxy URL", generation: 3, routing: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", sandbox: "inherit", providers: {} }, directAccess: "none" }),
         route: (domain, override) => (domain === "llm" && override !== "proxy" ? { remoteDns: false, unavailable: false, directAccess: "all" } : closed),
       },
       fetchTrace: async (route) => { routes.push(route); return TRACE; },

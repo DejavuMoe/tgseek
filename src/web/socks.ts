@@ -64,7 +64,7 @@ const MAX_HEAD_BYTES = 16 * 1024;
  * `need(buffer)` returns how many bytes form the next message; `release()`
  * pauses the socket and hands back any bytes received beyond the handshake.
  */
-class HandshakeReader {
+export class HandshakeReader {
   private buf: Buffer = Buffer.alloc(0);
   private pending: { need: (b: Buffer) => number | null; resolve: (b: Buffer) => void; reject: (e: Error) => void } | null = null;
   private failure: Error | null = null;
@@ -225,12 +225,13 @@ export interface BridgeOptions {
   idleTimeoutMs?: number;
 }
 
-function headLength(b: Buffer): number | null {
+/** The length of an HTTP head (through the blank line), or null while it is incomplete. */
+export function headLength(b: Buffer): number | null {
   const i = b.indexOf("\r\n\r\n");
   return i < 0 ? null : i + 4;
 }
 
-function splitHostPort(target: string, defaultPort: number): { host: string; port: number } | null {
+export function splitHostPort(target: string, defaultPort: number): { host: string; port: number } | null {
   const m = /^\[([^\]]+)\](?::(\d+))?$/.exec(target) ?? /^([^:]+)(?::(\d+))?$/.exec(target);
   if (!m?.[1]) return null;
   const port = m[2] ? Number(m[2]) : defaultPort;
@@ -266,7 +267,8 @@ function reply(socket: net.Socket, status: string, reason: string): void {
   socket.end(Buffer.concat([Buffer.from(head, "latin1"), body]));
 }
 
-const HOP_HEADERS = /^(?:proxy-authorization|proxy-connection|connection|keep-alive):/i;
+/** Request headers that belong to one hop (the client's own proxy credentials included). */
+export const HOP_HEADERS = /^(?:proxy-authorization|proxy-connection|connection|keep-alive):/i;
 
 export class SocksBridge {
   private server: net.Server | null = null;

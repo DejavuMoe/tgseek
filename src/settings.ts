@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "./agent/context";
 import type { SettingsRepo } from "./db/repo/settings";
 import { FALLBACK_LOCALE, LocalizedError, LOCALES } from "./i18n";
-import { registerSecret, type LogLevel } from "./logger";
+import { containsRegisteredSecret, registerSecret, type LogLevel } from "./logger";
 import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
 
 /** `kv_settings` key of the runtime settings document. */
@@ -32,6 +32,11 @@ export const proxyRoutingSchema = z.strictObject({
   llm: proxyPolicy.default("direct"),
   /** Channel instances whose own `proxy_mode` is `inherit`. */
   channelsDefault: proxyPolicy.default("inherit"),
+  /**
+   * Network access of sandbox commands. Through the proxy, a command reaches the network only via a
+   * local forwarder (`HTTP_PROXY`); the proxy's address and credentials never enter the sandbox.
+   */
+  sandbox: proxyPolicy.default("inherit"),
   /** Per-provider override of `llm` (provider id → policy; `inherit` follows `llm`). */
   providers: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/), proxyPolicy).default({}),
 });
@@ -77,6 +82,23 @@ export const LEARNING_DAILY_TOKENS_DEFAULT = 200_000;
 export const SANDBOX_TIMEOUT_MAX_SEC = 600;
 export const SANDBOX_CODE_TIMEOUT_MAX_SEC = 60;
 export const SANDBOX_CODE_OUTPUT_MAX_BYTES = 65_536;
+/** Variables the operator adds to every sandbox command (`sandboxEnv`). */
+export const SANDBOX_ENV_MAX_ENTRIES = 50;
+export const SANDBOX_ENV_VALUE_MAX = 2048;
+export const SANDBOX_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+/** Set by the sandbox itself: the search paths, the workspace and the proxy route are never the operator's to replace. */
+const SANDBOX_ENV_RESERVED = new Set(["PATH", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "HOME", "TMPDIR"]);
+
+/** Whether `key` names a variable `sandboxEnv` may not set (case-insensitive; also the loader's `LD_*` and tgseek's own `TGSEEK_*`). */
+export function sandboxEnvKeyReserved(key: string): boolean {
+  const upper = key.toUpperCase();
+  return SANDBOX_ENV_RESERVED.has(upper) || upper.startsWith("LD_") || upper.startsWith("TGSEEK_");
+}
+
+const sandboxEnvSchema = z.record(z.string().regex(SANDBOX_ENV_KEY_RE), z.string().max(SANDBOX_ENV_VALUE_MAX))
+  .refine((env) => Object.keys(env).length <= SANDBOX_ENV_MAX_ENTRIES, { message: `at most ${SANDBOX_ENV_MAX_ENTRIES} variables` })
+  .refine((env) => !Object.keys(env).some(sandboxEnvKeyReserved), { message: "a reserved variable (search paths, home, temporary directory or proxy) cannot be set" })
+  .refine((env) => !Object.values(env).some((value) => value.includes("\0")), { message: "a value may not contain a NUL character" });
 export const CHAT_MAX_ITERATIONS_DEFAULT = 15;
 export const CHAT_MAX_ITERATIONS_MIN = 1;
 export const CHAT_MAX_ITERATIONS_MAX = 50;
@@ -116,14 +138,31 @@ export const runtimeSettingsSchema = z.strictObject({
   sandboxEnabled: z.boolean().optional(),
   sandboxMode: z.enum(SANDBOX_MODES).optional(),
   /** Default time limit of one sandbox command, in seconds. */
-  sandboxTimeoutSec: z.number().int().min(5).max(SANDBOX_TIMEOUT_MAX_SEC).default(30),
+  sandboxTimeoutSec: z.number().int().min(5).max(SANDBOX_TIMEOUT_MAX_SEC).default(120),
   /** Combined stdout/stderr cap of one sandbox command, in bytes. */
   sandboxMaxOutputBytes: z.number().int().min(4096).max(262_144).default(65_536),
   sandboxMountEnabled: z.boolean().default(false),
   sandboxCodeTimeoutSec: z.number().int().min(1).max(SANDBOX_CODE_TIMEOUT_MAX_SEC).default(20),
   sandboxCodeMaxOutputBytes: z.number().int().min(1).max(SANDBOX_CODE_OUTPUT_MAX_BYTES).default(32_768),
-  /** Permits direct network access for member commands. Parent proxy variables are always stripped. */
+  /** Permits network access for member commands (through the `sandbox` proxy route). Parent proxy variables are always stripped. */
   sandboxCodeAllowNetwork: z.boolean().default(false),
+  /**
+   * Variables added to the environment of every sandbox command, owners' and members' alike (a package
+   * index, a time zone). Never a secret: a value that carries a registered secret is refused.
+   */
+  sandboxEnv: sandboxEnvSchema.default({}),
+  /** Processes and threads one owner command may have at once. */
+  sandboxMaxProcs: z.number().int().min(16).max(4096).default(512),
+  /** CPU time all processes of one owner command may use together, in seconds. */
+  sandboxMaxCpuSec: z.number().int().min(10).max(14_400).default(1200),
+  /** Private memory all processes of one owner command may hold together, in MiB. */
+  sandboxMaxMemMiB: z.number().int().min(256).max(32_768).default(2048),
+  /** Processes and threads one member command may have at once. */
+  sandboxCodeMaxProcs: z.number().int().min(8).max(512).default(64),
+  /** CPU time of one member command, in seconds. */
+  sandboxCodeMaxCpuSec: z.number().int().min(5).max(600).default(60),
+  /** Private memory of one member command, in MiB. */
+  sandboxCodeMaxMemMiB: z.number().int().min(256).max(4096).default(512),
   /**
    * How skill changes written by the agent or the reflection job land:
    * `auto` applies them at once (with a revision and a revert button),
@@ -282,6 +321,10 @@ export class RuntimeSettings {
     }
     const next = normalizeRuntimeSettings(parsed.data);
     parseProxy(next.webProxy);
+    // Every command sees these values, a member's included: a vault secret or the proxy's credentials never go there.
+    for (const [key, value] of Object.entries(next.sandboxEnv)) {
+      if (containsRegisteredSecret(value)) throw new RuntimeSettingsError(`Invalid runtime setting sandboxEnv.${key}: the value carries a secret`);
+    }
     const previous = this.current;
     this.store.set(RUNTIME_SETTINGS_KEY, JSON.stringify(next));
     this.current = next;

@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **The assistant sandbox works like an ordinary machine.** Inside the workspace, the owner's toolbox and the owner's `/workspace` mount, `chmod +x`, `touch`, `cp -p` and unpacking archives work (set-user-id and set-group-id bits are dropped, a change of owner is still refused, and the service's own files stay out of reach). Programs may start sessions and process groups; whatever a command started, detached ones included, ends with it. Programs can read their own process information, the CPU and memory figures, `/dev/stdout`, `/dev/fd` and process substitution; owners also get shared memory (`/dev/shm`) and, where the service process could be made non-dumpable, `/proc`.
+- **A shared toolbox** at `<DATA_DIR>/sandbox/toolbox`: what an owner installs there (`bin/`, `lib/`, fonts, `uv` tools, global `npm` packages, browsers for Playwright) is found by name in later commands, also by members, who can use it but not change it. Installers run without asking questions.
+- **Sandbox environment variables.** Under **System & Security → General → Assistant sandbox** you can give every sandbox command variables such as a package mirror. Names tgseek manages (`PATH`, `HOME`, the proxy variables, `LD_*`, `TGSEEK_*`) and values that carry a registered secret are refused.
+- **The sandbox uses the web proxy.** A new routing choice, **System & Security → Network → Assistant sandbox** (`inherit` by default), sends the network access of sandbox commands through the configured proxy. A command only sees a local forwarding address; the proxy's address and credentials never enter the sandbox. On Linux 6.7 and later the kernel lets a command connect to nothing else; the console says when the kernel cannot enforce it. When the route requires a proxy that is missing or broken, the command runs without network and is told why.
+- **Resource limits per command**: processes and threads, CPU time and private memory, set separately for owners (512, 1200 s, 2048 MiB) and members (64, 60 s, 512 MiB) under **Assistant sandbox**. A command that passes a limit is stopped and its result says which limit (`limitExceeded`: `memory`, `cpu`, `procs`, `fsize`). Sandbox commands also run at a lower priority than the service.
 - **Earlier work comes to mind.** When a message resembles work you did before in the same conversation, the turn carries up to two one-line notes (date, title, how it ended) and a hint that `session_search` has the details. Only your own work, only in that conversation, and only while you still hold the authority it ran under. Off with the work-records mode `off`.
 - **Search by meaning for work records and lessons.** With an `embedding` slot, `session_search`, the notes above and the lessons a turn carries also find text that says it in other words. Without one, or when it is slow or fails, the word search answers as before.
 - **A record per lesson.** Each lesson counts how often it was carried, how often the turn that carried it was corrected or praised, and when it was last used. **Learning → Lessons** shows it, with a warning on a lesson that is corrected more often than praised.
@@ -17,7 +22,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The default time limit of an owner's sandbox command is 120 s (it was 30 s). An installation that has saved its runtime settings before keeps the stored value; raise it under **System & Security → General → Assistant sandbox** to use the new default.
+- The service makes its own process non-dumpable when it starts, so sandbox commands cannot read its memory, environment or open files through `/proc`.
 - **Reflection reads what happened.** Besides one line per record, the review now reads the episodes and a bounded excerpt of the transcript of the lanes behind its records, only through turns whose recorded origin is the group's (owner, the moderators of that conversation, or that one member). Nothing else is read, every part is cut to a fixed size, and without episodes or a transcript the review works as before.
+
+### Configuration Changes
+
+- `compose.yaml` gains optional container-wide limits as commented-out lines. Nothing changes unless you uncomment them; the sandbox's own per-command limits apply either way.
+
+```diff
++    # Optional container-wide limits. The assistant sandbox limits each command
++    # itself (Web Admin: System & Security -> General); these also cap the service.
++    # mem_limit: 4g
++    # memswap_limit: 4g
++    # pids_limit: 1024
++    # cpus: "2.0"
+```
+
+- `.env.example`: No changes.
 
 ## [v0.6.5] - 2026-12-12
 

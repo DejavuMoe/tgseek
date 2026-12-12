@@ -18,7 +18,7 @@ import { parseProxyUrl, SocksBridge, type ProxySetting, type SocksEndpoint } fro
 export type FetchProxy = Exclude<Bun.FetchProxyOption, false>;
 
 /** Kinds of outbound traffic with their own policy. */
-export type ProxyDomain = "webAndPlugins" | "llm" | "channelsDefault";
+export type ProxyDomain = "webAndPlugins" | "llm" | "channelsDefault" | "sandbox";
 
 /** How one request leaves the host. */
 export interface EgressRoute {
