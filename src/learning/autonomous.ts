@@ -205,6 +205,11 @@ export class AutonomousLearning {
     return true;
   }
 
+  /** Proposals from autonomous work that still wait for a person. */
+  private pendingCount(): number {
+    return this.deps.repos.learningEvents.countPendingBySource("autonomous");
+  }
+
   /** The learning pass. Public for the tests; `runEnded` queues it. */
   async learn(run: AutonomousRun): Promise<AutonomousReport> {
     const report: AutonomousReport = { signals: [], lessons: [], skillProposed: false };
@@ -224,8 +229,7 @@ export class AutonomousLearning {
     const now = this.now();
     const last = this.lastPass.get(run.laneKey);
     if (last !== undefined && now - last < AUTONOMOUS_PASS_COOLDOWN_MS) return skip("cooldown");
-    const pending = this.deps.repos.learningEvents.list({ status: "pending", limit: 500 }).filter((event) => event.source === "autonomous").length;
-    if (pending >= AUTONOMOUS_PENDING_CAP) return skip("pending-cap");
+    if (this.pendingCount() >= AUTONOMOUS_PENDING_CAP) return skip("pending-cap");
     // The creator's role, looked up again: who is this run's evidence?
     const author = await verifyAutonomousAuthor(run, this.deps.creator);
     if (!author) return skip("no-author");
@@ -293,6 +297,10 @@ export class AutonomousLearning {
     const confirm = verified.origin === "owner" ? "owner-chat" as const : "console" as const;
     report.confirmedBy = confirm;
 
+    // Counted again, with nothing between here and the last proposal that could wait: runs may overlap while a model works,
+    // and every proposal below takes one of the places left, so the cap holds however many proposals a pass makes.
+    let room = AUTONOMOUS_PENDING_CAP - this.pendingCount();
+    if (room <= 0) return skip("pending-cap");
     const turnEvents = sessionEvents.turn(run.turnId);
     // What the tools returned (and what the run wrote after reading it) is never learned as it stands.
     const untrusted = [...turnEvents.filter((e) => e.kind === "tool_result").map((e) => e.content), run.summary];
@@ -301,7 +309,7 @@ export class AutonomousLearning {
     const shownIds = new Set(known.map((lesson) => lesson.id));
     let stored = 0;
     for (const item of plan.lessons) {
-      if (stored >= MAX_LESSONS_PER_PASS) break;
+      if (stored >= MAX_LESSONS_PER_PASS || room <= 0) break;
       if (item.fromToolOutput === true) {
         report.lessons.push({ status: "refused", reason: "copied" });
         continue;
@@ -314,10 +322,13 @@ export class AutonomousLearning {
         author: verified, source: "turn", eventSource: "autonomous", evidence, untrusted, trusted, confirm, now: this.now(),
       });
       report.lessons.push(result);
-      if (result.status === "pending") stored++;
+      if (result.status === "pending") {
+        stored++;
+        room--;
+      }
     }
     const revision = plan.skillRevision;
-    if (revision && verified.origin === "owner" && skillIds.includes(revision.skillId) && this.deps.skills) {
+    if (revision && room > 0 && verified.origin === "owner" && skillIds.includes(revision.skillId) && this.deps.skills) {
       try {
         const proposed = this.deps.skills.proposeRevision({
           skillId: revision.skillId, content: revision.content, reason: revision.reason, evidence, ownerId: verified.userId, autonomous: true,

@@ -337,7 +337,10 @@ export class LearningPipeline {
       });
     }
     this.countFeedback(outcome, feedback);
-    this.deps.lessons.onTurnFeedback(outcome.lessons, feedback, now);
+    // Once per turn and polarity: a reaction taken back and given again must not move a lesson's confidence again.
+    if (outcome.lessons.length > 0 && this.deps.repos.outcomes.claimFeedbackAdjustment(outcome.turnId, feedback)) {
+      this.deps.lessons.onTurnFeedback(outcome.lessons, feedback, now);
+    }
     if (feedback < 0 && outcome.skills.length && outcome.status === "ok") skills.markFailed(outcome.skills);
     return true;
   }

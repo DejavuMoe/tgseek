@@ -319,6 +319,37 @@ describe("LN-1: limits", () => {
     expect(s.llm.calls).toEqual([]);
   });
 
+  test("the cap holds inside one pass: at nineteen pending, three proposals store one", async () => {
+    const s = setup();
+    for (let i = 0; i < AUTONOMOUS_PENDING_CAP - 1; i++) {
+      s.learning.ledger.record({
+        kind: "lesson", action: "add", status: "pending", scopeKey: GROUP_SCOPE, summary: `l${i}`, origin: "member", source: "autonomous", targetId: null, before: null,
+        after: { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: `l${i}` },
+      }, { silent: true });
+    }
+    // Entries of other sources do not count against the cap, and there are more than a listing would return.
+    for (let i = 0; i < 300; i++) {
+      s.learning.ledger.record({
+        kind: "lesson", action: "add", status: "pending", scopeKey: GROUP_SCOPE, summary: `t${i}`, origin: "member", source: "turn", targetId: null, before: null,
+        after: { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: `t${i}` },
+      }, { silent: true });
+    }
+    s.answer.plan = {
+      lessons: [
+        { text: "Run github_search before kb_write", about: "general", basis: "outcome" },
+        { text: "Fetch the page before writing the digest", about: "general", basis: "outcome" },
+        { text: "Keep the digest under ten lines", about: "general", basis: "outcome" },
+      ],
+    };
+    const report = await s.autonomous.learn(s.run());
+    expect(report.lessons.filter((l) => l.status === "pending")).toHaveLength(1);
+    expect(s.repos.learningEvents.countPendingBySource("autonomous")).toBe(AUTONOMOUS_PENDING_CAP);
+    // At the cap nothing more is stored.
+    s.clock.advance(AUTONOMOUS_PASS_COOLDOWN_MS + 1);
+    expect(await s.autonomous.learn(s.run())).toMatchObject({ skipped: "pending-cap" });
+    expect(s.repos.learningEvents.countPendingBySource("autonomous")).toBe(AUTONOMOUS_PENDING_CAP);
+  });
+
   test("recording never throws, even when storage is broken", () => {
     const s = setup();
     s.repos.db.close();

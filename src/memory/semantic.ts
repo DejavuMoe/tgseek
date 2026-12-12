@@ -300,7 +300,7 @@ export class SemanticRecall {
     if (model && episodes.embeddingModels(scopeKey, callerId).includes(model)) {
       const embedded = await this.deps.recall.queryVector(query, opts.subject ?? { scopeKey }, opts.embedBudgetMs);
       if (embedded && embedded.model === model) {
-        semantic.push(...similarRows(embedded.vector, episodes.embeddingVectors(scopeKey, callerId, model), this.threshold(model), depth));
+        semantic.push(...similarRows(embedded.vector, episodes.embeddingVectors(scopeKey, callerId, model, opts.from), this.threshold(model), depth));
       }
     }
 

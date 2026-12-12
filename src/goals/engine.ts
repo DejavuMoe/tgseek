@@ -434,7 +434,6 @@ export class GoalEngine {
       signal.throwIfAborted();
       text = this.scrub(result.text.trim());
       transcript.assistant(text);
-      ended("ok", text);
     } catch (err) {
       // A run cut short by shutdown leaves the goal as it was: it is due again after the restart.
       if (this.shutdown.signal.aborted) return null;
@@ -447,23 +446,31 @@ export class GoalEngine {
 
     const fresh = repos.goals.get(goal.id);
     // Deleted while it ran: nothing is left to report to.
-    if (!fresh) return null;
+    if (!fresh) {
+      ended("ok", text);
+      return null;
+    }
     let status: GoalRunStatus;
     let summary: string;
     if (!text || /^\[SKIP\]$/i.test(text)) {
+      ended("ok", text);
       status = "skipped";
       summary = text ? td("goals.run.skipped") : td("goals.run.empty");
     } else if (fresh.status === "cancelled") {
+      ended("ok", text);
       status = "skipped";
       summary = td("goals.run.cancelled");
     } else {
       try {
         await this.deps.port.sendRichMarkdown(goal.scopeKey, `🎯 **${mdText(this.scrub(fresh.title))}**\n\n${text}`);
+        // The outcome is recorded once the report has reached the conversation: a run nobody received did not succeed.
+        ended("ok", text);
         status = "acted";
         summary = text;
       } catch (err) {
         const detail = this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 300);
         log.warn("goal delivery failed", { error: detail });
+        ended("failed", "");
         return this.recordFailure(goal, trigger, timed, td("goals.run.sendFailed", { error: detail }), startedAt);
       }
     }

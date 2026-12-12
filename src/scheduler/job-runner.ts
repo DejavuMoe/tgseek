@@ -466,8 +466,16 @@ export class JobRunner {
       throw err;
     }
     transcript.assistant(result.text);
+    let delivered: JobOutcome;
+    try {
+      delivered = await this.deliver(job.scopeKey, result.text, `sent (${result.toolRuns.length} tool calls)`);
+    } catch (err) {
+      // What nobody received is not a success.
+      ended(signal?.aborted ? "timeout" : "failed", "");
+      throw err;
+    }
     ended("ok", result.text);
-    return this.deliver(job.scopeKey, result.text, `sent (${result.toolRuns.length} tool calls)`);
+    return delivered;
   }
 
   // ---- playbook ---------------------------------------------------------------

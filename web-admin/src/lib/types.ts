@@ -464,7 +464,7 @@ export interface LessonsResponse { lessons: Lesson[]; scopes: LessonScope[]; cap
 
 export interface LearningModes {
   factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
-  reflectionEnabled: boolean; learningDailyTokens: number; learningWeeklySummary: boolean; autonomousLearningEnabled?: boolean;
+  reflectionEnabled: boolean; learningDailyTokens: number; learningWeeklySummary: boolean; autonomousLearningEnabled: boolean;
 }
 /** One rolling 7-day window of `GET /api/learning/overview`. */
 export interface LearningWeek {

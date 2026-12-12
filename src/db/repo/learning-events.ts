@@ -195,6 +195,13 @@ export class LearningEventsRepo {
       .run({ id, from, to, by, at: patch.at ?? Date.now(), target: patch.targetId ?? null, after: stateJson(patch.after) }).changes > 0;
   }
 
+  /** How many entries of one source still wait for a person (all of them, however many there are). */
+  countPendingBySource(source: LearningEventSource): number {
+    return this.db
+      .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM learning_events WHERE status = 'pending' AND source = ?")
+      .get(source)!.n;
+  }
+
   /** Newest first. */
   list(q: LearningEventQuery = {}): LearningEvent[] {
     const where: string[] = [];

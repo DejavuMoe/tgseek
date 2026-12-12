@@ -130,8 +130,11 @@ describe("learning API: overview", () => {
     const body = await read(response);
     expect(body.modes).toEqual({
       factLearningMode: "auto", lessonLearningMode: "confirm", preferenceLearningMode: "confirm", learningMode: "auto",
-      reflectionEnabled: true, learningDailyTokens: 5_000, learningWeeklySummary: true,
+      reflectionEnabled: true, learningDailyTokens: 5_000, learningWeeklySummary: true, autonomousLearningEnabled: true,
     });
+    // A switched-off setting is reported as off, never as the default.
+    runtimeSettings.update({ autonomousLearningEnabled: false });
+    expect((await read(await api.call("learning/overview"))).modes).toMatchObject({ autonomousLearningEnabled: false, lessonLearningMode: "confirm" });
     expect(body.budget).toMatchObject({ used: 400, exhausted: false });
     expect(body.pending).toBe(1);
     expect(body.lessons).toEqual({ added: 1, retired: 0, live: 1 });

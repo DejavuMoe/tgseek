@@ -471,6 +471,17 @@ describe("JobRunner", () => {
     expect(runs).toHaveLength(1);
   });
 
+  test("an agent job whose message cannot be sent is reported as failed, not ok", async () => {
+    const runs: AutonomousRun[] = [];
+    const r = runnerWorld(() => ({ text: "早上好" }), { autonomous: (run) => void runs.push(run) });
+    r.fake.handlers.send = () => {
+      throw new Error("chat unreachable");
+    };
+    const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "发早安", allowedTools: ["web_fetch_clean"] });
+    await r.runner.run(j).catch(() => undefined);
+    expect(runs.map((run) => run.status)).toEqual(["failed"]);
+  });
+
   test("agent jobs stop at the chatMaxIterations tool-round limit read on each run", async () => {
     let limit = 2;
     const fetch = { id: "f", name: "web_fetch_clean", argumentsJson: JSON.stringify({ url: "https://news.example/" }) };

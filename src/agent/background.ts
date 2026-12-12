@@ -205,6 +205,8 @@ export class BackgroundTaskManager {
         ctx.log.debug("recording the background task for learning failed", { taskId: task.id, err });
       }
     };
+    // Whether the outcome is already known (the run failed); a finished run is recorded once its result has been delivered.
+    let settled = false;
     // The result is posted to the conversation that started the task, in its language.
     const locale = chatLocale(ctx.services.repos.settings, task.scopeKey);
     try {
@@ -257,9 +259,9 @@ export class BackgroundTaskManager {
       transcript.assistant(body);
       task.resultSummary = body.length > 2_000 ? `${body.slice(0, 2_000)}…` : body;
       task.status = "done";
-      ended("ok", body);
     } catch (err) {
       if (cancelled.aborted) return;
+      settled = true;
       if (!(err instanceof BudgetExhaustedError)) ended(timeout.aborted ? "timeout" : "failed", "");
       body = t(locale, timeout.aborted ? "chat.background.timeout" : err instanceof BudgetExhaustedError ? "chat.background.budget" : "chat.background.failed");
       task.error = timeout.aborted ? body : this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 500);
@@ -277,6 +279,10 @@ export class BackgroundTaskManager {
       const failed = td("chat.background.deliveryFailed", { detail });
       task.error = task.error ? `${task.error}\n${failed}` : failed;
       ctx.log.warn("background task delivery failed", { error: detail });
+      if (!settled) ended("failed", "");
+      return;
     }
+    // A result nobody received is not a success: the outcome follows the delivery.
+    if (!settled) ended("ok", body);
   }
 }

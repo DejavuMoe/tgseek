@@ -378,14 +378,17 @@ export class EpisodesRepo {
     return `${row.n}:${row.t}:${row.s}`;
   }
 
-  /** The vectors of one caller's episodes in one conversation, for one model. */
-  embeddingVectors(scopeKey: string, callerId: string, model: string): Array<{ id: number; dim: number; vector: Uint8Array }> {
+  /**
+   * The vectors of one caller's episodes in one conversation, for one model. `from` keeps only episodes that ended at or
+   * after it, so a date window is applied before any ranking cuts the candidates.
+   */
+  embeddingVectors(scopeKey: string, callerId: string, model: string, from?: number): Array<{ id: number; dim: number; vector: Uint8Array }> {
     return this.db
-      .query<{ id: number; dim: number; vector: Uint8Array }, [string, string, string]>(
+      .query<{ id: number; dim: number; vector: Uint8Array }, [string, string, string, number]>(
         `SELECT v.episode_id AS id, v.dim, v.vector FROM episodes e JOIN episode_embeddings v ON v.episode_id = e.id
-         WHERE e.scope_key = ?1 AND e.caller_id = ?2 AND v.model = ?3 ORDER BY v.episode_id`,
+         WHERE e.scope_key = ?1 AND e.caller_id = ?2 AND v.model = ?3 AND e.ended_at >= ?4 ORDER BY v.episode_id`,
       )
-      .all(scopeKey, callerId, model);
+      .all(scopeKey, callerId, model, from ?? Number.MIN_SAFE_INTEGER);
   }
 
   /** Episodes of one caller in one conversation by id. */

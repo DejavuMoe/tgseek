@@ -108,10 +108,46 @@ export interface TurnLessonQuery {
   tools?: Iterable<string>;
   /**
    * How close lessons are to the message in meaning (`SemanticRecall.lessonSimilarities`, only those above the model's
-   * floor). A lesson that says what the message is about in other words ranks as if it shared its words.
+   * floor). Merged with the ranking by words by rank (`fuseRelevance`): a lesson both rankings like outranks one only a
+   * single ranking likes. Without it the words alone decide.
    */
   semantic?: ReadonlyMap<number, number>;
   now?: number;
+}
+
+/** Rank fusion constant, as for memories and episodes (`src/memory/search.ts`). */
+const RRF_K = 60;
+
+/**
+ * How relevant each candidate lesson is to the message, 0..1 (P5).
+ *
+ * Without a ranking by meaning this is the share of the message's words a lesson contains. With one, the word ranking
+ * and the ranking by meaning are merged by rank (reciprocal rank fusion, `1 / (K + rank)` for each ranking a lesson is
+ * in), so a lesson both rankings put near the top outranks one only a single ranking likes. A value is scaled so that
+ * first place in both rankings is 1.
+ */
+export function fuseRelevance(
+  candidates: readonly Lesson[], queryTerms: ReadonlySet<string>, semantic?: ReadonlyMap<number, number>,
+): Map<number, number> {
+  const words = candidates
+    .map((lesson) => ({ id: lesson.id, score: relevance(queryTerms, lesson.text) }))
+    .filter((item) => item.score > 0);
+  const out = new Map<number, number>();
+  const meaning = semantic && semantic.size > 0
+    ? candidates.map((lesson) => ({ id: lesson.id, score: semantic.get(lesson.id) ?? 0 })).filter((item) => item.score > 0)
+    : [];
+  if (meaning.length === 0) {
+    for (const item of words) out.set(item.id, item.score);
+    return out;
+  }
+  const byScore = (a: { id: number; score: number }, b: { id: number; score: number }) => b.score - a.score || b.id - a.id;
+  const fused = new Map<number, number>();
+  for (const ranking of [words.sort(byScore), meaning.sort(byScore)]) {
+    for (const [rank, item] of ranking.entries()) fused.set(item.id, (fused.get(item.id) ?? 0) + 1 / (RRF_K + rank + 1));
+  }
+  const best = 2 / (RRF_K + 1);
+  for (const [id, score] of fused) out.set(id, Math.min(1, score / best));
+  return out;
 }
 
 /** Candidate lessons of a turn, before relevance is weighed (for the lookup by meaning). */
@@ -441,16 +477,15 @@ export class LessonStore {
   forTurn(q: TurnLessonQuery): TurnLessons {
     const tools = q.tools ? new Set(q.tools) : null;
     const queryTerms = termsOf(q.query);
-    const scored = this.deps.repos.lessons
+    const candidates = this.deps.repos.lessons
       .candidates({ scopeKey: q.scopeKey, callerId: q.callerId, includeGlobal: q.includeGlobal })
-      .filter((lesson) => lesson.kind !== "tool" || (tools !== null && tools.has(lesson.subject)))
+      .filter((lesson) => lesson.kind !== "tool" || (tools !== null && tools.has(lesson.subject)));
+    const about = fuseRelevance(candidates, queryTerms, q.semantic);
+    const scored = candidates
       .map((lesson) => {
         const kind = lesson.kind as Exclude<LessonKind, "skill">;
         const named = lesson.kind === "tool" && queryTerms.has(lesson.subject.toLowerCase()) ? 0.5 : 0;
-        const meaning = Math.max(0, q.semantic?.get(lesson.id) ?? 0);
-        // Words or meaning, whichever finds the lesson more relevant.
-        const about = Math.max(relevance(queryTerms, lesson.text), meaning);
-        return { lesson, kind, score: about * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
+        return { lesson, kind, score: (about.get(lesson.id) ?? 0) * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
       })
       .sort((a, b) => b.score - a.score || b.lesson.id - a.lesson.id);
     const taken: Lesson[] = [];

@@ -267,6 +267,49 @@ describe("RM-2: episodes by meaning", () => {
   });
 });
 
+describe("RM-2: the date window is applied before the vector cut", () => {
+  /** One recent episode (the lowest id) behind more older episodes than the vector depth, all equally close in meaning. */
+  function crowded() {
+    const w = world({ embedder: conceptEmbedder() });
+    w.index.attach();
+    const recent = episodeIn(w.repos, { title: "Ship the app", request: "Deploy to production", result: "Recent", endedAt: T0 - 86_400_000 });
+    for (let i = 0; i < 45; i++) {
+      episodeIn(w.repos, { title: "Ship the app", request: "Deploy to production", result: `Old ${i}`, endedAt: T0 - 60 * 86_400_000 - i });
+    }
+    return { w, recent };
+  }
+
+  test("a recent match is not lost behind older vectors", async () => {
+    const { w, recent } = crowded();
+    expect(await w.tasks.idle(5_000)).toBe(true);
+    const hits = await w.semantic.episodes({ scopeKey: GROUP_SCOPE, callerId: ALICE, query: "publish", limit: 3, from: T0 - 7 * 86_400_000, now: T0 });
+    expect(hits.map((h) => h.episode.id)).toEqual([recent.id]);
+    w.stop();
+  });
+
+  test("session_search with sinceDays finds it through the tool", async () => {
+    const { w, recent } = crowded();
+    expect(await w.tasks.idle(5_000)).toBe(true);
+    const { createToolExecutor } = await import("../src/tools");
+    const { makeServices, toolCtx } = await import("./helpers");
+    const executor = createToolExecutor(silentLog);
+    const { port } = makePort(w.repos);
+    const services = makeServices(w.repos, port, { tools: executor });
+    services.semanticRecall = w.semantic;
+    const ctx = toolCtx(services, { callerId: ALICE, scopeKey: GROUP_SCOPE, caps: ["chat"] });
+    const realNow = Date.now;
+    Date.now = () => T0;
+    try {
+      const out = await executor.execute({ id: "c1", name: "session_search", argumentsJson: JSON.stringify({ query: "publish", sinceDays: 7 }) }, ctx);
+      expect(out.isError).toBe(false);
+      expect((JSON.parse(out.content) as { episodes: Array<{ episodeId: number }> }).episodes.map((e) => e.episodeId)).toEqual([recent.id]);
+    } finally {
+      Date.now = realNow;
+    }
+    w.stop();
+  });
+});
+
 describe("RM-2: lessons by meaning", () => {
   test("a lesson that says what the message is about in other words is picked, and a plain one without a word match is not", async () => {
     const w = world({ embedder: conceptEmbedder() });
@@ -286,5 +329,22 @@ describe("RM-2: lessons by meaning", () => {
     w.embedder.current = undefined;
     expect((await w.semantic.lessonSimilarities({ candidates: store.candidatesFor(scope), query: "how do we publish releases" })).size).toBe(0);
     w.stop();
+  });
+
+  test("rank fusion: a lesson ranked well by words and by meaning outranks one that only a single ranking likes; without meaning the words decide", () => {
+    const w = world();
+    const store = new LessonStore({ repos: w.repos, ledger: w.ledger, mode: () => "auto", toolExists: () => true, log: silentLog, now: w.clock.now });
+    const add = (text: string) => w.repos.lessons.add({ kind: "chat", scopeKey: GROUP_SCOPE, text, origin: "moderator", source: "turn", confidence: 0.6 }).lesson;
+    const both = add("alpha beta");
+    const wordsOnly = add("alpha beta gamma");
+    const meaningOnly = add("unrelated phrasing entirely");
+    const scope = { scopeKey: GROUP_SCOPE, callerId: ALICE, includeGlobal: false, query: "alpha beta gamma delta" };
+    // Words: wordsOnly (3 of 4 terms) first, both (2 of 4) second. Meaning: meaningOnly first, both second.
+    const semantic = new Map([[meaningOnly.id, 0.95], [both.id, 0.8]]);
+    expect(store.forTurn({ ...scope, semantic }).ids[0]).toBe(both.id);
+    // Without meaning (no embedding slot) the words decide, exactly as before.
+    const lexical = store.forTurn(scope).ids;
+    expect(lexical[0]).toBe(wordsOnly.id);
+    expect(lexical[1]).toBe(both.id);
   });
 });

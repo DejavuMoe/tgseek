@@ -146,6 +146,18 @@ test("a finished task is reported for learning with its lane, creator and outcom
   expect(runs).toHaveLength(1);
 });
 
+test("a task whose result cannot be delivered is reported as failed, not ok", async () => {
+  const runs: AutonomousRun[] = [];
+  const f = fixture(async () => reply("All checked."), { autonomous: (run) => void runs.push(run) });
+  f.fake.handlers.send = () => {
+    throw new Error("chat unreachable");
+  };
+  const taskId = await f.start(f.member());
+  await waitFor(() => !!f.background.get(taskId)?.finishedAt);
+  expect(f.background.get(taskId)?.status).toBe("failed");
+  expect(runs.map((run) => run.status)).toEqual(["failed"]);
+});
+
 test("only the starter and an owner read a task's instruction and step log", async () => {
   const f = fixture(({ abortSignal }) => untilAbort(abortSignal));
   // A turn handed over at its soft deadline passes its own tool work on in the instruction.

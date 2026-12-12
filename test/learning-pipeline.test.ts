@@ -617,6 +617,36 @@ describe("pipeline: what followed a lesson is counted (LN-2)", () => {
     expect(counts()).toEqual({ corrected: 1, praised: 1 });
   });
 
+  test("taking a dislike back and giving it again does not lower the lesson again; the lesson is never retired by toggling", () => {
+    const { h, lesson, react } = carried();
+    expect(react({ added: ["👎"] })).toBe(true);
+    expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.7);
+    for (let i = 0; i < 6; i++) {
+      expect(react({ removed: ["👎"] })).toBe(true);
+      expect(react({ added: ["👎"] })).toBe(true);
+    }
+    expect(h.repos.lessons.get(lesson.id)).toMatchObject({ confidence: expect.closeTo(0.7, 5), retiredAt: null, correctedCount: 1 });
+    // Likes are deduplicated the same way.
+    expect(react({ added: ["👍"] })).toBe(true);
+    expect(react({ removed: ["👍"] })).toBe(true);
+    expect(react({ added: ["👍"] })).toBe(true);
+    expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.75);
+  });
+
+  test("a retry counts as corrected without moving confidence, so a later dislike still lowers it once", () => {
+    const h = harness();
+    const lesson = h.addLesson("Reset steps first");
+    const first = h.turn({ userText: "How do I reset my router password", lessonIds: [lesson.id], replyMessageIds: ["r-1"] });
+    h.say(first, [["user", first.userText]]);
+    h.record(first);
+    h.clock.advance(MIN);
+    h.record(h.turn({ userText: "how can I reset the router password?" }));
+    expect(h.repos.lessons.get(lesson.id)).toMatchObject({ correctedCount: 1, confidence: 0.8 });
+    expect(h.pipeline.onReaction({ scopeKey: OWNER_DM, messageId: "r-1", userId: OWNER_ID, byOwner: true, added: ["👎"], removed: [] })).toBe(true);
+    expect(h.repos.lessons.get(lesson.id)).toMatchObject({ correctedCount: 1 });
+    expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.7);
+  });
+
   test("a correction in words counts once; asking the same thing again counts as corrected once, and a later correction does not double it", async () => {
     const { h, t, counts } = carried();
     h.clock.advance(MIN);

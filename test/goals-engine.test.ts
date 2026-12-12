@@ -238,6 +238,23 @@ describe("learning hook (LN-1)", () => {
     expect(runs[2]).toMatchObject({ laneKey: `goal:${admin.id}`, creatorUserId: null, creatorOrigin: null, trigger: "creator" });
   });
 
+  test("the outcome follows the delivery: a report that could not be sent is a failed run, never 'ok'", async () => {
+    const runs: AutonomousRun[] = [];
+    const f = fixture(() => ({ text: "Something to report." }), { autonomous: (run) => void runs.push(run) });
+    f.fake.handlers.send = () => {
+      throw new Error("chat unreachable");
+    };
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch", objective: "Watch it", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    f.engine.tick();
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
+    expect(f.repos.goals.latestRun(goal.id)).toMatchObject({ status: "failed" });
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.status).toBe("failed");
+    expect(runs.some((run) => run.status === "ok")).toBe(false);
+  });
+
   test("a failing hook never fails the run", async () => {
     const f = fixture(() => ({ text: "Fine." }), { autonomous: () => { throw new Error("hook broke"); } });
     const goal = f.engine.create({

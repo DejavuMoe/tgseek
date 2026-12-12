@@ -219,7 +219,20 @@ export class OutcomesRepo {
    * and `praised_count`). True once per turn and polarity, however often the turn's feedback flips back and forth.
    */
   claimFeedbackCount(turnId: string, feedback: -1 | 1): boolean {
-    const bit = feedback < 0 ? 1 : 2;
+    return this.claimBit(turnId, feedback < 0 ? 1 : 2);
+  }
+
+  /**
+   * Claims the right to move the confidence of the lessons a turn carried for its feedback of one polarity. True once per
+   * turn and polarity: taking a reaction back and giving it again never lowers or raises a lesson twice. It is kept apart
+   * from the count, because a retry counts as corrected without touching confidence.
+   */
+  claimFeedbackAdjustment(turnId: string, feedback: -1 | 1): boolean {
+    return this.claimBit(turnId, feedback < 0 ? 4 : 8);
+  }
+
+  /** `feedback_counted` bits: 1 corrected counted, 2 praised counted, 4 corrected confidence applied, 8 praised confidence applied. */
+  private claimBit(turnId: string, bit: number): boolean {
     return this.db
       .query("UPDATE turn_outcomes SET feedback_counted = feedback_counted | ? WHERE turn_id = ? AND (feedback_counted & ?) = 0")
       .run(bit, turnId, bit).changes > 0;
