@@ -67,6 +67,7 @@ Some things are quicker as a command than as a sentence. Commands work the same 
 | --- | --- |
 | `/help` | Lists the commands you may use in this conversation. |
 | `/me` | Shows your role here, what you may use, and what the bot remembers about you. What you told the bot in private is shown only in your direct chat. |
+| `/learned` | Shows what the bot has learned here about you and for you: how it answers you, what it noted about you in this conversation, the parts of your profile shown here. An owner also sees what it learned for the whole conversation. It only shows; to delete what the bot remembers about you send `/forget me`, and undoing a single learned item is up to an owner. |
 | `/forget me` | Deletes what the bot remembers about you: your profile and its records of earlier work for you in this conversation. |
 
 A plugin can add commands of its own. They appear in `/help` only where the plugin is switched on and only for people who may use them; on Telegram the same list is shown in the command menu. The **Runtime** view of a plugin lists its commands, who may use each one and where it works.

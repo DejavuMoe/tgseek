@@ -259,8 +259,9 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 9e.1 | Send `/help` in a group the bot answers in, and in the owner's direct chat | A list with `/help`, `/me` and `/forget`, in the conversation's language, at once: no model is called. On Telegram (`channel-telegram` ≥ `2.3.0`) the command menu shows the same list. |
+| 9e.1 | Send `/help` in a group the bot answers in, and in the owner's direct chat | A list with `/help`, `/me`, `/learned` and `/forget`, in the conversation's language, at once: no model is called. On Telegram (`channel-telegram` ≥ `2.3.0`) the command menu shows the same list. |
 | 9e.2 | A member sends `/me`, then `/forget me` | Their role, what they may use and what the bot remembers about them; then a count of deleted profile entries and records. A member of a group that is not open gets no answer to either. |
+| 9e.3 | A member sends `/learned` after the bot learned something about them in a group (a correction, a profile entry); an owner sends it in the same group and in their direct chat | The member sees only what was learned about and for them there, with a pointer to `/forget me`. The owner also sees the group's own lessons, and the lessons that hold everywhere only in their direct chat. Nothing is changed and no model is called; a member of a group that is not open gets no answer. |
 | 9e.3 ⚠️ | Build the `observer-llm` template (`bun create tgseek-plugin recap --template observer-llm`, `bun install && bun run build`) and upload it with **Manual install** | The review shows risk `elevated` and the entries `observe:message`, `llm`, `command:recap`, `chat-history`. Installed disabled. |
 | 9e.4 ⚠️ | Enable it and open **Runtime** | **Where it runs** says it is off everywhere. `/help` in a group does not list `/recap`. |
 | 9e.5 | Switch it on in group A, write a few messages there, send `/recap` | A summary of those messages. **Runtime → Model budget** shows tokens used today. Group B still has no `/recap`, and nothing written in group B appears in a recap of group A. |

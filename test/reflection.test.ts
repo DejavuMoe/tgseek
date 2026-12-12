@@ -3,8 +3,12 @@ import type { AgentTrace, NewAgentTrace } from "../src/db/repo/traces";
 import {
   EARLY_GAP_MS, EARLY_IDLE_MS, evidenceGroups, parseReflectionPlan, REFLECTION_CURSOR_KEY, REFLECTION_PROMPT,
 } from "../src/learning/reflection";
+import {
+  EVIDENCE_LANES, GROUP_EPISODE_CHARS, GROUP_EPISODES, GROUP_EXCERPT_CHARS, LANE_EXCERPT_CHARS, LANE_TURNS,
+} from "../src/learning/evidence";
+import type { LearningOrigin } from "../src/db/repo/outcomes";
 import { GROUP_ID, GROUP_SCOPE, INSTANCE, OWNER_DM, OWNER_ID, PLATFORM } from "./helpers";
-import { closeAll, DAY, HOUR, learningWorld, MIN, T0, type WorldOptions } from "./learning-helpers";
+import { closeAll, DAY, HOUR, learningWorld, MIN, outcome, storeEpisode, T0, type WorldOptions } from "./learning-helpers";
 
 afterEach(closeAll);
 
@@ -510,5 +514,316 @@ describe("early passes and traces", () => {
     expect(h.reflection.startNightly()).toBe(true);
     await h.tasks.idle(2_000);
     expect(h.seen).toHaveLength(1);
+  });
+});
+
+describe("what happened around the records (LN-4)", () => {
+  const EPISODES = "## Episodes of the same source";
+  const TRANSCRIPTS = "## Transcript excerpts of the same source";
+
+  type Turn = { user: string; reply?: string; tool?: { name: string; error?: string }; at?: number; origin?: LearningOrigin; callerId?: string };
+  type Lane = { laneKey: string; scopeKey: string; callerId: string; origin: LearningOrigin; turns: Turn[]; episode?: { title: string; request?: string; ended?: number } };
+
+  let seq = 0;
+  /** Writes the transcript, the outcome of every turn and, when asked, one episode over them. Returns the turn ids. */
+  function lane(h: ReturnType<typeof setup>, l: Lane): string[] {
+    const ids: string[] = [];
+    let first = 0;
+    let last = 0;
+    for (const turn of l.turns) {
+      const turnId = `lane-turn-${++seq}`;
+      ids.push(turnId);
+      const at = turn.at ?? T0 - 2 * HOUR + seq * 1_000;
+      const callerId = turn.callerId ?? l.callerId;
+      const base = { scopeKey: l.scopeKey, laneKey: l.laneKey, turnId, callerId };
+      let n = 0;
+      const put = (kind: "user" | "tool_call" | "tool_result" | "assistant", content: string, extra: { toolName?: string; meta?: Record<string, unknown> } = {}) => {
+        const id = h.repos.sessionEvents.append({ ...base, seq: n++, kind, content, createdAt: at, ...extra });
+        first ||= id;
+        last = id;
+      };
+      put("user", turn.user, { meta: { auth: { owner: l.origin === "owner", caps: ["chat"] } } });
+      if (turn.tool) {
+        put("tool_call", "{}", { toolName: turn.tool.name });
+        put("tool_result", turn.tool.error ?? "fine", { toolName: turn.tool.name, meta: { isError: Boolean(turn.tool.error) } });
+      }
+      if (turn.reply) put("assistant", turn.reply);
+      h.repos.outcomes.record(outcome({ turnId, scopeKey: l.scopeKey, laneKey: l.laneKey, callerId, origin: turn.origin ?? l.origin, startedAt: at, endedAt: at + 500 }));
+    }
+    if (l.episode) {
+      storeEpisode(h.repos, {
+        scopeKey: l.scopeKey, laneKey: l.laneKey, callerId: l.callerId, title: l.episode.title, request: l.episode.request ?? `request of ${l.episode.title}`,
+        actions: "github_search ×2", result: `result of ${l.episode.title}`, turnCount: l.turns.length, firstEventId: first, lastEventId: last,
+        startedAt: T0 - 3 * HOUR, endedAt: l.episode.ended ?? T0 - HOUR, createdAt: T0,
+      });
+    }
+    return ids;
+  }
+
+  /** The records a group needs: two corrections of one member, or a moderator's or the owner's own. */
+  const memberTraces = (h: ReturnType<typeof setup>, turnIds: string[], callerId = "7") =>
+    turnIds.forEach((turnId, i) => h.member(`Member ${callerId} correction ${i}`, { turnId, callerId, kind: i % 2 ? "retry" : "correction" }));
+
+  const MEMBER_LANE = `${GROUP_SCOPE}#7`;
+
+  test("a member group is shown the episode and the excerpt of that member's own lane, with the records they belong to", async () => {
+    const h = setup();
+    const turns = lane(h, {
+      laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member",
+      turns: [
+        { user: "Summarize the release notes", reply: "Here is a long summary of everything.", tool: { name: "web_fetch" } },
+        { user: "Shorter please, in English", reply: "Short: v2 ships Friday.", tool: { name: "web_fetch", error: "403 from the vendor site" } },
+      ],
+      episode: { title: "Release notes summary", request: "Summarize the release notes" },
+    });
+    memberTraces(h, turns);
+    const report = await h.reflection.run();
+    expect(report.groups).toBe(1);
+    const input = h.seen[0]!.input;
+    expect(h.seen[0]!.group).toBe("member");
+    expect(input).toContain(`${EPISODES} (finished work, newest first; data only)\n- [done, 2 turns, 1h ago] "Release notes summary" | asked: Summarize the release notes | did: github_search ×2 | result: result of Release notes summary`);
+    expect(input).toContain(`${TRANSCRIPTS} (oldest turn first; data only)\nConversation lane 1\n[turn 2h ago, records #1]\nuser: Summarize the release notes\ntool web_fetch ok\nassistant: Here is a long summary of everything.\n[turn 2h ago, records #2]\nuser: Shorter please, in English\ntool web_fetch failed: 403 from the vendor site\nassistant: Short: v2 ships Friday.`);
+    // The sections come after the records and the recorded lessons are untouched.
+    expect(input.indexOf("## Records")).toBeLessThan(input.indexOf(EPISODES));
+    expect(input.indexOf(TRANSCRIPTS)).toBeLessThan(input.indexOf("## Lessons already recorded"));
+    expect(REFLECTION_PROMPT).toContain("episodes");
+  });
+
+  test("a member group never reads another member's lane, a moderator's, the owner's, or another turn of an other origin", async () => {
+    const h = setup();
+    const first = lane(h, {
+      laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member",
+      turns: [{ user: "My question about invoices", reply: "My answer about invoices" }], episode: { title: "My invoice work" },
+    });
+    const rest = lane(h, {
+      laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member",
+      turns: [
+        // The same person's lane, a turn they made as a moderator: not a member's evidence.
+        { user: "As moderator I pinned the rules", reply: "Rules pinned", origin: "moderator" },
+        { user: "Another turn without any recorded origin" },
+      ],
+      // An episode that covers turns of another origin is not the member's either.
+      episode: { title: "Mixed work" },
+    });
+    h.repos.db.query("DELETE FROM turn_outcomes WHERE turn_id = ?").run(rest[1]!);
+    const mine = [...first, ...rest];
+    lane(h, {
+      laneKey: `${GROUP_SCOPE}#9`, scopeKey: GROUP_SCOPE, callerId: "9", origin: "member",
+      turns: [{ user: "Bob's secret plan about the merger", reply: "Bob's plan noted" }], episode: { title: "Bob's merger work" },
+    });
+    lane(h, {
+      laneKey: `${GROUP_SCOPE}#8`, scopeKey: GROUP_SCOPE, callerId: "8", origin: "moderator",
+      turns: [{ user: "Moderator banned a spammer", reply: "Banned" }], episode: { title: "Moderation work" },
+    });
+    lane(h, {
+      laneKey: OWNER_DM, scopeKey: OWNER_DM, callerId: OWNER_ID, origin: "owner",
+      turns: [{ user: "Owner's private vault question", reply: "Owner's private answer" }], episode: { title: "Owner's vault work" },
+    });
+    // Another conversation of the same member.
+    lane(h, {
+      laneKey: "main:chat:-100456#7", scopeKey: "main:chat:-100456", callerId: "7", origin: "member",
+      turns: [{ user: "Question in the other group" }], episode: { title: "Other group work" },
+    });
+    memberTraces(h, [mine[0]!, mine[1]!, mine[2]!]);
+
+    await h.reflection.run();
+    const input = h.seen[0]!.input;
+    expect(input).toContain("My question about invoices");
+    expect(input).toContain('"My invoice work"');
+    for (const hidden of ["moderator I pinned", "Rules pinned", "without any recorded origin", "Mixed work", "Bob's", "merger", "Moderator banned", "Moderation work", "vault", "Owner's", "other group", "Other group"]) {
+      expect(input, hidden).not.toContain(hidden);
+    }
+  });
+
+  test("an owner group reads only owner lanes; a moderator group only the moderators' lanes of its conversation", async () => {
+    const h = setup();
+    const owner = lane(h, {
+      laneKey: OWNER_DM, scopeKey: OWNER_DM, callerId: OWNER_ID, origin: "owner",
+      turns: [{ user: "Write the weekly notes", reply: "Notes written", tool: { name: "kb_write" } }], episode: { title: "Weekly notes" },
+    });
+    const member = lane(h, {
+      laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member",
+      turns: [{ user: "Member private question about salaries", reply: "Member answer" }], episode: { title: "Member salary work" },
+    });
+    const mod = lane(h, {
+      laneKey: `${GROUP_SCOPE}#8`, scopeKey: GROUP_SCOPE, callerId: "8", origin: "moderator",
+      turns: [{ user: "Pin the schedule", reply: "Pinned" }], episode: { title: "Schedule pinning" },
+    });
+    const otherMod = lane(h, {
+      laneKey: "main:chat:-100456#8", scopeKey: "main:chat:-100456", callerId: "8", origin: "moderator",
+      turns: [{ user: "Moderation of the other group" }], episode: { title: "Other group moderation" },
+    });
+    h.trace({ turnId: owner[0]! });
+    h.moderator("Pin the schedule after posting it", { turnId: mod[0]! });
+    h.moderator("Other group note", { turnId: otherMod[0]!, scopeKey: "main:chat:-100456" });
+    h.member("Member correction", { turnId: member[0]! });
+    h.member("Member retry", { turnId: member[0]!, kind: "retry" });
+
+    await h.reflection.run();
+    const byGroup = new Map<string, string[]>();
+    for (const s of h.seen) byGroup.set(s.group, [...(byGroup.get(s.group) ?? []), s.input]);
+    const [ownerInput] = byGroup.get("owner")!;
+    expect(ownerInput).toContain("Write the weekly notes");
+    expect(ownerInput).toContain('"Weekly notes"');
+    for (const hidden of ["salaries", "Member", "Pin the schedule", "Schedule pinning", "other group", "Other group"]) expect(ownerInput, hidden).not.toContain(hidden);
+
+    const modInputs = byGroup.get("moderator")!;
+    expect(modInputs).toHaveLength(2);
+    const here = modInputs.find((input) => input.includes("Pin the schedule after posting it"))!;
+    expect(here).toContain('"Schedule pinning"');
+    expect(here).toContain("user: Pin the schedule");
+    for (const hidden of ["salaries", "Member", "weekly notes", "Weekly notes", "Moderation of the other group", "Other group"]) expect(here, hidden).not.toContain(hidden);
+    const there = modInputs.find((input) => input.includes("Other group note"))!;
+    expect(there).toContain("Moderation of the other group");
+    expect(there).not.toContain("Pin the schedule");
+
+    const [memberInput] = byGroup.get("member")!;
+    expect(memberInput).toContain("Member private question about salaries");
+    for (const hidden of ["weekly", "Weekly", "Pin the schedule", "Schedule pinning"]) expect(memberInput, hidden).not.toContain(hidden);
+  });
+
+  test("the amount read is bounded: turns, characters per lane and per group, lanes and episodes", async () => {
+    const h = setup();
+    const big = "x".repeat(5_000);
+    // One lane with many long turns.
+    const many = lane(h, {
+      laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member",
+      turns: Array.from({ length: LANE_TURNS + 6 }, (_, i) => ({ user: `Turn ${i} ${big}`, reply: `Reply ${i} ${big}`, tool: { name: "web_fetch", error: big } })),
+    });
+    memberTraces(h, many.slice(-2));
+    await h.reflection.run();
+    const input = h.seen[0]!.input;
+    const excerpt = input.slice(input.indexOf(TRANSCRIPTS), input.indexOf("## Lessons already recorded"));
+    expect(excerpt.length).toBeLessThanOrEqual(LANE_EXCERPT_CHARS + 200);
+    expect(excerpt).toContain("Conversation lane 1");
+    // Only the newest turns fit, and each text is cut.
+    expect(excerpt).toContain(`Turn ${LANE_TURNS + 5} `);
+    expect(excerpt).not.toContain("Turn 0 ");
+    expect(excerpt).not.toContain("x".repeat(400));
+    expect(input.length).toBeLessThan(20_000);
+  });
+
+  test("an owner's many lanes and episodes are cut to the lane, group and episode limits", async () => {
+    const h = setup();
+    const ids: string[] = [];
+    for (let i = 0; i < EVIDENCE_LANES + 3; i++) {
+      ids.push(...lane(h, {
+        laneKey: `${OWNER_DM}#lane${i}`, scopeKey: OWNER_DM, callerId: OWNER_ID, origin: "owner",
+        turns: Array.from({ length: 3 }, (_, j) => ({ user: `Lane ${i} turn ${j} ${"y".repeat(600)}`, reply: "z".repeat(600), at: T0 - 2 * HOUR + i * 1_000 + j })),
+        episode: { title: `Episode of lane ${i} ${"t".repeat(300)}`, request: "q".repeat(900), ended: T0 - HOUR - i * MIN },
+      }));
+    }
+    // Several more episodes on the newest lane.
+    for (let k = 0; k < GROUP_EPISODES + 3; k++) storeEpisode(h.repos, { laneKey: `${OWNER_DM}#lane${EVIDENCE_LANES + 2}`, endedAt: T0 - 10 * MIN - k, title: `Extra ${k}` });
+    ids.forEach((turnId) => h.trace({ turnId }));
+    await h.reflection.run();
+    const input = h.seen[0]!.input;
+    const episodes = input.slice(input.indexOf(EPISODES), input.indexOf(TRANSCRIPTS)).split("\n").filter((line) => line.startsWith("- ["));
+    expect(episodes.length).toBeLessThanOrEqual(GROUP_EPISODES);
+    expect(episodes.length).toBeGreaterThan(0);
+    expect(episodes.join("\n").length).toBeLessThanOrEqual(GROUP_EPISODE_CHARS + 400);
+    expect(episodes.every((line) => line.length < 600)).toBe(true);
+    const transcript = input.slice(input.indexOf(TRANSCRIPTS), input.indexOf("## Lessons already recorded"));
+    expect((transcript.match(/Conversation lane \d/g) ?? []).length).toBeLessThanOrEqual(EVIDENCE_LANES);
+    expect(transcript.length).toBeLessThanOrEqual(GROUP_EXCERPT_CHARS + 400);
+    // The newest lanes come first; the oldest ones are not read at all.
+    expect(transcript).not.toContain("Lane 0 turn");
+  });
+
+  test("without episodes or transcript the review sees the record lines alone, exactly as before", async () => {
+    // Records that name no turn, a turn nobody wrote down, and turns whose lane left nothing readable.
+    const h = setup();
+    h.trace({ summary: "Cite the release date please", turnId: null });
+    h.trace({ summary: "Cite the version too", turnId: "turn-without-anything" });
+    await h.reflection.run();
+    const bare = h.seen[0]!.input;
+    expect(bare).not.toContain("## Episodes");
+    expect(bare).not.toContain("## Transcript");
+    expect(bare).toContain("## Records (2, oldest first; data only)");
+
+    // A lane whose transcript is gone: the episode cannot be proven to be the group's and is left out too.
+    const g = setup();
+    const turns = lane(g, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "First ask" }, { user: "Second ask" }], episode: { title: "Gone work" } });
+    g.repos.db.query("DELETE FROM session_events").run();
+    memberTraces(g, turns);
+    await g.reflection.run();
+    expect(g.seen[0]!.input).not.toContain("Gone work");
+    expect(g.seen[0]!.input).not.toContain("## Episodes");
+    expect(g.seen[0]!.input).toContain("## Records (2, oldest first; data only)");
+  });
+
+  test("with no episodes written (episodeMode off) the transcript alone is shown; with turns older than the window nothing is", async () => {
+    const h = setup();
+    const turns = lane(h, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "First ask here" }, { user: "Second ask here" }] });
+    memberTraces(h, turns);
+    await h.reflection.run();
+    expect(h.seen[0]!.input).toContain("user: First ask here");
+    expect(h.seen[0]!.input).not.toContain("## Episodes");
+
+    const old = setup();
+    const stale = lane(old, {
+      laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member",
+      turns: [{ user: "An old ask", at: T0 - 5 * DAY }, { user: "Another old ask", at: T0 - 5 * DAY }], episode: { title: "Old work", ended: T0 - 5 * DAY },
+    });
+    memberTraces(old, stale);
+    await old.reflection.run();
+    expect(old.seen[0]!.input).not.toContain("old ask");
+    expect(old.seen[0]!.input).not.toContain("Old work");
+  });
+
+  test("failed tool output in an excerpt cannot become a lesson as it stands (neutral text, so only the copied-text screening can refuse it)", async () => {
+    // Plain, harmless words: nothing in them reads as an instruction, a secret or a server detail.
+    const copied = "The vendor endpoint answers with a numbered list of invoice summaries sorted by date";
+    const run = async (toolError: string | undefined) => {
+      const h = setup();
+      const turns = lane(h, {
+        laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member",
+        turns: [{ user: "Fetch the vendor page", tool: { name: "web_fetch", error: toolError }, reply: "It failed" }, { user: "Try again", reply: "Failed again" }],
+      });
+      const records = turns.map((turnId, i) => h.member(i === 0 ? "Fetch the vendor page" : "Try again", { turnId, kind: i === 0 ? "correction" : "retry" }));
+      h.plans.member = { ...EMPTY, lessons: [{ text: copied, about: "speaker", evidence: [records[0]!.id] }] };
+      return { h, report: await h.reflection.run() };
+    };
+    // Control: the same sentence, with no tool output in the excerpt to copy it from, is a valid lesson.
+    const control = await run(undefined);
+    expect(control.report.lessonsAdded).toBe(1);
+    expect(control.h.live().map((l) => l.text)).toEqual([copied]);
+
+    const { h, report } = await run(copied);
+    expect(h.seen[0]!.input).toContain(`tool web_fetch failed: ${copied}`);
+    expect(report.lessonsAdded).toBe(0);
+    expect(report.rejected).toBe(1);
+    expect(h.live()).toEqual([]);
+  });
+
+  test("an episode is attached only when all of its turns are readable, inside the window and the group's own", async () => {
+    const h = setup();
+    const episodeOver = (turnIds: string[], title: string, over: { startedAt?: number; turnCount?: number } = {}) => {
+      const events = h.repos.sessionEvents.laneRange(MEMBER_LANE, 0, Number.MAX_SAFE_INTEGER, 500).filter((turn) => turnIds.includes(turn.turnId)).flatMap((turn) => turn.events);
+      storeEpisode(h.repos, {
+        scopeKey: GROUP_SCOPE, laneKey: MEMBER_LANE, callerId: "7", title, request: title, turnCount: over.turnCount ?? turnIds.length,
+        firstEventId: events[0]!.id, lastEventId: events[events.length - 1]!.id, startedAt: over.startedAt ?? T0 - 3 * HOUR, endedAt: T0 - HOUR,
+      });
+    };
+    const good = lane(h, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "Good ask one" }, { user: "Good ask two" }] });
+    const mixed = lane(h, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "Mixed ask one" }, { user: "Mixed ask two", origin: "moderator" }] });
+    const pruned = lane(h, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "Pruned ask one" }, { user: "Pruned ask two" }] });
+    const stale = lane(h, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "Stale ask one" }, { user: "Stale ask two", at: T0 - 4 * DAY }] });
+    const early = lane(h, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "Early ask one" }, { user: "Early ask two" }] });
+    const overstated = lane(h, { laneKey: MEMBER_LANE, scopeKey: GROUP_SCOPE, callerId: "7", origin: "member", turns: [{ user: "Counted ask one" }, { user: "Counted ask two" }] });
+    episodeOver(good, "Good episode");
+    episodeOver(mixed, "Mixed episode");
+    episodeOver(pruned, "Pruned episode");
+    episodeOver(stale, "Stale episode");
+    episodeOver(early, "Early episode", { startedAt: T0 - 5 * DAY });
+    episodeOver(overstated, "Overstated episode", { turnCount: 3 });
+    // One turn of the "pruned" episode is gone from the transcript, and one of the "stale" one is older than the window.
+    h.repos.db.query("DELETE FROM session_events WHERE turn_id = ?").run(pruned[0]!);
+    memberTraces(h, [good[0]!, good[1]!]);
+
+    await h.reflection.run();
+    const input = h.seen[0]!.input;
+    expect(input).toContain('"Good episode"');
+    for (const hidden of ["Mixed episode", "Pruned episode", "Stale episode", "Early episode", "Overstated episode"]) expect(input, hidden).not.toContain(hidden);
   });
 });

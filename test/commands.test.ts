@@ -61,7 +61,7 @@ function entry(pluginId: string, name: string, over: Partial<PluginCommandEntry>
   };
 }
 
-function world(opts: { failSend?: boolean } = {}) {
+function world(opts: { failSend?: boolean; scrub?: (text: string) => string } = {}) {
   const repos = freshRepos();
   const scopes = new PluginScopes(repos.pluginScopes);
   const hooks = new PluginHooks({ scopes, log: silentLog });
@@ -81,7 +81,7 @@ function world(opts: { failSend?: boolean } = {}) {
   };
   const log = new RecordingLogger({ test: true });
   const warnings = log.warnings;
-  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, log });
+  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, ...(opts.scrub ? { scrub: opts.scrub } : {}), log });
   /** Matches and runs `text` as `caller` would send it; returns what the bot said (null: not a command here). */
   const send = async (text: string, scopeKey: string, caller: Partial<Omit<CommandCall["caller"], "caps">> & { caps?: Iterable<Capability> } = {}, extra: Partial<CommandCall> = {}) => {
     const scope = scopeFromKey(scopeKey);
@@ -168,7 +168,9 @@ describe("CommandRouter.match", () => {
     w.scopes.declare("tooly", TOOLS_ONLY);
     const rogue = entry("tooly", "help");
     w.hooks.registerCommand(rogue);
+    w.hooks.registerCommand(entry("tooly", "learned"));
     expect(w.router.match("/help", scopeFromKey(GROUP_SCOPE), "tgseek_bot")).toMatchObject({ kind: "core", name: "help" });
+    expect(w.router.match("/learned", scopeFromKey(GROUP_SCOPE), "tgseek_bot")).toMatchObject({ kind: "core", name: "learned" });
   });
 });
 
@@ -274,6 +276,7 @@ describe("/help", () => {
       `<b>${t("en", "chat.command.help.title")}</b>`,
       `/help — ${t("en", "chat.command.help.help")}`,
       `/me — ${t("en", "chat.command.help.me")}`,
+      `/learned — ${t("en", "chat.command.help.learned")}`,
       `/forget — ${t("en", "chat.command.help.forget")}`,
       "/hello <code>&lt;name&gt;</code> — Greets &lt;you&gt; in English",
     ]);
@@ -445,6 +448,240 @@ describe("/forget", () => {
   });
 });
 
+describe("/learned", () => {
+  const lesson = (repos: Repos, over: { kind: "global" | "chat" | "member" | "tool"; scopeKey: string; subject?: string; text: string; origin?: "owner" | "moderator" | "member" }) =>
+    repos.lessons.add({ ...over, origin: over.origin ?? "owner", source: "reflection", confidence: 0.7 }).lesson;
+  const note = (repos: Repos, scopeKey: string, fact: string, targetUserId: string | null, source: "auto" | "tool" | "reflection" = "auto") =>
+    repos.memories.save({ scopeKey, targetUserId, fact, createdBy: targetUserId ?? OWNER_ID, source });
+  const work = (repos: Repos, scopeKey: string, callerId: string) => repos.episodes.insert({
+    scopeKey, threadId: "", laneKey: `${scopeKey}#${callerId}`, callerId, authority: { owner: false, caps: ["chat"] }, title: "Work", request: "r",
+    actions: "", result: "", outcome: "done", tools: [], turnCount: 1, firstEventId: 0, lastEventId: 0, startedAt: 1, endedAt: 2,
+  });
+  const counts = (repos: Repos) => ({
+    lessons: repos.lessons.list({ limit: 500 }).length,
+    retired: repos.lessons.list({ retired: true, limit: 500 }).length,
+    memories: repos.memories.listFiltered(GROUP_SCOPE, { limit: 100, includeExpired: true }).length,
+    events: repos.learningEvents.list({ limit: 500 }).length,
+  });
+
+  /** A group with items of two members, of the conversation, of another group and of the owner's everywhere. */
+  function seeded() {
+    const w = world();
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    lesson(w.repos, { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: "Answer Alice in English, briefly", origin: "member" });
+    lesson(w.repos, { kind: "member", scopeKey: GROUP_SCOPE, subject: BOB, text: "Bob wants every answer as a table", origin: "member" });
+    lesson(w.repos, { kind: "member", scopeKey: OTHER_GROUP, subject: ALICE, text: "Alice's lesson of the other group", origin: "member" });
+    lesson(w.repos, { kind: "chat", scopeKey: GROUP_SCOPE, text: "Use metric units in this group", origin: "moderator" });
+    lesson(w.repos, { kind: "chat", scopeKey: OTHER_GROUP, text: "The other group wants emoji" });
+    lesson(w.repos, { kind: "tool", scopeKey: GROUP_SCOPE, subject: "web_fetch", text: "Pass the full URL with its scheme" });
+    lesson(w.repos, { kind: "global", scopeKey: "global", text: "Never answer the owner with a list of options" });
+    note(w.repos, GROUP_SCOPE, "Alice runs the Berlin office", ALICE);
+    note(w.repos, GROUP_SCOPE, "Bob likes oolong tea", BOB);
+    note(w.repos, GROUP_SCOPE, "The group meets on Thursdays", null);
+    note(w.repos, GROUP_SCOPE, "Alice asked me to remember her badge number", ALICE, "tool");
+    note(w.repos, OTHER_GROUP, "Alice's note of the other group", ALICE);
+    w.profiles.save(INSTANCE, ALICE, { fact: "Call me Ali", interaction: true });
+    w.profiles.save(INSTANCE, ALICE, { fact: "I live in Berlin" });
+    w.profiles.save(INSTANCE, BOB, { fact: "Bob is a pilot", interaction: true });
+    work(w.repos, GROUP_SCOPE, ALICE);
+    work(w.repos, GROUP_SCOPE, ALICE);
+    work(w.repos, GROUP_SCOPE, BOB);
+    work(w.repos, OTHER_GROUP, ALICE);
+    return w;
+  }
+
+  test("a member sees what was learned about and for them in this conversation, and nothing of anyone else's", async () => {
+    const w = seeded();
+    const said = await w.send("/learned", GROUP_SCOPE);
+    expect(said).toHaveLength(1);
+    expect(said![0]).toMatchObject({ kind: "html", scopeKey: GROUP_SCOPE, opts: { replyTo: "41", record: false, markdown: false } });
+    const text = said![0]!.text;
+    expect(text.split("\n")).toEqual([
+      `<b>${t("en", "chat.command.learned.title")}</b>`,
+      "",
+      `<b>${t("en", "chat.command.learned.answering")}</b>`,
+      "• Answer Alice in English, briefly",
+      "",
+      `<b>${t("en", "chat.command.learned.notes")}</b>`,
+      "• Alice asked me to remember her badge number",
+      "• Alice runs the Berlin office",
+      "",
+      `<b>${t("en", "chat.command.learned.profile")}</b>`,
+      "• Call me Ali",
+      "",
+      t("en", "chat.command.learned.work", { n: 2 }),
+      "",
+      `<i>${t("en", "chat.command.learned.footer")}</i>`,
+    ]);
+    // Read only, with the pointer to /forget me and the word that undoing is the owner's.
+    expect(text).toContain("<code>/forget me</code>");
+    for (const hidden of ["Bob", "oolong", "table", "other group", "pilot", "metric", "Thursdays", "web_fetch", "options", "emoji", "I live in"]) {
+      expect(text, hidden).not.toContain(hidden);
+    }
+  });
+
+  test("it changes nothing: no lesson, memory, ledger entry or episode is added, retired or removed", async () => {
+    const w = seeded();
+    const before = { ...counts(w.repos), episodes: w.repos.episodes.count(GROUP_SCOPE), profile: w.profiles.list(INSTANCE, ALICE).length };
+    for (const caller of [{}, { id: OWNER_ID, isOwner: true }]) {
+      await w.send("/learned", GROUP_SCOPE, caller);
+      await w.send("/learned forget me please", GROUP_SCOPE, caller);
+    }
+    expect({ ...counts(w.repos), episodes: w.repos.episodes.count(GROUP_SCOPE), profile: w.profiles.list(INSTANCE, ALICE).length }).toEqual(before);
+  });
+
+  test("an owner also sees what was learned for the conversation as a whole, never another member's lesson, another conversation or what holds everywhere", async () => {
+    const w = seeded();
+    const text = (await w.send("/learned", GROUP_SCOPE, { id: OWNER_ID, isOwner: true }))![0]!.text;
+    expect(text.split("\n")).toEqual([
+      `<b>${t("en", "chat.command.learned.title")}</b>`,
+      "",
+      `<b>${t("en", "chat.command.learned.conversation")}</b>`,
+      "• Use metric units in this group",
+      "• <code>web_fetch</code> Pass the full URL with its scheme",
+      "",
+      `<b>${t("en", "chat.command.learned.recent")}</b>`,
+      "• The group meets on Thursdays",
+      "",
+      `<i>${t("en", "chat.command.learned.footer")}</i>`,
+    ].filter((line, i, all) => !(line === "" && all[i - 1] === "")));
+    for (const hidden of ["table", "other group", "emoji", "options", "Call me Ali", "badge", "Bob likes", "Berlin"]) expect(text, hidden).not.toContain(hidden);
+  });
+
+  test("in their own direct chat an owner also sees the lessons that hold everywhere; a member sees only that chat's items", async () => {
+    const w = seeded();
+    knownChat(w.repos, OWNER_DM, "en");
+    lesson(w.repos, { kind: "chat", scopeKey: OWNER_DM, text: "Keep the answers in this chat short" });
+    note(w.repos, OWNER_DM, "The owner prefers the 24-hour clock", OWNER_ID);
+    const owner = (await w.send("/learned", OWNER_DM, { id: OWNER_ID, isOwner: true, name: "Owner" }))![0]!.text;
+    expect(owner).toContain(`<b>${t("en", "chat.command.learned.global")}</b>\n• Never answer the owner with a list of options`);
+    expect(owner).toContain("• Keep the answers in this chat short");
+    expect(owner).toContain("• The owner prefers the 24-hour clock");
+    expect(owner).not.toContain("metric");
+    expect(owner).not.toContain("Alice");
+
+    // The same global lesson is never shown in a group, also not to the owner who wrote it.
+    expect((await w.send("/learned", GROUP_SCOPE, { id: OWNER_ID, isOwner: true }))![0]!.text).not.toContain("options");
+
+    // A member's own direct chat: the whole conversation is theirs, nothing else is.
+    knownChat(w.repos, dmScope(ALICE), "en");
+    note(w.repos, dmScope(ALICE), "Alice trains for a marathon", null);
+    lesson(w.repos, { kind: "chat", scopeKey: dmScope(ALICE), text: "Alice likes metric units", origin: "moderator" });
+    const own = (await w.send("/learned", dmScope(ALICE)))![0]!.text;
+    expect(own).toContain("• Alice trains for a marathon");
+    expect(own).toContain("• Alice likes metric units");
+    expect(own).toContain("• I live in Berlin");
+    for (const hidden of ["options", "Bob", "Use metric units in this group", "Answer Alice in English"]) expect(own, hidden).not.toContain(hidden);
+  });
+
+  test("what an owner sees in a group is posted into the group: another member's personal notes stay out, the conversation's own stay in", async () => {
+    const w = seeded();
+    note(w.repos, GROUP_SCOPE, "Carol's diagnosis is private", "9");
+    note(w.repos, GROUP_SCOPE, "The owner takes the early meeting", OWNER_ID);
+    note(w.repos, GROUP_SCOPE, "Typed by hand, not learned by the bot", null, "tool");
+    const text = (await w.send("/learned", GROUP_SCOPE, { id: OWNER_ID, isOwner: true }))![0]!.text;
+    // Group-level notes, the owner's own and the conversation's chat and tool lessons are shown ...
+    for (const shown of ["The group meets on Thursdays", "The owner takes the early meeting", "Use metric units in this group", "Pass the full URL with its scheme"]) {
+      expect(text, shown).toContain(shown);
+    }
+    // ... a fact about another member is not, whoever asks and however it was learned.
+    for (const hidden of ["Carol", "diagnosis", "Alice runs the Berlin office", "Bob likes oolong tea", "badge", "Typed by hand"]) expect(text, hidden).not.toContain(hidden);
+    // The same holds for a moderator or an admin: only the caller's own items.
+    const admin = (await w.send("/learned", GROUP_SCOPE, { id: "9", name: "Carol", isAdmin: true }))![0]!.text;
+    expect(admin).toContain("Carol's diagnosis is private");
+    for (const hidden of ["Alice", "Bob", "The group meets", "metric"]) expect(admin, hidden).not.toContain(hidden);
+  });
+
+  test("a secret is scrubbed before the text is cut or escaped, so a cut or an escape cannot hide it from the scrub", async () => {
+    const SERVER = "db&host<10.0.0.7>";
+    const w = world({ scrub: (text) => text.split(SERVER).join("[server]") });
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    const key = "sk-proj-abcdefghijklmnop1234567890";
+    // The key starts a few characters before the cut at 200; the server detail holds characters HTML escaping changes.
+    lesson(w.repos, { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: `${"a".repeat(190)} ${key} tail`, origin: "member" });
+    lesson(w.repos, { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: `Connect to ${SERVER} for reports`, origin: "member" });
+    const text = (await w.send("/learned", GROUP_SCOPE))![0]!.text;
+    expect(text).toContain("• Connect to [server] for reports");
+    expect(text).not.toContain("db&");
+    expect(text).not.toContain("db&amp;host");
+    expect(text).not.toContain("10.0.0.7");
+    // Cut after the redaction, a long text keeps the mask and none of the key's pieces.
+    expect(text).not.toContain("sk-proj");
+    expect(text).not.toContain("abcdefghij");
+    expect(text).toContain("a".repeat(150));
+  });
+
+  test("another member gets their own view of the same conversation, not Alice's", async () => {
+    const w = seeded();
+    const text = (await w.send("/learned", GROUP_SCOPE, { id: BOB, name: "Bob" }))![0]!.text;
+    expect(text).toContain("• Bob wants every answer as a table");
+    expect(text).toContain("• Bob likes oolong tea");
+    expect(text).toContain("• Bob is a pilot");
+    expect(text).toContain(t("en", "chat.command.learned.work", { n: 1 }));
+    for (const hidden of ["Alice", "Ali", "Berlin", "badge"]) expect(text, hidden).not.toContain(hidden);
+  });
+
+  test("nothing learned yet: says so, still points to /forget me", async () => {
+    const w = world();
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    const text = (await w.send("/learned", GROUP_SCOPE))![0]!.text;
+    expect(text.split("\n")).toEqual([
+      `<b>${t("en", "chat.command.learned.title")}</b>`,
+      "",
+      t("en", "chat.command.learned.empty"),
+      "",
+      `<i>${t("en", "chat.command.learned.footer")}</i>`,
+    ]);
+    expect(text).toContain("/forget me");
+  });
+
+  test("items are redacted, escaped, bounded and capped; an anonymous sender has nothing", async () => {
+    const w = world();
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    for (let i = 0; i < 11; i++) lesson(w.repos, { kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: `Lesson ${i} <b>bold</b> & ${"x".repeat(250)}`, origin: "member" });
+    const text = (await w.send("/learned", GROUP_SCOPE))![0]!.text;
+    const bullets = text.split("\n").filter((line) => line.startsWith("• "));
+    expect(bullets).toHaveLength(8);
+    expect(text).toContain(`<i>${t("en", "chat.command.learned.more", { n: 3 })}</i>`);
+    for (const line of bullets) {
+      expect(line).toContain("&lt;b&gt;bold&lt;/b&gt; &amp;");
+      expect([...line].length).toBeLessThan(2 + 200 * 6);
+    }
+    expect(text).not.toContain("<b>bold</b>");
+
+    const anonymous = (await w.send("/learned", GROUP_SCOPE, { id: null, name: "Group Admin", isAdmin: true, caps: [] }))![0]!.text;
+    expect(anonymous).toBe(t("en", "chat.command.learned.anonymous"));
+  });
+
+  test("the answer is in the chat's language, in English and in Chinese", async () => {
+    const w = seeded();
+    knownChat(w.repos, OTHER_GROUP, "zh-CN");
+    const zh = (await w.send("/learned", OTHER_GROUP))![0]!.text;
+    expect(zh.split("\n")).toEqual([
+      `<b>${t("zh-CN", "chat.command.learned.title")}</b>`,
+      "",
+      `<b>${t("zh-CN", "chat.command.learned.answering")}</b>`,
+      "• Alice's lesson of the other group",
+      "",
+      `<b>${t("zh-CN", "chat.command.learned.notes")}</b>`,
+      "• Alice's note of the other group",
+      "",
+      `<b>${t("zh-CN", "chat.command.learned.profile")}</b>`,
+      "• Call me Ali",
+      "",
+      t("zh-CN", "chat.command.learned.work", { n: 1 }),
+      "",
+      `<i>${t("zh-CN", "chat.command.learned.footer")}</i>`,
+    ]);
+    expect(t("zh-CN", "chat.command.learned.footer")).toContain("/forget me");
+    expect(t("en", "chat.command.learned.footer")).toContain("/forget me");
+    expect(zh).not.toContain("Answer Alice in English");
+    const en = (await w.send("/learned", GROUP_SCOPE))![0]!.text;
+    expect(en).toContain(t("en", "chat.command.learned.answering"));
+    expect(en).not.toContain(t("zh-CN", "chat.command.learned.answering"));
+  });
+});
+
 describe("the command menu", () => {
   test("holds the core's commands and those of the plugins the platform should offer, at most fifty", () => {
     const w = world();
@@ -455,6 +692,7 @@ describe("the command menu", () => {
     expect(w.router.menu("en", (id) => id === "tooly")).toEqual([
       { name: "help", description: t("en", "chat.command.help.help") },
       { name: "me", description: t("en", "chat.command.help.me") },
+      { name: "learned", description: t("en", "chat.command.help.learned") },
       { name: "forget", description: t("en", "chat.command.help.forget") },
       { name: "hello", description: "Hello in English" },
     ]);
@@ -562,6 +800,36 @@ describe("commands in the inbound pipeline", () => {
     const theirs = p.fake.sentTexts.at(-1)!;
     expect(theirs).not.toContain("mod_restrict");
     expect(theirs).not.toContain("Muting others");
+    expect(p.llm.calls).toHaveLength(0);
+    p.shutdown.abort();
+  });
+
+  test("/learned is answered by code without the model, and a member the bot does not serve gets nothing", async () => {
+    const p = pipeline();
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    p.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
+    p.repos.settings.updateChatConfig(GROUP_SCOPE, { locale: "en" });
+    p.repos.lessons.add({ kind: "member", scopeKey: GROUP_SCOPE, subject: ALICE, text: "Answer Alice in English", origin: "member", source: "turn" });
+
+    // Nobody granted `chat` to the group's members: no answer, no model call, nothing stored.
+    await p.deliver("/learned", sender(ALICE, { name: "Alice" }), group);
+    expect(p.fake.sent).toEqual([]);
+    expect(p.llm.calls).toHaveLength(0);
+
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    await p.deliver("/learned", sender(ALICE, { name: "Alice" }), group);
+    expect(p.fake.sentTexts.at(-1)).toContain("• Answer Alice in English");
+    expect(p.fake.sentTexts.at(-1)).toContain("/forget me");
+    await p.deliver("/learned", sender(BOB, { name: "Bob" }), group);
+    expect(p.fake.sentTexts.at(-1)).not.toContain("Answer Alice in English");
+    expect(p.llm.calls).toHaveLength(0);
+    p.shutdown.abort();
+  });
+
+  test("a direct message from a stranger gets no /learned answer", async () => {
+    const p = pipeline();
+    await p.deliver("/learned", sender(BOB, { name: "Bob" }), { messageId: "stranger-3" });
+    expect(p.fake.sent).toEqual([]);
     expect(p.llm.calls).toHaveLength(0);
     p.shutdown.abort();
   });
