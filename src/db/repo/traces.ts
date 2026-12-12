@@ -15,6 +15,8 @@ export const TRACE_KINDS = ["tool_error", "correction", "workflow", "feedback", 
 export type TraceKind = (typeof TRACE_KINDS)[number];
 /** Traces that say something went wrong: they count toward an early reflection. */
 export const SIGNAL_TRACE_KINDS: readonly TraceKind[] = ["tool_error", "correction", "retry"];
+/** Only what the member said can enter that member's reflection group. */
+export const MEMBER_TRACE_KINDS: readonly TraceKind[] = ["correction", "retry", "feedback"];
 
 /** Traces older than this are pruned by daily housekeeping and the reflection job. */
 export const TRACE_RETENTION_MS = 30 * 86_400_000;
@@ -168,13 +170,16 @@ export class TracesRepo {
       .map(toTrace);
   }
 
-  /** Conversations with signal traces newer than `afterId`, with how many and when the newest was written. */
+  /** Unread signals eligible for an evidence group. Ignored traces must not reset the idle timer either. */
   pendingSignals(afterId: number): Array<{ scopeKey: string; signals: number; lastAt: number; maxId: number }> {
     return this.db
       .query<{ scopeKey: string; signals: number; lastAt: number; maxId: number }, [number]>(
         `SELECT scope_key AS scopeKey, COUNT(*) AS signals, MAX(created_at) AS lastAt, MAX(id) AS maxId
          FROM agent_traces
-         WHERE id > ? AND (kind IN (${SIGNAL_TRACE_KINDS.map((k) => `'${k}'`).join(",")}) OR (kind = 'feedback' AND ok = 0))
+         WHERE id > ?
+           AND (origin IN ('owner', 'moderator') OR
+                (origin = 'member' AND caller_id <> '' AND kind IN (${MEMBER_TRACE_KINDS.map((k) => `'${k}'`).join(",")})))
+           AND (kind IN (${SIGNAL_TRACE_KINDS.map((k) => `'${k}'`).join(",")}) OR (kind = 'feedback' AND ok = 0))
          GROUP BY scope_key`,
       )
       .all(afterId);

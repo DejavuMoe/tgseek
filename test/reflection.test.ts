@@ -382,6 +382,26 @@ describe("what a pass reads", () => {
 });
 
 describe("early passes and traces", () => {
+  test("plugin reports, event errors and ineligible member traces neither trigger nor delay an early pass", async () => {
+    const h = setup();
+    const error = { scopeKey: GROUP_SCOPE, kind: "tool_error", createdAt: T0 - HOUR } as const;
+    h.trace({ ...error, origin: "untrusted", callerIsOwner: false, callerId: null, toolName: "plugin:example" });
+    h.trace({ ...error, origin: "autonomous" });
+    h.member("failed call", error);
+    h.member("anonymous correction", { callerId: null, createdAt: T0 - HOUR });
+    expect(h.repos.traces.pendingSignals(0)).toEqual([]);
+    expect(h.reflection.checkSignals(T0)).toBe(false);
+
+    h.trace(error);
+    h.moderator("failed call", error);
+    const last = h.member("wrong", { createdAt: T0 - 20 * MIN });
+    h.trace({ ...error, origin: "autonomous", createdAt: T0 });
+    expect(h.repos.traces.pendingSignals(0)).toEqual([{ scopeKey: GROUP_SCOPE, signals: 3, lastAt: last.createdAt, maxId: last.id }]);
+    expect(h.reflection.checkSignals(T0)).toBe(true);
+    await h.tasks.idle(2_000);
+    expect(h.seen.map((s) => s.group)).toEqual(["owner", "moderator"]);
+  });
+
   test("three unread signals in a conversation that went quiet start a pass, at most once an hour", async () => {
     const h = setup();
     for (const text of ["wrong", "still wrong", "no"]) h.member(text, { createdAt: T0 - 20 * MIN });

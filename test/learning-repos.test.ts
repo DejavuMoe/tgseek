@@ -334,7 +334,7 @@ describe("TracesRepo", () => {
     const repos = newRepos();
     expect(repos.traces.maxId()).toBe(0);
     const record = (scopeKey: string, kind: "correction" | "retry" | "tool_error" | "feedback" | "workflow" | "success", at: number, ok = false) =>
-      repos.traces.record({ scopeKey, kind, summary: kind, ok, createdAt: at })!;
+      repos.traces.record({ scopeKey, callerId: scopeKey === OWNER_DM ? OWNER_ID : "7", callerIsOwner: scopeKey === OWNER_DM, kind, summary: kind, ok, createdAt: at })!;
     const first = record(GROUP_SCOPE, "correction", T0);
     record(GROUP_SCOPE, "retry", T0 + 1);
     record(GROUP_SCOPE, "feedback", T0 + 2, true);

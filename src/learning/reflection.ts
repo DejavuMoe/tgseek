@@ -34,7 +34,7 @@ import { z } from "zod";
 import type { Repos } from "../db/repo";
 import { MAX_LESSON_CHARS, type Lesson } from "../db/repo/lessons";
 import type { LearningOrigin } from "../db/repo/outcomes";
-import { MAX_TRACE_SUMMARY_CHARS, SIGNAL_TRACE_KINDS, TRACE_RETENTION_MS, type AgentTrace, type TraceKind } from "../db/repo/traces";
+import { MAX_TRACE_SUMMARY_CHARS, MEMBER_TRACE_KINDS, SIGNAL_TRACE_KINDS, TRACE_RETENTION_MS, type AgentTrace, type TraceKind } from "../db/repo/traces";
 import { loadPersona } from "../llm/persona";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured, parseJsonAnswer } from "../llm/structured";
@@ -72,8 +72,6 @@ const SKILL_EXCERPT_CHARS = 1_200;
 const PREFS_CHARS = 2_000;
 /** Reflection runs on the `digest` slot, which answers with the `chat` model while it has none of its own. */
 const SLOT: ModelSlotName = "digest";
-/** What a member said; a member group shows nothing else. */
-const SAID_KINDS: readonly TraceKind[] = ["correction", "retry", "feedback"];
 
 const ids = z.array(z.number().int().positive()).max(30).catch([]);
 
@@ -236,7 +234,7 @@ export function evidenceGroups(traces: readonly AgentTrace[], cursor: number): E
     } else if (trace.origin === "moderator") {
       key = `moderator\n${trace.scopeKey}`;
       seed = { kind: "moderator", scopeKey: trace.scopeKey, callerId: null };
-    } else if (trace.origin === "member" && trace.callerId && SAID_KINDS.includes(trace.kind)) {
+    } else if (trace.origin === "member" && trace.callerId && MEMBER_TRACE_KINDS.includes(trace.kind)) {
       key = `member\n${trace.scopeKey}\n${trace.callerId}`;
       seed = { kind: "member", scopeKey: trace.scopeKey, callerId: trace.callerId };
     } else {
