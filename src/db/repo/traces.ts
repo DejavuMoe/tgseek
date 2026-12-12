@@ -15,13 +15,19 @@ export const TRACE_KINDS = ["tool_error", "correction", "workflow", "feedback", 
 export type TraceKind = (typeof TRACE_KINDS)[number];
 /** Traces that say something went wrong: they count toward an early reflection. */
 export const SIGNAL_TRACE_KINDS: readonly TraceKind[] = ["tool_error", "correction", "retry"];
+/** Only what the member said can enter that member's reflection group. */
+export const MEMBER_TRACE_KINDS: readonly TraceKind[] = ["correction", "retry", "feedback"];
+/** Early checks and reflection read the same recent evidence. */
+export const REFLECTION_WINDOW_MS = 72 * 3_600_000;
+export const MAX_RECENT_TRACES = 500;
+/** Signals required from one member in one conversation before a review. */
+export const MEMBER_MIN_SIGNALS = 2;
 
 /** Traces older than this are pruned by daily housekeeping and the reflection job. */
 export const TRACE_RETENTION_MS = 30 * 86_400_000;
 /** Longest stored summary, in characters. */
 export const MAX_TRACE_SUMMARY_CHARS = 400;
 const MAX_TOOL_NAME_CHARS = 64;
-const MAX_LIST = 500;
 
 export interface AgentTrace {
   id: number;
@@ -134,7 +140,7 @@ export class TracesRepo {
   /** Newest first. */
   recent(q: TraceQuery = {}): AgentTrace[] {
     const where: string[] = [];
-    const params: Record<string, string | number> = { n: Math.max(1, Math.min(q.limit ?? 100, MAX_LIST)) };
+    const params: Record<string, string | number> = { n: Math.max(1, Math.min(q.limit ?? 100, MAX_RECENT_TRACES)) };
     if (q.since !== undefined) {
       where.push("created_at >= $since");
       params.since = q.since;
@@ -168,16 +174,27 @@ export class TracesRepo {
       .map(toTrace);
   }
 
-  /** Conversations with signal traces newer than `afterId`, with how many and when the newest was written. */
-  pendingSignals(afterId: number): Array<{ scopeKey: string; signals: number; lastAt: number; maxId: number }> {
+  /** The full window qualifies a member, but only unread signals count toward the trigger and idle timer. */
+  pendingSignals(afterId: number, now = Date.now()): Array<{ scopeKey: string; signals: number; lastAt: number; maxId: number }> {
     return this.db
-      .query<{ scopeKey: string; signals: number; lastAt: number; maxId: number }, [number]>(
-        `SELECT scope_key AS scopeKey, COUNT(*) AS signals, MAX(created_at) AS lastAt, MAX(id) AS maxId
-         FROM agent_traces
-         WHERE id > ? AND (kind IN (${SIGNAL_TRACE_KINDS.map((k) => `'${k}'`).join(",")}) OR (kind = 'feedback' AND ok = 0))
+      .query<{ scopeKey: string; signals: number; lastAt: number; maxId: number }, [number, number]>(
+        `WITH recent AS (
+           SELECT id, scope_key, origin, caller_id, kind, ok, created_at FROM agent_traces
+           WHERE created_at >= ? ORDER BY created_at DESC, id DESC LIMIT ${MAX_RECENT_TRACES}
+         ), signals AS (
+           SELECT id, scope_key, origin, created_at,
+                  COUNT(*) OVER (PARTITION BY origin, scope_key, caller_id) AS caller_signals
+           FROM recent
+           WHERE (origin IN ('owner', 'moderator') OR
+                  (origin = 'member' AND caller_id <> '' AND kind IN (${MEMBER_TRACE_KINDS.map((k) => `'${k}'`).join(",")})))
+             AND (kind IN (${SIGNAL_TRACE_KINDS.map((k) => `'${k}'`).join(",")}) OR (kind = 'feedback' AND ok = 0))
+         )
+         SELECT scope_key AS scopeKey, COUNT(*) AS signals, MAX(created_at) AS lastAt, MAX(id) AS maxId
+         FROM signals
+         WHERE id > ? AND (origin <> 'member' OR caller_signals >= ${MEMBER_MIN_SIGNALS})
          GROUP BY scope_key`,
       )
-      .all(afterId);
+      .all(now - REFLECTION_WINDOW_MS, afterId);
   }
 
   /** The highest trace id (0 when there is none). */

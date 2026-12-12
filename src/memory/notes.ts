@@ -1,17 +1,17 @@
 /**
- * Curated notes: short Markdown digests that are injected whole.
+ * Curated notes: Markdown files reserved by the core.
  *
  * - `MEMORY.md` of a conversation: what the chat is about, who is who and its
  *   standing rules, rewritten by nightly consolidation from the strongest
  *   memories. It changes at most once a day, so the prompt layer that carries
  *   it stays cacheable.
- * - `LESSONS.md` in `global/`: written by the daily reflection. Its newest
- *   lines are shown to owner turns and to autonomous runs an owner started.
+ * - `LESSONS.md` in `global/`: a two-way mirror of global lessons. LessonStore
+ *   selects lessons for each turn from the database.
  * - `USER.md` in `global/`: an optional note the owner keeps about themselves
  *   and how they want to be served; shown to owner turns only.
  *
- * All three are ordinary knowledge-base files: readable and editable in the
- * console, redacted on read, and bounded here before they reach a prompt.
+ * All three are knowledge-base files, readable and editable in the console.
+ * This class bounds MEMORY.md and USER.md before they reach a prompt.
  */
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import { KnowledgeBaseError, type KnowledgeBase } from "./kb";
@@ -23,7 +23,6 @@ export const USER_NOTE_PATH = "USER.md";
 export const RESERVED_NOTE_PATHS: readonly string[] = [MEMORY_NOTE_PATH, LESSONS_NOTE_PATH, USER_NOTE_PATH];
 
 export const MEMORY_NOTE_MAX_CHARS = 2_000;
-export const LESSONS_TAIL_CHARS = 1_500;
 export const USER_NOTE_MAX_CHARS = 1_500;
 
 /**
@@ -44,20 +43,6 @@ const CACHE_MAX = 256;
 function clip(text: string, max: number): string {
   const chars = [...text];
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
-}
-
-/** The newest lines of a Markdown list that fit in `max` characters, in their original order. */
-export function tailLines(markdown: string, max: number): string {
-  const lines = markdown.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => /^\s*[-*]\s+\S/.test(line));
-  const kept: string[] = [];
-  let used = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    if (used + line.length + 1 > max) break;
-    kept.unshift(line);
-    used += line.length + 1;
-  }
-  return kept.join("\n");
 }
 
 export class CuratedNotes {
@@ -106,12 +91,6 @@ export class CuratedNotes {
     const saved = this.kb.write(scopeKey, MEMORY_NOTE_PATH, `${generatedLine(stamp)}\n${body}\n`);
     this.cache.delete(`${scopeKey}\n${MEMORY_NOTE_PATH}`);
     return saved;
-  }
-
-  /** The newest lessons of the daily reflection; null when there are none. */
-  lessonsTail(): string | null {
-    const text = this.read(GLOBAL_SCOPE_KEY, LESSONS_NOTE_PATH);
-    return text ? tailLines(text, LESSONS_TAIL_CHARS) || null : null;
   }
 
   /** The owner's own note about themselves; null when there is none. */

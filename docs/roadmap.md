@@ -106,9 +106,9 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 #### Fixes found while planning
 
-- [ ] **HY-1 · Early reflection counts only evidence that can teach.** `pendingSignals` (`src/db/repo/traces.ts`) counts a plugin's report and an event run's tool error towards the three signals that start a pass which then finds nothing to read.
-- [ ] **HY-2 · Remove `CuratedNotes.lessonsTail()`** (`src/memory/notes.ts`), which nothing calls, and correct the file header that says the tail of `LESSONS.md` is injected.
-- [ ] **HY-3 · A character budget for injected memories.** A turn injects up to 28 memory lines by count only.
+- [x] **HY-1 · Early reflection counts only evidence that can teach.** `pendingSignals` (`src/db/repo/traces.ts`) counts a plugin's report and an event run's tool error towards the three signals that start a pass which then finds nothing to read.
+- [x] **HY-2 · Remove `CuratedNotes.lessonsTail()`** (`src/memory/notes.ts`), which nothing calls, and correct the file header that says the tail of `LESSONS.md` is injected.
+- [x] **HY-3 · A character budget for injected memories.** A turn injects up to 28 memory lines by count only.
 - [ ] **HY-4 · The `python3` launcher of stdio MCP servers.** The allowlist names it and the image does not have it: resolve it through the toolbox (TB-1) or say so where the server is configured.
 
 #### Sandbox: an ordinary machine
