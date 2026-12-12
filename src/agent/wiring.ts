@@ -11,6 +11,7 @@ import type { KbIndex } from "../kb/index";
 import type { MultimodalClient } from "../llm/multimodal";
 import type { KnowledgeBase } from "../memory/kb";
 import type { PlaybookRegistry } from "../playbooks";
+import type { SandboxJobManager } from "../sandbox/jobs";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import type { SecretsVault } from "../secrets";
@@ -26,6 +27,8 @@ import { buildRuntimeSnapshot, type RuntimeSandboxSnapshot } from "./runtime-sna
 export interface CoreToolDeps {
   vault: SecretsVault;
   sandbox: SandboxRunner;
+  /** Owner-only long-running sandbox jobs (SB-7); without it the `sandbox_job_*` tools are not registered. */
+  jobs?: SandboxJobManager;
   skills: SkillManager;
   /** Button tokens of the skill tools (drafts in `confirm` mode). */
   actions: Pick<ActionTokenStore, "issue">;
@@ -38,7 +41,7 @@ export interface CoreToolDeps {
  */
 export function registerCoreTools(executor: ToolExecutor, deps: CoreToolDeps): void {
   executor.register(createSecretManageTool(deps.vault));
-  for (const tool of createSandboxTools(deps.sandbox)) executor.register(tool);
+  for (const tool of createSandboxTools(deps.sandbox, { jobs: deps.jobs })) executor.register(tool);
   // `skill_read` shows the read-only sandbox path of a skill's scripts to a caller who may use the sandbox (SK-2).
   deps.skills.scriptsDirFor = (ctx) => (deps.sandbox.canUse(ctx) ? deps.sandbox.skillScriptsDir(ctx.scope.key) : null);
   executor.register(deps.skills.tool());

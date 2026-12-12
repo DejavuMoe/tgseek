@@ -1,0 +1,345 @@
+import type { Db } from "../client";
+
+/** What a stored task is: a background task (`BackgroundTaskManager`) or a long-running sandbox job (`SandboxJobManager`). */
+export const DURABLE_TASK_KINDS = ["background", "sandbox_job"] as const;
+export type DurableTaskKind = (typeof DURABLE_TASK_KINDS)[number];
+
+export const DURABLE_TASK_STATUSES = ["queued", "running", "done", "failed", "timeout", "cancelled", "interrupted"] as const;
+export type DurableTaskStatus = (typeof DURABLE_TASK_STATUSES)[number];
+
+/** Statuses of a task that has not ended: after a restart such a row is interrupted (P6). */
+const OPEN_STATUSES: readonly DurableTaskStatus[] = ["queued", "running"];
+/** Steps kept per task; older ones are dropped. */
+export const DURABLE_TASK_MAX_STEPS = 30;
+/** Finished tasks are kept this long (the console's history), then dropped by the daily housekeeping. */
+export const DURABLE_TASK_RETENTION_MS = 30 * 86_400_000;
+
+/** Who started a task, as it was when the task started. Checked again before a task runs again. */
+export interface DurableTaskCaller {
+  id: string | null;
+  name: string;
+  isOwner: boolean;
+  caps: string[];
+  /** The run that started it was a goal wakeup, a scheduled job or an event: a task run again keeps these marks. */
+  goalId?: string;
+  jobId?: string;
+  untrustedInput?: boolean;
+}
+
+export interface DurableTask {
+  id: string;
+  kind: DurableTaskKind;
+  scopeKey: string;
+  instanceId: string;
+  chatId: string;
+  threadId: string | null;
+  title: string;
+  /** What runs: the instruction of a background task, the command of a job. */
+  payload: Record<string, unknown>;
+  caller: DurableTaskCaller;
+  status: DurableTaskStatus;
+  steps: string[];
+  resultSummary: string | null;
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  /** An interrupted task whose chat has not been told yet. */
+  noticePending: boolean;
+}
+
+export interface NewDurableTask {
+  id: string;
+  kind: DurableTaskKind;
+  scopeKey: string;
+  instanceId: string;
+  chatId: string;
+  threadId?: string | null;
+  title: string;
+  payload: Record<string, unknown>;
+  caller: DurableTaskCaller;
+  status?: DurableTaskStatus;
+  startedAt?: number | null;
+  /** The first steps of the log (bounded like `appendStep`). */
+  steps?: string[];
+}
+
+export interface DurableTaskPatch {
+  status?: DurableTaskStatus;
+  /** Replaces the payload (a job's outcome beside its command). */
+  payload?: Record<string, unknown>;
+  steps?: string[];
+  resultSummary?: string | null;
+  error?: string | null;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+}
+
+export interface DurableTaskFilter {
+  kind?: DurableTaskKind;
+  scopeKey?: string;
+  status?: DurableTaskStatus;
+  limit?: number;
+}
+
+interface Row {
+  id: string;
+  kind: string;
+  scope_key: string;
+  instance_id: string;
+  chat_id: string;
+  thread_id: string;
+  title: string;
+  payload_json: string;
+  caller_json: string;
+  status: string;
+  steps_json: string;
+  result_summary: string | null;
+  error: string | null;
+  started_at: number | null;
+  finished_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function parseObject(text: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(text) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseCaller(text: string): DurableTaskCaller {
+  const raw = parseObject(text);
+  const caller: DurableTaskCaller = {
+    id: typeof raw.id === "string" ? raw.id : null,
+    name: typeof raw.name === "string" ? raw.name : "",
+    isOwner: raw.isOwner === true,
+    caps: Array.isArray(raw.caps) ? raw.caps.filter((c): c is string => typeof c === "string") : [],
+  };
+  if (typeof raw.goalId === "string") caller.goalId = raw.goalId;
+  if (typeof raw.jobId === "string") caller.jobId = raw.jobId;
+  if (raw.untrustedInput === true) caller.untrustedInput = true;
+  return caller;
+}
+
+function parseSteps(text: string): string[] {
+  try {
+    const value = JSON.parse(text) as unknown;
+    return Array.isArray(value) ? value.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function toTask(row: Row): DurableTask {
+  const payload = parseObject(row.payload_json);
+  const noticePending = payload.noticePending === true;
+  delete payload.noticePending;
+  return {
+    id: row.id,
+    kind: (DURABLE_TASK_KINDS as readonly string[]).includes(row.kind) ? row.kind as DurableTaskKind : "background",
+    scopeKey: row.scope_key,
+    instanceId: row.instance_id,
+    chatId: row.chat_id,
+    threadId: row.thread_id || null,
+    title: row.title,
+    payload,
+    caller: parseCaller(row.caller_json),
+    status: (DURABLE_TASK_STATUSES as readonly string[]).includes(row.status) ? row.status as DurableTaskStatus : "failed",
+    steps: parseSteps(row.steps_json),
+    resultSummary: row.result_summary,
+    error: row.error,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    noticePending,
+  };
+}
+
+/**
+ * `durable_tasks`: background tasks and sandbox jobs with their steps (DT-1, P6). A row is written when the
+ * work starts and updated as it runs; after a restart a row that had not ended is marked `interrupted`, and its
+ * chat is told once (`noticePending`). Nothing resumes in the middle.
+ */
+export class DurableTasksRepo {
+  constructor(private readonly db: Db) {}
+
+  insert(task: NewDurableTask, now = Date.now()): DurableTask {
+    const row = this.db
+      .query<Row, Record<string, string | number | null>>(
+        `INSERT INTO durable_tasks (id, kind, scope_key, instance_id, chat_id, thread_id, title, payload_json, caller_json, status,
+           steps_json, started_at, created_at, updated_at)
+         VALUES ($id, $kind, $scope_key, $instance_id, $chat_id, $thread_id, $title, $payload_json, $caller_json, $status,
+           $steps_json, $started_at, $now, $now) RETURNING *`,
+      )
+      .get({
+        id: task.id,
+        kind: task.kind,
+        scope_key: task.scopeKey,
+        instance_id: task.instanceId,
+        chat_id: task.chatId,
+        thread_id: task.threadId ?? "",
+        title: task.title,
+        payload_json: JSON.stringify(task.payload),
+        caller_json: JSON.stringify(task.caller),
+        status: task.status ?? "queued",
+        started_at: task.startedAt ?? null,
+        steps_json: JSON.stringify((task.steps ?? []).slice(-DURABLE_TASK_MAX_STEPS)),
+        now,
+      });
+    if (!row) throw new Error("durable task was not saved");
+    return toTask(row);
+  }
+
+  get(id: string): DurableTask | null {
+    const row = this.db.query<Row, [string]>("SELECT * FROM durable_tasks WHERE id = ?").get(id);
+    return row ? toTask(row) : null;
+  }
+
+  update(id: string, patch: DurableTaskPatch, now = Date.now()): void {
+    const sets: string[] = [];
+    const params: Record<string, string | number | null> = { id, now };
+    if (patch.status !== undefined) {
+      sets.push("status = $status");
+      params.status = patch.status;
+    }
+    if (patch.payload !== undefined) {
+      sets.push("payload_json = $payload");
+      params.payload = JSON.stringify(patch.payload);
+    }
+    if (patch.steps !== undefined) {
+      sets.push("steps_json = $steps");
+      params.steps = JSON.stringify(patch.steps.slice(-DURABLE_TASK_MAX_STEPS));
+    }
+    if (patch.resultSummary !== undefined) {
+      sets.push("result_summary = $result_summary");
+      params.result_summary = patch.resultSummary;
+    }
+    if (patch.error !== undefined) {
+      sets.push("error = $error");
+      params.error = patch.error;
+    }
+    if (patch.startedAt !== undefined) {
+      sets.push("started_at = $started_at");
+      params.started_at = patch.startedAt;
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push("finished_at = $finished_at");
+      params.finished_at = patch.finishedAt;
+    }
+    if (!sets.length) return;
+    this.db.query(`UPDATE durable_tasks SET ${sets.join(", ")}, updated_at = $now WHERE id = $id`).run(params);
+  }
+
+  updateStatus(id: string, status: DurableTaskStatus, patch: Omit<DurableTaskPatch, "status"> = {}, now = Date.now()): void {
+    this.update(id, { ...patch, status }, now);
+  }
+
+  /** Adds one step to a task's log, keeping the last `DURABLE_TASK_MAX_STEPS`. */
+  appendStep(id: string, step: string, now = Date.now()): void {
+    const row = this.db.query<{ steps_json: string }, [string]>("SELECT steps_json FROM durable_tasks WHERE id = ?").get(id);
+    if (!row) return;
+    this.update(id, { steps: [...parseSteps(row.steps_json), step] }, now);
+  }
+
+  /**
+   * On startup: every task that had not ended (queued or running) was cut off by the stop. Marks each one
+   * `interrupted`, with its notice still to send, and returns them.
+   */
+  markInterruptedRunning(now = Date.now()): DurableTask[] {
+    return this.db.transaction(() => {
+      const rows = this.db
+        .query<Row, [string, string]>("SELECT * FROM durable_tasks WHERE status IN (?, ?) ORDER BY created_at")
+        .all(OPEN_STATUSES[0]!, OPEN_STATUSES[1]!);
+      const mark = this.db.query(
+        `UPDATE durable_tasks SET status = 'interrupted', finished_at = $now, updated_at = $now,
+           payload_json = json_set(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END, '$.noticePending', json('true'))
+         WHERE id = $id`,
+      );
+      for (const row of rows) mark.run({ id: row.id, now });
+      return rows.map((row) => ({ ...toTask(row), status: "interrupted" as const, finishedAt: now, updatedAt: now, noticePending: true }));
+    })();
+  }
+
+  /**
+   * Interrupted tasks whose chat has not been told yet, the oldest first, one page at a time: pass the last task of
+   * a page as `after` to read the next one, so tasks still waiting for their channel never hide newer ones.
+   */
+  pendingNotices(limit = 50, after?: Pick<DurableTask, "createdAt" | "id">): DurableTask[] {
+    return this.db
+      .query<Row, [number, string, number]>(
+        `SELECT * FROM durable_tasks WHERE status = 'interrupted' AND json_valid(payload_json)
+           AND json_extract(payload_json, '$.noticePending') = 1
+           AND (created_at > ?1 OR (created_at = ?1 AND id > ?2))
+         ORDER BY created_at, id LIMIT ?3`,
+      )
+      .all(after?.createdAt ?? -1, after?.id ?? "", Math.max(1, Math.floor(limit)))
+      .map(toTask);
+  }
+
+  /** The interruption notice was sent (or will never be): it is not sent again. */
+  noticeSent(id: string, now = Date.now()): void {
+    this.db
+      .query(
+        `UPDATE durable_tasks SET payload_json = json_remove(payload_json, '$.noticePending'), updated_at = ?
+         WHERE id = ? AND json_valid(payload_json)`,
+      )
+      .run(now, id);
+  }
+
+  /**
+   * Claims an interrupted task for one "Run again" press: true for the first claim only, so two presses never start
+   * it twice. `rerunAs` names the new task once it started (or is released when it could not start).
+   */
+  claimRerun(id: string, now = Date.now()): boolean {
+    return this.db
+      .query(
+        `UPDATE durable_tasks SET payload_json = json_set(payload_json, '$.rerunAs', ''), updated_at = ?
+         WHERE id = ? AND status = 'interrupted' AND json_valid(payload_json) AND json_type(payload_json, '$.rerunAs') IS NULL`,
+      )
+      .run(now, id).changes > 0;
+  }
+
+  /** Records the task that ran again in place of an interrupted one, or (null) releases the claim. */
+  settleRerun(id: string, rerunAs: string | null, now = Date.now()): void {
+    const sql = rerunAs === null
+      ? "UPDATE durable_tasks SET payload_json = json_remove(payload_json, '$.rerunAs'), updated_at = $now WHERE id = $id AND json_valid(payload_json)"
+      : "UPDATE durable_tasks SET payload_json = json_set(payload_json, '$.rerunAs', $rerun), updated_at = $now WHERE id = $id AND json_valid(payload_json)";
+    this.db.query(sql).run(rerunAs === null ? { id, now } : { id, now, rerun: rerunAs });
+  }
+
+  list(filter: DurableTaskFilter = {}): DurableTask[] {
+    const where: string[] = [];
+    const params: Record<string, string | number> = { limit: Math.min(500, Math.max(1, Math.floor(filter.limit ?? 100))) };
+    if (filter.kind) {
+      where.push("kind = $kind");
+      params.kind = filter.kind;
+    }
+    if (filter.scopeKey) {
+      where.push("scope_key = $scope_key");
+      params.scope_key = filter.scopeKey;
+    }
+    if (filter.status) {
+      where.push("status = $status");
+      params.status = filter.status;
+    }
+    return this.db
+      .query<Row, Record<string, string | number>>(
+        `SELECT * FROM durable_tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, rowid DESC LIMIT $limit`,
+      )
+      .all(params)
+      .map(toTask);
+  }
+
+  /** Drops tasks that ended before `cutoffMs`; a task that has not ended is kept whatever its age. */
+  pruneOlderThan(cutoffMs: number): number {
+    return this.db
+      .query("DELETE FROM durable_tasks WHERE status NOT IN ('queued', 'running') AND COALESCE(finished_at, updated_at) < ?")
+      .run(cutoffMs).changes;
+  }
+}

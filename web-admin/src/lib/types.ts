@@ -183,6 +183,22 @@ export interface ToolboxTool {
   /** A dependency installed for another tool. */
   auto: boolean; dependents: string[];
 }
+/** Sandbox → Activity (SB-8): one recorded command, long-running job or file sent. Output is redacted and bounded. */
+export type SandboxRunKind = "command" | "job" | "artifact";
+export type SandboxRunStatus = "running" | "done" | "failed" | "timeout" | "limit" | "cancelled" | "interrupted";
+export type SandboxRunOrigin = "live" | "goal" | "job" | "bg";
+export interface SandboxRun {
+  id: number; kind: SandboxRunKind; scopeKey: string; scopeTitle: string | null; callerId: string | null; callerIsOwner: boolean;
+  runOrigin: SandboxRunOrigin; command: string; exitCode: number | null; status: SandboxRunStatus; limitExceeded: string | null;
+  durationMs: number; stdoutHead: string; stdoutTail: string; stderrHead: string; stderrTail: string;
+  artifactPath: string | null; artifactBytes: number | null; jobId: string | null; createdAt: number;
+}
+/** A long-running sandbox job (SB-7). */
+export interface SandboxJob {
+  id: string; title: string; command: string; status: BackgroundTaskStatus | "timeout"; scopeKey: string; scopeTitle: string | null;
+  callerId: string | null; timeoutSec: number; outputPath: string; exitCode: number | null; limitExceeded: string | null;
+  durationMs: number | null; startedAt: number | null; finishedAt: number | null;
+}
 export interface ToolboxSnapshot {
   totalBytes: number; maxBytes: number; over: boolean;
   /** Bytes in the toolbox that no listed tool owns (caches, temporary files). */
@@ -953,7 +969,7 @@ export interface Goal {
   running: boolean; latestRun: GoalRun | null;
 }
 
-export type BackgroundTaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export type BackgroundTaskStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
 export interface BackgroundTask {
   id: string; scopeKey: string; instanceId: string; chatId: string; title: string; prompt: string;
   status: BackgroundTaskStatus; steps: string[];

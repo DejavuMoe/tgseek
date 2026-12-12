@@ -32,9 +32,11 @@ import { MAX_SKILL_FILE_BYTES, MAX_SKILL_FILE_PATH, MAX_SKILL_FILES } from "../s
 import { SkillError, skillIdSchema, skillScopeSchema, type SkillManager } from "../skills/manager";
 import type { EgressTestResult } from "../web/proxy-check";
 import type { ProxyRouter } from "../web/proxy-router";
+import { SANDBOX_RUN_KINDS, SANDBOX_RUN_ORIGINS, SANDBOX_RUN_STATUSES, type SandboxRun } from "../db/repo/sandbox-runs";
+import type { SandboxJobManager } from "../sandbox/jobs";
 
 export interface AgentApiDeps {
-  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents" | "kb">>;
+  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents" | "kb" | "sandboxRuns">>;
   channelManager?: ChannelManager;
   skills?: SkillManager;
   mcp?: McpManager;
@@ -52,6 +54,8 @@ export interface AgentApiDeps {
   /** Whether an installed skill is an official pack the marketplace no longer maintains. */
   retiredSkill?: (skill: { id: string; sourceUrl: string | null }) => RetirementNotice | null;
   background?: BackgroundTaskManager;
+  /** Long-running sandbox jobs (SB-7): the console lists them and stops one. */
+  sandboxJobs?: Pick<SandboxJobManager, "list" | "stop" | "get">;
   /** Persistent goals (heartbeat, follow-ups, event triggers). */
   goals?: GoalEngine;
   /** Daily deep reflection (on-demand runs and recent traces). */
@@ -162,6 +166,7 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       }
       return null;
     }
+    case "sandbox": return sandboxActivity(url, method, rest, deps);
     case "goals": return goals(req, url, rest, need(deps.goals));
     case "mcp": return deps.mcp ? mcp(req, method, rest, deps.mcp) : null;
     case "logs": return logs(req, method, rest, url);
@@ -646,4 +651,52 @@ function logs(req: Request, method: string, path: string[], url: URL): Response 
 /** Live log streams currently open (tests, diagnostics). */
 export function openLogStreams(): number {
   return openStreams;
+}
+
+const runsQuery = z.object({
+  kind: z.enum(SANDBOX_RUN_KINDS).optional(),
+  status: z.enum(SANDBOX_RUN_STATUSES).optional(),
+  origin: z.enum(SANDBOX_RUN_ORIGINS).optional(),
+  scopeKey: z.string().min(1).max(300).optional(),
+  callerId: z.string().min(1).max(128).optional(),
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+function sandboxRunView(run: SandboxRun, title: (scopeKey: string) => string | null) {
+  return { ...run, scopeTitle: title(run.scopeKey) };
+}
+
+/**
+ * Sandbox → Activity (SB-8): every recorded command, job and file sent, and the running jobs with a stop button.
+ * The console is the operator's own view, so it lists everyone's runs (D15 limits the agent's tool, not this).
+ * `/api/sandbox/status`, `/toolbox` and `/reset` stay with `routes.ts`.
+ */
+function sandboxActivity(url: URL, method: string, rest: string[], deps: AgentApiDeps): Response | null {
+  const [section, id, action, extra] = rest;
+  const title = (scopeKey: string) => deps.repos.settings.getChat(scopeKey)?.title ?? null;
+  if (section === "runs" && id === undefined && method === "GET") {
+    const q = runsQuery.parse(Object.fromEntries(url.searchParams));
+    const runs = need(deps.repos.sandboxRuns).list({
+      ...(q.kind ? { kind: q.kind } : {}),
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.origin ? { runOrigin: q.origin } : {}),
+      ...(q.scopeKey ? { scopeKey: q.scopeKey } : {}),
+      ...(q.callerId ? { callerId: q.callerId } : {}),
+      ...(q.before ? { beforeId: q.before } : {}),
+      limit: q.limit,
+    });
+    return json({ runs: runs.map((run) => sandboxRunView(run, title)) });
+  }
+  if (section === "jobs" && id === undefined && method === "GET") {
+    const jobs = deps.sandboxJobs?.list(undefined, 50) ?? [];
+    return json({ jobs: jobs.map((job) => ({ ...job, scopeTitle: title(job.scopeKey) })) });
+  }
+  if (section === "jobs" && id && action === "stop" && extra === undefined && method === "POST") {
+    const manager = need(deps.sandboxJobs);
+    if (!manager.get(id)) throw new RouteError(404, msg("api.common.notFound"));
+    if (!manager.stop(id)) throw new RouteError(409, msg("api.sandbox.jobNotRunning"));
+    return json({ ok: true });
+  }
+  return null;
 }

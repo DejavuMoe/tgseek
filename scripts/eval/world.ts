@@ -20,6 +20,7 @@ import { z } from "zod";
 import { BackgroundTaskManager } from "../../src/agent/background";
 import { InboundPipeline, type TurnDoneInfo } from "../../src/agent/inbound";
 import { createSnapshotFor, registerCoreTools } from "../../src/agent/wiring";
+import { SandboxJobManager } from "../../src/sandbox/jobs";
 import { AdminCache, AuthService, OwnerDirectory } from "../../src/auth";
 import { OwnerPairing } from "../../src/auth/pairing";
 import type { InboundMessage, InboundSender, OutboundOptions, OutboundPoll } from "../../src/channels/types";
@@ -251,7 +252,7 @@ export function buildWorld(o: WorldOptions): World {
   const sandbox = new SandboxRunner({ dataDir: o.dataDir, settings: () => settings.values });
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const skills = new SkillManager({ repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts, log });
-  registerCoreTools(executor, { vault, sandbox, skills, actions, settings });
+  registerCoreTools(executor, { vault, sandbox, jobs: new SandboxJobManager({ runner: sandbox }), skills, actions, settings });
 
   const nonces: Record<string, string> = {};
   for (const actor of Object.values(CAST)) nonces[actor.id] = couponCode();

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { containsRegisteredSecret, redact } from "../logger";
+import { capBytes, capBytesEnd } from "../db/repo/sandbox-runs";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
@@ -138,11 +139,51 @@ export interface ExecResult {
   timedOut: boolean;
   truncated: boolean;
   durationMs: number;
+  /**
+   * When the output passed the budget: the redacted end of each stream as it really ended (up to
+   * `RECORD_TAIL_RAW_BYTES` raw bytes, redacted before any cut), for the record only, never shown to the model.
+   */
+  recordTail?: { stdout: string; stderr: string };
   /** The command was stopped for passing this limit. */
   limitExceeded?: SandboxLimit;
   /** Something the caller should know about how the command ran (a passed limit, a closed network route). */
   notice?: string;
 }
+
+/** A long-running job's process (SB-7): its output goes to a log file in the owner workspace. */
+export interface SandboxJobProcess {
+  /** The log as the workspace names it (`.jobs/<id>.log`). */
+  logPath: string;
+  /** Resolves when the job ended: by itself, at its time limit, for a resource limit, or stopped. */
+  done: Promise<SandboxJobExit>;
+  /** Ends the job and everything it started. Idempotent. */
+  stop(): void;
+}
+
+export interface SandboxJobExit {
+  exitCode: number | null;
+  timedOut: boolean;
+  stopped: boolean;
+  durationMs: number;
+  limitExceeded?: SandboxLimit;
+  /** Text for the model about a passed limit or a closed network route. */
+  notice?: string;
+}
+
+export interface SandboxJobOptions {
+  /** `job_<hex>`: names the log file. */
+  jobId: string;
+  cwd?: string;
+  timeoutSec: number;
+}
+
+/** Bounds of a long-running job's time limit (D12). */
+export const SANDBOX_JOB_TIMEOUT_MIN_SEC = 10;
+export const SANDBOX_JOB_TIMEOUT_MAX_SEC = 3600;
+/** Where a job's log lives in the owner workspace. */
+export const SANDBOX_JOBS_DIR = ".jobs";
+const JOB_ID_RE = /^job_[0-9a-f]{8}$/;
+const LIMIT_LINE_RE = /^tgseek-limit-[0-9a-f]{32} limit=(?:memory|cpu|procs|fsize)\r?$/gm;
 
 export interface SandboxEntry {
   name: string;
@@ -265,13 +306,18 @@ function childEnv(root: string, toolbox: string, extra: Record<string, string> =
 
 /** Bytes kept from the end of stderr whatever the budget: the launcher's limit report is the last line. */
 const REPORT_TAIL_BYTES = 128;
+/**
+ * Raw bytes kept from the end of each stream whatever the budget, for the record's last 4 KiB (SB-8, D14): twice
+ * that, so the text can be redacted before it is cut and a protected value across the cut is never half-masked.
+ */
+export const RECORD_TAIL_RAW_BYTES = 8_192;
 
 /** Reads a stream into a shared byte budget; bytes past the budget are drained and dropped. */
 async function collect(
   stream: ReadableStream<Uint8Array>,
   budget: { left: number; truncated: boolean },
   readers: Array<{ cancel(): Promise<void> }>,
-  tail?: { bytes: Buffer },
+  tail?: { bytes: Buffer; max: number },
 ): Promise<Uint8Array[]> {
   const chunks: Uint8Array[] = [];
   const reader = stream.getReader();
@@ -283,7 +329,7 @@ async function collect(
       if (!value?.length) continue;
       if (tail) {
         const joined = Buffer.concat([tail.bytes, value]);
-        tail.bytes = joined.subarray(Math.max(0, joined.length - REPORT_TAIL_BYTES));
+        tail.bytes = joined.subarray(Math.max(0, joined.length - tail.max));
       }
       if (budget.left <= 0) {
         budget.truncated = true;
@@ -312,6 +358,8 @@ export class SandboxRunner {
   readonly tools: ToolboxManager;
   private readonly base: string;
   private readonly running = new Set<string>();
+  /** Long-running jobs (SB-7): they run beside ordinary commands, so they do not hold `running`. */
+  private readonly jobProcs = new Set<SandboxJobProcess>();
   private readonly limits = new ChatRateLimiter({ limits: { chatPerMin: 0, userPerMin: CODE_EXEC_PER_MIN } });
   private probed: SandboxCapabilities | undefined;
   private readonly skillMirror: SkillScriptMirror;
@@ -323,7 +371,7 @@ export class SandboxRunner {
     this.tools = new ToolboxManager({
       toolbox: this.toolbox,
       maxBytes: () => Math.floor((opts.settings().sandboxToolboxMaxGiB ?? DEFAULT_RUNTIME_SETTINGS.sandboxToolboxMaxGiB) * GIB),
-      busy: () => this.running.has(this.root),
+      busy: () => this.running.has(this.root) || this.jobProcs.size > 0,
     });
     this.skillMirror = new SkillScriptMirror(this.base);
   }
@@ -532,36 +580,12 @@ export class SandboxRunner {
     }
     const network = !member || settings.sandboxCodeAllowNetwork;
     const limits = this.commandLimits(settings, member);
-    // Off Linux a missing launcher allows the local owner shell. A failed launcher never retries unsandboxed.
-    const shell = process.platform === "win32" ? ["cmd", "/d", "/s", "/c"] : ["/bin/sh", "-c"];
 
     this.running.add(root);
     try {
-      let route: SandboxRoute = { mode: "direct" };
-      let notice: string | undefined;
-      if (network && this.opts.egress) {
-        route = await this.opts.egress.resolve();
-        if (route.mode === "blocked") notice = "Network access is off for this command: the sandbox must use the web proxy, which is not configured or not working.";
-      }
-      const net = !network || route.mode === "blocked" ? "offline" : route.mode === "proxy" ? `proxy:${route.port}` : "direct";
-      // Scripts of the skills on in this conversation: read and execute only, under this caller's own limits (SK-2).
-      const skills = this.syncSkillScripts(actor);
-      if (skills.notice) notice = notice ? `${notice} ${skills.notice}` : skills.notice;
-      const report = `tgseek-limit-${randomBytes(16).toString("hex")}`;
-      const realRoot = realpathSync(root);
-      const toolbox = realpathSync(this.toolbox);
-      const argv = isolated
-        ? [this.launcher, "--workspace", realRoot, "--data", realpathSync(this.opts.dataDir), "--toolbox", toolbox,
-          ...(member ? [] : ["--owner", "--toolbox-writable"]), ...(mount ? ["--mount", mount] : []),
-          ...(skills.dir ? ["--skills-dir", skills.dir] : []),
-          "--net", net, "--fsize", String(limits.maxFileBytes), "--nice", String(limits.nice),
-          "--max-procs", String(limits.maxProcs), "--max-cpu", String(limits.maxCpuSec),
-          "--max-mem", String(limits.maxMemBytes), "--data-limit", String(limits.dataBytes), "--", command]
-        : [...shell, command];
-      const env = childEnv(realRoot, toolbox, settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined,
-        member ? undefined : this.tools.maxBytes);
-      if (isolated) env.TGSEEK_SANDBOX_REPORT = report;
-      if (skills.dir) env[SKILLS_DIR_ENV] = skills.dir;
+      const { argv, env, report, notice } = await this.plan({ command, root, mount, member, network, limits, settings, actor, isolated });
+      // Aborted while the command was being prepared: nothing is started.
+      opts.signal?.throwIfAborted();
       const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
       let quota: string | undefined;
       if (member) {
@@ -589,6 +613,45 @@ export class SandboxRunner {
     } finally {
       this.running.delete(root);
     }
+  }
+
+  /**
+   * The launcher's command line and the environment of one command: the network route, the conversation's skill
+   * scripts and the limits. Shared by `exec` and `startJob`, so a long-running job is confined exactly like a command.
+   */
+  private async plan(p: {
+    command: string; root: string; mount?: string; member: boolean; network: boolean; limits: CommandLimits;
+    settings: SandboxSettings; actor?: SandboxActor; isolated: boolean;
+  }): Promise<{ argv: string[]; env: Record<string, string>; report: string; notice?: string }> {
+    let route: SandboxRoute = { mode: "direct" };
+    let notice: string | undefined;
+    if (p.network && this.opts.egress) {
+      route = await this.opts.egress.resolve();
+      if (route.mode === "blocked") notice = "Network access is off for this command: the sandbox must use the web proxy, which is not configured or not working.";
+    }
+    const net = !p.network || route.mode === "blocked" ? "offline" : route.mode === "proxy" ? `proxy:${route.port}` : "direct";
+    // Scripts of the skills on in this conversation: read and execute only, under this caller's own limits (SK-2).
+    const skills = this.syncSkillScripts(p.actor);
+    if (skills.notice) notice = notice ? `${notice} ${skills.notice}` : skills.notice;
+    const report = `tgseek-limit-${randomBytes(16).toString("hex")}`;
+    const realRoot = realpathSync(p.root);
+    const toolbox = realpathSync(this.toolbox);
+    const { limits } = p;
+    // Off Linux a missing launcher allows the local owner shell. A failed launcher never retries unsandboxed.
+    const shell = process.platform === "win32" ? ["cmd", "/d", "/s", "/c"] : ["/bin/sh", "-c"];
+    const argv = p.isolated
+      ? [this.launcher, "--workspace", realRoot, "--data", realpathSync(this.opts.dataDir), "--toolbox", toolbox,
+        ...(p.member ? [] : ["--owner", "--toolbox-writable"]), ...(p.mount ? ["--mount", p.mount] : []),
+        ...(skills.dir ? ["--skills-dir", skills.dir] : []),
+        "--net", net, "--fsize", String(limits.maxFileBytes), "--nice", String(limits.nice),
+        "--max-procs", String(limits.maxProcs), "--max-cpu", String(limits.maxCpuSec),
+        "--max-mem", String(limits.maxMemBytes), "--data-limit", String(limits.dataBytes), "--", p.command]
+      : [...shell, p.command];
+    const env = childEnv(realRoot, toolbox, p.settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined,
+      p.member ? undefined : this.tools.maxBytes);
+    if (p.isolated) env.TGSEEK_SANDBOX_REPORT = report;
+    if (skills.dir) env[SKILLS_DIR_ENV] = skills.dir;
+    return { argv, env, report, ...(notice ? { notice } : {}) };
   }
 
   private async run(argv: string[], cwd: string, env: Record<string, string>, timeoutSec: number, maxOutput: number, isolated: boolean,
@@ -624,11 +687,15 @@ export class SandboxRunner {
       terminate();
     }, timeoutSec * 1000);
     signal?.addEventListener("abort", terminate, { once: true });
+    // Aborted while the command was being prepared (before the listener existed): end it now.
+    if (signal?.aborted) terminate();
 
     const budget = { left: maxOutput, truncated: false };
     const readers: Array<{ cancel(): Promise<void> }> = [];
-    const tail = { bytes: Buffer.alloc(0) };
-    const outP = collect(proc.stdout as ReadableStream<Uint8Array>, budget, readers);
+    // The real end of each stream: the limit report (the last stderr line) and the record's tail (SB-8).
+    const outTail = { bytes: Buffer.alloc(0), max: RECORD_TAIL_RAW_BYTES };
+    const tail = { bytes: Buffer.alloc(0), max: RECORD_TAIL_RAW_BYTES };
+    const outP = collect(proc.stdout as ReadableStream<Uint8Array>, budget, readers, outTail);
     const errP = collect(proc.stderr as ReadableStream<Uint8Array>, budget, readers, tail);
     let exitCode: number | null;
     try {
@@ -652,13 +719,20 @@ export class SandboxRunner {
     let stderr = decode(err);
     // The launcher's report: the last stderr line, carrying a token only this call knows.
     let limitExceeded: SandboxLimit | undefined;
-    const reported = LIMIT_REPORT_RE.exec(tail.bytes.toString("latin1"));
+    const reported = LIMIT_REPORT_RE.exec(tail.bytes.subarray(Math.max(0, tail.bytes.length - REPORT_TAIL_BYTES)).toString("latin1"));
+    let errEnd = tail.bytes;
     if (isolated && reported?.[1] === report) {
       limitExceeded = reported[2] as SandboxLimit;
       // Cut the report (or the part of it the output budget let through) from what the caller reads.
       const at = stderr.lastIndexOf(report.slice(0, 13));
       if (at >= 0 && `${report} limit=${limitExceeded}\n`.startsWith(stderr.slice(at))) stderr = stderr.slice(0, at).replace(/\n$/, "");
+      const end = errEnd.lastIndexOf(report);
+      if (end >= 0) errEnd = errEnd.subarray(0, end);
     }
+    // Decoded from the raw end: a cut multi-byte character at its start becomes U+FFFD, which the record's cut drops.
+    const recordTail = budget.truncated
+      ? { stdout: this.clean(outTail.bytes.toString("utf8")), stderr: this.clean(errEnd.toString("utf8").replace(/\n$/, "")) }
+      : undefined;
     if (budget.truncated) {
       if (stderr) stderr += TRUNCATED;
       else stdout += TRUNCATED;
@@ -672,8 +746,202 @@ export class SandboxRunner {
       timedOut,
       truncated: budget.truncated,
       durationMs: Math.round(performance.now() - started),
+      ...(recordTail ? { recordTail } : {}),
       ...(limitExceeded ? { limitExceeded } : {}),
     };
+  }
+
+  /**
+   * Starts a long-running owner job (SB-7, D12): the same launcher, Landlock rules, supervisor, proxy forwarder and
+   * resource limits as `exec`, with a time limit of up to an hour and the output in `.jobs/<id>.log` of the owner
+   * workspace instead of a pipe. It does not hold the workspace: ordinary commands keep running beside it. Who may
+   * start one (an owner's live turn or the owner's background task, D16) is checked by `SandboxJobManager`; here
+   * only an owner's command is accepted.
+   */
+  async startJob(command: string, opts: SandboxJobOptions, actor?: SandboxActor): Promise<SandboxJobProcess> {
+    if (!this.canUse(actor)) throw new SandboxError("The sandbox is disabled for this caller or conversation.");
+    if (this.memberId(actor) !== null) throw new SandboxError("Long-running jobs are for owners only.");
+    if (!JOB_ID_RE.test(opts.jobId)) throw new SandboxError("Invalid job id.");
+    if (typeof command !== "string" || !command.trim()) throw new SandboxError("Empty command.");
+    if (PROTECTED_COMMAND_RE.test(command)) throw new SandboxError("The command names a protected file (master key or database).");
+    const root = this.ensureRoot(actor);
+    const mount = this.mount(actor);
+    const { file: cwd } = this.target(root, opts.cwd ?? ".", mount);
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new SandboxError(`Working directory does not exist: ${opts.cwd ?? "."}`);
+    const linux = (this.opts.platform ?? process.platform) === "linux";
+    const isolated = linux && existsSync(this.launcher);
+    if (linux && !isolated) throw new SandboxError("Sandbox execution on Linux requires the Landlock launcher, which is not installed.");
+    const settings = this.opts.settings();
+    const timeoutSec = clamp(opts.timeoutSec, SANDBOX_JOB_TIMEOUT_MIN_SEC, SANDBOX_JOB_TIMEOUT_MAX_SEC);
+    const base = this.commandLimits(settings, false);
+    // A job may run for an hour: its CPU time may reach twice its time limit (two busy cores), within the setting's own bound.
+    const limits: CommandLimits = { ...base, maxCpuSec: Math.max(base.maxCpuSec, Math.min(14_400, timeoutSec * 2)) };
+
+    const dir = path.join(root, SANDBOX_JOBS_DIR);
+    const existing = lstatSync(dir, { throwIfNoEntry: false });
+    if (existing && !existing.isDirectory()) throw new SandboxError("Invalid jobs directory.");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const logRel = `${SANDBOX_JOBS_DIR}/${opts.jobId}.log`;
+    const logFile = resolveSandboxPath(root, logRel);
+    if (!isInside(realpathSync(root), realpathSync(dir))) throw new SandboxError("Invalid jobs directory.");
+    const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const fd = openSync(logFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND | nofollow, 0o600);
+    let proc: ReturnType<typeof Bun.spawn>;
+    let plan: Awaited<ReturnType<SandboxRunner["plan"]>>;
+    try {
+      plan = await this.plan({ command, root, mount, member: false, network: true, limits, settings, actor, isolated });
+      proc = Bun.spawn(plan.argv, { cwd, env: plan.env, stdin: "ignore", stdout: fd, stderr: fd });
+    } finally {
+      closeSync(fd);
+    }
+    const started = performance.now();
+    const pid = proc.pid;
+    let timedOut = false;
+    let stopped = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const kill = (signal: NodeJS.Signals) => {
+      if (isolated) {
+        try {
+          process.kill(-pid, signal);
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+        }
+      }
+      if (proc.exitCode !== null || proc.signalCode !== null) return;
+      if (process.platform === "win32") {
+        // The local development shell: end the whole tree, not only cmd.exe.
+        Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(pid)], { stdout: "ignore", stderr: "ignore" });
+        return;
+      }
+      proc.kill(signal);
+    };
+    const terminate = () => {
+      if (killTimer !== undefined) return;
+      try {
+        kill("SIGTERM");
+      } catch {
+        // already gone
+      }
+      killTimer = setTimeout(() => {
+        try {
+          kill("SIGKILL");
+        } catch {
+          // already gone
+        }
+      }, KILL_GRACE_MS);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminate();
+    }, timeoutSec * 1000);
+    const handle: SandboxJobProcess = {
+      logPath: logRel,
+      stop: () => {
+        if (proc.exitCode !== null || proc.signalCode !== null) return;
+        stopped = true;
+        terminate();
+      },
+      done: proc.exited.then(async (code) => {
+        clearTimeout(timer);
+        clearTimeout(killTimer);
+        try {
+          kill("SIGKILL");
+        } catch {
+          // nothing left
+        }
+        this.jobProcs.delete(handle);
+        let limitExceeded: SandboxLimit | undefined;
+        if (isolated) {
+          const reported = LIMIT_REPORT_RE.exec(this.jobLogBytes(opts.jobId, 0, REPORT_TAIL_BYTES)?.tail.toString("latin1") ?? "");
+          if (reported?.[1] === plan.report) limitExceeded = reported[2] as SandboxLimit;
+        }
+        try {
+          await this.tools.afterOwnerCommand(command);
+        } catch {
+          // the manifest is refreshed by the next scan
+        }
+        const notices = [limitExceeded ? LIMIT_TEXT[limitExceeded](limits) : undefined, plan.notice].filter(Boolean);
+        return {
+          exitCode: timedOut || stopped ? null : code,
+          timedOut,
+          stopped: stopped && !timedOut,
+          durationMs: Math.round(performance.now() - started),
+          ...(limitExceeded ? { limitExceeded } : {}),
+          ...(notices.length ? { notice: notices.join(" ") } : {}),
+        };
+      }),
+    };
+    this.jobProcs.add(handle);
+    return handle;
+  }
+
+  /**
+   * The start and the end of a job's log, redacted, without the launcher's limit report. Null when the log is
+   * missing or is not a plain file of the owner workspace (a job may have replaced it: it is never followed).
+   */
+  jobLog(jobId: string, headBytes: number, tailBytes: number): { head: string; tail: string; size: number } | null {
+    // Each part is read with as much again beyond it, redacted as a whole, and only then cut to size: a protected
+    // value across the cut is masked before the cut, never left half-visible (D14).
+    const read = this.jobLogBytes(jobId, headBytes > 0 ? headBytes * 2 : 0, tailBytes * 2, true);
+    if (!read) return null;
+    const text = (bytes: Buffer, atEnd: boolean) => {
+      let out = bytes.toString("utf8");
+      // A cut at the start of the tail may leave half a character: drop it.
+      if (atEnd && read.size > bytes.length) out = out.replace(/^\uFFFD+/, "");
+      return this.clean(out.replace(LIMIT_LINE_RE, "").replace(/\n{2,}$/, "\n"));
+    };
+    const head = headBytes > 0 ? capBytes(text(read.head, false), headBytes) : "";
+    // The tail repeats nothing of the head when the whole log fits in the head.
+    const tail = headBytes > 0 && read.size <= headBytes ? "" : capBytesEnd(text(read.tail, true), tailBytes);
+    return { head, tail, size: read.size };
+  }
+
+  /** The first `headBytes` and the last `tailBytes` of a job log; the tail starts after the head unless `overlap`. */
+  private jobLogBytes(jobId: string, headBytes: number, tailBytes: number, overlap = false): { head: Buffer; tail: Buffer; size: number } | null {
+    if (!JOB_ID_RE.test(jobId)) return null;
+    let file: string;
+    try {
+      file = resolveSandboxPath(this.root, `${SANDBOX_JOBS_DIR}/${jobId}.log`);
+    } catch {
+      return null;
+    }
+    const before = lstatSync(file, { throwIfNoEntry: false });
+    if (!before?.isFile() || before.nlink !== 1) return null;
+    const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    let fd: number;
+    try {
+      fd = openSync(file, constants.O_RDONLY | nofollow | constants.O_NONBLOCK);
+    } catch {
+      return null;
+    }
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1 || st.ino !== before.ino || st.dev !== before.dev) return null;
+      const readAt = (start: number, length: number) => {
+        const buf = Buffer.alloc(Math.max(0, length));
+        let read = 0;
+        while (read < buf.length) {
+          const n = readSync(fd, buf, read, buf.length - read, start + read);
+          if (n <= 0) break;
+          read += n;
+        }
+        return buf.subarray(0, read);
+      };
+      const head = readAt(0, Math.min(st.size, headBytes));
+      const tailStart = Math.max(overlap ? 0 : head.length, st.size - tailBytes);
+      const tail = readAt(tailStart, st.size - tailStart);
+      return { head, tail, size: st.size };
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  /** Ends every long-running job (shutdown). */
+  stopJobs(): Promise<unknown> {
+    const jobs = [...this.jobProcs];
+    for (const job of jobs) job.stop();
+    return Promise.allSettled(jobs.map((job) => job.done));
   }
 
   private readBytes(file: string, limit: number): { bytes: Buffer; size: number; mtimeMs: number } {
@@ -880,7 +1148,7 @@ export class SandboxRunner {
 
   /** Resets the owner workspace even when execution is disabled. */
   resetWorkspace(): void {
-    if (this.running.has(this.root)) throw new SandboxError("The owner sandbox workspace has a running command.");
+    if (this.running.has(this.root) || this.jobProcs.size > 0) throw new SandboxError("The owner sandbox workspace has a running command.");
     this.ensureLayout();
     rmSync(this.root, { recursive: true, force: true });
     this.ensureRoot();

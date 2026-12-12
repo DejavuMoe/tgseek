@@ -14,6 +14,7 @@
   import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, Locale, LogLevel, RuntimeSettingsValues, SandboxEnvironment, SandboxMode } from "../../lib/types";
   import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { learnModeLabel, logLevelLabel } from "../labels";
+  import SandboxActivityPanel from "./SandboxActivityPanel.svelte";
   import ToolboxPanel from "./ToolboxPanel.svelte";
 
   type Settings = RuntimeSettingsValues;
@@ -729,5 +730,7 @@
       </div>
     </form>
   </Section>
+  <!-- Sandbox → Activity (SB-8) beside the toolbox (TB-4): records stay readable after the sandbox is turned off. -->
+  {#if saved}<SandboxActivityPanel />{/if}
   {#if saved && saved.sandboxMode !== "off"}<ToolboxPanel reloadKey={saved.sandboxToolboxMaxGiB ?? 0} />{/if}
 {/if}

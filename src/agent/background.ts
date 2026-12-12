@@ -16,6 +16,7 @@ import { ToolError, type ToolContext } from "../tools/types";
 import { TaskTracker } from "../util/tasks";
 import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
 import { personOriginOf } from "../learning/safety";
+import type { DurableTask, DurableTasksRepo } from "../db/repo/durable-tasks";
 import { TurnTranscript } from "./transcript";
 
 export const MAX_CONCURRENT_BG_TASKS = 4;
@@ -36,7 +37,8 @@ export interface BackgroundTask {
   title: string;
   prompt: string;
   caller: { id: string | null; name: string; isOwner: boolean; caps: Capability[] };
-  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  /** `interrupted`: the service stopped while it ran (DT-1); it is never resumed, only run again on request. */
+  status: "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
   steps: string[];
   startedAt: number | null;
   finishedAt: number | null;
@@ -63,14 +65,56 @@ interface BackgroundTaskDeps {
   budget?: Pick<BudgetGate, "admit">;
   /** Told once when a task that ran ended (its outcome is recorded and it may teach under its creator's authority; LN-1). Must not throw. */
   autonomous?: (run: AutonomousRun) => void;
+  /** `durable_tasks` (DT-1): every task is a row with its steps, so a restart can tell what was interrupted. */
+  store?: Pick<DurableTasksRepo, "insert" | "update" | "get" | "list">;
+}
+
+/** A stored row as the console and `manage_background_task` read a task. */
+function fromStored(row: DurableTask): BackgroundTask {
+  return {
+    id: row.id,
+    scopeKey: row.scopeKey,
+    instanceId: row.instanceId,
+    chatId: row.chatId,
+    ...(row.threadId ? { threadId: row.threadId } : {}),
+    title: row.title,
+    prompt: typeof row.payload.prompt === "string" ? row.payload.prompt : "",
+    caller: { id: row.caller.id, name: row.caller.name, isOwner: row.caller.isOwner, caps: row.caller.caps as Capability[] },
+    status: row.status === "timeout" ? "failed" : row.status,
+    steps: row.steps,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt,
+    resultSummary: row.resultSummary,
+    error: row.error,
+  };
 }
 
 export class BackgroundTaskManager {
   private readonly active = new Map<string, { task: BackgroundTask; controller: AbortController }>();
   private readonly finished: BackgroundTask[] = [];
   private readonly work = new TaskTracker();
+  /** Set by `drain`: a task ended by the shutdown keeps its stored `running` row, so the next start marks it interrupted. */
+  private closing = false;
 
   constructor(private readonly deps: BackgroundTaskDeps) {}
+
+  /** Writes a task's state to its row. A row that cannot be written never stops the task. */
+  private persist(task: BackgroundTask, log?: Pick<Logger, "warn">): void {
+    const store = this.deps.store;
+    if (!store) return;
+    try {
+      store.update(task.id, {
+        status: task.status,
+        steps: task.steps,
+        resultSummary: task.resultSummary,
+        error: task.error,
+        startedAt: task.startedAt,
+        finishedAt: task.status === "queued" || task.status === "running" ? null : task.finishedAt,
+      });
+    } catch (err) {
+      (log ?? this.deps.log).warn("storing a background task failed", { taskId: task.id, err });
+    }
+  }
 
   spawn(input: { title: string; instruction: string; timeoutSec?: number }, ctx: ToolContext): string {
     if (this.work.isClosed) throw new ToolError("The service is shutting down; a background task cannot be started.");
@@ -87,7 +131,7 @@ export class BackgroundTaskManager {
     let id: string;
     do {
       id = `bg_${randomBytes(4).toString("hex")}`;
-    } while (this.active.has(id) || this.finished.some((task) => task.id === id));
+    } while (this.active.has(id) || this.finished.some((task) => task.id === id) || this.deps.store?.get(id));
     const task: BackgroundTask = {
       id,
       scopeKey: scope.key,
@@ -115,6 +159,28 @@ export class BackgroundTaskManager {
       backgroundTaskId: id,
       log: this.deps.log.child({ taskId: id, scopeKey: scope.key }),
     };
+    try {
+      this.deps.store?.insert({
+        id,
+        kind: "background",
+        scopeKey: task.scopeKey,
+        instanceId: task.instanceId,
+        chatId: task.chatId,
+        threadId: task.threadId ?? null,
+        title: task.title,
+        payload: { prompt: task.prompt, timeoutSec: Math.round(timeout / 1_000) },
+        // The marks of the run that started it: a task run again after a restart keeps them (DT-1).
+        caller: {
+          ...task.caller,
+          ...(ctx.goalId ? { goalId: ctx.goalId } : {}),
+          ...(ctx.job ? { jobId: ctx.job.id } : {}),
+          ...(ctx.untrustedInput ? { untrustedInput: true } : {}),
+        },
+        status: "queued",
+      });
+    } catch (err) {
+      this.deps.log.warn("storing a background task failed", { taskId: id, err });
+    }
     this.active.set(id, { task, controller });
     this.work.spawn(async () => {
       try {
@@ -122,6 +188,8 @@ export class BackgroundTaskManager {
         await this.run(task, taskCtx, controller.signal, timeout);
       } finally {
         task.finishedAt = Date.now();
+        // A task the shutdown ended stays `running` in its row: the next start marks it interrupted (P6).
+        if (!(this.closing && task.status === "cancelled")) this.persist(task, taskCtx.log);
         this.active.delete(id);
         this.finished.push(task);
         if (this.finished.length > MAX_FINISHED_TASKS) this.finished.shift();
@@ -130,15 +198,38 @@ export class BackgroundTaskManager {
     return id;
   }
 
-  list(scopeKey?: string): BackgroundTask[] {
-    return [...Array.from(this.active.values(), ({ task }) => task), ...this.finished.toReversed()]
+  /** Running tasks first, then the history: the stored rows (interrupted ones included) or, without a store, the last finished ones. */
+  list(scopeKey?: string, limit = MAX_FINISHED_TASKS): BackgroundTask[] {
+    const active = Array.from(this.active.values(), ({ task }) => task);
+    const ids = new Set(active.map((task) => task.id));
+    const history = this.deps.store
+      ? this.storedHistory(scopeKey, limit).filter((task) => !ids.has(task.id))
+      : this.finished.toReversed();
+    return [...active, ...history]
       .filter((task) => scopeKey === undefined || task.scopeKey === scopeKey)
+      .slice(0, Math.max(limit, active.length))
       .map((task) => this.view(task));
   }
 
   get(id: string, scopeKey?: string): BackgroundTask | undefined {
-    const task = this.active.get(id)?.task ?? this.finished.find((candidate) => candidate.id === id);
+    let task = this.active.get(id)?.task ?? this.finished.find((candidate) => candidate.id === id);
+    if (!task && this.deps.store) {
+      try {
+        const row = this.deps.store.get(id);
+        if (row?.kind === "background") task = fromStored(row);
+      } catch {
+        // no stored history
+      }
+    }
     return task && (scopeKey === undefined || task.scopeKey === scopeKey) ? this.view(task) : undefined;
+  }
+
+  private storedHistory(scopeKey: string | undefined, limit: number): BackgroundTask[] {
+    try {
+      return this.deps.store!.list({ kind: "background", ...(scopeKey ? { scopeKey } : {}), limit }).map(fromStored);
+    } catch {
+      return this.finished.toReversed();
+    }
   }
 
   cancel(id: string, scopeKey?: string): boolean {
@@ -147,10 +238,12 @@ export class BackgroundTaskManager {
     if (entry.task.status !== "queued" && entry.task.status !== "running") return false;
     entry.task.status = "cancelled";
     entry.controller.abort();
+    if (!this.closing) this.persist(entry.task);
     return true;
   }
 
   drain(timeoutMs = 10_000): Promise<boolean> {
+    this.closing = true;
     const drained = this.work.drain(timeoutMs);
     for (const id of this.active.keys()) this.cancel(id);
     return drained;
@@ -175,6 +268,7 @@ export class BackgroundTaskManager {
   private step(task: BackgroundTask, text: string): void {
     task.steps.push(this.scrub(text).slice(0, 160));
     if (task.steps.length > MAX_STEPS) task.steps.shift();
+    this.persist(task);
   }
 
   private async run(task: BackgroundTask, ctx: ToolContext, cancelled: AbortSignal, timeoutMs: number): Promise<void> {
