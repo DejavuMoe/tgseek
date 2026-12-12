@@ -311,6 +311,25 @@ describe("schema v10", () => {
     expect(repos.usage.spend(0, { scopeKey: GROUP_SCOPE })).toEqual({ tokens: 135, costMicroUsd: 37 });
   });
 
+  test("an external correction is included when the next local write refreshes a balance", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tgseek-usage-"));
+    dirs.push(dir);
+    const path = join(dir, DB_FILE_NAME);
+    using db = openDatabase(path);
+    migrate(db);
+    const { usage } = createRepos(db);
+    const event = { slot: "chat", providerId: "p", modelId: "m", inputTokens: 5, costMicroUsd: 2 };
+    usage.record(event);
+    const first = usage.spendSnapshot(0, {});
+    using other = openDatabase(path);
+    other.run("UPDATE usage_events SET input_tokens = 10, cost_micro_usd = 20");
+    usage.record(event);
+    const corrected = usage.spendSnapshot(0, {}, first);
+    expect(corrected.spend).toEqual({ tokens: 15, costMicroUsd: 22 });
+    usage.record(event);
+    expect(usage.spendSnapshot(0, {}, corrected).spend).toEqual({ tokens: 20, costMicroUsd: 24 });
+  });
+
   test("ids are TEXT and conversations are keyed by scope_key", () => {
     const db = openDatabase(":memory:");
     using _db = db;
