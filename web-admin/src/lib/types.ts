@@ -7,12 +7,27 @@ export type MemoryCategory = "fact" | "preference" | "rule" | "event";
 export interface UsageTotals {
   calls: number; failures: number; fallbackCalls: number;
   inputTokens: number; outputTokens: number; cachedTokens: number; latencyMs: number;
+  /** Millionths of a US dollar spent on the priced calls; absent from a service older than v0.6.5. */
+  costMicroUsd?: number;
+  /** Tokens of calls whose model has no known price, which the cost leaves out. */
+  unpricedTokens?: number;
 }
 export interface ModelUsage extends UsageTotals { providerId: string; modelId: string }
 /** `purpose`: what the calls were for (`chat`, `extract`, `goal`, `plugin:<id>`, …; `other` when unknown). */
 export interface PurposeUsage extends UsageTotals { purpose: string }
 export interface UsageSummary extends UsageTotals { byModel: ModelUsage[]; byPurpose?: PurposeUsage[] }
-export interface TrendPoint { date: string; calls: number; tokens: number; latencyMs: number }
+export interface TrendPoint { date: string; calls: number; tokens: number; latencyMs: number; costMicroUsd?: number }
+/** What the model gateway spent in one conversation (`usageByChat`: the last 7 days, most expensive first). */
+export interface ChatSpend { scopeKey: string; title: string; calls: number; tokens: number; costMicroUsd: number }
+export interface BudgetLimit { usd: number; tokens: number }
+/** `limits` and `spent` are for the local day that began at `dayStart`; a limit of 0 means none. */
+export interface BudgetView {
+  limits: Record<"global" | "chat" | "member", BudgetLimit>;
+  spent: { tokens: number; costMicroUsd: number };
+  dayStart: number;
+}
+/** A provider whose API keys are resting after a refusal or a rate limit. */
+export interface KeyCooldown { providerId: string; resting: number; keys: number; until: number }
 
 export interface Overview {
   version: string; revision: string;
@@ -31,6 +46,10 @@ export interface Overview {
     checkedAt: number | null; selectedAt: number | null; note: string;
   };
   cooldowns: Array<{ target: string; until: number }>;
+  usageByChat?: ChatSpend[];
+  /** Null when the service keeps no budget. */
+  budget?: BudgetView | null;
+  keyCooldowns?: KeyCooldown[];
 }
 
 export interface ProviderModel {
@@ -41,14 +60,45 @@ export interface ProviderModel {
   contextWindow: number | null; maxOutputTokens: number | null;
   /** Learned calibration of the token estimate (read-only). */
   tokenRatio: number | null;
+  /** What the model can do; null = not stated, the built-in catalog or the model's name answers (see `effective`). */
+  supportsTools: boolean | null; supportsStreaming: boolean | null; supportsDocuments: boolean | null;
+  supportsReasoning: boolean | null; supportsJsonSchema: boolean | null; nativeSearch: boolean | null;
+  /** US dollars per million tokens; null = not stated. */
+  priceIn: number | null; priceOut: number | null; priceCached: number | null;
+  /** Where the stored values came from: typed in here, read from the provider's own listing, or a built-in preset. */
+  metaSource: MetaSource;
+  /** What the gateway assumes now: the model's row, then the built-in catalog, then its name. */
+  /** What clearing the saved overrides restores. */
+  defaults: EffectiveCapabilities;
+  effective: EffectiveCapabilities;
 }
+export type MetaSource = "manual" | "provider" | "preset";
+export interface EffectiveCapabilities {
+  vision: boolean; documents: boolean; tools: boolean; streaming: boolean; reasoning: boolean; jsonSchema: boolean;
+  fixedSampling: boolean;
+  /** Null: not stated, the protocol decides. */
+  nativeSearch: boolean | null;
+  priceIn: number | null; priceOut: number | null; priceCached: number | null;
+  contextWindow: number | null; maxOutputTokens: number | null;
+  /** The built-in catalog lists this exact model. */
+  listed: boolean;
+}
+export type ReasoningEffort = "off" | "low" | "medium" | "high";
+export interface ModelRef { providerId: string; modelId: string }
 export interface Provider {
-  id: string; protocol: Protocol; baseUrl: string; apiKey: string; headerNames: string[];
+  id: string; protocol: Protocol; baseUrl: string; apiKey: string;
+  /** The further keys, masked (first and last four characters); sending a masked entry back keeps the stored key. */
+  apiKeys: string[];
+  headerNames: string[];
   enabled: boolean; updatedAt: number; models: ProviderModel[];
 }
 export interface Slot {
   slot: SlotName; providerId: string; modelId: string;
   temperature: number; maxTokens: number; timeoutMs: number;
+  /** How hard a reasoning model thinks on this slot; null leaves it to the model. */
+  reasoningEffort: ReasoningEffort | null;
+  /** The slot's own backup models, tried in order before the shared chain. */
+  fallbacks: ModelRef[];
   effectiveProtocol: string; supportsVision: boolean;
 }
 /**
@@ -163,6 +213,12 @@ export interface RuntimeSettingsValues {
   preferenceLearningMode: LearnMode;
   /** Tokens one local day may spend on learning (0 = no limit). */
   learningDailyTokens: number;
+  /** What model use may cost or spend per local day, in US dollars and in tokens; 0 = no limit. */
+  budgetDailyUsd: number; budgetDailyTokens: number;
+  budgetChatDailyUsd: number; budgetChatDailyTokens: number;
+  budgetMemberDailyUsd: number; budgetMemberDailyTokens: number;
+  /** An owner's own requests are still answered when a budget is used up. */
+  budgetOwnersExempt: boolean;
   /** The weekly "what I learned" message to the owner. */
   learningWeeklySummary: boolean;
   reflectionEnabled: boolean;
@@ -239,6 +295,14 @@ export interface ConversationView {
   streaming: StreamingMode;
   /** Groups: the longest mute a member may ask for themselves, in seconds (0 = members cannot; at most 86 400). */
   selfMuteMaxSec: number;
+  /** Groups: members may remove themselves from the group. */
+  selfKick: boolean;
+  /** Groups: maximum age of a message a member may ask to delete, in minutes (0 = off, at most 2 880). */
+  selfDeleteMaxMin: number;
+  /** Members may ask for a reminder for themselves. */
+  selfRemind: boolean;
+  /** The model this conversation answers with; null uses the chat slot's. */
+  modelOverride: ModelRef | null;
   defaultLocale: Locale;
 }
 /** Who may talk to the bot in one group: owners only, the group's admins, or every member. */

@@ -539,7 +539,7 @@ async function overview(deps: WebAdminDeps) {
   ).all(now - 30 * DAY);
   const usageTrendHourly = repos.db.query(
     "SELECT strftime('%Y-%m-%d %H:00', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
-    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs " +
+    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd " +
     "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
   ).all(now - DAY);
   const backup = fallbackView(fallback);
@@ -661,6 +661,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
                 m.supportsVision ?? undefined,
               ),
               // What applies after the row, the bundled catalog and the name of the model were asked, in that order.
+              defaults: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId),
               effective: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId, m),
             }));
             return { ...maskProvider(p), models };

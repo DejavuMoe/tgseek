@@ -59,6 +59,19 @@ export function stopwatch(sec: number): string {
   return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(s).padStart(2, "0");
 }
 
+/**
+ * Money from millionths of a US dollar: "$0.0123" up to ten dollars, "$12.35" up to a thousand, "$1,235" above.
+ * A positive amount below a hundredth of a cent shows as "<$0.0001", so a cheap day does not read as free.
+ */
+export function money(micro: number | null | undefined): string {
+  const usd = Number(micro ?? 0) / 1e6;
+  if (usd === 0) return "$0";
+  if (usd < 0.0001) return "<$0.0001";
+  if (usd < 10) return "$" + usd.toFixed(4);
+  if (usd < 1000) return "$" + usd.toFixed(2);
+  return "$" + Math.round(usd).toLocaleString("en-US");
+}
+
 /** Share of a whole as a short percentage ("61%", "0.4%"). */
 export function percent(part: number, whole: number): string {
   if (!whole) return "0%";

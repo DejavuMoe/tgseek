@@ -4,7 +4,11 @@
 
   interface Point { label: string; full: string; value: number; sub: string }
   /** `label`: the chart's accessible name; by default the usage total ("Usage trend: 1,234 tokens in total"). */
-  let { points, unit, empty, label }: { points: Point[]; unit: string; empty?: string; label?: string } = $props();
+  let { points, unit, empty, label, format = compact }: {
+    points: Point[]; unit: string; empty?: string; label?: string;
+    /** How a value reads on the axis and in the tooltip; by default a short count. */
+    format?: (value: number) => string;
+  } = $props();
 
   const PAD_X = 20;
   const H = 200;
@@ -54,10 +58,10 @@
 </script>
 
 <div class="chart" class:hovering={hover !== null} bind:clientWidth={boxW}>
-  <svg viewBox="0 0 {W} {H}" role="img" aria-label={label ?? t("chart.aria", { total: compact(total), unit })}>
+  <svg viewBox="0 0 {W} {H}" role="img" aria-label={label ?? t("chart.aria", { total: format(total), unit })}>
     {#each ticks as tick, i (tick)}
       <line class={i === 0 ? "baseline" : "grid"} x1={PAD_L} x2={W} y1={y(tick)} y2={y(tick)} />
-      <text class="tick" x={PAD_L - 10} y={y(tick) + 4} text-anchor="end">{compact(tick)}</text>
+      <text class="tick" x={PAD_L - 10} y={y(tick) + 4} text-anchor="end">{format(tick)}</text>
     {/each}
     {#each points as point, i (i)}
       {@const x = PAD_L + slot * i + (slot - barW) / 2}
@@ -78,7 +82,7 @@
         {#if hover === i}
           <div class="chart-tip" class:flip={flip(i)} aria-hidden="true">
             <div class="tip-label">{point.full}</div>
-            <div><span class="tip-value">{compact(point.value)}</span> {unit}</div>
+            <div><span class="tip-value">{format(point.value)}</span> {unit}</div>
             <div class="tip-label">{point.sub}</div>
           </div>
         {/if}

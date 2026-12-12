@@ -2,6 +2,7 @@
   import Checkbox from "../../components/Checkbox.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import Icon from "../../components/Icon.svelte";
   import Segmented from "../../components/Segmented.svelte";
   import Select from "../../components/Select.svelte";
   import { api, errorText } from "../../lib/api";
@@ -24,6 +25,12 @@
   let protocol = $state<Protocol>(provider?.protocol ?? presets[0]?.protocol ?? "openai");
   let baseUrl = $state(provider?.baseUrl ?? presets[0]?.baseUrl ?? "");
   let apiKey = $state("");
+  /** Further keys of the same account, used in turn when one is refused or rate limited. A saved key is only its masked form. */
+  type ExtraKey = { id: number; value: string; saved: boolean };
+  /** The service allows this many further keys (`MAX_EXTRA_API_KEYS`). */
+  const MAX_EXTRA_KEYS = 7;
+  let nextKeyId = 0;
+  let extraKeys = $state<ExtraKey[]>((provider?.apiKeys ?? []).map((value) => ({ id: nextKeyId++, value, saved: true })));
   let headers = $state("");
   let clearHeaders = $state(false);
   let enabled = $state(provider?.enabled ?? true);
@@ -67,7 +74,9 @@
   });
   const invalid = $derived(Boolean(idError || baseUrlError || keyError || parsedHeaders.error));
 
-  const snapshot = () => JSON.stringify([id, protocol, baseUrl, apiKey, headers, clearHeaders, enabled, proxy]);
+  /** The further keys as they are sent: a masked entry keeps its stored key, a typed one is new; blank rows are dropped. */
+  const extraKeyValues = () => extraKeys.map((item) => item.value.trim()).filter(Boolean);
+  const snapshot = () => JSON.stringify([id, protocol, baseUrl, apiKey, headers, clearHeaders, enabled, proxy, extraKeyValues()]);
   const baseline = snapshot();
   const dirty = $derived(snapshot() !== baseline);
 
@@ -101,6 +110,7 @@
       await api("providers", "POST", {
         id: key, protocol, baseUrl: baseUrl.trim(), enabled,
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : !editing ? { apiKey: "none" } : {}),
+        ...(JSON.stringify(extraKeyValues()) !== JSON.stringify(provider?.apiKeys ?? []) ? { apiKeys: extraKeyValues() } : {}),
         ...(clearHeaders ? { extraHeaders: {} } : parsedHeaders.value ? { extraHeaders: parsedHeaders.value } : {}),
       });
     } catch (err) {
@@ -143,6 +153,27 @@
         <input class="input mono" type="password" bind:value={apiKey} autocomplete="new-password" spellcheck="false" aria-invalid={Boolean(keyError)}
           placeholder={editing ? t("pdrawer.apiKeyKeep", { mask: provider!.apiKey }) : keyRequired ? "sk-…" : t("pdrawer.apiKeyOptional")} />
       </Field>
+      <Field label={t("pdrawer.extraKeys")} optional span hint={t("pdrawer.extraKeysHint", { max: MAX_EXTRA_KEYS })} group>
+        {#if extraKeys.length}
+          <ul class="key-list">
+            {#each extraKeys as item, index (item.id)}
+              <li class="row">
+                {#if item.saved}
+                  <span class="input mono grow fg-2" title={t("pdrawer.extraKeySavedTip")}>{item.value}</span>
+                {:else}
+                  <input class="input mono grow" type="password" bind:value={item.value} autocomplete="new-password" spellcheck="false" aria-label={t("pdrawer.extraKeyN", { n: index + 1 })} placeholder="sk-…" />
+                {/if}
+                <button class="btn ghost icon sm danger" type="button" disabled={busy} aria-label={t("pdrawer.extraKeyRemove", { n: index + 1 })} title={t("pdrawer.extraKeyRemove", { n: index + 1 })}
+                  onclick={() => (extraKeys = extraKeys.filter((other) => other.id !== item.id))}><Icon name="x" size={14} /></button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        <div class="row">
+          <button class="btn sm" type="button" disabled={busy || extraKeys.length >= MAX_EXTRA_KEYS} onclick={() => (extraKeys = [...extraKeys, { id: nextKeyId++, value: "", saved: false }])}><Icon name="plus" size={14} />{t("pdrawer.extraKeyAdd")}</button>
+          {#if extraKeys.length >= MAX_EXTRA_KEYS}<span class="field-hint">{t("pdrawer.extraKeysFull", { max: MAX_EXTRA_KEYS })}</span>{/if}
+        </div>
+      </Field>
       <Field label={t("pdrawer.headers")} optional span hint={t("pdrawer.headersHint")} error={parsedHeaders.error}>
         <textarea class="textarea mono" rows="3" bind:value={headers} disabled={clearHeaders} spellcheck="false" aria-invalid={Boolean(parsedHeaders.error)}
           placeholder={editing && provider!.headerNames.length ? t("pdrawer.headersKeep", { names: provider!.headerNames.join(", ") }) : "HTTP-Referer: https://example.com"}></textarea>
@@ -165,3 +196,6 @@
     <button class="btn primary" type="submit" form="provider-form" disabled={busy || invalid}>{busy ? t("common.saving") : editing ? t("common.save") : t("pdrawer.add")}</button>
   {/snippet}
 </Drawer>
+<style>
+  .key-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+</style>

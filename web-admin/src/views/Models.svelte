@@ -110,7 +110,10 @@
   const unserved = (name: SlotName) => (serving as Partial<Record<TextSlotName, SlotName | null>>)[name as TextSlotName] === null;
   const byModel = $derived([...(overview?.usage7d.byModel ?? [])].sort((a, b) => b.calls - a.calls).slice(0, 8));
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
-  const hasCooling = $derived(cooling.length > 0);
+  /** Providers with an API key that is resting after a refusal or a rate limit (the others of that provider still work). */
+  const restingKeys = $derived((overview?.keyCooldowns ?? []).filter((c) => c.until > now));
+  const restingOf = (providerId: string) => restingKeys.find((c) => c.providerId === providerId) ?? null;
+  const hasCooling = $derived(cooling.length > 0 || restingKeys.length > 0);
   const probing = $derived(Boolean(overview?.fallback?.refreshing));
   const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : name);
   const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
@@ -377,6 +380,14 @@
                 <span class="row" title={datetimeFull(item.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge></span>
               {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
             </dd>
+            {#if restingKeys.length}
+              <dt>{t("keys.resting")}</dt>
+              <dd>
+                {#each restingKeys as item (item.providerId)}
+                  <span class="row" title={datetimeFull(item.until)}><span class="mono">{item.providerId}</span><Badge tone="warn">{t("keys.restingOf", { n: item.resting, total: item.keys, when: relative(item.until, now) })}</Badge></span>
+                {/each}
+              </dd>
+            {/if}
           </dl>
           {#if overview.fallback?.checkedAt}<div class="card-footer fg-3" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
         {:else}
@@ -422,11 +433,12 @@
               <span class="card-title break-anywhere">{provider.id}</span>
               <Badge title={provider.protocol}>{protocolLabel(provider.protocol)}</Badge>
               {#if !provider.enabled}<Badge>{t("common.disabled")}</Badge>{/if}
+              {#if restingOf(provider.id)}{@const rest = restingOf(provider.id)!}<Badge tone="warn" dot title={t("providers.restingTip", { when: relative(rest.until, now) })}>{t("providers.resting", { n: rest.resting, total: rest.keys })}</Badge>{/if}
               {#if routing}<Badge outline>{t("providers.network", { mode: proxyModeLabel(routeOf(provider)) })}</Badge>{/if}
             </span>
             <span class="cell-sub">
               <span class="mono truncate" title={provider.baseUrl}>{provider.baseUrl}</span>
-              <span class="nowrap">{t("providers.key")} <span class="mono">{provider.apiKey}</span></span>
+              <span class="nowrap">{t("providers.key")} <span class="mono">{provider.apiKey}</span>{#if provider.apiKeys.length}<span class="fg-3"> {t("providers.moreKeys", { n: provider.apiKeys.length })}</span>{/if}</span>
               {#if provider.headerNames.length}<span class="nowrap">{t("providers.extraHeaders", { n: provider.headerNames.length })}</span>{/if}
             </span>
           </div>

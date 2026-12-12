@@ -1,11 +1,13 @@
 <script lang="ts">
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import ModelName from "../../components/ModelName.svelte";
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { Provider, Slot, SlotName } from "../../lib/types";
+  import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
   import { isMultimodalSlot, OPTIONAL_TEXT_SLOTS, protocolLabel, SLOT_STAND_INS, slotLabel } from "../labels";
@@ -46,6 +48,50 @@
   let temperature = $state<NumberField>(current?.temperature ?? slotDefaults[slot].temperature);
   let maxTokens = $state<NumberField>(current?.maxTokens ?? slotDefaults[slot].maxTokens);
   let timeoutSec = $state<NumberField>(current ? Math.min(600, Math.max(1, Math.round(current.timeoutMs / 1000))) : slotDefaults[slot].timeoutSec);
+  /** How hard a reasoning model thinks on this slot; empty leaves it to the model. */
+  let reasoning = $state<ReasoningEffort | "">(current?.reasoningEffort ?? "");
+  /** The slot's own backup models, tried in this order before the shared backup chain (at most `MAX_SLOT_FALLBACKS`). */
+  const MAX_BACKUPS = 5;
+  let backups = $state<ModelRef[]>((current?.fallbacks ?? []).map(({ providerId, modelId }) => ({ providerId, modelId })));
+  const usable = providers.filter((p) => p.enabled).map((p) => ({ ...p, models: p.models.filter((m) => m.enabled) }));
+  let backupProvider = $state(usable[0]?.id ?? "");
+  let backupChoice = $state((usable[0]?.models ?? [])[0]?.modelId ?? CUSTOM);
+  let backupCustom = $state("");
+  let backupError = $state("");
+  const backupCatalog = $derived(usable.find((p) => p.id === backupProvider)?.models ?? []);
+  const backupModel = $derived(backupChoice === CUSTOM || backupCatalog.length === 0 ? backupCustom.trim() : backupChoice);
+  const refKey = (ref: ModelRef) => ref.providerId + "/" + ref.modelId;
+  const efforts = $derived<Array<{ value: ReasoningEffort | ""; label: string; hint?: string }>>([
+    { value: "", label: t("sdrawer.effort.default"), hint: t("sdrawer.effort.defaultHint") },
+    { value: "off", label: t("sdrawer.effort.off"), hint: t("sdrawer.effort.offHint") },
+    { value: "low", label: t("sdrawer.effort.low") },
+    { value: "medium", label: t("sdrawer.effort.medium") },
+    { value: "high", label: t("sdrawer.effort.high") },
+  ]);
+
+  function changeBackupProvider(id: string) {
+    backupProvider = id;
+    backupChoice = (usable.find((p) => p.id === id)?.models ?? [])[0]?.modelId ?? CUSTOM;
+    backupCustom = "";
+    backupError = "";
+  }
+  function addBackup() {
+    const ref = { providerId: backupProvider, modelId: backupModel };
+    if (!ref.providerId || !ref.modelId) { backupError = t("sdrawer.backupRequired"); return; }
+    if (backups.length >= MAX_BACKUPS) { backupError = t("sdrawer.backupFull", { max: MAX_BACKUPS }); return; }
+    if (backups.some((item) => refKey(item) === refKey(ref)) || (ref.providerId === providerId && ref.modelId === modelId)) { backupError = t("sdrawer.backupDuplicate"); return; }
+    backups = [...backups, ref];
+    backupCustom = "";
+    backupError = "";
+  }
+  function moveBackup(index: number, by: -1 | 1) {
+    const next = [...backups];
+    const [item] = next.splice(index, 1);
+    if (!item) return;
+    next.splice(index + by, 0, item);
+    backups = next;
+  }
+
   let busy = $state(false);
   let submitted = $state(false);
   let error = $state("");
@@ -65,7 +111,11 @@
   const invalid = $derived(Boolean(timeoutError || (generation && (tempError || maxTokensError))));
   const modelError = $derived(submitted && !modelId ? t("sdrawer.modelRequired") : "");
 
-  const snapshot = () => JSON.stringify([providerId, modelId, tempValue, maxTokensValue, timeoutValue]);
+  const effortModel = $derived(catalog.find((m) => m.modelId === modelId));
+  /** A model that is known not to reason ignores the setting; say so instead of letting it look effective. */
+  const effortNote = $derived(reasoning && effortModel && !effortModel.effective.reasoning ? t("sdrawer.effort.ignored") : t("sdrawer.effortHint"));
+
+  const snapshot = () => JSON.stringify([providerId, modelId, tempValue, maxTokensValue, timeoutValue, reasoning, backups.map(refKey)]);
   const baseline = snapshot();
   const dirty = $derived(snapshot() !== baseline);
 
@@ -87,6 +137,8 @@
       await api("llm/slots/" + enc(slot), "PUT", {
         providerId, modelId, timeoutMs: timeoutValue * 1000,
         ...(generation ? { temperature: tempValue, maxTokens: maxTokensValue } : {}),
+        ...(multimodal ? {} : { reasoningEffort: reasoning || null }),
+        fallbacks: backups,
       });
       toast(t("slots.switched", { slot: slotLabel(slot), model: modelId }));
       onsaved();
@@ -161,6 +213,57 @@
           <input class="input tnum" type="number" min="1" max="600" step="1" bind:value={timeoutSec} placeholder={String(rec.timeoutSec)} aria-invalid={Boolean(timeoutError)} />
         </Field>
       </div>
+    </div>
+    {#if !multimodal}
+      <Field label={t("sdrawer.effort")} hint={effortNote}>
+        <Select label={t("sdrawer.effort")} bind:value={reasoning} options={efforts} />
+      </Field>
+    {/if}
+    <div class="form-section">
+      <h3 class="form-section-title">{t("sdrawer.backups")}</h3>
+      <p class="field-hint">{t("sdrawer.backupsHint", { max: MAX_BACKUPS })}</p>
+      {#if backups.length}
+        <ol class="model-chain chain-editor">
+          {#each backups as ref, index (refKey(ref))}
+            {@const name = refKey(ref)}
+            <li>
+              <span class="chain-index">{index + 1}</span>
+              <ModelName provider={ref.providerId} model={ref.modelId} />
+              <span class="grow"></span>
+              <span class="row-actions">
+                <button class="btn ghost icon sm" type="button" disabled={busy || index === 0} aria-label={t("fbdrawer.moveUp", { name })} title={t("fbdrawer.moveUp", { name })} onclick={() => moveBackup(index, -1)}><Icon name="chevron-up" size={14} /></button>
+                <button class="btn ghost icon sm" type="button" disabled={busy || index === backups.length - 1} aria-label={t("fbdrawer.moveDown", { name })} title={t("fbdrawer.moveDown", { name })} onclick={() => moveBackup(index, 1)}><Icon name="chevron-down" size={14} /></button>
+                <button class="btn ghost icon sm danger" type="button" disabled={busy} aria-label={t("fbdrawer.remove", { name })} title={t("fbdrawer.remove", { name })} onclick={() => (backups = backups.filter((_, i) => i !== index))}><Icon name="x" size={14} /></button>
+              </span>
+            </li>
+          {/each}
+        </ol>
+      {:else}
+        <p class="field-hint">{t("sdrawer.backupsEmpty")}</p>
+      {/if}
+      {#if usable.length && backups.length < MAX_BACKUPS}
+        <div class="form-grid">
+          <Field label={t("sdrawer.backupProvider")}>
+            <Select label={t("sdrawer.backupProvider")} value={backupProvider} onchange={changeBackupProvider} placeholder={t("sdrawer.pickProvider")}
+              options={usable.map((p) => ({ value: p.id, label: p.id, hint: protocolLabel(p.protocol) }))} />
+          </Field>
+          {#if backupCatalog.length}
+            <Field label={t("sdrawer.backupModel")}>
+              <Select label={t("sdrawer.backupModel")} value={backupChoice} onchange={(value) => { backupChoice = value; backupError = ""; }} placeholder={t("sdrawer.pickModel")}
+                options={[...backupCatalog.map((m) => ({ value: m.modelId, label: m.displayName || m.modelId, hint: m.displayName ? m.modelId : undefined })), { value: CUSTOM, label: t("sdrawer.other") }]} />
+            </Field>
+            {#if backupChoice === CUSTOM}
+              <Field label={t("sdrawer.modelId")} span><input class="input mono" bind:value={backupCustom} oninput={() => (backupError = "")} /></Field>
+            {/if}
+          {:else}
+            <Field label={t("sdrawer.backupModel")} hint={t("sdrawer.emptyCatalog")}><input class="input mono" bind:value={backupCustom} oninput={() => (backupError = "")} /></Field>
+          {/if}
+        </div>
+        <div class="row">
+          <button class="btn sm" type="button" disabled={busy} onclick={addBackup}><Icon name="plus" size={14} />{t("sdrawer.backupAdd")}</button>
+          {#if backupError}<span class="field-error" role="alert">{backupError}</span>{/if}
+        </div>
+      {/if}
     </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
