@@ -147,7 +147,7 @@ async function main(): Promise<void> {
   const channels = new ChannelRegistry(log.child({ mod: "channels" }));
   const port = new ActionPort(channels, repos, log.child({ mod: "port" }), privacy);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
-  // Daily model budgets (MG-3): the registry refuses a request once one is used up, and the entry points ask first.
+  // Daily model budgets: the registry refuses a request once one is used up, and the entry points ask first.
   const budget = new BudgetService({ usage: repos.usage, settings: () => settings.values, timeZone: config.timeZone });
   llm.budget = budget;
   const budgetGuard = new BudgetGuard({
@@ -393,7 +393,7 @@ async function main(): Promise<void> {
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const ruleProposals = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
-  // A group that is not open to its members: one notice there, and the owners are asked who may talk (OB-2, OB-3).
+  // A group that is not open to its members: one notice there, and the owners are asked who may talk.
   const accessGuide = new AccessGuide({ repos, actions, port, ownerDms: (instanceId) => owners.dmScopes(instanceId), log: log.child({ mod: "access" }) });
   accessGuide.register();
   // Self-learning (v0.6.2): the ledger, lessons, the fact write path, the skill lifecycle, the post-turn pipeline and

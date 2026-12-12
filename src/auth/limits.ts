@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Capability, GrantableCapability } from "../scope";
 
 /**
- * Grants narrower than a capability (AD-2). An access rule may limit a
+ * Grants narrower than a capability. An access rule may limit a
  * capability it carries (`acl_rules.limits_json`):
  *
  * - `only`: the rule gives these tools of the capability and nothing else.

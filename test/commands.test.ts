@@ -1,5 +1,5 @@
 /**
- * Slash commands (v0.6.4, PL-3): the core's command router. A message that
+ * Slash commands (v0.6.4): the core's command router. A message that
  * starts with `/name` is a command only when the conversation offers that
  * name; authorization is code (the caller's capabilities, a plugin command's
  * `anyOf`, `scopes` and `ownerDmOnly`); replies are notices in the reader's

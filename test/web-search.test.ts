@@ -1,5 +1,5 @@
 /**
- * Web search (roadmap SR-1): the three backends against a scripted server, the
+ * Web search: the three backends against a scripted server, the
  * provider's own search through each protocol that has one, how the service
  * picks between them, and what keeps a search inside its limits: the vault
  * consumer, the proxy policy, the per-chat rate and the tool's visibility.

@@ -1,5 +1,5 @@
 /**
- * Slash commands (v0.6.4, PL-3): one router in the core for every channel.
+ * Slash commands (v0.6.4): one router in the core for every channel.
  *
  * A message that starts with `/name` is a command when the conversation
  * offers one of that name: the core's own (`/help`, `/me`, `/forget`) or a
@@ -61,9 +61,9 @@ export interface CommandCall {
     isOwner: boolean;
     isAdmin: boolean;
     caps: ReadonlySet<Capability>;
-    /** Tools held by name through a limited access rule (AD-2), for `/me`. */
+    /** Tools held by name through a limited access rule, for `/me`. */
     tools?: readonly string[];
-    /** Bounds an access rule puts on the caller's moderation (AD-2), for `/me`. */
+    /** Bounds an access rule puts on the caller's moderation, for `/me`. */
     bounds?: { maxMuteSec?: number | null; deleteWindowMin?: number | null };
   };
   messageId: string;
@@ -183,7 +183,7 @@ export class CommandRouter {
   }
 
   /**
-   * What the caller may have the bot do to themselves in this group (AD-1, AD-5):
+   * What the caller may have the bot do to themselves in this group:
    * the switches that are on, read now. Empty outside a group and for an admin
    * posting as the group; muting and removing are left out for those they never apply to.
    */
@@ -211,7 +211,7 @@ export class CommandRouter {
       t(locale, "chat.command.me.role", { role: t(locale, `chat.command.me.role.${role}` as Key) }),
       t(locale, "chat.command.me.caps", { caps: caps.length ? caps.map((cap) => `<code>${cap}</code>`).join(" ") : "—" }),
     ];
-    // What a limited rule gives (AD-2): tools by name without the capability, and bounds on what the capability allows.
+    // What a limited rule gives: tools by name without the capability, and bounds on what the capability allows.
     if (caller.tools?.length) lines.push(t(locale, "chat.command.me.tools", { tools: [...caller.tools].sort().map((name) => `<code>${escapeHtml(name)}</code>`).join(" ") }));
     if (caller.bounds?.maxMuteSec) lines.push(t(locale, "chat.command.me.muteBound", { span: this.span(locale, caller.bounds.maxMuteSec) }));
     if (caller.bounds?.deleteWindowMin) lines.push(t(locale, "chat.command.me.deleteBound", { span: this.span(locale, caller.bounds.deleteWindowMin * 60) }));

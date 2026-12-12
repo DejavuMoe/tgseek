@@ -1,5 +1,5 @@
 /**
- * Curated notes (ME-5): short Markdown digests that are injected whole.
+ * Curated notes: short Markdown digests that are injected whole.
  *
  * - `MEMORY.md` of a conversation: what the chat is about, who is who and its
  *   standing rules, rewritten by nightly consolidation from the strongest

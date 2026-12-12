@@ -1,5 +1,5 @@
 /**
- * Guidance instead of silence (roadmap OB-2, OB-3).
+ * Guidance instead of silence.
  *
  * A member who mentions the assistant in a group that is not open to members
  * gets one short notice per group every six hours, and the owners get a

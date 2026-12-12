@@ -1691,7 +1691,7 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   // Sub-paths reach the same instance (platforms that append their own path segment).
   const sub = await fetch(base + "/webhooks/channel/echo-a/events", { method: "POST", body: "sub" });
   expect([sub.status, await sub.text()]).toEqual([200, "hook:echo-a:sub"]);
-  // The old M2 path is gone.
+  // The legacy /hooks route is no longer served.
   expect((await fetch(base + "/hooks/echo-a", { method: "POST", body: "ping" })).status).toBe(404);
   expect(hook.headers.get("x-content-type-options")).toBe("nosniff");
   expect((await fetch(base + "/webhooks/channel/echo-b", { method: "POST", body: "ping" })).status).toBe(404);

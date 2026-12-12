@@ -65,7 +65,7 @@ export function relevance(query: ReadonlySet<string>, text: string): number {
 export const REPHRASE_MIN_CHARS = 8;
 
 /**
- * Whether `next` asks the same thing as `previous` in other words (LE-1): the
+ * Whether `next` asks the same thing as `previous` in other words: the
  * two share most of their terms, or one holds nearly all of the other.
  * Identical short acknowledgements never count.
  */

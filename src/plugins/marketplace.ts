@@ -71,7 +71,7 @@ const itemBase = {
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().min(1).max(500),
   author: z.string().trim().min(1).max(80),
-  /** Still listed and installable, but its maintainers ask operators to move on (PL-6). */
+  /** Still listed and installable, but its maintainers ask operators to move on. */
   deprecated: z.boolean().optional().catch(undefined),
   /** Id of the item to install instead of a deprecated one. */
   replacedBy: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional().catch(undefined),

@@ -36,7 +36,7 @@ export interface ModelInfo {
   beta: boolean;
   /** Native wire APIs (OpenCode `api` keys such as `chat-completions`). Empty when unknown. */
   apis: string[];
-  /** Capabilities and prices the listing states (MG-1); only what it says, nothing guessed. */
+  /** Capabilities and prices the listing states; only what it says, nothing guessed. */
   meta?: Partial<ModelMeta>;
   /** Whether the listing says the model reads images; null or absent when it does not say. */
   vision?: boolean | null;

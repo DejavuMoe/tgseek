@@ -1,5 +1,5 @@
 /**
- * Health hints (roadmap OB-4): the few set-up gaps that make the assistant
+ * Health hints: the few set-up gaps that make the assistant
  * look broken although nothing failed. The dashboard and `sys_status` show
  * the same list. A hint is a code plus plain facts; the console words it in
  * its own language, `describeHint` words it in English for a model.

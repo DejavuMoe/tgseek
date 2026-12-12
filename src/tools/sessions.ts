@@ -7,7 +7,7 @@ import type { AnyToolSpec } from "./executor";
 import { defineTool, type ToolContext, ToolError } from "./types";
 
 /**
- * Episodic memory tools (ME-10). An episode belongs to the lane that wrote
+ * Episodic memory tools. An episode belongs to the lane that wrote
  * it, so every read is bound to the trusted conversation and the trusted
  * caller, and an episode recorded under an authority the caller no longer
  * holds is not returned (the same rule as the session transcript).

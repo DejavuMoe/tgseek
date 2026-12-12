@@ -1,5 +1,5 @@
 /**
- * The npm packages as a plugin author meets them (PL-4, PL-5): `@tgseek/sdk`
+ * The npm packages as a plugin author meets them: `@tgseek/sdk`
  * and `create-tgseek-plugin` are built into an empty directory outside the
  * repository, every template is scaffolded there, and each project is
  * type-checked, tested against the mock host and built with `tgseek-plugin`.

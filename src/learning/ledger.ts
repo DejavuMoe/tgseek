@@ -1,5 +1,5 @@
 /**
- * The learning ledger (LE-6): one record for every change the agent learned
+ * The learning ledger: one record for every change the agent learned
  * (a fact, a profile entry, a lesson, a skill change, an owner preference),
  * with the state before and after, the evidence and who approved it.
  *
@@ -7,7 +7,7 @@
  *   `rejected` or `undone`. Approving, rejecting and undoing go through the
  *   handler of the entry's kind, so each kind keeps its own rules (a memory is
  *   retired, a skill is rolled back or disabled, never deleted).
- * - Entries that need confirmation are sent to the owner at once (M20), with
+ * - Entries that need confirmation are sent to the owner at once, with
  *   approve and discard buttons; once a week the owner gets a summary of what
  *   was learned, with an undo button per item.
  * - What a member said in their own conversations is never pasted into the
@@ -265,7 +265,7 @@ export class LearningLedger {
   }
 
   /**
-   * The weekly "what I learned" message (M20). Sent at most once in seven
+   * The weekly "what I learned" message. Sent at most once in seven
    * days, and only when something was learned or waits for approval. Returns
    * whether it was sent.
    */
