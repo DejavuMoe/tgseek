@@ -27,6 +27,8 @@ export function learningScopeName(scope: string, chats: readonly Chat[], personN
 
 /** Same rule as `skillIdSchema` in src/skills/manager.ts. */
 export const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** One segment of a skill script path (the service checks the whole path again). */
+export const SKILL_FILE_PATH = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** What the console calls a chat: its title, or its platform id when it has none. */
 export function chatName(chat: Pick<Chat, "title" | "chatId">): string {

@@ -10,7 +10,8 @@
 #                       what smoke/CI will require once SB-1 … SB-7 and TB-1/TB-2 have landed)
 #   --expect report     never fail on the rows; just report
 #   --rows 1,3,5        run only these rows (row 9, not run by default, checks the SB-6 limits:
-#                       memory, CPU time, processes and file size stop a command and say why)
+#                       memory, CPU time, processes and file size stop a command and say why;
+#                       row 12, not run by default, checks the read-only skill scripts of SK-2)
 #   --measure           also measure resource use of representative workloads (SB-6 / D18)
 #   --probe             also print the kernel probes (Landlock ABI, seccomp user notification,
 #                       ptrace supervisor, child subreaper, Landlock TCP rules, rlimits)
@@ -46,7 +47,7 @@ while [ $# -gt 0 ]; do
     --no-rows) RUN_ROWS=0; shift ;;
     --out) OUT=$2; shift 2 ;;
     --no-build) BUILD=0; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done

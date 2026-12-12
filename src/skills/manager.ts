@@ -12,17 +12,24 @@
  * the bounded file content. Skill text is operator-authored instructions, but
  * it never changes permissions: tools are still pruned and re-checked in code.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import type {
   SkillDraft, SkillDraftsRepo, SkillDraftStatus, SkillRevision, SkillRevisionSource, SkillRevisionsRepo,
 } from "../db/repo/skill-evolution";
 import type { Skill, SkillsRepo } from "../db/repo/skills";
-import { LocalizedError, msg, td, type Msg } from "../i18n";
+import { msg, td } from "../i18n";
 import type { Logger } from "../logger";
 import { isValidScopeKey, parseScopeKey } from "../scope";
-import { defineTool, ToolError, type ToolSpec } from "../tools/types";
+import { defineTool, ToolError, type ToolContext, type ToolSpec } from "../tools/types";
+import { SkillError } from "./errors";
+import {
+  fileInfos, sameFiles, SKILL_SCRIPTS_DIR, validateSkillFiles, type SkillFileInfo, type SkillFiles,
+} from "./files";
+
+export { SkillError } from "./errors";
 
 export const SKILL_FILE = "SKILL.md";
 export const MAX_SKILL_BYTES = 64 * 1024;
@@ -67,13 +74,6 @@ export const skillIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 /** `global`, a scope type or a full scope key. */
 export const skillScopeSchema = z.string().max(256).refine((value) =>
   value === "global" || value === "chat" || value === "channel" || value === "dm" || (isValidScopeKey(value) && value !== "global"));
-
-export class SkillError extends LocalizedError {
-  override name = "SkillError";
-  constructor(message: string | Msg, readonly status = 400, readonly code?: string, options?: ErrorOptions) {
-    super(message, options);
-  }
-}
 
 export interface SkillFrontmatter {
   name: string;
@@ -183,15 +183,27 @@ export interface SkillView {
   enabled: boolean;
   sourceUrl: string | null;
   bytes: number;
+  /** The skill's script files: path and size only (SK-1). */
+  scripts: SkillFileInfo[];
   updatedAt: number;
 }
 
 export interface SkillDetail extends SkillView {
   content: string;
+  /** Script files: relative path → text. */
+  files: SkillFiles;
+}
+
+/** One enabled skill's scripts, as the sandbox mirrors them for a conversation (SK-2). */
+export interface SkillScriptSet {
+  id: string;
+  files: SkillFiles;
 }
 
 export interface SkillInputFields {
   content?: string;
+  /** The whole files map (omitted: unchanged on `update`, none on `create`). */
+  files?: SkillFiles;
   enabled?: boolean;
   scopes?: string[];
   /** `update` only: where the new content came from (omitted: unchanged). */
@@ -216,6 +228,8 @@ export interface SkillProposal {
   skillId?: string;
   /** Full `SKILL.md`; omitted keeps the current content of an existing skill. */
   content?: string;
+  /** The whole files map; omitted keeps the current files of an existing skill (none for a new one). */
+  files?: SkillFiles;
   scopes?: string[];
   reason?: string;
   source: Exclude<SkillRevisionSource, "rollback" | "admin">;
@@ -275,6 +289,11 @@ export class SkillManager {
   lessonsFor: ((skillId: string, scopeKey: string) => string[]) | null = null;
   /** A skill returned to an earlier revision (the Skills page, the revert button, the ledger's own undo). */
   onRollback: ((skillId: string, revisionId: number) => void) | null = null;
+  /**
+   * Where a sandbox command of this caller finds the scripts of the skills that are on in the trusted conversation
+   * (`<DATA_DIR>/sandbox/skills/<scope hash>`), or null when the caller may not use the sandbox. `skill_read` shows it.
+   */
+  scriptsDirFor: ((ctx: ToolContext) => string | null) | null = null;
   private readonly pluginSkills = new Map<string, PluginSkill>();
 
   constructor(private readonly opts: SkillManagerOptions) {
@@ -295,6 +314,7 @@ export class SkillManager {
         const content = readFileSync(file, "utf8");
         if (Buffer.byteLength(content) > MAX_SKILL_BYTES) throw new SkillError("too large");
         const { meta } = parseSkillMarkdown(content);
+        // Only SKILL.md is adopted; scripts are added in the console or by an owner (D11).
         this.opts.repo.upsert({ id: entry.name, name: meta.name, description: meta.description, contentMd: content, enabled: false, scopes: this.initialScopes(meta) });
         imported.push(entry.name);
       } catch (err) {
@@ -310,7 +330,7 @@ export class SkillManager {
 
   get(id: string): SkillDetail | null {
     const skill = this.opts.repo.get(id);
-    return skill ? { ...this.view(skill), content: skill.contentMd } : null;
+    return skill ? this.detail(skill) : null;
   }
 
   create(input: SkillInputFields & { id?: string; content: string; sourceUrl?: string | null }): SkillDetail {
@@ -319,7 +339,7 @@ export class SkillManager {
     if (!skillIdSchema.safeParse(id).success) throw new SkillError(msg("skills.error.idInvalid"), 400, "SKILL_ID_INVALID");
     if (this.opts.repo.get(id)) throw new SkillError(msg("skills.error.idTaken"), 409, "SKILL_EXISTS");
     if (this.opts.repo.list().length >= MAX_SKILLS) throw new SkillError(msg("skills.error.limit", { max: MAX_SKILLS }), 409, "SKILL_LIMIT");
-    return this.save(id, input.content, {
+    return this.save(id, input.content, input.files ?? {}, {
       enabled: input.enabled ?? true,
       scopes: this.scopes(input.scopes) ?? this.initialScopes(meta),
       sourceUrl: input.sourceUrl ?? null,
@@ -331,7 +351,7 @@ export class SkillManager {
     if (!current) throw new SkillError(msg("skills.error.notFound"), 404, "SKILL_NOT_FOUND");
     // A skill saved before revisions existed gets its current text as the first entry, so it can be restored.
     this.ensureBaseline(current);
-    return this.save(id, patch.content ?? current.contentMd, {
+    return this.save(id, patch.content ?? current.contentMd, patch.files ?? current.files, {
       enabled: patch.enabled ?? current.enabled,
       scopes: this.scopes(patch.scopes) ?? current.scopes,
       sourceUrl: patch.sourceUrl !== undefined ? patch.sourceUrl : current.sourceUrl,
@@ -355,13 +375,15 @@ export class SkillManager {
     return this.revisionsRepo().list(skillId);
   }
 
-  /** Restores the content and scopes of `revisionId` and records that as a new `rollback` revision. */
+  /** Restores the content, script files and scopes of `revisionId` and records that as a new `rollback` revision. */
   rollback(skillId: string, revisionId: number): { skill: SkillDetail; revisionId: number | null } {
     const revisions = this.revisionsRepo();
     if (!this.opts.repo.get(skillId)) throw new SkillError(msg("skills.error.notFound"), 404, "SKILL_NOT_FOUND");
     const revision = revisions.get(revisionId);
     if (!revision || revision.skillId !== skillId) throw new SkillError(msg("skills.error.revisionNotFound"), 404, "SKILL_REVISION_NOT_FOUND");
-    const skill = this.update(skillId, { content: revision.content, scopes: revision.scopes, source: "rollback", note: `#${revision.id}` });
+    const skill = this.update(skillId, {
+      content: revision.content, files: revision.files, scopes: revision.scopes, source: "rollback", note: `#${revision.id}`,
+    });
     this.onRollback?.(skillId, revision.id);
     return { skill, revisionId: revisions.latest(skillId)?.id ?? null };
   }
@@ -384,6 +406,8 @@ export class SkillManager {
     }
     const content = input.content ?? existingById!.contentMd;
     const { meta } = this.parse(content);
+    // Checked before a draft is stored too: a draft never holds a file that could not be saved.
+    const proposedFiles = input.files !== undefined ? validateSkillFiles(input.files) : undefined;
     const id = requestedId ?? skillIdFromName(meta.name);
     const current = existingById ?? this.opts.repo.get(id);
     const action = current ? "update" : "create";
@@ -392,13 +416,14 @@ export class SkillManager {
     if (!current && this.opts.repo.list().length >= MAX_SKILLS) throw new SkillError(msg("skills.error.limit", { max: MAX_SKILLS }), 409, "SKILL_LIMIT");
     const scopes = this.scopes(input.scopes) ?? current?.scopes ?? this.initialScopes(meta);
     const reason = (input.reason ?? "").trim().slice(0, 1_000);
+    const files = proposedFiles ?? current?.files ?? {};
     if (input.mode === "confirm") {
-      const draft = this.draftsRepo().create({ skillId: id, action, content, scopes, reason });
+      const draft = this.draftsRepo().create({ skillId: id, action, content, files, scopes, reason });
       this.opts.log?.info("skill draft saved for approval", { skill: id, action, draft: draft.id, source: input.source });
       return this.proposed(input, { applied: false, action, draft });
     }
     const previousRevisionId = current ? this.ensureBaseline(current) : null;
-    const fields = { content, scopes, source: input.source, note: reason };
+    const fields = { content, files, scopes, source: input.source, note: reason };
     const skill = current ? this.update(id, fields) : this.create({ ...fields, id, enabled: true });
     const revisionId = this.opts.revisions?.latest(id)?.id ?? null;
     this.opts.log?.info("skill applied by the agent", { skill: id, action, source: input.source });
@@ -438,7 +463,8 @@ export class SkillManager {
     const note = draft.reason
       ? td("skills.revision.draftBecause", { id: draft.id.slice(0, 8), reason: draft.reason })
       : td("skills.revision.draft", { id: draft.id.slice(0, 8) });
-    const fields = { content: draft.content, scopes: draft.scopes, source: "agent" as const, note };
+    // The draft carries the whole skill: its SKILL.md and its script files are applied together.
+    const fields = { content: draft.content, files: draft.files, scopes: draft.scopes, source: "agent" as const, note };
     let skill: SkillDetail;
     const existing = this.opts.repo.get(draft.skillId);
     const previousRevisionId = existing ? this.ensureBaseline(existing) : null;
@@ -489,7 +515,7 @@ export class SkillManager {
     if (!revisions) return null;
     const latest = revisions.latest(skill.id);
     if (latest) return latest.id;
-    return revisions.add({ skillId: skill.id, content: skill.contentMd, scopes: skill.scopes, source: "admin", note: "baseline" }).id;
+    return revisions.add({ skillId: skill.id, content: skill.contentMd, files: skill.files, scopes: skill.scopes, source: "admin", note: "baseline" }).id;
   }
 
   /** Downloads a `SKILL.md` over HTTPS and stores it (disabled unless `enabled` is set). */
@@ -548,7 +574,8 @@ export class SkillManager {
       triggers,
       appliesIn,
       skill: {
-        id, name, description, sourceUrl: null, enabled: true, scopes: ["global"], contentMd: content, updatedAt: Date.now(),
+        // A plugin's skill stays text only in this version: it never carries scripts (SK-2).
+        id, name, description, sourceUrl: null, enabled: true, scopes: ["global"], contentMd: content, files: {}, updatedAt: Date.now(),
         useCount: 0, lastUsedAt: null, recentUses: 0, recentFails: 0, trackedSince: null,
       },
     };
@@ -584,6 +611,16 @@ export class SkillManager {
     if (this.pluginSkills.size === 0) return own;
     const shipped = [...this.pluginSkills.keys()].map((id) => this.pluginSkillFor(id, scopeKey)).filter((skill): skill is Skill => skill !== null);
     return [...own, ...shipped].sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /**
+   * The scripts of the operator's skills that are enabled and apply in `scopeKey`, for the sandbox mirror of that
+   * conversation. A plugin's skill carries none. Only skills that have at least one file are listed.
+   */
+  scriptsFor(scopeKey: string): SkillScriptSet[] {
+    return this.opts.repo.listEnabled()
+      .filter((skill) => skillAppliesTo(skill.scopes, scopeKey) && Object.keys(skill.files).length > 0)
+      .map((skill) => ({ id: skill.id, files: skill.files }));
   }
 
   /**
@@ -633,8 +670,11 @@ export class SkillManager {
     return [header, ...lines].join("\n");
   }
 
-  /** `skill_read`: the bounded content of an active skill, with the lessons recorded for it. */
-  read(id: string, scopeKey: string, limit = SKILL_READ_LIMIT): { id: string; name: string; content: string; truncated: boolean; lessons?: string[] } {
+  /**
+   * `skill_read`: the bounded content of an active skill, with the lessons recorded for it and its script files.
+   * `scriptsDir` is where the caller's sandbox commands find them (null: the caller may not use the sandbox).
+   */
+  read(id: string, scopeKey: string, limit = SKILL_READ_LIMIT, scriptsDir: string | null = null): SkillReadResult {
     const stored = this.opts.repo.get(id);
     const skill = stored && stored.enabled && skillAppliesTo(stored.scopes, scopeKey) ? stored : this.pluginSkillFor(id, scopeKey);
     if (!skill) throw new ToolError("This skill does not exist or is not enabled here.");
@@ -645,6 +685,7 @@ export class SkillManager {
     } catch {
       lessons = [];
     }
+    const infos = fileInfos(skill.files);
     return {
       id: skill.id,
       name: skill.name,
@@ -652,6 +693,22 @@ export class SkillManager {
       truncated,
       // Advice from earlier uses of this skill; like the skill itself it never changes a permission.
       ...(lessons.length ? { lessons } : {}),
+      ...(infos.length ? { scripts: this.scriptsNote(skill.id, infos, scriptsDir) } : {}),
+    };
+  }
+
+  private scriptsNote(id: string, infos: SkillFileInfo[], dir: string | null): SkillReadResult["scripts"] {
+    if (!dir) {
+      return {
+        files: infos,
+        note: "This skill has script files, but you cannot use the sandbox here, so they cannot be run in this conversation. Follow the instructions as text.",
+      };
+    }
+    const base = `${dir}/${id}`;
+    return {
+      files: infos.map((info) => ({ ...info, sandboxPath: `${base}/${info.path}` })),
+      directory: base,
+      note: "The scripts are read-only files in your sandbox at the paths shown (also $TGSEEK_SKILLS_DIR/<skill id>/<path>). Run them with sandbox_exec (for example sh, bash, python3 or bun followed by the path); copy one into the workspace first if it has to be changed. They run under your own sandbox limits and grant no permission.",
     };
   }
 
@@ -660,12 +717,20 @@ export class SkillManager {
     return defineTool({
       name: "skill_read",
       readOnly: true,
-      description: "Read the full instructions of an enabled skill (SKILL.md) by id. Use it only when the current question relates to a skill listed under \"Available skills\" in the prompt.",
+      description: "Read the full instructions of an enabled skill (SKILL.md) by id, with the list of its script files and, when you may use the sandbox, the read-only sandbox path of each. Use it only when the current question relates to a skill listed under \"Available skills\" in the prompt.",
       schema: z.object({ id: skillIdSchema.describe("Skill id (the part before the colon in the \"Available skills\" list)") }),
       anyOf: ["chat"],
       scopes: ["chat", "channel", "dm"],
       phase: 1,
-      execute: async (args, ctx) => this.read(args.id, ctx.scope.key),
+      execute: async (args, ctx) => {
+        let dir: string | null = null;
+        try {
+          dir = this.scriptsDirFor?.(ctx) ?? null;
+        } catch {
+          dir = null;
+        }
+        return this.read(args.id, ctx.scope.key, SKILL_READ_LIMIT, dir);
+      },
     }) as unknown as ToolSpec;
   }
 
@@ -683,8 +748,13 @@ export class SkillManager {
     const { meta } = this.safeMeta(skill);
     return {
       id: skill.id, name: skill.name, description: skill.description, triggers: meta.triggers, scopes: skill.scopes,
-      enabled: skill.enabled, sourceUrl: skill.sourceUrl, bytes: Buffer.byteLength(skill.contentMd), updatedAt: skill.updatedAt,
+      enabled: skill.enabled, sourceUrl: skill.sourceUrl, bytes: Buffer.byteLength(skill.contentMd), scripts: fileInfos(skill.files),
+      updatedAt: skill.updatedAt,
     };
+  }
+
+  private detail(skill: Skill): SkillDetail {
+    return { ...this.view(skill), content: skill.contentMd, files: skill.files };
   }
 
   private parse(content: string): ParsedSkill {
@@ -708,21 +778,24 @@ export class SkillManager {
   private save(
     id: string,
     content: string,
+    rawFiles: SkillFiles,
     fields: { enabled: boolean; scopes: string[]; sourceUrl: string | null },
     revision: { source: SkillRevisionSource; note: string },
   ): SkillDetail {
     const { meta } = this.parse(content);
+    const files = validateSkillFiles(rawFiles);
     this.writeFile(id, content);
+    this.writeScripts(id, files);
     const skill = this.opts.repo.upsert({
-      id, name: meta.name, description: meta.description, contentMd: content,
+      id, name: meta.name, description: meta.description, contentMd: content, files,
       enabled: fields.enabled, scopes: fields.scopes, sourceUrl: fields.sourceUrl,
     });
-    // Enabling or disabling alone is not a new version.
+    // Enabling or disabling alone is not a new version; every version holds the whole files map.
     const latest = this.opts.revisions?.latest(id);
-    if (this.opts.revisions && (!latest || latest.content !== content || !sameScopes(latest.scopes, fields.scopes) || revision.source === "rollback")) {
-      this.opts.revisions.add({ skillId: id, content, scopes: fields.scopes, source: revision.source, note: revision.note });
+    if (this.opts.revisions && (!latest || latest.content !== content || !sameFiles(latest.files, files) || !sameScopes(latest.scopes, fields.scopes) || revision.source === "rollback")) {
+      this.opts.revisions.add({ skillId: id, content, files, scopes: fields.scopes, source: revision.source, note: revision.note });
     }
-    return { ...this.view(skill), content: skill.contentMd };
+    return this.detail(skill);
   }
 
   /** Atomic write of the mirror file (temp file + rename inside the skill's directory). */
@@ -734,6 +807,51 @@ export class SkillManager {
     writeFileSync(temp, content, { mode: 0o600 });
     renameSync(temp, join(dir, SKILL_FILE));
   }
+
+  /**
+   * Replaces the skill's `scripts/` mirror with exactly `files`: written into a fresh directory, swapped in with
+   * renames and the old one removed, so no stale file stays behind after an update or a rollback.
+   */
+  private writeScripts(id: string, files: SkillFiles): void {
+    if (!this.root) return;
+    const dir = join(this.root, id);
+    const target = join(dir, SKILL_SCRIPTS_DIR);
+    const paths = Object.keys(files);
+    if (paths.length === 0) {
+      rmSync(target, { recursive: true, force: true });
+      return;
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tag = `${process.pid}.${randomUUID()}`;
+    const stage = join(dir, `.${SKILL_SCRIPTS_DIR}.${tag}.tmp`);
+    const old = join(dir, `.${SKILL_SCRIPTS_DIR}.${tag}.old`);
+    try {
+      mkdirSync(stage, { mode: 0o700 });
+      for (const path of paths) {
+        const file = join(stage, ...path.split("/"));
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        writeFileSync(file, files[path]!, { flag: "wx", mode: 0o600 });
+      }
+      if (existsSync(target)) renameSync(target, old);
+      renameSync(stage, target);
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+      rmSync(old, { recursive: true, force: true });
+    }
+  }
+}
+
+export interface SkillReadResult {
+  id: string;
+  name: string;
+  content: string;
+  truncated: boolean;
+  lessons?: string[];
+  scripts?: {
+    files: Array<SkillFileInfo & { sandboxPath?: string }>;
+    directory?: string;
+    note: string;
+  };
 }
 
 function sameScopes(a: readonly string[], b: readonly string[]): boolean {
