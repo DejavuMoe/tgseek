@@ -213,7 +213,7 @@ mise trust && mise install        # Bun 1.4.5, pnpm 12.26.0, Node 26.14.0 (dev o
 pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte console -> src/web-admin/assets.generated.ts
 pnpm run typecheck
-pnpm test                         # unit, integration, boot and end-to-end tests (v0.4.0, v0.5.0, v0.6.0 through v0.6.5)
+pnpm test                         # unit, integration, boot and end-to-end tests (v0.4.0, v0.5.0, v0.6.0 through v0.6.6, including test/e2e-v066.test.ts)
 pnpm exec playwright install --with-deps chromium --only-shell  # first run on Linux
 pnpm run test:ui-e2e              # browser layout checks across all Web Admin sections at 1440×900 and 820×900
 pnpm run accept:live              # optional live-platform probe (set LIVE_* env vars)

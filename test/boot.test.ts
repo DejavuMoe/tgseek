@@ -115,6 +115,66 @@ test("the real service upgrades v0.5.9 (schema 5) and preserves stored settings"
   }
 }, 40_000);
 
+test("v0.6.5 to v0.6.6: real boot upgrades schema 10 to 11 without losing earlier work", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tgseek-upgrade-"));
+  dirs.push(dir);
+  const path = join(dir, DB_FILE_NAME);
+  const old = openDatabase(path);
+  const fixtures = [
+    ["skills", "id = 'sort-report'", { files_json: "{}" }],
+    ["lessons", "id = 31", { corrected_count: 0, praised_count: 0 }],
+    ["turn_outcomes", "turn_id = 'report'", { run_kind: "live", creator_user_id: null, creator_origin: "", feedback_counted: 0 }],
+    ["episodes", "id = 42", {}],
+    ["kv_settings", "key = 'defaultLocale'", {}],
+  ] as const;
+  const snapshot = (db: typeof old) => fixtures.map(([table, where]) =>
+    db.query<Record<string, unknown>, []>(`SELECT * FROM ${table} WHERE ${where}`).get()!);
+  let before;
+  try {
+    for (const migration of MIGRATIONS.slice(0, 10)) {
+      old.run(migration.sql);
+      migration.apply?.(old);
+      old.run(`PRAGMA user_version = ${migration.version}`);
+    }
+    expect(currentSchemaVersion(old)).toBe(10);
+    const now = Date.now();
+    old.run(`
+      INSERT INTO skills (id, name, description, content_md, updated_at)
+        VALUES ('sort-report', 'sort-report', 'Sort rows', '# Sort rows', ${now});
+      INSERT INTO lessons (id, kind, scope_key, text, origin, use_count, created_at, updated_at)
+        VALUES (31, 'chat', 'alpha:chat:g1', 'Sort reports by date.', 'owner', 4, ${now}, ${now});
+      INSERT INTO turn_outcomes (turn_id, scope_key, lane_key, caller_id, tool_calls, feedback, lessons_json, started_at, ended_at)
+        VALUES ('report', 'alpha:chat:g1', 'lane', '9002', 3, 1, '[31]', ${now}, ${now});
+      INSERT INTO episodes (id, scope_key, lane_key, caller_id, title, result, started_at, ended_at, created_at)
+        VALUES (42, 'alpha:chat:g1', 'lane', '9002', 'Monthly report', 'Sorted rows', ${now}, ${now}, ${now});
+      INSERT INTO kv_settings (key, value, updated_at) VALUES ('defaultLocale', '"en"', ${now});
+    `);
+    before = snapshot(old);
+    for (const row of before) expect(row).not.toBeNull();
+  } finally {
+    closeDatabase(old);
+  }
+  const port = await freePort();
+  const env = envFor(dir, port);
+  const service = await start(env, port);
+  expect((await run(["--healthcheck"], env)).code).toBe(0);
+  const code = await service.stop();
+  if (process.platform !== "win32") {
+    expect(code).toBe(0);
+    expect(service.output()).toContain("shutdown complete");
+  }
+  const upgraded = openDatabase(path);
+  try {
+    expect(currentSchemaVersion(upgraded)).toBe(11);
+    expect(snapshot(upgraded)).toEqual(fixtures.map(([, , defaults], i) => ({ ...before[i], ...defaults })));
+    for (const table of ["durable_tasks", "sandbox_runs", "episode_embeddings", "lesson_embeddings"]) {
+      expect(upgraded.query(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+    }
+  } finally {
+    closeDatabase(upgraded);
+  }
+}, 40_000);
+
 const tokensIn = (text: string) => [...text.matchAll(TOKEN_RE)].map((m) => m[1]!);
 
 describe("process entrypoint", () => {

@@ -213,7 +213,7 @@ mise trust && mise install        # Bun 1.4.5、pnpm 12.26.0、Node 26.14.0（�
 pnpm install --frozen-lockfile
 pnpm run build:ui                 # Svelte 后台 -> src/web-admin/assets.generated.ts
 pnpm run typecheck
-pnpm test                         # 单元、集成、启动及端到端测试（v0.4.0、v0.5.0、v0.6.0 至 v0.6.5）
+pnpm test                         # 单元、集成、启动及端到端测试（v0.4.0、v0.5.0、v0.6.0 至 v0.6.6，含 test/e2e-v066.test.ts）
 pnpm exec playwright install --with-deps chromium --only-shell  # 在 Linux 上首次运行前安装
 pnpm run test:ui-e2e              # 在 1440×900 和 820×900 下检查管理后台各分区的布局
 pnpm run accept:live              # 可选真实平台连通验收（按需设置 LIVE_* 环境变量）
