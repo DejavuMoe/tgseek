@@ -27,6 +27,9 @@ chmod 0755 /tmp/sb0-stage/pkg/bin/tool
 chmod 0644 /tmp/sb0-stage/pkg/data.txt
 tar --owner=0 --group=0 --numeric-owner --mtime=@1577836800 -cf "$out/fixtures/modes.tar" -C /tmp/sb0-stage pkg
 
+# Row 10: the signed Debian archive tgseek-pkg installs from (made by make-deb-repo.ts; byte-exact).
+cp -r "$src/fixtures/deb-repo" "$out/fixtures/deb-repo"
+
 # Rows 5 and 7, and the measurements: scripts run inside the sandbox.
 cp "$src/fixtures/svc.pl" "$src/fixtures/work.ts" "$out/fixtures/"
 chmod -R a+rX "$out"

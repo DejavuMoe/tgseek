@@ -175,6 +175,8 @@ static const char *const system_paths[] = {
     "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/resolv.conf", "/etc/hosts", "/etc/hostname",
     "/etc/gai.conf", "/etc/host.conf", "/etc/debian_version", "/etc/dpkg", "/etc/apt", "/etc/ssl/certs",
     "/etc/ssl/openssl.cnf", "/etc/mime.types", "/etc/protocols", "/etc/services", "/etc/fonts",
+    // The list of installed packages: `tgseek-pkg` must not unpack again what the image already has (TB-2).
+    "/var/lib/dpkg/status",
     "/sys/devices/system/cpu",
 };
 

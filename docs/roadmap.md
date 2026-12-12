@@ -109,7 +109,7 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 - [x] **HY-1 · Early reflection counts only evidence that can teach.** `pendingSignals` (`src/db/repo/traces.ts`) counts a plugin's report and an event run's tool error towards the three signals that start a pass which then finds nothing to read.
 - [x] **HY-2 · Remove `CuratedNotes.lessonsTail()`** (`src/memory/notes.ts`), which nothing calls, and correct the file header that says the tail of `LESSONS.md` is injected.
 - [x] **HY-3 · A character budget for injected memories.** A turn injects up to 28 memory lines by count only.
-- [ ] **HY-4 · The `python3` launcher of stdio MCP servers.** The allowlist names it and the image does not have it: resolve it through the toolbox (TB-1) or say so where the server is configured.
+- [x] **HY-4 · The `python3` launcher of stdio MCP servers.** The allowlist names it and the image does not have it: resolve it through the toolbox (TB-1) or say so where the server is configured.
 
 #### Sandbox: an ordinary machine
 
@@ -134,10 +134,10 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 #### Toolbox: tools on demand
 
-- [ ] **TB-1 · A persistent toolbox** (D6, D8). One directory under `<DATA_DIR>/sandbox/` that keeps what was installed: programs, language runtimes, unpacked system packages, browsers, fonts. An owner's commands write to it; a member's commands read and execute it. Each installer is pointed at it through its own settings (`uv`, `npm`, a browser download), so that an ordinary install command puts things there.
-- [ ] **TB-2 · System packages without root** (D7). A helper on `PATH` resolves a Debian package with its dependencies, checks the archive signatures as `apt` does, and unpacks it into the toolbox; no maintainer script runs. A package that needs a fixed system path or a post-install step may not work, and the helper says so instead of failing later.
-- [ ] **TB-3 · The agent knows what is installed.** A manifest (name, version, where it came from, the commands that installed it, size, last use), written by the helper and completed by a scan. The runtime snapshot carries a bounded list for callers who may use the sandbox. A tool removed to make room can be installed again from its recorded commands.
-- [ ] **TB-4 · Size and cleanup** (D9). Setting for the total cap (10 GiB by default); an installation that would pass it is refused with the list of the largest and least used tools. The console shows the use per tool and removes one on request. Nothing is removed automatically.
+- [x] **TB-1 · A persistent toolbox** (D6, D8). One directory under `<DATA_DIR>/sandbox/` that keeps what was installed: programs, language runtimes, unpacked system packages, browsers, fonts. An owner's commands write to it; a member's commands read and execute it. Each installer is pointed at it through its own settings (`uv`, `npm`, a browser download), so that an ordinary install command puts things there.
+- [x] **TB-2 · System packages without root** (D7). A helper on `PATH` resolves a Debian package with its dependencies, checks the archive signatures as `apt` does, and unpacks it into the toolbox; no maintainer script runs. A package that needs a fixed system path or a post-install step may not work, and the helper says so instead of failing later.
+- [x] **TB-3 · The agent knows what is installed.** A manifest (name, version, where it came from, the commands that installed it, size, last use), written by the helper and completed by a scan. The runtime snapshot carries a bounded list for callers who may use the sandbox. A tool removed to make room can be installed again from its recorded commands.
+- [x] **TB-4 · Size and cleanup** (D9). Setting for the total cap (10 GiB by default); an installation that would pass it is refused with the list of the largest and least used tools. The console shows the use per tool and removes one on request. Nothing is removed automatically.
 - [ ] **TB-5 · Proof with real tools**, as an opt-in acceptance run that needs the internet (not in CI): in an empty toolbox the agent installs and uses ffmpeg, a Python with a package that carries native code, and headless Chromium (a screenshot of a page); after a restart all three work without a download. The run ends with a list of what did not work, which decides D7's open half.
 
 #### Skills with scripts

@@ -530,7 +530,7 @@ async function skillDrafts(req: Request, url: URL, path: string[], manager: Skil
 async function mcp(req: Request, method: string, path: string[], manager: McpManager): Promise<Response | null> {
   const [section, id, action, tool, extra] = path;
   if (section === "transports" && id === undefined && method === "GET") {
-    return json({ transports: MCP_TRANSPORTS, stdioCommands: STDIO_COMMANDS, proxyModes: PROXY_MODES });
+    return json({ transports: MCP_TRANSPORTS, stdioCommands: STDIO_COMMANDS, stdioMissing: manager.missingStdioCommands(), proxyModes: PROXY_MODES });
   }
   if (section !== "servers" || extra !== undefined) return null;
   if (id === undefined) {

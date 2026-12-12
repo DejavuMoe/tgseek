@@ -14,6 +14,7 @@
   import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, Locale, LogLevel, RuntimeSettingsValues, SandboxEnvironment, SandboxMode } from "../../lib/types";
   import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { learnModeLabel, logLevelLabel } from "../labels";
+  import ToolboxPanel from "./ToolboxPanel.svelte";
 
   type Settings = RuntimeSettingsValues;
 
@@ -49,6 +50,8 @@
 
   interface SandboxForm {
     mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
+    /** Size cap of the shared toolbox in GiB; a cleared number input binds null. */
+    toolboxMaxGiB: number | null;
     codeTimeoutSec: number; codeOutputKib: number; codeAllowNetwork: boolean;
     /** Per-command limits; a cleared number input binds null (the field then shows its error). */
     maxProcs: number | null; maxCpuSec: number | null; maxMemMiB: number | null;
@@ -66,6 +69,8 @@
     codeMaxMemMiB: { min: 256, max: 4096, default: 512 },
   } as const;
   type SandboxLimitKey = keyof typeof SBX_LIMITS;
+  /** Same bounds and default as `sandboxToolboxMaxGiB` in src/settings.ts. */
+  const TOOLBOX_GIB = { min: 0.5, max: 500, default: 10 } as const;
   const OWNER_LIMITS = [
     { key: "maxProcs", label: "sbx.maxProcs" }, { key: "maxCpuSec", label: "sbx.maxCpu" }, { key: "maxMemMiB", label: "sbx.maxMem" },
   ] as const;
@@ -167,6 +172,7 @@
     // A service from before v0.6.6 has no limits and no variables: the defaults stand in.
     return {
       mode: values.sandboxMode, timeoutSec: values.sandboxTimeoutSec, mountEnabled: values.sandboxMountEnabled,
+      toolboxMaxGiB: values.sandboxToolboxMaxGiB ?? TOOLBOX_GIB.default,
       codeTimeoutSec: values.sandboxCodeTimeoutSec, codeOutputKib: Math.round(values.sandboxCodeMaxOutputBytes / 1024),
       codeAllowNetwork: values.sandboxCodeAllowNetwork,
       maxProcs: values.sandboxMaxProcs ?? SBX_LIMITS.maxProcs.default,
@@ -202,6 +208,7 @@
   function sandboxSettings(form: SandboxForm): Partial<Settings> {
     return {
       sandboxMode: form.mode, sandboxTimeoutSec: form.timeoutSec, sandboxMountEnabled: form.mountEnabled,
+      sandboxToolboxMaxGiB: form.toolboxMaxGiB ?? undefined,
       sandboxCodeTimeoutSec: form.codeTimeoutSec, sandboxCodeMaxOutputBytes: Math.round(form.codeOutputKib * 1024),
       sandboxCodeAllowNetwork: form.codeAllowNetwork,
       sandboxMaxProcs: form.maxProcs ?? undefined, sandboxMaxCpuSec: form.maxCpuSec ?? undefined, sandboxMaxMemMiB: form.maxMemMiB ?? undefined,
@@ -216,6 +223,11 @@
     const { min, max } = SBX_LIMITS[key];
     return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? "" : t("sbx.limitInvalid", { min, max });
   }
+
+  const toolboxCapError = $derived.by(() => {
+    const value = sandbox?.toolboxMaxGiB;
+    return typeof value === "number" && Number.isFinite(value) && value >= TOOLBOX_GIB.min && value <= TOOLBOX_GIB.max ? "" : t("sbx.toolboxCapInvalid");
+  });
 
   function learningOf(values: Settings): LearningForm {
     return {
@@ -262,7 +274,7 @@
   const dirty = $derived(Object.keys(generalPatch).length > 0);
   const sandboxDirty = $derived(Object.keys(sandboxPatch).length > 0);
   const envError = $derived(sandbox ? parseEnv(sandbox.env).error : "");
-  const sandboxInvalid = $derived(Boolean(envError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
+  const sandboxInvalid = $derived(Boolean(envError) || Boolean(toolboxCapError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
   const learningDirty = $derived(Object.keys(learningPatch).length > 0);
   const kbMaxError = $derived.by(() => {
     const value = learning?.kbMaxChunks;
@@ -668,6 +680,10 @@
             </Field>
           {/each}
         </div>
+        <Field label={t("sbx.toolboxCap")} hint={t("sbx.toolboxCapHint")} error={toolboxCapError}>
+          <input class="input tnum" type="number" min={TOOLBOX_GIB.min} max={TOOLBOX_GIB.max} step="0.5" inputmode="decimal"
+            bind:value={sandbox.toolboxMaxGiB} aria-invalid={Boolean(toolboxCapError)} required />
+        </Field>
         <Field label={t("sbx.env")} optional hint={t("sbx.envHint")} error={envError}>
           <textarea class="textarea mono" rows="3" spellcheck="false" placeholder="PIP_DEFAULT_TIMEOUT=60" bind:value={sandbox.env} aria-invalid={Boolean(envError)}></textarea>
         </Field>
@@ -713,4 +729,5 @@
       </div>
     </form>
   </Section>
+  {#if saved && saved.sandboxMode !== "off"}<ToolboxPanel reloadKey={saved.sandboxToolboxMaxGiB ?? 0} />{/if}
 {/if}

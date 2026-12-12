@@ -53,7 +53,7 @@ export type SnapshotActor = Pick<SandboxActor, "scope" | "caller" | "isOwnerDm">
 
 export interface SnapshotDeps {
   settings: Pick<RuntimeSettings, "values">;
-  sandbox: Pick<SandboxRunner, "canUse"> & Partial<Pick<SandboxRunner, "environment">>;
+  sandbox: Pick<SandboxRunner, "canUse"> & Partial<Pick<SandboxRunner, "environment" | "toolboxSummary">>;
   multimodal: Pick<MultimodalClient, "configured">;
   vault: Pick<SecretsVault, "configured">;
   playbooks: Pick<PlaybookRegistry, "list">;
@@ -77,6 +77,8 @@ function sandboxSnapshot(deps: SnapshotDeps, actor: SnapshotActor): RuntimeSandb
     timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
     mountEnabled: isOwner && s.sandboxMountEnabled,
   };
+  const toolbox = available ? deps.sandbox.toolboxSummary?.() ?? undefined : undefined;
+  if (toolbox) snapshot.toolbox = toolbox;
   const env = available ? deps.sandbox.environment?.() : undefined;
   if (!env) return snapshot;
   return {
