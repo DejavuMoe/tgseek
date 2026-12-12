@@ -62,6 +62,8 @@ import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
 import { hardenProcess } from "./sandbox/harden";
 import { SandboxRunner } from "./sandbox/runner";
+import { SandboxJobManager } from "./sandbox/jobs";
+import { TaskRecovery } from "./agent/recovery";
 import { GLOBAL_SCOPE_KEY, instanceIdOfScope } from "./scope";
 import { RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
@@ -218,6 +220,17 @@ async function main(): Promise<void> {
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
     autonomous: (run) => learning.autonomous.runEnded(run),
     budget: budgetGuard,
+    // Every task is a row with its steps (DT-1); one the stop cut off is marked interrupted at the next start.
+    store: repos.durableTasks,
+  });
+  // Owner-only long-running sandbox jobs (SB-7): same launcher and limits as a command, rows in durable_tasks and sandbox_runs.
+  const sandboxJobs = new SandboxJobManager({
+    runner: sandbox,
+    tasks: repos.durableTasks,
+    runs: repos.sandboxRuns,
+    port,
+    scrub: (text) => privacy.hideServerDetails(text),
+    log: log.child({ mod: "sandbox-jobs" }),
   });
   const mcp = new McpManager(repos.mcpServers, executor, {
     vault: secrets,
@@ -464,7 +477,24 @@ async function main(): Promise<void> {
     allow: () => learning.budget.allow(),
   });
   // The vault, sandbox and skill tools; MCP, plugins and channel drivers add theirs once they start.
-  registerCoreTools(executor, { vault: secrets, sandbox, skills, actions, settings });
+  registerCoreTools(executor, { vault: secrets, sandbox, jobs: sandboxJobs, skills, actions, settings });
+  // Restart recovery (DT-1, P6): what the stop cut off is interrupted now, before anything new starts; its chats are
+  // told once the channels are up, with a "Run again" button bound to whoever started it.
+  const recovery = new TaskRecovery({
+    tasks: repos.durableTasks,
+    runs: repos.sandboxRuns,
+    settings: repos.settings,
+    port,
+    actions,
+    owners,
+    auth,
+    background,
+    jobs: sandboxJobs,
+    services: () => services,
+    log: log.child({ mod: "recovery" }),
+  });
+  recovery.markInterrupted();
+  recovery.register();
   registerSkillActions(actions, skills, port, log.child({ mod: "skills" }));
   const playbookRunnerDeps: PlaybookRunnerDeps = {
     registry: playbooks,
@@ -708,6 +738,7 @@ async function main(): Promise<void> {
     kbMaxChunks: () => settings.values.kbMaxChunks,
     recordEpisodes: () => episodeWriter.sweep({ force: true }),
     background,
+    sandboxJobs,
     goals,
     playground,
     multimodal,
@@ -746,6 +777,9 @@ async function main(): Promise<void> {
     log.info("shutdown requested", { signal, inflight: tasks.size });
     const listener = webAdmin.stop();
     const backgroundDrain = background.drain(INFLIGHT_GRACE_MS);
+    recovery.stop();
+    // A running job is ended; its row stays running, so the next start marks it interrupted (P6).
+    const jobsStopped = sandboxJobs.shutdown();
     const goalsDrain = goals.drain(INFLIGHT_GRACE_MS);
     // Channels first: no new events arrive while the rest winds down.
     const stopped = channels.stopAll();
@@ -771,7 +805,7 @@ async function main(): Promise<void> {
       log.warn("in-flight work did not finish in time; aborting it", { remaining: tasks.size });
       shutdown.abort(new Error("shutdown"));
     }
-    await Promise.race([Promise.allSettled([listener, stopped, disposed]), Bun.sleep(3_000)]);
+    await Promise.race([Promise.allSettled([listener, stopped, disposed, jobsStopped]), Bun.sleep(3_000)]);
     await sandboxEgress.stop();
     await proxyRouter.stop();
     try {
@@ -815,6 +849,8 @@ async function main(): Promise<void> {
   await channels.startAll(inbound.handle);
   // One broken plugin must not keep the console, or the other plugins, from starting.
   await pluginEngine.startEnabled();
+  // Channel drivers are plugins: the interrupted tasks' chats are reachable from here on (retried while one is not).
+  recovery.start();
   kbSync.start();
   scheduleCommandMenus();
   scheduler.start();

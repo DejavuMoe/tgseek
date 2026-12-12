@@ -31,6 +31,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hardenProcess } from "../../src/sandbox/harden";
+import { SandboxJobManager } from "../../src/sandbox/jobs";
 import { SandboxError, SandboxRunner, type SandboxActor, type SandboxRunnerOptions, type SandboxSettings } from "../../src/sandbox/runner";
 import { makeScope } from "../../src/scope";
 import { DEFAULT_RUNTIME_SETTINGS } from "../../src/settings";
@@ -68,7 +69,23 @@ const hooks: {
     void router.start();
     return { egress: new SandboxEgress(router) };
   },
+  // SB-7: the real job manager over the real runner (an internal owner job: no chat to tell, no rows to write).
+  job: {
+    start: async (runner, command, title, timeoutSec) => (await jobManager(runner).start({ title, command, timeoutSec })).id,
+    stop: async (runner, id) => {
+      const manager = jobManager(runner);
+      manager.stop(id);
+      for (let i = 0; i < 100 && manager.get(id)?.status === "running"; i++) await sleep(100);
+    },
+  },
 };
+
+const jobManagers = new WeakMap<SandboxRunner, SandboxJobManager>();
+function jobManager(runner: SandboxRunner): SandboxJobManager {
+  let manager = jobManagers.get(runner);
+  if (!manager) jobManagers.set(runner, manager = new SandboxJobManager({ runner }));
+  return manager;
+}
 
 const SETTINGS: SandboxSettings = {
   sandboxMode: "owner_anywhere",

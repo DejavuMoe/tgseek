@@ -4,6 +4,8 @@ import type { Repos } from "../db/repo";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 import { TRACE_RETENTION_MS } from "../db/repo/traces";
+import { DURABLE_TASK_RETENTION_MS } from "../db/repo/durable-tasks";
+import { SANDBOX_RUN_RETENTION_MS } from "../db/repo/sandbox-runs";
 import { ConsolidationCoordinator } from "../memory/consolidator";
 import type { ReflectionService } from "../learning/reflection";
 import { localDate, localParts } from "../util/time";
@@ -97,6 +99,9 @@ export class Runner {
       const purgedActionTokens = repos.actionTokens.purgeExpired(now);
       const purgedSessions = repos.adminSessions.purgeExpired(now);
       const purgedTraces = repos.traces.pruneOlderThan(now - TRACE_RETENTION_MS);
+      // D14: sandbox records are kept 30 days; finished background tasks and jobs as long (DT-1).
+      const purgedSandboxRuns = repos.sandboxRuns.pruneOlderThan(now - SANDBOX_RUN_RETENTION_MS);
+      const purgedTasks = repos.durableTasks.pruneOlderThan(now - DURABLE_TASK_RETENTION_MS);
       repos.pairingCodes.purgeExpired(now);
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
@@ -109,6 +114,8 @@ export class Runner {
         purgedActionTokens,
         purgedSessions,
         purgedTraces,
+        purgedSandboxRuns,
+        purgedTasks,
       });
       this.deps.compaction?.startNightly(now);
       this.deps.learning?.nightly(now);

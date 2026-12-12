@@ -83,7 +83,7 @@ export interface AdminSummary {
   updatedAt: number;
 }
 
-export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "goals" | "reflection" | "proxyTest"> {
+export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "sandboxJobs" | "goals" | "reflection" | "proxyTest"> {
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes" | "plugins">> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];

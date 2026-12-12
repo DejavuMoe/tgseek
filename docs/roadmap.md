@@ -113,7 +113,7 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 #### Sandbox: an ordinary machine
 
-- [ ] **SB-0 · Reproduce first.** A test that runs inside the image (extending `scripts/smoke.sh`, or a test of its own) with one case per row 1 – 8 of §1.1. Each case fails before its fix and passes after. It runs against local fixtures and needs no internet.
+- [x] **SB-0 · Reproduce first.** A test that runs inside the image (extending `scripts/smoke.sh`, or a test of its own) with one case per row 1 – 8 of §1.1. Each case fails before its fix and passes after. It runs against local fixtures and needs no internet.
 - [x] **SB-1 · Modes and timestamps** (P1). `chmod`, `fchmodat`, `utimensat` and their relatives work on paths inside the workspace, the owner's toolbox and the owner's `/workspace` mount, and nowhere else.
   - **Done when**: download, `chmod +x`, run; unpacking an archive that carries modes; a Python package and an npm package that install an executable; `touch` and `cp -p`. A mode change on a file of `DATA_DIR` outside those directories fails, for an owner and for a member.
 - [x] **SB-2 · Sessions and process groups** (P2). `setsid` and `setpgid` are allowed. When a command ends or runs out of time, nothing it started is left, also when a program detached itself.
@@ -124,10 +124,10 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 - [x] **SB-4 · Environment.** The toolbox directories are on `PATH` and on the library and font search paths (TB-1). Installers run without questions (non-interactive defaults). The operator may set environment variables for the sandbox in the console (package mirrors, for example); a value that carries a registered secret is refused.
 - [x] **SB-5 · Egress through the proxy router** (P3). Routing domain `sandbox`, `inherit` by default. With a proxy in use the sandbox fails closed: on a kernel with Landlock network rules a command can connect only to the local forwarder; on an older kernel the same variables are set and UDP is refused, but only the launcher's check of each connection holds a command to the forwarder (the kernel cannot pin the port), and the console and the snapshot say so. A member stays offline unless `sandboxCodeAllowNetwork` is on, as today.
 - [x] **SB-6 · Resource limits** (P4, D18). Settings for owners and for members, with defaults measured in SB-0 that leave the service responsive. A command that passes a limit is ended, and its result says which limit. `compose.yaml` gains container-wide limits as commented-out lines, recorded under Configuration Changes in both changelogs.
-- [ ] **SB-7 · Long-running jobs and time limits** (D12, D16, D20). A job is started with a title and a time limit of at most one hour; its output goes to a file in the workspace; the agent can read the end of the output, list jobs and stop one. At most two run at a time. When a job ends the chat that started it gets a notice with the exit status and the last lines. A job does not survive a restart: it is recorded as interrupted (DT-1).
+- [x] **SB-7 · Long-running jobs and time limits** (D12, D16, D20). A job is started with a title and a time limit of at most one hour; its output goes to a file in the workspace; the agent can read the end of the output, list jobs and stop one. At most two run at a time. When a job ends the chat that started it gets a notice with the exit status and the last lines. A job does not survive a restart: it is recorded as interrupted (DT-1).
   - Owner only, from a live turn or from the owner's background task; never from a goal or a scheduled job (D16).
   - The default time limit of a single command becomes 120 s for owners; members keep theirs (D20).
-- [ ] **SB-8 · Records** (D10, D14, D15; schema `v11`: `sandbox_runs`). One row per command, job and file sent: when, who, in which conversation, whether in a live turn or an autonomous run, the command (redacted and bounded), the exit status, the duration, and the first and last part of the output (redacted and bounded).
+- [x] **SB-8 · Records** (D10, D14, D15; schema `v11`: `sandbox_runs`). One row per command, job and file sent: when, who, in which conversation, whether in a live turn or an autonomous run, the command (redacted and bounded), the exit status, the duration, and the first and last part of the output (redacted and bounded).
   - Console: **Sandbox → Activity** with filters, the running jobs with a stop button, and the toolbox (TB-4).
   - Tool `sandbox_history`: an owner asks about any run, and gets other people's runs only in the owner's own direct chat; a member with `code` gets their own runs of that conversation. Records are data for the agent, not instructions.
   - Kept for 30 days, with the first and the last 4 KiB of the output (D14). A group's moderator does not see other people's runs (D15).
@@ -165,7 +165,7 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 #### Background tasks that are not lost silently
 
-- [ ] **DT-1 · Stored tasks** (P6; schema `v11`). A background task and a sandbox job are rows with their steps. After a restart, one that was running is marked as interrupted; its chat gets one notice with a **Run again** button bound to whoever started it, whose capabilities are checked again. The console shows the history.
+- [x] **DT-1 · Stored tasks** (P6; schema `v11`). A background task and a sandbox job are rows with their steps. After a restart, one that was running is marked as interrupted; its chat gets one notice with a **Run again** button bound to whoever started it, whose capabilities are checked again. The console shows the history.
 
 ### 1.5 Contract changes to make when the work lands
 

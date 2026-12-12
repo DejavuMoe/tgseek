@@ -127,6 +127,7 @@ export function coreTools(): ToolSpec[] {
     registerCoreTools(executor, {
       vault: lazy as never,
       sandbox: lazy as never,
+      jobs: lazy as never,
       skills: new SkillManager({ repo: repos.skills }),
       actions: lazy as never,
       settings: { values: DEFAULT_RUNTIME_SETTINGS },

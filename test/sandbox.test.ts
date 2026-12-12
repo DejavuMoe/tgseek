@@ -152,7 +152,8 @@ describe("tool visibility and executor re-check", () => {
     // A non-owner who somehow holds `system` in a direct chat is still refused.
     const forged = toolCtx(services, { callerId: "2000", caps: ["system", "chat"] });
     for (const ctx of [stranger, groupOwner, forged]) {
-      expect(executor.visibleNames(ctx).filter((n) => n.startsWith("sandbox_"))).toEqual([]);
+      // `sandbox_history` reads records, not the sandbox: an owner keeps it (SB-8); nobody else here has it.
+      expect(executor.visibleNames(ctx).filter((n) => n.startsWith("sandbox_"))).toEqual(ctx === groupOwner ? ["sandbox_history"] : []);
       const out = await executor.execute(call("sandbox_exec", { command: "echo hello" }), ctx);
       expect(out.isError).toBe(true);
       expect(out.content).toContain("may not use it");
@@ -164,17 +165,18 @@ describe("tool visibility and executor re-check", () => {
     const owner = toolCtx(services);
     const group = toolCtx(services, { scopeKey: GROUP_SCOPE });
     const job = { ...owner, job: { id: "scheduled", title: "Owner job" }, isOwnerDm: false };
-    expect(executor.visibleNames(owner)).toEqual([...SANDBOX_TOOL_NAMES]);
-    for (const ctx of [group, job]) expect(executor.visibleNames(ctx)).toEqual([]);
+    // An owner keeps `sandbox_history` (records), wherever the sandbox itself is off.
+    expect(executor.visibleNames(owner)).toEqual([...SANDBOX_TOOL_NAMES, "sandbox_history"]);
+    for (const ctx of [group, job]) expect(executor.visibleNames(ctx)).toEqual(["sandbox_history"]);
     settings.update({ sandboxMode: "owner_anywhere" });
     for (const ctx of [owner, group, job]) {
-      expect(executor.visibleNames(ctx)).toEqual([...SANDBOX_TOOL_NAMES]);
+      expect(executor.visibleNames(ctx)).toEqual([...SANDBOX_TOOL_NAMES, "sandbox_history"]);
       const out = await executor.execute(call("sandbox_exec", { command: "echo hello" }), ctx);
       expect(out.isError).toBe(false);
       expect(JSON.parse(out.content)).toMatchObject({ exitCode: 0, stdout: "hello\n", timedOut: false });
     }
     settings.update({ sandboxEnabled: false });
-    expect(executor.visibleNames(owner)).toEqual([]);
+    expect(executor.visibleNames(owner)).toEqual(["sandbox_history"]);
     expect((await executor.execute(call("sandbox_exec", { command: "echo hello" }), owner)).isError).toBe(true);
   });
 
@@ -209,7 +211,7 @@ describe("tool visibility and executor re-check", () => {
     expect([...caps]).toEqual(["code"]);
     expect(owner.caller.caps).toContain("code");
     expect(owner.caller.caps).toContain("system");
-    expect(executor.visibleNames({ ...user, caller: { ...user.caller, caps } })).toEqual([...SANDBOX_TOOL_NAMES]);
+    expect(executor.visibleNames({ ...user, caller: { ...user.caller, caps } })).toEqual([...SANDBOX_TOOL_NAMES, "sandbox_history"]);
     expect(executor.visibleNames(toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: null, caps: ["code"] }))).toEqual([]);
     expect(repos.acl.getRule(GROUP_SCOPE, "user", "2000")?.capabilities).toEqual(["code"]);
   });
