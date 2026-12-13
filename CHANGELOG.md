@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.6] - 2026-12-13
+
 ### Added
 
 - **The assistant sandbox works like an ordinary machine.** Inside the workspace, the owner's toolbox and the owner's `/workspace` mount, `chmod +x`, `touch`, `cp -p` and unpacking archives work (set-user-id and set-group-id bits are dropped, a change of owner is still refused, and the service's own files stay out of reach). Programs may start sessions and process groups; whatever a command started, detached ones included, ends with it. Programs can read their own process information, the CPU and memory figures, `/dev/stdout`, `/dev/fd` and process substitution; owners also get shared memory (`/dev/shm`) and, where the service process could be made non-dumpable, `/proc`.
@@ -35,6 +37,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The default time limit of an owner's sandbox command is 120 s (it was 30 s). An installation that has saved its runtime settings before keeps the stored value; raise it under **System & Security → General → Assistant sandbox** to use the new default.
 - The service makes its own process non-dumpable when it starts, so sandbox commands cannot read its memory, environment or open files through `/proc`.
 - **Reflection reads what happened.** Besides one line per record, the review now reads the episodes and a bounded excerpt of the transcript of the lanes behind its records, only through turns whose recorded origin is the group's (owner, the moderators of that conversation, or that one member). Nothing else is read, every part is cut to a fixed size, and without episodes or a transcript the review works as before.
+- **Character budget for injected memories.** Chat and goal memory lines are capped at 6,000 characters in priority order (global rules, local pins, visible profile, caller facts, recall), skipping whole lines that do not fit and crediting only shown recall hits.
+
+### Fixed
+
+- **Early reflection counts only eligible learning signals.** Traces that cannot teach (untrusted/event runs, plugin reports, or single-member one-off signals) no longer trigger an early reflection pass with nothing to read.
 
 ### Configuration Changes
 
@@ -49,7 +56,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 +    # cpus: "2.0"
 ```
 
-- `.env.example`: No changes.
+- `.env.example` pins the new image. If your deployment pins a tag, update `TGSEEK_VERSION` in `.env` before pulling and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.5
++TGSEEK_VERSION=v0.6.6
+```
 
 ## [v0.6.5] - 2026-12-12
 

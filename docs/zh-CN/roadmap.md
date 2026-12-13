@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.5`**，数据库结构 `v10`（未发布：`v11`）（`tgseek.sqlite`）。`@tgseek/sdk` 和 `create-tgseek-plugin` 的 `2.2.0` 已上架 npm（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.6`**，数据库结构 `v11`（`tgseek.sqlite`）。`@tgseek/sdk` 和 `create-tgseek-plugin` 的 `2.2.0` 已上架 npm（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -12,7 +12,7 @@
 
 ## 1. `v0.6.6` — 一台能用的电脑，一个闭合的学习循环
 
-> **状态**：实施中。范围和产品决策于 2026-12-12 与维护者商定（§1.3）。施工中遇到这里没有回答的问题，先问维护者，再往下做。
+> **状态**：已于 2026-12-13 随 `v0.6.6` 发布。范围和产品决策于 2026-12-12 与维护者商定（§1.3）。
 
 tgseek 是一个自托管的个人助理，会从使用中学习和进化；会话和记忆按人、按对话隔离（D2）。`v0.6.0` – `v0.6.5` 给了它会话转录、分层记忆、知识库、学习循环、流式输出、搜索、插件 SDK 和模型网关。日常使用里还有三件事拖着它：
 

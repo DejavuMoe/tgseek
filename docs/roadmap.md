@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.5` released on `master`, schema `v10` (unreleased: `v11`) (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.6` released on `master`, schema `v11` (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -12,7 +12,7 @@ English | [简体中文](zh-CN/roadmap.md)
 
 ## 1. `v0.6.6` — A Working Computer and a Closed Learning Loop
 
-> **Status**: in progress. Scope and product decisions were taken with the maintainer on 2026-12-12 (§1.3). A question that comes up during the work and is not answered here goes to the maintainer before anything is built on it.
+> **Status**: shipped on 2026-12-13 as `v0.6.6`. Scope and product decisions were taken with the maintainer on 2026-12-12 (§1.3).
 
 tgseek is a self-hosted personal assistant that learns and evolves with use; conversations and memory are isolated per person and per conversation (D2). `v0.6.0` – `v0.6.5` gave it a session transcript, layered memory, a knowledge base, a learning loop, streaming, search, the plugin SDK and a model gateway. Three things still hold it back in daily use:
 
