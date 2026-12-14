@@ -106,6 +106,8 @@ describe("mentions of someone else", () => {
     ["问一下 @小明 这个怎么看", true],
     ["（@小明）", true],
     ["这个问@小明", true],
+    ["写信给 josé@example.com", false],
+    ["https://example.org/头像@2x.png", false],
   ];
   for (const [text, expected] of cases) {
     test(JSON.stringify(text), () => expect(mentionsSomeoneElse(text, own)).toBe(expected));
@@ -143,7 +145,7 @@ describe("wake decision", () => {
     // A request for a mute, for leaving or for deleting is the whole message; a reminder names the speaker.
     for (const text of ["给我禁言一下小明", "我要禁言一下小明", "禁言我十分钟的是谁？", "把我禁言了的是小明", "把我的消息不要删掉", "把我刚才发的消息别删",
       "把我的账号删了", "提醒我妈明天吃药", "提醒我们明天开会", "Mute me? No, thanks.", "mute me is not a request", "Delete my last message? Please don't.",
-      "Remind Me is a song by Röyksopp", "mute me 的中文翻译", "mute me if I talk", "mute me \u200Bif I talk", "mute m\u0435", "禁\u200B言他"]) {
+      "Remind Me is a song by Röyksopp", "mute me 的中文翻译", "给我闭嘴！", "让我踢出去", "撤回了我的消息。", "给我踢出去", "mute me if I talk", "mute me \u200Bif I talk", "mute m\u0435", "禁\u200B言他"]) {
       expect([text, say(text)]).toEqual([text, null]);
     }
     for (const text of ["Let me leave", "让我退出群", "删掉我刚发的消息", "请删除我刚发的消息", "把我踢出群聊", "帮我禁言五分钟", "请在十分钟后提醒我喝水",
@@ -192,6 +194,20 @@ describe("answers that land late", () => {
     expect([5, 6, 7].map((at) => say(tracker, at))).toEqual([true, true, true]);
     tracker.answered(SCOPE, undefined, ALICE, 40 * SEC, 30, 1);
     expect(say(tracker, 41)).toBe(false);
+    // Also when the member wrote again after the window had run out.
+    const late = new FollowupTracker();
+    late.answered(SCOPE, undefined, ALICE, 0, 30);
+    expect([5, 6, 7, 31].map((at) => say(late, at))).toEqual([true, true, true, false]);
+    late.answered(SCOPE, undefined, ALICE, 40 * SEC, 30, 1);
+    expect(say(late, 41)).toBe(false);
+    // Addressing the assistant starts over, and an older answer that lands afterwards does not undo that.
+    const fresh = new FollowupTracker();
+    fresh.answered(SCOPE, undefined, ALICE, 0, 30);
+    expect([1, 3, 5].map((at) => say(fresh, at))).toEqual([true, true, true]);
+    expect(say(fresh, 6, { addressesBot: true })).toBe(false);
+    fresh.answered(SCOPE, undefined, ALICE, 7 * SEC, 30, 3);
+    fresh.answered(SCOPE, undefined, ALICE, 38 * SEC, 30);
+    expect(say(fresh, 39)).toBe(true);
     // Someone else's window is not inherited.
     tracker.answered(SCOPE, undefined, "bob", 50 * SEC, 30);
     expect(say(tracker, 51, { userId: "bob" })).toBe(true);

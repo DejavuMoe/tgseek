@@ -52,15 +52,15 @@ const WHICH = "(?:刚才|刚刚|刚|上面|前面|之前|最近)?发?的?(?:那|
 const SELF_REQUEST_PATTERNS: Record<SelfServiceKind, { latin: RegExp; cjk: RegExp }> = {
   self_mute: {
     latin: new RegExp(`^${POLITE}(?:mute|silence|gag) me(?: (?:for )?${DURATION})?${THANKS}`, "i"),
-    cjk: new RegExp(`^${QING}(?:(?:禁言|口球|封口)(?:一下)?我|(?:把|给|让|帮)我(?:禁言|闭嘴|口球|封口)|我(?:想|要|申请|求)被?(?:禁言|口球)|求(?:禁言|口球))(?:一下)?${HOW_LONG}?${END}`, "u"),
+    cjk: new RegExp(`^${QING}(?:(?:禁言|口球|封口)(?:一下)?我|(?:把|让|帮)我(?:禁言|口球|封口)|让我闭嘴|我(?:想|要|申请|求)被?(?:禁言|口球)|求(?:禁言|口球))(?:一下)?${HOW_LONG}?${END}`, "u"),
   },
   self_kick: {
     latin: new RegExp(`^${POLITE}(?:(?:kick|boot) me(?: out)?|remove me|let me leave)(?: (?:from|out of) (?:here|(?:the|this) (?:group|chat)))?(?: (?:the|this) (?:group|chat))?${THANKS}`, "i"),
-    cjk: new RegExp(`^${QING}(?:踢我|(?:把|给|让|帮)我(?:踢了?|移出|请出|送走)|送我(?:飞机|出群)|我(?:想|要|申请|求)被(?:踢|移出)|让我(?:退出?|离开|退群))(?:出去|出群聊?|群聊?|本群|这个群)?${END}`, "u"),
+    cjk: new RegExp(`^${QING}(?:踢我|把我(?:踢了?|移出|请出|送走)|送我(?:飞机|出群)|我(?:想|要|申请|求)被(?:踢|移出)|让我(?:退出?|离开|退群))(?:出去|出群聊?|群聊?|本群|这个群)?${END}`, "u"),
   },
   self_delete: {
     latin: new RegExp(`^${POLITE}(?:delete|remove) my (?:(?:last|recent|previous|latest) )?(?:(?:\\d+|two|three|four|five|few) )?(?:messages?|msgs?)${THANKS}`, "i"),
-    cjk: new RegExp(`^${QING}(?:(?:删|撤回)(?:掉|除|了)?我${WHICH}|把我${WHICH}(?:都|全)?(?:删|撤回)(?:掉|除|了)?)${END}`, "u"),
+    cjk: new RegExp(`^${QING}(?:(?:删|撤回)(?:掉|除)?我${WHICH}|把我${WHICH}(?:都|全)?(?:删|撤回)(?:掉|除|了)?)${END}`, "u"),
   },
   self_remind: {
     latin: new RegExp(`^${POLITE}(?:remind me(?=$| (?:in|at|to|on|about|of|tomorrow|tonight|today|every|when|that|next|this|after|later|\\d))|set (?:me )?a reminder(?=$|[\\s.!,:]))`, "i"),

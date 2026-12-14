@@ -51,9 +51,10 @@ export class FollowupTracker {
   answered(scopeKey: string, threadId: string | undefined, userId: string, now: number, windowSec: number, followups = 0): void {
     const key = keyOf(scopeKey, threadId);
     const open = this.windows.get(key);
-    // A window that ran out while this answer was on its way is still this member's: nobody spoke since, or it would
-    // be gone. What it used up counts, so a late answer cannot hand back follow-ups that were already spent.
-    const used = Math.max(open && open.userId === userId ? open.used : 0, followups);
+    // The member's own count is kept with the window, also after it ran out: a late answer neither hands back
+    // follow-ups that were spent meanwhile nor takes away a fresh start the member won by addressing the assistant.
+    // Only when someone else spoke in between is the count gone, and the answered message's own number stands in.
+    const used = open && open.userId === userId ? open.used : followups;
     this.windows.delete(key);
     this.windows.set(key, { userId, until: now + windowSec * 1_000, used });
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
@@ -67,8 +68,8 @@ export class FollowupTracker {
     const key = keyOf(m.scopeKey, m.threadId);
     const open = this.windows.get(key);
     if (!open) return false;
-    // Out of time, or someone else spoke in between.
-    if (m.now > open.until || m.userId !== open.userId) {
+    // Someone else spoke in between.
+    if (m.userId !== open.userId) {
       this.windows.delete(key);
       return false;
     }
@@ -81,7 +82,8 @@ export class FollowupTracker {
       this.windows.delete(key);
       return false;
     }
-    if (!m.hasText) return false;
+    // Out of time: closed, but the count stays for an answer that is still on its way.
+    if (m.now > open.until || !m.hasText) return false;
     // Used up: the window stays, spent, so that an answer still on its way does not open a fresh one.
     if (open.used >= MAX_FOLLOWUPS) return false;
     open.used++;
@@ -101,13 +103,19 @@ export class FollowupTracker {
 }
 
 /**
+ * An @handle at the start of a word, or right after a CJK character (those scripts put no space before it), where
+ * what follows is not the rest of a file name or an address (`头像@2x.png`).
+ */
+const MENTION = /(?<![\p{L}\p{N}_.@/])@([\p{L}\p{N}_]{2,64})|(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])@([\p{L}\p{N}_]{2,64})(?![\p{L}\p{N}_]|\.[\p{L}\p{N}])/gu;
+
+/**
  * Whether a text @-mentions an account other than the assistant's own.
  * Platforms that mark mentions differently only get the reply rule.
  */
 export function mentionsSomeoneElse(text: string, ownHandles: ReadonlyArray<string | undefined>): boolean {
   const own = new Set(ownHandles.filter((handle): handle is string => Boolean(handle)).map((handle) => handle.replace(/^@/, "").toLowerCase()));
-  for (const match of text.matchAll(/(?<![A-Za-z0-9_.@/])@([\p{L}\p{N}_]{2,64})/gu)) {
-    if (!own.has(match[1]!.toLowerCase())) return true;
+  for (const match of text.matchAll(MENTION)) {
+    if (!own.has((match[1] ?? match[2])!.toLowerCase())) return true;
   }
   return false;
 }
