@@ -19,6 +19,13 @@ const MAX_WINDOWS = 5_000;
 interface FollowupWindow {
   userId: string;
   until: number;
+  /** When the answer that opened it began to go out. */
+  since: number;
+}
+
+interface Spoke {
+  userId: string | null;
+  at: number;
 }
 
 export interface FollowupMessage {
@@ -48,21 +55,28 @@ export class FollowupTracker {
    * that changed longest ago go first, and a count that went starts at zero.
    */
   private readonly spent = new Map<string, number>();
-  /** Who spoke last in each conversation and thread, and when. */
-  private readonly last = new Map<string, { userId: string | null; at: number }>();
+  /** The last two different people who spoke in each conversation and thread, latest first. */
+  private readonly spoke = new Map<string, Spoke[]>();
+  /** When each member last turned to someone else there. */
+  private readonly away = new Map<string, number>();
 
   /**
    * The assistant answered `userId` in this conversation and thread: their next
    * messages may follow up until the window ends, as far as their count allows.
-   * `since` is when the answer began to go out: someone else who spoke from then
-   * on has already closed the window, however long the delivery took to report back.
+   * `since` is when the answer began to go out, and what happened from then on
+   * stands, however long the delivery took to report back: someone else who
+   * spoke, or the member turning to someone else, has already closed the
+   * window, and a window opened by a later answer to someone else is theirs.
    */
   answered(scopeKey: string, threadId: string | undefined, userId: string, now: number, windowSec: number, since = now): void {
     const key = keyOf(scopeKey, threadId);
+    const other = this.spoke.get(key)?.find((who) => who.userId !== userId);
+    if (other && other.at >= since) return;
+    if ((this.away.get(memberOf(key, userId)) ?? -Infinity) >= since) return;
+    const open = this.windows.get(key);
+    if (open && open.userId !== userId && open.since > since) return;
     this.windows.delete(key);
-    const last = this.last.get(key);
-    if (last && last.userId !== userId && last.at >= since) return;
-    this.windows.set(key, { userId, until: now + windowSec * 1_000 });
+    this.windows.set(key, { userId, until: now + windowSec * 1_000, since });
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
   }
 
@@ -77,9 +91,16 @@ export class FollowupTracker {
    */
   observe(m: FollowupMessage): boolean {
     const key = keyOf(m.scopeKey, m.threadId);
-    this.last.delete(key);
-    this.last.set(key, { userId: m.userId, at: m.now });
-    while (this.last.size > MAX_WINDOWS) this.last.delete(this.last.keys().next().value!);
+    const before = this.spoke.get(key)?.find((who) => who.userId !== m.userId);
+    this.spoke.delete(key);
+    this.spoke.set(key, before ? [{ userId: m.userId, at: m.now }, before] : [{ userId: m.userId, at: m.now }]);
+    while (this.spoke.size > MAX_WINDOWS) this.spoke.delete(this.spoke.keys().next().value!);
+    if (m.addressesOther && !m.addressesBot && m.userId !== null) {
+      const member = memberOf(key, m.userId);
+      this.away.delete(member);
+      this.away.set(member, m.now);
+      while (this.away.size > MAX_WINDOWS) this.away.delete(this.away.keys().next().value!);
+    }
     // Addressing the assistant wakes it anyway, and the count starts over.
     if (m.addressesBot) this.addressed(m.scopeKey, m.threadId, m.userId);
     const open = this.windows.get(key);
@@ -99,12 +120,13 @@ export class FollowupTracker {
     return true;
   }
 
-  /** Closes every window of a conversation and drops its counts (it is in `strict` mode: nothing follows up). */
+  /**
+   * Closes every window of a conversation (it is in `strict` mode: nothing follows up). What each member spent
+   * stays: only addressing the assistant starts a count over.
+   */
   forget(scopeKey: string): void {
     const prefix = `${scopeKey}\n`;
     for (const key of this.windows.keys()) if (key.startsWith(prefix)) this.windows.delete(key);
-    for (const key of this.spent.keys()) if (key.startsWith(prefix)) this.spent.delete(key);
-    for (const key of this.last.keys()) if (key.startsWith(prefix)) this.last.delete(key);
   }
 }
 

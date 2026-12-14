@@ -671,7 +671,7 @@ export class InboundPipeline {
     const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
       || mentionsSomeoneElse(msg.text, [me?.username]) || commandForAnotherBot(msg.text, me?.username);
     // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
-    // none of the window. A `strict` group has no windows: whatever was open or counted there is dropped.
+    // none of the window. A `strict` group has no windows: whatever was open there is closed.
     if (scope.type === "chat" && cfg?.engagement === "strict") this.followups.forget(scope.key);
     const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
       scopeKey: scope.key,
@@ -1498,7 +1498,10 @@ export class InboundPipeline {
    */
   private openFollowup(t: TurnInput, sentAt: number): void {
     const cfg = this.deps.repos.settings.getChat(t.scope.key);
-    if (t.scope.type !== "chat" || t.wake === "random" || t.caller.id === null || !cfg || cfg.engagement === "strict") return;
+    if (t.scope.type !== "chat") return;
+    // Strict now: no window is opened, and one that was open before the mode changed does not stay.
+    if (!cfg || cfg.engagement === "strict") return this.followups.forget(t.scope.key);
+    if (t.wake === "random" || t.caller.id === null) return;
     this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, sentAt);
   }
 

@@ -308,4 +308,39 @@ describe("answers that land late", () => {
     own.answered(SCOPE, undefined, ALICE, 12 * SEC, 180, 10 * SEC);
     expect(say(own, 13)).toBe(true);
   });
+
+  test("what happened while an answer was going out stands, whoever wrote last", () => {
+    // Bob spoke, then Alice wrote again, before the delivery reported back.
+    const tracker = new FollowupTracker();
+    expect(say(tracker, 11, { userId: BOB })).toBe(false);
+    expect(say(tracker, 12)).toBe(false);
+    tracker.answered(SCOPE, undefined, ALICE, 13 * SEC, 180, 10 * SEC);
+    expect(say(tracker, 14)).toBe(false);
+    // Alice turned to someone else meanwhile.
+    const away = new FollowupTracker();
+    expect(say(away, 11, { addressesOther: true })).toBe(false);
+    away.answered(SCOPE, undefined, ALICE, 13 * SEC, 180, 10 * SEC);
+    expect(say(away, 14)).toBe(false);
+    // Bob was answered later than Alice: her late report neither closes nor takes his window.
+    const newer = new FollowupTracker();
+    expect(say(newer, 11, { userId: BOB, addressesBot: true })).toBe(false);
+    newer.answered(SCOPE, undefined, BOB, 12 * SEC, 180, 12 * SEC);
+    newer.answered(SCOPE, undefined, ALICE, 13 * SEC, 180, 10 * SEC);
+    expect(say(newer, 14, { userId: BOB })).toBe(true);
+    const both = new FollowupTracker();
+    expect(say(both, 1, { addressesBot: true })).toBe(false);
+    expect(say(both, 2, { userId: BOB, addressesBot: true })).toBe(false);
+    both.answered(SCOPE, undefined, BOB, 12 * SEC, 180, 11 * SEC);
+    both.answered(SCOPE, undefined, ALICE, 13 * SEC, 180, 10 * SEC);
+    expect(say(both, 14, { userId: BOB })).toBe(true);
+  });
+
+  test("closing a conversation's windows keeps what its members spent", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    tracker.forget(SCOPE);
+    answer(tracker, 5);
+    expect(say(tracker, 6)).toBe(false);
+  });
 });

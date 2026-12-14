@@ -650,10 +650,11 @@ describe("group conversation turns", () => {
 
   test("an answer that was being written when the group turned strict opens no window", async () => {
     let h!: ReturnType<typeof harness>;
+    let strictDuring = -1;
     h = harness({
       reply: (call) => {
         // The mode changes while the first answer is generated.
-        if (call === 0) h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+        if (call === 0 || h.llm.calls.length === strictDuring) h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
         return { text: "ok" };
       },
     });
@@ -662,6 +663,14 @@ describe("group conversation turns", () => {
     h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
     await h.send(groupMsg("2", ALICE, "and this?"));
     expect(h.llm.calls).toHaveLength(1);
+    // Nor does a window that was already open stay when the mode changes during the answer to a follow-up.
+    await h.send(mention("3", ALICE));
+    strictDuring = 3;
+    await h.send(groupMsg("4", ALICE, "a follow-up"));
+    expect(h.llm.calls).toHaveLength(3);
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("5", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(3);
   });
 
   test("a self-service phrase from someone the bot does not serve is dropped without a word", async () => {
