@@ -549,12 +549,14 @@ interface TurnInput {
 
 /**
  * What a mention of the assistant may look like in a message's text: its username and its platform id (a mention
- * written as `<@id>`). Only on a platform without usernames also its display name and that name's first word:
- * where accounts have usernames, a word of the display name may be someone else's.
+ * written as `<@id>`). Its display name and that name's first word count only on a platform without usernames,
+ * and only in a message the platform itself marked as mentioning the assistant: a word of the display name may
+ * be someone else's name.
  */
-function ownHandles(me: ChannelIdentity | undefined): Array<string | undefined> {
+function ownHandles(me: ChannelIdentity | undefined, mentioned: boolean): Array<string | undefined> {
   if (!me) return [];
-  return me.username ? [me.username, me.id] : [me.id, me.name, me.name.trim().split(/\s+/)[0]];
+  if (me.username || !mentioned) return [me.username, me.id];
+  return [me.id, me.name, me.name.trim().split(/\s+/)[0]];
 }
 
 /** How many recent messages are remembered against a second delivery. */
@@ -703,7 +705,7 @@ export class InboundPipeline {
     // So is a command sent to another bot (`/help@other_bot`).
     const otherBot = commandForAnotherBot(msg.text, me?.username);
     const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
-      || mentionsSomeoneElse(msg.text, ownHandles(me)) || otherBot;
+      || mentionsSomeoneElse(msg.text, ownHandles(me, msg.mentionsSelf === true)) || otherBot;
     // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
     // none of the window. In a `strict` group a mention still starts the member's count over, and whatever window
     // was open there, in any topic, is closed.
