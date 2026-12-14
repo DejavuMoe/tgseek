@@ -724,6 +724,16 @@ export class InboundPipeline {
       strict: cfg?.engagement === "strict",
       revision: repos.settings.engagementRevision(scope.key),
     });
+    const wake = decideWake(
+      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther },
+      cfg,
+      { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
+    );
+    // Decided here, before anything is awaited, for the same reason: what it changes must not land after later
+    // messages. Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
+    // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
+    // Nor is what they forward, or the name of another account that happens to contain the word.
+    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !parseCommand(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
@@ -762,15 +772,6 @@ export class InboundPipeline {
     // A command for another bot in a group is that bot's business, whatever else the message does (a reply to the
     // assistant, its wake word inside the other account's name).
     if (otherBot && scope.type === "chat") return;
-    const wake = decideWake(
-      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther },
-      cfg,
-      { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
-    );
-    // Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
-    // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
-    // Nor is what they forward, or the name of another account that happens to contain the word.
-    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther) this.followups.addressed(scope.key, msg.threadId, uid);
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
@@ -807,7 +808,11 @@ export class InboundPipeline {
       log.info("model budget used up; message not answered", { scopeKey: scope.key, uid, wake });
       return;
     }
-    if (wake === "random") this.lastRandomAt.set(scope.key, now);
+    if (wake === "random") {
+      this.lastRandomAt.delete(scope.key);
+      this.lastRandomAt.set(scope.key, now);
+      while (this.lastRandomAt.size > DELIVERED_MAX) this.lastRandomAt.delete(this.lastRandomAt.keys().next().value!);
+    }
 
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
     const input: TurnInput = {
