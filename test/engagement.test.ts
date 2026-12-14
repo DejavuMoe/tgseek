@@ -341,4 +341,14 @@ describe("answers that land late", () => {
     expect(say(tracker, 5, { addressesBot: true, addressesOther: true })).toBe(false);
     expect(say(tracker, 6)).toBe(false);
   });
+
+  test("words that turn to someone else, or are someone else's, never start the count over", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    // A forward that mentions the assistant: it may wake it, but Alice did not address it.
+    expect(say(tracker, 4, { addressesBot: true, addressesOther: true })).toBe(false);
+    answer(tracker, 5);
+    expect(say(tracker, 6)).toBe(false);
+  });
 });

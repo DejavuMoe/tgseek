@@ -91,8 +91,9 @@ export class FollowupTracker {
    */
   observe(m: FollowupMessage): boolean {
     const key = keyOf(m.scopeKey, m.threadId);
-    // Addressing the assistant wakes it anyway, and the count starts over.
-    if (m.addressesBot) this.addressed(m.scopeKey, m.threadId, m.userId);
+    // Addressing the assistant wakes it anyway, and the count starts over: not when the same message turns to
+    // someone else or is someone else's words (a forward that happens to mention the assistant).
+    if (m.addressesBot && !m.addressesOther) this.addressed(m.scopeKey, m.threadId, m.userId);
     const open = this.windows.get(key);
     if (!open) return false;
     // Someone else spoke in between, the member turned to someone else (also in a reply to the assistant: that

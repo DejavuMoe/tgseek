@@ -621,9 +621,11 @@ export class InboundPipeline {
     const anonymousAdmin = sender.kind === "anonymous_admin";
     const uid = anonymousAdmin ? null : sender.id;
     let scope: Scope;
+    let known: Scope | undefined;
     let dmAccess: Awaited<ReturnType<typeof auth.accessFor>> | undefined;
     try {
       scope = scopeForChat(msg.instanceId, msg.chatId, msg.chatType);
+      known = scope;
       // Inbound gate: a direct message from someone without access is dropped before anything is
       // stored, so strangers can neither reach the model nor fill the database. The one thing a
       // stranger may send is a pairing code, and that is never archived either.
@@ -652,6 +654,8 @@ export class InboundPipeline {
       recordInbound(repos, msg);
     } catch (err) {
       log.error("recording inbound message failed", { instanceId: msg.instanceId, chatId: msg.chatId, messageId: msg.messageId, err });
+      // Someone still spoke: an open follow-up window does not survive a message that could not be stored.
+      if (known?.type === "chat" && !msg.isEdit) this.followups.interrupted(known.key, msg.threadId);
       return;
     }
     // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
@@ -740,7 +744,8 @@ export class InboundPipeline {
     );
     // Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
     // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
-    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media") this.followups.addressed(scope.key, msg.threadId, uid);
+    // Nor is what they forward, or the name of another account that happens to contain the word.
+    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther) this.followups.addressed(scope.key, msg.threadId, uid);
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 

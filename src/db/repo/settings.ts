@@ -264,7 +264,11 @@ function initialWake(chatType: ChatType): string {
 }
 
 export class SettingsRepo {
+  /** Conversations whose engagement mode changed since the service started, each with the number of that change. */
   private readonly engagementChanges = new Map<string, number>();
+  private engagementCounter = 0;
+  /** What a conversation that is no longer in the map answers: never a number it answered before. */
+  private engagementFloor = 0;
 
   constructor(private readonly db: Db) {}
 
@@ -464,14 +468,22 @@ export class SettingsRepo {
 
   /** How often a conversation's engagement mode changed since the service started (follow-up windows end with it). */
   engagementRevision(scopeKey: string): number {
-    return this.engagementChanges.get(scopeKey) ?? 0;
+    return this.engagementChanges.get(scopeKey) ?? this.engagementFloor;
   }
 
   updateChatConfig(scopeKey: string, patch: ChatConfigPatch): ChatConfig | null {
     const current = this.getChat(scopeKey);
     if (!current) return null;
     const next = { ...current, ...patch };
-    if (next.engagement !== current.engagement) this.engagementChanges.set(scopeKey, this.engagementRevision(scopeKey) + 1);
+    if (next.engagement !== current.engagement) {
+      this.engagementChanges.delete(scopeKey);
+      this.engagementChanges.set(scopeKey, ++this.engagementCounter);
+      // Bounded: the conversation whose mode changed longest ago goes, and what it answers from then on is new too.
+      while (this.engagementChanges.size > 2_000) {
+        this.engagementChanges.delete(this.engagementChanges.keys().next().value!);
+        this.engagementFloor = this.engagementCounter;
+      }
+    }
     const changed = (["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind"] as const).some((key) => next[key] !== current[key]);
     const selfRevision = (current.selfRevision ?? 0) + Number(changed);
     this.db
