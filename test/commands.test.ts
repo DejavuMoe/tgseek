@@ -785,6 +785,32 @@ describe("commands in the inbound pipeline", () => {
     p.shutdown.abort();
   });
 
+  test("someone else's command closes a member's follow-up window like any other message", async () => {
+    const p = pipeline();
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    await p.deliver("@tgseek_bot hello", alice, { ...group, messageId: "1", mentionsSelf: true });
+    await p.deliver("and one more thing", alice, { ...group, messageId: "2" });
+    expect(p.llm.calls).toHaveLength(2);
+    await p.deliver("/help", sender(BOB, { name: "Bob" }), { ...group, messageId: "3" });
+    await p.deliver("still talking to you", alice, { ...group, messageId: "4" });
+    expect(p.llm.calls).toHaveLength(2);
+    // Also when the command and the member's message arrive together: they pass in the order they came.
+    await p.deliver("@tgseek_bot hello again", alice, { ...group, messageId: "5", mentionsSelf: true });
+    await Promise.all([
+      p.deliver("/help", sender(BOB, { name: "Bob" }), { ...group, messageId: "6" }),
+      p.deliver("and this?", alice, { ...group, messageId: "7" }),
+    ]);
+    expect(p.llm.calls).toHaveLength(3);
+    // Her own command said to someone else closes it as her message would; said to the bot it starts her count over.
+    await p.deliver("@tgseek_bot once more", alice, { ...group, messageId: "8", mentionsSelf: true });
+    await p.deliver("/help", alice, { ...group, messageId: "9", replyTo: { messageId: "6", fromSelf: false, sender: sender(BOB, { name: "Bob" }) } });
+    await p.deliver("and this?", alice, { ...group, messageId: "10" });
+    expect(p.llm.calls).toHaveLength(4);
+    p.shutdown.abort();
+  });
+
   test("/me of a member with a limited grant shows its tools and bounds, read from the rules", async () => {
     const p = pipeline();
     p.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });

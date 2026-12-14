@@ -127,6 +127,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 7.8 | **Agent & RBAC → Memory & chats → Conversation → Members muting themselves → Up to 10 minutes**. Alt: *"Mute me for 5 minutes"* | Alt is muted for 5 minutes. Alt still has no `mod`: *"Mute him"* (7.5) is still refused. |
 | 7.9 ⚠️ | Alt, after the mute ended: *"Mute me for a day"*; then, replying to someone: *"Mute me, I mean him"* | Muted for 10 minutes (the limit) and the bot says so. The second request can only ever mute Alt; the other member is untouched. |
 | 7.10 | A group admin: *"Mute me for a minute"*; owner in the group: *"Stop letting members mute themselves here"*; Alt asks again | The admin is refused (admins are never muted). After the owner's request the setting is **Not allowed** in the console and Alt is declined as in 7.7. |
+| 7.11 | With **Members muting themselves** on, and **Only when called** chosen (so that no follow-up window is open), Alt sends *"don't mute me"* with no mention and no wake word; then replies to another member with *"mute me"*; then forwards a message that says *"mute me"*; then sends *"mute me for a minute"* | The first three get no answer and nobody is muted. The last one mutes Alt for a minute. |
 
 ---
 

@@ -581,6 +581,143 @@ describe("group conversation turns", () => {
     expect(messageTextOf(h.llm.calls[2]!.messages.at(-1)!.content)).toContain("[Why you were woken: a random reply (nobody called you");
   });
 
+  test("a self-service request wakes the bot without a wake word, and only the speaker is acted on", async () => {
+    const h = harness({
+      reply: (call) => call === 0
+        ? { toolCalls: [{ id: "c1", name: "self_mute", argumentsJson: '{"durationSeconds":300}' }] }
+        : { text: "done" },
+    });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+    // Off: the words wake nobody.
+    await h.send(groupMsg("1", ALICE, "禁言我 5 分钟"));
+    expect(h.llm.calls).toHaveLength(0);
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600 });
+    // Said to Bob, or by someone the bot does not serve: still nobody.
+    await h.send(groupMsg("2", ALICE, "禁言我", { replyTo: { messageId: "1", fromSelf: false, sender: BOB } }));
+    expect(h.llm.calls).toHaveLength(0);
+    // Someone else's words, forwarded; a statement about what happened; a request with another member tagged on.
+    await h.send(groupMsg("20", ALICE, "mute me for a minute", { forwardedFrom: { kind: "user", userId: BOB.id, name: "Bob" } }));
+    await h.send(groupMsg("21", ALICE, "他把我禁言了"));
+    await h.send(groupMsg("22", ALICE, "禁言我@小明"));
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.callsOf("mute")).toHaveLength(0);
+    await h.send(groupMsg("3", ALICE, "禁言我 5 分钟"));
+    // The answer opened a follow-up window; a forward and a message that tags someone else close it instead of using it.
+    await h.send(groupMsg("30", ALICE, "mute me", { forwardedFrom: { kind: "user", userId: BOB.id, name: "Bob" } }));
+    await h.send(groupMsg("31", ALICE, "再来一次"));
+    expect(h.llm.calls).toHaveLength(2);
+    expect(messageTextOf(h.llm.calls[0]!.messages.at(-1)!.content)).toContain("[Why you were woken: nobody called you, but the message opens with a request");
+    expect(h.llm.calls[0]!.tools?.map((tool) => tool.name)).toContain("self_mute");
+    expect(h.fake.callsOf("mute").map((c) => c.args.slice(0, 2))).toEqual([[GROUP_ID, ALICE.id]]);
+  });
+
+  test("a self-service request does not hand back spent follow-ups, and a spell of strict mode leaves no window behind", async () => {
+    const h = harness({ reply: () => ({ text: "ok" }) });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600 });
+    await h.send(mention("1", ALICE));
+    for (const id of ["2", "3", "4", "5"]) await h.send(groupMsg(id, ALICE, `and another thing ${id}`));
+    // The mention and three follow-ups; the fourth is not answered.
+    expect(h.llm.calls).toHaveLength(4);
+    await h.send(groupMsg("6", ALICE, "mute me for 5 minutes"));
+    expect(h.llm.calls).toHaveLength(5);
+    // Its answer opened the window again, but the count is still spent: only addressing the bot starts over.
+    await h.send(groupMsg("7", ALICE, "and one more"));
+    expect(h.llm.calls).toHaveLength(5);
+    await h.send(mention("8", ALICE));
+    await h.send(groupMsg("9", ALICE, "and one more"));
+    expect(h.llm.calls).toHaveLength(7);
+
+    // Bob speaks while the group is strict: Alice's window is closed when the mode comes back.
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+    await h.send(groupMsg("10", BOB, "unrelated"));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("11", ALICE, "are you still there"));
+    expect(h.llm.calls).toHaveLength(7);
+    // Nor does Alice's own message during strict mode keep one, or spend a follow-up.
+    await h.send(mention("12", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+    await h.send(groupMsg("13", ALICE, "ignored in strict"));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("14", ALICE, "back again"));
+    expect(h.llm.calls).toHaveLength(8);
+    // A command sent to another bot is said to someone else: it wakes nobody and closes the window.
+    await h.send(mention("15", ALICE));
+    await h.send(groupMsg("16", ALICE, "/help@other_bot"));
+    await h.send(groupMsg("17", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(9);
+    // The account of the other bot is read as the command router reads it, dots and dashes included.
+    await h.send(mention("18", ALICE));
+    await h.send(groupMsg("19", ALICE, "/7d@tgseek_bot.dev"));
+    await h.send(groupMsg("20", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(10);
+    // A member posting as a channel, or another bot, is someone else speaking.
+    await h.send(mention("21", ALICE));
+    await h.send(groupMsg("22", sender("-100777", { name: "Bob's channel", kind: "chat" }), "an announcement"));
+    await h.send(groupMsg("23", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(11);
+    // A command for another bot wakes nobody here, also as a reply to the assistant's own message.
+    await h.send(mention("24", ALICE));
+    await h.send(groupMsg("25", ALICE, "/help@other_bot", { replyTo: { messageId: "900", fromSelf: true } }));
+    await h.send(groupMsg("26", ALICE, "what next?"));
+    expect(h.llm.calls).toHaveLength(12);
+    // Strict and back with nothing said in between: the window that was open does not come back.
+    await h.send(mention("27", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("28", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(13);
+    // A channel post in the group is someone else speaking.
+    await h.send(mention("29", ALICE));
+    await h.send(groupMsg("30", sender("-100777", { name: "Bob's channel", kind: "chat" }), "news", { kind: "channel_post" }));
+    await h.send(groupMsg("31", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(14);
+    // A message the channel delivers a second time is acted on once.
+    await h.send(mention("32", ALICE));
+    await h.send(mention("32", ALICE));
+    expect(h.llm.calls).toHaveLength(15);
+    // A slash command nobody here offers is not a follow-up and spends none.
+    await h.send(groupMsg("33", ALICE, "/weather Taipei"));
+    expect(h.llm.calls).toHaveLength(15);
+    for (const id of ["34", "35", "36", "37"]) await h.send(groupMsg(id, ALICE, `more ${id}`));
+    expect(h.llm.calls).toHaveLength(18);
+  });
+
+  test("an answer that was being written when the group turned strict opens no window", async () => {
+    let h!: ReturnType<typeof harness>;
+    let strictDuring = -1;
+    h = harness({
+      reply: (call) => {
+        // The mode changes while the first answer is generated.
+        if (call === 0 || h.llm.calls.length === strictDuring) h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+        return { text: "ok" };
+      },
+    });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
+    await h.send(mention("1", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("2", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(1);
+    // Nor does a window that was already open stay when the mode changes during the answer to a follow-up.
+    await h.send(mention("3", ALICE));
+    strictDuring = 3;
+    await h.send(groupMsg("4", ALICE, "a follow-up"));
+    expect(h.llm.calls).toHaveLength(3);
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("5", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(3);
+  });
+
+  test("a self-service phrase from someone the bot does not serve is dropped without a word", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600 });
+    await h.send(groupMsg("1", ALICE, "禁言我"));
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.sent).toHaveLength(0);
+    expect(h.fake.callsOf("mute")).toHaveLength(0);
+  });
+
   test("channels never wake the bot, whoever posts", async () => {
     const h = harness();
     h.repos.acl.grant("main:channel:-100555", "role", "everyone", ["chat"], OWNER_ID);
