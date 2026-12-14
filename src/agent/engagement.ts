@@ -40,6 +40,8 @@ export interface FollowupMessage {
   addressesOther: boolean;
   /** The message has words (media alone never follows up). */
   hasText: boolean;
+  /** The conversation is in `strict` mode: the message is taken note of, closes the window and never follows up. */
+  strict?: boolean;
 }
 
 const keyOf = (scopeKey: string, threadId: string | undefined) => `${scopeKey}\n${threadId ?? ""}`;
@@ -66,7 +68,7 @@ export class FollowupTracker {
    * `since` is when the answer began to go out, and what happened from then on
    * stands, however long the delivery took to report back: someone else who
    * spoke, or the member turning to someone else, has already closed the
-   * window, and a window opened by a later answer to someone else is theirs.
+   * window, and a later answer to someone else stands, whether its window is still open or not.
    */
   answered(scopeKey: string, threadId: string | undefined, userId: string, now: number, windowSec: number, since = now): void {
     const key = keyOf(scopeKey, threadId);
@@ -76,7 +78,8 @@ export class FollowupTracker {
     const open = this.windows.get(key);
     if (open && open.userId !== userId && open.since > since) return;
     this.windows.delete(key);
-    this.windows.set(key, { userId, until: now + windowSec * 1_000, since });
+    // The window runs from when the answer went out, not from when its delivery was confirmed.
+    this.windows.set(key, { userId, until: Math.min(now, since) + windowSec * 1_000, since });
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
   }
 
@@ -105,9 +108,10 @@ export class FollowupTracker {
     if (m.addressesBot) this.addressed(m.scopeKey, m.threadId, m.userId);
     const open = this.windows.get(key);
     if (!open) return false;
-    // Someone else spoke in between, or the member turned to someone else.
-    if (m.userId !== open.userId || (m.addressesOther && !m.addressesBot)) {
-      this.windows.delete(key);
+    // Someone else spoke in between, the member turned to someone else, or nothing follows up here. The closed
+    // window stays as the record of who was answered last.
+    if (m.userId !== open.userId || (m.addressesOther && !m.addressesBot) || m.strict) {
+      open.until = -Infinity;
       return false;
     }
     if (m.addressesBot || m.now > open.until || !m.hasText) return false;
@@ -126,7 +130,7 @@ export class FollowupTracker {
    */
   forget(scopeKey: string): void {
     const prefix = `${scopeKey}\n`;
-    for (const key of this.windows.keys()) if (key.startsWith(prefix)) this.windows.delete(key);
+    for (const [key, open] of this.windows) if (key.startsWith(prefix)) open.until = -Infinity;
   }
 }
 

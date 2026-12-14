@@ -343,4 +343,38 @@ describe("answers that land late", () => {
     answer(tracker, 5);
     expect(say(tracker, 6)).toBe(false);
   });
+
+  test("a later answer to someone else stands even after its window was closed", () => {
+    const tracker = new FollowupTracker();
+    expect(say(tracker, 1, { addressesBot: true })).toBe(false);
+    expect(say(tracker, 2, { userId: BOB, addressesBot: true })).toBe(false);
+    // Bob's answer went out later but reports first; Alice writes; then her older report arrives.
+    tracker.answered(SCOPE, undefined, BOB, 11.5 * SEC, 180, 11 * SEC);
+    expect(say(tracker, 12)).toBe(false);
+    tracker.answered(SCOPE, undefined, ALICE, 13 * SEC, 180, 10 * SEC);
+    expect(say(tracker, 14)).toBe(false);
+  });
+
+  test("the window runs from when the answer went out, not from its delivery report", () => {
+    const tracker = new FollowupTracker();
+    tracker.answered(SCOPE, undefined, ALICE, 10 * SEC, 30, 0);
+    expect(say(tracker, 29)).toBe(true);
+    expect(say(tracker, 35)).toBe(false);
+  });
+
+  test("a strict conversation still takes note: who spoke, and who addressed the assistant", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    // A mention in strict mode starts the count over; an ordinary message there wakes nobody and spends nothing.
+    expect(say(tracker, 4, { strict: true, addressesBot: true })).toBe(false);
+    expect(say(tracker, 5, { strict: true })).toBe(false);
+    answer(tracker, 6);
+    expect([7, 8, 9, 10].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
+    // Bob speaking in strict mode counts as someone else speaking for a report that is still on its way.
+    const pending = new FollowupTracker();
+    expect(say(pending, 11, { userId: BOB, strict: true })).toBe(false);
+    pending.answered(SCOPE, undefined, ALICE, 13 * SEC, 180, 10 * SEC);
+    expect(say(pending, 14)).toBe(false);
+  });
 });

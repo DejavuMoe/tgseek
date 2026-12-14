@@ -671,9 +671,9 @@ export class InboundPipeline {
     const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
       || mentionsSomeoneElse(msg.text, [me?.username]) || commandForAnotherBot(msg.text, me?.username);
     // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
-    // none of the window. A `strict` group has no windows: whatever was open there is closed.
-    if (scope.type === "chat" && cfg?.engagement === "strict") this.followups.forget(scope.key);
-    const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
+    // none of the window. In a `strict` group it is still taken note of (who spoke, who addressed the bot), and
+    // closes whatever window was open there.
+    const followup = scope.type === "chat" && this.followups.observe({
       scopeKey: scope.key,
       threadId: msg.threadId,
       userId: uid,
@@ -682,6 +682,7 @@ export class InboundPipeline {
       addressesOther,
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       hasText: hasText && msg.kind !== "media" && !command,
+      strict: cfg?.engagement === "strict",
     });
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
@@ -1136,6 +1137,7 @@ export class InboundPipeline {
         this.openFollowup(t, sentAt);
       } else {
         await stream.discard();
+        this.closeFollowupsIfStrict(scope);
       }
       this.compactor?.schedule(scope.key, msg.threadId, budget);
       finished("ok", { reply, replyMessageIds, hitLimit: result.hitIterationLimit, guardFired: result.guardFired });
@@ -1499,10 +1501,14 @@ export class InboundPipeline {
   private openFollowup(t: TurnInput, sentAt: number): void {
     const cfg = this.deps.repos.settings.getChat(t.scope.key);
     if (t.scope.type !== "chat") return;
-    // Strict now: no window is opened, and one that was open before the mode changed does not stay.
     if (!cfg || cfg.engagement === "strict") return this.followups.forget(t.scope.key);
     if (t.wake === "random" || t.caller.id === null) return;
     this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, sentAt);
+  }
+
+  /** A turn ended without an answer: a window that was open before the group turned strict does not stay. */
+  private closeFollowupsIfStrict(scope: Scope): void {
+    if (scope.type === "chat" && this.deps.repos.settings.getChat(scope.key)?.engagement === "strict") this.followups.forget(scope.key);
   }
 
   /** How much of an answer a preview may show: one message of the platform, with room for the status line. */
