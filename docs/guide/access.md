@@ -57,7 +57,7 @@ This is set per conversation and matters in groups only. Open **Agent & RBAC →
 | Setting | What it does |
 | --- | --- |
 | **Keep listening after an answer** (`followup`, the default) | After the bot answered a member, that member's next messages in the same conversation and topic get an answer without a mention, for **Keep listening for (seconds)**: 180 by default, 30 to 900. |
-| **Only when called** (`strict`) | The bot answers only a mention, a reply to one of its messages or a wake keyword (and random remarks or self-service requests such as *"mute me"*, if you turned them on). This is how earlier versions behaved. |
+| **Only when called** (`strict`) | The bot answers only a mention, a reply to one of its messages or a wake keyword. Random remarks and self-service requests such as *"mute me"* still work when you turned them on. |
 
 In `followup` mode the window closes by itself:
 
@@ -68,7 +68,7 @@ In `followup` mode the window closes by itself:
 
 A message that is only a photo or a file, without text, never counts as a follow-up. There is one window per group and topic, for the member who was answered last. The rules are fixed; no model decides whether a message was meant for the bot.
 
-A turn that nobody asked for (a random remark or a follow-up) fails silently: if it runs into a limit or an error, the bot says nothing instead of posting a notice. A random remark never uses tools.
+A turn that nobody asked for (a random remark, a follow-up or a self-service request without a wake word) fails silently: if it runs into a limit or an error, the bot says nothing instead of posting a notice. A random remark never uses tools.
 
 A moderator or owner can also set this in chat, for example *"in this group, only answer when mentioned"* (`mod_config_chat`).
 
@@ -80,7 +80,7 @@ For the common case there is a separate switch that needs no **Moderation** at a
 
 - **Where:** **Conversation → Members muting themselves**. Pick the longest mute a member may ask for: up to 10 minutes, 1 hour or 1 day. **Not allowed** is the default.
 - **In chat:** a moderator or owner can say *"let members mute themselves here, 10 minutes at most"* (`mod_config_chat`).
-- **No wake word needed:** once a self-service action is on in a group, a message that opens with the request (*"mute me"*, *"mute me for 5 minutes"*, *"kick me"*, *"delete my last message"*, *"remind me in 10 minutes"*, and the usual Chinese wordings) is answered without a mention or a wake word. The phrases are a fixed list, and the request has to open the message: a forwarded message, one that replies to or mentions someone else, a quotation, *"don't mute me"* or *"he muted me"* is left alone. This works in every engagement mode. This costs nothing for other messages: no model reads them.
+- **No wake word needed:** once a self-service action is on in a group, a message that opens with the request (*"mute me"*, *"mute me for 5 minutes"*, *"kick me"*, *"delete my last message"*, *"remind me in 10 minutes"*, and the usual Chinese wordings) is answered without a mention or a wake word. The phrases are a fixed list. A request for a mute, for leaving or for deleting has to be the whole message, with at most a duration or a number and a word of courtesy; a reminder has to open with the request. A forwarded message, one that replies to or mentions someone else, *"don't mute me"* or *"he muted me"* does not count. This works in every engagement mode. Checking a message against the list calls no model; a wording that is not on the list simply needs a mention or a wake word, as before.
 
 What it does and does not do:
 

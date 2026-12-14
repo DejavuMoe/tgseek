@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **Self-service requests need no wake word.** In a group that lets members mute themselves, leave, delete their own messages or set reminders, a message that opens with the request (*"mute me for 5 minutes"*, *"kick me"*, *"delete my last message"*, *"remind me in 10 minutes"*, and the usual Chinese wordings) is answered without a mention or a wake word. The phrases are a fixed list, so no model reads other messages; a forwarded message, one addressed to someone else, a quotation or a negated one (*"don't mute me"*) is left alone. Limits and who may be acted on are unchanged.
+- **Self-service requests need no wake word.** In a group that lets members mute themselves, leave, delete their own messages or set reminders, a message that opens with the request (*"mute me for 5 minutes"*, *"kick me"*, *"delete my last message"*, *"remind me in 10 minutes"*, and the usual Chinese wordings) is answered without a mention or a wake word. The phrases are a fixed list, checked without a model: a request for a mute, for leaving or for deleting has to be the whole message, and a forwarded message, one addressed to someone else or a negated one (*"don't mute me"*) does not count. This also works with **Only when called**. Limits and who may be acted on are unchanged.
 
 ### Fixed
 

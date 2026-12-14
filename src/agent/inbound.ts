@@ -688,7 +688,8 @@ export class InboundPipeline {
     const cfg = repos.settings.getChat(scope.key);
     const now = this.now();
     // Every group message passes the follow-up window, so that someone else speaking closes it.
-    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || mentionsSomeoneElse(msg.text, [me?.username]);
+    // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
+    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined || mentionsSomeoneElse(msg.text, [me?.username]);
     const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
       scopeKey: scope.key,
       threadId: msg.threadId,
@@ -712,7 +713,7 @@ export class InboundPipeline {
     if (!me) return;
 
     const wake = decideWake(
-      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther, forwarded: msg.forwardedFrom !== undefined },
+      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther },
       cfg,
       { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
     );

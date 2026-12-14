@@ -250,7 +250,8 @@ export class ReplyStream {
     const text = settled.length > this.maxPreviewChars ? `${this.settled(settled.slice(0, this.maxPreviewChars))}…` : settled;
     const body = completeMarkdown(text).trim();
     const status = this.status ? `<i>${t(this.opts.locale, `stream.activity.${this.status}`)}</i>` : "";
-    if (!body && !status) return t(this.opts.locale, "chat.turn.thinking");
+    // A turn nobody asked for shows no "thinking" line: it may end with nothing to say.
+    if (!body && !status) return this.opts.lazy ? "" : t(this.opts.locale, "chat.turn.thinking");
     return body && status ? `${body}\n\n${status}` : body || status;
   }
 
@@ -263,7 +264,7 @@ export class ReplyStream {
   private pushDraft(): void {
     const draft = this.draft!;
     const preview = this.preview();
-    if (preview === this.shown) return;
+    if (!preview || preview === this.shown) return;
     this.shown = preview;
     void draft.update(preview).catch(() => undefined);
     // The streamer drops a frame that comes too soon or while one is on its way: the latest one is sent again later.
@@ -278,15 +279,16 @@ export class ReplyStream {
 
   private pushEdit(): void {
     if (!this.placeholderAsked) {
-      // A turn nobody asked for may end with nothing to say: no placeholder before there are words or work to show.
-      if (this.opts.lazy && !this.status && !this.buffer.trim()) return;
-      this.openPlaceholder(this.preview());
+      const first = this.preview();
+      // Nothing to show yet (lazy): no placeholder before there are words or work to show.
+      if (first) this.openPlaceholder(first);
       return;
     }
     const id = this.placeholderId;
     if (id === undefined || this.editing || this.editFailures >= EDIT_MAX_FAILURES) return;
     const preview = this.preview();
-    if (preview === this.shown) return;
+    // An answer that starts over keeps what is shown until there is something new.
+    if (!preview || preview === this.shown) return;
     const grown = this.buffer.length - this.shownChars;
     // A new status line, or a response that starts over, shows at once; an answer that grows waits for enough new text.
     if (this.status === this.shownStatus && grown >= 0 && grown < this.editMinNewChars) return;

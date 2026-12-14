@@ -105,6 +105,7 @@ describe("mentions of someone else", () => {
     ["@a", false],
     ["问一下 @小明 这个怎么看", true],
     ["（@小明）", true],
+    ["这个问@小明", true],
   ];
   for (const [text, expected] of cases) {
     test(JSON.stringify(text), () => expect(mentionsSomeoneElse(text, own)).toBe(expected));
@@ -139,7 +140,20 @@ describe("wake decision", () => {
     expect(say("提醒我明天开会", cfg({ selfMuteMaxSec: 600 }))).toBeNull();
     // Not a request: said to someone else, negated, about another person, or buried in a long message.
     expect(say("禁言我", on, { addressesOther: true })).toBeNull();
-    expect(say("mute me for a minute", on, { forwarded: true })).toBeNull();
+    // A request for a mute, for leaving or for deleting is the whole message; a reminder names the speaker.
+    for (const text of ["给我禁言一下小明", "我要禁言一下小明", "禁言我十分钟的是谁？", "把我禁言了的是小明", "把我的消息不要删掉", "把我刚才发的消息别删",
+      "把我的账号删了", "提醒我妈明天吃药", "提醒我们明天开会", "Mute me? No, thanks.", "mute me is not a request", "Delete my last message? Please don't.",
+      "Remind Me is a song by Röyksopp", "mute me 的中文翻译", "mute me if I talk", "mute me \u200Bif I talk", "mute m\u0435", "禁\u200B言他"]) {
+      expect([text, say(text)]).toEqual([text, null]);
+    }
+    for (const text of ["Let me leave", "让我退出群", "删掉我刚发的消息", "请删除我刚发的消息", "把我踢出群聊", "帮我禁言五分钟", "请在十分钟后提醒我喝水",
+      "kick me, please", "Please, mute me for 5 minutes", "delete my last two messages", "remind me in 5 minutes to ask how it went",
+      "remind me in 5 minutes to call John\u2019s office", "禁言我５分钟", "５分钟后提醒我喝水", "ｍｕｔｅ ｍｅ", "Mute\u3000me", "禁\u200B言我", "mute me for an hour, thanks!"]) {
+      expect([text, say(text)]).toEqual([text, "self"]);
+    }
+    // The limit counts characters, not code units, and long runs of blanks do not hide a long message.
+    expect(say("remind me to " + "🍎".repeat(36))).toBe("self");
+    expect(say("mute" + " ".repeat(100) + "me")).toBeNull();
     // Only courtesy may stand before a request: no subject, no negation, no quotation, nobody else as the object.
     for (const text of ["不要提醒我喝水", "他提醒我明天开会", "他说“踢我”", "他把我禁言了", "帮我禁言他一分钟", "我要踢他", "他删了我的消息",
       "“禁言我”是什么意思？", "禁言我是什么意思", "禁言我@小明", "禁言我的人是谁", "踢我一脚", "给我禁言小明", "remove me from the mailing list",
@@ -170,6 +184,18 @@ describe("answers that land late", () => {
   const SEC = 1_000;
   const say = (tracker: FollowupTracker, at: number, over: Partial<FollowupMessage> = {}) =>
     tracker.observe({ scopeKey: SCOPE, userId: ALICE, now: at * SEC, addressesBot: false, addressesOther: false, hasText: true, ...over });
+
+  test("an answer that lands after the window ran out does not hand back what was used meanwhile", () => {
+    const tracker = new FollowupTracker();
+    tracker.answered(SCOPE, undefined, ALICE, 0, 30);
+    // The first follow-up starts a slow answer; two more use the window up before it lands.
+    expect([5, 6, 7].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    tracker.answered(SCOPE, undefined, ALICE, 40 * SEC, 30, 1);
+    expect(say(tracker, 41)).toBe(false);
+    // Someone else's window is not inherited.
+    tracker.answered(SCOPE, undefined, "bob", 50 * SEC, 30);
+    expect(say(tracker, 51, { userId: "bob" })).toBe(true);
+  });
 
   test("messages sent ahead of the answers do not win a fresh count", () => {
     const tracker = new FollowupTracker();

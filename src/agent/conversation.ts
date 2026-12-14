@@ -80,9 +80,8 @@ export interface WakeSignals {
   /** The message continues the sender's conversation with the bot (`FollowupTracker`; engagement mode `followup`). */
   followup?: boolean;
   /** The message replies to, or mentions, someone who is not the bot. */
+  /** The message replies to or mentions someone else, or is a forward: not the speaker's own request to the bot. */
   addressesOther?: boolean;
-  /** The message is a forward: someone else's words, never the speaker's own request. */
-  forwarded?: boolean;
 }
 
 export function decideWake(
@@ -97,7 +96,7 @@ export function decideWake(
   const text = s.text.toLowerCase();
   if (cfg?.wakeKeywords.some((k) => k && text.includes(k.toLowerCase()))) return "keyword";
   // A member asks for something the group lets them do to themselves: a fixed phrase, no wake word needed.
-  if (cfg && !s.addressesOther && !s.forwarded && selfRequest(s.text, cfg)) return "self";
+  if (cfg && !s.addressesOther && selfRequest(s.text, cfg)) return "self";
   if (s.followup) return "followup";
   if (
     cfg &&

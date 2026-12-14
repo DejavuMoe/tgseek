@@ -364,6 +364,16 @@ describe("a lazy preview (an unasked follow-up)", () => {
     expect(await s.finish("final")).toEqual(["100"]);
     expect(f.of("replace")).toHaveLength(1);
 
+    // A first word that is not finished yet (no space after it) is no reason for a "thinking" line either.
+    const w = fakePort();
+    const word = stream("edit", w.port, { lazy: true });
+    word.start();
+    word.sink!.text("Done");
+    await settle(20);
+    expect(w.calls).toEqual([]);
+    await word.discard();
+    expect(w.calls).toEqual([]);
+
     const g = fakePort();
     const quiet = stream("edit", g.port, { lazy: true });
     quiet.start();

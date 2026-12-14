@@ -51,7 +51,9 @@ export class FollowupTracker {
   answered(scopeKey: string, threadId: string | undefined, userId: string, now: number, windowSec: number, followups = 0): void {
     const key = keyOf(scopeKey, threadId);
     const open = this.windows.get(key);
-    const used = Math.max(open && open.userId === userId && open.until >= now ? open.used : 0, followups);
+    // A window that ran out while this answer was on its way is still this member's: nobody spoke since, or it would
+    // be gone. What it used up counts, so a late answer cannot hand back follow-ups that were already spent.
+    const used = Math.max(open && open.userId === userId ? open.used : 0, followups);
     this.windows.delete(key);
     this.windows.set(key, { userId, until: now + windowSec * 1_000, used });
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
@@ -104,7 +106,7 @@ export class FollowupTracker {
  */
 export function mentionsSomeoneElse(text: string, ownHandles: ReadonlyArray<string | undefined>): boolean {
   const own = new Set(ownHandles.filter((handle): handle is string => Boolean(handle)).map((handle) => handle.replace(/^@/, "").toLowerCase()));
-  for (const match of text.matchAll(/(?<![\p{L}\p{N}_.@/])@([\p{L}\p{N}_]{2,64})/gu)) {
+  for (const match of text.matchAll(/(?<![A-Za-z0-9_.@/])@([\p{L}\p{N}_]{2,64})/gu)) {
     if (!own.has(match[1]!.toLowerCase())) return true;
   }
   return false;

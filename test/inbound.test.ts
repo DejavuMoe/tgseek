@@ -602,6 +602,10 @@ describe("group conversation turns", () => {
     expect(h.llm.calls).toHaveLength(0);
     expect(h.fake.callsOf("mute")).toHaveLength(0);
     await h.send(groupMsg("3", ALICE, "禁言我 5 分钟"));
+    // The answer opened a follow-up window; a forward and a message that tags someone else close it instead of using it.
+    await h.send(groupMsg("30", ALICE, "mute me", { forwardedFrom: { kind: "user", userId: BOB.id, name: "Bob" } }));
+    await h.send(groupMsg("31", ALICE, "再来一次"));
+    expect(h.llm.calls).toHaveLength(2);
     expect(messageTextOf(h.llm.calls[0]!.messages.at(-1)!.content)).toContain("[Why you were woken: nobody called you, but the message opens with a request");
     expect(h.llm.calls[0]!.tools?.map((tool) => tool.name)).toContain("self_mute");
     expect(h.fake.callsOf("mute").map((c) => c.args.slice(0, 2))).toEqual([[GROUP_ID, ALICE.id]]);
