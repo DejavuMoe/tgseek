@@ -10,6 +10,7 @@ import type { Repos } from "../db/repo";
 import type { DigestService } from "../features/digest";
 import type { ProfileInspector } from "../features/profile-inspect";
 import type { VerificationService } from "../features/verify";
+import type { VerifyPool } from "../features/verify-pool";
 import type { GoalEngine } from "../goals/engine";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
@@ -47,6 +48,8 @@ export interface ToolServices {
   /** Owner identities per channel instance; ownership is never taken from model output. */
   owners: Pick<OwnerDirectory, "isOwner" | "isOwnerDm" | "dmScopes">;
   verification: Pick<VerificationService, "passManually">;
+  /** The library of join-verification questions (`sys_verify_questions`). */
+  verifyPool?: Pick<VerifyPool, "status" | "generate" | "rotate">;
   /** Capability lookup for scopes other than the current one (channels, job targets). */
   auth: Pick<AuthService, "capabilitiesFor" | "accessFor" | "boundFor">;
   jobs: JobControl;

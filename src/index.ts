@@ -19,7 +19,7 @@ import { DigestService } from "./features/digest";
 import { ProfileInspector, slotSupportsVision } from "./features/profile-inspect";
 import { ReminderService } from "./features/reminders";
 import { VerificationService } from "./features/verify";
-import { VerifyPool } from "./features/verify-pool";
+import { VERIFY_LIBRARY_KEY, VerifyPool } from "./features/verify-pool";
 import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
@@ -190,6 +190,7 @@ async function main(): Promise<void> {
     log.child({ mod: "verify-pool" }),
     undefined,
     () => llm.describeSlot("guard") !== null,
+    { load: () => repos.settings.get(VERIFY_LIBRARY_KEY), save: (json) => repos.settings.set(VERIFY_LIBRARY_KEY, json) },
   );
   const profiles = new ProfileInspector({
     llm,
@@ -409,6 +410,7 @@ async function main(): Promise<void> {
     admins,
     owners,
     verification,
+    verifyPool: pool,
     auth,
     jobs: scheduler,
     digest,

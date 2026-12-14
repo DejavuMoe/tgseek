@@ -18,6 +18,7 @@ import {
 } from "../settings";
 import { formatLocal } from "../util/time";
 import { resolveChat, scopeOfChat } from "./resolve";
+import { defaultLocale, LOCALES } from "../i18n";
 import { defineTool, type ToolContext, ToolError } from "./types";
 
 function maskKey(key: string): string {
@@ -560,6 +561,37 @@ export const sysRuntimeConfig = defineTool({
   },
 });
 
+export const sysVerifyQuestions = defineTool({
+  name: "sys_verify_questions",
+  description:
+    "The library of join-verification questions. Questions written by the guard model are kept and asked again in random order, so a full library costs no tokens; " +
+    "each is dropped after 25 uses and replaced. status shows how many each language holds; generate writes `count` more (the library stays that much larger, at most 200 per language); " +
+    "rotate replaces the `count` most used and oldest questions with new ones. New questions are written in the background, a few seconds each.",
+  schema: z.object({
+    action: z.enum(["status", "generate", "rotate"]),
+    count: z.number().int().min(1).max(50).optional().describe("generate / rotate: how many questions"),
+    language: z.enum(LOCALES).optional().describe("Which language's questions; default: the installation's language"),
+  }),
+  ...OWNER_DM,
+  visible: (ctx) => ctx.services.verifyPool !== undefined,
+  async execute(args, ctx) {
+    const pool = ctx.services.verifyPool;
+    if (!pool) throw new ToolError("The question library is not available.");
+    if (args.action === "status") return { libraries: pool.status() };
+    if (args.count === undefined) throw new ToolError(`${args.action} requires count.`);
+    const locale = args.language ?? defaultLocale();
+    const before = pool.status().find((s) => s.locale === locale);
+    if (!before?.modelReady) throw new ToolError("No model is assigned to the guard slot, so no question can be written. Verification uses the built-in question generators meanwhile.");
+    const after = args.action === "generate" ? pool.generate(locale, args.count) : pool.rotate(locale, args.count);
+    return {
+      ok: true,
+      ...after,
+      writing: Math.max(0, after.target - after.size),
+      note: after.target - after.size < args.count && args.action === "generate" ? "The library is at its limit of 200 questions per language." : undefined,
+    };
+  },
+});
+
 export const SYSTEM_TOOLS = [
   sysStatus,
   sysProviderList,
@@ -572,4 +604,5 @@ export const SYSTEM_TOOLS = [
   sysPersonaUpdate,
   sysInspectChats,
   sysRuntimeConfig,
+  sysVerifyQuestions,
 ];

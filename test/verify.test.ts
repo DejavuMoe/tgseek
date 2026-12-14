@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { decodeVerifyAction, encodeVerifyAction, VerificationService } from "../src/features/verify";
-import { cnNumber, generateLocalQuestion, parseAiQuestion, shuffleQuestion, VerifyPool } from "../src/features/verify-pool";
+import { cnNumber, generateLocalQuestion, parseAiQuestion, POOL_MAX, RETIRE_AFTER_USES, shuffleQuestion, VerifyPool } from "../src/features/verify-pool";
 import { dmScope, FakeChannel, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, PLATFORM, silentLog } from "./helpers";
 
 describe("local question bank", () => {
@@ -123,6 +123,86 @@ describe("verify pool (§7.2)", () => {
     expect(llm.calls.length).toBe(1);
     pool.stop();
   });
+
+  const numbered = () => {
+    let n = 0;
+    return new FakeLlm(() => ({ text: JSON.stringify({ question: `第${n++}道测试题目内容`, options: ["甲", "乙", "丙", "丁"], answerIndex: 1 }) }));
+  };
+  const memoryStore = () => {
+    const box = { json: null as string | null };
+    return { box, store: { load: () => box.json, save: (json: string) => { box.json = json; } } };
+  };
+  const filled = async (pool: VerifyPool, size: number) => {
+    for (let i = 0; i < 200 && pool.size < size; i++) await Bun.sleep(25);
+    expect(pool.size).toBe(size);
+  };
+
+  test("a full library is asked again without the model, and survives a restart", async () => {
+    const llm = numbered();
+    const { box, store } = memoryStore();
+    const pool = new VerifyPool(llm, () => "s", silentLog, 4, () => true, store);
+    pool.refill();
+    await filled(pool, 4);
+    const asked = Array.from({ length: 12 }, () => pool.take());
+    await Bun.sleep(30);
+    // Twelve joins, four questions written: nothing is used up by being asked.
+    expect(llm.calls).toHaveLength(4);
+    expect(asked.every((q) => q.source === "ai")).toBe(true);
+    // Not the same question twice in a row while there are others.
+    for (let i = 1; i < asked.length; i++) expect(asked[i]!.question).not.toBe(asked[i - 1]!.question);
+    pool.stop();
+
+    const again = new VerifyPool(numbered(), () => "s", silentLog, 4, () => true, { load: () => box.json, save: () => undefined });
+    expect(again.size).toBe(4);
+    expect(again.take().source).toBe("ai");
+    again.stop();
+    // A damaged value starts an empty library instead of failing the start.
+    const broken = new VerifyPool(numbered(), () => "s", silentLog, 4, () => true, { load: () => '{"v":1,"shelves":{"zh-CN":{"target":0}}}', save: () => undefined });
+    expect(broken.size).toBe(0);
+    broken.stop();
+  }, 15_000);
+
+  test("a question is retired after enough uses and a new one is written", async () => {
+    const llm = numbered();
+    const pool = new VerifyPool(llm, () => "s", silentLog, 2);
+    pool.refill();
+    await filled(pool, 2);
+    for (let i = 0; i < RETIRE_AFTER_USES * 2; i++) pool.take();
+    await Bun.sleep(1_800);
+    await filled(pool, 2);
+    expect(llm.calls.length).toBeGreaterThan(2);
+    expect(llm.calls.length).toBeLessThanOrEqual(4);
+    pool.stop();
+  }, 20_000);
+
+  test("the owner can ask for more questions or have the most used replaced", async () => {
+    const llm = numbered();
+    const pool = new VerifyPool(llm, () => "s", silentLog, 2);
+    pool.refill();
+    await filled(pool, 2);
+    expect(pool.generate("zh-CN", 2)).toMatchObject({ locale: "zh-CN", size: 2, target: 4 });
+    await filled(pool, 4);
+    const used = pool.take().question;
+    const rotated = pool.rotate("zh-CN", 1);
+    expect(rotated).toMatchObject({ removed: 1, size: 3, target: 4 });
+    await filled(pool, 4);
+    // The one that was asked is the one that went.
+    const left = new Set(Array.from({ length: 40 }, () => pool.take().question));
+    expect(left.has(used)).toBe(false);
+    expect(pool.generate("zh-CN", 500).target).toBe(POOL_MAX);
+    expect(pool.status().find((s) => s.locale === "zh-CN")).toMatchObject({ target: POOL_MAX, modelReady: true });
+    pool.stop();
+  }, 20_000);
+
+  test("without a model nothing is rotated away", async () => {
+    let configured = true;
+    const pool = new VerifyPool(numbered(), () => "s", silentLog, 2, () => configured);
+    pool.refill();
+    await filled(pool, 2);
+    configured = false;
+    expect(pool.rotate("zh-CN", 2)).toMatchObject({ removed: 0, size: 2 });
+    pool.stop();
+  }, 10_000);
 
   test("with no guard model configured it serves local questions and never calls the model", async () => {
     const llm = new FakeLlm(() => ({ text: JSON.stringify({ question: "天空是什么颜色？", options: ["蓝色", "绿色", "红色", "紫色"], answerIndex: 0 }) }));
