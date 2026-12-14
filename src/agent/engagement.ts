@@ -71,6 +71,11 @@ export class FollowupTracker {
     if (userId !== null && this.windows.get(key)?.userId === userId) this.windows.delete(key);
   }
 
+  /** Someone the assistant never answers (another bot, a member posting as a channel) spoke: the window closes. */
+  interrupted(scopeKey: string, threadId: string | undefined): void {
+    this.windows.delete(keyOf(scopeKey, threadId));
+  }
+
   /** The member addressed the assistant (a mention, a reply to it, its wake word): their count starts over. */
   addressed(scopeKey: string, threadId: string | undefined, userId: string | null): void {
     if (userId !== null) this.spent.delete(memberOf(keyOf(scopeKey, threadId), userId));

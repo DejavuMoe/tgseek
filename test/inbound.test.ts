@@ -646,6 +646,16 @@ describe("group conversation turns", () => {
     await h.send(groupMsg("16", ALICE, "/help@other_bot"));
     await h.send(groupMsg("17", ALICE, "and this?"));
     expect(h.llm.calls).toHaveLength(9);
+    // The account of the other bot is read as the command router reads it, dots and dashes included.
+    await h.send(mention("18", ALICE));
+    await h.send(groupMsg("19", ALICE, "/help@tgseek_bot.dev"));
+    await h.send(groupMsg("20", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(10);
+    // A member posting as a channel, or another bot, is someone else speaking.
+    await h.send(mention("21", ALICE));
+    await h.send(groupMsg("22", sender("-100777", { name: "Bob's channel", kind: "chat" }), "an announcement"));
+    await h.send(groupMsg("23", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(11);
   });
 
   test("an answer that was being written when the group turned strict opens no window", async () => {

@@ -67,7 +67,7 @@ import { TOOL_LOAD } from "../tools/groups";
 import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
-import type { CommandRouter } from "./commands";
+import { parseCommand, type CommandRouter } from "./commands";
 import { FollowupTracker, mentionsSomeoneElse } from "./engagement";
 import { ReplyStream, type ReplyStreamMode, type ReplyStreamOptions } from "./reply-stream";
 import type { TaskTracker } from "../util/tasks";
@@ -547,10 +547,10 @@ interface TurnInput {
   caller: PromptInput["caller"];
 }
 
-/** A slash command addressed to another bot: `/name@handle` where the handle is not the assistant's own. */
+/** A slash command addressed to another bot: `/name@account` where the account is not the assistant's own. */
 function commandForAnotherBot(text: string, own: string | undefined): boolean {
-  const handle = /^\s*\/[A-Za-z0-9_]{1,64}@([A-Za-z0-9_]{2,64})(?![A-Za-z0-9_])/.exec(text)?.[1];
-  return handle !== undefined && handle.toLowerCase() !== own?.replace(/^@/, "").toLowerCase();
+  const target = parseCommand(text)?.target;
+  return target !== undefined && target.toLowerCase() !== own?.replace(/^@/, "").toLowerCase();
 }
 
 /**
@@ -658,7 +658,11 @@ export class InboundPipeline {
     if (!msg.isEdit) this.emitMessage(scope.key, msg);
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
     if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
-    if (sender.isBot || sender.kind === "chat") return;
+    if (sender.isBot || sender.kind === "chat") {
+      // Not a person the bot answers, but someone else speaking all the same: the open window closes.
+      if (scope.type === "chat") this.followups.interrupted(scope.key, msg.threadId);
+      return;
+    }
     const hasText = Boolean(msg.text.trim());
     const me = port.identity(msg.instanceId);
     // A slash command the conversation offers is answered by code, never by the model.
@@ -668,8 +672,9 @@ export class InboundPipeline {
     // Every group message passes the follow-up window, so that someone else speaking closes it.
     // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
     // So is a command sent to another bot (`/help@other_bot`).
+    const otherBot = commandForAnotherBot(msg.text, me?.username);
     const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
-      || mentionsSomeoneElse(msg.text, [me?.username]) || commandForAnotherBot(msg.text, me?.username);
+      || mentionsSomeoneElse(msg.text, [me?.username]) || otherBot;
     // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
     // none of the window. In a `strict` group a mention still starts the member's count over, and whatever window
     // was open there, in any topic, is closed.
@@ -679,7 +684,8 @@ export class InboundPipeline {
       threadId: msg.threadId,
       userId: uid,
       now,
-      addressesBot: msg.mentionsSelf === true || msg.replyTo?.fromSelf === true,
+      // A command for another bot is said to that bot, also as a reply to one of the assistant's messages.
+      addressesBot: (msg.mentionsSelf === true || msg.replyTo?.fromSelf === true) && !otherBot,
       addressesOther,
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       hasText: hasText && msg.kind !== "media" && !command,
