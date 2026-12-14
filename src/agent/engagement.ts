@@ -44,7 +44,8 @@ export class FollowupTracker {
   /**
    * Follow-ups each member spent since they last addressed the assistant, per conversation and thread. Counted from
    * the messages in the order they arrive and from nothing else: an answer, whenever it lands and whoever was
-   * answered in between, neither hands back a spent follow-up nor takes away a fresh start.
+   * answered in between, neither hands back a spent follow-up nor takes away a fresh start. Bounded: the counts
+   * that changed longest ago go first, and a count that went starts at zero.
    */
   private readonly spent = new Map<string, number>();
 
@@ -101,7 +102,7 @@ export class FollowupTracker {
  * An @handle at the start of a word, or right after a letter or digit of a script other than basic Latin (many scripts put
  * no space before it), where what follows is not the rest of a file name or an address (`<name>@2x.png`).
  */
-const MENTION = /(?<![\p{L}\p{N}_.@/])@([\p{L}\p{N}_]{2,64})|(?<=[^\x00-\x7F])(?<=[\p{L}\p{M}\p{N}])@([\p{L}\p{N}_]{2,64})(?![\p{L}\p{N}_]|[.\-/][\p{L}\p{N}])/gu;
+const MENTION = /(?<![\p{L}\p{M}\p{N}_.@/])@([\p{L}\p{N}_]{2,64})|(?<=[^\x00-\x7F])(?<=[\p{L}\p{M}\p{N}])@([\p{L}\p{N}_]{2,64})(?![\p{L}\p{N}_]|(?:[./]|-+)[\p{L}\p{N}])/gu;
 
 /**
  * Whether a text @-mentions an account other than the assistant's own.

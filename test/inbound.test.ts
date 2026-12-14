@@ -611,6 +611,31 @@ describe("group conversation turns", () => {
     expect(h.fake.callsOf("mute").map((c) => c.args.slice(0, 2))).toEqual([[GROUP_ID, ALICE.id]]);
   });
 
+  test("a self-service request does not hand back spent follow-ups, and a spell of strict mode leaves no window behind", async () => {
+    const h = harness({ reply: () => ({ text: "ok" }) });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600 });
+    await h.send(mention("1", ALICE));
+    for (const id of ["2", "3", "4", "5"]) await h.send(groupMsg(id, ALICE, `and another thing ${id}`));
+    // The mention and three follow-ups; the fourth is not answered.
+    expect(h.llm.calls).toHaveLength(4);
+    await h.send(groupMsg("6", ALICE, "mute me for 5 minutes"));
+    expect(h.llm.calls).toHaveLength(5);
+    // Its answer opened the window again, but the count is still spent: only addressing the bot starts over.
+    await h.send(groupMsg("7", ALICE, "and one more"));
+    expect(h.llm.calls).toHaveLength(5);
+    await h.send(mention("8", ALICE));
+    await h.send(groupMsg("9", ALICE, "and one more"));
+    expect(h.llm.calls).toHaveLength(7);
+
+    // Bob speaks while the group is strict: Alice's window is closed when the mode comes back.
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+    await h.send(groupMsg("10", BOB, "unrelated"));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("11", ALICE, "are you still there"));
+    expect(h.llm.calls).toHaveLength(7);
+  });
+
   test("a self-service phrase from someone the bot does not serve is dropped without a word", async () => {
     const h = harness({ everyoneChats: false, accessGuide: true });
     h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });

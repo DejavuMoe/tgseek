@@ -657,6 +657,24 @@ export class InboundPipeline {
     const me = port.identity(msg.instanceId);
     // A slash command the conversation offers is answered by code, never by the model.
     const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
+    const cfg = repos.settings.getChat(scope.key);
+    const now = this.now();
+    // Every group message passes the follow-up window, so that someone else speaking closes it.
+    // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
+    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined || mentionsSomeoneElse(msg.text, [me?.username]);
+    // Before anything is awaited, so that messages pass in the order they arrived; in every engagement mode, so
+    // that a window does not outlive a spell of `strict`. A command passes too, and uses none of the window.
+    const observed = scope.type === "chat" && this.followups.observe({
+      scopeKey: scope.key,
+      threadId: msg.threadId,
+      userId: uid,
+      now,
+      addressesBot: msg.mentionsSelf === true || msg.replyTo?.fromSelf === true,
+      addressesOther,
+      // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
+      hasText: hasText && msg.kind !== "media" && !command,
+    });
+    const followup = observed && cfg?.engagement !== "strict";
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
@@ -670,10 +688,6 @@ export class InboundPipeline {
         }
         const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
         const commands = this.deps.commands!;
-        // A command is a message like any other to the follow-up window: someone else's closes it, and it uses none.
-        if (scope.type === "chat") {
-          this.followups.observe({ scopeKey: scope.key, threadId: msg.threadId, userId: uid, now: this.now(), addressesBot: false, addressesOther: false, hasText: false });
-        }
         // `/me` says what a limited rule gives and how it bounds moderation.
         const limitedTools = [...(commandAccess.tools.mod ?? [])];
         const bounds = "bounds" in commandAccess ? commandAccess.bounds : undefined;
@@ -687,21 +701,6 @@ export class InboundPipeline {
         return;
       }
     }
-    const cfg = repos.settings.getChat(scope.key);
-    const now = this.now();
-    // Every group message passes the follow-up window, so that someone else speaking closes it.
-    // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
-    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined || mentionsSomeoneElse(msg.text, [me?.username]);
-    const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
-      scopeKey: scope.key,
-      threadId: msg.threadId,
-      userId: uid,
-      now,
-      addressesBot: msg.mentionsSelf === true || msg.replyTo?.fromSelf === true,
-      addressesOther,
-      // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
-      hasText: hasText && msg.kind !== "media",
-    });
     const goals = this.deps.goals;
     if (goals && hasText) {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };

@@ -794,6 +794,18 @@ describe("commands in the inbound pipeline", () => {
     await p.deliver("/help", sender(BOB, { name: "Bob" }), { ...group, messageId: "3" });
     await p.deliver("still talking to you", alice, { ...group, messageId: "4" });
     expect(p.llm.calls).toHaveLength(2);
+    // Also when the command and the member's message arrive together: they pass in the order they came.
+    await p.deliver("@tgseek_bot hello again", alice, { ...group, messageId: "5", mentionsSelf: true });
+    await Promise.all([
+      p.deliver("/help", sender(BOB, { name: "Bob" }), { ...group, messageId: "6" }),
+      p.deliver("and this?", alice, { ...group, messageId: "7" }),
+    ]);
+    expect(p.llm.calls).toHaveLength(3);
+    // Her own command said to someone else closes it as her message would; said to the bot it starts her count over.
+    await p.deliver("@tgseek_bot once more", alice, { ...group, messageId: "8", mentionsSelf: true });
+    await p.deliver("/help", alice, { ...group, messageId: "9", replyTo: { messageId: "6", fromSelf: false, sender: sender(BOB, { name: "Bob" }) } });
+    await p.deliver("and this?", alice, { ...group, messageId: "10" });
+    expect(p.llm.calls).toHaveLength(4);
     p.shutdown.abort();
   });
 
