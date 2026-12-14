@@ -14,7 +14,7 @@ import {
   parseModelList,
   rankCandidates,
 } from "../src/llm/fallback";
-import { LlmRegistry, type ProbeReport, QUOTA_COOLDOWN_MS, TRANSIENT_COOLDOWN_MS } from "../src/llm/registry";
+import { LlmRegistry, POLICY_COOLDOWN_MS, type ProbeReport, QUOTA_COOLDOWN_MS, TRANSIENT_COOLDOWN_MS } from "../src/llm/registry";
 import { CAPABILITIES } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
@@ -579,6 +579,11 @@ let server: ReturnType<typeof Bun.serve>;
 /** Model ids in the order the mock received them. */
 const hits: string[] = [];
 const failures = new Map<string, number>();
+/** The error text of a failing model, when the default will not do. */
+const messages = new Map<string, string>();
+const retryAfter = new Map<string, string>();
+/** While set, the mock answers only after it resolves. */
+let held: Promise<void> | null = null;
 
 beforeAll(() => {
   server = Bun.serve({
@@ -586,8 +591,13 @@ beforeAll(() => {
     async fetch(req) {
       const body = (await req.json()) as { model: string };
       hits.push(body.model);
+      // What the mock answers is decided when the request arrives, also when the answer is held back.
       const status = failures.get(body.model);
-      if (status) return Response.json({ error: { message: `mock failure for ${body.model}` } }, { status });
+      const wait = retryAfter.get(body.model);
+      await held;
+      if (status) {
+        return Response.json({ error: { message: messages.get(body.model) ?? `mock failure for ${body.model}` } }, { status, headers: wait ? { "retry-after": wait } : {} });
+      }
       return Response.json({ choices: [{ message: { content: `reply from ${body.model}` }, finish_reason: "stop" }] });
     },
   });
@@ -600,6 +610,8 @@ afterAll(() => {
 async function registrySetup() {
   hits.length = 0;
   failures.clear();
+  messages.clear();
+  retryAfter.clear();
   const repos = freshRepos();
   const baseUrl = `http://localhost:${server.port}/v1`;
   addProvider(repos, "main", { baseUrl });
@@ -659,13 +671,112 @@ describe("registry failover (§5.5)", () => {
     expect(hits).toEqual(["primary", "freebie", "second", "third"]);
     hits.length = 0;
     expect((await ask()).text).toBe("reply from third");
-    expect(hits).toEqual(["freebie", "second", "third"]);
-    expect(repos.usage.summarize(0)).toMatchObject({ calls: 7, failures: 5, fallbackCalls: 6 });
-    expect(registry.clearCooldown("free")).toBe(0);
+    // A model that refused over quota rests; one that only refused this request (400) is asked again.
+    expect(hits).toEqual(["freebie", "third"]);
+    expect(repos.usage.summarize(0)).toMatchObject({ calls: 6, failures: 4, fallbackCalls: 5 });
+    expect(registry.clearCooldown("free")).toBe(1);
     expect(registry.clearCooldown("main")).toBe(1);
     expect(registry.cooldowns()).toEqual([]);
     await ask();
-    expect(registry.clearCooldown()).toBe(1);
+    expect(registry.clearCooldown()).toBe(2);
+  });
+
+  test("an older request that succeeds does not lift a rest a newer refusal set", async () => {
+    const { registry, clock, ask } = await registrySetup();
+    let release!: () => void;
+    held = new Promise<void>((r) => (release = r));
+    const slow = ask(); // reaches the primary and waits there
+    while (hits.length < 1) await Bun.sleep(5);
+    held = null;
+    failures.set("primary", 429);
+    retryAfter.set("primary", "7200");
+    expect((await ask()).text).toBe("reply from freebie");
+    release();
+    expect((await slow).text).toBe("reply from primary");
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000 }]);
+  });
+
+  test("a model without a backup of its own shares the record with the slots that have one", async () => {
+    const { repos, registry, manager, clock, ask } = await registrySetup();
+    repos.settings.set("llm_fallback", JSON.stringify({ ...manager.status(), mode: "off", backups: [] }));
+    failures.set("primary", 429);
+    retryAfter.set("primary", "7200");
+    await expect(ask()).rejects.toThrow("429");
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000 }]);
+    // Alone, it is still asked: a request is never refused unsent.
+    failures.clear();
+    expect((await ask()).text).toBe("reply from primary");
+    expect(registry.cooldowns()).toEqual([]);
+  });
+
+  test("a wait named with a retryable status is not hidden by the HTTP layer's own retry", async () => {
+    const { registry, clock, ask } = await registrySetup();
+    failures.set("primary", 503);
+    retryAfter.set("primary", "7200");
+    expect((await ask()).text).toBe("reply from freebie");
+    expect(hits).toEqual(["primary", "freebie"]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000 }]);
+  });
+
+  test("the model named as answering is the one the request goes to", async () => {
+    const { repos, registry, manager, ask } = await registrySetup();
+    const backups = ["freebie", "second"].map((modelId) => ({ providerId: "free", modelId, training: false }));
+    repos.settings.set("llm_fallback", JSON.stringify({ ...manager.status(), mode: "auto", backups }));
+    failures.set("primary", 429);
+    retryAfter.set("primary", "7200");
+    failures.set("freebie", 429);
+    retryAfter.set("freebie", "7200");
+    expect((await ask()).text).toBe("reply from second");
+    expect(registry.answering("chat")?.modelId).toBe("second");
+    expect(registry.describeSlot("chat")).toContain("second");
+  });
+
+  test("a wait the provider names is kept: the model is not asked again before it", async () => {
+    const { registry, clock, ask } = await registrySetup();
+    failures.set("primary", 429);
+    messages.set("primary", "Usage limit reached (5-hour, resets in 2h 18m). Turn on Use balance to keep going.");
+    expect((await ask()).text).toBe("reply from freebie");
+    const until = clock.t + (2 * 60 + 18) * 60_000 + 30_000;
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until }]);
+    // Hours inside the window, a failing fallback does not send the request back to the primary.
+    clock.t += 2 * 3_600_000;
+    failures.set("freebie", 503);
+    hits.length = 0;
+    await expect(ask()).rejects.toThrow("503");
+    expect(hits).toEqual(["freebie", "freebie"]);
+    // The fallback recovers; the primary is asked again only once its stated wait is over.
+    hits.length = 0;
+    clock.t += 5 * 60_000;
+    failures.delete("freebie");
+    expect((await ask()).text).toBe("reply from freebie");
+    clock.t = until;
+    failures.delete("primary");
+    hits.length = 0;
+    expect((await ask()).text).toBe("reply from primary");
+    expect(hits).toEqual(["primary"]);
+  });
+
+  test("a Retry-After header sets the rest", async () => {
+    const { registry, clock, ask } = await registrySetup();
+    failures.set("primary", 429);
+    retryAfter.set("primary", "3600");
+    await ask();
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 3_600_000 + 30_000 }]);
+  });
+
+  test("a fallback the provider account may not use rests for hours, and such a primary fails over", async () => {
+    const { registry, clock, ask } = await registrySetup();
+    const refusal = "Every provider serving this model trains on request data. An owner can allow it in the privacy settings.";
+    failures.set("primary", 429);
+    failures.set("freebie", 400);
+    messages.set("freebie", refusal);
+    await expect(ask()).rejects.toThrow("trains on request data");
+    expect(registry.cooldowns()).toContainEqual({ target: "free/freebie", until: clock.t + POLICY_COOLDOWN_MS });
+    registry.clearCooldown();
+    failures.clear();
+    failures.set("primary", 400);
+    messages.set("primary", refusal);
+    expect((await ask()).text).toBe("reply from freebie");
   });
 
   test("requests walk a pinned manual chain in its order", async () => {
@@ -737,7 +848,7 @@ describe("registry failover (§5.5)", () => {
   });
 
   test("the primary is the last resort while cooling down, and success clears the cooldown", async () => {
-    const { registry, ask } = await registrySetup();
+    const { registry, clock, ask } = await registrySetup();
     failures.set("primary", 429);
     await ask();
     failures.set("freebie", 503);
@@ -745,7 +856,7 @@ describe("registry failover (§5.5)", () => {
     hits.length = 0;
     expect((await ask()).text).toBe("reply from primary");
     expect(hits).toEqual(["freebie", "freebie", "primary"]); // 503 is retried once by the HTTP layer
-    expect(registry.cooldowns()).toEqual([]);
+    expect(registry.cooldowns()).toEqual([{ target: "free/freebie", until: clock.t + TRANSIENT_COOLDOWN_MS }]);
   });
 
   test("request-shaped errors are not retried on the fallback", async () => {

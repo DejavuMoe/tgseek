@@ -11,7 +11,7 @@ English | [简体中文](../zh-CN/guide/models.md)
 
 ## Plan for an outage
 
-Add up to five backups to a slot, in order. A provider can have several keys. On HTTP 401 or 429 tgseek rests that key and tries the next one before switching models. Cooldowns survive a restart. A response already streaming to the reader cannot safely be replayed. When editing a provider, keep the masked rows you still need. Reload if a saved key has changed in another window. Before rotating or removing a key embedded in a URL, clear it from both the provider address and any model overrides.
+Add up to five backups to a slot, in order. A provider can have several keys. On HTTP 401 or 429 tgseek rests that key and tries the next one before switching models. A model that fails rests as long as the provider says (for example "resets in 2h 18m"), or 10 minutes when it does not say; backups rest the same way. Cooldowns survive a restart. A response already streaming to the reader cannot safely be replayed. When editing a provider, keep the masked rows you still need. Reload if a saved key has changed in another window. Before rotating or removing a key embedded in a URL, clear it from both the provider address and any model overrides.
 
 Only choose backups you trust with the same conversation data. Check their prices and formats. A model that cannot read a PDF or photo does not get the unsupported part. Embeddings are tied to the model that generated them. After a failure, the next lookup can use a backup, but semantic matches may be sparse until it indexes the material. Text search remains available.
 

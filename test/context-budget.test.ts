@@ -367,6 +367,70 @@ describe("context compaction", () => {
     expect(compactor.schedule(GROUP_SCOPE, null, budget)).toBe(false); // nothing due
   });
 
+  test("a compaction a turn stopped waiting for is not cut short: it finishes in the background", async () => {
+    const repos = freshRepos();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let aborted = false;
+    const llm = new FakeLlm(async (params) => {
+      params.abortSignal?.addEventListener("abort", () => (aborted = true));
+      await gate;
+      return { text: "finished later" };
+    });
+    const compactor = new ContextCompactor({ repos, llm, log: silentLog });
+    seed(repos, 1, 20);
+    expect(await compactor.beforeTurn(GROUP_SCOPE, null, budget, { deadlineMs: 20 })).toEqual({ folded: 0, passes: 0 });
+    expect(aborted).toBe(false);
+    release();
+    // The next turn joins nothing and finds the summary the first one started.
+    for (let i = 0; i < 50 && !repos.summaries.get(GROUP_SCOPE); i++) await Bun.sleep(10);
+    expect(repos.summaries.get(GROUP_SCOPE)!.summary).toBe("finished later");
+    expect(llm.calls).toHaveLength(1);
+  });
+
+  test("a compaction that outlives its turn is tracked for shutdown, and a caller that gives up stops waiting at once", async () => {
+    const repos = freshRepos();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const llm = new FakeLlm(async () => {
+      await gate;
+      return { text: "tracked" };
+    });
+    const tasks = new TaskTracker();
+    const compactor = new ContextCompactor({ repos, llm, log: silentLog, tasks });
+    seed(repos, 1, 20);
+    await compactor.beforeTurn(GROUP_SCOPE, null, budget, { deadlineMs: 20 });
+    expect(tasks.size).toBe(1);
+    const giveUp = new AbortController();
+    const started = performance.now();
+    const joined = compactor.beforeTurn(GROUP_SCOPE, null, budget, { deadlineMs: 5_000, signal: giveUp.signal });
+    giveUp.abort();
+    expect(await joined).toEqual({ folded: 0, passes: 0 });
+    expect(performance.now() - started).toBeLessThan(1_000);
+    release();
+    expect(await tasks.idle(2_000)).toBe(true);
+    expect(repos.summaries.get(GROUP_SCOPE)!.summary).toBe("tracked");
+  });
+
+  test("a message edited while the model was reading keeps the summary from being stored", async () => {
+    const repos = freshRepos();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const llm = new FakeLlm(async () => {
+      await gate;
+      return { text: "read the old wording" };
+    });
+    const compactor = new ContextCompactor({ repos, llm, log: silentLog });
+    seed(repos, 1, 20);
+    const run = compactor.compact(GROUP_SCOPE, null, budget);
+    while (llm.calls.length < 1) await Bun.sleep(5);
+    const edited = repos.messages.get(GROUP_SCOPE, "m4")!;
+    repos.messages.upsert({ ...edited, content: "Meeting Friday" });
+    release();
+    await run;
+    expect(repos.summaries.get(GROUP_SCOPE)).toBeNull();
+  });
+
   test("housekeeping compacts the conversations that are due and skips the rest", async () => {
     const repos = freshRepos();
     const llm = new FakeLlm(() => ({ text: "nightly" }));

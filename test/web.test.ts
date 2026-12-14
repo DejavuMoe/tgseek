@@ -38,6 +38,23 @@ describe("SSRF address policy", () => {
   });
 });
 
+test("a JSON endpoint is read as text by the clean fetch; feeds and connectors stay strict", async () => {
+  const body = JSON.stringify({ name: "tgseek", note: "a <b>tag</b> stays as written" });
+  const web = new WebFetcher({
+    lookup: async () => ["93.184.216.34"],
+    fetchImpl: async (_url, init) => {
+      accepts.push(new Headers(init?.headers).get("accept") ?? "");
+      return new Response(body, { headers: { "content-type": "application/json; charset=utf-8" } });
+    },
+  });
+  const accepts: string[] = [];
+  expect(await web.fetchClean("https://api.example/v1/info")).toMatchObject({ kind: "article", text: body, truncated: false });
+  await expect(web.fetchClean("https://api.example/v1/info", "rss")).rejects.toThrow();
+  await expect(web.fetchDocument("https://api.example/v1/info")).rejects.toThrow("application/json");
+  expect(accepts[0]).toContain("application/json");
+  expect(accepts.at(-1)).not.toContain("application/json");
+});
+
 test("clean HTML resolves image URLs after redirects and filters duplicates and decorative images", async () => {
   const html = '<meta property="og:image" content="/cover.jpg?a=1&amp;b=2">' +
     '<meta content="//cdn.example/card.webp" name="twitter:image">' +

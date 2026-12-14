@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **A model over its quota is left alone until the quota resets.** A refusal that says how long to wait (`Retry-After`, or "resets in 2h 18m" in the error text) now rests the model that long instead of a fixed 10 minutes, so a five-hour limit no longer costs one refused request every ten minutes. Backups rest the same way as the primary, and a request no longer goes back to a model whose provider named a later time while another model can answer.
+- **A backup the provider account may not use is no longer tried again and again.** A model refused with "trains on request data" rests for six hours, automatic discovery drops it instead of keeping it as the previous choice, and a primary refused this way now fails over.
+- **Compaction before a turn finishes.** The turn still waits at most 20 seconds, but the summary call is no longer cut off at that point: it finishes in the background and the next turn uses it. Before, a slow summary model was aborted and started again on every turn.
+- **`web_fetch_clean` reads JSON endpoints** (`application/json`, `+json`) as text. Feeds and read-only connectors still accept only their own types.
+- **`chat_history_query` says which argument to use.** A group or channel passed as `sender` now tells an owner to pass it as `chat`; the error for an unknown person says what `sender` takes.
+- **Console:** the "initial setup complete" reminder on the Overview can be dismissed for good (**Don't show again**); a page with many checkboxes (**Permission matrix**) no longer scrolls into an empty area below the live log; the "pending" figure on the memory page says that one chat needs 15 entries for the daily deep merge.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.6] - 2026-12-13
 
 ### Added

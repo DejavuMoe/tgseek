@@ -438,6 +438,8 @@ a.btn { text-decoration: none; }
 
 .workbench { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 8px 8px 8px 0; gap: 8px; }
 .main {
+  /* The containing block of everything positioned inside (`.sr-only` labels): without it they are laid out against the page and make it scroll past the log bar. */
+  position: relative;
   flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto;
   scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--fill-3) transparent;
   background: var(--bg); border-radius: var(--r-xl); box-shadow: 0 0 0 1px var(--border), var(--shadow-card);

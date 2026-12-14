@@ -92,6 +92,11 @@ function errorText(err: unknown): string {
   return e.description ?? e.message ?? String(err);
 }
 
+/** A conversation the bot already knows under this name, id or @handle; never asks the platform. */
+export function knownChat(ctx: ToolContext, input: string): ChatConfig | null {
+  return localMatch(ctx, parseChatRef(input)).cfg;
+}
+
 function localMatch(ctx: ToolContext, ref: ChatRef): { cfg: ChatConfig | null; lookup: string | null } {
   const { settings } = ctx.services.repos;
   const { instanceId } = ctx.scope;

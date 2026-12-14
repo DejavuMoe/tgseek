@@ -338,6 +338,12 @@ export class ContextCompactor {
       log.debug("compaction result dropped: the folded part changed meanwhile", { scopeKey, threadId: thread });
       return "superseded";
     }
+    // A message edited or deleted after the model read it would be gone from both the summary and the history.
+    const stored = new Map(upTo.slice(0, end + 1).map((m) => [m.messageId, m.content]));
+    if (segment.some((m) => stored.get(m.messageId) !== m.content)) {
+      log.debug("compaction result dropped: a folded message changed meanwhile", { scopeKey, threadId: thread });
+      return "superseded";
+    }
     const late = upTo.slice(0, end).filter((m) => !covered.has(m.messageId)).map((m) => m.messageId);
     if (late.length > 0) {
       repos.messages.moveBehind(scopeKey, lastId, late);
@@ -355,9 +361,11 @@ export class ContextCompactor {
   }
 
   /**
-   * Compaction before a turn: runs only when the backlog overflows and gives
-   * up after `deadlineMs`, so a slow summary model delays a reply by a bounded
-   * time. Never throws; the turn goes on with what fits.
+   * Compaction before a turn: runs only when the backlog overflows. The turn
+   * waits at most `deadlineMs` for it and then goes on with what fits; the
+   * compaction itself is not cut short and finishes in the background, so
+   * the next turn finds its summary instead of starting the same work again.
+   * Never throws.
    */
   async beforeTurn(
     scopeKey: string,
@@ -369,19 +377,36 @@ export class ContextCompactor {
     try {
       const level = opts.level ?? "overflow";
       if (level === "overflow" && !this.plan(scopeKey, threadId, budget, opts.reserveTokens).overflow) return none;
-      const deadline = AbortSignal.timeout(opts.deadlineMs ?? PRE_TURN_DEADLINE_MS);
-      const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
-      // A run that is already in flight is joined, so the deadline is enforced here as well.
+      const deadlineMs = opts.deadlineMs ?? PRE_TURN_DEADLINE_MS;
+      const signal = opts.signal;
+      // Only a shutdown stops the work; the deadline only ends the wait. A run already in flight is joined.
+      const fresh = !this.inflight.has(this.key(scopeKey, threadId));
       const work = this.compact(scopeKey, threadId, budget, { signal, reserveTokens: opts.reserveTokens, level });
-      work.catch(() => undefined);
-      return await new Promise<CompactResult>((resolve, reject) => {
-        const onAbort = () => reject(signal.reason);
-        if (signal.aborted) return onAbort();
-        signal.addEventListener("abort", onAbort, { once: true });
-        work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+      const settled = work.catch((err) => {
+        if (!signal?.aborted) this.deps.log.warn("compaction did not finish", { scopeKey, threadId, err });
       });
-    } catch (err) {
-      this.deps.log.warn("compaction before the turn did not finish", { scopeKey, threadId, err });
+      // A run started here may outlive the turn: shutdown waits for it like for any background work.
+      if (fresh) this.deps.tasks?.spawn(() => settled);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      const waited = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), deadlineMs);
+        // The caller giving up ends its own wait at once, whoever started the run.
+        onAbort = () => resolve(null);
+        if (signal?.aborted) resolve(null);
+        else signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        const result = await Promise.race([work, waited]);
+        if (result) return result;
+        if (!signal?.aborted) this.deps.log.info("compaction is taking longer than the turn waits; it goes on in the background", { scopeKey, threadId, deadlineMs });
+        return none;
+      } finally {
+        clearTimeout(timer);
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+      }
+    } catch {
+      // Logged above, once, by the handler on `work`.
       return none;
     }
   }

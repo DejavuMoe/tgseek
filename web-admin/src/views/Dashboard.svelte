@@ -48,6 +48,25 @@
   let refreshing = $state(false);
   /** The finished checklist stays folded away unless asked for. */
   let showChecklist = $state(false);
+  /** Once the finished setup is acknowledged on this browser, the reminder is gone for good. */
+  const SETUP_SEEN_KEY = "tgseek-admin-setup-seen";
+  let setupSeen = $state(readSetupSeen());
+  function readSetupSeen(): boolean {
+    try {
+      return localStorage.getItem(SETUP_SEEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+  function dismissSetup() {
+    setupSeen = true;
+    showChecklist = false;
+    try {
+      localStorage.setItem(SETUP_SEEN_KEY, "1");
+    } catch {
+      // Private browsing: the reminder stays hidden for this visit only.
+    }
+  }
   /** When the last refresh started; returning to the tab refreshes only when the data is older than one poll. */
   let lastAttempt = 0;
   /** The drawer of step 4 (who may talk to the bot in each group). */
@@ -451,11 +470,12 @@
         {/each}
       </ol>
     </section>
-  {:else}
+  {:else if !setupSeen}
     <div class="setup-done">
       <span class="setup-num ok"><Icon name="check" size={14} /></span>
       <span class="grow"><strong>{t("dash.setup.allDone")}</strong> <span class="fg-3">{t("dash.setup.allDoneHint")}</span></span>
       <button class="btn ghost sm" type="button" onclick={() => (showChecklist = true)}>{t("dash.setup.show")}</button>
+      <button class="btn ghost sm" type="button" onclick={dismissSetup}>{t("dash.setup.dismiss")}</button>
     </div>
   {/if}
 
