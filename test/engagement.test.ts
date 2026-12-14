@@ -110,6 +110,10 @@ describe("mentions of someone else", () => {
     ["https://example.org/头像@2x.png", false],
     ["リーダー@alice さん、確認お願いします", true],
     ["ถาม@alice ดูนะ", true],
+    ["二〇二〇@alice", true],
+    ["josé@my-domain.com", false],
+    ["café@2x-dark.png", false],
+    ["https://example.org/café@v2/file", false],
     ["спроси@alice пожалуйста", true],
   ];
   for (const [text, expected] of cases) {
@@ -189,93 +193,100 @@ describe("answers that land late", () => {
   const SEC = 1_000;
   const say = (tracker: FollowupTracker, at: number, over: Partial<FollowupMessage> = {}) =>
     tracker.observe({ scopeKey: SCOPE, userId: ALICE, now: at * SEC, addressesBot: false, addressesOther: false, hasText: true, ...over });
+  const answer = (tracker: FollowupTracker, at: number, userId = ALICE, windowSec = 180) => tracker.answered(SCOPE, undefined, userId, at * SEC, windowSec);
 
   test("an answer that lands after the window ran out does not hand back what was used meanwhile", () => {
     const tracker = new FollowupTracker();
-    tracker.answered(SCOPE, undefined, ALICE, 0, 30);
+    answer(tracker, 0, ALICE, 30);
     // The first follow-up starts a slow answer; two more use the window up before it lands.
-    expect([5, 6, 7].map((at) => say(tracker, at))).toEqual([true, true, true]);
-    tracker.answered(SCOPE, undefined, ALICE, 40 * SEC, 30, 1);
+    expect([5, 6, 7, 31].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
+    answer(tracker, 40, ALICE, 30);
     expect(say(tracker, 41)).toBe(false);
-    // Also when the member wrote again after the window had run out.
-    const late = new FollowupTracker();
-    late.answered(SCOPE, undefined, ALICE, 0, 30);
-    expect([5, 6, 7, 31].map((at) => say(late, at))).toEqual([true, true, true, false]);
-    late.answered(SCOPE, undefined, ALICE, 40 * SEC, 30, 1);
-    expect(say(late, 41)).toBe(false);
-    // Addressing the assistant starts over, and an older answer that lands afterwards does not undo that.
-    const fresh = new FollowupTracker();
-    fresh.answered(SCOPE, undefined, ALICE, 0, 30);
-    expect([1, 3, 5].map((at) => say(fresh, at))).toEqual([true, true, true]);
-    expect(say(fresh, 6, { addressesBot: true })).toBe(false);
-    fresh.answered(SCOPE, undefined, ALICE, 7 * SEC, 30, 3);
-    fresh.answered(SCOPE, undefined, ALICE, 38 * SEC, 30);
-    expect(say(fresh, 39)).toBe(true);
-    // Someone else's window is not inherited.
-    tracker.answered(SCOPE, undefined, "bob", 50 * SEC, 30);
-    expect(say(tracker, 51, { userId: "bob" })).toBe(true);
+    // Addressing the assistant starts over, and older answers that land afterwards do not undo that.
+    expect(say(tracker, 42, { addressesBot: true })).toBe(false);
+    answer(tracker, 43);
+    answer(tracker, 44);
+    expect([45, 46, 47, 48].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
   });
 
   test("messages sent ahead of the answers do not win a fresh count", () => {
     const tracker = new FollowupTracker();
-    tracker.answered(SCOPE, undefined, ALICE, 0, 180);
-    // Four messages before any answer: three wake, each knowing which follow-up it is.
-    const counts = [1, 2, 3, 4].map((at) => (say(tracker, at) ? tracker.followupCount(SCOPE, undefined) : 0));
-    expect(counts).toEqual([1, 2, 3, 0]);
-    // The answers to the three land one after another; none of them reopens the window.
-    for (const [i, at] of [10, 20, 30].entries()) {
-      tracker.answered(SCOPE, undefined, ALICE, at * SEC, 180, i + 1);
+    answer(tracker, 0);
+    expect([1, 2, 3, 4].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
+    // The answers to the three land one after another; none of them reopens the count.
+    for (const at of [10, 20, 30]) {
+      answer(tracker, at);
       expect(say(tracker, at + 1)).toBe(false);
     }
-    // Only addressing the assistant starts over.
-    expect(say(tracker, 40, { addressesBot: true })).toBe(false);
-    tracker.answered(SCOPE, undefined, ALICE, 41 * SEC, 180);
-    expect(say(tracker, 42)).toBe(true);
   });
 
-  test("an answer to a follow-up that outlived its window keeps the count it had", () => {
+  test("an answer to a follow-up that outlived its window keeps the count", () => {
     const tracker = new FollowupTracker();
-    tracker.answered(SCOPE, undefined, ALICE, 0, 30);
-    expect(say(tracker, 5)).toBe(true);
-    expect(say(tracker, 6)).toBe(true);
-    // The second answer takes longer than the window: the new window starts at two, not at zero.
-    tracker.answered(SCOPE, undefined, ALICE, 60 * SEC, 30, 2);
-    expect(say(tracker, 61)).toBe(true);
-    expect(say(tracker, 62)).toBe(false);
+    answer(tracker, 0, ALICE, 30);
+    expect([5, 6].map((at) => say(tracker, at))).toEqual([true, true]);
+    answer(tracker, 60, ALICE, 30);
+    expect([61, 62].map((at) => say(tracker, at))).toEqual([true, false]);
   });
 
-  test("answers that land after someone else spoke restore what was used, not one each", () => {
+  test("someone else speaking, or being answered, never hands a member more follow-ups", () => {
+    // Bob only speaks; Alice's answers land afterwards.
+    const spoke = new FollowupTracker();
+    answer(spoke, 0);
+    expect([1, 2, 3].map((at) => say(spoke, at))).toEqual([true, true, true]);
+    expect(say(spoke, 4, { userId: BOB })).toBe(false);
+    // Bob closed the window: nothing wakes until Alice is answered again, and then her count is still spent.
+    expect(say(spoke, 5)).toBe(false);
+    for (const at of [6, 7, 8]) {
+      answer(spoke, at);
+      expect(say(spoke, at + 0.5)).toBe(false);
+    }
+    // Bob is answered in between, and Alice writes between her late answers.
+    const answered = new FollowupTracker();
+    answer(answered, 0);
+    expect([1, 2, 3].map((at) => say(answered, at))).toEqual([true, true, true]);
+    expect(say(answered, 4, { userId: BOB, addressesBot: true })).toBe(false);
+    answer(answered, 5, BOB);
+    const woke: boolean[] = [];
+    for (const at of [6, 8, 10]) {
+      answer(answered, at);
+      woke.push(say(answered, at + 1));
+    }
+    expect(woke).toEqual([false, false, false]);
+  });
+
+  test("a member's count is their own: the next member starts at zero", () => {
     const tracker = new FollowupTracker();
-    tracker.answered(SCOPE, undefined, ALICE, 0, 180);
+    answer(tracker, 0);
     expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
-    expect(say(tracker, 4, { userId: BOB })).toBe(false);
-    for (const [i, at] of [5, 6, 7].entries()) tracker.answered(SCOPE, undefined, ALICE, at * SEC, 180, i + 1);
-    expect([8, 9].map((at) => say(tracker, at))).toEqual([false, false]);
-    // Addressing the assistant still starts over.
-    expect(say(tracker, 10, { addressesBot: true })).toBe(false);
-    tracker.answered(SCOPE, undefined, ALICE, 11 * SEC, 180);
-    expect(say(tracker, 12)).toBe(true);
+    answer(tracker, 5, BOB);
+    expect([6, 7, 8, 9].map((at) => say(tracker, at, { userId: BOB }))).toEqual([true, true, true, false]);
   });
 
-  test("when the window went to someone else, the largest count of the late answers stands", () => {
+  test("an answer to a request that did not address the assistant does not reset a spent count", () => {
     const tracker = new FollowupTracker();
-    tracker.answered(SCOPE, undefined, ALICE, 0, 180);
+    answer(tracker, 0);
     expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
-    // Bob is answered: the window is his, and Alice's count is gone with it.
-    tracker.answered(SCOPE, undefined, BOB, 4 * SEC, 180);
-    for (const [i, at] of [5, 6, 7].entries()) tracker.answered(SCOPE, undefined, ALICE, at * SEC, 180, i + 1);
-    expect([8, 9].map((at) => say(tracker, at))).toEqual([false, false]);
-    // In whatever order they land.
-    const reversed = new FollowupTracker();
-    reversed.answered(SCOPE, undefined, BOB, 0, 180);
-    for (const [at, n] of [[5, 3], [6, 1], [7, 2]] as const) reversed.answered(SCOPE, undefined, ALICE, at * SEC, 180, n);
-    expect(say(reversed, 8)).toBe(false);
-    // An answer to a message that addressed the assistant ends the carrying: the count starts over and stays.
-    const fresh = new FollowupTracker();
-    fresh.answered(SCOPE, undefined, BOB, 0, 180);
-    fresh.answered(SCOPE, undefined, ALICE, 5 * SEC, 180, 3);
-    fresh.answered(SCOPE, undefined, ALICE, 6 * SEC, 180);
-    fresh.answered(SCOPE, undefined, ALICE, 7 * SEC, 180, 2);
-    expect([8, 9, 10, 11].map((at) => say(fresh, at))).toEqual([true, true, true, false]);
+    answer(tracker, 4, BOB);
+    // Alice's self-service request wakes on its own words; its answer and the late one open no fresh count.
+    answer(tracker, 6);
+    answer(tracker, 7);
+    expect(say(tracker, 8)).toBe(false);
+  });
+
+  test("a fresh start won by addressing the assistant survives whatever lands afterwards", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    expect(say(tracker, 4, { addressesBot: true })).toBe(false);
+    answer(tracker, 5, BOB);
+    // Her old third answer lands before the answer to the mention.
+    answer(tracker, 6);
+    expect(say(tracker, 7)).toBe(true);
+    answer(tracker, 8);
+    expect([9, 10, 11].map((at) => say(tracker, at))).toEqual([true, true, false]);
+    // The wake word counts as addressing too.
+    tracker.addressed(SCOPE, undefined, ALICE);
+    answer(tracker, 12);
+    expect(say(tracker, 13)).toBe(true);
   });
 });

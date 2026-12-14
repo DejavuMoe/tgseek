@@ -783,6 +783,20 @@ describe("commands in the inbound pipeline", () => {
     p.shutdown.abort();
   });
 
+  test("someone else's command closes a member's follow-up window like any other message", async () => {
+    const p = pipeline();
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    await p.deliver("@tgseek_bot hello", alice, { ...group, messageId: "1", mentionsSelf: true });
+    await p.deliver("and one more thing", alice, { ...group, messageId: "2" });
+    expect(p.llm.calls).toHaveLength(2);
+    await p.deliver("/help", sender(BOB, { name: "Bob" }), { ...group, messageId: "3" });
+    await p.deliver("still talking to you", alice, { ...group, messageId: "4" });
+    expect(p.llm.calls).toHaveLength(2);
+    p.shutdown.abort();
+  });
+
   test("/me of a member with a limited grant shows its tools and bounds, read from the rules", async () => {
     const p = pipeline();
     p.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });

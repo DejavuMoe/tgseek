@@ -543,8 +543,6 @@ interface TurnInput {
   /** Tools the caller holds by name through a limited rule; never part of `caps`. */
   tools: Caller["tools"];
   wake: WakeReason;
-  /** For a `followup` wake: which follow-up in a row this message is. */
-  followups?: number;
   chatTitle: string;
   caller: PromptInput["caller"];
 }
@@ -672,6 +670,10 @@ export class InboundPipeline {
         }
         const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
         const commands = this.deps.commands!;
+        // A command is a message like any other to the follow-up window: someone else's closes it, and it uses none.
+        if (scope.type === "chat") {
+          this.followups.observe({ scopeKey: scope.key, threadId: msg.threadId, userId: uid, now: this.now(), addressesBot: false, addressesOther: false, hasText: false });
+        }
         // `/me` says what a limited rule gives and how it bounds moderation.
         const limitedTools = [...(commandAccess.tools.mod ?? [])];
         const bounds = "bounds" in commandAccess ? commandAccess.bounds : undefined;
@@ -700,9 +702,6 @@ export class InboundPipeline {
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       hasText: hasText && msg.kind !== "media",
     });
-    // The count of the member's open window, also when this message used none of it: a request that wakes on its
-    // own words must not hand a spent window a fresh start.
-    const followups = scope.type === "chat" && cfg?.engagement !== "strict" ? this.followups.followupCount(scope.key, msg.threadId) : 0;
     const goals = this.deps.goals;
     if (goals && hasText) {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
@@ -717,6 +716,8 @@ export class InboundPipeline {
       cfg,
       { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
     );
+    // Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
+    if (wake === "keyword" && scope.type === "chat") this.followups.addressed(scope.key, msg.threadId, uid);
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
@@ -763,7 +764,6 @@ export class InboundPipeline {
       caps,
       tools: access.tools,
       wake,
-      ...(wake === "followup" || wake === "self" ? { followups } : {}),
       chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
       caller: {
         id: uid,
@@ -1486,7 +1486,7 @@ export class InboundPipeline {
   /** The bot answered a member in a group: their next messages there may wake it without a mention. */
   private openFollowup(t: TurnInput, cfg: ChatConfig): void {
     if (t.scope.type !== "chat" || t.wake === "random" || t.caller.id === null || cfg.engagement === "strict") return;
-    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, t.followups ?? 0);
+    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec);
   }
 
   /** How much of an answer a preview may show: one message of the platform, with room for the status line. */
