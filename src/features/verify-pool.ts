@@ -112,6 +112,8 @@ interface Shelf {
   retired: string[];
   /** The model kept repeating itself in this language: nothing is written for it until then (not stored). */
   quietUntil: number;
+  /** Failed attempts in a row in this language (not stored). */
+  failures: number;
 }
 
 /** Where the library is kept between restarts (one value of `kv_settings`). */
@@ -164,7 +166,6 @@ export class VerifyPool {
   private readonly wanted = new Set<Locale>();
   private refilling = false;
   private stopped = false;
-  private failures = 0;
   /** The last attempt was refused by the model budget, not by the provider. */
   private budgetStopped = false;
   private pausedUntil = 0;
@@ -192,7 +193,9 @@ export class VerifyPool {
       if (!parsed.success) throw new Error("unexpected shape");
       for (const [locale, shelf] of Object.entries(parsed.data.shelves)) {
         if (!isLocale(locale)) continue;
-        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter((e) => new Set(e.options).size === 4), asked: [], retired: shelf.retired ?? [], quietUntil: 0 });
+        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter((e) => new Set(e.options).size === 4), asked: [], retired: shelf.retired ?? [], quietUntil: 0, failures: 0 });
+        // A library a restart found unfinished is filled with the next refill, whatever its language.
+        this.wanted.add(locale);
       }
     } catch (err) {
       this.log.warn("stored verification questions could not be read; starting with an empty library", { err });
@@ -212,7 +215,7 @@ export class VerifyPool {
   private shelf(locale: Locale): Shelf {
     let shelf = this.shelves.get(locale);
     if (!shelf) {
-      shelf = { entries: [], target: Math.min(POOL_MAX, Math.max(1, this.capacity)), asked: [], retired: [], quietUntil: 0 };
+      shelf = { entries: [], target: Math.min(POOL_MAX, Math.max(1, this.capacity)), asked: [], retired: [], quietUntil: 0, failures: 0 };
       this.shelves.set(locale, shelf);
     }
     return shelf;
@@ -293,8 +296,8 @@ export class VerifyPool {
   private requested(locale: Locale): PoolStatus {
     this.persist();
     this.pausedUntil = 0;
-    this.failures = 0;
     this.shelf(locale).quietUntil = 0;
+    this.shelf(locale).failures = 0;
     this.refill(locale);
     return this.statusOf(locale);
   }
@@ -367,14 +370,14 @@ export class VerifyPool {
       }
       if (!q) {
         // This language rests, with a longer pause each time; the others go on.
-        this.failures++;
-        const backoff = Math.min(MAX_BACKOFF_MS, 15_000 * 2 ** (this.failures - 1));
+        shelf.failures++;
+        const backoff = Math.min(MAX_BACKOFF_MS, 15_000 * 2 ** (shelf.failures - 1));
         shelf.quietUntil = Date.now() + backoff;
-        this.log.warn("verify pool refill failed, backing off", { failures: this.failures, backoffMs: backoff, locale });
+        this.log.warn("verify pool refill failed, backing off", { failures: shelf.failures, backoffMs: backoff, locale });
         this.wakeLater(locale, backoff);
         continue;
       }
-      this.failures = 0;
+      shelf.failures = 0;
       const key = sameAs(q.question);
       if (shelf.entries.some((e) => sameAs(e.question) === key) || shelf.retired.includes(key)) {
         repeats.set(locale, (repeats.get(locale) ?? 0) + 1);

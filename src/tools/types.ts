@@ -154,6 +154,8 @@ export interface ToolContext {
   chatTitle: string;
   /** True only in an owner's own direct chat. */
   isOwnerDm: boolean;
+  /** Set once the turn was stopped or the service is shutting down: a tool about to do something outward checks it. */
+  cancelled?: () => boolean;
   services: ToolServices;
   log: Logger;
   limits?: ToolRunLimits;

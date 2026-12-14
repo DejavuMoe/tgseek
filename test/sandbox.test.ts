@@ -321,6 +321,9 @@ describe("tool visibility and executor re-check", () => {
     expect(sent.filename).not.toContain(secret);
     expect(fake.documents.map((d) => [d.chatId, d.content])).toEqual([["-100555", "launch <redacted>"]]);
     expect(fake.documents[0]!.filename).not.toContain(secret);
+    // A turn the caller stopped sends nothing more to the channel.
+    const stopped = await executor.execute(call("sandbox_send_file", { path: `notes-${secret}.txt`, channel: "@newschan" }), { ...owner, cancelled: () => true });
+    expect(stopped.content).toContain("was stopped");
     // A member cannot choose where a file goes, and a group is not a channel.
     const refused = await executor.execute(call("sandbox_send_file", { path: "mine.txt", channel: "@newschan" }), member);
     expect(refused.isError).toBe(true);

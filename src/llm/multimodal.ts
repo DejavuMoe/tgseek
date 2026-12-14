@@ -393,10 +393,13 @@ export class MultimodalClient {
         return await this.embedOnce(target, text, abort, subject);
       } catch (err) {
         if (abort?.aborted || err instanceof BudgetExhaustedError) return null;
-        // A server error or a timeout is tried once more before the model is rested: one hiccup must not switch
+        // A server error, a timeout or a dropped connection is tried once more before the model is rested: one hiccup must not switch
         // recall by meaning off for a minute.
         const key = err instanceof ToolError ? err.msg?.key : undefined;
-        const transient = key === "llm.media.timeout" || (key === "llm.media.httpFailed" && Number(err instanceof ToolError ? err.msg?.params?.status : 0) >= 500);
+        const status = Number(err instanceof ToolError ? err.msg?.params?.status : 0);
+        // A dropped connection ("llm.media.failed") and a request timeout (408) are hiccups of the same kind.
+        const transient = key === "llm.media.timeout" || key === "llm.media.failed"
+          || (key === "llm.media.httpFailed" && (status >= 500 || status === 408));
         if (transient && attempt === 0) {
           await Bun.sleep(EMBED_RETRY_MS);
           // Cancelled while waiting: no second request, and nothing to record.

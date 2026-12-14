@@ -111,6 +111,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
     defineTool({
       name: "sandbox_read_file",
       activity: "code",
+      readOnly: true,
       description: "Read a text file in the sandbox workspace (UTF-8, up to 64 KiB; sensitive information is redacted). path is relative to the workspace.",
       schema: z.object({ path: relPath }),
       ...ACCESS,
@@ -129,6 +130,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
     defineTool({
       name: "sandbox_list_files",
       activity: "code",
+      readOnly: true,
       description: "List the files and subdirectories (type and size) in a directory of the sandbox workspace. path is relative to the workspace, default the root.",
       schema: z.object({ path: relPath.optional() }),
       ...ACCESS,
@@ -172,6 +174,8 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
           target = cfg.scopeKey;
           channel = cfg.title;
         }
+        // The turn was stopped while the channel was looked up: nothing is published after that.
+        if (ctx.cancelled?.()) throw new ToolError("The turn was stopped; the file was not sent.");
         const elsewhere = target !== ctx.scope.key;
         // What the owner sees unmasked in their own direct chat is masked again for any other audience.
         const filename = ctx.services.privacy.forModel(name, ctx.isOwnerDm && !elsewhere);

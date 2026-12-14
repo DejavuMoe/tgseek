@@ -157,9 +157,9 @@ Groups decide only how much is sent with a request. Who may call a tool is decid
 | Tool | Group | Needs one of | Offered in | Only reads | What it is for |
 | --- | --- | --- | --- | --- | --- |
 | `sandbox_exec` | sandbox | `system`, `code` | direct chat, group (more conditions in code) |  | Run a shell command in the current caller's isolated workspace; returns the exit code and the redacted stdout and stderr, plus limitExceeded and notice when the command was stopped for a resource limit or ran without network. |
-| `sandbox_read_file` | sandbox | `system`, `code` | direct chat, group (more conditions in code) |  | Read a text file in the sandbox workspace (UTF-8, up to 64 KiB; sensitive information is redacted). |
+| `sandbox_read_file` | sandbox | `system`, `code` | direct chat, group (more conditions in code) | yes | Read a text file in the sandbox workspace (UTF-8, up to 64 KiB; sensitive information is redacted). |
 | `sandbox_write_file` | sandbox | `system`, `code` | direct chat, group (more conditions in code) |  | Write a text file in the sandbox workspace (UTF-8, overwrites existing content, up to 512 KiB); parent directories are created automatically. |
-| `sandbox_list_files` | sandbox | `system`, `code` | direct chat, group (more conditions in code) |  | List the files and subdirectories (type and size) in a directory of the sandbox workspace. |
+| `sandbox_list_files` | sandbox | `system`, `code` | direct chat, group (more conditions in code) | yes | List the files and subdirectories (type and size) in a directory of the sandbox workspace. |
 | `sandbox_edit_file` | sandbox | `system`, `code` | direct chat, group (more conditions in code) |  | Replace exact text in a UTF-8 file in the workspace. |
 | `sandbox_send_file` | sandbox | `system`, `code` | direct chat, group (more conditions in code) |  | Send a file from the workspace to the current conversation, up to 10 MiB (50 MiB for an owner): charts and images (PNG/JPEG/WebP) as photos, GIF as an animation, MP3/OGG etc. as audio, MP4/WebM as video, PDF, CSV, text etc. as files. |
 | `sandbox_history` | sandbox | `system`, `code` | direct chat, group (more conditions in code) | yes | List earlier sandbox records: commands, long-running jobs and files sent, newest first, with how each ended and (withOutput) the first and last part of its redacted output. |

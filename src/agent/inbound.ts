@@ -751,7 +751,9 @@ export class InboundPipeline {
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
       if (caps.has("chat")) {
         const isOwner = auth.isOwner(scope.instanceId, uid);
-        const verdict = this.scheduler.admit(scope.key, uid === null ? null : `${scope.instanceId}:${uid}`, isOwner);
+        // Stopping an answer costs nothing and must not be held back by the limit the answer itself used up.
+        const stopping = command.kind === "core" && command.name === "stop";
+        const verdict = stopping ? { allowed: true as const, retryAfterMs: 0 } : this.scheduler.admit(scope.key, uid === null ? null : `${scope.instanceId}:${uid}`, isOwner);
         if (!verdict.allowed) {
           this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, this.now());
           return;
@@ -1116,6 +1118,7 @@ export class InboundPipeline {
     // The entry goes when the turn ends; the bound is for turns that are all still running.
     while (this.live.size > LIVE_STREAMS_MAX) this.live.delete(this.live.keys().next().value!);
     const turnSignal = AbortSignal.any([deps.shutdown, stream.signal]);
+    toolCtx.cancelled = () => turnSignal.aborted;
     let toolsRan = 0;
     // A tool that changes something ran without an error: only then may an unfinished answer say that it did.
     let acted = false;
