@@ -127,6 +127,39 @@ describe("wake decision", () => {
     expect(decideWake(group, cfg({ randomReplyProb: 1 }), opts)).toBe("random");
   });
 
+  test("a self-service request wakes without a wake word, only where the group switched that action on", () => {
+    const on = cfg({ selfMuteMaxSec: 600, selfKick: true, selfDeleteMaxMin: 60, selfRemind: true });
+    const say = (text: string, c = on, over = {}) => decideWake({ ...group, text, ...over }, c, opts);
+    for (const text of ["禁言我", "禁言我 5 分钟", "口球我", "把我禁言十分钟", "求禁言", "mute me", "Please mute me for 5 minutes",
+      "踢我", "kick me", "删掉我刚才的消息", "撤回我上面那条消息", "delete my last 3 messages", "十分钟后提醒我喝水", "提醒我明天开会", "remind me in 10 minutes"]) {
+      expect([text, say(text)]).toEqual([text, "self"]);
+    }
+    // Off by default: the same words wake nobody.
+    expect(say("禁言我", cfg())).toBeNull();
+    expect(say("提醒我明天开会", cfg({ selfMuteMaxSec: 600 }))).toBeNull();
+    // Not a request: said to someone else, negated, about another person, or buried in a long message.
+    expect(say("禁言我", on, { addressesOther: true })).toBeNull();
+    expect(say("mute me for a minute", on, { forwarded: true })).toBeNull();
+    // Only courtesy may stand before a request: no subject, no negation, no quotation, nobody else as the object.
+    for (const text of ["不要提醒我喝水", "他提醒我明天开会", "他说“踢我”", "他把我禁言了", "帮我禁言他一分钟", "我要踢他", "他删了我的消息",
+      "“禁言我”是什么意思？", "禁言我是什么意思", "禁言我@小明", "禁言我的人是谁", "踢我一脚", "给我禁言小明", "remove me from the mailing list",
+      "\"mute me\" is a command", "mute me? what does that mean", "he said mute me", "kick me a ball", "mute him"]) {
+      expect([text, say(text)]).toEqual([text, null]);
+    }
+    for (const text of ["请禁言我十分钟", "麻烦把我禁言一下", "我申请禁言", "踢我吧。", "送我飞机", "remove me from this group", "kick me out",
+      "明天早上8点提醒我开会", "提醒我明天给他打电话", "remind me to call him"]) {
+      expect([text, say(text)]).toEqual([text, "self"]);
+    }
+    for (const text of ["不要禁言我", "别踢我", "谁敢禁言我", "禁言他", "don't mute me", "他昨天说要禁言我来着", "x".repeat(90) + "禁言我", "把这个群主禁言了吧"]) {
+      expect([text, say(text)]).toEqual([text, null]);
+    }
+    // A wake word or a mention still wins, and a private chat is a private chat.
+    expect(say("tgseek 禁言我")).toBe("keyword");
+    expect(say("禁言我", on, { mentioned: true })).toBe("mention");
+    expect(say("禁言我", on, { chatType: "private" })).toBe("dm");
+    expect(say("禁言我", on, { chatType: "channel" })).toBeNull();
+  });
+
   test("a follow-up never applies outside a group", () => {
     expect(decideWake({ ...group, chatType: "private", followup: true }, cfg(), opts)).toBe("dm");
     expect(decideWake({ ...group, chatType: "channel", followup: true }, cfg(), opts)).toBeNull();

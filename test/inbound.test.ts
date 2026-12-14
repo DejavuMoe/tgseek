@@ -581,6 +581,42 @@ describe("group conversation turns", () => {
     expect(messageTextOf(h.llm.calls[2]!.messages.at(-1)!.content)).toContain("[Why you were woken: a random reply (nobody called you");
   });
 
+  test("a self-service request wakes the bot without a wake word, and only the speaker is acted on", async () => {
+    const h = harness({
+      reply: (call) => call === 0
+        ? { toolCalls: [{ id: "c1", name: "self_mute", argumentsJson: '{"durationSeconds":300}' }] }
+        : { text: "done" },
+    });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+    // Off: the words wake nobody.
+    await h.send(groupMsg("1", ALICE, "禁言我 5 分钟"));
+    expect(h.llm.calls).toHaveLength(0);
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600 });
+    // Said to Bob, or by someone the bot does not serve: still nobody.
+    await h.send(groupMsg("2", ALICE, "禁言我", { replyTo: { messageId: "1", fromSelf: false, sender: BOB } }));
+    expect(h.llm.calls).toHaveLength(0);
+    // Someone else's words, forwarded; a statement about what happened; a request with another member tagged on.
+    await h.send(groupMsg("20", ALICE, "mute me for a minute", { forwardedFrom: { kind: "user", userId: BOB.id, name: "Bob" } }));
+    await h.send(groupMsg("21", ALICE, "他把我禁言了"));
+    await h.send(groupMsg("22", ALICE, "禁言我@小明"));
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.callsOf("mute")).toHaveLength(0);
+    await h.send(groupMsg("3", ALICE, "禁言我 5 分钟"));
+    expect(messageTextOf(h.llm.calls[0]!.messages.at(-1)!.content)).toContain("[Why you were woken: nobody called you, but the message opens with a request");
+    expect(h.llm.calls[0]!.tools?.map((tool) => tool.name)).toContain("self_mute");
+    expect(h.fake.callsOf("mute").map((c) => c.args.slice(0, 2))).toEqual([[GROUP_ID, ALICE.id]]);
+  });
+
+  test("a self-service phrase from someone the bot does not serve is dropped without a word", async () => {
+    const h = harness({ everyoneChats: false, accessGuide: true });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "测试群" });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600 });
+    await h.send(groupMsg("1", ALICE, "禁言我"));
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.sent).toHaveLength(0);
+    expect(h.fake.callsOf("mute")).toHaveLength(0);
+  });
+
   test("channels never wake the bot, whoever posts", async () => {
     const h = harness();
     h.repos.acl.grant("main:channel:-100555", "role", "everyone", ["chat"], OWNER_ID);

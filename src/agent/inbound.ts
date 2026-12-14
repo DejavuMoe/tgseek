@@ -688,17 +688,20 @@ export class InboundPipeline {
     const cfg = repos.settings.getChat(scope.key);
     const now = this.now();
     // Every group message passes the follow-up window, so that someone else speaking closes it.
+    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || mentionsSomeoneElse(msg.text, [me?.username]);
     const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
       scopeKey: scope.key,
       threadId: msg.threadId,
       userId: uid,
       now,
       addressesBot: msg.mentionsSelf === true || msg.replyTo?.fromSelf === true,
-      addressesOther: (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || mentionsSomeoneElse(msg.text, [me?.username]),
+      addressesOther,
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       hasText: hasText && msg.kind !== "media",
     });
-    const followups = followup ? this.followups.followupCount(scope.key, msg.threadId) : 0;
+    // The count of the member's open window, also when this message used none of it: a request that wakes on its
+    // own words must not hand a spent window a fresh start.
+    const followups = scope.type === "chat" && cfg?.engagement !== "strict" ? this.followups.followupCount(scope.key, msg.threadId) : 0;
     const goals = this.deps.goals;
     if (goals && hasText) {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
@@ -709,7 +712,7 @@ export class InboundPipeline {
     if (!me) return;
 
     const wake = decideWake(
-      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup },
+      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther, forwarded: msg.forwardedFrom !== undefined },
       cfg,
       { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
     );
@@ -729,7 +732,7 @@ export class InboundPipeline {
       return;
     }
     // Nobody addressed the bot: such a turn fails and is dropped without a word.
-    const unasked = wake === "random" || wake === "followup";
+    const unasked = wake === "random" || wake === "followup" || wake === "self";
     const lane = turnQueueKey(scope, uid, msg.threadId);
     // A full lane drops the turn before it is charged: one flooding member must not burn the group's shared rate budget.
     if (this.scheduler.depth(lane) >= MAX_QUEUED_PER_CHAT) {
@@ -759,7 +762,7 @@ export class InboundPipeline {
       caps,
       tools: access.tools,
       wake,
-      ...(wake === "followup" ? { followups } : {}),
+      ...(wake === "followup" || wake === "self" ? { followups } : {}),
       chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
       caller: {
         id: uid,
@@ -1026,8 +1029,8 @@ export class InboundPipeline {
       scopeKey: scope.key,
       mode,
       streaming: cfg.streaming !== "off",
-      // A follow-up may well end without a reply: no "thinking" message before there is something to show.
-      lazy: t.wake === "followup",
+      // A follow-up, or a phrase that only looked like a request, may well end without a reply: no "thinking" message before there is something to show.
+      lazy: t.wake === "followup" || t.wake === "self",
       locale: chatLocale(this.deps.repos.settings, scope.key),
       reply: replyOpts,
       activityOf: (name) => deps.executor.activityOf(name),
@@ -1158,10 +1161,10 @@ export class InboundPipeline {
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
       if (err instanceof BudgetExhaustedError) {
         // The budget ran out while the turn was working: the same notices as for a turn that never started.
-        const asked = t.wake !== "random" && t.wake !== "followup";
+        const asked = t.wake !== "random" && t.wake !== "followup" && t.wake !== "self";
         deps.budget?.report(err.stop, { scope, callerId: t.caller.id, isOwner: t.caller.isOwner, ...(asked ? { messageId: msg.messageId, threadId: msg.threadId } : {}) });
         await stream.discard();
-      } else if (t.wake !== "random" && t.wake !== "followup" && !deps.shutdown.aborted && !cancelled) {
+      } else if (t.wake !== "random" && t.wake !== "followup" && t.wake !== "self" && !deps.shutdown.aborted && !cancelled) {
         // "Model unavailable" is for provider failures only; running out of time says so.
         const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
         await stream.notice(notice).catch(() => undefined);

@@ -57,7 +57,7 @@ This is set per conversation and matters in groups only. Open **Agent & RBAC →
 | Setting | What it does |
 | --- | --- |
 | **Keep listening after an answer** (`followup`, the default) | After the bot answered a member, that member's next messages in the same conversation and topic get an answer without a mention, for **Keep listening for (seconds)**: 180 by default, 30 to 900. |
-| **Only when called** (`strict`) | The bot answers only a mention, a reply to one of its messages or a wake keyword (and random remarks, if you turned them on). This is how earlier versions behaved. |
+| **Only when called** (`strict`) | The bot answers only a mention, a reply to one of its messages or a wake keyword (and random remarks or self-service requests such as *"mute me"*, if you turned them on). This is how earlier versions behaved. |
 
 In `followup` mode the window closes by itself:
 
@@ -80,6 +80,7 @@ For the common case there is a separate switch that needs no **Moderation** at a
 
 - **Where:** **Conversation → Members muting themselves**. Pick the longest mute a member may ask for: up to 10 minutes, 1 hour or 1 day. **Not allowed** is the default.
 - **In chat:** a moderator or owner can say *"let members mute themselves here, 10 minutes at most"* (`mod_config_chat`).
+- **No wake word needed:** once a self-service action is on in a group, a message that opens with the request (*"mute me"*, *"mute me for 5 minutes"*, *"kick me"*, *"delete my last message"*, *"remind me in 10 minutes"*, and the usual Chinese wordings) is answered without a mention or a wake word. The phrases are a fixed list, and the request has to open the message: a forwarded message, one that replies to or mentions someone else, a quotation, *"don't mute me"* or *"he muted me"* is left alone. This works in every engagement mode. This costs nothing for other messages: no model reads them.
 
 What it does and does not do:
 

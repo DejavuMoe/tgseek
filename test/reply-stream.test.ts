@@ -350,6 +350,10 @@ describe("a lazy preview (an unasked follow-up)", () => {
     s.start();
     await settle(20);
     expect(f.calls).toEqual([]);
+    // Blank output is not yet an answer: no "thinking" line for a turn that may say nothing.
+    s.sink!.text("\n ");
+    await settle(20);
+    expect(f.calls).toEqual([]);
     s.sink!.text("Here is the first part of it. ");
     await settle(20);
     // The first words open the message that the reply later replaces: no "thinking" line before them.

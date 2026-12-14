@@ -278,6 +278,8 @@ export class ReplyStream {
 
   private pushEdit(): void {
     if (!this.placeholderAsked) {
+      // A turn nobody asked for may end with nothing to say: no placeholder before there are words or work to show.
+      if (this.opts.lazy && !this.status && !this.buffer.trim()) return;
       this.openPlaceholder(this.preview());
       return;
     }
