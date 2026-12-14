@@ -263,8 +263,9 @@ export class VerifyPool {
   }
 
   private statusOf(locale: Locale): PoolStatus {
-    const shelf = this.shelf(locale);
-    return { locale, size: shelf.entries.length, target: shelf.target, modelReady: this.ready(), pausedUntil: Math.max(0, this.pausedUntil, shelf.quietUntil) };
+    // Asking is not using: a language without a library gets none from being looked at.
+    const shelf = this.shelves.get(locale);
+    return { locale, size: shelf?.entries.length ?? 0, target: shelf?.target ?? 0, modelReady: this.ready(), pausedUntil: Math.max(0, this.pausedUntil, shelf?.quietUntil ?? 0) };
   }
 
   /** The owner asks for `count` more questions in `locale`: the library grows by that many and stays that large. */
@@ -282,9 +283,7 @@ export class VerifyPool {
     // Without a model nothing could take their place; an empty library has nothing to replace, and asking must not
     // start one for a language nobody verifies in.
     const known = this.shelves.get(locale);
-    if (!this.ready() || !known || known.entries.length === 0) {
-      return { locale, size: known?.entries.length ?? 0, target: known?.target ?? 0, modelReady: this.ready(), pausedUntil: Math.max(0, this.pausedUntil, known?.quietUntil ?? 0), removed: 0 };
-    }
+    if (!this.ready() || !known || known.entries.length === 0) return { ...this.statusOf(locale), removed: 0 };
     const shelf = known;
     const before = shelf.entries.length;
     shelf.target = Math.min(POOL_MAX, Math.max(shelf.target, before));
