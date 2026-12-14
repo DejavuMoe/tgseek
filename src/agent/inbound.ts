@@ -719,7 +719,8 @@ export class InboundPipeline {
       addressesBot: (msg.mentionsSelf === true || msg.replyTo?.fromSelf === true) && !otherBot,
       addressesOther,
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
-      hasText: hasText && msg.kind !== "media" && !command,
+      // A slash command is never a follow-up, whether the conversation offers it or not.
+      hasText: hasText && msg.kind !== "media" && !command && !parseCommand(msg.text),
       strict: cfg?.engagement === "strict",
       revision: repos.settings.engagementRevision(scope.key),
     });
@@ -1181,11 +1182,11 @@ export class InboundPipeline {
         try {
           replyMessageIds = await stream.finish(reply);
         } catch (err) {
-          this.followups.undelivered(scope.key, msg.threadId, t.caller.id);
+          this.closeFollowup(t);
           throw err;
         }
         // Nothing reached the conversation (a reply that formats to nothing): no answer, no window.
-        if (replyMessageIds.length === 0) this.followups.undelivered(scope.key, msg.threadId, t.caller.id);
+        if (replyMessageIds.length === 0) this.closeFollowup(t);
       } else {
         await stream.discard();
       }
@@ -1213,7 +1214,7 @@ export class InboundPipeline {
         transcript.assistant(partial);
         this.openFollowup(t);
         const replyMessageIds = await stream.finish(partial).catch(() => [] as string[]);
-        if (replyMessageIds.length === 0) this.followups.undelivered(scope.key, msg.threadId, t.caller.id);
+        if (replyMessageIds.length === 0) this.closeFollowup(t);
         finished("stopped", { reply: partial, replyMessageIds });
         turnLog.info("chat turn stopped by the reader; the partial reply is kept", { wake: t.wake, chars: partial.length });
         return { ...ended, ok: true, guardFired: false };
@@ -1553,6 +1554,11 @@ export class InboundPipeline {
     const cfg = this.deps.repos.settings.getChat(t.scope.key);
     if (!cfg || cfg.engagement === "strict") return this.followups.forget(t.scope.key);
     this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, this.deps.repos.settings.engagementRevision(t.scope.key));
+  }
+
+  /** The answer did not reach the group: the window it opened closes. A random remark opened none and closes none. */
+  private closeFollowup(t: TurnInput): void {
+    if (t.scope.type === "chat" && t.wake !== "random") this.followups.undelivered(t.scope.key, t.msg.threadId, t.caller.id);
   }
 
   /** How much of an answer a preview may show: one message of the platform, with room for the status line. */

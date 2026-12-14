@@ -676,6 +676,11 @@ describe("group conversation turns", () => {
     await h.send(mention("32", ALICE));
     await h.send(mention("32", ALICE));
     expect(h.llm.calls).toHaveLength(15);
+    // A slash command nobody here offers is not a follow-up and spends none.
+    await h.send(groupMsg("33", ALICE, "/weather Taipei"));
+    expect(h.llm.calls).toHaveLength(15);
+    for (const id of ["34", "35", "36", "37"]) await h.send(groupMsg(id, ALICE, `more ${id}`));
+    expect(h.llm.calls).toHaveLength(18);
   });
 
   test("an answer that was being written when the group turned strict opens no window", async () => {
