@@ -170,7 +170,7 @@ async function main(): Promise<void> {
     tasks: { spawn: (fn, onError) => tasks.spawn(fn, onError) },
     log: log.child({ mod: "budget" }),
   });
-  const multimodal = new MultimodalClient(llm, repos);
+  const multimodal = new MultimodalClient(llm, repos, log.child({ mod: "multimodal" }));
   const fallback = new FallbackManager({
     repos,
     llm,

@@ -1,6 +1,6 @@
 import type { Repos } from "../db/repo";
 import { msg } from "../i18n";
-import { redact } from "../logger";
+import { type Logger, redact } from "../logger";
 import type { MemoryEmbedder } from "../memory/search";
 import { ToolError } from "../tools/types";
 import { pinPublicDestination } from "../web/ssrf";
@@ -13,6 +13,8 @@ import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
 
 export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
+/** How long a failed embedding call waits before its one retry. */
+const EMBED_RETRY_MS = 400;
 const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
 const AUDIO_FORMATS = { mp3: "audio/mpeg", opus: "audio/ogg", wav: "audio/wav" } as const;
 const INPUT_MIMES: Record<string, string> = {
@@ -71,7 +73,14 @@ function embedderModel({ provider, modelId }: ResolvedTarget): string {
  * lookup can select a backup with its own index key, even across a restart.
  */
 export class MultimodalClient {
-  constructor(private readonly llm: LlmRegistry, private readonly repos: Pick<Repos, "providers" | "usage">) {}
+  /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
+  private readonly embedFailureLoggedAt = new Map<string, number>();
+
+  constructor(
+    private readonly llm: LlmRegistry,
+    private readonly repos: Pick<Repos, "providers" | "usage">,
+    private readonly log?: Pick<Logger, "warn">,
+  ) {}
 
   configured(slot: MultimodalSlotName): boolean {
     try {
@@ -230,6 +239,11 @@ export class MultimodalClient {
     target: ResolvedTarget, path: string, body: object, signal: AbortSignal, usage: Partial<LlmUsage>, limit = 1024 * 1024,
   ): Promise<T> {
     const response = await this.post(target, path, body, signal);
+    if (!response.ok) {
+      // The body of a refusal may quote the request; the status says enough.
+      await response.body?.cancel();
+      throw new ToolError(msg("llm.media.httpFailed", { status: response.status }));
+    }
     const raw = JSON.parse(new TextDecoder().decode(await readBytes(response, limit))) as T & {
       usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; cachedContentTokenCount?: number };
@@ -374,7 +388,37 @@ export class MultimodalClient {
 
   private async embedWith(target: ResolvedTarget, text: string, abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array | null> {
     if (!text.trim()) return null;
-    try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.embedOnce(target, text, abort, subject);
+      } catch (err) {
+        if (abort?.aborted || err instanceof BudgetExhaustedError) return null;
+        // A server error or a timeout is tried once more before the model is rested: one hiccup must not switch
+        // recall by meaning off for a minute.
+        const key = err instanceof ToolError ? err.msg?.key : undefined;
+        const transient = key === "llm.media.timeout" || (key === "llm.media.httpFailed" && Number(err instanceof ToolError ? err.msg?.params?.status : 0) >= 500);
+        if (transient && attempt === 0) {
+          await Bun.sleep(EMBED_RETRY_MS);
+          continue;
+        }
+        this.llm.restModel(target);
+        this.noteEmbeddingFailure(target, err);
+        return null;
+      }
+    }
+  }
+
+  /** Says why an embedding call failed, at most once a minute per model. The reason is one of the fixed messages (a status at most). */
+  private noteEmbeddingFailure(target: ResolvedTarget, err: unknown): void {
+    const model = `${target.provider.id}/${target.modelId}`;
+    const now = Date.now();
+    if (now - (this.embedFailureLoggedAt.get(model) ?? 0) < 60_000) return;
+    this.embedFailureLoggedAt.set(model, now);
+    this.log?.warn("embedding request failed; the model rests for a minute", { model, reason: err instanceof ToolError ? err.message : "unexpected error" });
+  }
+
+  private async embedOnce(target: ResolvedTarget, text: string, abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array> {
+    {
       const { value } = await this.run("embedding", target, { signal: abort, subject }, async (signal, usage) => {
         const values = target.provider.protocol === "gemini"
           ? (await this.json<GeminiResult>(target, geminiEndpoint(target, "embedContent"), {
@@ -389,9 +433,6 @@ export class MultimodalClient {
         return Float32Array.from(values);
       });
       return value;
-    } catch (err) {
-      if (!abort?.aborted && !(err instanceof BudgetExhaustedError)) this.llm.restModel(target);
-      return null;
     }
   }
 }
