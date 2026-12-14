@@ -107,6 +107,8 @@ interface Shelf {
   asked: string[];
   /** Questions that were retired or rotated out, as `sameAs` keys: the same question does not come back. */
   retired: string[];
+  /** The model kept repeating itself in this language: nothing is written for it until then (not stored). */
+  quietUntil: number;
 }
 
 /** Where the library is kept between restarts (one value of `kv_settings`). */
@@ -185,7 +187,7 @@ export class VerifyPool {
       if (!parsed.success) throw new Error("unexpected shape");
       for (const [locale, shelf] of Object.entries(parsed.data.shelves)) {
         if (!isLocale(locale)) continue;
-        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter((e) => new Set(e.options).size === 4), asked: [], retired: shelf.retired ?? [] });
+        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter((e) => new Set(e.options).size === 4), asked: [], retired: shelf.retired ?? [], quietUntil: 0 });
       }
     } catch (err) {
       this.log.warn("stored verification questions could not be read; starting with an empty library", { err });
@@ -205,7 +207,7 @@ export class VerifyPool {
   private shelf(locale: Locale): Shelf {
     let shelf = this.shelves.get(locale);
     if (!shelf) {
-      shelf = { entries: [], target: Math.min(POOL_MAX, Math.max(1, this.capacity)), asked: [], retired: [] };
+      shelf = { entries: [], target: Math.min(POOL_MAX, Math.max(1, this.capacity)), asked: [], retired: [], quietUntil: 0 };
       this.shelves.set(locale, shelf);
     }
     return shelf;
@@ -254,7 +256,7 @@ export class VerifyPool {
 
   private statusOf(locale: Locale): PoolStatus {
     const shelf = this.shelf(locale);
-    return { locale, size: shelf.entries.length, target: shelf.target, modelReady: this.ready(), pausedUntil: Math.max(0, this.pausedUntil) };
+    return { locale, size: shelf.entries.length, target: shelf.target, modelReady: this.ready(), pausedUntil: Math.max(0, this.pausedUntil, shelf.quietUntil) };
   }
 
   /** The owner asks for `count` more questions in `locale`: the library grows by that many and stays that large. */
@@ -267,9 +269,9 @@ export class VerifyPool {
   /** The owner asks to replace `count` questions of `locale`: the most used and oldest go, new ones are written. */
   rotate(locale: Locale, count: number): PoolStatus & { removed: number } {
     const shelf = this.shelf(locale);
-    // Without a model nothing could take their place.
-    if (!this.ready()) return { ...this.statusOf(locale), removed: 0 };
     const before = shelf.entries.length;
+    // Without a model nothing could take their place; an empty library has nothing to replace.
+    if (!this.ready() || before === 0) return { ...this.statusOf(locale), removed: 0 };
     shelf.target = Math.min(POOL_MAX, Math.max(shelf.target, before));
     const out = new Set([...shelf.entries].sort((a, b) => b.uses - a.uses || a.addedAt - b.addedAt).slice(0, Math.max(0, Math.floor(count))));
     shelf.entries = shelf.entries.filter((e) => !out.has(e));
@@ -287,6 +289,7 @@ export class VerifyPool {
     this.persist();
     this.pausedUntil = 0;
     this.failures = 0;
+    this.shelf(locale).quietUntil = 0;
     this.refill(locale);
     return this.statusOf(locale);
   }
@@ -320,9 +323,10 @@ export class VerifyPool {
   private async refillLoop(): Promise<void> {
     // A model that keeps repeating itself cannot spin on the quota: so many answers in a row that the library
     // already has, or had, end the cycle. A request that raises the target meanwhile is simply served.
-    let repeats = 0;
+    // One language that repeats itself rests alone and does not hold the others up.
+    const repeats = new Map<Locale, number>();
     while (!this.stopped) {
-      const locale = [...this.wanted].find((l) => this.shelf(l).entries.length < this.shelf(l).target);
+      const locale = [...this.wanted].find((l) => this.shelf(l).entries.length < this.shelf(l).target && Date.now() >= this.shelf(l).quietUntil);
       if (!locale) {
         this.wanted.clear();
         return;
@@ -330,10 +334,11 @@ export class VerifyPool {
       const shelf = this.shelf(locale);
       const now = Date.now();
       if (now < this.pausedUntil) return;
-      if (repeats > MAX_REPEATS_IN_A_ROW) {
-        this.pausedUntil = now + DUPLICATE_PAUSE_MS;
+      if ((repeats.get(locale) ?? 0) > MAX_REPEATS_IN_A_ROW) {
+        shelf.quietUntil = now + DUPLICATE_PAUSE_MS;
+        repeats.delete(locale);
         this.log.warn("verify pool got too many duplicate questions, pausing refill", { pool: shelf.entries.length, locale });
-        return;
+        continue;
       }
       const gap = this.lastAiCallAt + MIN_GAP_BETWEEN_AI_CALLS_MS - now;
       if (gap > 0) await Bun.sleep(gap);
@@ -345,15 +350,18 @@ export class VerifyPool {
         const backoff = Math.min(MAX_BACKOFF_MS, 15_000 * 2 ** (this.failures - 1));
         this.pausedUntil = Date.now() + backoff;
         this.log.warn("verify pool refill failed, backing off", { failures: this.failures, backoffMs: backoff });
+        // What was asked for is written once the pause is over, without waiting for the next join.
+        const again = setTimeout(() => this.refill(locale), backoff + 50);
+        (again as { unref?: () => void }).unref?.();
         return;
       }
       this.failures = 0;
       const key = sameAs(q.question);
       if (shelf.entries.some((e) => sameAs(e.question) === key) || shelf.retired.includes(key)) {
-        repeats++;
+        repeats.set(locale, (repeats.get(locale) ?? 0) + 1);
         continue;
       }
-      repeats = 0;
+      repeats.delete(locale);
       // The owner may have shrunk the room while the model was writing.
       if (shelf.entries.length >= shelf.target) continue;
       shelf.entries.push({ question: q.question, options: q.options, answerIndex: q.answerIndex, addedAt: Date.now(), uses: 0 });

@@ -55,7 +55,7 @@ import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
 import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
-import { looksLikeMemberActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
+import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
@@ -1236,7 +1236,8 @@ export class InboundPipeline {
       const written = stream.stopped ? stream.partial() : "";
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
       const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
-        || (!acted && looksLikeUnperformedActionClaim(written));
+        // The same question a finished answer is asked: after tools that only read, a claim of the assistant's own.
+        || (!acted && (toolsRan > 0 ? looksLikeOwnActionClaim(written) : looksLikeUnperformedActionClaim(written)));
       const partial = unsafe ? "" : written;
       if (partial) {
         transcript.assistant(partial);

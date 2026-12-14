@@ -33,9 +33,11 @@
 
   /** Only the answer to the latest request is shown: a slower, older one must not replace it. */
   let asked = 0;
+  let askedPreview = 0;
 
   async function open(path: string) {
     const mine = ++asked;
+    askedPreview++;
     busy = true;
     error = "";
     preview = null;
@@ -52,13 +54,15 @@
   }
 
   async function show(name: string) {
-    const mine = ++asked;
+    // While a folder is loading, the rows on screen belong to the old one.
+    if (busy) return;
+    const mine = ++askedPreview;
     error = "";
     try {
       const got = await api<Preview>(`sandbox/files/preview?${query(join(name))}`);
-      if (mine === asked) preview = got;
+      if (mine === askedPreview) preview = got;
     } catch (err) {
-      if (mine !== asked) return;
+      if (mine !== askedPreview) return;
       preview = null;
       error = errorText(err);
     }

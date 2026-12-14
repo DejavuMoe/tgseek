@@ -338,7 +338,7 @@ export class CommandRouter {
     ];
     const busiest = [...day.byModel].sort((a, b) => b.calls - a.calls).slice(0, 5);
     for (const m of busiest) {
-      lines.push(`• <code>${escapeHtml(m.modelId)}</code> — ${t(locale, "chat.command.usage.model", { calls: n(m.calls), failures: n(m.failures), cost: usd(m.costMicroUsd ?? 0) })}`);
+      lines.push(`• <code>${escapeHtml(`${m.providerId}/${m.modelId}`)}</code> — ${t(locale, "chat.command.usage.model", { calls: n(m.calls), failures: n(m.failures), cost: usd(m.costMicroUsd ?? 0) })}`);
     }
     lines.push("", `<i>${t(locale, "chat.command.usage.footer")}</i>`);
     return lines.join("\n");

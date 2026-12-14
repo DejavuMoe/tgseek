@@ -928,8 +928,8 @@ describe("/usage", () => {
       t("en", "chat.command.usage.calls", { calls: "3", failures: "1" }),
       t("en", "chat.command.usage.tokens", { input: "1,250", output: "305", cached: "1,000" }),
       t("en", "chat.command.usage.cost", { cost: "$2.50" }),
-      `• <code>big &lt;model&gt;</code> — ${t("en", "chat.command.usage.model", { calls: "2", failures: "1", cost: "$2.50" })}`,
-      `• <code>small</code> — ${t("en", "chat.command.usage.model", { calls: "1", failures: "0", cost: "$0.0012" })}`,
+      `• <code>p1/big &lt;model&gt;</code> — ${t("en", "chat.command.usage.model", { calls: "2", failures: "1", cost: "$2.50" })}`,
+      `• <code>p1/small</code> — ${t("en", "chat.command.usage.model", { calls: "1", failures: "0", cost: "$0.0012" })}`,
       "",
       `<i>${t("en", "chat.command.usage.footer")}</i>`,
     ]);
