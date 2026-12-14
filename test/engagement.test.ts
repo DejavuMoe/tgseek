@@ -105,10 +105,31 @@ describe("mentions of someone else", () => {
     ["@a", false],
     ["问一下 @小明 这个怎么看", true],
     ["（@小明）", true],
+    ["这个问@小明", true],
+    ["写信给 josé@example.com", false],
+    ["https://example.org/头像@2x.png", false],
+    ["リーダー@alice さん、確認お願いします", true],
+    ["ถาม@alice ดูนะ", true],
+    ["二〇二〇@alice", true],
+    ["josé@my-domain.com", false],
+    ["jose\u0301@my-domain.com", false],
+    ["josé@xn--bcher-kva.de", false],
+    ["https://example.org/café@v2/_assets/logo.svg", false],
+    ["josé@bu\u0308cher.de", false],
+    ["这个问@小明…你看", true],
+    ["café@2x-dark.png", false],
+    ["https://example.org/café@v2/file", false],
+    ["спроси@alice пожалуйста", true],
   ];
   for (const [text, expected] of cases) {
     test(JSON.stringify(text), () => expect(mentionsSomeoneElse(text, own)).toBe(expected));
   }
+  test("the assistant's own id and display name are its own too", () => {
+    const handles = ["tgseek_bot", "123456789012345678", "Seek Bot", "Seek"];
+    expect(mentionsSomeoneElse("<@123456789012345678> and tomorrow?", handles)).toBe(false);
+    expect(mentionsSomeoneElse("@Seek and tomorrow?", handles)).toBe(false);
+    expect(mentionsSomeoneElse("<@999999999999999999> and tomorrow?", handles)).toBe(true);
+  });
 });
 
 describe("wake decision", () => {
@@ -127,6 +148,52 @@ describe("wake decision", () => {
     expect(decideWake(group, cfg({ randomReplyProb: 1 }), opts)).toBe("random");
   });
 
+  test("a self-service request wakes without a wake word, only where the group switched that action on", () => {
+    const on = cfg({ selfMuteMaxSec: 600, selfKick: true, selfDeleteMaxMin: 60, selfRemind: true });
+    const say = (text: string, c = on, over = {}) => decideWake({ ...group, text, ...over }, c, opts);
+    for (const text of ["禁言我", "禁言我 5 分钟", "口球我", "把我禁言十分钟", "求禁言", "mute me", "Please mute me for 5 minutes",
+      "踢我", "kick me", "删掉我刚才的消息", "撤回我上面那条消息", "delete my last 3 messages", "十分钟后提醒我喝水", "提醒我明天开会", "remind me in 10 minutes"]) {
+      expect([text, say(text)]).toEqual([text, "self"]);
+    }
+    // Off by default: the same words wake nobody.
+    expect(say("禁言我", cfg())).toBeNull();
+    expect(say("提醒我明天开会", cfg({ selfMuteMaxSec: 600 }))).toBeNull();
+    // Not a request: said to someone else, negated, about another person, or buried in a long message.
+    expect(say("禁言我", on, { addressesOther: true })).toBeNull();
+    // A request for a mute, for leaving or for deleting is the whole message; a reminder names the speaker.
+    for (const text of ["给我禁言一下小明", "我要禁言一下小明", "禁言我十分钟的是谁？", "把我禁言了的是小明", "把我的消息不要删掉", "把我刚才发的消息别删",
+      "把我的账号删了", "提醒我妈明天吃药", "提醒我们明天开会", "Mute me? No, thanks.", "mute me is not a request", "Delete my last message? Please don't.",
+      "Remind Me is a song by Röyksopp", "mute me 的中文翻译", "给我闭嘴！", "让我踢出去", "撤回了我的消息。", "给我踢出去", "mute me if I talk", "mute me \u200Bif I talk", "mute m\u0435", "禁\u200B言他"]) {
+      expect([text, say(text)]).toEqual([text, null]);
+    }
+    for (const text of ["Let me leave", "让我退出群", "删掉我刚发的消息", "请删除我刚发的消息", "把我踢出群聊", "帮我禁言五分钟", "请在十分钟后提醒我喝水",
+      "kick me, please", "Please, mute me for 5 minutes", "delete my last two messages", "remind me in 5 minutes to ask how it went",
+      "remind me in 5 minutes to call John\u2019s office", "禁言我５分钟", "５分钟后提醒我喝水", "ｍｕｔｅ ｍｅ", "Mute\u3000me", "禁\u200B言我", "mute me for an hour, thanks!"]) {
+      expect([text, say(text)]).toEqual([text, "self"]);
+    }
+    // The limit counts characters, not code units, and long runs of blanks do not hide a long message.
+    expect(say("remind me to " + "🍎".repeat(36))).toBe("self");
+    expect(say("mute" + " ".repeat(100) + "me")).toBeNull();
+    // Only courtesy may stand before a request: no subject, no negation, no quotation, nobody else as the object.
+    for (const text of ["不要提醒我喝水", "他提醒我明天开会", "他说“踢我”", "他把我禁言了", "帮我禁言他一分钟", "我要踢他", "他删了我的消息",
+      "“禁言我”是什么意思？", "禁言我是什么意思", "禁言我@小明", "禁言我的人是谁", "踢我一脚", "给我禁言小明", "remove me from the mailing list",
+      "\"mute me\" is a command", "mute me? what does that mean", "he said mute me", "kick me a ball", "mute him"]) {
+      expect([text, say(text)]).toEqual([text, null]);
+    }
+    for (const text of ["请禁言我十分钟", "麻烦把我禁言一下", "我申请禁言", "踢我吧。", "送我飞机", "remove me from this group", "kick me out",
+      "明天早上8点提醒我开会", "提醒我明天给他打电话", "remind me to call him"]) {
+      expect([text, say(text)]).toEqual([text, "self"]);
+    }
+    for (const text of ["不要禁言我", "别踢我", "谁敢禁言我", "禁言他", "don't mute me", "他昨天说要禁言我来着", "x".repeat(90) + "禁言我", "把这个群主禁言了吧"]) {
+      expect([text, say(text)]).toEqual([text, null]);
+    }
+    // A wake word or a mention still wins, and a private chat is a private chat.
+    expect(say("tgseek 禁言我")).toBe("keyword");
+    expect(say("禁言我", on, { mentioned: true })).toBe("mention");
+    expect(say("禁言我", on, { chatType: "private" })).toBe("dm");
+    expect(say("禁言我", on, { chatType: "channel" })).toBeNull();
+  });
+
   test("a follow-up never applies outside a group", () => {
     expect(decideWake({ ...group, chatType: "private", followup: true }, cfg(), opts)).toBe("dm");
     expect(decideWake({ ...group, chatType: "channel", followup: true }, cfg(), opts)).toBeNull();
@@ -137,32 +204,157 @@ describe("answers that land late", () => {
   const SEC = 1_000;
   const say = (tracker: FollowupTracker, at: number, over: Partial<FollowupMessage> = {}) =>
     tracker.observe({ scopeKey: SCOPE, userId: ALICE, now: at * SEC, addressesBot: false, addressesOther: false, hasText: true, ...over });
+  const answer = (tracker: FollowupTracker, at: number, userId = ALICE, windowSec = 180) => tracker.answered(SCOPE, undefined, userId, at * SEC, windowSec);
+
+  test("an answer that lands after the window ran out does not hand back what was used meanwhile", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0, ALICE, 30);
+    // The first follow-up starts a slow answer; two more use the window up before it lands.
+    expect([5, 6, 7, 31].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
+    answer(tracker, 40, ALICE, 30);
+    expect(say(tracker, 41)).toBe(false);
+    // Addressing the assistant starts over, and older answers that land afterwards do not undo that.
+    expect(say(tracker, 42, { addressesBot: true })).toBe(false);
+    answer(tracker, 43);
+    answer(tracker, 44);
+    expect([45, 46, 47, 48].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
+  });
 
   test("messages sent ahead of the answers do not win a fresh count", () => {
     const tracker = new FollowupTracker();
-    tracker.answered(SCOPE, undefined, ALICE, 0, 180);
-    // Four messages before any answer: three wake, each knowing which follow-up it is.
-    const counts = [1, 2, 3, 4].map((at) => (say(tracker, at) ? tracker.followupCount(SCOPE, undefined) : 0));
-    expect(counts).toEqual([1, 2, 3, 0]);
-    // The answers to the three land one after another; none of them reopens the window.
-    for (const [i, at] of [10, 20, 30].entries()) {
-      tracker.answered(SCOPE, undefined, ALICE, at * SEC, 180, i + 1);
+    answer(tracker, 0);
+    expect([1, 2, 3, 4].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
+    // The answers to the three land one after another; none of them reopens the count.
+    for (const at of [10, 20, 30]) {
+      answer(tracker, at);
       expect(say(tracker, at + 1)).toBe(false);
     }
-    // Only addressing the assistant starts over.
-    expect(say(tracker, 40, { addressesBot: true })).toBe(false);
-    tracker.answered(SCOPE, undefined, ALICE, 41 * SEC, 180);
-    expect(say(tracker, 42)).toBe(true);
   });
 
-  test("an answer to a follow-up that outlived its window keeps the count it had", () => {
+  test("an answer to a follow-up that outlived its window keeps the count", () => {
     const tracker = new FollowupTracker();
-    tracker.answered(SCOPE, undefined, ALICE, 0, 30);
-    expect(say(tracker, 5)).toBe(true);
-    expect(say(tracker, 6)).toBe(true);
-    // The second answer takes longer than the window: the new window starts at two, not at zero.
-    tracker.answered(SCOPE, undefined, ALICE, 60 * SEC, 30, 2);
-    expect(say(tracker, 61)).toBe(true);
-    expect(say(tracker, 62)).toBe(false);
+    answer(tracker, 0, ALICE, 30);
+    expect([5, 6].map((at) => say(tracker, at))).toEqual([true, true]);
+    answer(tracker, 60, ALICE, 30);
+    expect([61, 62].map((at) => say(tracker, at))).toEqual([true, false]);
+  });
+
+  test("someone else speaking, or being answered, never hands a member more follow-ups", () => {
+    // Bob only speaks; Alice's answers land afterwards.
+    const spoke = new FollowupTracker();
+    answer(spoke, 0);
+    expect([1, 2, 3].map((at) => say(spoke, at))).toEqual([true, true, true]);
+    expect(say(spoke, 4, { userId: BOB })).toBe(false);
+    // Bob closed the window: nothing wakes until Alice is answered again, and then her count is still spent.
+    expect(say(spoke, 5)).toBe(false);
+    for (const at of [6, 7, 8]) {
+      answer(spoke, at);
+      expect(say(spoke, at + 0.5)).toBe(false);
+    }
+    // Bob is answered in between, and Alice writes between her late answers.
+    const answered = new FollowupTracker();
+    answer(answered, 0);
+    expect([1, 2, 3].map((at) => say(answered, at))).toEqual([true, true, true]);
+    expect(say(answered, 4, { userId: BOB, addressesBot: true })).toBe(false);
+    answer(answered, 5, BOB);
+    const woke: boolean[] = [];
+    for (const at of [6, 8, 10]) {
+      answer(answered, at);
+      woke.push(say(answered, at + 1));
+    }
+    expect(woke).toEqual([false, false, false]);
+  });
+
+  test("a member's count is their own: the next member starts at zero", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    answer(tracker, 5, BOB);
+    expect([6, 7, 8, 9].map((at) => say(tracker, at, { userId: BOB }))).toEqual([true, true, true, false]);
+  });
+
+  test("an answer to a request that did not address the assistant does not reset a spent count", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    answer(tracker, 4, BOB);
+    // Alice's self-service request wakes on its own words; its answer and the late one open no fresh count.
+    answer(tracker, 6);
+    answer(tracker, 7);
+    expect(say(tracker, 8)).toBe(false);
+  });
+
+  test("a fresh start won by addressing the assistant survives whatever lands afterwards", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    expect(say(tracker, 4, { addressesBot: true })).toBe(false);
+    answer(tracker, 5, BOB);
+    // Her old third answer lands before the answer to the mention.
+    answer(tracker, 6);
+    expect(say(tracker, 7)).toBe(true);
+    answer(tracker, 8);
+    expect([9, 10, 11].map((at) => say(tracker, at))).toEqual([true, true, false]);
+    // The wake word counts as addressing too.
+    tracker.addressed(SCOPE, undefined, ALICE);
+    answer(tracker, 12);
+    expect(say(tracker, 13)).toBe(true);
+  });
+
+  test("an answer to someone without an id closes the window; an answer that did not arrive closes its own", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    tracker.answered(SCOPE, undefined, null, 1 * SEC, 180);
+    expect(say(tracker, 2)).toBe(false);
+    answer(tracker, 3);
+    // Bob's failed delivery does not touch Alice's window; her own does.
+    tracker.undelivered(SCOPE, undefined, BOB);
+    expect(say(tracker, 4)).toBe(true);
+    tracker.undelivered(SCOPE, undefined, ALICE);
+    expect(say(tracker, 5)).toBe(false);
+  });
+
+  test("closing a conversation's windows keeps what its members spent", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    tracker.forget(SCOPE);
+    answer(tracker, 5);
+    expect(say(tracker, 6)).toBe(false);
+  });
+
+  test("in a strict conversation a mention still starts the count over, and nothing follows up", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    expect(say(tracker, 4, { strict: true, addressesBot: true })).toBe(false);
+    answer(tracker, 5);
+    expect(say(tracker, 6, { strict: true })).toBe(false);
+    // That message closed the window and spent nothing.
+    expect(say(tracker, 7)).toBe(false);
+    answer(tracker, 8);
+    expect([9, 10, 11, 12].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
+  });
+
+  test("a window does not outlive a change of the engagement mode, and turning to someone else closes it even in a reply to the assistant", () => {
+    const tracker = new FollowupTracker();
+    tracker.answered(SCOPE, undefined, ALICE, 0, 180, 4);
+    expect(say(tracker, 1, { revision: 4 })).toBe(true);
+    // Strict and back again, with nothing said in between: two changes.
+    expect(say(tracker, 2, { revision: 6 })).toBe(false);
+    expect(say(tracker, 3, { revision: 6 })).toBe(false);
+    answer(tracker, 4);
+    expect(say(tracker, 5, { addressesBot: true, addressesOther: true })).toBe(false);
+    expect(say(tracker, 6)).toBe(false);
+  });
+
+  test("words that turn to someone else, or are someone else's, never start the count over", () => {
+    const tracker = new FollowupTracker();
+    answer(tracker, 0);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    // A forward that mentions the assistant: it may wake it, but Alice did not address it.
+    expect(say(tracker, 4, { addressesBot: true, addressesOther: true })).toBe(false);
+    answer(tracker, 5);
+    expect(say(tracker, 6)).toBe(false);
   });
 });

@@ -243,7 +243,7 @@ export const modConfigChat = defineTool({
     engagement: z
       .enum(ENGAGEMENT_MODES)
       .optional()
-      .describe("followup (default): after an answer, the same member's next messages are answered without an @-mention for a short while; strict: only an @-mention, a reply to the bot or a wake keyword"),
+      .describe("followup (default): after an answer, the same member's next messages are answered without an @-mention for a short while; strict: only an @-mention, a reply to the bot or a wake keyword (random remarks and self-service requests, where switched on, still work)"),
     followupWindowSec: z
       .number()
       .int()

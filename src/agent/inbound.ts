@@ -543,10 +543,35 @@ interface TurnInput {
   /** Tools the caller holds by name through a limited rule; never part of `caps`. */
   tools: Caller["tools"];
   wake: WakeReason;
-  /** For a `followup` wake: which follow-up in a row this message is. */
-  followups?: number;
   chatTitle: string;
   caller: PromptInput["caller"];
+}
+
+/**
+ * What a mention of the assistant may look like in a message's text: its username, and in a message the platform
+ * itself marked as mentioning the assistant also its platform id (a mention written as `<@id>`) and, on a platform
+ * without usernames, its display name and that name's first word. Outside such a message an id or a word of the
+ * display name may be someone else's name.
+ */
+function ownHandles(me: ChannelIdentity | undefined, mentioned: boolean): Array<string | undefined> {
+  if (!me) return [];
+  if (!mentioned) return [me.username];
+  return me.username ? [me.username, me.id] : [me.id, me.name, me.name.trim().split(/\s+/)[0]];
+}
+
+/** How many recent messages are remembered against a second delivery. */
+const DELIVERED_MAX = 5_000;
+
+/**
+ * Anything written as a slash command, by the widest syntax a platform allows (a name of letters, digits and
+ * underscores, an optional `@account`): wider than the names the command router accepts for its own commands.
+ */
+const SLASH_COMMAND = /^\s*\/[A-Za-z0-9_]{1,64}(?:@([A-Za-z0-9_.-]{1,64}))?(?=\s|$)/;
+
+/** A slash command addressed to another bot: `/name@account` where the account is not the assistant's own. */
+function commandForAnotherBot(text: string, own: string | undefined): boolean {
+  const target = SLASH_COMMAND.exec(text)?.[1];
+  return target !== undefined && target.toLowerCase() !== own?.replace(/^@/, "").toLowerCase();
 }
 
 /**
@@ -560,6 +585,8 @@ export class InboundPipeline {
   private readonly lastRandomAt = new Map<string, number>();
   /** Who the bot last answered in each group thread: their next messages may wake it (engagement mode `followup`). */
   private readonly followups = new FollowupTracker();
+  /** The messages acted on most recently (`<scopeKey>\n<messageId>`), so that a redelivery is not acted on again. */
+  private readonly delivered = new Set<string>();
   /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
   private readonly rateNoticeUntil = new Map<string, number>();
   /** Members who joined and still answer the quiz: who they are, until they pass or leave. */
@@ -617,9 +644,11 @@ export class InboundPipeline {
     const anonymousAdmin = sender.kind === "anonymous_admin";
     const uid = anonymousAdmin ? null : sender.id;
     let scope: Scope;
+    let known: Scope | undefined;
     let dmAccess: Awaited<ReturnType<typeof auth.accessFor>> | undefined;
     try {
       scope = scopeForChat(msg.instanceId, msg.chatId, msg.chatType);
+      known = scope;
       // Inbound gate: a direct message from someone without access is dropped before anything is
       // stored, so strangers can neither reach the model nor fill the database. The one thing a
       // stranger may send is a pairing code, and that is never archived either.
@@ -648,17 +677,69 @@ export class InboundPipeline {
       recordInbound(repos, msg);
     } catch (err) {
       log.error("recording inbound message failed", { instanceId: msg.instanceId, chatId: msg.chatId, messageId: msg.messageId, err });
+      // Someone still spoke: an open follow-up window does not survive a message that could not be stored.
+      if (known?.type === "chat" && !msg.isEdit) this.followups.interrupted(known.key, msg.threadId);
       return;
+    }
+    // A message a channel delivers twice is one message: stored again above (the same row), acted on once.
+    if (!msg.isEdit) {
+      const seen = `${scope.key}\n${msg.messageId}`;
+      if (this.delivered.has(seen)) return;
+      this.delivered.add(seen);
+      if (this.delivered.size > DELIVERED_MAX) this.delivered.delete(this.delivered.values().next().value!);
     }
     // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
     if (!msg.isEdit) this.emitMessage(scope.key, msg);
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
-    if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
-    if (sender.isBot || sender.kind === "chat") return;
+    if (msg.isEdit || msg.chatType === "channel") return;
+    if (msg.kind === "channel_post" || sender.isBot || sender.kind === "chat") {
+      // Not a person the bot answers, but someone else speaking all the same: the open window closes.
+      if (scope.type === "chat") {
+        if (repos.settings.getChat(scope.key)?.engagement === "strict") this.followups.forget(scope.key);
+        else this.followups.interrupted(scope.key, msg.threadId);
+      }
+      return;
+    }
     const hasText = Boolean(msg.text.trim());
     const me = port.identity(msg.instanceId);
     // A slash command the conversation offers is answered by code, never by the model.
     const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
+    const cfg = repos.settings.getChat(scope.key);
+    const now = this.now();
+    // Every group message passes the follow-up window, so that someone else speaking closes it.
+    // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
+    // So is a command sent to another bot (`/help@other_bot`).
+    const otherBot = commandForAnotherBot(msg.text, me?.username);
+    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
+      || mentionsSomeoneElse(msg.text, ownHandles(me, msg.mentionsSelf === true)) || otherBot;
+    // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
+    // none of the window. In a `strict` group a mention still starts the member's count over, and whatever window
+    // was open there, in any topic, is closed.
+    if (scope.type === "chat" && cfg?.engagement === "strict") this.followups.forget(scope.key);
+    const followup = scope.type === "chat" && this.followups.observe({
+      scopeKey: scope.key,
+      threadId: msg.threadId,
+      userId: uid,
+      now,
+      // A command for another bot is said to that bot, also as a reply to one of the assistant's messages.
+      addressesBot: (msg.mentionsSelf === true || msg.replyTo?.fromSelf === true) && !otherBot,
+      addressesOther,
+      // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
+      // A slash command is never a follow-up, whether the conversation offers it or not.
+      hasText: hasText && msg.kind !== "media" && !command && !SLASH_COMMAND.test(msg.text),
+      strict: cfg?.engagement === "strict",
+      revision: repos.settings.engagementRevision(scope.key),
+    });
+    const wake = decideWake(
+      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther },
+      cfg,
+      { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
+    );
+    // Decided here, before anything is awaited, for the same reason: what it changes must not land after later
+    // messages. Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
+    // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
+    // Nor is what they forward, or the name of another account that happens to contain the word.
+    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
@@ -685,20 +766,6 @@ export class InboundPipeline {
         return;
       }
     }
-    const cfg = repos.settings.getChat(scope.key);
-    const now = this.now();
-    // Every group message passes the follow-up window, so that someone else speaking closes it.
-    const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
-      scopeKey: scope.key,
-      threadId: msg.threadId,
-      userId: uid,
-      now,
-      addressesBot: msg.mentionsSelf === true || msg.replyTo?.fromSelf === true,
-      addressesOther: (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || mentionsSomeoneElse(msg.text, [me?.username]),
-      // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
-      hasText: hasText && msg.kind !== "media",
-    });
-    const followups = followup ? this.followups.followupCount(scope.key, msg.threadId) : 0;
     const goals = this.deps.goals;
     if (goals && hasText) {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
@@ -708,11 +775,9 @@ export class InboundPipeline {
       && (msg.attachments?.some(isAudio) || msg.replyTo?.attachments?.some(isAudio)))) return;
     if (!me) return;
 
-    const wake = decideWake(
-      { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup },
-      cfg,
-      { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
-    );
+    // A command for another bot in a group is that bot's business, whatever else the message does (a reply to the
+    // assistant, its wake word inside the other account's name).
+    if (otherBot && scope.type === "chat") return;
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
@@ -729,7 +794,7 @@ export class InboundPipeline {
       return;
     }
     // Nobody addressed the bot: such a turn fails and is dropped without a word.
-    const unasked = wake === "random" || wake === "followup";
+    const unasked = wake === "random" || wake === "followup" || wake === "self";
     const lane = turnQueueKey(scope, uid, msg.threadId);
     // A full lane drops the turn before it is charged: one flooding member must not burn the group's shared rate budget.
     if (this.scheduler.depth(lane) >= MAX_QUEUED_PER_CHAT) {
@@ -749,7 +814,11 @@ export class InboundPipeline {
       log.info("model budget used up; message not answered", { scopeKey: scope.key, uid, wake });
       return;
     }
-    if (wake === "random") this.lastRandomAt.set(scope.key, now);
+    if (wake === "random") {
+      this.lastRandomAt.delete(scope.key);
+      this.lastRandomAt.set(scope.key, now);
+      while (this.lastRandomAt.size > DELIVERED_MAX) this.lastRandomAt.delete(this.lastRandomAt.keys().next().value!);
+    }
 
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
     const input: TurnInput = {
@@ -759,7 +828,6 @@ export class InboundPipeline {
       caps,
       tools: access.tools,
       wake,
-      ...(wake === "followup" ? { followups } : {}),
       chatTitle: msg.chatType === "private" ? sender.name : msg.chatTitle,
       caller: {
         id: uid,
@@ -1026,8 +1094,8 @@ export class InboundPipeline {
       scopeKey: scope.key,
       mode,
       streaming: cfg.streaming !== "off",
-      // A follow-up may well end without a reply: no "thinking" message before there is something to show.
-      lazy: t.wake === "followup",
+      // A follow-up, or a phrase that only looked like a request, may well end without a reply: no "thinking" message before there is something to show.
+      lazy: t.wake === "followup" || t.wake === "self",
       locale: chatLocale(this.deps.repos.settings, scope.key),
       reply: replyOpts,
       activityOf: (name) => deps.executor.activityOf(name),
@@ -1120,8 +1188,16 @@ export class InboundPipeline {
       transcript.assistant(reply);
       let replyMessageIds: string[] = [];
       if (reply) {
-        replyMessageIds = await stream.finish(reply);
-        this.openFollowup(t, cfg);
+        // Opened as the answer begins to go out, in order with the messages that arrive meanwhile.
+        this.openFollowup(t);
+        try {
+          replyMessageIds = await stream.finish(reply);
+        } catch (err) {
+          this.closeFollowup(t);
+          throw err;
+        }
+        // Nothing reached the conversation (a reply that formats to nothing): no answer, no window.
+        if (replyMessageIds.length === 0) this.closeFollowup(t);
       } else {
         await stream.discard();
       }
@@ -1147,8 +1223,9 @@ export class InboundPipeline {
       const partial = unsafe ? "" : written;
       if (partial) {
         transcript.assistant(partial);
+        this.openFollowup(t);
         const replyMessageIds = await stream.finish(partial).catch(() => [] as string[]);
-        this.openFollowup(t, cfg);
+        if (replyMessageIds.length === 0) this.closeFollowup(t);
         finished("stopped", { reply: partial, replyMessageIds });
         turnLog.info("chat turn stopped by the reader; the partial reply is kept", { wake: t.wake, chars: partial.length });
         return { ...ended, ok: true, guardFired: false };
@@ -1158,10 +1235,10 @@ export class InboundPipeline {
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
       if (err instanceof BudgetExhaustedError) {
         // The budget ran out while the turn was working: the same notices as for a turn that never started.
-        const asked = t.wake !== "random" && t.wake !== "followup";
+        const asked = t.wake !== "random" && t.wake !== "followup" && t.wake !== "self";
         deps.budget?.report(err.stop, { scope, callerId: t.caller.id, isOwner: t.caller.isOwner, ...(asked ? { messageId: msg.messageId, threadId: msg.threadId } : {}) });
         await stream.discard();
-      } else if (t.wake !== "random" && t.wake !== "followup" && !deps.shutdown.aborted && !cancelled) {
+      } else if (t.wake !== "random" && t.wake !== "followup" && t.wake !== "self" && !deps.shutdown.aborted && !cancelled) {
         // "Model unavailable" is for provider failures only; running out of time says so.
         const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
         await stream.notice(notice).catch(() => undefined);
@@ -1479,10 +1556,20 @@ export class InboundPipeline {
     return chatAccess(this.deps.repos.acl, scopeKey) !== "owner";
   }
 
-  /** The bot answered a member in a group: their next messages there may wake it without a mention. */
-  private openFollowup(t: TurnInput, cfg: ChatConfig): void {
-    if (t.scope.type !== "chat" || t.wake === "random" || t.caller.id === null || cfg.engagement === "strict") return;
-    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, t.followups ?? 0);
+  /**
+   * An answer to a member begins to go out in a group: their next messages there may wake it without a mention.
+   * The mode is read now, not when the turn began. A random remark opens no window.
+   */
+  private openFollowup(t: TurnInput): void {
+    if (t.scope.type !== "chat" || t.wake === "random") return;
+    const cfg = this.deps.repos.settings.getChat(t.scope.key);
+    if (!cfg || cfg.engagement === "strict") return this.followups.forget(t.scope.key);
+    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, this.deps.repos.settings.engagementRevision(t.scope.key));
+  }
+
+  /** The answer did not reach the group: the window it opened closes. A random remark opened none and closes none. */
+  private closeFollowup(t: TurnInput): void {
+    if (t.scope.type === "chat" && t.wake !== "random") this.followups.undelivered(t.scope.key, t.msg.threadId, t.caller.id);
   }
 
   /** How much of an answer a preview may show: one message of the platform, with room for the status line. */
