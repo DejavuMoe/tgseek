@@ -197,6 +197,14 @@ describe("chat history tools", () => {
     expect((await w.call("chat_history_query", mod, { since: "2026-13-40" })).content).toContain("YYYY-MM-DD");
     expect((await w.call("chat_history_query", mod, { since: "2026-12-02", until: "2026-12-01" })).content).toContain("earlier than");
     expect((await w.call("chat_history_query", mod, { sender: "查无此人" })).content).toContain("does not know");
+    // A conversation passed as the person: the owner is pointed at `chat`; anyone else only learns it is no person.
+    const misplaced = await w.call("chat_history_query", w.ctxFor(OWNER_ID, CAPABILITIES), { sender: "别的群" });
+    expect(misplaced.content).toContain("is a conversation, not a person");
+    expect(misplaced.content).toContain(OTHER_GROUP);
+    expect((await w.call("chat_history_query", w.ctxFor(OWNER_ID, CAPABILITIES), { sender: OTHER_GROUP })).content).toContain("is a conversation, not a person");
+    const hidden = await w.call("chat_history_query", mod, { sender: "别的群" });
+    expect(hidden.content).toContain("does not know");
+    expect(hidden.content).not.toContain(OTHER_GROUP);
   });
 
   test("results stay inside the tool-output budget", async () => {

@@ -1,7 +1,8 @@
 import { redact } from "../../logger";
 import { USER_AGENT } from "../../config";
 import type { Provider } from "../../db/repo/providers";
-import { LlmError } from "../types";
+import { LlmError, type LlmErrorHint, TRAINING_REJECTED_RE } from "../types";
+import { retryAfterHeaderMs, retryAfterTextMs } from "../retry-hint";
 import { sseEvents, type SseEvent } from "./sse";
 
 const RETRYABLE_STATUS = new Set([408, 409, 502, 503, 504, 529]);
@@ -116,12 +117,15 @@ async function send(
       lastError = new LlmError(`network error: ${(cause as Error).message}`);
       continue;
     }
+    const message = extractErrorMessage(text);
     const err = new LlmError(
-      `upstream HTTP ${res.status}: ${redact(extractErrorMessage(text))}`,
+      `upstream HTTP ${res.status}: ${redact(message)}`,
       res.status,
       redact(text).slice(0, MAX_ERROR_BODY),
+      errorHint(message, res.headers.get("retry-after")),
     );
-    if (!RETRYABLE_STATUS.has(res.status)) throw err;
+    // A provider that names a wait is not asked again a moment later: the next attempt would only hide the wait.
+    if (!RETRYABLE_STATUS.has(res.status) || err.retryAfterMs !== undefined) throw err;
     lastError = err;
   }
   throw lastError instanceof Error ? lastError : new LlmError(String(lastError));
@@ -205,7 +209,15 @@ export function eventJson<T>(event: SseEvent): T | null {
 export function streamError(error: unknown, status?: number): LlmError {
   const e = error as { message?: unknown; type?: unknown; code?: unknown } | string | null | undefined;
   const message = typeof e === "string" ? e : typeof e?.message === "string" ? e.message : redact(JSON.stringify(e ?? "unknown error")).slice(0, 200);
-  return new LlmError(`upstream stream error: ${redact(message)}`, status);
+  return new LlmError(`upstream stream error: ${redact(message)}`, status, undefined, errorHint(message));
+}
+
+/** What an error text (and `Retry-After`) says about when, or whether, the model may be asked again. */
+function errorHint(message: string, retryAfter?: string | null): LlmErrorHint {
+  return {
+    retryAfterMs: retryAfterHeaderMs(retryAfter, Date.now()) ?? retryAfterTextMs(message),
+    kind: TRAINING_REJECTED_RE.test(message) ? "policy" : undefined,
+  };
 }
 
 function extractErrorMessage(body: string): string {

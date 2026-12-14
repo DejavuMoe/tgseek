@@ -8,7 +8,7 @@ import { parseLocalDateTime, ScheduleError } from "../scheduler/schedule";
 import { MESSAGE_RETENTION_MS } from "../scheduler/runner";
 import { scopeKeyOf } from "../scope";
 import { formatLocal, localParts } from "../util/time";
-import { CHAT_TYPE_LABELS, describeChat, platformOf, resolveChat } from "./resolve";
+import { CHAT_TYPE_LABELS, describeChat, knownChat, platformOf, resolveChat } from "./resolve";
 import { defineTool, idArg, type ToolContext, ToolError } from "./types";
 
 /**
@@ -182,12 +182,17 @@ async function resolveHistory(args: HistoryArgs, ctx: ToolContext, defaultHours?
       [senderId, senderLabel, senderRole] = [ownerId, "owner", "owner"];
     } else if (me && (/^(bot|你|你自己|机器人)$/i.test(s) || (me.username && s.replace(/^@/, "").toLowerCase() === me.username.toLowerCase()))) { // i18n-exempt: matches how people name the bot
       [senderId, senderLabel, senderRole] = [me.id, "bot", "bot"];
-    } else if (/^-?\d{1,32}$/.test(s) || repos.acl.getUser(platform, s)) {
+    } else if (repos.acl.getUser(platform, s) || (/^-?\d{1,32}$/.test(s) && !(ctx.caller.isOwner && knownChat(ctx, s)))) {
       senderId = s;
       senderLabel = repos.acl.getUser(platform, s)?.displayName ?? s;
     } else {
       const hits = repos.acl.searchUsers(platform, s, 5, chat.scopeKey);
-      if (!hits.length) throw new ToolError(`The bot does not know a person called "${s}". Try an @username or user_id instead.`);
+      if (!hits.length) {
+        // Only an owner may name another conversation, so only an owner is told that the name is one.
+        const named = ctx.caller.isOwner ? knownChat(ctx, s) : null;
+        if (named) throw new ToolError(`"${s}" is a conversation, not a person: pass it as \`chat\` (${describeChat(named)}) and leave \`sender\` out.`);
+        throw new ToolError(`The bot does not know a person called "${s}". \`sender\` takes one person (an @username or user_id); a group or channel goes in \`chat\`.`);
+      }
       const exact = hits.filter((u) => u.displayName === s || (u.username && `@${u.username}` === s.toLowerCase()));
       const pick = exact.length === 1 ? exact[0]! : hits.length === 1 ? hits[0]! : null;
       if (!pick) throw new ToolError(`"${s}" matches several people: ${hits.map((u) => `${u.displayName}(user_id:${u.userId})`).join(", ")}. Be more specific.`);

@@ -28,6 +28,10 @@ const ACCEPTED_TYPES = [
   "text/plain",
 ];
 
+function isJsonMime(mime: string): boolean {
+  return mime === "application/json" || mime.endsWith("+json");
+}
+
 export class FetchError extends LocalizedError {
   override name = "FetchError";
   constructor(message?: string | Msg, options?: ErrorOptions) {
@@ -169,7 +173,7 @@ export class WebFetcher {
     return this.fetchText(rawUrl, signal, req, "document");
   }
 
-  private async fetchText(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json"): Promise<FetchedDocument> {
+  private async fetchText(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "page"): Promise<FetchedDocument> {
     const { bytes, contentType, url, truncated } = await this.fetchBytes(rawUrl, signal, req, kind);
     return { url, contentType, body: this.redact(decode(bytes, charsetOf(contentType, bytes))), truncated };
   }
@@ -203,7 +207,7 @@ export class WebFetcher {
     return egress;
   }
 
-  private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "image") {
+  private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "page" | "image") {
     const egress = this.admit(req);
     let url: URL;
     try {
@@ -213,6 +217,7 @@ export class WebFetcher {
     }
     const abort = AbortSignal.any([AbortSignal.timeout(this.timeoutMs), ...(signal ? [signal] : [])]);
     const accept = kind === "image" ? "image/jpeg,image/png,image/webp" : kind === "json" ? "application/json"
+      : kind === "page" ? "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml;q=0.9,application/json;q=0.9,text/plain;q=0.8"
       : "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml;q=0.9,text/plain;q=0.8";
     for (let hop = 0; ; hop++) {
       abort.throwIfAborted();
@@ -273,8 +278,10 @@ export class WebFetcher {
       }
       const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
       const mime = contentType.split(";")[0]?.trim() ?? "";
-      if (mime && (kind === "document" && !ACCEPTED_TYPES.includes(mime) && !mime.endsWith("+xml")
-        || kind === "json" && mime !== "application/json" && !mime.endsWith("+json"))) {
+      const readable = ACCEPTED_TYPES.includes(mime) || mime.endsWith("+xml");
+      if (mime && (kind === "document" && !readable
+        || kind === "json" && !isJsonMime(mime)
+        || kind === "page" && !readable && !isJsonMime(mime))) {
         await res.body?.cancel();
         throw new FetchError(msg("net.fetch.unsupportedType", { mime }));
       }
@@ -338,7 +345,15 @@ export class WebFetcher {
         // The public embed service is optional. Retry the original page through the same egress policy.
       }
     }
-    const doc = await this.fetchDocument(rawUrl, signal, req);
+    // A page a person asks to read may be a JSON endpoint; `fetchDocument` (feeds, connectors) stays strict.
+    const doc = await this.fetchText(rawUrl, signal, req, "page");
+    if (isJsonMime(doc.contentType.split(";")[0]?.trim() ?? "")) {
+      if (mode === "rss") throw new FetchError(msg("net.fetch.notFeed"));
+      return {
+        url: doc.url, kind: "article", title: "", description: "", text: doc.body.slice(0, maxChars),
+        items: [], images: [], truncated: doc.truncated || doc.body.length > maxChars,
+      };
+    }
     if (mode !== "article") {
       const feed = parseFeed(doc.body, doc.url);
       if (feed) {
