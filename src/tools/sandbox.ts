@@ -174,8 +174,8 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
           target = cfg.scopeKey;
           channel = cfg.title;
         }
-        // The turn was stopped while the channel was looked up: nothing is published after that.
-        if (ctx.cancelled?.()) throw new ToolError("The turn was stopped; the file was not sent.");
+        // The turn was stopped or ran out of time while the channel was looked up: nothing is published after that.
+        if (ctx.cancelled?.() || ctx.limits?.signal?.aborted) throw new ToolError("The turn was stopped; the file was not sent.");
         const elsewhere = target !== ctx.scope.key;
         // What the owner sees unmasked in their own direct chat is masked again for any other audience.
         const filename = ctx.services.privacy.forModel(name, ctx.isOwnerDm && !elsewhere);

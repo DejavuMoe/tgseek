@@ -269,8 +269,11 @@ export class VerifyPool {
 
   /** The owner asks for `count` more questions in `locale`: the library grows by that many and stays that large. */
   generate(locale: Locale, count: number): PoolStatus {
+    // A language nobody asked for yet starts from nothing: the request is for `count`, not for a full library too.
+    const fresh = !this.shelves.has(locale) && !this.wanted.has(locale);
     const shelf = this.shelf(locale);
-    shelf.target = Math.min(POOL_MAX, Math.max(shelf.target, shelf.entries.length) + Math.max(0, Math.floor(count)));
+    const base = fresh ? 0 : Math.max(shelf.target, shelf.entries.length);
+    shelf.target = Math.min(POOL_MAX, Math.max(1, base + Math.max(0, Math.floor(count))));
     return this.requested(locale);
   }
 

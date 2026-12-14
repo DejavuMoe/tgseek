@@ -236,6 +236,8 @@ describe("verify pool (§7.2)", () => {
     configured = true;
     expect(pool.rotate("en", 3)).toMatchObject({ removed: 0, size: 0, target: 0 });
     expect(pool.status().map((s) => s.locale)).not.toContain("en");
+    // The first request for a new language asks for that many, not for a full library on top.
+    expect(pool.generate("en", 1)).toMatchObject({ locale: "en", target: 1 });
     pool.stop();
   }, 10_000);
 
