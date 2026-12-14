@@ -648,7 +648,7 @@ describe("group conversation turns", () => {
     expect(h.llm.calls).toHaveLength(9);
     // The account of the other bot is read as the command router reads it, dots and dashes included.
     await h.send(mention("18", ALICE));
-    await h.send(groupMsg("19", ALICE, "/help@tgseek_bot.dev"));
+    await h.send(groupMsg("19", ALICE, "/7d@tgseek_bot.dev"));
     await h.send(groupMsg("20", ALICE, "and this?"));
     expect(h.llm.calls).toHaveLength(10);
     // A member posting as a channel, or another bot, is someone else speaking.

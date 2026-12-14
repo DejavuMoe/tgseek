@@ -67,7 +67,7 @@ import { TOOL_LOAD } from "../tools/groups";
 import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
-import { parseCommand, type CommandRouter } from "./commands";
+import type { CommandRouter } from "./commands";
 import { FollowupTracker, mentionsSomeoneElse } from "./engagement";
 import { ReplyStream, type ReplyStreamMode, type ReplyStreamOptions } from "./reply-stream";
 import type { TaskTracker } from "../util/tasks";
@@ -562,9 +562,15 @@ function ownHandles(me: ChannelIdentity | undefined, mentioned: boolean): Array<
 /** How many recent messages are remembered against a second delivery. */
 const DELIVERED_MAX = 5_000;
 
+/**
+ * Anything written as a slash command, by the widest syntax a platform allows (a name of letters, digits and
+ * underscores, an optional `@account`): wider than the names the command router accepts for its own commands.
+ */
+const SLASH_COMMAND = /^\s*\/[A-Za-z0-9_]{1,64}(?:@([A-Za-z0-9_.-]{1,64}))?(?=\s|$)/;
+
 /** A slash command addressed to another bot: `/name@account` where the account is not the assistant's own. */
 function commandForAnotherBot(text: string, own: string | undefined): boolean {
-  const target = parseCommand(text)?.target;
+  const target = SLASH_COMMAND.exec(text)?.[1];
   return target !== undefined && target.toLowerCase() !== own?.replace(/^@/, "").toLowerCase();
 }
 
@@ -720,7 +726,7 @@ export class InboundPipeline {
       addressesOther,
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       // A slash command is never a follow-up, whether the conversation offers it or not.
-      hasText: hasText && msg.kind !== "media" && !command && !parseCommand(msg.text),
+      hasText: hasText && msg.kind !== "media" && !command && !SLASH_COMMAND.test(msg.text),
       strict: cfg?.engagement === "strict",
       revision: repos.settings.engagementRevision(scope.key),
     });
@@ -733,7 +739,7 @@ export class InboundPipeline {
     // messages. Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
     // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
     // Nor is what they forward, or the name of another account that happens to contain the word.
-    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !parseCommand(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
+    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
