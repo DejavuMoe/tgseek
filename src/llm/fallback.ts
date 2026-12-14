@@ -5,6 +5,7 @@ import { defaultLocale, errorParam, errorText, joinList, t, td, type Key, type L
 import type { ModelMeta, Protocol, Provider } from "../db/repo/providers";
 import type { Logger } from "../logger";
 import type { ProbeReport } from "./registry";
+import { TRAINING_REJECTED_RE } from "./types";
 
 /**
  * Free fallback model (§5.5). When a slot's own model fails with a quota,
@@ -45,7 +46,6 @@ export interface ModelInfo {
 export type FallbackMode = "auto" | "manual" | "off";
 
 const PROBE_STEP_KEYS: Record<string, Key> = { basic_inference: "llm.fallback.step.basicInference", tool_calling: "llm.fallback.step.toolCalling" };
-const TRAINING_REJECTED_RE = /trains? on (?:request|prompt|user) data/i;
 
 function stepLabel(locale: Locale, step: string): string {
   const key = PROBE_STEP_KEYS[step];
@@ -616,7 +616,10 @@ export class FallbackManager {
       return state;
     }
 
-    const retained = prev.backups.filter((backup) => backupAllowed(state, backup));
+    // A probe may fail for a passing reason, so a backup is kept through one. One the provider account may not
+    // use at all (it trains on request data) is not: it would refuse every request until the next discovery.
+    const refused = new Set(tried.filter((c) => TRAINING_REJECTED_RE.test(c.detail ?? c.result)).map((c) => `${c.providerId}/${c.modelId}`));
+    const retained = prev.backups.filter((backup) => backupAllowed(state, backup) && !refused.has(`${backup.providerId}/${backup.modelId}`));
     const noteFor = (locale: Locale) => {
       const parts = { retained: retained.length ? t(locale, "llm.fallback.note.retained") : "", errors: errorsNote(locale) };
       return ranked.length

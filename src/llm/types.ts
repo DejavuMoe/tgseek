@@ -263,13 +263,32 @@ export function slotToTarget(provider: Provider, slot: ModelSlot): ResolvedTarge
   };
 }
 
+/**
+ * What a failure says beyond its status, kept apart from the message so it survives a message that is replaced:
+ * `policy`, the provider account may not use this model at all (it trains on request data); `unsuitable`, this
+ * model cannot serve this one request (no documents, no search) and was never asked.
+ */
+export type LlmErrorKind = "policy" | "unsuitable";
+export interface LlmErrorHint {
+  retryAfterMs?: number;
+  kind?: LlmErrorKind;
+}
+/** How a provider words "this model trains on request data and your account does not allow that". */
+export const TRAINING_REJECTED_RE = /trains? on (?:request|prompt|user) data/i;
+
 export class LlmError extends Error {
   override name = "LlmError";
   constructor(
     message: string,
     readonly status?: number,
     readonly body?: string,
+    hint: LlmErrorHint = {},
   ) {
     super(message);
+    this.retryAfterMs = hint.retryAfterMs;
+    this.kind = hint.kind;
   }
+  /** How long the provider asked to wait before the next request, when it said so. */
+  readonly retryAfterMs?: number;
+  readonly kind?: LlmErrorKind;
 }

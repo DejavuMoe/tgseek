@@ -9,6 +9,7 @@ import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
 import { BudgetExhaustedError, type BudgetService } from "./budget";
+import { MAX_RETRY_HINT_MS } from "./retry-hint";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
 import { OPENCODE_GO_BASE_URLS } from "./presets";
 import { isContextOverflowError } from "./tokens";
@@ -67,6 +68,17 @@ const QUOTA_STATUSES = new Set([401, 402, 403, 429]);
 const NO_FALLBACK_STATUSES = new Set([400, 413, 422]);
 export const QUOTA_COOLDOWN_MS = 10 * 60_000;
 export const TRANSIENT_COOLDOWN_MS = 60_000;
+/** A model the provider account may not use (it trains on request data) rests this long; discovery replaces it meanwhile. */
+export const POLICY_COOLDOWN_MS = 6 * 3_600_000;
+/** Added to a wait the provider named: "resets in 1m" is rounded, and asking a moment early earns another refusal. */
+const RETRY_HINT_MARGIN_MS = 30_000;
+
+/** How long a model that just failed is passed over. A wait the provider named wins over the fixed guesses. */
+export function cooldownFor(err: LlmError): number {
+  if (err.retryAfterMs !== undefined) return Math.min(MAX_RETRY_HINT_MS, Math.max(TRANSIENT_COOLDOWN_MS, err.retryAfterMs + RETRY_HINT_MARGIN_MS));
+  if (err.kind === "policy") return POLICY_COOLDOWN_MS;
+  return err.status !== undefined && QUOTA_STATUSES.has(err.status) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS;
+}
 /** How a provider answers a streaming request it does not serve: the request is then made once more in one piece. */
 const STREAM_REFUSAL_STATUSES = new Set([400, 404, 405, 415, 422, 501]);
 /** `kv_settings` key: `{ "<provider>/<model>": <until epoch ms> }` of models that refused to stream. */
@@ -221,6 +233,17 @@ export function shouldFallBack(err: unknown, callerSignal?: AbortSignal): boolea
   if (callerSignal?.aborted) return false; // shutdown or the caller gave up
   if (!(err instanceof LlmError)) return false; // programming errors are not provider failures
   if (err.status === undefined) return true; // network error, timeout, malformed response
+  if (err.kind === "policy") return true; // about this model and the account, not about the request
+  return !NO_FALLBACK_STATUSES.has(err.status);
+}
+
+/**
+ * Whether a failure says the model cannot serve for now. One request it could not take (too large, malformed,
+ * a document it cannot read) says nothing about the next request.
+ */
+function restsModel(err: LlmError): boolean {
+  if (err.kind === "unsuitable") return false;
+  if (err.kind === "policy" || err.status === undefined) return true;
   return !NO_FALLBACK_STATUSES.has(err.status);
 }
 
@@ -293,14 +316,13 @@ export class LlmRegistry implements LlmClient {
   }
 
   /**
-   * The model that would answer a request on `slot` right now: the primary,
-   * or the first backup while the primary cools down. Null when none can.
+   * The model a request on `slot` is sent to first right now, by the same
+   * order `generate` uses. Null when none can.
    */
   answering(slot: ModelSlotName, model?: ModelRef | null): ResolvedTarget | null {
     try {
       const { target, own } = this.targetFor(slot, model);
-      if (!this.cooling.active(`m:${target.provider.id}/${target.modelId}`)) return target;
-      return this.resolveFallbacks(target, slot, own)[0] ?? target;
+      return this.attemptOrder(target, this.resolveFallbacks(target, slot, own))[0] ?? target;
     } catch {
       return null;
     }
@@ -445,6 +467,30 @@ export class LlmRegistry implements LlmClient {
     }
   }
 
+  /**
+   * The order in which a request tries its models; the one place that decides it, for `generate`, for what
+   * the answering model can read and for the bot's self-description. Models that cannot serve the request at
+   * all are left out first. Of the rest, those that may answer now come first, in the configured order; a
+   * model resting for a short while is a last resort; one whose provider named a later time is not asked
+   * before it. When that leaves nothing, the primary is asked: a request is never refused unsent.
+   */
+  private attemptOrder(primary: ResolvedTarget, fallbacks: ResolvedTarget[], needs: { documents?: boolean; nativeSearch?: boolean } = {}): ResolvedTarget[] {
+    const suits = (target: ResolvedTarget): boolean => {
+      const caps = this.capabilities(target.provider, target.modelId);
+      return !(needs.documents && !caps.documents) && !(needs.nativeSearch && caps.nativeSearch === false);
+    };
+    const all = [primary, ...fallbacks].filter(suits);
+    const now = this.now();
+    const left = new Map(all.map((target) => [target, Math.max(0, this.cooling.until(`m:${target.provider.id}/${target.modelId}`) - now)]));
+    const ready = all.filter((target) => left.get(target) === 0);
+    const resting = all.filter((target) => {
+      const ms = left.get(target) as number;
+      return ms > 0 && ms <= QUOTA_COOLDOWN_MS;
+    });
+    const order = [...ready, ...resting];
+    return order.length ? order : [all[0] ?? primary];
+  }
+
   isCooling(target: ResolvedTarget): boolean {
     return this.cooling.active(`m:${target.provider.id}/${target.modelId}`);
   }
@@ -472,8 +518,8 @@ export class LlmRegistry implements LlmClient {
   describeSlot(slot: ModelSlotName): string | null {
     try {
       const primary = this.resolve(slot);
-      const cooling = this.cooling.active(`m:${primary.provider.id}/${primary.modelId}`);
-      const fallback = cooling ? (this.resolveFallbacks(primary, slot)[0] ?? null) : null;
+      const first = this.attemptOrder(primary, this.resolveFallbacks(primary, slot))[0];
+      const fallback = first && first !== primary ? first : null;
       return fallback ? `${primary.modelId} (the fallback model ${fallback.modelId} is standing in for now)` : primary.modelId;
     } catch {
       return null;
@@ -562,30 +608,30 @@ export class LlmRegistry implements LlmClient {
     }
     const { target: primary, own } = this.targetFor(params.slot, params.model);
     const fallbacks = this.resolveFallbacks(primary, params.slot, own);
-    const fallback = fallbacks[0];
-    if (!fallback) return this.generateWith(primary, params);
-    const primaryKey = `m:${primary.provider.id}/${primary.modelId}`;
-    const cooling = this.cooling.active(primaryKey);
-    const order = cooling ? [...fallbacks, primary] : [primary, ...fallbacks];
+    const keyOf = (target: ResolvedTarget) => `m:${target.provider.id}/${target.modelId}`;
+    const order = this.attemptOrder(primary, fallbacks, { documents: params.requireDocuments, nativeSearch: !!params.nativeSearch });
     for (let i = 0; ; i++) {
       const target = order[i] as ResolvedTarget;
+      // Other conversations share the record: only the rest this attempt saw may be lifted by its success.
+      const seen = this.cooling.until(keyOf(target));
       try {
         const result = await this.generateWith(target, params, target !== primary);
-        if (target === primary && cooling) this.cooling.delete(primaryKey);
+        if (seen !== 0 && this.cooling.until(keyOf(target)) === seen) this.cooling.delete(keyOf(target));
         return result;
       } catch (err) {
-        if (i === order.length - 1 || params.abortSignal?.aborted || !(err instanceof LlmError)) throw err;
-        if (target === primary && !shouldFallBack(err)) throw err;
+        if (params.abortSignal?.aborted || !(err instanceof LlmError)) throw err;
+        const next = order[i + 1];
+        // A provider edited while the request ran is asked afresh next time.
+        const unchanged = this.repos.providers.get(target.provider.id)?.updatedAt === target.provider.updatedAt;
+        if (unchanged && restsModel(err)) this.cooling.set(keyOf(target), this.now() + cooldownFor(err));
+        if (!next || (target === primary && !shouldFallBack(err))) throw err;
         if (dirty) params.onDelta?.({ type: "reset" });
-        if (target === primary) {
-          const current = this.repos.providers.get(primary.provider.id);
-          if (current?.updatedAt !== primary.provider.updatedAt) continue;
+        if (target === primary && unchanged) {
           const status = err.status;
-          this.cooling.set(primaryKey, this.now() + (status !== undefined && QUOTA_STATUSES.has(status) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS));
           const event: FallbackEvent = {
             slot: params.slot,
             from: { providerId: primary.provider.id, modelId: primary.modelId },
-            to: { providerId: fallback.provider.id, modelId: fallback.modelId },
+            to: { providerId: next.provider.id, modelId: next.modelId },
             reason: status !== undefined ? `HTTP ${status}` : "provider request failed",
             status,
           };
@@ -652,8 +698,8 @@ export class LlmRegistry implements LlmClient {
       }, () => emitted || !!params.abortSignal?.aborted);
     const caps = this.capabilities(target.provider, target.modelId);
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
-    if (params.requireDocuments && !caps.documents) throw new LlmError("This model cannot read documents.");
-    if (params.nativeSearch && caps.nativeSearch === false) throw new LlmError("Native search is disabled for this model.");
+    if (params.requireDocuments && !caps.documents) throw new LlmError("This model cannot read documents.", undefined, undefined, { kind: "unsuitable" });
+    if (params.nativeSearch && caps.nativeSearch === false) throw new LlmError("Native search is disabled for this model.", undefined, undefined, { kind: "unsuitable" });
     let partial: LlmUsage | undefined;
     const supportsVision = caps.vision;
     const wantsSchema = params.jsonSchema !== undefined && caps.jsonSchema && !this.streamRefused(`${SCHEMA_REFUSAL_PREFIX}${providerTarget}`);
@@ -773,7 +819,8 @@ export class LlmRegistry implements LlmClient {
         // A provider error can echo a rejected image payload.
         const status = err instanceof LlmError ? err.status : undefined;
         const message = status === undefined ? "provider image request failed" : `upstream HTTP ${status}: image request failed`;
-        err = err instanceof LlmError ? new LlmError(message, status) : new Error(message);
+        // What the failure says about the model outlives the replaced text.
+        err = err instanceof LlmError ? new LlmError(message, status, undefined, { retryAfterMs: err.retryAfterMs, kind: err.kind }) : new Error(message);
       }
       // Probes report their own failures; a failed candidate is not an incident.
       this.log[params.quiet ? "debug" : "warn"]("llm call failed", {
