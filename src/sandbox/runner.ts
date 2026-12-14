@@ -22,6 +22,8 @@ export const SANDBOX_MAX_WRITE_BYTES = 512 * 1024;
 export const SANDBOX_MAX_READ_BYTES = 65_536;
 export const SANDBOX_MAX_LIST_ENTRIES = 200;
 const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+/** An owner may send what a channel takes at most (`MAX_MEDIA_BYTES` of the action port): a video, a recording. */
+const OWNER_ARTIFACT_BYTES = 50 * 1024 * 1024;
 /** Where files a user sent in chat are saved, inside the caller's own workspace. */
 export const SANDBOX_INBOX_DIR = ".inbox";
 export const SANDBOX_INBOX_MAX_BYTES = 4 * 1024 * 1024;
@@ -1048,8 +1050,10 @@ export class SandboxRunner {
    */
   readArtifact(relPath: string, actor?: SandboxActor): { name: string; bytes: Uint8Array; text: boolean } {
     const { file } = this.target(this.prepare(actor), relPath, this.mount(actor));
-    const { bytes, size } = this.readBytes(file, MAX_ARTIFACT_BYTES);
-    if (size > MAX_ARTIFACT_BYTES) throw new SandboxError("File is too large (at most 10 MiB).");
+    const cap = this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES;
+    const limit = `at most ${cap / MIB} MiB`;
+    const { bytes, size } = this.readBytes(file, cap);
+    if (size > cap) throw new SandboxError(`File is too large (${limit}).`);
     const name = this.clean(path.basename(file)).replace(/[\x00-\x1F\x7F]/g, "_");
     let content: string | undefined;
     try {
@@ -1061,7 +1065,7 @@ export class SandboxRunner {
       return { name, bytes: new Uint8Array(bytes), text: false };
     }
     const scrubbed = new Uint8Array(Buffer.from(this.clean(content), "utf8"));
-    if (scrubbed.byteLength > MAX_ARTIFACT_BYTES) throw new SandboxError("The redacted file is too large (at most 10 MiB).");
+    if (scrubbed.byteLength > cap) throw new SandboxError(`The redacted file is too large (${limit}).`);
     return { name, bytes: scrubbed, text: true };
   }
 

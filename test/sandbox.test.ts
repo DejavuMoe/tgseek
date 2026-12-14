@@ -11,7 +11,7 @@ import { scopeKeyOf } from "../src/scope";
 import { ACL_TOOLS } from "../src/tools/acl";
 import { ToolExecutor } from "../src/tools/executor";
 import { createSandboxTools, SANDBOX_TOOL_NAMES } from "../src/tools/sandbox";
-import { freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
+import { BOT, freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
 
 const POSIX = process.platform !== "win32";
 const LINUX = process.platform === "linux";
@@ -299,6 +299,34 @@ describe("tool visibility and executor re-check", () => {
     expect(fake.documents.map((d) => d.filename)).toEqual(["chart.png"]);
     // Oversized or unreadable arguments stay tool errors.
     expect((await executor.execute(call("sandbox_send_file", { path: "chart.png", kind: "sticker" }), member)).isError).toBe(true);
+  });
+
+  test("only an owner sends a file to a channel, and only to a channel the bot may post in", async () => {
+    const { sandbox, executor, services, fake, repos } = toolFixture(true);
+    const owner = toolCtx(services);
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
+    repos.settings.ensureChat({ instanceId: owner.scope.instanceId, platform: "telegram", chatId: "-100555", chatType: "channel", title: "News", username: "newschan" });
+    repos.settings.ensureChat({ instanceId: owner.scope.instanceId, platform: "telegram", chatId: member.scope.chatId, chatType: "group", title: "G" });
+    // Without the right to post there, nothing is sent.
+    sandbox.writeFile("plain.txt", "hi", owner);
+    expect((await executor.execute(call("sandbox_send_file", { path: "plain.txt", channel: "@newschan" }), owner)).content).toContain("not an admin that can post");
+    fake.admins = [{ id: BOT.id, status: "admin" }];
+    const secret = "sbx-channel-secret-5521";
+    registerSecret(secret);
+    sandbox.writeFile(`notes-${secret}.txt`, `launch ${secret}`, owner);
+    sandbox.writeFile("mine.txt", "hello", member);
+    const sent = JSON.parse((await executor.execute(call("sandbox_send_file", { path: `notes-${secret}.txt`, channel: "@newschan" }), owner)).content);
+    expect(sent).toMatchObject({ sent: true, channel: "News" });
+    // What the owner's own chat would show unmasked is masked for the channel: the name and the text.
+    expect(sent.filename).not.toContain(secret);
+    expect(fake.documents.map((d) => [d.chatId, d.content])).toEqual([["-100555", "launch <redacted>"]]);
+    expect(fake.documents[0]!.filename).not.toContain(secret);
+    // A member cannot choose where a file goes, and a group is not a channel.
+    const refused = await executor.execute(call("sandbox_send_file", { path: "mine.txt", channel: "@newschan" }), member);
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toContain("Only an owner");
+    expect((await executor.execute(call("sandbox_send_file", { path: `notes-${secret}.txt`, channel: member.scope.chatId }), owner)).content).toContain("is not a channel");
+    expect(fake.documents).toHaveLength(1);
   });
 });
 
