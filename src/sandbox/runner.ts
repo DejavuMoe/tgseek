@@ -27,7 +27,10 @@ export const SANDBOX_VIEW_MAX_BYTES = 262_144;
 export const SANDBOX_VIEW_AREAS = ["owner", "all"] as const;
 export type SandboxViewArea = (typeof SANDBOX_VIEW_AREAS)[number];
 export interface SandboxViewEntry {
+  /** As shown: a registered secret in the name is masked, and such an entry cannot be opened by this name. */
   name: string;
+  /** The name was masked: the console lists the entry and offers nothing to open. */
+  masked?: true;
   type: "file" | "dir" | "symlink" | "other";
   size: number;
   mtimeMs: number;
@@ -1191,7 +1194,8 @@ export class SandboxRunner {
       const info = lstatSync(path.join(dir, name), { throwIfNoEntry: false });
       if (!info || PROTECTED_FILE.test(name)) continue;
       const type = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
-      entries.push({ name: this.clean(name), type, size: type === "file" ? info.size : 0, mtimeMs: Math.round(info.mtimeMs) });
+      const shown = this.clean(name);
+      entries.push({ name: shown, ...(shown !== name ? { masked: true as const } : {}), type, size: type === "file" ? info.size : 0, mtimeMs: Math.round(info.mtimeMs) });
     }
     return { path: display, entries, truncated: names.length > limit };
   }

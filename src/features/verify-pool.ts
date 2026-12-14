@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defaultLocale, isLocale, type Locale } from "../i18n";
 import { LOCAL_QUESTION_BANKS, pick, type LocalQuestion, type Rand } from "../i18n/verify-questions";
+import { BudgetExhaustedError } from "../llm/budget";
 import { GUARD_SYSTEM_PROMPT, guardUserPrompt } from "../llm/prompts";
 import { generateStructured, parseJsonAnswer } from "../llm/structured";
 import type { LlmClient } from "../llm/types";
@@ -29,6 +30,8 @@ const AVOID_SAMPLE = 12;
 const MIN_GAP_BETWEEN_AI_CALLS_MS = 1_500;
 const MAX_BACKOFF_MS = 10 * 60_000;
 const DUPLICATE_PAUSE_MS = 5 * 60_000;
+/** After the model budget ran out nothing is written for this long, unless the owner asks. */
+const BUDGET_PAUSE_MS = 60 * 60_000;
 /** Answers in a row the library already has, or had, before a refill cycle gives up. */
 const MAX_REPEATS_IN_A_ROW = 5;
 /** Questions that left a language's library and are remembered so that they do not come back. */
@@ -162,6 +165,8 @@ export class VerifyPool {
   private refilling = false;
   private stopped = false;
   private failures = 0;
+  /** The last attempt was refused by the model budget, not by the provider. */
+  private budgetStopped = false;
   private pausedUntil = 0;
   private lastAiCallAt = 0;
 
@@ -311,6 +316,14 @@ export class VerifyPool {
     this.stopped = true;
   }
 
+  /** What was asked for is written once a language's pause is over, without waiting for the next join. */
+  private wakeLater(locale: Locale, ms: number): void {
+    const timer = setTimeout(() => {
+      if (!this.stopped) this.refill(locale);
+    }, ms + 50);
+    (timer as { unref?: () => void }).unref?.();
+  }
+
   private missing(): number {
     let n = 0;
     for (const locale of this.wanted) {
@@ -337,6 +350,7 @@ export class VerifyPool {
       if ((repeats.get(locale) ?? 0) > MAX_REPEATS_IN_A_ROW) {
         shelf.quietUntil = now + DUPLICATE_PAUSE_MS;
         repeats.delete(locale);
+        this.wakeLater(locale, DUPLICATE_PAUSE_MS);
         this.log.warn("verify pool got too many duplicate questions, pausing refill", { pool: shelf.entries.length, locale });
         continue;
       }
@@ -344,16 +358,21 @@ export class VerifyPool {
       if (gap > 0) await Bun.sleep(gap);
       if (this.stopped) return;
       this.lastAiCallAt = Date.now();
+      this.budgetStopped = false;
       const q = await this.generateOne(locale, this.avoid(shelf));
+      if (!q && this.budgetStopped) {
+        this.pausedUntil = Date.now() + BUDGET_PAUSE_MS;
+        this.wanted.clear();
+        return;
+      }
       if (!q) {
+        // This language rests, with a longer pause each time; the others go on.
         this.failures++;
         const backoff = Math.min(MAX_BACKOFF_MS, 15_000 * 2 ** (this.failures - 1));
-        this.pausedUntil = Date.now() + backoff;
-        this.log.warn("verify pool refill failed, backing off", { failures: this.failures, backoffMs: backoff });
-        // What was asked for is written once the pause is over, without waiting for the next join.
-        const again = setTimeout(() => this.refill(locale), backoff + 50);
-        (again as { unref?: () => void }).unref?.();
-        return;
+        shelf.quietUntil = Date.now() + backoff;
+        this.log.warn("verify pool refill failed, backing off", { failures: this.failures, backoffMs: backoff, locale });
+        this.wakeLater(locale, backoff);
+        continue;
       }
       this.failures = 0;
       const key = sameAs(q.question);
@@ -404,6 +423,12 @@ export class VerifyPool {
       }
       return q;
     } catch (err) {
+      // A used-up budget is not a provider failure: nothing is retried; writing rests for an hour unless the owner asks.
+      if (err instanceof BudgetExhaustedError) {
+        this.budgetStopped = true;
+        this.log.info("verification questions are not written: the model budget is used up", { locale });
+        return null;
+      }
       this.log.debug("guard generation error", { err, locale });
       return null;
     }

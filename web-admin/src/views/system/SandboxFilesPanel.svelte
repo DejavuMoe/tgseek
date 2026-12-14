@@ -9,7 +9,7 @@
 
   /** Sandbox → Files (SB-9): a read-only look into the workspaces. Text is shown redacted; nothing here writes. */
   type Area = "owner" | "all";
-  interface Entry { name: string; type: "file" | "dir" | "symlink" | "other"; size: number; mtimeMs: number }
+  interface Entry { name: string; masked?: boolean; type: "file" | "dir" | "symlink" | "other"; size: number; mtimeMs: number }
   interface Listing { path: string; entries: Entry[]; truncated: boolean }
   interface Preview { path: string; content: string; size: number; truncated: boolean; binary: boolean; mtimeMs: number }
 
@@ -101,10 +101,12 @@
             </tr>
           </thead>
           <tbody>
-            {#each rows as entry (entry.name)}
+            {#each rows as entry, i (`${i}:${entry.name}`)}
               <tr>
                 <td class="mono">
-                  {#if entry.type === "dir"}
+                  {#if entry.masked}
+                    <span class="muted">{entry.name} ({t("sfiles.masked")})</span>
+                  {:else if entry.type === "dir"}
                     <button class="btn ghost sm" type="button" onclick={() => open(join(entry.name))}>{entry.name}/</button>
                   {:else if entry.type === "file"}
                     <button class="btn ghost sm" type="button" onclick={() => show(entry.name)}>{entry.name}</button>
@@ -115,7 +117,7 @@
                 <td class="num tnum cell-nowrap">{entry.type === "file" ? size(entry.size) : "—"}</td>
                 <td class="cell-nowrap" title={datetime(entry.mtimeMs)}>{relative(entry.mtimeMs)}</td>
                 <td class="cell-nowrap">
-                  {#if entry.type === "file"}<a class="btn sm" href={downloadHref(join(entry.name))} download={entry.name}>{t("sfiles.download")}</a>{/if}
+                  {#if entry.type === "file" && !entry.masked}<a class="btn sm" href={downloadHref(join(entry.name))} download={entry.name}>{t("sfiles.download")}</a>{/if}
                 </td>
               </tr>
             {/each}

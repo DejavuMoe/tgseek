@@ -585,7 +585,8 @@ export const sysVerifyQuestions = defineTool({
     return {
       ok: true,
       ...after,
-      writing: Math.max(0, after.target - after.size),
+      // Rotating a library that held nothing removes nothing and writes nothing.
+      writing: "removed" in after && after.removed === 0 ? 0 : Math.max(0, after.target - after.size),
       note: after.target - after.size < args.count && args.action === "generate" ? "The library is at its limit of 200 questions per language." : undefined,
     };
   },

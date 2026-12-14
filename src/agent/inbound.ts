@@ -1119,6 +1119,8 @@ export class InboundPipeline {
     let toolsRan = 0;
     // A tool that changes something ran without an error: only then may an unfinished answer say that it did.
     let acted = false;
+    // Every tool call the loop made, as the loop itself counts them for its check of a claimed action.
+    let toolCalls = 0;
     const toolRunner = t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane });
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
     const toolNotes: string[] = [];
@@ -1159,6 +1161,7 @@ export class InboundPipeline {
           maxIterations: deps.chatMaxIterations?.(),
           noMemberActions,
           onToolRun: (call, outcome) => {
+            toolCalls++;
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
             if (call.name === TOOL_LOAD || call.name === "access_report") return;
             toolsRan++;
@@ -1237,7 +1240,7 @@ export class InboundPipeline {
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
       const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
         // The same question a finished answer is asked: after tools that only read, a claim of the assistant's own.
-        || (!acted && (toolsRan > 0 ? looksLikeOwnActionClaim(written) : looksLikeUnperformedActionClaim(written)));
+        || (!acted && (toolCalls > 0 ? looksLikeOwnActionClaim(written) : looksLikeUnperformedActionClaim(written)));
       const partial = unsafe ? "" : written;
       if (partial) {
         transcript.assistant(partial);
