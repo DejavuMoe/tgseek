@@ -104,7 +104,7 @@ export class FollowupTracker {
 
 /**
  * An @handle at the start of a word, or right after a CJK character (those scripts put no space before it), where
- * what follows is not the rest of a file name or an address (`头像@2x.png`).
+ * what follows is not the rest of a file name or an address (`<name>@2x.png`).
  */
 const MENTION = /(?<![\p{L}\p{N}_.@/])@([\p{L}\p{N}_]{2,64})|(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])@([\p{L}\p{N}_]{2,64})(?![\p{L}\p{N}_]|\.[\p{L}\p{N}])/gu;
 
