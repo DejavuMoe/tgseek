@@ -660,7 +660,10 @@ export class InboundPipeline {
     if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
     if (sender.isBot || sender.kind === "chat") {
       // Not a person the bot answers, but someone else speaking all the same: the open window closes.
-      if (scope.type === "chat") this.followups.interrupted(scope.key, msg.threadId);
+      if (scope.type === "chat") {
+        if (repos.settings.getChat(scope.key)?.engagement === "strict") this.followups.forget(scope.key);
+        else this.followups.interrupted(scope.key, msg.threadId);
+      }
       return;
     }
     const hasText = Boolean(msg.text.trim());
@@ -726,6 +729,9 @@ export class InboundPipeline {
       && (msg.attachments?.some(isAudio) || msg.replyTo?.attachments?.some(isAudio)))) return;
     if (!me) return;
 
+    // A command for another bot in a group is that bot's business, whatever else the message does (a reply to the
+    // assistant, its wake word inside the other account's name).
+    if (otherBot && scope.type === "chat") return;
     const wake = decideWake(
       { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther },
       cfg,
@@ -1147,6 +1153,8 @@ export class InboundPipeline {
           this.followups.undelivered(scope.key, msg.threadId, t.caller.id);
           throw err;
         }
+        // Nothing reached the conversation (a reply that formats to nothing): no answer, no window.
+        if (replyMessageIds.length === 0) this.followups.undelivered(scope.key, msg.threadId, t.caller.id);
       } else {
         await stream.discard();
       }
@@ -1173,10 +1181,8 @@ export class InboundPipeline {
       if (partial) {
         transcript.assistant(partial);
         this.openFollowup(t);
-        const replyMessageIds = await stream.finish(partial).catch(() => {
-          this.followups.undelivered(scope.key, msg.threadId, t.caller.id);
-          return [] as string[];
-        });
+        const replyMessageIds = await stream.finish(partial).catch(() => [] as string[]);
+        if (replyMessageIds.length === 0) this.followups.undelivered(scope.key, msg.threadId, t.caller.id);
         finished("stopped", { reply: partial, replyMessageIds });
         turnLog.info("chat turn stopped by the reader; the partial reply is kept", { wake: t.wake, chars: partial.length });
         return { ...ended, ok: true, guardFired: false };

@@ -656,6 +656,11 @@ describe("group conversation turns", () => {
     await h.send(groupMsg("22", sender("-100777", { name: "Bob's channel", kind: "chat" }), "an announcement"));
     await h.send(groupMsg("23", ALICE, "and this?"));
     expect(h.llm.calls).toHaveLength(11);
+    // A command for another bot wakes nobody here, also as a reply to the assistant's own message.
+    await h.send(mention("24", ALICE));
+    await h.send(groupMsg("25", ALICE, "/help@other_bot", { replyTo: { messageId: "900", fromSelf: true } }));
+    await h.send(groupMsg("26", ALICE, "what next?"));
+    expect(h.llm.calls).toHaveLength(12);
   });
 
   test("an answer that was being written when the group turned strict opens no window", async () => {
