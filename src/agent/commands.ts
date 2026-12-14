@@ -26,7 +26,7 @@ import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "../scope";
 import { PluginToolError } from "../sdk/errors";
 
 /** The commands the core answers itself, in the order `/help` lists them. */
-export const CORE_COMMANDS = ["help", "me", "learned", "forget"] as const;
+export const CORE_COMMANDS = ["help", "me", "learned", "forget", "stop", "usage"] as const;
 export type CoreCommand = (typeof CORE_COMMANDS)[number];
 
 const COMMAND_RE = /^\/([A-Za-z][A-Za-z0-9_]{0,31})(?:@([A-Za-z0-9_.-]{1,64}))?(?:\s+([\s\S]*))?$/;
@@ -76,7 +76,10 @@ export interface CommandCall {
 }
 
 export interface CommandRouterDeps {
-  repos: Pick<Repos, "settings" | "episodes" | "lessons" | "memories">;
+  repos: Pick<Repos, "settings" | "episodes" | "lessons" | "memories"> & Partial<Pick<Repos, "usage">>;
+  /** Ends the reply being written for a caller in their own lane (`/stop`); absent: nothing can be stopped. */
+  stopTurn?: (scope: Scope, callerId: string | null, threadId?: string) => boolean;
+  now?: () => number;
   port: Pick<ActionPort, "sendHtml" | "sendPlain">;
   profiles: Pick<ProfileStore, "visibleTo" | "forget">;
   /** Plugin commands; absent: only the core's own exist. */
@@ -135,6 +138,8 @@ export class CommandRouter {
         if (matched.name === "help") await this.say(call, this.help(call, locale));
         else if (matched.name === "me") await this.say(call, this.me(call, locale));
         else if (matched.name === "learned") await this.say(call, this.learned(call, locale));
+        else if (matched.name === "stop") await this.say(call, this.stop(call, locale));
+        else if (matched.name === "usage") await this.say(call, this.usage(call, locale));
         else await this.say(call, this.forget(call, matched.parsed.args, locale));
         return;
       }
@@ -173,7 +178,10 @@ export class CommandRouter {
 
   private help(call: CommandCall, locale: Locale): string {
     const lines = [`<b>${t(locale, "chat.command.help.title")}</b>`];
-    for (const name of CORE_COMMANDS) lines.push(`/${name} — ${t(locale, `chat.command.help.${name}` as Key)}`);
+    for (const name of CORE_COMMANDS) {
+      if (name === "usage" && !this.ownerDm(call)) continue;
+      lines.push(`/${name} — ${t(locale, `chat.command.help.${name}` as Key)}`);
+    }
     for (const entry of this.deps.hooks?.commandsFor(call.scope.key) ?? []) {
       if (!entry.scopes.includes(call.scope.type) || !this.mayUse(entry, call)) continue;
       const usage = entry.usage ? ` <code>${escapeHtml(entry.usage)}</code>` : "";
@@ -304,6 +312,38 @@ export class CommandRouter {
     return lines.join("\n");
   }
 
+  private ownerDm(call: CommandCall): boolean {
+    return call.caller.isOwner && call.scope.type === "dm";
+  }
+
+  /** `/stop`: ends the answer being written for the caller; nobody stops an answer meant for someone else. */
+  private stop(call: CommandCall, locale: Locale): string {
+    // Admins posting as the group share one lane: one of them must not stop another's answer.
+    const mine = call.scope.type === "dm" || call.caller.id !== null;
+    const stopped = mine && (this.deps.stopTurn?.(call.scope, call.caller.id, call.threadId) ?? false);
+    return t(locale, stopped ? "chat.command.stop.done" : "chat.command.stop.none");
+  }
+
+  /** `/usage`: model calls, tokens and cost of the last 24 hours, for an owner in their direct chat. */
+  private usage(call: CommandCall, locale: Locale): string {
+    if (!this.ownerDm(call) || !this.deps.repos.usage) return t(locale, "chat.command.ownerDmOnly", { command: "usage" });
+    const day = this.deps.repos.usage.summarize((this.deps.now?.() ?? Date.now()) - 86_400_000);
+    const n = (value: number) => value.toLocaleString("en-US");
+    const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(micro < 10_000 ? 4 : 2)}`;
+    const lines = [
+      `<b>${t(locale, "chat.command.usage.title")}</b>`,
+      t(locale, "chat.command.usage.calls", { calls: n(day.calls), failures: n(day.failures) }),
+      t(locale, "chat.command.usage.tokens", { input: n(day.inputTokens), output: n(day.outputTokens), cached: n(day.cachedTokens) }),
+      t(locale, "chat.command.usage.cost", { cost: usd(day.costMicroUsd ?? 0) }),
+    ];
+    const busiest = [...day.byModel].sort((a, b) => b.calls - a.calls).slice(0, 5);
+    for (const m of busiest) {
+      lines.push(`• <code>${escapeHtml(m.modelId)}</code> — ${t(locale, "chat.command.usage.model", { calls: n(m.calls), failures: n(m.failures), cost: usd(m.costMicroUsd ?? 0) })}`);
+    }
+    lines.push("", `<i>${t(locale, "chat.command.usage.footer")}</i>`);
+    return lines.join("\n");
+  }
+
   private forget(call: CommandCall, args: string, locale: Locale): string {
     const { caller, scope } = call;
     if (caller.id === null) return t(locale, "chat.command.forget.anonymous");
@@ -317,10 +357,11 @@ export class CommandRouter {
   /**
    * The list a platform may show in its command menu for one channel
    * instance: the core's own commands, and those of plugins that are on by
-   * default or switched on in a conversation of that instance.
+   * default or switched on in a conversation of that instance. `/usage` works
+   * only for an owner in their direct chat and is left out of a list every member sees.
    */
   menu(locale: Locale, offered: (pluginId: string) => boolean): ChannelCommand[] {
-    const list: ChannelCommand[] = CORE_COMMANDS.map((name) => ({ name, description: t(locale, `chat.command.help.${name}` as Key) }));
+    const list: ChannelCommand[] = CORE_COMMANDS.filter((name) => name !== "usage").map((name) => ({ name, description: t(locale, `chat.command.help.${name}` as Key) }));
     for (const entry of this.deps.hooks?.allCommands() ?? []) {
       if (offered(entry.pluginId)) list.push({ name: entry.name, description: this.describe(entry, locale) });
     }

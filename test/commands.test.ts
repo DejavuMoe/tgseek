@@ -16,7 +16,7 @@ import { Logger } from "../src/logger";
 import { ProfileStore } from "../src/memory/profile";
 import { PluginHooks, type CommandInvocation, type PluginCommandEntry } from "../src/plugins/hooks";
 import { PluginScopes } from "../src/plugins/scopes";
-import { scopeFromKey, type Capability } from "../src/scope";
+import { scopeFromKey, type Capability, type Scope } from "../src/scope";
 import { PluginToolError } from "../src/sdk/errors";
 import { createToolExecutor } from "../src/tools";
 import { TaskTracker } from "../src/util/tasks";
@@ -61,7 +61,7 @@ function entry(pluginId: string, name: string, over: Partial<PluginCommandEntry>
   };
 }
 
-function world(opts: { failSend?: boolean; scrub?: (text: string) => string } = {}) {
+function world(opts: { failSend?: boolean; scrub?: (text: string) => string; stopTurn?: (scope: Scope, callerId: string | null, threadId?: string) => boolean; now?: () => number } = {}) {
   const repos = freshRepos();
   const scopes = new PluginScopes(repos.pluginScopes);
   const hooks = new PluginHooks({ scopes, log: silentLog });
@@ -81,7 +81,7 @@ function world(opts: { failSend?: boolean; scrub?: (text: string) => string } = 
   };
   const log = new RecordingLogger({ test: true });
   const warnings = log.warnings;
-  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, ...(opts.scrub ? { scrub: opts.scrub } : {}), log });
+  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, ...(opts.scrub ? { scrub: opts.scrub } : {}), ...(opts.stopTurn ? { stopTurn: opts.stopTurn } : {}), ...(opts.now ? { now: opts.now } : {}), log });
   /** Matches and runs `text` as `caller` would send it; returns what the bot said (null: not a command here). */
   const send = async (text: string, scopeKey: string, caller: Partial<Omit<CommandCall["caller"], "caps">> & { caps?: Iterable<Capability> } = {}, extra: Partial<CommandCall> = {}) => {
     const scope = scopeFromKey(scopeKey);
@@ -278,6 +278,7 @@ describe("/help", () => {
       `/me — ${t("en", "chat.command.help.me")}`,
       `/learned — ${t("en", "chat.command.help.learned")}`,
       `/forget — ${t("en", "chat.command.help.forget")}`,
+      `/stop — ${t("en", "chat.command.help.stop")}`,
       "/hello <code>&lt;name&gt;</code> — Greets &lt;you&gt; in English",
     ]);
 
@@ -694,6 +695,7 @@ describe("the command menu", () => {
       { name: "me", description: t("en", "chat.command.help.me") },
       { name: "learned", description: t("en", "chat.command.help.learned") },
       { name: "forget", description: t("en", "chat.command.help.forget") },
+      { name: "stop", description: t("en", "chat.command.help.stop") },
       { name: "hello", description: "Hello in English" },
     ]);
     for (let i = 0; i < 60; i++) w.hooks.registerCommand(entry("tooly", `cmd${String(i).padStart(2, "0")}`));
@@ -845,5 +847,70 @@ describe("commands in the inbound pipeline", () => {
     await p.deliver("/help", undefined, { messageId: "owner-1" });
     expect(p.repos.messages.get(OWNER_DM, "owner-1")).not.toBeNull();
     p.shutdown.abort();
+  });
+});
+
+describe("/stop", () => {
+  test("ends the answer of the caller's own lane and says so; nothing to stop is said too", async () => {
+    const asked: Array<[string, string | null, string | undefined]> = [];
+    let writing = true;
+    const w = world({ stopTurn: (scope, callerId, threadId) => { asked.push([scope.key, callerId, threadId]); return writing; } });
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    expect((await w.send("/stop", GROUP_SCOPE, {}, { threadId: "t9" }))![0]!.text).toBe(t("en", "chat.command.stop.done"));
+    writing = false;
+    expect((await w.send("/stop", GROUP_SCOPE))![0]!.text).toBe(t("en", "chat.command.stop.none"));
+    // Always the caller's own id and topic: there is no argument that names someone else.
+    expect((await w.send("/stop 99", GROUP_SCOPE, { id: "8" }))![0]!.text).toBe(t("en", "chat.command.stop.none"));
+    expect(asked).toEqual([[GROUP_SCOPE, ALICE, "t9"], [GROUP_SCOPE, ALICE, undefined], [GROUP_SCOPE, "8", undefined]]);
+  });
+
+  test("a caller without an id stops nothing in a group; a router without the hook stops nothing", async () => {
+    let asked = 0;
+    const w = world({ stopTurn: () => { asked += 1; return true; } });
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    expect((await w.send("/stop", GROUP_SCOPE, { id: null }))![0]!.text).toBe(t("en", "chat.command.stop.none"));
+    expect(asked).toBe(0);
+    const bare = world();
+    knownChat(bare.repos, GROUP_SCOPE, "en");
+    expect((await bare.send("/stop", GROUP_SCOPE))![0]!.text).toBe(t("en", "chat.command.stop.none"));
+  });
+});
+
+describe("/usage", () => {
+  const NOW = 1_800_000_000_000;
+
+  test("an owner in their direct chat gets the last 24 hours; nobody else gets a number", async () => {
+    const w = world({ now: () => NOW });
+    knownChat(w.repos, OWNER_DM, "en");
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    knownChat(w.repos, dmScope(ALICE), "en");
+    const base = { slot: "chat", providerId: "p1", scopeKey: GROUP_SCOPE };
+    w.repos.usage.record({ ...base, createdAt: NOW - 3_600_000, modelId: "big <model>", inputTokens: 1200, outputTokens: 300, cachedTokens: 1000, costMicroUsd: 2_500_000 });
+    w.repos.usage.record({ ...base, createdAt: NOW - 7_200_000, modelId: "big <model>", ok: false });
+    w.repos.usage.record({ ...base, createdAt: NOW - 60_000, modelId: "small", inputTokens: 50, outputTokens: 5, costMicroUsd: 1_200 });
+    // Older than a day: not counted.
+    w.repos.usage.record({ ...base, createdAt: NOW - 90_000_000, modelId: "small", inputTokens: 9_999_999, costMicroUsd: 99_000_000 });
+
+    const refusal = t("en", "chat.command.ownerDmOnly", { command: "usage" });
+    expect((await w.send("/usage", GROUP_SCOPE, { id: OWNER_ID, isOwner: true }))![0]!.text).toBe(refusal);
+    expect((await w.send("/usage", dmScope(ALICE)))![0]!.text).toBe(refusal);
+    expect((await w.send("/usage", GROUP_SCOPE, { caps: ["chat", "mod", "acl"], isAdmin: true }))![0]!.text).toBe(refusal);
+
+    const text = (await w.send("/usage", OWNER_DM, { id: OWNER_ID, isOwner: true }))![0]!.text;
+    expect(text.split("\n")).toEqual([
+      `<b>${t("en", "chat.command.usage.title")}</b>`,
+      t("en", "chat.command.usage.calls", { calls: "3", failures: "1" }),
+      t("en", "chat.command.usage.tokens", { input: "1,250", output: "305", cached: "1,000" }),
+      t("en", "chat.command.usage.cost", { cost: "$2.50" }),
+      `• <code>big &lt;model&gt;</code> — ${t("en", "chat.command.usage.model", { calls: "2", failures: "1", cost: "$2.50" })}`,
+      `• <code>small</code> — ${t("en", "chat.command.usage.model", { calls: "1", failures: "0", cost: "$0.0012" })}`,
+      "",
+      `<i>${t("en", "chat.command.usage.footer")}</i>`,
+    ]);
+
+    // The help lists it only where it works.
+    expect((await w.send("/help", OWNER_DM, { id: OWNER_ID, isOwner: true }))![0]!.text).toContain("/usage — ");
+    expect((await w.send("/help", GROUP_SCOPE, { id: OWNER_ID, isOwner: true }))![0]!.text).not.toContain("/usage");
+    expect((await w.send("/help", dmScope(ALICE)))![0]!.text).not.toContain("/usage");
   });
 });

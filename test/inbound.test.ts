@@ -1286,6 +1286,33 @@ describe("streamed replies (CV-1)", () => {
     expect(h.llm.calls.at(-1)!.messages.map((m) => messageTextOf(m.content)).join("\n")).toContain(kept);
   });
 
+  test("/stop ends the turn of the caller's own lane and keeps what was written; another member's turn goes on", async () => {
+    const ended: FinishedTurn[] = [];
+    const h = harness({
+      reply: () => ({ chunks: ["One. ", "Two. ", "Three. ", "Four. ", "Five. ", "Six. ", "Seven. ", "Eight."] }),
+      extra: { streamTiming: { editIntervalMs: 5, editMinNewChars: 3 }, learning: { turnEnded: (turn: FinishedTurn) => void ended.push(turn), onReaction: () => false } },
+    });
+    h.llm.chunkDelayMs = 30;
+    // Nothing is being written yet.
+    expect(h.pipeline.stopTurn(group, ALICE.id)).toBe(false);
+    await h.dispatch(mention("10", ALICE));
+    await h.dispatch(mention("11", BOB));
+    await Bun.sleep(100);
+    // Another topic of the same member, and a caller without an id, are other lanes.
+    expect(h.pipeline.stopTurn(group, ALICE.id, "9")).toBe(false);
+    expect(h.pipeline.stopTurn(group, null)).toBe(false);
+    expect(h.pipeline.stopTurn(group, ALICE.id)).toBe(true);
+    expect(await h.tasks.idle(5_000)).toBe(true);
+    const alice = h.editsOf(h.placeholderFor.get("10")!).at(-1)!;
+    expect(alice).toStartWith("One.");
+    expect(alice).not.toContain("Eight.");
+    expect(h.editsOf(h.placeholderFor.get("11")!).at(-1)).toBe("One. Two. Three. Four. Five. Six. Seven. Eight.");
+    expect(ended.map((turn) => turn.status).sort()).toEqual(["ok", "stopped"]);
+    // The turn is over: a second /stop finds nothing, and no error notice was posted.
+    expect(h.pipeline.stopTurn(group, ALICE.id)).toBe(false);
+    expect(h.fake.callsOf("send")).toHaveLength(2);
+  });
+
   test("a chat with streaming switched off asks for the whole answer at once", async () => {
     const h = harness({ reply: () => ({ chunks: ["never ", "streamed"] }), extra: { streamTiming: { draftIntervalMs: 5 } } });
     h.fake.handlers.sendDraft = () => true;

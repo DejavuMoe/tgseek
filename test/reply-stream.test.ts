@@ -216,6 +216,43 @@ describe("draft previews (direct chat)", () => {
   });
 });
 
+describe("a turn stopped by its reader (/stop)", () => {
+  test("in a group the generation is cancelled and what was written stays as the reply", async () => {
+    const f = fakePort();
+    const s = stream("edit", f.port, { scopeKey: "main:chat:-1", editIntervalMs: 20, editMinNewChars: 5 });
+    s.start();
+    await settle(5);
+    s.sink!.text("Part one. Part **two and thr");
+    await settle(40);
+    expect(s.stopped).toBe(false);
+    expect(s.signal.aborted).toBe(false);
+    expect(s.stop()).toBe(true);
+    expect(s.stopped).toBe(true);
+    expect(s.signal.aborted).toBe(true);
+    expect(s.partial()).toBe("Part one. Part **two and**");
+    const ids = await s.finish(s.partial());
+    expect(ids).toEqual(["100"]);
+    expect(f.of("replace").at(-1)!.text).toBe("Part one. Part **two and**");
+    // The turn has ended: there is nothing left to stop.
+    expect(s.stop()).toBe(false);
+  });
+
+  test("a draft and a reply without a preview are stopped the same way", async () => {
+    const draft = stream("draft", fakePort().port);
+    draft.start();
+    await settle(5);
+    expect(draft.stop()).toBe(true);
+    expect(draft.signal.aborted).toBe(true);
+    expect(draft.partial()).toBe("");
+    const none = stream("none", fakePort().port);
+    none.start();
+    expect(none.stop()).toBe(true);
+    expect(none.signal.aborted).toBe(true);
+    none.abort();
+    expect(none.stop()).toBe(false);
+  });
+});
+
 describe("placeholder edits (group)", () => {
   test("the placeholder is edited seldom and only for enough new text, then becomes the reply", async () => {
     const f = fakePort();

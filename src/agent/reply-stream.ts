@@ -94,6 +94,8 @@ export class ReplyStream {
 
   private placeholder: Promise<string | undefined> = Promise.resolve(undefined);
   private placeholderId?: string;
+  private halted = false;
+  private readonly halting: AbortSignal;
   private placeholderAsked = false;
   private editing?: Promise<void>;
   private lastEditAt = -Infinity;
@@ -111,6 +113,7 @@ export class ReplyStream {
     this.draft = opts.mode === "draft"
       ? new DraftStreamer(opts.port, opts.scopeKey, { ...opts.reply, intervalMs: this.draftIntervalMs, markdown: true })
       : null;
+    this.halting = this.draft ? AbortSignal.any([this.draft.signal, this.never.signal]) : this.never.signal;
     if (opts.streaming && opts.mode !== "none") {
       this.sink = {
         text: (delta) => this.onText(delta),
@@ -120,14 +123,22 @@ export class ReplyStream {
     }
   }
 
-  /** Aborted when the reader stops the draft, and by `abort()`. Generation should stop with it. */
+  /** Aborted when the reader stops the draft or the turn (`stop()`), and by `abort()`. Generation should stop with it. */
   get signal(): AbortSignal {
-    return this.draft?.signal ?? this.never.signal;
+    return this.halting;
   }
 
-  /** The reader stopped the draft on the platform. */
+  /** The reader stopped the draft on the platform, or the turn with `/stop`. */
   get stopped(): boolean {
-    return this.draft?.stopped ?? false;
+    return this.halted || (this.draft?.stopped ?? false);
+  }
+
+  /** The reader asked for the turn to end (`/stop`): what was written so far is kept as the reply, as with a stopped draft. */
+  stop(): boolean {
+    if (this.closed) return false;
+    this.halted = true;
+    this.never.abort();
+    return true;
   }
 
   /** Shows the first sign of life: the "thinking" draft, or the placeholder message that later becomes the reply. */

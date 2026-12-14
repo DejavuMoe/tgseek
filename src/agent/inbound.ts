@@ -549,6 +549,9 @@ interface TurnInput {
   caller: PromptInput["caller"];
 }
 
+/** How many lanes keep the entry of their last reply for `/stop`. */
+const LIVE_STREAMS_MAX = 500;
+
 /**
  * Turns are serialized per lane (`turnQueueKey`: per DM, or per caller and
  * thread in groups) and globally bounded, so one member's long turn never
@@ -560,6 +563,8 @@ export class InboundPipeline {
   private readonly lastRandomAt = new Map<string, number>();
   /** Who the bot last answered in each group thread: their next messages may wake it (engagement mode `followup`). */
   private readonly followups = new FollowupTracker();
+  /** The reply being written in each lane, for `/stop`. */
+  private readonly live = new Map<string, ReplyStream>();
   /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
   private readonly rateNoticeUntil = new Map<string, number>();
   /** Members who joined and still answer the quiz: who they are, until they pass or leave. */
@@ -1037,6 +1042,11 @@ export class InboundPipeline {
       ...deps.streamTiming,
     });
     stream.start();
+    // `/stop` reaches the turn of its own lane through here.
+    this.live.delete(lane);
+    this.live.set(lane, stream);
+    // Ended turns leave their entry behind; the oldest go once there are many.
+    while (this.live.size > LIVE_STREAMS_MAX) this.live.delete(this.live.keys().next().value!);
     const turnSignal = AbortSignal.any([deps.shutdown, stream.signal]);
     let toolsRan = 0;
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
@@ -1154,7 +1164,8 @@ export class InboundPipeline {
         return { ...ended, ok: true, guardFired: false };
       }
       stream.abort();
-      turnLog.error("chat turn failed", { wake: t.wake, err });
+      if (stream.stopped) turnLog.info("chat turn stopped by the reader before an answer", { wake: t.wake });
+      else turnLog.error("chat turn failed", { wake: t.wake, err });
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
       if (err instanceof BudgetExhaustedError) {
         // The budget ran out while the turn was working: the same notices as for a turn that never started.
@@ -1170,6 +1181,15 @@ export class InboundPipeline {
       }
       return { ...ended, ok: false, guardFired: false, error: err };
     }
+  }
+
+  /**
+   * Ends the reply being written for this caller in this conversation and topic (`/stop`). Only the caller's own
+   * lane: nobody stops an answer meant for someone else. What was written so far is kept as the reply. False when
+   * nothing is being written.
+   */
+  stopTurn(scope: Scope, callerId: string | null, threadId?: string): boolean {
+    return this.live.get(turnQueueKey(scope, callerId, threadId))?.stop() ?? false;
   }
 
   /** Tells the observer a turn ended; an observer that throws never reaches the pipeline. */

@@ -589,7 +589,9 @@ async function main(): Promise<void> {
     search,
     kbImporters: kbSync,
   };
-  const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, scrub: redactOutbound, log: log.child({ mod: "commands" }) });
+  const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, scrub: redactOutbound, log: log.child({ mod: "commands" }),
+    stopTurn: (scope, callerId, threadId) => inbound.stopTurn(scope, callerId, threadId),
+  });
   const inbound = new InboundPipeline({
     timeZone: config.timeZone,
     repos,
