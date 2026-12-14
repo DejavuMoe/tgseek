@@ -548,15 +548,15 @@ interface TurnInput {
 }
 
 /**
- * What a mention of the assistant may look like in a message's text: its username and its platform id (a mention
- * written as `<@id>`). Its display name and that name's first word count only on a platform without usernames,
- * and only in a message the platform itself marked as mentioning the assistant: a word of the display name may
- * be someone else's name.
+ * What a mention of the assistant may look like in a message's text: its username, and in a message the platform
+ * itself marked as mentioning the assistant also its platform id (a mention written as `<@id>`) and, on a platform
+ * without usernames, its display name and that name's first word. Outside such a message an id or a word of the
+ * display name may be someone else's name.
  */
 function ownHandles(me: ChannelIdentity | undefined, mentioned: boolean): Array<string | undefined> {
   if (!me) return [];
-  if (me.username || !mentioned) return [me.username, me.id];
-  return [me.id, me.name, me.name.trim().split(/\s+/)[0]];
+  if (!mentioned) return [me.username];
+  return me.username ? [me.username, me.id] : [me.id, me.name, me.name.trim().split(/\s+/)[0]];
 }
 
 /** How many recent messages are remembered against a second delivery. */
