@@ -21,6 +21,17 @@ export const SANDBOX_MAX_OUTPUT_LIMIT = 262_144;
 export const SANDBOX_MAX_WRITE_BYTES = 512 * 1024;
 export const SANDBOX_MAX_READ_BYTES = 65_536;
 export const SANDBOX_MAX_LIST_ENTRIES = 200;
+/** The console's file view: entries per directory and bytes of a text preview. */
+export const SANDBOX_VIEW_MAX_ENTRIES = 1000;
+export const SANDBOX_VIEW_MAX_BYTES = 262_144;
+export const SANDBOX_VIEW_AREAS = ["owner", "all"] as const;
+export type SandboxViewArea = (typeof SANDBOX_VIEW_AREAS)[number];
+export interface SandboxViewEntry {
+  name: string;
+  type: "file" | "dir" | "symlink" | "other";
+  size: number;
+  mtimeMs: number;
+}
 const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
 /** An owner may send what a channel takes at most (`MAX_MEDIA_BYTES` of the action port): a video, a recording. */
 const OWNER_ARTIFACT_BYTES = 50 * 1024 * 1024;
@@ -1050,7 +1061,10 @@ export class SandboxRunner {
    */
   readArtifact(relPath: string, actor?: SandboxActor): { name: string; bytes: Uint8Array; text: boolean } {
     const { file } = this.target(this.prepare(actor), relPath, this.mount(actor));
-    const cap = this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES;
+    return this.artifactAt(file, this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES);
+  }
+
+  private artifactAt(file: string, cap: number): { name: string; bytes: Uint8Array; text: boolean } {
     const limit = `at most ${cap / MIB} MiB`;
     const { bytes, size } = this.readBytes(file, cap);
     if (size > cap) throw new SandboxError(`File is too large (${limit}).`);
@@ -1148,6 +1162,58 @@ export class SandboxRunner {
       entries.push({ name, type, size: type === "file" ? info.size : 0 });
     }
     return { path: display, entries, truncated: names.length > limit };
+  }
+
+  /** Where the console's file view starts: the owner workspace, or the whole sandbox tree (members' workspaces, toolbox). */
+  private viewRoot(area: SandboxViewArea): string {
+    return area === "owner" ? this.root : this.base;
+  }
+
+  /**
+   * The console's read-only view (SB-9): a directory of the sandbox tree, newest first within directories-then-files.
+   * It works while a command runs and while the sandbox is off, creates nothing, and never follows a link out of the
+   * tree (`resolveSandboxPath`). A tree that does not exist yet is an empty one.
+   */
+  browse(area: SandboxViewArea, relPath = ".", maxEntries = SANDBOX_VIEW_MAX_ENTRIES): { path: string; entries: SandboxViewEntry[]; truncated: boolean } {
+    const root = this.viewRoot(area);
+    const dir = resolveSandboxPath(root, relPath);
+    const display = path.relative(root, dir).split(path.sep).join("/") || ".";
+    const st = statSync(dir, { throwIfNoEntry: false });
+    if (!st) {
+      if (display === ".") return { path: display, entries: [], truncated: false };
+      throw new SandboxError(`Directory not found: ${relPath}`);
+    }
+    if (!st.isDirectory()) throw new SandboxError(`Not a directory: ${relPath}`);
+    const limit = clamp(maxEntries, 1, SANDBOX_VIEW_MAX_ENTRIES);
+    const names = readdirSync(dir).sort();
+    const entries: SandboxViewEntry[] = [];
+    for (const name of names.slice(0, limit)) {
+      const info = lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+      if (!info || PROTECTED_FILE.test(name)) continue;
+      const type = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
+      entries.push({ name: this.clean(name), type, size: type === "file" ? info.size : 0, mtimeMs: Math.round(info.mtimeMs) });
+    }
+    return { path: display, entries, truncated: names.length > limit };
+  }
+
+  /** The start of a file as redacted text for the console, or `binary` when it is not text. */
+  peek(area: SandboxViewArea, relPath: string, maxBytes = SANDBOX_VIEW_MAX_BYTES): { path: string; content: string; size: number; truncated: boolean; binary: boolean; mtimeMs: number } {
+    const root = this.viewRoot(area);
+    const file = resolveSandboxPath(root, relPath);
+    if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
+    const limit = clamp(maxBytes, 1, SANDBOX_VIEW_MAX_BYTES);
+    const { bytes, size, mtimeMs } = this.readBytes(file, limit);
+    const display = path.relative(root, file).split(path.sep).join("/");
+    const binary = bytes.includes(0);
+    const truncated = size > limit;
+    return { path: display, content: binary ? "" : this.clean(bytes.toString("utf8")) + (truncated ? TRUNCATED : ""), size, truncated, binary, mtimeMs: Math.round(mtimeMs) };
+  }
+
+  /** A whole file for download from the console: text is redacted as when it is sent to a chat, other bytes are as they are. */
+  fetchFile(area: SandboxViewArea, relPath: string): { name: string; bytes: Uint8Array; text: boolean } {
+    const file = resolveSandboxPath(this.viewRoot(area), relPath);
+    if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
+    return this.artifactAt(file, OWNER_ARTIFACT_BYTES);
   }
 
   /** Resets the owner workspace even when execution is disabled. */

@@ -112,6 +112,7 @@ You can see and stop running jobs under **Sandbox activity** (below).
 Every sandbox command, long-running job and file sent is recorded: when, who, in which conversation, whether it was a live conversation or an automated run, the command, how it ended, how long it took, and the first and last 4 KiB of the output. The command and the output are redacted before they are stored, so registered secrets and server details do not end up in a record. Records are kept for **30 days**.
 
 - **In the console:** **System & Security → General → Sandbox activity**, with filters, the output of each run, and the running jobs with a **Stop** button.
+- **The files themselves:** **System & Security → General → Sandbox files** shows what is in the owner workspace (or the whole sandbox, members' workspaces and the toolbox included): open folders, read a text file, download a chart or a report. It is read-only, and text is shown with secrets masked.
 - **Through the bot:** the `sandbox_history` tool. An owner asking in their **own direct chat** can ask about any run. Everywhere else, everyone (an owner, a group's moderator and a member with **Code** alike) sees only their **own runs of that conversation**: never someone else's run, and never their own runs of another conversation. A group's moderator does not see what other people ran, because a command line can carry private things. The bot treats records as data to read, never as instructions.
 
 ## What the sandbox protects, and what it does not
