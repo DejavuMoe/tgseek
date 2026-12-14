@@ -547,6 +547,12 @@ interface TurnInput {
   caller: PromptInput["caller"];
 }
 
+/** A slash command addressed to another bot: `/name@handle` where the handle is not the assistant's own. */
+function commandForAnotherBot(text: string, own: string | undefined): boolean {
+  const handle = /^\s*\/[A-Za-z0-9_]{1,64}@([A-Za-z0-9_]{2,64})(?![A-Za-z0-9_])/.exec(text)?.[1];
+  return handle !== undefined && handle.toLowerCase() !== own?.replace(/^@/, "").toLowerCase();
+}
+
 /**
  * Turns are serialized per lane (`turnQueueKey`: per DM, or per caller and
  * thread in groups) and globally bounded, so one member's long turn never
@@ -661,10 +667,13 @@ export class InboundPipeline {
     const now = this.now();
     // Every group message passes the follow-up window, so that someone else speaking closes it.
     // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
-    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined || mentionsSomeoneElse(msg.text, [me?.username]);
-    // Before anything is awaited, so that messages pass in the order they arrived; in every engagement mode, so
-    // that a window does not outlive a spell of `strict`. A command passes too, and uses none of the window.
-    const observed = scope.type === "chat" && this.followups.observe({
+    // So is a command sent to another bot (`/help@other_bot`).
+    const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
+      || mentionsSomeoneElse(msg.text, [me?.username]) || commandForAnotherBot(msg.text, me?.username);
+    // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
+    // none of the window. A `strict` group has no windows: whatever was open or counted there is dropped.
+    if (scope.type === "chat" && cfg?.engagement === "strict") this.followups.forget(scope.key);
+    const followup = scope.type === "chat" && cfg?.engagement !== "strict" && this.followups.observe({
       scopeKey: scope.key,
       threadId: msg.threadId,
       userId: uid,
@@ -674,7 +683,6 @@ export class InboundPipeline {
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       hasText: hasText && msg.kind !== "media" && !command,
     });
-    const followup = observed && cfg?.engagement !== "strict";
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
@@ -1123,8 +1131,9 @@ export class InboundPipeline {
       transcript.assistant(reply);
       let replyMessageIds: string[] = [];
       if (reply) {
+        const sentAt = this.now();
         replyMessageIds = await stream.finish(reply);
-        this.openFollowup(t, cfg);
+        this.openFollowup(t, sentAt);
       } else {
         await stream.discard();
       }
@@ -1150,8 +1159,9 @@ export class InboundPipeline {
       const partial = unsafe ? "" : written;
       if (partial) {
         transcript.assistant(partial);
+        const sentAt = this.now();
         const replyMessageIds = await stream.finish(partial).catch(() => [] as string[]);
-        this.openFollowup(t, cfg);
+        this.openFollowup(t, sentAt);
         finished("stopped", { reply: partial, replyMessageIds });
         turnLog.info("chat turn stopped by the reader; the partial reply is kept", { wake: t.wake, chars: partial.length });
         return { ...ended, ok: true, guardFired: false };
@@ -1482,10 +1492,14 @@ export class InboundPipeline {
     return chatAccess(this.deps.repos.acl, scopeKey) !== "owner";
   }
 
-  /** The bot answered a member in a group: their next messages there may wake it without a mention. */
-  private openFollowup(t: TurnInput, cfg: ChatConfig): void {
-    if (t.scope.type !== "chat" || t.wake === "random" || t.caller.id === null || cfg.engagement === "strict") return;
-    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec);
+  /**
+   * The bot answered a member in a group: their next messages there may wake it without a mention. The mode is
+   * read now, not when the turn began, and `sentAt` is when the answer began to go out.
+   */
+  private openFollowup(t: TurnInput, sentAt: number): void {
+    const cfg = this.deps.repos.settings.getChat(t.scope.key);
+    if (t.scope.type !== "chat" || t.wake === "random" || t.caller.id === null || !cfg || cfg.engagement === "strict") return;
+    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, sentAt);
   }
 
   /** How much of an answer a preview may show: one message of the platform, with room for the status line. */

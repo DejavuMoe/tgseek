@@ -114,6 +114,8 @@ describe("mentions of someone else", () => {
     ["josé@my-domain.com", false],
     ["jose\u0301@my-domain.com", false],
     ["josé@xn--bcher-kva.de", false],
+    ["https://example.org/café@v2/_assets/logo.svg", false],
+    ["josé@bu\u0308cher.de", false],
     ["这个问@小明…你看", true],
     ["café@2x-dark.png", false],
     ["https://example.org/café@v2/file", false],
@@ -291,5 +293,19 @@ describe("answers that land late", () => {
     tracker.addressed(SCOPE, undefined, ALICE);
     answer(tracker, 12);
     expect(say(tracker, 13)).toBe(true);
+  });
+
+  test("someone else who spoke while the answer was going out has already closed the window", () => {
+    const tracker = new FollowupTracker();
+    // The answer began to go out at 10 s; Bob spoke at 11 s; the delivery reported back at 12 s.
+    expect(say(tracker, 11, { userId: BOB })).toBe(false);
+    tracker.answered(SCOPE, undefined, ALICE, 12 * SEC, 180, 10 * SEC);
+    expect(say(tracker, 13)).toBe(false);
+    // Alice's own message in that time, or Bob's before it, closes nothing.
+    const own = new FollowupTracker();
+    expect(say(own, 9, { userId: BOB })).toBe(false);
+    expect(say(own, 11)).toBe(false);
+    own.answered(SCOPE, undefined, ALICE, 12 * SEC, 180, 10 * SEC);
+    expect(say(own, 13)).toBe(true);
   });
 });

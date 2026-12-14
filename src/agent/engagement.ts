@@ -48,14 +48,20 @@ export class FollowupTracker {
    * that changed longest ago go first, and a count that went starts at zero.
    */
   private readonly spent = new Map<string, number>();
+  /** Who spoke last in each conversation and thread, and when. */
+  private readonly last = new Map<string, { userId: string | null; at: number }>();
 
   /**
    * The assistant answered `userId` in this conversation and thread: their next
    * messages may follow up until the window ends, as far as their count allows.
+   * `since` is when the answer began to go out: someone else who spoke from then
+   * on has already closed the window, however long the delivery took to report back.
    */
-  answered(scopeKey: string, threadId: string | undefined, userId: string, now: number, windowSec: number): void {
+  answered(scopeKey: string, threadId: string | undefined, userId: string, now: number, windowSec: number, since = now): void {
     const key = keyOf(scopeKey, threadId);
     this.windows.delete(key);
+    const last = this.last.get(key);
+    if (last && last.userId !== userId && last.at >= since) return;
     this.windows.set(key, { userId, until: now + windowSec * 1_000 });
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
   }
@@ -71,6 +77,9 @@ export class FollowupTracker {
    */
   observe(m: FollowupMessage): boolean {
     const key = keyOf(m.scopeKey, m.threadId);
+    this.last.delete(key);
+    this.last.set(key, { userId: m.userId, at: m.now });
+    while (this.last.size > MAX_WINDOWS) this.last.delete(this.last.keys().next().value!);
     // Addressing the assistant wakes it anyway, and the count starts over.
     if (m.addressesBot) this.addressed(m.scopeKey, m.threadId, m.userId);
     const open = this.windows.get(key);
@@ -90,11 +99,12 @@ export class FollowupTracker {
     return true;
   }
 
-  /** Closes every window of a conversation (its engagement mode changed). */
+  /** Closes every window of a conversation and drops its counts (it is in `strict` mode: nothing follows up). */
   forget(scopeKey: string): void {
     const prefix = `${scopeKey}\n`;
     for (const key of this.windows.keys()) if (key.startsWith(prefix)) this.windows.delete(key);
     for (const key of this.spent.keys()) if (key.startsWith(prefix)) this.spent.delete(key);
+    for (const key of this.last.keys()) if (key.startsWith(prefix)) this.last.delete(key);
   }
 }
 
@@ -102,7 +112,7 @@ export class FollowupTracker {
  * An @handle at the start of a word, or right after a letter or digit of a script other than basic Latin (many scripts put
  * no space before it), where what follows is not the rest of a file name or an address (`<name>@2x.png`).
  */
-const MENTION = /(?<![\p{L}\p{M}\p{N}_.@/])@([\p{L}\p{N}_]{2,64})|(?<=[^\x00-\x7F])(?<=[\p{L}\p{M}\p{N}])@([\p{L}\p{N}_]{2,64})(?![\p{L}\p{N}_]|(?:[./]|-+)[\p{L}\p{N}])/gu;
+const MENTION = /(?<![\p{L}\p{M}\p{N}_.@/])@([\p{L}\p{N}_]{2,64})|(?<=[^\x00-\x7F])(?<=[\p{L}\p{M}\p{N}])@([\p{L}\p{N}_]{2,64})(?![\p{L}\p{M}\p{N}_]|\.[\p{L}\p{N}]|-+[\p{L}\p{N}]|\/\S)/gu;
 
 /**
  * Whether a text @-mentions an account other than the assistant's own.

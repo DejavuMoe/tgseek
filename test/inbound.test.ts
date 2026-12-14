@@ -634,6 +634,34 @@ describe("group conversation turns", () => {
     h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
     await h.send(groupMsg("11", ALICE, "are you still there"));
     expect(h.llm.calls).toHaveLength(7);
+    // Nor does Alice's own message during strict mode keep one, or spend a follow-up.
+    await h.send(mention("12", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+    await h.send(groupMsg("13", ALICE, "ignored in strict"));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("14", ALICE, "back again"));
+    expect(h.llm.calls).toHaveLength(8);
+    // A command sent to another bot is said to someone else: it wakes nobody and closes the window.
+    await h.send(mention("15", ALICE));
+    await h.send(groupMsg("16", ALICE, "/help@other_bot"));
+    await h.send(groupMsg("17", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(9);
+  });
+
+  test("an answer that was being written when the group turned strict opens no window", async () => {
+    let h!: ReturnType<typeof harness>;
+    h = harness({
+      reply: (call) => {
+        // The mode changes while the first answer is generated.
+        if (call === 0) h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+        return { text: "ok" };
+      },
+    });
+    h.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
+    await h.send(mention("1", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("2", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(1);
   });
 
   test("a self-service phrase from someone the bot does not serve is dropped without a word", async () => {
