@@ -334,6 +334,14 @@ describe("placeholder edits (group)", () => {
     await s.discard();
     expect(f.of("delete")).toEqual([{ op: "delete", id: "100" }]);
 
+    // Where the platform cannot delete, the preview is replaced instead of left readable.
+    const k = fakePort();
+    k.port.deleteMessage = async () => false;
+    const kept = stream("edit", k.port);
+    kept.start();
+    await kept.discard("Stopped.");
+    expect(k.of("replace")).toMatchObject([{ id: "100", text: "Stopped.", opts: { record: false } }]);
+
     const g = fakePort();
     const u = stream("edit", g.port);
     u.start();

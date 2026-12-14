@@ -232,6 +232,10 @@ describe("verify pool (§7.2)", () => {
     await filled(pool, 2);
     configured = false;
     expect(pool.rotate("zh-CN", 2)).toMatchObject({ removed: 0, size: 2 });
+    // Asking to rotate a language nobody uses does not start a library for it.
+    configured = true;
+    expect(pool.rotate("en", 3)).toMatchObject({ removed: 0, size: 0, target: 0 });
+    expect(pool.status().map((s) => s.locale)).not.toContain("en");
     pool.stop();
   }, 10_000);
 

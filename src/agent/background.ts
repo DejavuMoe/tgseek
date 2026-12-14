@@ -156,6 +156,8 @@ export class BackgroundTaskManager {
       scope: { ...scope },
       turn: ctx.turn && { ...ctx.turn },
       limits: undefined,
+      // The task's own cancellation, not the turn's that started it.
+      cancelled: () => controller.signal.aborted,
       backgroundTaskId: id,
       log: this.deps.log.child({ taskId: id, scopeKey: scope.key }),
     };

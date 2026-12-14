@@ -276,10 +276,14 @@ export class VerifyPool {
 
   /** The owner asks to replace `count` questions of `locale`: the most used and oldest go, new ones are written. */
   rotate(locale: Locale, count: number): PoolStatus & { removed: number } {
-    const shelf = this.shelf(locale);
+    // Without a model nothing could take their place; an empty library has nothing to replace, and asking must not
+    // start one for a language nobody verifies in.
+    const known = this.shelves.get(locale);
+    if (!this.ready() || !known || known.entries.length === 0) {
+      return { locale, size: known?.entries.length ?? 0, target: known?.target ?? 0, modelReady: this.ready(), pausedUntil: Math.max(0, this.pausedUntil, known?.quietUntil ?? 0), removed: 0 };
+    }
+    const shelf = known;
     const before = shelf.entries.length;
-    // Without a model nothing could take their place; an empty library has nothing to replace.
-    if (!this.ready() || before === 0) return { ...this.statusOf(locale), removed: 0 };
     shelf.target = Math.min(POOL_MAX, Math.max(shelf.target, before));
     const out = new Set([...shelf.entries].sort((a, b) => b.uses - a.uses || a.addedAt - b.addedAt).slice(0, Math.max(0, Math.floor(count))));
     shelf.entries = shelf.entries.filter((e) => !out.has(e));

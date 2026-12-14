@@ -70,6 +70,9 @@
 
   $effect(() => {
     area;
+    // The rows of the other area must not stay clickable while this one loads.
+    listing = null;
+    dir = ".";
     void open(".");
   });
 </script>

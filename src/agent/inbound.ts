@@ -1268,7 +1268,8 @@ export class InboundPipeline {
         const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
         await stream.notice(notice).catch(() => undefined);
       } else {
-        await stream.discard();
+        // A stopped preview that was refused as a reply must not stay readable where it cannot be deleted.
+        await stream.discard(stream.stopped && written ? this.text(scope.key, "chat.command.stop.done") : undefined);
       }
       return { ...ended, ok: false, guardFired: false, error: err };
     }

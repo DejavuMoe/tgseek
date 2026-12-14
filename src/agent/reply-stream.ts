@@ -193,13 +193,19 @@ export class ReplyStream {
     return id !== undefined ? port.replaceHtml(scopeKey, id, reply, this.opts.reply) : port.sendHtml(scopeKey, reply, this.opts.reply);
   }
 
-  /** The turn ends without a reply: the preview goes away. */
-  async discard(): Promise<void> {
+  /**
+   * The turn ends without a reply: the preview goes away. Where the platform cannot delete it, `instead` takes its
+   * place, so a preview that was refused as a reply does not stay on screen.
+   */
+  async discard(instead?: string): Promise<void> {
     this.close();
     this.draft?.abort();
     await this.editing?.catch(() => undefined);
     const id = await this.placeholder;
-    if (id !== undefined) await this.opts.port.deleteMessage(this.opts.scopeKey, id).catch(() => false);
+    if (id === undefined) return;
+    const { port, scopeKey } = this.opts;
+    const gone = await port.deleteMessage(scopeKey, id).catch(() => false);
+    if (!gone && instead) await port.replaceHtml(scopeKey, id, instead, { ...this.opts.reply, record: false }).catch(() => undefined);
   }
 
   /** The turn failed: the preview is replaced by a notice that is not kept in the history. */
