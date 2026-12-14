@@ -108,6 +108,9 @@ describe("mentions of someone else", () => {
     ["这个问@小明", true],
     ["写信给 josé@example.com", false],
     ["https://example.org/头像@2x.png", false],
+    ["リーダー@alice さん、確認お願いします", true],
+    ["ถาม@alice ดูนะ", true],
+    ["спроси@alice пожалуйста", true],
   ];
   for (const [text, expected] of cases) {
     test(JSON.stringify(text), () => expect(mentionsSomeoneElse(text, own)).toBe(expected));
@@ -239,5 +242,40 @@ describe("answers that land late", () => {
     tracker.answered(SCOPE, undefined, ALICE, 60 * SEC, 30, 2);
     expect(say(tracker, 61)).toBe(true);
     expect(say(tracker, 62)).toBe(false);
+  });
+
+  test("answers that land after someone else spoke restore what was used, not one each", () => {
+    const tracker = new FollowupTracker();
+    tracker.answered(SCOPE, undefined, ALICE, 0, 180);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    expect(say(tracker, 4, { userId: BOB })).toBe(false);
+    for (const [i, at] of [5, 6, 7].entries()) tracker.answered(SCOPE, undefined, ALICE, at * SEC, 180, i + 1);
+    expect([8, 9].map((at) => say(tracker, at))).toEqual([false, false]);
+    // Addressing the assistant still starts over.
+    expect(say(tracker, 10, { addressesBot: true })).toBe(false);
+    tracker.answered(SCOPE, undefined, ALICE, 11 * SEC, 180);
+    expect(say(tracker, 12)).toBe(true);
+  });
+
+  test("when the window went to someone else, the largest count of the late answers stands", () => {
+    const tracker = new FollowupTracker();
+    tracker.answered(SCOPE, undefined, ALICE, 0, 180);
+    expect([1, 2, 3].map((at) => say(tracker, at))).toEqual([true, true, true]);
+    // Bob is answered: the window is his, and Alice's count is gone with it.
+    tracker.answered(SCOPE, undefined, BOB, 4 * SEC, 180);
+    for (const [i, at] of [5, 6, 7].entries()) tracker.answered(SCOPE, undefined, ALICE, at * SEC, 180, i + 1);
+    expect([8, 9].map((at) => say(tracker, at))).toEqual([false, false]);
+    // In whatever order they land.
+    const reversed = new FollowupTracker();
+    reversed.answered(SCOPE, undefined, BOB, 0, 180);
+    for (const [at, n] of [[5, 3], [6, 1], [7, 2]] as const) reversed.answered(SCOPE, undefined, ALICE, at * SEC, 180, n);
+    expect(say(reversed, 8)).toBe(false);
+    // An answer to a message that addressed the assistant ends the carrying: the count starts over and stays.
+    const fresh = new FollowupTracker();
+    fresh.answered(SCOPE, undefined, BOB, 0, 180);
+    fresh.answered(SCOPE, undefined, ALICE, 5 * SEC, 180, 3);
+    fresh.answered(SCOPE, undefined, ALICE, 6 * SEC, 180);
+    fresh.answered(SCOPE, undefined, ALICE, 7 * SEC, 180, 2);
+    expect([8, 9, 10, 11].map((at) => say(fresh, at))).toEqual([true, true, true, false]);
   });
 });
