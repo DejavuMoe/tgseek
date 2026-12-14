@@ -19,13 +19,6 @@ const MAX_WINDOWS = 5_000;
 interface FollowupWindow {
   userId: string;
   until: number;
-  /** When the answer that opened it began to go out. */
-  since: number;
-}
-
-interface Spoke {
-  userId: string | null;
-  at: number;
 }
 
 export interface FollowupMessage {
@@ -40,7 +33,7 @@ export interface FollowupMessage {
   addressesOther: boolean;
   /** The message has words (media alone never follows up). */
   hasText: boolean;
-  /** The conversation is in `strict` mode: the message is taken note of, closes the window and never follows up. */
+  /** The conversation is in `strict` mode: a mention still starts the count over, and nothing follows up. */
   strict?: boolean;
 }
 
@@ -57,30 +50,25 @@ export class FollowupTracker {
    * that changed longest ago go first, and a count that went starts at zero.
    */
   private readonly spent = new Map<string, number>();
-  /** The last two different people who spoke in each conversation and thread, latest first. */
-  private readonly spoke = new Map<string, Spoke[]>();
-  /** When each member last turned to someone else there. */
-  private readonly away = new Map<string, number>();
 
   /**
-   * The assistant answered `userId` in this conversation and thread: their next
-   * messages may follow up until the window ends, as far as their count allows.
-   * `since` is when the answer began to go out, and what happened from then on
-   * stands, however long the delivery took to report back: someone else who
-   * spoke, or the member turning to someone else, has already closed the
-   * window, and a later answer to someone else stands, whether its window is still open or not.
+   * An answer to `userId` begins to go out in this conversation and thread: their next messages may follow up until
+   * the window ends, as far as their count allows. Called at that moment, in order with the messages that arrive,
+   * never when the delivery reports back: what is said from here on meets the window as it stands. An answer to
+   * someone without an id (an anonymous admin) opens none and closes the one that was open.
    */
-  answered(scopeKey: string, threadId: string | undefined, userId: string, now: number, windowSec: number, since = now): void {
+  answered(scopeKey: string, threadId: string | undefined, userId: string | null, now: number, windowSec: number): void {
     const key = keyOf(scopeKey, threadId);
-    const other = this.spoke.get(key)?.find((who) => who.userId !== userId);
-    if (other && other.at >= since) return;
-    if ((this.away.get(memberOf(key, userId)) ?? -Infinity) >= since) return;
-    const open = this.windows.get(key);
-    if (open && open.userId !== userId && open.since > since) return;
     this.windows.delete(key);
-    // The window runs from when the answer went out, not from when its delivery was confirmed.
-    this.windows.set(key, { userId, until: Math.min(now, since) + windowSec * 1_000, since });
+    if (userId === null) return;
+    this.windows.set(key, { userId, until: now + windowSec * 1_000 });
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
+  }
+
+  /** The answer to `userId` did not reach the conversation after all: the window it opened, if still theirs, closes. */
+  undelivered(scopeKey: string, threadId: string | undefined, userId: string | null): void {
+    const key = keyOf(scopeKey, threadId);
+    if (userId !== null && this.windows.get(key)?.userId === userId) this.windows.delete(key);
   }
 
   /** The member addressed the assistant (a mention, a reply to it, its wake word): their count starts over. */
@@ -94,24 +82,13 @@ export class FollowupTracker {
    */
   observe(m: FollowupMessage): boolean {
     const key = keyOf(m.scopeKey, m.threadId);
-    const before = this.spoke.get(key)?.find((who) => who.userId !== m.userId);
-    this.spoke.delete(key);
-    this.spoke.set(key, before ? [{ userId: m.userId, at: m.now }, before] : [{ userId: m.userId, at: m.now }]);
-    while (this.spoke.size > MAX_WINDOWS) this.spoke.delete(this.spoke.keys().next().value!);
-    if (m.addressesOther && !m.addressesBot && m.userId !== null) {
-      const member = memberOf(key, m.userId);
-      this.away.delete(member);
-      this.away.set(member, m.now);
-      while (this.away.size > MAX_WINDOWS) this.away.delete(this.away.keys().next().value!);
-    }
     // Addressing the assistant wakes it anyway, and the count starts over.
     if (m.addressesBot) this.addressed(m.scopeKey, m.threadId, m.userId);
     const open = this.windows.get(key);
     if (!open) return false;
-    // Someone else spoke in between, the member turned to someone else, or nothing follows up here. The closed
-    // window stays as the record of who was answered last.
+    // Someone else spoke in between, the member turned to someone else, or nothing follows up here.
     if (m.userId !== open.userId || (m.addressesOther && !m.addressesBot) || m.strict) {
-      open.until = -Infinity;
+      this.windows.delete(key);
       return false;
     }
     if (m.addressesBot || m.now > open.until || !m.hasText) return false;
@@ -130,7 +107,7 @@ export class FollowupTracker {
    */
   forget(scopeKey: string): void {
     const prefix = `${scopeKey}\n`;
-    for (const [key, open] of this.windows) if (key.startsWith(prefix)) open.until = -Infinity;
+    for (const key of this.windows.keys()) if (key.startsWith(prefix)) this.windows.delete(key);
   }
 }
 
