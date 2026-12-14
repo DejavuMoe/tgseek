@@ -280,6 +280,8 @@ export class BackgroundTaskManager {
     this.step(task, td("chat.background.stepStart"));
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([cancelled, timeout]);
+    // A tool asks this before a step that cannot be taken back: cancelled or out of time, both end the task.
+    ctx.cancelled = () => signal.aborted;
     let body: string;
     // The run's own record, for the outcome and for what it may teach: tool names and skills, never what the tools returned.
     const toolRuns: Array<{ name: string; isError: boolean }> = [];

@@ -960,7 +960,7 @@ export class SandboxRunner {
     return Promise.allSettled(jobs.map((job) => job.done));
   }
 
-  private readBytes(file: string, limit: number): { bytes: Buffer; size: number; mtimeMs: number } {
+  private readBytes(file: string, limit: number, whole = false): { bytes: Buffer; size: number; mtimeMs: number } {
     const real = realpathSync(file);
     const before = lstatSync(real);
     if (!before.isFile() || before.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
@@ -970,6 +970,8 @@ export class SandboxRunner {
       if (!st.isFile() || st.nlink !== 1 || st.ino !== before.ino || st.dev !== before.dev) {
         throw new SandboxError("File changed before it could be read.");
       }
+      // A caller that needs the whole file is refused before anything is read.
+      if (whole && st.size > limit) throw new SandboxError(`File is too large (at most ${limit / MIB} MiB).`);
       const buf = Buffer.alloc(Math.min(st.size, limit));
       let read = 0;
       while (read < buf.length) {
@@ -1069,7 +1071,7 @@ export class SandboxRunner {
 
   private artifactAt(file: string, cap: number): { name: string; bytes: Uint8Array; text: boolean } {
     const limit = `at most ${cap / MIB} MiB`;
-    const { bytes, size } = this.readBytes(file, cap);
+    const { bytes, size } = this.readBytes(file, cap, true);
     if (size > cap) throw new SandboxError(`File is too large (${limit}).`);
     const name = this.clean(path.basename(file)).replace(/[\x00-\x1F\x7F]/g, "_");
     let content: string | undefined;

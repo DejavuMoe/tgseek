@@ -13,6 +13,9 @@
   interface Listing { path: string; entries: Entry[]; truncated: boolean }
   interface Preview { path: string; content: string; size: number; truncated: boolean; binary: boolean; mtimeMs: number }
 
+  /** The service refuses a larger download (`OWNER_ARTIFACT_BYTES`). */
+  const MAX_DOWNLOAD = 50 * 1024 * 1024;
+
   let area = $state<Area>("owner");
   let dir = $state(".");
   let listing = $state<Listing | null>(null);
@@ -120,7 +123,7 @@
                 <td class="num tnum cell-nowrap">{entry.type === "file" ? size(entry.size) : "—"}</td>
                 <td class="cell-nowrap" title={datetime(entry.mtimeMs)}>{relative(entry.mtimeMs)}</td>
                 <td class="cell-nowrap">
-                  {#if entry.type === "file" && !entry.masked}<a class="btn sm" href={downloadHref(join(entry.name))} download={entry.name}>{t("sfiles.download")}</a>{/if}
+                  {#if entry.type === "file" && !entry.masked && entry.size > MAX_DOWNLOAD}<span class="muted">{t("sfiles.tooLarge")}</span>{:else if entry.type === "file" && !entry.masked}<a class="btn sm" href={downloadHref(join(entry.name))} download={entry.name}>{t("sfiles.download")}</a>{/if}
                 </td>
               </tr>
             {/each}
