@@ -61,12 +61,13 @@ This is set per conversation and matters in groups only. Open **Agent & RBAC →
 
 In `followup` mode the window closes by itself:
 
-- when another member (or an anonymous group admin) writes in between,
-- when the member replies to someone else or mentions someone else,
-- after three follow-ups in a row without addressing the bot (only mentioning the bot starts the count over; answers that arrive late do not),
+- when anyone else writes in between (another member, an anonymous group admin, another bot, a slash command),
+- when the member replies to someone else, mentions someone else, forwards a message or sends a command to another bot,
+- after three follow-ups in a row without addressing the bot (only a mention, a reply to the bot or its wake word starts the count over; an answer never does),
+- when you change the group's mode,
 - when the time is up.
 
-A message that is only a photo or a file, without text, never counts as a follow-up. There is one window per group and topic, for the member who was answered last. The rules are fixed; no model decides whether a message was meant for the bot.
+A message that is only a photo or a file, without text, and a slash command never count as a follow-up. A command for another bot (`/help@other_bot`) is left to that bot. There is one window per group and topic, for the member who was answered last. The rules are fixed; no model decides whether a message was meant for the bot.
 
 A turn that nobody asked for (a random remark, a follow-up or a self-service request without a wake word) fails silently: if it runs into a limit or an error, the bot says nothing instead of posting a notice. A random remark never uses tools.
 
