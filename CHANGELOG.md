@@ -6,8 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Self-service requests need no wake word.** In a group that lets members mute themselves, leave, delete their own messages or set reminders, a message that opens with the request (*"mute me for 5 minutes"*, *"kick me"*, *"delete my last message"*, *"remind me in 10 minutes"*, and the usual Chinese wordings) is answered without a mention or a wake word. The phrases are a fixed list, checked without a model: a request for a mute, for leaving or for deleting has to be the whole message, and a forwarded message, one addressed to someone else or a negated one (*"don't mute me"*) does not count. This also works with **Only when called**. Limits and who may be acted on are unchanged.
+
 ### Fixed
 
+- **Keep listening counts follow-ups exactly.** The three follow-ups a member may send without calling the bot are now counted per member from the messages as they arrive, so a slow answer, several answers arriving close together or someone else being answered in between can no longer hand out more. Another bot, a member posting as a channel and a slash command close the window like any other message; so does changing the group's mode. A command for another bot (`/help@other_bot`) no longer wakes this one.
+- **A message a channel delivers twice is answered once.**
 - **A model over its quota is left alone until the quota resets.** A refusal that says how long to wait (`Retry-After`, or "resets in 2h 18m" in the error text) now rests the model that long instead of a fixed 10 minutes, so a five-hour limit no longer costs one refused request every ten minutes. Backups rest the same way as the primary, and a request no longer goes back to a model whose provider named a later time while another model can answer.
 - **A backup the provider account may not use is no longer tried again and again.** A model refused with "trains on request data" rests for six hours, automatic discovery drops it instead of keeping it as the previous choice, and a primary refused this way now fails over.
 - **Compaction before a turn finishes.** The turn still waits at most 20 seconds, but the summary call is no longer cut off at that point: it finishes in the background and the next turn uses it. Before, a slow summary model was aborted and started again on every turn.

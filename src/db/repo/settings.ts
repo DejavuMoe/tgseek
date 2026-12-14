@@ -264,6 +264,10 @@ function initialWake(chatType: ChatType): string {
 }
 
 export class SettingsRepo {
+  /** Conversations whose engagement mode changed since the service started, each with the number of that change. */
+  private readonly engagementChanges = new Map<string, number>();
+  private engagementCounter = 0;
+
   constructor(private readonly db: Db) {}
 
   // ---- kv_settings -------------------------------------------------------
@@ -460,10 +464,22 @@ export class SettingsRepo {
     return { items, total };
   }
 
+  /** How often a conversation's engagement mode changed since the service started (follow-up windows end with it). */
+  engagementRevision(scopeKey: string): number {
+    return this.engagementChanges.get(scopeKey) ?? 0;
+  }
+
   updateChatConfig(scopeKey: string, patch: ChatConfigPatch): ChatConfig | null {
     const current = this.getChat(scopeKey);
     if (!current) return null;
     const next = { ...current, ...patch };
+    if (next.engagement !== current.engagement) {
+      this.engagementChanges.delete(scopeKey);
+      this.engagementChanges.set(scopeKey, ++this.engagementCounter);
+      // Bounded: the conversation whose mode changed longest ago goes (thousands of changes ago, long after any
+      // window that was open then has run out).
+      while (this.engagementChanges.size > 2_000) this.engagementChanges.delete(this.engagementChanges.keys().next().value!);
+    }
     const changed = (["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind"] as const).some((key) => next[key] !== current[key]);
     const selfRevision = (current.selfRevision ?? 0) + Number(changed);
     this.db

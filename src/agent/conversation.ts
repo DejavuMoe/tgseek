@@ -16,6 +16,7 @@ import { runAgentLoop, type AgentLoopOptions, type AgentLoopResult, type ToolRun
 import { estimatePromptTokens } from "../llm/tokens";
 import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../llm/prompts";
 import { WITHHELD_LABELS, type WithheldKind } from "../tools/groups";
+import { selfRequest } from "../features/self-service";
 import type { LlmClient, LlmContentPart, LlmDocumentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import { defaultLocale, t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
@@ -43,7 +44,7 @@ export const TURN_TIMEOUT_MS = 180_000;
 /** Earlier turns of a lane whose tool work is offered back to the model (the newest few with excerpts). */
 export const LANE_REPLAY_TURNS = 12;
 
-export type WakeReason = "dm" | "mention" | "reply" | "keyword" | "followup" | "random";
+export type WakeReason = "dm" | "mention" | "reply" | "keyword" | "self" | "followup" | "random";
 
 const CAPABILITY_LABELS: Record<Capability, string> = {
   chat: "chat (conversation and memory)",
@@ -59,6 +60,7 @@ const WAKE_LABELS: Record<WakeReason, string> = {
   mention: "the speaker mentioned you in the group",
   reply: "the speaker replied to one of your messages",
   keyword: "the message matched a wake keyword",
+  self: "nobody called you, but the message opens with a request this group lets members make for themselves (a mute, being removed, deleting their own messages, a reminder). Do it with the matching self-service tool only if the speaker clearly asks for it for themselves; if it is not such a request, reply with nothing",
   followup: "the speaker went on right after your answer to them, without addressing you again (answer if it continues that exchange; if it is plainly meant for someone else, reply with nothing)",
   random: "a random reply (nobody called you: drop in one short, natural remark; you have no tools in this turn)",
 };
@@ -77,6 +79,9 @@ export interface WakeSignals {
   text: string;
   /** The message continues the sender's conversation with the bot (`FollowupTracker`; engagement mode `followup`). */
   followup?: boolean;
+  /** The message replies to, or mentions, someone who is not the bot. */
+  /** The message replies to or mentions someone else, or is a forward: not the speaker's own request to the bot. */
+  addressesOther?: boolean;
 }
 
 export function decideWake(
@@ -90,6 +95,8 @@ export function decideWake(
   if (s.repliedToBot) return "reply";
   const text = s.text.toLowerCase();
   if (cfg?.wakeKeywords.some((k) => k && text.includes(k.toLowerCase()))) return "keyword";
+  // A member asks for something the group lets them do to themselves: a fixed phrase, no wake word needed.
+  if (cfg && !s.addressesOther && selfRequest(s.text, cfg)) return "self";
   if (s.followup) return "followup";
   if (
     cfg &&

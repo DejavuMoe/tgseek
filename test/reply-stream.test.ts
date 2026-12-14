@@ -350,6 +350,10 @@ describe("a lazy preview (an unasked follow-up)", () => {
     s.start();
     await settle(20);
     expect(f.calls).toEqual([]);
+    // Blank output is not yet an answer: no "thinking" line for a turn that may say nothing.
+    s.sink!.text("\n ");
+    await settle(20);
+    expect(f.calls).toEqual([]);
     s.sink!.text("Here is the first part of it. ");
     await settle(20);
     // The first words open the message that the reply later replaces: no "thinking" line before them.
@@ -359,6 +363,16 @@ describe("a lazy preview (an unasked follow-up)", () => {
     expect(f.of("edit").at(-1)!.text).toBe("Here is the first part of it. And the second part of it.");
     expect(await s.finish("final")).toEqual(["100"]);
     expect(f.of("replace")).toHaveLength(1);
+
+    // A first word that is not finished yet (no space after it) is no reason for a "thinking" line either.
+    const w = fakePort();
+    const word = stream("edit", w.port, { lazy: true });
+    word.start();
+    word.sink!.text("Done");
+    await settle(20);
+    expect(w.calls).toEqual([]);
+    await word.discard();
+    expect(w.calls).toEqual([]);
 
     const g = fakePort();
     const quiet = stream("edit", g.port, { lazy: true });
