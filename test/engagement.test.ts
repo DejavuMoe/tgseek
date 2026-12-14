@@ -124,6 +124,12 @@ describe("mentions of someone else", () => {
   for (const [text, expected] of cases) {
     test(JSON.stringify(text), () => expect(mentionsSomeoneElse(text, own)).toBe(expected));
   }
+  test("the assistant's own id and display name are its own too", () => {
+    const handles = ["tgseek_bot", "123456789012345678", "Seek Bot", "Seek"];
+    expect(mentionsSomeoneElse("<@123456789012345678> and tomorrow?", handles)).toBe(false);
+    expect(mentionsSomeoneElse("@Seek and tomorrow?", handles)).toBe(false);
+    expect(mentionsSomeoneElse("<@999999999999999999> and tomorrow?", handles)).toBe(true);
+  });
 });
 
 describe("wake decision", () => {

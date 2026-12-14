@@ -672,6 +672,10 @@ describe("group conversation turns", () => {
     await h.send(groupMsg("30", sender("-100777", { name: "Bob's channel", kind: "chat" }), "news", { kind: "channel_post" }));
     await h.send(groupMsg("31", ALICE, "and this?"));
     expect(h.llm.calls).toHaveLength(14);
+    // A message the channel delivers a second time is acted on once.
+    await h.send(mention("32", ALICE));
+    await h.send(mention("32", ALICE));
+    expect(h.llm.calls).toHaveLength(15);
   });
 
   test("an answer that was being written when the group turned strict opens no window", async () => {

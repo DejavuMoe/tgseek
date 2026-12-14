@@ -547,6 +547,17 @@ interface TurnInput {
   caller: PromptInput["caller"];
 }
 
+/**
+ * What a mention of the assistant may look like in a message's text: its username, its platform id (a mention
+ * written as `<@id>`), its display name and that name's first word (a platform without usernames).
+ */
+function ownHandles(me: ChannelIdentity | undefined): Array<string | undefined> {
+  return me ? [me.username, me.id, me.name, me.name.trim().split(/\s+/)[0]] : [];
+}
+
+/** How many recent messages are remembered against a second delivery. */
+const DELIVERED_MAX = 5_000;
+
 /** A slash command addressed to another bot: `/name@account` where the account is not the assistant's own. */
 function commandForAnotherBot(text: string, own: string | undefined): boolean {
   const target = parseCommand(text)?.target;
@@ -564,6 +575,8 @@ export class InboundPipeline {
   private readonly lastRandomAt = new Map<string, number>();
   /** Who the bot last answered in each group thread: their next messages may wake it (engagement mode `followup`). */
   private readonly followups = new FollowupTracker();
+  /** The messages acted on most recently (`<scopeKey>\n<messageId>`), so that a redelivery is not acted on again. */
+  private readonly delivered = new Set<string>();
   /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
   private readonly rateNoticeUntil = new Map<string, number>();
   /** Members who joined and still answer the quiz: who they are, until they pass or leave. */
@@ -658,6 +671,13 @@ export class InboundPipeline {
       if (known?.type === "chat" && !msg.isEdit) this.followups.interrupted(known.key, msg.threadId);
       return;
     }
+    // A message a channel delivers twice is one message: stored again above (the same row), acted on once.
+    if (!msg.isEdit) {
+      const seen = `${scope.key}\n${msg.messageId}`;
+      if (this.delivered.has(seen)) return;
+      this.delivered.add(seen);
+      if (this.delivered.size > DELIVERED_MAX) this.delivered.delete(this.delivered.values().next().value!);
+    }
     // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
     if (!msg.isEdit) this.emitMessage(scope.key, msg);
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
@@ -681,7 +701,7 @@ export class InboundPipeline {
     // So is a command sent to another bot (`/help@other_bot`).
     const otherBot = commandForAnotherBot(msg.text, me?.username);
     const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
-      || mentionsSomeoneElse(msg.text, [me?.username]) || otherBot;
+      || mentionsSomeoneElse(msg.text, ownHandles(me)) || otherBot;
     // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
     // none of the window. In a `strict` group a mention still starts the member's count over, and whatever window
     // was open there, in any topic, is closed.
