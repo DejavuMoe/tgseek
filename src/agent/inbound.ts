@@ -657,8 +657,8 @@ export class InboundPipeline {
     // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
     if (!msg.isEdit) this.emitMessage(scope.key, msg);
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
-    if (msg.isEdit || msg.chatType === "channel" || msg.kind === "channel_post") return;
-    if (sender.isBot || sender.kind === "chat") {
+    if (msg.isEdit || msg.chatType === "channel") return;
+    if (msg.kind === "channel_post" || sender.isBot || sender.kind === "chat") {
       // Not a person the bot answers, but someone else speaking all the same: the open window closes.
       if (scope.type === "chat") {
         if (repos.settings.getChat(scope.key)?.engagement === "strict") this.followups.forget(scope.key);
@@ -693,6 +693,7 @@ export class InboundPipeline {
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       hasText: hasText && msg.kind !== "media" && !command,
       strict: cfg?.engagement === "strict",
+      revision: repos.settings.engagementRevision(scope.key),
     });
     if (command) {
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
@@ -738,7 +739,8 @@ export class InboundPipeline {
       { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
     );
     // Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
-    if (wake === "keyword" && scope.type === "chat") this.followups.addressed(scope.key, msg.threadId, uid);
+    // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
+    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media") this.followups.addressed(scope.key, msg.threadId, uid);
     // Media without words can wake the bot in DMs or by replying to it, never at random.
     if (!wake || (wake === "random" && (msg.kind === "media" || !hasText))) return;
 
@@ -1203,8 +1205,6 @@ export class InboundPipeline {
         await stream.discard();
       }
       return { ...ended, ok: false, guardFired: false, error: err };
-    } finally {
-      this.closeFollowupsIfStrict(scope);
     }
   }
 
@@ -1523,12 +1523,7 @@ export class InboundPipeline {
     if (t.scope.type !== "chat" || t.wake === "random") return;
     const cfg = this.deps.repos.settings.getChat(t.scope.key);
     if (!cfg || cfg.engagement === "strict") return this.followups.forget(t.scope.key);
-    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec);
-  }
-
-  /** A turn ended, with an answer or without: a window that was open before the group turned strict does not stay. */
-  private closeFollowupsIfStrict(scope: Scope): void {
-    if (scope.type === "chat" && this.deps.repos.settings.getChat(scope.key)?.engagement === "strict") this.followups.forget(scope.key);
+    this.followups.answered(t.scope.key, t.msg.threadId, t.caller.id, this.now(), cfg.followupWindowSec, this.deps.repos.settings.engagementRevision(t.scope.key));
   }
 
   /** How much of an answer a preview may show: one message of the platform, with room for the status line. */

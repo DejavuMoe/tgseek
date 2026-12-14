@@ -329,4 +329,16 @@ describe("answers that land late", () => {
     answer(tracker, 8);
     expect([9, 10, 11, 12].map((at) => say(tracker, at))).toEqual([true, true, true, false]);
   });
+
+  test("a window does not outlive a change of the engagement mode, and turning to someone else closes it even in a reply to the assistant", () => {
+    const tracker = new FollowupTracker();
+    tracker.answered(SCOPE, undefined, ALICE, 0, 180, 4);
+    expect(say(tracker, 1, { revision: 4 })).toBe(true);
+    // Strict and back again, with nothing said in between: two changes.
+    expect(say(tracker, 2, { revision: 6 })).toBe(false);
+    expect(say(tracker, 3, { revision: 6 })).toBe(false);
+    answer(tracker, 4);
+    expect(say(tracker, 5, { addressesBot: true, addressesOther: true })).toBe(false);
+    expect(say(tracker, 6)).toBe(false);
+  });
 });

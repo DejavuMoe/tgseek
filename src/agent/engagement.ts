@@ -19,6 +19,8 @@ const MAX_WINDOWS = 5_000;
 interface FollowupWindow {
   userId: string;
   until: number;
+  /** The conversation's engagement revision when it opened: a window does not outlive a change of mode. */
+  revision: number;
 }
 
 export interface FollowupMessage {
@@ -35,6 +37,8 @@ export interface FollowupMessage {
   hasText: boolean;
   /** The conversation is in `strict` mode: a mention still starts the count over, and nothing follows up. */
   strict?: boolean;
+  /** How often the conversation's engagement mode changed so far. */
+  revision?: number;
 }
 
 const keyOf = (scopeKey: string, threadId: string | undefined) => `${scopeKey}\n${threadId ?? ""}`;
@@ -57,11 +61,11 @@ export class FollowupTracker {
    * never when the delivery reports back: what is said from here on meets the window as it stands. An answer to
    * someone without an id (an anonymous admin) opens none and closes the one that was open.
    */
-  answered(scopeKey: string, threadId: string | undefined, userId: string | null, now: number, windowSec: number): void {
+  answered(scopeKey: string, threadId: string | undefined, userId: string | null, now: number, windowSec: number, revision = 0): void {
     const key = keyOf(scopeKey, threadId);
     this.windows.delete(key);
     if (userId === null) return;
-    this.windows.set(key, { userId, until: now + windowSec * 1_000 });
+    this.windows.set(key, { userId, until: now + windowSec * 1_000, revision });
     while (this.windows.size > MAX_WINDOWS) this.windows.delete(this.windows.keys().next().value!);
   }
 
@@ -91,8 +95,9 @@ export class FollowupTracker {
     if (m.addressesBot) this.addressed(m.scopeKey, m.threadId, m.userId);
     const open = this.windows.get(key);
     if (!open) return false;
-    // Someone else spoke in between, the member turned to someone else, or nothing follows up here.
-    if (m.userId !== open.userId || (m.addressesOther && !m.addressesBot) || m.strict) {
+    // Someone else spoke in between, the member turned to someone else (also in a reply to the assistant: that
+    // wakes it anyway, and its answer opens the window again), the mode changed since, or nothing follows up here.
+    if (m.userId !== open.userId || m.addressesOther || m.strict || open.revision !== (m.revision ?? 0)) {
       this.windows.delete(key);
       return false;
     }

@@ -264,6 +264,8 @@ function initialWake(chatType: ChatType): string {
 }
 
 export class SettingsRepo {
+  private readonly engagementChanges = new Map<string, number>();
+
   constructor(private readonly db: Db) {}
 
   // ---- kv_settings -------------------------------------------------------
@@ -460,10 +462,16 @@ export class SettingsRepo {
     return { items, total };
   }
 
+  /** How often a conversation's engagement mode changed since the service started (follow-up windows end with it). */
+  engagementRevision(scopeKey: string): number {
+    return this.engagementChanges.get(scopeKey) ?? 0;
+  }
+
   updateChatConfig(scopeKey: string, patch: ChatConfigPatch): ChatConfig | null {
     const current = this.getChat(scopeKey);
     if (!current) return null;
     const next = { ...current, ...patch };
+    if (next.engagement !== current.engagement) this.engagementChanges.set(scopeKey, this.engagementRevision(scopeKey) + 1);
     const changed = (["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind"] as const).some((key) => next[key] !== current[key]);
     const selfRevision = (current.selfRevision ?? 0) + Number(changed);
     this.db

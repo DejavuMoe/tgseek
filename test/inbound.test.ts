@@ -661,6 +661,17 @@ describe("group conversation turns", () => {
     await h.send(groupMsg("25", ALICE, "/help@other_bot", { replyTo: { messageId: "900", fromSelf: true } }));
     await h.send(groupMsg("26", ALICE, "what next?"));
     expect(h.llm.calls).toHaveLength(12);
+    // Strict and back with nothing said in between: the window that was open does not come back.
+    await h.send(mention("27", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "strict" });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { engagement: "followup" });
+    await h.send(groupMsg("28", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(13);
+    // A channel post in the group is someone else speaking.
+    await h.send(mention("29", ALICE));
+    await h.send(groupMsg("30", sender("-100777", { name: "Bob's channel", kind: "chat" }), "news", { kind: "channel_post" }));
+    await h.send(groupMsg("31", ALICE, "and this?"));
+    expect(h.llm.calls).toHaveLength(14);
   });
 
   test("an answer that was being written when the group turned strict opens no window", async () => {
