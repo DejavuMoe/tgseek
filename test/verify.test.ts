@@ -194,6 +194,37 @@ describe("verify pool (§7.2)", () => {
     pool.stop();
   }, 20_000);
 
+  test("a question that was rotated out does not come back, also after a restart", async () => {
+    // The model has only three questions and keeps offering them.
+    let n = 0;
+    const llm = new FakeLlm(() => ({ text: JSON.stringify({ question: `第${n++ % 3}道测试题目内容`, options: ["甲", "乙", "丙", "丁"], answerIndex: 1 }) }));
+    const { box, store } = memoryStore();
+    const pool = new VerifyPool(llm, () => "s", silentLog, 3, () => true, store);
+    pool.refill();
+    await filled(pool, 3);
+    expect(pool.rotate("zh-CN", 1)).toMatchObject({ removed: 1, size: 2 });
+    await Bun.sleep(400);
+    // Nothing new to write: the library stays one short instead of taking the old question back.
+    expect(pool.size).toBe(2);
+    pool.stop();
+    expect(JSON.parse(box.json!).shelves["zh-CN"].retired).toHaveLength(1);
+    const again = new VerifyPool(llm, () => "s", silentLog, 3, () => true, store);
+    again.refill();
+    await Bun.sleep(400);
+    expect(again.size).toBe(2);
+    again.stop();
+  }, 20_000);
+
+  test("asking for more while the library is being filled is served in the same go", async () => {
+    const llm = numbered();
+    const pool = new VerifyPool(llm, () => "s", silentLog, 3);
+    pool.refill();
+    await filled(pool, 2);
+    expect(pool.generate("zh-CN", 2).target).toBe(5);
+    await filled(pool, 5);
+    pool.stop();
+  }, 20_000);
+
   test("without a model nothing is rotated away", async () => {
     let configured = true;
     const pool = new VerifyPool(numbered(), () => "s", silentLog, 2, () => configured);

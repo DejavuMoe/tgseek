@@ -1113,10 +1113,13 @@ export class InboundPipeline {
     // `/stop` reaches the turn of its own lane through here.
     this.live.delete(lane);
     this.live.set(lane, stream);
-    // Ended turns leave their entry behind; the oldest go once there are many.
+    // The entry goes when the turn ends; the bound is for turns that are all still running.
     while (this.live.size > LIVE_STREAMS_MAX) this.live.delete(this.live.keys().next().value!);
     const turnSignal = AbortSignal.any([deps.shutdown, stream.signal]);
     let toolsRan = 0;
+    // A tool that changes something ran without an error: only then may an unfinished answer say that it did.
+    let acted = false;
+    const toolRunner = t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane });
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
     const toolNotes: string[] = [];
     const ranTools: Array<{ name: string; isError: boolean }> = [];
@@ -1149,7 +1152,7 @@ export class InboundPipeline {
           model: cfg.modelOverride,
           locale: chatLocale(this.deps.repos.settings, scope.key),
           messages: promptFor(c),
-          tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane }),
+          tools: toolRunner,
           stream: stream.sink,
           signal: turnSignal,
           timeoutMs,
@@ -1159,6 +1162,7 @@ export class InboundPipeline {
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
             if (call.name === TOOL_LOAD || call.name === "access_report") return;
             toolsRan++;
+            if (!outcome.isError && !toolRunner?.readOnly?.(call.name)) acted = true;
             ranTools.push({ name: call.name, isError: outcome.isError });
             if (call.name === "skill_read" && !outcome.isError) {
               const id = skillIdOf(call.argumentsJson);
@@ -1196,6 +1200,8 @@ export class InboundPipeline {
       const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
       if (images.length === 0 && pdfParts.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
+      // The answer is written: there is nothing left for `/stop` to end.
+      this.live.delete(lane);
       let replyMessageIds: string[] = [];
       if (reply) {
         // Opened as the answer begins to go out, in order with the messages that arrive meanwhile.
@@ -1223,13 +1229,14 @@ export class InboundPipeline {
       });
       return { ...ended, ok: true, guardFired: result.guardFired, memberActionRefused: result.memberActionRefused };
     } catch (err) {
+      this.live.delete(lane);
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = stream.signal.aborted;
       // The reader stopped the draft: what was written so far is the reply.
       const written = stream.stopped ? stream.partial() : "";
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
       const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
-        || (toolsRan === 0 && looksLikeUnperformedActionClaim(written));
+        || (!acted && looksLikeUnperformedActionClaim(written));
       const partial = unsafe ? "" : written;
       if (partial) {
         transcript.assistant(partial);

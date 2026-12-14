@@ -135,7 +135,7 @@ export class ReplyStream {
 
   /** The reader asked for the turn to end (`/stop`): what was written so far is kept as the reply, as with a stopped draft. */
   stop(): boolean {
-    if (this.closed) return false;
+    if (this.closed || this.halted) return false;
     this.halted = true;
     this.never.abort();
     return true;

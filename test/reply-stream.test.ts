@@ -227,6 +227,8 @@ describe("a turn stopped by its reader (/stop)", () => {
     expect(s.stopped).toBe(false);
     expect(s.signal.aborted).toBe(false);
     expect(s.stop()).toBe(true);
+    // A second /stop while the first is taking effect has nothing left to stop.
+    expect(s.stop()).toBe(false);
     expect(s.stopped).toBe(true);
     expect(s.signal.aborted).toBe(true);
     expect(s.partial()).toBe("Part one. Part **two and**");

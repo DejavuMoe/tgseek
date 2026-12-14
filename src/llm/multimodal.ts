@@ -399,6 +399,8 @@ export class MultimodalClient {
         const transient = key === "llm.media.timeout" || (key === "llm.media.httpFailed" && Number(err instanceof ToolError ? err.msg?.params?.status : 0) >= 500);
         if (transient && attempt === 0) {
           await Bun.sleep(EMBED_RETRY_MS);
+          // Cancelled while waiting: no second request, and nothing to record.
+          if (abort?.aborted) return null;
           continue;
         }
         this.llm.restModel(target);

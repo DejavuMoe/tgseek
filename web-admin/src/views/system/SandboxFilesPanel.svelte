@@ -31,25 +31,34 @@
   const query = (path: string) => new URLSearchParams({ area, path }).toString();
   const downloadHref = (path: string) => `/api/sandbox/files/download?${query(path)}`;
 
+  /** Only the answer to the latest request is shown: a slower, older one must not replace it. */
+  let asked = 0;
+
   async function open(path: string) {
+    const mine = ++asked;
     busy = true;
     error = "";
     preview = null;
     try {
-      listing = await api<Listing>(`sandbox/files?${query(path)}`);
-      dir = listing.path;
+      const got = await api<Listing>(`sandbox/files?${query(path)}`);
+      if (mine !== asked) return;
+      listing = got;
+      dir = got.path;
     } catch (err) {
-      error = errorText(err);
+      if (mine === asked) error = errorText(err);
     } finally {
-      busy = false;
+      if (mine === asked) busy = false;
     }
   }
 
   async function show(name: string) {
+    const mine = ++asked;
     error = "";
     try {
-      preview = await api<Preview>(`sandbox/files/preview?${query(join(name))}`);
+      const got = await api<Preview>(`sandbox/files/preview?${query(join(name))}`);
+      if (mine === asked) preview = got;
     } catch (err) {
+      if (mine !== asked) return;
       preview = null;
       error = errorText(err);
     }
