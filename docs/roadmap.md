@@ -351,7 +351,7 @@ Small things noticed on the way and not done (none blocks a release):
 **Sandbox**
 
 - [ ] **DU-50 · Workspace snapshots**: an owner keeps a named copy of their workspace and returns to it; bounded by the toolbox cap's accounting.
-- [x] **DU-51 · What a command changed**: the record of each `sandbox_exec` command lists the files it created or changed in the caller's workspace (relative path, size, `created` or `changed`; at most 50, a workspace of more than 10,000 files is not compared; names and sizes only, from a listing before and after the command). It is shown in the console's sandbox activity and returned by `sandbox_history` under the same reading rule. Jobs, files sent and older records carry no list.
+- [x] **DU-51 · What a command changed**: the record of each `sandbox_exec` command lists the files it created or changed in the caller's workspace (relative path, size, `created` or `changed`; at most 50, a workspace of more than 10,000 files and folders is not compared, nor is the owner workspace while a long-running job writes into it; names and sizes only, from a listing before and after the command). It is shown in the console's sandbox activity and returned by `sandbox_history` under the same reading rule. Jobs, files sent and older records carry no list.
 
 **Found while fixing, still open**
 

@@ -646,9 +646,12 @@ export class SandboxRunner {
       // Aborted while the command was being prepared: nothing is started.
       opts.signal?.throwIfAborted();
       // DU-51: the workspace is listed before and after, so the record can say what the command left behind.
-      const before = listWorkspace(root);
+      // While a long-running job writes into the same workspace the difference would not be this command's, and
+      // the tree may change under the listing: then nothing is compared and the record says so.
+      const shared = () => root === this.root && this.jobProcs.size > 0;
+      const before = shared() ? null : listWorkspace(root);
       const ran = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
-      const result: ExecResult = { ...ran, changes: workspaceChanges(before, before ? listWorkspace(root) : null) };
+      const result: ExecResult = { ...ran, changes: workspaceChanges(before, before && !shared() ? listWorkspace(root) : null) };
       if (opts.signal?.aborted) {
         try {
           opts.onStopped?.(result);

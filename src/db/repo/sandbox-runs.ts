@@ -152,7 +152,8 @@ const pick = <T extends string>(value: string, allowed: readonly T[], fallback: 
 function changesJson(changes: SandboxRunChanges | null | undefined): string {
   if (!changes) return "{}";
   const files = changes.files.slice(0, SANDBOX_RUN_CHANGED_FILES).map((f) => ({
-    path: redact(f.path).slice(0, SANDBOX_RUN_PATH_CHARS),
+    // A name may hold anything: control characters would let it pass for another line where the list is shown.
+    path: redact(f.path).replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, SANDBOX_RUN_PATH_CHARS),
     bytes: Math.max(0, Math.round(f.bytes)),
     change: f.change === "created" ? "created" : "changed",
   }));

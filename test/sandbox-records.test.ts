@@ -314,6 +314,15 @@ describe("recording sandbox commands (SB-8)", () => {
     const history = await executor.execute(call("sandbox_history", { limit: 5 }), owner);
     expect(history.content).toContain('"changedFiles"');
     expect(history.content).toContain("report.txt");
+    // For the model the list is bounded once more, so that many records still fit one result.
+    repos.sandboxRuns.record({
+      kind: "command", scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, runOrigin: "live", command: "unpack", status: "done",
+      changes: { files: Array.from({ length: 50 }, (_, i) => ({ path: `${"d".repeat(300)}/${i}`, bytes: 1, change: "created" as const })), more: 4 },
+    });
+    const long = await executor.execute(call("sandbox_history", { limit: 1 }), owner);
+    expect(long.content).toContain('"more":46');
+    expect(long.content).not.toContain("d".repeat(121));
+    expect(long.content.length).toBeLessThan(3000);
     // A file sent is a record without the comparison.
     void sandbox;
     expect(repos.sandboxRuns.record({ kind: "artifact", scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, runOrigin: "live", command: "", status: "done", artifactPath: "report.txt", artifactBytes: 6 }).changes).toBeNull();
@@ -324,6 +333,7 @@ describe("recording sandbox commands (SB-8)", () => {
     const files = Array.from({ length: 60 }, (_, i) => ({ path: `out/${String(i).padStart(2, "0")}.txt`, bytes: i, change: "created" as "created" | "changed" }));
     files[0] = { path: `keys/${SECRET}.pem`, bytes: 10, change: "changed" };
     files[1] = { path: "x".repeat(2000), bytes: 1.6, change: "created" };
+    files[2] = { path: "a\nb\u0000c.txt", bytes: 1, change: "created" };
     const run = repos.sandboxRuns.record({
       kind: "command", scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, runOrigin: "live", command: "make", status: "done",
       changes: { files, more: 3 },
@@ -332,6 +342,7 @@ describe("recording sandbox commands (SB-8)", () => {
     expect(run.changes!.files).toHaveLength(50);
     expect(run.changes!.more).toBe(13);
     expect(run.changes!.files[1]).toEqual({ path: "x".repeat(512), bytes: 2, change: "created" });
+    expect(run.changes!.files[2]!.path).toBe("a?b?c.txt");
     expect(repos.sandboxRuns.get(run.id)!.changes).toEqual(run.changes);
     const unknown = repos.sandboxRuns.record({
       kind: "command", scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, runOrigin: "live", command: "make", status: "done",

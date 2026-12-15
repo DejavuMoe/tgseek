@@ -65,6 +65,11 @@ describe("workspace changes (DU-51)", () => {
     expect(changes.files.map((f) => f.path)).toEqual(["f0.txt", "f1.txt", "f2.txt", "f3.txt", "f4.txt"]);
     expect(changes.more).toBe(2);
     expect(listWorkspace(root, 6)).toBeNull();
+    expect(listWorkspace(root, 7)?.size).toBe(7);
+    // Directories count against the same budget: a tree of empty ones is not walked to its end either.
+    for (let i = 0; i < 4; i++) mkdirSync(path.join(root, "empty", String(i)), { recursive: true });
+    expect(listWorkspace(root, 11)).toBeNull();
+    expect(listWorkspace(root, 12)?.size).toBe(7);
     expect(workspaceChanges(before, listWorkspace(root, 6))).toEqual({ files: [], more: 0, unknown: true });
     expect(workspaceChanges(null, listWorkspace(root))).toEqual({ files: [], more: 0, unknown: true });
     // A root that is not there reads as empty, not as a failure.
