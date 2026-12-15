@@ -275,7 +275,7 @@ Steps 1 and 2 of the order of work are done. Everything below is merged into `ma
 
 - Merged: DU-71 to DU-75 (#113), DU-63 and DU-64 (#114), `/new` (DU-10, #115), `/retry` (DU-11, #116), `/skill` (DU-13, #117), and `/model` (DU-14). The last commit of #117 (a request keeps its own lines, a suggestion of its review) was pushed after the review and was not reviewed again.
 - The draft #106 (text-based mention stripping) is closed without merging: DU-60 replaced it.
-- Since then: steps 2 and 3 of the next steps are done (the command names are reserved and a command after a mention is reported by the driver, SDK 2.2.1; five official channel plugins report it). DU-61 (the curfew lock record and unlock retry) and DU-62 (the interrupted one-time job) are done, and so is `/think` (the second half of DU-14). Schema v12 with DU-51 and the goal settings column (DU-69) is done; DU-21 (active hours) is not started. Not started: step 6, the console.
+- Since then: steps 2 and 3 of the next steps are done (the command names are reserved and a command after a mention is reported by the driver, SDK 2.2.1; five official channel plugins report it). DU-61 (the curfew lock record and unlock retry) and DU-62 (the interrupted one-time job) are done, and so is `/think` (the second half of DU-14). Schema v12 with DU-51 and the goal settings column (DU-69) is done; DU-21 (active hours) is done. Not started: step 6, the console (DU-40, DU-43, then DU-41 after the interaction is agreed).
 
 What the reviews found and what was done about it:
 
@@ -288,7 +288,7 @@ What the reviews found and what was done about it:
 2. **Reserve the new command names for plugins: done.** `learned`, `new`, `retry`, `skill`, `model` and `usage` are in `RESERVED_COMMANDS`, and `think` is reserved ahead of its command, together with the SDK field of DU-60 in one SDK version, 2.2.1 (DU-70). A plugin that declares one of them is refused by the manifest check.
 3. **The SDK field for text after a leading mention (DU-60): done.** `InboundMessage.textAfterMention` and `commandTextOf` in the core; `channel-telegram` `2.4.2`, `channel-discord` `2.1.4`, `channel-slack` `2.1.2`, `channel-feishu` `2.1.2` and `channel-onebot` `2.0.2` set it from the platform's own mark (an entity, the mention markup, the mention record, the `at` segment). `channel-wecom` already removes the leading mention and `channel-weixin` has no group mentions, so five plugins changed, not six. The draft #106 is closed. Not tried on a live platform yet (DU-81).
 4. **The curfew lock record (DU-61) and the interrupted one-time job (DU-62): done.**
-5. **Schema v12: done** (DU-51 and the goal settings column, DU-69). The migration and DU-51 exist; DU-21 (active hours) remains and will use `goals.settings_json`. The reasoning effort per conversation (`/think`) is not part of it: conversation settings are JSON in `chat_configs`.
+5. **Schema v12: done** (DU-51 and the goal settings column, DU-69). The migration, DU-51 and DU-21 (active hours, in `goals.settings_json`) exist. The reasoning effort per conversation (`/think`) is not part of it: conversation settings are JSON in `chat_configs`.
 6. **Console**: DU-40, DU-43; DU-41 after the interaction is agreed.
 
 Small things noticed on the way and not done (none blocks a release):
@@ -327,7 +327,7 @@ Small things noticed on the way and not done (none blocks a release):
 **Scheduled work**
 
 - [x] **DU-20 · Quiet results.** Already there: an agent job, a web push and a goal run end with `[SKIP]` when there is nothing to send; nothing is posted and the run is recorded as skipped. Done here: the marker is recognized however the model dresses it up.
-- [ ] **DU-21 · Active hours** per job and goal in the chat's time zone.
+- [x] **DU-21 · Active hours**: a goal may have a daily window (`HH:MM` to `HH:MM`, may run past midnight) in `goals.settings_json`; outside it a due timed wakeup moves to the window's next start, an event does not wake the goal and is not kept, and a manual run is not limited. A job's hours are expressed in its cron expression. Both use the service's time zone, since tgseek has no per-chat time zone.
 - [ ] **DU-22 · Routines** stay in `v0.7` (§2.1: one concept for jobs, goals, follow-ups, playbooks).
 
 **Model gateway**
@@ -364,7 +364,7 @@ Small things noticed on the way and not done (none blocks a release):
 - [ ] **DU-66 · A recurring job turned into a one-time job** keeps its old last-run time, so a missed run of the new schedule is not caught up after a restart.
 - [ ] **DU-67 · Channel plugins**: Feishu never marks a reply to the bot's own message (`replyTo.fromSelf`), so a reply does not wake it (to be checked against the platform); the last frame of a streamed preview can be dropped by the throttle on Discord and Slack; Telegram retries a draft as plain text inside the throttle window.
 - [ ] **DU-68 · One protected value inside another at a cut.** When a registered value contains a shorter registered value and a cut goes through the longer one, redaction changes the piece before it is recognised as half a value. Not worse than before DU-9; needs the half-value check to run on the text before redaction as well.
-- [x] **DU-69 · Goals have no column for settings such as active hours** (DU-21): `goals.settings_json` exists since schema v12 (default `'{}'`). No code reads it yet; DU-21 stays open.
+- [x] **DU-69 · Goals have no column for settings such as active hours** (DU-21): `goals.settings_json` exists since schema v12 (default `'{}'`). DU-21 (active hours) reads it.
 - [x] **DU-70 · `usage` is not in the SDK's reserved command names**, so a plugin could declare `/usage` and the core command won. Done: `usage` is reserved with `learned`, `new`, `retry`, `skill`, `model` and `think` (SDK 2.2.1).
 - [x] **DU-71 · A profile entry is no longer archived as unused.** A learned entry such as "answer me in Chinese" is carried into its owner's turns without being recalled, so it was retired after 180 days. Profile entries are kept out of the unused sweep. Still open: a conversation's memories about the person speaking are shown every turn the same way and are still swept.
 - [x] **DU-72 · A declined proposal to disable a skill is not made again** (learning mode `confirm`) until the skill is used or changed after the owner declined. A proposal that lapsed unanswered is made again.

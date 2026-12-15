@@ -6,6 +6,7 @@
  * not own so `routes.ts` can carry on.
  */
 import { z } from "zod";
+import { HHMM_RE } from "../util/time";
 import type { BackgroundTaskManager } from "../agent/background";
 import { GOAL_STATUSES, MAX_GOAL_KEYWORD_CHARS, MAX_GOAL_KEYWORDS, MAX_GOAL_STATE_BYTES, type Goal, type GoalRun } from "../db/repo/goals";
 import { GOAL_CRITERIA_MAX, GOAL_OBJECTIVE_MAX, GOAL_TITLE_MAX, GoalError, MAX_GOAL_CADENCE_MIN, type GoalEngine } from "../goals/engine";
@@ -205,6 +206,9 @@ const goalFields = {
   eventTrigger: goalTriggerSchema,
   stateMd: z.string().max(MAX_GOAL_STATE_BYTES),
   nextWakeAt: z.number().int().positive().nullable(),
+  /** DU-21: the daily window in which the goal wakes on its own; null for none. */
+  settings: z.object({ activeHours: z.object({ start: z.string().regex(HHMM_RE), end: z.string().regex(HHMM_RE) }).strict().nullable().optional() }).strict()
+    .transform((s) => (s.activeHours ? { activeHours: s.activeHours } : {})),
 };
 const goalCreateSchema = z.object({
   scopeKey: z.string().refine((key) => parseScopeKey(key) !== null),
@@ -215,6 +219,7 @@ const goalCreateSchema = z.object({
   eventTrigger: goalTriggerSchema.optional(),
   stateMd: goalFields.stateMd.optional(),
   nextWakeAt: goalFields.nextWakeAt.optional(),
+  settings: goalFields.settings.optional(),
   status: z.enum(["active", "paused"]).optional(),
 }).strict();
 const goalPatchSchema = z.object({
@@ -225,6 +230,7 @@ const goalPatchSchema = z.object({
   eventTrigger: goalTriggerSchema.optional(),
   stateMd: goalFields.stateMd.optional(),
   nextWakeAt: goalFields.nextWakeAt.optional(),
+  settings: goalFields.settings.optional(),
   status: z.enum(GOAL_STATUSES).optional(),
 }).strict().refine((patch) => Object.keys(patch).length > 0);
 const goalListQuery = z.object({ scope: z.string().refine(isValidScopeKey).optional() });

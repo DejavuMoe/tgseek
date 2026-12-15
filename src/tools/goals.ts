@@ -9,7 +9,7 @@ import {
   type GoalEngine,
 } from "../goals/engine";
 import { td } from "../i18n";
-import { formatLocal } from "../util/time";
+import { formatLocal, HHMM_RE } from "../util/time";
 import { defineTool, ToolError, type ToolContext } from "./types";
 
 const MAX_LISTED = 50;
@@ -63,6 +63,7 @@ function summary(ctx: ToolContext, g: Goal) {
     status: g.status,
     scopeKey: g.scopeKey,
     cadenceMinutes: g.cadenceMin,
+    ...(g.settings.activeHours ? { activeHours: g.settings.activeHours } : {}),
     nextWake: at(ctx, g.nextWakeAt),
     lastRun: at(ctx, g.lastRunAt),
   };
@@ -100,6 +101,8 @@ const goalManage = defineTool({
     keywords: keywords.optional().describe("Wake the goal when any of these keywords appears in the conversation (case-insensitive)"),
     on_member_join: z.boolean().optional().describe("Wake the goal when a new member joins"),
     next_wake_minutes: z.number().int().min(1).max(MAX_GOAL_CADENCE_MIN).optional().describe("Wake once after this many minutes"),
+    active_hours: z.object({ start: z.string().regex(HHMM_RE), end: z.string().regex(HHMM_RE) }).nullable().optional()
+      .describe("Daily window (HH:MM, the service's time zone, may wrap midnight) in which the goal wakes on its own; outside it a timed wakeup waits for the window and events do not wake it. null removes the window"),
     state_md: z.string().max(MAX_GOAL_STATE_BYTES).optional().describe("The complete progress notes to write with update_state"),
   }),
   anyOf: ["task", "system"],
@@ -131,6 +134,7 @@ const goalManage = defineTool({
           successCriteria: args.success_criteria,
           cadenceMin: args.cadence_minutes ?? 0,
           eventTrigger: trigger({}),
+          ...(args.active_hours ? { settings: { activeHours: args.active_hours } } : {}),
           stateMd: args.state_md,
           ...(args.next_wake_minutes ? { nextWakeAt: now + args.next_wake_minutes * 60_000 } : {}),
         }));
@@ -151,6 +155,7 @@ const goalManage = defineTool({
         if (args.cadence_minutes !== undefined) patch.cadenceMin = args.cadence_minutes;
         if (args.next_wake_minutes !== undefined) patch.nextWakeAt = now + args.next_wake_minutes * 60_000;
         if (args.state_md !== undefined) patch.stateMd = args.state_md;
+        if (args.active_hours !== undefined) patch.settings = args.active_hours ? { ...goal.settings, activeHours: args.active_hours } : (({ activeHours: _removed, ...rest }) => rest)(goal.settings);
         const eventTrigger = trigger(goal.eventTrigger);
         if (eventTrigger) patch.eventTrigger = eventTrigger;
         if (!Object.keys(patch).length) throw new ToolError("There is nothing to change.");

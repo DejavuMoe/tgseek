@@ -10,6 +10,7 @@ export const goals = messages(
     "goals.error.limitResume": "本会话进行中的目标已达上限（{max} 个）。",
     "goals.error.notFound": "未找到此目标。",
     "goals.error.emptyTitle": "标题不能为空。",
+    "goals.error.activeHours": "活跃时段需要两个不同的时间，格式为 HH:MM。",
     "goals.error.emptyObjective": "目标描述不能为空。",
     // Stored run summaries.
     "goals.run.invalidScope": "目标所属会话无效，已暂停。",
@@ -35,6 +36,7 @@ export const goals = messages(
     "goals.error.limitResume": "This conversation already has the maximum of {max} active goals.",
     "goals.error.notFound": "Goal not found.",
     "goals.error.emptyTitle": "The title cannot be empty.",
+    "goals.error.activeHours": "Active hours need two different times, written HH:MM.",
     "goals.error.emptyObjective": "The objective cannot be empty.",
     "goals.run.invalidScope": "The goal's conversation is not valid; the goal was paused.",
     "goals.run.creatorLostCaps": "The creator no longer has the {caps} permission; the goal was paused.",

@@ -39,6 +39,12 @@ A goal is a long-running objective: *"Watch the release branch and tell the grou
 
 Events are checked off the normal chat path, so a trigger never slows a conversation down. After an event wakes a goal it cannot be woken by an event again for five minutes.
 
+### Active hours
+
+A goal can have **active hours**, a daily window such as 09:00 to 18:00, so it does not wake you at night. Set it with two optional time fields in **Automation → Goals** (**Active hours start** and **Active hours end**), or ask the bot in chat; leave both empty for no limit. Times are `HH:MM` in the server's time zone (`TZ`), and the window may run past midnight (22:00 to 06:00).
+
+Outside the window a heartbeat or follow-up that falls due does not run; the goal waits and its next wakeup moves to when the window opens. An event outside the window (a keyword, a member joining, a webhook tag) does not wake the goal, and it is not kept for later. **Run now** is not limited. Active hours change only when a goal may wake on its own; they give it no new permission.
+
 ### What a run does
 
 A run is a short working session with the goal, its success criteria, its notes, its recent runs and related memories. The bot may use its tools, update the notes, plan a follow-up, mark the goal completed, or answer that there is nothing to do, in which case **nothing is sent**. Anything else is posted to the conversation as `🎯 <goal title>`. A run takes at most five minutes and at most three goals run at once.
@@ -47,7 +53,7 @@ If a run fails, it is tried again at the next wakeup. **Three failures in a row 
 
 ## Scheduled jobs
 
-A scheduled job is something that happens at a time you choose (a cron schedule in the server's time zone), saved across restarts. Create them in chat ("every weekday at 9 post the open issues") or in **Automation → Scheduled jobs**, which also offers a template wizard, **Run** (once now), **Dry run** (without sending anything), and **History**.
+A scheduled job is something that happens at a time you choose (a cron schedule in the server's time zone), saved across restarts. The hours a job runs at are part of its cron expression (`0 9-18 * * *` runs every hour from 09:00 to 18:00), so a job has no separate active-hours setting. Create them in chat ("every weekday at 9 post the open issues") or in **Automation → Scheduled jobs**, which also offers a template wizard, **Run** (once now), **Dry run** (without sending anything), and **History**.
 
 | Kind | What it does |
 | --- | --- |

@@ -1,6 +1,6 @@
 import { Cron } from "croner";
 import { errorParam, LocalizedError, msg } from "../i18n";
-import { HHMM_RE, inQuietHours, localParts } from "../util/time";
+import { HHMM_RE, inQuietHours, localDate, localParts } from "../util/time";
 
 /** A schedule a person wrote that cannot be used; worded for whoever reads it. */
 export class ScheduleError extends LocalizedError {
@@ -50,6 +50,22 @@ export function dailyCron(hhmm: string): string {
 /** True while the local time is inside the daily window [start, end), which may wrap midnight. */
 export function inDailyWindow(ms: number, start: string, end: string, timeZone: string): boolean {
   return inQuietHours({ enabled: true, start, end }, ms, timeZone);
+}
+
+/** The next moment after `ms` at which the local clock reads `hhmm`. */
+export function nextDailyTime(ms: number, hhmm: string, timeZone: string): number {
+  // Calendar days, not 24-hour steps: a day with a clock change is shorter or longer than that.
+  const [y, m, d] = localDate(ms, timeZone).split("-").map(Number) as [number, number, number];
+  for (let k = 0; k < 3; k++) {
+    try {
+      const day = new Date(Date.UTC(y, m - 1, d + k)).toISOString().slice(0, 10);
+      const at = parseLocalDateTime(`${day} ${hhmm}`, timeZone);
+      if (at > ms) return at;
+    } catch {
+      // A local time that does not exist that day (a clock change): the next day's is taken.
+    }
+  }
+  return ms + 86_400_000;
 }
 
 function localAsUtc(ms: number, timeZone: string): number {

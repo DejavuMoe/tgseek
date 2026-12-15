@@ -9,6 +9,7 @@ import type { AutonomousRun } from "../src/learning/autonomous";
 import type { LlmGenerateParams } from "../src/llm/types";
 import { registerSecret } from "../src/logger";
 import { PlaybookRegistry } from "../src/playbooks";
+import { nextDailyTime } from "../src/scheduler/schedule";
 import { PrivacyGuard } from "../src/privacy";
 import { ADMIN_ACTOR } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
@@ -407,6 +408,128 @@ describe("event triggers", () => {
 
 // ---------------------------------------------------------------------------
 
+describe("active hours (DU-21)", () => {
+  // The fixture's time zone is Asia/Shanghai (UTC+8, no clock changes).
+  const shanghai = (day: number, hour: number, minute = 0) => Date.UTC(2026, 0, day, hour - 8, minute);
+
+  test("a timed wakeup outside the window waits for it; a manual run does not", async () => {
+    const f = fixture();
+    f.clock.now = shanghai(10, 20);
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Office hours", objective: "Check the queue",
+      cadenceMin: 30, nextWakeAt: f.clock.now - 1, settings: { activeHours: { start: "09:00", end: "18:00" } },
+    });
+    expect(goal.settings).toEqual({ activeHours: { start: "09:00", end: "18:00" } });
+    expect(f.engine.tick()).toBe(0);
+    expect(f.repos.goals.get(goal.id)).toMatchObject({ status: "active", nextWakeAt: shanghai(11, 9) });
+    expect(f.repos.goals.runs(goal.id)).toEqual([]);
+    expect(f.llm.calls).toHaveLength(0);
+
+    // Run by hand, it works at any hour.
+    expect(f.engine.trigger(goal.id, "manual")).toBe(true);
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
+    expect(promptText(f.llm.calls[0]!)).toContain("- Active hours: 09:00–18:00");
+
+    f.repos.goals.update(goal.id, { nextWakeAt: shanghai(11, 9) });
+    f.clock.now = shanghai(11, 9);
+    expect(f.engine.tick()).toBe(1);
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 2);
+    expect(f.repos.goals.latestRun(goal.id)).toMatchObject({ trigger: "heartbeat" });
+
+    // Before the window on the same day, the wake time is that day's start.
+    f.clock.now = shanghai(12, 3);
+    f.repos.goals.update(goal.id, { nextWakeAt: f.clock.now - 1 });
+    expect(f.engine.tick()).toBe(0);
+    expect(f.repos.goals.get(goal.id)!.nextWakeAt).toBe(shanghai(12, 9));
+  });
+
+  test("a run in flight when the window closes ends as usual: a follow-up completes and is not run again", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const f = fixture(async () => { await gate; return { text: "Did it finish?" }; });
+    f.clock.now = shanghai(10, 17, 59);
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Check back", objective: "Ask once",
+      nextWakeAt: f.clock.now - 1, settings: { activeHours: { start: "09:00", end: "18:00" } },
+    });
+    expect(f.engine.tick()).toBe(1);
+    await waitFor(() => f.llm.calls.length === 1);
+    f.clock.now = shanghai(10, 18, 1);
+    expect(f.engine.tick()).toBe(0);
+    expect(f.repos.goals.get(goal.id)!.nextWakeAt).toBe(shanghai(10, 17, 59) - 1);
+    release();
+    await waitFor(() => f.repos.goals.get(goal.id)?.status === "completed");
+    expect(f.repos.goals.get(goal.id)).toMatchObject({ nextWakeAt: null });
+    expect(f.engine.tick()).toBe(0);
+    expect(f.repos.goals.runs(goal.id)).toHaveLength(1);
+  });
+
+  test("the next start is found by calendar day, across a clock change", () => {
+    // 2026-03-08 has 23 hours in New York: from 23:30 the evening before, the next 09:00 is that day's.
+    const from = Date.UTC(2026, 2, 8, 4, 30);
+    expect(nextDailyTime(from, "09:00", "America/New_York")).toBe(Date.UTC(2026, 2, 8, 13, 0));
+    expect(nextDailyTime(Date.UTC(2026, 0, 10, 1, 0), "09:00", "Asia/Shanghai")).toBe(Date.UTC(2026, 0, 11, 1, 0));
+  });
+
+  test("a window may run past midnight", async () => {
+    const f = fixture();
+    const night = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Night watch", objective: "Watch the night",
+      cadenceMin: 30, settings: { activeHours: { start: "22:00", end: "06:00" } },
+    });
+    f.clock.now = shanghai(10, 12);
+    f.repos.goals.update(night.id, { nextWakeAt: f.clock.now - 1 });
+    expect(f.engine.tick()).toBe(0);
+    expect(f.repos.goals.get(night.id)!.nextWakeAt).toBe(shanghai(10, 22));
+    f.clock.now = shanghai(11, 1);
+    f.repos.goals.update(night.id, { nextWakeAt: f.clock.now - 1 });
+    expect(f.engine.tick()).toBe(1);
+    await waitFor(() => f.repos.goals.runs(night.id).length === 1);
+  });
+
+  test("an event outside the window does not wake the goal", async () => {
+    const f = fixture();
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Outages", objective: "Help with outages",
+      eventTrigger: { keywords: ["outage"] }, settings: { activeHours: { start: "09:00", end: "18:00" } },
+    });
+    const event = { scopeKey: GROUP_SCOPE, senderId: "7", senderName: "Bob", text: "outage!" };
+    f.clock.now = shanghai(10, 20);
+    expect(f.engine.onInboundMessage(event)).toBe(0);
+    expect(f.repos.goals.get(goal.id)!.nextWakeAt).toBeNull();
+    f.clock.now = shanghai(11, 10);
+    expect(f.engine.onInboundMessage(event)).toBe(1);
+    await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
+  });
+
+  test("goal_manage sets, shows and removes the window; malformed hours are refused or dropped", async () => {
+    const f = fixture();
+    const owner = toolCtx(f.services);
+    const created = await f.run(owner, "goal_manage", {
+      action: "create", title: "Day shift", objective: "Collect updates", cadence_minutes: 60, active_hours: { start: "08:30", end: "17:00" },
+    });
+    expect(created.isError).toBe(false);
+    const id = created.data.created.id as string;
+    expect(created.data.created.activeHours).toEqual({ start: "08:30", end: "17:00" });
+    expect((await f.run(owner, "goal_manage", { action: "update", goal_id: id, active_hours: { start: "25:00", end: "17:00" } })).isError).toBe(true);
+    const same = await f.run(owner, "goal_manage", { action: "update", goal_id: id, active_hours: { start: "08:00", end: "08:00" } });
+    expect(same.isError).toBe(true);
+    expect(same.content).toContain("Active hours need two different times");
+    expect(f.repos.goals.get(id)!.settings).toEqual({ activeHours: { start: "08:30", end: "17:00" } });
+    // Another field leaves the window alone; null removes it.
+    await f.run(owner, "goal_manage", { action: "update", goal_id: id, title: "Day shift 2" });
+    expect(f.repos.goals.get(id)!.settings).toEqual({ activeHours: { start: "08:30", end: "17:00" } });
+    expect((await f.run(owner, "goal_manage", { action: "update", goal_id: id, active_hours: null })).isError).toBe(false);
+    expect(f.repos.goals.get(id)!.settings).toEqual({});
+
+    // A stored value that is not a window reads as none.
+    f.repos.db.run("UPDATE goals SET settings_json = ? WHERE id = ?", ['{"activeHours":{"start":"9","end":"18:00"},"other":1}', id]);
+    expect(f.repos.goals.get(id)!.settings).toEqual({});
+    f.repos.db.run("UPDATE goals SET settings_json = 'not json' WHERE id = ?", [id]);
+    expect(f.repos.goals.get(id)!.settings).toEqual({});
+  });
+});
+
 describe("RBAC isolation", () => {
   test("task holders manage only their own goals in their own scope; owners manage every scope", async () => {
     const f = fixture();
@@ -543,6 +666,14 @@ describe("Web Admin /api/goals", () => {
     expect((await patched.json() as { goal: unknown }).goal).toMatchObject({ status: "paused", stateMd: "## Notes" });
     expect((await send("PATCH", `${api}/${goal.id}`, { ownerId: "7" })).status).toBe(400);
     expect((await send("PATCH", `${api}/goal_00000000`, { title: "x" })).status).toBe(404);
+    // DU-21: active hours are set and cleared as the goal's settings.
+    const windowed = await send("PATCH", `${api}/${goal.id}`, { settings: { activeHours: { start: "00:00", end: "23:59" } } });
+    expect((await windowed.json() as { goal: unknown }).goal).toMatchObject({ settings: { activeHours: { start: "00:00", end: "23:59" } } });
+    expect((await send("PATCH", `${api}/${goal.id}`, { settings: { activeHours: { start: "9:00", end: "18:00" } } })).status).toBe(400);
+    expect((await send("PATCH", `${api}/${goal.id}`, { settings: { activeHours: { start: "09:00", end: "09:00" } } })).status).toBe(400);
+    expect((await send("PATCH", `${api}/${goal.id}`, { settings: { quietHours: 1 } })).status).toBe(400);
+    expect(f.repos.goals.get(goal.id)!.settings).toEqual({ activeHours: { start: "00:00", end: "23:59" } });
+    expect((await (await send("PATCH", `${api}/${goal.id}`, { settings: {} })).json() as { goal: unknown }).goal).toMatchObject({ settings: {} });
 
     // A paused goal can still be run by hand; it runs on owner authority.
     expect((await send("POST", `${api}/${goal.id}/run`)).status).toBe(202);
