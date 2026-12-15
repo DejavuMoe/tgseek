@@ -271,11 +271,11 @@ Also settled: a stopped `sandbox_exec` is recorded as `cancelled` (DU-63) and jo
 
 **Where the work stands (2026-12-15, paused here)**
 
-Step 1 of the order of work is done and step 2 is three quarters done. Everything below is merged into `master` with green CI and an independent review. Nothing is released.
+Steps 1 and 2 of the order of work are done. Everything below is merged into `master` with green CI and an independent review. Nothing is released.
 
-- Merged: DU-71 to DU-75 (#113), DU-63 and DU-64 (#114), `/new` (DU-10, #115), `/retry` (DU-11, #116), `/skill` (DU-13, #117). The last commit of #117 (a request keeps its own lines, a suggestion of its review) was pushed after the review and was not reviewed again.
+- Merged: DU-71 to DU-75 (#113), DU-63 and DU-64 (#114), `/new` (DU-10, #115), `/retry` (DU-11, #116), `/skill` (DU-13, #117), and `/model` (DU-14). The last commit of #117 (a request keeps its own lines, a suggestion of its review) was pushed after the review and was not reviewed again.
 - Open: the draft #106 (text-based mention stripping), kept only as a record until DU-60 replaces it.
-- Not started: `/model` (DU-14), and everything from step 3 on.
+- Not started: everything from step 2 on, in the numbering of the next steps below.
 
 What the reviews found and what was done about it:
 
@@ -284,7 +284,7 @@ What the reviews found and what was done about it:
 
 **Next steps, in order**
 
-1. **`/model` (DU-14), design settled, no code yet.** Owner only, in the owner's direct chat (`chat.command.ownerDmOnly` otherwise). `/model` shows the conversation's model and a numbered list of choices: the `chat` slot's model, its backup models (`ModelSlot.fallbacks`) and the models of the `agent` and `fast` slots, without duplicates, only of enabled providers. `/model <number>` or `/model <provider>/<model>` sets `chat_configs.modelOverride` to one of that list (nothing outside it); `/model default` clears it. No probe call: the choices are models the operator configured. Budgets apply unchanged. `/think` (a reasoning effort per conversation) needs a column and goes into schema v12 (step 5). Touches the model gateway only through an existing setting; needs tests for a non-owner, a group, a number out of range, a disabled provider.
+1. **`/model` (DU-14): done.** An owner chooses, in their own direct chat, which of the configured models that chat answers with (`CommandRouter.model`): the `chat` slot's model, its backups and the `agent` and `fast` models of enabled providers, by number or by `<provider>/<model>`; `/model default` clears the choice. No probe call, budgets unchanged. `/think` (a reasoning effort per conversation) needs a column and goes into schema v12 (step 5).
 2. **Reserve the new command names for plugins** (`new`, `retry`, `skill`, `model`, `learned`, `usage`) in `RESERVED_COMMANDS` together with the SDK field of DU-60: one SDK version for both (DU-70). Until then the core's commands win over a plugin command of the same name (`CommandRouter.match`), so nothing breaks.
 3. **The SDK field for text after a leading mention (DU-60)** and the six channel plugins, then closing the draft #106. Plugin repository first, then the submodule pointer.
 4. **The curfew lock record (DU-61) and the interrupted one-time job (DU-62).**
@@ -318,7 +318,7 @@ Small things noticed on the way and not done (none blocks a release):
 - [x] **DU-11 · `/retry`.** Runs the caller's last request of their own lane again as a new turn, under the capabilities they hold now. The earlier answer stays in the chat and in the history the model reads. A request that carried a picture, a file or a voice message, or replied to another message, is not run again from the record: the sender is asked to send it once more. Still open: reading the original attachments again.
 - [ ] **DU-12 · A message while a turn runs.** Today it waits in the lane's queue. Proposed: per conversation `queue` (as now) or `steer` (the new message is handed to the running loop at the next step as the caller's own addition). Never across lanes.
 - [x] **DU-13 · `/skill <id> <request>`**: the request runs as a turn that is told to read that skill first; only a skill enabled for the trusted conversation, checked in code and again by `skill_read`. It is still prompt text only (invariant 3). `/skill` alone lists the enabled skills. Still open: naming a skill in a scheduled job.
-- [ ] **DU-14 · `/model` and `/think` for an owner in their direct chat.** A model per conversation exists already (`sys_chat_model`, the console). Missing: the slash command, limited to the configured models of the `chat` slot, and a reasoning effort per conversation (today per slot only). Budgets apply unchanged.
+- [ ] **DU-14 · `/model` and `/think` for an owner in their direct chat.** A model per conversation exists already (`sys_chat_model`, the console). Missing: the slash command, limited to the configured models of the `chat` slot, and a reasoning effort per conversation (today per slot only). Budgets apply unchanged. The `/model` half is done (`CommandRouter.model`); `/think` waits for schema v12, because a reasoning effort per conversation needs a column.
 - [ ] **DU-15 · Voice reply mode** per conversation (`off` / `when asked by voice` / `always`), using the `tts` slot, with the text kept in the transcript.
 
 **Scheduled work**
