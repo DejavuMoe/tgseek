@@ -59,6 +59,7 @@ import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/t
 import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
+  MAX_STORED_TEXT_CHARS,
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
   type TurnAuthority,
 } from "./transcript";
@@ -1060,7 +1061,12 @@ export class InboundPipeline {
       profile: profileLines((deps.services.profileStore ?? new ProfileStore(repos)).visibleTo(scope, t.caller.id, now)),
     });
     repos.memories.markUsed(recalledIds, now);
-    transcript.user(trigger.content, msg.messageId, Boolean(msg.images?.length || msg.attachments?.length || msg.replyTo));
+    // More than its words: a picture, a file, a voice message, or a reply to someone else's message (a reply to the
+    // assistant's own answer is in the history anyway), and what such a message carried.
+    const reply = msg.replyTo;
+    const more = Boolean(msg.images?.length || msg.attachments?.length
+      || (reply && (reply.fromSelf !== true || reply.images?.length || reply.attachments?.length)));
+    transcript.user(trigger.content, msg.messageId, more || trigger.content.length > MAX_STORED_TEXT_CHARS);
     const memoriesNotShown = memory.memories.length === 0 && repos.memories.countByScope(scope.key, now) > 0;
     const notes = deps.notes?.memoryNote(scope.key) ?? null;
     const ownerNote = t.caller.isOwner ? deps.notes?.userNote() ?? null : null;
@@ -1451,7 +1457,7 @@ export class InboundPipeline {
       if (!asked || asked.threadId !== normalizeThreadId(threadId)) return null;
       // Only the words were kept. A picture, a file, a voice message or the message it replied to (who a moderator
       // meant, say) cannot be brought back, and the model must not guess them: the sender sends it again.
-      if (asked.meta.more === true) return "resend";
+      if (asked.meta.more !== false) return "resend";
       return asked.content.trim() || null;
     } catch (err) {
       this.deps.log.debug("reading the last request failed", { lane, err });

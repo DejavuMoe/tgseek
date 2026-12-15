@@ -890,18 +890,32 @@ describe("/retry", () => {
     expect(p.llm.calls).toHaveLength(1);
     expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
     // Senders the platform does not tell apart share a lane: none of them runs anything again.
-    await p.deliver("/retry", sender("0", { name: "Group", kind: "anonymous_admin" } as never), group);
-    expect(p.llm.calls).toHaveLength(1);
+    const anonymous = sender("0", { name: "Group", kind: "anonymous_admin" });
+    await p.deliver("@tgseek_bot what is the capital of Spain?", anonymous, { ...group, mentionsSelf: true });
+    expect(p.llm.calls).toHaveLength(2);
+    await p.deliver("/retry", anonymous, group);
+    expect(p.llm.calls).toHaveLength(2);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
 
     await p.deliver("/retry", alice, group);
-    expect(p.llm.calls).toHaveLength(2);
+    expect(p.llm.calls).toHaveLength(3);
     expect(said(p)).toContain("what is the capital of France?");
 
     // A request that was a reply to someone's message: who or what it meant is not in the record.
     await p.deliver("@tgseek_bot what does this mean?", alice, { ...group, mentionsSelf: true, replyTo: { messageId: "77", fromSelf: false, sender: bob, text: "a riddle" } });
-    expect(p.llm.calls).toHaveLength(3);
+    expect(p.llm.calls).toHaveLength(4);
     await p.deliver("/retry", alice, group);
-    expect(p.llm.calls).toHaveLength(3);
+    expect(p.llm.calls).toHaveLength(4);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.resend"));
+    // A reply to the assistant's own answer is in the history: such a request is done again.
+    await p.deliver("and of Italy?", alice, { ...group, replyTo: { messageId: "78", fromSelf: true, sender: sender("999", { isBot: true }) } });
+    expect(p.llm.calls).toHaveLength(5);
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(6);
+    // A record made before requests were marked is not known to be words only.
+    p.repos.db.run("UPDATE session_events SET meta_json = '{}' WHERE kind = 'user'");
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(6);
     expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.resend"));
     p.shutdown.abort();
   });

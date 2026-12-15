@@ -167,11 +167,12 @@ export class TurnTranscript {
    */
   user(content: string, messageId?: string | null, more = false): void {
     const { authority } = this.lane;
-    const meta = { ...(authority ? { auth: authority } : {}), ...(more ? { more: true } : {}) };
+    // Always written: a record without it (made before `/retry` existed) is not known to be words only.
+    const meta = { ...(authority ? { auth: authority } : {}), more };
     this.write(
       "user",
       content,
-      { messageId: messageId ?? null, ...(Object.keys(meta).length ? { meta } : {}) },
+      { messageId: messageId ?? null, meta },
       (text) => clipChars(text, MAX_STORED_TEXT_CHARS),
     );
   }
