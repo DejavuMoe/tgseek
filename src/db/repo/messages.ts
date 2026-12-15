@@ -235,7 +235,19 @@ export class MessagesRepo {
       .map(toMessage);
   }
 
-  /** Messages in a time window, oldest first (digest source). */
+  /** The latest `limit` messages in a time window, oldest first (digest source): a busy window keeps its recent end. */
+  latestBetween(scopeKey: string, fromMs: number, toMs: number, limit = 2000): StoredMessage[] {
+    return this.db
+      .query<MessageRow, { scope_key: string; from: number; to: number; limit: number }>(
+        `SELECT * FROM messages WHERE scope_key = $scope_key AND created_at >= $from AND created_at < $to
+         ORDER BY created_at DESC, rowid DESC LIMIT $limit`,
+      )
+      .all({ scope_key: scopeKey, from: fromMs, to: toMs, limit })
+      .reverse()
+      .map(toMessage);
+  }
+
+  /** Messages in a time window, oldest first. */
   between(scopeKey: string, fromMs: number, toMs: number, limit = 2000): StoredMessage[] {
     return this.db
       .query<MessageRow, { scope_key: string; from: number; to: number; limit: number }>(

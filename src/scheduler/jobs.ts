@@ -57,6 +57,8 @@ export class JobScheduler implements JobControl {
   private readonly running = new Map<string, AbortController>();
   private readonly now: () => number;
   private started = false;
+  /** Stopped after having run: what fails from here on fails because the service is going down. */
+  private stopped = false;
 
   constructor(private readonly deps: JobSchedulerDeps) {
     this.now = deps.now ?? Date.now;
@@ -70,12 +72,14 @@ export class JobScheduler implements JobControl {
       for (const job of this.deps.repos.jobs.listEnabled()) if (job.playbookId === id) this.schedule(job);
     });
     this.started = true;
+    this.stopped = false;
     const jobs = this.deps.repos.jobs.listEnabled();
     for (const job of jobs) this.schedule(job);
     this.deps.log.info("job scheduler started", { jobs: jobs.length });
   }
 
   stop(): void {
+    if (this.started) this.stopped = true;
     this.started = false;
     this.unsubscribe?.();
     for (const id of [...this.crons.keys()]) this.unschedule(id);
@@ -230,6 +234,11 @@ export class JobScheduler implements JobControl {
         failure = err;
       }
       if (controller.signal.aborted) return;
+      // A recurring job cut short by the service going down (the scheduler is stopped before the last work is drained)
+      // did not fail: it is not counted towards its automatic pause. A one-time job is still closed as before, since
+      // running it again after the restart could repeat what it had already done.
+      const oneShot = job.jobKind !== "mod_curfew" && job.jobKind !== "active_chat" && !job.cronExpr && job.runAt !== null;
+      if (!outcome && !oneShot && (this.deps.shutdown.aborted || this.stopped)) return;
       if (outcome) {
         repos.jobs.recordRun(id, started, null);
         log.info("job run finished", { jobId: id, kind: job.jobKind, action, status: outcome.status, detail: outcome.detail });

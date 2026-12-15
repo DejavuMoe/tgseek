@@ -17,7 +17,7 @@ const DUE_BATCH = 20;
 
 export interface ReminderServiceDeps {
   repos: Pick<Repos, "reminders" | "settings">;
-  port: Pick<ActionPort, "sendHtml">;
+  port: Pick<ActionPort, "sendHtml"> & Partial<Pick<ActionPort, "isAvailable">>;
   log: Pick<Logger, "info" | "warn" | "error">;
   now?: () => number;
   pollIntervalMs?: number;
@@ -65,9 +65,14 @@ export class ReminderService {
         this.deps.repos.reminders.prune(now);
         this.nextPrune = now + 86_400_000;
       }
-      for (const reminder of this.deps.repos.reminders.due(now, DUE_BATCH)) {
-        if (this.closed) break;
-        if (await this.deliver(reminder, now)) sent++;
+      // Read past the batch: notes that wait for a channel that is away must not keep the others from being posted.
+      let tried = 0;
+      for (const reminder of this.deps.repos.reminders.due(now, DUE_BATCH * 25)) {
+        if (this.closed || tried >= DUE_BATCH) break;
+        const result = await this.deliver(reminder, now);
+        if (result === "waiting") continue;
+        tried++;
+        if (result === "sent") sent++;
       }
     } catch (err) {
       this.deps.log.error("reminder delivery failed", { err });
@@ -77,15 +82,17 @@ export class ReminderService {
     return sent;
   }
 
-  private async deliver(reminder: Reminder, now: number): Promise<boolean> {
+  private async deliver(reminder: Reminder, now: number): Promise<"sent" | "waiting" | "closed"> {
     const { repos, port, log } = this.deps;
     const chat = repos.settings.getChat(reminder.scopeKey);
     if (!chat?.selfRemind || !chat.isMember || now - reminder.dueAt > REMINDER_LATE_MS) {
       repos.reminders.finish(reminder.id, chat?.selfRemind && chat.isMember ? "expired" : "cancelled", now);
-      return false;
+      return "closed";
     }
+    // The channel is restarting or switched off: nothing was sent, so the note waits for a later round (until it is too late).
+    if (port.isAvailable && !port.isAvailable(reminder.scopeKey)) return "waiting";
     // Claim before posting. A crash leaves an uncertain delivery, never a second send.
-    if (!repos.reminders.finish(reminder.id, "sending", now)) return false;
+    if (!repos.reminders.finish(reminder.id, "sending", now)) return "closed";
     const html = t(chatLocale(repos.settings, reminder.scopeKey), "chat.reminder.due", {
       name: escapeHtml(reminder.userName || reminder.userId),
       text: escapeHtml(reminder.text),
@@ -102,11 +109,11 @@ export class ReminderService {
       }
       repos.reminders.delivered(reminder.id, "sent", now);
       log.info("reminder posted", { scopeKey: reminder.scopeKey, id: reminder.id });
-      return true;
+      return "sent";
     } catch (err) {
       repos.reminders.delivered(reminder.id, "failed", now);
       log.warn("posting a reminder failed", { scopeKey: reminder.scopeKey, id: reminder.id, err });
-      return false;
+      return "closed";
     }
   }
 }
