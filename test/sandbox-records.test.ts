@@ -292,6 +292,24 @@ describe("recording sandbox commands (SB-8)", () => {
     expect(bg!.stdoutTail.trim()).toEndWith("line-500-abcdefghijklmnopqrstuvwxyz");
   });
 
+  test("a command the caller stopped is recorded as cancelled, with what it printed until then", async () => {
+    const { repos, executor, services } = fixture("owner_anywhere");
+    const stop = new AbortController();
+    const owner = { ...toolCtx(services), limits: { signal: stop.signal, remainingImages: 0 } };
+    // cmd does not take its children with it: a short wait there, so the directory can be removed afterwards.
+    const command = WIN ? `echo began-${SECRET} & ping -n 4 127.0.0.1 >nul` : `echo began-${SECRET}; ${SH.long}`;
+    const running = executor.execute(call("sandbox_exec", { command }), owner);
+    await Bun.sleep(1_500);
+    stop.abort();
+    await running.catch(() => undefined);
+    if (WIN) await Bun.sleep(3_000);
+    const runs = repos.sandboxRuns.list();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!).toMatchObject({ kind: "command", status: "cancelled", exitCode: null, callerId: OWNER_ID });
+    expect(runs[0]!.stdoutHead).toContain("began-");
+    expect(JSON.stringify(runs[0])).not.toContain(SECRET);
+  }, 20_000);
+
   test("output past the budget: the record keeps the real end, redacted before the cut, and the model never sees it", async () => {
     const { repos, executor, services, settings } = fixture("owner_anywhere");
     settings.update({ sandboxMaxOutputBytes: 4096 });
@@ -487,6 +505,30 @@ describe("long-running sandbox jobs (SB-7, D12, D16)", () => {
     expect(row.payload.rerunCommand).toBeUndefined();
     expect(JSON.stringify(row)).not.toContain(SECRET);
     expect(rerunnable(row)).toBe(false);
+  });
+
+  test("the log of a job whose record is gone is removed by housekeeping; a kept or fresh one and other files stay", async () => {
+    const { repos, executor, services, sandbox, jobs } = fixture("owner_anywhere");
+    const owner = toolCtx(services);
+    const start = async () => {
+      const out = await executor.execute(call("sandbox_job_start", { title: "Echo job", command: SH.both, timeoutSec: 60 }), owner);
+      const { jobId } = JSON.parse(out.content) as { jobId: string };
+      await until(() => repos.durableTasks.get(jobId)?.status === "done");
+      return jobId;
+    };
+    const gone = await start();
+    const kept = await start();
+    const dir = path.join(sandbox.root, ".jobs");
+    writeFileSync(path.join(dir, "notes.log"), "the owner's own file");
+    writeFileSync(path.join(dir, "job_0000beef.txt"), "not a log");
+    const later = Date.now() + 2 * 86_400_000;
+    expect(jobs.pruneLogs(later)).toBe(0);
+    repos.db.run("DELETE FROM durable_tasks WHERE id = ?", [gone]);
+    // Written to a moment ago: left for another night.
+    expect(jobs.pruneLogs(Date.now())).toBe(0);
+    expect(jobs.pruneLogs(later)).toBe(1);
+    expect(existsSync(path.join(dir, `${gone}.log`))).toBe(false);
+    for (const name of [`${kept}.log`, "notes.log", "job_0000beef.txt"]) expect(existsSync(path.join(dir, name))).toBe(true);
   });
 
   test("a job keeps its exact command to run again only when redaction leaves it unchanged", async () => {

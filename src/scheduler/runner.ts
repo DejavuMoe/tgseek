@@ -36,6 +36,8 @@ export interface RunnerDeps {
   reflection?: Pick<ReflectionService, "startNightly">;
   /** Learning housekeeping: retention of outcomes and ledger entries, skill retirement, the weekly summary. */
   learning?: { nightly(now?: number): void };
+  /** Removes the logs of sandbox jobs whose record is gone. */
+  sandboxJobs?: { pruneLogs(now?: number): number };
 }
 
 /**
@@ -102,6 +104,12 @@ export class Runner {
       // D14: sandbox records are kept 30 days; finished background tasks and jobs as long (DT-1).
       const purgedSandboxRuns = repos.sandboxRuns.pruneOlderThan(now - SANDBOX_RUN_RETENTION_MS);
       const purgedTasks = repos.durableTasks.pruneOlderThan(now - DURABLE_TASK_RETENTION_MS);
+      let purgedJobLogs = 0;
+      try {
+        purgedJobLogs = this.deps.sandboxJobs?.pruneLogs(now) ?? 0;
+      } catch (err) {
+        log.warn("removing old sandbox job logs failed", { err });
+      }
       repos.pairingCodes.purgeExpired(now);
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
@@ -116,6 +124,7 @@ export class Runner {
         purgedTraces,
         purgedSandboxRuns,
         purgedTasks,
+        purgedJobLogs,
       });
       this.deps.compaction?.startNightly(now);
       this.deps.learning?.nightly(now);

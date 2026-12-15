@@ -12,7 +12,7 @@ import {
   type SandboxJobManager,
 } from "../sandbox/jobs";
 import { readHistory, recordArtifact, recordCommand } from "../sandbox/records";
-import { SANDBOX_MAX_WRITE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type SandboxRunner } from "../sandbox/runner";
+import { SANDBOX_MAX_WRITE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type ExecResult, type SandboxRunner } from "../sandbox/runner";
 import { SANDBOX_TIMEOUT_MAX_SEC } from "../settings";
 import { resolveChat, turnEnded } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
@@ -101,10 +101,13 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       ...ACCESS,
       visible,
       execute: (args, ctx) => guarded(async () => {
-        const { recordTail, ...result } = await runner.exec(args.command, { ...args, signal: ctx.limits?.signal }, ctx);
         // SB-8: every command that ran is recorded, redacted and bounded (D14), with the real end of its output even
-        // when what the model reads was cut. `recordTail` is for the record only.
-        recorded(ctx, () => recordCommand(ctx.services.repos.sandboxRuns, ctx, { command: args.command, ...result, ...(recordTail ? { recordTail } : {}) }, scrub(ctx)));
+        // when what the model reads was cut. `recordTail` is for the record only. A command the caller stopped ran
+        // too: it is recorded as cancelled, with what it printed until then.
+        const record = (r: ExecResult, stopped: boolean) => recorded(ctx, () => recordCommand(ctx.services.repos.sandboxRuns, ctx,
+          { command: args.command, ...r, ...(stopped ? { stopped } : {}) }, scrub(ctx)));
+        const { recordTail, ...result } = await runner.exec(args.command, { ...args, signal: ctx.limits?.signal, onStopped: (r) => record(r, true) }, ctx);
+        record({ ...result, ...(recordTail ? { recordTail } : {}) }, false);
         return frame(ctx, result);
       }),
     }),
