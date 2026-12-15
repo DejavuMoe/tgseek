@@ -17,6 +17,7 @@ import {
   agentJobRules,
   FORMAT_RULES,
   GROUNDING_RULE,
+  isSkipMarker,
   SECURITY_RULES,
   webPushPrompt,
 } from "../llm/prompts";
@@ -269,7 +270,7 @@ export class JobRunner {
       abortSignal: signal,
     });
     const text = res.text.trim();
-    if (!text || text === "[SKIP]") return null;
+    if (!text || isSkipMarker(text)) return null;
     // Compile Markdown first: `[label](url)` only becomes an anchor here, and the allowlist must see it.
     return restrictLinks(sanitizeHtml(text), new Set(items.map((i) => i.link).filter(Boolean)));
   }
@@ -503,7 +504,7 @@ export class JobRunner {
   private async deliver(scopeKey: string, raw: string, doneText: string): Promise<JobOutcome> {
     const body = raw.trim();
     if (!body) return { status: "skipped", detail: "the model produced no output" };
-    if (body === "[SKIP]") return { status: "skipped", detail: "the model decided nothing needed sending" };
+    if (isSkipMarker(body)) return { status: "skipped", detail: "the model decided nothing needed sending" };
     await this.deps.port.sendHtml(scopeKey, body);
     return { status: "done", detail: doneText };
   }

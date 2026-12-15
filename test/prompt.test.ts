@@ -6,7 +6,7 @@ import type { StoredMessage } from "../src/db/repo/messages";
 import type { ChatConfig } from "../src/db/repo/settings";
 import { setDefaultLocale } from "../src/i18n";
 import {
-  ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, GUARD_SYSTEM_PROMPT, guardUserPrompt, LANGUAGE_RULE, SECURITY_RULES,
+  ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, GUARD_SYSTEM_PROMPT, guardUserPrompt, isSkipMarker, LANGUAGE_RULE, SECURITY_RULES,
 } from "../src/llm/prompts";
 import { estimateTokens } from "../src/llm/tokens";
 import { messageTextOf } from "../src/llm/types";
@@ -416,5 +416,12 @@ describe("time-aware history", () => {
     expect(text.match(/--- \(about \d+ hours later\) ---/g)).toEqual(["--- (about 19 hours later) ---"]);
     expect(text).toContain("11:00 [msg_id=4 | user7(user_id:7)]: 早上好");
     expect(text.slice(text.indexOf("早上好"), text.indexOf("在吗"))).not.toContain("---");
+  });
+});
+
+describe("the nothing-to-send marker of scheduled work", () => {
+  test("is recognized however the model dresses it up, and only when it is the whole output", () => {
+    for (const text of ["[SKIP]", "[skip]", "`[SKIP]`", "**[SKIP]**", " [SKIP].\n", "\"[SKIP]\""]) expect(isSkipMarker(text)).toBe(true);
+    for (const text of ["", "SKIP", "[SKIP] nothing new today", "Nothing new. [SKIP]", "[SKIPPED]"]) expect(isSkipMarker(text)).toBe(false);
   });
 });

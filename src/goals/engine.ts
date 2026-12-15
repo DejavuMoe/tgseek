@@ -24,7 +24,7 @@ import { chatLocale, defaultLocale, errorParam, joinList, LOCALE_NAMES, Localize
 import { runAgentLoop } from "../llm/agent-loop";
 import { BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
 import { personaFor } from "../llm/persona";
-import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, isSkipMarker, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { mdText } from "../playbooks/util";
@@ -452,7 +452,7 @@ export class GoalEngine {
     }
     let status: GoalRunStatus;
     let summary: string;
-    if (!text || /^\[SKIP\]$/i.test(text)) {
+    if (!text || isSkipMarker(text)) {
       ended("ok", text);
       status = "skipped";
       summary = text ? td("goals.run.skipped") : td("goals.run.empty");

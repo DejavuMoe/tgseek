@@ -100,6 +100,14 @@ The group has been quiet for ${idleText}. Now bring up, on your own and naturall
 - 1-3 sentences, like a group member saying it offhand. ${OUTPUT_LANGUAGE_RULE}${preference ? `\n- Topic preference: ${preference}` : ""}`;
 }
 
+/**
+ * Whether a run's whole output is the "nothing to send" marker the rules above ask for. Models dress it up
+ * ("`[SKIP]`", "[skip].", "**[SKIP]**"); a message that only contains the marker somewhere is still a message.
+ */
+export function isSkipMarker(text: string): boolean {
+  return /^[\s`*_"']*\[skip\][\s`*_"'.!\u3002\uFF01]*$/i.test(text);
+}
+
 export function agentJobRules(title: string, target: string): string {
   return `## Scheduled job
 This is an automatic run of the scheduled job "${title}"; nobody is waiting for your reply in real time.
