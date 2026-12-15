@@ -593,6 +593,7 @@ async function main(): Promise<void> {
   const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, scrub: redactOutbound, log: log.child({ mod: "commands" }),
     stopTurn: (scope, callerId, threadId) => inbound.stopTurn(scope, callerId, threadId),
     freshContext: (scope, callerId, threadId) => startFreshContext(repos, scope, callerId, threadId),
+    skills,
   });
   const inbound = new InboundPipeline({
     timeZone: config.timeZone,

@@ -71,6 +71,7 @@ Some things are quicker as a command than as a sentence. Commands work the same 
 | `/forget me` | Deletes what the bot remembers about you: your profile and its records of earlier work for you in this conversation. |
 | `/new` | Starts over. In a direct chat the earlier talk is no longer carried into the bot's answers; in a group only the work it did for you starts over, and the group's conversation stays as it is for everyone. Nothing is deleted: messages stay searchable, memory and what the bot learned are kept. |
 | `/retry` | Does your last request again: the one the bot last worked on for you in this conversation, as a new answer and with what you may use now. A request that came with a picture, a file or a voice message, or that replied to someone else's message, cannot be done again from the record: the bot asks you to send it once more. After `/new` there is nothing to do again. |
+| `/skill` | `/skill` lists the skills enabled in this conversation. `/skill <id> <request>` handles the request with that skill: the bot reads it first and follows it. It works only for a skill that is enabled here, and a skill never lets anyone do more than they may. |
 | `/stop` | Stops the answer the bot is writing for you right now. What it wrote so far stays as the answer. Nobody can stop an answer meant for someone else. |
 | `/usage` | For an owner, in their direct chat: model calls, tokens and cost of the last 24 hours, with the five busiest models. |
 
