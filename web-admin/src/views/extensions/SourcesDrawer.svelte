@@ -3,6 +3,7 @@
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
   import Icon from "../../components/Icon.svelte";
+  import HoldButton from "../../components/HoldButton.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { relative } from "../../lib/format";
@@ -60,17 +61,10 @@
     }
   }
 
+  /** The list after a removal, shown once the button has said it went through. */
+  let afterRemoval: MarketplaceSource[] | null = null;
   async function remove(source: MarketplaceSource) {
-    if (!(await confirmAction({ title: t("src.removeTitle", { name: source.name }), body: t("src.removeBody"), confirmLabel: t("common.delete"), danger: true }))) return;
-    busy[source.id] = true;
-    try {
-      apply((await api<{ sources: MarketplaceSource[] }>("marketplace/sources/" + enc(source.id), "DELETE")).sources);
-      toast(t("src.removed", { name: source.name }));
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      busy[source.id] = false;
-    }
+    afterRemoval = (await api<{ sources: MarketplaceSource[] }>("marketplace/sources/" + enc(source.id), "DELETE")).sources;
   }
 </script>
 
@@ -89,7 +83,8 @@
             {#if source.error}<span class="field-hint danger-fg">{source.error}</span>{/if}
           </span>
           {#if !source.builtin}
-            <button class="btn ghost danger-fg icon sm" type="button" disabled={busy[source.id]} onclick={() => remove(source)} title={t("src.removeTip")} aria-label={t("src.removeLabel", { name: source.name })}><Icon name="trash" size={14} /></button>
+            <HoldButton class="btn ghost danger-fg icon sm" icon="trash" iconOnly label={t("src.removeLabel", { name: source.name })} hint={t("src.removeLabel", { name: source.name }) + " · " + t("src.removeBody")} disabled={busy[source.id]}
+              action={() => remove(source)} ondone={() => { if (afterRemoval) apply(afterRemoval); afterRemoval = null; }} />
           {/if}
           <Switch checked={source.enabled} disabled={busy[source.id]} label={t(source.enabled ? "src.disableLabel" : "src.enableLabel", { name: source.name })} onchange={(v) => toggle(source, v)} />
         </div>

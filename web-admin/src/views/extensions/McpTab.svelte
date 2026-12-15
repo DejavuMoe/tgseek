@@ -2,6 +2,7 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import HoldButton from "../../components/HoldButton.svelte";
   import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
@@ -94,24 +95,7 @@
     }
   }
 
-  async function remove(server: McpServerView) {
-    if (!(await confirmAction({
-      title: t("mcp.deleteTitle", { name: server.name }),
-      body: t("mcp.deleteBody", { n: server.tools.length }),
-      confirmLabel: t("common.delete"),
-      danger: true,
-    }))) return;
-    busy[server.id] = true;
-    try {
-      await api("mcp/servers/" + enc(server.id), "DELETE");
-      servers = (servers ?? []).filter((s) => s.id !== server.id);
-      toast(t("mcp.deleted", { name: server.name }));
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      busy[server.id] = false;
-    }
-  }
+  const remove = (server: McpServerView) => api("mcp/servers/" + enc(server.id), "DELETE");
 
   async function setTool(server: McpServerView, tool: McpToolView, patch: { enabled?: boolean; read?: boolean; write?: boolean; destructive?: boolean }) {
     if (patch.destructive && !(await confirmAction({
@@ -203,7 +187,8 @@
                 <span class:spin={syncing[server.id]}><Icon name="refresh" size={14} /></span>{syncing[server.id] ? t("mcp.syncing") : t("mcp.sync")}
               </button>
               <button class="btn sm" type="button" disabled={busy[server.id]} onclick={() => (editing = server)}>{t("common.configure")}</button>
-              <button class="btn ghost icon sm danger-fg" type="button" aria-label={t("common.deleteNamed", { name: server.name })} title={t("common.delete")} disabled={busy[server.id]} onclick={() => remove(server)}><Icon name="trash" size={14} /></button>
+              <HoldButton class="btn ghost icon sm danger-fg" icon="trash" iconOnly label={t("common.deleteNamed", { name: server.name })} hint={t("common.deleteNamed", { name: server.name }) + " · " + t("mcp.deleteBody", { n: server.tools.length })} disabled={busy[server.id]}
+                action={() => remove(server)} ondone={() => { servers = (servers ?? []).filter((s) => s.id !== server.id); }} />
               <Switch checked={server.enabled} disabled={busy[server.id]} label={t(server.enabled ? "inst.disableLabel" : "inst.enableLabel", { name: server.name })} onchange={(v) => toggle(server, v)} />
             </div>
           </div>

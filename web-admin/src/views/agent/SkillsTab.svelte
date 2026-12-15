@@ -2,6 +2,7 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import HoldButton from "../../components/HoldButton.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Switch from "../../components/Switch.svelte";
@@ -76,16 +77,7 @@
     }
   }
 
-  async function remove(skill: SkillView) {
-    if (!(await confirmAction({ title: t("skills.deleteTitle", { name: skill.name }), body: t("skills.deleteBody"), confirmLabel: t("common.delete"), danger: true }))) return;
-    try {
-      await api("skills/" + enc(skill.id), "DELETE");
-      toast(t("skills.deleted", { name: skill.name }));
-      void load();
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
-  }
+  const remove = (skill: SkillView) => api("skills/" + enc(skill.id), "DELETE");
 </script>
 
 {#if drafts.length}
@@ -154,7 +146,7 @@
                 <span class="plugin-note warn retired-note">
                   <Icon name="info" size={14} />
                   <span>{retirementText(skill.retired)} {t("retired.keepsWorkingSkill")}</span>
-                  <button class="btn sm danger-fg" type="button" onclick={() => remove(skill)}><Icon name="trash" size={14} />{t("common.delete")}</button>
+                  <HoldButton class="btn sm danger-fg" icon="trash" label={t("common.delete")} name={t("common.deleteNamed", { name: skill.name })} hint={t("skills.deleteBody")} action={() => remove(skill)} ondone={() => void load()} />
                 </span>
               {/if}
               <span class="list-meta">
@@ -168,7 +160,7 @@
             <div class="row-actions">
               <Switch checked={skill.enabled} disabled={toggling[skill.id] === true} label={t("skills.enableLabel", { name: skill.name })} onchange={(v) => toggle(skill, v)} />
               <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: skill.name })} onclick={() => (editing = { id: skill.id })}>{t("common.edit")}</button>
-              <button class="btn ghost danger-fg" type="button" aria-label={t("common.deleteNamed", { name: skill.name })} onclick={() => remove(skill)}>{t("common.delete")}</button>
+              <HoldButton class="btn ghost danger-fg" label={t("common.delete")} name={t("common.deleteNamed", { name: skill.name })} hint={t("skills.deleteBody")} action={() => remove(skill)} ondone={() => void load()} />
             </div>
           </div>
         {/each}

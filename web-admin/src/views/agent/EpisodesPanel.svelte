@@ -3,6 +3,7 @@
   import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
   import Icon from "../../components/Icon.svelte";
+  import HoldButton from "../../components/HoldButton.svelte";
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
@@ -96,20 +97,11 @@
     }
   }
 
-  async function remove(episode: Episode) {
-    if (busy || !(await confirmAction({ title: t("ep.deleteTitle"), body: oneLine(episode.title || episode.request, 120), confirmLabel: t("common.delete"), danger: true }))) return;
-    busy = true;
-    try {
-      await api("episodes/" + episode.id + "?scope=" + enc(episode.scopeKey), "DELETE");
-      episodes = episodes.filter((e) => e.id !== episode.id);
-      total = Math.max(0, total - 1);
-      toast(t("ep.deleted"));
-      if (episodes.length === 0) await loadScopes();
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      busy = false;
-    }
+  const remove = (episode: Episode) => api("episodes/" + episode.id + "?scope=" + enc(episode.scopeKey), "DELETE");
+  async function removed(episode: Episode) {
+    episodes = episodes.filter((e) => e.id !== episode.id);
+    total = Math.max(0, total - 1);
+    if (episodes.length === 0) await loadScopes();
   }
 
   /** Clears the conversation's records, or only those of one person in it. */
@@ -198,7 +190,7 @@
             {#if episode.callerId}
               <button class="btn ghost sm" type="button" disabled={busy} onclick={() => clear(episode.callerId ?? undefined)}>{t("ep.clearCaller")}</button>
             {/if}
-            <button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => remove(episode)}>{t("common.delete")}</button>
+            <HoldButton class="btn ghost sm danger-fg" label={t("common.delete")} hint={t("ep.deleteTitle")} disabled={busy} action={() => remove(episode)} ondone={() => void removed(episode)} />
           </div>
         </div>
         <div class="card-body ep-body">

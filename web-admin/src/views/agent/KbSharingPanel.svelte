@@ -3,6 +3,7 @@
   import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
   import Icon from "../../components/Icon.svelte";
+  import HoldButton from "../../components/HoldButton.svelte";
   import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
@@ -86,20 +87,7 @@
     }
   }
 
-  async function remove(binding: KbBinding) {
-    const name = nameOf(binding.scopeKey);
-    if (busy || !(await confirmAction({ title: t("kbsh.removeTitle", { path: binding.path }), body: t("kbsh.removeBody", { name }), confirmLabel: t("kbsh.remove"), danger: true }))) return;
-    busy = true;
-    try {
-      await kbApi.unbind(binding.path, binding.scopeKey);
-      bindings = bindings.filter((item) => !(item.path === binding.path && item.scopeKey === binding.scopeKey));
-      toast(t("kbsh.removed"));
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      busy = false;
-    }
-  }
+  const remove = (binding: KbBinding) => kbApi.unbind(binding.path, binding.scopeKey);
 </script>
 
 <div class="kbsh">
@@ -151,7 +139,8 @@
               </div>
             </div>
             <div class="row-actions">
-              <button class="btn ghost danger-fg" type="button" disabled={busy} onclick={() => remove(binding)}>{t("kbsh.remove")}</button>
+              <HoldButton class="btn ghost danger-fg" label={t("kbsh.remove")} doneLabel={t("kbsh.removed")} hint={t("kbsh.removeBody", { name: nameOf(binding.scopeKey) })} disabled={busy}
+                action={() => remove(binding)} ondone={() => { bindings = bindings.filter((item) => !(item.path === binding.path && item.scopeKey === binding.scopeKey)); }} />
             </div>
           </div>
         {/each}
