@@ -1232,6 +1232,7 @@ export class InboundPipeline {
           callerKey: callerKeyOf(scope.instanceId, t.caller.id),
           budgetExempt: t.caller.isOwner,
           model: cfg.modelOverride,
+          reasoningEffort: cfg.reasoningEffort,
           locale: chatLocale(this.deps.repos.settings, scope.key),
           messages: promptFor(c),
           tools: toolRunner,

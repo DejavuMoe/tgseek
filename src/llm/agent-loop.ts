@@ -2,7 +2,7 @@ import { MAX_IMAGES_PER_TURN } from "./media";
 import type { Logger } from "../logger";
 import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
 import { isContextOverflowError } from "./tokens";
-import type { ModelRef } from "../db/repo/providers";
+import type { ModelRef, ReasoningEffort } from "../db/repo/providers";
 import type { JsonSchemaTool, LlmClient, LlmDelta, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
 
 /** Default cap on tool rounds per foreground user trigger (§5.3). */
@@ -47,6 +47,8 @@ export interface AgentLoopOptions {
   budgetExempt?: boolean;
   /** The conversation's own model, used instead of the slot's. */
   model?: ModelRef | null;
+  /** The conversation's own reasoning effort, asked for instead of the slot's. */
+  reasoningEffort?: ReasoningEffort | null;
   sessionKey: string;
   messages: LlmMessage[];
   tools?: ToolRunner;
@@ -203,6 +205,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       ...(opts.callerKey ? { callerKey: opts.callerKey } : {}),
       ...(opts.budgetExempt ? { budgetExempt: true } : {}),
       ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
       ...(onDelta ? { onDelta } : {}),
     };
     try {

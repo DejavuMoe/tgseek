@@ -358,7 +358,7 @@ api.command(defineCommand({
 }));
 ```
 
-One router in the core answers slash commands on every channel. It keeps `/help`, `/me`, `/learned`, `/forget`, `/new`, `/retry`, `/skill`, `/model`, `/stop` and `/usage` for itself. A plugin cannot declare any of the names in `RESERVED_COMMANDS`: `pair`, `help`, `me`, `forget`, `start`, `stop`, `settings` and, since SDK 2.2.1, `learned`, `new`, `retry`, `skill`, `model`, `think` (reserved ahead of a planned command) and `usage`. The manifest check refuses such a plugin at install and load, so the plugin author has to rename the command; a plugin lists its own as `command:<name>`.
+One router in the core answers slash commands on every channel. It keeps `/help`, `/me`, `/learned`, `/forget`, `/new`, `/retry`, `/skill`, `/model`, `/think`, `/stop` and `/usage` for itself. A plugin cannot declare any of the names in `RESERVED_COMMANDS`: `pair`, `help`, `me`, `forget`, `start`, `stop`, `settings` and, since SDK 2.2.1, `learned`, `new`, `retry`, `skill`, `model`, `think` and `usage`. The manifest check refuses such a plugin at install and load, so the plugin author has to rename the command; a plugin lists its own as `command:<name>`.
 
 - A command runs when the conversation offers it: the plugin is switched on there, the conversation kind is in `scopes`, and the caller holds one of the capabilities in `anyOf`. The capabilities come from the channel event, never from the text. A caller the bot does not serve gets no answer at all.
 - No model runs and nothing is written to the chat history. `ctx.reply` needs no `notify` permission here: the caller asked.

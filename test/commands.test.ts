@@ -1203,6 +1203,70 @@ describe("/usage", () => {
   });
 });
 
+describe("/think", () => {
+  const OWNER = { id: OWNER_ID, isOwner: true } as const;
+
+  function thinkWorld(slotEffort: "off" | "low" | "medium" | "high" | null = null) {
+    const w = world();
+    knownChat(w.repos, OWNER_DM, "en");
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    knownChat(w.repos, dmScope(ALICE), "en");
+    w.repos.providers.upsert({ id: "main", protocol: "openai" as const, baseUrl: "https://main.example/v1", apiKey: "k", extraHeaders: {}, enabled: true });
+    w.repos.providers.assignSlot({ slot: "chat", providerId: "main", modelId: "big", temperature: 1, maxTokens: 1024, timeoutMs: 1000, reasoningEffort: slotEffort });
+    const effort = (scopeKey = OWNER_DM) => w.repos.settings.getChat(scopeKey)!.reasoningEffort;
+    const say = async (text: string) => (await w.send(text, OWNER_DM, OWNER))![0]!.text;
+    return { ...w, effort, say };
+  }
+  const usage = `<i>${t("en", "chat.command.think.usage")}</i>`;
+
+  test("shows the choice, sets one of the four efforts, and default goes back to the chat slot's", async () => {
+    const w = thinkWorld();
+    expect(await w.say("/think")).toBe(`${t("en", "chat.command.think.currentNone")}\n\n${usage}`);
+    expect(await w.say("/think HIGH")).toBe(t("en", "chat.command.think.set", { effort: "high" }));
+    expect(w.effort()).toBe("high");
+    expect(await w.say("/think")).toBe(`${t("en", "chat.command.think.current", { effort: "high" })}\n\n${usage}`);
+    for (const effort of ["off", "low", "medium"] as const) {
+      await w.say(`/think ${effort}`);
+      expect(w.effort()).toBe(effort);
+    }
+    // The model the chat chose with /model is kept beside it.
+    w.repos.settings.updateChatConfig(OWNER_DM, { modelOverride: { providerId: "main", modelId: "other" } });
+    expect(w.effort()).toBe("medium");
+    expect(await w.say("/think default")).toBe(t("en", "chat.command.think.default"));
+    expect(w.effort()).toBeNull();
+    expect(w.repos.settings.getChat(OWNER_DM)!.modelOverride).toEqual({ providerId: "main", modelId: "other" });
+    // Only the owner's direct chat was ever touched.
+    expect(w.effort(GROUP_SCOPE)).toBeNull();
+    expect(w.effort(dmScope(ALICE))).toBeNull();
+
+    const slotted = thinkWorld("low");
+    expect(await slotted.say("/think")).toBe(`${t("en", "chat.command.think.currentDefault", { effort: "low" })}\n\n${usage}`);
+  });
+
+  test("anything else changes nothing", async () => {
+    const w = thinkWorld();
+    await w.say("/think low");
+    for (const wanted of ["max", "1", "high please", "<b>", "none"]) {
+      expect(await w.say(`/think ${wanted}`)).toBe(`${t("en", "chat.command.think.unknown")}\n\n${usage}`);
+      expect(w.effort()).toBe("low");
+    }
+  });
+
+  test("only an owner in their direct chat", async () => {
+    const w = thinkWorld();
+    const refusal = t("en", "chat.command.ownerDmOnly", { command: "think" });
+    for (const text of ["/think", "/think high", "/think default"]) {
+      expect((await w.send(text, GROUP_SCOPE, OWNER))![0]!.text).toBe(refusal);
+      expect((await w.send(text, dmScope(ALICE)))![0]!.text).toBe(refusal);
+      expect((await w.send(text, GROUP_SCOPE, { caps: ["chat", "mod", "acl"], isAdmin: true }))![0]!.text).toBe(refusal);
+    }
+    for (const scopeKey of [OWNER_DM, GROUP_SCOPE, dmScope(ALICE)]) expect(w.effort(scopeKey)).toBeNull();
+    expect((await w.send("/help", OWNER_DM, OWNER))![0]!.text).toContain("/think — ");
+    expect((await w.send("/help", GROUP_SCOPE, OWNER))![0]!.text).not.toContain("/think");
+    expect(w.router.menu("en", () => true).map((c) => c.name)).not.toContain("think");
+  });
+});
+
 describe("/model", () => {
   const OWNER = { id: OWNER_ID, isOwner: true } as const;
   const provider = (id: string, enabled = true) => ({ id, protocol: "openai" as const, baseUrl: `https://${id}.example/v1`, apiKey: "k", extraHeaders: {}, enabled });

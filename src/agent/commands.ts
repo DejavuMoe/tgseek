@@ -16,7 +16,7 @@
 import type { ActionPort } from "../channels/action-port";
 import type { ChannelCommand } from "../channels/types";
 import type { Repos } from "../db/repo";
-import type { ModelRef } from "../db/repo/providers";
+import { REASONING_EFFORTS, type ModelRef, type ReasoningEffort } from "../db/repo/providers";
 import { MAX_PENDING_REMINDERS } from "../features/reminders";
 import { escapeHtml } from "../format/html";
 import { chatLocale, t, type Key, type Locale } from "../i18n";
@@ -27,10 +27,10 @@ import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "../scope";
 import { PluginToolError } from "../sdk/errors";
 
 /** The commands the core answers itself, in the order `/help` lists them. */
-export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "retry", "skill", "model", "stop", "usage"] as const;
+export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "retry", "skill", "model", "think", "stop", "usage"] as const;
 export type CoreCommand = (typeof CORE_COMMANDS)[number];
 /** Commands that work only for an owner in their direct chat: left out of `/help` elsewhere and of the platform's menu. */
-const OWNER_DM_COMMANDS: readonly CoreCommand[] = ["model", "usage"];
+const OWNER_DM_COMMANDS: readonly CoreCommand[] = ["model", "think", "usage"];
 
 const COMMAND_RE = /^\/([A-Za-z][A-Za-z0-9_]{0,31})(?:@([A-Za-z0-9_.-]{1,64}))?(?:\s+([\s\S]*))?$/;
 /** Longest reply a failing plugin command may put into the chat. */
@@ -161,6 +161,7 @@ export class CommandRouter {
         else if (matched.name === "skill") await this.say(call, this.skills(call, matched.parsed.args, locale));
         else if (matched.name === "new") await this.say(call, await this.fresh(call, locale));
         else if (matched.name === "model") await this.say(call, this.model(call, matched.parsed.args, locale));
+        else if (matched.name === "think") await this.say(call, this.think(call, matched.parsed.args, locale));
         else if (matched.name === "usage") await this.say(call, this.usage(call, locale));
         else await this.say(call, this.forget(call, matched.parsed.args, locale));
         return;
@@ -431,6 +432,35 @@ export class CommandRouter {
     return t(locale, override ? "chat.command.model.set" : "chat.command.model.default", { model: name(picked) });
   }
 
+  /**
+   * `/think`: the reasoning effort the owner's direct chat asks its model for. It shows the choice, `/think off`,
+   * `low`, `medium` or `high` sets it and `/think default` goes back to the chat slot's. It is sent only to a model
+   * that takes one; no model is called here and no budget changes.
+   */
+  private think(call: CommandCall, args: string, locale: Locale): string {
+    const { providers, settings } = this.deps.repos;
+    if (!this.ownerDm(call) || !providers) return t(locale, "chat.command.ownerDmOnly", { command: "think" });
+    const chat = settings.getChat(call.scope.key);
+    if (!chat) return t(locale, "chat.command.model.none");
+    const slot = providers.getSlot("chat")?.reasoningEffort ?? null;
+    const usage = `<i>${t(locale, "chat.command.think.usage")}</i>`;
+    const shown = (own: ReasoningEffort | null): string => {
+      if (own) return t(locale, "chat.command.think.current", { effort: own });
+      return slot ? t(locale, "chat.command.think.currentDefault", { effort: slot }) : t(locale, "chat.command.think.currentNone");
+    };
+    const wanted = args.trim().toLowerCase();
+    if (!wanted) return `${shown(chat.reasoningEffort)}\n\n${usage}`;
+    if (wanted === "default") {
+      settings.updateChatConfig(call.scope.key, { reasoningEffort: null });
+      this.deps.log.info("the conversation's reasoning effort was reset by command", { scopeKey: call.scope.key });
+      return t(locale, "chat.command.think.default");
+    }
+    if (!(REASONING_EFFORTS as readonly string[]).includes(wanted)) return `${t(locale, "chat.command.think.unknown")}\n\n${usage}`;
+    settings.updateChatConfig(call.scope.key, { reasoningEffort: wanted as ReasoningEffort });
+    this.deps.log.info("the conversation's reasoning effort was chosen by command", { scopeKey: call.scope.key, effort: wanted });
+    return t(locale, "chat.command.think.set", { effort: wanted });
+  }
+
   /** `/usage`: model calls, tokens and cost of the last 24 hours, for an owner in their direct chat. */
   private usage(call: CommandCall, locale: Locale): string {
     if (!this.ownerDm(call) || !this.deps.repos.usage) return t(locale, "chat.command.ownerDmOnly", { command: "usage" });
@@ -466,7 +496,7 @@ export class CommandRouter {
   /**
    * The list a platform may show in its command menu for one channel
    * instance: the core's own commands, and those of plugins that are on by
-   * default or switched on in a conversation of that instance. `/model` and `/usage` work
+   * default or switched on in a conversation of that instance. `/model`, `/think` and `/usage` work
    * only for an owner in their direct chat and are left out of a list every member sees.
    */
   menu(locale: Locale, offered: (pluginId: string) => boolean): ChannelCommand[] {

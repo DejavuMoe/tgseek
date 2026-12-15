@@ -676,4 +676,21 @@ describe("reasoning effort and sampling (MG-2)", () => {
     repos.providers.assignSlot({ ...slot("p", "gpt-6-sol"), reasoningEffort: null });
     expect(repos.providers.getSlot("chat")!.reasoningEffort).toBeNull();
   });
+
+  test("a request's own effort replaces the slot's, for the conversation's own model too, and never reaches a model without one", async () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    repos.providers.upsert(provider("p"));
+    repos.providers.assignSlot({ ...slot("p", "gpt-6-sol"), reasoningEffort: "high" });
+    const registry = new LlmRegistry(repos, silentLog);
+    reset();
+    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "low" });
+    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "medium", model: { providerId: "p", modelId: "gpt-6-luna" } });
+    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "low", model: { providerId: "p", modelId: "my-own-model" } });
+    // A slot without an effort still takes the request's.
+    repos.providers.assignSlot({ ...slot("p", "gpt-6-sol"), reasoningEffort: null });
+    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "medium" });
+    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
+    expect(seen.map((r) => r.body.reasoning_effort)).toEqual(["low", "medium", undefined, "medium", undefined]);
+  });
 });

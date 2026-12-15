@@ -138,6 +138,11 @@ export interface LlmGenerateParams {
   jsonSchema?: LlmJsonSchema;
   /** Answer with this model instead of the slot's (a conversation's own model); the slot's settings still apply. */
   model?: ModelRef;
+  /**
+   * The conversation's own reasoning effort, asked for instead of the slot's from whichever model answers (a backup
+   * included); sent only to a model that takes one.
+   */
+  reasoningEffort?: ReasoningEffort;
   /** Whom the call is for (`<instanceId>:user:<userId>`), recorded with its usage and counted against that person's budget. */
   callerKey?: string;
   /** An owner's own request: budgets do not stop it while owners are exempt. */
