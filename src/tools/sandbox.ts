@@ -14,7 +14,7 @@ import {
 import { readHistory, recordArtifact, recordCommand } from "../sandbox/records";
 import { SANDBOX_MAX_WRITE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type SandboxRunner } from "../sandbox/runner";
 import { SANDBOX_TIMEOUT_MAX_SEC } from "../settings";
-import { resolveChat } from "./resolve";
+import { resolveChat, turnEnded } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
 
 export const SANDBOX_TOOL_NAMES = [
@@ -175,7 +175,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
           channel = cfg.title;
         }
         // The turn was stopped or ran out of time while the channel was looked up: nothing is published after that.
-        if (ctx.cancelled?.() || ctx.limits?.signal?.aborted) throw new ToolError("The turn was stopped; the file was not sent.");
+        if (turnEnded(ctx)) throw new ToolError("The turn was stopped; the file was not sent.");
         const elsewhere = target !== ctx.scope.key;
         // What the owner sees unmasked in their own direct chat is masked again for any other audience.
         const filename = ctx.services.privacy.forModel(name, ctx.isOwnerDm && !elsewhere);

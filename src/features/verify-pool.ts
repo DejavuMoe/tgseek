@@ -311,15 +311,21 @@ export class VerifyPool {
   }
 
   /** Non-blocking: asks for `locale` to be topped up and starts the refill worker if it is not running. */
-  refill(locale: Locale = defaultLocale()): void {
+  refill(asked?: Locale): void {
     if (this.stopped || !this.ready()) return;
+    const locale = asked ?? defaultLocale();
+    // Asked without a language (at start, on the timer): the installation's language is in use and gets a full library.
+    if (asked === undefined) {
+      const shelf = this.shelf(locale);
+      shelf.target = Math.max(shelf.target, Math.min(POOL_MAX, Math.max(1, this.capacity)));
+    }
     this.wanted.add(locale);
     if (this.refilling) return;
     this.refilling = true;
     void this.refillLoop().finally(() => {
       this.refilling = false;
       // A request that came in while the worker was on its way out would otherwise wait for the next join.
-      if (!this.stopped && this.ready() && Date.now() >= this.pausedUntil && this.missing() > 0) this.refill([...this.wanted][0]);
+      if (!this.stopped && this.ready() && Date.now() >= this.pausedUntil && this.missing() > 0) this.refill([...this.wanted][0] ?? defaultLocale());
     });
   }
 

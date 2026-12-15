@@ -6,7 +6,7 @@ import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import type { LlmImagePart } from "../llm/types";
 import { BlockedUrlError } from "../web/ssrf";
 import { ARTICLE_FULL_MAX_CHARS, FetchError } from "../web/fetch";
-import { describeChat, resolveChat, scopeOfChat } from "./resolve";
+import { describeChat, resolveChat, scopeOfChat, turnEnded } from "./resolve";
 import { defineTool, ToolError, ToolImageOutput } from "./types";
 
 /**
@@ -24,6 +24,7 @@ function clip(text: string, max: number): string {
 }
 
 const ChatRef = z.coerce.string().trim().min(1).max(200);
+const TURN_ENDED = "The turn was stopped; nothing was posted.";
 const NOT_OWNER_ELSEWHERE = "Only the owner can act on another group or channel.";
 
 export const digestGenerate = defineTool({
@@ -54,7 +55,9 @@ export const digestGenerate = defineTool({
     if (source.chatType === "private") throw new ToolError("Only groups or channels can be summarized.");
     const post = args.postTo !== undefined ? await resolveChat(ctx, args.postTo, { post: true }) : repos.settings.getChat(ctx.scope.key);
     if (!post) throw new ToolError("The bot does not know the current conversation yet.");
+    if (turnEnded(ctx)) throw new ToolError(TURN_ENDED);
     const r = await ctx.services.digest.generate({
+      ...(ctx.limits?.signal ? { signal: ctx.limits.signal } : {}),
       sourceScopeKey: source.scopeKey,
       hours: args.hours,
       sessionKey: ctx.job?.id ?? source.sessionUuid,
@@ -62,6 +65,7 @@ export const digestGenerate = defineTool({
       locale: chatLocale(repos.settings, post.scopeKey),
     });
     if (!r.html) return { posted: false, reason: r.reasonMsg ? render("en", r.reasonMsg) : r.reason };
+    if (turnEnded(ctx)) throw new ToolError(TURN_ENDED);
     const ids = await ctx.services.port.sendHtml(post.scopeKey, r.html);
     return {
       posted: true,
@@ -93,6 +97,7 @@ export const channelPublish = defineTool({
       const caps = await ctx.services.auth.capabilitiesFor(ctx.caller.id, scopeOfChat(cfg));
       if (!caps.has("task")) throw new ToolError("You do not have the task permission in this channel, so the bot cannot post there for you.");
     }
+    if (turnEnded(ctx)) throw new ToolError(TURN_ENDED);
     const ids = await ctx.services.port.sendHtml(cfg.scopeKey, args.html, { silent: args.silent });
     return { ok: true, channelId: cfg.chatId, channel: cfg.title, messageIds: ids };
   },

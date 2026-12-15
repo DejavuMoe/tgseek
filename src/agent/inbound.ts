@@ -1199,8 +1199,9 @@ export class InboundPipeline {
         context = await this.assembleContext({
           scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
         });
-        // Whatever the refused attempt wrote is not part of the answer.
+        // Whatever the refused attempt wrote is not part of the answer, and the new attempt has called no tool yet.
         stream.sink?.reset();
+        toolCalls = 0;
         // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
         outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (this.now() - turnStartedAt)));
       }
