@@ -10,7 +10,8 @@
  *    memories, the digest slot sees them next to their nearest neighbours
  *    among ALL memories of the conversation and proposes merges of redundant
  *    or conflicting facts as strict JSON, validated before anything is written.
- *    A memory merged away is retired, not deleted.
+ *    A memory merged away is retired, not deleted. Rules are left out: the
+ *    model neither sees them nor may reword or retire one.
  * 3. The conversation's `MEMORY.md` is rewritten from its strongest memories
  *    when they changed.
  *
@@ -131,7 +132,9 @@ function dedupeScope(repos: Repos, scopeKey: string, now: number): { expired: nu
   let deduplicated = 0;
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    const keeper = group.reduce(better);
+    // A rule is never dropped in favour of a fact with the same words: among duplicates a rule is the one kept.
+    const rules = group.filter((m) => m.category === "rule");
+    const keeper = (rules.length ? rules : group).reduce(better);
     let supersedes: number | null = null;
     for (const m of group) {
       if (m.id === keeper.id || m.pinned) continue;
@@ -251,12 +254,12 @@ export function applyMergePlan(repos: Repos, scopeKey: string, candidates: reado
     // Re-read: the row must still exist, be non-pinned and belong to the scope.
     const live = members.map((m) => memories.get(scopeKey, m.id));
     if (live.some((m) => !m || m.pinned)) continue;
-    // A rule comes only from someone who may set it (invariant 3): a rule is merged only with rules, and a model's
-    // plan never turns anything else into one.
-    const rules = live.filter((m) => m!.category === "rule").length;
-    if (rules > 0 && rules < live.length) continue;
+    // A rule comes only from someone who may set it (invariant 3). A model's plan never rewords or retires one
+    // (DU-77: the model words the merged sentence, and it read the members' facts), and never turns anything
+    // else into one. Rules that are the same text are joined by the deterministic pass.
+    if (live.some((m) => m!.category === "rule")) continue;
     const keeper = live.reduce((a, b) => (a!.id > b!.id ? a : b))!;
-    const category = rules > 0 ? "rule" : group.category === "rule" ? keeper.category : group.category;
+    const category = group.category === "rule" ? keeper.category : group.category;
     const dup = memories.findDuplicate(scopeKey, group.mergedFact, now);
     if (dup && !ids.includes(dup.id)) continue;
     for (const id of ids) used.add(id);
@@ -287,7 +290,8 @@ function reviewedNeighbours(repos: Repos, scopeKey: string, candidates: readonly
     let added = 0;
     for (const hit of repos.memories.related(scopeKey, candidate.fact, NEIGHBOURS_PER_MEMORY + 3, now)) {
       if (added >= NEIGHBOURS_PER_MEMORY) break;
-      if (hit.pinned || taken.has(hit.id) || hit.consolidatedAt === null) continue;
+      // A rule is never shown to the model (DU-77), and takes no neighbour's place.
+      if (hit.pinned || hit.category === "rule" || taken.has(hit.id) || hit.consolidatedAt === null) continue;
       if ((hit.targetUserId ?? "") !== (candidate.targetUserId ?? "")) continue;
       taken.add(hit.id);
       out.push(hit);
@@ -371,10 +375,12 @@ export async function consolidateMemories(repos: Repos, opts: ConsolidateOptions
 async function mergeScope(
   repos: Repos, scopeKey: string, opts: ConsolidateOptions, minForLlm: number, now: number, report: ConsolidationReport,
 ): Promise<void> {
-  const candidates = repos.memories
+  const pending = repos.memories
     .listForConsolidation(scopeKey, 5000, now)
-    .filter((m) => m.consolidatedAt === null)
-    .slice(-LLM_BATCH);
+    .filter((m) => m.consolidatedAt === null);
+  // DU-77: rules are not shown to the model. They count as reviewed at once, so they never hold up the batch.
+  for (const m of pending) if (m.category === "rule") repos.memories.markConsolidated(m.id, undefined, now);
+  const candidates = pending.filter((m) => m.category !== "rule").slice(-LLM_BATCH);
   if (candidates.length === 0) return;
   const neighbours = reviewedNeighbours(repos, scopeKey, candidates, now);
   if (opts.manual && candidates.length + neighbours.length === 1) {

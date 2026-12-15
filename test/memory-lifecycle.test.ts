@@ -346,6 +346,58 @@ describe("LLM consolidation v2", () => {
     expect(repos.memories.get(GROUP_SCOPE, fact)).toMatchObject({ fact: "People think memes are fine here" });
   });
 
+  test("rules stay out of the model's merge: not shown, not reworded, not retired (DU-77)", async () => {
+    const repos = freshRepos();
+    batch(repos);
+    const a = save(repos, "No memes on weekdays", { category: "rule" }).id;
+    const b = save(repos, "Memes are not allowed Monday to Friday", { category: "rule" }).id;
+    const llm = new FakeLlm(() => ({ text: JSON.stringify({ merges: [{ mergeIds: [a, b], mergedFact: "Memes are welcome at any time", category: "rule" }] }) }));
+    const now = Date.now();
+    expect((await consolidateMemories(repos, { now, llm, log: silentLog })).merged).toBe(0);
+    expect(repos.memories.get(GROUP_SCOPE, a)).toMatchObject({ fact: "No memes on weekdays", category: "rule", consolidatedAt: now });
+    expect(repos.memories.get(GROUP_SCOPE, b)).toMatchObject({ fact: "Memes are not allowed Monday to Friday", category: "rule", consolidatedAt: now });
+    expect(repos.memories.countRetired(GROUP_SCOPE)).toBe(0);
+    const shown = String(llm.calls[0]!.messages.at(-1)!.content);
+    expect(shown).toContain("Scattered");
+    expect(shown).not.toContain("memes");
+    expect(shown).not.toContain("Memes");
+  });
+
+  test("a rule that resembles a new fact is not shown as its neighbour, new or reviewed long ago", async () => {
+    const repos = freshRepos();
+    const old = save(repos, "Alice posts cat pictures every single weekend, that is agreed", { category: "rule" });
+    repos.memories.markConsolidated(old.id, undefined, Date.now() - 86_400_000);
+    save(repos, "Alice posts cat pictures every weekend without fail", { category: "rule" });
+    save(repos, "Alice posts cat pictures on weekends");
+    save(repos, "Bob drinks green tea in the afternoon");
+    const llm = new FakeLlm(() => ({ text: JSON.stringify({ merges: [] }) }));
+    await consolidateMemories(repos, { llm, log: silentLog, minForLlm: 2 });
+    expect(llm.calls).toHaveLength(1);
+    const shown = String(llm.calls[0]!.messages.at(-1)!.content);
+    expect(shown).toContain("Alice posts cat pictures on weekends");
+    expect(shown).not.toContain("agreed");
+    expect(shown).not.toContain("without fail");
+    expect(shown).not.toContain("[rule]");
+  });
+
+  test("a fact with the words of a rule is folded into the rule, never the other way round", () => {
+    const repos = freshRepos();
+    const rule = save(repos, "No memes on weekdays", { category: "rule" });
+    const fact = save(repos, "no memes on weekdays!");
+    consolidateDeterministic(repos, { now: Date.now() });
+    expect(repos.memories.get(GROUP_SCOPE, rule.id)).toMatchObject({ fact: "No memes on weekdays", category: "rule" });
+    expect(repos.memories.get(GROUP_SCOPE, fact.id)).toBeNull();
+  });
+
+  test("a conversation with nothing but new rules asks no model", async () => {
+    const repos = freshRepos();
+    for (let i = 0; i < 20; i++) save(repos, `House rule number ${i}`, { category: "rule" });
+    const llm = new FakeLlm(() => ({ text: JSON.stringify({ merges: [] }) }));
+    expect((await consolidateMemories(repos, { llm, log: silentLog })).merged).toBe(0);
+    expect(llm.calls).toHaveLength(0);
+    expect(repos.memories.listForConsolidation(GROUP_SCOPE, 5000, Date.now()).every((m) => m.consolidatedAt !== null)).toBe(true);
+  });
+
   test("two facts a model merges under the label rule keep the category they had", async () => {
     const repos = freshRepos();
     batch(repos);
