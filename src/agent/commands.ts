@@ -52,6 +52,25 @@ export function parseCommand(text: string): ParsedCommand | null {
   return { name: match[1]!.toLowerCase(), ...(match[2] ? { target: match[2] } : {}), args: (match[3] ?? "").trim() };
 }
 
+/**
+ * `text` without a mention of the assistant in front of it, when that is how it begins: "@Seek /stop" on a platform
+ * where a group message reaches the assistant only when it is mentioned. `handles` are the assistant's own names as
+ * the channel reported them, given only when the channel itself marked the message as mentioning it.
+ */
+export function afterOwnMention(text: string, handles: ReadonlyArray<string | undefined>): string {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("@")) return text;
+  const lower = trimmed.toLowerCase();
+  // The longest name first: "Seek Bot" before "Seek".
+  const names = handles.filter((h): h is string => Boolean(h?.trim())).map((h) => h.trim().toLowerCase()).sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    if (!lower.startsWith(`@${name}`)) continue;
+    const rest = trimmed.slice(name.length + 1);
+    if (/^\s+\//.test(rest)) return rest.trimStart();
+  }
+  return text;
+}
+
 /** A command the conversation offers, before anyone was authorized. */
 export type MatchedCommand =
   | { kind: "core"; name: CoreCommand; parsed: ParsedCommand }
@@ -98,10 +117,11 @@ export class CommandRouter {
    * The command a message asks for, when this conversation offers it. A
    * command addressed to another account, an unknown name and a plugin command
    * that does not run in this kind of conversation are no commands here: the
-   * message then takes the ordinary path.
+   * message then takes the ordinary path. `mentioned`: the assistant's own names, when the channel marked the
+   * message as mentioning it; a command right after such a mention is a command too.
    */
-  match(text: string, scope: Scope, selfUsername: string | undefined): MatchedCommand | null {
-    const parsed = parseCommand(text);
+  match(text: string, scope: Scope, selfUsername: string | undefined, mentioned: ReadonlyArray<string | undefined> = []): MatchedCommand | null {
+    const parsed = parseCommand(mentioned.length ? afterOwnMention(text, mentioned) : text);
     if (!parsed) return null;
     if (parsed.target && parsed.target.toLowerCase() !== (selfUsername ?? "").toLowerCase()) return null;
     if ((CORE_COMMANDS as readonly string[]).includes(parsed.name)) return { kind: "core", name: parsed.name as CoreCommand, parsed };

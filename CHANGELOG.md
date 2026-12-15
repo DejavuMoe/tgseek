@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A command right after a mention is a command.** On platforms where a group message reaches the bot only when it is mentioned, `@Bot /stop` (or any other command) is now answered as the command instead of starting a turn.
 - **A channel's set-up hint survives a restart of the instance.** What a driver reports while it starts (its account, a problem such as Telegram's group privacy mode) is no longer replaced by a bare "running" when the instance is saved, restarted or its plugin upgraded, so the dashboard hint stays.
 - **A model without a price is not shown as free.** `/usage` and the dashboard's usage tables say "no price" for a model whose calls could not be priced, and `/usage` names the tokens its cost leaves out.
 - **"Nothing to send" is understood however the model writes it.** A scheduled job, a web push or a goal run that ends with `[SKIP]` in backticks, in bold, in lower case or with a full stop no longer posts the marker to the chat.

@@ -708,7 +708,9 @@ export class InboundPipeline {
     const hasText = Boolean(msg.text.trim());
     const me = port.identity(msg.instanceId);
     // A slash command the conversation offers is answered by code, never by the model.
-    const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
+    const command = hasText && this.deps.commands
+      ? this.deps.commands.match(msg.text, scope, me?.username, msg.mentionsSelf === true && me ? [me.username, me.name, me.id] : [])
+      : null;
     const cfg = repos.settings.getChat(scope.key);
     const now = this.now();
     // Every group message passes the follow-up window, so that someone else speaking closes it.

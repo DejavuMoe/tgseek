@@ -6,7 +6,7 @@
  * language that are never recorded; anything else takes the ordinary path.
  */
 import { describe, expect, test } from "bun:test";
-import { CommandRouter, CORE_COMMANDS, parseCommand, type CommandCall } from "../src/agent/commands";
+import { afterOwnMention, CommandRouter, CORE_COMMANDS, parseCommand, type CommandCall } from "../src/agent/commands";
 import { InboundPipeline } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { Repos } from "../src/db/repo";
@@ -899,6 +899,28 @@ describe("/stop", () => {
     const bare = world();
     knownChat(bare.repos, GROUP_SCOPE, "en");
     expect((await bare.send("/stop", GROUP_SCOPE))![0]!.text).toBe(t("en", "chat.command.stop.none"));
+  });
+});
+
+describe("a command right after a mention of the assistant", () => {
+  test("is the command, only for the assistant's own names and only at the start", () => {
+    const names = ["tgseek_bot", "Seek Bot", "4242"];
+    expect(afterOwnMention("@Seek Bot /stop", names)).toBe("/stop");
+    expect(afterOwnMention("  @tgseek_bot   /forget me", names)).toBe("/forget me");
+    expect(afterOwnMention("@4242 /help", names)).toBe("/help");
+    // Someone else's name, a name that only begins like the assistant's, text before the command: left alone.
+    for (const text of ["@alice /stop", "@tgseek_bot2 /stop", "@Seek Bot please /stop", "@Seek Bot/stop", "/stop @Seek Bot", "@Seek Bot"]) {
+      expect(afterOwnMention(text, names)).toBe(text);
+    }
+    expect(afterOwnMention("@ /stop", ["", undefined])).toBe("@ /stop");
+  });
+
+  test("the router matches it only when the channel marked the mention", async () => {
+    const w = world();
+    const scope = scopeFromKey(GROUP_SCOPE);
+    expect(w.router.match("@Seek Bot /stop", scope, "tgseek_bot", ["tgseek_bot", "Seek Bot"])).toMatchObject({ kind: "core", name: "stop" });
+    expect(w.router.match("@Seek Bot /stop", scope, "tgseek_bot")).toBeNull();
+    expect(w.router.match("@Seek Bot /help@other_bot", scope, "tgseek_bot", ["Seek Bot"])).toBeNull();
   });
 });
 
