@@ -386,16 +386,19 @@ export class JobRunner {
    */
   private async curfewHeir(job: ScheduledJob): Promise<ScheduledJob | null> {
     const { jobs } = this.deps.repos;
+    const fits = (other: ScheduledJob | null): other is ScheduledJob =>
+      other !== null && other.id !== job.id && other.jobKind === "mod_curfew" && other.enabled && other.scopeKey === job.scopeKey &&
+      other.state.locked !== true && inDailyWindow(this.now(), str(other.params.start), str(other.params.end), this.deps.timeZone);
     for (const other of jobs.list(job.scopeKey)) {
-      if (other.id === job.id || other.jobKind !== "mod_curfew" || !other.enabled || other.state.locked === true) continue;
-      if (!inDailyWindow(this.now(), str(other.params.start), str(other.params.end), this.deps.timeZone)) continue;
+      if (!fits(other)) continue;
       try {
         await this.requireCaps(other, ["task", "mod"]);
       } catch {
         continue;
       }
+      // Read again after the check: it may have been paused, moved or given other times meanwhile.
       const fresh = jobs.get(other.id);
-      if (fresh?.enabled && fresh.scopeKey === job.scopeKey && fresh.state.locked !== true) return fresh;
+      if (fits(fresh)) return fresh;
     }
     return null;
   }

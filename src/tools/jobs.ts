@@ -98,7 +98,7 @@ function jobView(job: ScheduledJob, ctx: ToolContext) {
 /** A curfew that could not give the group its permissions back is not deleted or moved; anything else passes through. */
 function curfewLocked(err: unknown): unknown {
   if (!(err instanceof CurfewLockedError)) return err;
-  return new ToolError("This curfew still holds the group locked and the platform refused to lift the mute, so it was left in place (deleting or moving it would lose the permissions to restore). The owners were told; it is tried again automatically. Check that the bot is still an administrator in that group, then repeat this.");
+  return new ToolError("This curfew still holds the group locked: the mute could not be lifted just now, so the curfew was left in place (deleting or moving it would lose the permissions to restore). Lifting it is tried again automatically. Check that the bot is still an administrator in that group, then repeat this.");
 }
 
 function findJob(ctx: ToolContext, ref: string | undefined): ScheduledJob {
