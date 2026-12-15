@@ -22,6 +22,11 @@ const MAX_DEPTH = 24;
  * holds more than the budget whatever the names are: it is not read.
  */
 export const CHANGES_DIR_MAX_BYTES = 1024 * 1024;
+/**
+ * Directory bytes read per listing. A directory keeps its size after its entries are removed, so many emptied ones
+ * would cost a read each while counting as one entry each: their sizes have a budget of their own.
+ */
+export const CHANGES_DIRS_MAX_BYTES = 32 * 1024 * 1024;
 /** Characters of path kept per listing (a path may be as long as the system allows). */
 const MAX_PATH_CHARS = 2_000_000;
 /** Not listed: job logs, and directories of dependencies and caches that would drown what the command was about. */
@@ -39,9 +44,11 @@ export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIE
   const files: WorkspaceListing = new Map();
   let seen = 0;
   let chars = 0;
+  let dirBytes = 0;
   const pending: Array<{ dir: string; rel: string; depth: number; ino: number; dev: number } | { dir: string; rel: string; depth: number; ino?: undefined; dev?: undefined }> = [];
   try {
-    if (lstatSync(root).size > dirMaxBytes) return null;
+    dirBytes = lstatSync(root).size;
+    if (dirBytes > dirMaxBytes) return null;
   } catch {
     // No such root: an empty listing below.
   }
@@ -72,7 +79,7 @@ export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIE
       }
       if (st.isDirectory()) {
         if (CHANGES_SKIPPED_DIRS.includes(name) || depth >= MAX_DEPTH) continue;
-        if (st.size > dirMaxBytes) return null;
+        if (st.size > dirMaxBytes || (dirBytes += st.size) > CHANGES_DIRS_MAX_BYTES || (chars += relPath.length) > MAX_PATH_CHARS) return null;
         pending.push({ dir: full, rel: relPath, depth: depth + 1, ino: st.ino, dev: st.dev });
       } else if (st.isFile()) {
         if ((chars += relPath.length) > MAX_PATH_CHARS) return null;

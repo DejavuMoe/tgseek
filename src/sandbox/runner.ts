@@ -1328,11 +1328,15 @@ export class SandboxRunner {
 
   private assertQuota(root: string, delta = 0): void {
     // shortcut: checks between operations and a per-file shell limit, use a dedicated filesystem quota for a hard live cap.
-    let bytes = delta;
     const over = () => new SandboxError("Sandbox disk quota exceeded (50 MiB per workspace).");
-    // The runtime reads a directory as a whole: one whose own size says it holds far more entries than the quota
-    // allows is over the quota without being read.
-    if (lstatSync(root).size > CHANGES_DIR_MAX_BYTES) throw over();
+    // The runtime reads a directory as a whole, and a directory keeps its size after its entries are removed. So a
+    // directory's own size counts towards the quota (which bounds what all of them together cost to read), and one
+    // too large to read is refused by name without being opened.
+    const tooLarge = (dir: string) => new SandboxError(
+      `Sandbox disk quota exceeded: the directory "${path.relative(root, dir) || "."}" holds or has held too many entries and has to be removed by the operator.`);
+    const rootSize = lstatSync(root).size;
+    if (rootSize > CHANGES_DIR_MAX_BYTES) throw tooLarge(root);
+    let bytes = delta + Math.max(rootSize, 4096) - 4096;
     const pending = [root];
     while (pending.length) {
       const dir = opendirSync(pending.pop()!);
@@ -1340,10 +1344,10 @@ export class SandboxRunner {
         for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
           const file = path.join(dir.path, entry.name);
           const stat = lstatSync(file);
-          bytes += Math.max(stat.isFile() ? stat.size : 0, 4096);
+          bytes += Math.max(stat.isFile() || stat.isDirectory() ? stat.size : 0, 4096);
           if (bytes > SANDBOX_CODE_DISK_BYTES) throw over();
           if (stat.isDirectory()) {
-            if (stat.size > CHANGES_DIR_MAX_BYTES) throw over();
+            if (stat.size > CHANGES_DIR_MAX_BYTES) throw tooLarge(file);
             pending.push(file);
           }
         }
