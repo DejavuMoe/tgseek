@@ -44,12 +44,15 @@ export interface CommandRecord {
   durationMs: number;
   stdout: string;
   stderr: string;
+  /** The caller stopped the command (`/stop`, a cancelled task) before it ended. */
+  stopped?: boolean;
   /** The redacted real end of each stream when the output passed the budget (`ExecResult.recordTail`). */
   recordTail?: { stdout: string; stderr: string };
 }
 
 /** How a finished command is filed. */
-export function commandStatus(r: Pick<CommandRecord, "exitCode" | "timedOut" | "limitExceeded">): SandboxRunStatus {
+export function commandStatus(r: Pick<CommandRecord, "exitCode" | "timedOut" | "limitExceeded" | "stopped">): SandboxRunStatus {
+  if (r.stopped) return "cancelled";
   if (r.limitExceeded) return "limit";
   if (r.timedOut) return "timeout";
   return r.exitCode === 0 ? "done" : "failed";
@@ -83,9 +86,9 @@ export function recordCommand(
     kind: "command",
     ...base(actor),
     command: recordedCommand(r.command, scrub),
-    exitCode: r.timedOut ? null : r.exitCode,
+    exitCode: r.timedOut || r.stopped ? null : r.exitCode,
     status: commandStatus(r),
-    limitExceeded: r.limitExceeded ?? null,
+    limitExceeded: r.stopped ? null : r.limitExceeded ?? null,
     durationMs: r.durationMs,
     stdoutHead: out.head,
     stdoutTail: out.tail,

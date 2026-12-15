@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { containsRegisteredSecret, redact, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
 import { capBytes, capBytesEnd } from "../db/repo/sandbox-runs";
@@ -146,6 +146,11 @@ export interface ExecOptions {
   timeoutSec?: number;
   maxOutputBytes?: number;
   signal?: AbortSignal;
+  /**
+   * Called when `signal` ended a command that had started, with what it printed until then (redacted like any
+   * result), before `exec` throws: the command ran, so it is recorded although nobody reads its result.
+   */
+  onStopped?: (result: ExecResult) => void;
 }
 
 export interface ExecResult {
@@ -638,6 +643,14 @@ export class SandboxRunner {
       // Aborted while the command was being prepared: nothing is started.
       opts.signal?.throwIfAborted();
       const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
+      if (opts.signal?.aborted) {
+        try {
+          opts.onStopped?.(result);
+        } catch {
+          // Recording is the caller's concern; the stop is reported either way.
+        }
+        opts.signal.throwIfAborted();
+      }
       let quota: string | undefined;
       if (member) {
         try {
@@ -953,6 +966,37 @@ export class SandboxRunner {
     // Half a character at the open edge goes first; redaction then masks every whole value, and what is left at the edge is dropped.
     const head = headBytes > 0 ? capBytes(openEnd(tidy(read.head.subarray(0, headBytes * 2).toString("utf8").replace(/\uFFFD+$/, ""))), headBytes) : "";
     return { head, tail: capBytesEnd(openStart(tidy(read.tail.toString("utf8").replace(/^\uFFFD+/, ""))), tailBytes), size: read.size };
+  }
+
+  /**
+   * Removes the job logs of the owner workspace that `keep` does not name and nothing wrote to for `idleMs`: the
+   * record of a job is dropped after its retention, and its log would otherwise stay for good. Only plain files named
+   * like a job log, directly in `.jobs`, are touched; a link is never followed. Returns how many were removed.
+   */
+  pruneJobLogs(keep: (jobId: string) => boolean, now = Date.now(), idleMs = 86_400_000): number {
+    let dir: string;
+    try {
+      dir = resolveSandboxPath(this.root, SANDBOX_JOBS_DIR);
+    } catch {
+      return 0;
+    }
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return 0;
+    let removed = 0;
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".log")) continue;
+      const jobId = name.slice(0, -4);
+      if (!JOB_ID_RE.test(jobId) || keep(jobId)) continue;
+      const file = path.join(dir, name);
+      try {
+        const st = lstatSync(file, { throwIfNoEntry: false });
+        if (!st?.isFile() || st.mtimeMs > now - idleMs) continue;
+        unlinkSync(file);
+        removed++;
+      } catch {
+        // Left for the next night.
+      }
+    }
+    return removed;
   }
 
   /** The first `headBytes` and the last `tailBytes` of a job log; the tail starts after the head unless `overlap`. */

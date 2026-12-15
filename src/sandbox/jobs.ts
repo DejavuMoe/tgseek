@@ -82,7 +82,7 @@ interface ActiveJob {
 }
 
 export interface SandboxJobManagerDeps {
-  runner: Pick<SandboxRunner, "canUse" | "startJob" | "jobLog">;
+  runner: Pick<SandboxRunner, "canUse" | "startJob" | "jobLog"> & Partial<Pick<SandboxRunner, "pruneJobLogs">>;
   /** `durable_tasks` (DT-1). Without it jobs are kept in memory only (the in-image test). */
   tasks?: Pick<DurableTasksRepo, "insert" | "update" | "get" | "list">;
   /** `sandbox_runs` (SB-8). */
@@ -275,6 +275,16 @@ export class SandboxJobManager {
   }
 
   /** A job as `reader` may see it (owner in their direct chat: any; elsewhere only their own jobs of this conversation). */
+  /**
+   * Daily housekeeping: removes the logs of jobs whose record is gone (kept 30 days after the job ended). A job that
+   * is running or still has its row keeps its log. Without stored jobs nothing is removed.
+   */
+  pruneLogs(now = Date.now()): number {
+    const { tasks, runner } = this.deps;
+    if (!tasks || !runner.pruneJobLogs) return 0;
+    return runner.pruneJobLogs((id) => this.active.has(id) || tasks.get(id) !== null, now);
+  }
+
   get(id: string, reader?: Pick<JobActor, "caller" | "scope" | "isOwnerDm">): SandboxJobView | null {
     if (!SANDBOX_JOB_ID_RE.test(id)) return null;
     const live = this.active.get(id)?.view;
