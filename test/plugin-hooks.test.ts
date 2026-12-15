@@ -403,7 +403,7 @@ describe("slash commands", () => {
   });
 
   test("the core's own command names cannot be declared by a plugin", () => {
-    for (const name of ["pair", "help", "me", "forget", "start", "stop", "settings"]) {
+    for (const name of ["pair", "help", "me", "forget", "start", "stop", "settings", "learned", "new", "retry", "skill", "model", "think", "usage"]) {
       expect(() => normalizePermissions({ automation: [`command:${name}`] }), name).toThrow();
     }
     for (const bad of ["command:Hello", "command:1x", "command:", `command:${"a".repeat(33)}`, "command:with-dash"]) {

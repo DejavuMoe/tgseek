@@ -19,6 +19,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **An owner can send a workspace file to a channel**, and owner files may be up to 50 MiB (members: unchanged). `sandbox_send_file` takes a `channel` the bot may post to.
 - **A file view of the sandbox in the console** (**System & Security → General → Assistant sandbox**): browse the owner workspace or everything under the sandbox, preview text and images, download a file. Read only.
 - **Stickers on Telegram** (`channel-telegram` `2.4.0`): the bot can list a sticker set and send a sticker from it by number or emoji (`tg_sticker`), and a received sticker names its set.
+- **A command right after a mention is a command.** On a platform whose channel plugin reports it, `@Bot /stop` (any slash command right after a mention of the bot) is answered as the command, which a group that reaches the bot only by mention needs. For plugin authors: the channel contract's inbound message has an optional `textAfterMention` (`@tgseek/sdk` 2.2.1), set by the driver only from what the platform marks as a mention of the bot account at the very start of the message; the core takes nothing but a slash command from it. A channel plugin has to report it first; until then nothing changes on that platform, and an older core ignores the field.
+
+### Changed
+
+- **More command names are reserved for the core.** A plugin can no longer declare the commands `learned`, `new`, `retry`, `skill`, `model`, `think` (reserved ahead of a planned command) and `usage` (`RESERVED_COMMANDS`, `@tgseek/sdk` 2.2.1). A plugin that declares one is refused when it is installed or loaded, with the manifest error, until its author renames the command; before this the core's command simply won. None of the official plugins is affected.
 
 ### Fixed
 

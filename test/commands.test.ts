@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { CommandRouter, CORE_COMMANDS, parseCommand, type CommandCall } from "../src/agent/commands";
 import { turnQueueKey } from "../src/agent/conversation";
 import { startFreshContext } from "../src/agent/fresh-context";
-import { InboundPipeline } from "../src/agent/inbound";
+import { commandTextOf, InboundPipeline } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { Repos } from "../src/db/repo";
 import { defaultLocale, t, type Locale } from "../src/i18n";
@@ -1304,4 +1304,56 @@ describe("/model", () => {
     expect((await w.send("/model", OWNER_DM, OWNER))![0]!.text).toBe(t("en", "chat.command.model.none"));
     expect((await w.send("/model 1", OWNER_DM, OWNER))![0]!.text).toBe(t("en", "chat.command.model.none"));
   });
+});
+
+describe("a command after a mention of the assistant (DU-60)", () => {
+  test("is read only from what the driver reported, for a message it marked as a mention", () => {
+    const of = (text: string, over: Partial<Parameters<typeof commandTextOf>[0]> = {}) => commandTextOf({ text, mentionsSelf: true, ...over });
+    expect(of("@Seek Bot /stop", { textAfterMention: "/stop" })).toBe("/stop");
+    expect(of("  @Seek Bot   /forget me \n", { textAfterMention: " /forget me \n" })).toBe("/forget me");
+    expect(of("<@4242> /help@tgseek_bot", { textAfterMention: "/help@tgseek_bot" })).toBe("/help@tgseek_bot");
+    // The core never reads the mention out of the text itself.
+    expect(of("@tgseek_bot /stop")).toBe("@tgseek_bot /stop");
+    // Not marked as a mention, or forwarded (someone else's words): the message's own text.
+    expect(of("@Seek Bot /stop", { textAfterMention: "/stop", mentionsSelf: false })).toBe("@Seek Bot /stop");
+    expect(commandTextOf({ text: "@Seek Bot /stop", textAfterMention: "/stop" })).toBe("@Seek Bot /stop");
+    expect(of("@Seek Bot /stop", { textAfterMention: "/stop", forwardedFrom: { kind: "user", userId: BOB, name: "Bob" } })).toBe("@Seek Bot /stop");
+    // Only a slash command is taken, and only one the message really ends with.
+    expect(of("@Seek Bot please /stop", { textAfterMention: "please /stop" })).toBe("@Seek Bot please /stop");
+    expect(of("@Seek Bot hello", { textAfterMention: "/forget me" })).toBe("@Seek Bot hello");
+    expect(of("@Seek Bot /stop now", { textAfterMention: "/stop" })).toBe("@Seek Bot /stop now");
+    expect(of("@Seek Bot", { textAfterMention: "" })).toBe("@Seek Bot");
+    expect(of("@Seek Bot /stop", { textAfterMention: 7 as never })).toBe("@Seek Bot /stop");
+  });
+
+  test("runs as the command in the pipeline; without the driver's field the message is an ordinary one", async () => {
+    const p = pipeline();
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    const title = t(defaultLocale(), "chat.command.help.title");
+    await p.deliver("@Seek Bot /help", alice, { ...group, messageId: "1", mentionsSelf: true, textAfterMention: "/help" });
+    expect(p.fake.sentTexts.at(-1)).toContain(title);
+    expect(p.llm.calls).toHaveLength(0);
+    // A command for another bot after the mention is that bot's: no command here.
+    let before = p.fake.sentTexts.length;
+    await p.deliver("@Seek Bot /help@other_bot", alice, { ...group, messageId: "2", mentionsSelf: true, textAfterMention: "/help@other_bot" });
+    expect(p.fake.sentTexts.slice(before).some((x) => x.includes(title))).toBe(false);
+    expect(p.llm.calls).toHaveLength(0);
+    // Forwarded words are not the forwarder's command: an ordinary message that mentions the assistant.
+    before = p.fake.sentTexts.length;
+    await p.deliver("@Seek Bot /help", alice, { ...group, messageId: "3", mentionsSelf: true, textAfterMention: "/help", forwardedFrom: { kind: "user", userId: BOB, name: "Bob" } });
+    expect(p.fake.sentTexts.slice(before).some((x) => x.includes(title))).toBe(false);
+    expect(p.llm.calls).toHaveLength(1);
+    // The same text without the field: the core does not guess, the mention starts a turn.
+    await p.deliver("@Seek Bot /help", alice, { ...group, messageId: "4", mentionsSelf: true });
+    expect(p.fake.sentTexts.slice(before).some((x) => x.includes(title))).toBe(false);
+    expect(p.llm.calls).toHaveLength(2);
+    p.shutdown.abort();
+  });
+});
+
+test("every command of the core is a name no plugin may declare", async () => {
+  const { RESERVED_COMMANDS } = await import("../src/sdk/contract/manifest");
+  for (const name of CORE_COMMANDS) expect(RESERVED_COMMANDS, name).toContain(name);
 });
