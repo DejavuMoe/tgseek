@@ -252,9 +252,22 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 
 ### 2.4 `v0.6.7` proposal — Daily Use
 
-> **Status**: proposed on 2026-12-14 from the maintainer's field report on `v0.6.6` and a comparison with other self-hosted assistants (Hermes Agent, OpenClaw). Items marked done are on `master`, unreleased. Everything else waits for the maintainer's review; ids are `DU-`.
+> **Status**: proposed on 2026-12-14 from the maintainer's field report on `v0.6.6` and a comparison with other self-hosted assistants (Hermes Agent, OpenClaw). Items marked done are on `master`, unreleased. The maintainer's decisions of 2026-12-15 are listed below; ids are `DU-`.
 
 `v0.6.6` works, but daily use still stumbles over small things: the bot has to be addressed for what is plainly a request to it, a running answer cannot be stopped, a quota failure reads like an outage, and the console asks for too many confirmations in too many places. This milestone is about those, not about new subsystems.
+
+**Decided by the maintainer on 2026-12-15**
+
+1. **DU-60 · A command after a mention**: the SDK's inbound message gets an optional field in which a driver reports the text with a leading mention of the assistant removed; the core matches commands on that field only and no longer reads the mention out of the text. The six official channel plugins set it. `usage` joins the reserved command names in the same SDK version (DU-70).
+2. **DU-61 · Curfew**: one lock record per group (which curfew holds it, which permissions to restore), kept in the jobs' existing state, no migration. On top of it: a failed unlock is tried again, and a curfew that still holds its group locked cannot be deleted.
+3. **DU-62 · A one-time job interrupted by a restart** stays at most once: it is not run again on its own. Its creator gets the notice an interrupted background task gets, with **Run again** bound to them and their live capabilities checked when it is pressed (`TaskRecovery`).
+4. **Schema v12 in `v0.6.7`**, one migration: the files a sandbox command created or changed (DU-51) and a settings column for goals (active hours, DU-21 and DU-69).
+5. **Daily commands first**: `/new` (DU-10), `/retry` (DU-11), `/skill` (DU-13) and `/model` (DU-14), none of which needs the migration or the SDK change. A message while a turn runs (DU-12) and voice replies (DU-15) come after them, DU-12 with its own design and review of the transcript's privacy boundary.
+6. **Console**: the menu in three groups (DU-40) and folded log lines (DU-43) first. Hold to delete (DU-41) waits until its interaction is agreed with the maintainer.
+
+Also settled: a stopped `sandbox_exec` is recorded as `cancelled` (DU-63) and job logs without a task row are removed in the daily housekeeping (DU-64); both are plain fixes.
+
+**Order of work**: the fixes that need no decision (DU-63, DU-64, DU-71 to DU-75) → the daily commands (5) → the SDK field and the plugins (1) → the curfew lock record (2) and the interrupted one-time job (3) → schema v12 with DU-51 and DU-21 (4) → the console (6). Every item is a branch and a pull request of its own; what touches §3 of `AGENTS.md` gets an independent review.
 
 **Already done (unreleased)**
 
@@ -265,6 +278,8 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 - [x] **DU-5 · `/stop` and `/usage`.** Stop the answer being written for you; an owner sees the last 24 hours of model use.
 - [x] **DU-6 · Stickers on Telegram** (`channel-telegram` `2.4.0`: `tg_sticker`).
 - [x] **DU-7 · Gateway fixes**: provider reset times honoured, backups rest, embedding failures explained and retried once.
+- [x] **DU-8 · Scheduler, goal, digest and reminder fixes**: a recurring job cut short by a restart is not counted as failed; a digest of a busy period reads its recent end; a web push keeps what its links still list in its memory; resuming a goal starts its failure count over and only timed runs count; a reminder due while its channel is away waits.
+- [x] **DU-9 · Sandbox records never show half a protected value**: a job log is cut once as a whole or read as two windows that do not meet, and what a cut leaves of a protected value is dropped, for job logs and for command output past the output limit; the answer to **Run again** goes to its topic; a UTF-16 text file is not sent as audio.
 
 **Conversation control** (what other assistants have and people use every day)
 
@@ -303,6 +318,30 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 
 - [ ] **DU-50 · Workspace snapshots**: an owner keeps a named copy of their workspace and returns to it; bounded by the toolbox cap's accounting.
 - [ ] **DU-51 · What a command changed**: each sandbox record lists the files a command created or changed (names and sizes), shown in the file view.
+
+**Found while fixing, still open**
+
+- [ ] **DU-60 · A command after a mention** (`@Bot /stop`). A group that reaches the bot only by mention cannot use slash commands. Reading the mention back out of the message text is unsound (six review rounds on pull request #106, kept as a draft): OneBot writes the bot's group card into the text, Telegram marks a message as a mention from a `/cmd@bot` entity alone, and Feishu joins adjacent mentions without a space. Needs the driver to report the text with a leading mention of the assistant removed; that is a new optional field of the SDK's inbound message.
+- [ ] **DU-61 · A curfew whose unlock fails.** It is not tried again until its next daily edge, so the group stays muted for a day; deleting a locked curfew while the platform refuses the unlock drops the saved permissions for good. A retry was written and withdrawn: with several curfews in one group it could put back the wrong snapshot. Needs one lock record per group (who holds it, which permissions to restore) instead of one per job.
+- [ ] **DU-62 · A one-time job interrupted by a restart** is closed as failed and never runs. Running it again could repeat what it had already done (a second follow-up, a second post). Needs a decision between at most once (today) and at least once, or a record of the steps a run has finished.
+- [ ] **DU-63 · A stopped `sandbox_exec` leaves no record.** A command ended by `/stop`, a turn timeout or a cancelled background task is missing from `sandbox_history` and the console although it may have changed files. The record should be written with the status `cancelled` and what was captured.
+- [ ] **DU-64 · Job logs are never removed.** `.jobs/<id>.log` stays in the owner workspace after its record is pruned (30 days). Remove a log whose task row is gone, in the daily housekeeping.
+- [ ] **DU-65 · A reminder due while its channel is registered but not connected** (a OneBot instance waiting for its reverse WebSocket) is marked failed. Needs a way for a driver to say "not sent" apart from "may have been sent".
+- [ ] **DU-66 · A recurring job turned into a one-time job** keeps its old last-run time, so a missed run of the new schedule is not caught up after a restart.
+- [ ] **DU-67 · Channel plugins**: Feishu never marks a reply to the bot's own message (`replyTo.fromSelf`), so a reply does not wake it (to be checked against the platform); the last frame of a streamed preview can be dropped by the throttle on Discord and Slack; Telegram retries a draft as plain text inside the throttle window.
+- [ ] **DU-68 · One protected value inside another at a cut.** When a registered value contains a shorter registered value and a cut goes through the longer one, redaction changes the piece before it is recognised as half a value. Not worse than before DU-9; needs the half-value check to run on the text before redaction as well.
+- [ ] **DU-69 · Goals have no column for settings such as active hours** (DU-21): it needs the next schema migration (v12), together with DU-51.
+- [ ] **DU-70 · `usage` is not in the SDK's reserved command names**, so a plugin may still declare `/usage`; the core command wins. An SDK version change.
+- [ ] **DU-71 · A profile entry that is used every turn is archived as unused.** A learned entry such as "answer me in Chinese" is put into every prompt but never marked as used, so it is retired after 180 days and removed 30 days later. Mark what a prompt actually carried as used, or keep profile entries out of the unused sweep.
+- [ ] **DU-72 · A declined proposal to disable a skill is made again every night** (learning mode `confirm`): only a pending proposal stops a new one. A declined one should stop it until the skill is used or changed again.
+- [ ] **DU-73 · Undoing an approved lesson that already existed retires the earlier lesson**, an operator's own included; and the same lesson can be proposed twice while the first proposal is pending. A duplicate found on approval must name no lesson (as facts and preferences already do).
+- [ ] **DU-74 · Switching a thumbs-down on and off counts a skill failure each time** and writes a feedback trace each time, so one unhappy reader can retire a skill or trigger an early review. Count once per turn, as lessons already do.
+- [ ] **DU-75 · The nightly merge may rewrite an unpinned rule or relabel a member's fact as a rule** when the model's plan says so: the write path enforces "a rule only from someone who may set it" in code, the merge path does not. A group with a rule in it merges only with rules, and a model never sets the category `rule`.
+
+**Not yet looked at**
+
+- [ ] **DU-80 · Read-only audits still to do**, the way DU-8 and DU-9 were found: the rest of memory (`src/memory/`: recall, search, notes), the knowledge base (`src/kb/`), the plugin engine and SDK facade (`src/plugins/`, `src/sdk/`), MCP (`src/mcp/`), the console API (`src/web-admin/`) and the console itself.
+- [ ] **DU-81 · Verification owed for merged work**: an independent review of pull requests #100 to #108 and of the plugin repository's #17 to #19; tests for the Feishu preview sweep and the two Discord fixes of `channel-discord` `2.1.1`; the dashboard's "no price" cells seen in a browser; one run of `pnpm run accept:live` and of `docs/manual-test.md` against real platforms before `v0.6.7`.
 
 **Not planned** (looked at and declined): commands on the host or without confinement, a model approving its own commands, credentials in environment variables or files, identity or rule files a model may write, skills applied without the owner, platform adapters inside the core, sign-in with a consumer subscription, self-update.
 
