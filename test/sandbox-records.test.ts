@@ -332,6 +332,23 @@ describe("recording sandbox commands (SB-8)", () => {
     }
   });
 
+  test("a file read up to a limit that falls inside a protected value shows none of it, whatever the alphabet", () => {
+    const { sandbox } = fixture("owner_anywhere");
+    const wide = "\u53e3\u4ee4\u5bc6\u94a5\u7532\u4e59\u4e19\u4e01\u620a\u5df1\u5e9a\u8f9b";
+    registerSecret(wide);
+    for (const value of [SECRET, wide]) {
+      sandbox.writeFile("note.txt", `value=${value} and more text after it`);
+      const whole = Buffer.byteLength(`value=${value}`);
+      // Every limit from just inside the value to just past it, half characters included.
+      for (let limit = 7; limit <= whole + 2; limit++) {
+        const read = sandbox.readFile("note.txt", limit);
+        expect(read.truncated).toBe(true);
+        expect(read.content).not.toContain("\uFFFD");
+        for (let n = 4; n <= value.length; n++) expect(read.content).not.toContain(value.slice(0, n));
+      }
+    }
+  });
+
   test("a job log is redacted before it is cut: a protected value across the head or tail cut is never half shown", () => {
     const { sandbox } = fixture("owner_anywhere");
     const id = "job_0a0b0c0d";

@@ -379,6 +379,20 @@ function openEnd(redacted: string): string {
   return line !== -1 && out.length - line <= EDGE_LINE_CHARS ? out.slice(0, line + 1) : out;
 }
 
+/** The shortest beginning of a protected value that is taken off a cut end. */
+const CUT_MIN_CHARS = 4;
+
+/**
+ * A redacted text that a size limit cut off: without the half character and the beginning of a protected value at
+ * its end. (A whole line is not dropped here: what a reader asked for ends where the limit fell.)
+ */
+function cutEnd(redacted: string): string {
+  const out = redacted.replace(/\uFFFD+$/, "");
+  // A few characters tell nothing, and ordinary text often ends in the first letters of some value: those stay.
+  const half = unfinishedSecretTail(out);
+  return half >= CUT_MIN_CHARS ? out.slice(0, out.length - half) : out;
+}
+
 /** The same for a redacted text whose start was cut out of a longer one. */
 function openStart(redacted: string): string {
   const out = redacted.slice(unfinishedSecretHead(redacted));
@@ -777,8 +791,8 @@ export class SandboxRunner {
     stderr = this.clean(stderr);
     if (budget.truncated) {
       // The budget may have cut a protected value in two, which redaction cannot match: its first half is not shown.
-      stdout = stdout.slice(0, stdout.length - unfinishedSecretTail(stdout));
-      stderr = stderr.slice(0, stderr.length - unfinishedSecretTail(stderr));
+      stdout = cutEnd(stdout);
+      stderr = cutEnd(stderr);
       if (stderr) stderr += TRUNCATED;
       else stdout += TRUNCATED;
     }
@@ -1062,8 +1076,9 @@ export class SandboxRunner {
     const limit = clamp(maxBytes, 1, SANDBOX_MAX_OUTPUT_LIMIT);
     const { bytes, size } = this.readBytes(file, limit);
     const truncated = size > limit;
-    const content = bytes.toString("utf8") + (truncated ? TRUNCATED : "");
-    return { path: display, content: this.clean(content), size, truncated };
+    // A file longer than the limit: the limit may have cut a protected value in two, which redaction cannot match.
+    const text = this.clean(bytes.toString("utf8"));
+    return { path: display, content: truncated ? cutEnd(text) + TRUNCATED : text, size, truncated };
   }
 
   /**
@@ -1240,7 +1255,7 @@ export class SandboxRunner {
     const display = path.relative(root, file).split(path.sep).join("/");
     const binary = bytes.includes(0);
     const truncated = size > limit;
-    return { path: display, content: binary ? "" : this.clean(bytes.toString("utf8")) + (truncated ? TRUNCATED : ""), size, truncated, binary, mtimeMs: Math.round(mtimeMs) };
+    return { path: display, content: binary ? "" : truncated ? cutEnd(this.clean(bytes.toString("utf8"))) + TRUNCATED : this.clean(bytes.toString("utf8")), size, truncated, binary, mtimeMs: Math.round(mtimeMs) };
   }
 
   /** A whole file for download from the console: text is redacted as when it is sent to a chat, other bytes are as they are. */
