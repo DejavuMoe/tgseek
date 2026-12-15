@@ -5,7 +5,7 @@ import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
 import { errorText, msg, setDefaultLocale } from "../src/i18n";
 import type { LlmRegistry } from "../src/llm/registry";
 import { JobPermanentError, JobRunner, type JobRunnerDeps, restrictLinks } from "../src/scheduler/job-runner";
-import { JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
+import { CURFEW_RETRY_DELAYS_MS, CurfewLockedError, JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
 import { dailyCron, inDailyWindow, inspectCron, parseLocalDateTime, ScheduleError } from "../src/scheduler/schedule";
 import { CAPABILITIES, type Capability, scopeKeyOf } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -587,6 +587,26 @@ describe("job_manage update (§7.6.2)", () => {
 // ---------------------------------------------------------------------------
 
 describe("JobScheduler", () => {
+  test("a second curfew of a group takes the lock record over instead of locking a locked group", async () => {
+    const r = runnerWorld();
+    const first = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: false } });
+    const second = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "22:00", end: "06:00", notice: false } });
+    // Both at once: the group's lock is changed one curfew at a time.
+    const [a, b] = await Promise.all([r.runner.run(first, { action: "lock" }), r.runner.run(second, { action: "lock" })]);
+    expect([a.detail, b.detail]).toEqual(["curfew started", "curfew taken over"]);
+    expect(r.fake.callsOf("lockChat")).toHaveLength(1);
+    expect(r.repos.jobs.get(first.id)?.state).toMatchObject({ locked: false });
+    expect(r.repos.jobs.get(first.id)?.state.saved).toBeUndefined();
+    expect(r.repos.jobs.get(second.id)?.state).toMatchObject({ locked: true, saved: { previous: "open" } });
+    // The first one holds nothing any more; the holder restores what the group had before the first lock.
+    expect((await r.runner.run(r.repos.jobs.get(first.id)!, { action: "unlock" })).status).toBe("skipped");
+    expect(r.fake.callsOf("unlockChat")).toHaveLength(0);
+    expect((await r.runner.run(r.repos.jobs.get(second.id)!, { action: "unlock" })).detail).toBe("curfew lifted");
+    expect(r.fake.callsOf("unlockChat").map((c) => c.args)).toEqual([[GROUP_ID, { previous: "open" }]]);
+    // A run that was loaded before the record moved reads it again.
+    expect((await r.runner.run(second, { action: "unlock" })).status).toBe("skipped");
+  });
+
   function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>, shutdown = new AbortController().signal) {
     const w = world();
     const tasks = new TaskTracker();
@@ -735,7 +755,10 @@ describe("JobScheduler", () => {
   });
 
   test("curfews reconcile on schedule and unlock when paused or deleted", async () => {
-    const s = schedulerWorld(async () => ({ status: "done", detail: "ok" }));
+    const s = schedulerWorld(async (job, action) => {
+      if (action === "unlock") s.repos.jobs.saveState(job.id, { locked: false });
+      return { status: "done", detail: "ok" };
+    });
     s.scheduler.start();
     const job = s.scheduler.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
     await s.tasks.idle(2000);
@@ -745,13 +768,79 @@ describe("JobScheduler", () => {
     expect(s.runs.at(-1)).toEqual({ id: job.id, action: "unlock" });
     await s.scheduler.setEnabled(job.id, true);
     await s.tasks.idle(2000);
+    s.repos.jobs.saveState(job.id, { locked: true });
     expect(await s.scheduler.remove(job.id)).toBe(true);
     expect(s.runs.at(-1)).toEqual({ id: job.id, action: "unlock" });
     s.scheduler.stop();
   });
 
+  test("a curfew whose unlock is refused is tried again, tells the owners once, and is not deleted or moved meanwhile", async () => {
+    let refuse = true;
+    const s = schedulerWorld(async (job, action) => {
+      if (action !== "unlock") return { status: "skipped", detail: "kept" };
+      if (refuse) throw new Error("not enough rights");
+      s.repos.jobs.saveState(job.id, { locked: false });
+      return { status: "done", detail: "curfew lifted" };
+    });
+    const noon = Date.parse("2026-12-07T04:00:00Z"); // 12:00 local: outside the window
+    s.setNow(noon);
+    const job = s.repos.jobs.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
+    s.repos.jobs.saveState(job.id, { locked: true, saved: { previous: "open" } });
+    s.repos.jobs.setEnabled(job.id, false);
+    const unlocks = () => s.runs.filter((r) => r.id === job.id && r.action === "unlock").length;
+    const notices = () => s.fake.sent.filter((m) => m.text.includes("not enough rights")).length;
+
+    // A paused curfew is not on any schedule: the look at start finds its lock.
+    s.scheduler.start();
+    await s.tasks.idle(2000);
+    expect(unlocks()).toBe(1);
+    expect(notices()).toBe(1);
+    expect(s.repos.jobs.get(job.id)?.state).toMatchObject({ locked: true, saved: { previous: "open" } });
+
+    // Not before its wait is over; then again, with a longer wait and no second notice.
+    s.scheduler.retryUnlocks();
+    await s.tasks.idle(2000);
+    expect(unlocks()).toBe(1);
+    s.setNow(noon + CURFEW_RETRY_DELAYS_MS[0]!);
+    s.scheduler.retryUnlocks();
+    await s.tasks.idle(2000);
+    expect(unlocks()).toBe(2);
+    s.setNow(noon + CURFEW_RETRY_DELAYS_MS[0]! + CURFEW_RETRY_DELAYS_MS[1]! - 1);
+    s.scheduler.retryUnlocks();
+    await s.tasks.idle(2000);
+    expect(unlocks()).toBe(2);
+    expect(notices()).toBe(1);
+
+    // Deleting or moving it now would drop the snapshot: refused, the record stays.
+    await expect(s.scheduler.remove(job.id)).rejects.toBeInstanceOf(CurfewLockedError);
+    await expect(s.scheduler.update(job.id, { scopeKey: ELSEWHERE })).rejects.toBeInstanceOf(CurfewLockedError);
+    expect(s.repos.jobs.get(job.id)).toMatchObject({ scopeKey: GROUP_SCOPE, state: { locked: true, saved: { previous: "open" } } });
+    expect(notices()).toBe(1);
+
+    // Inside the window an enabled curfew's lock is right: nothing to retry.
+    const before = unlocks();
+    s.repos.jobs.setEnabled(job.id, true);
+    s.setNow(Date.parse("2026-12-07T16:00:00Z")); // 00:00 local
+    s.scheduler.retryUnlocks();
+    await s.tasks.idle(2000);
+    expect(unlocks()).toBe(before);
+
+    // The platform lets it through: the lock goes, and the curfew can be deleted.
+    refuse = false;
+    s.repos.jobs.setEnabled(job.id, false);
+    s.setNow(noon + 86_400_000);
+    s.scheduler.retryUnlocks();
+    await s.tasks.idle(2000);
+    expect(s.repos.jobs.get(job.id)?.state).toEqual({ locked: false });
+    expect(await s.scheduler.remove(job.id)).toBe(true);
+    s.scheduler.stop();
+  });
+
   test("update reschedules in place; a curfew that moves lifts its lock first", async () => {
-    const s = schedulerWorld(async () => ({ status: "done", detail: "ok" }));
+    const s = schedulerWorld(async (job, action) => {
+      if (action === "unlock") s.repos.jobs.saveState(job.id, {});
+      return { status: "done", detail: "ok" };
+    });
     s.scheduler.start();
     const job = s.scheduler.create(s.input());
     const before = s.scheduler.nextRun(job.id)!;

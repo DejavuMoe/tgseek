@@ -154,6 +154,10 @@ stdio MCP 服务自己的网络流量不在这些规则的范围内。
 - “No configured model reads PDF files”：把一个接受 PDF 输入的模型分配给 `digest`、`chat` 或 `agent` 槽位，或者先把 PDF 转成文本。
 - “The document contains a secret stored in the vault”：从文档里去掉密钥，再重新导入。
 
+## 宵禁结束后群仍被禁言
+
+机器人没能解除禁言，通常是因为它已不再是该群的管理员。它会在 1、5、15 分钟后重试，之后每小时一次，所有者会在第一次失败时收到一条私聊通知。让机器人重新成为管理员（并有修改群权限的权利），群会在一小时内自动解除禁言；也可以在平台上手动解除。在此之前，这个宵禁不能删除，也不能改到别的群，因为它保存着要恢复的权限。参见[自动化](automation.md)。
+
 ## 日志在哪里
 
 - 在服务器上：`docker compose logs tgseek`，格式是 JSON 行。

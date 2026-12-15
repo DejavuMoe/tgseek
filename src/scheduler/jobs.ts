@@ -10,7 +10,9 @@ import type { JobPatch, NewJob, ScheduledJob } from "../db/repo/jobs";
 import type { Logger } from "../logger";
 import type { TaskTracker } from "../util/tasks";
 import { type CurfewAction, type JobOutcome, JobPermanentError, type JobRunner } from "./job-runner";
-import { ACTIVE_CHAT_CHECK_CRON, CRON_OPTIONS, dailyCron } from "./schedule";
+import { ACTIVE_CHAT_CHECK_CRON, CRON_OPTIONS, CurfewLockedError, dailyCron, inDailyWindow } from "./schedule";
+
+export { CurfewLockedError };
 
 /** A run may take at most this long (LLM calls, fetches) before it is aborted. */
 export const JOB_TIMEOUT_MS = 5 * 60_000;
@@ -21,12 +23,18 @@ export const MAX_CONSECUTIVE_FAILURES = 5;
 /** A one-shot job missed while the bot was down still runs if it is at most this late. */
 export const MISSED_ONE_SHOT_GRACE_MS = 6 * 3_600_000;
 
+/** How often curfews that should have lifted their lock are looked at. */
+export const CURFEW_RETRY_CHECK_MS = 60_000;
+/** The waits before a failed unlock is tried again; the last one repeats. */
+export const CURFEW_RETRY_DELAYS_MS: readonly number[] = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
+
 /** Job lifecycle operations offered to tools (`job_manage`). */
 export interface JobControl {
   create(job: NewJob): ScheduledJob;
-  /** Changes a job in place and reschedules it (§7.8.1). */
+  /** Changes a job in place and reschedules it (§7.8.1). Throws `CurfewLockedError` for a curfew whose lock cannot be lifted first. */
   update(id: string, patch: JobPatch): Promise<ScheduledJob | null>;
   setEnabled(id: string, enabled: boolean): Promise<ScheduledJob | null>;
+  /** Throws `CurfewLockedError` for a curfew whose lock cannot be lifted first. */
   remove(id: string): Promise<boolean>;
   runNow(id: string): boolean;
   nextRun(id: string): number | null;
@@ -56,6 +64,9 @@ export class JobScheduler implements JobControl {
   private readonly crons = new Map<string, Cron[]>();
   private readonly running = new Map<string, AbortController>();
   private readonly now: () => number;
+  /** Curfews whose unlock failed: how often, and when to try again. Not stored: after a restart the first look tries at once. */
+  private readonly unlockRetries = new Map<string, { failures: number; nextAt: number }>();
+  private retryTimer?: ReturnType<typeof setInterval>;
   private started = false;
   /** Stopped after having run: what fails from here on fails because the service is going down. */
   private stopped = false;
@@ -75,6 +86,10 @@ export class JobScheduler implements JobControl {
     this.stopped = false;
     const jobs = this.deps.repos.jobs.listEnabled();
     for (const job of jobs) this.schedule(job);
+    this.retryTimer = setInterval(() => this.retryUnlocks(), CURFEW_RETRY_CHECK_MS);
+    this.retryTimer.unref?.();
+    // A curfew that was paused while the platform refused the unlock is not scheduled: it is looked at here.
+    this.retryUnlocks();
     this.deps.log.info("job scheduler started", { jobs: jobs.length });
   }
 
@@ -82,6 +97,8 @@ export class JobScheduler implements JobControl {
     if (this.started) this.stopped = true;
     this.started = false;
     this.unsubscribe?.();
+    if (this.retryTimer) clearInterval(this.retryTimer);
+    this.retryTimer = undefined;
     for (const id of [...this.crons.keys()]) this.unschedule(id);
   }
 
@@ -101,6 +118,7 @@ export class JobScheduler implements JobControl {
     if (before.jobKind === "mod_curfew" && (moved || patch.params !== undefined)) {
       this.unschedule(id);
       await this.releaseCurfew(before);
+      this.refuseWhileLocked(id);
     }
     const after = this.deps.repos.jobs.update(id, moved && patch.state === undefined ? { ...patch, state: {} } : patch);
     const paramsOnly = before.jobKind === "playbook" && patch.params !== undefined && Object.keys(patch).length === 1;
@@ -128,6 +146,8 @@ export class JobScheduler implements JobControl {
     if (!job) return false;
     this.unschedule(id);
     await this.releaseCurfew(job);
+    this.refuseWhileLocked(id);
+    this.unlockRetries.delete(id);
     return this.deps.repos.jobs.delete(id);
   }
 
@@ -247,13 +267,15 @@ export class JobScheduler implements JobControl {
         const reason: Param = (failure as { description?: string } | null)?.description ?? errorParam(failure);
         const failures = repos.jobs.recordRun(id, started, paramText(defaultLocale(), reason));
         log.warn("job run failed", { jobId: id, kind: job.jobKind, action, failures, err: failure });
-        if (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES) {
+        // A paused curfew whose unlock keeps failing is tried again without another pause notice.
+        if (job.enabled && (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES)) {
           await this.autoPause(job, failure instanceof JobPermanentError ? reason : msg("jobs.pause.repeated", { n: failures, error: reason }));
         }
       }
       if (job.jobKind !== "mod_curfew" && job.jobKind !== "active_chat" && !job.cronExpr && job.runAt !== null) {
         this.finishOneShot(id, null);
       }
+      if (job.jobKind === "mod_curfew") await this.curfewSettled(id, failure);
     } finally {
       this.running.delete(id);
     }
@@ -285,10 +307,70 @@ export class JobScheduler implements JobControl {
   /** Disabling or deleting a curfew while it holds a group locked restores the group first. */
   private async releaseCurfew(job: ScheduledJob): Promise<void> {
     if (job.jobKind !== "mod_curfew" || job.state.locked !== true) return;
+    let failure: unknown = null;
     try {
       await this.deps.runner.run({ ...job, enabled: false }, { action: "unlock" });
     } catch (err) {
+      failure = err;
       this.deps.log.error("failed to lift curfew while removing job", { jobId: job.id, err });
+    }
+    await this.curfewSettled(job.id, failure);
+  }
+
+  /** A curfew that still holds its lock is neither deleted nor moved: it goes back on its schedule and the caller is told. */
+  private refuseWhileLocked(id: string): void {
+    const job = this.deps.repos.jobs.get(id);
+    if (!job || job.jobKind !== "mod_curfew" || job.state.locked !== true) return;
+    this.schedule(job);
+    throw new CurfewLockedError(id);
+  }
+
+  /** True while a curfew holds a lock it should have lifted: it is paused, or its window is over. */
+  private unlockDue(job: ScheduledJob): boolean {
+    if (job.jobKind !== "mod_curfew" || job.state.locked !== true) return false;
+    return !job.enabled || !inDailyWindow(this.now(), String(job.params.start ?? ""), String(job.params.end ?? ""), this.deps.timeZone);
+  }
+
+  /**
+   * After a curfew ran: a lock that should be gone and is still held is tried again later, with growing waits, and
+   * the owners are told once, the first time it fails. Without this a refused unlock waited for the next daily edge
+   * (the group stayed muted for a day), and a paused curfew was never tried again.
+   */
+  private async curfewSettled(id: string, failure: unknown): Promise<void> {
+    const job = this.deps.repos.jobs.get(id);
+    if (!job || !this.unlockDue(job)) {
+      this.unlockRetries.delete(id);
+      return;
+    }
+    if (!failure) return;
+    const failures = (this.unlockRetries.get(id)?.failures ?? 0) + 1;
+    const wait = CURFEW_RETRY_DELAYS_MS[Math.min(failures, CURFEW_RETRY_DELAYS_MS.length) - 1]!;
+    this.unlockRetries.set(id, { failures, nextAt: this.now() + wait });
+    if (failures !== 1) return;
+    const reason: Param = (failure as { description?: string } | null)?.description ?? errorParam(failure);
+    const chat = this.deps.repos.settings.getChat(job.scopeKey)?.title || job.scopeKey;
+    for (const owner of this.deps.owners.dmScopes(job.channelInstanceId)) {
+      const locale = chatLocale(this.deps.repos.settings, owner.key);
+      const html = t(locale, "jobs.curfew.unlockFailed", {
+        title: escapeHtml(job.title || job.jobKind),
+        chat: escapeHtml(chat),
+        reason: escapeHtml(paramText(locale, reason)),
+      });
+      try {
+        await this.deps.port.sendHtml(owner.key, html, { record: false });
+      } catch (err) {
+        this.deps.log.warn("could not notify owner about a curfew that stays locked", { jobId: id, err });
+      }
+    }
+  }
+
+  /** Tries again to lift every lock that should be gone and whose wait is over. Runs on a timer while the scheduler does. */
+  retryUnlocks(): void {
+    if (!this.started) return;
+    for (const job of this.deps.repos.jobs.list()) {
+      if (!this.unlockDue(job) || this.running.has(job.id)) continue;
+      if (this.now() < (this.unlockRetries.get(job.id)?.nextAt ?? 0)) continue;
+      this.fire(job.id, "unlock");
     }
   }
 }

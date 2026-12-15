@@ -63,6 +63,7 @@ Rules that apply to all of them:
 - Non-owners can hold at most **five** jobs where they have the **Task** permission.
 - Each run re-checks its creator's current permissions.
 - **Five failures in a row pause a job**, or one permanent error does, and the owner is told.
+- **A curfew that cannot lift the mute** (for example the bot is no longer an administrator in that group) keeps trying: after 1, 5 and 15 minutes, then every hour. The owners get one message in their direct chat the first time it fails. Until the mute is lifted the curfew cannot be deleted, moved to another group or given other times, because it holds the permissions to put back. Make the bot an administrator again and the group is unmuted by itself, or lift the mute by hand on the platform.
 
 ## Background tasks
 

@@ -288,7 +288,29 @@ export class JobRunner {
 
   // ---- curfew ---------------------------------------------------------------
 
-  private async runCurfew(job: ScheduledJob, action: CurfewAction, signal?: AbortSignal): Promise<JobOutcome> {
+  /** The curfews of one group change its lock one at a time: the lock record below is read and written as one step. */
+  private readonly curfewTurns = new Map<string, Promise<void>>();
+
+  private runCurfew(job: ScheduledJob, action: CurfewAction, signal?: AbortSignal): Promise<JobOutcome> {
+    const key = job.scopeKey;
+    const run = (this.curfewTurns.get(key) ?? Promise.resolve()).then(() => this.curfewStep(job, action, signal));
+    const turn = run.then(() => undefined, () => undefined);
+    this.curfewTurns.set(key, turn);
+    void turn.then(() => {
+      if (this.curfewTurns.get(key) === turn) this.curfewTurns.delete(key);
+    });
+    return run;
+  }
+
+  /**
+   * One group has one lock record: `state.locked` and `state.saved` (what the channel needs to put the group's
+   * permissions back) of the curfew that holds it. A second curfew of the same group never locks a locked group,
+   * whose snapshot would be the locked state itself: it takes the record over, so that whichever curfew lifts the
+   * lock restores what the group had before the first one.
+   */
+  private async curfewStep(job: ScheduledJob, action: CurfewAction, signal?: AbortSignal): Promise<JobOutcome> {
+    // Read now, inside the group's turn: the job was loaded before it waited for another curfew of this group.
+    const state = this.deps.repos.jobs.get(job.id)?.state ?? job.state;
     const start = str(job.params.start);
     const end = str(job.params.end);
     let effective: "lock" | "unlock" = action === "reconcile" ? (inDailyWindow(this.now(), start, end, this.deps.timeZone) ? "lock" : "unlock") : action;
@@ -297,7 +319,7 @@ export class JobRunner {
       if (!job.enabled) effective = "unlock";
       else await this.requireCaps(job, ["task", "mod"]);
     }
-    const locked = job.state.locked === true;
+    const locked = state.locked === true;
     const scopeKey = job.scopeKey;
     const notice = job.params.notice !== false;
     let target: ReturnType<ActionPort["moderation"]>;
@@ -313,9 +335,19 @@ export class JobRunner {
     if (effective === "lock") {
       if (locked) return { status: "skipped", detail: "already locked" };
       signal?.throwIfAborted();
+      const { jobs } = this.deps.repos;
+      const holder = jobs.list(scopeKey).find((other) => other.id !== job.id && other.jobKind === "mod_curfew" && other.state.locked === true);
+      if (holder) {
+        const { saved: held, ...rest } = holder.state;
+        this.deps.repos.db.transaction(() => {
+          jobs.saveState(job.id, { ...state, locked: true, saved: held ?? null, lockedAt: holder.state.lockedAt ?? this.now() });
+          jobs.saveState(holder.id, { ...rest, locked: false, unlockedAt: this.now() });
+        })();
+        return { status: "done", detail: "curfew taken over" };
+      }
       // The channel returns whatever it needs to restore the chat afterwards.
       const saved = await moderation.lockChat(chatId, "all");
-      this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: true, saved: saved ?? null, lockedAt: this.now() });
+      jobs.saveState(job.id, { ...state, locked: true, saved: saved ?? null, lockedAt: this.now() });
       if (notice && !signal?.aborted) {
         const text = str(job.params.lockMessage) || t(chatLocale(this.deps.repos.settings, scopeKey), "jobs.curfew.lockNotice", { end });
         await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
@@ -325,8 +357,8 @@ export class JobRunner {
 
     if (!locked) return { status: "skipped", detail: "not locked" };
     signal?.throwIfAborted();
-    await moderation.unlockChat(chatId, job.state.saved ?? null);
-    this.deps.repos.jobs.saveState(job.id, { ...job.state, locked: false, saved: undefined, unlockedAt: this.now() });
+    await moderation.unlockChat(chatId, state.saved ?? null);
+    this.deps.repos.jobs.saveState(job.id, { ...state, locked: false, saved: undefined, unlockedAt: this.now() });
     if (notice && !signal?.aborted) {
       const text = str(job.params.unlockMessage) || t(chatLocale(this.deps.repos.settings, scopeKey), "jobs.curfew.unlockNotice");
       await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
