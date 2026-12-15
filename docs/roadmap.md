@@ -301,7 +301,7 @@ Small things noticed on the way and not done (none blocks a release):
 - To check against the provider's rules: over the `anthropic` protocol a reasoning effort is sent together with the slot's temperature for the Claude models that are not marked as fixed sampling. If the provider refuses that pair, a slot's effort (and now `/think`) makes those turns fail until the effort is cleared (older than `/think`; found while reviewing it).
 - The reasoning effort of a conversation (`/think`) has no field in the console; the console shows and sets the conversation's model only.
 - No test drives `/skill` through the real `SkillManager` (scoped skills, plugin skills); the rule is shared with `skill_read`, which is tested.
-- DU-76 and DU-77 (below) and the audits of DU-80 are untouched.
+- DU-76 (below) and the audits of DU-80 are untouched; DU-77 is done.
 
 **Already done (unreleased)**
 
@@ -369,7 +369,7 @@ Small things noticed on the way and not done (none blocks a release):
 - [x] **DU-71 · A profile entry is no longer archived as unused.** A learned entry such as "answer me in Chinese" is carried into its owner's turns without being recalled, so it was retired after 180 days. Profile entries are kept out of the unused sweep. Still open: a conversation's memories about the person speaking are shown every turn the same way and are still swept.
 - [x] **DU-72 · A declined proposal to disable a skill is not made again** (learning mode `confirm`) until the skill is used or changed after the owner declined. A proposal that lapsed unanswered is made again.
 - [x] **DU-73 · Undoing an approved lesson that already existed no longer retires the earlier lesson.** A duplicate found on approval names no lesson, as facts and preferences already do.
-- [ ] **DU-77 · A merged rule is still worded by the model.** The nightly merge joins rules only with rules, but the merged sentence comes from the model, which also read the members' facts of the same batch. Keep rules out of the model's merge altogether, or keep the keeper's own text.
+- [x] **DU-77 · A merged rule was still worded by the model.** The nightly merge joined rules only with rules, but the merged sentence came from the model, which also read the members' facts of the same batch. Rules are now kept out of the model's merge altogether: not shown, and a plan naming one is skipped.
 - [ ] **DU-76 · The same lesson can be proposed twice while the first proposal is pending.** A second proposal with the same text and reach should be folded into the first; decide what a second author or a console-only proposal means for the owner's notice.
 - [x] **DU-74 · A thumbs-down switched on and off counts once.** A skill failure and a feedback trace are written once per turn for a reaction, as lessons already were.
 - [x] **DU-75 · The nightly merge never rewrites a rule from a fact and never makes a rule.** A group with a rule in it merges only with rules, and a model's plan cannot set the category `rule` (invariant 3: a rule only from someone who may set it).
