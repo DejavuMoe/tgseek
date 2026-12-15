@@ -2033,10 +2033,19 @@ describe("voice replies (DU-15)", () => {
     for (const hidden of ["Paris", "rm -rf", "| 1", "starts with P", token]) expect(said).not.toContain(hidden);
     expect(voices).toHaveLength(1);
 
-    // A spoiler written as a raw tag: the answer is not spoken at all.
-    answer = { text: "It is <tg-spoiler>Paris</tg-spoiler>." };
-    await h.send(dm("3", OWNER, "again"));
-    expect(spoken).toHaveLength(1);
+    // A spoiler or a collapsed block written as raw HTML: the answer is not spoken at all.
+    for (const [i, text] of [
+      "It is <tg-spoiler>Paris</tg-spoiler>.", 'It is <span class="tg-spoiler">Paris</span>.', "It is <span class='tg-spoiler'>Paris</span>.",
+      "Here:\n\n<blockquote expandable>Paris, hidden until opened</blockquote>",
+    ].entries()) {
+      answer = { text };
+      await h.send(dm(String(10 + i), OWNER, "again"));
+      expect(spoken).toHaveLength(1);
+    }
+    // An ordinary quote is spoken.
+    answer = { text: "> quoted words\n\nand the rest" };
+    await h.send(dm("20", OWNER, "quote"));
+    expect(spoken.at(-1)!.text).toContain("quoted words");
   });
 
   test("a platform that cannot send voice messages costs no speech", async () => {

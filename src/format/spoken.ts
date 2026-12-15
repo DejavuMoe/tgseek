@@ -33,8 +33,9 @@ function blocksSpoken(blocks: MarkdownBlock[]): MarkdownBlock[] {
 
 /** Plain words of a Markdown answer for speech; empty when nothing of it should be spoken. */
 export function spokenText(markdown: string): string {
-  // A spoiler written as a raw tag is not a node of its own: such an answer is not spoken at all.
-  if (/<\s*tg-spoiler\b/i.test(markdown)) return "";
+  // A spoiler or a collapsed block written as raw HTML is not a node of its own (the parser keeps tags as opaque
+  // text and the sender still hides what is between them): such an answer is not spoken at all.
+  if (/<\s*(?:tg-spoiler\b|span\b[^>]*tg-spoiler|blockquote\b[^>]*expandable)/i.test(markdown)) return "";
   const document = parseMarkdown(markdown);
   return renderPlainText({ ...document, blocks: blocksSpoken(document.blocks) }).replace(/\n{3,}/g, "\n\n").trim();
 }
