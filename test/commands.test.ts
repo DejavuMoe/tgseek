@@ -709,7 +709,7 @@ describe("the command menu", () => {
 
 // ---------------------------------------------------------------- through the inbound pipeline
 
-function pipeline(opts: { compaction?: boolean } = {}) {
+function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -734,7 +734,8 @@ function pipeline(opts: { compaction?: boolean } = {}) {
       cancelOnLeave: async () => undefined,
       handleAnswer: async () => undefined,
     },
-    runtime: () => ({ version: "v0.0.0-test", model: "mock-model" }),
+    // Read while a turn is being prepared, after its context was assembled and before the model is asked.
+    runtime: () => (opts.onPrepare?.(repos), { version: "v0.0.0-test", model: "mock-model" }),
     rateLimiter: null,
     // The summary's watermark is read only where compaction exists, as in the service.
     ...(opts.compaction ? {} : { compactor: null }),
@@ -796,6 +797,45 @@ describe("/new", () => {
     expect(repos.sessionEvents.laneTurns(lane("7"), 20, 0).map((turn) => turn.turnId)).toEqual(expect.arrayContaining(["t1", "t3"]));
     // A lane with nothing recorded has nothing to cut.
     expect(startFreshContext(repos, group, "9", undefined)).toEqual({ lane: false, conversation: false });
+  });
+
+  test("a turn that was running across the cut keeps nothing it recorded before it", () => {
+    const repos = freshRepos();
+    const dm = scopeFromKey(OWNER_DM)!;
+    const event = (turnId: string, seq: number, kind: "user" | "tool_call" | "tool_result" | "assistant", content: string) => repos.sessionEvents.append({
+      scopeKey: OWNER_DM, laneKey: OWNER_DM, turnId, callerId: OWNER_ID, seq, kind, content, ...(kind.startsWith("tool") ? { toolName: "web_search" } : {}),
+    });
+    event("t1", 0, "user", "look this up");
+    event("t1", 1, "tool_call", "{}");
+    event("t1", 2, "tool_result", "PINEAPPLE");
+    startFreshContext(repos, dm, OWNER_ID, undefined);
+    // The answer that was stopped by `/new` is recorded after the cut.
+    event("t1", 3, "assistant", "half an answer");
+    const through = repos.sessionEvents.latestCompaction(OWNER_DM)!.meta.throughId as number;
+    const turns = repos.sessionEvents.laneTurns(OWNER_DM, 20, through);
+    expect(turns.flatMap((turn) => turn.events.map((e) => e.kind))).toEqual(["assistant"]);
+  });
+
+  test("starting over while a turn is being prepared: that turn answers from the fresh context and does not undo the cut", async () => {
+    let cutNow = false;
+    const p = pipeline({
+      compaction: true,
+      onPrepare: (repos) => {
+        if (!cutNow) return;
+        cutNow = false;
+        startFreshContext(repos, scopeFromKey(OWNER_DM)!, OWNER_ID, undefined);
+      },
+    });
+    await p.deliver("My code word is PINEAPPLE");
+    await p.deliver("Keep it in mind");
+    cutNow = true;
+    await p.deliver("What is my code word?");
+    expect(said(p)).toContain("What is my code word?");
+    expect(said(p)).not.toContain("PINEAPPLE");
+    expect(p.repos.sessionEvents.latestCompaction(OWNER_DM)).toMatchObject({ content: "", meta: { fresh: true } });
+    await p.deliver("And now?");
+    expect(said(p)).not.toContain("PINEAPPLE");
+    p.shutdown.abort();
   });
 
   test("senders without an id share a lane in a group, so none of them cuts it; without the service it is unavailable", async () => {

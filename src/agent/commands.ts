@@ -74,6 +74,8 @@ export interface CommandCall {
   messageId: string;
   /** `/stop` only: stops the answer that was being written when the command arrived, and no later one. */
   stop?: () => boolean;
+  /** Resolves once the caller's lane has no turn left (or after a short wait): what a stopped answer still records is written. */
+  settled?: () => Promise<void>;
   threadId?: string;
 }
 
@@ -143,7 +145,7 @@ export class CommandRouter {
         else if (matched.name === "me") await this.say(call, this.me(call, locale));
         else if (matched.name === "learned") await this.say(call, this.learned(call, locale));
         else if (matched.name === "stop") await this.say(call, this.stop(call, locale));
-        else if (matched.name === "new") await this.say(call, this.fresh(call, locale));
+        else if (matched.name === "new") await this.say(call, await this.fresh(call, locale));
         else if (matched.name === "usage") await this.say(call, this.usage(call, locale));
         else await this.say(call, this.forget(call, matched.parsed.args, locale));
         return;
@@ -333,12 +335,13 @@ export class CommandRouter {
    * `/new`: a fresh context in the caller's own lane. In a group that is the caller's earlier tool work only, never
    * what the group said; nothing is deleted anywhere. Senders without an id share one lane, so none of them cuts it.
    */
-  private fresh(call: CommandCall, locale: Locale): string {
+  private async fresh(call: CommandCall, locale: Locale): Promise<string> {
     const dm = call.scope.type === "dm";
     if (!this.deps.freshContext || (!dm && call.caller.id === null)) return t(locale, "chat.command.new.unavailable");
-    // An answer still being written belongs to the context that ends here.
-    if (call.stop) call.stop();
-    else this.deps.stopTurn?.(call.scope, call.caller.id, call.threadId);
+    // An answer still being written belongs to the context that ends here: it is stopped, and the cut is made after
+    // what it leaves (the kept part of the answer, its last records) has been written.
+    const stopped = call.stop ? call.stop() : this.deps.stopTurn?.(call.scope, call.caller.id, call.threadId) ?? false;
+    if (stopped) await call.settled?.();
     this.deps.freshContext(call.scope, call.caller.id, call.threadId);
     return t(locale, dm ? "chat.command.new.dm" : "chat.command.new.group");
   }

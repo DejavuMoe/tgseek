@@ -518,6 +518,10 @@ export interface TurnDoneInfo {
 interface LaneState {
   note: string | null;
   turns: SessionTurn[];
+  /** The id of the lane's newest compaction event when this was read (0: none); a newer one means the state is stale. */
+  mark: number;
+  /** How to read the lane again; absent for a lane that is never replayed. */
+  reload?: () => LaneState;
 }
 
 /** The conversation part of one prompt assembly. */
@@ -773,6 +777,10 @@ export class InboundPipeline {
           messageId: msg.messageId,
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
           stop: () => aimed !== undefined && this.live.get(lane) === aimed && aimed.stop(),
+          // A stopped answer is kept as the reply: until its turn has ended, its last records are still being written.
+          settled: async () => {
+            for (let i = 0; i < 60 && this.scheduler.depth(lane) > 0; i++) await Bun.sleep(50);
+          },
         }), "command");
         return;
       }
@@ -916,12 +924,12 @@ export class InboundPipeline {
     };
     // Callers the platform does not tell apart (anonymous group admins) share a lane key: their turns
     // are recorded, but never replayed, so one of them cannot read what another one's tools returned.
-    const laneState = t.caller.id === null && scope.type !== "dm" ? { note: null, turns: [] } : this.loadLane(lane, authority);
+    const laneState: LaneState = t.caller.id === null && scope.type !== "dm" ? { note: null, turns: [], mark: 0 } : this.loadLane(lane, authority);
     const transcript = new TurnTranscript(
       { repo: repos.sessionEvents, scrub: (text) => deps.services.privacy.forModel(redact(text), isOwnerDm), log },
       { scopeKey: scope.key, threadId: msg.threadId, laneKey: lane, callerId: t.caller.id, authority },
     );
-    let context = await this.assembleContext({ scope, threadId: msg.threadId, budget, lane: laneState, transcript, level: "overflow" });
+    let context = await this.assembleContext({ scope, threadId: msg.threadId, budget, lane: laneState, laneKey: lane, transcript, level: "overflow" });
     const trigger: StoredMessage = context.history.find((m) => m.messageId === msg.messageId) ?? {
       scopeKey: scope.key,
       messageId: msg.messageId,
@@ -1185,6 +1193,11 @@ export class InboundPipeline {
         },
       );
     try {
+      // The caller started over (`/new`) while this turn was being prepared, before it could be stopped: it answers
+      // from the fresh context, not from what was read before the cut.
+      if (this.refreshLane(laneState, lane)) {
+        context = await this.assembleContext({ scope, threadId: msg.threadId, budget, lane: laneState, laneKey: lane, transcript, level: "overflow" });
+      }
       let outcome: Awaited<ReturnType<typeof runTurn>>;
       try {
         outcome = await runTurn(context);
@@ -1197,7 +1210,7 @@ export class InboundPipeline {
         for (const part of pdfParts.splice(0)) if (part.fallbackText) annotations.push(part.fallbackText);
         const smaller: CompactionBudget = { budgetTokens: Math.max(MIN_CONTEXT_BUDGET, Math.floor(budget.budgetTokens / 2)), ratio: budget.ratio };
         context = await this.assembleContext({
-          scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
+          scope, threadId: msg.threadId, budget: smaller, lane: laneState, laneKey: lane, transcript, level: "hard", fullDigests: 0,
         });
         // Whatever the refused attempt wrote is not part of the answer, and the new attempt has called no tool yet.
         stream.sink?.reset();
@@ -1402,11 +1415,30 @@ export class InboundPipeline {
       const turns = repos.sessionEvents
         .laneTurns(lane, LANE_REPLAY_TURNS + LANE_FOLD_SLACK, through)
         .filter((turn) => coversAuthority(authority, authorityOf(turn)));
-      return { note: noteEvent && coversAuthority(authority, noteEvent.meta.auth) ? noteEvent.content : null, turns };
+      return {
+        note: noteEvent && coversAuthority(authority, noteEvent.meta.auth) ? noteEvent.content : null, turns,
+        mark: noteEvent?.id ?? 0, reload: () => this.loadLane(lane, authority),
+      };
     } catch (err) {
       log.debug("session transcript read failed", { lane, err });
-      return { note: null, turns: [] };
+      return { note: null, turns: [], mark: 0 };
     }
+  }
+
+  /**
+   * Whether the lane got a newer compaction event since `lane` was read: the caller started over (`/new`), or an
+   * earlier assembly of this turn folded older work. The state is then read again, so that nothing from before a
+   * cut is replayed or folded into a new note. Returns whether it was stale.
+   */
+  private refreshLane(lane: LaneState, laneKey: string): boolean {
+    if (!lane.reload) return false;
+    try {
+      if ((this.deps.repos.sessionEvents.latestCompaction(laneKey)?.id ?? 0) === lane.mark) return false;
+    } catch {
+      return false;
+    }
+    Object.assign(lane, lane.reload());
+    return true;
   }
 
   /**
@@ -1420,6 +1452,7 @@ export class InboundPipeline {
     threadId?: string;
     budget: CompactionBudget;
     lane: LaneState;
+    laneKey: string;
     transcript: TurnTranscript;
     level: "overflow" | "hard";
     /** Turns replayed with excerpts; the overflow retry passes 0 (stubs only). */
@@ -1427,10 +1460,13 @@ export class InboundPipeline {
   }): Promise<TurnContext> {
     const { repos, shutdown } = this.deps;
     const { scope, threadId, budget, lane } = input;
-    const digests = laneDigests(lane.turns, input.fullDigests);
+    let digests = laneDigests(lane.turns, input.fullDigests);
     let reserve = lane.note ? estimateTokens(lane.note, budget.ratio) : 0;
     for (const text of digests.values()) reserve += estimateTokens(text, budget.ratio);
     await this.compactor?.beforeTurn(scope.key, threadId, budget, { signal: shutdown, reserveTokens: reserve, level: input.level });
+    // Compaction may have taken a while: a `/new` that arrived meanwhile must not be undone by a note folded from
+    // what was read before it.
+    if (this.refreshLane(lane, input.laneKey)) digests = laneDigests(lane.turns, input.fullDigests);
     const recent = repos.messages.recent(scope.key, HISTORY_FETCH_LIMIT, threadId);
     const stored = this.compactor ? repos.summaries.get(scope.key, threadId) : null;
     const summary = stored?.summary.trim() || null;
@@ -1448,7 +1484,11 @@ export class InboundPipeline {
     const { fold, replay } = splitLaneTurns(lane.turns, shown, LANE_REPLAY_TURNS);
     if (fold.length) {
       const note = foldLaneNote(lane.note, fold);
-      if (note && note !== lane.note) input.transcript.compaction(note, lastEventId(fold));
+      if (note && note !== lane.note) {
+        input.transcript.compaction(note, lastEventId(fold));
+        // This turn's own note is not a reason to read the lane again.
+        if (lane.reload) lane.mark = repos.sessionEvents.latestCompaction(input.laneKey)?.id ?? lane.mark;
+      }
       lane.note = note || null;
       lane.turns = replay;
     }

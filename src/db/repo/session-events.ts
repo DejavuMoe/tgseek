@@ -148,6 +148,10 @@ export class SessionEventsRepo {
    * (exclusive), oldest turn first. Only this lane is ever read, which is what
    * keeps one caller's tool traces out of another caller's prompt.
    */
+  /**
+   * The newest turns of a lane with events after `afterId`, oldest first. Only the events after `afterId` come back:
+   * a turn that was running across a cut (`/new`) keeps nothing it recorded before it.
+   */
   laneTurns(laneKey: string, limit = 20, afterId = 0): SessionTurn[] {
     const turnIds = this.db
       .query<{ turn_id: string }, [string, number, number]>(
@@ -159,8 +163,8 @@ export class SessionEventsRepo {
     if (turnIds.length === 0) return [];
     const marks = turnIds.map(() => "?").join(",");
     const events = this.db
-      .query<Row, string[]>(`SELECT * FROM session_events WHERE lane_key = ? AND turn_id IN (${marks}) ORDER BY id ASC`)
-      .all(laneKey, ...turnIds)
+      .query<Row, Array<string | number>>(`SELECT * FROM session_events WHERE lane_key = ? AND id > ? AND turn_id IN (${marks}) ORDER BY id ASC`)
+      .all(laneKey, afterId, ...turnIds)
       .map(toEvent);
     return groupTurns(events);
   }
