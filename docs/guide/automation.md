@@ -62,6 +62,7 @@ Rules that apply to all of them:
 
 - Non-owners can hold at most **five** jobs where they have the **Task** permission.
 - Each run re-checks its creator's current permissions.
+- **A one-time job** (a run time and no schedule) runs at most once. If the service restarts while it runs, it is not run again on its own, since that could repeat what it had already done. Its conversation gets one notice with **Run again**, for the person who created the job (a job made in the console has no button). Pressing it checks that person's permissions again and runs the job once; a second press does nothing.
 - **Five failures in a row pause a job**, or one permanent error does, and the owner is told.
 - **A curfew that cannot lift the mute** (for example the bot is no longer an administrator in that group) keeps trying: after 1, 5 and 15 minutes, then every hour. The owners get one message in their direct chat the first time it fails. Until the mute is lifted the curfew cannot be deleted, moved to another group or given other times, because it holds the permissions to put back. Make the bot an administrator again and the group is unmuted by itself, or lift the mute by hand on the platform.
 
@@ -78,7 +79,7 @@ A **background task** is slow, multi-step work that runs next to the conversatio
 
 ### After a restart
 
-tgseek never resumes work in the middle. When the service starts again, every background task and sandbox job that was queued or running is marked **interrupted**. Its conversation gets **one** notice with a **Run again** button:
+tgseek never resumes work in the middle. When the service starts again, every background task and sandbox job that was queued or running is marked **interrupted**, and so is a one-time scheduled job whose run was cut off (it is not run again on its own). Its conversation gets **one** notice with a **Run again** button:
 
 - The button belongs to **whoever started the task** in that conversation. Pressing it checks that person's permissions again. The new run gets at most what they hold now (and what the first run had), and never `system`, `acl` or `code` when the original run came from an event. A sandbox job runs again only for someone who is still an owner, while the sandbox is on, and only with its exact original command. If that command could not be stored word for word (it carried a protected value), the notice has no button.
 - The button works for seven days. Notices for a chat whose channel is down are retried, so they are not lost; a notice that is still undelivered after the seven days is dropped (and logged).

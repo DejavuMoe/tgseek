@@ -493,6 +493,7 @@ async function main(): Promise<void> {
     auth,
     background,
     jobs: sandboxJobs,
+    scheduled: scheduler,
     services: () => services,
     log: log.child({ mod: "recovery" }),
   });

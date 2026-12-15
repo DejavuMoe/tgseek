@@ -1,7 +1,10 @@
 import type { Db } from "../client";
 
-/** What a stored task is: a background task (`BackgroundTaskManager`) or a long-running sandbox job (`SandboxJobManager`). */
-export const DURABLE_TASK_KINDS = ["background", "sandbox_job"] as const;
+/**
+ * What a stored task is: a background task (`BackgroundTaskManager`), a long-running sandbox job (`SandboxJobManager`)
+ * or the single run of a one-time scheduled job (`JobScheduler`; `payload.jobId` names the job).
+ */
+export const DURABLE_TASK_KINDS = ["background", "sandbox_job", "scheduled_job"] as const;
 export type DurableTaskKind = (typeof DURABLE_TASK_KINDS)[number];
 
 export const DURABLE_TASK_STATUSES = ["queued", "running", "done", "failed", "timeout", "cancelled", "interrupted"] as const;

@@ -6,7 +6,9 @@
  * button that only the person who started it may press. A press looks the starter's capabilities up again: a
  * background task runs again only while they still hold `chat` and `task` or `code` (an owner while still an
  * owner), with no more than the task first had; a sandbox job only for an owner while the sandbox is on for them
- * there. Nothing about the earlier run grants anything.
+ * there. A one-time scheduled job (DU-62) runs again only for its creator while they still hold `chat` and `task`
+ * there (an owner while still an owner), and the run then checks the creator's capabilities like every job run.
+ * Nothing about the earlier run grants anything.
  */
 import type { ActionPort } from "../channels/action-port";
 import type { DurableTask, DurableTasksRepo } from "../db/repo/durable-tasks";
@@ -48,6 +50,8 @@ export interface TaskRecoveryDeps {
   auth: Pick<AuthService, "capabilitiesFor">;
   background: Pick<BackgroundTaskManager, "spawn">;
   jobs?: Pick<SandboxJobManager, "start" | "refusal">;
+  /** Runs a closed one-time scheduled job again; false when it is gone, enabled or running. */
+  scheduled?: { rerunOneShot(jobId: string, where: { scopeKey: string; createdBy: string }): boolean };
   /** The tool services a task that runs again gets (resolved when pressed). */
   services: () => ToolServices;
   log: Logger;
@@ -68,6 +72,7 @@ function isPayload(value: unknown): value is RerunPayload {
  */
 export function rerunnable(task: Pick<DurableTask, "kind" | "payload">): boolean {
   if (task.kind === "sandbox_job") return typeof task.payload.rerunCommand === "string" && task.payload.rerunCommand.trim() !== "";
+  if (task.kind === "scheduled_job") return typeof task.payload.jobId === "string" && task.payload.jobId !== "";
   return typeof task.payload.prompt === "string" && task.payload.prompt.trim() !== "";
 }
 
@@ -191,7 +196,7 @@ export class TaskRecovery {
 
   private async notice(task: DurableTask): Promise<void> {
     const locale = this.deps.port.localeOf(task.scopeKey);
-    const kind = t(locale, task.kind === "sandbox_job" ? "chat.task.kind.job" : "chat.task.kind.background");
+    const kind = t(locale, task.kind === "sandbox_job" ? "chat.task.kind.job" : task.kind === "scheduled_job" ? "chat.task.kind.scheduled" : "chat.task.kind.background");
     const lines = [`**${t(locale, "chat.task.interrupted.heading")}** \`${task.id}\` · ${mdText(task.title)}`, t(locale, "chat.task.interrupted.body", { kind })];
     let buttons: Array<Array<{ text: string; data: string }>> | undefined;
     if (task.caller.id && !rerunnable(task)) {
@@ -241,7 +246,9 @@ export class TaskRecovery {
     }
     let started: string | null = null;
     try {
-      started = task.kind === "sandbox_job" ? await this.rerunJob(task, scope, fromId) : await this.rerunBackground(task, scope, fromId, fromName);
+      started = task.kind === "sandbox_job" ? await this.rerunJob(task, scope, fromId)
+        : task.kind === "scheduled_job" ? await this.rerunScheduled(task, scope, fromId)
+        : await this.rerunBackground(task, scope, fromId, fromName);
     } catch (err) {
       if (!(err instanceof ToolError) && !(err instanceof SandboxError)) this.deps.log.warn("running a task again failed", { taskId: task.id, err });
       started = null;
@@ -292,6 +299,24 @@ export class TaskRecovery {
       ...(task.caller.untrustedInput ? { untrustedInput: true } : {}),
     };
     return this.deps.background.spawn({ title: task.title, instruction: prompt, ...(timeoutSec ? { timeoutSec } : {}) }, ctx);
+  }
+
+  /**
+   * A one-time scheduled job: its creator (the only one the button answers) must still be served here and still may
+   * have jobs (`task`), or still be the owner they were. The job is then run by the scheduler as itself, which looks
+   * the creator's capabilities up again for what that kind of job needs.
+   */
+  private async rerunScheduled(task: DurableTask, scope: Scope, fromId: string): Promise<string | null> {
+    const jobId = typeof task.payload.jobId === "string" ? task.payload.jobId : "";
+    if (!jobId || !this.deps.scheduled) return null;
+    const liveOwner = this.deps.owners.isOwner(scope.instanceId, fromId);
+    if (task.caller.isOwner && !liveOwner) return null;
+    if (!liveOwner) {
+      const live = await this.deps.auth.capabilitiesFor(fromId, scope);
+      if (!live.has("chat") || !live.has("task")) return null;
+    }
+    // Only while it is still the job of this conversation and of the person pressing.
+    return this.deps.scheduled.rerunOneShot(jobId, { scopeKey: task.scopeKey, createdBy: fromId }) ? jobId : null;
   }
 
   private async rerunJob(task: DurableTask, scope: Scope, fromId: string): Promise<string | null> {
