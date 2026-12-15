@@ -347,6 +347,23 @@ describe("recording sandbox commands (SB-8)", () => {
         }
       }
     }
+    // A value of several lines behind a line prefix, and a value that begins as it ends: trimming the open edge must
+    // not cut a whole value in two.
+    const pem = `-----BEGIN PRIVATE KEY-----\n${Array.from({ length: 4 }, (_, i) => `${i}aZ9`.repeat(16)).join("\n")}\n-----END PRIVATE KEY-----`;
+    const mirrored = `x${"Qw3e".repeat(15)}x__x`;
+    registerSecret(pem);
+    registerSecret(mirrored);
+    for (const [value, unit] of [[pem, `2026-12-15T10:00:00Z key=${pem}\n`], [pem, `${pem} <- printed by step 7\n`], [mirrored, `${mirrored} `]] as const) {
+      for (let shift = 0; shift < unit.length; shift += 1) {
+        writeFileSync(path.join(dir, `${id}.log`), ".".repeat(shift) + unit.repeat(Math.ceil(30_000 / unit.length)) + ".".repeat(unit.length - shift));
+        for (const part of [sandbox.jobLog(id, 4096, 4096)!, sandbox.jobLog(id, 0, 4096)!]) {
+          const shown = `${part.head}\u0000${part.tail}`;
+          for (let at = 0; at + 12 <= value.length; at += 2) {
+            if (shown.includes(value.slice(at, at + 12))) throw new Error(`a piece of the value is shown (shift ${shift}, offset ${at})`);
+          }
+        }
+      }
+    }
     // A log up to two parts long is kept whole and once: the tail starts where the head ended.
     for (const size of [6000, 8192, 9000, 12_000, 16_384, 17_000, 30_000]) {
       const numbered = Array.from({ length: size / 8 }, (_, i) => String(i).padStart(7, "0")).join("\n") + "\n";

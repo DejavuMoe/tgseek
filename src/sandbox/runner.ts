@@ -366,21 +366,22 @@ function decode(chunks: Uint8Array[]): string {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** How far from an open edge a line break is looked for: a log is lines, and a protected value does not span two. */
+/** How far from an open edge a line break is looked for: a log is lines, and a configured literal does not span two. */
 const EDGE_LINE_CHARS = 256;
 
-/** A text whose end was cut out of a longer one: without the half character, the half value and the half line there. */
-function openEnd(text: string): string {
-  let out = text.replace(/\uFFFD+$/, "");
-  out = out.slice(0, out.length - unfinishedSecretTail(out));
+/**
+ * A redacted text whose end was cut out of a longer one, without what may be half a protected value and the half
+ * line there. Whole values are masked already, so only a value the cut went through is left to find.
+ */
+function openEnd(redacted: string): string {
+  const out = redacted.slice(0, redacted.length - unfinishedSecretTail(redacted));
   const line = out.lastIndexOf("\n");
   return line !== -1 && out.length - line <= EDGE_LINE_CHARS ? out.slice(0, line + 1) : out;
 }
 
-/** The same for a text whose start was cut out of a longer one. */
-function openStart(text: string): string {
-  let out = text.replace(/^\uFFFD+/, "");
-  out = out.slice(unfinishedSecretHead(out));
+/** The same for a redacted text whose start was cut out of a longer one. */
+function openStart(redacted: string): string {
+  const out = redacted.slice(unfinishedSecretHead(redacted));
   const line = out.indexOf("\n");
   return line !== -1 && line < EDGE_LINE_CHARS ? out.slice(line + 1) : out;
 }
@@ -918,7 +919,7 @@ export class SandboxRunner {
   jobLog(jobId: string, headBytes: number, tailBytes: number): { head: string; tail: string; size: number } | null {
     // A log that fits in what is read is redacted as a whole and only then cut, so nothing is kept twice. A longer one
     // is read as two windows that do not meet, each twice the size of its part; a window's open edge may fall inside
-    // a protected value, which redaction could then not match, so that edge is dropped before redaction (D14).
+    // a protected value, which redaction could then not match, so what is left of one at that edge is dropped after redaction (D14).
     const read = this.jobLogBytes(jobId, headBytes > 0 ? (headBytes + tailBytes) * 2 : 0, tailBytes * 2, true);
     if (!read) return null;
     const tidy = (text: string) => this.clean(text.replace(LIMIT_LINE_RE, "").replace(/\n{2,}$/, "\n"));
@@ -928,8 +929,9 @@ export class SandboxRunner {
       const head = headBytes > 0 ? capBytes(whole, headBytes) : "";
       return { head, tail: capBytesEnd(whole.slice(head.length), tailBytes), size: read.size };
     }
-    const head = headBytes > 0 ? capBytes(tidy(openEnd(read.head.subarray(0, headBytes * 2).toString("utf8"))), headBytes) : "";
-    return { head, tail: capBytesEnd(tidy(openStart(read.tail.toString("utf8"))), tailBytes), size: read.size };
+    // Half a character at the open edge goes first; redaction then masks every whole value, and what is left at the edge is dropped.
+    const head = headBytes > 0 ? capBytes(openEnd(tidy(read.head.subarray(0, headBytes * 2).toString("utf8").replace(/\uFFFD+$/, ""))), headBytes) : "";
+    return { head, tail: capBytesEnd(openStart(tidy(read.tail.toString("utf8").replace(/^\uFFFD+/, ""))), tailBytes), size: read.size };
   }
 
   /** The first `headBytes` and the last `tailBytes` of a job log; the tail starts after the head unless `overlap`. */
