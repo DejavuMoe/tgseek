@@ -29,6 +29,7 @@ import { normalizeThreadId } from "../db/repo/messages";
 import type { Repos } from "../db/repo";
 import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
+import { spokenText } from "../format/spoken";
 import type { VerificationService } from "../features/verify";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { escapeHtml, mention } from "../format/html";
@@ -560,6 +561,10 @@ interface TurnInput {
 /** Said to the model before the request a `/retry` repeats. */
 const RETRY_NOTE =
   "[note: the sender sent /retry: carry out their previous request again from the start, as if it had just been asked. An earlier answer to it may be in the history; do not assume its result still holds. The request:]";
+
+/** A longer answer is not spoken: the text alone is the reply. */
+const VOICE_REPLY_MAX_CHARS = 4_096;
+const VOICE_REPLY_TIMEOUT_MS = 60_000;
 
 /** Said to the model before words the sender added while their request was being worked on (DU-12). */
 const STEER_NOTE =
@@ -1424,6 +1429,8 @@ export class InboundPipeline {
         }
         // Nothing reached the conversation (a reply that formats to nothing): no answer, no window.
         if (replyMessageIds.length === 0) this.closeFollowup(t);
+        // The answer is spoken as well where the conversation asks for it (DU-15): after the text, never instead of it.
+        else if (!ranTools.some((run) => run.name === "media_generate_speech" && !run.isError)) this.speakReply(t, cfg.voiceReply, outcome.reply, isOwnerDm);
       } else {
         await stream.discard();
       }
@@ -1481,6 +1488,38 @@ export class InboundPipeline {
       }
       return { ...ended, ok: false, guardFired: false, error: err };
     }
+  }
+
+  /**
+   * Sends the answer once more as a voice message (DU-15), when the conversation's mode says so, a speech model is
+   * configured and the platform can send one. Only for an answer someone asked for; `voice` only when the request
+   * itself was a voice message. It runs after the text is out and off the lane: a failure, a used-up budget or an
+   * answer too long to speak leaves the text as the whole reply, and nothing is said about it in the chat.
+   */
+  private speakReply(t: TurnInput, mode: ChatConfig["voiceReply"], reply: string, isOwnerDm: boolean): void {
+    const { deps } = this;
+    const { msg, scope } = t;
+    const multimodal = deps.services.multimodal;
+    if (mode === "off" || !ASKED_WAKES.has(t.wake) || !multimodal?.configured("tts")) return;
+    if (mode === "voice" && !msg.attachments?.some(isAudio)) return;
+    if (!deps.port.supports(scope.key, "sendMedia", "voice")) return;
+    this.background(async () => {
+      const signal = AbortSignal.any([deps.shutdown, AbortSignal.timeout(VOICE_REPLY_TIMEOUT_MS)]);
+      try {
+        // What is spoken is the answer as plain words, without what the text message hides (a spoiler, a collapsed
+        // block) or cannot be read out (code, a table), scrubbed like every text that leaves for a model.
+        const text = deps.services.privacy.forModel(redact(spokenText(reply)), isOwnerDm).trim();
+        if (!text || text.length > VOICE_REPLY_MAX_CHARS) return;
+        const { bytes, mime } = await multimodal.synthesize(text, {
+          format: "opus", signal,
+          subject: { scopeKey: scope.key, callerKey: callerKeyOf(scope.instanceId, t.caller.id), exempt: t.caller.isOwner },
+        });
+        signal.throwIfAborted();
+        await deps.port.sendMedia(scope.key, { kind: "voice", bytes, mime, filename: "voice.ogg" }, { threadId: msg.threadId, replyTo: msg.messageId });
+      } catch (err) {
+        deps.log.warn("the answer was not sent as a voice message", { scopeKey: scope.key, err });
+      }
+    }, "voice reply");
   }
 
   /**

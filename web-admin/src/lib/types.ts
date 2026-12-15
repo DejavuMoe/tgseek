@@ -337,6 +337,7 @@ export type SearchTestResult =
 export type Engagement = "strict" | "followup";
 export type StreamingMode = "auto" | "off";
 export type BusyMode = "queue" | "steer";
+export type VoiceReplyMode = "off" | "voice" | "always";
 export interface ConversationView {
   scopeKey: string; chatType: ChatType;
   engagement: Engagement;
@@ -346,6 +347,7 @@ export interface ConversationView {
   locale: Locale | null;
   streaming: StreamingMode;
   whileBusy: BusyMode;
+  voiceReply: VoiceReplyMode;
   /** Groups: the longest mute a member may ask for themselves, in seconds (0 = members cannot; at most 86 400). */
   selfMuteMaxSec: number;
   /** Groups: members may remove themselves from the group. */
