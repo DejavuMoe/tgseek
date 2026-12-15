@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.8] - 2026-12-16
+
 ### Added
 
 - **A voice for speech output.** The speech (`tts`) slot has a **Voice** field (runtime setting `ttsVoice`). Blank keeps `alloy`; a service with voices of its own needs one of its names, for example `zh-CN-XiaoxiaoNeural` for an Edge speech service.
@@ -27,7 +29,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example` pins the new image. If your deployment pins a tag, update `TGSEEK_VERSION` in `.env` before pulling and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.7
++TGSEEK_VERSION=v0.6.8
+```
 
 ## [v0.6.7] - 2026-12-15
 
