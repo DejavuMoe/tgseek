@@ -31,7 +31,7 @@ A **search service** is a service you run or pay for yourself. Three are support
 | **Brave Search** | An API key from Brave Search. |
 | **Tavily** | An API key from Tavily. |
 
-The model's own search works only with these combinations: the Anthropic API of `api.anthropic.com`, the OpenAI Responses API of `api.openai.com` and the Gemini API of `generativelanguage.googleapis.com`. **Automatic** uses it only for those hosts. **Model's own search** also works with these three protocols when the model sits behind another address, such as a gateway. Other providers have no search of their own.
+The model's own search works only with these combinations: the Anthropic API of `api.anthropic.com`, the OpenAI Responses API of `api.openai.com` and the Gemini API of `generativelanguage.googleapis.com`. **Automatic** uses it for those hosts, and for a model behind another address once you pressed **Check** under **Current status** and the search returned sources (or once you marked the model as having search of its own under **Models**). **Model's own search** also works with these three protocols when the model sits behind another address, such as a gateway. Other providers have no search of their own.
 
 Changes apply as soon as you press **Save**.
 

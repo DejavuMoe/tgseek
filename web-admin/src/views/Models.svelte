@@ -115,7 +115,7 @@
   const restingOf = (providerId: string) => restingKeys.find((c) => c.providerId === providerId) ?? null;
   const hasCooling = $derived(cooling.length > 0 || restingKeys.length > 0);
   const probing = $derived(Boolean(overview?.fallback?.refreshing));
-  const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : name);
+  const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : isMultimodalSlot(name as SlotName) ? slotLabel(name as SlotName) : name);
   const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
   /** Slots whose model comes from this provider: disabling or deleting it breaks them. */
   const slotsUsing = (providerId: string) => slots.filter((slot) => slot.providerId === providerId).map((slot) => slotLabel(slot.slot));
@@ -497,7 +497,7 @@
     {:else}
       <div class="card">
         <Empty icon="cpu" title={t("providers.empty")} hint={t("providers.emptyHint")}>
-          {#snippet action()}<button class="btn primary" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />{t("models.addProvider")}</button>{/snippet}
+          {#snippet action()}<button class="btn" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />{t("models.addProvider")}</button>{/snippet}
         </Empty>
       </div>
     {/each}

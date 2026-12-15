@@ -53,7 +53,7 @@ Both are only given for messages that actually woke the bot. Random remarks stay
 The bot says two different things, and they have different causes:
 
 - The "model temporarily unavailable" notice means the model provider failed: a wrong key, a provider outage, a network problem or a disabled provider. Open **Models**, choose **Test** on the **Chat** slot, and check the **Dashboard** for failures. A backup model may take over if one is set.
-- The time-out notice ("this run timed out and was stopped") means the model was working but the turn ran out of time. This is not a provider fault. Ask a smaller question, or raise the time limit with the runtime setting `chatTurnTimeoutSec` (60 to 900 seconds, default 180) in **System & Security → General → Budgets & limits → Reply time limit (seconds)**.
+- The time-out notice ("this run timed out and was stopped") means the model was working but the turn ran out of time. This is not a provider fault. For an owner, or someone with `task` or `code`, the request continues as a background task instead and the chat says so. Ask a smaller question, or raise the time limit with the runtime setting `chatTurnTimeoutSec` (60 to 900 seconds, default 180) in **System & Security → General → Budgets & limits → Reply time limit (seconds)**.
 
 When a turn is still using tools near the end of its time (at 80 percent), an owner, or a person holding the **Tasks** or **Code** permission, gets the rest of the work continued as a background task. The bot says so in its answer and posts the result in the chat when it is finished. Other people get a wrap-up answer instead.
 

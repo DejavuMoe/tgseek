@@ -82,7 +82,12 @@
     title={hint ?? (iconOnly ? label + " · " + t("hold.hint") : t("hold.hint"))}
     onpointerdown={(event) => { if (event.isPrimary && event.button === 0) start(); }} onpointerup={release} onpointerleave={release} onpointercancel={release}
     onkeydown={keydown} onkeyup={keyup} onblur={release} oncontextmenu={(event) => { if (phase === "holding") event.preventDefault(); }}>
-    {#if icon || phase === "done"}<Icon name={phase === "done" ? "check" : (icon ?? "check")} size={14} />{/if}{#if !iconOnly}{text}{/if}
+    {#if iconOnly}
+      <Icon name={phase === "done" ? "check" : (icon ?? "check")} size={14} />
+    {:else}
+      <span class="hold-label row" class:away={phase === "hint" || phase === "done"}>{#if icon}<Icon name={icon} size={14} />{/if}{label}</span>
+      {#if phase === "hint"}<span class="hold-over">{t("hold.short")}</span>{:else if phase === "done"}<span class="hold-over" title={done}><Icon name="check" size={14} /></span>{/if}
+    {/if}
   </button>
   {#if iconOnly && (phase === "hint" || phase === "done")}<span class="hold-note" class:ok-fg={phase === "done"}>{text}</span>{/if}
   {#if error}<span class="hold-note danger-fg" role="alert">{error}</span>{/if}

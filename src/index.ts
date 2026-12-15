@@ -171,7 +171,7 @@ async function main(): Promise<void> {
     tasks: { spawn: (fn, onError) => tasks.spawn(fn, onError) },
     log: log.child({ mod: "budget" }),
   });
-  const multimodal = new MultimodalClient(llm, repos, log.child({ mod: "multimodal" }));
+  const multimodal = new MultimodalClient(llm, repos, log.child({ mod: "multimodal" }), { voice: () => settings.values.ttsVoice });
   const fallback = new FallbackManager({
     repos,
     llm,
@@ -399,6 +399,7 @@ async function main(): Promise<void> {
     settings: () => settings.values.search,
     vault: secrets,
     llm,
+    noteNativeSearch: (providerId, modelId, works) => repos.providers.noteNativeSearch(providerId, modelId, works),
     route: () => proxyRouter.route("webAndPlugins"),
     scrub: redactOutbound,
   });

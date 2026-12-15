@@ -109,7 +109,7 @@
             {#if !status.enabled}<Notice><span>{t("pdev.offNote")}</span></Notice>{/if}
             <div class="hash-box">
               <span class="field-label">{t("pdev.uploadPath")}</span>
-              <span class="row"><code class="mono truncate grow" title={uploadUrl}>{uploadUrl}</code><CopyButton value={uploadUrl} /></span>
+              <span class="row"><code class="mono truncate grow" title={uploadUrl}>{uploadUrl}</code><CopyButton value={uploadUrl} text label={t("common.copy")} /></span>
             </div>
             {#if token}
               <div class="hash-box dev-token" role="status">

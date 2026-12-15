@@ -66,7 +66,7 @@
         {t("lsn.f.reachIs", { reach: lessonKindLabel(lesson.kind) })}{#if lesson.subject}{" · "}<span class="mono">{lesson.subjectName || lesson.subject}</span>{/if}
       </p>
     {:else}
-      <div class="form-grid">
+      <div class="form-grid" class:one={!needsSubject}>
         <Field label={t("lsn.f.kind")} hint={cap ? t("lsn.capNote", { max: cap }) : ""}>
           <Select label={t("lsn.f.kind")} bind:value={kind} disabled={busy} options={kinds.map((value) => ({ value, label: lessonKindLabel(value), hint: lessonKindHint(value, isGlobal) }))} />
         </Field>

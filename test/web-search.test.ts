@@ -239,7 +239,7 @@ describe("native search", () => {
         { type: "web_search_result", url: "https://example.org/other", title: "Other", encrypted_content: "opaque", page_age: null },
       ] },
     ];
-    handlers.set("/v1/v1/messages", (_request, nth) =>
+    handlers.set("/v1/messages", (_request, nth) =>
       nth === 0
         ? Response.json({ content: first, stop_reason: "pause_turn", usage: { input_tokens: 10, output_tokens: 5 } })
         : Response.json({
@@ -263,7 +263,7 @@ describe("native search", () => {
   });
 
   test("Anthropic: a search that failed on the provider's side is an answer without sources", async () => {
-    handlers.set("/v1/v1/messages", () =>
+    handlers.set("/v1/messages", () =>
       Response.json({
         content: [
           { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "x" } },
@@ -413,8 +413,56 @@ describe("search service", () => {
     expect(harness({ mode: "auto", backend: "brave" }, { chat: ANTHROPIC() }).service.status().provider).toBe("native");
     const relay = harness({ mode: "auto" }, { chat: target("anthropic", "claude", "https://relay.example.com") });
     expect(relay.service.status().provider).toBeNull();
-    expect(relay.service.status().problem).toBe("nothing_available");
+    expect(relay.service.status()).toEqual({ mode: "auto", provider: null, problem: "nothing_available", detectable: true });
     expect(harness({ mode: "auto" }, { chat: null }).service.available(true)).toBe(false);
+  });
+
+  test("one real search finds out whether a relay's chat model searches by itself, and the answer is kept", async () => {
+    const relay = target("anthropic", "claude", "https://relay.example.com");
+    const run = async (answer: Partial<LlmGenerateResult> | Error) => {
+      const noted: Array<[string, string, boolean]> = [];
+      let flag: boolean | null = null;
+      const calls: LlmGenerateParams[] = [];
+      const service = new SearchService({
+        settings: () => searchSettingsSchema.parse({ mode: "auto" }),
+        llm: {
+          resolveForRequest: () => relay,
+          capabilities: () => ({ nativeSearch: flag }),
+          generate: async (params) => {
+            calls.push(params);
+            if (answer instanceof Error) throw answer;
+            return { text: "", toolCalls: [], finishReason: "stop", ...answer } as LlmGenerateResult;
+          },
+        },
+        noteNativeSearch: (providerId, modelId, works) => { noted.push([providerId, modelId, works]); flag = works; },
+      });
+      const found = await service.detectNative();
+      return { found, noted, calls, status: service.status() };
+    };
+
+    // Sources came back: it works, the row says so, and `auto` uses it from then on.
+    const works = await run({ text: "Today is 15 December.", citations: [{ url: "https://example.org/news", title: "News" }] });
+    expect(works.found).toEqual({ result: "works", sources: 1, answer: "Today is 15 December." });
+    expect(works.noted).toEqual([[relay.provider.id, "claude", true]]);
+    expect(works.status).toEqual({ mode: "auto", provider: "native" });
+    expect(works.calls).toHaveLength(1);
+    expect(works.calls[0]).toMatchObject({ slot: "chat", purpose: "search", nativeSearch: { maxUses: 3 } });
+    expect(works.calls[0]!.scopeKey).toBeUndefined();
+
+    // The provider refuses the search tool: reported, never kept (a 400 may be a key, a balance or a backup model).
+    const refused = await run(new LlmError("unknown tool type web_search", 400));
+    expect(refused.found).toEqual({ result: "unsupported", sources: 0, status: 400 });
+    expect(refused.noted).toEqual([]);
+    expect(refused.status.provider).toBeNull();
+    expect(refused.status.detectable).toBe(true);
+
+    // An answer without sources, an outage, or sources from a backup model prove nothing: nothing is kept.
+    for (const answer of [{ text: "It is probably December." }, new LlmError("upstream down", 503), { text: "x", citations: [{ url: "https://example.org", title: "E" }], providerTarget: "backup/other" }]) {
+      const unclear = await run(answer);
+      expect(unclear.found.result).toBe("unclear");
+      expect(unclear.noted).toEqual([]);
+      expect(unclear.status.detectable).toBe(true);
+    }
   });
 
   test("native mode trusts the operator on any provider of a protocol that can search", () => {

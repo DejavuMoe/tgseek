@@ -6,6 +6,7 @@ export const chat = messages(
     "chat.turn.thinking": "<i>思考中…</i>",
     "chat.turn.modelUnavailable": "⚠️ 模型暂时不可用，请稍后再试。",
     "chat.turn.timeout": "⚠️ 这次处理超时，已经停止。可以把问题拆小一些再试。",
+    "chat.turn.timeoutContinued": "⏳ 这次处理超过了时限，剩下的已转为后台任务 <code>{id}</code> 继续，完成后结果会发到这里。",
     "chat.turn.truncated":
       "⚠️ 模型输出达到最大 Token 上限（finish=length），思考或生成过程被截断，未能输出完整回复。请在管理后台 → 模型 中调大该槽位的最大输出 Token（推理模型建议 ≥ 16384）。",
     "chat.turn.partlyFailed": "⚠️ 部分操作未成功。",
@@ -165,6 +166,7 @@ export const chat = messages(
     "chat.turn.thinking": "<i>Thinking…</i>",
     "chat.turn.modelUnavailable": "⚠️ The model is unavailable right now. Please try again later.",
     "chat.turn.timeout": "⚠️ This took too long and was stopped. Try splitting the request into smaller parts.",
+    "chat.turn.timeoutContinued": "⏳ This took longer than a reply may, so the rest continues as background task <code>{id}</code>. The result will be posted here when it is finished.",
     "chat.turn.truncated":
       "⚠️ The model reached its output token limit (finish=length) and the reply was cut off. Raise the slot's max output tokens in the console under Models (16384 or more for reasoning models).",
     "chat.turn.partlyFailed": "⚠️ Some actions did not succeed.",

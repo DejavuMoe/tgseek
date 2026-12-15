@@ -146,7 +146,6 @@
                 <span class="plugin-note warn retired-note">
                   <Icon name="info" size={14} />
                   <span>{retirementText(skill.retired)} {t("retired.keepsWorkingSkill")}</span>
-                  <HoldButton class="btn sm danger-fg" icon="trash" label={t("common.delete")} name={t("common.deleteNamed", { name: skill.name })} hint={t("skills.deleteBody")} action={() => remove(skill)} ondone={() => void load()} />
                 </span>
               {/if}
               <span class="list-meta">
@@ -176,5 +175,4 @@
   :global(.notice) + .skills-card { margin-top: 12px; }
   .retired-note { align-items: center; flex-wrap: wrap; }
   .retired-note > span { flex: 1 1 220px; }
-  .retired-note > .btn { flex-shrink: 0; }
 </style>

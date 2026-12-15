@@ -41,10 +41,12 @@
     <Checkbox bind:checked={selectedOnly} label={t("rbac.choose")} description={t("rbac.chooseHint")} disabled={busy} />
     {#if selectedOnly}
       {#if unknown.length}<Notice tone="warn">{t("rbac.unknown", { tools: unknown.join(", ") })}</Notice>{/if}
-      {#each tools as name (name)}
-        <Checkbox checked={selection.includes(name)} label={name} disabled={busy || (selection.length >= 24 && !selection.includes(name))}
-          onchange={(on) => (selection = on ? [...selection, name] : selection.filter((item) => item !== name))} />
-      {/each}
+      <div class="check-list">
+        {#each tools as name (name)}
+          <Checkbox checked={selection.includes(name)} label={name} disabled={busy || (selection.length >= 24 && !selection.includes(name))}
+            onchange={(on) => (selection = on ? [...selection, name] : selection.filter((item) => item !== name))} />
+        {/each}
+      </div>
       {#if !selection.length}<p class="field-hint">{t("rbac.noTools")}</p>{/if}
     {:else}
       <Notice tone="warn">{t("rbac.allHint")}</Notice>

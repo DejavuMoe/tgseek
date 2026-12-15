@@ -211,6 +211,11 @@ export const runtimeSettingsSchema = z.strictObject({
   /** Time limit of one foreground conversation turn, in seconds. At 80 % a turn that is still using tools wraps up or hands over. */
   chatTurnTimeoutSec: z.number().int().min(CHAT_TURN_TIMEOUT_MIN_SEC).max(CHAT_TURN_TIMEOUT_MAX_SEC).default(CHAT_TURN_TIMEOUT_DEFAULT_SEC),
   /**
+   * The voice asked of the `tts` model when a request names none. Empty: `alloy`, the usual one of the OpenAI
+   * protocol. A service with voices of its own needs its id here (an Edge voice such as `zh-CN-XiaoxiaoNeural`).
+   */
+  ttsVoice: z.string().trim().max(80).regex(/^[\x21-\x7e]*$/).default(""),
+  /**
    * How much conversation a turn carries: `compact` 8 000, `balanced` 24 000 or
    * `generous` 64 000 tokens, never more than half of the model's window. A
    * conversation may override it.

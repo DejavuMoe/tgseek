@@ -136,8 +136,7 @@
   <div class="toolbar">
     <Select size="sm" class="lrn-filter" label={t("lrn.filter.status")} bind:value={status} options={statusOptions} />
     <Select size="sm" class="lrn-filter" label={t("lrn.filter.kind")} bind:value={kind} options={kindOptions} />
-    <span class="grow"></span>
-    <button class="btn sm" type="button" disabled={loading} onclick={() => load()}>
+    <button class="btn sm end" type="button" disabled={loading} onclick={() => load()}>
       <span class:spin={loading}><Icon name="refresh" size={14} /></span>{t("common.refresh")}
     </button>
   </div>

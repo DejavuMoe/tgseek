@@ -51,8 +51,27 @@ export function llmFetchOptions(providerId: string | undefined): ReturnType<LlmE
   return llmEgress(providerId);
 }
 
+/** An endpoint an operator may have pasted as the end of a base address. */
+const ENDPOINT_TAIL = /\/(?:chat\/completions|responses|audio\/speech|audio\/transcriptions|embeddings|images\/generations|messages|models)$/i;
+
+/**
+ * The address of one endpoint under a provider's base address. An operator often pastes the whole address of an
+ * endpoint (`…/v1/chat/completions`, `…/v1/audio/speech`): that tail is not part of the base and is left out, as is
+ * a version segment the path would repeat (`…/v1` + `v1/messages`).
+ */
 export function joinUrl(base: string, path: string): string {
-  return `${base.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+  const tail = path.replace(/^\/+/, "");
+  let root = base.replace(/\/+$/, "");
+  // Only the path is looked at: a host named `models` or `v1` is a host.
+  const pathAt = root.indexOf("/", root.indexOf("://") + 3);
+  if (!root.includes("?") && root.includes("://") && pathAt > 0) {
+    const origin = root.slice(0, pathAt);
+    let path = root.slice(pathAt).replace(ENDPOINT_TAIL, "");
+    const first = tail.split("/")[0]!;
+    if (tail.includes("/") && /^v\d+[a-z]*$/i.test(first) && path.toLowerCase().endsWith("/" + first.toLowerCase())) path = path.slice(0, -first.length - 1);
+    root = origin + path;
+  }
+  return `${root}/${tail}`;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
