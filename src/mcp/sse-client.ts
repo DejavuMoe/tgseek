@@ -110,12 +110,12 @@ export class SseTransport implements McpTransport {
   private async open(): Promise<URL> {
     const origin = new URL(this.config.url ?? "");
     const signal = this.abort.signal;
-    const { url, host, serverName } = await pinDestination(origin, this.config.allowPrivateNetwork, signal);
+    const { url, host, serverName, direct } = await pinDestination(origin, this.config.allowPrivateNetwork, signal);
     const { headers, secret } = credentialHeaders(this.config, this.options, origin.href);
     if (secret && !this.secrets.includes(secret)) this.secrets.push(secret);
     headers.set("Accept", "text/event-stream");
     if (host) headers.set("Host", host);
-    const response = await fetch(url, { method: "GET", headers, signal, redirect: "manual", proxy: proxyFor(this.config, this.options), tls: { serverName } });
+    const response = await fetch(url, { method: "GET", headers, signal, redirect: "manual", proxy: proxyFor(this.config, this.options, direct), tls: { serverName } });
     const mime = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     if (!response.ok || response.headers.has(BRIDGE_ERROR_HEADER) || mime !== "text/event-stream" || !response.body) {
       void response.body?.cancel().catch(() => undefined);
@@ -169,12 +169,12 @@ export class SseTransport implements McpTransport {
 
   private async post(message: object, signal: AbortSignal): Promise<void> {
     const target = await this.connect(signal);
-    const { url, host, serverName } = await pinDestination(target, this.config.allowPrivateNetwork, signal);
+    const { url, host, serverName, direct } = await pinDestination(target, this.config.allowPrivateNetwork, signal);
     const { headers } = credentialHeaders(this.config, this.options, target.href);
     headers.set("Content-Type", "application/json");
     if (host) headers.set("Host", host);
     const response = await fetch(url, {
-      method: "POST", headers, signal, redirect: "manual", proxy: proxyFor(this.config, this.options), tls: { serverName },
+      method: "POST", headers, signal, redirect: "manual", proxy: proxyFor(this.config, this.options, direct), tls: { serverName },
       body: JSON.stringify(message),
     });
     void response.body?.cancel().catch(() => undefined);

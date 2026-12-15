@@ -412,7 +412,8 @@ export class ChannelDriverRegistry {
 
   private saveStatus(instanceId: string, status: Record<string, unknown>): void {
     try {
-      const json = JSON.stringify(status);
+      // A driver's status is shown in the console and may quote a platform error (an address with a token in it).
+      const json = JSON.stringify(status, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
       if (Buffer.byteLength(json) > MAX_STATUS_BYTES) return;
       this.repo.update(instanceId, { status: { ...(JSON.parse(json) as Record<string, unknown>), at: Date.now() } });
     } catch (err) {

@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { decodeEntities } from "../web/extract";
+import { stripClosingHashes, trailingSpace, trimLineEnds } from "./scan";
 
 export const KB_IMPORT_KINDS = ["markdown", "text", "html", "csv", "json", "docx", "pdf"] as const;
 export type KbImportKind = (typeof KB_IMPORT_KINDS)[number];
@@ -141,9 +142,12 @@ function oneLine(s: string): string {
 }
 
 function escapeCell(s: string): string {
+  // Split first, then trim each piece: a pattern with spaces on both sides of the break is quadratic in a run of spaces.
   return s
     .replace(/\|/g, "\\|")
-    .replace(/\s*(?:\r\n|\r|\n)\s*/g, "<br>")
+    .split(/\r\n|\r|\n/)
+    .map((part) => part.trim())
+    .join("<br>")
     .trim();
 }
 
@@ -186,8 +190,9 @@ function firstHeading(markdown: string): string {
       continue;
     }
     if (fence !== null) continue;
-    const m = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-    if (m) return oneLine(m[1]!);
+    const m = /^ {0,3}#{1,6}[ \t]+([^\n]+)$/.exec(line);
+    const title = m ? oneLine(stripClosingHashes(m[1]!)) : "";
+    if (title) return title;
   }
   return "";
 }
@@ -293,7 +298,7 @@ function htmlToMarkdown(source: string, base: string | undefined): { markdown: s
   const flushPara = () => {
     linkStart = -1;
     marks.length = 0;
-    const text = cur.replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+/g, "\n").replace(/\u0001/g, "  ").trim();
+    const text = trimLineEnds(cur).replace(/\n[ \t]+/g, "\n").replace(/\u0001/g, "  ").trim();
     cur = "";
     if (text === "") return;
     if (prefix !== null) {
@@ -327,7 +332,7 @@ function htmlToMarkdown(source: string, base: string | undefined): { markdown: s
     if (!m) return;
     if (cur.endsWith(m)) cur = cur.slice(0, -m.length);
     else {
-      const ws = /\s*$/.exec(cur)![0];
+      const ws = cur.slice(cur.length - trailingSpace(cur));
       cur = cur.slice(0, cur.length - ws.length) + m + ws;
     }
   };
@@ -453,7 +458,7 @@ function htmlToMarkdown(source: string, base: string | undefined): { markdown: s
         if (text.trim() === "") cur = cur.slice(0, linkStart);
         else {
           const lead = /^\s*/.exec(text)![0];
-          const trail = /\s*$/.exec(text)![0];
+          const trail = text.slice(text.length - trailingSpace(text));
           const core = text.trim().replace(/([[\]])/g, "\\$1");
           cur = `${cur.slice(0, linkStart)}${lead}[${core}](${linkHref.replace(/\)/g, "%29").replace(/ /g, "%20")})${trail}`;
         }
@@ -784,7 +789,7 @@ function docxToMarkdown(xml: string): { markdown: string; firstHeading: string }
     plain += runText;
     if (runText.trim() !== "" && (bold || italic)) {
       const lead = /^\s*/.exec(runText)![0];
-      const trail = /\s*$/.exec(runText)![0];
+      const trail = runText.slice(runText.length - trailingSpace(runText));
       const mark = `${bold ? "**" : ""}${italic ? "*" : ""}`;
       const core = runText.trim();
       par += `${lead}${mark}${core}${[...mark].reverse().join("")}${trail}`;
@@ -795,7 +800,7 @@ function docxToMarkdown(xml: string): { markdown: string; firstHeading: string }
     if (!inP) return;
     endRun();
     inP = false;
-    const text = par.replace(/[ \t]+\n/g, "\n").trim();
+    const text = trimLineEnds(par).trim();
     const flat = oneLine(plain);
     par = "";
     plain = "";

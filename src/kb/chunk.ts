@@ -9,6 +9,7 @@
  */
 
 import { estimateTokens } from "../llm/tokens";
+import { stripClosingHashes, trailingLetters } from "./scan";
 
 export interface KbChunk {
   /** 0-based position in the document. */
@@ -63,16 +64,17 @@ interface Section {
   blocks: Block[];
 }
 
-const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+// The text is trimmed in code (`cleanHeading`): a lazy `(.*?)[ \t]*$` is quadratic on a long line of spaces.
+const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+([^\n]*))?$/;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const LIST_RE = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\S/;
-const DELIM_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+// No two runs of blanks side by side (`\s*\|?\s*`): the pattern would try every split of a long run.
+const DELIM_RE = /^\s*(?:\|\s*)?:?-+:?\s*(?:\|\s*:?-+:?\s*)*(?:\|\s*)?$/;
 
 /** Strips closing hashes, links and inline emphasis so the path reads as plain text. */
 function cleanHeading(raw: string): string {
-  return raw
-    .replace(/[ \t]+#+[ \t]*$/, "")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+  return stripClosingHashes(raw)
+    .replace(/!?\[([^\]]{0,300})\]\([^)]{0,2000}\)/g, "$1")
     .replace(/[*`]|~~/g, "")
     .replace(/(^|\s)_+|_+(?=\s|$)/g, "$1")
     .replace(/\s+/g, " ")
@@ -144,7 +146,7 @@ function parseSections(body: string): Section[] {
       stack.push({ level, text });
       cur = {
         level,
-        heading: line.trim().replace(/[ \t]+#+$/, ""),
+        heading: stripClosingHashes(line.trim()),
         path: stack.map((s) => s.text).filter(Boolean).join(HEADING_SEPARATOR),
         blocks: [],
       };
@@ -222,9 +224,10 @@ export function parseDocument(markdown: string): ParsedDocument {
     const end = lines.findIndex((l, idx) => idx > 0 && (l.trim() === "---" || l.trim() === "..."));
     if (end > 0) {
       for (const l of lines.slice(1, end)) {
-        const m = /^([A-Za-z0-9_.-]+)[ \t]*:[ \t]*(.*?)[ \t]*$/.exec(l);
+        // The value is trimmed in code: a lazy `(.*?)[ \t]*$` is quadratic on a long line of spaces.
+        const m = /^([A-Za-z0-9_.-]+)[ \t]*:(.*)$/.exec(l);
         if (!m) continue;
-        frontmatter[m[1]!] = m[2]!.replace(/^(["'])(.*)\1$/, "$2");
+        frontmatter[m[1]!] = m[2]!.trim().replace(/^(["'])(.*)\1$/, "$2");
       }
       text = lines.slice(end + 1).join("\n");
     }
@@ -245,10 +248,10 @@ const CLOSERS = new Set([..."\"'”’」』）)》〉】]"]);
 const ABBREVIATIONS = new Set(["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "inc", "ltd", "co", "no", "fig"]);
 
 function isAbbreviation(before: string): boolean {
-  const word = /([A-Za-z]+)$/.exec(before)?.[1];
+  const word = trailingLetters(before);
   if (word && ((word.length === 1 && /[A-Z]/.test(word)) || ABBREVIATIONS.has(word.toLowerCase()))) return true;
   // "e.g." and "U.S.": the period after the last letter of a dotted initialism.
-  return /(?:^|[^A-Za-z])[A-Za-z]\.[A-Za-z]$/.test(before);
+  return /(?:^|[^A-Za-z])[A-Za-z]\.[A-Za-z]$/.test(before.slice(-4));
 }
 
 /** Splits at sentence ends; the pieces concatenate back to `text` (trailing whitespace stays with its sentence). */
