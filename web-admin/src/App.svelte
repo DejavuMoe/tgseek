@@ -12,7 +12,7 @@
   import {
     clearUnsaved, confirmDiscard, connection, devMode, flushRemovals, navigate, navIntent, route, setTerminal, terminal, toast, type Route,
   } from "./lib/ui.svelte";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import Agent from "./views/Agent.svelte";
   import Automation from "./views/Automation.svelte";
   import Channels from "./views/Channels.svelte";
@@ -37,15 +37,45 @@
   /** The command palette (Ctrl K / ⌘K, or "/" outside a text field). */
   let paletteOpen = $state(false);
 
-  const NAV: Array<{ id: Route; label: Key; icon: string }> = [
-    { id: "dashboard", label: "nav.dashboard", icon: "grid" },
-    { id: "channels", label: "nav.channels", icon: "hub" },
-    { id: "models", label: "nav.models", icon: "cpu" },
-    { id: "agent", label: "nav.agent", icon: "bot" },
-    { id: "extensions", label: "nav.extensions", icon: "puzzle" },
-    { id: "automation", label: "nav.automation", icon: "clock" },
-    { id: "system", label: "nav.system", icon: "shield" },
+  /**
+   * A link of the menu: a page, or one tab of a page (`sub`). Every address is the one the page already had.
+   * The link without `sub` is the page's own: it is also current on any tab no other link names.
+   */
+  interface NavItem { id: Route; sub?: string; label: Key; icon: string }
+  /** DU-40: the menu in three groups, after the overview. */
+  const NAV_GROUPS: Array<{ label?: Key; items: NavItem[] }> = [
+    { items: [{ id: "dashboard", label: "nav.dashboard", icon: "grid" }] },
+    { label: "nav.group.conversations", items: [
+      { id: "agent", sub: "rbac", label: "agent.tab.rbac", icon: "users" },
+      { id: "agent", sub: "memory", label: "agent.tab.memory", icon: "layers" },
+      { id: "agent", sub: "learning", label: "agent.tab.learning", icon: "sparkles" },
+    ] },
+    { label: "nav.group.assistant", items: [
+      { id: "agent", label: "agent.tab.persona", icon: "bot" },
+      { id: "models", label: "nav.models", icon: "cpu" },
+      { id: "agent", sub: "skills", label: "agent.tab.skills", icon: "book" },
+      { id: "automation", label: "nav.automation", icon: "clock" },
+      { id: "extensions", label: "nav.extensions", icon: "puzzle" },
+      { id: "extensions", sub: "mcp", label: "ext.tab.mcp", icon: "plug" },
+      { id: "channels", label: "nav.channels", icon: "hub" },
+    ] },
+    { label: "nav.group.system", items: [
+      { id: "system", label: "sys.tab.general", icon: "settings" },
+      { id: "system", sub: "account", label: "sys.tab.account", icon: "user" },
+      { id: "system", sub: "vault", label: "sys.tab.vault", icon: "key" },
+      { id: "system", sub: "network", label: "sys.tab.network", icon: "globe" },
+      { id: "system", sub: "search", label: "sys.tab.search", icon: "search" },
+      { id: "system", sub: "playground", label: "sys.tab.playground", icon: "terminal" },
+    ] },
   ];
+  const NAV: NavItem[] = NAV_GROUPS.flatMap((group) => group.items);
+  const hrefOf = (item: NavItem) => "#/" + item.id + (item.sub ? "/" + item.sub : "");
+  /** The link of the screen that is open: the one naming its tab, otherwise the page's own. */
+  const currentIndex = $derived.by(() => {
+    const named = NAV.findIndex((item) => item.id === route.current && item.sub !== undefined && item.sub === route.sub);
+    return named >= 0 ? named : NAV.findIndex((item) => item.id === route.current && item.sub === undefined);
+  });
+  const currentItem = $derived(NAV[currentIndex]);
 
   handleUnauthorized(() => {
     if (phase === "app" || phase === "setup") {
@@ -96,14 +126,14 @@
   }
 
   /** Section links ask before unsaved edits on the current screen are dropped. */
-  async function go(event: MouseEvent, id: Route) {
+  async function go(event: MouseEvent, item: NavItem) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    if (route.current === id && !route.sub) { menuOpen = false; return; }
+    if (route.current === item.id && route.sub === (item.sub ?? "")) { menuOpen = false; return; }
     if (!(await confirmDiscard())) return;
     menuOpen = false;
     navIntent.forward = true;
-    location.hash = "#/" + id;
+    location.hash = hrefOf(item);
     // Keyboard and screen-reader users land on the new page, not on a link that is now hidden.
     queueMicrotask(() => main?.focus({ preventScroll: true }));
   }
@@ -117,7 +147,7 @@
   });
 
   $effect(() => {
-    const item = NAV.find((entry) => entry.id === route.current);
+    const item = currentItem;
     document.title = phase === "app" && item ? t(item.label) + " - tgseek" : "tgseek " + t("brand.console");
   });
 
@@ -125,9 +155,9 @@
 
   /** Pages enter from the side of the navigation they are on: further down the list slides up, and back. */
   let enterFrom = $state<"below" | "above" | "">("");
-  let lastIndex = NAV.findIndex((entry) => entry.id === route.current);
+  let lastIndex = untrack(() => currentIndex);
   $effect.pre(() => {
-    const index = NAV.findIndex((entry) => entry.id === route.current);
+    const index = currentIndex;
     enterFrom = index === lastIndex ? "" : index > lastIndex ? "below" : "above";
     lastIndex = index;
   });
@@ -219,7 +249,7 @@
     return () => clearInterval(timer);
   });
 
-  const currentLabel = $derived(t(NAV.find((entry) => entry.id === route.current)?.label ?? "nav.dashboard"));
+  const currentLabel = $derived(t(currentItem?.label ?? "nav.dashboard"));
 
   function openMenu() {
     menuOpen = true;
@@ -299,11 +329,16 @@
         <Icon name="search" size={15} /><span class="grow truncate">{t("palette.trigger")}</span><kbd class="kbd">{MOD_KEY} K</kbd>
       </button>
       <nav class="nav" aria-label={t("nav.main")}>
-        {#each NAV as item (item.id)}
-          <a href="#/{item.id}" aria-current={route.current === item.id ? "page" : undefined} onclick={(event) => go(event, item.id)}
-            onpointerenter={() => hoverIntent(item.id)} onpointerleave={() => clearTimeout(intent)} onfocus={() => hoverIntent(item.id, true)}>
-            <Icon name={item.icon} />{t(item.label)}
-          </a>
+        {#each NAV_GROUPS as group, index (index)}
+          <div class="nav-group" role={group.label ? "group" : undefined} aria-label={group.label ? t(group.label) : undefined}>
+            {#if group.label}<span class="nav-heading" aria-hidden="true">{t(group.label)}</span>{/if}
+            {#each group.items as item (hrefOf(item))}
+              <a href={hrefOf(item)} aria-current={currentItem === item ? "page" : undefined} onclick={(event) => go(event, item)}
+                onpointerenter={() => hoverIntent(item.id)} onpointerleave={() => clearTimeout(intent)} onfocus={() => hoverIntent(item.id, true)}>
+                <Icon name={item.icon} />{t(item.label)}
+              </a>
+            {/each}
+          </div>
         {/each}
       </nav>
       <div class="sidebar-footer">

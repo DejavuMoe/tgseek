@@ -71,7 +71,7 @@ Platforms reach an instance at `/webhooks/channel/<instanceId>` or `/ws/channel/
 
 ### Web Admin Console
 
-A zero-CDN Svelte 5 console embedded in the bundle, always on, in English and Chinese with light/dark themes. Seven sections in a dashboard-and-drawer layout:
+A zero-CDN Svelte 5 console embedded in the bundle, always on, in English and Chinese with light/dark themes. Seven sections in a dashboard-and-drawer layout; the menu links to them and their tabs in three groups (Conversations, Assistant, System):
 
 - **Dashboard** — first-run checklist (including who may talk to the bot in each group and a test message), health hints, channel health, 24 h / 7 d usage, jobs, and a live-log terminal docked under every page.
 - **Channels** — instances per platform with schema-driven settings, vault-bound credentials, proxy mode, webhook and WebSocket addresses, start / stop / restart, owner pairing and manual binding.

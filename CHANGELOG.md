@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **The console menu is in three groups.** After the Dashboard, the menu lists **Conversations** (RBAC & verification, Memory & chats, Learning), **Assistant** (Persona, Models, Skills, Automation, Extensions, MCP servers, Channels) and **System** (General, Account, Credential vault, Network egress, Web search, Playground). Each link opens a page or one of its tabs directly; every address stays the same, and the pages keep their tabs.
 - **More command names are reserved for the core.** A plugin can no longer declare the commands `learned`, `new`, `retry`, `skill`, `model`, `think` (reserved ahead of a planned command) and `usage` (`RESERVED_COMMANDS`, `@tgseek/sdk` 2.2.1). A plugin that declares one is refused when it is installed or loaded, with the manifest error, until its author renames the command; before this the core's command simply won. None of the official plugins is affected.
 
 ### Fixed
