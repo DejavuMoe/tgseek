@@ -215,6 +215,8 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 ## 2. Beyond `v0.6.6`
 
+The next milestone is proposed in §2.4; §2.1 to §2.3 are later directions.
+
 ### 2.1 `v0.7` preview — Agent Teams, Approvals and Durable Turns
 
 Not committed. The list records the direction.
@@ -247,6 +249,62 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 - [ ] **Documentation site**: a static site generated from `docs/guide/` and `docs/reference/`.
 - [ ] **Guide pages still missing**: persona and skills, MCP servers, moderation and join verification, the secrets vault, proxy and egress, multimodal slots, backup and upgrade.
 - [ ] **Linking one person's identities across channel instances**: opt-in and verified by the person, so a profile can follow them between platforms.
+
+### 2.4 `v0.6.7` proposal — Daily Use
+
+> **Status**: proposed on 2026-12-14 from the maintainer's field report on `v0.6.6` and a comparison with other self-hosted assistants (Hermes Agent, OpenClaw). Items marked done are on `master`, unreleased. Everything else waits for the maintainer's review; ids are `DU-`.
+
+`v0.6.6` works, but daily use still stumbles over small things: the bot has to be addressed for what is plainly a request to it, a running answer cannot be stopped, a quota failure reads like an outage, and the console asks for too many confirmations in too many places. This milestone is about those, not about new subsystems.
+
+**Already done (unreleased)**
+
+- [x] **DU-1 · Self-service without a wake word.** A message that is, as a whole, a request for a self-service action the group switched on wakes the bot (rules only, `selfRequest`).
+- [x] **DU-2 · A stored library of join-verification questions** with **generate N** / **rotate N** (`sys_verify_questions`).
+- [x] **DU-3 · Files to a channel.** An owner sends a workspace file to a channel, up to 50 MiB.
+- [x] **DU-4 · A file view of the sandbox** in the console (read only).
+- [x] **DU-5 · `/stop` and `/usage`.** Stop the answer being written for you; an owner sees the last 24 hours of model use.
+- [x] **DU-6 · Stickers on Telegram** (`channel-telegram` `2.4.0`: `tg_sticker`).
+- [x] **DU-7 · Gateway fixes**: provider reset times honoured, backups rest, embedding failures explained and retried once.
+
+**Conversation control** (what other assistants have and people use every day)
+
+- [ ] **DU-10 · `/new`.** Starts a fresh context in the caller's own lane: the transcript, the lane note and the compacted summary before the cut are no longer sent. Nothing is deleted (`/forget me` deletes); memory and lessons stay. In a group it cuts only the caller's lane, never the group's shared history for others.
+- [ ] **DU-11 · `/retry`.** Runs the caller's last message again in the same lane, under the capabilities they hold now. The earlier answer stays in the chat; the transcript replaces it.
+- [ ] **DU-12 · A message while a turn runs.** Today it waits in the lane's queue. Proposed: per conversation `queue` (as now) or `steer` (the new message is handed to the running loop at the next step as the caller's own addition). Never across lanes.
+- [ ] **DU-13 · `/skill <id>`** and a skill named in a scheduled job: the skill's text is carried for that turn. It is still prompt text only and only a skill enabled for the trusted conversation (invariant 3).
+- [ ] **DU-14 · `/model` and `/think` for an owner in their direct chat**: pick a configured model of the `chat` slot, or a reasoning effort, for that conversation. No free-form model id; budgets apply unchanged.
+- [ ] **DU-15 · Voice reply mode** per conversation (`off` / `when asked by voice` / `always`), using the `tts` slot, with the text kept in the transcript.
+
+**Scheduled work**
+
+- [ ] **DU-20 · Quiet results.** A job or goal run may end with a fixed marker meaning "nothing to report"; nothing is posted and the run is recorded.
+- [ ] **DU-21 · Active hours** per job and goal in the chat's time zone.
+- [ ] **DU-22 · Routines** stay in `v0.7` (§2.1: one concept for jobs, goals, follow-ups, playbooks).
+
+**Model gateway**
+
+- [ ] **DU-30 · Model kinds.** A model row states what it is for (`chat`, `embedding`, `stt`, `tts`, `image`) so a slot only offers models of its kind; discovery fills the kind from the catalogue where it knows it.
+- [ ] **DU-31 · Speech and image providers as plugins.** A plugin may register a `tts` / `stt` / `image` provider through the SDK, the way a search provider is registered today (network permission, metered, no tools). Edge TTS would be the first official one. Needs an SDK minor version.
+- [ ] **DU-32 · Model providers as plugins** (the request behind "magpie"): only after DU-31 shows the provider contract holds. A plugin provider never sees another provider's key and is routed through the `ProxyRouter`.
+- [ ] **DU-33 · Fallback as rotation.** The chain of a slot is tried in order of health, not only of position: a model that failed recently moves back, and the console shows why each was skipped.
+- [ ] **DU-34 · Prices from a catalogue.** Prices and limits read from a bundled copy of a public model catalogue, refreshed by the operator on demand; an unpriced call is shown as unpriced, not as zero.
+- [ ] **DU-35 · Prompt cache that is visible.** Cached input tokens per model on the Models page, and a warning when the cached share of a busy conversation is near zero.
+- [ ] **DU-36 · Native search made plain.** One switch per provider that says whether the provider's own search is used, with a test button; no silent fallback between a search backend and native search.
+- [ ] **DU-37 · Embedding batches**, and `Retry-After-Ms` and vendor reset headers read like `Retry-After`.
+
+**Console**
+
+- [ ] **DU-40 · Menu in three groups**: *Conversations* (chats, access, memory, knowledge, learning), *Assistant* (persona, models, skills, tools, automation, plugins, channels), *System* (security, network, sandbox, logs, backup). Today's pages keep their addresses.
+- [ ] **DU-41 · Hold to delete instead of a confirmation dialog and a toast**: a destructive button fills while held and acts when full; the result is shown in place, next to what changed. To be confirmed with the maintainer against the recording they named.
+- [ ] **DU-42 · Hints that cost nothing**: a setup hint is computed from stored state only and can be dismissed for good; none calls a model.
+- [ ] **DU-43 · Logs page**: recurring errors folded into one line with a count and the first and last time.
+
+**Sandbox**
+
+- [ ] **DU-50 · Workspace snapshots**: an owner keeps a named copy of their workspace and returns to it; bounded by the toolbox cap's accounting.
+- [ ] **DU-51 · What a command changed**: each sandbox record lists the files a command created or changed (names and sizes), shown in the file view.
+
+**Not planned** (looked at and declined): commands on the host or without confinement, a model approving its own commands, credentials in environment variables or files, identity or rule files a model may write, skills applied without the owner, platform adapters inside the core, sign-in with a consumer subscription, self-update.
 
 ---
 
