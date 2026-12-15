@@ -114,6 +114,16 @@ interface Shelf {
   quietUntil: number;
   /** Failed attempts in a row in this language (not stored). */
   failures: number;
+  /** Whose budget the next `paidFor` attempts count against: the owner who asked for them (not stored). */
+  payer?: PoolPayer;
+  paidFor?: number;
+}
+
+/** Who asked for questions: their conversation and person, for the daily budgets. */
+export interface PoolPayer {
+  scopeKey: string;
+  callerKey?: string;
+  exempt?: boolean;
 }
 
 /** Where the library is kept between restarts (one value of `kv_settings`). */
@@ -271,17 +281,18 @@ export class VerifyPool {
   }
 
   /** The owner asks for `count` more questions in `locale`: the library grows by that many and stays that large. */
-  generate(locale: Locale, count: number): PoolStatus {
+  generate(locale: Locale, count: number, payer?: PoolPayer): PoolStatus {
     // A language nobody asked for yet starts from nothing: the request is for `count`, not for a full library too.
     const fresh = !this.shelves.has(locale) && !this.wanted.has(locale);
     const shelf = this.shelf(locale);
     const base = fresh ? 0 : Math.max(shelf.target, shelf.entries.length);
     shelf.target = Math.min(POOL_MAX, Math.max(1, base + Math.max(0, Math.floor(count))));
+    this.bill(shelf, payer, Math.max(0, Math.floor(count)));
     return this.requested(locale);
   }
 
   /** The owner asks to replace `count` questions of `locale`: the most used and oldest go, new ones are written. */
-  rotate(locale: Locale, count: number): PoolStatus & { removed: number } {
+  rotate(locale: Locale, count: number, payer?: PoolPayer): PoolStatus & { removed: number } {
     // Without a model nothing could take their place; an empty library has nothing to replace, and asking must not
     // start one for a language nobody verifies in.
     const known = this.shelves.get(locale);
@@ -292,7 +303,15 @@ export class VerifyPool {
     const out = new Set([...shelf.entries].sort((a, b) => b.uses - a.uses || a.addedAt - b.addedAt).slice(0, Math.max(0, Math.floor(count))));
     shelf.entries = shelf.entries.filter((e) => !out.has(e));
     this.retire(shelf, [...out]);
+    this.bill(shelf, payer, out.size);
     return { ...this.requested(locale), removed: before - shelf.entries.length };
+  }
+
+  /** The questions an owner asked for count against that owner and conversation; topping up on its own does not. */
+  private bill(shelf: Shelf, payer: PoolPayer | undefined, count: number): void {
+    if (!payer || count <= 0) return;
+    shelf.payer = payer;
+    shelf.paidFor = count;
   }
 
   private retire(shelf: Shelf, entries: Entry[]): void {
@@ -312,13 +331,15 @@ export class VerifyPool {
 
   /** Non-blocking: asks for `locale` to be topped up and starts the refill worker if it is not running. */
   refill(asked?: Locale): void {
-    if (this.stopped || !this.ready()) return;
+    if (this.stopped) return;
     const locale = asked ?? defaultLocale();
-    // Asked without a language (at start, on the timer): the installation's language is in use and gets a full library.
+    // Asked without a language (at start, on the timer): the installation's language is in use and gets a full
+    // library, also when no model can write it yet.
     if (asked === undefined) {
       const shelf = this.shelf(locale);
       shelf.target = Math.max(shelf.target, Math.min(POOL_MAX, Math.max(1, this.capacity)));
     }
+    if (!this.ready()) return;
     this.wanted.add(locale);
     if (this.refilling) return;
     this.refilling = true;
@@ -417,10 +438,18 @@ export class VerifyPool {
   }
 
   private async generateOne(locale: Locale, recent: readonly string[]): Promise<VerifyQuestion | null> {
+    const shelf = this.shelves.get(locale);
+    let payer: PoolPayer | undefined;
+    if (shelf?.payer && (shelf.paidFor ?? 0) > 0) {
+      payer = shelf.payer;
+      shelf.paidFor = (shelf.paidFor ?? 0) - 1;
+      if (shelf.paidFor <= 0) shelf.payer = undefined;
+    }
     try {
       const answer = await generateStructured(this.llm, {
         slot: "guard",
         purpose: "verify",
+        ...(payer ? { scopeKey: payer.scopeKey, callerKey: payer.callerKey, budgetExempt: payer.exempt } : {}),
         sessionKey: this.sessionKey(),
         messages: [
           { role: "system", content: GUARD_SYSTEM_PROMPT },

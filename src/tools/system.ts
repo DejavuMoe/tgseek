@@ -19,7 +19,7 @@ import {
 import { formatLocal } from "../util/time";
 import { resolveChat, scopeOfChat } from "./resolve";
 import { defaultLocale, LOCALES } from "../i18n";
-import { defineTool, type ToolContext, ToolError } from "./types";
+import { defineTool, toolBudget, type ToolContext, ToolError } from "./types";
 
 function maskKey(key: string): string {
   if (key.length <= 10) return "****";
@@ -581,7 +581,8 @@ export const sysVerifyQuestions = defineTool({
     if (args.count === undefined) throw new ToolError(`${args.action} requires count.`);
     const locale = args.language ?? defaultLocale();
     if (!pool.status()[0]?.modelReady) throw new ToolError("No model is assigned to the guard slot, so no question can be written. Verification uses the built-in question generators meanwhile.");
-    const after = args.action === "generate" ? pool.generate(locale, args.count) : pool.rotate(locale, args.count);
+    const payer = toolBudget(ctx);
+    const after = args.action === "generate" ? pool.generate(locale, args.count, payer) : pool.rotate(locale, args.count, payer);
     return {
       ok: true,
       ...after,
