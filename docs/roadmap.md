@@ -269,6 +269,37 @@ Also settled: a stopped `sandbox_exec` is recorded as `cancelled` (DU-63) and jo
 
 **Order of work**: the fixes that need no decision (DU-63, DU-64, DU-71 to DU-75) → the daily commands (5) → the SDK field and the plugins (1) → the curfew lock record (2) and the interrupted one-time job (3) → schema v12 with DU-51 and DU-21 (4) → the console (6). Every item is a branch and a pull request of its own; what touches §3 of `AGENTS.md` gets an independent review.
 
+**Where the work stands (2026-12-15, paused here)**
+
+Step 1 of the order of work is done and step 2 is three quarters done. Everything below is merged into `master` with green CI and an independent review. Nothing is released.
+
+- Merged: DU-71 to DU-75 (#113), DU-63 and DU-64 (#114), `/new` (DU-10, #115), `/retry` (DU-11, #116), `/skill` (DU-13, #117). The last commit of #117 (a request keeps its own lines, a suggestion of its review) was pushed after the review and was not reviewed again.
+- Open: the draft #106 (text-based mention stripping), kept only as a record until DU-60 replaces it.
+- Not started: `/model` (DU-14), and everything from step 3 on.
+
+What the reviews found and what was done about it:
+
+- `/new` met a turn that was running across the cut: the stopped turn's earlier tool results were replayed, and a turn still being prepared could write a newer lane note from what it had read before. Fixed in #115 (`laneTurns` returns only events after the cut, `refreshLane`, `/new` waits for the turn it stopped).
+- `/retry` lost the pictures, files and the replied-to message of the original request, so the model could have guessed them (a moderator's "mute him", say). Fixed in #116: such a request is not run again, the sender is asked to send it once more; a record made before requests were marked counts as such a request.
+
+**Next steps, in order**
+
+1. **`/model` (DU-14), design settled, no code yet.** Owner only, in the owner's direct chat (`chat.command.ownerDmOnly` otherwise). `/model` shows the conversation's model and a numbered list of choices: the `chat` slot's model, its backup models (`ModelSlot.fallbacks`) and the models of the `agent` and `fast` slots, without duplicates, only of enabled providers. `/model <number>` or `/model <provider>/<model>` sets `chat_configs.modelOverride` to one of that list (nothing outside it); `/model default` clears it. No probe call: the choices are models the operator configured. Budgets apply unchanged. `/think` (a reasoning effort per conversation) needs a column and goes into schema v12 (step 5). Touches the model gateway only through an existing setting; needs tests for a non-owner, a group, a number out of range, a disabled provider.
+2. **Reserve the new command names for plugins** (`new`, `retry`, `skill`, `model`, `learned`, `usage`) in `RESERVED_COMMANDS` together with the SDK field of DU-60: one SDK version for both (DU-70). Until then the core's commands win over a plugin command of the same name (`CommandRouter.match`), so nothing breaks.
+3. **The SDK field for text after a leading mention (DU-60)** and the six channel plugins, then closing the draft #106. Plugin repository first, then the submodule pointer.
+4. **The curfew lock record (DU-61) and the interrupted one-time job (DU-62).**
+5. **Schema v12**: DU-51, the goal settings column (DU-21, DU-69), the reasoning effort per conversation (`/think`).
+6. **Console**: DU-40, DU-43; DU-41 after the interaction is agreed.
+
+Small things noticed on the way and not done (none blocks a release):
+
+- `/retry` after `/skill` repeats the request without the note that names the skill; `/retry` could count as a sign that the earlier answer missed (the learning pipeline already marks a rephrased request).
+- `/new` in a direct chat with topics cuts the lane of the whole chat but the summary of the current topic only.
+- A member's sandbox command that ends over its quota without a limit report throws before it is recorded (found while reviewing #114; older than DU-63).
+- In learning mode `auto`, a skill the owner switched back on after an automatic retirement is retired again the next night while it keeps failing (found while reviewing #113).
+- No test drives `/skill` through the real `SkillManager` (scoped skills, plugin skills); the rule is shared with `skill_read`, which is tested.
+- DU-76 and DU-77 (below) and the audits of DU-80 are untouched.
+
 **Already done (unreleased)**
 
 - [x] **DU-1 · Self-service without a wake word.** A message that is, as a whole, a request for a self-service action the group switched on wakes the bot (rules only, `selfRequest`).
