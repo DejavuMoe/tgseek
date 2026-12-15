@@ -330,6 +330,18 @@ describe("recording sandbox commands (SB-8)", () => {
     writeFileSync(path.join(dir, `${id}.log`), "short");
     expect(sandbox.jobLog(id, 4096, 4096)).toMatchObject({ head: "short", tail: "" });
     expect(sandbox.jobLog(id, 0, 4096)).toMatchObject({ tail: "short" });
+    // A log between one and two parts long is kept once: the tail starts where the head ended.
+    for (const size of [6000, 8192, 9000, 12_000]) {
+      const numbered = Array.from({ length: size / 8 }, (_, i) => String(i).padStart(7, "0")).join("\n") + "\n";
+      writeFileSync(path.join(dir, `${id}.log`), numbered);
+      const part = sandbox.jobLog(id, 4096, 4096)!;
+      expect(Buffer.byteLength(part.head)).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(part.tail)).toBeLessThanOrEqual(4096);
+      if (size <= 8192) expect(part.head + part.tail).toBe(numbered);
+      else expect(part.head.length + part.tail.length).toBeLessThan(numbered.length);
+      const lines = `${part.head}\n${part.tail}`.split("\n").filter((line) => line.length === 7);
+      expect(new Set(lines).size).toBe(lines.length);
+    }
   });
 });
 
@@ -542,7 +554,7 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
 
     // The service stopped while this one ran.
     repos.durableTasks.insert({
-      id: "bg_deadbeef", kind: "background", scopeKey: GROUP_SCOPE, instanceId: "main", chatId: "-100123", title: "Long survey",
+      id: "bg_deadbeef", kind: "background", scopeKey: GROUP_SCOPE, instanceId: "main", chatId: "-100123", title: "Long survey", threadId: "t5",
       payload: { prompt: "Survey the archive.", timeoutSec: 600 }, caller: { id: "7", name: "u7", isOwner: false, caps: ["chat", "task"] }, status: "running",
     });
     expect(recovery.markInterrupted().map((t) => t.id)).toEqual(["bg_deadbeef"]);
@@ -570,6 +582,8 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     await token.run(scopeFromKey(GROUP_SCOPE), "7");
     expect(repos.durableTasks.list({ kind: "background" })).toHaveLength(3);
     expect(fake.sentTexts).toContain(t(locale, "chat.task.rerun.already"));
+    // The answer to a press goes to the topic the notice was posted in.
+    expect(fake.sent.at(-1)?.opts?.threadId).toBe("t5");
   });
 
   test("Run again checks the starter's live capabilities: revoked authority runs nothing", async () => {

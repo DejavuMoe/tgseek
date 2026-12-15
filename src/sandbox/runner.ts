@@ -907,9 +907,15 @@ export class SandboxRunner {
       if (atEnd && read.size > bytes.length) out = out.replace(/^\uFFFD+/, "");
       return this.clean(out.replace(LIMIT_LINE_RE, "").replace(/\n{2,}$/, "\n"));
     };
+    if (headBytes > 0 && read.head.length >= read.size) {
+      // The whole log was read: the tail is what follows the head, so nothing is kept twice.
+      const whole = text(read.head, false);
+      const head = capBytes(whole, headBytes);
+      return { head, tail: capBytesEnd(whole.slice(head.length), tailBytes), size: read.size };
+    }
     const head = headBytes > 0 ? capBytes(text(read.head, false), headBytes) : "";
-    // The tail repeats nothing of the head when the whole log fits in the head.
-    const tail = headBytes > 0 && read.size <= headBytes ? "" : capBytesEnd(text(read.tail, true), tailBytes);
+    // A log a little longer than both parts: the tail stops where the head ended.
+    const tail = capBytesEnd(text(read.tail, true), headBytes > 0 ? Math.max(0, Math.min(tailBytes, read.size - headBytes)) : tailBytes);
     return { head, tail, size: read.size };
   }
 

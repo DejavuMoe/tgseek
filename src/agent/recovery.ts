@@ -216,8 +216,9 @@ export class TaskRecovery {
     });
   }
 
-  private reply(scopeKey: string, locale: Locale, key: Parameters<typeof t>[1], params?: Parameters<typeof t>[2]): Promise<unknown> {
-    return this.deps.port.sendHtml(scopeKey, escapeHtml(t(locale, key, params)), { record: false }).catch((err: unknown) =>
+  /** Answers a press, in the topic the task's notice was posted in when the task is known. */
+  private reply(scopeKey: string, locale: Locale, key: Parameters<typeof t>[1], params?: Parameters<typeof t>[2], threadId?: string | null): Promise<unknown> {
+    return this.deps.port.sendHtml(scopeKey, escapeHtml(t(locale, key, params)), { record: false, ...(threadId ? { threadId } : {}) }).catch((err: unknown) =>
       this.deps.log.warn("task rerun reply failed", { err }));
   }
 
@@ -231,11 +232,11 @@ export class TaskRecovery {
       return;
     }
     if (!rerunnable(task)) {
-      await this.reply(scope.key, locale, "chat.task.rerun.unavailable", { title: task.title });
+      await this.reply(scope.key, locale, "chat.task.rerun.unavailable", { title: task.title }, task.threadId);
       return;
     }
     if (!this.deps.tasks.claimRerun(task.id)) {
-      await this.reply(scope.key, locale, "chat.task.rerun.already");
+      await this.reply(scope.key, locale, "chat.task.rerun.already", undefined, task.threadId);
       return;
     }
     let started: string | null = null;
@@ -245,16 +246,16 @@ export class TaskRecovery {
       if (!(err instanceof ToolError) && !(err instanceof SandboxError)) this.deps.log.warn("running a task again failed", { taskId: task.id, err });
       started = null;
       this.deps.tasks.settleRerun(task.id, null);
-      await this.reply(scope.key, locale, "chat.task.rerun.failed", { title: task.title });
+      await this.reply(scope.key, locale, "chat.task.rerun.failed", { title: task.title }, task.threadId);
       return;
     }
     if (started === null) {
       this.deps.tasks.settleRerun(task.id, null);
-      await this.reply(scope.key, locale, "chat.task.rerun.denied", { title: task.title });
+      await this.reply(scope.key, locale, "chat.task.rerun.denied", { title: task.title }, task.threadId);
       return;
     }
     this.deps.tasks.settleRerun(task.id, started);
-    await this.reply(scope.key, locale, "chat.task.rerun.started", { title: task.title, id: started });
+    await this.reply(scope.key, locale, "chat.task.rerun.started", { title: task.title, id: started }, task.threadId);
   }
 
   /** The starter's authority now: null when it is gone. Never more than the task first had. */
