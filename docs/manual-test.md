@@ -13,7 +13,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 - `test/e2e-v064.test.ts` (plugin builds and approval, conversation switches, commands, model budgets, memory and development uploads)
 - `test/e2e-v065.test.ts` (model routing, key rotation, prompt prefix, on-demand tool loading, delegation and budget notices)
 - `test/e2e-v066.test.ts` (skill script reuse, caller-specific episode recall, owner approval of lessons from scheduled goals, event runs without learning, restart notices, `sandbox_history` privacy and read-only `/learned`)
-- `test/boot.test.ts` (including the v0.6.5 to v0.6.6 database upgrade)
+- `test/boot.test.ts` (including the v0.6.5 to the latest database upgrade)
 - `scripts/smoke.sh` (container)
 
 ---
@@ -39,7 +39,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 11`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
+| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 12`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.6","setupRequired":true}`; `healthy` after the start period. |
@@ -344,6 +344,7 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | 11a.8 ⚠️ | Start a long background task, restart the container while it runs | After the restart the task shows **Interrupted by a restart** in **Automation → Background Tasks** (history kept) and the chat gets one notice with **Run again**. Another member cannot use the button; the starter pressing it starts a new task once (a second press says it already ran). Revoke the starter's `task` first and the press is refused. |
 | 11a.9 ⚠️ | With a sandbox preset other than `off`, as Owner in a private chat: *"Run `sleep 120; echo done` as a long-running job"* | The bot answers at once with a job id; ordinary sandbox commands still run meanwhile; **System & Security → General → Sandbox activity** lists it with **Stop**; when it ends the chat gets a notice with the exit code, the duration and the last lines. A goal or a scheduled job asked to start a job is refused. |
 | 11a.10 ⚠️ | Run a few sandbox commands as Owner and as a member with `code` in a group, then ask each *"What did I run in the sandbox?"* | **Sandbox activity** shows every command, job and file sent with redacted output. In the group the member and the owner each see only their own runs of that group (the owner sees neither the member's runs nor their own runs from elsewhere); the owner in their direct chat may ask about any run. |
+| 11a.11 ⚠️ | With a sandbox preset other than `off`, as Owner: *"Write the text `hello` to `note.txt` in your workspace"*, then open **System & Security → General → Sandbox activity** and ask *"What did your last command change?"* | The record of that command shows a folded **Files changed (1)** with `note.txt`, its size in bytes and `created`. The bot answers from `sandbox_history` (`changedFiles`) and names the file. Records of jobs, files sent and runs from before the upgrade show no list. |
 
 ---
 

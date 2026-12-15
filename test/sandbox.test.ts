@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { detectArtifactMedia } from "../src/sandbox/artifact";
 import { createHash } from "node:crypto";
 import net from "node:net";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerSecret } from "../src/logger";
@@ -550,6 +550,24 @@ describe("member isolation and quotas", () => {
     settings.update({ sandboxCodeAllowNetwork: true, sandboxCodeTimeoutSec: 1 });
     expect((await sandbox.exec(command, {}, member)).exitCode).toBe(0);
     expect((await sandbox.exec("sleep 30", { timeoutSec: 600 }, member)).timedOut).toBe(true);
+  });
+
+  test.skipIf(!LINUX)("a directory's own size counts towards the quota, and one that has held too many entries is refused by name, unread", async () => {
+    const { sandbox, services } = toolFixture(true);
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2001", caps: ["code"] });
+    const root = sandbox.ensureRoot(member);
+    // Filled by long names and emptied again: the directory keeps its blocks.
+    const big = path.join(root, "cache");
+    mkdirSync(big);
+    for (let i = 0; lstatSync(big).size <= 1024 * 1024 && i < 20_000; i++) writeFileSync(path.join(big, `${String(i).padStart(6, "0")}${"n".repeat(240)}`), "");
+    for (const name of readdirSync(big)) rmSync(path.join(big, name));
+    if (lstatSync(big).size > 1024 * 1024) {
+      expect(() => sandbox.writeFile("more.txt", "x", member)).toThrow(/disk quota exceeded: the directory "cache"/);
+      await expect(sandbox.exec("true", {}, member)).rejects.toThrow(/too many entries/);
+      rmSync(big, { recursive: true });
+    }
+    sandbox.writeFile("more.txt", "x", member);
+    expect((await sandbox.exec("true", {}, member)).exitCode).toBe(0);
   });
 
   test.skipIf(!LINUX)("checks aggregate disk quota before writes and after commands", async () => {

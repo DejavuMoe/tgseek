@@ -192,6 +192,8 @@ export interface SandboxRun {
   runOrigin: SandboxRunOrigin; command: string; exitCode: number | null; status: SandboxRunStatus; limitExceeded: string | null;
   durationMs: number; stdoutHead: string; stdoutTail: string; stderrHead: string; stderrTail: string;
   artifactPath: string | null; artifactBytes: number | null; jobId: string | null; createdAt: number;
+  /** The files a command created or changed in its workspace; null where they were not compared. */
+  changes: { files: Array<{ path: string; bytes: number; change: "created" | "changed" }>; more: number; unknown?: boolean } | null;
 }
 /** A long-running sandbox job (SB-7). */
 export interface SandboxJob {

@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { containsRegisteredSecret, redact, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
-import { capBytes, capBytesEnd } from "../db/repo/sandbox-runs";
+import { capBytes, capBytesEnd, type SandboxRunChanges } from "../db/repo/sandbox-runs";
+import { CHANGES_DIR_MAX_BYTES, listWorkspace, workspaceChanges } from "./changes";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
@@ -165,6 +166,8 @@ export interface ExecResult {
    * `RECORD_TAIL_RAW_BYTES` raw bytes, redacted before any cut), for the record only, never shown to the model.
    */
   recordTail?: { stdout: string; stderr: string };
+  /** The files the command created or changed in its workspace (DU-51), for the record only, never shown to the model. */
+  changes?: SandboxRunChanges;
   /** The command was stopped for passing this limit. */
   limitExceeded?: SandboxLimit;
   /** Something the caller should know about how the command ran (a passed limit, a closed network route). */
@@ -642,7 +645,13 @@ export class SandboxRunner {
       const { argv, env, report, notice } = await this.plan({ command, root, mount, member, network, limits, settings, actor, isolated });
       // Aborted while the command was being prepared: nothing is started.
       opts.signal?.throwIfAborted();
-      const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
+      // DU-51: the workspace is listed before and after, so the record can say what the command left behind.
+      // While a long-running job writes into the same workspace the difference would not be this command's, and
+      // the tree may change under the listing: then nothing is compared and the record says so.
+      const shared = () => root === this.root && this.jobProcs.size > 0;
+      const before = shared() ? null : listWorkspace(root);
+      const ran = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
+      const result: ExecResult = { ...ran, changes: workspaceChanges(before, before && !shared() ? listWorkspace(root) : null) };
       if (opts.signal?.aborted) {
         try {
           opts.onStopped?.(result);
@@ -1319,7 +1328,15 @@ export class SandboxRunner {
 
   private assertQuota(root: string, delta = 0): void {
     // shortcut: checks between operations and a per-file shell limit, use a dedicated filesystem quota for a hard live cap.
-    let bytes = delta;
+    const over = () => new SandboxError("Sandbox disk quota exceeded (50 MiB per workspace).");
+    // The runtime reads a directory as a whole, and a directory keeps its size after its entries are removed. So a
+    // directory's own size counts towards the quota (which bounds what all of them together cost to read), and one
+    // too large to read is refused by name without being opened.
+    const tooLarge = (dir: string) => new SandboxError(
+      `Sandbox disk quota exceeded: the directory "${path.relative(root, dir) || "."}" holds or has held too many entries and has to be removed by the operator.`);
+    const rootSize = lstatSync(root).size;
+    if (rootSize > CHANGES_DIR_MAX_BYTES) throw tooLarge(root);
+    let bytes = delta + Math.max(rootSize, 4096) - 4096;
     const pending = [root];
     while (pending.length) {
       const dir = opendirSync(pending.pop()!);
@@ -1327,9 +1344,12 @@ export class SandboxRunner {
         for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
           const file = path.join(dir.path, entry.name);
           const stat = lstatSync(file);
-          bytes += Math.max(stat.isFile() ? stat.size : 0, 4096);
-          if (bytes > SANDBOX_CODE_DISK_BYTES) throw new SandboxError("Sandbox disk quota exceeded (50 MiB per workspace).");
-          if (stat.isDirectory()) pending.push(file);
+          bytes += Math.max(stat.isFile() || stat.isDirectory() ? stat.size : 0, 4096);
+          if (bytes > SANDBOX_CODE_DISK_BYTES) throw over();
+          if (stat.isDirectory()) {
+            if (stat.size > CHANGES_DIR_MAX_BYTES) throw tooLarge(file);
+            pending.push(file);
+          }
         }
       } finally {
         dir.closeSync();

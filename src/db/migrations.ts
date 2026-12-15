@@ -1054,6 +1054,19 @@ function applyV11(db: Db): void {
   addColumn(db, "lessons", "praised_count", "INTEGER NOT NULL DEFAULT 0");
 }
 
+/**
+ * v12 (tgseek v0.6.7): daily use.
+ *
+ * - `sandbox_runs` gains `changes_json`: the files a command created or changed
+ *   (names and sizes, bounded), empty for every earlier record.
+ * - `goals` gains `settings_json`: settings of a goal that are not its schedule
+ *   or its trigger (its active hours).
+ */
+function applyV12(db: Db): void {
+  addColumn(db, "sandbox_runs", "changes_json", "TEXT NOT NULL DEFAULT '{}'");
+  addColumn(db, "goals", "settings_json", "TEXT NOT NULL DEFAULT '{}'");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -1066,6 +1079,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 9, name: "plugin-sdk-2-2", sql: V9_PLUGIN_SDK, apply: applyV9 },
   { version: 10, name: "model-gateway", sql: V10_MODEL_GATEWAY, apply: applyV10 },
   { version: 11, name: "working-computer", sql: V11_WORKING_COMPUTER, apply: applyV11 },
+  { version: 12, name: "daily-use", sql: "SELECT 1;", apply: applyV12 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

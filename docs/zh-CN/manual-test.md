@@ -13,7 +13,7 @@
 - `test/e2e-v064.test.ts`（插件构建与批准、会话开关、命令、模型额度、记忆和开发上传）
 - `test/e2e-v065.test.ts`（模型路由、密钥轮换、提示词前缀、按需加载工具、权限委托和额度用尽提示）
 - `test/e2e-v066.test.ts`（复用技能脚本、按调用者隔离工作记录、定时目标的经验由所有者确认、事件触发不学习、重启中断通知、`sandbox_history` 隐私和只读命令 `/learned`）
-- `test/boot.test.ts`（含从 v0.6.5 升级至 v0.6.6 的数据库检查）
+- `test/boot.test.ts`（含从 v0.6.5 升级至最新结构的数据库检查）
 - `scripts/smoke.sh`（容器）
 
 ---
@@ -39,7 +39,7 @@
 
 | # | 操作 | 预期结果 |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 11`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
+| 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 12`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.6","setupRequired":true}`；启动宽限期后为 `healthy`。 |
@@ -344,6 +344,7 @@
 | 11a.8 ⚠️ | 启动一个耗时的后台任务，在运行时重启容器 | 重启后 **自动化 → 后台任务** 中该任务显示为`因重启中断`（历史保留），聊天里收到一条带 **重新运行** 的通知。其他成员按下不会生效；启动者按下只会启动一次新任务（再按会提示已经重新运行过）。先撤销启动者的 `task`，按下会被拒绝。 |
 | 11a.9 ⚠️ | 沙盒预设不是 `off` 时，所有者在私聊中：*"把 `sleep 120; echo done` 作为长任务运行"* | 机器人立即回复任务 ID；期间普通沙盒命令照常运行；**系统与安全 → 通用 → 沙箱活动** 列出它并提供 **停止**；结束时聊天收到通知，包含退出码、用时和最后几行输出。让目标或定时任务启动长任务会被拒绝。 |
 | 11a.10 ⚠️ | 在群里分别以所有者和拥有 `code` 的成员运行几条沙盒命令，然后各自问 *"我在沙盒里运行过什么？"* | **沙箱活动** 显示每条命令、每个长任务和每个发出的文件，输出已脱敏。在群里，成员和所有者都只能看到自己在该群的记录（所有者既看不到成员的记录，也看不到自己在别处的记录）；所有者在私聊里可以查询任何记录。 |
+| 11a.11 ⚠️ | 沙盒预设不是 `off` 时，所有者：*"在你的工作区里把文字 `hello` 写入 `note.txt`"*，然后打开 **系统与安全 → 通用 → 沙箱活动**，再问 *"你上一条命令改了什么？"* | 该命令的记录下有折叠的 **改动的文件（1）**，列出 `note.txt`、字节数和 `created`（新建）。机器人通过 `sandbox_history`（`changedFiles`）作答并说出这个文件。长任务、发出的文件和升级前的记录不显示列表。 |
 
 ---
 
