@@ -265,6 +265,8 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 - [x] **DU-5 · `/stop` and `/usage`.** Stop the answer being written for you; an owner sees the last 24 hours of model use.
 - [x] **DU-6 · Stickers on Telegram** (`channel-telegram` `2.4.0`: `tg_sticker`).
 - [x] **DU-7 · Gateway fixes**: provider reset times honoured, backups rest, embedding failures explained and retried once.
+- [x] **DU-8 · Scheduler, goal, digest and reminder fixes**: a recurring job cut short by a restart is not counted as failed; a digest of a busy period reads its recent end; a web push keeps what its links still list in its memory; resuming a goal starts its failure count over and only timed runs count; a reminder due while its channel is away waits.
+- [x] **DU-9 · Sandbox records never show half a protected value**: a job log is cut once as a whole or read as two windows that do not meet, and what a cut leaves of a protected value is dropped, for job logs and for command output past the output limit; the answer to **Run again** goes to its topic; a UTF-16 text file is not sent as audio.
 
 **Conversation control** (what other assistants have and people use every day)
 
@@ -303,6 +305,25 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 
 - [ ] **DU-50 · Workspace snapshots**: an owner keeps a named copy of their workspace and returns to it; bounded by the toolbox cap's accounting.
 - [ ] **DU-51 · What a command changed**: each sandbox record lists the files a command created or changed (names and sizes), shown in the file view.
+
+**Found while fixing, still open**
+
+- [ ] **DU-60 · A command after a mention** (`@Bot /stop`). A group that reaches the bot only by mention cannot use slash commands. Reading the mention back out of the message text is unsound (six review rounds on pull request #106, kept as a draft): OneBot writes the bot's group card into the text, Telegram marks a message as a mention from a `/cmd@bot` entity alone, and Feishu joins adjacent mentions without a space. Needs the driver to report the text with a leading mention of the assistant removed; that is a new optional field of the SDK's inbound message.
+- [ ] **DU-61 · A curfew whose unlock fails.** It is not tried again until its next daily edge, so the group stays muted for a day; deleting a locked curfew while the platform refuses the unlock drops the saved permissions for good. A retry was written and withdrawn: with several curfews in one group it could put back the wrong snapshot. Needs one lock record per group (who holds it, which permissions to restore) instead of one per job.
+- [ ] **DU-62 · A one-time job interrupted by a restart** is closed as failed and never runs. Running it again could repeat what it had already done (a second follow-up, a second post). Needs a decision between at most once (today) and at least once, or a record of the steps a run has finished.
+- [ ] **DU-63 · A stopped `sandbox_exec` leaves no record.** A command ended by `/stop`, a turn timeout or a cancelled background task is missing from `sandbox_history` and the console although it may have changed files. The record should be written with the status `cancelled` and what was captured.
+- [ ] **DU-64 · Job logs are never removed.** `.jobs/<id>.log` stays in the owner workspace after its record is pruned (30 days). Remove a log whose task row is gone, in the daily housekeeping.
+- [ ] **DU-65 · A reminder due while its channel is registered but not connected** (a OneBot instance waiting for its reverse WebSocket) is marked failed. Needs a way for a driver to say "not sent" apart from "may have been sent".
+- [ ] **DU-66 · A recurring job turned into a one-time job** keeps its old last-run time, so a missed run of the new schedule is not caught up after a restart.
+- [ ] **DU-67 · Channel plugins**: Feishu never marks a reply to the bot's own message (`replyTo.fromSelf`), so a reply does not wake it (to be checked against the platform); the last frame of a streamed preview can be dropped by the throttle on Discord and Slack; Telegram retries a draft as plain text inside the throttle window.
+- [ ] **DU-68 · One protected value inside another at a cut.** When a registered value contains a shorter registered value and a cut goes through the longer one, redaction changes the piece before it is recognised as half a value. Not worse than before DU-9; needs the half-value check to run on the text before redaction as well.
+- [ ] **DU-69 · Goals have no column for settings such as active hours** (DU-21): it needs the next schema migration (v12), together with DU-51.
+- [ ] **DU-70 · `usage` is not in the SDK's reserved command names**, so a plugin may still declare `/usage`; the core command wins. An SDK version change.
+
+**Not yet looked at**
+
+- [ ] **DU-80 · Read-only audits still to do**, the way DU-8 and DU-9 were found: memory (`src/memory/`), the knowledge base (`src/kb/`), learning (`src/learning/`), the plugin engine and SDK facade (`src/plugins/`, `src/sdk/`), MCP (`src/mcp/`), the console API (`src/web-admin/`) and the console itself.
+- [ ] **DU-81 · Verification owed for merged work**: an independent review of pull requests #100 to #108 and of the plugin repository's #17 to #19; tests for the Feishu preview sweep and the two Discord fixes of `channel-discord` `2.1.1`; the dashboard's "no price" cells seen in a browser; one run of `pnpm run accept:live` and of `docs/manual-test.md` against real platforms before `v0.6.7`.
 
 **Not planned** (looked at and declined): commands on the host or without confinement, a model approving its own commands, credentials in environment variables or files, identity or rule files a model may write, skills applied without the owner, platform adapters inside the core, sign-in with a consumer subscription, self-update.
 
