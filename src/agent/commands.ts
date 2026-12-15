@@ -60,11 +60,16 @@ export function parseCommand(text: string): ParsedCommand | null {
 export function afterOwnMention(text: string, handles: ReadonlyArray<string | undefined>): string {
   const trimmed = text.trimStart();
   const names = handles.filter((h): h is string => Boolean(h?.trim())).map((h) => h.trim()).sort((a, b) => b.length - a.length);
+  // A name that carries a slash cannot be told from a name followed by a command.
+  if (names.some((name) => name.includes("/"))) return text;
+  // The mention in front must be the only one: with another one further on, the channel's mark may be for that one,
+  // and the words in front somebody else's name or typed text.
+  const alone = (command: string): string => (command.replace(/^\S+/, "").includes("@") ? text : command);
   // A mention a platform writes by id: "<@123>" or "<@!123>".
   const byId = /^<@!?([^<>\s]{1,64})>/.exec(trimmed);
   if (byId) {
     const rest = trimmed.slice(byId[0].length);
-    return names.includes(byId[1]!) && /^\s+\//.test(rest) ? rest.trimStart() : text;
+    return names.includes(byId[1]!) && /^\s+\//.test(rest) ? alone(rest.trimStart()) : text;
   }
   if (!trimmed.startsWith("@")) return text;
   // Every name that fits must agree. Where one name continues another ("Seek" and "Seek Bot", or a name that carries
@@ -80,7 +85,7 @@ export function afterOwnMention(text: string, handles: ReadonlyArray<string | un
     if (found !== undefined && found !== command) return text;
     found = command;
   }
-  return found ?? text;
+  return found === undefined ? text : alone(found);
 }
 
 /** A command the conversation offers, before anyone was authorized. */

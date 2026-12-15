@@ -941,6 +941,12 @@ describe("a command right after a mention of the assistant", () => {
     expect(afterOwnMention("@seek_bot explain /forget me", ["seek_bot", "Seek_Bot Explain"])).toBe("@seek_bot explain /forget me");
     expect(afterOwnMention("@seek_bot /stop", ["seek_bot", "Seek_Bot Explain"])).toBe("/stop");
     expect(afterOwnMention("@seek_botx /stop", ["seek_bot"])).toBe("@seek_botx /stop");
+    expect(afterOwnMention("@123456 /help desk, hello", ["123456", "123456 /help desk"])).toBe("@123456 /help desk, hello");
+    // Another mention further on: the one in front may be someone else's name or typed text.
+    expect(afterOwnMention("@Seek /help @Seek", ["Seek"])).toBe("@Seek /help @Seek");
+    expect(afterOwnMention("<@4242> /stop - @tgseek_bot is this valid?", names)).toBe("<@4242> /stop - @tgseek_bot is this valid?");
+    // The command's own addressee is not another mention.
+    expect(afterOwnMention("@tgseek_bot /help@tgseek_bot", names)).toBe("/help@tgseek_bot");
   });
 
   test("the router matches it only when the channel marked the mention", async () => {
