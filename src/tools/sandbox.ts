@@ -14,6 +14,7 @@ import {
 import { readHistory, recordArtifact, recordCommand } from "../sandbox/records";
 import { SANDBOX_MAX_WRITE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type SandboxRunner } from "../sandbox/runner";
 import { SANDBOX_TIMEOUT_MAX_SEC } from "../settings";
+import { resolveChat, turnEnded } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
 
 export const SANDBOX_TOOL_NAMES = [
@@ -110,6 +111,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
     defineTool({
       name: "sandbox_read_file",
       activity: "code",
+      readOnly: true,
       description: "Read a text file in the sandbox workspace (UTF-8, up to 64 KiB; sensitive information is redacted). path is relative to the workspace.",
       schema: z.object({ path: relPath }),
       ...ACCESS,
@@ -128,6 +130,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
     defineTool({
       name: "sandbox_list_files",
       activity: "code",
+      readOnly: true,
       description: "List the files and subdirectories (type and size) in a directory of the sandbox workspace. path is relative to the workspace, default the root.",
       schema: z.object({ path: relPath.optional() }),
       ...ACCESS,
@@ -151,9 +154,10 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
     defineTool({
       name: "sandbox_send_file",
       description:
-        "Send a file from the workspace to the current conversation, up to 10 MiB: charts and images (PNG/JPEG/WebP) as photos, GIF as an animation, MP3/OGG etc. as audio, MP4/WebM as video, PDF, CSV, text etc. as files. The default kind=auto decides from the file content; when the platform does not support that type it falls back to sending a file. Sensitive information in text files is redacted before sending. A caption may be added.",
+        "Send a file from the workspace to the current conversation, up to 10 MiB (50 MiB for an owner): charts and images (PNG/JPEG/WebP) as photos, GIF as an animation, MP3/OGG etc. as audio, MP4/WebM as video, PDF, CSV, text etc. as files. The default kind=auto decides from the file content; when the platform does not support that type it falls back to sending a file. Sensitive information in text files is redacted before sending. A caption may be added. An owner may name a channel the bot administers to post the file there instead (a video, an image, a document).",
       schema: z.object({
         path: relPath,
+        channel: z.coerce.string().trim().min(1).max(200).optional().describe("Owner only: post to this channel instead of the current conversation (@username, name or chat_id)"),
         kind: z.enum(ARTIFACT_KINDS).optional().describe("How to send it, default auto"),
         caption: z.string().trim().max(1024).optional().describe("Caption shown under the file"),
       }),
@@ -161,11 +165,24 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       visible,
       execute: (args, ctx) => guarded(async () => {
         const { name, bytes } = runner.readArtifact(args.path, ctx);
-        const filename = ctx.services.privacy.forModel(name, ctx.isOwnerDm);
+        // Elsewhere is an owner's decision alone, and only a channel the bot may post to (as `channel_publish`).
+        let target = ctx.scope.key;
+        let channel: string | undefined;
+        if (args.channel !== undefined) {
+          if (!ctx.caller.isOwner) throw new ToolError("Only an owner can send a file to a channel. Leave channel out to send it here.");
+          const cfg = await resolveChat(ctx, args.channel, { post: true, types: ["channel"] });
+          target = cfg.scopeKey;
+          channel = cfg.title;
+        }
+        // The turn was stopped or ran out of time while the channel was looked up: nothing is published after that.
+        if (turnEnded(ctx)) throw new ToolError("The turn was stopped; the file was not sent.");
+        const elsewhere = target !== ctx.scope.key;
+        // What the owner sees unmasked in their own direct chat is masked again for any other audience.
+        const filename = ctx.services.privacy.forModel(name, ctx.isOwnerDm && !elsewhere);
         const media = detectArtifactMedia(filename, bytes, args.kind);
-        const opts = ctx.turn?.threadId ? { threadId: ctx.turn.threadId } : {};
+        const opts = !elsewhere && ctx.turn?.threadId ? { threadId: ctx.turn.threadId } : {};
         const upload = (kind: typeof media.kind) =>
-          ctx.services.port.sendMedia(ctx.scope.key, { kind, bytes, filename, mime: media.mime, ...(args.caption ? { caption: redact(args.caption) } : {}) }, opts);
+          ctx.services.port.sendMedia(target, { kind, bytes, filename, mime: media.mime, ...(args.caption ? { caption: redact(args.caption) } : {}) }, opts);
         try {
           let kind = media.kind;
           let messageId: string;
@@ -178,7 +195,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
             messageId = await upload(kind);
           }
           recorded(ctx, () => recordArtifact(ctx.services.repos.sandboxRuns, ctx, { path: args.path, bytes: bytes.byteLength, ok: true }, scrub(ctx)));
-          return { sent: true, kind, filename, messageId };
+          return { sent: true, kind, filename, messageId, ...(elsewhere ? { channel } : {}) };
         } catch (err) {
           recorded(ctx, () => recordArtifact(ctx.services.repos.sandboxRuns, ctx, { path: args.path, bytes: bytes.byteLength, ok: false }, scrub(ctx)));
           if (err instanceof ChannelUnsupportedError || err instanceof OutboundValidationError) throw new ToolError(err.message);

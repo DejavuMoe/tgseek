@@ -70,10 +70,11 @@ function fixture() {
   repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: `${mock.url}v1`, apiKey: API_KEY, enabled: true, extraHeaders: { "x-vendor": "configured" } });
   repos.providers.upsert({ id: "google", protocol: "gemini", baseUrl: `${mock.url}v1beta`, apiKey: API_KEY, enabled: true, extraHeaders: {} });
   const llm = new LlmRegistry(repos, silentLog);
-  const multimodal = new MultimodalClient(llm, repos);
+  const warnings: Array<{ message: string; data: unknown }> = [];
+  const multimodal = new MultimodalClient(llm, repos, { warn: (message: string, data?: unknown) => { warnings.push({ message, data }); } });
   const assign = (slot: MultimodalSlotName, modelId: string = slot, providerId = "gateway") =>
     repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
-  return { repos, mock, seen, assign, llm, multimodal };
+  return { repos, mock, seen, assign, llm, multimodal, warnings };
 }
 
 test("OpenAI-compatible slots use provider auth and the multipart, speech, image and embeddings endpoints", async () => {
@@ -158,7 +159,7 @@ test("image URL downloads use the provider's proxy and omit provider credentials
 });
 
 test("unassigned slots and failed egress degrade safely", async () => {
-  const { assign, multimodal, seen, repos } = fixture();
+  const { assign, multimodal, seen, repos, warnings } = fixture();
   expect(await multimodal.transcribe(AUDIO, {})).toBeNull();
   expect(await multimodal.embed("query")).toBeNull();
   await expect(multimodal.synthesize("test")).rejects.toThrow(ToolError);
@@ -167,7 +168,12 @@ test("unassigned slots and failed egress degrade safely", async () => {
 
   assign("embedding", "failing");
   expect(await multimodal.embed("query")).toBeNull();
-  expect(repos.usage.summarize(0).bySlot[0]).toMatchObject({ calls: 1, failures: 1 });
+  // A server error is tried once more before the model rests.
+  expect(repos.usage.summarize(0).bySlot[0]).toMatchObject({ calls: 2, failures: 2 });
+  // The log says which model and why (a status), never the body of the refusal, which quoted the key here.
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]!.data).toEqual({ model: "gateway/failing", reason: "The model request failed (HTTP 503)." });
+  expect(JSON.stringify(warnings)).not.toContain(API_KEY);
   const settings = new RuntimeSettings(repos.settings);
   settings.update({ proxyRouting: { ...settings.values.proxyRouting, providers: { gateway: "proxy" } } });
   const router = new ProxyRouter({ settings });
@@ -176,7 +182,8 @@ test("unassigned slots and failed egress degrade safely", async () => {
   cleanups.push(async () => { setLlmEgress(null); await router.stop(); });
   assign("embedding");
   expect(await multimodal.embed("blocked")).toBeNull();
-  expect(seen).toHaveLength(1);
+  // Still only the two attempts of the failing model above: the blocked request never left.
+  expect(seen).toHaveLength(2);
 });
 
 test("an authorized turn transcribes incoming and replied audio, skips oversize and redacts", async () => {
@@ -259,7 +266,7 @@ test("a backup embedding model has its own index key and cannot answer a request
   const backup = multimodal.memoryEmbedder()!;
   expect(backup.model).not.toBe(pinned.model);
   expect(await backup.embed("index")).toEqual(new Float32Array([0, 0.25, 1]));
-  expect(seen.map((r) => r.path)).toEqual(["/v1/embeddings", "/v1beta/models/vectors:embedContent"]);
+  expect(seen.map((r) => r.path)).toEqual(["/v1/embeddings", "/v1/embeddings", "/v1beta/models/vectors:embedContent"]);
   llm.clearCooldown("gateway");
   expect(multimodal.memoryEmbedder()!.model).toBe(pinned.model);
   expect(await multimodal.embed("probe")).toEqual(new Float32Array([0, 0.25, 1]));

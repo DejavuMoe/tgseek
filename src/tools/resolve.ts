@@ -133,6 +133,14 @@ function localMatch(ctx: ToolContext, ref: ChatRef): { cfg: ChatConfig | null; l
  * Turns "@channel", a chat id, a scope key or a known title into a stored
  * chat. Throws a ToolError whose text the model can relay.
  */
+/**
+ * Whether the turn the tool runs in was stopped or ran out of time. Asked right before a step that cannot be taken
+ * back (a post to another chat): what was not sent yet when the caller stopped is not sent.
+ */
+export function turnEnded(ctx: ToolContext): boolean {
+  return Boolean(ctx.cancelled?.() || ctx.limits?.signal?.aborted);
+}
+
 export async function resolveChat(ctx: ToolContext, input: string, opts: ResolveOptions = {}): Promise<ChatConfig> {
   const { repos, port } = ctx.services;
   const { instanceId } = ctx.scope;
