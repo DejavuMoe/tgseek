@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A recurring job cut short by a restart is not counted as failed**, so restarts no longer move it towards its automatic pause.
+- **A digest of a very busy period covers its recent end.** With more than 5,000 messages in the window, the digest read the oldest ones and left out the latest.
+- **A web push with several links no longer repeats old entries.** New entries of a busy feed pushed a quiet feed's entries out of the job's memory, and they were then pushed again as new.
+- **A goal resumed after three failures gets three tries again.** One more failure paused it at once; failed runs started by hand or by an event no longer count towards the pause. Resuming is listed among the goal's runs.
+- **A reminder that is due while its channel is restarting waits** and is posted when the channel is back, instead of being marked as failed.
 - **An embedding model that is rate-limited rests as long as its provider asked** (`Retry-After`, `Retry-After-Ms`) instead of a fixed minute, so search by meaning is not tried again too early and refused again.
 - **A channel's set-up hint survives a restart of the instance.** What a driver reports while it starts (its account, a problem such as Telegram's group privacy mode) is no longer replaced by a bare "running" when the instance is saved, restarted or its plugin upgraded, so the dashboard hint stays.
 - **A model without a price is not shown as free.** `/usage` and the dashboard's usage tables say "no price" for a model whose calls could not be priced, and `/usage` names the tokens its cost leaves out.

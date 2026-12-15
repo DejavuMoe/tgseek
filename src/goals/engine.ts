@@ -49,6 +49,8 @@ const RUN_TIMEOUT_MS = 300_000;
 const RETRY_DELAY_MS = 5 * 60_000;
 /** Consecutive failed timed runs after which a goal is paused. */
 const MAX_CONSECUTIVE_FAILURES = 3;
+/** Asks the store for every run it keeps of a goal (the store bounds it). */
+const ALL_RUNS = 1_000;
 const MAX_EVENT_CONTEXT_CHARS = 2_000;
 const RECENT_RUNS_IN_PROMPT = 5;
 const DUE_BATCH = 20;
@@ -318,7 +320,11 @@ export class GoalEngine {
       const resumed = goal.status !== "active";
       if (cadence > 0 && (cadenceChanged || (resumed && goal.nextWakeAt === null))) next.nextWakeAt = now + cadence * 60_000;
     }
-    return goals.update(id, next, now)!;
+    const updated = goals.update(id, next, now)!;
+    if (goal.status === "paused" && status === "active") {
+      goals.recordRun({ goalId: id, trigger: "manual", status: "skipped", summary: td("goals.run.resumed"), startedAt: now, finishedAt: now });
+    }
+    return updated;
   }
 
   // ---- one wakeup -----------------------------------------------------------------
@@ -509,8 +515,14 @@ export class GoalEngine {
     if (!fresh) return null;
     const patch: GoalPatch = {};
     if (timed && fresh.status === "active" && fresh.nextWakeAt === goal.nextWakeAt) {
-      const previous = this.deps.repos.goals.runs(goal.id, MAX_CONSECUTIVE_FAILURES - 1);
-      if (previous.length === MAX_CONSECUTIVE_FAILURES - 1 && previous.every((r) => r.status === "failed")) {
+      // Failed timed runs in a row, newest first. A failed event or manual run neither counts nor ends the row; any
+      // other run ends it, and so does resuming the goal (recorded as a run), which starts the count over.
+      let streak = 0;
+      for (const run of this.deps.repos.goals.runs(goal.id, ALL_RUNS)) {
+        if (run.status !== "failed") break;
+        if (run.trigger === "heartbeat" || run.trigger === "followup") streak++;
+      }
+      if (streak >= MAX_CONSECUTIVE_FAILURES - 1) {
         patch.status = "paused";
         patch.nextWakeAt = null;
         reason = td("goals.run.pausedAfterFailures", { reason, n: MAX_CONSECUTIVE_FAILURES });
