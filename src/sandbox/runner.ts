@@ -383,7 +383,8 @@ function openEnd(redacted: string): string {
 function openStart(redacted: string): string {
   const out = redacted.slice(unfinishedSecretHead(redacted));
   const line = out.indexOf("\n");
-  return line !== -1 && line < EDGE_LINE_CHARS ? out.slice(line + 1) : out;
+  // (Not when that would leave nothing: a short read whose only line break ends it.)
+  return line !== -1 && line < EDGE_LINE_CHARS && line + 1 < out.length ? out.slice(line + 1) : out;
 }
 
 export class SandboxRunner {

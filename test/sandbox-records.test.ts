@@ -364,6 +364,9 @@ describe("recording sandbox commands (SB-8)", () => {
         }
       }
     }
+    // A short read of a log that ends in one long line still returns its end.
+    writeFileSync(path.join(dir, `${id}.log`), `${"\u65e5\u5fd7".repeat(2000)}\n`);
+    expect(Buffer.byteLength(sandbox.jobLog(id, 0, 256)!.tail)).toBeGreaterThan(200);
     // A log up to two parts long is kept whole and once: the tail starts where the head ended.
     for (const size of [6000, 8192, 9000, 12_000, 16_384, 17_000, 30_000]) {
       const numbered = Array.from({ length: size / 8 }, (_, i) => String(i).padStart(7, "0")).join("\n") + "\n";
