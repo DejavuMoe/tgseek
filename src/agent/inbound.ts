@@ -746,6 +746,9 @@ export class InboundPipeline {
     // Nor is what they forward, or the name of another account that happens to contain the word.
     if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
     if (command) {
+      // `/stop` means the answer on screen now: one that starts while the command is being checked is not it.
+      const lane = turnQueueKey(scope, uid, msg.threadId);
+      const aimed = this.live.get(lane);
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
@@ -769,6 +772,7 @@ export class InboundPipeline {
           caller: { id: uid, name: sender.name, isOwner, isAdmin, caps, ...(limitedTools.length ? { tools: limitedTools } : {}), ...(bounds ? { bounds } : {}) },
           messageId: msg.messageId,
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
+          stop: () => aimed !== undefined && this.live.get(lane) === aimed && aimed.stop(),
         }), "command");
         return;
       }

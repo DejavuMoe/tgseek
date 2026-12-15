@@ -236,6 +236,8 @@ export class VerifyPool {
   /** A question in `locale` (the verified chat's language; default: the installation's). */
   take(locale: Locale = defaultLocale()): VerifyQuestion {
     const shelf = this.shelf(locale);
+    // A language verification really uses gets a full library, however few an owner once asked for.
+    shelf.target = Math.max(shelf.target, Math.min(POOL_MAX, Math.max(1, this.capacity)));
     const keep = Math.min(NO_REPEAT, Math.floor(shelf.entries.length / 2));
     const lately = new Set(keep ? shelf.asked.slice(-keep) : []);
     const fresh = shelf.entries.filter((e) => !lately.has(e.question));

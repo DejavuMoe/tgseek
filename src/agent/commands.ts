@@ -72,6 +72,8 @@ export interface CommandCall {
     bounds?: { maxMuteSec?: number | null; deleteWindowMin?: number | null };
   };
   messageId: string;
+  /** `/stop` only: stops the answer that was being written when the command arrived, and no later one. */
+  stop?: () => boolean;
   threadId?: string;
 }
 
@@ -320,7 +322,7 @@ export class CommandRouter {
   private stop(call: CommandCall, locale: Locale): string {
     // Admins posting as the group share one lane: one of them must not stop another's answer.
     const mine = call.scope.type === "dm" || call.caller.id !== null;
-    const stopped = mine && (this.deps.stopTurn?.(call.scope, call.caller.id, call.threadId) ?? false);
+    const stopped = mine && (call.stop ? call.stop() : this.deps.stopTurn?.(call.scope, call.caller.id, call.threadId) ?? false);
     return t(locale, stopped ? "chat.command.stop.done" : "chat.command.stop.none");
   }
 
