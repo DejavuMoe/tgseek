@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.6` released on `master`, schema `v11` (unreleased: `v12`) (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.7` released on `master`, schema `v12` (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.1` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -252,7 +252,7 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 
 ### 2.4 `v0.6.7` proposal — Daily Use
 
-> **Status**: proposed on 2026-12-14 from the maintainer's field report on `v0.6.6` and a comparison with other self-hosted assistants (Hermes Agent, OpenClaw). Items marked done are on `master`, unreleased. The maintainer's decisions of 2026-12-15 are listed below; ids are `DU-`.
+> **Status**: proposed on 2026-12-14 from the maintainer's field report on `v0.6.6` and a comparison with other self-hosted assistants (Hermes Agent, OpenClaw). Items marked done shipped on 2026-12-15 as `v0.6.7`; the open ones are carried forward. The maintainer's decisions of 2026-12-15 are listed below; ids are `DU-`.
 
 `v0.6.6` works, but daily use still stumbles over small things: the bot has to be addressed for what is plainly a request to it, a running answer cannot be stopped, a quota failure reads like an outage, and the console asks for too many confirmations in too many places. This milestone is about those, not about new subsystems.
 
@@ -303,7 +303,7 @@ Small things noticed on the way and not done (none blocks a release):
 - No test drives `/skill` through the real `SkillManager` (scoped skills, plugin skills); the rule is shared with `skill_read`, which is tested.
 - DU-77 is done. Decided by the maintainer on 2026-12-15: DU-41 follows the in-place feedback of the copy button on their blog; DU-76 follows usual practice (fold a repeated proposal into the pending one); DU-12 and DU-15 are built in `v0.6.7`; the maintainer runs DU-81 on real platforms later; `v0.6.7` is released once these are merged.
 
-**Already done (unreleased)**
+**Done (released in `v0.6.7`)**
 
 - [x] **DU-1 · Self-service without a wake word.** A message that is, as a whole, a request for a self-service action the group switched on wakes the bot (rules only, `selfRequest`).
 - [x] **DU-2 · A stored library of join-verification questions** with **generate N** / **rotate N** (`sys_verify_questions`).
