@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A sandbox command you stopped is in the record.** A command ended by `/stop`, by the end of a turn's time or by a cancelled background task was missing from the sandbox activity and from `sandbox_history`. It is now listed as cancelled, with what it printed until then.
+- **Old sandbox job logs are removed.** The log of a long-running job (`.jobs/<id>.log` in the owner's workspace) stayed for good; it is now removed in the daily housekeeping once the job's record is gone, 30 days after the job ended.
 - **What the bot learned about how to answer you is no longer forgotten after half a year.** An entry of your profile such as "answer me in Chinese" was archived as unused after 180 days although every answer followed it.
 - **A skill you chose to keep is not proposed for disabling again every night.** In learning mode `confirm`, declining the proposal now holds until the skill is used or changed again.
 - **Undoing an approved lesson no longer removes an earlier lesson with the same text.**

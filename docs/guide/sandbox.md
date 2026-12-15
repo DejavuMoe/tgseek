@@ -101,7 +101,7 @@ A single command lasts at most ten minutes. For a large download, a build, or a 
 
 - Owners only, and only from the owner's own live conversation or the owner's own background task. A goal, a scheduled job, or work started by an event never starts one.
 - At most one hour per job, at most two running at a time. A job runs beside ordinary commands with the same confinement and limits.
-- Its output goes to a log file in the owner's workspace (`.jobs/<id>.log`). The bot can read the end of it, list jobs and stop one.
+- Its output goes to a log file in the owner's workspace (`.jobs/<id>.log`). The bot can read the end of it, list jobs and stop one. The log is removed together with the job's record, 30 days after the job ended; copy what you want to keep.
 - When a job ends, the conversation that started it gets a notice with how it ended, the duration and the last lines.
 - A job does not survive a restart. It is marked **interrupted**, and its conversation gets one notice. If the exact command was stored, a **Run again** button appears that only whoever started it can press; the permissions are checked again first, and a job runs only for someone who is still an owner while the sandbox is still on.
 

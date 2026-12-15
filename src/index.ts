@@ -635,7 +635,7 @@ async function main(): Promise<void> {
     chatTurnTimeoutSec: () => settings.values.chatTurnTimeoutSec,
   });
   verification.onMemberPassed = (scopeKey, userId) => inbound.memberVerified(scopeKey, userId);
-  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection: learning.reflection, learning, compaction: nightlyCompaction });
+  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection: learning.reflection, learning, compaction: nightlyCompaction, sandboxJobs });
   settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
     setDefaultLocale(next.defaultLocale);
