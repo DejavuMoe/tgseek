@@ -161,13 +161,18 @@ export class TurnTranscript {
     }
   }
 
-  /** The message (or instruction) that started the turn. */
-  user(content: string, messageId?: string | null): void {
+  /**
+   * The message (or instruction) that started the turn. `more` marks a request that was more than its words
+   * (a picture, a file, a voice message, a reply to another message): only the words are kept here.
+   */
+  user(content: string, messageId?: string | null, more = false): void {
     const { authority } = this.lane;
+    // Always written: a record without it (made before `/retry` existed) is not known to be words only.
+    const meta = { ...(authority ? { auth: authority } : {}), more };
     this.write(
       "user",
       content,
-      { messageId: messageId ?? null, ...(authority ? { meta: { auth: authority } } : {}) },
+      { messageId: messageId ?? null, meta },
       (text) => clipChars(text, MAX_STORED_TEXT_CHARS),
     );
   }
