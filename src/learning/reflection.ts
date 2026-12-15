@@ -512,6 +512,8 @@ export class ReflectionService {
         report.rejected++;
         continue;
       }
+      // A proposal that joined one already waiting is neither new nor refused.
+      if (result.status === "pending" && result.folded) continue;
       stored++;
       if (result.status === "added") report.lessonsAdded++;
       else if (result.status === "pending") report.pending++;

@@ -522,7 +522,7 @@ export class LearningPipeline {
         { author: { origin, scopeKey: turn.scopeKey, userId: turn.callerId }, source: "turn", eventSource: "turn", evidence, untrusted, trusted },
       );
       report.lessons.push(result);
-      if (result.status === "added" || result.status === "updated" || result.status === "pending") stored++;
+      if (result.status === "added" || result.status === "updated" || (result.status === "pending" && !result.folded)) stored++;
     }
     const revision = plan.skillRevision;
     if (revision && skillIds.includes(revision.skillId) && this.deps.skills) {
