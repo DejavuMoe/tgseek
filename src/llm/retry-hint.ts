@@ -26,6 +26,19 @@ export function retryAfterHeaderMs(value: string | null | undefined, now: number
   return Number.isNaN(at) ? undefined : clamp(at - now);
 }
 
+/**
+ * The wait a provider's response headers name: `Retry-After-Ms` (milliseconds, the more exact of the two where a
+ * provider sends both), then `Retry-After`.
+ */
+export function retryAfterHeadersMs(headers: { get(name: string): string | null }, now: number): number | undefined {
+  const exact = headers.get("retry-after-ms")?.trim();
+  if (exact && /^\d+(?:\.\d+)?$/.test(exact)) {
+    const ms = clamp(Number(exact));
+    if (ms !== undefined) return ms;
+  }
+  return retryAfterHeaderMs(headers.get("retry-after"), now);
+}
+
 /** The wait an error text names ("resets in 43m", "try again in 20s"), in milliseconds. */
 export function retryAfterTextMs(text: string | undefined): number | undefined {
   const span = text ? SPAN_RE.exec(text)?.[1] : undefined;

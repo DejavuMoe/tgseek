@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_RETRY_HINT_MS, retryAfterHeaderMs, retryAfterTextMs } from "../src/llm/retry-hint";
+import { MAX_RETRY_HINT_MS, retryAfterHeaderMs, retryAfterHeadersMs, retryAfterTextMs } from "../src/llm/retry-hint";
 
 describe("how long a provider asks to wait", () => {
   test("reads the spans providers write in an error text", () => {
@@ -29,5 +29,13 @@ describe("how long a provider asks to wait", () => {
     expect(retryAfterHeaderMs("Wed, 21 Oct 2015 07:28:00 GMT", Date.parse("2015-10-21T08:00:00Z"))).toBeUndefined();
     expect(retryAfterHeaderMs("soon", 0)).toBeUndefined();
     expect(retryAfterHeaderMs(null, 0)).toBeUndefined();
+  });
+
+  test("prefers Retry-After-Ms, the more exact header, and falls back to Retry-After", () => {
+    expect(retryAfterHeadersMs(new Headers({ "retry-after-ms": "1500", "retry-after": "2" }), 0)).toBe(1_500);
+    expect(retryAfterHeadersMs(new Headers({ "retry-after-ms": "soon", "retry-after": "2" }), 0)).toBe(2_000);
+    expect(retryAfterHeadersMs(new Headers({ "retry-after-ms": "0", "retry-after": "3" }), 0)).toBe(3_000);
+    expect(retryAfterHeadersMs(new Headers({ "retry-after-ms": String(90 * 86_400_000) }), 0)).toBe(MAX_RETRY_HINT_MS);
+    expect(retryAfterHeadersMs(new Headers(), 0)).toBeUndefined();
   });
 });
