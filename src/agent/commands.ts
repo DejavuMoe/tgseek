@@ -59,7 +59,6 @@ export function parseCommand(text: string): ParsedCommand | null {
  */
 export function afterOwnMention(text: string, handles: ReadonlyArray<string | undefined>): string {
   const trimmed = text.trimStart();
-  // The longest name first: "Seek Bot" before "Seek".
   const names = handles.filter((h): h is string => Boolean(h?.trim())).map((h) => h.trim()).sort((a, b) => b.length - a.length);
   // A mention a platform writes by id: "<@123>" or "<@!123>".
   const byId = /^<@!?([^<>\s]{1,64})>/.exec(trimmed);
@@ -68,16 +67,20 @@ export function afterOwnMention(text: string, handles: ReadonlyArray<string | un
     return names.includes(byId[1]!) && /^\s+\//.test(rest) ? rest.trimStart() : text;
   }
   if (!trimmed.startsWith("@")) return text;
+  // Every name that fits must agree. Where one name continues another ("Seek" and "Seek Bot", or a name that carries
+  // a word or a command of its own), the words after the shorter one may be the sender's: no command then.
+  let found: string | undefined;
   for (const name of names) {
     // Compared piece by piece: lower-casing may change a name's length.
     if (trimmed.slice(1, name.length + 1).toLowerCase() !== name.toLowerCase()) continue;
-    // The longest name that fits decides: what follows a full name is never read again as part of a shorter one.
-    // A name that itself carries a command cannot be told from a shorter name followed by one: no command then.
-    if (/\s\//.test(name)) return text;
     const rest = trimmed.slice(name.length + 1);
-    return /^\s+\//.test(rest) ? rest.trimStart() : text;
+    if (rest !== "" && !/^\s/.test(rest)) continue;
+    if (!/^\s+\//.test(rest)) return text;
+    const command = rest.trimStart();
+    if (found !== undefined && found !== command) return text;
+    found = command;
   }
-  return text;
+  return found ?? text;
 }
 
 /** A command the conversation offers, before anyone was authorized. */
