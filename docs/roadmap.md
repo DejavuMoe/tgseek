@@ -275,7 +275,7 @@ Steps 1 and 2 of the order of work are done. Everything below is merged into `ma
 
 - Merged: DU-71 to DU-75 (#113), DU-63 and DU-64 (#114), `/new` (DU-10, #115), `/retry` (DU-11, #116), `/skill` (DU-13, #117), and `/model` (DU-14). The last commit of #117 (a request keeps its own lines, a suggestion of its review) was pushed after the review and was not reviewed again.
 - The draft #106 (text-based mention stripping) is closed without merging: DU-60 replaced it.
-- Since then: steps 2 and 3 of the next steps are done (the command names are reserved and a command after a mention is reported by the driver, SDK 2.2.1; five official channel plugins report it). DU-61 (the curfew lock record and unlock retry) and DU-62 (the interrupted one-time job) are done, and so is `/think` (the second half of DU-14). Schema v12 with DU-51 and the goal settings column (DU-69) is done; DU-21 (active hours) is done. Not started: step 6, the console (DU-40, DU-43, then DU-41 after the interaction is agreed).
+- Since then: steps 2 and 3 of the next steps are done (the command names are reserved and a command after a mention is reported by the driver, SDK 2.2.1; five official channel plugins report it). DU-61 (the curfew lock record and unlock retry) and DU-62 (the interrupted one-time job) are done, and so is `/think` (the second half of DU-14). Schema v12 with DU-51 and the goal settings column (DU-69) is done; DU-21 (active hours) is done. Step 6, the console: DU-40 (the menu in three groups) is done; DU-43 is next, then DU-41 after the interaction is agreed.
 
 What the reviews found and what was done about it:
 
@@ -289,7 +289,7 @@ What the reviews found and what was done about it:
 3. **The SDK field for text after a leading mention (DU-60): done.** `InboundMessage.textAfterMention` and `commandTextOf` in the core; `channel-telegram` `2.4.2`, `channel-discord` `2.1.4`, `channel-slack` `2.1.2`, `channel-feishu` `2.1.2` and `channel-onebot` `2.0.2` set it from the platform's own mark (an entity, the mention markup, the mention record, the `at` segment). `channel-wecom` already removes the leading mention and `channel-weixin` has no group mentions, so five plugins changed, not six. The draft #106 is closed. Not tried on a live platform yet (DU-81).
 4. **The curfew lock record (DU-61) and the interrupted one-time job (DU-62): done.**
 5. **Schema v12: done** (DU-51 and the goal settings column, DU-69). The migration, DU-51 and DU-21 (active hours, in `goals.settings_json`) exist. The reasoning effort per conversation (`/think`) is not part of it: conversation settings are JSON in `chat_configs`.
-6. **Console**: DU-40, DU-43; DU-41 after the interaction is agreed.
+6. **Console**: DU-40 done; DU-43 next; DU-41 after the interaction is agreed.
 
 Small things noticed on the way and not done (none blocks a release):
 
@@ -343,7 +343,7 @@ Small things noticed on the way and not done (none blocks a release):
 
 **Console**
 
-- [ ] **DU-40 · Menu in three groups**: *Conversations* (chats, access, memory, knowledge, learning), *Assistant* (persona, models, skills, tools, automation, plugins, channels), *System* (security, network, sandbox, logs, backup). Today's pages keep their addresses.
+- [x] **DU-40 · Menu in three groups**: after the Dashboard, *Conversations* (access, memory and chats, learning), *Assistant* (persona, models, skills, automation, extensions, MCP servers, channels), *System* (general, account, vault, network, web search, playground). Each link opens a page or one of its tabs; today's pages keep their addresses and their tabs. What has no address of its own today (the knowledge base, the sandbox, logs, backup) stays inside its page.
 - [ ] **DU-41 · Hold to delete instead of a confirmation dialog and a toast**: a destructive button fills while held and acts when full; the result is shown in place, next to what changed. To be confirmed with the maintainer against the recording they named.
 - [ ] **DU-42 · Hints that cost nothing.** Hints are already computed from stored state without a model call. Missing: dismissing a single hint for good, kept in the service instead of the browser.
 - [ ] **DU-43 · Logs page**: recurring errors folded into one line with a count and the first and last time.
