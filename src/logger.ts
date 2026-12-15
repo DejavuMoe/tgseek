@@ -161,6 +161,23 @@ export function unfinishedSecretTail(text: string): number {
 }
 
 /**
+ * How many characters at the start of `text` are the end of a registered secret without being all of it: what a
+ * text read from the middle of a file may have begun inside.
+ */
+export function unfinishedSecretHead(text: string): number {
+  let longest = 0;
+  for (const s of secrets) {
+    for (let n = Math.min(text.length, s.length - 1); n > longest; n--) {
+      if (s.endsWith(text.slice(0, n))) {
+        longest = n;
+        break;
+      }
+    }
+  }
+  return longest;
+}
+
+/**
  * Masks registered secrets and credential-shaped strings. Log lines use
  * `<redacted…>` markers; pass `mask` for text bound for chats (it must be
  * HTML-safe and contain no `$`).

@@ -23,6 +23,9 @@ function ascii(bytes: Uint8Array, from: number, to: number): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset + start, Math.max(0, Math.min(to, bytes.byteLength) - start)).toString("latin1");
 }
 
+/** `FF FE` opens a UTF-16 text file (its byte order mark), which also reads as the start of an MPEG audio frame. */
+const utf16 = (second: number): boolean => second === 0xfe;
+
 /** Content type by magic bytes; undefined when the bytes are not a recognised media format. */
 function sniff(bytes: Uint8Array): { family: Family; mime: string } | undefined {
   const b0 = bytes[0];
@@ -38,7 +41,7 @@ function sniff(bytes: Uint8Array): { family: Family; mime: string } | undefined 
   }
   if (b0 === 0x1a && b1 === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return { family: "video", mime: "video/webm" };
   if (ascii(bytes, 0, 4) === "OggS") return { family: "audio", mime: "audio/ogg" };
-  if (ascii(bytes, 0, 3) === "ID3" || (b0 === 0xff && b1 !== undefined && (b1 & 0xe0) === 0xe0)) return { family: "audio", mime: "audio/mpeg" };
+  if (ascii(bytes, 0, 3) === "ID3" || (b0 === 0xff && b1 !== undefined && (b1 & 0xe0) === 0xe0 && !utf16(b1))) return { family: "audio", mime: "audio/mpeg" };
   if (ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "WAVE") return { family: "audio", mime: "audio/wav" };
   if (ascii(bytes, 0, 4) === "fLaC") return { family: "audio", mime: "audio/flac" };
 }

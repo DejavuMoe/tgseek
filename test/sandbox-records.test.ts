@@ -330,6 +330,56 @@ describe("recording sandbox commands (SB-8)", () => {
     writeFileSync(path.join(dir, `${id}.log`), "short");
     expect(sandbox.jobLog(id, 4096, 4096)).toMatchObject({ head: "short", tail: "" });
     expect(sandbox.jobLog(id, 0, 4096)).toMatchObject({ tail: "short" });
+    // Many long protected values: redaction shortens what was read below the size of a part, so the cut that hid a
+    // window's open edge no longer does. No piece of the value may be left, and no line may be kept twice.
+    const long = Array.from({ length: 32 }, (_, i) => `q${i.toString(36)}Z${(i * 7).toString(36)}`).join("-");
+    registerSecret(long);
+    for (const size of [5000, 8300, 9000, 17_000, 20_000, 40_000]) {
+      for (const lead of [0, 37, 111]) {
+        let body = "x".repeat(lead);
+        for (let i = 0; body.length < size; i++) body += `L${String(i).padStart(5, "0")} ${long}\n`;
+        writeFileSync(path.join(dir, `${id}.log`), body);
+        for (const part of [sandbox.jobLog(id, 4096, 4096)!, sandbox.jobLog(id, 0, 4096)!]) {
+          const shown = `${part.head}\n${part.tail}`;
+          for (let at = 0; at + 12 <= long.length; at += 3) expect(shown).not.toContain(long.slice(at, at + 12));
+          const lines = shown.split("\n").filter((line) => /^L\d{5} /.test(line));
+          expect(new Set(lines).size).toBe(lines.length);
+        }
+      }
+    }
+    // A value of several lines behind a line prefix, and a value that begins as it ends: trimming the open edge must
+    // not cut a whole value in two.
+    const pem = `-----BEGIN PRIVATE KEY-----\n${Array.from({ length: 4 }, (_, i) => `${i}aZ9`.repeat(16)).join("\n")}\n-----END PRIVATE KEY-----`;
+    const mirrored = `x${"Qw3e".repeat(15)}x__x`;
+    registerSecret(pem);
+    registerSecret(mirrored);
+    for (const [value, unit] of [[pem, `2026-12-15T10:00:00Z key=${pem}\n`], [pem, `${pem} <- printed by step 7\n`], [mirrored, `${mirrored} `]] as const) {
+      for (let shift = 0; shift < unit.length; shift += 1) {
+        writeFileSync(path.join(dir, `${id}.log`), ".".repeat(shift) + unit.repeat(Math.ceil(30_000 / unit.length)) + ".".repeat(unit.length - shift));
+        for (const part of [sandbox.jobLog(id, 4096, 4096)!, sandbox.jobLog(id, 0, 4096)!]) {
+          const shown = `${part.head}\u0000${part.tail}`;
+          for (let at = 0; at + 12 <= value.length; at += 2) {
+            if (shown.includes(value.slice(at, at + 12))) throw new Error(`a piece of the value is shown (shift ${shift}, offset ${at})`);
+          }
+        }
+      }
+    }
+    // A short read of a log that ends in one long line still returns its end.
+    writeFileSync(path.join(dir, `${id}.log`), `${"\u65e5\u5fd7".repeat(2000)}\n`);
+    expect(Buffer.byteLength(sandbox.jobLog(id, 0, 256)!.tail)).toBeGreaterThan(200);
+    // A log up to two parts long is kept whole and once: the tail starts where the head ended.
+    for (const size of [6000, 8192, 9000, 12_000, 16_384, 17_000, 30_000]) {
+      const numbered = Array.from({ length: size / 8 }, (_, i) => String(i).padStart(7, "0")).join("\n") + "\n";
+      writeFileSync(path.join(dir, `${id}.log`), numbered);
+      const part = sandbox.jobLog(id, 4096, 4096)!;
+      expect(Buffer.byteLength(part.head)).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(part.tail)).toBeLessThanOrEqual(4096);
+      if (size <= 8192) expect(part.head + part.tail).toBe(numbered);
+      else expect(part.head.length + part.tail.length).toBeLessThan(numbered.length);
+      expect(part.tail).toEndWith(numbered.slice(-64));
+      const lines = `${part.head}\n${part.tail}`.split("\n").filter((line) => line.length === 7);
+      expect(new Set(lines).size).toBe(lines.length);
+    }
   });
 });
 
@@ -542,7 +592,7 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
 
     // The service stopped while this one ran.
     repos.durableTasks.insert({
-      id: "bg_deadbeef", kind: "background", scopeKey: GROUP_SCOPE, instanceId: "main", chatId: "-100123", title: "Long survey",
+      id: "bg_deadbeef", kind: "background", scopeKey: GROUP_SCOPE, instanceId: "main", chatId: "-100123", title: "Long survey", threadId: "t5",
       payload: { prompt: "Survey the archive.", timeoutSec: 600 }, caller: { id: "7", name: "u7", isOwner: false, caps: ["chat", "task"] }, status: "running",
     });
     expect(recovery.markInterrupted().map((t) => t.id)).toEqual(["bg_deadbeef"]);
@@ -570,6 +620,8 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     await token.run(scopeFromKey(GROUP_SCOPE), "7");
     expect(repos.durableTasks.list({ kind: "background" })).toHaveLength(3);
     expect(fake.sentTexts).toContain(t(locale, "chat.task.rerun.already"));
+    // The answer to a press goes to the topic the notice was posted in.
+    expect(fake.sent.at(-1)?.opts?.threadId).toBe("t5");
   });
 
   test("Run again checks the starter's live capabilities: revoked authority runs nothing", async () => {
