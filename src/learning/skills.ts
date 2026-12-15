@@ -762,6 +762,10 @@ export class SkillLifecycle {
       if (!reason) continue;
       const pending = this.deps.repos.learningEvents.latestFor("skill", skill.id, "pending");
       if (pending?.action === "disable") continue;
+      // Declined by the owner: not asked again until the skill was used or changed since (an expired proposal is asked again).
+      const declined = this.deps.repos.learningEvents.latestFor("skill", skill.id, "rejected");
+      if (declined?.action === "disable" && declined.resolvedBy !== "expired"
+        && (declined.resolvedAt ?? declined.createdAt) >= Math.max(skill.lastUsedAt ?? 0, skill.updatedAt)) continue;
       const base = {
         kind: "skill" as const, action: "disable" as const, scopeKey: "global", targetId: skill.id, origin: "owner" as const,
         source: "skill-lifecycle" as const, summary: `${skill.id}: ${reason === "unused" ? "not used for 90 days" : "its recent uses keep failing"}`,

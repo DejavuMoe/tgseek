@@ -231,7 +231,20 @@ export class OutcomesRepo {
     return this.claimBit(turnId, feedback < 0 ? 4 : 8);
   }
 
-  /** `feedback_counted` bits: 1 corrected counted, 2 praised counted, 4 corrected confidence applied, 8 praised confidence applied. */
+  /** Claims the one failure a turn's skills are charged for a thumbs-down, however often it is taken back and given again. */
+  claimFeedbackSkillFailure(turnId: string): boolean {
+    return this.claimBit(turnId, 16);
+  }
+
+  /** Claims the one trace a reaction of one polarity leaves for a turn. */
+  claimFeedbackTrace(turnId: string, feedback: -1 | 1): boolean {
+    return this.claimBit(turnId, feedback < 0 ? 32 : 64);
+  }
+
+  /**
+   * `feedback_counted` bits: 1 corrected counted, 2 praised counted, 4 corrected confidence applied, 8 praised confidence
+   * applied, 16 skill failure charged, 32 disliked trace written, 64 liked trace written.
+   */
   private claimBit(turnId: string, bit: number): boolean {
     return this.db
       .query("UPDATE turn_outcomes SET feedback_counted = feedback_counted | ? WHERE turn_id = ? AND (feedback_counted & ?) = 0")

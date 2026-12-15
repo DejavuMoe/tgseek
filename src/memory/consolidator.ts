@@ -111,8 +111,12 @@ function dedupeScope(repos: Repos, scopeKey: string, now: number): { expired: nu
   const { memories } = repos;
   const expired = memories.purgeExpiredInScope(scopeKey, now);
   let archived = 0;
-  for (const stale of memories.listUnused(scopeKey, now - ARCHIVE_UNUSED_MS, ARCHIVE_MAX_CONFIDENCE, 500, now)) {
-    if (memories.retire(scopeKey, stale.id, "unused", { at: now })) archived++;
+  // A person's profile is put into their turns without being recalled, so nothing marks its entries as used: they
+  // are never archived for want of use.
+  if (!isProfileScopeKey(scopeKey)) {
+    for (const stale of memories.listUnused(scopeKey, now - ARCHIVE_UNUSED_MS, ARCHIVE_MAX_CONFIDENCE, 500, now)) {
+      if (memories.retire(scopeKey, stale.id, "unused", { at: now })) archived++;
+    }
   }
   const groups = new Map<string, Memory[]>();
   for (const m of memories.listForConsolidation(scopeKey, 5000, now)) {
@@ -247,11 +251,16 @@ export function applyMergePlan(repos: Repos, scopeKey: string, candidates: reado
     // Re-read: the row must still exist, be non-pinned and belong to the scope.
     const live = members.map((m) => memories.get(scopeKey, m.id));
     if (live.some((m) => !m || m.pinned)) continue;
+    // A rule comes only from someone who may set it (invariant 3): a rule is merged only with rules, and a model's
+    // plan never turns anything else into one.
+    const rules = live.filter((m) => m!.category === "rule").length;
+    if (rules > 0 && rules < live.length) continue;
     const keeper = live.reduce((a, b) => (a!.id > b!.id ? a : b))!;
+    const category = rules > 0 ? "rule" : group.category === "rule" ? keeper.category : group.category;
     const dup = memories.findDuplicate(scopeKey, group.mergedFact, now);
     if (dup && !ids.includes(dup.id)) continue;
     for (const id of ids) used.add(id);
-    memories.update(scopeKey, keeper.id, { fact: group.mergedFact, category: group.category, updatedAt: now });
+    memories.update(scopeKey, keeper.id, { fact: group.mergedFact, category, updatedAt: now });
     let supersedes = 0;
     for (const m of live) {
       if (m!.id === keeper.id) continue;

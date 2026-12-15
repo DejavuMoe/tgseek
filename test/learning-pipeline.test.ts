@@ -274,6 +274,13 @@ describe("pipeline: reactions", () => {
     expect(h.traces(t.turnId)).toEqual([expect.objectContaining({ kind: "feedback", ok: false, summary: "disliked the reply" })]);
     expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.7);
     expect(h.repos.skills.get("release-notes")?.recentFails).toBe(1);
+    // Taken back and given again: still one failure for the skill and one trace.
+    for (let i = 0; i < 4; i++) {
+      expect(react({ removed: ["👎"] })).toBe(true);
+      expect(react({ added: ["👎"] })).toBe(true);
+    }
+    expect(h.repos.skills.get("release-notes")?.recentFails).toBe(1);
+    expect(h.traces(t.turnId)).toHaveLength(1);
   });
 
   test("the full current set wins over added and removed; removing a reaction takes back only what a reaction said", () => {

@@ -327,7 +327,8 @@ export class LearningPipeline {
     const { outcomes, traces, skills } = this.deps.repos;
     if (!outcomes.setFeedback(outcome.turnId, feedback, source)) return false;
     if (feedback === 0) return true;
-    if (this.traces()) {
+    // A correction in words is evidence each time; a reaction leaves one trace per turn and polarity.
+    if (this.traces() && (source === "message" || outcomes.claimFeedbackTrace(outcome.turnId, feedback))) {
       const corrected = feedback < 0 && source === "message";
       traces.record({
         scopeKey: outcome.scopeKey, callerIsOwner: by.origin === "owner", callerId: by.userId, origin: by.origin, turnId: outcome.turnId,
@@ -341,7 +342,7 @@ export class LearningPipeline {
     if (outcome.lessons.length > 0 && this.deps.repos.outcomes.claimFeedbackAdjustment(outcome.turnId, feedback)) {
       this.deps.lessons.onTurnFeedback(outcome.lessons, feedback, now);
     }
-    if (feedback < 0 && outcome.skills.length && outcome.status === "ok") skills.markFailed(outcome.skills);
+    if (feedback < 0 && outcome.skills.length && outcome.status === "ok" && outcomes.claimFeedbackSkillFailure(outcome.turnId)) skills.markFailed(outcome.skills);
     return true;
   }
 

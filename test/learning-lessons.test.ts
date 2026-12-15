@@ -151,6 +151,19 @@ describe("lessons: propose", () => {
     expect(lessons.propose(cand("Use metric units in every answer"), ctx())).toEqual({ status: "refused", reason: "off" });
   });
 
+  test("approving a proposal for a lesson that already exists names no lesson, so undoing it retires nothing", () => {
+    const { lessons, repos, ledger } = setup({ mode: "confirm" });
+    const first = lessons.propose(cand("Quote dates in ISO format"), ctx());
+    const second = lessons.propose(cand("Quote dates in ISO format"), ctx());
+    if (first.status !== "pending" || second.status !== "pending") throw new Error("expected pending");
+    const kept = repos.lessons.get(Number(ledger.approve(first.event.id, "admin").targetId))!;
+    const twin = ledger.approve(second.event.id, "admin");
+    expect(twin.targetId ?? "").toBe("");
+    expect(repos.lessons.list()).toHaveLength(1);
+    expect(() => ledger.undo(twin.id, "admin")).toThrow();
+    expect(repos.lessons.get(kept.id)).toMatchObject({ retiredAt: null });
+  });
+
   test("approval never widens a stored proposal beyond what its origin may write", () => {
     const { ledger, repos } = setup({ mode: "confirm" });
     const forged = (origin: "member" | "moderator") => ledger.record({
