@@ -26,13 +26,16 @@ import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "../scope";
 import { PluginToolError } from "../sdk/errors";
 
 /** The commands the core answers itself, in the order `/help` lists them. */
-export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "retry", "stop", "usage"] as const;
+export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "retry", "skill", "stop", "usage"] as const;
 export type CoreCommand = (typeof CORE_COMMANDS)[number];
 
 const COMMAND_RE = /^\/([A-Za-z][A-Za-z0-9_]{0,31})(?:@([A-Za-z0-9_.-]{1,64}))?(?:\s+([\s\S]*))?$/;
 /** Longest reply a failing plugin command may put into the chat. */
 const ERROR_CHARS = 500;
 /** `/learned`: items shown per section, and characters per item. */
+/** How many skills `/skill` lists, and how much of each. */
+export const SKILL_LIST_ITEMS = 30;
+export const SKILL_LIST_CHARS = 160;
 export const LEARNED_ITEMS = 8;
 export const LEARNED_ITEM_CHARS = 200;
 const LEARNED_FETCH = 100;
@@ -85,6 +88,8 @@ export interface CommandRouterDeps {
   repos: Pick<Repos, "settings" | "episodes" | "lessons" | "memories"> & Partial<Pick<Repos, "usage">>;
   /** Ends the reply being written for a caller in their own lane (`/stop`); absent: nothing can be stopped. */
   stopTurn?: (scope: Scope, callerId: string | null, threadId?: string) => boolean;
+  /** The skills enabled for a conversation (`/skill`); absent: none. */
+  skills?: { activeFor(scopeKey: string): Array<{ id: string; name: string; description: string }> } | null;
   /** Starts a fresh context for a caller (`/new`, `startFreshContext`); absent: the command says it is unavailable. */
   freshContext?: (scope: Scope, callerId: string | null, threadId?: string) => { lane: boolean; conversation: boolean };
   now?: () => number;
@@ -149,6 +154,8 @@ export class CommandRouter {
         else if (matched.name === "stop") await this.say(call, this.stop(call, locale));
         // Reached only when the caller's lane holds no request: one that exists runs as a turn (`InboundPipeline`).
         else if (matched.name === "retry") await this.say(call, t(locale, call.resend ? "chat.command.retry.resend" : "chat.command.retry.none"));
+        // Reached without a request, or with a skill that is not enabled here: a request for one that is runs as a turn.
+        else if (matched.name === "skill") await this.say(call, this.skills(call, matched.parsed.args, locale));
         else if (matched.name === "new") await this.say(call, await this.fresh(call, locale));
         else if (matched.name === "usage") await this.say(call, this.usage(call, locale));
         else await this.say(call, this.forget(call, matched.parsed.args, locale));
@@ -348,6 +355,20 @@ export class CommandRouter {
     if (stopped) await call.settled?.();
     this.deps.freshContext(call.scope, call.caller.id, call.threadId);
     return t(locale, dm ? "chat.command.new.dm" : "chat.command.new.group");
+  }
+
+  /** `/skill`: the skills enabled for this conversation and how to ask for one. Skills are prompt text; this grants nothing. */
+  private skills(call: CommandCall, args: string, locale: Locale): string {
+    const active = this.deps.skills?.activeFor(call.scope.key) ?? [];
+    if (active.length === 0) return t(locale, "chat.command.skill.empty");
+    const [id = ""] = args.split(/\s+/);
+    const known = active.some((skill) => skill.id === id.toLowerCase());
+    const lines = [id && !known ? t(locale, "chat.command.skill.unknown", { id: escapeHtml(id.slice(0, 64)) }) : t(locale, "chat.command.skill.usage")];
+    for (const skill of active.slice(0, SKILL_LIST_ITEMS)) {
+      lines.push(`• <code>${escapeHtml(skill.id)}</code> — ${escapeHtml(`${skill.name}: ${skill.description}`.replace(/\s+/g, " ").slice(0, SKILL_LIST_CHARS))}`);
+    }
+    if (active.length > SKILL_LIST_ITEMS) lines.push(t(locale, "chat.command.skill.more", { n: active.length - SKILL_LIST_ITEMS }));
+    return lines.join("\n");
   }
 
   /** `/usage`: model calls, tokens and cost of the last 24 hours, for an owner in their direct chat. */

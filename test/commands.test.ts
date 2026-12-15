@@ -282,6 +282,7 @@ describe("/help", () => {
       `/forget — ${t("en", "chat.command.help.forget")}`,
       `/new — ${t("en", "chat.command.help.new")}`,
       `/retry — ${t("en", "chat.command.help.retry")}`,
+      `/skill — ${t("en", "chat.command.help.skill")}`,
       `/stop — ${t("en", "chat.command.help.stop")}`,
       "/hello <code>&lt;name&gt;</code> — Greets &lt;you&gt; in English",
     ]);
@@ -701,6 +702,7 @@ describe("the command menu", () => {
       { name: "forget", description: t("en", "chat.command.help.forget") },
       { name: "new", description: t("en", "chat.command.help.new") },
       { name: "retry", description: t("en", "chat.command.help.retry") },
+      { name: "skill", description: t("en", "chat.command.help.skill") },
       { name: "stop", description: t("en", "chat.command.help.stop") },
       { name: "hello", description: "Hello in English" },
     ]);
@@ -711,7 +713,9 @@ describe("the command menu", () => {
 
 // ---------------------------------------------------------------- through the inbound pipeline
 
-function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void } = {}) {
+type ListedSkill = { id: string; name: string; description: string };
+
+function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void; skills?: (scopeKey: string) => ListedSkill[] } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -727,9 +731,11 @@ function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => vo
   const commands = new CommandRouter({
     repos, port, profiles: new ProfileStore(repos), hooks, log: silentLog,
     freshContext: (scope, callerId, threadId) => startFreshContext(repos, scope, callerId, threadId),
+    ...(opts.skills ? { skills: { activeFor: opts.skills } } : {}),
   });
   const inboundPipeline = new InboundPipeline({
     timeZone: "UTC", repos, port, llm, auth, admins, executor, services, tasks, shutdown: shutdown.signal, log: silentLog, commands, hooks,
+    ...(opts.skills ? { skills: { catalogFor: () => null, activeFor: opts.skills } } : {}),
     verification: {
       startMemberVerification: async () => undefined,
       startJoinRequestVerification: async () => undefined,
@@ -946,6 +952,43 @@ describe("/retry", () => {
     await p.deliver("/retry");
     expect(p.llm.calls).toHaveLength(1);
     expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+    p.shutdown.abort();
+  });
+});
+
+describe("/skill", () => {
+  const said = (p: ReturnType<typeof pipeline>) => JSON.stringify(p.llm.calls.at(-1)!.messages);
+  const NOTES: ListedSkill = { id: "release-notes", name: "Release Notes", description: "Writes <release> notes" };
+  // Enabled in the owner's direct chat only.
+  const skills = (scopeKey: string) => (scopeKey === OWNER_DM ? [NOTES] : []);
+
+  test("a request for a skill enabled here runs as a turn that is told to read it; the request is what is recorded", async () => {
+    const p = pipeline({ compaction: true, skills });
+    await p.deliver("/skill release-notes write the notes for 1.2");
+    expect(p.llm.calls).toHaveLength(1);
+    expect(said(p)).toContain("the sender sent /skill release-notes");
+    expect(said(p)).toContain("skill_read");
+    expect(said(p)).toContain("write the notes for 1.2");
+    expect(p.repos.sessionEvents.laneTurns(OWNER_DM, 1)[0]!.events.find((e) => e.kind === "user")!.content).toBe("write the notes for 1.2");
+    p.shutdown.abort();
+  });
+
+  test("without a request, or for a skill that is not enabled here, code answers with the list and no model runs", async () => {
+    const p = pipeline({ compaction: true, skills });
+    await p.deliver("/skill");
+    expect(p.fake.sentTexts.at(-1)).toContain(t(defaultLocale(), "chat.command.skill.usage"));
+    expect(p.fake.sentTexts.at(-1)).toContain("<code>release-notes</code> — Release Notes: Writes &lt;release&gt; notes");
+    await p.deliver("/skill release-notes");
+    expect(p.fake.sentTexts.at(-1)).toContain(t(defaultLocale(), "chat.command.skill.usage"));
+    await p.deliver("/skill <b>nope</b> do something");
+    expect(p.fake.sentTexts.at(-1)).toContain(t(defaultLocale(), "chat.command.skill.unknown", { id: "&lt;b&gt;nope&lt;/b&gt;" }));
+    expect(p.llm.calls).toHaveLength(0);
+
+    // The same skill is not enabled in the group: asking for it there runs nothing.
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    await p.deliver("/skill release-notes write the notes", sender(ALICE, { name: "Alice" }), { chatId: GROUP_ID, chatType: "group", chatTitle: "Test Group" });
+    expect(p.llm.calls).toHaveLength(0);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.skill.empty"));
     p.shutdown.abort();
   });
 });

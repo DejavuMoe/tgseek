@@ -475,7 +475,7 @@ export interface InboundDeps {
   /** Context compaction (the summary of older talk). Defaults to a compactor on the `digest` slot; null disables it. */
   compactor?: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
   /** Catalog of the `SKILL.md` skills active in a scope (progressive disclosure through `skill_read`). */
-  skills?: { catalogFor(scopeKey: string, opts?: { query?: string }): string | null } | null;
+  skills?: { catalogFor(scopeKey: string, opts?: { query?: string }): string | null; activeFor?(scopeKey: string): Array<{ id: string }> } | null;
   /** Saves uploaded files into the caller's sandbox workspace (`.inbox/`) when the caller may use the sandbox. */
   sandbox?: Pick<SandboxRunner, "canUse" | "stageUpload"> | null;
   /** Curated notes injected whole: a conversation's `MEMORY.md`, and for owner turns `USER.md`. */
@@ -553,6 +553,8 @@ interface TurnInput {
   caller: PromptInput["caller"];
   /** `/retry`: `msg.text` is the caller's last request of this lane, run again. */
   retry?: boolean;
+  /** `/skill`: `msg.text` is the request; the skill of this id, enabled for the conversation, is to be read for it. */
+  skillId?: string;
 }
 
 /** Said to the model before the request a `/retry` repeats. */
@@ -762,6 +764,8 @@ export class InboundPipeline {
     // `/retry`: the caller's last request in their own lane, run again as an ordinary turn (set below).
     let retry: string | null = null;
     let resend = false;
+    // `/skill <id> <request>`: the request, run as an ordinary turn that is told which skill to read.
+    let skilled: { id: string; text: string } | null = null;
     if (command) {
       // `/stop` means the answer on screen now: one that starts while the command is being checked is not it.
       const lane = turnQueueKey(scope, uid, msg.threadId);
@@ -773,9 +777,16 @@ export class InboundPipeline {
         if (last === "resend") resend = true;
         else retry = last;
       }
+      if (caps.has("chat") && command.kind === "core" && command.name === "skill") {
+        // Only a skill that is enabled for this conversation, looked up here and not by the model; with anything
+        // else the router answers with the list.
+        const [id = "", ...rest] = command.parsed.args.split(/\s+/);
+        const text = rest.join(" ").trim();
+        if (text && this.deps.skills?.activeFor?.(scope.key).some((skill) => skill.id === id.toLowerCase())) skilled = { id: id.toLowerCase(), text };
+      }
       // The request goes the way of any message from here on: the queue, the rate limit, the budget, and the
       // capabilities the caller holds now. It addresses the bot like a mention does.
-      if (retry !== null) wake = scope.type === "dm" ? "dm" : "mention";
+      if (retry !== null || skilled !== null) wake = scope.type === "dm" ? "dm" : "mention";
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
       else if (caps.has("chat")) {
         const isOwner = auth.isOwner(scope.instanceId, uid);
@@ -807,7 +818,7 @@ export class InboundPipeline {
       }
     }
     const goals = this.deps.goals;
-    if (goals && hasText && retry === null) {
+    if (goals && hasText && retry === null && skilled === null) {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
       this.background(async () => goals.onInboundMessage(event), "goal event trigger");
     }
@@ -863,8 +874,9 @@ export class InboundPipeline {
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
     const input: TurnInput = {
       // The command's own message stays the one that is answered; its words are those of the request.
-      msg: retry === null ? msg : { ...msg, text: retry, replyTo: undefined },
+      msg: retry !== null ? { ...msg, text: retry, replyTo: undefined } : skilled ? { ...msg, text: skilled.text } : msg,
       ...(retry === null ? {} : { retry: true }),
+      ...(skilled ? { skillId: skilled.id } : {}),
       me,
       scope,
       caps,
@@ -967,11 +979,13 @@ export class InboundPipeline {
       createdAt: msg.timestampMs,
     };
     // What the turn works on and records is the request, not the word `/retry`.
-    const trigger: StoredMessage = t.retry ? { ...found, content: msg.text } : found;
+    const trigger: StoredMessage = t.retry || t.skillId ? { ...found, content: msg.text } : found;
     const persona = personaFor(repos.settings, scope.key);
     // Notes that do not depend on which history is shown; the reply notes are added per assembly.
     const annotations: string[] = [];
     if (t.retry) annotations.push(`${RETRY_NOTE} ${indentBody(msg.text)}`);
+    // The id was checked against the skills enabled here; reading it still goes through `skill_read` and its own check.
+    if (t.skillId) annotations.push(`[note: the sender sent /skill ${t.skillId}: read the skill "${t.skillId}" with skill_read first and follow it for this request. The request:] ${indentBody(msg.text)}`);
     let images: LlmImagePart[] = [];
     const candidates = [...(msg.images ?? []), ...(msg.replyTo?.images ?? [])];
     if (candidates.length) {
