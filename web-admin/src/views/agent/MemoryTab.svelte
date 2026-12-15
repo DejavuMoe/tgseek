@@ -1,13 +1,14 @@
 <script lang="ts">
   import Badge from "../../components/Badge.svelte";
+  import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Segmented from "../../components/Segmented.svelte";
   import Tabs from "../../components/Tabs.svelte";
   import { api, errorText } from "../../lib/api";
-  import { chatKind, relative } from "../../lib/format";
+  import { chatKind, count, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { AclRule, Chat, PurgeResult } from "../../lib/types";
+  import type { AclRule, Chat, EpisodeScope, PurgeResult, SessionScope } from "../../lib/types";
   import { confirmDiscard, toast } from "../../lib/ui.svelte";
   import ContextBudgetDrawer from "./ContextBudgetDrawer.svelte";
   import ConversationDrawer from "./ConversationDrawer.svelte";
@@ -76,6 +77,42 @@
   }
   void loadPeopleCount();
 
+  // Session records: the conversations that have any, with how many turns or work records each holds.
+  let turnScopes = $state<SessionScope[]>([]);
+  let episodeScopes = $state<EpisodeScope[]>([]);
+  let recordsLoaded = $state(false);
+  let recordsError = $state("");
+  /** The conversation whose records are shown. */
+  let recordScope = $state("");
+  async function loadRecordScopes() {
+    try {
+      const [turns, episodes] = await Promise.all([api<{ scopes: SessionScope[] }>("sessions"), api<{ scopes: EpisodeScope[] }>("episodes/scopes")]);
+      turnScopes = turns.scopes;
+      episodeScopes = episodes.scopes;
+      recordsError = "";
+    } catch (err) {
+      recordsError = errorText(err);
+    } finally {
+      recordsLoaded = true;
+    }
+  }
+  const recordRail = $derived.by(() => {
+    const titles = new Map(turnScopes.map((s) => [s.scopeKey, s.title]));
+    const rows = sessTab === "turns"
+      ? turnScopes.map((s) => ({ scopeKey: s.scopeKey, n: s.turns, lastAt: s.lastAt }))
+      : episodeScopes.map((s) => ({ scopeKey: s.scopeKey, n: s.episodes, lastAt: s.lastAt }));
+    return rows.map((row) => {
+      const known = chats.find((c) => c.scopeKey === row.scopeKey);
+      return { ...row, chat: known, name: known ? chatName(known) : titles.get(row.scopeKey) || row.scopeKey };
+    });
+  });
+  // The conversation shown is always one of the list: the first when the chosen one has no record of this kind.
+  $effect(() => {
+    if (mode !== "sessions" || !recordsLoaded) return;
+    if (!recordRail.some((row) => row.scopeKey === recordScope)) recordScope = recordRail[0]?.scopeKey ?? "";
+  });
+  const recordChat = $derived(recordRail.find((row) => row.scopeKey === recordScope) ?? null);
+
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return q ? chats.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.toLowerCase().includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q)) : chats;
@@ -104,6 +141,7 @@
   async function switchMode(next: Mode) {
     if (mode === next || !(await confirmDiscard())) return;
     mode = next;
+    if (next === "sessions") void loadRecordScopes();
     // People have no knowledge base of their own: the knowledge view opens on the global one.
     if (next !== "structured" && selected === "people") selected = "global";
   }
@@ -121,6 +159,11 @@
   async function switchSessTab(next: SessTab) {
     if (sessTab === next || !(await confirmDiscard())) return;
     sessTab = next;
+  }
+
+  function pickRecordScope(next: string) {
+    recordScope = next;
+    if (window.matchMedia("(max-width: 860px)").matches) workspace?.scrollIntoView({ block: "start" });
   }
 
   async function purged(result: PurgeResult) {
@@ -171,7 +214,24 @@
           </button>
         {/if}
       </div>
-      {#if mode !== "sessions"}
+      {#if mode === "sessions"}
+        <div class="rail-group">
+          <div class="rail-heading"><span>{t("sess.rail")}</span><span class="tnum">{recordRail.length}</span></div>
+        </div>
+        <div class="rail-list">
+          {#each recordRail as row (row.scopeKey)}
+            <button class="rail-item" type="button" aria-current={recordScope === row.scopeKey} onclick={() => pickRecordScope(row.scopeKey)} title={row.scopeKey}>
+              <Icon name={chatIcon(row.chat?.chatType ?? "group")} />
+              <span class="truncate grow">{row.name}</span>
+              <span class="meta tnum">{count(row.n)}</span>
+            </button>
+          {:else}
+            {#if !recordsLoaded}<p class="rail-note" role="status">{t("common.loading")}</p>
+            {:else if recordsError}<p class="rail-note">{t("common.loadFailedWith", { error: recordsError })}</p>
+            {:else}<p class="rail-note">{t(sessTab === "turns" ? "sess.empty" : "ep.empty")}</p>{/if}
+          {/each}
+        </div>
+      {:else}
       <div class="rail-group">
         <div class="rail-heading"><span>{t("mem.rail")}</span><span class="tnum">{query.trim() ? t("mem.railCount", { shown: filtered.length, total: chats.length }) : chats.length}</span></div>
         <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("mem.search")} aria-label={t("mem.search")} bind:value={query} /></div>
@@ -194,9 +254,17 @@
 
     <section class="workspace" bind:this={workspace}>
       {#if mode === "sessions"}
+        <div class="workspace-header">
+          {#if recordChat?.chat}{@render chatHeader(recordChat.chat)}
+          {:else}<div class="stack"><h2 class="truncate">{recordChat?.name ?? t("sess.mode")}</h2>{#if recordChat}<span class="cell-sub"><span class="mono">{recordChat.scopeKey}</span></span>{/if}</div>{/if}
+        </div>
         <Tabs label={t("sess.tabs")} value={sessTab} onchange={switchSessTab} options={[{ value: "turns", label: t("sess.tab.turns") }, { value: "episodes", label: t("sess.tab.episodes") }]} />
         <div class="workspace-body">
-          {#if sessTab === "turns"}<SessionsPanel />{:else}<EpisodesPanel {chats} />{/if}
+          {#key recordScope + "|" + sessTab + "|" + revision}
+            {#if sessTab === "episodes"}<EpisodesPanel scope={recordScope} onchanged={() => void loadRecordScopes()} />
+            {:else if recordScope}<SessionsPanel scope={recordScope} />
+            {:else if recordsLoaded}<div class="card"><Empty icon="inbox" title={t("sess.empty")} hint={t("sess.emptyHint")} /></div>{/if}
+          {/key}
         </div>
       {:else if mode === "markdown"}
         <div class="workspace-header">

@@ -35,7 +35,8 @@ import { MAX_MANUAL_FALLBACKS, type FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
 import type { LlmRegistry } from "../llm/registry";
-import type { MultimodalClient } from "../llm/multimodal";
+import { LlmError } from "../llm/types";
+import { mediaKindOf, type MultimodalClient } from "../llm/multimodal";
 import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
@@ -1067,6 +1068,24 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (id && action === "test" && method === "POST") {
       found(repos.providers.get(id));
       const { modelId } = await read(req, z.object({ modelId: name }));
+      // A speech, transcription, image or embedding model is tested on its own endpoint: a chat request says nothing
+      // about it. What it is for comes from the slot that uses it, else from its name.
+      const uses = (slot: (typeof MODEL_SLOTS)[number]) => {
+        const row = repos.providers.getSlot(slot);
+        return !!row && [{ providerId: row.providerId, modelId: row.modelId }, ...row.fallbacks].some((ref) => ref.providerId === id && ref.modelId === modelId);
+      };
+      const kind = MULTIMODAL_SLOTS.find(uses) ?? (TEXT_MODEL_SLOTS.some(uses) ? null : mediaKindOf(modelId));
+      if (kind && deps.multimodal) {
+        const started = performance.now();
+        try {
+          const { latencyMs } = await deps.multimodal.probe(kind, req.signal, { providerId: id, modelId });
+          llm.clearCooldown(id);
+          return json({ ok: true, kind, steps: [{ name: kind, ok: true, latencyMs }] });
+        } catch (err) {
+          if (!(err instanceof ToolError) && !(err instanceof LlmError)) throw err;
+          return json({ ok: false, kind, steps: [{ name: kind, ok: false, latencyMs: Math.round(performance.now() - started), detail: redact(errorText(err, locale)).slice(0, 300) }] });
+        }
+      }
       const report = await llm.probe(id, modelId);
       if (report.ok) llm.clearCooldown(id);
       return json({

@@ -5,6 +5,8 @@ export type FieldKind = "string" | "number" | "integer" | "boolean" | "enum" | "
 
 export interface FieldSpec {
   key: string;
+  /** What the field is called on the form: the schema's `title`, else the key. */
+  label: string;
   kind: FieldKind;
   description: string;
   required: boolean;
@@ -34,7 +36,8 @@ export function fieldsOf(schema: JsonSchema | null | undefined): FieldSpec[] {
   return Object.entries(schema.properties).flatMap(([key, raw]) => {
     if (!isRecord(raw)) return [];
     const node = unwrap(raw);
-    const description = typeof node.description === "string" ? node.description : typeof node.title === "string" ? node.title : "";
+    const title = typeof node.title === "string" && node.title.trim() ? node.title.trim() : "";
+    const description = typeof node.description === "string" ? node.description : "";
     let kind: FieldKind = "json";
     let options: string[] | undefined;
     if (Array.isArray(node.enum) && node.enum.every((item) => typeof item === "string")) {
@@ -47,7 +50,7 @@ export function fieldsOf(schema: JsonSchema | null | undefined): FieldSpec[] {
     else if (node.type === "array" && isRecord(node.items) && node.items.type === "string") kind = "stringList";
     const secret = kind === "string" && /secret$/i.test(key);
     return [{
-      key, kind, description, required: required.has(key), default: node.default, options,
+      key, label: title || key, kind, description, required: required.has(key), default: node.default, options,
       min: typeof node.minimum === "number" ? node.minimum : undefined,
       max: typeof node.maximum === "number" ? node.maximum : undefined,
       secret,

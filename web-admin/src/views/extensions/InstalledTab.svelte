@@ -218,11 +218,6 @@
         <span class="plugin-note warn retired-note">
           <Icon name="info" size={14} />
           <span class="grow">{retirementText(p.retired)} {t("retired.keepsWorking")}</span>
-          {#if p.removable}
-            <button class="btn sm danger-fg" type="button" disabled={pending[p.id]} onclick={() => (removing = { id: p.id, name: p.name, jobs: jobsUsing(templatesOf(p)).length })}>
-              <Icon name="trash" size={14} />{t("inst.uninstall")}
-            </button>
-          {/if}
         </span>
       {/if}
       {#if p.deprecated && !p.retired}
@@ -305,6 +300,6 @@
 <style>
   .retired-note, .deprecated-note { align-items: center; flex-wrap: wrap; }
   .retired-note > span, .deprecated-note > span { flex: 1 1 220px; }
-  .retired-note > .btn, .deprecated-note > .btn { flex-shrink: 0; }
+  .deprecated-note > .btn { flex-shrink: 0; }
 </style>
 {#if upgrading}<InstallConfirmDrawer item={upgrading.item} sourceName={upgrading.sourceName} onclose={() => (upgrading = null)} oninstalled={upgraded} />{/if}

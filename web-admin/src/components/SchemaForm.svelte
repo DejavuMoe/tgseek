@@ -77,13 +77,13 @@
     {#each fields as field (field.key)}
       {#if field.kind === "boolean"}
         <Checkbox checked={typeof value[field.key] === "boolean" ? (value[field.key] as boolean) : field.default === true}
-          onchange={(next) => set(field.key, next)} label={field.key} description={hint(field)} />
+          onchange={(next) => set(field.key, next)} label={field.label} description={hint(field)} />
       {:else}
-        <Field label={field.key} hint={hint(field)} error={problems[field.key] ?? ""} optional={!field.required} group={field.kind === "enum"}>
+        <Field label={field.label} hint={hint(field)} error={problems[field.key] ?? ""} optional={!field.required} group={field.kind === "enum"}>
           {#if field.kind === "enum"}
             <Select options={(field.options ?? []).map((option) => ({ value: option, label: option }))}
               value={typeof value[field.key] === "string" ? (value[field.key] as string) : (typeof field.default === "string" ? field.default : undefined)}
-              onchange={(next) => set(field.key, next)} label={field.key} />
+              onchange={(next) => set(field.key, next)} label={field.label} />
           {:else if field.kind === "number" || field.kind === "integer"}
             <input class="input" type="number" min={field.min} max={field.max} step={field.kind === "integer" ? 1 : "any"}
               placeholder={field.default === undefined ? "" : String(field.default)}

@@ -146,7 +146,7 @@
   {:else if servers.length === 0}
     <div class="card">
       <Empty icon="server" title={t("mcp.empty")} hint={t("mcp.emptyHint")}>
-        {#snippet action()}<button class="btn primary" type="button" onclick={() => (adding = true)}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
+        {#snippet action()}<button class="btn" type="button" onclick={() => (adding = true)}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
       </Empty>
     </div>
   {:else}

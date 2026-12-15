@@ -245,7 +245,7 @@
     <details class="card-body">
       <summary>{t("rbac.includes")}</summary>
       <p class="field-hint">{t("rbac.catalogHint")}</p>
-      <dl class="kv">
+      <dl class="kv plain">
         {#each grantable as cap (cap)}
           <dt>{capLabel(cap)}</dt><dd class="break-anywhere">{capHint(cap)}<div class="mono fg-3">{catalog[cap]?.join(", ") || "—"}</div></dd>
         {/each}

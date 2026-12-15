@@ -230,7 +230,7 @@ describe("adapter streams", () => {
         named("message_stop", { type: "message_stop" }),
       ]));
     const { result, deltas, request } = await streamWith(anthropicAdapter, "anthropic", "an");
-    expect(request.path).toBe("/v1/v1/messages");
+    expect(request.path).toBe("/v1/messages");
     expect(request.body.stream).toBe(true);
     expect(deltas).toEqual([
       { type: "reasoning", text: "hmm" },

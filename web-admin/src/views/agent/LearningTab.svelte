@@ -143,8 +143,9 @@
 
 <style>
   :global(.notice) + .lrn-head { margin-top: 12px; }
-  .lrn-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 0; padding: 16px 20px; }
-  .lrn-mode { display: grid; gap: 4px; justify-items: start; min-width: 0; }
+  /* The same columns as the statistics above: no gap, each cell with the card's own inset. */
+  .lrn-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 0; margin: 0; padding: 16px 0; }
+  .lrn-mode { display: grid; gap: 4px; justify-items: start; min-width: 0; padding: 0 20px; }
   .lrn-mode dt { font-size: 12.5px; color: var(--fg-3); overflow-wrap: anywhere; }
   .lrn-mode dd { margin: 0; }
   .lrn-parts { margin-top: 32px; }
@@ -152,6 +153,7 @@
     .lrn-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 640px) {
-    .lrn-modes { padding: 14px 16px; }
+    .lrn-modes { padding: 14px 0; }
+    .lrn-mode { padding: 0 16px; }
   }
 </style>

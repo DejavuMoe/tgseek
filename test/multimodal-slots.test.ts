@@ -4,8 +4,8 @@ import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { InboundAttachment, OutboundMedia } from "../src/channels/types";
 import { SLOT_DEFAULTS } from "../src/config";
 import { MULTIMODAL_SLOTS, type MultimodalSlotName } from "../src/db/repo/providers";
-import { setLlmEgress } from "../src/llm/adapters/http";
-import { MAX_TRANSCRIPTION_BYTES, MultimodalClient } from "../src/llm/multimodal";
+import { joinUrl, setLlmEgress } from "../src/llm/adapters/http";
+import { MAX_TRANSCRIPTION_BYTES, mediaKindOf, MultimodalClient } from "../src/llm/multimodal";
 import { BudgetExhaustedError, BudgetService } from "../src/llm/budget";
 import { LlmRegistry } from "../src/llm/registry";
 import { messageTextOf } from "../src/llm/types";
@@ -43,6 +43,11 @@ function fixture() {
       seen.push({ path, headers: req.headers, body });
       if (path === "/v1/audio/speech" && (body as { model?: string }).model === "rate-limited"
         && req.headers.get("authorization") === "Bearer " + API_KEY) return new Response(null, { status: 429 });
+      // A speech service with voices of its own that answers MP3 only (Edge speech behind an OpenAI-shaped route).
+      if (path === "/edge/v1/audio/speech") {
+        const { voice, response_format: format } = body as { voice?: string; response_format?: string };
+        return voice === "zh-CN-XiaoxiaoNeural" && format === "mp3" ? new Response(AUDIO, { headers: { "content-type": "audio/mpeg" } }) : Response.json({ error: { code: "INVALID_REQUEST" } }, { status: 400 });
+      }
       switch (path) {
         case "/v1/audio/transcriptions": return Response.json({ text: `你好，语音已转写 ${API_KEY}` });
         case "/v1/audio/speech": return new Response(AUDIO, { headers: { "content-type": "audio/ogg" } });
@@ -88,7 +93,7 @@ test("OpenAI-compatible slots use provider auth and the multipart, speech, image
   expect(transcript?.text ?? "").toContain("你好，语音已转写");
   expect(transcript?.text ?? "").not.toContain(API_KEY);
   expect(transcript?.latencyMs).toBeGreaterThanOrEqual(0);
-  expect(speech).toEqual({ bytes: AUDIO, mime: "audio/ogg" });
+  expect(speech).toEqual({ bytes: AUDIO, mime: "audio/ogg", extension: "ogg" });
   expect(image.bytes).toEqual(Buffer.from(PNG));
   expect(image).toMatchObject({ mime: "image/png", revisedPrompt: "A blue circle" });
   expect(await multimodal.embed("Semantic query")).toEqual(new Float32Array([1, 0, 0.5]));
@@ -370,4 +375,51 @@ test("the authenticated Web Admin API assigns, probes and clears all four option
   }
   expect((await list()).slots).toEqual([]);
   expect((await fetch(base + "llm/slots/chat", { method: "DELETE", headers })).status).toBe(400);
+});
+
+test("a speech service with its own voices and MP3 only is asked again in a form it has", async () => {
+  const { repos, mock, seen, llm, assign } = fixture();
+  // The whole address of the endpoint was pasted as the base address: the tail is not repeated.
+  repos.providers.upsert({ id: "edge", protocol: "openai", baseUrl: `${mock.url}edge/v1/audio/speech`, apiKey: API_KEY, enabled: true, extraHeaders: {} });
+  assign("tts", "tts-1-hd", "edge");
+  let voice = "";
+  const multimodal = new MultimodalClient(llm, repos, undefined, { voice: () => voice });
+  const speechCalls = () => seen.filter(({ path }) => path === "/edge/v1/audio/speech").map(({ body }) => body as { voice: string; response_format: string });
+
+  // No voice of the service's own is set: every form is refused, and the error names the voice that was asked for.
+  const refusal = await multimodal.synthesize("Read aloud", { format: "opus" }).catch((err: unknown) => err);
+  expect(refusal).toBeInstanceOf(ToolError);
+  expect((refusal as ToolError).msg).toMatchObject({ key: "llm.media.speechRefused", params: { status: 400, voice: "alloy" } });
+  expect(speechCalls().map((b) => [b.voice, b.response_format])).toEqual([["alloy", "opus"], ["alloy", "mp3"]]);
+
+  voice = "zh-CN-XiaoxiaoNeural";
+  seen.length = 0;
+  expect(await multimodal.synthesize("Read aloud", { format: "opus" })).toEqual({ bytes: AUDIO, mime: "audio/mpeg", extension: "mp3" });
+  expect(speechCalls().map((b) => b.response_format)).toEqual(["opus", "mp3"]);
+  // It is remembered that this model answers MP3 only; a voice the service does not know falls back to the operator's.
+  seen.length = 0;
+  expect((await multimodal.synthesize("Read aloud", { format: "opus", voice: "nova" })).extension).toBe("mp3");
+  expect(speechCalls().map((b) => [b.voice, b.response_format])).toEqual([["nova", "mp3"], ["zh-CN-XiaoxiaoNeural", "mp3"]]);
+
+  // The test of a model row reaches the speech endpoint, whatever slot uses the model.
+  seen.length = 0;
+  repos.providers.clearSlot("tts");
+  expect(await multimodal.probe("tts", undefined, { providerId: "edge", modelId: "tts-1-hd" })).toMatchObject({ ok: true });
+  expect(seen.map(({ path }) => path)).toEqual(["/edge/v1/audio/speech"]);
+});
+
+test("what a model is for is read from its name, and an endpoint pasted as the base address is not repeated", () => {
+  expect(["tts-1-hd", "gpt-4o-mini-tts", "whisper-1", "gpt-4o-transcribe", "text-embedding-3-small", "bge-m3", "gpt-image-1", "imagen-4", "gpt-4o", "claude-sonnet-4", "gemini-2.5-flash"].map(mediaKindOf))
+    .toEqual(["tts", "tts", "stt", "stt", "embedding", "embedding", "image", "image", null, null, null]);
+  expect(joinUrl("https://a.test/v1/", "/chat/completions")).toBe("https://a.test/v1/chat/completions");
+  expect(joinUrl("https://a.test/v1/chat/completions", "chat/completions")).toBe("https://a.test/v1/chat/completions");
+  expect(joinUrl("https://a.test/v1/audio/speech", "chat/completions")).toBe("https://a.test/v1/chat/completions");
+  expect(joinUrl("https://a.test/v1/messages", "v1/messages")).toBe("https://a.test/v1/messages");
+  expect(joinUrl("https://a.test/v1", "v1/models")).toBe("https://a.test/v1/models");
+  expect(joinUrl("https://a.test", "v1/messages")).toBe("https://a.test/v1/messages");
+  // A host is never taken for an endpoint or a version.
+  expect(joinUrl("http://models", "chat/completions")).toBe("http://models/chat/completions");
+  expect(joinUrl("http://v1", "v1/messages")).toBe("http://v1/v1/messages");
+  expect(joinUrl("http://embeddings/v1/embeddings", "embeddings")).toBe("http://embeddings/v1/embeddings");
+  expect(joinUrl("https://a.test/v1beta/models", "models/x:generateContent")).toBe("https://a.test/v1beta/models/x:generateContent");
 });

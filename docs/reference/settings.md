@@ -48,6 +48,7 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `reflectionEnabled` | boolean | `true` | Nightly reflection over recent traces (lessons and skill proposals). |
 | `chatMaxIterations` | integer (1 to 50) | `15` | Foreground conversation tool-calling round limit per turn. |
 | `chatTurnTimeoutSec` | integer (60 to 900) | `180` | Time limit of one foreground conversation turn, in seconds. At 80 % a turn that is still using tools wraps up or hands over. |
+| `ttsVoice` | string (at most 80 characters) | `""` | The voice asked of the `tts` model when a request names none. Empty: `alloy`, the usual one of the OpenAI protocol. A service with voices of its own needs its id here (an Edge voice such as `zh-CN-XiaoxiaoNeural`). |
 | `contextBudget` | `"compact"` \| `"balanced"` \| `"generous"` | `"balanced"` | How much conversation a turn carries: `compact` 8 000, `balanced` 24 000 or `generous` 64 000 tokens, never more than half of the model's window. A conversation may override it. |
 | `kbAutoRetrieve` | boolean | `true` | Automatic knowledge-base retrieval: a turn in a conversation that has documents gets the passages related to the message as reference material. |
 | `kbMaxChunks` | integer (1000 to 500000) | `50000` | Chunks the knowledge-base index may hold across the installation. |

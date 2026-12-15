@@ -176,6 +176,29 @@ describe("turn resilience in the pipeline", () => {
     expect(h.shown()).toContain("Only the lookup is done.");
   });
 
+  test("a request that ran out of time goes on as a background task when its sender may start one", async () => {
+    // The model itself is slow: no tool has run when the time limit ends the turn, so the soft deadline never handed over.
+    const hang = (params: LlmGenerateParams) => new Promise<never>((_resolve, reject) => params.abortSignal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+    const h = harness((params) => (params.sessionKey.startsWith("bg_") ? { text: "The full report." } : hang(params)), { timeoutSec: 0.3, caps: ["chat", "task"] });
+    await h.send(mention(ALICE, "compile the long report"));
+    await h.settled();
+    const [task] = h.background.list();
+    expect(task).toBeDefined();
+    expect(h.background.list()).toHaveLength(1);
+    expect(promptText(h.llm.calls.find((c) => c.sessionKey === task!.id)!)).toContain("compile the long report");
+    const sent = h.shown();
+    expect(sent).toContain(task!.id);
+    expect(sent).toContain("后台任务");
+    expect(sent).not.toContain("处理超时");
+    expect(sent).toContain("The full report.");
+
+    // Without the right to start one, the request ends with the time-limit notice as before.
+    const plain = harness((params) => hang(params), { timeoutSec: 0.3 });
+    await plain.send(mention(ALICE, "compile the long report"));
+    expect(plain.background.list()).toHaveLength(0);
+    expect(plain.shown()).toContain("处理超时");
+  });
+
   test("running out of time is reported as a timeout, a provider failure as the model being unavailable", async () => {
     const slow = harness(() => slowCall, { timeoutSec: 0.3, toolMs: 450 });
     await slow.send(mention(ALICE, "look it up"));

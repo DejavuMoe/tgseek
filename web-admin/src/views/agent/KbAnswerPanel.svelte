@@ -77,14 +77,9 @@
   {:else if view}
     <form class="card" onsubmit={save}>
       <div class="card-body form">
-        <Field label={t("kba.mode")} group>
-          <Segmented label={t("kba.mode")} value={mode} onchange={(next) => (mode = next)} options={MODES.map((value) => ({ value, label: label(value) }))} />
+        <Field label={t("kba.mode")} hint={hint(mode)} group>
+          <Segmented label={t("kba.mode")} value={mode} onchange={(next) => (mode = next)} options={MODES.map((value) => ({ value, label: label(value), title: hint(value) }))} />
         </Field>
-        <dl class="kba-modes">
-          {#each MODES as value (value)}
-            <div class="kba-mode" class:on={mode === value}><dt>{label(value)}</dt><dd>{hint(value)}</dd></div>
-          {/each}
-        </dl>
         {#if mode === "strict" && nothingToRead}<Notice tone="warn"><span>{t("kba.strictEmpty")}</span></Notice>{/if}
         {#if saveError}<p class="form-error" role="alert">{saveError}</p>{/if}
       </div>
@@ -117,11 +112,6 @@
 <style>
   .kba { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; flex-shrink: 0; min-width: 0; }
   .kba > :global(*) { margin-top: 0; }
-  .kba-modes { display: grid; gap: 8px; margin: 0; }
-  .kba-mode { padding: 10px 12px; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--border); }
-  .kba-mode.on { box-shadow: inset 0 0 0 1px var(--accent-line); background: var(--accent-soft); }
-  .kba-mode dt { font-weight: 500; }
-  .kba-mode dd { margin: 2px 0 0; color: var(--fg-2); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
   .kba-sources { display: grid; gap: 8px; }
   .kba-paths { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
   .kba-paths li { display: flex; align-items: center; gap: 6px; min-width: 0; }

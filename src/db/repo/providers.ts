@@ -523,6 +523,19 @@ export class ProvidersRepo {
     return true;
   }
 
+  /**
+   * Keeps whether the provider's own web search works with a model, as one real search found. A model without a
+   * row gets one (the chat model of a relay is often typed in by hand); every other value of a row stays.
+   */
+  noteNativeSearch(providerId: string, modelId: string, works: boolean): void {
+    const current = this.getModel(providerId, modelId);
+    // What the operator set on the row stays: only an unknown value is filled in.
+    if ((current && current.nativeSearch !== null && current.nativeSearch !== undefined) || !this.get(providerId)) return;
+    this.upsertModel(current
+      ? { ...current, nativeSearch: works }
+      : { providerId, modelId, displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true, nativeSearch: works });
+  }
+
   deleteModel(providerId: string, modelId: string): boolean {
     return (
       this.db

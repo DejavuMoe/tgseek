@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **A voice for speech output.** The speech (`tts`) slot has a **Voice** field (runtime setting `ttsVoice`). Blank keeps `alloy`; a service with voices of its own needs one of its names, for example `zh-CN-XiaoxiaoNeural` for an Edge speech service.
+- **Check the chat model's own search.** When search is set to **Automatic**, no search service is set up and the chat model sits behind a gateway, **System & Security → Web search** offers **Check**: one real search through the chat model. If sources come back, the model is recorded as having search of its own and **Automatic** uses it from then on; a refusal is reported and nothing is kept.
+
+### Changed
+
+- **A reply that runs out of time continues in the background.** When a reply reaches its time limit and the person who asked may start background tasks (an owner, or someone with `task` or `code`), the request continues as a background task and the chat is told so, instead of the time-out notice. Everyone else still gets the time-out notice.
+- **Speech output works with services that know only MP3 or their own voices.** A voice or format the service refuses is retried with the operator's voice and with MP3, and the voice message is sent in the format that came back.
+- **Testing a model in a provider's list tests what the model is for.** A speech, transcription, embedding or image model is tested with a request of its own kind instead of a chat request.
+- **A pasted endpoint is accepted as a provider address.** An address that ends in an endpoint (`…/v1/audio/speech`, `…/v1/chat/completions` and the like) is used as its base, and a repeated version segment (`/v1/v1/…`) is no longer sent.
+- **Console layout.** Session replay and work records are listed per conversation and are readable (replay cards no longer collapse to empty lines; long notes fold); every scrolling area and disclosure uses the console's own style instead of the browser's; rows of actions, form sections, labels and empty states are aligned the same way on every page; a held delete button keeps its width.
+
+### Fixed
+
+- **Session replay was empty.** The replay showed blank lines instead of the recorded turns.
+- **Speech output through an Edge-compatible service failed** (wrong address after pasting the endpoint, a fixed `alloy` voice and Opus format the service does not know).
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.7] - 2026-12-15
 
 ### Added

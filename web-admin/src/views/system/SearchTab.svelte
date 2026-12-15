@@ -14,7 +14,7 @@
   import { t } from "../../lib/i18n.svelte";
   import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
   import type {
-    PluginSearchProvider, RuntimeSettingsValues, SearchBackend, SearchMode, SearchSettings, SearchStatus, SearchTestResult, Secret,
+    PluginSearchProvider, RuntimeSettingsValues, SearchBackend, SearchDetection, SearchMode, SearchSettings, SearchStatus, SearchTestResult, Secret,
   } from "../../lib/types";
   import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
   import { searchProblemLabel, searchProviderLabel } from "../labels";
@@ -198,6 +198,26 @@
     }
   }
 
+  /** Finds out, with one real search, whether the chat model searches by itself; the service keeps what it found. */
+  let detecting = $state(false);
+  let detection = $state<SearchDetection | null>(null);
+  async function detect() {
+    if (detecting) return;
+    detecting = true;
+    detection = null;
+    try {
+      const found = await api<SearchDetection>("search/detect", "POST");
+      ++checkSeq;
+      status = found.status;
+      detection = found;
+      if (found.result === "works") toast(t("srch.detect.works"));
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      detecting = false;
+    }
+  }
+
   void load();
   void loadSecrets();
   void check();
@@ -284,9 +304,28 @@
         <dt>{t("srch.mode")}</dt>
         <dd>{modeLabel(status.mode)}</dd>
         {#if status.provider}<dt>{t("srch.provider")}</dt><dd>{searchProviderLabel(status.provider)}</dd>{/if}
-        {#if status.problem}<dt>{t("srch.why")}</dt><dd class="warn-fg">{searchProblemLabel(status.problem)}</dd>{/if}
+        {#if status.problem}<dt>{t("srch.why")}</dt><dd class="warn-fg">{status.problem === "nothing_available" && !status.detectable ? t("srch.problem.nothing_usable") : searchProblemLabel(status.problem)}</dd>{/if}
       </dl>
+      {#if status.detectable}
+        <div class="card-footer detect">
+          <div class="stack grow">
+            <span class="setting-title">{t("srch.detect.title")}</span>
+            <span class="cell-sub">{t("srch.detect.desc")}</span>
+          </div>
+          <button class="btn primary" type="button" disabled={detecting} onclick={() => void detect()}>
+            {#if detecting}<span class="spin"><Icon name="loader" size={14} /></span>{t("srch.detect.running")}{:else}<Icon name="search" size={14} />{t("srch.detect.run")}{/if}
+          </button>
+        </div>
+      {/if}
     </div>
+    {#if detection && detection.result !== "works"}
+      <Notice tone="warn">
+        <div class="stack">
+          <span>{detection.result === "unsupported" ? t("srch.detect.unsupported") : t("srch.detect.unclear")}{#if detection.httpStatus} (HTTP {detection.httpStatus}){/if}</span>
+          {#if detection.answer}<span class="cell-sub detect-answer">{detection.answer}</span>{/if}
+        </div>
+      </Notice>
+    {/if}
   {:else}
     <div class="card card-body"><div class="skeleton"><span></span></div></div>
   {/if}
@@ -428,4 +467,8 @@
   .search-row > .input { flex: 1 1 240px; min-width: 0; }
   .search-row > .btn { flex-shrink: 0; }
   .search-result .card-body + .list { border-top: 1px solid var(--border); }
+  .detect { flex-wrap: nowrap; gap: 16px; color: var(--fg); }
+  .detect > .btn { flex-shrink: 0; }
+  .detect-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 560px) { .detect { flex-wrap: wrap; } }
 </style>

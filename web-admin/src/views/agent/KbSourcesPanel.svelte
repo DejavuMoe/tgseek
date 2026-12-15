@@ -218,13 +218,13 @@
                 {/if}
               </div>
               <div class="row-actions kbsrc-actions">
-                <button class="btn sm" type="button" disabled={busy[source.id] || source.running || !source.available} onclick={() => runNow(source)}
+                <Switch checked={source.enabled} disabled={busy[source.id]} label={t("kbsrc.switchNamed", { name: source.name })} onchange={(next) => setEnabled(source, next)} />
+                <button class="btn ghost" type="button" disabled={busy[source.id] || source.running || !source.available} onclick={() => runNow(source)}
                   title={source.available ? t("kbsrc.runTip") : t("kbsrc.unavailableTip")}>
-                  <span class:spin={source.running}><Icon name={source.running ? "loader" : "refresh"} size={14} /></span>{source.running ? t("kbsrc.running") : t("kbsrc.run")}
+                  {#if source.running}<span class="spin"><Icon name="loader" size={13} /></span>{/if}{source.running ? t("kbsrc.running") : t("kbsrc.run")}
                 </button>
                 <button class="btn ghost" type="button" disabled={busy[source.id]} onclick={() => (editing = source)}>{t("common.edit")}</button>
                 <button class="btn ghost danger-fg" type="button" disabled={busy[source.id]} onclick={() => askDelete(source)}>{t("common.delete")}</button>
-                <Switch checked={source.enabled} disabled={busy[source.id]} label={t("kbsrc.switchNamed", { name: source.name })} onchange={(next) => setEnabled(source, next)} />
               </div>
             </div>
           {/each}

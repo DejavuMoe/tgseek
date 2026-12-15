@@ -218,13 +218,13 @@
     <!-- An enabled instance can always be stopped, also while it fails or waits for a QR scan; restarting it retries. -->
     <div class="row-actions">
       {#if channel.enabled}
-        <button class="btn ghost sm" type="button" disabled={busy || !channel.driverAvailable} onclick={() => lifecycle(channel, "restart")}><Icon name="refresh" size={13} />{t("common.restart")}</button>
-        <button class="btn ghost sm" type="button" disabled={busy} onclick={() => lifecycle(channel, "stop")}><Icon name="stop" size={13} />{t("common.stop")}</button>
+        <button class="btn ghost sm" type="button" disabled={busy || !channel.driverAvailable} onclick={() => lifecycle(channel, "restart")}>{t("common.restart")}</button>
+        <button class="btn ghost sm" type="button" disabled={busy} onclick={() => lifecycle(channel, "stop")}>{t("common.stop")}</button>
       {:else}
-        <button class="btn ghost sm" type="button" disabled={busy || !channel.driverAvailable} onclick={() => lifecycle(channel, "start")}><Icon name="play" size={13} />{t("common.start")}</button>
+        <button class="btn ghost sm" type="button" disabled={busy || !channel.driverAvailable} onclick={() => lifecycle(channel, "start")}>{t("common.start")}</button>
       {/if}
-      <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: channel.name })} onclick={() => open(channel, channel.platform)}><Icon name="edit" size={13} />{t("common.edit")}</button>
-      <HoldButton class="btn ghost icon sm danger-fg" icon="trash" iconOnly label={t("common.deleteNamed", { name: channel.name })} hint={t("common.deleteNamed", { name: channel.name }) + " · " + t("chan.deleteBody")} disabled={busy}
+      <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: channel.name })} onclick={() => open(channel, channel.platform)}>{t("common.edit")}</button>
+      <HoldButton class="btn ghost sm danger-fg" label={t("common.delete")} name={t("common.deleteNamed", { name: channel.name })} hint={t("common.deleteNamed", { name: channel.name }) + " · " + t("chan.deleteBody")} disabled={busy}
         action={() => remove(channel)} ondone={() => void load()} />
     </div>
   </div>
