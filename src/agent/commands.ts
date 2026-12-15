@@ -72,6 +72,8 @@ export function afterOwnMention(text: string, handles: ReadonlyArray<string | un
     // Compared piece by piece: lower-casing may change a name's length.
     if (trimmed.slice(1, name.length + 1).toLowerCase() !== name.toLowerCase()) continue;
     // The longest name that fits decides: what follows a full name is never read again as part of a shorter one.
+    // A name that itself carries a command cannot be told from a shorter name followed by one: no command then.
+    if (/\s\//.test(name)) return text;
     const rest = trimmed.slice(name.length + 1);
     return /^\s+\//.test(rest) ? rest.trimStart() : text;
   }

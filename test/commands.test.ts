@@ -936,6 +936,7 @@ describe("a command right after a mention of the assistant", () => {
     expect(afterOwnMention("<@9999> /stop", names)).toBe("<@9999> /stop");
     // A display name that itself looks like a mention and a command is not read as one.
     expect(afterOwnMention("@4242 /forget me", ["4242", "4242 /forget me"])).toBe("@4242 /forget me");
+    expect(afterOwnMention("@seek_bot /help /stop", ["seek_bot", "Seek_Bot /help"])).toBe("@seek_bot /help /stop");
   });
 
   test("the router matches it only when the channel marked the mention", async () => {
