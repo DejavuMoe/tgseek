@@ -26,7 +26,7 @@ import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "../scope";
 import { PluginToolError } from "../sdk/errors";
 
 /** The commands the core answers itself, in the order `/help` lists them. */
-export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "stop", "usage"] as const;
+export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "retry", "stop", "usage"] as const;
 export type CoreCommand = (typeof CORE_COMMANDS)[number];
 
 const COMMAND_RE = /^\/([A-Za-z][A-Za-z0-9_]{0,31})(?:@([A-Za-z0-9_.-]{1,64}))?(?:\s+([\s\S]*))?$/;
@@ -76,6 +76,8 @@ export interface CommandCall {
   stop?: () => boolean;
   /** Resolves once the caller's lane has no turn left (or after a short wait): what a stopped answer still records is written. */
   settled?: () => Promise<void>;
+  /** `/retry` only: the last request carried more than words (a file, a reply), which cannot be done again from the record. */
+  resend?: boolean;
   threadId?: string;
 }
 
@@ -145,6 +147,8 @@ export class CommandRouter {
         else if (matched.name === "me") await this.say(call, this.me(call, locale));
         else if (matched.name === "learned") await this.say(call, this.learned(call, locale));
         else if (matched.name === "stop") await this.say(call, this.stop(call, locale));
+        // Reached only when the caller's lane holds no request: one that exists runs as a turn (`InboundPipeline`).
+        else if (matched.name === "retry") await this.say(call, t(locale, call.resend ? "chat.command.retry.resend" : "chat.command.retry.none"));
         else if (matched.name === "new") await this.say(call, await this.fresh(call, locale));
         else if (matched.name === "usage") await this.say(call, this.usage(call, locale));
         else await this.say(call, this.forget(call, matched.parsed.args, locale));

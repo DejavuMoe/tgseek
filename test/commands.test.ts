@@ -281,6 +281,7 @@ describe("/help", () => {
       `/learned — ${t("en", "chat.command.help.learned")}`,
       `/forget — ${t("en", "chat.command.help.forget")}`,
       `/new — ${t("en", "chat.command.help.new")}`,
+      `/retry — ${t("en", "chat.command.help.retry")}`,
       `/stop — ${t("en", "chat.command.help.stop")}`,
       "/hello <code>&lt;name&gt;</code> — Greets &lt;you&gt; in English",
     ]);
@@ -699,6 +700,7 @@ describe("the command menu", () => {
       { name: "learned", description: t("en", "chat.command.help.learned") },
       { name: "forget", description: t("en", "chat.command.help.forget") },
       { name: "new", description: t("en", "chat.command.help.new") },
+      { name: "retry", description: t("en", "chat.command.help.retry") },
       { name: "stop", description: t("en", "chat.command.help.stop") },
       { name: "hello", description: "Hello in English" },
     ]);
@@ -848,6 +850,103 @@ describe("/new", () => {
     // A direct chat is one lane whoever writes.
     expect((await w.send("/new", OWNER_DM, { id: null }))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.dm"));
     expect((await world().send("/new", GROUP_SCOPE))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.unavailable"));
+  });
+});
+
+describe("/retry", () => {
+  const said = (p: ReturnType<typeof pipeline>) => JSON.stringify(p.llm.calls.at(-1)!.messages);
+  const lastTurn = (p: ReturnType<typeof pipeline>) => p.repos.sessionEvents.laneTurns(OWNER_DM, 1)[0]!.events;
+
+  test("runs the caller's last request again as a turn of its own, and can be repeated", async () => {
+    const p = pipeline({ compaction: true });
+    await p.deliver("Tell me a joke about cats");
+    expect(p.llm.calls).toHaveLength(1);
+
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(2);
+    expect(said(p)).toContain("the sender sent /retry");
+    expect(said(p).lastIndexOf("Tell me a joke about cats")).toBeGreaterThan(said(p).indexOf("the sender sent /retry"));
+    expect(p.fake.sentTexts.at(-1)).toContain("model answer");
+    // The turn is recorded with the request, not with the word that repeated it.
+    expect(lastTurn(p).find((e) => e.kind === "user")!.content).toBe("Tell me a joke about cats");
+
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(3);
+    expect(lastTurn(p).find((e) => e.kind === "user")!.content).toBe("Tell me a joke about cats");
+    p.shutdown.abort();
+  });
+
+  test("in a group it is the caller's own request only; a request that replied to a message is sent again, not guessed", async () => {
+    const p = pipeline({ compaction: true });
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    const bob = sender(BOB, { name: "Bob" });
+    await p.deliver("@tgseek_bot what is the capital of France?", alice, { ...group, mentionsSelf: true });
+    expect(p.llm.calls).toHaveLength(1);
+
+    // Bob has asked nothing: Alice's request is not his to run again.
+    await p.deliver("/retry", bob, group);
+    expect(p.llm.calls).toHaveLength(1);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+    // Senders the platform does not tell apart share a lane: none of them runs anything again.
+    const anonymous = sender("0", { name: "Group", kind: "anonymous_admin" });
+    await p.deliver("@tgseek_bot what is the capital of Spain?", anonymous, { ...group, mentionsSelf: true });
+    expect(p.llm.calls).toHaveLength(2);
+    await p.deliver("/retry", anonymous, group);
+    expect(p.llm.calls).toHaveLength(2);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(3);
+    expect(said(p)).toContain("what is the capital of France?");
+
+    // A request that was a reply to someone's message: who or what it meant is not in the record.
+    await p.deliver("@tgseek_bot what does this mean?", alice, { ...group, mentionsSelf: true, replyTo: { messageId: "77", fromSelf: false, sender: bob, text: "a riddle" } });
+    expect(p.llm.calls).toHaveLength(4);
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(4);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.resend"));
+    // A reply to the assistant's own answer is in the history: such a request is done again.
+    await p.deliver("and of Italy?", alice, { ...group, replyTo: { messageId: "78", fromSelf: true, sender: sender("999", { isBot: true }) } });
+    expect(p.llm.calls).toHaveLength(5);
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(6);
+    // A record made before requests were marked is not known to be words only.
+    p.repos.db.run("UPDATE session_events SET meta_json = '{}' WHERE kind = 'user'");
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(6);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.resend"));
+    p.shutdown.abort();
+  });
+
+  test("someone the bot does not serve runs nothing again", async () => {
+    const p = pipeline({ compaction: true });
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    await p.deliver("@tgseek_bot what is the capital of France?", alice, { ...group, mentionsSelf: true });
+    expect(p.llm.calls).toHaveLength(1);
+    p.repos.acl.revoke(GROUP_SCOPE, "role", "everyone");
+    const sent = p.fake.sent.length;
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(1);
+    expect(p.fake.sent).toHaveLength(sent);
+    p.shutdown.abort();
+  });
+
+  test("with nothing to do again it says so and asks no model: a new conversation, and after /new", async () => {
+    const p = pipeline({ compaction: true });
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(0);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+
+    await p.deliver("Tell me a joke about cats");
+    await p.deliver("/new");
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(1);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+    p.shutdown.abort();
   });
 });
 
