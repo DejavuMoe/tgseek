@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.7] - 2026-12-15
+
 ### Added
 
 - **Voice replies.** Per conversation (**Conversation → Voice replies**, or ask the bot in a group you moderate), the bot sends its answer once more as a voice message: never (default), when the request was a voice message, or always. It uses the speech model of the `tts` slot on platforms that can send voice messages. The text answer is always sent and stays what the bot remembers; an answer too long to speak, or a failing speech model, leaves the text alone.
@@ -81,7 +83,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example` pins the new image. If your deployment pins a tag, update `TGSEEK_VERSION` in `.env` before pulling and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.6
++TGSEEK_VERSION=v0.6.7
+```
 
 ## [v0.6.6] - 2026-12-13
 

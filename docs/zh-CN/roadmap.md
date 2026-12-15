@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.6`**，数据库结构 `v11`（未发布：`v12`）（`tgseek.sqlite`）。`@tgseek/sdk` 和 `create-tgseek-plugin` 的 `2.2.0` 已上架 npm（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.7`**，数据库结构 `v12`（`tgseek.sqlite`）。`@tgseek/sdk` 和 `create-tgseek-plugin` 的 `2.2.1` 已上架 npm（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -252,7 +252,7 @@ tgseek 是一个自托管的个人助理，会从使用中学习和进化；会�
 
 ### 2.4 `v0.6.7` 提案 — 日常使用
 
-> **状态**：2026-12-14 根据维护者对 `v0.6.6` 的实地使用报告，以及与其他自托管助手（Hermes Agent、OpenClaw）的对比提出。标记为完成的条目已在 `master` 上，尚未发布。维护者 2026-12-15 的决定列在下面；编号为 `DU-`。
+> **状态**：2026-12-14 根据维护者对 `v0.6.6` 的实地使用报告，以及与其他自托管助手（Hermes Agent、OpenClaw）的对比提出。标记为完成的条目已于 2026-12-15 随 `v0.6.7` 发布；未完成的条目顺延。维护者 2026-12-15 的决定列在下面；编号为 `DU-`。
 
 `v0.6.6` 可以用，但日常使用仍会被一些小事绊住：明明是对机器人提的请求却必须先唤醒它，正在写的回答停不下来，额度用完看起来像故障，控制台在太多地方要求太多次确认。这个里程碑只处理这些，不引入新的子系统。
 
@@ -303,7 +303,7 @@ tgseek 是一个自托管的个人助理，会从使用中学习和进化；会�
 - 没有测试让 `/skill` 走真实的 `SkillManager`（带范围的技能、插件技能）；这条规则与 `skill_read` 共用，后者有测试。
 - DU-77 已完成。维护者 2026-12-15 的决定：DU-41 参照其博客复制按钮的原处反馈；DU-76 按通常做法（重复的提议并入待处理的那条）；DU-12 和 DU-15 在 `v0.6.7` 实现；DU-81 的真实平台验证由维护者稍后自己做；以上合并后发布 `v0.6.7`。
 
-**已完成（未发布）**
+**已完成（已随 `v0.6.7` 发布）**
 
 - [x] **DU-1 · 自助操作无需唤醒词。** 一条消息整体上就是对群内已开启的某项自助操作的请求时，会唤醒机器人（仅按规则判断，`selfRequest`）。
 - [x] **DU-2 · 入群验证题库**：题目入库保存，支持**生成 N 道** / **轮换 N 道**（`sys_verify_questions`）。
