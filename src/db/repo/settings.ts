@@ -49,6 +49,13 @@ export type StreamingMode = (typeof STREAMING_MODES)[number];
 export const BUSY_MODES = ["queue", "steer"] as const;
 export type BusyMode = (typeof BUSY_MODES)[number];
 
+/**
+ * Whether an answer is also sent as a voice message (the `tts` slot): `off` (default), `voice` when the request
+ * itself was a voice message, `always` for every answer that was asked for. The text is always sent as well.
+ */
+export const VOICE_REPLY_MODES = ["off", "voice", "always"] as const;
+export type VoiceReplyMode = (typeof VOICE_REPLY_MODES)[number];
+
 export interface ChatConfig {
   scopeKey: string;
   instanceId: string;
@@ -93,6 +100,8 @@ export interface ChatConfig {
   streaming: StreamingMode;
   /** What happens to a message sent while its sender's turn is running. */
   whileBusy: BusyMode;
+  /** Whether answers are also spoken. */
+  voiceReply: VoiceReplyMode;
   /**
    * Groups only: the longest time, in seconds, a member may have the bot mute
    * them at their own request (`self_mute`). 0 (the default) means members
@@ -137,6 +146,7 @@ export interface ChatConfigPatch {
   locale?: Locale | null;
   streaming?: StreamingMode;
   whileBusy?: BusyMode;
+  voiceReply?: VoiceReplyMode;
   selfMuteMaxSec?: number;
   selfKick?: boolean;
   selfDeleteMaxMin?: number;
@@ -170,7 +180,7 @@ interface ChatConfigRow {
   persona_override_json: string | null;
   wake_config_json: string;
   quiet_hours_json: string;
-  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming?, whileBusy?, selfMuteMaxSec?, selfKick?, selfDeleteMaxMin?, selfRemind?, model? }`. */
+  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming?, whileBusy?, voiceReply?, selfMuteMaxSec?, selfKick?, selfDeleteMaxMin?, selfRemind?, model? }`. */
   agent_config_json: string | null;
   last_message_at: number;
   updated_at: number;
@@ -238,6 +248,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     locale: isLocale(agent.locale) ? agent.locale : null,
     streaming: agent.streaming === "off" ? "off" : "auto",
     whileBusy: agent.whileBusy === "steer" ? "steer" : "queue",
+    voiceReply: agent.voiceReply === "voice" || agent.voiceReply === "always" ? agent.voiceReply : "off",
     selfRevision: typeof agent.selfRevision === "number" ? agent.selfRevision : 0,
     selfMuteMaxSec: scopeType === "chat" ? selfMuteLimit(agent.selfMuteMaxSec) : 0,
     selfKick: scopeType === "chat" && agent.selfKick === true,
@@ -535,6 +546,7 @@ export class SettingsRepo {
           ...(next.locale ? { locale: next.locale } : {}),
           ...(next.streaming === "off" ? { streaming: "off" } : {}),
           ...(next.whileBusy === "steer" ? { whileBusy: "steer" } : {}),
+          ...(next.voiceReply === "voice" || next.voiceReply === "always" ? { voiceReply: next.voiceReply } : {}),
           ...(selfRevision ? { selfRevision } : {}),
           ...(selfMuteLimit(next.selfMuteMaxSec) > 0 ? { selfMuteMaxSec: selfMuteLimit(next.selfMuteMaxSec) } : {}),
           ...(next.selfKick ? { selfKick: true } : {}),
