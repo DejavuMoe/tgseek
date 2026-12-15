@@ -137,6 +137,26 @@ describe("verify pool (§7.2)", () => {
     expect(pool.size).toBe(size);
   };
 
+  test("questions an owner asks for count against that owner; topping up on its own does not", async () => {
+    const llm = numbered();
+    const { box, store } = memoryStore();
+    const pool = new VerifyPool(llm, () => "s", silentLog, 2, () => true, store);
+    pool.refill();
+    await filled(pool, 2);
+    pool.generate("zh-CN", 2, { scopeKey: "main:dm:1", callerKey: "main:1" });
+    // What is still owed is stored with the library: a restart does not drop the attribution.
+    expect(JSON.stringify(JSON.parse(box.json!).shelves["zh-CN"].owed ?? [])).toContain("main:dm:1");
+    await filled(pool, 4);
+    await Bun.sleep(30);
+    const who = llm.calls.map((call) => JSON.stringify(call).includes("main:dm:1"));
+    expect(who).toEqual([false, false, true, true]);
+    // A library at its limit writes nothing for the asker.
+    const full = new VerifyPool(numbered(), () => "s", silentLog, 200, () => true, memoryStore().store);
+    expect(JSON.stringify(full.generate("en", 300, { scopeKey: "main:dm:1" }))).toContain('"target":200');
+    full.stop();
+    pool.stop();
+  }, 20_000);
+
   test("a full library is asked again without the model, and survives a restart", async () => {
     const llm = numbered();
     const { box, store } = memoryStore();

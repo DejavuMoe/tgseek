@@ -114,16 +114,14 @@ interface Shelf {
   quietUntil: number;
   /** Failed attempts in a row in this language (not stored). */
   failures: number;
-  /** Whose budget the next `paidFor` attempts count against: the owner who asked for them (not stored). */
-  payer?: PoolPayer;
-  paidFor?: number;
+  /** Requests still being written, oldest first: whose daily budgets the next attempts count against (stored). */
+  owed: Array<{ payer: PoolPayer; left: number }>;
 }
 
 /** Who asked for questions: their conversation and person, for the daily budgets. */
 export interface PoolPayer {
   scopeKey: string;
   callerKey?: string;
-  exempt?: boolean;
 }
 
 /** Where the library is kept between restarts (one value of `kv_settings`). */
@@ -144,6 +142,9 @@ export interface PoolStatus {
   pausedUntil: number;
 }
 
+/** How many unfinished requests one language remembers; older ones are then accounted installation-wide. */
+const OWED_KEPT = 20;
+
 const storedShelf = z.object({
   target: z.number().int().min(1).max(POOL_MAX),
   entries: z.array(z.object({
@@ -154,6 +155,10 @@ const storedShelf = z.object({
     uses: z.number().int().nonnegative(),
   })).max(POOL_MAX),
   retired: z.array(z.string().max(400)).max(RETIRED_KEPT).optional(),
+  owed: z.array(z.object({
+    payer: z.object({ scopeKey: z.string().min(1).max(200), callerKey: z.string().min(1).max(200).optional() }),
+    left: z.number().int().min(1).max(POOL_MAX),
+  })).max(OWED_KEPT).optional(),
 });
 const storedPool = z.object({ v: z.literal(1), shelves: z.record(z.string(), storedShelf) });
 
@@ -203,7 +208,7 @@ export class VerifyPool {
       if (!parsed.success) throw new Error("unexpected shape");
       for (const [locale, shelf] of Object.entries(parsed.data.shelves)) {
         if (!isLocale(locale)) continue;
-        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter((e) => new Set(e.options).size === 4), asked: [], retired: shelf.retired ?? [], quietUntil: 0, failures: 0 });
+        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter((e) => new Set(e.options).size === 4), asked: [], retired: shelf.retired ?? [], quietUntil: 0, failures: 0, owed: shelf.owed ?? [] });
         // A library a restart found unfinished is filled with the next refill, whatever its language.
         this.wanted.add(locale);
       }
@@ -214,7 +219,7 @@ export class VerifyPool {
 
   private persist(): void {
     if (!this.store) return;
-    const shelves = Object.fromEntries([...this.shelves].map(([locale, shelf]) => [locale, { target: shelf.target, entries: shelf.entries, retired: shelf.retired }]));
+    const shelves = Object.fromEntries([...this.shelves].map(([locale, shelf]) => [locale, { target: shelf.target, entries: shelf.entries, retired: shelf.retired, ...(shelf.owed.length ? { owed: shelf.owed } : {}) }]));
     try {
       this.store.save(JSON.stringify({ v: 1, shelves }));
     } catch (err) {
@@ -225,7 +230,7 @@ export class VerifyPool {
   private shelf(locale: Locale): Shelf {
     let shelf = this.shelves.get(locale);
     if (!shelf) {
-      shelf = { entries: [], target: Math.min(POOL_MAX, Math.max(1, this.capacity)), asked: [], retired: [], quietUntil: 0, failures: 0 };
+      shelf = { entries: [], target: Math.min(POOL_MAX, Math.max(1, this.capacity)), asked: [], retired: [], quietUntil: 0, failures: 0, owed: [] };
       this.shelves.set(locale, shelf);
     }
     return shelf;
@@ -287,7 +292,8 @@ export class VerifyPool {
     const shelf = this.shelf(locale);
     const base = fresh ? 0 : Math.max(shelf.target, shelf.entries.length);
     shelf.target = Math.min(POOL_MAX, Math.max(1, base + Math.max(0, Math.floor(count))));
-    this.bill(shelf, payer, Math.max(0, Math.floor(count)));
+    // Only what the request really adds is the asker's: a library at its limit writes nothing for them.
+    this.bill(shelf, payer, fresh ? shelf.target : shelf.target - base);
     return this.requested(locale);
   }
 
@@ -310,8 +316,8 @@ export class VerifyPool {
   /** The questions an owner asked for count against that owner and conversation; topping up on its own does not. */
   private bill(shelf: Shelf, payer: PoolPayer | undefined, count: number): void {
     if (!payer || count <= 0) return;
-    shelf.payer = payer;
-    shelf.paidFor = count;
+    shelf.owed.push({ payer: { scopeKey: payer.scopeKey, ...(payer.callerKey ? { callerKey: payer.callerKey } : {}) }, left: count });
+    if (shelf.owed.length > OWED_KEPT) shelf.owed.splice(0, shelf.owed.length - OWED_KEPT);
   }
 
   private retire(shelf: Shelf, entries: Entry[]): void {
@@ -439,17 +445,17 @@ export class VerifyPool {
 
   private async generateOne(locale: Locale, recent: readonly string[]): Promise<VerifyQuestion | null> {
     const shelf = this.shelves.get(locale);
-    let payer: PoolPayer | undefined;
-    if (shelf?.payer && (shelf.paidFor ?? 0) > 0) {
-      payer = shelf.payer;
-      shelf.paidFor = (shelf.paidFor ?? 0) - 1;
-      if (shelf.paidFor <= 0) shelf.payer = undefined;
-    }
+    // Nothing left to write: what an earlier request did not use is not carried over to automatic top-ups.
+    if (shelf && shelf.entries.length >= shelf.target) shelf.owed.length = 0;
+    const due = shelf?.owed[0];
+    const payer = due?.payer;
+    if (due && --due.left <= 0) shelf!.owed.shift();
     try {
       const answer = await generateStructured(this.llm, {
         slot: "guard",
         purpose: "verify",
-        ...(payer ? { scopeKey: payer.scopeKey, callerKey: payer.callerKey, budgetExempt: payer.exempt } : {}),
+        // Never exempt: this is work in the background, not the owner's live turn.
+        ...(payer ? { scopeKey: payer.scopeKey, ...(payer.callerKey ? { callerKey: payer.callerKey } : {}) } : {}),
         sessionKey: this.sessionKey(),
         messages: [
           { role: "system", content: GUARD_SYSTEM_PROMPT },

@@ -581,7 +581,8 @@ export const sysVerifyQuestions = defineTool({
     if (args.count === undefined) throw new ToolError(`${args.action} requires count.`);
     const locale = args.language ?? defaultLocale();
     if (!pool.status()[0]?.modelReady) throw new ToolError("No model is assigned to the guard slot, so no question can be written. Verification uses the built-in question generators meanwhile.");
-    const payer = toolBudget(ctx);
+    const { scopeKey, callerKey } = toolBudget(ctx);
+    const payer = { scopeKey, ...(callerKey ? { callerKey } : {}) };
     const after = args.action === "generate" ? pool.generate(locale, args.count, payer) : pool.rotate(locale, args.count, payer);
     return {
       ok: true,
