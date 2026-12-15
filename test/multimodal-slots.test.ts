@@ -51,6 +51,7 @@ function fixture() {
             ? Response.json({ data: [{ url: new URL("/private.png", req.url).href }] })
             : Response.json({ data: [{ b64_json: IMAGE_DATA, revised_prompt: "A blue circle" }] });
         case "/v1/embeddings":
+          if ((body as { model: string }).model === "limited") return new Response(null, { status: 429, headers: { "retry-after": "600" } });
           return (body as { model: string }).model === "failing"
             ? new Response(API_KEY, { status: 503 })
             : Response.json({ data: [{ embedding: [1, 0, 0.5] }], usage: { prompt_tokens: 9 } });
@@ -69,12 +70,13 @@ function fixture() {
   cleanups.push(() => mock.stop(true));
   repos.providers.upsert({ id: "gateway", protocol: "openai", baseUrl: `${mock.url}v1`, apiKey: API_KEY, enabled: true, extraHeaders: { "x-vendor": "configured" } });
   repos.providers.upsert({ id: "google", protocol: "gemini", baseUrl: `${mock.url}v1beta`, apiKey: API_KEY, enabled: true, extraHeaders: {} });
-  const llm = new LlmRegistry(repos, silentLog);
+  const clock = { now: Date.now() };
+  const llm = new LlmRegistry(repos, silentLog, () => clock.now);
   const warnings: Array<{ message: string; data: unknown }> = [];
   const multimodal = new MultimodalClient(llm, repos, { warn: (message: string, data?: unknown) => { warnings.push({ message, data }); } });
   const assign = (slot: MultimodalSlotName, modelId: string = slot, providerId = "gateway") =>
     repos.providers.assignSlot({ slot, providerId, modelId, ...SLOT_DEFAULTS[slot] });
-  return { repos, mock, seen, assign, llm, multimodal, warnings };
+  return { repos, mock, seen, assign, llm, multimodal, warnings, clock };
 }
 
 test("OpenAI-compatible slots use provider auth and the multipart, speech, image and embeddings endpoints", async () => {
@@ -184,6 +186,21 @@ test("unassigned slots and failed egress degrade safely", async () => {
   expect(await multimodal.embed("blocked")).toBeNull();
   // Still only the two attempts of the failing model above: the blocked request never left.
   expect(seen).toHaveLength(2);
+});
+
+test("an embedding model rests as long as its provider asked", async () => {
+  const { assign, multimodal, llm, seen, warnings, clock } = fixture();
+  assign("embedding", "limited");
+  const target = llm.resolve("embedding")!;
+  expect(await multimodal.embed("query")).toBeNull();
+  // A refusal for rate is not tried again at once.
+  expect(seen).toHaveLength(1);
+  expect(warnings[0]!.data).toMatchObject({ model: "gateway/limited", retryAfterSec: 600 });
+  // Past the fixed minute the model still rests; past the ten minutes named (and a margin) it is asked again.
+  clock.now += 5 * 60_000;
+  expect(llm.isCooling(target)).toBe(true);
+  clock.now += 6 * 60_000;
+  expect(llm.isCooling(target)).toBe(false);
 });
 
 test("an authorized turn transcribes incoming and replied audio, skips oversize and redacts", async () => {

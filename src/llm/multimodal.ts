@@ -9,6 +9,7 @@ import { imageMime } from "./media";
 import { authHeaders, type LlmRegistry } from "./registry";
 import { type BudgetSubject, BudgetExhaustedError } from "./budget";
 import { usageCostMicroUsd } from "./model-catalog";
+import { retryAfterHeadersMs } from "./retry-hint";
 import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
 
@@ -72,6 +73,13 @@ function embedderModel({ provider, modelId }: ResolvedTarget): string {
  * A captured embedder stays bound to a single model. After a failure the next
  * lookup can select a backup with its own index key, even across a restart.
  */
+/** The wait a provider named in the headers of a refusal, kept beside the error that reports it. */
+const namedWaits = new WeakMap<ToolError, number>();
+function waiting(err: ToolError, retryAfterMs: number | undefined): ToolError {
+  if (retryAfterMs !== undefined) namedWaits.set(err, retryAfterMs);
+  return err;
+}
+
 export class MultimodalClient {
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
@@ -228,9 +236,9 @@ export class MultimodalClient {
       });
       if (response.status !== 401 && response.status !== 429) return response;
       await response.body?.cancel();
-      throw new LlmError("media request refused", response.status);
+      throw new LlmError("media request refused", response.status, undefined, { retryAfterMs: retryAfterHeadersMs(response.headers, Date.now()) });
     }, () => signal.aborted).catch((err) => {
-      if (err instanceof LlmError && err.status) throw new ToolError(msg("llm.media.httpFailed", { status: err.status }));
+      if (err instanceof LlmError && err.status) throw waiting(new ToolError(msg("llm.media.httpFailed", { status: err.status })), err.retryAfterMs);
       throw err;
     });
   }
@@ -242,7 +250,7 @@ export class MultimodalClient {
     if (!response.ok) {
       // The body of a refusal may quote the request; the status says enough.
       await response.body?.cancel();
-      throw new ToolError(msg("llm.media.httpFailed", { status: response.status }));
+      throw waiting(new ToolError(msg("llm.media.httpFailed", { status: response.status })), retryAfterHeadersMs(response.headers, Date.now()));
     }
     const raw = JSON.parse(new TextDecoder().decode(await readBytes(response, limit))) as T & {
       usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
@@ -406,20 +414,23 @@ export class MultimodalClient {
           if (abort?.aborted) return null;
           continue;
         }
-        this.llm.restModel(target);
-        this.noteEmbeddingFailure(target, err);
+        const wait = err instanceof ToolError ? namedWaits.get(err) : undefined;
+        this.llm.restModel(target, wait);
+        this.noteEmbeddingFailure(target, err, wait);
         return null;
       }
     }
   }
 
   /** Says why an embedding call failed, at most once a minute per model. The reason is one of the fixed messages (a status at most). */
-  private noteEmbeddingFailure(target: ResolvedTarget, err: unknown): void {
+  private noteEmbeddingFailure(target: ResolvedTarget, err: unknown, wait?: number): void {
     const model = `${target.provider.id}/${target.modelId}`;
     const now = Date.now();
     if (now - (this.embedFailureLoggedAt.get(model) ?? 0) < 60_000) return;
     this.embedFailureLoggedAt.set(model, now);
-    this.log?.warn("embedding request failed; the model rests for a minute", { model, reason: err instanceof ToolError ? err.message : "unexpected error" });
+    this.log?.warn(wait === undefined ? "embedding request failed; the model rests for a minute" : "embedding request failed; the model rests as long as its provider asked", {
+      model, reason: err instanceof ToolError ? err.message : "unexpected error", ...(wait === undefined ? {} : { retryAfterSec: Math.ceil(wait / 1000) }),
+    });
   }
 
   private async embedOnce(target: ResolvedTarget, text: string, abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array> {
