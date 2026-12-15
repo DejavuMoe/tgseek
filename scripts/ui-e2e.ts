@@ -207,7 +207,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     assert.ok(header.scroll <= header.client + 1, "Mobile header must not scroll sideways: " + JSON.stringify(header));
     assert.ok(header.right <= width + 1, "Mobile header fits the viewport");
     await openMenu();
-    assert.equal(await sidebar.locator(".nav a").count(), 7, "Drawer lists all sections");
+    assert.equal(await sidebar.locator(".nav a").count(), 17, "Drawer lists every link of the three groups");
     await sidebar.getByRole("group", { name: zh["lang.label"], exact: true }).waitFor();
     await sidebar.getByRole("group", { name: zh["theme.label"], exact: true }).waitFor();
     const drawer = await sidebar.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth, right: element.getBoundingClientRect().right }));
@@ -280,7 +280,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await fallbackDrawer.waitFor({ state: "detached" });
   await discardFallback.waitFor({ state: "detached" });
 
-  await visit(zh["nav.agent"]);
+  await visit(zh["agent.tab.persona"]);
   await heading(zh["persona.title"]).waitFor();
   await check("Agent / Persona");
   await tab(zh["agent.tabs"], zh["agent.tab.skills"]);
@@ -691,7 +691,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Background task drawer", 1);
   await taskDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
 
-  await visit(zh["nav.system"]);
+  await visit(zh["sys.tab.general"]);
   await visibleText(zh["gen.limits"]).waitFor();
   await visibleText(zh["learn.memoryTitle"]).waitFor();
   await main.getByRole("switch", { name: zh["learn.kbAuto"], exact: true }).waitFor();
