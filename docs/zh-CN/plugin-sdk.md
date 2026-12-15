@@ -360,7 +360,7 @@ api.command(defineCommand({
 }));
 ```
 
-核心里的一个路由器在所有通道上响应斜杠命令。它自己保留 `/help`、`/me`、`/learned`、`/forget`、`/new`、`/retry`、`/skill`、`/model`、`/stop` 和 `/usage`。插件不能声明 `RESERVED_COMMANDS` 里的任何名字：`pair`、`help`、`me`、`forget`、`start`、`stop`、`settings`，以及自 SDK 2.2.1 起的 `learned`、`new`、`retry`、`skill`、`model`、`think`（为计划中的命令预留）和 `usage`。清单检查会在安装和加载时拒绝这样的插件，插件作者需要给命令改名；插件把自己的命令列为 `command:<name>`。
+核心里的一个路由器在所有通道上响应斜杠命令。它自己保留 `/help`、`/me`、`/learned`、`/forget`、`/new`、`/retry`、`/skill`、`/model`、`/think`、`/stop` 和 `/usage`。插件不能声明 `RESERVED_COMMANDS` 里的任何名字：`pair`、`help`、`me`、`forget`、`start`、`stop`、`settings`，以及自 SDK 2.2.1 起的 `learned`、`new`、`retry`、`skill`、`model`、`think`和 `usage`。清单检查会在安装和加载时拒绝这样的插件，插件作者需要给命令改名；插件把自己的命令列为 `command:<name>`。
 
 - 会话提供某个命令时它才会运行：插件在那里打开了开关，会话类型在 `scopes` 里，调用者拥有 `anyOf` 中的某种能力。能力取自通道事件，绝不取自文字。机器人不服务的调用者不会得到任何回应。
 - 不运行模型，也不向聊天历史写入任何内容。这里的 `ctx.reply` 不需要 `notify` 权限：是调用者自己发起的。

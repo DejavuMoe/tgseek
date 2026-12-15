@@ -496,7 +496,7 @@ export class CommandRouter {
   /**
    * The list a platform may show in its command menu for one channel
    * instance: the core's own commands, and those of plugins that are on by
-   * default or switched on in a conversation of that instance. `/model` and `/usage` work
+   * default or switched on in a conversation of that instance. `/model`, `/think` and `/usage` work
    * only for an owner in their direct chat and are left out of a list every member sees.
    */
   menu(locale: Locale, offered: (pluginId: string) => boolean): ChannelCommand[] {
